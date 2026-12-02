@@ -177,6 +177,7 @@ import net.minecraft.network.protocol.game.ClientboundSetBorderWarningDistancePa
 import net.minecraft.network.protocol.game.ClientboundSetChunkCacheCenterPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
@@ -438,6 +439,7 @@ public final class Probe {
     /** M2 会发的全部包。收到别的说明服务端走了规格之外的路径。 */
     private static final Set<String> M2_PACKETS = Set.of(
             "handleRespawn",
+            "handleWaypoint",
             "handleAddEntity",
             "handleAddObjective",
             "handleSetDisplayObjective",
@@ -461,6 +463,14 @@ public final class Probe {
             "handleCommands",
             // 26.3 进度系统：首包、增量包和选中标签页。
             "handleUpdateAdvancementsPacket",
+            // 配方同步表和配方书：进服时 `update_recipes`、`recipe_book_settings`、初始
+            // `recipe_book_add`，新玩家第一刻的进度奖励还会再加几条。
+            // Recipe sync and the recipe book: `update_recipes`, `recipe_book_settings` and
+            // the initial `recipe_book_add` on join; a new player's first-tick advancement
+            // rewards add a few more.
+            "handleUpdateRecipes",
+            "handleRecipeBookSettings",
+            "handleRecipeBookAdd",
             "handleSelectAdvancementsTab",
             "handleContainerClose",
             "handleContainerContent",
@@ -946,6 +956,10 @@ public final class Probe {
             section("commands", () -> commands(kitten, mochi, late));
             section("gamerules", () -> gamerules(kitten));
             section("leaving", () -> leaving(kitten, mochi, late));
+            // 放在离开之后：远处传送会让对方先删一次实体，离开那一段按事件第一次出现的位置比先后。
+            // After leaving: a far teleport makes the other side drop the entity once, and the
+            // leaving section compares the first occurrence of each event.
+            section("locator bar", () -> locatorBar(kitten, late));
             section("world border", () -> worldBorder(kitten, late));
             section("dimension change", () -> dimensionChange(kitten, late));
             section("nether portal", () -> netherPortal(kitten));
@@ -3390,9 +3404,93 @@ public final class Probe {
          * and sends nether chunks while the other player stops seeing it; going back with
          * `/execute in minecraft:overworld run tp` brings the overworld respawn and chunks.
          */
+        /**
+         * 定位栏（官方 `ServerWaypointManager`）：两人互相连着；走一步对方收到 UPDATE（方块坐标）；
+         * 潜行对方收到 UNTRACK、松开收到 TRACK；传送到 600 格外收到方位角，100 格外收到区块；
+         * 规则关掉两边都 UNTRACK，打开又 TRACK。缺省配置下远处那一步落在另一个岛上。
+         *
+         * <p>The locator bar (official `ServerWaypointManager`): the two are connected; a step sends
+         * the other an UPDATE (block position); crouching sends UNTRACK and letting go TRACK; a
+         * teleport 600 blocks away sends an azimuth and 100 blocks a chunk; turning the rule off
+         * untracks both ways and turning it on tracks again. With the default configuration the far
+         * step lands on another island.
+         */
+        private void locatorBar(Join actor, Join observer) throws IOException {
+            Vec3 home = actor.position;
+            // 前面几段两人都走过，早就连上了；这里再走一步确认连接在。
+            // Both walked in earlier sections and are long connected; one more step confirms it.
+            int start = observer.waypoints.size();
+            actor.moveTo(home.add(1.0, 0.0, 0.0), true);
+            BlockPos stepped = BlockPos.containing(actor.position);
+            await("locator: " + observer.player + " gets an UPDATE with " + actor.player + "'s new block",
+                    () -> observer.waypointsAbout(actor, start).stream().anyMatch(waypoint ->
+                            (waypoint.operation() == WAYPOINT_UPDATE || waypoint.operation() == WAYPOINT_TRACK)
+                                    && waypoint.type() == WAYPOINT_VEC3I
+                                    && java.util.Arrays.equals(waypoint.coordinates(),
+                                            new int[] {stepped.getX(), stepped.getY(), stepped.getZ()})));
+            check("locator: nobody gets a waypoint about themselves",
+                    actor.waypointsAbout(actor, 0).isEmpty() && observer.waypointsAbout(observer, 0).isEmpty());
+
+            int beforeCrouch = observer.waypoints.size();
+            actor.send(new ServerboundPlayerInputPacket(new Input(false, false, false, false, false, true, false)));
+            await("locator: crouching sends " + observer.player + " an UNTRACK",
+                    () -> observer.sawWaypoint(actor, beforeCrouch, WAYPOINT_UNTRACK, WAYPOINT_EMPTY));
+            int beforeStand = observer.waypoints.size();
+            actor.send(new ServerboundPlayerInputPacket(Input.EMPTY));
+            await("locator: standing up sends " + observer.player + " a block TRACK",
+                    () -> observer.sawWaypoint(actor, beforeStand, WAYPOINT_TRACK, WAYPOINT_VEC3I));
+
+            int beforeFar = observer.waypoints.size();
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.4f %.4f %.4f", home.x + 600.0, home.y, home.z)));
+            await("locator: " + actor.player + " is 600 blocks away",
+                    () -> Math.abs(actor.position.x - (home.x + 600.0)) < 0.01);
+            await("locator: 600 blocks away " + observer.player + " gets an azimuth TRACK", JOIN_TIMEOUT_MILLIS,
+                    () -> observer.sawWaypoint(actor, beforeFar, WAYPOINT_TRACK, WAYPOINT_AZIMUTH));
+            int beforeMiddle = observer.waypoints.size();
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.4f %.4f %.4f", home.x + 200.0, home.y, home.z)));
+            await("locator: " + actor.player + " is 200 blocks away",
+                    () -> Math.abs(actor.position.x - (home.x + 200.0)) < 0.01);
+            await("locator: 200 blocks away " + observer.player + " gets a chunk TRACK", JOIN_TIMEOUT_MILLIS,
+                    () -> observer.sawWaypoint(actor, beforeMiddle, WAYPOINT_TRACK, WAYPOINT_CHUNK));
+            int beforeHome = observer.waypoints.size();
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.4f %.4f %.4f", home.x, home.y, home.z)));
+            await("locator: " + actor.player + " is back", () -> near(actor.position, home));
+            await("locator: back home " + observer.player + " gets a block TRACK", JOIN_TIMEOUT_MILLIS,
+                    () -> observer.sawWaypoint(actor, beforeHome, WAYPOINT_TRACK, WAYPOINT_VEC3I));
+
+            int actorBeforeRule = actor.waypoints.size();
+            int observerBeforeRule = observer.waypoints.size();
+            actor.send(new ServerboundChatCommandPacket("gamerule locator_bar false"));
+            await("locator: the rule off untracks " + actor.player + " for " + observer.player,
+                    () -> observer.sawWaypoint(actor, observerBeforeRule, WAYPOINT_UNTRACK, WAYPOINT_EMPTY));
+            await("locator: the rule off untracks " + observer.player + " for " + actor.player,
+                    () -> actor.sawWaypoint(observer, actorBeforeRule, WAYPOINT_UNTRACK, WAYPOINT_EMPTY));
+            int actorOff = actor.waypoints.size();
+            int observerOff = observer.waypoints.size();
+            actor.moveTo(home.add(0.0, 0.0, 1.0), true);
+            pumpFor(SETTLE_MILLIS);
+            check("locator: with the rule off walking sends nothing",
+                    observer.waypointsAbout(actor, observerOff).isEmpty()
+                            && actor.waypointsAbout(observer, actorOff).isEmpty());
+            actor.send(new ServerboundChatCommandPacket("gamerule locator_bar true"));
+            await("locator: the rule on tracks " + actor.player + " for " + observer.player + " again",
+                    () -> observer.sawWaypoint(actor, observerOff, WAYPOINT_TRACK, WAYPOINT_VEC3I));
+            await("locator: the rule on tracks " + observer.player + " for " + actor.player + " again",
+                    () -> actor.sawWaypoint(observer, actorOff, WAYPOINT_TRACK, WAYPOINT_VEC3I));
+            actor.moveTo(home, true);
+            pumpFor(SETTLE_MILLIS);
+        }
+
         private void dimensionChange(Join actor, Join observer) throws IOException {
             Vec3 home = actor.position;
             int before = actor.respawns;
+            int observerWaypoints = observer.waypoints.size();
             actor.expectedTeleports += 1;
             actor.send(new ServerboundChatCommandPacket("execute in minecraft:the_nether run tp @s 8.5 100 8.5"));
             await("dimension: the nether respawn packet arrives", () -> actor.respawns == before + 1);
@@ -3406,6 +3504,9 @@ public final class Probe {
                     () -> actor.chunksSinceRespawn.contains(new ChunkPos(0, 0)));
             await("dimension: the other player no longer sees the traveller",
                     () -> !observer.remotes.containsKey(actor.entityId));
+            await("locator: the traveller leaves the other player's locator bar",
+                    () -> observer.sawWaypoint(actor, observerWaypoints, WAYPOINT_UNTRACK, WAYPOINT_EMPTY));
+            int observerInNether = observer.waypoints.size();
             actor.expectedTeleports += 1;
             actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
                     "execute in minecraft:overworld run tp @s %.4f %.4f %.4f", home.x, home.y, home.z)));
@@ -3417,6 +3518,9 @@ public final class Probe {
                     () -> actor.chunksSinceRespawn.contains(homeChunk));
             await("dimension: the other player sees the traveller again",
                     () -> observer.remotes.containsKey(actor.entityId));
+            await("locator: the traveller is back on the other player's locator bar",
+                    () -> observer.waypointsAbout(actor, observerInNether).stream()
+                            .anyMatch(waypoint -> waypoint.operation() == WAYPOINT_TRACK));
         }
 
         /**
@@ -3936,6 +4040,43 @@ public final class Probe {
     }
 
     /** 一个官方客户端：进服流程，以及它收到的所有东西。 */
+    /**
+     * 一个路标包的内容：操作（TRACK 0 / UNTRACK 1 / UPDATE 2）、UUID、有没有颜色、类型（EMPTY 0 / VEC3I 1 /
+     * CHUNK 2 / AZIMUTH 3）和类型的内容。
+     *
+     * <p>One waypoint packet: the operation, UUID, whether it has a colour, the type and its contents.
+     */
+    record Waypoint(int operation, UUID uuid, boolean colored, int type, int[] coordinates, float angle) {
+        static Waypoint of(ClientboundTrackedWaypointPacket packet) {
+            RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+            ClientboundTrackedWaypointPacket.STREAM_CODEC.encode(buffer, packet);
+            int operation = buffer.readVarInt();
+            UUID uuid = buffer.readBoolean() ? buffer.readUUID() : null;
+            buffer.readUtf();
+            boolean colored = buffer.readBoolean();
+            if (colored) {
+                buffer.skipBytes(3);
+            }
+            int type = buffer.readVarInt();
+            int[] coordinates = switch (type) {
+                case 1 -> new int[] {buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt()};
+                case 2 -> new int[] {buffer.readVarInt(), buffer.readVarInt()};
+                default -> new int[0];
+            };
+            float angle = type == 3 ? buffer.readFloat() : Float.NaN;
+            check("locator: a waypoint packet re-encodes with nothing left over", buffer.readableBytes() == 0);
+            return new Waypoint(operation, uuid, colored, type, coordinates, angle);
+        }
+    }
+
+    private static final int WAYPOINT_TRACK = 0;
+    private static final int WAYPOINT_UNTRACK = 1;
+    private static final int WAYPOINT_UPDATE = 2;
+    private static final int WAYPOINT_EMPTY = 0;
+    private static final int WAYPOINT_VEC3I = 1;
+    private static final int WAYPOINT_CHUNK = 2;
+    private static final int WAYPOINT_AZIMUTH = 3;
+
     private static final class Join {
         final String player;
         /** 服务端最后认下来的 UUID。离线模式里它就是客户端自己算出的那个。 */
@@ -4039,6 +4180,7 @@ public final class Probe {
         GameType ownGameMode = GameType.CREATIVE;
         boolean canFly = true;
         private boolean commandTreeChecked;
+        private boolean updateRecipesChecked;
         private boolean permissionEventChecked;
         private boolean abilitiesChecked;
         private boolean attributesChecked;
@@ -4118,6 +4260,13 @@ public final class Probe {
         final List<ClientboundSetBorderCenterPacket> borderCenters = new ArrayList<>();
         final List<ClientboundSetBorderSizePacket> borderSizes = new ArrayList<>();
         final List<ClientboundSetBorderLerpSizePacket> borderLerpSizes = new ArrayList<>();
+        /**
+         * 定位栏的路标包，官方解码器解开以后再用官方编码器编回字节读出来的内容（各个路标类是包私有的）。
+         *
+         * <p>Locator bar waypoint packets: decoded by the official decoder, then encoded again by the
+         * official encoder and read back (the waypoint classes are package-private).
+         */
+        final List<Waypoint> waypoints = new ArrayList<>();
         final List<ClientboundSetBorderWarningDelayPacket> borderWarningDelays = new ArrayList<>();
         final List<ClientboundSetBorderWarningDistancePacket> borderWarningDistances = new ArrayList<>();
         /** 收到的实体事件字节。物品损坏是 47 或 48。 */
@@ -4271,6 +4420,21 @@ public final class Probe {
                 return;
             }
             suggestions = packet;
+        }
+
+        /** 收到的关于这名玩家的路标包，从第 {@code from} 个开始。 */
+        // Waypoint packets about this player, from index {@code from} on.
+        List<Waypoint> waypointsAbout(Join other, int from) {
+            return waypoints.subList(Math.min(from, waypoints.size()), waypoints.size()).stream()
+                    .filter(waypoint -> other.uuid.equals(waypoint.uuid()))
+                    .toList();
+        }
+
+        /** 第 {@code from} 个之后收到过这种操作、这种类型的关于 {@code other} 的路标包。 */
+        // Whether a waypoint packet of this operation and type about {@code other} arrived after {@code from}.
+        boolean sawWaypoint(Join other, int from, int operation, int type) {
+            return waypointsAbout(other, from).stream()
+                    .anyMatch(waypoint -> waypoint.operation() == operation && waypoint.type() == type);
         }
 
         void moveTo(Vec3 target, boolean onGround) throws IOException {
@@ -4567,6 +4731,8 @@ public final class Probe {
             handlers.put("handleLogin", value -> onLogin((ClientboundLoginPacket) value));
             handlers.put("handleRespawn", value -> onRespawn((ClientboundRespawnPacket) value));
             handlers.put("handleCommands", value -> onCommands((ClientboundCommandsPacket) value));
+            handlers.put("handleUpdateRecipes",
+                    value -> onUpdateRecipes((net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket) value));
             handlers.put("handleEntityEvent", value -> onEntityEvent((ClientboundEntityEventPacket) value));
             handlers.put("handleCommandSuggestions", value -> onSuggestions((ClientboundCommandSuggestionsPacket) value));
             handlers.put("handlePlayerAbilities", value -> onAbilities((ClientboundPlayerAbilitiesPacket) value));
@@ -4584,6 +4750,8 @@ public final class Probe {
                     value -> borderSizes.add((ClientboundSetBorderSizePacket) value));
             handlers.put("handleSetBorderLerpSize",
                     value -> borderLerpSizes.add((ClientboundSetBorderLerpSizePacket) value));
+            handlers.put("handleWaypoint",
+                    value -> waypoints.add(Waypoint.of((ClientboundTrackedWaypointPacket) value)));
             handlers.put("handleSetBorderWarningDelay",
                     value -> borderWarningDelays.add((ClientboundSetBorderWarningDelayPacket) value));
             handlers.put("handleSetBorderWarningDistance",
@@ -4686,6 +4854,33 @@ public final class Probe {
                 commandTreeChecked = true;
                 check("commands: the client accepted the command tree", !commands.getRoot().getChildren().isEmpty());
             }
+        }
+
+        /**
+         * 进服后的 {@code update_recipes}：能被官方 codec 解开（走到这里就已经解开了），九个属性集都在，
+         * 切石机表不空，而且石头能切出东西。
+         *
+         * <p>The join's {@code update_recipes}: it decoded with the official codec (reaching here
+         * means it did), all nine property sets are present, the stonecutter list is not empty, and
+         * stone can be cut.
+         */
+        private void onUpdateRecipes(net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket packet) {
+            if (updateRecipesChecked) {
+                return;
+            }
+            updateRecipesChecked = true;
+            var stonecutter = packet.stonecutterRecipes().entries();
+            check("recipes: update_recipes decoded with the official codec and has stonecutter recipes",
+                    !stonecutter.isEmpty());
+            check("recipes: update_recipes carries the nine property sets", packet.itemSets().size() == 9);
+            check("recipes: the furnace input set accepts raw iron",
+                    packet.itemSets()
+                            .getOrDefault(net.minecraft.world.item.crafting.RecipePropertySet.FURNACE_INPUT,
+                                    net.minecraft.world.item.crafting.RecipePropertySet.EMPTY)
+                            .test(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.RAW_IRON)));
+            check("recipes: the stonecutter can cut stone",
+                    stonecutter.stream().anyMatch(entry -> entry.input().test(
+                            new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE))));
         }
 
         private void onEntityEvent(ClientboundEntityEventPacket packet) {

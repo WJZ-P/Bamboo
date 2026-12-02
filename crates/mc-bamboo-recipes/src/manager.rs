@@ -53,6 +53,28 @@ impl RecipeManager {
             .map(|&index| &self.recipes[index])
     }
 
+    /// 配方在 [`Self::all`] 里的下标。不是这张表里的配方返回 `None`。
+    ///
+    /// The recipe's index in [`Self::all`]; `None` for a recipe outside this table.
+    pub fn index_of(&self, recipe: &Recipe) -> Option<usize> {
+        let base = self.recipes.as_ptr() as usize;
+        let offset = (recipe as *const Recipe as usize).checked_sub(base)?;
+        let index = offset / std::mem::size_of::<Recipe>();
+        (offset % std::mem::size_of::<Recipe>() == 0
+            && self
+                .recipes
+                .get(index)
+                .is_some_and(|found| std::ptr::eq(found, recipe)))
+        .then_some(index)
+    }
+
+    /// 按配方 ID 找它在 [`Self::all`] 里的下标。
+    ///
+    /// The index in [`Self::all`] of the recipe with this id.
+    pub fn index(&self, id: &str) -> Option<usize> {
+        self.by_id.get(id).copied()
+    }
+
     /// 按配方 ID 找配方，比如 `minecraft:oak_planks`。
     pub fn recipe(&self, id: &str) -> Option<&'static Recipe> {
         self.by_id.get(id).map(|&index| &self.recipes[index])

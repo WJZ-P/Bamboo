@@ -428,6 +428,19 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::SeenAdvancements(seen) => {
             crate::advancements::on_seen_advancements(region, player, &seen);
         }
+        PlayRequest::PlaceRecipe {
+            container_id,
+            recipe,
+            use_max_items,
+        } => menu::on_place_recipe(region, player, container_id, recipe, use_max_items),
+        PlayRequest::RecipeBookChangeSettings {
+            book,
+            open,
+            filtering,
+        } => crate::recipe_book::on_change_settings(region, player, book, open, filtering),
+        PlayRequest::RecipeBookSeenRecipe { recipe } => {
+            crate::recipe_book::on_seen_recipe(region, player, recipe);
+        }
         PlayRequest::KeepAlive(_) | PlayRequest::PingRequest(_) | PlayRequest::Other(_) => {}
     }
 }

@@ -38,8 +38,8 @@ pub const ADVANCEMENTS_JSON: &str = include_str!("generated/advancements.json");
 pub mod spawning;
 
 pub use recipe::{
-    CookingKind, FireworkShape, Ingredient, PotionIngredient, Recipe, RecipeKind, RecipeType,
-    Stack, has_dye_component, is_damageable,
+    BookCategory, CookingKind, FireworkShape, Ingredient, PotionIngredient, Recipe, RecipeKind,
+    RecipeType, Stack, has_dye_component, is_damageable,
 };
 
 pub mod tag_set;

@@ -361,6 +361,11 @@ pub(crate) struct Player {
     /// `saveWithoutId` tag. `None` means an empty shoulder. The shared state
     /// also holds the relative tick count since the last perch.
     pub(crate) shoulder: mc_bamboo_blocks::entity::shoulder::ShoulderState,
+    /// 定位栏：作为发射方最后报给主控的状态、作为接收方的连接，跟着玩家在岛之间搬。
+    ///
+    /// The locator bar: the transmitter state last reported to the master and the
+    /// receiver's connections; moves with the player between islands.
+    pub(crate) waypoints: crate::waypoints::WaypointState,
 }
 
 impl Player {
@@ -463,6 +468,7 @@ impl Player {
             advancements: crate::advancements::PlayerAdvancements::default(),
             shoulder: mc_bamboo_blocks::entity::shoulder::ShoulderState::empty(),
             raid_omen_position: None,
+            waypoints: crate::waypoints::WaypointState::default(),
         };
         crate::player_attributes::rebuild_player(&mut player, false);
         player

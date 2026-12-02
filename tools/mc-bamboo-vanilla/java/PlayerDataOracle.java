@@ -927,10 +927,10 @@ public final class PlayerDataOracle {
                 }
             }
             // `ServerPlayer.addAdditionalSaveData` 的 `recipeBook`：官方 `ServerRecipeBook` 学会这些配方、
-            // 打开两个开关，再 `pack()` 经 `Packed.CODEC` 写出。
+            // 照题目设好八个开关，再 `pack()` 经 `Packed.CODEC` 写出。
             // `recipeBook` of `ServerPlayer.addAdditionalSaveData`: an official
-            // `ServerRecipeBook` learns these recipes and turns two flags on, then `pack()`s
-            // through `Packed.CODEC`.
+            // `ServerRecipeBook` learns these recipes and sets the eight flags as given, then
+            // `pack()`s through `Packed.CODEC`.
             if (spec.has("recipe_book")) {
                 JsonObject book = spec.getAsJsonObject("recipe_book");
                 var recipes = new net.minecraft.stats.ServerRecipeBook((key, output) -> {});
@@ -947,10 +947,13 @@ public final class PlayerDataOracle {
                 for (var element : book.getAsJsonArray("highlight")) {
                     highlight.add(recipeKey(element.getAsString()));
                 }
-                recipes.setOpen(net.minecraft.world.inventory.RecipeBookType.CRAFTING,
-                        book.get("crafting_open").getAsBoolean());
-                recipes.setFiltering(net.minecraft.world.inventory.RecipeBookType.FURNACE,
-                        book.get("furnace_filtering").getAsBoolean());
+                // 四种配方书依次是工作台、熔炉、高炉、烟熏炉（`RecipeBookType` 的序号）。
+                // The four books in `RecipeBookType` order: crafting, furnace, blast furnace, smoker.
+                var types = net.minecraft.world.inventory.RecipeBookType.values();
+                for (int type = 0; type < types.length; type++) {
+                    recipes.setOpen(types[type], book.getAsJsonArray("open").get(type).getAsBoolean());
+                    recipes.setFiltering(types[type], book.getAsJsonArray("filtering").get(type).getAsBoolean());
+                }
                 putCodec(tag, "recipeBook", net.minecraft.stats.ServerRecipeBook.Packed.CODEC,
                         recipes.pack());
             }

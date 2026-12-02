@@ -286,7 +286,9 @@ fn run_cases(
 
     // 3. 玩家数据：双向，逐字段用官方 TagValueInput 核对。
     for (name, data) in &player_cases() {
-        let bytes = data.to_gzip().map_err(|error| format!("{name}: {error}"))?;
+        let bytes = game_written(data)
+            .to_gzip()
+            .map_err(|error| format!("{name}: {error}"))?;
         let answer = ask(
             stdin,
             lines,
@@ -308,12 +310,20 @@ fn run_cases(
         )?;
         report.cases += 1;
         let gzip = decode_b64(official.gzip.as_deref().unwrap_or_default())?;
-        let decoded = PlayerData::from_gzip(&gzip).map_err(|error| format!("{name}: {error}"))?;
+        let mut decoded =
+            PlayerData::from_gzip(&gzip).map_err(|error| format!("{name}: {error}"))?;
+        // 配方书经过游戏的读写，和真正进服再存档一样。
+        // The recipe book goes through the game's reader and writer, as a real join and save
+        // would.
+        if let Some(book) = &decoded.recipe_book {
+            decoded.recipe_book = Some(mc_bamboo_game::replay_recipe_book_round_trip(book));
+        }
         let again = decoded.to_gzip().map_err(|error| error.to_string())?;
         let official_tag = gzip_tag(&gzip)?;
         let again_tag = gzip_tag(&again)?;
         report.check(
-            canonical_tag(&official_tag) == canonical_tag(&again_tag),
+            canonical_tag(&sorted_recipe_book(&official_tag))
+                == canonical_tag(&sorted_recipe_book(&again_tag)),
             format!("{name}: Bamboo's player write-back differs from the official file"),
         );
         report.check(
@@ -1474,6 +1484,10 @@ fn player_cases() -> Vec<(String, PlayerData)> {
         .map(str::to_owned)
         .to_vec(),
     );
+    // 配方书是题目给的内容；Bamboo 写出时经过 `mc-bamboo-game` 的读写（见 `game_written`），
+    // 读官方文件时也一样，比的是游戏真正存下来的样子。
+    // The recipe book is the case's content; Bamboo's write goes through `mc-bamboo-game`'s
+    // reader and writer (see `game_written`), and so does reading the official file.
     tagged.recipe_book = Some(Tag::Compound(vec![
         (
             "recipes".into(),
@@ -1490,7 +1504,35 @@ fn player_cases() -> Vec<(String, PlayerData)> {
         ("isGuiOpen".into(), Tag::Byte(1)),
         ("isFurnaceFilteringCraftable".into(), Tag::Byte(1)),
     ]));
+    let mut book = cases[0].1.clone();
     cases.push(("player tags and recipe book".into(), tagged));
+
+    // 四种配方书的开关有开有关、高亮里有不在已知里的配方。
+    // A mix of flags across the four books and a highlight outside the known set.
+    book.recipe_book = Some(Tag::Compound(vec![
+        (
+            "recipes".into(),
+            Tag::List(vec![
+                Tag::String("minecraft:furnace".into()),
+                Tag::String("minecraft:iron_ingot_from_smelting_raw_iron".into()),
+                Tag::String("minecraft:cooked_beef_from_smoking".into()),
+            ]),
+        ),
+        (
+            "toBeDisplayed".into(),
+            Tag::List(vec![
+                Tag::String("minecraft:furnace".into()),
+                Tag::String("minecraft:torch".into()),
+            ]),
+        ),
+        ("isGuiOpen".into(), Tag::Byte(1)),
+        ("isFilteringCraftable".into(), Tag::Byte(1)),
+        ("isFurnaceGuiOpen".into(), Tag::Byte(1)),
+        ("isBlastingFurnaceGuiOpen".into(), Tag::Byte(1)),
+        ("isSmokerGuiOpen".into(), Tag::Byte(1)),
+        ("isSmokerFilteringCraftable".into(), Tag::Byte(1)),
+    ]));
+    cases.push(("recipe book flags and highlights".into(), book));
 
     let mut frozen = cases[0].1.clone();
     frozen.fire = 200;
@@ -1641,6 +1683,54 @@ fn root_vehicle_tag(nested: bool) -> Tag {
     ])
 }
 
+/// 游戏存档时真正写出的样子：配方书经过 `mc-bamboo-game` 的 `RecipeBook` 读写。
+///
+/// What the game really saves: the recipe book goes through `mc-bamboo-game`'s
+/// `RecipeBook` reader and writer.
+fn game_written(data: &PlayerData) -> PlayerData {
+    let mut data = data.clone();
+    if let Some(book) = &data.recipe_book {
+        data.recipe_book = Some(mc_bamboo_game::replay_recipe_book_round_trip(book));
+    }
+    data
+}
+
+/// 把玩家数据里 `recipeBook` 的两份配方列表排好序：官方的两份都是身份哈希集合，写出来的
+/// 先后每次启动都不一样，只能当集合比。
+///
+/// Sort the two recipe lists of the player data's `recipeBook`: both official sets are
+/// identity hash sets whose written order changes every launch, so they compare as sets.
+fn sorted_recipe_book(root: &Tag) -> Tag {
+    let Tag::Compound(entries) = root else {
+        return root.clone();
+    };
+    let entries = entries
+        .iter()
+        .map(|(key, value)| {
+            let value = match (key.as_str(), value) {
+                ("recipeBook", Tag::Compound(book)) => Tag::Compound(
+                    book.iter()
+                        .map(|(name, list)| match (name.as_str(), list) {
+                            ("recipes" | "toBeDisplayed", Tag::List(items)) => {
+                                let mut items = items.clone();
+                                items.sort_by_key(|item| match item {
+                                    Tag::String(id) => id.clone(),
+                                    _ => String::new(),
+                                });
+                                (name.clone(), Tag::List(items))
+                            }
+                            _ => (name.clone(), list.clone()),
+                        })
+                        .collect(),
+                ),
+                _ => value.clone(),
+            };
+            (key.clone(), value)
+        })
+        .collect();
+    Tag::Compound(entries)
+}
+
 /// `recipeBook` 拆成排好序的已知配方、待高亮配方和其余的开关。
 ///
 /// Split `recipeBook` into the sorted known recipes, the sorted highlighted recipes and
@@ -1786,11 +1876,27 @@ fn player_spec(data: &PlayerData) -> Value {
     if let Some(book) = &data.recipe_book {
         let (known, highlight, _) = recipe_book_parts(book);
         let flag = |key: &str| matches!(field(book, key), Some(Tag::Byte(value)) if *value != 0);
+        // 按 `RecipeBookType` 的序号：工作台、熔炉、高炉、烟熏炉。
+        // By `RecipeBookType` ordinal: crafting, furnace, blast furnace, smoker.
+        let open = [
+            "isGuiOpen",
+            "isFurnaceGuiOpen",
+            "isBlastingFurnaceGuiOpen",
+            "isSmokerGuiOpen",
+        ]
+        .map(flag);
+        let filtering = [
+            "isFilteringCraftable",
+            "isFurnaceFilteringCraftable",
+            "isBlastingFurnaceFilteringCraftable",
+            "isSmokerFilteringCraftable",
+        ]
+        .map(flag);
         spec["recipe_book"] = json!({
             "known": known,
             "highlight": highlight,
-            "crafting_open": flag("isGuiOpen"),
-            "furnace_filtering": flag("isFurnaceFilteringCraftable"),
+            "open": open,
+            "filtering": filtering,
         });
     }
     if let Some(Tag::List(attrs)) = &data.attributes {

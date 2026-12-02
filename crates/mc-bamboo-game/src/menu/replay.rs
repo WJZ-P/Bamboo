@@ -72,6 +72,12 @@ pub struct ReplayWorld {
     pub next_seeds: Vec<i32>,
     /// 官方 `Player.experienceLevel`，附魔台和铁砧的等级判定。
     pub experience_level: i32,
+    /// `limited_crafting` 开着时玩家学过的配方；关着是 `None`。合成格的结果从放材料那一刻
+    /// 起就按它算。
+    ///
+    /// The recipes the player knows while `limited_crafting` is on; `None` when it is off.
+    /// Crafting results follow it from the moment ingredients go in.
+    pub limited_crafting: Option<Vec<String>>,
 }
 
 impl ReplayShape {
@@ -540,6 +546,29 @@ impl Replay {
             .collect();
         let carried_resent = self.menu.take_carried_change().is_some();
         (self.snapshot(), resent, carried_resent)
+    }
+
+    /// 配方书里点了一个配方（`place_recipe`）：`display` 是显示 ID；`limited_crafting` 跟着
+    /// [`ReplayWorld::limited_crafting`]。官方 `handlePlaceRecipe` 的检查（学没学过、放不放
+    /// 得下）由调用方做。返回之后的菜单、发出的包和丢在地上的物品堆；不是工作台菜单或者显示 ID
+    /// 不存在时什么也不做。
+    ///
+    /// A recipe clicked in the recipe book (`place_recipe`): `display` is the display id;
+    /// `limited_crafting` follows [`ReplayWorld::limited_crafting`]. The checks of official
+    /// `handlePlaceRecipe` (known, placeable) are the caller's. Returns the menu afterwards,
+    /// the packets sent and the stacks dropped; nothing happens without a workstation menu or
+    /// for an unknown display id.
+    pub fn place_recipe(
+        &mut self,
+        display: i32,
+        use_max_items: bool,
+    ) -> (Snapshot, Vec<super::station::PlacePacket>, Vec<ItemStack>) {
+        let entry = mc_bamboo_recipes::RecipeDisplays::global().entry(display);
+        let (packets, thrown) = match (self.station.as_mut(), entry) {
+            (Some(station), Some(entry)) => station.replay_place(entry, use_max_items),
+            _ => (Vec::new(), Vec::new()),
+        };
+        (self.snapshot(), packets, thrown)
     }
 
     pub fn snapshot(&self) -> Snapshot {

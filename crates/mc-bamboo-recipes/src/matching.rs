@@ -770,10 +770,12 @@ mod tests {
     const A: Ingredient = Ingredient {
         tag: None,
         items: &[ITEM_A],
+        order: &[ITEM_A],
     };
     const B: Ingredient = Ingredient {
         tag: None,
         items: &[ITEM_B],
+        order: &[ITEM_B],
     };
 
     fn one(item: i32) -> ItemStack {
@@ -828,6 +830,7 @@ mod tests {
         const WIDE: Ingredient = Ingredient {
             tag: None,
             items: &[ITEM_A, ITEM_B],
+            order: &[ITEM_A, ITEM_B],
         };
         const INGREDIENTS: [Ingredient; 2] = [WIDE, A];
         let input = grid(2, 1, &[ITEM_A, ITEM_B]);
