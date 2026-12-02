@@ -19,6 +19,7 @@ use super::{
     feedback::{self, CommandFail, fail},
     source,
 };
+use crate::command::CommandWorld;
 
 const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
 
@@ -52,7 +53,7 @@ pub(super) fn register(builder: &mut Builder, root: usize) {
 
 fn fill_biomes(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -196,9 +197,14 @@ mod tests {
                 permission::GAMEMASTERS,
             )
             .unwrap();
-        fill_biomes(&mut port, &mut region, console::SOURCE, &command)
-            .map_err(|error| error.message)
-            .unwrap();
+        fill_biomes(
+            &mut port,
+            &mut crate::command::CommandWorld::single(&mut region),
+            console::SOURCE,
+            &command,
+        )
+        .map_err(|error| error.message)
+        .unwrap();
 
         assert_eq!(feedback::take_result(), Some(4));
         for x in [-4, 0] {
@@ -219,9 +225,14 @@ mod tests {
             Some(PLAINS as u32)
         );
         let revision = region.chunks.revision(ChunkPos::new(0, 0));
-        let error = fill_biomes(&mut port, &mut region, console::SOURCE, &command)
-            .err()
-            .unwrap();
+        let error = fill_biomes(
+            &mut port,
+            &mut crate::command::CommandWorld::single(&mut region),
+            console::SOURCE,
+            &command,
+        )
+        .err()
+        .unwrap();
         assert_eq!(
             error.message,
             Component::translate("commands.fillbiome.no_changes", [])

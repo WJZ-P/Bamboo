@@ -124,7 +124,11 @@ impl World {
     pub(super) fn land_merge_effects(&mut self, into: RegionId, effects: Vec<GlobalEffect>) {
         if !effects.is_empty() {
             self.on_master(into, Borrow::All, |global, region| {
-                crate::global_port::apply_all(global, region, effects);
+                crate::global_port::apply_all(
+                    global,
+                    &mut crate::command::CommandWorld::single(region),
+                    effects,
+                );
             });
         }
     }
@@ -156,11 +160,19 @@ impl World {
         }
         match self.islands.parked_ids().first().copied() {
             Some(into) => self.on_master(into, Borrow::All, |global, region| {
-                crate::global_port::apply_all(global, region, effects);
+                crate::global_port::apply_all(
+                    global,
+                    &mut crate::command::CommandWorld::single(region),
+                    effects,
+                );
             }),
             None => self.run_or_hold(Box::new(move |world| {
                 world.on_master(HOME_REGION, Borrow::All, |global, region| {
-                    crate::global_port::apply_all(global, region, effects);
+                    crate::global_port::apply_all(
+                        global,
+                        &mut crate::command::CommandWorld::single(region),
+                        effects,
+                    );
                 });
             })),
         }

@@ -15,6 +15,7 @@ use super::{
     feedback::{self, CommandFail, fail, fail_with},
     source,
 };
+use crate::command::CommandWorld;
 use crate::{inbound::PlayerId, region::Region, worldgen, worldgen_structures};
 
 const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
@@ -51,7 +52,7 @@ fn argument<'a>(parsed: &'a ParsedCommand, name: &str) -> Result<&'a str, Comman
 
 fn structure(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -94,7 +95,7 @@ fn structure(
 
 fn biome(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -141,7 +142,7 @@ fn biome(
 
 fn poi(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

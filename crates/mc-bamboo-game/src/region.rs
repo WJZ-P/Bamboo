@@ -629,6 +629,31 @@ impl Region {
         }
     }
 
+    /// 一份空的 `Region`（没有区块、玩家、实体，已加载模式），连接配置、全局快照、时钟和实体 ID
+    /// 分配器照 `self` 抄。命令换到一个没有岛的维度时用（`command::command_world`）。
+    ///
+    /// A blank `Region` (no chunks, players or entities, in loaded mode) with the
+    /// connection settings, global snapshot, clock and entity-id allocator copied from
+    /// `self`. Used when a command switches to a dimension without an island
+    /// (`command::command_world`).
+    #[allow(dead_code, reason = "跨维度的入口在下一步接上")]
+    pub(crate) fn blank_like(&self) -> Self {
+        let mut blank = Self::with_keys(
+            self.view_distance,
+            self.max_players,
+            self.online_mode,
+            self.enforce_secure_profile,
+            self.service_keys.clone(),
+        );
+        blank.global = self.global.clone();
+        blank.broadcast_console_to_ops = self.broadcast_console_to_ops;
+        blank.clock_millis = self.clock_millis;
+        blank.tick = self.tick;
+        blank.block_ticks.set_time(self.tick.game_time());
+        blank.entities = Entities::with_ids(self.entities.ids_handle().clone());
+        blank
+    }
+
     /// 未签名消息和过期判断用的现在。测试可以钉死。
     ///
     /// Now, for unsigned messages and expiry checks. Tests can pin it.

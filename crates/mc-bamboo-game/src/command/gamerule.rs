@@ -9,6 +9,7 @@
 //! is not broadcast, and a change is broadcast to other ops. An unchanged value reports
 //! `commands.gamerule.not_set`.
 
+use crate::command::CommandWorld;
 #[cfg(test)]
 use crate::{command::Commands, gamerules::GameRuleSet};
 #[cfg(test)]
@@ -22,12 +23,11 @@ use crate::{
     gamerules::Assignment,
     global::Global,
     inbound::PlayerId,
-    region::Region,
 };
 
 pub(crate) fn query(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -49,7 +49,7 @@ pub(crate) fn query(
 
 pub(crate) fn set(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

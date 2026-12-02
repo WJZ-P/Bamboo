@@ -6,6 +6,7 @@ use mc_bamboo_command::{Coordinates, NodeKind, ParsedCommand, Value};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -21,7 +22,7 @@ use crate::{
 /// 查询当前难度。根节点可执行，官方 `sendSuccess(..., false)`。
 pub(crate) fn query_difficulty(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -81,7 +82,7 @@ pub(crate) fn set_difficulty(
 /// 组件，不广播给其他 OP。
 pub(crate) fn seed(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -110,7 +111,7 @@ pub(crate) fn seed(
 /// online player; `force-gamemode` comes from `server.properties` and is off by default.
 pub(crate) fn default_gamemode(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -195,7 +196,7 @@ fn block_pos(coords: Coordinates, source: source::Source) -> BlockPos {
 /// `/setworldspawn`：世界出生点，改动时按官方广播 `set_default_spawn_position`。
 pub(crate) fn set_world_spawn(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -219,7 +220,7 @@ pub(crate) fn set_world_spawn(
 /// 官方 `CommandResponseTracker` 按目标人数选 single/multiple 的反馈。
 pub(crate) fn spawnpoint(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -278,7 +279,7 @@ fn spawn_args(spawn: RespawnData) -> [TranslateArg; 6] {
 /// 四个难度字面量共用的入口，难度从命令树的字面量名字查出来。
 pub(crate) fn difficulty_literal(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

@@ -17,6 +17,7 @@ use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_data::registries::mob_effect;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -60,7 +61,7 @@ fn display(effect: i32) -> Component {
 }
 
 fn targets(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<Vec<Target>, CommandFail> {
@@ -104,7 +105,7 @@ fn report(
 /// `effect give <targets> <effect> [seconds 1..1000000] [amplifier] [hideParticles]`。
 pub(crate) fn give(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -115,7 +116,7 @@ pub(crate) fn give(
 /// 官方的 `infinite` 分支给 `-1` 秒（`computeDurationInTicks` 直接返回 `-1`）。
 pub(crate) fn give_infinite(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -124,7 +125,7 @@ pub(crate) fn give_infinite(
 
 fn run_give(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
     infinite: bool,
@@ -150,6 +151,10 @@ fn run_give(
     let mut successes = 0;
     let mut only_name = None;
     for target in &targets {
+        // 在目标自己所在的维度里加效果（粒子、给旁观者的包都在那里）。
+        // Apply the effect in the target's own dimension (particles and packets to
+        // onlookers happen there).
+        let region = region.region_of(*target);
         let ok = match *target {
             Target::Player(id) => crate::player_effects::give(
                 region,
@@ -198,7 +203,7 @@ fn run_give(
 /// `effect clear [targets] [effect]`。
 pub(crate) fn clear(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -219,6 +224,7 @@ pub(crate) fn clear(
     let mut successes = 0;
     let mut only_name = None;
     for target in &targets {
+        let region = region.region_of(*target);
         let ok = match *target {
             Target::Player(id) => crate::player_effects::clear(region, id, effect),
             Target::World(uid) => {

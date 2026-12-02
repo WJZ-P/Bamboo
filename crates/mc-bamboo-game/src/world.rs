@@ -3971,8 +3971,8 @@ impl World {
                 // the block under a target, need the whole world; the rest only
                 // borrow players (plan 4.5).
                 let borrow = command::borrow::plan_borrow(&self.islands, island, player, &command);
-                self.with_players(island, borrow, |port, region| {
-                    command::on_player_command(port, region, player, &command, signed.as_ref());
+                self.with_players_world(island, borrow, |port, world| {
+                    command::on_player_command(port, world, player, &command, signed.as_ref());
                 });
                 return;
             }
@@ -4489,9 +4489,7 @@ impl World {
             } else {
                 Borrow::PlayersOf(Vec::new())
             };
-            self.on_master(id, borrow, |global, region| {
-                crate::global_port::apply_all(global, region, effects);
-            });
+            self.land_effects(id, borrow, effects);
         }
         if self.hybrid() {
             self.flush_held_writes(false);
@@ -5333,6 +5331,11 @@ fn function_phase(global: &mut Global, region: &mut Region) {
     crate::datapack::tick(global, region);
 }
 
+#[path = "world/command_dims.rs"]
+mod command_dims;
+#[cfg(test)]
+#[path = "world/command_dims_tests.rs"]
+mod command_dims_tests;
 #[cfg(test)]
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;

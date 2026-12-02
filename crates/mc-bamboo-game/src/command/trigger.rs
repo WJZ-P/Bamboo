@@ -14,6 +14,7 @@ use std::{cell::RefCell, sync::Arc};
 use mc_bamboo_command::{ParsedCommand, Value, argument::matches_sub_str};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -88,7 +89,7 @@ enum Action {
 
 pub(crate) fn simple(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -97,7 +98,7 @@ pub(crate) fn simple(
 
 pub(crate) fn add(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -107,7 +108,7 @@ pub(crate) fn add(
 
 pub(crate) fn set(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

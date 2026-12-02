@@ -45,7 +45,7 @@ Context {
     yaw, pitch: f32,         // getRotation()
     anchor: EntityAnchor,    // feet | eyes
     entity: Option<Target>,  // getEntity()：as 改变它，at 不改变
-    dimension: &str          // 只有 minecraft:overworld；in 其它维度直接失败
+    dim: DimId               // getLevel()：in 换成那个维度，at 换成目标实体所在的维度
     permission: u8,          // 原始来源的权限，链上所有解析都用它
 }
 ```
@@ -55,7 +55,10 @@ Context {
   **不**改 `entity`。`positioned as` / `rotated as` 同理分别只改位置/朝向。
 - `anchored eyes` 影响 `facing entity` 的起点（`CommandSourceStack.getPosition`
   在官方里随 anchor 变）；实现把 `anchor` 单独保存，`facing` 计算时按 anchor 加眼高。
-- `in` 只允许 `minecraft:overworld`；其它维度报 `argument.dimension.invalid`。
+- `in` 按官方 `CommandSourceStack.withLevel` 换维度，x、z 乘 `getTeleportationScale(旧, 新)`；
+  `at` 换成目标实体所在的维度（官方 `withLevel(entity.level())`），`positioned as` / `rotated as`
+  不换维度。链上每一步、链尾命令和 `store` 的写回都在这个分支的维度里做
+  （`CommandWorld::with_dim`，多维度设计稿第 10 节）。
 - 分叉：`as` / `at` / `facing entity` / `rotated as` / `positioned as` /
   `if entity`（多目标时按官方分叉）会把一个 `Context` 展开成多个；其余步骤一对一。
   分叉的顺序就是 `EntitySelector` 解析出来的顺序，条件为假时该分支被丢弃。
@@ -74,7 +77,7 @@ Context {
   用 `NbtPath::get` 判路径有没有命中；和 `/data` 共用一套数据源。
 - `if/unless biome`：位置按官方 `getLoadedBlockPos`（没加载报 `argument.pos.unloaded`，高度出界报
   `argument.pos.outofworld`），再比单个群系或 `#标签`。参数在解析期查注册表和标签表。
-- `if/unless dimension`：只有主世界为真；下界、末地为假；其它名字报 `argument.dimension.invalid`。
+- `if/unless dimension`：和分支所在的维度比；三个原版维度以外的名字报 `argument.dimension.invalid`。
 - `if/unless loaded`：区块已加载并且 `TickLevels::chunk_ticks_entities`（官方
   `getFullStatus() == ENTITY_TICKING`，即 `ChunkLevel.fullStatus` 里票等级 ≤ 31，加
   `areEntitiesLoaded`）。
@@ -234,7 +237,9 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
 
 ## 7. 已知差异
 
-- 只有主世界，`in` 其它维度明确失败。
+- 命令看得到三个维度（`command/command_world.rs` 的 `CommandWorld`）：主控上执行时每个维度
+  各借一份，岛上只有这个岛的维度。岛线程上的函数碰到没借到的维度时，整条链尾交给主控，
+  交回时落地（晚 ≤ 1 刻）；没有岛的维度在主控上是一份空的 `Region`（区块都没加载）。
 - 游戏没有玩家最近攻击者、掉落物抛出者、船拴绳等关系数据；`on` 不会加载命令上下文以外的实体。
   非生物实体的眼高读生成器导出的 `EntityDimensions.eyeHeight`（官方 `EntityType.Builder.eyeHeight`）。未建模实体不能召唤，部分非生物仍从存档模型构造。
 - 具名 `SlotSource`、内联过滤/变换/嵌套容器/其他上下文来源未接；物品参数只支持通配符、物品和标签。
@@ -246,7 +251,7 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
   群系取样跨到未交付邻列时暂不回退到生成器。
 - `/data` 的 `modify ... string|compute` 和 int/float provider 变体：命令树完整注册，
   执行时明确报 `command.exception`（官方没有「暂不支持」的统一翻译键）。
-- `if predicate` 只支持内联条件；`in` 需要多维度，解析照常、执行时明确报错。
+- `if predicate` 只支持内联条件。
 - `if blocks` 仍不比较方块实体（官方比类型、组件和 `saveCustomOnly`）。
 - 常见的方块实体类型（箱子、木桶、告示牌、讲台、熔炉类、漏斗、发射器、投掷器等）
   已接游戏层运行时表和 `archive::create_block_entity` 工厂；未建模的存档键仍报

@@ -33,6 +33,7 @@ mod bossbar;
 mod catalog;
 mod class;
 mod clone;
+pub(crate) mod command_world;
 pub(crate) mod console;
 mod damage;
 pub(crate) mod data;
@@ -80,10 +81,13 @@ mod tag;
 mod team;
 mod teleport;
 
+pub(crate) use command_world::CommandWorld;
 pub(crate) use teleport::{
-    place_player, place_player_at_respawn, snap_player, teleport_keeping_rotation,
+    place_player, place_player_at_respawn, snap_player, teleport_keeping_rotation_into,
 };
 pub(crate) use world_border::format_fixed as java_fixed;
+#[cfg(feature = "oracle-samples")]
+pub(crate) mod dims_replay;
 mod nbt_visitor;
 mod text;
 mod time;
@@ -129,7 +133,7 @@ use crate::{
 /// A global command's function (island plan 4.4): it takes the authoritative
 /// `Global` and runs only on the master.
 pub(crate) type CommandFn =
-    fn(&mut Global, &mut Region, PlayerId, &ParsedCommand) -> Result<(), CommandFail>;
+    fn(&mut Global, &mut CommandWorld<'_>, PlayerId, &ParsedCommand) -> Result<(), CommandFail>;
 
 /// 只动本岛和可能跨岛的命令（4.4）的函数：在岛上当场执行，对全局状态的写经
 /// [`GlobalPort`]，读全局状态读快照。
@@ -137,8 +141,12 @@ pub(crate) type CommandFn =
 /// The function of an island-local or possibly cross-island command (4.4): it
 /// runs on the island at once, writes global state through [`GlobalPort`], and
 /// reads it from the snapshot.
-pub(crate) type IslandFn =
-    fn(&mut GlobalPort<'_>, &mut Region, PlayerId, &ParsedCommand) -> Result<(), CommandFail>;
+pub(crate) type IslandFn = fn(
+    &mut GlobalPort<'_>,
+    &mut CommandWorld<'_>,
+    PlayerId,
+    &ParsedCommand,
+) -> Result<(), CommandFail>;
 
 /// 一个可执行节点的动作。下标是命令树节点的 ID。
 ///
@@ -238,7 +246,7 @@ pub(crate) fn send_session(links: &mut Links, id: PlayerId, level: u8, entity_id
 /// (island plan 4.4), which the direct implementation also runs at once.
 pub(crate) fn on_player_command(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     command: &str,
     signed: Option<&SignedCommand>,
@@ -306,7 +314,7 @@ pub(crate) fn on_player_command(
 /// Run a parsed command: island commands at once, global ones through `port`.
 pub(crate) fn run(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     command: &str,
     parsed: ParsedCommand,
@@ -321,7 +329,7 @@ pub(crate) fn run(
             Ok(()) => {}
             Err(failure) => feedback::report(region, source, command, &failure),
         },
-        Some(Action::Global(action)) => port.submit(
+        Some(Action::Global(action)) => port.submit_in(
             region,
             GlobalEffect::Command {
                 source,
@@ -347,7 +355,26 @@ pub(crate) fn run(
 /// at hand-back (user decision 2026-11-28, item 1), which counts as success here.
 pub(crate) fn run_compiled(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    parsed: &ParsedCommand,
+    action: Option<Action>,
+) -> Result<(), CommandFail> {
+    // 只碰玩家的命令在主控上借了几个维度时合池：别的维度的玩家临时并进当前维度那一份。
+    // Player-only commands run pooled when the master lent several dimensions: the other
+    // dimensions' players join the current share for the duration.
+    if class::pools(&parsed.input) {
+        return region.pooled(|region| run_compiled_here(port, region, source, parsed, action));
+    }
+    run_compiled_here(port, region, source, parsed, action)
+}
+
+/// [`run_compiled`] 的主体：在当前那一份上执行。
+///
+/// The body of [`run_compiled`]: run on the current share.
+fn run_compiled_here(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
     action: Option<Action>,
@@ -383,6 +410,32 @@ pub(crate) fn run_compiled(
     }
 }
 
+/// 主控上执行一条在岛上排给它的命令（不论本岛类还是全局类）：动作按解析结果重新查，用直接
+/// 端口执行。岛上的函数碰到没有借到的维度时把链尾整条交给主控（见 `execute`）。
+///
+/// Run on the master a command an island queued for it (island or global alike): the
+/// action is looked up again from the parse and run on the direct port. An island's
+/// function hands the whole tail to the master when it reaches a dimension it did not
+/// have (see `execute`).
+pub(crate) fn run_resolved(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<(), CommandFail> {
+    let action = commands()
+        .actions
+        .get(parsed.action)
+        .and_then(|action| *action);
+    run_compiled(
+        &mut GlobalPort::Direct(global),
+        region,
+        source,
+        parsed,
+        action,
+    )
+}
+
 /// 排队实现下的一条全局类命令（岛在自己的线程上跑函数，或者测试里的排队端口）：
 ///
 /// - 只动计分板 / 命令存储的（`scoreboard`、`team`、`trigger`、目标是存储的 `data`）先在
@@ -410,7 +463,7 @@ pub(crate) fn run_compiled(
 /// islands a source without an executing entity is kept by the primary island only.
 fn run_queued(
     queue: &mut Vec<GlobalEffect>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
     action: CommandFn,
@@ -482,7 +535,7 @@ pub(crate) fn touches_only_shared(parsed: &ParsedCommand) -> bool {
 /// Run a non-player command through the shared command tree with the source's permissions.
 pub(crate) fn run_prefixed(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     line: &str,
 ) {
@@ -511,7 +564,7 @@ pub(crate) fn run_prefixed(
 /// by then the master could no longer find the command block.
 pub(crate) fn run_block_command(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     line: &str,
 ) {
@@ -631,7 +684,13 @@ pub(crate) fn on_command_public_feedback(
     out: &mut Vec<String>,
 ) {
     let before = crate::chat::oracle_feedback::len();
-    on_player_command(&mut GlobalPort::Direct(global), region, id, command, None);
+    on_player_command(
+        &mut GlobalPort::Direct(global),
+        &mut CommandWorld::single(region),
+        id,
+        command,
+        None,
+    );
     *out = crate::chat::oracle_feedback::from(before)
         .iter()
         .map(decompose_component)
@@ -645,7 +704,13 @@ pub(crate) fn on_command_public(
     id: PlayerId,
     command: &str,
 ) {
-    on_player_command(&mut GlobalPort::Direct(global), region, id, command, None);
+    on_player_command(
+        &mut GlobalPort::Direct(global),
+        &mut CommandWorld::single(region),
+        id,
+        command,
+        None,
+    );
 }
 
 /// 单元测试用：按 `BAMBOO_TEST_GLOBAL_PORT` 选直接或排队实现执行一条玩家命令；
@@ -664,18 +729,24 @@ pub(crate) fn on_command(
 ) {
     match crate::global_port::PortMode::default_for_world() {
         crate::global_port::PortMode::Direct => {
-            on_player_command(&mut GlobalPort::Direct(global), region, id, command, signed);
+            on_player_command(
+                &mut GlobalPort::Direct(global),
+                &mut CommandWorld::single(region),
+                id,
+                command,
+                signed,
+            );
         }
         crate::global_port::PortMode::Queued => {
             let mut queue = Vec::new();
             on_player_command(
                 &mut GlobalPort::Queued(&mut queue),
-                region,
+                &mut CommandWorld::single(region),
                 id,
                 command,
                 signed,
             );
-            crate::global_port::apply_all(global, region, queue);
+            crate::global_port::apply_all(global, &mut CommandWorld::single(region), queue);
         }
     }
 }
@@ -921,7 +992,7 @@ fn view_node(node: &OwnedNode) -> CommandNode<'_> {
 /// Permission level of a command source. The console source is always 4
 /// (official `LevelBasedPermissionSet.OWNER`); players use their level, missing ones
 /// fall back to `permission::ALL`.
-fn level_of(region: &Region, id: PlayerId) -> u8 {
+fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     source::level(region, id)
 }
 
@@ -1005,7 +1076,7 @@ mod tests {
         const MEMBERS: [&str; 3] = ["scoreboard", "scoreboard_mut", "command_storage"];
         // 跨文件接 `global` 的函数，都在上面被扫的文件里。
         // Functions taking `global` across files, all inside the scanned files above.
-        const ACROSS: [&str; 2] = ["read", "write"];
+        const ACROSS: [&str; 4] = ["read", "write", "read_in", "write_in"];
         let mut checked = 0;
         for (name, text) in FILES {
             let body = text.split("#[cfg(test)]\nmod tests").next().unwrap_or(text);

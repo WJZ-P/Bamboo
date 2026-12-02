@@ -21,6 +21,7 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -29,7 +30,6 @@ use crate::{
     global::Global,
     inbound::PlayerId,
     links::encode_frames,
-    region::Region,
 };
 
 /// 官方失败消息里的 `5.999997E7F`，是 float 而不是 double。
@@ -39,31 +39,31 @@ const MAX_SIZE_FLOAT: f32 = 59_999_968.0;
 
 pub(crate) fn add(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let distance = double_arg(parsed, "distance")?;
-    let target = global.world_border().size() + distance;
+    let target = global.world_border_of(region.current()).size() + distance;
     set_size(global, region, id, target, 0)
 }
 
 pub(crate) fn add_time(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let distance = double_arg(parsed, "distance")?;
     let time = time_arg(parsed, "time")?;
-    let target = global.world_border().size() + distance;
-    let ticks = global.world_border().lerp_time() + i64::from(time);
+    let target = global.world_border_of(region.current()).size() + distance;
+    let ticks = global.world_border_of(region.current()).lerp_time() + i64::from(time);
     set_size(global, region, id, target, ticks)
 }
 
 pub(crate) fn set(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -73,7 +73,7 @@ pub(crate) fn set(
 
 pub(crate) fn set_time(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -85,12 +85,12 @@ pub(crate) fn set_time(
 /// 官方 `WorldBorderCommand.setSize`。
 fn set_size(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     distance: f64,
     ticks: i64,
 ) -> Result<(), CommandFail> {
-    let current = global.world_border().size();
+    let current = global.world_border_of(region.current()).size();
     if current == distance {
         return Err(fail("commands.worldborder.set.failed.nochange"));
     }
@@ -107,7 +107,7 @@ fn set_size(
     if ticks > 0 {
         let game_time = global.time().0;
         let event = global
-            .world_border_mut()
+            .world_border_of_mut(region.current())
             .lerp_size_between(current, distance, ticks, game_time);
         apply(global, region, event);
         let seconds = format_seconds(ticks);
@@ -123,7 +123,9 @@ fn set_size(
             true,
         );
     } else {
-        let event = global.world_border_mut().set_size(distance);
+        let event = global
+            .world_border_of_mut(region.current())
+            .set_size(distance);
         apply(global, region, event);
         feedback::success(
             region,
@@ -140,7 +142,7 @@ fn set_size(
 
 pub(crate) fn center(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -155,7 +157,7 @@ pub(crate) fn center(
         f64::from(x.get(source.x) as f32),
         f64::from(z.get(source.z) as f32),
     );
-    let border = global.world_border();
+    let border = global.world_border_of(region.current());
     if border.center_x() == x && border.center_z() == z {
         return Err(fail("commands.worldborder.center.failed"));
     }
@@ -165,7 +167,9 @@ pub(crate) fn center(
             [MAX_CENTER_COORDINATE.into()],
         ));
     }
-    let event = global.world_border_mut().set_center(x, z);
+    let event = global
+        .world_border_of_mut(region.current())
+        .set_center(x, z);
     apply(global, region, event);
     feedback::success(
         region,
@@ -184,16 +188,16 @@ pub(crate) fn center(
 
 pub(crate) fn damage_amount(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let amount = float_arg(parsed, "damagePerBlock")?;
-    if global.world_border().damage_per_block() == f64::from(amount) {
+    if global.world_border_of(region.current()).damage_per_block() == f64::from(amount) {
         return Err(fail("commands.worldborder.damage.amount.failed"));
     }
     let event = global
-        .world_border_mut()
+        .world_border_of_mut(region.current())
         .set_damage_per_block(f64::from(amount));
     apply(global, region, event);
     feedback::success(
@@ -213,15 +217,17 @@ pub(crate) fn damage_amount(
 
 pub(crate) fn damage_buffer(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let distance = float_arg(parsed, "distance")?;
-    if global.world_border().safe_zone() == f64::from(distance) {
+    if global.world_border_of(region.current()).safe_zone() == f64::from(distance) {
         return Err(fail("commands.worldborder.damage.buffer.failed"));
     }
-    let event = global.world_border_mut().set_safe_zone(f64::from(distance));
+    let event = global
+        .world_border_of_mut(region.current())
+        .set_safe_zone(f64::from(distance));
     apply(global, region, event);
     feedback::success(
         region,
@@ -240,11 +246,11 @@ pub(crate) fn damage_buffer(
 
 pub(crate) fn get(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let size = global.world_border().size();
+    let size = global.world_border_of(region.current()).size();
     feedback::success(
         region,
         id,
@@ -259,15 +265,17 @@ pub(crate) fn get(
 
 pub(crate) fn warning_distance(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let distance = int_arg(parsed, "distance")?;
-    if global.world_border().warning_blocks() == distance {
+    if global.world_border_of(region.current()).warning_blocks() == distance {
         return Err(fail("commands.worldborder.warning.distance.failed"));
     }
-    let event = global.world_border_mut().set_warning_blocks(distance);
+    let event = global
+        .world_border_of_mut(region.current())
+        .set_warning_blocks(distance);
     apply(global, region, event);
     feedback::success(
         region,
@@ -284,15 +292,17 @@ pub(crate) fn warning_distance(
 
 pub(crate) fn warning_time(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let ticks = time_arg(parsed, "time")?;
-    if global.world_border().warning_time() == ticks {
+    if global.world_border_of(region.current()).warning_time() == ticks {
         return Err(fail("commands.worldborder.warning.time.failed"));
     }
-    let event = global.world_border_mut().set_warning_time(ticks);
+    let event = global
+        .world_border_of_mut(region.current())
+        .set_warning_time(ticks);
     apply(global, region, event);
     feedback::success(
         region,
@@ -380,9 +390,10 @@ pub(crate) fn format_fixed(value: f64, digits: usize) -> String {
 ///
 /// After a border change: publish the snapshot, then broadcast the packet that
 /// `BorderChangeListener` would send.
-fn apply(global: &mut Global, region: &mut Region, event: BorderEvent) {
+fn apply(global: &mut Global, region: &mut CommandWorld<'_>, event: BorderEvent) {
+    let dim = region.current();
     global.publish(region);
-    let border = global.world_border();
+    let border = global.world_border_of(dim);
     let frames = match event {
         BorderEvent::SetSize { .. } => encode_frames(&SetBorderSize {
             size: border.lerp_target(),
@@ -407,7 +418,30 @@ fn apply(global: &mut Global, region: &mut Region, event: BorderEvent) {
         // Vanilla's listeners for these two do nothing.
         BorderEvent::SetDamagePerBlock { .. } | BorderEvent::SetSafeZone { .. } => return,
     };
-    region.links.broadcast(&frames);
+    // 官方 `PlayerList.addWorldborderListener` 只发给这个维度的玩家
+    // （`broadcastAll(packet, level.dimension())`）。
+    // Official `PlayerList.addWorldborderListener` sends to this dimension's players only
+    // (`broadcastAll(packet, level.dimension())`).
+    let ids: Vec<PlayerId> = region
+        .players
+        .keys()
+        .copied()
+        .filter(|&id| region.player_dim(id) == dim)
+        .collect();
+    for id in ids {
+        region.links.send_frames(id, &frames);
+    }
+    // 同一个维度、不在主控手里的岛上的玩家：那个岛落地时自己发（别的维度那一份跳过）。
+    // Players of this dimension on islands away from the master: the island sends it
+    // when it lands (other dimensions' shares skip it).
+    region.links.fan_out(|| {
+        let frames: std::sync::Arc<[u8]> = frames.into();
+        std::sync::Arc::new(move |region: &mut crate::region::Region| {
+            if region.dim == dim {
+                region.links.broadcast(&frames);
+            }
+        })
+    });
 }
 
 fn double_arg(parsed: &ParsedCommand, name: &str) -> Result<f64, CommandFail> {

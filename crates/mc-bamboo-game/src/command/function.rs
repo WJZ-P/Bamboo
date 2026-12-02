@@ -11,6 +11,7 @@ use mc_bamboo_core::BlockPos;
 use mc_bamboo_nbt::{NbtPath, Tag};
 use mc_bamboo_protocol::text::Component;
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         self, commands,
@@ -120,7 +121,11 @@ fn type_name(tag: &Tag) -> &'static str {
 ///
 /// The data source of `with block|entity|storage <source>`. All three name their
 /// argument `source`; the value's type tells them apart.
-fn data_target(region: &Region, id: PlayerId, value: &Value) -> Result<Source, CommandFail> {
+fn data_target(
+    region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
+    value: &Value,
+) -> Result<Source, CommandFail> {
     let mut target = Source {
         kind: Kind::Storage,
         block: None,
@@ -252,7 +257,7 @@ fn queue(
 /// Official `FunctionCommand.FunctionCustomExecutor.runGuarded`.
 pub(crate) fn function(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -342,7 +347,7 @@ pub(crate) fn function(
 /// Official `ReturnCommand.ReturnValueCustomExecutor`.
 pub(crate) fn return_value(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     _id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -359,7 +364,7 @@ pub(crate) fn return_value(
 /// Official `ReturnCommand.ReturnFailCustomExecutor`.
 pub(crate) fn return_fail(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     _id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -386,7 +391,7 @@ fn returned(region: &mut Region, success: bool, value: i32) {
 /// frame, then run the command after `run` in return mode.
 pub(crate) fn return_run(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -441,7 +446,7 @@ pub(crate) fn return_run(
 /// literal).
 pub(crate) fn schedule_replace(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -453,7 +458,7 @@ pub(crate) fn schedule_replace(
 /// Official `ScheduleCommand.schedule` with `append`.
 pub(crate) fn schedule_append(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -510,7 +515,7 @@ fn schedule_function(
 /// Official `ScheduleCommand.remove`.
 pub(crate) fn schedule_clear(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
