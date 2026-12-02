@@ -146,6 +146,9 @@ pub(crate) enum GlobalEffect {
     ///
     /// Framed-map 10-tick broadcast triggered by an item frame's `ServerEntity.tickCount`.
     FramedMapTick(crate::map::FramedMapTickEffect),
+    /// 磁石 POI 变化和待查询的远处位置。
+    /// Lodestone changes and the remote positions to check.
+    Lodestones(crate::lodestone::Changes),
 }
 
 impl GlobalEffect {
@@ -157,7 +160,10 @@ impl GlobalEffect {
     pub(crate) fn needs_other_players(&self) -> bool {
         !matches!(
             self,
-            Self::WanderingTraderData(_) | Self::MapTick(_) | Self::FramedMapTick(_)
+            Self::WanderingTraderData(_)
+                | Self::MapTick(_)
+                | Self::FramedMapTick(_)
+                | Self::Lodestones(_)
         )
     }
 }
@@ -551,6 +557,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::MapTick(effect) => {
             crate::map::apply_map_tick(global, region, effect);
         }
+        GlobalEffect::Lodestones(changes) => global.lodestones.apply(region.dim, changes),
         GlobalEffect::FramedMapTick(effect) => {
             crate::map::apply_framed_map_tick(global, region, effect);
         }

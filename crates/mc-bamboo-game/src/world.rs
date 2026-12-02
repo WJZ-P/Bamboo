@@ -3055,6 +3055,10 @@ impl World {
         let latency_here =
             detached || self.islands.several() || !self.master.dim_transits.credits.is_empty();
         self.hand_back();
+        self.master
+            .global
+            .lodestones
+            .poll(&self.islands, &self.master.host);
         // 官方 `ServerLevel.tick` 开头读的是上一刻末尾的 `SleepStatus` 和
         // `sleepCounter`；这里把全部已交回岛的计数汇总，下一刻开头用。
         //
@@ -5052,6 +5056,7 @@ fn run_island_players(
             _ => GlobalPort::Queued(&mut island.effects),
         };
         crate::map::tick(&mut port, &mut island.region);
+        crate::lodestone::tick(&mut port, &mut island.region);
     }
 
     let region = &mut island.region;

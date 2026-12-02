@@ -833,6 +833,11 @@ impl Level for RegionLevel<'_> {
             // Bamboo 单世界线程、多岛并行，这里同刻顺序应用（文档里记的已知差异）。
             let old = previous.map_or(mc_bamboo_data::blocks::VOID_AIR, |old| old.0);
             self.poi.on_block_state_change(pos, old, state.0);
+            if (old == blocks::LODESTONE) != (state.0 == blocks::LODESTONE) {
+                self.changes
+                    .lodestones
+                    .insert(pos, state.0 == blocks::LODESTONE);
+            }
         }
         // 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了。
         // 区块里那份 `getUpdateTag` 由 `Chunk::set_block` 自己丢。

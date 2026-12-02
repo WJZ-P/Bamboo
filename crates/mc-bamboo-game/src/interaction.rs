@@ -83,6 +83,7 @@ impl Default for BlockPrediction {
 #[derive(Debug, Default)]
 pub(crate) struct BlockChanges {
     pub(crate) changed: Vec<BlockPos>,
+    pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
 }
 
 /// `use_item_on` 的内容，字段的含义见 [`PlayRequest::UseItemOn`](mc_bamboo_protocol::packet::play::PlayRequest::UseItemOn)。

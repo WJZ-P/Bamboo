@@ -3597,7 +3597,7 @@ fn clicking_lodestone_binds_one_compass() {
         (GameMode::Creative, 3, 3),
     ] {
         let (mut server, client) = settled();
-        set_block(&mut server, ABOVE, blocks::LODESTONE);
+        set_lodestone(&mut server, blocks::LODESTONE);
         let player = player_mut(&mut server, &client);
         player.game_mode = game_mode;
         let hand_slot = player.inventory.hand_slot(Hand::Main);
@@ -3695,4 +3695,62 @@ fn brushing_completes_both_archaeology_blocks_on_the_tenth_stroke() {
                 && entity.position == Vec3::new(10.5, -59.375, 8.5)
         }));
     }
+}
+
+fn set_lodestone(server: &mut Harness, state: u32) {
+    let (mut level, ticks) = server.region().block_level();
+    mc_bamboo_blocks::World::new(&mut level, ticks).set_block_and_update(ABOVE, BlockState(state));
+}
+
+#[test]
+fn lodestone_compass_loses_only_its_target_after_the_poi_is_removed() {
+    use mc_bamboo_protocol::components::{ComponentPatch, PatchEntry, value::GlobalPos};
+
+    let (mut server, client) = settled();
+    set_lodestone(&mut server, blocks::LODESTONE);
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    player_mut(&mut server, &client).inventory.slots[36] = ItemStack::new(items::COMPASS, 1);
+    click_top(&server, &client, ABOVE, 1);
+    server.tick();
+    let bound = server.player(&client).inventory.held(Hand::Main).clone();
+    let patch = ComponentPatch::from_opaque(&bound).unwrap();
+    assert!(matches!(
+        patch.get(kinds::LODESTONE_TRACKER),
+        Some(ComponentValue::LodestoneTracker { target: Some(target), tracked: true })
+            if target.pos == ABOVE
+    ));
+    let with_target = |dimension: &str, tracked| {
+        let mut stack = bound.clone();
+        let mut patch = patch.clone();
+        patch.put(
+            kinds::LODESTONE_TRACKER,
+            PatchEntry::Set(ComponentValue::LodestoneTracker {
+                target: Some(GlobalPos {
+                    dimension: dimension.to_owned(),
+                    pos: ABOVE,
+                }),
+                tracked,
+            }),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+        stack
+    };
+    let untracked = with_target("minecraft:overworld", false);
+    let other_dim = with_target("minecraft:the_nether", true);
+    player_mut(&mut server, &client).inventory.slots[9] = untracked.clone();
+    player_mut(&mut server, &client).inventory.slots[10] = other_dim.clone();
+    set_lodestone(&mut server, blocks::AIR);
+    server.tick();
+    let inventory = &server.player(&client).inventory;
+    assert_eq!(
+        ComponentPatch::from_opaque(inventory.held(Hand::Main))
+            .unwrap()
+            .get(kinds::LODESTONE_TRACKER),
+        Some(&ComponentValue::LodestoneTracker {
+            target: None,
+            tracked: true
+        })
+    );
+    assert_eq!(inventory.slots[9], untracked);
+    assert_eq!(inventory.slots[10], other_dim);
 }

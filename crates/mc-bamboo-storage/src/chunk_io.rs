@@ -34,7 +34,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mc_bamboo_core::{ChunkPos, DimId};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
 
 use crate::{
     anvil::{RegionCompression, RegionFile, RegionPos, open_region},
@@ -103,6 +103,12 @@ enum Request {
         pos: ChunkPos,
         task_id: u64,
         generation: u64,
+    },
+    CheckPoi {
+        pos: BlockPos,
+        kind: mc_bamboo_world::poi::PoiType,
+        height: mc_bamboo_world::LevelHeight,
+        done: Sender<Result<bool, String>>,
     },
     /// 三份文件按 `region/`、`entities/`、`poi/` 的顺序各自处理。
     /// The three files in `region/`, `entities/`, `poi/` order.
@@ -449,6 +455,24 @@ impl ChunkIo {
             task_id,
             generation,
         });
+    }
+
+    /// 异步检查一处盘上的 POI，在此前的写请求落盘后处理。
+    /// Check a saved POI asynchronously, after earlier writes.
+    pub fn check_poi(
+        &self,
+        pos: BlockPos,
+        kind: mc_bamboo_world::poi::PoiType,
+        height: mc_bamboo_world::LevelHeight,
+    ) -> Receiver<Result<bool, String>> {
+        let (done, result) = mpsc::channel();
+        self.send_request(Request::CheckPoi {
+            pos,
+            kind,
+            height,
+            done,
+        });
+        result
     }
 
     /// 提交一个写请求。`chunk` / `entities` / `poi` 为 `None` 表示删掉对应
@@ -1121,6 +1145,31 @@ impl Worker {
         let mut stop = false;
         let outcome = catch_unwind(AssertUnwindSafe(|| match request {
             Request::DropSnapshot { .. } | Request::PauseForTest { .. } => {}
+            Request::CheckPoi {
+                pos,
+                kind,
+                height,
+                done,
+            } => {
+                let result = (|| {
+                    let Some(bytes) = read_cell(&mut self.cache, &self.dir, 2, pos.chunk())? else {
+                        return Ok(false);
+                    };
+                    let (_, entries) = mc_bamboo_nbt::read_named(
+                        &bytes,
+                        mc_bamboo_nbt::Accounter::uncompressed_quota(),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let chunk =
+                        crate::poi_nbt::decode_in(&mc_bamboo_nbt::Tag::Compound(entries), height)
+                            .map_err(|error| error.to_string())?;
+                    Ok(chunk.sections.iter().any(|(y, section)| {
+                        *y == pos.y >> 4
+                            && section.get(pos).is_some_and(|record| record.kind == kind)
+                    }))
+                })();
+                let _ = done.send(result);
+            }
             Request::Read { .. } | Request::Write { .. } => {
                 unreachable!("读和写不走这里")
             }
@@ -2254,6 +2303,40 @@ mod tests {
             r,
             Reply::Read { poi: Some(bytes), .. } if bytes == b"poi-nbt"
         )));
+        io.close();
+    }
+
+    #[test]
+    fn lodestone_poi_check_reads_just_the_saved_poi_after_pending_writes() {
+        use mc_bamboo_world::{
+            LevelHeight,
+            poi::{PoiSection, poi_for_state},
+        };
+
+        let temp = TempDir::new("lodestone-poi");
+        let dir = WorldDir::new(&temp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let pos = BlockPos::new(-15, -45, 35);
+        let kind = poi_for_state(mc_bamboo_data::blocks::LODESTONE).unwrap();
+        let mut section = PoiSection::empty();
+        section.add(pos, kind);
+        let root = crate::poi_nbt::encode(&[(pos.y >> 4, &section)]);
+        let mut bytes = Vec::new();
+        mc_bamboo_nbt::write_named("", &root, &mut bytes);
+        io.submit_write_with_poi(pos.chunk(), 1, None, None, Some(bytes));
+        let result = io.check_poi(pos, kind, LevelHeight::OVERWORLD);
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(true)
+        );
+
+        io.submit_write_with_poi(pos.chunk(), 2, None, None, None);
+        let result = io.check_poi(pos, kind, LevelHeight::OVERWORLD);
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(false)
+        );
         io.close();
     }
 

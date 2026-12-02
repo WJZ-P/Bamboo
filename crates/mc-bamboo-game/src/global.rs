@@ -244,6 +244,7 @@ pub(crate) struct Global {
     /// The one server-wide map index and map data store (`data/minecraft/maps/`).
     /// Shared with [`GlobalView`]; each map is copy-on-write via `Arc`.
     maps: Arc<crate::map::MapStore>,
+    pub(crate) lodestones: crate::lodestone::Cache,
     /// 全服一份的自定义 Boss 栏。不写存档。
     ///
     /// The one set of custom boss bars for the whole server. Never saved.
@@ -456,6 +457,7 @@ impl Default for Global {
             empty_time: PerDim::default(),
             scoreboard: Arc::default(),
             maps: Arc::default(),
+            lodestones: crate::lodestone::Cache::default(),
             boss_bars: crate::scoreboard::BossBars::default(),
             world_border: PerDim::default(),
             #[cfg(test)]
@@ -741,6 +743,7 @@ impl Global {
             has_ops: !self.admin.ops.is_empty(),
             scoreboard: Arc::clone(&self.scoreboard),
             maps: Arc::clone(&self.maps),
+            lodestones: Arc::clone(&self.lodestones.facts[dim]),
             wandering_trader_data: self.wandering_trader_data,
             data: Arc::clone(&self.packs.data),
             functions_on_islands: self.functions_on_islands,
@@ -1224,6 +1227,7 @@ pub(crate) struct GlobalView {
     pub(crate) scoreboard: Arc<Scoreboard>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,
+    pub(crate) lodestones: Arc<crate::lodestone::Facts>,
     /// 全服的 `WanderingTraderData`，写盘时用。
     pub(crate) wandering_trader_data:
         mc_bamboo_blocks::entity::mob::wandering_trader_spawner::WanderingTraderData,
