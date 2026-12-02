@@ -1601,7 +1601,7 @@ fn a_dispenser_spawns_a_mob_from_the_spawn_egg_and_posts_entity_place() {
     patch.put(
         kinds::ENTITY_DATA,
         PatchEntry::Set(ComponentValue::EntityData(TypedEntityData {
-            kind: entity_type::ENDER_DRAGON,
+            kind: entity_type::GIANT,
             tag: Vec::new(),
         })),
     );
