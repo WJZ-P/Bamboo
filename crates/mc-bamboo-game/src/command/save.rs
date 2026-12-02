@@ -16,6 +16,7 @@
 use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_protocol::text::Component;
 
+use crate::command::CommandWorld;
 use crate::{
     command::feedback::{self, CommandFail},
     global::Global,
@@ -28,7 +29,7 @@ use crate::{
 /// 在快照都交给 IO 之后再发，所以这里只压请求，不提前报成功。
 pub(crate) fn save_all(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -39,7 +40,7 @@ pub(crate) fn save_all(
 /// `save-all flush`：多一道 IO 排空栅栏。
 pub(crate) fn save_all_flush(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -68,7 +69,7 @@ fn do_save_all(
 /// `save-on`：官方 `setAutoSave(true)` 返回 false 时抛 `commands.save.alreadyOn`。
 pub(crate) fn save_on(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -90,7 +91,7 @@ pub(crate) fn save_on(
 /// `save-off`：官方 `setAutoSave(false)` 返回 false 时抛 `commands.save.alreadyOff`。
 pub(crate) fn save_off(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

@@ -7,6 +7,7 @@ use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 use uuid::Uuid;
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -84,7 +85,7 @@ fn shown(global: &Global, id: &str) -> Result<Component, CommandFail> {
 
 pub(crate) fn add(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -112,7 +113,7 @@ pub(crate) fn add(
 
 pub(crate) fn remove(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -134,7 +135,7 @@ pub(crate) fn remove(
 
 pub(crate) fn list(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -160,7 +161,7 @@ pub(crate) fn list(
 
 pub(crate) fn get_value(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -183,7 +184,7 @@ pub(crate) fn get_value(
 
 pub(crate) fn get_max(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -206,7 +207,7 @@ pub(crate) fn get_max(
 
 pub(crate) fn get_visible(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -230,7 +231,7 @@ pub(crate) fn get_visible(
 
 pub(crate) fn get_players(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -264,7 +265,7 @@ pub(crate) fn get_players(
 
 pub(crate) fn set_name(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -339,7 +340,7 @@ pub(crate) fn set_style(
 
 pub(crate) fn set_value(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -362,7 +363,7 @@ pub(crate) fn set_value(
 
 pub(crate) fn set_max(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -385,7 +386,7 @@ pub(crate) fn set_max(
 
 pub(crate) fn set_visible(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -420,7 +421,7 @@ pub(crate) fn set_visible(
 /// Official `setPlayers`: entity selectors resolve to online players, compared by UUID.
 fn targets(
     global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<Vec<(PlayerId, Uuid)>, CommandFail> {
@@ -437,6 +438,7 @@ fn targets(
         .iter()
         .filter_map(|player| {
             region
+                .holder(crate::command::select::Target::Player(*player))
                 .players
                 .get(player)
                 .map(|entry| (*player, entry.uuid))
@@ -446,7 +448,7 @@ fn targets(
 
 pub(crate) fn set_players(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -500,7 +502,7 @@ macro_rules! color_actions {
         $(
             pub(crate) fn $name(
                 global: &mut Global,
-                region: &mut Region,
+                region: &mut CommandWorld<'_>,
                 id: PlayerId,
                 parsed: &ParsedCommand,
             ) -> Result<(), CommandFail> {
@@ -525,7 +527,7 @@ macro_rules! style_actions {
         $(
             pub(crate) fn $name(
                 global: &mut Global,
-                region: &mut Region,
+                region: &mut CommandWorld<'_>,
                 id: PlayerId,
                 parsed: &ParsedCommand,
             ) -> Result<(), CommandFail> {

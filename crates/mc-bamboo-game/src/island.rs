@@ -1312,6 +1312,57 @@ impl Islands {
         gathered
     }
 
+    /// 同 [`Self::gather`] 的 `Borrow::All`，但只借和 `into` 同一个维度的停放着的岛上的玩家：
+    /// 主控执行命令时玩家借到各自维度的那一份里（多维度设计稿第 10 节）。用 [`Self::scatter`]
+    /// 还回去。
+    ///
+    /// Like [`Self::gather`] with `Borrow::All`, but only from parked islands of the same
+    /// dimension as `into`: when the master runs a command, players are lent into their
+    /// own dimension's share (dimension design section 10). Give them back with
+    /// [`Self::scatter`].
+    pub(crate) fn gather_dim(&mut self, into: RegionId) -> Gathered {
+        let mut gathered = Gathered(Vec::new());
+        if self.slots.len() <= 1 || !self.slots.contains_key(&into) {
+            return gathered;
+        }
+        let dim = dim_of(into);
+        let others: Vec<RegionId> = self
+            .parked_ids()
+            .into_iter()
+            .filter(|&id| id != into && dim_of(id) == dim)
+            .collect();
+        for id in others {
+            let lent = {
+                let region = &mut self.get_mut(id).expect("在表里").region;
+                let players: std::collections::BTreeSet<_> =
+                    region.players.keys().copied().collect();
+                if players.is_empty() {
+                    continue;
+                }
+                region.lend_players(&players)
+            };
+            let ids = lent.ids();
+            let shift = self.lend_shift();
+            self.get_mut(into)
+                .expect("在表里")
+                .region
+                .take_players(lent, shift);
+            gathered.0.push((id, ids));
+        }
+        gathered
+    }
+
+    /// 这几个停放着的岛的 `Region`，按编号升序（同时可写）。
+    ///
+    /// The `Region`s of these parked islands, by ascending id (all writable at once).
+    pub(crate) fn regions_mut(&mut self, ids: &[RegionId]) -> Vec<&mut crate::region::Region> {
+        self.slots
+            .iter_mut()
+            .filter(|(id, slot)| ids.contains(id) && slot.parked().is_some())
+            .filter_map(|(_, slot)| slot.parked_mut().map(|island| &mut island.region))
+            .collect()
+    }
+
     /// 把 [`Self::gather`] 借来的玩家（七类表整套）还回原来的岛。原来的岛不在了（不会发生：
     /// 借着的时候不拆合）就留在 `into`。
     ///

@@ -20,6 +20,7 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -49,7 +50,8 @@ fn entity<'a>(
 /// 目标现在的（偏航, 俯仰）和脚底位置；没有俯仰的实体按 0。
 ///
 /// The target's current (yaw, pitch) and feet position; entities without a pitch use 0.
-fn pose(region: &Region, target: Target) -> Option<(f32, f32, Vec3)> {
+fn pose(region: &impl Dims, target: Target) -> Option<(f32, f32, Vec3)> {
+    let region = region.holder(target);
     match target {
         Target::Player(id) => region
             .players
@@ -70,7 +72,7 @@ fn pose(region: &Region, target: Target) -> Option<(f32, f32, Vec3)> {
 ///
 /// Official `EntityAnchorArgument.Anchor.apply`: feet is `position()`, eyes is
 /// `getEyePosition()`.
-fn anchored(region: &Region, target: Target, anchor: EntityAnchor) -> Option<Vec3> {
+fn anchored(region: &impl Dims, target: Target, anchor: EntityAnchor) -> Option<Vec3> {
     let (_, _, feet) = pose(region, target)?;
     Some(match anchor {
         EntityAnchor::Feet => feet,
@@ -137,7 +139,7 @@ fn store(region: &mut Region, target: Target, yaw: f32, pitch: f32, body: bool) 
     }
 }
 
-fn succeed(region: &mut Region, id: PlayerId, target: Target) {
+fn succeed(region: &mut CommandWorld<'_>, id: PlayerId, target: Target) {
     let name = source::display_name(region, target).unwrap_or_else(|| Component::text(""));
     feedback::success(
         region,
@@ -151,7 +153,7 @@ fn succeed(region: &mut Region, id: PlayerId, target: Target) {
 /// `/rotate <target> <rotation>`。
 pub(crate) fn rotation(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -179,9 +181,11 @@ pub(crate) fn rotation(
     let new_yaw = if relative_yaw { own_yaw } else { 0.0 } + packet_yaw;
     let new_pitch =
         (if relative_pitch { own_pitch } else { 0.0 } + packet_pitch).clamp(-90.0, 90.0);
-    store(region, target, new_yaw, new_pitch, false);
+    // 目标在它自己那一份里转向。
+    // The target turns in its own share.
+    store(region.region_of(target), target, new_yaw, new_pitch, false);
     if let Target::Player(player) = target {
-        region.links.send(
+        region.region_of(target).links.send(
             player,
             &PlayerRotation {
                 yaw: packet_yaw,
@@ -198,7 +202,7 @@ pub(crate) fn rotation(
 /// 官方 `Entity.lookAt(anchor, to)`：从目标身上的 `from` 锚点看向 `to`。
 ///
 /// Official `Entity.lookAt(anchor, to)`: look from the target's `from` anchor towards `to`.
-fn look(region: &mut Region, target: Target, from: EntityAnchor, to: Vec3) {
+fn look(region: &mut CommandWorld<'_>, target: Target, from: EntityAnchor, to: Vec3) {
     let Some(eye) = anchored(region, target, from) else {
         return;
     };
@@ -208,13 +212,13 @@ fn look(region: &mut Region, target: Target, from: EntityAnchor, to: Vec3) {
     let horizontal = (dx * dx + dz * dz).sqrt();
     let pitch = wrap_degrees((-(mth::atan2(dy, horizontal) * DEGREES)) as f32);
     let yaw = wrap_degrees((mth::atan2(dz, dx) * DEGREES) as f32 - 90.0);
-    store(region, target, yaw, pitch, true);
+    store(region.region_of(target), target, yaw, pitch, true);
 }
 
 /// `/rotate <target> facing <location>`。
 pub(crate) fn facing_location(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -224,7 +228,7 @@ pub(crate) fn facing_location(
     let to = source::coordinates(parsed, "facingLocation", from, from.position)?;
     look(region, target, from.anchor, to);
     if let Target::Player(player) = target {
-        region.links.send(
+        region.region_of(target).links.send(
             player,
             &PlayerLookAt {
                 from: look_anchor(from.anchor),
@@ -245,7 +249,7 @@ pub(crate) fn facing_location(
 /// to the feet.
 pub(crate) fn facing_entity(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -264,7 +268,7 @@ pub(crate) fn facing_entity(
             Target::Player(id) => id.0,
             Target::World(uid) => uid,
         };
-        region.links.send(
+        region.region_of(target).links.send(
             player,
             &PlayerLookAt {
                 from: look_anchor(from),

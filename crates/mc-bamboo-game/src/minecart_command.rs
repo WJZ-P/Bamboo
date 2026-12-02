@@ -123,7 +123,12 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
         dim: None,
     };
     let output = base_command_block::capture(id, Owner::Minecart, track_output, source, || {
-        command::run_prefixed(&mut GlobalPort::Direct(global), region, id, &line);
+        command::run_prefixed(
+            &mut GlobalPort::Direct(global),
+            &mut command::CommandWorld::single(region),
+            id,
+            &line,
+        );
     });
     region.entities.with_mut(activation.entity, |entity| {
         if let EntityKind::Minecart(cart) = &mut entity.kind

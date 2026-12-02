@@ -411,10 +411,10 @@ pub(crate) fn full_publishes() -> u64 {
 /// of the same island and tick read earlier writes, as on the official server. The
 /// authoritative result comes from the master replaying the command at hand-back. With
 /// `mute` the packets produced here are dropped (the replay sends them).
-pub(crate) fn with_shadow<T>(
-    region: &mut Region,
+pub(crate) fn with_shadow<W: AsMut<Region> + ?Sized, T>(
+    region: &mut W,
     mute: bool,
-    f: impl FnOnce(&mut Global, &mut Region) -> T,
+    f: impl FnOnce(&mut Global, &mut W) -> T,
 ) -> T {
     let mut shadow = SHADOW
         .with(|cell| cell.borrow_mut().take())
@@ -424,17 +424,17 @@ pub(crate) fn with_shadow<T>(
                 ..Global::default()
             })
         });
-    let view = &region.global;
+    let view = &region.as_mut().global;
     shadow.time = view.time;
     shadow.rules = Arc::clone(&view.rules);
     shadow.scoreboard = Arc::clone(&view.scoreboard);
     shadow.command_storage = view.command_storage.clone();
-    let mark = mute.then(|| region.links.begin_muted());
+    let mark = mute.then(|| region.as_mut().links.begin_muted());
     let result = f(&mut shadow, region);
     if let Some(mark) = mark {
-        region.links.end_muted(mark);
+        region.as_mut().links.end_muted(mark);
     }
-    shadow.refresh_shared(region);
+    shadow.refresh_shared(region.as_mut());
     SHADOW.with(|cell| *cell.borrow_mut() = Some(shadow));
     result
 }

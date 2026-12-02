@@ -124,9 +124,7 @@ impl World {
                 .drain(..count)
                 .map(|write| write.write.into_effect())
                 .collect();
-            self.on_master(owner, Borrow::All, |global, region| {
-                crate::global_port::apply_all(global, region, effects);
-            });
+            self.land_effects(owner, Borrow::All, effects);
         }
     }
 

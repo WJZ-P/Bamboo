@@ -24,6 +24,7 @@ use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::tags::block_tags;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -315,7 +316,7 @@ fn spread(
 /// landing height keeping its rotation; returns the mean of each point's distance to its
 /// nearest other point.
 fn place(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     targets: &[Target],
     positions: &[Position],
     max_height: i32,
@@ -326,7 +327,7 @@ fn place(
     let mut assigned: Vec<(Option<String>, usize)> = Vec::new();
     for &target in targets {
         let index = if teams {
-            let team = team_of(region, target);
+            let team = team_of(region.holder(target), target);
             match assigned.iter().find(|(known, _)| *known == team) {
                 Some(&(_, index)) => index,
                 None => {
@@ -347,7 +348,9 @@ fn place(
             f64::from(position.spawn_y(region, max_height)),
             position.z.floor() + 0.5,
         );
-        crate::command::teleport_keeping_rotation(region, target, landing);
+        // 官方 `teleportTo(来源的维度, …)`：别的维度的目标跨维度送过来。
+        // Official `teleportTo(the source's level, …)`: targets elsewhere cross over.
+        crate::command::teleport_keeping_rotation_into(region, target, landing);
         let mut nearest = f64::MAX;
         for (other_index, other) in positions.iter().enumerate() {
             if other_index != index {
@@ -366,7 +369,7 @@ fn place(
 /// `/spreadplayers <center> <spreadDistance> <maxRange> [under <maxHeight>] <respectTeams> <targets>`。
 pub(crate) fn spreadplayers(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -420,7 +423,7 @@ pub(crate) fn spreadplayers(
     let count = if teams {
         let mut seen: Vec<Option<String>> = Vec::new();
         for &target in &targets {
-            let team = team_of(region, target);
+            let team = team_of(region.holder(target), target);
             if !seen.contains(&team) {
                 seen.push(team);
             }

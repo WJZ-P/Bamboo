@@ -23,6 +23,7 @@ use mc_bamboo_protocol::{
     text::{Component, TranslateArg},
 };
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         blocks::block_position,
@@ -64,7 +65,7 @@ macro_rules! variants {
     ($($name:ident : $source:ident, $target:ident;)*) => {
         $(pub(crate) fn $name(
             global: &mut Global,
-            region: &mut Region,
+            region: &mut CommandWorld<'_>,
             id: PlayerId,
             parsed: &ParsedCommand,
         ) -> Result<(), CommandFail> {
@@ -125,7 +126,7 @@ fn need_entity(request: &Request, parsed: &ParsedCommand) -> Result<(), CommandF
 
 fn loot_command(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     request: Request,
@@ -166,6 +167,9 @@ fn loot_command(
                 .ok_or_else(|| fail("command.failed"))?;
             let targets = select::players(region, id, players::level_of(region, id), selector)?;
             for target in targets {
+                // 物品进玩家自己那一份里的物品栏。
+                // Items go into the inventory in the player's own share.
+                let region = region.region_of(select::Target::Player(target));
                 if let Some(player) = region.players.get_mut(&target) {
                     for (index, stack) in stacks.iter().enumerate() {
                         if player
@@ -206,6 +210,7 @@ fn loot_command(
                     // Bamboo only models the player's.
                     continue;
                 };
+                let region = region.region_of(select::Target::Player(target));
                 if let Some(player) = region.players.get_mut(&target) {
                     for (offset, stack) in stacks.iter().enumerate() {
                         if let Some(item) = player

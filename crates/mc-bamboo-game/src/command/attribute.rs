@@ -22,6 +22,7 @@ use mc_bamboo_command::{ParsedCommand, Value, argument::suggest_identifier};
 use mc_bamboo_data::registries::attribute;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -129,7 +130,7 @@ fn scale(parsed: &ParsedCommand) -> f64 {
 }
 
 fn run(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     request: Request,
@@ -139,6 +140,22 @@ fn run(
         .and_then(Value::as_entity)
         .ok_or_else(|| fail("command.failed"))?;
     let target = select::one_target(region, id, source::level(region, id), selector)?;
+    // 在目标所在的维度里读写它的属性。
+    // Read and write the target's attributes in its own dimension.
+    let dim = region.dim_of(target).unwrap_or(region.current());
+    region.with_dim(dim, |region| run_on(region, id, parsed, request, target))
+}
+
+/// [`run`] 的主体：目标在当前维度那一份里。
+///
+/// The body of [`run`]: the target is in the current share.
+fn run_on(
+    region: &mut Region,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+    request: Request,
+    target: Target,
+) -> Result<(), CommandFail> {
     let attribute = parsed
         .get("attribute")
         .and_then(Value::as_str)
@@ -360,7 +377,7 @@ macro_rules! action {
     ($name:ident, $request:expr) => {
         pub(crate) fn $name(
             _port: &mut GlobalPort<'_>,
-            region: &mut Region,
+            region: &mut CommandWorld<'_>,
             id: PlayerId,
             parsed: &ParsedCommand,
         ) -> Result<(), CommandFail> {

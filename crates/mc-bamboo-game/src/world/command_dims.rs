@@ -1,0 +1,211 @@
+//! 主控执行命令时借来的几个维度（多维度设计稿第 10 节）。
+//!
+//! 只有主世界有岛时和以前完全一样（[`World::on_master`]，全部玩家借到发起人的岛上）。下界、
+//! 末地也有岛时，每个维度各借一份 `Region`：发起人的维度用发起人的岛，别的维度用那个维度
+//! 编号最小的停放着的岛；要拼岛的命令（`Borrow::World` / `Islands`）把每个维度的岛各自拼成
+//! 一个（不同维度的岛永不合并）。玩家借到**各自维度**的那一份里，所以选择器、传送、死亡
+//! 都在玩家真正所在的维度上发生。
+//!
+//! 给「不在这一份里的玩家」的投递（全服广播、给 OP 的反馈、`/execute in` 换了维度以后给
+//! 来源的反馈）用岛之间现成的延后投递收集（`Links::begin_fan_out`）：每一份都把别的维度的
+//! 玩家和不在主控手里的岛上的玩家当成不在场，命令做完以后把收集到的投递交给别的维度的那几
+//! 份当场执行，再照旧抄给不在主控手里的岛。
+//!
+//! The dimensions the master lends a command (dimension design section 10). With islands
+//! only in the overworld this is exactly [`World::on_master`] (every player lent to the
+//! sender's island). Once the nether or the end has islands too, each dimension lends one
+//! `Region`: the sender's island for the sender's dimension, the lowest parked island for
+//! the others; commands that join islands (`Borrow::World` / `Islands`) join each
+//! dimension's islands separately (islands of different dimensions never merge). Players
+//! are lent into their **own** dimension's share, so selectors, teleports and deaths
+//! happen where the player really is. Deliveries for players outside a share (server-wide
+//! broadcasts, feedback to ops, feedback to a source after `/execute in`) use the existing
+//! deferred delivery between islands (`Links::begin_fan_out`): every share treats the
+//! players of the other dimensions and of islands away from the master as absent, and
+//! after the command the collected deliveries run on the other dimensions' shares at once
+//! and are copied to the away islands as before.
+
+use std::collections::BTreeSet;
+
+use mc_bamboo_core::DimId;
+use mc_bamboo_world::director::RegionId;
+
+use super::World;
+use crate::{
+    command::CommandWorld,
+    global::Global,
+    global_port::{GlobalEffect, GlobalPort},
+    inbound::PlayerId,
+    island::{Borrow, BorrowClass, dim_of},
+};
+
+impl World {
+    /// 主控在维度齐全的世界上执行一条命令（见模块说明）。`into` 是发起人的岛（控制台是家岛），
+    /// 它的维度就是命令开始时的当前维度。
+    ///
+    /// The master runs a command on every dimension (see the module docs). `into` is the
+    /// sender's island (home for the console); its dimension is the command's starting
+    /// dimension.
+    pub(super) fn on_master_world<R>(
+        &mut self,
+        into: RegionId,
+        borrow: Borrow,
+        work: impl FnOnce(&mut Global, &mut CommandWorld<'_>) -> R,
+    ) -> R {
+        if !self.islands.several() {
+            return self.on_master(into, borrow, |global, region| {
+                work(global, &mut CommandWorld::single(region))
+            });
+        }
+        if !self.islands.spans_dimensions() || matches!(borrow, Borrow::All) {
+            // 只有一个维度有岛，或者只碰玩家的命令（规划给的是 `Borrow::All`）：照旧把全部
+            // 玩家借到发起人的岛上；别的维度的玩家记下真正的维度，限定世界的选择器按它筛。
+            // Islands in one dimension only, or a player-only command (planned as
+            // `Borrow::All`): lend every player to the sender's island as before, noting
+            // the real dimension of the others for world-limited selectors.
+            let dim = dim_of(into);
+            let foreign: std::collections::BTreeMap<PlayerId, DimId> = self
+                .islands
+                .parked()
+                .filter(|island| dim_of(island.id) != dim)
+                .flat_map(|island| {
+                    let other = dim_of(island.id);
+                    island.region.players.keys().map(move |&id| (id, other))
+                })
+                .collect();
+            return self.on_master(into, borrow, |global, region| {
+                work(
+                    global,
+                    &mut CommandWorld::single_with_foreign(region, foreign),
+                )
+            });
+        }
+        let dim = dim_of(into);
+        let away = self.islands.away_ids();
+        let absent = self.islands.away_players();
+        let parked = self.islands.parked_ids();
+        // 每个维度一个代表岛：发起人的维度是 `into`，别的维度取编号最小的停放着的岛。
+        // One island per dimension: `into` for the sender's dimension, the lowest parked
+        // island elsewhere.
+        let mut reps = vec![into];
+        for other in DimId::ALL.into_iter().filter(|&other| other != dim) {
+            if let Some(&first) = parked.iter().find(|&&id| dim_of(id) == other) {
+                reps.push(first);
+            }
+        }
+        reps.sort_unstable();
+        // 要拼岛的命令在每个维度各拼一次（不同维度的岛永不合并）。按需借（`Borrow::Islands`）
+        // 时每个维度只拼规划出来的那几个岛和代表岛：规划器的方块盒和选择器候选本来就按全部
+        // 停放的岛算，别的维度没用到的岛不拼；全拼兜底（`Borrow::World`）时每个维度整个拼上。
+        // 下界、末地现在各只有一个岛，只有发起人不在主世界时主世界才可能要拼。
+        // Commands that join islands join once per dimension (islands of different
+        // dimensions never merge). Planned borrowing (`Borrow::Islands`) joins only the
+        // planned islands of each dimension plus its representative: the planner's block
+        // boxes and selector candidates already span every parked island, so islands of
+        // other dimensions the command does not touch stay out; the full-join fallback
+        // (`Borrow::World`) joins each dimension whole. The nether and the end hold one
+        // island each today, so only the overworld may need joining when the sender is
+        // elsewhere.
+        let joins = matches!(borrow, Borrow::World(_) | Borrow::Islands(..));
+        let mut unified = Vec::new();
+        if joins {
+            for &rep in &reps {
+                let here = dim_of(rep);
+                let set: BTreeSet<RegionId> = match &borrow {
+                    Borrow::Islands(ids, _) => ids
+                        .iter()
+                        .copied()
+                        .filter(|&id| dim_of(id) == here)
+                        .chain([rep])
+                        .collect(),
+                    _ => parked
+                        .iter()
+                        .copied()
+                        .filter(|&id| dim_of(id) == here)
+                        .collect(),
+                };
+                unified.push((rep, self.islands.unify_subset(rep, &set)));
+            }
+        }
+        let gathered: Vec<_> = reps
+            .iter()
+            .map(|&rep| (rep, self.islands.gather_dim(rep)))
+            .collect();
+        let (out, items) = {
+            let regions = self.islands.regions_mut(&reps);
+            let mut world = CommandWorld::lent(regions, dim);
+            world.begin_collecting(absent);
+            let out = work(&mut self.master.global, &mut world);
+            (out, world.finish_collecting())
+        };
+        for (rep, gathered) in gathered {
+            self.islands.scatter(rep, gathered);
+        }
+        for (rep, unified) in unified {
+            self.islands.divide(rep, unified);
+        }
+        self.publish_global();
+        if !joins {
+            for &rep in &reps {
+                self.move_stray_entities(rep);
+            }
+        }
+        if !away.is_empty() {
+            self.post_fan_out(&away, items);
+        }
+        out
+    }
+
+    /// 主控按提交顺序落地岛交回的全局改动（`global_port::apply_all`）。里面有岛上的函数排给
+    /// 别的维度的命令（`/execute in … run …` 在岛线程上碰到没有借到的维度，交给主控）时，在
+    /// 借了各个维度的世界上落地；否则照旧只借玩家。
+    ///
+    /// The master lands an island's handed-back global changes in submission order
+    /// (`global_port::apply_all`). When they include commands an island's functions queued
+    /// for another dimension (`/execute in … run …` reaching a dimension the island thread
+    /// did not have), they land on a world lending every dimension; otherwise only players
+    /// are lent, as before.
+    pub(super) fn land_effects(
+        &mut self,
+        id: RegionId,
+        borrow: Borrow,
+        effects: Vec<GlobalEffect>,
+    ) {
+        let dim = dim_of(id);
+        let across = effects.iter().any(|effect| {
+            matches!(effect, GlobalEffect::Deferred { bound, .. }
+                if bound.source.dim.is_some_and(|other| other != dim))
+        });
+        if across && self.islands.several() && self.islands.spans_dimensions() {
+            self.on_master_world(id, Borrow::World(BorrowClass::Other), |global, world| {
+                crate::global_port::apply_all(global, world, effects);
+            });
+            return;
+        }
+        self.on_master(id, borrow, |global, region| {
+            crate::global_port::apply_all(global, &mut CommandWorld::single(region), effects);
+        });
+    }
+
+    /// [`World::with_players`] 的命令版：只有一个岛时经岛的端口，否则经
+    /// [`Self::on_master_world`] 用直接端口当场执行。
+    ///
+    /// The command form of [`World::with_players`]: through the island's port with one
+    /// island, otherwise at once on the direct port through [`Self::on_master_world`].
+    pub(super) fn with_players_world(
+        &mut self,
+        island: RegionId,
+        borrow: Borrow,
+        work: impl FnOnce(&mut GlobalPort<'_>, &mut CommandWorld<'_>),
+    ) {
+        if !self.islands.several() {
+            let (mut port, region) = self.island_port(island);
+            work(&mut port, &mut CommandWorld::single(region));
+            return;
+        }
+        self.on_master_world(island, borrow, |global, world| {
+            let mut port = GlobalPort::Direct(global);
+            work(&mut port, world);
+        });
+    }
+}

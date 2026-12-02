@@ -17,6 +17,7 @@ use mc_bamboo_protocol::{
     text::{Component, TranslateArg},
 };
 
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -35,7 +36,7 @@ use crate::{
 const MAX_TAGS: usize = 1024;
 
 fn targets(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<Vec<Target>, CommandFail> {
@@ -108,7 +109,7 @@ pub(crate) fn insert(tags: &mut Vec<String>, name: &str) {
 }
 
 fn add_or_remove(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     adding: bool,
@@ -117,6 +118,9 @@ fn add_or_remove(
     let name = name(parsed)?.to_owned();
     let mut tracker = Tracker::new();
     for target in targets {
+        // 标签在目标自己那一份里。
+        // The tags live in the target's own share.
+        let region = region.region_of(target);
         let current = tags_of(region, target);
         let changed = if adding {
             would_add(current, &name)
@@ -165,7 +169,7 @@ fn add_or_remove(
 /// `/tag <targets> add <name>`。
 pub(crate) fn add(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -175,7 +179,7 @@ pub(crate) fn add(
 /// `/tag <targets> remove <name>`。
 pub(crate) fn remove(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -190,7 +194,7 @@ pub(crate) fn remove(
 /// union; with no tags (an empty union) it sends `list.multiple.empty`, not broadcast.
 pub(crate) fn list(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -198,7 +202,7 @@ pub(crate) fn list(
     let mut tracker = Tracker::new();
     let mut union: Vec<String> = Vec::new();
     for target in targets {
-        let tags = tags_of(region, target);
+        let tags = tags_of(region.holder(target), target);
         for tag in tags {
             if !union.contains(tag) {
                 union.push(tag.clone());

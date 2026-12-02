@@ -15,6 +15,7 @@
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::{packet::play::GameMode, text::Component};
 
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -63,7 +64,7 @@ fn tracking_range(region: &Region, target: Target) -> i32 {
 /// `/spectate`、`/spectate <target>`、`/spectate <target> <player>`。
 pub(crate) fn spectate(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -83,6 +84,7 @@ pub(crate) fn spectate(
         return Err(fail("commands.spectate.self"));
     }
     if region
+        .holder(Target::Player(player))
         .players
         .get(&player)
         .is_none_or(|data| data.game_mode != GameMode::Spectator)
@@ -92,7 +94,7 @@ pub(crate) fn spectate(
         return Err(fail_with("commands.spectate.not_spectator", [name.into()]));
     }
     if let Some(target) = target
-        && tracking_range(region, target) == 0
+        && tracking_range(region.holder(target), target) == 0
     {
         let name = source::display_name(region, target).unwrap_or_else(|| Component::text(""));
         return Err(fail_with(
@@ -100,7 +102,37 @@ pub(crate) fn spectate(
             [name.into()],
         ));
     }
-    crate::camera::set_camera(region, player, target.map(entity_id));
+    // 官方 `ServerPlayer.setCamera` 把旁观者传到镜头实体所在的维度；跨维度时这里只登记换维度，
+    // 到了以后不锁镜头（玩家看得到的差别：要自己再 `/spectate` 一次）。
+    // Official `ServerPlayer.setCamera` teleports the spectator into the camera
+    // entity's dimension; across dimensions this only requests the dimension change and
+    // does not lock the camera on arrival (the visible difference: `/spectate` again).
+    let to = target.and_then(|target| region.dim_of(target));
+    let at = target.and_then(|target| {
+        let holder = region.holder(target);
+        match target {
+            Target::Player(other) => holder.players.get(&other).map(|p| p.position()),
+            Target::World(uid) => holder.entities.public_at(uid).map(|e| e.position),
+        }
+    });
+    let from = region.dim_of(Target::Player(player));
+    let here = region.region_of(Target::Player(player));
+    match (to, at) {
+        (Some(to), Some(pos)) if Some(to) != from => {
+            let (yaw, pitch) = here
+                .players
+                .get(&player)
+                .map_or((0.0, 0.0), |data| (data.yaw, data.pitch));
+            crate::camera::set_camera(here, player, None);
+            crate::dimension_change::request(
+                here,
+                player,
+                to,
+                crate::dimension_change::TransitTarget::Exact { pos, yaw, pitch },
+            );
+        }
+        _ => crate::camera::set_camera(here, player, target.map(entity_id)),
+    }
     let message = match target {
         Some(target) => Component::translate(
             "commands.spectate.success.started",

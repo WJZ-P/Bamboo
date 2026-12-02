@@ -5,6 +5,7 @@ use mc_bamboo_protocol::{packet::play::StopSound, text::Component};
 
 use mc_bamboo_command::{NodeKind, ParsedCommand, Value};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -13,7 +14,6 @@ use crate::{
     global_port::GlobalPort,
     inbound::PlayerId,
     links::encode_frames,
-    region::Region,
 };
 
 /// 官方 `SoundSource.values()` 的顺序和名字。
@@ -33,7 +33,7 @@ const SOURCES: [(&str, SoundSource); 11] = [
 
 pub(crate) fn stop_sound(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

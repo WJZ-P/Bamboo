@@ -17,6 +17,7 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -90,7 +91,7 @@ fn broadcast(
 /// `/swing`、`/swing <targets>`、`/swing <targets> mainhand [animation [duration]]`。
 pub(crate) fn main_hand(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -100,7 +101,7 @@ pub(crate) fn main_hand(
 /// `/swing <targets> offhand [animation [duration]]`。
 pub(crate) fn off_hand(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -108,7 +109,7 @@ pub(crate) fn off_hand(
 }
 
 fn swing(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     hand: Hand,
@@ -127,6 +128,9 @@ fn swing(
         .unwrap_or(DEFAULT_DURATION);
     let mut tracker = Tracker::new();
     for target in targets {
+        // 挥手动画发给看得见目标的人，在目标自己那一份里。
+        // The swing goes to those who see the target, in the target's own share.
+        let region = region.region_of(target);
         if is_living(region, target) {
             broadcast(region, target, hand, animation, duration);
             tracker.track(target, 1);

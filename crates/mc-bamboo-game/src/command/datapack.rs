@@ -13,6 +13,7 @@ use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_datapack::Pack;
 use mc_bamboo_protocol::text::Component;
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -91,7 +92,7 @@ fn enable_with(
 /// `enable <name>`: insert at the pack's default position.
 pub(crate) fn enable(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -120,7 +121,7 @@ fn existing_index(
 
 pub(crate) fn enable_after(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -133,7 +134,7 @@ pub(crate) fn enable_after(
 
 pub(crate) fn enable_before(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -146,7 +147,7 @@ pub(crate) fn enable_before(
 
 pub(crate) fn enable_last(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -158,7 +159,7 @@ pub(crate) fn enable_last(
 
 pub(crate) fn enable_first(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -173,7 +174,7 @@ pub(crate) fn enable_first(
 /// Official `DataPackCommand.disablePack`.
 pub(crate) fn disable(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -256,7 +257,7 @@ fn list_available_message(global: &Global) -> (Component, usize) {
 
 pub(crate) fn list(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -272,7 +273,7 @@ pub(crate) fn list(
 
 pub(crate) fn list_available(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -284,7 +285,7 @@ pub(crate) fn list_available(
 
 pub(crate) fn list_enabled(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -302,7 +303,7 @@ pub(crate) fn list_enabled(
 /// yet, so it reports the official write-failure error.
 pub(crate) fn create(
     _global: &mut Global,
-    _region: &mut Region,
+    _region: &mut CommandWorld<'_>,
     _id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -323,7 +324,7 @@ pub(crate) fn create(
 /// plus new packs that are not disabled.
 pub(crate) fn reload(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

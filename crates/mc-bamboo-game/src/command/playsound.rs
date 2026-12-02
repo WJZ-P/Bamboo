@@ -9,6 +9,7 @@ use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_data::{SoundSource, sounds};
 use mc_bamboo_protocol::{packet::play::Sound, text::Component};
 
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         IslandFn, effects,
@@ -16,7 +17,6 @@ use crate::{
     },
     global_port::GlobalPort,
     inbound::PlayerId,
-    region::Region,
 };
 
 /// `SoundSource.values()` 的顺序，命令树里的字面量顺序也照它。
@@ -41,7 +41,7 @@ fn sound_argument(name: &str) -> Component {
 
 pub(crate) fn run(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     source: SoundSource,
@@ -75,7 +75,13 @@ pub(crate) fn run(
     let range_squared = f64::from(range * range);
     let seed = region.random.source().next_long();
     let mut delivered = Vec::with_capacity(targets.len());
+    let here = region.here_dim();
     for target in targets {
+        // 官方 `PlaySoundCommand.playSound`：`player.level() != 来源的维度` 的跳过。
+        // Official `PlaySoundCommand.playSound`: skip `player.level() != the source's level`.
+        if region.player_dim(target) != here {
+            continue;
+        }
         let Some(player) = region.players.get(&target) else {
             continue;
         };
@@ -158,7 +164,7 @@ macro_rules! source_fn {
     ($name:ident, $source:expr) => {
         pub(crate) fn $name(
             port: &mut GlobalPort<'_>,
-            region: &mut Region,
+            region: &mut CommandWorld<'_>,
             id: PlayerId,
             parsed: &ParsedCommand,
         ) -> Result<(), CommandFail> {
@@ -182,7 +188,7 @@ source_fn!(ui, sounds::UI);
 /// 只写了 `sound` 的那一层：官方用 `MASTER`，目标只有执行者。
 pub(crate) fn sound_only(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

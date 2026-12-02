@@ -10,6 +10,7 @@
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -35,7 +36,7 @@ const SET_LEVELS: &str = "commands.experience.set.levels.success";
 
 pub(crate) fn add_points(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -52,7 +53,7 @@ pub(crate) fn add_points(
 
 pub(crate) fn add_levels(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -69,7 +70,7 @@ pub(crate) fn add_levels(
 
 pub(crate) fn set_points(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -100,7 +101,7 @@ pub(crate) fn set_points(
 
 pub(crate) fn set_levels(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -117,7 +118,7 @@ pub(crate) fn set_levels(
 
 pub(crate) fn query_points(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -140,7 +141,7 @@ pub(crate) fn query_points(
 
 pub(crate) fn query_levels(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -163,7 +164,7 @@ pub(crate) fn query_levels(
 
 /// `EntityArgument.getPlayers` + `IntegerArgumentType.getInteger`。
 fn many(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(Vec<PlayerId>, i32), CommandFail> {
@@ -180,7 +181,11 @@ fn many(
 }
 
 /// `query` 的两个分支用 `EntityArgument.getPlayer`（单个目标）。
-fn one(region: &Region, id: PlayerId, parsed: &ParsedCommand) -> Result<PlayerId, CommandFail> {
+fn one(
+    region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<PlayerId, CommandFail> {
     let selector = parsed
         .get("target")
         .and_then(Value::as_entity)
