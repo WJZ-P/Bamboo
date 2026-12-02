@@ -203,7 +203,7 @@ impl Behaviour for NetherPortal {
             return;
         }
         let mut at = pos;
-        while world.block_state(at).is(blocks::NETHER_PORTAL) && at.y > world.min_y() {
+        while world.block_state(at).is(blocks::NETHER_PORTAL) {
             at = at.below();
         }
         if !world

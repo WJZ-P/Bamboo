@@ -3,6 +3,7 @@
 //! 这里只写客户端方向的包。`mc-bamboo-protocol` 的解码器是这些包唯一需要读懂它们的地方，
 //! 所以每个编码函数都在 [`crate::wire::tests`] 里用服务端的解码器解回同样的内容。
 
+use mc_bamboo_core::DimId;
 use mc_bamboo_data::packets::{configuration, handshake, login, play};
 #[cfg(test)]
 use mc_bamboo_protocol::frame::{MAX_FRAME_LEN, find_frame};
@@ -173,6 +174,24 @@ pub fn move_player_pos_frame(position: (f64, f64, f64), on_ground: bool) -> Vec<
     frame(&body)
 }
 
+/// `punch`：挥一下手（没有包体）。只用来加大发包量（`BOT_EXTRA_PACKETS`）。
+///
+/// `punch`: an arm swing (no body). Only used to raise the packet rate
+/// (`BOT_EXTRA_PACKETS`).
+pub fn punch_frame() -> Vec<u8> {
+    frame(&packet(play::serverbound::PUNCH))
+}
+
+/// `set_carried_item`：换选中的快捷栏格子。只用来加大发包量（`BOT_EXTRA_PACKETS`）。
+///
+/// `set_carried_item`: select a hotbar slot. Only used to raise the packet
+/// rate (`BOT_EXTRA_PACKETS`).
+pub fn set_carried_item_frame(slot: i16) -> Vec<u8> {
+    let mut body = packet(play::serverbound::SET_CARRIED_ITEM);
+    body.extend_from_slice(&slot.to_be_bytes());
+    frame(&body)
+}
+
 /// `player_abilities`：创造模式下打开飞行，跑图场景才不会被判悬空。
 pub fn player_abilities_frame(flags: u8) -> Vec<u8> {
     let mut body = packet(play::serverbound::PLAYER_ABILITIES);
@@ -242,6 +261,7 @@ pub enum ServerPacket {
     KeepAlive(i64),
     ChunkBatchFinished,
     PlayerPosition(PlayerPosition),
+    Respawn(DimId),
     LevelChunkWithLight { x: i32, z: i32 },
     PlayerCombatKill,
     Disconnect(&'static str),
@@ -294,6 +314,12 @@ pub fn classify(state: State, payload: &[u8]) -> ServerPacket {
                 .map(ServerPacket::KeepAlive)
                 .unwrap_or(ServerPacket::Other),
             play::clientbound::CHUNK_BATCH_FINISHED => ServerPacket::ChunkBatchFinished,
+            play::clientbound::RESPAWN => {
+                let (Ok(_), Ok(key)) = (reader.varint(), reader.string(32767)) else {
+                    return ServerPacket::Other;
+                };
+                DimId::from_key(key).map_or(ServerPacket::Other, ServerPacket::Respawn)
+            }
             play::clientbound::PLAYER_POSITION => {
                 let Ok(teleport_id) = reader.varint() else {
                     return ServerPacket::Other;
@@ -441,6 +467,19 @@ mod tests {
             let body = single(&$frames);
             body
         }};
+    }
+
+    #[test]
+    fn respawn_reads_the_dimension_key_after_its_type() {
+        let mut payload = packet(play::clientbound::RESPAWN);
+        write_varint(&mut payload, 1);
+        write_string(&mut payload, DimId::Nether.key());
+        assert_eq!(
+            classify(State::Play, &payload),
+            ServerPacket::Respawn(DimId::Nether)
+        );
+        payload.pop();
+        assert_eq!(classify(State::Play, &payload), ServerPacket::Other);
     }
 
     #[test]

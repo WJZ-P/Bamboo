@@ -336,12 +336,10 @@ mod tests {
         assert!(
             structure_spawn_override_row("minecraft:monument", MobCategory::WaterAmbient).is_none()
         );
-        // 下界要塞的覆盖也导出了，但正式世界暂不接下界刷怪。
-        // The fortress override is exported too, though nether spawning is not wired.
-        assert!(
-            structure_spawn_override("minecraft:fortress", MobCategory::Monster)
-                .is_some_and(|table| table.len() == 5)
-        );
+        let fortress = structure_spawn_override_row("minecraft:fortress", MobCategory::Monster)
+            .expect("fortress monster override");
+        assert_eq!(fortress.bounding, SpawnOverrideBox::Piece);
+        assert_eq!(fortress.spawns.len(), 5);
         assert!(has_structure_spawn_override(MobCategory::Creature));
         assert_eq!(STRUCTURE_SPAWN_OVERRIDES.len(), 23);
     }

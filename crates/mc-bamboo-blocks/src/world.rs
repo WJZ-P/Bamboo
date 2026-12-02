@@ -2713,13 +2713,10 @@ impl<'a> World<'a> {
         if husk_jockey {
             added.extend(self.finish_husk_jockey(root));
         }
+        if let Some(vehicle) = existing {
+            self.start_riding(root, vehicle);
+        }
         for request in requests {
-            if request.rider_is_vehicle
-                && let Some(vehicle) = existing
-            {
-                self.start_riding(root, vehicle);
-                continue;
-            }
             let mut entity = self.prepare_entity(super::entity::Entity::by_mob_type(
                 request.kind,
                 request.position,

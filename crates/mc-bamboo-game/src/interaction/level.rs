@@ -1006,6 +1006,7 @@ impl Level for RegionLevel<'_> {
             self.structure_spawn_index,
             pos,
             category,
+            || self.block_state(pos.below()).is(blocks::NETHER_BRICKS),
             |chunk| {
                 if chunks.is_loaded(chunk) {
                     ChunkStructures::Loaded(chunks.chunk(chunk).archive().structures.as_ref())

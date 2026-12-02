@@ -96,6 +96,14 @@ const GENLOAD_MOBS: [&str; 5] = [
 /// 场景种类，由 `serve --scenario <名字>` 选。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScenarioKind {
+    /// 假玩家在主世界、下界和末地持续探路。
+    ///
+    /// Bots explore the overworld, nether, and end concurrently.
+    Dims3,
+    /// 主世界有假玩家时，测一名假玩家首次进入未生成的下界。
+    ///
+    /// Time the first portal crossing into a fresh nether while other bots are in the overworld.
+    DimsPortal,
     /// N 台机器分散，机器之间隔 4 个区块以上。
     Spread4,
     Spread16,
@@ -258,6 +266,8 @@ pub const WORLD_COMMAND_ENV: &str = "BAMBOO_LOADTEST_WORLD_COMMAND_EVERY";
 impl ScenarioKind {
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
+            "dims-3" => Self::Dims3,
+            "dims-portal" => Self::DimsPortal,
             "spread-4" => Self::Spread4,
             "spread-16" => Self::Spread16,
             "spread-64" => Self::Spread64,
@@ -286,6 +296,8 @@ impl ScenarioKind {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Dims3 => "dims-3",
+            Self::DimsPortal => "dims-portal",
             Self::Spread4 => "spread-4",
             Self::Spread16 => "spread-16",
             Self::Spread64 => "spread-64",
@@ -314,6 +326,8 @@ impl ScenarioKind {
     /// 假玩家场景的参数：`(人数, 移动方式, 布局, 时长秒)`。
     pub fn bots(self) -> (usize, &'static str, &'static str, u32) {
         match self {
+            Self::Dims3 => (crate::dimensions::DEFAULT_BOTS.total(), "fly", "spread", 90),
+            Self::DimsPortal => (12, "wander", "cluster", 90),
             Self::Spread4 | Self::Big16 | Self::Spread16 | Self::Big64 | Self::Spread64 => {
                 (1, "stand", "cluster", 60)
             }
@@ -420,7 +434,11 @@ impl ScenarioKind {
         self.genload().is_some()
             || matches!(
                 self,
-                Self::Normal20Walk | Self::Normal20Fly | Self::Normal50Walk | Self::Normal50Fly
+                Self::Normal20Walk
+                    | Self::Normal20Fly
+                    | Self::Normal50Walk
+                    | Self::Normal50Fly
+                    | Self::Dims3
             )
     }
 }

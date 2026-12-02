@@ -22,6 +22,9 @@ use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::region::Region;
 
+#[cfg(feature = "oracle-samples")]
+pub(crate) mod replay;
+
 /// `NaturalSpawner.SPAWN_DISTANCE_CHUNK`：`getNaturalSpawnChunkCount` 只算玩家周围 8 个
 /// 区块内的区块（切比雪夫距离）。
 ///
@@ -100,26 +103,18 @@ pub(crate) fn tick(region: &mut Region) {
     if !region.global.block_rules.spawn_mobs {
         return;
     }
-    let spawn_enemies = region.global.block_rules.spawn_monsters;
     let spawnable_chunk_count = spawn_candidate_count(region) as i32;
     if spawnable_chunk_count == 0 {
         return;
     }
-    let params = SpawnParams {
-        spawnable_chunk_count,
-        spawn_enemies,
-        per_player_cap: region.spawn_per_player_cap,
-        // `isRightDistanceToPlayerAndSpawnPoint` 读 `level.getRespawnData()`。
-        respawn_pos: Some(region.effective_spawn().pos),
-        sea_level: sea_level(region),
-    };
+    let params = spawn_params(region, spawnable_chunk_count);
     let mut state = {
         let (mut level, ticks) = region.block_level();
         let world = World::new(&mut level, ticks);
         SpawnState::create(&world, spawnable_chunk_count)
     };
     let spawn_persistent = region.tick.game_time() % 400 == 0;
-    let categories = state.filtered_categories(spawn_enemies, spawn_persistent);
+    let categories = state.filtered_categories(params.spawn_enemies, spawn_persistent);
     let mut chunks = spawning_chunks(region);
     // 官方即使没有可刷的类别也照样收集并打乱刷怪区块列表（`tickChunks` 里打乱在
     // 类别判断之外），所以这里也每刻取这一串随机数。
@@ -149,20 +144,23 @@ pub(crate) fn tick(region: &mut Region) {
     crate::interaction::send_effects(region, None, &effects);
 }
 
+fn spawn_params(region: &Region, spawnable_chunk_count: i32) -> SpawnParams {
+    SpawnParams {
+        spawnable_chunk_count,
+        spawn_enemies: region.global.block_rules.spawn_monsters,
+        per_player_cap: region.spawn_per_player_cap,
+        respawn_pos: (region.global.spawn.dim == region.facts.dim)
+            .then(|| region.effective_spawn().pos),
+        sea_level: sea_level_of(&region.global),
+    }
+}
+
 /// `ChunkGenerator.getSeaLevel()`：超平坦是 `FlatLevelSource` 的 -63，噪声世界读设置。
 /// 设置要解析整份世界生成数据，所以只算一次；三个噪声预设的值相同（63）。
 ///
 /// `ChunkGenerator.getSeaLevel()`: -63 for `FlatLevelSource`, the settings value for noise
 /// worlds. Reading the settings parses the worldgen data, so it is computed once; the
 /// three noise presets share the value (63).
-fn sea_level(region: &Region) -> i32 {
-    sea_level_of(&region.global)
-}
-
-/// 同 [`sea_level`]，给只拿得到全局快照的调用方（实体算阶段的只读视图）。
-///
-/// Same as [`sea_level`], for callers that only hold the global snapshot (the entity
-/// compute phase's read-only view).
 pub(crate) fn sea_level_of(global: &crate::global::GlobalView) -> i32 {
     global.world_gen.sea_level()
 }
