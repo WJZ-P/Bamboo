@@ -110,7 +110,8 @@ pub(crate) fn tick(region: &mut Region) {
         spawn_enemies,
         per_player_cap: region.spawn_per_player_cap,
         // `isRightDistanceToPlayerAndSpawnPoint` 读 `level.getRespawnData()`。
-        respawn_pos: Some(region.effective_spawn().pos),
+        respawn_pos: (region.global.spawn.dim == region.facts.dim)
+            .then(|| region.effective_spawn().pos),
         sea_level: sea_level(region),
     };
     let mut state = {

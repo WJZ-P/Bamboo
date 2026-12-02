@@ -25,7 +25,10 @@
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use mc_bamboo_core::{BlockPos, ChunkPos};
-use mc_bamboo_data::spawning::{self, MobCategory, MobSpawnerDef, SpawnOverrideBox};
+use mc_bamboo_data::{
+    registries::entity_type,
+    spawning::{self, MobCategory, MobSpawnerDef, SpawnOverrideBox},
+};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_worldgen::structure::{
     pipeline::{StartPieces, WorldStructureStart},
@@ -33,6 +36,40 @@ use mc_bamboo_worldgen::structure::{
 };
 
 use crate::world_options::WorldGenConfig;
+
+const FORTRESS: &str = "minecraft:fortress";
+const FORTRESS_ENEMIES: &[MobSpawnerDef] = &[
+    MobSpawnerDef {
+        entity_type: entity_type::BLAZE,
+        weight: 10,
+        min: 2,
+        max: 3,
+    },
+    MobSpawnerDef {
+        entity_type: entity_type::ZOMBIFIED_PIGLIN,
+        weight: 5,
+        min: 4,
+        max: 4,
+    },
+    MobSpawnerDef {
+        entity_type: entity_type::WITHER_SKELETON,
+        weight: 8,
+        min: 5,
+        max: 5,
+    },
+    MobSpawnerDef {
+        entity_type: entity_type::SKELETON,
+        weight: 2,
+        min: 5,
+        max: 5,
+    },
+    MobSpawnerDef {
+        entity_type: entity_type::MAGMA_CUBE,
+        weight: 3,
+        min: 4,
+        max: 4,
+    },
+];
 
 /// 一个区块里所有可能命中的结构覆盖行，按官方引用遍历序排好。
 ///
@@ -372,6 +409,7 @@ pub(crate) fn override_at_loaded<'a>(
     index: &RefCell<StructureSpawnIndex>,
     pos: BlockPos,
     category: MobCategory,
+    nether_bricks_below: impl FnOnce() -> bool,
     structures_of: impl Fn(ChunkPos) -> ChunkStructures<'a>,
 ) -> Option<&'static [MobSpawnerDef]> {
     if !spawning::has_structure_spawn_override(category) {
@@ -393,7 +431,19 @@ pub(crate) fn override_at_loaded<'a>(
         index.ensure_config(config);
         index.chunks.insert(chunk, rows);
     }
-    resolve_rows(&index.chunks[&chunk], pos, category)
+    let rows = &index.chunks[&chunk];
+    // 下界砖上的要塞总盒优先于结构件覆盖，且使用固定怪物表。
+    // On nether bricks the fortress's whole box takes precedence over piece overrides.
+    if category == MobCategory::Monster
+        && rows
+            .rows
+            .iter()
+            .any(|row| row.structure == FORTRESS && box_contains(&row.whole, pos))
+        && nether_bricks_below()
+    {
+        return Some(FORTRESS_ENEMIES);
+    }
+    resolve_rows(rows, pos, category)
 }
 
 /// `#minecraft:cats_spawn_as_black`（官方标签只含 `minecraft:swamp_hut`）的结构件判定：
@@ -733,6 +783,7 @@ pub fn override_from_chunk_tags_for_oracle(
     starts: &[WorldStructureStart],
     pos: BlockPos,
     category: MobCategory,
+    nether_bricks_below: bool,
 ) -> Result<Option<&'static [MobSpawnerDef]>, String> {
     use mc_bamboo_worldgen::structure::{
         pipeline::WorldStructureStarts,
@@ -782,11 +833,18 @@ pub fn override_from_chunk_tags_for_oracle(
         crate::worldgen_structures::encode_structures(config, &none, &references)?,
     );
     let index = RefCell::new(StructureSpawnIndex::default());
-    Ok(override_at_loaded(config, &index, pos, category, |chunk| {
-        tags.get(&chunk).map_or(ChunkStructures::NotLoaded, |tag| {
-            ChunkStructures::Loaded(Some(tag))
-        })
-    }))
+    Ok(override_at_loaded(
+        config,
+        &index,
+        pos,
+        category,
+        || nether_bricks_below,
+        |chunk| {
+            tags.get(&chunk).map_or(ChunkStructures::NotLoaded, |tag| {
+                ChunkStructures::Loaded(Some(tag))
+            })
+        },
+    ))
 }
 
 /// 纯判定，供单测和对拍用：给定 `(结构名, 起点)` 对，返回命中的覆盖表。
@@ -1206,7 +1264,7 @@ mod tests {
         pos: BlockPos,
         lookup: Lookup<'_>,
     ) -> bool {
-        override_at_loaded(config, index, pos, MobCategory::Monster, lookup)
+        override_at_loaded(config, index, pos, MobCategory::Monster, || false, lookup)
             .is_some_and(|table| table[0].entity_type == entity_type::WITCH)
     }
 
@@ -1308,7 +1366,7 @@ mod tests {
         let index = RefCell::new(StructureSpawnIndex::default());
         let pillagers = |x, y, z| {
             let pos = BlockPos::new(x, y, z);
-            override_at_loaded(&config, &index, pos, MobCategory::Monster, lookup)
+            override_at_loaded(&config, &index, pos, MobCategory::Monster, || false, lookup)
                 .is_some_and(|table| table[0].entity_type == entity_type::PILLAGER)
         };
         assert!(pillagers(5, 70, 5));

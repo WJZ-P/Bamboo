@@ -532,14 +532,10 @@ fn can_spawn_mob_at(
     })
 }
 
-/// `ChunkGenerator.getMobsAt`：`NaturalSpawner.mobsAt` 先查结构刷怪覆盖（前哨站、
-/// 女巫小屋等），落在结构覆盖盒里时用结构的怪物表，否则用群系表。下界要塞那一支
-/// 不建模。覆盖表是静态数据，查表和取权重走的是同一条链。
+/// `NaturalSpawner.mobsAt`：先查下界要塞总包围盒的特例和普通结构刷怪覆盖，再回退群系表。
 ///
-/// `ChunkGenerator.getMobsAt`: `NaturalSpawner.mobsAt` consults the structure spawn
-/// override first (outposts, swamp huts, ...); inside an override box the structure's
-/// monster list replaces the biome table. The nether-fortress branch is not modelled.
-/// The override table is static data, so drawing and support checks share one list.
+/// `NaturalSpawner.mobsAt`: check the whole-box fortress rule and structure overrides
+/// before falling back to the biome table.
 fn mobs_at(world: &World, category: MobCategory, pos: BlockPos) -> &'static [MobSpawnerDef] {
     structure_spawn_override_timed(world, pos, category)
         .unwrap_or_else(|| world.level().natural_spawn_table(pos, category))
