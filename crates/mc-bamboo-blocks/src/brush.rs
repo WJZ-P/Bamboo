@@ -1,4 +1,5 @@
 //! 考古刷子的射线和可刷方块实体。
+//! Archaeology brush ray casts and brushable block entities.
 
 use std::any::Any;
 
@@ -20,6 +21,7 @@ use crate::{
 };
 
 /// 持续使用刷子的最长时间。
+/// Maximum continuous brush use time.
 pub const USE_DURATION: i32 = 200;
 
 /// 当前视线能刷到的方块，碰撞体和挡在前面的实体都会截断射线。
@@ -77,6 +79,7 @@ pub fn hit(world: &World, actor: &Actor, powder_snow_walkable: bool) -> Option<B
 }
 
 /// `BrushItem.onUseTick` 命中方块时的刷动节拍。
+/// Stroke cadence when `BrushItem.onUseTick` hits a block.
 pub fn is_stroke(remaining: i32) -> bool {
     (USE_DURATION - remaining + 1) % 10 == 5
 }
@@ -116,6 +119,7 @@ pub fn stroke(world: &mut World, hit: BlockHit, actor: &Actor, hand: Hand, tool:
 }
 
 /// 可疑沙子和沙砾的战利品、露出面和刷扫进度。
+/// Loot, exposed face, and progress for suspicious sand and gravel.
 #[derive(Debug)]
 pub struct BrushableBlockEntity {
     pos: BlockPos,
@@ -129,6 +133,7 @@ pub struct BrushableBlockEntity {
 
 impl BrushableBlockEntity {
     /// 新放置的空可刷方块。
+    /// A newly placed brushable block with no loot.
     pub fn new(pos: BlockPos) -> Self {
         Self {
             pos,
@@ -142,6 +147,7 @@ impl BrushableBlockEntity {
     }
 
     /// 读取官方保存的内容。刷扫次数和时间只存在于运行时。
+    /// Load vanilla data. Brush counts and timers live only in memory.
     pub fn read(pos: BlockPos, tag: &Tag) -> Self {
         let mut entity = Self::new(pos);
         entity.loot = tag::string_or(tag, "LootTable")
@@ -165,6 +171,7 @@ impl BrushableBlockEntity {
     }
 
     /// 客户端渲染的露出面和物品。
+    /// The exposed face and item used by the client renderer.
     pub fn update_tag(&self) -> Tag {
         let mut fields = Vec::new();
         if let Some(direction) = self.direction {
@@ -247,6 +254,7 @@ impl BrushableBlockEntity {
     }
 
     /// 计划刻先检查刷数回退，再判断方块是否下落。
+    /// The scheduled tick checks brush decay before deciding whether to fall.
     pub(crate) fn check_reset(&mut self, world: &mut World, state: BlockState) {
         let now = world.game_time();
         if self.count != 0 && now >= self.reset_at {

@@ -1,4 +1,5 @@
 //! 制图师报价延迟到地图准备完毕；同一主控按顺序认领起点。
+//! Cartographer offers wait for maps while the master serializes structure claims.
 
 use std::{
     borrow::Cow,
@@ -33,6 +34,7 @@ use super::chest::PreparedMap;
 const MAP_ID: &str = "minecraft:map_id";
 
 /// 岛发送的制图师开菜单请求，由主控按收到的顺序处理。
+/// A cartographer request queued on the master in arrival order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpenTrade {
     pub(crate) player: PlayerId,
@@ -390,6 +392,7 @@ fn villager(region: &Region, id: i32) -> Option<(Villager, Vec3)> {
 
 impl World {
     /// 落地已完成报价和认领，启动下一次查找时仍保留同一所有者。
+    /// Apply completed offers and claims before starting the next search.
     pub(crate) fn poll_exploration_trades(&mut self) {
         let mut work = std::mem::take(&mut self.master.exploration_trades);
         for request in std::mem::take(&mut self.master.global.exploration_trades) {

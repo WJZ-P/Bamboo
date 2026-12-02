@@ -92,11 +92,13 @@ pub(crate) fn bind(
 }
 
 /// 磁石已登记与否。有键而值为空时查询还未完成。
+/// Lodestone presence. A key with no value has a pending lookup.
 pub(crate) type Facts = BTreeMap<BlockPos, Option<bool>>;
 
 type PendingRead = mpsc::Receiver<Result<bool, String>>;
 
 /// 主控持有维度级查询状态。岛读取只读快照，磁盘读由区块 IO 线程完成。
+/// Dimension-wide lodestone lookups. Islands read snapshots and chunk IO reads storage.
 #[derive(Default)]
 pub(crate) struct Cache {
     pub(crate) facts: PerDim<Arc<Facts>>,
@@ -105,6 +107,7 @@ pub(crate) struct Cache {
 }
 
 /// 岛每刻提交的磁石变化和新查询。
+/// An island’s lodestone changes and lookup requests for this tick.
 pub(crate) struct Changes {
     changed: BTreeMap<BlockPos, bool>,
     requested: BTreeSet<BlockPos>,
@@ -117,6 +120,7 @@ fn poi_type() -> PoiType {
 
 impl Cache {
     /// 合并岛的增删。活区块发生变化时，丢弃这个位置的旧读盘请求。
+    /// Apply island changes and discard any older disk lookup for changed positions.
     pub(crate) fn apply(&mut self, dim: DimId, changes: Changes) {
         let facts = Arc::make_mut(&mut self.facts[dim]);
         for (pos, exists) in changes.changed {
@@ -133,6 +137,7 @@ impl Cache {
     }
 
     /// 读取已放回主控的岛和异步 IO 回执。
+    /// Read parked islands and collect completed asynchronous disk reads.
     pub(crate) fn poll(&mut self, islands: &Islands, hosts: &Hosts) {
         self.reading.retain(|&(dim, pos), result| {
             if let Some(exists) = loaded(islands, dim, pos) {

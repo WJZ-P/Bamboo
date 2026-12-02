@@ -1530,6 +1530,7 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// 求值一张考古战利品表，返回第一个物品堆。
+    /// Evaluate an archaeology loot table and return its first stack.
     fn brush_loot(
         &mut self,
         _pos: BlockPos,
@@ -1542,6 +1543,7 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// 写客户端渲染可刷方块所需的标签。
+    /// Write the update tag the client uses to render the brushable block.
     fn set_brush_update_tag(&mut self, _pos: BlockPos, _tag: &Tag) {}
 
     /// 生物死时的战利品，取战利品表自己的随机序列。默认不掉落。

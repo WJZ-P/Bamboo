@@ -97,6 +97,8 @@ impl CellWrite {
     }
 }
 
+type PendingWrites = Mutex<HashMap<ChunkPos, HashSet<u64>>>;
+
 struct PendingStructure {
     pos: ChunkPos,
     chunks: Arc<Mutex<HashSet<ChunkPos>>>,
@@ -284,7 +286,7 @@ pub struct ChunkIo {
     /// its chunk must see them (the IO thread lands those writes before the
     /// read), but `known` is not set until success.
     /// An older failure only clears its own seq, never a newer in-flight write.
-    inflight: Mutex<HashMap<ChunkPos, HashSet<u64>>>,
+    inflight: Arc<PendingWrites>,
     starting_structures: Arc<Mutex<HashSet<ChunkPos>>>,
     requests: Sender<Request>,
     results: Receiver<Reply>,
@@ -316,21 +318,39 @@ pub struct ChunkIo {
 #[derive(Clone)]
 pub struct StructureReader {
     known: Arc<Mutex<HashSet<ChunkPos>>>,
+    inflight: Arc<PendingWrites>,
+    starting_structures: Arc<Mutex<HashSet<ChunkPos>>>,
     requests: Sender<Request>,
     dead: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
+}
+
+fn has_region_chunk(
+    known: &Mutex<HashSet<ChunkPos>>,
+    inflight: &PendingWrites,
+    starting_structures: &Mutex<HashSet<ChunkPos>>,
+    pos: ChunkPos,
+) -> bool {
+    known
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&pos)
+        || inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&pos)
+            .is_some_and(|seqs| !seqs.is_empty())
+        || starting_structures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&pos)
 }
 
 impl StructureReader {
     /// 如有区块，读取它的结构标签。这个方法只供后台任务调用。
     /// Read a saved structure tag, waiting for IO on a background task.
     pub fn read(&self, pos: ChunkPos) -> Result<StructuresOnDisk, String> {
-        if !self
-            .known
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains(&pos)
-        {
+        if !has_region_chunk(&self.known, &self.inflight, &self.starting_structures, pos) {
             return Ok(StructuresOnDisk::Missing);
         }
         let (done, result) = mpsc::channel();
@@ -405,7 +425,7 @@ impl ChunkIo {
             dir: dir.clone(),
             dim,
             known,
-            inflight: Mutex::new(HashMap::new()),
+            inflight: Arc::default(),
             starting_structures: Arc::default(),
             requests,
             results,
@@ -452,21 +472,7 @@ impl ChunkIo {
     /// 盘上是否已经有这个区块的数据（或有任何一份已经入队、还没回执的写）。
     /// 只查内存集合，不碰磁盘。`known` 只在写成功后更新。
     pub fn has_chunk(&self, pos: ChunkPos) -> bool {
-        self.known
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&pos)
-            || self
-                .inflight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&pos)
-                .is_some_and(|seqs| !seqs.is_empty())
-            || self
-                .starting_structures
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .contains(&pos)
+        has_region_chunk(&self.known, &self.inflight, &self.starting_structures, pos)
     }
 
     /// 写回执到达：只清这一个 seq 的在途标记。只有当它不比任何在途写旧时，
@@ -540,6 +546,8 @@ impl ChunkIo {
     pub fn structure_reader(&self) -> StructureReader {
         StructureReader {
             known: Arc::clone(&self.known),
+            inflight: Arc::clone(&self.inflight),
+            starting_structures: Arc::clone(&self.starting_structures),
             requests: self.requests.clone(),
             dead: Arc::clone(&self.dead),
             in_flight: Arc::clone(&self.in_flight),
@@ -2636,6 +2644,10 @@ mod tests {
         let mut original = Vec::new();
         mc_bamboo_nbt::write_named("", &tag(0), &mut original);
         io.submit_write(pos, 1, Some(original), None);
+        assert_eq!(
+            io.structure_reader().read(pos).unwrap(),
+            StructuresOnDisk::Chunk(crate::chunk_nbt::field(&tag(0), "structures").cloned())
+        );
         let first = io.claim_saved_structure(pos, "minecraft:trial_chambers".into());
         let second = io.claim_saved_structure(pos, "minecraft:trial_chambers".into());
         let get = |result: Receiver<Result<bool, String>>| {

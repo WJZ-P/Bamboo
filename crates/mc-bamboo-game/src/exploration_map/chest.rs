@@ -1,4 +1,5 @@
 //! 有藏宝图的容器等后台定位完毕，再按原顺序用战利品随机源填槽。
+//! Containers with treasure maps wait for a lookup before filling slots in loot RNG order.
 
 use std::{
     borrow::Cow,
@@ -24,6 +25,7 @@ use crate::{
 pub(crate) const TREASURE_DESTINATION: &str = "#minecraft:on_treasure_maps";
 
 /// 三张内置藏宝图表都用相同的搜索参数。
+/// The three built-in treasure map tables share their search parameters.
 pub(crate) fn treasure_table(table: &str) -> bool {
     matches!(
         table.strip_prefix("minecraft:").unwrap_or(table),
@@ -216,6 +218,7 @@ fn matches_open(region: &Region, request: &OpenChest) -> bool {
 
 impl World {
     /// 主控收取后台结果，重新验证箱子，再在求值时分配地图 ID。
+    /// Revalidate the chest when the result arrives and allocate map IDs during loot evaluation.
     pub(crate) fn poll_exploration_chests(&mut self) {
         let searches = &mut self.master.exploration_chests;
         for request in std::mem::take(&mut self.master.global.exploration_chests) {

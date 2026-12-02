@@ -980,6 +980,7 @@ pub(crate) fn still_valid(region: &Region, player: PlayerId, menu: &Menu) -> boo
 }
 
 /// 延后补齐村民的升级报价。
+/// Queue asynchronous offer generation for this merchant tier.
 pub(crate) fn queue_offer_tier(region: &mut Region, player: PlayerId, villager: i32, level: i32) {
     let request = crate::exploration_map::trade::OpenTrade {
         player,
@@ -1000,6 +1001,7 @@ pub(crate) fn queue_offer_tier(region: &mut Region, player: PlayerId, villager: 
 }
 
 /// 补齐延后的升级报价后同步当前交易的人。
+/// Send the new offer tier to the player currently using this merchant.
 pub(crate) fn refresh_offers_for_trader(region: &mut Region, villager_id: i32) {
     let player = region.entities.get(villager_id).and_then(|entity| {
         let EntityKind::Mob(mob) = entity.kind else {
