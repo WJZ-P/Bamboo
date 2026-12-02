@@ -2991,7 +2991,7 @@ impl World {
         let flush_bytes: u64 = self
             .islands
             .parked_mut()
-            .map(|island| island.region.links.flush())
+            .map(|island| std::mem::take(&mut island.flushed_bytes) + island.region.links.flush())
             .sum();
         self.profiler().record(Metric::FlushBytes, flush_bytes);
         self.profiler().lap(Phase::Flush);
@@ -5149,6 +5149,10 @@ fn run_detached_island(island: &mut Island) {
     island.region.profiler.lap(Phase::LightUpdates);
     island.region.advance_tick();
     run_island_simulation(island, None, None);
+    // 岛在自己的 tick 线程上立刻刷出本刻攒下的出站缓冲，快岛不必等慢岛或主控截止时间。
+    // Flush this island's outbound buffers directly on its tick thread so fast
+    // islands never wait for slow ones or the master's deadline.
+    island.flushed_bytes = island.region.links.flush();
     island.save_report = island.save_pass();
 }
 

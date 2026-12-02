@@ -709,7 +709,7 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
-        let _ = island.region.links.flush();
+        let _ = std::mem::take(&mut island.flushed_bytes) + island.region.links.flush();
         let report = std::mem::take(&mut island.save_report);
         let changes = crate::command::admin::take_changes(&mut island.region);
         let dim = island.region.dim;

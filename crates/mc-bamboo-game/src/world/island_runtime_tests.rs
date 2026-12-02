@@ -2772,3 +2772,88 @@ fn multi_island_split_and_remerge_preserves_all_maps() {
         );
     });
 }
+
+/// 方案 12：分离驱动下快岛在自己的 tick 线程上立刻刷出出站缓冲，不等慢岛结束。
+/// 把家岛卡住，给另一个岛上的区块改一格方块；在慢岛尚未放行之前，快岛玩家的连接
+/// 就已经收到这一刻的 `block_update` 帧。
+///
+/// Scheme 12: under the detached drive a fast island flushes its outbound
+/// buffers on its own tick thread without waiting for a slow island. Stall the
+/// home island and edit a block on another island; the fast island's client
+/// receives `block_update` before the slow island is released.
+#[test]
+fn a_fast_island_flushes_before_a_slow_island_finishes() {
+    super::island_hybrid_tests::bounded(|| {
+        let mut scene = set_up(8, Harness::new_islands(2, 4));
+        let fast_id = scene
+            .server
+            .world
+            .islands
+            .ids()
+            .into_iter()
+            .find(|&id| id != HOME_REGION)
+            .expect("有别的岛");
+        let fast_client = scene
+            .clients
+            .iter()
+            .find(|(_, client)| {
+                scene.server.world.islands.island_of_player(client.id) == Some(fast_id)
+            })
+            .expect("快岛上有玩家")
+            .1
+            .clone();
+        // 给快岛玩家脚下的区块改一格，让快岛在这一刻发出 `block_update`。
+        let edit_pos = {
+            let island = scene.server.world.islands.get_mut(fast_id).expect("在表里");
+            let player = island.region.players.get(&fast_client.id).expect("在岛上");
+            let chunk = player.chunk_pos();
+            let pos = BlockPos::new(chunk.x * 16 + 1, Y, chunk.z * 16 + 1);
+            island.region.chunks.set_block(pos, blocks::DIAMOND_BLOCK);
+            island.region.block_changes.changed.push(pos);
+            pos
+        };
+        let _ = fast_client.take_frames();
+
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        scene
+            .server
+            .world
+            .islands
+            .get_mut(HOME_REGION)
+            .expect("家岛在表里")
+            .test_hook = Some(crate::island::IslandTestHook::StallNotifying {
+            entered: entered_tx,
+            release: Arc::clone(&release),
+        });
+        scene.server.world.master.island_dead_timeout = Duration::from_secs(300);
+
+        let observer_client = fast_client.clone();
+        let observer_release = Arc::clone(&release);
+        let observer = std::thread::spawn(move || {
+            entered_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("慢岛应进入卡顿点");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut got_update = false;
+            while std::time::Instant::now() < deadline {
+                let frames = observer_client.take_frames();
+                if frames.iter().any(|f| f.id == clientbound::BLOCK_UPDATE) {
+                    got_update = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            observer_release.store(true, std::sync::atomic::Ordering::Release);
+            got_update
+        });
+
+        let flow = scene.server.world.tick();
+        assert!(flow.is_continue());
+        let got_before_release = observer.join().unwrap();
+        assert!(
+            got_before_release,
+            "慢岛放行前快岛玩家应已收到 {edit_pos:?} 的 block_update"
+        );
+    });
+}

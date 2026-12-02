@@ -389,6 +389,13 @@ pub(crate) struct Island {
     /// The snapshots encoded from the list and the new changes at the end of
     /// a detached tick, for the master at hand-back. Always empty in lockstep.
     pub(crate) save_report: SaveReport,
+    /// 分离驱动下岛在自己 tick 线程上已刷出的出站未压缩字节数，交回时并进主控的
+    /// `FlushBytes` 统计后清零。齐步下始终为 0。
+    ///
+    /// Uncompressed outbound bytes this island already flushed on its own tick
+    /// thread under the detached drive, folded into the master's `FlushBytes`
+    /// metric at hand-back. Always 0 in lockstep.
+    pub(crate) flushed_bytes: u64,
     /// 上次跑它的 tick 线程，下次尽量还交给它。
     ///
     /// The tick thread that ran it last; it goes back there when possible.
@@ -1595,6 +1602,7 @@ struct IslandShell {
     replies: MailReport,
     save_plan: SavePlan,
     save_report: SaveReport,
+    flushed_bytes: u64,
     last_worker: usize,
     tick_key: u64,
     replay: Vec<crate::global_port::HeldWrite>,
@@ -1654,6 +1662,7 @@ impl Island {
             replies,
             save_plan,
             save_report,
+            flushed_bytes,
             last_worker,
             tick_key,
             replay,
@@ -1670,6 +1679,7 @@ impl Island {
                 replies,
                 save_plan,
                 save_report,
+                flushed_bytes,
                 last_worker,
                 tick_key,
                 replay,
@@ -1691,6 +1701,7 @@ impl Island {
             replies,
             save_plan,
             save_report,
+            flushed_bytes,
             last_worker,
             tick_key,
             replay,
@@ -1707,6 +1718,7 @@ impl Island {
             replies,
             save_plan,
             save_report,
+            flushed_bytes,
             last_worker,
             tick_key,
             replay,
@@ -1726,6 +1738,7 @@ impl Island {
             replies: MailReport::default(),
             save_plan: SavePlan::default(),
             save_report: SaveReport::default(),
+            flushed_bytes: 0,
             last_worker: 0,
             tick_key: 0,
             replay: Vec::new(),
@@ -1880,6 +1893,7 @@ impl Island {
         self.save_plan.absorb(std::mem::take(&mut other.save_plan));
         self.save_report
             .absorb(std::mem::take(&mut other.save_report));
+        self.flushed_bytes += other.flushed_bytes;
         self.effects.append(&mut other.effects);
         crate::region::island_split::lap("merge light/Mailbox/SavePlan/SaveReport");
         let Self { region, .. } = *other;
