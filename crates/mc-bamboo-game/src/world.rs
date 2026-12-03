@@ -4156,6 +4156,18 @@ impl World {
                 });
                 return;
             }
+            PlayRequest::TeleportToEntity { uuid } => {
+                let uuid = *uuid;
+                // 要在全部维度、全部岛里按 UUID 找，借整个世界（旁观者菜单里点一下才有，很少）。
+                // The UUID is looked up in every dimension and island, so borrow the whole
+                // world (only a click in the spectator menu triggers it, which is rare).
+                self.with_players_world(
+                    island,
+                    Borrow::World(crate::island::BorrowClass::Other),
+                    |_, world| command::spectator_teleport(world, player, uuid),
+                );
+                return;
+            }
             _ => {}
         }
         if island_inbound::needs_master(self.region_of(island), player, &request) {

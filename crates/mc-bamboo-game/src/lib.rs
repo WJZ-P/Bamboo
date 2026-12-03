@@ -71,6 +71,7 @@ mod drops;
 mod durability;
 mod end_portal;
 mod ender_pearl;
+mod entity_pick;
 mod entity_sync;
 #[doc(hidden)]
 pub mod entity_tracking;

@@ -84,7 +84,8 @@ mod teleport;
 
 pub(crate) use command_world::CommandWorld;
 pub(crate) use teleport::{
-    place_player, place_player_at_respawn, snap_player, teleport_keeping_rotation_into,
+    place_player, place_player_at_respawn, snap_player, spectator_teleport,
+    teleport_keeping_rotation_into,
 };
 pub(crate) use world_border::format_fixed as java_fixed;
 #[cfg(feature = "oracle-samples")]

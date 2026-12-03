@@ -57,7 +57,7 @@ use crate::{
 
 /// 元数据键：官方 `saveMetadata` 写的坐标和类型，`loadWithComponents` 不读。
 /// Metadata keys written by vanilla `saveMetadata`; `loadWithComponents` ignores them.
-const METADATA: [&str; 4] = ["id", "x", "y", "z"];
+pub(crate) const METADATA: [&str; 4] = ["id", "x", "y", "z"];
 
 /// 一格已加载方块实体的只读视图。借 region 的表，不克隆整柱。
 /// A read-only view of one loaded cell, borrowing the region tables without cloning the column.

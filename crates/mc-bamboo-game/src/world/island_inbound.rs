@@ -72,7 +72,11 @@ pub(crate) fn needs_master(region: &Region, player: PlayerId, request: &PlayRequ
         | PlayRequest::Chat { .. }
         | PlayRequest::SetGameRule { .. }
         | PlayRequest::ClientInformation(_)
-        | PlayRequest::ChangeGameMode { .. } => true,
+        | PlayRequest::ChangeGameMode { .. }
+        // 旁观者传送要在全部维度里按 UUID 找实体，可能跨岛、跨维度。
+        // A spectator teleport looks the UUID up in every dimension and may cross
+        // islands and dimensions.
+        | PlayRequest::TeleportToEntity { .. } => true,
         PlayRequest::ClientCommand { action } => *action == ClientCommandKind::PerformRespawn,
         PlayRequest::UseItemOn { hand, .. } => region
             .players
@@ -256,7 +260,8 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         | PlayRequest::ChatCommand { .. }
         | PlayRequest::CommandSuggestion { .. }
         | PlayRequest::ClientInformation(_)
-        | PlayRequest::ChangeGameMode { .. } => {}
+        | PlayRequest::ChangeGameMode { .. }
+        | PlayRequest::TeleportToEntity { .. } => {}
         // 重生（`PERFORM_RESPAWN`）归主控，见 [`needs_master`]。
         // Respawning (`PERFORM_RESPAWN`) is the master's; see [`needs_master`].
         PlayRequest::ClientCommand { action } => {
@@ -334,6 +339,17 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::PickItemFromBlock { pos, include_data } => {
             inventory::on_pick_item_from_block(region, player, pos, include_data);
         }
+        PlayRequest::PickItemFromEntity { entity_id, .. } => {
+            crate::entity_pick::on_pick_item_from_entity(region, player, entity_id);
+        }
+        PlayRequest::BlockEntityTagQuery {
+            transaction_id,
+            pos,
+        } => crate::entity_pick::on_block_entity_tag_query(region, player, transaction_id, pos),
+        PlayRequest::EntityTagQuery {
+            transaction_id,
+            entity_id,
+        } => crate::entity_pick::on_entity_tag_query(region, player, transaction_id, entity_id),
         PlayRequest::PlayerAction {
             action,
             pos,
