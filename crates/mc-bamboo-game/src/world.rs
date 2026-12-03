@@ -512,6 +512,7 @@ impl Drop for World {
 /// the parked island), so master and island share one schedule and catch up
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
+    watchdog: Option<watchdog::Watchdog>,
     pub(crate) global: Global,
     pub(crate) exploration_trades: crate::exploration_map::trade::TradeSearches,
     pub(crate) exploration_chests: crate::exploration_map::chest::ChestSearches,
@@ -1008,6 +1009,7 @@ impl World {
         };
         let mut world = Self {
             master: Master {
+                watchdog: None,
                 global,
                 exploration_chests: Default::default(),
                 exploration_trades: Default::default(),
@@ -1691,6 +1693,11 @@ impl World {
         }
         let mut timing = WallTiming;
         let mut schedule = Schedule::starting_at(self.profiler().now());
+        self.master.watchdog = watchdog::Watchdog::start(
+            self.master.global.properties.max_tick_time,
+            schedule.expected_start(),
+            schedule.interval,
+        );
         // 混合驱动（计划 5.5）：每刻只等岛到这一刻按计划的开始时刻 + 50 ms；主控自己
         // 落后了不连续补刻。
         // The hybrid drive (plan 5.5): each tick waits for islands only until
@@ -1702,6 +1709,13 @@ impl World {
             let sprint = self.master.global.tick_rate.sprinting();
             self.master.hybrid.deadline = (hybrid && !sprint).then(|| expected + schedule.interval);
             let actual = self.profiler().now();
+            if let Some(watchdog) = &self.master.watchdog {
+                watchdog.publish(if sprint {
+                    actual
+                } else {
+                    expected + schedule.interval
+                });
+            }
             tick_connections();
             let skipped = schedule.skipped_catch_up();
             let catch_up = schedule.catching_up();
@@ -4766,6 +4780,7 @@ impl World {
     /// and `chunk_tickets.dat`, release the lock, and finally kick everyone.
     /// Every step only logs on error so shutdown can never hang.
     fn shut_down(&mut self) -> ControlFlow<()> {
+        self.master.watchdog.take();
         // 先收回并停掉 Director 线程，之后宿主只归世界线程，原样走
         // `DirectorHost::shutdown` 的排空 / 写盘 / flush。
         // Recall and stop the Director thread first, so the host is once again
@@ -4868,6 +4883,7 @@ impl World {
     /// changes since the last save; the connection layer tells the players once
     /// the world thread has ended.
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
+        self.master.watchdog.take();
         self.stop_director();
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
@@ -5625,7 +5641,6 @@ mod island_command_tests;
 #[cfg(test)]
 #[path = "world/island_crossing_tests.rs"]
 mod island_crossing_tests;
-#[path = "world/island_death.rs"]
 mod island_death;
 #[cfg(test)]
 #[path = "world/island_death_tests.rs"]
@@ -5695,6 +5710,7 @@ pub(crate) mod tests;
 mod ticket_tests;
 #[path = "world/transits.rs"]
 pub(crate) mod transits;
+mod watchdog;
 #[cfg(test)]
 #[path = "world/waypoint_tests.rs"]
 mod waypoint_tests;

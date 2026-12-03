@@ -151,6 +151,7 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "max-tick-time",
     "rate-limit",
     "broadcast-rcon-to-ops",
     "rcon.password",
@@ -191,6 +192,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "max-tick-time",
     "rate-limit",
     "broadcast-rcon-to-ops",
     "rcon.password",
@@ -1237,6 +1239,10 @@ pub struct OfficialConfig {
     ///
     /// `op-permission-level`: the level granted by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 单个主控刻超过期限后允许的毫秒数，非正值关闭。
+    ///
+    /// Milliseconds a master tick may overrun its deadline. Nonpositive values disable the watchdog.
+    pub max_tick_time: i64,
     /// 远程控制台命令是否通知在线管理员。
     ///
     /// Whether remote console commands inform online operators.
@@ -1374,6 +1380,7 @@ impl Default for OfficialConfig {
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
+            max_tick_time: 60_000,
             broadcast_rcon_to_ops: true,
             function_permission_level: 2,
             entity_broadcast_range_percentage: 100,
@@ -1447,6 +1454,7 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "max-tick-time" => self.max_tick_time.to_string(),
                 "rate-limit" => self.rate_limit.to_string(),
                 "broadcast-rcon-to-ops" => self.broadcast_rcon_to_ops.to_string(),
                 "rcon.password" => self.rcon_password.clone(),
@@ -1550,6 +1558,7 @@ impl OfficialConfig {
                     );
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "max-tick-time" => config.max_tick_time = value.parse().unwrap_or(60_000),
                 "rate-limit" => config.rate_limit = value.parse().unwrap_or(0),
                 "broadcast-rcon-to-ops" => config.broadcast_rcon_to_ops = parse_bool(&value),
                 "rcon.password" => config.rcon_password = value,
@@ -1624,6 +1633,7 @@ impl OfficialConfig {
             pause_when_empty_seconds: self.pause_when_empty_seconds,
             enforce_whitelist: self.enforce_whitelist,
             op_permission_level: self.op_permission_level,
+            max_tick_time: self.max_tick_time,
             broadcast_rcon_to_ops: self.broadcast_rcon_to_ops,
             function_permission_level: self.function_permission_level,
             entity_broadcast_range_percentage: self.entity_broadcast_range_percentage,
@@ -2356,7 +2366,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 21);
+        assert_eq!(defaults.official.passthrough.len(), 20);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2605,7 +2615,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 21);
+        assert_eq!(loaded.unsupported_keys().len(), 20);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -3002,6 +3012,39 @@ mod tests {
                 .non_defaults()
                 .contains(&"accepts-transfers=true".to_owned())
         );
+    }
+
+    #[test]
+    fn server_operations_properties_reach_runtime_and_round_trip() {
+        let dir = Temp::new();
+        let defaults = read(dir.path()).unwrap().to_server_config(dir.path());
+        assert_eq!(defaults.properties.max_tick_time, 60_000);
+        assert_eq!(defaults.rate_limit, 0);
+        assert_eq!(defaults.properties.simulation_distance, 10);
+        assert_eq!(defaults.properties.entity_broadcast_range_percentage, 100);
+        assert!(!defaults.enable_query && !defaults.enable_rcon);
+        assert_eq!((defaults.query_port, defaults.rcon_port), (25565, 25575));
+        assert!(defaults.rcon_password.is_empty());
+        assert!(defaults.properties.broadcast_rcon_to_ops);
+        fs::write(dir.path().join(PROPERTIES_FILE), concat!(
+            "max-tick-time=9876543210\nrate-limit=33\nsimulation-distance=3\n",
+            "entity-broadcast-range-percentage=1001\nfunction-permission-level=4\n",
+            "enable-rcon=true\nrcon.port=34281\nrcon.password=sample\nbroadcast-rcon-to-ops=false\n",
+            "enable-query=true\nquery.port=34271\n",
+        )).unwrap();
+        let files = read(dir.path()).unwrap();
+        let config = files.to_server_config(dir.path());
+        assert_eq!(config.properties.max_tick_time, 9_876_543_210);
+        assert_eq!(config.rate_limit, 33);
+        assert_eq!(config.properties.simulation_distance, 3);
+        assert_eq!(config.properties.entity_broadcast_range_percentage, 1000);
+        assert_eq!(config.properties.function_permission_level, 4);
+        assert!(config.enable_rcon && config.enable_query);
+        assert_eq!((config.rcon_port, config.query_port), (34281, 34271));
+        assert_eq!(config.rcon_password, "sample");
+        assert!(!config.properties.broadcast_rcon_to_ops);
+        write(dir.path(), &files).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), files);
     }
 
     #[test]

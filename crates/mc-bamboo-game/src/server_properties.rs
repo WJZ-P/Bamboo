@@ -64,6 +64,10 @@ pub struct ServerProperties {
     ///
     /// `op-permission-level`: the level of entries created by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 单个主控刻超过期限后允许的毫秒数，非正值关闭。
+    ///
+    /// Milliseconds a master tick may overrun its deadline. Nonpositive values disable the watchdog.
+    pub max_tick_time: i64,
     /// 远程控制台命令是否通知在线管理员。
     ///
     /// Whether remote console commands inform online operators.
@@ -111,6 +115,7 @@ impl Default for ServerProperties {
             pause_when_empty_seconds: 60,
             enforce_whitelist: false,
             op_permission_level: 4,
+            max_tick_time: 60_000,
             broadcast_rcon_to_ops: true,
             function_permission_level: 2,
             entity_broadcast_range_percentage: 100,
