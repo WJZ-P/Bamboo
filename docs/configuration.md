@@ -49,6 +49,10 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `network-compression-threshold` | 整数 | `256` | 包负载超过这么多字节才压缩；负数关闭，0 压缩每个包 |
 | `enforce-secure-profile` | bool | `true` | 正版玩家的聊天必须带 Mojang 签过的公钥；没开正版验证或没取到公钥时不生效 |
 | `broadcast-console-to-ops` | bool | `true` | 控制台命令的反馈要不要广播给在线 OP |
+| `resource-pack` / `resource-pack-id` / `resource-pack-sha1` / `resource-pack-prompt` | 文本 | 空 | 配置阶段推送该地址的资源包。未指定 UUID 时按地址生成，提示使用 JSON 文本组件 |
+| `require-resource-pack` | bool | `false` | 玩家拒绝必需资源包时断开。26.3 服务端收到下载失败回应会结束资源包配置任务 |
+| `bug-report-link` | URI | 空 | 配置阶段发送暂停菜单里的问题报告链接 |
+| `hide-online-players` | bool | `false` | 隐藏服务器列表悬停样本；仍显示在线人数。公开样本最多 12 人，关闭列名的玩家显示为匿名 |
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
 
 ### 玩法相关的键
@@ -135,7 +139,6 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   - `entity-broadcast-range-percentage`：实体跟踪范围按实体类型的 `clientTrackingRange` 算，
     没有乘这个百分比。
   - `max-chained-neighbor-updates`：邻居更新链上限固定 1000000（官方默认值）。
-  - `hide-online-players`：服务器列表回应里本来就没有玩家样本。
   - `accepts-transfers`：transfer 握手一律拒绝。
   - `log-ips`：日志由别的任务在改，这一轮不动。
   - `sync-chunk-writes`、`region-file-compression`：存档写盘固定同步落盘、zlib 压缩。
@@ -143,9 +146,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   `function-permission-level`（没有函数）、`pause-when-empty-seconds`（没人时不暂停）、
   `rate-limit`（没有包速率限制）、`max-tick-time`（没有看门狗）、
   `initial-enabled-packs` / `initial-disabled-packs`（数据包选择）、
-  `resource-pack` / `resource-pack-id` / `resource-pack-sha1` / `require-resource-pack` /
-  `resource-pack-prompt`（不推送资源包）、`bug-report-link` / `enable-code-of-conduct`
-  （不发服务器链接和行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
+  `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
   `enable-query` / `query.port`（GameSpy4 查询）、`enable-rcon` / `rcon.port` / `rcon.password` /
   `broadcast-rcon-to-ops`（RCON）、`management-server-*` 八个键和 `status-heartbeat-interval`
   （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。

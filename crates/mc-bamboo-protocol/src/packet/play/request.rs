@@ -383,6 +383,13 @@ pub enum PlayRequest {
         transaction_id: i32,
         entity_id: i32,
     },
+    /// `ServerboundResourcePackPacket`（游戏阶段）：客户端对资源包推送的回应。
+    ///
+    /// `ServerboundResourcePackPacket` (play): the client's answer to a resource pack push.
+    ResourcePack {
+        id: uuid::Uuid,
+        action: crate::packet::configuration::ResourcePackAction,
+    },
     /// 服务端不解码的包，内容是包 ID。
     Other(i32),
 }
@@ -583,6 +590,10 @@ impl PlayRequest {
             }
             serverbound::RECIPE_BOOK_SEEN_RECIPE => Self::RecipeBookSeenRecipe {
                 recipe: reader.varint()?,
+            },
+            serverbound::RESOURCE_PACK => Self::ResourcePack {
+                id: reader.uuid()?,
+                action: crate::packet::configuration::ResourcePackAction::read(&mut reader)?,
             },
             serverbound::TELEPORT_TO_ENTITY => Self::TeleportToEntity {
                 uuid: reader.uuid()?,

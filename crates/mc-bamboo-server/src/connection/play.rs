@@ -19,6 +19,7 @@ use mc_bamboo_protocol::{
     frame::{append_frame, check_wire_frames},
     packet::{
         ClientboundPacket,
+        configuration::ResourcePackAction,
         play::{ClientInformation, Disconnect, KeepAlive, PlayRequest, PongResponse},
     },
     text::Component,
@@ -85,6 +86,7 @@ pub(super) async fn serve(
         max_frame_len,
         compression,
         peer_ip,
+        uuid: session.uuid,
     };
     let (outcome, flushed) = exchange(
         &mut stream,
@@ -271,6 +273,7 @@ struct RequestReader<'a> {
     compression: Option<i32>,
     /// 对端 IP 文本，交给世界线程复查 IP 封禁。
     peer_ip: String,
+    uuid: uuid::Uuid,
 }
 
 impl RequestReader<'_> {
@@ -282,6 +285,8 @@ impl RequestReader<'_> {
         outbound: &Outbound,
     ) -> Result<(), ConnectionError> {
         let inbox = self.join_inbox.take().expect("每条连接只进服一次");
+        self.shared
+            .set_player_listing(self.uuid, client.allows_listing);
         let op = self
             .shared
             .admin
@@ -407,6 +412,35 @@ impl RequestReader<'_> {
                 })
             }
             PlayRequest::PingRequest(time) => enqueue(outbound, &PongResponse { time }),
+            // 官方 `ServerCommonPacketListenerImpl.handleResourcePackResponse`：拒绝了必需的服务器
+            // 资源包就断开；其余回应（包括下载失败）什么都不做。
+            // Vanilla `ServerCommonPacketListenerImpl.handleResourcePackResponse`: declining a
+            // required server pack disconnects; every other answer (download failures
+            // included) does nothing.
+            PlayRequest::ResourcePack { action, .. } => {
+                if action == ResourcePackAction::Declined
+                    && self
+                        .shared
+                        .config
+                        .resource_pack
+                        .as_ref()
+                        .is_some_and(|pack| pack.required)
+                {
+                    return Err(ConnectionError::ResourcePackDeclined);
+                }
+                Ok(())
+            }
+            PlayRequest::ClientInformation(information) => {
+                self.shared
+                    .set_player_listing(self.uuid, information.allows_listing);
+                let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)
+                    .ok_or(ConnectionError::TooManyRequests)?;
+                self.send_request(Inbound::Request {
+                    player: self.player,
+                    request: PlayRequest::ClientInformation(information),
+                    in_flight,
+                })
+            }
             // 这两种要进世界线程：一个结束客户端 tick，一个表示区块已经显示出来。
             // 其余没解码的包仍然留在连接上，不占世界线程的配额。
             //
@@ -437,9 +471,11 @@ impl RequestReader<'_> {
     }
 }
 
-/// 心跳的状态。
+/// 心跳的状态。配置阶段等资源包时也用它。
+///
+/// The keep-alive state, also used in configuration while a resource pack loads.
 #[derive(Debug, Default)]
-struct KeepAliveState {
+pub(super) struct KeepAliveState {
     /// 等着回应的心跳和它进队列的时刻。
     pending: Option<(i64, Instant)>,
     last_id: i64,
@@ -449,7 +485,7 @@ struct KeepAliveState {
 
 impl KeepAliveState {
     /// 到了发下一个心跳的时候。上一个还没回应时返回 `None`。
-    fn challenge(&mut self, now: Instant) -> Option<i64> {
+    pub(super) fn challenge(&mut self, now: Instant) -> Option<i64> {
         if self.pending.is_some() {
             return None;
         }
@@ -459,7 +495,7 @@ impl KeepAliveState {
     }
 
     /// 收到回应，返回新的平均延迟。内容不对或者没在等回应时返回 `None`。
-    fn answer(&mut self, id: i64, now: Instant) -> Option<i32> {
+    pub(super) fn answer(&mut self, id: i64, now: Instant) -> Option<i32> {
         let (expected, sent_at) = self.pending?;
         if id != expected {
             return None;

@@ -457,6 +457,12 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::RecipeBookSeenRecipe { recipe } => {
             crate::recipe_book::on_seen_recipe(region, player, recipe);
         }
-        PlayRequest::KeepAlive(_) | PlayRequest::PingRequest(_) | PlayRequest::Other(_) => {}
+        // 资源包回应由连接层处理（拒绝必需资源包时断开），不进世界线程。
+        // Resource pack answers are handled by the connection (declining a required
+        // pack disconnects) and never reach the world thread.
+        PlayRequest::KeepAlive(_)
+        | PlayRequest::PingRequest(_)
+        | PlayRequest::ResourcePack { .. }
+        | PlayRequest::Other(_) => {}
     }
 }

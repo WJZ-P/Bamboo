@@ -335,6 +335,52 @@ pub struct WorldConfig {
     /// `None` keeps the world loop unchanged apart from one `Option` check.
     #[doc(hidden)]
     pub bench: Option<crate::bench::BenchHooks>,
+    /// 进服时 `server_data` 包的内容；`None`（嵌入用法的缺省）不发这一包。
+    ///
+    /// What the `server_data` packet carries on join; `None` (the embedded default)
+    /// sends no such packet.
+    pub server_data: Option<JoinServerData>,
+}
+
+/// 官方 `ServerPlayer.sendServerStatus`：`placeNewPlayer` 在传送之后、玩家名单之前发
+/// `MinecraftServer.getStatus()` 的介绍文字和图标。
+///
+/// Vanilla `ServerPlayer.sendServerStatus`: `placeNewPlayer` sends the description and
+/// icon of `MinecraftServer.getStatus()` after the teleport and before the player list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinServerData {
+    /// `server.properties` 的 `motd`，按字面文本发（`Component.nullToEmpty`）。
+    ///
+    /// The `motd` of `server.properties`, sent as literal text (`Component.nullToEmpty`).
+    pub motd: String,
+    /// 64x64 的 PNG 原始字节，没有图标时为 `None`。
+    ///
+    /// The raw 64x64 PNG bytes, `None` without an icon.
+    pub icon: Option<Arc<[u8]>>,
+}
+
+impl JoinServerData {
+    /// 编好的 `server_data` 帧。
+    ///
+    /// The encoded `server_data` frame.
+    fn frame(&self) -> Vec<u8> {
+        let motd = Component::text(self.motd.clone());
+        let mut frame = Vec::new();
+        // 介绍文字和图标都在启动时读好，帧大小有限，编不出来就不发。
+        // Both are read at startup and the frame is bounded; skip it if it cannot be encoded.
+        if mc_bamboo_protocol::frame::append_frame(
+            &mut frame,
+            &mc_bamboo_protocol::packet::play::ServerData {
+                motd: &motd,
+                icon: self.icon.as_deref(),
+            },
+        )
+        .is_err()
+        {
+            frame.clear();
+        }
+        frame
+    }
 }
 
 impl Default for WorldConfig {
@@ -373,6 +419,7 @@ impl Default for WorldConfig {
             broadcast_console_to_ops: true,
             properties: crate::server_properties::ServerProperties::default(),
             bench: None,
+            server_data: None,
         }
     }
 }
@@ -516,6 +563,11 @@ pub(crate) struct Master {
     ///
     /// The start-up parameters a lazily built nether / end host is set up with.
     pub(crate) host_setup: HostSetup,
+    /// 进服时发的 `server_data` 帧（[`WorldConfig::server_data`]），启动时编好；空表示不发。
+    ///
+    /// The `server_data` frame sent on join ([`WorldConfig::server_data`]), encoded at
+    /// startup; empty sends nothing.
+    server_data_frame: Vec<u8>,
     /// 跨维度的在途表（多维度设计稿 3.4）：离境的实体、等着换维度的玩家。现在只是骨架，
     /// 换维度和传送门的任务往里填。
     ///
@@ -975,6 +1027,11 @@ impl World {
                     .min(MAX_CHUNK_WORKER_THREADS),
                     template_other_dimensions: false,
                 },
+                server_data_frame: config
+                    .server_data
+                    .as_ref()
+                    .map(JoinServerData::frame)
+                    .unwrap_or_default(),
                 dim_transits: transits::Transits::default(),
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: PerDim::default(),
@@ -3571,6 +3628,11 @@ impl World {
                 ),
             },
         );
+        // 官方 `placeNewPlayer`：传送之后、玩家名单之前发 `server_data`。
+        // Vanilla `placeNewPlayer`: `server_data` after the teleport, before the player list.
+        if !self.master.server_data_frame.is_empty() {
+            region.links.send_frames(id, &self.master.server_data_frame);
+        }
         let now = region.now_millis();
         region.last_action_millis.insert(id, now);
 

@@ -197,6 +197,7 @@ async fn second_player_gets_the_merged_join_sequence() {
             clientbound::RECIPE_BOOK_SETTINGS,
             clientbound::RECIPE_BOOK_ADD,
             clientbound::PLAYER_POSITION,
+            clientbound::SERVER_DATA,
             clientbound::PLAYER_INFO_UPDATE,
             clientbound::PLAYER_INFO_UPDATE,
             clientbound::SET_ENTITY_DATA,
