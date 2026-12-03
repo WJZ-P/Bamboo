@@ -5294,6 +5294,11 @@ impl Mob {
         self.first_passenger()
     }
 
+    fn invulnerable_to_piercing(&self) -> bool {
+        self.invulnerable
+            && !(self.mob_type == MobType::SulfurCube && sulfur_cube::is_primed(&self.sulfur_cube))
+    }
+
     /// `PathfinderMob.isPanicking`：大脑里有 `IS_PANICKING` 记忆，或者正在跑的目标里有恐慌。
     ///
     /// `PathfinderMob.isPanicking`: an `IS_PANICKING` memory in the brain, or a running
@@ -5631,6 +5636,8 @@ pub struct MobPublic {
     /// 硫磺方块怪的 `MAX_FUSE` / `FROM_BUCKET` 元数据。
     pub sulfur_cube_max_fuse: i32,
     pub sulfur_cube_from_bucket: bool,
+    /// 无敌生物免疫穿刺，已点燃的硫磺方块怪除外。 / Primed sulfur cubes can be pierced even when invulnerable.
+    pub invulnerable_to_piercing: bool,
     /// `CopperGolem.DATA_WEATHER_STATE` / `COPPER_GOLEM_STATE` 的网络 ID。
     ///
     /// The network ids of `CopperGolem.DATA_WEATHER_STATE` / `COPPER_GOLEM_STATE`.
@@ -5910,6 +5917,7 @@ impl MobPublic {
             cube_size: mob.cube.size,
             sulfur_cube_max_fuse: mob.sulfur_cube.max_fuse,
             sulfur_cube_from_bucket: mob.sulfur_cube.from_bucket,
+            invulnerable_to_piercing: mob.invulnerable_to_piercing(),
             copper_golem_weather_state: mob.copper_golem.weather_state.id(),
             copper_golem_state: mob.copper_golem.state.id(),
             creaking: mob.creaking,
@@ -6121,6 +6129,7 @@ impl MobPublic {
         self.cube_size = mob.cube.size;
         self.sulfur_cube_max_fuse = mob.sulfur_cube.max_fuse;
         self.sulfur_cube_from_bucket = mob.sulfur_cube.from_bucket;
+        self.invulnerable_to_piercing = mob.invulnerable_to_piercing();
         self.copper_golem_weather_state = mob.copper_golem.weather_state.id();
         self.copper_golem_state = mob.copper_golem.state.id();
         self.creaking = mob.creaking;

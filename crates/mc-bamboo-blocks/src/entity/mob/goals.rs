@@ -2645,7 +2645,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             }
         }
         Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
-        Goal::SpearUse(g) => g.can_use(mob, ctx),
+        Goal::SpearUse(g) => g.can_use(mob),
         Goal::MoveThroughVillage(g) => g.can_use(me, mob, ctx.blocks()),
         Goal::LlamaCaravan(goal) => goal.can_use(me, mob, ctx),
         Goal::Unavailable(_) => false,
@@ -3503,7 +3503,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::GolemStroll { .. } | Goal::GolemBackToVillage { .. } => !mob.navigation.is_done(),
         Goal::OfferFlower { tick } => *tick > 0,
         Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
-        Goal::SpearUse(g) => g.can_continue(mob, ctx),
+        Goal::SpearUse(g) => g.can_continue(mob),
         Goal::MoveThroughVillage(g) => g.can_continue(me, mob),
         Goal::LlamaCaravan(goal) => goal.can_continue(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::can_continue(mob),

@@ -37,18 +37,16 @@ fn use_duration(mob: &Mob) -> Option<i32> {
 }
 
 impl SpearUse {
-    pub(super) fn can_use(&self, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-        mob.using_item_flags & 1 == 0 && Self::able(mob, ctx)
+    pub(super) fn can_use(&self, mob: &Mob) -> bool {
+        mob.using_item_flags & 1 == 0 && Self::able(mob)
     }
 
-    fn able(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-        mob.target.is_some()
-            && use_duration(mob).is_some()
-            && goals::combat_target(mob, ctx).is_some()
+    fn able(mob: &Mob) -> bool {
+        mob.target.is_some() && use_duration(mob).is_some()
     }
 
-    pub(super) fn can_continue(&self, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-        !self.done && Self::able(mob, ctx)
+    pub(super) fn can_continue(&self, mob: &Mob) -> bool {
+        !self.done && Self::able(mob)
     }
 
     pub(super) fn start(&mut self, mob: &mut Mob) {
@@ -275,7 +273,15 @@ fn contacts(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, reach: (f32, f32, f32))
     ctx.for_each_other_in(area, &mut |other| {
         if other.uid == me.id
             || !other.is_pickable()
-            || matches!(&other.kind,KindPublic::Mob(m) if !m.is_alive())
+            || match &other.kind {
+                KindPublic::Mob(m) => {
+                    !m.is_alive()
+                        || m.invulnerable_to_piercing
+                        || (m.mob_type == MobType::ArmorStand && m.armor_stand.is_marker())
+                }
+                KindPublic::EndCrystal(c) => c.invulnerable,
+                _ => false,
+            }
         {
             return;
         }
@@ -312,7 +318,9 @@ fn contacts(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, reach: (f32, f32, f32))
                 .combat
                 .vehicle
                 .and_then(|id| ctx.other(id))
-                .map_or(p.combat.known_movement, |vehicle| known_speed(&vehicle, ctx));
+                .map_or(p.combat.known_movement, |vehicle| {
+                    known_speed(&vehicle, ctx)
+                });
             intersects(
                 Contact {
                     id: p.uid,
@@ -448,6 +456,9 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
             source.attacker_uuid = Some(mob.uuid);
             source.attacker_type = Some(mob.mob_type.entity_type());
             source.position = Some(me.position);
+            if let Ok(weapon) = u16::try_from(held.item) {
+                source = source.with_weapon(weapon);
+            }
             source.disable_blocking_seconds = crate::shield::weapon_disable_seconds(held);
             let breach = crate::entity::arrow::enchantment_level(held, "minecraft:breach");
             source = source.with_armor_effectiveness(-0.15 * breach as f32);
@@ -530,8 +541,10 @@ impl Hits {
                         amount,
                         self.attacker.as_deref(),
                     )
-                } else {
+                } else if hit.living {
                     world.hurt_mob(hit.uid, self.source, amount)
+                } else {
+                    world.hurt_spear_nonliving(hit.uid, self.source, amount)
                 }
             } else {
                 false

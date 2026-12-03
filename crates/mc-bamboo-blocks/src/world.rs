@@ -2987,6 +2987,111 @@ impl<'a> World<'a> {
         );
     }
 
+    /// 矛横扫路径中的非生物也会受伤。 / Apply a spear contact to a non-living entity.
+    pub(crate) fn hurt_spear_nonliving(
+        &mut self,
+        uid: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> bool {
+        use crate::entity::{EntityKind, KindPublic, minecart::MinecartKind};
+        let Some(public) = self.level.entity_public(uid) else {
+            return false;
+        };
+        match public.kind {
+            KindPublic::Painting(_) | KindPublic::Cushion(_) | KindPublic::ItemFrame(_) => {
+                return self.hurt_hanging(
+                    uid,
+                    crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true),
+                );
+            }
+            KindPublic::EndCrystal(_) => return self.hurt_mob(uid, source, amount),
+            KindPublic::Boat(_) | KindPublic::Minecart(_) => {}
+            _ => return false,
+        }
+        let Some(mut entity) = self.level.take_entity(uid) else {
+            return false;
+        };
+        let (damage, container) = match &mut entity.kind {
+            EntityKind::Boat(boat) => {
+                boat.hurt_dir = -boat.hurt_dir;
+                boat.hurt_time = 10;
+                boat.damage += amount * 10.0;
+                (boat.damage, boat.chest.is_some())
+            }
+            EntityKind::Minecart(cart) => {
+                cart.hurt_dir = -cart.hurt_dir;
+                cart.hurt_time = 10;
+                cart.damage += amount * 10.0;
+                (cart.damage, cart.is_container())
+            }
+            _ => {
+                self.level.put_entity(entity);
+                return false;
+            }
+        };
+        let position = entity.position;
+        self.game_event(
+            crate::game_event::GameEvent::EntityDamage,
+            position,
+            crate::game_event::dispatch::EventContext {
+                source_entity: source.attacker,
+                ..Default::default()
+            },
+        );
+        if damage <= 40.0 {
+            self.level.put_entity(entity);
+            return true;
+        }
+        if let EntityKind::Minecart(cart) = &mut entity.kind
+            && cart.kind() == MinecartKind::Tnt
+            && (entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z)
+                >= f64::from(0.01_f32)
+        {
+            if cart.fuse < 0 {
+                cart.fuse = entity.random.next_int_bounded(20) + entity.random.next_int_bounded(20);
+            }
+            self.level.put_entity(entity);
+            return true;
+        }
+        if container {
+            self.level.put_entity(entity);
+            self.unpack_entity_container_loot_table(uid);
+            let Some(filled) = self.level.take_entity(uid) else {
+                return true;
+            };
+            entity = filled;
+        }
+        entity
+            .with_leashable(|me, boat| crate::entity::mob::leash::drop_leash_world(self, me, boat));
+        let (stack, contents) = match &entity.kind {
+            EntityKind::Boat(boat) => (
+                boat.drop_stack(),
+                boat.chest
+                    .as_ref()
+                    .map(|chest| chest.items.as_slice())
+                    .unwrap_or_default(),
+            ),
+            EntityKind::Minecart(cart) => (cart.drop_stack(), cart.items.as_slice()),
+            _ => {
+                self.level.put_entity(entity);
+                return true;
+            }
+        };
+        if self.level.block_game_rules().entity_drops {
+            self.spawn_at_location(position, stack);
+        }
+        for item in contents.iter().filter(|item| !item.is_empty()) {
+            self.spawn_at_location(position, item.clone());
+        }
+        self.eject_passengers_of(&entity);
+        entity.discard();
+        self.level.put_entity(entity);
+        self.remove_entity(uid);
+        true
+    }
+
+    /// 挑落骑手时解除乘坐关系。 / Detach a rider struck by a dismounting spear.
     pub(crate) fn spear_dismount(&mut self, target: crate::entity::EntityUid, player: bool) {
         if player {
             self.effects.push(Effect::SpearDismountPlayer { target });
@@ -6126,6 +6231,36 @@ mod tests {
         let mut ticks = BlockTicks::new();
         let mut world = World::new(level, &mut ticks);
         run(&mut world)
+    }
+
+    #[test]
+    fn spear_contact_damages_and_breaks_vehicles() {
+        use crate::entity::{
+            EntityKind,
+            minecart::MinecartKind,
+            mob::{DamageKind, DamageSource},
+        };
+        let mut level = TestLevel::new();
+        with_world(&mut level, |world| {
+            let at = Vec3::new(0.5, 64.0, 0.5);
+            let source = DamageSource::environment(DamageKind::Spear).with_non_player_cause(true);
+            for vehicle in [
+                Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at),
+                Entity::minecart(MinecartKind::Rideable, at),
+            ] {
+                let uid = world.spawn_entity(vehicle);
+                assert!(world.hurt_spear_nonliving(uid, source, 4.0));
+                let hit = world.entity(uid).expect("载具仍在");
+                let (damage, time) = match hit.kind {
+                    EntityKind::Boat(boat) => (boat.damage, boat.hurt_time),
+                    EntityKind::Minecart(cart) => (cart.damage, cart.hurt_time),
+                    _ => unreachable!(),
+                };
+                assert_eq!((damage, time), (40.0, 10));
+                assert!(world.hurt_spear_nonliving(uid, source, 1.0));
+                assert!(world.entity(uid).is_none());
+            }
+        });
     }
 
     #[test]
