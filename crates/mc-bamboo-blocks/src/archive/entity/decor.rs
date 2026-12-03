@@ -313,10 +313,12 @@ pub(super) fn read(input: &Tag, entity_type: i32, rotation: [f32; 2]) -> Option<
                 Some("right") => flags |= 16,
                 _ => {}
             }
+            let (value, needs_resolution) = tag::field(input, "text")
+                .and_then(mc_bamboo_protocol::components::text::checked_display_text)
+                .unwrap_or((defaults.text, false));
             *text = TextData {
-                text: tag::field(input, "text")
-                    .and_then(component)
-                    .unwrap_or(defaults.text),
+                text: value,
+                needs_resolution,
                 line_width: tag::int_or(input, "line_width", defaults.line_width),
                 background: tag::int_or(input, "background", defaults.background),
                 opacity: tag::byte_or(input, "text_opacity", defaults.opacity),

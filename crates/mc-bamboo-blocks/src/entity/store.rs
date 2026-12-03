@@ -1128,6 +1128,13 @@ impl ChunkEntities {
         &self.rows
     }
 
+    /// 在实体首次入表前补全读档字段。
+    ///
+    /// Finish loading entity fields before first publication.
+    pub fn rows_mut(&mut self) -> &mut [EntityRow] {
+        &mut self.rows
+    }
+
     /// 原样保留的实体条目。
     pub fn preserved(&self) -> &[Tag] {
         &self.preserved

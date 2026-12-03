@@ -920,6 +920,53 @@ impl Islands {
         self.slots.values_mut().map(|slot| &mut **slot)
     }
 
+    /// 仅磁盘动态文字在交付前借岛。等待时整柱仍在信箱内，收回和换档继续按原代数处理。
+    ///
+    /// Borrow only for unresolved disk text. The mailbox keeps ownership while waiting,
+    /// so reclaims and tier changes still apply to the original delivery generation.
+    pub(crate) fn take_mail(
+        &mut self,
+        id: RegionId,
+        posted: &mut Vec<Posted>,
+        order: &MailOrder,
+        report: &mut MailReport,
+    ) -> bool {
+        let borrow_text = self.several();
+        let mut island = self.get_mut(id).expect("停放着的岛");
+        island.mailbox.receive(&mut island.region, posted);
+        loop {
+            let pending =
+                island
+                    .mailbox
+                    .apply_ready(id, &mut island.region, order, report, borrow_text);
+            if pending.is_empty() {
+                return false;
+            }
+            if !self.all_parked() {
+                let island = self.get_mut(id).expect("停放着的岛");
+                let mut request = false;
+                for pos in pending {
+                    if let Some((_, _, column)) = island.mailbox.deliveries.get_mut(&pos) {
+                        request |= column.request_text_borrow();
+                    }
+                }
+                return request;
+            }
+            let mailbox = &mut self.get_mut(id).expect("停放着的岛").mailbox;
+            let mut columns: Vec<_> = pending
+                .into_iter()
+                .filter_map(|pos| mailbox.deliveries.remove(&pos).map(|entry| (pos, entry)))
+                .collect();
+            self.with_command_regions(id, &Borrow::World(BorrowClass::Other), |world| {
+                for (pos, (_, _, column)) in &mut columns {
+                    column.resolve_display_text(world, *pos);
+                }
+            });
+            island = self.get_mut(id).expect("归还的岛");
+            island.mailbox.deliveries.extend(columns);
+        }
+    }
+
     /// 全部岛都在主控手里。
     pub(crate) fn all_parked(&self) -> bool {
         self.slots.values().all(IslandSlot::is_home)
@@ -1976,6 +2023,7 @@ impl Island {
     ///
     /// Take the posted mail, deliver and reclaim per `order`, and write the
     /// acks into `report`.
+    #[cfg(test)]
     pub(crate) fn take_mail(
         &mut self,
         posted: &mut Vec<Posted>,
@@ -2583,9 +2631,10 @@ impl ChunkMailbox {
         let deliveries = &mut self.deliveries;
         let mut returned = 0;
         self.reclaims.retain(|(pos, generation)| {
-            let Some((_, _, column)) = deliveries.remove(pos) else {
+            let Some((_, _, mut column)) = deliveries.remove(pos) else {
                 return true;
             };
+            column.cancel_text_borrow();
             returned += 1;
             events.push(Event::Returned {
                 pos: *pos,
@@ -2606,6 +2655,7 @@ impl ChunkMailbox {
     ///
     /// Deliver and reclaim at the tick boundary within the per-tick budget;
     /// leftovers wait for the next tick.
+    #[cfg(test)]
     pub(crate) fn apply(
         &mut self,
         island: RegionId,
@@ -2613,6 +2663,18 @@ impl ChunkMailbox {
         order: &MailOrder,
         report: &mut MailReport,
     ) {
+        self.apply_ready(island, region, order, report, false);
+    }
+
+    fn apply_ready(
+        &mut self,
+        island: RegionId,
+        region: &mut Region,
+        order: &MailOrder,
+        report: &mut MailReport,
+        borrow_text: bool,
+    ) -> Vec<ChunkPos> {
+        let mut pending = Vec::new();
         let delivery_left = self.budget_left.deliveries;
         let limited_deliveries = self.budget.deliveries > 0;
         // 收回优先：盒子可能还在 `deliveries` 里排队（交付有了每刻上限之后，
@@ -2624,7 +2686,7 @@ impl ChunkMailbox {
         self.return_pending_deliveries(&mut report.events);
         region.profiler.end_sub();
         if self.deliveries.is_empty() && self.reclaims.is_empty() {
-            return;
+            return pending;
         }
         // 只有信箱里真有要交付/收回的东西时才把光照算完：这个函数每刻都调，
         // 无条件 `finish_light_updates` 会绕开「光照每刻有预算」的设计。
@@ -2659,6 +2721,11 @@ impl ChunkMailbox {
             let Some((generation, desired, column)) = self.deliveries.remove(&pos) else {
                 continue;
             };
+            if borrow_text && column.has_pending_text() {
+                self.deliveries.insert(pos, (generation, desired, column));
+                pending.push(pos);
+                continue;
+            }
             match region.deliver_column(pos, column) {
                 Ok(()) => {
                     self.delivered += 1;
@@ -2713,7 +2780,7 @@ impl ChunkMailbox {
         // Official `ChunkMap.tick` skips processUnloads under noSave, so
         // save-off also keeps chunks loaded (review 7).
         if self.reclaims.is_empty() || order.skip_reclaims {
-            return;
+            return pending;
         }
         let reclaimed_before = self.reclaimed;
         // 远的先收回：这些区块不急，玩家脚下的票也没了时先留着更保险。
@@ -2738,7 +2805,7 @@ impl ChunkMailbox {
         if count == 0 {
             // 这一刻的额度用完了，全部留到下一刻。
             self.reclaims.extend(by_generation);
-            return;
+            return pending;
         }
         let batch: Vec<(ChunkPos, u64)> = ordered
             .into_iter()
@@ -2788,6 +2855,7 @@ impl ChunkMailbox {
             }
         }
         self.reclaims_spent += self.reclaimed.saturating_sub(reclaimed_before);
+        pending
     }
 
     /// 一刻里最多从 region 取回多少个区块。`demand` 是这一刻要收回的总数。

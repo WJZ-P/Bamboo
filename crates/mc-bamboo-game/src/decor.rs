@@ -280,7 +280,11 @@ mod tests {
             assert!(encoded.contains(expected), "{expected}: {encoded}");
         }
         assert!(!encoded.contains("Far"));
-        assert!(!crate::command::text::display::dynamic(&resolved));
+        assert!(
+            !mc_bamboo_protocol::components::text::checked_display_text(&resolved)
+                .unwrap()
+                .1
+        );
         on_command(
             &mut global,
             &mut region,

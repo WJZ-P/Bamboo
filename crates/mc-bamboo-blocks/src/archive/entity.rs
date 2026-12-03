@@ -750,6 +750,33 @@ fn read_tree(tag: &Tag, next: &mut EntityUid, depth: usize) -> Result<Option<Vec
     Ok(Some(out))
 }
 
+/// Entity.load 解码 Pos，并按水平与垂直世界坐标的上限截断。
+///
+/// Decode the saved position with the horizontal and vertical limits used by Entity.load.
+pub fn saved_position(tag: &Tag) -> Option<Vec3> {
+    let coords = tag::field(tag, "Pos")?;
+    let [x, y, z] = match coords {
+        Tag::List(values) => {
+            let [x, y, z] = values.as_slice() else {
+                return None;
+            };
+            let number = tag::java_f64;
+            [number(x).ok()?, number(y).ok()?, number(z).ok()?]
+        }
+        Tag::ByteArray(values) => <[_; 3]>::try_from(values.as_slice()).ok()?.map(f64::from),
+        Tag::IntArray(values) => <[_; 3]>::try_from(values.as_slice()).ok()?.map(f64::from),
+        Tag::LongArray(values) => <[_; 3]>::try_from(values.as_slice())
+            .ok()?
+            .map(|n| n as f64),
+        _ => return None,
+    };
+    Some(Vec3::new(
+        x.clamp(-3.000_051_2e7, 3.000_051_2e7),
+        y.clamp(-2.0e7, 2.0e7),
+        z.clamp(-3.000_051_2e7, 3.000_051_2e7),
+    ))
+}
+
 /// 官方 `EntityType.loadEntityRecursive` 的单实体版本（不含 `Passengers`）。
 ///
 /// 不认识的 `id` 返回 [`Ok(None)`]，由调用方整条原样保留。`uid` 只是占位：放进岛的
@@ -760,7 +787,12 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         Some(value) => value,
         None => return Ok(None),
     };
-    let position = vec3_value(tag, "Pos", [0.0; 3]);
+    let position = if id == "minecraft:text_display" {
+        let Vec3 { x, y, z } = saved_position(tag).unwrap_or_default();
+        [x, y, z]
+    } else {
+        vec3_value(tag, "Pos", [0.0; 3])
+    };
     let delta = vec3_value(tag, "Motion", [0.0; 3]);
     let rotation = tag::vec2(tag, "Rotation", [0.0; 2]);
     if let Some(row) = crate::entity::mob::nbt::read_mob(tag, id, uid)? {

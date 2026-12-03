@@ -208,7 +208,7 @@ fn summon_archived(
     check_position(position)?;
     let read_position = if entity_type == "minecraft:text_display" {
         nbt.as_ref()
-            .and_then(super::borrow::nbt_position)
+            .and_then(mc_bamboo_blocks::archive::entity::saved_position)
             .unwrap_or_default()
     } else {
         position
@@ -217,7 +217,7 @@ fn summon_archived(
     let mut entity = region.entities.prepare(entity);
     if let Some(data) = entity.decor_data()
         && let mc_bamboo_blocks::entity::decor::DecorKind::Text { text, .. } = &data.kind
-        && super::text::display::dynamic(&text.text)
+        && text.needs_resolution
     {
         let mut row = entity.split();
         super::text::display::resolve(

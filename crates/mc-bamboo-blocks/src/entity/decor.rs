@@ -252,6 +252,9 @@ pub struct TextData {
     ///
     /// `DATA_TEXT_ID` (23): the canonical component NBT, empty text `""` by default.
     pub text: Tag,
+    /// 读档时已发现需向世界查询的组件；完成解析后清除，不存盘、不同步。
+    /// World-dependent contents found by the decoder. Cleared on resolution and never serialized.
+    pub needs_resolution: bool,
     /// `DATA_LINE_WIDTH_ID`（24），缺省 200。
     pub line_width: i32,
     /// `DATA_BACKGROUND_COLOR_ID`（25），缺省 `0x40000000`。
@@ -274,6 +277,7 @@ impl Default for TextData {
     fn default() -> Self {
         Self {
             text: Tag::String(String::new()),
+            needs_resolution: false,
             line_width: TEXT_DEFAULT_LINE_WIDTH,
             background: TEXT_DEFAULT_BACKGROUND,
             opacity: -1,

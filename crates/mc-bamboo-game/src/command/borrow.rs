@@ -434,7 +434,8 @@ impl Planner<'_> {
                 .get("nbt")
                 .and_then(Value::as_nbt)
                 .and_then(|tag| mc_bamboo_blocks::archive::field(tag, "text"))
-                .is_some_and(super::text::display::dynamic)
+                .and_then(mc_bamboo_protocol::components::text::checked_display_text)
+                .is_some_and(|(_, dynamic)| dynamic)
         {
             self.fallback = true;
             return;
@@ -443,7 +444,7 @@ impl Planner<'_> {
         let pos = parsed
             .get("nbt")
             .and_then(Value::as_nbt)
-            .and_then(nbt_position)
+            .and_then(mc_bamboo_blocks::archive::entity::saved_position)
             .or_else(|| {
                 parsed
                     .get("pos")
@@ -888,29 +889,4 @@ fn explicit_uuid(tag: &Tag) -> Option<[u8; 16]> {
         out[index * 4..index * 4 + 4].copy_from_slice(&(*word as u32).to_be_bytes());
     }
     Some(out)
-}
-
-/// NBT 里的 `Pos`（三个 double），和 `nbt::load_into` 读到的位置一致。
-pub(super) fn nbt_position(tag: &Tag) -> Option<Vec3> {
-    let coords = mc_bamboo_blocks::archive::field(tag, "Pos")?;
-    let [x, y, z] = match coords {
-        Tag::List(values) => {
-            let [x, y, z] = values.as_slice() else {
-                return None;
-            };
-            let number = mc_bamboo_blocks::archive::tag::java_f64;
-            [number(x).ok()?, number(y).ok()?, number(z).ok()?]
-        }
-        Tag::ByteArray(values) => <[_; 3]>::try_from(values.as_slice()).ok()?.map(f64::from),
-        Tag::IntArray(values) => <[_; 3]>::try_from(values.as_slice()).ok()?.map(f64::from),
-        Tag::LongArray(values) => <[_; 3]>::try_from(values.as_slice())
-            .ok()?
-            .map(|n| n as f64),
-        _ => return None,
-    };
-    Some(Vec3::new(
-        x.clamp(-3.000_051_2e7, 3.000_051_2e7),
-        y.clamp(-2.0e7, 2.0e7),
-        z.clamp(-3.000_051_2e7, 3.000_051_2e7),
-    ))
 }

@@ -278,9 +278,7 @@ pub(crate) fn write(
                         .is_none()
                     {
                         super::text::display::swap_text(&mut rebuilt, previous.clone());
-                    } else if super::text::display::text(&rebuilt)
-                        .is_some_and(super::text::display::dynamic)
-                    {
+                    } else if super::text::display::needs_resolution(&rebuilt) {
                         super::text::display::resolve(
                             world,
                             &mut rebuilt,

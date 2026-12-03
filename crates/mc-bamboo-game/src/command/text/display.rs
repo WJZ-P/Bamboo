@@ -20,29 +20,6 @@ use std::sync::Arc;
 use super::{data_source, field, nbt_parts, resolve_block_pos, select, source, string_field};
 use crate::command::command_world::Dims;
 
-/// 只走组件子树。物品数据或悬停实体名中同名的 NBT 键不是动态文字。
-///
-/// Inspect component children only, leaving item data and hover entity names opaque.
-pub(crate) fn dynamic(tag: &Tag) -> bool {
-    fn contains(tag: &Tag, depth: u32) -> bool {
-        if depth > 100 {
-            return false;
-        }
-        match tag {
-            Tag::List(items) => items.iter().any(|item| contains(item, depth + 1)),
-            Tag::Compound(fields) => fields.iter().any(|(key, value)| match key.as_str() {
-                "selector" | "score" | "nbt" => true,
-                "with" | "extra" => matches!(value, Tag::List(items) if items.iter().any(|item| contains(item, depth + 1))),
-                "fallback" => contains(value, depth + 1),
-                "hover_event" => hover_text(value).is_some_and(|value| contains(value, depth + 1)),
-                _ => false,
-            }),
-            _ => false,
-        }
-    }
-    contains(tag, 0)
-}
-
 fn hover_text(tag: &Tag) -> Option<&Tag> {
     let Tag::Compound(fields) = tag else {
         return None;
@@ -64,6 +41,12 @@ pub(crate) fn text(row: &EntityRow) -> Option<&Tag> {
     Some(&text.text)
 }
 
+/// 读盘解码时已判定有动态组件。
+/// Whether the disk decoder found world-dependent contents.
+pub(crate) fn needs_resolution(row: &EntityRow) -> bool {
+    matches!(&row.public.kind, KindPublic::Decor(data) if matches!(&data.kind, DecorKind::Text { text, .. } if text.needs_resolution))
+}
+
 /// 同步更新实体行的两份视图，交回旧组件。
 /// Replace the shared component in both row views and return its old value.
 pub(crate) fn swap_text(row: &mut EntityRow, value: Tag) -> Option<Tag> {
@@ -75,6 +58,7 @@ pub(crate) fn swap_text(row: &mut EntityRow, value: Tag) -> Option<Tag> {
     let DecorKind::Text { text, .. } = &mut Arc::make_mut(state).kind else {
         return None;
     };
+    text.needs_resolution = false;
     let old = std::mem::replace(&mut text.text, value);
     *public = Arc::clone(state);
     Some(old)
