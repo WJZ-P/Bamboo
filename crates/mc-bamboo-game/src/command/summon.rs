@@ -74,7 +74,7 @@ pub(crate) fn summon_with_nbt(
 }
 
 fn summon(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     with_pos: bool,
@@ -199,16 +199,40 @@ pub(crate) fn spawn_for_execute(
 /// the area effect cloud (`TileEntityData`, `BlockState`, `Time`, `Radius` and the rest follow
 /// the load rules). The success feedback carries its `getDisplayName()`.
 fn summon_archived(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     entity_type: &str,
     position: Vec3,
     nbt: Option<Tag>,
 ) -> Result<(), CommandFail> {
     check_position(position)?;
-    let entity = read_entity(entity_type, position, nbt)?;
+    let read_position = if entity_type == "minecraft:text_display" {
+        nbt.as_ref()
+            .and_then(mc_bamboo_blocks::archive::entity::saved_position)
+            .unwrap_or_default()
+    } else {
+        position
+    };
+    let entity = read_entity(entity_type, read_position, nbt)?;
+    let mut entity = region.entities.prepare(entity);
+    if let Some(data) = entity.decor_data()
+        && let mc_bamboo_blocks::entity::decor::DecorKind::Text { text, .. } = &data.kind
+        && text.needs_resolution
+    {
+        let mut row = entity.split();
+        super::text::display::resolve(
+            region,
+            &mut row,
+            Tag::String(String::new()),
+            region.dim,
+            |pos| super::data_source::block_entity_tag(region, pos).ok(),
+        );
+        entity = row.into_entity();
+    }
+    entity.position = position;
+    entity.old_position = position;
     let (mut level, ticks) = region.block_level();
-    let uid = World::new(&mut level, ticks).spawn_entity(entity);
+    let uid = World::new(&mut level, ticks).add_prepared_entity(entity);
     let display = region
         .entities
         .public_at(uid)

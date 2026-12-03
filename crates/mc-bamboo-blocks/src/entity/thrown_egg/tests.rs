@@ -469,3 +469,38 @@ fn awarding_merges_into_a_matching_orb() {
     };
     assert_eq!((orb.count, orb.age), (2, 0));
 }
+
+#[test]
+fn thrown_items_hit_a_cushion_and_respect_the_throwers_game_mode() {
+    use crate::{BlockTicks, testing::TestLevel};
+    for (kind, mode, breaks, drops) in [
+        (ThrowableKind::Egg, 0, true, true),
+        (ThrowableKind::Snowball, 0, true, true),
+        (ThrowableKind::Snowball, 2, false, false),
+        (ThrowableKind::Egg, 1, true, false),
+        (ThrowableKind::ExperienceBottle, 0, false, false),
+    ] {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut thrower = player(1, Vec3::new(-3.0, 64.0, 0.5), 0.0);
+        thrower.game_mode = mode;
+        thrower.creative = mode == 1;
+        level.players.push(thrower);
+        let mut world = World::new(&mut level, &mut ticks);
+        let seat = world.spawn_entity(Entity::cushion(Vec3::new(1.5, 64.0, 0.5), 14));
+        let mut projectile = shot(Vec3::new(0.0, 64.18, 0.5));
+        projectile.owner = Some(1);
+        projectile.projectile = kind;
+        projectile.item = ItemStack::new(kind.default_item(), 1);
+        let thrown = world.spawn_egg_shot(&projectile);
+        world.tick_entities();
+        assert!(world.entity(thrown).is_none_or(|e| e.removed));
+        assert_eq!(world.entity(seat).is_none_or(|e| e.removed), breaks);
+        assert_eq!(
+            world.live_entities().iter().any(|e| e
+                .ground()
+                .is_some_and(|i| i.stack.item == items::RED_CUSHION)),
+            drops
+        );
+    }
+}

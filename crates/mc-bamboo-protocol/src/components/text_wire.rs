@@ -49,11 +49,22 @@ const COLORS: [&str; 16] = [
 ///
 /// Decode one component and write the tag the official codec would emit.
 pub(crate) fn canonical(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
+    canonical_with_dynamic(tag, depth, &mut false)
+}
+
+/// 解码时顺手记下要从世界查询的组件，不再扫描已经规整的静态文字。
+///
+/// Record world-dependent contents during decoding without a second walk of static text.
+pub(super) fn canonical_with_dynamic(
+    tag: &Tag,
+    depth: u32,
+    dynamic: &mut bool,
+) -> Result<Tag, DecodeError> {
     crate::stack_hop::guard(|| {
         if depth >= MAX_DEPTH {
             return Err(bad("nested too deep"));
         }
-        Ok(encode(decode(tag, depth)?))
+        Ok(encode(decode(tag, depth, dynamic)?))
     })
 }
 
@@ -72,11 +83,11 @@ struct Piece {
     style: Vec<(String, Tag)>,
 }
 
-fn decode(tag: &Tag, depth: u32) -> Result<Piece, DecodeError> {
-    crate::stack_hop::guard(|| decode_frame(tag, depth))
+fn decode(tag: &Tag, depth: u32, dynamic: &mut bool) -> Result<Piece, DecodeError> {
+    crate::stack_hop::guard(|| decode_frame(tag, depth, dynamic))
 }
 
-fn decode_frame(tag: &Tag, depth: u32) -> Result<Piece, DecodeError> {
+fn decode_frame(tag: &Tag, depth: u32, dynamic: &mut bool) -> Result<Piece, DecodeError> {
     match tag {
         Tag::String(text) => Ok(Piece {
             content: vec![("text".to_owned(), Tag::String(text.clone()))],
@@ -86,7 +97,7 @@ fn decode_frame(tag: &Tag, depth: u32) -> Result<Piece, DecodeError> {
         Tag::List(items) if !items.is_empty() => {
             let mut parts = Vec::with_capacity(items.len());
             for item in items {
-                parts.push(decode(item, depth + 1)?);
+                parts.push(decode(item, depth + 1, dynamic)?);
             }
             let mut first = parts.remove(0);
             for rest in parts {
@@ -95,7 +106,7 @@ fn decode_frame(tag: &Tag, depth: u32) -> Result<Piece, DecodeError> {
             Ok(first)
         }
         Tag::List(_) => Err(bad("empty component list")),
-        Tag::Compound(entries) => decode_compound(entries, depth),
+        Tag::Compound(entries) => decode_compound(entries, depth, dynamic),
         _ => Err(bad("not a string, list or compound")),
     }
 }
@@ -115,16 +126,20 @@ fn encode(piece: Piece) -> Tag {
     finish(fields)
 }
 
-fn decode_compound(entries: &[(String, Tag)], depth: u32) -> Result<Piece, DecodeError> {
+fn decode_compound(
+    entries: &[(String, Tag)],
+    depth: u32,
+    dynamic: &mut bool,
+) -> Result<Piece, DecodeError> {
     let content = match field(entries, "type") {
-        Some(Tag::String(kind)) => decode_typed(kind, entries, depth)?,
+        Some(Tag::String(kind)) => decode_typed(kind, entries, depth, dynamic)?,
         Some(_) => return Err(bad("type must be a string")),
-        None => decode_fuzzy(entries, depth)?,
+        None => decode_fuzzy(entries, depth, dynamic)?,
     };
     let extra = match field(entries, "extra") {
         Some(Tag::List(items)) if !items.is_empty() => items
             .iter()
-            .map(|item| canonical(item, depth + 1))
+            .map(|item| canonical_with_dynamic(item, depth + 1, dynamic))
             .collect::<Result<Vec<_>, _>>()?,
         Some(_) => return Err(bad("extra must be a non-empty component list")),
         None => Vec::new(),
@@ -132,7 +147,7 @@ fn decode_compound(entries: &[(String, Tag)], depth: u32) -> Result<Piece, Decod
     Ok(Piece {
         content,
         extra,
-        style: style(entries, depth)?,
+        style: style(entries, depth, dynamic)?,
     })
 }
 
@@ -140,16 +155,21 @@ fn decode_typed(
     kind: &str,
     entries: &[(String, Tag)],
     depth: u32,
+    dynamic: &mut bool,
 ) -> Result<Vec<(String, Tag)>, DecodeError> {
     match kind {
         "text" | "translatable" | "keybind" | "score" | "selector" | "nbt" | "object" => {
-            content(kind, entries, depth)
+            content(kind, entries, depth, dynamic)
         }
         _ => Err(bad("unknown content type")),
     }
 }
 
-fn decode_fuzzy(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, DecodeError> {
+fn decode_fuzzy(
+    entries: &[(String, Tag)],
+    depth: u32,
+    dynamic: &mut bool,
+) -> Result<Vec<(String, Tag)>, DecodeError> {
     for kind in [
         "text",
         "translatable",
@@ -159,7 +179,9 @@ fn decode_fuzzy(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Ta
         "nbt",
         "object",
     ] {
-        if let Ok(fields) = content(kind, entries, depth) {
+        let mut children_dynamic = false;
+        if let Ok(fields) = content(kind, entries, depth, &mut children_dynamic) {
+            *dynamic |= children_dynamic;
             return Ok(fields);
         }
     }
@@ -170,26 +192,43 @@ fn content(
     kind: &str,
     entries: &[(String, Tag)],
     depth: u32,
+    dynamic: &mut bool,
 ) -> Result<Vec<(String, Tag)>, DecodeError> {
     match kind {
         "text" => Ok(vec![(
             "text".to_owned(),
             Tag::String(string_field(entries, "text")?),
         )]),
-        "translatable" => translatable(entries, depth),
+        "translatable" => translatable(entries, depth, dynamic),
         "keybind" => Ok(vec![(
             "keybind".to_owned(),
             Tag::String(string_field(entries, "keybind")?),
         )]),
-        "score" => score(entries),
-        "selector" => selector_content(entries, depth),
-        "nbt" => nbt_content(entries, depth),
-        "object" => object_content(entries, depth),
+        "score" => {
+            let value = score(entries)?;
+            *dynamic |= depth <= 100;
+            Ok(value)
+        }
+        "selector" => {
+            let value = selector_content(entries, depth)?;
+            *dynamic |= depth <= 100;
+            Ok(value)
+        }
+        "nbt" => {
+            let value = nbt_content(entries, depth)?;
+            *dynamic |= depth <= 100;
+            Ok(value)
+        }
+        "object" => object_content(entries, depth, dynamic),
         _ => Err(bad("unknown content type")),
     }
 }
 
-fn translatable(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, DecodeError> {
+fn translatable(
+    entries: &[(String, Tag)],
+    depth: u32,
+    dynamic: &mut bool,
+) -> Result<Vec<(String, Tag)>, DecodeError> {
     let mut fields = vec![(
         "translate".to_owned(),
         Tag::String(string_field(entries, "translate")?),
@@ -198,25 +237,25 @@ fn translatable(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Ta
         fields.push(("fallback".to_owned(), Tag::String(fallback.clone())));
     }
     if let Some(with) = field(entries, "with") {
-        fields.push(("with".to_owned(), arguments(with, depth)?));
+        fields.push(("with".to_owned(), arguments(with, depth, dynamic)?));
     }
     Ok(fields)
 }
 
-fn arguments(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
+fn arguments(tag: &Tag, depth: u32, dynamic: &mut bool) -> Result<Tag, DecodeError> {
     let items = read::list(tag).map_err(|_| bad("with must be a list"))?;
     let mut values = Vec::with_capacity(items.len());
     for item in items {
-        values.push(argument(&item, depth)?);
+        values.push(argument(&item, depth, dynamic)?);
     }
     Ok(Tag::List(values))
 }
 
-fn argument(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
+fn argument(tag: &Tag, depth: u32, dynamic: &mut bool) -> Result<Tag, DecodeError> {
     if is_number(tag) || matches!(tag, Tag::String(_)) {
         return Ok(tag.clone());
     }
-    let encoded = canonical(tag, depth + 1)?;
+    let encoded = canonical_with_dynamic(tag, depth + 1, dynamic)?;
     Ok(encoded)
 }
 
@@ -311,6 +350,7 @@ fn data_source(entries: &[(String, Tag)]) -> Result<Vec<(String, Tag)>, DecodeEr
 fn object_content(
     entries: &[(String, Tag)],
     depth: u32,
+    dynamic: &mut bool,
 ) -> Result<Vec<(String, Tag)>, DecodeError> {
     let object = field(entries, "object").and_then(|tag| match tag {
         Tag::String(value) => Some(value.as_str()),
@@ -332,7 +372,10 @@ fn object_content(
         return Err(bad("object content needs an object info"));
     }
     if let Some(fallback) = field(entries, "fallback") {
-        fields.push(("fallback".to_owned(), canonical(fallback, depth + 1)?));
+        fields.push((
+            "fallback".to_owned(),
+            canonical_with_dynamic(fallback, depth + 1, dynamic)?,
+        ));
     }
     Ok(fields)
 }
@@ -434,7 +477,11 @@ fn properties_tag(properties: &[super::value::Property]) -> Tag {
     )
 }
 
-fn style(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, DecodeError> {
+fn style(
+    entries: &[(String, Tag)],
+    depth: u32,
+    dynamic: &mut bool,
+) -> Result<Vec<(String, Tag)>, DecodeError> {
     let mut fields = Vec::new();
     if let Some(color) = field(entries, "color") {
         let Tag::String(color) = color else {
@@ -461,7 +508,10 @@ fn style(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, De
         fields.push(("click_event".to_owned(), click_event(click, depth)?));
     }
     if let Some(hover) = field(entries, "hover_event") {
-        fields.push(("hover_event".to_owned(), hover_event(hover, depth)?));
+        fields.push((
+            "hover_event".to_owned(),
+            hover_event(hover, depth, dynamic)?,
+        ));
     }
     if let Some(insertion) = field(entries, "insertion") {
         let Tag::String(insertion) = insertion else {
@@ -562,14 +612,17 @@ fn click_event(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
     Ok(finish(fields))
 }
 
-fn hover_event(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
+fn hover_event(tag: &Tag, depth: u32, dynamic: &mut bool) -> Result<Tag, DecodeError> {
     let entries = read::compound(tag).map_err(|_| bad("hover_event must be a compound"))?;
     let action = string_field(entries, "action")?;
     let mut fields = vec![("action".to_owned(), Tag::String(action.clone()))];
     match action.as_str() {
         "show_text" => {
             let value = field(entries, "value").ok_or_else(|| bad("show_text needs a value"))?;
-            fields.push(("value".to_owned(), canonical(value, depth + 1)?));
+            fields.push((
+                "value".to_owned(),
+                canonical_with_dynamic(value, depth + 1, dynamic)?,
+            ));
         }
         "show_item" => {
             let mut item = Vec::new();

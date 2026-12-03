@@ -21,10 +21,7 @@ use crate::{command::select::Target, region::Region};
 /// The scoreboard name of a non-player entity. Mobs carry their saved UUID; other
 /// entities derive one from the entity id.
 pub(crate) fn entity_holder(public: &EntityPublic) -> String {
-    match &public.kind {
-        KindPublic::Mob(mob) => Uuid::from_bytes(mob.uuid).to_string(),
-        _ => Uuid::from_u128(archive::entity_uuid(public.uid)).to_string(),
-    }
+    Uuid::from_bytes(archive::entity::public_uuid(public)).to_string()
 }
 
 /// 把选中的目标换成记分板名字，顺序不变。

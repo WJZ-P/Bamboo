@@ -64,6 +64,15 @@ pub fn checked_component(tag: &Tag) -> Option<crate::text::Component> {
     Some(crate::text::Component::from_tag(rewritten))
 }
 
+/// 读展示文字时一并返回是否需要世界上下文，供磁盘交付和召唤使用。
+///
+/// Decode display text together with its need for world context at delivery or summon.
+pub fn checked_display_text(tag: &Tag) -> Option<(Tag, bool)> {
+    let mut dynamic = false;
+    let value = super::text_wire::canonical_with_dynamic(tag, 0, &mut dynamic).ok()?;
+    Some((value, dynamic))
+}
+
 /// 命令参数里已经按官方 `Codec` 校验过的文本标签。
 ///
 /// 官方 `ComponentArgument` 先把 SNBT 过一遍 `ComponentSerialization.CODEC`，
@@ -100,6 +109,34 @@ mod tests {
 
     fn text(value: &str) -> Tag {
         Tag::String(value.to_owned())
+    }
+
+    #[test]
+    fn display_loading_marks_only_resolvable_component_children() {
+        for (input, expected) in [
+            (
+                r#"{text:"static",selector:"@s",extra:["already expanded"]}"#,
+                false,
+            ),
+            (
+                r#"{text:"",hover_event:{action:"show_entity",id:"minecraft:marker",uuid:[I;0,0,0,1],name:{selector:"@s"}}}"#,
+                false,
+            ),
+            (
+                r#"{text:"",hover_event:{action:"show_text",value:{selector:"@s"}}}"#,
+                true,
+            ),
+            (
+                r#"{translate:"key",with:[{score:{name:"*",objective:"count"}}]}"#,
+                true,
+            ),
+            (r#"{text:"",extra:[{nbt:"x",storage:"test:box"}]}"#, true),
+        ] {
+            let input = mc_bamboo_nbt::parse_snbt(input).unwrap();
+            let (text, dynamic) = checked_display_text(&input).unwrap();
+            assert_eq!(dynamic, expected, "{input:?}");
+            assert_eq!(&text, checked_component(&input).unwrap().tag());
+        }
     }
 
     #[test]

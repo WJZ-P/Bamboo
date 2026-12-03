@@ -80,74 +80,18 @@ impl World {
                 )
             });
         }
-        let dim = dim_of(into);
         let away = self.islands.away_ids();
         let has_credits = !self.master.dim_transits.credits.is_empty();
         let mut absent = self.islands.away_players();
         if has_credits {
             absent.extend(self.master.dim_transits.credits.player_ids());
         }
-        let parked = self.islands.parked_ids();
-        // 每个维度一个代表岛：发起人的维度是 `into`，别的维度取编号最小的停放着的岛。
-        // One island per dimension: `into` for the sender's dimension, the lowest parked
-        // island elsewhere.
-        let mut reps = vec![into];
-        for other in DimId::ALL.into_iter().filter(|&other| other != dim) {
-            if let Some(&first) = parked.iter().find(|&&id| dim_of(id) == other) {
-                reps.push(first);
-            }
-        }
-        reps.sort_unstable();
-        // 要拼岛的命令在每个维度各拼一次（不同维度的岛永不合并）。按需借（`Borrow::Islands`）
-        // 时每个维度只拼规划出来的那几个岛和代表岛：规划器的方块盒和选择器候选本来就按全部
-        // 停放的岛算，别的维度没用到的岛不拼；全拼兜底（`Borrow::World`）时每个维度整个拼上。
-        // 下界、末地现在各只有一个岛，只有发起人不在主世界时主世界才可能要拼。
-        // Commands that join islands join once per dimension (islands of different
-        // dimensions never merge). Planned borrowing (`Borrow::Islands`) joins only the
-        // planned islands of each dimension plus its representative: the planner's block
-        // boxes and selector candidates already span every parked island, so islands of
-        // other dimensions the command does not touch stay out; the full-join fallback
-        // (`Borrow::World`) joins each dimension whole. The nether and the end hold one
-        // island each today, so only the overworld may need joining when the sender is
-        // elsewhere.
         let joins = matches!(borrow, Borrow::World(_) | Borrow::Islands(..));
-        let mut unified = Vec::new();
-        if joins {
-            for &rep in &reps {
-                let here = dim_of(rep);
-                let set: BTreeSet<RegionId> = match &borrow {
-                    Borrow::Islands(ids, _) => ids
-                        .iter()
-                        .copied()
-                        .filter(|&id| dim_of(id) == here)
-                        .chain([rep])
-                        .collect(),
-                    _ => parked
-                        .iter()
-                        .copied()
-                        .filter(|&id| dim_of(id) == here)
-                        .collect(),
-                };
-                unified.push((rep, self.islands.unify_subset(rep, &set)));
-            }
-        }
-        let gathered: Vec<_> = reps
-            .iter()
-            .map(|&rep| (rep, self.islands.gather_dim(rep)))
-            .collect();
-        let (out, items) = {
-            let regions = self.islands.regions_mut(&reps);
-            let mut world = CommandWorld::lent(regions, dim);
+        let ((out, items), reps) = self.islands.with_command_regions(into, &borrow, |world| {
             world.begin_collecting(absent);
-            let out = work(&mut self.master.global, &mut world);
+            let out = work(&mut self.master.global, world);
             (out, world.finish_collecting())
-        };
-        for (rep, gathered) in gathered {
-            self.islands.scatter(rep, gathered);
-        }
-        for (rep, unified) in unified {
-            self.islands.divide(rep, unified);
-        }
+        });
         self.publish_global();
         if !joins {
             for &rep in &reps {
@@ -220,5 +164,75 @@ impl World {
             let mut port = GlobalPort::Direct(global);
             work(&mut port, world);
         });
+    }
+}
+
+impl crate::island::Islands {
+    /// 命令与读盘文字共用主控现有的按维度借岛、归还流程。
+    ///
+    /// Lend and return each dimension's regions for commands and disk text resolution.
+    pub(crate) fn with_command_regions<R>(
+        &mut self,
+        into: RegionId,
+        borrow: &Borrow,
+        work: impl FnOnce(&mut CommandWorld<'_>) -> R,
+    ) -> (R, Vec<RegionId>) {
+        let dim = dim_of(into);
+        let parked = self.parked_ids();
+        // 每个维度一个代表岛：发起人的维度是 `into`，别的维度取编号最小的停放着的岛。
+        // One island per dimension: `into` for the sender's dimension, the lowest parked
+        // island elsewhere.
+        let mut reps = vec![into];
+        for other in DimId::ALL.into_iter().filter(|&other| other != dim) {
+            if let Some(&first) = parked.iter().find(|&&id| dim_of(id) == other) {
+                reps.push(first);
+            }
+        }
+        reps.sort_unstable();
+        // 要拼岛的命令在每个维度各拼一次（不同维度的岛永不合并）。按需借（`Borrow::Islands`）
+        // 时每个维度只拼规划出来的那几个岛和代表岛：规划器的方块盒和选择器候选本来就按全部
+        // 停放的岛算，别的维度没用到的岛不拼；全拼兜底（`Borrow::World`）时每个维度整个拼上。
+        // 下界、末地现在各只有一个岛，只有发起人不在主世界时主世界才可能要拼。
+        // Commands that join islands join once per dimension (islands of different
+        // dimensions never merge). Planned borrowing (`Borrow::Islands`) joins only the
+        // planned islands of each dimension plus its representative: the planner's block
+        // boxes and selector candidates already span every parked island, so islands of
+        // other dimensions the command does not touch stay out; the full-join fallback
+        // (`Borrow::World`) joins each dimension whole. The nether and the end hold one
+        // island each today, so only the overworld may need joining when the sender is
+        // elsewhere.
+        let joins = matches!(borrow, Borrow::World(_) | Borrow::Islands(..));
+        let mut unified = Vec::new();
+        if joins {
+            for &rep in &reps {
+                let here = dim_of(rep);
+                let set: BTreeSet<RegionId> = match borrow {
+                    Borrow::Islands(ids, _) => ids
+                        .iter()
+                        .copied()
+                        .filter(|&id| dim_of(id) == here)
+                        .chain([rep])
+                        .collect(),
+                    _ => parked
+                        .iter()
+                        .copied()
+                        .filter(|&id| dim_of(id) == here)
+                        .collect(),
+                };
+                unified.push((rep, self.unify_subset(rep, &set)));
+            }
+        }
+        let gathered: Vec<_> = reps
+            .iter()
+            .map(|&rep| (rep, self.gather_dim(rep)))
+            .collect();
+        let out = work(&mut CommandWorld::lent(self.regions_mut(&reps), dim));
+        for (rep, gathered) in gathered {
+            self.scatter(rep, gathered);
+        }
+        for (rep, unified) in unified {
+            self.divide(rep, unified);
+        }
+        (out, reps)
     }
 }

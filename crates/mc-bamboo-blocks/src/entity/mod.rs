@@ -220,6 +220,13 @@ pub struct GroundItem {
     ///
     /// Fatal damage: the next driver with a context runs `ItemStack.onDestroyed`.
     pub(crate) item_destroy_pending: bool,
+    /// `Entity.invulnerableTime`：大于 0 时挡住不绕过无敌的伤害，`commonTick` 每刻减一，
+    /// 存档写 `invulnerable_time`。闪电劈碎坐垫时掉落物拿 20。
+    ///
+    /// `Entity.invulnerableTime`: while positive it blocks damage that does not
+    /// bypass invulnerability; `commonTick` counts it down and saves write
+    /// `invulnerable_time`. A cushion broken by lightning gives its drop 20.
+    pub invulnerable_time: i32,
 }
 
 /// 经验球，对应 `ExperienceOrb`。字段在 [`orb`] 里读写。
@@ -370,6 +377,20 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
+    /// 这个实体的乘客名单（官方 `Entity.passengers`）：生物、船、矿车和坐垫有，别的没有。
+    ///
+    /// The passenger list (vanilla `Entity.passengers`): mobs, boats, minecarts
+    /// and cushions carry one, nothing else does.
+    pub fn passengers_mut(&mut self) -> Option<&mut Vec<EntityUid>> {
+        match self {
+            Self::Mob(mob) => Some(&mut mob.passengers),
+            Self::Boat(boat) => Some(&mut boat.passengers),
+            Self::Minecart(cart) => Some(&mut cart.passengers),
+            Self::Cushion(cushion) => Some(&mut cushion.passengers),
+            _ => None,
+        }
+    }
+
     /// 已接入对应传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
     /// `canUsePortal` 恒假的（鱼钩）是 `None`（碰到门不计时）。
     ///
@@ -754,9 +775,13 @@ impl Entity {
 
     /// `commonTick()`：`ServerLevel.tickNonPassenger` 在 `tick()` 之前调它。
     ///
-    /// 两个实体都不走 `baseTick`，所以这里只剩记下旧位置和数 tick。`invulnerableTime`
-    /// 和客户端插值都和这两个实体无关。
+    /// Advances the shared timers before the entity-specific tick.
     pub(crate) fn common_tick(&mut self) {
+        if let Some(item) = self.ground_mut()
+            && item.invulnerable_time > 0
+        {
+            item.invulnerable_time -= 1;
+        }
         self.old_position = self.position;
         self.tick_count += 1;
         if self.boarding_cooldown > 0 {
