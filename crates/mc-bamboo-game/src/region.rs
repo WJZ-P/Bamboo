@@ -1134,21 +1134,10 @@ impl Region {
         crate::player_attributes::send_full_to_self(self, id);
     }
 
-    /// 官方 `PlayerList.sendLevelInfo`：`initialize_border` 开头，然后 `set_time`、
-    /// `set_default_spawn_position`、下雨时的三个 `game_event`，最后 `game_event` 13
-    /// 和 `set_chunk_cache_center`。`world_spawn` 是 `LevelData` 里的世界出生点，
-    /// 只用于 `set_default_spawn_position`；区块中心取 `player.chunk_pos()`（玩家位置）。
+    /// 玩家收到进服状态后，按当前位置初始化区块视野。
     ///
-    /// Official `PlayerList.sendLevelInfo`: `initialize_border` first, then `set_time`,
-    /// `set_default_spawn_position`, the three rain `game_event`s, and finally
-    /// `game_event` 13 and `set_chunk_cache_center`. `world_spawn` is the world spawn
-    /// from `LevelData`, used only for `set_default_spawn_position`; the chunk cache
-    /// center comes from `player.chunk_pos()` (the player position).
-    ///
-    /// 时间、时钟、出生点、天气和边界都读岛上的全局快照。
-    /// Time, clock, spawn, weather and the border come from the island's global snapshot.
+    /// Initialize the player's chunk view after synchronizing the join state.
     pub(crate) fn start_loading_chunks(&mut self, id: PlayerId) {
-        self.send_level_info(id);
         let now = self.profiler.now();
         if let Some(player) = self.players.get_mut(&id) {
             player.chunks.sender.set_now(now);
