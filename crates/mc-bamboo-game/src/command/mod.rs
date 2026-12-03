@@ -40,6 +40,9 @@ pub(crate) mod data;
 pub(crate) mod data_source;
 mod datapack;
 pub(crate) mod datapack_suggestions;
+mod dialog;
+#[cfg(feature = "oracle-samples")]
+pub use dialog::replay_dialog_command;
 mod effect;
 mod effects;
 mod enchant;
@@ -110,7 +113,7 @@ mod world_settings;
 
 #[cfg(test)]
 mod parse_fuzz;
-#[cfg(test)]
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) mod test_support;
 
 use std::sync::OnceLock;
@@ -951,6 +954,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Heightmap
         | ArgumentType::SlotSource
         | ArgumentType::LootPredicate
+        | ArgumentType::Dialog
         | ArgumentType::LootModifier
         | ArgumentType::FloatRange
         | ArgumentType::Function

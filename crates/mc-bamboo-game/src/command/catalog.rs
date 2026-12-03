@@ -153,6 +153,14 @@ pub(crate) fn build() -> Commands {
     register_clone(&mut builder, root);
     register_damage(&mut builder, root);
     register_effect(&mut builder, root);
+    let dialog = builder.literal(root, "dialog", permission::GAMEMASTERS);
+    let show = builder.literal(dialog, "show", 0);
+    let targets = builder.argument(show, "targets", players_argument(), 0);
+    let definition = builder.argument(targets, "dialog", ArgumentType::Dialog, 0);
+    builder.run_island(definition, super::dialog::run);
+    let clear = builder.literal(dialog, "clear", 0);
+    let targets = builder.argument(clear, "targets", players_argument(), 0);
+    builder.run_island(targets, super::dialog::run);
     register_stopsound(&mut builder, root);
     register_stopwatch(&mut builder, root);
     register_random(&mut builder, root);

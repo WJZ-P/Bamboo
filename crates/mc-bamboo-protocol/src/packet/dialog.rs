@@ -9,6 +9,81 @@ use crate::{
     components::cursor::parse_identifier,
 };
 
+/// 按内置对话框注册表的同步顺序查网络编号。
+///
+/// Find a built-in dialog's index in the synchronized registry.
+pub fn builtin_id(name: &str) -> Option<i32> {
+    crate::components::dialog::dialog_names()
+        .iter()
+        .position(|entry| *entry == name)
+        .map(|index| index as i32)
+}
+
+/// 按官方直接 codec 校验和整理内联对话框的字段。
+///
+/// Validate and normalize an inline dialog for its direct codec.
+pub fn inline_definition(tag: &Tag) -> Result<Tag, DecodeError> {
+    if !matches!(tag, Tag::Compound(_)) {
+        return Err(DecodeError::InvalidComponentValue(
+            "expected a dialog definition",
+        ));
+    }
+    crate::components::dialog::rewrite(tag, 0)
+}
+
+/// 游玩阶段的对话框引用或内联定义。
+///
+/// A registry reference or an inline dialog in play.
+pub enum ShowDialog<'a> {
+    Builtin(i32),
+    Inline(&'a Tag),
+}
+
+impl super::ClientboundPacket for ShowDialog<'_> {
+    const ID: i32 = mc_bamboo_data::packets::play::clientbound::SHOW_DIALOG;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Builtin(id) => crate::codec::write_varint(out, id + 1),
+            Self::Inline(tag) => {
+                crate::codec::write_varint(out, 0);
+                tag.write_network(out);
+            }
+        }
+    }
+}
+
+/// 配置阶段直接发送对话框定义，此时客户端还没安装注册表。
+///
+/// Send a direct definition before the client has installed the registries.
+pub struct ConfigurationShowDialog<'a>(pub &'a Tag);
+
+impl super::ClientboundPacket for ConfigurationShowDialog<'_> {
+    const ID: i32 = mc_bamboo_data::packets::configuration::clientbound::SHOW_DIALOG;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        self.0.write_network(out);
+    }
+}
+
+/// 关闭游玩阶段的对话框。 Close the current play dialog.
+pub struct ClearDialog;
+
+impl super::ClientboundPacket for ClearDialog {
+    const ID: i32 = mc_bamboo_data::packets::play::clientbound::CLEAR_DIALOG;
+
+    fn write_body(&self, _out: &mut Vec<u8>) {}
+}
+
+/// 关闭配置阶段的对话框。 Close the current configuration dialog.
+pub struct ConfigurationClearDialog;
+
+impl super::ClientboundPacket for ConfigurationClearDialog {
+    const ID: i32 = mc_bamboo_data::packets::configuration::clientbound::CLEAR_DIALOG;
+
+    fn write_body(&self, _out: &mut Vec<u8>) {}
+}
+
 /// 玩家点击对话框中的自定义动作。
 ///
 /// A custom action clicked in a dialog.

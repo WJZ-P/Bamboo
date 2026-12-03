@@ -611,9 +611,10 @@ public final class ExecuteOracle {
         boolean advancementMode = args.length == 1 && args[0].equals("advancements");
         boolean scoreboardMode = args.length == 1 && args[0].equals("scoreboard");
         boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
+        boolean dialogMode = args.length == 1 && args[0].equals("dialogs");
         boolean commandBlockMode = args.length == 1 && args[0].equals("commandblocks");
         if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode
-                && !commandBlockMode && !ticks && !itemMode) {
+                && !commandBlockMode && !ticks && !itemMode && !dialogMode) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -643,6 +644,8 @@ public final class ExecuteOracle {
                 }
             } else if (worldgenMode) {
                 WorldgenCommandCases.run(out, official, resources);
+            } else if (dialogMode) {
+                DialogCases.run(out, official);
             } else if (commandBlockMode) {
                 CommandBlockCases.run(out, official);
             } else if (scoreboardMode) {
@@ -661,6 +664,7 @@ public final class ExecuteOracle {
                 // The three-dimension cases (`DimensionCommandCases`), as `dimension_case`
                 // lines.
                 DimensionCommandCases.run(out, official);
+                DialogCases.run(out, official);
             }
             out.write("{\"type\":\"end\"}\n");
             out.flush();
@@ -1371,13 +1375,17 @@ public final class ExecuteOracle {
     }
 
     /** `/effect` 发包用的空连接：`send` 什么都不做。 */
-    private static final class SilentListener extends ServerGamePacketListenerImpl {
+    static final class SilentListener extends ServerGamePacketListenerImpl {
         private SilentListener() {
             super(null, null, null, null);
         }
 
         @Override
-        public void send(Packet<?> packet) {}
+        public void send(Packet<?> packet) {
+            if (capture != null) capture.add(packet);
+        }
+
+        List<Packet<?>> capture;
 
         @Override
         public void send(Packet<?> packet, io.netty.channel.ChannelFutureListener listener) {}

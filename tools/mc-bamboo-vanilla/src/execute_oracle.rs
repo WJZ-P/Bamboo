@@ -13,7 +13,7 @@ use std::process::Command;
 
 use serde_json::Value as Json;
 
-const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only]";
+const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only | --dialogs-only]";
 
 /// 一类改坏确认：名字、命中这类场景的判定、要改坏的字段下标。
 type BreakGroup = (&'static str, fn(&str) -> bool, usize);
@@ -554,6 +554,7 @@ struct Options {
     /// 只跑命令方块那一段（Java 侧 `commandblocks` 模式）。
     /// Only the command block part (the Java side's `commandblocks` mode).
     command_blocks_only: bool,
+    dialogs_only: bool,
 }
 
 impl Options {
@@ -563,6 +564,7 @@ impl Options {
             break_self_test: false,
             break_group: None,
             command_blocks_only: false,
+            dialogs_only: false,
         };
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
@@ -571,6 +573,7 @@ impl Options {
                     options.show = args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
                 }
                 "--break-self-test" => options.break_self_test = true,
+                "--dialogs-only" => options.dialogs_only = true,
                 "--command-blocks-only" => options.command_blocks_only = true,
                 "--break-group" => {
                     options.break_group = Some((*args.next().ok_or(USAGE)?).to_owned());
@@ -584,7 +587,12 @@ impl Options {
 
 pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let options = Options::parse(args)?;
-    if options.command_blocks_only {
+    if options.dialogs_only && options.command_blocks_only {
+        return Err(USAGE.to_owned());
+    }
+    if options.dialogs_only {
+        command.arg("dialogs");
+    } else if options.command_blocks_only {
         command.arg("commandblocks");
     }
     let output = command
@@ -606,6 +614,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut cases = 0usize;
+    let mut dialog_cases = 0;
     let mut command_block_cases = Vec::new();
     let mut dimension_cases: Vec<String> = Vec::new();
     let mut mismatches = Vec::new();
@@ -622,6 +631,16 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                 {
                     return Err("oracle version does not match the generated data".to_owned());
                 }
+            }
+            Some("dialog") => {
+                let input = value["line"]
+                    .as_str()
+                    .ok_or("dialog line missing command")?;
+                let ours = mc_bamboo_game::command::replay_dialog_command(input);
+                if ours != value {
+                    mismatches.push(format!("dialog: java {value}, rust {ours}"));
+                }
+                dialog_cases += 1;
             }
             Some("case") => {
                 let input = value
@@ -687,6 +706,12 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         }
     }
     if !options.command_blocks_only {
+        if dialog_cases != 8 {
+            return Err(format!("expected 8 dialog cases, got {dialog_cases}"));
+        }
+        println!("dialog commands and packet bytes: {dialog_cases} cases");
+    }
+    if !options.dialogs_only && !options.command_blocks_only {
         for scenario in SCENARIOS {
             if !text.contains(&format!("\"input\":{}", quoted(scenario))) {
                 return Err(format!("oracle did not emit scenario {scenario}"));
@@ -698,7 +723,10 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
         }
     }
-    for name in crate::command_block_oracle::CASES {
+    for name in crate::command_block_oracle::CASES
+        .iter()
+        .filter(|_| !options.dialogs_only)
+    {
         if !command_block_cases.iter().any(|emitted| emitted == name) {
             return Err(format!("oracle did not emit command block case {name}"));
         }

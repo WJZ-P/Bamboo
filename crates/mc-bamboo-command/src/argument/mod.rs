@@ -196,6 +196,8 @@ pub enum ArgumentType {
     /// Official `ResourceOrIdArgument.LootModifierArgument`: a name in the
     /// `minecraft:item_modifier` registry or one inline item modifier.
     LootModifier,
+    /// 内置对话框标识或内联定义。 Built-in dialog identifier or inline definition.
+    Dialog,
     /// 官方 `FloatRangeArgument`：只解析范围文本。
     FloatRange,
     /// 官方 `FunctionArgument`：只解析函数名。
@@ -280,6 +282,7 @@ impl ArgumentType {
             Self::SlotSource => "minecraft:slot_source",
             Self::LootPredicate => "minecraft:loot_predicate",
             Self::LootModifier => "minecraft:loot_modifier",
+            Self::Dialog => "minecraft:dialog",
             Self::FloatRange => "minecraft:float_range",
             Self::Function => "minecraft:function",
             Self::NbtTag => "minecraft:nbt_tag",
@@ -344,6 +347,7 @@ impl ArgumentType {
             Self::SlotSource => registry::SLOT_SOURCE,
             Self::LootPredicate => registry::LOOT_PREDICATE,
             Self::LootModifier => registry::LOOT_MODIFIER,
+            Self::Dialog => registry::DIALOG,
             Self::FloatRange => registry::FLOAT_RANGE,
             Self::Function => registry::FUNCTION,
             Self::NbtTag => registry::NBT_TAG,
@@ -447,6 +451,17 @@ impl ArgumentType {
             }
             Self::SlotSource => parse_slot_source(reader),
             Self::LootPredicate => parse_loot_predicate(reader),
+            Self::Dialog => match parse_resource_or_inline(reader, "minecraft:dialog")? {
+                Value::Nbt(tag) => mc_bamboo_protocol::packet::dialog::inline_definition(&tag)
+                    .map(Value::Nbt)
+                    .map_err(|error| {
+                        ParseError::text(
+                            "argument.resource_or_id.failed_to_parse",
+                            error.to_string(),
+                        )
+                    }),
+                name => Ok(name),
+            },
             Self::LootModifier => parse_resource_or_inline(reader, "minecraft:item_modifier"),
             Self::FloatRange => entity::parse_double_range(reader),
             Self::Function => parse_function(reader),
@@ -495,6 +510,11 @@ impl ArgumentType {
             Self::Entity { .. } | Self::GameProfile => {
                 for name in player_names {
                     suggest_word(name, lower, out);
+                }
+            }
+            Self::Dialog => {
+                for entry in registry_entries("minecraft:dialog").unwrap_or_default() {
+                    suggest_identifier(entry, lower, out);
                 }
             }
             Self::Resource { registry } => {
@@ -736,6 +756,11 @@ fn parse_resource_or_inline(
     let start = reader.cursor();
     if let Ok(id) = Identifier::read_non_empty(reader) {
         let name = id.to_registry_name();
+        if registry == "minecraft:dialog"
+            && mc_bamboo_protocol::packet::dialog::builtin_id(&name).is_some()
+        {
+            return Ok(Value::String(name));
+        }
         if registry == "minecraft:item_modifier"
             && mc_bamboo_loot::overlay::item_modifier(&name).is_some()
         {
