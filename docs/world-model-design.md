@@ -528,16 +528,11 @@ fn apply(command: Command, me: &mut Entity, world: &mut World)
 
 给以后生物和 AI 预留、这次没有实现的意图：`ChangeBlock`、`TriggerBlock`、`Damage`、`Push`、`Spawn`、`Remove`、`ScheduleTick`、`Depart`。「先到的生效」「推力累加」这些冲突规则要等真有这些命令时逐个对着原版定（第 17 节第 5 条）。
 
-**活塞推实体是反方向的**：官方 `PistonMovingBlockEntity.tick` 在第 9 段（方块实体）直接改别的实体的
-位置和速度，不是实体在自己的算阶段里发命令，所以它和上面的命令表接不上。三段逻辑
-（`moveCollidedEntities`、`moveStuckEntities`、`fixEntityWithinPistonBase`）连同六个辅助方法共
-7 个方法、约 250–350 行 Rust（官方 `javap` 约 500 行字节码指令），还要给三种实体补
-`MoverType.PISTON` 的 `move`、移动记录和 `NOCLIP` 形状短路。两种接法：(A) 在方块实体 tick 里当场
-改实体，只能保证精确驱动逐位一致，并行驱动要把它登记成一条新的性能模式差异；(B) 新增一条意图命令，
-或者调整第 7 节的一刻顺序把活塞的推进挪到实体算阶段之前。做之前要先把接法定下来，再补官方假世界
-的逐刻对拍；整项估 2–3 天。**现在没实现**：移动中的活塞只有碰撞形状会挡住实体，不推也不拖。碰撞形状这一半已经做完：移动活塞按方块实体算出的形状进碰撞收集，实体在方块内的形状默认整格，潜影盒盖、细雪（皮革靴 / 潜行）和脚手架按实体状态取形状，精确和并行两条驱动都读同一份；官方 `move-oracle` / `entity-oracle` 有对应场景（`69cd662`、`4864a49`）。
-
-（2026-11-14 按实现更新：`crates/mc-bamboo-blocks/src/entity/ctx.rs` 的 `moving_piston_shape`、`crates/mc-bamboo-blocks/src/shape.rs` 的 `entity_inside_boxes`、README「已知限制」；合并提交 `69cd662`、`4864a49`）
+**活塞和潜影盒推动实体**发生在实体阶段落地之后。方块实体在自己的 ticker 里按移动范围查本岛空间索引，
+取出碰到的实体、解算碰撞并放回实体表。源格和目标格的区块索引、存盘标脏和关注盒子走普通实体取放路径。
+同一刻的后续 ticker 看到前一次推动后的实体位置。移动活塞只在每一刻的前进步骤运行范围查询，潜影盒只在开盖时查。
+`entity-oracle` 的方块实体场景逐刻比较位置、速度与新旧进度，覆盖伸缩、粘液块、蜂蜜块和潜影盒。
+玩家另存于游戏层玩家表，服务端推动尚待接入。
 
 性质：
 

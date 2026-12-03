@@ -635,6 +635,31 @@ fn trident_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     false
 }
 
+pub(crate) fn fall_after_external_move(me: &mut Entity, ctx: &dyn EntityCtx) {
+    if !matches!(&me.kind, EntityKind::Arrow(a) if a.in_ground) {
+        return;
+    }
+    let area = at_point(me.position, 0.06);
+    if ctx
+        .blocks()
+        .block_collisions(area, crate::shape::CollisionContext::Empty)
+        .is_empty()
+        && let EntityKind::Arrow(arrow) = &mut me.kind
+    {
+        start_falling(&mut me.delta, &mut me.random, arrow);
+    }
+}
+
+fn start_falling(delta: &mut Vec3, random: &mut super::JavaRandom, arrow: &mut Arrow) {
+    arrow.in_ground = false;
+    *delta = Vec3::new(
+        delta.x * f64::from(random.next_float() * 0.2),
+        delta.y * f64::from(random.next_float() * 0.2),
+        delta.z * f64::from(random.next_float() * 0.2),
+    );
+    arrow.life = 0;
+}
+
 fn tick_or_check_ground(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     let blocks = ctx.blocks();
     let position = me.position;
@@ -674,13 +699,7 @@ fn tick_or_check_ground(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     }
     if arrow.in_ground {
         if arrow.last_state != Some(current_state) && nearby_blocks.is_empty() {
-            arrow.in_ground = false;
-            me.delta = Vec3::new(
-                me.delta.x * f64::from(me.random.next_float() * 0.2),
-                me.delta.y * f64::from(me.random.next_float() * 0.2),
-                me.delta.z * f64::from(me.random.next_float() * 0.2),
-            );
-            arrow.life = 0;
+            start_falling(&mut me.delta, &mut me.random, arrow);
         } else {
             arrow.life += 1;
             // `ThrownTrident.tickDespawn`：可捡回且带忠诚的三叉戟不会到时消失。

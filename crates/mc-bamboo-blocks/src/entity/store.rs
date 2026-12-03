@@ -466,6 +466,12 @@ pub struct EntityState {
     pub vertical_collision_below: bool,
     pub on_ground_no_blocks: bool,
     pub main_supporting_block: Option<BlockPos>,
+    /// 物品上一次物理刻判定的穿墙状态。
+    /// The no-physics flag from the last item tick.
+    pub item_no_physics: bool,
+    /// 活塞给这行用过的位移。
+    /// Piston displacement consumed by this entity.
+    pub piston_deltas: Option<Box<super::piston::PistonDeltas>>,
     pub in_water: bool,
     pub first_tick: bool,
     pub remaining_fire_ticks: i32,
@@ -733,6 +739,8 @@ impl EntityRow {
             fall_distance: state.fall_distance,
             tick_count: state.tick_count,
             main_supporting_block: state.main_supporting_block,
+            item_no_physics: state.item_no_physics,
+            piston_deltas: state.piston_deltas,
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
@@ -880,6 +888,8 @@ impl Entity {
             fall_distance: state.fall_distance,
             tick_count: state.tick_count,
             main_supporting_block: state.main_supporting_block,
+            item_no_physics: state.item_no_physics,
+            piston_deltas: state.piston_deltas,
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
@@ -1085,6 +1095,8 @@ impl Entity {
                 vertical_collision_below: self.vertical_collision_below,
                 on_ground_no_blocks: self.on_ground_no_blocks,
                 main_supporting_block: self.main_supporting_block,
+                item_no_physics: self.item_no_physics,
+                piston_deltas: self.piston_deltas,
                 in_water: self.in_water,
                 first_tick: self.first_tick,
                 remaining_fire_ticks: self.remaining_fire_ticks,

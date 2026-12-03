@@ -567,6 +567,8 @@ pub struct Entity {
     pub tick_count: i32,
     /// `mainSupportingBlockPos`。
     pub main_supporting_block: Option<BlockPos>,
+    pub(crate) item_no_physics: bool,
+    pub(crate) piston_deltas: Option<Box<piston::PistonDeltas>>,
     /// `onGroundNoBlocks`。
     pub on_ground_no_blocks: bool,
     /// `wasTouchingWater`。
@@ -644,6 +646,8 @@ impl Entity {
             fall_distance: 0.0,
             tick_count: 0,
             main_supporting_block: None,
+            item_no_physics: false,
+            piston_deltas: None,
             on_ground_no_blocks: false,
             in_water: false,
             removed: false,

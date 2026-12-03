@@ -195,6 +195,7 @@ public final class EntityOracle {
             cases += itemPickupInfinite(official, out);
             cases += orbPickup(official, out);
             cases += movingPistonCollision(official, out);
+            cases += blockEntityPushes(official, out);
             cases += dynamicShapeCollision(official, out);
             cases += minecartStraight(official, out);
             cases += minecartPowered(official, out);
@@ -1425,6 +1426,83 @@ public final class EntityOracle {
      * Moving pistons: the shape comes from the block entity. The animation is frozen (no ticker),
      * so each tick tests landing, sliding and no-block-entity pass-through against one shape.
      */
+    private static int blockEntityPushes(Official official, Writer out) throws Exception {
+        String[] kinds = {"item", "cow", "falling", "tnt", "slime", "honey", "base", "lid", "extended_base"};
+        BlockPos pos = new BlockPos(16, 64, 0);
+        Direction dir = Direction.EAST;
+        for (String kind : kinds) {
+            for (boolean contact : new boolean[]{true, false}) {
+                boolean lid = kind.equals("lid");
+                boolean source = kind.equals("base") || kind.equals("extended_base");
+                boolean extending = !kind.equals("base");
+                BlockState moved = switch (kind) {
+                    case "honey" -> Blocks.HONEY_BLOCK.defaultBlockState();
+                    case "slime" -> Blocks.SLIME_BLOCK.defaultBlockState();
+                    case "base" -> Blocks.PISTON.defaultBlockState().setValue(BlockStateProperties.FACING, dir);
+                    case "extended_base" -> Blocks.PISTON_HEAD.defaultBlockState().setValue(BlockStateProperties.FACING, dir);
+                    default -> Blocks.STONE.defaultBlockState();
+                };
+                BlockState state = (lid ? Blocks.SHULKER_BOX : Blocks.MOVING_PISTON)
+                        .defaultBlockState().setValue(BlockStateProperties.FACING, dir);
+                Scene scene = Scene.items(official, new Long2ObjectOpenHashMap<>(), false);
+                FakeLevel level = scene.level;
+                level.blocks.put(pos.asLong(), state);
+                if (lid) {
+                    attachShulker(scene, pos, state, 0.0F);
+                    ((ShulkerBoxBlockEntity) level.getBlockEntity(pos)).triggerEvent(1, 1);
+                } else {
+                    attachPiston(scene, pos, moved, dir, extending, source, 0.0F);
+                }
+                Vec3 start = switch (kind) {
+                    case "honey" -> new Vec3(15.5, 64.9375, 0.5);
+                    case "base", "extended_base" -> new Vec3(16.9, 64.45, 0.5);
+                    case "lid" -> new Vec3(17.15, 64.4, 0.5);
+                    default -> new Vec3(15.96, 64.4, 0.5);
+                };
+                if (!contact && !kind.equals("honey")) start = start.add(0, 0, 2);
+                Entity entity = switch (kind) {
+                    case "cow" -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+                    case "tnt" -> new PrimedTnt(level, start.x, start.y, start.z, null);
+                    case "falling" -> FallingBlockEntity.fall(level, new BlockPos(10, 80, 0), Blocks.SAND.defaultBlockState());
+                    default -> new ItemEntity(level, start.x, start.y, start.z, new ItemStack(Items.STONE));
+                };
+                level.tracked = List.of(entity);
+                entity.setPos(start);
+                entity.setOnGround(contact && kind.equals("honey"));
+                entity.setDeltaMovement(0.125, -0.375, 0.25);
+                out.write("{\"type\":\"blockPush\",\"kind\":\"" + kind + "\",\"contact\":" + contact
+                        + ",\"state\":" + Block.getId(state) + ",\"moved\":" + Block.getId(moved)
+                        + ",\"extending\":" + extending + ",\"source\":" + source
+                        + ",\"start\":" + Arrays.toString(new double[]{start.x, start.y, start.z}) + ",\"frames\":[");
+                for (int tick = 1; tick <= (lid ? 11 : 2); tick++) {
+                    level.gameTime = tick;
+                    float progress, previous;
+                    if (lid) {
+                        var box = (ShulkerBoxBlockEntity) level.getBlockEntity(pos);
+                        if (tick == 11) box.triggerEvent(1, 0);
+                        ShulkerBoxBlockEntity.tick(level, pos, state, box);
+                        progress = box.getProgress(1.0F);
+                        previous = box.getProgress(0.0F);
+                    } else {
+                        var piston = (PistonMovingBlockEntity) level.getBlockEntity(pos);
+                        PistonMovingBlockEntity.tick(level, pos, state, piston);
+                        progress = piston.getProgress(1.0F);
+                        previous = piston.getProgress(0.0F);
+                    }
+                    Vec3 velocity = entity.getDeltaMovement();
+                    long[] frame = {Double.doubleToRawLongBits(entity.getX()), Double.doubleToRawLongBits(entity.getY()),
+                            Double.doubleToRawLongBits(entity.getZ()), Double.doubleToRawLongBits(velocity.x),
+                            Double.doubleToRawLongBits(velocity.y), Double.doubleToRawLongBits(velocity.z),
+                            Float.floatToRawIntBits(previous), Float.floatToRawIntBits(progress)};
+                    if (tick > 1) out.write(",");
+                    out.write(Arrays.toString(frame));
+                }
+                out.write("]}\n");
+            }
+        }
+        return kinds.length * 2;
+    }
+
     private static int movingPistonCollision(Official official, Writer out) throws Exception {
         BlockState moving = Blocks.MOVING_PISTON.defaultBlockState()
                 .setValue(MovingPistonBlock.FACING, Direction.UP);

@@ -37,6 +37,7 @@ use serde::Deserialize;
 
 use crate::oracle::collect_log;
 
+mod block_push;
 mod decor;
 
 const MIN_Y: i32 = -64;
@@ -57,6 +58,7 @@ enum Line {
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
     CushionScene(Box<decor::CushionScene>),
+    BlockPush(Box<block_push::PushCase>),
 }
 
 /// 官方实体 `save` 的 NBT 和 `load` 再 `save` 的 NBT；Bamboo 读第一份再写，逐键比较。
@@ -730,6 +732,7 @@ impl Report {
             match parsed {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::Case(case) => self.replay(&case),
+                Line::BlockPush(case) => self.replay_block_push(&case)?,
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);

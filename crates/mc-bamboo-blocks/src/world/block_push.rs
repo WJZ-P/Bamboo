@@ -1,0 +1,394 @@
+//! 方块实体在自己的刻内推动实体，后面的 ticker 读到更新后的空间索引。
+//! Block entities push during their own tick so later tickers see the updated spatial index.
+
+use mc_bamboo_core::{BlockPos, Direction, Vec3};
+
+use crate::{
+    Aabb, BlockState, PistonMoving, World,
+    entity::{Entity, EntityKind, KindPublic, ctx::PreciseCtx, mob},
+    shape::{self, CollisionContext},
+};
+
+/// 当前正在 tick 的方块实体已从表里取出，碰撞查询仍需看到它的静止部分。
+/// The ticking block entity is out of the table, but its stationary shape still collides.
+#[derive(Clone, Copy)]
+pub enum PushSource {
+    /// 活塞的实际移动方向和缩回时留在原位的底座。
+    /// Actual travel direction and the base left in place during retraction.
+    Piston {
+        pos: BlockPos,
+        travel: Direction,
+        base: Option<BlockState>,
+    },
+    /// 潜影盒开盖推动。
+    /// Movement from an opening shulker box.
+    ShulkerBox,
+}
+
+impl PushSource {
+    /// 推动期间查询任意一格的移动活塞形状。
+    /// Resolve a moving piston's shape during this push.
+    pub fn piston_shape(self, pos: BlockPos, entity: Option<&PistonMoving>) -> Option<Vec<Aabb>> {
+        let Self::Piston {
+            pos: source,
+            travel,
+            base,
+        } = self
+        else {
+            return entity.map(PistonMoving::collision_shape);
+        };
+        if source == pos {
+            return base.map(|state| {
+                shape::collision_boxes(state, pos, CollisionContext::Empty).into_owned()
+            });
+        }
+        entity.map(|piston| piston.collision_boxes_for(Some(travel)).into_owned())
+    }
+}
+
+pub(crate) enum BlockPush<'a> {
+    Sweep {
+        parts: &'a [Aabb],
+        offset: Vec3,
+        step: f64,
+        slime: bool,
+        retracting_source: bool,
+    },
+    Carry {
+        top: Aabb,
+        step: f64,
+    },
+    Lid(f64),
+}
+
+impl BlockPush<'_> {
+    pub(crate) fn distance(
+        &self,
+        pos: BlockPos,
+        dir: Direction,
+        bounds: Aabb,
+        feet: Vec3,
+        grounded: bool,
+        support: Option<BlockPos>,
+    ) -> f64 {
+        match *self {
+            Self::Sweep {
+                parts,
+                offset,
+                step,
+                ..
+            } => {
+                let mut overlap = 0.0_f64;
+                for part in parts {
+                    let face = movement_area(part.moved(offset.x, offset.y, offset.z), dir, step);
+                    if face.intersects(bounds) {
+                        overlap = overlap.max(penetration(face, dir, bounds));
+                        if overlap >= step {
+                            break;
+                        }
+                    }
+                }
+                if overlap > 0.0 {
+                    overlap.min(step) + 0.01
+                } else {
+                    0.0
+                }
+            }
+            Self::Carry { top, step }
+                if grounded
+                    && (support == Some(pos)
+                        || (top.min_x..=top.max_x).contains(&feet.x)
+                            && (top.min_z..=top.max_z).contains(&feet.z)) =>
+            {
+                step
+            }
+            Self::Carry { .. } => 0.0,
+            Self::Lid(step) => step,
+        }
+    }
+
+    fn correction(&self, pos: BlockPos, dir: Direction, bounds: Aabb) -> f64 {
+        let Self::Sweep {
+            step,
+            retracting_source: true,
+            ..
+        } = *self
+        else {
+            return 0.0;
+        };
+        let base = Aabb::new(0., 0., 0., 1., 1., 1.).at(pos);
+        if !base.intersects(bounds) {
+            return 0.0;
+        }
+        let out = dir.opposite();
+        let depth = penetration(base, out, bounds) + 0.01;
+        let clipped = depth.min(base.size(out.axis()) + 0.01);
+        if (depth - clipped).abs() < 0.01 {
+            depth.min(step) + 0.01
+        } else {
+            0.0
+        }
+    }
+}
+
+fn movement_area(mut bounds: Aabb, dir: Direction, step: f64) -> Aabb {
+    match dir {
+        Direction::East => {
+            bounds.min_x = bounds.max_x;
+            bounds.max_x += step;
+        }
+        Direction::West => {
+            bounds.max_x = bounds.min_x;
+            bounds.min_x -= step;
+        }
+        Direction::Up => {
+            bounds.min_y = bounds.max_y;
+            bounds.max_y += step;
+        }
+        Direction::Down => {
+            bounds.max_y = bounds.min_y;
+            bounds.min_y -= step;
+        }
+        Direction::South => {
+            bounds.min_z = bounds.max_z;
+            bounds.max_z += step;
+        }
+        Direction::North => {
+            bounds.max_z = bounds.min_z;
+            bounds.min_z -= step;
+        }
+    }
+    bounds
+}
+
+fn penetration(face: Aabb, dir: Direction, bounds: Aabb) -> f64 {
+    let axis = dir.axis();
+    if dir.is_positive() {
+        face.max(axis) - bounds.min(axis)
+    } else {
+        bounds.max(axis) - face.min(axis)
+    }
+}
+
+impl World<'_> {
+    pub(crate) fn push_from_block(
+        &mut self,
+        pos: BlockPos,
+        dir: Direction,
+        area: Aabb,
+        source: PushSource,
+        push: BlockPush<'_>,
+    ) {
+        let mut targets = Vec::new();
+        self.level.for_each_entity_in(area, &mut |row| {
+            let ignores_push = match &row.kind {
+                KindPublic::AreaEffectCloud(_)
+                | KindPublic::OminousItemSpawner(_)
+                | KindPublic::Decor(_) => true,
+                KindPublic::Mob(mob) => {
+                    mob.mob_type == mob::MobType::ArmorStand && mob.armor_stand.is_marker()
+                }
+                _ => false,
+            };
+            if !row.removed && !ignores_push {
+                targets.push(row.uid);
+            }
+        });
+        if targets.is_empty() {
+            return;
+        }
+        let previous = self.push_source.replace(source);
+        let now = self.ticks.now();
+        for uid in targets {
+            let Some(mut entity) = self.level.take_entity(uid) else {
+                continue;
+            };
+            let mut ctx = PreciseCtx::new(self, uid);
+            if matches!(push, BlockPush::Sweep { slime: true, .. }) && takes_slime_velocity(&entity)
+            {
+                let component = if dir.is_positive() { 1.0 } else { -1.0 };
+                entity.delta = crate::entity::with_axis(entity.delta, dir.axis(), component);
+            }
+            let distance = push.distance(
+                pos,
+                dir,
+                entity.bounding_box(),
+                entity.position,
+                entity.on_ground,
+                entity.main_supporting_block,
+            );
+            if distance > 0.0 {
+                move_by_block(&mut entity, &mut ctx, source, now, dir, distance);
+                let correction = push.correction(pos, dir, entity.bounding_box());
+                if correction > 0.0 {
+                    move_by_block(
+                        &mut entity,
+                        &mut ctx,
+                        source,
+                        now,
+                        dir.opposite(),
+                        correction,
+                    );
+                }
+            }
+            let removed = entity.removed;
+            self.level.put_entity(entity);
+            if removed {
+                self.remove_entity(uid);
+            }
+        }
+        self.push_source = previous;
+    }
+}
+
+fn takes_slime_velocity(entity: &Entity) -> bool {
+    match &entity.kind {
+        EntityKind::Mob(m) => {
+            m.mob_type != mob::MobType::Shulker
+                && m.controlling_passenger()
+                    .is_none_or(|uid| uid >= crate::entity::FIRST_ENTITY_ID)
+        }
+        EntityKind::Boat(boat) => !crate::entity::boat::first_passenger_is_player(boat),
+        _ => true,
+    }
+}
+
+fn move_by_block(
+    entity: &mut Entity,
+    ctx: &mut PreciseCtx<'_, '_>,
+    source: PushSource,
+    now: i64,
+    dir: Direction,
+    distance: f64,
+) {
+    use crate::entity::ctx::EntityCtx;
+    let piston = matches!(source, PushSource::Piston { .. });
+    let from = entity.position;
+    let mut delta = Vec3::default().relative(dir, distance);
+    if move_attached(entity, ctx) {
+        return;
+    }
+    let no_physics = match &entity.kind {
+        EntityKind::Mob(mob) => mob.no_physics,
+        EntityKind::Item(_) => entity.item_no_physics,
+        EntityKind::Arrow(arrow) => arrow.no_physics,
+        EntityKind::ShulkerBullet(_) => true,
+        _ => false,
+    };
+    if no_physics {
+        entity.position = from.add(delta);
+        entity.horizontal_collision = false;
+        entity.vertical_collision = false;
+        entity.vertical_collision_below = false;
+        if piston {
+            entity.movement_this_tick.pop();
+        }
+        return;
+    }
+    if piston {
+        delta = entity
+            .piston_deltas
+            .get_or_insert_with(Default::default)
+            .limit(now, delta);
+        if delta != Vec3::default() && entity.stuck_speed_multiplier.length_sqr() > 1.0e-7 {
+            entity.stuck_speed_multiplier = Vec3::default();
+            entity.delta = Vec3::default();
+        }
+    }
+    if delta != Vec3::default() {
+        if matches!(entity.kind, EntityKind::Mob(_)) {
+            entity.with_mob(|me, mob| {
+                if mob.mob_type == mob::MobType::Shulker && !piston {
+                    mob::shulker::teleport_somewhere(me, mob, ctx);
+                } else {
+                    mob::motion::move_living(me, mob, ctx, delta);
+                    if mob.mob_type == mob::MobType::Shulker && me.vehicle.is_none() {
+                        let to = me.position;
+                        me.position = from;
+                        mob::shulker::set_pos(me, mob, to);
+                    }
+                }
+            });
+        } else {
+            entity.move_entity(ctx, delta);
+        }
+    }
+    if matches!(entity.kind, EntityKind::Arrow(_)) {
+        crate::entity::arrow::fall_after_external_move(entity, ctx);
+    }
+    if piston {
+        if entity.removed {
+            entity.movement_this_tick.pop();
+            return;
+        }
+        if matches!(entity.kind, EntityKind::Mob(_)) {
+            entity.with_mob(|me, mob| mob::motion::apply_effects_along(me, mob, ctx, from));
+        } else {
+            entity
+                .apply_effects_along(ctx.blocks(), from)
+                .emit(entity, ctx);
+        }
+        entity.movement_this_tick.pop();
+    }
+}
+
+fn move_attached(entity: &mut Entity, ctx: &mut PreciseCtx<'_, '_>) -> bool {
+    use crate::entity::{
+        ctx::{Command, EntityCtx},
+        hanging::{HangingDrop, HangingDropKind},
+    };
+    let (kind, pos, direction, custom_name) = match &mut entity.kind {
+        EntityKind::Cushion(_) => {
+            crate::entity::cushion::break_from_tick(entity, ctx, None);
+            return true;
+        }
+        EntityKind::LeashKnot(_) => {
+            entity.discard();
+            ctx.emit(
+                Command::LeashKnotUntied {
+                    position: entity.position,
+                },
+                entity,
+            );
+            return true;
+        }
+        EntityKind::Painting(p) => (
+            HangingDropKind::Painting,
+            p.pos,
+            p.direction,
+            p.custom_name.clone(),
+        ),
+        EntityKind::ItemFrame(frame) => {
+            if frame.fixed {
+                return true;
+            }
+            (
+                HangingDropKind::ItemFrame {
+                    glowing: frame.glowing,
+                    item: std::mem::replace(
+                        &mut frame.item,
+                        mc_bamboo_protocol::item::ItemStack::empty(),
+                    ),
+                    drop_chance: frame.drop_chance,
+                    fixed: false,
+                },
+                frame.pos,
+                frame.direction,
+                frame.custom_name.clone(),
+            )
+        }
+        _ => return false,
+    };
+    entity.discard();
+    ctx.emit(
+        Command::DropHanging(HangingDrop {
+            kind,
+            position: entity.position,
+            pos,
+            direction,
+            custom_name,
+        }),
+        entity,
+    );
+    true
+}
