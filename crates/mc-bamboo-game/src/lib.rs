@@ -111,6 +111,7 @@ mod minecart_command;
 #[doc(hidden)]
 pub mod pipeline_bench;
 mod stats;
+mod tick_rate;
 mod vehicle_display_name;
 #[cfg(feature = "oracle-samples")]
 pub use command_block::{CommandBlockFields, CommandBlockSample, replay_command_blocks};

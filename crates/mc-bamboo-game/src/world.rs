@@ -559,6 +559,8 @@ pub(crate) struct Master {
     player_demand: PerDim<Option<DemandSnapshot>>,
     /// Director 的逻辑刻数，每次 `tick_ticket_timeouts` 加一。
     pub(crate) director_tick: u64,
+    sprinting_this_tick: bool,
+    empty_ticks: i32,
     /// 存档会话。`None` 表示这一局不存档。
     save: Option<SaveSession>,
     /// 启动阶段打开存档失败的原因；非空时 `run` 直接拒绝启动。
@@ -983,6 +985,8 @@ impl World {
                 player_directions: std::collections::BTreeMap::new(),
                 player_demand: PerDim::default(),
                 director_tick: 0,
+                sprinting_this_tick: false,
+                empty_ticks: 0,
                 save,
                 startup_error,
                 pending_save_success: Vec::new(),
@@ -1621,7 +1625,9 @@ impl World {
         let hybrid = self.hybrid();
         loop {
             let expected = schedule.expected_start();
-            self.master.hybrid.deadline = hybrid.then(|| expected + TICK);
+            schedule.interval = self.master.global.tick_rate.interval;
+            let sprint = self.master.global.tick_rate.sprinting();
+            self.master.hybrid.deadline = (hybrid && !sprint).then(|| expected + schedule.interval);
             let actual = self.profiler().now();
             let skipped = schedule.skipped_catch_up();
             let catch_up = schedule.catching_up();
@@ -1631,6 +1637,10 @@ impl World {
                 break;
             }
             let now = self.profiler().now();
+            if self.master.sprinting_this_tick {
+                schedule.expected_start = now;
+                continue;
+            }
             if hybrid {
                 schedule.after_tick_without_catch_up(now);
             } else {
@@ -1902,6 +1912,44 @@ impl World {
         // Official `MinecraftServer.tickServer` does `++tickCount` before
         // `tickChildren`; the periodic time sync uses this since-launch count,
         // independent of the saved `gameTime`.
+        self.master.sprinting_this_tick = self.master.global.tick_rate.start_sprint_tick();
+        if !self.master.sprinting_this_tick
+            && self.master.global.tick_rate.sprinting()
+            && self.master.global.tick_rate.snapshot.runs_normally
+        {
+            self.run_or_hold(Box::new(|world| {
+                world.on_master(HOME_REGION, Borrow::All, |global, region| {
+                    crate::command::tick::finish(&mut global.tick_rate, region);
+                });
+            }));
+        }
+        if self.empty_pause_due() {
+            // 连接队列里可能已经有进服、冲刺或关服请求。
+            // A join, sprint or shutdown may already be waiting in the connection queue.
+            if self.hybrid() {
+                self.begin_hybrid_tick()?;
+            }
+            self.process_inbox()?;
+            self.consume_save_commands();
+            if self.master.global.empty() && !self.master.global.tick_rate.sprinting() {
+                if self.master.empty_ticks
+                    == self
+                        .master
+                        .global
+                        .properties
+                        .pause_when_empty_seconds
+                        .wrapping_mul(20)
+                {
+                    tracing::info!(
+                        "Server empty for {} seconds, pausing",
+                        self.master.global.properties.pause_when_empty_seconds
+                    );
+                    self.run_or_hold(Box::new(Self::autosave));
+                }
+                return ControlFlow::Continue(());
+            }
+            self.master.empty_ticks = 0;
+        }
         self.master.global.increment_server_ticks();
         self.profiler().begin_tick();
         self.master.island_wait = Duration::ZERO;
@@ -1966,8 +2014,30 @@ impl World {
             }
             crate::bench::tick_sample(tick, elapsed, elapsed.saturating_sub(island_time));
         }
-        self.profiler().end_tick();
+        let elapsed = self.profiler().end_tick();
+        self.master
+            .global
+            .tick_rate
+            .record_tick(elapsed, self.master.sprinting_this_tick);
         flow
+    }
+
+    fn empty_pause_due(&mut self) -> bool {
+        let threshold = self
+            .master
+            .global
+            .properties
+            .pause_when_empty_seconds
+            .wrapping_mul(20);
+        if threshold <= 0 {
+            return false;
+        }
+        if !self.master.global.empty() || self.master.global.tick_rate.sprinting() {
+            self.master.empty_ticks = 0;
+            return false;
+        }
+        self.master.empty_ticks = self.master.empty_ticks.wrapping_add(1);
+        self.master.empty_ticks >= threshold
     }
 
     fn record_bench_island(&self, id: u32, busy: Duration) {
@@ -2245,6 +2315,7 @@ impl World {
             self.start_island_ticks();
         }
         self.inbound_phase()?;
+        self.master.global.tick_rate.tick();
         if hybrid {
             self.advance_world_clock();
             self.profiler().lap(Phase::WeatherAndTime);
@@ -2471,27 +2542,34 @@ impl World {
         // 跳早标志只在决定跳早的这一刻为真；下一刻重新算。
         self.master.global.sleep_skip = PerDim::default();
         // `MinecraftServer.tickChildren` 的 "clocks" 阶段在 `ServerLevel.tick` 之前。
-        self.master.global.tick_clocks();
+        let simulate = self.master.global.tick_rate.snapshot.runs_normally;
+        if simulate {
+            self.master.global.tick_clocks();
+        }
         // `forceGameTimeSynchronization` 在 levels 循环之前，包里是这一刻
         // `tickTime` 加一之前的游戏时间。先取出来，后面游戏时间才 +1。
         let sync_time = self.master.global.time_sync_packet_time();
 
-        self.master.global.tick_world_border();
+        if simulate {
+            self.master.global.tick_world_border();
+        }
         self.publish_global();
         // 官方 `ServerLevel.tick` 的天气阶段在 `tickTime` 之前；广播帧排在时间包之前发出。
         // 多岛时天气用主控自己的随机源，不碰任何岛的（计划 3.3「岛的随机源」第 4 条）。
         // Vanilla's weather phase precedes `tickTime`. With several islands
         // the weather uses the master's own random source (plan 3.3).
-        let weather = match self.master.global.weather_random.take() {
-            Some(random) => {
-                let frames = weather::advance(&mut self.master.global, &random);
-                self.master.global.weather_random = Some(random);
-                frames
+        if simulate {
+            let weather = match self.master.global.weather_random.take() {
+                Some(random) => {
+                    let frames = weather::advance(&mut self.master.global, &random);
+                    self.master.global.weather_random = Some(random);
+                    frames
+                }
+                None => weather::advance(&mut self.master.global, &self.islands.region.random),
+            };
+            if !weather.is_empty() {
+                self.broadcast_all(&weather);
             }
-            None => weather::advance(&mut self.master.global, &self.islands.region.random),
-        };
-        if !weather.is_empty() {
-            self.broadcast_all(&weather);
         }
 
         // 官方 `ServerLevel.tick`：`players_sleeping_percentage` 加上
@@ -2538,11 +2616,13 @@ impl World {
         }
 
         // `ServerLevel.tickTime`：游戏时间照常加一；世界时钟已在开头推进过。
-        self.master.global.increment_game_time();
+        if simulate {
+            self.master.global.increment_game_time();
+        }
         // 官方 `tickTime` 紧接着跑 `scheduledEvents.tick`。
         // Official `tickTime` runs `scheduledEvents.tick` right after.
         let global = &self.master.global;
-        if global.packs.schedule.has_due(global.time().0) {
+        if simulate && global.packs.schedule.has_due(global.time().0) {
             if global.functions_on_islands {
                 self.deliver_due_functions();
             } else {
@@ -2594,8 +2674,10 @@ impl World {
     /// sleeps, so only the overworld ever skips the night (sleep counts are
     /// still kept per dimension).
     fn other_dimension_preludes(&mut self) {
-        for dim in [DimId::Nether, DimId::End] {
-            self.master.global.tick_world_border_of(dim);
+        if self.master.global.tick_rate.snapshot.runs_normally {
+            for dim in [DimId::Nether, DimId::End] {
+                self.master.global.tick_world_border_of(dim);
+            }
         }
         self.tick_empty_time();
     }
@@ -5231,7 +5313,7 @@ fn encode_player_save(
 /// 按绝对时间排下一 tick，sleep 的误差和 tick 本身的耗时都不会累积。
 /// 第一刻立刻跑，`next_tick` 是第二刻的起点，之后每刻按 50ms 网格推进。
 struct Schedule {
-    next_tick: Instant,
+    interval: Duration,
     /// 本刻按计划应该几点开始；追赶时它落后于实际开始时刻。
     expected_start: Instant,
     /// 上一次 `after_tick` 有没有因为落后太多而放弃追赶。
@@ -5244,7 +5326,7 @@ impl Schedule {
     /// 第一 tick 在 `now` 立刻开始，第二刻不早于 `now + TICK`。
     fn starting_at(now: Instant) -> Self {
         Self {
-            next_tick: now + TICK,
+            interval: TICK,
             expected_start: now,
             skipped_catch_up: false,
             catching_up: false,
@@ -5280,24 +5362,27 @@ impl Schedule {
     /// Like [`Self::after_tick`] without making ticks up (the hybrid drive's
     /// master, plan 5.5.1): more than one tick behind restarts from now.
     fn after_tick_without_catch_up(&mut self, now: Instant) -> Duration {
-        self.advance(now, TICK)
+        self.advance(now, self.interval)
     }
 
     fn advance(&mut self, now: Instant, limit: Duration) -> Duration {
-        let behind = now.saturating_duration_since(self.next_tick);
+        let next_tick = self.expected_start + self.interval;
+        let behind = now.saturating_duration_since(next_tick);
         self.skipped_catch_up = behind > limit;
         if self.skipped_catch_up {
             warn!(
                 "Can't keep up! Running {}ms behind, skipping {} ticks",
                 behind.as_millis(),
-                behind.as_millis() / TICK.as_millis()
+                behind.as_nanos() / self.interval.as_nanos()
             );
-            self.next_tick = now;
         }
-        let wait = self.next_tick.saturating_duration_since(now);
+        self.expected_start = if self.skipped_catch_up {
+            now
+        } else {
+            next_tick
+        };
+        let wait = self.expected_start.saturating_duration_since(now);
         self.catching_up = wait.is_zero();
-        self.expected_start = self.next_tick;
-        self.next_tick += TICK;
         wait
     }
 }

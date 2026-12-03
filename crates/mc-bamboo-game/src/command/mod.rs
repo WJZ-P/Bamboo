@@ -90,6 +90,7 @@ pub(crate) use world_border::format_fixed as java_fixed;
 pub(crate) mod dims_replay;
 mod nbt_visitor;
 mod text;
+pub(crate) mod tick;
 mod time;
 mod title;
 mod trigger;

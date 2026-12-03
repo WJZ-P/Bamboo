@@ -142,6 +142,7 @@ pub(crate) fn build() -> Commands {
     register_team(&mut builder, root);
     register_teleport(&mut builder, root);
     register_title(&mut builder, root);
+    register_tick(&mut builder, root);
     register_time(&mut builder, root);
     register_trigger(&mut builder, root);
     register_difficulty(&mut builder, root);
@@ -2082,6 +2083,43 @@ fn register_worldborder(builder: &mut Builder, root: usize) {
     let warning_time = builder.literal(warning, "time", 0);
     let ticks = builder.argument(warning_time, "time", time(), 0);
     builder.run(ticks, world_border::warning_time);
+}
+
+fn register_tick(builder: &mut Builder, root: usize) {
+    use super::tick;
+    let tick = builder.literal(root, "tick", permission::ADMINS);
+    builder.bind_literal(tick, "query", tick::execute);
+    let rate = builder.literal(tick, "rate", 0);
+    let rate = builder.argument(
+        rate,
+        "rate",
+        ArgumentType::Float {
+            min: 1.0,
+            max: 10000.0,
+        },
+        0,
+    );
+    ask_server(builder, rate, |_, prefix, out| {
+        tick::suggest(&["20"], prefix, out)
+    });
+    builder.run(rate, tick::execute);
+    for name in ["step", "sprint"] {
+        let branch = builder.literal(tick, name, 0);
+        if name == "step" {
+            builder.run(branch, tick::execute);
+        }
+        builder.bind_literal(branch, "stop", tick::execute);
+        let time = builder.argument(branch, "time", ArgumentType::Time { minimum: 1 }, 0);
+        let provider: SuggestFn = if name == "step" {
+            |_, prefix, out| tick::suggest(&["1t", "1s"], prefix, out)
+        } else {
+            |_, prefix, out| tick::suggest(&["60s", "1d", "3d"], prefix, out)
+        };
+        ask_server(builder, time, provider);
+        builder.run(time, tick::execute);
+    }
+    builder.bind_literal(tick, "unfreeze", tick::execute);
+    builder.bind_literal(tick, "freeze", tick::execute);
 }
 
 fn register_weather(builder: &mut Builder, root: usize) {
