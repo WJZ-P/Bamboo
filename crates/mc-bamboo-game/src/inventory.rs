@@ -131,7 +131,7 @@ impl Inventory {
     /// Vanilla `tryPickItem`: when the inventory holds no such stack, only
     /// `hasInfiniteMaterials()` (creative) conjures one with `addAndPickItem`; survival
     /// gets nothing.
-    fn pick(&mut self, stack: &ItemStack, infinite_materials: bool) -> Vec<usize> {
+    pub(crate) fn pick(&mut self, stack: &ItemStack, infinite_materials: bool) -> Vec<usize> {
         match self.find_slot_matching_item(stack) {
             Some(index) if index < HOTBAR_SIZE => {
                 self.select(index);

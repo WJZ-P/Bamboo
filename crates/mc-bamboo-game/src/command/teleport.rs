@@ -299,6 +299,57 @@ enum RotationPlan {
     },
 }
 
+/// 官方 `ServerGamePacketListenerImpl.handleTeleportToEntityPacket`：玩家是旁观者时按
+/// `getAllLevels()` 的顺序在每个维度里按 UUID 找实体（含玩家），找到就
+/// `teleportTo(那个维度, 实体的坐标, 实体的朝向, setCamera = true)`；不同维度走跨维度那一支。
+///
+/// Vanilla `ServerGamePacketListenerImpl.handleTeleportToEntityPacket`: for a spectator,
+/// look the UUID up (players included) in each dimension in `getAllLevels()` order and
+/// `teleportTo(that level, the entity's position and rotation, setCamera = true)`; another
+/// dimension takes the cross-dimension branch.
+pub(crate) fn spectator_teleport(world: &mut CommandWorld<'_>, player: PlayerId, uuid: uuid::Uuid) {
+    let spectator = world
+        .holder(Target::Player(player))
+        .players
+        .get(&player)
+        .is_some_and(|p| p.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator);
+    if !spectator {
+        return;
+    }
+    let dims: Vec<mc_bamboo_core::DimId> = world.dims().collect();
+    for dim in dims {
+        let Some(region) = world.region_mut(dim) else {
+            continue;
+        };
+        let found = region
+            .players
+            .values()
+            .find(|candidate| candidate.uuid == uuid)
+            .map(|candidate| (candidate.position(), candidate.yaw, candidate.pitch))
+            .or_else(|| {
+                let target = super::select::entity_by_uuid_in(region, uuid)?;
+                let Target::World(uid) = target else {
+                    return None;
+                };
+                let public = region.entities.public_at(uid)?;
+                let (yaw, pitch) = entity_rotation(public);
+                Some((public.position, yaw, pitch))
+            });
+        let Some((position, yaw, pitch)) = found else {
+            continue;
+        };
+        world.with_dim(dim, |world| {
+            move_to(
+                world,
+                Target::Player(player),
+                position,
+                RotationPlan::Absolute { yaw, pitch },
+            );
+        });
+        return;
+    }
+}
+
 /// 官方 `TeleportCommand.performTeleport` 的 `teleportTo(来源的维度, …)`：目标在来源的维度
 /// （`with_dim` 换过的当前维度）就走同维度那一支，在别的维度就走跨维度那一支，都在目标
 /// 自己那一份 `Region` 上做。

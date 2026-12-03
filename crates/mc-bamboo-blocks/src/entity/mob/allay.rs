@@ -64,6 +64,8 @@ pub enum Tamper {
     /// `SetEntityLookTargetSometimes` 的任意活体变体改回只找玩家（`allay_look_cow`
     /// 应报出差异）。
     LookPlayerOnly,
+    /// 扔出的物品没有拾取延迟（改回 `BehaviorUtils.throwItem` 之前的样子）。
+    ThrowNoDelay,
 }
 
 thread_local! {
@@ -77,6 +79,7 @@ pub fn set_oracle_tamper(name: &str) {
         "allay_no_dup_cooldown" => Tamper::NoDuplicationCooldown,
         "allay_dance_inverted" => Tamper::InvertStopDancing,
         "allay_look_player_only" => Tamper::LookPlayerOnly,
+        "allay_throw_no_delay" => Tamper::ThrowNoDelay,
         _ => Tamper::None,
     };
     ORACLE_TAMPER.with(|cell| cell.set(tamper));
@@ -610,7 +613,10 @@ pub(super) fn throw_command(
     position: Vec3,
     delta: Vec3,
 ) -> Command {
-    Command::AllayThrow {
+    if oracle_tamper() == Tamper::ThrowNoDelay {
+        return Command::DropItemWithDelta { stack, delta };
+    }
+    Command::ThrowItem {
         thrower,
         stack,
         position,

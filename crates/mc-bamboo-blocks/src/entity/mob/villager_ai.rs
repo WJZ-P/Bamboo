@@ -97,7 +97,9 @@ const fn raid_tamper() -> u8 {
 #[cfg(feature = "oracle-samples")]
 thread_local! {
     /// 村民生活场景的 `--break-self-test` 改坏确认：0 不破坏；1 睡觉窗口改成 50 刻；
-    /// 2 转移八卦少减 1；3 不关门；4 幼崽不给床；5 铁傀儡的声望门槛改成 -1000。
+    /// 2 转移八卦少减 1；3 不关门；4 幼崽不给床；5 铁傀儡的声望门槛改成 -1000；
+    /// 6 举交易物时不生成交易表；7 村民以外的生物不开门；8 蹦床冷却改成 4 刻；
+    /// 9 玩捉人总追第一个小孩。
     static LIFE_TAMPER: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
@@ -114,6 +116,10 @@ pub fn set_life_tamper(name: &str) {
         "villager_life_door_keep" => 3,
         "villager_life_no_bed" => 4,
         "villager_life_defend" => 5,
+        "villager_life_trades_lazy" => 6,
+        "villager_life_others_door" => 7,
+        "villager_life_jump_cooldown" => 8,
+        "villager_life_tag_first" => 9,
         _ => 0,
     };
     LIFE_TAMPER.with(|cell| cell.set(tamper));
@@ -346,29 +352,6 @@ impl ValidatePoiSlot {
     }
 }
 
-/// 期 4 以后再实现的行为占位：保持官方的 `Class`、必需记忆表与对拍类名，永不启动。
-///
-/// Placeholders for behaviours deferred to later phases: preserve vanilla's `Class`,
-/// required memories and oracle class name, and never start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stub {
-    GoToWantedItem,
-    WorkAtComposter,
-    WorkAtPoi,
-    StrollAroundJobSite,
-    StrollToJobSite,
-    StrollToSecondaryJobSite,
-    HarvestFarmland,
-    UseBonemeal,
-    PlayTagWithOtherKids,
-    InteractWithVillager,
-    InteractWithCat,
-    JumpOnBed,
-    SleepInBed,
-    SetClosestHomeAsWalkTarget,
-    InsideBrownianWalk,
-}
-
 const REQ_DOOR: &[(MemoryType, MemoryStatus)] = &[
     (Path, ValuePresent),
     (DoorsToClose, Registered),
@@ -496,48 +479,6 @@ const REQ_LOCATE_HIDING: &[(MemoryType, MemoryStatus)] = &[
 const REQ_SET_HIDDEN: &[(MemoryType, MemoryStatus)] =
     &[(HidingPlace, ValuePresent), (HeardBellTime, ValuePresent)];
 
-impl Stub {
-    const fn class(self) -> Class {
-        match self {
-            Self::WorkAtComposter | Self::WorkAtPoi => Class::Timed { min: 60, max: 60 },
-            Self::HarvestFarmland => Class::Timed { min: 200, max: 200 },
-            Self::UseBonemeal => Class::Timed { min: 60, max: 60 },
-            Self::JumpOnBed => Class::Timed { min: 60, max: 60 },
-            Self::SleepInBed => Class::Timed { min: 60, max: 60 },
-            _ => Class::OneShot,
-        }
-    }
-
-    const fn required(self) -> &'static [(MemoryType, MemoryStatus)] {
-        match self {
-            Self::GoToWantedItem => REQ_WANTED_ITEM,
-            Self::WorkAtComposter | Self::WorkAtPoi => REQ_WORK_AT_POI,
-            Self::StrollAroundJobSite | Self::StrollToJobSite => REQ_STROLL_JOB,
-            Self::StrollToSecondaryJobSite => REQ_STROLL_SECONDARY,
-            Self::HarvestFarmland => REQ_HARVEST_FARMLAND,
-            Self::UseBonemeal => REQ_USE_BONEMEAL,
-            Self::PlayTagWithOtherKids => REQ_PLAY_TAG,
-            Self::InteractWithVillager | Self::InteractWithCat => REQ_INTERACT_TARGET,
-            Self::JumpOnBed => REQ_JUMP_ON_BED,
-            Self::SleepInBed => REQ_SLEEP_IN_BED,
-            Self::SetClosestHomeAsWalkTarget => REQ_CLOSEST_HOME,
-            Self::InsideBrownianWalk => REQ_WALK_ABSENT,
-        }
-    }
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::WorkAtComposter => "WorkAtComposter",
-            Self::WorkAtPoi => "WorkAtPoi",
-            Self::HarvestFarmland => "HarvestFarmland",
-            Self::UseBonemeal => "UseBonemeal",
-            Self::JumpOnBed => "JumpOnBed",
-            Self::SleepInBed => "SleepInBed",
-            _ => "OneShot",
-        }
-    }
-}
-
 /// `MEET` 优先级 2 的 `TriggerGate(StrollAroundPoi, SocializeAtBell)` 状态。
 ///
 /// State for the `MEET` priority-2 `TriggerGate(StrollAroundPoi, SocializeAtBell)`.
@@ -633,6 +574,19 @@ pub struct ShowTradesState {
     pub cycle_counter: i32,
     pub display_index: usize,
     pub look_time: i32,
+}
+
+/// `JumpOnBed` 运行态：目标床、走到床的剩余时间、剩余蹦跳次数和两次蹦跳之间的冷却。
+///
+/// `JumpOnBed` runtime state: the target bed, time left to reach it, jumps left and the
+/// cooldown between jumps.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JumpOnBedState {
+    pub speed: f32,
+    pub target_bed: Option<BlockPos>,
+    pub remaining_time_to_reach_bed: i32,
+    pub remaining_jumps: i32,
+    pub remaining_cooldown_until_next_jump: i32,
 }
 
 /// `GiveGiftToHero` 运行态。
@@ -804,8 +758,10 @@ pub enum Behavior {
     SetLookAndInteractPlayer,
     /// `GiveGiftToHero(100)`：给村庄英雄扔礼物。
     GiveGiftToHero(Box<GiftState>),
-    /// 尚未实现的行为占位（永不启动）。
-    Unavailable(Stub),
+    /// `PlayTagWithOtherKids.create()`：`OneShot`，小孩互相追着玩。
+    PlayTagWithOtherKids,
+    /// `JumpOnBed(speed)`：`Behavior(60, 60)`，`timedOut` 恒假；小孩走到床上蹦几下。
+    JumpOnBed(Box<JumpOnBedState>),
 }
 
 const REQ_CALM_DOWN: &[(MemoryType, MemoryStatus)] = &[
@@ -847,7 +803,7 @@ impl Behavior {
                 max: 1600,
             },
             Self::GiveGiftToHero(_) => Class::Timed { min: 100, max: 100 },
-            Self::Unavailable(stub) => stub.class(),
+            Self::JumpOnBed(_) => Class::Timed { min: 60, max: 60 },
             _ => Class::OneShot,
         }
     }
@@ -912,7 +868,8 @@ impl Behavior {
             Self::ShowTradesToPlayer(_) => REQ_INTERACTION_PRESENT,
             Self::SetLookAndInteractPlayer => REQ_LOOK_INTERACT,
             Self::GiveGiftToHero(_) => REQ_GIVE_GIFT,
-            Self::Unavailable(stub) => stub.required(),
+            Self::PlayTagWithOtherKids => REQ_PLAY_TAG,
+            Self::JumpOnBed(_) => REQ_JUMP_ON_BED,
         }
     }
 
@@ -936,7 +893,7 @@ impl Behavior {
             Self::TradeWithVillager(_) => "TradeWithVillager",
             Self::ShowTradesToPlayer(_) => "ShowTradesToPlayer",
             Self::GiveGiftToHero(_) => "GiveGiftToHero",
-            Self::Unavailable(stub) => stub.name(),
+            Self::JumpOnBed(_) => "JumpOnBed",
             _ => "OneShot",
         }
     }
@@ -969,6 +926,7 @@ impl Behavior {
             Self::MakeLove { .. } => is_breeding_possible(cx),
             Self::TradeWithVillager(_) => target_is_valid_villager(cx, InteractionTarget).is_some(),
             Self::ShowTradesToPlayer(_) => show_trades_can_use(cx),
+            Self::JumpOnBed(_) => cx.mob.is_baby() && near_bed(cx),
             Self::GiveGiftToHero(state) => {
                 if nearest_targetable_hero(cx).is_none() {
                     return false;
@@ -979,7 +937,6 @@ impl Behavior {
                 }
                 true
             }
-            Self::Unavailable(_) => false,
             _ => false,
         }
     }
@@ -1023,6 +980,14 @@ impl Behavior {
                 // 交易中补货会 `updateSpecialPrices`，交易界面要重发交易表；不在交易时不复制。
                 // A restock while trading runs `updateSpecialPrices` and the screen needs the
                 // offers again; nothing is copied when not trading.
+                // `shouldRestock` 里读交易表的两处都是 `getOffers()`：还没生成就当场生成。
+                // Both offer reads inside `shouldRestock` are `getOffers()`, which
+                // generates missing offers on the spot.
+                if cx.mob.villager.offers.is_none()
+                    && cx.mob.villager.restock_reads_offers(cx.time, day)
+                {
+                    villager::ensure_offers(cx.me, cx.mob, cx.ctx);
+                }
                 let before = trading.map(|_| cx.mob.villager.offers.clone());
                 if cx.mob.villager.should_restock(cx.time, day, trading) {
                     cx.mob.villager.restock(cx.time, trading);
@@ -1065,6 +1030,7 @@ impl Behavior {
                 state.display_index = 0;
                 state.look_time = 40;
             }
+            Self::JumpOnBed(state) => jump_on_bed_start(state, cx),
             Self::GiveGiftToHero(state) => {
                 state.gift_given_during_this_run = false;
                 state.time_since_start = cx.time;
@@ -1116,6 +1082,7 @@ impl Behavior {
             Self::GiveGiftToHero(state) => {
                 nearest_targetable_hero(cx).is_some() && !state.gift_given_during_this_run
             }
+            Self::JumpOnBed(state) => jump_on_bed_can_still_use(state, cx),
             _ => false,
         }
     }
@@ -1134,6 +1101,7 @@ impl Behavior {
             Self::TradeWithVillager(state) => trade_with_villager_tick(state, cx),
             Self::ShowTradesToPlayer(state) => show_trades_tick(state, cx),
             Self::GiveGiftToHero(state) => gift_tick(state, cx),
+            Self::JumpOnBed(state) => jump_on_bed_tick(state, cx),
             Self::GoToPotentialJobSite { speed } => {
                 if let Some(gp) = cx.memories.global_pos(PotentialJobSite).cloned() {
                     set_walk_and_look_target_block(cx, gp.pos, *speed, 1);
@@ -1186,6 +1154,12 @@ impl Behavior {
                 cx.memories.erase(InteractionTarget);
                 clear_held_item(cx);
                 state.player_item = None;
+            }
+            Self::JumpOnBed(state) => {
+                state.target_bed = None;
+                state.remaining_time_to_reach_bed = 0;
+                state.remaining_jumps = 0;
+                state.remaining_cooldown_until_next_jump = 0;
             }
             Self::GiveGiftToHero(state) => {
                 state.time_until_next_gift = 600 + cx.level_next_int(6001);
@@ -1549,6 +1523,7 @@ impl Behavior {
             ),
             Self::InteractWithBreed { speed } => trigger_interact_with_breed(*speed, cx),
             Self::InteractWithDoor(state) => trigger_interact_with_door(state, cx),
+            Self::PlayTagWithOtherKids => trigger_play_tag(cx),
             Self::SetLookAndInteractPlayer => trigger_set_look_and_interact_player(cx),
             Self::PanicTrigger
             | Self::GoToPotentialJobSite { .. }
@@ -1562,7 +1537,7 @@ impl Behavior {
             | Self::TradeWithVillager(_)
             | Self::ShowTradesToPlayer(_)
             | Self::GiveGiftToHero(_)
-            | Self::Unavailable(_) => false,
+            | Self::JumpOnBed(_) => false,
         }
     }
 }
@@ -3780,6 +3755,14 @@ fn golem_valid_empty_block(state: crate::BlockState, fluid_empty: bool) -> bool 
 // ---- 开关门：`InteractWithDoor` ----
 // ---- Doors: `InteractWithDoor` ----
 
+/// `InteractWithDoor.create()`：猪灵、猪灵蛮兵和铜傀儡的核心活动也用这一个。
+///
+/// `InteractWithDoor.create()`: the piglin, piglin brute and copper golem core activities
+/// use this one too.
+pub(in crate::entity::mob) fn interact_with_door() -> Kind {
+    Kind::Villager(Behavior::InteractWithDoor(Box::default()))
+}
+
 /// 门方块且在 `#mob_interactable_doors` 里。
 fn is_mob_interactable_door(state: crate::BlockState) -> bool {
     state.is_tagged(block_tags::MOB_INTERACTABLE_DOORS)
@@ -3789,6 +3772,10 @@ fn is_mob_interactable_door(state: crate::BlockState) -> bool {
 /// `InteractWithDoor` 的触发：路径开始了且没走完；下一个节点没变时每刻都看，变了要等
 /// 冷却走完；把上一个 / 下一个节点上的关着的门打开并记下，再关掉记过的、已经走过的门。
 fn trigger_interact_with_door(state: &mut DoorState, cx: &mut Cx) -> bool {
+    // `--break-self-test villager_life_others_door` 改坏：只有村民开门。
+    if life_tamper() == 7 && cx.mob.mob_type != MobType::Villager {
+        return false;
+    }
     let Some(path) = cx.mob.navigation.path.as_ref() else {
         return false;
     };
@@ -3879,7 +3866,7 @@ fn close_doors_passed_through(
             doors.remove(index);
             continue;
         }
-        if other_villagers_coming_through_door(cx, pos, &nearby) {
+        if other_mobs_coming_through_door(cx, pos, &nearby) {
             doors.remove(index);
             continue;
         }
@@ -3892,17 +3879,21 @@ fn close_doors_passed_through(
     }
 }
 
-/// `InteractWithDoor.areOtherMobsComingThroughDoor`：附近同种（村民）、离门 2 格内、
-/// 路径的上一个或下一个节点就是这扇门。
-fn other_villagers_coming_through_door(cx: &Cx, pos: BlockPos, nearby: &[EntityUid]) -> bool {
+/// `InteractWithDoor.areOtherMobsComingThroughDoor`：附近同种（`getType()` 相同）、离门
+/// 2 格内、路径的上一个或下一个节点就是这扇门。村民、猪灵、猪灵蛮兵和铜傀儡共用。
+///
+/// `InteractWithDoor.areOtherMobsComingThroughDoor`: a nearby mob of the same type within
+/// 2 blocks whose previous or next path node is this door. Shared by villagers, piglins,
+/// piglin brutes and copper golems.
+fn other_mobs_coming_through_door(cx: &Cx, pos: BlockPos, nearby: &[EntityUid]) -> bool {
+    let own_type = cx.mob.mob_type;
     let mut coming = false;
     for &uid in nearby {
         cx.ctx.with_other(uid, &mut |public| {
             if let KindPublic::Mob(mob) = &public.kind
-                && mob.mob_type == MobType::Villager
+                && mob.mob_type == own_type
                 && closer_to_center_than(pos, public.position, 2.0)
-                && let Some(villager) = mob.villager.as_deref()
-                && let Some((prev, next)) = villager.door_path
+                && let Some((prev, next)) = mob.door_path
                 && (prev == pos || next == pos)
             {
                 coming = true;
@@ -3981,6 +3972,15 @@ fn show_trades_tick(state: &mut ShowTradesState, cx: &mut Cx) {
         state.display_items.clear();
     }
     if changed && held != 0 {
+        // `updateDisplayItems` 走 `getOffers()`：交易表还没生成就当场生成，和之后打开交易
+        // 界面看到的是同一份。并行驱动要到提交阶段才生成，下一刻当作玩家换了东西重算。
+        // `updateDisplayItems` goes through `getOffers()`: missing offers are generated
+        // here and are the same ones the trading screen shows later. The parallel driver
+        // only generates at commit, so the next tick recomputes as if the item changed.
+        // `--break-self-test villager_life_trades_lazy` 改坏：不生成交易表。
+        if life_tamper() != 6 && !villager::ensure_offers(cx.me, cx.mob, cx.ctx) {
+            state.player_item = None;
+        }
         if let Some(offers) = cx.mob.villager.offers.as_ref() {
             for offer in offers {
                 let matches_cost = offer.base_cost_a.item == held
@@ -4029,6 +4029,169 @@ fn clear_held_item(cx: &mut Cx) {
     cx.mob
         .equipment
         .set_drop_chance(EquipmentSlot::MainHand, 0.085);
+}
+
+// ---- 小孩玩耍：`PlayTagWithOtherKids`、`JumpOnBed` ----
+// ---- Kids playing: `PlayTagWithOtherKids`, `JumpOnBed` ----
+
+/// 别的村民小孩此刻的 `INTERACTION_TARGET`（`whoAreYouChasing`）。
+fn kid_chasing(cx: &Cx, kid: EntityUid) -> Option<EntityUid> {
+    let mut target = None;
+    cx.ctx.with_other(kid, &mut |public| {
+        if let KindPublic::Mob(mob) = &public.kind
+            && let Some(villager) = mob.villager.as_deref()
+        {
+            target = villager.interaction_target;
+        }
+    });
+    target
+}
+
+/// `PlayTagWithOtherKids`：`chaseKid` 记下追谁、看着它、以 0.6 的速度追到 1 格内。
+fn chase_kid(cx: &mut Cx, kid: EntityUid) {
+    cx.memories.set(InteractionTarget, MemoryValue::Entity(kid));
+    look_at_entity(cx, kid);
+    cx.memories.set(
+        WalkTarget,
+        MemoryValue::Walk(WalkTarget::to_entity(kid, 0.6, 1)),
+    );
+}
+
+/// `PlayTagWithOtherKids.create()` 的触发：世界随机 `nextInt(10) == 0` 才玩。有小孩在追
+/// 自己就往村子里随便跑（`LandRandomPos.getPos(20, 8)` 最多试 10 次，要落在村庄里）；
+/// 否则追被追的人最少（1 到 5 个）的那个；都没人被追就追看得见的第一个小孩。
+///
+/// The `PlayTagWithOtherKids.create()` trigger: play only on a world `nextInt(10) == 0`.
+/// With a kid chasing this one, run somewhere in the village (`LandRandomPos.getPos(20,
+/// 8)`, up to 10 tries that must land in a village); otherwise chase the kid with the
+/// fewest (1 to 5) chasers, or else the first visible kid.
+fn trigger_play_tag(cx: &mut Cx) -> bool {
+    if cx.level_next_int(10) != 0 {
+        return false;
+    }
+    let kids: Vec<EntityUid> = cx
+        .memories
+        .entities(VisibleVillagerBabies)
+        .map(<[EntityUid]>::to_vec)
+        .unwrap_or_default();
+    let me = cx.me.id;
+    // `--break-self-test villager_life_tag_first` 改坏：不看谁在追谁，总追第一个。
+    if life_tamper() == 9 {
+        if let Some(&kid) = kids.first() {
+            chase_kid(cx, kid);
+        }
+        return true;
+    }
+    if kids.iter().any(|&kid| kid_chasing(cx, kid) == Some(me)) {
+        for _ in 0..10 {
+            let blocks = cx.ctx.blocks();
+            let Some(pos) = goals::land_random_pos(cx.me, cx.mob, blocks, 20, 8) else {
+                continue;
+            };
+            if blocks.poi_is_close_to_village(BlockPos::containing(pos), 1) {
+                cx.memories.set(
+                    WalkTarget,
+                    MemoryValue::Walk(WalkTarget::to_point(pos, 0.6, 0)),
+                );
+                break;
+            }
+        }
+        return true;
+    }
+    // `checkHowManyChasersEachFriendHas` 是 `HashMap`，按追的人数稳定排序后取第一个 1..=5
+    // 的；人数相同时官方按身份哈希顺序，这里按第一次出现的先后。
+    // `checkHowManyChasersEachFriendHas` is a `HashMap`; the first entry with 1..=5 chasers
+    // after a stable sort by count wins. Ties follow identity-hash order in vanilla and
+    // first appearance here.
+    let mut chased: Vec<(EntityUid, i32)> = Vec::new();
+    for &kid in &kids {
+        if let Some(target) = kid_chasing(cx, kid) {
+            match chased.iter_mut().find(|(uid, _)| *uid == target) {
+                Some((_, count)) => *count += 1,
+                None => chased.push((target, 1)),
+            }
+        }
+    }
+    chased.sort_by_key(|&(_, count)| count);
+    if let Some(&(target, _)) = chased.iter().find(|(_, count)| (1..=5).contains(count)) {
+        chase_kid(cx, target);
+        return true;
+    }
+    if let Some(&kid) = kids.first() {
+        chase_kid(cx, kid);
+    }
+    true
+}
+
+/// `JumpOnBed.isJumpable`：`#villager_babies_can_jump_on_bed`。
+fn is_jumpable(cx: &Cx, pos: BlockPos) -> bool {
+    cx.ctx
+        .blocks()
+        .block_state(pos)
+        .is_tagged(block_tags::VILLAGER_BABIES_CAN_JUMP_ON_BED)
+}
+
+/// `JumpOnBed.onOrOverBed`：脚下这格或下面那格能蹦。
+fn on_or_over_bed(cx: &Cx) -> bool {
+    let pos = cx.me.block_position();
+    is_jumpable(cx, pos) || is_jumpable(cx, pos.below())
+}
+
+/// `JumpOnBed.nearBed`：在床上（或床上方），或者记着一张最近的床。
+fn near_bed(cx: &Cx) -> bool {
+    on_or_over_bed(cx) || cx.memories.block_pos(NearestBed).is_some()
+}
+
+/// `JumpOnBed.start`：有最近的床就记下来，100 刻内走到，蹦 `3 + nextInt(4)` 次（世界随机），
+/// 朝床走去。
+fn jump_on_bed_start(state: &mut JumpOnBedState, cx: &mut Cx) {
+    let Some(bed) = cx.memories.block_pos(NearestBed) else {
+        return;
+    };
+    state.target_bed = Some(bed);
+    state.remaining_time_to_reach_bed = 100;
+    state.remaining_jumps = 3 + cx.level_next_int(4);
+    state.remaining_cooldown_until_next_jump = 0;
+    cx.memories.set(
+        WalkTarget,
+        MemoryValue::Walk(WalkTarget {
+            target: PositionTracker::at_block(bed),
+            speed: state.speed,
+            close_enough: 0,
+        }),
+    );
+}
+
+/// `JumpOnBed.canStillUse`：还是小孩、床还在、没走累也没蹦累。
+fn jump_on_bed_can_still_use(state: &JumpOnBedState, cx: &mut Cx) -> bool {
+    let Some(bed) = state.target_bed else {
+        return false;
+    };
+    if !cx.mob.is_baby() || !is_jumpable(cx, bed) {
+        return false;
+    }
+    let on_bed = on_or_over_bed(cx);
+    let tired_of_walking = !on_bed && state.remaining_time_to_reach_bed <= 0;
+    let tired_of_jumping = on_bed && state.remaining_jumps <= 0;
+    !tired_of_walking && !tired_of_jumping
+}
+
+/// `JumpOnBed.tick`：没到床上就数走路时间；冷却中就数冷却；站在床面上就蹦一下，冷却 5 刻。
+fn jump_on_bed_tick(state: &mut JumpOnBedState, cx: &mut Cx) {
+    if !on_or_over_bed(cx) {
+        state.remaining_time_to_reach_bed -= 1;
+        return;
+    }
+    if state.remaining_cooldown_until_next_jump > 0 {
+        state.remaining_cooldown_until_next_jump -= 1;
+        return;
+    }
+    if is_jumpable(cx, cx.me.block_position()) {
+        cx.mob.jump.jump = true;
+        state.remaining_jumps -= 1;
+        // `--break-self-test villager_life_jump_cooldown` 改坏：冷却 4 刻。
+        state.remaining_cooldown_until_next_jump = if life_tamper() == 8 { 4 } else { 5 };
+    }
 }
 
 // ---- 送礼：`GiveGiftToHero` ----
@@ -4122,16 +4285,19 @@ fn interact_with(kind: MobType, speed: f32) -> Kind {
     })
 }
 
-fn stub(which: Stub) -> Kind {
-    Kind::Villager(Behavior::Unavailable(which))
-}
-
 fn show_trades() -> Kind {
     Kind::Villager(Behavior::ShowTradesToPlayer(Box::default()))
 }
 
 fn give_gift() -> Kind {
     Kind::Villager(Behavior::GiveGiftToHero(Box::default()))
+}
+
+fn jump_on_bed(speed: f32) -> Kind {
+    Kind::Villager(Behavior::JumpOnBed(Box::new(JumpOnBedState {
+        speed,
+        ..JumpOnBedState::default()
+    })))
 }
 
 fn trade_with_villager() -> Kind {
@@ -4344,7 +4510,7 @@ fn play_package(speed: f32) -> ActivityData {
                 Kind::MoveToTargetSink(MoveToTargetSink::with_duration(80, 120, false)),
             ),
             full_look_behavior(),
-            (5, stub(Stub::PlayTagWithOtherKids)),
+            (5, Kind::Villager(Behavior::PlayTagWithOtherKids)),
             (
                 5,
                 Kind::Gate(Box::new(Gate::run_one(
@@ -4367,7 +4533,7 @@ fn play_package(speed: f32) -> ActivityData {
                             },
                             1,
                         ),
-                        (stub(Stub::JumpOnBed), 2),
+                        (jump_on_bed(speed), 2),
                         (Kind::DoNothing { min: 20, max: 40 }, 2),
                     ],
                 ))),
@@ -4505,7 +4671,7 @@ fn idle_package(speed: f32) -> ActivityData {
                             },
                             1,
                         ),
-                        (stub(Stub::JumpOnBed), 1),
+                        (jump_on_bed(speed), 1),
                         (Kind::DoNothing { min: 30, max: 60 }, 1),
                     ],
                 ))),

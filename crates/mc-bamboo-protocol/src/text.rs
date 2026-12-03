@@ -153,6 +153,17 @@ impl Component {
         Self(Tag::Compound(entries))
     }
 
+    /// 一次设置全部子组件，保留混合列表里每个子组件的标签类型。
+    /// Set all children, preserving each component's tag type in mixed lists.
+    pub fn with_children(self, children: impl IntoIterator<Item = Self>) -> Self {
+        let children: Vec<_> = children.into_iter().map(Self::into_tag).collect();
+        if children.is_empty() {
+            self
+        } else {
+            self.with_entry("extra", Tag::List(children))
+        }
+    }
+
     /// 按网络格式写入。
     pub fn write(&self, out: &mut Vec<u8>) {
         self.0.write_network(out);

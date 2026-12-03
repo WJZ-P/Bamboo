@@ -606,12 +606,14 @@ public final class ExecuteOracle {
     }
 
     private static void run(String[] args, PrintStream log) throws Exception {
+        boolean ticks = args.length > 1 && args[0].equals("ticks");
+        boolean itemMode = args.length > 1 && args[0].equals("items");
         boolean advancementMode = args.length == 1 && args[0].equals("advancements");
         boolean scoreboardMode = args.length == 1 && args[0].equals("scoreboard");
         boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
         boolean commandBlockMode = args.length == 1 && args[0].equals("commandblocks");
         if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode
-                && !commandBlockMode) {
+                && !commandBlockMode && !ticks && !itemMode) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -629,7 +631,13 @@ public final class ExecuteOracle {
             out.write("{\"type\":\"header\",\"version\":\"");
             out.write(SharedConstants.getCurrentVersion().id());
             out.write("\"}\n");
-            if (advancementMode) {
+            if (ticks) {
+                TickCommandCases.run(out, official, java.util.Arrays.copyOfRange(args, 1, args.length));
+            } else if (itemMode) {
+                for (int i = 1; i < args.length; i++) {
+                    emit(out, official, args[i]);
+                }
+            } else if (advancementMode) {
                 for (String line : ADVANCEMENT_CASES) {
                     emitAdvancement(out, official, line);
                 }
@@ -983,6 +991,12 @@ public final class ExecuteOracle {
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
         Scene scene = new Scene(official, false);
+        if (line.contains("item replace") || line.contains("item modify")) {
+            var player = scene.player;
+            var menu = new net.minecraft.world.inventory.InventoryMenu(player.getInventory(), true, player);
+            set(net.minecraft.world.entity.player.Player.class, player, "inventoryMenu", menu);
+            set(net.minecraft.world.entity.player.Player.class, player, "containerMenu", menu);
+        }
         // `/teammsg` 从玩家名单里找收件人，队伍命令会 `broadcastAll`：名单里只有这名玩家。
         // `/teammsg` finds recipients in the player list and team commands `broadcastAll`:
         // the list holds just this player.
@@ -1174,6 +1188,7 @@ public final class ExecuteOracle {
                 throws Exception {
             level = fake;
             fake.blocks = blocks;
+            fake.chests = new Long2ObjectOpenHashMap<>();
             fake.tracked = tracked;
             fake.nextId = 1;
             set(Level.class, level, "dimensionTypeRegistration", official.overworld);
@@ -1206,6 +1221,7 @@ public final class ExecuteOracle {
             official.server.sharedScoreboard = board;
             official.server.currentLevel = level;
             var saved = UNSAFE.allocateInstance(net.minecraft.world.level.storage.SavedDataStorage.class);
+            set(net.minecraft.world.level.storage.SavedDataStorage.class, saved, "dataFolder", java.nio.file.Path.of("empty-command-scene"));
             set(net.minecraft.world.level.storage.SavedDataStorage.class, saved, "cache",
                     new java.util.HashMap<>());
             official.server.stopwatches = FakeServer.emptyStopwatches();
@@ -1450,6 +1466,12 @@ public final class ExecuteOracle {
         GameRules rules;
         ServerScoreboard sharedScoreboard;
         ServerLevel currentLevel;
+        CommandSourceStack tickReportSource;
+
+        @Override
+        public CommandSourceStack createCommandSourceStack() {
+            return tickReportSource != null ? tickReportSource : super.createCommandSourceStack();
+        }
         /** 三维度题时的 主世界、下界、末地；平时是 `null`，只有 `currentLevel`。 */
         List<ServerLevel> levels;
         net.minecraft.world.level.storage.CommandStorage commandStorage;
@@ -1589,6 +1611,7 @@ public final class ExecuteOracle {
 
     static class FakeLevel extends ServerLevel {
         Long2ObjectOpenHashMap<BlockState> blocks;
+        Long2ObjectOpenHashMap<net.minecraft.world.level.block.entity.ChestBlockEntity> chests;
         List<Entity> tracked;
         ServerScoreboard board;
         net.minecraft.server.level.ServerChunkCache chunkSource;
@@ -1651,7 +1674,7 @@ public final class ExecuteOracle {
             // The slot case uses an empty chest with the real ChestBlockEntity slot access.
             var state = getBlockState(pos);
             return state.is(Blocks.CHEST)
-                ? new net.minecraft.world.level.block.entity.ChestBlockEntity(pos, state)
+                ? chests.computeIfAbsent(pos.asLong(), key -> new net.minecraft.world.level.block.entity.ChestBlockEntity(pos, state))
                 : null;
         }
 
@@ -1661,6 +1684,9 @@ public final class ExecuteOracle {
             // Official `Level.setBlock` returns false when the state does not change, which is
             // what makes `/setblock` report `commands.setblock.failed`.
             BlockState previous = blocks.put(pos.asLong(), state);
+            if (!state.is(Blocks.CHEST)) {
+                chests.remove(pos.asLong());
+            }
             return state != (previous == null ? flatLayer(pos.getY()) : previous);
         }
 

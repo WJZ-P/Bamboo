@@ -75,6 +75,7 @@ mod drops;
 mod durability;
 mod end_portal;
 mod ender_pearl;
+mod entity_pick;
 mod entity_sync;
 #[doc(hidden)]
 pub mod entity_tracking;
@@ -100,6 +101,7 @@ mod lectern;
 mod light_updates;
 mod links;
 mod lock;
+mod lodestone;
 mod loot_stacks;
 #[cfg(any(test, feature = "oracle-samples"))]
 pub mod loot_world_samples;
@@ -111,6 +113,7 @@ mod minecart_command;
 #[doc(hidden)]
 pub mod pipeline_bench;
 mod stats;
+mod tick_rate;
 mod vehicle_display_name;
 #[cfg(feature = "oracle-samples")]
 pub use command_block::{CommandBlockFields, CommandBlockSample, replay_command_blocks};
@@ -257,9 +260,9 @@ pub use recipe_book::{
 };
 pub use secure_chat::ServiceProfileKeys;
 pub use world::{
-    DirectorMode, MAX_CHUNK_WORKER_THREADS, MAX_DEFAULT_ENTITY_THREADS, MAX_ENTITY_COLLISIONS,
-    MAX_ENTITY_THREADS, MAX_MAIL_BUDGET, MAX_MOB_DISTANCE, MAX_MOB_WAKEUPS_SCALE,
-    MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL, World, WorldConfig,
+    DirectorMode, JoinServerData, MAX_CHUNK_WORKER_THREADS, MAX_DEFAULT_ENTITY_THREADS,
+    MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MAIL_BUDGET, MAX_MOB_DISTANCE,
+    MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL, World, WorldConfig,
     recommended_entity_threads,
 };
 pub use world_options::WorldGenConfig;

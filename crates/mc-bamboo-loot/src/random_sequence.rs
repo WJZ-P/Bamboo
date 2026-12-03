@@ -80,6 +80,28 @@ impl RandomSequences {
         self.world_seed
     }
 
+    /// 复制后台求值所用的序列。调度方按原顺序交回结果。
+    /// Copy the streams used by an off-thread evaluation for ordered commit by its scheduler.
+    pub fn fork_named<'a>(&self, keys: impl IntoIterator<Item = &'a str>) -> Self {
+        let cache = keys
+            .into_iter()
+            .map(|key| (key.to_owned(), Rc::new(self.get(key).as_ref().clone())))
+            .collect();
+        Self {
+            world_seed: self.world_seed,
+            cache: RefCell::new(cache),
+            salt: self.salt,
+            include_world_seed: self.include_world_seed,
+            include_sequence_id: self.include_sequence_id,
+        }
+    }
+
+    /// 从后台求值接回已推进的序列。
+    /// Commit the evaluated streams.
+    pub fn accept_named(&self, result: Self) {
+        self.cache.borrow_mut().extend(result.cache.into_inner());
+    }
+
     /// `RandomSequences.get(key)`：没有就按当前默认参数创建。
     pub fn get(&self, key: &str) -> Rc<XoroshiroRandom> {
         if let Some(source) = self.cache.borrow().get(key) {

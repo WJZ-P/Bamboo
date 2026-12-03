@@ -1232,6 +1232,19 @@ pub trait EntityCtx {
     /// 看到的就是改完的自己。tick 函数不能根据 `emit` 之后自己的状态分支。
     fn emit(&mut self, command: Command, me: &mut Entity);
 
+    /// 当场生成商人交易表（`getOffers()` 的懒生成）。精确驱动转给世界；并行驱动生成不了，
+    /// 返回 `None`，调用方改发 [`Command::GenerateMerchantOffers`] 在提交阶段补上。
+    ///
+    /// Generate a merchant's offers on the spot (the lazy `getOffers()`). The precise driver
+    /// asks the world; the parallel driver cannot and returns `None`, so the caller emits
+    /// [`Command::GenerateMerchantOffers`] to fill them in at commit.
+    fn merchant_offers(
+        &mut self,
+        _request: &crate::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        None
+    }
+
     /// 精确驱动当场尝试进入；并行驱动在提交阶段按实体顺序争用门。
     ///
     /// Enter immediately in the precise driver, or compete for the gateway
@@ -2358,13 +2371,6 @@ pub enum Command {
         delta: Vec3,
         thrower: [u8; 16],
     },
-    /// `AllayAi.throwItem`：从眼睛下方 0.2 格朝目标上方扔出一个掉落物。
-    AllayThrow {
-        thrower: [u8; 16],
-        stack: ItemStack,
-        position: Vec3,
-        delta: Vec3,
-    },
     /// 实体 AI 对一名玩家的进度触发器调用，落地时交给游戏层（[`crate::Effect::Advancement`]）。
     ///
     /// An advancement trigger call from entity AI, handed to the game layer on apply
@@ -2472,17 +2478,26 @@ pub enum Command {
         pos: BlockPos,
         open: bool,
     },
-    /// `BehaviorUtils.throwItem(entity, stack, pos)`：扔出的掉落物带 `setDefaultPickUpDelay`
-    /// （10 刻内谁都捡不起来）。`position` / `delta` 由扔东西的一方算好。
+    /// `BehaviorUtils.throwItem(entity, stack, pos)`（村民、悦灵、猪灵都走这一个）：扔出的
+    /// 掉落物带 `setDefaultPickUpDelay`（10 刻内谁都捡不起来）。`position` / `delta` 由扔
+    /// 东西的一方算好。
     ///
-    /// `BehaviorUtils.throwItem(entity, stack, pos)`: the thrown item gets
-    /// `setDefaultPickUpDelay` (nobody can pick it up for 10 ticks). The thrower computes
-    /// `position` / `delta`.
+    /// `BehaviorUtils.throwItem(entity, stack, pos)` (villagers, allays and piglins all use
+    /// it): the thrown item gets `setDefaultPickUpDelay` (nobody can pick it up for 10
+    /// ticks). The thrower computes `position` / `delta`.
     ThrowItem {
         thrower: [u8; 16],
         stack: ItemStack,
         position: Vec3,
         delta: Vec3,
+    },
+    /// 并行驱动里没法当场生成的交易表：提交阶段生成，商人那时还没有交易表才写进去。
+    ///
+    /// Offers the parallel driver could not generate in place: generated at commit and
+    /// stored only if the merchant still has none.
+    GenerateMerchantOffers {
+        merchant: EntityUid,
+        request: crate::entity::mob::villager::MerchantOffersRequest,
     },
     /// `GiveGiftToHero.throwGift`：落地时按礼物战利品表抽，逐件 `BehaviorUtils.throwItem`
     /// 朝英雄扔出去。
@@ -3317,14 +3332,6 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 });
             }
         }
-        Command::AllayThrow {
-            thrower,
-            stack,
-            position,
-            delta,
-        } => {
-            world.spawn_entity(Entity::thrown_item(position, stack, delta, thrower));
-        }
         Command::Advancement { player, event } => {
             world.push_effect(crate::Effect::Advancement { player, event });
         }
@@ -3621,6 +3628,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 position, stack, delta, thrower,
             ));
         }
+        Command::GenerateMerchantOffers { merchant, request } => {
+            super::mob::villager::apply_generated_offers(world, merchant, &request);
+        }
         Command::VillagerGift {
             thrower,
             request,
@@ -3841,6 +3851,13 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 
     fn emit(&mut self, command: Command, me: &mut Entity) {
         apply(command, me, self.world);
+    }
+
+    fn merchant_offers(
+        &mut self,
+        request: &crate::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        self.world.merchant_offers(request)
     }
 
     fn enter_end_gateway(

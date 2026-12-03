@@ -485,7 +485,7 @@ pub(super) fn load(mob: &mut Mob, input: &Tag) {
 /// `AbstractMountInventoryMenu.getInventorySize(getInventoryColumns())`：三行，驴骡五列，羊驼按力量。
 ///
 /// Three rows; five columns for donkeys and mules, `strength` for llamas.
-pub(super) fn chest_size(kind: MobType, strength: i32) -> usize {
+pub fn chest_size(kind: MobType, strength: i32) -> usize {
     3 * if kind.is_llama() {
         strength.clamp(1, 5) as usize
     } else {

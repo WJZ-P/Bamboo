@@ -737,7 +737,7 @@ Bamboo 的 M2 只回第一条也可以，写成 `{translate:"command.unknown.com
 | `recipe_book_add` | 配方书为空，`SessionSearchTrees.recipeSearch` 是空树 | 配方书为空 | 不用补 |
 | `entity_event` 24..28 | `LocalPlayer.permissions = NO_PERMISSIONS`，等同事件 24 | 无 bug。F3+F4 切换模式和操作员物品栏不可用，这是非 OP 的正常状态 | 已发。名单来自启动目录的 `ops.json`，不在名单里的是 24 |
 | `commands` | 空 `CommandDispatcher` | 无，见 7.3 | 已发。只含该玩家权限够用的节点 |
-| `server_data` | `ServerData` 保留服务器列表 ping 到的 motd 和图标（`handleServerData` 只负责覆盖） | 无 | 不用补 |
+| `server_data` | 已发送。`handleServerData` 更新服务器条目的 MOTD、有效图标并保存；缺包时保留之前的列表数据。聊天安全提示由 `handleLogin` 读取登录包的 `enforcesSecureChat` 决定 | 无 | 已实现 |
 | `initialize_border` | `ClientLevel.worldBorder = new WorldBorder()`：中心 0,0，大小 59999968，`warningBlocks` 5，`warningTime` 15 | 无 | 不用补 |
 | `set_default_spawn_position` | `ClientLevel` 构造时设为 `(8, 64, 8)` | 客户端代码里只找到指南针读取（`CompassAngleState`）。Bamboo 的出生点是 `(8.5, -60, 8.5)`，水平位置基本相同 | 不用补 |
 | `ticking_state` / `ticking_step` | `TickRateManager`：20 tps，未冻结，0 步 | 无 | 不用补 |

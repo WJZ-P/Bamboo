@@ -50,6 +50,7 @@ mod fillbiome;
 pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
+mod item;
 mod items;
 mod kill;
 mod locate;
@@ -83,13 +84,19 @@ mod teleport;
 
 pub(crate) use command_world::CommandWorld;
 pub(crate) use teleport::{
-    place_player, place_player_at_respawn, snap_player, teleport_keeping_rotation_into,
+    place_player, place_player_at_respawn, snap_player, spectator_teleport,
+    teleport_keeping_rotation_into,
 };
 pub(crate) use world_border::format_fixed as java_fixed;
 #[cfg(feature = "oracle-samples")]
 pub(crate) mod dims_replay;
 mod nbt_visitor;
 mod text;
+pub(crate) mod tick;
+#[cfg(feature = "oracle-samples")]
+mod tick_replay;
+#[cfg(feature = "oracle-samples")]
+pub use tick_replay::{replay_tick_commands, replay_tick_world};
 mod time;
 mod title;
 mod trigger;
@@ -944,6 +951,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Heightmap
         | ArgumentType::SlotSource
         | ArgumentType::LootPredicate
+        | ArgumentType::LootModifier
         | ArgumentType::FloatRange
         | ArgumentType::Function
         | ArgumentType::NbtTag

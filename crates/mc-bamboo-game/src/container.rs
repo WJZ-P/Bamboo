@@ -664,7 +664,9 @@ fn queue_block_event(region: &mut Region, pos: BlockPos, param_a: i32, param_b: 
 ///
 /// 方块事件和潜影盒动画已经交给 `mc-bamboo-blocks` 的方块事件队列和方块实体 ticker。
 pub(crate) fn tick(region: &mut Region) {
-    run_rechecks(region);
+    if region.global.ticking.runs_normally {
+        run_rechecks(region);
+    }
     forget_unused(region);
 }
 

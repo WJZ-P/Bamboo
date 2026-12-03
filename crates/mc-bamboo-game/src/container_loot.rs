@@ -81,6 +81,9 @@ impl ContainerLoot {
 /// The fields block logic passes through `Level::unpack_loot_table`.
 pub(crate) struct Unpack<'a> {
     pub chunks: &'a ChunkStore,
+    pub explorer: Option<&'a crate::exploration_map::ResolveMap<'a>>,
+    pub player: Option<EntityView>,
+    pub luck: f32,
     pub containers: &'a mut crate::pos_map::PosMap<ContainerEntry>,
     pub sequences: &'a RandomSequences,
     pub random: &'a LevelRandom,
@@ -136,11 +139,12 @@ pub(crate) fn unpack(state: Unpack<'_>, pos: BlockPos) -> bool {
         return false;
     };
     let seed = std::mem::replace(&mut entry.loot_table_seed, 0);
-    let view = ChunkLevel::new(state.chunks, state.global, state.dimension);
+    let mut view = ChunkLevel::new(state.chunks, state.global, state.dimension);
+    view.explorer = state.explorer;
     let params = ChestParams {
         pos: (pos.x, pos.y, pos.z),
-        player: None,
-        luck: 0.0,
+        player: state.player,
+        luck: state.luck,
         level: &view,
     };
     let mut slots = LevelSlots {
@@ -271,23 +275,6 @@ pub(crate) fn unpack_entity_container_with(
     Some(items)
 }
 
-/// 玩家打开菜单时的 `unpackLootTable(player)`：表还在就先给这名玩家记一次
-/// `PLAYER_GENERATES_CONTAINER_LOOT`（官方在清表之前触发），再照常解包。
-///
-/// `unpackLootTable(player)` when a player opens the menu: with a table still pending,
-/// credit `PLAYER_GENERATES_CONTAINER_LOOT` to the player first (vanilla triggers before
-/// clearing the table), then unpack as usual.
-pub(crate) fn unpack_at_for_player(region: &mut Region, pos: BlockPos, player: PlayerId) {
-    if let Some(table) = region
-        .containers
-        .get(&pos)
-        .and_then(|entry| entry.loot_table.clone())
-    {
-        record_generated(region, player, table);
-    }
-    unpack_at(region, pos);
-}
-
 /// 运输船 / 容器矿车菜单的 `unpackChestVehicleLootTable(player)`：同 [`unpack_at_for_player`]，
 /// 表在实体上。
 ///
@@ -325,7 +312,31 @@ pub(crate) fn record_generated(region: &mut Region, player: PlayerId, table: Str
 
 /// `Region` 上的入口：菜单打开、破坏和容器表读写共用。
 pub(crate) fn unpack_at(region: &mut Region, pos: BlockPos) {
+    unpack_at_for_player(region, pos, None, None);
+}
+
+/// 首次打开容器时先触发战利品进度，再带开箱者与已准备的地图求值。
+///
+/// Trigger the container loot criterion before unpacking with the opener and any prepared maps.
+pub(crate) fn unpack_at_for_player(
+    region: &mut Region,
+    pos: BlockPos,
+    player: Option<PlayerId>,
+    explorer: Option<&crate::exploration_map::ResolveMap<'_>>,
+) {
+    if let Some(player) = player
+        && let Some(table) = region
+            .containers
+            .get(&pos)
+            .and_then(|entry| entry.loot_table.clone())
+    {
+        record_generated(region, player, table);
+    }
+    let (player, luck) = opener_context(region, player);
     let state = Unpack {
+        player,
+        luck,
+        explorer,
         chunks: &region.chunks,
         containers: &mut region.containers,
         sequences: &region.loot_sequences,
@@ -333,7 +344,25 @@ pub(crate) fn unpack_at(region: &mut Region, pos: BlockPos) {
         global: &region.global,
         dimension: region.facts,
     };
-    unpack(state, pos);
+    if unpack(state, pos) {
+        region.dirty.mark(pos.chunk());
+    }
+}
+
+pub(crate) fn opener_context(
+    region: &Region,
+    player: Option<crate::inbound::PlayerId>,
+) -> (Option<EntityView>, f32) {
+    let player = player.and_then(|id| region.players.get(&id));
+    let entity = player.map(|player| {
+        crate::interaction::level::player_loot_view(&region.chunks, &region.block_entities, player)
+    });
+    let luck = player.map_or(0.0, |player| {
+        player
+            .attributes
+            .value(mc_bamboo_data::registries::attribute::LUCK) as f32
+    });
+    (entity, luck)
 }
 
 /// 把物品上的 `container_loot` 或方块实体的 `LootTable` 放进这一格的容器条目。

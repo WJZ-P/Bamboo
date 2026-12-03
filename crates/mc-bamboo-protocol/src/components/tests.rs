@@ -993,3 +993,26 @@ fn colors_are_big_endian_ints() {
         Ok(ComponentValue::DyedColor(0x0012_3456))
     );
 }
+
+#[test]
+fn lodestone_tracker_encodes_optional_global_position_and_tracked_flag() {
+    let bound = ComponentValue::LodestoneTracker {
+        target: Some(GlobalPos {
+            dimension: "minecraft:the_nether".to_owned(),
+            pos: mc_bamboo_core::BlockPos::new(1, 64, -2),
+        }),
+        tracked: true,
+    };
+    let bound_bytes = b"\x01\x14minecraft:the_nether\x00\x00\x00\x7f\xff\xff\xe0\x40\x01";
+    assert_eq!(encode(&bound), bound_bytes);
+    assert_eq!(decode(kinds::LODESTONE_TRACKER, bound_bytes), Ok(bound));
+    for tracked in [false, true] {
+        let unbound = ComponentValue::LodestoneTracker {
+            target: None,
+            tracked,
+        };
+        let bytes = [0, u8::from(tracked)];
+        assert_eq!(encode(&unbound), bytes);
+        assert_eq!(decode(kinds::LODESTONE_TRACKER, &bytes), Ok(unbound));
+    }
+}

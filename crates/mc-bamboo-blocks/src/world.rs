@@ -4886,6 +4886,16 @@ impl<'a> World<'a> {
         self.level.entity_loot_drops(request)
     }
 
+    /// 商人交易表的懒生成，见 [`Level::merchant_offers`]。
+    ///
+    /// Lazy merchant offer generation; see [`Level::merchant_offers`].
+    pub(crate) fn merchant_offers(
+        &mut self,
+        request: &crate::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        self.level.merchant_offers(request)
+    }
+
     /// `Creeper.killedEntity`：`shouldDropLoot`（`doMobLoot`）、还没掉过头颅时，受害者
     /// `dropFromLootTable(CHARGED_CREEPER)`；真掉出东西（`spawnAtLocation`）才记下
     /// `droppedSkulls`。
@@ -5201,6 +5211,22 @@ impl<'a> World<'a> {
         // entities are not on it).
         let uids = self.level.entities_table().tick_rows().0;
         self.mark_idle_decor_chunks();
+        self.tick_entity_rows(uids, &plans);
+    }
+
+    /// 冻结时玩家骑着的根载具，以及随其递归 tick 的乘客。
+    /// Root vehicles carrying players during a freeze, including their passenger trees.
+    pub(crate) fn tick_player_vehicles(&mut self, roots: Vec<EntityUid>) {
+        self.level.begin_entity_tick();
+        self.level.begin_path_tick();
+        self.tick_entity_rows(roots, &[]);
+    }
+
+    fn tick_entity_rows(
+        &mut self,
+        uids: Vec<EntityUid>,
+        plans: &[crate::entity::ctx::ThrottlePlan],
+    ) {
         for (index, id) in uids.into_iter().enumerate() {
             // 先只看公开数据，决定这一刻要不要把它取出来。
             // Peek at the public data first to decide whether to take it out.
@@ -5235,7 +5261,7 @@ impl<'a> World<'a> {
             // Passengers tick from their root, not in the uid loop.
             if riding {
                 if despawn_only(self, self.riding_root_ticks(id)) {
-                    self.check_despawn_without_tick(id, plan_at(&plans, index, id));
+                    self.check_despawn_without_tick(id, plan_at(plans, index, id));
                 } else {
                     self.level
                         .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
@@ -5253,7 +5279,7 @@ impl<'a> World<'a> {
             let ticks = !removed && self.level.chunk_ticks_entities(chunk);
             if !ticks && !removed {
                 if despawn_only(self, false) {
-                    self.check_despawn_without_tick(id, plan_at(&plans, index, id));
+                    self.check_despawn_without_tick(id, plan_at(plans, index, id));
                 } else {
                     self.level
                         .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
@@ -5297,7 +5323,7 @@ impl<'a> World<'a> {
                 let has_passengers = has_entity_passengers(&entity);
                 self.level.put_entity(entity);
                 if has_passengers && let Some(vehicle_public) = self.level.entity_public(id) {
-                    self.ride_tick_passengers(&vehicle_public, plan_at(&plans, index, id));
+                    self.ride_tick_passengers(&vehicle_public, plan_at(plans, index, id));
                 }
             }
         }

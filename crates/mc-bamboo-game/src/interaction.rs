@@ -85,6 +85,9 @@ impl Default for BlockPrediction {
 #[derive(Debug, Default)]
 pub(crate) struct BlockChanges {
     pub(crate) changed: Vec<BlockPos>,
+    pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
+    pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
+    pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
 }
 
 /// `use_item_on` 的内容，字段的含义见 [`PlayRequest::UseItemOn`](mc_bamboo_protocol::packet::play::PlayRequest::UseItemOn)。
@@ -201,6 +204,22 @@ pub(crate) fn run_entity_ticks(
     // 把骑在矿车里的第一玩家乘客的方向按键同步进矿车，供 `OldMinecartBehavior.moveAlongTrack` 读。
     // Sync each riding player's `getLastClientMoveIntent` onto its minecart before entity ticks.
     sync_minecart_rider_intents(region);
+    if !region.global.ticking.runs_normally {
+        let mut roots: Vec<_> = region
+            .players
+            .values()
+            .filter_map(|p| p.riding.vehicle)
+            .map(|v| crate::riding::root_vehicle(region, v))
+            .collect();
+        if roots.is_empty() {
+            return Vec::new();
+        }
+        roots.sort_unstable();
+        roots.dedup();
+        let (mut level, ticks) = region.entity_level();
+        let outcome = mc_bamboo_blocks::run_player_vehicle_ticks(&mut level, ticks, roots);
+        return send_entity_effects(region, &outcome.effects);
+    }
     if entity_threads == 0 {
         let (mut level, ticks) = region.entity_level();
         let outcome = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
@@ -514,7 +533,7 @@ fn send_entity_effects(
 /// 遍历，官方按哈希顺序并打乱前者，这是已有的差异。
 pub(crate) fn run_random_ticks(region: &mut Region) {
     // `tickSpawningChunk` 第一句是 `incrementInhabitedTime`，在 `tickThunder` 之前。
-    // 官方只在 `TickRateManager.runsNormally()` 时走到这里；Bamboo 没有暂停 / 冻结刻，恒为真。
+    // 官方只在 `TickRateManager.runsNormally()` 时走到这里。
     // 累加只写 ChunkStore 的单独一张表，不换区块版本、不进存盘集合。
     for chunk in crate::natural_spawn::inhabited_time_chunks(region) {
         region.chunks.increment_inhabited_time(chunk);
@@ -1907,9 +1926,43 @@ fn use_held_item(
             |state| actor.may_build || adventure::can_place_on(&held, state),
         )
     });
+    if held.item == items::BRUSH && outcome.awards_item_used && outcome.result.consumes_action() {
+        if region
+            .players
+            .get(&id)
+            .is_some_and(|player| crate::ender_pearl::on_cooldown(player, &held))
+        {
+            outcome.result = InteractionResult::Pass;
+        } else {
+            crate::player_consume::start_brush(region, id, packet.hand, &actor);
+        }
+    }
     // `ItemStack.useOn`：物品自己的 `useOn` 成功后 `awardStat(Stats.ITEM_USED.get(usedItem))`。
     // `ItemStack.useOn`: a successful item `useOn` awards
     // `awardStat(Stats.ITEM_USED.get(usedItem))`.
+    if outcome.result == InteractionResult::Pass
+        && outcome.awards_item_used
+        && held.item == items::COMPASS
+        && state_before == Some(mc_bamboo_data::blocks::LODESTONE)
+        && !region
+            .players
+            .get(&id)
+            .is_some_and(|player| crate::ender_pearl::on_cooldown(player, &held))
+        && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
+    {
+        outcome.result = InteractionResult::Success;
+        if let Some(player) = region.players.get_mut(&id)
+            && let Some(cooldown) = crate::ender_pearl::apply_cooldown(player, &held)
+        {
+            region.links.send(id, &cooldown);
+        }
+        let payload = serde_json::json!({
+            "block": "minecraft:lodestone",
+            "item": "minecraft:compass",
+            "x": packet.pos.x, "y": packet.pos.y, "z": packet.pos.z,
+        });
+        crate::advancement_triggers::record(region, id, "minecraft:item_used_on_block", payload);
+    }
     award_item_used(region, id, &outcome, held.item);
 
     // 官方 `MapItem.useOn`：在方块交互放行且未冷却、允许交互（`mayBuild || canPlaceOn`）时，
@@ -1919,7 +1972,7 @@ fn use_held_item(
     // cooldown, and `mayBuild || canPlaceOn` holds, right-clicking a banner with
     // a `filled_map` toggles the banner marker.
     if outcome.result == InteractionResult::Pass
-        && held.item == items::FILLED_MAP
+        && crate::map::is_map_item(held.item)
         && let Some(clicked_state) = region.chunks.block(packet.pos)
         && (actor.may_build || adventure::can_place_on(&held, BlockState(clicked_state)))
         && !region
@@ -1930,7 +1983,7 @@ fn use_held_item(
     {
         outcome.result = map_result;
         if map_result == InteractionResult::Success {
-            crate::item_use_stats::award(region, id, items::FILLED_MAP);
+            crate::item_use_stats::award(region, id, held.item);
             if let Some(player) = region.players.get_mut(&id) {
                 crate::ender_pearl::apply_cooldown(player, &held);
             }

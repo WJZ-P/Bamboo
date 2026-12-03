@@ -49,8 +49,10 @@ pub(crate) struct MerchantMenu {
     pub(crate) active: Option<usize>,
 }
 
-/// 生成（或取回）村民的交易表。官方 `getOffers()` 在 `offers == null` 时
-/// 调 `updateTrades(level)`，等级从 1 开始逐级补齐到当前等级。
+/// 生成（或取回）村民的交易表：官方 `getOffers()` 在 `offers == null` 时 `updateTrades`。
+///
+/// Generates (or keeps) the villager's offers: vanilla `getOffers()` runs `updateTrades`
+/// while `offers == null`.
 pub(crate) fn ensure_offers(
     villager: &mut mc_bamboo_blocks::entity::mob::villager::Villager,
     kind: MobType,
@@ -58,41 +60,49 @@ pub(crate) fn ensure_offers(
     sequences: &RandomSequences,
 ) {
     if villager.offers.is_none() {
-        let mut offers = Vec::new();
-        // `WanderingTrader.updateTrades`：buying → uncommon → common 三张交易集。
-        // `WanderingTrader.updateTrades`: the buying, uncommon and common sets.
-        if kind == MobType::WanderingTrader {
-            for name in WANDERING_TRADE_SETS {
-                append_trade_set(&mut offers, name, villager, position, sequences);
-            }
-        } else {
-            for level in 1..=villager.level.clamp(1, 5) {
-                let Some(profession) = data::profession(villager.profession) else {
-                    break;
-                };
-                let name = profession.trade_sets_by_level[(level - 1) as usize];
-                if name.is_empty() {
-                    continue;
-                }
-                let Ok(set) = TradeSet::parse(name) else {
-                    continue;
-                };
-                let params = TradeParams {
-                    world_seed: 0,
-                    origin: Position::new(position.x, position.y, position.z),
-                    villager_type: data::type_name(villager.kind).unwrap_or(data::DEFAULT_TYPE),
-                };
-                let fallback = mc_bamboo_blocks::random::LegacyRandom::new(0);
-                let generated = generate_offers(&set, &params, sequences, &fallback);
-                for offer in &generated {
-                    if let Some(offer) = generated_offer_to_merchant(offer) {
-                        offers.push(offer);
-                    }
-                }
-            }
-        }
-        villager.offers = Some(offers);
+        let request = villager::MerchantOffersRequest {
+            mob_type: kind,
+            villager_type: villager.kind,
+            profession: villager.profession,
+            level: villager.level,
+            position,
+        };
+        villager.offers = Some(generate_offers(&request, sequences));
     }
+}
+
+/// `updateTrades` 的求值。`Villager.updateTrades` 只加当前等级这一套
+/// （`VillagerProfession.getTrades(level)`，没有就空表）；`WanderingTrader.updateTrades`
+/// 依次加 buying、uncommon、common 三套。随机源是世界的交易随机序列，和交易界面同一套。
+///
+/// The `updateTrades` evaluation. `Villager.updateTrades` adds only the current level's
+/// set (`VillagerProfession.getTrades(level)`, an empty list without one);
+/// `WanderingTrader.updateTrades` adds the buying, uncommon and common sets in turn. The
+/// random sources are the world's trade sequences, the same ones the screen uses.
+pub fn generate_offers(
+    request: &villager::MerchantOffersRequest,
+    sequences: &RandomSequences,
+) -> Vec<MerchantOffer> {
+    if request.mob_type == MobType::WanderingTrader {
+        let mut offers = Vec::new();
+        for name in WANDERING_TRADE_SETS {
+            append_trade_set(
+                &mut offers,
+                name,
+                request.villager_type,
+                request.position,
+                sequences,
+            );
+        }
+        return offers;
+    }
+    generate_level_offers(
+        sequences,
+        request.profession,
+        request.villager_type,
+        request.position,
+        request.level,
+    )
 }
 
 /// 官方 `TradeSets.WANDERING_TRADER_*` 的注册名，按 `updateTrades` 的追加顺序。
@@ -108,7 +118,7 @@ pub const WANDERING_TRADE_SETS: [&str; 3] = [
 fn append_trade_set(
     offers: &mut Vec<MerchantOffer>,
     name: &str,
-    villager: &mc_bamboo_blocks::entity::mob::villager::Villager,
+    villager_type: i32,
     position: Vec3,
     sequences: &RandomSequences,
 ) {
@@ -118,10 +128,10 @@ fn append_trade_set(
     let params = TradeParams {
         world_seed: 0,
         origin: Position::new(position.x, position.y, position.z),
-        villager_type: data::type_name(villager.kind).unwrap_or(data::DEFAULT_TYPE),
+        villager_type: data::type_name(villager_type).unwrap_or(data::DEFAULT_TYPE),
     };
     let fallback = mc_bamboo_blocks::random::LegacyRandom::new(0);
-    for offer in generate_offers(&set, &params, sequences, &fallback) {
+    for offer in evaluate_trade_set(&set, &params, sequences, &fallback) {
         if let Some(offer) = generated_offer_to_merchant(&offer) {
             offers.push(offer);
         }
@@ -129,7 +139,7 @@ fn append_trade_set(
 }
 
 /// 一个 `trade_set` 求值成网络包里的交易表。
-fn generate_offers(
+fn evaluate_trade_set(
     set: &TradeSet,
     params: &TradeParams,
     sequences: &RandomSequences,
@@ -141,7 +151,7 @@ fn generate_offers(
 }
 
 /// 把 loot 侧求值的交易转成协议层的 `MerchantOffer`。
-fn generated_offer_to_merchant(offer: &GeneratedOffer) -> Option<MerchantOffer> {
+pub(crate) fn generated_offer_to_merchant(offer: &GeneratedOffer) -> Option<MerchantOffer> {
     Some(MerchantOffer {
         base_cost_a: generated_cost(&offer.cost_a)?,
         cost_b: offer.cost_b.as_ref().and_then(generated_cost),
@@ -252,6 +262,26 @@ pub(crate) fn interact(
             return None;
         }
         let mut villager = mob.villager.clone();
+        if !baby
+            && crate::exploration_map::trade::should_defer(region, &villager)
+            && let Some(opener) = region.players.get(&player)
+        {
+            let request = crate::exploration_map::trade::OpenTrade {
+                player,
+                villager: villager_id,
+                dim: region.dim,
+                main_hand,
+                menu_counter: opener.container_counter,
+                level_up: None,
+            };
+            if !region.block_changes.exploration_trades.contains(&request) {
+                region.block_changes.exploration_trades.push(request);
+            }
+            return Some(InteractionResult::Consume);
+        }
+        if !baby && let Some(level) = villager.pending_offer_level {
+            queue_offer_tier(region, player, villager_id, level);
+        }
         ensure_offers(&mut villager, kind, position, &region.loot_sequences);
         let offers = villager.offers.clone().unwrap_or_default();
         (villager, offers, baby, kind)
@@ -682,6 +712,8 @@ fn complete_trade(
     index: usize,
     result: &ItemStack,
 ) {
+    let mut map_tier = None;
+    let generate_structures = region.global.world_gen.generate_structures;
     let mut reward_exp = false;
     let mut orb_amount = 0;
     let mut advancement_villager = "minecraft:villager";
@@ -722,6 +754,14 @@ fn complete_trade(
         // `increaseMerchantCareer` appends the new tier's offers; evaluated only on a
         // level-up (blocks does not depend on loot).
         let new_offers = || {
+            if crate::exploration_map::trade::needs_maps(
+                generate_structures,
+                profession,
+                next_level,
+            ) {
+                map_tier = Some(next_level);
+                return Vec::new();
+            }
             generate_level_offers(
                 &region.loot_sequences,
                 profession,
@@ -739,8 +779,14 @@ fn complete_trade(
         } else {
             let outcome = villager::notify_trade(mob, offer_xp, orb_base, new_offers);
             orb_amount = outcome.orb_amount;
+            if let Some(level) = map_tier.as_mut() {
+                *level = *mob.villager.pending_offer_level.get_or_insert(*level);
+            }
         }
     });
+    if let Some(level) = map_tier {
+        queue_offer_tier(region, player, villager_id, level);
+    }
     crate::advancement_triggers::record(
         region,
         player,
@@ -945,6 +991,27 @@ pub(crate) fn still_valid(region: &Region, player: PlayerId, menu: &Menu) -> boo
         public.position.z - eye.z,
     );
     delta.length_sqr() < reach * reach
+}
+
+/// 延后补齐村民的升级报价。
+/// Queue asynchronous offer generation for this merchant tier.
+pub(crate) fn queue_offer_tier(region: &mut Region, player: PlayerId, villager: i32, level: i32) {
+    let request = crate::exploration_map::trade::OpenTrade {
+        player,
+        villager,
+        dim: region.dim,
+        main_hand: false,
+        menu_counter: 0,
+        level_up: Some(level),
+    };
+    if !region
+        .block_changes
+        .exploration_trades
+        .iter()
+        .any(|other| request.same_job(other))
+    {
+        region.block_changes.exploration_trades.push(request);
+    }
 }
 
 /// `Villager.updateSpecialPrices` 交易中改价之后：这名玩家开着的若是这只村民的交易界面，
@@ -1309,6 +1376,34 @@ mod e2e_tests {
         assert_eq!(mob.villager.xp, 0, "流浪商人不加村民经验");
         assert_eq!(mob.villager.offers.as_ref().unwrap().len(), 9);
         assert_eq!(mob.wandering_trader.despawn_delay, 48000);
+    }
+
+    #[test]
+    fn cartographer_upgrade_preserves_open_offers_while_waiting_for_a_map() {
+        let (mut region, player, villager_id, _sink) = fixture();
+        region.global.world_gen.generate_structures = true;
+        let cartographer =
+            mc_bamboo_data::villager::profession_id("minecraft:cartographer").unwrap();
+        region.entities.with_mut(villager_id, |entity| {
+            if let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &mut entity.kind {
+                mob.villager.set_profession(cartographer);
+                mob.villager.xp = 9;
+            }
+        });
+        assert!(crate::merchant::interact(&mut region, player, villager_id, true).is_some());
+        let offers = crate::merchant::villager_offers(&region, villager_id).unwrap();
+        let offer = &offers[0];
+        super::complete_trade(&mut region, player, villager_id, 0, &offer.result);
+        let after = region.entities.get(villager_id).unwrap();
+        let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = after.kind else {
+            panic!("找不到村民");
+        };
+        assert_eq!(mob.villager.level, 2);
+        assert_eq!(mob.villager.pending_offer_level, Some(2));
+        assert_eq!(mob.villager.offers.unwrap().len(), offers.len());
+        assert_eq!(region.block_changes.exploration_trades.len(), 1);
+        assert_eq!(region.block_changes.exploration_trades[0].level_up, Some(2));
+        assert!(region.menus.contains_key(&player));
     }
 
     /// 交易经验跨过阈值后升级：追加新等级交易、等级 +1、挂 200 刻再生、经验累加。
