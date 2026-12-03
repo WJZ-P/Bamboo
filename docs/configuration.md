@@ -138,7 +138,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   - `hide-online-players`：服务器列表回应里本来就没有玩家样本。
   - `accepts-transfers`：transfer 握手一律拒绝。
   - `log-ips`：连接日志直接记录对端地址，改这个键不能隐藏地址。
-  - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；`/save-all flush` 的栅栏和正常关服会同步刷盘。
+  - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘。
   - `function-permission-level`：函数已能执行，加载时的权限等级固定为 2。
   - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
 - **对应的功能 Bamboo 还没有**：
