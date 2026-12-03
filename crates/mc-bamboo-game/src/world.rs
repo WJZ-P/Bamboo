@@ -2627,6 +2627,14 @@ impl World {
         // can still be saved, never hang. `shut_down`'s synchronous writes do not
         // depend on the IO thread, and a disconnected channel makes flush return
         // immediately instead of blocking.
+        if self
+            .master
+            .host
+            .iter()
+            .any(DirectorHost::has_protected_chunks)
+        {
+            return self.shut_down();
+        }
         if self.master.host.iter().any(DirectorHost::io_failed) {
             error!("chunk IO thread stopped unexpectedly; shutting down to avoid silent data loss");
             return self.shut_down();
@@ -5860,6 +5868,8 @@ mod island_split_bench;
 mod island_split_tests;
 #[cfg(test)]
 mod reward_tests;
+#[cfg(test)]
+mod registry_save_tests;
 #[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
 #[cfg(test)]

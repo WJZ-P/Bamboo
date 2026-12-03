@@ -48,6 +48,10 @@ use crate::{
 /// 组装失败的原因。
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// 区块容器或计算任务本身出错。
+    /// The chunk envelope or its decode job failed.
+    #[error("{0}")]
+    Decode(String),
     #[error("chunk NBT: {0}")]
     Column(#[from] chunk_nbt::ChunkNbtError),
     #[error("blocks archive: {0}")]

@@ -19,7 +19,7 @@ use crate::{
     chunk_codec::{ChunkCodec, DecodedColumn, DimensionCodec, InlineCodec, PackedChunk},
     chunk_generator::{CenterSnapshot, ChunkGenerator},
     compute_pool::PoolJob,
-    region::RegionColumn,
+    region::{RegionColumn, chunk_content},
     worldgen::GeneratedChunk,
     worldgen_features::GenerateOutput,
 };
@@ -69,7 +69,7 @@ pub(crate) enum ChunkWork {
 
 /// 计算的产物，`ChunkJob::run` 的输出。
 pub(crate) enum ChunkOutput {
-    Decoded(Result<(DecodedColumn, Vec<u8>), String>),
+    Decoded(Result<(DecodedColumn, Vec<u8>), chunk_content::Error>),
     Generated(GenerateOutput),
     Encoded(Result<PackedChunk, String>),
     Assembled(Box<RegionColumn>),
@@ -85,7 +85,7 @@ pub(crate) struct ChunkReply {
 /// 回执的内容。世界线程把它变成 `TaskResult`。
 pub(crate) enum ChunkOutcome {
     /// 解析结果 + 原始盘上字节（用于非 full 区块恢复上层内容）。
-    Decoded(Result<(DecodedColumn, Vec<u8>), String>),
+    Decoded(Result<(DecodedColumn, Vec<u8>), chunk_content::Error>),
     Generated {
         stage: ChunkStatus,
         output: GenerateOutput,
@@ -120,10 +120,11 @@ pub(crate) fn decode_packed(
     pos: ChunkPos,
     bytes: &[u8],
     facts: &'static DimensionFacts,
-) -> Result<DecodedColumn, String> {
+) -> Result<DecodedColumn, chunk_content::Error> {
     let started = Instant::now();
-    let result =
-        PackedChunk::unpack(bytes).and_then(|packed| DimensionCodec(facts).decode(pos, &packed));
+    let result = PackedChunk::unpack(bytes)
+        .map_err(chunk_content::Error::Decode)
+        .and_then(|packed| DimensionCodec(facts).decode_for_load(pos, &packed));
     crate::director_host::record_codec(started);
     result
 }
@@ -196,7 +197,9 @@ impl PoolJob for ChunkJob {
             (ChunkWork::Decode { .. }, Ok(ChunkOutput::Decoded(result))) => {
                 ChunkOutcome::Decoded(result)
             }
-            (ChunkWork::Decode { .. }, Err(error)) => ChunkOutcome::Decoded(Err(error)),
+            (ChunkWork::Decode { .. }, Err(error)) => {
+                ChunkOutcome::Decoded(Err(chunk_content::Error::Decode(error)))
+            }
             (ChunkWork::Generate { stage, .. }, Ok(ChunkOutput::Generated(output))) => {
                 ChunkOutcome::Generated { stage, output }
             }
@@ -219,9 +222,9 @@ impl PoolJob for ChunkJob {
                 column,
                 encoded: Err("mismatched compute output".to_owned()),
             },
-            (ChunkWork::Decode { .. }, Ok(_)) => {
-                ChunkOutcome::Decoded(Err("mismatched compute output".to_owned()))
-            }
+            (ChunkWork::Decode { .. }, Ok(_)) => ChunkOutcome::Decoded(Err(
+                chunk_content::Error::Decode("mismatched compute output".to_owned()),
+            )),
             (ChunkWork::Generate { .. }, Ok(_)) => ChunkOutcome::GenerateFailed {
                 error: "mismatched compute output".to_owned(),
             },

@@ -185,6 +185,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 ## 存档
 
+已有世界按需读取区块。遇到区块调色板中合法但缺少定义的群系或方块键时，服务器记录区域文件、区块坐标和缺失键，保护该区块，然后按正常流程关服。其他区块照常保存。被保护区块的区块数据、实体、兴趣点和结构引用保持原样。恢复相应定义后可以重新打开世界。
+
 命令行版和桌面版默认把世界存在 `服务器目录/<level-name>/`（`level-name` 默认 `world`），
 用官方 26.3 的 Anvil 布局：`level.dat` / `level.dat_old` / `session.lock`、
 `data/minecraft/*.dat`（游戏规则、世界时钟、流浪商人的 `wandering_trader.dat`、世界生成设置、命令存储等）、`players/data/<uuid>.dat`（含 `.dat_old`）、
