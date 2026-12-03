@@ -368,7 +368,11 @@ pub(crate) fn wake_all(region: &mut Region) {
             .block(pos)
             .map(BlockState)
             .unwrap_or(BlockState::AIR);
-        if state.get(OCCUPIED) {
+        // 床在睡觉期间可能已经被拆掉（这一格不是床了）：`try_get` 不让没有 `occupied`
+        // 属性的方块把世界线程弄崩。
+        // The bed may have been broken while asleep; `try_get` keeps a block without
+        // `occupied` from panicking the world thread.
+        if state.try_get(OCCUPIED) == Some(true) {
             let (mut level, ticks) = region.block_level();
             let mut world = World::new(&mut level, ticks);
             world.set_block_and_update(pos, state.with(OCCUPIED, false));
@@ -525,6 +529,31 @@ mod tests {
             tick_sleep_counters(&mut region);
         }
         assert_eq!(region.players[&ID].time_since_rest(), 5);
+    }
+
+    #[test]
+    fn the_sleep_timer_runs_on_from_100_after_waking_and_drops_at_110() {
+        let mut region = region_with_player();
+        region.players.get_mut(&ID).unwrap().sleep = Some(Sleeping {
+            pos: BlockPos::new(8, 64, 8),
+            counter: 0,
+        });
+        for _ in 0..150 {
+            tick_sleep_counters(&mut region);
+        }
+        assert_eq!(region.players[&ID].sleep_timer(), 100);
+        // `stopSleepInBed(false, ..)`：点离床和跳夜叫醒都把计数设成 100。
+        // `stopSleepInBed(false, ..)`: leaving the bed and the night skip both set 100.
+        wake_all(&mut region);
+        assert_eq!(region.players[&ID].sleep_timer(), 100);
+        for _ in 0..9 {
+            tick_sleep_counters(&mut region);
+        }
+        assert_eq!(region.players[&ID].sleep_timer(), 109);
+        tick_sleep_counters(&mut region);
+        assert_eq!(region.players[&ID].sleep_timer(), 0);
+        tick_sleep_counters(&mut region);
+        assert_eq!(region.players[&ID].sleep_timer(), 0);
     }
 
     #[test]

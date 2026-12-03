@@ -375,6 +375,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_cat_gift_chance_follows_the_day_timeline_steps() {
+        let overworld = DimensionFacts::of(DimId::Overworld);
+        let nether = DimensionFacts::of(DimId::Nether);
+        for (ticks, chance) in [
+            (0, 0.7),
+            (361, 0.7),
+            (362, 0.0),
+            (18_000, 0.0),
+            (23_666, 0.0),
+            (23_667, 0.7),
+            (24_000 * 3 + 100, 0.7),
+            (-1, 0.7),
+        ] {
+            assert_eq!(
+                cat_waking_up_gift_chance_in(overworld, ticks),
+                chance,
+                "{ticks}"
+            );
+        }
+        assert_eq!(cat_waking_up_gift_chance_in(nether, 0), 0.0);
+    }
+
+    #[test]
     fn keyframes_and_period_match_the_official_timeline() {
         assert_eq!(day_sky_light_factor(133), 1.0);
         assert_eq!(day_sky_light_factor(6000), 1.0);
