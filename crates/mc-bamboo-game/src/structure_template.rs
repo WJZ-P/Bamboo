@@ -69,10 +69,9 @@ impl Index {
                             && let Some(id) =
                                 file_id(&ns.file_name().to_string_lossy(), &base, &path)
                             && template_path(root, &id).as_ref() == Some(&path)
+                            && let Some(template) = read_file(&path)
                         {
-                            if let Some(template) = read_file(&path) {
-                                index.generated.insert(id, template);
-                            }
+                            index.generated.insert(id, template);
                         }
                     }
                 }

@@ -2138,7 +2138,9 @@ impl World {
             return false;
         }
         self.master.empty_ticks = self.master.empty_ticks.wrapping_add(1);
-        self.master.empty_ticks >= threshold
+        // 等结构操作收回区块票再空服暂停，否则暂停时 Director 不会交付剩余区块。
+        // Finish pending editor tickets before pausing. A paused Director cannot deliver their chunks.
+        self.master.empty_ticks >= threshold && !self.master.global.packs.templates.editors.pending()
     }
 
     fn record_bench_island(&self, id: u32, busy: Duration) {

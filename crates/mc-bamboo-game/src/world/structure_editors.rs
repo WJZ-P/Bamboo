@@ -483,10 +483,15 @@ mod tests {
         h.world.poll_structure_editors();
         assert!(ticket(&h, pos.chunk()));
         h.world.on_leave(c.id);
-        h.world.poll_structure_editors();
+        h.world.master.global.properties.pause_when_empty_seconds = 1;
+        h.world.master.empty_ticks = 19;
+        h.tick();
+        assert!(!h.world.master.paused);
         assert!(drained(&h));
         assert!(!ticket(&h, pos.chunk()));
         assert!(!ticket(&h, pos.offset(80, 0, 0).chunk()));
+        h.tick();
+        assert!(h.world.master.paused);
     }
 
     #[test]
