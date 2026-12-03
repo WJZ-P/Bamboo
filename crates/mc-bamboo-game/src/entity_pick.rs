@@ -196,9 +196,16 @@ pub(crate) fn on_entity_tag_query(
         entity: Some(target),
         storage: None,
     };
-    let Ok(tag) = data_source::read_view(&region.global, region, &source) else {
+    let Ok(mut tag) = data_source::read_view(&region.global, region, &source) else {
         return;
     };
+    // 存档树的根有 id，玩家的命令谓词视图另加 SelectedItem；查询只发 saveWithoutId 的字段。
+    // The archive root has an id and the player predicate adds SelectedItem; neither belongs in this reply.
+    if let Tag::Compound(entries) = &mut tag {
+        entries.retain(|(key, _)| {
+            key != "id" && !(matches!(target, Target::Player(_)) && key == "SelectedItem")
+        });
+    }
     region.links.send(
         id,
         &TagQuery {
