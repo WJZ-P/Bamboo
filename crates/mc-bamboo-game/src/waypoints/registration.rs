@@ -172,7 +172,13 @@ pub(crate) fn transmitters(
     let dim = world.dim;
     let mut list = Vec::new();
     for p in world.players.values().filter(|p| p.dim == dim) {
-        if beacon_of(p, scoreboard, false).transmitting {
+        if p.waypoints.ranges.map_or_else(
+            || {
+                let (tx, rx) = player_ranges(p);
+                tx.value > 0.0 && rx.value > 0.0
+            },
+            |_| p.waypoints.registered,
+        ) {
             list.push(Listing {
                 id: p.id.0,
                 position: p.position(),
@@ -186,7 +192,7 @@ pub(crate) fn transmitters(
         }
     }
     for (&id, registered) in &world.mob_waypoints {
-        if registered.transmitting
+        if registered.beacon.transmitting
             && let Some(row) = world.entities.public_at(id)
             && !row.removed
             && let Some(name) = Name::of(world, Entity::World(id))
@@ -202,7 +208,7 @@ pub(crate) fn transmitters(
                         mc_bamboo_blocks::entity::KindState::Mob(mob) => mob_icon(mob).color,
                         _ => None,
                     }),
-                name: name.render(scoreboard, registered.uuid),
+                name: name.render(scoreboard, registered.beacon.uuid),
             });
         }
     }

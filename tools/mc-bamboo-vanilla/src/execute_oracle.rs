@@ -622,6 +622,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut cases = 0usize;
+    let mut foreign_seen = false;
     let mut dialog_cases = 0;
     let mut command_block_cases = Vec::new();
     let mut dimension_cases: Vec<String> = Vec::new();
@@ -641,6 +642,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                 }
             }
             Some("foreign_waypoint") => {
+                foreign_seen = true;
                 let ours = serde_json::json!(mc_bamboo_game::command::replay_foreign_waypoint());
                 if value["batches"] != ours {
                     mismatches.push(format!(
@@ -659,7 +661,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     .iter()
                     .map(|v| v["line"].as_str().ok_or("missing command"))
                     .collect::<Result<_, _>>()?;
-                if lines.len() != 21 {
+                if lines.len() != 34 {
                     return Err("missing waypoint commands".to_owned());
                 }
                 let ours = mc_bamboo_game::command::replay_waypoints(&lines);
@@ -783,6 +785,9 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                 return Err(format!("oracle did not emit dimension case {scenario}"));
             }
         }
+    }
+    if !options.command_blocks_only && !options.dialogs_only && !foreign_seen {
+        return Err("missing foreign waypoint packet batches".to_owned());
     }
     for name in crate::command_block_oracle::CASES
         .iter()

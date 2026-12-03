@@ -206,11 +206,7 @@ pub(crate) struct Beacon {
     pub(crate) position: Vec3,
     /// `WAYPOINT_TRANSMIT_RANGE` 的当前值。
     pub(crate) transmit_range: f64,
-    /// 在官方的 `waypoints` 集合里：发射距离大于 0，而且接收距离也大于 0
-    /// （官方 `removePlayer` 会连带 `untrackWaypoint`）。
-    ///
-    /// In vanilla's `waypoints` set: transmit range above 0 and receive range
-    /// above 0 too (vanilla `removePlayer` also untracks the player).
+    /// 已在本维度登记。 / Registered in the native level manager.
     pub(crate) transmitting: bool,
     visibility: Visibility,
     /// 官方 `firstTick` 已经过去（`makeWaypointConnectionWith` 在第一刻之前一律不连）。
@@ -299,6 +295,7 @@ pub(crate) struct Report {
     id: i32,
     beacon: Option<Beacon>,
     loud: bool,
+    refresh: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -308,6 +305,7 @@ struct Entry {
     ///
     /// The board stamp of the last loud change.
     version: u64,
+    refreshed: u64,
     /// `None` 是墓碑：这名玩家离开了。
     ///
     /// `None` is a tombstone: the player left.
@@ -441,6 +439,9 @@ impl WaypointBoard {
                     if report.loud || entry.beacon.is_none() {
                         entry.version = version;
                     }
+                    if report.refresh {
+                        entry.refreshed = version;
+                    }
                     entry.beacon = report.beacon;
                     if entry.beacon.is_none() {
                         entry.registered_or_gone = now;
@@ -453,6 +454,7 @@ impl WaypointBoard {
                     Entry {
                         id: report.id,
                         version,
+                        refreshed: if report.refresh { version } else { 0 },
                         beacon: report.beacon,
                         registered_or_gone: registered.unwrap_or(now),
                     },
@@ -564,12 +566,19 @@ pub(crate) struct Receiver {
 
 impl Receiver {
     fn of(player: &Player) -> Self {
+        Self::with_range(
+            player,
+            player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE),
+        )
+    }
+
+    fn with_range(player: &Player, receive_range: f64) -> Self {
         Self {
             id: player.id,
             dim: player.dim,
             position: player.position(),
             view: player.chunks.view(),
-            receive_range: player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE),
+            receive_range,
             spectator: player.game_mode == GameMode::Spectator,
         }
     }
@@ -811,7 +820,9 @@ pub(crate) struct WaypointState {
     ///
     /// The transmitter state last reported to the master.
     reported: Option<Beacon>,
-    command_tracked: bool,
+    registered: bool,
+    ranges: Option<(Range, Range)>,
+    refresh_receiver: bool,
     /// 作为接收方的连接，按发射方编号。
     ///
     /// The receiver's connections, by transmitter.
@@ -858,7 +869,9 @@ impl WaypointState {
     pub(crate) fn leave(&mut self, links: &mut Links, id: PlayerId) {
         self.disconnect_all(links, id);
         self.reported = None;
-        self.command_tracked = false;
+        self.ranges = None;
+        self.registered = false;
+        self.refresh_receiver = false;
         self.last = None;
     }
 
@@ -869,12 +882,51 @@ impl WaypointState {
     }
 }
 
-/// 这名玩家现在作为发射方的状态。
-///
-/// The player's current transmitter state.
-fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool) -> Beacon {
-    let transmit_range = player.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE);
-    let receive_range = player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE);
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Range {
+    value: f64,
+    version: u64,
+}
+
+impl Range {
+    fn of(attributes: &mc_bamboo_blocks::entity::mob::attributes::Attributes, id: i32) -> Self {
+        attributes.get(id).map_or_else(Self::default, |a| Self {
+            value: a.value(),
+            version: a.sync_version,
+        })
+    }
+}
+
+fn player_ranges(player: &Player) -> (Range, Range) {
+    (
+        Range::of(&player.attributes, attribute::WAYPOINT_TRANSMIT_RANGE),
+        Range::of(&player.attributes, attribute::WAYPOINT_RECEIVE_RANGE),
+    )
+}
+
+impl WaypointState {
+    fn observe_ranges(&mut self, tx: Range, rx: Range) -> bool {
+        let Some((old_tx, old_rx)) = self.ranges.replace((tx, rx)) else {
+            self.registered = tx.value > 0.0 && rx.value > 0.0;
+            return false;
+        };
+        let mut refresh = false;
+        if rx != old_rx {
+            self.refresh_receiver = rx.value > 0.0;
+            if rx.value <= 0.0 || tx.value > 0.0 {
+                self.registered = rx.value > 0.0;
+                refresh = self.registered;
+            }
+        }
+        if tx != old_tx {
+            self.registered = tx.value > 0.0;
+            refresh = self.registered;
+        }
+        refresh
+    }
+}
+
+fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool, transmit_range: f64) -> Beacon {
     let base = &player.waypoints.icon;
     let color = base.color.or_else(|| {
         if teams {
@@ -888,8 +940,7 @@ fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool) -> Beacon {
         dim: player.dim,
         position: player.position(),
         transmit_range,
-        transmitting: (transmit_range > 0.0 && receive_range > 0.0)
-            || player.waypoints.command_tracked,
+        transmitting: player.waypoints.registered,
         visibility: if player.game_mode == GameMode::Spectator {
             Visibility::Spectator
         } else {
@@ -914,12 +965,29 @@ fn mob_icon(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Icon {
         .unwrap_or_default()
 }
 
+/// 已显式修改的生物发射方及其上次刷新时的属性版本。
+/// A modified mob transmitter and the attribute version at its last refresh.
+#[derive(Debug)]
+pub(crate) struct MobRegistration {
+    beacon: Beacon,
+    version: u64,
+}
+
+/// 属性命令首次启用生物发射方时，保存刷新前的范围。 / Save the old range before enabling a mob transmitter.
+pub(crate) fn observe_mob_range(region: &mut Region, uid: i32) {
+    if let std::collections::btree_map::Entry::Vacant(entry) = region.mob_waypoints.entry(uid)
+        && let Some(row) = mob_beacon(&region.entities, uid, region.dim, &region.global.scoreboard)
+    {
+        entry.insert(row);
+    }
+}
+
 fn mob_beacon(
     entities: &mc_bamboo_blocks::entity::EntityStore,
     uid: i32,
     dim: DimId,
     scoreboard: &Scoreboard,
-) -> Option<Beacon> {
+) -> Option<MobRegistration> {
     use mc_bamboo_blocks::entity::KindState;
     let row = entities.row_at(entities.row_of(uid)?)?;
     let KindState::Mob(mob) = &row.state.kind else {
@@ -933,15 +1001,19 @@ fn mob_beacon(
     if icon.color.is_none() && scoreboard.team_count() != 0 {
         icon.color = scoreboard.team_color_of(&uuid.to_string()).map(team_rgb);
     }
-    Some(Beacon {
-        uuid,
-        dim,
-        position: row.public.position,
-        transmit_range: mob.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE),
-        transmitting: true,
-        visibility: Visibility::for_mob(entities, &mob.passengers),
-        ready: !row.state.first_tick,
-        icon,
+    let range = Range::of(&mob.attributes, attribute::WAYPOINT_TRANSMIT_RANGE);
+    Some(MobRegistration {
+        version: range.version,
+        beacon: Beacon {
+            uuid,
+            dim,
+            position: row.public.position,
+            transmit_range: range.value,
+            transmitting: range.value > 0.0,
+            visibility: Visibility::for_mob(entities, &mob.passengers),
+            ready: !row.state.first_tick,
+            icon,
+        },
     })
 }
 
@@ -987,15 +1059,18 @@ pub(crate) fn modify(
                 return false;
             };
             change(&mut player.waypoints.icon);
+            let (tx, rx) = player_ranges(player);
+            if player.waypoints.ranges.is_none() {
+                player.waypoints.observe_ranges(tx, rx);
+            }
             if player.dim == level {
-                player.waypoints.command_tracked =
-                    player.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE) <= 0.0
-                        || player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE) <= 0.0;
+                player.waypoints.registered = true;
             }
             let beacon = beacon_of(
                 player,
                 &owner.global.scoreboard,
                 owner.global.scoreboard.team_count() > 0,
+                tx.value,
             );
             player.waypoints.reported = Some(beacon.clone());
             (beacon, player.waypoints.icon.color)
@@ -1014,17 +1089,18 @@ pub(crate) fn modify(
                     icon.color
                 })
                 .flatten();
-            let Some(mut beacon) =
+            let Some(mut row) =
                 mob_beacon(&owner.entities, uid, owner.dim, &owner.global.scoreboard)
             else {
                 return false;
             };
-            beacon.transmitting = owner.dim == level
-                || owner
-                    .mob_waypoints
-                    .get(&uid)
-                    .map_or(beacon.transmit_range > 0.0, |old| old.transmitting);
-            owner.mob_waypoints.insert(uid, beacon.clone());
+            if let Some(old) = owner.mob_waypoints.get(&uid) {
+                row.version = old.version;
+                row.beacon.transmitting = old.beacon.transmitting;
+            }
+            row.beacon.transmitting |= owner.dim == level;
+            let beacon = row.beacon.clone();
+            owner.mob_waypoints.insert(uid, row);
             (beacon, color)
         }
     };
@@ -1033,6 +1109,7 @@ pub(crate) fn modify(
         id: uid,
         beacon: Some(beacon.clone()),
         loud: local,
+        refresh: false,
     }]);
     let board = global.waypoint_board_mut();
     board.refresh_labels(uid, owner, target, &beacon, color);
@@ -1107,18 +1184,38 @@ fn evaluate(
     apply(connections, links, receiver.id, transmitter, decided);
 }
 
+fn reconnect(
+    connections: &mut BTreeMap<i32, Connection>,
+    links: &mut Links,
+    receiver: &Receiver,
+    id: i32,
+    beacon: Option<&Beacon>,
+) {
+    if id != receiver.id.0 {
+        let decided = match step(None, beacon, receiver) {
+            Step::Track(connection) => Step::Track(connection),
+            _ => Step::Untrack,
+        };
+        apply(connections, links, receiver.id, id, decided);
+    }
+}
+
 fn evaluate_entry(
     connections: &mut BTreeMap<i32, Connection>,
     links: &mut Links,
     receiver: &Receiver,
     entry: &Entry,
     board: &WaypointBoard,
+    seen: u64,
+    refresh_receiver: bool,
 ) {
     if let Some(rows) = &board.foreign {
         if rows.contains_key(&(entry.id, receiver.dim)) {
             return;
         }
-        if let Some(beacon) = &entry.beacon
+        if !refresh_receiver
+            && entry.refreshed <= seen
+            && let Some(beacon) = &entry.beacon
             && let Some(connection) = connections.get(&entry.id)
             && connection.icon != beacon.icon
             && rows
@@ -1129,6 +1226,16 @@ fn evaluate_entry(
             apply(connections, links, receiver.id, entry.id, decided);
             return;
         }
+    }
+    if refresh_receiver || entry.refreshed > seen {
+        reconnect(
+            connections,
+            links,
+            receiver,
+            entry.id,
+            entry.beacon.as_ref(),
+        );
+        return;
     }
     evaluate(
         connections,
@@ -1155,28 +1262,32 @@ fn evaluate_entry(
 pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
     if !region.mob_waypoints.is_empty() {
         region.mob_waypoints.retain(|&uid, previous| {
-            let beacon = mob_beacon(&region.entities, uid, region.dim, &region.global.scoreboard);
-            let Some(mut beacon) = beacon else {
+            let Some(mut row) =
+                mob_beacon(&region.entities, uid, region.dim, &region.global.scoreboard)
+            else {
                 reports.push(Report {
                     id: uid,
                     beacon: None,
                     loud: true,
+                    refresh: false,
                 });
                 return false;
             };
-            beacon.transmitting = if beacon.transmit_range != previous.transmit_range {
-                beacon.transmit_range > 0.0
-            } else {
-                previous.transmitting
-            };
-            let change = classify(Some(previous), &beacon);
-            if change != Change::None {
+            let dirty = row.version != previous.version
+                || row.beacon.transmit_range != previous.beacon.transmit_range;
+            if !dirty {
+                row.beacon.transmitting = previous.beacon.transmitting;
+            }
+            let refresh = dirty && row.beacon.transmitting;
+            let change = classify(Some(&previous.beacon), &row.beacon);
+            if change != Change::None || dirty {
                 reports.push(Report {
                     id: uid,
-                    beacon: Some(beacon.clone()),
-                    loud: change == Change::Loud,
+                    beacon: Some(row.beacon.clone()),
+                    loud: change == Change::Loud || dirty,
+                    refresh,
                 });
-                *previous = beacon;
+                *previous = row;
             }
             true
         });
@@ -1195,9 +1306,19 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
     // First pass: transmitter changes, and whether any receiver has work.
     let mut busy = false;
     for player in players.values_mut() {
-        let beacon = beacon_of(player, scoreboard, teams);
+        let (tx, rx) = player_ranges(player);
+        if player
+            .waypoints
+            .reported
+            .as_ref()
+            .is_some_and(|b| b.dim != player.dim || (b.ready && player.entity_ticks < 2))
+        {
+            player.waypoints.ranges = None;
+        }
+        let refresh = player.waypoints.observe_ranges(tx, rx);
+        let beacon = beacon_of(player, scoreboard, teams, tx.value);
         let change = classify(player.waypoints.reported.as_ref(), &beacon);
-        if change != Change::None {
+        if change != Change::None || refresh {
             player.waypoints.respawned |= player
                 .waypoints
                 .reported
@@ -1206,7 +1327,8 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
             reports.push(Report {
                 id: player.id.0,
                 beacon: Some(beacon.clone()),
-                loud: change == Change::Loud,
+                loud: change == Change::Loud || refresh,
+                refresh,
             });
             player.waypoints.reported = Some(beacon);
         }
@@ -1215,7 +1337,8 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
             || (enabled
                 && (board.stamp > state.seen
                     || state.respawned
-                    || state.last != Some(Receiver::of(player).key())));
+                    || state.refresh_receiver
+                    || state.last != Some(Receiver::with_range(player, rx.value).key())));
     }
     if !busy {
         return;
@@ -1237,7 +1360,10 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
     // 第二遍：每名接收方。
     // Second pass: every receiver.
     for player in players.values_mut() {
-        let receiver = Receiver::of(player);
+        let receiver = Receiver::with_range(
+            player,
+            player.waypoints.ranges.map_or(0.0, |(_, rx)| rx.value),
+        );
         let state = &mut player.waypoints;
         if !enabled {
             state.respawned = false;
@@ -1259,15 +1385,31 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
         // 和全部发射方重算。
         // The rule just came on (vanilla runs `updatePlayer` for everyone), the
         // receiver respawned (`addPlayer`) or moved: re-evaluate every transmitter.
-        let full = !state.enabled || state.last != Some(key);
+        let refresh_receiver = std::mem::take(&mut state.refresh_receiver);
+        let full = refresh_receiver || !state.enabled || state.last != Some(key);
         state.enabled = true;
         state.last = Some(key);
         if full {
-            full_pass(&mut state.connections, links, &receiver, board);
+            full_pass(
+                &mut state.connections,
+                links,
+                &receiver,
+                board,
+                state.seen,
+                refresh_receiver,
+            );
         } else {
             for entry in &changed {
                 if entry.version > state.seen {
-                    evaluate_entry(&mut state.connections, links, &receiver, entry, board);
+                    evaluate_entry(
+                        &mut state.connections,
+                        links,
+                        &receiver,
+                        entry,
+                        board,
+                        state.seen,
+                        false,
+                    );
                 }
             }
         }
@@ -1286,9 +1428,19 @@ fn full_pass(
     links: &mut Links,
     receiver: &Receiver,
     board: &WaypointBoard,
+    seen: u64,
+    refresh_receiver: bool,
 ) {
     for entry in &board.entries {
-        evaluate_entry(connections, links, receiver, entry, board);
+        evaluate_entry(
+            connections,
+            links,
+            receiver,
+            entry,
+            board,
+            seen,
+            refresh_receiver,
+        );
     }
     if let Some(rows) = &board.foreign {
         for (&(id, dim), row) in rows.iter() {
@@ -1300,6 +1452,10 @@ fn full_pass(
                 let mut beacon = row.beacon(current).clone();
                 beacon.dim = dim;
                 beacon.transmitting = true;
+                if refresh_receiver {
+                    reconnect(connections, links, receiver, id, Some(&beacon));
+                    continue;
+                }
                 let decided = connection_step(connections.get(&id), Some(&beacon), receiver, false);
                 apply(connections, links, receiver.id, id, decided);
             }
@@ -1605,6 +1761,7 @@ mod tests {
                 id,
                 beacon: Some(beacon(0.0, 0.0, 0.0)),
                 loud: true,
+                refresh: false,
             }],
             10,
         );
@@ -1618,6 +1775,7 @@ mod tests {
                     ..beacon(0.0, 0.0, 0.0)
                 }),
                 loud: false,
+                refresh: false,
             }],
             11,
         );

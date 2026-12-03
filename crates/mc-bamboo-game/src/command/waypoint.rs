@@ -133,6 +133,7 @@ pub fn replay_waypoints(lines: &[&str]) -> serde_json::Value {
         );
         let uid = scene.region.entities.spawn(cow);
         scene.region.entities.with_mut(uid, |entity| {
+            entity.first_tick = false;
             if let Some(mob) = entity.kind.mob_mut() {
                 mob.uuid = *uuid::Uuid::from_u128(100 + i as u128).as_bytes();
             }
@@ -164,7 +165,28 @@ pub fn replay_waypoints(lines: &[&str]) -> serde_json::Value {
     }
     let mut steps = Vec::new();
     for &line in lines {
-        let (_, result) = scene.run(line);
+        let mut packets = Vec::new();
+        let command = if let Some((setup, measured)) = line.split_once(" ;; ") {
+            scene.run(setup);
+            packets.extend(scene.packets(1, TrackedWaypoint::ID).map(<[u8]>::to_vec));
+            let mut reports = Vec::new();
+            waypoints::tick(&mut scene.region, &mut reports);
+            scene.global.apply_waypoints(reports);
+            scene.region.global.waypoints = scene.global.waypoint_board();
+            waypoints::tick(&mut scene.region, &mut Vec::new());
+            scene.region.links.flush();
+            packets.extend(
+                scene.players[1]
+                    .1
+                    .take_frames()
+                    .into_iter()
+                    .filter_map(|(id, bytes)| (id == TrackedWaypoint::ID).then_some(bytes)),
+            );
+            measured
+        } else {
+            line
+        };
+        let (_, result) = scene.run(command);
         let feedback: Vec<_> = scene.received[0]
             .iter()
             .filter(|(id, _)| *id == SystemChat::ID)
@@ -174,11 +196,7 @@ pub fn replay_waypoints(lines: &[&str]) -> serde_json::Value {
                 mc_bamboo_loot::tag_to_json(&reader.tag().expect("系统消息应可解码"))
             })
             .collect();
-        let packets: Vec<_> = scene.received[1]
-            .iter()
-            .filter(|(id, _)| *id == TrackedWaypoint::ID)
-            .map(|(_, bytes)| bytes)
-            .collect();
+        packets.extend(scene.packets(1, TrackedWaypoint::ID).map(<[u8]>::to_vec));
         steps.push(
             serde_json::json!({"line":line,"result":result,"feedback":feedback,"packets":packets}),
         );

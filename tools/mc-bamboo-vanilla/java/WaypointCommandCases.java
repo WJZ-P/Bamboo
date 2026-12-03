@@ -24,6 +24,7 @@ final class WaypointCommandCases {
         var manager = new ServerWaypointManager();
         ExecuteOracle.set(ServerLevel.class, scene.level, "waypointManager", manager);
         for (var player : List.of(scene.player, receiver)) {
+            player.setChunkTrackingView(net.minecraft.server.level.ChunkTrackingView.EMPTY);
             ExecuteOracle.set(LivingEntity.class, player, "attributes", new AttributeMap(Player.createAttributes().build()));
             ExecuteOracle.set(LivingEntity.class, player, "locatorBarIcon", new Waypoint.Icon());
         }
@@ -35,6 +36,14 @@ final class WaypointCommandCases {
         var listener = (ExecuteOracle.SilentListener) receiver.connection;
         listener.capture = new ArrayList<>();
         for (int i = 1; i <= 2; i++) scene.tracked.get(i).setUUID(new java.util.UUID(0, 99+i));
+        var refresh = LivingEntity.class.getDeclaredMethod("refreshDirtyAttributes");
+        refresh.setAccessible(true);
+        for (var entity : scene.tracked) {
+            if (entity instanceof LivingEntity living) {
+                living.getAttributes().getAttributesToUpdate().clear();
+                ExecuteOracle.set(Entity.class, entity, "firstTick", false);
+            }
+        }
         manager.addPlayer(receiver);
         manager.trackWaypoint(scene.player);
         var gson = new GsonBuilder().serializeNulls().create();
@@ -49,15 +58,36 @@ final class WaypointCommandCases {
                 "waypoint modify @e[type=cow,sort=nearest,limit=1] color hex 09f",
                 "waypoint list", "team add pins", "team modify pins prefix \"[\"",
                 "team join pins @e[type=cow]", "waypoint list",
-                "waypoint modify @s color red", "waypoint list")) {
+                "waypoint modify @s color red", "waypoint list",
+                "attribute @s waypoint_receive_range base set 0 ;; waypoint list",
+                "attribute @s waypoint_transmit_range base set 4000 ;; waypoint list",
+                "attribute @s waypoint_transmit_range base set 5000 ;; waypoint list",
+                "attribute @s waypoint_transmit_range base set 0 ;; waypoint list",
+                "waypoint modify @s color red ;; waypoint list",
+                "attribute @s waypoint_receive_range base set 4000 ;; waypoint list",
+                "attribute @s waypoint_receive_range base set 0 ;; waypoint list",
+                "attribute @e[type=cow,sort=nearest,limit=1] waypoint_transmit_range base set 4000 ;; waypoint list",
+                "attribute @e[type=cow,sort=nearest,limit=1] waypoint_transmit_range base set 0 ;; waypoint list",
+                "attribute @e[type=cow,sort=nearest,limit=1] waypoint_transmit_range base set 5000 ;; waypoint list",
+                "attribute @e[type=cow,sort=furthest,limit=1] waypoint_transmit_range base set 5000 ;; waypoint list",
+                "attribute @s waypoint_transmit_range base set 60000000 ;; waypoint list",
+                "attribute @s waypoint_receive_range base set 60000000 ;; waypoint list")) {
             listener.capture.clear();
             List<com.google.gson.JsonElement> feedback = new ArrayList<>();
             Integer[] result = {null};
             var source = scene.source.withSource(new TickCommandCases.Feedback(feedback))
                     .withCallback((ok, value) -> result[0] = ok ? value : null);
-            official.commands.performCommand(official.commands.getDispatcher().parse(line, source), line);
+            String[] parts = line.split(" ;; ");
+            if (parts.length == 2) {
+                ExecuteOracle.perform(official, scene.source, parts[0]);
+                for (var entity : scene.tracked) {
+                    if (entity instanceof LivingEntity living) refresh.invoke(living);
+                }
+            }
+            String command = parts[parts.length - 1];
+            official.commands.performCommand(official.commands.getDispatcher().parse(command, source), command);
             var packets = packets(official, listener);
-            if (line.startsWith("waypoint modify @s ") && result[0] != null && packets.size() != 2) {
+            if (command.startsWith("waypoint modify @s ") && result[0] != null && packets.size() != 2) {
                 throw new IllegalStateException("expected disconnect and reconnect for " + line + ": " + packets);
             }
             rows.add(new Step(line, result[0], feedback, packets));

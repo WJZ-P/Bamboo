@@ -372,7 +372,7 @@ pub(crate) struct Region {
     ///
     /// Falling blocks and primed TNT. The world thread owns them; see `docs/folia.md`.
     pub(crate) entities: Entities,
-    pub(crate) mob_waypoints: BTreeMap<i32, crate::waypoints::Beacon>,
+    pub(crate) mob_waypoints: BTreeMap<i32, crate::waypoints::MobRegistration>,
     /// 这些实体和玩家之间的配对。
     ///
     /// Pairing between those entities and players.
