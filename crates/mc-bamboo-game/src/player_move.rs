@@ -81,6 +81,7 @@ pub(crate) struct Motion {
     /// `Entity.fallDistance`, cleared after settling a landing.
     pub(crate) fall_distance: f64,
     tick_count: i32,
+    last_supported_blocks_send: i32,
     received_move_packets: i32,
     known_move_packets: i32,
     received_position_this_tick: bool,
@@ -130,6 +131,7 @@ impl Motion {
             delta: Vec3::default(),
             fall_distance: 0.0,
             tick_count: 0,
+            last_supported_blocks_send: 0,
             received_move_packets: 0,
             known_move_packets: 0,
             received_position_this_tick: false,
@@ -812,6 +814,13 @@ fn apply_change(
         jump_from_ground(player);
     }
     let stands = player.motion.vertical_collision_below;
+    if change.on_ground
+        && !stands
+        && player.motion.tick_count >= player.motion.last_supported_blocks_send.wrapping_add(200)
+    {
+        player.motion.last_supported_blocks_send = player.motion.tick_count;
+        send_support_blocks(player, links, blocks);
+    }
     let simulated = simulate_move(player, from_last, change.blocks, border);
     let end = start.add(simulated.movement);
     player.motion.delta = simulated.velocity;
@@ -958,6 +967,37 @@ fn apply_change(
     remember_inside(player, start, end, simulated.attempted, change.target);
     player.motion.last_good = player.position();
     landing
+}
+
+fn send_support_blocks(
+    player: &Player,
+    links: &mut crate::links::Links,
+    blocks: &PlayerBlocks<'_>,
+) {
+    let feet = player.position();
+    let half = f64::from(0.6_f32 / 2.0);
+    let y = mth::floor(feet.y - f64::from(1.0e-5_f32));
+    for z in mth::floor(feet.z - half)..=mth::floor(feet.z + half) {
+        for x in mth::floor(feet.x - half)..=mth::floor(feet.x + half) {
+            let pos = BlockPos::new(x, y, z);
+            let state = blocks.state(pos).0;
+            links.send(
+                player.id,
+                &mc_bamboo_protocol::packet::play::BlockUpdate {
+                    pos,
+                    state: state as i32,
+                },
+            );
+            if let Some(data) = crate::chunk_broadcast::block_entity_data_frames(
+                blocks.chunks,
+                blocks.entities,
+                pos,
+                state,
+            ) {
+                links.send_frames(player.id, &data);
+            }
+        }
+    }
 }
 
 fn check_fall(

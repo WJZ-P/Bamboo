@@ -104,7 +104,9 @@ fn encode_section(
     };
     // `broadcastBlockEntityIfNeeded`，和包里的格子一个顺序。
     for &(pos, state) in &changes {
-        if let Some(data) = block_entity_data_frames(region, pos, state) {
+        if let Some(data) =
+            block_entity_data_frames(&region.chunks, &region.block_entities, pos, state)
+        {
             frames.extend_from_slice(&data);
         }
     }
@@ -132,14 +134,19 @@ fn encode_section_update(chunk: ChunkPos, section_y: i32, changes: &[(BlockPos, 
 /// 告示牌的内容在区块的告示牌表里，旗帜、头颅和陶罐的在 [`crate::block_items`] 编好的那份
 /// NBT 里。剩下的方块实体官方发的是空标签，客户端按方块状态自己建，所以只发方块更新。
 /// 和官方一样先看方块有没有方块实体，一段改满时大多数格子在这一步就结束了。
-fn block_entity_data_frames(region: &Region, pos: BlockPos, state: u32) -> Option<Vec<u8>> {
+pub(crate) fn block_entity_data_frames(
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    block_entities: &mc_bamboo_blocks::BlockEntities,
+    pos: BlockPos,
+    state: u32,
+) -> Option<Vec<u8>> {
     let kind = block_of_state(state)?.block_entity_type?;
     let data = if kind == mc_bamboo_data::registries::block_entity_type::END_GATEWAY {
-        crate::block_items::gateway_update_tag(&region.block_entities, pos)
+        crate::block_items::gateway_update_tag(block_entities, pos)
     } else {
-        match region.chunks.sign(pos) {
+        match chunks.sign(pos) {
             Some(content) => sign::update_tag(&content),
-            None => region.chunks.update_tag(pos)?.to_vec(),
+            None => chunks.update_tag(pos)?.to_vec(),
         }
     };
     Some(encode_frames(&BlockEntityData {

@@ -182,11 +182,31 @@ public final class MovementOracle {
             out.write("}\n");
             int count = 0;
             count += fixed(official, out);
+            count += supportBlocks(official, out);
             count += inside(official, out);
             count += random(official, out, cases, seed);
             out.write("{\"type\":\"end\",\"cases\":" + count + "}\n");
             out.flush();
         }
+    }
+
+    private static int supportBlocks(Official official, Writer out) throws Exception {
+        int cases = 0;
+        for (double x : new double[]{0.5, 0.5, 1.0}) {
+            Vec3 feet = new Vec3(x, 80.0, x);
+            List<Step> steps = new ArrayList<>();
+            int end = cases == 0 ? 199 : 400;
+            for (int tick = 1; tick <= end; tick++) {
+                if (tick == 199 || tick == 200 || tick == 399 || tick == 400) {
+                    steps.add(move(feet, true));
+                    steps.add(tickEnd());
+                }
+                steps.add(serverTick());
+            }
+            play(official, out, "support_" + cases++, GameType.CREATIVE, false, false, false,
+                    true, feet, true, List.of(), steps);
+        }
+        return cases;
     }
 
     private static int fixed(Official official, Writer out) throws Exception {
@@ -635,7 +655,7 @@ public final class MovementOracle {
         session = new Session();
         boolean landing = name.startsWith("landing_");
         boolean inside = name.startsWith("inside_");
-        boolean capture = landing || inside;
+        boolean capture = landing || inside || name.startsWith("support_");
         FakeLevel level = FakeLevel.create(official);
         for (Placed placed : blocks) {
             level.blocks.put(placed.pos.asLong(), placed.state);

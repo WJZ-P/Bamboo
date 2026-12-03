@@ -1160,7 +1160,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   穿过绊线、踩中剪过的 `disarmed` 线、甜浆果丛两种年龄）逐步比方块状态、计划刻、信号、玩家和观察者收到的包。
   已知差异：Bamboo 不给别的玩家放玩家的脚步声（官方 `applyMovementEmissionAndPlaySound`），
   这些场景把水平总位移压在 1.6 格以内，官方也不放。
-  每 200 刻补发脚下方块的行为仍未接；终末之诗和玩家控制载具的移动另走各自的处理路径。
+  客户端报着地而上一次移动没有向下碰撞时，服务端最多每 200 个连接刻给本人重发脚下四角去重后的方块和方块实体更新。终末之诗和玩家控制载具的移动另走各自的处理路径。
 - 世界边界的伤害照官方 `LivingEntity.baseTick` 结算：只有玩家（字节码判 `instanceof Player`，生物不受边界
   伤害），碰撞盒不在边界里、`getDistanceToBorder + safeZone` 为负、每格伤害大于 0 时扣
   `max(1, floor(-距离 * 每格伤害))` 的 `outside_border`；卡在墙里那一刻只扣 `in_wall`。`mob-oracle --only env_border`
