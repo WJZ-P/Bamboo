@@ -117,6 +117,11 @@ pub fn replay_bullet_attack(far: bool) -> [i64; 5] {
     let sword = ItemStack::new(items::IRON_SWORD, 1);
     player.inventory.slots[36] = sword.clone();
     player.attack_strength_ticker = 20;
+    let previous_target = region.entities.spawn(Entity::by_mob_type(
+        mc_bamboo_blocks::entity::mob::MobType::Cow,
+        Vec3::new(-4.5, 64.0, 0.5),
+    ));
+    player.combat_memory.record_attack(Some(previous_target), 0);
     region.insert_player(player);
     let bullet = region.entities.spawn(Entity::new(
         EntityKind::ShulkerBullet(Box::default()),

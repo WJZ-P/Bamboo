@@ -15795,7 +15795,12 @@ public final class MobOracle {
                 player.setPos(path.endsWith("far") ? -10.5 : 0.5, 64, 0.5);
                 player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_SWORD));
                 putInt(LivingEntity.class, player, "attackStrengthTicker", 20);
-                if (player.isWithinAttackRange(player.getMainHandItem(), target.getBoundingBox(), 3.0)) player.attack(target);
+                var previousTarget = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+                previousTarget.setPos(-4.5, 64.0, 0.5);
+                player.setLastHurtMob(previousTarget);
+                if (player.isWithinAttackRange(player.getMainHandItem(), target.getBoundingBox(), 3.0)) {
+                    player.attack(target);
+                }
                 long[] values = {target.isRemoved() ? 1 : 0, getInt(LivingEntity.class, player, "attackStrengthTicker"),
                     Float.floatToRawIntBits(getFloat(net.minecraft.world.food.FoodData.class, player.getFoodData(), "exhaustionLevel")),
                     player.getMainHandItem().is(Items.IRON_SWORD) && player.getMainHandItem().getDamageValue() == 0 ? 1 : 0,
