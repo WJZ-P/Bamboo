@@ -105,7 +105,7 @@ async fn send(socket: &mut TcpStream, id: i32, kind: i32, body: &[u8]) -> io::Re
     frame.extend(kind.to_le_bytes());
     frame.extend_from_slice(body);
     frame.extend([0, 0]);
-    tokio::time::timeout(std::time::Duration::from_secs(30), socket.write_all(&frame)).await?
+    socket.write_all(&frame).await
 }
 
 async fn response(socket: &mut TcpStream, id: i32, text: &str) -> io::Result<()> {

@@ -66,7 +66,7 @@ async fn reply(socket: &mut TcpStream, id: i32, kind: i32) -> String {
 
 #[tokio::test]
 async fn authentication_commands_and_fragmented_output() {
-    let _server = start(34280, 34281, "sesame").await;
+    let mut server = start(34280, 34281, "sesame").await;
     let (mut first, mut second) = tokio::join!(connect(34281), connect(34281));
     for (kind, text) in [(2, "list"), (3, "wrong")] {
         request(&mut first, 1, kind, text).await;
@@ -103,6 +103,8 @@ async fn authentication_commands_and_fragmented_output() {
     assert_eq!(reply(&mut first, -1, 2).await, "");
     first.write_all(&[0; 14]).await.unwrap();
     assert_eq!(first.read(&mut [0]).await.unwrap(), 0);
+    server.shutdown().await;
+    assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
 }
 
 #[tokio::test]
