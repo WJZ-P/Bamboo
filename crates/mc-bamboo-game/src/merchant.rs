@@ -7,8 +7,8 @@
 
 use mc_bamboo_blocks::InteractionResult;
 use mc_bamboo_blocks::RandomSource;
-use mc_bamboo_blocks::entity::mob::villager::{self, Villager};
 use mc_bamboo_blocks::entity::mob::MobType;
+use mc_bamboo_blocks::entity::mob::villager::{self, Villager};
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{registries, villager as data};
 use mc_bamboo_loot::{
