@@ -57,6 +57,7 @@ fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
 pub enum Goal {
     Float,
     ClimbOnTopOfPowderSnow,
+    MoveThroughVillage(super::move_through_village::MoveThroughVillage),
     /// 新的玩家伤害触发全体玩家愤怒。 / A new hit by a player refreshes universal anger.
     ResetUniversalAnger {
         last: i32,
@@ -948,7 +949,9 @@ impl Goal {
             | Self::GolemStroll { .. }
             | Self::GolemBackToVillage { .. } => &[Flag::Move],
             Self::OfferFlower { .. } => &[Flag::Move, Flag::Look],
-            Self::LlamaCaravan(_) | Self::RunAroundLikeCrazy { .. } => &[Flag::Move],
+            Self::MoveThroughVillage(_)
+            | Self::LlamaCaravan(_)
+            | Self::RunAroundLikeCrazy { .. } => &[Flag::Move],
             Self::MeleeAttack { .. }
             | Self::Bow(_)
             | Self::RangedAttack { .. }
@@ -1157,6 +1160,7 @@ impl Goal {
             Self::BreakDoor => "BreakDoorGoal",
             Self::TurtleEgg { .. } => "ZombieAttackTurtleEggGoal",
             Self::RandomStand { .. } => "RandomStandGoal",
+            Self::MoveThroughVillage(_) => "MoveThroughVillageGoal",
             Self::LlamaCaravan(_) => "LlamaFollowCaravanGoal",
             Self::RunAroundLikeCrazy { .. } => "RunAroundLikeCrazyGoal",
             Self::RangedAttack { .. } => "RangedAttackGoal",
@@ -1426,7 +1430,7 @@ impl GoalSelector {
             look_around,
             wrap(2, Goal::Unavailable("SpearUseGoal")),
             wrap(3, melee_attack(1.0, false, "ZombieAttackGoal")),
-            wrap(6, Goal::Unavailable("MoveThroughVillageGoal")),
+            wrap(6, Goal::MoveThroughVillage(Default::default())),
             wrap(
                 7,
                 Goal::Stroll {
@@ -2637,6 +2641,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             }
         }
         Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
+        Goal::MoveThroughVillage(g) => g.can_use(me, mob, ctx.blocks()),
         Goal::LlamaCaravan(goal) => goal.can_use(me, mob, ctx),
         Goal::Unavailable(_) => false,
         // `SkeletonTrapGoal.canUse`: `level.hasNearbyAlivePlayer(x, y, z, 10)`。
@@ -3493,6 +3498,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::GolemStroll { .. } | Goal::GolemBackToVillage { .. } => !mob.navigation.is_done(),
         Goal::OfferFlower { tick } => *tick > 0,
         Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
+        Goal::MoveThroughVillage(g) => g.can_continue(me, mob),
         Goal::LlamaCaravan(goal) => goal.can_continue(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::can_continue(mob),
         Goal::MeleeAttack {
@@ -3880,6 +3886,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         // `UseItemGoal.start`：主手换成消耗品并 `startUsingItem`；这里把饮水状态设成
         // 对应的 `Drink`，`updatingUsingItem` 从下一刻起推进。
         // `UseItemGoal.start`: set the drinking state; `updatingUsingItem` advances it.
+        Goal::MoveThroughVillage(g) => g.start(me, mob, ctx.blocks()),
         Goal::ResetUniversalAnger { last, alert_others } => {
             *last = mob.last_hurt_by_mob_timestamp;
             super::neutral::reset(me, mob, ctx, *alert_others);
@@ -4116,6 +4123,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
 fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     match goal {
         Goal::ResetUniversalAnger { .. } => {}
+        Goal::MoveThroughVillage(g) => g.stop(me, mob),
         Goal::LlamaCaravan(goal) => goal.stop(me, mob, ctx),
         Goal::SilverfishWakeFriends { .. } => {}
         Goal::SilverfishMergeWithStone { .. } => mob.navigation.stop(),
@@ -4840,6 +4848,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Panic { .. } | Goal::Stroll { .. } => {}
         Goal::OfferFlower { tick } => super::golem_goals::offer_flower_tick(tick),
         Goal::ResetUniversalAnger { .. } => {}
+        Goal::MoveThroughVillage(_) => {}
         Goal::LlamaCaravan(goal) => goal.tick(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::tick(me, mob, ctx),
         Goal::Swim { .. } | Goal::PufferfishPuff => {}

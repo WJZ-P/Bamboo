@@ -71,6 +71,7 @@ pub mod leash;
 pub mod living;
 pub mod mooshroom;
 pub mod motion;
+pub mod move_through_village;
 pub mod natural;
 pub mod natural_gen;
 pub mod nautilus;

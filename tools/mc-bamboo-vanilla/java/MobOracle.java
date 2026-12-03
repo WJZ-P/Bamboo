@@ -7198,6 +7198,16 @@ public final class MobOracle {
                 tame.rider(0);
                 scenes.add(tame);
             }
+            for (boolean night : List.of(false, true)) {
+                Scene visit = new Scene("zombie_visit_" + (night ? "night" : "day")).ticks(60).difficulty(2).poi().poiTake(7, 64, -1);
+                ground(visit, 20);
+                visit.brightOutside = !night;
+                visit.set(7, 64, 0, Blocks.BED.red().defaultBlockState());
+                visit.set(7, 64, -1, Blocks.BED.red().defaultBlockState().setValue(
+                        net.minecraft.world.level.block.BedBlock.PART, net.minecraft.world.level.block.state.properties.BedPart.HEAD));
+                visit.mob(1, 0.5, 64, 0.5, 0, 3201L, 0);
+                scenes.add(visit);
+            }
             for (boolean leashed : List.of(false, true)) {
                 Scene caravan = new Scene("zombie_caravan_" + (leashed ? "leashed" : "loose")).ticks(18).difficulty(2);
                 ground(caravan, 16);
@@ -26680,6 +26690,7 @@ public final class MobOracle {
             shieldStates.append(ShieldScenes.state(mobs, players.get(0)));
         }
         String sleepResult = "";
+        boolean visitedVillage = false;
         boolean llamaTargetedWolf = false;
         boolean wolfAvoidedLlama = false;
         for (int tick = 1; tick <= scene.ticks; tick++) {
@@ -26836,6 +26847,12 @@ public final class MobOracle {
                     child.discard();
                 }
                 splits.append(']');
+            }
+            if (scene.name.startsWith("zombie_visit_")) {
+                visitedVillage |= mobs.get(0).getGoalSelector().getAvailableGoals().stream().anyMatch(g ->
+                        g.isRunning() && g.getGoal() instanceof net.minecraft.world.entity.ai.goal.MoveThroughVillageGoal);
+                if (tick == scene.ticks && visitedVillage != scene.name.endsWith("_night"))
+                    throw new AssertionError(scene.name);
             }
             if (tick == 6 && scene.name.startsWith("zombified_piglin_universal_")) {
                 for (Mob member : mobs) {
