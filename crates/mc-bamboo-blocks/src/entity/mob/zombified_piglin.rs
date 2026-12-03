@@ -124,12 +124,11 @@ pub(super) fn goals() -> GoalSelector {
 
 /// `ZombifiedPiglin.addBehaviourGoals` 的 `targetSelector`：`(1, HurtByTargetGoal` 叫同类
 /// `)`、`(2, NearestAttackableTargetGoal<Player>(10, true, false, isAngryAt))`、
-/// `(3, ResetUniversalAngerTargetGoal)`（`universalAnger` 规则没有建模，只占位）。
+/// `(3, ResetUniversalAngerTargetGoal)`。
 ///
 /// The `targetSelector` of `ZombifiedPiglin.addBehaviourGoals`: `(1, HurtByTargetGoal`
 /// alerting kin`)`, `(2, NearestAttackableTargetGoal<Player>(10, true, false, isAngryAt))`
-/// and `(3, ResetUniversalAngerTargetGoal)` (a placeholder; `universalAnger` is not
-/// modelled).
+/// and `(3, ResetUniversalAngerTargetGoal)`.
 pub(super) fn targets() -> GoalSelector {
     GoalSelector::from_goals(vec![
         wrap(
@@ -140,7 +139,13 @@ pub(super) fn targets() -> GoalSelector {
             },
         ),
         wrap(2, Goal::nearest_target(TargetType::AngerPlayer)),
-        wrap(3, Goal::Unavailable("ResetUniversalAngerTargetGoal")),
+        wrap(
+            3,
+            Goal::ResetUniversalAnger {
+                last: 0,
+                alert_others: true,
+            },
+        ),
     ])
 }
 

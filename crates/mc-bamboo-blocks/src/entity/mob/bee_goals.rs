@@ -822,7 +822,6 @@ fn alert_other_bees(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 
 fn nearest_angry_player(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> Option<EntityUid> {
     let view = ctx.blocks();
-    let difficulty = view.difficulty();
     let range = mob.attributes.value(attribute::FOLLOW_RANGE);
     let area = me.bounding_box().inflate(range, 4.0, range);
     let mut players = Vec::new();
@@ -830,7 +829,7 @@ fn nearest_angry_player(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> 
     let mut best = -1.0_f64;
     let mut found = None;
     for player in players {
-        if !super::neutral::is_angry_at_player(mob, &player, difficulty) {
+        if !super::neutral::is_angry_at_player(mob, &player, view) {
             continue;
         }
         if !super::avoid::player_box(&player).intersects(area) {

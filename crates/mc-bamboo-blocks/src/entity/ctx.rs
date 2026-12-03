@@ -1835,6 +1835,11 @@ pub enum Command {
         pos: BlockPos,
         place: bool,
     },
+    /// 各同类用自己的随机源重新计时。 / Each neighbour resamples its own anger timer.
+    RefreshUniversalAnger {
+        others: Vec<EntityUid>,
+        now: i64,
+    },
     /// 商队入队与离队。 / Join or leave a caravan.
     JoinCaravan {
         head: EntityUid,
@@ -3023,6 +3028,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => super::mob::living::apply_push(me, other, from, self_pushable, world),
         Command::EndermanBlock { origin, pos, place } => {
             super::mob::enderman::apply_block_goal(me, world, origin, pos, place)
+        }
+        Command::RefreshUniversalAnger { others, now } => {
+            for id in others {
+                world.with_entity_mut(id, &mut |entity| {
+                    entity.with_mob(|me, mob| super::mob::neutral::refresh(me, mob, now));
+                });
+            }
         }
         Command::JoinCaravan { head } => super::mob::equine::caravan::commit_join(world, me, head),
         Command::LeaveCaravan { head } => {

@@ -57,6 +57,11 @@ fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
 pub enum Goal {
     Float,
     ClimbOnTopOfPowderSnow,
+    /// 新的玩家伤害触发全体玩家愤怒。 / A new hit by a player refreshes universal anger.
+    ResetUniversalAnger {
+        last: i32,
+        alert_others: bool,
+    },
     LlamaCaravan(super::equine::caravan::FollowCaravan),
     RabbitRaid(super::rabbit::RaidGarden),
     Avoid(super::avoid::AvoidEntity),
@@ -933,7 +938,8 @@ impl Goal {
             Self::TradeWithPlayer => &[Flag::Jump, Flag::Move],
             Self::WanderToPosition { .. } => &[Flag::Move],
             Self::GuardianAttack | Self::MoveTowardsRestriction { .. } => &[Flag::Move, Flag::Look],
-            Self::Unavailable(_)
+            Self::ResetUniversalAnger { .. }
+            | Self::Unavailable(_)
             | Self::RandomStand { .. }
             | Self::SkeletonTrap
             | Self::UseItem { .. } => &[],
@@ -1112,6 +1118,7 @@ impl Goal {
             Self::GuardianAttack => "GuardianAttackGoal",
             Self::MoveTowardsRestriction { .. } => "MoveTowardsRestrictionGoal",
             Self::RandomLookAround { .. } => "RandomLookAroundGoal",
+            Self::ResetUniversalAnger { .. } => "ResetUniversalAngerTargetGoal",
             Self::Unavailable(name) => name,
             Self::SkeletonTrap => "SkeletonTrapGoal",
             Self::MoveTowardsTarget { .. } => "MoveTowardsTargetGoal",
@@ -2629,6 +2636,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 UseItemKind::Milk => bright && invisible,
             }
         }
+        Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
         Goal::LlamaCaravan(goal) => goal.can_use(me, mob, ctx),
         Goal::Unavailable(_) => false,
         // `SkeletonTrapGoal.canUse`: `level.hasNearbyAlivePlayer(x, y, z, 10)`。
@@ -2731,6 +2739,11 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             let stamp = mob.last_hurt_by_mob_timestamp;
             stamp != *timestamp
                 && last.is_some_and(|uid| {
+                    if ctx.blocks().block_game_rules().universal_anger
+                        && player_by_uid(ctx.blocks(), uid).is_some()
+                    {
+                        return false;
+                    }
                     if mob.mob_type.is_raider() {
                         // `new HurtByTargetGoal(this, Raider.class)`：女巫和掠夺者不报复自己或别的
                         // 袭击者。
@@ -3479,6 +3492,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         }
         Goal::GolemStroll { .. } | Goal::GolemBackToVillage { .. } => !mob.navigation.is_done(),
         Goal::OfferFlower { tick } => *tick > 0,
+        Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
         Goal::LlamaCaravan(goal) => goal.can_continue(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::can_continue(mob),
         Goal::MeleeAttack {
@@ -3866,6 +3880,10 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         // `UseItemGoal.start`：主手换成消耗品并 `startUsingItem`；这里把饮水状态设成
         // 对应的 `Drink`，`updatingUsingItem` 从下一刻起推进。
         // `UseItemGoal.start`: set the drinking state; `updatingUsingItem` advances it.
+        Goal::ResetUniversalAnger { last, alert_others } => {
+            *last = mob.last_hurt_by_mob_timestamp;
+            super::neutral::reset(me, mob, ctx, *alert_others);
+        }
         Goal::UseItem { kind } => {
             let remaining = super::wandering_trader::DRINK_DURATION;
             mob.wandering_trader.drink = match kind {
@@ -4097,6 +4115,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
 
 fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     match goal {
+        Goal::ResetUniversalAnger { .. } => {}
         Goal::LlamaCaravan(goal) => goal.stop(me, mob, ctx),
         Goal::SilverfishWakeFriends { .. } => {}
         Goal::SilverfishMergeWithStone { .. } => mob.navigation.stop(),
@@ -4820,6 +4839,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         }
         Goal::Panic { .. } | Goal::Stroll { .. } => {}
         Goal::OfferFlower { tick } => super::golem_goals::offer_flower_tick(tick),
+        Goal::ResetUniversalAnger { .. } => {}
         Goal::LlamaCaravan(goal) => goal.tick(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::tick(me, mob, ctx),
         Goal::Swim { .. } | Goal::PufferfishPuff => {}
@@ -7019,7 +7039,6 @@ fn nearest_attackable(
         .value(mc_bamboo_data::registries::attribute::FOLLOW_RANGE)
         * kind.follow_scale();
     let view = ctx.blocks();
-    let difficulty = view.difficulty();
     let mut players = Vec::new();
     view.for_each_player(&mut |player| players.push(*player));
     let eye = Vec3::new(
@@ -7042,7 +7061,7 @@ fn nearest_attackable(
         // 选择器（`isAngryAt`）在 `TargetingConditions.test` 里先于距离和视线。
         // The selector (`isAngryAt`) runs before range and sight in `TargetingConditions.test`.
         if kind == TargetType::AngerPlayer
-            && !super::neutral::is_angry_at_player(mob, &player, difficulty)
+            && !super::neutral::is_angry_at_player(mob, &player, view)
         {
             continue;
         }

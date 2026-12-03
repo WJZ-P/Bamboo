@@ -5755,6 +5755,16 @@ public final class MobOracle {
             // 玩家站在 30 格外：被打的那只和它叫来的同伴要走一阵才到，期间每只各自数叫同伴的间隔。
             // The player stands 30 blocks away: the hit one and the kin it called take a while
             // to arrive, each counting its own alert interval on the way.
+            for (boolean enabled : List.of(false, true)) {
+                Scene universal = new Scene("zombified_piglin_universal_" + (enabled ? "on" : "off")).ticks(24).difficulty(2);
+                universal.realPlayers = true;
+                ground(universal, 16);
+                universal.mob(92, 0.5, 64, 0.5, 0, 3201L, 0);
+                universal.mob(92, 6.5, 64, -3.5, 90, 3203L, 0);
+                universal.player(20.5, 64, 5.5, Items.AIR);
+                universal.hurts.add(new double[]{5, 0, 1.0, 0});
+                scenes.add(universal);
+            }
             Scene group = new Scene("zombified_piglin_group").ticks(160).difficulty(2);
             group.realPlayers = true;
             ground(group, 48);
@@ -7334,6 +7344,7 @@ public final class MobOracle {
         // 只有名字以 `_no_grief` 结尾的场景关掉 `mobGriefing`，每个场景都重设一次。
         // Only scenes named `*_no_grief` turn `mobGriefing` off; every scene resets it.
         setRule(official, GameRules.MOB_GRIEFING, !scene.name.endsWith("_no_grief"));
+        setRule(official, GameRules.UNIVERSAL_ANGER, scene.name.equals("zombified_piglin_universal_on"));
         if (scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
                 || scene.name.startsWith("polar_bear_fight_")
                 || scene.name.startsWith("ocelot_hunt_") || scene.name.startsWith("cat_hunt_")
@@ -26825,6 +26836,13 @@ public final class MobOracle {
                     child.discard();
                 }
                 splits.append(']');
+            }
+            if (tick == 6 && scene.name.startsWith("zombified_piglin_universal_")) {
+                for (Mob member : mobs) {
+                    var piglin = (net.minecraft.world.entity.monster.zombie.ZombifiedPiglin) member;
+                    if (!piglin.isAngry() || (piglin.getPersistentAngerTarget() == null) != scene.name.endsWith("_on"))
+                        throw new AssertionError(scene.name);
+                }
             }
             if (tick == 1 && scene.name.startsWith("zombie_parrot_follow_")) {
                 boolean follows = mobs.get(0).getGoalSelector().getAvailableGoals().stream().anyMatch(g ->
