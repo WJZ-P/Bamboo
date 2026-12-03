@@ -268,22 +268,45 @@ pub(crate) fn transmitters(
                 continue;
             }
             let beacon = row.beacon(board.native(id));
-            let live = row.attached.then(|| match &row.name {
-                Name::Player(_) => {
-                    let target = PlayerId(id);
-                    let p = world.region_of(Entity::Player(target)).players.get(&target)?;
-                    (p.uuid == beacon.uuid).then(|| (Name::Player(p.name.clone()), p.position(), p.waypoints.icon.color))
-                }
-                Name::Mob(..) => {
-                    let owner = world.region_of(Entity::World(id));
-                    let mob = mob_state(&owner.entities, id)?;
-                    let public = owner.entities.public_at(id)?;
-                    (mob.uuid == *beacon.uuid.as_bytes() && !public.removed).then(|| (
-                        Name::Mob(mob.mob_type, mob.custom_name.clone()), public.position, mob_icon(mob).color))
-                }
-            }).flatten();
-            let (name, position, color) = live.unwrap_or_else(|| (row.name.clone(), beacon.position, row.color));
-            list.push(Listing { id, position, color, name: name.render(scoreboard, beacon.uuid) });
+            let live = row
+                .attached
+                .then(|| match &row.name {
+                    Name::Player(_) => {
+                        let target = PlayerId(id);
+                        let p = world
+                            .region_of(Entity::Player(target))
+                            .players
+                            .get(&target)?;
+                        (p.uuid == beacon.uuid).then(|| {
+                            (
+                                Name::Player(p.name.clone()),
+                                p.position(),
+                                p.waypoints.icon.color,
+                            )
+                        })
+                    }
+                    Name::Mob(..) => {
+                        let owner = world.region_of(Entity::World(id));
+                        let mob = mob_state(&owner.entities, id)?;
+                        let public = owner.entities.public_at(id)?;
+                        (mob.uuid == *beacon.uuid.as_bytes() && !public.removed).then(|| {
+                            (
+                                Name::Mob(mob.mob_type, mob.custom_name.clone()),
+                                public.position,
+                                mob_icon(mob).color,
+                            )
+                        })
+                    }
+                })
+                .flatten();
+            let (name, position, color) =
+                live.unwrap_or_else(|| (row.name.clone(), beacon.position, row.color));
+            list.push(Listing {
+                id,
+                position,
+                color,
+                name: name.render(scoreboard, beacon.uuid),
+            });
         }
     }
     let count = list.len();
