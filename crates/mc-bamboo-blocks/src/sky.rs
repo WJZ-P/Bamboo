@@ -91,6 +91,31 @@ pub fn bees_stay_in_hive_in(dimension: &DimensionFacts, total_ticks: i64) -> boo
     has_day_timeline(dimension) && bees_stay_in_hive(total_ticks)
 }
 
+/// `minecraft:gameplay/cat_waking_up_gift_chance` 在 `day` 时间线上的两个关键帧
+/// （`constant` 步进）：362 刻起 0，23667 刻起 0.7。属性缺省 0，`maximum` 叠上去。
+///
+/// The two `constant` keyframes of `minecraft:gameplay/cat_waking_up_gift_chance` on the
+/// `day` timeline: 0 from tick 362, 0.7 from tick 23667, `maximum`-ed over the 0 default.
+const CAT_GIFT_OFF: i64 = 362;
+const CAT_GIFT_ON: i64 = 23_667;
+const CAT_GIFT_CHANCE: f32 = 0.7;
+
+/// 按维度求 `EnvironmentAttributes.CAT_WAKING_UP_GIFT_CHANCE`：没有 `day` 时间线时是缺省 0。
+///
+/// `EnvironmentAttributes.CAT_WAKING_UP_GIFT_CHANCE` per dimension: the 0 default
+/// without the `day` timeline.
+pub fn cat_waking_up_gift_chance_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
+    if !has_day_timeline(dimension) {
+        return 0.0;
+    }
+    let ticks = total_ticks.rem_euclid(DAY_PERIOD);
+    if (CAT_GIFT_OFF..CAT_GIFT_ON).contains(&ticks) {
+        0.0
+    } else {
+        CAT_GIFT_CHANCE
+    }
+}
+
 /// 主世界 `minecraft:day` 时间线的周期。
 ///
 /// The period of the overworld `minecraft:day` timeline.

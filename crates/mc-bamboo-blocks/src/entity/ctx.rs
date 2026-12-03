@@ -230,6 +230,14 @@ pub trait BlockView {
         found
     }
 
+    /// 这名玩家的睡眠状态（猫趴主人身上、清晨送礼读它）。默认醒着、计数 0。
+    ///
+    /// This player's sleep state, read by cats relaxing on their owner and the
+    /// morning gift. Default: awake with a zero counter.
+    fn player_sleep(&self, _uid: EntityUid) -> PlayerSleep {
+        PlayerSleep::default()
+    }
+
     /// 一个实体（按 UUID 找它的计分板名字）所在的队伍，和 [`PlayerView::team`]
     /// 用同一套下标。默认谁都不在队伍里。
     ///
@@ -582,6 +590,17 @@ impl TargetEffects {
             weakness: effects.has(mob_effect::WEAKNESS),
         }
     }
+}
+
+/// 一名玩家的睡眠状态：`LivingEntity.isSleeping()` 和 `Player.getSleepTimer()`
+/// （`sleepCounter`：睡着时涨到 100 封顶，醒来后从 100 涨到 110 归零）。
+///
+/// A player's sleep state: `LivingEntity.isSleeping()` and `Player.getSleepTimer()`
+/// (`sleepCounter`: up to 100 while asleep, then 100 to 110 and back to 0 after waking).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerSleep {
+    pub sleeping: bool,
+    pub timer: i32,
 }
 
 /// 生物看得见的一个玩家。
@@ -947,6 +966,14 @@ impl BlockView for World<'_> {
 
     fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
         self.level().player_view(uid)
+    }
+
+    fn player_sleep(&self, uid: EntityUid) -> PlayerSleep {
+        let level = self.level();
+        PlayerSleep {
+            sleeping: level.player_sleeping(uid),
+            timer: level.player_sleep_timer(uid),
+        }
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
@@ -2135,6 +2162,16 @@ pub enum Command {
     /// `dropFromGiftLootTable(.., spawnAtLocation)`: gift tables such as egg laying, dropped at
     /// the origin.
     DropEntityLoot(super::mob::EntityLootRequest),
+    /// `dropFromGiftLootTable(.., (level, stack) -> addFreshEntity(new ItemEntity(level, x, y, z,
+    /// stack)))`：礼物表每件都放在 `at`，速度照常随机、没有拾取延迟（猫的清晨礼物）。
+    ///
+    /// `dropFromGiftLootTable(.., (level, stack) -> addFreshEntity(new ItemEntity(level, x, y,
+    /// z, stack)))`: every stack goes to `at` with the usual random velocity and no pickup
+    /// delay (the cat's morning gift).
+    DropGiftAt {
+        request: super::mob::EntityLootRequest,
+        at: mc_bamboo_core::Vec3,
+    },
     /// `Mob.convertTo(type, ConversionParams.single(..))`：按 `from` 这一刻的状态造出目标
     /// 生物；发出者自己随后 `discard`。`level_event` 是转化音效的世界事件。
     ///
@@ -2342,6 +2379,13 @@ pub enum Command {
         wave: i32,
         others: Vec<EntityUid>,
     },
+    /// `PhantomSweepAttackGoal.canContinueToUse`：幻翼 16 格内的每只猫按名单顺序 `hiss()`。
+    ///
+    /// `PhantomSweepAttackGoal.canContinueToUse`: every cat within 16 blocks of the
+    /// phantom runs `hiss()`, in list order.
+    CatHiss {
+        cats: Vec<EntityUid>,
+    },
     /// `Panda.afterSneeze`：附近的成年熊猫原地跳一下。
     ///
     /// `Panda.afterSneeze`: nearby adult pandas hop.
@@ -2360,6 +2404,17 @@ pub enum Command {
     /// `PoiManager.release`: releases one ticket for the POI at `pos`.
     PoiRelease {
         pos: BlockPos,
+    },
+    /// `Mob.pickUpItem`（僵尸、骷髅这类走通用捡东西的生物）：`slot` 在 tick 里已经换成
+    /// `taken`；落地时 `take`、扣地上那堆，地上不够的部分从槽里退回去。
+    ///
+    /// `Mob.pickUpItem` for mobs on the generic pickup (zombies, skeletons...): the tick
+    /// already put `taken` in `slot`; the commit runs `take` and shrinks the ground stack,
+    /// giving back from the slot whatever the ground no longer covers.
+    MobPickUpItem {
+        item: EntityUid,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        taken: ItemStack,
     },
     /// `Villager.pickUpItem` / `Allay.pickUpItem`（`InventoryCarrier.pickUpItem`）：背包已在
     /// tick 内加了 `taken`；落地时消耗或更新地上那堆，地上不够的部分从背包退回去。
@@ -3147,6 +3202,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 world.spawn_at_location(origin, stack);
             }
         }
+        Command::DropGiftAt { request, at } => {
+            for stack in world.entity_loot_drops(request) {
+                world.spawn_item_with_delay(at, stack, 0);
+            }
+        }
         Command::AlertMobs { others, enemy } => {
             super::mob::polar_bear::apply_alert(world, &others, enemy);
         }
@@ -3179,6 +3239,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::RaiderJoinRaid { id, wave, others } => {
             super::mob::raider::apply_join_raid(world, &others, id, wave);
+        }
+        Command::CatHiss { cats } => {
+            for cat in cats {
+                world.with_entity_mut(cat, &mut |entity| {
+                    entity.with_mob(super::mob::cat::hiss);
+                });
+            }
         }
         Command::JumpMobs { others } => {
             for other in others {
@@ -3393,6 +3460,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::VillagerPickUpItem { item, taken } => {
             super::mob::villager::apply_pick_up(world, item, &taken, me);
+        }
+        Command::MobPickUpItem { item, slot, taken } => {
+            super::mob::pickup::apply_pick_up(world, item, slot, &taken, me);
         }
         Command::VillagerCompostExtract { pos } => {
             super::mob::villager::apply_compost_extract(world, pos);

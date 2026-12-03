@@ -454,6 +454,14 @@ pub(crate) struct Region {
     /// `WanderingTraderSpawner`'s in-memory state: `tickDelay` and the RNG's
     /// internal seed; the two saved fields are the global snapshot.
     pub(crate) wandering_trader_spawner: WanderingTraderSpawnerState,
+    /// `CatSpawner.nextTick`：村庄刷猫的倒数，不存档。
+    ///
+    /// `CatSpawner.nextTick`: the village cat countdown; not saved.
+    pub(crate) cat_spawner: mc_bamboo_blocks::entity::mob::village_spawners::CatSpawner,
+    /// `VillageSiege` 的全部内存状态，不存档。
+    ///
+    /// All of `VillageSiege`'s in-memory state; not saved.
+    pub(crate) village_siege: mc_bamboo_blocks::entity::mob::village_spawners::VillageSiege,
 }
 
 /// 刷新器在岛上的内存状态（不存档；只存随机源的内部种子，便于克隆）。
@@ -685,6 +693,8 @@ impl Region {
             sleep: crate::sleep::SleepStatus::default(),
             phantom_spawner: Default::default(),
             wandering_trader_spawner: WanderingTraderSpawnerState::default(),
+            cat_spawner: Default::default(),
+            village_siege: Default::default(),
         }
     }
 

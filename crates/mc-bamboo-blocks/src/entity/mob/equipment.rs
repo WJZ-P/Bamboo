@@ -667,7 +667,7 @@ fn equippable_in_slot(stack: &ItemStack, slot: EquipmentSlot) -> bool {
 ///
 /// `Mob.canHoldItem`: true by default; foxes override it with `Fox.canHoldItem` and
 /// wither skeletons refuse `#wither_skeleton_disliked_weapons` (bows and crossbows).
-fn can_hold_item(mob: &Mob, stack: &ItemStack) -> bool {
+pub(super) fn can_hold_item(mob: &Mob, stack: &ItemStack) -> bool {
     match mob.mob_type {
         MobType::Fox => super::fox::can_hold(mob, stack),
         MobType::WitherSkeleton => !crate::state::item_is_tagged(
@@ -805,6 +805,14 @@ fn can_replace_current_item(
     if mob.mob_type == MobType::Piglin {
         return piglin_can_replace_current_item(mob, new, current, slot);
     }
+    // `Drowned.canReplaceCurrentItem`：手里那件是鹦鹉螺壳就不换。
+    // `Drowned.canReplaceCurrentItem`: a nautilus shell is never replaced.
+    if mob.mob_type == MobType::Drowned
+        && !current.is_empty()
+        && current.item == mc_bamboo_data::items::NAUTILUS_SHELL
+    {
+        return false;
+    }
     mob_can_replace_current_item(mob, new, current, slot)
 }
 
@@ -888,9 +896,24 @@ impl Mob {
         random: &mut crate::entity::JavaRandom,
         stack: ItemStack,
     ) -> (ItemStack, Option<ItemStack>) {
+        self.equip_item_if_possible_in(random, stack)
+            .map_or((ItemStack::empty(), None), |(_, limited, dropped)| {
+                (limited, dropped)
+            })
+    }
+
+    /// 同 [`Self::equip_item_if_possible`]，套上时还给出用的是哪个槽（护甲换不上时会退到主手）。
+    ///
+    /// Like [`Self::equip_item_if_possible`], also naming the slot used (armour that cannot
+    /// replace falls back to the main hand).
+    pub fn equip_item_if_possible_in(
+        &mut self,
+        random: &mut crate::entity::JavaRandom,
+        stack: ItemStack,
+    ) -> Option<(EquipmentSlot, ItemStack, Option<ItemStack>)> {
         let slot = equippable_slot(&stack);
         if !equippable_in_slot(&stack, slot) {
-            return (ItemStack::empty(), None);
+            return None;
         }
         let mut slot = slot;
         let mut current = self.equipment.get(slot).clone();
@@ -902,7 +925,7 @@ impl Mob {
             can_replace = current.is_empty();
         }
         if !can_replace || !can_hold_item(self, &stack) {
-            return (ItemStack::empty(), None);
+            return None;
         }
         // 旧的那件按 `max(0, nextFloat() - 0.1) < dropChance` 掉出来。
         let dropped = if current.is_empty() {
@@ -915,7 +938,7 @@ impl Mob {
         self.equipment.set(slot, limited.clone());
         self.equipment.set_drop_chance(slot, GUARANTEED_DROP_CHANCE);
         self.persistence_required = true;
-        (limited, dropped)
+        Some((slot, limited, dropped))
     }
 }
 

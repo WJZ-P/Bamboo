@@ -387,6 +387,7 @@ pub(crate) fn parallel_entity_ticks(
             ..
         } = &mut *region;
         let player_views = crate::player::player_views(&*players, &global.scoreboard);
+        let player_sleeps = crate::player::player_sleeps(players);
         let block_entity_shapes = crate::entity_view::block_entity_shapes(chunks, block_entities);
         // `pickup_before_entities` 已经跑过；把实体表切进「这一刻正在 tick」的状态。
         // 这里只用实体表，不需要完整的 `RegionLevel`：区块表接下来要借给只读视图。
@@ -450,6 +451,7 @@ pub(crate) fn parallel_entity_ticks(
             block_change_stamp: block_change_stamp.get(),
             world_border: global.world_border.clone(),
             players: player_views,
+            player_sleeps,
             scoreboard: &global.scoreboard,
             pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),
             raids: raid_views,
@@ -746,6 +748,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         region.links.send(id, &packet);
                     }
                 }
+            }
+            Effect::TakeItemEntity {
+                item,
+                taker,
+                amount,
+            } => {
+                crate::entity_tracking::broadcast_take(region, item, PlayerId(taker), amount);
             }
             Effect::BoatBubbleEvent {
                 entity,

@@ -756,6 +756,10 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.player_by_uid(uid)
     }
 
+    fn player_sleep(&self, uid: EntityUid) -> super::ctx::PlayerSleep {
+        self.inner.player_sleep(uid)
+    }
+
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
         self.inner.entity_team(uuid)
     }

@@ -1605,6 +1605,15 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// 这名玩家的 `Player.getSleepTimer()`：睡着时涨到 100 封顶，醒来后从 100 涨到
+    /// 110 归零。猫的 `CatRelaxOnOwnerGoal.stop` 读它决定送不送礼。
+    ///
+    /// This player's `Player.getSleepTimer()`: up to 100 while asleep, then from 100
+    /// to 110 and back to 0 after waking. `CatRelaxOnOwnerGoal.stop` reads it.
+    fn player_sleep_timer(&self, _uid: EntityUid) -> i32 {
+        0
+    }
+
     // 试炼刷怪笼的世界副作用。方块层只跑状态机，这些副作用里需要游戏层数据
     // （玩家的不祥效果、装备表、战利品表、实体位置）的都由游戏层实现；缺省是
     // 「没有玩家 / 不生成 / 不掉落」，只读测试世界和方块 oracle 走这一条。
@@ -3174,6 +3183,16 @@ pub enum Effect {
     },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
+    /// `LivingEntity.take(item, amount)`：生物捡起掉落物，发给跟踪这件掉落物的玩家
+    /// `take_item_entity`（拾取动画）。
+    ///
+    /// `LivingEntity.take(item, amount)`: a mob picked up an item; players tracking the
+    /// item get `take_item_entity` (the pickup animation).
+    TakeItemEntity {
+        item: EntityUid,
+        taker: EntityUid,
+        amount: i32,
+    },
     /// `AbstractBoat.tickBubbleColumn`：给跟踪者广播实体事件，并甩下载具的乘客。
     ///
     /// `AbstractBoat.tickBubbleColumn`: broadcast an entity event and eject the

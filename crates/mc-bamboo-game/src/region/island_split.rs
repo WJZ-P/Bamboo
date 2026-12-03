@@ -700,6 +700,8 @@ impl Region {
             // and a merge keeps the absorber's.
             phantom_spawner: self.phantom_spawner,
             wandering_trader_spawner: self.wandering_trader_spawner,
+            cat_spawner: self.cat_spawner,
+            village_siege: self.village_siege,
         })
     }
 
@@ -920,6 +922,8 @@ impl Region {
             sleep: _,
             phantom_spawner: _,
             wandering_trader_spawner: _,
+            cat_spawner: _,
+            village_siege: _,
             pending_triggers,
             dimension_requests,
             dimension_departures,

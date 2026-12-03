@@ -191,6 +191,7 @@ mod spawn_protection;
 /// The structure spawn override (`ChunkGenerator.getMobsAt`), also used by the oracle.
 pub mod structure_spawn;
 mod tick_levels;
+mod village_spawn;
 mod wandering_trader_spawn;
 mod waypoints;
 mod weather;

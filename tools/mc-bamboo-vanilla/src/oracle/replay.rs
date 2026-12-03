@@ -1431,6 +1431,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::EndPortalTransit { .. }
             | Effect::EndGatewayTransit { .. }
             | Effect::EntityEvent { .. }
+            | Effect::TakeItemEntity { .. }
             | Effect::FallingBlockData { .. } => None,
             Effect::ConduitChanged { .. } => None,
         })
@@ -1586,6 +1587,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::EndGatewayTransit { .. }
             | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
+            | Effect::TakeItemEntity { .. }
             | Effect::ConduitChanged { .. } => {}
         }
     }

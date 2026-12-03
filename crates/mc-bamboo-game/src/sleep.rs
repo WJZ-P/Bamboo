@@ -22,6 +22,10 @@ use crate::{inbound::PlayerId, links::encode_frames, region::Region, world_state
 
 /// 官方 `Player.sleepCounter` 到 100 才算「睡够」。
 const DEEP_SLEEP_TICKS: i32 = 100;
+/// 官方 `Player.tick`：醒着的 `sleepCounter` 到 110 归零。
+///
+/// Vanilla `Player.tick`: the awake `sleepCounter` drops to 0 at 110.
+const AWAKE_SLEEP_COUNTER_RESET: i32 = 110;
 /// 官方 `minecraft:wake_up_from_sleep` 时间标记：0 刻，周期 24000。
 const DAY_PERIOD: i64 = 24_000;
 /// `ServerPlayer.isReachableBedBlock` 里 `Vec3.atBottomCenterOf` 的高度偏移
@@ -196,6 +200,7 @@ pub(crate) fn on_sleep_in_bed(
         let player = region.players.get_mut(&id).expect("玩家还在");
         player.sync.sleeping = true;
         player.sleep = Some(Sleeping { pos, counter: 0 });
+        player.awake_sleep_counter = 0;
         // `ServerPlayer.startSleeping`：`resetStat(TIME_SINCE_REST)` 清零。
         // `ServerPlayer.startSleeping`: `resetStat(TIME_SINCE_REST)` clears it.
         player
@@ -309,6 +314,13 @@ pub(crate) fn tick_sleep_counters(region: &mut Region) {
     for player in region.players.values_mut() {
         if let Some(sleep) = player.sleep.as_mut() {
             sleep.counter = (sleep.counter + 1).min(DEEP_SLEEP_TICKS);
+        } else if player.awake_sleep_counter > 0 {
+            // `Player.tick`：醒着时计数接着涨，到 110 归零。
+            // `Player.tick`: awake, the counter keeps rising and drops to 0 at 110.
+            player.awake_sleep_counter += 1;
+            if player.awake_sleep_counter >= AWAKE_SLEEP_COUNTER_RESET {
+                player.awake_sleep_counter = 0;
+            }
         }
     }
 }
@@ -363,6 +375,10 @@ pub(crate) fn wake_all(region: &mut Region) {
         }
         let player = region.players.get_mut(&id).expect("玩家还在");
         player.sleep = None;
+        // `stopSleepInBed(false, ..)`：跳夜叫醒和点离床都不是被迫醒来，计数设成 100。
+        // `stopSleepInBed(false, ..)`: the night skip and leaving the bed are not forced
+        // wakes, so the counter becomes 100.
+        player.awake_sleep_counter = DEEP_SLEEP_TICKS;
         player.sync.sleeping = false;
         let frames = encode_frames(&SetEntityData {
             entity_id: id.0,

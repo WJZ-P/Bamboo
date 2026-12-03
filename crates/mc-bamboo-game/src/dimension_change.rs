@@ -214,6 +214,9 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
         // The `stopUsingItem` in `ServerPlayer.teleport`.
         player.use_item = None;
         player.sleep = None;
+        // `stopSleepInBed(true, ..)`：被迫醒来，计数清零。
+        // `stopSleepInBed(true, ..)`: a forced wake clears the counter.
+        player.awake_sleep_counter = 0;
         player.sync.sleeping = false;
     }
     if let Some(view) = old_view {

@@ -2203,6 +2203,16 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             }
         }
     }
+    // `Mob.aiStep` 的通用捡东西：僵尸、骷髅这类按 `wantsToPickUp` / `equipItemIfPossible`。
+    // The generic `Mob.aiStep` pickup: zombies, skeletons and the like.
+    if mob.can_pick_up_loot
+        && super::pickup::uses_generic_pickup(mob.mob_type)
+        && is_alive(me, mob)
+        && !mob.dead
+        && ctx.blocks().block_game_rules().mob_griefing
+    {
+        super::pickup::pick_up_items(me, mob, ctx);
+    }
     // `Mob.aiStep` 的捡东西那一段：悦灵（`InventoryCarrier.pickUpItem`）。
     // `Allay.canPickUpLoot()` 还要求手里有模板物品、不在捡物冷却里。
     if mob.mob_type == super::MobType::Allay

@@ -1,16 +1,16 @@
 //! 岛的一刻里的流浪商人刷新器（官方 `ServerLevel.tickCustomSpawners`）。
 //!
 //! 官方把 `WanderingTraderSpawner` 登记在主世界的 `customSpawners` 里，排在
-//! `CatSpawner` / `VillageSiege` 之后；Bamboo 只建模这三个自定义刷怪器里的
-//! 幻翼、巡逻队和流浪商人，位置仍在随机刻之后、方块事件和实体之前。
+//! `CatSpawner` / `VillageSiege`（见 [`crate::village_spawn`]）之后，位置在随机刻之后、
+//! 方块事件和实体之前。
 //! `SPAWN_WANDERING_TRADERS` 由方块层再查一次；每 1200 刻改一次的存档计时
 //! 通过 [`GlobalPort`](crate::global_port::GlobalPort) 交给主控，写进
 //! `data/minecraft/wandering_trader.dat`。
 //!
 //! The island tick for the vanilla `WanderingTraderSpawner` (part of
 //! `ServerLevel.tickCustomSpawners`). Vanilla registers it after the cat and
-//! village-siege spawners; Bamboo models phantoms, patrols and this one, all
-//! still after random ticks and before block events and entities. The saved
+//! village-siege spawners (see [`crate::village_spawn`]), after random ticks and
+//! before block events and entities. The saved
 //! timer, changed every 1200 ticks, goes through `GlobalPort` to the master
 //! for `data/minecraft/wandering_trader.dat`.
 

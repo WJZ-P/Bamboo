@@ -4118,7 +4118,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Ghast(goal) => goal.stop(mob),
         Goal::Illusioner(goal) => goal.stop(me, mob, ctx),
         Goal::Dolphin(goal) => goal.stop(me, mob, ctx),
-        Goal::Cat(goal) => goal.stop(mob),
+        Goal::Cat(goal) => goal.stop(me, mob, ctx),
         Goal::Strider(_) => {}
         Goal::Parrot(goal) => goal.stop(mob),
         Goal::Bee(goal) => goal.stop(me, mob, ctx),

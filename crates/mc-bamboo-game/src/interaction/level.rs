@@ -363,6 +363,12 @@ impl Level for RegionLevel<'_> {
             .is_some_and(|player| player.sleep.is_some())
     }
 
+    fn player_sleep_timer(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> i32 {
+        self.players
+            .get(&PlayerId(uid))
+            .map_or(0, crate::player::Player::sleep_timer)
+    }
+
     /// `Mob.equip(EquipmentTable)`：按装备表给一只还没进世界的生物套上装备。
     ///
     /// 官方先给八个槽设掉落几率（`slot_drop_chances`，缺省 0，也接受一个浮点值表示

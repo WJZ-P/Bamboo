@@ -839,6 +839,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::ConduitChanged { .. } => 41,
         Effect::RunMinecartCommand(_) => 42,
         Effect::EntityEvent { .. } => 43,
+        Effect::TakeItemEntity { .. } => 60,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
         Effect::FallingBlockData { .. } => 46,
@@ -1198,6 +1199,15 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EntityEvent { entity, event } => {
             entity.hash(&mut hasher);
             event.hash(&mut hasher);
+        }
+        Effect::TakeItemEntity {
+            item,
+            taker,
+            amount,
+        } => {
+            item.hash(&mut hasher);
+            taker.hash(&mut hasher);
+            amount.hash(&mut hasher);
         }
         Effect::EndCrystalDestroyed {
             uid,
@@ -2863,6 +2873,11 @@ impl Level for Recording<'_> {
     fn player_sleeping(&self, uid: EntityUid) -> bool {
         self.note_entities(20);
         self.level.player_sleeping(uid)
+    }
+
+    fn player_sleep_timer(&self, uid: EntityUid) -> i32 {
+        self.note_entities(20);
+        self.level.player_sleep_timer(uid)
     }
 
     fn trial_spawner_players(
