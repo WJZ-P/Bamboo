@@ -53,6 +53,23 @@ const COMPOUND_ID: u8 = 10;
 const MAX_STRING_BYTES: usize = u16::MAX as usize;
 
 impl Tag {
+    /// 合并两个复合标签中的同名字段。遇到其他类型时用新值替换。
+    ///
+    /// Recursively merge matching compound fields, replacing other values.
+    pub fn merge_from(&mut self, patch: &Tag) {
+        if let (Tag::Compound(fields), Tag::Compound(additions)) = (&mut *self, patch) {
+            for (key, value) in additions {
+                if let Some((_, old)) = fields.iter_mut().find(|(name, _)| name == key) {
+                    old.merge_from(value);
+                } else {
+                    fields.push((key.clone(), value.clone()));
+                }
+            }
+        } else {
+            *self = patch.clone();
+        }
+    }
+
     fn id(&self) -> u8 {
         match self {
             Self::Byte(_) => 1,

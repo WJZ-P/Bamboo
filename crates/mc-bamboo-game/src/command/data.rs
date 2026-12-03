@@ -358,7 +358,7 @@ fn merge(
         .and_then(Value::as_nbt)
         .ok_or_else(|| fail("command.failed"))?;
     let mut merged = old.clone();
-    merge_tags(&mut merged, patch);
+    merged.merge_from(patch);
     if merged == old {
         return Err(fail("commands.data.merge.failed"));
     }
@@ -457,7 +457,7 @@ fn apply(operation: &str, leaf: &mut Tag, value: &Tag) -> bool {
                 return false;
             }
             let before = leaf.clone();
-            merge_tags(leaf, value);
+            leaf.merge_from(value);
             *leaf != before
         }
         "append" | "prepend" | "insert" => {
@@ -479,23 +479,6 @@ fn apply(operation: &str, leaf: &mut Tag, value: &Tag) -> bool {
             true
         }
         _ => false,
-    }
-}
-
-fn merge_tags(root: &mut Tag, patch: &Tag) {
-    if !matches!(root, Tag::Compound(_)) || !matches!(patch, Tag::Compound(_)) {
-        *root = patch.clone();
-        return;
-    }
-    let (Tag::Compound(entries), Tag::Compound(additions)) = (root, patch) else {
-        unreachable!("上面刚判过两种都是复合标签");
-    };
-    for (key, value) in additions {
-        match entries.iter_mut().find(|(name, _)| name == key) {
-            Some((_, slot)) if matches!(slot, Tag::Compound(_)) => merge_tags(slot, value),
-            Some((_, slot)) => *slot = value.clone(),
-            None => entries.push((key.clone(), value.clone())),
-        }
     }
 }
 
