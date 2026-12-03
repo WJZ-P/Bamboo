@@ -75,8 +75,9 @@ pub struct PushBody {
 /// 只在活动方块的扫过范围内访问玩家。
 /// Player access restricted to the active block's swept volume.
 pub trait PushPlayers {
-    /// 收集和范围相交的非旁观者。 / Visit intersecting non-spectators.
-    fn visit(&self, area: Aabb, visit: &mut dyn FnMut(i32, Vec3, i32));
+    /// 蜂蜜带动用自己的查询谓词，可以包含着地的旁观者。
+    /// Honey uses its own query predicate, which can include grounded spectators.
+    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32));
     /// 取当前位置，并在精筛之前赋粘液速度。 / Read the body and apply slime velocity before narrow-phase checks.
     fn body(&mut self, uid: i32, slime: Option<Direction>) -> Option<PushBody>;
     /// 当场移动并更新索引，返回活塞沿途需结算的格子。
@@ -220,13 +221,40 @@ fn penetration(face: Aabb, dir: Direction, bounds: Aabb) -> f64 {
 }
 
 impl World<'_> {
-    /// 先按脚点所在的段排序，跨段的碰撞盒只访问一次。
-    /// Order by foot section, visiting each intersecting body once.
-    pub fn block_push_targets(
+    /// 对拍普通活塞查询的访问顺序。 / Visit order for an ordinary piston sweep.
+    #[cfg(feature = "oracle-samples")]
+    pub fn piston_query_order(&mut self, area: Aabb) -> Vec<i32> {
+        self.block_push_targets(area, false)
+            .map(|(uid, _)| uid)
+            .collect()
+    }
+
+    fn block_push_targets(
         &mut self,
         area: Aabb,
+        include_spectators: bool,
     ) -> impl ExactSizeIterator<Item = (i32, bool)> + use<> {
+        let first = foot_section(Vec3::new(
+            area.min_x - 2.0,
+            area.min_y - 4.0,
+            area.min_z - 2.0,
+        ));
+        let last = foot_section(Vec3::new(area.max_x + 2.0, area.max_y, area.max_z + 2.0));
         let mut targets = Vec::new();
+        let mut collect = |feet, order, uid, player| {
+            let (x, y, z) = foot_section(feet);
+            if (first.0..=last.0).contains(&x)
+                && (first.1..=last.1).contains(&y)
+                && (first.2..=last.2).contains(&z)
+            {
+                targets.push((
+                    crate::entity::store::section_key((x, y, z)),
+                    order,
+                    uid,
+                    player,
+                ));
+            }
+        };
         self.level.for_each_entity_in(area, &mut |row| {
             let ignores_push = match &row.kind {
                 KindPublic::AreaEffectCloud(_)
@@ -238,12 +266,12 @@ impl World<'_> {
                 _ => false,
             };
             if !row.removed && !ignores_push {
-                targets.push((section(row.position), row.uid, row.uid, false));
+                collect(row.position, row.uid, row.uid, false);
             }
         });
         if let Some(players) = self.level.push_players() {
-            players.visit(area, &mut |uid, feet, joined| {
-                targets.push((section(feet), joined, uid, true))
+            players.visit(area, include_spectators, &mut |uid, feet, joined| {
+                collect(feet, joined, uid, true)
             });
         }
         targets.sort_unstable();
@@ -258,7 +286,7 @@ impl World<'_> {
         source: PushSource,
         push: BlockPush<'_>,
     ) {
-        let targets = self.block_push_targets(area);
+        let targets = self.block_push_targets(area, matches!(push, BlockPush::Carry { .. }));
         if targets.len() == 0 {
             return;
         }
@@ -324,9 +352,7 @@ impl World<'_> {
         let support = if let BlockPush::Carry { support_box, .. } = push
             && body.grounded
         {
-            let mut below = body.bounds;
-            below.max_y = below.min_y;
-            below.min_y -= 1.0e-6;
+            let below = crate::entity::landing::support_slice(body.bounds);
             let mut contacts = self.block_collisions(below, body.collision);
             if below.intersects(*support_box) {
                 contacts.push((pos, Vec::new()));
@@ -387,9 +413,9 @@ impl World<'_> {
     }
 }
 
-fn section(feet: Vec3) -> i64 {
+fn foot_section(feet: Vec3) -> (i32, i32, i32) {
     let axis = |v: f64| (v.floor() as i32).div_euclid(16);
-    crate::entity::store::section_key((axis(feet.x), axis(feet.y), axis(feet.z)))
+    (axis(feet.x), axis(feet.y), axis(feet.z))
 }
 
 fn takes_slime_velocity(entity: &Entity) -> bool {

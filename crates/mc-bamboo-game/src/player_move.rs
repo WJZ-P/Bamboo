@@ -639,7 +639,7 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        let contact = player_cell(
+        let contact = player_cell::<false>(
             player,
             &mut region.pending_triggers,
             &mut region.links,
@@ -651,11 +651,11 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
         );
         match contact {
             Cell::Stop => break,
-            Cell::Berry => {
+            Cell::Hurt(kind) => {
                 crate::player_hurt::hurt_player(
                     region,
                     id,
-                    DamageSource::environment(DamageKind::SweetBerryBush),
+                    DamageSource::environment(kind),
                     1.0,
                     &mut None,
                 );
@@ -687,13 +687,13 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
 enum Cell {
     Done,
     Stop,
-    Berry,
+    Hurt(DamageKind),
     Block(mc_bamboo_blocks::behaviour::entity_inside::InsideEntity),
     Gateway,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn player_cell(
+fn player_cell<const PISTON: bool>(
     player: &mut Player,
     triggers: &mut Vec<crate::advancement_triggers::PendingEvent>,
     links: &mut crate::links::Links,
@@ -714,8 +714,10 @@ fn player_cell(
             Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32)),
         );
         if berry_bush_pricks(state, player.motion.known_movement) {
-            return Cell::Berry;
+            return Cell::Hurt(DamageKind::SweetBerryBush);
         }
+    } else if PISTON && state.is(blocks::CACTUS) {
+        return Cell::Hurt(DamageKind::Cactus);
     } else if state.is(blocks::HONEY_BLOCK) {
         honey_slide_advancement(player, now, triggers, pos);
     } else if state.is(blocks::END_PORTAL) {

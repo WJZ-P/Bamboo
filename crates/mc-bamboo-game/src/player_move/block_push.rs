@@ -20,7 +20,7 @@ pub(super) fn push_bounds(player: &Player) -> Aabb {
 }
 
 impl PushPlayers for RegionLevel<'_> {
-    fn visit(&self, area: Aabb, visit: &mut dyn FnMut(i32, Vec3, i32)) {
+    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32)) {
         let Some(side) = &self.player_side else {
             return;
         };
@@ -30,7 +30,7 @@ impl PushPlayers for RegionLevel<'_> {
         for id in side.grid.near(x, z, radius) {
             if let Some(player) = self.players.get(&id)
                 && player.spawn_pending.is_none()
-                && player.game_mode != GameMode::Spectator
+                && (include_spectators || player.game_mode != GameMode::Spectator)
                 && push_bounds(player).intersects(area)
             {
                 visit(id.0, player.position(), player.push_order);
@@ -128,7 +128,7 @@ impl PushPlayers for RegionLevel<'_> {
         let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) else {
             return PlayerContact::Done;
         };
-        match player_cell(
+        match player_cell::<true>(
             player,
             side.pending_triggers,
             side.links,
@@ -140,14 +140,14 @@ impl PushPlayers for RegionLevel<'_> {
         ) {
             Cell::Block(entity) => PlayerContact::Block(entity),
             Cell::Gateway => PlayerContact::Gateway,
-            Cell::Berry => {
+            Cell::Hurt(kind) => {
                 let Some(mut parts) = self.hurt_parts_for(None, false) else {
                     return PlayerContact::Done;
                 };
                 let (_, drops) = crate::player_hurt::hurt_player_in(
                     &mut parts,
                     PlayerId(uid),
-                    DamageSource::environment(DamageKind::SweetBerryBush),
+                    DamageSource::environment(kind),
                     1.0,
                     &mut None,
                 );
@@ -180,7 +180,12 @@ mod tests {
 
     #[test]
     fn piston_moves_the_player_grid_and_presses_the_plate_before_player_tick() {
-        for spectator in [false, true] {
+        for (spectator, contact) in [
+            (false, blocks::OAK_PRESSURE_PLATE),
+            (true, blocks::OAK_PRESSURE_PLATE),
+            (false, blocks::CACTUS),
+            (true, blocks::CACTUS),
+        ] {
             let mut region = Region::new(2, 2, false);
             let id = PlayerId(1);
             let pos = BlockPos::new(63, 80, 0);
@@ -205,7 +210,7 @@ mod tests {
             region
                 .chunks
                 .set_block(plate.offset(0, -1, 0), blocks::STONE);
-            region.chunks.set_block(plate, blocks::OAK_PRESSURE_PLATE);
+            region.chunks.set_block(plate, contact);
             {
                 let (mut level, ticks) = region.block_level();
                 World::new(&mut level, ticks).set_block_entity(Box::new(PistonMoving::from_facts(
@@ -220,6 +225,13 @@ mod tests {
             }
             crate::interaction::run_block_entity_ticks(&mut region);
             let actual = region.players[&id].position();
+            if contact == blocks::CACTUS {
+                assert_eq!(
+                    region.players[&id].health.health,
+                    if spectator { 20.0 } else { 19.0 }
+                );
+                continue;
+            }
             let expected = if spectator {
                 start.x
             } else {
