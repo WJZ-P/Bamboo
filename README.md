@@ -2496,8 +2496,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   跑函数体。
 - `return run <普通命令>` 和 `execute store result` 用的是那条命令自己的返回值（见上面「`execute`」一节）。多岛时岛上的
   `return run <只交给主控的全局类命令>`（`time`、`weather`、`gamerule` 等）帧的返回值当场就要，仍按 1；`execute store` 不受影响。
-- `function-permission-level` 还没从 `server.properties` 接过来，固定用缺省的 2。函数名、计划事件 id、包名这些参数在
-  命令树上带了官方的 `minecraft:ask_server` 标记，但补全的内容还没接到岛上，服务端返回空表。
+- 函数权限固定为 2，启动时不读取 `function-permission-level`。函数名、函数标签、计划事件和数据包名称的命令补全已接入，使用主控提供的快照。
 - 没有内置 feature 包；要求 `minecraft:vanilla` 以外 feature flag 的包不能启用。
 - 每刻零分配只做到了执行器这一层。各命令的动作是原有代码（选择器返回 `Vec`、反馈先建文本组件）。全局快照按
   用户 2026-11-28 的决定改成写时复制：命令存储和计分板都是共享引用，函数里只动这两份的命令（`scoreboard`、
