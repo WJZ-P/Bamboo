@@ -366,6 +366,8 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
     charge.elapsed = charge.elapsed.saturating_add(1);
     if elapsed >= *delay_ticks {
         let duration = elapsed.wrapping_sub(*delay_ticks);
+        // 网络物品也须满足 AttackRange 的存档范围，再按射线查询空间索引。
+        // Apply the AttackRange codec bounds to wire items before querying the spatial index.
         let reach = match defaults::resolve(held.item, &patch, data_component_type::ATTACK_RANGE) {
             Some(ComponentValue::AttackRange {
                 min_reach,
@@ -373,11 +375,17 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
                 hitbox_margin,
                 mob_factor,
                 ..
-            }) => (
-                min_reach * mob_factor,
-                max_reach * mob_factor,
-                *hitbox_margin,
-            ),
+            }) if (0.0..=64.0).contains(min_reach)
+                && (0.0..=64.0).contains(max_reach)
+                && (0.0..=1.0).contains(hitbox_margin)
+                && (0.0..=2.0).contains(mob_factor) =>
+            {
+                (
+                    min_reach * mob_factor,
+                    max_reach * mob_factor,
+                    *hitbox_margin,
+                )
+            }
             _ => (
                 0.0,
                 mob.attributes
