@@ -1,0 +1,469 @@
+//! 主控只为队首缺少的区块持票。岛间拆合不会改变操作所绑定的维度和方块坐标。
+//! Hold chunk tickets for the head request. Island splits and joins preserve its dimension and block position.
+
+use super::World;
+use crate::{
+    island::{Borrow, BorrowClass},
+    structure_editor::{Area, Request},
+};
+use mc_bamboo_core::DimId;
+use mc_bamboo_world::{
+    director::TicketOp,
+    ticket::{FULL_CHUNK_LEVEL, TicketType},
+};
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub(crate) struct EditorTickets {
+    scheduled: bool,
+    held: Option<(DimId, Area)>,
+}
+
+impl World {
+    pub(super) fn poll_structure_editors(&mut self) {
+        if self.master.editor_tickets.scheduled
+            || !self.master.global.packs.templates.editors.pending()
+        {
+            return;
+        }
+        self.master.editor_tickets.scheduled = true;
+        self.run_or_hold(Box::new(|world| {
+            world.master.editor_tickets.scheduled = false;
+            world.resume_structure_editors();
+        }));
+    }
+
+    fn editor_lease(&mut self, next: Option<(DimId, Area)>) {
+        let prev = std::mem::replace(&mut self.master.editor_tickets.held, next);
+        if prev == next {
+            return;
+        }
+        let add = |pos| TicketOp::Add {
+            ty: TicketType::StructureEditor,
+            pos,
+            level: FULL_CHUNK_LEVEL,
+        };
+        let remove = |pos| TicketOp::Remove {
+            ty: TicketType::StructureEditor,
+            pos,
+            level: FULL_CHUNK_LEVEL,
+        };
+        if let (Some((dim, old)), Some((next_dim, new))) = (prev, next)
+            && dim == next_dim
+        {
+            self.apply_ticket_ops_in(
+                dim,
+                new.chunks()
+                    .filter(|p| !old.contains(*p))
+                    .map(add)
+                    .chain(old.chunks().filter(|p| !new.contains(*p)).map(remove)),
+            );
+            return;
+        }
+        if let Some((dim, area)) = prev {
+            self.apply_ticket_ops_in(dim, area.chunks().map(remove));
+        }
+        if let Some((dim, area)) = next {
+            self.apply_ticket_ops_in(dim, area.chunks().map(add));
+        }
+    }
+
+    fn finish_editor_failure(&mut self, req: &Request) {
+        if let Some(player) = req.player
+            && let Some(owner) = self.islands.island_of_player(player)
+        {
+            let region = self.region_of(owner);
+            if region.links.is_open(player) {
+                req.failed(region);
+            }
+        }
+        self.editor_lease(None);
+    }
+
+    fn resume_structure_editors(&mut self) {
+        let templates = self.master.global.packs.templates.clone();
+        while let Some(mut req) = templates.editors.pop() {
+            let Some(owner) = self.islands.island_of_chunk_in(req.dim, req.pos.chunk()) else {
+                self.editor_lease(None);
+                continue;
+            };
+            if let Some(player) = req.player {
+                let present = self
+                    .islands
+                    .island_of_player(player)
+                    .and_then(|id| self.islands.get(id))
+                    .is_some_and(|island| {
+                        island.region.dim == req.dim
+                            && island.region.links.is_open(player)
+                            && island
+                                .region
+                                .players
+                                .get(&player)
+                                .is_some_and(crate::command_block::player_can_use)
+                    });
+                if !present {
+                    self.editor_lease(None);
+                    continue;
+                }
+            }
+            let region = self.region_of(owner);
+            if !req.valid(region) {
+                if req.lost_target {
+                    self.finish_editor_failure(&req);
+                } else {
+                    self.editor_lease(None);
+                }
+                continue;
+            }
+            let had_plan = req.plan.is_some();
+            if !had_plan {
+                req.prepare(region);
+            }
+            let Some(plan) = &req.plan else {
+                let pin = Area::new(req.pos);
+                let dim = req.dim;
+                templates.editors.put_back(req);
+                self.editor_lease(Some((dim, pin)));
+                break;
+            };
+            let area = plan.area;
+            let mut owners = BTreeSet::from([owner]);
+            let ready = area.chunks().all(|pos| {
+                self.islands
+                    .island_of_chunk_in(req.dim, pos)
+                    .is_some_and(|id| {
+                        owners.insert(id);
+                        self.islands.acks_handed_back(id)
+                    })
+            });
+            if ready {
+                if had_plan {
+                    req.prepare(self.region_of(owner));
+                    if req.plan.as_ref().is_none_or(|p| p.area != area) {
+                        templates.editors.put_back(req);
+                        continue;
+                    }
+                }
+                self.on_master(
+                    owner,
+                    Borrow::Islands(owners, BorrowClass::Other),
+                    |_, region| req.execute(region),
+                );
+                self.editor_lease(None);
+            } else if self
+                .master
+                .host
+                .get(req.dim)
+                .is_none_or(|host| host.compute_failed() || host.io_failed())
+            {
+                self.finish_editor_failure(&req);
+            } else {
+                let dim = req.dim;
+                templates.editors.put_back(req);
+                self.editor_lease(Some((dim, area)));
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        island::IslandDrive,
+        region::block_entity_cell,
+        world::tests::{Client, D6TempDir, Harness},
+    };
+    use mc_bamboo_blocks::archive::tag::int_or;
+    use mc_bamboo_core::{BlockPos, ChunkPos};
+    use mc_bamboo_data::blocks;
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_protocol::packet::play::{
+        GameMode, PlayRequest, StructureBlockUpdate, StructureMode, StructureUpdateType,
+    };
+
+    #[track_caller]
+    fn until(h: &mut Harness, condition: impl Fn(&Harness) -> bool) {
+        for _ in 0..600 {
+            if condition(h) {
+                return;
+            }
+            h.tick();
+        }
+        panic!("expected chunk delivery or editor completion");
+    }
+    fn loaded(h: &Harness, pos: ChunkPos) -> bool {
+        h.world_region().chunks.is_loaded(pos)
+    }
+    fn setup() -> (Harness, Client, BlockPos) {
+        join(Harness::new_loaded_with_drive(2, IslandDrive::Lockstep))
+    }
+    fn join(mut h: Harness) -> (Harness, Client, BlockPos) {
+        let client = h.join("Builder");
+        until(&mut h, |h| loaded(h, ChunkPos::new(2, 0)));
+        let p = h.region().players.get_mut(&client.id).unwrap();
+        p.permission_level = 2;
+        p.game_mode = GameMode::Creative;
+        let pos = BlockPos::new(47, 65, 0);
+        (h, client, pos)
+    }
+    fn edit(
+        pos: BlockPos,
+        mode: StructureMode,
+        update_type: StructureUpdateType,
+    ) -> StructureBlockUpdate {
+        StructureBlockUpdate {
+            pos,
+            mode,
+            update_type,
+            name: "sample:pending".into(),
+            offset: [0, 0, 0],
+            size: [1, 1, 1],
+            mirror: 0,
+            rotation: 0,
+            data: String::new(),
+            ignore_entities: true,
+            show_air: false,
+            show_bounding_box: true,
+            strict: false,
+            integrity: 1.0,
+            seed: 7,
+        }
+    }
+    fn send(h: &mut Harness, c: &Client, req: StructureBlockUpdate) {
+        h.world
+            .on_request(c.id, PlayRequest::SetStructureBlock(Box::new(req)));
+    }
+    fn ticket(h: &Harness, pos: ChunkPos) -> bool {
+        h.tickets()
+            .tickets_at(pos)
+            .iter()
+            .any(|t| t.ty == TicketType::StructureEditor)
+    }
+    fn drained(h: &Harness) -> bool {
+        !h.world.master.global.packs.templates.editors.pending()
+    }
+    #[track_caller]
+    fn pin(h: &mut Harness, pos: BlockPos, value: bool) {
+        let ty = TicketType::PlayerLoading;
+        let pos_chunk = pos.chunk();
+        let op = if value {
+            TicketOp::Add {
+                ty,
+                pos: pos_chunk,
+                level: FULL_CHUNK_LEVEL,
+            }
+        } else {
+            TicketOp::Remove {
+                ty,
+                pos: pos_chunk,
+                level: FULL_CHUNK_LEVEL,
+            }
+        };
+        h.world.apply_ticket_ops_in(DimId::Overworld, [op]);
+        until(h, |h| loaded(h, pos.chunk()) == value);
+    }
+    fn start(h: &mut Harness, pos: BlockPos) {
+        assert!(h.region().chunks.set_block(pos, blocks::STRUCTURE_BLOCK));
+    }
+
+    #[test]
+    fn scan_reads_an_unloaded_corner_before_reporting_the_size() {
+        let dir = D6TempDir::new("structure-corner");
+        let open = || {
+            join(Harness::new_loaded_with_save_threads_and_drive(
+                2,
+                &dir.0,
+                0,
+                IslandDrive::Lockstep,
+            ))
+        };
+        let (mut h, c, pos) = open();
+        let corner = pos.offset(70, 5, 6);
+        pin(&mut h, corner, true);
+        start(&mut h, corner);
+        send(
+            &mut h,
+            &c,
+            edit(
+                corner,
+                StructureMode::Corner,
+                StructureUpdateType::UpdateData,
+            ),
+        );
+        h.shut_down();
+        drop(h);
+        drop(c);
+        let (mut h, c, pos) = open();
+        assert!(!loaded(&h, corner.chunk()));
+        start(&mut h, pos);
+        send(
+            &mut h,
+            &c,
+            edit(pos, StructureMode::Save, StructureUpdateType::ScanArea),
+        );
+        assert!(!drained(&h));
+        h.world.poll_structure_editors();
+        assert!(ticket(&h, corner.chunk()));
+        until(&mut h, drained);
+        let tag = block_entity_cell::read(h.region(), pos).unwrap();
+        assert_eq!(
+            ["sizeX", "sizeY", "sizeZ"].map(|k| int_or(&tag, k, -1)),
+            [69, 4, 5]
+        );
+        assert!(!ticket(&h, corner.chunk()));
+    }
+
+    #[test]
+    fn load_places_the_whole_template_across_a_cold_chunk() {
+        let (mut h, c, pos) = setup();
+        start(&mut h, pos);
+        h.region().chunks.set_block(pos.above(), blocks::GOLD_BLOCK);
+        h.region()
+            .chunks
+            .set_block(pos.above().offset(-1, 0, 0), blocks::DIAMOND_BLOCK);
+        let mut save = edit(pos, StructureMode::Save, StructureUpdateType::UpdateData);
+        save.offset = [-1, 1, 0];
+        save.size = [2, 1, 1];
+        send(&mut h, &c, save);
+        crate::structure_editor::signal(h.region(), pos, true);
+        let mut load = edit(pos, StructureMode::Load, StructureUpdateType::LoadArea);
+        load.offset = [48, 0, 0];
+        load.size = [2, 1, 1];
+        let near = pos.offset(48, 0, 0);
+        let far = near.offset(1, 0, 0);
+        assert!(!loaded(&h, far.chunk()));
+        send(&mut h, &c, load);
+        h.world.poll_structure_editors();
+        assert!(ticket(&h, far.chunk()));
+        until(&mut h, drained);
+        assert!(!ticket(&h, far.chunk()));
+        pin(&mut h, far, true);
+        pin(&mut h, near, true);
+        assert_eq!(h.region().chunks.block(near), Some(blocks::DIAMOND_BLOCK));
+        assert_eq!(h.region().chunks.block(far), Some(blocks::GOLD_BLOCK));
+    }
+
+    #[test]
+    fn queued_save_reads_live_blocks_and_precedes_a_load_of_the_same_name() {
+        let (mut h, c, pos) = setup();
+        start(&mut h, pos);
+        let dest = pos.offset(-8, 0, 0);
+        start(&mut h, dest);
+        let mut save = edit(pos, StructureMode::Save, StructureUpdateType::UpdateData);
+        save.offset = [0, 1, 0];
+        save.size = [48, 1, 1];
+        send(&mut h, &c, save);
+        crate::structure_editor::signal(h.region(), pos, true);
+        let mut load = edit(dest, StructureMode::Load, StructureUpdateType::LoadArea);
+        load.offset = [0, 2, 0];
+        load.size = [48, 1, 1];
+        send(&mut h, &c, load);
+        h.world.poll_structure_editors();
+        assert!(ticket(&h, pos.offset(47, 0, 0).chunk()));
+        h.region()
+            .chunks
+            .set_block(pos.above(), blocks::EMERALD_BLOCK);
+        until(&mut h, drained);
+        assert_eq!(
+            h.region().chunks.block(dest.offset(0, 2, 0)),
+            Some(blocks::EMERALD_BLOCK)
+        );
+        assert!(!ticket(&h, pos.chunk()));
+    }
+
+    #[test]
+    fn removing_the_source_releases_the_scan_and_ignores_a_replacement() {
+        let (mut h, c, pos) = setup();
+        start(&mut h, pos);
+        send(
+            &mut h,
+            &c,
+            edit(pos, StructureMode::Save, StructureUpdateType::ScanArea),
+        );
+        h.world.poll_structure_editors();
+        let edge = pos.offset(80, 0, 0).chunk();
+        assert!(ticket(&h, edge));
+        {
+            let (mut level, ticks) = h.region().block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block(pos, mc_bamboo_blocks::BlockState(blocks::AIR), 2);
+            world.set_block(
+                pos,
+                mc_bamboo_blocks::BlockState(blocks::STRUCTURE_BLOCK),
+                2,
+            );
+        }
+        h.world.poll_structure_editors();
+        assert!(drained(&h));
+        assert!(!ticket(&h, edge));
+        assert!(block_entity_cell::read(h.region(), pos).is_ok());
+    }
+
+    #[test]
+    fn jigsaw_generation_loads_cold_piece_chunks_and_keeps_the_connectors() {
+        let (mut h, c, base) = setup();
+        let pos = base.offset(48, 0, 0);
+        pin(&mut h, pos, true);
+        let state = mc_bamboo_blocks::BlockState(blocks::JIGSAW)
+            .try_with_text("orientation", "east_up")
+            .unwrap();
+        h.region().chunks.set_block(pos, state.0);
+        let tag = Tag::Compound(vec![
+            ("target".into(), Tag::String("minecraft:bottom".into())),
+            (
+                "pool".into(),
+                Tag::String("minecraft:village/plains/town_centers".into()),
+            ),
+        ]);
+        block_entity_cell::write(h.region(), pos, &tag).unwrap();
+        let origin = pos.offset(1, 0, 0);
+        let layout = crate::command::place::plan_jigsaw(
+            h.region(),
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            1,
+            origin,
+        )
+        .ok()
+        .expect("sample pool has a named start");
+        let cold = layout
+            .pieces
+            .iter()
+            .flat_map(|p| {
+                let bb = p.bounding_box;
+                (bb.min_x..=bb.max_x).flat_map(move |x| {
+                    (bb.min_z..=bb.max_z).map(move |z| BlockPos::new(x, bb.min_y, z))
+                })
+            })
+            .find(|p| !loaded(&h, p.chunk()))
+            .expect("piece crosses the loaded footprint");
+        h.world.on_request(
+            c.id,
+            PlayRequest::JigsawGenerate {
+                pos,
+                levels: 1,
+                keep_jigsaws: true,
+            },
+        );
+        h.world.poll_structure_editors();
+        assert!(ticket(&h, cold.chunk()));
+        until(&mut h, drained);
+        assert!(!ticket(&h, cold.chunk()));
+        pin(&mut h, origin, true);
+        assert!(
+            mc_bamboo_blocks::BlockState(h.region().chunks.block(origin).unwrap())
+                .is(blocks::JIGSAW)
+        );
+        pin(&mut h, cold, true);
+        let chunk = h.region().chunks.chunk(cold.chunk());
+        assert!(chunk.sections().iter().enumerate().any(|(i, _)| {
+            let y0 = chunk.height().min_y() + i as i32 * 16;
+            (0..16).any(|x| {
+                (0..16)
+                    .any(|z| (y0..y0 + 16).any(|y| y >= 60 && chunk.block(x, y, z) != blocks::AIR))
+            })
+        }));
+    }
+}

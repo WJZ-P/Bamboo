@@ -1000,6 +1000,7 @@ impl Region {
         chunks: &BTreeSet<ChunkPos>,
     ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
         let boxes = self.take_columns(chunks)?;
+        self.global.templates.editors.unload(self.dim, chunks);
         self.profiler.start_sub(SubPhase::ReclaimStorage);
         for &pos in chunks {
             let _ = self.chunks.finish_unload(pos);

@@ -465,6 +465,7 @@ impl Drop for World {
 /// the parked island), so master and island share one schedule and catch up
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
+    editor_tickets: structure_editors::EditorTickets,
     pub(crate) global: Global,
     /// 世界目录，写进度档案时用；`None` 表示不存档。
     pub(crate) world_dir: Option<std::path::PathBuf>,
@@ -949,6 +950,7 @@ impl World {
         };
         let mut world = Self {
             master: Master {
+                editor_tickets: Default::default(),
                 global,
                 world_dir: config.world_dir.clone(),
                 portal_links: crate::portal_index::PortalLinkCache::default(),
@@ -2346,6 +2348,7 @@ impl World {
     /// handle this tick's inbound messages, bench hooks and save commands, and
     /// move tickets to the players' new positions.
     fn inbound_phase(&mut self) -> ControlFlow<()> {
+        self.poll_structure_editors();
         for (player, name, ok) in self.master.global.packs.templates.take_replies() {
             self.run_or_hold(Box::new(move |world| {
                 if let Some(island) = world.islands.island_of_player(player) {
@@ -5484,3 +5487,6 @@ pub(crate) mod end_landing;
 #[cfg(test)]
 #[path = "world/end_portal_tests.rs"]
 mod end_portal_tests;
+
+#[path = "world/structure_editors.rs"]
+mod structure_editors;

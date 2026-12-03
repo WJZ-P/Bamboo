@@ -155,22 +155,21 @@ fn place_jigsaw(
         .and_then(Value::as_integer)
         .ok_or_else(failure)?;
     let pos = position(region, id, parsed, "position")?;
-    generate_jigsaw(region, id, pool, target, depth, pos, false)?;
+    check_loaded(region, pos.chunk(), pos.chunk())?;
+    let layout = plan_jigsaw(region, pool, target, depth, pos)?;
+    place_jigsaw_pieces(region, id, layout, pos, false)?;
     report(region, id, "commands.place.jigsaw.success", None, pos);
     Ok(())
 }
 
-pub(crate) fn generate_jigsaw(
-    region: &mut Region,
-    id: PlayerId,
+pub(crate) fn plan_jigsaw(
+    region: &Region,
     pool: &str,
     target: &str,
     depth: i32,
     pos: BlockPos,
-    keep: bool,
-) -> Result<(), CommandFail> {
+) -> Result<mc_bamboo_worldgen::structure::jigsaw::StructurePieces, CommandFail> {
     let failure = || fail("commands.place.jigsaw.failed");
-    check_loaded(region, pos.chunk(), pos.chunk())?;
     if crate::command::blocks::outside_horizontal_bounds(pos) || !(-4096..4096).contains(&pos.y) {
         return Err(failure());
     }
@@ -179,10 +178,20 @@ pub(crate) fn generate_jigsaw(
     layout.start_jigsaw_name = Some(target.to_owned());
     layout.max_distance = (128, 128);
     layout.use_expansion_hack = false;
-    let structure = worldgen_structures::command_jigsaw(&region.global.world_gen, &layout, pos)
+    worldgen_structures::command_jigsaw(&region.global.world_gen, &layout, pos)
         .ok()
         .flatten()
-        .ok_or_else(failure)?;
+        .ok_or_else(failure)
+}
+
+pub(crate) fn place_jigsaw_pieces(
+    region: &mut Region,
+    id: PlayerId,
+    structure: mc_bamboo_worldgen::structure::jigsaw::StructurePieces,
+    pos: BlockPos,
+    keep: bool,
+) -> Result<(), CommandFail> {
+    let failure = || fail("commands.place.jigsaw.failed");
     let lists = worldgen_features::processor_lists().map_err(|_| failure())?;
     for piece in structure.pieces {
         let bounds = piece.bounding_box;

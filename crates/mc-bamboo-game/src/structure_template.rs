@@ -29,7 +29,10 @@ const EXTENSION: &str = ".nbt";
 /// 磁盘上的自定义模板随数据包在开服或重载线程解析，命令能在原执行上下文返回结果。
 /// Custom disk templates are decoded during startup or pack reload, so commands finish in their original context.
 #[derive(Default)]
-pub(crate) struct Index(HashMap<String, Option<Arc<StructureTemplate>>>);
+pub(crate) struct Index {
+    resources: HashMap<String, Option<Arc<StructureTemplate>>>,
+    generated: HashMap<String, Arc<StructureTemplate>>,
+}
 
 impl Index {
     pub(crate) fn scan(generated: Option<&Path>, resources: &ResourceManager) -> Self {
@@ -38,13 +41,12 @@ impl Index {
             if let Some((ns, path)) = id.split_once(':')
                 && resources.hides_builtin(ns, &format!("{DIRECTORY}/{path}{EXTENSION}"))
             {
-                index.0.insert(id.into(), None);
+                index.resources.insert(id.into(), None);
             }
         }
         for resource in resources.list(DIRECTORY, EXTENSION) {
             let id = resource.id(DIRECTORY, EXTENSION);
-            index.0.insert(id.clone(), None);
-            index.read(id, &resource.file);
+            index.resources.insert(id, read_file(&resource.file));
         }
         if let Some(root) = generated
             && let Ok(namespaces) = std::fs::read_dir(root)
@@ -68,7 +70,9 @@ impl Index {
                                 file_id(&ns.file_name().to_string_lossy(), &base, &path)
                             && template_path(root, &id).as_ref() == Some(&path)
                         {
-                            index.read(id, &path);
+                            if let Some(template) = read_file(&path) {
+                                index.generated.insert(id, template);
+                            }
                         }
                     }
                 }
@@ -76,18 +80,18 @@ impl Index {
         }
         index
     }
+}
 
-    fn read(&mut self, id: String, path: &Path) {
-        match std::fs::read(path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| StructureTemplate::parse(&b))
-        {
-            Ok(template) => {
-                self.0.insert(id, Some(Arc::new(template)));
-            }
-            Err(error) => tracing::warn!(?path,%error,"cannot read structure template"),
-        }
+fn read_file(path: &Path) -> Option<Arc<StructureTemplate>> {
+    match std::fs::read(path) {
+        Ok(bytes) => match StructureTemplate::parse(&bytes) {
+            Ok(template) => return Some(Arc::new(template)),
+            Err(error) => tracing::warn!(?path,%error,"cannot decode structure template"),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(?path,%error,"cannot read structure template"),
     }
+    None
 }
 
 /// 世界目录里一个文件对应的标识符（`FileToIdConverter.fileToId`）。不合法的路径不算。
@@ -186,7 +190,8 @@ struct State {
     cache: HashMap<String, (Arc<StructureTemplate>, String)>,
     // 序号用于保住重载扫描期间刚写好的文件。
     // Keep files saved concurrently with a reload scan.
-    writes: HashMap<String, (u64, Arc<StructureTemplate>)>,
+    writes: HashMap<String, (u64, Option<Arc<StructureTemplate>>)>,
+    invalidated: HashMap<String, (u64, bool)>,
     sequence: u64,
     disk: Index,
 }
@@ -198,8 +203,17 @@ struct Write {
     player: PlayerId,
 }
 
+enum FileJob {
+    Write(Write),
+    Read {
+        path: PathBuf,
+        id: String,
+        version: u64,
+    },
+}
+
 struct Writer {
-    tx: mpsc::Sender<Write>,
+    tx: mpsc::Sender<FileJob>,
     join: JoinHandle<()>,
 }
 
@@ -211,6 +225,7 @@ struct Replies {
 
 #[derive(Default)]
 pub(crate) struct Templates {
+    pub(crate) editors: crate::structure_editor::Queue,
     generated: Option<PathBuf>,
     state: Arc<Mutex<State>>,
     writer: Mutex<Option<Writer>>,
@@ -227,6 +242,7 @@ impl Templates {
     pub(crate) fn new(generated: Option<PathBuf>, disk: Index) -> Self {
         Self {
             generated,
+            editors: Default::default(),
             state: Arc::new(Mutex::new(State {
                 disk,
                 ..State::default()
@@ -246,6 +262,7 @@ impl Templates {
     pub(crate) fn reload(&self, disk: Index, started: u64) {
         let mut state = lock(&self.state);
         state.cache.clear();
+        state.invalidated.clear();
         state.writes.retain(|_, (seq, _)| *seq > started);
         state.disk = disk;
     }
@@ -255,10 +272,14 @@ impl Templates {
         if let Some((t, author)) = state.cache.get(id) {
             return Some(TemplateRef::Shared(t.clone(), author.clone()));
         }
-        if let Some((_, t)) = state.writes.get(id) {
+        let generated = match state.writes.get(id) {
+            Some((_, changed)) => changed.as_ref(),
+            None => state.disk.generated.get(id),
+        };
+        if let Some(t) = generated {
             return Some(TemplateRef::Shared(t.clone(), "?".into()));
         }
-        if let Some(entry) = state.disk.0.get(id) {
+        if let Some(entry) = state.disk.resources.get(id) {
             return entry
                 .as_ref()
                 .map(|t| TemplateRef::Shared(t.clone(), "?".into()));
@@ -271,7 +292,13 @@ impl Templates {
     }
 
     pub(crate) fn remove(&self, id: &str) {
-        lock(&self.state).cache.remove(id);
+        let mut state = lock(&self.state);
+        state.cache.remove(id);
+        if self.generated.is_some() {
+            state.sequence += 1;
+            let version = state.sequence;
+            state.invalidated.insert(id.into(), (version, false));
+        }
     }
 
     pub(crate) fn save(
@@ -282,58 +309,57 @@ impl Templates {
         player: Option<PlayerId>,
     ) -> bool {
         let mut state = lock(&self.state);
+        state.invalidated.remove(id);
         state.cache.insert(id.into(), (template.clone(), author));
         let Some(player) = player else { return true };
         let Some(path) = self.generated().and_then(|root| template_path(root, id)) else {
             return false;
         };
+        self.submit(FileJob::Write(Write {
+            path,
+            id: id.into(),
+            template,
+            player,
+        }))
+    }
+
+    /// 官方 remove 后首次 get 会重新打开文件。把它与先前的保存交给同一线程按序执行。
+    /// Vanilla reopens the file on the first get after removal. Read after earlier writes on the same worker.
+    pub(crate) fn wait_for_file(&self, id: &str) -> bool {
+        let mut state = lock(&self.state);
+        let Some((version, reading)) = state.invalidated.get_mut(id) else {
+            return false;
+        };
+        if *reading {
+            return true;
+        }
+        if let Some(path) = self.generated().and_then(|root| template_path(root, id))
+            && self.submit(FileJob::Read {
+                path,
+                id: id.into(),
+                version: *version,
+            })
+        {
+            *reading = true;
+            return true;
+        }
+        state.invalidated.remove(id);
+        false
+    }
+
+    fn submit(&self, job: FileJob) -> bool {
         let mut writer = lock(&self.writer);
         if writer.is_none() {
-            let (tx, rx) = mpsc::channel::<Write>();
+            let (tx, rx) = mpsc::channel();
             let state = self.state.clone();
             let replies = self.replies.clone();
-            let Ok(join) = std::thread::Builder::new()
-                .name("structure-save".into())
-                .spawn(move || {
-                    for job in rx {
-                        let result =
-                            write_compressed("", &template_tag(&job.template), Compression::Gzip)
-                                .map_err(|e| e.to_string())
-                                .and_then(|bytes| {
-                                    mc_bamboo_storage::world_dir::safe_replace(
-                                        &job.path, &bytes, None,
-                                    )
-                                    .map_err(|e| e.to_string())
-                                });
-                        if let Err(error) = &result {
-                            tracing::warn!(path=?job.path,%error,"cannot save structure template");
-                        } else {
-                            let mut state = lock(&state);
-                            state.sequence += 1;
-                            let sequence = state.sequence;
-                            state
-                                .writes
-                                .insert(job.id.clone(), (sequence, job.template));
-                        }
-                        let mut queue = lock(&replies.queue);
-                        queue.push((job.player, job.id, result.is_ok()));
-                        replies.ready.store(true, Ordering::Release);
-                    }
-                })
-            else {
+            let worker = std::thread::Builder::new().name("structure-files".into());
+            let Ok(join) = worker.spawn(move || run_files(rx, &state, &replies)) else {
                 return false;
             };
             *writer = Some(Writer { tx, join });
         }
-        writer.as_ref().is_some_and(|w| {
-            w.tx.send(Write {
-                path,
-                id: id.into(),
-                template,
-                player,
-            })
-            .is_ok()
-        })
+        writer.as_ref().is_some_and(|w| w.tx.send(job).is_ok())
     }
 
     pub(crate) fn take_replies(&self) -> Vec<(PlayerId, String, bool)> {
@@ -343,6 +369,43 @@ impl Templates {
         let mut queue = lock(&self.replies.queue);
         self.replies.ready.store(false, Ordering::Release);
         std::mem::take(&mut *queue)
+    }
+}
+
+fn run_files(rx: mpsc::Receiver<FileJob>, state: &Mutex<State>, replies: &Replies) {
+    for job in rx {
+        match job {
+            FileJob::Read { path, id, version } => {
+                let template = read_file(&path);
+                let mut state = lock(state);
+                if state.invalidated.get(&id) == Some(&(version, true)) {
+                    state.invalidated.remove(&id);
+                    state.sequence += 1;
+                    let seq = state.sequence;
+                    state.writes.insert(id, (seq, template));
+                }
+            }
+            FileJob::Write(job) => {
+                let result = write_compressed("", &template_tag(&job.template), Compression::Gzip)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| {
+                        mc_bamboo_storage::world_dir::safe_replace(&job.path, &bytes, None)
+                            .map_err(|e| e.to_string())
+                    });
+                if let Err(error) = &result {
+                    tracing::warn!(path=?job.path, %error, "cannot save structure template");
+                } else {
+                    let mut state = lock(state);
+                    state.sequence += 1;
+                    let seq = state.sequence;
+                    state
+                        .writes
+                        .insert(job.id.clone(), (seq, Some(job.template)));
+                }
+                lock(&replies.queue).push((job.player, job.id, result.is_ok()));
+                replies.ready.store(true, Ordering::Release);
+            }
+        }
     }
 }
 

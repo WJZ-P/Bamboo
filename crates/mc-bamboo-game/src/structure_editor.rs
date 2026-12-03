@@ -94,7 +94,7 @@ fn allowed(region: &Region, player: PlayerId) -> bool {
         .is_some_and(crate::command_block::player_can_use)
 }
 
-pub(crate) fn set_jigsaw(region: &mut Region, player: PlayerId, edit: JigsawBlockUpdate) {
+fn edit_jigsaw(region: &mut Region, player: PlayerId, edit: JigsawBlockUpdate) {
     if !allowed(region, player)
         || block_entity_cell::type_name(region, edit.pos) != Some("minecraft:jigsaw")
     {
@@ -127,47 +127,32 @@ pub(crate) fn set_jigsaw(region: &mut Region, player: PlayerId, edit: JigsawBloc
     let _ = block_entity_cell::set_data(region, edit.pos, &tag);
 }
 
-pub(crate) fn generate(
-    region: &mut Region,
-    player: PlayerId,
+fn jigsaw_layout(
+    region: &Region,
     pos: BlockPos,
     levels: i32,
-    keep: bool,
-) {
-    if !allowed(region, player)
-        || block_entity_cell::type_name(region, pos) != Some("minecraft:jigsaw")
-    {
-        return;
-    }
-    let Some(state) = region.chunks.block(pos).map(BlockState) else {
-        return;
-    };
-    let Some((front, _)) = state
-        .property_text("orientation")
-        .and_then(|s| s.split_once('_'))
-    else {
-        return;
-    };
-    let Some(direction) = Direction::ALL.into_iter().find(|d| d.name() == front) else {
-        return;
-    };
-    let Ok(tag) = block_entity_cell::read(region, pos) else {
-        return;
-    };
-    if let (Some(Tag::String(pool)), Some(Tag::String(target))) =
-        (field(&tag, "pool"), field(&tag, "target"))
-    {
-        let _ = crate::command::place::generate_jigsaw(
-            region,
-            player,
-            pool,
-            target,
-            levels,
-            pos.relative(direction),
-            keep,
-        );
-    }
+) -> Option<(
+    BlockPos,
+    mc_bamboo_worldgen::structure::jigsaw::StructurePieces,
+)> {
+    let state = BlockState(region.chunks.block(pos)?);
+    let (front, _) = state.property_text("orientation")?.split_once('_')?;
+    let direction = Direction::ALL.into_iter().find(|d| d.name() == front)?;
+    let tag = block_entity_cell::read(region, pos).ok()?;
+    let origin = pos.relative(direction);
+    let layout = crate::command::place::plan_jigsaw(
+        region,
+        string_or(&tag, "pool")?,
+        string_or(&tag, "target")?,
+        levels,
+        origin,
+    )
+    .ok()?;
+    Some((origin, layout))
 }
+
+mod schedule;
+pub(crate) use schedule::{Area, Queue, Request, generate, set_jigsaw, set_structure, signal};
 
 const OFFSET: [&str; 3] = ["posX", "posY", "posZ"];
 const SIZE: [&str; 3] = ["sizeX", "sizeY", "sizeZ"];
@@ -229,7 +214,7 @@ pub(crate) fn placed(region: &mut Region, pos: BlockPos, player: Option<PlayerId
     }
 }
 
-pub(crate) fn set_structure(region: &mut Region, player: PlayerId, edit: StructureBlockUpdate) {
+fn edit_structure(region: &mut Region, player: PlayerId, edit: StructureBlockUpdate) {
     if !allowed(region, player) {
         return;
     }
@@ -443,7 +428,7 @@ fn load(
     "load_success"
 }
 
-pub(crate) fn signal(region: &mut Region, pos: BlockPos, powered: bool) {
+fn apply_signal(region: &mut Region, pos: BlockPos, powered: bool) {
     let Some(mut tag) = record(region, pos) else {
         return;
     };
