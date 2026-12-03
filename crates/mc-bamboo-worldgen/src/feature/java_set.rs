@@ -1,30 +1,5 @@
-//! `HashSet<BlockPos>` 的迭代顺序复刻。
-//!
-//! `VegetationPatchFeature.placeGroundPatch` 把地表位置收进 Java 的 `HashSet<BlockPos>`，
-//! 随后按迭代顺序逐个判 `nextFloat` 决定是否长植被。迭代顺序因此直接决定哪个位置拿到
-//! 哪一次随机数，必须复刻 `java.util.HashSet`（底层 `HashMap`）的桶序。
-//!
-//! 复刻范围照 OpenJDK `HashMap`（用 JDK 25 的 `javap -c -p java.util.HashMap` /
-//! `java.util.HashMap$TreeNode` 逐条核对）：初始容量 16、装载因子 0.75、桶内尾插、
-//! `hash(key) = h ^ (h >>> 16)`（`h` 是 `Vec3i.hashCode() = (y + z*31)*31 + x`，32 位
-//! 回绕）、索引 `hash & (capacity-1)`、超阈值翻倍（按 `hash & oldCapacity` 拆 lo/hi，
-//! 两边保持相对顺序）。
-//!
-//! 桶内节点数到 9 时 `putVal` 调 `treeifyBin`：容量 < 64 只翻倍，否则把链表换成
-//! `TreeNode` 并 `treeify`（红黑树 + `moveRootToFront` 把树根挪到桶首）。树化桶里
-//! 后续的 `putTreeVal` 把新节点插在**父节点的 `next` 之后**，不是桶尾；扩容的
-//! `TreeNode.split` 两侧都沿 `next` 链保序，`UNTREEIFY_THRESHOLD` 以下退回链表。
-//! 迭代始终沿 `TreeNode.next` 链表，所以这些操作只改变链表顺序，不需要在迭代时
-//! 遍历树结构。植被 patch 的地表集合只做 add，所以这里不实现 remove。
-//!
-//! Iteration order of the official `HashSet<BlockPos>`. `placeGroundPatch` collects the
-//! surface positions into a `HashSet` and `distributeVegetation` draws one `nextFloat` per
-//! element in iteration order, so the bucket order decides which position gets which draw.
-//!
-//! Mirrors OpenJDK `HashMap` (checked against JDK 25 bytecode of `HashMap` and its
-//! `TreeNode`): capacity 16, load factor 0.75, tail insertion, the spread hash, the
-//! low/high resize split, `treeifyBin`/`treeify`/`putTreeVal` and `TreeNode.split`.
-//! `HashSet` is only ever inserted into here, so removal is not implemented.
+//! 树叶更新、树装饰和苔藓地物消耗相同的方块坐标集合迭代序。
+//! Leaf updates, tree decorators and moss patches consume HashSet<BlockPos> iteration order.
 
 type Pos = (i32, i32, i32);
 
@@ -67,21 +42,6 @@ fn bucket_index(hash: u32, capacity: usize) -> usize {
     hash as usize & (capacity - 1)
 }
 
-/// `Vec3i.compareTo`：先 y，再 z，最后 x。`HashMap.TreeNode` 在 hash 相等时用它，
-/// 因为 `BlockPos` 通过 `Vec3i` 实现了 `Comparable<Vec3i>`。
-///
-/// `Vec3i.compareTo`: y, then z, then x. `HashMap.TreeNode` uses it when hashes tie,
-/// because `BlockPos` is `Comparable<Vec3i>` through `Vec3i`.
-fn compare_pos(a: Pos, b: Pos) -> i32 {
-    if a.1 != b.1 {
-        return a.1 - b.1;
-    }
-    if a.2 != b.2 {
-        return a.2 - b.2;
-    }
-    a.0 - b.0
-}
-
 /// 一个节点，同时挂在 `next` 链和红黑树上（对应官方 `HashMap.TreeNode`）。
 ///
 /// A node living in both the `next` chain and the red-black tree, like `HashMap.TreeNode`.
@@ -106,16 +66,6 @@ impl Node {
             red: false,
         }
     }
-
-    /// 拆桶重建时把树指针清空；`next` 链由 `Bin.order` 单独保存。
-    ///
-    /// Clear the tree links when a resize split rebuilds the bin.
-    fn clear_tree(&mut self) {
-        self.left = None;
-        self.right = None;
-        self.parent = None;
-        self.red = false;
-    }
 }
 
 /// 一个桶：`order` 就是官方 `next` 链，迭代顺序就是它的顺序；`nodes` 是节点 arena。
@@ -127,40 +77,21 @@ struct Bin {
     nodes: Vec<Node>,
     order: Vec<usize>,
     root: Option<usize>,
+    free: Vec<usize>,
 }
 
-/// `HashMap.TreeNode` 的比较：hash 优先，相同再 `compareComparables`（`compareTo`），
-/// 仍相同才 `tieBreakOrder`。`BlockPos` 的两套判据全等时就一定是同一个位置
-/// （`HashSet` 里不会有两个），所以这里不需要 `identityHashCode` 兜底。
-///
-/// Ordering used by `HashMap.TreeNode`: hash first, then `compareTo`, then
-/// `tieBreakOrder`. Two `BlockPos` values equal under both are the same position,
-/// which a `HashSet` cannot contain twice, so no `identityHashCode` fallback is needed.
+// 不同 BlockPos 的完整哈希相等时，官方用逐次运行不确定的对象身份哈希破同分。
+// 仅此时按固定坐标顺序选择方向。
+// Distinct BlockPos keys with equal full hashes use a run-dependent identity hash
+// in the official tree. Use a fixed coordinate order for that tie.
 fn tree_direction(node: &Node, other: &Node) -> i32 {
-    // `TreeNode` 用 `if_icmple` / `if_icmpge` 比 `hash`，是 **有符号** int 比较。
-    // `TreeNode` compares `hash` with `if_icmple` / `if_icmpge`: **signed** int.
-    let (hash, other_hash) = (node.hash as i32, other.hash as i32);
-    if hash < other_hash {
-        return -1;
-    }
-    if hash > other_hash {
-        return 1;
-    }
-    compare_pos(node.pos, other.pos)
+    let key = |n: &Node| (n.hash as i32, n.pos.1, n.pos.2, n.pos.0);
+    key(node).cmp(&key(other)) as i32
 }
 
 impl Bin {
     fn is_tree(&self) -> bool {
         self.root.is_some()
-    }
-
-    /// 官方 `root()`：沿 `parent` 一直往上。
-    /// The official `root()`: walk `parent` to the top.
-    fn tree_root(&self, mut node: usize) -> usize {
-        while let Some(parent) = self.nodes[node].parent {
-            node = parent;
-        }
-        node
     }
 
     /// 官方 `rotateLeft(root, p)`。
@@ -335,9 +266,6 @@ impl Bin {
             self.nodes[node].parent = None;
             self.nodes[node].red = false;
             let mut current = self.root.expect("treeify keeps a root");
-            if self.nodes[current].parent.is_some() {
-                current = self.tree_root(current);
-            }
             loop {
                 let dir = tree_direction(&self.nodes[node], &self.nodes[current]);
                 let slot = if dir <= 0 {
@@ -367,14 +295,7 @@ impl Bin {
     /// **after its parent in the list** (not at the bin tail), then `balanceInsertion` and
     /// `moveRootToFront`.
     fn put_tree_val(&mut self, node: usize) {
-        // `p = this.parent != null ? root() : this`，`this` 是桶首节点。
-        // `p = this.parent != null ? root() : this`, where `this` is the bin head.
-        let head = self.order[0];
-        let mut current = if self.nodes[head].parent.is_some() {
-            self.tree_root(head)
-        } else {
-            head
-        };
+        let mut current = self.root.expect("tree bin has a root");
         let parent = loop {
             let dir = tree_direction(&self.nodes[node], &self.nodes[current]);
             let slot = if dir <= 0 {
@@ -401,164 +322,297 @@ impl Bin {
         self.order.insert(after, node);
         self.finish_insert(node, dir, parent);
     }
+    fn insert_node(&mut self, pos: Pos, hash: u32) {
+        let node = Node::new(pos, hash);
+        let index = if let Some(index) = self.free.pop() {
+            self.nodes[index] = node;
+            index
+        } else {
+            self.nodes.push(node);
+            self.nodes.len() - 1
+        };
+        self.put_tree_val(index);
+    }
+
+    fn child(&self, p: usize, right: bool) -> Option<usize> {
+        if right {
+            self.nodes[p].right
+        } else {
+            self.nodes[p].left
+        }
+    }
+
+    fn replace_child(&mut self, old: usize, new: Option<usize>) {
+        let parent = self.nodes[old].parent;
+        match parent {
+            Some(p) if self.nodes[p].left == Some(old) => self.nodes[p].left = new,
+            Some(p) => self.nodes[p].right = new,
+            None => self.root = new,
+        }
+        if let Some(new) = new {
+            self.nodes[new].parent = parent;
+        }
+    }
+
+    fn rotate_toward(&mut self, p: usize, right: bool) {
+        let root = self.root.expect("rotation in nonempty tree");
+        self.root = Some(if right {
+            self.rotate_right(root, p)
+        } else {
+            self.rotate_left(root, p)
+        });
+    }
+
+    fn is_red(&self, index: Option<usize>) -> bool {
+        index.is_some_and(|i| self.nodes[i].red)
+    }
+
+    fn balance_deletion(&mut self, mut x: Option<usize>, mut parent: Option<usize>) {
+        while x != self.root && !self.is_red(x) {
+            let Some(p) = parent else { break };
+            let right = self.nodes[p].left != x;
+            let mut sibling = self.child(p, !right);
+            if self.is_red(sibling) {
+                self.nodes[sibling.unwrap()].red = false;
+                self.nodes[p].red = true;
+                self.rotate_toward(p, right);
+                sibling = self.child(p, !right);
+            }
+            if let Some(mut s) = sibling {
+                let near = self.child(s, right);
+                if self.is_red(near) || self.is_red(self.child(s, !right)) {
+                    if !self.is_red(self.child(s, !right)) {
+                        self.nodes[near.unwrap()].red = false;
+                        self.nodes[s].red = true;
+                        self.rotate_toward(s, !right);
+                        s = self.child(p, !right).unwrap();
+                    }
+                    self.nodes[s].red = self.nodes[p].red;
+                    self.nodes[p].red = false;
+                    if let Some(far) = self.child(s, !right) {
+                        self.nodes[far].red = false;
+                    }
+                    self.rotate_toward(p, right);
+                    return;
+                }
+                self.nodes[s].red = true;
+            }
+            x = Some(p);
+            parent = self.nodes[p].parent;
+        }
+        if let Some(x) = x {
+            self.nodes[x].red = false;
+        }
+    }
+
+    // 迭代器删除保留其余 next 链和树形桶，即使新根不在桶首。
+    // Iterator removal preserves the remaining chain and tree bin even when the root moves.
+    fn remove_first(&mut self) -> Pos {
+        let removed = self.order.remove(0);
+        let n = self.nodes[removed];
+        let (red, child, parent) = if let (Some(left), Some(right)) = (n.left, n.right) {
+            let mut successor = right;
+            while let Some(next) = self.nodes[successor].left {
+                successor = next;
+            }
+            let successor_node = self.nodes[successor];
+            let parent = if successor == right {
+                Some(successor)
+            } else {
+                self.replace_child(successor, successor_node.right);
+                self.nodes[successor].right = Some(right);
+                self.nodes[right].parent = Some(successor);
+                successor_node.parent
+            };
+            self.replace_child(removed, Some(successor));
+            self.nodes[successor].left = Some(left);
+            self.nodes[left].parent = Some(successor);
+            self.nodes[successor].red = n.red;
+            (successor_node.red, successor_node.right, parent)
+        } else {
+            let child = n.left.or(n.right);
+            self.replace_child(removed, child);
+            (n.red, child, n.parent)
+        };
+        if !red {
+            self.balance_deletion(child, parent);
+        }
+        self.free.push(removed);
+        n.pos
+    }
 }
 
-/// 一个行为对齐 `java.util.HashSet<BlockPos>` 的集合。
-///
-/// A set that matches `java.util.HashSet<BlockPos>`.
+enum Bucket {
+    List(Vec<Pos>),
+    Tree(Box<Bin>),
+}
+
+impl Bucket {
+    fn len(&self) -> usize {
+        match self {
+            Self::List(list) => list.len(),
+            Self::Tree(tree) => tree.order.len(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Pos> + '_ {
+        (0..self.len()).map(|i| match self {
+            Self::List(list) => list[i],
+            Self::Tree(tree) => tree.nodes[tree.order[i]].pos,
+        })
+    }
+
+    fn contains(&self, pos: Pos) -> bool {
+        match self {
+            Self::List(list) => list.contains(&pos),
+            Self::Tree(tree) => {
+                let key = Node::new(pos, spread(vec3i_hash(pos)));
+                let mut slot = tree.root;
+                while let Some(index) = slot {
+                    let node = &tree.nodes[index];
+                    match tree_direction(&key, node).cmp(&0) {
+                        std::cmp::Ordering::Less => slot = node.left,
+                        std::cmp::Ordering::Greater => slot = node.right,
+                        std::cmp::Ordering::Equal => return true,
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    fn from_half(list: Vec<Pos>, treeify: bool) -> Self {
+        if !treeify {
+            return Self::List(list);
+        }
+        let mut tree = Bin {
+            order: (0..list.len()).collect(),
+            nodes: list
+                .into_iter()
+                .map(|p| Node::new(p, spread(vec3i_hash(p))))
+                .collect(),
+            ..Bin::default()
+        };
+        tree.treeify();
+        Self::Tree(Box::new(tree))
+    }
+}
+
+/// 按官方 HashSet 的桶和桶内链顺序迭代坐标。
+/// Iterates positions in official HashSet bucket and chain order.
+#[derive(Default)]
 pub struct JavaPosSet {
-    buckets: Vec<Bin>,
+    buckets: Vec<Bucket>,
     len: usize,
 }
 
 impl JavaPosSet {
-    /// `new HashSet<>()`：表懒分配，第一次 add 才建 16 个桶。
-    ///
-    /// `new HashSet<>()`: the table is lazy, built with 16 bins on the first add.
+    /// 建立空集合，首次插入时分配桶。
+    /// Creates an empty set with lazy bucket allocation.
     pub fn new() -> Self {
-        Self {
-            buckets: Vec::new(),
-            len: 0,
-        }
+        Self::default()
     }
 
-    fn capacity(&self) -> usize {
-        self.buckets.len().max(16)
-    }
-
-    fn threshold(&self) -> usize {
-        self.capacity() * 3 / 4
-    }
-
-    /// `HashSet.add`：新增返回 true，重复返回 false。
-    ///
-    /// `HashSet.add`: true when inserted, false on a duplicate.
-    pub fn insert(&mut self, pos: Pos) -> bool {
-        // `HashSet` 实际是 `HashMap.put(key, PRESENT)`；`putVal` 只按 `hash` 和
-        // `key.equals` 找重复，不会去别的桶里找。
-        // `HashSet.add` is `HashMap.put(key, PRESENT)`; `putVal` looks for duplicates
-        // by hash and `equals` inside the target bin only.
-        if self.buckets.is_empty() {
-            self.resize(16);
-        }
-        let hash = spread(vec3i_hash(pos));
-        let index = bucket_index(hash, self.capacity());
-        let bin = &mut self.buckets[index];
-        if bin
-            .order
-            .iter()
-            .any(|&node| bin.nodes[node].hash == hash && bin.nodes[node].pos == pos)
-        {
-            return false;
-        }
-        let node = bin.nodes.len();
-        bin.nodes.push(Node::new(pos, hash));
-        if bin.is_tree() {
-            bin.put_tree_val(node);
-        } else {
-            bin.order.push(node);
-        }
-        self.len += 1;
-        // `putVal` 的顺序：先挂到桶尾，链表长度到 9 时调 `treeifyBin`
-        // （`binCount >= TREEIFY_THRESHOLD - 1`，树化桶走 `putTreeVal`、不重复触发），
-        // **然后**才判 `++size > threshold`。两步顺序颠倒会让容量序列不同。
-        //
-        // `putVal` order: append, call `treeifyBin` when the list grows to nine
-        // (`binCount >= TREEIFY_THRESHOLD - 1`; treeified bins use `putTreeVal` and
-        // never re-trigger it), then check `++size > threshold`. Swapping the two
-        // shifts the capacity sequence.
-        if !self.buckets[index].is_tree() && self.buckets[index].order.len() > TREEIFY_THRESHOLD {
-            if self.capacity() < MIN_TREEIFY_CAPACITY {
-                // 官方 `treeifyBin`：容量不足 64 时只翻倍，不树化。
-                // Official `treeifyBin`: under capacity 64 this only doubles the table.
-                self.resize(self.capacity() * 2);
-            } else {
-                self.buckets[index].treeify();
-            }
-        }
-        if self.len > self.threshold() {
-            self.resize(self.capacity() * 2);
-        }
-        true
-    }
-
-    /// `HashMap.resize` 的 lo/hi 拆分：`hash & oldCapacity == 0` 留在原位，
-    /// 其余挪到 `j + oldCapacity`，两边都保持原有相对顺序。树化桶走官方
-    /// `TreeNode.split`：拆完一侧超过 `UNTREEIFY_THRESHOLD` 才重新 `treeify`。
-    ///
-    /// `HashMap.resize`: double the table and split every bin by `hash & oldCapacity`,
-    /// preserving relative order on both sides. A treeified bin follows the official
-    /// `split` rule (re-treeify a half only when it exceeds `UNTREEIFY_THRESHOLD`).
-    fn resize(&mut self, new_capacity: usize) {
-        let old_capacity = self.buckets.len();
-        let old = if self.buckets.is_empty() {
-            (0..16).map(|_| Bin::default()).collect()
-        } else {
-            std::mem::replace(
-                &mut self.buckets,
-                (0..new_capacity).map(|_| Bin::default()).collect(),
-            )
-        };
-        for (index, mut bin) in old.into_iter().enumerate() {
-            let was_tree = bin.is_tree();
-            let mut low: Vec<usize> = Vec::new();
-            let mut high: Vec<usize> = Vec::new();
-            for &node in &bin.order {
-                bin.nodes[node].clear_tree();
-                if bin.nodes[node].hash as usize & old_capacity != 0 {
-                    high.push(node);
-                } else {
-                    low.push(node);
-                }
-            }
-            bin.root = None;
-            self.adopt(index, &low, &bin.nodes, was_tree);
-            self.adopt(index + old_capacity, &high, &bin.nodes, was_tree);
-        }
-        if self.buckets.is_empty() {
-            self.buckets = (0..new_capacity).map(|_| Bin::default()).collect();
-        }
-    }
-
-    /// 把拆分后的一半节点放进新桶：原桶是树且这一侧超过 `UNTREEIFY_THRESHOLD`
-    /// 才重新树化。
-    ///
-    /// Place one half of a split bin into the new table: rebuild the tree only when
-    /// the source bin was a tree and this half exceeds `UNTREEIFY_THRESHOLD`.
-    fn adopt(&mut self, index: usize, members: &[usize], source: &[Node], was_tree: bool) {
-        if members.is_empty() {
-            return;
-        }
-        let bin = &mut self.buckets[index];
-        for &node in members {
-            bin.nodes.push(source[node]);
-        }
-        bin.order = (0..members.len()).collect();
-        if was_tree && members.len() > UNTREEIFY_THRESHOLD {
-            bin.treeify();
-        }
-    }
-}
-
-impl Default for JavaPosSet {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl JavaPosSet {
+    /// 查询集合是否为空。
+    /// Returns whether the set is empty.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
-    /// 按 Java 的迭代顺序（桶 0 到最后，桶内按 `next` 链）取出所有元素。
-    ///
-    /// All elements in Java iteration order (bins in order, the `next` chain inside a bin).
+    /// 查询坐标是否已加入集合。
+    /// Checks membership of a position.
+    pub fn contains(&self, pos: Pos) -> bool {
+        !self.buckets.is_empty()
+            && self.buckets[bucket_index(spread(vec3i_hash(pos)), self.buckets.len())].contains(pos)
+    }
+
+    /// 新增坐标时返回 true。
+    /// Returns true for a newly inserted position.
+    pub fn insert(&mut self, pos: Pos) -> bool {
+        if self.buckets.is_empty() {
+            self.buckets.resize_with(16, || Bucket::List(Vec::new()));
+        }
+        let cap = self.buckets.len();
+        let hash = spread(vec3i_hash(pos));
+        let bucket = &mut self.buckets[bucket_index(hash, cap)];
+        if bucket.contains(pos) {
+            return false;
+        }
+        match bucket {
+            Bucket::Tree(tree) => tree.insert_node(pos, hash),
+            Bucket::List(list) => {
+                list.push(pos);
+                if list.len() > TREEIFY_THRESHOLD {
+                    if cap >= MIN_TREEIFY_CAPACITY {
+                        *bucket = Bucket::from_half(std::mem::take(list), true);
+                    } else {
+                        self.resize();
+                    }
+                }
+            }
+        }
+        self.len += 1;
+        if self.len > self.buckets.len() * 3 / 4 {
+            self.resize();
+        }
+        true
+    }
+
+    fn resize(&mut self) {
+        let cap = self.buckets.len();
+        let new = (0..cap * 2).map(|_| Bucket::List(Vec::new())).collect();
+        let old = std::mem::replace(&mut self.buckets, new);
+        for (i, bucket) in old.into_iter().enumerate() {
+            if bucket.len() == 0 {
+                continue;
+            }
+            let high = |p| spread(vec3i_hash(p)) as usize & cap != 0;
+            let first_high = high(bucket.iter().next().unwrap());
+            let tree = matches!(bucket, Bucket::Tree(_));
+            if bucket.iter().all(|p| high(p) == first_high) {
+                let slot = if first_high { i + cap } else { i };
+                self.buckets[slot] = if tree && bucket.len() <= UNTREEIFY_THRESHOLD {
+                    Bucket::List(bucket.iter().collect())
+                } else {
+                    bucket
+                };
+            } else {
+                let (hi, lo): (Vec<_>, Vec<_>) = bucket.iter().partition(|&p| high(p));
+                for (slot, half) in [(i, lo), (i + cap, hi)] {
+                    let treeify = tree && half.len() > UNTREEIFY_THRESHOLD;
+                    self.buckets[slot] = Bucket::from_half(half, treeify);
+                }
+            }
+        }
+    }
+
+    /// 取出迭代首项，执行 Iterator.remove。
+    /// Takes the first element with Iterator.remove semantics.
+    pub fn pop_first(&mut self) -> Option<Pos> {
+        let bucket = self.buckets.iter_mut().find(|b| b.len() != 0)?;
+        self.len -= 1;
+        Some(match bucket {
+            Bucket::List(list) => list.remove(0),
+            Bucket::Tree(tree) => {
+                let pos = tree.remove_first();
+                if tree.order.is_empty() {
+                    *bucket = Bucket::List(Vec::new());
+                }
+                pos
+            }
+        })
+    }
+
+    /// 按桶和链顺序访问坐标。
+    /// Visits positions in bucket and chain order.
+    pub fn iter(&self) -> impl Iterator<Item = Pos> + '_ {
+        self.buckets.iter().flat_map(Bucket::iter)
+    }
+
+    /// 收集迭代顺序中的坐标。
+    /// Collects the positions in iteration order.
     pub fn to_vec(&self) -> Vec<Pos> {
-        self.buckets
-            .iter()
-            .flat_map(|bin| bin.order.iter().map(|&node| bin.nodes[node].pos))
-            .collect()
+        self.iter().collect()
     }
 }
 
@@ -706,5 +760,84 @@ mod tests {
             cases += 1;
         }
         assert_eq!(cases, 80);
+    }
+
+    #[test]
+    fn iterates_in_bin_order_not_insertion_order() {
+        let mut set = JavaPosSet::new();
+        // 哈希分别是 3、1、2，表长 16 时桶下标就是哈希。
+        // Hashes are 3, 1 and 2; with a table of 16 the bin index equals the hash.
+        for pos in [(3, 0, 0), (1, 0, 0), (2, 0, 0)] {
+            assert!(set.insert(pos));
+        }
+        assert!(!set.insert((1, 0, 0)));
+        let order: Vec<Pos> = set.iter().collect();
+        assert_eq!(order, vec![(1, 0, 0), (2, 0, 0), (3, 0, 0)]);
+        assert_eq!(set.iter().next(), Some((1, 0, 0)));
+    }
+
+    #[test]
+    fn colliding_entries_keep_insertion_order_and_split_on_resize() {
+        let mut set = JavaPosSet::new();
+        // x = 0 和 x = 16 在表长 16 时同桶，扩到 32 后分开。
+        // x = 0 and x = 16 share a bin at 16 and separate once the table is 32.
+        set.insert((16, 0, 0));
+        set.insert((0, 0, 0));
+        let order: Vec<Pos> = set.iter().collect();
+        assert_eq!(order, vec![(16, 0, 0), (0, 0, 0)]);
+        for x in 1..=11 {
+            set.insert((x, 0, 0));
+        }
+        // 13 个元素超过 16 * 0.75，表长变 32。
+        // Thirteen entries exceed 16 * 0.75, so the table is now 32.
+        let order: Vec<Pos> = set.iter().collect();
+        assert_eq!(order[0], (0, 0, 0));
+        assert_eq!(order.last(), Some(&(16, 0, 0)));
+        while set.pop_first() != Some((16, 0, 0)) {
+            assert!(!set.is_empty());
+        }
+        assert!(!set.contains((16, 0, 0)));
+    }
+    #[test]
+    fn tree_bins_match_block_pos_iterator_during_leaf_updates() {
+        let mut set = JavaPosSet::new();
+        let order = |s: &JavaPosSet| {
+            s.iter()
+                .filter(|p| p.0 % 128 == 0)
+                .map(|p| p.0 / 128)
+                .collect::<Vec<_>>()
+        };
+        for i in 0..24 {
+            set.insert((i * 128, 0, 0));
+        }
+        assert_eq!(
+            order(&set),
+            [
+                7, 3, 0, 1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                23
+            ]
+        );
+        for i in 24..42 {
+            assert!(set.pop_first().is_some());
+            set.insert((i * 128, 0, 0));
+        }
+        assert_eq!(
+            order(&set),
+            [
+                25, 3, 0, 1, 2, 4, 5, 6, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+                40, 41
+            ]
+        );
+        for i in 1..=31 {
+            set.insert((i, 0, 0));
+        }
+        set.insert((-128, 0, 0));
+        assert_eq!(
+            order(&set),
+            [
+                25, 3, 0, 1, 2, 4, 5, 6, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+                40, 41, -1
+            ]
+        );
     }
 }

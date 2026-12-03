@@ -24,6 +24,8 @@ use crate::state::BlockState;
 
 use super::{Entity, EntityKind};
 
+mod matrix;
+
 /// `Entity.getMaxAirSupply()` 的缺省值，`Air` 键缺了就是它。
 ///
 /// The default `Entity.getMaxAirSupply()`, used when `Air` is absent.
@@ -124,10 +126,45 @@ impl Transformation {
     };
 }
 
+impl Transformation {
+    /// `new Transformation(Matrix4fc)` 分解出的四项；`values` 是 `ExtraCodecs.MATRIX4F` 按行
+    /// 读的 16 个数。
+    ///
+    /// The four parts of `new Transformation(Matrix4fc)`; `values` are the 16
+    /// numbers `ExtraCodecs.MATRIX4F` reads row by row.
+    pub fn from_matrix(values: [f32; 16]) -> Self {
+        matrix::decompose(values)
+    }
+}
+
 impl Default for Transformation {
     fn default() -> Self {
         Self::IDENTITY
     }
+}
+
+/// `Quaternionf.normalize()`（JOML 不开 FMA：`x*x + (y*y + (z*z + w*w))`，
+/// `invsqrt = 1 / (float) sqrt(double)`）。
+///
+/// `Quaternionf.normalize()` as JOML computes it without FMA.
+pub(crate) fn normalize_quaternion([x, y, z, w]: [f32; 4]) -> [f32; 4] {
+    let norm = x * x + (y * y + (z * z + w * w));
+    let inverse = 1.0 / (f64::from(norm).sqrt() as f32);
+    [x * inverse, y * inverse, z * inverse, w * inverse]
+}
+
+/// JOML `Math.cosFromSin(sin, angle)`：开方再按角所在的半圈定符号。
+///
+/// JOML `Math.cosFromSin(sin, angle)`.
+pub(crate) fn cos_from_sin(sin: f32, angle: f32) -> f32 {
+    let cos = (f64::from(1.0 - sin * sin).sqrt()) as f32;
+    let shifted = angle + std::f32::consts::FRAC_PI_2;
+    let turn = 6.283_185_5_f32;
+    let mut b = shifted - (shifted / turn) as i32 as f32 * turn;
+    if f64::from(b) < 0.0 {
+        b += turn;
+    }
+    if b >= std::f32::consts::PI { -cos } else { cos }
 }
 
 /// `Display.BillboardConstraints` 的存档名，按 ID 排。
@@ -215,6 +252,9 @@ pub struct TextData {
     ///
     /// `DATA_TEXT_ID` (23): the canonical component NBT, empty text `""` by default.
     pub text: Tag,
+    /// 读档时已发现需向世界查询的组件；完成解析后清除，不存盘、不同步。
+    /// World-dependent contents found by the decoder. Cleared on resolution and never serialized.
+    pub needs_resolution: bool,
     /// `DATA_LINE_WIDTH_ID`（24），缺省 200。
     pub line_width: i32,
     /// `DATA_BACKGROUND_COLOR_ID`（25），缺省 `0x40000000`。
@@ -237,6 +277,7 @@ impl Default for TextData {
     fn default() -> Self {
         Self {
             text: Tag::String(String::new()),
+            needs_resolution: false,
             line_width: TEXT_DEFAULT_LINE_WIDTH,
             background: TEXT_DEFAULT_BACKGROUND,
             opacity: -1,
@@ -321,6 +362,9 @@ pub enum DecorKind {
 /// All of a decor entity's own data, shared by both row halves through an [`Arc`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decor {
+    /// 最近的推动序号，用于追踪器消费一次速度同步。
+    /// Generation of the last push, consumed once per tracker.
+    pub push_generation: u32,
     pub base: EntityBase,
     /// `xRot`（存档 `Rotation[1]`，`add_entity` 的俯仰角）。展示实体用它定朝向。
     ///
@@ -353,6 +397,7 @@ impl Decor {
             _ => return None,
         };
         Some(Self {
+            push_generation: 0,
             base: EntityBase::default(),
             x_rot: 0.0,
             kind,

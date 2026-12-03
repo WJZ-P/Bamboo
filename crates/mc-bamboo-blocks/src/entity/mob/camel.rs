@@ -300,7 +300,7 @@ impl Behavior {
 
     /// `RandomSitting.checkExtraStartConditions`。
     pub(super) fn extra_start(&self, cx: &mut Cx) -> bool {
-        let mob = &cx.mob;
+        let mob = &*cx.mob;
         !cx.me.in_water
             && pose_time(mob, cx.time) >= RANDOM_SITTING_MINIMAL_POSE_TICKS
             && !super::leash::is_leashed(mob)

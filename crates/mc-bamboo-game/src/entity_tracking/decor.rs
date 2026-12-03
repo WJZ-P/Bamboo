@@ -332,3 +332,24 @@ pub(super) fn forced_interpolation_start(decor: &Decor) -> Option<EntityData> {
         .display()
         .map(|display| int(8, display.interpolation_start))
 }
+
+/// `/data` 重新读档后官方必定置脏的项：展示实体的插值开始（index 8）；物品展示实体的物品
+/// 非空时还有 index 23——`ItemStack.parse` 每次新建一个物品堆，`SynchedEntityData.set`
+/// 按引用比，总算变了（空物品是同一个 `ItemStack.EMPTY`，不算）。
+///
+/// The items a reload through `/data` always dirties: a display's interpolation
+/// start (index 8), and for an item display with an item also index 23, since
+/// `ItemStack.parse` builds a new stack and `SynchedEntityData.set` compares by
+/// identity (the empty stack is the shared `ItemStack.EMPTY`).
+pub(super) fn forced_on_reload(decor: &Decor) -> Vec<EntityData> {
+    let mut out: Vec<EntityData> = forced_interpolation_start(decor).into_iter().collect();
+    if let DecorKind::Item { stack, .. } = &decor.kind
+        && !stack.is_empty()
+    {
+        out.push(EntityData::IndexedItem {
+            index: 23,
+            value: stack.clone(),
+        });
+    }
+    out
+}

@@ -479,6 +479,36 @@ pub fn replay_health_save(
     ]
 }
 
+/// 载入玩家档，在一次尖啸前后各推进一刻，再从在线玩家取回存档。
+/// Load a saved player and tick once on each side of a shrieker warning before saving.
+pub fn replay_warden_warning_save(
+    data: &mc_bamboo_storage::player_data::PlayerData,
+) -> mc_bamboo_storage::player_data::PlayerData {
+    use mc_bamboo_blocks::Level;
+    use mc_bamboo_core::{BlockPos, Vec3};
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+    let id = inbound::PlayerId(1);
+    let mut region = region::Region::new(2, 20, false);
+    let mut player = player::Player::new(
+        id,
+        uuid::Uuid::nil(),
+        String::new(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::default(),
+    );
+    player_save::restore_inventory(&mut player, data);
+    region.insert_player(player);
+    player_hurt::tick(&mut region);
+    region
+        .block_level()
+        .0
+        .warn_warden(BlockPos::new(0, 0, 0), id.0);
+    player_hurt::tick(&mut region);
+    player_save::runtime_player_data(&region.players[&id])
+}
+
 /// 玩家属性运行时存盘往返对拍：修改基础值、挂三种永久修饰符和临时修饰符，
 /// 走正式的 `runtime_player_data` -> gzip -> `restore_inventory`，返回读回后的
 /// `(max_health_value, health_bits, has_perm_modifiers, had_transient_on_disk)`。

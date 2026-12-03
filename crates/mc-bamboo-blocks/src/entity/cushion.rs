@@ -10,7 +10,12 @@
 //! an item. Players sit on it; hits, lightning and fire break it.
 
 use mc_bamboo_core::{BlockPos, Vec3};
-use mc_bamboo_data::{items, registries::entity_type, sounds, tags::block_tags};
+use mc_bamboo_data::{
+    items,
+    registries::entity_type,
+    sounds,
+    tags::{block_tags, fluid_tags},
+};
 
 use crate::{
     shape::{Aabb, BooleanOp, CollisionContext},
@@ -288,6 +293,29 @@ pub struct CushionDrop {
     pub silent: bool,
     /// 打碎它的是创造模式玩家：不掉物品。
     pub creative_breaker: bool,
+    /// `dropItem` 的来源实体是闪电：掉落物拿 20 刻 `invulnerableTime`，免得被同一道闪电接着劈碎。
+    ///
+    /// The `dropItem` cause is a lightning bolt: the drop gets 20 ticks of
+    /// `invulnerableTime`, so the same bolt does not destroy it next tick.
+    pub lightning: bool,
+    /// 岩浆打碎的：`lavaHurt` 在 `hurtServer` 成功后接着放烧灼声，这是它的音高。
+    ///
+    /// Broken by lava: `lavaHurt` plays the burn sound after `hurtServer`
+    /// succeeds, at this pitch.
+    pub burn_pitch: Option<f32>,
+}
+
+impl CushionDrop {
+    fn of(cushion: &Cushion) -> Self {
+        Self {
+            color: cushion.color,
+            custom_name: cushion.base.custom_name.clone(),
+            silent: cushion.base.silent,
+            creative_breaker: false,
+            lightning: false,
+            burn_pitch: None,
+        }
+    }
 }
 
 /// `BlockAttachedEntity.tick` 的服务端部分（`Cushion` 的版本）。
@@ -315,10 +343,15 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     cushion.ticks_since_last_check = 0;
     let bounds = bounding_box(me.position);
+    if fluid_inside(me, ctx) {
+        return;
+    }
     // `tickAtCheckInterval`：碰到火就 `hurtServer(inFire, 1)`。
     // `tickAtCheckInterval`: touching fire runs `hurtServer(inFire, 1)`.
-    if !me.removed && in_fire(ctx.blocks(), bounds) {
-        break_from_tick(me, ctx);
+    if matches!(&me.kind, EntityKind::Cushion(c) if !c.base.invulnerable)
+        && in_fire(ctx.blocks(), bounds)
+    {
+        break_from_tick(me, ctx, None);
         return;
     }
     if me.removed || would_survive_at(ctx.blocks(), bounds) {
@@ -326,22 +359,61 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     // 站不住：`discard()` 再 `dropItem(level, null)`。
     // No longer supported: `discard()` then `dropItem(level, null)`.
-    break_from_tick(me, ctx);
+    break_from_tick(me, ctx, None);
+}
+
+/// 只检测坐垫所在格的流体，按流体效果的顺序熄火或灼伤。
+///
+/// Only the fluid in the cushion's own cell applies its contact effects.
+fn fluid_inside(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
+    let pos = BlockPos::containing(me.position);
+    let fluid = ctx.blocks().fluid_state(pos);
+    let Some(fluid_box) = super::item::fluid_box(ctx.blocks(), pos, fluid) else {
+        return false;
+    };
+    if !bounding_box(me.position).collided_along_vector(Vec3::default(), &[fluid_box]) {
+        return false;
+    }
+    let EntityKind::Cushion(cushion) = &mut me.kind else {
+        return false;
+    };
+    if fluid.is_tagged(fluid_tags::LAVA) {
+        cushion.base.ticks_frozen = 0;
+        // `igniteForSeconds(15)`。
+        me.remaining_fire_ticks = me.remaining_fire_ticks.max(300);
+        // `BlockAttachedEntity.hurtServer`：`Invulnerable` 挡住岩浆；没有来源实体，两道玩家门
+        // 和 `mobGriefing` 都不管。
+        // `BlockAttachedEntity.hurtServer`: `Invulnerable` blocks lava; there is no
+        // cause entity, so neither player gate nor `mobGriefing` applies.
+        if cushion.base.invulnerable || me.removed {
+            return false;
+        }
+        let silent = cushion.base.silent;
+        let burn_pitch = (!silent).then(|| 2.0 + me.random.next_float() * 0.4);
+        break_from_tick(me, ctx, burn_pitch);
+        return true;
+    }
+    if me.remaining_fire_ticks > 0 {
+        // 熄火声由世界直接播放，静音坐垫也听得到。
+        // The level plays this sound directly, including for silent cushions.
+        let pitch = 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4;
+        ctx.emit(Command::ProjectileExtinguished { pitch }, me);
+    }
+    me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);
+    false
 }
 
 /// tick 里的移除加掉落：发一条命令，串行阶段落地。
 ///
 /// Removal and drop from inside the tick, landed in the serial phase.
-fn break_from_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+fn break_from_tick(me: &mut Entity, ctx: &mut dyn EntityCtx, burn_pitch: Option<f32>) {
     let EntityKind::Cushion(cushion) = &me.kind else {
         return;
     };
     let drop = HangingDrop {
         kind: HangingDropKind::Cushion(CushionDrop {
-            color: cushion.color,
-            custom_name: cushion.base.custom_name.clone(),
-            silent: cushion.base.silent,
-            creative_breaker: false,
+            burn_pitch,
+            ..CushionDrop::of(cushion)
         }),
         position: me.position,
         pos: cushion.pos,
@@ -385,16 +457,31 @@ pub(crate) fn apply_drop(world: &mut crate::world::World, position: Vec3, drop: 
         speed: 0.05,
         count: 10,
     });
-    if !world.block_game_rules().entity_drops || drop.creative_breaker {
-        return;
+    if world.block_game_rules().entity_drops && !drop.creative_breaker {
+        let stack =
+            super::hanging::item_with_custom_name(item_of(drop.color), drop.custom_name.as_ref());
+        let spawned = world.spawn_at_location(position, stack);
+        // 闪电来源：`setInvulnerableTime(20)`，同一道闪电后面几刻劈不碎它。
+        // A lightning cause: `setInvulnerableTime(20)`, so the same bolt's later
+        // ticks cannot destroy it.
+        if let Some(uid) = spawned.filter(|_| drop.lightning) {
+            world.with_entity_mut(uid, &mut |item| {
+                if let EntityKind::Item(ground) = &mut item.kind {
+                    ground.invulnerable_time = 20;
+                }
+            });
+        }
     }
-    // 闪电来源时官方给掉落物 20 刻 `invulnerableTime`；Bamboo 的闪电不伤地上的物品，
-    // 这一步没有可见差别。
-    // Lightning gives the drop 20 ticks of `invulnerableTime`; Bamboo's lightning
-    // never hurts ground items, so it makes no visible difference.
-    let stack =
-        super::hanging::item_with_custom_name(item_of(drop.color), drop.custom_name.as_ref());
-    let _ = world.spawn_at_location(position, stack);
+    if let Some(pitch) = drop.burn_pitch {
+        world.play_sound(
+            position,
+            sounds::sound_event("minecraft:entity.generic.burn"),
+            sounds::NEUTRAL,
+            0.4,
+            pitch,
+            false,
+        );
+    }
 }
 
 /// `Cushion.hurtServer`（玩家的两道门由调用方先判）接 `BlockAttachedEntity.hurtServer`：
@@ -420,10 +507,8 @@ pub(crate) fn hurt(
         return false;
     }
     let drop = CushionDrop {
-        color: cushion.color,
-        custom_name: cushion.base.custom_name.clone(),
-        silent: cushion.base.silent,
         creative_breaker: source.creative_player,
+        ..CushionDrop::of(cushion)
     };
     let position = entity.position;
     entity.discard();
@@ -431,19 +516,17 @@ pub(crate) fn hurt(
     true
 }
 
-/// `Cushion.thunderHit`：没移除就 `kill` 再 `dropItem(闪电)`。
+/// 闪电直接打碎坐垫，非零推动也会打碎，只有前者保护掉落物。
 ///
-/// `Cushion.thunderHit`: when not removed, `kill` then `dropItem(lightning)`.
-pub(crate) fn thunder_hit(world: &mut crate::world::World, uid: EntityUid) {
+/// Lightning and nonzero pushes both break the seat. Lightning also protects its drop.
+pub(crate) fn break_and_drop(world: &mut crate::world::World, uid: EntityUid, lightning: bool) {
     let Some(mut entity) = world.take_entity_for_hanging(uid) else {
         return;
     };
     let drop = match &entity.kind {
         EntityKind::Cushion(cushion) if !entity.removed => Some(CushionDrop {
-            color: cushion.color,
-            custom_name: cushion.base.custom_name.clone(),
-            silent: cushion.base.silent,
-            creative_breaker: false,
+            lightning,
+            ..CushionDrop::of(cushion)
         }),
         _ => None,
     };
@@ -477,6 +560,119 @@ pub const ENTITY_TYPE: i32 = entity_type::CUSHION;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::{BlockTicks, Effect, World, testing::TestLevel};
+    use mc_bamboo_data::blocks;
+
+    #[test]
+    fn cushion_fluid_contact_and_fire_sounds() {
+        let position = Vec3::new(0.5, 64.0, 0.5);
+        for (block, silent, invulnerable, breaks, expected_sounds, fire) in [
+            (
+                blocks::LAVA,
+                false,
+                false,
+                true,
+                vec!["entity.cushion.break", "entity.generic.burn"],
+                0,
+            ),
+            (blocks::LAVA, true, false, true, vec![], 0),
+            (blocks::LAVA, false, true, false, vec![], 300),
+            (
+                blocks::WATER,
+                true,
+                false,
+                false,
+                vec!["entity.generic.extinguish_fire"],
+                0,
+            ),
+            (
+                blocks::FIRE,
+                false,
+                false,
+                true,
+                vec!["entity.cushion.break"],
+                0,
+            ),
+            (blocks::FIRE, false, true, false, vec![], 10),
+        ] {
+            let mut level = TestLevel::new();
+            level.set(
+                BlockPos::new(0, 63, 0),
+                BlockState(blocks::STONE).default_state(),
+            );
+            level.set(
+                BlockPos::containing(position),
+                BlockState(block).default_state(),
+            );
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut cushion = Entity::cushion(position, 4);
+            let EntityKind::Cushion(data) = &mut cushion.kind else {
+                unreachable!()
+            };
+            data.base.silent = silent;
+            data.base.invulnerable = invulnerable;
+            data.base.ticks_frozen = 80;
+            data.ticks_since_last_check = CHECK_INTERVAL;
+            cushion.remaining_fire_ticks = 10;
+            let uid = world.spawn_entity(cushion);
+            world.tick_entities();
+            let entity = world.entity(uid).filter(|e| !e.removed);
+            assert_eq!(entity.is_none(), breaks);
+            if let Some(entity) = entity {
+                assert_eq!(entity.remaining_fire_ticks, fire);
+                if block == blocks::LAVA {
+                    assert!(
+                        matches!(entity.kind, EntityKind::Cushion(c) if c.base.ticks_frozen == 0)
+                    );
+                }
+            }
+            let heard: Vec<_> = world
+                .into_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Sound { sound, .. } => Some(sound),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                heard,
+                expected_sounds
+                    .iter()
+                    .map(|name| i32::from(sounds::sound_event(&format!("minecraft:{name}"))))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn lightning_drop_survives_until_the_twentieth_tick() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let uid = world.spawn_entity(Entity::cushion(Vec3::new(0.5, 64.0, 0.5), 14));
+        break_and_drop(&mut world, uid, true);
+        let item = world
+            .live_entities()
+            .into_iter()
+            .find(|e| e.ground().is_some())
+            .unwrap();
+        let saved = crate::archive::write_entity(&item.clone().split()).unwrap();
+        let loaded = crate::archive::read_entity(&saved, item.id)
+            .unwrap()
+            .unwrap()
+            .into_entity();
+        assert_eq!(loaded.ground().unwrap().invulnerable_time, 20);
+        for left in (0..20).rev() {
+            world.tick_entities();
+            assert!(world.with_listed_entity_mut(item.id, &mut |entity| {
+                assert_eq!(entity.ground().unwrap().invulnerable_time, left);
+                entity.thunder_hit_item();
+                assert_eq!(entity.removed, left == 0);
+            }));
+        }
+    }
 
     #[test]
     fn items_and_colours_line_up() {

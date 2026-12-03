@@ -96,6 +96,12 @@ impl Default for ChestBoat {
 /// The full boat state used in the serial tick, mirroring the `Mob` pattern.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Boat {
+    /// 存档中已有的实体身份。 / Persistent identity of a loaded boat.
+    pub saved_uuid: Option<[u8; 16]>,
+    /// 当前或等待读档重连的牵引者。 / Attached or pending leash holder.
+    pub leash: Option<super::mob::leash::LeashData>,
+    /// 待同步的拴绳和音效事件。 / Pending leash and sound events.
+    pub events: Vec<super::mob::MobEvent>,
     /// 注册表实体类型 ID，决定木种、是不是竹筏、是不是运输船。
     pub entity_type: i32,
     /// 实体的可选自定义名。 / The entity's optional custom name.
@@ -159,6 +165,9 @@ impl Boat {
     pub fn new(entity_type: i32) -> Self {
         Self {
             entity_type,
+            saved_uuid: None,
+            leash: None,
+            events: Vec::new(),
             custom_name: None,
             custom_name_visible: false,
             passengers: Vec::new(),
@@ -214,6 +223,10 @@ impl Boat {
 /// The public snapshot other entities and the sync layer read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoatPublic {
+    /// 保存的身份，用于重连。 / Saved identity used to restore links.
+    pub saved_uuid: Option<[u8; 16]>,
+    /// 同步给新观察者的牵引者。 / Holder sent to newly tracking players.
+    pub leash_holder: Option<EntityUid>,
     pub entity_type: i32,
     /// 实体的可选自定义名。 / The entity's optional custom name.
     pub custom_name: Option<Tag>,
@@ -232,6 +245,8 @@ impl BoatPublic {
     /// 从完整状态取一份公开快照。
     pub fn of(boat: &Boat) -> Self {
         Self {
+            saved_uuid: boat.saved_uuid,
+            leash_holder: boat.leash.as_ref().and_then(|data| data.holder),
             entity_type: boat.entity_type,
             custom_name: boat.custom_name.clone(),
             custom_name_visible: boat.custom_name_visible,
@@ -497,6 +512,9 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     };
     // 把状态复制到局部：物理里要同时读方块视图、改位置和这份状态，绕开借用纠缠。
     let mut boat = (**boat_box).clone();
+    if boat.leash.is_some() {
+        super::mob::leash::tick_leash(me, &mut boat, ctx);
+    }
     let view = ctx.blocks();
 
     let had_status = boat.status_initialized;
@@ -586,10 +604,20 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // pushing share that list, so both pass this gate first.
     let view = ctx.blocks();
     let teams = super::mob::living::PushTeams::of_team(view, || {
-        view.entity_team(&crate::archive::entity_uuid(me.id).to_be_bytes())
+        view.entity_team(
+            &boat
+                .saved_uuid
+                .unwrap_or_else(|| crate::archive::entity_uuid(me.id).to_be_bytes()),
+        )
     });
     ctx.for_each_other_in(push_box, &mut |public| {
-        if public.removed
+        let pushable = match &public.kind {
+            KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
+            KindPublic::Mob(mob) => mob.is_alive() && mob.mob_type.is_pushable(),
+            _ => false,
+        };
+        if !pushable
+            || public.removed
             || boat.passengers.contains(&public.uid)
             || !teams.allows_entity(public, view)
         {
@@ -1179,6 +1207,7 @@ fn hurt_from_environment(boat: &mut Boat, me: &mut Entity, amount: f32, ctx: &mu
                 .cloned(),
         );
     }
+    super::mob::leash::drop_leash(me, boat, ctx);
     me.discard();
     for stack in stacks {
         ctx.emit(Command::DropItem { stack }, me);

@@ -429,11 +429,22 @@ impl Planner<'_> {
     }
 
     fn summon(&mut self, parsed: &ParsedCommand, source: source::Source) {
+        if parsed.get("entity").and_then(Value::as_str) == Some("minecraft:text_display")
+            && parsed
+                .get("nbt")
+                .and_then(Value::as_nbt)
+                .and_then(|tag| mc_bamboo_blocks::archive::field(tag, "text"))
+                .and_then(mc_bamboo_protocol::components::text::checked_display_text)
+                .is_some_and(|(_, dynamic)| dynamic)
+        {
+            self.fallback = true;
+            return;
+        }
         // NBT 里的 `Pos` 会覆盖命令的 `pos`（`nbt::load_into` 先读 `Pos`）。
         let pos = parsed
             .get("nbt")
             .and_then(Value::as_nbt)
-            .and_then(nbt_position)
+            .and_then(mc_bamboo_blocks::archive::entity::saved_position)
             .or_else(|| {
                 parsed
                     .get("pos")
@@ -572,7 +583,32 @@ impl Planner<'_> {
                 self.point(pos);
             }
         }
-        self.selectors_in(parsed.arguments.iter().map(|(_, value)| value), source);
+        let edits = !super::data::literal_words(parsed)
+            .iter()
+            .any(|word| word == "get");
+        for (key, value) in &parsed.arguments {
+            let Some(selector) = value.as_entity() else {
+                continue;
+            };
+            let candidates = self.note_candidates(source, selector);
+            if edits
+                && key == "target"
+                && candidates.iter().any(|candidate| {
+                    let select::Target::World(uid) = candidate.target else {
+                        return false;
+                    };
+                    self.islands
+                        .get(candidate.island)
+                        .and_then(|island| island.region.entities.public_at(uid))
+                        .is_some_and(|entity| {
+                            entity.kind.entity_type()
+                                == mc_bamboo_data::registries::entity_type::TEXT_DISPLAY
+                        })
+                })
+            {
+                self.fallback = true;
+            }
+        }
     }
 
     /// `/execute`：只读模拟整条链（计划 4.5.1 第 5 节）。链尾在每个分叉上依次
@@ -853,28 +889,4 @@ fn explicit_uuid(tag: &Tag) -> Option<[u8; 16]> {
         out[index * 4..index * 4 + 4].copy_from_slice(&(*word as u32).to_be_bytes());
     }
     Some(out)
-}
-
-/// NBT 里的 `Pos`（三个 double），和 `nbt::load_into` 读到的位置一致。
-fn nbt_position(tag: &Tag) -> Option<Vec3> {
-    let Tag::Compound(entries) = tag else {
-        return None;
-    };
-    let (_, Tag::List(values)) = entries.iter().find(|(key, _)| key == "Pos")? else {
-        return None;
-    };
-    if values.len() != 3 {
-        return None;
-    }
-    let mut axes = [0.0f64; 3];
-    for (index, value) in values.iter().enumerate() {
-        match value {
-            Tag::Double(number) => axes[index] = *number,
-            Tag::Float(number) => axes[index] = f64::from(*number),
-            Tag::Int(number) => axes[index] = f64::from(*number),
-            _ => return None,
-        }
-        axes[index] = axes[index].clamp(-3.000_051_2e7, 3.000_051_2e7);
-    }
-    Some(Vec3::new(axes[0], axes[1], axes[2]))
 }

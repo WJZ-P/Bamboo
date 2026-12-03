@@ -2,7 +2,7 @@
 //!
 //! 装饰器看到的原木、树叶、树根列表，是把对应的 `HashSet` 拷成列表后按 Y 稳定排序
 //! 得到的（`TreeDecorator.Context` 的构造器），所以同一高度内的顺序就是 `HashSet` 的
-//! 迭代顺序，见 [`super::java_set`]。注意 `trunkSetter` 也记下了树干正下方那块泥土，
+//! 迭代顺序，见 [`crate::feature::java_set`]。注意 `trunkSetter` 也记下了树干正下方那块泥土，
 //! 它在原木列表里排第一个，官方的 `logs.getFirst()` 取到的就是它。
 //!
 //! The `TreeDecorator` subclasses, each translated line by line from official 26.3
@@ -10,7 +10,7 @@
 //!
 //! The log, leaf and root lists a decorator sees are the matching `HashSet`s copied
 //! into lists and stable-sorted by Y (the `TreeDecorator.Context` constructor), so the
-//! order within one height is the `HashSet` iteration order, see [`super::java_set`].
+//! order within one height is the `HashSet` iteration order, see [`crate::feature::java_set`].
 //! Note that `trunkSetter` also records the dirt block below the trunk; it comes first
 //! in the log list and is what official `logs.getFirst()` returns.
 //!
@@ -416,7 +416,7 @@ impl<'r, 'a, 'w> Context<'r, 'a, 'w> {
     ) -> Self {
         // `sort_by_key` 是稳定排序，和 fastutil `ObjectArrayList.sort` 一样。
         // `sort_by_key` is stable, like fastutil's `ObjectArrayList.sort`.
-        let sorted = |set: &super::java_set::JavaHashSet| {
+        let sorted = |set: &super::JavaPosSet| {
             let mut list: Vec<Pos> = set.iter().collect();
             list.sort_by_key(|pos| pos.1);
             list

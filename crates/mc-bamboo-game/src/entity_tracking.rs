@@ -209,16 +209,14 @@ impl EntityTracking {
     ///
     /// Recipients of `Level.broadcastEntityEvent`: only the players tracking
     /// this entity. Empty when the entity has no tracking entry yet.
-    /// `/data` 改写了展示实体：下一次同步强制带上插值开始（index 8）。
+    /// `/data` 改写了展示实体：下一次同步强制带上读档必定置脏的项（插值开始，物品展示实体
+    /// 还有物品）。
     ///
-    /// `/data` rewrote a display: the next sync forces the interpolation start.
-    pub fn force_interpolation_start(
-        &mut self,
-        id: i32,
-        data: &mc_bamboo_blocks::entity::decor::Decor,
-    ) {
+    /// `/data` rewrote a display: the next sync forces the items a reload always
+    /// dirties (the interpolation start, and an item display's item).
+    pub fn force_reload_dirty(&mut self, id: i32, data: &mc_bamboo_blocks::entity::decor::Decor) {
         if let Some(tracked) = self.tracked.get_mut(&id) {
-            tracked.force_interpolation_start(data);
+            tracked.force_reload_dirty(data);
         }
     }
 
@@ -432,34 +430,31 @@ impl TrackedEntity {
         }
     }
 
-    /// 装饰实体的数据和上一次算元数据时是不是同一份；不是时记下这一份。
+    /// 比较并记住装饰实体的共享数据。静止时只比指针，数据换过才检查爆炸推动。
     ///
-    /// Whether a decor entity's data is the same as when metadata was last
-    /// computed; records the new one otherwise.
-    fn decor_unchanged(&mut self, snapshot: &Snapshot<'_>) -> bool {
+    /// Compare and remember the shared decor data. Idle entities only compare pointers.
+    fn decor_changes(&mut self, snapshot: &Snapshot<'_>) -> (bool, bool) {
         let KindData::Decor(data) = snapshot.data else {
-            return false;
+            return (true, false);
         };
-        if self
-            .last_decor
-            .as_ref()
-            .is_some_and(|last| std::sync::Arc::ptr_eq(last, data))
-        {
-            return true;
+        if let Some(last) = &self.last_decor {
+            if std::sync::Arc::ptr_eq(last, data) {
+                return (false, false);
+            }
+            let pushed = last.push_generation != data.push_generation;
+            self.last_decor = Some(std::sync::Arc::clone(data));
+            return (true, pushed);
         }
         self.last_decor = Some(std::sync::Arc::clone(data));
-        false
+        (true, false)
     }
 
-    /// 展示实体被 `/data` 改过以后：官方读档时插值开始（index 8）总是强制置脏。
+    /// 展示实体被 `/data` 改过以后：官方读档必定置脏的项（见 [`decor::forced_on_reload`]）。
     ///
-    /// After `/data` rewrote a display: loading always forces the interpolation
-    /// start (index 8) dirty.
-    pub(crate) fn force_interpolation_start(
-        &mut self,
-        data: &mc_bamboo_blocks::entity::decor::Decor,
-    ) {
-        if let Some(forced) = decor::forced_interpolation_start(data) {
+    /// After `/data` rewrote a display: the items a reload always dirties (see
+    /// [`decor::forced_on_reload`]).
+    pub(crate) fn force_reload_dirty(&mut self, data: &mc_bamboo_blocks::entity::decor::Decor) {
+        for forced in decor::forced_on_reload(data) {
             self.pending_dirty
                 .retain(|item| item.index() != forced.index());
             self.pending_dirty.push(forced);
@@ -594,13 +589,17 @@ impl TrackedEntity {
             {
                 out.put(&packet);
             }
-            // `sendPairingData`：拴着就发 `set_entity_link`，客户端才画得出绳子。
-            if let Some(holder) = mob.leash_holder {
-                out.put(&mc_bamboo_protocol::packet::play::SetEntityLink {
-                    source_id: snapshot.id,
-                    dest_id: holder,
-                });
-            }
+        }
+        let holder = match &snapshot.data {
+            KindData::Mob(mob) => mob.leash_holder,
+            KindData::Boat(boat) => boat.leash_holder,
+            _ => None,
+        };
+        if let Some(dest_id) = holder {
+            out.put(&mc_bamboo_protocol::packet::play::SetEntityLink {
+                source_id: snapshot.id,
+                dest_id,
+            });
         }
         // 官方 `sendPairingData` 最后两句：自己有乘客就发自己的名单，自己在骑就发
         // 载具的名单（乘客那一侧客户端才知道自己挂在谁身上）。
@@ -652,7 +651,9 @@ impl TrackedEntity {
         // 装饰实体的数据没换过就不重算：几千个全息字静止时这一步接近零开销。
         // Unchanged decor data is not recomputed, keeping thousands of idle
         // holograms close to free.
-        let data = (!self.decor_unchanged(snapshot)).then(|| snapshot.data.pairing_values());
+        let (recompute_data, pushed) = self.decor_changes(snapshot);
+        let needs_sync = needs_sync || pushed;
+        let data = recompute_data.then(|| snapshot.data.pairing_values());
         let changed = data.as_ref().is_some_and(|data| *data != self.last_data);
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 每 10 刻（含第 0 刻）先发一次
         // 脏元数据（`sendDirtyEntityData`），再进入移动/朝向判定分支。
@@ -1419,6 +1420,7 @@ impl<'a> KindData<'a> {
     fn stable_uuid(&self) -> Option<[u8; 16]> {
         match self {
             Self::Mob(mob) => Some(mob.uuid),
+            Self::Boat(boat) => boat.saved_uuid,
             Self::Arrow(arrow) => Some(arrow.uuid),
             Self::LlamaSpit(spit) => Some(spit.uuid),
             Self::Egg(egg) => Some(egg.uuid),

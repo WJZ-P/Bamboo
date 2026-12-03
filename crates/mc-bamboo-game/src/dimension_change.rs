@@ -174,6 +174,8 @@ pub(crate) struct DimensionRequest {
     pub(crate) player: PlayerId,
     pub(crate) to: DimId,
     pub(crate) target: TransitTarget,
+    /// 这次请求来自旁观者点门。 / The request came from a spectator clicking a portal.
+    pub(crate) spectator_use: bool,
 }
 
 /// 岛上记下一次换维度请求（命令、重生）。玩家照常留在这个岛上，直到主控在刻尾搬他。
@@ -181,9 +183,24 @@ pub(crate) struct DimensionRequest {
 /// Record a dimension-change request on the island (commands, respawn). The
 /// player stays on this island until the master moves them at the tick tail.
 pub(crate) fn request(region: &mut Region, player: PlayerId, to: DimId, target: TransitTarget) {
-    region
-        .dimension_requests
-        .push(DimensionRequest { player, to, target });
+    request_portal(region, player, to, target, false);
+}
+
+/// 右键过门时要在查到出口后切回镜头，失败时回提示。
+/// A spectator click resets the camera on success and reports a missing destination.
+pub(crate) fn request_portal(
+    region: &mut Region,
+    player: PlayerId,
+    to: DimId,
+    target: TransitTarget,
+    spectator_use: bool,
+) {
+    region.dimension_requests.push(DimensionRequest {
+        player,
+        to,
+        target,
+        spectator_use,
+    });
 }
 
 /// 离开源维度（还在源岛上）：官方 `removeVehicle` 和 `removePlayerImmediately(CHANGED_DIMENSION)`

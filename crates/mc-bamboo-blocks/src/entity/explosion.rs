@@ -970,6 +970,8 @@ fn hurt_living_by_explosion_with_source(
             // `Entity.push(Vec3)` sets `needsSync` so the velocity is sent.
             if let Some(mob) = entity.kind.mob_mut() {
                 mob.hurt_marked = true;
+            } else if let Some(decor) = entity.decor_mut() {
+                decor.push_generation = decor.push_generation.wrapping_add(1);
             }
         });
     }
@@ -1068,18 +1070,61 @@ fn blast_source_team(world: &World, source: Option<&EntityPublic>) -> Option<u32
     source.and_then(|entity| public_team(entity, world))
 }
 
-/// 一头生物在爆炸里的伤害和击退，顺手把伤害落地（共用一份 damage source）。
-/// 伤害还要过 `source.doTeamsAllowDamage(entity)`；击退照样给。
+/// 生物和装饰实体共用脚底距离、眼睛方向和方块曝光度。
 ///
-/// Damage and knockback for one mob, applying the damage too. Damage additionally
-/// needs `source.doTeamsAllowDamage(entity)`; knockback is still applied.
+/// Mobs and decor share the foot distance, eye direction and block exposure.
 fn blast_entity(world: &mut World, blast: Blast, id: i32) -> Option<Vec3> {
-    let (amount, knock, target_team) =
-        mob_blast(world, id, blast.center, blast.double_radius, blast.area)?;
-    if blast.damages_entities && world.teams_allow_damage(blast.source_team, target_team) {
-        world.hurt_mob(id, blast.damage, amount);
+    let entity = world.entity(id)?;
+    let wind_burst_seat = matches!(entity.kind, EntityKind::Cushion(_))
+        && !blast.damages_entities
+        && blast.damage.kind == DamageKind::Explosion
+        && world.block_game_rules().mob_griefing;
+    if !wind_burst_seat && !matches!(entity.kind, EntityKind::Mob(_) | EntityKind::Decor(_)) {
+        return None;
     }
-    Some(knock.scale(f64::from(blast.knockback_multiplier)))
+    let bounds = entity.bounding_box();
+    if entity.removed || !bounds.intersects(blast.area) {
+        return None;
+    }
+    let dist = entity.position.distance_to_sqr(blast.center).sqrt() / blast.double_radius;
+    if dist > 1.0 {
+        return None;
+    }
+    let exposure = crate::entity::item::seen_percent_of(
+        world,
+        blast.center,
+        bounds,
+        entity.collision_context(),
+    );
+    let mut power = (1.0 - dist) * f64::from(exposure) * f64::from(blast.knockback_multiplier);
+    if let EntityKind::Mob(mob) = &entity.kind {
+        power *= 1.0
+            - mob
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::EXPLOSION_KNOCKBACK_RESISTANCE);
+        if blast.damages_entities
+            && world.teams_allow_damage(blast.source_team, mob_team(mob, world))
+        {
+            world.hurt_mob(
+                id,
+                blast.damage,
+                blast_damage(dist, exposure, blast.double_radius),
+            );
+        }
+    }
+    let direction = entity
+        .position
+        .add(Vec3::new(0.0, f64::from(entity.eye_height()), 0.0))
+        .subtract(blast.center)
+        .normalize();
+    let knock = direction.scale(power);
+    if wind_burst_seat {
+        if knock.length_sqr() > 0.0 {
+            super::cushion::break_and_drop(world, id, false);
+        }
+        return None;
+    }
+    Some(knock)
 }
 
 fn blast_player(
@@ -1094,46 +1139,6 @@ fn blast_player(
         world.hurt_player_from_mob(player.uid, blast.damage, amount, source);
     }
     Some(knock.scale(f64::from(blast.knockback_multiplier)))
-}
-
-/// 一头生物在爆炸里受的伤害、被推开的速度和它的队伍（`Entity.getTeam()`）；
-/// 不在范围里返回 `None`。
-///
-/// The damage, push and team (`Entity.getTeam()`) one mob takes from a blast, or
-/// `None` when out of range.
-fn mob_blast(
-    world: &World,
-    id: i32,
-    center: Vec3,
-    double_radius: f64,
-    area: Aabb,
-) -> Option<(f32, Vec3, Option<u32>)> {
-    let entity = world.entity(id)?;
-    let EntityKind::Mob(mob) = &entity.kind else {
-        return None;
-    };
-    let bounds = entity.bounding_box();
-    if entity.removed || !bounds.intersects(area) {
-        return None;
-    }
-    let dist = entity.position.distance_to_sqr(center).sqrt() / double_radius;
-    if dist > 1.0 {
-        return None;
-    }
-    let eye = Vec3::new(
-        entity.position.x,
-        entity.position.y + f64::from(mob.eye_height),
-        entity.position.z,
-    );
-    let exposure =
-        crate::entity::item::seen_percent_of(world, center, bounds, entity.collision_context());
-    let resistance = mob
-        .attributes
-        .value(mc_bamboo_data::registries::attribute::EXPLOSION_KNOCKBACK_RESISTANCE);
-    let push = (1.0 - dist) * f64::from(exposure) * (1.0 - resistance);
-    let knock = eye.subtract(center).normalize().scale(push);
-    let team = mob_team(mob, world);
-    Some((blast_damage(dist, exposure, double_radius), knock, team))
 }
 
 /// 一名玩家在爆炸里受的伤害和击退向量。旁观者和死人不算（`EntitySelector.NO_SPECTATORS`）。
@@ -1576,6 +1581,62 @@ mod wind_charge_tests {
     use super::*;
     use crate::{BlockTicks, entity::Entity, testing::TestLevel};
     use mc_bamboo_data::blocks;
+
+    #[test]
+    fn nonzero_blast_push_breaks_even_an_invulnerable_cushion() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let center = Vec3::new(0.0, 64.0, 0.0);
+        for wind_burst in [false, true] {
+            let mut seat = Entity::cushion(Vec3::new(2.0, 64.0, 0.0), 14);
+            let EntityKind::Cushion(c) = &mut seat.kind else {
+                unreachable!()
+            };
+            c.base.invulnerable = true;
+            let uid = world.spawn_entity(seat);
+            if wind_burst {
+                world.explode_wind_burst(center, 1.0, 1.5);
+                assert!(world.entity(uid).is_some());
+                world.explode_wind_burst(center, 1.5, 1.5);
+            } else {
+                crate::entity::hanging::hurt_hanging_by_explosion(
+                    &mut world, center, 1.0, false, false,
+                );
+                assert!(world.entity(uid).is_some());
+                crate::entity::hanging::hurt_hanging_by_explosion(
+                    &mut world, center, 1.5, false, false,
+                );
+            }
+            assert!(world.entity(uid).is_none());
+        }
+    }
+
+    #[test]
+    fn explosion_pushes_idle_displays_interactions_and_markers_without_moving_them() {
+        use mc_bamboo_data::registries::entity_type as types;
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let position = Vec3::new(2.0, 64.0, 0.0);
+        for kind in [
+            types::TEXT_DISPLAY,
+            types::BLOCK_DISPLAY,
+            types::ITEM_DISPLAY,
+            types::INTERACTION,
+            types::MARKER,
+        ] {
+            let entity = Entity::decor(kind, position).unwrap();
+            let center = Vec3::new(0.0, position.y + f64::from(entity.eye_height()), 0.0);
+            let power = 1.0 - position.distance_to_sqr(center).sqrt() / 4.0;
+            let id = world.spawn_entity(entity);
+            world.explode_wind_burst(center, 2.0, 1.5);
+            world.tick_entities();
+            let after = world.entity(id).unwrap();
+            assert_eq!(after.position, position);
+            assert_eq!(after.delta, Vec3::new(power * 1.5, 0.0, 0.0));
+        }
+    }
 
     /// TRIGGER 爆炸不伤生物、不破坏方块，但把生物推开；方块仍在世界里。
     #[test]

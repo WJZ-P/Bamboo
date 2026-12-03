@@ -59,7 +59,6 @@ pub(crate) struct CarriedSave {
     equipment_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     seen_credits: bool,
     previous_game_type: Option<i32>,
-    warden_spawn_tracker: mc_bamboo_storage::player_data::WardenSpawnTracker,
     spawn_extra_particles_on_fall: bool,
 }
 
@@ -85,7 +84,6 @@ impl CarriedSave {
             equipment_preserved: data.equipment.preserved.clone(),
             seen_credits: data.seen_credits,
             previous_game_type: data.previous_game_type,
-            warden_spawn_tracker: data.warden_spawn_tracker,
             spawn_extra_particles_on_fall: data.spawn_extra_particles_on_fall,
         }
     }
@@ -98,7 +96,6 @@ impl CarriedSave {
             .clone_from(&self.equipment_preserved);
         data.seen_credits = self.seen_credits;
         data.previous_game_type = self.previous_game_type;
-        data.warden_spawn_tracker = self.warden_spawn_tracker;
         data.spawn_extra_particles_on_fall = self.spawn_extra_particles_on_fall;
     }
 }
@@ -122,6 +119,11 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         score: player.score,
     });
     player.carried_save.write(&mut data);
+    data.warden_spawn_tracker = mc_bamboo_storage::player_data::WardenSpawnTracker {
+        ticks_since_last_warning: player.warden_spawn_tracker.ticks_since_last_warning,
+        warning_level: player.warden_spawn_tracker.warning_level,
+        cooldown_ticks: player.warden_spawn_tracker.cooldown_ticks,
+    };
     data.tags.clone_from(&player.tags);
     // `ServerPlayer.addAdditionalSaveData`：总是写 `recipeBook`。
     // `ServerPlayer.addAdditionalSaveData`: `recipeBook` is always written.
@@ -254,6 +256,11 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         .map(mc_bamboo_blocks::entity::mob::nbt::read_effects_tag)
         .unwrap_or_default();
     player.carried_save = CarriedSave::of(data);
+    player.warden_spawn_tracker = mc_bamboo_blocks::behaviour::misc::warden::WardenSpawnTracker {
+        ticks_since_last_warning: data.warden_spawn_tracker.ticks_since_last_warning,
+        warning_level: data.warden_spawn_tracker.warning_level,
+        cooldown_ticks: data.warden_spawn_tracker.cooldown_ticks,
+    };
     // `LivingEntity.readAdditionalSaveData` 的 `locator_bar_icon`：Bamboo 不改它，原样跟着
     // `preserved` 写回；这里只读出来给定位栏用。
     // The `locator_bar_icon` of `LivingEntity.readAdditionalSaveData`: Bamboo never

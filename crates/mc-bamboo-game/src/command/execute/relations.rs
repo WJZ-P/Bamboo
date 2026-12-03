@@ -46,6 +46,7 @@ fn world_relation(region: &Region, uid: i32, relation: &str) -> Option<Target> {
                 .filter(|target| matches!(target, Target::Player(_)));
         }
         (KindPublic::Mob(_), "controller") => mob_controller(region, uid)?,
+        (KindPublic::Boat(boat), "leasher") => boat.leash_holder?,
         (KindPublic::Mob(mob), "leasher") => mob.leash_holder?,
         (KindPublic::Mob(mob), "target") => match mob.mob_type {
             MobType::Axolotl
