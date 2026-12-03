@@ -1595,21 +1595,33 @@ fn a_dispenser_spawns_a_mob_from_the_spawn_egg_and_posts_entity_place() {
             .all(|entity| entity.kind.mob().is_none())
     );
 
-    // 组件里的类型在 Bamboo 里没有建模：`spawn` 返回 null，物品留着。
+    let stack_for = |kind| {
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            kinds::ENTITY_DATA,
+            PatchEntry::Set(ComponentValue::EntityData(TypedEntityData {
+                kind,
+                tag: Vec::new(),
+            })),
+        );
+        let (added, removed) = patch.to_opaque();
+        let mut stack = ItemStack::new(items::ZOMBIE_SPAWN_EGG, 1);
+        stack.added = added;
+        stack.removed = removed;
+        stack
+    };
     let mut level = TestLevel::new();
-    let mut patch = ComponentPatch::new();
-    patch.put(
-        kinds::ENTITY_DATA,
-        PatchEntry::Set(ComponentValue::EntityData(TypedEntityData {
-            kind: entity_type::GIANT,
-            tag: Vec::new(),
-        })),
+    let giant = fire_one(&mut level, Direction::East, stack_for(entity_type::GIANT));
+    assert!(giant.left.is_empty());
+    let spawned = level.entities();
+    assert_eq!(spawned.len(), 1);
+    assert_eq!(
+        spawned.iter().next().unwrap().kind.mob().unwrap().mob_type,
+        crate::entity::mob::MobType::Giant
     );
-    let (added, removed) = patch.to_opaque();
-    let mut stack = ItemStack::new(items::ZOMBIE_SPAWN_EGG, 1);
-    stack.added = added;
-    stack.removed = removed;
-    let unknown = fire_one(&mut level, Direction::East, stack);
+
+    let mut level = TestLevel::new();
+    let unknown = fire_one(&mut level, Direction::East, stack_for(entity_type::PLAYER));
     assert_eq!(unknown.left.count, 1);
     assert!(
         level
