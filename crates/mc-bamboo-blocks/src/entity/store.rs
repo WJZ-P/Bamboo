@@ -1415,6 +1415,7 @@ pub struct EntityStore {
     index: BTreeMap<EntityUid, usize>,
     /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
     taken: BTreeMap<EntityUid, TakenSlot>,
+    pending_forgiveness: Vec<(EntityUid, super::mob::neutral::PlayerDeath)>,
     free: Vec<usize>,
     grid: HashMap<(i32, i32, i32), SectionRows, SectionHasherBuilder>,
     /// 按所在区块（`EntityPublic::chunk_position`）的子索引：区块 → uid 升序的集合，和
@@ -1491,6 +1492,7 @@ impl Default for EntityStore {
             slots: Vec::new(),
             index: BTreeMap::new(),
             taken: BTreeMap::new(),
+            pending_forgiveness: Vec::new(),
             free: Vec::new(),
             grid: HashMap::with_hasher(SectionHasherBuilder),
             by_chunk: HashMap::new(),
@@ -2702,9 +2704,30 @@ impl EntityStore {
         Some(entity)
     }
 
+    /// 为精确驱动正在 tick 的攻击者保留玩家死亡通知。
+    /// Retain a death notification for an attacker checked out by the precise driver.
+    pub fn notify_active_attacker(
+        &mut self,
+        uid: EntityUid,
+        death: super::mob::neutral::PlayerDeath,
+    ) {
+        if self.taken.contains_key(&uid) {
+            self.pending_forgiveness.push((uid, death));
+        }
+    }
+
     /// 放回 tick 过的行，占回原来的槽位并原地刷新保留下来的公开数据缓冲。
-    pub fn put(&mut self, entity: Entity) {
+    pub fn put(&mut self, mut entity: Entity) {
         let uid = entity.id;
+        if !self.pending_forgiveness.is_empty() {
+            self.pending_forgiveness.retain(|(attacker, death)| {
+                if *attacker != uid {
+                    return true;
+                }
+                entity.with_mob(|me, mob| death.forgive(me, mob));
+                false
+            });
+        }
         let (row, mob_public) = match self.taken.remove(&uid) {
             Some(slot) => (slot.row, slot.mob_public),
             None => (self.allocate_slot(), None),

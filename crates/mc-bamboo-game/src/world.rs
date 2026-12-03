@@ -4753,6 +4753,16 @@ impl World {
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
     /// the frames of global changes fan out through every borrowed player.
     fn hand_back_island(&mut self, id: mc_bamboo_world::director::RegionId) {
+        if let Some(island) = self.islands.get_mut(id)
+            && !island.region.neutral_deaths.is_empty()
+        {
+            let deaths = std::mem::take(&mut island.region.neutral_deaths);
+            if self.islands.several() {
+                for death in deaths {
+                    self.master.host.of(id).post_neutral_death(id, death);
+                }
+            }
+        }
         self.route_thrown_pickups(id);
         // 分离驱动下岛这一刻开头收信产生的回执交给 Director；齐步下回执当场就给了。
         // Under the detached drive, feed the acks from this tick's mail to the

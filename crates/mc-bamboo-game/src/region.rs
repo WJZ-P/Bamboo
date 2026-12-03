@@ -249,6 +249,8 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 等主控转给附近岛的玩家死亡通知。 / Player deaths to forward to nearby islands.
+    pub(crate) neutral_deaths: Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
     /// 源岛已记录拾取者和物品，等主控按投掷者 UUID 投递。
     /// Pickup payloads recorded on this island, awaiting delivery by thrower UUID.
     pub(crate) remote_pickups: Vec<(uuid::Uuid, serde_json::Value)>,
@@ -637,6 +639,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            neutral_deaths: Vec::new(),
             remote_pickups: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
@@ -951,6 +954,7 @@ impl Region {
             dimension_requests: &mut self.dimension_requests,
             sound_seeds: &self.sound_seed_generator,
             rules: &self.global.rules,
+            neutral_deaths: &mut self.neutral_deaths,
             pending_triggers: &mut self.pending_triggers,
         });
         let level = RegionLevel {

@@ -4082,6 +4082,24 @@ impl Report {
                     });
                 }
             }
+            if index == 3 && case.name.starts_with("wolf_forgive_") {
+                for (i, &uid) in ids.iter().enumerate() {
+                    let uuid = level.players[usize::from(i == 2)].uuid;
+                    level.entities.with_mut(uid, |entity| {
+                        entity.with_mob(|_, mob| {
+                            mob.wolf.anger_end_time = 800;
+                            mob.wolf.angry_at = uuid;
+                        });
+                    });
+                }
+                let game = level.game.as_mut().unwrap();
+                game.kill_with_entities(
+                    case.players[0].id,
+                    &mut level.entities,
+                    case.name.ends_with("_on"),
+                );
+                level.players = game.views();
+            }
             if let Some(game) = level.game.as_mut() {
                 game.tick_cooldowns();
                 if let Some(player) = case.players.first() {

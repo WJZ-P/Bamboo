@@ -631,6 +631,7 @@ impl Region {
             chunk_observers,
             links,
             pending_triggers: Vec::new(),
+            neutral_deaths: Vec::new(),
             remote_pickups: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
@@ -925,6 +926,7 @@ impl Region {
             cat_spawner: _,
             village_siege: _,
             pending_triggers,
+            neutral_deaths,
             remote_pickups,
             dimension_requests,
             dimension_departures,
@@ -960,6 +962,7 @@ impl Region {
         self.block_change_stamp
             .set(self.block_change_stamp.get().wrapping_add(1));
         self.pending_triggers.extend(pending_triggers);
+        self.neutral_deaths.extend(neutral_deaths);
         self.remote_pickups.extend(remote_pickups);
         self.dimension_requests.extend(dimension_requests);
         self.dimension_departures.extend(dimension_departures);

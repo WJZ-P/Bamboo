@@ -4271,6 +4271,17 @@ public final class MobOracle {
                 wolves.hurts.add(new double[] {5, 0, 1.0, 0});
                 scenes.add(wolves);
             }
+            for (boolean enabled : List.of(false, true)) {
+                Scene deaths = new Scene("wolf_forgive_" + (enabled ? "on" : "off")).ticks(8).difficulty(2);
+                deaths.realPlayers = true;
+                Scenes.ground(deaths, 40);
+                deaths.player(0.9, 64, 0.5, Items.AIR);
+                deaths.player(-20, 64, 0.5, Items.AIR);
+                deaths.mob(8, 33.1, 64, 0.5, 0, 81L, 0);
+                deaths.mob(8, 34.1, 64, 0.5, 0, 82L, 0);
+                deaths.mob(8, 20.5, 64, 0.5, 0, 83L, 0);
+                scenes.add(deaths);
+            }
             Scene wet = new Scene("wolf_wet").ticks(400);
             Scenes.ground(wet, 10);
             wet.fill(-1, 63, -1, 1, 63, 1, Scenes.WATER);
@@ -7524,6 +7535,7 @@ public final class MobOracle {
         // 只有名字以 `_no_grief` 结尾的场景关掉 `mobGriefing`，每个场景都重设一次。
         // Only scenes named `*_no_grief` turn `mobGriefing` off; every scene resets it.
         setRule(official, GameRules.MOB_GRIEFING, !scene.name.endsWith("_no_grief"));
+        setRule(official, GameRules.FORGIVE_DEAD_PLAYERS, !scene.name.equals("wolf_forgive_off"));
         setRule(official, GameRules.UNIVERSAL_ANGER, scene.name.endsWith("_universal_on"));
         if (scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
                 || scene.name.startsWith("polar_bear_fight_")
@@ -27269,6 +27281,19 @@ public final class MobOracle {
                 level.clock = scene.clockStart + tick;
                 official.attributes.invalidateTickCache();
                 level.updateSkyBrightness();
+            }
+            if (tick == 3 && scene.name.startsWith("wolf_forgive_")) {
+                for (int i = 0; i < mobs.size(); i++) {
+                    var neutral = (net.minecraft.world.entity.NeutralMob) mobs.get(i);
+                    neutral.setPersistentAngerEndTime(800);
+                    neutral.setPersistentAngerTarget(net.minecraft.world.entity.EntityReference.of(players.get(i == 2 ? 1 : 0)));
+                }
+                players.get(0).hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE);
+                for (int i = 0; i < mobs.size(); i++) {
+                    var neutral = (net.minecraft.world.entity.NeutralMob) mobs.get(i);
+                    if ((neutral.getPersistentAngerTarget() == null) != (i == 0 && scene.name.endsWith("_on")))
+                        throw new AssertionError(scene.name + " wolf " + i);
+                }
             }
             if (scene.name.startsWith("zombie_inhabited_")) {
                 incrementInhabitedTime(level, players);

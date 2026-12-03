@@ -17,6 +17,77 @@ use crate::entity::{
     ctx::{BlockView, Command, EntityCtx, PlayerView},
 };
 
+/// 同一维度内玩家死亡的位置和持久身份。
+/// The location and persistent identity of a player dying in this dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerDeath {
+    /// 死亡那一刻所在的方块。 / Block occupied at the instant of death.
+    pub pos: mc_bamboo_core::BlockPos,
+    /// 死者的 UUID。 / UUID of the deceased.
+    pub uuid: [u8; 16],
+}
+
+impl PlayerDeath {
+    /// `ServerPlayer.tellNeutralMobsThatIDied` 使用单位方块盒。
+    /// The unit block box used by `ServerPlayer.tellNeutralMobsThatIDied`.
+    pub fn area(self) -> mc_bamboo_core::Aabb {
+        mc_bamboo_core::Aabb::new(0., 0., 0., 1., 1., 1.)
+            .at(self.pos)
+            .inflate(32., 10., 32.)
+    }
+
+    /// 只访问空间索引命中的六类生物，只重写记着死者的行。
+    /// Visit the six indexed neutral types and rewrite only rows remembering this player.
+    pub fn notify(self, store: &mut crate::entity::Entities) {
+        use super::MobType::*;
+        use crate::entity::store::KindState;
+        let types =
+            [Bee, IronGolem, PolarBear, Wolf, Enderman, ZombifiedPiglin].map(|t| t.entity_type());
+        let mut targets = Vec::new();
+        store.for_each_of_types_in(self.area(), &types, &mut |entity| {
+            if !entity.removed
+                && let Some(row) = store.row_of(entity.uid).and_then(|i| store.row_at(i))
+                && let KindState::Mob(mob) = &row.state.kind
+                && persistent_target(mob) == Some(self.uuid)
+            {
+                targets.push(entity.uid);
+            }
+        });
+        for uid in targets {
+            store.with_mut(uid, |entity| {
+                entity.with_mob(|me, mob| self.forgive(me, mob));
+            });
+        }
+    }
+
+    /// 正在攻击玩家的生物可能暂时借出了实体表。
+    /// The mob attacking the player may be checked out of the entity store.
+    pub(in crate::entity) fn forgive(self, me: &mut Entity, mob: &mut Mob) {
+        if persistent_target(mob) != Some(self.uuid) {
+            return;
+        }
+        match mob.mob_type {
+            super::MobType::Enderman => super::enderman::stop_being_angry(me, mob),
+            super::MobType::Wolf => super::wolf::stop_being_angry(me, mob),
+            _ => {
+                stop_being_angry(mob);
+                if mob.mob_type == super::MobType::Bee {
+                    mob.bee.anger_end_time = NO_ANGER_END_TIME;
+                }
+            }
+        }
+        mob.last_hurt_by_mob_timestamp = me.tick_count;
+    }
+}
+
+fn persistent_target(mob: &Mob) -> Option<[u8; 16]> {
+    match mob.mob_type {
+        super::MobType::Enderman => mob.enderman.angry_at,
+        super::MobType::Wolf => mob.wolf.angry_at,
+        _ => mob.anger.target,
+    }
+}
+
 /// `NeutralMob.NO_ANGER_END_TIME`。
 const NO_ANGER_END_TIME: i64 = -1;
 

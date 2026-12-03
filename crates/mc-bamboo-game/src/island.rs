@@ -2344,6 +2344,7 @@ pub(crate) struct SaveReport {
 ///
 /// One letter the master posts to an island, taken in posting order.
 pub(crate) enum Posted {
+    NeutralDeath(mc_bamboo_blocks::entity::mob::neutral::PlayerDeath),
     Deliver {
         pos: ChunkPos,
         generation: u64,
@@ -2602,6 +2603,7 @@ impl ChunkMailbox {
     pub(crate) fn receive(&mut self, region: &mut Region, posted: &mut Vec<Posted>) {
         for letter in posted.drain(..) {
             match letter {
+                Posted::NeutralDeath(death) => death.notify(&mut region.entities),
                 Posted::Deliver {
                     pos,
                     generation,
