@@ -12,9 +12,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.List;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.Consumer;
 import net.minecraft.SharedConstants;
@@ -112,6 +113,10 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.entity.ChunkEntities;
+import net.minecraft.world.level.entity.EntityPersistentStorage;
+import net.minecraft.world.level.entity.LevelCallback;
+import net.minecraft.world.level.entity.PersistentEntitySectionManager;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.entity.EntitySectionStorage;
 import net.minecraft.world.level.entity.Visibility;
@@ -201,6 +206,7 @@ public final class EntityOracle {
             cases += movingPistonCollision(official, out);
             cases += blockEntityPushes(official, out);
             cases += pushTargetOrder(official, out);
+            cases += pushTargetReentry(official, out);
             cases += dynamicShapeCollision(official, out);
             cases += minecartStraight(official, out);
             cases += minecartPowered(official, out);
@@ -1442,6 +1448,50 @@ public final class EntityOracle {
         var area = new AABB(-0.1, 64, -0.1, 0.1, 65, 0.1);
         sections.getEntities(area, AbortableIterationConsumer.forConsumer(e -> order.add(ids.get(e))));
         out.write("{\"type\":\"pushOrder\",\"feet\":" + Arrays.deepToString(feet) + ",\"order\":" + order + "}\n");
+        return 1;
+    }
+
+    private static int pushTargetReentry(Official official, Writer out) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var manager = new PersistentEntitySectionManager<>(Entity.class,
+                new LevelCallback<Entity>() {
+                    public void onCreated(Entity row) {}
+                    public void onDestroyed(Entity row) {}
+                    public void onTickingStart(Entity row) {}
+                    public void onTickingEnd(Entity row) {}
+                    public void onTrackingStart(Entity row) {}
+                    public void onTrackingEnd(Entity row) {}
+                    public void onSectionChange(Entity row) {}
+                }, new EntityPersistentStorage<Entity>() {
+                    public CompletableFuture<ChunkEntities<Entity>> loadEntities(ChunkPos pos) {
+                        return CompletableFuture.completedFuture(
+                                new ChunkEntities<>(pos, List.of()));
+                    }
+                    public void storeEntities(ChunkEntities<Entity> rows) {
+                        throw new AssertionError("unexpected save");
+                    }
+                    public void flush(boolean wait) {}
+                });
+        manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
+        manager.updateChunkStatus(new ChunkPos(2, 0), Visibility.TICKING);
+        manager.processPendingLoads();
+        double[][] feet = {{0.05, 64.02, 0.02}, {0.02, 64.03, 0.01}};
+        var ids = new IdentityHashMap<Entity, Integer>();
+        List<Entity> items = new ArrayList<>();
+        for (double[] at : feet) {
+            Entity item = new ItemEntity(level, at[0], at[1], at[2], new ItemStack(Items.STONE));
+            ids.put(item, items.size());
+            items.add(item);
+            if (!manager.addNewEntity(item)) throw new AssertionError("duplicate item");
+        }
+        Entity first = items.getFirst();
+        first.setPos(first.position().add(32.0, 0.0, 0.0));
+        first.setPos(feet[0][0], feet[0][1], feet[0][2]);
+        List<Integer> order = new ArrayList<>();
+        var area = new AABB(-0.1, 64, -0.1, 0.1, 65, 0.1);
+        manager.getEntityGetter().get(area, e -> order.add(ids.get(e)));
+        out.write("{\"type\":\"pushOrder\",\"reentered\":true,\"feet\":" + Arrays.deepToString(feet)
+                + ",\"order\":" + order + "}\n");
         return 1;
     }
 

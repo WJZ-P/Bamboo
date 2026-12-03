@@ -19,7 +19,12 @@ pub(super) struct PushCase {
 }
 
 impl Report {
-    pub(super) fn replay_push_order(&mut self, feet: &[[f64; 3]], order: &[usize]) {
+    pub(super) fn replay_push_order(
+        &mut self,
+        feet: &[[f64; 3]],
+        order: &[usize],
+        reentered: bool,
+    ) {
         let mut level = PhysicsLevel::new(1);
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
@@ -32,19 +37,36 @@ impl Report {
                 ))
             })
             .collect();
+        if reentered {
+            let id = ids[0];
+            let [x, y, z] = feet[0];
+            for destination in [Vec3::new(x + 32.0, y, z), Vec3::new(x, y, z)] {
+                let mut entity = world
+                    .take_entity_for_oracle(id)
+                    .expect("live order fixture");
+                entity.position = destination;
+                world.put_entity_for_oracle(entity);
+            }
+        }
         let actual = world.piston_query_order(mc_bamboo_blocks::Aabb::new(
             -0.1, 64.0, -0.1, 0.1, 65.0, 0.1,
         ));
-        let expected: Vec<_> = order.iter().map(|i| ids.get(*i).copied()).collect();
         self.cases += 1;
         self.steps += 1;
-        if actual
+        let Some(expected) = order
             .iter()
-            .copied()
-            .map(Some)
-            .ne(expected.iter().copied())
-        {
-            self.mismatch(format!("push order: expected {expected:?}, got {actual:?}"));
+            .map(|i| ids.get(*i).copied())
+            .collect::<Option<Vec<_>>>()
+        else {
+            self.mismatch(format!(
+                "invalid entity indices in official push order {order:?}"
+            ));
+            return;
+        };
+        if actual != expected {
+            self.mismatch(format!(
+                "push order (reentered={reentered}): expected {expected:?}, got {actual:?}"
+            ));
         }
     }
 

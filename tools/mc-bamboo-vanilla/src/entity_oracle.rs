@@ -60,6 +60,8 @@ enum Line {
     CushionScene(Box<decor::CushionScene>),
     BlockPush(Box<block_push::PushCase>),
     PushOrder {
+        #[serde(default)]
+        reentered: bool,
         feet: Vec<[f64; 3]>,
         order: Vec<usize>,
     },
@@ -736,7 +738,11 @@ impl Report {
             match parsed {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::Case(case) => self.replay(&case),
-                Line::PushOrder { feet, order } => self.replay_push_order(&feet, &order),
+                Line::PushOrder {
+                    feet,
+                    order,
+                    reentered,
+                } => self.replay_push_order(&feet, &order, reentered),
                 Line::BlockPush(case) => self.replay_block_push(&case)?,
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
