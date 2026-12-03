@@ -66,7 +66,7 @@ pub fn block_drops(
     let Some(table_name) = mc_bamboo_data::loot::block_loot_table(params.state.block().name) else {
         return Ok(Vec::new());
     };
-    let table = LootTable::from_name(table_name)?;
+    let table = params.level.loot_table(table_name)?;
     let loot_params = params.loot_params();
     table.get_random_items_with_seed(&loot_params, 0, sequences, fallback)
 }
@@ -118,7 +118,10 @@ pub fn entity_death_drops(
     sequences: Option<&RandomSequences>,
     fallback: &dyn mc_bamboo_blocks::random::RandomSource,
 ) -> Result<Vec<LootStack>> {
-    let table = LootTable::from_name(table_name)?;
+    let table = match params.level {
+        Some(level) => level.loot_table(table_name)?,
+        None => LootTable::from_name(table_name)?,
+    };
     let loot_params = params.loot_params();
     table.get_random_items_with_seed(&loot_params, seed, sequences, fallback)
 }
@@ -144,7 +147,10 @@ pub fn entity_loot_drops(
     sequences: Option<&RandomSequences>,
     fallback: &dyn mc_bamboo_blocks::random::RandomSource,
 ) -> Result<Vec<LootStack>> {
-    let table = LootTable::from_name(table_name)?;
+    let table = match params.level {
+        Some(level) => level.loot_table(table_name)?,
+        None => LootTable::from_name(table_name)?,
+    };
     let loot_params = LootParams {
         level: params.level,
         origin: Some(params.origin),
@@ -190,7 +196,7 @@ pub fn chest_loot(
     sequences: Option<&RandomSequences>,
     fallback: &dyn mc_bamboo_blocks::random::RandomSource,
 ) -> Result<()> {
-    let table = LootTable::from_name(table_name)?;
+    let table = params.level.loot_table(table_name)?;
     let loot_params = params.loot_params();
     table.fill(container, &loot_params, seed, sequences, fallback)
 }

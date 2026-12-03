@@ -25,6 +25,8 @@ use serde_json::Value;
 
 use crate::{LootFunction, name_cache::NameCache};
 
+pub use crate::table::WorldTableLookup;
+
 /// 一代数据包提供的原文：规范的 `命名空间:路径` → JSON 文本。每个名字取最上面那个包的
 /// 文件（官方 `listResources`）。
 ///

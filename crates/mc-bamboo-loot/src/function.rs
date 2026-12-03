@@ -181,10 +181,10 @@ enum ComponentSource {
 impl LootFunction {
     /// 解析一个函数。字符串是按名字引用的函数，数组是内联的 `sequence`。
     pub fn parse(value: &Value) -> Result<Self> {
-        Self::parse_at(value, 0)
+        Self::parse_at(value, 0, &crate::overlay::has_table)
     }
 
-    fn parse_at(value: &Value, depth: usize) -> Result<Self> {
+    fn parse_at(value: &Value, depth: usize, has_table: &dyn Fn(&str) -> bool) -> Result<Self> {
         if depth > MAX_DEPTH {
             return Err(LootError::Invalid("function nests too deeply".to_owned()));
         }
@@ -192,7 +192,7 @@ impl LootFunction {
             Value::Array(items) => {
                 let functions = items
                     .iter()
-                    .map(|item| Self::parse_at(item, depth + 1))
+                    .map(|item| Self::parse_at(item, depth + 1, has_table))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(Self {
                     condition: None,
@@ -203,14 +203,18 @@ impl LootFunction {
                 condition: None,
                 body: FunctionBody::Reference(name.clone()),
             }),
-            Value::Object(map) => Self::parse_object(map, depth),
+            Value::Object(map) => Self::parse_object(map, depth, has_table),
             _ => Err(LootError::Invalid(
                 "function must be an object, an array or a name".to_owned(),
             )),
         }
     }
 
-    fn parse_object(map: &Map<String, Value>, depth: usize) -> Result<Self> {
+    fn parse_object(
+        map: &Map<String, Value>,
+        depth: usize,
+        has_table: &dyn Fn(&str) -> bool,
+    ) -> Result<Self> {
         let kind = type_name(map, "function")?;
         let condition = match field(map, "condition") {
             Some(value) => Some(LootCondition::parse(value)?),
@@ -218,14 +222,14 @@ impl LootFunction {
         };
         // 会改组件的函数交给 `function_ext`，其余函数仍在这里解析。
         // Component-writing functions go to `function_ext`; the rest are parsed here.
-        let body = if let Some(extended) = crate::function_ext::parse(kind, map)? {
+        let body = if let Some(extended) = crate::function_ext::parse(kind, map, has_table)? {
             FunctionBody::Extended(extended)
         } else {
             match kind {
                 "minecraft:sequence" => FunctionBody::Sequence(
                     array(required(map, "functions", kind)?, "functions")?
                         .iter()
-                        .map(|value| Self::parse_at(value, depth + 1))
+                        .map(|value| Self::parse_at(value, depth + 1, has_table))
                         .collect::<Result<Vec<_>>>()?,
                 ),
                 "minecraft:set_count" => FunctionBody::SetCount {
@@ -320,8 +324,8 @@ impl LootFunction {
                         required(map, "item_filter", kind)?,
                         "item_filter",
                     )?,
-                    on_pass: parse_optional_function(map, "on_pass", depth)?,
-                    on_fail: parse_optional_function(map, "on_fail", depth)?,
+                    on_pass: parse_optional_function(map, "on_pass", depth, has_table)?,
+                    on_fail: parse_optional_function(map, "on_fail", depth, has_table)?,
                 },
                 "minecraft:furnace_smelt" => FunctionBody::Smelt {
                     use_input_count: opt_bool(map, "use_input_count", kind, true)?,
@@ -796,9 +800,14 @@ fn parse_optional_function(
     map: &Map<String, Value>,
     name: &str,
     depth: usize,
+    has_table: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Box<LootFunction>>> {
     match field(map, name) {
-        Some(value) => Ok(Some(Box::new(LootFunction::parse_at(value, depth + 1)?))),
+        Some(value) => Ok(Some(Box::new(LootFunction::parse_at(
+            value,
+            depth + 1,
+            has_table,
+        )?))),
         None => Ok(None),
     }
 }
@@ -1333,6 +1342,11 @@ fn parse_smelting_recipe(name: &str, raw: &str) -> Result<SmeltingRecipe> {
 }
 
 /// 供 `entry`、`pool` 解析 `modifier` 字段。
-pub(crate) fn parse_modifier(value: Option<&Value>) -> Result<Option<LootFunction>> {
-    value.map(LootFunction::parse).transpose()
+pub(crate) fn parse_modifier(
+    value: Option<&Value>,
+    has_table: &dyn Fn(&str) -> bool,
+) -> Result<Option<LootFunction>> {
+    value
+        .map(|modifier| LootFunction::parse_at(modifier, 0, has_table))
+        .transpose()
 }

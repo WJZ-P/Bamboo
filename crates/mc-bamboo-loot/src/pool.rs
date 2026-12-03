@@ -27,15 +27,19 @@ pub struct LootPool {
 impl LootPool {
     /// 解析一个池。`bonus_rolls` 缺省时官方是常量 0。
     pub fn parse(value: &Value) -> Result<Self> {
+        Self::parse_with(value, &crate::overlay::has_table)
+    }
+
+    pub(crate) fn parse_with(value: &Value, has_table: &dyn Fn(&str) -> bool) -> Result<Self> {
         let map = object(value, "loot pool")?;
         let entries = array(required(map, "entries", "loot pool")?, "entries")?
             .iter()
-            .map(LootEntry::parse)
+            .map(|entry| LootEntry::parse(entry, has_table))
             .collect::<Result<Vec<_>>>()?;
         let condition = field(map, "condition")
             .map(LootCondition::parse)
             .transpose()?;
-        let modifier = parse_modifier(field(map, "modifier"))?;
+        let modifier = parse_modifier(field(map, "modifier"), has_table)?;
         let rolls = parse_int_provider(required(map, "rolls", "loot pool")?, "rolls")?;
         let bonus_rolls = match field(map, "bonus_rolls") {
             Some(value) => parse_float_provider(value, "bonus_rolls")?,

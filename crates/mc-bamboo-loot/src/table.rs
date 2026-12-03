@@ -5,8 +5,11 @@
 //! 次数和官方一致。
 //!
 //! 数据包里的表以 JSON 原样放在 `mc-bamboo-data`，第一次用到时解析并缓存。
-//! 缓存是进程级的，表只依赖静态数据，和世界种子无关。
+//! 箱子的覆盖表随世界快照求值，内置表按标签代数共享缓存。
+//! Container overrides follow the world snapshot. Built-in tables share a cache per tag generation.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -35,6 +38,95 @@ pub struct LootTable {
     modifier: Option<LootFunction>,
 }
 
+/// 一次求值期间共享的世界战利品表。内置数据跨世界复用解析结果。
+/// World tables shared for a roll. Built-in data shares its parse cache across worlds.
+pub struct WorldTableLookup<'a> {
+    registry: &'a crate::overlay::Overlay,
+    parsed: RefCell<Option<HashMap<String, Arc<LootTable>>>>,
+}
+
+impl<'a> WorldTableLookup<'a> {
+    /// 绑定一次求值使用的注册表快照。
+    /// Bind the lookup to the registry snapshot for this roll.
+    pub fn new(registry: &'a crate::overlay::Overlay) -> Self {
+        Self {
+            registry,
+            parsed: Default::default(),
+        }
+    }
+
+    /// 从给定快照解析顶层或嵌套表，保证循环引用取回同一实例。
+    /// Resolve a top-level or nested table in the snapshot, retaining identity for cycles.
+    pub fn get(&self, name: &str) -> Result<Arc<LootTable>> {
+        let registry = self.registry;
+        if registry.tables.is_empty() {
+            return scoped_table(name, registry);
+        }
+        if let Some(table) = self
+            .parsed
+            .borrow()
+            .as_ref()
+            .and_then(|tables| tables.get(name))
+        {
+            return Ok(Arc::clone(table));
+        }
+        let table = scoped_table(name, registry)?;
+        self.parsed
+            .borrow_mut()
+            .get_or_insert_with(HashMap::new)
+            .insert(name.to_owned(), Arc::clone(&table));
+        Ok(table)
+    }
+}
+
+struct ScopedTable {
+    raw: Option<Box<str>>,
+    required_tables: Vec<String>,
+    table: Arc<LootTable>,
+}
+
+// 同名表可来自两个世界。复用解析结果前检查原文和解析时读到的非内置引用。
+// Worlds can define the same name. Reuse requires the same source and resolvable custom references.
+fn scoped_table(name: &str, registry: &crate::overlay::Overlay) -> Result<Arc<LootTable>> {
+    let built_in = mc_bamboo_data::loot::loot_table;
+    let raw = registry.tables.get(name).map(String::as_str);
+    if let Some(cached) = SCOPED_TABLES.get(name)
+        && cached.raw.as_deref() == raw
+    {
+        for reference in &cached.required_tables {
+            if !registry.tables.contains_key(reference) {
+                return Err(LootError::UnknownTable(reference.clone()));
+            }
+        }
+        return Ok(Arc::clone(&cached.table));
+    }
+    let generation = mc_bamboo_data::active_generation();
+    let source = raw
+        .or_else(|| built_in(name))
+        .ok_or_else(|| LootError::UnknownTable(name.to_owned()))?;
+    let required = RefCell::new(Vec::new());
+    let table = LootTable::decode(name, source, &|key| {
+        if built_in(key).is_some() {
+            return true;
+        }
+        if registry.tables.contains_key(key) {
+            required.borrow_mut().push(key.to_owned());
+            return true;
+        }
+        false
+    })?;
+    SCOPED_TABLES.insert(
+        generation,
+        name,
+        Arc::new(ScopedTable {
+            raw: raw.map(Box::from),
+            required_tables: required.into_inner(),
+            table: Arc::clone(&table),
+        }),
+    );
+    Ok(table)
+}
+
 /// 能装战利品的容器，对应官方的 `Container`。
 ///
 /// `fill` 只碰空槽位，槽位顺序和官方一样由容器提供。
@@ -47,6 +139,10 @@ pub trait LootContainer {
 impl LootTable {
     /// 解析一张表。`pools` 缺省时是空表。
     pub fn parse(value: &Value) -> Result<Self> {
+        Self::parse_with(value, &crate::overlay::has_table)
+    }
+
+    pub(crate) fn parse_with(value: &Value, has_table: &dyn Fn(&str) -> bool) -> Result<Self> {
         let map = object(value, "loot table")?;
         let param_set = opt_string(map, "type", "loot table type")?.map(str::to_owned);
         let random_sequence =
@@ -54,11 +150,11 @@ impl LootTable {
         let pools = match opt_array(map, "pools", "pools")? {
             Some(pools) => pools
                 .iter()
-                .map(LootPool::parse)
+                .map(|pool| LootPool::parse_with(pool, has_table))
                 .collect::<Result<Vec<_>>>()?,
             None => Vec::new(),
         };
-        let modifier = parse_modifier(crate::json::field(map, "modifier"))?;
+        let modifier = parse_modifier(crate::json::field(map, "modifier"), has_table)?;
         Ok(Self {
             param_set,
             random_sequence,
@@ -77,14 +173,20 @@ impl LootTable {
         // The data pack overlay first, the built-in table otherwise.
         let raw =
             crate::overlay::table(name).ok_or_else(|| LootError::UnknownTable(name.to_owned()))?;
-        let value: Value = serde_json::from_str(&raw)
-            .map_err(|error| LootError::Invalid(format!("{name}: {error}")))?;
-        let table = Arc::new(Self::parse(&value).map_err(|error| match error {
-            LootError::Invalid(message) => LootError::Invalid(format!("{name}: {message}")),
-            error => error,
-        })?);
+        let table = Self::decode(name, &raw, &crate::overlay::has_table)?;
         TABLES.insert(generation, name, Arc::clone(&table));
         Ok(table)
+    }
+
+    fn decode(name: &str, raw: &str, has_table: &dyn Fn(&str) -> bool) -> Result<Arc<Self>> {
+        let value: Value = serde_json::from_str(raw)
+            .map_err(|error| LootError::Invalid(format!("{name}: {error}")))?;
+        Ok(Arc::new(Self::parse_with(&value, has_table).map_err(
+            |error| match error {
+                LootError::Invalid(message) => LootError::Invalid(format!("{name}: {message}")),
+                error => error,
+            },
+        )?))
     }
 
     pub fn param_set(&self) -> Option<&str> {
@@ -257,12 +359,14 @@ impl LootTable {
 /// [`crate::overlay::install`]).
 pub(crate) fn clear_cache() {
     TABLES.clear();
+    SCOPED_TABLES.clear();
 }
 
 /// 按名字缓存的表；标签换代时自己作废（见 [`NameCache`]）。
 ///
 /// Tables cached by name; void once the tags change (see [`NameCache`]).
 static TABLES: NameCache<Arc<LootTable>> = NameCache::new();
+static SCOPED_TABLES: NameCache<Arc<ScopedTable>> = NameCache::new();
 
 /// `LootTable.createStackSplitter`：数量小于最大堆叠数就原样输出，
 /// 否则按最大堆叠数切开，直到数量为 0。
@@ -357,6 +461,31 @@ mod tests {
             LootTable::from_name("minecraft:blocks/not_a_table"),
             Err(LootError::UnknownTable(_))
         ));
+    }
+
+    #[test]
+    fn cached_tables_still_validate_nested_references_in_each_snapshot() {
+        let mut registry = crate::overlay::Overlay::default();
+        let root = "fixture:scoped_root";
+        let child = "fixture:scoped_child";
+        registry.tables.insert(
+            root.to_owned(),
+            json!({
+                "pools":[{"rolls":1,"entries":[{"type":"minecraft:loot_table","value":child}]}]
+            })
+            .to_string(),
+        );
+        registry.tables.insert(child.to_owned(), "{}".to_owned());
+        let view = WorldTableLookup::new(&registry);
+        let first = view.get(root).unwrap();
+        assert!(Arc::ptr_eq(&first, &view.get(root).unwrap()));
+
+        let mut missing = registry.clone();
+        missing.tables.remove(child);
+        assert!(
+            matches!(WorldTableLookup::new(&missing).get(root), Err(LootError::UnknownTable(name)) if name == child)
+        );
+        assert!(WorldTableLookup::new(&registry).get(root).is_ok());
     }
 
     #[test]

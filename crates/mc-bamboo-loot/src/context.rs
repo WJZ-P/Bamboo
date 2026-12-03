@@ -432,6 +432,12 @@ pub trait LevelView {
         None
     }
 
+    /// 当前世界注册的战利品表，递归引用在一次求值内共享同一张表。
+    /// A table from the current world's registry, shared across recursive references.
+    fn loot_table(&self, name: &str) -> Result<std::sync::Arc<crate::LootTable>> {
+        crate::LootTable::from_name(name)
+    }
+
     /// 战利品表标签成员，顺序与加载后的注册表一致。空标签应返回 Some(vec![])。
     ///
     /// Members of a loot-table tag in registry order. A known empty tag returns Some(vec![]).
@@ -555,6 +561,13 @@ impl<'p, 'w, 'r> LootContext<'p, 'w, 'r> {
             params,
             random,
             visited: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn loot_table(&self, name: &str) -> Result<std::sync::Arc<crate::LootTable>> {
+        match self.params.level {
+            Some(level) => level.loot_table(name),
+            None => crate::LootTable::from_name(name),
         }
     }
 
