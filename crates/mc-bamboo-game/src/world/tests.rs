@@ -503,7 +503,6 @@ impl Harness {
     }
 
     fn build_with(view_distance: i32, loaded: bool, island_threads: usize, islands: bool) -> Self {
-        let (inbox, receiver) = crate::inbound::channel();
         let config = WorldConfig {
             view_distance,
             max_players: 20,
@@ -514,6 +513,11 @@ impl Harness {
             islands,
             ..Default::default()
         };
+        Self::from_config(config, loaded)
+    }
+
+    pub(super) fn from_config(config: WorldConfig, loaded: bool) -> Self {
+        let (inbox, receiver) = crate::inbound::channel();
         let mut world = if loaded {
             World::new(config, receiver)
         } else {
