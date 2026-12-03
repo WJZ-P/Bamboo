@@ -149,6 +149,8 @@ pub(crate) struct RegionLevel<'a> {
 
 /// [`RegionLevel::player_side`]：玩家受伤链路在玩家表之外要用的连接、音效种子和规则。
 pub(crate) struct PlayerSide<'a> {
+    pub(crate) grid: &'a mut crate::player_grid::PlayerGrid,
+    pub(crate) dimension_requests: &'a mut Vec<crate::dimension_change::DimensionRequest>,
     pub(crate) links: &'a mut crate::links::Links,
     pub(crate) sound_seeds: &'a LevelRandom,
     pub(crate) rules: &'a crate::gamerules::GameRuleSet,
@@ -216,6 +218,31 @@ impl EntityTables for RegionLevel<'_> {
 }
 
 impl RegionLevel<'_> {
+    /// 方块接触和生物攻击共用的玩家受伤状态。 / Shared damage state for block contacts and mob hits.
+    pub(crate) fn hurt_parts_for<'a>(
+        &'a mut self,
+        attacker: Option<&'a mc_bamboo_blocks::entity::EntityPublic>,
+        defer_health: bool,
+    ) -> Option<crate::player_hurt::HurtParts<'a>> {
+        let side = self.player_side.as_mut()?;
+        Some(crate::player_hurt::HurtParts {
+            dim: self.dimension.dim,
+            players: self.players.players_mut(),
+            links: &mut *side.links,
+            sound_seeds: side.sound_seeds,
+            level_random: self.random,
+            entities: &mut *self.entities,
+            difficulty: self.difficulty as i32,
+            rules: side.rules,
+            scoreboard: self.scoreboard,
+            attacker,
+            defer_health,
+            pending_triggers: Some(side.pending_triggers),
+            item_blocked: None,
+            infested: Vec::new(),
+        })
+    }
+
     /// 官方 `Block.dropResources` 把挖矿者的主手物品一路传给
     /// `spawnAfterBreak` → `tryDropExperience`；这里在破坏之前把它挂到这次
     /// 的方块世界上。别的破坏路径不调用，看到的仍是空手。
@@ -257,6 +284,13 @@ mod player_table;
 pub(crate) use player_table::PlayerTable;
 
 impl Level for RegionLevel<'_> {
+    fn push_players(
+        &mut self,
+    ) -> Option<&mut dyn mc_bamboo_blocks::world::block_push::PushPlayers> {
+        self.player_side.as_ref()?;
+        Some(self)
+    }
+
     fn warn_warden(
         &mut self,
         pos: BlockPos,
@@ -1283,23 +1317,7 @@ impl Level for RegionLevel<'_> {
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::PlayerHurtNow> {
-        let side = self.player_side.as_mut()?;
-        let mut parts = crate::player_hurt::HurtParts {
-            dim: self.dimension.dim,
-            players: self.players.players_mut(),
-            links: &mut *side.links,
-            sound_seeds: side.sound_seeds,
-            level_random: self.random,
-            entities: &mut *self.entities,
-            difficulty: self.difficulty as i32,
-            rules: side.rules,
-            scoreboard: self.scoreboard,
-            attacker,
-            defer_health: true,
-            pending_triggers: Some(side.pending_triggers),
-            item_blocked: None,
-            infested: Vec::new(),
-        };
+        let mut parts = self.hurt_parts_for(attacker, true)?;
         let outcome =
             crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount);
         let infested = std::mem::take(&mut parts.infested);

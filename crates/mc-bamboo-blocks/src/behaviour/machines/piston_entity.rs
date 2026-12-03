@@ -236,7 +236,11 @@ impl PistonMoving {
                 travel,
                 top,
                 source,
-                BlockPush::Carry { top, step },
+                BlockPush::Carry {
+                    top,
+                    support_box: start,
+                    step,
+                },
             );
         }
     }

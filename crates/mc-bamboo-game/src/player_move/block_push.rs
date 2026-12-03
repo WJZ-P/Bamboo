@@ -1,0 +1,246 @@
+//! 方块实体刻中的玩家移动。 / Player movement within a block entity tick.
+
+use mc_bamboo_blocks::world::block_push::{PushBody, PushPlayers};
+use mc_bamboo_core::Direction;
+
+use super::*;
+use crate::interaction::level::RegionLevel;
+
+pub(super) fn push_bounds(player: &Player) -> Aabb {
+    let feet = player.position();
+    let half = f64::from(0.6_f32 / 2.0);
+    Aabb::new(
+        feet.x - half,
+        feet.y,
+        feet.z - half,
+        feet.x + half,
+        feet.y + f64::from(player.motion.body_height as f32),
+        feet.z + half,
+    )
+}
+
+impl PushPlayers for RegionLevel<'_> {
+    fn visit(&self, area: Aabb, visit: &mut dyn FnMut(i32, Vec3, i32)) {
+        let Some(side) = &self.player_side else {
+            return;
+        };
+        let x = (area.min_x + area.max_x) * 0.5;
+        let z = (area.min_z + area.max_z) * 0.5;
+        let radius = (area.max_x - x).max(area.max_z - z) + f64::from(0.3_f32);
+        for id in side.grid.near(x, z, radius) {
+            if let Some(player) = self.players.get(&id)
+                && player.spawn_pending.is_none()
+                && player.game_mode != GameMode::Spectator
+                && push_bounds(player).intersects(area)
+            {
+                visit(id.0, player.position(), player.push_order);
+            }
+        }
+    }
+
+    fn body(&mut self, uid: i32, slime: Option<Direction>) -> Option<PushBody> {
+        let id = PlayerId(uid);
+        if let Some(dir) = slime {
+            let player = self.players.players_mut().get_mut(&id)?;
+            let component = dir.normal();
+            match dir.axis() {
+                mc_bamboo_core::Axis::X => player.motion.delta.x = f64::from(component.0),
+                mc_bamboo_core::Axis::Y => player.motion.delta.y = f64::from(component.1),
+                mc_bamboo_core::Axis::Z => player.motion.delta.z = f64::from(component.2),
+            }
+        }
+        let player = self.players.get(&id)?;
+        Some(PushBody {
+            feet: player.position(),
+            bounds: push_bounds(player),
+            grounded: player.on_ground,
+            collision: move_context(player),
+        })
+    }
+
+    fn move_player(
+        &mut self,
+        uid: i32,
+        source: PushSource,
+        now: i64,
+        mut delta: Vec3,
+    ) -> Vec<(BlockPos, BlockState)> {
+        let Some(side) = &mut self.player_side else {
+            return Vec::new();
+        };
+        let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) else {
+            return Vec::new();
+        };
+        let piston = matches!(source, PushSource::Piston { .. });
+        let start = player.position();
+        if player.motion.no_physics {
+            player.set_position(side.grid, start.add(delta));
+            player.motion.vertical_collision_below = false;
+            player.motion.client_horizontal_collision = false;
+        } else {
+            if piston {
+                delta = player
+                    .motion
+                    .piston_deltas
+                    .get_or_insert_with(Default::default)
+                    .limit(now, delta);
+            }
+            if delta != Vec3::default() {
+                let blocks = PlayerBlocks::new(self.chunks, self.block_entities);
+                let simulated = simulate_movement::<true>(
+                    player,
+                    delta,
+                    &blocks,
+                    &self.world_border,
+                    Some(source),
+                );
+                let end = start.add(simulated.movement);
+                player.set_position(side.grid, end);
+                apply_simulated_state(player, &simulated);
+                player.motion.client_horizontal_collision =
+                    (simulated.attempted.x - simulated.movement.x).abs() >= 1.0e-5
+                        || (simulated.attempted.z - simulated.movement.z).abs() >= 1.0e-5;
+
+                if !piston {
+                    remember_inside(player, start, end, simulated.attempted, end);
+                }
+            }
+        }
+        if piston {
+            inside_cells(
+                self.chunks,
+                player,
+                &[TravelSegment {
+                    from: start,
+                    to: player.position(),
+                    original: None,
+                }],
+            )
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn contact(&mut self, uid: i32, now: i64, pos: BlockPos, state: BlockState) -> PlayerContact {
+        let Some(side) = &mut self.player_side else {
+            return PlayerContact::Done;
+        };
+        let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) else {
+            return PlayerContact::Done;
+        };
+        match player_cell(
+            player,
+            side.pending_triggers,
+            side.links,
+            side.dimension_requests,
+            self.dimension.dim,
+            now,
+            pos,
+            state,
+        ) {
+            Cell::Block(entity) => PlayerContact::Block(entity),
+            Cell::Gateway => PlayerContact::Gateway,
+            Cell::Berry => {
+                let Some(mut parts) = self.hurt_parts_for(None, false) else {
+                    return PlayerContact::Done;
+                };
+                let (_, drops) = crate::player_hurt::hurt_player_in(
+                    &mut parts,
+                    PlayerId(uid),
+                    DamageSource::environment(DamageKind::SweetBerryBush),
+                    1.0,
+                    &mut None,
+                );
+                let infested = std::mem::take(&mut parts.infested);
+                for spawn in &infested {
+                    mc_bamboo_blocks::entity::mob::trial_effects::spawn_silverfish(self, spawn);
+                }
+                drops.map_or(PlayerContact::Done, |drops| {
+                    PlayerContact::Drops(Box::new(drops))
+                })
+            }
+            Cell::Done | Cell::Stop => PlayerContact::Done,
+        }
+    }
+
+    fn enter_gateway(&mut self, uid: i32, pos: BlockPos) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
+            crate::end_gateway::touch_portal(player, pos, PortalKind::EndGateway);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_bamboo_blocks::{
+        World,
+        state::{FACING, POWERED},
+    };
+
+    #[test]
+    fn piston_moves_the_player_grid_and_presses_the_plate_before_player_tick() {
+        for spectator in [false, true] {
+            let mut region = Region::new(2, 2, false);
+            let id = PlayerId(1);
+            let pos = BlockPos::new(63, 80, 0);
+            let plate = pos.offset(1, 0, 0);
+            let start = Vec3::new(63.72, 80.0, 0.5);
+            let mut player = Player::new(
+                id,
+                Uuid::nil(),
+                "Walker".into(),
+                if spectator {
+                    GameMode::Spectator
+                } else {
+                    GameMode::Survival
+                },
+                ClientInformation::default(),
+                start,
+            );
+            player.on_ground = true;
+            region.insert_player(player);
+            let moving = BlockState(blocks::MOVING_PISTON).with(FACING, Direction::East);
+            region.chunks.set_block(pos, moving.0);
+            region
+                .chunks
+                .set_block(plate.offset(0, -1, 0), blocks::STONE);
+            region.chunks.set_block(plate, blocks::OAK_PRESSURE_PLATE);
+            {
+                let (mut level, ticks) = region.block_level();
+                World::new(&mut level, ticks).set_block_entity(Box::new(PistonMoving::from_facts(
+                    pos,
+                    BlockState(blocks::STONE),
+                    Direction::East.id() as u8,
+                    true,
+                    false,
+                    0.5_f32.to_bits(),
+                    0,
+                )));
+            }
+            crate::interaction::run_block_entity_ticks(&mut region);
+            let actual = region.players[&id].position();
+            let expected = if spectator {
+                start.x
+            } else {
+                64.0 + f64::from(0.3_f32) + 0.01
+            };
+            // 入侵量大于半格时按单步上限截断。 / A deep overlap spends at most one half-step plus the margin.
+            assert!(
+                (actual.x - expected.min(start.x + 0.51)).abs() < 1e-12,
+                "{actual:?}"
+            );
+            assert_eq!(
+                region
+                    .player_grid
+                    .near(64.5, 0.5, 0.0)
+                    .any(|found| found == id),
+                !spectator
+            );
+            assert_eq!(
+                BlockState(region.chunks.block(plate).unwrap()).get(POWERED),
+                !spectator
+            );
+        }
+    }
+}

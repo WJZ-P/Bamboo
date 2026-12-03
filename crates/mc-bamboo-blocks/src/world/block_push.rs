@@ -46,6 +46,54 @@ impl PushSource {
     }
 }
 
+/// 玩家移动后要在正在执行的方块世界里同步结算的部分。
+/// The part of a player contact that needs the active block world.
+pub enum PlayerContact {
+    /// 本格已经结算。 / This cell has been handled.
+    Done,
+    /// 压力板、绊线等方块写入。 / A pressure plate, tripwire or other block write.
+    Block(crate::behaviour::entity_inside::InsideEntity),
+    /// 折跃门接触，需要先检查当前方块实体。 / Check the gateway before starting its timer.
+    Gateway,
+    /// 玩家在这一格死亡时的掉落。 / Drops when this contact killed the player.
+    Drops(Box<crate::level::PlayerDeathDrops>),
+}
+
+/// 推动目标在轮到它时的姿势和位置。
+/// A player's current pose and position when their turn comes.
+pub struct PushBody {
+    /// 脚点。 / Feet position.
+    pub feet: Vec3,
+    /// 当前姿势的实体盒。 / Current pose bounds.
+    pub bounds: Aabb,
+    /// 当前着地标志。 / Current ground flag.
+    pub grounded: bool,
+    /// 支撑方块查询的碰撞上下文。 / Collision context for the supporting block.
+    pub collision: CollisionContext,
+}
+
+/// 只在活动方块的扫过范围内访问玩家。
+/// Player access restricted to the active block's swept volume.
+pub trait PushPlayers {
+    /// 收集和范围相交的非旁观者。 / Visit intersecting non-spectators.
+    fn visit(&self, area: Aabb, visit: &mut dyn FnMut(i32, Vec3, i32));
+    /// 取当前位置，并在精筛之前赋粘液速度。 / Read the body and apply slime velocity before narrow-phase checks.
+    fn body(&mut self, uid: i32, slime: Option<Direction>) -> Option<PushBody>;
+    /// 当场移动并更新索引，返回活塞沿途需结算的格子。
+    /// Move and reindex immediately, returning cells the piston must dispatch.
+    fn move_player(
+        &mut self,
+        uid: i32,
+        source: PushSource,
+        now: i64,
+        delta: Vec3,
+    ) -> Vec<(BlockPos, BlockState)>;
+    /// 在下一次移动之前处理这一格。 / Handle this cell before the next move.
+    fn contact(&mut self, uid: i32, now: i64, pos: BlockPos, state: BlockState) -> PlayerContact;
+    /// 折跃门已允许进入。 / The gateway accepted entry.
+    fn enter_gateway(&mut self, uid: i32, pos: BlockPos);
+}
+
 pub(crate) enum BlockPush<'a> {
     Sweep {
         parts: &'a [Aabb],
@@ -56,6 +104,7 @@ pub(crate) enum BlockPush<'a> {
     },
     Carry {
         top: Aabb,
+        support_box: Aabb,
         step: f64,
     },
     Lid(f64),
@@ -94,7 +143,7 @@ impl BlockPush<'_> {
                     0.0
                 }
             }
-            Self::Carry { top, step }
+            Self::Carry { top, step, .. }
                 if grounded
                     && (support == Some(pos)
                         || (top.min_x..=top.max_x).contains(&feet.x)
@@ -171,14 +220,12 @@ fn penetration(face: Aabb, dir: Direction, bounds: Aabb) -> f64 {
 }
 
 impl World<'_> {
-    pub(crate) fn push_from_block(
+    /// 先按脚点所在的段排序，跨段的碰撞盒只访问一次。
+    /// Order by foot section, visiting each intersecting body once.
+    pub fn block_push_targets(
         &mut self,
-        pos: BlockPos,
-        dir: Direction,
         area: Aabb,
-        source: PushSource,
-        push: BlockPush<'_>,
-    ) {
+    ) -> impl ExactSizeIterator<Item = (i32, bool)> + use<> {
         let mut targets = Vec::new();
         self.level.for_each_entity_in(area, &mut |row| {
             let ignores_push = match &row.kind {
@@ -191,15 +238,37 @@ impl World<'_> {
                 _ => false,
             };
             if !row.removed && !ignores_push {
-                targets.push(row.uid);
+                targets.push((section(row.position), row.uid, row.uid, false));
             }
         });
-        if targets.is_empty() {
+        if let Some(players) = self.level.push_players() {
+            players.visit(area, &mut |uid, feet, joined| {
+                targets.push((section(feet), joined, uid, true))
+            });
+        }
+        targets.sort_unstable();
+        targets.into_iter().map(|(_, _, uid, player)| (uid, player))
+    }
+
+    pub(crate) fn push_from_block(
+        &mut self,
+        pos: BlockPos,
+        dir: Direction,
+        area: Aabb,
+        source: PushSource,
+        push: BlockPush<'_>,
+    ) {
+        let targets = self.block_push_targets(area);
+        if targets.len() == 0 {
             return;
         }
         let previous = self.push_source.replace(source);
         let now = self.ticks.now();
-        for uid in targets {
+        for (uid, player) in targets {
+            if player {
+                self.push_block_player(uid, pos, dir, source, &push);
+                continue;
+            }
             let Some(mut entity) = self.level.take_entity(uid) else {
                 continue;
             };
@@ -239,6 +308,88 @@ impl World<'_> {
         }
         self.push_source = previous;
     }
+
+    fn push_block_player(
+        &mut self,
+        uid: i32,
+        pos: BlockPos,
+        dir: Direction,
+        source: PushSource,
+        push: &BlockPush<'_>,
+    ) {
+        let slime = matches!(push, BlockPush::Sweep { slime: true, .. }).then_some(dir);
+        let Some(body) = self.level.push_players().and_then(|p| p.body(uid, slime)) else {
+            return;
+        };
+        let support = if let BlockPush::Carry { support_box, .. } = push
+            && body.grounded
+        {
+            let mut below = body.bounds;
+            below.max_y = below.min_y;
+            below.min_y -= 1.0e-6;
+            let mut contacts = self.block_collisions(below, body.collision);
+            if below.intersects(*support_box) {
+                contacts.push((pos, Vec::new()));
+            }
+            super::nearest_supporting(body.feet, contacts)
+        } else {
+            None
+        };
+        let step = push.distance(pos, dir, body.bounds, body.feet, body.grounded, support);
+        if step <= 0.0 {
+            return;
+        }
+        self.move_player_from_block(uid, source, Vec3::default().relative(dir, step));
+        if matches!(
+            push,
+            BlockPush::Sweep {
+                retracting_source: true,
+                ..
+            }
+        ) && let Some(body) = self.level.push_players().and_then(|p| p.body(uid, None))
+        {
+            let correction = push.correction(pos, dir, body.bounds);
+            if correction > 0.0 {
+                self.move_player_from_block(
+                    uid,
+                    source,
+                    Vec3::default().relative(dir.opposite(), correction),
+                );
+            }
+        }
+    }
+
+    fn move_player_from_block(&mut self, uid: i32, source: PushSource, delta: Vec3) {
+        let now = self.game_time();
+        let Some(players) = self.level.push_players() else {
+            return;
+        };
+        let cells = players.move_player(uid, source, now, delta);
+        for (pos, state) in cells {
+            let Some(players) = self.level.push_players() else {
+                return;
+            };
+            match players.contact(uid, now, pos, state) {
+                PlayerContact::Done => {}
+                PlayerContact::Block(entity) => {
+                    crate::behaviour::entity_inside::entity_inside(self, pos, state, &entity)
+                }
+                PlayerContact::Gateway => {
+                    if crate::behaviour::misc::end_gateway::EndGatewayBlockEntity::enter(self, pos)
+                        && let Some(players) = self.level.push_players()
+                    {
+                        players.enter_gateway(uid, pos);
+                    }
+                }
+                PlayerContact::Drops(drops) => self.spawn_player_death_drops(&drops),
+            }
+        }
+    }
+}
+
+fn section(feet: Vec3) -> i64 {
+    let axis = |v: f64| (v.floor() as i32).div_euclid(16);
+    crate::entity::store::section_key((axis(feet.x), axis(feet.y), axis(feet.z)))
 }
 
 fn takes_slime_velocity(entity: &Entity) -> bool {

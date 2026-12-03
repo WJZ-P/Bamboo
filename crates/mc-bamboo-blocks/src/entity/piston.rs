@@ -14,6 +14,11 @@ pub struct PistonDeltas {
 }
 
 impl PistonDeltas {
+    /// 随岛时钟平移，保留同一刻已用的位移。 / Translate the charge to the destination island clock.
+    pub fn rebase(&mut self, delta: i64) {
+        self.game_time = self.game_time.saturating_add(delta);
+    }
+
     /// `Entity.limitPistonMovement`。碰撞解算前就扣限额，撞墙也照扣。
     /// Charge the requested displacement before resolving collisions, even against a wall.
     pub fn limit(&mut self, game_time: i64, movement: Vec3) -> Vec3 {

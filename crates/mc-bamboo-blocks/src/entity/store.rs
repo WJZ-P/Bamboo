@@ -2959,6 +2959,9 @@ impl EntityStore {
     pub fn rebase(&mut self, delta: i64) {
         let rows = self.slots.iter_mut().flatten().chain(&mut self.pending);
         for row in rows {
+            if let Some(used) = &mut row.state.piston_deltas {
+                used.rebase(delta);
+            }
             match &mut row.state.kind {
                 KindState::Mob(mob) => mob.rebase(delta),
                 KindState::Minecart(cart) => {
@@ -3648,7 +3651,7 @@ fn note_grid_rows_read(count: usize) {
 }
 
 /// `SectionPos.asLong(x, y, z)`：`x << 42 | z << 20 | y`（各轴按官方位宽掩码）。
-fn section_key((x, y, z): (i32, i32, i32)) -> i64 {
+pub(crate) fn section_key((x, y, z): (i32, i32, i32)) -> i64 {
     ((i64::from(x) & 0x3F_FFFF) << 42)
         | ((i64::from(z) & 0x3F_FFFF) << 20)
         | (i64::from(y) & 0xF_FFFF)

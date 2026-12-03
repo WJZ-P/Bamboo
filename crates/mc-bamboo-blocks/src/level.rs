@@ -928,6 +928,11 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 当前活动方块可推动的玩家。 / Players available to the active block.
+    fn push_players(&mut self) -> Option<&mut dyn crate::world::block_push::PushPlayers> {
+        None
+    }
+
     /// 世界外返回 `void_air`。
     fn block_state(&self, pos: BlockPos) -> BlockState;
 
