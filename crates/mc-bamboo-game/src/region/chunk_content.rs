@@ -1178,18 +1178,10 @@ fn read_game_fields(
     if is_container {
         let kind = container_kind(id).unwrap_or(ContainerKind::Chest);
         let mut entry = ContainerEntry::new(kind);
-        if let Some(table) = match field(tag, "LootTable") {
-            Some(Tag::String(value)) => Some(value.clone()),
-            _ => None,
-        } {
-            entry.loot_table = Some(table);
-            entry.loot_table_seed = match field(tag, "LootTableSeed") {
-                Some(Tag::Long(value)) => *value,
-                Some(Tag::Int(value)) => i64::from(*value),
-                _ => 0,
-            };
-        } else if let Some(Tag::List(_)) = field(tag, "Items") {
-            let decoded = slots::decode_list(field(tag, "Items").unwrap(), kind.slots());
+        if !read_loot_table(&mut entry, tag)
+            && let Some(items @ Tag::List(_)) = field(tag, "Items")
+        {
+            let decoded = slots::decode_list(items, kind.slots());
             for item in decoded.items {
                 if let Some(slot) = entry.slots.get_mut(item.slot as usize) {
                     *slot = item.stack;
@@ -1297,6 +1289,25 @@ fn read_game_fields(
     }
 }
 
+/// `tryLoadLootTable` 用资源键读取表名，种子按各数值标签的 longValue 转换。
+/// `tryLoadLootTable` reads a resource key and converts the seed with the numeric tag's longValue.
+fn read_loot_table(entry: &mut ContainerEntry, tag: &Tag) -> bool {
+    let Some(Tag::String(raw)) = field(tag, "LootTable") else {
+        return false;
+    };
+    let Ok(name) = mc_bamboo_protocol::components::cursor::parse_identifier(raw) else {
+        return false;
+    };
+    entry.loot_table = Some(name);
+    entry.loot_table_seed = match field(tag, "LootTableSeed") {
+        Some(Tag::Double(value)) => value.floor() as i64,
+        value => value
+            .and_then(|tag| mc_bamboo_blocks::archive::tag::java_i64(tag).ok())
+            .unwrap_or(0),
+    };
+    true
+}
+
 /// 读一格的容器（唱片机、陶罐）：陶罐可以带战利品表，否则读 `key` 下的那一个物品。
 /// 什么都没有时不建条目。
 ///
@@ -1311,18 +1322,7 @@ fn read_single_item(
     kind: ContainerKind,
 ) {
     let mut entry = ContainerEntry::new(kind);
-    let table = match field(tag, "LootTable") {
-        Some(Tag::String(value)) if kind == ContainerKind::DecoratedPot => Some(value.clone()),
-        _ => None,
-    };
-    if let Some(table) = table {
-        entry.loot_table = Some(table);
-        entry.loot_table_seed = match field(tag, "LootTableSeed") {
-            Some(Tag::Long(value)) => *value,
-            Some(Tag::Int(value)) => i64::from(*value),
-            _ => 0,
-        };
-    } else {
+    if kind != ContainerKind::DecoratedPot || !read_loot_table(&mut entry, tag) {
         let Some(item) = field(tag, key) else {
             return;
         };

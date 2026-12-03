@@ -425,14 +425,17 @@ fn parse_tables(value: &Value, has_table: &dyn Fn(&str) -> bool) -> Result<Vec<T
 
 fn parse_table(value: &Value, has_table: &dyn Fn(&str) -> bool) -> Result<Vec<TableValue>> {
     match value {
-        Value::String(name) => {
-            if let Some(tag) = name.strip_prefix('#') {
-                return Ok(vec![TableValue::Tagged(tag.to_owned())]);
+        Value::String(raw) => {
+            let tag = raw.strip_prefix('#');
+            let name = mc_bamboo_protocol::components::cursor::parse_identifier(tag.unwrap_or(raw))
+                .map_err(|_| LootError::Invalid(format!("invalid loot table identifier {raw}")))?;
+            if tag.is_some() {
+                return Ok(vec![TableValue::Tagged(name)]);
             }
-            if !has_table(name) {
-                return Err(LootError::UnknownTable(name.clone()));
+            if !has_table(&name) {
+                return Err(LootError::UnknownTable(name));
             }
-            Ok(vec![TableValue::Named(name.clone())])
+            Ok(vec![TableValue::Named(name)])
         }
         Value::Object(_) => Ok(vec![TableValue::Inline(Box::new(LootTable::parse_with(
             value, has_table,

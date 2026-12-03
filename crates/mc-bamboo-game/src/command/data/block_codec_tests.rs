@@ -260,10 +260,10 @@ fn placed_chests_resolve_named_loot_in_their_world_at_first_read() {
         for (name, entry) in [
             (
                 "example:outer",
-                serde_json::json!({"type":"minecraft:loot_table","value":"example:inner"}),
+                serde_json::json!({"type":"minecraft:loot_table","value":"scoped_world_inner"}),
             ),
             (
-                "example:inner",
+                "minecraft:scoped_world_inner",
                 serde_json::json!({"type":"minecraft:item","name":format!("minecraft:{item}")}),
             ),
         ] {
