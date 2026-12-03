@@ -1449,7 +1449,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
     群系，查询点位置（八角插值、quart y 夹进区块高度）只有单元测试，没有和官方真实世界对拍。
   - 生成的实体 UUID 由世界种子和区块坐标派生（官方实体随机源不带种子）。
 - 地物（`ChunkStatus.FEATURES`）阶段：纯函数已按 `docs/worldgen-features-plan.md` 的分类
-  逐类移植，接入游戏流水线由流水线分支负责。按 5.2 的分类，非植被里已按官方 26.3
+  逐类移植，游戏的 FEATURES 阶段会执行这些地物。按 5.2 的分类，非植被里已按官方 26.3
   移植并对拍 0 不一致的有 `ore`（流水线里程碑）、`disk`、`underwater_magma`、
   `spring_feature`，以及洞穴和冰雪类的 `large_dripstone`、`speleothem_cluster`
   （`dripstone_cluster` / `sulfur_spike_cluster`）、`speleothem`
@@ -1478,15 +1478,11 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   一起放开也是 0 不一致。踩过的坑：`BlockPos.betweenClosed` 的遍历顺序是
   **x 内层、y 中层、z 外层**，按 x 外层写会让 `ChargeCursor` 的邻格洗牌从不同的
   格子起步，导致所有游标走错路径（写入总量反而更多，但位置全偏）。
-  `sculk_patch_ancient_city`（古城结构专用，`placement` 为空）没做。
-  其余非植被类型（`lake`、`geode`、`iceberg`、`block_blob`、`monster_room`、`fossil`、
-  `overlay`）以及全部植被类型，在完整 11 步对拍里仍标 `unsupported` / `skipped`：
-  `fossil` 要生成器导出结构模板、`monster_room` 要刷怪笼 / 战利品表 / 方块实体；
-  植被由 `cb-wg-feat-b` 负责。
+  `sculk_patch_deep_dark` 和古城专用的 `sculk_patch_ancient_city` 共用放置实现。湖、晶洞、冰山、地牢、化石、沙漠井和植被均已进入地物阶段；各类型的触发区块与对拍范围见[地物端到端覆盖](docs/worldgen-e2e-coverage.md)。
   `freeze_top_layer` 已移植并逐方块 0 不一致：它复用 `biome_temperature` 里的
   `getHeightAdjustedTemperature`，逐点群系由主循环的 `BiomeManager` 未缓存解算器给出，
   没有改 `Feature::place` 签名（在 `composition.rs` 的 `place_feature` 里单开一个分支）。
-  已移植的类型都不产生方块实体（本段是早期记录）；`FeatureResult` 现在带
+  `FeatureResult` 现在带
   方块实体和 `PostProcessing` 位置表，后者已逐段对拍并随 `build_region_column` 写进存档。
 - 结构生成（`docs/worldgen-structures-plan.md`）已接进 Director（本轮）：**所有**结构的起点、引用、
   Beardifier 和 `structures` 存档键都照官方生成并存盘；`cb-wg-structures` 合入 main 后
@@ -1709,11 +1705,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   结构只用这两种，其余 provider 标 unsupported；下界堡垒遗迹的生成见「下界和末地的结构、生成期实体与刷怪」。
   `liquid_settings` 只解析不参与结构件生成（官方也要到放置阶段才用）。`Shapes` 按 0.25
   的倍数用整数精确复刻，若将来有非 0.25 倍的 AABB 进来（目前没有）会失去精度。
-- 地物（features）阶段的纯函数正按官方 `ChunkGenerator.applyBiomeDecoration` 逐类移植，
-  游戏里的接入由流水线分支（邻居快照 + `features` 阶段）负责。已逐方块对拍
+- 地物阶段按 `ChunkGenerator.applyBiomeDecoration` 使用邻居快照放置地物。早期逐方块对拍
   0 不一致的有 step 6 的矿石、step 9 的植被子集，以及水下植被与 `vegetation_patch`
-  （详见 `docs/worldgen-features-plan.md` 5.1）；其余类型仍明确标 `unsupported`，对拍时
-  整块跳过，不假装支持。已移植并接入：`simple_block` 的内联 bare-state 与 `weighted` /
+  （详见 `docs/worldgen-features-plan.md` 5.1）。各类型后续的对拍记录见[地物端到端覆盖](docs/worldgen-e2e-coverage.md)。
+  已移植并接入：`simple_block` 的内联 bare-state 与 `weighted` /
   `randomized_int` / `random_block` typed provider、holder 字符串引用（本轮补导出
   `block_state_provider` 注册表）、一批继承 `VegetationBlock` 的存活判定（含
   `LeafLitterBlock` 的 `isFaceSturdy(UP)`）、双高植物 `DoublePlantBlock.placeAt`、
@@ -1731,18 +1726,14 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `spring_feature` / `disk` / `underwater_magma` / `large_dripstone` / `speleothem` /
   `speleothem_cluster` / `spike` / `blue_ice` / `freeze_top_layer`）由
   `cb-wg-feat-a` 与 `cb-wg-caves` 移植，逐方块对拍 0 不一致。
-  诚实的已知差异与未做：藓类 patch 的
-  地表集合用 Java `HashSet` 的迭代顺序决定植被随机数分配；本实现只复刻链表与容量翻倍，
-  **桶内 8 个以上元素且容量 ≥ 64 时官方会转红黑树、顺序不同** —— 这种情况直接置
-  `treeified` 标记，把整次放置标 `unsupported`（对拍跳过该区块）。这是有意的取舍，
-  红黑树的迭代序不做复刻；
+  藓类 patch 用 `JavaPosSet` 遍历地表位置；桶扩容和树化后的顺序都会影响各格分到的植被随机数，二者都已实现。
   `waterlogged_vegetation_patch`（`clay_pool_with_dripleaves`）已接到
   `lush_caves_clay` 上并逐方块对拍，改坏 `is_exposed` 会报 160 处；
   `noise_threshold_count`、`count_on_every_layer` 和 `cuboid` 放置修饰器也已实现。
   树（`tree` 全部变种、`fallen_tree`、巨型蘑菇）已由 `cb-wg-trees` 合入 main；
   `projected_random_patchy_square` 在 26.3 导出数据里没有条目。
-  组合类里只有 `simple_random_selector`（forest_flowers / flower_forest_flowers）
-  拿到 0 不一致对拍，其余组合类的 place 逻辑按官方源码移植但未逐方块验证。此前 terrain 含水层在个别邻居区块（seed -1、chunk (52,-26)、
+  组合地物的 `sequence`、`overlay` 和几种随机选择器已有逐方块对拍。
+  此前 terrain 含水层在个别邻居区块（seed -1、chunk (52,-26)、
   y=-54）与官方 3 格不一致，现已修复：补上官方 `Aquifer.NoiseBasedAquifer.computeSubstance`
   在「最近格子给的是水、正下方全局流体是岩浆」时跳过压力计算直接返回水的短路，并
   对齐 `shouldScheduleFluidUpdate` 的 similarity 门槛。该短路只影响岩浆层上边界 y=-54，
@@ -1760,9 +1751,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   中心区块 0 不一致；红树林沼泽、斑驳森林、黑森林、蘑菇岛各取 3×3 的定点区块
   （共 72 个中心）0 不一致；把树叶 `distance`、红树根、白杨横向原木各故意改坏一处都会
   报不一致。苍白橡树的 `pale_moss`（含递归 `pale_moss_patch`）也已移植；种子 0
-  的苍郁花园定点 9 个中心、7,962,624 方块 0 不一致。蜂巢里的蜜蜂、战利品这类方块
-  实体内容没有对拍，只照取了随机数；`HashSet` 的一个桶超过 8 个元素时 Java 会把它变成
-  红黑树，这种情况没有复现，只置了标记（树的坐标聚在一起，哈希几乎不冲突）。
+  的苍郁花园定点 9 个中心、7,962,624 方块 0 不一致。树上蜂巢会写入生成的蜜蜂和各自的入巢时间。上述树木对拍比较方块，
+  不比较蜂巢住客；树木另用一份集合实现，`HashSet` 的一个桶超过 8 个元素时 Java 会把它变成
+  红黑树，这种情况没有复现，只置标记并继续按链表顺序遍历（树的坐标聚在一起，哈希几乎不冲突）。
 - Beardifier / 结构对地形密度的影响（分支 `cb-wg-beard`）：`mc-bamboo-worldgen::beardifier`
   逐行移植官方 `net.minecraft.world.level.levelgen.Beardifier`：五种 `TerrainAdjustment`
   （`none` / `bury` / `beard_thin` / `beard_box` / `encapsulate`）、`BEARD_KERNEL`（24³
@@ -1796,8 +1787,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   （滴水石簇 / 硫磺尖簇）、`freeze_top_layer`（顶层结冰与积雪）已按官方 26.3 移植并
   逐方块对拍 0 不一致；`chunkgen` 的 `--ore-only` 已泛化成 `--feature-types ID,ID`
   诊断白名单（条目可以是 Feature 类型 ID 或 placed feature 注册名），过滤不动
-  `features_per_step` 的全局 index。其余非植被类型（化石、沙漠井）在完整 11 步对拍里
-  仍标 `unsupported` / `skipped`，按「不发明行为」先留白。`geode` 的
+  `features_per_step` 的全局 index。化石和沙漠井也已接入。 `geode` 的
   `rarity_filter` 是 1/24、`large_dripstone` 只在稀疏的 `dripstone_caves` 群系里出现、
   `blue_ice` 只在冻洋且要求相邻浮冰、`spike` 只在 `ice_spikes` 类群系、
   `speleothem_cluster` 只在滴水石洞穴里且要原点位于空腔、`freeze_top_layer` 只在
@@ -1809,15 +1799,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   4 个真的长柱的区块，`--chunk -53 -206` / `-50 -200` / `-52 -204` / `-49 -199`；
   `freeze_top_layer` 在 `--chunk 255 -109` / `260 -106` / `268 -300` / `242 -104`
   四个冷群系区块上各 0 不一致）。
-  还没验证过、因此**没有**接进 dispatch 的：`overlay`（沙漠井）与 `fossil`
-  —— 两者都依赖 `minecraft:template` 地物，而这个 Feature **无法用当前的 chunkgen
-  oracle 对拍**：`TemplateFeature.place` 要
-  `level.getLevel().getServer().getStructureTemplateManager()`，oracle 的
-  `WorldGenLevel` 是动态代理，cast 到 `ServerLevel` 会抛 `ClassCastException`。
-  `template_feature.rs`（加权选模板、`Util.getRandom(rotations)`、`getRotatedOffset`
-  居中、`state_transform` 的镜像/旋转、`rule` processor 的 `block_match` /
-  `always_true` / `append_loot`）、`overlay` 组合类、`volume_match` 谓词、
-  `randomly_selected` 修饰器都已按官方写好，但**没有一次真正的逐方块比较**。
+  沙漠井用 `overlay` 组合模板地物，化石也要读取结构模板。官方夹具会提供模板管理器；沙漠井、化石和地牢的定点用例同时核对方块与方块实体，覆盖位置和种子见[地物端到端覆盖](docs/worldgen-e2e-coverage.md)。
   **`freeze_top_layer` 的已知前提**：features 阶段没有生成期光照，官方
   `Biome.shouldFreeze` / `shouldSnow` 里的 `getBrightness(BLOCK) < 10` 恒成立；
   Rust 侧不查亮度，`ChunkgenOracle` 的代理把方块光返回 0、天空光返回 15。
