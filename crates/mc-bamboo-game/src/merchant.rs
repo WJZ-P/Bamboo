@@ -49,8 +49,10 @@ pub(crate) struct MerchantMenu {
     pub(crate) active: Option<usize>,
 }
 
-/// 生成（或取回）村民的交易表。官方 `getOffers()` 在 `offers == null` 时
-/// 调 `updateTrades(level)`，等级从 1 开始逐级补齐到当前等级。
+/// 生成（或取回）村民的交易表：官方 `getOffers()` 在 `offers == null` 时 `updateTrades`。
+///
+/// Generates (or keeps) the villager's offers: vanilla `getOffers()` runs `updateTrades`
+/// while `offers == null`.
 pub(crate) fn ensure_offers(
     villager: &mut mc_bamboo_blocks::entity::mob::villager::Villager,
     kind: MobType,
@@ -58,41 +60,49 @@ pub(crate) fn ensure_offers(
     sequences: &RandomSequences,
 ) {
     if villager.offers.is_none() {
-        let mut offers = Vec::new();
-        // `WanderingTrader.updateTrades`：buying → uncommon → common 三张交易集。
-        // `WanderingTrader.updateTrades`: the buying, uncommon and common sets.
-        if kind == MobType::WanderingTrader {
-            for name in WANDERING_TRADE_SETS {
-                append_trade_set(&mut offers, name, villager, position, sequences);
-            }
-        } else {
-            for level in 1..=villager.level.clamp(1, 5) {
-                let Some(profession) = data::profession(villager.profession) else {
-                    break;
-                };
-                let name = profession.trade_sets_by_level[(level - 1) as usize];
-                if name.is_empty() {
-                    continue;
-                }
-                let Ok(set) = TradeSet::parse(name) else {
-                    continue;
-                };
-                let params = TradeParams {
-                    world_seed: 0,
-                    origin: Position::new(position.x, position.y, position.z),
-                    villager_type: data::type_name(villager.kind).unwrap_or(data::DEFAULT_TYPE),
-                };
-                let fallback = mc_bamboo_blocks::random::LegacyRandom::new(0);
-                let generated = generate_offers(&set, &params, sequences, &fallback);
-                for offer in &generated {
-                    if let Some(offer) = generated_offer_to_merchant(offer) {
-                        offers.push(offer);
-                    }
-                }
-            }
-        }
-        villager.offers = Some(offers);
+        let request = villager::MerchantOffersRequest {
+            mob_type: kind,
+            villager_type: villager.kind,
+            profession: villager.profession,
+            level: villager.level,
+            position,
+        };
+        villager.offers = Some(generate_offers(&request, sequences));
     }
+}
+
+/// `updateTrades` 的求值。`Villager.updateTrades` 只加当前等级这一套
+/// （`VillagerProfession.getTrades(level)`，没有就空表）；`WanderingTrader.updateTrades`
+/// 依次加 buying、uncommon、common 三套。随机源是世界的交易随机序列，和交易界面同一套。
+///
+/// The `updateTrades` evaluation. `Villager.updateTrades` adds only the current level's
+/// set (`VillagerProfession.getTrades(level)`, an empty list without one);
+/// `WanderingTrader.updateTrades` adds the buying, uncommon and common sets in turn. The
+/// random sources are the world's trade sequences, the same ones the screen uses.
+pub fn generate_offers(
+    request: &villager::MerchantOffersRequest,
+    sequences: &RandomSequences,
+) -> Vec<MerchantOffer> {
+    if request.mob_type == MobType::WanderingTrader {
+        let mut offers = Vec::new();
+        for name in WANDERING_TRADE_SETS {
+            append_trade_set(
+                &mut offers,
+                name,
+                request.villager_type,
+                request.position,
+                sequences,
+            );
+        }
+        return offers;
+    }
+    generate_level_offers(
+        sequences,
+        request.profession,
+        request.villager_type,
+        request.position,
+        request.level,
+    )
 }
 
 /// 官方 `TradeSets.WANDERING_TRADER_*` 的注册名，按 `updateTrades` 的追加顺序。
@@ -108,7 +118,7 @@ pub const WANDERING_TRADE_SETS: [&str; 3] = [
 fn append_trade_set(
     offers: &mut Vec<MerchantOffer>,
     name: &str,
-    villager: &mc_bamboo_blocks::entity::mob::villager::Villager,
+    villager_type: i32,
     position: Vec3,
     sequences: &RandomSequences,
 ) {
@@ -118,10 +128,10 @@ fn append_trade_set(
     let params = TradeParams {
         world_seed: 0,
         origin: Position::new(position.x, position.y, position.z),
-        villager_type: data::type_name(villager.kind).unwrap_or(data::DEFAULT_TYPE),
+        villager_type: data::type_name(villager_type).unwrap_or(data::DEFAULT_TYPE),
     };
     let fallback = mc_bamboo_blocks::random::LegacyRandom::new(0);
-    for offer in generate_offers(&set, &params, sequences, &fallback) {
+    for offer in evaluate_trade_set(&set, &params, sequences, &fallback) {
         if let Some(offer) = generated_offer_to_merchant(&offer) {
             offers.push(offer);
         }
@@ -129,7 +139,7 @@ fn append_trade_set(
 }
 
 /// 一个 `trade_set` 求值成网络包里的交易表。
-fn generate_offers(
+fn evaluate_trade_set(
     set: &TradeSet,
     params: &TradeParams,
     sequences: &RandomSequences,

@@ -320,7 +320,7 @@ fn core_activity() -> ActivityData {
             },
             Kind::LookAtTargetSink { min: 45, max: 90 },
             Kind::MoveToTargetSink(MoveToTargetSink::new(false)),
-            Kind::InteractWithDoor,
+            super::villager_ai::interact_with_door(),
             Kind::CountDownCooldown(MemoryType::GazeCooldownTicks),
             Kind::CountDownCooldown(MemoryType::TransportItemsCooldownTicks),
         ],

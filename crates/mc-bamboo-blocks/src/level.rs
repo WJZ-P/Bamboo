@@ -1554,6 +1554,20 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// `AbstractVillager.getOffers()` 的懒生成（`updateTrades`）：按村民的职业、等级、
+    /// 品种和位置求交易表，随机源和打开交易界面时是同一套。`None` 表示这个世界生成不了。
+    ///
+    /// The lazy generation in `AbstractVillager.getOffers()` (`updateTrades`): evaluate the
+    /// offers for the villager's profession, level, type and position, from the same
+    /// random sources the trading screen uses. `None` when this level cannot generate.
+    fn merchant_offers(
+        &mut self,
+        request: &crate::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        let _ = request;
+        None
+    }
+
     /// 世界里的玩家，按加入顺序。生物的 AI 读它。
     fn for_each_player(&self, _visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {}
 

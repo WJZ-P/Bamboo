@@ -4879,6 +4879,16 @@ impl<'a> World<'a> {
         self.level.entity_loot_drops(request)
     }
 
+    /// 商人交易表的懒生成，见 [`Level::merchant_offers`]。
+    ///
+    /// Lazy merchant offer generation; see [`Level::merchant_offers`].
+    pub(crate) fn merchant_offers(
+        &mut self,
+        request: &crate::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        self.level.merchant_offers(request)
+    }
+
     /// `Creeper.killedEntity`：`shouldDropLoot`（`doMobLoot`）、还没掉过头颅时，受害者
     /// `dropFromLootTable(CHARGED_CREEPER)`；真掉出东西（`spawnAtLocation`）才记下
     /// `droppedSkulls`。
