@@ -41,11 +41,11 @@ fn parse_item_inner(reader: &mut StringReader) -> Result<ItemInput, ParseError> 
     let start = reader.cursor();
     let id = Identifier::read(reader)?;
     let name = id.to_registry_name();
-    let Some((id, item)) = ITEMS.iter().enumerate().find(|(_, item)| item.name == name) else {
+    let Some(id) = mc_bamboo_loot::item_id(&name) else {
         reader.set_cursor(start);
         return Err(ParseError::text("argument.item.id.invalid", name));
     };
-    let id = id as i32;
+    let item = &ITEMS[id as usize];
     let template = if reader.can_read() && reader.peek() == SYNTAX_START_COMPONENTS {
         read_components(reader, id)?.map(std::sync::Arc::new)
     } else {

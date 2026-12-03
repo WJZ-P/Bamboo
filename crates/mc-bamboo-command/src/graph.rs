@@ -1,5 +1,7 @@
 //! 命令树的节点。建树只负责结构，解析和执行在 [`crate::dispatcher`]。
 
+use std::collections::HashMap;
+
 use crate::{Value, argument::ArgumentType};
 
 /// 一个节点的类型。根节点不属于任何命令。
@@ -42,6 +44,7 @@ pub type SuggestFn = fn(&[(String, Value)], &str, &mut Vec<String>);
 #[derive(Debug, Clone)]
 pub struct CommandGraph {
     nodes: Vec<Node>,
+    root_literals: HashMap<String, usize>,
 }
 
 impl Default for CommandGraph {
@@ -53,6 +56,7 @@ impl Default for CommandGraph {
 impl CommandGraph {
     pub fn new() -> Self {
         Self {
+            root_literals: HashMap::new(),
             nodes: vec![Node {
                 kind: NodeKind::Root,
                 requires: 0,
@@ -67,6 +71,10 @@ impl CommandGraph {
 
     pub const fn root(&self) -> usize {
         0
+    }
+
+    pub(crate) fn root_literal(&self, name: &str) -> Option<usize> {
+        self.root_literals.get(name).copied()
     }
 
     pub fn nodes(&self) -> &[Node] {
@@ -117,6 +125,11 @@ impl CommandGraph {
 
     fn add(&mut self, parent: usize, kind: NodeKind, requires: u8) -> usize {
         let id = self.nodes.len();
+        if parent == self.root()
+            && let NodeKind::Literal(name) = &kind
+        {
+            self.root_literals.insert(name.clone(), id);
+        }
         self.nodes.push(Node {
             kind,
             requires,

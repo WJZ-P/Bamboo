@@ -152,13 +152,13 @@ fn set_block(
     let (pos, input) = {
         let source = source::of(region, id);
         let pos = block_position(required_block_pos(parsed, "pos")?, source);
-        let input = required_state(parsed, "block")?.clone();
+        let input = required_state(parsed, "block")?;
         (pos, input)
     };
     let (result, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        let result = set_block_in(&mut world, pos, &input, destroy, keep, strict);
+        let result = set_block_in(&mut world, pos, input, destroy, keep, strict);
         let effects = world.into_effects();
         (result, effects)
     };
@@ -219,11 +219,10 @@ fn fill(
         let source = source::of(region, id);
         let from = block_position(required_block_pos(parsed, "from")?, source);
         let to = block_position(required_block_pos(parsed, "to")?, source);
-        let input = required_state(parsed, "block")?.clone();
+        let input = required_state(parsed, "block")?;
         let filter = parsed
             .get("filter")
-            .and_then(|value| value.as_block_predicate())
-            .cloned();
+            .and_then(|value| value.as_block_predicate());
         (from, to, input, filter)
     };
     let (result, effects) = {
@@ -233,8 +232,8 @@ fn fill(
             &mut world,
             from,
             to,
-            &input,
-            filter.as_ref(),
+            input,
+            filter,
             FillStyle { mode, strict, keep },
         );
         let effects = world.into_effects();

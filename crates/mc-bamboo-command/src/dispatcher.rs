@@ -164,16 +164,8 @@ impl Context {
     }
 
     /// 从外到内列出重定向产生的每一层上下文。
-    fn layers(&self) -> Vec<&Self> {
-        let mut out = Vec::new();
-        let mut current = self;
-        loop {
-            out.push(current);
-            match &current.child {
-                Some(child) => current = child,
-                None => return out,
-            }
-        }
+    fn layers(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |layer| layer.child.as_deref())
     }
 }
 
@@ -234,17 +226,14 @@ fn run_tail(input: &str, chain: &[ChainStep]) -> Option<String> {
 fn collect_execute_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainStep> {
     // `run` 重定向到根以后，最深一层只带着链尾命令；这一层已经是动作节点。
     // 链上真正的步骤是前面的各层，参数要按层号重新找回去。
-    let layers = context.layers();
-    let is_execute = layers.first().is_some_and(|layer| {
-        layer.nodes.iter().any(|node| {
-            matches!(&graph.node(node.node).kind, NodeKind::Literal(name) if name == "execute")
-        })
-    });
+    let is_execute = context.nodes.iter().any(
+        |node| matches!(&graph.node(node.node).kind, NodeKind::Literal(name) if name == "execute"),
+    );
     if !is_execute {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (level, layer) in layers.iter().enumerate() {
+    for (level, layer) in context.layers().enumerate() {
         let mut branches = Vec::new();
         for node in &layer.nodes {
             if let NodeKind::Literal(name) = &graph.node(node.node).kind
@@ -274,12 +263,11 @@ fn collect_execute_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainSt
 /// by redirected layers. It is recorded as a chain like `/execute`, and the whole line
 /// is handled by the action of `return`.
 fn collect_return_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainStep> {
-    let layers = context.layers();
-    let Some(first) = layers.first().filter(|_| layers.len() > 1) else {
+    if context.child.is_none() {
         return Vec::new();
-    };
+    }
     let literal = |index: usize| {
-        first
+        context
             .nodes
             .get(index)
             .and_then(|node| match &graph.node(node.node).kind {
@@ -294,7 +282,7 @@ fn collect_return_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainSte
         level: 0,
         kind: kind.to_owned(),
         arguments: Vec::new(),
-        start: first.range.0,
+        start: context.range.0,
         run_cursor,
     };
     vec![step("return", None), step("run", Some(end + 1))]
@@ -572,8 +560,12 @@ impl CommandGraph {
     /// 官方 `CommandNode.getRelevantNodes`。
     fn relevant_nodes(&self, node: usize, reader: &mut StringReader) -> Vec<usize> {
         let children = &self.node(node).children;
-        if children.is_empty() {
-            return Vec::new();
+        match children.as_slice() {
+            [] => return Vec::new(),
+            [child] if matches!(self.node(*child).kind, NodeKind::Argument { .. }) => {
+                return vec![*child];
+            }
+            _ => {}
         }
         let start = reader.cursor();
         while reader.can_read() && reader.peek() != ' ' {
@@ -582,9 +574,14 @@ impl CommandGraph {
         let text = reader.slice(start, reader.cursor());
         reader.set_cursor(start);
 
-        if let Some(literal) = children.iter().copied().find(
-            |&child| matches!(&self.node(child).kind, NodeKind::Literal(name) if name == &text),
-        ) {
+        let literal = if node == self.root() {
+            self.root_literal(&text)
+        } else {
+            children.iter().copied().find(
+                |&child| matches!(&self.node(child).kind, NodeKind::Literal(name) if name == &text),
+            )
+        };
+        if let Some(literal) = literal {
             return vec![literal];
         }
         children
