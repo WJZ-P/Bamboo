@@ -163,6 +163,7 @@ const ITEM_AND_DATA: &[&str] = &[
     "setblock 2 -60 2 oak_shelf strict ;; loot replace block 2 -60 2 container.1 loot minecraft:blocks/dirt",
     "setblock 2 -60 2 decorated_pot strict ;; loot replace block 2 -60 2 contents loot minecraft:blocks/dirt ;; data get block 2 -60 2 item.id",
     "setblock 2 -60 2 jukebox strict ;; loot replace block 2 -60 2 contents loot minecraft:blocks/dirt",
+    "fetchprofile entity @s",
     "item replace block 2 -60 2 container.0 with stone",
     "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.27 with stone",
     "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.26 with diamond 4",

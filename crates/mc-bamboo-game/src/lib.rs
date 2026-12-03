@@ -1271,7 +1271,27 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
     }
     let mut feedback = Vec::new();
     pin(measured);
-    command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
+    if measured == "fetchprofile entity @s" {
+        capture.0.lock().unwrap().clear();
+        entity_pick::on_pick_item_from_entity(&mut region, id, id.0, true);
+        region.links.flush();
+        let raw = capture.0.lock().unwrap();
+        let mut rest = raw.as_slice();
+        while let Some(frame) =
+            mc_bamboo_protocol::frame::find_frame(rest, mc_bamboo_protocol::frame::MAX_FRAME_LEN)
+                .expect("chat frame")
+        {
+            let end = frame.header_len + frame.payload_len;
+            let mut r =
+                mc_bamboo_protocol::components::cursor::Cursor::new(&rest[frame.header_len..end]);
+            if r.varint().unwrap() == mc_bamboo_data::packets::play::clientbound::SYSTEM_CHAT {
+                feedback.push(r.nbt_tag().unwrap().to_snbt());
+            }
+            rest = &rest[end..];
+        }
+    } else {
+        command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
+    }
     if measure_slots {
         chunk_broadcast::broadcast_changes(&mut region);
     }

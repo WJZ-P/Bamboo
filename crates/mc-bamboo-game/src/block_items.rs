@@ -536,13 +536,7 @@ fn profile_tag(profile: &ResolvableProfile) -> Tag {
     let mut entries = Vec::new();
     match &profile.profile {
         // `ExtraCodecs.STORED_GAME_PROFILE`：UUID 和名字都是必填的。
-        Ok(full) => {
-            entries.push(("id".to_owned(), uuid_tag(full.id)));
-            entries.push(("name".to_owned(), Tag::String(full.name.clone())));
-            if !full.properties.is_empty() {
-                entries.push(("properties".to_owned(), properties_tag(&full.properties)));
-            }
-        }
+        Ok(full) => entries = resolved_profile_fields(full.id, &full.name, &full.properties),
         // `ResolvableProfile.Partial.MAP_CODEC`：名字和 UUID 都是可选的。
         Err(partial) => {
             if let Some(name) = &partial.name {
@@ -573,6 +567,21 @@ fn profile_tag(profile: &ResolvableProfile) -> Tag {
         entries.push(("model".to_owned(), Tag::String(model.to_owned())));
     }
     Tag::Compound(entries)
+}
+
+pub(crate) fn resolved_profile_fields(
+    id: Uuid,
+    name: &str,
+    properties: &[mc_bamboo_core::profile::Property],
+) -> Vec<(String, Tag)> {
+    let mut fields = vec![
+        ("id".into(), uuid_tag(id)),
+        ("name".into(), Tag::String(name.to_owned())),
+    ];
+    if !properties.is_empty() {
+        fields.push(("properties".into(), properties_tag(properties)));
+    }
+    fields
 }
 
 /// 官方 `ExtraCodecs.PROPERTY_MAP` 写出来的那一份：一串 `{name, value, signature?}`。

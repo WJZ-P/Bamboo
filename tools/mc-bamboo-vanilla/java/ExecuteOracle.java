@@ -991,7 +991,7 @@ public final class ExecuteOracle {
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
         Scene scene = new Scene(official, false, allocate(FakeLevel.class), allocate(FakeChunkCache.class),
-                line.contains("item replace") || line.contains("item modify"));
+                line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
             var menu = new net.minecraft.world.inventory.InventoryMenu(player.getInventory(), true, player);
@@ -1026,7 +1026,9 @@ public final class ExecuteOracle {
                 target.getRandom().setSeed(177L);
             }
         }
-        CommandSourceStack measured = source.withSource(new Recording(feedback));
+        var recording = new Recording(feedback);
+        recording.fullComponent = command.equals("fetchprofile entity @s");
+        CommandSourceStack measured = source.withSource(recording);
         if (DEBUG) {
             // 官方 `Commands.performCommand` 只在这个开关下把异常原因发给来源；只用来查假世界缺什么，
             // 开着时反馈会多一行，对拍结果不作数。
@@ -1428,6 +1430,7 @@ public final class ExecuteOracle {
 
     static final class Recording implements CommandSource {
         private final List<String> lines;
+        boolean fullComponent;
 
         Recording(List<String> lines) {
             this.lines = lines;
@@ -1435,7 +1438,7 @@ public final class ExecuteOracle {
 
         @Override
         public void sendSystemMessage(Component message) {
-            lines.add(decompose(message));
+            lines.add(fullComponent ? net.minecraft.network.chat.ComponentSerialization.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, message).getOrThrow().toString() : decompose(message));
         }
 
         @Override

@@ -44,6 +44,7 @@ pub(crate) struct Player {
     pub(crate) id: PlayerId,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
+    pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
     pub(crate) game_mode: GameMode,
     /// 命令权限等级，0 到 4，来自 `ops.json`。
     ///
@@ -404,6 +405,7 @@ impl Player {
             id,
             uuid,
             name,
+            profile_properties: Vec::new(),
             game_mode,
             permission_level: 0,
             is_op: false,
