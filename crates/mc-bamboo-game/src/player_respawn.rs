@@ -619,6 +619,7 @@ fn respawn_placed(
             param: 0.0,
         },
     );
+    region.send_ticking_state(id);
     crate::command::send_session(&mut region.links, id, permission_level, id.0);
     send_pairing_packets(region, id);
 

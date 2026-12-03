@@ -661,12 +661,9 @@ impl std::ops::DerefMut for IslandSlot {
 /// empty. Iteration is by ascending id, so the lockstep order is fixed.
 pub(crate) struct Islands {
     slots: BTreeMap<RegionId, IslandSlot>,
-    /// 这一刻（全局游戏时间）已经为哪些起源 section 派生过新岛的随机源
-    /// （[`Self::note_derivation`]）。
-    ///
-    /// Origin sections that already had a new island's random sources derived
-    /// at this game time ([`Self::note_derivation`]).
-    derived: (i64, Vec<SectionPos>),
+    /// 同一游戏时间和位置可能多次建岛（跨维度、冻结时重新拆岛）。
+    /// Multiple islands can start at one position and game time across dimensions or during a freeze.
+    derived: (i64, Vec<(SectionPos, i64)>),
     /// 下一个派出号（[`Away::ticket`]）。
     next_ticket: u64,
     /// 空白岛：开服时从家岛拆出来的空 `Region`，从不派出、不进岛表，只在家岛被判死时
@@ -1160,11 +1157,12 @@ impl Islands {
     pub(crate) fn ensure(&mut self, id: RegionId, origin: SectionPos) -> &mut Island {
         if !self.slots.contains_key(&id) {
             let template = self.template().expect("建空岛要有一个停放着的岛当模板");
+            let time = self.slots[&template].region.global.time.0;
+            let salt = self.derivation_salt(origin, time);
             let home = &mut **self.slots.get_mut(&template).expect("模板在表里");
-            let time = home.region.global.time.0;
             let random = home
                 .region
-                .derive_island_random(home.region.global.seed, origin);
+                .derive_island_random(home.region.global.seed ^ salt, origin);
             let mut region = home
                 .region
                 .split_off_island(
@@ -1193,25 +1191,31 @@ impl Islands {
         island
     }
 
-    /// 记下这一刻为 `origin` 派生了一个新岛的随机源。派生的输入是（世界种子，起源
-    /// section，建岛时的全局游戏时间），同一刻同一起源再派生一次会拿到完全相同的随机源，
-    /// 两个岛的实体种子、牛的 UUID 就会重复（计划 3.3「岛的随机源」第 1 条）。分区器有
-    /// 拆分迟滞，正常运行碰不到；测试和调试构建里断言，正式构建不 panic。
-    ///
-    /// Record that a new island's random sources were derived for `origin` at
-    /// game time `time`. Deriving again for the same origin in the same tick
-    /// would yield identical sources (repeated entity seeds and cow UUIDs; plan
-    /// 3.3). The partitioner's split delay keeps this from happening; tests and
-    /// debug builds assert it, release builds do not panic.
+    /// 通常沿用按起源派生的种子。游戏时间不动时，同一起源再次建岛也要得到独立的实体种子。
+    /// Keep the usual origin seed, and salt repeated derivations while the game clock stands still.
+    pub(crate) fn derivation_salt(&self, origin: SectionPos, time: i64) -> i64 {
+        if self.derived.0 != time {
+            return 0;
+        }
+        self.derived
+            .1
+            .iter()
+            .find(|(pos, _)| *pos == origin)
+            .map_or(0, |(_, count)| *count)
+    }
+
+    /// 仅在拆岛或建岛成功后记一次派生。
+    /// Count a derivation only after the split or creation has succeeded.
     pub(crate) fn note_derivation(&mut self, origin: SectionPos, time: i64) {
         if self.derived.0 != time {
-            self.derived = (time, Vec::new());
+            self.derived.0 = time;
+            self.derived.1.clear();
         }
-        debug_assert!(
-            !self.derived.1.contains(&origin),
-            "同一刻（游戏时间 {time}）为起源 {origin:?} 派生了两次新岛的随机源"
-        );
-        self.derived.1.push(origin);
+        if let Some((_, count)) = self.derived.1.iter_mut().find(|(pos, _)| *pos == origin) {
+            *count = count.wrapping_add(1);
+        } else {
+            self.derived.1.push((origin, 1));
+        }
     }
 
     pub(crate) fn insert(&mut self, island: Box<Island>) {

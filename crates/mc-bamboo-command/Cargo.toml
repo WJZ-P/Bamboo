@@ -13,6 +13,7 @@ categories = ["games"]
 mc-bamboo-blocks.workspace = true
 mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true
+mc-bamboo-loot.workspace = true
 mc-bamboo-nbt.workspace = true
 mc-bamboo-protocol.workspace = true
 mc-bamboo-worldgen.workspace = true

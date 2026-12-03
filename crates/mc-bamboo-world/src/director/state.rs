@@ -251,6 +251,9 @@ pub enum Event<C> {
     Lost { positions: Vec<ChunkPos> },
     /// 每刻推进：超时票递减、收回延迟、限速补充。
     Tick { now_tick: u64 },
+    /// 冻结时继续区块加载、卸载和交付，超时票保留剩余刻数。
+    /// Maintain chunk loading and delivery while preserving ticket lifetimes.
+    FrozenTick { now_tick: u64 },
     /// 关服：收回全部区块、写完所有快照。
     Shutdown,
 }
@@ -871,10 +874,12 @@ impl<C: ChunkBundle> Director<C> {
                 generation,
             } => self.on_delivered(region, pos, generation),
             Event::Lost { positions } => self.on_lost(&mut out, positions),
-            Event::Tick { now_tick } => {
+            Event::Tick { now_tick } | Event::FrozenTick { now_tick } => {
                 self.now_tick = now_tick;
                 self.begin_tick();
-                self.tick_timeouts();
+                if matches!(event, Event::Tick { .. }) {
+                    self.tick_timeouts();
+                }
                 self.consume_level_changes(&mut out);
                 self.expire_reclaim_delay(&mut out);
             }

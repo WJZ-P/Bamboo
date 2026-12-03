@@ -180,26 +180,28 @@ fn context_line(input: &str, cursor: usize) -> Component {
     let cursor = cursor.min(chars.len());
     let start = cursor.saturating_sub(10);
     let shown: String = chars[start..cursor].iter().collect();
-    let mut line = Component::text("")
+    let line = Component::text("")
         .color(Color::Gray)
         .suggest_command(&format!("/{input}"));
+    let mut children = Vec::with_capacity(4);
     if cursor > 10 {
-        line = line.extra(Component::text("..."));
+        children.push(Component::text("..."));
     }
     // 官方 `MutableComponent.append(String)` 对空串什么都不挂。
     // Official `MutableComponent.append(String)` appends nothing for an empty string.
     if !shown.is_empty() {
-        line = line.extra(Component::text(shown));
+        children.push(Component::text(shown));
     }
     if cursor < chars.len() {
         let rest: String = chars[cursor..].iter().collect();
-        line = line.extra(Component::text(rest).color(Color::Red).underlined());
+        children.push(Component::text(rest).color(Color::Red).underlined());
     }
-    line.extra(
+    children.push(
         Component::translate("command.context.here", [])
             .color(Color::Red)
             .italic(),
-    )
+    );
+    line.with_children(children)
 }
 
 /// 组件的纯文本。官方 `MinecraftServer.sendSystemMessage` 打日志用
@@ -213,9 +215,26 @@ fn plain_text(content: &Component) -> String {
     fn walk(tag: &Tag, out: &mut String) {
         match tag {
             Tag::String(text) => out.push_str(text),
+            Tag::Byte(value) => out.push_str(&value.to_string()),
+            Tag::Short(value) => out.push_str(&value.to_string()),
+            Tag::Int(value) => out.push_str(&value.to_string()),
+            Tag::Long(value) => out.push_str(&value.to_string()),
+            Tag::Float(value) => out.push_str(&value.to_string()),
+            Tag::Double(value) => out.push_str(&value.to_string()),
             Tag::Compound(entries) => {
                 for (key, value) in entries {
-                    if matches!(key.as_str(), "text" | "translate" | "extra" | "with") {
+                    if key == "with"
+                        && let Tag::List(args) = value
+                    {
+                        out.push('(');
+                        for (i, arg) in args.iter().enumerate() {
+                            if i > 0 {
+                                out.push_str(", ");
+                            }
+                            walk(arg, out);
+                        }
+                        out.push(')');
+                    } else if matches!(key.as_str(), "text" | "translate" | "extra") {
                         walk(value, out);
                     }
                 }
@@ -240,6 +259,8 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
     if console::is_console(id) {
         // 官方控制台来源的 `MinecraftServer.sendSystemMessage`：把反馈打进日志。
         // Official console source `MinecraftServer.sendSystemMessage`: log the feedback.
+        #[cfg(feature = "oracle-samples")]
+        super::tick_replay::record_server_message(content);
         info!("{}", plain_text(content));
     } else {
         // 官方 `CommandSourceStack.sendSuccess` / `sendFailure` 最后都走
@@ -373,7 +394,17 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
 mod tests {
     use mc_bamboo_protocol::text::{Color, Component};
 
-    use super::context_line;
+    use super::{context_line, plain_text};
+
+    #[test]
+    fn console_sprint_report_distinguishes_rate_from_milliseconds() {
+        let report =
+            Component::translate_typed("commands.tick.sprint.report", [44.into(), "22.50".into()]);
+        assert_eq!(
+            plain_text(&report),
+            "commands.tick.sprint.report(44, 22.50)"
+        );
+    }
 
     fn here() -> Component {
         Component::translate("command.context.here", [])
@@ -399,18 +430,16 @@ mod tests {
         let long = "scoreboard players set #a x abc";
         assert_eq!(
             context_line(long, 28),
-            parent(long)
-                .extra(Component::text("..."))
-                .extra(Component::text(" set #a x "))
-                .extra(rest("abc"))
-                .extra(here())
+            parent(long).with_children([
+                Component::text("..."),
+                Component::text(" set #a x "),
+                rest("abc"),
+                here()
+            ])
         );
         assert_eq!(
             context_line("foo bar", 4),
-            parent("foo bar")
-                .extra(Component::text("foo "))
-                .extra(rest("bar"))
-                .extra(here())
+            parent("foo bar").with_children([Component::text("foo "), rest("bar"), here()])
         );
         assert_eq!(
             context_line("foo", 0),
@@ -418,7 +447,7 @@ mod tests {
         );
         assert_eq!(
             context_line("foo", 3),
-            parent("foo").extra(Component::text("foo")).extra(here())
+            parent("foo").with_children([Component::text("foo"), here()])
         );
     }
 }

@@ -327,6 +327,10 @@ public final class MapOracle {
         MapItemSavedData.addTargetDecoration(stack, target, "+", MapDecorationTypes.RED_X);
         MapId id = stack.get(DataComponents.MAP_ID);
         MapItemSavedData data = level.getMapData(id);
+        RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, registries);
+        Tag encoded = MapItemSavedData.CODEC.encodeStart(ops, data).getOrThrow();
+        data = MapItemSavedData.CODEC.parse(ops, encoded).getOrThrow();
+        level.setMapData(id, data);
         FakePlayer player = FakePlayer.create(level, "Oracle");
         player.moveToPos(1234.5, 64.0, -566.5, 0.0F);
         player.getInventory().setItem(0, stack);

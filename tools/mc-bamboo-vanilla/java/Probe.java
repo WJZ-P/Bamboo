@@ -115,6 +115,12 @@ import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
 import net.minecraft.network.protocol.common.custom.BrandPayload;
 import net.minecraft.network.protocol.configuration.ClientConfigurationPacketListener;
 import net.minecraft.network.protocol.configuration.ClientboundRegistryDataPacket;
+import net.minecraft.network.protocol.common.ClientboundResourcePackPushPacket;
+import net.minecraft.network.protocol.common.ServerboundResourcePackPacket;
+import net.minecraft.network.protocol.game.ClientboundServerDataPacket;
+import net.minecraft.network.protocol.game.ClientboundTagQueryPacket;
+import net.minecraft.network.protocol.game.ServerboundEntityTagQueryPacket;
+import net.minecraft.network.protocol.game.ServerboundPickItemFromEntityPacket;
 import net.minecraft.network.protocol.configuration.ClientboundSelectKnownPacks;
 import net.minecraft.network.protocol.configuration.ClientboundUpdateEnabledFeaturesPacket;
 import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
@@ -440,6 +446,8 @@ public final class Probe {
     private static final Set<String> M2_PACKETS = Set.of(
             "handleRespawn",
             "handleWaypoint",
+            "handleServerData",
+            "handleTagQueryPacket",
             "handleAddEntity",
             "handleAddObjective",
             "handleSetDisplayObjective",
@@ -529,6 +537,8 @@ public final class Probe {
             "handleSetPlayerInventory",
             "handleSetSpawn",
             "handleSetTime",
+            "handleTickingState",
+            "handleTickingStep",
             "handleSoundEvent",
             "handleSwingAnimation",
             "handleSystemChat",
@@ -538,6 +548,8 @@ public final class Probe {
     private static final Map<String, Boolean> CHECKS = new LinkedHashMap<>();
     /** 第一个玩家进来时世界还没改过，它的第一个区块一定要对一次光照的答案。 */
     private static volatile boolean flatLightChecked;
+    private static volatile String statusMotd;
+    private static final String DECLINING_PLAYER = "PackDecliner";
 
     private static void check(String name, boolean passed) {
         CHECKS.merge(name, passed, Boolean::logicalAnd);
@@ -654,6 +666,7 @@ public final class Probe {
                 @Override
                 public void handleStatusResponse(ClientboundStatusResponsePacket packet) {
                     ServerStatus status = packet.status();
+                    statusMotd = status.description().getString();
                     int protocol = SharedConstants.getCurrentVersion().protocolVersion();
                     check("status: protocol matches the official client",
                             status.version().map(version -> version.protocol() == protocol).orElse(false));
@@ -901,6 +914,18 @@ public final class Probe {
         }
 
         void run() throws IOException {
+            if ("1".equals(System.getenv("BAMBOO_PROBE_REQUIRED_PACK"))) {
+                Join declining = connect(DECLINING_PLAYER, HumanoidArm.RIGHT, false);
+                declining.expectShutdown();
+                try {
+                    await("configuration: declining the required pack closes the connection", JOIN_TIMEOUT_MILLIS,
+                            () -> declining.disconnected && declining.closed);
+                    check("configuration: required pack disconnect reason", declining.requiredPackDisconnect);
+                } finally {
+                    clients.remove(declining);
+                    declining.close();
+                }
+            }
             Join kitten = connect(PLAYER, HumanoidArm.LEFT, true);
             section("first player", () -> {
                 await("join: " + PLAYER + " got the spawn chunks and walked", JOIN_TIMEOUT_MILLIS, kitten::walkDone);
@@ -3046,6 +3071,16 @@ public final class Probe {
          * <p>Parse with the command tree the client received, then send a few commands for real.
          */
         private void commands(Join actor, Join observer, Join late) throws IOException {
+            check("tick: join synchronizes rate and remaining steps",
+                    actor.tickState != null && !actor.tickState.isFrozen()
+                            && actor.tickState.tickRate() == 20.0F && actor.tickSteps == 0);
+            actor.send(new ServerboundChatCommandPacket("tick freeze"));
+            await("tick: freeze reaches operator and observer",
+                    () -> actor.tickState.isFrozen() && observer.tickState.isFrozen());
+            actor.send(new ServerboundChatCommandPacket("tick step 5"));
+            await("tick: both clients decode five steps", () -> actor.tickSteps == 5 && observer.tickSteps == 5);
+            actor.send(new ServerboundChatCommandPacket("tick unfreeze"));
+            await("tick: both clients resume", () -> !actor.tickState.isFrozen() && !observer.tickState.isFrozen());
             check("commands: literals the client can run parse",
                     actor.commandParses("list")
                             && actor.commandParses("help")
@@ -3135,13 +3170,21 @@ public final class Probe {
             // Natural spawning may already have added cows before this scene, so count
             // "this summon added one" instead of "there is exactly one cow in total".
             int cowsBeforeSummon = actor.cowAdds;
-            actor.send(new ServerboundChatCommandPacket("summon minecraft:cow 12 -60 8"));
+            actor.send(new ServerboundChatCommandPacket("summon minecraft:cow ~1 ~ ~"));
             await("cow: /summon sends an add_entity", () -> actor.cowAdds == cowsBeforeSummon + 1);
             await("cow: the pairing bundle carries metadata", () -> actor.cowData >= 1);
             await("cow: the pairing bundle carries attributes", () -> actor.cowAttributes >= 1);
             check("cow: the client knows the new entity", actor.remotes.containsKey(actor.lastCowId));
             check("cow: the client sees a cow",
                     actor.remotes.get(actor.lastCowId).type == EntityTypes.COW);
+            int cowId = actor.lastCowId;
+            actor.send(new ServerboundEntityTagQueryPacket(731, cowId));
+            await("cow: tag query returns the matching transaction and entity position",
+                    () -> actor.queriedCow != null && actor.queriedCow.contains("Pos")
+                            && !actor.queriedCow.contains("id"));
+            actor.send(new ServerboundPickItemFromEntityPacket(cowId, false));
+            await("cow: picking the cow selects its spawn egg", () ->
+                    actor.slots.getOrDefault(HOTBAR_START + actor.heldSlot, ItemStack.EMPTY).is(Items.COW_SPAWN_EGG));
             await("cow: the cow moves or turns as the ticks pass", () -> {
                 Remote cow = actor.remotes.get(actor.lastCowId);
                 return cow != null && (cow.moves + cow.syncs > 0);
@@ -4137,6 +4180,8 @@ public final class Probe {
     private static final int WAYPOINT_AZIMUTH = 3;
 
     private static final class Join {
+        net.minecraft.network.protocol.game.ClientboundTickingStatePacket tickState;
+        int tickSteps = -1;
         final String player;
         /** 服务端最后认下来的 UUID。离线模式里它就是客户端自己算出的那个。 */
         UUID uuid;
@@ -4217,6 +4262,9 @@ public final class Probe {
         private boolean latencyUpdated;
         private boolean compressionSeen;
         private boolean disconnected;
+        private boolean requiredPackDisconnect;
+        private String joinedMotd;
+        private CompoundTag queriedCow;
         private boolean ownDataChecked;
         private boolean inBundle;
         private boolean closed;
@@ -4574,6 +4622,7 @@ public final class Probe {
 
         void finishChecks() {
             check("decode: every packet of " + player + " decoded without trailing bytes", !closed);
+            check("play: server data carries the status MOTD", joinedMotd != null && (online() || joinedMotd.equals(statusMotd)));
             check("play: chunks arrived", spawnChunks.equals(expectedSpawnChunks));
             check("play: batch sizes add up to the chunk count", batchTotal == chunks);
             check("play: first batch is the three by three around the spawn", firstBatchIsAroundTheSpawn());
@@ -4700,6 +4749,21 @@ public final class Probe {
 
             connection.setupInboundProtocol(ConfigurationProtocols.CLIENTBOUND, listener(
                     ClientConfigurationPacketListener.class, Map.of(
+                            "handleResourcePackPush", value -> {
+                                var pack = (ClientboundResourcePackPushPacket) value;
+                                if (DECLINING_PLAYER.equals(player)) {
+                                    check("configuration: the configured required pack is offered",
+                                            pack.required() && pack.url().equals("https://example.invalid/probe.zip")
+                                            && pack.hash().equals("0123456789abcdef0123456789abcdef01234567"));
+                                    connection.send(new ServerboundResourcePackPacket(pack.id(), ServerboundResourcePackPacket.Action.DECLINED));
+                                } else {
+                                    for (var action : List.of(ServerboundResourcePackPacket.Action.ACCEPTED,
+                                            ServerboundResourcePackPacket.Action.DOWNLOADED,
+                                            ServerboundResourcePackPacket.Action.SUCCESSFULLY_LOADED)) {
+                                        connection.send(new ServerboundResourcePackPacket(pack.id(), action));
+                                    }
+                                }
+                            },
                             "handleEnabledFeatures",
                             value -> onEnabledFeatures((ClientboundUpdateEnabledFeaturesPacket) value),
                             "handleSelectKnownPacks",
@@ -4805,6 +4869,10 @@ public final class Probe {
             handlers.put("handleMovePlayer", value -> onPosition((ClientboundPlayerPositionPacket) value));
             handlers.put("handlePlayerInfoUpdate", value -> onPlayerInfo((ClientboundPlayerInfoUpdatePacket) value));
             handlers.put("handlePlayerInfoRemove", value -> onPlayerInfoRemove((ClientboundPlayerInfoRemovePacket) value));
+            handlers.put("handleTickingState", value -> tickState =
+                    (net.minecraft.network.protocol.game.ClientboundTickingStatePacket) value);
+            handlers.put("handleTickingStep", value -> tickSteps =
+                    ((net.minecraft.network.protocol.game.ClientboundTickingStepPacket) value).tickSteps());
             handlers.put("handleSetTime", value -> onSetTime((ClientboundSetTimePacket) value));
             handlers.put("handleGameEvent", value -> onGameEvent((ClientboundGameEventPacket) value));
             handlers.put("handleGameRuleValues", value -> onGameRuleValues((ClientboundGameRuleValuesPacket) value));
@@ -4838,6 +4906,13 @@ public final class Probe {
             handlers.put("handleKeepAlive", value -> onKeepAlive((ClientboundKeepAlivePacket) value));
             handlers.put("handleDisconnect", value -> onDisconnected((ClientboundDisconnectPacket) value));
             handlers.put("handleBundlePacket", value -> onBundle((ClientboundBundlePacket) value));
+            handlers.put("handleServerData", value -> joinedMotd = ((ClientboundServerDataPacket) value).motd().getString());
+            handlers.put("handleTagQueryPacket", value -> {
+                var reply = (ClientboundTagQueryPacket) value;
+                if (reply.getTransactionId() == 731) {
+                    queriedCow = reply.getTag();
+                }
+            });
             handlers.put("handleAddEntity", value -> onAddEntity((ClientboundAddEntityPacket) value));
             handlers.put("handleTakeItemEntity", value -> onTakeItem((ClientboundTakeItemEntityPacket) value));
             handlers.put("handleRemoveEntities", value -> onRemoveEntities((ClientboundRemoveEntitiesPacket) value));
@@ -6110,6 +6185,9 @@ public final class Probe {
         private void onDisconnected(ClientboundDisconnectPacket packet) {
             disconnected = true;
             disconnectReason = packet.reason().getString();
+            requiredPackDisconnect = packet.reason().getContents()
+                    instanceof net.minecraft.network.chat.contents.TranslatableContents translation
+                    && translation.getKey().equals("multiplayer.requiredTexturePrompt.disconnect");
         }
 
         /** 用动态代理实现监听器，只处理关心的方法，其余的包只做计数。 */

@@ -514,7 +514,7 @@ fn player_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
         .map(|(id, _)| Target::Player(*id))
 }
 
-fn entity_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
+pub(super) fn entity_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
     let bytes = uuid.as_bytes();
     region.entities.iter_public().find_map(|public| {
         let archive = mc_bamboo_blocks::archive::entity::public_uuid(public);

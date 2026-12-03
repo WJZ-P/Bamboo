@@ -319,6 +319,11 @@ pub(crate) fn encode_block_entity(
     let state = BlockState(parts.chunk().block(x, y, z));
     let empty = Tag::Compound(Vec::new());
     let saved = resave_additional(name, state, raw.unwrap_or(&empty));
+    if name == "minecraft:brushable_block" {
+        entry
+            .omit
+            .extend(["LootTable", "LootTableSeed", "item", "hit_direction"].map(str::to_owned));
+    }
     if let Some(saved) = &saved {
         for key in &saved.omit {
             entry.omit.push((*key).to_owned());
@@ -592,6 +597,19 @@ pub(crate) fn install_block_entities(
             BlockState::AIR
         };
         let decoded = decode_block_entity(id, world_pos, state, tag, problems);
+        if let Some(brushable) = decoded.live.as_ref().and_then(|live| {
+            live.as_any()
+                .downcast_ref::<mc_bamboo_blocks::brush::BrushableBlockEntity>()
+        }) {
+            let mut bytes = Vec::new();
+            brushable.update_tag().write_network(&mut bytes);
+            parts.column.chunk_mut().set_update_tag(
+                local_x as usize,
+                y,
+                local_z as usize,
+                Some(bytes),
+            );
+        }
         live.extend(decoded.live);
         if let Some(entry) = decoded.container {
             parts

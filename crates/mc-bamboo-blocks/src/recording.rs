@@ -21,6 +21,7 @@ use std::{
 };
 
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, sign::SignContent};
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
@@ -2409,6 +2410,23 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn brush_loot(
+        &mut self,
+        pos: BlockPos,
+        table: &str,
+        seed: i64,
+        player: i32,
+        tool: &ItemStack,
+    ) -> ItemStack {
+        self.uncacheable(Uncacheable::Random);
+        self.level.brush_loot(pos, table, seed, player, tool)
+    }
+
+    fn set_brush_update_tag(&mut self, pos: BlockPos, tag: &Tag) {
+        self.reject_runtime();
+        self.level.set_brush_update_tag(pos, tag);
+    }
+
     fn unpack_loot_table(&mut self, pos: BlockPos) {
         // 实验 `Record` 的读项恒为 0（历史命中率数字不变）；运行时守卫另用
         // 只读的 `loot_table_pending` 重算「这一格还有没有待解包的表」。
@@ -2922,6 +2940,15 @@ impl Level for Recording<'_> {
         self.note_entities(17);
         self.uncacheable(Uncacheable::Random);
         self.level.entity_loot_drops(request)
+    }
+
+    fn merchant_offers(
+        &mut self,
+        request: &crate::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        self.note_entities(45);
+        self.uncacheable(Uncacheable::Random);
+        self.level.merchant_offers(request)
     }
 
     fn player_views(&self) -> Vec<crate::entity::ctx::PlayerView> {

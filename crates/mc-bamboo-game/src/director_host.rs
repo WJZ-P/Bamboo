@@ -181,15 +181,6 @@ struct JudgedDirty {
     verify: Vec<(ChunkPos, ChunkRevision)>,
 }
 
-/// 运行中的匀速保存这一刻怎么推进实体存盘轮：官方 6000 刻自动保存那一刻开新的一轮。
-/// How the paced run-time save advances the entity-save round this tick: a
-/// new round starts on the vanilla 6000-tick autosave.
-fn entity_saves(now_tick: u64) -> EntitySaves {
-    EntitySaves::Paced {
-        start_round: now_tick > 0 && now_tick.is_multiple_of(SAVE_INTERVAL_TICKS),
-    }
-}
-
 /// 卸载快照的匀速提交：`ceil(待写数 / 6000)`，至少 1 个。
 fn save_batch_size(queue_len: usize) -> usize {
     (queue_len as u64).div_ceil(SAVE_INTERVAL_TICKS).max(1) as usize
@@ -1220,9 +1211,8 @@ impl DirectorHost {
         &self.director
     }
 
-    /// 测试专用：直接看 IO 线程句柄（收写回执、读回磁盘）。
-    /// Test-only: direct access to the IO handle (write acks, read-back).
-    #[cfg(test)]
+    /// 直接提交异步 IO 请求或在测试中检查结果。
+    /// Submit an async IO request or inspect its results in tests.
     pub(crate) fn io(&self) -> Option<&ChunkIo> {
         self.assert_real_host();
         self.io.as_ref()
@@ -1885,13 +1875,15 @@ impl DirectorHost {
     }
 
     /// 每刻推进。预算和计数由 [`Self::begin_tick`] 在刻开头重置。
-    pub(crate) fn tick(&mut self, island: &mut IslandAccess<'_>, now_tick: u64) {
+    pub(crate) fn tick(&mut self, island: &mut IslandAccess<'_>, now_tick: u64, simulate: bool) {
         self.assert_real_host();
         self.replay_outbound();
         self.last_tick = now_tick;
         if self.infinite_flat {
             self.profiler.start_sub(SubPhase::TicketUpdate);
-            self.director.tickets_mut().tick(&mut |_| false);
+            if simulate {
+                self.director.tickets_mut().tick(&mut |_| false);
+            }
             let _ = self.director.tickets_mut().run_updates();
             self.profiler.end_sub();
             return;
@@ -1899,7 +1891,11 @@ impl DirectorHost {
         self.pace_saves(now_tick);
         self.release_ready_save_barriers();
         let mut events = std::mem::take(&mut self.initial_scratch);
-        events.push(Event::Tick { now_tick });
+        events.push(if simulate {
+            Event::Tick { now_tick }
+        } else {
+            Event::FrozenTick { now_tick }
+        });
         self.pump(island, events);
         // 分区器每刻只推进一次（`World` 在这之后调 `finish_island_tick`）：收包阶段和
         // poll_io 的 pump 只攒增量。
@@ -2145,6 +2141,7 @@ impl DirectorHost {
         &mut self,
         mut dirty: Vec<ChunkPos>,
         now_tick: u64,
+        full: bool,
     ) -> (Vec<ChunkPos>, u64) {
         // 上一刻没轮到的脏区块留在集合里，不会因为改动标记被取走而丢掉。
         let pending = std::mem::take(&mut self.dirty_pending);
@@ -2155,7 +2152,6 @@ impl DirectorHost {
         );
         dirty.sort_unstable();
         dirty.dedup();
-        let full = now_tick.is_multiple_of(SAVE_INTERVAL_TICKS);
         let count = if full {
             usize::MAX
         } else {
@@ -2216,6 +2212,7 @@ impl DirectorHost {
         islands: &mut [&mut Island],
         now_tick: u64,
         enabled: bool,
+        full: bool,
     ) {
         self.assert_real_host();
         if !enabled || self.io.is_none() {
@@ -2224,7 +2221,7 @@ impl DirectorHost {
         self.prune_saved();
         let changes = drain_all_save_changes(islands);
         let judged = self.judge_dirty(changes, false);
-        let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick);
+        let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick, full);
         let encoded = follow_all(
             islands,
             SavePlan {
@@ -2232,7 +2229,7 @@ impl DirectorHost {
                 metrics: Some((candidates, eligible.len() as u64)),
                 encode: eligible,
                 drain: false,
-                entities: entity_saves(now_tick),
+                entities: EntitySaves::Paced { start_round: full },
                 #[cfg(test)]
                 verify: judged.verify,
             },
@@ -2253,6 +2250,7 @@ impl DirectorHost {
         report: SaveReport,
         now_tick: u64,
         enabled: bool,
+        full: bool,
     ) -> SavePlan {
         self.assert_real_host();
         let entity_snapshots = self.accept_snapshots(report.encoded, now_tick);
@@ -2270,10 +2268,10 @@ impl DirectorHost {
                 plan.verify = judged.verify;
             }
             if saving {
-                let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick);
+                let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick, full);
                 plan.metrics = Some((candidates, eligible.len() as u64));
                 plan.encode = eligible;
-                plan.entities = entity_saves(now_tick);
+                plan.entities = EntitySaves::Paced { start_round: full };
             } else {
                 self.dirty_pending.extend(judged.dirty);
             }
@@ -3549,7 +3547,6 @@ impl DirectorHost {
             panic!("injected Director thread panic (test)");
         }
         let mut replies = std::mem::take(&mut self.io_replies);
-        replies.clear();
         if let Some(io) = &self.io {
             while replies.len() < max_replies {
                 let Some(reply) = io.try_recv() else { break };
@@ -3780,7 +3777,6 @@ impl DirectorHost {
         // replies look like "all arrived at the start of this call".
         self.replay_outbound();
         let mut replies = std::mem::take(&mut self.io_replies);
-        replies.clear();
         if let Some(io) = &self.io {
             while let Some(reply) = io.try_recv() {
                 replies.push(reply);
@@ -3799,6 +3795,22 @@ impl DirectorHost {
             self.done_scratch = done;
         }
         self.io_replies = replies;
+    }
+
+    /// 空服只收存盘回执。读回来的区块留给恢复后的首刻派发。
+    /// Process save acknowledgements while paused and retain reads for the first active tick.
+    pub(crate) fn poll_paused_saves(&mut self) {
+        self.assert_real_host();
+        let mut writes = Vec::new();
+        if let Some(io) = &self.io {
+            while let Some(reply) = io.try_recv() {
+                match reply {
+                    Reply::Read { .. } => self.io_replies.push(reply),
+                    _ => writes.push(reply),
+                }
+            }
+        }
+        self.done_scratch = self.absorb_io_replies(&mut writes);
     }
 
     /// 处理一批 IO 回执：写盘类（`Written` / `WriteFailed` / `PlayerWritten` /

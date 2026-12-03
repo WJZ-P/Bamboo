@@ -1,12 +1,11 @@
 //! `/data`：官方 `DataCommands` 的执行入口。
 //!
 //! 本期执行 `get` / `merge` / `remove` 和 `modify set|merge|append|prepend|insert`
-//! 配 `value` / `from`；`string`、`compute` 和 int/float provider 明确报错。
+//! 配 `value` / `from` / `string` / `compute`。
 //! 三种数据源共用 `data_source`，实体走存档 codec，方块实体走游戏层那四张表。
 //!
 //! `/data`: official `DataCommands` execution. This round runs `get`, `merge`,
-//! `remove` and `modify ... value|from`; `string`, `compute` and providers
-//! report an explicit failure. All three sources share `data_source`.
+//! `remove` and `modify ... value|from|string|compute`. All three sources share `data_source`.
 
 use mc_bamboo_command::{NodeKind, ParsedCommand, Value};
 use mc_bamboo_core::BlockPos;
@@ -43,10 +42,6 @@ pub(crate) fn data(
     };
     let command_source = source::of(region, id);
     let target = target(global, region, id, parsed, kind, &command_source)?;
-    let unsupported = has("string") || has("compute") || has("provider");
-    if unsupported {
-        return Err(fail("command.exception"));
-    }
     match operation {
         "get" => get(global, region, id, parsed, &target),
         "merge" => merge(global, region, id, parsed, &target),
@@ -403,38 +398,49 @@ fn modify(
         .find(|name| words.iter().any(|word| word == name))
         .ok_or_else(|| fail("command.failed"))?;
     let has = |name: &str| words.iter().any(|word| word == name);
-    if has("string") || has("compute") || has("provider") {
-        return Err(fail("command.exception"));
-    }
+    // 官方先求来源的标签列表（`value` 一个，`from` / `string` 按路径可能多个），再动目标。
+    // Vanilla computes the source tag list first (one for `value`, possibly several for
+    // `from` / `string` through the path), then touches the target.
+    let values = if has("compute") {
+        vec![compute(
+            region,
+            id,
+            parsed,
+            has("float"),
+            &words_kind(words),
+        )?]
+    } else if has("from") || has("string") {
+        let from = from_source(global, region, id, parsed, command_source(region, id))?;
+        let whole = data_source::read_in(global, region, &from).map_err(fail)?;
+        let tags = source_tags(parsed, whole)?;
+        if has("string") {
+            stringify(parsed, &tags)?
+        } else {
+            tags
+        }
+    } else {
+        vec![
+            parsed
+                .get("value")
+                .and_then(Value::as_nbt)
+                .cloned()
+                .ok_or_else(|| fail("command.failed"))?,
+        ]
+    };
     let mut root = data_source::read_in(global, region, target).map_err(fail)?;
     let text = parsed
         .get("targetPath")
         .and_then(Value::as_str)
         .ok_or_else(|| fail("command.failed"))?;
     let path = NbtPath::parse(text).map_err(|_| fail("command.failed"))?;
-    let value = if has("from") {
-        let source_path = parsed
-            .get("sourcePath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| fail("command.failed"))?;
-        let from = from_source(global, region, id, parsed, command_source(region, id))?;
-        let whole = data_source::read_in(global, region, &from).map_err(fail)?;
-        let from_path = NbtPath::parse(source_path).map_err(|_| fail("command.failed"))?;
-        let found = from_path.get(&whole);
-        let [only] = found.as_slice() else {
-            return Err(fail("commands.data.get.multiple"));
-        };
-        (*only).clone()
+    let merged = if operation == "merge" {
+        Some(merge_sources(&values)?)
     } else {
-        parsed
-            .get("value")
-            .and_then(Value::as_nbt)
-            .cloned()
-            .ok_or_else(|| fail("command.failed"))?
+        None
     };
     let mut changed = 0;
     for leaf in path.get_mut(&mut root) {
-        changed += i32::from(apply(operation, leaf, &value));
+        changed += i32::from(apply(operation, leaf, &values, merged.as_ref()));
     }
     if changed == 0 {
         return Err(fail("commands.data.merge.failed"));
@@ -446,16 +452,222 @@ fn modify(
     modified(region, id, target)
 }
 
-fn apply(operation: &str, leaf: &mut Tag, value: &Tag) -> bool {
+/// `compute` 的上下文来源：`default`、`block <computePos>` 或 `entity <computeTarget>`。
+///
+/// The context source of `compute`: `default`, `block <computePos>` or
+/// `entity <computeTarget>`.
+enum ComputeContext {
+    Default,
+    Block,
+    Entity,
+}
+
+fn words_kind(words: &[String]) -> ComputeContext {
+    let after = words
+        .iter()
+        .skip_while(|word| *word != "compute")
+        .nth(1)
+        .map(String::as_str);
+    match after {
+        Some("block") => ComputeContext::Block,
+        Some("entity") => ComputeContext::Entity,
+        _ => ComputeContext::Default,
+    }
+}
+
+/// `modify ... compute`：`LootContextSources` 建上下文（来源实体、来源位置；`block` 加方块状态
+/// 和方块实体，`entity` 加 `TARGET_ENTITY`），世界的随机源，求一次整数 / 小数提供器，结果是
+/// 一个 `IntTag` / `FloatTag`。
+///
+/// `modify ... compute`: `LootContextSources` builds the context (source entity and
+/// position; `block` adds the block state and block entity, `entity` adds
+/// `TARGET_ENTITY`), the level's random, one evaluation of the int / float provider, and
+/// the result is one `IntTag` / `FloatTag`.
+fn compute(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+    float: bool,
+    kind: &ComputeContext,
+) -> Result<Tag, CommandFail> {
+    use crate::command::command_world::Dims;
+    use crate::command::predicate_view::{CommandLevel, entity_view, tag_to_json};
+    use mc_bamboo_loot::{LootContext, LootParams, Position};
+    let command_source = source::of(region, id);
+    let mut block = None;
+    let mut target = None;
+    match kind {
+        ComputeContext::Block => {
+            let coords = parsed
+                .get("computePos")
+                .and_then(Value::as_block_pos)
+                .ok_or_else(|| fail("command.failed"))?;
+            let pos = BlockPos::containing(source::position(coords, command_source));
+            block = Some(crate::command::blocks::loaded_block(region, pos)?);
+        }
+        ComputeContext::Entity => {
+            let selector = parsed
+                .get("computeTarget")
+                .and_then(Value::as_entity)
+                .ok_or_else(|| fail("command.failed"))?;
+            target = Some(select::one_target(
+                region,
+                id,
+                source::level(region, id),
+                selector,
+            )?);
+        }
+        ComputeContext::Default => {}
+    }
+    let json = match parsed.get("provider") {
+        Some(Value::String(name)) => serde_json::Value::String(name.clone()),
+        Some(Value::Nbt(tag)) => tag_to_json(tag, None),
+        _ => return Err(fail("command.failed")),
+    };
+    let here = region.here();
+    let this_entity = command_source
+        .entity
+        .and_then(|entity| entity_view(region.holder(entity), entity, 0));
+    let target_entity = target.and_then(|entity| entity_view(region.holder(entity), entity, 0));
+    let level = CommandLevel { region: here };
+    let origin = command_source.position;
+    let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
+    params.level = Some(&level);
+    params.this_entity = this_entity;
+    params.target_entity = target_entity;
+    if let Some(pos) = block {
+        params.block_state = here.chunks.block(pos).map(mc_bamboo_blocks::BlockState);
+        params.block_entity = crate::block_drops::collect_from_region(here, pos);
+    }
+    let random = here.random.source();
+    let context = LootContext::new(&params, random);
+    let failed = |_| fail("argument.resource_or_id.failed_to_parse");
+    if float {
+        let provider = mc_bamboo_loot::parse_float_provider(&json, "provider").map_err(failed)?;
+        let value = provider.get(&context).map_err(|_| fail("command.failed"))?;
+        Ok(Tag::Float(value))
+    } else {
+        let provider = mc_bamboo_loot::parse_int_provider(&json, "provider").map_err(failed)?;
+        let value = provider.get(&context).map_err(|_| fail("command.failed"))?;
+        Ok(Tag::Int(value))
+    }
+}
+
+/// `from` / `string` 的来源标签：有 `sourcePath` 时是路径找到的全部标签（一个都没有报
+/// `arguments.nbtpath.nothing_found`），没有时是整个复合标签（`getSingletonSource`）。
+///
+/// The source tags of `from` / `string`: every tag `sourcePath` finds (none fails with
+/// `arguments.nbtpath.nothing_found`), or the whole compound without a path
+/// (`getSingletonSource`).
+fn source_tags(parsed: &ParsedCommand, whole: Tag) -> Result<Vec<Tag>, CommandFail> {
+    let Some(text) = parsed.get("sourcePath").and_then(Value::as_str) else {
+        return Ok(vec![whole]);
+    };
+    let path = NbtPath::parse(text).map_err(|_| fail("command.failed"))?;
+    let found: Vec<Tag> = path.get(&whole).into_iter().cloned().collect();
+    if found.is_empty() {
+        return Err(fail_with(
+            "arguments.nbtpath.nothing_found",
+            [text.to_owned().into()],
+        ));
+    }
+    Ok(found)
+}
+
+/// `DataCommands.stringifyTagList`：每个来源标签取文本（字符串原样，数值按 SNBT，别的报
+/// `commands.data.modify.expected_value`），再按 `start` / `end` 截取，变成字符串标签。
+///
+/// `DataCommands.stringifyTagList`: each source tag as text (strings as they are, numbers as
+/// SNBT, anything else fails with `commands.data.modify.expected_value`), cut by `start` /
+/// `end`, as string tags.
+fn stringify(parsed: &ParsedCommand, tags: &[Tag]) -> Result<Vec<Tag>, CommandFail> {
+    let start = parsed.get("start").and_then(Value::as_integer);
+    let end = parsed.get("end").and_then(Value::as_integer);
+    tags.iter()
+        .map(|tag| {
+            let text = match tag {
+                Tag::String(text) => text.clone(),
+                Tag::Byte(_)
+                | Tag::Short(_)
+                | Tag::Int(_)
+                | Tag::Long(_)
+                | Tag::Float(_)
+                | Tag::Double(_) => tag.to_snbt(),
+                other => {
+                    return Err(fail_with(
+                        "commands.data.modify.expected_value",
+                        [Component::text(other.to_snbt()).into()],
+                    ));
+                }
+            };
+            Ok(Tag::String(match start {
+                Some(start) => substring(&text, start, end)?,
+                None => text,
+            }))
+        })
+        .collect()
+}
+
+/// `DataCommands.substring`：按 Java 的 UTF-16 下标，负数从末尾数（`getOffset`）；
+/// 越界或起点在终点之后报 `commands.data.modify.invalid_substring`（换算后的两个下标）。
+///
+/// `DataCommands.substring`: Java UTF-16 indices, negative ones counted from the end
+/// (`getOffset`); out of range or start after end fails with
+/// `commands.data.modify.invalid_substring` (the two resolved indices).
+fn substring(text: &str, start: i32, end: Option<i32>) -> Result<String, CommandFail> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let length = i32::try_from(units.len()).unwrap_or(i32::MAX);
+    let offset = |index: i32| {
+        if index >= 0 {
+            index
+        } else {
+            length.wrapping_add(index)
+        }
+    };
+    let from = offset(start);
+    let to = end.map_or(length, offset);
+    if from < 0 || to > length || from > to {
+        return Err(fail_with(
+            "commands.data.modify.invalid_substring",
+            [TranslateArg::from(from), TranslateArg::from(to)],
+        ));
+    }
+    Ok(String::from_utf16_lossy(&units[from as usize..to as usize]))
+}
+
+/// `merge` 的来源：全部复合标签合成一个（`CompoundTag.merge`），有不是复合标签的报
+/// `commands.data.modify.expected_object`。
+///
+/// The `merge` source: every compound merged into one (`CompoundTag.merge`); a
+/// non-compound fails with `commands.data.modify.expected_object`.
+fn merge_sources(values: &[Tag]) -> Result<Tag, CommandFail> {
+    let mut combined = Tag::Compound(Vec::new());
+    for value in values {
+        if !matches!(value, Tag::Compound(_)) {
+            return Err(fail_with(
+                "commands.data.modify.expected_object",
+                [Component::text(value.to_snbt()).into()],
+            ));
+        }
+        merge_tags(&mut combined, value);
+    }
+    Ok(combined)
+}
+
+fn apply(operation: &str, leaf: &mut Tag, values: &[Tag], merged: Option<&Tag>) -> bool {
     match operation {
         "set" => {
+            // `Iterables.getLast`。
+            let Some(value) = values.last() else {
+                return false;
+            };
             *leaf = value.clone();
             true
         }
         "merge" => {
-            if !matches!(leaf, Tag::Compound(_)) {
+            let (Tag::Compound(_), Some(value)) = (&*leaf, merged) else {
                 return false;
-            }
+            };
             let before = leaf.clone();
             leaf.merge_from(value);
             *leaf != before
@@ -464,9 +676,9 @@ fn apply(operation: &str, leaf: &mut Tag, value: &Tag) -> bool {
             let Tag::List(items) = leaf else {
                 return false;
             };
-            let values = match value {
-                Tag::List(values) => values.clone(),
-                other => vec![other.clone()],
+            let values = match values {
+                [Tag::List(values)] => values.clone(),
+                values => values.to_vec(),
             };
             if values.is_empty() {
                 return false;
@@ -826,25 +1038,117 @@ mod tests {
         );
     }
 
+    /// `string` 来源：截取按 Java 下标，负数从末尾数；数值按 SNBT 变文本；复合标签和越界
+    /// 截取报错，目标不变。
+    ///
+    /// The `string` source: Java indices, negative ones from the end; numbers become SNBT
+    /// text; a compound or an out-of-range cut fails and leaves the target unchanged.
     #[test]
-    fn unsupported_string_branch_reports_a_failure() {
+    fn string_source_cuts_text_like_vanilla() {
         let (mut global, mut region, id) = world();
-        on_command(
+        let run = |global: &mut Global, region: &mut Region, text: &str| {
+            on_command(global, region, id, text, None);
+        };
+        run(
             &mut global,
             &mut region,
-            id,
-            "data merge storage minecraft:a {Text:\"hello\"}",
-            None,
+            "data merge storage minecraft:a {Text:\"hello\",n:3b,l:[\"ab\",\"cd\"]}",
+        );
+        run(
+            &mut global,
+            &mut region,
+            "data modify storage minecraft:a Cut set string storage minecraft:a Text 0 2",
+        );
+        run(
+            &mut global,
+            &mut region,
+            "data modify storage minecraft:a Tail set string storage minecraft:a Text -3",
+        );
+        run(
+            &mut global,
+            &mut region,
+            "data modify storage minecraft:a Num set string storage minecraft:a n",
+        );
+        run(
+            &mut global,
+            &mut region,
+            "data modify storage minecraft:a Many set value []",
+        );
+        run(
+            &mut global,
+            &mut region,
+            "data modify storage minecraft:a Many append string storage minecraft:a l[] 1",
+        );
+        let tag = storage_tag(&global, "minecraft:a");
+        let field = |name: &str| match &tag {
+            Tag::Compound(entries) => entries
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone()),
+            _ => None,
+        };
+        assert_eq!(field("Cut"), Some(Tag::String("he".to_owned())));
+        assert_eq!(field("Tail"), Some(Tag::String("llo".to_owned())));
+        assert_eq!(field("Num"), Some(Tag::String("3b".to_owned())));
+        assert_eq!(
+            field("Many"),
+            Some(Tag::List(vec![
+                Tag::String("b".to_owned()),
+                Tag::String("d".to_owned())
+            ]))
         );
         let before = storage_tag(&global, "minecraft:a");
-        on_command(
-            &mut global,
-            &mut region,
-            id,
-            "data modify storage minecraft:a Text set string storage minecraft:a Text 0 2",
-            None,
+        for bad in [
+            "data modify storage minecraft:a Cut set string storage minecraft:a Text 4 2",
+            "data modify storage minecraft:a Cut set string storage minecraft:a Text 0 9",
+            "data modify storage minecraft:a Cut set string storage minecraft:a",
+            "data modify storage minecraft:a Cut set string storage minecraft:a Missing",
+        ] {
+            run(&mut global, &mut region, bad);
+            assert_eq!(storage_tag(&global, "minecraft:a"), before, "{bad}");
+        }
+    }
+
+    /// `compute`：命名提供器和内联提供器求值写成 `IntTag` / `FloatTag`；`block` 来源读方块
+    /// （`fast_cooking` 谓词看方块是不是高炉 / 烟熏炉）。
+    ///
+    /// `compute`: named and inline providers become an `IntTag` / `FloatTag`; the `block`
+    /// source reads the block (the `fast_cooking` predicate checks for a blast furnace or
+    /// smoker).
+    #[test]
+    fn compute_evaluates_context_providers() {
+        let (mut global, mut region, id) = world();
+        let y = mc_bamboo_world::flat::surface_y() + 1;
+        for text in [
+            "data modify storage minecraft:c a set compute default integer minecraft:brewing/uses_default".to_owned(),
+            "data modify storage minecraft:c b set compute default float minecraft:cooking/fast_speed_multiplier".to_owned(),
+            "data modify storage minecraft:c c set compute default integer {type:\"constant\",value:7}".to_owned(),
+            format!("setblock 2 {y} 2 smoker"),
+            format!("data modify storage minecraft:c d set compute block 2 {y} 2 integer minecraft:cooking/time_coal"),
+            format!("data modify storage minecraft:c e set compute block 3 {y} 3 integer minecraft:cooking/time_coal"),
+        ] {
+            on_command(&mut global, &mut region, id, &text, None);
+        }
+        let tag = storage_tag(&global, "minecraft:c");
+        let field = |name: &str| match &tag {
+            Tag::Compound(entries) => entries
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone()),
+            _ => None,
+        };
+        assert_eq!(field("a"), Some(Tag::Int(20)));
+        assert_eq!(field("b"), Some(Tag::Float(2.0)));
+        assert_eq!(field("c"), Some(Tag::Int(7)));
+        assert_eq!(field("d"), Some(Tag::Int(800)));
+        assert_eq!(field("e"), Some(Tag::Int(1600)));
+        // 注册表里没有的名字在解析期报错。
+        // A name missing from the registry fails at parse time.
+        let parsed = crate::command::commands().graph.parse(
+            "data modify storage minecraft:c f set compute default integer minecraft:nope",
+            2,
         );
-        assert_eq!(storage_tag(&global, "minecraft:a"), before, "不静默成功");
+        assert!(parsed.is_err());
     }
 
     /// `Entity.saveWithoutId` 的 `Passengers` 从唯一一份名单递归写生物乘客；

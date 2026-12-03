@@ -61,11 +61,14 @@ impl Behaviour for Falling {
     }
 }
 
-/// `BrushableBlock`。掉下去时不留掉落物，方块实体的重置不在范围里。
+/// `BrushableBlock`。计划刻先检查刷数回退，掉下去时不留掉落物。
 pub(super) struct Brushable;
 
 impl Behaviour for Brushable {
     fn on_place(&self, state: BlockState, world: &mut World, pos: BlockPos, _old: BlockState) {
+        if !world.has_block_entity(pos) {
+            world.set_block_entity(Box::new(crate::brush::BrushableBlockEntity::new(pos)));
+        }
         schedule_fall(state, world, pos, BRUSHABLE_DELAY);
     }
 
@@ -83,6 +86,17 @@ impl Behaviour for Brushable {
     }
 
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        if world
+            .block_entity::<crate::brush::BrushableBlockEntity>(pos)
+            .is_some()
+        {
+            world.with_block_entity::<crate::brush::BrushableBlockEntity, _>(
+                pos,
+                |entity, world| {
+                    entity.check_reset(world, state);
+                },
+            );
+        }
         if let Some(id) = fall_if_free(state, world, pos) {
             world.with_entity_mut(id, &mut |entity| entity.disable_drop());
         }

@@ -148,13 +148,6 @@ pub enum Kind {
     MoveToTargetSink(MoveToTargetSink),
     /// `CountDownCooldownTicks(memory)`。
     CountDownCooldown(MemoryType),
-    /// `InteractWithDoor.create()`：声明式 `OneShot`（对拍类名 `OneShot`）。
-    /// 铜傀儡 CORE 活动里有这一项；开关门本身由寻路 / 方块行为负责，见 README。
-    ///
-    /// `InteractWithDoor.create()`: a declarative `OneShot` (dumped as `OneShot`).
-    /// The copper golem's CORE activity includes it; opening doors is handled by the
-    /// pathfinding / block behaviour, see README.
-    InteractWithDoor,
     /// `SetEntityLookTargetSometimes.create(PLAYER, maxDist, interval)`。
     LookAtPlayerSometimes {
         max_dist: f32,
@@ -444,8 +437,7 @@ impl Kind {
             | Self::RandomStrollFly { .. }
             | Self::WalkTargetFromLook { .. }
             | Self::TriggerIf(_)
-            | Self::TriggerIfWrapped { .. }
-            | Self::InteractWithDoor => Class::OneShot,
+            | Self::TriggerIfWrapped { .. } => Class::OneShot,
             Self::DoNothing { min, max } => Class::DoNothing {
                 min: *min,
                 max: *max,
@@ -475,10 +467,7 @@ impl Kind {
     /// `getRequiredMemories()` with each entry status.
     pub(super) fn required(&self) -> &[(MemoryType, MemoryStatus)] {
         match self {
-            Self::Swim { .. }
-            | Self::DoNothing { .. }
-            | Self::TriggerIf(_)
-            | Self::InteractWithDoor => &[],
+            Self::Swim { .. } | Self::DoNothing { .. } | Self::TriggerIf(_) => &[],
             // `sequence` 的必需记忆 = 谓词的（空）+ 被包住那个行为的。
             // `sequence`'s memories = the predicate's (empty) + the wrapped behaviour's.
             Self::TriggerIfWrapped { inner, .. } => inner.required(),
@@ -557,8 +546,7 @@ impl Kind {
             | Self::RandomStrollFly { .. }
             | Self::WalkTargetFromLook { .. }
             | Self::TriggerIf(_)
-            | Self::TriggerIfWrapped { .. }
-            | Self::InteractWithDoor => "OneShot",
+            | Self::TriggerIfWrapped { .. } => "OneShot",
             Self::MakeLove { .. } => "AnimalMakeLove",
             Self::FollowTemptation { .. } => "FollowTemptation",
             Self::RandomLookAround { .. } => "RandomLookAround",
@@ -593,6 +581,7 @@ impl Kind {
                 | Self::CopperGolem(super::super::copper_golem::Behavior::Transport(_))
                 | Self::FollowTemptation { .. }
                 | Self::Villager(super::super::villager_ai::Behavior::SleepInBed { .. })
+                | Self::Villager(super::super::villager_ai::Behavior::JumpOnBed(_))
                 | Self::Villager(
                     super::super::villager_ai::Behavior::LookAndFollowTradingPlayerSink { .. }
                 )
