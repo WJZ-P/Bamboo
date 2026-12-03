@@ -1561,7 +1561,7 @@ fn disk_display_waits_for_remote_data_and_pairs_with_the_same_bytes_as_one_islan
     use std::collections::BTreeSet;
 
     let pos = ChunkPos::new(0, 0);
-    let remote_pos = BlockPos::new(40, -60, 2);
+    let remote_pos = BlockPos::new(162, -60, 2);
     let make_column = move || {
         let mut source = Region::new(2, 20, false);
         source
@@ -1575,7 +1575,7 @@ fn disk_display_waits_for_remote_data_and_pairs_with_the_same_bytes_as_one_islan
             .unwrap();
         let chunk = chunk_content::encode(&column, pos).unwrap().chunk;
         let mut file = EntityFile::empty(pos);
-        file.entities.push(mc_bamboo_nbt::parse_snbt(r#"{id:"minecraft:text_display",Pos:[2d,-60d,2d],UUID:[I;1,2,3,4],text:{text:"",extra:[{nbt:"id",block:"~ ~ ~",interpret:1b},{nbt:"id",block:"~38 ~ ~",interpret:1b},{selector:"@a"}]}}"#).unwrap());
+        file.entities.push(mc_bamboo_nbt::parse_snbt(r#"{id:"minecraft:text_display",Pos:[2d,-60d,2d],CustomName:"First",UUID:[I;1,2,3,4],text:{text:"",extra:[{nbt:"id",block:"~ ~ ~",interpret:1b},{nbt:"id",block:"~160 ~ ~",interpret:1b},{selector:"@a"}]}}"#).unwrap());
         chunk_content::decode(pos, &chunk, file.encode().as_ref())
             .unwrap()
             .column
@@ -1660,11 +1660,29 @@ fn disk_display_waits_for_remote_data_and_pairs_with_the_same_bytes_as_one_islan
             assert!(islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
             islands.slot_mut(1).unwrap().put(away);
         }
+        let next = ChunkPos::new(1, 0);
+        let chunk = chunk_content::encode(&crate::region::RegionColumn::from_template(), next)
+            .unwrap()
+            .chunk;
+        let mut file = EntityFile::empty(next);
+        file.entities.push(mc_bamboo_nbt::parse_snbt(r#"{id:"minecraft:text_display",Pos:[17d,-60d,2d],text:{selector:"@e[type=text_display,name=First]"}}"#).unwrap());
+        let column = chunk_content::decode(next, &chunk, file.encode().as_ref())
+            .unwrap()
+            .column;
+        letters.push(Posted::Deliver {
+            pos: next,
+            column,
+            generation: 1,
+            desired: Desired::new(31, 31),
+        });
         assert!(!islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
-        assert_eq!(report.moves, [(pos, true)]);
+        assert_eq!(report.moves, [(pos, true), (next, true)]);
         let region = &mut islands.get_mut(HOME_REGION).unwrap().region;
         assert!(region.dirty.entity_marks().contains(&pos));
-        let uid = region.entities.ids()[0];
+        let ids = region.entities.ids();
+        let later = region.entities.get(ids[1]).unwrap().split();
+        assert!(display::text(&later).unwrap().to_snbt().contains("First"));
+        let uid = ids[0];
         let row = region.entities.get(uid).unwrap().split();
         let text = display::text(&row).unwrap();
         let encoded = text.to_snbt();

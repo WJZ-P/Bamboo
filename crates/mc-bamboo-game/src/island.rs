@@ -28,7 +28,7 @@
 //! arrive one tick later, and since step 7 runs the island's tick on a tick
 //! thread in parallel with the master's Director step.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc};
 
 use mc_bamboo_core::{ChunkPos, DimId};
 use mc_bamboo_world::{
@@ -931,39 +931,35 @@ impl Islands {
         order: &MailOrder,
         report: &mut MailReport,
     ) -> bool {
-        let borrow_text = self.several();
+        let mut text = if self.several() {
+            TextDelivery::Borrow
+        } else {
+            TextDelivery::Local
+        };
         let mut island = self.get_mut(id).expect("停放着的岛");
         island.mailbox.receive(&mut island.region, posted);
         loop {
-            let pending =
-                island
-                    .mailbox
-                    .apply_ready(id, &mut island.region, order, report, borrow_text);
-            if pending.is_empty() {
-                return false;
-            }
-            if !self.all_parked() {
-                let island = self.get_mut(id).expect("停放着的岛");
-                let mut request = false;
-                for pos in pending {
-                    if let Some((_, _, column)) = island.mailbox.deliveries.get_mut(&pos) {
-                        request |= column.request_text_borrow();
-                    }
+            match island
+                .mailbox
+                .apply_ready(id, &mut island.region, order, report, text)
+            {
+                ControlFlow::Continue(request) => return request,
+                ControlFlow::Break(pos) if self.all_parked() => {
+                    let island = self.get_mut(id).expect("停放着的岛");
+                    let (generation, desired, mut column) =
+                        island.mailbox.deliveries.remove(&pos).expect("待交付的柱");
+                    self.with_command_regions(id, &Borrow::World(BorrowClass::Other), |world| {
+                        column.resolve_display_text(world, pos);
+                    });
+                    self.get_mut(id)
+                        .expect("归还的岛")
+                        .mailbox
+                        .deliveries
+                        .insert(pos, (generation, desired, column));
                 }
-                return request;
+                ControlFlow::Break(_) => text = TextDelivery::Wait,
             }
-            let mailbox = &mut self.get_mut(id).expect("停放着的岛").mailbox;
-            let mut columns: Vec<_> = pending
-                .into_iter()
-                .filter_map(|pos| mailbox.deliveries.remove(&pos).map(|entry| (pos, entry)))
-                .collect();
-            self.with_command_regions(id, &Borrow::World(BorrowClass::Other), |world| {
-                for (pos, (_, _, column)) in &mut columns {
-                    column.resolve_display_text(world, *pos);
-                }
-            });
-            island = self.get_mut(id).expect("归还的岛");
-            island.mailbox.deliveries.extend(columns);
+            island = self.get_mut(id).expect("停放着的岛");
         }
     }
 
@@ -2425,6 +2421,13 @@ impl MailReport {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TextDelivery {
+    Local,
+    Borrow,
+    Wait,
+}
+
 /// 岛的区块信箱：收下的、还没交付的盒子和还没收回的位置，以及每刻的预算。
 ///
 /// The island's chunk mailbox: boxes taken but not yet delivered, positions
@@ -2663,7 +2666,7 @@ impl ChunkMailbox {
         order: &MailOrder,
         report: &mut MailReport,
     ) {
-        self.apply_ready(island, region, order, report, false);
+        let _ = self.apply_ready(island, region, order, report, TextDelivery::Local);
     }
 
     fn apply_ready(
@@ -2672,9 +2675,9 @@ impl ChunkMailbox {
         region: &mut Region,
         order: &MailOrder,
         report: &mut MailReport,
-        borrow_text: bool,
-    ) -> Vec<ChunkPos> {
-        let mut pending = Vec::new();
+        text: TextDelivery,
+    ) -> ControlFlow<ChunkPos, bool> {
+        let mut pending = ControlFlow::Continue(false);
         let delivery_left = self.budget_left.deliveries;
         let limited_deliveries = self.budget.deliveries > 0;
         // 收回优先：盒子可能还在 `deliveries` 里排队（交付有了每刻上限之后，
@@ -2718,12 +2721,21 @@ impl ChunkMailbox {
             if !guaranteed && limited_deliveries && used >= delivery_left {
                 continue;
             }
-            let Some((generation, desired, column)) = self.deliveries.remove(&pos) else {
+            let Some((generation, desired, mut column)) = self.deliveries.remove(&pos) else {
                 continue;
             };
-            if borrow_text && column.has_pending_text() {
+            if !matches!(text, TextDelivery::Local) && column.has_pending_text() {
+                if matches!(text, TextDelivery::Borrow) {
+                    // 先发布排在前面的柱，后面的选择器和方块查询才看得到它。
+                    // Publish earlier columns before resolving later selectors and block queries.
+                    self.deliveries.insert(pos, (generation, desired, column));
+                    pending = ControlFlow::Break(pos);
+                    break;
+                }
+                if column.request_text_borrow() {
+                    pending = ControlFlow::Continue(true);
+                }
                 self.deliveries.insert(pos, (generation, desired, column));
-                pending.push(pos);
                 continue;
             }
             match region.deliver_column(pos, column) {
