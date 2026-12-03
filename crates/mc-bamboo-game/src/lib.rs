@@ -1156,17 +1156,25 @@ pub use command::dims_replay::replay_dimension_command;
 /// keys. Gated behind the `oracle-samples` feature.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_execute(line: &str) -> [i32; 7] {
-    replay_execute_with_snapshots(line, None, None)
+    replay_execute_with_snapshot(line, None)
+}
+
+/// 对拍时从命令执行后的世界读取的对象。Objects recorded after replaying the command.
+#[cfg(feature = "oracle-samples")]
+#[derive(Clone, Copy)]
+pub enum ExecuteSnapshot {
+    Inventory,
+    BlockEntities,
+    Selected,
 }
 
 /// 执行同一条命令，可同时读出 36 个背包槽及两格方块实体的完整存档。
 ///
 /// Replay the command and optionally record all 36 inventory slots and both block entities.
 #[cfg(feature = "oracle-samples")]
-pub fn replay_execute_with_snapshots(
+pub fn replay_execute_with_snapshot(
     line: &str,
-    inventory_out: Option<&mut Vec<String>>,
-    blocks_out: Option<&mut Vec<String>>,
+    snapshot: Option<(ExecuteSnapshot, &mut Vec<String>)>,
 ) -> [i32; 7] {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_core::{BlockPos, Vec3};
@@ -1336,7 +1344,22 @@ pub fn replay_execute_with_snapshots(
     } else {
         None
     };
-    if let Some(out) = blocks_out {
+    if let Some((ExecuteSnapshot::Selected, out)) = snapshot {
+        let selected = |tags: &[String]| tags.iter().any(|tag| tag == "cmd_selected");
+        if selected(&region.players[&id].tags) {
+            out.push("0".into());
+        }
+        for (index, uid) in [(1, cow_a), (2, cow_b)] {
+            if region
+                .entities
+                .row_of(uid)
+                .and_then(|i| region.entities.row_at(i))
+                .is_some_and(|row| selected(row.tags()))
+            {
+                out.push(index.to_string());
+            }
+        }
+    } else if let Some((ExecuteSnapshot::BlockEntities, out)) = snapshot {
         for pos in [BlockPos::new(2, -60, 2), BlockPos::new(4, -60, 6)] {
             out.push(
                 region::block_entity_cell::read(&region, pos)
@@ -1344,8 +1367,7 @@ pub fn replay_execute_with_snapshots(
                     .unwrap_or_default(),
             );
         }
-    }
-    if let Some(out) = inventory_out {
+    } else if let Some((ExecuteSnapshot::Inventory, out)) = snapshot {
         let inventory = &region.players[&id].inventory;
         for index in 0..36 {
             let stack = &inventory.slots[inventory::menu_slot(index)];

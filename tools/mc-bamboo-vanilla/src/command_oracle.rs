@@ -36,6 +36,13 @@ const ARGUMENT_CASES: &[&str] = &[
     "setblock ~ ~ ~ chest[facing=west]{Items:[]} strict",
     "setblock ~ ~ ~ chest{a:}",
     "setblock ~ ~ ~ chest{a=1}",
+    "give @s[nbt=!{SelectedItem:{id:'minecraft:stick'}}] stick",
+    "give @s[nbt={a:}] stick",
+    "give @s[advancements={story/root={crafting_table=true}}] stick",
+    "give @s[advancements={story/root=maybe}] stick",
+    "give @s[advancements={},advancements={}] stick",
+    "give @s[predicate=!does_not_exist] stick",
+    "give @s[predicate=bad:Bad] stick",
     "give @s stick[!creative_slot_lock]",
 ];
 
@@ -173,6 +180,19 @@ const ITEM_AND_DATA: &[&str] = &[
     "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; fill 2 -60 2 2 -60 2 barrel{Items:[]} replace chest{Items:[{id:'minecraft:diamond'}]}",
     "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; clone 2 -60 2 2 -60 2 4 -60 6 filtered chest{Items:[{count:2}]}",
     "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; clone 2 -60 2 2 -60 2 4 -60 6 filtered chest{Items:[{count:3}]}",
+    "tag @e[type=cow,nbt={OnGround:0b}] add cmd_selected",
+    "tag @e[type=cow,nbt=!{OnGround:0b}] add cmd_selected",
+    "tag @e[type=cow,nbt={id:'minecraft:cow'}] add cmd_selected",
+    "tag @e[type=cow,nbt={Pos:[2.5d]}] add cmd_selected",
+    "item replace entity @s weapon.mainhand with stick[custom_data={n:1b}] ;; tag @s[nbt={SelectedItem:{id:'minecraft:stick',components:{'minecraft:custom_data':{n:1b}}}}] add cmd_selected",
+    "tag @s[advancements={story/root=false}] add cmd_selected",
+    "advancement grant @s only story/root ;; tag @s[advancements={story/root={crafting_table=true}}] add cmd_selected",
+    "tag @s[advancements={story/root={missing=false}}] add cmd_selected",
+    "tag @s[advancements={test:absent=false}] add cmd_selected",
+    "tag @e[type=cow,predicate=tool/can_shear] add cmd_selected",
+    "tag @e[type=cow,predicate=!tool/can_shear,nbt={Pos:[2.5d]}] add cmd_selected",
+    "tag @e[type=cow,predicate=!test:missing] add cmd_selected",
+    "tag @e[type=cow,predicate=test:missing] add cmd_selected",
     "give @s stick[max_damage=3]",
     "item replace entity @s weapon.mainhand with stick[max_stack_size=2] 3",
     "summon item 4 -60 6 {Item:{id:'minecraft:diamond',count:3}}",
@@ -385,37 +405,31 @@ pub fn run(
         if value["type"] == "case" {
             let input = line_string(&value, "input")?;
             let expected = crate::execute_oracle::effects(&value)?;
-            let ours = if value.get("inventory").is_some() || value.get("block_entities").is_some()
+            use mc_bamboo_game::ExecuteSnapshot;
+            let snapshots = [
+                ("inventory", ExecuteSnapshot::Inventory),
+                ("block_entities", ExecuteSnapshot::BlockEntities),
+                ("selected", ExecuteSnapshot::Selected),
+            ];
+            let ours = if let Some((field, kind)) = snapshots
+                .iter()
+                .copied()
+                .find(|(field, _)| value.get(*field).is_some())
             {
                 let command = input.clone();
-                let inventory = value.get("inventory").is_some();
                 let (result, snapshot) = std::thread::Builder::new()
                     .stack_size(64 << 20)
                     .spawn(move || {
                         let mut out = Vec::new();
-                        let result = if inventory {
-                            mc_bamboo_game::replay_execute_with_snapshots(
-                                &command,
-                                Some(&mut out),
-                                None,
-                            )
-                        } else {
-                            mc_bamboo_game::replay_execute_with_snapshots(
-                                &command,
-                                None,
-                                Some(&mut out),
-                            )
-                        };
+                        let result = mc_bamboo_game::replay_execute_with_snapshot(
+                            &command,
+                            Some((kind, &mut out)),
+                        );
                         (result, out)
                     })
                     .map_err(|e| e.to_string())?
                     .join()
                     .map_err(|_| "snapshot replay panicked")?;
-                let field = if inventory {
-                    "inventory"
-                } else {
-                    "block_entities"
-                };
                 let expected: Vec<String> =
                     serde_json::from_value(value[field].clone()).map_err(|e| e.to_string())?;
                 if snapshot != expected {
@@ -550,43 +564,17 @@ fn candidates(selector: &mc_bamboo_command::EntitySelector) -> Vec<(&'static str
     let origin = selector.position(mc_bamboo_core::Vec3::new(SPAWN.0, SPAWN.1, SPAWN.2));
     let mut found = Vec::new();
     for (name, id, x, y, z, kind) in all {
-        if selector
-            .name_filters
-            .iter()
-            .any(|(text, inverted)| (name == text) == *inverted)
+        use mc_bamboo_command::SelectorFilter;
+        if selector.level.is_some()
+            || !selector.filters.iter().all(|test| match test {
+                SelectorFilter::Name(text, inverted) => (name == text) != *inverted,
+                SelectorFilter::Type(text, inverted) => (short(text) == short(kind)) != *inverted,
+                SelectorFilter::TypeTag(tag, inverted) => entity_tag_has(tag, kind) != *inverted,
+                SelectorFilter::Tag(tag, inverted) => tag.is_empty() != *inverted,
+                SelectorFilter::GameMode(..) => false,
+                _ => true,
+            })
         {
-            continue;
-        }
-        if selector.type_filters.iter().any(|(type_name, inverted)| {
-            let matches = short(type_name) == short(kind);
-            matches == *inverted
-        }) {
-            continue;
-        }
-        if selector.type_tag_filters.iter().any(|(tag, inverted)| {
-            let in_tag = entity_tag_has(tag, kind);
-            in_tag == *inverted
-        }) {
-            continue;
-        }
-        let mut skip_candidate = false;
-        for (tag, inverted) in &selector.tag_filters {
-            // 官方 `Entity.entityTags()`：空字符串判断标签集合是否为空。
-            // Official `Entity.entityTags()`: an empty string tests whether the set is empty.
-            let matched = tag.is_empty();
-            if matched == *inverted {
-                skip_candidate = true;
-                break;
-            }
-        }
-        if skip_candidate {
-            continue;
-        }
-        // 官方 `gamemode=` 只对 `ServerPlayer` 生效，`level=` 读 `ServerPlayer.experienceLevel`；
-        // 场景里没有真正的 ServerPlayer，所以这两组选择器都选不出任何实体。
-        // Official `gamemode=` only tests `ServerPlayer` and `level=` reads
-        // `ServerPlayer.experienceLevel`; this scene has no real ServerPlayer.
-        if !selector.game_mode_filters.is_empty() || selector.level.is_some() {
             continue;
         }
         if selector

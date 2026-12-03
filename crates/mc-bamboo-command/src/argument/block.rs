@@ -2,7 +2,8 @@
 //!
 //! 方块状态写成 `stone`、`minecraft:oak_stairs[facing=east,half=top]`，
 //! 方块谓词额外允许 `#minecraft:logs[axis=y]` 这种标签形式。
-//! Bamboo 没有 NBT，遇到 `{...}` 时会明确报不支持。
+//! 两种参数都可紧接方块实体的 SNBT 复合标签。
+//! Both arguments accept a trailing block entity compound.
 
 use mc_bamboo_blocks::BlockState;
 use mc_bamboo_data::block_by_name;

@@ -30,7 +30,7 @@ use serde_json::Value as Json;
 
 use crate::{
     command::{
-        data_source::{self, Kind, Source},
+        data_source,
         feedback::{CommandFail, fail},
         select::Target,
     },
@@ -49,18 +49,49 @@ const MAX_VEHICLE_DEPTH: usize = 4;
 ///
 /// Evaluate one inline predicate. `tag` is the SNBT value written in the command.
 pub(crate) fn test(
-    region: &mut Region,
+    region: &Region,
     origin: Vec3,
     entity: Option<Target>,
     tag: &Tag,
 ) -> Result<bool, CommandFail> {
     let json = tag_to_json(tag, None);
+    evaluate(region, origin, &json, || {
+        entity.and_then(|target| entity_view(region, target, 0))
+    })
+}
+
+/// 顶层引用取实体所在世界本代的数据包覆盖，然后查内置谓词。
+/// Resolve the top-level reference in the candidate world's current generation.
+pub(super) fn named(
+    region: &Region,
+    origin: Vec3,
+    name: &str,
+    view: impl FnOnce() -> Option<EntityView>,
+) -> Option<bool> {
+    let raw = region
+        .global
+        .data
+        .tables
+        .predicates
+        .get(name)
+        .map(String::as_str)
+        .or_else(|| mc_bamboo_data::loot::loot_predicate(name))?;
+    let json = serde_json::from_str(raw).ok()?;
+    evaluate(region, origin, &json, view).ok()
+}
+
+fn evaluate(
+    region: &Region,
+    origin: Vec3,
+    json: &Json,
+    view: impl FnOnce() -> Option<EntityView>,
+) -> Result<bool, CommandFail> {
     let condition =
-        LootCondition::parse(&json).map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
-    let mut this_entity = entity.and_then(|target| entity_view(region, target, 0));
-    // `looking_at` 要打射线、借可变的方块视图，只在谓词里真有它时才算：先建好视角树，
+        LootCondition::parse(json).map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
+    let mut this_entity = view();
+    // `looking_at` 要查询方块碰撞形状，只在谓词里真有它时才算：先建好视角树，
     // 再给树里出现的每名玩家（来源本身、载具、乘客、目标）各打一次射线。
-    // `looking_at` casts a ray through the mutable block view, so it is computed only when
+    // `looking_at` casts a ray against block collision shapes, so it is computed only when
     // the predicate mentions it: build the view tree first, then cast one ray per player
     // in the tree (the source, vehicles, passengers, targets).
     if json.to_string().contains("looking_at")
@@ -77,7 +108,6 @@ pub(crate) fn test(
             .collect();
         fill_looking_at(region, &rays, view);
     }
-    let region: &Region = region;
     let level = CommandLevel { region };
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
@@ -347,7 +377,6 @@ pub(crate) fn advancement_player_view(
     } else {
         None
     };
-    let region: &Region = region;
     let player = region.players.get(&id)?;
     let mut view = player_entity_view_without_nbt(player);
     player_world_fields(&region.chunks, &region.block_entities, player, &mut view);
@@ -492,7 +521,17 @@ fn loot_slot(slot: WireSlot) -> EquipmentSlot {
 }
 
 fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityView> {
-    let public = region.entities.public_at(uid)?;
+    let row = region.entities.row_at(region.entities.row_of(uid)?)?;
+    Some(row_view(region, row, depth))
+}
+
+pub(super) fn row_view(
+    region: &Region,
+    row: &mc_bamboo_blocks::entity::EntityRow,
+    depth: usize,
+) -> EntityView {
+    let public = &row.public;
+    let uid = public.uid;
     let mut view = EntityView::new(public.kind.entity_type());
     view.position = Some(Position::new(
         public.position.x,
@@ -515,61 +554,45 @@ fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityVi
             view.equipment[loot_slot(*slot).index()] = Some(game_stack_to_loot(stack));
         }
     }
-    let row = region
-        .entities
-        .row_of(uid)
-        .and_then(|row| region.entities.row_at(row));
-    if let Some(row) = row {
-        // 官方 `Entity.getScoreboardName()`：非玩家实体用带连字符的 UUID 字符串。
-        // 生物从 `KindPublic::Mob.uuid` 取，其余实体由实体 ID 确定性派生；这样
-        // `entity_scores` 对非生物会去查计分板并判假，而不是报「不支持」。
-        // Official `Entity.getScoreboardName()`: the hyphenated UUID string for a
-        // non-player entity. Mobs read `KindPublic::Mob.uuid`, others derive it from
-        // the entity id, so `entity_scores` on a non-living entity queries the
-        // scoreboard and tests false instead of reporting unsupported.
-        let name = uuid::Uuid::from_bytes(mc_bamboo_blocks::archive::entity::entity_uuid_of(row))
-            .to_string();
-        view.team = region.global.scoreboard.team_of(&name).map(str::to_owned);
-        view.scoreboard_name = Some(name);
-        if let KindState::Mob(mob) = &row.state.kind {
-            view.scoreboard_tags = mob.tags.clone();
-            // 官方 `targeted_entity`：`Mob.getTarget()`；玩家目标的 uid 落在玩家 ID 段。
-            // Vanilla `targeted_entity` is `Mob.getTarget()`; a player target's uid is
-            // in the player id range.
-            if depth < MAX_VEHICLE_DEPTH
-                && let Some(target) = mob.target
-            {
-                let target = if target < FIRST_ENTITY_ID {
-                    Target::Player(crate::inbound::PlayerId(target))
-                } else {
-                    Target::World(target)
-                };
-                view.targeted_entity = entity_view(region, target, depth + 1).map(Box::new);
-            }
+    // 官方 `Entity.getScoreboardName()`：非玩家实体用带连字符的 UUID 字符串。
+    // 生物从 `KindPublic::Mob.uuid` 取，其余实体由实体 ID 确定性派生；这样
+    // `entity_scores` 对非生物会去查计分板并判假，而不是报「不支持」。
+    // Official `Entity.getScoreboardName()`: the hyphenated UUID string for a
+    // non-player entity. Mobs read `KindPublic::Mob.uuid`, others derive it from
+    // the entity id, so `entity_scores` on a non-living entity queries the
+    // scoreboard and tests false instead of reporting unsupported.
+    let name =
+        uuid::Uuid::from_bytes(mc_bamboo_blocks::archive::entity::entity_uuid_of(row)).to_string();
+    view.team = region.global.scoreboard.team_of(&name).map(str::to_owned);
+    view.scoreboard_name = Some(name);
+    if let KindState::Mob(mob) = &row.state.kind {
+        view.scoreboard_tags = mob.tags.clone();
+        // 官方 `targeted_entity`：`Mob.getTarget()`；玩家目标的 uid 落在玩家 ID 段。
+        // Vanilla `targeted_entity` is `Mob.getTarget()`; a player target's uid is
+        // in the player id range.
+        if depth < MAX_VEHICLE_DEPTH
+            && let Some(target) = mob.target
+        {
+            let target = if target < FIRST_ENTITY_ID {
+                Target::Player(crate::inbound::PlayerId(target))
+            } else {
+                Target::World(target)
+            };
+            view.targeted_entity = entity_view(region, target, depth + 1).map(Box::new);
         }
     }
-    view.nbt = data_source::read_view(
-        &region.global,
-        region,
-        &Source {
-            kind: Kind::Entity,
-            block: None,
-            entity: Some(Target::World(uid)),
-            storage: None,
-        },
-    )
-    .ok();
-    // 载具链里的每一层也带上自己的槽位视图（`vehicle` 里嵌 `slots` 时要用）。
-    // Each vehicle link carries its own slot view too (for a `slots` nested in
-    // a `vehicle` predicate).
-    view.slots = crate::command::slots::entity_slots(region, Target::World(uid));
+    view.nbt = data_source::selector_entity_tag(region, row);
+    view.slots = super::slots::row_items(row)
+        .iter()
+        .map(|(&id, stack)| (id, game_stack_to_loot(stack)))
+        .collect();
     if depth < MAX_VEHICLE_DEPTH
         && let Some(vehicle) = public.vehicle
     {
         view.vehicle = world_entity_view(region, vehicle, depth + 1).map(Box::new);
     }
     view.passengers = passenger_views(region, uid, depth);
-    Some(view)
+    view
 }
 
 /// 命令谓词要问的世界：方块、群系、流体、天空可见、亮度和结构走区块表与世界生成数据，

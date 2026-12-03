@@ -78,7 +78,29 @@ pub enum SortOrder {
     Random,
 }
 
-/// 解析后的实体选择器。Bamboo 目前只有玩家，解析逻辑仍然按官方的选择器结构保存。
+/// 进度完成状态或逐个判据的要求。Advancement completion or individual criteria.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AdvancementTest {
+    Done(bool),
+    Criteria(std::collections::BTreeMap<String, bool>),
+}
+
+/// 按选项出现顺序求值的实体条件。Entity conditions in command order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SelectorFilter {
+    Name(String, bool),
+    Type(String, bool),
+    TypeTag(String, bool),
+    GameMode(GameMode, bool),
+    Team(String, bool),
+    Tag(String, bool),
+    Scores(Vec<(String, NumberBounds<i32>)>),
+    Nbt(Tag, bool),
+    Advancements(std::collections::BTreeMap<String, AdvancementTest>),
+    Predicate(String, bool),
+}
+
+/// 解析后的实体选择器。Parsed entity selector.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntitySelector {
     pub max_results: i32,
@@ -100,17 +122,8 @@ pub struct EntitySelector {
     pub uuid: Option<Uuid>,
     /// 选择器类型通过 `limitToType` 记住的实体类型，只影响官方内部的候选范围。
     pub type_name: Option<String>,
-    /// 名字过滤。第二个字段是官方的 `!` 取反。
-    pub name_filters: Vec<(String, bool)>,
-    pub type_filters: Vec<(String, bool)>,
-    pub type_tag_filters: Vec<(String, bool)>,
-    pub game_mode_filters: Vec<(GameMode, bool)>,
-    pub team_filters: Vec<(String, bool)>,
-    pub tag_filters: Vec<(String, bool)>,
-    /// `scores={目标=范围}`。同一个目标写两次时，后面的覆盖前面的。
-    ///
-    /// `scores={objective=range}`. A later entry for the same objective replaces the earlier one.
-    pub score_filters: Vec<(String, NumberBounds<i32>)>,
+    /// 与官方的 contextFreePredicates 顺序一致。In contextFreePredicates order.
+    pub filters: Vec<SelectorFilter>,
     pub uses_selectors: bool,
 }
 

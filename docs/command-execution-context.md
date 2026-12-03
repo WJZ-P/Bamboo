@@ -242,7 +242,7 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
   交回时落地（晚 ≤ 1 刻）；没有岛的维度在主控上是一份空的 `Region`（区块都没加载）。
 - 游戏没有玩家最近攻击者、掉落物抛出者、船拴绳等关系数据；`on` 不会加载命令上下文以外的实体。
   非生物实体的眼高读生成器导出的 `EntityDimensions.eyeHeight`（官方 `EntityType.Builder.eyeHeight`）。未建模实体不能召唤，部分非生物仍从存档模型构造。
-- 具名 `SlotSource`、内联过滤/变换/嵌套容器/其他上下文来源未接；物品参数只支持通配符、物品和标签。
+- `/execute if items` 可按组件值或子谓词筛选物品。内联 `filtered` 对范围或分组里的槽逐个应用存档 `item_filter`，保留重复槽和顺序。具名槽位来源、`contents`、`limit_slots` 和其他上下文来源仍未接。
   容器访问仍缺熔炉/酿造台等独立菜单状态，及部分实体专有槽位；容器载具槽位读取暂不触发战利品解包。
 - 结构标签（`#minecraft:...`）没从官方导出，`location_check.structures` 遇到标签报不支持；
   `command/predicate_view.rs::CommandLevel` 的天空可见 / 亮度 / 世界时钟 / 积分板 /
@@ -251,7 +251,9 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
   群系取样跨到未交付邻列时暂不回退到生成器。
 - `/data` 的 `modify ... string|compute` 和 int/float provider 变体：命令树完整注册，
   执行时明确报 `command.exception`（官方没有「暂不支持」的统一翻译键）。
-- `if predicate` 只支持内联条件。
+- `if predicate` 只支持内联条件。选择器的 `predicate=` 支持当前世界的命名条件。嵌套引用仍使用进程级覆盖表，第二期改成当前世界的引用链。
+- 选择器的 `nbt=` 可检查玩家的 `SelectedItem` 及载具的乘客树。`advancements=` 支持整条进度和逐判据的布尔值。
+- `if block` 的方块或方块标签可带 SNBT 后缀，比对完整方块实体存档，复合标签只要求指定字段匹配。
 - `if blocks` 仍不比较方块实体（官方比类型、组件和 `saveCustomOnly`）。
 - 常见的方块实体类型（箱子、木桶、告示牌、讲台、熔炉类、漏斗、发射器、投掷器等）
   已接游戏层运行时表和 `archive::create_block_entity` 工厂；未建模的存档键仍报

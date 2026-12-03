@@ -191,6 +191,10 @@ fn world_items(region: &Region, uid: i32) -> BTreeMap<i32, ItemStack> {
     else {
         return BTreeMap::new();
     };
+    row_items(row)
+}
+
+pub(super) fn row_items(row: &mc_bamboo_blocks::entity::EntityRow) -> BTreeMap<i32, ItemStack> {
     match (&row.public.kind, &row.state.kind) {
         (KindPublic::Mob(public), KindState::Mob(mob)) => {
             let mut out = EQUIPMENT_IDS

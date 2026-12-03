@@ -147,6 +147,7 @@ impl StringReader {
     }
 
     pub fn read_boolean(&mut self) -> Result<bool, ParseError> {
+        let start = self.cursor;
         let value = self.read_string()?;
         if value.is_empty() {
             return Err(ParseError::new("parsing.bool.expected"));
@@ -154,7 +155,10 @@ impl StringReader {
         match value.as_str() {
             "true" => Ok(true),
             "false" => Ok(false),
-            _ => Err(ParseError::text("parsing.bool.invalid", value)),
+            _ => {
+                self.cursor = start;
+                Err(ParseError::text("parsing.bool.invalid", value))
+            }
         }
     }
 

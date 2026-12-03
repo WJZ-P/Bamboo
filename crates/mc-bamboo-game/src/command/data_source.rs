@@ -223,15 +223,7 @@ fn read_with(
                     .ok_or("argument.entity.notfound.entity"),
                 Target::World(uid) => {
                     let root = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
-                    // 官方 `Entity.saveWithoutId` 给载具写嵌套 `Passengers`：乘客要按
-                    // 同一棵树序列化，不能只写这一行。
-                    // Vanilla `Entity.saveWithoutId` writes nested `Passengers`
-                    // for a vehicle, so serialize the whole riding tree.
-                    let lookup = |passenger: i32| {
-                        let row = region.entities.row_of(passenger)?;
-                        region.entities.row_at(row).cloned()
-                    };
-                    write_entity_tree(&root, &lookup).map_err(|_| "command.failed")
+                    entity_tree(region, &root)
                 }
             }
         }
@@ -350,6 +342,21 @@ fn keep_identity(tag: &Tag, row: &EntityRow) -> Tag {
         }
     }
     Tag::Compound(entries)
+}
+
+/// 载具和乘客使用同一棵存档树。Save the root and its passengers together.
+pub(super) fn entity_tree(region: &Region, row: &EntityRow) -> Result<Tag, &'static str> {
+    write_entity_tree(row, &|uid| entity_row(region, uid)).map_err(|_| "command.failed")
+}
+
+/// 选择器的根不带类型 ID，嵌套的乘客仍带 ID。
+/// The selector root omits its type id; passengers retain theirs.
+pub(super) fn selector_entity_tag(region: &Region, row: &EntityRow) -> Option<Tag> {
+    let mut tag = entity_tree(region, row).ok()?;
+    if let Tag::Compound(entries) = &mut tag {
+        entries.retain(|(name, _)| name != "id");
+    }
+    Some(tag)
 }
 
 fn entity_row(region: &Region, uid: i32) -> Option<EntityRow> {

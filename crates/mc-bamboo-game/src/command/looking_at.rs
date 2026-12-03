@@ -14,7 +14,8 @@
 //! `COLLIDER` block ray, ignoring fluids, that hits nothing.
 
 use mc_bamboo_blocks::{
-    CollisionContext, EntityContext, World, entity::arrow::clip_entity, entity::ctx::BlockView,
+    BlockState, CollisionContext, EntityContext, PistonMoving, ShulkerBoxEntity,
+    entity::arrow::clip_entity, shape,
 };
 use mc_bamboo_core::{Aabb, Vec3};
 use mc_bamboo_protocol::packet::play::GameMode;
@@ -33,7 +34,7 @@ const SIGHT_RANGE: f64 = 128.0;
 ///
 /// The entity the player is looking at and can see, or `None`; also `None` when the
 /// player is gone.
-pub(crate) fn target(region: &mut Region, id: PlayerId) -> Option<Target> {
+pub(crate) fn target(region: &Region, id: PlayerId) -> Option<Target> {
     let player = region.players.get(&id)?;
     let from = player
         .position()
@@ -125,13 +126,24 @@ fn nearest_hit(region: &Region, id: PlayerId, from: Vec3, to: Vec3) -> Option<Ta
 }
 
 /// `LivingEntity.hasLineOfSight(target, COLLIDER, NONE, target.getEyeY())`。
-fn sees(region: &mut Region, from: Vec3, to: Vec3, context: CollisionContext) -> bool {
+fn sees(region: &Region, from: Vec3, to: Vec3, context: CollisionContext) -> bool {
     if to.distance_to_sqr(from).sqrt() > SIGHT_RANGE {
         return false;
     }
-    let (mut level, ticks) = region.block_level();
-    let world = World::new(&mut level, ticks);
-    BlockView::clip_collider(&world, from, to, context).is_none()
+    mc_bamboo_blocks::world::traverse_blocks(from, to, |pos| {
+        let state = region.chunks.block(pos).map_or(BlockState::AIR, BlockState);
+        let piston = region
+            .block_entities
+            .get::<PistonMoving>(pos)
+            .map(PistonMoving::collision_shape);
+        let shulker = region
+            .block_entities
+            .get::<ShulkerBoxEntity>(pos)
+            .map(|entity| entity.bounding_box(state));
+        let boxes = shape::block_collision_boxes(state, pos, context, piston.as_deref(), shulker);
+        shape::clip(&boxes, from, to, pos)
+    })
+    .is_none()
 }
 
 #[cfg(test)]
