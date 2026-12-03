@@ -2921,7 +2921,7 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
   接上：非和平难度下 `convertTo(ZOMBIFIED_PIGLIN, ConversionParams.single(this, false, true))`，
   转换时 `convertCommon` 不转移乘客——新僵尸猪灵不带乘客生成，原来的猪被 `discard` 掉，
   骑在上面的玩家走「生物骑乘」一节里载具被移除时的下车（这一步没有单独对拍）。
-- 雷声和撞击声由客户端播放。服务端尚未发出雷击振动游戏事件；`lightning_strike` 进度在闪电消失时检查，引雷三叉戟命中后的 `channeled_lightning` 会检查被击中的实体。
+- 雷声和撞击声由客户端播放。服务端在闪电第一刻以闪电实体为源发出一次 `LIGHTNING_STRIKE` 振动，视觉闪电也会触发；`lightning_strike` 进度在闪电消失时检查，引雷三叉戟命中后的 `channeled_lightning` 会检查被击中的实体。
 - 僵尸马的自然刷怪照官方 `SpawnPlacements` 走 `Monster::checkMonsterSpawnRules`（要够黑），
   类别是 `MobCategory.MONSTER`（算怪物上限）；`mob-oracle --only natural_spawn` 的
   `zombie_horse_day` 场景确认平原白天不刷。**夜里刷出的僵尸马没有骑手**：官方

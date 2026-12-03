@@ -30726,6 +30726,7 @@ public final class MobOracle {
             blockJson.append(']');
             int ticks = 40;
             Entity subject;
+            StringBuilder strikes = new StringBuilder("[");
             if (trap) {
                 net.minecraft.world.entity.animal.equine.SkeletonHorse horse =
                         EntityTypes.SKELETON_HORSE.create(level, EntitySpawnReason.EVENT);
@@ -30757,6 +30758,13 @@ public final class MobOracle {
             }
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
+                final int frame = tick;
+                level.strikeObserver = (source, position) -> {
+                    if (strikes.length() > 1) strikes.append(',');
+                    strikes.append('[').append(frame).append(',').append(source == null ? -1 : source.getId())
+                            .append(',').append(position.x).append(',').append(position.y)
+                            .append(',').append(position.z).append(']');
+                };
                 if (tick > 0) {
                     if (name.equals("trap_near") && tick == 4) {
                         ServerPlayer player = new ServerPlayer(official.server, level,
@@ -30816,7 +30824,7 @@ public final class MobOracle {
                 out.write("{\"type\":\"lightning\",\"name\":" + jsonString(name)
                         + ",\"firstId\":" + FIRST_ID + ",\"seed\":7,\"start\":[0.5,64.0,0.5],\"visual\":"
                         + name.equals("lightning_visual") + ",\"blocks\":" + blockJson
-                        + ",\"frames\":" + frames + ",\"finalBlocks\":" + finalBlocks + "}\n");
+                        + ",\"strikes\":" + strikes.append(']') + ",\"frames\":" + frames + ",\"finalBlocks\":" + finalBlocks + "}\n");
             }
             cases++;
         }
@@ -33133,6 +33141,8 @@ public final class MobOracle {
         /** 幽匿场景装上真的 `GameEventDispatcher`，`gameEvent` 走官方完整分发。 */
         net.minecraft.world.level.gameevent.GameEventDispatcher gameEventDispatcher;
 
+        java.util.function.BiConsumer<Entity, Vec3> strikeObserver;
+
         void enableGameEvents() {
             if (gameEventDispatcher == null) {
                 gameEventDispatcher = new net.minecraft.world.level.gameevent.GameEventDispatcher(this);
@@ -33141,6 +33151,9 @@ public final class MobOracle {
 
         @Override
         public void gameEvent(Holder<GameEvent> gameEvent, Vec3 position, GameEvent.Context context) {
+            if (strikeObserver != null && gameEvent == GameEvent.LIGHTNING_STRIKE) {
+                strikeObserver.accept(context.sourceEntity(), position);
+            }
             if (gameEventDispatcher != null) {
                 gameEventDispatcher.post(gameEvent, position, context);
             }

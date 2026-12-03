@@ -261,9 +261,17 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
             }
         }
     }
-    if facts.first && !facts.visual_only {
+    if facts.first {
         power_lightning_rod(world, facts.strike);
         clear_copper(world, facts.strike);
+        world.game_event(
+            crate::game_event::GameEvent::LightningStrike,
+            facts.position,
+            crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        );
     }
     if facts.life < 0 && facts.flashes == 0 {
         lightning_strike_trigger(me, world, &facts);
