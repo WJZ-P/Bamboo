@@ -5946,6 +5946,8 @@ impl MobPublic {
     /// on owned fields, and skip attributes, status effects and equipment when
     /// their generation counters have not changed.
     pub fn refresh_from(&mut self, mob: &Mob, in_water: bool) {
+        self.look_wanted = Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z);
+        self.eye_height = mob.eye_height;
         self.allay_dancing = mob.allay.dancing;
         self.piglin = piglin::PiglinPublic::of(mob);
         self.allay_can_duplicate = mob.allay.can_duplicate;
@@ -6087,7 +6089,10 @@ impl MobPublic {
         }
         self.custom_name_visible = mob.custom_name_visible;
         self.glowing = mob.glowing;
-        self.invisible = mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible;
+        self.invisible = (mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible)
+            || mob
+                .effects
+                .has(mc_bamboo_data::registries::mob_effect::INVISIBILITY);
         self.left_handed = mob.left_handed;
         self.dying = mob.is_dead_or_dying() || mob.dragon.pose_dying;
         self.happy_ghast_is_leash_holder = mob.happy_ghast.is_leash_holder;
@@ -6565,6 +6570,8 @@ mod tests {
         let attr_ptr = public.attributes.entries.as_ptr();
 
         // 标量变化：不触发属性表重建，保留原有缓冲指针。
+        zombie.look.set_look_at(4.0, 1.0, 3.0, 30.0, 30.0);
+        zombie.eye_height = 1.0;
         zombie.health = 12.5;
         zombie.x_rot = 15.0;
         zombie.y_head_rot = 45.0;
