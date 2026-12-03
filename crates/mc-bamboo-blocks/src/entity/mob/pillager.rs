@@ -57,7 +57,7 @@ impl Pillager {
             return true;
         }
         stack.count = stack.count.min(crate::container::stack_limit(&stack));
-        let items = self.inventory.get_or_insert_with(|| Box::default());
+        let items = self.inventory.get_or_insert_default();
         items[index] = stack;
         true
     }
@@ -73,7 +73,7 @@ impl Pillager {
                 continue;
             };
             let limit = crate::container::stack_limit(&stack);
-            let slots = self.inventory.get_or_insert_with(|| Box::default());
+            let slots = self.inventory.get_or_insert_default();
             for slot in slots.iter_mut() {
                 if !slot.is_same_item_same_components(&stack) {
                     continue;
