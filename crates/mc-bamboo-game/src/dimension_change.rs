@@ -366,6 +366,7 @@ pub(crate) fn arrive(
     region.send_level_info(id);
     crate::player_respawn::send_all_player_info(region, id);
     crate::player_effects::send_active(region, id);
+    crate::player_effects::send_post_effects(region, id);
     // `resetSentInfo` 和 `lastSentExp / lastSentHealth / lastSentFood = -1`：下一刻重发。
     // `resetSentInfo` and the `-1` sentinels: resent next tick.
     if let Some(player) = region.players.get_mut(&id) {

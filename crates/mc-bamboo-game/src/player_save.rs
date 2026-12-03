@@ -142,6 +142,7 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
     data.attributes = Some(mc_bamboo_blocks::entity::mob::nbt::attributes_tag(
         &player.attributes,
     ));
+    data.post_effects.clone_from(&player.post_effects);
     // `LivingEntity.addAdditionalSaveData`：空表不写 `active_effects`。
     if !player.effects.is_empty() {
         data.active_effects = Some(mc_bamboo_blocks::entity::mob::nbt::effects_tag(
@@ -256,6 +257,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         mc_bamboo_blocks::entity::mob::nbt::read_attributes_tag(&mut player.attributes, tag);
     }
     // `LivingEntity.readAdditionalSaveData`：读盘不触发 `onEffectAdded` 的包。
+    player.post_effects.clone_from(&data.post_effects);
     player.effects = data
         .active_effects
         .as_ref()

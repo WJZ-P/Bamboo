@@ -163,6 +163,7 @@ pub(crate) fn build() -> Commands {
     let clear = builder.literal(dialog, "clear", 0);
     let targets = builder.argument(clear, "targets", players_argument(), 0);
     builder.run_island(targets, super::dialog::run);
+    register_posteffect(&mut builder, root);
     register_stopsound(&mut builder, root);
     register_stopwatch(&mut builder, root);
     register_random(&mut builder, root);
@@ -768,6 +769,47 @@ fn register_particle(builder: &mut Builder, root: usize) {
         builder.run_island(branch, action);
         let viewers = builder.argument(branch, "viewers", players_argument(), 0);
         builder.run_island(viewers, action);
+    }
+}
+
+fn register_posteffect(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "posteffect", permission::GAMEMASTERS);
+    let actions: [(&str, IslandFn); 4] = [
+        ("add", |p, w, id, args| {
+            super::posteffect::run(p, w, id, args, "add")
+        }),
+        ("clear", |p, w, id, args| {
+            super::posteffect::run(p, w, id, args, "clear")
+        }),
+        ("list", |p, w, id, args| {
+            super::posteffect::run(p, w, id, args, "list")
+        }),
+        ("remove", |p, w, id, args| {
+            super::posteffect::run(p, w, id, args, "remove")
+        }),
+    ];
+    for (name, action) in actions {
+        let sub = builder.literal(command, name, 0);
+        let list = name == "list";
+        let target = builder.argument(
+            sub,
+            if list { "target" } else { "targets" },
+            ArgumentType::Entity {
+                single: list,
+                players_only: true,
+            },
+            0,
+        );
+        let node = if matches!(name, "add" | "remove") {
+            let effect = builder.argument(target, "posteffect", ArgumentType::ResourceLocation, 0);
+            builder
+                .graph
+                .suggest_with(effect, "minecraft:post_effects", |_, _, _| {});
+            effect
+        } else {
+            target
+        };
+        builder.run_island(node, action);
     }
 }
 

@@ -3835,6 +3835,7 @@ impl World {
             restore_inventory(player, data);
             crate::player_effects::send_active(region, id);
         }
+        crate::player_effects::send_post_effects(region, id);
         // `loadAndSpawnEnderPearls`：把存下来的飞行珍珠放回实体表并注册到玩家身上。
         if let Some(data) = &restored {
             crate::ender_pearl::load(region, id, data);

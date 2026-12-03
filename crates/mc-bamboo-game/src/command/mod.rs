@@ -41,8 +41,11 @@ pub(crate) mod data_source;
 mod datapack;
 pub(crate) mod datapack_suggestions;
 mod dialog;
+mod posteffect;
 #[cfg(feature = "oracle-samples")]
 pub use dialog::replay_dialog_command;
+#[cfg(feature = "oracle-samples")]
+pub use posteffect::replay_post_effects;
 mod effect;
 mod effects;
 mod enchant;

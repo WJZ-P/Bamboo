@@ -639,6 +639,26 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     return Err("oracle version does not match the generated data".to_owned());
                 }
             }
+            Some("post_effects") => {
+                let steps = value["steps"]
+                    .as_array()
+                    .ok_or("missing post effect steps")?;
+                let lines: Vec<_> = steps
+                    .iter()
+                    .map(|v| v["line"].as_str().ok_or("missing command"))
+                    .collect::<Result<_, _>>()?;
+                if lines.len() != 10 {
+                    return Err("missing post effect commands".to_owned());
+                }
+                let ours = mc_bamboo_game::command::replay_post_effects(&lines);
+                if ours != value {
+                    mismatches.push(format!("post effects: java {value}, rust {ours}"));
+                }
+                println!(
+                    "post effect commands and packet bytes: {} cases",
+                    steps.len()
+                );
+            }
             Some("dialog") => {
                 let input = value["line"]
                     .as_str()

@@ -444,6 +444,7 @@ public final class Probe {
 
     /** M2 会发的全部包。收到别的说明服务端走了规格之外的路径。 */
     private static final Set<String> M2_PACKETS = Set.of(
+        "handlePostEffects",
             "handleRespawn",
             "handleShowDialog",
             "handleClearDialog",

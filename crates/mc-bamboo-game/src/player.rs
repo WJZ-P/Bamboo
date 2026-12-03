@@ -161,6 +161,8 @@ pub(crate) struct Player {
     /// `LivingEntity.activeEffects`: the same shared map as mobs, with
     /// relative countdowns only.
     pub(crate) effects: EffectMap,
+    pub(crate) post_effects: Vec<String>,
+    pub(crate) post_effects_dirty: bool,
     /// `ServerPlayer.raidOmenPosition`：不祥之兆转成袭击之兆时记下的村庄坐标，
     /// 袭击之兆倒计时结束用它建袭击，用完清掉。官方不存档。
     ///
@@ -438,6 +440,8 @@ impl Player {
             recorded_criteria: crate::scoreboard::UNRECORDED_CRITERIA,
             health: PlayerHealth::default(),
             effects: EffectMap::new(),
+            post_effects: Vec::new(),
+            post_effects_dirty: true,
             attributes: Attributes::player(),
             location_effects: ActiveLocationEffects::default(),
             soul_speed_level: 0,
