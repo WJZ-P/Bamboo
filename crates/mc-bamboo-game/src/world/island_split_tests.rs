@@ -56,7 +56,7 @@ pub(super) const Y: i32 = -60;
 /// 两组之间的基本间隔（区块）。
 const GROUP_GAP: i32 = 24;
 
-pub(super) fn rng(seed: u64) -> impl FnMut() -> u64 {
+pub(super) fn rng(seed: u64) -> impl FnMut() -> u64 + Clone {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     move || {
         state ^= state << 13;
@@ -232,6 +232,14 @@ pub(super) fn furnish_scene(scene: &mut Scene) {
 /// plan 6.2 item 1 also says network ids are not part of the fingerprint. The
 /// sand block and its scheduled tick still take part in splits and in the print.
 pub(super) fn furnish_scene_with_sand(scene: &mut Scene, sand_delay: i32) {
+    furnish_groups_with_sand(scene, sand_delay, 0..scene.centers.len());
+}
+
+pub(super) fn furnish_groups_with_sand(
+    scene: &mut Scene,
+    sand_delay: i32,
+    groups: impl IntoIterator<Item = usize>,
+) {
     let Scene {
         server,
         centers,
@@ -239,7 +247,8 @@ pub(super) fn furnish_scene_with_sand(scene: &mut Scene, sand_delay: i32) {
         ..
     } = scene;
     let now = server.world.islands.region.tick;
-    for (group, &center) in centers.iter().enumerate() {
+    for group in groups {
+        let center = centers[group];
         let region = region_at(&mut server.world, center);
         assert!(
             region.tick_levels.chunk_ticks_entities(center),

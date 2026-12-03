@@ -445,7 +445,7 @@ fn cases(centers: &[ChunkPos], names: &BTreeMap<usize, String>) -> Vec<Vec<Step>
 /// Put a cow at each group centre so selectors and entity cases really reach
 /// another island; group 1's cow carries the explicit UUID used by the
 /// `/summon` collision case.
-fn furnish_entities(side: &mut Side) {
+fn furnish_entities(side: &mut Side, miss_uuid: bool) {
     let centers = side.scene.centers.clone();
     for (group, center) in centers.iter().enumerate() {
         let pos = Vec3::new(
@@ -463,7 +463,11 @@ fn furnish_entities(side: &mut Side) {
             uuid[15] = 4;
             cow.set_uuid(uuid);
         }
-        region.entities.spawn(cow);
+        let uuid = cow.uuid;
+        let uid = region.entities.spawn(cow);
+        if group == 1 && miss_uuid {
+            region.entities.release_uuid(uuid, uid);
+        }
     }
 }
 
@@ -472,8 +476,8 @@ fn compare(seed: u64, steps: &[Step], break_kind: BorrowBreak, furnish: bool) ->
     let mut full = Side::new(seed, true);
     let mut on_demand = Side::new(seed, false);
     if furnish {
-        furnish_entities(&mut full);
-        furnish_entities(&mut on_demand);
+        furnish_entities(&mut full, false);
+        furnish_entities(&mut on_demand, break_kind == BorrowBreak::MissUuid);
     }
     align(&mut full, &mut on_demand);
     on_demand.scene.server.world.islands.borrow_break = break_kind;
@@ -714,7 +718,7 @@ fn block_updates_at_the_gap_match_a_full_join() {
 fn narrow_commands_borrow_only_their_targets() {
     with_stack(|| {
         let mut side = Side::new(51, false);
-        furnish_entities(&mut side);
+        furnish_entities(&mut side, false);
         // 场景前提：三组、三座岛，每组的岛各不相同，第 0 组在家岛上。
         // Preconditions: three groups on three distinct islands, group 0 at home.
         let centers = side.scene.centers.clone();

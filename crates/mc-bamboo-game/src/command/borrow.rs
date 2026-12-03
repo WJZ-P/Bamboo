@@ -465,10 +465,6 @@ impl Planner<'_> {
         if identities.is_empty() {
             return;
         }
-        #[cfg(test)]
-        if self.islands.borrow_break == crate::island::BorrowBreak::MissUuid {
-            return;
-        }
         for island in self.islands.iter() {
             if island.region.entities.contains_summoned_uuid(&identities)
                 || island
