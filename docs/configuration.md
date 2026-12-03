@@ -46,7 +46,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `server-port` | 整数 | `25565` | 监听端口 |
 | `view-distance` | 整数 | `10` | 客户端渲染半径；Bamboo 把它夹在 2..32 |
 | `max-players` | 整数 | `20` | 同时在线的玩家上限 |
-| `network-compression-threshold` | 整数 | `256` | 包负载超过这么多字节才压缩；负数关闭，0 压缩每个包 |
+| `network-compression-threshold` | 整数 | `256` | 包负载达到这么多字节就压缩；负数关闭，0 压缩每个包 |
 | `enforce-secure-profile` | bool | `true` | 正版玩家的聊天必须带 Mojang 签过的公钥；没开正版验证或没取到公钥时不生效 |
 | `broadcast-console-to-ops` | bool | `true` | 控制台命令的反馈要不要广播给在线 OP |
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
@@ -122,7 +122,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 28 个（代码里的
 `IMPLEMENTED`），还没实现的共 **41 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 41 个。
+读到时按未知键原样保留，不算进这 41 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -137,12 +137,13 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   - `max-chained-neighbor-updates`：邻居更新链上限固定 1000000（官方默认值）。
   - `hide-online-players`：服务器列表回应里本来就没有玩家样本。
   - `accepts-transfers`：transfer 握手一律拒绝。
-  - `log-ips`：日志由别的任务在改，这一轮不动。
-  - `sync-chunk-writes`、`region-file-compression`：存档写盘固定同步落盘、zlib 压缩。
+  - `log-ips`：连接日志直接记录对端地址，改这个键不能隐藏地址。
+  - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；`/save-all flush` 的栅栏和正常关服会同步刷盘。
+  - `function-permission-level`：函数已能执行，加载时的权限等级固定为 2。
+  - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
 - **对应的功能 Bamboo 还没有**：
-  `function-permission-level`（没有函数）、`pause-when-empty-seconds`（没人时不暂停）、
+  `pause-when-empty-seconds`（没人时不暂停）、
   `rate-limit`（没有包速率限制）、`max-tick-time`（没有看门狗）、
-  `initial-enabled-packs` / `initial-disabled-packs`（数据包选择）、
   `resource-pack` / `resource-pack-id` / `resource-pack-sha1` / `require-resource-pack` /
   `resource-pack-prompt`（不推送资源包）、`bug-report-link` / `enable-code-of-conduct`
   （不发服务器链接和行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
