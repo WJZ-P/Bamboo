@@ -102,7 +102,7 @@ impl Report {
         );
         self.cases += 1;
         match case.name.as_str() {
-            "armor_stand_fall" => self.replay_armor_stand_fall(case),
+            "armor_stand_fall" | "armor_stand_cart_near" | "armor_stand_cart_far" | "armor_stand_cart_chest" => self.replay_armor_stand_fall(case),
             "armor_stand_equip" => self.replay_armor_stand_equip(case),
             "armor_stand_break" => self.replay_armor_stand_break(case),
             "armor_stand_arrow" => self.replay_armor_stand_arrow(case),
@@ -119,14 +119,26 @@ impl Report {
         let mut level = scene_level();
         let mut ticks = BlockTicks::default();
         ticks.set_time(START_TIME);
-        let id = spawn_stand(&mut level, &mut ticks, Vec3::new(0.5, 66.0, 0.5), false);
+        let cart_case = case.name.starts_with("armor_stand_cart_");
+        let start = Vec3::new(0.5, if cart_case {64.0} else {66.0}, 0.5);
+        let id = spawn_stand(&mut level, &mut ticks, start, false);
+        let cart = cart_case.then(|| {
+            use mc_bamboo_blocks::entity::minecart::MinecartKind;
+            let kind = if case.name.ends_with("_chest") {MinecartKind::Chest} else {MinecartKind::Rideable};
+            let x = if case.name.ends_with("_far") {0.98} else {0.75};
+            World::new(&mut level,&mut ticks).spawn_entity(Entity::minecart(kind, Vec3::new(x, 64.0, 0.5)))
+        });
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick > 0 {
                 ticks.set_time(START_TIME + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
                 world.tick_entities();
             }
-            let ours = fall_frame(&level, id);
+            let mut ours = fall_frame(&level, id);
+            if let Some(uid) = cart {
+                let row = level.entities.get(uid).expect("矿车");
+                ours.extend([row.position.x.to_bits() as i64, row.delta.x.to_bits() as i64]);
+            }
             if &ours != expected {
                 self.mismatch(format!(
                     "{} tick {tick}: official {expected:?}, bamboo {ours:?}",

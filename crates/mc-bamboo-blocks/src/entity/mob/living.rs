@@ -3684,6 +3684,20 @@ pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> 
 }
 
 fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    if mob.mob_type == super::MobType::ArmorStand {
+        if !mob.no_physics {
+            let mut carts = Vec::new();
+            ctx.for_each_other_of_types_in(me.bounding_box(), &[mc_bamboo_data::registries::entity_type::MINECART], &mut |other| {
+                if !other.removed && me.position.distance_to_sqr(other.position) <= 0.2 {
+                    carts.push(other.uid);
+                }
+            });
+            for other in carts {
+                ctx.emit(Command::PushMinecart { other }, me);
+            }
+        }
+        return;
+    }
     // `Entity.push(Entity)`：`this.noPhysics`（恼鬼在 `Vex.tick` 里为真）不互相推挤。
     // `Entity.push(Entity)`: `this.noPhysics` (true during `Vex.tick`) skips pushing.
     if !mob.mob_type.is_pushable() || mob.no_physics {

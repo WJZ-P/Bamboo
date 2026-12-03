@@ -20076,8 +20076,9 @@ public final class MobOracle {
     /** 盔甲架逐刻场景：每刻输出一个紧凑状态数组，Rust 侧重放后逐项比对。 */
     private static int playArmorStandScenes(Official official, Writer out, String only) throws Exception {
         int cases = 0;
-        if (only == null || "armor_stand_fall".startsWith(only)) {
-            playArmorStandFall(official, out);
+        for (String name : List.of("armor_stand_fall", "armor_stand_cart_near", "armor_stand_cart_far", "armor_stand_cart_chest")) {
+            if (only != null && !name.startsWith(only)) continue;
+            playArmorStandFall(official, out, name);
             cases++;
         }
         if (only == null || "armor_stand_equip".startsWith(only)) {
@@ -20319,7 +20320,7 @@ public final class MobOracle {
     }
 
     /** 放置后掉落：盔甲架从空中落到石头地面上，逐刻比位置 / 速度 / 着地。 */
-    private static void playArmorStandFall(Official official, Writer out) throws Exception {
+    private static void playArmorStandFall(Official official, Writer out, String name) throws Exception {
         FakeLevel level = FakeLevel.create(official);
         level.nextId = FIRST_ID;
         level.gameTime = START_TIME;
@@ -20337,8 +20338,16 @@ public final class MobOracle {
         stand.setId(FIRST_ID);
         setRandom(stand, ENTITY_RANDOM_SEED);
         stand.setUUID(new UUID(0L, 3L));
-        stand.snapTo(0.5, 66.0, 0.5, 0.0F, 0.0F);
+        stand.snapTo(0.5, name.equals("armor_stand_fall") ? 66.0 : 64.0, 0.5, 0.0F, 0.0F);
         level.tracked.add(stand);
+        Entity cart = null;
+        if (name.startsWith("armor_stand_cart_")) {
+            var type = name.endsWith("_chest") ? EntityTypes.CHEST_MINECART : EntityTypes.MINECART;
+            cart = type.create(level, EntitySpawnReason.COMMAND);
+            cart.setId(FIRST_ID + 1);
+            cart.snapTo(name.endsWith("_far") ? 0.98 : 0.75, 64.0, 0.5, 0F, 0F);
+            level.tracked.add(cart);
+        }
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= 24; tick++) {
             if (tick > 0) {
@@ -20346,6 +20355,7 @@ public final class MobOracle {
                 if (!stand.isRemoved()) {
                     stand.commonTick();
                     stand.tick();
+                    if (cart != null) { cart.commonTick(); cart.tick(); }
                 }
             }
             if (tick > 0) frames.append(',');
@@ -20357,9 +20367,14 @@ public final class MobOracle {
                     .append(',').append(Double.doubleToRawLongBits(delta.x))
                     .append(',').append(Double.doubleToRawLongBits(delta.y))
                     .append(',').append(Double.doubleToRawLongBits(delta.z))
-                    .append(',').append(stand.onGround() ? 1 : 0).append(']');
+                    .append(',').append(stand.onGround() ? 1 : 0);
+            if (cart != null) {
+                frames.append(',').append(Double.doubleToRawLongBits(cart.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(cart.getDeltaMovement().x));
+            }
+            frames.append(']');
         }
-        out.write("{\"type\":\"armorStandScene\",\"name\":\"armor_stand_fall\",\"frames\":"
+        out.write("{\"type\":\"armorStandScene\",\"name\":" + jsonString(name) + ",\"frames\":"
                 + frames.toString() + "]}\n");
     }
 
