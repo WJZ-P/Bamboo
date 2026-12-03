@@ -180,11 +180,14 @@ impl Planner<'_> {
             "defaultgamemode" => {}
             "waypoint" => {
                 self.selectors_in(parsed.arguments.iter().map(|(_, v)| v), source);
+                let dim = source.dim.unwrap_or(self.home_dim);
+                let list = parsed.get("waypoint").is_none();
                 for island in self.islands.iter() {
-                    if island.region.dim == source.dim.unwrap_or(self.home_dim)
-                        && (!island.region.players.is_empty()
-                            || (parsed.get("waypoint").is_none()
-                                && !island.region.mob_waypoints.is_empty()))
+                    let region = &island.region;
+                    if (region.dim == dim
+                        && (!region.players.is_empty()
+                            || (list && !region.mob_waypoints.is_empty())))
+                        || (list && region.global.waypoints.has_listed_mob(dim, region))
                     {
                         self.set.insert(island.id);
                     }

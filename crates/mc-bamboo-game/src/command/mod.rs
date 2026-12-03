@@ -48,7 +48,7 @@ pub use dialog::replay_dialog_command;
 #[cfg(feature = "oracle-samples")]
 pub use posteffect::replay_post_effects;
 #[cfg(feature = "oracle-samples")]
-pub use waypoint::replay_waypoints;
+pub use waypoint::{replay_foreign_waypoint, replay_waypoints};
 mod effect;
 mod effects;
 mod enchant;

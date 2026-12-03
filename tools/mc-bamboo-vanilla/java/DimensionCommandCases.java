@@ -40,6 +40,7 @@ import net.minecraft.world.scores.ScoreHolder;
 final class DimensionCommandCases {
     /** 和 Rust 侧 `execute_oracle::DIMENSION_SCENARIOS` 同一份。 / Same list as the Rust side. */
     static final String[] CASES = {
+        "execute in minecraft:the_nether run waypoint modify @s color red ;; execute in minecraft:the_nether store result score #total result run waypoint list",
         "execute in minecraft:the_nether run setblock 4 64 6 stone",
         "execute in minecraft:the_end run setblock 4 64 6 stone",
         "execute in minecraft:the_nether run setblock 4 -60 6 stone",
@@ -125,7 +126,7 @@ final class DimensionCommandCases {
         ExecuteOracle.set(ExecuteOracle.FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
         official.server.levels = null;
-        ExecuteOracle.Scene scene = new ExecuteOracle.Scene(official, false);
+        ExecuteOracle.Scene scene = new ExecuteOracle.Scene(official, line.contains("waypoint"));
         var list = ExecuteOracle.allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
         ExecuteOracle.set(net.minecraft.server.players.PlayerList.class, list, "players",
                 new ArrayList<ServerPlayer>(List.of(scene.player)));
@@ -133,6 +134,10 @@ final class DimensionCommandCases {
         ExecuteOracle.FakeLevel nether = level(official, scene, Level.NETHER, official.nether);
         ExecuteOracle.FakeLevel end = level(official, scene, Level.END, official.end);
         official.server.levels = List.of(scene.level, nether, end);
+        if (line.contains("waypoint")) {
+            ExecuteOracle.set(ServerLevel.class, nether, "waypointManager", new net.minecraft.server.waypoints.ServerWaypointManager());
+            ExecuteOracle.set(net.minecraft.world.entity.LivingEntity.class, scene.player, "locatorBarIcon", new net.minecraft.world.waypoints.Waypoint.Icon());
+        }
         Cow cow = new Cow(EntityTypes.COW, nether);
         cow.setId((1 << 24) + 2);
         cow.setPos(2.5, 64.0, 2.5);

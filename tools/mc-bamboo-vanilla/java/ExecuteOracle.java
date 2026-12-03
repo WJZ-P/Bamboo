@@ -1132,7 +1132,8 @@ public final class ExecuteOracle {
             }
             // 新命令保留混合列表中的数值类型。 / New command feedback preserves numeric types.
             boolean mixed = hasComponent && hasPlain && !key.startsWith("command.compute.result.")
-                    && !key.equals("commands.team.join.success.multiple");
+                    && !key.equals("commands.team.join.success.multiple")
+                    && !key.equals("commands.waypoint.list.success");
             for (Object arg : args) {
                 out.append('{');
                 if (arg instanceof Component nested) {

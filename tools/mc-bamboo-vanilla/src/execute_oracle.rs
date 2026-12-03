@@ -511,6 +511,7 @@ const SCENARIOS: &[&str] = &[
 /// `/execute in`, cross-dimension and world-limited selectors, `at` switching dimensions,
 /// cross-dimension `/clone`, `/forceload` in the nether and `/time`'s default clock.
 const DIMENSION_SCENARIOS: &[&str] = &[
+    "execute in minecraft:the_nether run waypoint modify @s color red ;; execute in minecraft:the_nether store result score #total result run waypoint list",
     "execute in minecraft:the_nether run setblock 4 64 6 stone",
     "execute in minecraft:the_end run setblock 4 64 6 stone",
     "execute in minecraft:the_nether run setblock 4 -60 6 stone",
@@ -638,6 +639,19 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                 {
                     return Err("oracle version does not match the generated data".to_owned());
                 }
+            }
+            Some("foreign_waypoint") => {
+                let ours = serde_json::json!(mc_bamboo_game::command::replay_foreign_waypoint());
+                if value["batches"] != ours {
+                    mismatches.push(format!(
+                        "foreign waypoint: java {}, rust {ours}",
+                        value["batches"]
+                    ));
+                }
+                println!(
+                    "foreign waypoint: {} packet batches",
+                    ours.as_array().map_or(0, Vec::len)
+                );
             }
             Some("waypoint") => {
                 let steps = value["steps"].as_array().ok_or("missing waypoint steps")?;

@@ -56,28 +56,17 @@ final class WaypointCommandCases {
             var source = scene.source.withSource(new TickCommandCases.Feedback(feedback))
                     .withCallback((ok, value) -> result[0] = ok ? value : null);
             official.commands.performCommand(official.commands.getDispatcher().parse(line, source), line);
-            List<List<Integer>> packets = new ArrayList<>();
-            for (var sent : listener.capture) {
-                if (sent instanceof ClientboundTrackedWaypointPacket packet) {
-                    var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), official.registries);
-                    try {
-                        ClientboundTrackedWaypointPacket.STREAM_CODEC.encode(buf, packet);
-                        List<Integer> bytes = new ArrayList<>();
-                        while (buf.isReadable()) bytes.add((int) buf.readUnsignedByte());
-                        packets.add(bytes);
-                    } finally { buf.release(); }
-                }
-            }
+            var packets = packets(official, listener);
             if (line.startsWith("waypoint modify @s ") && result[0] != null && packets.size() != 2) {
                 throw new IllegalStateException("expected disconnect and reconnect for " + line + ": " + packets);
             }
             rows.add(new Step(line, result[0], feedback, packets));
         }
         out.write(gson.toJson(java.util.Map.of("type", "waypoint", "steps", rows)) + "\n");
-        verifyForeignRegistration(official, scene, receiver, manager, listener);
+        verifyForeignRegistration(out, official, scene, receiver, manager, listener);
     }
 
-    private static void verifyForeignRegistration(ExecuteOracle.Official official,
+    private static void verifyForeignRegistration(Writer out, ExecuteOracle.Official official,
             ExecuteOracle.Scene scene, net.minecraft.server.level.ServerPlayer receiver,
             ServerWaypointManager manager, ExecuteOracle.SilentListener listener) throws Exception {
         var nether = DimensionCommandCases.level(official, scene, net.minecraft.world.level.Level.NETHER, official.nether);
@@ -87,11 +76,11 @@ final class WaypointCommandCases {
         ExecuteOracle.set(Entity.class, receiver, "level", nether);
         foreign.addPlayer(receiver);
         var fromNether = scene.source.withLevel(nether);
-        List<Integer> counts = new ArrayList<>();
+        List<List<List<Integer>>> batches = new ArrayList<>();
         for (int i = 0; i < 2; i++) {
             listener.capture.clear();
             ExecuteOracle.perform(official, fromNether, "waypoint modify @s color red");
-            counts.add((int) listener.capture.stream().filter(ClientboundTrackedWaypointPacket.class::isInstance).count());
+            batches.add(packets(official, listener));
         }
         boolean nativeBefore = manager.transmitters().contains(scene.player);
         boolean foreignBefore = foreign.transmitters().contains(scene.player);
@@ -99,10 +88,28 @@ final class WaypointCommandCases {
         foreign.breakAllConnections();
         listener.capture.clear();
         foreign.updatePlayer(receiver);
-        counts.add((int) listener.capture.stream().filter(ClientboundTrackedWaypointPacket.class::isInstance).count());
+        batches.add(packets(official, listener));
+        var counts = batches.stream().map(List::size).toList();
         if (!nativeBefore || !foreignBefore || manager.transmitters().contains(scene.player)
                 || !foreign.transmitters().contains(scene.player) || !counts.equals(List.of(1, 2, 1))) {
             throw new IllegalStateException("foreign transmitter membership or packet counts: " + counts);
         }
+        out.write(new GsonBuilder().create().toJson(java.util.Map.of("type", "foreign_waypoint", "batches", batches)) + "\n");
+    }
+
+    private static List<List<Integer>> packets(ExecuteOracle.Official official, ExecuteOracle.SilentListener listener) {
+        List<List<Integer>> packets = new ArrayList<>();
+        for (var sent : listener.capture) {
+            if (sent instanceof ClientboundTrackedWaypointPacket packet) {
+                var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), official.registries);
+                try {
+                    ClientboundTrackedWaypointPacket.STREAM_CODEC.encode(buf, packet);
+                    List<Integer> bytes = new ArrayList<>();
+                    while (buf.isReadable()) bytes.add((int) buf.readUnsignedByte());
+                    packets.add(bytes);
+                } finally { buf.release(); }
+            }
+        }
+        return packets;
     }
 }

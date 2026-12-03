@@ -19,33 +19,10 @@ pub(super) fn list(
 ) -> Result<(), CommandFail> {
     let dim = world.dim.key();
     let mut entries = Vec::new();
-    for (target, position, color) in waypoints::transmitters(world) {
-        let name = match target {
-            select::Target::Player(id) => {
-                let p = &world.players[&id];
-                crate::player_death::player_display_name(
-                    global.scoreboard(),
-                    &p.name,
-                    *p.uuid.as_bytes(),
-                )
-            }
-            select::Target::World(uid) => {
-                let name = source::display_name(world, target)
-                    .ok_or_else(|| fail("argument.waypoint.invalid"))?;
-                if let Some(mc_bamboo_blocks::KindPublic::Mob(mob)) =
-                    world.entities.public_at(uid).map(|p| &p.kind)
-                {
-                    let holder = uuid::Uuid::from_bytes(mob.uuid).to_string();
-                    global
-                        .scoreboard()
-                        .format_holder_name(&holder, name)
-                        .with_entry("insertion", Tag::String(holder))
-                } else {
-                    name
-                }
-            }
-        };
-        let BlockPos { x, y, z } = BlockPos::containing(position);
+    for row in waypoints::transmitters(world, &global.waypoint_board(), global.scoreboard()) {
+        let name = row.name;
+        let color = row.color;
+        let BlockPos { x, y, z } = BlockPos::containing(row.position);
         entries.push(
             name.suggest_command(&format!("/execute in {dim} run tp @s {x} {y} {z}"))
                 .hover_show_text(Component::translate("chat.coordinates.tooltip", []))
@@ -207,4 +184,70 @@ pub fn replay_waypoints(lines: &[&str]) -> serde_json::Value {
         );
     }
     serde_json::json!({"type":"waypoint","steps":steps})
+}
+
+/// 对拍外维管理器的首次连接、重登与原维度离开后的重连。
+/// Compare foreign tracking, re-registration and reconnection after native removal.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_foreign_waypoint() -> Vec<Vec<Vec<u8>>> {
+    use mc_bamboo_core::{DimId, Vec3};
+    use mc_bamboo_data::registries::attribute;
+    use mc_bamboo_protocol::packet::{ClientboundPacket, play::TrackedWaypoint};
+    let scene = super::test_support::Scene::new(&[("Kitten", 2), ("Receiver", 0)]);
+    let source = scene.id(0);
+    let receiver = scene.id(1);
+    let sink = scene.players[1].1.clone();
+    let mut home = scene.region;
+    let mut global = scene.global;
+    let mut nether = super::dims_replay::other_dimension(DimId::Nether, &home);
+    let end = super::dims_replay::other_dimension(DimId::End, &home);
+    let player = home.players.get_mut(&source).expect("发射方");
+    player.entity_ticks = 2;
+    player.set_position(&mut home.player_grid, Vec3::new(8.5, -60.0, 8.5));
+    let mut watcher = home.remove_player(receiver).expect("接收方");
+    home.links.remove(receiver);
+    watcher.dim = DimId::Nether;
+    watcher.entity_ticks = 2;
+    watcher
+        .attributes
+        .set_base(attribute::WAYPOINT_TRANSMIT_RANGE, 0.0);
+    watcher.set_position(&mut nether.player_grid, Vec3::new(900.5, -60.0, 8.5));
+    nether.insert_player(watcher);
+    nether.links.add(receiver, Box::new(sink.clone()));
+    let mut shares = [home, nether, end];
+    for region in &mut shares {
+        global.publish(region);
+    }
+    let take = || {
+        sink.take_frames()
+            .into_iter()
+            .filter_map(|(id, bytes)| (id == TrackedWaypoint::ID).then_some(bytes))
+            .collect()
+    };
+    let mut packets = Vec::new();
+    for _ in 0..2 {
+        super::dims_replay::run(
+            &mut global,
+            &mut shares,
+            source,
+            "execute in minecraft:the_nether run waypoint modify @s color red",
+        );
+        packets.push(take());
+    }
+    shares[0].remove_player(source);
+    global.remove_waypoint(source);
+    let nether = &mut shares[1];
+    global.publish(nether);
+    nether
+        .players
+        .get_mut(&receiver)
+        .expect("接收方")
+        .waypoints
+        .leave(&mut nether.links, receiver);
+    nether.links.flush();
+    sink.take_frames();
+    waypoints::tick(nether, &mut Vec::new());
+    nether.links.flush();
+    packets.push(take());
+    packets
 }

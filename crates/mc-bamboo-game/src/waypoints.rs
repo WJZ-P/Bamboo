@@ -33,6 +33,11 @@
 //! Loud changes match the events that make vanilla update connections; quiet
 //! ones (spectator, the end of `firstTick`) trigger nothing, as in vanilla.
 
+mod registration;
+
+pub(crate) use registration::transmitters;
+use registration::{Foreign, Name};
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
@@ -328,6 +333,7 @@ pub(crate) struct WaypointBoard {
     ///
     /// Sorted by player id.
     entries: Vec<Entry>,
+    foreign: Option<Arc<BTreeMap<(i32, DimId), Foreign>>>,
     registrations: u64,
     sizes: [usize; DimId::COUNT],
     capacity: [usize; DimId::COUNT],
@@ -364,9 +370,14 @@ impl WaypointBoard {
         let hash = id as u32;
         let bucket = ((hash ^ (hash >> 16)) as usize) & (cap - 1);
         let order = self
-            .find(id)
-            .ok()
-            .map_or(u64::MAX, |i| self.entries[i].registered_or_gone);
+            .foreign(dim, id)
+            .map(|row| row.order)
+            .or_else(|| {
+                self.find(id)
+                    .ok()
+                    .map(|i| self.entries[i].registered_or_gone)
+            })
+            .unwrap_or(u64::MAX);
         (bucket, order)
     }
 
@@ -395,12 +406,34 @@ impl WaypointBoard {
             let level = |b: &Beacon| b.transmitting.then_some(b.dim);
             let old = previous.and_then(level);
             let new = report.beacon.as_ref().and_then(level);
+            if self.foreign.is_some()
+                && let Some(previous) = previous
+                && (report.beacon.is_none()
+                    || report
+                        .beacon
+                        .as_ref()
+                        .is_some_and(|b| b.dim != previous.dim || b.uuid != previous.uuid))
+            {
+                let previous = previous.clone();
+                self.take_foreign(previous.dim, report.id);
+                if report
+                    .beacon
+                    .as_ref()
+                    .is_none_or(|b| b.uuid != previous.uuid)
+                {
+                    self.detach(report.id, &previous);
+                }
+            }
             let mut registered = None;
             if old != new {
                 if let Some(dim) = old {
                     self.sizes[dim.index()] -= 1;
                 }
-                registered = new.map(|dim| self.next_registration(dim));
+                registered = new.map(|dim| {
+                    let foreign = self.take_foreign(dim, report.id);
+                    let order = self.next_registration(dim);
+                    foreign.map_or(order, |r| r.order)
+                });
             }
             match found {
                 Ok(index) => {
@@ -438,6 +471,12 @@ impl WaypointBoard {
             && self.entries[index].beacon.is_some()
         {
             self.stamp += 1;
+            if self.foreign.is_some()
+                && let Some(beacon) = self.entries[index].beacon.clone()
+            {
+                self.take_foreign(beacon.dim, id);
+                self.detach(id, &beacon);
+            }
             let entry = &mut self.entries[index];
             entry.version = self.stamp;
             if let Some(beacon) = entry.beacon.take()
@@ -714,6 +753,15 @@ enum Step {
 /// `removePlayer` cases (transmitter not in the set, other dimension, gone, not
 /// ready; receiver not receiving). The game rule is the caller's business.
 fn step(existing: Option<&Connection>, source: Option<&Beacon>, receiver: &Receiver) -> Step {
+    connection_step(existing, source, receiver, true)
+}
+
+fn connection_step(
+    existing: Option<&Connection>,
+    source: Option<&Beacon>,
+    receiver: &Receiver,
+    remake_icon: bool,
+) -> Step {
     let eligible = source.filter(|source| {
         source.transmitting && source.ready && source.dim == receiver.dim && receiver.receiving()
     });
@@ -728,7 +776,8 @@ fn step(existing: Option<&Connection>, source: Option<&Beacon>, receiver: &Recei
         // `remakeConnections`：队伍颜色变了，图标跟着变，重连。
         // `remakeConnections`: the team colour changed the icon, so reconnect.
         Some(connection)
-            if connection.icon == source.icon && !is_broken(connection, source, receiver) =>
+            if (!remake_icon || connection.icon == source.icon)
+                && !is_broken(connection, source, receiver) =>
         {
             match updated(connection, source, receiver) {
                 Some(kind) => Step::Update(Connection {
@@ -896,40 +945,6 @@ fn mob_beacon(
     })
 }
 
-/// 返回本维度已登记的发射方。 / Collect the registered transmitters in this level.
-pub(crate) fn transmitters(
-    region: &Region,
-) -> Vec<(crate::command::source::Entity, Vec3, Option<i32>)> {
-    use crate::command::source::Entity;
-    let mut list = Vec::new();
-    for p in region.players.values().filter(|p| p.dim == region.dim) {
-        let beacon = beacon_of(p, &region.global.scoreboard, false);
-        if beacon.transmitting {
-            list.push((Entity::Player(p.id), p.position(), p.waypoints.icon.color));
-        }
-    }
-    for &uid in region.mob_waypoints.keys() {
-        if let Some(row) = region
-            .entities
-            .row_of(uid)
-            .and_then(|i| region.entities.row_at(i))
-            && let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind
-            && !row.public.removed
-        {
-            list.push((Entity::World(uid), row.public.position, mob_icon(mob).color));
-        }
-    }
-    let count = list.len();
-    list.sort_by_key(|(target, _, _)| {
-        let id = match target {
-            Entity::Player(id) => id.0,
-            Entity::World(uid) => *uid,
-        };
-        region.global.waypoints.list_key(region.dim, id, count)
-    });
-    list
-}
-
 /// 在所借的岛上撤销连接、修改图标，再立即建立连接。
 ///
 /// Disconnect, change the icon, and reconnect while the affected islands are lent.
@@ -966,49 +981,71 @@ pub(crate) fn modify(
         );
     }
     let owner = world.region_of(target);
-    let beacon = match target {
+    let (beacon, color) = match target {
         Entity::Player(id) => {
             let Some(player) = owner.players.get_mut(&id) else {
                 return false;
             };
             change(&mut player.waypoints.icon);
-            player.waypoints.command_tracked =
-                player.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE) <= 0.0
-                    || player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE) <= 0.0;
+            if player.dim == level {
+                player.waypoints.command_tracked =
+                    player.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE) <= 0.0
+                        || player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE) <= 0.0;
+            }
             let beacon = beacon_of(
                 player,
                 &owner.global.scoreboard,
                 owner.global.scoreboard.team_count() > 0,
             );
             player.waypoints.reported = Some(beacon.clone());
-            beacon
+            (beacon, player.waypoints.icon.color)
         }
         Entity::World(uid) => {
-            owner.entities.with_mut(uid, |entity| {
-                if let Some(mob) = entity.kind.mob_mut() {
+            let color = owner
+                .entities
+                .with_mut(uid, |entity| {
+                    let mob = entity.kind.mob_mut()?;
                     let mut icon = mob_icon(mob);
                     change(&mut icon);
                     mob.passthrough.retain(|(k, _)| k != "locator_bar_icon");
                     if let Some(tag) = icon.save() {
                         mob.passthrough.push(("locator_bar_icon".to_owned(), tag));
                     }
-                }
-            });
-            let Some(beacon) =
+                    icon.color
+                })
+                .flatten();
+            let Some(mut beacon) =
                 mob_beacon(&owner.entities, uid, owner.dim, &owner.global.scoreboard)
             else {
                 return false;
             };
+            beacon.transmitting = owner.dim == level
+                || owner
+                    .mob_waypoints
+                    .get(&uid)
+                    .map_or(beacon.transmit_range > 0.0, |old| old.transmitting);
             owner.mob_waypoints.insert(uid, beacon.clone());
-            beacon
+            (beacon, color)
         }
     };
+    let local = beacon.dim == level;
     global.apply_waypoints(vec![Report {
         id: uid,
         beacon: Some(beacon.clone()),
-        loud: true,
+        loud: local,
     }]);
-    global.waypoint_board_mut().reorder(uid);
+    let board = global.waypoint_board_mut();
+    board.refresh_labels(uid, owner, target, &beacon, color);
+    if local {
+        board.reorder(uid);
+    } else if let Some(name) = Name::of(owner, target) {
+        board.register_foreign(level, uid, &beacon, name, color);
+    }
+    let beacon = Beacon {
+        dim: level,
+        transmitting: true,
+        ..beacon
+    };
     let snapshot = global.waypoint_board();
     for dim in DimId::ALL {
         if let Some(region) = world.region_mut(dim) {
@@ -1070,6 +1107,38 @@ fn evaluate(
     apply(connections, links, receiver.id, transmitter, decided);
 }
 
+fn evaluate_entry(
+    connections: &mut BTreeMap<i32, Connection>,
+    links: &mut Links,
+    receiver: &Receiver,
+    entry: &Entry,
+    board: &WaypointBoard,
+) {
+    if let Some(rows) = &board.foreign {
+        if rows.contains_key(&(entry.id, receiver.dim)) {
+            return;
+        }
+        if let Some(beacon) = &entry.beacon
+            && let Some(connection) = connections.get(&entry.id)
+            && connection.icon != beacon.icon
+            && rows
+                .range((entry.id, DimId::Overworld)..=(entry.id, DimId::End))
+                .any(|(_, row)| row.matches_live_icon(beacon))
+        {
+            let decided = connection_step(Some(connection), Some(beacon), receiver, false);
+            apply(connections, links, receiver.id, entry.id, decided);
+            return;
+        }
+    }
+    evaluate(
+        connections,
+        links,
+        receiver,
+        entry.id,
+        entry.beacon.as_ref(),
+    );
+}
+
 /// 岛每刻在玩家段跑一次：算本岛玩家的发射方状态、把变化记进 `reports`（交回时主控并进板），
 /// 再按板更新本岛每名接收方的连接。
 ///
@@ -1087,13 +1156,18 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
     if !region.mob_waypoints.is_empty() {
         region.mob_waypoints.retain(|&uid, previous| {
             let beacon = mob_beacon(&region.entities, uid, region.dim, &region.global.scoreboard);
-            let Some(beacon) = beacon else {
+            let Some(mut beacon) = beacon else {
                 reports.push(Report {
                     id: uid,
                     beacon: None,
                     loud: true,
                 });
                 return false;
+            };
+            beacon.transmitting = if beacon.transmit_range != previous.transmit_range {
+                beacon.transmit_range > 0.0
+            } else {
+                previous.transmitting
             };
             let change = classify(Some(previous), &beacon);
             if change != Change::None {
@@ -1193,13 +1267,7 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
         } else {
             for entry in &changed {
                 if entry.version > state.seen {
-                    evaluate(
-                        &mut state.connections,
-                        links,
-                        &receiver,
-                        entry.id,
-                        entry.beacon.as_ref(),
-                    );
+                    evaluate_entry(&mut state.connections, links, &receiver, entry, board);
                 }
             }
         }
@@ -1220,18 +1288,27 @@ fn full_pass(
     board: &WaypointBoard,
 ) {
     for entry in &board.entries {
-        evaluate(
-            connections,
-            links,
-            receiver,
-            entry.id,
-            entry.beacon.as_ref(),
-        );
+        evaluate_entry(connections, links, receiver, entry, board);
+    }
+    if let Some(rows) = &board.foreign {
+        for (&(id, dim), row) in rows.iter() {
+            if receiver.dim == dim && id != receiver.id.0 {
+                let current = board
+                    .find(id)
+                    .ok()
+                    .and_then(|i| board.entries[i].beacon.as_ref());
+                let mut beacon = row.beacon(current).clone();
+                beacon.dim = dim;
+                beacon.transmitting = true;
+                let decided = connection_step(connections.get(&id), Some(&beacon), receiver, false);
+                apply(connections, links, receiver.id, id, decided);
+            }
+        }
     }
     let stale: Vec<i32> = connections
         .keys()
         .copied()
-        .filter(|id| board.find(*id).is_err())
+        .filter(|id| board.find(*id).is_err() && board.foreign(receiver.dim, *id).is_none())
         .collect();
     for id in stale {
         evaluate(connections, links, receiver, id, None);
