@@ -2654,7 +2654,11 @@ impl Report {
                 Line::Guardian(case) => self.replay_guardian(&case),
                 Line::Fish(case) => self.replay_fish(&case),
                 Line::PhantomSpawn(case) => self.replay_phantom_spawn(&case),
-                Line::Phantom(case) => self.replay_phantom(&case),
+                Line::Phantom(case) => {
+                    let before = self.mismatches.len();
+                    self.replay_phantom(&case);
+                    self.label_break(before, &[("phantom_cat", "phantom_cat")], case.name());
+                }
                 Line::WaterMob(case) => self.replay_water_mob(&case),
                 Line::Nautilus(case) => self.replay_nautilus(&case),
                 Line::AxolotlBreed(case) => self.replay_axolotl_breed(&case),
@@ -3072,21 +3076,32 @@ impl Report {
     /// mismatch under the break, add a message starting with the break name so the
     /// self-test recognises it.
     fn replay_labelled(&mut self, case: &Case) {
-        const LABELLED: [(&str, &str); 3] = [
-            ("creeper_avoid_cat", "creeper_avoid_"),
-            ("cat_gift_timer", "cat_relax_"),
-            ("zombie_pickup_off", "zombie_pickup_"),
-        ];
         let before = self.mismatches.len();
         self.replay(case);
+        self.label_break(
+            before,
+            &[
+                ("creeper_avoid_cat", "creeper_avoid_"),
+                ("cat_gift_timer", "cat_relax_"),
+                ("zombie_pickup_off", "zombie_pickup_"),
+            ],
+            &case.name,
+        );
+    }
+
+    /// 改坏 `test` 时，名字以 `prefix` 开头的场景从 `before` 起报了不一致，就补一条以
+    /// `test:` 开头的消息。
+    ///
+    /// Under break `test`, when a scene named with `prefix` reported mismatches since
+    /// `before`, add one message starting with `test:`.
+    fn label_break(&mut self, before: usize, tests: &[(&str, &str)], scene: &str) {
         if let Some(name) = self.break_test.clone()
-            && LABELLED
+            && tests
                 .iter()
-                .any(|(test, prefix)| *test == name && case.name.starts_with(prefix))
+                .any(|(test, prefix)| *test == name && scene.starts_with(prefix))
             && self.mismatches.len() > before
         {
-            self.mismatches
-                .push(format!("{name}: caught in {}", case.name));
+            self.mismatches.push(format!("{name}: caught in {scene}"));
         }
     }
 

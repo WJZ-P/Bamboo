@@ -512,7 +512,7 @@ public final class MobOracle {
                 playPhantomSpawn(official, out, name);
                 cases++;
             }
-            for (String name : List.of("phantom_hunt", "phantom_burn")) {
+            for (String name : List.of("phantom_hunt", "phantom_burn", "phantom_cat")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playPhantom(official, out, name);
                 cases++;
@@ -24003,6 +24003,10 @@ public final class MobOracle {
      */
     private static void playPhantom(Official official, Writer out, String name) throws Exception {
         boolean burn = name.endsWith("_burn");
+        // `phantom_cat`：玩家旁边一只不动的猫（NoAI），俯冲时 16 格内搜到猫就嘶一声、放弃俯冲。
+        // `phantom_cat`: a motionless (NoAI) cat next to the player; a swoop that finds a
+        // cat within 16 blocks makes it hiss and gives up.
+        boolean withCat = name.equals("phantom_cat");
         int ticks = 240;
         official.server.sequences = new RandomSequences();
         FakeLevel world = FakeLevel.create(official);
@@ -24055,6 +24059,22 @@ public final class MobOracle {
                     .getDeclaredField("attackPhase");
             phaseField.setAccessible(true);
             world.tracked.add(phantom);
+            double[] catPos = new double[] {2.5, 61.0, 0.5};
+            net.minecraft.world.entity.animal.feline.Cat cat = null;
+            if (withCat) {
+                cat = EntityTypes.CAT.create(world, EntitySpawnReason.COMMAND);
+                // 和幻翼一样按 Bamboo 的实体种子源重放构造时的取数：UUID、朝向。
+                // Like the phantom, replay the constructor draws from Bamboo's seed source.
+                setRandom(cat, world.entitySeeds.nextLong());
+                RandomSource catRandom = cat.getRandom();
+                cat.setUUID(Mth.createInsecureUUID(catRandom));
+                float catYaw = catRandom.nextFloat() * 6.2831855F;
+                cat.setYRot(catYaw);
+                cat.setYHeadRot(catYaw);
+                cat.setPos(catPos[0], catPos[1], catPos[2]);
+                cat.setNoAi(true);
+                world.tracked.add(cat);
+            }
             int playerId = FIRST_ID + 1024;
             double[] playerPos = new double[] {0.5, 61.0, 0.5};
             ServerPlayer player = null;
@@ -24073,6 +24093,14 @@ public final class MobOracle {
             boolean swooped = false;
             boolean burned = false;
             boolean bit = false;
+            boolean scared = false;
+            Field scaredField = null;
+            for (WrappedGoal goal : phantom.getGoalSelector().getAvailableGoals()) {
+                if (goal.getGoal().getClass().getSimpleName().equals("PhantomSweepAttackGoal")) {
+                    scaredField = goal.getGoal().getClass().getDeclaredField("isScaredOfCat");
+                    scaredField.setAccessible(true);
+                }
+            }
             var frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 var packets = new ArrayList<String>();
@@ -24085,6 +24113,18 @@ public final class MobOracle {
                         phantom.checkDespawn();
                         phantom.commonTick();
                         phantom.tick();
+                    }
+                    if (cat != null && !cat.isRemoved()) {
+                        cat.checkDespawn();
+                        cat.commonTick();
+                        cat.tick();
+                    }
+                    if (scaredField != null) {
+                        for (WrappedGoal goal : phantom.getGoalSelector().getAvailableGoals()) {
+                            if (goal.getGoal().getClass().getSimpleName().equals("PhantomSweepAttackGoal")) {
+                                scared |= scaredField.getBoolean(goal.getGoal());
+                            }
+                        }
                     }
                     packets.addAll(events.take());
                     if (phantom.isRemoved()) {
@@ -24131,6 +24171,9 @@ public final class MobOracle {
                                     Double.doubleToRawLongBits(move.z)}));
                 }
                 frames.append(",\"levelSeed\":").append(randomSeed(world.getRandom()));
+                if (cat != null) {
+                    frames.append(",\"catSeed\":").append(randomSeed(cat));
+                }
                 frames.append(",\"levelEvents\":").append(world.levelEvents.stream().map(Arrays::toString)
                         .collect(java.util.stream.Collectors.joining(",", "[", "]")));
                 for (int[] event : world.levelEvents) {
@@ -24144,17 +24187,20 @@ public final class MobOracle {
             frames.append(']');
             // 每个场景都要真的走到自己那条分支，否则对拍等于没比。
             // Every scene must reach its own branch, or the comparison proves nothing.
-            boolean reached = burn ? burned : sawTarget && swooped && bit;
+            boolean reached = burn ? burned
+                    : withCat ? sawTarget && swooped && scared
+                    : sawTarget && swooped && bit;
             if (!reached) {
                 throw new IllegalStateException("phantom scene missed its branch: " + name
                         + " target=" + sawTarget + " swoop=" + swooped + " bit=" + bit
-                        + " burned=" + burned);
+                        + " burned=" + burned + " scared=" + scared);
             }
             out.write("{\"type\":\"phantom\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
                     + ",\"blocks\":" + blocks + ",\"start\":" + Arrays.toString(start)
                     + ",\"anchor\":" + Arrays.toString(anchor)
                     + ",\"hasPlayer\":" + (player != null) + ",\"playerId\":" + playerId
                     + ",\"playerPos\":" + Arrays.toString(playerPos)
+                    + ",\"cat\":" + (withCat ? Arrays.toString(catPos) : "null")
                     + ",\"skyDarken\":" + world.injectedSkyDarken
                     + ",\"canSeeSky\":" + world.injectedCanSeeSky
                     + ",\"monstersBurn\":" + burn
