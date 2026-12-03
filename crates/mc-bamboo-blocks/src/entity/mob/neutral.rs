@@ -94,7 +94,7 @@ fn persistent_target(mob: &Mob) -> Option<[u8; 16]> {
 pub struct LoadedTarget {
     uid: EntityUid,
     kind: Option<super::MobType>,
-    attackable: bool,
+    pub(super) attackable: bool,
 }
 
 impl LoadedTarget {

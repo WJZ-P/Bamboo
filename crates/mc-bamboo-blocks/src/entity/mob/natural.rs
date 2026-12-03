@@ -631,7 +631,7 @@ pub fn sample(entry: &MobSpawnerDef, random: &dyn crate::random::RandomSource) -
 /// 已支持的自然生成生物使用 `SpawnPlacements` 的 `ON_GROUND`。
 ///
 /// The modelled natural spawns use the `ON_GROUND` placement.
-fn spawn_placement_ok(world: &World, kind: MobType, pos: BlockPos) -> bool {
+pub(super) fn spawn_placement_ok(world: &World, kind: MobType, pos: BlockPos) -> bool {
     // 溺尸、守卫者、远古守卫者和水生生物登记的都是 `SpawnPlacementTypes.IN_WATER`。
     // Drowned, guardians, elder guardians and aquatic mobs all register `IN_WATER`.
     if kind == MobType::Drowned || kind.spawns_in_water() {

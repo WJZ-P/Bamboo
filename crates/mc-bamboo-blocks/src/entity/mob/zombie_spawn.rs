@@ -27,6 +27,79 @@ use crate::{
     world::World,
 };
 
+/// `Zombie.hurtServer` 先按调用者的随机源试位置，刷怪条件使用世界随机源。
+/// Candidate offsets use the caller's random, placement rules use the world's random.
+pub(crate) fn reinforce(
+    me: &mut Entity,
+    mob: &mut Mob,
+    world: &mut World,
+    target: i32,
+    valid: bool,
+) {
+    let kind = mob.mob_type;
+    let origin = me.block_position();
+    let mut callee =
+        world.prepare_entity(Entity::by_mob_type(kind, mc_bamboo_core::Vec3::default()));
+    for _ in 0..50 {
+        let mut offset =
+            || (7 + me.random.next_int_bounded(34)) * (me.random.next_int_bounded(3) - 1);
+        let pos = origin.offset(offset(), offset(), offset());
+        if !super::natural::spawn_placement_ok(world, kind, pos)
+            || !super::natural::check_spawn_rules(world, kind, pos, world.sea_level())
+        {
+            continue;
+        }
+        callee.position =
+            mc_bamboo_core::Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+        let bounds = callee.bounding_box();
+        let mut player_near = false;
+        world.for_each_player(&mut |p| {
+            player_near |=
+                p.alive && !p.spectator && p.position.distance_to_sqr(callee.position) < 49.
+        });
+        if player_near
+            || (!me.removed && mob.health > 0. && me.bounding_box().intersects(bounds))
+            || !super::natural::is_unobstructed_by_entities(world, bounds)
+            || !super::natural::no_collision(world, bounds)
+            || kind != MobType::Drowned && super::natural::contains_any_liquid(world, bounds)
+        {
+            continue;
+        }
+        callee.with_mob(|e, m| {
+            super::zombified_piglin::before_set_target(e, m, false, Some(target));
+            m.target = valid.then_some(target);
+        });
+        super::spawn::finalize_spawn(world, kind, &mut callee, SpawnReason::Reinforcement);
+        let uid = world.add_prepared_entity(callee);
+        world.finish_jockeys(uid);
+        const CALLER: &str = "minecraft:reinforcement_caller_charge";
+        let previous = mob
+            .attributes
+            .instance(attribute::SPAWN_REINFORCEMENTS)
+            .and_then(|a| a.modifier(CALLER))
+            .map_or(0., |m| m.amount);
+        replace_modifier(
+            mob,
+            attribute::SPAWN_REINFORCEMENTS,
+            CALLER,
+            previous - 0.05,
+            Operation::AddValue,
+        );
+        world.with_entity_mut(uid, &mut |e| {
+            e.with_mob(|_, m| {
+                replace_modifier(
+                    m,
+                    attribute::SPAWN_REINFORCEMENTS,
+                    "minecraft:reinforcement_callee_charge",
+                    f64::from(-0.05_f32),
+                    Operation::AddValue,
+                )
+            });
+        });
+        break;
+    }
+}
+
 /// `Zombie.ZOMBIE_RANDOM_SPAWN_BONUS_ID`。
 const ZOMBIE_RANDOM_SPAWN_BONUS: &str = "minecraft:zombie_random_spawn_bonus";
 

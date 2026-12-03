@@ -4074,7 +4074,30 @@ pub(crate) fn hurt_server(
         }
         return hurt;
     }
-    living_hurt_server(me, mob, ctx, source, amount)
+    let hurt = living_hurt_server(me, mob, ctx, source, amount);
+    if hurt
+        && mob.mob_type.is_zombie()
+        && ctx.blocks().difficulty() == 3
+        && let Some(target) = super::goals::combat_target(mob, ctx)
+            .map(|t| t.uid)
+            .or_else(|| source.living_attacker())
+        && f64::from(me.random.next_float())
+            < mob
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::SPAWN_REINFORCEMENTS)
+    {
+        let rules = ctx.blocks().block_game_rules();
+        if rules.spawn_mobs && rules.spawn_monsters {
+            let valid = ctx
+                .blocks()
+                .player_by_uid(target)
+                .map(super::neutral::LoadedTarget::player)
+                .or_else(|| super::neutral::LoadedTarget::mob(&ctx.other(target)?))
+                .is_some_and(|target| target.attackable);
+            ctx.reinforce_zombie(me, mob, target, valid);
+        }
+    }
+    hurt
 }
 
 /// `isInvulnerableTo` 里已建模的部分：已移除，或无敌且伤害不能穿透。

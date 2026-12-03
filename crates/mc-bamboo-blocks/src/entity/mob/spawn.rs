@@ -28,6 +28,8 @@ use crate::{
 /// 官方 `EntitySpawnReason` 里牛用得到的几种。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnReason {
+    /// 受伤的僵尸呼叫的增援。 / Reinforcement called by an injured zombie.
+    Reinforcement,
     Command,
     SpawnItemUse,
     Breeding,

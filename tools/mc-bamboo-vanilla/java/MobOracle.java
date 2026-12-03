@@ -151,6 +151,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.LocalMobCapCalculator;
@@ -5933,6 +5934,15 @@ public final class MobOracle {
                 universal.hurts.add(new double[]{5, 0, 1.0, 0});
                 scenes.add(universal);
             }
+            for (String mode : List.of("hard", "normal", "disabled", "zero", "no_ground")) {
+                Scene call = new Scene("zombie_reinforce_" + mode).ticks(5).difficulty(mode.equals("normal") ? 2 : 3);
+                call.realPlayers = true;
+                ground(call, mode.equals("no_ground") ? 1 : 48);
+                call.mob(mode.equals("zero") ? 1 : 92, 0.5, 64, 0.5, 0, 3201L, 0);
+                call.player(2.5, 64, 0.5, Items.AIR);
+                call.hurts.add(new double[] {5, 0, 1.0, 0});
+                scenes.add(call);
+            }
             Scene group = new Scene("zombified_piglin_group").ticks(160).difficulty(2);
             group.realPlayers = true;
             ground(group, 48);
@@ -7546,6 +7556,7 @@ public final class MobOracle {
         // 只有名字以 `_no_grief` 结尾的场景关掉 `mobGriefing`，每个场景都重设一次。
         // Only scenes named `*_no_grief` turn `mobGriefing` off; every scene resets it.
         setRule(official, GameRules.MOB_GRIEFING, !scene.name.endsWith("_no_grief"));
+        setRule(official, GameRules.SPAWN_MONSTERS, !scene.name.equals("zombie_reinforce_disabled"));
         setRule(official, GameRules.FORGIVE_DEAD_PLAYERS, !scene.name.equals("wolf_forgive_off"));
         setRule(official, GameRules.UNIVERSAL_ANGER, scene.name.endsWith("_universal_on"));
         if (scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
@@ -27285,6 +27296,7 @@ public final class MobOracle {
         int equipChanges = 0;
         String[] lastEquip = new String[mobs.size()];
         for (int i = 0; i < mobs.size(); i++) lastEquip[i] = equipState(mobs.get(i));
+        long[] reinforcement = null;
         boolean wolfAvoidedLlama = false;
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
@@ -27379,6 +27391,11 @@ public final class MobOracle {
             // A player kill drops its loot at once (`LivingEntity.die` → `dropAllDeathLoot`);
             // Bamboo counts those in this tick's spawns, so clear before the hits.
             level.spawned.clear();
+            if (tick == 5 && scene.name.startsWith("zombie_reinforce_")) {
+                level.captureReinforcement = true;
+                mobs.get(0).getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE)
+                        .setBaseValue(scene.name.endsWith("_zero") ? 0 : 1);
+            }
             for (double[] hurt : scene.hurts) {
                 if ((int) hurt[0] == tick && (int) hurt[1] < mobs.size()) {
                     Mob target = mobs.get((int) hurt[1]);
@@ -27396,6 +27413,22 @@ public final class MobOracle {
                         target.hurtServer(level, level.damageSources().drown(), (float) hurt[2]);
                     }
                 }
+            }
+            if (level.captureReinforcement) {
+                level.captureReinforcement = false;
+                Mob called = level.lastReinforcement;
+                boolean success = scene.name.endsWith("_hard");
+                if (success != (called != null)) throw new AssertionError(scene.name + " called " + called);
+                var caller = mobs.get(0).getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE);
+                var charge = caller.getModifier(net.minecraft.resources.Identifier.withDefaultNamespace("reinforcement_caller_charge"));
+                var calleeCharge = called == null ? null : called.getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE)
+                        .getModifier(net.minecraft.resources.Identifier.withDefaultNamespace("reinforcement_callee_charge"));
+                reinforcement = new long[]{called == null ? 0 : 1, called == null ? 0 : (long)called.getX(),
+                    called == null ? 0 : (long)called.getY(), called == null ? 0 : (long)called.getZ(),
+                    called == null || called.getTarget() == null ? -1 : called.getTarget().getId(),
+                    Double.doubleToRawLongBits(charge == null ? 0 : charge.amount()),
+                    Double.doubleToRawLongBits(calleeCharge == null ? 0 : calleeCharge.amount()),
+                    randomSeed(level.getRandom())};
             }
             if (scene.rideDismountTick == tick
                     && scene.rideDismountRider >= 0
@@ -27538,6 +27571,10 @@ public final class MobOracle {
                         wolfAvoidedLlama = true;
                     }
                 }
+            }
+            if (level.lastReinforcement != null) {
+                level.lastReinforcement.commonTick();
+                level.lastReinforcement.tick();
             }
             level.tracked.removeIf(Entity::isRemoved);
             appendMobEvents(mobEvents, mobSink.takeRaw());
@@ -27799,6 +27836,7 @@ public final class MobOracle {
         if (tntEntity != null) {
             line.append(",\"tntSteps\":[").append(tntSteps).append(']');
         }
+        if (reinforcement != null) line.append(",\"reinforcement\":").append(Arrays.toString(reinforcement));
         line.append("}\n");
         out.write(line.toString());
         if (scene.drops) {
@@ -32065,6 +32103,9 @@ public final class MobOracle {
         /** 刷怪笼对拍：生成的实体进 `tracked`，`MaxNearbyEntities` 计数才和官方一致。 */
         /// Spawner parity: spawned entities also enter `tracked` so the
         /// `MaxNearbyEntities` count matches the official one.
+        boolean captureReinforcement;
+        Mob lastReinforcement;
+        Mob seededReinforcement;
         boolean spawnerScene;
         /**
          * 新生成的经验球也进 `tracked`，`ExperienceOrb.tryMergeToExisting` 才找得到同一刻
@@ -32674,7 +32715,20 @@ public final class MobOracle {
         }
 
         @Override
+        public boolean isUnobstructed(Entity entity) {
+            if (captureReinforcement && entity instanceof Zombie candidate && candidate != seededReinforcement) {
+                seededReinforcement = candidate;
+                setRandom(candidate, entitySeeds.nextLong());
+                candidate.setUUID(Mth.createInsecureUUID(candidate.getRandom()));
+                candidate.getRandom().nextFloat();
+                candidate.setId(FIRST_ID + 1);
+            }
+            return super.isUnobstructed(entity);
+        }
+
+        @Override
         public boolean addFreshEntity(Entity entity) {
+            if (captureReinforcement && entity instanceof Zombie called) lastReinforcement = called;
             // `EntityType.spawn` 在加入世界之后才叫 `playAmbientSound`。官方实体的
             // 随机源不带种子，这里换成 Bamboo 的种子源并只重放构造时的三个数，
             // 这样那一声的音高也是确定的（其余场景的牛仍由场景显式给种子）。

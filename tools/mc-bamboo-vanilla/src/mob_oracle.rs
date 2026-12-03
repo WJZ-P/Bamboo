@@ -545,6 +545,8 @@ struct Case {
     /// 1c：官方 `PlayerSpawnFinder.findSpawn` 的落位结果。
     #[serde(default)]
     spawn_result: Option<SpawnResult>,
+    #[serde(default)]
+    reinforcement: Option<[i64; 8]>,
     /// 僵尸场景注入的世界事实。
     #[serde(default)]
     sky_darken: i32,
@@ -3435,6 +3437,7 @@ impl Report {
                 level.poi_take(pos, u32::MAX);
             }
         }
+        level.rules.spawn_monsters = case.name != "zombie_reinforce_disabled";
         level.rules.universal_anger = case.name.ends_with("_universal_on");
         if case.name.ends_with("_no_grief") {
             // 和 `MobOracle.play` 一样按场景名关掉 `mobGriefing`。
@@ -4262,7 +4265,53 @@ impl Report {
                             _ => DamageSource::player(player.id, position, false),
                         }
                     };
+                    if case.reinforcement.is_some() {
+                        world.with_entity_mut(ids[0], &mut |e| {
+                            e.with_mob(|_, m| {
+                                m.attributes.set_base(
+                                    mc_bamboo_data::registries::attribute::SPAWN_REINFORCEMENTS,
+                                    if case.name.ends_with("_zero") { 0. } else { 1. },
+                                )
+                            });
+                        });
+                    }
                     world.hurt_mob(ids[cow as usize], source, f32::from_bits(amount as u32));
+                    if let Some(expected) = case.reinforcement {
+                        let caller = world.entity(ids[0]).unwrap();
+                        let called = world.live_entities().into_iter().find(|e| {
+                            e.id != ids[0] && e.kind.mob().is_some_and(|m| m.mob_type.is_zombie())
+                        });
+                        let charge = |e: &Entity, name: &str| {
+                            let mut m = e.kind.mob().unwrap().clone();
+                            m.attributes
+                                .instance(
+                                    mc_bamboo_data::registries::attribute::SPAWN_REINFORCEMENTS,
+                                )
+                                .and_then(|a| a.modifier(name))
+                                .map_or(0, |m| m.amount.to_bits() as i64)
+                        };
+                        let pos = called.as_ref().map_or(Vec3::default(), |e| e.position);
+                        let actual = [
+                            i64::from(called.is_some()),
+                            pos.x as i64,
+                            pos.y as i64,
+                            pos.z as i64,
+                            i64::from(
+                                called
+                                    .as_ref()
+                                    .and_then(|e| e.kind.mob()?.target)
+                                    .unwrap_or(-1),
+                            ),
+                            charge(&caller, "minecraft:reinforcement_caller_charge"),
+                            called
+                                .as_ref()
+                                .map_or(0, |e| charge(e, "minecraft:reinforcement_callee_charge")),
+                            world.random().seed(),
+                        ];
+                        if actual != expected {
+                            self.mismatches.push(format!("{} tick {index} reinforcement official {expected:?}, bamboo {actual:?}",case.name));
+                        }
+                    }
                 }
                 for summon in &case.summons {
                     if summon.tick != index {
