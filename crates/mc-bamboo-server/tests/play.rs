@@ -500,3 +500,24 @@ async fn login_sends_the_first_advancements_packet_with_reset() {
     assert!(first.body.len() > 1, "首包还要带 added / progress 等字段");
     drop(server);
 }
+
+#[tokio::test]
+async fn positive_rate_limit_disconnects_with_the_translated_reason() {
+    let server = TestServer::start_on_port(
+        Some(0),
+        ServerConfig {
+            rate_limit: 10,
+            ..small_world()
+        },
+        34286,
+    )
+    .await;
+    let mut client = server.join("Kitten").await;
+    client.read_until(play::clientbound::LOGIN).await;
+    client.send(&client_tick_end().repeat(100)).await;
+    let disconnect = client.read_until(play::clientbound::DISCONNECT).await;
+    assert_eq!(
+        disconnect_body(&disconnect),
+        translated("disconnect.exceeded_packet_rate")
+    );
+}

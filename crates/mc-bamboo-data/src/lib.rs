@@ -32,6 +32,11 @@ pub mod villager;
 /// 官方触发器注册表（按数字 ID）及进度定义（按名字）。
 pub const ADVANCEMENTS_JSON: &str = include_str!("generated/advancements.json");
 
+/// 专用服务端反馈使用的英语翻译。
+///
+/// English translations used by the dedicated server.
+pub const SERVER_LANGUAGE: &str = include_str!("generated/en_us.json");
+
 /// 自然刷怪的类别上限和每个群系的刷怪设置。
 ///
 /// Natural-spawn category caps and per-biome spawn settings.

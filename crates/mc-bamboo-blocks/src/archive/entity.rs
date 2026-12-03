@@ -563,6 +563,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             age,
             health,
             target,
+            ..
         } => {
             put(&mut out, "Health", Tag::Short(clamp_short(*health)));
             put(&mut out, "Age", Tag::Short(clamp_short(*age)));
@@ -571,6 +572,13 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 "PickupDelay",
                 Tag::Short(clamp_short(*pickup_delay)),
             );
+            // `addAdditionalSaveData`：`Thrower`（`EntityReference.store`）写在 `Owner` 前面。
+            // `addAdditionalSaveData` stores `Thrower` before `Owner`.
+            if let crate::entity::KindState::Item(saved) = &state.kind
+                && let Some(uuid) = saved.thrower
+            {
+                put(&mut out, "Thrower", uuid_tag(&uuid));
+            }
             if let Some(uuid) = target {
                 put(&mut out, "Owner", uuid_tag(uuid));
             }
@@ -1055,6 +1063,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         }
                         _ => None,
                     },
+                    thrower: arrow::uuid_from(tag, "Thrower"),
                     item_destroy_pending: false,
                     invulnerable_time: tag::int_or(tag, "invulnerable_time", 0),
                 })

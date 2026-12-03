@@ -31,6 +31,15 @@ pub fn export(work_dir: &Path, output_dir: &Path) -> Result<(), String> {
     let jar = vanilla_jar(work_dir)?;
     let bytes =
         fs::read(&jar).map_err(|error| format!("cannot read {}: {error}", jar.display()))?;
+    let language = zip_entries(&bytes)?
+        .into_iter()
+        .find(|entry| entry.name == "assets/minecraft/lang/en_us.json")
+        .ok_or("missing server language")?;
+    fs::write(
+        output_dir.join("en_us.json"),
+        entry_bytes(&bytes, &language)?,
+    )
+    .map_err(|error| error.to_string())?;
     let templates = read_templates(&bytes)?;
     if templates.is_empty() {
         return Err("vanilla jar contains no structure templates".to_owned());

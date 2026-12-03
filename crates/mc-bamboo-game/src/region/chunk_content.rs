@@ -15,7 +15,6 @@ use mc_bamboo_blocks::{
         default_additional,
         entity::{passenger_uids, read_entity_tree, write_entity_tree},
         redstone::{RedstoneFacts, read_redstone, write_redstone},
-        resave_additional,
         ticks::{decode_chunk_ticks, encode_chunk_ticks},
     },
     entity::{ChunkEntities, EntityRow, EntityUid, FIRST_ENTITY_ID},
@@ -317,8 +316,7 @@ pub(crate) fn encode_block_entity(
     // 键优先，不用读盘旧值盖掉运行时改过的内容。
     let raw = parts.chunk().preserved_block_entity(x, y, z);
     let state = BlockState(parts.chunk().block(x, y, z));
-    let empty = Tag::Compound(Vec::new());
-    let saved = resave_additional(name, state, raw.unwrap_or(&empty));
+    let saved = crate::structure_editor::additional(name, state, raw);
     if name == "minecraft:brushable_block" {
         entry
             .omit
@@ -596,6 +594,17 @@ pub(crate) fn install_block_entities(
         } else {
             BlockState::AIR
         };
+        if id == "minecraft:structure_block" && state.is(mc_bamboo_data::blocks::STRUCTURE_BLOCK) {
+            let mut raw = tag.clone();
+            crate::structure_editor::normalize(&mut raw, state);
+            let _ = parts.column.chunk_mut().put_preserved_block_entity(
+                local_x as usize,
+                y,
+                local_z as usize,
+                kinds::STRUCTURE_BLOCK,
+                raw,
+            );
+        }
         let decoded = decode_block_entity(id, world_pos, state, tag, problems);
         if let Some(brushable) = decoded.live.as_ref().and_then(|live| {
             live.as_any()

@@ -305,6 +305,26 @@ fn write_panic_report(thread_name: &str, location: &str, message: &str) -> Optio
     fs::write(&path, body).ok().map(|()| path)
 }
 
+/// 保存整服超时现场，复用岛进度和玩家快照；结束进程前同步写盘。
+/// Persist the master timeout with island progress and player snapshots before exiting.
+pub(crate) fn write_watchdog_report(message: &str) {
+    let mut body = format!(
+        "---- Bamboo Server Watchdog ----\nTime: {}\nBuild: {}\n{}\n\n-- Island progress --\n",
+        timestamp(),
+        build_info(),
+        message
+    );
+    push_beacons(&mut body);
+    body.push_str("\n-- Online players --\n");
+    push_players(&mut body);
+    if let Some(path) = report_path("crash") {
+        match fs::write(&path, body) {
+            Ok(()) => tracing::error!(?path, "saved watchdog crash report"),
+            Err(error) => tracing::error!(?path, %error, "could not save watchdog crash report"),
+        }
+    }
+}
+
 fn push_beacons(body: &mut String) {
     for line in crate::island_beacon::snapshot_lines() {
         body.push_str(&line);

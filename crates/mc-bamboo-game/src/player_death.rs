@@ -542,6 +542,7 @@ pub(crate) fn die_in(
     // 拾取延迟 40 和经验球拆分都在 `World::spawn_player_death_drops` 里。
     let drops = PlayerDeathDrops {
         position,
+        eye_height: 1.62,
         items: drops,
         experience: reward,
     };

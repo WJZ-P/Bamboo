@@ -235,6 +235,14 @@ import net.minecraft.network.protocol.status.ClientboundStatusResponsePacket;
 import net.minecraft.network.protocol.status.ServerStatus;
 import net.minecraft.network.protocol.status.ServerboundStatusRequestPacket;
 import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.core.Vec3i;
+import net.minecraft.network.protocol.game.ServerboundSetStructureBlockPacket;
+import net.minecraft.network.protocol.game.ServerboundSetJigsawBlockPacket;
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.entity.StructureBlockEntity.UpdateType;
+import net.minecraft.world.level.block.entity.JigsawBlockEntity.JointType;
+import net.minecraft.world.level.block.state.properties.StructureMode;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.ResourceKey;
@@ -979,6 +987,7 @@ public final class Probe {
                 checkEditedChunks(kitten, mochi, late);
             });
             section("commands", () -> commands(kitten, mochi, late));
+            section("structure editor", () -> structureEditor(kitten));
             section("gamerules", () -> gamerules(kitten));
             section("leaving", () -> leaving(kitten, mochi, late));
             // 放在离开之后：远处传送会让对方先删一次实体，离开那一段按事件第一次出现的位置比先后。
@@ -3935,6 +3944,43 @@ public final class Probe {
                     "setblock %d %d %d minecraft:end_portal_frame[facing=%s,eye=%s]", x, y, z, facing, eye)));
         }
 
+        private void structureEditor(Join actor) throws IOException {
+            BlockPos editor = new BlockPos(6, -57, 5);
+            BlockPos jigsaw = editor.east();
+            BlockPos placed = editor.east(4);
+            actor.send(new ServerboundChatCommandPacket("setblock 6 -57 5 structure_block"));
+            actor.send(new ServerboundChatCommandPacket("setblock 7 -57 5 jigsaw"));
+            await("structure: placement sends the default editor mode", () ->
+                    "LOAD".equals(actor.blockEntityTags.getOrDefault(editor, new CompoundTag()).getStringOr("mode", "")));
+            actor.send(new ServerboundSetJigsawBlockPacket(jigsaw, Identifier.parse("probe:piece"),
+                    Identifier.parse("probe:join"), Identifier.parse("minecraft:empty"), "minecraft:stone",
+                    JointType.ALIGNED, 2, 3));
+            await("structure: the jigsaw edit reaches the client", () ->
+                    actor.blockEntityTags.getOrDefault(jigsaw, new CompoundTag()).getIntOr("placement_priority", -1) == 3);
+            String name = "probe:editors/piece";
+            actor.send(new ServerboundSetStructureBlockPacket(editor, UpdateType.SAVE_AREA, StructureMode.SAVE,
+                    name, new BlockPos(1, 0, 0), new Vec3i(1, 1, 1), Mirror.NONE, Rotation.NONE,
+                    "", true, false, true, true, 1.0f, 17L));
+            await("structure: the save completes", () -> actor.sawTranslation("structure_block.save_success"));
+            actor.send(new ServerboundSetStructureBlockPacket(editor, UpdateType.LOAD_AREA, StructureMode.LOAD,
+                    name, new BlockPos(4, 0, 0), Vec3i.ZERO, Mirror.NONE, Rotation.NONE,
+                    "", true, false, true, true, 1.0f, 17L));
+            await("structure: preparation sends the bounding box", () -> {
+                CompoundTag tag = actor.blockEntityTags.get(editor);
+                return actor.sawTranslation("structure_block.load_prepare") && tag != null
+                        && tag.getIntOr("posX", 0) == 4 && tag.getIntOr("sizeX", 0) == 1
+                        && tag.getBooleanOr("showboundingbox", false);
+            });
+            actor.send(new ServerboundSetStructureBlockPacket(editor, UpdateType.LOAD_AREA, StructureMode.LOAD,
+                    name, new BlockPos(4, 0, 0), new Vec3i(1, 1, 1), Mirror.NONE, Rotation.NONE,
+                    "", true, false, true, true, 1.0f, 17L));
+            await("structure: load restores the jigsaw state and fields", () ->
+                    actor.sawTranslation("structure_block.load_success")
+                    && actor.blocks.getOrDefault(placed, Blocks.AIR.defaultBlockState()).is(Blocks.JIGSAW)
+                    && actor.blockEntityTags.get(jigsaw).equals(actor.blockEntityTags.get(placed)));
+            actor.send(new ServerboundChatCommandPacket("fill 6 -57 5 10 -57 5 air"));
+        }
+
         /**
          * 放置折跃门、写入精确出口，穿过后返回并核对新区块携带的年龄。
          * Place a gateway, set an exact exit, then return and check that the resent chunk has the current age.
@@ -5061,6 +5107,7 @@ public final class Probe {
             check("play: world is flat", spawn.isFlat());
             check("play: sea level matches the flat preset", spawn.seaLevel() == -63);
             check("play: view distance", packet.chunkRadius() == VIEW_DISTANCE);
+            check("play: simulation distance", packet.simulationDistance() == 10);
             if (online()) {
                 check("online: the login packet says the server is in online mode", packet.onlineMode());
                 check("online: the login packet enforces secure chat", packet.enforcesSecureChat());
@@ -5301,6 +5348,16 @@ public final class Probe {
                 return;
             }
             if (loadEventChecked) {
+                if (packet.getEvent() != ClientboundGameEventPacket.CHANGE_GAME_MODE) {
+                    FriendlyByteBuf event = new FriendlyByteBuf(Unpooled.buffer());
+                    try {
+                        ClientboundGameEventPacket.STREAM_CODEC.encode(event, packet);
+                        System.err.println("Unexpected game event for " + player + ": id="
+                                + event.readUnsignedByte() + " parameter=" + packet.getParam());
+                    } finally {
+                        event.release();
+                    }
+                }
                 check("play: later game events are mode changes",
                         packet.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE);
                 if (packet.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE) {
@@ -5672,6 +5729,10 @@ public final class Probe {
                             || packet.getType() == BlockEntityTypes.BANNER
                             || packet.getType() == BlockEntityTypes.SKULL
                             || packet.getType() == BlockEntityTypes.DECORATED_POT
+                            || packet.getType() == BlockEntityTypes.STRUCTURE_BLOCK
+                                    && packet.getTag().contains("showboundingbox") && packet.getTag().contains("mode")
+                            || packet.getType() == BlockEntityTypes.JIGSAW
+                                    && packet.getTag().contains("joint") && packet.getTag().contains("final_state")
                             || packet.getType() == BlockEntityTypes.END_GATEWAY
                                     && packet.getTag() != null
                                     && packet.getTag().getLongOr("Age", -1L) >= 0);
@@ -6028,6 +6089,10 @@ public final class Probe {
                     check("chunk: signs carry their text", tag != null);
                 } else if (type == BlockEntityTypes.BANNER) {
                     check("chunk: banners carry their update tag", tag != null);
+                } else if (type == BlockEntityTypes.STRUCTURE_BLOCK) {
+                    check("chunk: structure blocks carry their bounds", tag != null && tag.contains("showboundingbox") && tag.contains("sizeX"));
+                } else if (type == BlockEntityTypes.JIGSAW) {
+                    check("chunk: jigsaws carry their connector", tag != null && tag.contains("joint") && tag.contains("target"));
                 } else if (type == BlockEntityTypes.END_GATEWAY) {
                     check("chunk: end gateways carry their age", tag != null && tag.getLongOr("Age", -1L) >= 0);
                 } else if (type != BlockEntityTypes.SKULL && type != BlockEntityTypes.DECORATED_POT) {

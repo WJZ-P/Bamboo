@@ -201,7 +201,7 @@ fn live_descriptor(region: &Region, uid: i32) -> Value {
 /// An entity as advancement predicates see it: player ids use [`player_descriptor`],
 /// everything else [`entity_descriptor`]; one that is gone (converted, dead) keeps only
 /// its type at the time of the event and the dimension.
-fn descriptor_of(region: &Region, uid: i32, kind: i32) -> Value {
+pub(crate) fn descriptor_of(region: &Region, uid: i32, kind: i32) -> Value {
     let found = live_descriptor(region, uid);
     if found.is_null() {
         let name = mc_bamboo_data::registries::entity_type::NAMES
@@ -296,6 +296,16 @@ pub(crate) fn record_block_event(
                 serde_json::json!({"block": block, "item": item_stack_json(stack)}),
             )
         }
+        AdvancementEvent::ThrownItemPickedUpByEntity {
+            stack,
+            entity: (uid, kind),
+        } => (
+            "minecraft:thrown_item_picked_up_by_entity",
+            serde_json::json!({
+                "item": item_stack_json(stack),
+                "entity": descriptor_of(region, *uid, *kind),
+            }),
+        ),
     };
     record(region, id, trigger, payload);
 }
@@ -628,14 +638,9 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
                     .is_none_or(|damage| damage_matches(damage, payload.get("damage")))
                 && entity_field_matches(conditions, payload, "entity")
         }
-        // `PlayerInteractTrigger`（右键生物、`PLAYER_SHEARED_EQUIPMENT` 剪下装备）/
-        // `PickedUpItemTrigger`（生物捡起玩家扔的东西）：物品谓词和对方实体的条件。
-        // `PlayerInteractTrigger` (right-clicking a mob, `PLAYER_SHEARED_EQUIPMENT` shearing
-        // equipment off) / `PickedUpItemTrigger` (a mob picking up what a player threw): the
-        // item predicate and the other entity's condition.
-        "minecraft:player_interacted_with_entity"
-        | "minecraft:thrown_item_picked_up_by_entity"
-        | "minecraft:player_sheared_equipment" => {
+        // 玩家右键、剪下装备都检查手中物品和交互对象。
+        // Interacting or shearing checks the held item and the target.
+        "minecraft:player_interacted_with_entity" | "minecraft:player_sheared_equipment" => {
             known_conditions(&["item", "entity"])
                 && matches_item_field(conditions, payload)
                 && entity_field_matches(conditions, payload, "entity")
@@ -749,9 +754,12 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
                     )
                 })
         }
-        "minecraft:thrown_item_picked_up_by_player" => {
+        "minecraft:thrown_item_picked_up_by_player"
+        | "minecraft:thrown_item_picked_up_by_entity" => {
             known_conditions(&["item", "entity"])
-                && matches_item_field(conditions, payload)
+                && fields
+                    .get("item")
+                    .is_none_or(|item| item_stack_matches(item, payload.get("item")))
                 && entity_field_matches(conditions, payload, "entity")
         }
         // `FishingRodHookedTrigger`：`rod`、`entity`（被钩实体或浮漂）与 `item`（钓上物品或被钩掉落物）。

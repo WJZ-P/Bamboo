@@ -95,6 +95,9 @@ pub struct PlayerData {
     pub ender_items: Vec<SlottedItem>,
     pub selected_item_slot: i32,
     pub sleep_timer: i16,
+    /// 正在睡觉时保存的床头坐标。
+    /// The head of the bed occupied at save time.
+    pub sleeping_pos: Option<[i32; 3]>,
     pub xp_p: f32,
     pub xp_level: i32,
     pub xp_total: i32,
@@ -447,6 +450,7 @@ impl Default for PlayerData {
             ender_items: Vec::new(),
             selected_item_slot: 0,
             sleep_timer: 0,
+            sleeping_pos: None,
             xp_p: 0.0,
             xp_level: 0,
             xp_total: 0,
@@ -503,6 +507,7 @@ const KNOWN_KEYS: &[&str] = &[
     "Inventory",
     "SelectedItemSlot",
     "SleepTimer",
+    "sleeping_pos",
     "XpP",
     "XpLevel",
     "XpTotal",
@@ -632,6 +637,9 @@ impl PlayerData {
             Tag::Int(self.selected_item_slot),
         );
         push(&mut root, "SleepTimer", Tag::Short(self.sleep_timer));
+        if let Some(pos) = self.sleeping_pos {
+            push(&mut root, "sleeping_pos", Tag::IntArray(pos.to_vec()));
+        }
         push(&mut root, "XpP", zero_float(self.xp_p));
         push(&mut root, "XpLevel", Tag::Int(self.xp_level));
         push(&mut root, "XpTotal", Tag::Int(self.xp_total));
@@ -768,6 +776,7 @@ impl PlayerData {
         data.fall_flying = opt_bool(entries, "FallFlying", false)?;
         data.selected_item_slot = opt_int(entries, "SelectedItemSlot", 0)?;
         data.sleep_timer = opt_short(entries, "SleepTimer", 0)?;
+        data.sleeping_pos = block_pos(field_of(entries, "sleeping_pos"), "sleeping_pos").ok();
         data.xp_p = opt_f32(entries, "XpP", 0.0)?;
         data.xp_level = opt_int(entries, "XpLevel", 0)?;
         data.xp_total = opt_int(entries, "XpTotal", 0)?;
@@ -1036,16 +1045,20 @@ fn bad(name: &'static str, message: impl Into<String>) -> PlayerDataError {
 fn global_pos(tag: &Tag) -> Result<(String, [i32; 3]), PlayerDataError> {
     let entries = compound(tag, "LastDeathLocation")?;
     let dimension = opt_string(entries, "dimension", OVERWORLD)?;
-    let pos = match field_of(entries, "pos") {
-        Some(Tag::IntArray(values)) if values.len() == 3 => [values[0], values[1], values[2]],
-        Some(Tag::List(values)) if values.len() == 3 => [
-            as_int(&values[0], "LastDeathLocation")?,
-            as_int(&values[1], "LastDeathLocation")?,
-            as_int(&values[2], "LastDeathLocation")?,
-        ],
-        _ => return Err(bad("LastDeathLocation", "expected a three-int pos")),
-    };
+    let pos = block_pos(field_of(entries, "pos"), "LastDeathLocation")?;
     Ok((dimension, pos))
+}
+
+fn block_pos(tag: Option<&Tag>, key: &'static str) -> Result<[i32; 3], PlayerDataError> {
+    match tag {
+        Some(Tag::IntArray(values)) if values.len() == 3 => Ok([values[0], values[1], values[2]]),
+        Some(Tag::List(values)) if values.len() == 3 => Ok([
+            as_int(&values[0], key)?,
+            as_int(&values[1], key)?,
+            as_int(&values[2], key)?,
+        ]),
+        _ => Err(bad(key, "expected a three-int pos")),
+    }
 }
 
 fn compound<'a>(tag: &'a Tag, name: &'static str) -> Result<&'a [(String, Tag)], PlayerDataError> {

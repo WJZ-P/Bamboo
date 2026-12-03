@@ -25,6 +25,7 @@ md-5.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

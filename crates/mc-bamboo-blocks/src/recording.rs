@@ -815,6 +815,9 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
+        Effect::UpdateSleepingPlayerList => 63,
+        Effect::StructureBlockPlaced { .. } => 64,
+        Effect::StructureBlockSignal { .. } => 65,
         Effect::HurtPlayer { .. } => 20,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
@@ -841,6 +844,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::ConduitChanged { .. } => 41,
         Effect::RunMinecartCommand(_) => 42,
         Effect::EntityEvent { .. } => 43,
+        Effect::TakeItemEntity { .. } => 60,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
         Effect::FallingBlockData { .. } => 46,
@@ -856,6 +860,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EndPortalTransit { .. } => 58,
         Effect::EndGatewayTransit { .. } => 59,
         Effect::Advancement { .. } => 60,
+        Effect::ResolveThrownPickup { .. } => 62,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -883,7 +888,12 @@ fn hash_effect(effect: &Effect) -> u64 {
         | Effect::PageTurned { pos }
         | Effect::CampfireChanged { pos }
         | Effect::ConduitChanged { pos }
-        | Effect::OpenCommandBlock { pos } => pos.hash(&mut hasher),
+        | Effect::OpenCommandBlock { pos }
+        | Effect::StructureBlockPlaced { pos } => pos.hash(&mut hasher),
+        Effect::StructureBlockSignal { pos, powered } => {
+            pos.hash(&mut hasher);
+            powered.hash(&mut hasher);
+        }
         Effect::FilledBucket { item, hand } => {
             item.hash(&mut hasher);
             (hand as u8).hash(&mut hasher);
@@ -967,6 +977,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             entity_id.hash(&mut hasher);
             menu_slot.hash(&mut hasher);
         }
+        Effect::UpdateSleepingPlayerList => {}
         Effect::HurtPlayer {
             target,
             source,
@@ -1225,6 +1236,15 @@ fn hash_effect(effect: &Effect) -> u64 {
             entity.hash(&mut hasher);
             event.hash(&mut hasher);
         }
+        Effect::TakeItemEntity {
+            item,
+            taker,
+            amount,
+        } => {
+            item.hash(&mut hasher);
+            taker.hash(&mut hasher);
+            amount.hash(&mut hasher);
+        }
         Effect::EndCrystalDestroyed {
             uid,
             uuid,
@@ -1260,6 +1280,15 @@ fn hash_effect(effect: &Effect) -> u64 {
             entry.hash(&mut hasher);
         }
         Effect::EndPortalTransit { entity } => entity.hash(&mut hasher),
+        Effect::ResolveThrownPickup {
+            thrower,
+            ref stack,
+            entity,
+        } => {
+            thrower.hash(&mut hasher);
+            hash_slots(std::slice::from_ref(stack)).hash(&mut hasher);
+            entity.hash(&mut hasher);
+        }
         Effect::Advancement { player, ref event } => {
             player.hash(&mut hasher);
             hash_advancement_event(event, &mut hasher);
@@ -1327,6 +1356,11 @@ fn hash_advancement_event(event: &crate::level::AdvancementEvent, hasher: &mut S
             hurt.dealt.to_bits().hash(hasher);
             hurt.taken.to_bits().hash(hasher);
             hurt.blocked.hash(hasher);
+        }
+        AdvancementEvent::ThrownItemPickedUpByEntity { stack, entity } => {
+            6_u8.hash(hasher);
+            hash_slots(std::slice::from_ref(stack)).hash(hasher);
+            entity.hash(hasher);
         }
     }
 }
@@ -2973,6 +3007,11 @@ impl Level for Recording<'_> {
         self.level.player_sleeping(uid)
     }
 
+    fn player_sleep_timer(&self, uid: EntityUid) -> i32 {
+        self.note_entities(20);
+        self.level.player_sleep_timer(uid)
+    }
+
     fn trial_spawner_players(
         &self,
         pos: BlockPos,
@@ -3276,9 +3315,22 @@ impl Level for Recording<'_> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
         attacker: Option<&EntityPublic>,
-    ) -> Option<crate::level::PlayerHurtNow> {
+    ) -> Option<crate::level::PlayerHit> {
         self.note_entities(32);
         self.level.hurt_player_now(target, source, amount, attacker)
+    }
+
+    fn finish_waking_hit(
+        &mut self,
+        target: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        attacker: Option<&EntityPublic>,
+        accepted: crate::level::AcceptedHit,
+        spot: Option<crate::respawn::RespawnSpot>,
+    ) -> crate::level::PlayerHurtNow {
+        self.level
+            .finish_waking_hit(target, source, amount, attacker, accepted, spot)
     }
 
     fn apply_item_blocking_now(

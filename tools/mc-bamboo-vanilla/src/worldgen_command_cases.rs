@@ -8,6 +8,41 @@ use mc_bamboo_game::command::replay_worldgen_command;
 use serde_json::Value;
 
 pub(crate) fn run(mut java: Command, options: &[&str]) -> Result<(), String> {
+    if options == ["--structure-save"] {
+        let root = crate::workspace_root()
+            .join("target")
+            .join(format!("structure-save-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+        // 同一只掉落物在两个世界里使用相同的运行时 UUID。
+        // Give the dropped item the same live UUID in both worlds.
+        let uuid = mc_bamboo_blocks::archive::entity::entity_uuid_tag(
+            mc_bamboo_blocks::entity::FIRST_ENTITY_ID,
+        )
+        .to_snbt();
+        let entity = format!(
+            concat!(
+                r#"{{id:"minecraft:item",Pos:[15.25d,64.5d,3.75d],Motion:[0.0d,0.0d,0.0d],"#,
+                r#"Rotation:[0.0f,0.0f],UUID:{},Item:{{id:"minecraft:stone",count:3}},"#,
+                r#"Age:25s,PickupDelay:10s,Health:5s}}"#,
+            ),
+            uuid
+        );
+        let result = mc_bamboo_game::save_structure_sample(&root.join("world/generated"), &entity)
+            .and_then(|()| {
+                let status = java
+                    .arg("structure-save")
+                    .arg(&root)
+                    .arg(entity)
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                status
+                    .success()
+                    .then_some(())
+                    .ok_or_else(|| format!("structure-save exited {status}"))
+            });
+        std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+        return result;
+    }
     let input = match options {
         [] => {
             let output = java
@@ -20,7 +55,12 @@ pub(crate) fn run(mut java: Command, options: &[&str]) -> Result<(), String> {
             String::from_utf8(output.stdout).map_err(|error| error.to_string())?
         }
         ["--fixture", path] => std::fs::read_to_string(path).map_err(|error| error.to_string())?,
-        _ => return Err("usage: worldgen-command-oracle <java> [--fixture <jsonl>]".to_owned()),
+        _ => {
+            return Err(
+                "usage: worldgen-command-oracle <java> [--fixture <jsonl> | --structure-save]"
+                    .to_owned(),
+            );
+        }
     };
 
     let mut cases = 0;

@@ -353,7 +353,7 @@ fn viewer_changes(region: &Region, target: &Player) -> Option<ViewerChanges> {
         let visible = region
             .players
             .get(&viewer_id)
-            .is_some_and(|viewer| is_visible(viewer, target, region.view_distance));
+            .is_some_and(|viewer| is_visible(viewer, target, region));
         if !visible {
             lost.push(viewer_id);
         }
@@ -367,7 +367,7 @@ fn viewer_changes(region: &Region, target: &Player) -> Option<ViewerChanges> {
             continue;
         }
         if let Some(viewer) = region.players.get(&viewer_id)
-            && is_visible(viewer, target, region.view_distance)
+            && is_visible(viewer, target, region)
         {
             gained.push(viewer_id);
         }
@@ -388,7 +388,7 @@ fn viewer_changes(region: &Region, target: &Player) -> Option<ViewerChanges> {
 /// Spectator mode follows official `ServerPlayer.broadcastToPlayer`: a spectating viewer
 /// sees only players whose camera is on themselves; a non-spectating viewer never sees a
 /// spectator.
-fn is_visible(viewer: &Player, target: &Player, server_view_distance: i32) -> bool {
+fn is_visible(viewer: &Player, target: &Player, region: &Region) -> bool {
     if viewer.id == target.id {
         return false;
     }
@@ -399,7 +399,13 @@ fn is_visible(viewer: &Player, target: &Player, server_view_distance: i32) -> bo
     } else if target.game_mode == GameMode::Spectator {
         return false;
     }
-    let range = visible_range(viewer.view_distance(server_view_distance));
+    let range = visible_range(
+        viewer.view_distance(region.view_distance),
+        region
+            .global
+            .properties
+            .scaled_tracking_range(MAX_TRACKING_RANGE),
+    );
     let dx = viewer.position().x - target.position().x;
     let dz = viewer.position().z - target.position().z;
     // 区块还没发到时不配对：`add_entity` 到达时区块要已经加载了。
@@ -407,8 +413,8 @@ fn is_visible(viewer: &Player, target: &Player, server_view_distance: i32) -> bo
 }
 
 /// 观察者看得见玩家的水平距离，单位是格。
-fn visible_range(view_distance: i32) -> f64 {
-    f64::from((view_distance * BLOCKS_PER_CHUNK).min(MAX_TRACKING_RANGE))
+fn visible_range(view_distance: i32, entity_range: i32) -> f64 {
+    f64::from((view_distance * BLOCKS_PER_CHUNK).min(entity_range))
 }
 
 fn apply_viewer_changes(region: &mut Region, change: ViewerChanges) {
@@ -466,9 +472,13 @@ fn pairing_frames(player: &Player) -> Vec<u8> {
         head_yaw: sync.last_head,
         data: 0,
     }));
+    let mut metadata = sync.sent_metadata.changes_since(&Metadata::DEFAULT);
+    if let Some(bed) = player.sleep {
+        metadata.push(EntityData::SleepingPos(Some(bed.pos)));
+    }
     frames.extend(encode_frames(&SetEntityData {
         entity_id: player.id.0,
-        items: &sync.sent_metadata.changes_since(&Metadata::DEFAULT),
+        items: &metadata,
     }));
     let equipment = worn_equipment(player);
     if let Some(packet) = SetEquipment::new(player.id.0, &equipment) {

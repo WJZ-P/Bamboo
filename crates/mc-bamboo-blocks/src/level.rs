@@ -1636,6 +1636,15 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// 这名玩家的 `Player.getSleepTimer()`：睡着时涨到 100 封顶，醒来后从 100 涨到
+    /// 110 归零。猫的 `CatRelaxOnOwnerGoal.stop` 读它决定送不送礼。
+    ///
+    /// This player's `Player.getSleepTimer()`: up to 100 while asleep, then from 100
+    /// to 110 and back to 0 after waking. `CatRelaxOnOwnerGoal.stop` reads it.
+    fn player_sleep_timer(&self, _uid: EntityUid) -> i32 {
+        0
+    }
+
     // 试炼刷怪笼的世界副作用。方块层只跑状态机，这些副作用里需要游戏层数据
     // （玩家的不祥效果、装备表、战利品表、实体位置）的都由游戏层实现；缺省是
     // 「没有玩家 / 不生成 / 不掉落」，只读测试世界和方块 oracle 走这一条。
@@ -1984,21 +1993,35 @@ pub trait Level: LevelSideState + LevelEntities {
         !self.dimension_has_fixed_time() && self.sky_darken() >= 4
     }
 
-    /// 精确驱动当场落地生物对玩家的一次伤害，官方 `Mob.doHurtTarget` 里的
-    /// `target.hurtServer(...)`。返回真实的 `wasHurt` 和死亡掉落；`None` 表示这一层
-    /// 不能当场落地，调用方改成延后的 [`Effect::HurtPlayer`]。`attacker` 是打人的生物
-    /// 这一刻的公开数据：它正在 tick，不在实体表里，死亡消息要靠它拿名字。
+    /// 精确驱动处理生物打玩家。普通命中直接返回结果，睡眠命中把床位交给世界，
+    /// 以便解除占用并从下床处继续结算。没有玩家借用时返回 `None`，由效果阶段执行。
+    /// `attacker` 是正在 tick 的生物，死亡消息读取它的名字。
     ///
-    /// Applies a mob's hit on a player at once in the precise driver. `None` means
-    /// this level cannot, and the caller falls back to a deferred effect.
+    /// Resolve an ordinary mob hit immediately. For a sleeper, return the bed so the world
+    /// can vacate it before resuming damage. Without player access, defer the hit as an effect.
+    /// The current attacker supplies the name for the death message while outside the entity table.
     fn hurt_player_now(
         &mut self,
         _target: crate::entity::EntityUid,
         _source: crate::entity::mob::DamageSource,
         _amount: f32,
         _attacker: Option<&crate::entity::EntityPublic>,
-    ) -> Option<PlayerHurtNow> {
+    ) -> Option<PlayerHit> {
         None
+    }
+
+    /// 世界清理床后，从下床位置继续这次已通过判定的伤害。
+    /// Resume an accepted hit at the bed exit after the world has vacated the bed.
+    fn finish_waking_hit(
+        &mut self,
+        _target: crate::entity::EntityUid,
+        _source: crate::entity::mob::DamageSource,
+        _amount: f32,
+        _attacker: Option<&crate::entity::EntityPublic>,
+        _accepted: AcceptedHit,
+        _spot: Option<crate::respawn::RespawnSpot>,
+    ) -> PlayerHurtNow {
+        PlayerHurtNow::default()
     }
 
     /// 精确驱动当场对玩家调一次 `LivingEntity.applyItemBlocking(level, source, amount)`
@@ -3024,8 +3047,31 @@ impl BedProblem {
     }
 }
 
-/// [`Level::hurt_player_now`] 的结果。
-#[derive(Debug, Clone, PartialEq)]
+/// 通过伤害入口判定后，格挡和伤害结算所需的状态。
+/// State carried from hit acceptance through blocking and damage settlement.
+#[derive(Debug, Clone, Copy)]
+pub struct AcceptedHit {
+    /// 难度缩放后的伤害。 / Difficulty-scaled damage.
+    pub dealt: f32,
+    /// 火矢命中前的着火刻数，伤害被拒绝时还原。 / Fire timer to restore if the arrow fails.
+    pub previous_fire: Option<i32>,
+}
+
+/// 通常伤害当场结算，睡眠者需由世界先执行床的离开动作。
+/// Ordinary hits resolve immediately. Sleepers need the world's bed exit first.
+pub enum PlayerHit {
+    /// 已结算或拒绝。 / Settled or rejected.
+    Resolved(PlayerHurtNow),
+    /// 在离床后继续结算。 / Continue settlement after dismount.
+    Wake {
+        bed: BlockPos,
+        yaw: f32,
+        accepted: AcceptedHit,
+    },
+}
+
+/// 玩家受伤结算结果。 / Outcome of player damage settlement.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlayerHurtNow {
     /// 官方 `hurtServer` 的返回值。
     pub hurt: bool,
@@ -3037,6 +3083,17 @@ pub struct PlayerHurtNow {
     /// What the attacker's `blockedByItem` needs when the player's raised shield
     /// stopped the blow; `None` when nothing was blocked or the attacker has no override.
     pub blocked: Option<ItemBlocked>,
+}
+
+impl PlayerHurtNow {
+    /// 刚从床上下来的玩家使用站姿尺寸表里的单精度眼高。
+    /// A player that just left a bed uses the standing dimensions' float eye height.
+    pub fn after_bed_exit(mut self) -> Self {
+        if let Some(drops) = &mut self.death_drops {
+            drops.eye_height = f64::from(1.62_f32);
+        }
+        self
+    }
 }
 
 /// `LivingEntity.blockUsingItem` 交给攻击者 `blockedByItem(blocker, source, amount, full)`
@@ -3064,6 +3121,8 @@ pub struct ItemBlocked {
 pub struct PlayerDeathDrops {
     /// 玩家死时的位置（经验球的落点）。
     pub position: mc_bamboo_core::Vec3,
+    /// 掉出物品时的眼高。 / Eye height used when dropping inventory.
+    pub eye_height: f64,
     /// 按背包顺序掉出的物品。
     pub items: Vec<mc_bamboo_protocol::item::ItemStack>,
     /// 经验值，0 表示不掉。
@@ -3280,6 +3339,16 @@ pub enum Effect {
     },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
+    /// `LivingEntity.take(item, amount)`：生物捡起掉落物，发给跟踪这件掉落物的玩家
+    /// `take_item_entity`（拾取动画）。
+    ///
+    /// `LivingEntity.take(item, amount)`: a mob picked up an item; players tracking the
+    /// item get `take_item_entity` (the pickup animation).
+    TakeItemEntity {
+        item: EntityUid,
+        taker: EntityUid,
+        amount: i32,
+    },
     /// `AbstractBoat.tickBubbleColumn`：给跟踪者广播实体事件，并甩下载具的乘客。
     ///
     /// `AbstractBoat.tickBubbleColumn`: broadcast an entity event and eject the
@@ -3540,12 +3609,27 @@ pub enum Effect {
     /// A permitted player used a command block. The client opens the editor; the server sends
     /// the block-entity data.
     OpenCommandBlock { pos: BlockPos },
+    /// `StructureBlock.setPlacedBy`：游戏层把发起这次放置的玩家名字记成结构方块的作者。
+    ///
+    /// `StructureBlock.setPlacedBy`: the game layer records the name of the player who
+    /// placed the block as the structure block's author.
+    StructureBlockPlaced { pos: BlockPos },
+    /// `StructureBlock.neighborChanged`：这一格现在有没有信号，游戏层和方块实体的
+    /// `powered` 比较，上升沿按模式触发。
+    ///
+    /// `StructureBlock.neighborChanged`: whether the cell is powered now. The game layer
+    /// compares it with the block entity's `powered` and triggers the mode on a rising
+    /// edge.
+    StructureBlockSignal { pos: BlockPos, powered: bool },
     /// `ConduitBlockEntity.updateAndAttackTarget` 的 `sendBlockUpdated(pos, state, state, 2)`：
     /// 目标引用变了，要把 `getUpdateTag`（`Target`）重新发给追踪这个区块的客户端。
     ///
     /// `sendBlockUpdated(..., 2)` after the conduit's target reference changed:
     /// resend `getUpdateTag` (`Target`) to clients tracking this chunk.
     ConduitChanged { pos: mc_bamboo_core::BlockPos },
+    /// 精确驱动已在受伤时叫醒玩家，重新统计睡眠人数。
+    /// Recount sleepers after a player wakes during an immediate hit.
+    UpdateSleepingPlayerList,
     /// 一次生物对玩家的近战伤害。算阶段记意图，同一刻的实体循环里按实体顺序
     /// 调玩家的 `hurtServer`（游戏层接正式入口）。
     HurtPlayer {
@@ -3694,6 +3778,13 @@ pub enum Effect {
         player: EntityUid,
         event: AdvancementEvent,
     },
+    /// 生物拾取时投掷者不在本岛，由游戏层在同维度查找玩家。
+    /// Resolve a mob pickup's absent thrower among players of the same dimension.
+    ResolveThrownPickup {
+        thrower: [u8; 16],
+        stack: ItemStack,
+        entity: (EntityUid, i32),
+    },
 }
 
 /// [`Effect::Advancement`] 的事件。实体只带 uid 或类型，游戏层自己查描述。
@@ -3739,6 +3830,16 @@ pub enum AdvancementEvent {
     PlayerHurtEntity {
         victim: (EntityUid, i32),
         hurt: HurtFacts,
+    },
+    /// `LivingEntity.onItemPickup` 的 `THROWN_ITEM_PICKED_UP_BY_ENTITY`：掉落物的扔出者是
+    /// 这名玩家，`entity`（`(uid, 实体类型)`）捡起了它；物品是 `onItemPickup` 那一刻地上那堆。
+    ///
+    /// `THROWN_ITEM_PICKED_UP_BY_ENTITY` from `LivingEntity.onItemPickup`: this player threw
+    /// the item and `entity` (`(uid, entity type)`) picked it up; the stack is the ground
+    /// stack as `onItemPickup` sees it.
+    ThrownItemPickedUpByEntity {
+        stack: ItemStack,
+        entity: (EntityUid, i32),
     },
 }
 
