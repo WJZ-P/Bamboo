@@ -4137,7 +4137,6 @@ fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) 
 ///
 /// Port-free entry point for unit tests and oracle replays, running against a
 /// temporary `Global` backed by `region.global.maps`.
-#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn sync(region: &mut Region) {
     let mut global = crate::global::Global::default();
     global.set_maps((*region.global.maps).clone());
