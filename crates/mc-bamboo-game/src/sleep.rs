@@ -749,6 +749,52 @@ mod tests {
     }
 
     #[test]
+    fn only_hits_that_enter_living_damage_wake_the_player() {
+        use crate::{gamerules::Stored, world_state::Difficulty};
+        use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+
+        let mut region = region_with_player();
+        let bed = BlockPos::new(8, 64, 8);
+        on_sleep_in_bed(&mut region, ID, bed, false, None);
+        let sleeping = region.players[&ID].position();
+        region.global.difficulty = Difficulty::Peaceful;
+        let rules = std::sync::Arc::make_mut(&mut region.global.rules);
+        rules.set_saved(gamerules::PVP, Stored::Bool(false));
+        rules.set_saved(gamerules::FIRE_DAMAGE, Stored::Bool(false));
+        for source in [
+            DamageSource::environment(DamageKind::InFire),
+            DamageSource::environment(DamageKind::Explosion),
+            DamageSource::player(ID.0, sleeping, false),
+        ] {
+            assert!(!crate::player_hurt::hurt_player(
+                &mut region,
+                ID,
+                source,
+                1.0,
+                &mut None
+            ));
+            assert!(region.players[&ID].sleep.is_some());
+            assert_eq!(region.players[&ID].position(), sleeping);
+        }
+
+        // 受伤冷却在 stopSleeping 之后判，这一下不扣血也会下床。
+        // Hurt cooldown is checked after stopSleeping, so this hit wakes without taking health.
+        let player = region.players.get_mut(&ID).unwrap();
+        player.health.damage_cooldown = 20;
+        player.health.last_hurt = 2.0;
+        let source = DamageSource::environment(DamageKind::Generic);
+        assert!(!crate::player_hurt::hurt_player(
+            &mut region,
+            ID,
+            source,
+            1.0,
+            &mut None
+        ));
+        assert!(region.players[&ID].sleep.is_none());
+        assert_eq!(region.players[&ID].health.health, 20.0);
+    }
+
+    #[test]
     fn lethal_hit_drops_inventory_and_experience_at_the_bed_exit() {
         use mc_bamboo_blocks::{
             BlockState, Effect, World,
