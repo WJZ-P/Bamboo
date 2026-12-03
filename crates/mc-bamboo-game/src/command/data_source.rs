@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mc_bamboo_blocks::{
-    archive::{read_entity, write_entity_tree},
+    archive::{read_entity, write_entity, write_entity_tree},
     entity::EntityRow,
 };
 use mc_bamboo_core::BlockPos;
@@ -268,25 +268,27 @@ pub(crate) fn write(
             Target::Player(_) => Err("commands.data.entity.invalid"),
             Target::World(uid) => {
                 let row = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
-                let rebuilt = read_entity(tag, uid)
+                let tag = keep_identity(tag, &row);
+                let rebuilt = read_entity(&tag, uid)
                     .map_err(|_| "command.failed")?
                     .unwrap_or(row);
                 let mut rebuilt = rebuilt.into_entity();
                 rebuilt.id = uid;
                 region.entities.with_mut(uid, |live| {
-                    // 坐垫上的玩家不在存档里：官方 `load` 不动乘客，这里也留着。
-                    // Seated players are not saved: vanilla `load` keeps passengers,
-                    // so keep them here too.
-                    let seated = match &live.kind {
-                        mc_bamboo_blocks::entity::EntityKind::Cushion(cushion) => {
-                            cushion.passengers.clone()
-                        }
-                        _ => Vec::new(),
-                    };
+                    // 官方 `Entity.load` 不碰骑乘关系：载具、乘客（含坐着的玩家）和上下车
+                    // 冷却都原样留着，存档里的 `Passengers` 也不读。
+                    // Vanilla `Entity.load` leaves riding alone: the vehicle, the
+                    // passengers (seated players included) and the boarding cooldown
+                    // stay, and the saved `Passengers` is not read.
+                    let vehicle = live.vehicle;
+                    let cooldown = live.boarding_cooldown;
+                    let passengers = live.kind.passengers_mut().map(std::mem::take);
                     let split = rebuilt.clone().split();
                     *live = split.into_entity();
-                    if let mc_bamboo_blocks::entity::EntityKind::Cushion(cushion) = &mut live.kind {
-                        cushion.passengers = seated;
+                    live.vehicle = vehicle;
+                    live.boarding_cooldown = cooldown;
+                    if let (Some(list), Some(slot)) = (passengers, live.kind.passengers_mut()) {
+                        *slot = list;
                     }
                 });
                 // 展示实体：官方 `readAdditionalSaveData` 每次都强制把插值开始置脏。
@@ -307,6 +309,26 @@ pub(crate) fn write(
             block_entity_cell::set_data(region, pos, tag).map_err(cell_error)
         }
     }
+}
+
+/// 官方 `EntityDataAccessor.setData`：`Entity.load` 不读 `id`，读完再 `setUUID` 换回原来的
+/// UUID。这里把合并后的标签里这两项换成实体现在的值再读，种类和 UUID 都改不掉。
+///
+/// Vanilla `EntityDataAccessor.setData`: `Entity.load` ignores `id` and the UUID is
+/// restored with `setUUID` afterwards. Put the entity's current values of both
+/// into the merged tag before reading, so neither the type nor the UUID changes.
+fn keep_identity(tag: &Tag, row: &EntityRow) -> Tag {
+    let (Tag::Compound(entries), Ok(original)) = (tag, write_entity(row)) else {
+        return tag.clone();
+    };
+    let mut entries = entries.clone();
+    for key in ["id", "UUID"] {
+        entries.retain(|(name, _)| name != key);
+        if let Some(value) = mc_bamboo_blocks::archive::field(&original, key) {
+            entries.push((key.to_owned(), value.clone()));
+        }
+    }
+    Tag::Compound(entries)
 }
 
 fn entity_row(region: &Region, uid: i32) -> Option<EntityRow> {

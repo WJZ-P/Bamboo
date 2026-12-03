@@ -370,6 +370,20 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
+    /// 这个实体的乘客名单（官方 `Entity.passengers`）：生物、船、矿车和坐垫有，别的没有。
+    ///
+    /// The passenger list (vanilla `Entity.passengers`): mobs, boats, minecarts
+    /// and cushions carry one, nothing else does.
+    pub fn passengers_mut(&mut self) -> Option<&mut Vec<EntityUid>> {
+        match self {
+            Self::Mob(mob) => Some(&mut mob.passengers),
+            Self::Boat(boat) => Some(&mut boat.passengers),
+            Self::Minecart(cart) => Some(&mut cart.passengers),
+            Self::Cushion(cushion) => Some(&mut cushion.passengers),
+            _ => None,
+        }
+    }
+
     /// 已接入对应传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
     /// `canUsePortal` 恒假的（鱼钩）是 `None`（碰到门不计时）。
     ///

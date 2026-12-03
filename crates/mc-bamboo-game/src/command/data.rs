@@ -691,6 +691,67 @@ mod tests {
         assert_eq!(cow.kind.mob().expect("牛").health, 3.0);
     }
 
+    /// 官方 `EntityDataAccessor.setData` 只 `load` 再换回 UUID：骑乘关系两头都不动，
+    /// 合并进去的 `id` 和 `UUID` 不生效。
+    #[test]
+    fn entity_merge_keeps_riding_type_and_uuid() {
+        use mc_bamboo_blocks::entity::mob::MobType;
+
+        let (mut global, mut region, id) = world();
+        let at = Vec3::new(2.5, -60.0, 2.5);
+        let cow = region.entities.spawn(Entity::cow(at));
+        let rider = region.entities.spawn(Entity::by_mob_type(MobType::Pig, at));
+        region
+            .entities
+            .with_mut_including_pending_dyn(rider, &mut |entity| {
+                entity.vehicle = Some(cow);
+                entity.boarding_cooldown = 7;
+            });
+        region
+            .entities
+            .with_mut_including_pending_dyn(cow, &mut |entity| {
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.passengers.push(rider);
+                }
+            });
+        let uuid_before = mc_bamboo_blocks::archive::entity::entity_uuid_of(
+            region
+                .entities
+                .row_at(region.entities.row_of(rider).unwrap())
+                .unwrap(),
+        );
+        for command in [
+            "data merge entity @e[type=pig,limit=1] {CustomName:\"Rider\",id:\"minecraft:cow\",UUID:[I;1,2,3,4]}",
+            "data merge entity @e[type=cow,limit=1] {CustomName:\"Mount\"}",
+        ] {
+            on_command(&mut global, &mut region, id, command, None);
+        }
+        let pig = region.entities.get(rider).expect("猪还在");
+        assert_eq!(pig.vehicle, Some(cow), "乘客的载具留着");
+        assert_eq!(pig.boarding_cooldown, 7, "上下车冷却不是存档字段");
+        assert_eq!(
+            pig.kind.mob().expect("还是生物").mob_type,
+            MobType::Pig,
+            "合并的 id 不改种类"
+        );
+        assert_eq!(
+            mc_bamboo_blocks::archive::entity::entity_uuid_of(
+                region
+                    .entities
+                    .row_at(region.entities.row_of(rider).unwrap())
+                    .unwrap(),
+            ),
+            uuid_before,
+            "合并的 UUID 被换回去"
+        );
+        let mount = region.entities.get(cow).expect("牛还在");
+        assert_eq!(mount.kind.mob().expect("牛").passengers, vec![rider]);
+        assert!(
+            mount.kind.mob().unwrap().custom_name.is_some(),
+            "合并本身生效"
+        );
+    }
+
     #[test]
     fn data_get_entity_on_a_vehicle_includes_nested_passengers() {
         let (global, mut region, _id) = world();
