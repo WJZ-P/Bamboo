@@ -859,7 +859,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   成功时把 `crafting` 亮起六刻（方块实体滴答器到时关掉），产物和剩余物按 `HopperBlockEntity.addItem` 放进
   朝向的容器，放不下的走 `DefaultDispenseItemBehavior.spawnItem` 并发 1049、2010，九格各减一个。
   朝空气吐出的东西在取完官方要用的 7 个随机数后消失（世界里没有掉落物），成就
-  `CRAFTER_RECIPE_CRAFTED` 和地图的 `onCraftedBySystem` 后处理没做。
+  合成器会检查 `crafter_recipe_crafted` 进度；地图的 `onCraftedBySystem` 后处理尚未接入。
   合成器右键打开 `CrafterMenu`：九格加玩家物品栏，结果格只显示不能取出，`ContainerData` 的
   九个禁用位和 `triggered` 同步给客户端；`container_slot_state_changed` 按官方规则只切换空格。
   比较器读容器时按官方 `getRedstoneSignalFromContainer` 算：箱子（含双箱）、陷阱箱、铜箱子、木桶、潜影盒、
@@ -1204,8 +1204,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   区块加载等级跨入 `BLOCK_TICKING` 时，拥有它的岛按这张表做 `postProcessGeneration`
   （形状更新、流体 tick），清表后才发包（`mc-bamboo-vanilla post-process` 对拍）；
   地物和结构写下的方块实体随九中心组装进交付盒子；
-  `ProtoChunk` 其余字段、非 `full` 区块从盘上读回后按状态继续生成仍由 `worldgen-resume`
-  分支负责。`ChunkColumn::from_parts`
+  从盘上读回的非 `full` 区块会从已保存的生成状态续跑。`ChunkColumn::from_parts`
   产出的盒子 `untouched=false`，生成的区块一律算「改过」而写盘，官方可以丢弃原样生成区块。
   出生点的 `setInitialSpawn` 链已按官方逐段移植并对拍（`getOrigin` 气候螺旋、
   `PlayerSpawnFinder` 的 11×11 螺旋 + 高度图/流体/碰撞、`fixupSpawnHeight` 兜底），
@@ -1820,7 +1819,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   **`freeze_top_layer` 的已知前提**：features 阶段没有生成期光照，官方
   `Biome.shouldFreeze` / `shouldSnow` 里的 `getBrightness(BLOCK) < 10` 恒成立；
   Rust 侧不查亮度，`ChunkgenOracle` 的代理把方块光返回 0、天空光返回 15。
-- 红石的已知差异：发射器射箭、药水箭和光灵箭时生成真的箭实体，事件是 1002；烟花火箭也生成真的烟花实体，事件是 1004；雪球、蛋（含蓝蛋、棕蛋）、喷溅药水、滞留药水和附魔之瓶照 `ProjectileDispenseBehavior` 生成真的投掷物（药水和附魔之瓶的散布 ×0.5、力度 ×1.25），事件 1002；火焰弹先用世界随机源取三个 `triangle` 定构造方向，在发射器外一格生成小火球，力度 1、散布 6.6666665，事件 1018；风弹同样取那三个数、生成真的风弹，事件 1051（`mob-oracle --only thrown_dispense`：七例逐位比弹射物、剩余物品和世界随机源）。方块 oracle 不再因为这些弹射物事件排除整题。默认抛出和余料都生成真的物品实体。发射器会按铁轨位置生成矿车。船可放置时只扣物品，无法放置时走默认抛出。带 `entity_data` 的刷怪蛋留在槽里，当作生成失败，数量变少的整题不比较（盔甲架已真的生成实体并逐项比较）。TNT 物品在 `tnt_explodes` 为真时生成点燃的 TNT 并播放 `entity.tnt.primed`，数量减一；规则为假时物品留着、发 1001，不取朝向。打火石点着 TNT 方块时走 `TntBlock.prime` 再 `removeBlock` 再扣耐久。这些题比较方块、声音、容器和 `level.random`。点燃的 TNT 实体本身不进比较，方块 oracle 也不 tick 它。同一题里如果还有弹射物事件或刷怪蛋离开发射器，仍按那些原因整题排除。鱼桶倒水后会生成鱼，但方块 oracle 的假世界不 tick 实体，生物自己的环境音不进比较。倒成功后仍取官方 `EntityType.create` 的一次 `nextFloat`，以及 `Mob.finalizeSpawn` 的 `triangle` 和一次 `nextFloat`。美西螈在 `BUCKET` 原因下 `finalizeSpawn` 直接返回，只取朝向那一次。热带鱼再按 `nextFloat() < 0.9` 取常见变种或随机花纹。硫磺立方桶不放方块，生成用的随机数同样照取。剪刀收满蜜的蜂巢按 `minecraft:harvest/beehive` 掉 3 个蜜脾，战利品表走自己的 `random_sequence`，不碰 `level.random`；`Block.popResource` 为这一组取 3 次位置偏移，生成物品实体。桶倒进可替换方块时，官方 `destroyBlock` 会先在方块还在时按 `getDrops` 一组一组 `popResource`，再换成流体方块；方块 oracle 把那些表换成空表，两边都不取数，也不生成物品。骨粉让菌长巨型菌时（官方代码走到 `getGenerator`）整题不比较；树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩当场放地物，照常比较，还逐位比较 `level.random` 最后的种子。默认抛出和塞不回发射器的余料都生成物品实体。速度按官方 `spawnItem`：先取一个 `nextDouble` 算 `pow`，X、Z 的均值是朝向步长乘 `pow`，Y 是 0.2，再取三个 `triangle` 的六个 double；这套随机数只取一次。打火石和剪刀的耐久走通用 `hurtAndBreak`，耐久附魔用 `level.random`。玩家没有身体和鞍这两格。骷髅头、僵尸头、苦力怕头、龙首和猪灵头不放方块，只试着穿到前方的人身上。合成器按官方逻辑合成并吐出产物，朝空气吐出的东西按 `DefaultDispenseItemBehavior.spawnItem` 生成真的物品实体（精度 6），成就和地图的后处理也没做。方块 oracle 给合成器加了固定场景的题，合成成功的题逐项比较方块状态、容器内容、等级事件和世界随机源最后的种子；合成器到期时如果官方没有合成成功，只发失败事件 1050，这一声照常比较。漏斗把同一件物品搬进搬出不算合成。投掷器朝空气抛出的物品生成物品实体；压力板、探测铁轨、绊线和绊线钩要实体触发，方块 oracle 的假世界不 tick 实体，只比没有实体时到期的复查（弹起）；标靶、幽匿感测体、避雷针要弹射物、振动或雷击才触发；阳光探测器不随时间变化，只在右键时按当前天空光算；方块 oracle 默认正午，另有 `--clock-ticks 18000` 的夜晚批。唱片机放进唱片后立刻算在放（`ownSignal` 为 15），但不跑官方的歌曲计时：假世界也不登记唱片机的 ticker，所以不抽每 20 刻的 `nextInt(4)`，歌也不会放到结束。宝库只在官方结果里出现宝库方块实体的声音或状态事件 3015–3017 时整题不比较，没触发的宝库照常比较。
+- 红石的已知差异：发射器射箭、药水箭和光灵箭时生成真的箭实体，事件是 1002；烟花火箭也生成真的烟花实体，事件是 1004；雪球、蛋（含蓝蛋、棕蛋）、喷溅药水、滞留药水和附魔之瓶照 `ProjectileDispenseBehavior` 生成真的投掷物（药水和附魔之瓶的散布 ×0.5、力度 ×1.25），事件 1002；火焰弹先用世界随机源取三个 `triangle` 定构造方向，在发射器外一格生成小火球，力度 1、散布 6.6666665，事件 1018；风弹同样取那三个数、生成真的风弹，事件 1051（`mob-oracle --only thrown_dispense`：七例逐位比弹射物、剩余物品和世界随机源）。方块 oracle 不再因为这些弹射物事件排除整题。默认抛出和余料都生成真的物品实体。发射器会按铁轨位置生成矿车。船可放置时只扣物品，无法放置时走默认抛出。带 `entity_data` 的刷怪蛋留在槽里，当作生成失败，数量变少的整题不比较（盔甲架已真的生成实体并逐项比较）。TNT 物品在 `tnt_explodes` 为真时生成点燃的 TNT 并播放 `entity.tnt.primed`，数量减一；规则为假时物品留着、发 1001，不取朝向。打火石点着 TNT 方块时走 `TntBlock.prime` 再 `removeBlock` 再扣耐久。这些题比较方块、声音、容器和 `level.random`。点燃的 TNT 实体本身不进比较，方块 oracle 也不 tick 它。同一题里如果还有弹射物事件或刷怪蛋离开发射器，仍按那些原因整题排除。鱼桶倒水后会生成鱼，但方块 oracle 的假世界不 tick 实体，生物自己的环境音不进比较。倒成功后仍取官方 `EntityType.create` 的一次 `nextFloat`，以及 `Mob.finalizeSpawn` 的 `triangle` 和一次 `nextFloat`。美西螈在 `BUCKET` 原因下 `finalizeSpawn` 直接返回，只取朝向那一次。热带鱼再按 `nextFloat() < 0.9` 取常见变种或随机花纹。硫磺立方桶不放方块，生成用的随机数同样照取。剪刀收满蜜的蜂巢按 `minecraft:harvest/beehive` 掉 3 个蜜脾，战利品表走自己的 `random_sequence`，不碰 `level.random`；`Block.popResource` 为这一组取 3 次位置偏移，生成物品实体。桶倒进可替换方块时，官方 `destroyBlock` 会先在方块还在时按 `getDrops` 一组一组 `popResource`，再换成流体方块；方块 oracle 把那些表换成空表，两边都不取数，也不生成物品。骨粉让菌长巨型菌时（官方代码走到 `getGenerator`）整题不比较；树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩当场放地物，照常比较，还逐位比较 `level.random` 最后的种子。默认抛出和塞不回发射器的余料都生成物品实体。速度按官方 `spawnItem`：先取一个 `nextDouble` 算 `pow`，X、Z 的均值是朝向步长乘 `pow`，Y 是 0.2，再取三个 `triangle` 的六个 double；这套随机数只取一次。打火石和剪刀的耐久走通用 `hurtAndBreak`，耐久附魔用 `level.random`。玩家没有身体和鞍这两格。骷髅头、僵尸头、苦力怕头、龙首和猪灵头不放方块，只试着穿到前方的人身上。合成器按官方逻辑合成并吐出产物，朝空气吐出的东西按 `DefaultDispenseItemBehavior.spawnItem` 生成真的物品实体（精度 6），合成成功会检查附近玩家的 `crafter_recipe_crafted` 进度；地图后处理尚未接入。方块 oracle 给合成器加了固定场景的题，合成成功的题逐项比较方块状态、容器内容、等级事件和世界随机源最后的种子；合成器到期时如果官方没有合成成功，只发失败事件 1050，这一声照常比较。漏斗把同一件物品搬进搬出不算合成。投掷器朝空气抛出的物品生成物品实体；压力板、探测铁轨、绊线和绊线钩要实体触发，方块 oracle 的假世界不 tick 实体，只比没有实体时到期的复查（弹起）；标靶、幽匿感测体、避雷针要弹射物、振动或雷击才触发；阳光探测器不随时间变化，只在右键时按当前天空光算；方块 oracle 默认正午，另有 `--clock-ticks 18000` 的夜晚批。唱片机放进唱片后立刻算在放（`ownSignal` 为 15），但不跑官方的歌曲计时：假世界也不登记唱片机的 ticker，所以不抽每 20 刻的 `nextInt(4)`，歌也不会放到结束。宝库只在官方结果里出现宝库方块实体的声音或状态事件 3015–3017 时整题不比较，没触发的宝库照常比较。
 - 活塞不推实体，也不推动玩家。下落方块和点燃的 TNT 已经在世界里，但官方 `PistonMovingBlockEntity` 的
   `moveCollidedEntities`、`moveStuckEntities`、`fixEntityWithinPistonBase` 三段没实现：掉落物、下落方块
   和点燃的 TNT 不会被活塞推动，也不会被粘液块、蜂蜜块带着走。移动中的活塞按方块实体算出的形状挡住实体；
@@ -1949,7 +1948,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   火焰弹点 TNT 会消耗一个（创造模式数量改回去）。损坏时按槽位发实体事件 47 或 48，并同步那一格。
   这些操作里官方有的方块音效已经接上，`BlockTransformer` 的粒子也在。锄头翻生根泥土会按面掉一根垂根，剪刀刻南瓜掉 4 个种子，剪刀剪满蜜的蜂巢掉 3 个蜜脾。
   玻璃瓶对着满蜜的蜂巢即使创造模式也消耗一个，手里空了就换成蜜瓶，否则放进背包，放不下就按 `Player.drop` 丢掉；不放蜜蜂、不检查营火的烟，也不记统计。
-  刷怪蛋可生成已建模的生物，拴绳可系在生物或栅栏上。嗅探兽蛋、蛙卵靠计划刻孵化，海龟蛋靠随机刻孵化。刷子只吃掉点击。
+  刷怪蛋可生成已建模的生物，拴绳可系在生物或栅栏上。嗅探兽蛋、蛙卵靠计划刻孵化，海龟蛋靠随机刻孵化。玩家手持水瓶还不能把泥土变成泥巴；刷子只吃掉点击。
 - 生存模式的挖掘有进度、裂纹和工具耐久。硬度不是 0 时按 `tool` 的 `damage_per_block` 扣，剪刀不看硬度、剪火不扣。
   创造模式不扣。冒险模式挖得动的时候照样扣，旁观模式挖不动。耐久用完物品减一，并发实体事件。
   生存和冒险模式使用正确工具挖掉方块时，服务端记挖掘统计、消耗 0.005 饥饿并用实际工具结算掉落；创造和旁观不掉落。急迫和挖掘疲劳影响挖掘速度。
