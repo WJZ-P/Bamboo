@@ -151,6 +151,7 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "rate-limit",
     "broadcast-rcon-to-ops",
     "rcon.password",
     "rcon.port",
@@ -190,6 +191,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "rate-limit",
     "broadcast-rcon-to-ops",
     "rcon.password",
     "rcon.port",
@@ -1255,6 +1257,10 @@ pub struct OfficialConfig {
     ///
     /// `enable-status`: when off, server list requests get no reply.
     pub enable_status: bool,
+    /// 平滑入站包速率上限，非正值关闭。
+    ///
+    /// Maximum smoothed incoming packet rate. Nonpositive values disable the limit.
+    pub rate_limit: i32,
     /// 远程控制台密码；空值关闭监听。
     ///
     /// Remote console password; an empty password disables the listener.
@@ -1373,6 +1379,7 @@ impl Default for OfficialConfig {
             entity_broadcast_range_percentage: 100,
             simulation_distance: 10,
             enable_status: parse_bool(get("enable-status")),
+            rate_limit: 0,
             rcon_password: String::new(),
             rcon_port: 25575,
             enable_rcon: false,
@@ -1440,6 +1447,7 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "rate-limit" => self.rate_limit.to_string(),
                 "broadcast-rcon-to-ops" => self.broadcast_rcon_to_ops.to_string(),
                 "rcon.password" => self.rcon_password.clone(),
                 "rcon.port" => self.rcon_port.to_string(),
@@ -1542,6 +1550,7 @@ impl OfficialConfig {
                     );
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "rate-limit" => config.rate_limit = value.parse().unwrap_or(0),
                 "broadcast-rcon-to-ops" => config.broadcast_rcon_to_ops = parse_bool(&value),
                 "rcon.password" => config.rcon_password = value,
                 "rcon.port" => config.rcon_port = parse_i32(&value, "rcon.port", file, 25575),
@@ -1636,6 +1645,7 @@ impl OfficialConfig {
     pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
         config.properties = self.game_properties();
         config.enable_status = self.enable_status;
+        config.rate_limit = self.rate_limit;
         config.rcon_password = self.rcon_password.clone();
         config.rcon_port = self.rcon_port;
         config.enable_rcon = self.enable_rcon;
@@ -2346,7 +2356,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 22);
+        assert_eq!(defaults.official.passthrough.len(), 21);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2595,7 +2605,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 22);
+        assert_eq!(loaded.unsupported_keys().len(), 21);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }

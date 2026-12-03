@@ -55,6 +55,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `hide-online-players` | bool | `false` | 隐藏服务器列表悬停样本；仍显示在线人数。公开样本最多 12 人，关闭列名的玩家显示为匿名 |
 | `accepts-transfers` | bool | `false` | 接受转移握手时仍经过正常登录验证，进入游戏时跳过 `server_data` |
 | `log-ips` | bool | `true` | 关闭时连接日志把对端地址显示为 `IP hidden` |
+| `rate-limit` | 整数 | `0` | 每条连接在第一刻及之后每 20 刻统计入站包；平滑速率严格大于上限时断开，非正值关闭 |
 | `enable-query` / `query.port` | bool / 整数 | `false` / `25565` | 提供 GameSpy4 UDP 查询。完整状态缓存 5 秒，玩家段按进服顺序列出玩家，和官方一样独立于 `hide-online-players` |
 | `enable-rcon` / `rcon.port` / `rcon.password` | bool / 整数 / 字符串 | `false` / `25575` / 空 | 远程控制台使用 TCP；密码为空或端口无效时关闭。命令在主控刻边界以等级 4 执行 |
 | `broadcast-rcon-to-ops` | bool | `true` | 将应广播的远程控制台命令反馈发给在线 OP，另受游戏规则 `send_command_feedback` 控制 |
@@ -134,10 +135,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 47 个（代码里的
-`IMPLEMENTED`），还没实现的共 **22 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 48 个（代码里的
+`IMPLEMENTED`），还没实现的共 **21 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 22 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 21 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -149,7 +150,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘。
   - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
 - **对应的功能 Bamboo 还没有**：
-  `rate-limit`（没有包速率限制）、`max-tick-time`（不控制整服卡刻超时；岛卡死有独立的检测）、
+  `max-tick-time`（不控制整服卡刻超时；岛卡死有独立的检测）、
   `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
   `management-server-*` 八个键和 `status-heartbeat-interval`
   （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。

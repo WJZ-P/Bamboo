@@ -252,6 +252,10 @@ pub struct ServerConfig {
     ///
     /// Official `enable-status`: when off, a server list request is closed without a reply.
     pub enable_status: bool,
+    /// 平滑入站包速率上限，非正值关闭。
+    ///
+    /// Maximum smoothed incoming packet rate. Nonpositive values disable the limit.
+    pub rate_limit: i32,
     /// 远程控制台密码；空值关闭监听。
     ///
     /// Remote console password; an empty password disables the listener.
@@ -359,6 +363,7 @@ impl Default for ServerConfig {
             console_enabled: false,
             properties: mc_bamboo_game::server_properties::ServerProperties::default(),
             enable_status: true,
+            rate_limit: 0,
             rcon_password: String::new(),
             rcon_port: 25575,
             enable_rcon: false,

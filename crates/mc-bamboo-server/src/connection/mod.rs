@@ -253,6 +253,11 @@ pub(crate) async fn handle(
     }
 
     let mut connection = Connection::new(stream, pre_login_frame_len(shared.config.forwarding));
+    connection.rate = shared
+        .rate_registrations
+        .as_ref()
+        .map(|registry| registry.register());
+    let rate = connection.rate.clone();
     let clock = PrePlayClock::new(shared.config.pre_play_timeout);
     let outcome = {
         let pre_play = clock.limit(pre_play(&mut connection, &shared, &clock));
@@ -261,11 +266,22 @@ pub(crate) async fn handle(
                 debug!(%peer, "connection closed by shutdown");
                 return;
             }
+            () = crate::rate::Counter::exceeded(rate.as_ref()) => Ok(Err(ConnectionError::TooManyRequests)),
             outcome = pre_play => outcome,
         }
     };
     let joined = match outcome {
         Ok(Ok(joined)) => joined,
+        Ok(Err(ConnectionError::TooManyRequests)) => {
+            if connection.phase == Phase::Configuration {
+                let _ = timeout(
+                    GOODBYE_TIMEOUT,
+                    configuration::disconnect(&mut connection, "disconnect.exceeded_packet_rate"),
+                )
+                .await;
+            }
+            return;
+        }
         Ok(Err(error)) => {
             debug!(%peer, %error, "dropping connection");
             return;
@@ -455,6 +471,7 @@ async fn finish(stream: &mut TcpStream) -> io::Result<()> {
 
 /// 切分成协议帧的 TCP 流。
 struct Connection {
+    rate: Option<Arc<crate::rate::Counter>>,
     stream: TcpStream,
     read_buffer: BytesMut,
     max_frame_len: usize,
@@ -482,6 +499,7 @@ impl Connection {
             compression: None,
             encryption: None,
             phase: Phase::Handshake,
+            rate: None,
         }
     }
 
@@ -518,14 +536,20 @@ impl Connection {
     }
 
     async fn next_frame(&mut self) -> Result<Option<Bytes>, ConnectionError> {
-        read_frame(
+        let frame = read_frame(
             &mut self.stream,
             &mut self.read_buffer,
             self.max_frame_len,
             self.compression,
             self.encryption.as_mut().map(Encryption::decrypt_half),
         )
-        .await
+        .await?;
+        if frame.is_some()
+            && let Some(rate) = &self.rate
+        {
+            rate.received();
+        }
+        Ok(frame)
     }
 
     /// 写一批帧。压缩启用后逐个包压缩，世界线程交来的帧本身不压缩；

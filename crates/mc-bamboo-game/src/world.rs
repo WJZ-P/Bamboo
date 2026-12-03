@@ -1675,7 +1675,15 @@ impl World {
         )
     }
 
-    pub fn run(mut self) {
+    /// 按计划运行主控刻，直到关服。
+    /// Run scheduled master ticks until shutdown.
+    pub fn run(self) {
+        self.run_with_tick_hook(|| {});
+    }
+
+    /// 在每一主控刻通知连接层推进其连接刻。
+    /// Advance the network connection tick once at the start of each master tick.
+    pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
         if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
             self.stop_director();
@@ -1694,6 +1702,7 @@ impl World {
             let sprint = self.master.global.tick_rate.sprinting();
             self.master.hybrid.deadline = (hybrid && !sprint).then(|| expected + schedule.interval);
             let actual = self.profiler().now();
+            tick_connections();
             let skipped = schedule.skipped_catch_up();
             let catch_up = schedule.catching_up();
             self.profiler()

@@ -323,6 +323,7 @@ fn encode_status(
 
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
+    pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) config: ServerConfig,
     pub(crate) responses: PreEncodedResponses,
     /// 世界线程发布出来的管理名单快照，登录准入只读这一份。
@@ -535,6 +536,7 @@ pub struct Server {
     listener: TcpListener,
     shared: Arc<Shared>,
     inbox: InboundReceiver,
+    rate_samples: Option<crate::rate::Samples>,
     admin: AdminInit,
     /// 世界线程发布名单变更的接收端，由 `run` 里的写盘任务消费。
     message_receiver: Receiver<AdminMessage>,
@@ -564,7 +566,11 @@ impl Server {
         let lists = ListDirectory::at(config.list_directory.clone());
         let snapshot = lists.load();
         let (messages, message_receiver) = mpsc::channel();
+        let (rate_registrations, rate_samples) = (config.rate_limit > 0)
+            .then(|| crate::rate::Samples::new(config.rate_limit))
+            .unzip();
         let shared = Arc::new(Shared {
+            rate_registrations,
             config,
             responses,
             admin: RwLock::new(Arc::new(snapshot.clone())),
@@ -588,6 +594,7 @@ impl Server {
             listener,
             shared,
             inbox,
+            rate_samples,
             admin: AdminInit {
                 snapshot,
                 messages: Some(messages),
@@ -636,8 +643,16 @@ impl Server {
         if self.shared.config.console_enabled {
             crate::console::spawn(self.inbox_sender.clone());
         }
+        let samples = self.rate_samples.take();
         self.run_with_world(
-            move |inbox| World::with_admin(config, inbox, keys, admin).run(),
+            move |inbox| {
+                let world = World::with_admin(config, inbox, keys, admin);
+                if let Some(mut samples) = samples {
+                    world.run_with_tick_hook(move || samples.tick());
+                } else {
+                    world.run();
+                }
+            },
             shutdown,
         )
         .await;
@@ -653,6 +668,7 @@ impl Server {
             listener,
             shared,
             inbox,
+            rate_samples: _,
             admin: _,
             message_receiver,
             inbox_sender,
