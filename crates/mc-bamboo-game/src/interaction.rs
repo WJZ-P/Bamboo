@@ -2688,6 +2688,27 @@ pub(crate) fn on_interact_entity_at(
             hit_pos: Some(location),
             spectator: game_mode == GameMode::Spectator,
         };
+        // `SulfurCube.mobInteract`：走到点燃那一支时 `tntExplodes` 关着就提示
+        // `block.minecraft.tnt.disabled` 并返回 `PASS`（不点燃、不扣物品）。生物交互读不到
+        // 游戏规则，所以在这里先拦。旁观者到不了 `mobInteract`。
+        // `SulfurCube.mobInteract`: the priming branch shows `block.minecraft.tnt.disabled`
+        // and passes while `tntExplodes` is off. Mob interaction cannot read game rules, so
+        // it is intercepted here. Spectators never reach `mobInteract`.
+        if game_mode != GameMode::Spectator
+            && (request.held.item == items::FLINT_AND_STEEL
+                || request.held.item == items::FIRE_CHARGE)
+            && !region
+                .global
+                .rules
+                .bool(mc_bamboo_data::gamerules::TNT_EXPLODES)
+            && let Some(target) = region.entities.get(entity_id)
+            && let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &target.kind
+            && mc_bamboo_blocks::entity::mob::sulfur_cube::primes_on_use(mob, request.held.item)
+        {
+            let content = Component::translate("block.minecraft.tnt.disabled", Vec::new());
+            crate::chat::send_system_message(region, id, &content, true);
+            continue;
+        }
         // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。
         // Shears lose durability inside the interaction, so lend the hands to block logic.
         let outcome = crate::durability::run(region, id, try_hand, |region| {

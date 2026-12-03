@@ -381,7 +381,31 @@ impl World<'_> {
         resistance_cap: Option<f32>,
     ) {
         let damage = blast_source(source);
-        self.explode_mob_with(source, center, radius, resistance_cap, damage, false);
+        self.explode_mob_with(source, center, radius, resistance_cap, damage, false, false);
+    }
+
+    /// `SulfurCube.tickFuse` 的 `explode(this, getDefaultDamageSource, null, x, getY(0.0625), z,
+    /// power, causesFire, mobGriefing ? TNT : NONE)`：伤害来源和苦力怕一样（自己既是直接来源
+    /// 也是责任方），`mobGriefing` 关着时是 `NONE`（`KEEP`，不动方块），开着时是 `TNT`，掉落
+    /// 衰减看 `tntExplosionDropDecay`；`causesFire` 不受 `mobGriefing` 管。粒子和音效是缺省那套。
+    /// 门控 `tntExplodes` 在调用方。传送过门时的 `USED_PORTAL_DAMAGE_CALCULATOR`（不炸下界
+    /// 传送门方块）和 TNT 一样没做。
+    ///
+    /// The `explode(this, getDefaultDamageSource, null, x, getY(0.0625), z, power, causesFire,
+    /// mobGriefing ? TNT : NONE)` of `SulfurCube.tickFuse`: the creeper's damage source (the cube
+    /// is both direct and causing entity), `NONE` (`KEEP`) without `mobGriefing`, otherwise `TNT`
+    /// whose drop decay follows `tntExplosionDropDecay`; `causesFire` ignores `mobGriefing`.
+    /// Default particles and sound. The caller gates on `tntExplodes`. The
+    /// `USED_PORTAL_DAMAGE_CALCULATOR` after a portal trip is not modelled, as for TNT.
+    pub(crate) fn explode_sulfur_cube(
+        &mut self,
+        source: &EntityPublic,
+        center: Vec3,
+        radius: f32,
+        fire: bool,
+    ) {
+        let damage = blast_source(source);
+        self.explode_mob_with(source, center, radius, None, damage, fire, true);
     }
 
     /// `LargeFireball.onHit` 的 `level.explode(this, x, y, z, power, mobGriefing, MOB)`：
@@ -400,14 +424,19 @@ impl World<'_> {
         fire: bool,
         damage: DamageSource,
     ) {
-        self.explode_mob_with(source, center, radius, None, damage, fire);
+        self.explode_mob_with(source, center, radius, None, damage, fire, false);
     }
 
     /// `ServerExplosion.explode` 的 `MOB` 分支：射线、伤实体、`mobGriefing` 时破坏方块，
-    /// `fire` 时放火，最后发爆炸包。
+    /// `fire` 时放火，最后发爆炸包。`tnt_decay` 为真时是硫磺方块怪的
+    /// `mobGriefing ? TNT : NONE`：同样只在 `mobGriefing` 开着时动方块，但掉落衰减看
+    /// `tntExplosionDropDecay`。
     ///
     /// The `MOB` branch of `ServerExplosion.explode`: rays, entities, blocks under
-    /// `mobGriefing`, fire when `fire` is set, then the blast packet.
+    /// `mobGriefing`, fire when `fire` is set, then the blast packet. With `tnt_decay` it is
+    /// the sulfur cube's `mobGriefing ? TNT : NONE`: blocks still need `mobGriefing`, but the
+    /// drop decay follows `tntExplosionDropDecay`.
+    #[allow(clippy::too_many_arguments)]
     fn explode_mob_with(
         &mut self,
         source: &EntityPublic,
@@ -416,6 +445,7 @@ impl World<'_> {
         resistance_cap: Option<f32>,
         damage: DamageSource,
         fire: bool,
+        tnt_decay: bool,
     ) {
         let rules = self.block_game_rules();
         let mut broken = self.calculate_exploded_positions(center, radius, None, resistance_cap);
@@ -445,7 +475,12 @@ impl World<'_> {
         );
         let interacts = rules.mob_griefing;
         if interacts {
-            let decay = rules.mob_explosion_drop_decay.then_some(radius);
+            let decays = if tnt_decay {
+                rules.tnt_explosion_drop_decay
+            } else {
+                rules.mob_explosion_drop_decay
+            };
+            let decay = decays.then_some(radius);
             self.interact_with_blocks(&mut broken, decay);
         }
         if fire {
@@ -1446,6 +1481,93 @@ mod tnt_tests {
             after.kind.mob().unwrap().health < before_health,
             "damage lands when teams allow it"
         );
+    }
+}
+
+#[cfg(test)]
+mod sulfur_cube_tests {
+    use super::*;
+    use crate::{
+        BlockTicks,
+        entity::{Entity, mob::MobType},
+        state::BlockState,
+        testing::TestLevel,
+    };
+
+    fn cube_source(center: Vec3) -> EntityPublic {
+        Entity::by_mob_type(MobType::SulfurCube, center)
+            .split()
+            .public
+    }
+
+    fn blast(level: &mut TestLevel, sulfur: bool) -> Vec<Effect> {
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                level.set(BlockPos::new(dx, 63, dz), BlockState(blocks::DIRT));
+            }
+        }
+        let center = Vec3::new(0.5, 64.0, 0.5);
+        let source = cube_source(center);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        if sulfur {
+            world.explode_sulfur_cube(&source, center, 3.0, false);
+        } else {
+            world.explode_mob(&source, center, 3.0, None);
+        }
+        world.into_effects()
+    }
+
+    fn branches(level: &TestLevel) -> (usize, usize) {
+        let count = |name: &str| {
+            level
+                .drop_order
+                .iter()
+                .filter(|(kind, _)| *kind == name)
+                .count()
+        };
+        (count("explosion"), count("explosion_decayed"))
+    }
+
+    /// 硫磺方块怪是 `mobGriefing ? TNT : NONE`：缺省规则下 `tntExplosionDropDecay` 关着，
+    /// 掉落不衰减；同一处苦力怕式的 `MOB` 爆炸看 `mobExplosionDropDecay`（缺省开），会衰减。
+    #[test]
+    fn sulfur_cube_drops_follow_the_tnt_decay_rule() {
+        let mut level = TestLevel::new();
+        assert!(!level.rules.tnt_explosion_drop_decay);
+        assert!(level.rules.mob_explosion_drop_decay);
+        blast(&mut level, true);
+        let (plain, decayed) = branches(&level);
+        assert!(plain > 0, "the cube breaks blocks");
+        assert_eq!(decayed, 0, "no decay under the default TNT rule");
+
+        let mut level = TestLevel::new();
+        blast(&mut level, false);
+        let (plain, decayed) = branches(&level);
+        assert_eq!(plain, 0);
+        assert!(decayed > 0, "a MOB blast decays under the default rule");
+
+        let mut level = TestLevel::new();
+        level.rules.tnt_explosion_drop_decay = true;
+        blast(&mut level, true);
+        assert_eq!(branches(&level).0, 0, "the TNT rule turns decay on");
+    }
+
+    /// `mobGriefing` 关着时是 `NONE`：方块不动，`isSmall` 为真，粒子和音效是缺省那套。
+    #[test]
+    fn sulfur_cube_keeps_blocks_without_mob_griefing() {
+        let mut level = TestLevel::new();
+        level.rules.mob_griefing = false;
+        let effects = blast(&mut level, true);
+        assert_eq!(branches(&level), (0, 0));
+        assert_eq!(level.get(BlockPos::new(0, 63, 0)), BlockState(blocks::DIRT));
+        let packet = effects.iter().find_map(|effect| match effect {
+            Effect::Explode {
+                is_small, style, ..
+            } => Some((*is_small, *style)),
+            _ => None,
+        });
+        assert_eq!(packet, Some((true, ExplosionStyle::Default)));
     }
 }
 
