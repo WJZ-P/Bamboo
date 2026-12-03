@@ -525,6 +525,22 @@ impl EntityPublic {
         BlockPos::containing(self.position)
     }
 
+    /// 这一刻的 tick 什么都不会改的装饰实体：展示实体、交互实体和标记的服务端 `tick`
+    /// 是空的（展示实体只在骑乘时查载具），不跑 `baseTick`；没骑东西、没有待发的位置
+    /// 同步时，`tickCount` 和上一刻位置这两处官方会动的字段也没人读。
+    ///
+    /// A decor entity whose tick changes nothing: the server `tick` of displays,
+    /// interactions and markers is empty (displays only check a vehicle) and skips
+    /// `baseTick`; when not riding and without a pending position sync, the
+    /// `tickCount` and previous position vanilla would touch are read by nobody.
+    pub fn is_idle_decor(&self) -> bool {
+        matches!(self.kind, KindPublic::Decor(_))
+            && self.vehicle.is_none()
+            && !self.sync_position
+            && !self.precise
+            && !self.removed
+    }
+
     pub fn chunk_position(&self) -> ChunkPos {
         ChunkPos::containing(self.position.x, self.position.z)
     }
@@ -3032,10 +3048,37 @@ impl EntityStore {
             Vec::with_capacity(self.index.len()),
         );
         for (&uid, &row) in &self.index {
+            // 静止的装饰实体这一刻的 tick 什么都不改，不进名单：几千个全息字不用逐个取出放回。
+            // An idle decor entity's tick changes nothing, so it stays off the list:
+            // thousands of holograms are never taken out and put back.
+            if self
+                .slots
+                .get(row)
+                .and_then(Option::as_ref)
+                .is_some_and(|slot| slot.public.is_idle_decor())
+            {
+                continue;
+            }
             uids.push(uid);
             rows.push(row);
         }
         (uids, rows)
+    }
+
+    /// 不进 tick 名单的静止装饰实体所在的区块（去重，升序）。两种驱动都把它们标成
+    /// 「实体变了」，和 tick 过的实体一样等下一轮实体存盘。
+    ///
+    /// The chunks of idle decor entities left off the tick list (deduplicated,
+    /// ascending). Both drivers mark them like ticked entities, so their entity
+    /// files join the next save round.
+    pub fn idle_decor_chunks(&self) -> Vec<ChunkPos> {
+        let mut chunks = BTreeSet::new();
+        for slot in self.slots.iter().flatten() {
+            if slot.public.is_idle_decor() {
+                chunks.insert(slot.public.chunk_position());
+            }
+        }
+        chunks.into_iter().collect()
     }
 
     /// 只读的一个空间索引格子。算阶段的范围查询只访问覆盖到的那几个格子。

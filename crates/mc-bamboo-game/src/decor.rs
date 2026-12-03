@@ -329,6 +329,23 @@ mod tests {
 
         let mut empty = setup(0);
         let mut full = setup(5000);
+        // 分段：实体刻和追踪同步各自多少。
+        // Breakdown: the entity tick and the tracker sync separately.
+        for (label, server) in [("empty", &mut empty), ("5000", &mut full)] {
+            let region = server.region();
+            let start = Instant::now();
+            for _ in 0..200 {
+                crate::interaction::run_entity_ticks(0, region, None);
+            }
+            let ticks = start.elapsed() / 200;
+            let start = Instant::now();
+            for _ in 0..200 {
+                crate::entity_tracking::sync(region);
+                region.links.flush();
+            }
+            let sync = start.elapsed() / 200;
+            println!("{label}: entity tick {ticks:?}, tracker sync {sync:?}");
+        }
         let seen = full
             .region()
             .entity_tracking
