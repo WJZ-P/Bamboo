@@ -146,6 +146,7 @@ const IMPLEMENTED: &[&str] = &[
     "hardcore",
     "spawn-protection",
     "allow-flight",
+    "pause-when-empty-seconds",
     "player-idle-timeout",
     "enforce-whitelist",
     "op-permission-level",
@@ -166,6 +167,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "hardcore",
     "spawn-protection",
     "allow-flight",
+    "pause-when-empty-seconds",
     "player-idle-timeout",
     "enforce-whitelist",
     "op-permission-level",
@@ -1186,6 +1188,9 @@ pub struct OfficialConfig {
     /// `player-idle-timeout`: minutes before an idle kick, 0 is off. `/setidletimeout`
     /// writes it back.
     pub player_idle_timeout: i32,
+    /// 空服暂停延迟。
+    /// Delay before an empty server pauses.
+    pub pause_when_empty_seconds: i32,
     /// `enforce-whitelist`：白名单变动后踢掉不在名单上的在线玩家。
     ///
     /// `enforce-whitelist`: kick online players that are no longer whitelisted.
@@ -1250,6 +1255,7 @@ impl Default for OfficialConfig {
             hardcore: parse_bool(get("hardcore")),
             spawn_protection: get("spawn-protection").parse().unwrap_or(16),
             allow_flight: parse_bool(get("allow-flight")),
+            pause_when_empty_seconds: get("pause-when-empty-seconds").parse().unwrap_or(60),
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
@@ -1302,6 +1308,7 @@ impl OfficialConfig {
                 "hardcore" => self.hardcore.to_string(),
                 "spawn-protection" => self.spawn_protection.to_string(),
                 "allow-flight" => self.allow_flight.to_string(),
+                "pause-when-empty-seconds" => self.pause_when_empty_seconds.to_string(),
                 "player-idle-timeout" => self.player_idle_timeout.to_string(),
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
@@ -1371,6 +1378,10 @@ impl OfficialConfig {
                     config.spawn_protection = parse_i32(&value, "spawn-protection", file, 16);
                 }
                 "allow-flight" => config.allow_flight = parse_bool(&value),
+                "pause-when-empty-seconds" => {
+                    config.pause_when_empty_seconds =
+                        parse_i32(&value, "pause-when-empty-seconds", file, 60)
+                }
                 "player-idle-timeout" => {
                     config.player_idle_timeout = parse_i32(&value, "player-idle-timeout", file, 0);
                 }
@@ -1422,6 +1433,7 @@ impl OfficialConfig {
             spawn_protection: self.spawn_protection,
             allow_flight: self.allow_flight,
             player_idle_timeout: self.player_idle_timeout,
+            pause_when_empty_seconds: self.pause_when_empty_seconds,
             enforce_whitelist: self.enforce_whitelist,
             op_permission_level: self.op_permission_level,
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
@@ -1989,7 +2001,9 @@ mod tests {
         // The four world-gen keys and broadcast-console-to-ops are implemented (59 -> 54);
         // twelve more keys (difficulty, gamemode and so on) and max-world-size bring
         // passthrough down to 41.
-        assert_eq!(defaults.official.passthrough.len(), 41);
+        // 空服暂停键生效后还有 40 项透传。
+        // Empty-server pausing leaves forty passthrough entries.
+        assert_eq!(defaults.official.passthrough.len(), 40);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -1997,6 +2011,7 @@ mod tests {
         assert_eq!(defaults.official.spawn_protection, 16);
         assert!(!defaults.official.allow_flight);
         assert_eq!(defaults.official.player_idle_timeout, 0);
+        assert_eq!(defaults.official.pause_when_empty_seconds, 60);
         assert!(!defaults.official.enforce_whitelist);
         assert_eq!(defaults.official.op_permission_level, 4);
         assert!(defaults.official.enable_status);
@@ -2237,7 +2252,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 41);
+        assert_eq!(loaded.unsupported_keys().len(), 40);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2474,7 +2489,7 @@ mod tests {
         fs::write(
             dir.path().join(PROPERTIES_FILE),
             "difficulty=2\ngamemode=1\nforce-gamemode=true\nhardcore=TRUE\nspawn-protection=0\n\
-             allow-flight=true\nplayer-idle-timeout=7\nenforce-whitelist=true\n\
+             allow-flight=true\npause-when-empty-seconds=-1\nplayer-idle-timeout=7\nenforce-whitelist=true\n\
              op-permission-level=9\nenable-status=false\nchat-spam-threshold-seconds=3\n\
              command-spam-threshold-seconds=0\n",
         )
@@ -2489,6 +2504,7 @@ mod tests {
         assert_eq!(properties.spawn_protection, 0);
         assert!(properties.allow_flight);
         assert_eq!(properties.player_idle_timeout, 7);
+        assert_eq!(properties.pause_when_empty_seconds, -1);
         assert!(properties.enforce_whitelist);
         assert_eq!(properties.op_permission_level, 4);
         assert_eq!(properties.chat_spam_threshold_seconds, 3);

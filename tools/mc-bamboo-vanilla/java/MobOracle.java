@@ -28484,6 +28484,7 @@ public final class MobOracle {
         c.send(new net.minecraft.network.protocol.game.ClientboundGameEventPacket(
                 net.minecraft.network.protocol.game.ClientboundGameEventPacket.LEVEL_CHUNKS_LOAD_START,
                 0.0F));
+        g.tickRateManager().updateJoiningPlayer(player);
         // `sendPlayerPermissionLevel`：entity_event 权限 + 命令树由 Bamboo 侧
         // 的 `send_session` 按自己的权限等级生成；这里只记 entity_event。
         c.send(new net.minecraft.network.protocol.game.ClientboundEntityEventPacket(
@@ -29862,6 +29863,7 @@ public final class MobOracle {
             connection.send(new net.minecraft.network.protocol.game.ClientboundGameEventPacket(
                     net.minecraft.network.protocol.game.ClientboundGameEventPacket.LEVEL_CHUNKS_LOAD_START,
                     0.0F));
+            level.getServer().tickRateManager().updateJoiningPlayer(player);
             if (lifeSelf != null) {
                 // `PlayerList.sendAllPlayerInfo` 的 initInventoryMenu 部分：
                 // 权限事件、命令树、配对元数据、装备、整套物品栏、手持槽、能力。
@@ -30782,6 +30784,7 @@ public final class MobOracle {
             FakeServer server = allocate(FakeServer.class);
             server.managers = managers;
             server.rules = rules;
+            put(MinecraftServer.class, server, "tickRateManager", new net.minecraft.server.ServerTickRateManager(server));
             server.sequences = new RandomSequences();
             return server;
         }

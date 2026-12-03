@@ -57,8 +57,10 @@ pub fn parse_long(reader: &mut StringReader, min: i64, max: i64) -> Result<Value
 }
 
 pub fn parse_float(reader: &mut StringReader, min: f32, max: f32) -> Result<Value, ParseError> {
+    let start = reader.cursor();
     let value = reader.read_float()?;
     if value < min {
+        reader.set_cursor(start);
         return Err(ParseError::with_args(
             "argument.float.low",
             [
@@ -68,8 +70,9 @@ pub fn parse_float(reader: &mut StringReader, min: f32, max: f32) -> Result<Valu
         ));
     }
     if value > max {
+        reader.set_cursor(start);
         return Err(ParseError::with_args(
-            "argument.float.high",
+            "argument.float.big",
             [
                 ErrorArg::Float(f64::from(max)),
                 ErrorArg::Float(f64::from(value)),
@@ -118,8 +121,9 @@ pub fn parse_time(reader: &mut StringReader, minimum: i32) -> Result<Value, Pars
         "t" | "" => 1,
         _ => return Err(ParseError::new("argument.time.invalid_unit")),
     };
-    // 官方 `Math.round(float)` 等于 `floor(x + 0.5f)`，不是四舍五入到远离零。
-    let ticks = (value * factor as f32 + 0.5).floor() as i32;
+    // 单位按 float 相乘，再向最近整数舍入。用更宽的加法保住 2^23 以上的奇整数。
+    // Multiply in float, then round ties up. Widen before adding to preserve odd integers above 2^23.
+    let ticks = (f64::from(value * factor as f32) + 0.5).floor() as i32;
     if ticks < minimum {
         return Err(ParseError::with_args(
             "argument.time.tick_count_too_low",

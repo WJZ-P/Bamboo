@@ -127,6 +127,8 @@ async fn join_order_matches_the_official_server() {
             play::clientbound::SET_TIME,
             play::clientbound::SET_DEFAULT_SPAWN_POSITION,
             play::clientbound::GAME_EVENT,
+            play::clientbound::TICKING_STATE,
+            play::clientbound::TICKING_STEP,
             play::clientbound::SET_CHUNK_CACHE_CENTER,
         ]
     );

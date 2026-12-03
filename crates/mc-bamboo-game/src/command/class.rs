@@ -56,6 +56,7 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("stopsound", CommandClass::Island),
     ("spawnpoint", CommandClass::Island),
     ("transfer", CommandClass::Island),
+    ("tick", CommandClass::Global),
     ("time", CommandClass::Global),
     ("weather", CommandClass::Global),
     ("gamerule", CommandClass::Global),
@@ -182,6 +183,7 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("stopsound", CommandScope::Players),
     ("spawnpoint", CommandScope::Players),
     ("transfer", CommandScope::Players),
+    ("tick", CommandScope::Players),
     ("time", CommandScope::Players),
     ("weather", CommandScope::Players),
     ("gamerule", CommandScope::Players),
@@ -327,8 +329,8 @@ mod tests {
         // `/spreadplayers`、`/forceload`、`/recipe`，以及 `/locate`、`/place` 和 `/fillbiome`。
         // Plus `/tag`, `/teammsg`, `/tm`, `/rotate`, `/swing`, `/attribute`, `/spectate`,
         // `/spreadplayers`, `/forceload`, `/recipe`, `/locate`, `/place` and `/fillbiome`.
-        assert_eq!(roots.len(), 81);
-        assert_eq!(CLASSES.len(), 81);
+        assert_eq!(roots.len(), 82);
+        assert_eq!(CLASSES.len(), 82);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();

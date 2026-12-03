@@ -606,12 +606,13 @@ public final class ExecuteOracle {
     }
 
     private static void run(String[] args, PrintStream log) throws Exception {
+        boolean ticks = args.length > 1 && args[0].equals("ticks");
         boolean advancementMode = args.length == 1 && args[0].equals("advancements");
         boolean scoreboardMode = args.length == 1 && args[0].equals("scoreboard");
         boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
         boolean commandBlockMode = args.length == 1 && args[0].equals("commandblocks");
         if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode
-                && !commandBlockMode) {
+                && !commandBlockMode && !ticks) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -629,7 +630,9 @@ public final class ExecuteOracle {
             out.write("{\"type\":\"header\",\"version\":\"");
             out.write(SharedConstants.getCurrentVersion().id());
             out.write("\"}\n");
-            if (advancementMode) {
+            if (ticks) {
+                TickCommandCases.run(out, official, java.util.Arrays.copyOfRange(args, 1, args.length));
+            } else if (advancementMode) {
                 for (String line : ADVANCEMENT_CASES) {
                     emitAdvancement(out, official, line);
                 }
@@ -1450,6 +1453,12 @@ public final class ExecuteOracle {
         GameRules rules;
         ServerScoreboard sharedScoreboard;
         ServerLevel currentLevel;
+        CommandSourceStack tickReportSource;
+
+        @Override
+        public CommandSourceStack createCommandSourceStack() {
+            return tickReportSource != null ? tickReportSource : super.createCommandSourceStack();
+        }
         /** 三维度题时的 主世界、下界、末地；平时是 `null`，只有 `currentLevel`。 */
         List<ServerLevel> levels;
         net.minecraft.world.level.storage.CommandStorage commandStorage;

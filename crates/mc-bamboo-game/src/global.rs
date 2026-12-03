@@ -193,6 +193,7 @@ pub(crate) struct Global {
     /// Bamboo does the same at the start of `World::tick`. It cannot be
     /// replaced by `GameTime`, which resumes from `level.dat`'s `Time`.
     server_ticks: i32,
+    pub(crate) tick_rate: crate::tick_rate::ServerTickRateManager,
     /// 测试专用：故意按 `gameTime` 判断周期同步（旧的错相位），改坏确认。
     #[cfg(test)]
     pub(crate) time_sync_break_by_game_time: bool,
@@ -455,6 +456,7 @@ impl Default for Global {
             end_clock: Clock::default(),
             roster: BTreeMap::new(),
             server_ticks: 0,
+            tick_rate: Default::default(),
             #[cfg(test)]
             time_sync_break_by_game_time: false,
             ticks_since_latency_broadcast: 0,
@@ -715,6 +717,7 @@ impl Global {
             Weather::default()
         };
         GlobalView {
+            ticking: self.tick_rate.snapshot,
             time: self.time,
             clock: self.clock,
             end_clock: self.end_clock,
@@ -1052,6 +1055,12 @@ impl Global {
         update_frames(PlayerInfoUpdate::ALL_ACTIONS, &entries)
     }
 
+    /// 全服在线名单是否为空。
+    /// Whether the server-wide player list is empty.
+    pub(crate) fn empty(&self) -> bool {
+        self.roster.is_empty()
+    }
+
     /// 把玩家加入名单，返回发给所有人的 Tab 列表更新。
     pub(crate) fn add_player(&mut self, id: PlayerId, entry: RosterEntry) -> Vec<u8> {
         let frames = encode_frames(&PlayerInfoUpdate {
@@ -1171,6 +1180,7 @@ impl Global {
 /// the three command booleans) are ready-made hot-path copies published along.
 #[derive(Clone)]
 pub(crate) struct GlobalView {
+    pub(crate) ticking: crate::tick_rate::TickSnapshot,
     pub(crate) time: GameTime,
     /// 主世界时钟。
     pub(crate) clock: Clock,

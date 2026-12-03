@@ -734,7 +734,7 @@ impl Region {
     }
 
     pub(crate) fn advance_tick(&mut self) {
-        self.tick.0 += 1;
+        self.tick.0 += i64::from(self.global.ticking.runs_normally);
         // 这一刻交付的区块已经进 region：照官方 `PrepareSpawnTask.tick`
         // 完成挂着的落位搜索，位置包排在下一刻的客户端确认之前。
         // Chunks delivered this tick are now in the region: like vanilla
@@ -1229,6 +1229,14 @@ impl Region {
                 param: 0.0,
             },
         );
+        self.send_ticking_state(id);
+    }
+
+    /// 进服、重生和换维度在开始加载区块后同步服务器节拍。
+    /// Synchronize the server clock after the chunk loading event on level entry.
+    pub(crate) fn send_ticking_state(&mut self, id: PlayerId) {
+        self.links.send(id, &self.global.ticking.state);
+        self.links.send(id, &self.global.ticking.step);
     }
 
     /// 把主世界时钟的当前状态发给所有人。`/time` 改了主世界之后调用。
