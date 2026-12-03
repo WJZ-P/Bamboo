@@ -1145,6 +1145,14 @@ pub trait Level: LevelSideState + LevelEntities {
         true
     }
 
+    /// 地图放大配方读取的存档比例。 / Saved scale used by the map extending recipe.
+    fn map_scale(&self, _id: i32) -> Option<i8> {
+        None
+    }
+
+    /// 合成器出货之前，应用地图后处理组件。 / Apply map post-processing before ejection.
+    fn process_crafted_map(&mut self, _stack: &mut ItemStack) {}
+
     /// 方块逻辑读到的游戏规则快照。默认是官方默认值。
     ///
     /// The game-rule snapshot block logic reads. The default is the vanilla defaults.

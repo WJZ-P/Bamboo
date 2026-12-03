@@ -633,6 +633,7 @@ impl Region {
             pending_triggers: Vec::new(),
             remote_pickups: Vec::new(),
             pending_global_sounds: Vec::new(),
+            crafted_maps: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
@@ -928,6 +929,7 @@ impl Region {
             pending_triggers,
             remote_pickups,
             pending_global_sounds,
+            crafted_maps,
             dimension_requests,
             dimension_departures,
             sound_effects: _,
@@ -964,6 +966,7 @@ impl Region {
         self.pending_triggers.extend(pending_triggers);
         self.remote_pickups.extend(remote_pickups);
         self.pending_global_sounds.extend(pending_global_sounds);
+        self.crafted_maps.extend(crafted_maps);
         self.dimension_requests.extend(dimension_requests);
         self.dimension_departures.extend(dimension_departures);
         self.chunks

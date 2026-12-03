@@ -118,6 +118,7 @@ impl Write {
 /// 不能缓存的原因。一次触发可能同时占好几个。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Uncacheable {
+    MapData,
     Random,
     Entities,
     Time,
@@ -261,6 +262,7 @@ impl Record {
         } else {
             !self.uncacheable.contains(&Uncacheable::Random)
                 && !self.uncacheable.contains(&Uncacheable::Entities)
+                && !self.uncacheable.contains(&Uncacheable::MapData)
         }
     }
 }
@@ -2183,6 +2185,16 @@ impl Level for Recording<'_> {
         self.read(Some(pos), K_TICKER, (2_u8, value));
         self.guarded_read(ReadMethod::Ticker(1, pos), Some(pos), (2_u8, value));
         value
+    }
+
+    fn map_scale(&self, id: i32) -> Option<i8> {
+        self.uncacheable(Uncacheable::MapData);
+        self.level.map_scale(id)
+    }
+
+    fn process_crafted_map(&mut self, stack: &mut ItemStack) {
+        self.uncacheable(Uncacheable::MapData);
+        self.level.process_crafted_map(stack);
     }
 
     fn block_game_rules(&self) -> BlockGameRules {

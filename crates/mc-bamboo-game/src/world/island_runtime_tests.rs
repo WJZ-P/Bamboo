@@ -2314,6 +2314,11 @@ fn decode_map_packets(frames: &[Frame]) -> Vec<(i32, bool, u8)> {
 /// counter, and all maps plus `last_id.dat` survive save/reload.
 #[test]
 fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
+    use crate::container::{ContainerKind, entry_at};
+    use mc_bamboo_blocks::{
+        BlockState, TickPriority,
+        state::{FrontAndTop, ORIENTATION},
+    };
     use mc_bamboo_core::Hand;
     use mc_bamboo_data::items;
     use mc_bamboo_protocol::item::ItemStack;
@@ -2324,6 +2329,7 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
+        let mut crafted = Vec::new();
         let (id_a, id_b, center_a, center_b, colors_a, colors_b);
         {
             let mut scene = set_up(11, Harness::new_islands_with_save(2, &root, 2));
@@ -2389,7 +2395,7 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
             id_b = crate::map::stack_map_id(&stack_b).expect("Bob 拿到 map_id");
             assert_ne!(id_a, id_b, "两个岛创建的地图 ID 绝不能撞号");
             assert_eq!(
-                scene.server.world.master.global.maps().index.last_map_id,
+                scene.server.world.master.global.maps().index.last_map_id(),
                 1,
                 "全服 MapIndex 计到 1"
             );
@@ -2415,13 +2421,47 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
                 "地图 B 采到了非零地形颜色"
             );
 
+            let expected = [data_a.scaled().to_tag(), data_b.scaled().to_tag()];
+            let state = BlockState(blocks::CRAFTER).with(ORIENTATION, FrontAndTop::NorthUp);
+            let positions = [
+                at(scene.centers[0], 8, Y + 3, 8),
+                at(scene.centers[1], 8, Y + 3, 8),
+            ];
+            for ((client, id), pos) in [(&alice, id_a), (&bob, id_b)].into_iter().zip(positions) {
+                let region = scene.server.player_region(client);
+                let hopper = BlockPos::new(pos.x, pos.y, pos.z - 1);
+                assert!(region.chunks.set_block(pos, state.0));
+                assert!(region.chunks.set_block(hopper, blocks::HOPPER));
+                let slots = &mut entry_at(region, pos, ContainerKind::Crafter).slots;
+                slots.fill(ItemStack::new(items::PAPER, 1));
+                slots[4] = crate::map::make_filled_map(id);
+                region
+                    .block_ticks
+                    .schedule(pos, state.block_id(), 0, TickPriority::Normal);
+            }
+            scene.server.tick();
+            for ((client, pos), tag) in [&alice, &bob].into_iter().zip(positions).zip(expected) {
+                let region = scene.server.player_region(client);
+                let hopper = BlockPos::new(pos.x, pos.y, pos.z - 1);
+                let stack = &entry_at(region, hopper, ContainerKind::Hopper).slots[0];
+                let id = crate::map::stack_map_id(stack).expect("漏斗当刻收到了新地图");
+                assert!(id > id_a.max(id_b));
+                let store = scene.server.world.master.global.maps();
+                assert_eq!(store.get(id).expect("本刻已交回地图").to_tag(), tag);
+                crafted.push((id, tag));
+            }
+            assert_ne!(crafted[0].0, crafted[1].0);
+
             scene.server.shut_down();
         }
 
         // 重开同一个世界目录：last_id.dat 与两张地图的数据都要完整读回。
         let reopened = Harness::new_islands_with_save(2, &root, 2);
         let restored = reopened.world.master.global.maps();
-        assert_eq!(restored.index.last_map_id, 1);
+        assert_eq!(restored.index.last_map_id(), 3);
+        for (id, tag) in crafted {
+            assert_eq!(restored.get(id).expect("存档里的合成器地图").to_tag(), tag);
+        }
         let ra = restored.get(id_a).expect("存档读回地图 A");
         let rb = restored.get(id_b).expect("存档读回地图 B");
         assert_eq!((ra.center_x, ra.center_z), center_a);
@@ -2429,7 +2469,15 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
         assert_eq!(ra.colors, colors_a);
         assert_eq!(rb.colors, colors_b);
         assert_eq!(
-            reopened.world.islands.region.global.maps.index.last_map_id, 1,
+            reopened
+                .world
+                .islands
+                .region
+                .global
+                .maps
+                .index
+                .last_map_id(),
+            3,
             "重开后岛快照同步拿到全服地图表"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -2812,7 +2860,7 @@ fn multi_island_split_and_remerge_preserves_all_maps() {
         scene.server.tick();
 
         let maps = scene.server.world.master.global.maps();
-        assert_eq!(maps.index.last_map_id, 1);
+        assert_eq!(maps.index.last_map_id(), 1);
         assert_eq!(
             maps.get(0).expect("合岛后 map 0 仍在").colors,
             colors0_before_split,

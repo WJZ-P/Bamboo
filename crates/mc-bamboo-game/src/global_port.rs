@@ -142,6 +142,8 @@ pub(crate) enum GlobalEffect {
     /// Per-tick map delta (sampled pixels, stale frames, carrier markers) applied
     /// to the authoritative [`MapStore`] on the master.
     MapTick(crate::map::MapTickEffect),
+    /// 合成器已取好编号的地图，按出货顺序提交。 / Maps in crafter output order.
+    InsertMaps(Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>),
     /// 物品展示框按自身 `ServerEntity.tickCount % 10 == 0` 触发的地图广播。
     ///
     /// Framed-map 10-tick broadcast triggered by an item frame's `ServerEntity.tickCount`.
@@ -165,6 +167,7 @@ impl GlobalEffect {
         !matches!(
             self,
             Self::WanderingTraderData(_)
+                | Self::InsertMaps(_)
                 | Self::MapTick(_)
                 | Self::FramedMapTick(_)
                 | Self::Lodestones(_)
@@ -558,6 +561,14 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         }
         GlobalEffect::WanderingTraderData(data) => {
             global.set_wandering_trader_data(data);
+            global.publish(region);
+        }
+        GlobalEffect::InsertMaps(maps) => {
+            let store = global.maps_mut();
+            store.maps.extend(maps);
+            region
+                .crafted_maps
+                .retain(|(id, _)| store.get(*id).is_none());
             global.publish(region);
         }
         GlobalEffect::MapTick(effect) => {

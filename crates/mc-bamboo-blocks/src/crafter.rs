@@ -16,7 +16,10 @@
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{BlockAncestor, Recipe, RecipeType};
 use mc_bamboo_protocol::item::ItemStack;
-use mc_bamboo_recipes::{CraftingInput, RecipeInput, RecipeManager, assemble, remaining_items};
+use mc_bamboo_recipes::{
+    CraftingContext, CraftingInput, MapScaleLookup, NoMapLookup, RecipeInput, RecipeManager,
+    assemble, remaining_items,
+};
 
 use crate::{
     container::{Container, copy_with_count},
@@ -50,10 +53,15 @@ const PARTICLES_SHOOT: i32 = 2010;
 ///
 /// The result the nine slots would craft. Empty when the input or the recipe is empty.
 pub fn potential_result(slots: &[ItemStack]) -> ItemStack {
+    potential_result_with_maps(slots, NoMapLookup)
+}
+
+/// 用存档比例预览合成器结果。 / Preview the result using saved map scales.
+pub fn potential_result_with_maps(slots: &[ItemStack], maps: impl MapScaleLookup) -> ItemStack {
     let Some(input) = craft_input(slots) else {
         return ItemStack::empty();
     };
-    let Some(recipe) = find_recipe(&input) else {
+    let Some(recipe) = find_recipe(&input, maps) else {
         return ItemStack::empty();
     };
     assemble(recipe, input.slots())
@@ -75,11 +83,11 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     // 官方先 `getPotentialResults`，再 `assemble`。两步有一步是空的都只发 1050。
     //
     // Vanilla looks up the recipe, then `assemble`. Either step being empty only sends 1050.
-    let Some(recipe) = find_recipe(&input) else {
+    let Some(recipe) = find_recipe(&input, |id| world.level().map_scale(id)) else {
         world.level_event(SOUND_CRAFTER_FAIL, pos, 0);
         return;
     };
-    let Some(result) = assemble(recipe, input.slots()).filter(|stack| !stack.is_empty()) else {
+    let Some(mut result) = assemble(recipe, input.slots()).filter(|stack| !stack.is_empty()) else {
         world.level_event(SOUND_CRAFTER_FAIL, pos, 0);
         return;
     };
@@ -99,11 +107,9 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     // remove the block entity.
     world.set_crafter_crafting(pos, MAX_CRAFTING_TICKS);
     world.set_block(pos, state.with(CRAFTING, true), UPDATE_CLIENTS);
-    // `ItemStack.onCraftedBySystem` 只有地图会改物品（`MapItem.onCraftedPostProcess`）。
-    // 这里没有地图数据存储，那一步先不做。
-    //
-    // `onCraftedBySystem` only changes maps (`MapItem.onCraftedPostProcess`). There is no map
-    // data store, so that step is skipped.
+    if result.item == mc_bamboo_data::items::FILLED_MAP {
+        world.level_mut().process_crafted_map(&mut result);
+    }
     dispense_item(world, pos, result, front);
     for remainder in remaining_items(recipe, input.slots()) {
         if !remainder.is_empty() {
@@ -190,8 +196,12 @@ pub fn spawn_dispensed_item(world: &mut World, pos: BlockPos, stack: &ItemStack,
     );
 }
 
-fn find_recipe(input: &CraftingInput) -> Option<&'static Recipe> {
-    RecipeManager::global().get_recipe_for(RecipeType::Crafting, input, None)
+fn find_recipe(input: &CraftingInput, maps: impl MapScaleLookup) -> Option<&'static Recipe> {
+    RecipeManager::global().get_recipe_for(
+        RecipeType::Crafting,
+        &CraftingContext::new(input, maps),
+        None,
+    )
 }
 
 fn craft_input(slots: &[ItemStack]) -> Option<CraftingInput> {

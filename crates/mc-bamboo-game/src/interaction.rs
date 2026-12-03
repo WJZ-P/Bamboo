@@ -122,6 +122,7 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
     let cached = region.redstone_cache.config().enabled;
     let mut first = true;
     loop {
+        let prior = region.crafted_maps.len();
         let (outcome, stop) = {
             let (mut level, ticks, cache) = region.block_level_with_cache();
             let cache = cached.then_some(cache);
@@ -131,6 +132,10 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
                 mc_bamboo_blocks::resume_due_ticks(&mut level, ticks, now, cache)
             }
         };
+        if region.crafted_maps.len() > prior {
+            let maps = region.crafted_maps[prior..].to_vec();
+            port.submit(region, crate::global_port::GlobalEffect::InsertMaps(maps));
+        }
         send_effects(region, None, &outcome.effects);
         let Some(due) = stop else {
             return;

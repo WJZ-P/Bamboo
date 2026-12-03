@@ -42,6 +42,7 @@ fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
 
 /// 一次方块操作借用的 [`Region`](crate::region::Region) 字段。
 pub(crate) struct RegionLevel<'a> {
+    pub(crate) crafted_maps: &'a mut Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
     /// 这个岛持有的龙战的快照（`ServerLevel.getDragonFight()`），没有时 `None`。
     ///
     /// The snapshot of the dragon fight this island holds.
@@ -306,7 +307,33 @@ mod player_table;
 
 pub(crate) use player_table::PlayerTable;
 
+impl RegionLevel<'_> {
+    fn saved_map(&self, id: i32) -> Option<&crate::map::MapItemSavedData> {
+        self.crafted_maps
+            .iter()
+            .rev()
+            .find(|(key, _)| *key == id)
+            .map(|(_, map)| map.as_ref())
+            .or_else(|| self.loot_global.maps.get(id))
+    }
+}
+
 impl Level for RegionLevel<'_> {
+    fn map_scale(&self, id: i32) -> Option<i8> {
+        self.saved_map(id).map(|map| map.scale)
+    }
+
+    fn process_crafted_map(&mut self, stack: &mut mc_bamboo_protocol::item::ItemStack) {
+        if let Some((id, mut data)) =
+            crate::map::prepare_crafted_map(stack, &self.loot_global.maps.index, |id| {
+                self.saved_map(id)
+            })
+        {
+            data.dirty = true;
+            self.crafted_maps.push((id, std::sync::Arc::new(data)));
+        }
+    }
+
     fn push_players(
         &mut self,
     ) -> Option<&mut dyn mc_bamboo_blocks::world::block_push::PushPlayers> {

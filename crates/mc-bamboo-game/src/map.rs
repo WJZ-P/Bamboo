@@ -10,7 +10,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicI32, Ordering},
+    },
 };
 
 use mc_bamboo_blocks::{
@@ -1253,48 +1256,66 @@ fn clamp_map_coordinate(value: f32) -> i8 {
 ///
 /// Official `MapIndex`: monotonically increasing map ID allocator stored in
 /// `data/minecraft/maps/last_id.dat`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MapIndex {
-    pub last_map_id: i32,
-    pub dirty: bool,
+#[derive(Debug, Clone)]
+pub struct MapIndex(Arc<MapCounter>);
+
+#[derive(Debug)]
+struct MapCounter {
+    last_map_id: AtomicI32,
+    dirty: AtomicBool,
 }
+
+impl PartialEq for MapIndex {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+            || (self.last_map_id(), self.is_dirty()) == (other.last_map_id(), other.is_dirty())
+    }
+}
+
+impl Eq for MapIndex {}
 
 impl Default for MapIndex {
     fn default() -> Self {
-        Self {
-            last_map_id: NO_MAP_ID,
-            dirty: false,
-        }
+        Self::new(NO_MAP_ID)
     }
 }
 
 impl MapIndex {
+    /// 从存盘的最后编号继续分配。 / Start allocating after the saved index.
     pub fn new(last_map_id: i32) -> Self {
-        Self {
-            last_map_id,
-            dirty: false,
-        }
+        Self(Arc::new(MapCounter {
+            last_map_id: AtomicI32::new(last_map_id),
+            dirty: AtomicBool::new(false),
+        }))
     }
 
-    /// 官方 `MapIndex.getNextMapId()`：`++lastMapId` 并标脏。
-    pub fn next_map_id(&mut self) -> i32 {
-        self.last_map_id = self.last_map_id.wrapping_add(1);
-        self.dirty = true;
-        self.last_map_id
+    /// 最近一次分配的编号。 / The last allocated map ID.
+    pub fn last_map_id(&self) -> i32 {
+        self.0.last_map_id.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.0.dirty.load(Ordering::Relaxed)
+    }
+
+    /// 主控与岛快照共享编号。同刻跨岛取号的先后由调度决定，地图内容经岛交回发布。
+    /// The master and island snapshots share this sequence. Scheduling orders simultaneous
+    /// allocations across islands; map contents are published separately at hand-back.
+    pub fn next_map_id(&self) -> i32 {
+        let old = self.0.last_map_id.fetch_add(1, Ordering::Relaxed);
+        self.0.dirty.store(true, Ordering::Relaxed);
+        old.wrapping_add(1)
     }
 
     /// 编成官方 `MapIndex.CODEC` 的 `data` 复合标签。
     pub fn to_tag(&self) -> Tag {
-        Tag::Compound(vec![("map".to_owned(), Tag::Int(self.last_map_id))])
+        Tag::Compound(vec![("map".to_owned(), Tag::Int(self.last_map_id()))])
     }
 
     /// 从官方 `MapIndex.CODEC` 的 `data` 复合标签解码（缺字段用 `-1`）。
     pub fn from_tag(tag: &Tag) -> Self {
         let last_map_id = get_int(tag, "map").unwrap_or(NO_MAP_ID);
-        Self {
-            last_map_id,
-            dirty: false,
-        }
+        Self::new(last_map_id)
     }
 }
 
@@ -1545,16 +1566,24 @@ pub(crate) fn use_empty_map(
 /// using the server [`MapStore`], allocate a new `map_id` with `locked()` or
 /// `scaled()` data.
 pub fn on_crafted_post_process(stack: &mut ItemStack, maps: &mut MapStore) {
-    if stack.is_empty() || !is_map_item(stack.item) {
-        return;
+    if let Some((id, data)) = prepare_crafted_map(stack, &maps.index, |id| maps.get(id)) {
+        maps.insert(id, data);
     }
-    let Ok(mut patch) = ComponentPatch::from_opaque(stack) else {
-        return;
-    };
+}
+
+pub(crate) fn prepare_crafted_map<'a>(
+    stack: &mut ItemStack,
+    index: &MapIndex,
+    lookup: impl Fn(i32) -> Option<&'a MapItemSavedData>,
+) -> Option<(i32, MapItemSavedData)> {
+    if stack.is_empty() || !is_map_item(stack.item) {
+        return None;
+    }
+    let mut patch = ComponentPatch::from_opaque(stack).ok()?;
     let Some(ComponentValue::MapPostProcessing(kind)) =
         defaults::resolve(stack.item, &patch, kinds::MAP_POST_PROCESSING).cloned()
     else {
-        return;
+        return None;
     };
     if defaults::of_item(stack.item)
         .get(kinds::MAP_POST_PROCESSING)
@@ -1567,30 +1596,26 @@ pub fn on_crafted_post_process(stack: &mut ItemStack, maps: &mut MapStore) {
     let (added, removed) = patch.to_opaque();
     stack.added = added;
     stack.removed = removed;
-    let Some(old_id) = stack_map_id(stack) else {
-        return;
-    };
+    let old_id = stack_map_id(stack)?;
     let next_data = match kind {
-        0 => maps.get(old_id).map(MapItemSavedData::locked),
-        1 => maps.get(old_id).map(MapItemSavedData::scaled),
+        0 => lookup(old_id).map(MapItemSavedData::locked),
+        1 => lookup(old_id).map(MapItemSavedData::scaled),
         _ => None,
     };
-    if let Some(data) = next_data {
-        let new_id = maps.next_map_id();
-        maps.insert(new_id, data);
-        if defaults::of_item(stack.item).get(kinds::MAP_ID) == Some(&ComponentValue::MapId(new_id))
-        {
-            patch.remove(kinds::MAP_ID);
-        } else {
-            patch.put(
-                kinds::MAP_ID,
-                PatchEntry::Set(ComponentValue::MapId(new_id)),
-            );
-        }
-        let (added, removed) = patch.to_opaque();
-        stack.added = added;
-        stack.removed = removed;
+    let data = next_data?;
+    let new_id = index.next_map_id();
+    if defaults::of_item(stack.item).get(kinds::MAP_ID) == Some(&ComponentValue::MapId(new_id)) {
+        patch.remove(kinds::MAP_ID);
+    } else {
+        patch.put(
+            kinds::MAP_ID,
+            PatchEntry::Set(ComponentValue::MapId(new_id)),
+        );
     }
+    let (added, removed) = patch.to_opaque();
+    stack.added = added;
+    stack.removed = removed;
+    Some((new_id, data))
 }
 
 /// 官方 `MapItem.useOn(UseOnContext)`：手持已填充地图右键旗帜时切换旗帜标记。
@@ -2465,14 +2490,45 @@ mod tests {
     }
 
     #[test]
+    fn pending_crafter_maps_can_be_scaled_again_before_handback() {
+        use mc_bamboo_blocks::Level;
+        let mut region = Region::new(2, 20, false);
+        let store = Arc::make_mut(&mut region.global.maps);
+        let source = store.next_map_id();
+        let data =
+            MapItemSavedData::create_fresh(-129., 383., 0, true, false, "minecraft:overworld");
+        store.insert(source, data.clone());
+        let mut stack = make_filled_map(source);
+        let (mut level, _) = region.block_level();
+        for expected_scale in 1..=2 {
+            let mut patch = ComponentPatch::from_opaque(&stack).unwrap();
+            patch.put(
+                kinds::MAP_POST_PROCESSING,
+                PatchEntry::Set(ComponentValue::MapPostProcessing(1)),
+            );
+            (stack.added, stack.removed) = patch.to_opaque();
+            level.process_crafted_map(&mut stack);
+            let id = stack_map_id(&stack).unwrap();
+            assert_eq!(id, i32::from(expected_scale));
+            assert_eq!(level.map_scale(id), Some(expected_scale));
+        }
+        assert_eq!(
+            region.crafted_maps[1].1.to_tag(),
+            data.scaled().scaled().to_tag()
+        );
+        assert_eq!(region.global.maps.index.last_map_id(), 2);
+        assert!(region.global.maps.get(2).is_none());
+    }
+
+    #[test]
     fn map_index_starts_at_zero_and_round_trips() {
-        let mut idx = MapIndex::default();
-        assert_eq!(idx.last_map_id, -1);
+        let idx = MapIndex::default();
+        assert_eq!(idx.last_map_id(), -1);
         assert_eq!(idx.next_map_id(), 0);
         assert_eq!(idx.next_map_id(), 1);
         let tag = idx.to_tag();
         let restored = MapIndex::from_tag(&tag);
-        assert_eq!(restored.last_map_id, 1);
+        assert_eq!(restored.last_map_id(), 1);
     }
 
     #[test]
@@ -2608,7 +2664,7 @@ mod tests {
         assert_eq!(held.item, items::FILLED_MAP);
         assert_eq!(held.count, 1);
         assert_eq!(stack_map_id(held), Some(0));
-        assert_eq!(region.global.maps.index.last_map_id, 0);
+        assert_eq!(region.global.maps.index.last_map_id(), 0);
         let data0 = region.global.maps.get(0).expect("map 0 created");
         assert_eq!((data0.center_x, data0.center_z, data0.scale), (0, 0, 0));
         assert!(data0.tracking_position);
