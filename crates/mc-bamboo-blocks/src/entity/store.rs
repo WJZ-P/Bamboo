@@ -2400,6 +2400,17 @@ impl EntityStore {
         self.slots.iter().flatten().any(matches) || self.pending.iter().any(matches)
     }
 
+    pub(crate) fn contains_summoned_uuid(
+        &self,
+        uuids: &std::collections::HashSet<[u8; 16]>,
+    ) -> bool {
+        self.slots.iter().flatten().chain(&self.pending).any(|row| {
+            !row.public.removed
+                && crate::archive::entity::persistent_uuid(&row.public.kind)
+                    .is_some_and(|uuid| uuids.contains(&uuid))
+        })
+    }
+
     /// 从 [`EntityRow`] 直接生成，给命令落地时串行分配 ID 用。
     pub fn spawn_row(&mut self, mut row: EntityRow) -> EntityUid {
         let uid = self

@@ -42,28 +42,36 @@ pub fn entity_uuid(id: i32) -> u128 {
 /// The UUID in a row's public data: `read_mob` loads the saved `UUID` into
 /// `MobPublic.uuid`, which `RootVehicle/Attach` matches on rejoin.
 pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
-    match &row.public.kind {
-        crate::entity::KindPublic::Mob(mob) => mob.uuid,
-        crate::entity::KindPublic::Boat(boat) => boat
-            .saved_uuid
-            .unwrap_or_else(|| entity_uuid(row.public.uid).to_be_bytes()),
-        crate::entity::KindPublic::Arrow(arrow) => arrow.uuid,
-        crate::entity::KindPublic::LlamaSpit(spit) => spit.uuid,
-        crate::entity::KindPublic::ShulkerBullet(bullet) => bullet.uuid,
-        crate::entity::KindPublic::Egg(egg) => egg.uuid,
-        crate::entity::KindPublic::SplashPotion(potion) => potion.uuid,
-        crate::entity::KindPublic::AreaEffectCloud(cloud) => cloud.uuid,
-        crate::entity::KindPublic::SmallFireball(fireball) => fireball.uuid,
-        crate::entity::KindPublic::LargeFireball(fireball) => fireball.uuid,
-        crate::entity::KindPublic::FireworkRocket(firework) => firework.uuid,
-        crate::entity::KindPublic::FishingHook(hook) => hook.uuid,
-        crate::entity::KindPublic::Painting(painting) => painting.uuid,
-        crate::entity::KindPublic::ItemFrame(frame) => frame.uuid,
-        crate::entity::KindPublic::EyeOfEnder(eye) => eye.uuid,
-        crate::entity::KindPublic::Decor(decor) => decor.base.uuid,
-        crate::entity::KindPublic::Cushion(cushion) => cushion.base.uuid,
-        _ => entity_uuid(row.public.uid).to_be_bytes(),
-    }
+    persistent_uuid(&row.public.kind).unwrap_or_else(|| entity_uuid(row.public.uid).to_be_bytes())
+}
+
+/// 公开视图中的持久 UUID。
+/// UUID retained by this entity model.
+pub fn persistent_uuid(kind: &crate::entity::KindPublic) -> Option<[u8; 16]> {
+    use crate::entity::KindPublic::*;
+    Some(match kind {
+        Boat(e) => return e.saved_uuid,
+        Mob(e) => e.uuid,
+        Arrow(e) => e.uuid,
+        LlamaSpit(e) => e.uuid,
+        ShulkerBullet(e) => e.uuid,
+        Egg(e) => e.uuid,
+        SplashPotion(e) => e.uuid,
+        AreaEffectCloud(e) => e.uuid,
+        SmallFireball(e) => e.uuid,
+        LargeFireball(e) => e.uuid,
+        WitherSkull(e) => e.uuid,
+        DragonFireball(e) => e.uuid,
+        EndCrystal(e) => e.uuid,
+        FireworkRocket(e) => e.uuid,
+        Painting(e) => e.uuid,
+        ItemFrame(e) => e.uuid,
+        EyeOfEnder(e) => e.uuid,
+        FishingHook(e) => e.uuid,
+        Decor(e) => e.base.uuid,
+        Cushion(e) => e.base.uuid,
+        _ => return None,
+    })
 }
 
 /// `UUIDUtil.CODEC` = `int[4]`（高位 32 位、低位 32 位、……）。
@@ -187,30 +195,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     ) || base.is_some_and(|base| base.invulnerable);
     put(&mut out, "Invulnerable", Tag::Byte(i8::from(invulnerable)));
     put(&mut out, "PortalCooldown", Tag::Int(state.portal_cooldown));
-    let uuid = match &public.kind {
-        crate::entity::KindPublic::Arrow(arrow) => uuid_tag(&arrow.uuid),
-        crate::entity::KindPublic::LlamaSpit(spit) => uuid_tag(&spit.uuid),
-        crate::entity::KindPublic::Egg(egg) => uuid_tag(&egg.uuid),
-        crate::entity::KindPublic::SplashPotion(potion) => uuid_tag(&potion.uuid),
-        crate::entity::KindPublic::AreaEffectCloud(cloud) => uuid_tag(&cloud.uuid),
-        crate::entity::KindPublic::SmallFireball(fireball) => uuid_tag(&fireball.uuid),
-        crate::entity::KindPublic::LargeFireball(fireball) => uuid_tag(&fireball.uuid),
-        crate::entity::KindPublic::WitherSkull(skull) => uuid_tag(&skull.uuid),
-        crate::entity::KindPublic::DragonFireball(fireball) => uuid_tag(&fireball.uuid),
-        crate::entity::KindPublic::ShulkerBullet(bullet) => uuid_tag(&bullet.uuid),
-        crate::entity::KindPublic::FireworkRocket(firework) => uuid_tag(&firework.uuid),
-        crate::entity::KindPublic::Painting(painting) => uuid_tag(&painting.uuid),
-        crate::entity::KindPublic::ItemFrame(frame) => uuid_tag(&frame.uuid),
-        crate::entity::KindPublic::EyeOfEnder(eye) => uuid_tag(&eye.uuid),
-        crate::entity::KindPublic::EndCrystal(crystal) => uuid_tag(&crystal.uuid),
-        crate::entity::KindPublic::Decor(decor) => uuid_tag(&decor.base.uuid),
-        crate::entity::KindPublic::Cushion(cushion) => uuid_tag(&cushion.base.uuid),
-        crate::entity::KindPublic::Boat(boat) if let Some(uuid) = &boat.saved_uuid => {
-            uuid_tag(uuid)
-        }
-        _ => entity_uuid_tag(public.uid),
-    };
-    put(&mut out, "UUID", uuid);
+    put(&mut out, "UUID", uuid_tag(&entity_uuid_of(row)));
     if let Some(base) = base {
         decor::write_base_optional(base, &mut out);
     }
@@ -434,7 +419,11 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             let crate::entity::KindState::WindCharge(saved) = &state.kind else {
                 return Err(Error::new("mismatched wind charge entity halves"));
             };
-            put(&mut out, "acceleration_power", Tag::Double(0.0));
+            put(
+                &mut out,
+                "acceleration_power",
+                Tag::Double(saved.acceleration_power),
+            );
             if let Some(uuid) = saved.owner_uuid {
                 put(&mut out, "Owner", uuid_tag(&uuid));
             }
@@ -457,7 +446,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             put(
                 &mut out,
                 "acceleration_power",
-                Tag::Double(crate::entity::dragon_fireball::ACCELERATION_POWER),
+                Tag::Double(saved.acceleration_power),
             );
             if let Some(uuid) = saved.owner_uuid {
                 put(&mut out, "Owner", uuid_tag(&uuid));
@@ -480,7 +469,11 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             // `WitherSkull.addAdditionalSaveData`: `dangerous`, then the parent's
             // `acceleration_power` / `Owner` / `LeftOwner` / `HasBeenShot`.
             put(&mut out, "dangerous", Tag::Byte(i8::from(skull.dangerous)));
-            put(&mut out, "acceleration_power", Tag::Double(0.0));
+            put(
+                &mut out,
+                "acceleration_power",
+                Tag::Double(saved.acceleration_power),
+            );
             if let Some(uuid) = saved.owner_uuid {
                 put(&mut out, "Owner", uuid_tag(&uuid));
             }
@@ -603,6 +596,16 @@ pub fn passenger_uids(kind: &crate::entity::KindPublic) -> &[EntityUid] {
     }
 }
 
+pub(crate) fn passenger_uids_mut(kind: &mut EntityKind) -> Option<&mut Vec<EntityUid>> {
+    match kind {
+        EntityKind::Mob(m) => Some(&mut m.passengers),
+        EntityKind::Boat(b) => Some(&mut b.passengers),
+        EntityKind::Minecart(c) => Some(&mut c.passengers),
+        EntityKind::Cushion(c) => Some(&mut c.passengers),
+        _ => None,
+    }
+}
+
 /// `Passengers` 嵌套的最大深度。官方读档也递归，但盘上的坏数据不能把栈打穿。
 ///
 /// Maximum nesting depth of `Passengers`. Vanilla recurses too, but corrupt
@@ -718,24 +721,104 @@ fn read_tree(tag: &Tag, next: &mut EntityUid, depth: usize) -> Result<Option<Vec
             // 两边的关系直接建立，不看冷却和乘客数。
             sub[0].public.vehicle = Some(uid);
             sub[0].state.boarding_cooldown = 0;
-            match &mut entity.kind {
-                crate::entity::EntityKind::Boat(boat) => {
-                    crate::entity::riding::add_passenger(&mut boat.passengers, child_id, false);
-                }
-                crate::entity::EntityKind::Minecart(cart) => {
-                    crate::entity::riding::add_passenger(&mut cart.passengers, child_id, false);
-                }
-                _ => {
-                    entity.with_mob(|_, mob| {
-                        crate::entity::riding::add_passenger(&mut mob.passengers, child_id, false);
-                    });
-                }
+            if let Some(passengers) = passenger_uids_mut(&mut entity.kind) {
+                crate::entity::riding::add_passenger(passengers, child_id, false);
             }
             out.extend(sub);
         }
     }
     out.insert(0, entity.split());
     Ok(Some(out))
+}
+
+pub(crate) fn persistent_uuid_mut(kind: &mut EntityKind) -> Option<&mut [u8; 16]> {
+    Some(match kind {
+        EntityKind::Boat(boat) => return boat.saved_uuid.as_mut(),
+        EntityKind::Mob(e) => &mut e.uuid,
+        EntityKind::Arrow(e) => &mut e.uuid,
+        EntityKind::LlamaSpit(e) => &mut e.uuid,
+        EntityKind::ShulkerBullet(e) => &mut e.uuid,
+        EntityKind::Egg(e) => &mut e.uuid,
+        EntityKind::SplashPotion(e) => &mut e.uuid,
+        EntityKind::AreaEffectCloud(e) => &mut e.uuid,
+        EntityKind::SmallFireball(e) => &mut e.uuid,
+        EntityKind::LargeFireball(e) => &mut e.core.uuid,
+        EntityKind::WitherSkull(e) => &mut e.uuid,
+        EntityKind::DragonFireball(e) => &mut e.uuid,
+        EntityKind::EndCrystal(e) => &mut e.uuid,
+        EntityKind::FireworkRocket(e) => &mut e.uuid,
+        EntityKind::Painting(e) => &mut e.uuid,
+        EntityKind::ItemFrame(e) => &mut e.uuid,
+        EntityKind::EyeOfEnder(e) => &mut e.uuid,
+        EntityKind::Decor(e) => &mut std::sync::Arc::make_mut(e).base.uuid,
+        EntityKind::Cushion(e) => &mut e.base.uuid,
+        _ => return None,
+    })
+}
+
+/// 命令在构造器之后回读数据，再用命令坐标定位。
+/// Load command data after constructor initialization and snap to the command position.
+pub(crate) fn prepare_nonmob(
+    world: &mut crate::World,
+    tag: &Tag,
+    pos: Vec3,
+) -> Result<Option<Entity>> {
+    let Some(row) = read_entity(tag, 0)? else {
+        return Ok(None);
+    };
+    let loaded = row.into_entity();
+    if ![loaded.position.x, loaded.position.y, loaded.position.z]
+        .iter()
+        .all(|v| v.is_finite())
+        || !tag::vec2(tag, "Rotation", [0.; 2])
+            .iter()
+            .all(|r| r.is_finite())
+    {
+        return Err(Error::new("invalid entity position or rotation"));
+    }
+    let yaw = loaded.y_rot;
+    let delta = loaded.delta;
+    let mut entity = world.prepare_entity(loaded);
+    entity.y_rot = yaw;
+    let clip = |v: f64| if v.abs() > 10.0 { 0.0 } else { v };
+    entity.delta = Vec3::new(clip(delta.x), clip(delta.y), clip(delta.z));
+    entity.position = pos;
+    let cell = BlockPos::containing(pos);
+    match &mut entity.kind {
+        EntityKind::Item(item) if item.stack.is_empty() => entity.discard(),
+        EntityKind::Painting(p) => {
+            p.pos = cell;
+            crate::entity::hanging::recalculate_painting(&mut entity);
+        }
+        EntityKind::ItemFrame(p) => {
+            p.pos = cell;
+            crate::entity::hanging::recalculate_item_frame(&mut entity);
+        }
+        EntityKind::LeashKnot(p) => {
+            p.pos = cell;
+            entity.position = crate::entity::leash_knot::knot_position(cell);
+        }
+        EntityKind::Cushion(p) => {
+            p.pos = cell;
+        }
+        _ => {}
+    }
+    entity.old_position = entity.position;
+    match &mut entity.kind {
+        EntityKind::Boat(boat) => {
+            boat.saved_uuid = Some(crate::entity::mob::insecure_uuid(&mut entity.random))
+        }
+        EntityKind::WitherSkull(skull) => {
+            skull.uuid = crate::entity::mob::insecure_uuid(&mut entity.random)
+        }
+        _ => {}
+    }
+    if let Some(saved) = arrow::uuid_from(tag, "UUID")
+        && let Some(uuid) = persistent_uuid_mut(&mut entity.kind)
+    {
+        *uuid = saved;
+    }
+    Ok(Some(entity))
 }
 
 /// 官方 `EntityType.loadEntityRecursive` 的单实体版本（不含 `Passengers`）。
@@ -844,6 +927,29 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     explosion_power,
                 }))
             }
+            "minecraft:dragon_fireball" => EntityKind::DragonFireball(Box::new(
+                crate::entity::dragon_fireball::DragonFireball {
+                    uuid: arrow::uuid_from(tag, "UUID").unwrap_or_default(),
+                    owner_uuid: arrow::uuid_from(tag, "Owner"),
+                    pitch: rotation[1],
+                    left_owner: tag::bool_or(tag, "LeftOwner", false),
+                    has_been_shot: tag::bool_or(tag, "HasBeenShot", false),
+                    acceleration_power: tag::double_or(tag, "acceleration_power", 0.1),
+                    ..Default::default()
+                },
+            )),
+            "minecraft:wither_skull" => {
+                EntityKind::WitherSkull(Box::new(crate::entity::wither_skull::WitherSkull {
+                    uuid: arrow::uuid_from(tag, "UUID").unwrap_or_default(),
+                    owner_uuid: arrow::uuid_from(tag, "Owner"),
+                    pitch: rotation[1],
+                    left_owner: tag::bool_or(tag, "LeftOwner", false),
+                    has_been_shot: tag::bool_or(tag, "HasBeenShot", false),
+                    dangerous: tag::bool_or(tag, "dangerous", false),
+                    acceleration_power: tag::double_or(tag, "acceleration_power", 0.1),
+                    ..Default::default()
+                }))
+            }
             "minecraft:falling_block" => {
                 let block = match tag::field(tag, "BlockState") {
                     Some(value) => tag::decode_block_state(value)?,
@@ -883,9 +989,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             }),
             "minecraft:item" => {
                 let stack = match tag::field(tag, "Item") {
-                    Some(value) => {
-                        slots::decode_item(value).map_err(|error| Error::new(error.to_string()))?
-                    }
+                    Some(value) => slots::decode_item(value).unwrap_or_else(|_| ItemStack::empty()),
                     None => ItemStack::empty(),
                 };
                 EntityKind::Item(GroundItem {
@@ -913,6 +1017,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 };
                 EntityKind::WindCharge(Box::new(crate::entity::wind_charge::WindCharge {
                     uuid: arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]),
+                    acceleration_power: tag::double_or(tag, "acceleration_power", 0.1),
                     variant,
                     owner_uuid: arrow::uuid_from(tag, "Owner"),
                     pitch: rotation[1],

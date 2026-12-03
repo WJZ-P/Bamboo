@@ -515,14 +515,8 @@ fn player_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
 pub(super) fn entity_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
     let bytes = uuid.as_bytes();
     region.entities.iter_public().find_map(|public| {
-        let archive = match &public.kind {
-            // 生物的存档 `UUID` 和网络层的 UUID 是同一份。
-            // A mob's archive `UUID` is the same as its network UUID.
-            mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.uuid,
-            // 其它实体的网络 UUID 由实体表按 ID 派生。
-            // Other entities derive their network UUID from the entity id.
-            _ => mc_bamboo_blocks::archive::entity_uuid(public.uid).to_be_bytes(),
-        };
+        let archive = mc_bamboo_blocks::archive::entity::persistent_uuid(&public.kind)
+            .unwrap_or_else(|| mc_bamboo_blocks::archive::entity_uuid(public.uid).to_be_bytes());
         (&archive == bytes).then_some(Target::World(public.uid))
     })
 }

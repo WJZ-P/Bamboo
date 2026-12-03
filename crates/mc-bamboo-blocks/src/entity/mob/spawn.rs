@@ -81,6 +81,8 @@ pub enum SummonError {
     Failed(String),
     /// `commands.summon.failed.uuid`。
     DuplicateUuid,
+    /// `commands.summon.failed.peaceful`。
+    Peaceful,
 }
 
 /// `AgeableMob.AgeableMobGroupData`：一组自然生成的动物共享的组计数和幼年概率。
@@ -251,11 +253,7 @@ pub fn summon_mob(
     let tag = Tag::Compound(entries);
     // 构造（ID、种子、UUID、朝向）→ `load` → `snapTo(pos, yRot, xRot)`。
     // Construct, load, then snap to the target with the loaded rotation.
-    let mut entity = world.prepare_entity(Entity::by_mob_type(kind, Vec3::default()));
-    nbt::load_into(&mut entity, &tag).map_err(|error| SummonError::Failed(error.0))?;
-    let x_rot = entity.kind.mob().map_or(0.0, |mob| mob.x_rot);
-    let y_rot = entity.y_rot;
-    snap_to(&mut entity, pos, y_rot, x_rot);
+    let mut entity = prepare_summoned_mob(world, kind, pos, &tag)?;
     if randomize {
         finalize_spawn(world, kind, &mut entity, SpawnReason::Command);
     }
@@ -266,6 +264,126 @@ pub fn summon_mob(
     let uid = world.add_prepared_entity(entity);
     world.finish_jockeys(uid);
     Ok(uid)
+}
+
+fn prepare_summoned_mob(
+    world: &mut World,
+    kind: MobType,
+    pos: Vec3,
+    tag: &Tag,
+) -> Result<Entity, SummonError> {
+    let mut entity = world.prepare_entity(Entity::by_mob_type(kind, Vec3::default()));
+    nbt::load_into(&mut entity, tag).map_err(|error| SummonError::Failed(error.0))?;
+    let x_rot = entity.kind.mob().map_or(0.0, |mob| mob.x_rot);
+    let y_rot = entity.y_rot;
+    snap_to(&mut entity, pos, y_rot, x_rot);
+    Ok(entity)
+}
+
+/// 命令召唤树。所有可挂载的成员先构造、定位、检查 UUID，再一起加入世界。
+/// Build and position supported passengers and check their identities before adding the tree.
+pub fn summon_entity(
+    world: &mut World,
+    name: &str,
+    pos: Vec3,
+    nbt: Option<&Tag>,
+) -> Result<EntityUid, SummonError> {
+    use crate::archive::{
+        entity::{passenger_uids_mut, prepare_nonmob},
+        tag,
+    };
+    if !is_in_spawnable_bounds(BlockPos::containing(pos)) {
+        return Err(SummonError::InvalidPosition);
+    }
+    if world.difficulty_id() == 0
+        && MobType::by_name(name).is_some_and(|kind| !kind.allowed_in_peaceful())
+    {
+        return Err(SummonError::Peaceful);
+    }
+    let empty = Tag::Compound(Vec::new());
+    let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty))];
+    let mut built: Vec<(Entity, bool)> = Vec::new();
+    let mut identities = std::collections::HashSet::new();
+    while let Some((parent, name, input)) = pending.pop() {
+        let name = if name.contains(':') {
+            std::borrow::Cow::Borrowed(name)
+        } else {
+            std::borrow::Cow::Owned(format!("minecraft:{name}"))
+        };
+        let Tag::Compound(fields) = input else {
+            continue;
+        };
+        let mut single: Vec<_> = fields
+            .iter()
+            .filter(|(k, _)| k != "Passengers" && k != "id")
+            .cloned()
+            .collect();
+        single.push(("id".into(), Tag::String(name.to_string())));
+        let tag = Tag::Compound(single);
+        let result = if let Some(kind) = MobType::by_name(&name) {
+            prepare_summoned_mob(world, kind, pos, &tag).map(Some)
+        } else {
+            prepare_nonmob(world, &tag, pos).map_err(|e| SummonError::Failed(e.0))
+        };
+        let mut entity = match result {
+            Ok(Some(e)) => e,
+            _ if parent.is_some() => continue,
+            Err(error) => return Err(error),
+            _ => return Err(SummonError::Failed(name.into_owned())),
+        };
+        if parent.is_none()
+            && nbt.is_none()
+            && let Some(kind) = entity.kind.mob().map(|m| m.mob_type)
+        {
+            finalize_spawn(world, kind, &mut entity, SpawnReason::Command);
+        }
+        let fresh = crate::archive::entity::persistent_uuid_mut(&mut entity.kind)
+            .is_none_or(|uuid| identities.insert(*uuid));
+        if let Some(parent) = parent {
+            let (vehicle, present) = &mut built[parent];
+            if fresh
+                && *present
+                && let Some(ids) = passenger_uids_mut(&mut vehicle.kind)
+            {
+                ids.push(entity.id);
+                entity.vehicle = Some(vehicle.id);
+            }
+        }
+        if passenger_uids_mut(&mut entity.kind).is_some()
+            && let Some(Tag::List(children)) = tag::field(input, "Passengers")
+        {
+            for child in children.iter().rev() {
+                if let Some(id) = tag::string_or(child, "id") {
+                    pending.push((Some(built.len()), id, child));
+                }
+            }
+        }
+        built.push((entity, fresh));
+    }
+    if !identities.is_empty()
+        && (world
+            .level()
+            .entities_table()
+            .contains_summoned_uuid(&identities)
+            || world
+                .player_views()
+                .iter()
+                .any(|p| p.uuid.is_some_and(|uuid| identities.contains(&uuid))))
+    {
+        return Err(SummonError::DuplicateUuid);
+    }
+    let root = built
+        .first()
+        .ok_or_else(|| SummonError::Failed(name.to_owned()))?
+        .0
+        .id;
+    for (entity, fresh) in built {
+        if fresh && !entity.removed {
+            world.add_prepared_entity(entity);
+        }
+    }
+    world.finish_jockeys(root);
+    Ok(root)
 }
 
 /// `SpawnEggItem.useOn` 走到 `EntityType.spawn(level, stack, player, pos, SPAWN_ITEM_USE,

@@ -320,6 +320,10 @@ public final class ExecuteOracle {
         // positioned over / summon
         "execute positioned over world_surface run setblock 4 -60 6 stone",
         "execute positioned over motion_blocking run setblock 4 -60 6 stone",
+        "execute summon minecraft:oak_boat if entity @s[type=oak_boat] run setblock 4 -60 6 stone",
+        "execute summon minecraft:chest_minecart at @s run setblock 4 -60 6 stone",
+        "execute summon minecraft:wither_skull if entity @s[type=wither_skull] run setblock 4 -60 6 stone",
+        "summon oak_boat 4 -60 6 {Passengers:[{id:'minecraft:cow',Passengers:[{id:'minecraft:sheep'}]}]} ;; execute as @e[type=sheep] on vehicle on vehicle if entity @s[type=oak_boat] run setblock 4 -60 6 stone",
         "execute summon minecraft:cow run setblock 4 -60 6 stone",
         "execute summon minecraft:pig at @s run setblock 4 -60 6 stone",
         "setblock 2 -58 2 stone strict ;; setblock 2 -57 2 water strict ;; execute positioned 2 500 2 positioned over ocean_floor if block ~ ~-1 ~ stone run setblock 4 -60 6 stone",
@@ -990,7 +994,7 @@ public final class ExecuteOracle {
         // not leak into the next case.
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
-        Scene scene = new Scene(official, false, allocate(FakeLevel.class), allocate(FakeChunkCache.class),
+        Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
                 line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
@@ -1667,6 +1671,15 @@ public final class ExecuteOracle {
         }
     }
 
+    static final class SlotLevel extends FakeLevel {
+        @Override
+        public void updateNeighbourForOutputSignal(BlockPos pos, net.minecraft.world.level.block.Block block) {}
+
+        @Override
+        public void updateNeighborsAt(BlockPos pos, net.minecraft.world.level.block.Block block) {}
+
+    }
+
     static class FakeLevel extends ServerLevel {
         Long2ObjectOpenHashMap<BlockState> blocks;
         Long2ObjectOpenHashMap<net.minecraft.world.level.block.entity.BlockEntity> blockEntities;
@@ -1747,12 +1760,6 @@ public final class ExecuteOracle {
 
         @Override
         public void blockEntityChanged(BlockPos pos) {}
-
-        @Override
-        public void updateNeighbourForOutputSignal(BlockPos pos, net.minecraft.world.level.block.Block block) {}
-
-        @Override
-        public void updateNeighborsAt(BlockPos pos, net.minecraft.world.level.block.Block block) {}
 
         @Override
         public void gameEvent(Holder<net.minecraft.world.level.gameevent.GameEvent> event, Vec3 pos, net.minecraft.world.level.gameevent.GameEvent.Context context) {}
@@ -1873,8 +1880,22 @@ public final class ExecuteOracle {
         }
 
         @Override
-        public boolean tryAddFreshEntityWithPassengers(Entity entity) {
+        public boolean addFreshEntity(Entity entity) {
+            if (entity.isRemoved() || tracked.stream().anyMatch(e -> e.getUUID().equals(entity.getUUID()))) {
+                return false;
+            }
             tracked.add(entity);
+            return true;
+        }
+
+        @Override
+        public boolean tryAddFreshEntityWithPassengers(Entity entity) {
+            var tree = entity.getSelfAndPassengers().toList();
+            if (tree.stream().anyMatch(member -> tracked.stream()
+                    .anyMatch(existing -> existing.getUUID().equals(member.getUUID())))) {
+                return false;
+            }
+            tree.forEach(this::addFreshEntity);
             return true;
         }
 
