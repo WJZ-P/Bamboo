@@ -20,12 +20,19 @@ use crate::advancement_triggers::PlayerConditions;
 pub(crate) struct LoadedAdvancements {
     pub tree: AdvancementTree,
     pub conditions: PlayerConditions,
+    pub has_reward_functions: bool,
 }
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct AdvancementSource(pub(super) Option<Arc<LoadedAdvancements>>);
 
 impl AdvancementSource {
+    pub(crate) fn has_reward_functions(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|loaded| loaded.has_reward_functions)
+    }
+
     pub(crate) fn tree(&self) -> &AdvancementTree {
         match &self.0 {
             Some(loaded) => &loaded.tree,
@@ -181,6 +188,10 @@ pub(super) fn build(
     let tree = AdvancementTree::from_definitions(&definitions).map_err(io::Error::other)?;
     let conditions = PlayerConditions::compile(&tree);
     Ok(AdvancementSource(Some(Arc::new(LoadedAdvancements {
+        has_reward_functions: tree
+            .nodes
+            .iter()
+            .any(|node| node.advancement.rewards.function.is_some()),
         tree,
         conditions,
     }))))

@@ -1000,8 +1000,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     "entity": crate::advancement_triggers::descriptor_of(region, uid, kind),
                 });
                 region
-                    .remote_pickups
-                    .push((uuid::Uuid::from_bytes(thrower), payload));
+                    .remote_advancements
+                    .push(crate::advancement_rewards::Remote::Pickup(
+                        uuid::Uuid::from_bytes(thrower),
+                        payload,
+                    ));
             }
             Effect::Advancement { player, ref event } => {
                 crate::advancement_triggers::record_block_event(region, player, event);

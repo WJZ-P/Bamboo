@@ -181,6 +181,7 @@ impl Task {
 
 struct Context {
     active: bool,
+    direct: bool,
     /// 队首在尾部。
     ///
     /// The front of the queue is the end of the vector.
@@ -217,6 +218,7 @@ impl Context {
     const fn new() -> Self {
         Self {
             active: false,
+            direct: false,
             stack: Vec::new(),
             pending: Vec::new(),
             nodes: Vec::new(),
@@ -399,6 +401,16 @@ pub(crate) fn share(parsed: &ParsedCommand) -> SharedCommand {
     found.unwrap_or_else(|| SharedCommand::Tail(Arc::new(parsed.clone())))
 }
 
+/// 当前线程是否已经在执行外层命令队列。
+/// Whether an outer command queue is already executing.
+pub(crate) fn active() -> bool {
+    context(|ctx| ctx.active)
+}
+
+pub(crate) fn direct() -> bool {
+    context(|ctx| ctx.active && ctx.direct)
+}
+
 fn context<T>(f: impl FnOnce(&mut Context) -> T) -> T {
     CONTEXT.with(|cell| f(&mut cell.borrow_mut()))
 }
@@ -520,6 +532,7 @@ pub(crate) fn in_context<T>(
             return false;
         }
         context.active = true;
+        context.direct = matches!(port, GlobalPort::Direct(_));
         context.quota = limit;
         context.limit = limit;
         true
