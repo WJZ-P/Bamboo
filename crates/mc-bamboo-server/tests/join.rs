@@ -48,6 +48,27 @@ fn disconnect_reason(payload: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn login_reports_the_configured_simulation_distance_independently() {
+    for simulation_distance in [3, 10] {
+        let mut config = small_world();
+        config.properties.simulation_distance = simulation_distance;
+        let server = TestServer::start(config).await;
+        let mut client = server.join("Kitten").await;
+        let packet = client.read_frame().await;
+        let mut body = Reader::new(&packet);
+        assert_eq!(body.varint(), Ok(play::clientbound::LOGIN));
+        body.i32().unwrap();
+        body.bool().unwrap();
+        for _ in 0..body.varint().unwrap() {
+            body.string(32767).unwrap();
+        }
+        body.varint().unwrap();
+        assert_eq!(body.varint(), Ok(2));
+        assert_eq!(body.varint(), Ok(simulation_distance));
+    }
+}
+
+#[tokio::test]
 async fn player_joins_and_receives_the_world() {
     let server = TestServer::start(small_world()).await;
     let mut client = server.join("Kitten").await;

@@ -1140,7 +1140,7 @@ impl World {
             .host
             .director_mut()
             .tickets_mut()
-            .set_simulation_distance(crate::interaction::SIMULATION_DISTANCE);
+            .set_simulation_distance(config.properties.simulation_distance);
         if infinite_flat {
             world.islands.region.use_infinite_flat_chunks();
         }

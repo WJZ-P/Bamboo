@@ -64,6 +64,10 @@ pub struct ServerProperties {
     ///
     /// `op-permission-level`: the level of entries created by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 登录包和玩家模拟票的距离（区块）。
+    ///
+    /// Distance in chunks for the login packet and player simulation tickets.
+    pub simulation_distance: i32,
     /// `chat-spam-threshold-seconds`：聊天刷屏阈值的秒数，0 或更小表示不踢。
     ///
     /// `chat-spam-threshold-seconds`: the chat spam threshold in seconds; 0 or less never kicks.
@@ -95,6 +99,7 @@ impl Default for ServerProperties {
             pause_when_empty_seconds: 60,
             enforce_whitelist: false,
             op_permission_level: 4,
+            simulation_distance: 10,
             chat_spam_threshold_seconds: 10,
             command_spam_threshold_seconds: 10,
             max_world_size: mc_bamboo_blocks::world_border::ABSOLUTE_MAX_SIZE,

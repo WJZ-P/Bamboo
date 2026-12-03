@@ -151,6 +151,7 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "simulation-distance",
     "log-ips",
     "accepts-transfers",
     "chat-spam-threshold-seconds",
@@ -181,6 +182,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "simulation-distance",
     "log-ips",
     "accepts-transfers",
     "chat-spam-threshold-seconds",
@@ -1217,6 +1219,10 @@ pub struct OfficialConfig {
     ///
     /// `op-permission-level`: the level granted by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 登录包和玩家模拟票的距离（区块）。
+    ///
+    /// Distance in chunks for the login packet and player simulation tickets.
+    pub simulation_distance: i32,
     /// `enable-status`：关掉后不回应服务器列表请求。
     ///
     /// `enable-status`: when off, server list requests get no reply.
@@ -1314,6 +1320,7 @@ impl Default for OfficialConfig {
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
+            simulation_distance: 10,
             enable_status: parse_bool(get("enable-status")),
             log_ips: parse_bool(get("log-ips")),
             accepts_transfers: parse_bool(get("accepts-transfers")),
@@ -1377,6 +1384,7 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "simulation-distance" => self.simulation_distance.to_string(),
                 "log-ips" => self.log_ips.to_string(),
                 "accepts-transfers" => self.accepts_transfers.to_string(),
                 "chat-spam-threshold-seconds" => self.chat_spam_threshold_seconds.to_string(),
@@ -1463,6 +1471,9 @@ impl OfficialConfig {
                     config.op_permission_level = parse_permission_level(&value, file);
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "simulation-distance" => {
+                    config.simulation_distance = parse_i32(&value, "simulation-distance", file, 10)
+                }
                 "log-ips" => config.log_ips = parse_bool(&value),
                 "accepts-transfers" => config.accepts_transfers = parse_bool(&value),
                 "chat-spam-threshold-seconds" => {
@@ -1518,6 +1529,7 @@ impl OfficialConfig {
             pause_when_empty_seconds: self.pause_when_empty_seconds,
             enforce_whitelist: self.enforce_whitelist,
             op_permission_level: self.op_permission_level,
+            simulation_distance: self.simulation_distance,
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
             command_spam_threshold_seconds: self.command_spam_threshold_seconds,
             max_world_size: self.max_world_size,
@@ -2234,7 +2246,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 31);
+        assert_eq!(defaults.official.passthrough.len(), 30);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2483,7 +2495,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 31);
+        assert_eq!(loaded.unsupported_keys().len(), 30);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2719,7 +2731,7 @@ mod tests {
         let dir = Temp::new();
         fs::write(
             dir.path().join(PROPERTIES_FILE),
-            "difficulty=2\ngamemode=1\nforce-gamemode=true\nhardcore=TRUE\nspawn-protection=0\n\
+            "difficulty=2\ngamemode=1\nforce-gamemode=true\nhardcore=TRUE\nspawn-protection=0\nsimulation-distance=3\n\
              allow-flight=true\npause-when-empty-seconds=-1\nplayer-idle-timeout=7\nenforce-whitelist=true\n\
              op-permission-level=9\nenable-status=false\nchat-spam-threshold-seconds=3\n\
              command-spam-threshold-seconds=0\n",
@@ -2733,6 +2745,7 @@ mod tests {
         assert!(properties.force_game_mode);
         assert!(properties.hardcore);
         assert_eq!(properties.spawn_protection, 0);
+        assert_eq!(properties.simulation_distance, 3);
         assert!(properties.allow_flight);
         assert_eq!(properties.player_idle_timeout, 7);
         assert_eq!(properties.pause_when_empty_seconds, -1);
