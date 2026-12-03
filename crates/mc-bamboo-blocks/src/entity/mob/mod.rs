@@ -4754,7 +4754,7 @@ impl Mob {
             // 盔甲架不是 `Mob`，`noAi` 恒为真。
             // The armour stand is not a `Mob`, so `noAi` is always true.
             no_ai: mob_type == MobType::ArmorStand,
-            can_pick_up_loot: false,
+            can_pick_up_loot: mob_type == MobType::Dolphin,
             home: None,
             loot_table_seed: 0,
             target: None,

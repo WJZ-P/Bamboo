@@ -146,6 +146,7 @@ pub enum KindPublic {
         fuse: i32,
     },
     Item {
+        in_water: bool,
         stack: ItemStack,
         pickup_delay: i32,
         age: i32,
@@ -637,6 +638,7 @@ impl EntityRow {
                     age,
                     health,
                     target,
+                    ..
                 },
                 KindState::Item(private),
             ) => EntityKind::Item(GroundItem {
@@ -788,6 +790,7 @@ impl Entity {
                     age,
                     health,
                     target,
+                    ..
                 },
                 KindState::Item(private),
             ) => EntityKind::Item(GroundItem {
@@ -931,6 +934,7 @@ impl Entity {
             EntityKind::Tnt(data) => (KindPublic::Tnt { fuse: data.fuse }, KindState::Tnt),
             EntityKind::Item(data) => (
                 KindPublic::Item {
+                    in_water: self.in_water,
                     stack: data.stack,
                     pickup_delay: data.pickup_delay,
                     age: data.age,

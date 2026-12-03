@@ -2,20 +2,11 @@
 //! （碰撞盒外扩 1, 0, 1）没有拾取延迟的掉落物逐个过 `wantsToPickUp`，想要的走
 //! `Mob.pickUpItem` → `equipItemIfPossible` 比较换装。
 //!
-//! 熊猫、狐狸、村民、猪灵、悦灵有自己的一套，在 `living::ai_step` 里各自处理；海豚和
-//! 硫磺方块怪覆写了 `pickUpItem`，掠夺者的 `pickUpItem` 不给非旗帜的东西走 `Mob` 那条，
-//! 这三种不走这里。
-//!
 //! The generic pickup (`looting`) of `Mob.aiStep`: a mob with `canPickUpLoot` checks each
 //! item next to it (its box inflated by 1, 0, 1) without a pickup delay against
 //! `wantsToPickUp`, and the wanted ones go through `Mob.pickUpItem` →
 //! `equipItemIfPossible`, comparing against what it wears.
 //!
-//! Pandas, foxes, villagers, piglins and allays have their own handling in
-//! `living::ai_step`; dolphins and sulfur cubes override `pickUpItem`, and the pillager's
-//! `pickUpItem` never sends non-banner items down the `Mob` path, so those three skip
-//! this one.
-
 use mc_bamboo_data::{items, registries::entity_type, tags::item_tags};
 use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
@@ -32,7 +23,7 @@ use crate::{
 /// 走通用 `Mob.pickUpItem` 的种类：有自己捡法的那几种之外都是。
 ///
 /// Kinds that use the generic `Mob.pickUpItem`: everything but those with their own.
-pub(super) const fn uses_generic_pickup(kind: MobType) -> bool {
+const fn uses_generic_pickup(kind: MobType) -> bool {
     !matches!(
         kind,
         MobType::Panda
@@ -45,6 +36,16 @@ pub(super) const fn uses_generic_pickup(kind: MobType) -> bool {
             | MobType::SulfurCube
             | MobType::Pillager
     )
+}
+
+/// `Mob.aiStep` 脚边拾取的开关。硫磺方块怪覆写了 canPickUpLoot。
+/// Sulfur cubes override the pickup flag with an empty BODY check.
+pub(super) fn checks_ground(mob: &Mob) -> bool {
+    match mob.mob_type {
+        MobType::SulfurCube => !super::sulfur_cube::has_body_item(mob),
+        MobType::Dolphin | MobType::Pillager => mob.can_pick_up_loot,
+        kind => mob.can_pick_up_loot && uses_generic_pickup(kind),
+    }
 }
 
 /// `Mob.wantsToPickUp(level, stack)` 和子类的覆写。
@@ -118,14 +119,18 @@ pub(super) fn pick_up_items(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         }
     });
     for (item, stack) in items {
-        // 袭击者的灾厄旗帜走 `ObtainRaidLeaderBannerGoal` 那条（`Raider.pickUpItem` 的
-        // 队长分支），这里不碰。
-        // A raider's ominous banner belongs to `ObtainRaidLeaderBannerGoal` (the captain
-        // branch of `Raider.pickUpItem`); leave it alone here.
-        if raider && stack.matches(&super::raider::ominous_banner()) {
+        if !wants_to_pick_up(mob, passenger, &stack) {
             continue;
         }
-        if !wants_to_pick_up(mob, passenger, &stack) {
+        if matches!(mob.mob_type, MobType::Dolphin | MobType::SulfurCube) {
+            collect_special(me, mob, ctx, item, stack);
+            continue;
+        }
+        let banner = item_is_tagged(stack.item, item_tags::BANNERS);
+        if mob.mob_type == MobType::Pillager && !banner {
+            continue;
+        }
+        if raider && banner && super::raider::pick_up_leader_banner(me, mob, ctx, item, &stack) {
             continue;
         }
         let previous = mob.equipment.clone();
@@ -151,6 +156,87 @@ pub(super) fn pick_up_items(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             me,
         );
     }
+}
+
+fn collect_special(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    item: EntityUid,
+    mut taken: ItemStack,
+) {
+    let slot = match mob.mob_type {
+        MobType::Dolphin if mob.equipment.get(EquipmentSlot::MainHand).is_empty() => {
+            EquipmentSlot::MainHand
+        }
+        MobType::SulfurCube
+            if mob.sulfur_cube.pickup_timer <= 0
+                && !mob.is_baby()
+                && !super::sulfur_cube::has_body_item(mob)
+                && super::sulfur_cube::is_swallowable(&taken) =>
+        {
+            taken.count = 1;
+            EquipmentSlot::Body
+        }
+        _ => return,
+    };
+    let chance = mob.equipment.drop_chance(slot);
+    if slot == EquipmentSlot::Body {
+        super::sulfur_cube::collect_equipment_changes(mob, taken.clone());
+    } else {
+        mob.equipment.set(slot, taken.clone());
+    }
+    on_equip_item(me, mob, ctx, slot, &ItemStack::empty(), &taken);
+    if slot == EquipmentSlot::Body {
+        super::living::play_sound(me, mob, super::sulfur_cube::ABSORB_SOUND, 1.0, 1.0);
+    }
+    mob.equipment.set_drop_chance(slot, 2.0);
+    ctx.emit(
+        Command::SpecialMobPickup {
+            item,
+            kind: mob.mob_type,
+            slot,
+            taken,
+            chance,
+        },
+        me,
+    );
+}
+
+/// 并行落地时，脚下的物品可能已被先落地的生物拿走。
+/// Restore an empty hand or body if another mob committed its pickup first.
+pub(crate) fn apply_special(
+    world: &mut World,
+    me: &mut Entity,
+    item: EntityUid,
+    kind: MobType,
+    slot: EquipmentSlot,
+    taken: ItemStack,
+    chance: f32,
+) {
+    let granted = take_ground(world, item, taken.count, me.id, kind);
+    if granted == taken.count {
+        return;
+    }
+    me.with_mob(|_, mob| {
+        if granted == 0 {
+            mob.equipment.set_drop_chance(slot, chance);
+        }
+        if slot == EquipmentSlot::Body {
+            super::sulfur_cube::collect_equipment_changes(mob, ItemStack::empty());
+        } else {
+            let mut actual = taken;
+            actual.count = granted;
+            mob.equipment.set(
+                slot,
+                if granted == 0 {
+                    ItemStack::empty()
+                } else {
+                    actual
+                },
+            );
+        }
+    });
 }
 
 /// `LivingEntity.onEquipItem`（`setItemSlot` 里）：新旧不是同一物品同一组件时，新物品的
@@ -418,6 +504,87 @@ mod tests {
         ] {
             assert!(uses_generic_pickup(kind), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn special_pickups_use_their_own_slots_and_counts() {
+        for (kind, item_id, slot, taken) in [
+            (
+                MobType::Dolphin,
+                items::IRON_INGOT,
+                EquipmentSlot::MainHand,
+                3,
+            ),
+            (MobType::SulfurCube, items::TNT, EquipmentSlot::Body, 1),
+            (
+                MobType::Pillager,
+                items::RED_BANNER,
+                EquipmentSlot::MainHand,
+                3,
+            ),
+        ] {
+            let (mut level, mut mob, stack) = pickup_world(item_id, 3, kind);
+            if kind == MobType::Pillager {
+                mob.with_mob(|_, mob| mob.can_pick_up_loot = true);
+            }
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = world.spawn_entity(mob);
+            let item = spawn_ground(&mut world, stack.clone(), Some(THROWER));
+            world.tick_entities();
+            let all = world.live_entities();
+            let mob = all
+                .iter()
+                .find(|e| e.id == uid)
+                .unwrap()
+                .kind
+                .mob()
+                .unwrap();
+            assert_eq!(
+                mob.equipment.get(slot),
+                &ItemStack::new(item_id, taken),
+                "{kind:?}"
+            );
+            assert_eq!(mob.equipment.drop_chance(slot), 2.0);
+            assert_eq!(
+                all.iter()
+                    .find(|e| e.id == item)
+                    .and_then(|e| e.ground())
+                    .map_or(0, |g| g.stack.count),
+                3 - taken
+            );
+            let effects = world.into_effects();
+            assert!(effects.contains(&award(stack, (uid, kind.entity_type()))));
+            assert!(effects.contains(&crate::Effect::TakeItemEntity {
+                item,
+                taker: uid,
+                amount: taken
+            }));
+        }
+    }
+
+    #[test]
+    fn dolphin_tosses_its_entire_stack_with_a_pickup_delay() {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut me = Entity::by_mob_type(MobType::Dolphin, mc_bamboo_core::Vec3::default());
+        let held = ItemStack::new(items::COD, 3);
+        me.with_mob(|me, mob| {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+            let mut goal = super::super::dolphin_goals::DolphinGoal::PlayWithItems;
+            mob.uuid = THROWER;
+            mob.equipment.set(EquipmentSlot::MainHand, held.clone());
+            assert!(goal.can_use(me, mob, &mut ctx));
+            goal.tick(me, mob, &mut ctx);
+            assert!(mob.equipment.get(EquipmentSlot::MainHand).is_empty());
+        });
+        let all = world.live_entities();
+        let ground = all[0].ground().unwrap();
+        assert_eq!(
+            (&ground.stack, ground.thrower, ground.pickup_delay),
+            (&held, Some(THROWER), 40)
+        );
     }
 
     const THROWER: [u8; 16] = [5; 16];

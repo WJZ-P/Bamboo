@@ -2350,6 +2350,14 @@ pub enum Command {
         eye_y: f64,
         target: Vec3,
     },
+    /// 海豚把玩具抛回水里，40 刻后可以再捡。
+    /// A dolphin tosses its toy back with a 40-tick pickup delay.
+    DolphinToss {
+        stack: ItemStack,
+        position: Vec3,
+        delta: Vec3,
+        thrower: [u8; 16],
+    },
     /// `AllayAi.throwItem`：从眼睛下方 0.2 格朝目标上方扔出一个掉落物。
     AllayThrow {
         thrower: [u8; 16],
@@ -2403,6 +2411,7 @@ pub enum Command {
     /// registered and the item goes; when someone already took it, the helmet and the
     /// captain flag go back.
     RaiderPickUpBanner {
+        kind: super::mob::MobType,
         item: EntityUid,
         old: ItemStack,
         old_drop_chance: f32,
@@ -2499,6 +2508,15 @@ pub enum Command {
     /// `PoiManager.release`: releases one ticket for the POI at `pos`.
     PoiRelease {
         pos: BlockPos,
+    },
+    /// 海豚和硫磺方块怪从空槽开始，拾取被抢时恢复掉落概率。
+    /// Dolphins and sulfur cubes start with an empty slot and restore its chance on contention.
+    SpecialMobPickup {
+        item: EntityUid,
+        kind: super::mob::MobType,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        taken: ItemStack,
+        chance: f32,
     },
     /// `Mob.pickUpItem`（僵尸、骷髅这类走通用捡东西的生物）：`slot` 在 tick 里已经换成
     /// `taken`；落地时 `take`、扣地上那堆，地上不够的部分从槽里退回去。
@@ -3284,6 +3302,21 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DropItemWithDelta { stack, delta } => {
             world.spawn_entity(Entity::ground_item_with_delta(me.position, stack, delta));
         }
+        Command::DolphinToss {
+            stack,
+            position,
+            delta,
+            thrower,
+        } => {
+            if let Some(uid) = world.spawn_item_with_delay(position, stack, 40) {
+                world.with_entity_mut(uid, &mut |e| {
+                    e.delta = delta;
+                    if let Some(g) = e.ground_mut() {
+                        g.thrower = Some(thrower);
+                    }
+                });
+            }
+        }
         Command::AllayThrow {
             thrower,
             stack,
@@ -3328,6 +3361,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::panda::apply_pick_up(world, item, &taken, me);
         }
         Command::RaiderPickUpBanner {
+            kind,
             item,
             old,
             old_drop_chance,
@@ -3339,6 +3373,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 world,
                 me,
                 item,
+                kind,
                 super::mob::raider::OldHelmet {
                     stack: old,
                     drop_chance: old_drop_chance,
@@ -3601,6 +3636,15 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::VillagerPickUpItem { item, taken, kind } => {
             super::mob::villager::apply_pick_up(world, item, &taken, kind, me);
+        }
+        Command::SpecialMobPickup {
+            item,
+            kind,
+            slot,
+            taken,
+            chance,
+        } => {
+            super::mob::pickup::apply_special(world, me, item, kind, slot, taken, chance);
         }
         Command::MobPickUpItem {
             item,

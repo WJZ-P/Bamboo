@@ -546,6 +546,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             age,
             health,
             target,
+            ..
         } => {
             put(&mut out, "Health", Tag::Short(clamp_short(*health)));
             put(&mut out, "Age", Tag::Short(clamp_short(*age)));
