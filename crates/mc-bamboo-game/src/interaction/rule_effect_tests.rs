@@ -85,11 +85,24 @@ fn global_sound_events_switches_between_the_two_branches() {
     // 改坏确认：远处的人不是收到原位置。 / Break check: not the original position.
     assert_ne!(far_event, event(source, true));
 
+    let (mut other, remote) = region_with(&[(1, near), (3, far), (4, far)], true);
+    other.players.get_mut(&PlayerId(4)).unwrap().dim = mc_bamboo_core::DimId::Nether;
+    assert_eq!(region.pending_global_sounds.len(), 1);
+    region.pending_global_sounds[0](&mut other);
+    other.links.flush();
+    assert!(remote[0].0.lock().unwrap().is_empty());
+    assert_eq!(*remote[1].0.lock().unwrap(), far_event);
+    assert_eq!(
+        *remote[2].0.lock().unwrap(),
+        event(BlockPos::containing(far), true)
+    );
+
     let (mut region, captures) = region_with(&[(1, near), (2, far)], false);
     super::send_global_level_event(&mut region, 1023, source, 0);
     region.links.flush();
     assert_eq!(*captures[0].0.lock().unwrap(), event(source, false));
     assert!(captures[1].0.lock().unwrap().is_empty());
+    assert!(region.pending_global_sounds.is_empty());
 }
 
 /// 一块 9×9×5 的泥土里炸一颗 TNT，数掉出来的泥土总数（物品实体可能合并，数量照加）。

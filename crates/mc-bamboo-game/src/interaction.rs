@@ -1531,14 +1531,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
 /// `ServerLevel.globalLevelEvent`：`global_sound_events` 关着时退成普通的
 /// `levelEvent(null, ...)`（64 格内、`global=false`）；开着时不看距离、不排除发起者，每名玩家
 /// 收到一个 `global=true` 的包，位置在 32 格以内就是方块中心，否则是从玩家朝声源方向 32 格处
-/// （`BlockPos.containing`）。别的维度的玩家在官方收到自己脚下的位置，Bamboo 的岛只有本维度的人。
+/// （`BlockPos.containing`）。别的维度以玩家自己的位置为声源。
 ///
 /// `ServerLevel.globalLevelEvent`: with `global_sound_events` off it falls back to a plain
 /// `levelEvent(null, ...)` (within 64 blocks, `global=false`); with it on there is no distance
 /// check or initiator exclusion, and each player gets a `global=true` packet placed at the
 /// block centre within 32 blocks, otherwise 32 blocks from the player towards the source
-/// (`BlockPos.containing`). Vanilla sends players in other dimensions their own position;
-/// a Bamboo island only holds players of its own dimension.
+/// (`BlockPos.containing`). In other dimensions the sound originates at the player.
 fn send_global_level_event(region: &mut Region, event: i32, pos: BlockPos, data: i32) {
     if !region
         .global
@@ -1554,27 +1553,42 @@ fn send_global_level_event(region: &mut Region, event: i32, pos: BlockPos, data:
         send_level_event(region, None, pos, &packet);
         return;
     }
-    let center = mc_bamboo_core::Vec3::new(
-        f64::from(pos.x) + 0.5,
-        f64::from(pos.y) + 0.5,
-        f64::from(pos.z) + 0.5,
-    );
-    let Region { players, links, .. } = region;
-    for (id, player) in players.iter() {
-        let position = player.position();
-        let at = if position.distance_to_sqr(center) < f64::from(32 * 32) {
-            center
-        } else {
-            position.add(center.subtract(position).normalize().scale(32.0))
-        };
-        let packet = LevelEvent {
-            event,
-            pos: BlockPos::containing(at),
-            data,
-            global: true,
-        };
-        links.send(*id, &packet);
-    }
+    let dim = region.dim;
+    let send = move |region: &mut Region, skip: &std::collections::BTreeSet<PlayerId>| {
+        let center = mc_bamboo_core::Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        let Region { players, links, .. } = region;
+        for (id, player) in players.iter() {
+            if skip.contains(id) {
+                continue;
+            }
+            let position = player.position();
+            let at = if player.dim != dim {
+                position
+            } else if position.distance_to_sqr(center) < f64::from(32 * 32) {
+                center
+            } else {
+                position.add(center.subtract(position).normalize().scale(32.0))
+            };
+            let packet = LevelEvent {
+                event,
+                pos: BlockPos::containing(at),
+                data,
+                global: true,
+            };
+            links.send(*id, &packet);
+        }
+    };
+    send(region, &Default::default());
+    // 拆岛、并岛或传送可能改变接收者所在的岛，同一名玩家只发一次。
+    // Splits, merges and travel may move recipients before hand-back.
+    let sent = region.players.keys().copied().collect();
+    region
+        .pending_global_sounds
+        .push(std::sync::Arc::new(move |other| send(other, &sent)));
 }
 
 /// 世界事件和方块事件的粒子和动画发给附近的人。`except` 是不用发的玩家，它自己已经在本地预测过了。

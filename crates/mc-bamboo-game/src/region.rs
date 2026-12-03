@@ -249,6 +249,9 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 全服音效交回时投递给其余玩家。
+    /// Global sounds to deliver to remaining players at hand-back.
+    pub(crate) pending_global_sounds: Vec<crate::links::IslandTask>,
     /// 源岛已记录拾取者和物品，等主控按投掷者 UUID 投递。
     /// Pickup payloads recorded on this island, awaiting delivery by thrower UUID.
     pub(crate) remote_pickups: Vec<(uuid::Uuid, serde_json::Value)>,
@@ -638,6 +641,7 @@ impl Region {
             links: Links::default(),
             pending_triggers: Vec::new(),
             remote_pickups: Vec::new(),
+            pending_global_sounds: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),

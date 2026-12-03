@@ -2245,6 +2245,7 @@ public final class BlockOracle {
 
         @Override
         public void globalLevelEvent(int type, BlockPos pos, int data) {
+            levelEvents.add(new LevelPlay(type, pos.immutable(), data, false));
         }
 
         @Override
@@ -3493,7 +3494,9 @@ public final class BlockOracle {
                         c.hit = new BlockHitResult(new Vec3(0.5, 65.0, 0.5), Direction.UP, cell, false);
                         c.actor = new Vec3(0.5, 64.0, -2.5);
                         c.yaw = 0.0F;
-                    }));
+                    }),
+                    new Scenario(Kind.USE, Blocks.END_PORTAL_FRAME, Items.ENDER_EYE, c -> portalRing(c, cell, true)),
+                    new Scenario(Kind.USE, Blocks.END_PORTAL_FRAME, Items.ENDER_EYE, c -> portalRing(c, cell, false)));
             List<Case> cases = new ArrayList<>();
             for (Scenario scenario : scenarios) {
                 Case c = new Case(base + cases.size(), scenario.kind(),
@@ -3930,6 +3933,19 @@ public final class BlockOracle {
             return Blocks.PISTON_HEAD.defaultBlockState()
                     .setValue(PistonHeadBlock.FACING, facing)
                     .setValue(PistonHeadBlock.TYPE, type);
+        }
+
+        private static void portalRing(Case c, BlockPos center, boolean lastEye) {
+            for (Direction outward : Direction.Plane.HORIZONTAL) {
+                for (int i = -1; i <= 1; i++) {
+                    BlockPos pos = center.relative(outward, 2).relative(outward.getClockWise(), i);
+                    boolean empty = i == 0 && (outward == Direction.NORTH || (!lastEye && outward == Direction.SOUTH));
+                    c.put(pos, Blocks.END_PORTAL_FRAME.defaultBlockState()
+                            .setValue(EndPortalFrameBlock.FACING, outward.getOpposite())
+                            .setValue(EndPortalFrameBlock.HAS_EYE, !empty));
+                }
+            }
+            placeOnTop(c, center.north(2), Items.ENDER_EYE);
         }
 
         /** 站得够远，往 pos 的顶面放 item，方块落在 pos 上面那一格。 */
