@@ -624,7 +624,7 @@ fn slot_limit(slot: EquipmentSlot, mut stack: ItemStack) -> ItemStack {
 /// `minecraft:equipment_slot` 注册表 ID → 协议 `EquipmentSlot`（枚举值是 ordinal）。
 /// 注册表顺序是官方 `EquipmentSlot.getId()`：mainhand、feet、legs、chest、head、
 /// offhand、body、saddle。
-const fn equipment_slot_from_registry(id: i32) -> EquipmentSlot {
+pub(super) const fn equipment_slot_from_registry(id: i32) -> EquipmentSlot {
     match id {
         0 => EquipmentSlot::MainHand,
         1 => EquipmentSlot::Feet,

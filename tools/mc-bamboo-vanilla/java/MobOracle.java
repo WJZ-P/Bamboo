@@ -1365,6 +1365,20 @@ public final class MobOracle {
             return this;
         }
 
+        /** 捡东西场景：所有生物 `setCanPickUpLoot(true)`，逐刻比装备列（`equip`）。 */
+        boolean pickupLoot;
+        /** 开局放在地上的掉落物，每件 {x, y, z, 物品 ID, 数量}：零速度、立刻可捡。 */
+        final List<double[]> groundItems = new ArrayList<>();
+        Scene groundItem(double x, double y, double z, Item item, int count) {
+            groundItems.add(new double[] {x, y, z, BuiltInRegistries.ITEM.getId(item), count});
+            return this;
+        }
+        /**
+         * 0 号玩家的睡觉脚本 {入睡刻, 醒来刻, 床头 x, y, z}：入睡时写 `SLEEPING_POS`，醒来时清掉并把
+         * `sleepCounter` 设成 100（`stopSleepInBed(false, ..)` 的结果）。玩家不 tick，计数不再变。
+         */
+        int[] sleepScript;
+
         /** 开局把生物放在地面上（`setOnGround(true)`），躲开首刻寻路的 onGround 门槛。 */
         boolean onGround;
         Scene onGround() {
@@ -4443,6 +4457,7 @@ public final class MobOracle {
             pandaScenes(scenes);
             ocelotScenes(scenes);
             catScenes(scenes);
+            catRelaxScenes(scenes);
             parrotScenes(scenes);
         }
 
@@ -4554,6 +4569,51 @@ public final class MobOracle {
                 huntTurtle.mob(60, 3.5, 64.0, 0.5, 0.0F, 633L, 0);
                 huntTurtle.mob(60, 6.5, 64.0, 0.5, 0.0F, 634L, -24000);
                 scenes.add(huntTurtle);
+            }
+        }
+
+        /**
+         * 猫趴主人身上（`CatRelaxOnOwnerGoal`）和清晨礼物：驯服的猫走到熟睡主人床尾趴下，
+         * 主人醒来（睡眠计数 100）时按 `CAT_WAKING_UP_GIFT_CHANCE` 抽一次世界随机数，中了就
+         * 随机传送并按 `gameplay/cat_morning_gift` 在身前放礼物。床头在 (0, 64, 0) 朝北，
+         * 床尾在 (0, 64, 1)。`gift_*` 和 `follow` 醒在清晨（概率 0.7，`gift_a` 那一下没抽中），
+         * `night` 醒在半夜（概率 0），`follow` 的猫开局离主人 12 格，先跟过去再趴下。
+         *
+         * Cats relaxing on a sleeping owner and the morning gift. The bed head is at
+         * (0, 64, 0) facing north with the foot at (0, 64, 1). `gift_*` and `follow` wake at
+         * dawn (chance 0.7; `gift_a` misses the roll), `night` at midnight (chance 0), and
+         * the `follow` cat starts 12 blocks away, follows its owner, then lies down.
+         */
+        static void catRelaxScenes(List<Scene> scenes) {
+            BlockState head = Blocks.BED.red().defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART,
+                            net.minecraft.world.level.block.state.properties.BedPart.HEAD);
+            BlockState foot = Blocks.BED.red().defaultBlockState();
+            String[] names = {"gift_a", "gift_b", "gift_c", "gift_d", "night", "follow"};
+            long[] clocks = {23_600L, 23_600L, 23_620L, 23_640L, 17_900L, 23_600L};
+            int[] wakes = {150, 150, 170, 190, 150, 150};
+            long[] seeds = {701L, 702L, 703L, 704L, 705L, 706L};
+            for (int i = 0; i < names.length; i++) {
+                Scene relax = new Scene("cat_relax_" + names[i]).ticks(wakes[i] + 40).difficulty(2).drops();
+                relax.clockStart = clocks[i];
+                relax.monstersBurn = false;
+                ground(relax, 16);
+                relax.set(0, 64, 0, head);
+                relax.set(0, 64, 1, foot);
+                double catX = names[i].equals("follow") ? 12.5 : 3.5;
+                relax.mob(22, catX, 64.0, 2.5, 0.0F, seeds[i], 0);
+                relax.tamedWolves.put(0, 0);
+                // 开局打死几头牛：死亡掉落的速度从世界随机源取数，把醒来那一刻的
+                // `nextFloat` 错开，各场景才分得出中与不中。
+                // Kill a few cows first: their drops draw velocities from the level
+                // random, shifting the wake-up `nextFloat` so scenes differ on the roll.
+                for (int c = 0; c < i % 4; c++) {
+                    relax.mob(0, -6.5 - 2 * c, 64.0, -6.5, 0.0F, seeds[i] + 100L + c, 0);
+                    relax.hurts.add(new double[] {5 + c, 1 + c, 40.0, 0});
+                }
+                relax.player(0.5, 64.5625, 0.5, Items.AIR);
+                relax.sleepScript = new int[] {1, wakes[i], 0, 64, 0};
+                scenes.add(relax);
             }
         }
 
@@ -4925,6 +4985,17 @@ public final class MobOracle {
                 wall.player(5.5, 64.0, 0.5, Items.AIR);
                 wall.hurts.add(new double[] {5, 0, 2.0, 0});
                 scenes.add(wall);
+                // 苦力怕躲猫 / 豹猫：两个 `AvoidEntityGoal`（6 格，走 1.0、跑 1.2）。
+                // Creepers flee cats and ocelots: two `AvoidEntityGoal`s (6 blocks, 1.0 / 1.2).
+                for (int kind : new int[] {22, 21}) {
+                    Scene avoid = new Scene(kind == 22 ? "creeper_avoid_cat" : "creeper_avoid_ocelot")
+                            .ticks(160).difficulty(2);
+                    avoid.monstersBurn = false;
+                    avoid.fill(-16, 63, -16, 16, 63, 16, bedrock);
+                    avoid.mob(40, 0.5, 64.0, 0.5, 0.0F, 70L + kind, 0);
+                    avoid.mob(kind, 3.5, 64.0, 0.5, 0.0F, 90L + kind, 0);
+                    scenes.add(avoid);
+                }
                 // 真实玩家：比爆炸打到玩家后的血量、受伤冷却和玩家自己收到的包。
                 // A real player: health, hurt cooldown and self packets after the blast.
                 for (int difficulty : new int[] {1, 2, 3}) {
@@ -4936,6 +5007,62 @@ public final class MobOracle {
                     blast.player(4.5, 64.0, 0.5, Items.AIR);
                     scenes.add(blast);
                 }
+            }
+        }
+
+        /**
+         * 怪物捡装备（`Mob.aiStep` 的 looting）：空手的僵尸捡剑、拿到更好的就换下旧的
+         * （主手掉落几率已是必掉）、更差的不要；戴铁头盔的僵尸换钻石头盔、空着的脚穿上靴子；
+         * 溺尸不要矛和发光墨囊，僵尸拿矛；骷髅不要矛但戴头盔；`mobGriefing` 关掉就都不捡。
+         *
+         * Mob loot pickup: an empty-handed zombie takes swords, swapping for a better one
+         * (the old one now always drops) and ignoring a worse one; a zombie in an iron
+         * helmet swaps for diamond and wears boots; the drowned refuses spears and glow ink,
+         * a zombie takes the spear; a skeleton refuses the spear but wears the helmet; with
+         * `mobGriefing` off nothing is picked up.
+         */
+        static void pickupScenes(List<Scene> scenes) {
+            BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
+            for (String suffix : new String[] {"", "_no_grief"}) {
+                Scene swords = new Scene("zombie_pickup_swords" + suffix).ticks(60).difficulty(2).drops();
+                swords.monstersBurn = false;
+                swords.pickupLoot = true;
+                swords.fill(-10, 63, -10, 10, 63, 10, bedrock);
+                swords.mob(1, 0.5, 64.0, 0.5, 0.0F, 511L, 0);
+                swords.groundItem(1.5, 64.0, 0.5, Items.STONE_SWORD, 1);
+                swords.groundItem(-0.5, 64.0, 0.5, Items.IRON_SWORD, 1);
+                swords.groundItem(0.5, 64.0, 1.5, Items.WOODEN_SWORD, 1);
+                swords.groundItem(0.5, 64.0, -0.5, Items.DIRT, 5);
+                scenes.add(swords);
+            }
+            {
+                Scene armor = new Scene("zombie_pickup_armor").ticks(60).difficulty(2).drops();
+                armor.monstersBurn = false;
+                armor.pickupLoot = true;
+                armor.helmet = Items.IRON_HELMET;
+                armor.fill(-10, 63, -10, 10, 63, 10, bedrock);
+                armor.mob(1, 0.5, 64.0, 0.5, 0.0F, 521L, 0);
+                armor.mob(1, 6.5, 64.0, 0.5, 0.0F, 522L, 0);
+                armor.groundItem(1.5, 64.0, 0.5, Items.DIAMOND_HELMET, 1);
+                armor.groundItem(0.5, 64.0, 1.5, Items.LEATHER_BOOTS, 1);
+                armor.groundItem(6.5, 64.0, 1.5, Items.LEATHER_HELMET, 1);
+                scenes.add(armor);
+            }
+            {
+                Scene refuse = new Scene("zombie_pickup_refuse").ticks(60).difficulty(2).drops();
+                refuse.monstersBurn = false;
+                refuse.pickupLoot = true;
+                refuse.fill(-10, 63, -10, 10, 63, 10, bedrock);
+                refuse.mob(52, 0.5, 64.0, 0.5, 0.0F, 531L, 0);
+                refuse.mob(1, 6.5, 64.0, 0.5, 0.0F, 532L, 0);
+                refuse.mob(44, 0.5, 64.0, 6.5, 0.0F, 533L, 0);
+                refuse.groundItem(1.5, 64.0, 0.5, Items.IRON_SPEAR, 1);
+                refuse.groundItem(0.5, 64.0, 1.5, Items.GLOW_INK_SAC, 1);
+                refuse.groundItem(7.5, 64.0, 0.5, Items.IRON_SPEAR, 1);
+                refuse.groundItem(6.5, 64.0, 1.5, Items.GLOW_INK_SAC, 1);
+                refuse.groundItem(1.5, 64.0, 6.5, Items.IRON_SPEAR, 1);
+                refuse.groundItem(0.5, 64.0, 7.5, Items.GOLDEN_HELMET, 1);
+                scenes.add(refuse);
             }
         }
 
@@ -5797,6 +5924,7 @@ public final class MobOracle {
             farmScenes(scenes);
             miscScenes(scenes);
             creeperScenes(scenes);
+            pickupScenes(scenes);
             tntBlastScenes(scenes);
             spiderScenes(scenes);
             ridingScenes(scenes);
@@ -7255,6 +7383,7 @@ public final class MobOracle {
         if (scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
                 || scene.name.startsWith("polar_bear_fight_")
                 || scene.name.startsWith("ocelot_hunt_") || scene.name.startsWith("cat_hunt_")
+                || scene.name.startsWith("cat_relax_")
                 || scene.name.startsWith("rabbit_") || scene.name.startsWith("fox_")
                 || scene.name.startsWith("wolf_") || scene.name.startsWith("armadillo_")
                 || scene.name.startsWith("goat_") || scene.name.startsWith("slime_")
@@ -25209,6 +25338,29 @@ public final class MobOracle {
         }
     }
 
+    /**
+     * 睡觉脚本：入睡那一刻写 `SLEEPING_POS`，醒来那一刻清掉并把 `sleepCounter` 设成 100
+     * （`stopSleepInBed(false, ..)`），玩家的位置和姿势都不动。
+     *
+     * The sleep script: set `SLEEPING_POS` on the start tick, clear it on the wake tick and
+     * set `sleepCounter` to 100 (`stopSleepInBed(false, ..)`); position and pose stay.
+     */
+    @SuppressWarnings("unchecked")
+    private static void scriptSleep(ServerPlayer player, int[] script, int tick) throws Exception {
+        var sleepingPos = (net.minecraft.network.syncher.EntityDataAccessor<java.util.Optional<BlockPos>>)
+                readStatic(LivingEntity.class, "SLEEPING_POS_ID");
+        if (tick == script[0]) {
+            player.getEntityData().set(sleepingPos,
+                    java.util.Optional.of(new BlockPos(script[2], script[3], script[4])));
+        }
+        if (tick == script[1]) {
+            player.getEntityData().set(sleepingPos, java.util.Optional.empty());
+            Field counter = net.minecraft.world.entity.player.Player.class.getDeclaredField("sleepCounter");
+            counter.setAccessible(true);
+            counter.setInt(player, 100);
+        }
+    }
+
     /** `BedSleepingProblem` 是带消息的记录：常量按引用认，`BedRule.asProblem` 给的按消息键认。 */
     private static String bedProblemName(net.minecraft.world.entity.player.Player.BedSleepingProblem problem) {
         if (problem == net.minecraft.world.entity.player.Player.BedSleepingProblem.TOO_FAR_AWAY) return "TOO_FAR_AWAY";
@@ -25667,6 +25819,18 @@ public final class MobOracle {
             }
             RaidScenes.setup(scene, i, mob, level);
             PiglinScenes.setup(scene, i, mob, level);
+            if (scene.pickupLoot) {
+                mob.setCanPickUpLoot(true);
+            }
+            if (scene.tamedWolves.containsKey(i)
+                    && mob instanceof net.minecraft.world.entity.TamableAnimal tamable) {
+                // `setTame(true, false)` 只设驯服位（猫顺带 `reassessTameGoals`），`setOwner`
+                // 只写主人 UUID，和 Bamboo 一侧直接填 `tame` 对齐。
+                // `setTame(true, false)` only sets the flag (cats also reassess their goals)
+                // and `setOwner` only writes the UUID, matching Bamboo's direct `tame` fill.
+                tamable.setTame(true, false);
+                tamable.setOwner(players.get(scene.tamedWolves.get(i)));
+            }
             // `Mob.finalizeSpawn` 的取数顺序按官方；场景关掉时和 Bamboo 的
             // 显式构造（不跑 finalize）一致。
             mobs.add(mob);
@@ -25678,6 +25842,15 @@ public final class MobOracle {
             var dropped = new net.minecraft.world.entity.item.ItemEntity(level, scene.goldDrop[0],
                     scene.goldDrop[1], scene.goldDrop[2],
                     new ItemStack(Items.GOLD_INGOT, (int) scene.goldDrop[3]), 0.0, 0.0, 0.0);
+            dropped.setNoPickUpDelay();
+            level.tracked.add(dropped);
+        }
+        level.compareEquipment = scene.pickupLoot;
+        for (double[] ground : scene.groundItems) {
+            // 捡东西场景：一件掉落物，零速度、立刻可捡。
+            // Pickup scenes: one motionless item, pickable at once.
+            var dropped = new net.minecraft.world.entity.item.ItemEntity(level, ground[0], ground[1],
+                    ground[2], new ItemStack(Item.byId((int) ground[3]), (int) ground[4]), 0.0, 0.0, 0.0);
             dropped.setNoPickUpDelay();
             level.tracked.add(dropped);
         }
@@ -25771,6 +25944,7 @@ public final class MobOracle {
             line.append(",\"sensors\":").append(BrainOracle.sensorDelays(mobs.get(i)));
             line.append(",\"scute\":").append(BrainOracle.scuteTime(mobs.get(i)));
             line.append(",\"team\":").append(teamOf(scene.mobTeams, i));
+            line.append(",\"owner\":").append(scene.tamedWolves.getOrDefault(i, -1));
             line.append('}');
         }
         line.append("],\"players\":[");
@@ -25830,6 +26004,19 @@ public final class MobOracle {
                 : "[" + Double.doubleToRawLongBits(scene.banner[0]) + ","
                         + Double.doubleToRawLongBits(scene.banner[1]) + ","
                         + Double.doubleToRawLongBits(scene.banner[2]) + "]");
+        line.append(",\"pickupLoot\":").append(scene.pickupLoot);
+        line.append(",\"groundItems\":[");
+        for (int g = 0; g < scene.groundItems.size(); g++) {
+            double[] ground = scene.groundItems.get(g);
+            if (g > 0) line.append(',');
+            line.append('[').append(Double.doubleToRawLongBits(ground[0])).append(',')
+                    .append(Double.doubleToRawLongBits(ground[1])).append(',')
+                    .append(Double.doubleToRawLongBits(ground[2])).append(',')
+                    .append((long) ground[3]).append(',').append((long) ground[4]).append(']');
+        }
+        line.append(']');
+        line.append(",\"sleepScript\":").append(scene.sleepScript == null ? "null"
+                : Arrays.toString(scene.sleepScript));
         line.append(",\"onGround\":").append(scene.onGround);
         line.append(",\"difficulty\":").append(scene.difficulty);
         line.append(",\"skyDarken\":").append(scene.skyDarken);
@@ -25892,6 +26079,16 @@ public final class MobOracle {
         }
         String sleepResult = "";
         boolean llamaTargetedWolf = false;
+        // 新场景的覆盖记录：猫趴下 / 过渡姿势 / 礼物件数、苦力怕躲避、捡起件数。
+        // Coverage for the new scenes: cat lying / relaxing / gift items, creeper fleeing,
+        // pickups.
+        boolean catLay = false;
+        boolean catRelaxed = false;
+        int catGifts = 0;
+        boolean creeperFled = false;
+        int equipChanges = 0;
+        String[] lastEquip = new String[mobs.size()];
+        for (int i = 0; i < mobs.size(); i++) lastEquip[i] = equipState(mobs.get(i));
         boolean wolfAvoidedLlama = false;
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
@@ -25911,6 +26108,9 @@ public final class MobOracle {
             }
             if (scene.sleepTick == tick) {
                 sleepResult = trySleep(level, players.get(0), scene.bed);
+            }
+            if (scene.sleepScript != null) {
+                scriptSleep(players.get(0), scene.sleepScript, tick);
             }
             if (scene.realPlayers) {
                 // 只推进受伤冷却和受伤动画（`ServerPlayer.tick` / `baseTick`），
@@ -26048,6 +26248,31 @@ public final class MobOracle {
                 }
                 splits.append(']');
             }
+            if (scene.name.startsWith("cat_relax_")
+                    && mobs.get(0) instanceof net.minecraft.world.entity.animal.feline.Cat cat) {
+                catLay |= cat.isLying();
+                catRelaxed |= catState(cat).contains("|r1|");
+                for (Entity born : level.spawned) {
+                    if (born instanceof net.minecraft.world.entity.item.ItemEntity
+                            && scene.sleepScript != null && tick >= scene.sleepScript[1]) {
+                        catGifts++;
+                    }
+                }
+            }
+            if (scene.name.startsWith("creeper_avoid_")) {
+                for (WrappedGoal goal : mobs.get(0).getGoalSelector().getAvailableGoals()) {
+                    if (goal.isRunning() && goal.getGoal() instanceof net.minecraft.world.entity.ai.goal.AvoidEntityGoal) {
+                        creeperFled = true;
+                    }
+                }
+            }
+            if (scene.pickupLoot) {
+                for (int i = 0; i < mobs.size() && i < lastEquip.length; i++) {
+                    String now = equipState(mobs.get(i));
+                    if (!now.equals(lastEquip[i])) equipChanges++;
+                    lastEquip[i] = now;
+                }
+            }
             if (scene.name.startsWith("zombie_equine_llama_wolf")) {
                 if (mobs.get(0).getTarget() == mobs.get(1)) llamaTargetedWolf = true;
                 for (WrappedGoal goal : mobs.get(1).getGoalSelector().getAvailableGoals()) {
@@ -26158,6 +26383,21 @@ public final class MobOracle {
         SpellScenes.check(scene, mobs, players, spellFangsCount, spellArrowsCount, spellVexCharged);
         if (shieldScene) {
             ShieldScenes.check(scene, mobs, players.get(0), shieldDisabled, ravagerStunned, ravagerKnockedBack);
+        }
+        // 新场景必须真的走到各自那条分支，否则对拍等于没比。
+        // Each new scene must reach its own branch, or the comparison proves nothing.
+        if (scene.name.startsWith("cat_relax_")) {
+            boolean wantsGift = !scene.name.endsWith("_gift_a") && !scene.name.endsWith("_night");
+            if (!catLay || !catRelaxed || (catGifts > 0) != wantsGift) {
+                throw new IllegalStateException(scene.name + " missed its branch: lay=" + catLay
+                        + " relax=" + catRelaxed + " gifts=" + catGifts);
+            }
+        }
+        if (scene.name.startsWith("creeper_avoid_") && !creeperFled) {
+            throw new IllegalStateException(scene.name + " never fled");
+        }
+        if (scene.pickupLoot && (equipChanges > 0) == scene.name.endsWith("_no_grief")) {
+            throw new IllegalStateException(scene.name + " pickups: " + equipChanges);
         }
         if ("zombie_equine_llama_wolf_near".equals(scene.name) && !llamaTargetedWolf) {
             throw new IllegalStateException(scene.name + " did not exercise llama targeting: target="
@@ -26555,6 +26795,9 @@ public final class MobOracle {
             ItemStack head = mob.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD);
             out.append(",\"hd\":").append(head.isEmpty() ? -1 : head.getDamageValue());
             out.append(",\"hc\":").append(head.getCount());
+            if (level.compareEquipment) {
+                out.append(",\"equip\":").append(jsonString(equipState(mob)));
+            }
             out.append(",\"armor\":").append(Double.doubleToRawLongBits(
                     mob.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR)));
             out.append(",\"goals\":\"");
@@ -26594,6 +26837,31 @@ public final class MobOracle {
             out.append('}');
         }
         return out.append(']').toString();
+    }
+
+    /**
+     * 捡东西场景的装备列：主手、副手、脚、腿、胸、头各一段 `物品ID x 数量 : 掉落几率位`，
+     * 最后是 `persistenceRequired`。
+     *
+     * The equipment column of pickup scenes: main hand, off hand, feet, legs, chest and head
+     * as `item x count : drop-chance bits`, then `persistenceRequired`.
+     */
+    private static String equipState(Mob mob) {
+        StringBuilder out = new StringBuilder();
+        for (net.minecraft.world.entity.EquipmentSlot slot : new net.minecraft.world.entity.EquipmentSlot[] {
+                net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                net.minecraft.world.entity.EquipmentSlot.OFFHAND,
+                net.minecraft.world.entity.EquipmentSlot.FEET,
+                net.minecraft.world.entity.EquipmentSlot.LEGS,
+                net.minecraft.world.entity.EquipmentSlot.CHEST,
+                net.minecraft.world.entity.EquipmentSlot.HEAD}) {
+            ItemStack stack = mob.getItemBySlot(slot);
+            out.append(stack.isEmpty() ? 0 : BuiltInRegistries.ITEM.getId(stack.getItem()))
+                    .append('x').append(stack.isEmpty() ? 0 : stack.getCount())
+                    .append(':').append(Float.floatToRawIntBits(mob.getDropChances().byEquipment(slot)))
+                    .append('|');
+        }
+        return out.append(mob.isPersistenceRequired() ? 'p' : '-').toString();
     }
 
     /** 1c 落脚点：在假世界里跑官方 `PlayerSpawnFinder.findSpawn`，用固定随机源逐位对拍。 */
@@ -31453,6 +31721,9 @@ public final class MobOracle {
 
         /** 鱿鱼场景：把 `sendParticles` 的粒子包也记进包序列。 */
         boolean particlePackets;
+
+        /** 捡东西场景：`zombieStepJson` 多写一列装备。 */
+        boolean compareEquipment;
 
         /** 实体事件、伤害事件和音效都记进同一刻的包序列。 */
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> packets;

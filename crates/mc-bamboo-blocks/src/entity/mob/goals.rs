@@ -1673,6 +1673,12 @@ impl GoalSelector {
         self.goals.sort_by_key(|wrapped| wrapped.priority);
     }
 
+    /// 对拍的改坏确认用：去掉全部 `AvoidEntityGoal`（苦力怕就不怕猫了）。
+    #[cfg(feature = "oracle-samples")]
+    pub fn remove_avoid_goals_for_oracle(&mut self) {
+        self.remove_goals(|goal| matches!(goal, Goal::Avoid(_)));
+    }
+
     /// `setControlFlag`。
     pub fn set_control_flag(&mut self, flag: Flag, enabled: bool) {
         self.disabled[flag as usize] = !enabled;

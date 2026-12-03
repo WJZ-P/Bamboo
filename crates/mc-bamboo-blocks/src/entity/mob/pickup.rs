@@ -128,6 +128,7 @@ pub(super) fn pick_up_items(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         if !wants_to_pick_up(mob, passenger, &stack) {
             continue;
         }
+        let previous = mob.equipment.clone();
         let Some((slot, taken, dropped)) = mob.equip_item_if_possible_in(&mut me.random, stack)
         else {
             continue;
@@ -136,10 +137,82 @@ pub(super) fn pick_up_items(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             let pos = me.position;
             ctx.emit(Command::DropAtLocation { pos, stack: old }, me);
         }
+        on_equip_item(me, mob, ctx, slot, previous.get(slot), &taken);
         if taken.is_empty() {
             continue;
         }
         ctx.emit(Command::MobPickUpItem { item, slot, taken }, me);
+    }
+}
+
+/// `LivingEntity.onEquipItem`（`setItemSlot` 里）：新旧不是同一物品同一组件时，新物品的
+/// `equippable` 正好指向这一格、生物不静音就用自己的随机源取 `nextLong` 当种子放装备声；
+/// 然后发 `EQUIP`（新物品没有 `equippable` 时是 `UNEQUIP`）游戏事件。
+///
+/// `LivingEntity.onEquipItem` (inside `setItemSlot`): when the stacks differ, a new stack
+/// whose `equippable` names this slot plays its equip sound on a `nextLong` seed from the
+/// mob's random unless silent; then the `EQUIP` game event (`UNEQUIP` without
+/// `equippable`).
+fn on_equip_item(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    slot: EquipmentSlot,
+    old: &ItemStack,
+    new: &ItemStack,
+) {
+    if old.is_same_item_same_components(new) {
+        return;
+    }
+    let equippable = super::equine::interact::equippable(new);
+    if !mob.silent
+        && let Some(equippable) = &equippable
+        && super::equipment::equipment_slot_from_registry(equippable.slot) == slot
+    {
+        let seed = me.random.next_long();
+        if let Some(sound) = sound_name(&equippable.equip_sound) {
+            mob.events.push(super::MobEvent::Sound {
+                sound,
+                volume: 1.0,
+                pitch: 1.0,
+                position: me.position,
+                hostile: mob.mob_type.sound_is_hostile(),
+                seed: Some(seed),
+            });
+        }
+    }
+    let event = if equippable.is_some() {
+        crate::game_event::GameEvent::Equip
+    } else {
+        crate::game_event::GameEvent::Unequip
+    };
+    ctx.emit(
+        Command::GameEvent {
+            event,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        },
+        me,
+    );
+}
+
+/// 注册表里的音效名；内联的音效没有名字。
+///
+/// The registered sound name; inline sounds have none.
+fn sound_name(
+    sound: &mc_bamboo_protocol::components::cursor::Holder<
+        mc_bamboo_protocol::components::value::SoundEvent,
+    >,
+) -> Option<&'static str> {
+    match sound {
+        mc_bamboo_protocol::components::cursor::Holder::Id(id) => usize::try_from(*id)
+            .ok()
+            .and_then(|id| mc_bamboo_data::sounds::SOUND_EVENTS.get(id))
+            .map(|sound| sound.name),
+        mc_bamboo_protocol::components::cursor::Holder::Inline(_) => None,
     }
 }
 

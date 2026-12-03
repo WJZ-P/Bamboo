@@ -449,6 +449,24 @@ struct Case {
     /// 猪灵场景：开局一堆金锭掉落物（x、y、z 的 f64 位模式和数量）。
     #[serde(default)]
     gold_drop: Option<[i64; 4]>,
+    /// 捡东西场景：所有生物 `setCanPickUpLoot(true)`，逐刻比装备列。
+    ///
+    /// Pickup scenes: every mob gets `setCanPickUpLoot(true)` and the equipment column is
+    /// compared each tick.
+    #[serde(default)]
+    pickup_loot: bool,
+    /// 开局放在地上的掉落物 {x, y, z 原始位, 物品 ID, 数量}：零速度、立刻可捡。
+    ///
+    /// Items on the ground at the start {x, y, z raw bits, item id, count}: motionless,
+    /// pickable at once.
+    #[serde(default)]
+    ground_items: Vec<[i64; 5]>,
+    /// 0 号玩家的睡觉脚本 {入睡刻, 醒来刻, 床头 x, y, z}，见 Java 一侧 `scriptSleep`。
+    ///
+    /// Player 0's sleep script {start tick, wake tick, bed head x, y, z}; see the Java
+    /// `scriptSleep`.
+    #[serde(default)]
+    sleep_script: Option<[i32; 5]>,
     /// 猪灵场景：（刻、玩家下标、要不要视线）这一刻 `angerNearbyPiglins`。
     #[serde(default)]
     piglin_anger: Option<[i32; 3]>,
@@ -1061,6 +1079,11 @@ struct CowStep {
     turtle_home_y: i32,
     #[serde(default, rename = "turtleHomeZ")]
     turtle_home_z: i32,
+    /// 捡东西场景的装备列，见 [`equip_state`]；别的场景官方不写。
+    ///
+    /// The equipment column of pickup scenes, see [`equip_state`]; absent elsewhere.
+    #[serde(default)]
+    equip: Option<String>,
 }
 
 /// 走 Java 一侧 `playZombie` 的场景：僵尸，兔子、狐狸、狼，犰狳、山羊、青蛙、蝌蚪、
@@ -1165,6 +1188,14 @@ struct ZombieFacts {
     /// Spawner parity: injected (sky, block) light; the default keeps the
     /// `MobLevel::brightness` defaults.
     spawner_light: Option<(i32, i32)>,
+    /// 捡东西场景：快照多填一列装备。
+    ///
+    /// Pickup scenes: snapshots fill the equipment column.
+    compare_equipment: bool,
+    /// 睡觉脚本给 0 号玩家的状态（uid, 睡着没有, `sleepCounter`）。
+    ///
+    /// Player 0's state under the sleep script (uid, asleep, `sleepCounter`).
+    player_sleep: Option<(i32, bool, i32)>,
 }
 
 /// 给生物穿上带指定附魔的靴子，和官方场景的 `ItemStack.enchant` 一致。
@@ -1369,6 +1400,19 @@ impl EntityTables for MobLevel {
 }
 
 impl Level for MobLevel {
+    fn player_sleeping(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
+        self.facts
+            .player_sleep
+            .is_some_and(|(who, asleep, _)| who == uid && asleep)
+    }
+
+    fn player_sleep_timer(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> i32 {
+        self.facts
+            .player_sleep
+            .filter(|(who, _, _)| *who == uid)
+            .map_or(0, |(_, _, timer)| timer)
+    }
+
     fn raid_at(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::entity::raid::RaidView> {
         self.raid.filter(|raid| {
             let dx = f64::from(raid.center.x - pos.x);
@@ -2554,7 +2598,7 @@ impl Report {
                     data,
                     finalized,
                 } => self.replay_zombie_villager_metadata(converting, data, finalized),
-                Line::Case(case) => self.replay(&case),
+                Line::Case(case) => self.replay_labelled(&case),
                 Line::Projectile(case) => self.replay_projectile(&case),
                 Line::Shot(case) => self.replay_shot(&case),
                 Line::PigMount(case) => self.replay_pig_mount(&case),
@@ -3021,6 +3065,31 @@ impl Report {
         }
     }
 
+    /// [`Self::replay`] 加上这几个改坏确认的标记：改坏时这个场景报了不一致，就补一条
+    /// 以改坏名开头的消息，让自检认得出来。
+    ///
+    /// [`Self::replay`] plus a label for these breakage checks: when the scene reports a
+    /// mismatch under the break, add a message starting with the break name so the
+    /// self-test recognises it.
+    fn replay_labelled(&mut self, case: &Case) {
+        const LABELLED: [(&str, &str); 3] = [
+            ("creeper_avoid_cat", "creeper_avoid_"),
+            ("cat_gift_timer", "cat_relax_"),
+            ("zombie_pickup_off", "zombie_pickup_"),
+        ];
+        let before = self.mismatches.len();
+        self.replay(case);
+        if let Some(name) = self.break_test.clone()
+            && LABELLED
+                .iter()
+                .any(|(test, prefix)| *test == name && case.name.starts_with(prefix))
+            && self.mismatches.len() > before
+        {
+            self.mismatches
+                .push(format!("{name}: caught in {}", case.name));
+        }
+    }
+
     fn replay(&mut self, case: &Case) {
         self.cases += 1;
         if case.spawn_result.is_some() {
@@ -3091,6 +3160,8 @@ impl Report {
                 thundering: false,
                 bees_stay: None,
                 spawner_light: None,
+                compare_equipment: case.pickup_loot,
+                player_sleep: None,
             },
             natural_spawn: None,
             biome: None,
@@ -3386,6 +3457,27 @@ impl Report {
                         }
                         pillager::setup(&case.name, index, mob);
                         shield::setup_mob(case.shield_setup, index, mob);
+                        // 改坏确认 `zombie_pickup_off`：不打开捡物，装备列和掉落都对不上。
+                        // Break check `zombie_pickup_off`: pickup stays off.
+                        if case.pickup_loot && break_test != Some("zombie_pickup_off") {
+                            mob.can_pick_up_loot = true;
+                        }
+                        // 改坏确认 `creeper_avoid_cat`：苦力怕不怕猫和豹猫。
+                        // Break check `creeper_avoid_cat`: the creeper fears no cats.
+                        if break_test == Some("creeper_avoid_cat")
+                            && kind == mc_bamboo_blocks::entity::mob::MobType::Creeper
+                        {
+                            mob.goals.remove_avoid_goals_for_oracle();
+                        }
+                        if cow.owner >= 0 && mc_bamboo_blocks::entity::mob::tame::is_tamable(kind) {
+                            // 和官方 `setTame(true, false)` + `setOwner(player)` 一样：只设驯服位
+                            // （猫顺带重排目标）和主人 UUID (1, 2 + 下标)。
+                            // Like vanilla `setTame(true, false)` + `setOwner(player)`: the flag
+                            // (cats also reassess their goals) and the owner UUID (1, 2 + index).
+                            mc_bamboo_blocks::entity::mob::tame::set_tame(mob, true, false);
+                            mob.tame.owner =
+                                Some(((1_u128 << 64) | (2 + cow.owner as u128)).to_be_bytes());
+                        }
                         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::WitherSkeleton {
                             // `WitherSkeleton.finalizeSpawn` 给的石剑和攻击力 4，两边都手动装上。
                             // The stone sword and attack 4 from `WitherSkeleton.finalizeSpawn`,
@@ -3688,6 +3780,19 @@ impl Report {
                 world.spawn_entity(item);
             }
             piglin::spawn_gold(case.gold_drop, &mut world);
+            for &[x, y, z, item, count] in &case.ground_items {
+                let position = Vec3::new(
+                    f64::from_bits(x as u64),
+                    f64::from_bits(y as u64),
+                    f64::from_bits(z as u64),
+                );
+                let stack = ItemStack::new(item as i32, count as i32);
+                world.spawn_entity(Entity::ground_item_with_delta(
+                    position,
+                    stack,
+                    Vec3::default(),
+                ));
+            }
         }
         // 官方一侧每个玩家构造都从实体表取一个号（之后 `setId` 覆盖成 `FIRST_ID + 1024`），
         // Bamboo 的玩家不进实体表，所以跳过同样数量的号，让后面生成的实体（恼鬼、尖牙、
@@ -3762,6 +3867,7 @@ impl Report {
             ticks.set_time(case.start_time + index as i64);
             set_zombie_clock(&mut level, case, index as i64, self.break_test.as_deref());
             accumulate_inhabited(&mut level, index as i64, self.break_test.as_deref());
+            script_sleep(&mut level, case, index as i32, self.break_test.as_deref());
             for &[tick, x, y, z, state] in &case.place_at {
                 if tick as usize == index {
                     level
@@ -6420,11 +6526,71 @@ fn snapshot(level: &MobLevel, ids: &[i32]) -> Vec<Option<CowStep>> {
                         step.goat &= 15;
                     }
                     step.brain = brain::dump(level, &entity);
+                    if level.facts.compare_equipment
+                        && let Some(mob) = entity.kind.mob()
+                    {
+                        step.equip = Some(equip_state(mob));
+                    }
                     step
                 })
             })
         })
         .collect()
+}
+
+/// 和 Java 一侧 `equipState` 同一个格式：主手、副手、脚、腿、胸、头各一段
+/// `物品ID x 数量 : 掉落几率位`，最后是 `persistenceRequired`。
+///
+/// The format of the Java `equipState`: main hand, off hand, feet, legs, chest and head
+/// as `item x count : drop-chance bits`, then `persistenceRequired`.
+fn equip_state(mob: &Mob) -> String {
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+    let mut out = String::new();
+    for slot in [
+        EquipmentSlot::MainHand,
+        EquipmentSlot::OffHand,
+        EquipmentSlot::Feet,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Head,
+    ] {
+        let stack = mob.equipment.get(slot);
+        let (item, count) = if stack.is_empty() {
+            (0, 0)
+        } else {
+            (stack.item, stack.count)
+        };
+        out.push_str(&format!(
+            "{item}x{count}:{}|",
+            mob.equipment.drop_chance(slot).to_bits() as i32
+        ));
+    }
+    out.push(if mob.persistence_required { 'p' } else { '-' });
+    out
+}
+
+/// 睡觉脚本：入睡那一刻起 0 号玩家睡着、计数 0（玩家不 tick），醒来那一刻起醒着、计数 100。
+///
+/// The sleep script: from the start tick player 0 is asleep with a zero counter (players
+/// do not tick); from the wake tick on, awake with a counter of 100.
+fn script_sleep(level: &mut MobLevel, case: &Case, tick: i32, break_test: Option<&str>) {
+    let (Some([start, wake, ..]), Some(player)) = (case.sleep_script, case.players.first()) else {
+        return;
+    };
+    // 改坏确认 `cat_gift_timer`：醒来的计数少一，清晨礼物永远不抽。
+    // Break check `cat_gift_timer`: one short on the wake counter, so no gift is rolled.
+    let woken = if break_test == Some("cat_gift_timer") {
+        99
+    } else {
+        100
+    };
+    level.facts.player_sleep = if tick >= wake {
+        Some((player.id, false, woken))
+    } else if tick >= start {
+        Some((player.id, true, 0))
+    } else {
+        None
+    };
 }
 
 /// 和 Java 一侧 `blockHash` 同一个算法：非空气格子按 (x, y, z) 排序后做 FNV-1a。
@@ -6725,6 +6891,7 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         turtle_home_x: mob.turtle.home_pos.x,
         turtle_home_y: mob.turtle.home_pos.y,
         turtle_home_z: mob.turtle.home_pos.z,
+        equip: None,
         ed: 0,
     }
 }
