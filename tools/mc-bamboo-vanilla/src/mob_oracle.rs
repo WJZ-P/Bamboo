@@ -1270,6 +1270,38 @@ struct MobLevel {
 }
 
 impl MobLevel {
+    /// 真的方块战利品表：世界种子 0 的随机序列，表没有序列时取世界随机源。爆炸掉落带衰减时
+    /// 多一个 `EXPLOSION_RADIUS`。
+    ///
+    /// The real block loot table with world-seed-0 random sequences (the level random when a
+    /// table has none); decayed explosion drops add `EXPLOSION_RADIUS`.
+    fn loot_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        explosion_radius: Option<f32>,
+    ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        let view = LootBlocks(&self.blocks);
+        let params = mc_bamboo_loot::BlockDropParams {
+            state,
+            pos: (pos.x, pos.y, pos.z),
+            level: &view,
+            block_entity: None,
+            breaker: None,
+            tool: None,
+            explosion_radius,
+            luck: 0.0,
+        };
+        match mc_bamboo_loot::block_drops(&params, Some(&self.loot_sequences), self.random.source())
+        {
+            Ok(stacks) => stacks
+                .iter()
+                .map(|stack| mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count))
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// 按 `(x, y, z)` 规范序把当前 `blocks` 里的全部 POI 方块登记到常驻 `poi` 表中，
     /// 与 Java 侧 `FakeLevel.registerPoiFromBlocks()` 保持同一桶内插入序。
     ///
@@ -1916,25 +1948,26 @@ impl Level for MobLevel {
         state: BlockState,
         pos: BlockPos,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        let view = LootBlocks(&self.blocks);
-        let params = mc_bamboo_loot::BlockDropParams {
-            state,
-            pos: (pos.x, pos.y, pos.z),
-            level: &view,
-            block_entity: None,
-            breaker: None,
-            tool: None,
-            explosion_radius: None,
-            luck: 0.0,
-        };
-        match mc_bamboo_loot::block_drops(&params, Some(&self.loot_sequences), self.random.source())
-        {
-            Ok(stacks) => stacks
-                .iter()
-                .map(|stack| mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count))
-                .collect(),
-            Err(_) => Vec::new(),
-        }
+        self.loot_drops(state, pos, None)
+    }
+
+    /// `BlockBehaviour.onExplosionHit` 的 `getDrops`（`DESTROY`，不带 `EXPLOSION_RADIUS`）。
+    fn explosion_block_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+    ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        self.loot_drops(state, pos, None)
+    }
+
+    /// 同上，`DESTROY_WITH_DECAY` 带 `EXPLOSION_RADIUS`。 / As above with `EXPLOSION_RADIUS`.
+    fn explosion_block_drops_decayed(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        radius: f32,
+    ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        self.loot_drops(state, pos, Some(radius))
     }
 
     /// `LivingEntity.dropFromLootTable`：官方一侧用真的 `minecraft:entities/cow` 表，
@@ -4037,55 +4070,7 @@ impl Report {
             // `compare_zombie_player` 再和官方逐字节比（含击退向量）。
             if let Some(game) = level.game.as_mut() {
                 for effect in &tick_effects {
-                    if let mc_bamboo_blocks::Effect::Explode {
-                        center,
-                        radius,
-                        block_count,
-                        hit_players,
-                        is_small,
-                        play_sound,
-                        style,
-                        ..
-                    } = effect
-                    {
-                        // 改坏确认：粒子、方块数、击退向量和样式（粒子 / 音效）各有一处故意改错。
-                        let break_test = self.break_test.as_deref();
-                        let style = if break_test == Some("explode_style") {
-                            match style {
-                                mc_bamboo_blocks::ExplosionStyle::Default => {
-                                    mc_bamboo_blocks::ExplosionStyle::WindCharge
-                                }
-                                _ => mc_bamboo_blocks::ExplosionStyle::Default,
-                            }
-                        } else {
-                            *style
-                        };
-                        let is_small = if break_test == Some("explode_particle") {
-                            !*is_small
-                        } else {
-                            *is_small
-                        };
-                        let block_count = if break_test == Some("explode_block_count") {
-                            *block_count + 1
-                        } else {
-                            *block_count
-                        };
-                        let empty: Vec<(i32, mc_bamboo_core::Vec3)> = Vec::new();
-                        let knock = if break_test == Some("explode_knockback") {
-                            empty.as_slice()
-                        } else {
-                            hit_players.as_slice()
-                        };
-                        game.send_explode(
-                            *center,
-                            *radius,
-                            block_count,
-                            knock,
-                            is_small,
-                            *play_sound,
-                            style,
-                        );
-                    }
+                    send_explode_effect(game, effect, self.break_test.as_deref());
                 }
             }
             // 这一刻新生成的实体：快照是在 `addFreshEntity` 时记下的，官方
@@ -5759,6 +5744,65 @@ impl PlayerStepJson {
 }
 
 /// 包 ID + 包体（不含帧长头）的 ID。
+/// 把一条 `Effect::Explode` 交给游戏层的正式发包入口（不是爆炸就什么也不做）。改坏确认：
+/// 粒子大小、方块数、击退向量和样式（粒子 / 音效）各有一处故意改错。
+///
+/// Hands an `Effect::Explode` to the game layer's production packet path (anything else is
+/// ignored). Break checks flip the particle size, the block count, the knockback and the
+/// style (particles / sound).
+pub(super) fn send_explode_effect(
+    game: &mut mc_bamboo_game::ReplayPlayers,
+    effect: &mc_bamboo_blocks::Effect,
+    break_test: Option<&str>,
+) {
+    use mc_bamboo_blocks::ExplosionStyle;
+    let mc_bamboo_blocks::Effect::Explode {
+        center,
+        radius,
+        block_count,
+        hit_players,
+        is_small,
+        play_sound,
+        style,
+        ..
+    } = effect
+    else {
+        return;
+    };
+    let style = match (break_test, style) {
+        (Some("explode_style"), ExplosionStyle::Default) => ExplosionStyle::WindCharge,
+        (Some("explode_style"), _) => ExplosionStyle::Default,
+        _ => *style,
+    };
+    let is_small = *is_small ^ (break_test == Some("explode_particle"));
+    let block_count = *block_count + i32::from(break_test == Some("explode_block_count"));
+    let knock: &[(i32, mc_bamboo_core::Vec3)] = if break_test == Some("explode_knockback") {
+        &[]
+    } else {
+        hit_players
+    };
+    game.send_explode(
+        *center,
+        *radius,
+        block_count,
+        knock,
+        is_small,
+        *play_sound,
+        style,
+    );
+}
+
+/// 这名玩家这一刻收到的爆炸包（包 ID + 包体）。 / This tick's explode packets for the player.
+pub(super) fn take_explode_packets(
+    game: &mut mc_bamboo_game::ReplayPlayers,
+    player: i32,
+) -> Vec<Vec<u8>> {
+    game.take_packets(player)
+        .into_iter()
+        .filter(|body| packet_id(body) == Some(mc_bamboo_data::packets::play::clientbound::EXPLODE))
+        .collect()
+}
+
 fn packet_id(bytes: &[u8]) -> Option<i32> {
     let mut value = 0_i32;
     let mut shift = 0;
