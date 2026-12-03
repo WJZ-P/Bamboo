@@ -315,6 +315,8 @@ fn update_and_attack_target(
     let next = if !can_hunt {
         None
     } else if let Some(uuid) = *target {
+        // 已有目标只在本岛按 UUID 解析和结算伤害，攻击半径为 8 格。
+        // Resolve and damage the retained UUID on this island within the eight-block attack radius.
         world
             .live_entities()
             .iter()
