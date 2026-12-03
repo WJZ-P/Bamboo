@@ -676,7 +676,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `ServerConfig::default()`（测试、对拍、压测的内置 `serve`）不读这些键，仍是创造模式、不设出生点保护。
   方块层经 `Level::spawn_protected` / `World::player_may_interact`（官方 `ServerLevel.mayInteract`：出生点保护加世界边界）
   也接上了：水桶、玻璃瓶（对着水装水）、刷怪蛋（对着水面用）的射线落点，玩家射出的箭 / 光灵箭 / 三叉戟打中营火、紫颂花、
-  饰纹陶罐、滴水石锥和 TNT（`Projectile.mayInteract`），左键盔甲架和画 / 物品展示框（`skipAttackInteraction`）。
+  饰纹陶罐、滴水石锥和 TNT（`Projectile.mayInteract`），左键盔甲架、画、物品展示框和坐垫（`skipAttackInteraction`）。
   雪球、蛋、末影珍珠、喷溅 / 滞留药水、附魔之瓶、风弹和小火球打中方块也走 `onProjectileHit`，同样先看 `Projectile.mayInteract`。
   已知限制：烟花火箭和凋灵之首打中方块还不走 `onProjectileHit`，这几种方块对它们没有反应；
   炼药锅 / 细雪对着火实体的 `entityInside`（灭火）没有建模，其中的 `mayInteract` 也就没有；

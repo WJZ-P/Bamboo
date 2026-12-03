@@ -81,9 +81,9 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 `ServerConfig::default()`（嵌入用法）不读这些键：难度 EASY、默认创造模式、没有出生点保护、
 `allow-flight` 关、不写回文件。
 
-出生点保护还没接到的官方调用点：水桶、玻璃瓶、刷怪蛋的射线落点（`level.mayInteract`），
-玩家射出的弹射物（营火、紫颂花、饰纹陶罐、滴水石锥、TNT 的 `projectile.mayInteract`），
-着火实体融化细雪 / 给炼药锅降水位，以及盔甲架、挂饰实体和坐垫。这些地方仍然只看世界边界。
+水桶、玻璃瓶和刷怪蛋检查射线落点是否受保护。玩家发射弹射物改变营火、紫颂花、饰纹陶罐、
+滴水石锥和 TNT 时也检查保护；左键攻击盔甲架、画、物品展示框和坐垫同样受保护。
+着火实体融化细雪或降低炼药锅水位的交互尚未接入。
 
 ### 世界生成相关的键
 
@@ -143,7 +143,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
 - **对应的功能 Bamboo 还没有**：
   `pause-when-empty-seconds`（没人时不暂停）、
-  `rate-limit`（没有包速率限制）、`max-tick-time`（没有看门狗）、
+  `rate-limit`（没有包速率限制）、`max-tick-time`（不控制整服卡刻超时；岛卡死有独立的检测）、
   `resource-pack` / `resource-pack-id` / `resource-pack-sha1` / `require-resource-pack` /
   `resource-pack-prompt`（不推送资源包）、`bug-report-link` / `enable-code-of-conduct`
   （不发服务器链接和行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
