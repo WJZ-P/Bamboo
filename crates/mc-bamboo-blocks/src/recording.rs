@@ -815,7 +815,9 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
-        Effect::UpdateSleepingPlayerList => 61,
+        Effect::UpdateSleepingPlayerList => 63,
+        Effect::StructureBlockPlaced { .. } => 64,
+        Effect::StructureBlockSignal { .. } => 65,
         Effect::HurtPlayer { .. } => 20,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
@@ -886,7 +888,12 @@ fn hash_effect(effect: &Effect) -> u64 {
         | Effect::PageTurned { pos }
         | Effect::CampfireChanged { pos }
         | Effect::ConduitChanged { pos }
-        | Effect::OpenCommandBlock { pos } => pos.hash(&mut hasher),
+        | Effect::OpenCommandBlock { pos }
+        | Effect::StructureBlockPlaced { pos } => pos.hash(&mut hasher),
+        Effect::StructureBlockSignal { pos, powered } => {
+            pos.hash(&mut hasher);
+            powered.hash(&mut hasher);
+        }
         Effect::FilledBucket { item, hand } => {
             item.hash(&mut hasher);
             (hand as u8).hash(&mut hasher);

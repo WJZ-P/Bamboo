@@ -120,6 +120,80 @@ final class WorldgenCommandCases {
         }
     }
 
+    static void structureSave(Writer out, ExecuteOracle.Official official, CloseableResourceManager resources,
+            Path root, String entityData) throws Exception {
+        try (var save = LevelStorageSource.createDefault(root).createAccess("world")) {
+            var manager = new StructureTemplateManager(resources, save, DataFixers.getDataFixer(), BuiltInRegistries.BLOCK);
+            var origin = new BlockPos(14, 64, 3);
+            var size = new net.minecraft.core.Vec3i(4, 2, 2);
+            var source = new Fixture(official, manager, 17, true).level;
+            source.tracked.clear();
+            source.setBlock(origin, Blocks.STONE.defaultBlockState(), 2);
+            source.setBlock(origin.offset(1, 0, 1), Blocks.STRUCTURE_VOID.defaultBlockState(), 2);
+            source.setBlock(origin.offset(3, 0, 0), Blocks.OAK_LOG.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, net.minecraft.core.Direction.Axis.X), 2);
+            var connector = origin.offset(2, 1, 0);
+            source.setBlock(connector, Blocks.JIGSAW.defaultBlockState(), 2);
+            var joint = net.minecraft.nbt.TagParser.parseCompoundFully(
+                    "{name:'sample:start',pool:'sample:pool',target:'sample:end',joint:'aligned',placement_priority:3,selection_priority:9,final_state:'minecraft:stone'}");
+            source.getBlockEntity(connector).loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries, joint));
+            var item = net.minecraft.world.entity.EntityType.loadEntityRecursive(
+                    net.minecraft.nbt.TagParser.parseCompoundFully(entityData), source,
+                    new net.minecraft.world.entity.EntitySpawnRequest(net.minecraft.world.entity.EntitySpawnReason.LOAD, true),
+                    net.minecraft.world.entity.EntityProcessor.NOP);
+            if (item == null) throw new AssertionError("sample item did not load");
+            source.tracked.add(item);
+            for (boolean entities : new boolean[]{true, false}) {
+                String path = entities ? "rooms/entities" : "rooms/blocks";
+                var expected = capture(source, origin, size, entities);
+                var file = net.minecraft.nbt.NbtIo.readCompressed(root.resolve("world/generated/sample/structure/" + path + ".nbt"),
+                        net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+                if (!expected.equals(file)) throw new AssertionError(path + " expected " + expected + " got " + file);
+                var loaded = manager.get(net.minecraft.resources.Identifier.parse("sample:" + path)).orElseThrow();
+                var destination = new Fixture(official, manager, 17, true).level;
+                destination.tracked.clear();
+                var settings = new net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings()
+                        .setKnownShape(true).setIgnoreEntities(!entities);
+                if (!loaded.placeInWorld(destination, origin, origin, settings, RandomSource.create(17), 2)) {
+                    throw new AssertionError("placement failed: " + path);
+                }
+                for (var p : BlockPos.betweenClosed(origin, origin.offset(3, 1, 1))) {
+                    var original = source.getBlockState(p);
+                    var state = original.is(Blocks.STRUCTURE_VOID) ? Blocks.AIR.defaultBlockState() : original;
+                    if (state != destination.getBlockState(p)) throw new AssertionError("wrong restored state at " + p);
+                }
+                var placed = destination.getBlockEntity(connector).saveWithFullMetadata(official.registries);
+                if (!placed.equals(source.getBlockEntity(connector).saveWithFullMetadata(official.registries))) {
+                    throw new AssertionError("restored jigsaw: " + placed);
+                }
+                if (entities) {
+                    var restored = destination.tracked.stream().filter(e -> e instanceof net.minecraft.world.entity.item.ItemEntity)
+                            .map(e -> (net.minecraft.world.entity.item.ItemEntity)e).toList();
+                    if (restored.size() != 1 || !restored.getFirst().position().equals(item.position())
+                            || !net.minecraft.world.item.ItemStack.matches(restored.getFirst().getItem(),
+                            ((net.minecraft.world.entity.item.ItemEntity)item).getItem())) throw new AssertionError("restored item");
+                } else if (destination.tracked.stream().anyMatch(e -> e instanceof net.minecraft.world.entity.item.ItemEntity)) {
+                    throw new AssertionError("unexpected restored item");
+                }
+            }
+            out.write("structure-save: 2 templates, 2 manager readbacks, 32 block states, 2 block entities, 1 entity, 0 differences\n");
+        }
+    }
+
+    private static net.minecraft.nbt.CompoundTag capture(WorldgenLevel level, BlockPos origin, net.minecraft.core.Vec3i size,
+            boolean entities) {
+        // 方块扫描器读区块段；假世界的普通查询读方块表。
+        // The matcher scans chunk sections while individual fixture reads use the block map.
+        for (var p : BlockPos.betweenClosed(origin, origin.offset(size.getX()-1, size.getY()-1, size.getZ()-1))) {
+            var chunk = level.getChunkAt(p);
+            chunk.getSection(chunk.getSectionIndex(p.getY())).setBlockState(p.getX() & 15, p.getY() & 15, p.getZ() & 15, level.getBlockState(p));
+        }
+        var template = new net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate();
+        template.fillFromWorld(level, origin, size, entities, List.of(Blocks.STRUCTURE_VOID));
+        return template.save(new net.minecraft.nbt.CompoundTag());
+    }
+
     private static void poiCases(Writer out, ExecuteOracle.Official official,
             StructureTemplateManager templates, Path temp) throws Exception {
         var poiFixture = new Fixture(official, templates, 0, true);

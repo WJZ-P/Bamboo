@@ -759,6 +759,7 @@ impl Global {
             lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
             wandering_trader_data: self.wandering_trader_data,
+            templates: self.packs.templates.clone(),
             data: Arc::clone(&self.packs.data),
             functions_on_islands: self.functions_on_islands,
         }
@@ -1290,6 +1291,7 @@ pub(crate) struct GlobalView {
     /// boundary, on the master, and are then published, so an island never sees it change
     /// within a tick. Publishing only bumps a reference count.
     pub(crate) data: Arc<crate::datapack::DataGeneration>,
+    pub(crate) templates: Arc<crate::structure_template::Templates>,
     /// 见 [`Global::functions_on_islands`]。
     ///
     /// See [`Global::functions_on_islands`].

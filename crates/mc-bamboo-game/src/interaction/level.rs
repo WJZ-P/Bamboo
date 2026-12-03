@@ -927,6 +927,15 @@ impl Level for RegionLevel<'_> {
         // 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了。
         // 区块里那份 `getUpdateTag` 由 `Chunk::set_block` 自己丢。
         if written && previous.is_some_and(|previous| !previous.is_same_block(state)) {
+            if previous.is_some_and(|s| {
+                s.is(mc_bamboo_data::blocks::STRUCTURE_BLOCK)
+                    || s.is(mc_bamboo_data::blocks::JIGSAW)
+            }) {
+                self.loot_global
+                    .templates
+                    .editors
+                    .invalidate(self.dimension.dim, pos);
+            }
             self.block_items.remove(&pos);
         }
         if written {

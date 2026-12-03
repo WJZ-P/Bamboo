@@ -512,6 +512,7 @@ impl Drop for World {
 /// the parked island), so master and island share one schedule and catch up
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
+    editor_tickets: structure_editors::EditorTickets,
     pub(crate) global: Global,
     pub(crate) exploration_trades: crate::exploration_map::trade::TradeSearches,
     pub(crate) exploration_chests: crate::exploration_map::chest::ChestSearches,
@@ -1009,6 +1010,7 @@ impl World {
         };
         let mut world = Self {
             master: Master {
+                editor_tickets: Default::default(),
                 global,
                 exploration_chests: Default::default(),
                 exploration_trades: Default::default(),
@@ -2140,7 +2142,10 @@ impl World {
             return false;
         }
         self.master.empty_ticks = self.master.empty_ticks.wrapping_add(1);
+        // 等结构操作收回区块票再空服暂停，否则暂停时 Director 不会交付剩余区块。
+        // Finish pending editor tickets before pausing. A paused Director cannot deliver their chunks.
         self.master.empty_ticks >= threshold
+            && !self.master.global.packs.templates.editors.pending()
     }
 
     fn record_bench_island(&self, id: u32, busy: Duration) {
@@ -2520,6 +2525,19 @@ impl World {
     /// move tickets to the players' new positions.
     fn inbound_phase(&mut self) -> ControlFlow<()> {
         self.poll_world_io::<false>()?;
+        self.poll_structure_editors();
+        for (player, name, ok) in self.master.global.packs.templates.take_replies() {
+            self.run_or_hold(Box::new(move |world| {
+                if let Some(island) = world.islands.island_of_player(player) {
+                    crate::structure_editor::message(
+                        world.region_of(island),
+                        player,
+                        if ok { "save_success" } else { "save_failure" },
+                        Some(&name),
+                    );
+                }
+            }));
+        }
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
         // Publish this tick's global snapshot to the island (island plan, step 5a).
         self.publish_global();
@@ -4417,6 +4435,32 @@ impl World {
     ) {
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         match request {
+            PlayRequest::SetStructureBlock(edit) => {
+                if region
+                    .players
+                    .get(&player)
+                    .is_some_and(crate::command_block::player_can_use)
+                {
+                    self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
+                        crate::structure_editor::set_structure(region, player, *edit)
+                    });
+                }
+            }
+            PlayRequest::JigsawGenerate {
+                pos,
+                levels,
+                keep_jigsaws,
+            } => {
+                if region
+                    .players
+                    .get(&player)
+                    .is_some_and(crate::command_block::player_can_use)
+                {
+                    self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
+                        crate::structure_editor::generate(region, player, pos, levels, keep_jigsaws)
+                    });
+                }
+            }
             PlayRequest::ClientInformation(information) => {
                 self.on_client_information(island, player, information);
             }
@@ -5766,3 +5810,6 @@ pub(crate) mod end_landing;
 #[cfg(test)]
 #[path = "world/end_portal_tests.rs"]
 mod end_portal_tests;
+
+#[path = "world/structure_editors.rs"]
+mod structure_editors;
