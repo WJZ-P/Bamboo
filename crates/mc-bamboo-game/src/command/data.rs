@@ -649,7 +649,7 @@ fn merge_sources(values: &[Tag]) -> Result<Tag, CommandFail> {
                 [Component::text(value.to_snbt()).into()],
             ));
         }
-        merge_tags(&mut combined, value);
+        combined.merge_from(value);
     }
     Ok(combined)
 }
