@@ -759,6 +759,7 @@ impl Global {
             lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
             wandering_trader_data: self.wandering_trader_data,
+            templates: self.packs.templates.clone(),
             data: Arc::clone(&self.packs.data),
             functions_on_islands: self.functions_on_islands,
         }
@@ -1105,6 +1106,14 @@ impl Global {
         }))
     }
 
+    /// 用实体引用中的 UUID 找在线玩家，供跨岛拾取使用。
+    /// Resolve an entity reference's UUID against the online player roster.
+    pub(crate) fn player_with_uuid(&self, uuid: uuid::Uuid) -> Option<PlayerId> {
+        self.roster
+            .iter()
+            .find_map(|(&id, entry)| (entry.uuid == uuid).then_some(id))
+    }
+
     /// 名单里这名玩家的名字。
     ///
     /// This player's name in the roster.
@@ -1291,6 +1300,7 @@ pub(crate) struct GlobalView {
     /// boundary, on the master, and are then published, so an island never sees it change
     /// within a tick. Publishing only bumps a reference count.
     pub(crate) data: Arc<crate::datapack::DataGeneration>,
+    pub(crate) templates: Arc<crate::structure_template::Templates>,
     /// 见 [`Global::functions_on_islands`]。
     ///
     /// See [`Global::functions_on_islands`].

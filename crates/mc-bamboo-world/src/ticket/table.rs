@@ -342,13 +342,11 @@ impl TicketTable {
     /// `DistanceManager.updateSimulationDistance` → `TicketStorage.replaceTicketLevelOfType`：
     /// 把**全部** `player_simulation` 票换成新等级，不只是玩家所在区块的那些。
     pub fn set_simulation_distance(&mut self, distance: i32) {
-        // 官方没夹这个值，这里夹到 [0, 31] 以免负数等级或溢出。
-        let distance = distance.clamp(0, PLAYER_TICKET_LEVEL);
         if distance == self.simulation_distance {
             return;
         }
-        let level = PLAYER_TICKET_LEVEL - distance;
         self.simulation_distance = distance;
+        let level = self.player_simulation_level();
         let positions: Vec<(ChunkPos, Vec<i32>)> = self
             .ticket_positions()
             .into_iter()
@@ -705,6 +703,12 @@ impl TicketTable {
         }
     }
 
+    fn player_simulation_level(&self) -> i32 {
+        PLAYER_TICKET_LEVEL
+            .wrapping_sub(self.simulation_distance)
+            .max(0)
+    }
+
     fn increment_simulation(&mut self, pos: ChunkPos) {
         let count = self.simulation_count.entry(pos).or_insert(0);
         *count += 1;
@@ -712,7 +716,7 @@ impl TicketTable {
             self.add(
                 TicketType::PlayerSimulation,
                 pos,
-                PLAYER_TICKET_LEVEL - self.simulation_distance,
+                self.player_simulation_level(),
             );
         }
     }
@@ -734,7 +738,7 @@ impl TicketTable {
             self.remove(
                 TicketType::PlayerSimulation,
                 pos,
-                PLAYER_TICKET_LEVEL - self.simulation_distance,
+                self.player_simulation_level(),
             );
         }
     }

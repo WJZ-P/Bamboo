@@ -212,6 +212,7 @@ pub(crate) fn request_portal(
 /// get `remove_entities`; the player's view, pairings, menu, lectern, fishing
 /// hook and item in use are cleared without packets to the player.
 pub(crate) fn depart(region: &mut Region, id: PlayerId) {
+    crate::sleep::force_wake(region, id);
     crate::riding::remove_vehicle(region, id);
     crate::entity_sync::on_change_dimension(region, id);
     crate::entity_tracking::on_leave(region, id);
@@ -230,8 +231,9 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
         // `ServerPlayer.teleport` 里的 `stopUsingItem`。
         // The `stopUsingItem` in `ServerPlayer.teleport`.
         player.use_item = None;
-        player.sleep = None;
-        player.sync.sleeping = false;
+        // `stopSleepInBed(true, ..)`：被迫醒来，计数清零。
+        // `stopSleepInBed(true, ..)`: a forced wake clears the counter.
+        player.awake_sleep_counter = 0;
     }
     if let Some(view) = old_view {
         region

@@ -601,6 +601,7 @@ pub(crate) fn apply_gift(
     position: mc_bamboo_core::Vec3,
     eye_y: f64,
     target: mc_bamboo_core::Vec3,
+    thrower: [u8; 16],
 ) {
     let stacks = world.entity_loot_drops(request);
     let origin = mc_bamboo_core::Vec3::new(position.x, eye_y - f64::from(0.3_f32), position.z);
@@ -613,7 +614,7 @@ pub(crate) fn apply_gift(
             .subtract(position)
             .normalize()
             .multiply(speed, speed, speed);
-        world.spawn_entity(thrown_item(origin, stack, delta));
+        world.spawn_entity(thrown_item(origin, stack, delta, thrower));
     }
 }
 
@@ -706,8 +707,9 @@ pub(crate) fn thrown_item(
     position: mc_bamboo_core::Vec3,
     stack: ItemStack,
     delta: mc_bamboo_core::Vec3,
+    thrower: [u8; 16],
 ) -> Entity {
-    let mut entity = Entity::ground_item_with_delta(position, stack, delta);
+    let mut entity = Entity::thrown_item(position, stack, delta, thrower);
     if let EntityKind::Item(item) = &mut entity.kind {
         item.set_default_pickup_delay();
     }
@@ -1581,24 +1583,10 @@ pub(crate) fn apply_pick_up(
     world: &mut World,
     item: EntityUid,
     taken: &ItemStack,
+    kind: super::MobType,
     me: &mut Entity,
 ) {
-    let mut granted = 0;
-    world.with_entity_mut(item, &mut |entity| {
-        if entity.removed {
-            return;
-        }
-        let EntityKind::Item(ground) = &mut entity.kind else {
-            return;
-        };
-        granted = taken.count.min(ground.stack.count);
-        let remaining = ground.stack.count - granted;
-        if remaining <= 0 {
-            entity.discard();
-        } else {
-            ground.stack.count = remaining;
-        }
-    });
+    let granted = super::pickup::take_ground(world, item, taken.count, me.id, kind);
     let excess = taken.count - granted;
     if excess <= 0 {
         return;
@@ -1795,30 +1783,13 @@ pub fn release_all_pois(
     }
 }
 
-/// `AbstractBedBlock.getSleepHeight`：床的轮廓最高 Y（普通床为 `9/16 = 0.5625`）。
-///
-/// `AbstractBedBlock.getSleepHeight`: maximum Y of the bed outline (`0.5625` for beds).
-fn bed_sleep_height(blocks: &dyn crate::entity::ctx::BlockView, pos: BlockPos) -> Option<f64> {
-    let state = blocks.block_state(pos);
-    if !state.is_tagged(mc_bamboo_data::tags::block_tags::BEDS) {
-        return None;
-    }
-    let boxes = crate::shape::outline_boxes(state, pos);
-    boxes
-        .iter()
-        .map(|b| b.max_y)
-        .fold(None, |acc: Option<f64>, y| {
-            Some(acc.map_or(y, |m| m.max(y)))
-        })
-}
-
 /// `LivingEntity.checkBedExists()`。
 ///
 /// `LivingEntity.checkBedExists()`.
 pub fn check_bed_exists(mob: &super::Mob, blocks: &dyn crate::entity::ctx::BlockView) -> bool {
     mob.villager
         .sleeping_pos
-        .is_some_and(|pos| bed_sleep_height(blocks, pos).is_some())
+        .is_some_and(|pos| crate::behaviour::building::sleep_height(blocks, pos).is_some())
 }
 
 /// `LivingEntity.startSleeping(BlockPos)`：贴床定位、置 `OCCUPIED=true`、切 `SLEEPING` 姿势
@@ -1832,7 +1803,7 @@ pub fn start_sleeping(
     ctx: &mut dyn crate::entity::ctx::EntityCtx,
     pos: BlockPos,
 ) -> bool {
-    let Some(sleep_height) = bed_sleep_height(ctx.blocks(), pos) else {
+    let Some(sleep_height) = crate::behaviour::building::sleep_height(ctx.blocks(), pos) else {
         return false;
     };
     me.position = mc_bamboo_core::Vec3::new(
@@ -1878,7 +1849,7 @@ pub fn stop_sleeping(
     mob.eye_height = eye;
 
     let state = ctx.blocks().block_state(pos);
-    if state.is_tagged(mc_bamboo_data::tags::block_tags::BEDS) {
+    if ctx.blocks().is_loaded(pos) && state.is_a(mc_bamboo_data::BlockAncestor::AbstractBedBlock) {
         let facing = state.get(crate::state::HORIZONTAL_FACING);
         ctx.emit(
             crate::entity::ctx::Command::SetBedOccupied {
@@ -1887,29 +1858,38 @@ pub fn stop_sleeping(
             },
             me,
         );
-        let stand =
-            find_stand_up_position(ctx.blocks(), pos, facing, me.y_rot, DismountBody::VILLAGER)
-                .unwrap_or_else(|| {
-                    mc_bamboo_core::Vec3::new(
-                        pos.x as f64 + 0.5,
-                        (pos.y + 1) as f64 + 0.1,
-                        pos.z as f64 + 0.5,
-                    )
-                });
-        let bed_bottom =
-            mc_bamboo_core::Vec3::new(pos.x as f64 + 0.5, pos.y as f64, pos.z as f64 + 0.5);
-        let dir = bed_bottom.subtract(stand).normalize();
-        // `57.2957763671875` 是字节码常量 `(double)(180.0F / (float)Math.PI)`。
-        let mut yaw = mc_bamboo_core::mth::atan2(dir.z, dir.x) * 57.295_776_367_187_5 - 90.0;
-        yaw %= 360.0;
-        if yaw >= 180.0 {
-            yaw -= 360.0;
-        }
-        if yaw < -180.0 {
-            yaw += 360.0;
-        }
+        let blocks = ctx.blocks();
+        // 并行计算时方块命令尚未落地，查站位时两半草床应当已经移除。
+        // Parallel block writes land later. Search the dismount space after both straw halves disappear.
+        let removed = state.class() == mc_bamboo_data::BlockClass::StrawBedBlock
+            && blocks
+                .dimension()
+                .attributes
+                .straw_bed_rule
+                .destroy_on_leave;
+        let other = if state.get(crate::state::BED_PART) == crate::state::BedPart::Head {
+            pos.relative(facing.opposite())
+        } else {
+            pos.relative(facing)
+        };
+        let state_at = |at| {
+            let block = blocks.block_state(at);
+            if removed && (at == pos || (at == other && block.is_same_block(state))) {
+                crate::BlockState::AIR
+            } else {
+                block
+            }
+        };
+        let stand = stand_up_position(&state_at, pos, facing, me.y_rot, DismountBody::VILLAGER)
+            .unwrap_or_else(|| {
+                mc_bamboo_core::Vec3::new(
+                    pos.x as f64 + 0.5,
+                    (pos.y + 1) as f64 + 0.1,
+                    pos.z as f64 + 0.5,
+                )
+            });
         me.position = stand;
-        me.y_rot = yaw as f32;
+        me.y_rot = crate::respawn::look_at_yaw(stand, pos);
         mob.x_rot = 0.0;
     }
 
@@ -1956,29 +1936,39 @@ pub fn find_stand_up_position(
     y_rot: f32,
     body: DismountBody<'_>,
 ) -> Option<mc_bamboo_core::Vec3> {
+    stand_up_position(&|at| blocks.block_state(at), pos, bed_facing, y_rot, body)
+}
+
+fn stand_up_position(
+    state_at: &dyn Fn(BlockPos) -> crate::BlockState,
+    pos: BlockPos,
+    bed_facing: mc_bamboo_core::Direction,
+    y_rot: f32,
+    body: DismountBody<'_>,
+) -> Option<mc_bamboo_core::Vec3> {
     let cw = bed_facing.clockwise();
     let preferred = if direction_is_facing_angle(cw, y_rot) {
         cw.opposite()
     } else {
         cw
     };
-    let is_bunk = blocks
-        .block_state(pos.below())
-        .is_tagged(mc_bamboo_data::tags::block_tags::BEDS);
+    let is_bunk = state_at(pos.below()).is_tagged(mc_bamboo_data::tags::block_tags::BEDS);
     if is_bunk {
         let surround = bed_surround_offsets(bed_facing, preferred);
         let above = bed_above_offsets(bed_facing);
         for check_dangerous in [true, false] {
-            if let Some(v) = find_stand_up_at_offsets(blocks, pos, &surround, check_dangerous, body)
+            if let Some(v) =
+                find_stand_up_at_offsets(state_at, pos, &surround, check_dangerous, body)
             {
                 return Some(v);
             }
             if let Some(v) =
-                find_stand_up_at_offsets(blocks, pos.below(), &surround, check_dangerous, body)
+                find_stand_up_at_offsets(state_at, pos.below(), &surround, check_dangerous, body)
             {
                 return Some(v);
             }
-            if let Some(v) = find_stand_up_at_offsets(blocks, pos, &above, check_dangerous, body) {
+            if let Some(v) = find_stand_up_at_offsets(state_at, pos, &above, check_dangerous, body)
+            {
                 return Some(v);
             }
         }
@@ -1987,10 +1977,10 @@ pub fn find_stand_up_position(
     let surround = bed_surround_offsets(bed_facing, preferred);
     let above = bed_above_offsets(bed_facing);
     for check_dangerous in [true, false] {
-        if let Some(v) = find_stand_up_at_offsets(blocks, pos, &surround, check_dangerous, body) {
+        if let Some(v) = find_stand_up_at_offsets(state_at, pos, &surround, check_dangerous, body) {
             return Some(v);
         }
-        if let Some(v) = find_stand_up_at_offsets(blocks, pos, &above, check_dangerous, body) {
+        if let Some(v) = find_stand_up_at_offsets(state_at, pos, &above, check_dangerous, body) {
             return Some(v);
         }
     }
@@ -2041,7 +2031,7 @@ fn bed_above_offsets(facing: mc_bamboo_core::Direction) -> [(i32, i32); 2] {
 }
 
 fn find_stand_up_at_offsets(
-    blocks: &dyn crate::entity::ctx::BlockView,
+    state_at: &dyn Fn(BlockPos) -> crate::BlockState,
     origin: BlockPos,
     offsets: &[(i32, i32)],
     check_dangerous: bool,
@@ -2049,7 +2039,7 @@ fn find_stand_up_at_offsets(
 ) -> Option<mc_bamboo_core::Vec3> {
     for &(dx, dz) in offsets {
         let pos = BlockPos::new(origin.x + dx, origin.y, origin.z + dz);
-        if let Some(v) = find_safe_dismount_location(blocks, pos, check_dangerous, body) {
+        if let Some(v) = safe_dismount_location(state_at, pos, check_dangerous, body) {
             return Some(v);
         }
     }
@@ -2063,14 +2053,23 @@ pub fn find_safe_dismount_location(
     check_dangerous: bool,
     body: DismountBody<'_>,
 ) -> Option<mc_bamboo_core::Vec3> {
-    if check_dangerous && is_block_dangerous(blocks.block_state(pos)) {
+    safe_dismount_location(&|at| blocks.block_state(at), pos, check_dangerous, body)
+}
+
+fn safe_dismount_location(
+    state_at: &dyn Fn(BlockPos) -> crate::BlockState,
+    pos: BlockPos,
+    check_dangerous: bool,
+    body: DismountBody<'_>,
+) -> Option<mc_bamboo_core::Vec3> {
+    if check_dangerous && is_block_dangerous(state_at(pos)) {
         return None;
     }
-    let floor = block_floor_height(blocks, pos);
+    let floor = block_floor_height(state_at, pos);
     if floor.is_infinite() || floor >= 1.0 {
         return None;
     }
-    if check_dangerous && floor <= 0.0 && is_block_dangerous(blocks.block_state(pos.below())) {
+    if check_dangerous && floor <= 0.0 && is_block_dangerous(state_at(pos.below())) {
         return None;
     }
     let candidate =
@@ -2083,13 +2082,13 @@ pub fn find_safe_dismount_location(
         candidate.y + body.height,
         candidate.z + 0.3,
     );
-    if has_block_collision(blocks, aabb) {
+    if has_block_collision(state_at, aabb) {
         return None;
     }
     if let Some(border) = body.player_border {
         let invalid = mc_bamboo_data::tags::block_tags::INVALID_SPAWN_INSIDE;
-        if blocks.block_state(pos).is_tagged(invalid)
-            || blocks.block_state(pos.above()).is_tagged(invalid)
+        if state_at(pos).is_tagged(invalid)
+            || state_at(pos.above()).is_tagged(invalid)
             || !border.is_within_bounds_aabb(aabb)
         {
             return None;
@@ -2111,8 +2110,11 @@ fn is_block_dangerous(state: crate::state::BlockState) -> bool {
         || state.is(blocks::POWDER_SNOW)
 }
 
-fn non_climbable_max_y(blocks: &dyn crate::entity::ctx::BlockView, pos: BlockPos) -> Option<f64> {
-    let state = blocks.block_state(pos);
+fn non_climbable_max_y(
+    state_at: &dyn Fn(BlockPos) -> crate::BlockState,
+    pos: BlockPos,
+) -> Option<f64> {
+    let state = state_at(pos);
     if state.is_tagged(mc_bamboo_data::tags::block_tags::CLIMBABLE) {
         return None;
     }
@@ -2129,18 +2131,18 @@ fn non_climbable_max_y(blocks: &dyn crate::entity::ctx::BlockView, pos: BlockPos
         })
 }
 
-fn block_floor_height(blocks: &dyn crate::entity::ctx::BlockView, pos: BlockPos) -> f64 {
-    if let Some(y) = non_climbable_max_y(blocks, pos) {
+fn block_floor_height(state_at: &dyn Fn(BlockPos) -> crate::BlockState, pos: BlockPos) -> f64 {
+    if let Some(y) = non_climbable_max_y(state_at, pos) {
         return y;
     }
-    if let Some(y) = non_climbable_max_y(blocks, pos.below()) {
+    if let Some(y) = non_climbable_max_y(state_at, pos.below()) {
         return y - 1.0;
     }
     f64::NEG_INFINITY
 }
 
 fn has_block_collision(
-    blocks: &dyn crate::entity::ctx::BlockView,
+    state_at: &dyn Fn(BlockPos) -> crate::BlockState,
     aabb: mc_bamboo_core::Aabb,
 ) -> bool {
     let min_x = mc_bamboo_core::mth::floor(aabb.min_x - 1.0e-7) - 1;
@@ -2154,7 +2156,7 @@ fn has_block_collision(
         for y in min_y..=max_y {
             for z in min_z..=max_z {
                 let pos = BlockPos::new(x, y, z);
-                let state = blocks.block_state(pos);
+                let state = state_at(pos);
                 if state.is_air() {
                     continue;
                 }
@@ -2591,6 +2593,63 @@ mod tests {
             Some(200)
         );
         assert!(!world.block_state(head).get(OCCUPIED));
+    }
+
+    #[test]
+    fn damage_wakes_a_villager_before_it_dies_on_a_straw_bed() {
+        use crate::{
+            BlockState,
+            entity::mob::{DamageKind, DamageSource},
+            state::{BED_PART, BedPart, HORIZONTAL_FACING, OCCUPIED},
+        };
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_data::blocks;
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(321);
+        let mut world = World::new(&mut level, &mut ticks);
+        let head = BlockPos::new(0, 64, 0);
+        let foot = head.south();
+        for x in -2..=2 {
+            for z in -2..=3 {
+                let pos = BlockPos::new(x, 64, z);
+                world.set_block(pos.below(), BlockState(blocks::STONE), 2);
+                if pos != head && pos != foot {
+                    world.set_block(pos, BlockState(blocks::STONE), 2);
+                }
+            }
+        }
+        let bed = BlockState(blocks::STRAW_BED).with(HORIZONTAL_FACING, Direction::North);
+        world.set_block(head, bed.with(BED_PART, BedPart::Head), 2);
+        world.set_block(foot, bed.with(BED_PART, BedPart::Foot), 2);
+        let uid = spawn::summon_mob(
+            &mut world,
+            MobType::Villager,
+            Vec3::new(0.5, 64.0, 0.5),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            world.run_on_mob(uid, |me, mob, ctx| start_sleeping(me, mob, ctx, head)),
+            Some(true)
+        );
+        assert!(world.block_state(head).get(OCCUPIED));
+        assert!(world.hurt_mob(uid, DamageSource::environment(DamageKind::Generic), 200.0));
+        assert!(world.block_state(head).is_air() && world.block_state(foot).is_air());
+        let villager = world.entity(uid).unwrap();
+        assert_eq!(villager.position, Vec3::new(0.5, 64.0, 0.5));
+        let mob = villager.kind.mob().unwrap();
+        assert!(mob.is_dead_or_dying());
+        assert!(!mob.villager.sleeping && mob.villager.sleeping_pos.is_none());
+        assert_eq!(
+            mob.brain
+                .as_ref()
+                .unwrap()
+                .memories
+                .long(MemoryType::LastWoken),
+            Some(321)
+        );
     }
 
     /// 敲钟通知 32 格内活着的村民写 `HEARD_BELL_TIME`，32 格外不通知。

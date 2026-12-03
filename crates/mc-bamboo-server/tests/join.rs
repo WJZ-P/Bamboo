@@ -48,6 +48,27 @@ fn disconnect_reason(payload: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn login_reports_the_configured_simulation_distance_independently() {
+    for (simulation_distance, port) in [(3, 34287), (10, 34288)] {
+        let mut config = small_world();
+        config.properties.simulation_distance = simulation_distance;
+        let server = TestServer::start_on_port(Some(0), config, port).await;
+        let mut client = server.join("Kitten").await;
+        let packet = client.read_frame().await;
+        let mut body = Reader::new(&packet);
+        assert_eq!(body.varint(), Ok(play::clientbound::LOGIN));
+        body.i32().unwrap();
+        body.bool().unwrap();
+        for _ in 0..body.varint().unwrap() {
+            body.string(32767).unwrap();
+        }
+        body.varint().unwrap();
+        assert_eq!(body.varint(), Ok(2));
+        assert_eq!(body.varint(), Ok(simulation_distance));
+    }
+}
+
+#[tokio::test]
 async fn player_joins_and_receives_the_world() {
     let server = TestServer::start(small_world()).await;
     let mut client = server.join("Kitten").await;
@@ -590,7 +611,12 @@ async fn other_protocol_versions_are_told_which_version_to_use() {
 
     let (id, reason) = json_packet(&client.read_frame().await);
     assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
-    assert!(reason["text"].as_str().unwrap().contains("26.3"));
+    assert_eq!(
+        reason,
+        serde_json::json!({
+            "translate": "multiplayer.disconnect.incompatible", "with": ["26.3"]
+        })
+    );
 }
 
 #[tokio::test]
@@ -600,8 +626,73 @@ async fn transfer_intent_is_refused() {
 
     client.send(&handshake(3)).await;
 
-    let (id, _) = json_packet(&client.read_frame().await);
+    let (id, reason) = json_packet(&client.read_frame().await);
     assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
+    assert_eq!(
+        reason["translate"],
+        "multiplayer.disconnect.transfers_disabled"
+    );
+}
+
+#[tokio::test]
+async fn accepted_transfer_enters_play_without_server_data() {
+    let server = TestServer::start_on_port(
+        Some(0),
+        ServerConfig {
+            accepts_transfers: true,
+            ..small_world()
+        },
+        34289,
+    )
+    .await;
+    let mut client = server.connect().await;
+    client.send(&handshake(3)).await;
+    client.send(&hello("Kitten")).await;
+    client.configure_after_hello(&[]).await;
+    client.finish_configuration().await;
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        play::clientbound::LOGIN
+    );
+    loop {
+        let id = packet_id(&client.read_frame().await);
+        assert_ne!(id, play::clientbound::SERVER_DATA);
+        if id == play::clientbound::SET_CHUNK_CACHE_CENTER {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn transfer_checks_protocol_after_checking_acceptance() {
+    for (accepts_transfers, protocol, reason, port) in [
+        (
+            false,
+            753,
+            "multiplayer.disconnect.transfers_disabled",
+            34290,
+        ),
+        (true, 753, "multiplayer.disconnect.outdated_client", 34291),
+        (true, 754, "multiplayer.disconnect.incompatible", 34292),
+    ] {
+        let server = TestServer::start_on_port(
+            Some(0),
+            ServerConfig {
+                accepts_transfers,
+                ..small_world()
+            },
+            port,
+        )
+        .await;
+        let mut client = server.connect().await;
+        client.send(&handshake_with_protocol(protocol, 3)).await;
+        let (id, body) = json_packet(&client.read_frame().await);
+        assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
+        assert_eq!(body["translate"], reason);
+        if accepts_transfers {
+            assert_eq!(body["with"], serde_json::json!(["26.3"]));
+        }
+    }
 }
 
 #[tokio::test]

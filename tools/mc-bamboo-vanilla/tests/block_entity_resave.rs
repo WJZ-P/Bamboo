@@ -825,7 +825,27 @@ fn generated_block_entities_write_defaults_without_a_disk_entry() {
     assert_eq!(written.len(), 24, "every block entity state is written");
     for (id, fields) in &defaults {
         let _ = position_of(id);
-        let mut want = expected(fields.clone());
+        let mut fields = fields.clone();
+        // 没有盘上条目时官方走 `newBlockEntity` 构造器，不走 `loadAdditional`：拼图方块的
+        // 构造器把 `joint` 设成 `ROLLABLE`（不按朝向推导），结构方块的构造器取方块状态的
+        // `mode`（缺省状态是 `LOAD`，不是缺键时的 `DATA`）。
+        // Without a disk entry vanilla uses the `newBlockEntity` constructor rather than
+        // `loadAdditional`: the jigsaw constructor sets `joint` to `ROLLABLE` regardless of
+        // the facing, and the structure block constructor takes `mode` from the block state
+        // (`LOAD` in the default state, not the missing-key `DATA`).
+        let constructed = match *id {
+            "minecraft:jigsaw" => Some(("joint", "rollable")),
+            "minecraft:structure_block" => Some(("mode", "LOAD")),
+            _ => None,
+        };
+        if let Some((field, constructed)) = constructed {
+            for (key, value) in &mut fields {
+                if key == field {
+                    *value = Tag::String(constructed.to_owned());
+                }
+            }
+        }
+        let mut want = expected(fields);
         want.extend([
             ("id".to_owned(), Tag::String((*id).to_owned())),
             ("x".to_owned(), Tag::Int(POS.x * 16 + position_of(id).0)),

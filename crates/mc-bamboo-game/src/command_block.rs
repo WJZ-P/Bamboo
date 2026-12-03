@@ -713,15 +713,7 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
         // 命令把自己拆了时官方写进拆下来的对象，这里没有可写的。
         // If the command removed this block, vanilla writes to the detached object; nothing to
         // write here.
-        let Some(record) = region.command_blocks.get_mut(&pos) else {
-            return true;
-        };
-        record.success_count = record.success_count.wrapping_add(captured.successes);
-        if let Some(last) = captured.last {
-            record.last_output = Some(last);
-            // `onUpdated` = `sendBlockUpdated(pos, state, state, 3)`。
-            region.block_changes.changed.push(pos);
-        }
+        finish_output(region, pos, captured);
     }
     if let Some(record) = region.command_blocks.get_mut(&pos) {
         record.last_execution = if record.update_last_execution {
@@ -731,6 +723,21 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
         };
     }
     true
+}
+
+pub(crate) fn finish_output(
+    region: &mut Region,
+    pos: BlockPos,
+    output: base_command_block::Captured,
+) {
+    if let Some(record) = region.command_blocks.get_mut(&pos) {
+        record.success_count = record.success_count.wrapping_add(output.successes);
+        if let Some(last) = output.last {
+            record.last_output = Some(last);
+            region.block_changes.changed.push(pos);
+        }
+        region.dirty.mark(pos.chunk());
+    }
 }
 
 fn set_success_count(region: &mut Region, pos: BlockPos, count: i32) {

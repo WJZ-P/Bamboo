@@ -23,7 +23,8 @@
 //! the infra-dependent branch return false. Each is listed in the README limitations.
 
 use mc_bamboo_core::{BlockPos, Vec3};
-use mc_bamboo_data::registries::mob_effect;
+use mc_bamboo_data::registries::{entity_type, mob_effect};
+use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
 use super::{
     Mob,
@@ -158,14 +159,10 @@ impl DolphinGoal {
             Self::Jump { .. } => {
                 me.random.next_int_bounded(Self::JUMP_INTERVAL) == 0 && jump_geometry_clear(me, ctx)
             }
-            // `MoveToItemGoal.canUse`：冷却过了才扫 8 格内的掉落物。
-            // 夹具里没有掉落物，`getEntitiesOfClass` 返回空；不取随机数。
-            // `MoveToItemGoal.canUse`: past cooldown, scan for item entities within
-            // eight blocks. The fixture has none; `getEntitiesOfClass` draws nothing.
-            Self::MoveToItem { cooldown } => *cooldown <= me.tick_count && has_nearby_item(),
-            // `PlayWithItemsGoal.canUse`：主手有东西；夹具里没有。
-            // `PlayWithItemsGoal.canUse`: a held item; the fixture has none.
-            Self::PlayWithItems => false,
+            Self::MoveToItem { cooldown } => {
+                *cooldown <= me.tick_count && nearby_item(me, ctx).is_some()
+            }
+            Self::PlayWithItems => !mob.equipment.get(EquipmentSlot::MainHand).is_empty(),
             // `FollowPlayerRiddenEntityGoal.canUse`：5 格内被玩家骑的船 / 鹦鹉螺。
             // 夹具里没有这类实体，官方的 `getEntitiesOfClass` 也不取随机数。
             // `FollowPlayerRiddenEntityGoal.canUse`: a player-ridden boat / nautilus
@@ -263,18 +260,17 @@ impl DolphinGoal {
                     .add(Vec3::new(f64::from(sx) * 0.6, 0.7, f64::from(sz) * 0.6));
                 mob.navigation.stop();
             }
-            // `MoveToItemGoal.start`：朝第一个掉落物游、播放玩耍音效、清冷却。
-            // 夹具里没有掉落物，官方的 `items.isEmpty()` 短路，不取随机数。
-            // `MoveToItemGoal.start`: swim to the first item, play a sound, clear the
-            // cooldown. With no items vanilla short-circuits; no random draw.
-            Self::MoveToItem { cooldown } => *cooldown = 0,
-            // 其余目标 `start` 为空。
-            // The rest have an empty `start`.
+            Self::MoveToItem { cooldown } => {
+                if move_to_item(me, mob, ctx) {
+                    living::play_sound(me, mob, "minecraft:entity.dolphin.play", 1.0, 1.0);
+                }
+                *cooldown = 0;
+            }
             Self::PlayWithItems | Self::FollowRidden => {}
         }
     }
 
-    pub(crate) fn stop(&mut self, me: &mut Entity, mob: &mut Mob, _ctx: &mut dyn EntityCtx) {
+    pub(crate) fn stop(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         match self {
             // `BreathAirGoal` / `TryFindLiquidGoal` 的 `stop` 为空。
             // `BreathAirGoal` / `TryFindLiquidGoal` have an empty `stop`.
@@ -295,16 +291,16 @@ impl DolphinGoal {
             // `DolphinJumpGoal.stop`：俯仰归零。
             // `DolphinJumpGoal.stop`: reset pitch.
             Self::Jump { .. } => mob.x_rot = 0.0,
-            // `MoveToItemGoal.stop`：抛掉手里的东西并抽冷却 `nextInt(100)`。
-            // 夹具里没有物品，官方的 `dropItem()` 返回假、不取这个随机数。
-            // `MoveToItemGoal.stop`: drop the held item and draw `nextInt(100)`. With
-            // no item vanilla's `dropItem()` returns false and skips the draw.
-            Self::MoveToItem { .. } => {}
-            // `PlayWithItemsGoal.stop` / `FollowPlayerRiddenEntityGoal.stop` 为空或清字段。
-            // `PlayWithItemsGoal.stop` / `FollowPlayerRiddenEntityGoal.stop` are empty.
-            Self::PlayWithItems | Self::FollowRidden => {}
+            Self::MoveToItem { cooldown } => {
+                if toss_item(me, mob, ctx) {
+                    *cooldown = me.tick_count.wrapping_add(me.random.next_int_bounded(100));
+                }
+            }
+            Self::PlayWithItems => {
+                toss_item(me, mob, ctx);
+            }
+            Self::FollowRidden => {}
         }
-        let _ = me;
     }
 
     pub(crate) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
@@ -363,13 +359,15 @@ impl DolphinGoal {
                     give_dolphins_grace(me, ctx, uid, 100);
                 }
             }
-            // 其余目标的 `tick` 要么依赖缺失设施、要么官方为空，无随机取数。
-            // The rest depend on missing infra or have an empty `tick`; no draws.
+            Self::MoveToItem { .. } => {
+                move_to_item(me, mob, ctx);
+            }
+            Self::PlayWithItems => {
+                toss_item(me, mob, ctx);
+            }
             Self::BreathAir
             | Self::TryFindLiquid
             | Self::SwimToTreasure { .. }
-            | Self::MoveToItem { .. }
-            | Self::PlayWithItems
             | Self::FollowRidden => {}
         }
     }
@@ -459,11 +457,60 @@ fn jump_geometry_clear(me: &Entity, ctx: &dyn EntityCtx) -> bool {
     true
 }
 
-/// 夹具里没有掉落物实体。
-///
-/// The fixture has no item entities.
-fn has_nearby_item() -> bool {
-    false
+fn nearby_item(me: &Entity, ctx: &dyn EntityCtx) -> Option<Vec3> {
+    let mut first = None;
+    ctx.for_each_other_of_types_in(me.bounding_box().inflate(8.0,8.0,8.0), &[entity_type::ITEM], &mut |other| {
+        if first.is_none() && !other.removed
+            && matches!(other.kind, crate::entity::KindPublic::Item { pickup_delay, in_water: true, .. } if pickup_delay <= 0) {
+            first = Some(other.position);
+        }
+    });
+    first
+}
+
+fn move_to_item(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> bool {
+    let Some(pos) = nearby_item(me, ctx) else {
+        return false;
+    };
+    let view = ctx.blocks();
+    let nav = living::nav_mob(me, mob, view);
+    mob.navigation
+        .move_to_entity(view, &nav, pos, f64::from(1.2_f32), 1);
+    true
+}
+
+fn toss_item(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
+    use mc_bamboo_core::mth::{cos, sin};
+    let stack = mob.equipment.get(EquipmentSlot::MainHand).clone();
+    if stack.is_empty() {
+        return false;
+    }
+    let position = Vec3::new(
+        me.position.x,
+        living::eye_y(me, mob) - f64::from(0.3_f32),
+        me.position.z,
+    );
+    let angle = f64::from(me.random.next_float() * std::f32::consts::TAU);
+    let spread = 0.02 * me.random.next_float();
+    let yaw = f64::from(me.y_rot.to_radians());
+    let pitch = f64::from(mob.x_rot.to_radians());
+    let delta = Vec3::new(
+        f64::from(-0.3 * sin(yaw) * cos(pitch) + cos(angle) * spread),
+        f64::from(0.3 * sin(pitch) * 1.5),
+        f64::from(0.3 * cos(yaw) * cos(pitch) + sin(angle) * spread),
+    );
+    ctx.emit(
+        Command::DolphinToss {
+            stack,
+            position,
+            delta,
+            thrower: mob.uuid,
+        },
+        me,
+    );
+    mob.equipment
+        .set(EquipmentSlot::MainHand, ItemStack::empty());
+    true
 }
 
 /// `BreathAirGoal.findAirPosition`：从脚往上 8 格找第一格给气的方块，否则用 +8 的备点，

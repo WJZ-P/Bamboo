@@ -52,6 +52,7 @@ mod snow;
 mod soil;
 mod speleothem;
 mod sponge;
+mod structure_block;
 mod test_block;
 mod tnt;
 pub(crate) mod turtle_egg;
@@ -97,6 +98,7 @@ use self::{
     soil::{BonemealFeaturePlacer, DirtPath, Farmland, RootedDirt},
     speleothem::Speleothem,
     sponge::{Sponge, WetSponge},
+    structure_block::{Jigsaw, Structure},
     test_block::TestBlock,
     tnt::Tnt,
     turtle_egg::TurtleEgg,
@@ -212,11 +214,12 @@ pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         | C::TrialSpawnerBlock
         | C::WebBlock => Some(&Plain),
         C::SnifferEggBlock => Some(&sniffer_egg::SnifferEgg),
-        // 官方的覆盖在这个世界里都走不到：`GameMasterBlock` 要权限，别的只碰方块实体的内容。
+        C::JigsawBlock => Some(&Jigsaw),
+        C::StructureBlock => Some(&Structure),
+        // 测试实例方块不做（游戏测试框架不在范围内）。
         //
-        // The official overrides never run here: `GameMasterBlock` needs permission, and
-        // the rest only touch block-entity contents.
-        C::JigsawBlock | C::StructureBlock | C::TestInstanceBlock => Some(&Plain),
+        // The test instance block is not modelled (the game test framework is out of scope).
+        C::TestInstanceBlock => Some(&Plain),
         _ => None,
     }
 }

@@ -230,6 +230,14 @@ pub trait BlockView {
         found
     }
 
+    /// 这名玩家的睡眠状态（猫趴主人身上、清晨送礼读它）。默认醒着、计数 0。
+    ///
+    /// This player's sleep state, read by cats relaxing on their owner and the
+    /// morning gift. Default: awake with a zero counter.
+    fn player_sleep(&self, _uid: EntityUid) -> PlayerSleep {
+        PlayerSleep::default()
+    }
+
     /// 一个实体（按 UUID 找它的计分板名字）所在的队伍，和 [`PlayerView::team`]
     /// 用同一套下标。默认谁都不在队伍里。
     ///
@@ -591,6 +599,17 @@ impl TargetEffects {
                 .map(|instance| instance.amplifier),
         }
     }
+}
+
+/// 一名玩家的睡眠状态：`LivingEntity.isSleeping()` 和 `Player.getSleepTimer()`
+/// （`sleepCounter`：睡着时涨到 100 封顶，醒来后从 100 涨到 110 归零）。
+///
+/// A player's sleep state: `LivingEntity.isSleeping()` and `Player.getSleepTimer()`
+/// (`sleepCounter`: up to 100 while asleep, then 100 to 110 and back to 0 after waking).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerSleep {
+    pub sleeping: bool,
+    pub timer: i32,
 }
 
 /// 生物看得见的一个玩家。
@@ -956,6 +975,14 @@ impl BlockView for World<'_> {
 
     fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
         self.level().player_view(uid)
+    }
+
+    fn player_sleep(&self, uid: EntityUid) -> PlayerSleep {
+        let level = self.level();
+        PlayerSleep {
+            sleeping: level.player_sleeping(uid),
+            timer: level.player_sleep_timer(uid),
+        }
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
@@ -2106,6 +2133,7 @@ pub enum Command {
     /// The level side of `Fox.pickUpItem`: drop the extra, spit the old item
     /// and discard the picked entity.
     FoxPickUpItem {
+        thrower: [u8; 16],
         item: EntityUid,
         spit: Option<ItemStack>,
         spit_at: mc_bamboo_core::Vec3,
@@ -2201,6 +2229,16 @@ pub enum Command {
     /// `dropFromGiftLootTable(.., spawnAtLocation)`: gift tables such as egg laying, dropped at
     /// the origin.
     DropEntityLoot(super::mob::EntityLootRequest),
+    /// `dropFromGiftLootTable(.., (level, stack) -> addFreshEntity(new ItemEntity(level, x, y, z,
+    /// stack)))`：礼物表每件都放在 `at`，速度照常随机、没有拾取延迟（猫的清晨礼物）。
+    ///
+    /// `dropFromGiftLootTable(.., (level, stack) -> addFreshEntity(new ItemEntity(level, x, y,
+    /// z, stack)))`: every stack goes to `at` with the usual random velocity and no pickup
+    /// delay (the cat's morning gift).
+    DropGiftAt {
+        request: super::mob::EntityLootRequest,
+        at: mc_bamboo_core::Vec3,
+    },
     /// `Mob.convertTo(type, ConversionParams.single(..))`：按 `from` 这一刻的状态造出目标
     /// 生物；发出者自己随后 `discard`。`level_event` 是转化音效的世界事件。
     ///
@@ -2349,10 +2387,19 @@ pub enum Command {
     /// A piglin barter: rolls `gameplay/piglin_bartering` when it lands and throws the
     /// stacks toward above `target`.
     PiglinBarter {
+        thrower: [u8; 16],
         request: super::mob::EntityLootRequest,
         position: Vec3,
         eye_y: f64,
         target: Vec3,
+    },
+    /// 海豚把玩具抛回水里，40 刻后可以再捡。
+    /// A dolphin tosses its toy back with a 40-tick pickup delay.
+    DolphinToss {
+        stack: ItemStack,
+        position: Vec3,
+        delta: Vec3,
+        thrower: [u8; 16],
     },
     /// 实体 AI 对一名玩家的进度触发器调用，落地时交给游戏层（[`crate::Effect::Advancement`]）。
     ///
@@ -2400,6 +2447,7 @@ pub enum Command {
     /// registered and the item goes; when someone already took it, the helmet and the
     /// captain flag go back.
     RaiderPickUpBanner {
+        kind: super::mob::MobType,
         item: EntityUid,
         old: ItemStack,
         old_drop_chance: f32,
@@ -2415,6 +2463,13 @@ pub enum Command {
         id: i32,
         wave: i32,
         others: Vec<EntityUid>,
+    },
+    /// `PhantomSweepAttackGoal.canContinueToUse`：幻翼 16 格内的每只猫按名单顺序 `hiss()`。
+    ///
+    /// `PhantomSweepAttackGoal.canContinueToUse`: every cat within 16 blocks of the
+    /// phantom runs `hiss()`, in list order.
+    CatHiss {
+        cats: Vec<EntityUid>,
     },
     /// `Panda.afterSneeze`：附近的成年熊猫原地跳一下。
     ///
@@ -2461,6 +2516,7 @@ pub enum Command {
     /// it): the thrown item gets `setDefaultPickUpDelay` (nobody can pick it up for 10
     /// ticks). The thrower computes `position` / `delta`.
     ThrowItem {
+        thrower: [u8; 16],
         stack: ItemStack,
         position: Vec3,
         delta: Vec3,
@@ -2479,6 +2535,7 @@ pub enum Command {
     /// `GiveGiftToHero.throwGift`: roll the gift loot table when this lands and
     /// `BehaviorUtils.throwItem` each stack at the hero.
     VillagerGift {
+        thrower: [u8; 16],
         request: super::mob::EntityLootRequest,
         position: Vec3,
         eye_y: f64,
@@ -2497,6 +2554,27 @@ pub enum Command {
     PoiRelease {
         pos: BlockPos,
     },
+    /// 海豚和硫磺方块怪从空槽开始，拾取被抢时恢复掉落概率。
+    /// Dolphins and sulfur cubes start with an empty slot and restore its chance on contention.
+    SpecialMobPickup {
+        item: EntityUid,
+        kind: super::mob::MobType,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        taken: ItemStack,
+        chance: f32,
+    },
+    /// `Mob.pickUpItem`（僵尸、骷髅这类走通用捡东西的生物）：`slot` 在 tick 里已经换成
+    /// `taken`；落地时 `take`、扣地上那堆，地上不够的部分从槽里退回去。
+    ///
+    /// `Mob.pickUpItem` for mobs on the generic pickup (zombies, skeletons...): the tick
+    /// already put `taken` in `slot`; the commit runs `take` and shrinks the ground stack,
+    /// giving back from the slot whatever the ground no longer covers.
+    MobPickUpItem {
+        kind: super::mob::MobType,
+        item: EntityUid,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        taken: ItemStack,
+    },
     /// `Villager.pickUpItem` / `Allay.pickUpItem`（`InventoryCarrier.pickUpItem`）：背包已在
     /// tick 内加了 `taken`；落地时消耗或更新地上那堆，地上不够的部分从背包退回去。
     ///
@@ -2504,6 +2582,7 @@ pub enum Command {
     /// tick already added `taken` to the inventory; the commit discards or shrinks
     /// the ground item and takes back whatever the item no longer covers.
     VillagerPickUpItem {
+        kind: super::mob::MobType,
         item: EntityUid,
         taken: ItemStack,
     },
@@ -3196,10 +3275,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::RabbitEatCarrots { pos } => super::mob::rabbit::eat_carrots(world, pos),
         Command::FoxPickUpItem {
+            thrower,
             item,
             spit,
             spit_at,
-        } => super::mob::fox::apply_pick_up(me, world, item, spit, spit_at),
+        } => super::mob::fox::apply_pick_up(me, world, item, spit, spit_at, thrower),
         Command::FoxClearStates { target } => {
             world.with_entity_mut(target, &mut |entity| {
                 entity.with_mob(|_, mob| mob.fox.clear_states());
@@ -3289,6 +3369,21 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DropItemWithDelta { stack, delta } => {
             world.spawn_entity(Entity::ground_item_with_delta(me.position, stack, delta));
         }
+        Command::DolphinToss {
+            stack,
+            position,
+            delta,
+            thrower,
+        } => {
+            if let Some(uid) = world.spawn_item_with_delay(position, stack, 40) {
+                world.with_entity_mut(uid, &mut |e| {
+                    e.delta = delta;
+                    if let Some(g) = e.ground_mut() {
+                        g.thrower = Some(thrower);
+                    }
+                });
+            }
+        }
         Command::Advancement { player, event } => {
             world.push_effect(crate::Effect::Advancement { player, event });
         }
@@ -3296,17 +3391,23 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::piglin_ai::apply_alert(world, &others, alert);
         }
         Command::PiglinBarter {
+            thrower,
             request,
             position,
             eye_y,
             target,
         } => {
-            super::mob::piglin_ai::apply_barter(world, request, position, eye_y, target);
+            super::mob::piglin_ai::apply_barter(world, request, position, eye_y, target, thrower);
         }
         Command::DropEntityLoot(request) => {
             let origin = request.origin;
             for stack in world.entity_loot_drops(request) {
                 world.spawn_at_location(origin, stack);
+            }
+        }
+        Command::DropGiftAt { request, at } => {
+            for stack in world.entity_loot_drops(request) {
+                world.spawn_item_with_delay(at, stack, 0);
             }
         }
         Command::AlertMobs { others, enemy } => {
@@ -3319,6 +3420,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::panda::apply_pick_up(world, item, &taken, me);
         }
         Command::RaiderPickUpBanner {
+            kind,
             item,
             old,
             old_drop_chance,
@@ -3330,6 +3432,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 world,
                 me,
                 item,
+                kind,
                 super::mob::raider::OldHelmet {
                     stack: old,
                     drop_chance: old_drop_chance,
@@ -3341,6 +3444,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::RaiderJoinRaid { id, wave, others } => {
             super::mob::raider::apply_join_raid(world, &others, id, wave);
+        }
+        Command::CatHiss { cats } => {
+            for cat in cats {
+                world.with_entity_mut(cat, &mut |entity| {
+                    entity.with_mob(super::mob::cat::hiss);
+                });
+            }
         }
         Command::JumpMobs { others } => {
             for other in others {
@@ -3561,29 +3671,50 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::villager::apply_summoned_golem(world, *golem);
         }
         Command::ThrowItem {
+            thrower,
             stack,
             position,
             delta,
         } => {
-            world.spawn_entity(super::mob::villager::thrown_item(position, stack, delta));
+            world.spawn_entity(super::mob::villager::thrown_item(
+                position, stack, delta, thrower,
+            ));
         }
         Command::GenerateMerchantOffers { merchant, request } => {
             super::mob::villager::apply_generated_offers(world, merchant, &request);
         }
         Command::VillagerGift {
+            thrower,
             request,
             position,
             eye_y,
             target,
-        } => super::mob::villager::apply_gift(world, request, position, eye_y, target),
+        } => super::mob::villager::apply_gift(world, request, position, eye_y, target, thrower),
         Command::SetDoorOpen { pos, open } => {
             crate::behaviour::building::set_door_open(world, pos, open, me.id);
         }
         Command::PoiRelease { pos } => {
             let _ = world.poi_release(pos);
         }
-        Command::VillagerPickUpItem { item, taken } => {
-            super::mob::villager::apply_pick_up(world, item, &taken, me);
+        Command::VillagerPickUpItem { item, taken, kind } => {
+            super::mob::villager::apply_pick_up(world, item, &taken, kind, me);
+        }
+        Command::SpecialMobPickup {
+            item,
+            kind,
+            slot,
+            taken,
+            chance,
+        } => {
+            super::mob::pickup::apply_special(world, me, item, kind, slot, taken, chance);
+        }
+        Command::MobPickUpItem {
+            item,
+            slot,
+            taken,
+            kind,
+        } => {
+            super::mob::pickup::apply_pick_up(world, item, slot, &taken, kind, me);
         }
         Command::VillagerCompostExtract { pos } => {
             super::mob::villager::apply_compost_extract(world, pos);
@@ -3618,10 +3749,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.spawn_at_location(pos, stack);
         }
         Command::SetBedOccupied { pos, occupied } => {
-            let state = world.block_state(pos);
-            if state.is_tagged(mc_bamboo_data::tags::block_tags::BEDS) {
-                let next = state.with(crate::state::OCCUPIED, occupied);
-                world.set_block_and_update(pos, next);
+            if occupied {
+                let state = world.block_state(pos);
+                if state.is_a(mc_bamboo_data::BlockAncestor::AbstractBedBlock) {
+                    world.set_block_and_update(pos, state.with(crate::state::OCCUPIED, true));
+                }
+            } else {
+                world.vacate_bed(pos);
             }
         }
         Command::MinecartDetectorRail { pos } => {

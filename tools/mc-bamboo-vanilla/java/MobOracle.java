@@ -518,7 +518,7 @@ public final class MobOracle {
                 playPhantomSpawn(official, out, name);
                 cases++;
             }
-            for (String name : List.of("phantom_hunt", "phantom_burn")) {
+            for (String name : List.of("phantom_hunt", "phantom_burn", "phantom_cat")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playPhantom(official, out, name);
                 cases++;
@@ -655,6 +655,9 @@ public final class MobOracle {
             }
             if (only == null || "patrol_spawn".equals(only) || "patrol".equals(only)) {
                 cases += playPatrolSpawns(official, out, only);
+            }
+            if (only == null || only.startsWith("cat_spawner") || only.startsWith("village_siege")) {
+                cases += playVillageSpawners(official, out, only);
             }
             if (only == null || only.startsWith("raid_")) {
                 cases += playRaidScenes(official, out, only);
@@ -1377,6 +1380,20 @@ public final class MobOracle {
             this.banner = new double[] {x, y, z};
             return this;
         }
+
+        /** 捡东西场景：所有生物 `setCanPickUpLoot(true)`，逐刻比装备列（`equip`）。 */
+        boolean pickupLoot;
+        /** 开局放在地上的掉落物，每件 {x, y, z, 物品 ID, 数量}：零速度、立刻可捡。 */
+        final List<double[]> groundItems = new ArrayList<>();
+        Scene groundItem(double x, double y, double z, Item item, int count) {
+            groundItems.add(new double[] {x, y, z, BuiltInRegistries.ITEM.getId(item), count});
+            return this;
+        }
+        /**
+         * 0 号玩家的睡觉脚本 {入睡刻, 醒来刻, 床头 x, y, z}：入睡时写 `SLEEPING_POS`，醒来时清掉并把
+         * `sleepCounter` 设成 100（`stopSleepInBed(false, ..)` 的结果）。玩家不 tick，计数不再变。
+         */
+        int[] sleepScript;
 
         /** 开局把生物放在地面上（`setOnGround(true)`），躲开首刻寻路的 onGround 门槛。 */
         boolean onGround;
@@ -4475,6 +4492,7 @@ public final class MobOracle {
             pandaScenes(scenes);
             ocelotScenes(scenes);
             catScenes(scenes);
+            catRelaxScenes(scenes);
             parrotScenes(scenes);
         }
 
@@ -4586,6 +4604,51 @@ public final class MobOracle {
                 huntTurtle.mob(60, 3.5, 64.0, 0.5, 0.0F, 633L, 0);
                 huntTurtle.mob(60, 6.5, 64.0, 0.5, 0.0F, 634L, -24000);
                 scenes.add(huntTurtle);
+            }
+        }
+
+        /**
+         * 猫趴主人身上（`CatRelaxOnOwnerGoal`）和清晨礼物：驯服的猫走到熟睡主人床尾趴下，
+         * 主人醒来（睡眠计数 100）时按 `CAT_WAKING_UP_GIFT_CHANCE` 抽一次世界随机数，中了就
+         * 随机传送并按 `gameplay/cat_morning_gift` 在身前放礼物。床头在 (0, 64, 0) 朝北，
+         * 床尾在 (0, 64, 1)。`gift_*` 和 `follow` 醒在清晨（概率 0.7，`gift_a` 那一下没抽中），
+         * `night` 醒在半夜（概率 0），`follow` 的猫开局离主人 12 格，先跟过去再趴下。
+         *
+         * Cats relaxing on a sleeping owner and the morning gift. The bed head is at
+         * (0, 64, 0) facing north with the foot at (0, 64, 1). `gift_*` and `follow` wake at
+         * dawn (chance 0.7; `gift_a` misses the roll), `night` at midnight (chance 0), and
+         * the `follow` cat starts 12 blocks away, follows its owner, then lies down.
+         */
+        static void catRelaxScenes(List<Scene> scenes) {
+            BlockState head = Blocks.BED.red().defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART,
+                            net.minecraft.world.level.block.state.properties.BedPart.HEAD);
+            BlockState foot = Blocks.BED.red().defaultBlockState();
+            String[] names = {"gift_a", "gift_b", "gift_c", "gift_d", "night", "follow"};
+            long[] clocks = {23_600L, 23_600L, 23_620L, 23_640L, 17_900L, 23_600L};
+            int[] wakes = {150, 150, 170, 190, 150, 150};
+            long[] seeds = {701L, 702L, 703L, 704L, 705L, 706L};
+            for (int i = 0; i < names.length; i++) {
+                Scene relax = new Scene("cat_relax_" + names[i]).ticks(wakes[i] + 40).difficulty(2).drops();
+                relax.clockStart = clocks[i];
+                relax.monstersBurn = false;
+                ground(relax, 16);
+                relax.set(0, 64, 0, head);
+                relax.set(0, 64, 1, foot);
+                double catX = names[i].equals("follow") ? 12.5 : 3.5;
+                relax.mob(22, catX, 64.0, 2.5, 0.0F, seeds[i], 0);
+                relax.tamedWolves.put(0, 0);
+                // 开局打死几头牛：死亡掉落的速度从世界随机源取数，把醒来那一刻的
+                // `nextFloat` 错开，各场景才分得出中与不中。
+                // Kill a few cows first: their drops draw velocities from the level
+                // random, shifting the wake-up `nextFloat` so scenes differ on the roll.
+                for (int c = 0; c < i % 4; c++) {
+                    relax.mob(0, -6.5 - 2 * c, 64.0, -6.5, 0.0F, seeds[i] + 100L + c, 0);
+                    relax.hurts.add(new double[] {5 + c, 1 + c, 40.0, 0});
+                }
+                relax.player(0.5, 64.5625, 0.5, Items.AIR);
+                relax.sleepScript = new int[] {1, wakes[i], 0, 64, 0};
+                scenes.add(relax);
             }
         }
 
@@ -4957,6 +5020,17 @@ public final class MobOracle {
                 wall.player(5.5, 64.0, 0.5, Items.AIR);
                 wall.hurts.add(new double[] {5, 0, 2.0, 0});
                 scenes.add(wall);
+                // 苦力怕躲猫 / 豹猫：两个 `AvoidEntityGoal`（6 格，走 1.0、跑 1.2）。
+                // Creepers flee cats and ocelots: two `AvoidEntityGoal`s (6 blocks, 1.0 / 1.2).
+                for (int kind : new int[] {22, 21}) {
+                    Scene avoid = new Scene(kind == 22 ? "creeper_avoid_cat" : "creeper_avoid_ocelot")
+                            .ticks(160).difficulty(2);
+                    avoid.monstersBurn = false;
+                    avoid.fill(-16, 63, -16, 16, 63, 16, bedrock);
+                    avoid.mob(40, 0.5, 64.0, 0.5, 0.0F, 70L + kind, 0);
+                    avoid.mob(kind, 3.5, 64.0, 0.5, 0.0F, 90L + kind, 0);
+                    scenes.add(avoid);
+                }
                 // 真实玩家：比爆炸打到玩家后的血量、受伤冷却和玩家自己收到的包。
                 // A real player: health, hurt cooldown and self packets after the blast.
                 for (int difficulty : new int[] {1, 2, 3}) {
@@ -4968,6 +5042,62 @@ public final class MobOracle {
                     blast.player(4.5, 64.0, 0.5, Items.AIR);
                     scenes.add(blast);
                 }
+            }
+        }
+
+        /**
+         * 怪物捡装备（`Mob.aiStep` 的 looting）：空手的僵尸捡剑、拿到更好的就换下旧的
+         * （主手掉落几率已是必掉）、更差的不要；戴铁头盔的僵尸换钻石头盔、空着的脚穿上靴子；
+         * 溺尸不要矛和发光墨囊，僵尸拿矛；骷髅不要矛但戴头盔；`mobGriefing` 关掉就都不捡。
+         *
+         * Mob loot pickup: an empty-handed zombie takes swords, swapping for a better one
+         * (the old one now always drops) and ignoring a worse one; a zombie in an iron
+         * helmet swaps for diamond and wears boots; the drowned refuses spears and glow ink,
+         * a zombie takes the spear; a skeleton refuses the spear but wears the helmet; with
+         * `mobGriefing` off nothing is picked up.
+         */
+        static void pickupScenes(List<Scene> scenes) {
+            BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
+            for (String suffix : new String[] {"", "_no_grief"}) {
+                Scene swords = new Scene("zombie_pickup_swords" + suffix).ticks(60).difficulty(2).drops();
+                swords.monstersBurn = false;
+                swords.pickupLoot = true;
+                swords.fill(-10, 63, -10, 10, 63, 10, bedrock);
+                swords.mob(1, 0.5, 64.0, 0.5, 0.0F, 511L, 0);
+                swords.groundItem(1.5, 64.0, 0.5, Items.STONE_SWORD, 1);
+                swords.groundItem(-0.5, 64.0, 0.5, Items.IRON_SWORD, 1);
+                swords.groundItem(0.5, 64.0, 1.5, Items.WOODEN_SWORD, 1);
+                swords.groundItem(0.5, 64.0, -0.5, Items.DIRT, 5);
+                scenes.add(swords);
+            }
+            {
+                Scene armor = new Scene("zombie_pickup_armor").ticks(60).difficulty(2).drops();
+                armor.monstersBurn = false;
+                armor.pickupLoot = true;
+                armor.helmet = Items.IRON_HELMET;
+                armor.fill(-10, 63, -10, 10, 63, 10, bedrock);
+                armor.mob(1, 0.5, 64.0, 0.5, 0.0F, 521L, 0);
+                armor.mob(1, 6.5, 64.0, 0.5, 0.0F, 522L, 0);
+                armor.groundItem(1.5, 64.0, 0.5, Items.DIAMOND_HELMET, 1);
+                armor.groundItem(0.5, 64.0, 1.5, Items.LEATHER_BOOTS, 1);
+                armor.groundItem(6.5, 64.0, 1.5, Items.LEATHER_HELMET, 1);
+                scenes.add(armor);
+            }
+            {
+                Scene refuse = new Scene("zombie_pickup_refuse").ticks(60).difficulty(2).drops();
+                refuse.monstersBurn = false;
+                refuse.pickupLoot = true;
+                refuse.fill(-10, 63, -10, 10, 63, 10, bedrock);
+                refuse.mob(52, 0.5, 64.0, 0.5, 0.0F, 531L, 0);
+                refuse.mob(1, 6.5, 64.0, 0.5, 0.0F, 532L, 0);
+                refuse.mob(44, 0.5, 64.0, 6.5, 0.0F, 533L, 0);
+                refuse.groundItem(1.5, 64.0, 0.5, Items.IRON_SPEAR, 1);
+                refuse.groundItem(0.5, 64.0, 1.5, Items.GLOW_INK_SAC, 1);
+                refuse.groundItem(7.5, 64.0, 0.5, Items.IRON_SPEAR, 1);
+                refuse.groundItem(6.5, 64.0, 1.5, Items.GLOW_INK_SAC, 1);
+                refuse.groundItem(1.5, 64.0, 6.5, Items.IRON_SPEAR, 1);
+                refuse.groundItem(0.5, 64.0, 7.5, Items.GOLDEN_HELMET, 1);
+                scenes.add(refuse);
             }
         }
 
@@ -5829,6 +5959,7 @@ public final class MobOracle {
             farmScenes(scenes);
             miscScenes(scenes);
             creeperScenes(scenes);
+            pickupScenes(scenes);
             tntBlastScenes(scenes);
             spiderScenes(scenes);
             ridingScenes(scenes);
@@ -7317,6 +7448,7 @@ public final class MobOracle {
         if (scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
                 || scene.name.startsWith("polar_bear_fight_")
                 || scene.name.startsWith("ocelot_hunt_") || scene.name.startsWith("cat_hunt_")
+                || scene.name.startsWith("cat_relax_")
                 || scene.name.startsWith("rabbit_") || scene.name.startsWith("fox_")
                 || scene.name.startsWith("wolf_") || scene.name.startsWith("armadillo_")
                 || scene.name.startsWith("goat_") || scene.name.startsWith("slime_")
@@ -9609,6 +9741,245 @@ public final class MobOracle {
         row.addProperty("endNextTick", getInt(PatrolSpawner.class, spawner, "nextTick"));
         row.add("steps", steps);
         return row;
+    }
+
+    // ---- 村庄刷猫（`CatSpawner`）和僵尸围城（`VillageSiege`）----
+
+    /**
+     * 村庄刷怪器场景：平地、一名玩家、世界随机源的种子、几张有人住的床或几口钟（真 POI），
+     * 逐刻跑官方 `CatSpawner` / `VillageSiege`，记下刷出来的东西。`clockStart` 是主世界时钟
+     * 的起点（围城在 18000 刻掷骰）。
+     *
+     * Village spawner scenes: flat ground, one player, a level seed and occupied beds or
+     * bells (real POI); run vanilla `CatSpawner` / `VillageSiege` tick by tick and record
+     * what spawns. `clockStart` starts the overworld clock (the siege rolls at 18000).
+     */
+    private record VillageSpawnerScene(String name, boolean siege, long seed, int ticks,
+            long clockStart, boolean bright, int beds, int occupied, boolean bells) {}
+
+    private static int playVillageSpawners(Official official, Writer out, String only) throws Exception {
+        List<VillageSpawnerScene> scenes = new ArrayList<>(List.of(
+                new VillageSpawnerScene("cat_spawner_village", false, 11L, 14_401, 1000L, true, 7, 7, false),
+                new VillageSpawnerScene("cat_spawner_village_b", false, 12L, 14_401, 1000L, true, 7, 6, false),
+                new VillageSpawnerScene("cat_spawner_few_beds", false, 13L, 6_001, 1000L, true, 7, 4, false),
+                new VillageSpawnerScene("cat_spawner_wild", false, 14L, 6_001, 1000L, true, 0, 0, false),
+                new VillageSpawnerScene("village_siege_day", true, 21L, 200, 17_990L, true, 0, 0, true)));
+        // 围城掷骰是 18000 刻世界随机源的第一个 `nextInt(10)`：挑两个中的、一个不中的种子。
+        // The siege roll is the level random's first `nextInt(10)` at 18000: pick two seeds
+        // that roll a siege and one that does not.
+        int hits = 0;
+        boolean miss = false;
+        for (long seed = 1L; hits < 2 || !miss; seed++) {
+            boolean hit = new net.minecraft.world.level.levelgen.LegacyRandomSource(seed).nextInt(10) == 0;
+            if (hit && hits < 2) {
+                scenes.add(new VillageSpawnerScene("village_siege_night_" + (char) ('a' + hits), true, seed,
+                        140, 17_990L, false, 0, 0, true));
+                hits++;
+            } else if (!hit && !miss) {
+                scenes.add(new VillageSpawnerScene("village_siege_no_roll", true, seed, 60, 17_990L, false, 0, 0, true));
+                miss = true;
+            }
+        }
+        int count = 0;
+        for (var scene : scenes) {
+            if (only != null && !scene.name().startsWith(only)) continue;
+            out.write(villageSpawnerCase(official, scene) + "\n");
+            count++;
+        }
+        return count;
+    }
+
+    private static JsonObject villageSpawnerCase(Official official, VillageSpawnerScene scene) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.naturalScene = new NaturalScene(scene.name(), EntityTypes.ZOMBIE, "plains",
+                2, 15, 0, scene.bright() ? 0 : 11, false, 0.5, 0, 289, true, false);
+        level.injectedBrightOutside = scene.bright();
+        level.injectedSkyDarken = scene.bright() ? 0 : 11;
+        level.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        level.naturalBiome = official.registries.lookupOrThrow(Registries.BIOME)
+                .getOrThrow(ResourceKey.create(Registries.BIOME, Identifier.withDefaultNamespace("plains")));
+        put(Level.class, level, "biomeManager", new net.minecraft.world.level.biome.BiomeManager(
+                (x, y, z) -> level.naturalBiome, 0L));
+        level.naturalAttributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
+        for (int x = -80; x < 80; x++) {
+            for (int z = -80; z < 80; z++) {
+                level.blocks.put(BlockPos.asLong(x, -63, z), Blocks.GRASS_BLOCK.defaultBlockState());
+            }
+        }
+        // 床排在玩家北边一排（床头朝北）；钟按 16 格铺满 ±48，让整片都是村庄。
+        // Beds in a row north of the player (heads north); bells every 16 blocks over ±48
+        // so the whole area counts as a village.
+        JsonArray poiBlocks = new JsonArray();
+        List<BlockPos> beds = new ArrayList<>();
+        List<BlockPos> bells = new ArrayList<>();
+        for (int b = 0; b < scene.beds(); b++) {
+            BlockPos head = new BlockPos(-6 + 2 * b, -62, -4);
+            level.blocks.put(head.asLong(), Blocks.BED.red().defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART,
+                            net.minecraft.world.level.block.state.properties.BedPart.HEAD));
+            level.blocks.put(head.south().asLong(), Blocks.BED.red().defaultBlockState());
+            beds.add(head);
+        }
+        if (scene.bells()) {
+            for (int x = -48; x <= 48; x += 16) {
+                for (int z = -48; z <= 48; z += 16) {
+                    BlockPos bell = new BlockPos(x + 5, -62, z + 5);
+                    level.blocks.put(bell.asLong(), Blocks.BELL.defaultBlockState());
+                    bells.add(bell);
+                }
+            }
+        }
+        for (var entry : level.blocks.long2ObjectEntrySet()) {
+            BlockState state = entry.getValue();
+            if (state.isAir() || state.is(Blocks.GRASS_BLOCK)) continue;
+            BlockPos pos = BlockPos.of(entry.getLongKey());
+            var cell = new JsonArray();
+            cell.add(pos.getX());
+            cell.add(pos.getY());
+            cell.add(pos.getZ());
+            cell.add(Block.getId(state));
+            poiBlocks.add(cell);
+        }
+        // `VillageSiege.findRandomSpawnPos` 读 `WORLD_SURFACE`：给夹具铺到的区块建高度图。
+        // `VillageSiege.findRandomSpawnPos` reads `WORLD_SURFACE`: prime every fixture chunk.
+        for (int cx = -5; cx <= 4; cx++) {
+            for (int cz = -5; cz <= 4; cz++) {
+                Heightmap.primeHeightmaps(level.chunkSource.getChunkNow(cx, cz),
+                        java.util.Set.of(Heightmap.Types.WORLD_SURFACE));
+            }
+        }
+        level.enableRealPoi();
+        level.getPoiManager().tick(() -> true);
+        put(ServerLevel.class, level, "structureManager", new StructureManager(level, new WorldOptions(0L, true, false), null));
+        JsonArray taken = new JsonArray();
+        for (int b = 0; b < scene.occupied(); b++) {
+            BlockPos head = beds.get(b);
+            level.getPoiManager().take(h -> true, (h, p) -> p.equals(head), head, 1);
+            var cell = new JsonArray();
+            cell.add(head.getX());
+            cell.add(head.getY());
+            cell.add(head.getZ());
+            taken.add(cell);
+        }
+        // `isVillage` 只认有人占着的村庄 POI：每口钟占一张票。
+        // `isVillage` only counts occupied village POI: take one ticket per bell.
+        for (BlockPos bell : bells) {
+            level.getPoiManager().take(h -> true, (h, p) -> p.equals(bell), bell, 1);
+            var cell = new JsonArray();
+            cell.add(bell.getX());
+            cell.add(bell.getY());
+            cell.add(bell.getZ());
+            taken.add(cell);
+        }
+        level.getPoiManager().tick(() -> true);
+        ServerPlayer player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "VillageSpawnerOracle"), ClientInformation.createDefault());
+        player.setPos(0.5, -62.0, 0.5);
+        level.playersList().add(player);
+        level.getRandom().setSeed(scene.seed());
+        level.clock = scene.clockStart();
+        var markerClock = new net.minecraft.world.clock.ServerClockManager.ServerClockInstance();
+        Field markers = net.minecraft.world.clock.ServerClockManager.ServerClockInstance.class.getDeclaredField("timeMarkers");
+        markers.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var markerMap = (java.util.Map<Object, Object>) markers.get(markerClock);
+        markerMap.put(net.minecraft.world.clock.ClockTimeMarkers.ROLL_VILLAGE_SIEGE,
+                new net.minecraft.world.clock.ClockTimeMarker(null, 18_000, java.util.Optional.of(24_000), false));
+        Field total = net.minecraft.world.clock.ServerClockManager.ServerClockInstance.class.getDeclaredField("totalTicks");
+        total.setAccessible(true);
+        official.server.markerClock = markerClock;
+        var cats = new net.minecraft.world.entity.npc.CatSpawner();
+        var siege = new net.minecraft.world.entity.ai.village.VillageSiege();
+        JsonArray steps = new JsonArray();
+        int spawnedCount = 0;
+        try {
+            for (int tick = 0; tick < scene.ticks(); tick++) {
+                level.gameTime = tick;
+                level.clock = scene.clockStart() + tick;
+                total.setLong(markerClock, level.clock);
+                level.spawned.clear();
+                if (scene.siege()) {
+                    siege.tick(level, true);
+                } else {
+                    cats.tick(level, true);
+                }
+                if (level.spawned.isEmpty()) continue;
+                var step = new JsonObject();
+                step.addProperty("tick", tick);
+                step.addProperty("worldSeed", levelSeed(level));
+                JsonArray spawned = new JsonArray();
+                JsonArray variants = new JsonArray();
+                for (Entity entity : level.spawned) {
+                    spawned.add(villageSpawnRow((Mob) entity));
+                    variants.add(catVariants((Mob) entity));
+                    // `naturalScene` 让 `addFreshEntity` 把刷出来的放进 `tracked`，下一次
+                    // 「附近有几只猫」数得到它们。
+                    // `naturalScene` makes `addFreshEntity` track the spawn, so the next
+                    // "cats nearby" check counts it.
+                    spawnedCount++;
+                }
+                step.add("spawned", spawned);
+                step.add("variants", variants);
+                steps.add(step);
+            }
+        } finally {
+            official.server.markerClock = null;
+        }
+        boolean wantsSpawns = scene.name().equals("cat_spawner_village") || scene.name().equals("cat_spawner_village_b")
+                || scene.name().startsWith("village_siege_night");
+        if ((spawnedCount > 0) != wantsSpawns) {
+            throw new IllegalStateException(scene.name() + " spawned " + spawnedCount);
+        }
+        var row = new JsonObject();
+        row.addProperty("type", "villageSpawner");
+        row.addProperty("name", scene.name());
+        row.addProperty("siege", scene.siege());
+        row.addProperty("seed", scene.seed());
+        row.addProperty("ticks", scene.ticks());
+        row.addProperty("clockStart", scene.clockStart());
+        row.addProperty("bright", scene.bright());
+        row.add("poiBlocks", poiBlocks);
+        row.add("taken", taken);
+        row.addProperty("endWorldSeed", levelSeed(level));
+        row.addProperty("endCatTick", getInt(net.minecraft.world.entity.npc.CatSpawner.class, cats, "nextTick"));
+        row.addProperty("endSiege", getBoolean(net.minecraft.world.entity.ai.village.VillageSiege.class, siege, "hasSetupSiege")
+                + ":" + get(net.minecraft.world.entity.ai.village.VillageSiege.class, siege, "siegeState")
+                + ":" + getInt(net.minecraft.world.entity.ai.village.VillageSiege.class, siege, "zombiesToSpawn")
+                + ":" + getInt(net.minecraft.world.entity.ai.village.VillageSiege.class, siege, "nextSpawnTime"));
+        row.add("steps", steps);
+        return row;
+    }
+
+    /**
+     * 一只刷出来的生物：类型、x*2、y、z*2、朝向位、幼年、左撇子、不会消失、主手、头盔。
+     *
+     * One spawned mob: type, x*2, y, z*2, yaw bits, baby, left-handed, persistent, main
+     * hand and helmet.
+     */
+    private static JsonArray villageSpawnRow(Mob mob) {
+        var row = new JsonArray();
+        row.add(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()));
+        row.add((int) (mob.getX() * 2));
+        row.add((int) mob.getY());
+        row.add((int) (mob.getZ() * 2));
+        row.add(Float.floatToRawIntBits(mob.getYRot()));
+        row.add(mob.isBaby() ? 1 : 0);
+        row.add(mob.isLeftHanded() ? 1 : 0);
+        row.add(mob.isPersistenceRequired() ? 1 : 0);
+        row.add(BuiltInRegistries.ITEM.getId(mob.getMainHandItem().getItem()));
+        row.add(BuiltInRegistries.ITEM.getId(mob.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD).getItem()));
+        return row;
+    }
+
+    /** 猫的 `花色|叫声`，别的生物是 `-`。 */
+    private static String catVariants(Mob mob) throws Exception {
+        if (!(mob instanceof net.minecraft.world.entity.animal.feline.Cat cat)) return "-";
+        Method sound = net.minecraft.world.entity.animal.feline.Cat.class.getDeclaredMethod("getSoundVariant");
+        sound.setAccessible(true);
+        var holder = (Holder<?>) sound.invoke(cat);
+        return cat.getVariant().unwrapKey().orElseThrow().identifier()
+                + "|" + holder.unwrapKey().orElseThrow().identifier();
     }
 
     private static JsonObject naturalSpawnCase(Official official, NaturalScene scene, long seed) throws Exception {
@@ -24578,6 +24949,10 @@ public final class MobOracle {
      */
     private static void playPhantom(Official official, Writer out, String name) throws Exception {
         boolean burn = name.endsWith("_burn");
+        // `phantom_cat`：玩家旁边一只不动的猫（NoAI），俯冲时 16 格内搜到猫就嘶一声、放弃俯冲。
+        // `phantom_cat`: a motionless (NoAI) cat next to the player; a swoop that finds a
+        // cat within 16 blocks makes it hiss and gives up.
+        boolean withCat = name.equals("phantom_cat");
         int ticks = 240;
         official.server.sequences = new RandomSequences();
         FakeLevel world = FakeLevel.create(official);
@@ -24630,6 +25005,22 @@ public final class MobOracle {
                     .getDeclaredField("attackPhase");
             phaseField.setAccessible(true);
             world.tracked.add(phantom);
+            double[] catPos = new double[] {2.5, 61.0, 0.5};
+            net.minecraft.world.entity.animal.feline.Cat cat = null;
+            if (withCat) {
+                cat = EntityTypes.CAT.create(world, EntitySpawnReason.COMMAND);
+                // 和幻翼一样按 Bamboo 的实体种子源重放构造时的取数：UUID、朝向。
+                // Like the phantom, replay the constructor draws from Bamboo's seed source.
+                setRandom(cat, world.entitySeeds.nextLong());
+                RandomSource catRandom = cat.getRandom();
+                cat.setUUID(Mth.createInsecureUUID(catRandom));
+                float catYaw = catRandom.nextFloat() * 6.2831855F;
+                cat.setYRot(catYaw);
+                cat.setYHeadRot(catYaw);
+                cat.setPos(catPos[0], catPos[1], catPos[2]);
+                cat.setNoAi(true);
+                world.tracked.add(cat);
+            }
             int playerId = FIRST_ID + 1024;
             double[] playerPos = new double[] {0.5, 61.0, 0.5};
             ServerPlayer player = null;
@@ -24648,6 +25039,14 @@ public final class MobOracle {
             boolean swooped = false;
             boolean burned = false;
             boolean bit = false;
+            boolean scared = false;
+            Field scaredField = null;
+            for (WrappedGoal goal : phantom.getGoalSelector().getAvailableGoals()) {
+                if (goal.getGoal().getClass().getSimpleName().equals("PhantomSweepAttackGoal")) {
+                    scaredField = goal.getGoal().getClass().getDeclaredField("isScaredOfCat");
+                    scaredField.setAccessible(true);
+                }
+            }
             var frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 var packets = new ArrayList<String>();
@@ -24660,6 +25059,18 @@ public final class MobOracle {
                         phantom.checkDespawn();
                         phantom.commonTick();
                         phantom.tick();
+                    }
+                    if (cat != null && !cat.isRemoved()) {
+                        cat.checkDespawn();
+                        cat.commonTick();
+                        cat.tick();
+                    }
+                    if (scaredField != null) {
+                        for (WrappedGoal goal : phantom.getGoalSelector().getAvailableGoals()) {
+                            if (goal.getGoal().getClass().getSimpleName().equals("PhantomSweepAttackGoal")) {
+                                scared |= scaredField.getBoolean(goal.getGoal());
+                            }
+                        }
                     }
                     packets.addAll(events.take());
                     if (phantom.isRemoved()) {
@@ -24706,6 +25117,9 @@ public final class MobOracle {
                                     Double.doubleToRawLongBits(move.z)}));
                 }
                 frames.append(",\"levelSeed\":").append(randomSeed(world.getRandom()));
+                if (cat != null) {
+                    frames.append(",\"catSeed\":").append(randomSeed(cat));
+                }
                 frames.append(",\"levelEvents\":").append(world.levelEvents.stream().map(Arrays::toString)
                         .collect(java.util.stream.Collectors.joining(",", "[", "]")));
                 for (int[] event : world.levelEvents) {
@@ -24719,17 +25133,20 @@ public final class MobOracle {
             frames.append(']');
             // 每个场景都要真的走到自己那条分支，否则对拍等于没比。
             // Every scene must reach its own branch, or the comparison proves nothing.
-            boolean reached = burn ? burned : sawTarget && swooped && bit;
+            boolean reached = burn ? burned
+                    : withCat ? sawTarget && swooped && scared
+                    : sawTarget && swooped && bit;
             if (!reached) {
                 throw new IllegalStateException("phantom scene missed its branch: " + name
                         + " target=" + sawTarget + " swoop=" + swooped + " bit=" + bit
-                        + " burned=" + burned);
+                        + " burned=" + burned + " scared=" + scared);
             }
             out.write("{\"type\":\"phantom\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
                     + ",\"blocks\":" + blocks + ",\"start\":" + Arrays.toString(start)
                     + ",\"anchor\":" + Arrays.toString(anchor)
                     + ",\"hasPlayer\":" + (player != null) + ",\"playerId\":" + playerId
                     + ",\"playerPos\":" + Arrays.toString(playerPos)
+                    + ",\"cat\":" + (withCat ? Arrays.toString(catPos) : "null")
                     + ",\"skyDarken\":" + world.injectedSkyDarken
                     + ",\"canSeeSky\":" + world.injectedCanSeeSky
                     + ",\"monstersBurn\":" + burn
@@ -25943,6 +26360,29 @@ public final class MobOracle {
         }
     }
 
+    /**
+     * 睡觉脚本：入睡那一刻写 `SLEEPING_POS`，醒来那一刻清掉并把 `sleepCounter` 设成 100
+     * （`stopSleepInBed(false, ..)`），玩家的位置和姿势都不动。
+     *
+     * The sleep script: set `SLEEPING_POS` on the start tick, clear it on the wake tick and
+     * set `sleepCounter` to 100 (`stopSleepInBed(false, ..)`); position and pose stay.
+     */
+    @SuppressWarnings("unchecked")
+    private static void scriptSleep(ServerPlayer player, int[] script, int tick) throws Exception {
+        var sleepingPos = (net.minecraft.network.syncher.EntityDataAccessor<java.util.Optional<BlockPos>>)
+                readStatic(LivingEntity.class, "SLEEPING_POS_ID");
+        if (tick == script[0]) {
+            player.getEntityData().set(sleepingPos,
+                    java.util.Optional.of(new BlockPos(script[2], script[3], script[4])));
+        }
+        if (tick == script[1]) {
+            player.getEntityData().set(sleepingPos, java.util.Optional.empty());
+            Field counter = net.minecraft.world.entity.player.Player.class.getDeclaredField("sleepCounter");
+            counter.setAccessible(true);
+            counter.setInt(player, 100);
+        }
+    }
+
     /** `BedSleepingProblem` 是带消息的记录：常量按引用认，`BedRule.asProblem` 给的按消息键认。 */
     private static String bedProblemName(net.minecraft.world.entity.player.Player.BedSleepingProblem problem) {
         if (problem == net.minecraft.world.entity.player.Player.BedSleepingProblem.TOO_FAR_AWAY) return "TOO_FAR_AWAY";
@@ -26157,6 +26597,11 @@ public final class MobOracle {
         // 实体事件和 `sendToTrackingPlayers` 的包：这里只比装备和实体事件两种。
         Bytes mobSink = new Bytes(official.registries);
         level.mobPackets = mobSink::add;
+        // 生物捡起掉落物时的 `take_item_entity`：每刻记 [掉落物, 捡的生物, 个数]。
+        // `take_item_entity` when a mob picks up an item: [item, taker, count] per tick.
+        StringBuilder takesJson = new StringBuilder("[[");
+        java.util.List<int[]> takeList = new java.util.ArrayList<>();
+        level.takes = take -> takeList.add(new int[] {take.getItemId(), take.getPlayerId(), take.getAmount()});
         // 盾牌 / 图腾场景：玩家自己的实体事件（35 图腾、47 / 48 用坏）也发给他自己。
         // Shield / totem scenes: the player's own entity events (35 totem, 47 / 48 break)
         // reach the player too.
@@ -26401,6 +26846,18 @@ public final class MobOracle {
             }
             RaidScenes.setup(scene, i, mob, level);
             PiglinScenes.setup(scene, i, mob, level);
+            if (scene.pickupLoot) {
+                mob.setCanPickUpLoot(true);
+            }
+            if (scene.tamedWolves.containsKey(i)
+                    && mob instanceof net.minecraft.world.entity.TamableAnimal tamable) {
+                // `setTame(true, false)` 只设驯服位（猫顺带 `reassessTameGoals`），`setOwner`
+                // 只写主人 UUID，和 Bamboo 一侧直接填 `tame` 对齐。
+                // `setTame(true, false)` only sets the flag (cats also reassess their goals)
+                // and `setOwner` only writes the UUID, matching Bamboo's direct `tame` fill.
+                tamable.setTame(true, false);
+                tamable.setOwner(players.get(scene.tamedWolves.get(i)));
+            }
             // `Mob.finalizeSpawn` 的取数顺序按官方；场景关掉时和 Bamboo 的
             // 显式构造（不跑 finalize）一致。
             mobs.add(mob);
@@ -26412,6 +26869,15 @@ public final class MobOracle {
             var dropped = new net.minecraft.world.entity.item.ItemEntity(level, scene.goldDrop[0],
                     scene.goldDrop[1], scene.goldDrop[2],
                     new ItemStack(Items.GOLD_INGOT, (int) scene.goldDrop[3]), 0.0, 0.0, 0.0);
+            dropped.setNoPickUpDelay();
+            level.tracked.add(dropped);
+        }
+        level.compareEquipment = scene.pickupLoot;
+        for (double[] ground : scene.groundItems) {
+            // 捡东西场景：一件掉落物，零速度、立刻可捡。
+            // Pickup scenes: one motionless item, pickable at once.
+            var dropped = new net.minecraft.world.entity.item.ItemEntity(level, ground[0], ground[1],
+                    ground[2], new ItemStack(Item.byId((int) ground[3]), (int) ground[4]), 0.0, 0.0, 0.0);
             dropped.setNoPickUpDelay();
             level.tracked.add(dropped);
         }
@@ -26505,6 +26971,7 @@ public final class MobOracle {
             line.append(",\"sensors\":").append(BrainOracle.sensorDelays(mobs.get(i)));
             line.append(",\"scute\":").append(BrainOracle.scuteTime(mobs.get(i)));
             line.append(",\"team\":").append(teamOf(scene.mobTeams, i));
+            line.append(",\"owner\":").append(scene.tamedWolves.getOrDefault(i, -1));
             line.append('}');
         }
         line.append("],\"players\":[");
@@ -26564,6 +27031,19 @@ public final class MobOracle {
                 : "[" + Double.doubleToRawLongBits(scene.banner[0]) + ","
                         + Double.doubleToRawLongBits(scene.banner[1]) + ","
                         + Double.doubleToRawLongBits(scene.banner[2]) + "]");
+        line.append(",\"pickupLoot\":").append(scene.pickupLoot);
+        line.append(",\"groundItems\":[");
+        for (int g = 0; g < scene.groundItems.size(); g++) {
+            double[] ground = scene.groundItems.get(g);
+            if (g > 0) line.append(',');
+            line.append('[').append(Double.doubleToRawLongBits(ground[0])).append(',')
+                    .append(Double.doubleToRawLongBits(ground[1])).append(',')
+                    .append(Double.doubleToRawLongBits(ground[2])).append(',')
+                    .append((long) ground[3]).append(',').append((long) ground[4]).append(']');
+        }
+        line.append(']');
+        line.append(",\"sleepScript\":").append(scene.sleepScript == null ? "null"
+                : Arrays.toString(scene.sleepScript));
         line.append(",\"onGround\":").append(scene.onGround);
         line.append(",\"difficulty\":").append(scene.difficulty);
         line.append(",\"skyDarken\":").append(scene.skyDarken);
@@ -26626,6 +27106,16 @@ public final class MobOracle {
         }
         String sleepResult = "";
         boolean llamaTargetedWolf = false;
+        // 新场景的覆盖记录：猫趴下 / 过渡姿势 / 礼物件数、苦力怕躲避、捡起件数。
+        // Coverage for the new scenes: cat lying / relaxing / gift items, creeper fleeing,
+        // pickups.
+        boolean catLay = false;
+        boolean catRelaxed = false;
+        int catGifts = 0;
+        boolean creeperFled = false;
+        int equipChanges = 0;
+        String[] lastEquip = new String[mobs.size()];
+        for (int i = 0; i < mobs.size(); i++) lastEquip[i] = equipState(mobs.get(i));
         boolean wolfAvoidedLlama = false;
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
@@ -26645,6 +27135,9 @@ public final class MobOracle {
             }
             if (scene.sleepTick == tick) {
                 sleepResult = trySleep(level, players.get(0), scene.bed);
+            }
+            if (scene.sleepScript != null) {
+                scriptSleep(players.get(0), scene.sleepScript, tick);
             }
             if (scene.realPlayers) {
                 // 只推进受伤冷却和受伤动画（`ServerPlayer.tick` / `baseTick`），
@@ -26782,6 +27275,31 @@ public final class MobOracle {
                 }
                 splits.append(']');
             }
+            if (scene.name.startsWith("cat_relax_")
+                    && mobs.get(0) instanceof net.minecraft.world.entity.animal.feline.Cat cat) {
+                catLay |= cat.isLying();
+                catRelaxed |= catState(cat).contains("|r1|");
+                for (Entity born : level.spawned) {
+                    if (born instanceof net.minecraft.world.entity.item.ItemEntity
+                            && scene.sleepScript != null && tick >= scene.sleepScript[1]) {
+                        catGifts++;
+                    }
+                }
+            }
+            if (scene.name.startsWith("creeper_avoid_")) {
+                for (WrappedGoal goal : mobs.get(0).getGoalSelector().getAvailableGoals()) {
+                    if (goal.isRunning() && goal.getGoal() instanceof net.minecraft.world.entity.ai.goal.AvoidEntityGoal) {
+                        creeperFled = true;
+                    }
+                }
+            }
+            if (scene.pickupLoot) {
+                for (int i = 0; i < mobs.size() && i < lastEquip.length; i++) {
+                    String now = equipState(mobs.get(i));
+                    if (!now.equals(lastEquip[i])) equipChanges++;
+                    lastEquip[i] = now;
+                }
+            }
             if (scene.name.startsWith("zombie_equine_llama_wolf")) {
                 if (mobs.get(0).getTarget() == mobs.get(1)) llamaTargetedWolf = true;
                 for (WrappedGoal goal : mobs.get(1).getGoalSelector().getAvailableGoals()) {
@@ -26792,6 +27310,14 @@ public final class MobOracle {
             }
             level.tracked.removeIf(Entity::isRemoved);
             appendMobEvents(mobEvents, mobSink.takeRaw());
+            takesJson.append("],[");
+            for (int i = 0; i < takeList.size(); i++) {
+                int[] take = takeList.get(i);
+                if (i > 0) takesJson.append(',');
+                takesJson.append('[').append(take[0]).append(',').append(take[1]).append(',')
+                        .append(take[2]).append(']');
+            }
+            takeList.clear();
             levelEventsJson.append("],[");
             for (int i = 0; i < worldEvents.size(); i++) {
                 int[] event = worldEvents.get(i);
@@ -26893,6 +27419,21 @@ public final class MobOracle {
         if (shieldScene) {
             ShieldScenes.check(scene, mobs, players.get(0), shieldDisabled, ravagerStunned, ravagerKnockedBack);
         }
+        // 新场景必须真的走到各自那条分支，否则对拍等于没比。
+        // Each new scene must reach its own branch, or the comparison proves nothing.
+        if (scene.name.startsWith("cat_relax_")) {
+            boolean wantsGift = !scene.name.endsWith("_gift_a") && !scene.name.endsWith("_night");
+            if (!catLay || !catRelaxed || (catGifts > 0) != wantsGift) {
+                throw new IllegalStateException(scene.name + " missed its branch: lay=" + catLay
+                        + " relax=" + catRelaxed + " gifts=" + catGifts);
+            }
+        }
+        if (scene.name.startsWith("creeper_avoid_") && !creeperFled) {
+            throw new IllegalStateException(scene.name + " never fled");
+        }
+        if (scene.pickupLoot && (equipChanges > 0) == scene.name.endsWith("_no_grief")) {
+            throw new IllegalStateException(scene.name + " pickups: " + equipChanges);
+        }
         if ("zombie_equine_llama_wolf_near".equals(scene.name) && !llamaTargetedWolf) {
             throw new IllegalStateException(scene.name + " did not exercise llama targeting: target="
                     + llamaTargetedWolf + " avoid=" + wolfAvoidedLlama);
@@ -26990,6 +27531,7 @@ public final class MobOracle {
             line.append(",\"cubeSplits\":").append(splits).append(']');
         }
         line.append(",\"mobEventPackets\":").append(mobEvents).append("]]");
+        line.append(",\"takes\":").append(takesJson).append("]]");
         line.append(",\"sleepResult\":").append(jsonString(sleepResult));
         line.append(",\"levelEvents\":").append(levelEventsJson).append("]]");
         line.append(",\"spawns\":");
@@ -27289,6 +27831,9 @@ public final class MobOracle {
             ItemStack head = mob.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD);
             out.append(",\"hd\":").append(head.isEmpty() ? -1 : head.getDamageValue());
             out.append(",\"hc\":").append(head.getCount());
+            if (level.compareEquipment) {
+                out.append(",\"equip\":").append(jsonString(equipState(mob)));
+            }
             out.append(",\"armor\":").append(Double.doubleToRawLongBits(
                     mob.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR)));
             out.append(",\"goals\":\"");
@@ -27328,6 +27873,31 @@ public final class MobOracle {
             out.append('}');
         }
         return out.append(']').toString();
+    }
+
+    /**
+     * 捡东西场景的装备列：主手、副手、脚、腿、胸、头各一段 `物品ID x 数量 : 掉落几率位`，
+     * 最后是 `persistenceRequired`。
+     *
+     * The equipment column of pickup scenes: main hand, off hand, feet, legs, chest and head
+     * as `item x count : drop-chance bits`, then `persistenceRequired`.
+     */
+    private static String equipState(Mob mob) {
+        StringBuilder out = new StringBuilder();
+        for (net.minecraft.world.entity.EquipmentSlot slot : new net.minecraft.world.entity.EquipmentSlot[] {
+                net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                net.minecraft.world.entity.EquipmentSlot.OFFHAND,
+                net.minecraft.world.entity.EquipmentSlot.FEET,
+                net.minecraft.world.entity.EquipmentSlot.LEGS,
+                net.minecraft.world.entity.EquipmentSlot.CHEST,
+                net.minecraft.world.entity.EquipmentSlot.HEAD}) {
+            ItemStack stack = mob.getItemBySlot(slot);
+            out.append(stack.isEmpty() ? 0 : BuiltInRegistries.ITEM.getId(stack.getItem()))
+                    .append('x').append(stack.isEmpty() ? 0 : stack.getCount())
+                    .append(':').append(Float.floatToRawIntBits(mob.getDropChances().byEquipment(slot)))
+                    .append('|');
+        }
+        return out.append(mob.isPersistenceRequired() ? 'p' : '-').toString();
     }
 
     /** 1c 落脚点：在假世界里跑官方 `PlayerSpawnFinder.findSpawn`，用固定随机源逐位对拍。 */
@@ -30806,6 +31376,14 @@ public final class MobOracle {
         private RandomSequences sequences = new RandomSequences();
         /** 1c：`WorldData.getGameType()`（冒险模式走 findSpawn 的 fixup 分支）。 */
         GameType spawnGameType = GameType.CREATIVE;
+        /**
+         * 围城场景：带着 `roll_village_siege` 标记的真时钟实例（`isAtTimeMarker` 直接读字段，
+         * 缺省的桩里字段恒 0、没有标记）。
+         *
+         * Siege scenes: a real clock instance carrying the `roll_village_siege` marker
+         * (`isAtTimeMarker` reads the fields; the default stub has 0 and no markers).
+         */
+        net.minecraft.world.clock.ServerClockManager.ServerClockInstance markerClock;
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
@@ -30868,8 +31446,9 @@ public final class MobOracle {
         @Override
         public net.minecraft.world.clock.ServerClockManager clockManager() {
             net.minecraft.world.clock.ServerClockManager mgr = allocate(net.minecraft.world.clock.ServerClockManager.class);
-            net.minecraft.world.clock.ServerClockManager.ServerClockInstance inst =
-                    new net.minecraft.world.clock.ServerClockManager.ServerClockInstance() {
+            net.minecraft.world.clock.ServerClockManager.ServerClockInstance inst = markerClock != null
+                    ? markerClock
+                    : new net.minecraft.world.clock.ServerClockManager.ServerClockInstance() {
                         @Override
                         public long totalTicks() {
                             ServerLevel lvl = FakeServer.this.getLevel(Level.OVERWORLD);
@@ -31070,6 +31649,10 @@ public final class MobOracle {
             }
             if (level.mobPackets != null && entity instanceof Mob) {
                 level.mobPackets.accept(packet);
+            }
+            if (level.takes != null
+                    && packet instanceof net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket take) {
+                level.takes.accept(take);
             }
         }
     }
@@ -32469,10 +33052,15 @@ public final class MobOracle {
         /** 鱿鱼场景：把 `sendParticles` 的粒子包也记进包序列。 */
         boolean particlePackets;
 
+        /** 捡东西场景：`zombieStepJson` 多写一列装备。 */
+        boolean compareEquipment;
+
         /** 实体事件、伤害事件和音效都记进同一刻的包序列。 */
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> packets;
         /** 僵尸场景：只收生物自己发出的实体事件和 `sendToTrackingPlayers` 包。 */
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> mobPackets;
+        /** 僵尸场景：生物捡东西时 `LivingEntity.take` 发给跟踪掉落物的人的 `take_item_entity`。 */
+        java.util.function.Consumer<net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket> takes;
         /** 盾牌 / 图腾场景：玩家自己的实体事件转给他自己的连接。 */
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> playerEvents;
 

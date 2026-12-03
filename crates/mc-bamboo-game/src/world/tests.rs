@@ -503,7 +503,6 @@ impl Harness {
     }
 
     fn build_with(view_distance: i32, loaded: bool, island_threads: usize, islands: bool) -> Self {
-        let (inbox, receiver) = crate::inbound::channel();
         let config = WorldConfig {
             view_distance,
             max_players: 20,
@@ -514,6 +513,11 @@ impl Harness {
             islands,
             ..Default::default()
         };
+        Self::from_config(config, loaded)
+    }
+
+    pub(super) fn from_config(config: WorldConfig, loaded: bool) -> Self {
+        let (inbox, receiver) = crate::inbound::channel();
         let mut world = if loaded {
             World::new(config, receiver)
         } else {
@@ -586,6 +590,7 @@ impl Harness {
             client,
             permission_level: 0,
             is_op: false,
+            transferred: false,
             peer_ip: "127.0.0.1".to_owned(),
             online_at_login: 0,
             player_data: None,
@@ -647,6 +652,7 @@ impl Harness {
             client: client_requesting(2),
             permission_level: 0,
             is_op: false,
+            transferred: false,
             peer_ip: "127.0.0.1".to_owned(),
             online_at_login: 0,
             player_data,
@@ -1512,6 +1518,53 @@ fn first_batch_is_exactly_the_three_by_three_around_the_spawn() {
     assert_eq!(finished[0].body, [9]);
 }
 
+#[test]
+fn loading_a_sleeping_player_vacates_the_saved_bed_before_the_first_teleport() {
+    use mc_bamboo_blocks::{BlockState, state::OCCUPIED};
+
+    let (mut source, sleeper, foot, head) = sleep_scene();
+    let region = &mut source.world.islands.region;
+    let player = region.players.get_mut(&sleeper.id).unwrap();
+    player.sleep.as_mut().unwrap().counter = 37;
+    let uuid = player.uuid;
+    let data = crate::player_save::runtime_player_data(player);
+    assert_eq!(data.sleep_timer, 37);
+    let bytes = data.to_gzip().unwrap();
+    let loaded = mc_bamboo_storage::player_data::PlayerData::from_gzip(&bytes).unwrap();
+    assert_eq!(loaded.sleeping_pos, Some([head.x, head.y, head.z]));
+
+    let mut server = Harness::new_one_island(8);
+    let observer = server.join_uuid("Observer", Uuid::from_u128(0xbee));
+    server.receive_all_chunks(&observer);
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            server.world.islands.region.chunks.set_block(
+                BlockPos::new(head.x + dx, head.y - 1, head.z + dz),
+                mc_bamboo_data::blocks::STONE,
+            );
+        }
+    }
+    for pos in [foot, head] {
+        let state = region.chunks.block(pos).unwrap();
+        assert!(server.world.islands.region.chunks.set_block(pos, state));
+    }
+    let client = server.join_uuid_with_data("Sleeper", uuid, Some(bytes));
+    server.tick();
+    let region = &server.world.islands.region;
+    let player = &region.players[&client.id];
+    assert!(player.sleep.is_none());
+    assert_eq!(player.sleep_timer(), 0);
+    assert_ne!(
+        mc_bamboo_core::BlockPos::containing(player.position()),
+        head
+    );
+    assert!(!BlockState(region.chunks.block(head).unwrap()).get(OCCUPIED));
+    assert_eq!(
+        frames_with_id(&client.take_frames(), clientbound::PLAYER_POSITION).len(),
+        1
+    );
+}
+
 /// 把夜里睡觉的场景搭好：完整的床、站在床尾的玩家、午夜 + 雷暴。
 fn sleep_scene() -> (Harness, Client, BlockPos, BlockPos) {
     use mc_bamboo_blocks::{BlockState, state::BED_PART, state::BedPart};
@@ -2326,6 +2379,7 @@ fn reconnecting_with_the_same_uuid_in_one_tick_keeps_the_new_player() {
         client: client_requesting(2),
         permission_level: 0,
         is_op: false,
+        transferred: false,
         peer_ip: "127.0.0.1".to_owned(),
         online_at_login: 0,
         player_data: None,
@@ -2422,6 +2476,7 @@ fn rejoin_uses_in_flight_player_save_over_stale_disk() {
         client: client_requesting(2),
         permission_level: 0,
         is_op: false,
+        transferred: false,
         peer_ip: "127.0.0.1".to_owned(),
         online_at_login: 0,
         player_data: Some(stale),

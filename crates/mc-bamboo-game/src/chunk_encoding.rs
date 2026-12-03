@@ -209,7 +209,8 @@ fn encode_chunk_with_light(
                 None if is_sign_state(chunk.block(x, y, z)) => {
                     Some(sign::update_tag(&SignContent::default()))
                 }
-                None => chunk.update_tag(x, y, z).map(<[u8]>::to_vec),
+                None => crate::structure_editor::update_bytes(chunk, local, entity.kind)
+                    .or_else(|| chunk.update_tag(x, y, z).map(<[u8]>::to_vec)),
             };
             (
                 BlockEntityInfo {

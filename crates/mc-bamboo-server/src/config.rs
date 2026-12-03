@@ -252,6 +252,46 @@ pub struct ServerConfig {
     ///
     /// Official `enable-status`: when off, a server list request is closed without a reply.
     pub enable_status: bool,
+    /// 平滑入站包速率上限，非正值关闭。
+    ///
+    /// Maximum smoothed incoming packet rate. Nonpositive values disable the limit.
+    pub rate_limit: i32,
+    /// 远程控制台密码；空值关闭监听。
+    ///
+    /// Remote console password; an empty password disables the listener.
+    pub rcon_password: String,
+    /// 远程控制台的监听端口。
+    ///
+    /// Remote console listener port.
+    pub rcon_port: i32,
+    /// 启用远程控制台。
+    ///
+    /// Enable the remote console.
+    pub enable_rcon: bool,
+    /// 查询监听的 UDP 端口。
+    ///
+    /// UDP port for the query listener.
+    pub query_port: i32,
+    /// 查询应答中的主机名，空值按监听地址决定。
+    ///
+    /// Host advertised in query replies; empty uses the listener address.
+    pub query_host: String,
+    /// 存档标识，查询应答按原样写出。
+    ///
+    /// Level storage identifier returned verbatim by the query service.
+    pub level_name: String,
+    /// 启用查询监听。
+    ///
+    /// Enable the query listener.
+    pub enable_query: bool,
+    /// 连接日志是否显示对端地址。
+    ///
+    /// Whether connection logs show the peer address.
+    pub log_ips: bool,
+    /// 是否接受转移握手。
+    ///
+    /// Whether to accept transfer handshakes.
+    pub accepts_transfers: bool,
     /// `server.properties` 所在的目录。`/setidletimeout` 这类会持久化的命令把新值写回
     /// 这里；`None`（嵌入用法）不写。
     ///
@@ -327,6 +367,16 @@ impl Default for ServerConfig {
             console_enabled: false,
             properties: mc_bamboo_game::server_properties::ServerProperties::default(),
             enable_status: true,
+            rate_limit: 0,
+            rcon_password: String::new(),
+            rcon_port: 25575,
+            enable_rcon: false,
+            query_port: 25565,
+            query_host: String::new(),
+            level_name: "world".into(),
+            enable_query: false,
+            log_ips: true,
+            accepts_transfers: false,
             properties_directory: None,
             resource_pack: None,
             hide_online_players: false,

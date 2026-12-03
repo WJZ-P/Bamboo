@@ -1060,11 +1060,13 @@ mod tests {
         assert!(directory.join(PROPERTIES_FILE).exists());
         assert!(directory.join(BAMBOO_FILE).exists());
         // 四个世界生成键、broadcast-console-to-ops、max-world-size、难度等 13 个键、空服暂停、
-        // 资源包五键、hide-online-players 和 bug-report-link 是已实现项，剩下的未实现键是 33 个。
+        // 资源包五键、hide-online-players、bug-report-link，以及 RCON / 查询 / 限速 / 卡刻检测等
+        // 服务器运维 13 键是已实现项，剩下的未实现键是 20 个。
         // The four world-gen keys, broadcast-console-to-ops, max-world-size, the difficulty
-        // keys, empty-server pausing, the five resource pack keys, hide-online-players and
-        // bug-report-link are implemented; 33 official keys remain unimplemented.
-        assert_eq!(files.unsupported_keys().len(), 33);
+        // keys, empty-server pausing, the five resource pack keys, hide-online-players,
+        // bug-report-link and the 13 server operation keys (RCON, query, rate limit, tick
+        // watchdog and so on) are implemented; 20 official keys remain unimplemented.
+        assert_eq!(files.unsupported_keys().len(), 20);
     }
 
     #[test]

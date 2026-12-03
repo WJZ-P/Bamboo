@@ -134,11 +134,7 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
         if let EntityKind::Minecart(cart) = &mut entity.kind
             && let Some(base) = &mut cart.command_block
         {
-            base.success_count = base.success_count.wrapping_add(output.successes);
-            if let Some(last) = output.last {
-                base.last_output = Some(last);
-                base.update_synced_data();
-            }
+            finish_output(base, output);
             base.last_execution = if base.update_last_execution {
                 activation.game_time
             } else {
@@ -147,6 +143,17 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
         }
     });
     global.publish(region);
+}
+
+pub(crate) fn finish_output(
+    base: &mut mc_bamboo_blocks::entity::minecart::CommandBlock,
+    output: base_command_block::Captured,
+) {
+    base.success_count = base.success_count.wrapping_add(output.successes);
+    if let Some(last) = output.last {
+        base.last_output = Some(last);
+        base.update_synced_data();
+    }
 }
 
 #[cfg(feature = "oracle-samples")]
