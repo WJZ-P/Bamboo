@@ -1220,9 +1220,8 @@ impl DirectorHost {
         &self.director
     }
 
-    /// 测试专用：直接看 IO 线程句柄（收写回执、读回磁盘）。
-    /// Test-only: direct access to the IO handle (write acks, read-back).
-    #[cfg(test)]
+    /// 直接提交异步 IO 请求或在测试中检查结果。
+    /// Submit an async IO request or inspect its results in tests.
     pub(crate) fn io(&self) -> Option<&ChunkIo> {
         self.assert_real_host();
         self.io.as_ref()

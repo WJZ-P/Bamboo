@@ -85,6 +85,9 @@ impl Default for BlockPrediction {
 #[derive(Debug, Default)]
 pub(crate) struct BlockChanges {
     pub(crate) changed: Vec<BlockPos>,
+    pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
+    pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
+    pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
 }
 
 /// `use_item_on` 的内容，字段的含义见 [`PlayRequest::UseItemOn`](mc_bamboo_protocol::packet::play::PlayRequest::UseItemOn)。
@@ -1897,9 +1900,43 @@ fn use_held_item(
             |state| actor.may_build || adventure::can_place_on(&held, state),
         )
     });
+    if held.item == items::BRUSH && outcome.awards_item_used && outcome.result.consumes_action() {
+        if region
+            .players
+            .get(&id)
+            .is_some_and(|player| crate::ender_pearl::on_cooldown(player, &held))
+        {
+            outcome.result = InteractionResult::Pass;
+        } else {
+            crate::player_consume::start_brush(region, id, packet.hand, &actor);
+        }
+    }
     // `ItemStack.useOn`：物品自己的 `useOn` 成功后 `awardStat(Stats.ITEM_USED.get(usedItem))`。
     // `ItemStack.useOn`: a successful item `useOn` awards
     // `awardStat(Stats.ITEM_USED.get(usedItem))`.
+    if outcome.result == InteractionResult::Pass
+        && outcome.awards_item_used
+        && held.item == items::COMPASS
+        && state_before == Some(mc_bamboo_data::blocks::LODESTONE)
+        && !region
+            .players
+            .get(&id)
+            .is_some_and(|player| crate::ender_pearl::on_cooldown(player, &held))
+        && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
+    {
+        outcome.result = InteractionResult::Success;
+        if let Some(player) = region.players.get_mut(&id)
+            && let Some(cooldown) = crate::ender_pearl::apply_cooldown(player, &held)
+        {
+            region.links.send(id, &cooldown);
+        }
+        let payload = serde_json::json!({
+            "block": "minecraft:lodestone",
+            "item": "minecraft:compass",
+            "x": packet.pos.x, "y": packet.pos.y, "z": packet.pos.z,
+        });
+        crate::advancement_triggers::record(region, id, "minecraft:item_used_on_block", payload);
+    }
     award_item_used(region, id, &outcome, held.item);
 
     // 官方 `MapItem.useOn`：在方块交互放行且未冷却、允许交互（`mayBuild || canPlaceOn`）时，
@@ -1909,7 +1946,7 @@ fn use_held_item(
     // cooldown, and `mayBuild || canPlaceOn` holds, right-clicking a banner with
     // a `filled_map` toggles the banner marker.
     if outcome.result == InteractionResult::Pass
-        && held.item == items::FILLED_MAP
+        && crate::map::is_map_item(held.item)
         && let Some(clicked_state) = region.chunks.block(packet.pos)
         && (actor.may_build || adventure::can_place_on(&held, BlockState(clicked_state)))
         && !region
@@ -1920,7 +1957,7 @@ fn use_held_item(
     {
         outcome.result = map_result;
         if map_result == InteractionResult::Success {
-            crate::item_use_stats::award(region, id, items::FILLED_MAP);
+            crate::item_use_stats::award(region, id, held.item);
             if let Some(player) = region.players.get_mut(&id) {
                 crate::ender_pearl::apply_cooldown(player, &held);
             }

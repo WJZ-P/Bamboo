@@ -244,6 +244,9 @@ pub(crate) struct Global {
     /// The one server-wide map index and map data store (`data/minecraft/maps/`).
     /// Shared with [`GlobalView`]; each map is copy-on-write via `Arc`.
     maps: Arc<crate::map::MapStore>,
+    pub(crate) lodestones: crate::lodestone::Cache,
+    pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
+    pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     /// 全服一份的自定义 Boss 栏。不写存档。
     ///
     /// The one set of custom boss bars for the whole server. Never saved.
@@ -461,6 +464,9 @@ impl Default for Global {
             empty_time: PerDim::default(),
             scoreboard: Arc::default(),
             maps: Arc::default(),
+            lodestones: crate::lodestone::Cache::default(),
+            exploration_chests: Vec::new(),
+            exploration_trades: Vec::new(),
             boss_bars: crate::scoreboard::BossBars::default(),
             waypoints: Arc::default(),
             world_border: PerDim::default(),
@@ -747,6 +753,7 @@ impl Global {
             has_ops: !self.admin.ops.is_empty(),
             scoreboard: Arc::clone(&self.scoreboard),
             maps: Arc::clone(&self.maps),
+            lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
             wandering_trader_data: self.wandering_trader_data,
             data: Arc::clone(&self.packs.data),
@@ -1248,6 +1255,7 @@ pub(crate) struct GlobalView {
     pub(crate) scoreboard: Arc<Scoreboard>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,
+    pub(crate) lodestones: Arc<crate::lodestone::Facts>,
     /// 定位栏的发射方表（别的岛上的玩家最多旧一刻）；权威副本在 `Global`。
     ///
     /// The locator bar's transmitter table (players on other islands at most one

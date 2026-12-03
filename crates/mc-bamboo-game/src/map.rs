@@ -901,6 +901,50 @@ impl MapItemSavedData {
         }
     }
 
+    /// 将 `MapItemSavedData.tickCarriedBy` 中物品组件上尚未显示的标记加进地图。
+    /// Add the missing item-component markers as in `MapItemSavedData.tickCarriedBy`.
+    pub fn add_stack_decorations(&mut self, decorations: &Tag, game_time: i64) {
+        use mc_bamboo_storage::chunk_nbt::field;
+
+        let Tag::Compound(entries) = decorations else {
+            return;
+        };
+        for (key, entry) in entries {
+            if self.decorations.iter().any(|(existing, _)| existing == key) {
+                continue;
+            }
+            let (
+                Some(Tag::String(kind)),
+                Some(Tag::Double(x)),
+                Some(Tag::Double(z)),
+                Some(Tag::Float(rot)),
+            ) = (
+                field(entry, "type"),
+                field(entry, "x"),
+                field(entry, "z"),
+                field(entry, "rotation"),
+            )
+            else {
+                continue;
+            };
+            if let Some(kind) = decoration_id_from_name(kind)
+                && x.is_finite()
+                && z.is_finite()
+                && rot.is_finite()
+            {
+                self.add_decoration(
+                    kind,
+                    Some(game_time),
+                    key.clone(),
+                    *x,
+                    *z,
+                    f64::from(*rot),
+                    None,
+                );
+            }
+        }
+    }
+
     fn calculate_decoration_location_and_type(
         &self,
         kind: i32,
@@ -1336,16 +1380,31 @@ pub fn make_filled_map(map_id: i32) -> ItemStack {
     }
 }
 
+/// 所有 `MapItem` 的物品 ID，包括不同目的地的探险地图。
+/// All `MapItem` IDs, including the different explorer maps.
+pub(crate) fn is_map_item(item: i32) -> bool {
+    (items::FILLED_MAP..=items::WARM_OCEAN_RUINS_MAP).contains(&item)
+}
+
 /// 读取物品堆上的 `minecraft:map_id` 组件值。
 ///
 /// Read the `minecraft:map_id` component from an item stack, if present.
 pub fn stack_map_id(stack: &ItemStack) -> Option<i32> {
-    if stack.is_empty() {
-        return None;
+    map_id_from_patch(stack, &ComponentPatch::from_opaque(stack).ok()?)
+}
+
+fn map_id_from_patch(stack: &ItemStack, patch: &ComponentPatch) -> Option<i32> {
+    match defaults::resolve(stack.item, patch, kinds::MAP_ID) {
+        Some(ComponentValue::MapId(id)) if !stack.is_empty() => Some(*id),
+        _ => None,
     }
-    let patch = ComponentPatch::from_opaque(stack).ok()?;
-    match defaults::resolve(stack.item, &patch, kinds::MAP_ID) {
-        Some(ComponentValue::MapId(id)) => Some(*id),
+}
+
+fn decorations_from_patch(stack: &ItemStack, patch: &ComponentPatch) -> Option<Tag> {
+    match defaults::resolve(stack.item, patch, kinds::MAP_DECORATIONS) {
+        Some(ComponentValue::MapDecorations(tag)) if matches!(tag, Tag::Compound(entries) if !entries.is_empty()) => {
+            Some(tag.clone())
+        }
         _ => None,
     }
 }
@@ -1486,7 +1545,7 @@ pub(crate) fn use_empty_map(
 /// using the server [`MapStore`], allocate a new `map_id` with `locked()` or
 /// `scaled()` data.
 pub fn on_crafted_post_process(stack: &mut ItemStack, maps: &mut MapStore) {
-    if stack.is_empty() || stack.item != items::FILLED_MAP {
+    if stack.is_empty() || !is_map_item(stack.item) {
         return;
     }
     let Ok(mut patch) = ComponentPatch::from_opaque(stack) else {
@@ -1547,7 +1606,7 @@ pub(crate) fn use_map_on_banner(
     pos: BlockPos,
     held: &ItemStack,
 ) -> Option<InteractionResult> {
-    if held.item != items::FILLED_MAP {
+    if !is_map_item(held.item) {
         return None;
     }
     let state = region.chunks.block(pos)?;
@@ -1805,7 +1864,7 @@ fn player_holds_map(player: &crate::player::Player, map_id: i32) -> bool {
         .slots
         .iter()
         .skip(5)
-        .any(|stack| stack.item == items::FILLED_MAP && stack_map_id(stack) == Some(map_id))
+        .any(|stack| is_map_item(stack.item) && stack_map_id(stack) == Some(map_id))
 }
 
 /// 一名玩家在本刻持有的地图快照，作为 [`MapTickEffect`] 的一部分交回主控。
@@ -1818,6 +1877,7 @@ pub(crate) struct PlayerMapTick {
     pub(crate) z: f64,
     pub(crate) yaw: f64,
     pub(crate) maps: Vec<i32>,
+    pub(crate) decorations: Vec<(i32, Tag)>,
 }
 
 /// 一张地图在本刻采样出的像素颜色增量。
@@ -1856,6 +1916,7 @@ pub(crate) struct FramedMapTickEffect {
     pub(crate) rotation: i32,
     pub(crate) game_time: i64,
     pub(crate) island_players: Vec<PlayerId>,
+    decorations: Option<Tag>,
 }
 
 /// 构造一条展示框地图广播效果；岛上无玩家或框内不是带 `map_id` 的地图时返回 `None`。
@@ -1868,10 +1929,11 @@ pub(crate) fn build_framed_map_tick(
     frame: &ItemFramePublic,
     game_time: i64,
 ) -> Option<FramedMapTickEffect> {
-    if players.is_empty() || frame.item.item != items::FILLED_MAP {
+    if players.is_empty() || !is_map_item(frame.item.item) {
         return None;
     }
-    let map_id = stack_map_id(&frame.item)?;
+    let patch = ComponentPatch::from_opaque(&frame.item).ok()?;
+    let map_id = map_id_from_patch(&frame.item, &patch)?;
     Some(FramedMapTickEffect {
         map_id,
         entity_id,
@@ -1879,6 +1941,7 @@ pub(crate) fn build_framed_map_tick(
         rotation: frame.direction.data_2d() * 90,
         game_time,
         island_players: players.keys().copied().collect(),
+        decorations: decorations_from_patch(&frame.item, &patch),
     })
 }
 
@@ -1943,6 +2006,9 @@ pub(crate) fn apply_framed_map_tick(
                 effect.entity_id,
                 Some(effect.game_time),
             );
+            if let Some(ref decorations) = effect.decorations {
+                data.add_stack_decorations(decorations, effect.game_time);
+            }
             if let Some(update) = data.get_update_packet(effect.map_id, player.id) {
                 outgoing.push((player.id, update));
             }
@@ -1978,7 +2044,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
         let KindPublic::ItemFrame(frame) = &public.kind else {
             continue;
         };
-        if frame.item.item != items::FILLED_MAP {
+        if !is_map_item(frame.item.item) {
             continue;
         }
         if let Some(map_id) = stack_map_id(&frame.item) {
@@ -2032,13 +2098,18 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
         let off_hand = player.inventory.hand_slot(Hand::Off);
         let mut maps = Vec::new();
         let mut hand_maps = Vec::new();
+        let mut decorations = Vec::new();
         // 官方 `Inventory.items`（36 格）+ `EntityEquipment`（盔甲 / 副手）对应菜单槽 5..=45，
         // 不含 2×2 合成格的 0..=4；`inventoryTick` 只挂在 `MapItem`（`filled_map`）上。
         for (slot, stack) in player.inventory.slots.iter().enumerate().skip(5) {
-            if stack.item == items::FILLED_MAP
-                && let Some(map_id) = stack_map_id(stack)
+            if is_map_item(stack.item)
+                && let Ok(patch) = ComponentPatch::from_opaque(stack)
+                && let Some(map_id) = map_id_from_patch(stack, &patch)
             {
                 maps.push(map_id);
+                if let Some(tag) = decorations_from_patch(stack, &patch) {
+                    decorations.push((map_id, tag));
+                }
                 if slot == main_hand || slot == off_hand {
                     hand_maps.push(map_id);
                 }
@@ -2060,6 +2131,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
             z: pos.z,
             yaw: f64::from(player.yaw),
             maps,
+            decorations,
         });
     }
 
@@ -2204,6 +2276,11 @@ pub(crate) fn apply_map_tick(global: &mut Global, region: &mut Region, effect: M
                     effect.game_time,
                     effect.dimension,
                 );
+            }
+        }
+        for (map_id, decorations) in &p.decorations {
+            if let Some(data) = global.maps_mut().get_mut(*map_id) {
+                data.add_stack_decorations(decorations, effect.game_time);
             }
         }
     }

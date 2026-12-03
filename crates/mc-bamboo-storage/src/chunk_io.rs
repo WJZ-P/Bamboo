@@ -34,7 +34,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mc_bamboo_core::{ChunkPos, DimId};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
 
 use crate::{
     anvil::{RegionCompression, RegionFile, RegionPos, open_region},
@@ -97,12 +97,46 @@ impl CellWrite {
     }
 }
 
+type PendingWrites = Mutex<HashMap<ChunkPos, HashSet<u64>>>;
+
+struct PendingStructure {
+    pos: ChunkPos,
+    chunks: Arc<Mutex<HashSet<ChunkPos>>>,
+}
+
+impl Drop for PendingStructure {
+    fn drop(&mut self) {
+        self.chunks
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.pos);
+    }
+}
+
 /// 世界线程发给 IO 线程的请求。
 enum Request {
     Read {
         pos: ChunkPos,
         task_id: u64,
         generation: u64,
+    },
+    ReadStructures {
+        pos: ChunkPos,
+        done: Sender<Result<StructuresOnDisk, String>>,
+    },
+    ClaimStructure {
+        pos: ChunkPos,
+        name: String,
+        initial: Option<Vec<u8>>,
+        checkpoint: Arc<Mutex<HashSet<ChunkPos>>>,
+        pending: Option<PendingStructure>,
+        done: Sender<Result<bool, String>>,
+    },
+    CheckPoi {
+        pos: BlockPos,
+        kind: mc_bamboo_world::poi::PoiType,
+        height: mc_bamboo_world::LevelHeight,
+        done: Sender<Result<bool, String>>,
     },
     /// 三份文件按 `region/`、`entities/`、`poi/` 的顺序各自处理。
     /// The three files in `region/`, `entities/`, `poi/` order.
@@ -164,6 +198,14 @@ enum Request {
         release: Receiver<()>,
     },
     Shutdown,
+}
+
+/// 未到结构起点阶段，或已存区块上的可选结构标签。
+/// Before the structure-starts stage, or the optional structure tag of a saved chunk.
+#[derive(Debug, PartialEq)]
+pub enum StructuresOnDisk {
+    Missing,
+    Chunk(Option<mc_bamboo_nbt::Tag>),
 }
 
 /// IO 线程送回世界线程信箱的结果。
@@ -244,7 +286,8 @@ pub struct ChunkIo {
     /// its chunk must see them (the IO thread lands those writes before the
     /// read), but `known` is not set until success.
     /// An older failure only clears its own seq, never a newer in-flight write.
-    inflight: Mutex<HashMap<ChunkPos, HashSet<u64>>>,
+    inflight: Arc<PendingWrites>,
+    starting_structures: Arc<Mutex<HashSet<ChunkPos>>>,
     requests: Sender<Request>,
     results: Receiver<Reply>,
     worker: Option<JoinHandle<()>>,
@@ -268,6 +311,61 @@ pub struct ChunkIo {
     /// 已入队、还没处理完的请求数，给世界线程的背压门限用（F6）。
     /// Queued-but-unprocessed requests, used by the world thread's backpressure.
     in_flight: Arc<AtomicUsize>,
+}
+
+/// 区块 IO 队列的只读句柄，供异步结构搜索使用。
+/// A read-only handle to the chunk IO queue for structure searches.
+#[derive(Clone)]
+pub struct StructureReader {
+    known: Arc<Mutex<HashSet<ChunkPos>>>,
+    inflight: Arc<PendingWrites>,
+    starting_structures: Arc<Mutex<HashSet<ChunkPos>>>,
+    requests: Sender<Request>,
+    dead: Arc<AtomicBool>,
+    in_flight: Arc<AtomicUsize>,
+}
+
+fn has_region_chunk(
+    known: &Mutex<HashSet<ChunkPos>>,
+    inflight: &PendingWrites,
+    starting_structures: &Mutex<HashSet<ChunkPos>>,
+    pos: ChunkPos,
+) -> bool {
+    known
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&pos)
+        || inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&pos)
+            .is_some_and(|seqs| !seqs.is_empty())
+        || starting_structures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&pos)
+}
+
+impl StructureReader {
+    /// 如有区块，读取它的结构标签。这个方法只供后台任务调用。
+    /// Read a saved structure tag, waiting for IO on a background task.
+    pub fn read(&self, pos: ChunkPos) -> Result<StructuresOnDisk, String> {
+        if !has_region_chunk(&self.known, &self.inflight, &self.starting_structures, pos) {
+            return Ok(StructuresOnDisk::Missing);
+        }
+        let (done, result) = mpsc::channel();
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        if self
+            .requests
+            .send(Request::ReadStructures { pos, done })
+            .is_err()
+        {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.dead.store(true, Ordering::SeqCst);
+            return Err("chunk IO channel closed".to_owned());
+        }
+        result.recv().map_err(|error| error.to_string())?
+    }
 }
 
 impl ChunkIo {
@@ -327,7 +425,8 @@ impl ChunkIo {
             dir: dir.clone(),
             dim,
             known,
-            inflight: Mutex::new(HashMap::new()),
+            inflight: Arc::default(),
+            starting_structures: Arc::default(),
             requests,
             results,
             worker: Some(worker),
@@ -373,16 +472,7 @@ impl ChunkIo {
     /// 盘上是否已经有这个区块的数据（或有任何一份已经入队、还没回执的写）。
     /// 只查内存集合，不碰磁盘。`known` 只在写成功后更新。
     pub fn has_chunk(&self, pos: ChunkPos) -> bool {
-        self.known
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&pos)
-            || self
-                .inflight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&pos)
-                .is_some_and(|seqs| !seqs.is_empty())
+        has_region_chunk(&self.known, &self.inflight, &self.starting_structures, pos)
     }
 
     /// 写回执到达：只清这一个 seq 的在途标记。只有当它不比任何在途写旧时，
@@ -449,6 +539,85 @@ impl ChunkIo {
             task_id,
             generation,
         });
+    }
+
+    /// 取得后台结构查询的句柄。
+    /// Create a handle for a background structure search.
+    pub fn structure_reader(&self) -> StructureReader {
+        StructureReader {
+            known: Arc::clone(&self.known),
+            inflight: Arc::clone(&self.inflight),
+            starting_structures: Arc::clone(&self.starting_structures),
+            requests: self.requests.clone(),
+            dead: Arc::clone(&self.dead),
+            in_flight: Arc::clone(&self.in_flight),
+        }
+    }
+
+    /// 从已保存的区块取结构起点和结构引用，不装载方块、实体或光照。
+    /// Read the saved structure metadata without loading terrain, entities or lighting.
+    pub fn read_structures(&self, pos: ChunkPos) -> Receiver<Result<StructuresOnDisk, String>> {
+        let (done, result) = mpsc::channel();
+        self.send_request(Request::ReadStructures { pos, done });
+        result
+    }
+
+    /// 在 IO 队列中读改写未加载的区块。调用方必须持有该区块的修改权。
+    /// Read, modify and save an unloaded chunk in the IO queue. The caller owns its write access.
+    pub fn claim_saved_structure(
+        &self,
+        pos: ChunkPos,
+        name: String,
+    ) -> Receiver<Result<bool, String>> {
+        self.claim_structure(pos, name, None)
+    }
+
+    /// 认领一个未加载起点，缺盘时允许写入生成器准备好的 STRUCTURE_STARTS 快照。
+    /// Claim an unloaded start, creating its prepared STRUCTURE_STARTS snapshot if absent.
+    pub fn claim_structure(
+        &self,
+        pos: ChunkPos,
+        name: String,
+        initial: Option<Vec<u8>>,
+    ) -> Receiver<Result<bool, String>> {
+        let (done, result) = mpsc::channel();
+        let pending = initial.as_ref().map(|_| {
+            self.starting_structures
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(pos);
+            PendingStructure {
+                pos,
+                chunks: Arc::clone(&self.starting_structures),
+            }
+        });
+        self.send_request(Request::ClaimStructure {
+            pos,
+            name,
+            initial,
+            checkpoint: Arc::clone(&self.known),
+            pending,
+            done,
+        });
+        result
+    }
+
+    /// 异步检查一处盘上的 POI，在此前的写请求落盘后处理。
+    /// Check a saved POI asynchronously, after earlier writes.
+    pub fn check_poi(
+        &self,
+        pos: BlockPos,
+        kind: mc_bamboo_world::poi::PoiType,
+        height: mc_bamboo_world::LevelHeight,
+    ) -> Receiver<Result<bool, String>> {
+        let (done, result) = mpsc::channel();
+        self.send_request(Request::CheckPoi {
+            pos,
+            kind,
+            height,
+            done,
+        });
+        result
     }
 
     /// 提交一个写请求。`chunk` / `entities` / `poi` 为 `None` 表示删掉对应
@@ -1000,13 +1169,28 @@ impl Worker {
         let mut earlier = Vec::new();
         let mut index = 0;
         while index < self.ops.len() {
-            if matches!(&self.ops[index], Request::Write { pos: at, .. } if *at == pos) {
+            if matches!(&self.ops[index], Request::Write { pos: at, .. } | Request::ClaimStructure { pos: at, .. } if *at == pos)
+            {
                 earlier.push(self.ops.remove(index).expect("刚看过"));
             } else {
                 index += 1;
             }
         }
-        if !earlier.is_empty() {
+        if earlier
+            .iter()
+            .any(|op| matches!(op, Request::ClaimStructure { .. }))
+        {
+            let mut writes = Vec::new();
+            for op in earlier {
+                if matches!(op, Request::Write { .. }) {
+                    writes.push(op);
+                } else {
+                    self.write_group(std::mem::take(&mut writes));
+                    self.serve_op(op);
+                }
+            }
+            self.write_group(writes);
+        } else if !earlier.is_empty() {
             self.write_group(earlier);
         }
         let request = Request::Read {
@@ -1121,6 +1305,68 @@ impl Worker {
         let mut stop = false;
         let outcome = catch_unwind(AssertUnwindSafe(|| match request {
             Request::DropSnapshot { .. } | Request::PauseForTest { .. } => {}
+            Request::ReadStructures { pos, done } => {
+                let result = read_structure_chunk(&mut self.cache, &self.dir, pos).map(|root| {
+                    root.filter(|(_, fields)| has_structure_starts(fields))
+                        .map_or(StructuresOnDisk::Missing, |(_, mut fields)| {
+                            let tag = fields
+                                .iter()
+                                .rposition(|(key, _)| key == "structures")
+                                .map(|index| fields.swap_remove(index).1);
+                            StructuresOnDisk::Chunk(tag)
+                        })
+                });
+                let _ = done.send(result);
+            }
+            Request::ClaimStructure {
+                pos,
+                name,
+                initial,
+                checkpoint,
+                pending,
+                done,
+            } => {
+                let result = claim_saved_structure(
+                    &mut self.cache,
+                    &self.dir,
+                    pos,
+                    &name,
+                    initial.as_deref(),
+                );
+                if matches!(result, Ok(true)) {
+                    checkpoint
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .insert(pos);
+                }
+                drop(pending);
+                let _ = done.send(result);
+            }
+            Request::CheckPoi {
+                pos,
+                kind,
+                height,
+                done,
+            } => {
+                let result = (|| {
+                    let Some(bytes) = read_cell(&mut self.cache, &self.dir, 2, pos.chunk())? else {
+                        return Ok(false);
+                    };
+                    let (_, entries) = mc_bamboo_nbt::read_named(
+                        &bytes,
+                        mc_bamboo_nbt::Accounter::uncompressed_quota(),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let chunk =
+                        crate::poi_nbt::decode_in(&mc_bamboo_nbt::Tag::Compound(entries), height)
+                            .map_err(|error| error.to_string())?;
+                    Ok(chunk.sections.iter().any(|(y, section)| {
+                        *y == pos.y >> 4
+                            && section.get(pos).is_some_and(|record| record.kind == kind)
+                    }))
+                })();
+                let _ = done.send(result);
+            }
             Request::Read { .. } | Request::Write { .. } => {
                 unreachable!("读和写不走这里")
             }
@@ -1371,6 +1617,94 @@ fn read_cell(
     region
         .read(pos, READ_LIMIT)
         .map_err(|error| error.to_string())
+}
+
+type NamedChunk = (String, Vec<(String, mc_bamboo_nbt::Tag)>);
+
+fn read_structure_chunk(
+    cache: &mut Cache,
+    dir: &WorldDir,
+    pos: ChunkPos,
+) -> Result<Option<NamedChunk>, String> {
+    read_cell(cache, dir, 0, pos)?
+        .map(|bytes| {
+            mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
+}
+
+fn named_field<'a>(
+    fields: &'a [(String, mc_bamboo_nbt::Tag)],
+    name: &str,
+) -> Option<&'a mc_bamboo_nbt::Tag> {
+    fields
+        .iter()
+        .rfind(|(key, _)| key == name)
+        .map(|(_, tag)| tag)
+}
+
+fn has_structure_starts(fields: &[(String, mc_bamboo_nbt::Tag)]) -> bool {
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_world::ticket::ChunkStatus;
+
+    !matches!(
+        named_field(fields, "Status"),
+        Some(Tag::String(name)) if ChunkStatus::from_disk_name(name) == ChunkStatus::Empty
+    )
+}
+
+fn claim_saved_structure(
+    cache: &mut Cache,
+    dir: &WorldDir,
+    pos: ChunkPos,
+    name: &str,
+    initial: Option<&[u8]>,
+) -> Result<bool, String> {
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_world::ticket::ChunkStatus;
+
+    let current = read_structure_chunk(cache, dir, pos)?;
+    let decode_initial = |bytes| {
+        mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+            .map_err(|error| error.to_string())
+    };
+    let (root_name, mut fields) = match (current, initial) {
+        (Some((name, mut fields)), Some(initial)) if !has_structure_starts(&fields) => {
+            let (_, initial) = decode_initial(initial)?;
+            let Some(structures) = named_field(&initial, "structures") else {
+                return Ok(false);
+            };
+            fields.retain(|(key, _)| key != "Status" && key != "structures");
+            fields.push((
+                "Status".into(),
+                Tag::String(ChunkStatus::StructureStarts.disk_name()),
+            ));
+            fields.push(("structures".into(), structures.clone()));
+            (name, fields)
+        }
+        (Some(current), _) => current,
+        (None, Some(initial)) => decode_initial(initial)?,
+        (None, None) => return Ok(false),
+    };
+    let claimed = match fields.iter_mut().rfind(|(key, _)| key == "structures") {
+        Some((_, structures)) => crate::chunk_nbt::claim_structure_start(structures, name),
+        None => false,
+    };
+    if claimed {
+        let mut bytes = Vec::new();
+        mc_bamboo_nbt::write_named(
+            &root_name,
+            &mc_bamboo_nbt::Tag::Compound(fields),
+            &mut bytes,
+        );
+        cache
+            .file(dir, 0, pos)
+            .map_err(|error| error.to_string())?
+            .write(pos, Some(&bytes), unix_seconds())
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(claimed)
 }
 
 /// 读实体或 POI 那一格；读坏了记一条 warn，当成这一格不存在。
@@ -2254,6 +2588,156 @@ mod tests {
             r,
             Reply::Read { poi: Some(bytes), .. } if bytes == b"poi-nbt"
         )));
+        io.close();
+    }
+
+    #[test]
+    fn lodestone_poi_check_reads_just_the_saved_poi_after_pending_writes() {
+        use mc_bamboo_world::{
+            LevelHeight,
+            poi::{PoiSection, poi_for_state},
+        };
+
+        let temp = TempDir::new("lodestone-poi");
+        let dir = WorldDir::new(&temp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let pos = BlockPos::new(-15, -45, 35);
+        let kind = poi_for_state(mc_bamboo_data::blocks::LODESTONE).unwrap();
+        let mut section = PoiSection::empty();
+        section.add(pos, kind);
+        let root = crate::poi_nbt::encode(&[(pos.y >> 4, &section)]);
+        let mut bytes = Vec::new();
+        mc_bamboo_nbt::write_named("", &root, &mut bytes);
+        io.submit_write_with_poi(pos.chunk(), 1, None, None, Some(bytes));
+        let result = io.check_poi(pos, kind, LevelHeight::OVERWORLD);
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(true)
+        );
+
+        io.submit_write_with_poi(pos.chunk(), 2, None, None, None);
+        let result = io.check_poi(pos, kind, LevelHeight::OVERWORLD);
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(false)
+        );
+        io.close();
+    }
+
+    #[test]
+    fn a_saved_structure_start_can_be_claimed_only_once() {
+        use mc_bamboo_nbt::{Tag, parse_snbt_prefix};
+
+        let temp = TempDir::new("structure-claim");
+        let dir = WorldDir::new(&temp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let pos = ChunkPos::new(1, -2);
+        let tag = |references| {
+            parse_snbt_prefix(&format!(
+                r#"{{Other:42L,structures:{{starts:{{"minecraft:trial_chambers":{{id:"minecraft:trial_chambers",ChunkX:1,ChunkZ:-2,references:{references},Children:[{{id:"minecraft:jigsaw"}}]}}}},References:{{}}}}}}"#,
+            ))
+            .unwrap()
+            .0
+        };
+        let mut original = Vec::new();
+        mc_bamboo_nbt::write_named("", &tag(0), &mut original);
+        io.submit_write(pos, 1, Some(original), None);
+        assert_eq!(
+            io.structure_reader().read(pos).unwrap(),
+            StructuresOnDisk::Chunk(crate::chunk_nbt::field(&tag(0), "structures").cloned())
+        );
+        let first = io.claim_saved_structure(pos, "minecraft:trial_chambers".into());
+        let second = io.claim_saved_structure(pos, "minecraft:trial_chambers".into());
+        let get = |result: Receiver<Result<bool, String>>| {
+            result
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap()
+        };
+        assert!(get(first));
+        assert!(!get(second));
+        let structures = io
+            .read_structures(pos)
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            structures,
+            StructuresOnDisk::Chunk(crate::chunk_nbt::field(&tag(1), "structures").cloned())
+        );
+        io.submit_read(pos, 2, 0);
+        io.flush().unwrap();
+        let mut expected = Vec::new();
+        mc_bamboo_nbt::write_named("", &tag(1), &mut expected);
+        assert!(collect(&io).iter().any(|reply| {
+            matches!(reply, Reply::Read { chunk: Some(bytes), .. } if bytes == &expected)
+        }));
+        assert!(matches!(
+            crate::chunk_nbt::field(&tag(1), "Other"),
+            Some(Tag::Long(42))
+        ));
+        io.close();
+    }
+
+    #[test]
+    fn a_claim_advances_an_empty_chunk_without_replacing_other_fields() {
+        use mc_bamboo_nbt::{Tag, parse_snbt_prefix};
+
+        let temp = TempDir::new("empty-structure-claim");
+        let dir = WorldDir::new(&temp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let pos = ChunkPos::new(0, 0);
+        let pack = |text| {
+            let mut bytes = Vec::new();
+            mc_bamboo_nbt::write_named("", &parse_snbt_prefix(text).unwrap().0, &mut bytes);
+            bytes
+        };
+        io.submit_write(
+            pos,
+            1,
+            Some(pack(r#"{Status:"minecraft:empty",Other:42L}"#)),
+            None,
+        );
+        assert_eq!(
+            io.structure_reader().read(pos).unwrap(),
+            StructuresOnDisk::Missing
+        );
+        let initial = pack(
+            r#"{Status:"minecraft:structure_starts",structures:{starts:{"minecraft:trial_chambers":{id:"minecraft:trial_chambers",ChunkX:0,ChunkZ:0,references:0,Children:[{id:"minecraft:jigsaw"}]}}}}"#,
+        );
+        assert_eq!(
+            io.claim_structure(pos, "minecraft:trial_chambers".into(), Some(initial))
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap(),
+            Ok(true)
+        );
+        io.submit_read(pos, 2, 0);
+        io.flush().unwrap();
+        let bytes = collect(&io)
+            .into_iter()
+            .find_map(|reply| match reply {
+                Reply::Read { chunk, .. } => chunk,
+                _ => None,
+            })
+            .unwrap();
+        let (_, fields) =
+            mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+                .unwrap();
+        assert_eq!(named_field(&fields, "Other"), Some(&Tag::Long(42)));
+        assert_eq!(
+            named_field(&fields, "Status"),
+            Some(&Tag::String("minecraft:structure_starts".into()))
+        );
+        let tag = |key| named_field(&fields, key).unwrap();
+        let starts = crate::chunk_nbt::field(tag("structures"), "starts").unwrap();
+        let start = crate::chunk_nbt::field(starts, "minecraft:trial_chambers").unwrap();
+        assert_eq!(
+            crate::chunk_nbt::field(start, "references"),
+            Some(&Tag::Int(1))
+        );
         io.close();
     }
 
