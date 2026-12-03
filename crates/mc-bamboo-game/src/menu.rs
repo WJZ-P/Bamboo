@@ -1117,7 +1117,7 @@ pub(crate) fn open_block(region: &mut Region, id: PlayerId, pos: BlockPos) -> bo
     // this cell, or of both halves of a double chest.
     if !is_spectator(region, id) && !matches!(target, Target::EnderChest(_)) {
         for menu_pos in target.positions() {
-            crate::container_loot::unpack_at(region, menu_pos);
+            crate::container_loot::unpack_at_for_player(region, menu_pos, id);
         }
     }
     crate::lectern::close_for_other_menu(region, id);
@@ -1221,7 +1221,7 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
                 .value(mc_bamboo_data::registries::attribute::LUCK) as f32,
         )
     };
-    crate::container_loot::unpack_entity_container(region, entity, Some(view), luck);
+    crate::container_loot::unpack_entity_container_for_player(region, entity, id, view, luck);
     if region.menus.contains_key(&id) {
         close_menu(region, id);
     }
@@ -1488,6 +1488,62 @@ pub(crate) fn on_select_trade(region: &mut Region, id: PlayerId, slot: i32) {
 ///
 /// 只认当前菜单里的合法槽位下标；切完和官方一样不改 `state_id`，
 /// 但容器 / 物品栏里那堆收纳袋的本地状态要写回去。
+/// 官方 `handlePlaceRecipe`：配方书里点了一个配方。旁观者、容器 ID 对不上、菜单失效、显示 ID
+/// 找不到、玩家没学过这个配方、配方放不下，都什么也不做；当前菜单是 2×2、工作台或熔炉时摆料，
+/// 材料不够回 `place_ghost_recipe`。
+///
+/// Official `handlePlaceRecipe`: a recipe was clicked in the recipe book. Spectators, a
+/// mismatched container id, an invalid menu, an unknown display id, a recipe the player
+/// does not know or one that cannot be placed do nothing; on the 2×2, a crafting table or
+/// a furnace the recipe is placed, with `place_ghost_recipe` when ingredients are missing.
+pub(crate) fn on_place_recipe(
+    region: &mut Region,
+    id: PlayerId,
+    container_id: i32,
+    display: i32,
+    use_max_items: bool,
+) {
+    // 讲台开着时当前菜单是讲台，不是配方书菜单。
+    // With a lectern open the current menu is the lectern, not a recipe book menu.
+    if is_spectator(region, id) || crate::lectern::menu_open(region, id) {
+        return;
+    }
+    let open = region.menus.get(&id);
+    if open.map_or(0, |menu| menu.container_id) != container_id {
+        return;
+    }
+    if let Some(menu) = open
+        && !still_valid(region, id, menu)
+    {
+        debug!(
+            player = id.0,
+            "ignoring place_recipe on a menu that is no longer valid"
+        );
+        return;
+    }
+    let Some(entry) = mc_bamboo_recipes::RecipeDisplays::global().entry(display) else {
+        return;
+    };
+    let known = region
+        .players
+        .get(&id)
+        .is_some_and(|player| player.recipe_book.known().contains(entry.recipe));
+    let Some(recipe) = mc_bamboo_recipes::RecipeManager::global()
+        .all()
+        .get(entry.recipe)
+    else {
+        return;
+    };
+    if !known || mc_bamboo_recipes::placement(recipe).is_impossible_to_place() {
+        return;
+    }
+    if open.is_some() {
+        station::place_in_menu(region, id, recipe, entry.display_bytes(), use_max_items);
+    } else {
+        station::place_in_inventory(region, id, recipe, entry.display_bytes(), use_max_items);
+    }
+}
+
 pub(crate) fn on_select_bundle_item(region: &mut Region, id: PlayerId, slot: i32, index: i32) {
     let Ok(slot) = usize::try_from(slot) else {
         return;

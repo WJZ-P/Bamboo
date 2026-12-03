@@ -1278,6 +1278,10 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         // `applyItemBlocking`：穿透箭（`getPierceLevel() > 0`）不被盾牌挡。
         // `applyItemBlocking`: a piercing arrow is never blocked by a shield.
         direct_piercing: arrow.pierce > 0,
+        // 箭这时在落地命令里、不在实体表中，进度的 `direct_entity`（「瞄准目标」）看它的类型。
+        // The arrow is inside its impact and absent from the entity table; advancement
+        // `direct_entity` predicates (Take Aim) read its type here.
+        direct_type: Some(arrow.variant.entity_type()),
         ..DamageSource::environment(DamageKind::Arrow)
     };
     let is_hanging = !hit.player
@@ -1430,6 +1434,7 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
         scale_when_non_player: owner
             .as_ref()
             .is_some_and(|p| matches!(p.kind, KindPublic::Mob(_))),
+        direct_type: Some(mc_bamboo_data::registries::entity_type::TRIDENT),
         ..DamageSource::environment(DamageKind::Trident)
     };
     // `Zombie.killedEntity`：溺尸扔出的三叉戟命中村民时，官方 `source.getEntity()`

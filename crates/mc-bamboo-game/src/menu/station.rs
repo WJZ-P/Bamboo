@@ -2,14 +2,14 @@
 //!
 //! 点击顺序照官方 `AbstractContainerMenu.doClick`。每种菜单的 `quickMoveStack`
 //! 各自翻译，不共用。`slotsChanged` 查配方时不带提示：官方 `CraftingMenu.slotsChanged`
-//! 传的就是 `null`，提示只给 `place_recipe` 用，而那条不在这次的范围里。
+//! 传的就是 `null`，提示只给 `place_recipe` 摆完之后那一次用（见 `place` 子模块）。
 //!
 //! Workstation menus: the player 2×2, crafting table, crafter, stonecutter, smithing table,
 //! furnaces, brewing stand, loom, and grindstone.
 //!
 //! Clicks follow `AbstractContainerMenu.doClick`. Each menu has its own `quickMoveStack`.
 //! Recipe lookup from `slotsChanged` passes no hint: vanilla `CraftingMenu.slotsChanged`
-//! passes `null`. The hint is only for `place_recipe`, which is out of scope here.
+//! passes `null`. The hint is only for the one lookup after `place_recipe` (see `place`).
 
 use mc_bamboo_blocks::{
     BlockState, LegacyRandom, World,
@@ -57,8 +57,12 @@ use crate::{
 
 mod crafted;
 mod mount;
+mod place;
 
 pub(crate) use mount::open as open_mount;
+pub use place::PlacePacket;
+use place::limited_for;
+pub(crate) use place::{place_in_inventory, place_in_menu};
 
 const STATE_ID_MASK: i32 = 32767;
 const CONTAINER_STACK_LIMIT: i32 = 99;
@@ -489,6 +493,12 @@ pub(crate) struct Station {
     ///
     /// How many times this click calls `award_experience`. Shift-clicking the result is twice.
     furnace_awards: i32,
+    /// 这次点击从酿造台药水格取走了几次带药水内容的物品（`PotionSlot.onTake` 的
+    /// `BREWED_POTION`）。
+    ///
+    /// How many times this click took a stack with potion contents out of a brewing stand
+    /// bottle slot (`BREWED_POTION` in `PotionSlot.onTake`).
+    brewed_potions: i32,
     /// 官方结果格的 `removeCount`，`checkTakeAchievements` 用完清零。
     ///
     /// Official result slots' `removeCount`, reset by `checkTakeAchievements`.
@@ -567,6 +577,19 @@ pub(crate) struct Station {
     ///
     /// The mob behind a mount inventory; only [`Kind::Mount`] has one.
     mount: Option<mount::Mount>,
+    /// 官方 `CraftingMenu.placingRecipe`：工作台摆配方的时候不按格子变化重算结果，摆完带着
+    /// 配方提示算一次。
+    ///
+    /// Official `CraftingMenu.placingRecipe`: while placing a recipe the crafting table does
+    /// not recompute per slot change; it computes once with the recipe hint afterwards.
+    placing_recipe: bool,
+    /// `limited_crafting` 开着时玩家已知配方的一份拷贝：合成格只认这些配方（官方
+    /// `RecipeCraftingHolder.setRecipeUsed(ServerPlayer, ...)`）。关着是 `None`。
+    ///
+    /// A copy of the player's known recipes while `limited_crafting` is on: the crafting grid
+    /// only accepts these (official `RecipeCraftingHolder.setRecipeUsed(ServerPlayer, ...)`).
+    /// `None` when the rule is off.
+    limited: Option<crate::recipe_book::RecipeSet>,
 }
 
 /// 一次取出结果后世界线程要做的动作，顺序和官方 `onTake` 一致。
@@ -609,6 +632,7 @@ impl Station {
             machine_set: [false; 5],
             machine_content: [false; 5],
             furnace_awards: 0,
+            brewed_potions: 0,
             remove_count: 0,
             crafted: Vec::new(),
             recipe_used: None,
@@ -631,6 +655,8 @@ impl Station {
             effects: Vec::new(),
             packets: Vec::new(),
             mount: None,
+            placing_recipe: false,
+            limited: None,
         }
     }
 
@@ -1862,6 +1888,13 @@ impl Station {
             Role::AnvilResult => self.take_anvil_result(),
             Role::CartoResult => self.take_cartography_result(taken),
             Role::Machine if self.kind.is_furnace() && index == 2 => self.furnace_awards += 1,
+            // `BrewingStandMenu$PotionSlot.onTake`：取走的那堆有 `POTION_CONTENTS` 就触发。
+            // `BrewingStandMenu$PotionSlot.onTake` triggers for a stack with `POTION_CONTENTS`.
+            Role::Machine
+                if self.kind == Kind::Brewing && index < 3 && has_potion_contents(taken) =>
+            {
+                self.brewed_potions += 1;
+            }
             _ => {}
         }
     }
@@ -1887,23 +1920,62 @@ impl Station {
     }
 
     fn find_craft_recipe(&self, input: &CraftingInput) -> Option<&'static Recipe> {
+        self.find_craft_recipe_hinted(input, None)
+    }
+
+    fn find_craft_recipe_hinted(
+        &self,
+        input: &CraftingInput,
+        hint: Option<&'static Recipe>,
+    ) -> Option<&'static Recipe> {
         if let Some(maps) = self.world_maps.as_ref() {
             let ctx = CraftingContext::new(input, |map_id| maps.get(map_id).map(|d| d.scale));
-            RecipeManager::global().get_recipe_for(RecipeType::Crafting, &ctx, None)
+            RecipeManager::global().get_recipe_for(RecipeType::Crafting, &ctx, hint)
         } else {
-            RecipeManager::global().get_recipe_for(RecipeType::Crafting, input, None)
+            RecipeManager::global().get_recipe_for(RecipeType::Crafting, input, hint)
         }
     }
 
+    /// 官方 `RecipeCraftingHolder.setRecipeUsed(ServerPlayer, ...)` 的判断：特殊配方、规则关着、
+    /// 或者玩家学过这个配方才算数。
+    ///
+    /// The check of official `RecipeCraftingHolder.setRecipeUsed(ServerPlayer, ...)`: special
+    /// recipes, the rule being off, or a recipe the player knows.
+    fn may_use_recipe(&self, recipe: &Recipe) -> bool {
+        let Some(known) = &self.limited else {
+            return true;
+        };
+        crate::recipe_book::is_special(recipe)
+            || RecipeManager::global()
+                .index_of(recipe)
+                .is_some_and(|index| known.contains(index))
+    }
+
     fn refresh_craft(&mut self) {
+        // 官方 `CraftingMenu.slotsChanged`：摆配方的时候不算。
+        // Official `CraftingMenu.slotsChanged`: skipped while placing a recipe.
+        if self.placing_recipe && self.kind == Kind::Crafting {
+            return;
+        }
+        self.refresh_craft_hinted(None);
+    }
+
+    /// 官方 `CraftingMenu.slotChangedCraftingGrid`，`hint` 是摆好的配方。
+    ///
+    /// Official `CraftingMenu.slotChangedCraftingGrid`; `hint` is the recipe just placed.
+    fn refresh_craft_hinted(&mut self, hint: Option<&'static Recipe>) {
         let width = self.grid_width();
         let len = width * width;
         let grid = self.slots[1..1 + len].to_vec();
         let input = CraftingInput::of(width, width, &grid);
-        let recipe = self.find_craft_recipe(&input);
-        // 官方 `slotChangedCraftingGrid` 只在找到配方时 `setRecipeUsed`，没找到不清。
-        // Vanilla `slotChangedCraftingGrid` calls `setRecipeUsed` only when a recipe matches;
-        // no match leaves it alone.
+        // 官方 `slotChangedCraftingGrid` 只在找到配方、并且 `setRecipeUsed` 认了它时才记下，
+        // 没找到不清；`limited_crafting` 不认的配方产物是空的。
+        // Vanilla `slotChangedCraftingGrid` records the recipe only when one matches and
+        // `setRecipeUsed` accepts it; no match leaves it alone, and a recipe
+        // `limited_crafting` rejects yields nothing.
+        let recipe = self
+            .find_craft_recipe_hinted(&input, hint)
+            .filter(|recipe| self.may_use_recipe(recipe));
         if recipe.is_some() {
             self.recipe_used = recipe;
         }
@@ -2887,6 +2959,10 @@ pub(crate) fn prepare_replay(
         station.replay_next_seeds.push(seed);
     }
     station.experience_level = world.experience_level;
+    station.limited = world
+        .limited_crafting
+        .as_deref()
+        .map(crate::recipe_book::RecipeSet::of_ids);
     let mut slots = vec![ItemStack::empty(); 46];
     for (index, stack) in inventory.iter().enumerate().take(slots.len()) {
         slots[index] = stack.clone();
@@ -3189,9 +3265,20 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
     let set = station.machine_set;
     let content = station.machine_content;
     let awards = station.furnace_awards;
+    let brewed = std::mem::take(&mut station.brewed_potions);
     station.machine_set = [false; 5];
     station.machine_content = [false; 5];
     station.furnace_awards = 0;
+    // `PotionSlot.onTake` 的 `BREWED_POTION`，取几次报几次。
+    // `BREWED_POTION` from `PotionSlot.onTake`, once per take.
+    for _ in 0..brewed {
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:brewed_potion",
+            serde_json::json!({}),
+        );
+    }
     let dirty = set.iter().any(|flag| *flag) || content.iter().any(|flag| *flag) || awards > 0;
     if !dirty {
         return;
@@ -3269,6 +3356,20 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
         }
         _ => {}
     }
+}
+
+/// `stack.get(DataComponents.POTION_CONTENTS) != null`：药水、喷溅和滞留药水默认就带。
+///
+/// `stack.get(DataComponents.POTION_CONTENTS) != null`; potions, splash and lingering
+/// potions carry it by default.
+fn has_potion_contents(stack: &ItemStack) -> bool {
+    !stack.is_empty()
+        && mc_bamboo_protocol::components::defaults::resolve(
+            stack.item,
+            &stack.patch(),
+            mc_bamboo_data::registries::data_component_type::POTION_CONTENTS,
+        )
+        .is_some()
 }
 
 /// `awardUsedRecipesAndPopExperience` 在出完经验球之后的两步：`awardRecipes` 解锁这些配方，
@@ -3471,6 +3572,7 @@ fn apply_click(
         station.bookshelves = refresh_bookshelves(region, station.pos);
     }
     pull_machine(region, station);
+    station.set_limited(limited_for(region, id).as_ref());
     let mut maps = maps;
     if matches!(station.kind, Kind::Cartography | Kind::Crafting) && station.in_world {
         let store = match maps.as_deref_mut() {
@@ -3670,11 +3772,13 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
         send_outgoing(region, id, 0, packets);
         return;
     }
+    let limited = limited_for(region, id);
     let (packets, sounds, thrown, used) = {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
         let mut station = Station::from_player(player);
+        station.set_limited(limited.as_ref());
         if !station.valid_slot(packet.slot) {
             debug!(
                 player = id.0,

@@ -1503,7 +1503,12 @@ fn make_love_can_still_use(cx: &mut Cx, partner_type: MobType, spawn_child_at: i
 ///
 /// `BehaviorUtils.lockGazeAndWalkToEachOther`: look at each other, then set each
 /// other's walk and look targets.
-fn lock_gaze_and_walk_to_each_other(cx: &mut Cx, partner: EntityUid, speed: f32, close: i32) {
+pub(crate) fn lock_gaze_and_walk_to_each_other(
+    cx: &mut Cx,
+    partner: EntityUid,
+    speed: f32,
+    close: i32,
+) {
     let me = cx.me.id;
     let look_at = |uid| {
         MemoryValue::Look(PositionTracker::Entity {

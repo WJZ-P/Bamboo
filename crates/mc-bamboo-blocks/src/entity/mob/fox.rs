@@ -394,7 +394,7 @@ pub(super) fn ai_step_before(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entit
         let mouth = mob.equipment.get(EquipmentSlot::MainHand).clone();
         if can_eat(me, mob, &mouth) {
             if mob.fox.ticks_since_eaten > 600 {
-                eat(me, mob, mouth);
+                eat(me, mob, ctx, mouth);
                 mob.fox.ticks_since_eaten = 0;
             } else if mob.fox.ticks_since_eaten > 560 && me.random.next_float() < 0.1 {
                 living::play_sound(me, mob, "minecraft:entity.fox.eat", 1.0, 1.0);
@@ -584,14 +584,16 @@ pub(super) fn can_hold(mob: &Mob, stack: &ItemStack) -> bool {
         || (mob.fox.ticks_since_eaten > 0 && is_consumable_food(stack) && !is_consumable_food(held))
 }
 
-/// `ItemStack.finishUsingItem` 在狐狸身上：`Consumable.emitParticlesAndSounds` 和
-/// `FoodProperties.onConsume` 的随机数和声音，然后减一个。
-/// 吃完的效果（`on_consume_effects`）和 `use_remainder` 这一期不建模。
+/// `ItemStack.finishUsingItem` 在狐狸身上（`Consumable.onConsume`）：
+/// `emitParticlesAndSounds` 和 `FoodProperties.onConsume` 的随机数和声音，按组件顺序跑
+/// `on_consume_effects`（紫颂果的随机传送也在这里），发 `EAT` / `DRINK` 游戏事件，然后减一个。
+/// `use_remainder` 这一期不建模。
 ///
-/// `ItemStack.finishUsingItem` on a fox: the draws and sounds of
-/// `Consumable.emitParticlesAndSounds` and `FoodProperties.onConsume`, then
-/// one item is consumed. Consume effects and `use_remainder` are not modelled.
-fn eat(me: &mut Entity, mob: &mut Mob, mouth: ItemStack) {
+/// `ItemStack.finishUsingItem` on a fox (`Consumable.onConsume`): the draws and sounds of
+/// `emitParticlesAndSounds` and `FoodProperties.onConsume`, the `on_consume_effects` in
+/// component order (including the chorus fruit's random teleport), the `EAT` / `DRINK` game
+/// event, then one item is consumed. `use_remainder` is not modelled.
+fn eat(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mouth: ItemStack) {
     use mc_bamboo_data::registries::data_component_type as kinds;
     use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, defaults};
     let Ok(patch) = ComponentPatch::from_opaque(&mouth) else {
@@ -601,6 +603,7 @@ fn eat(me: &mut Entity, mob: &mut Mob, mouth: ItemStack) {
         animation,
         sound,
         has_consume_particles,
+        on_consume_effects,
         ..
     }) = defaults::resolve(mouth.item, &patch, kinds::CONSUMABLE).cloned()
     else {
@@ -636,6 +639,24 @@ fn eat(me: &mut Entity, mob: &mut Mob, mouth: ItemStack) {
     // `FoodProperties.onConsume`: a level sound pitched by `triangle(1, 0.4)`.
     let food_pitch = triangle(me, 1.0, 0.4);
     living::play_sound(me, mob, sound_name, 1.0, food_pitch);
+    for effect in &on_consume_effects {
+        living::apply_consume_effect(me, mob, ctx, effect);
+    }
+    ctx.emit(
+        Command::GameEvent {
+            event: if drink {
+                crate::game_event::GameEvent::Drink
+            } else {
+                crate::game_event::GameEvent::Eat
+            },
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        },
+        me,
+    );
     let mut rest = mouth;
     rest.count -= 1;
     if rest.count <= 0 {

@@ -32,6 +32,7 @@
 //!     Then the official ItemPredicate answers a stack-by-predicate product, replayed by
 //!     mc-bamboo-loot and the container lock.
 //! mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
+//! mc-bamboo-vanilla recipe-sync <java 路径> [--cases N] [--seed S] [--show N] [--break update|display|book]
 //!     让官方 RecipeManager 对大量网格和输入查配方，用 mc-bamboo-recipes 重放并比较
 //! mc-bamboo-vanilla loot-oracle <java 路径> [--explorer | --entity-table ID] [--cases N] [--seed S] [--show N]
 //!     让官方战利品表对随机方块、工具、爆炸和箱子种子出题，用 mc-bamboo-loot 重放并比较
@@ -253,6 +254,8 @@ mod predicate_oracle;
 #[cfg(feature = "oracle")]
 mod recipe_oracle;
 #[cfg(feature = "oracle")]
+mod recipe_sync_oracle;
+#[cfg(feature = "oracle")]
 mod resume_world;
 #[cfg(feature = "oracle")]
 mod saved_data;
@@ -355,6 +358,8 @@ const PREDICATE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PredicateOra
 const ITEM_PREDICATE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/ItemPredicateOracle.java";
 #[cfg(feature = "oracle")]
 const RECIPE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/RecipeOracle.java";
+#[cfg(feature = "oracle")]
+const RECIPE_SYNC_SOURCE: &str = "tools/mc-bamboo-vanilla/java/RecipeSyncOracle.java";
 #[cfg(feature = "oracle")]
 const WORLDGEN_SOURCE: &str = "tools/mc-bamboo-vanilla/java/WorldgenOracle.java";
 #[cfg(feature = "oracle")]
@@ -477,6 +482,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
       mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
+      mc-bamboo-vanilla recipe-sync <java 路径> [--cases N] [--seed S] [--show N] [--break update|display|book]
       mc-bamboo-vanilla loot-oracle <java 路径> [--explorer | --entity-table ID] [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla worldgen <java 路径> [--seeds N] [--salt S] [--points N] [--biome-points N] [--show N]
       mc-bamboo-vanilla chunkgen <java 路径> [--seeds N] [--chunks N] [--salt S] [--through STAGE] [--biomes-only] [--show N] [--chunk X Z] [--scan N]
@@ -589,6 +595,7 @@ fn run() -> Result<(), String> {
         ["scoreboard-oracle", java, ref options @ ..] => scoreboard_oracle_cli(java, options),
         ["predicate-oracle", java, ref options @ ..] => predicate_oracle(java, options),
         ["recipe-oracle", java, ref options @ ..] => recipe_oracle(java, options),
+        ["recipe-sync", java, ref options @ ..] => recipe_sync(java, options),
         ["loot-oracle", java, ref options @ ..] => loot_oracle(java, options),
         ["trade-oracle", java, ref options @ ..] => trade_oracle(java, options),
         ["worldgen", java, ref options @ ..] => worldgen(java, options),
@@ -945,6 +952,11 @@ fn predicate_oracle(java: &str, options: &[&str]) -> Result<(), String> {
 #[cfg(feature = "oracle")]
 fn recipe_oracle(java: &str, options: &[&str]) -> Result<(), String> {
     recipe_oracle::run(official_program(java, RECIPE_ORACLE_SOURCE)?, options)
+}
+
+#[cfg(feature = "oracle")]
+fn recipe_sync(java: &str, options: &[&str]) -> Result<(), String> {
+    recipe_sync_oracle::run(official_program(java, RECIPE_SYNC_SOURCE)?, options)
 }
 
 #[cfg(feature = "oracle")]
@@ -1607,6 +1619,11 @@ fn predicate_oracle(_java: &str, _options: &[&str]) -> Result<(), String> {
 
 #[cfg(not(feature = "oracle"))]
 fn recipe_oracle(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(not(feature = "oracle"))]
+fn recipe_sync(_java: &str, _options: &[&str]) -> Result<(), String> {
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 

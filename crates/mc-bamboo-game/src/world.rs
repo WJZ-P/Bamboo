@@ -3566,6 +3566,9 @@ impl World {
                 is_op,
                 experience: join_experience,
                 new_player: restored.is_none(),
+                recipe_book: crate::recipe_book::RecipeBook::from_tag(
+                    restored.as_ref().and_then(|data| data.recipe_book.as_ref()),
+                ),
             },
         );
         let now = region.now_millis();

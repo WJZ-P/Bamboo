@@ -3329,6 +3329,11 @@ pub enum Effect {
         is_small: bool,
         /// `playSound`：来源实体不静音。
         play_sound: bool,
+        /// `ServerExplosion.source` 的实体类型：被炸到的玩家 `onExplosionHit(source)` 记下它。
+        ///
+        /// The entity type of `ServerExplosion.source`, which hit players record through
+        /// `onExplosionHit(source)`.
+        source_type: Option<i32>,
     },
     /// `levelEvent`：客户端自己放粒子和声音。传播范围是 64 格，坐标是方块整数坐标。
     LevelEvent {
@@ -3528,6 +3533,13 @@ pub enum Effect {
         ///
         /// The killing blow, read by the `killing_blow` predicate of `PLAYER_KILLED_ENTITY`.
         killing_blow: KillingBlow,
+        /// 死者头盔槽的物品（空槽是 `None`）：`PLAYER_KILLED_ENTITY` 的实体谓词判灾厄旗帜
+        /// （「自愿流放」）只看这一格，不拷整套装备。
+        ///
+        /// The victim's head slot (`None` when empty): the entity predicate of
+        /// `PLAYER_KILLED_ENTITY` judges the ominous banner (Voluntary Exile) on this slot
+        /// alone, so the rest of the equipment is not copied.
+        victim_head: Option<ItemStack>,
     },
     /// `Raid.setLeader(wave, raider)`：袭击者捡起灾厄旗帜后登记为这一波的队长。
     ///
@@ -3561,6 +3573,80 @@ pub enum Effect {
     /// logic has already checked it differs from the player's spawn and played the sound;
     /// the game layer stores it and sends `block.minecraft.set_spawn`.
     RespawnAnchorSetSpawn { pos: BlockPos },
+    /// 方块 / 实体层对一名玩家的进度触发器调用（`CriteriaTriggers.X.trigger(player, ...)`），
+    /// 游戏层按 [`AdvancementEvent`] 拼出事件原文、记进玩家的触发器。
+    ///
+    /// An advancement trigger call from block or entity logic
+    /// (`CriteriaTriggers.X.trigger(player, ...)`); the game layer builds the event from the
+    /// [`AdvancementEvent`] and records it for the player.
+    Advancement {
+        player: EntityUid,
+        event: AdvancementEvent,
+    },
+}
+
+/// [`Effect::Advancement`] 的事件。实体只带 uid 或类型，游戏层自己查描述。
+///
+/// The events of [`Effect::Advancement`]. Entities travel as uids or types; the game layer
+/// looks up their descriptions.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AdvancementEvent {
+    /// `LightningBolt.tick` 闪电消失那一刻的 `LIGHTNING_STRIKE`：闪电位置、引着的格数、
+    /// 15 格盒里活着又没被劈过的实体（含玩家）。实体带 `(uid, 实体类型)`：游戏层查不到
+    /// 这个实体（比如被劈得转化了）时按类型判。
+    ///
+    /// `LIGHTNING_STRIKE` as the bolt goes away: its position, the blocks it set on fire
+    /// and the living, unstruck entities (players included) in the 15-block box. Entities
+    /// are `(uid, entity type)`; the type stands in when the game layer can no longer find
+    /// the entity (converted by the strike, say).
+    LightningStrike {
+        bolt: mc_bamboo_core::Vec3,
+        blocks_set_on_fire: i32,
+        bystanders: Vec<(EntityUid, i32)>,
+    },
+    /// `LightningBolt.tick` 的 `CHANNELED_LIGHTNING`：这一刻 3 格盒里被劈的实体（含玩家），
+    /// 同样带类型（村民被劈成女巫之后官方仍按村民判）。
+    ///
+    /// `CHANNELED_LIGHTNING`: the entities (players included) struck in the 3-block box
+    /// this tick, with their types too (vanilla still sees a villager after it turns into
+    /// a witch).
+    ChanneledLightning { struck: Vec<(EntityUid, i32)> },
+    /// `CatalystListener.tryAwardItSpreadsAdvancement` 的 `KILL_MOB_NEAR_SCULK_CATALYST`。
+    KillMobNearSculkCatalyst { victim_type: i32 },
+    /// `VibrationSystem.User.isValidVibration` 的 `AVOID_VIBRATION`。
+    AvoidVibration,
+    /// `AllayAi.throwItem` 的 `ALLAY_DROP_ITEM_ON_BLOCK`：落点下面那格和扔出的物品。
+    ///
+    /// `ALLAY_DROP_ITEM_ON_BLOCK` from `AllayAi.throwItem`: the block under the target and
+    /// the thrown stack.
+    AllayDropItemOnBlock { pos: BlockPos, stack: ItemStack },
+    /// `LivingEntity.hurtServer` 末尾的 `PLAYER_HURT_ENTITY`：伤害的造成者是玩家，受伤的是
+    /// 这只生物（`(uid, 实体类型)`）。
+    ///
+    /// `PLAYER_HURT_ENTITY` at the end of `LivingEntity.hurtServer`: a player caused the
+    /// damage and this mob (`(uid, entity type)`) took it.
+    PlayerHurtEntity {
+        victim: (EntityUid, i32),
+        hurt: HurtFacts,
+    },
+}
+
+/// 一次受伤交给 `DamagePredicate` 的事实：`hurtServer` 入口的伤害（`dealt`）、盾牌和头盔
+/// 之后的伤害（`taken`）、盾牌挡没挡，以及伤害来源（类型、直接实体、造成者）。
+///
+/// What `DamagePredicate` sees of one hurt: the amount entering `hurtServer` (`dealt`),
+/// the amount after the shield and helmet (`taken`), whether a shield blocked, and the
+/// damage source (type, direct entity, cause).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HurtFacts {
+    pub blow: KillingBlow,
+    /// `getDirectEntity()` 的 uid。
+    pub direct: Option<EntityUid>,
+    /// `getEntity()` 的 uid。
+    pub source: Option<EntityUid>,
+    pub dealt: f32,
+    pub taken: f32,
+    pub blocked: bool,
 }
 
 /// 自定义音效的名字。`Effect` 要能按值拷贝，名字放在这里，效果里只留下标。

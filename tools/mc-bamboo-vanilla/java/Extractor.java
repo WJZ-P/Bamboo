@@ -299,6 +299,7 @@ public final class Extractor {
             root.add("blockMaps", blockMaps(resources, layers.compositeAccess()));
             root.add("blockTransformers", blockTransformers(layers.compositeAccess()));
             root.add("itemDamageEnchantments", itemDamageEnchantments(layers.compositeAccess()));
+            root.add("damageEnchantments", damageEnchantments(layers.compositeAccess()));
             root.add("recipes", recipes(layers.compositeAccess()));
             root.add("heightmaps", heightmaps());
             root.add("slotRanges", slotRanges());
@@ -1770,6 +1771,11 @@ public final class Extractor {
         JsonObject object = new JsonObject();
         object.addProperty("id", holder.id().identifier().toString());
         object.addProperty("type", BuiltInRegistries.RECIPE_SERIALIZER.getKey(recipe.getSerializer()).toString());
+        // 配方书要的三样：分组名、`RecipeBookCategory` 的注册表键、学会时是否弹提示。
+        object.addProperty("group", recipe.group());
+        object.addProperty("category",
+                BuiltInRegistries.RECIPE_BOOK_CATEGORY.getKey(recipe.recipeBookCategory()).toString());
+        object.addProperty("showNotification", recipe.showNotification());
         if (recipe instanceof ShapedRecipe shaped) {
             object.addProperty("kind", "shaped");
             object.addProperty("width", shaped.getWidth());
@@ -1921,12 +1927,17 @@ public final class Extractor {
         JsonObject object = new JsonObject();
         values.unwrapKey().ifPresent(tag -> object.addProperty("tag", tag.location().toString()));
         TreeSet<Integer> ids = new TreeSet<>();
+        // `HolderSet` 自己的顺序：直接列出的原料按数据包里写的先后，标签按展开的先后。
+        // 网络上的 `HolderSet` 编码和配方书的显示按这个顺序写。
+        JsonArray order = new JsonArray();
         for (Holder<Item> item : values) {
             ids.add(BuiltInRegistries.ITEM.getId(item.value()));
+            order.add(BuiltInRegistries.ITEM.getId(item.value()));
         }
         JsonArray items = new JsonArray();
         ids.forEach(items::add);
         object.add("items", items);
+        object.add("order", order);
         return object;
     }
 
@@ -2584,6 +2595,43 @@ public final class Extractor {
             JsonObject entry = new JsonObject();
             entry.addProperty("name", name.toString());
             entry.add("effects", codec.encodeStart(ops, effects).getOrThrow());
+            enchantments.add(entry);
+        }
+        return enchantments;
+    }
+
+    /**
+     * 带 {@code minecraft:damage_protection} 或 {@code minecraft:damage_immunity} 效果的附魔，
+     * 连同 {@code slots}（{@code Enchantment.matchingSlot} 用的槽位组）。效果用官方 codec 原样编出来。
+     *
+     * <p>Enchantments with {@code minecraft:damage_protection} or {@code minecraft:damage_immunity}
+     * effects, plus their {@code slots} (the slot groups {@code Enchantment.matchingSlot} tests). The
+     * effects are encoded with the official codecs as-is.
+     */
+    private static JsonArray damageEnchantments(RegistryAccess registries) {
+        Registry<Enchantment> registry = registries.lookupOrThrow(Registries.ENCHANTMENT);
+        Codec<List<ConditionalEffect<EnchantmentValueEffect>>> protectionCodec =
+                ConditionalEffect.codec(EnchantmentValueEffect.CODEC).listOf();
+        Codec<List<ConditionalEffect<net.minecraft.world.item.enchantment.effects.DamageImmunity>>> immunityCodec =
+                ConditionalEffect.codec(net.minecraft.world.item.enchantment.effects.DamageImmunity.CODEC).listOf();
+        RegistryOps<JsonElement> ops = registries.createSerializationContext(JsonOps.INSTANCE);
+        JsonArray enchantments = new JsonArray();
+        for (Identifier name : registry.keySet().stream().sorted().toList()) {
+            Enchantment enchantment = registry.getValue(name);
+            var protection = enchantment.getEffects(EnchantmentEffectComponents.DAMAGE_PROTECTION);
+            var immunity = enchantment.getEffects(EnchantmentEffectComponents.DAMAGE_IMMUNITY);
+            if (protection.isEmpty() && immunity.isEmpty()) {
+                continue;
+            }
+            JsonObject entry = new JsonObject();
+            entry.addProperty("name", name.toString());
+            JsonArray slots = new JsonArray();
+            for (EquipmentSlotGroup group : enchantment.definition().slots()) {
+                slots.add(group.getSerializedName());
+            }
+            entry.add("slots", slots);
+            entry.add("protection", protectionCodec.encodeStart(ops, protection).getOrThrow());
+            entry.add("immunity", immunityCodec.encodeStart(ops, immunity).getOrThrow());
             enchantments.add(entry);
         }
         return enchantments;

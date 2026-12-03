@@ -8,17 +8,23 @@
 //! 再按注册表顺序取第一条匹配的；输入为空时一个都不找。
 
 mod assemble;
+mod display;
 mod input;
 mod manager;
 mod matching;
+mod placement;
+mod stacked;
 mod workstations;
 
 pub use assemble::{assemble, potion_id, remaining_items};
+pub use display::{DisplayEntry, RecipeDisplays, display_count};
 pub use input::{
     BrewingInput, CraftingContext, CraftingInput, ItemStack, MapScaleLookup, NoMapLookup,
     PositionedCraftInput, RecipeInput, SmithingInput,
 };
 pub use manager::RecipeManager;
+pub use placement::{Placement, grid_walk, placement};
+pub use stacked::StackedContents;
 pub use workstations::{
     accepts_stonecutter_input, brewing_fuel, brewing_inputs, brewing_reagents, cooking_fuel,
     crafting_remainder, equipment_slot, equipment_slot_for_item, is_brewing_fuel,
@@ -26,3 +32,11 @@ pub use workstations::{
     is_equippable_in_slot, is_smithing_addition, is_smithing_base, is_smithing_template,
     item_tag_contains, max_stack_size, same_item_same_components, stonecutter_recipes,
 };
+
+/// 官方 `Recipe.isSpecial()`：动态合成（烟花、旗帜复制、修复……）和酿造不进配方书。
+///
+/// Official `Recipe.isSpecial()`: dynamic crafting (fireworks, banner copying, repair, ...)
+/// and brewing never enter the recipe book.
+pub fn is_special(recipe: &mc_bamboo_data::Recipe) -> bool {
+    !recipe.kind.is_learnable()
+}

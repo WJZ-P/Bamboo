@@ -8,11 +8,11 @@ use std::{
 };
 
 use crate::extract::{
-    BedRuleFact, BiomeClimateFact, Block, BlockField, BlockPredicate, CompostLayers, DimensionFact,
-    ExtractedIngredient, ExtractedPotionIngredient, ExtractedRecipe, ExtractedRecipeKind,
-    ExtractedShape, ExtractedStack, FieldValue, GameRuleFact, HeightmapType, Item, LevelValueJson,
-    LootConditionJson, Property, PropertyKind, SlotRangeFact, StateProvider, TagGroup,
-    TypedLevelJson, ValueEffectJson, VersionData,
+    BedRuleFact, BiomeClimateFact, Block, BlockField, BlockPredicate, CompostLayers,
+    DamageConditionJson, DimensionFact, ExtractedIngredient, ExtractedPotionIngredient,
+    ExtractedRecipe, ExtractedRecipeKind, ExtractedShape, ExtractedStack, FieldValue, GameRuleFact,
+    HeightmapType, Item, LevelValueJson, LootConditionJson, Property, PropertyKind, SlotRangeFact,
+    StateProvider, TagGroup, TypedLevelJson, ValueEffectJson, VersionData,
 };
 
 const HEADER: &str = "// 这个文件由 mc-bamboo-vanilla 生成，不要手动修改。\n\n";
@@ -48,6 +48,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     let tags = tags_file(data)?;
     let transformers = block_transformers_file(data)?;
     let item_damage = item_damage_file(data)?;
+    let damage_enchantments = damage_enchantments_file(data)?;
     let recipes = recipes_file(data)?;
     let heightmaps = heightmaps_file(data)?;
     let slot_ranges = slot_ranges_file(&data.slot_ranges);
@@ -72,6 +73,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     write_file(output_dir, "block_maps.rs", &block_maps_file(data))?;
     write_file(output_dir, "block_transformers.rs", &transformers)?;
     write_file(output_dir, "item_damage.rs", &item_damage)?;
+    write_file(output_dir, "damage_enchantments.rs", &damage_enchantments)?;
     write_file(output_dir, "items.rs", &items)?;
     write_file(output_dir, "jukebox_songs.rs", &jukebox_songs_file(data))?;
     write_file(output_dir, "potions.rs", &potions_file(data))?;
@@ -1391,6 +1393,7 @@ pub mod command_argument_types;
 pub mod component_enums;
 pub mod component_registries;
 pub mod crafting_remainders;
+pub mod damage_enchantments;
 pub mod dimensions;
 pub mod entity_types;
 pub mod environment;
@@ -2790,6 +2793,153 @@ fn item_damage_file(data: &VersionData) -> Result<String, String> {
     Ok(header)
 }
 
+/// `EnchantmentHelper.getDamageProtection` / `isImmuneToDamage` 用的
+/// `minecraft:damage_protection` 和 `minecraft:damage_immunity` 效果，连同附魔的 `slots`。
+///
+/// The `minecraft:damage_protection` and `minecraft:damage_immunity` effects read by
+/// `EnchantmentHelper.getDamageProtection` / `isImmuneToDamage`, with each enchantment's
+/// `slots`.
+fn damage_enchantments_file(data: &VersionData) -> Result<String, String> {
+    let enchantments = registry_entries(data, ENCHANTMENT_REGISTRY)
+        .ok_or_else(|| format!("没有注册表 {ENCHANTMENT_REGISTRY}"))?;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "/// 带 `minecraft:damage_protection` 或 `minecraft:damage_immunity` 效果的附魔。顺序是附魔名字的"
+    );
+    let _ = writeln!(out, "/// 字典序，查找按注册表 ID。");
+    let _ = writeln!(
+        out,
+        "pub static DAMAGE_ENCHANTMENTS: &[DamageEnchantment] = &["
+    );
+    for enchantment in &data.damage_enchantments {
+        let id = registry_id(enchantments, &enchantment.name)?;
+        let slots = enchantment
+            .slots
+            .iter()
+            .map(String::as_str)
+            .map(equipment_slot_group_id)
+            .collect::<Result<Vec<_>, _>>()?;
+        let _ = writeln!(out, "    DamageEnchantment {{");
+        let _ = writeln!(out, "        enchantment: {id},");
+        let _ = writeln!(out, "        slots: &{slots:?},");
+        if enchantment.protection.is_empty() {
+            let _ = writeln!(out, "        protection: &[],");
+        } else {
+            let _ = writeln!(out, "        protection: &[");
+        }
+        for effect in &enchantment.protection {
+            // 受伤结算不带随机源往下传；数据里出现会取随机数的效果时生成器停下来。
+            // Damage resolution passes no random source down; stop if the data ever needs one.
+            if value_effect_draws(&effect.effect) {
+                return Err(format!(
+                    "{} 的 damage_protection 用了 remove_binomial，受伤结算不支持",
+                    enchantment.name
+                ));
+            }
+            let _ = writeln!(out, "            DamageProtectionEffect {{");
+            let _ = writeln!(
+                out,
+                "                effect: {},",
+                value_effect(&effect.effect)?
+            );
+            let requirement = match &effect.requirements {
+                None => "None".to_owned(),
+                Some(condition) => format!("Some({})", damage_condition(condition)),
+            };
+            let _ = writeln!(out, "                requirement: {requirement},");
+            let _ = writeln!(out, "            }},");
+        }
+        if !enchantment.protection.is_empty() {
+            let _ = writeln!(out, "        ],");
+        }
+        if enchantment.immunity.is_empty() {
+            let _ = writeln!(out, "        immunity: &[],");
+        } else {
+            let _ = writeln!(out, "        immunity: &[");
+            for effect in &enchantment.immunity {
+                let requirement = match &effect.requirements {
+                    None => "None".to_owned(),
+                    Some(condition) => format!("Some({})", damage_condition(condition)),
+                };
+                let _ = writeln!(out, "            {requirement},");
+            }
+            let _ = writeln!(out, "        ],");
+        }
+        let _ = writeln!(out, "    }},");
+    }
+    let _ = writeln!(out, "];");
+    let mut header =
+        "use crate::{\n    DamageCondition, DamageEnchantment, DamageProtectionEffect, LevelBasedValue, ValueEffect,\n};\n\n"
+            .to_owned();
+    header.push_str(&out);
+    Ok(header)
+}
+
+/// `EquipmentSlotGroup` 的序列化名换成 ID（`ByIdMap` 用的那个）。
+///
+/// An `EquipmentSlotGroup` serialised name to its id (the one `ByIdMap` uses).
+fn equipment_slot_group_id(name: &str) -> Result<i32, String> {
+    const GROUPS: [&str; 11] = [
+        "any", "mainhand", "offhand", "hand", "feet", "legs", "chest", "head", "armor", "body",
+        "saddle",
+    ];
+    GROUPS
+        .iter()
+        .position(|group| *group == name)
+        .map(|id| id as i32)
+        .ok_or_else(|| format!("不认识的槽位组 {name}"))
+}
+
+/// 这个效果会不会取随机数（只有 `remove_binomial` 会）。
+///
+/// Whether this effect draws from the random source (only `remove_binomial` does).
+fn value_effect_draws(effect: &ValueEffectJson) -> bool {
+    match effect {
+        ValueEffectJson::RemoveBinomial { .. } => true,
+        ValueEffectJson::AllOf { effects } => effects.iter().any(value_effect_draws),
+        _ => false,
+    }
+}
+
+fn damage_condition(condition: &DamageConditionJson) -> String {
+    match condition {
+        DamageConditionJson::AllOf { terms } => format!(
+            "DamageCondition::AllOf(&[{}])",
+            terms
+                .iter()
+                .map(damage_condition)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        DamageConditionJson::AnyOf { terms } => format!(
+            "DamageCondition::AnyOf(&[{}])",
+            terms
+                .iter()
+                .map(damage_condition)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        DamageConditionJson::Inverted { term } => {
+            format!("DamageCondition::Inverted(&{})", damage_condition(term))
+        }
+        DamageConditionJson::DamageSourceProperties { predicate } => {
+            let tags = predicate
+                .tags
+                .iter()
+                .map(|tag| {
+                    format!(
+                        "({:?}, {})",
+                        tag.id.strip_prefix('#').unwrap_or(&tag.id),
+                        tag.expected
+                    )
+                })
+                .collect::<Vec<_>>();
+            format!("DamageCondition::Tags(&[{}])", tags.join(", "))
+        }
+    }
+}
+
 fn registry_id(entries: &[String], name: &str) -> Result<i32, String> {
     entries
         .iter()
@@ -3661,6 +3811,11 @@ fn check_ingredient(
     if ingredient.items.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err("原料的物品列表不是升序且不重复".to_owned());
     }
+    let mut order = ingredient.order.clone();
+    order.sort_unstable();
+    if order != ingredient.items {
+        return Err("原料的 HolderSet 顺序和展开的物品列表不是同一批物品".to_owned());
+    }
     if let Some(tag) = &ingredient.tag {
         let Some(members) = item_tags.get(tag.as_str()) else {
             return Err(format!("原料引用了不存在的物品标签 {tag}"));
@@ -3910,13 +4065,14 @@ impl<'a> RecipeWriter<'a> {
     fn ingredient(&mut self, ingredient: &ExtractedIngredient) -> Result<String, String> {
         check_ingredient(ingredient, self.data, &self.item_tags)?;
         let items = self.item_lists.name_of(format!("&{:?}", ingredient.items));
+        let order = self.item_lists.name_of(format!("&{:?}", ingredient.order));
         let tag = match &ingredient.tag {
             None => "None".to_owned(),
             Some(tag) => format!("Some({tag:?})"),
         };
-        Ok(self
-            .ingredients
-            .name_of(format!("Ingredient {{ tag: {tag}, items: {items} }}")))
+        Ok(self.ingredients.name_of(format!(
+            "Ingredient {{ tag: {tag}, items: {items}, order: {order} }}"
+        )))
     }
 
     fn optional_ingredient(
@@ -4292,17 +4448,20 @@ fn recipes_file(data: &VersionData) -> Result<String, String> {
         let kind = writer
             .kind(recipe)
             .map_err(|error| format!("{}：{error}", recipe.id))?;
+        let category =
+            book_category(&recipe.category).map_err(|error| format!("{}：{error}", recipe.id))?;
         entries.push(format!(
-            "    Recipe {{ id: {:?}, kind: {kind} }},",
-            recipe.id
+            "    Recipe {{ id: {:?}, group: {:?}, category: BookCategory::{category}, \
+             notification: {}, kind: {kind} }},",
+            recipe.id, recipe.group, recipe.show_notification
         ));
     }
 
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "use crate::{{CookingKind, FireworkShape, Ingredient, PotionIngredient, Recipe, \
-         RecipeKind, Stack}};\n"
+        "use crate::{{BookCategory, CookingKind, FireworkShape, Ingredient, PotionIngredient, \
+         Recipe, RecipeKind, Stack}};\n"
     );
     let _ = writeln!(out, "/// 药水注册表的条目名，下标就是 ID。");
     let _ = writeln!(
@@ -4331,6 +4490,26 @@ fn recipes_file(data: &VersionData) -> Result<String, String> {
     }
     let _ = writeln!(out, "];");
     Ok(out)
+}
+
+/// `RecipeBookCategory` 的注册表键换成 `mc_bamboo_data::BookCategory` 的变体名。
+fn book_category(key: &str) -> Result<&'static str, String> {
+    Ok(match key {
+        "minecraft:crafting_building_blocks" => "CraftingBuildingBlocks",
+        "minecraft:crafting_redstone" => "CraftingRedstone",
+        "minecraft:crafting_equipment" => "CraftingEquipment",
+        "minecraft:crafting_misc" => "CraftingMisc",
+        "minecraft:furnace_food" => "FurnaceFood",
+        "minecraft:furnace_blocks" => "FurnaceBlocks",
+        "minecraft:furnace_misc" => "FurnaceMisc",
+        "minecraft:blast_furnace_blocks" => "BlastFurnaceBlocks",
+        "minecraft:blast_furnace_misc" => "BlastFurnaceMisc",
+        "minecraft:smoker_food" => "SmokerFood",
+        "minecraft:stonecutter" => "Stonecutter",
+        "minecraft:smithing" => "Smithing",
+        "minecraft:campfire" => "Campfire",
+        other => return Err(format!("不认识的配方书分类 {other}")),
+    })
 }
 
 fn registries_file(data: &VersionData) -> String {

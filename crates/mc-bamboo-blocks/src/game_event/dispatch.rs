@@ -39,6 +39,26 @@ pub struct EventContext {
     /// `VibrationInfo.getProjectileOwner()`: the projectile owner when a projectile
     /// caused the vibration, as the fifth `onReceiveVibration` argument; `None` otherwise.
     pub projectile_owner: Option<crate::entity::EntityUid>,
+    /// `ENTITY_DIE` 的死者在发出事件那一刻的样子。官方监听者直接读 `sourceEntity` 这个对象；
+    /// Bamboo 的死者这时可能已经从实体表里取出来了（玩家近战打死的就是），表里查不到。
+    ///
+    /// The `ENTITY_DIE` victim as it was when the event went out. Vanilla listeners read the
+    /// `sourceEntity` object itself; in Bamboo the victim may be out of the entity table at
+    /// that point (a player melee kill is), so a table lookup fails.
+    pub dying: Option<DyingEntity>,
+}
+
+/// [`EventContext::dying`]：幽匿催发体要的经验值和最后伤害它的生物，进度要的实体类型。
+///
+/// [`EventContext::dying`]: the experience and last attacker a sculk catalyst needs, and the
+/// entity type the advancement needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DyingEntity {
+    pub entity_type: i32,
+    /// `getExperienceReward` 的已建模部分（`xpReward`）。
+    pub experience: i32,
+    /// `getLastHurtByMob()`。
+    pub last_hurt_by_mob: Option<crate::entity::EntityUid>,
 }
 
 /// 实体自带的游戏事件监听者（`VibrationSystem.Data` 的运行时状态 + 半径 / 投递模式）。
@@ -121,12 +141,13 @@ pub fn post(
     // reward from the preserved public view.
     let (source_entity, experience) = if event == GameEvent::EntityDie {
         let uid = context.source_entity;
-        let reward = uid
-            .and_then(|uid| world.level().entity_public(uid))
-            .and_then(|public| match &public.kind {
-                crate::entity::KindPublic::Mob(mob) => Some(mob.mob_type.xp_reward()),
-                _ => None,
-            });
+        let reward = context.dying.map(|dying| dying.experience).or_else(|| {
+            uid.and_then(|uid| world.level().entity_public(uid))
+                .and_then(|public| match &public.kind {
+                    crate::entity::KindPublic::Mob(mob) => Some(mob.mob_type.xp_reward()),
+                    _ => None,
+                })
+        });
         (uid, reward)
     } else {
         (None, None)
@@ -333,6 +354,56 @@ pub fn valid_vibration(event: GameEvent, context: EventContext) -> bool {
 }
 
 impl World<'_> {
+    /// `VibrationSystem.User.isValidVibration` 的 `AVOID_VIBRATION`：监听者手上没有正在飞的
+    /// 振动、事件是它能听的、源实体不是旁观者且潜行、事件在 `#ignore_vibrations_sneaking` 里、
+    /// 监听者 `canTriggerAvoidVibration`（幽匿感测体、监守者），源是玩家就给他触发。官方在
+    /// 挡振动的判定之前，所以被羊毛挡住也算。
+    ///
+    /// `AVOID_VIBRATION` from `VibrationSystem.User.isValidVibration`: no vibration in
+    /// flight, a listenable event, a non-spectator sneaking source, an event in
+    /// `#ignore_vibrations_sneaking`, and a listener that `canTriggerAvoidVibration` (sculk
+    /// sensors and wardens); a player source gets the trigger. Vanilla checks this before
+    /// occlusion, so wool in between does not stop it.
+    fn avoid_vibration(&mut self, delivery: &Delivery) {
+        let context = delivery.context;
+        let Some(player) = context.source_player else {
+            return;
+        };
+        if context.source_entity.is_none()
+            || context.spectator
+            || !context.sneaking
+            || !delivery.event.in_ignore_vibrations_sneaking_tag()
+        {
+            return;
+        }
+        let listens = match delivery.listener {
+            ListenerRef::BlockEntity(pos) => {
+                let clock = crate::block_entity::block_entity_clock();
+                let listens = self.level().block_entity_dyn(pos).is_some_and(|entity| {
+                    entity.triggers_avoid_vibration() && delivery.event.in_vibrations_tag()
+                });
+                crate::block_entity::set_block_entity_clock(clock);
+                listens
+            }
+            ListenerRef::Entity(uid) => self.entity(uid).is_some_and(|entity| {
+                entity.kind.mob().is_some_and(|mob| {
+                    mob.mob_type == crate::entity::mob::MobType::Warden
+                        && mob
+                            .entity_listener
+                            .as_ref()
+                            .is_some_and(|listener| listener.vibration.current.is_none())
+                        && delivery.event.in_warden_can_listen_tag()
+                })
+            }),
+        };
+        if listens {
+            self.push_effect(crate::Effect::Advancement {
+                player,
+                event: crate::level::AdvancementEvent::AvoidVibration,
+            });
+        }
+    }
+
     /// 把一条投递交给具体的监听者。方块实体临时取出：每个监听者先在
     /// [`crate::BlockEntity::receive_vibration`] 里按振动规则记候选，
     /// 不匹配时再走 [`crate::BlockEntity::receive_game_event`] 的即时处理，
@@ -343,6 +414,7 @@ impl World<'_> {
         let source = delivery.source;
         let listener_pos = delivery.position;
         let now = self.game_time();
+        self.avoid_vibration(&delivery);
         if is_occluded(self, source, listener_pos) {
             return;
         }

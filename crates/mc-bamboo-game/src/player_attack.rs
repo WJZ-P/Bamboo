@@ -972,23 +972,11 @@ fn attack_inner(
     };
     let (was_hurt, actual_damage, wind_burst) = land_attack(region, id, entity_id, &target, &plan);
     if was_hurt {
-        // 官方 `PlayerHurtEntityTrigger` / `KilledTrigger`（玩家攻击实体）。
-        let kind = region
-            .entities
-            .public_at(entity_id)
-            .map(|public| format!("{:?}", public.kind))
-            .unwrap_or_default();
-        let payload = serde_json::json!({
-            "entity": {"type": kind},
-            "damage": actual_damage,
-        });
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:player_hurt_entity",
-            payload.clone(),
-        );
-        crate::advancement_triggers::record(region, id, "minecraft:player_killed_entity", payload);
+        // `PLAYER_HURT_ENTITY` 在受伤那一方的 `hurtServer` 末尾报（生物在方块层的受伤流程，
+        // 玩家在 `player_hurt`），`PLAYER_KILLED_ENTITY` 在 `awardKillScore`，这里都不报。
+        // `PLAYER_HURT_ENTITY` fires at the end of the victim's `hurtServer` (the block-layer
+        // hurt path for mobs, `player_hurt` for players) and `PLAYER_KILLED_ENTITY` in
+        // `awardKillScore`, so neither fires here.
         finish_hit(
             region,
             id,
@@ -2986,7 +2974,9 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
             event: 2,
         });
         region.links.broadcast(&frames);
-        // `SPEAR_MOBS_TRIGGER.trigger(player, stabbedEntities(isAlive))`。
+        // `SPEAR_MOBS_TRIGGER.trigger(player, stabbedEntities(isAlive))`：官方不判数量，
+        // 一个都没活下来也照样触发。
+        // Vanilla triggers even when none of the stabbed entities is still alive.
         let stabbed = region.players[&id]
             .recent_kinetic_enemies
             .keys()
@@ -2997,14 +2987,12 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
                     .is_some_and(|public| !public.removed)
             })
             .count() as i32;
-        if stabbed > 0 {
-            crate::advancement_triggers::record(
-                region,
-                id,
-                "minecraft:spear_mobs",
-                serde_json::json!({ "count": stabbed }),
-            );
-        }
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:spear_mobs",
+            serde_json::json!({ "count": stabbed }),
+        );
     }
 }
 

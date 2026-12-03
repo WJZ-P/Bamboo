@@ -322,6 +322,10 @@ impl BlockEntity for SculkSensorEntity {
         Some(DeliveryMode::ByDistance)
     }
 
+    fn triggers_avoid_vibration(&self) -> bool {
+        self.listener.current.is_none()
+    }
+
     fn receive_vibration(
         &mut self,
         world: &mut World,

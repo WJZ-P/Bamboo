@@ -48,6 +48,10 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         .map_err(|error| format!("stdout is not UTF-8: {error}"))?;
     let mut cases = 0usize;
     let mut mismatches = Vec::new();
+    // 每种触发器官方判真 / 判假的条数，报告覆盖面用。
+    // Official true / false decisions per trigger, to report coverage.
+    let mut coverage: std::collections::BTreeMap<String, (usize, usize)> =
+        std::collections::BTreeMap::new();
     for line in text
         .lines()
         .filter(|line| line.trim_start().starts_with('{'))
@@ -81,6 +85,12 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     ours = !ours;
                 }
                 cases += 1;
+                let counts = coverage.entry(trigger.clone()).or_default();
+                if official {
+                    counts.0 += 1;
+                } else {
+                    counts.1 += 1;
+                }
                 if ours != official {
                     mismatches.push(format!(
                         "{id}/{criterion} {trigger} {event}: java {official}, rust {ours}"
@@ -93,6 +103,9 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     }
     if cases < 1000 {
         return Err(format!("oracle emitted only {cases} trigger cases"));
+    }
+    for (trigger, (true_count, false_count)) in &coverage {
+        println!("  {trigger}: {true_count} true, {false_count} false");
     }
     for mismatch in mismatches.iter().take(options.show) {
         println!("{mismatch}");

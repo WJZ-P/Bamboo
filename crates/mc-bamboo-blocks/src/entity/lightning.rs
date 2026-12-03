@@ -265,6 +265,9 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
         power_lightning_rod(world, facts.strike);
         clear_copper(world, facts.strike);
     }
+    if facts.life < 0 && facts.flashes == 0 {
+        lightning_strike_trigger(me, world, &facts);
+    }
     if facts.life < 0 || facts.visual_only {
         return;
     }
@@ -307,8 +310,13 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
             && player.position.z < area.max_z
     });
     players.sort_by_key(|player| player.uid);
+    let mut struck: Vec<(i32, i32)> = hits
+        .iter()
+        .map(|public| (public.uid, public.kind.entity_type()))
+        .collect();
     for player in players {
         facts.hit.insert(player.uid);
+        struck.push((player.uid, mc_bamboo_data::registries::entity_type::PLAYER));
         world.ignite_player_from_mob(player.uid, 1);
         world.hurt_player_from_mob(
             player.uid,
@@ -317,8 +325,98 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
             None,
         );
     }
+    // `cause != null` 时 `CHANNELED_LIGHTNING.trigger(cause, 这一批实体)`；只有玩家能是 cause，
+    // 游戏层再核对一次。
+    // `CHANNELED_LIGHTNING.trigger(cause, these entities)` when `cause` is set; only a
+    // player can be the cause, and the game layer checks again.
+    let cause = match &me.kind {
+        EntityKind::LightningBolt(bolt) => bolt.cause,
+        _ => None,
+    };
+    if let Some(player) = cause.filter(|&uid| uid < crate::entity::FIRST_ENTITY_ID) {
+        world.push_effect(crate::Effect::Advancement {
+            player,
+            event: crate::level::AdvancementEvent::ChanneledLightning { struck },
+        });
+    }
     if let EntityKind::LightningBolt(bolt) = &mut me.kind {
         bolt.hit_entities = facts.hit;
+    }
+}
+
+/// `LightningBolt.tick` 在闪电消失那一刻的 `LIGHTNING_STRIKE`：15 格盒（上方多 6 格）里
+/// 活着、没被这道闪电劈过的实体是旁观者；距离闪电不到 256 格的玩家各触发一次。
+///
+/// `LIGHTNING_STRIKE` as the bolt goes away: the living entities in the 15-block box
+/// (6 more above) that this bolt never struck are the bystanders; every player closer
+/// than 256 blocks to the bolt triggers once.
+fn lightning_strike_trigger(me: &Entity, world: &mut World, facts: &LightningTick) {
+    const BYSTANDER_REACH: f64 = 15.0;
+    const BYSTANDER_EXTRA_ABOVE: f64 = 6.0;
+    const PLAYER_RANGE: f32 = 256.0;
+    let position = facts.position;
+    let area = Aabb::new(
+        position.x - BYSTANDER_REACH,
+        position.y - BYSTANDER_REACH,
+        position.z - BYSTANDER_REACH,
+        position.x + BYSTANDER_REACH,
+        position.y + BYSTANDER_EXTRA_ABOVE + BYSTANDER_REACH,
+        position.z + BYSTANDER_REACH,
+    );
+    let mut bystanders = Vec::new();
+    world
+        .level()
+        .for_each_entity_in_section_order(area, &mut |public| {
+            let alive = match &public.kind {
+                crate::entity::KindPublic::Mob(mob) => mob.is_alive(),
+                _ => true,
+            };
+            if !public.removed
+                && alive
+                && public.uid != facts.bolt_id
+                && !facts.hit.contains(&public.uid)
+            {
+                bystanders.push((public.uid, public.kind.entity_type()));
+            }
+        });
+    let mut players: Vec<PlayerView> = Vec::new();
+    world
+        .level()
+        .for_each_player(&mut |player| players.push(*player));
+    players.sort_by_key(|player| player.uid);
+    for player in &players {
+        if player.alive
+            && !facts.hit.contains(&player.uid)
+            && area.min_x <= player.position.x
+            && player.position.x < area.max_x
+            && area.min_y <= player.position.y
+            && player.position.y < area.max_y
+            && area.min_z <= player.position.z
+            && player.position.z < area.max_z
+        {
+            bystanders.push((player.uid, mc_bamboo_data::registries::entity_type::PLAYER));
+        }
+    }
+    let blocks_set_on_fire = match &me.kind {
+        EntityKind::LightningBolt(bolt) => bolt.blocks_set_on_fire,
+        _ => 0,
+    };
+    for player in &players {
+        // `Entity.distanceTo`：三个差先转 `float` 再开方。
+        // `Entity.distanceTo`: the three differences go to `float` before the square root.
+        let dx = (player.position.x - position.x) as f32;
+        let dy = (player.position.y - position.y) as f32;
+        let dz = (player.position.z - position.z) as f32;
+        if (dx * dx + dy * dy + dz * dz).sqrt() < PLAYER_RANGE {
+            world.push_effect(crate::Effect::Advancement {
+                player: player.uid,
+                event: crate::level::AdvancementEvent::LightningStrike {
+                    bolt: position,
+                    blocks_set_on_fire,
+                    bystanders: bystanders.clone(),
+                },
+            });
+        }
     }
 }
 
