@@ -639,6 +639,26 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     return Err("oracle version does not match the generated data".to_owned());
                 }
             }
+            Some("waypoint") => {
+                let steps = value["steps"].as_array().ok_or("missing waypoint steps")?;
+                let lines: Vec<_> = steps
+                    .iter()
+                    .map(|v| v["line"].as_str().ok_or("missing command"))
+                    .collect::<Result<_, _>>()?;
+                if lines.len() != 12 {
+                    return Err("missing waypoint commands".to_owned());
+                }
+                let ours = mc_bamboo_game::command::replay_waypoints(&lines);
+                for (expected, ours) in steps
+                    .iter()
+                    .zip(ours["steps"].as_array().ok_or("missing replay steps")?)
+                {
+                    if expected != ours {
+                        mismatches.push(format!("waypoint: java {expected}, rust {ours}"));
+                    }
+                }
+                println!("waypoint commands and packet bytes: {} cases", steps.len());
+            }
             Some("post_effects") => {
                 let steps = value["steps"]
                     .as_array()

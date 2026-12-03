@@ -136,6 +136,8 @@ pub enum ArgumentType {
     ///
     /// Official `TeamColorArgument`.
     TeamColor,
+    /// 三或六位十六进制颜色。 / Three or six hexadecimal color digits.
+    HexColor,
     /// 官方 `CompoundTagArgument`：一个 SNBT 复合标签。
     ///
     /// Official `CompoundTagArgument`: one SNBT compound.
@@ -269,6 +271,7 @@ impl ArgumentType {
             Self::ScoreHolder { .. } => "minecraft:score_holder",
             Self::Style => "minecraft:style",
             Self::TeamColor => "minecraft:team_color",
+            Self::HexColor => "minecraft:hex_color",
             Self::CompoundTag => "minecraft:nbt_compound_tag",
             Self::Swizzle => "minecraft:swizzle",
             Self::NbtPath => "minecraft:nbt_path",
@@ -334,6 +337,7 @@ impl ArgumentType {
             Self::ScoreHolder { .. } => registry::SCORE_HOLDER,
             Self::Style => registry::STYLE,
             Self::TeamColor => registry::TEAM_COLOR,
+            Self::HexColor => registry::HEX_COLOR,
             Self::CompoundTag => registry::NBT_COMPOUND_TAG,
             Self::Swizzle => registry::SWIZZLE,
             Self::NbtPath => registry::NBT_PATH,
@@ -430,6 +434,7 @@ impl ArgumentType {
             }
             Self::Style => scoreboard::parse_style(reader),
             Self::TeamColor => scoreboard::parse_team_color(reader),
+            Self::HexColor => scoreboard::parse_hex_color(reader),
             Self::CompoundTag => parse_compound_tag(reader),
             Self::Swizzle => parse_swizzle(reader),
             Self::NbtPath => Ok(Value::String(read_nbt_path(reader))),
@@ -561,6 +566,12 @@ impl ArgumentType {
             Self::Operation => scoreboard::suggest_operations(lower, out),
             Self::DisplaySlot => scoreboard::suggest_slots(lower, out),
             Self::TeamColor => scoreboard::suggest_colors(lower, out),
+            Self::HexColor => out.extend(
+                ["F00", "FF0000"]
+                    .into_iter()
+                    .filter(|s| s.to_ascii_lowercase().starts_with(lower))
+                    .map(str::to_owned),
+            ),
             Self::ScoreHolder { .. } => scoreboard::suggest_holders(lower, player_names, out),
             Self::SwingAnimation => suggest_all(&SWING_ANIMATIONS, lower, out),
             // `ResourceKeyArgument.listSuggestions` 带 `/recipe` 的 `LEARNABLE_RECIPE` 过滤：

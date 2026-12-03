@@ -258,14 +258,14 @@ fn classify(old: Option<&Beacon>, new: &Beacon) -> Change {
 /// One entry an island hands the master: a player's new transmitter state.
 #[derive(Debug, Clone)]
 pub(crate) struct Report {
-    id: PlayerId,
-    beacon: Beacon,
+    id: i32,
+    beacon: Option<Beacon>,
     loud: bool,
 }
 
 #[derive(Debug, Clone)]
 struct Entry {
-    id: PlayerId,
+    id: i32,
     /// 最后一次响亮变化时板的戳。
     ///
     /// The board stamp of the last loud change.
@@ -299,7 +299,7 @@ pub(crate) struct WaypointBoard {
 }
 
 impl WaypointBoard {
-    fn find(&self, id: PlayerId) -> Result<usize, usize> {
+    fn find(&self, id: i32) -> Result<usize, usize> {
         self.entries.binary_search_by_key(&id, |entry| entry.id)
     }
 
@@ -310,7 +310,7 @@ impl WaypointBoard {
     pub(crate) fn apply(&mut self, reports: Vec<Report>, now: u64) {
         // 新来的（或者从墓碑回来的）一律算响亮。
         // A newcomer (or one back from a tombstone) is always loud.
-        let live = |board: &Self, id: PlayerId| {
+        let live = |board: &Self, id: i32| {
             board
                 .find(id)
                 .is_ok_and(|index| board.entries[index].beacon.is_some())
@@ -329,14 +329,17 @@ impl WaypointBoard {
                     if report.loud || entry.beacon.is_none() {
                         entry.version = version;
                     }
-                    entry.beacon = Some(report.beacon);
+                    entry.beacon = report.beacon;
+                    if entry.beacon.is_none() {
+                        entry.gone_at = now;
+                    }
                 }
                 Err(index) => self.entries.insert(
                     index,
                     Entry {
                         id: report.id,
                         version,
-                        beacon: Some(report.beacon),
+                        beacon: report.beacon,
                         gone_at: 0,
                     },
                 ),
@@ -349,7 +352,7 @@ impl WaypointBoard {
     ///
     /// A player left (disconnected, went to the credits): the entry becomes a
     /// tombstone and receivers disconnect from it.
-    pub(crate) fn remove(&mut self, id: PlayerId, now: u64) {
+    pub(crate) fn remove(&mut self, id: i32, now: u64) {
         if let Ok(index) = self.find(id)
             && self.entries[index].beacon.is_some()
         {
@@ -372,7 +375,7 @@ impl WaypointBoard {
     ///
     /// This player's current transmitter state (`None` for a tombstone or absence).
     #[cfg(test)]
-    fn beacon(&self, id: PlayerId) -> Option<&Beacon> {
+    fn beacon(&self, id: i32) -> Option<&Beacon> {
         self.find(id)
             .ok()
             .and_then(|index| self.entries[index].beacon.as_ref())
@@ -670,10 +673,11 @@ pub(crate) struct WaypointState {
     ///
     /// The transmitter state last reported to the master.
     reported: Option<Beacon>,
+    command_tracked: bool,
     /// 作为接收方的连接，按发射方编号。
     ///
     /// The receiver's connections, by transmitter.
-    connections: BTreeMap<PlayerId, Connection>,
+    connections: BTreeMap<i32, Connection>,
     /// 上次全量重算时的接收方状态。
     ///
     /// The receiver state at the last full pass.
@@ -716,13 +720,14 @@ impl WaypointState {
     pub(crate) fn leave(&mut self, links: &mut Links, id: PlayerId) {
         self.disconnect_all(links, id);
         self.reported = None;
+        self.command_tracked = false;
         self.last = None;
     }
 
     /// 测试用：这名玩家作为接收方连着哪些发射方。
     #[cfg(test)]
     pub(crate) fn connected(&self) -> Vec<PlayerId> {
-        self.connections.keys().copied().collect()
+        self.connections.keys().copied().map(PlayerId).collect()
     }
 }
 
@@ -745,7 +750,8 @@ fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool) -> Beacon {
         dim: player.dim,
         position: player.position(),
         transmit_range,
-        transmitting: transmit_range > 0.0 && receive_range > 0.0,
+        transmitting: (transmit_range > 0.0 && receive_range > 0.0)
+            || player.waypoints.command_tracked,
         spectator: player.game_mode == GameMode::Spectator,
         // 官方 `firstTick` 在实体第一次 tick 完才清；进服那一刻玩家段已经数过一次。
         // Vanilla clears `firstTick` after the entity's first tick; the join
@@ -758,11 +764,176 @@ fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool) -> Beacon {
     }
 }
 
+fn mob_icon(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Icon {
+    mob.passthrough
+        .iter()
+        .find(|(k, _)| k == "locator_bar_icon")
+        .map(|(_, tag)| read_icon(tag))
+        .unwrap_or_default()
+}
+
+fn mob_beacon(
+    entities: &mc_bamboo_blocks::entity::EntityStore,
+    uid: i32,
+    dim: DimId,
+    scoreboard: &Scoreboard,
+) -> Option<Beacon> {
+    use mc_bamboo_blocks::entity::KindState;
+    let row = entities.row_at(entities.row_of(uid)?)?;
+    let KindState::Mob(mob) = &row.state.kind else {
+        return None;
+    };
+    if row.public.removed {
+        return None;
+    }
+    let uuid = Uuid::from_bytes(mob.uuid);
+    let mut icon = mob_icon(mob);
+    if icon.color.is_none() && scoreboard.team_count() != 0 {
+        icon.color = scoreboard.team_color_of(&uuid.to_string()).map(team_rgb);
+    }
+    Some(Beacon {
+        uuid,
+        dim,
+        position: row.public.position,
+        transmit_range: mob.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE),
+        transmitting: true,
+        spectator: false,
+        ready: !row.state.first_tick,
+        icon,
+    })
+}
+
+/// 返回本维度已登记的发射方。 / Collect the registered transmitters in this level.
+pub(crate) fn transmitters(
+    region: &Region,
+) -> Vec<(crate::command::source::Entity, Vec3, Option<i32>)> {
+    use crate::command::source::Entity;
+    let mut list = Vec::new();
+    for p in region.players.values().filter(|p| p.dim == region.dim) {
+        let beacon = beacon_of(p, &region.global.scoreboard, false);
+        if beacon.transmitting {
+            list.push((Entity::Player(p.id), p.position(), p.waypoints.icon.color));
+        }
+    }
+    for &uid in region.mob_waypoints.keys() {
+        if let Some(row) = region
+            .entities
+            .row_of(uid)
+            .and_then(|i| region.entities.row_at(i))
+            && let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind
+            && !row.public.removed
+        {
+            list.push((Entity::World(uid), row.public.position, mob_icon(mob).color));
+        }
+    }
+    list
+}
+
+/// 在所借的岛上撤销连接、修改图标，再立即建立连接。
+///
+/// Disconnect, change the icon, and reconnect while the affected islands are lent.
+pub(crate) fn modify(
+    global: &mut crate::global::Global,
+    world: &mut crate::command::CommandWorld<'_>,
+    target: crate::command::source::Entity,
+    change: impl FnOnce(&mut Icon),
+) -> bool {
+    use crate::command::source::Entity;
+    let uid = match target {
+        Entity::Player(id) => id.0,
+        Entity::World(uid) => uid,
+    };
+    let owner = world.region_of(target);
+    if matches!(target, Entity::World(_))
+        && owner
+            .entities
+            .public_at(uid)
+            .and_then(|p| p.kind.mob_type())
+            .is_none()
+    {
+        return false;
+    }
+    let level = world.dim;
+    let region = &mut **world;
+    for p in region.players.values_mut().filter(|p| p.dim == level) {
+        apply(
+            &mut p.waypoints.connections,
+            &mut region.links,
+            p.id,
+            uid,
+            Step::Untrack,
+        );
+    }
+    let owner = world.region_of(target);
+    let beacon = match target {
+        Entity::Player(id) => {
+            let Some(player) = owner.players.get_mut(&id) else {
+                return false;
+            };
+            change(&mut player.waypoints.icon);
+            player.waypoints.command_tracked =
+                player.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE) <= 0.0
+                    || player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE) <= 0.0;
+            let beacon = beacon_of(
+                player,
+                &owner.global.scoreboard,
+                owner.global.scoreboard.team_count() > 0,
+            );
+            player.waypoints.reported = Some(beacon.clone());
+            beacon
+        }
+        Entity::World(uid) => {
+            owner.entities.with_mut(uid, |entity| {
+                if let Some(mob) = entity.kind.mob_mut() {
+                    let mut icon = mob_icon(mob);
+                    change(&mut icon);
+                    mob.passthrough.retain(|(k, _)| k != "locator_bar_icon");
+                    if let Some(tag) = icon.save() {
+                        mob.passthrough.push(("locator_bar_icon".to_owned(), tag));
+                    }
+                }
+            });
+            let Some(beacon) =
+                mob_beacon(&owner.entities, uid, owner.dim, &owner.global.scoreboard)
+            else {
+                return false;
+            };
+            owner.mob_waypoints.insert(uid, beacon.clone());
+            beacon
+        }
+    };
+    global.apply_waypoints(vec![Report {
+        id: uid,
+        beacon: Some(beacon.clone()),
+        loud: true,
+    }]);
+    let snapshot = global.waypoint_board();
+    for dim in DimId::ALL {
+        if let Some(region) = world.region_mut(dim) {
+            region.global.waypoints = Arc::clone(&snapshot);
+        }
+    }
+    let region = &mut **world;
+    if region.global.rules.bool(gamerules::LOCATOR_BAR) {
+        for p in region.players.values_mut().filter(|p| p.dim == level) {
+            let receiver = Receiver::of(p);
+            evaluate(
+                &mut p.waypoints.connections,
+                &mut region.links,
+                &receiver,
+                uid,
+                Some(&beacon),
+            );
+        }
+    }
+    true
+}
+
 fn apply(
-    connections: &mut BTreeMap<PlayerId, Connection>,
+    connections: &mut BTreeMap<i32, Connection>,
     links: &mut Links,
     receiver: PlayerId,
-    transmitter: PlayerId,
+    transmitter: i32,
     step: Step,
 ) {
     match step {
@@ -784,13 +955,13 @@ fn apply(
 }
 
 fn evaluate(
-    connections: &mut BTreeMap<PlayerId, Connection>,
+    connections: &mut BTreeMap<i32, Connection>,
     links: &mut Links,
     receiver: &Receiver,
-    transmitter: PlayerId,
+    transmitter: i32,
     source: Option<&Beacon>,
 ) {
-    if transmitter == receiver.id {
+    if transmitter == receiver.id.0 {
         return;
     }
     let decided = step(connections.get(&transmitter), source, receiver);
@@ -811,6 +982,29 @@ fn evaluate(
 /// island, so several islands send exactly the bytes one island would (a tick
 /// nobody can notice).
 pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
+    if !region.mob_waypoints.is_empty() {
+        region.mob_waypoints.retain(|&uid, previous| {
+            let beacon = mob_beacon(&region.entities, uid, region.dim, &region.global.scoreboard);
+            let Some(beacon) = beacon else {
+                reports.push(Report {
+                    id: uid,
+                    beacon: None,
+                    loud: true,
+                });
+                return false;
+            };
+            let change = classify(Some(previous), &beacon);
+            if change != Change::None {
+                reports.push(Report {
+                    id: uid,
+                    beacon: Some(beacon.clone()),
+                    loud: change == Change::Loud,
+                });
+                *previous = beacon;
+            }
+            true
+        });
+    }
     let Region {
         players,
         links,
@@ -834,8 +1028,8 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
                 .as_ref()
                 .is_some_and(|old| old.ready && !beacon.ready);
             reports.push(Report {
-                id: player.id,
-                beacon: beacon.clone(),
+                id: player.id.0,
+                beacon: Some(beacon.clone()),
                 loud: change == Change::Loud,
             });
             player.waypoints.reported = Some(beacon);
@@ -918,7 +1112,7 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
 /// a connected transmitter no longer on it (its tombstone already cleared) is
 /// disconnected too.
 fn full_pass(
-    connections: &mut BTreeMap<PlayerId, Connection>,
+    connections: &mut BTreeMap<i32, Connection>,
     links: &mut Links,
     receiver: &Receiver,
     board: &WaypointBoard,
@@ -932,7 +1126,7 @@ fn full_pass(
             entry.beacon.as_ref(),
         );
     }
-    let stale: Vec<PlayerId> = connections
+    let stale: Vec<i32> = connections
         .keys()
         .copied()
         .filter(|id| board.find(*id).is_err())
@@ -1189,11 +1383,11 @@ mod tests {
     #[test]
     fn the_board_versions_loud_changes_and_keeps_tombstones_for_a_while() {
         let mut board = WaypointBoard::default();
-        let id = PlayerId(9);
+        let id = 9;
         board.apply(
             vec![Report {
                 id,
-                beacon: beacon(0.0, 0.0, 0.0),
+                beacon: Some(beacon(0.0, 0.0, 0.0)),
                 loud: true,
             }],
             10,
@@ -1203,10 +1397,10 @@ mod tests {
         board.apply(
             vec![Report {
                 id,
-                beacon: Beacon {
+                beacon: Some(Beacon {
                     spectator: true,
                     ..beacon(0.0, 0.0, 0.0)
-                },
+                }),
                 loud: false,
             }],
             11,

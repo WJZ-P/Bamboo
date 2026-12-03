@@ -372,6 +372,7 @@ pub(crate) struct Region {
     ///
     /// Falling blocks and primed TNT. The world thread owns them; see `docs/folia.md`.
     pub(crate) entities: Entities,
+    pub(crate) mob_waypoints: BTreeMap<i32, crate::waypoints::Beacon>,
     /// 这些实体和玩家之间的配对。
     ///
     /// Pairing between those entities and players.
@@ -662,6 +663,7 @@ impl Region {
             loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
             sound_seed_generator: LevelRandom::new(unique_seed()),
             entities: Entities::default(),
+            mob_waypoints: BTreeMap::new(),
             entity_tracking: EntityTracking::default(),
             wither_boss_bars: Default::default(),
             dragon_fight: None,

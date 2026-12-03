@@ -42,10 +42,13 @@ mod datapack;
 pub(crate) mod datapack_suggestions;
 mod dialog;
 mod posteffect;
+mod waypoint;
 #[cfg(feature = "oracle-samples")]
 pub use dialog::replay_dialog_command;
 #[cfg(feature = "oracle-samples")]
 pub use posteffect::replay_post_effects;
+#[cfg(feature = "oracle-samples")]
+pub use waypoint::replay_waypoints;
 mod effect;
 mod effects;
 mod enchant;
@@ -950,6 +953,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Operation
         | ArgumentType::DisplaySlot
         | ArgumentType::Style
+        | ArgumentType::HexColor
         | ArgumentType::TeamColor
         | ArgumentType::CompoundTag
         | ArgumentType::Swizzle

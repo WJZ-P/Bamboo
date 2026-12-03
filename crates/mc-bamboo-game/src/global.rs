@@ -1008,6 +1008,10 @@ impl Global {
         self.server_ticks
     }
 
+    pub(crate) fn waypoint_board(&self) -> Arc<crate::waypoints::WaypointBoard> {
+        Arc::clone(&self.waypoints)
+    }
+
     /// 并进一个岛交回的定位栏报告。
     ///
     /// Fold in the locator bar report an island handed back.
@@ -1022,7 +1026,7 @@ impl Global {
     /// players drop their connection to him next tick.
     pub(crate) fn remove_waypoint(&mut self, player: PlayerId) {
         let now = u64::try_from(self.server_ticks).unwrap_or(0);
-        Arc::make_mut(&mut self.waypoints).remove(player, now);
+        Arc::make_mut(&mut self.waypoints).remove(player.0, now);
     }
 
     /// 官方 `MinecraftServer.tickChildren`：`tickCount % 20 == 0` 时给所有人发一次

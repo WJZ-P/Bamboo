@@ -671,6 +671,7 @@ public final class ExecuteOracle {
                 // The three-dimension cases (`DimensionCommandCases`), as `dimension_case`
                 // lines.
                 DimensionCommandCases.run(out, official);
+                WaypointCommandCases.run(out, official);
                 PostEffectCases.run(out, official);
                 DialogCases.run(out, official);
             }

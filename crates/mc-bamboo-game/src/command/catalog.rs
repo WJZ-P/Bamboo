@@ -163,6 +163,7 @@ pub(crate) fn build() -> Commands {
     let clear = builder.literal(dialog, "clear", 0);
     let targets = builder.argument(clear, "targets", players_argument(), 0);
     builder.run_island(targets, super::dialog::run);
+    register_waypoint(&mut builder, root);
     register_posteffect(&mut builder, root);
     register_stopsound(&mut builder, root);
     register_stopwatch(&mut builder, root);
@@ -769,6 +770,33 @@ fn register_particle(builder: &mut Builder, root: usize) {
         builder.run_island(branch, action);
         let viewers = builder.argument(branch, "viewers", players_argument(), 0);
         builder.run_island(viewers, action);
+    }
+}
+
+fn register_waypoint(builder: &mut Builder, root: usize) {
+    let cmd = builder.literal(root, "waypoint", permission::GAMEMASTERS);
+    let list = builder.literal(cmd, "list", 0);
+    builder.run(list, super::waypoint::list);
+    let modify = builder.literal(cmd, "modify", 0);
+    let target = builder.argument(modify, "waypoint", entity_argument(), 0);
+    let color = builder.literal(target, "color", 0);
+    let named = builder.argument(color, "color", ArgumentType::TeamColor, 0);
+    let hex = builder.literal(color, "hex", 0);
+    let rgb = builder.argument(hex, "color", ArgumentType::HexColor, 0);
+    let reset = builder.literal(color, "reset", 0);
+    for node in [named, rgb, reset] {
+        builder.run(node, |g, w, id, p| {
+            super::waypoint::modify(g, w, id, p, false)
+        });
+    }
+    let style = builder.literal(target, "style", 0);
+    let reset = builder.literal(style, "reset", 0);
+    let set = builder.literal(style, "set", 0);
+    let name = builder.argument(set, "style", ArgumentType::ResourceLocation, 0);
+    for node in [reset, name] {
+        builder.run(node, |g, w, id, p| {
+            super::waypoint::modify(g, w, id, p, true)
+        });
     }
 }
 
