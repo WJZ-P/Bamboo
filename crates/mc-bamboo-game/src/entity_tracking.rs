@@ -3595,7 +3595,7 @@ fn event_packet(
 /// (`interaction::send_sound`, the block-sound path). Events keep their order.
 /// They used to reach every player on the island, so distant players got them
 /// and, with several islands, the recipients depended on the partition.
-fn send_mob_events(
+pub(crate) fn send_mob_events(
     region: &mut Region,
     events: &[(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>)],
 ) {

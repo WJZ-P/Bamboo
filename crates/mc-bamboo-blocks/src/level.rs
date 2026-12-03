@@ -3184,6 +3184,16 @@ impl ExplosionStyle {
 /// The non-block results of one action, handed to the caller for delivery.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    /// 骑乘移动中的实体事件，保留与乘客摔落的相对顺序。
+    /// Entity events in emission order, interleaved with passenger falls.
+    RidingEvents((EntityUid, Vec<crate::entity::mob::MobEvent>)),
+    /// 骑手的摔落。 / A player's fall propagated from their mount.
+    PassengerFall {
+        target: EntityUid,
+        distance: f64,
+        multiplier: f32,
+        kind: crate::entity::mob::DamageKind,
+    },
     /// 激活铁轨要求游戏层执行矿车命令。 / An activator rail requests a cart command.
     RunMinecartCommand(crate::entity::minecart::CommandActivation),
     /// 末地的一颗末影水晶被打掉（`EndCrystal.onDestroyedBy` → `EnderDragonFight.onCrystalDestroyed`），

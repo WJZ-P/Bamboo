@@ -224,7 +224,19 @@ pub(crate) fn hurt_player(
     amount: f32,
     random: &mut Option<JavaRandom>,
 ) -> bool {
+    hurt_player_with_health_sync(region, id, source, amount, random, false)
+}
+
+pub(crate) fn hurt_player_with_health_sync(
+    region: &mut Region,
+    id: PlayerId,
+    source: DamageSource,
+    amount: f32,
+    random: &mut Option<JavaRandom>,
+    defer_health: bool,
+) -> bool {
     let mut parts = region.hurt_parts();
+    parts.defer_health = defer_health;
     let (hurt, drops) = hurt_player_in(&mut parts, id, source, amount, random);
     let infested = std::mem::take(&mut parts.infested);
     if let Some(drops) = drops {

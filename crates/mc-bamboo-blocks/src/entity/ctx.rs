@@ -1319,6 +1319,15 @@ pub struct LandFacts {
 /// `Spawn`、`Remove`、`ScheduleTick`、`Depart`。这次不实现。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// 骑乘移动中本实体刚产生的事件。 / Events produced by this entity during mounted movement.
+    RidingEvents(Vec<super::mob::MobEvent>),
+    /// 乘客按自身的摔落规则结算。 / Apply each passenger's own fall rules.
+    PassengerFall {
+        target: EntityUid,
+        distance: f64,
+        multiplier: f32,
+        kind: super::mob::DamageKind,
+    },
     /// `AbstractBoat.tickBubbleColumn` 的气泡柱冲量：广播实体事件（71/72），
     /// down 方向还要 `ejectPassengers()`，把甩下来的乘客交给游戏层。
     ///
@@ -2639,6 +2648,17 @@ impl Command {
 /// 改发出者，没有任何回写补丁。
 pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
     match command {
+        Command::RidingEvents(events) => {
+            world.push_effect(crate::Effect::RidingEvents((me.id, events)))
+        }
+        Command::PassengerFall {
+            target,
+            distance,
+            multiplier,
+            kind,
+        } => {
+            world.cause_passenger_fall(target, distance, multiplier, kind);
+        }
         Command::BoatBubbleEvent { event, ejected } => {
             world.push_effect(crate::Effect::BoatBubbleEvent {
                 entity: me.id,

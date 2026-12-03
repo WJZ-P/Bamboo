@@ -91,6 +91,8 @@ struct Case {
     #[serde(rename = "glideHealthBits")]
     glide_health_bits: Option<i32>,
     landing: Option<Landing>,
+    mount: Option<String>,
+    distance: Option<u8>,
     /// 碰方块场景（`inside_`）每一步之后的方块状态、计划刻和信号。
     #[serde(default)]
     inside: Option<Inside>,
@@ -263,7 +265,19 @@ impl Report {
                 .map(replay_packet)
                 .collect::<Result<Vec<_>, _>>()?,
         };
-        let report = if case.steps.is_some() {
+        let report = if let Some(mount) = &case.mount {
+            let kind = match mount.as_str() {
+                "horse" => mc_bamboo_blocks::entity::mob::MobType::Horse,
+                "llama" => mc_bamboo_blocks::entity::mob::MobType::Llama,
+                "pig" => mc_bamboo_blocks::entity::mob::MobType::Pig,
+                _ => return Err(format!("unknown mount {mount}")),
+            };
+            mc_bamboo_game::replay_mounted_fall(
+                &sample,
+                kind,
+                case.distance.ok_or("missing fall distance")?,
+            )
+        } else if case.steps.is_some() {
             replay_steps(&sample)
         } else if case.inside.is_some() {
             replay_inside(&sample)

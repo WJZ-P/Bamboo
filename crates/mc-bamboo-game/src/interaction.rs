@@ -1168,6 +1168,23 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::EnderPearlTeleport { target, position } => {
                 crate::ender_pearl::teleport(region, target, position);
             }
+            Effect::RidingEvents(ref events) => {
+                crate::entity_tracking::send_mob_events(region, std::slice::from_ref(events))
+            }
+            Effect::PassengerFall {
+                target,
+                distance,
+                multiplier,
+                kind,
+            } => {
+                crate::player_environment::cause_fall_damage(
+                    region,
+                    PlayerId(target),
+                    distance,
+                    multiplier,
+                    kind,
+                );
+            }
             Effect::HurtPlayer {
                 target,
                 source,

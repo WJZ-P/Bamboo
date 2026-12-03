@@ -260,7 +260,7 @@ fn play_block_fall_sound(me: &Entity, mob: &mut Mob, state: BlockState) {
 }
 
 /// `LivingEntity.causeFallDamage`。
-fn cause_fall_damage(
+pub(crate) fn cause_fall_damage(
     me: &mut Entity,
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
@@ -269,9 +269,9 @@ fn cause_fall_damage(
     kind: DamageKind,
 ) -> bool {
     use mc_bamboo_data::registries::attribute;
+    let ordered = !mob.passengers.is_empty() || me.vehicle.is_some();
+    let first = mob.events.len();
     if mob.mob_type.is_equine() {
-        // 马科覆写的 `causeFallDamage` 先播落地声，伤害结算相同。
-        // The equine override plays its landing sound first; damage is unchanged.
         super::equine::land_sound(me, mob, distance);
     }
     // `Breeze.causeFallDamage`：摔落超过 3 格先放 `BREEZE_LAND`（固定音量 / 音高），
@@ -283,7 +283,11 @@ fn cause_fall_damage(
         living::play_sound(me, mob, "minecraft:entity.breeze.land", 1.0, 1.0);
     }
     if mob.mob_type.fall_damage_immune() {
+        flush_riding_events(me, mob, ctx, first, ordered);
         return false;
+    }
+    if !mob.mob_type.is_equine() {
+        propagate_fall(me, mob, ctx, distance, multiplier, kind);
     }
     let power = distance + 1.0e-6 - mob.attributes.value(attribute::SAFE_FALL_DISTANCE);
     let mut damage = mth::floor(
@@ -300,15 +304,58 @@ fn cause_fall_damage(
         damage -= 5;
     }
     if damage > 0 {
-        play_fall_sound(me, mob, damage > 4);
-        let pos = landing::on_pos_legacy(me.position, None, |_| BlockState(blocks::AIR));
-        play_block_fall_sound(me, mob, ctx.blocks().block_state(pos));
-        living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);
+        let pos = me.on_pos(ctx.blocks(), 0.2);
+        if mob.mob_type.is_equine() {
+            if !mob.mob_type.is_llama() || distance >= 6.0 {
+                living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);
+                flush_riding_events(me, mob, ctx, first, ordered);
+                propagate_fall(me, mob, ctx, distance, multiplier, kind);
+            }
+            play_block_fall_sound(me, mob, ctx.blocks().block_state(pos));
+        } else {
+            play_fall_sound(me, mob, damage > 4);
+            play_block_fall_sound(me, mob, ctx.blocks().block_state(pos));
+            living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);
+        }
     }
+    flush_riding_events(me, mob, ctx, first, ordered);
     if mob.mob_type == super::MobType::Creeper {
         super::creeper::after_fall(mob, distance);
     }
     damage > 0
+}
+
+fn flush_riding_events(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    first: usize,
+    ordered: bool,
+) {
+    if ordered && mob.events.len() > first {
+        ctx.emit(Command::RidingEvents(mob.events.split_off(first)), me);
+    }
+}
+
+fn propagate_fall(
+    me: &mut Entity,
+    mob: &Mob,
+    ctx: &mut dyn EntityCtx,
+    distance: f64,
+    multiplier: f32,
+    kind: DamageKind,
+) {
+    for &target in &mob.passengers {
+        ctx.emit(
+            Command::PassengerFall {
+                target,
+                distance,
+                multiplier,
+                kind,
+            },
+            me,
+        );
+    }
 }
 
 /// `restituteMovementAfterCollisions`：生物拿方块的整份弹性，弹性属性默认是 0。

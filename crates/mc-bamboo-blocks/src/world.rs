@@ -4529,6 +4529,31 @@ impl<'a> World<'a> {
         hurt
     }
 
+    /// 让乘客执行自身的摔落规则，玩家效果由岛按命令顺序分发。
+    /// Applies the passenger's fall rules, leaving player effects to the island in command order.
+    pub fn cause_passenger_fall(
+        &mut self,
+        target: EntityUid,
+        distance: f64,
+        multiplier: f32,
+        kind: crate::entity::mob::DamageKind,
+    ) {
+        if self.level.player_view(target).is_some() {
+            self.push_effect(Effect::PassengerFall {
+                target,
+                distance,
+                multiplier,
+                kind,
+            });
+        } else {
+            self.run_on_mob(target, |me, mob, ctx| {
+                crate::entity::mob::motion::cause_fall_damage(
+                    me, mob, ctx, distance, multiplier, kind,
+                )
+            });
+        }
+    }
+
     /// 对表里一头生物跑一段带实体上下文的逻辑（龙战回调这类从外面来的调用）：取出来、
     /// 用精确上下文跑、放回去。不是生物或者找不到时返回 `None`。
     ///
@@ -6260,6 +6285,8 @@ mod tests {
                 | Effect::ConduitChanged { .. }
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
+                | Effect::RidingEvents(_)
+                | Effect::PassengerFall { .. }
                 | Effect::HurtPlayer { .. }
                 | Effect::IgnitePlayer { .. }
                 | Effect::DestroyProgress { .. }

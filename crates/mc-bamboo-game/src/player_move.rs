@@ -1644,6 +1644,7 @@ enum ReplayMode {
     Steps,
     /// 落地场景：抓包，结束时补发血量和方块变化。值是 `fallDamage` 规则。
     Landing(bool),
+    MountedFall(entity::mob::MobType, u8),
     /// 碰方块场景：同样抓包；服务端刻先跑到期的计划刻、广播方块变化，每一步记下观察。
     Inside,
 }
@@ -1667,6 +1668,16 @@ pub fn replay_movement(sample: &MoveReplay) -> MoveReplayReport {
 /// Replays a landing scene and captures packets received by the falling player and observer.
 pub fn replay_landing(sample: &MoveReplay, fall_damage: bool) -> MoveReplayReport {
     replay_moves(sample, ReplayMode::Landing(fall_damage))
+}
+
+/// 重放载具与乘客的落地，记录两名玩家收到的包。
+/// Replays a mount and rider landing and captures both recipients.
+pub fn replay_mounted_fall(
+    sample: &MoveReplay,
+    kind: entity::mob::MobType,
+    distance: u8,
+) -> MoveReplayReport {
+    replay_moves(sample, ReplayMode::MountedFall(kind, distance))
 }
 
 /// 重放脚步场景，逐步读附近感测体的真实候选和两条连接上的包。
@@ -1706,7 +1717,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     let landing_fall_damage = match mode {
         ReplayMode::Plain => None,
         ReplayMode::Landing(fall_damage) => Some(fall_damage),
-        ReplayMode::Inside | ReplayMode::Steps => Some(true),
+        ReplayMode::Inside | ReplayMode::Steps | ReplayMode::MountedFall(_, _) => Some(true),
     };
     let mut inside = (mode == ReplayMode::Inside).then(MoveInsideReport::default);
     let mut region = Region::new(8, 20, false);
@@ -1791,6 +1802,21 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         observer_sink
     });
 
+    if let ReplayMode::MountedFall(kind, distance) = mode {
+        region.use_entity_ids(mc_bamboo_blocks::EntityIds::starting_at(3));
+        let mut vehicle = entity::Entity::by_mob_type(kind, Vec3::new(0.5, 80.0, 0.5));
+        vehicle.with_mob(|_, mob| {
+            mob.invulnerable = true;
+            mob.passengers.push(id.0);
+        });
+        let vehicle = region.entities.spawn(vehicle);
+        region.players.get_mut(&id).expect("rider").riding.vehicle = Some(vehicle);
+        let (mut level, ticks) = region.entity_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.cause_passenger_fall(vehicle, distance.into(), 1.0, entity::mob::DamageKind::Fall);
+        let effects = world.into_effects();
+        crate::interaction::send_effects(&mut region, None, &effects);
+    }
     let sensor = BlockPos::new(3, 80, 2);
     let mut steps = Vec::new();
     if mode == ReplayMode::Steps {

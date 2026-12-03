@@ -182,6 +182,14 @@ public final class MovementOracle {
             out.write("}\n");
             int count = 0;
             count += fixed(official, out);
+            for (String mount : List.of("horse", "llama", "pig")) {
+                for (int distance : List.of(1, 5, 12)) {
+                    play(official, out, "landing_mount_" + mount + "_" + distance, GameType.SURVIVAL,
+                            false, false, false, true, new Vec3(0.5, 81.6, 0.5), false,
+                            List.of(new Placed(new BlockPos(0, 79, 0), Blocks.STONE.defaultBlockState())), List.of());
+                    count++;
+                }
+            }
             count += supportBlocks(official, out);
             count += footsteps(official, out);
             count += inside(official, out);
@@ -762,6 +770,26 @@ public final class MovementOracle {
         setInt(listener, "tickCount", 1);
         setInt(listener, "clientLoadedTimeoutTimer", loaded ? 0 : 60);
         listener.resetPosition();
+        String mount = null;
+        int mountFall = 0;
+        if (name.startsWith("landing_mount_")) {
+            String[] parts = name.split("_");
+            mount = parts[2];
+            mountFall = Integer.parseInt(parts[3]);
+            var type = switch (mount) {
+                case "horse" -> net.minecraft.world.entity.EntityTypes.HORSE;
+                case "llama" -> net.minecraft.world.entity.EntityTypes.LLAMA;
+                case "pig" -> net.minecraft.world.entity.EntityTypes.PIG;
+                default -> throw new IllegalArgumentException(mount);
+            };
+            var vehicle = type.create(level, net.minecraft.world.entity.EntitySpawnReason.EVENT);
+            vehicle.snapTo(0.5, 80.0, 0.5, 0.0F, 0.0F);
+            vehicle.setId(3);
+            vehicle.setPermanentlyInvulnerable(true);
+            put(Entity.class, vehicle, "passengers", com.google.common.collect.ImmutableList.of(player));
+            put(Entity.class, player, "vehicle", vehicle);
+            vehicle.causeFallDamage(mountFall, 1.0F, vehicle.damageSources().fall());
+        }
         List<String> stepRows = new ArrayList<>();
         if (steps) {
             player.getRandom().setSeed(7351);
@@ -829,6 +857,9 @@ public final class MovementOracle {
         line.append(",\"zBits\":").append(Double.doubleToRawLongBits(player.getZ()));
         line.append(",\"fallBits\":").append(Double.doubleToRawLongBits(player.fallDistance));
         line.append(",\"fallFlying\":").append(player.isFallFlying());
+        if (mount != null) {
+            line.append(",\"mount\":").append(quote(mount)).append(",\"distance\":").append(mountFall);
+        }
         if (packets.stream().anyMatch(step -> "startGlide".equals(step.kind))) {
             line.append(",\"glideHealthBits\":").append(Float.floatToRawIntBits(player.getHealth()));
         }

@@ -815,6 +815,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
+        Effect::RidingEvents(_) => 61,
+        Effect::PassengerFall { .. } => 62,
         Effect::HurtPlayer { .. } => 20,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
@@ -859,6 +861,20 @@ fn hash_effect(effect: &Effect) -> u64 {
     };
     tag.hash(&mut hasher);
     match *effect {
+        Effect::RidingEvents(ref batch) => {
+            format!("{batch:?}").hash(&mut hasher);
+        }
+        Effect::PassengerFall {
+            target,
+            distance,
+            multiplier,
+            kind,
+        } => {
+            target.hash(&mut hasher);
+            distance.to_bits().hash(&mut hasher);
+            multiplier.to_bits().hash(&mut hasher);
+            kind.hash(&mut hasher);
+        }
         Effect::PlayerShoulder { player, ref tag } => {
             player.hash(&mut hasher);
             format!("{tag:?}").hash(&mut hasher);
