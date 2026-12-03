@@ -188,8 +188,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 命令行版和桌面版默认把世界存在 `服务器目录/<level-name>/`（`level-name` 默认 `world`），
 用官方 26.3 的 Anvil 布局：`level.dat` / `level.dat_old` / `session.lock`、
 `data/minecraft/*.dat`（游戏规则、世界时钟、流浪商人的 `wandering_trader.dat`、世界生成设置、命令存储等）、`players/data/<uuid>.dat`（含 `.dat_old`）、
-`dimensions/minecraft/overworld/{region,entities,poi}/` 和
-`dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat`。
+三个维度各自的 `dimensions/minecraft/<维度>/{region,entities,poi}/` 和同维度的 `data/minecraft/`。
 `ServerConfig.world_dir` 为 `None` 时不落盘（单元测试、oracle、压测都走这条路）。
 
 方块状态照 26.3 的 `BlockState.CODEC` 写：默认状态写裸注册名，其它状态写
@@ -210,8 +209,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 得到「盘上有哪些区块」的内存集合（写盘时更新）。**带世界目录时所有区块都走同一条异步读
 流水线**：盘上有数据就发异步读、盘上没有时 IO 线程回 `chunk: None`，两种来源的结果都在
 下一刻开头经信箱收回、按距离排序交付；没接世界目录（测试、对拍、压测）仍是当刻同步走
-超平坦模板，停放表命中的写盘途中盒子也是同步快路径。NBT 解析 / 序列化默认在世界线程
-由 `InlineCodec` 内联做，`bamboo.toml` 里 `chunk_worker_threads ≥ 1` 时交给常驻计算池
+超平坦模板，停放表命中的写盘途中盒子也是同步快路径。配置文件里的 `chunk_worker_threads=0` 是自动选择：噪声地形使用计算池，超平坦可以内联。启用计算池时由工作线程执行
 （`Decode` / 每个 `Generate` 阶段 / `Save`；`director_mode = thread`（开计算池时的缺省）还会把
 `Assemble` 的完工组装与生成期刷怪移进池子），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
 一次全量（只写改过的），`ChunkMap.saveChunksEagerly` 每刻最多给 20 个改过的区块
@@ -269,17 +267,15 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   区域都加载一遍并正常存盘。实体和方块实体里的方块状态（下落方块、末影人手上的方块、矿车
   显示方块等）更早就改成了新写法、读时新旧都认；再早存下、之后没再存过的实体文件里可能还有
   旧写法，读到它们不会触发标脏，只在所在区块因为别的原因重存时一起换掉。
-- 不逐次强制刷盘：写盘在 IO 线程异步做，关服才 `sync_all`（Q4）。`kill -9` 崩溃最多丢
+- 不逐次强制刷盘：写盘在 IO 线程异步做，存档栅栏和正常关服时集中刷盘（Q4）。`kill -9` 崩溃最多丢
   最近还没匀速轮到的脏改动和没落完的快照；`/save-off` 期间不写盘也不卸载。
-  方块实体里不存档的运行态（容器开合人数、告示牌编辑中的玩家）改了不标脏；
-  以后接结构、生物群系存档时要补上对应的标脏入口。
+  方块实体里不存档的运行态（容器开合人数、告示牌编辑中的玩家）改了不标脏。
 - 只持久化改动过的（脏）区块。关结构的默认 flat 未改过的区块按模板重建；走多阶段的世界生成的区块
   一律算「改过」而写盘（官方可以丢弃原样生成区块，见世界生成已知限制）。
   `data/minecraft/world_gen_settings.dat` 用官方 `WorldGenSettings.CODEC` 写出这一局的
   种子和维度生成器：flat 写 `minecraft:flat` + 地层（层和超平坦模板一致），噪声世界写
   `minecraft:noise` + `biome_source` / `settings` 注册名；读档时以它为准，空 `level-seed`
-  的随机种子重启后固定。`saved-data` 子命令对拍的是导出的**超平坦默认值常量**；运行时
-  编码的噪声世界形状只验证了 Bamboo 自己读写一致，没单独用官方 codec 复核。
+  的随机种子重启后固定。`saved-data` 用官方 codec 检查超平坦和三种噪声设置，以及三个维度的生成器条目。
 - 玩家数据按官方 `PlayerData` 的键恢复：位置取整到方块（小数部分丢掉、不补发位置包）、
   朝向、游戏模式、物品栏、末影箱、选中槽，以及血量、受伤 / 死亡计时、经验三项、
   饥饿与食物、属性、状态效果、能力、肩上鹦鹉、`RootVehicle` 和末影珍珠。
@@ -287,11 +283,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `runtime_player_data` / `restore_inventory` 写读往返，`player-data` 子命令与官方 codec 对拍。
   位置按所在方块向下取整（负坐标不再挪到相邻方块）。盔甲和副手照官方写在 `equipment`
   复合标签里（`Inventory` 只有 0..35；旧版 Bamboo 写在 `Inventory` 36..40 的装备读档时接回）。
-  Bamboo 没建模的键（床重生点 `respawn`、`recipeBook`、`seenCredits`、
-  `previousPlayerGameType`、`warden_spawn_tracker` 等）读档后跟着玩家，下一次存盘原样写回，
-  但运行时不起作用；`player-data` 对拍目前不比 `equipment`。
+  `respawn`、`recipeBook` 和 `seenCredits` 分别用于重生、配方书和末地片尾；未建模的字段随档保留。
 - `level.dat` 写回运行时的出生点、默认游戏模式、难度（和 `time` / `last_played`），
-  没有运行时状态的字段（`LevelName`、`allowCommands`、数据包和特性列表、
+  没有运行时状态的字段（`LevelName`、`allowCommands`、特性列表、
   服务器品牌、版本历史）照官方保留读进来的值；`world_gen_settings.dat` 读得懂时原样写回，
   `game_rules.dat` 里默认特性没开的规则也原样写回。启动时读回：游戏时间从 `Time` 接着上次存盘的值走，岛的计划刻时钟也从这个值起算，
   所以漏斗、计划刻等和绝对游戏时间比较的逻辑在重启后不用退回 0；
@@ -308,12 +302,11 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `data/minecraft/world_gen_settings.dat` 写官方 `WorldGenSettings.CODEC`
   形状的种子与维度生成器（见上一条），读档时再读回。游戏规则 / 世界边界 /
   世界时钟 / 导出的超平坦默认值常量用官方 codec 对拍（`saved-data` 子命令）。
-  天气、计划事件、自定义 Boss 栏、末影龙战斗这些没建模的
-  saved data 不写文件（官方 `computeIfAbsent` 会自己造默认值）；`/weather` 不写存档。
+  数据包启用列表随 `level.dat` 保存，计划事件写入 `scheduled_events.dat`，末地龙战写在末地目录。天气和自定义 Boss 栏仍不存档。
   流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `dimensions/minecraft/overworld/data/minecraft/raids.dat`（官方按维度存；旧版误写在全局 `data/` 的文件仍能读回）、
   地图的 `data/minecraft/maps/*.dat` 和 `/data` 的 `command_storage.dat` 都已按官方 codec
   写读（见 `save_data.rs` 与「流浪商人」「袭击」「地图」几节）。
-  `chunk_tickets.dat` 写空 `tickets` 列表（无 `/forceload`）。
+  三个维度分别保存边界、袭击和 `chunk_tickets.dat`；`/forceload` 的强加载区块随所在维度恢复。
 - 盘上 `Status` 不是 `minecraft:full` 的区块当成 ProtoChunk 读回：方块层、quart 群系、
   高度图、两层光照、`isLightOn`、结构起点 / 引用、PostProcessing、方块实体、计划刻和
   实体按盘上的内容恢复；Director 把盘上阶段记进记录，只跑它之后的阶段到 `Full`。
@@ -373,10 +366,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 上限触达测试，并修了「panic 后再借出卡死世界线程」与「多岛线程窗口跑分区器」两处必修；
 续作二又修了「W2 借出窗口里判死跑在占位宿主上」（`bury` 开头先 `recall_director()`
 收回真宿主，附复现测试），把占位检查从 `debug_assert!` 改成正式构建也生效的 `assert!`
-并扩到全部 `pub(crate)` 入口；但 W2 混合驱动与岛判死 / 拆合的专门逐刻交错对照仍缺，
-请复核。⑤ 仍是基准 / 实验开关，
-未合入生产配置；没有联机、生产节拍、长局的对照。逐字节、性能表与完整疑点见
-`docs/performance-optimizations.md` §36 与本分支汇报。）
+并扩到全部 `pub(crate)` 入口；但 W2 混合驱动与岛判死 / 拆合的专门逐刻交错对照仍缺。
+  生产配置已接入 `director_mode`，有计算池时缺省为 `thread`。历史测量见 `docs/performance-optimizations.md` §36。）
 
 ### 岛与世界生成运行时的已知限制（分支 `cb-crash`）
 
