@@ -249,6 +249,7 @@ fn falling_after_a_wind_charge_lift_awards_who_needs_rockets() {
         is_small: true,
         play_sound: true,
         source_type: Some(entity_type::WIND_CHARGE),
+        style: mc_bamboo_blocks::ExplosionStyle::WindCharge,
     }]);
     fixture.move_to(Vec3::new(0.5, ground + 7.5, 0.5));
     assert!(
@@ -272,6 +273,7 @@ fn falling_after_a_tnt_blast_does_not_count() {
         is_small: false,
         play_sound: true,
         source_type: Some(entity_type::TNT),
+        style: mc_bamboo_blocks::ExplosionStyle::Default,
     }]);
     fixture.move_to(Vec3::new(0.5, ground + 9.0, 0.5));
     fixture.player().motion.fall_distance = 0.25;

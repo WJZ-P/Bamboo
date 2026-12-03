@@ -916,12 +916,16 @@ pub fn interact(
 
 /// `SulfurCube.tick`：先 `tickFuse()`，再 `primeWhenOnPoweredPosition()`，
 /// 最后才是父类 tick（父类那一段已经在 `living::tick_mob` 里）。
-/// `tickFuse` 把 fuse 从 120 减到 0，归零那一刻 `ExplosionInteraction.TNT`
-/// 走 [`Command::ExplodeMob`] 落地，然后 `discard()`。
+/// `tickFuse` 把 fuse 从 120 减到 0，归零那一刻 `dropLeash`、`dead = true`；
+/// `tntExplodes` 开着才爆炸（`mobGriefing ? TNT : NONE`，走
+/// [`Command::ExplodeSulfurCube`] 落地），不论炸没炸都
+/// `triggerOnDeathMobEffects(KILLED)`，然后 `discard()`。
 ///
 /// `SulfurCube.tick`: `tickFuse()` then `primeWhenOnPoweredPosition()` ahead of
-/// the parent tick (which `living::tick_mob` runs). At fuse zero it emits a TNT
-/// interaction explosion and discards itself.
+/// the parent tick (which `living::tick_mob` runs). At fuse zero it drops its leash and
+/// sets `dead`; only with `tntExplodes` does it explode (`mobGriefing ? TNT : NONE`
+/// through [`Command::ExplodeSulfurCube`]); either way it runs
+/// `triggerOnDeathMobEffects(KILLED)` and discards itself.
 pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn crate::entity::ctx::EntityCtx) {
     use crate::entity::{EntityKind, EntityPublic, ctx::Command};
     let state = &mut mob.sulfur_cube;
@@ -938,33 +942,56 @@ pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn crate::entity::ctx::En
         return;
     };
     if state.fuse == 0 {
-        let center = Vec3::new(me.position.x, me.y_at(0.0625), me.position.z);
-        let radius = data.power;
         state.fuse = -1;
+        super::leash::drop_leash(me, mob, ctx);
         mob.dead = true;
-        let mut whole = me.clone();
-        whole.kind = EntityKind::Mob(Box::new(mob.clone()));
-        let source: Box<EntityPublic> = Box::new(whole.split().public);
-        ctx.emit(
-            Command::ExplodeMob {
-                center,
-                radius,
-                source,
-            },
-            me,
-        );
+        if ctx.blocks().block_game_rules().tnt_explodes {
+            let center = Vec3::new(me.position.x, me.y_at(0.0625), me.position.z);
+            let mut whole = me.clone();
+            whole.kind = EntityKind::Mob(Box::new(mob.clone()));
+            let source: Box<EntityPublic> = Box::new(whole.split().public);
+            ctx.emit(
+                Command::ExplodeSulfurCube {
+                    center,
+                    radius: data.power,
+                    fire: data.causes_fire,
+                    source,
+                },
+                me,
+            );
+        }
+        super::trial_effects::on_mob_removed(me, mob, ctx);
         me.discard();
         return;
     }
-    // `primeWhenOnPoweredPosition`：能爆炸、活着、没点燃，脚下有红石信号就点燃。
+    // `primeWhenOnPoweredPosition`：能爆炸、活着、没点燃，脚下有红石信号就点燃；
+    // `primeTime` 在 `tntExplodes` 关着时什么也不做。
+    // `primeWhenOnPoweredPosition`: prime on a powered position; `primeTime` does nothing
+    // while `tntExplodes` is off.
     if can_explode(mob)
         && ctx
             .blocks()
             .best_own_or_neighbour_signal(me.block_position())
             != 0
+        && ctx.blocks().block_game_rules().tnt_explodes
     {
         prime(me, mob, false);
     }
+}
+
+/// `SulfurCube.mobInteract` 走到点燃那一支的条件：成年、未点燃、能爆炸，手里是打火石或
+/// 火焰弹。游戏层在 `tntExplodes` 关着时用它提示 `block.minecraft.tnt.disabled` 并返回
+/// `PASS`（交互本身读不到游戏规则）。
+///
+/// Whether `SulfurCube.mobInteract` reaches its priming branch: adult, not primed, able to
+/// explode, holding flint and steel or a fire charge. The game layer uses it to show
+/// `block.minecraft.tnt.disabled` and return `PASS` while `tntExplodes` is off.
+pub fn primes_on_use(mob: &Mob, item: i32) -> bool {
+    use mc_bamboo_data::items;
+    mob.mob_type == super::MobType::SulfurCube
+        && !mob.is_baby()
+        && can_explode(mob)
+        && (item == items::FLINT_AND_STEEL || item == items::FIRE_CHARGE)
 }
 
 /// `SulfurCube.canExplode()`：有爆炸数据、活着、还没点燃。
@@ -1004,8 +1031,15 @@ pub fn prime(me: &mut Entity, mob: &mut Mob, short_fuse: bool) {
 
 /// `SulfurCube.hurtServer` 的点燃分支：装了方块且能爆炸、未点燃时，
 /// 火焰 / 着火箭 -> 普通引信，爆炸伤害 -> 短引信。
-pub fn prime_on_hurt(me: &mut Entity, mob: &mut Mob, source: &super::DamageSource) -> bool {
-    if !has_body_item(mob) || !can_explode(mob) {
+pub fn prime_on_hurt(
+    me: &mut Entity,
+    mob: &mut Mob,
+    source: &super::DamageSource,
+    tnt_explodes: bool,
+) -> bool {
+    // `primeTime` 在 `tntExplodes` 关着时直接返回假。
+    // `primeTime` returns false while `tntExplodes` is off.
+    if !has_body_item(mob) || !can_explode(mob) || !tnt_explodes {
         return false;
     }
     if source.kind.is_fire()
@@ -1103,6 +1137,66 @@ mod tests {
         assert!(matching_archetypes(&ItemStack::empty()).is_empty());
         assert!(is_swallowable(&ItemStack::new(items::DIRT, 1)));
         assert!(!is_swallowable(&ItemStack::new(items::DIAMOND, 1)));
+    }
+
+    /// 一只点燃、下一刻引信归零的 TNT 立方体（不动脑子），带盘旋效果；跑两刻后返回
+    /// （石头还在不在、立方体还在不在、这期间的爆炸包样式）。
+    fn fuse_out(tnt_explodes: bool) -> (bool, bool, Vec<crate::ExplosionStyle>) {
+        use crate::{BlockTicks, World, entity::mob::effects::EffectInstance, state::BlockState};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::{blocks, registries::mob_effect};
+        let mut level = crate::testing::TestLevel::new();
+        level.rules.tnt_explodes = tnt_explodes;
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for x in -4..=4 {
+            for z in -4..=4 {
+                world.set_block(
+                    BlockPos::new(x, 63, z),
+                    BlockState(blocks::OBSIDIAN),
+                    crate::world::UPDATE_ALL,
+                );
+            }
+        }
+        let stone = BlockPos::new(1, 64, 0);
+        world.set_block(stone, BlockState(blocks::STONE), crate::world::UPDATE_ALL);
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|_, mob| {
+            mob.no_ai = true;
+            assert!(equip_item(mob, &ItemStack::new(items::TNT, 1)));
+            mob.sulfur_cube.fuse = 1;
+            mob.effects
+                .add(EffectInstance::new(mob_effect::WIND_CHARGED, 200));
+        });
+        let cube = world.spawn_entity(cube);
+        world.drain_effects();
+        let mut styles = Vec::new();
+        for _ in 0..2 {
+            world.tick_entities();
+            for effect in world.drain_effects() {
+                if let crate::Effect::Explode { style, .. } = effect {
+                    styles.push(style);
+                }
+            }
+        }
+        (
+            world.block_state(stone).is(blocks::STONE),
+            world.entity(cube).is_some(),
+            styles,
+        )
+    }
+
+    /// `tickFuse`：`tntExplodes` 开着才炸（石头没了），关着只消失；两种情况都跑
+    /// `triggerOnDeathMobEffects(KILLED)`，盘旋的风爆照发。
+    #[test]
+    fn the_fuse_explosion_needs_tnt_explodes_but_death_effects_always_run() {
+        use crate::ExplosionStyle::{BreezeWindCharge, Default};
+        let (stone, cube, styles) = fuse_out(true);
+        assert!(!stone && !cube);
+        assert_eq!(styles, vec![Default, BreezeWindCharge]);
+        let (stone, cube, styles) = fuse_out(false);
+        assert!(stone && !cube);
+        assert_eq!(styles, vec![BreezeWindCharge]);
     }
 
     #[test]

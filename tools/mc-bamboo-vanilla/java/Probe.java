@@ -3181,6 +3181,57 @@ public final class Probe {
             await("commands: msg shows the incoming whisper",
                     () -> observer.chats.stream().anyMatch(text -> text.contains("whispers to you: ping")));
 
+            // 展示实体：`/summon minecraft:text_display` 带文字、广告牌、背景和变换，配对包和元数据
+            // 都要能被官方解码器读出；`/data merge` 改文字发增量元数据；交互实体的宽高是浮点；
+            // 标记从不发给客户端。
+            //
+            // Displays: a summoned text display with text, billboard, background and a
+            // transformation must decode with the official decoders; `/data merge` sends the
+            // changed text; an interaction's size arrives as floats; a marker is never sent.
+            int textDisplaysBefore = actor.textDisplayAdds;
+            actor.send(new ServerboundChatCommandPacket("summon minecraft:text_display 10 -59 8 "
+                    + "{text:{text:\"Probe\",color:\"gold\"},billboard:\"center\",background:0,"
+                    + "transformation:{translation:[0.0f,0.5f,0.0f],left_rotation:{angle:0.5f,axis:[0.0f,1.0f,0.0f]},"
+                    + "scale:[2.0f,2.0f,2.0f],right_rotation:[0.0f,0.0f,0.0f,1.0f]}}"));
+            await("text display: /summon sends an add_entity", () -> actor.textDisplayAdds == textDisplaysBefore + 1);
+            int textDisplay = actor.lastTextDisplayId;
+            await("text display: the metadata carries the text", () -> {
+                Object text = actor.metadata.getOrDefault(textDisplay, Map.of()).get(23);
+                return text instanceof net.minecraft.network.chat.Component component
+                        && component.getString().equals("Probe");
+            });
+            Map<Integer, Object> displayData = actor.metadata.get(textDisplay);
+            check("text display: the client knows a text display",
+                    actor.remotes.get(textDisplay) != null && actor.remotes.get(textDisplay).type == EntityTypes.TEXT_DISPLAY);
+            check("text display: billboard is center", Byte.valueOf((byte) 3).equals(displayData.get(15)));
+            check("text display: the background is cleared", Integer.valueOf(0).equals(displayData.get(25)));
+            check("text display: the scale decodes as a vector",
+                    displayData.get(12) instanceof org.joml.Vector3fc scale && scale.x() == 2.0f);
+            check("text display: the left rotation decodes as a quaternion",
+                    displayData.get(13) instanceof org.joml.Quaternionfc rotation && rotation.y() > 0.2f);
+            actor.send(new ServerboundChatCommandPacket(
+                    "data merge entity @e[type=text_display,limit=1] {text:\"Changed\"}"));
+            await("text display: data merge changes the text", () -> {
+                Object text = actor.metadata.getOrDefault(textDisplay, Map.of()).get(23);
+                return text instanceof net.minecraft.network.chat.Component component
+                        && component.getString().equals("Changed");
+            });
+            actor.send(new ServerboundChatCommandPacket(
+                    "summon minecraft:interaction 10 -59 9 {width:2.5f,height:0.5f,response:1b}"));
+            await("interaction: /summon sends an add_entity", () -> actor.lastInteractionId != -1
+                    && actor.metadata.containsKey(actor.lastInteractionId));
+            Map<Integer, Object> interactionData = actor.metadata.get(actor.lastInteractionId);
+            check("interaction: the width is a float", Float.valueOf(2.5f).equals(interactionData.get(8)));
+            check("interaction: response is a boolean", Boolean.TRUE.equals(interactionData.get(10)));
+            actor.send(new ServerboundChatCommandPacket("summon minecraft:marker 10 -59 8"));
+            await("marker: the summon is announced", () -> containsText(actor, "Summoned new Marker"));
+            actor.send(new ServerboundChatCommandPacket("kill @e[type=text_display]"));
+            await("text display: kill removes it from the client", () -> !actor.remotes.containsKey(textDisplay));
+            actor.send(new ServerboundChatCommandPacket("kill @e[type=interaction]"));
+            actor.send(new ServerboundChatCommandPacket("kill @e[type=marker]"));
+            await("marker: kill reports it", () -> containsText(actor, "Killed Marker"));
+            check("marker: the client never hears of the marker", actor.markerAdds == 0);
+
             // 命令方块：`/setblock` 放一个脉冲命令方块，`/data merge` 写上 `say`，旁边放红石块通电，
             // 下一刻的计划刻里执行，两名玩家都收到以 `@` 署名的聊天。
             //
@@ -4236,6 +4287,12 @@ public final class Probe {
         /** 最近一个时间包里的游戏刻数，服务端每 20 刻同步一次；还没收到时是 -1。 */
         long gameTime = -1;
         int lastCowId = -1;
+        /** 最近一次出现的文字展示实体和交互实体，以及各自收到过几次 `add_entity`。 */
+        int lastTextDisplayId = -1;
+        int textDisplayAdds;
+        int lastInteractionId = -1;
+        /** 收到过的标记 `add_entity`：官方从不发，应该一直是 0。 */
+        int markerAdds;
         /** 最近一次出现的烟花火箭实体。 */
         int lastFireworkId = -1;
         int lastPotionId = -1;
@@ -5363,6 +5420,20 @@ public final class Probe {
             boolean item = packet.getType() == EntityTypes.ITEM;
             boolean cow = packet.getType() == EntityTypes.COW;
             boolean firework = packet.getType() == EntityTypes.FIREWORK_ROCKET;
+            // `/summon` 出来的文字展示实体和交互实体。
+            // The text display and interaction summoned by the probe.
+            boolean decor = packet.getType() == EntityTypes.TEXT_DISPLAY
+                    || packet.getType() == EntityTypes.INTERACTION;
+            if (packet.getType() == EntityTypes.TEXT_DISPLAY) {
+                lastTextDisplayId = packet.getId();
+                textDisplayAdds += 1;
+            }
+            if (packet.getType() == EntityTypes.INTERACTION) {
+                lastInteractionId = packet.getId();
+            }
+            if (packet.getType() == EntityTypes.MARKER) {
+                markerAdds += 1;
+            }
             boolean potion = packet.getType() == EntityTypes.SPLASH_POTION;
             // 末地：柱子顶上的末影水晶，龙的龙息弹和龙息云。
             // The end: crystals on the spikes, the dragon's fireballs and breath clouds.
@@ -5375,8 +5446,8 @@ public final class Probe {
             if (mob) {
                 mobIds.add(packet.getId());
             }
-            check("entity: only players, falling blocks, primed tnt, items, mobs, fireworks, splash potions and end entities are added",
-                    player || falling || tnt || item || mob || firework || potion || end);
+            check("entity: only players, falling blocks, primed tnt, items, mobs, fireworks, splash potions, end entities and displays are added",
+                    player || falling || tnt || item || mob || firework || potion || end || decor);
             if (firework) {
                 lastFireworkId = packet.getId();
             }

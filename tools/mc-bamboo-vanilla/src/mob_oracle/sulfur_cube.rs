@@ -86,7 +86,9 @@ impl SulfurCubeCase {
             warden_warnings: Default::default(),
             darkness_ticks: 0,
             poi: mc_bamboo_world::poi::PoiStore::new(),
-            entities: Entities::with_next_id(self.first_id),
+            // 立方体自己占 `first_id`，爆炸掉落从下一个开始。
+            // The cube holds `first_id`; blast drops start from the next one.
+            entities: Entities::with_next_id(self.first_id + 1),
             players: Vec::new(),
             game: None,
             inhabited: Default::default(),
@@ -219,11 +221,16 @@ impl Report {
                     expected.state
                 ));
             }
+            // 这一刻新生成的实体数（爆炸掉落的物品）。 / Entities spawned this tick (blast drops).
+            let spawned = level.entities.take_spawn_snapshots().len() as i32;
+            if spawned != expected.spawned {
+                self.mismatch(format!(
+                    "{label} spawned: official {}, bamboo {spawned}",
+                    expected.spawned
+                ));
+            }
             let level_seed = level.random.source().seed();
-            // 官方爆炸的 `Util.shuffle(toBlow, level.random)` 在假世界里会多取数，
-            // 夹具里爆炸那一刻之后的 level random 不参与对拍。
-            let skip_level_seed = case.name == "sulfur_cube_fuse" && tick >= 120;
-            if !skip_level_seed && level_seed != expected.level_seed {
+            if level_seed != expected.level_seed {
                 self.mismatch(format!(
                     "{label} level random: official {}, bamboo {level_seed}",
                     expected.level_seed

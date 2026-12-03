@@ -24,6 +24,7 @@ mod armor_stand;
 pub(crate) mod boat;
 mod bone_meal;
 pub(crate) mod bottle;
+mod cushion;
 pub(crate) use bone_meal::{grow_crop, grow_water_plant};
 mod debug_stick;
 mod end_crystal;
@@ -72,6 +73,11 @@ pub(crate) fn use_on(world: &mut World, item: &Item, ctx: &UseContext) -> Intera
         // `MinecartItem.useOn`: rails only, half a block higher on a slope.
         _ if crate::entity::minecart::MinecartKind::from_item(ctx.item).is_some() => {
             minecart::use_on(world, ctx)
+        }
+        // `CushionItem.useOn`：方块顶面放一个坐垫。
+        // `CushionItem.useOn`: a cushion on top of the clicked block.
+        _ if crate::entity::cushion::color_of_item(ctx.item).is_some() => {
+            cushion::use_on(world, ctx)
         }
         _ if matches!(
             ctx.item,

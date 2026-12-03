@@ -3586,3 +3586,79 @@ mod firework_tests;
 
 #[path = "advancement_tests.rs"]
 mod advancement_tests;
+
+/// `SulfurCube.mobInteract`：`tntExplodes` 关着时打火石点 TNT 立方体只提示
+/// `block.minecraft.tnt.disabled`（动作栏），不点燃、不扣耐久；开着时照常点燃。
+///
+/// `SulfurCube.mobInteract`: with `tntExplodes` off, flint and steel on a TNT cube only shows
+/// `block.minecraft.tnt.disabled` on the action bar; with the rule on it primes the cube.
+#[test]
+fn flint_on_a_sulfur_cube_respects_tnt_explodes() {
+    let (mut server, client) = settled();
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    let uid = server.region().entities.spawn({
+        let mut entity = mc_bamboo_blocks::entity::Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::SulfurCube,
+            Vec3::new(11.5, -59.0, 8.5),
+        );
+        entity.with_mob(|_, mob| {
+            mob.no_ai = true;
+            assert!(mc_bamboo_blocks::entity::mob::sulfur_cube::equip_item(
+                mob,
+                &ItemStack::new(items::TNT, 1),
+            ));
+        });
+        entity
+    });
+    let fuse = |server: &mut Harness| {
+        server
+            .region()
+            .entities
+            .get(uid)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.sulfur_cube.fuse))
+            .expect("the cube is there")
+    };
+    let _ = std::sync::Arc::make_mut(&mut server.region().global.rules)
+        .assign(mc_bamboo_data::gamerules::TNT_EXPLODES, "false");
+    hold_stack(
+        &mut server,
+        &client,
+        ItemStack::new(items::FLINT_AND_STEEL, 1),
+    );
+    client.take_frames();
+    crate::interaction::on_interact_entity_at(
+        server.region(),
+        client.id,
+        uid,
+        Hand::Main,
+        false,
+        Vec3::new(0.0, 0.5, 0.0),
+    );
+    server.region().links.flush();
+    let disabled = frame_of(&SystemChat {
+        content: &Component::translate("block.minecraft.tnt.disabled", Vec::new()),
+        overlay: true,
+    });
+    assert!(
+        client.take_frames().contains(&disabled),
+        "the action bar says TNT is disabled"
+    );
+    assert!(fuse(&mut server) < 0, "the cube is not primed");
+    assert_eq!(
+        server.player(&client).inventory.held(Hand::Main),
+        &ItemStack::new(items::FLINT_AND_STEEL, 1),
+        "the flint and steel keeps its durability"
+    );
+
+    let _ = std::sync::Arc::make_mut(&mut server.region().global.rules)
+        .assign(mc_bamboo_data::gamerules::TNT_EXPLODES, "true");
+    crate::interaction::on_interact_entity_at(
+        server.region(),
+        client.id,
+        uid,
+        Hand::Main,
+        false,
+        Vec3::new(0.0, 0.5, 0.0),
+    );
+    assert_eq!(fuse(&mut server), 120, "the rule on primes the cube");
+}

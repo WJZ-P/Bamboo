@@ -647,6 +647,26 @@ impl Level for TestLevel {
         self.loot.clone()
     }
 
+    /// 爆炸掉落和缺省一样是空的，只记下走的是不带衰减的那一支。
+    /// Explosion drops stay empty as by default; only the undecayed branch is noted.
+    fn explosion_block_drops(&mut self, _state: BlockState, _pos: BlockPos) -> Vec<ItemStack> {
+        self.drop_order.push(("explosion", self.writes.len()));
+        Vec::new()
+    }
+
+    /// 同上，记下带衰减（`EXPLOSION_RADIUS`）的那一支。
+    /// As above, noting the decayed (`EXPLOSION_RADIUS`) branch.
+    fn explosion_block_drops_decayed(
+        &mut self,
+        _state: BlockState,
+        _pos: BlockPos,
+        _radius: f32,
+    ) -> Vec<ItemStack> {
+        self.drop_order
+            .push(("explosion_decayed", self.writes.len()));
+        Vec::new()
+    }
+
     fn spawn_after_break_random(&mut self, _state: BlockState, _pos: BlockPos) {
         self.drop_order.push(("after_break", self.writes.len()));
     }

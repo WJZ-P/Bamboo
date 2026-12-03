@@ -65,6 +65,21 @@ fn world_relation(region: &Region, uid: i32, relation: &str) -> Option<Target> {
             _ => mob.target?,
         },
         (KindPublic::Mob(mob), "attacker") => mob.last_hurt_by_mob?,
+        // `Interaction.getLastAttacker` / `getTarget`：按记下的 UUID 在这个世界里找玩家。
+        // `Interaction.getLastAttacker` / `getTarget`: the player with the recorded UUID.
+        (KindPublic::Decor(data), "attacker" | "target") => {
+            let interaction = data.interaction()?;
+            let action = if relation == "attacker" {
+                interaction.attack?
+            } else {
+                interaction.interaction?
+            };
+            return region
+                .players
+                .iter()
+                .find(|(_, player)| *player.uuid.as_bytes() == action.player)
+                .map(|(id, _)| Target::Player(*id));
+        }
         (KindPublic::Mob(mob), "owner") if mob.mob_type == MobType::Vex => {
             return origin(region, &region.entities.get(uid)?.kind).filter(|&owner| {
                 matches!(owner, Target::Player(_))

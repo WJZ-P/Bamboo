@@ -61,6 +61,10 @@ mod container;
 mod container_loot;
 mod datapack;
 mod debug_stick;
+pub(crate) mod decor;
+#[cfg(feature = "oracle-samples")]
+#[doc(hidden)]
+pub mod decor_oracle;
 pub mod diagnostics;
 mod dimension_change;
 mod director_host;
@@ -1306,6 +1310,10 @@ pub struct ReplayPlayerHurtOutput {
     /// Packets the attacker received, in order.
     pub attacker_packets: Vec<Vec<Vec<u8>>>,
     pub cow_states: Vec<Vec<CowAttackState>>,
+    /// 每名爆炸包旁观玩家（[`ReplayPlayerHurt::explode_watchers`]）逐刻收到的包。
+    ///
+    /// Per tick, the packets each explode watcher received.
+    pub watcher_packets: Vec<Vec<Vec<Vec<u8>>>>,
 }
 
 #[cfg(feature = "oracle-samples")]
@@ -1433,6 +1441,28 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
         .add(observer, Box::new(observer_capture.clone()));
     region.insert_player(watcher);
     region.insert_player(player);
+    // 爆炸包旁观玩家：各有一条收包链路，逐刻取走。
+    // Explode watchers, each with its own capture drained per tick.
+    let watcher_captures: Vec<Capture> = scene
+        .explode_watchers
+        .iter()
+        .enumerate()
+        .map(|(index, &(x, y, z))| {
+            let watcher_id = inbound::PlayerId((1 << 24) + 200 + index as i32);
+            let watcher = player::Player::new(
+                watcher_id,
+                Uuid::from_u128(200 + index as u128),
+                format!("Watcher{index}"),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(x, y, z),
+            );
+            let capture = Capture::default();
+            region.links.add(watcher_id, Box::new(capture.clone()));
+            region.insert_player(watcher);
+            capture
+        })
+        .collect();
     // 队伍：宠物继承主人的队伍，攻击场景也把玩家（0 攻击者 / 1 观察者）进队。
     if scene.player_teams.iter().any(|&team| team >= 0) {
         let scoreboard = std::sync::Arc::make_mut(&mut region.global.scoreboard);
@@ -1566,6 +1596,7 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
     let mut packets = Vec::new();
     let mut observer_packets = Vec::new();
     let mut attacker_packets = Vec::new();
+    let mut watcher_packets = Vec::new();
     player_hurt::tick(&mut region);
     // 官方 `causeFoodExhaustion` 当场写 FoodData；Bamboo 的攻击走 pending，
     // 对拍里在取快照前 flush，才和官方逐刻的 exhaustion 一致。
@@ -1597,6 +1628,7 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
     packets.push(merged);
     attacker_packets.push(attacker_only);
     observer_packets.push(observer_only);
+    watcher_packets.push(watcher_captures.iter().map(&frames).collect::<Vec<_>>());
 
     for tick in 1..=scene.ticks {
         if scene.stab_tick == tick as i32 {
@@ -1689,6 +1721,7 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
         packets.push(merged);
         attacker_packets.push(attacker_only);
         observer_packets.push(observer_only);
+        watcher_packets.push(watcher_captures.iter().map(&frames).collect::<Vec<_>>());
     }
     ReplayPlayerHurtOutput {
         steps,
@@ -1696,6 +1729,7 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
         observer_packets,
         attacker_packets,
         cow_states: cow_steps,
+        watcher_packets,
     }
 }
 
@@ -2278,6 +2312,11 @@ pub struct ReplayPlayerHurt {
     ///
     /// Each player's team (-1 for none), indexed like the players (0 attacker / 1 observer).
     pub player_teams: Vec<i32>,
+    /// 额外的生存模式玩家（只看收到的爆炸包），和官方场景的 `explodeWatchers` 同位置。
+    ///
+    /// Extra survival players (only their explode packets matter), at the official
+    /// scene's `explodeWatchers` positions.
+    pub explode_watchers: Vec<(f64, f64, f64)>,
 }
 
 /// 攻击场景里每头牛的逐刻状态，全部用原始位比较。
