@@ -129,6 +129,15 @@ impl ResourceManager {
                 .is_some_and(|filter| filter.path_filtered(path))
     }
 
+    /// 最底层的内置资源会不会被已选包的过滤器屏蔽。
+    /// Whether a selected pack hides a resource in the built-in bottom layer.
+    pub fn hides_builtin(&self, namespace: &str, path: &str) -> bool {
+        self.packs
+            .iter()
+            .filter_map(|pack| pack.filter.as_ref())
+            .any(|filter| filter.namespace_filtered(namespace) && filter.path_filtered(path))
+    }
+
     /// 官方 `listResources`：`directory` 下以 `extension` 结尾的每个资源取最上面一份。
     ///
     /// Official `listResources`: the topmost copy of every resource under `directory`

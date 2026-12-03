@@ -3487,6 +3487,18 @@ pub enum Effect {
     /// A permitted player used a command block. The client opens the editor; the server sends
     /// the block-entity data.
     OpenCommandBlock { pos: BlockPos },
+    /// `StructureBlock.setPlacedBy`：游戏层把发起这次放置的玩家名字记成结构方块的作者。
+    ///
+    /// `StructureBlock.setPlacedBy`: the game layer records the name of the player who
+    /// placed the block as the structure block's author.
+    StructureBlockPlaced { pos: BlockPos },
+    /// `StructureBlock.neighborChanged`：这一格现在有没有信号，游戏层和方块实体的
+    /// `powered` 比较，上升沿按模式触发。
+    ///
+    /// `StructureBlock.neighborChanged`: whether the cell is powered now. The game layer
+    /// compares it with the block entity's `powered` and triggers the mode on a rising
+    /// edge.
+    StructureBlockSignal { pos: BlockPos, powered: bool },
     /// `ConduitBlockEntity.updateAndAttackTarget` 的 `sendBlockUpdated(pos, state, state, 2)`：
     /// 目标引用变了，要把 `getUpdateTag`（`Target`）重新发给追踪这个区块的客户端。
     ///

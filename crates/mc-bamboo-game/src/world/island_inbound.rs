@@ -66,7 +66,9 @@ use crate::{
 /// only the player's island.
 pub(crate) fn needs_master(region: &Region, player: PlayerId, request: &PlayRequest) -> bool {
     match request {
-        PlayRequest::ChatCommand { .. }
+        PlayRequest::SetStructureBlock(_)
+        | PlayRequest::JigsawGenerate { .. }
+        | PlayRequest::ChatCommand { .. }
         | PlayRequest::CommandSuggestion { .. }
         | PlayRequest::ChatSession(_)
         | PlayRequest::Chat { .. }
@@ -266,6 +268,17 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
                 chat::on_client_command(region, player, action);
             }
         }
+        PlayRequest::SetJigsawBlock(edit) => {
+            crate::structure_editor::set_jigsaw(region, player, *edit)
+        }
+        PlayRequest::SetStructureBlock(edit) => {
+            crate::structure_editor::set_structure(region, player, *edit)
+        }
+        PlayRequest::JigsawGenerate {
+            pos,
+            levels,
+            keep_jigsaws,
+        } => crate::structure_editor::generate(region, player, pos, levels, keep_jigsaws),
         PlayRequest::SetCommandBlock {
             pos,
             command,

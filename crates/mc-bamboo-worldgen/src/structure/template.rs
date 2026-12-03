@@ -431,9 +431,22 @@ impl StructureTemplate {
             .map_err(|error| format!("cannot read structure template NBT: {error}"))?;
         let root: &Compound = &root;
         let size = int_triple(field(root, "size").ok_or("structure template has no size")?)?;
-        let palettes = parse_palettes(root)?;
-        let blocks = parse_blocks(root)?;
-        let entities = parse_entities(root)?;
+        Self::from_parts(
+            size,
+            parse_palettes(root)?,
+            parse_blocks(root)?,
+            parse_entities(root)?,
+        )
+    }
+
+    /// 用捕获或解码出的条目建立模板及其拼图索引。
+    /// Build a template and its jigsaw index from captured or decoded entries.
+    pub fn from_parts(
+        size: (i32, i32, i32),
+        palettes: Vec<Vec<PaletteEntry>>,
+        blocks: Vec<BlockEntry>,
+        entities: Vec<EntityEntry>,
+    ) -> Result<Self, String> {
         let palette_jigsaws = parse_jigsaws(&palettes, &blocks)?;
         Ok(Self {
             size,

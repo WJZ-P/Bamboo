@@ -56,7 +56,7 @@ mod locate;
 mod looking_at;
 mod loot;
 mod particle;
-mod place;
+pub(crate) mod place;
 mod players;
 mod playsound;
 pub(crate) mod predicate_view;

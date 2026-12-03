@@ -2346,6 +2346,18 @@ impl World {
     /// handle this tick's inbound messages, bench hooks and save commands, and
     /// move tickets to the players' new positions.
     fn inbound_phase(&mut self) -> ControlFlow<()> {
+        for (player, name, ok) in self.master.global.packs.templates.take_replies() {
+            self.run_or_hold(Box::new(move |world| {
+                if let Some(island) = world.islands.island_of_player(player) {
+                    crate::structure_editor::message(
+                        world.region_of(island),
+                        player,
+                        if ok { "save_success" } else { "save_failure" },
+                        Some(&name),
+                    );
+                }
+            }));
+        }
         // 上一刻发出去的读盘请求，结果在这一刻开头经信箱收回。
         // Read requests dispatched last tick are collected at the start of this tick.
         for host in self.master.host.iter_mut() {
@@ -4179,6 +4191,32 @@ impl World {
     ) {
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         match request {
+            PlayRequest::SetStructureBlock(edit) => {
+                if region
+                    .players
+                    .get(&player)
+                    .is_some_and(crate::command_block::player_can_use)
+                {
+                    self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
+                        crate::structure_editor::set_structure(region, player, *edit)
+                    });
+                }
+            }
+            PlayRequest::JigsawGenerate {
+                pos,
+                levels,
+                keep_jigsaws,
+            } => {
+                if region
+                    .players
+                    .get(&player)
+                    .is_some_and(crate::command_block::player_can_use)
+                {
+                    self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
+                        crate::structure_editor::generate(region, player, pos, levels, keep_jigsaws)
+                    });
+                }
+            }
             PlayRequest::ClientInformation(information) => {
                 self.on_client_information(island, player, information);
             }

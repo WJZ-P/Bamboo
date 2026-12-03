@@ -1103,6 +1103,12 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 let content = Component::translate(key, args);
                 crate::chat::send_system_message(region, id, &content, true);
             }
+            Effect::StructureBlockPlaced { pos } => {
+                crate::structure_editor::placed(region, pos, initiator)
+            }
+            Effect::StructureBlockSignal { pos, powered } => {
+                crate::structure_editor::signal(region, pos, powered)
+            }
             Effect::OpenCommandBlock { pos } => {
                 if let Some(id) = initiator {
                     crate::command_block::open(region, id, pos);

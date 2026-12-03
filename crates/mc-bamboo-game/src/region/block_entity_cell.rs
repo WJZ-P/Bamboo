@@ -179,7 +179,11 @@ pub(crate) fn write(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(),
         ));
     };
     let state = BlockState(region.chunks.block(pos).unwrap_or(0));
-    let incoming = with_metadata(entries, name, pos);
+    let mut incoming = with_metadata(entries, name, pos);
+    if name == "minecraft:structure_block" {
+        let mode = crate::structure_editor::normalize(&mut incoming, state);
+        crate::structure_editor::sync_mode(region, pos, &mode);
+    }
     // Bamboo 的读盘工厂遇到坏值整条报错（官方 `loadAdditional` 多数只丢那一项）。
     // 这时不动这一格：换上「没有活实例」会让熔炉之类连物品一起消失，存盘再写成默认值。
     // Bamboo's disk factory fails the whole entry on a bad value where vanilla

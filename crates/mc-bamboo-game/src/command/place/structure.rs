@@ -155,6 +155,21 @@ fn place_jigsaw(
         .and_then(Value::as_integer)
         .ok_or_else(failure)?;
     let pos = position(region, id, parsed, "position")?;
+    generate_jigsaw(region, id, pool, target, depth, pos, false)?;
+    report(region, id, "commands.place.jigsaw.success", None, pos);
+    Ok(())
+}
+
+pub(crate) fn generate_jigsaw(
+    region: &mut Region,
+    id: PlayerId,
+    pool: &str,
+    target: &str,
+    depth: i32,
+    pos: BlockPos,
+    keep: bool,
+) -> Result<(), CommandFail> {
+    let failure = || fail("commands.place.jigsaw.failed");
     check_loaded(region, pos.chunk(), pos.chunk())?;
     if crate::command::blocks::outside_horizontal_bounds(pos) || !(-4096..4096).contains(&pos.y) {
         return Err(failure());
@@ -177,11 +192,10 @@ fn place_jigsaw(
         );
         let BlockPos { x, y, z } = pos;
         run_placement(region, id, center, |world, ctx, random| {
-            place_step::place_command_jigsaw(world, &piece, (x, y, z), random, lists, ctx)
+            place_step::place_command_jigsaw(world, &piece, (x, y, z), random, lists, ctx, keep)
         })
         .map_err(|_| failure())?;
     }
-    report(region, id, "commands.place.jigsaw.success", None, pos);
     Ok(())
 }
 

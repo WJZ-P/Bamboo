@@ -521,7 +521,10 @@ impl World {
         }
         matches!(
             request,
-            PlayRequest::ChatCommand { .. } | PlayRequest::SetGameRule { .. }
+            PlayRequest::ChatCommand { .. }
+                | PlayRequest::SetGameRule { .. }
+                | PlayRequest::SetStructureBlock(_)
+                | PlayRequest::JigsawGenerate { .. }
         )
     }
 
