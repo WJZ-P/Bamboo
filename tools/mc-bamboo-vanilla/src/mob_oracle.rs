@@ -3155,7 +3155,6 @@ impl Report {
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("cat_gift_timer", "cat_relax_"),
                 ("zombie_pickup_off", "zombie_pickup_"),
-                ("take_packets", ""),
             ],
             &case.name,
         );
@@ -4378,22 +4377,27 @@ impl Report {
                 }
             }
             if let Some(expected) = case.takes.as_ref().and_then(|all| all.get(index)) {
-                let ours: Vec<[i32; 3]> = tick_effects
+                let mut ours: Vec<[i32; 3]> = tick_effects
                     .iter()
                     .filter_map(|effect| match *effect {
                         mc_bamboo_blocks::Effect::TakeItemEntity {
                             item,
                             taker,
                             amount,
-                        } if self.break_test.as_deref() != Some("take_packets") => {
-                            Some([item, taker, amount])
-                        }
+                        } => Some([item, taker, amount]),
                         _ => None,
                     })
                     .collect();
-                if &ours != expected && self.mismatches.len() < self.show {
+                let break_take = self.break_test.as_deref() == Some("take_packets")
+                    && !ours.is_empty()
+                    && &ours == expected;
+                if break_take {
+                    ours.clear();
+                }
+                if &ours != expected && (break_take || self.mismatches.len() < self.show) {
+                    let label = if break_take { "take_packets: " } else { "" };
                     self.mismatches.push(format!(
-                        "{} tick {index} take_item_entity: official {expected:?} bamboo {ours:?}",
+                        "{label}{} tick {index} take_item_entity: official {expected:?} bamboo {ours:?}",
                         case.name
                     ));
                 }
