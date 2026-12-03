@@ -696,7 +696,9 @@ public final class MobOracle {
                     "attack_target_wolf_baby_turtle_water", "attack_target_spider_armadillo_idle",
                     "attack_target_spider_armadillo_scared", "attack_target_polar_bear_fox",
                     "attack_target_polar_bear_fox_unreachable", "attack_target_llama_wolf",
-                    "attack_target_dolphin_guardian")) {
+                    "attack_target_dolphin_guardian", "attack_target_illager_pillager_near",
+                    "attack_target_illager_pillager_far", "attack_target_illager_vindicator_near",
+                    "attack_target_illager_vindicator_far")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playAttackTarget(official, out, name);
                 cases++;
@@ -23291,6 +23293,13 @@ public final class MobOracle {
                 victimAt = new double[] {2.5, 61.0, 0.5};
                 ticks = 30;
             }
+            case "attack_target_illager_pillager_near", "attack_target_illager_pillager_far",
+                    "attack_target_illager_vindicator_near", "attack_target_illager_vindicator_far" -> {
+                attackerKind = name.contains("_pillager_") ? 53 : 54;
+                victimKind = 82;
+                victimAt[0] = name.endsWith("_far") ? 12.5 : 4.5;
+                ticks = 60;
+            }
             case "attack_target_dolphin_guardian" -> {
                 // 海豚和守卫者同处一片水域：`AvoidEntityGoal(Guardian, 8, 1, 1)`
                 // 让海豚游开；`GuardianAttackSelector` 只认玩家 / 鱿鱼 / 美西螈，
@@ -23479,6 +23488,8 @@ public final class MobOracle {
             case 41 -> new net.minecraft.world.entity.monster.spider.Spider(EntityTypes.SPIDER, world);
             case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, world);
             case 53 -> OraclePillager.create(world);
+            case 54 -> EntityTypes.VINDICATOR.create(world, EntitySpawnReason.COMMAND);
+            case 82 -> EntityTypes.CREAKING.create(world, EntitySpawnReason.COMMAND);
             case 60 -> EntityTypes.TURTLE.create(world, EntitySpawnReason.COMMAND);
             case 70 -> EntityTypes.VILLAGER.create(world, EntitySpawnReason.COMMAND);
             case 71 -> EntityTypes.IRON_GOLEM.create(world, EntitySpawnReason.COMMAND);
