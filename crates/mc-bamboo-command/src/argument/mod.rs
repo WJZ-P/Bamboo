@@ -202,7 +202,12 @@ pub enum ArgumentType {
     Function,
     /// 官方 `NbtTagArgument`：任意 SNBT 值。
     NbtTag,
-    /// 官方 `ContextIntProvider` / `ContextFloatProvider`：本树只保留文本。
+    /// 官方 `ResourceOrIdArgument.ContextIntProviderArgument` / `ContextFloatProviderArgument`：
+    /// 注册表里的名字（[`Value::String`]）或者内联值（[`Value::Nbt`]），执行时再求值。
+    ///
+    /// Official `ResourceOrIdArgument.ContextIntProviderArgument` /
+    /// `ContextFloatProviderArgument`: a registry name ([`Value::String`]) or an inline value
+    /// ([`Value::Nbt`]), evaluated when the command runs.
     ContextIntProvider,
     ContextFloatProvider,
     /// 官方 `ItemSlotsArgument`（`/data modify` 的 compute 用不到，树里预留）。
@@ -446,9 +451,16 @@ impl ArgumentType {
             Self::FloatRange => entity::parse_double_range(reader),
             Self::Function => parse_function(reader),
             Self::NbtTag => parse_nbt_tag(reader),
-            Self::ContextIntProvider | Self::ContextFloatProvider => {
-                Ok(Value::String(reader.read_unquoted_string()))
-            }
+            Self::ContextIntProvider => parse_context_provider(
+                reader,
+                "minecraft:context_int_provider",
+                mc_bamboo_data::loot::context_int_provider,
+            ),
+            Self::ContextFloatProvider => parse_context_provider(
+                reader,
+                "minecraft:context_float_provider",
+                mc_bamboo_data::loot::context_float_provider,
+            ),
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
             Self::ColumnPos => coordinates::parse_column_pos(reader),
             Self::SwingAnimation => {
@@ -735,6 +747,34 @@ fn parse_resource_or_inline(
                 ErrorArg::Text(id.to_registry_name()),
                 ErrorArg::Text(registry.to_owned()),
             ],
+        ));
+    }
+    reader.set_cursor(start);
+    parse_nbt_tag(reader)
+}
+
+/// 官方 `ResourceOrIdArgument` 的两种上下文数字提供器：先试标识符，注册表（官方内置的
+/// `context_int_provider` / `context_float_provider`）里有就留名字，没有报
+/// `no_such_element`；不是标识符时读一个内联的 SNBT 值。
+///
+/// The two context number providers of official `ResourceOrIdArgument`: an identifier
+/// first, kept as a name when the registry (vanilla's built-in `context_int_provider` /
+/// `context_float_provider`) has it and failing with `no_such_element` otherwise; anything
+/// else is one inline SNBT value.
+fn parse_context_provider(
+    reader: &mut StringReader,
+    registry: &'static str,
+    known: fn(&str) -> Option<&'static str>,
+) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    if let Ok(id) = Identifier::read_non_empty(reader) {
+        let name = id.to_registry_name();
+        if known(&name).is_some() {
+            return Ok(Value::String(name));
+        }
+        return Err(ParseError::with_args(
+            "argument.resource_or_id.no_such_element",
+            [ErrorArg::Text(name), ErrorArg::Text(registry.to_owned())],
         ));
     }
     reader.set_cursor(start);
