@@ -893,7 +893,7 @@ impl World {
             // them before it starts): the world's `datapacks` folder, with the enabled
             // list from `DataPacks` in `level.dat`. The scheduled events just restored
             // above are kept.
-            let config = save
+            let pack_config = save
                 .level()
                 .data_packs
                 .as_ref()
@@ -906,10 +906,12 @@ impl World {
             let schedule = std::mem::take(&mut global.packs.schedule);
             global.packs = crate::datapack::PackState::open(
                 Some(save.dir().root().join("datapacks")),
-                &config,
-                crate::datapack::DEFAULT_FUNCTION_PERMISSION,
+                &pack_config,
+                config.properties.function_permission_level,
             );
             global.packs.schedule = schedule;
+        } else {
+            global.packs.function_permission = config.properties.function_permission_level;
         }
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
         // `difficulty` and `gamemode` from `server.properties` override the save on

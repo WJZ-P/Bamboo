@@ -151,6 +151,7 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "function-permission-level",
     "entity-broadcast-range-percentage",
     "simulation-distance",
     "log-ips",
@@ -183,6 +184,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "function-permission-level",
     "entity-broadcast-range-percentage",
     "simulation-distance",
     "log-ips",
@@ -1221,6 +1223,10 @@ pub struct OfficialConfig {
     ///
     /// `op-permission-level`: the level granted by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 加载函数时可用的命令权限等级。
+    ///
+    /// Permission level used when compiling functions.
+    pub function_permission_level: u8,
     /// 实体跟踪距离的百分比。
     ///
     /// Percentage of the entity tracking range.
@@ -1326,6 +1332,7 @@ impl Default for OfficialConfig {
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
+            function_permission_level: 2,
             entity_broadcast_range_percentage: 100,
             simulation_distance: 10,
             enable_status: parse_bool(get("enable-status")),
@@ -1391,6 +1398,7 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "function-permission-level" => self.function_permission_level.to_string(),
                 "entity-broadcast-range-percentage" => {
                     self.entity_broadcast_range_percentage.to_string()
                 }
@@ -1478,9 +1486,18 @@ impl OfficialConfig {
                 }
                 "enforce-whitelist" => config.enforce_whitelist = parse_bool(&value),
                 "op-permission-level" => {
-                    config.op_permission_level = parse_permission_level(&value, file);
+                    config.op_permission_level = parse_permission_level(
+                        &value,
+                        file,
+                        "op-permission-level",
+                        DEFAULT_OP_PERMISSION_LEVEL,
+                    );
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "function-permission-level" => {
+                    config.function_permission_level =
+                        parse_permission_level(&value, file, "function-permission-level", 2)
+                }
                 "entity-broadcast-range-percentage" => {
                     config.entity_broadcast_range_percentage =
                         parse_i32(&value, "entity-broadcast-range-percentage", file, 100)
@@ -1544,6 +1561,7 @@ impl OfficialConfig {
             pause_when_empty_seconds: self.pause_when_empty_seconds,
             enforce_whitelist: self.enforce_whitelist,
             op_permission_level: self.op_permission_level,
+            function_permission_level: self.function_permission_level,
             entity_broadcast_range_percentage: self.entity_broadcast_range_percentage,
             simulation_distance: self.simulation_distance,
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
@@ -1739,10 +1757,10 @@ fn parse_difficulty(value: &str, file: &Path) -> Difficulty {
     })
 }
 
-fn parse_permission_level(value: &str, file: &Path) -> u8 {
+fn parse_permission_level(value: &str, file: &Path, key: &str, default: u8) -> u8 {
     server_properties::parse_permission_level(value).unwrap_or_else(|| {
-        warn!(key = "op-permission-level", original = value, file = %file.display(), used = DEFAULT_OP_PERMISSION_LEVEL, "invalid server.properties value, using default");
-        DEFAULT_OP_PERMISSION_LEVEL
+        warn!(key, original = value, file = %file.display(), used = default, "invalid server.properties value, using default");
+        default
     })
 }
 
@@ -2262,7 +2280,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 29);
+        assert_eq!(defaults.official.passthrough.len(), 28);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2511,7 +2529,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 29);
+        assert_eq!(loaded.unsupported_keys().len(), 28);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2847,6 +2865,32 @@ mod tests {
         // 别的键不受影响。
         // Other keys are untouched.
         assert!(text.contains("motd=A Minecraft Server\n"));
+    }
+
+    #[test]
+    fn function_compilation_permission_uses_its_own_default_and_clamps_levels() {
+        let dir = Temp::new();
+        for (text, level) in [("bad", 2), ("-3", 0), ("1", 1), ("7", 4)] {
+            fs::write(
+                dir.path().join(PROPERTIES_FILE),
+                format!("function-permission-level={text}\n"),
+            )
+            .unwrap();
+            let files = read(dir.path()).unwrap();
+            assert_eq!(
+                files
+                    .to_server_config(dir.path())
+                    .properties
+                    .function_permission_level,
+                level
+            );
+            assert!(
+                files
+                    .official
+                    .to_properties()
+                    .contains(&format!("function-permission-level={level}\n"))
+            );
+        }
     }
 
     #[test]

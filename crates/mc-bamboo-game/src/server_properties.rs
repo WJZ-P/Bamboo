@@ -64,6 +64,10 @@ pub struct ServerProperties {
     ///
     /// `op-permission-level`: the level of entries created by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 加载函数时可用的命令权限等级。
+    ///
+    /// Permission level used when compiling functions.
+    pub function_permission_level: u8,
     /// 实体跟踪距离的百分比。
     ///
     /// Percentage of the entity tracking range.
@@ -103,6 +107,7 @@ impl Default for ServerProperties {
             pause_when_empty_seconds: 60,
             enforce_whitelist: false,
             op_permission_level: 4,
+            function_permission_level: 2,
             entity_broadcast_range_percentage: 100,
             simulation_distance: 10,
             chat_spam_threshold_seconds: 10,

@@ -79,6 +79,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `chat-spam-threshold-seconds` | 整数（秒） | `10` | 聊天刷屏阈值：每条消息加 20、每刻减 1，累计到 `20 × 秒数` 就踢；不大于 0 表示不踢。OP 不踢 |
 | `command-spam-threshold-seconds` | 整数（秒） | `10` | 命令刷屏阈值，算法同上 |
 | `entity-broadcast-range-percentage` | 整数 | `100` | 将实体及其乘客的最大跟踪距离乘以该百分比，再取观察者视距上限；范围 10–1000 |
+| `function-permission-level` | 整数 | `2` | 启动和重载时用该权限编译函数。整数夹到 0–4，解析失败用 2 |
 | `simulation-distance` | 整数 | `10` | 各维度中玩家周围的模拟半径，影响实体活动、随机刻和自然刷怪；进服包独立发送这个值 |
 | `max-world-size` | 整数 | `29999984` | 世界边界的绝对最大值（`absoluteMaxSize`），读进来夹到 1..=29999984、写回夹过的值，坏值用默认。开服时在读回 `world_border.dat` 之后设上（官方 `MinecraftServer.createLevels` 的 `setAbsoluteMaxSize`），会跟着 `initialize_border` 发给客户端 |
 
@@ -128,10 +129,10 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 40 个（代码里的
-`IMPLEMENTED`），还没实现的共 **29 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 41 个（代码里的
+`IMPLEMENTED`），还没实现的共 **28 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 29 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 28 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -141,7 +142,6 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
     所以先不读，等用户决定。运行时仍由 `/whitelist on|off` 改，重启恢复关闭。
   - `max-chained-neighbor-updates`：邻居更新链上限固定 1000000（官方默认值）。
   - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘。
-  - `function-permission-level`：函数已能执行，加载时的权限等级固定为 2。
   - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
 - **对应的功能 Bamboo 还没有**：
   `rate-limit`（没有包速率限制）、`max-tick-time`（不控制整服卡刻超时；岛卡死有独立的检测）、
