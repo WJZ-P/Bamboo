@@ -476,15 +476,17 @@ fn movement_emission(
         let sounds = mob.mob_type.emits_movement_sounds();
         let stepped = {
             let view = ctx.blocks();
-            let mut stepped =
+            let legacy_step =
                 step_effects(me, mob, view, legacy_pos, legacy_state, sounds, collided);
-            if !same {
-                stepped |= step_effects(me, mob, view, on_pos, on_state, false, collided);
-            }
-            if same && stepped || !same && !on_state.is_air() && (me.on_ground || climbing) {
+            let support_step = if same {
+                legacy_step
+            } else {
+                step_effects(me, mob, view, on_pos, on_state, false, collided)
+            };
+            if support_step {
                 event = Some((crate::game_event::GameEvent::Step, Some(on_state)));
             }
-            stepped
+            legacy_step || support_step
         };
         if stepped {
             mob.next_step = next_step_value(mob);
@@ -564,12 +566,13 @@ fn step_effects(
     play_sound: bool,
     collided: Vec3,
 ) -> bool {
-    let _ = collided;
-    if state.is_air() {
+    if state.is_air() || mob.swimming {
         return false;
     }
     let climbable = state.is_tagged(block_tags::CLIMBABLE) || state.is(blocks::POWDER_SNOW);
-    if !(me.on_ground || climbable) {
+    let crouching =
+        mob.cat.crouching || mob.ocelot.crouching || mob.fox.has(super::fox::FLAG_CROUCHING);
+    if !(me.on_ground || climbable || crouching && collided.y == 0.0) {
         return false;
     }
     if play_sound && mob.mob_type == super::MobType::CopperGolem {
@@ -633,7 +636,15 @@ fn step_effects(
         let elapsed = f64::from(me.tick_count - mob.last_crystal_sound_tick);
         mob.crystal_sound_intensity *= 0.997_f64.powf(elapsed) as f32;
         mob.crystal_sound_intensity = mth::java_min_f32(1.0, mob.crystal_sound_intensity + 0.07);
-        me.random.next_float();
+        let pitch = 0.5 + mob.crystal_sound_intensity * me.random.next_float() * 1.2;
+        let volume = 0.1 + mob.crystal_sound_intensity * 1.2;
+        super::living::play_sound(
+            me,
+            mob,
+            "minecraft:block.amethyst_block.chime",
+            volume,
+            pitch,
+        );
         mob.last_crystal_sound_tick = me.tick_count;
     }
     true

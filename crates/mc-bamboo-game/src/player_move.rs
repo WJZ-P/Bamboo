@@ -1960,7 +1960,8 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
                     );
                     crate::chunk_broadcast::broadcast_changes(&mut region);
                 }
-                if vehicle.is_some() {
+                if let Some(uid) = vehicle {
+                    region.entities.with_mut(uid, |e| e.tick_count += 1);
                     crate::riding::tick(&mut region);
                 }
                 crate::player_glide::tick(&mut region);

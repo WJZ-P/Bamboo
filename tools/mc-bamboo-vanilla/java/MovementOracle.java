@@ -202,12 +202,12 @@ public final class MovementOracle {
 
     private static int vehicles(Official official, Writer out) throws Exception {
         int count = 0;
-        for (String path : List.of("walk", "fall", "hover", "gravity", "block", "collider", "boat", "trapped")) {
+        for (String path : List.of("walk", "crystal", "fall", "hover", "gravity", "block", "collider", "boat", "trapped")) {
             Vec3 start = new Vec3(0.5, path.equals("fall") ? 92.0 : 80.0, 0.5);
             List<Placed> blocks = new ArrayList<>();
             if (!path.equals("hover") && !path.equals("gravity")) {
                 for (int x = -1; x <= 9; x++) {
-                    blocks.add(new Placed(new BlockPos(x,79,0), Blocks.STONE.defaultBlockState()));
+                    blocks.add(new Placed(new BlockPos(x,79,0), (path.equals("crystal") ? Blocks.AMETHYST_BLOCK : Blocks.STONE).defaultBlockState()));
                 }
             }
             blocks.add(new Placed(new BlockPos(3,80,2), Blocks.SCULK_SENSOR.defaultBlockState()));
@@ -220,14 +220,14 @@ public final class MovementOracle {
             int ticks = switch (path) {
                 case "hover" -> 81;
                 case "gravity" -> 82;
-                case "walk", "boat" -> 48;
+                case "walk", "crystal", "boat" -> 48;
                 case "fall" -> 6;
                 case "trapped" -> 2;
                 default -> 1;
             };
             for (int t=1; t<=ticks; t++) {
                 Vec3 to = switch (path) {
-                    case "walk", "boat" -> start.add((12 - Math.abs(t % 24 - 12)) * 0.5, 0, 0);
+                    case "walk", "crystal", "boat" -> start.add((12 - Math.abs(t % 24 - 12)) * 0.5, 0, 0);
                     case "fall" -> new Vec3(0.5, Math.max(80, 92-3*t), 0.5);
                     case "block" -> start.add(0,1,0);
                     case "trapped" -> start.add(t == 1 ? 1.5 : -1.5,0,0);
@@ -894,6 +894,7 @@ public final class MovementOracle {
                         updateFluid(player);
                     }
                     if (vehicleCase) {
+                        ridden.tickCount++;
                         ridden.positionRider(player);
                         tickVehicle(listener);
                     } else {
