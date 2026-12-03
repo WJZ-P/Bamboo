@@ -165,6 +165,7 @@ pub(super) async fn serve(
             }
             // 自定义通道之类的包，现在都用不上。
             ConfigurationRequest::Other(_) => {}
+            ConfigurationRequest::CustomClickAction(action) => super::custom_click_action(action),
         }
     }
 }

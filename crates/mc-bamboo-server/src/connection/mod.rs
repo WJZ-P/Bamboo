@@ -10,6 +10,10 @@ mod outbound;
 mod play;
 mod status;
 
+fn custom_click_action(action: mc_bamboo_protocol::packet::dialog::CustomClickAction) {
+    debug!(id = %action.id, payload = %action.payload.as_ref().map_or_else(|| "null".to_owned(), |tag| tag.to_snbt()), "Received custom click action");
+}
+
 use std::{
     future::Future,
     io,
