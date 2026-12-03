@@ -3098,6 +3098,11 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn set_player_last_hurt_mob(&mut self, uid: EntityUid, target: Option<EntityUid>) {
+        self.note_entities(46);
+        self.level.set_player_last_hurt_mob(uid, target);
+    }
+
     fn player_mob_attack(&self, uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
         self.note_entities(28);
         self.level.player_mob_attack(uid)
