@@ -1015,8 +1015,8 @@ impl<'a> World<'a> {
     }
 
     /// 幽匿尖啸体 `tryToWarn`：给这名玩家加一级监守者警告，返回警告后的等级。
-    pub fn warn_player(&mut self, target: crate::entity::EntityUid) -> Option<i32> {
-        self.level.warn_warden(target)
+    pub fn warn_player(&mut self, pos: BlockPos, target: crate::entity::EntityUid) -> Option<i32> {
+        self.level.warn_warden(pos, target)
     }
 
     /// `Warden.applyDarknessAround`：给半径内的玩家上黑暗效果。
@@ -4651,13 +4651,16 @@ impl<'a> World<'a> {
         let thundering = self.is_thundering();
         let now = self.game_time();
         let outcome = entity
-            .with_mob(|me, mob| {
+            .with_leashable(|me, mob| {
                 // `Entity.interact` 的拴绳分支在 `mobInteract` 之前。
                 if let Some(outcome) =
                     crate::entity::mob::interact::leash_interact(self, me, mob, request)
                 {
                     return outcome;
                 }
+                let Some(mob) = mob.mob_mut() else {
+                    return crate::entity::mob::interact::MobInteraction::pass();
+                };
                 crate::entity::mob::interact::interact(
                     me,
                     mob,

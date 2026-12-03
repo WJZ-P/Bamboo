@@ -1487,7 +1487,7 @@ fn block_pos_tag(pos: BlockPos) -> Tag {
 }
 
 /// `LeashData.CODEC`：实体牵引者写 `{UUID: [I; ...]}`，拴绳结写 `[I; x, y, z]`。
-fn leash_tag(attachment: &super::leash::LeashDelayed) -> Tag {
+pub(crate) fn leash_tag(attachment: &super::leash::LeashDelayed) -> Tag {
     match attachment {
         super::leash::LeashDelayed::Entity(uuid) => {
             Tag::Compound(vec![("UUID".to_owned(), uuid_tag(uuid))])
@@ -1497,7 +1497,7 @@ fn leash_tag(attachment: &super::leash::LeashDelayed) -> Tag {
 }
 
 /// 读 `leash` 键：实体牵引者是 `{UUID: [I; ...]}`，拴绳结是 `[I; x, y, z]`。
-fn read_leash(tag: &Tag) -> Option<super::leash::LeashData> {
+pub(crate) fn read_leash(tag: &Tag) -> Option<super::leash::LeashData> {
     let leash = tag::field(tag, "leash")?;
     match leash {
         Tag::Compound(_) => {
@@ -1670,7 +1670,7 @@ fn uuid_words(tag: &Tag) -> Option<[u8; 16]> {
     }
 }
 
-pub(super) fn uuid_field(tag: &Tag, key: &str) -> Option<[u8; 16]> {
+pub(crate) fn uuid_field(tag: &Tag, key: &str) -> Option<[u8; 16]> {
     match tag::field(tag, key) {
         Some(Tag::IntArray(words)) if words.len() == 4 => {
             let mut out = [0u8; 16];

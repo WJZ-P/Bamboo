@@ -4243,9 +4243,9 @@ impl DirectorHost {
                         continue;
                     }
                     let origin = self.island_origin(id, ChunkPos::new(0, 0));
-                    let island = islands.ensure(id, origin);
+                    islands.ensure(id, origin);
                     let posted = self.posts.entry(id).or_default();
-                    island.take_mail(posted, &order, &mut report);
+                    islands.take_mail(id, posted, &order, &mut report);
                     self.note_report(&mut report, events);
                 }
                 self.mail_report = report;

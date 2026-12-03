@@ -1463,6 +1463,7 @@ fn cooldown_events(scene: &mut CooldownScene, now: i64) {
                     roll_velocity: false,
                     target: None,
                     item_destroy_pending: false,
+                    invulnerable_time: 0,
                 }),
                 Vec3::new(0.5, 65.5, 0.5),
             );

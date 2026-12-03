@@ -451,6 +451,7 @@ pub struct FallingBlockState {
 pub struct ItemState {
     pub bob_offs: f32,
     pub roll_velocity: bool,
+    pub invulnerable_time: i32,
 }
 
 /// 只有自己读写的部分。
@@ -645,6 +646,7 @@ impl EntityRow {
                 roll_velocity: private.roll_velocity,
                 target,
                 item_destroy_pending: false,
+                invulnerable_time: private.invulnerable_time,
             }),
             (KindPublic::ExperienceOrb { value }, KindState::ExperienceOrb(mut orb)) => {
                 orb.value = value;
@@ -795,6 +797,7 @@ impl Entity {
                 roll_velocity: private.roll_velocity,
                 target: *target,
                 item_destroy_pending: false,
+                invulnerable_time: private.invulnerable_time,
             }),
             (KindPublic::ExperienceOrb { value }, KindState::ExperienceOrb(mut orb)) => {
                 orb.value = *value;
@@ -935,6 +938,7 @@ impl Entity {
                 KindState::Item(ItemState {
                     bob_offs: data.bob_offs,
                     roll_velocity: data.roll_velocity,
+                    invulnerable_time: data.invulnerable_time,
                 }),
             ),
             EntityKind::ExperienceOrb(orb) => (
@@ -1122,6 +1126,13 @@ impl ChunkEntities {
     /// 建模的三种实体，按 uid 排序。
     pub fn rows(&self) -> &[EntityRow] {
         &self.rows
+    }
+
+    /// 在实体首次入表前补全读档字段。
+    ///
+    /// Finish loading entity fields before first publication.
+    pub fn rows_mut(&mut self) -> &mut [EntityRow] {
+        &mut self.rows
     }
 
     /// 原样保留的实体条目。
@@ -2778,6 +2789,8 @@ impl EntityStore {
         let mut out = Vec::new();
         let take = |row: &mut EntityRow| -> Option<(EntityUid, Vec<super::mob::MobEvent>)> {
             match &mut row.state.kind {
+                super::KindState::Boat(boat) => (!boat.events.is_empty())
+                    .then(|| (row.public.uid, std::mem::take(&mut boat.events))),
                 super::KindState::Mob(mob) => (!mob.events.is_empty())
                     .then(|| (row.public.uid, std::mem::take(&mut mob.events))),
                 // 药水箭褪色的 `broadcastEntityEvent(this, 0)` 走同一条事件通道。

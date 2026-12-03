@@ -39,7 +39,8 @@ pub(crate) fn touch_portal(region: &mut Region, id: PlayerId, entry: BlockPos, k
     }
 }
 
-fn can_resolve(region: &Region, entry: BlockPos) -> bool {
+/// 已配置出口，或能在末地生成出口。 / A configured exit or one that can be generated in the End.
+pub(crate) fn can_resolve(region: &Region, entry: BlockPos) -> bool {
     region
         .block_entities
         .get::<EndGatewayBlockEntity>(entry)

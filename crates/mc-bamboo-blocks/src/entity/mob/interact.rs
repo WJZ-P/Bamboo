@@ -402,17 +402,21 @@ pub fn interact(
 pub fn leash_interact(
     world: &mut World,
     me: &mut Entity,
-    mob: &mut Mob,
+    mob: &mut dyn super::leash::Leashable,
     req: &MobInteractRequest,
 ) -> Option<MobInteraction> {
     let now = world.game_time();
+    let alive = !me.removed && mob.mob().is_none_or(|m| m.health > 0.0);
+    let hostile = mob.mob().is_some_and(|m| m.mob_type.sound_is_hostile());
     // 分支 1：潜行 + 可拴 + 活着 + 非幼崽 → 把玩家牵着的生物转到自己身上。
     if req.sneaking
-        && super::leash::can_be_leashed(mob, now)
-        && living::is_alive(me, mob)
-        && !mob.is_baby()
+        && mob
+            .mob()
+            .is_none_or(|m| super::leash::can_be_leashed(m, now))
+        && alive
+        && mob.mob().is_none_or(|m| !m.is_baby())
     {
-        let own_uuid = mob.uuid;
+        let own_uuid = mob.holder_uuid(me.id);
         let transfers = leashed_to_player_in_area(world, me.position, req.player_uid);
         let mut tied = false;
         for uid in transfers {
@@ -420,7 +424,7 @@ pub fn leash_interact(
             world.with_entity_mut(uid, &mut |other| {
                 let position = other.position;
                 let height = other.dimensions.1;
-                other.with_mob(|_, other_mob| {
+                other.with_leashable(|_, other_mob| {
                     let can = super::leash::can_have_a_leash_attached_to(
                         other_mob,
                         position,
@@ -442,12 +446,12 @@ pub fn leash_interact(
             tied |= attached;
         }
         if tied {
-            mob.events.push(MobEvent::Sound {
+            mob.events().push(MobEvent::Sound {
                 sound: "minecraft:item.lead.tied",
                 volume: 1.0,
                 pitch: 1.0,
                 position: me.position,
-                hostile: mob.mob_type.sound_is_hostile(),
+                hostile,
                 seed: None,
             });
             return Some(MobInteraction {
@@ -470,12 +474,13 @@ pub fn leash_interact(
     // handles it after the leash shear and before `mobInteract`.
     if req.held.item == items::SHEARS
         && !req.sneaking
-        && mob.mob_type == MobType::HappyGhast
-        && let Some(outcome) = super::happy_ghast::shear_harness(me, mob, req)
+        && let Some(m) = mob.mob_mut()
+        && m.mob_type == MobType::HappyGhast
+        && let Some(outcome) = super::happy_ghast::shear_harness(me, m, req)
     {
         return Some(outcome);
     }
-    if !living::is_alive(me, mob) {
+    if !alive {
         return None;
     }
     // 分支 4a：已经拴在自己身上 → 解开。创造模式 `removeLeash()`，生存 `dropLeash()`。
@@ -485,12 +490,12 @@ pub fn leash_interact(
         } else {
             super::leash::drop_leash_world(world, me, mob);
         }
-        mob.events.push(MobEvent::Sound {
+        mob.events().push(MobEvent::Sound {
             sound: "minecraft:item.lead.untied",
             volume: 1.0,
             pitch: 1.0,
             position: me.position,
-            hostile: mob.mob_type.sound_is_hostile(),
+            hostile,
             seed: None,
         });
         return Some(MobInteraction {
@@ -519,12 +524,12 @@ pub fn leash_interact(
             req.player_uid,
             super::leash::LeashDelayed::Entity(req.player_uuid),
         );
-        mob.events.push(MobEvent::Sound {
+        mob.events().push(MobEvent::Sound {
             sound: "minecraft:item.lead.tied",
             volume: 1.0,
             pitch: 1.0,
             position: me.position,
-            hostile: mob.mob_type.sound_is_hostile(),
+            hostile,
             seed: None,
         });
         return Some(MobInteraction {
@@ -540,7 +545,7 @@ pub fn leash_interact(
 fn leashed_to_player_in_area(world: &World, this_pos: Vec3, player: EntityUid) -> Vec<EntityUid> {
     let mut out = Vec::new();
     for entity in world.live_entities() {
-        if let Some(mob) = entity.kind.mob()
+        if let Some(mob) = super::leash::of(&entity.kind)
             && super::leash::leash_holder(mob) == Some(player)
             && super::leash::in_leashable_area(entity.bounding_box(), this_pos)
         {
@@ -551,7 +556,7 @@ fn leashed_to_player_in_area(world: &World, this_pos: Vec3, player: EntityUid) -
 }
 
 /// 牵引者是不是玩家。
-fn leash_holder_is_player(world: &World, mob: &Mob) -> bool {
+fn leash_holder_is_player(world: &World, mob: &dyn super::leash::Leashable) -> bool {
     let Some(holder) = super::leash::leash_holder(mob) else {
         return false;
     };
@@ -562,7 +567,7 @@ fn leash_holder_is_player(world: &World, mob: &Mob) -> bool {
 fn shear_off_all(
     world: &mut World,
     me: &mut Entity,
-    mob: &mut Mob,
+    mob: &mut dyn super::leash::Leashable,
     req: &MobInteractRequest,
 ) -> bool {
     let others = leashed_to(world, me.id);
@@ -575,7 +580,7 @@ fn shear_off_all(
     for uid in others {
         let mut drop = None;
         world.with_entity_mut(uid, &mut |other| {
-            other.with_mob(|other_me, other_mob| {
+            other.with_leashable(|other_me, other_mob| {
                 drop = super::leash::begin_drop_leash(other_me, other_mob);
             });
         });
@@ -597,7 +602,7 @@ fn shear_off_all(
         );
         // `shearOffAllLeashConnections`：`ServerLevel.playSound(null, blockPosition,
         // SHEARS_SNIP, player.getSoundSource())`。Bamboo 的音源按玩家的处理，这里记实体事件。
-        mob.events.push(MobEvent::Sound {
+        mob.events().push(MobEvent::Sound {
             sound: "minecraft:item.shears.snip",
             volume: 1.0,
             pitch: 1.0,
@@ -613,7 +618,7 @@ fn shear_off_all(
 fn leashed_to(world: &World, holder: EntityUid) -> Vec<EntityUid> {
     let mut out = Vec::new();
     for entity in world.live_entities() {
-        if let Some(mob) = entity.kind.mob()
+        if let Some(mob) = super::leash::of(&entity.kind)
             && super::leash::leash_holder(mob) == Some(holder)
         {
             out.push(entity.id);

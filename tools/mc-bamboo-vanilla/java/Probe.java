@@ -3263,6 +3263,14 @@ public final class Probe {
                 return text instanceof net.minecraft.network.chat.Component component
                         && component.getString().equals("Changed");
             });
+            actor.send(new ServerboundChatCommandPacket("summon minecraft:text_display 10 -59 8 "
+                    + "{CustomName:\"Label\",text:{text:\"Self: \",extra:[{selector:\"@s\"}]}}"));
+            await("text display: the first metadata contains the resolved source name", () -> {
+                if (actor.textDisplayAdds != textDisplaysBefore + 2 || actor.firstTextDisplayData == null) return false;
+                Object text = actor.firstTextDisplayData.get(23);
+                return text instanceof net.minecraft.network.chat.Component component
+                        && component.getString().equals("Self: Label");
+            });
             actor.send(new ServerboundChatCommandPacket(
                     "summon minecraft:interaction 10 -59 9 {width:2.5f,height:0.5f,response:1b}"));
             await("interaction: /summon sends an add_entity", () -> actor.lastInteractionId != -1
@@ -4360,6 +4368,7 @@ public final class Probe {
         /** 最近一次出现的文字展示实体和交互实体，以及各自收到过几次 `add_entity`。 */
         int lastTextDisplayId = -1;
         int textDisplayAdds;
+        Map<Integer, Object> firstTextDisplayData;
         int lastInteractionId = -1;
         /** 收到过的标记 `add_entity`：官方从不发，应该一直是 0。 */
         int markerAdds;
@@ -5396,6 +5405,9 @@ public final class Probe {
             var values = packet.packedItems();
             Map<Integer, Object> known = metadata.computeIfAbsent(packet.id(), id -> new HashMap<>());
             values.forEach(value -> known.put(value.id(), value.value()));
+            if (packet.id() == lastTextDisplayId && firstTextDisplayData == null) {
+                firstTextDisplayData = Map.copyOf(known);
+            }
             if (packet.id() == entityId && !ownDataChecked) {
                 ownDataChecked = true;
                 check("play: own entity data has two values", values.size() == 2);
@@ -5535,6 +5547,7 @@ public final class Probe {
                     || packet.getType() == EntityTypes.INTERACTION;
             if (packet.getType() == EntityTypes.TEXT_DISPLAY) {
                 lastTextDisplayId = packet.getId();
+                firstTextDisplayData = null;
                 textDisplayAdds += 1;
             }
             if (packet.getType() == EntityTypes.INTERACTION) {

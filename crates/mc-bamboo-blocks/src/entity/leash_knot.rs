@@ -86,7 +86,7 @@ pub fn bind_player_mobs(world: &mut World, player: EntityUid, pos: BlockPos) -> 
     // `leashableInArea(level, center, holder == player)`。
     let mut mobs = Vec::new();
     for entity in world.live_entities() {
-        if let Some(mob) = entity.kind.mob()
+        if let Some(mob) = leash::of(&entity.kind)
             && leash::leash_holder(mob) == Some(player)
             && leash::in_leashable_area(entity.bounding_box(), center)
         {
@@ -105,7 +105,7 @@ pub fn bind_player_mobs(world: &mut World, player: EntityUid, pos: BlockPos) -> 
         world.with_entity_mut(uid, &mut |entity| {
             let position = entity.position;
             let height = entity.dimensions.1;
-            entity.with_mob(|_, mob| {
+            entity.with_leashable(|_, mob| {
                 if leash::can_have_a_leash_attached_to(
                     mob,
                     position,
@@ -154,7 +154,7 @@ pub fn interact(
     // 第一圈：玩家牵着的生物 → 结。
     let mut tied = false;
     for entity in world.live_entities() {
-        let Some(mob) = entity.kind.mob() else {
+        let Some(mob) = leash::of(&entity.kind) else {
             continue;
         };
         if leash::leash_holder(mob) != Some(player) {
@@ -172,7 +172,9 @@ pub fn interact(
         );
         if can {
             world.with_entity_mut(entity.id, &mut |e| {
-                e.with_mob(|_, m| leash::set_leashed_to(m, knot, leash::LeashDelayed::Knot(pos)));
+                e.with_leashable(|_, m| {
+                    leash::set_leashed_to(m, knot, leash::LeashDelayed::Knot(pos))
+                });
             });
             tied = true;
         }
@@ -181,14 +183,14 @@ pub fn interact(
     if !tied && !sneaking {
         // 第二圈：结上的生物 → 玩家。
         for entity in world.live_entities() {
-            let Some(mob) = entity.kind.mob() else {
+            let Some(mob) = leash::of(&entity.kind) else {
                 continue;
             };
             if leash::leash_holder(mob) != Some(knot) {
                 continue;
             }
             world.with_entity_mut(entity.id, &mut |e| {
-                e.with_mob(|_, m| {
+                e.with_leashable(|_, m| {
                     leash::set_leashed_to(m, player, leash::LeashDelayed::Entity(player_uuid));
                 });
             });
@@ -220,10 +222,7 @@ pub fn notify_leashee_removed(world: &mut World, holder: EntityUid) {
         return;
     }
     let empty = !world.live_entities().iter().any(|entity| {
-        entity
-            .kind
-            .mob()
-            .is_some_and(|mob| leash::leash_holder(mob) == Some(holder))
+        leash::of(&entity.kind).is_some_and(|mob| leash::leash_holder(mob) == Some(holder))
     });
     if empty {
         world.remove_entity(holder);
@@ -243,7 +242,7 @@ fn is_knot(world: &World, uid: EntityUid) -> bool {
 pub fn drop_all_leashed_to(world: &mut World, holder: EntityUid) -> bool {
     let mut mobs = Vec::new();
     for entity in world.live_entities() {
-        if let Some(mob) = entity.kind.mob()
+        if let Some(mob) = leash::of(&entity.kind)
             && leash::leash_holder(mob) == Some(holder)
         {
             mobs.push(entity.id);
@@ -254,7 +253,7 @@ pub fn drop_all_leashed_to(world: &mut World, holder: EntityUid) -> bool {
     for uid in mobs {
         let mut drop = None;
         world.with_entity_mut(uid, &mut |entity| {
-            entity.with_mob(|me, mob| {
+            entity.with_leashable(|me, mob| {
                 drop = leash::begin_drop_leash(me, mob);
             });
         });
@@ -348,7 +347,7 @@ mod tests {
     ) -> EntityUid {
         let uid = world.spawn_entity(Entity::by_mob_type(MobType::Cow, position));
         world.with_entity_mut(uid, &mut |entity| {
-            entity.with_mob(|_, mob| {
+            entity.with_leashable(|_, mob| {
                 leash::set_leashed_to(mob, holder, attachment.clone());
             });
         });

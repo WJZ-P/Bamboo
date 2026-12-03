@@ -405,7 +405,12 @@ impl World {
     ///
     /// Land a player entering the end: rebuild the platform, move them onto
     /// it facing west (pitch kept) and play the portal sound.
-    pub(super) fn land_player_on_end_platform(&mut self, from: RegionId, id: PlayerId) -> Landing {
+    pub(super) fn land_player_on_end_platform(
+        &mut self,
+        from: RegionId,
+        transit: &super::transits::PlayerTransit,
+    ) -> Landing {
+        let id = transit.player;
         let Some(player) = self
             .islands
             .get(from)
@@ -419,8 +424,15 @@ impl World {
         let (yaw, pitch, _) = end_platform_arrival(player.yaw, player.pitch, Vec3::default());
         match self.resolve_end_platform() {
             PlatformExit::Wait => Landing::Wait,
-            PlatformExit::Fail => Landing::Done,
+            PlatformExit::Fail => {
+                let region = &mut self.islands.get_mut(from).expect("源岛已停放").region;
+                transit.missing_portal(region)
+            }
             PlatformExit::Ready(_) => {
+                let region = &mut self.islands.get_mut(from).expect("源岛已停放").region;
+                if !transit.can_enter_portal(region, DimId::End) {
+                    return Landing::Done;
+                }
                 let landing =
                     self.move_player_to(from, id, DimId::End, platform_landing(true), yaw, pitch);
                 if matches!(landing, Landing::Done) {
@@ -521,9 +533,14 @@ impl World {
     pub(super) fn land_player_end_return(
         &mut self,
         from: RegionId,
-        id: PlayerId,
+        transit: &super::transits::PlayerTransit,
         waited: u64,
     ) -> Landing {
+        let id = transit.player;
+        if transit.spectator_use && !self.ensure_host(transit.to) {
+            let region = &mut self.islands.get_mut(from).expect("源岛已停放").region;
+            return transit.missing_portal(region);
+        }
         let Some(player) = self
             .islands
             .get(from)
@@ -560,6 +577,10 @@ impl World {
                 }
             }
         };
+        let region = &mut self.islands.get_mut(from).expect("源岛已停放").region;
+        if !transit.can_enter_portal(region, dim) {
+            return Landing::Done;
+        }
         if missing {
             let region = &mut self.islands.get_mut(from).expect("在表里").region;
             region.links.send(

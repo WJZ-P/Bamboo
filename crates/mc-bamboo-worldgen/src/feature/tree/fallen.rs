@@ -1,14 +1,14 @@
 //! `FallenTreeFeature`：一个树桩，加上旁边倒在地上的一段原木。照官方 26.3 逐行翻译。
 //!
 //! 装饰器复用树的那一套。树桩的装饰器看到的原木集合是 `Set.of(stump)`，只有一个元素；
-//! 倒木的集合是 `HashSet`，迭代顺序照 [`super::java_set`] 重放。
+//! 倒木的集合是 `HashSet`，迭代顺序照 [`crate::feature::java_set`] 重放。
 //!
 //! `FallenTreeFeature`: a stump plus a log lying on the ground next to it, translated
 //! line by line from official 26.3.
 //!
 //! Decorators are the trees' own. The stump decorators see `Set.of(stump)`, a single
 //! element; the fallen log's set is a `HashSet` whose iteration order is replayed by
-//! [`super::java_set`].
+//! [`crate::feature::java_set`].
 
 use serde_json::Value;
 
