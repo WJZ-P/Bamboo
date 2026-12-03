@@ -97,6 +97,7 @@ struct Case {
     #[serde(default)]
     inside: Option<Inside>,
     steps: Option<Vec<[i64; 6]>>,
+    vehicle: Option<Vec<[i64; 6]>>,
     mode: String,
     shift: bool,
     sprint: bool,
@@ -265,7 +266,14 @@ impl Report {
                 .map(replay_packet)
                 .collect::<Result<Vec<_>, _>>()?,
         };
-        let report = if let Some(mount) = &case.mount {
+        let report = if case.vehicle.is_some() {
+            mc_bamboo_game::replay_vehicle(
+                &sample,
+                case.name == "vehicle_boat",
+                case.name == "vehicle_gravity",
+                case.name == "vehicle_collider",
+            )
+        } else if let Some(mount) = &case.mount {
             let kind = match mount.as_str() {
                 "horse" => mc_bamboo_blocks::entity::mob::MobType::Horse,
                 "llama" => mc_bamboo_blocks::entity::mob::MobType::Llama,
@@ -324,30 +332,46 @@ impl Report {
             ));
         }
         if let Some(expected) = &case.steps {
-            let (sounds, vibrations, event) = match case.name.as_str() {
-                "footstep_stone" | "footstep_inside" => (14, 14, "step"),
-                "footstep_crystal" => (16, 14, "step"),
-                "footstep_combination" | "footstep_wading" => (28, 14, "step"),
-                "footstep_swim" => (14, 14, "swim"),
-                "footstep_sneak" | "footstep_flying" => (0, 0, "step"),
-                name => return Err(format!("unexpected footstep scene {name}")),
-            };
-            let id = mc_bamboo_blocks::game_event::GameEvent::from_name(event)
-                .expect("movement event")
-                .id();
-            if !expected
-                .last()
-                .is_some_and(|row| row[0] == 0 && row[1] == sounds)
-                || expected
-                    .iter()
-                    .filter(|row| row[2] == i64::from(id))
-                    .count()
-                    != vibrations
-            {
-                self.mismatches.push(format!(
-                    "{} missed the expected recipient or vibration coverage",
-                    case.name
-                ));
+            if let Some(vehicle) = &case.vehicle {
+                if vehicle != &report.vehicle {
+                    let diff = vehicle
+                        .iter()
+                        .zip(&report.vehicle)
+                        .enumerate()
+                        .find(|(_, (a, b))| a != b);
+                    self.mismatches.push(format!(
+                        "{} vehicle state: {diff:?}, row counts {} and {}",
+                        case.name,
+                        vehicle.len(),
+                        report.vehicle.len()
+                    ));
+                }
+            } else {
+                let (sounds, vibrations, event) = match case.name.as_str() {
+                    "footstep_stone" | "footstep_inside" => (14, 14, "step"),
+                    "footstep_crystal" => (16, 14, "step"),
+                    "footstep_combination" | "footstep_wading" => (28, 14, "step"),
+                    "footstep_swim" => (14, 14, "swim"),
+                    "footstep_sneak" | "footstep_flying" => (0, 0, "step"),
+                    name => return Err(format!("unexpected footstep scene {name}")),
+                };
+                let id = mc_bamboo_blocks::game_event::GameEvent::from_name(event)
+                    .expect("movement event")
+                    .id();
+                if !expected
+                    .last()
+                    .is_some_and(|row| row[0] == 0 && row[1] == sounds)
+                    || expected
+                        .iter()
+                        .filter(|row| row[2] == i64::from(id))
+                        .count()
+                        != vibrations
+                {
+                    self.mismatches.push(format!(
+                        "{} missed the expected recipient or vibration coverage",
+                        case.name
+                    ));
+                }
             }
             if let Some((step, (theirs, ours))) = expected
                 .iter()
@@ -589,6 +613,14 @@ fn replay_packet(packet: &Packet) -> Result<MoveReplayPacket, String> {
             on_ground: packet.on_ground,
             horizontal_collision: packet.horizontal,
         }),
+        "vehicle" => Ok(MoveReplayPacket::Vehicle(
+            Vec3::new(
+                f64::from_bits(packet.x as u64),
+                f64::from_bits(packet.y as u64),
+                f64::from_bits(packet.z as u64),
+            ),
+            packet.on_ground,
+        )),
         "velocity" => Ok(MoveReplayPacket::Velocity(Vec3::new(
             f64::from_bits(packet.x as u64),
             f64::from_bits(packet.y as u64),

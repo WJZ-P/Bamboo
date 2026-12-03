@@ -147,6 +147,8 @@ pub struct Boat {
     pub status_initialized: bool,
     /// `lastYd`。
     pub last_yd: f64,
+    move_dist: f32,
+    next_step: f32,
     pub is_above_bubble_column: bool,
     pub bubble_column_direction_is_down: bool,
     pub bubble_multiplier: f32,
@@ -190,6 +192,8 @@ impl Boat {
             old_status: Status::InAir,
             status_initialized: false,
             last_yd: 0.0,
+            move_dist: 0.0,
+            next_step: 1.0,
             is_above_bubble_column: false,
             bubble_column_direction_is_down: false,
             bubble_multiplier: 0.0,
@@ -497,6 +501,46 @@ pub fn passenger_attachment_point(
         f64::from(ride_height),
         f64::from(z) * cos,
     )
+}
+
+pub(crate) fn emit_movement(me: &mut Entity, ctx: &mut dyn EntityCtx, delta: Vec3) {
+    use crate::game_event::{GameEvent, dispatch::EventContext};
+    let pos = me.on_pos(ctx.blocks(), 1.0e-5);
+    let state = ctx.blocks().block_state(pos);
+    let climbing = state.is_tagged(mc_bamboo_data::tags::block_tags::CLIMBABLE)
+        || state.is(mc_bamboo_data::blocks::POWDER_SNOW);
+    let super::EntityKind::Boat(boat) = &mut me.kind else {
+        return;
+    };
+    let length = if climbing {
+        delta.length()
+    } else {
+        (delta.x * delta.x + delta.z * delta.z).sqrt()
+    };
+    boat.move_dist += (length * f64::from(0.6_f32)) as f32;
+    if boat.move_dist <= boat.next_step || state.is_air() {
+        return;
+    }
+    let (event, affected_state) = if me.on_ground || climbing {
+        (GameEvent::Step, Some(state))
+    } else if me.in_water {
+        (GameEvent::Swim, None)
+    } else {
+        return;
+    };
+    boat.next_step = (boat.move_dist as i32).wrapping_add(1) as f32;
+    ctx.emit(
+        super::ctx::Command::GameEvent {
+            event,
+            position: me.position,
+            context: EventContext {
+                source_entity: Some(me.id),
+                affected_state,
+                ..Default::default()
+            },
+        },
+        me,
+    );
 }
 
 /// 船的一刻，`AbstractBoat.tick` 的服务端路径：状态判定、漂浮物理、移动、气泡柱、

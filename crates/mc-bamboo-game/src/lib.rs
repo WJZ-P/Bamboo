@@ -252,6 +252,7 @@ pub use outgoing::{Outgoing, Segment, SharedFrames};
 pub use player_move::{
     MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
     replay_inside, replay_landing, replay_mounted_fall, replay_movement, replay_steps,
+    replay_vehicle,
 };
 pub use recipe_book::{
     RecipeBookReplay, RecipeBookScene, replay_recipe_book,

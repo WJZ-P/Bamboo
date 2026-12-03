@@ -36,6 +36,19 @@ fn nearly_equal(first: f64, second: f64) -> bool {
 
 /// `Entity.move(MoverType.SELF, movement)`。
 pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, movement: Vec3) {
+    move_living_with(me, mob, ctx, movement, None);
+}
+
+pub(crate) fn move_living_with(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    movement: Vec3,
+    client_colliders: Option<&[crate::Aabb]>,
+) {
+    if client_colliders.is_some() && living::on_climbable(me, mob, ctx.blocks()) {
+        me.reset_fall_distance();
+    }
     let mut delta = movement;
     // `Entity.noPhysics`（恼鬼）：直接挪位置、清碰撞标志，不做方块碰撞和摔落伤害。
     // `Entity.noPhysics` (the vex): move straight through and clear the collision flags.
@@ -63,7 +76,15 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
     }
     // 潜影贝是硬碰撞体：`Entity.collide` 把扫过范围里的潜影贝碰撞箱和方块一起算。
     // Shulkers are hard colliders: `Entity.collide` adds their boxes in the swept area.
-    let colliders = super::shulker::movement_colliders(ctx, me.id, me.bounding_box(), delta);
+    let server_colliders;
+    let colliders = match client_colliders {
+        Some(colliders) => colliders,
+        None => {
+            server_colliders =
+                super::shulker::movement_colliders(ctx, me.id, me.bounding_box(), delta);
+            &server_colliders
+        }
+    };
     let collided = {
         let view = ctx.blocks();
         sweep_movement_with_colliders(
@@ -77,7 +98,7 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
                 piston_at: |pos| view.moving_piston_shape(pos),
                 shulker_at: |pos| view.shulker_box_shape(pos),
             },
-            (&view.world_border(), &colliders),
+            (&view.world_border(), colliders),
         )
     };
     let length = collided.length_sqr();
@@ -114,19 +135,25 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
     let z_collision = !nearly_equal(delta.z, collided.z);
     me.horizontal_collision = x_collision || z_collision;
     let moved_vertically = delta.y.abs() > 0.0;
-    me.vertical_collision = delta.y != collided.y;
-    me.vertical_collision_below = me.vertical_collision && delta.y < 0.0;
-    me.on_ground = me.vertical_collision_below;
-    let on_ground = me.on_ground;
-    me.check_supporting_block(ctx.blocks(), on_ground, Some(collided));
+    if client_colliders.is_none() || moved_vertically {
+        me.vertical_collision = delta.y != collided.y;
+        me.vertical_collision_below = me.vertical_collision && delta.y < 0.0;
+        me.on_ground = me.vertical_collision_below;
+        let on_ground = me.on_ground;
+        me.check_supporting_block(ctx.blocks(), on_ground, Some(collided));
+    }
     mob.minor_horizontal_collision = false;
     let legacy_pos = me.on_pos(ctx.blocks(), 0.2);
     let legacy_state = ctx.blocks().block_state(legacy_pos);
-    check_fall_damage(me, mob, ctx, collided.y, legacy_state, legacy_pos);
+    if client_colliders.is_none() {
+        check_fall_damage(me, mob, ctx, collided.y, legacy_state, legacy_pos);
+    }
     if me.removed {
         return;
     }
-    if moved_vertically && me.vertical_collision || me.horizontal_collision {
+    if client_colliders.is_none()
+        && (moved_vertically && me.vertical_collision || me.horizontal_collision)
+    {
         restitute(
             me,
             mob,
@@ -148,7 +175,7 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
 }
 
 /// `LivingEntity.checkFallDamage` 加 `Entity.checkFallDamage`。
-fn check_fall_damage(
+pub(crate) fn check_fall_damage(
     me: &mut Entity,
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
@@ -182,6 +209,7 @@ fn check_fall_damage(
                     .value(mc_bamboo_data::registries::attribute::SAFE_FALL_DISTANCE),
         )
     {
+        let first = mob.events.len();
         mob.events.push(super::MobEvent::Particles {
             particle: mc_bamboo_data::registries::particle_type::BLOCK,
             item: Some(state.0 as i32),
@@ -190,6 +218,7 @@ fn check_fall_damage(
             speed: 0.15,
             count,
         });
+        flush_riding_events(me, mob, ctx, first, !mob.passengers.is_empty());
     }
     if !me.in_water && ya < 0.0 {
         me.fall_distance -= f64::from(ya as f32);
@@ -437,7 +466,8 @@ fn movement_emission(
     let climbing = on_state.is_tagged(block_tags::CLIMBABLE) || on_state.is(blocks::POWDER_SNOW);
     mob.move_dist += if climbing { length } else { horizontal };
     mob.fly_dist += length;
-    let mut step_event = None;
+    let first = mob.events.len();
+    let mut event = None;
     if mob.move_dist > mob.next_step && !on_state.is_air() {
         let same = on_pos == legacy_pos;
         // `MovementEmission.EVENTS`（鱿鱼）只发游戏事件：没有脚步声，也不取游泳声的随机数。
@@ -451,23 +481,27 @@ fn movement_emission(
             if !same {
                 stepped |= step_effects(me, mob, view, on_pos, on_state, false, collided);
             }
+            if same && stepped || !same && !on_state.is_air() && (me.on_ground || climbing) {
+                event = Some((crate::game_event::GameEvent::Step, Some(on_state)));
+            }
             stepped
         };
-        if stepped {
-            step_event = Some((me.position, legacy_state));
-        }
         if stepped {
             mob.next_step = next_step_value(mob);
         } else if me.in_water {
             mob.next_step = next_step_value(mob);
+            event = Some((crate::game_event::GameEvent::Swim, None));
             // `waterSwimSound` → `playSwimSound`：音量按速度算，音高取两个 `nextFloat`。
             // `waterSwimSound` → `playSwimSound`: the volume follows the speed and the
             // pitch draws two `nextFloat`s.
             if sounds {
-                let delta = me.delta;
-                let speed = (delta.x * delta.x * 0.2 + delta.y * delta.y + delta.z * delta.z * 0.2)
-                    .sqrt() as f32
-                    * 0.35;
+                let rider = mob.controlling_passenger().and_then(|id| ctx.player(id));
+                let (delta, gain) = rider.map_or((me.delta, 0.35), |p| (p.delta, 0.4));
+                let weight = f64::from(0.2_f32);
+                let speed =
+                    (delta.x * delta.x * weight + delta.y * delta.y + delta.z * delta.z * weight)
+                        .sqrt() as f32
+                        * gain;
                 let mut volume = mth::java_min_f32(1.0, speed);
                 // `Turtle.playSwimSound`：音量乘 1.5。
                 // `Turtle.playSwimSound` scales the volume by 1.5.
@@ -489,13 +523,15 @@ fn movement_emission(
         }
     }
 
-    if let Some((position, affected_state)) = step_event {
+    flush_riding_events(me, mob, ctx, first, !mob.passengers.is_empty());
+    if let Some((event, affected_state)) = event {
         ctx.emit(
             super::super::ctx::Command::GameEvent {
-                event: crate::game_event::GameEvent::Step,
-                position,
+                event,
+                position: me.position,
                 context: crate::game_event::dispatch::EventContext {
-                    affected_state: Some(affected_state),
+                    affected_state,
+                    source_entity: Some(me.id),
                     ..Default::default()
                 },
             },

@@ -4568,13 +4568,24 @@ impl<'a> World<'a> {
             &mut dyn crate::entity::ctx::EntityCtx,
         ) -> R,
     ) -> Option<R> {
+        self.run_on_entity(id, |entity, ctx| entity.with_mob(|me, mob| f(me, mob, ctx)))
+            .flatten()
+    }
+
+    /// 暂取一行实体，在同一世界上应用带上下文的移动或命中。
+    /// Borrows an entity and its world together for a movement or hit.
+    pub fn run_on_entity<R>(
+        &mut self,
+        id: EntityUid,
+        f: impl FnOnce(&mut Entity, &mut dyn crate::entity::ctx::EntityCtx) -> R,
+    ) -> Option<R> {
         let mut entity = self.level.take_entity(id)?;
-        let result = {
-            let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
-            entity.with_mob(|me, mob| f(me, mob, &mut ctx))
-        };
+        let result = f(
+            &mut entity,
+            &mut crate::entity::ctx::PreciseCtx::new(self, id),
+        );
         self.level.put_entity(entity);
-        result
+        Some(result)
     }
 
     /// 这个编号是不是某条末影龙的分体（不在表里，往下找到的第一个实体是龙）。

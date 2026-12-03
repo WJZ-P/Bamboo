@@ -190,6 +190,7 @@ public final class MovementOracle {
                     count++;
                 }
             }
+            count += vehicles(official, out);
             count += supportBlocks(official, out);
             count += footsteps(official, out);
             count += inside(official, out);
@@ -197,6 +198,49 @@ public final class MovementOracle {
             out.write("{\"type\":\"end\",\"cases\":" + count + "}\n");
             out.flush();
         }
+    }
+
+    private static int vehicles(Official official, Writer out) throws Exception {
+        int count = 0;
+        for (String path : List.of("walk", "fall", "hover", "gravity", "block", "collider", "boat", "trapped")) {
+            Vec3 start = new Vec3(0.5, path.equals("fall") ? 92.0 : 80.0, 0.5);
+            List<Placed> blocks = new ArrayList<>();
+            if (!path.equals("hover") && !path.equals("gravity")) {
+                for (int x = -1; x <= 9; x++) {
+                    blocks.add(new Placed(new BlockPos(x,79,0), Blocks.STONE.defaultBlockState()));
+                }
+            }
+            blocks.add(new Placed(new BlockPos(3,80,2), Blocks.SCULK_SENSOR.defaultBlockState()));
+            if (path.equals("block")) blocks.add(new Placed(new BlockPos(0,82,0), Blocks.STONE.defaultBlockState()));
+            if (path.equals("trapped")) {
+                blocks.add(new Placed(new BlockPos(0,80,0), Blocks.STONE.defaultBlockState()));
+                blocks.add(new Placed(new BlockPos(2,80,0), Blocks.STONE.defaultBlockState()));
+            }
+            List<Step> packets = new ArrayList<>();
+            int ticks = switch (path) {
+                case "hover" -> 81;
+                case "gravity" -> 82;
+                case "walk", "boat" -> 48;
+                case "fall" -> 6;
+                case "trapped" -> 2;
+                default -> 1;
+            };
+            for (int t=1; t<=ticks; t++) {
+                Vec3 to = switch (path) {
+                    case "walk", "boat" -> start.add((12 - Math.abs(t % 24 - 12)) * 0.5, 0, 0);
+                    case "fall" -> new Vec3(0.5, Math.max(80, 92-3*t), 0.5);
+                    case "block" -> start.add(0,1,0);
+                    case "trapped" -> start.add(t == 1 ? 1.5 : -1.5,0,0);
+                    case "collider" -> start.add(2,0,0);
+                    default -> start;
+                };
+                packets.add(new Step("vehicle", null, to, to.y == 80 && !path.equals("hover") && !path.equals("gravity")));
+                packets.add(serverTick());
+            }
+            play(official, out, "vehicle_" + path, GameType.SURVIVAL,false,false,false,true,start,false,blocks,packets);
+            count++;
+        }
+        return count;
     }
 
     private static int footsteps(Official official, Writer out) throws Exception {
@@ -705,13 +749,15 @@ public final class MovementOracle {
         boolean landing = name.startsWith("landing_");
         boolean inside = name.startsWith("inside_");
         boolean steps = name.startsWith("footstep_");
-        boolean capture = steps || landing || inside || name.startsWith("support_");
+        boolean vehicleCase = name.startsWith("vehicle_");
+        boolean capture = vehicleCase || steps || landing || inside || name.startsWith("support_");
         FakeLevel level = FakeLevel.create(official);
         for (Placed placed : blocks) {
             level.blocks.put(placed.pos.asLong(), placed.state);
         }
         GameProfile profile = new GameProfile(new UUID(1L, 2L), "Oracle");
-        ServerPlayer player = new ServerPlayer(official.server, level, profile, ClientInformation.createDefault());
+        ServerPlayer player = vehicleCase ? new VehicleRider(official.server, level, profile)
+                : new ServerPlayer(official.server, level, profile, ClientInformation.createDefault());
         setMode(player, mode);
         player.setPos(start);
         player.setYRot(0.0F);
@@ -790,6 +836,33 @@ public final class MovementOracle {
             put(Entity.class, player, "vehicle", vehicle);
             vehicle.causeFallDamage(mountFall, 1.0F, vehicle.damageSources().fall());
         }
+        Entity ridden = null;
+        if (vehicleCase) {
+            boolean boat = name.equals("vehicle_boat");
+            var type = boat ? net.minecraft.world.entity.EntityTypes.OAK_BOAT : net.minecraft.world.entity.EntityTypes.HORSE;
+            ridden = type.create(level, net.minecraft.world.entity.EntitySpawnReason.EVENT);
+            if (ridden instanceof LivingEntity living) {
+                living.setItemSlot(EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+            }
+            ridden.setPos(start);
+            ridden.setId(3);
+            ridden.setPermanentlyInvulnerable(true);
+            ridden.setNoGravity(name.equals("vehicle_gravity"));
+            ridden.getRandom().setSeed(7351);
+            put(Entity.class, ridden, "passengers", com.google.common.collect.ImmutableList.of(player));
+            put(Entity.class, player, "vehicle", ridden);
+            level.entityGetter = new PlayerEntities(level);
+            if (name.equals("vehicle_collider")) {
+                Entity other = net.minecraft.world.entity.EntityTypes.OAK_BOAT.create(level, net.minecraft.world.entity.EntitySpawnReason.EVENT);
+                other.setPos(start.add(2,0,0));
+                level.extraEntities.add(other);
+            }
+            ridden.positionRider(player);
+            tickVehicle(listener);
+            level.stepObservations = true;
+            level.stepObservation = "-1,0,0,0";
+        }
+        List<String> vehicleRows = new ArrayList<>();
         List<String> stepRows = new ArrayList<>();
         if (steps) {
             player.getRandom().setSeed(7351);
@@ -802,6 +875,8 @@ public final class MovementOracle {
                 break;
             }
             switch (step.kind) {
+                case "vehicle" -> listener.handleMoveVehicle(new net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket(
+                        net.minecraft.core.PositionAndRotation.of(step.target,0,0),step.onGround));
                 case "move" -> listener.handleMovePlayer(step.packet);
                 case "velocity" -> player.setDeltaMovement(step.target);
                 case "startGlide" -> {
@@ -818,11 +893,21 @@ public final class MovementOracle {
                         player.tickCount++;
                         updateFluid(player);
                     }
-                    serverTick(listener, player, inside);
+                    if (vehicleCase) {
+                        ridden.positionRider(player);
+                        tickVehicle(listener);
+                    } else {
+                        serverTick(listener, player, inside);
+                    }
                 }
                 default -> throw new IllegalStateException(step.kind);
             }
-            if (steps) {
+            if (vehicleCase) {
+                vehicleRows.add("[" + Double.doubleToRawLongBits(ridden.getX()) + "," + Double.doubleToRawLongBits(ridden.getY())
+                        + "," + Double.doubleToRawLongBits(ridden.getZ()) + "," + Double.doubleToRawLongBits(ridden.fallDistance)
+                        + "," + getInt(listener, "aboveGroundVehicleTickCount") + "," + (getBoolean(listener,"clientVehicleIsFloating") ? 1 : 0) + "]");
+            }
+            if (steps || vehicleCase) {
                 stepRows.add("[" + listener.capture.bodies.size() + ","
                         + ((StillChunks) level.chunkSource).observer.capture.bodies.size() + ","
                         + level.stepObservation + "]");
@@ -834,7 +919,7 @@ public final class MovementOracle {
         }
         if (inside) {
             broadcastChanges(level);
-        } else if (landing) {
+        } else if (landing || vehicleCase) {
             // 正常的玩家刻和区块广播阶段在夹具里只补它们会发送的包。
             // The harness sends the packets from the usual health and chunk broadcast phases.
             if (player.getHealth() != initialHealth) {
@@ -857,13 +942,16 @@ public final class MovementOracle {
         line.append(",\"zBits\":").append(Double.doubleToRawLongBits(player.getZ()));
         line.append(",\"fallBits\":").append(Double.doubleToRawLongBits(player.fallDistance));
         line.append(",\"fallFlying\":").append(player.isFallFlying());
+        if (vehicleCase) {
+            line.append(",\"vehicle\":[").append(String.join(",", vehicleRows)).append(']');
+        }
         if (mount != null) {
             line.append(",\"mount\":").append(quote(mount)).append(",\"distance\":").append(mountFall);
         }
         if (packets.stream().anyMatch(step -> "startGlide".equals(step.kind))) {
             line.append(",\"glideHealthBits\":").append(Float.floatToRawIntBits(player.getHealth()));
         }
-        if (steps) {
+        if (steps || vehicleCase) {
             line.append(",\"steps\":[").append(String.join(",", stepRows)).append(']');
         }
         if (inside) {
@@ -1019,6 +1107,11 @@ public final class MovementOracle {
         signals.add(signal.append(']').toString());
     }
 
+    private static void tickVehicle(RecordingListener listener) throws Exception {
+        Method tick = ServerGamePacketListenerImpl.class.getDeclaredMethod("tickPlayer");
+        tick.setAccessible(true);
+        tick.invoke(listener);
+    }
     private static void serverTick(RecordingListener listener, ServerPlayer player) throws Exception {
         serverTick(listener, player, false);
     }
@@ -1153,6 +1246,13 @@ public final class MovementOracle {
         }
     }
 
+    private static final class VehicleRider extends ServerPlayer {
+        VehicleRider(FakeServer server, FakeLevel level, GameProfile profile) {
+            super(server, level, profile, ClientInformation.createDefault());
+        }
+        @Override public void doTick() {}
+    }
+
     private static final class RecordingListener extends ServerGamePacketListenerImpl {
         private PacketCapture capture;
 
@@ -1175,6 +1275,7 @@ public final class MovementOracle {
 
         @Override
         public void disconnect(net.minecraft.network.chat.Component reason) {
+            if (player instanceof VehicleRider) send(new net.minecraft.network.protocol.common.ClientboundDisconnectPacket(reason));
             session.kicked = true;
         }
 
@@ -1462,6 +1563,7 @@ public final class MovementOracle {
         private long gameTime;
         private java.util.Set<Long> tickedChunks;
         private LevelEntityGetter<Entity> entityGetter;
+        private List<Entity> extraEntities;
 
         private FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -1470,6 +1572,7 @@ public final class MovementOracle {
         static FakeLevel create(Official official) {
             FakeLevel level = allocate(FakeLevel.class);
             level.official = official;
+            level.extraEntities = new ArrayList<>();
             level.blocks = new Long2ObjectOpenHashMap<>();
             level.tickedChunks = new java.util.HashSet<>();
             level.blockTicks = new LevelTicks<>(key -> true);
@@ -1525,7 +1628,9 @@ public final class MovementOracle {
         @Override
         public List<Entity> getEntities(Entity except, AABB box, Predicate<? super Entity> predicate) {
             List<Entity> result = new ArrayList<>();
-            for (ServerPlayer player : players()) {
+            List<Entity> candidates = new ArrayList<>(players());
+            candidates.addAll(extraEntities);
+            for (Entity player : candidates) {
                 if (player != except && player.getBoundingBox().intersects(box) && predicate.test(player)) {
                     result.add(player);
                 }
@@ -1658,7 +1763,7 @@ public final class MovementOracle {
 
         @Override
         public void gameEvent(Holder<GameEvent> gameEvent, Vec3 position, GameEvent.Context context) {
-            if (stepObservations && (gameEvent == GameEvent.STEP || gameEvent == GameEvent.SWIM)) {
+            if (stepObservations && (gameEvent == GameEvent.STEP || gameEvent == GameEvent.SWIM || gameEvent == GameEvent.HIT_GROUND)) {
                 int id = registryAccess().lookupOrThrow(Registries.GAME_EVENT).getId(gameEvent.value());
                 stepObservation = id + "," + Double.doubleToRawLongBits(position.x) + ","
                         + Double.doubleToRawLongBits(position.y) + "," + Double.doubleToRawLongBits(position.z);
@@ -1738,7 +1843,7 @@ public final class MovementOracle {
 
         @Override
         public Entity get(int id) {
-            for (ServerPlayer player : level.players()) {
+            for (Entity player : getAll()) {
                 if (player.getId() == id) return player;
             }
             return null;
@@ -1746,7 +1851,7 @@ public final class MovementOracle {
 
         @Override
         public Entity get(UUID id) {
-            for (ServerPlayer player : level.players()) {
+            for (Entity player : getAll()) {
                 if (player.getUUID().equals(id)) return player;
             }
             return null;
@@ -1754,12 +1859,14 @@ public final class MovementOracle {
 
         @Override
         public Iterable<Entity> getAll() {
-            return new ArrayList<>(level.players());
+            List<Entity> entities = new ArrayList<>(level.players());
+            entities.addAll(level.extraEntities);
+            return entities;
         }
 
         @Override
         public <U extends Entity> void get(EntityTypeTest<Entity, U> type, AbortableIterationConsumer<U> consumer) {
-            for (ServerPlayer player : level.players()) {
+            for (Entity player : getAll()) {
                 U cast = type.tryCast(player);
                 if (cast != null && consumer.accept(cast).shouldAbort()) return;
             }
@@ -1767,14 +1874,14 @@ public final class MovementOracle {
 
         @Override
         public void get(AABB box, Consumer<Entity> output) {
-            for (ServerPlayer player : level.players()) {
+            for (Entity player : getAll()) {
                 if (player.getBoundingBox().intersects(box)) output.accept(player);
             }
         }
 
         @Override
         public <U extends Entity> void get(EntityTypeTest<Entity, U> type, AABB box, AbortableIterationConsumer<U> consumer) {
-            for (ServerPlayer player : level.players()) {
+            for (Entity player : getAll()) {
                 U cast = type.tryCast(player);
                 if (cast != null && player.getBoundingBox().intersects(box) && consumer.accept(cast).shouldAbort()) {
                     return;

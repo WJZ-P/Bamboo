@@ -748,7 +748,10 @@ fn flying_tick(player: &mut Player) -> bool {
 /// `getMaximumFlyingTicks`: reads `Attributes.GRAVITY` from the player's
 /// attribute map.
 pub(crate) fn maximum_flying_ticks(player: &Player) -> i32 {
-    let gravity = player.attributes.value(attribute::GRAVITY);
+    flying_tick_limit(player.attributes.value(attribute::GRAVITY))
+}
+
+pub(crate) fn flying_tick_limit(gravity: f64) -> i32 {
     if gravity < f64::from(1.0e-5_f32) {
         return i32::MAX;
     }
@@ -1594,6 +1597,8 @@ pub enum MoveReplayPacket {
     /// 对拍样本预置服务端速度。
     /// Seed the server's velocity in the replay sample.
     Velocity(Vec3),
+    /// 客户端载具位置。 / Client vehicle position.
+    Vehicle(Vec3, bool),
     TickEnd,
     ServerTick,
 }
@@ -1622,6 +1627,8 @@ pub struct MoveReplayReport {
     /// 每步两名收件人的累计包数，以及感测体收到的事件和源坐标位模式。
     /// Cumulative recipient packet counts and the sensor event and source coordinate bits per step.
     pub steps: Vec<[i64; 6]>,
+    /// 每个输入后的载具位置、摔落距离和悬空状态。 / Vehicle position, fall distance and floating state after each input.
+    pub vehicle: Vec<[i64; 6]>,
 }
 
 /// 碰方块场景（压力板、绊线、甜浆果丛）每一步之后的观察，按样本方块的顺序。
@@ -1645,6 +1652,11 @@ enum ReplayMode {
     /// 落地场景：抓包，结束时补发血量和方块变化。值是 `fallDamage` 规则。
     Landing(bool),
     MountedFall(entity::mob::MobType, u8),
+    Vehicle {
+        boat: bool,
+        no_gravity: bool,
+        collider: bool,
+    },
     /// 碰方块场景：同样抓包；服务端刻先跑到期的计划刻、广播方块变化，每一步记下观察。
     Inside,
 }
@@ -1678,6 +1690,23 @@ pub fn replay_mounted_fall(
     distance: u8,
 ) -> MoveReplayReport {
     replay_moves(sample, ReplayMode::MountedFall(kind, distance))
+}
+
+/// 用真实收包入口重放载具的移动序列。 / Replays vehicle packets through the game listener.
+pub fn replay_vehicle(
+    sample: &MoveReplay,
+    boat: bool,
+    no_gravity: bool,
+    collider: bool,
+) -> MoveReplayReport {
+    replay_moves(
+        sample,
+        ReplayMode::Vehicle {
+            boat,
+            no_gravity,
+            collider,
+        },
+    )
 }
 
 /// 重放脚步场景，逐步读附近感测体的真实候选和两条连接上的包。
@@ -1717,7 +1746,10 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     let landing_fall_damage = match mode {
         ReplayMode::Plain => None,
         ReplayMode::Landing(fall_damage) => Some(fall_damage),
-        ReplayMode::Inside | ReplayMode::Steps | ReplayMode::MountedFall(_, _) => Some(true),
+        ReplayMode::Inside
+        | ReplayMode::Steps
+        | ReplayMode::MountedFall(_, _)
+        | ReplayMode::Vehicle { .. } => Some(true),
     };
     let mut inside = (mode == ReplayMode::Inside).then(MoveInsideReport::default);
     let mut region = Region::new(8, 20, false);
@@ -1817,6 +1849,43 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         let effects = world.into_effects();
         crate::interaction::send_effects(&mut region, None, &effects);
     }
+    let vehicle = if let ReplayMode::Vehicle {
+        boat,
+        no_gravity,
+        collider,
+    } = mode
+    {
+        use mc_bamboo_data::registries::entity_type::OAK_BOAT;
+        region.use_entity_ids(mc_bamboo_blocks::EntityIds::starting_at(3));
+        let mut vehicle = if boat {
+            entity::Entity::boat(OAK_BOAT, sample.start)
+        } else {
+            entity::Entity::by_mob_type(entity::mob::MobType::Horse, sample.start)
+        };
+        vehicle.with_mob(|_, mob| {
+            mob.invulnerable = true;
+            mob.no_gravity = no_gravity;
+            mob.equipment
+                .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+        });
+        vehicle.kind.passengers_mut().expect("vehicle").push(id.0);
+        let uid = region.entities.spawn(vehicle);
+        region
+            .entities
+            .with_mut(uid, |e| e.random = entity::JavaRandom::new(7351));
+        region.players.get_mut(&id).expect("rider").riding.vehicle = Some(uid);
+        if collider {
+            region.entities.spawn(entity::Entity::boat(
+                OAK_BOAT,
+                sample.start.add(Vec3::new(2.0, 0.0, 0.0)),
+            ));
+        }
+        crate::riding::tick(&mut region);
+        Some(uid)
+    } else {
+        None
+    };
+    let mut vehicle_rows = Vec::new();
     let sensor = BlockPos::new(3, 80, 2);
     let mut steps = Vec::new();
     if mode == ReplayMode::Steps {
@@ -1824,6 +1893,8 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         player.random = entity::JavaRandom::new(7351);
         let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
         emission::check_support(player, &blocks, sample.start, Vec3::default());
+    }
+    if mode == ReplayMode::Steps || vehicle.is_some() {
         region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
         let (mut level, ticks) = region.block_level();
         mc_bamboo_blocks::World::new(&mut level, ticks).set_block_entity(
@@ -1848,6 +1919,9 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
                 *on_ground,
                 *horizontal_collision,
             ),
+            MoveReplayPacket::Vehicle(to, grounded) => {
+                crate::riding::on_move_vehicle(&mut region, id, *to, 0.0, 0.0, *grounded)
+            }
             MoveReplayPacket::StartGlide => {
                 if let Some(player) = region.players.get_mut(&id)
                     && let Some(chest) = player.inventory.equipment_mut(EquipmentSlot::Chest)
@@ -1886,11 +1960,26 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
                     );
                     crate::chunk_broadcast::broadcast_changes(&mut region);
                 }
+                if vehicle.is_some() {
+                    crate::riding::tick(&mut region);
+                }
                 crate::player_glide::tick(&mut region);
                 finish_tick(&mut region);
             }
         }
-        if mode == ReplayMode::Steps {
+        if let Some(uid) = vehicle {
+            let v = region.entities.get(uid).expect("vehicle");
+            let rider = &region.players[&id].riding;
+            vehicle_rows.push([
+                v.position.x.to_bits() as i64,
+                v.position.y.to_bits() as i64,
+                v.position.z.to_bits() as i64,
+                v.fall_distance.to_bits() as i64,
+                i64::from(rider.floating_ticks),
+                i64::from(rider.client_vehicle_floating),
+            ]);
+        }
+        if mode == ReplayMode::Steps || vehicle.is_some() {
             use mc_bamboo_blocks::behaviour::misc::sculk_entity::{
                 SculkSensorEntity, create_block_entity,
             };
@@ -1948,6 +2037,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         health: player.health.health,
         exhaustion: player.pending_exhaustion,
         steps,
+        vehicle: vehicle_rows,
         landing: landing_observer.map(|observer| MoveLandingReport {
             blocks: sample
                 .blocks
