@@ -82,12 +82,27 @@ pub(super) fn read(input: &Tag, pitch: f32, variant: ArrowVariant) -> Arrow {
                 .position(|event| event.name == name)
         })
         .map(|id| id as u16)
-        .unwrap_or_else(arrow_hit_sound);
-    if let Some(item) = tag::field(input, "item").and_then(|t| slots::decode_item(t).ok())
-        && !item.is_empty()
-    {
-        arrow.pickup_item = item;
-    }
+        .unwrap_or_else(|| {
+            if variant.is_trident() {
+                sounds::sound_event("minecraft:item.trident.hit_ground")
+            } else {
+                arrow_hit_sound()
+            }
+        });
+    arrow.pickup_item = tag::field(input, "item")
+        .and_then(|t| slots::decode_item(t).ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            use mc_bamboo_data::items;
+            mc_bamboo_protocol::item::ItemStack::new(
+                match variant {
+                    ArrowVariant::Normal => items::ARROW,
+                    ArrowVariant::Spectral { .. } => items::SPECTRAL_ARROW,
+                    ArrowVariant::Trident => items::TRIDENT,
+                },
+                1,
+            )
+        });
     arrow.weapon = tag::field(input, "weapon").and_then(|t| slots::decode_item(t).ok());
     if arrow.variant.is_trident() {
         // `ThrownTrident.readAdditionalSaveData`：读回 `DealtDamage`，并从拾取物品

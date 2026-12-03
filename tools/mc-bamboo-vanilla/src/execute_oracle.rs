@@ -311,6 +311,10 @@ const SCENARIOS: &[&str] = &[
     // positioned over / summon
     "execute positioned over world_surface run setblock 4 -60 6 stone",
     "execute positioned over motion_blocking run setblock 4 -60 6 stone",
+    "execute summon minecraft:oak_boat if entity @s[type=oak_boat] run setblock 4 -60 6 stone",
+    "execute summon minecraft:chest_minecart at @s run setblock 4 -60 6 stone",
+    "execute summon minecraft:wither_skull if entity @s[type=wither_skull] run setblock 4 -60 6 stone",
+    "summon oak_boat 4 -60 6 {Passengers:[{id:'minecraft:cow',Passengers:[{id:'minecraft:sheep'}]}]} ;; execute as @e[type=sheep] on vehicle on vehicle if entity @s[type=oak_boat] run setblock 4 -60 6 stone",
     "execute summon minecraft:cow run setblock 4 -60 6 stone",
     "execute summon minecraft:pig at @s run setblock 4 -60 6 stone",
     "setblock 2 -58 2 stone strict ;; setblock 2 -57 2 water strict ;; execute positioned 2 500 2 positioned over ocean_floor if block ~ ~-1 ~ stone run setblock 4 -60 6 stone",

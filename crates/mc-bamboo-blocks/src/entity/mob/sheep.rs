@@ -233,14 +233,17 @@ pub(super) fn interact_dye(me: &Entity, mob: &mut Mob, req: &MobInteractRequest)
 pub(crate) fn apply_shear(
     world: &mut crate::world::World,
     entity: &mut Entity,
-    hand: mc_bamboo_core::Hand,
+    dispenser: bool,
     tool: &ItemStack,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
-        mob.events.push(MobEvent::PlayerSound {
-            sound: "minecraft:entity.sheep.shear",
-            position: me.position,
-        });
+        super::interact::shear_sound(
+            world,
+            mob,
+            me.position,
+            "minecraft:entity.sheep.shear",
+            dispenser,
+        );
         super::EntityLootRequest::new("minecraft:shearing/sheep", me, mob, Some(tool.clone()))
     }) else {
         return;
@@ -269,7 +272,6 @@ pub(crate) fn apply_shear(
         }
     }
     entity.with_mob(|_, mob| set_sheared(mob, true));
-    crate::durability::hurt_hand(world, hand, 1);
 }
 
 /// `Sheep.isFood`。

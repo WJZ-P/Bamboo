@@ -1148,7 +1148,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             } => {
                 let players = &mut region.players;
                 let links = &mut region.links;
-                if let Some(player) = players.get_mut(&PlayerId(entity_id)) {
+                if let Some(player) = players.get_mut(&PlayerId(entity_id))
+                    && usize::from(menu_slot) < player.inventory.slots.len()
+                {
                     inventory::send_slot(player, links, usize::from(menu_slot));
                 }
             }
@@ -1642,23 +1644,25 @@ pub(crate) fn send_sound_to(
     except: Option<PlayerId>,
     sound: &Sound,
 ) {
-    let range = if sound.inline.is_some() {
-        if sound.volume > 1.0 {
-            16.0 * sound.volume
-        } else {
-            16.0
-        }
+    send_ranged_sound(players, links, except, sound, None);
+}
+
+pub(crate) fn send_ranged_sound(
+    players: &std::collections::BTreeMap<PlayerId, Player>,
+    links: &mut crate::links::Links,
+    except: Option<PlayerId>,
+    sound: &Sound,
+    inline_range: Option<f32>,
+) {
+    let fixed_range = if sound.inline.is_some() {
+        inline_range
     } else {
-        SOUND_EVENTS[sound.sound as usize]
-            .fixed_range
-            .unwrap_or(if sound.volume > 1.0 {
-                16.0 * sound.volume
-            } else {
-                16.0
-            })
+        SOUND_EVENTS
+            .get(sound.sound as usize)
+            .and_then(|event| event.fixed_range)
     };
-    let range = f64::from(range);
-    let frames = encode_frames(sound);
+    let range = f64::from(fixed_range.unwrap_or(16.0 * sound.volume.max(1.0)));
+    let frames = encode_frames(&sound.at_range(inline_range));
     for player in players.values() {
         if Some(player.id) == except {
             continue;

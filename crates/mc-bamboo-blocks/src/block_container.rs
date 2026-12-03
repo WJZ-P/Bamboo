@@ -144,6 +144,49 @@ pub(crate) fn with_container(
     true
 }
 
+impl World<'_> {
+    /// 命令直接写入方块实体，调用该容器自己的放置检查与写入回调。
+    /// Write a command slot through this block entity's container callbacks.
+    pub fn set_special_container_item(
+        &mut self,
+        pos: BlockPos,
+        slot: usize,
+        stack: ItemStack,
+        check_placement: bool,
+    ) -> bool {
+        let mut stack = Some(stack);
+        let mut set = |container: &mut dyn Container| {
+            if slot < container.size()
+                && let Some(item) =
+                    stack.take_if(|s| !check_placement || container.can_place_item(slot, s))
+            {
+                container.set(slot, item);
+            }
+        };
+        if self.block_state(pos).is_a(BlockAncestor::ShelfBlock) {
+            crate::machine_container::with_shelf_slots(self, pos, &mut set);
+            if stack.is_none() {
+                crate::machine_container::mark_container_changed(self, pos);
+                block_event(self, pos, crate::game_event::GameEvent::BlockActivate);
+            }
+        } else {
+            with_container(self, pos, &mut set);
+        }
+        stack.is_none()
+    }
+}
+
+fn block_event(world: &mut World, pos: BlockPos, event: crate::game_event::GameEvent) {
+    world.game_event(
+        event,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext {
+            affected_state: Some(world.block_state(pos)),
+            ..Default::default()
+        },
+    );
+}
+
 fn apply(world: &mut World, pos: BlockPos, pending: &Pending) {
     if let Some(slot) = pending.bookshelf {
         apply_bookshelf(world, pos, slot);
@@ -176,6 +219,7 @@ fn apply_bookshelf(world: &mut World, pos: BlockPos, slot: usize) {
         updated = updated.with(*property, occupied);
     }
     world.set_block_and_update(pos, updated);
+    block_event(world, pos, crate::game_event::GameEvent::BlockChange);
 }
 
 /// `JukeboxBlockEntity.setTheItem` 写完物品之后的部分。
@@ -196,6 +240,7 @@ fn apply_jukebox(world: &mut World, pos: BlockPos) {
     if state.is_a(BlockAncestor::JukeboxBlock) && state.get(HAS_RECORD) != has_item {
         world.set_block(pos, state.with(HAS_RECORD, has_item), UPDATE_CLIENTS);
     }
+    block_event(world, pos, crate::game_event::GameEvent::BlockChange);
     let playable = has_item && has_jukebox_playable(&stack);
     let was_playing = world.is_jukebox_playing(pos);
     if playable {
@@ -208,6 +253,7 @@ fn apply_jukebox(world: &mut World, pos: BlockPos) {
         on_jukebox_song_changed(world.block_state(pos), world, pos);
     } else if was_playing {
         world.set_jukebox_playing(pos, false);
+        block_event(world, pos, crate::game_event::GameEvent::JukeboxStopPlay);
         // `JukeboxSongPlayer.stop`：正在放才报 1011，然后 `onSongChanged`。
         // `JukeboxSongPlayer.stop`: 1011 only while a song is playing, then `onSongChanged`.
         world.level_event(1011, pos, 0);

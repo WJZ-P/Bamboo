@@ -44,6 +44,7 @@ pub(crate) struct Player {
     pub(crate) id: PlayerId,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
+    pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
     pub(crate) game_mode: GameMode,
     /// 命令权限等级，0 到 4，来自 `ops.json`。
     ///
@@ -411,6 +412,7 @@ impl Player {
             id,
             uuid,
             name,
+            profile_properties: Vec::new(),
             game_mode,
             permission_level: 0,
             is_op: false,
@@ -604,18 +606,10 @@ impl Player {
         PlayerHealth::armor_cover(&equipment)
     }
 
-    /// 六个装备槽，顺序是主手、副手、靴子、护腿、胸甲、头盔。
-    /// `fallback` 只在槽位表缺格时用，正常路径不会用到。
-    pub(crate) fn equipment_stacks<'a>(&'a self, fallback: &'a ItemStack) -> [&'a ItemStack; 6] {
-        let get = |slot| self.inventory.equipment(slot).unwrap_or(fallback);
-        [
-            get(EquipmentSlot::MainHand),
-            get(EquipmentSlot::OffHand),
-            get(EquipmentSlot::Feet),
-            get(EquipmentSlot::Legs),
-            get(EquipmentSlot::Chest),
-            get(EquipmentSlot::Head),
-        ]
+    /// 按官方枚举顺序读取装备。Equipment in wire ordinal order.
+    pub(crate) fn equipment_stacks<'a>(&'a self, fallback: &'a ItemStack) -> [&'a ItemStack; 8] {
+        crate::entity_sync::EQUIPMENT_SLOTS
+            .map(|slot| self.inventory.equipment(slot).unwrap_or(fallback))
     }
 
     /// 眼睛离脚底多高。

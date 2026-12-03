@@ -190,11 +190,8 @@ pub struct PlayerData {
     pub nested_preserved: Vec<(String, Tag)>,
 }
 
-/// 玩家的 `EntityEquipment`：四件盔甲和副手。`preserved` 是别的装备槽
-/// （`body`、`saddle`、`mainhand`），原样写回。
-///
-/// A player's `EntityEquipment`: four armour pieces and the offhand. `preserved`
-/// holds the other slots (`body`, `saddle`, `mainhand`), written back verbatim.
+/// 玩家的装备，保留未建模的键。
+/// Player equipment, including unmodeled keys for round trips.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Equipment {
     pub head: ItemStack,
@@ -202,6 +199,8 @@ pub struct Equipment {
     pub legs: ItemStack,
     pub feet: ItemStack,
     pub offhand: ItemStack,
+    pub body: ItemStack,
+    pub saddle: ItemStack,
     pub preserved: Vec<(String, Tag)>,
 }
 
@@ -211,13 +210,15 @@ const LEGACY_EQUIPMENT_END: usize = 41;
 
 impl Equipment {
     /// `EquipmentSlot` 的名字和对应的字段，按官方枚举的先后。
-    fn slots(&self) -> [(&'static str, &ItemStack); 5] {
+    fn slots(&self) -> [(&'static str, &ItemStack); 7] {
         [
             ("offhand", &self.offhand),
             ("feet", &self.feet),
             ("legs", &self.legs),
             ("chest", &self.chest),
             ("head", &self.head),
+            ("body", &self.body),
+            ("saddle", &self.saddle),
         ]
     }
 
@@ -228,6 +229,8 @@ impl Equipment {
             "legs" => &mut self.legs,
             "chest" => &mut self.chest,
             "head" => &mut self.head,
+            "body" => &mut self.body,
+            "saddle" => &mut self.saddle,
             _ => return None,
         })
     }

@@ -16,11 +16,13 @@
 use std::collections::BTreeMap;
 
 use mc_bamboo_blocks::entity::{
-    EntityKind, KindPublic,
+    EntityKind, KindPublic, KindState,
+    decor::DecorKind,
+    mob::pillager::Pillager,
     mob::{Mob, MobType, villager::VillagerInventory},
 };
 use mc_bamboo_command::ItemPredicateInput;
-use mc_bamboo_core::{BlockPos, Hand};
+use mc_bamboo_core::BlockPos;
 use mc_bamboo_loot::LootStack;
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_protocol::packet::play::EquipmentSlot as WireSlot;
@@ -217,25 +219,11 @@ fn player_items(region: &Region, id: crate::inbound::PlayerId) -> BTreeMap<i32, 
     for slot in 0..36 {
         out.insert(slot as i32, inv.slots[menu_slot(slot)].clone());
     }
-    out.insert(98, inv.held(Hand::Main).clone());
-    out.insert(99, inv.held(Hand::Off).clone());
-    for (id, wire) in [
-        (100, WireSlot::Feet),
-        (101, WireSlot::Legs),
-        (102, WireSlot::Chest),
-        (103, WireSlot::Head),
-    ] {
-        let stack = inv
-            .equipment(wire)
-            .cloned()
-            .unwrap_or_else(ItemStack::empty);
-        out.insert(id, stack);
+    for slot in crate::entity_sync::EQUIPMENT_SLOTS {
+        if let Some(stack) = inv.equipment(slot) {
+            out.insert(slot_id(slot), stack.clone());
+        }
     }
-    // 玩家没有 Body / Saddle 装备槽，但 `LivingEntity.getSlot` 仍返回一格空的。
-    // Players have no body/saddle equipment, but `LivingEntity.getSlot` still
-    // returns an empty slot for those ids.
-    out.insert(105, ItemStack::empty());
-    out.insert(106, ItemStack::empty());
     for (index, stack) in player.ender_chest.slots.iter().take(27).enumerate() {
         out.insert(200 + index as i32, stack.clone());
     }
@@ -256,81 +244,75 @@ fn player_items(region: &Region, id: crate::inbound::PlayerId) -> BTreeMap<i32, 
 ///
 /// World entity `SlotProvider`: equipment slots and modeled entity container overrides.
 fn world_items(region: &Region, uid: i32) -> BTreeMap<i32, ItemStack> {
-    let Some(public) = region.entities.public_at(uid) else {
+    let Some(row) = region
+        .entities
+        .row_of(uid)
+        .and_then(|i| region.entities.row_at(i))
+    else {
         return BTreeMap::new();
     };
-    let slots = match &public.kind {
-        KindPublic::Mob(mob) => {
+    match (&row.public.kind, &row.state.kind) {
+        (KindPublic::Mob(public), KindState::Mob(mob)) => {
             let mut out = EQUIPMENT_IDS
                 .into_iter()
                 .map(|id| (id, ItemStack::empty()))
                 .collect::<BTreeMap<_, _>>();
             out.extend(
-                mob.equipment
+                public
+                    .equipment
                     .iter()
                     .map(|(slot, stack)| (slot_id(*slot), stack.clone())),
             );
-            if (has_mob_inventory(mob.mob_type) || mob.equine.is_some())
-                && let Some(entity) = region.entities.get(uid)
-                && let Some(mob) = entity.kind.mob()
-            {
-                if let Some(inventory) = mob_inventory(mob) {
-                    out.extend(
-                        (0..VillagerInventory::SIZE)
-                            .map(|index| (300 + index as i32, inventory.get(index))),
-                    );
-                }
-                if let Some(equine) = &mob.equine {
-                    if is_chested_equine(mob.mob_type) {
-                        let chest = if equine.chested {
-                            ItemStack::new(mc_bamboo_data::items::CHEST, 1)
-                        } else {
-                            ItemStack::empty()
-                        };
-                        out.insert(499, chest);
-                    }
-                    out.extend(
-                        equine
-                            .chest_items
-                            .iter()
-                            .enumerate()
-                            .map(|(index, stack)| (500 + index as i32, stack.clone())),
-                    );
-                }
+            if mob.mob_type == MobType::Pillager {
+                out.extend((0..Pillager::SIZE).map(|i| {
+                    (
+                        300 + i as i32,
+                        mob.pillager.item(i).cloned().unwrap_or_default(),
+                    )
+                }));
             }
-            return out;
+            if let Some(inventory) = mob_inventory(mob) {
+                out.extend(
+                    (0..VillagerInventory::SIZE)
+                        .map(|index| (300 + index as i32, inventory.get(index))),
+                );
+            }
+            if let Some(equine) = &mob.equine {
+                if is_chested_equine(mob.mob_type) {
+                    let chest = if equine.chested {
+                        ItemStack::new(mc_bamboo_data::items::CHEST, 1)
+                    } else {
+                        ItemStack::empty()
+                    };
+                    out.insert(499, chest);
+                }
+                out.extend(
+                    equine
+                        .chest_items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, stack)| (500 + index as i32, stack.clone())),
+                );
+            }
+            out
         }
-        KindPublic::Item { stack, .. } => return single_stack(stack),
-        KindPublic::ItemFrame(frame) => return single_stack(&frame.item),
-        KindPublic::Arrow(_) | KindPublic::Boat(_) | KindPublic::Minecart(_) => {
-            region.entities.get(uid)
+        (KindPublic::Item { stack, .. }, _) => single_stack(stack),
+        (KindPublic::ItemFrame(frame), _) => single_stack(&frame.item),
+        (KindPublic::SmallFireball(ball) | KindPublic::LargeFireball(ball), _) => {
+            single_stack(&ball.item)
         }
-        _ => None,
-    };
-    let Some(entity) = slots else {
-        return BTreeMap::new();
-    };
-    match entity.kind {
-        EntityKind::Arrow(arrow) => single_stack(&arrow.pickup_item),
-        EntityKind::Boat(boat) => boat
+        (KindPublic::Decor(decor), _) => match &decor.kind {
+            DecorKind::Item { stack, .. } => single_stack(stack),
+            _ => BTreeMap::new(),
+        },
+        (_, KindState::Arrow(arrow)) => single_stack(&arrow.pickup_item),
+        (_, KindState::Boat(boat)) => boat
             .chest
+            .as_ref()
             .map_or_else(BTreeMap::new, |chest| indexed(&chest.items)),
-        EntityKind::Minecart(cart) => indexed(&cart.items),
+        (_, KindState::Minecart(cart)) => indexed(&cart.items),
         _ => BTreeMap::new(),
     }
-}
-
-/// 有 300 号起的 8 格背包的生物：村民、流浪商人（`AbstractVillager`）和猪灵（`Piglin`）。
-/// 掠夺者的 `InventoryCarrier` 只按存档原样保存，不在这里。
-///
-/// Mobs with the 8-slot inventory from slot 300: villagers, wandering traders
-/// (`AbstractVillager`) and piglins (`Piglin`). The pillager's `InventoryCarrier` is
-/// only kept as saved and is not exposed here.
-fn has_mob_inventory(kind: MobType) -> bool {
-    matches!(
-        kind,
-        MobType::Villager | MobType::WanderingTrader | MobType::Piglin
-    )
 }
 
 fn mob_inventory(mob: &Mob) -> Option<&VillagerInventory> {
@@ -396,6 +378,9 @@ pub(crate) fn set_entity_slot(
     id: i32,
     stack: ItemStack,
 ) -> bool {
+    if let Some(slot) = equipment_slot_of_id(id) {
+        return super::equip::set(region, target, slot, stack);
+    }
     match target {
         Target::Player(player) => set_player_slot(region, player, id, stack),
         Target::World(uid) => set_world_slot(region, uid, id, stack),
@@ -410,7 +395,7 @@ pub(crate) fn set_entity_slot(
 /// main hand, off hand and head take anything; other slots take an empty stack or one whose
 /// `getEquipmentSlotForItem` is exactly this slot. `can_use` is `canUseSlot`; a slot it
 /// rejects makes `getEquipmentSlotForItem` fall back to the main hand.
-fn equipment_accepts(
+pub(super) fn equipment_accepts(
     slot: WireSlot,
     stack: &ItemStack,
     can_use: impl Fn(WireSlot) -> bool,
@@ -434,7 +419,7 @@ fn equipment_accepts(
 /// `minecraft:equipment_slot` 注册表 ID → 协议装备槽。
 ///
 /// `minecraft:equipment_slot` registry id → protocol equipment slot.
-const fn wire_slot_of_registry(id: i32) -> WireSlot {
+pub(super) const fn wire_slot_of_registry(id: i32) -> WireSlot {
     match id {
         1 => WireSlot::Feet,
         2 => WireSlot::Legs,
@@ -510,23 +495,7 @@ fn set_player_slot(
                 stack,
             );
         }
-        _ => {
-            let Some(slot) = equipment_slot_of_id(id) else {
-                return false;
-            };
-            // 玩家的 `canUseSlot` 恒真。
-            // A player's `canUseSlot` is always true.
-            if !equipment_accepts(slot, &stack, |_| true) {
-                return false;
-            }
-            match player.inventory.equipment_index(slot) {
-                Some(index) => index,
-                // 玩家身上没有身体 / 鞍的格子可放；放空等于没变。
-                // The player has nowhere to keep body or saddle items; an empty stack is
-                // no change.
-                None => return stack.is_empty(),
-            }
-        }
+        _ => return false,
     };
     player.inventory.slots[menu_index] = stack;
     // 官方 `containerMenu.broadcastChanges()`：没开别的菜单时马上发这一格；开着的菜单由它
@@ -560,6 +529,24 @@ fn set_world_slot(region: &mut Region, uid: i32, id: i32, stack: ItemStack) -> b
                 frame.item = stack;
                 true
             }
+            EntityKind::SmallFireball(ball) if id == 0 => {
+                ball.item = mc_bamboo_blocks::entity::small_fireball::item_copy(&stack);
+                true
+            }
+            EntityKind::LargeFireball(ball) if id == 0 => {
+                ball.core.item = mc_bamboo_blocks::entity::small_fireball::item_copy(&stack);
+                true
+            }
+            EntityKind::Decor(decor) if id == 0 => {
+                if let DecorKind::Item { stack: item, .. } =
+                    &mut std::sync::Arc::make_mut(decor).kind
+                {
+                    *item = stack;
+                    true
+                } else {
+                    false
+                }
+            }
             EntityKind::Arrow(arrow) if id == 0 => {
                 arrow.pickup_item = stack;
                 true
@@ -590,12 +577,8 @@ fn set_world_slot(region: &mut Region, uid: i32, id: i32, stack: ItemStack) -> b
 }
 
 fn set_mob_slot(mob: &mut Mob, id: i32, stack: ItemStack) -> bool {
-    if let Some(slot) = equipment_slot_of_id(id) {
-        if !equipment_accepts(slot, &stack, |slot| can_use_slot(mob, slot)) {
-            return false;
-        }
-        mob.equipment.set(slot, stack);
-        return true;
+    if mob.mob_type == MobType::Pillager && (300..300 + Pillager::SIZE as i32).contains(&id) {
+        return mob.pillager.set_item((id - 300) as usize, stack);
     }
     if (300..300 + VillagerInventory::SIZE as i32).contains(&id)
         && let Some(inventory) = mob_inventory_mut(mob)
@@ -643,32 +626,60 @@ fn set_mob_slot(mob: &mut Mob, id: i32, stack: ItemStack) -> bool {
     }
 }
 
-/// 方块容器的 `Container.setItem`（`RandomizableContainerBlockEntity` /
-/// `BaseContainerBlockEntity`）：先解包战利品表，放进去，截到上限，再 `setChanged`。
-/// 调用方先用 [`block_items`] 确认过这一格存在。
+/// 解包战利品表后按容器类型写入，并应用该方块的状态、比较器和同步副作用。
+/// 调用方先用 [`block_items`] 确认过槽位存在。
 ///
-/// A block container's `Container.setItem` (`RandomizableContainerBlockEntity` /
-/// `BaseContainerBlockEntity`): unpack the loot table, store, limit the count, then
-/// `setChanged`. The caller has checked the slot exists through [`block_items`].
-pub(crate) fn set_block_slot(region: &mut Region, pos: BlockPos, id: i32, stack: ItemStack) {
+/// Unpack loot and invoke the block's slot setter, including state, comparator and tracker updates.
+/// The caller checked the slot through [`block_items`].
+pub(crate) fn set_block_slot(
+    region: &mut Region,
+    pos: BlockPos,
+    id: i32,
+    stack: ItemStack,
+    check_placement: bool,
+) -> bool {
     let Some(kind) = container::kind_in(&region.chunks, pos) else {
-        return;
+        return false;
     };
-    crate::container_loot::unpack_at(region, pos);
-    let entry = container::entry_at(region, pos, kind);
-    if let Some(slot) = usize::try_from(id)
-        .ok()
-        .and_then(|index| entry.slots.get_mut(index))
-    {
-        *slot = limited(stack);
+    let Ok(slot) = usize::try_from(id) else {
+        return false;
+    };
+    if slot >= kind.slots() {
+        return false;
     }
+    crate::container_loot::unpack_at(region, pos);
+    if matches!(
+        kind,
+        ContainerKind::ChiseledBookshelf
+            | ContainerKind::Jukebox
+            | ContainerKind::DecoratedPot
+            | ContainerKind::Shelf
+            | ContainerKind::Crafter
+    ) {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let written = world.set_special_container_item(pos, slot, stack, check_placement);
+        let effects = world.into_effects();
+        crate::interaction::send_effects(region, None, &effects);
+        if written {
+            region.dirty.mark(pos.chunk());
+            if kind == ContainerKind::Shelf {
+                crate::block_items::refresh_update_tag(region, pos);
+                region.block_changes.changed.push(pos);
+            }
+        }
+        return written;
+    }
+    let entry = container::entry_at(region, pos, kind);
+    entry.slots[slot] = limited(stack);
     crate::region::block_entity_cell::set_changed(region, pos);
+    true
 }
 
 /// `LivingEntity.canUseSlot` 和它的覆盖（盔甲架、猪、炽足兽、马类）。
 ///
 /// `LivingEntity.canUseSlot` and its overrides (armour stand, pig, strider, horses).
-fn can_use_slot(mob: &Mob, slot: WireSlot) -> bool {
+pub(super) fn can_use_slot(mob: &Mob, slot: WireSlot) -> bool {
     let grown_alive = mob.health > 0.0 && !mob.is_baby();
     match mob.mob_type {
         MobType::ArmorStand => {

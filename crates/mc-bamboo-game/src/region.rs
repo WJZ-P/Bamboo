@@ -1026,12 +1026,11 @@ impl Region {
             new_player,
             recipe_book,
         } = settings;
-        // 属性已经进了 Tab 名单，这里用不到。
         let JoinRequest {
             id,
             uuid,
             name,
-            properties: _,
+            properties,
             client,
             permission_level: _,
             is_op: _,
@@ -1122,6 +1121,7 @@ impl Region {
             )
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
+        player.profile_properties = properties;
         player.dim = self.dim;
         player.experience = experience;
         player.permission_level = permission_level;

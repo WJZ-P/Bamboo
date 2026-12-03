@@ -692,15 +692,11 @@ fn send_pairing_packets(region: &mut Region, id: PlayerId) {
     );
     let empty = ItemStack::empty();
     let stacks = player.equipment_stacks(&empty);
-    let slots = [
-        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::OffHand,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::Feet,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::Legs,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::Chest,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::Head,
-    ];
-    let equipment: Vec<_> = slots.iter().copied().zip(stacks.iter().copied()).collect();
+    let equipment: Vec<_> = crate::entity_sync::EQUIPMENT_SLOTS
+        .into_iter()
+        .zip(stacks)
+        .filter(|(slot, stack)| (*slot as u8) < 6 || !stack.is_empty())
+        .collect();
     if let Some(packet) = SetEquipment::new(id.0, &equipment) {
         region.links.send(id, &packet);
     }
