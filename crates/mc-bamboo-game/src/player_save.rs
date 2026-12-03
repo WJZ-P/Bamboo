@@ -80,7 +80,12 @@ impl CarriedSave {
 
     fn of(data: &PlayerData) -> Self {
         Self {
-            preserved: data.preserved.clone(),
+            preserved: data
+                .preserved
+                .iter()
+                .filter(|(name, _)| name != "locator_bar_icon")
+                .cloned()
+                .collect(),
             nested_preserved: data.nested_preserved.clone(),
             equipment_preserved: data.equipment.preserved.clone(),
             seen_credits: data.seen_credits,
@@ -122,6 +127,9 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         score: player.score,
     });
     player.carried_save.write(&mut data);
+    if let Some(icon) = player.waypoints.icon.save() {
+        data.preserved.push(("locator_bar_icon".to_owned(), icon));
+    }
     data.tags.clone_from(&player.tags);
     // `ServerPlayer.addAdditionalSaveData`：总是写 `recipeBook`。
     // `ServerPlayer.addAdditionalSaveData`: `recipeBook` is always written.
@@ -254,10 +262,6 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         .map(mc_bamboo_blocks::entity::mob::nbt::read_effects_tag)
         .unwrap_or_default();
     player.carried_save = CarriedSave::of(data);
-    // `LivingEntity.readAdditionalSaveData` 的 `locator_bar_icon`：Bamboo 不改它，原样跟着
-    // `preserved` 写回；这里只读出来给定位栏用。
-    // The `locator_bar_icon` of `LivingEntity.readAdditionalSaveData`: Bamboo never
-    // changes it and writes it back through `preserved`; read it for the locator bar.
     player.waypoints.icon = data
         .preserved
         .iter()
@@ -355,6 +359,48 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_locator_icon_follows_live_changes_and_reset() {
+        use mc_bamboo_nbt::Tag;
+        let mut player = Player::new(
+            crate::inbound::PlayerId(1),
+            uuid::Uuid::nil(),
+            "Kitten".into(),
+            GameMode::Survival,
+            mc_bamboo_protocol::packet::play::ClientInformation::default(),
+            mc_bamboo_core::Vec3::default(),
+        );
+        let mut disk = runtime_player_data(&player);
+        disk.preserved.push((
+            "locator_bar_icon".to_owned(),
+            mc_bamboo_nbt::parse_snbt("{style:'bowtie',color:1}").unwrap(),
+        ));
+        restore_inventory(&mut player, &disk);
+        assert_eq!(
+            player.waypoints.icon.style.as_deref(),
+            Some("minecraft:bowtie")
+        );
+        player.waypoints.icon.color = Some(0x123456);
+        let saved = PlayerData::decode(&runtime_player_data(&player).encode()).unwrap();
+        let entries: Vec<_> = saved
+            .preserved
+            .iter()
+            .filter(|(key, _)| key == "locator_bar_icon")
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(&entries[0].1, Tag::Compound(_)));
+        restore_inventory(&mut player, &saved);
+        assert_eq!(player.waypoints.icon.color, Some(0x123456));
+        player.waypoints.icon = Default::default();
+        let reset = runtime_player_data(&player);
+        assert!(
+            !reset
+                .preserved
+                .iter()
+                .any(|(name, _)| name == "locator_bar_icon")
+        );
+    }
 
     #[test]
     fn fall_flying_round_trips_through_player_data() {

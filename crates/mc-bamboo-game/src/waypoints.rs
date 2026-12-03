@@ -78,6 +78,24 @@ pub(crate) struct Icon {
 }
 
 impl Icon {
+    /// 官方只保存有自定义样式或颜色的图标。
+    ///
+    /// Save an icon only when it has a custom style or color.
+    pub(crate) fn save(&self) -> Option<Tag> {
+        if self.color.is_none() && self.style.is_none() {
+            return None;
+        }
+        let mut fields = Vec::new();
+        if let Some(color) = self.color {
+            fields.push(("color".to_owned(), Tag::Int(color)));
+        }
+        fields.push((
+            "style".to_owned(),
+            Tag::String(self.packet().style.to_owned()),
+        ));
+        Some(Tag::Compound(fields))
+    }
+
     fn packet(&self) -> WaypointIcon<'_> {
         WaypointIcon {
             style: self.style.as_deref().unwrap_or(WaypointIcon::DEFAULT_STYLE),
