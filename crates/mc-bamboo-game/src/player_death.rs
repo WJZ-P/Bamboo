@@ -737,13 +737,19 @@ pub(crate) fn award_mob_kill(
         // 生物的计分板名字是 UUID 字符串（`Entity.getScoreboardName`）。
         //
         // A mob's scoreboard name is its UUID string (`Entity.getScoreboardName`).
-        stats.score(
-            ScoreKey::Team {
-                prefix: "teamkill.",
-                of: uuid::Uuid::from_bytes(victim_uuid).to_string(),
-            },
-            one,
-        );
+        let board = &region.global.scoreboard;
+        if board.has_team_criterion("teamkill.") {
+            stats.score(
+                ScoreKey::Team {
+                    prefix: "teamkill.",
+                    of: uuid::Uuid::from_bytes(victim_uuid).to_string(),
+                },
+                one,
+            );
+        }
+        if let Some(criterion) = board.killed_by_team(&killer.name) {
+            region.team_kill_victims.push((victim_uuid, criterion));
+        }
     }
     if let Some(player) = blow.and_then(|uid| region.players.get_mut(&PlayerId(uid))) {
         // `Player.killedEntity`：`awardStat(Stats.ENTITY_KILLED.get(entity.getType()))`。

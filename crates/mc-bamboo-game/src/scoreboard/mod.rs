@@ -273,6 +273,34 @@ pub(crate) struct Scoreboard {
 }
 
 impl Scoreboard {
+    pub(crate) fn tracks_removals(&self) -> bool {
+        !self.objectives.is_empty() || !self.membership.is_empty()
+    }
+
+    pub(crate) fn has_team_criterion(&self, prefix: &str) -> bool {
+        !self.membership.is_empty()
+            && self
+                .objectives
+                .iter()
+                .any(|o| o.criteria.starts_with(prefix))
+    }
+
+    pub(crate) fn killed_by_team(&self, killer: &str) -> Option<String> {
+        if !self.has_team_criterion("killedByTeam.") {
+            return None;
+        }
+        let color = mc_bamboo_command::TeamColorId(self.team_color_of(killer)?);
+        let criterion = format!("killedByTeam.{}", color.name());
+        self.objectives
+            .iter()
+            .any(|o| o.criteria == criterion)
+            .then_some(criterion)
+    }
+
+    pub(crate) fn has_holder(&self, name: &str) -> bool {
+        self.scores.contains_key(name) || self.membership.contains_key(name)
+    }
+
     pub(crate) fn objective_exists(&self, name: &str) -> bool {
         self.objective(name).is_some()
     }
@@ -1174,6 +1202,15 @@ impl Scoreboard {
             name: name.to_owned(),
             display: Some(self.format_player_name(name)),
         };
+        self.award_holder(&holder, awards, region);
+    }
+
+    pub(crate) fn award_holder(
+        &mut self,
+        holder: &Holder,
+        awards: &[(String, ScoreChange)],
+        region: &mut Region,
+    ) {
         for (criterion, change) in awards {
             let objectives: Vec<String> = self
                 .objectives
@@ -1184,9 +1221,9 @@ impl Scoreboard {
             for objective in objectives {
                 match change {
                     ScoreChange::Add(count) => {
-                        self.add_score(&holder, &objective, *count, region);
+                        self.add_score(holder, &objective, *count, region);
                     }
-                    ScoreChange::Reset => self.write_forced(&holder, &objective, 0, region),
+                    ScoreChange::Reset => self.write_forced(holder, &objective, 0, region),
                 }
             }
         }
@@ -1370,6 +1407,31 @@ impl Scoreboard {
     }
 }
 
+/// 生物死亡归属先于尸体移除，队伍和分数在销毁时一起清掉。
+/// Credit the kill before the corpse is destroyed and its scores and membership removed.
+pub(crate) fn flush_entity_scores(port: &mut GlobalPort<'_>, region: &mut Region) {
+    for (uuid, criterion) in std::mem::take(&mut region.team_kill_victims) {
+        let name = uuid::Uuid::from_bytes(uuid).to_string();
+        let display = region
+            .global
+            .scoreboard
+            .auto_updates(&name)
+            .then(|| entity_display(region, &name))
+            .flatten();
+        port.submit(
+            region,
+            GlobalEffect::TeamKillVictim {
+                holder: Holder { name, display },
+                criterion,
+            },
+        );
+    }
+    let names = region.entities.take_destroyed_holders();
+    if !names.is_empty() {
+        port.submit(region, GlobalEffect::RemoveEntityScores(names));
+    }
+}
+
 /// 官方 `ServerPlayer.doTick` 的六个只读准则，岛这一侧：按玩家表的顺序比对每名玩家的
 /// `lastRecorded*`，变了的记下新值，作为效果交给主控写计分板。Bamboo 没有生命、饥饿、
 /// 氧气、盔甲和经验系统，值就取玩家的初值，所以进服后第一刻各写一次，之后不再变。
@@ -1379,6 +1441,7 @@ impl Scoreboard {
 /// order, record the new values, and hand the changes to the master to write
 /// the scoreboard. `xp` / `level` follow the live experience.
 pub(crate) fn tick_criteria(port: &mut GlobalPort<'_>, region: &mut Region) {
+    flush_entity_scores(port, region);
     let mut effects = Vec::new();
     let awards = region.global.scoreboard.tracks_awards();
     for player in region.players.values_mut() {
@@ -1429,6 +1492,7 @@ pub(crate) fn tick_criteria(port: &mut GlobalPort<'_>, region: &mut Region) {
 /// objective uses a stat criterion.
 #[cfg(feature = "oracle-samples")]
 pub(crate) fn flush_awards(port: &mut GlobalPort<'_>, region: &mut Region) {
+    flush_entity_scores(port, region);
     let awards = region.global.scoreboard.tracks_awards();
     let mut effects = Vec::new();
     for player in region.players.values_mut() {

@@ -44,11 +44,11 @@ pub(crate) fn holder_names(region: &Region, targets: &[Target]) -> Vec<String> {
 /// or the entity type's translation key. `None` when this island has no such entity; the
 /// caller then shows the bare name.
 pub(crate) fn entity_display(region: &Region, holder: &str) -> Option<Component> {
-    Uuid::parse_str(holder).ok()?;
+    let uuid = Uuid::parse_str(holder).ok()?;
     let public = region
         .entities
         .iter_public()
-        .find(|public| entity_holder(public) == holder)?;
+        .find(|public| archive::entity::public_uuid(public) == *uuid.as_bytes())?;
     if let KindPublic::Mob(mob) = &public.kind
         && let Some(tag) = &mob.custom_name
     {

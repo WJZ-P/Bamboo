@@ -109,6 +109,13 @@ pub(crate) enum GlobalEffect {
         name: String,
         changes: Vec<(usize, i32)>,
     },
+    /// 被击杀生物按凶手队伍颜色获得的分数。 / A mob's score for its killer's team colour.
+    TeamKillVictim {
+        holder: crate::scoreboard::Holder,
+        criterion: String,
+    },
+    /// 已销毁实体的持久 UUID。 / Persistent UUIDs of destroyed entities.
+    RemoveEntityScores(Vec<[u8; 16]>),
     /// 官方 `ServerPlayer.awardStat` / `resetStat` 和击杀、死亡事件对计分板的改动：
     /// 岛按发生顺序记下，主控找出用这些准则的目标写进去。
     ///
@@ -534,6 +541,31 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
                 global
                     .scoreboard_mut()
                     .write_criteria(&name, &changes, region);
+                global.publish(region);
+            }
+        }
+        GlobalEffect::TeamKillVictim { holder, criterion } => {
+            global.scoreboard_mut().award_holder(
+                &holder,
+                &[(criterion, crate::item_use_stats::ScoreChange::Add(1))],
+                region,
+            );
+            global.publish(region);
+        }
+        GlobalEffect::RemoveEntityScores(uuids) => {
+            let mut changed = false;
+            for uuid in uuids {
+                let mut buf = uuid::Uuid::encode_buffer();
+                let id = uuid::Uuid::from_bytes(uuid);
+                let name = id.hyphenated().encode_lower(&mut buf);
+                if global.scoreboard().has_holder(name) {
+                    let board = global.scoreboard_mut();
+                    board.reset_player(name, region);
+                    board.leave(name, region);
+                    changed = true;
+                }
+            }
+            if changed {
                 global.publish(region);
             }
         }

@@ -1415,6 +1415,8 @@ pub struct EntityStore {
     index: BTreeMap<EntityUid, usize>,
     /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
     taken: BTreeMap<EntityUid, TakenSlot>,
+    track_score_removals: bool,
+    destroyed_holders: Vec<[u8; 16]>,
     pending_forgiveness: Vec<(EntityUid, super::mob::neutral::PlayerDeath)>,
     free: Vec<usize>,
     grid: HashMap<(i32, i32, i32), SectionRows, SectionHasherBuilder>,
@@ -1492,6 +1494,8 @@ impl Default for EntityStore {
             slots: Vec::new(),
             index: BTreeMap::new(),
             taken: BTreeMap::new(),
+            track_score_removals: false,
+            destroyed_holders: Vec::new(),
             pending_forgiveness: Vec::new(),
             free: Vec::new(),
             grid: HashMap::with_hasher(SectionHasherBuilder),
@@ -2576,7 +2580,29 @@ impl EntityStore {
         }
     }
 
+    /// 计分板有目标或队伍成员时记录销毁。 / Track destruction while the scoreboard has holders or objectives.
+    pub fn track_score_removals(&mut self, enabled: bool) {
+        self.track_score_removals = enabled;
+    }
+
+    /// 取出待清分和退队的持有者。 / Take destroyed score holders awaiting cleanup.
+    pub fn take_destroyed_holders(&mut self) -> Vec<[u8; 16]> {
+        std::mem::take(&mut self.destroyed_holders)
+    }
+
+    /// 实体被丢弃或杀死，通知计分板。 / Discard or kill an entity and notify the scoreboard.
     pub fn remove(&mut self, uid: EntityUid) {
+        if self.track_score_removals
+            && let Some(public) = self.public_at(uid)
+        {
+            self.destroyed_holders
+                .push(crate::archive::entity::public_uuid(public));
+        }
+        self.unload(uid);
+    }
+
+    /// 卸载保留计分板和队伍。 / Unloading preserves scores and team membership.
+    pub fn unload(&mut self, uid: EntityUid) {
         if !self.index.contains_key(&uid) {
             return;
         }
@@ -2971,6 +2997,13 @@ impl EntityStore {
     ///
     /// Keep a discarded entity's pending events for the sync layer.
     pub fn keep_departed_events(&mut self, entity: &Entity) {
+        if self.track_score_removals && entity.removed {
+            let uuid = entity.kind.mob().map_or_else(
+                || crate::archive::entity::public_uuid(&entity.clone().split().public),
+                |mob| mob.uuid,
+            );
+            self.destroyed_holders.push(uuid);
+        }
         // 鸡蛋命中的那一刻就消失；`broadcastEntityEvent(this, 3)` 跟死亡事件走同一条路。
         // An egg vanishes on its impact tick; event 3 takes the same path as death events.
         if let EntityKind::Egg(egg) = &entity.kind
@@ -3352,6 +3385,7 @@ impl EntityStore {
         // without the old source's state; the old source is untouched.
         let seeds = JavaRandom::new(seeds);
         let mut out = Self {
+            track_score_removals: self.track_score_removals,
             ids: self.ids.clone(),
             seeds,
             watched_sections: self.watched_sections.clone(),
@@ -3487,6 +3521,7 @@ impl EntityStore {
             debug_assert!(!self.index.contains_key(&entry.public.uid), "实体 ID 重复");
             self.insert_row_quietly(entry);
         }
+        self.destroyed_holders.append(&mut other.destroyed_holders);
         self.preserved.append(&mut other.preserved);
         self.watched_sections.extend(other.watched_sections);
         // 合并：两个岛的刻号已经对齐，按类别取两份里剩余令牌较多的那份。

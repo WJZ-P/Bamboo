@@ -243,3 +243,54 @@ fn a_mob_kill_scores_the_credited_player_and_the_killing_blow() {
     assert_eq!(score(&server, "Kitten", "all"), Some(1));
     assert_eq!(score(&server, "Kitten", "cows"), Some(2));
 }
+
+#[test]
+fn destroyed_corpse_loses_team_and_scores_after_the_death_animation() {
+    let (mut server, client) = operator("Kitten");
+    for text in [
+        "scoreboard objectives add by killedByTeam.blue",
+        "team add hunters",
+        "team modify hunters color blue",
+        "team join hunters @s",
+        "summon cow ~1 ~ ~ {NoAI:1b}",
+        "team add herd",
+        "team join herd @e[type=cow,limit=1,sort=nearest]",
+    ] {
+        run(&mut server, &client, text);
+    }
+    let uid = server
+        .region()
+        .entities
+        .uids_of_type(entity_type::COW)
+        .next()
+        .unwrap();
+    let holder = super::entity_holder(server.region().entities.public_at(uid).unwrap());
+    run(
+        &mut server,
+        &client,
+        "damage @e[type=cow,limit=1,sort=nearest] 1000 minecraft:player_attack by @s",
+    );
+    let time = server
+        .region()
+        .entities
+        .get(uid)
+        .unwrap()
+        .kind
+        .mob()
+        .unwrap()
+        .death_time;
+    for _ in time..19 {
+        assert_eq!(score(&server, &holder, "by"), Some(1));
+        assert_eq!(server.global().scoreboard().team_of(&holder), Some("herd"));
+        server.tick();
+    }
+    assert_eq!(score(&server, &holder, "by"), Some(1));
+    server.tick();
+    assert!(server.region().entities.public_at(uid).is_none());
+    assert_eq!(score(&server, &holder, "by"), None);
+    assert_eq!(server.global().scoreboard().team_of(&holder), None);
+    assert_eq!(
+        server.global().scoreboard().team_of("Kitten"),
+        Some("hunters")
+    );
+}

@@ -572,6 +572,10 @@ public final class ExecuteOracle {
         "scoreboard objectives add rest minecraft.custom:minecraft.time_since_rest ;; !reset time_since_death",
         "scoreboard objectives add big minecraft.custom:minecraft.damage_dealt ;; scoreboard players set @s big 2147483647 ;; !custom damage_dealt 1",
         "scoreboard objectives add all totalKillCount ;; scoreboard objectives add pk playerKillCount ;; scoreboard objectives add mobs minecraft.custom:minecraft.mob_kills ;; !killscore",
+        "scoreboard objectives add by killedByTeam.blue ;; scoreboard objectives add red killedByTeam.red ;; team add hunters ;; team modify hunters color blue ;; team join hunters @s ;; !killscore ;; !value cow by ;; !value cow red ;; !value far by",
+        "scoreboard objectives add by killedByTeam.blue ;; team add hunters ;; team join hunters @s ;; !killscore ;; !value cow by",
+        "team add herd ;; team join herd @e[type=cow] ;; scoreboard objectives add points dummy ;; scoreboard players set @e[type=cow] points 4 ;; scoreboard objectives add by killedByTeam.red ;; team add hunters ;; team modify hunters color red ;; team join hunters @s ;; !killscore ;; !value cow by ;; !member cow ;; !discard ;; !value cow by ;; !value cow points ;; !member cow ;; !value far points ;; !member far ;; !member player",
+        "team add herd ;; team join herd @e[type=cow] ;; scoreboard objectives add points dummy ;; scoreboard players set @e[type=cow] points 4 ;; !unload ;; !member cow ;; !value cow points",
         "scoreboard objectives add all totalKillCount ;; !killscore ;; !killscore",
         "scoreboard objectives add cows minecraft.killed:minecraft.cow ;; scoreboard objectives add pigs minecraft.killed:minecraft.pig ;; !killed ;; !killed",
         "scoreboard objectives add cows minecraft.killed:minecraft.cow ;; scoreboard objectives add all totalKillCount ;; !killscore ;; !killed",
@@ -787,10 +791,12 @@ public final class ExecuteOracle {
                         "Other"));
         List<String> feedback = new ArrayList<>();
         CommandSourceStack source = scene.source.withSource(new Recording(feedback));
+        List<Entity> holders = List.copyOf(scene.tracked);
+        set(ServerLevel.class, scene.level, "waypointManager", new net.minecraft.server.waypoints.ServerWaypointManager());
         for (String step : line.split(" ;; ")) {
             try {
                 if (step.startsWith("!")) {
-                    scoreboardOp(scene, other, feedback, step.substring(1).split(" "));
+                    scoreboardOp(scene, other, holders, feedback, step.substring(1).split(" "));
                 } else {
                     official.commands.performCommand(
                             official.commands.getDispatcher().parse(step, source), step);
@@ -829,19 +835,19 @@ public final class ExecuteOracle {
      * and `pushable a b` records `EntitySelector.pushableBy(a).test(b)`. Entity names:
      * `player`, `other`, `cow` (the near cow) and `far` (the far cow).
      */
-    private static void scoreboardOp(Scene scene, ServerPlayer other, List<String> feedback,
+    private static void scoreboardOp(Scene scene, ServerPlayer other, List<Entity> holders, List<String> feedback,
             String[] words) {
         ServerPlayer player = scene.player;
         java.util.function.Function<String, Entity> named = name -> switch (name) {
             case "player" -> scene.player;
             case "other" -> other;
-            case "cow" -> scene.tracked.get(2);
-            case "far" -> scene.tracked.get(1);
+            case "cow" -> holders.get(2);
+            case "far" -> holders.get(1);
             default -> throw new IllegalArgumentException("unknown entity " + name);
         };
         // 离玩家近的那头牛（6.5, -60, 6.5）。
         // The cow nearer to the player, at (6.5, -60, 6.5).
-        LivingEntity cow = (LivingEntity) scene.tracked.get(2);
+        LivingEntity cow = (LivingEntity) holders.get(2);
         switch (words[0]) {
             case "used" -> player.awardStat(
                     net.minecraft.stats.Stats.ITEM_USED.get(
@@ -855,6 +861,17 @@ public final class ExecuteOracle {
                     net.minecraft.stats.Stats.CUSTOM.get(customStat(words[1]))) + "]");
             case "reset" -> player.resetStat(
                     net.minecraft.stats.Stats.CUSTOM.get(customStat(words[1])));
+            case "discard" -> cow.discard();
+            case "unload" -> cow.setRemoved(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+            case "member" -> {
+                var team = scene.level.getScoreboard().getPlayersTeam(named.apply(words[1]).getScoreboardName());
+                feedback.add("L[member:" + (team == null ? "-" : team.getName()) + "]");
+            }
+            case "value" -> {
+                var board = scene.level.getScoreboard();
+                var score = board.getPlayerScoreInfo(named.apply(words[1]),board.getObjective(words[2]));
+                feedback.add("L[value:" + (score == null ? "None" : "Some(" + score.value() + ")") + "]");
+            }
             case "killscore" -> player.awardKillScore(cow, null);
             case "killed" -> player.killedEntity(scene.level, cow, null);
             case "teamsallow" -> feedback.add("L[teamsallow:"
@@ -1724,7 +1741,10 @@ public final class ExecuteOracle {
             // The command checks the actual UUID index before inserting each tree member.
             var callbacks = new net.minecraft.world.level.entity.LevelCallback<Entity>() {
                 public void onCreated(Entity entity) { tracked.add(entity); }
-                public void onDestroyed(Entity entity) { tracked.remove(entity); }
+                public void onDestroyed(Entity entity) {
+                    tracked.remove(entity);
+                    if (board != null) board.entityRemoved(entity);
+                }
                 public void onTickingStart(Entity entity) {}
                 public void onTickingEnd(Entity entity) {}
                 public void onTrackingStart(Entity entity) {}

@@ -436,7 +436,7 @@ pub(crate) fn load_root_vehicle(
         .collect();
     let Some(&(vehicle, _)) = spawned.iter().find(|(_, uuid)| *uuid == attach) else {
         for (uid, _) in spawned {
-            region.entities.remove(uid);
+            region.entities.unload(uid);
         }
         return;
     };

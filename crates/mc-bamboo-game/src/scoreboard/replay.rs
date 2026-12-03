@@ -129,6 +129,14 @@ impl Scene {
                     self.region.players[&self.id].item_use_stats.custom(stat)
                 ))
             }
+            Some("member") => Some(format!(
+                "L[member:{}]",
+                board.team_of(&self.holder(words[1])).unwrap_or("-")
+            )),
+            Some("value") => Some(format!(
+                "L[value:{:?}]",
+                board.score_value(&self.holder(words[1]), words[2])
+            )),
             Some("teamsallow") => {
                 let (attacker, target) = pair();
                 Some(format!(
@@ -177,6 +185,20 @@ impl Scene {
                 let stat = custom_stat_id(&named(1));
                 if let Some(player) = self.region.players.get_mut(&self.id) {
                     player.item_use_stats.reset_custom(stat);
+                }
+            }
+            Some(op @ ("discard" | "unload")) => {
+                let uid = self
+                    .region
+                    .entities
+                    .iter_public()
+                    .find(|p| mc_bamboo_blocks::archive::entity::public_uuid(p) == self.cow)
+                    .unwrap()
+                    .uid;
+                if op == "unload" {
+                    self.region.entities.unload(uid);
+                } else {
+                    self.region.entities.remove(uid);
                 }
             }
             Some("killscore") => {

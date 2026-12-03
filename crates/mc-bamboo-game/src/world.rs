@@ -4318,7 +4318,7 @@ impl World {
                     );
                 }
                 for uid in all {
-                    region.entities.remove(uid);
+                    region.entities.unload(uid);
                 }
             }
         }
