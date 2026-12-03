@@ -819,7 +819,7 @@ impl World {
 
     fn build(
         config: WorldConfig,
-        inbox: InboundReceiver,
+        mut inbox: InboundReceiver,
         keys: Arc<ServiceProfileKeys>,
         admin: Option<crate::admin::AdminInit>,
         infinite_flat: bool,
@@ -914,8 +914,7 @@ impl World {
             }
             global.packs.schedule = schedule;
         }
-        inbox.1.publish(&global.packs.data.tag_frames);
-        global.packs.connections = Some(inbox.1.clone());
+        global.packs.connections = Some(inbox.publish_initial_tags(&global.packs.data.tag_frames));
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
         // `difficulty` and `gamemode` from `server.properties` override the save on
         // every start, as in vanilla.

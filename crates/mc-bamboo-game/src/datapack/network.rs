@@ -76,6 +76,21 @@ mod tests {
     use mc_bamboo_protocol::packet::{configuration, play};
 
     #[test]
+    fn waking_configuration_observes_the_published_world_tags() {
+        let (connection, mut world) = crate::inbound::channel();
+        let mut custom = TagSnapshot::default();
+        custom.bind(
+            "minecraft:item",
+            [("probe:empty".into(), Vec::new())].into(),
+        );
+        let selected = Arc::new(NetworkTags::encode(&custom).unwrap());
+        let (notify, observed) = std::sync::mpsc::channel();
+        world.on_initial_tags(move || notify.send(connection.configuration_tags()).unwrap());
+        world.publish_initial_tags(&selected);
+        assert!(Arc::ptr_eq(&observed.try_recv().unwrap(), &selected));
+    }
+
+    #[test]
     fn core_frames_match_both_packet_codecs() {
         let core = NetworkTags::core();
         let groups = mc_bamboo_data::tags::TAG_GROUPS;

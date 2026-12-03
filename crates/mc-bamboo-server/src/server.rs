@@ -613,16 +613,20 @@ impl Server {
         if self.shared.config.console_enabled {
             crate::console::spawn(self.inbox_sender.clone());
         }
-        let ready = self
-            .shared
-            .configuration_ready
-            .get_or_init(CancellationToken::new)
-            .clone();
+        // 无存档的世界启动时只可能使用内置标签。
+        // An in-memory world always starts with the core tags.
+        let ready = config.world_dir.as_ref().map(|_| {
+            self.shared
+                .configuration_ready
+                .get_or_init(CancellationToken::new)
+                .clone()
+        });
         self.run_with_world(
-            move |inbox| {
-                let world = World::with_admin(config, inbox, keys, admin);
-                ready.cancel();
-                world.run()
+            move |mut inbox| {
+                if let Some(ready) = ready {
+                    inbox.on_initial_tags(move || ready.cancel());
+                }
+                World::with_admin(config, inbox, keys, admin).run()
             },
             shutdown,
         )

@@ -184,7 +184,14 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
         stamp: Stamp(Arc::new(AtomicU64::new(0))),
         sender,
     };
-    (sender, InboundReceiver(receiver, tags))
+    (
+        sender,
+        InboundReceiver {
+            receiver,
+            tags,
+            tags_ready: None,
+        },
+    )
 }
 
 /// 收端已经不在了（世界线程结束，或者世界已经不收这名玩家的消息）。
@@ -253,7 +260,11 @@ impl InboundSender {
 /// 主控队列的收端，世界线程持有。
 ///
 /// The master queue's receiver, held by the world thread.
-pub struct InboundReceiver(Receiver<Sequenced>, pub(crate) ConfigurationTags);
+pub struct InboundReceiver {
+    receiver: Receiver<Sequenced>,
+    tags: ConfigurationTags,
+    tags_ready: Option<Box<dyn FnOnce() + Send>>,
+}
 
 #[derive(Clone)]
 pub(crate) struct ConfigurationTags(Arc<RwLock<Arc<crate::NetworkTags>>>);
@@ -273,25 +284,42 @@ impl IntoIterator for InboundReceiver {
     type IntoIter = std::iter::Map<mpsc::IntoIter<Sequenced>, fn(Sequenced) -> Inbound>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter().map(|sealed| sealed.message)
+        self.receiver.into_iter().map(|sealed| sealed.message)
     }
 }
 
 impl InboundReceiver {
+    /// 存档里的标签可以用于连接配置时通知一次。
+    /// Notify once when the world's initial tags are available for configuration.
+    pub fn on_initial_tags(&mut self, ready: impl FnOnce() + Send + 'static) {
+        self.tags_ready = Some(Box::new(ready));
+    }
+
+    pub(crate) fn publish_initial_tags(
+        &mut self,
+        tags: &Arc<crate::NetworkTags>,
+    ) -> ConfigurationTags {
+        self.tags.publish(tags);
+        if let Some(ready) = self.tags_ready.take() {
+            ready();
+        }
+        self.tags.clone()
+    }
+
     /// 阻塞等下一条。所有发端都没了时返回 `None`。
     pub fn recv(&self) -> Option<Sequenced> {
-        self.0.recv().ok()
+        self.receiver.recv().ok()
     }
 
     /// 不等待地取一条，没有就返回 `None`。
     pub fn try_recv(&self) -> Option<Sequenced> {
-        self.0.try_recv().ok()
+        self.receiver.try_recv().ok()
     }
 
     /// 取出已经到达的全部消息，追加到 `out`。返回发端是不是已经全没了。
     pub(crate) fn drain_into(&self, out: &mut Vec<Sequenced>) -> bool {
         loop {
-            match self.0.try_recv() {
+            match self.receiver.try_recv() {
                 Ok(message) => out.push(message),
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => return true,
