@@ -60,15 +60,42 @@ pub struct Stack<'a> {
     pub components: &'a [u8],
 }
 
-/// 酿造配方的原料，官方的 `PotionIngredient`。
-///
-/// 物品条件之外还可以要求药水内容。官方数据包用到的只有直接列出药水 ID 的写法，
-/// 所以 `potions` 是药水注册表 ID，`None` 表示不限制药水。
+/// 酿造原料和可选的药水内容条件。
+/// A brewing ingredient and its optional potion contents predicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PotionIngredient<'a> {
     pub item: Ingredient<'a>,
-    /// 药水注册表 ID，见 [`crate::recipes::POTIONS`]。
+    pub potions: PotionFilter<'a>,
+}
+
+/// 内置药水集合可直接按 ID 匹配。完整谓词还要求栈上存在药水内容组件。
+/// Core potion sets can test the id directly. Full predicates require the contents component.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PotionFilter<'a> {
+    Any,
+    Potions(&'a [i32]),
+    Contents(&'a PotionContentsFilter<'a>),
+}
+
+/// 约束基础药水与其全部效果。
+/// Constraints on the base potion and all of its effects.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PotionContentsFilter<'a> {
     pub potions: Option<&'a [i32]>,
+    pub contains: &'a [&'a [PotionEffectFilter]],
+    pub counts: &'a [(&'a [PotionEffectFilter], (i32, i32))],
+    pub size: (i32, i32),
+}
+
+/// 单个效果实例的匹配条件。
+/// Match conditions for a single effect instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PotionEffectFilter {
+    pub effect: i32,
+    pub amplifier: (i32, i32),
+    pub duration: (i32, i32),
+    pub ambient: Option<bool>,
+    pub visible: Option<bool>,
 }
 
 /// 烹饪类配方的种类，对应官方的四个 `RecipeType`。

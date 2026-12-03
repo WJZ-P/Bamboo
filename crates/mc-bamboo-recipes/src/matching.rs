@@ -715,10 +715,68 @@ fn potion_ingredient_matches(
     if !ingredient_matches(ingredient.item, stack) {
         return false;
     }
+    use mc_bamboo_data::recipe::PotionFilter;
     match ingredient.potions {
-        None => true,
-        Some(potions) => potion.is_some_and(|potion| potions.binary_search(&potion).is_ok()),
+        PotionFilter::Any => true,
+        PotionFilter::Potions(ids) => potion.is_some_and(|p| ids.binary_search(&p).is_ok()),
+        PotionFilter::Contents(filter) => potion_contents_match(filter, stack),
     }
+}
+
+fn potion_contents_match(
+    filter: &mc_bamboo_data::recipe::PotionContentsFilter,
+    stack: &ItemStack,
+) -> bool {
+    let Some(ComponentValue::PotionContents {
+        potion,
+        custom_effects,
+        ..
+    }) = resolved(stack, kinds::POTION_CONTENTS)
+    else {
+        return false;
+    };
+    if let Some(ids) = filter.potions
+        && !potion.is_some_and(|p| ids.binary_search(&p).is_ok())
+    {
+        return false;
+    }
+    let base = potion
+        .and_then(mc_bamboo_data::potions::effects)
+        .unwrap_or_default();
+    let size = base.len().saturating_add(custom_effects.len()) as i64;
+    if !(i64::from(filter.size.0)..=i64::from(filter.size.1)).contains(&size) {
+        return false;
+    }
+    let all = base
+        .iter()
+        .map(|&(id, duration, amplifier)| (id, duration, amplifier, false, true))
+        .chain(custom_effects.iter().map(|e| {
+            (
+                e.effect,
+                e.details.duration,
+                e.details.amplifier,
+                e.details.ambient,
+                e.details.show_particles,
+            )
+        }));
+    let count = |predicates: &[mc_bamboo_data::recipe::PotionEffectFilter]| {
+        all.clone()
+            .filter(|&(id, duration, amp, ambient, visible)| {
+                predicates.iter().any(|p| {
+                    p.effect == id
+                        && (p.duration.0..=p.duration.1).contains(&duration)
+                        && (p.amplifier.0..=p.amplifier.1).contains(&amp)
+                        && p.ambient.is_none_or(|a| a == ambient)
+                        && p.visible.is_none_or(|v| v == visible)
+                })
+            })
+            .count() as i64
+    };
+    filter.contains.iter().all(|p| count(p) > 0)
+        && filter
+            .counts
+            .iter()
+            .all(|(p, (min, max))| (i64::from(*min)..=i64::from(*max)).contains(&count(p)))
 }
 
 /// 物品是不是 `BannerItem`。

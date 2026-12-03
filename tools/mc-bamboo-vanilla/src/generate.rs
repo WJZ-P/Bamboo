@@ -4159,7 +4159,7 @@ impl<'a> RecipeWriter<'a> {
     ) -> Result<String, String> {
         let item = self.ingredient(&ingredient.item)?;
         let potions = match &ingredient.potions {
-            None => "None".to_owned(),
+            None => "crate::recipe::PotionFilter::Any".to_owned(),
             Some(potions) => {
                 // 官方只当集合用，排序去重后可以直接二分。
                 let mut sorted = potions.clone();
@@ -4170,7 +4170,7 @@ impl<'a> RecipeWriter<'a> {
                         return Err(format!("酿造原料引用了不存在的药水 ID {potion}"));
                     }
                 }
-                format!("Some(&{sorted:?})")
+                format!("crate::recipe::PotionFilter::Potions(&{sorted:?})")
             }
         };
         Ok(format!(

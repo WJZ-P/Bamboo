@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bumpalo_herd::{Herd, Member};
+use mc_bamboo_data::recipe::{PotionContentsFilter, PotionEffectFilter, PotionFilter};
 use mc_bamboo_data::{
     BookCategory, CookingKind, FireworkShape, Ingredient, PotionIngredient, Recipe, RecipeKind,
     Stack, tag_set::registry_entry_ids, tag_snapshot::TagSnapshot,
@@ -146,6 +147,10 @@ fn bounded(v: Option<&Value>, default: (i32, i32), lo: i32, hi: i32) -> Decoded<
     Ok(range)
 }
 
+fn effect_bounds(v: Option<&Value>) -> Decoded<(i32, i32)> {
+    bounded(v, (i32::MIN, i32::MAX), i32::MIN, i32::MAX)
+}
+
 impl<'a> Decoder<'a, '_> {
     fn lookup(&self, value: &Value, registry: &str, ids: &HashMap<String, i32>) -> Decoded<i32> {
         let name = ident(text(value)?)?;
@@ -238,19 +243,91 @@ impl<'a> Decoder<'a, '_> {
     fn potion(&self, v: &Value) -> Decoded<PotionIngredient<'a>> {
         let item = self.ingredient(field(v, "item")?)?;
         let potions = match v.get("potion_contents") {
-            None => None,
-            Some(pred) => {
-                let obj = pred.as_object().ok_or("invalid potion predicate")?;
-                if obj.contains_key("effects") {
-                    return Err("unsupported potion effect predicate".into());
-                }
-                let values = obj
-                    .get("potions")
-                    .ok_or("potion predicate without potions")?;
-                Some(self.holders(values, "minecraft:potion", &self.potions)?.1)
-            }
+            None => PotionFilter::Any,
+            Some(v) => self.potion_filter(v)?,
         };
         Ok(PotionIngredient { item, potions })
+    }
+
+    fn potion_filter(&self, v: &Value) -> Decoded<PotionFilter<'a>> {
+        let obj = v.as_object().ok_or("invalid potion predicate")?;
+        let potions = obj
+            .get("potions")
+            .map(|v| {
+                let mut ids = self
+                    .holders(v, "minecraft:potion", &self.potions)?
+                    .1
+                    .to_vec();
+                ids.sort_unstable();
+                ids.dedup();
+                Ok::<&[i32], String>(self.arena.alloc_slice_copy(&ids))
+            })
+            .transpose()?;
+        if let Some(ids) = potions
+            && obj.get("effects").is_none()
+        {
+            return Ok(PotionFilter::Potions(ids));
+        }
+        let effects = obj
+            .get("effects")
+            .map(|v| v.as_object().ok_or("invalid effects predicate"))
+            .transpose()?;
+        let array = |name| match effects.and_then(|o| o.get(name)) {
+            None => Ok(&[][..]),
+            Some(v) => v
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or("expected an array of effect predicates"),
+        };
+        let contains = array("contains")?
+            .iter()
+            .map(|v| self.effect_filter(v))
+            .collect::<Decoded<Vec<_>>>()?;
+        let counts = array("count")?
+            .iter()
+            .map(|v| {
+                Ok((
+                    self.effect_filter(field(v, "test")?)?,
+                    effect_bounds(Some(field(v, "count")?))?,
+                ))
+            })
+            .collect::<Decoded<Vec<_>>>()?;
+        Ok(PotionFilter::Contents(self.arena.alloc(
+            PotionContentsFilter {
+                potions,
+                contains: self.arena.alloc_slice_copy(&contains),
+                counts: self.arena.alloc_slice_copy(&counts),
+                size: effect_bounds(effects.and_then(|o| o.get("size")))?,
+            },
+        )))
+    }
+
+    fn effect_filter(&self, v: &Value) -> Decoded<&'a [PotionEffectFilter]> {
+        let mut filters = Vec::new();
+        for (name, fields) in v.as_object().ok_or("invalid effect predicate")? {
+            let name = ident(name)?;
+            let effect = mc_bamboo_data::registries::mob_effect::NAMES
+                .iter()
+                .position(|id| *id == name)
+                .ok_or_else(|| format!("unknown effect {name}"))? as i32;
+            let fields = fields
+                .as_object()
+                .ok_or("invalid effect instance predicate")?;
+            let flag = |name| {
+                fields
+                    .get(name)
+                    .map(|v| v.as_bool().ok_or("invalid effect flag"))
+                    .transpose()
+            };
+            filters.push(PotionEffectFilter {
+                effect,
+                amplifier: effect_bounds(fields.get("amplifier"))?,
+                duration: effect_bounds(fields.get("duration"))?,
+                ambient: flag("ambient")?,
+                visible: flag("visible")?,
+            });
+        }
+        Ok(self.arena.alloc_slice_copy(&filters))
     }
 
     fn shaped(&self, v: &Value) -> Decoded<RecipeKind<'a>> {
@@ -541,6 +618,53 @@ impl<'a> Decoder<'a, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brewing_contents_can_match_base_and_custom_effects_together() {
+        use crate::{BrewingInput, RecipeInput, potion_id};
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        use serde_json::json;
+        let files: Vec<_> = [
+            ("empty", json!({})),
+            ("both", json!({"effects":{
+                "contains":[{"minecraft:speed":{"duration":3600,"ambient":false}}],
+                "count":[{"test":{"minecraft:poison":{"amplifier":{"min":2},"visible":false}},"count":1}],
+                "size":2
+            }})),
+        ].into_iter().map(|(name, predicate)| RecipeFile {
+            id:format!("probe:{name}"), pack:"probe".into(), contents:json!({"type":"minecraft:brewing",
+                "input":{"item":"minecraft:stick","potion_contents":predicate},
+                "reagent":{"item":"minecraft:redstone"}, "output":{"id":"minecraft:diamond"}
+            }).to_string().into_bytes(),
+        }).collect();
+        let loaded = RecipeRegistry::load(&files, &TagSnapshot::default()).unwrap();
+        let matches = |components: Value, key| {
+            let mut stack = ItemStack::new(items::STICK, 1);
+            (stack.added, stack.removed) =
+                decode_patch(&mc_bamboo_nbt::json::json_to_tag(&components), 0)
+                    .unwrap()
+                    .to_opaque();
+            let potion = potion_id(&stack);
+            BrewingInput::new(stack, potion, ItemStack::new(items::REDSTONE, 1), None)
+                .matches(loaded.manager().recipe(key).unwrap())
+        };
+        assert!(!matches(json!({}), "probe:empty"));
+        assert!(matches(
+            json!({"minecraft:potion_contents":{}}),
+            "probe:empty"
+        ));
+        assert!(!matches(
+            json!({"minecraft:potion_contents":{"potion":"minecraft:swiftness"}}),
+            "probe:both"
+        ));
+        assert!(matches(
+            json!({"minecraft:potion_contents":{"potion":"minecraft:swiftness","custom_effects":[
+                {"id":"minecraft:poison","amplifier":2,"duration":80,"show_particles":false}
+            ]}}),
+            "probe:both"
+        ));
+    }
 
     #[test]
     fn core_files_decode_to_the_exported_recipes_and_displays() {
