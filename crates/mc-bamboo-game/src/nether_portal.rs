@@ -85,7 +85,28 @@ pub(crate) fn departure_target(
 ///
 /// A non-player entity's timer fired: send it (with its riding tree) to the
 /// other dimension.
+/// `ServerLevel.isAllowedToEnterPortal(newLevel)`：只有去下界要看
+/// `allow_entering_nether_using_portals`。官方在 `teleportToPortalDestination` 里判，那时冷却已经
+/// 设上、目标（含下界那边可能新建的门）已经算过；Bamboo 的目标在目的岛上才找，规则关着时不送过去，
+/// 下界那边也就不会预先建门（玩家看不到那一侧）。
+///
+/// `ServerLevel.isAllowedToEnterPortal(newLevel)`: only entering the nether checks
+/// `allow_entering_nether_using_portals`. Vanilla checks it in `teleportToPortalDestination`,
+/// after the cooldown is set and the destination (with any portal it builds in the nether) is
+/// resolved; Bamboo resolves the destination on the destination island, so with the rule off
+/// nothing is sent and no portal is built ahead on the nether side (players cannot see it).
+fn allowed_to_enter(region: &Region, to: DimId) -> bool {
+    to != DimId::Nether
+        || region
+            .global
+            .rules
+            .bool(mc_bamboo_data::gamerules::ALLOW_ENTERING_NETHER_USING_PORTALS)
+}
+
 pub(crate) fn send_entity_through(region: &mut Region, uid: EntityUid, entry: BlockPos) {
+    if !allowed_to_enter(region, other_side(region.dim)) {
+        return;
+    }
     let Some(public) = region.entities.public_at(uid) else {
         return;
     };
@@ -170,6 +191,9 @@ pub(crate) fn tick_players(region: &mut Region) {
 /// A player's timer fired: record a dimension-change request; the player
 /// stays on the source island until the master moves them at the tick tail.
 fn send_player_through(region: &mut Region, id: PlayerId, entry: BlockPos) {
+    if !allowed_to_enter(region, other_side(region.dim)) {
+        return;
+    }
     let Some(player) = region.players.get(&id) else {
         return;
     };
@@ -183,4 +207,55 @@ fn send_player_through(region: &mut Region, id: PlayerId, entry: BlockPos) {
     );
     let (to, target) = departure_target(region, position, entry, dimensions, true);
     dimension_change::request(region, id, to, target);
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::gamerules;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+    use super::*;
+    use crate::player::Player;
+
+    fn region_with_player(dim: DimId) -> (Region, PlayerId) {
+        let mut region = Region::new(2, 20, false);
+        region.dim = dim;
+        let id = PlayerId(1);
+        region.insert_player(Player::new(
+            id,
+            uuid::Uuid::nil(),
+            "Test".to_owned(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        (region, id)
+    }
+
+    /// `ServerLevel.isAllowedToEnterPortal`：`allow_entering_nether_using_portals` 关掉时，从主世界
+    /// 过门的玩家不再登记换维度；从下界回主世界不受它管；开着时照常登记。
+    /// `ServerLevel.isAllowedToEnterPortal`: with `allow_entering_nether_using_portals` off a
+    /// player stepping through from the overworld no longer requests a dimension change;
+    /// leaving the nether is not gated; with it on the request is made as usual.
+    #[test]
+    fn the_nether_rule_blocks_only_entering_the_nether() {
+        let entry = BlockPos::new(0, 64, 0);
+        let (mut region, id) = region_with_player(DimId::Overworld);
+        send_player_through(&mut region, id, entry);
+        assert_eq!(region.dimension_requests.len(), 1);
+        assert_eq!(region.dimension_requests[0].to, DimId::Nether);
+
+        let (mut region, id) = region_with_player(DimId::Overworld);
+        let _ = std::sync::Arc::make_mut(&mut region.global.rules)
+            .assign(gamerules::ALLOW_ENTERING_NETHER_USING_PORTALS, "false");
+        send_player_through(&mut region, id, entry);
+        assert!(region.dimension_requests.is_empty());
+
+        let (mut region, id) = region_with_player(DimId::Nether);
+        let _ = std::sync::Arc::make_mut(&mut region.global.rules)
+            .assign(gamerules::ALLOW_ENTERING_NETHER_USING_PORTALS, "false");
+        send_player_through(&mut region, id, entry);
+        assert_eq!(region.dimension_requests.len(), 1);
+        assert_eq!(region.dimension_requests[0].to, DimId::Overworld);
+    }
 }

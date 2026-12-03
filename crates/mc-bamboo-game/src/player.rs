@@ -168,6 +168,12 @@ pub(crate) struct Player {
     /// BAD_OMEN converts into RAID_OMEN; the expiring raid omen uses it to start
     /// the raid, then clears it. Not saved.
     pub(crate) raid_omen_position: Option<BlockPos>,
+    /// `ServerPlayer` 上只给进度触发器用的几样追踪状态（漂浮起点、开始下落的位置、
+    /// 最近一次被炸到的位置和炸它的实体）。
+    ///
+    /// The `ServerPlayer` state kept only for advancement triggers (where levitation
+    /// began, where the fall began, the last explosion impact and its source).
+    pub(crate) trigger_tracking: crate::advancement_triggers::TriggerTracking,
     /// `LivingEntity.attributes`：玩家属性表，基础值来自 `Player.createAttributes`。
     /// 每刻由 [`crate::player_attributes::rebuild`] 从装备 / 效果 / 游戏模式重算修饰符。
     ///
@@ -347,6 +353,13 @@ pub(crate) struct Player {
     /// screen. The server never respawns on its own; without a client packet
     /// the player stays dead.
     pub(crate) awaiting_respawn: bool,
+    /// 死后还要过几刻才 `remove(KILLED)`（官方 `tickDeath` 第 20 刻）、跑编织 / 盘旋 / 渗浆的
+    /// 死亡回调；`None` 表示没有在等（活着，或者已经跑过）。只在内存里，不存档。
+    ///
+    /// Ticks left after death until `remove(KILLED)` (vanilla `tickDeath` at tick 20) runs
+    /// the weaving / wind charged / oozing death callbacks; `None` when not waiting (alive,
+    /// or already run). In memory only, never saved.
+    pub(crate) death_effects_in: Option<i32>,
     /// 骑乘状态：骑着的载具和载具移动校验用的几个位置。
     ///
     /// Riding state: the vehicle and the positions its movement is checked against.
@@ -464,11 +477,13 @@ impl Player {
             combat_memory: Default::default(),
             recent_kinetic_enemies: std::collections::BTreeMap::new(),
             awaiting_respawn: false,
+            death_effects_in: None,
             riding: crate::riding::Riding::default(),
             advancements: crate::advancements::PlayerAdvancements::default(),
             shoulder: mc_bamboo_blocks::entity::shoulder::ShoulderState::empty(),
             raid_omen_position: None,
             waypoints: crate::waypoints::WaypointState::default(),
+            trigger_tracking: Default::default(),
         };
         crate::player_attributes::rebuild_player(&mut player, false);
         player

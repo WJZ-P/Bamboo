@@ -217,3 +217,304 @@ fn opening_a_crafter_records_the_default_block_use_event() {
         "空手右键合成器应该记录或派发 DEFAULT_BLOCK_USE"
     );
 }
+
+/// 推进至多 `ticks` 刻，等 `id` 这个进度完成并且发给客户端的 `update_advancements` 带着它。
+///
+/// Tick up to `ticks` times until advancement `id` is done and an `update_advancements`
+/// sent to the client carries it.
+fn awarded_within(server: &mut Harness, client: &Client, id: &str, ticks: usize) -> bool {
+    for _ in 0..ticks {
+        server.tick();
+        let sent = client.take_frames().iter().any(|frame| {
+            frame.id == mc_bamboo_data::packets::play::clientbound::UPDATE_ADVANCEMENTS
+                && frame
+                    .body
+                    .windows(id.len())
+                    .any(|window| window == id.as_bytes())
+        });
+        if sent && done(server, client, id) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 一件带附魔的物品（`ItemEnchantments` 组件）。
+fn enchanted(item: i32, enchantments: &[(&str, i32)]) -> mc_bamboo_protocol::item::ItemStack {
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+    let registry = mc_bamboo_data::registries::SYNCED_REGISTRIES
+        .iter()
+        .find(|registry| registry.name == "minecraft:enchantment")
+        .expect("附魔注册表");
+    let levels = enchantments
+        .iter()
+        .map(|(name, level)| {
+            let id = registry
+                .entries
+                .iter()
+                .position(|entry| entry == name)
+                .expect("附魔存在") as i32;
+            (id, *level)
+        })
+        .collect();
+    let mut patch = ComponentPatch::new();
+    patch.put(
+        mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+        PatchEntry::Set(ComponentValue::Enchantments(levels)),
+    );
+    let (added, removed) = patch.to_opaque();
+    mc_bamboo_protocol::item::ItemStack {
+        item,
+        count: 1,
+        bundle_selected: None,
+        added,
+        removed,
+    }
+}
+
+/// 把一个方块实体放进世界（`Level.setBlockEntity`，会登记成游戏事件监听者）。
+fn set_block_entity(server: &mut Harness, entity: Box<dyn mc_bamboo_blocks::BlockEntity>) {
+    let region = server.region();
+    let (mut level, ticks) = region.block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    world.set_block_entity(entity);
+}
+
+/// 生存模式用带精准采集的斧子挖掉住着 3 只蜂的蜂巢：`BeehiveBlock.playerDestroy` 的
+/// `BEE_NEST_DESTROYED` → 「巢之守护者」（silk_touch_nest）。
+#[test]
+fn silk_touching_a_full_bee_nest_awards_total_beelocation() {
+    use mc_bamboo_blocks::behaviour::machines::beehive_entity::{BeehiveEntity, Occupant};
+    let (mut server, client) = settled();
+    let pos = BlockPos::new(10, -60, 8);
+    set_block(&mut server, pos, blocks::BEE_NEST);
+    let mut hive = BeehiveEntity::new(pos);
+    for _ in 0..3 {
+        hive.store(Occupant::generated(0));
+    }
+    set_block_entity(&mut server, Box::new(hive));
+    let axe = enchanted(items::DIAMOND_AXE, &[("minecraft:silk_touch", 1)]);
+    {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        let slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[slot] = axe;
+    }
+    move_player(&mut server, &client, 8.5, -60.0, 8.5);
+    server.tick();
+    client.take_frames();
+    server.request(
+        &client,
+        PlayRequest::PlayerAction {
+            action: mc_bamboo_protocol::packet::play::PlayerActionKind::StartDestroyBlock,
+            pos,
+            face: mc_bamboo_core::Direction::Up,
+            sequence: 1,
+        },
+    );
+    // 斧子挖蜂巢不是瞬间破坏：等挖到 0.7 以上再松手（`STOP_DESTROY_BLOCK`）。
+    // An axe does not insta-break a nest: release (`STOP_DESTROY_BLOCK`) past 0.7.
+    for _ in 0..3 {
+        server.tick();
+    }
+    client.take_frames();
+    server.request(
+        &client,
+        PlayRequest::PlayerAction {
+            action: mc_bamboo_protocol::packet::play::PlayerActionKind::StopDestroyBlock,
+            pos,
+            face: mc_bamboo_core::Direction::Up,
+            sequence: 2,
+        },
+    );
+    assert!(awarded_within(
+        &mut server,
+        &client,
+        "minecraft:husbandry/silk_touch_nest",
+        3
+    ));
+}
+
+/// 闪电在玩家 30 格内落下、没引火、旁边有没被劈的村民：`LightningBolt.tick` 消失那一刻的
+/// `LIGHTNING_STRIKE` → 「电涌保护器」。
+#[test]
+fn a_bolt_near_a_villager_awards_surge_protector() {
+    let (mut server, client) = settled();
+    server.region().entities.spawn(Entity::by_mob_type(
+        MobType::Villager,
+        Vec3::new(8.5, -60.0, 20.5),
+    ));
+    // 半空中落下：周围没有能着火的地方，`blocksSetOnFire` 是 0。
+    server
+        .region()
+        .entities
+        .spawn(mc_bamboo_blocks::entity::lightning::entity(
+            Vec3::new(8.5, -50.0, 14.5),
+            false,
+        ));
+    client.take_frames();
+    assert!(awarded_within(
+        &mut server,
+        &client,
+        "minecraft:adventure/lightning_rod_with_villager_no_fire",
+        60
+    ));
+}
+
+/// 三叉戟引来的闪电（`cause` 是玩家）劈中村民：`CHANNELED_LIGHTNING` → 「非常非常恐怖」。
+/// 村民这一下就变成了女巫，官方仍按被劈时的村民判。
+#[test]
+fn channeled_lightning_on_a_villager_awards_very_very_frightening() {
+    let (mut server, client) = settled();
+    let at = Vec3::new(8.5, -60.0, 20.5);
+    server
+        .region()
+        .entities
+        .spawn(Entity::by_mob_type(MobType::Villager, at));
+    let mut bolt = mc_bamboo_blocks::entity::lightning::entity(at, false);
+    if let mc_bamboo_blocks::entity::EntityKind::LightningBolt(data) = &mut bolt.kind {
+        data.cause = Some(client.id.0);
+    }
+    server.region().entities.spawn(bolt);
+    client.take_frames();
+    assert!(awarded_within(
+        &mut server,
+        &client,
+        "minecraft:adventure/very_very_frightening",
+        5
+    ));
+}
+
+/// 在幽匿催发体旁边打死一只僵尸：`CatalystListener` 的 `KILL_MOB_NEAR_SCULK_CATALYST` →
+/// 「它蔓延了」。
+#[test]
+fn killing_a_zombie_by_a_sculk_catalyst_awards_it_spreads() {
+    use mc_bamboo_blocks::behaviour::misc::sculk_catalyst::SculkCatalystEntity;
+    let (mut server, client) = settled();
+    let catalyst = BlockPos::new(10, -61, 10);
+    set_block(&mut server, catalyst, blocks::SCULK_CATALYST);
+    set_block_entity(&mut server, Box::new(SculkCatalystEntity::new(catalyst)));
+    let uid = server.region().entities.spawn(Entity::by_mob_type(
+        MobType::Zombie,
+        Vec3::new(10.5, -60.0, 9.5),
+    ));
+    server.region().entities.with_mut(uid, |entity| {
+        entity.with_mob(|_, mob| mob.health = 0.1);
+    });
+    move_player(&mut server, &client, 10.5, -60.0, 8.5);
+    server.tick();
+    client.take_frames();
+    crate::player_attack::on_attack(server.region(), client.id, uid);
+    assert!(awarded_within(
+        &mut server,
+        &client,
+        "minecraft:adventure/kill_mob_near_sculk_catalyst",
+        30
+    ));
+}
+
+/// 主人拿剪刀剪下狼铠：`Mob.shearItem` 的 `PLAYER_SHEARED_EQUIPMENT` → 「剪刀铠甲」。
+#[test]
+fn shearing_wolf_armor_awards_shear_brilliance() {
+    let (mut server, client) = settled();
+    let position = Vec3::new(11.5, -59.0, 8.5);
+    let uid = server
+        .region()
+        .entities
+        .spawn(Entity::by_mob_type(MobType::Wolf, position));
+    let owner = *client.uuid.as_bytes();
+    server.region().entities.with_mut(uid, |entity| {
+        entity.with_mob(|_, mob| {
+            mob.tame.owner = Some(owner);
+            mob.tame.flags |= mc_bamboo_blocks::entity::mob::tame::FLAG_TAME;
+            mob.equipment.set(
+                mc_bamboo_protocol::packet::play::EquipmentSlot::Body,
+                mc_bamboo_protocol::item::ItemStack::new(items::WOLF_ARMOR, 1),
+            );
+        });
+    });
+    hold(&server, &client, items::SHEARS);
+    server.tick();
+    client.take_frames();
+    move_player(&mut server, &client, position.x, position.y, position.z);
+    crate::interaction::on_interact_entity(server.region(), client.id, uid, Hand::Main, false);
+    assert!(awarded_within(
+        &mut server,
+        &client,
+        "minecraft:husbandry/remove_wolf_armor",
+        2
+    ));
+}
+
+/// 不带精准采集挖掉蜂巢：`emptyAllLivingFromHive` 按紧急情况把 3 只蜂都放出来（方块实体
+/// 已经从世界里拆下，放蜂用的是拆下来的那份），`BEE_NEST_DESTROYED` 报 0 只，判据不过。
+///
+/// Breaking a nest without silk touch: `emptyAllLivingFromHive` releases all three bees
+/// as an emergency (from the removed block entity, no longer in the world), and
+/// `BEE_NEST_DESTROYED` reports zero bees, so the criterion fails.
+#[test]
+fn breaking_a_full_bee_nest_releases_its_bees() {
+    use mc_bamboo_blocks::behaviour::machines::beehive_entity::{BeehiveEntity, Occupant};
+    let (mut server, client) = settled();
+    let pos = BlockPos::new(10, -60, 8);
+    set_block(&mut server, pos, blocks::BEE_NEST);
+    let mut hive = BeehiveEntity::new(pos);
+    for _ in 0..3 {
+        hive.store(Occupant::generated(0));
+    }
+    set_block_entity(&mut server, Box::new(hive));
+    {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        let slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[slot] =
+            mc_bamboo_protocol::item::ItemStack::new(items::DIAMOND_AXE, 1);
+    }
+    move_player(&mut server, &client, 8.5, -60.0, 8.5);
+    server.tick();
+    let bees = |server: &mut Harness| {
+        let region = server.region();
+        region
+            .entities
+            .ids()
+            .into_iter()
+            .filter(|&uid| {
+                region
+                    .entities
+                    .public_at(uid)
+                    .is_some_and(|public| public.kind.mob_type() == Some(MobType::Bee))
+            })
+            .count()
+    };
+    assert_eq!(bees(&mut server), 0);
+    for (action, sequence) in [
+        (
+            mc_bamboo_protocol::packet::play::PlayerActionKind::StartDestroyBlock,
+            1,
+        ),
+        (
+            mc_bamboo_protocol::packet::play::PlayerActionKind::StopDestroyBlock,
+            2,
+        ),
+    ] {
+        server.request(
+            &client,
+            PlayRequest::PlayerAction {
+                action,
+                pos,
+                face: mc_bamboo_core::Direction::Up,
+                sequence,
+            },
+        );
+        for _ in 0..3 {
+            server.tick();
+        }
+    }
+    assert_eq!(server.region().chunks.block(pos), Some(blocks::AIR));
+    assert_eq!(bees(&mut server), 3, "三只蜂都放出来了");
+    assert!(!done(
+        &server,
+        &client,
+        "minecraft:husbandry/silk_touch_nest"
+    ));
+}

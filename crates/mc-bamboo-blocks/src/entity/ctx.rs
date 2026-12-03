@@ -2170,6 +2170,12 @@ pub enum Command {
         half_size: i32,
         children: Vec<super::mob::slime::SplitChild>,
     },
+    /// 试炼效果的落地（编织放网、盘旋风爆、渗浆生史莱姆、寄生生蠹虫），取数已经在发出者身上
+    /// 做完。
+    ///
+    /// A trial effect's landing (weaving cobwebs, the wind-charged burst, oozing slimes,
+    /// infested silverfish); the draws were already made on the emitter.
+    TrialEffect(super::mob::trial_effects::TrialEffectCommand),
     /// 改另一只跑大脑的生物的记忆（`AnimalMakeLove` 给伴侣设繁殖、走路和看的目标）。
     ///
     /// Writes another brain-driven mob's memory (`AnimalMakeLove` setting the partner's
@@ -2296,6 +2302,14 @@ pub enum Command {
         stack: ItemStack,
         position: Vec3,
         delta: Vec3,
+    },
+    /// 实体 AI 对一名玩家的进度触发器调用，落地时交给游戏层（[`crate::Effect::Advancement`]）。
+    ///
+    /// An advancement trigger call from entity AI, handed to the game layer on apply
+    /// ([`crate::Effect::Advancement`]).
+    Advancement {
+        player: EntityUid,
+        event: crate::level::AdvancementEvent,
     },
     /// `HurtByTargetGoal.alertOthers`：把 `enemy` 设成这些同伴的目标（已有目标的跳过）。
     ///
@@ -3192,6 +3206,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => {
             world.spawn_entity(Entity::ground_item_with_delta(position, stack, delta));
         }
+        Command::Advancement { player, event } => {
+            world.push_effect(crate::Effect::Advancement { player, event });
+        }
         Command::PiglinAlert { others, alert } => {
             super::mob::piglin_ai::apply_alert(world, &others, alert);
         }
@@ -3277,6 +3294,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             half_size,
             children,
         } => super::mob::slime::apply_split(me, &from, half_size, &children, world),
+        Command::TrialEffect(command) => super::mob::trial_effects::apply(me, world, command),
         Command::TrampleTurtleEgg { pos, chance } => {
             super::landing::trample_turtle_egg(world, pos, chance);
         }

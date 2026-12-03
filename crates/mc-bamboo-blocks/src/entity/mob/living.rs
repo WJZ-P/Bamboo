@@ -1657,6 +1657,10 @@ fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if mob.mob_type.is_cube_mob() {
             super::slime::split_on_remove(me, mob, ctx);
         }
+        // `LivingEntity.remove(KILLED)` → `triggerOnDeathMobEffects`：编织 / 盘旋 / 渗浆。
+        // `LivingEntity.remove(KILLED)` → `triggerOnDeathMobEffects`: weaving, wind charged,
+        // oozing.
+        super::trial_effects::on_mob_removed(me, mob, ctx);
         me.discard();
     }
 }
@@ -4057,6 +4061,26 @@ pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) 
         || ((mob.invulnerable || mob.invulnerable_time > 0)
             && !source.kind.bypasses_invulnerability()
             && !source.creative_player)
+        // `LivingEntity.isInvulnerableTo` 的 `EnchantmentHelper.isImmuneToDamage`。
+        // `EnchantmentHelper.isImmuneToDamage` in `LivingEntity.isInvulnerableTo`.
+        || super::damage::immune_to_damage(equipment_in_order(mob), source.kind)
+}
+
+/// 生物的装备，按官方 `EquipmentSlot.VALUES` 的顺序（附魔效果的遍历顺序）。
+///
+/// A mob's equipment in official `EquipmentSlot.VALUES` order (the enchantment-effect
+/// iteration order).
+pub(crate) fn equipment_in_order(
+    mob: &Mob,
+) -> impl Iterator<
+    Item = (
+        mc_bamboo_protocol::packet::play::EquipmentSlot,
+        &mc_bamboo_protocol::item::ItemStack,
+    ),
+> {
+    super::equipment::SLOTS
+        .into_iter()
+        .map(|slot| (slot, mob.equipment.get(slot)))
 }
 
 /// `Entity.isOnFire()` 的服务端：防火的类型恒假，烈焰人看自己的蓄力位
@@ -4219,7 +4243,7 @@ fn hurt_living(
         // `checkTotemDeathProtection`：手里的不死图腾救下来时既不放死亡音也不死。
         // `checkTotemDeathProtection`: a totem in hand saves the mob, with neither the
         // death sound nor `die`.
-        if !check_totem_death_protection(me, mob, &source) {
+        if !check_totem_death_protection(me, mob, ctx, &source) {
             if full_hit {
                 let pitch = voice_pitch(me, mob);
                 let sound = voice_of(mob, Voice::Death, me.in_water);
@@ -4244,6 +4268,9 @@ fn hurt_living(
     }
     mob.last_damage_source = Some(source);
     mob.last_damage_stamp = ctx.blocks().game_time();
+    // 记下 `lastDamageSource` 之后每个效果的 `onMobHurt`：寄生生蠹虫。
+    // Each effect's `onMobHurt` right after `lastDamageSource`: infested spawns silverfish.
+    super::trial_effects::on_mob_hurt(me, mob, ctx);
     if mob.mob_type.is_equine() {
         super::equine::after_hurt(me, mob);
     }
@@ -4262,6 +4289,7 @@ fn hurt_living(
 pub(crate) fn check_totem_death_protection(
     me: &mut Entity,
     mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
     source: &DamageSource,
 ) -> bool {
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
@@ -4288,21 +4316,22 @@ pub(crate) fn check_totem_death_protection(
     let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;
     mob.health = mth::clamp_f32(1.0, 0.0, max);
     for effect in &effects {
-        apply_consume_effect(me, mob, effect);
+        apply_consume_effect(me, mob, ctx, effect);
     }
     mob.events.push(MobEvent::EntityEvent { event: 35 });
     true
 }
 
-/// `ConsumeEffect.apply` 落到生物身上：图腾用到的清空效果和按概率挂效果。
+/// `ConsumeEffect.apply` 落到生物身上：清空效果、按概率挂效果和随机传送（狐狸吃紫颂果）。
 /// `ApplyStatusEffectsConsumeEffect` 不管概率多少都先取一次实体随机数。
 ///
-/// `ConsumeEffect.apply` on a mob: the effect clearing and probabilistic effects a
-/// totem uses. `ApplyStatusEffectsConsumeEffect` always draws one entity random first,
-/// whatever the probability.
-fn apply_consume_effect(
+/// `ConsumeEffect.apply` on a mob: effect clearing, probabilistic effects and the random
+/// teleport (a fox eating chorus fruit). `ApplyStatusEffectsConsumeEffect` always draws one
+/// entity random first, whatever the probability.
+pub(super) fn apply_consume_effect(
     me: &mut Entity,
     mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
     effect: &mc_bamboo_protocol::components::value::ConsumeEffect,
 ) {
     use mc_bamboo_protocol::components::value::ConsumeEffect;
@@ -4329,9 +4358,19 @@ fn apply_consume_effect(
                 add_effect(mob, added);
             }
         }
-        ConsumeEffect::RemoveEffects { .. }
-        | ConsumeEffect::PlaySound { .. }
-        | ConsumeEffect::TeleportRandomly { .. } => {}
+        ConsumeEffect::TeleportRandomly {
+            diameter,
+            directional_particles,
+        } => {
+            super::random_teleport::consume_teleport(
+                me,
+                mob,
+                ctx,
+                *diameter,
+                *directional_particles,
+            );
+        }
+        ConsumeEffect::RemoveEffects { .. } | ConsumeEffect::PlaySound { .. } => {}
     }
 }
 
@@ -4375,15 +4414,19 @@ fn actually_hurt(me: &mut Entity, mob: &mut Mob, source: DamageSource, amount: f
         let fraction = mth::clamp_f32(effective / 25.0 + source.armor_effectiveness, 0.0, 1.0);
         amount *= 1.0 - fraction;
     }
-    if amount <= 0.0 {
-        amount = 0.0;
-    }
-    // `LivingEntity.getDamageAfterMagicAbsorb`：女巫覆写了它（魔法 / 荆棘只吃 15%，
-    // 自己打自己伤害为 0）。抗性效果和附魔减伤这一期没建模。
-    //
-    // `LivingEntity.getDamageAfterMagicAbsorb`: the witch override (magic and thorns deal
-    // only 15%, self-inflicted damage is zero). Resistance and enchantment reduction are
-    // not modelled yet.
+    // `LivingEntity.getDamageAfterMagicAbsorb`：抗性效果，再是附魔减伤，和玩家同一个函数。
+    // `LivingEntity.getDamageAfterMagicAbsorb`: resistance, then enchantment protection, the
+    // same function players use.
+    amount = super::damage::magic_absorb(
+        amount,
+        source.kind,
+        mob.effects.amplifier(mob_effect::RESISTANCE),
+        || super::damage::damage_protection(equipment_in_order(mob), source.kind),
+    )
+    .0;
+    // 女巫覆写了它：先走父类，再把魔法 / 荆棘乘 0.15、自己打自己的伤害清零。
+    // The witch override: the superclass first, then magic and thorns times 0.15 and
+    // self-inflicted damage zeroed.
     if mob.mob_type == super::MobType::Witch {
         amount = super::witch::damage_after_magic_absorb(source, amount, me.id);
     }
@@ -4858,6 +4901,11 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             position: me.position,
             context: crate::game_event::dispatch::EventContext {
                 source_entity: Some(me.id),
+                dying: Some(crate::game_event::dispatch::DyingEntity {
+                    entity_type: mob.mob_type.entity_type(),
+                    experience: mob.mob_type.xp_reward(),
+                    last_hurt_by_mob: mob.last_hurt_by_mob,
+                }),
                 ..Default::default()
             },
         },

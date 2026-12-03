@@ -95,6 +95,7 @@ pub mod pillager;
 pub mod polar_bear;
 pub mod rabbit;
 pub mod raider;
+pub mod random_teleport;
 pub mod ravager;
 pub mod sheep;
 pub mod shulker;
@@ -121,6 +122,7 @@ pub mod throttle;
 pub mod thunder;
 pub(crate) mod timing;
 pub mod trader_llama;
+pub mod trial_effects;
 pub mod turtle;
 pub mod vex;
 pub mod villager;
@@ -3104,9 +3106,14 @@ impl DamageKind {
             | Self::MobAttack
             | Self::MobAttackNoAggro
             | Self::Arrow
+            | Self::Trident
             | Self::Spit
+            | Self::Sting
             | Self::Thrown
             | Self::Thorns
+            | Self::Fireball
+            | Self::UnattributedFireball
+            | Self::WindCharge
             | Self::Explosion
             | Self::PlayerExplosion
             | Self::Cactus

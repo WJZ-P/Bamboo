@@ -94,6 +94,37 @@ pub(crate) fn teleport_through_gateway(
     player.motion.sync_goods(target);
 }
 
+/// `ServerPlayer.teleportTo(x, y, z)`：`PositionMoveRotation(pos, ZERO, 0, 0)` 加
+/// `Relative.union(DELTA, ROTATION)`：坐标是绝对值，速度、两个角度和速度旋转都相对不变
+/// （紫颂果的随机传送走这里）。
+///
+/// `ServerPlayer.teleportTo(x, y, z)`: `PositionMoveRotation(pos, ZERO, 0, 0)` with
+/// `Relative.union(DELTA, ROTATION)`: absolute coordinates, with velocity, both angles and the
+/// velocity rotation kept (the chorus fruit's random teleport).
+pub(crate) fn teleport_keeping_motion(
+    player: &mut Player,
+    links: &mut Links,
+    grid: &mut PlayerGrid,
+    now: RegionTick,
+    target: Vec3,
+) {
+    use mc_bamboo_protocol::packet::play::relative;
+
+    teleport_to(
+        player,
+        links,
+        grid,
+        now,
+        target,
+        relative::X_ROT
+            | relative::Y_ROT
+            | relative::DELTA_X
+            | relative::DELTA_Y
+            | relative::DELTA_Z
+            | relative::ROTATE_DELTA,
+    );
+}
+
 fn teleport_to(
     player: &mut Player,
     links: &mut Links,

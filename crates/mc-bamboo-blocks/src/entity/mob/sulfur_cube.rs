@@ -899,6 +899,7 @@ pub fn interact(
             shear: true,
             damage_held: true,
             drop_stack: Some(old),
+            sheared_equipment: true,
             ..super::interact::MobInteraction::pass()
         });
     }
