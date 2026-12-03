@@ -173,8 +173,8 @@
 
 `advancement-trigger-oracle java` 用官方 `ServerAdvancementManager` 里
 `Criterion.CODEC` 解析出的**真实触发器实例**，在 JVM 内的假世界、假物品栏和
-`LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 41 种触发器共
-5386 条判定，并按触发器打印官方判真 / 判假的条数；Rust 侧
+`LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 42 种触发器共
+5590 条判定，并按触发器打印官方判真 / 判假的条数；Rust 侧
 `advancement_triggers::matches_trigger` 复用正式判定规则逐条复放，0 不一致；
 `--break-self-test` 改坏一处能报出来。新接的 13 种和 `spear_mobs` 每种至少一条判真，
 除了四种官方判据没有条件的（`brewed_potion`、`hero_of_the_village`、`avoid_vibration`、
@@ -209,8 +209,8 @@
 - **爆炸摔落**：`currentExplosionImpactPos` / `Cause` 不存档（官方存）；开始下落的位置
   在摔落距离归零时清掉，代替官方的 `resetFallDistance`；创造模式飞着、旁观者被炸到时
   官方也记炸点，Bamboo 只给爆炸包里有击退的玩家记。
-- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 5386 条判定覆盖 41 种有固定
-  事件输入的触发器；其余 17 种没有官方实例判定题，判据 JSON 仍全部能解析。
+- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 5590 条判定覆盖 42 种有固定
+  事件输入的触发器；其余 16 种没有官方实例判定题，判据 JSON 仍全部能解析。
 - **`function` 奖励**：Bamboo 没有函数系统，留到第二期。内置 26.3 定义里没有
   function 奖励。
 - **配方书**：奖励的配方和 `/recipe` 共用玩家的服务器端配方书，存进玩家 NBT 的
