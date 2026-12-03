@@ -305,6 +305,23 @@ pub enum PlayRequest {
         conditional: bool,
         automatic: bool,
     },
+    /// `ServerboundSetStructureBlockPacket`：结构方块界面的保存和四个按钮。
+    ///
+    /// `ServerboundSetStructureBlockPacket`: the structure block screen's save and its four
+    /// buttons.
+    SetStructureBlock(Box<StructureBlockUpdate>),
+    /// `ServerboundSetJigsawBlockPacket`：拼图方块界面的保存。
+    ///
+    /// `ServerboundSetJigsawBlockPacket`: a save from the jigsaw block screen.
+    SetJigsawBlock(Box<JigsawBlockUpdate>),
+    /// `ServerboundJigsawGeneratePacket`：拼图方块界面的「生成」。
+    ///
+    /// `ServerboundJigsawGeneratePacket`: the jigsaw block screen's "Generate".
+    JigsawGenerate {
+        pos: BlockPos,
+        levels: i32,
+        keep_jigsaws: bool,
+    },
     /// 命令方块矿车界面的保存。 / A save from the command minecart screen.
     SetCommandMinecart {
         entity_id: i32,
@@ -535,6 +552,13 @@ impl PlayRequest {
                 entries: read_game_rules(&mut reader)?,
             },
             serverbound::SET_COMMAND_BLOCK => read_command_block(&mut reader)?,
+            serverbound::SET_STRUCTURE_BLOCK => read_structure_block(&mut reader)?,
+            serverbound::SET_JIGSAW_BLOCK => read_jigsaw_block(&mut reader)?,
+            serverbound::JIGSAW_GENERATE => Self::JigsawGenerate {
+                pos: reader.block_pos()?,
+                levels: reader.varint()?,
+                keep_jigsaws: reader.bool()?,
+            },
             serverbound::SET_COMMAND_MINECART => Self::SetCommandMinecart {
                 entity_id: reader.varint()?,
                 command: reader.string(MAX_UTF)?.to_owned(),
@@ -886,6 +910,167 @@ fn read_command_block(reader: &mut Reader<'_>) -> Result<PlayRequest, DecodeErro
     })
 }
 
+/// `StructureBlockEntity.UpdateType`：结构方块界面按下的是哪个按钮。序号就是网上的枚举。
+///
+/// `StructureBlockEntity.UpdateType`: which button the structure block screen sent. The
+/// ordinal is the enum on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructureUpdateType {
+    UpdateData = 0,
+    SaveArea = 1,
+    LoadArea = 2,
+    ScanArea = 3,
+}
+
+/// `StructureMode`：结构方块的四种模式。序号就是网上的枚举。
+///
+/// `StructureMode`: the structure block's four modes. The ordinal is the enum on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructureMode {
+    Save = 0,
+    Load = 1,
+    Corner = 2,
+    Data = 3,
+}
+
+impl StructureMode {
+    /// `StructureMode.getSerializedName`，方块状态 `mode` 的值。
+    ///
+    /// `StructureMode.getSerializedName`, the value of the `mode` block state property.
+    pub const fn serialized_name(self) -> &'static str {
+        match self {
+            Self::Save => "save",
+            Self::Load => "load",
+            Self::Corner => "corner",
+            Self::Data => "data",
+        }
+    }
+}
+
+/// `ServerboundSetStructureBlockPacket` 解码后的字段。偏移和尺寸已经按官方解码钳过
+/// （偏移 -48..48，尺寸 0..48），完整性钳到 0..1（NaN 原样保留，同 `Mth.clamp`）。
+///
+/// The decoded fields of `ServerboundSetStructureBlockPacket`. Offset and size are already
+/// clamped as the official decoder does (offset -48..48, size 0..48) and integrity to 0..1
+/// (NaN stays NaN, as with `Mth.clamp`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructureBlockUpdate {
+    pub pos: BlockPos,
+    pub update_type: StructureUpdateType,
+    pub mode: StructureMode,
+    pub name: String,
+    pub offset: [i32; 3],
+    pub size: [i32; 3],
+    /// `Mirror` 的序号：0 不镜像，1 左右，2 前后。
+    ///
+    /// The `Mirror` ordinal: 0 none, 1 left-right, 2 front-back.
+    pub mirror: u8,
+    /// `Rotation` 的序号：0、90、180、270 度顺时针。
+    ///
+    /// The `Rotation` ordinal: 0, 90, 180 and 270 degrees clockwise.
+    pub rotation: u8,
+    pub data: String,
+    pub ignore_entities: bool,
+    pub show_air: bool,
+    pub show_bounding_box: bool,
+    pub strict: bool,
+    pub integrity: f32,
+    pub seed: i64,
+}
+
+/// `ServerboundSetJigsawBlockPacket` 解码后的字段。三个标识符已经规范成 `命名空间:路径`；
+/// `joint_rollable` 是 `JointType.CODEC.byName(.., ALIGNED)` 的结果。
+///
+/// The decoded fields of `ServerboundSetJigsawBlockPacket`. The three identifiers are in
+/// canonical `namespace:path` form; `joint_rollable` is the result of
+/// `JointType.CODEC.byName(.., ALIGNED)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JigsawBlockUpdate {
+    pub pos: BlockPos,
+    pub name: String,
+    pub target: String,
+    pub pool: String,
+    pub final_state: String,
+    pub joint_rollable: bool,
+    pub selection_priority: i32,
+    pub placement_priority: i32,
+}
+
+/// 结构方块包的 flags 字节。 / The structure block packet's flags byte.
+const STRUCTURE_IGNORE_ENTITIES: u8 = 1;
+const STRUCTURE_SHOW_AIR: u8 = 2;
+const STRUCTURE_SHOW_BOUNDING_BOX: u8 = 4;
+const STRUCTURE_STRICT: u8 = 8;
+
+fn read_structure_block(reader: &mut Reader<'_>) -> Result<PlayRequest, DecodeError> {
+    use StructureMode as M;
+    use StructureUpdateType as U;
+    let pos = reader.block_pos()?;
+    let update_type = by_ordinal(
+        &[U::UpdateData, U::SaveArea, U::LoadArea, U::ScanArea],
+        reader.varint()?,
+    )?;
+    let mode = by_ordinal(&[M::Save, M::Load, M::Corner, M::Data], reader.varint()?)?;
+    let name = reader.string(MAX_UTF)?.to_owned();
+    let mut offset = [0; 3];
+    for value in &mut offset {
+        *value = i32::from(reader.i8()?).clamp(-48, 48);
+    }
+    let mut size = [0; 3];
+    for value in &mut size {
+        *value = i32::from(reader.i8()?).clamp(0, 48);
+    }
+    let mirror = by_ordinal(&[0u8, 1, 2], reader.varint()?)?;
+    // `Rotation.STREAM_CODEC` 是 `ByIdMap` 的 `WRAP`：越界取模。
+    // `Rotation.STREAM_CODEC` is a `ByIdMap` with `WRAP`: out-of-range ids wrap around.
+    let rotation = reader.varint()?.rem_euclid(4) as u8;
+    let data = reader.string(128)?.to_owned();
+    let integrity = reader.f32()?.clamp(0.0, 1.0);
+    let seed = reader.varlong()?;
+    let flags = reader.u8()?;
+    Ok(PlayRequest::SetStructureBlock(Box::new(
+        StructureBlockUpdate {
+            pos,
+            update_type,
+            mode,
+            name,
+            offset,
+            size,
+            mirror,
+            rotation,
+            data,
+            ignore_entities: flags & STRUCTURE_IGNORE_ENTITIES != 0,
+            show_air: flags & STRUCTURE_SHOW_AIR != 0,
+            show_bounding_box: flags & STRUCTURE_SHOW_BOUNDING_BOX != 0,
+            strict: flags & STRUCTURE_STRICT != 0,
+            integrity,
+            seed,
+        },
+    )))
+}
+
+fn read_jigsaw_block(reader: &mut Reader<'_>) -> Result<PlayRequest, DecodeError> {
+    use crate::components::cursor::parse_identifier;
+    let pos = reader.block_pos()?;
+    let name = parse_identifier(reader.string(MAX_UTF)?)?;
+    let target = parse_identifier(reader.string(MAX_UTF)?)?;
+    let pool = parse_identifier(reader.string(MAX_UTF)?)?;
+    let final_state = reader.string(MAX_UTF)?.to_owned();
+    let joint_rollable = reader.string(MAX_UTF)? == "rollable";
+    let selection_priority = reader.varint()?;
+    let placement_priority = reader.varint()?;
+    Ok(PlayRequest::SetJigsawBlock(Box::new(JigsawBlockUpdate {
+        pos,
+        name,
+        target,
+        pool,
+        final_state,
+        joint_rollable,
+        selection_priority,
+        placement_priority,
+    })))
+}
+
 fn by_ordinal<T: Copy>(values: &[T], id: i32) -> Result<T, DecodeError> {
     usize::try_from(id)
         .ok()
@@ -1130,6 +1315,59 @@ mod tests {
         write_varint(&mut payload, id);
         payload.extend(hex(body));
         PlayRequest::decode(&payload)
+    }
+
+    #[test]
+    fn structure_editor_clamps_coordinates_and_wraps_rotation() {
+        let Ok(PlayRequest::SetStructureBlock(update)) = decode_body(
+            serverbound::SET_STRUCTURE_BLOCK,
+            "00 00 00 00 00 00 00 00 01 00 01 61 80 00 7f ff 01 40 02 05 00 40 00 00 00 7f 0a",
+        ) else {
+            panic!("结构方块包解码失败")
+        };
+        assert_eq!(update.update_type, StructureUpdateType::SaveArea);
+        assert_eq!(update.offset, [-48, 0, 48]);
+        assert_eq!(update.size, [0, 1, 48]);
+        assert_eq!((update.rotation, update.mirror), (1, 2));
+        assert_eq!((update.integrity, update.seed), (1.0, 127));
+        assert!(update.strict && update.show_air);
+        assert!(!update.ignore_entities && !update.show_bounding_box);
+        assert!(
+            decode_body(
+                serverbound::SET_STRUCTURE_BLOCK,
+                "00 00 00 00 00 00 00 00 04"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn jigsaw_editor_decodes_priorities_and_generation() {
+        let Ok(PlayRequest::SetJigsawBlock(update)) = decode_body(
+            serverbound::SET_JIGSAW_BLOCK,
+            "00 00 00 00 00 00 00 00 01 61 01 62 01 63 03 61 69 72 01 78 0a 14",
+        ) else {
+            panic!("拼图方块包解码失败")
+        };
+        assert_eq!(update.name, "minecraft:a");
+        assert_eq!(update.target, "minecraft:b");
+        assert_eq!(update.pool, "minecraft:c");
+        assert!(!update.joint_rollable);
+        assert_eq!(
+            (update.selection_priority, update.placement_priority),
+            (10, 20)
+        );
+        assert_eq!(
+            decode_body(
+                serverbound::JIGSAW_GENERATE,
+                "00 00 00 00 00 00 00 00 07 01"
+            ),
+            Ok(PlayRequest::JigsawGenerate {
+                pos: BlockPos::new(0, 0, 0),
+                levels: 7,
+                keep_jigsaws: true
+            })
+        );
     }
 
     #[test]
