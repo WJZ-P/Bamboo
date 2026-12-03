@@ -63,6 +63,10 @@ fn grant_items(region: &mut Region, player: PlayerId, index: usize) {
 
 /// 命令奖励沿用外层执行队列；独立调用把队列跑完再返回。
 /// Reuse the outer command queue for a reward, draining a standalone call before it returns.
+///
+/// 跨岛操作需要全部目标；全岛可借的边界前，同刻的其他操作可能读到旧值。
+/// Cross-island effects need all targets. Other work in the tick can observe old values
+/// until every island can be borrowed.
 pub(crate) fn grant_in(
     port: &mut crate::global_port::GlobalPort<'_>,
     world: &mut crate::command::CommandWorld<'_>,

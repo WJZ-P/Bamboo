@@ -19,6 +19,9 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
         ),
         ("data/minecraft/recipe/stone_bricks_from_stone_stonecutting.json",include_bytes!("../fixtures/menu-reload/data/minecraft/recipe/stone_bricks_from_stone_stonecutting.json").as_slice()),
         ("data/minecraft/recipe/netherite_axe_smithing.json",include_bytes!("../fixtures/menu-reload/data/minecraft/recipe/netherite_axe_smithing.json").as_slice()),
+        ("data/probe/advancement/roster.json", include_bytes!("../fixtures/menu-reload/data/probe/advancement/roster.json").as_slice()),
+        ("data/probe/function/award.mcfunction", include_bytes!("../fixtures/menu-reload/data/probe/function/award.mcfunction").as_slice()),
+        ("data/probe/function/notify.mcfunction", include_bytes!("../fixtures/menu-reload/data/probe/function/notify.mcfunction").as_slice()),
     ] {
         let file = root.join("probe").join(path);
         fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;

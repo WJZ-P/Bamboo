@@ -2379,6 +2379,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 设计和要拍板的点在 `docs/datapack-design.md`。现在做到的：
 
+- **进度函数奖励**。单岛齐步下，`/advancement grant` 用获奖玩家作为函数来源，嵌套函数进入外层命令队列。并行多岛的约定允许本刻内的短暂时差：其他岛在跨岛奖励执行前可能读到旧分数。慢岛整刻没有交回时，跨岛奖励的交付时点尚待确定。
 - **发现和启用**：开服时读世界目录下的 `datapacks/`（目录包；要有 `pack.mcmeta`），按官方
   `PackFormat` 的规则校验 `min_format` / `max_format` / `pack_format` / `supported_formats`（26.3 是
   `121.0`），不兼容的包照官方的做法仍然加载、只在日志里标 `(incompatible)`。`overlays`（后列出的优先）和

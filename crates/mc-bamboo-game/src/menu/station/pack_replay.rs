@@ -10,6 +10,7 @@ use crate::{
 use mc_bamboo_data::packets::play::clientbound as packets;
 use mc_bamboo_protocol::{codec::Reader, packet::play::ClientInformation};
 use serde_json::{Value, json};
+use std::fmt::Write;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -103,7 +104,7 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
         std::thread::yield_now();
     }
     region.links.flush();
-    let bytes = sink.0.lock().unwrap();
+    let bytes = std::mem::take(&mut *sink.0.lock().unwrap());
     let mut reader = Reader::new(&bytes);
     let mut packets = Vec::new();
     while !reader.remaining().is_empty() {
@@ -145,8 +146,66 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
     stone.set_by_player(0, ItemStack::empty());
     stone.set_by_player(0, ItemStack::new(items::STONE, 2));
     stone_facts.push(json!(select(&mut stone, items::DIAMOND)));
-    Ok(
-        json!({"smithBefore":smith_before,"smithAfter":smith_after,"smithReopened":smith_inputs(&reopened),"stone":stone_facts,"initial":initial,"packets":packets,"afterReload":after_reload,"afterBroadcast":after_broadcast,
-        "take":item(&station.carried),"next":item(&station.slots[0]),"inputs":[station.slots[1].count,station.slots[4].count]}),
-    )
+    let mut result = json!({"smithBefore":smith_before,"smithAfter":smith_after,"smithReopened":smith_inputs(&reopened),"stone":stone_facts,"initial":initial,"packets":packets,"afterReload":after_reload,"afterBroadcast":after_broadcast,
+        "take":item(&station.carried),"next":item(&station.slots[0]),"inputs":[station.slots[1].count,station.slots[4].count]});
+    result["rewardRecipients"] = reward_recipients(&mut global, &mut region, id, sink)?;
+    Ok(result)
+}
+
+fn reward_recipients(
+    global: &mut Global,
+    region: &mut Region,
+    owner: PlayerId,
+    sink: Capture,
+) -> Result<Value, String> {
+    let mut captures = vec![sink];
+    for index in [2, 3] {
+        let id = PlayerId(index);
+        region.insert_player(Player::new(
+            id,
+            uuid::Uuid::from_u128(index as u128),
+            format!("Member{index}"),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let sink = Capture::default();
+        region.links.add(id, Box::new(sink.clone()));
+        captures.push(sink);
+    }
+    let index = region
+        .global
+        .data
+        .advancements
+        .tree()
+        .index("probe:roster")
+        .ok_or("missing roster advancement")?;
+    crate::advancement_rewards::grant_in(
+        &mut crate::global_port::GlobalPort::Direct(global),
+        &mut crate::command::CommandWorld::single(region),
+        owner,
+        index,
+    );
+    region.links.flush();
+    let mut result = Vec::new();
+    for sink in captures {
+        let bytes = sink.0.lock().unwrap();
+        let mut reader = Reader::new(&bytes);
+        let mut packets = Vec::new();
+        while !reader.remaining().is_empty() {
+            let len = reader.varint().map_err(|e| e.to_string())?;
+            let bytes = reader.bytes(len as usize).map_err(|e| e.to_string())?;
+            if Reader::new(bytes).varint().map_err(|e| e.to_string())?
+                == packets::SET_TITLES_ANIMATION
+            {
+                let mut hex = String::new();
+                for byte in bytes {
+                    write!(hex, "{byte:02x}").expect("写入字符串");
+                }
+                packets.push(hex);
+            }
+        }
+        result.push(packets);
+    }
+    Ok(json!(result))
 }

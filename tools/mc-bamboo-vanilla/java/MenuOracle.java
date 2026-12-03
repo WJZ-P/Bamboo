@@ -292,6 +292,37 @@ public final class MenuOracle {
             }
             stoneFacts.add(foundDiamond);
             result.add("stone", stoneFacts);
+            result.add("rewardRecipients", rewardRecipients(player, roster, managers));
+        }
+        return result;
+    }
+
+    private static JsonArray rewardRecipients(FakePlayer owner, net.minecraft.server.players.PlayerList roster,
+                                              ReloadableServerResources managers) throws Exception {
+        var players = List.of(owner, FakePlayer.create(8, false), FakePlayer.create(9, false));
+        for (int index = 0; index < players.size(); index++) {
+            FakePlayer player = players.get(index);
+            var uuid = new java.util.UUID(0, index + 1);
+            set(Entity.class, player, "uuid", uuid);
+            set(ServerPlayer.class, player, "server", SERVER);
+            set(ServerPlayer.class, player, "commandSource", net.minecraft.commands.CommandSource.NULL);
+            set(Player.class, player, "gameProfile", new com.mojang.authlib.GameProfile(uuid, "Member" + index));
+            ((SilentListener) player.connection).rewardPackets = new JsonArray();
+        }
+        set(net.minecraft.server.players.PlayerList.class, roster, "players", players);
+        SERVER.setPlayerList(roster);
+        SERVER.commands = managers.getCommands();
+        set(net.minecraft.server.MinecraftServer.class, SERVER, "functionManager",
+                new net.minecraft.server.ServerFunctionManager(SERVER, managers.getFunctionLibrary()));
+        var holder = managers.getAdvancements().get(net.minecraft.resources.Identifier.parse("probe:roster"));
+        holder.value().rewards().grant(owner);
+        JsonArray result = new JsonArray();
+        for (FakePlayer player : players) {
+            result.add(((SilentListener) player.connection).rewardPackets);
+        }
+        if (result.get(0).getAsJsonArray().size() != 2 || result.get(1).getAsJsonArray().size() != 1
+                || result.get(2).getAsJsonArray().size() != 1) {
+            throw new IllegalStateException("unexpected reward recipients " + result);
         }
         return result;
     }
@@ -2382,6 +2413,16 @@ public final class MenuOracle {
 
         private RecipeManager recipes;
         private GameRules rules;
+        private Commands commands;
+
+        @Override
+        public Commands getCommands() { return commands; }
+
+        @Override
+        public LevelBasedPermissionSet getProfilePermissions(net.minecraft.server.players.NameAndId profile) {
+            return LevelBasedPermissionSet.ALL;
+        }
+
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
@@ -2412,6 +2453,8 @@ public final class MenuOracle {
 
     /** 合成结果直接往 connection 发一个槽包。这里把包丢掉，state id 已经加过了。 */
     private static final class SilentListener extends ServerGamePacketListenerImpl {
+        private JsonArray rewardPackets;
+
         private SilentListener() {
             super(null, null, null, null);
         }
@@ -2422,6 +2465,16 @@ public final class MenuOracle {
 
         @Override
         public void send(Packet<?> packet) {
+            if (rewardPackets != null && packet instanceof net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket animation) {
+                var protocol = net.minecraft.network.protocol.game.GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(REGISTRIES));
+                var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), REGISTRIES);
+                try {
+                    protocol.codec().encode(buffer, animation);
+                    rewardPackets.add(io.netty.buffer.ByteBufUtil.hexDump(buffer));
+                } finally {
+                    buffer.release();
+                }
+            }
             if (reloadPackets != null) {
                 reloadPackets.add(switch (packet.getClass().getSimpleName()) {
                     case "ClientboundUpdateTagsPacket" -> "tags";
