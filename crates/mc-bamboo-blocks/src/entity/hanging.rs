@@ -1237,7 +1237,10 @@ pub(crate) fn hurt_hanging_by_explosion(
     source_in_water: bool,
     attacker_is_mob: bool,
 ) {
-    if radius < 1.0e-5 || source_in_water {
+    if radius < 1.0e-5
+        || source_in_water
+        || (attacker_is_mob && !world.block_game_rules().mob_griefing)
+    {
         return;
     }
     let double_radius = f64::from(radius * 2.0);
@@ -1270,10 +1273,28 @@ pub(crate) fn hurt_hanging_by_explosion(
         if dist > 1.0 {
             continue;
         }
-        victims.push(id);
+        // 无敌坐垫可以挡伤害，但 pushFromExplosion 仍会调用附着实体的 push。
+        // An invulnerable cushion resists damage, but still receives the attached entity's push.
+        let pushed = matches!(&entity.kind, EntityKind::Cushion(c) if c.base.invulnerable)
+            && dist < 1.0
+            && {
+                let eye = entity
+                    .position
+                    .add(Vec3::new(0.0, f64::from(entity.eye_height()), 0.0));
+                eye.subtract(center).normalize().length_sqr() > 0.0
+                    && super::item::seen_percent_of(
+                        world,
+                        center,
+                        bounds,
+                        entity.collision_context(),
+                    ) > 0.0
+            };
+        victims.push((id, pushed));
     }
-    for uid in victims {
-        let _ = hurt(world, uid, HangingHurt::explosion(attacker_is_mob));
+    for (uid, pushed) in victims {
+        if !hurt(world, uid, HangingHurt::explosion(attacker_is_mob)) && pushed {
+            super::cushion::break_and_drop(world, uid, false);
+        }
     }
 }
 

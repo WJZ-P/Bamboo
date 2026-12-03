@@ -93,7 +93,7 @@ pub(crate) fn styled(
 /// [`styled`]，UUID 由调用方给。
 ///
 /// [`styled`] with the UUID supplied by the caller.
-fn styled_with_uuid(
+pub(crate) fn styled_with_uuid(
     scoreboard: &Scoreboard,
     uuid: uuid::Uuid,
     entity_type: &str,

@@ -135,11 +135,24 @@ pub(crate) fn type_name(region: &Region, pos: BlockPos) -> Option<&'static str> 
 pub(crate) fn read(region: &Region, pos: BlockPos) -> Result<Tag, CellError> {
     let name = type_name(region, pos).ok_or(CellError::NotABlockEntity)?;
     let cell = RegionCell::new(region, pos);
+    read_parts(&cell, pos, name)
+}
+
+/// 从尚未交付的柱或活区块读出同一份带元数据的标签。
+///
+/// Read identical full metadata from a pending column or a live region.
+pub(super) fn read_parts(
+    cell: &impl BlockEntityParts,
+    pos: BlockPos,
+    name: &str,
+) -> Result<Tag, CellError> {
     let mut problems = Vec::new();
-    let entry = encode_block_entity(&cell, pos.chunk(), pos, name, &mut problems)
+    let entry = encode_block_entity(cell, pos.chunk(), pos, name, &mut problems)
         .map_err(|error| CellError::Codec(error.to_string()))?;
-    let raw: Vec<Tag> = preserved(region, pos).into_iter().cloned().collect();
-    let merged = merge_block_entities(vec![entry], &raw, &[name])
+    let raw = preserved(cell.chunk(), pos, name)
+        .map(std::slice::from_ref)
+        .unwrap_or_default();
+    let merged = merge_block_entities(vec![entry], raw, &[name])
         .map_err(|error| CellError::Codec(error.to_string()))?;
     let Some(Tag::Compound(mut entries)) = merged.into_iter().next() else {
         return Err(CellError::Codec("merge produced no entry".to_owned()));
@@ -280,15 +293,13 @@ fn comparator_watches(region: &Region, pos: BlockPos) -> bool {
 
 /// 这一格原样保留的读盘条目，类型不符的不算。
 /// The preserved disk entry of this cell, ignoring one with another type.
-fn preserved(region: &Region, pos: BlockPos) -> Option<&Tag> {
-    let chunk = region.chunks.chunk(pos.chunk());
+fn preserved<'a>(chunk: &'a Chunk, pos: BlockPos, name: &str) -> Option<&'a Tag> {
     let tag = chunk.preserved_block_entity(
         pos.x.rem_euclid(16) as usize,
         pos.y,
         pos.z.rem_euclid(16) as usize,
     )?;
-    matches!(field(tag, "id"), Some(Tag::String(id)) if id == type_name(region, pos).unwrap_or(""))
-        .then_some(tag)
+    matches!(field(tag, "id"), Some(Tag::String(id)) if id == name).then_some(tag)
 }
 
 /// 元数据按这一格的真实类型和坐标重写：官方 `loadWithComponents` 不读它们，

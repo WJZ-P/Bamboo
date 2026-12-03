@@ -492,6 +492,7 @@ pub fn decode_in(
             None
         }
     });
+    let mut pending_text = Vec::new();
     if let Some(file) = file {
         problems.extend(file.problems.into_iter().map(|message| Problem {
             at: "entities".to_owned(),
@@ -512,7 +513,14 @@ pub fn decode_in(
         let entries = file.entities.into_iter().chain(file.preserved_entities);
         for (index, tag) in entries.enumerate() {
             match read_entity_tree(&tag, &mut next_uid) {
-                Ok(Some(tree)) => rows.extend(tree),
+                Ok(Some(tree)) => {
+                    for row in tree {
+                        if crate::command::text::display::needs_resolution(&row) {
+                            pending_text.push(rows.len());
+                        }
+                        rows.push(row);
+                    }
+                }
                 Ok(None) => preserved_entities.push(tag),
                 Err(error) => {
                     problems.push(Problem {
@@ -524,10 +532,16 @@ pub fn decode_in(
             }
         }
     }
-    rows.sort_by_key(|row| row.public.uid);
+    // read_entity_tree 按占位号递增交回父子行。
+    // read_entity_tree emits parents and children in increasing placeholder id order.
+    debug_assert!(
+        rows.windows(2)
+            .all(|pair| pair[0].public.uid < pair[1].public.uid)
+    );
     parts.entities = ChunkEntities::from_parts(rows, preserved_entities);
 
     let mut column = RegionColumn::from_parts(parts);
+    column.mark_display_text(pending_text);
     column.set_legacy_block_states(decoded.legacy_block_states);
     Ok(DecodedChunk {
         column,

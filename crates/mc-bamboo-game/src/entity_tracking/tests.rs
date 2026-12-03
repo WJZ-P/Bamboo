@@ -208,6 +208,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             KindState::Item(ItemState {
                 bob_offs: 0.0,
                 roll_velocity: false,
+                invulnerable_time: 0,
             }),
         ),
         1 => (
@@ -1521,4 +1522,197 @@ fn a_changed_text_is_sent_and_an_idle_one_is_not() {
             }],
         });
     assert_eq!(packets, vec![expected]);
+}
+
+#[test]
+fn a_pushed_interaction_sends_its_motion_before_the_next_interval() {
+    let mut entity = mc_bamboo_blocks::entity::Entity::decor(
+        entity_type::INTERACTION,
+        Vec3::new(0.0, 64.0, 0.0),
+    )
+    .unwrap();
+    entity.id = 777;
+    let row = entity.clone().split();
+    let initial = Snapshot::of(&row.public);
+    let mut tracked = TrackedEntity::new(&initial);
+    let _ = tracked.step(&initial, false, false);
+    entity.delta = Vec3::new(0.25, 0.0, 0.0);
+    entity.decor_mut().unwrap().push_generation += 1;
+    let row = entity.split();
+    let pushed = Snapshot::of(&row.public);
+    let expected = mc_bamboo_protocol::frame::packet_body(&SetEntityMotion {
+        entity_id: pushed.id,
+        movement: pushed.delta,
+    });
+    assert_eq!(tracked.step(&pushed, false, false), vec![expected]);
+    assert!(tracked.step(&pushed, false, false).is_empty());
+}
+
+#[test]
+fn disk_display_waits_for_remote_data_and_pairs_with_the_same_bytes_as_one_island() {
+    use crate::{
+        command::text::display,
+        director_host::MailBudget,
+        island::{Island, Islands, MailOrder, MailReport, Posted},
+        region::{Region, chunk_content},
+    };
+    use mc_bamboo_core::{BlockPos, ChunkPos};
+    use mc_bamboo_storage::chunk_content::EntityFile;
+    use mc_bamboo_world::director::{Desired, Event, HOME_REGION};
+    use std::collections::BTreeSet;
+
+    let pos = ChunkPos::new(0, 0);
+    let remote_pos = BlockPos::new(162, -60, 2);
+    let make_column = move || {
+        let mut source = Region::new(2, 20, false);
+        source
+            .chunks
+            .set_block(BlockPos::new(2, -60, 2), mc_bamboo_data::blocks::CHEST);
+        source.chunks.finish_light_updates();
+        let column = source
+            .take_columns(&BTreeSet::from([pos]))
+            .unwrap()
+            .remove(&pos)
+            .unwrap();
+        let chunk = chunk_content::encode(&column, pos).unwrap().chunk;
+        let mut file = EntityFile::empty(pos);
+        file.entities.push(mc_bamboo_nbt::parse_snbt(r#"{id:"minecraft:text_display",Pos:[2d,-60d,2d],CustomName:"First",UUID:[I;1,2,3,4],text:{text:"",extra:[{nbt:"id",block:"~ ~ ~",interpret:1b},{nbt:"id",block:"~160 ~ ~",interpret:1b},{selector:"@a"}]}}"#).unwrap());
+        chunk_content::decode(pos, &chunk, file.encode().as_ref())
+            .unwrap()
+            .column
+    };
+    let deliver = move |column, generation| Posted::Deliver {
+        pos,
+        column,
+        generation,
+        desired: Desired::new(31, 31),
+    };
+    let order = MailOrder {
+        demand: Default::default(),
+        centers: vec![pos],
+        skip_reclaims: false,
+    };
+    let run = move |multiple: bool| {
+        let (_, mut home, viewer) = crate::command::tests::world_with("Observer", 2);
+        home.chunks = mc_bamboo_world::store::ChunkStore::loaded();
+        home.chunks.load(
+            remote_pos.chunk(),
+            Box::new(mc_bamboo_world::column::ChunkColumn::from_template()),
+        );
+        assert!(
+            home.chunks
+                .set_block(remote_pos, mc_bamboo_data::blocks::BARREL)
+        );
+        home.chunks.finish_light_updates();
+        let mut islands = Islands::new(Box::new(Island::new(
+            HOME_REGION,
+            home,
+            MailBudget::default(),
+        )));
+        let mut letters = vec![deliver(make_column(), 3)];
+        let mut report = MailReport::default();
+        if multiple {
+            let home = islands.home_mut();
+            let random = home
+                .region
+                .derive_island_random(0, crate::island_partition::SectionPos::new(1, 0));
+            let other = home
+                .split_off_island_boxed(
+                    1,
+                    &BTreeSet::from([remote_pos.chunk()]),
+                    &BTreeSet::from([viewer]),
+                    random,
+                )
+                .unwrap();
+            islands.insert(other);
+            let away = islands.slot_mut(1).unwrap().take(1);
+            assert!(islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
+            assert!(!islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
+            assert!(report.is_empty());
+            let home = &islands.get(HOME_REGION).unwrap().region;
+            assert!(!home.chunks.is_loaded(pos));
+            assert!(home.entities.ids().is_empty());
+            let plain = ChunkPos::new(-8, 0);
+            letters.push(Posted::Deliver {
+                pos: plain,
+                generation: 1,
+                desired: Desired::new(31, 31),
+                column: Box::new(crate::region::RegionColumn::from_template()),
+            });
+            assert!(!islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
+            assert_eq!(report.moves, [(plain, true)]);
+            report = MailReport::default();
+            letters.push(Posted::Reclaim(vec![(pos, 3)]));
+            assert!(!islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
+            let Event::Returned {
+                generation: 3,
+                column: Some(raw),
+                ..
+            } = report.events.pop().unwrap()
+            else {
+                panic!("原代数应退回待交付柱");
+            };
+            assert!(raw.has_pending_text());
+            let saved = chunk_content::encode(&raw, pos).unwrap();
+            let raw = chunk_content::decode(pos, &saved.chunk, saved.entities.as_ref())
+                .unwrap()
+                .column;
+            letters.push(deliver(raw, 4));
+            assert!(islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
+            islands.slot_mut(1).unwrap().put(away);
+        }
+        let next = ChunkPos::new(1, 0);
+        let chunk = chunk_content::encode(&crate::region::RegionColumn::from_template(), next)
+            .unwrap()
+            .chunk;
+        let mut file = EntityFile::empty(next);
+        file.entities.push(mc_bamboo_nbt::parse_snbt(r#"{id:"minecraft:text_display",Pos:[17d,-60d,2d],text:{selector:"@e[type=text_display,name=First]"}}"#).unwrap());
+        let column = chunk_content::decode(next, &chunk, file.encode().as_ref())
+            .unwrap()
+            .column;
+        letters.push(Posted::Deliver {
+            pos: next,
+            column,
+            generation: 1,
+            desired: Desired::new(31, 31),
+        });
+        assert!(!islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
+        assert_eq!(report.moves, [(pos, true), (next, true)]);
+        let region = &mut islands.get_mut(HOME_REGION).unwrap().region;
+        assert!(region.dirty.entity_marks().contains(&pos));
+        let ids = region.entities.ids();
+        let later = region.entities.get(ids[1]).unwrap().split();
+        assert!(display::text(&later).unwrap().to_snbt().contains("First"));
+        let uid = ids[0];
+        let row = region.entities.get(uid).unwrap().split();
+        let text = display::text(&row).unwrap();
+        let encoded = text.to_snbt();
+        for name in ["minecraft:chest", "minecraft:barrel", "Observer"] {
+            assert!(encoded.contains(name), "{name}: {encoded}");
+        }
+        let snapshot = Snapshot::of(&row.public);
+        let packets = TrackedEntity::new(&snapshot).pairing_packets(&snapshot);
+        region.chunks.finish_light_updates();
+        let column = region
+            .reclaim_columns(&BTreeSet::from([pos]))
+            .unwrap()
+            .remove(&pos)
+            .unwrap();
+        let saved = chunk_content::encode(&column, pos).unwrap();
+        let reread = chunk_content::decode(pos, &saved.chunk, saved.entities.as_ref())
+            .unwrap()
+            .column;
+        assert!(!reread.has_pending_text());
+        assert_eq!(display::text(&reread.entities().rows()[0]), Some(text));
+        if multiple {
+            let away = islands.slot_mut(1).unwrap().take(2);
+            let mut report = MailReport::default();
+            letters.push(deliver(reread, 5));
+            assert!(!islands.take_mail(HOME_REGION, &mut letters, &order, &mut report));
+            assert_eq!(report.moves, [(pos, true)]);
+            islands.slot_mut(1).unwrap().put(away);
+        }
+        packets
+    };
+    crate::world::with_stack(move || assert_eq!(run(false), run(true)));
 }

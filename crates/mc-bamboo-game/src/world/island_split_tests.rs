@@ -67,7 +67,7 @@ pub(super) fn rng(seed: u64) -> impl FnMut() -> u64 {
 }
 
 /// 测试线程的栈给足：`World` 很大，调试构建按值搬它时栈余量很薄。
-pub(super) fn with_stack(test: impl FnOnce() + Send + 'static) {
+pub(crate) fn with_stack(test: impl FnOnce() + Send + 'static) {
     let handle = std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(test)
