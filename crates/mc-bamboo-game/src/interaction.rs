@@ -1171,33 +1171,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::EnderPearlTeleport { target, position } => {
                 crate::ender_pearl::teleport(region, target, position);
             }
-            Effect::FinishWakingPlayer { target, bed } => {
-                crate::sleep::finish_wake(region, PlayerId(target), bed);
-                crate::sleep::update_sleeping_player_list(region);
-            }
+            Effect::UpdateSleepingPlayerList => crate::sleep::update_sleeping_player_list(region),
             Effect::HurtPlayer {
                 target,
                 source,
                 amount,
             } => {
-                // 只有并行驱动走到这里：精确驱动在生物自己的 tick 里当场落地
-                // （`RegionLevel::hurt_player_now`）。并行驱动按实体顺序把意图收进
-                // effects 逐个走正式入口，算阶段已经按「打中」取过数（性能模式差异）。
-                let id = crate::inbound::PlayerId(target);
-                let mut parts = region.hurt_parts();
-                let outcome =
-                    crate::player_hurt::hurt_player_by_mob(&mut parts, id, source, amount);
-                let infested = std::mem::take(&mut parts.infested);
-                if let Some(bed) = outcome.wake_bed {
-                    crate::sleep::finish_wake(region, id, bed);
-                    crate::sleep::update_sleeping_player_list(region);
-                }
-                if let Some(drops) = outcome.death_drops {
-                    let (mut level, ticks) = region.block_level();
-                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-                    world.spawn_player_death_drops(&drops);
-                }
-                crate::player_trial_effects::spawn_silverfish(region, &infested);
+                crate::player_hurt::land_mob_hit(region, PlayerId(target), source, amount);
             }
             Effect::DestroyProgress {
                 breaker,

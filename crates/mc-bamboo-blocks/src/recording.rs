@@ -814,7 +814,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
-        Effect::FinishWakingPlayer { .. } => 61,
+        Effect::UpdateSleepingPlayerList => 61,
         Effect::HurtPlayer { .. } => 20,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
@@ -969,10 +969,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             entity_id.hash(&mut hasher);
             menu_slot.hash(&mut hasher);
         }
-        Effect::FinishWakingPlayer { target, bed } => {
-            target.hash(&mut hasher);
-            bed.hash(&mut hasher);
-        }
+        Effect::UpdateSleepingPlayerList => {}
         Effect::HurtPlayer {
             target,
             source,
@@ -3277,9 +3274,22 @@ impl Level for Recording<'_> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
         attacker: Option<&EntityPublic>,
-    ) -> Option<crate::level::PlayerHurtNow> {
+    ) -> Option<crate::level::PlayerHit> {
         self.note_entities(32);
         self.level.hurt_player_now(target, source, amount, attacker)
+    }
+
+    fn finish_waking_hit(
+        &mut self,
+        target: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        attacker: Option<&EntityPublic>,
+        accepted: crate::level::AcceptedHit,
+        spot: Option<crate::respawn::RespawnSpot>,
+    ) -> crate::level::PlayerHurtNow {
+        self.level
+            .finish_waking_hit(target, source, amount, attacker, accepted, spot)
     }
 
     fn apply_item_blocking_now(

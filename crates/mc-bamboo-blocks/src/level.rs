@@ -1975,8 +1975,22 @@ pub trait Level: LevelSideState + LevelEntities {
         _source: crate::entity::mob::DamageSource,
         _amount: f32,
         _attacker: Option<&crate::entity::EntityPublic>,
-    ) -> Option<PlayerHurtNow> {
+    ) -> Option<PlayerHit> {
         None
+    }
+
+    /// 世界清理床后，从下床位置继续这次已通过判定的伤害。
+    /// Resume an accepted hit at the bed exit after the world has vacated the bed.
+    fn finish_waking_hit(
+        &mut self,
+        _target: crate::entity::EntityUid,
+        _source: crate::entity::mob::DamageSource,
+        _amount: f32,
+        _attacker: Option<&crate::entity::EntityPublic>,
+        _accepted: AcceptedHit,
+        _spot: Option<crate::respawn::RespawnSpot>,
+    ) -> PlayerHurtNow {
+        PlayerHurtNow::default()
     }
 
     /// 精确驱动当场对玩家调一次 `LivingEntity.applyItemBlocking(level, source, amount)`
@@ -2993,12 +3007,32 @@ impl BedProblem {
     }
 }
 
-/// [`Level::hurt_player_now`] 的结果。
-#[derive(Debug, Clone, PartialEq)]
+/// 通过伤害入口判定后，格挡和伤害结算所需的状态。
+/// State carried from hit acceptance through blocking and damage settlement.
+#[derive(Debug, Clone, Copy)]
+pub struct AcceptedHit {
+    /// 难度缩放后的伤害。 / Difficulty-scaled damage.
+    pub dealt: f32,
+    /// 火矢命中前的着火刻数，伤害被拒绝时还原。 / Fire timer to restore if the arrow fails.
+    pub previous_fire: Option<i32>,
+}
+
+/// 通常伤害当场结算，睡眠者需由世界先执行床的离开动作。
+/// Ordinary hits resolve immediately. Sleepers need the world's bed exit first.
+pub enum PlayerHit {
+    /// 已结算或拒绝。 / Settled or rejected.
+    Resolved(PlayerHurtNow),
+    /// 在离床后继续结算。 / Continue settlement after dismount.
+    Wake {
+        bed: BlockPos,
+        yaw: f32,
+        accepted: AcceptedHit,
+    },
+}
+
+/// 玩家受伤结算结果。 / Outcome of player damage settlement.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlayerHurtNow {
-    /// 这次伤害叫醒玩家时要释放的床。
-    /// Bed vacated by the sleeping player during this hit.
-    pub wake_bed: Option<BlockPos>,
     /// 官方 `hurtServer` 的返回值。
     pub hurt: bool,
     /// 这一下把玩家打死时，`ServerPlayer.die` 要在世界里生成的掉落。
@@ -3009,6 +3043,17 @@ pub struct PlayerHurtNow {
     /// What the attacker's `blockedByItem` needs when the player's raised shield
     /// stopped the blow; `None` when nothing was blocked or the attacker has no override.
     pub blocked: Option<ItemBlocked>,
+}
+
+impl PlayerHurtNow {
+    /// 刚从床上下来的玩家使用站姿尺寸表里的单精度眼高。
+    /// A player that just left a bed uses the standing dimensions' float eye height.
+    pub fn after_bed_exit(mut self) -> Self {
+        if let Some(drops) = &mut self.death_drops {
+            drops.eye_height = f64::from(1.62_f32);
+        }
+        self
+    }
 }
 
 /// `LivingEntity.blockUsingItem` 交给攻击者 `blockedByItem(blocker, source, amount, full)`
@@ -3036,6 +3081,8 @@ pub struct ItemBlocked {
 pub struct PlayerDeathDrops {
     /// 玩家死时的位置（经验球的落点）。
     pub position: mc_bamboo_core::Vec3,
+    /// 掉出物品时的眼高。 / Eye height used when dropping inventory.
+    pub eye_height: f64,
     /// 按背包顺序掉出的物品。
     pub items: Vec<mc_bamboo_protocol::item::ItemStack>,
     /// 经验值，0 表示不掉。
@@ -3528,9 +3575,9 @@ pub enum Effect {
     /// `sendBlockUpdated(..., 2)` after the conduit's target reference changed:
     /// resend `getUpdateTag` (`Target`) to clients tracking this chunk.
     ConduitChanged { pos: mc_bamboo_core::BlockPos },
-    /// 精确驱动在伤害入口叫醒了玩家，世界现在处理离床位置。
-    /// Resolve the bed exit for a player woken inside the precise hurt path.
-    FinishWakingPlayer { target: EntityUid, bed: BlockPos },
+    /// 精确驱动已在受伤时叫醒玩家，重新统计睡眠人数。
+    /// Recount sleepers after a player wakes during an immediate hit.
+    UpdateSleepingPlayerList,
     /// 一次生物对玩家的近战伤害。算阶段记意图，同一刻的实体循环里按实体顺序
     /// 调玩家的 `hurtServer`（游戏层接正式入口）。
     HurtPlayer {

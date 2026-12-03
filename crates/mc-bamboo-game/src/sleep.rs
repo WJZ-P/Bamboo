@@ -458,18 +458,30 @@ pub(crate) fn finish_wake(region: &mut Region, id: PlayerId, bed: BlockPos) {
     };
     let spot = leave_bed(region, bed, yaw);
     let player = region.players.get_mut(&id).expect("玩家还在");
+    dismount(
+        player,
+        &mut region.links,
+        &mut region.player_grid,
+        region.tick,
+        spot,
+    );
+}
+
+/// 把下床站位同步到玩家、连接和空间索引。
+/// Apply the bed exit to the player, connection and spatial index.
+pub(crate) fn dismount(
+    player: &mut crate::player::Player,
+    links: &mut crate::links::Links,
+    grid: &mut crate::player_grid::PlayerGrid,
+    tick: crate::region::RegionTick,
+    spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+) {
     let position = spot.map_or(player.position(), |spot| {
         player.yaw = spot.yaw;
         player.pitch = spot.pitch;
         spot.position
     });
-    crate::movement::teleport(
-        player,
-        &mut region.links,
-        &mut region.player_grid,
-        region.tick,
-        position,
-    );
+    crate::movement::teleport(player, links, grid, tick, position);
 }
 
 /// 执行官方离床时的方块更新并查找站位，读档和在线叫醒共用。
@@ -733,6 +745,115 @@ mod tests {
                 region.players[&ID].sleep_timer(),
                 if cause == "sunrise" { 100 } else { 0 }
             );
+        }
+    }
+
+    #[test]
+    fn lethal_hit_drops_inventory_and_experience_at_the_bed_exit() {
+        use mc_bamboo_blocks::{
+            BlockState, Effect, World,
+            entity::{
+                KindPublic,
+                mob::{DamageKind, DamageSource},
+            },
+            state::{BED_PART, BedPart, OCCUPIED},
+        };
+        use mc_bamboo_data::{blocks, items};
+        use mc_bamboo_protocol::item::ItemStack;
+
+        let bed = BlockPos::new(63, 64, 8);
+        let exit = Vec3::new(64.5, 64.0, 8.5);
+        for driver in ["direct", "precise", "parallel"] {
+            let mut region = region_with_player();
+            for x in 61..=65 {
+                for z in 6..=10 {
+                    region
+                        .chunks
+                        .set_block(BlockPos::new(x, 63, z), blocks::STONE);
+                }
+            }
+            let state = BlockState(blocks::RED_BED).with(OCCUPIED, true);
+            region
+                .chunks
+                .set_block(bed, state.with(BED_PART, BedPart::Head).0);
+            region.chunks.set_block(
+                BlockPos::new(63, 64, 9),
+                state.with(BED_PART, BedPart::Foot).0,
+            );
+            on_sleep_in_bed(&mut region, ID, bed, false, None);
+            let player = region.players.get_mut(&ID).unwrap();
+            assert_eq!(player.position(), Vec3::new(63.5, 64.6875, 8.5));
+            player.inventory.slots[36] = ItemStack::new(items::STONE, 1);
+            player.experience.level = 1;
+            let source = DamageSource::environment(DamageKind::Generic);
+            match driver {
+                "direct" => assert!(crate::player_hurt::hurt_player(
+                    &mut region,
+                    ID,
+                    source,
+                    200.0,
+                    &mut None
+                )),
+                "precise" => {
+                    let (mut level, ticks) = region.entity_level();
+                    assert!(
+                        World::new(&mut level, ticks)
+                            .hurt_player_from_mob(ID.0, source, 200.0, None)
+                    );
+                }
+                _ => crate::interaction::send_effects(
+                    &mut region,
+                    None,
+                    &[Effect::HurtPlayer {
+                        target: ID.0,
+                        source,
+                        amount: 200.0,
+                    }],
+                ),
+            }
+            let player = &region.players[&ID];
+            assert!(player.dead && player.sleep.is_none(), "{driver}");
+            assert_eq!(
+                player.last_death_location,
+                Some((region.dim, BlockPos::new(64, 64, 8))),
+                "{driver}"
+            );
+            assert_eq!(player.position(), exit, "{driver}");
+            assert_eq!(
+                region
+                    .player_grid
+                    .near(exit.x, exit.z, 0.0)
+                    .collect::<Vec<_>>(),
+                [ID],
+                "{driver}"
+            );
+            assert!(
+                !BlockState(region.chunks.block(bed).unwrap()).get(OCCUPIED),
+                "{driver}"
+            );
+            let mut stacks = Vec::new();
+            let mut experience = 0;
+            for entity in region.entities.iter_public() {
+                match &entity.kind {
+                    KindPublic::Item { stack, .. } => stacks.push((stack.clone(), entity.position)),
+                    KindPublic::ExperienceOrb { value } => {
+                        assert_eq!(entity.position, exit, "{driver}");
+                        experience += value;
+                    }
+                    _ => {}
+                }
+            }
+            // `getEyeY` 将站姿眼高从 float 扩成 double，再减去 0.3F。
+            // The standing eye height is widened before subtracting 0.3F.
+            assert_eq!(
+                stacks,
+                [(
+                    ItemStack::new(items::STONE, 1),
+                    Vec3::new(64.5, 65.31999999284744, 8.5)
+                )],
+                "{driver}"
+            );
+            assert_eq!(experience, 7, "{driver}");
         }
     }
 

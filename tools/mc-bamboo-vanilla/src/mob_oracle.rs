@@ -1765,15 +1765,42 @@ impl Level for MobLevel {
         source: DamageSource,
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
-    ) -> Option<mc_bamboo_blocks::PlayerHurtNow> {
+    ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
         let game = self.game.as_mut()?;
         // 官方假世界里生物和玩家共用同一个 `level.random`：盔甲、盾牌从它取数。
         // The official fake level shares one `level.random` for armour and shields.
         let mut outcome = game.hurt(target, source, amount, attacker, &self.random);
-        if self.wrong_was_hurt {
-            outcome.hurt = true;
+        if self.wrong_was_hurt
+            && let mc_bamboo_blocks::level::PlayerHit::Resolved(hit) = &mut outcome
+        {
+            hit.hurt = true;
         }
         Some(outcome)
+    }
+
+    fn finish_waking_hit(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        source: DamageSource,
+        amount: f32,
+        attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
+        accepted: mc_bamboo_blocks::level::AcceptedHit,
+        spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    ) -> mc_bamboo_blocks::PlayerHurtNow {
+        self.game
+            .as_mut()
+            .map(|game| {
+                game.finish_waking_hit(
+                    target,
+                    source,
+                    amount,
+                    attacker,
+                    accepted,
+                    spot,
+                    &self.random,
+                )
+            })
+            .unwrap_or_default()
     }
 
     fn apply_item_blocking_now(

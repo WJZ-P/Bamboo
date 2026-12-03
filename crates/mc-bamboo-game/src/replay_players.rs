@@ -118,11 +118,39 @@ impl ReplayPlayers {
         amount: f32,
         attacker: Option<&EntityPublic>,
         level_random: &mc_bamboo_blocks::LevelRandom,
-    ) -> PlayerHurtNow {
+    ) -> mc_bamboo_blocks::level::PlayerHit {
         let mut parts = self.region.hurt_parts();
         parts.attacker = attacker;
         parts.level_random = level_random;
         crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount)
+    }
+
+    /// 假世界已经释放了床，在正式站位继续结算伤害。
+    /// Resume damage at the standing position after the replay world released the bed.
+    pub fn finish_waking_hit(
+        &mut self,
+        target: EntityUid,
+        source: DamageSource,
+        amount: f32,
+        attacker: Option<&EntityPublic>,
+        accepted: mc_bamboo_blocks::level::AcceptedHit,
+        spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+        level_random: &mc_bamboo_blocks::LevelRandom,
+    ) -> PlayerHurtNow {
+        let id = PlayerId(target);
+        if let Some(player) = self.region.players.get_mut(&id) {
+            crate::sleep::dismount(
+                player,
+                &mut self.region.links,
+                &mut self.region.player_grid,
+                self.region.tick,
+                spot,
+            );
+        }
+        let mut parts = self.region.hurt_parts();
+        parts.attacker = attacker;
+        parts.level_random = level_random;
+        crate::player_hurt::settle_mob_hit(&mut parts, id, source, amount, accepted)
     }
 
     /// 山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`），返回挡下的量。
