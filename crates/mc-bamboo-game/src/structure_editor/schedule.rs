@@ -242,8 +242,7 @@ fn include_template(
 
 pub(crate) struct DeferredPlace {
     pub(crate) receiver: Option<(crate::base_command_block::Owner, bool)>,
-    pub(crate) id: PlayerId,
-    pub(crate) source: crate::command::source::Source,
+    pub(crate) bound: crate::datapack::exec::Bound,
     pub(crate) dim: DimId,
     pub(crate) name: String,
     pub(crate) parsed: mc_bamboo_command::ParsedCommand,
@@ -386,8 +385,11 @@ pub(crate) fn defer_place(
     }
     templates.editors.push(Entry::Place(Box::new(DeferredPlace {
         receiver: crate::base_command_block::output_receiver(id),
-        id,
-        source,
+        bound: crate::datapack::exec::Bound {
+            id,
+            source,
+            silent: crate::command::feedback::is_silent(),
+        },
         dim,
         name: name.to_owned(),
         parsed: parsed.clone(),

@@ -83,7 +83,7 @@ impl World {
     fn resume_place(&mut self, cmd: DeferredPlace) {
         use crate::base_command_block::{self, Owner};
         use mc_bamboo_blocks::entity::EntityKind;
-        let pos = mc_bamboo_core::BlockPos::containing(cmd.source.position);
+        let pos = mc_bamboo_core::BlockPos::containing(cmd.bound.source.position);
         let owner = match &cmd.receiver {
             Some((Owner::Block(_), _)) => self
                 .islands
@@ -96,36 +96,49 @@ impl World {
             Some((Owner::Minecart, _)) => self
                 .islands
                 .iter()
-                .find(|i| i.region.dim == cmd.dim && i.region.entities.get(cmd.id.0).is_some())
+                .find(|i| {
+                    i.region.dim == cmd.dim && i.region.entities.get(cmd.bound.id.0).is_some()
+                })
                 .map(|i| i.id),
-            None if crate::command::console::is_console(cmd.id) => {
+            None if crate::command::console::is_console(cmd.bound.id) => {
                 Some(mc_bamboo_world::director::HOME_REGION)
             }
-            None => self.islands.island_of_player(cmd.id).filter(|&owner| {
-                self.islands.get(owner).is_some_and(|island| {
-                    let region = &island.region;
-                    region.dim == cmd.dim
-                        && region.links.is_open(cmd.id)
-                        && region.players.get(&cmd.id).is_some_and(|p| {
-                            p.permission_level >= mc_bamboo_command::permission::GAMEMASTERS
-                        })
-                })
-            }),
+            None => self
+                .islands
+                .island_of_player(cmd.bound.id)
+                .filter(|&owner| {
+                    self.islands.get(owner).is_some_and(|island| {
+                        let region = &island.region;
+                        region.links.is_open(cmd.bound.id)
+                            && region.players.get(&cmd.bound.id).is_some_and(|p| {
+                                p.permission_level >= mc_bamboo_command::permission::GAMEMASTERS
+                            })
+                    })
+                }),
         };
         let Some(owner) = owner else { return };
         self.with_players_world(owner, Borrow::World(BorrowClass::Other), |port, world| {
             let run = |world: &mut crate::command::CommandWorld<'_>| {
-                let line = cmd.parsed.input.clone();
-                crate::command::run_ready(port, world, cmd.id, &line, cmd.parsed);
+                world.with_dim(cmd.dim, |world| {
+                    let line = cmd.parsed.input.clone();
+                    crate::command::run_ready(port, world, cmd.bound.id, &line, cmd.parsed);
+                })
             };
             if let Some((receiver, track)) = cmd.receiver {
                 let block = matches!(receiver, Owner::Block(_));
-                let output =
-                    base_command_block::capture(cmd.id, receiver, track, cmd.source, || run(world));
+                let output = crate::command::feedback::with_silence(cmd.bound.silent, || {
+                    base_command_block::capture(
+                        cmd.bound.id,
+                        receiver,
+                        track,
+                        cmd.bound.source,
+                        || run(world),
+                    )
+                });
                 if block {
                     crate::command_block::finish_output(world, pos, output);
                 } else {
-                    world.entities.with_mut(cmd.id.0, |e| {
+                    world.entities.with_mut(cmd.bound.id.0, |e| {
                         if let EntityKind::Minecart(cart) = &mut e.kind
                             && let Some(base) = &mut cart.command_block
                         {
@@ -134,7 +147,7 @@ impl World {
                     });
                 }
             } else {
-                crate::command::source::with_override(cmd.id, cmd.source, || run(world));
+                cmd.bound.enter(|| run(world));
             }
         });
     }
@@ -498,6 +511,15 @@ mod tests {
     fn place_after_corner_eviction_reads_the_replaced_file_and_returns_its_result() {
         use crate::structure_template::{Index, Templates, fill_from_world};
         let dir = D6TempDir::new("structure-place");
+        let pack = dir.0.join("datapacks/editor");
+        let functions = pack.join("data/sample/function");
+        std::fs::create_dir_all(&functions).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"editor","min_format":121,"max_format":121}}"#,
+        )
+        .unwrap();
+        std::fs::write(functions.join("place.mcfunction"), "execute store result storage sample:result count int 1 run place template sample:pending 10 65 0\n").unwrap();
         let (mut h, c, pos) = join(Harness::new_loaded_with_save_threads_and_drive(
             2,
             &dir.0,
@@ -536,10 +558,7 @@ mod tests {
             edit(pos, StructureMode::Corner, StructureUpdateType::UpdateData),
         );
         crate::structure_editor::signal(h.region(), pos, true);
-        command(
-            &mut h,
-            "execute store result storage sample:result count int 1 run place template sample:pending 10 65 0",
-        );
+        command(&mut h, "function sample:place");
         assert!(!drained(&h));
         until(&mut h, drained);
         assert_eq!(h.region().chunks.block(dest), Some(blocks::DIAMOND_BLOCK));
