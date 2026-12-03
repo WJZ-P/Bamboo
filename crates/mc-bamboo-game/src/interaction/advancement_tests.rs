@@ -446,6 +446,39 @@ fn shearing_wolf_armor_awards_shear_brilliance() {
     ));
 }
 
+#[test]
+fn repairing_wolf_armor_awards_only_after_the_last_point_of_damage_is_repaired() {
+    use mc_bamboo_blocks::entity::mob::tame::FLAG_TAME;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+    let (mut server, client) = settled();
+    let pos = Vec3::new(11.5, -59.0, 8.5);
+    let uid = server
+        .region()
+        .entities
+        .spawn(Entity::by_mob_type(MobType::Wolf, pos));
+    server.region().entities.with_mut(uid, |entity| {
+        entity.with_mob(|_, mob| {
+            mob.tame.owner = Some(*client.uuid.as_bytes());
+            mob.tame.flags |= FLAG_TAME;
+            mob.tame.ordered_to_sit = true;
+            mob.tame.set_in_sitting_pose(true);
+            let mut armor = ItemStack::new(items::WOLF_ARMOR, 1);
+            mc_bamboo_blocks::durability::set_damage_value(&mut armor, 9);
+            mob.equipment.set(EquipmentSlot::Body, armor);
+        });
+    });
+    for expected in [false, true] {
+        hold(&server, &client, items::ARMADILLO_SCUTE);
+        server.tick();
+        interact(&mut server, &client, uid, pos);
+        assert_eq!(
+            done(&server, &client, "minecraft:husbandry/repair_wolf_armor"),
+            expected
+        );
+    }
+}
+
 /// 不带精准采集挖掉蜂巢：`emptyAllLivingFromHive` 按紧急情况把 3 只蜂都放出来（方块实体
 /// 已经从世界里拆下，放蜂用的是拆下来的那份），`BEE_NEST_DESTROYED` 报 0 只，判据不过。
 ///
@@ -620,6 +653,37 @@ fn breaking_a_loot_shulker_box_in_creative_awards_nothing() {
         "minecraft:nether/loot_bastion",
         3
     ));
+}
+
+#[test]
+fn sniper_duel_measures_horizontal_distance_at_death() {
+    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+    use mc_bamboo_data::registries::entity_type;
+
+    let (mut server, client) = settled();
+    let origin = Vec3::new(8.5, -59.0, 8.5);
+    move_player(&mut server, &client, origin.x, origin.y, origin.z);
+    server.ensure_loaded(&[mc_bamboo_core::ChunkPos::new(3, 0)]);
+    for (dx, expected) in [(49.0, false), (50.0, true)] {
+        let pos = Vec3::new(origin.x + dx, origin.y + 12.0, origin.z);
+        let region = server.region();
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let victim = world.prepare_entity(Entity::by_mob_type(MobType::Skeleton, pos));
+        let uid = world.add_prepared_entity(victim);
+        let mut source = DamageSource::player(client.id.0, origin, false);
+        source.kind = DamageKind::Arrow;
+        source.direct_type = Some(entity_type::ARROW);
+        source.direct = Some(2000);
+        assert!(world.hurt_mob(uid, source, 100.0));
+        let effects = world.drain_effects();
+        crate::interaction::send_effects(region, Some(client.id), &effects);
+        drain(&mut server);
+        assert_eq!(
+            done(&server, &client, "minecraft:adventure/sniper_duel"),
+            expected
+        );
+    }
 }
 
 /// 打死一只掠夺者：头上戴的是 `ominous_banner()` 才算「自愿流放」，白旗帜不算。

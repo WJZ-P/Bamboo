@@ -178,6 +178,19 @@ impl ShulkerBoxEntity {
                     self.progress = 1.0;
                     do_neighbor_updates(state, world, self.pos);
                 }
+                if state.is_a(BlockAncestor::ShulkerBoxBlock) {
+                    let facing = state.get(FACING);
+                    if world.block_entity_is_taken(self.pos) {
+                        world.defer_block_entity_read(DeferredRead::ShulkerPush {
+                            pos: self.pos,
+                            facing,
+                            old: self.progress_old,
+                            new: self.progress,
+                        });
+                    } else {
+                        push_shulker_lid(world, self.pos, facing, self.progress_old, self.progress);
+                    }
+                }
             }
             ShulkerStatus::Opened => self.progress = 1.0,
             ShulkerStatus::Closing => {
@@ -193,6 +206,24 @@ impl ShulkerBoxEntity {
             }
         }
     }
+}
+
+pub(crate) fn push_shulker_lid(
+    world: &mut World,
+    pos: BlockPos,
+    facing: Direction,
+    old: f32,
+    new: f32,
+) {
+    use crate::world::block_push::{BlockPush, PushSource};
+    let area = progress_delta_aabb(1.0, facing, old, new, bottom_center_of(pos));
+    world.push_from_block(
+        pos,
+        facing,
+        area,
+        PushSource::ShulkerBox,
+        BlockPush::Lid(area.size(facing.axis()) + 0.01),
+    );
 }
 
 /// `ShulkerBoxBlockEntity.doNeighborUpdates`：形状变了，告诉邻居重新算。

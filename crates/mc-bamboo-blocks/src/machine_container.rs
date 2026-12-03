@@ -338,6 +338,14 @@ fn run_brewing(
     found.map(|_| changed)
 }
 
+pub(crate) fn with_shelf_slots(
+    world: &mut World,
+    pos: BlockPos,
+    f: &mut dyn FnMut(&mut dyn Container),
+) -> bool {
+    world.with_slots(pos, SHELF_SLOTS, &mut |slots| f(&mut ShelfView { slots }))
+}
+
 fn with_shelf(world: &mut World, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
     with_slots(world, pos, SHELF_SLOTS, &mut |slots| {
         f(&mut ShelfView { slots });

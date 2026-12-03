@@ -955,6 +955,62 @@ pub(super) fn assert_alive(scene: &Scene) {
 }
 
 #[test]
+fn pushed_item_crosses_a_chunk_and_keeps_its_stroke_after_an_island_handoff() {
+    with_stack(|| {
+        let run = |threads: usize| {
+            let mut scene = set_up(13, Harness::new_loaded_with_drive(2, IslandDrive::Lockstep));
+            let pos = at(scene.centers[1], 0, Y + 3, 1);
+            let region = &mut island(&mut scene).region;
+            let start = Vec3::new(
+                f64::from(pos.x) - 0.04,
+                f64::from(pos.y) + 0.4,
+                f64::from(pos.z) + 0.5,
+            );
+            let uid = region.entities.spawn(Entity::ground_item_with_delta(
+                start,
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            ));
+            let state = BlockState(blocks::MOVING_PISTON).with(FACING, Direction::East);
+            region.chunks.set_block(pos, state.0);
+            {
+                let (mut level, ticks) = region.block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                world.set_block_entity(Box::new(mc_bamboo_blocks::PistonMoving::from_facts(
+                    pos,
+                    BlockState(blocks::STONE),
+                    Direction::East.id() as u8,
+                    true,
+                    false,
+                    0,
+                    0,
+                )));
+            }
+            let step = |region: &mut Region| {
+                region.advance_tick();
+                region.block_ticks.set_time(region.tick.game_time());
+                crate::interaction::run_entity_ticks(threads, region, None);
+                crate::interaction::run_block_entity_ticks(region);
+                let me = region.entities.get(uid).unwrap();
+                (me.position, me.delta)
+            };
+            let first = step(region);
+            assert_ne!(ChunkPos::containing(start.x, start.z), pos.chunk());
+            assert_eq!(ChunkPos::containing(first.0.x, first.0.z), pos.chunk());
+            assert!(first.0.x > start.x + 0.49);
+            let mut child = split(&mut scene, &BTreeSet::from([1]));
+            assert!(island(&mut scene).region.entities.get(uid).is_none());
+            let delivered = child.region.entities.get(uid).unwrap();
+            assert_eq!((delivered.position, delivered.delta), first);
+            let second = step(&mut child.region);
+            assert!(second.0.x > first.0.x + 0.4);
+            (first, second)
+        };
+        assert_eq!(run(0), run(2));
+    });
+}
+
+#[test]
 fn an_embedded_arrow_moves_without_its_skeleton_owner() {
     use mc_bamboo_blocks::entity::{EntityKind, mob::MobType};
 

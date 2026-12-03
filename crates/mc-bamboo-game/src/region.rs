@@ -548,7 +548,10 @@ impl Region {
     /// 让玩家进入世界：放进玩家表，也记进网格和区块观察者索引。
     ///
     /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
-    pub(crate) fn insert_player(&mut self, player: Player) {
+    pub(crate) fn insert_player(&mut self, mut player: Player) {
+        if player.push_order == 0 {
+            player.push_order = self.entities.ids_handle().peek();
+        }
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {
             self.chunk_observers.add_view(player.id, view);
@@ -853,6 +856,7 @@ impl Region {
         if parts.teleports {
             for player in self.players.values_mut() {
                 player.teleport.sent_at = player.teleport.sent_at.rebased(delta);
+                player.motion.rebase_piston(delta);
             }
         }
         if parts.entities {
@@ -944,7 +948,7 @@ impl Region {
         (level, ticks)
     }
 
-    fn split_level(
+    pub(crate) fn split_level(
         &mut self,
         with_players: bool,
     ) -> (
@@ -957,6 +961,7 @@ impl Region {
             grid: &mut self.player_grid,
             tick: self.tick,
             links: &mut self.links,
+            dimension_requests: &mut self.dimension_requests,
             sound_seeds: &self.sound_seed_generator,
             rules: &self.global.rules,
             pending_triggers: &mut self.pending_triggers,
@@ -1039,12 +1044,11 @@ impl Region {
             new_player,
             recipe_book,
         } = settings;
-        // 属性已经进了 Tab 名单，这里用不到。
         let JoinRequest {
             id,
             uuid,
             name,
-            properties: _,
+            properties,
             configuration_tags,
             client,
             permission_level: _,
@@ -1142,6 +1146,7 @@ impl Region {
             )
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
+        player.profile_properties = properties;
         player.dim = self.dim;
         player.experience = experience;
         player.permission_level = permission_level;

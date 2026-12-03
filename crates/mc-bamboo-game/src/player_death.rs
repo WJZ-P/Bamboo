@@ -511,14 +511,18 @@ pub(crate) fn die_in(
     let mut drops = Vec::new();
     if !keep_inventory {
         let player = parts.players.get_mut(&id).expect("玩家刚才还在");
-        // `Inventory.dropAll` 只有背包、盔甲和副手。前五格是 2×2 合成格和它的结果预览，
-        // 属于 `InventoryMenu`：预览不是真物品，材料到重生时才由 `InventoryMenu.removed`
-        // 丢出来（`menu::on_removed`）。
-        // `Inventory.dropAll` covers the main inventory, armour and offhand. The first
-        // five slots are the 2×2 grid and its result preview, which belong to
-        // `InventoryMenu`: the preview is not a real item, and the ingredients are
-        // dropped at respawn by `InventoryMenu.removed` (`menu::on_removed`).
-        for slot in &mut player.inventory.slots[crate::inventory::ARMOR_START..] {
+        // 背包先掉，装备按枚举顺序掉。Drop inventory items before equipment in ordinal order.
+        let inv = &mut player.inventory;
+        let (armor, rest) = inv.slots[crate::inventory::ARMOR_START..].split_at_mut(4);
+        let (storage, hands) = rest.split_at_mut(27);
+        let (hotbar, offhand) = hands.split_at_mut(9);
+        for slot in hotbar
+            .iter_mut()
+            .chain(storage)
+            .chain(offhand)
+            .chain(armor.iter_mut().rev())
+            .chain([&mut inv.body, &mut inv.saddle])
+        {
             if slot.is_empty() {
                 continue;
             }
@@ -526,8 +530,7 @@ pub(crate) fn die_in(
                 *slot = ItemStack::empty();
                 continue;
             }
-            drops.push(slot.clone());
-            *slot = ItemStack::empty();
+            drops.push(std::mem::take(slot));
         }
     }
     let reward = if keep_inventory || spectator {
@@ -676,7 +679,7 @@ pub(crate) fn award_mob_kill(
     blow: Option<i32>,
     victim: i32,
     victim_uuid: [u8; 16],
-    killing_blow: Option<mc_bamboo_blocks::KillingBlow>,
+    killing_blow: Option<(mc_bamboo_blocks::KillingBlow, mc_bamboo_core::Vec3)>,
     victim_head: Option<mc_bamboo_protocol::item::ItemStack>,
 ) {
     use crate::item_use_stats::{ScoreChange, ScoreKey};
@@ -686,7 +689,7 @@ pub(crate) fn award_mob_kill(
     // source)`，给击杀归属的那名玩家。
     // The last step of `ServerPlayer.awardKillScore`: `PLAYER_KILLED_ENTITY.trigger(this,
     // killed, source)` for the credited player.
-    if let Some(blow) = killing_blow
+    if let Some((blow, victim_position)) = killing_blow
         && let Some(id) = credit.and_then(|uuid| {
             region
                 .players
@@ -700,6 +703,10 @@ pub(crate) fn award_mob_kill(
             region.facts.key,
             &blow,
             victim_head.as_ref(),
+        );
+        payload["entity"]["distance"] = crate::advancement_triggers::entity_distance(
+            region.players[&id].position(),
+            victim_position,
         );
         payload["player"] = crate::advancement_triggers::player_descriptor(region, id);
         crate::advancement_triggers::record(region, id, "minecraft:player_killed_entity", payload);
@@ -1087,6 +1094,7 @@ mod tests {
             uid: 7,
             kind: KindPublic::Tnt { fuse: 0 },
             position: mc_bamboo_core::Vec3::default(),
+            known_speed: Default::default(),
             delta: mc_bamboo_core::Vec3::default(),
             on_ground: false,
             yaw: 0.0,

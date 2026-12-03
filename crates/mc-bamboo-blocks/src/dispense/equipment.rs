@@ -61,8 +61,8 @@ pub(super) fn equip(
     };
     let target_pos = pos.relative(facing);
     let cell = block_box(target_pos);
-    for target in world.dispenser_targets() {
-        if !target.bounds.intersects(cell) || !can_equip(&target, &equippable) {
+    for target in world.level().dispenser_targets_in(cell) {
+        if !can_equip(&target, &equippable) {
             continue;
         }
         let piece = copy_with_count(stack, 1);
@@ -70,6 +70,9 @@ pub(super) fn equip(
         else {
             continue;
         };
+        if equippable.slot == 7 {
+            saddle_effects(world, target.entity_id);
+        }
         world.push_effect(Effect::DispenserEquipped {
             entity_id: target.entity_id,
             menu_slot: menu,
@@ -78,6 +81,47 @@ pub(super) fn equip(
         return true;
     }
     false
+}
+
+fn saddle_effects(world: &mut World, uid: i32) {
+    use crate::{
+        entity::mob::{MobType, nautilus},
+        game_event::{GameEvent, dispatch::EventContext},
+    };
+    use mc_bamboo_data::sounds;
+    let mut event = None;
+    world.with_entity_mut(uid, &mut |entity| {
+        let Some(mob) = entity.kind.mob() else { return };
+        if entity.first_tick {
+            return;
+        }
+        let name = match mob.mob_type {
+            MobType::Pig => "minecraft:entity.pig.saddle",
+            MobType::Strider => "minecraft:entity.strider.saddle",
+            MobType::Camel => "minecraft:entity.camel.saddle",
+            MobType::CamelHusk => "minecraft:entity.camel_husk.saddle",
+            MobType::Nautilus | MobType::ZombieNautilus => {
+                nautilus::saddle_equip_sound(entity.in_water && mob.was_eye_in_water)
+            }
+            kind if kind.is_equine() => "minecraft:entity.horse.saddle",
+            _ => return,
+        };
+        let sound = (!mob.silent).then(|| (sounds::sound_event(name), entity.random.next_long()));
+        event = Some((entity.position, sound));
+    });
+    if let Some((pos, sound)) = event {
+        if let Some((id, seed)) = sound {
+            world.play_seeded_sound(pos, id, sounds::NEUTRAL, 1.0, 1.0, seed);
+        }
+        world.game_event(
+            GameEvent::Equip,
+            pos,
+            EventContext {
+                source_entity: Some(uid),
+                ..Default::default()
+            },
+        );
+    }
 }
 
 fn block_box(pos: BlockPos) -> Aabb {

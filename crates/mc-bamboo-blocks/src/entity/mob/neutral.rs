@@ -2,20 +2,19 @@
 //!
 //! 北极熊先用；狼、蜜蜂、末影人、僵尸猪灵这些实现 `NeutralMob` 的种类可以直接复用：
 //! 状态放在 [`Mob::anger`]，每刻在自己的 `tick` 末尾调 [`update`]，存读盘调
-//! [`write_nbt`] / [`read_nbt`]。`universalAnger` 规则没有建模（恒为假）。
+//! [`write_nbt`] / [`read_nbt`]。
 //!
 //! Persistent anger of neutral mobs: the species-independent part of vanilla
 //! `NeutralMob`. Polar bears use it first; wolves, bees, endermen and other
 //! `NeutralMob`s can reuse it. State lives in [`Mob::anger`]; call [`update`] at the end
-//! of the mob's tick and [`write_nbt`] / [`read_nbt`] when saving. The `universalAnger`
-//! rule is not modelled (always false).
+//! of the mob's tick and [`write_nbt`] / [`read_nbt`] when saving.
 
 use mc_bamboo_nbt::Tag;
 
 use super::{Mob, goals, nbt};
 use crate::entity::{
     Entity, EntityUid, KindPublic,
-    ctx::{EntityCtx, PlayerView},
+    ctx::{BlockView, Command, EntityCtx, PlayerView},
 };
 
 /// `NeutralMob.NO_ANGER_END_TIME`。
@@ -172,18 +171,55 @@ fn player_by_uuid(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<PlayerView> {
     found
 }
 
-/// `NeutralMob.isAngryAt` 在玩家身上的结果：能打（`canAttack`），并且愤怒对象就是他。
-/// `isAngryAtAllPlayers` 要 `universalAnger` 规则，没有建模。
-///
-/// `NeutralMob.isAngryAt` for a player: attackable (`canAttack`) and the anger target.
-/// `isAngryAtAllPlayers` needs the unmodelled `universalAnger` rule.
-pub(super) fn is_angry_at_player(mob: &Mob, player: &PlayerView, difficulty: i32) -> bool {
-    difficulty != 0
+/// 对特定玩家的愤怒，以及无目标时规则开启的全体玩家愤怒。
+/// Anger at a specific player, or at all players while the rule is enabled and no target is set.
+pub(super) fn is_angry_at_player(mob: &Mob, player: &PlayerView, view: &dyn BlockView) -> bool {
+    valid_player_target(player, view.difficulty())
         && player.alive
-        && !player.spectator
-        && !player.creative
-        && mob.anger.target.is_some()
-        && mob.anger.target == player.uuid
+        && (mob.anger.target.is_some() && mob.anger.target == player.uuid
+            || mob.anger.target.is_none()
+                && mob.anger.is_angry(view.game_time())
+                && view.block_game_rules().universal_anger)
+}
+
+pub(super) fn should_reset(mob: &Mob, ctx: &dyn EntityCtx, last: i32) -> bool {
+    mob.last_hurt_by_mob_timestamp > last
+        && ctx.blocks().block_game_rules().universal_anger
+        && mob
+            .last_hurt_by_mob
+            .is_some_and(|id| goals::player_by_uid(ctx.blocks(), id).is_some())
+}
+
+pub(super) fn reset(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, alert: bool) {
+    let now = ctx.blocks().game_time();
+    refresh(me, mob, now);
+    if alert {
+        let pos = me.position;
+        let range = mob
+            .attributes
+            .value(mc_bamboo_data::registries::attribute::FOLLOW_RANGE);
+        let area =
+            mc_bamboo_core::Aabb::new(pos.x, pos.y, pos.z, pos.x + 1.0, pos.y + 1.0, pos.z + 1.0)
+                .inflate(range, 10.0, range);
+        let mut others = Vec::new();
+        ctx.for_each_other_of_types_in(area, &[mob.mob_type.entity_type()], &mut |other| {
+            if other.uid != me.id && !other.removed {
+                others.push(other.uid);
+            }
+        });
+        if !others.is_empty() {
+            ctx.emit(Command::RefreshUniversalAnger { others, now }, me);
+        }
+    }
+}
+
+pub(in crate::entity) fn refresh(me: &mut Entity, mob: &mut Mob, now: i64) {
+    if mob.mob_type == super::MobType::Enderman {
+        super::enderman::refresh_anger(me, mob, now);
+    } else {
+        stop_being_angry(mob);
+        mob.anger.end_time = now + i64::from(400 + me.random.next_int_bounded(381));
+    }
 }
 
 /// `NeutralMob.addPersistentAngerSaveData`：`anger_end_time` 一定写，`angry_at` 有才写。

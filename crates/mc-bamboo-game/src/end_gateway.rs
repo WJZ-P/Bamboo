@@ -3,7 +3,7 @@
 //! End gateway entry and exit search.
 
 use mc_bamboo_blocks::{
-    BlockState, LegacyRandom, World,
+    BlockState, LegacyRandom,
     behaviour::misc::end_gateway::EndGatewayBlockEntity,
     entity::EntityUid,
     portal_travel::{DelayKind, PortalKind},
@@ -24,19 +24,10 @@ use crate::{
 /// 已通过玩家资格检查，按该门的条件开始计时。
 ///
 /// Start the timer after the player's eligibility was checked.
-pub(crate) fn touch_portal(region: &mut Region, id: PlayerId, entry: BlockPos, kind: PortalKind) {
-    if kind == PortalKind::EndGateway {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        if !EndGatewayBlockEntity::enter(&mut world, entry) {
-            return;
-        }
-    }
-    if let Some(player) = region.players.get_mut(&id) {
-        player
-            .portal
-            .set_inside_portal(kind, entry, DelayKind::Player);
-    }
+pub(crate) fn touch_portal(player: &mut crate::player::Player, entry: BlockPos, kind: PortalKind) {
+    player
+        .portal
+        .set_inside_portal(kind, entry, DelayKind::Player);
 }
 
 /// 已配置出口，或能在末地生成出口。 / A configured exit or one that can be generated in the End.

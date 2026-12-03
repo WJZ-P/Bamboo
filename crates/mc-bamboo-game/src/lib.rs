@@ -1254,15 +1254,77 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
         global.publish(&mut region);
         region.links.flush();
     }
+    let equipment = measured.contains("item replace entity")
+        && (measured.contains(" armor.") || measured.contains(" saddle "));
+    if equipment {
+        let player = region.players.get_mut(&id).expect("player");
+        player.entity_ticks = 1;
+        player.random = mc_bamboo_blocks::entity::JavaRandom::new(177);
+        for uid in [cow_a, cow_b] {
+            region.entities.with_mut(uid, |cow| {
+                cow.first_tick = false;
+                cow.random = mc_bamboo_blocks::entity::JavaRandom::new(177);
+            });
+        }
+    }
+    let measure_slots = equipment
+        || ["jukebox", "_shelf ", "chiseled_bookshelf", "decorated_pot"]
+            .iter()
+            .any(|name| line.contains(name));
+    if measure_slots {
+        region.game_event_listeners.observed = Some(Vec::new());
+    }
+    if measure_slots {
+        region
+            .chunk_observers
+            .add(mc_bamboo_core::ChunkPos::new(0, 0), id);
+        region.block_changes.changed.clear();
+        capture.0.lock().unwrap().clear();
+    }
     let mut feedback = Vec::new();
     pin(measured);
-    command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
+    if measured == "fetchprofile entity @s" {
+        capture.0.lock().unwrap().clear();
+        entity_pick::on_pick_item_from_entity(&mut region, id, id.0, true);
+        region.links.flush();
+        let raw = capture.0.lock().unwrap();
+        let mut rest = raw.as_slice();
+        while let Some(frame) =
+            mc_bamboo_protocol::frame::find_frame(rest, mc_bamboo_protocol::frame::MAX_FRAME_LEN)
+                .expect("chat frame")
+        {
+            let end = frame.header_len + frame.payload_len;
+            let mut r =
+                mc_bamboo_protocol::components::cursor::Cursor::new(&rest[frame.header_len..end]);
+            if r.varint().unwrap() == mc_bamboo_data::packets::play::clientbound::SYSTEM_CHAT {
+                feedback.push(r.nbt_tag().unwrap().to_snbt());
+            }
+            rest = &rest[end..];
+        }
+    } else {
+        command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
+    }
+    if measure_slots {
+        chunk_broadcast::broadcast_changes(&mut region);
+    }
     region.links.flush();
     // 设了 `EXECUTE_ORACLE_TRACE` 时打出反馈原文，和 Java 侧的同名开关对着看。
     // With `EXECUTE_ORACLE_TRACE` set, print the raw feedback to compare with the Java side.
     if std::env::var_os("EXECUTE_ORACLE_TRACE").is_some() {
         eprintln!("rust feedback: {line} => {feedback:?}");
     }
+    let comparator = if measure_slots && !equipment {
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let pos = BlockPos::new(2, -60, 2);
+        Some(world.block_state(pos).analog_output_signal(
+            &world,
+            pos,
+            mc_bamboo_core::Direction::North,
+        ))
+    } else {
+        None
+    };
     let stone =
         |pos: BlockPos| i32::from(region.chunks.block(pos) == Some(mc_bamboo_data::blocks::STONE));
     let cow_pos =
@@ -1277,7 +1339,33 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
             .unwrap_or(0),
         feedback_mark(measured, &feedback),
         feedback_oracle_hash(&feedback),
-        replay_effect_state(&region, id),
+        replay_effect_state(
+            &region,
+            id,
+            if measure_slots {
+                use std::fmt::Write;
+                let mut packets = replay_slot_packets(&capture.0.lock().unwrap());
+                for (event, pos, context) in region.game_event_listeners.observed.iter().flatten() {
+                    write!(
+                        packets,
+                        "event:{}/{:x}/{:x}/{:x}/{}/{};",
+                        event.name(),
+                        pos.x.to_bits(),
+                        pos.y.to_bits(),
+                        pos.z.to_bits(),
+                        u8::from(context.source_entity.is_some()),
+                        context.affected_state.map_or(-1, |s| s.0 as i32)
+                    )
+                    .unwrap();
+                }
+                if let Some(signal) = comparator {
+                    write!(packets, "comparator:{signal};").unwrap();
+                }
+                packets
+            } else {
+                String::new()
+            },
+        ),
     ]
 }
 
@@ -1290,7 +1378,7 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
 /// spawn order. A mob freshly spawned by `execute summon` is included, so both
 /// sides record that side effect in the hash.
 #[cfg(feature = "oracle-samples")]
-fn replay_effect_state(region: &region::Region, id: inbound::PlayerId) -> i32 {
+fn replay_effect_state(region: &region::Region, id: inbound::PlayerId, packets: String) -> i32 {
     use mc_bamboo_blocks::entity::mob::effects::EffectMap;
     let mut all = String::new();
     let append = |all: &mut String, index: usize, effects: &EffectMap| {
@@ -1319,7 +1407,50 @@ fn replay_effect_state(region: &region::Region, id: inbound::PlayerId) -> i32 {
             index += 1;
         }
     }
+    all.push_str(&packets);
     feedback_hash(all.as_bytes())
+}
+
+#[cfg(feature = "oracle-samples")]
+fn replay_slot_packets(mut bytes: &[u8]) -> String {
+    use mc_bamboo_data::packets::play::clientbound;
+    use mc_bamboo_protocol::{
+        components::cursor::Cursor,
+        frame::{MAX_FRAME_LEN, find_frame},
+    };
+    let mut out = String::new();
+    while let Some(frame) = find_frame(bytes, MAX_FRAME_LEN).expect("frame") {
+        let end = frame.header_len + frame.payload_len;
+        let mut r = Cursor::new(&bytes[frame.header_len..end]);
+        match r.varint().expect("id") {
+            clientbound::SOUND => {
+                use std::fmt::Write;
+                let payload = &bytes[frame.header_len..end];
+                let (_, used) = mc_bamboo_protocol::codec::decode_varint(payload).expect("id");
+                out.push_str("sound:");
+                for byte in &payload[used..] {
+                    write!(out, "{byte:02x}").unwrap();
+                }
+                out.push(';');
+            }
+            clientbound::LEVEL_EVENT => {
+                let event = r.i32().expect("event");
+                let _pos = r.i64().expect("position");
+                out.push_str(&format!("level:{event}/{};", r.i32().expect("data")));
+            }
+            clientbound::BLOCK_ENTITY_DATA => {
+                let _pos = r.i64().expect("position");
+                if r.varint().expect("type") == mc_bamboo_data::registries::block_entity_type::SHELF
+                {
+                    let tag = r.nbt_tag().expect("update");
+                    out.push_str(&format!("shelf:{};", tag.to_snbt()));
+                }
+            }
+            _ => {}
+        }
+        bytes = &bytes[end..];
+    }
+    out
 }
 
 /// 玩家受伤对拍的一次重放：用正式的 `Player` / `Region` / [`player_hurt`]
@@ -2011,7 +2142,10 @@ pub fn replay_player_life(
     // 物品栏按 Java 场景的下标：0.. 对应官方 Inventory.items，
     // 在 Bamboo 里就是快捷栏 36..。
     for (index, &item) in scene.inventory_items.iter().enumerate() {
-        let mut stack = ItemStack::new(item, 1 + index as i32);
+        if item == 0 {
+            continue;
+        }
+        let mut stack = ItemStack::new(item, if index >= 36 { 1 } else { 1 + index as i32 });
         if scene.vanishing_slots.contains(&(index as i32)) && !scene.break_vanishing {
             let mut bytes = Vec::new();
             write_varint(&mut bytes, 1);
@@ -2022,8 +2156,14 @@ pub fn replay_player_life(
                 bytes,
             ));
         }
-        if let Some(slot) = player.inventory.slots.get_mut(36 + index) {
-            *slot = stack;
+        let inv = &mut player.inventory;
+        match index {
+            0..36 => inv.slots[inventory::menu_slot(index)] = stack,
+            36..40 => inv.slots[8 - (index - 36)] = stack,
+            40 => inv.slots[45] = stack,
+            41 => inv.body = stack,
+            42 => inv.saddle = stack,
+            _ => {}
         }
     }
     player.random = mc_bamboo_blocks::entity::JavaRandom::new(
@@ -2471,6 +2611,103 @@ fn feedback_hash(bytes: &[u8]) -> i32 {
         hash = hash.wrapping_mul(0x0100_0193);
     }
     hash as i32
+}
+
+/// 发射器剪毛与上鞍后的实体、掉落、声音和物品耐久。
+/// Mob state, drops, sounds and durability after one dispenser activation.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
+    use mc_bamboo_blocks::{
+        World,
+        entity::{
+            EntityKind,
+            mob::{MobType, sheep, spawn::summon_mob},
+        },
+    };
+    use mc_bamboo_core::{BlockPos, Direction, Vec3};
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+    let mut region = region::Region::new(2, 20, false);
+    let kind = if name.contains("horse") {
+        MobType::Horse
+    } else if name.contains("mooshroom") {
+        MobType::Mooshroom
+    } else {
+        MobType::Sheep
+    };
+    let (id, left, effects) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let nbt = mc_bamboo_nbt::parse_snbt(&format!(
+            "{{Tame:{}b,Age:{},Sheared:{}b}}",
+            i32::from(!name.ends_with("wild")),
+            if name.ends_with("baby") || name.ends_with("foal") {
+                -200
+            } else {
+                0
+            },
+            i32::from(name.ends_with("shorn"))
+        ))
+        .unwrap();
+        let id = summon_mob(&mut world, kind, Vec3::new(1.5, 64., 0.5), Some(&nbt)).unwrap();
+        if name == "dispenser_mob_horse" {
+            world.with_entity_mut(id, &mut |e| e.first_tick = false);
+        }
+        let stack = ItemStack::new(
+            if kind == MobType::Horse {
+                items::SADDLE
+            } else {
+                items::SHEARS
+            },
+            1,
+        );
+        let left = mc_bamboo_blocks::dispense::execute_at(
+            &mut world,
+            BlockPos::new(0, 64, 0),
+            Direction::East,
+            stack,
+        );
+        (id, left, world.into_effects())
+    };
+    let entity = region.entities.get(id);
+    let mob = entity.as_ref().and_then(|e| e.kind.mob());
+    let mut out = vec![
+        left.count,
+        mc_bamboo_blocks::durability::damage_of(&left).unwrap_or(0),
+        i32::from(entity.as_ref().is_none_or(|e| e.removed)),
+        i32::from(mob.is_some_and(|m| m.mob_type == MobType::Sheep && sheep::is_sheared(m))),
+        mob.map_or(0, |m| m.equipment.get(EquipmentSlot::Saddle).count),
+        i32::from(mob.is_some_and(|m| m.persistence_required)),
+        i32::from(mob.is_some_and(|m| m.equipment.drop_chance(EquipmentSlot::Saddle) > 1.0)),
+    ];
+    out.push(
+        region
+            .entities
+            .iter()
+            .filter(|e| e.kind.mob().is_some_and(|m| m.mob_type == MobType::Cow))
+            .count() as i32,
+    );
+    let drops: Vec<_> = region
+        .entities
+        .iter()
+        .filter_map(|e| {
+            if let EntityKind::Item(item) = e.kind {
+                Some(item.stack)
+            } else {
+                None
+            }
+        })
+        .collect();
+    out.push(drops.len() as i32);
+    for item in drops {
+        out.extend([item.item, item.count]);
+    }
+    for effect in effects {
+        if let mc_bamboo_blocks::level::Effect::Sound { sound, source, .. } = effect {
+            out.extend([sound, i32::from(source.id())]);
+        }
+    }
+    out
 }
 
 /// `clock-oracle` 用：把官方逐刻给出的时钟初值和天气 / 时间推进参数在

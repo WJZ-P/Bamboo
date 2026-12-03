@@ -58,14 +58,11 @@ fn wrap(priority: i32, goal: Goal) -> WrappedGoal {
     }
 }
 
-/// `Endermite.registerGoals`：细雪目标只占注册位，不取随机数。
-///
-/// `Endermite.registerGoals`: the powder-snow goal keeps its slot but draws nothing.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     navigation.flags.can_float = true;
     GoalSelector::from_goals(vec![
         wrap(1, Goal::Float),
-        wrap(1, Goal::Unavailable("ClimbOnTopOfPowderSnowGoal")),
+        wrap(1, Goal::ClimbOnTopOfPowderSnow),
         wrap(2, Goal::melee(1.0, false)),
         wrap(
             3,

@@ -89,7 +89,10 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         return;
     };
     let now = i64::from(me.tick_count);
-    let about_to_spawn = now == spawner.spawn_item_after_ticks - TICKS_BEFORE_ABOUT_TO_SPAWN_SOUND;
+    let about_to_spawn = now
+        == spawner
+            .spawn_item_after_ticks
+            .wrapping_sub(TICKS_BEFORE_ABOUT_TO_SPAWN_SOUND);
     let due = now >= spawner.spawn_item_after_ticks;
     if !about_to_spawn && !due {
         return;

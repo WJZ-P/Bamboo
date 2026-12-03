@@ -898,13 +898,8 @@ impl StewEffect {
     }
 }
 
-/// authlib 的 `Property`。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Property {
-    pub name: String,
-    pub value: String,
-    pub signature: Option<String>,
-}
+/// 账号档案上的属性。A property of an account profile.
+pub use mc_bamboo_core::profile::Property;
 
 /// 官方 `ByteBufCodecs.GAME_PROFILE_PROPERTIES` 的上限。
 const MAX_PROPERTIES: usize = 16;

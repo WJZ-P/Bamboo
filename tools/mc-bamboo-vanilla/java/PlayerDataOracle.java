@@ -61,6 +61,8 @@ import net.minecraft.world.ItemStackWithSlot;
 import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.entity.EntityEquipment;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.level.DataPackConfig;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -636,6 +638,8 @@ public final class PlayerDataOracle {
             tag.putFloat("AbsorptionAmount", input.getFloatOr("AbsorptionAmount", 0.0F));
             tag.putBoolean("FallFlying", input.getBooleanOr("FallFlying", false));
             putCodec(tag, "Inventory", ItemStackWithSlot.CODEC.listOf(), inventoryOf(input, "Inventory"));
+            input.read("equipment", EntityEquipment.CODEC)
+                    .ifPresent(worn -> putCodec(tag, "equipment", EntityEquipment.CODEC, worn));
             tag.putInt("SelectedItemSlot", input.getIntOr("SelectedItemSlot", 0));
             tag.putShort("SleepTimer", (short) input.getShortOr("SleepTimer", (short) 0));
             tag.putFloat("XpP", input.getFloatOr("XpP", 0.0F));
@@ -760,6 +764,14 @@ public final class PlayerDataOracle {
                 inventory.add(slotTag(element.getAsJsonObject()));
             }
             tag.put("Inventory", inventory);
+            EntityEquipment worn = new EntityEquipment();
+            for (EquipmentSlot slot : List.of(EquipmentSlot.BODY, EquipmentSlot.SADDLE)) {
+                if (spec.has(slot.getSerializedName())) {
+                    worn.set(slot, new ItemStack(net.minecraft.world.item.Item.byId(
+                            spec.get(slot.getSerializedName()).getAsInt())));
+                }
+            }
+            if (!worn.isEmpty()) putCodec(tag, "equipment", EntityEquipment.CODEC, worn);
             tag.putInt("SelectedItemSlot", spec.get("selected_item_slot").getAsInt());
             tag.putShort("SleepTimer", (short) spec.get("sleep_timer").getAsInt());
             tag.putFloat("XpP", spec.get("xp_p").getAsFloat());

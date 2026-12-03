@@ -104,20 +104,13 @@ fn run_around_like_crazy() -> Goal {
     }
 }
 
-/// 按官方 `addGoal` 的调用顺序建目标表；`FloatGoal` 的构造函数顺手打开导航的浮水。
-///
-/// 羊驼的商队目标还是不取数的占位（见 README 已知限制）。
-///
-/// Build the table in vanilla `addGoal` order; `FloatGoal` also turns on floating.
-/// The llama caravan goal stays a draw-free placeholder (see the README known
-/// limitations).
 pub(in crate::entity::mob) fn goals(kind: MobType, navigation: &mut Navigation) -> GoalSelector {
     navigation.flags.can_float = true;
     if kind == MobType::Llama {
         return selector(vec![
             wrap(0, Goal::Float),
             wrap(1, run_around_like_crazy()),
-            wrap(2, Goal::Unavailable("LlamaFollowCaravanGoal")),
+            wrap(2, Goal::LlamaCaravan(Default::default())),
             wrap(
                 3,
                 Goal::RangedAttack {

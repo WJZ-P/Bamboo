@@ -937,6 +937,11 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 当前活动方块可推动的玩家。 / Players available to the active block.
+    fn push_players(&mut self) -> Option<&mut dyn crate::world::block_push::PushPlayers> {
+        None
+    }
+
     /// 世界外返回 `void_air`。
     fn block_state(&self, pos: BlockPos) -> BlockState;
 
@@ -2226,6 +2231,15 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// 获取前方碰撞盒内的装备目标。
+    /// Equipment candidates intersecting the front cell.
+    fn dispenser_targets_in(&self, bounds: Aabb) -> Vec<EquipTarget> {
+        self.dispenser_targets()
+            .into_iter()
+            .filter(|target| target.bounds.intersects(bounds))
+            .collect()
+    }
+
     /// `LivingEntity.setItemSlot`。写不进这一格时返回 `None`。
     ///
     /// 返回值是玩家物品栏菜单槽，调用方用它发 `container_set_slot`。不是玩家时可以是任意非空值。
@@ -3337,6 +3351,8 @@ pub enum Effect {
         pos: BlockPos,
         data: Box<mc_bamboo_nbt::Tag>,
     },
+    /// 动能武器使玩家离开载具。 / Dismount a player struck by a kinetic weapon.
+    SpearDismountPlayer { target: EntityUid },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
     /// `LivingEntity.take(item, amount)`：生物捡起掉落物，发给跟踪这件掉落物的玩家
@@ -3724,6 +3740,7 @@ pub enum Effect {
         ///
         /// The victim's entity type registry id.
         victim: i32,
+        victim_position: mc_bamboo_core::Vec3,
         victim_uuid: [u8; 16],
         /// 致命一击，`PLAYER_KILLED_ENTITY` 的 `killing_blow` 谓词读它。
         ///
