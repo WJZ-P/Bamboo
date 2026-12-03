@@ -1947,6 +1947,16 @@ impl Level for RegionLevel<'_> {
         farm_loot::entity_loot_drops(self, request)
     }
 
+    fn merchant_offers(
+        &mut self,
+        request: &mc_bamboo_blocks::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        Some(crate::merchant::generate_offers(
+            request,
+            self.loot_sequences,
+        ))
+    }
+
     fn is_halloween(&self) -> bool {
         use chrono::Datelike;
         let date = chrono::Local::now().date_naive();

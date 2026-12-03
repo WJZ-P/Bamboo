@@ -2902,6 +2902,15 @@ impl Level for Recording<'_> {
         self.level.entity_loot_drops(request)
     }
 
+    fn merchant_offers(
+        &mut self,
+        request: &crate::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        self.note_entities(45);
+        self.uncacheable(Uncacheable::Random);
+        self.level.merchant_offers(request)
+    }
+
     fn player_views(&self) -> Vec<crate::entity::ctx::PlayerView> {
         self.note_entities(18);
         self.level.player_views()

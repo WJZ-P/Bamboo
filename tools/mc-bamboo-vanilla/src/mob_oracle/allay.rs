@@ -42,6 +42,10 @@ struct AllayFrame {
     player_held: i32,
     allays: i32,
     items: i32,
+    /// 这一刻新扔出的掉落物的拾取延迟（`BehaviorUtils.throwItem` 是 10）。
+    /// Pickup delays of the items thrown this tick (`BehaviorUtils.throwItem` sets 10).
+    #[serde(default)]
+    thrown_delays: Vec<i32>,
     mob_seed: i64,
     #[allow(dead_code, reason = "场景起始种子只用于官方一侧的夹具说明")]
     level_seed: i64,
@@ -399,12 +403,31 @@ impl Report {
             // 并且当场丢弃：官方假世界的 `addFreshEntity` 只进 `spawned` 不进 `tracked`，
             // 所以它们不参与 tick、传感器也看不到；`count_items` / `count_allays` 也不数。
             let fresh_spawned = level.entities.take_spawn_snapshots();
+            let mut thrown_delays = Vec::new();
             if !fresh_spawned.is_empty() {
                 let mut world = World::new(&mut level, &mut ticks);
                 for fresh in &fresh_spawned {
                     spawned.insert(fresh.uid);
-                    world.with_entity_mut(fresh.uid, &mut |entity| entity.discard());
+                    world.with_entity_mut(fresh.uid, &mut |entity| {
+                        if let Some(item) = entity.ground() {
+                            thrown_delays.push(item.pickup_delay);
+                        }
+                        entity.discard();
+                    });
                 }
+            }
+            if thrown_delays != expected.thrown_delays {
+                // 改坏自检 `allay_throw_no_delay` 的不一致按改坏名打头。
+                // Under `allay_throw_no_delay` the mismatch is labelled with the break name.
+                let prefix = if broken.as_deref() == Some("allay_throw_no_delay") {
+                    "allay_throw_no_delay: "
+                } else {
+                    ""
+                };
+                self.mismatch(format!(
+                    "{prefix}{label} tick {tick} thrown pickup delays: official {:?}, bamboo {thrown_delays:?}",
+                    expected.thrown_delays
+                ));
             }
             if case.has_player {
                 level.players = vec![player_view(case.first_id + 1, player_main_hand)];
