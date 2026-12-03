@@ -5,10 +5,10 @@
 //! collar dyeing and breeding colour mix, crouching / sprinting poses, hunting rabbits
 //! and baby turtles on land, and lie-on-block / sit-on-block goals.
 
-use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::{
     blocks, entity_types,
-    registries::{SYNCED_REGISTRIES, attribute},
+    registries::{SYNCED_REGISTRIES, attribute, entity_type},
     tags::{block_tags, item_tags},
 };
 use mc_bamboo_nbt::Tag;
@@ -29,11 +29,11 @@ use super::{
 use crate::{
     InteractionResult,
     entity::{
-        Entity, EntityUid,
-        ctx::{BlockView, EntityCtx},
+        Entity, EntityUid, KindPublic,
+        ctx::{BlockView, Command, EntityCtx, PlayerView},
     },
     random::RandomSource,
-    state::{BED_PART, BedPart, LIT, item_is_tagged},
+    state::{BED_PART, BedPart, HORIZONTAL_FACING, LIT, item_is_tagged},
 };
 
 /// `Cat.DEFAULT_COLLAR_COLOR`：红色。
@@ -270,6 +270,17 @@ pub(super) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
     living::make_sound(me, mob, name);
 }
 
+/// `Cat.hiss`：`makeSound(hiss)`，音高照常取自己的随机数（静音也取）。
+///
+/// `Cat.hiss`: `makeSound(hiss)`; the pitch draws from the cat's random even when silent.
+pub(crate) fn hiss(me: &mut Entity, mob: &mut Mob) {
+    if mob.mob_type != MobType::Cat {
+        return;
+    }
+    let name = sound(mob, Sound::Hiss);
+    living::make_sound(me, mob, name);
+}
+
 /// `Cat.playEatingSound`：音量 1、音高 1，不取随机数。
 ///
 /// `Cat.playEatingSound`: volume 1, pitch 1, no random draw.
@@ -437,6 +448,18 @@ pub enum CatGoal {
         kind: CatTarget,
         found: Option<EntityUid>,
     },
+    /// `CatRelaxOnOwnerGoal`：主人睡着时走到床尾趴下；主人醒来时可能送一件清晨礼物。
+    ///
+    /// `CatRelaxOnOwnerGoal`: walk to the foot of the sleeping owner's bed and lie down;
+    /// the owner waking up may bring a morning gift.
+    RelaxOnOwner {
+        /// `ownerPlayer`：`canUse` 找到的主人。
+        owner: Option<EntityUid>,
+        /// `goalPos`：床头朝向反过来那一格（床尾）。
+        goal_pos: Option<BlockPos>,
+        /// `onBedTicks`。
+        on_bed_ticks: i32,
+    },
 }
 
 impl CatGoal {
@@ -445,6 +468,7 @@ impl CatGoal {
             Self::Tempt { .. } => &[Flag::Move, Flag::Look],
             Self::LieOnBlock(_) | Self::SitOnBlock(_) => &[Flag::Jump, Flag::Move],
             Self::NonTameTarget { .. } => &[Flag::Target],
+            Self::RelaxOnOwner { .. } => &[],
         }
     }
 
@@ -454,6 +478,7 @@ impl CatGoal {
             Self::LieOnBlock(_) => "CatLieOnBlockGoal",
             Self::SitOnBlock(_) => "CatSitOnBlockGoal",
             Self::NonTameTarget { .. } => "NonTameRandomTargetGoal",
+            Self::RelaxOnOwner { .. } => "CatRelaxOnOwnerGoal",
         }
     }
 
@@ -509,6 +534,9 @@ impl CatGoal {
                 *found = find_cat_prey(me, mob, ctx, *kind);
                 found.is_some()
             }
+            Self::RelaxOnOwner {
+                owner, goal_pos, ..
+            } => relax_can_use(me, mob, ctx.blocks(), owner, goal_pos),
         }
     }
 
@@ -572,6 +600,14 @@ impl CatGoal {
                 };
                 cat_prey_valid(me, mob, ctx, uid, *kind)
             }
+            Self::RelaxOnOwner {
+                owner, goal_pos, ..
+            } => {
+                mob.tame.is_tame()
+                    && !mob.tame.ordered_to_sit
+                    && owner.is_some_and(|uid| ctx.blocks().player_sleep(uid).sleeping)
+                    && goal_pos.is_some_and(|pos| !space_is_occupied(me, ctx, pos))
+            }
         }
     }
 
@@ -592,10 +628,16 @@ impl CatGoal {
             Self::NonTameTarget { found, .. } => {
                 mob.target = *found;
             }
+            Self::RelaxOnOwner { goal_pos, .. } => {
+                if let Some(pos) = *goal_pos {
+                    mob.tame.set_in_sitting_pose(false);
+                    move_to_goal_pos(me, mob, ctx.blocks(), pos);
+                }
+            }
         }
     }
 
-    pub(super) fn stop(&mut self, mob: &mut Mob) {
+    pub(super) fn stop(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         match self {
             Self::Tempt {
                 player, calm_down, ..
@@ -612,6 +654,31 @@ impl CatGoal {
             }
             Self::NonTameTarget { .. } => {
                 mob.target = None;
+            }
+            Self::RelaxOnOwner {
+                owner,
+                on_bed_ticks,
+                ..
+            } => {
+                mob.cat.lying = false;
+                // `ownerPlayer.getSleepTimer() >= 100 && level.random.nextFloat() < 礼物概率`：
+                // 计数不够时不取世界随机数。
+                // The level random is only drawn once the sleep timer reaches 100.
+                let timer = owner.map_or(0, |uid| ctx.blocks().player_sleep(uid).timer);
+                if timer >= 100 {
+                    let view = ctx.blocks();
+                    let roll = view.level_random_float();
+                    let chance = crate::sky::cat_waking_up_gift_chance_in(
+                        view.dimension(),
+                        view.clock_ticks(),
+                    );
+                    if roll < chance {
+                        give_morning_gift(me, mob, ctx);
+                    }
+                }
+                *on_bed_ticks = 0;
+                mob.cat.relax_state_one = false;
+                mob.navigation.stop();
             }
         }
     }
@@ -669,8 +736,244 @@ impl CatGoal {
                 mob.tame.set_in_sitting_pose(move_to.reached_target);
             }
             Self::NonTameTarget { .. } => {}
+            Self::RelaxOnOwner {
+                owner,
+                goal_pos,
+                on_bed_ticks,
+            } => {
+                let (Some(uid), Some(pos)) = (*owner, *goal_pos) else {
+                    return;
+                };
+                mob.tame.set_in_sitting_pose(false);
+                move_to_goal_pos(me, mob, ctx.blocks(), pos);
+                // 主人离开了本岛：官方的 `ownerPlayer` 还留着旧位置，这里按离得远处理。
+                // The owner left this island; vanilla keeps the stale player, here it
+                // counts as far away.
+                let found = ctx.blocks().player_by_uid(uid);
+                if let Some(player) = found
+                    && me.position.distance_to_sqr(player.position) < 2.5
+                {
+                    *on_bed_ticks += 1;
+                    if *on_bed_ticks > reduced_tick_delay(16) {
+                        mob.cat.lying = true;
+                        mob.cat.relax_state_one = false;
+                    } else {
+                        look_at_player(me, mob, &player, 45.0);
+                        mob.cat.relax_state_one = true;
+                    }
+                } else {
+                    mob.cat.lying = false;
+                }
+            }
         }
     }
+}
+
+/// `CatRelaxOnOwnerGoal.canUse`。`owner` / `goal_pos` 按官方的顺序在中途写下。
+///
+/// `CatRelaxOnOwnerGoal.canUse`; `owner` and `goal_pos` are written part way, as vanilla does.
+fn relax_can_use(
+    me: &Entity,
+    mob: &Mob,
+    view: &dyn BlockView,
+    owner: &mut Option<EntityUid>,
+    goal_pos: &mut Option<BlockPos>,
+) -> bool {
+    if !mob.tame.is_tame() || mob.tame.ordered_to_sit {
+        return false;
+    }
+    let Some(player) = tame::owner(mob, view) else {
+        return false;
+    };
+    *owner = Some(player.uid);
+    if !view.player_sleep(player.uid).sleeping {
+        return false;
+    }
+    if me.position.distance_to_sqr(player.position) > 100.0 {
+        return false;
+    }
+    let pos = BlockPos::containing(player.position);
+    let state = view.block_state(pos);
+    if !state.is_tagged(block_tags::CATS_CAN_LIE_ON) {
+        return false;
+    }
+    // `getOptionalValue(BedBlock.FACING).map(dir -> pos.relative(dir.getOpposite()))`。
+    let foot = state
+        .try_get(HORIZONTAL_FACING)
+        .map_or(pos, |facing| pos.relative(facing.opposite()));
+    *goal_pos = Some(foot);
+    true
+}
+
+/// `spaceIsOccupied`：`goalPos` 外扩 2 格里别的猫正趴着或处在过渡姿势。
+///
+/// `spaceIsOccupied`: another cat within 2 blocks of `goalPos` is lying or relaxing.
+fn space_is_occupied(me: &Entity, ctx: &dyn EntityCtx, goal_pos: BlockPos) -> bool {
+    let area = mc_bamboo_core::Aabb::new(
+        f64::from(goal_pos.x),
+        f64::from(goal_pos.y),
+        f64::from(goal_pos.z),
+        f64::from(goal_pos.x) + 1.0,
+        f64::from(goal_pos.y) + 1.0,
+        f64::from(goal_pos.z) + 1.0,
+    )
+    .inflate(2.0, 2.0, 2.0);
+    let mut occupied = false;
+    ctx.for_each_other_of_types_in(area, &[entity_type::CAT], &mut |other| {
+        if occupied || other.uid == me.id {
+            return;
+        }
+        if let KindPublic::Mob(public) = &other.kind
+            && public.mob_type == MobType::Cat
+            && (public.cat.lying || public.cat.relax_state_one)
+        {
+            occupied = true;
+        }
+    });
+    occupied
+}
+
+/// `getNavigation().moveTo(goalPos.getX(), goalPos.getY(), goalPos.getZ(), 1.1F)`。
+fn move_to_goal_pos(me: &Entity, mob: &mut Mob, view: &dyn BlockView, pos: BlockPos) {
+    let nav = living::nav_mob(me, mob, view);
+    mob.navigation.move_to(
+        view,
+        &nav,
+        Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)),
+        f64::from(RELAX_SPEED),
+    );
+}
+
+/// `CatRelaxOnOwnerGoal` 的走路速度 `1.1F`。
+const RELAX_SPEED: f32 = 1.1;
+
+/// `Mob.lookAt(player, max, max)`：直接改朝向和俯仰，每次最多转 `max` 度。
+///
+/// `Mob.lookAt(player, max, max)`: turn the facing and pitch directly, at most `max`
+/// degrees each.
+fn look_at_player(me: &mut Entity, mob: &mut Mob, player: &PlayerView, max: f32) {
+    let dx = player.position.x - me.position.x;
+    let dz = player.position.z - me.position.z;
+    let dy = player.eye_y() - living::eye_y(me, mob);
+    let horizontal = (dx * dx + dz * dz).sqrt();
+    let yaw = (mth::atan2(dz, dx) * 57.295_776_367_187_5) as f32 - 90.0;
+    let pitch = -(mth::atan2(dy, horizontal) * 57.295_776_367_187_5) as f32;
+    mob.x_rot = super::control::rotate_towards(mob.x_rot, pitch, max);
+    me.y_rot = super::control::rotate_towards(me.y_rot, yaw, max);
+}
+
+/// `CatRelaxOnOwnerGoal.giveMorningGift`：先在（拴绳持有者或自己）脚下 ±5 / ±2 / ±5 里
+/// `randomTeleport`，再按 `gameplay/cat_morning_gift` 在身前一格放下礼物。
+///
+/// `CatRelaxOnOwnerGoal.giveMorningGift`: `randomTeleport` within ±5 / ±2 / ±5 of the
+/// leash holder (or the cat), then drop `gameplay/cat_morning_gift` one block ahead.
+fn give_morning_gift(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    let holder = super::leash::leash_holder(mob).and_then(|uid| {
+        ctx.other(uid).map(|other| other.position).or_else(|| {
+            ctx.blocks()
+                .player_by_uid(uid)
+                .map(|player| player.position)
+        })
+    });
+    let base = holder.map_or_else(|| me.block_position(), BlockPos::containing);
+    let x = base.x + me.random.next_int_bounded(11) - 5;
+    let y = base.y + me.random.next_int_bounded(5) - 2;
+    let z = base.z + me.random.next_int_bounded(11) - 5;
+    random_teleport(
+        me,
+        mob,
+        ctx.blocks(),
+        Vec3::new(f64::from(x), f64::from(y), f64::from(z)),
+        block_tags::CAT_DOES_NOT_TELEPORT_TO,
+    );
+    let pos = me.block_position();
+    let angle = f64::from(mob.y_body_rot * 0.017_453_292_f32);
+    let at = Vec3::new(
+        f64::from(pos.x) - f64::from(mth::sin(angle)),
+        f64::from(pos.y),
+        f64::from(pos.z) + f64::from(mth::cos(angle)),
+    );
+    let request = super::EntityLootRequest::new(MORNING_GIFT, me, mob, None);
+    ctx.emit(Command::DropGiftAt { request, at }, me);
+}
+
+/// `BuiltInLootTables.CAT_MORNING_GIFT`。
+const MORNING_GIFT: &str = "minecraft:gameplay/cat_morning_gift";
+
+/// `LivingEntity.randomTeleport(x, y, z, false, avoid)`：从目标格往下找第一块
+/// `#entities_can_teleport_to`，那一层能站（没有碰撞、没有液体、碰撞盒里没有 `avoid`）
+/// 就 `teleportTo` 并停下导航。不广播传送事件。
+///
+/// `LivingEntity.randomTeleport(x, y, z, false, avoid)`: walk down from the target to the
+/// first `#entities_can_teleport_to` block; if that level is clear (no collision, no
+/// liquid, no `avoid` block in the box) `teleportTo` there and stop navigating. No
+/// teleport event is broadcast.
+fn random_teleport(
+    me: &mut Entity,
+    mob: &mut Mob,
+    view: &dyn BlockView,
+    wanted: Vec3,
+    avoid: mc_bamboo_data::BlockTag,
+) -> bool {
+    let clamped = view.world_border().clamp_vec3(wanted);
+    let mut pos = BlockPos::containing(clamped);
+    if !view.is_loaded(pos) {
+        return false;
+    }
+    let mut y = wanted.y;
+    while pos.y > view.min_y() {
+        pos.y -= 1;
+        let floor = view.block_state(pos);
+        if floor.is_tagged(block_tags::ENTITIES_CAN_TELEPORT_TO) {
+            if floor.is_tagged(avoid) {
+                return false;
+            }
+            let destination = Vec3::new(clamped.x, y, clamped.z);
+            let bounds = me.make_bounding_box_at(destination);
+            if !view
+                .block_collisions(bounds, crate::shape::CollisionContext::Empty)
+                .is_empty()
+            {
+                return false;
+            }
+            // `containsAnyLiquid` 和 `findBlocksIn(..).filterState(avoid)` 都按
+            // `BlockPos.containing(min)` 到 `containing(max)`（含）扫。
+            // Both `containsAnyLiquid` and `findBlocksIn(..).filterState(avoid)` scan
+            // `BlockPos.containing(min)` to `containing(max)`, inclusive.
+            let min = BlockPos::containing(Vec3::new(bounds.min_x, bounds.min_y, bounds.min_z));
+            let max = BlockPos::containing(Vec3::new(bounds.max_x, bounds.max_y, bounds.max_z));
+            for cy in min.y..=max.y {
+                for cz in min.z..=max.z {
+                    for cx in min.x..=max.x {
+                        let cell = BlockPos::new(cx, cy, cz);
+                        if !view.fluid_state(cell).is_empty() {
+                            return false;
+                        }
+                    }
+                }
+            }
+            for cy in min.y..=max.y {
+                for cz in min.z..=max.z {
+                    for cx in min.x..=max.x {
+                        if view.block_state(BlockPos::new(cx, cy, cz)).is_tagged(avoid) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            // `teleportTo` → `snapTo(x, y, z, yRot, xRot)`：位置和上一刻的位置、朝向一起设。
+            // `teleportTo` → `snapTo(x, y, z, yRot, xRot)`: sets the position together with
+            // the previous position and rotations.
+            me.position = destination;
+            me.old_position = destination;
+            mob.y_rot_o = me.y_rot;
+            mob.x_rot_o = mob.x_rot;
+            mob.navigation.stop();
+            return true;
+        }
+        y -= 1.0;
+    }
+    false
 }
 
 fn is_valid_lie_target(view: &dyn BlockView, pos: BlockPos) -> bool {
@@ -775,7 +1078,14 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
             },
         ),
         wrap(2, Goal::Tame(TameGoal::Sit)),
-        wrap(3, Goal::Unavailable("CatRelaxOnOwnerGoal")),
+        wrap(
+            3,
+            Goal::Cat(CatGoal::RelaxOnOwner {
+                owner: None,
+                goal_pos: None,
+                on_bed_ticks: 0,
+            }),
+        ),
         wrap(
             4,
             Goal::Cat(CatGoal::Tempt {

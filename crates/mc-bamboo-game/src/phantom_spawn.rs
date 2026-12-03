@@ -27,6 +27,11 @@ use crate::region::Region;
 /// `PhantomSpawner.tick(level, spawnEnemies)`: the three rules are re-checked by the
 /// block layer through [`SpawnerRules`].
 pub(crate) fn tick(region: &mut Region) {
+    // 官方只给主世界登记自定义刷怪器。
+    // Vanilla registers custom spawners for the overworld only.
+    if !crate::village_spawn::has_custom_spawners(region) {
+        return;
+    }
     let rules = region.global.block_rules;
     let spawn = SpawnerRules {
         spawn_mobs: rules.spawn_mobs,

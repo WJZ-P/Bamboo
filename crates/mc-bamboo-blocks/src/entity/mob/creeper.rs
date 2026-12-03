@@ -16,6 +16,7 @@ use mc_bamboo_nbt::Tag;
 use super::{
     Mob, MobEvent, MobType,
     attributes::{Attributes, Modifier, Operation},
+    avoid::{AvoidClass, AvoidEntity},
     goals::{Goal, GoalSelector, TargetType, WrappedGoal},
     interact::{MobInteractRequest, MobInteraction},
     living,
@@ -92,12 +93,10 @@ fn wrap(priority: i32, goal: Goal) -> WrappedGoal {
     }
 }
 
-/// `Creeper.registerGoals` 的 `goalSelector`，按注册顺序。躲豹猫和躲猫两项保留注册位：
-/// 这两种实体还没有，`AvoidEntityGoal.canUse` 找不到对象时本来也不取随机数。
+/// `Creeper.registerGoals` 的 `goalSelector`，按注册顺序：优先级 3 先躲豹猫、再躲猫。
 ///
-/// The `goalSelector` half of `Creeper.registerGoals`, in registration order. The two
-/// avoid goals keep their slots: without ocelots and cats `AvoidEntityGoal.canUse`
-/// finds nothing and draws no random numbers either.
+/// The `goalSelector` half of `Creeper.registerGoals`, in registration order: at
+/// priority 3 it avoids ocelots, then cats.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     // `FloatGoal` 的构造函数打开导航的浮水。
     // The `FloatGoal` constructor enables floating on the navigation.
@@ -105,8 +104,14 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     GoalSelector::from_goals(vec![
         wrap(1, Goal::Float),
         wrap(2, Goal::Swell { target: None }),
-        wrap(3, Goal::Unavailable("AvoidEntityGoal")),
-        wrap(3, Goal::Unavailable("AvoidEntityGoal")),
+        wrap(
+            3,
+            Goal::Avoid(AvoidEntity::new(AvoidClass::Ocelot, 6.0, 1.0, 1.2)),
+        ),
+        wrap(
+            3,
+            Goal::Avoid(AvoidEntity::new(AvoidClass::Cat, 6.0, 1.0, 1.2)),
+        ),
         wrap(4, Goal::melee(1.0, false)),
         wrap(
             5,

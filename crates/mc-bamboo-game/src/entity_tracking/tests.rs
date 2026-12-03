@@ -199,6 +199,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
     let (kind, state) = match kind % 3 {
         0 => (
             KindPublic::Item {
+                in_water: false,
                 stack: ItemStack::new(1, 1 + (kind % 5) as i32),
                 pickup_delay: 0,
                 age: 0,
@@ -209,6 +210,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
                 bob_offs: 0.0,
                 roll_velocity: false,
                 invulnerable_time: 0,
+                thrower: None,
             }),
         ),
         1 => (

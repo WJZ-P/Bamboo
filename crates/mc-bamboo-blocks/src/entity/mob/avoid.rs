@@ -66,6 +66,14 @@ pub enum AvoidClass {
     ///
     /// The zoglin the wandering trader avoids.
     Zoglin,
+    /// 苦力怕躲的豹猫（`AvoidEntityGoal(Ocelot.class, 6.0F, 1.0D, 1.2D)`）。
+    ///
+    /// The ocelot a creeper avoids (`AvoidEntityGoal(Ocelot.class, 6.0F, 1.0D, 1.2D)`).
+    Ocelot,
+    /// 苦力怕躲的猫（`AvoidEntityGoal(Cat.class, 6.0F, 1.0D, 1.2D)`）。
+    ///
+    /// The cat a creeper avoids (`AvoidEntityGoal(Cat.class, 6.0F, 1.0D, 1.2D)`).
+    Cat,
 }
 
 impl AvoidClass {
@@ -87,6 +95,8 @@ impl AvoidClass {
             Self::Vex => kind == MobType::Vex,
             Self::Illusioner => kind == MobType::Illusioner,
             Self::Zoglin => kind == MobType::Zoglin,
+            Self::Ocelot => kind == MobType::Ocelot,
+            Self::Cat => kind == MobType::Cat,
         }
     }
 }
