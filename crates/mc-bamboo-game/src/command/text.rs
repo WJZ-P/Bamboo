@@ -12,6 +12,8 @@
 //! Bamboo has no player save NBT, so an `nbt` `entity` source pointing at a player
 //! resolves to empty text, the official result when no value is found.
 
+pub(crate) mod display;
+
 use mc_bamboo_command::{ParsedCommand, Value, argument::entity::parse_entity, permission};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_nbt::{NbtPath, Tag};
@@ -259,14 +261,6 @@ fn nbt_text(
     entries: &[(String, Tag)],
     depth: u32,
 ) -> Component {
-    let Some(Tag::String(path)) = field(entries, "nbt") else {
-        return Component::text("");
-    };
-    let Ok(nbt_path) = NbtPath::parse(path) else {
-        return Component::text("");
-    };
-    let interpret = byte_flag(entries, "interpret");
-    let plain = byte_flag(entries, "plain");
     let separator = match field(entries, "separator") {
         Some(tag) => resolve(
             scoreboard,
@@ -283,32 +277,17 @@ fn nbt_text(
     };
 
     let roots = nbt_source_tags(region, source, entries);
-    let mut parts: Vec<Component> = Vec::new();
-    for root in &roots {
-        for matched in nbt_path.get(root) {
-            let part = if interpret {
-                // 官方把标签过 `ComponentSerialization.CODEC`（NbtOps）再 resolve；
-                // 解不开就丢掉这一项。
-                // Official parses the tag with `ComponentSerialization.CODEC` (NbtOps)
-                // then resolves it; an unparseable tag is dropped.
-                let Some(component) = checked_component(matched) else {
-                    continue;
-                };
-                resolve(
-                    scoreboard,
-                    region,
-                    source,
-                    target,
-                    target_uuid,
-                    component.tag(),
-                    depth + 1,
-                )
-            } else {
-                nbt_visitor::visit(matched, !plain)
-            };
-            parts.push(part);
-        }
-    }
+    let parts = nbt_parts(entries, &roots, |component| {
+        Some(resolve(
+            scoreboard,
+            region,
+            source,
+            target,
+            target_uuid,
+            component,
+            depth + 1,
+        ))
+    });
 
     // 官方 `reduce((left, right) -> left.append(sep).append(right))`，空流是空文本。
     // Official `reduce((left, right) -> left.append(sep).append(right))`; an empty
@@ -321,6 +300,35 @@ fn nbt_text(
         out = out.extra(part);
     }
     out
+}
+
+/// 按路径展开根标签，interpret 解码或解析失败时只跳过该匹配项。
+///
+/// Expand the path over the roots, skipping individual invalid interpreted components.
+fn nbt_parts(
+    entries: &[(String, Tag)],
+    roots: &[Tag],
+    mut resolve: impl FnMut(&Tag) -> Option<Component>,
+) -> Vec<Component> {
+    let Some(Tag::String(path)) = field(entries, "nbt") else {
+        return Vec::new();
+    };
+    let Ok(path) = NbtPath::parse(path) else {
+        return Vec::new();
+    };
+    let interpret = byte_flag(entries, "interpret");
+    let rich = !byte_flag(entries, "plain");
+    roots
+        .iter()
+        .flat_map(|root| path.get(root))
+        .filter_map(|matched| {
+            if interpret {
+                resolve(checked_component(matched)?.tag())
+            } else {
+                Some(nbt_visitor::visit(matched, rich))
+            }
+        })
+        .collect()
 }
 
 /// 官方 `DataSource.getData(source)` 的三种来源，返回每条根复合标签。

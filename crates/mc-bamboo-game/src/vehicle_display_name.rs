@@ -53,11 +53,7 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
         || Component::translate(format!("entity.{}", entity_type.replace(':', ".")), []),
         |tag| Component::trusted(without_click_actions(tag.clone())),
     );
-    let own = archive::entity::persistent_uuid(&public.kind);
-    let uuid = own.map_or_else(
-        || uuid::Uuid::from_u128(archive::entity_uuid(public.uid)),
-        uuid::Uuid::from_bytes,
-    );
+    let uuid = uuid::Uuid::from_bytes(archive::entity::public_uuid(public));
     Some(styled_with_uuid(scoreboard, uuid, entity_type, name))
 }
 
@@ -78,9 +74,7 @@ pub(crate) fn summoned(scoreboard: &Scoreboard, public: &EntityPublic) -> Compon
         || Component::translate(format!("entity.{}", name.replace(':', ".")), []),
         |tag| Component::trusted(without_click_actions(tag.clone())),
     );
-    let uuid = archive::entity::persistent_uuid(&public.kind)
-        .map(uuid::Uuid::from_bytes)
-        .unwrap_or_else(|| uuid::Uuid::from_u128(archive::entity_uuid(public.uid)));
+    let uuid = uuid::Uuid::from_bytes(archive::entity::public_uuid(public));
     styled_with_uuid(scoreboard, uuid, name, display)
 }
 
@@ -123,7 +117,7 @@ pub(crate) fn styled(
 /// [`styled`]，UUID 由调用方给。
 ///
 /// [`styled`] with the UUID supplied by the caller.
-fn styled_with_uuid(
+pub(crate) fn styled_with_uuid(
     scoreboard: &Scoreboard,
     uuid: uuid::Uuid,
     entity_type: &str,

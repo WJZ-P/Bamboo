@@ -280,14 +280,49 @@ fn prepare_summoned_mob(
     Ok(entity)
 }
 
+/// 已完成构造和 UUID 检查、尚未加入世界的召唤树。
+/// A constructed summon tree with validated identities, before world insertion.
+pub struct SummonTree {
+    root: EntityUid,
+    members: Vec<(Entity, bool)>,
+    displays: Vec<(usize, Vec3)>,
+}
+
+impl SummonTree {
+    /// 用各展示实体读档时的位置求值；解析后的文字随首次同步一起发出。
+    /// Resolve at each display's load position before its initial tracker snapshot.
+    pub fn resolve_displays(&mut self, mut resolve: impl FnMut(&mut crate::entity::EntityRow)) {
+        for &(index, load_pos) in &self.displays {
+            let entity = &mut self.members[index].0;
+            let mut row = entity.clone().split();
+            row.public.position = load_pos;
+            resolve(&mut row);
+            row.public.position = entity.position;
+            *entity = row.into_entity();
+        }
+    }
+
+    /// 按根优先的顺序把整棵树加入世界。
+    /// Insert the tree into the world in root-first order.
+    pub fn add(self, world: &mut World) -> EntityUid {
+        for (entity, fresh) in self.members {
+            if fresh && !entity.removed {
+                world.add_prepared_entity(entity);
+            }
+        }
+        world.finish_jockeys(self.root);
+        self.root
+    }
+}
+
 /// 命令召唤树。所有可挂载的成员先构造、定位、检查 UUID，再一起加入世界。
 /// Build and position supported passengers and check their identities before adding the tree.
-pub fn summon_entity(
+pub fn prepare_summon(
     world: &mut World,
     name: &str,
     pos: Vec3,
     nbt: Option<&Tag>,
-) -> Result<EntityUid, SummonError> {
+) -> Result<SummonTree, SummonError> {
     use crate::archive::{
         entity::{passenger_uids_mut, prepare_nonmob},
         tag,
@@ -303,6 +338,7 @@ pub fn summon_entity(
     let empty = Tag::Compound(Vec::new());
     let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty))];
     let mut built: Vec<(Entity, bool)> = Vec::new();
+    let mut displays = Vec::new();
     let mut identities = std::collections::HashSet::new();
     while let Some((parent, name, input)) = pending.pop() {
         let name = if name.contains(':') {
@@ -358,6 +394,14 @@ pub fn summon_entity(
                 }
             }
         }
+        if let Some(decor) = entity.decor_data()
+            && matches!(&decor.kind, crate::entity::decor::DecorKind::Text { text, .. } if text.needs_resolution)
+        {
+            displays.push((
+                built.len(),
+                crate::archive::entity::saved_position(input).unwrap_or_default(),
+            ));
+        }
         built.push((entity, fresh));
     }
     if !identities.is_empty()
@@ -377,13 +421,11 @@ pub fn summon_entity(
         .ok_or_else(|| SummonError::Failed(name.to_owned()))?
         .0
         .id;
-    for (entity, fresh) in built {
-        if fresh && !entity.removed {
-            world.add_prepared_entity(entity);
-        }
-    }
-    world.finish_jockeys(root);
-    Ok(root)
+    Ok(SummonTree {
+        root,
+        members: built,
+        displays,
+    })
 }
 
 /// `SpawnEggItem.useOn` 走到 `EntityType.spawn(level, stack, player, pos, SPAWN_ITEM_USE,

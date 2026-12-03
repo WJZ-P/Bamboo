@@ -544,6 +544,14 @@ public final class EntityOracle {
                 + "transformation:{translation:[-0.5f,0.0f,-0.5f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
                 + "scale:[1.0f,1.0f,1.0f],right_rotation:[0.0f,0.0f,0.0f,1.0f]},shadow_radius:0.25f}",
             "{block_state:{Name:\"minecraft:air\"},billboard:\"vertical\"}"},
+        {"block_display_matrix", "minecraft:block_display",
+            "{UUID:[I;1,2,4,3],block_state:{id:\"minecraft:stone\"},"
+                + "transformation:[0.8f,-0.6f,0.3f,1.5f,0.6f,0.8f,-0.2f,2.0f,0.1f,0.4f,1.7f,-3.0f,0.0f,0.0f,0.0f,2.0f]}",
+            "{transformation:[1.0f,2.0f,3.0f,0.5f,-2.0f,0.5f,1.0f,0.25f,0.0f,1.0f,-1.0f,4.0f,0.0f,0.0f,0.0f,1.0f]}"},
+        {"item_display_flat_matrix", "minecraft:item_display",
+            "{UUID:[I;1,2,5,3],item:{id:\"minecraft:apple\",count:1},"
+                + "transformation:[0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,1.0f,0.0f,0.0f,2.0f,0.0f,0.0f,0.0f,0.0f,0.0f,1.0f]}",
+            "{transformation:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}"},
         {"block_display_legacy_state", "minecraft:block_display",
             "{UUID:[I;1,2,4,2],block_state:{Name:\"minecraft:stone\"},brightness:{block:16,sky:3}}", ""},
         {"item_display", "minecraft:item_display",

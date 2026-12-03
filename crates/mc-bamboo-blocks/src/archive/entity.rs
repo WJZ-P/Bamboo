@@ -42,7 +42,14 @@ pub fn entity_uuid(id: i32) -> u128 {
 /// The UUID in a row's public data: `read_mob` loads the saved `UUID` into
 /// `MobPublic.uuid`, which `RootVehicle/Attach` matches on rejoin.
 pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
-    persistent_uuid(&row.public.kind).unwrap_or_else(|| entity_uuid(row.public.uid).to_be_bytes())
+    public_uuid(&row.public)
+}
+
+/// 实体在存档和记分板上使用的 UUID。
+///
+/// The UUID used by entity saves and score holders.
+pub fn public_uuid(public: &crate::entity::EntityPublic) -> [u8; 16] {
+    persistent_uuid(&public.kind).unwrap_or_else(|| entity_uuid(public.uid).to_be_bytes())
 }
 
 /// 公开视图中的持久 UUID。
@@ -195,6 +202,17 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     ) || base.is_some_and(|base| base.invulnerable);
     put(&mut out, "Invulnerable", Tag::Byte(i8::from(invulnerable)));
     put(&mut out, "PortalCooldown", Tag::Int(state.portal_cooldown));
+    // `invulnerable_time` 只在大于 0 时写；非生物实体里只有地上的物品记了它。
+    // `invulnerable_time` only when positive; among non-mobs only ground items keep it.
+    if let crate::entity::KindState::Item(item) = &state.kind
+        && item.invulnerable_time > 0
+    {
+        put(
+            &mut out,
+            "invulnerable_time",
+            Tag::Int(item.invulnerable_time),
+        );
+    }
     put(&mut out, "UUID", uuid_tag(&entity_uuid_of(row)));
     if let Some(base) = base {
         decor::write_base_optional(base, &mut out);
@@ -821,6 +839,33 @@ pub(crate) fn prepare_nonmob(
     Ok(Some(entity))
 }
 
+/// Entity.load 解码 Pos，并按水平与垂直世界坐标的上限截断。
+///
+/// Decode the saved position with the horizontal and vertical limits used by Entity.load.
+pub fn saved_position(tag: &Tag) -> Option<Vec3> {
+    let coords = tag::field(tag, "Pos")?;
+    let [x, y, z] = match coords {
+        Tag::List(values) => {
+            let [x, y, z] = values.as_slice() else {
+                return None;
+            };
+            let number = tag::java_f64;
+            [number(x).ok()?, number(y).ok()?, number(z).ok()?]
+        }
+        Tag::ByteArray(values) => <[_; 3]>::try_from(values.as_slice()).ok()?.map(f64::from),
+        Tag::IntArray(values) => <[_; 3]>::try_from(values.as_slice()).ok()?.map(f64::from),
+        Tag::LongArray(values) => <[_; 3]>::try_from(values.as_slice())
+            .ok()?
+            .map(|n| n as f64),
+        _ => return None,
+    };
+    Some(Vec3::new(
+        x.clamp(-3.000_051_2e7, 3.000_051_2e7),
+        y.clamp(-2.0e7, 2.0e7),
+        z.clamp(-3.000_051_2e7, 3.000_051_2e7),
+    ))
+}
+
 /// 官方 `EntityType.loadEntityRecursive` 的单实体版本（不含 `Passengers`）。
 ///
 /// 不认识的 `id` 返回 [`Ok(None)`]，由调用方整条原样保留。`uid` 只是占位：放进岛的
@@ -831,7 +876,12 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         Some(value) => value,
         None => return Ok(None),
     };
-    let position = vec3_value(tag, "Pos", [0.0; 3]);
+    let position = if id == "minecraft:text_display" {
+        let Vec3 { x, y, z } = saved_position(tag).unwrap_or_default();
+        [x, y, z]
+    } else {
+        vec3_value(tag, "Pos", [0.0; 3])
+    };
     let delta = vec3_value(tag, "Motion", [0.0; 3]);
     let rotation = tag::vec2(tag, "Rotation", [0.0; 2]);
     if let Some(row) = crate::entity::mob::nbt::read_mob(tag, id, uid)? {
@@ -1006,6 +1056,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         _ => None,
                     },
                     item_destroy_pending: false,
+                    invulnerable_time: tag::int_or(tag, "invulnerable_time", 0),
                 })
             }
             "minecraft:lightning_bolt" => EntityKind::LightningBolt(Box::default()),

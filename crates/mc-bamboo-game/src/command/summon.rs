@@ -4,7 +4,7 @@
 
 use mc_bamboo_blocks::{
     World,
-    entity::mob::spawn::{SummonError, summon_entity},
+    entity::mob::spawn::{SummonError, prepare_summon},
 };
 use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_core::Vec3;
@@ -71,7 +71,7 @@ pub(crate) fn summon_with_nbt(
 }
 
 fn summon(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     with_nbt: bool,
@@ -124,17 +124,27 @@ fn create(
     let (result, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        let result = summon_entity(&mut world, entity, position, nbt);
+        let result = prepare_summon(&mut world, entity, position, nbt);
         (result, world.into_effects())
     };
     interaction::send_effects(region, Some(id), &effects);
-    match result {
-        Ok(uid) => Ok(uid),
-        Err(SummonError::Peaceful) => Err(fail("commands.summon.failed.peaceful")),
-        Err(SummonError::InvalidPosition) => Err(fail("commands.summon.invalidPosition")),
-        Err(SummonError::Failed(_)) => Err(fail("commands.summon.failed")),
-        Err(SummonError::DuplicateUuid) => Err(fail("commands.summon.failed.uuid")),
-    }
+    let mut tree = result.map_err(|error| match error {
+        SummonError::Peaceful => fail("commands.summon.failed.peaceful"),
+        SummonError::InvalidPosition => fail("commands.summon.invalidPosition"),
+        SummonError::Failed(_) => fail("commands.summon.failed"),
+        SummonError::DuplicateUuid => fail("commands.summon.failed.uuid"),
+    })?;
+    tree.resolve_displays(|row| {
+        super::text::display::resolve(region, row, Tag::String(String::new()), region.dim, |pos| {
+            super::data_source::block_entity_tag(region, pos).ok()
+        });
+    });
+    let (mut level, ticks) = region.block_level();
+    let mut world = World::new(&mut level, ticks);
+    let uid = tree.add(&mut world);
+    let effects = world.into_effects();
+    interaction::send_effects(region, Some(id), &effects);
+    Ok(uid)
 }
 
 /// `SummonCommand.createEntity(..., true)`：生成并返回实体，不发命令成功反馈。

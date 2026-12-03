@@ -4734,7 +4734,10 @@ impl World {
         let island = self.islands.ensure(id, origin);
         self.master.host.of(id).take_posted(island.id, &mut posted);
         let mut replies = std::mem::take(&mut island.replies);
-        island.take_mail(&mut posted, &order, &mut replies);
+        let request = self
+            .islands
+            .take_mail(id, &mut posted, &order, &mut replies);
+        let island = self.islands.get_mut(id).expect("停放着的岛");
         // 区块刚交付进 region：照官方 `PrepareSpawnTask.tick` 当场完成
         // 挂着没落位的进服 / 重生，位置包排在客户端确认包之前。
         // Chunks just landed: like vanilla `PrepareSpawnTask.tick`, finish
@@ -4742,6 +4745,9 @@ impl World {
         crate::spawn_landing::finish_pending(&mut island.region);
         island.replies = replies;
         self.master.posted_scratch = posted;
+        if request {
+            self.run_or_hold(Box::new(Self::start_island_ticks));
+        }
     }
 
     /// 按官方 `stopServer` 顺序关服：先存玩家、再存区块（后续步骤接入 IO 线程后补），
@@ -5654,6 +5660,8 @@ mod island_split_bench;
 #[cfg(test)]
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
+#[cfg(test)]
+pub(crate) use island_split_tests::with_stack;
 #[cfg(test)]
 #[path = "world/tests/legacy_palette.rs"]
 mod legacy_palette;

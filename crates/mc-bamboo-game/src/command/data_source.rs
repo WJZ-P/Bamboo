@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mc_bamboo_blocks::{
-    archive::{read_entity, write_entity_tree},
+    archive::{read_entity, write_entity, write_entity_tree},
     entity::EntityRow,
 };
 use mc_bamboo_core::BlockPos;
@@ -175,11 +175,7 @@ pub(crate) fn write_in(
     source: &Source,
     tag: &Tag,
 ) -> Result<(), &'static str> {
-    let region = match source.entity {
-        Some(entity) if source.kind == Kind::Entity => world.holder_mut(entity),
-        _ => world.here_mut(),
-    };
-    write(global, region, source, tag)
+    write(global, world, source, tag)
 }
 
 /// 读写这个来源的那一份：实体看拿着它的，方块看当前维度。
@@ -249,7 +245,7 @@ fn read_with(
 /// 官方 `DataAccessor.setData()`：把整条复合标签写回去。
 pub(crate) fn write(
     global: &mut Global,
-    region: &mut Region,
+    world: &mut impl crate::command::command_world::Dims,
     source: &Source,
     tag: &Tag,
 ) -> Result<(), &'static str> {
@@ -267,26 +263,53 @@ pub(crate) fn write(
             // 官方 `EntityDataAccessor.setData` 对玩家抛 `commands.data.entity.invalid`。
             Target::Player(_) => Err("commands.data.entity.invalid"),
             Target::World(uid) => {
+                let target = Target::World(uid);
+                let region = world.holder(target);
                 let row = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
-                let rebuilt = read_entity(tag, uid)
+                let tag = keep_identity(tag, &row);
+                let previous = super::text::display::text(&row);
+                let mut rebuilt = read_entity(&tag, uid)
                     .map_err(|_| "command.failed")?
-                    .unwrap_or(row);
+                    .unwrap_or_else(|| row.clone());
+                if let Some(previous) = previous {
+                    let input = mc_bamboo_blocks::archive::field(&tag, "text");
+                    if input
+                        .and_then(mc_bamboo_protocol::components::text::checked_component)
+                        .is_none()
+                    {
+                        super::text::display::swap_text(&mut rebuilt, previous.clone());
+                    } else if super::text::display::needs_resolution(&rebuilt) {
+                        super::text::display::resolve(
+                            world,
+                            &mut rebuilt,
+                            previous.clone(),
+                            region.dim,
+                            |pos| block_entity_tag(region, pos).ok(),
+                        );
+                    }
+                }
+                let region = world.holder_mut(target);
                 let mut rebuilt = rebuilt.into_entity();
                 rebuilt.id = uid;
                 region.entities.with_mut(uid, |live| {
-                    // 坐垫上的玩家不在存档里：官方 `load` 不动乘客，这里也留着。
-                    // Seated players are not saved: vanilla `load` keeps passengers,
-                    // so keep them here too.
-                    let seated = match &live.kind {
-                        mc_bamboo_blocks::entity::EntityKind::Cushion(cushion) => {
-                            cushion.passengers.clone()
-                        }
-                        _ => Vec::new(),
-                    };
-                    let split = rebuilt.clone().split();
-                    *live = split.into_entity();
-                    if let mc_bamboo_blocks::entity::EntityKind::Cushion(cushion) = &mut live.kind {
-                        cushion.passengers = seated;
+                    // 官方 `Entity.load` 不碰骑乘关系：载具、乘客（含坐着的玩家）和上下车
+                    // 冷却都原样留着，存档里的 `Passengers` 也不读。
+                    // Vanilla `Entity.load` leaves riding alone: the vehicle, the
+                    // passengers (seated players included) and the boarding cooldown
+                    // stay, and the saved `Passengers` is not read.
+                    let vehicle = live.vehicle;
+                    let cooldown = live.boarding_cooldown;
+                    let passengers = live.kind.passengers_mut().map(std::mem::take);
+                    if let mc_bamboo_blocks::entity::EntityKind::Decor(before) = &live.kind
+                        && let Some(after) = rebuilt.decor_mut()
+                    {
+                        after.push_generation = before.push_generation;
+                    }
+                    *live = rebuilt;
+                    live.vehicle = vehicle;
+                    live.boarding_cooldown = cooldown;
+                    if let (Some(list), Some(slot)) = (passengers, live.kind.passengers_mut()) {
+                        *slot = list;
                     }
                 });
                 // 展示实体：官方 `readAdditionalSaveData` 每次都强制把插值开始置脏。
@@ -297,16 +320,36 @@ pub(crate) fn write(
                     .public_at(uid)
                     .map(|public| public.kind.clone())
                 {
-                    region.entity_tracking.force_interpolation_start(uid, &data);
+                    region.entity_tracking.force_reload_dirty(uid, &data);
                 }
                 Ok(())
             }
         },
         Kind::Block => {
             let pos = source.block.ok_or("command.failed")?;
-            block_entity_cell::set_data(region, pos, tag).map_err(cell_error)
+            block_entity_cell::set_data(world.here_mut(), pos, tag).map_err(cell_error)
         }
     }
+}
+
+/// 官方 `EntityDataAccessor.setData`：`Entity.load` 不读 `id`，读完再 `setUUID` 换回原来的
+/// UUID。这里把合并后的标签里这两项换成实体现在的值再读，种类和 UUID 都改不掉。
+///
+/// Vanilla `EntityDataAccessor.setData`: `Entity.load` ignores `id` and the UUID is
+/// restored with `setUUID` afterwards. Put the entity's current values of both
+/// into the merged tag before reading, so neither the type nor the UUID changes.
+fn keep_identity(tag: &Tag, row: &EntityRow) -> Tag {
+    let (Tag::Compound(entries), Ok(original)) = (tag, write_entity(row)) else {
+        return tag.clone();
+    };
+    let mut entries = entries.clone();
+    for key in ["id", "UUID"] {
+        entries.retain(|(name, _)| name != key);
+        if let Some(value) = mc_bamboo_blocks::archive::field(&original, key) {
+            entries.push((key.to_owned(), value.clone()));
+        }
+    }
+    Tag::Compound(entries)
 }
 
 fn entity_row(region: &Region, uid: i32) -> Option<EntityRow> {

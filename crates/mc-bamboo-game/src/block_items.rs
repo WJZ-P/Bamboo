@@ -412,9 +412,13 @@ fn update_tag(region: &Region, pos: BlockPos) -> Option<Tag> {
             })
             .collect::<Result<Vec<_>, _>>()
             .ok()?;
-        let align = crate::region::block_entity_cell::preserved(region, pos)
-            .and_then(|tag| mc_bamboo_storage::chunk_nbt::field(tag, "align_items_to_bottom"))
-            .is_some_and(|tag| matches!(tag, Tag::Byte(value) if *value != 0));
+        let align = crate::region::block_entity_cell::preserved(
+            region.chunks.chunk(pos.chunk()),
+            pos,
+            "minecraft:shelf",
+        )
+        .and_then(|tag| mc_bamboo_storage::chunk_nbt::field(tag, "align_items_to_bottom"))
+        .is_some_and(|tag| matches!(tag, Tag::Byte(value) if *value != 0));
         return Some(Tag::Compound(vec![
             ("Items".into(), Tag::List(items)),
             ("align_items_to_bottom".into(), Tag::Byte(i8::from(align))),
