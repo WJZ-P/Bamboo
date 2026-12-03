@@ -119,6 +119,14 @@ impl PistonMoving {
         self.progress_o = progress;
     }
 
+    fn movement_direction(&self) -> Direction {
+        if self.extending {
+            self.direction
+        } else {
+            self.direction.opposite()
+        }
+    }
+
     /// `getExtendedProgress`：伸长时从 -1 走到 0，缩回时从 1 走到 0。
     fn extended_progress(&self, progress: f32) -> f32 {
         if self.extending {
@@ -129,9 +137,13 @@ impl PistonMoving {
     }
 
     /// `getCollisionShape`：源活塞缩回时还有一段活塞头的形状。
-    ///
-    /// 官方的 `NOCLIP` 只在推实体时设置，这里没有实体，所以永远走普通分支。
     pub(super) fn collision_boxes(&self) -> Boxes {
+        self.collision_boxes_for(None)
+    }
+
+    /// 推实体期间，同向且还没走完的活塞只留下静止底座。
+    /// During a push, unfinished pistons moving in the same direction retain only the base.
+    pub fn collision_boxes_for(&self, noclip: Option<Direction>) -> Boxes {
         let mut boxes = Vec::new();
         if !self.extending
             && self.is_source_piston
@@ -141,6 +153,10 @@ impl PistonMoving {
             boxes.extend(
                 shape::collision_boxes(extended, self.pos, CollisionContext::Empty).into_owned(),
             );
+        }
+
+        if self.progress < 1.0 && noclip == Some(self.movement_direction()) {
+            return std::borrow::Cow::Owned(boxes);
         }
 
         let short = self.extending != (1.0 - self.progress < SHORT_THRESHOLD);
@@ -269,5 +285,29 @@ impl BlockEntity for PistonMoving {
             Tag::Byte(i8::from(self.is_source_piston)),
         );
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noclip_keeps_the_retracting_base_and_other_movement_directions() {
+        let pos = BlockPos::new(0, 64, 0);
+        let state = BlockState(blocks::PISTON).with(FACING, Direction::East);
+        let mut moving = PistonMoving::new(pos, state, Direction::East, false, true);
+        let base = shape::collision_boxes(state.with(EXTENDED, true), pos, CollisionContext::Empty);
+        assert_eq!(moving.collision_boxes_for(Some(Direction::West)), base);
+        assert_eq!(
+            moving.collision_boxes_for(Some(Direction::East)),
+            moving.collision_boxes()
+        );
+        assert_ne!(moving.collision_boxes(), base);
+        moving.set_archive_progress(1.0);
+        assert_eq!(
+            moving.collision_boxes_for(Some(Direction::West)),
+            moving.collision_boxes()
+        );
     }
 }

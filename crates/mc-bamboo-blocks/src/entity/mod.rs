@@ -50,6 +50,7 @@ mod falling;
 pub mod item;
 mod orb;
 mod physics;
+pub mod piston;
 pub(crate) mod resize;
 mod tnt;
 
