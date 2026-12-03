@@ -316,6 +316,31 @@ impl Navigation {
         self.create_path_to(view, mob, pos, reach, max_path_length)
     }
 
+    /// [`Self::create_path`]，但独立寻路阶段打开时也当场搜：调用方要立刻知道能不能到
+    /// （`VillagerMakeLove.takeVacantBed` 的 `canReach`），等一刻会把结果判成「到不了」。
+    ///
+    /// [`Self::create_path`], but searched on the spot even with the separate pathfinding
+    /// phase on: the caller needs reachability now (`VillagerMakeLove.takeVacantBed`'s
+    /// `canReach`), and waiting a tick would read as unreachable.
+    pub fn create_path_now(
+        &mut self,
+        view: &dyn BlockView,
+        mob: &NavMob,
+        pos: BlockPos,
+        reach: i32,
+    ) -> Option<Path> {
+        if self.water().is_some() || self.flags.amphibious || self.flags.fly {
+            let max_path_length = self.max_path_length(mob.follow_range);
+            return self.create_path_inner(view, mob, pos, reach, max_path_length, false);
+        }
+        if !view.is_loaded(pos) {
+            return None;
+        }
+        let pos = find_surface_position(view, pos);
+        let max_path_length = self.max_path_length(mob.follow_range);
+        self.create_path_inner(view, mob, pos, reach, max_path_length, false)
+    }
+
     /// `PathNavigation.createPath(Set<BlockPos>, int)`：`GroundPathNavigation` 不覆写它，
     /// 不找地表，直接把全部候选终点交给一次多目标 A\* 搜索。
     ///
@@ -394,6 +419,18 @@ impl Navigation {
         reach: i32,
         max_path_length: f32,
     ) -> Option<Path> {
+        self.create_path_inner(view, mob, pos, reach, max_path_length, true)
+    }
+
+    fn create_path_inner(
+        &mut self,
+        view: &dyn BlockView,
+        mob: &NavMob,
+        pos: BlockPos,
+        reach: i32,
+        max_path_length: f32,
+        allow_defer: bool,
+    ) -> Option<Path> {
         if mob.path.position.y < f64::from(view.min_y()) {
             return None;
         }
@@ -425,7 +462,7 @@ impl Navigation {
         }
         // 独立寻路阶段打开时，把搜索换成一条挂起请求；下一刻结果到了再由
         // [`pathfinding::install`] 或下一次 `create_path` 取走。
-        if pathfinding::Config::of(&view.block_game_rules()).enabled {
+        if allow_defer && pathfinding::Config::of(&view.block_game_rules()).enabled {
             let hint = self.next_action;
             return self.deferred_path(request, mob, hint);
         }

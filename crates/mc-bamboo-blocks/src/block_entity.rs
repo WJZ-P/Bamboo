@@ -75,6 +75,15 @@ pub trait BlockEntity: Any + Send {
         None
     }
 
+    /// 振动监听者的 `canTriggerAvoidVibration()`，并且手上没有正在飞的振动
+    /// （`Listener.handleGameEvent` 先查 `getCurrentVibration`）。只有幽匿感测体为真。
+    ///
+    /// `canTriggerAvoidVibration()` of a vibration listener with no vibration in flight
+    /// (`Listener.handleGameEvent` checks `getCurrentVibration` first). Only sculk sensors.
+    fn triggers_avoid_vibration(&self) -> bool {
+        false
+    }
+
     /// 一条振动到达这个监听者方块实体：做各自的有效性、能不能收的判断，能收就
     /// 记候选。返回是否真的记了候选。默认不是监听者，直接拒绝。
     ///

@@ -268,6 +268,15 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
 /// equipment, effects, input, NBT), without the scoreboard. Command predicates add
 /// the team; the loot paths for mob deaths, container unpacking and vaults use it as is.
 pub(crate) fn player_entity_view(player: &Player) -> EntityView {
+    let mut view = player_entity_view_without_nbt(player);
+    view.nbt = Some(crate::player_save::entity_tag(player));
+    view
+}
+
+/// 同 [`player_entity_view`]，不建 NBT（整份玩家存档，代价大）。
+///
+/// As [`player_entity_view`] without the NBT (the whole player save, which is costly).
+fn player_entity_view_without_nbt(player: &Player) -> EntityView {
     let mut view = EntityView::new(entity_type::PLAYER);
     view.is_living = true;
     view.is_on_ground = player.on_ground;
@@ -308,7 +317,6 @@ pub(crate) fn player_entity_view(player: &Player) -> EntityView {
     view.effects = effect_views(player.effects.iter());
     view.scoreboard_name = Some(player.name.clone());
     view.tick_count = Some(player.entity_ticks);
-    view.nbt = Some(crate::player_save::entity_tag(player));
     view.player = Some(Box::new(PlayerView {
         experience_level: player.experience.level,
         food_level: player.health.food.food_level,
@@ -318,6 +326,47 @@ pub(crate) fn player_entity_view(player: &Player) -> EntityView {
         looking_at: None,
     }));
     view
+}
+
+/// 进度触发器的 `player` 谓词眼里的这名玩家（`EntityPredicate.createContext(player, player)`）：
+/// 和命令谓词同一份视角，载具照 `Entity.getVehicle()` 补上（乘客在载具的视角里）；不建 NBT
+/// 和槽位（官方进度的玩家谓词不用，用到时求值报不支持、判不匹配）；`looking_at` 只在要的时候
+/// 打一次射线。
+///
+/// The player as an advancement trigger's `player` predicate sees it
+/// (`EntityPredicate.createContext(player, player)`): the command predicate view plus the
+/// vehicle from `Entity.getVehicle()` (whose view lists the passengers); no NBT or slots
+/// (official advancement player predicates use neither, and using them evaluates as
+/// unsupported, so no match); `looking_at` casts its ray only when asked.
+pub(crate) fn advancement_player_view(
+    region: &mut Region,
+    id: crate::inbound::PlayerId,
+    looking_at: bool,
+) -> Option<EntityView> {
+    let seen = if looking_at {
+        super::looking_at::target(region, id)
+    } else {
+        None
+    };
+    let region: &Region = region;
+    let player = region.players.get(&id)?;
+    let mut view = player_entity_view_without_nbt(player);
+    player_world_fields(&region.chunks, &region.block_entities, player, &mut view);
+    view.team = region
+        .global
+        .scoreboard
+        .team_of(&player.name)
+        .map(str::to_owned);
+    if let Some(vehicle) = player.riding.vehicle {
+        view.vehicle = entity_view(region, Target::World(vehicle), 1).map(Box::new);
+    }
+    if looking_at && let Some(player) = view.player.as_mut() {
+        player.looking_at = Some(
+            seen.and_then(|target| entity_view(region, target, 1))
+                .map(Box::new),
+        );
+    }
+    Some(view)
 }
 
 /// 官方 `Entity.getOnPos()` 的偏移。

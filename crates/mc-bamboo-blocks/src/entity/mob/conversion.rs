@@ -173,6 +173,19 @@ pub(crate) fn apply_convert(
     entity.delta = me.delta;
     entity.fall_distance = me.fall_distance;
     entity.on_ground = me.on_ground;
+    // `ZombieVillager.finishConversion`：`getPlayerByUUID(conversionStarter)` 是在线玩家才
+    // 发进度和 `ZOMBIE_VILLAGER_CURED` 声望。
+    // `ZombieVillager.finishConversion`: the advancement and the `ZOMBIE_VILLAGER_CURED`
+    // reputation only fire when `getPlayerByUUID(conversionStarter)` is an online player.
+    let curer_online = from.mob_type == MobType::ZombieVillager
+        && to == MobType::Villager
+        && from.zombie_villager.conversion_player.is_some_and(|uuid| {
+            let mut found = false;
+            crate::entity::ctx::BlockView::for_each_player(&*world, &mut |player| {
+                found |= player.uuid == Some(uuid);
+            });
+            found
+        });
     entity.with_mob(|me, mob| {
         copy_state(from, mob);
         // `ZombieVillager` 与 `Villager` 的互转：官方的 `AfterConversion` 把
@@ -192,13 +205,19 @@ pub(crate) fn apply_convert(
             if let Some(player) = from.zombie_villager.conversion_player {
                 mob.events
                     .push(super::MobEvent::CuredZombieVillager { player });
+                if curer_online {
+                    mob.villager.on_reputation_event(
+                        super::villager::ReputationEvent::ZombieVillagerCured,
+                        player,
+                    );
+                }
             }
             // 治疗完成：新村民带 200 刻反胃；治疗者的进度事件由游戏层按
-            // `ConversionPlayer` 发（声望系统还没建模）。
+            // `ConversionPlayer` 发，声望在上面记进新村民的八卦。
             //
             // Cure complete: the new villager gets 200 ticks of nausea. The
             // player's advancement trigger is emitted by the game layer from
-            // `ConversionPlayer` (gossip is not modelled yet).
+            // `ConversionPlayer`; the reputation went into the gossip above.
             super::zombie_villager::after_cure(me, mob);
         }
         // `Hoglin.finishConversion` 和 `AbstractPiglin.finishConversion` 的

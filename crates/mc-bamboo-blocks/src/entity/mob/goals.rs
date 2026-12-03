@@ -278,8 +278,15 @@ pub enum Goal {
     OfferFlower {
         tick: i32,
     },
-    /// `DefendVillageTargetGoal`：附近没有村民，`canUse` 恒假。
-    DefendVillageTarget,
+    /// `DefendVillageTargetGoal`：附近村民里有谁对附近的玩家声望不高于 -100，就去打那名
+    /// 玩家。`potentialTarget` 官方从不清空，这里照留。
+    ///
+    /// `DefendVillageTargetGoal`: attack a nearby player whose reputation with a nearby
+    /// villager is at most -100. Vanilla never clears `potentialTarget`, and neither does
+    /// Bamboo.
+    DefendVillageTarget {
+        potential_target: Option<EntityUid>,
+    },
     /// `ZombieAttackGoal` / `MeleeAttackGoal`：追着当前目标走并在 20 刻间隔挥手。
     MeleeAttack {
         speed: f64,
@@ -928,8 +935,8 @@ impl Goal {
             Self::Unavailable(_)
             | Self::RandomStand { .. }
             | Self::SkeletonTrap
-            | Self::DefendVillageTarget
             | Self::UseItem { .. } => &[],
+            Self::DefendVillageTarget { .. } => &[Flag::Target],
             Self::MoveTowardsTarget { .. }
             | Self::GolemStroll { .. }
             | Self::GolemBackToVillage { .. } => &[Flag::Move],
@@ -1110,7 +1117,7 @@ impl Goal {
             Self::GolemStroll { .. } => "GolemRandomStrollInVillageGoal",
             Self::GolemBackToVillage { .. } => "MoveBackToVillageGoal",
             Self::OfferFlower { .. } => "OfferFlowerGoal",
-            Self::DefendVillageTarget => "DefendVillageTargetGoal",
+            Self::DefendVillageTarget { .. } => "DefendVillageTargetGoal",
             Self::MeleeAttack { class, .. } => class,
             Self::Swell { .. } => "SwellGoal",
             Self::Fox(goal) => goal.name(),
@@ -2662,7 +2669,9 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             super::golem_goals::stroll_can_use(me, mob, ctx, *interval, wanted, force_trigger, true)
         }
         Goal::OfferFlower { .. } => super::golem_goals::offer_flower_can_use(me, ctx),
-        Goal::DefendVillageTarget => super::golem_goals::defend_village_can_use(),
+        Goal::DefendVillageTarget { potential_target } => {
+            super::golem_goals::defend_village_can_use(me, mob, ctx, potential_target)
+        }
         Goal::Swell { .. } => swell_can_use(me, mob, ctx),
         Goal::RandomStand { next_stand } => {
             super::equine::random_stand_can_use(me, mob, next_stand)
@@ -3461,10 +3470,13 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::TraderLlamaDefendWanderingTrader { .. } => {
             combat_target(mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
         }
-        Goal::Unavailable(_)
-        | Goal::RandomStand { .. }
-        | Goal::SkeletonTrap
-        | Goal::DefendVillageTarget => false,
+        Goal::Unavailable(_) | Goal::RandomStand { .. } | Goal::SkeletonTrap => false,
+        // `TargetGoal.canContinueToUse`（`mustSee` 为假）：目标打得了且在跟随距离内。
+        // `TargetGoal.canContinueToUse` (`mustSee` false): an attackable target within the
+        // follow range.
+        Goal::DefendVillageTarget { .. } => {
+            combat_target(mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
+        }
         Goal::MoveTowardsTarget { within, target, .. } => {
             super::golem_goals::move_towards_can_continue(me, mob, ctx, *within, *target)
         }
@@ -3748,7 +3760,10 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             super::golem_goals::stroll_start(me, mob, ctx, *wanted, *speed)
         }
         Goal::OfferFlower { tick } => *tick = adjusted_tick_delay(false, 400),
-        Goal::DefendVillageTarget => {}
+        // `DefendVillageTargetGoal.start`：`setTarget(potentialTarget)`。
+        Goal::DefendVillageTarget { potential_target } => {
+            super::enderman::set_target(me, mob, *potential_target);
+        }
         Goal::RandomStroll { speed, wanted, .. } | Goal::DrownedGoToWater { speed, wanted } => {
             let nav = living::nav_mob(me, mob, ctx.blocks());
             mob.navigation.move_to(ctx.blocks(), &nav, *wanted, *speed);
@@ -4110,7 +4125,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             mob.navigation.stop()
         }
         Goal::MoveTowardsTarget { target, .. } => super::golem_goals::clear_target(target),
-        Goal::OfferFlower { .. } | Goal::DefendVillageTarget => {}
+        Goal::OfferFlower { .. } => {}
         Goal::Avoid(avoid) => avoid.stop(),
         Goal::Fox(goal) => goal.stop_with_world(me, mob, ctx),
         Goal::Phantom(goal) => goal.stop(me, mob, ctx),
@@ -4213,9 +4228,9 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         }
         Goal::RestrictSun => mob.navigation.avoid_sun = false,
         // `TargetGoal.stop`：`setTarget(null)`，`targetMob = null`。
-        Goal::HurtByTarget { .. } | Goal::LlamaHurtByTarget { .. } => {
-            super::enderman::set_target(me, mob, None)
-        }
+        Goal::HurtByTarget { .. }
+        | Goal::LlamaHurtByTarget { .. }
+        | Goal::DefendVillageTarget { .. } => super::enderman::set_target(me, mob, None),
         // `TraderLlamaDefendWanderingTraderGoal` 不覆写 `stop`：`TargetGoal.stop` 只
         // `setAggressive(false)`，羊驼不用这个标志。
         // The defend goal does not override `stop`; `TargetGoal.stop` only calls
@@ -4819,7 +4834,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         | Goal::GolemStroll { .. }
         | Goal::GolemBackToVillage { .. }
         | Goal::MoveTowardsTarget { .. }
-        | Goal::DefendVillageTarget
+        | Goal::DefendVillageTarget { .. }
         | Goal::HurtByTarget { .. }
         | Goal::LlamaHurtByTarget { .. }
         | Goal::LeapAtTarget { .. }
@@ -5394,6 +5409,21 @@ pub(super) fn targeting_test(
         return false;
     }
     true
+}
+
+/// `TargetingConditions.forCombat().range(range)` 对玩家：给铁傀儡的
+/// `DefendVillageTargetGoal` 用。
+///
+/// `TargetingConditions.forCombat().range(range)` against a player, for the iron golem's
+/// `DefendVillageTargetGoal`.
+pub(super) fn targeting_test_pub(
+    me: &Entity,
+    mob: &mut Mob,
+    view: &dyn BlockView,
+    player: &PlayerView,
+    range: f64,
+) -> bool {
+    targeting_test(me, mob, view, player, range, true, true)
 }
 
 /// `LookAtPlayerGoal.canUse` 里的 `getNearestPlayer(lookAtContext, mob, x, eyeY, z)`。

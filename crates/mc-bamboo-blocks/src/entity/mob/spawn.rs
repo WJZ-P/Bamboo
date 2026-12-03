@@ -983,10 +983,33 @@ pub(super) fn finalize_villager_ageable(
 pub(super) fn finalize_mob(random: &dyn RandomSource, mob: &mut super::Mob) {
     // `Mob.finalizeSpawn`：跟随距离的随机加成和左撇子。
     // `Mob.finalizeSpawn`: the random follow-range bonus and left-handedness.
+    if has_follow_range_slot(mob) {
+        let amount = random.triangle(0.0, FOLLOW_RANGE_SPREAD);
+        apply_follow_range_bonus(mob, amount);
+    }
+    mob.left_handed = random.next_float() < 0.05;
+}
+
+/// `Mob.finalizeSpawn` 里 `triangle(0, 0.11485)` 的展宽。
+pub(crate) const FOLLOW_RANGE_SPREAD: f64 = 0.114_850_000_000_000_01;
+
+/// 跟随距离属性在、还没有 `random_spawn_bonus` 修饰符：`Mob.finalizeSpawn` 才取 `triangle`。
+///
+/// The follow-range attribute exists without a `random_spawn_bonus` modifier, the only case
+/// where `Mob.finalizeSpawn` draws its `triangle`.
+pub(crate) fn has_follow_range_slot(mob: &mut super::Mob) -> bool {
+    mob.attributes
+        .instance(attribute::FOLLOW_RANGE)
+        .is_some_and(|range| range.modifier(RANDOM_SPAWN_BONUS).is_none())
+}
+
+/// 把取好的 `random_spawn_bonus` 加到跟随距离上（已经有就不加）。
+///
+/// Adds an already drawn `random_spawn_bonus` to the follow range (skipped when present).
+pub(crate) fn apply_follow_range_bonus(mob: &mut super::Mob, amount: f64) {
     if let Some(range) = mob.attributes.instance(attribute::FOLLOW_RANGE)
         && range.modifier(RANDOM_SPAWN_BONUS).is_none()
     {
-        let amount = random.triangle(0.0, 0.114_850_000_000_000_01);
         range.modifiers.push(Modifier {
             id: RANDOM_SPAWN_BONUS.to_owned(),
             amount,
@@ -994,7 +1017,6 @@ pub(super) fn finalize_mob(random: &dyn RandomSource, mob: &mut super::Mob) {
             permanent: true,
         });
     }
-    mob.left_handed = random.next_float() < 0.05;
 }
 
 /// `cow_variant` 的生成条件：暖和冷各按一个群系标签，优先级 1；其余是温带。

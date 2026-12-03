@@ -102,9 +102,26 @@ public final class AdvancementTriggerOracle {
         "minecraft:bred_animals|{\"parent\":{\"type\":\"minecraft:wolf\"},\"partner\":{\"type\":\"minecraft:wolf\"},\"child\":{\"type\":\"minecraft:wolf\"}}",
         "minecraft:entity_killed_player|{\"entity\":{\"type\":\"minecraft:zombie\"}}",
         "minecraft:entity_killed_player|{\"entity\":{\"type\":\"minecraft:cow\"}}",
-        "minecraft:entity_hurt_player|{\"damage\":{\"blocked\":false,\"projectile\":true,\"dealt\":3.0,\"taken\":3.0}}",
-        "minecraft:entity_hurt_player|{\"damage\":{\"blocked\":true,\"projectile\":true,\"dealt\":3.0,\"taken\":0.0}}",
-        "minecraft:entity_hurt_player|{\"damage\":{\"blocked\":true,\"projectile\":false,\"dealt\":3.0,\"taken\":0.0}}",
+        // 受伤事件的 `damage`：`DamagePredicate` 的数值和伤害来源（类型、直接实体、造成者）。
+        // A hurt event's `damage`: the `DamagePredicate` amounts and the source (type, direct
+        // entity, cause).
+        "minecraft:entity_hurt_player|{\"damage\":{\"dealt\":3.0,\"taken\":3.0,\"blocked\":false,\"type\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:arrow\"},\"source_entity\":{\"type\":\"minecraft:skeleton\"},\"is_direct\":false}}}",
+        "minecraft:entity_hurt_player|{\"damage\":{\"dealt\":3.0,\"taken\":0.0,\"blocked\":true,\"type\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:arrow\"},\"source_entity\":{\"type\":\"minecraft:skeleton\"},\"is_direct\":false}}}",
+        "minecraft:entity_hurt_player|{\"damage\":{\"dealt\":3.0,\"taken\":0.0,\"blocked\":true,\"type\":{\"type\":\"minecraft:mob_attack\",\"direct_entity\":{\"type\":\"minecraft:zombie\"},\"source_entity\":{\"type\":\"minecraft:zombie\"},\"is_direct\":true}}}",
+        "minecraft:entity_hurt_player|{\"damage\":{\"dealt\":2.0,\"taken\":0.0,\"blocked\":true,\"type\":{\"type\":\"minecraft:thrown\",\"direct_entity\":null,\"source_entity\":null,\"is_direct\":true}}}",
+        // 玩家打伤生物（`player_hurt_entity`）：重锤下砸 100 / 99.5、挥击、拿剑下砸；箭、光灵箭、
+        // 三叉戟、丢了直接实体的箭。
+        // A player hurting a mob (`player_hurt_entity`): mace smashes of 100 / 99.5, a plain
+        // swing, a smash with a sword; an arrow, a spectral arrow, a trident and an arrow whose
+        // direct entity is gone.
+        "minecraft:player_hurt_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"},\"damage\":{\"dealt\":100.0,\"taken\":100.0,\"blocked\":false,\"type\":{\"type\":\"minecraft:mace_smash\",\"direct_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:mace\"}},\"source_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:mace\"}},\"is_direct\":true}}}",
+        "minecraft:player_hurt_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"},\"damage\":{\"dealt\":99.5,\"taken\":99.5,\"blocked\":false,\"type\":{\"type\":\"minecraft:mace_smash\",\"direct_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:mace\"}},\"source_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:mace\"}},\"is_direct\":true}}}",
+        "minecraft:player_hurt_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"},\"damage\":{\"dealt\":120.0,\"taken\":120.0,\"blocked\":false,\"type\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:mace\"}},\"source_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:mace\"}},\"is_direct\":true}}}",
+        "minecraft:player_hurt_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"},\"damage\":{\"dealt\":120.0,\"taken\":120.0,\"blocked\":false,\"type\":{\"type\":\"minecraft:mace_smash\",\"direct_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:iron_sword\"}},\"source_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:iron_sword\"}},\"is_direct\":true}}}",
+        "minecraft:player_hurt_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"},\"damage\":{\"dealt\":6.0,\"taken\":6.0,\"blocked\":false,\"type\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:arrow\"},\"source_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:bow\"}},\"is_direct\":false}}}",
+        "minecraft:player_hurt_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"},\"damage\":{\"dealt\":6.0,\"taken\":6.0,\"blocked\":false,\"type\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:spectral_arrow\"},\"source_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"mainhand\":\"minecraft:bow\"}},\"is_direct\":false}}}",
+        "minecraft:player_hurt_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"},\"damage\":{\"dealt\":8.0,\"taken\":8.0,\"blocked\":false,\"type\":{\"type\":\"minecraft:trident\",\"direct_entity\":{\"type\":\"minecraft:trident\"},\"source_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{}},\"is_direct\":false}}}",
+        "minecraft:player_hurt_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"},\"damage\":{\"dealt\":6.0,\"taken\":6.0,\"blocked\":false,\"type\":{\"type\":\"minecraft:arrow\",\"direct_entity\":null,\"source_entity\":{\"type\":\"minecraft:player\",\"dimension\":\"minecraft:overworld\",\"equipment\":{}},\"is_direct\":false}}}",
         "minecraft:killed_by_arrow|{\"victims\":[{\"type\":\"minecraft:phantom\"},{\"type\":\"minecraft:phantom\"}],\"unique_entity_types\":1,\"fired_from_weapon\":\"minecraft:crossbow\"}",
         "minecraft:killed_by_arrow|{\"victims\":[{\"type\":\"minecraft:pillager\"}],\"unique_entity_types\":1,\"fired_from_weapon\":\"minecraft:crossbow\"}",
         "minecraft:killed_by_arrow|{\"victims\":[{\"type\":\"minecraft:cow\"}],\"unique_entity_types\":1,\"fired_from_weapon\":\"minecraft:bow\"}",
@@ -152,6 +169,14 @@ public final class AdvancementTriggerOracle {
         // 主世界里打死恶魂（`uneasy_alliance` 判被杀实体所在维度）。
         // A ghast killed in the overworld (`uneasy_alliance` checks the victim's dimension).
         "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:ghast\",\"dimension\":\"minecraft:overworld\"},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true},\"player\":{\"dimension\":\"minecraft:overworld\"}}",
+        // 「自愿流放」：死者的头盔槽。灾厄旗帜的掠夺者 / 卫道士、白旗帜、空头盔槽、戴灾厄旗帜的僵尸。
+        // Voluntary Exile: the victim's head slot. A pillager / vindicator with the ominous
+        // banner, a plain white banner, an empty head slot and a zombie wearing the banner.
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:pillager\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"head\":{\"id\":\"minecraft:white_banner\",\"count\":1,\"components\":{\"minecraft:banner_patterns\":[{\"color\":\"cyan\",\"pattern\":\"minecraft:rhombus\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:stripe_bottom\"},{\"color\":\"gray\",\"pattern\":\"minecraft:stripe_center\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:border\"},{\"color\":\"black\",\"pattern\":\"minecraft:stripe_middle\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:half_horizontal\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:circle\"},{\"color\":\"black\",\"pattern\":\"minecraft:border\"}],\"minecraft:item_name\":{\"translate\":\"block.minecraft.ominous_banner\"}}}},\"known_slots\":[\"head\"]},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:vindicator\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"head\":{\"id\":\"minecraft:white_banner\",\"count\":1,\"components\":{\"minecraft:banner_patterns\":[{\"color\":\"cyan\",\"pattern\":\"minecraft:rhombus\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:stripe_bottom\"},{\"color\":\"gray\",\"pattern\":\"minecraft:stripe_center\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:border\"},{\"color\":\"black\",\"pattern\":\"minecraft:stripe_middle\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:half_horizontal\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:circle\"},{\"color\":\"black\",\"pattern\":\"minecraft:border\"}],\"minecraft:item_name\":{\"translate\":\"block.minecraft.ominous_banner\"}}}},\"known_slots\":[\"head\"]},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:pillager\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"head\":{\"id\":\"minecraft:white_banner\",\"count\":1,\"components\":{}}},\"known_slots\":[\"head\"]},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:pillager\",\"dimension\":\"minecraft:overworld\",\"equipment\":{},\"known_slots\":[\"head\"]},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\",\"equipment\":{\"head\":{\"id\":\"minecraft:white_banner\",\"count\":1,\"components\":{\"minecraft:banner_patterns\":[{\"color\":\"cyan\",\"pattern\":\"minecraft:rhombus\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:stripe_bottom\"},{\"color\":\"gray\",\"pattern\":\"minecraft:stripe_center\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:border\"},{\"color\":\"black\",\"pattern\":\"minecraft:stripe_middle\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:half_horizontal\"},{\"color\":\"light_gray\",\"pattern\":\"minecraft:circle\"},{\"color\":\"black\",\"pattern\":\"minecraft:border\"}],\"minecraft:item_name\":{\"translate\":\"block.minecraft.ominous_banner\"}}}},\"known_slots\":[\"head\"]},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true}}",
         // 骑炽足兽时诡异菌钓竿掉耐久（`ride_strider` 判玩家的载具）；骑猪、不骑都不算。
         // The warped fungus on a stick loses durability while riding a strider
         // (`ride_strider` checks the player's vehicle); a pig or no vehicle does not count.
@@ -180,6 +205,55 @@ public final class AdvancementTriggerOracle {
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{\"feet\":\"minecraft:golden_boots\"}}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:brush\",\"entity\":{\"type\":\"minecraft:armadillo\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:overworld\",\"equipment\":{}}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:torchflower_seeds\",\"entity\":{\"type\":\"minecraft:sniffer\",\"flags\":{\"is_baby\":true}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:overworld\",\"equipment\":{}}}",
+        // 新接上的 13 个触发器和 `spear_mobs`：每种至少一条命中官方判据、一条不命中。
+        // The 13 newly connected triggers and `spear_mobs`: at least one input matching an
+        // official criterion and one that does not, per trigger.
+        "minecraft:spear_mobs|{\"count\":5}",
+        "minecraft:spear_mobs|{\"count\":4}",
+        "minecraft:brewed_potion|{\"potion\":\"minecraft:awkward\"}",
+        "minecraft:player_generates_container_loot|{\"loot_table\":\"minecraft:chests/bastion_bridge\"}",
+        "minecraft:player_generates_container_loot|{\"loot_table\":\"minecraft:archaeology/desert_well\"}",
+        "minecraft:player_generates_container_loot|{\"loot_table\":\"minecraft:chests/simple_dungeon\"}",
+        "minecraft:hero_of_the_village|{}",
+        "minecraft:avoid_vibration|{}",
+        "minecraft:levitation|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,115.0,0.5],\"duration\":60}",
+        "minecraft:levitation|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,110.0,0.5],\"duration\":60}",
+        "minecraft:slide_down_block|{\"block\":\"minecraft:honey_block\"}",
+        "minecraft:slide_down_block|{\"block\":\"minecraft:slime_block\"}",
+        "minecraft:bee_nest_destroyed|{\"block\":\"minecraft:bee_nest\",\"item\":{\"id\":\"minecraft:diamond_pickaxe\",\"count\":1,\"components\":{\"minecraft:enchantments\":{\"minecraft:silk_touch\":1}}},\"num_bees_inside\":3}",
+        "minecraft:bee_nest_destroyed|{\"block\":\"minecraft:bee_nest\",\"item\":{\"id\":\"minecraft:diamond_pickaxe\",\"count\":1,\"components\":{}},\"num_bees_inside\":3}",
+        "minecraft:bee_nest_destroyed|{\"block\":\"minecraft:bee_nest\",\"item\":{\"id\":\"minecraft:diamond_pickaxe\",\"count\":1,\"components\":{\"minecraft:enchantments\":{\"minecraft:silk_touch\":1}}},\"num_bees_inside\":2}",
+        "minecraft:bee_nest_destroyed|{\"block\":\"minecraft:beehive\",\"item\":{\"id\":\"minecraft:diamond_pickaxe\",\"count\":1,\"components\":{\"minecraft:enchantments\":{\"minecraft:silk_touch\":1}}},\"num_bees_inside\":3}",
+        // 闪电的 `distance` 是玩家（原点）到闪电的差：Java 侧把假闪电放在 (x, y, z)。
+        // The bolt's `distance` is from the player (the origin); Java puts the fake bolt at
+        // (x, y, z).
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":10.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":100.0,\"absolute_sqr\":100.0},\"lightning\":{\"blocks_set_on_fire\":0}},\"bystanders\":[{\"type\":\"minecraft:cow\"},{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":10.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":100.0,\"absolute_sqr\":100.0},\"lightning\":{\"blocks_set_on_fire\":2}},\"bystanders\":[{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":10.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":100.0,\"absolute_sqr\":100.0},\"lightning\":{\"blocks_set_on_fire\":0}},\"bystanders\":[{\"type\":\"minecraft:cow\"}]}",
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":31.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":961.0,\"absolute_sqr\":961.0},\"lightning\":{\"blocks_set_on_fire\":0}},\"bystanders\":[{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":10.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":100.0,\"absolute_sqr\":100.0},\"lightning\":{\"blocks_set_on_fire\":0}},\"bystanders\":[]}",
+        "minecraft:channeled_lightning|{\"victims\":[{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:channeled_lightning|{\"victims\":[{\"type\":\"minecraft:cow\"},{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:channeled_lightning|{\"victims\":[{\"type\":\"minecraft:cow\"}]}",
+        "minecraft:channeled_lightning|{\"victims\":[]}",
+        "minecraft:fall_after_explosion|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,72.0,0.5],\"cause\":{\"type\":\"minecraft:wind_charge\"}}",
+        "minecraft:fall_after_explosion|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,70.0,0.5],\"cause\":{\"type\":\"minecraft:wind_charge\"}}",
+        "minecraft:fall_after_explosion|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,72.0,0.5],\"cause\":{\"type\":\"minecraft:tnt\"}}",
+        "minecraft:fall_after_explosion|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,72.0,0.5],\"cause\":null}",
+        "minecraft:kill_mob_near_sculk_catalyst|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"}}",
+        "minecraft:allay_drop_item_on_block|{\"block\":\"minecraft:note_block\",\"item\":\"minecraft:cake\"}",
+        "minecraft:allay_drop_item_on_block|{\"block\":\"minecraft:stone\",\"item\":\"minecraft:cake\"}",
+        "minecraft:allay_drop_item_on_block|{\"block\":\"minecraft:note_block\",\"item\":\"minecraft:bread\"}",
+        "minecraft:player_sheared_equipment|{\"item\":\"minecraft:wolf_armor\",\"entity\":{\"type\":\"minecraft:wolf\"}}",
+        "minecraft:player_sheared_equipment|{\"item\":\"minecraft:saddle\",\"entity\":{\"type\":\"minecraft:wolf\"}}",
+        "minecraft:player_sheared_equipment|{\"item\":\"minecraft:wolf_armor\",\"entity\":{\"type\":\"minecraft:horse\"}}",
+        // 品种组件（`minecraft:components` 子谓词）：驯服的猫 / 狼、拴住的青蛙。
+        // Variant components (the `minecraft:components` sub-predicate): tamed cats and
+        // wolves, leashed frogs.
+        "minecraft:tame_animal|{\"entity\":{\"type\":\"minecraft:cat\",\"components\":{\"minecraft:cat/variant\":\"minecraft:black\"}}}",
+        "minecraft:tame_animal|{\"entity\":{\"type\":\"minecraft:wolf\",\"components\":{\"minecraft:wolf/variant\":\"minecraft:ashen\"}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:lead\",\"entity\":{\"type\":\"minecraft:frog\",\"components\":{\"minecraft:frog/variant\":\"minecraft:cold\"}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:stick\",\"entity\":{\"type\":\"minecraft:frog\",\"components\":{\"minecraft:frog/variant\":\"minecraft:warm\"}}}",
     };
 
     /** 事件里用到的实体类型名字 → 官方假世界里的空实体。 */
@@ -330,7 +404,10 @@ public final class AdvancementTriggerOracle {
                 "minecraft:phantom", "minecraft:pillager", "minecraft:iron_golem",
                 "minecraft:wither", "minecraft:allay", "minecraft:ghast", "minecraft:blaze",
                 "minecraft:fireball", "minecraft:player", "minecraft:arrow", "minecraft:piglin",
-                "minecraft:strider", "minecraft:pig", "minecraft:armadillo", "minecraft:sniffer"}) {
+                "minecraft:strider", "minecraft:pig", "minecraft:armadillo", "minecraft:sniffer",
+                "minecraft:villager", "minecraft:wind_charge", "minecraft:tnt", "minecraft:horse",
+                "minecraft:skeleton", "minecraft:spectral_arrow", "minecraft:trident",
+                "minecraft:vindicator"}) {
             EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(name));
             for (boolean baby : new boolean[]{false, true}) {
                 Entity entity = new Cow(net.minecraft.world.entity.EntityTypes.COW, LEVEL);
@@ -350,13 +427,21 @@ public final class AdvancementTriggerOracle {
                 "minecraft:bow", "minecraft:warped_fungus_on_a_stick", "minecraft:wheat",
                 "minecraft:cod_bucket", "minecraft:water_bucket", "minecraft:axolotl_bucket",
                 "minecraft:totem_of_undying", "minecraft:gold_ingot", "minecraft:golden_helmet",
-                "minecraft:golden_boots", "minecraft:brush", "minecraft:torchflower_seeds"}) {
+                "minecraft:golden_boots", "minecraft:brush", "minecraft:torchflower_seeds",
+                "minecraft:wolf_armor", "minecraft:saddle", "minecraft:cake",
+                "minecraft:diamond_pickaxe", "minecraft:lead", "minecraft:stick",
+                "minecraft:mace", "minecraft:iron_sword", "minecraft:white_banner"}) {
             ITEMS.put(name, BuiltInRegistries.ITEM.getValue(Identifier.parse(name)));
         }
         STATES.put("minecraft:water", Blocks.WATER.defaultBlockState());
         STATES.put("minecraft:stone", Blocks.STONE.defaultBlockState());
         STATES.put("minecraft:end_gateway", Blocks.END_GATEWAY.defaultBlockState());
         STATES.put("minecraft:crafting_table", Blocks.CRAFTING_TABLE.defaultBlockState());
+        STATES.put("minecraft:honey_block", Blocks.HONEY_BLOCK.defaultBlockState());
+        STATES.put("minecraft:slime_block", Blocks.SLIME_BLOCK.defaultBlockState());
+        STATES.put("minecraft:bee_nest", Blocks.BEE_NEST.defaultBlockState());
+        STATES.put("minecraft:beehive", Blocks.BEEHIVE.defaultBlockState());
+        STATES.put("minecraft:note_block", Blocks.NOTE_BLOCK.defaultBlockState());
     }
 
     /** 用官方真实触发器实例判定；反射调它自己的 `matches`（26.3 未混淆）。 */
@@ -423,7 +508,18 @@ public final class AdvancementTriggerOracle {
                             new Class<?>[]{ServerPlayer.class, LootContext.class, DamageSource.class},
                             PLAYER, contextOf(event, "entity"), damageSource());
                 case "minecraft:entity_hurt_player":
-                    return hurtPlayer(instance, event) && playerConditionMatches(instance);
+                    return hurtPlayer(instance, event) && playerConditionMatches(instance, event);
+                case "minecraft:player_hurt_entity": {
+                    JsonObject damage = event.getAsJsonObject("damage");
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ServerPlayer.class, LootContext.class, DamageSource.class,
+                                    float.class, float.class, boolean.class},
+                            PLAYER, contextOf(event, "entity"),
+                            killingBlow(damage.getAsJsonObject("type")),
+                            damage.get("dealt").getAsFloat(), damage.get("taken").getAsFloat(),
+                            damage.get("blocked").getAsBoolean())
+                            && playerConditionMatches(instance, event);
+                }
                 case "minecraft:player_killed_entity":
                     return playerConditionMatches(instance, event) && callBool(instance, "matches",
                             new Class<?>[]{ServerPlayer.class, LootContext.class, DamageSource.class},
@@ -441,6 +537,83 @@ public final class AdvancementTriggerOracle {
                     return crafter(instance, event);
                 case "minecraft:recipe_crafted":
                     return recipeCrafted(instance, event);
+                case "minecraft:spear_mobs":
+                    return callBool(instance, "matches", new Class<?>[]{int.class},
+                            number(event, "count").intValue())
+                            && playerConditionMatches(instance);
+                case "minecraft:brewed_potion":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{net.minecraft.world.item.alchemy.PotionContents.class},
+                            potionContents(event.get("potion").getAsString()))
+                            && playerConditionMatches(instance);
+                case "minecraft:player_generates_container_loot":
+                    return callBool(instance, "matches", new Class<?>[]{ResourceKey.class},
+                            ResourceKey.create(Registries.LOOT_TABLE,
+                                    Identifier.parse(event.get("loot_table").getAsString())))
+                            && playerConditionMatches(instance);
+                case "minecraft:hero_of_the_village":
+                case "minecraft:avoid_vibration":
+                    return simplePlayer(instance);
+                case "minecraft:levitation": {
+                    var end = event.getAsJsonArray("end");
+                    set(Entity.class, PLAYER, "position", new Vec3(end.get(0).getAsDouble(),
+                            end.get(1).getAsDouble(), end.get(2).getAsDouble()));
+                    try {
+                        return callBool(instance, "matches",
+                                new Class<?>[]{ServerPlayer.class, Vec3.class, int.class},
+                                PLAYER, vec(event.getAsJsonArray("start")),
+                                number(event, "duration").intValue())
+                                && playerConditionMatches(instance);
+                    } finally {
+                        set(Entity.class, PLAYER, "position", Vec3.ZERO);
+                    }
+                }
+                case "minecraft:slide_down_block":
+                    return callBool(instance, "matches", new Class<?>[]{BlockState.class},
+                            state(event.get("block").getAsString()))
+                            && playerConditionMatches(instance);
+                case "minecraft:bee_nest_destroyed":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{BlockState.class, ItemStack.class, int.class},
+                            state(event.get("block").getAsString()), stackOf(event.get("item")),
+                            number(event, "num_bees_inside").intValue())
+                            && playerConditionMatches(instance);
+                case "minecraft:lightning_strike": {
+                    var bystanders = new ArrayList<LootContext>();
+                    for (JsonElement element : event.getAsJsonArray("bystanders")) {
+                        bystanders.add(contextOf(element.getAsJsonObject()));
+                    }
+                    return callBool(instance, "matches",
+                            new Class<?>[]{LootContext.class, List.class},
+                            lightningContext(event.getAsJsonObject("lightning")), bystanders)
+                            && playerConditionMatches(instance);
+                }
+                case "minecraft:channeled_lightning": {
+                    var victims = new ArrayList<LootContext>();
+                    for (JsonElement element : event.getAsJsonArray("victims")) {
+                        victims.add(contextOf(element.getAsJsonObject()));
+                    }
+                    return callBool(instance, "matches", new Class<?>[]{Collection.class}, victims)
+                            && playerConditionMatches(instance);
+                }
+                case "minecraft:fall_after_explosion":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ServerLevel.class, Vec3.class, Vec3.class, LootContext.class},
+                            LEVEL, vec(event.getAsJsonArray("start")), vec(event.getAsJsonArray("end")),
+                            event.get("cause").isJsonNull() ? null : contextOf(event, "cause"))
+                            && playerConditionMatches(instance);
+                case "minecraft:kill_mob_near_sculk_catalyst":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ServerPlayer.class, LootContext.class, DamageSource.class},
+                            PLAYER, contextOf(event, "entity"), damageSource())
+                            && playerConditionMatches(instance);
+                case "minecraft:allay_drop_item_on_block":
+                    return allayDrop(instance, event) && playerConditionMatches(instance);
+                case "minecraft:player_sheared_equipment":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ItemStack.class, LootContext.class},
+                            stack(event, "item"), contextOf(event, "entity"))
+                            && playerConditionMatches(instance, event);
                 case "minecraft:cured_zombie_villager":
                     return callBool(instance, "matches",
                             new Class<?>[]{LootContext.class, LootContext.class},
@@ -647,20 +820,19 @@ public final class AdvancementTriggerOracle {
         return !wanted.isEmpty();
     }
 
-    /** `EntityHurtPlayerTrigger$TriggerInstance.matches(player, source, dealt, taken, blocked)`。 */
+    /**
+     * `EntityHurtPlayerTrigger$TriggerInstance.matches(player, source, dealt, taken, blocked)`：
+     * 伤害来源照事件 `damage.type` 造（真注册表里的伤害类型和标签，假的直接实体和造成者）。
+     *
+     * The damage source is built from the event's `damage.type` (the real registry's damage
+     * type and tags, fake direct and causing entities).
+     */
     private static boolean hurtPlayer(Object instance, JsonObject event) throws Exception {
         JsonObject damage = event.getAsJsonObject("damage");
-        if (!playerConditionMatches(instance)) {
-            return false;
-        }
-        // 条件里的 `damage` 是 DamagePredicate；官方 TriggerInstance.matches 会
-        // 拿它和 `DamageSource` 比，假世界的伤害源按事件里的 projectile 标签给出。
-        boolean projectile = damage.get("projectile").getAsBoolean();
-        Method matches = instance.getClass().getMethod("matches", ServerPlayer.class,
-                DamageSource.class, float.class, float.class, boolean.class);
-        matches.setAccessible(true);
-        return (boolean) matches.invoke(instance, PLAYER,
-                projectile ? damageSource() : meleeDamageSource(),
+        return callBool(instance, "matches",
+                new Class<?>[]{ServerPlayer.class, DamageSource.class, float.class, float.class,
+                        boolean.class},
+                PLAYER, killingBlow(damage.getAsJsonObject("type")),
                 damage.get("dealt").getAsFloat(), damage.get("taken").getAsFloat(),
                 damage.get("blocked").getAsBoolean());
     }
@@ -738,6 +910,67 @@ public final class AdvancementTriggerOracle {
                 && playerConditionMatches(instance);
     }
 
+    private static Vec3 vec(com.google.gson.JsonArray values) {
+        return new Vec3(values.get(0).getAsDouble(), values.get(1).getAsDouble(),
+                values.get(2).getAsDouble());
+    }
+
+    /** `PotionContents(Holder<Potion>)`：药水按注册名从内置注册表取。 */
+    private static net.minecraft.world.item.alchemy.PotionContents potionContents(String name) {
+        var potion = BuiltInRegistries.POTION.get(Identifier.parse(name)).orElseThrow();
+        return new net.minecraft.world.item.alchemy.PotionContents(potion);
+    }
+
+    /** 物品是名字，或者 `ItemStack.CODEC` 形状的对象（带组件）。 */
+    private static ItemStack stackOf(JsonElement value) {
+        if (value.isJsonPrimitive()) {
+            return stack(value.getAsString());
+        }
+        return ItemStack.CODEC.parse(
+                REGISTRIES.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE),
+                value).getOrThrow();
+    }
+
+    /**
+     * `EntityPredicate.createContext(player, bolt)`：玩家在原点，假闪电放在事件 `distance`
+     * 给出的 (x, y, z)，引着的格数照事件填。
+     */
+    private static LootContext lightningContext(JsonObject spec) throws Exception {
+        JsonObject distance = spec.getAsJsonObject("distance");
+        var bolt = new net.minecraft.world.entity.LightningBolt(
+                net.minecraft.world.entity.EntityTypes.LIGHTNING_BOLT, LEVEL);
+        set(Entity.class, bolt, "position", new Vec3(distance.get("x").getAsDouble(),
+                distance.get("y").getAsDouble(), distance.get("z").getAsDouble()));
+        set(net.minecraft.world.entity.LightningBolt.class, bolt, "blocksSetOnFire",
+                spec.getAsJsonObject("lightning").get("blocks_set_on_fire").getAsInt());
+        LootParams params = new LootParams.Builder(LEVEL)
+                .withParameter(LootContextParams.THIS_ENTITY, bolt)
+                .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
+                .create(ENTITY_SET);
+        return context(params);
+    }
+
+    /**
+     * `ItemUsedOnLocationTrigger.trigger(player, pos, stack)` 的 `ADVANCEMENT_LOCATION` 上下文：
+     * 原点是那一格的格心，假世界在那一格答事件里的方块。
+     */
+    private static boolean allayDrop(Object instance, JsonObject event) throws Exception {
+        BlockState block = state(event.get("block").getAsString());
+        OracleLevel.BLOCK = block;
+        try {
+            LootParams params = new LootParams.Builder(LEVEL)
+                    .withParameter(LootContextParams.ORIGIN, Vec3.atCenterOf(BlockPos.ZERO))
+                    .withParameter(LootContextParams.THIS_ENTITY, PLAYER)
+                    .withParameter(LootContextParams.BLOCK_STATE, block)
+                    .withParameter(LootContextParams.TOOL, stack(event, "item"))
+                    .create(LootContextParamSets.ADVANCEMENT_LOCATION);
+            return callBool(instance, "matches", new Class<?>[]{LootContext.class},
+                    context(params));
+        } finally {
+            OracleLevel.BLOCK = null;
+        }
+    }
+
     private static boolean callBool(Object instance, String method, Class<?>[] signature,
             Object... args) throws Exception {
         Method matches = instance.getClass().getMethod(method, signature);
@@ -759,16 +992,87 @@ public final class AdvancementTriggerOracle {
      * `flags.is_baby` description picks the baby fake entity and `dimension` the level.
      */
     private static LootContext contextOf(JsonObject event, String key) throws Exception {
-        JsonObject spec = event.getAsJsonObject(key);
-        String name = spec.get("type").getAsString();
-        boolean baby = spec.has("flags") && spec.getAsJsonObject("flags").has("is_baby")
-                && spec.getAsJsonObject("flags").get("is_baby").getAsBoolean();
-        Entity entity = (baby ? BABIES : ENTITIES).getOrDefault(name, ENTITIES.get("minecraft:cow"));
+        return contextOf(event.getAsJsonObject(key));
+    }
+
+    /** 同上，直接给实体描述。 / As above, given the entity description itself. */
+    private static LootContext contextOf(JsonObject spec) throws Exception {
         LootParams params = new LootParams.Builder(levelOf(spec))
-                .withParameter(LootContextParams.THIS_ENTITY, entity)
+                .withParameter(LootContextParams.THIS_ENTITY, entityFrom(spec))
                 .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
                 .create(ENTITY_SET);
         return context(params);
+    }
+
+    /**
+     * 描述对应的假实体：带品种组件的走 [variantEntity]；带 `equipment` 的现造一个、按描述穿上
+     * （物品名或 `ItemStack.CODEC` 形状）；其余用场景里的共享实体（`flags.is_baby` 选幼年）。
+     *
+     * The fake entity for a description: variant components go through [variantEntity]; one
+     * with `equipment` is made fresh and dressed as described (item names or the
+     * `ItemStack.CODEC` shape); anything else is the scene's shared entity (`flags.is_baby`
+     * picks the baby).
+     */
+    private static Entity entityFrom(JsonObject spec) throws Exception {
+        if (spec.has("components")) {
+            return variantEntity(spec);
+        }
+        String name = spec.get("type").getAsString();
+        if (spec.has("equipment")) {
+            Entity entity = new Cow(net.minecraft.world.entity.EntityTypes.COW, LEVEL);
+            set(Entity.class, entity, "type",
+                    BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(name)));
+            set(Entity.class, entity, "level", levelOf(spec));
+            set(Entity.class, entity, "position", Vec3.ZERO);
+            var equipment = new net.minecraft.world.entity.EntityEquipment();
+            for (var entry : spec.getAsJsonObject("equipment").entrySet()) {
+                equipment.set(net.minecraft.world.entity.EquipmentSlot.byName(entry.getKey()),
+                        stackOf(entry.getValue()));
+            }
+            set(net.minecraft.world.entity.LivingEntity.class, entity, "equipment", equipment);
+            return entity;
+        }
+        boolean baby = spec.has("flags") && spec.getAsJsonObject("flags").has("is_baby")
+                && spec.getAsJsonObject("flags").get("is_baby").getAsBoolean();
+        return (baby ? BABIES : ENTITIES).getOrDefault(name, ENTITIES.get("minecraft:cow"));
+    }
+
+    /**
+     * 带品种组件的实体：用类型自己的构造工厂（`EntityType.factory`，绕开假世界答不了的
+     * `canSpawn` 特性检查）造真实体，再 `setComponent` 设品种。
+     *
+     * An entity with variant components: a real one from the type's own factory
+     * (`EntityType.factory`, skipping the `canSpawn` feature check the fake level cannot
+     * answer), with the variant set through `setComponent`.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Entity variantEntity(JsonObject spec) throws Exception {
+        EntityType type = BuiltInRegistries.ENTITY_TYPE.getValue(
+                Identifier.parse(spec.get("type").getAsString()));
+        Field factoryField = EntityType.class.getDeclaredField("factory");
+        factoryField.setAccessible(true);
+        var factory = (EntityType.EntityFactory) factoryField.get(type);
+        Entity entity = factory.create(type, LEVEL);
+        set(Entity.class, entity, "position", Vec3.ZERO);
+        for (var entry : spec.getAsJsonObject("components").entrySet()) {
+            Identifier variant = Identifier.parse(entry.getValue().getAsString());
+            switch (entry.getKey()) {
+                case "minecraft:cat/variant" -> entity.setComponent(
+                        net.minecraft.core.component.DataComponents.CAT_VARIANT,
+                        REGISTRIES.lookupOrThrow(Registries.CAT_VARIANT).getOrThrow(
+                                ResourceKey.create(Registries.CAT_VARIANT, variant)));
+                case "minecraft:wolf/variant" -> entity.setComponent(
+                        net.minecraft.core.component.DataComponents.WOLF_VARIANT,
+                        REGISTRIES.lookupOrThrow(Registries.WOLF_VARIANT).getOrThrow(
+                                ResourceKey.create(Registries.WOLF_VARIANT, variant)));
+                case "minecraft:frog/variant" -> entity.setComponent(
+                        net.minecraft.core.component.DataComponents.FROG_VARIANT,
+                        REGISTRIES.lookupOrThrow(Registries.FROG_VARIANT).getOrThrow(
+                                ResourceKey.create(Registries.FROG_VARIANT, variant)));
+                default -> throw new IllegalArgumentException(entry.getKey());
+            }
+        }
+        return entity;
     }
 
     private static LootContext contextOf(String name) throws Exception {
@@ -820,11 +1124,6 @@ public final class AdvancementTriggerOracle {
                 && (max == null || value <= ((Number) max).doubleValue());
     }
 
-    private static DamageSource meleeDamageSource() {
-        Holder<DamageType> type = Holder.direct(new DamageType("mob_attack", 0.1f));
-        return new DamageSource(type, null, null);
-    }
-
     private static DamageSource damageSource() throws Exception {
         // `DamageSources.arrow` 的伤害类型：实体谓词只看 `#is_projectile` 标签。
         // `DamageSourcePredicate` 只看 `#minecraft:is_projectile` 标签；
@@ -874,11 +1173,11 @@ public final class AdvancementTriggerOracle {
         return new DamageSource(type, direct, source);
     }
 
-    private static Entity entityOf(JsonObject blow, String key) {
+    private static Entity entityOf(JsonObject blow, String key) throws Exception {
         if (!blow.has(key) || blow.get(key).isJsonNull()) {
             return null;
         }
-        return ENTITIES.get(blow.getAsJsonObject(key).get("type").getAsString());
+        return entityFrom(blow.getAsJsonObject(key));
     }
 
     private static void set(Class<?> owner, Object target, String name, Object value)
@@ -924,6 +1223,9 @@ public final class AdvancementTriggerOracle {
      * dimension check); the Unsafe-allocated shell fills the rest. The constructor never runs.
      */
     private static final class OracleLevel extends ServerLevel {
+        /** 悦灵题要问的那一格方块；其余题不设，照旧走父类。 */
+        static BlockState BLOCK;
+
         private OracleLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
         }
@@ -931,6 +1233,11 @@ public final class AdvancementTriggerOracle {
         @Override
         public boolean isLoaded(BlockPos pos) {
             return true;
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return BLOCK != null ? BLOCK : super.getBlockState(pos);
         }
     }
 

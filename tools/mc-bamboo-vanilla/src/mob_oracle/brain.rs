@@ -72,6 +72,13 @@ pub(super) fn dump(level: &MobLevel, entity: &Entity) -> String {
         .filled()
         .map(|(kind, value, ttl)| {
             let mut text = value_text(level, value);
+            // `DOORS_TO_CLOSE` 官方是 `HashSet`，Java 一侧按文本排序输出。
+            // `DOORS_TO_CLOSE` is a `HashSet` in vanilla; the Java side prints it sorted.
+            if kind == mc_bamboo_blocks::entity::mob::brain::memory::MemoryType::DoorsToClose {
+                let mut parts: Vec<&str> = text.split(';').collect();
+                parts.sort_unstable();
+                text = parts.join(";");
+            }
             // `Unit` 值的记忆（在水里、怀孕）Java 一侧打印类名；路径记忆也用这个变体。
             // Java prints the class name for `Unit` memories (in water, pregnant); the
             // path memory shares the variant.

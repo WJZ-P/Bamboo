@@ -48,6 +48,8 @@ pub struct Extracted {
     pub block_transformers: Vec<BlockTransformer>,
     /// 带 `minecraft:item_damage` 效果的附魔，按名字排序。
     pub item_damage_enchantments: Vec<ItemDamageEnchantment>,
+    /// 带 `minecraft:damage_protection` / `damage_immunity` 效果的附魔，按名字排序。
+    pub damage_enchantments: Vec<DamageEnchantment>,
     pub recipes: RecipesFile,
     pub heightmaps: Vec<HeightmapType>,
     /// `SlotRanges.SLOTS`：每个槽位范围名对应的槽位编号，顺序官方一致。
@@ -1014,6 +1016,82 @@ pub enum TypedLevelJson {
     },
 }
 
+/// 一个附魔上的 `minecraft:damage_protection` / `minecraft:damage_immunity` 效果和 `slots`。
+///
+/// One enchantment's `minecraft:damage_protection` / `minecraft:damage_immunity` effects and
+/// its `slots`.
+#[derive(Debug, Deserialize)]
+pub struct DamageEnchantment {
+    pub name: String,
+    /// `EquipmentSlotGroup.getSerializedName()`。
+    pub slots: Vec<String>,
+    pub protection: Vec<DamageValueEffect>,
+    pub immunity: Vec<DamageImmunityEffect>,
+}
+
+/// `ConditionalEffect<EnchantmentValueEffect>`，条件是伤害来源谓词。
+#[derive(Debug, Deserialize)]
+pub struct DamageValueEffect {
+    pub effect: ValueEffectJson,
+    #[serde(default)]
+    pub requirements: Option<DamageConditionJson>,
+}
+
+/// `ConditionalEffect<DamageImmunity>`：效果本身是空的单例，只校验它是空对象。
+///
+/// `ConditionalEffect<DamageImmunity>`: the effect is an empty singleton; it is only checked to
+/// be an empty object.
+#[derive(Debug, Deserialize)]
+pub struct DamageImmunityEffect {
+    #[serde(rename = "effect")]
+    _effect: EmptyJson,
+    #[serde(default)]
+    pub requirements: Option<DamageConditionJson>,
+}
+
+/// 空对象；多出任何字段都让反序列化失败。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyJson {}
+
+/// 伤害效果用到的战利品条件。别的条件类型会让反序列化失败，生成器因此停下来。
+///
+/// The loot conditions damage effects use. Any other type fails deserialisation, which stops
+/// the generator.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum DamageConditionJson {
+    #[serde(rename = "minecraft:all_of")]
+    AllOf { terms: Vec<DamageConditionJson> },
+    #[serde(rename = "minecraft:any_of")]
+    AnyOf { terms: Vec<DamageConditionJson> },
+    #[serde(rename = "minecraft:inverted")]
+    Inverted { term: Box<DamageConditionJson> },
+    #[serde(rename = "minecraft:damage_source_properties")]
+    DamageSourceProperties {
+        predicate: DamageSourcePredicateJson,
+    },
+}
+
+/// `DamageSourcePredicate`。只认 `tags`：实体子谓词出现时拒绝，避免把没实现的比较当成通过。
+///
+/// `DamageSourcePredicate`. Only `tags` is understood; entity sub-predicates are rejected so
+/// an unimplemented check never passes silently.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DamageSourcePredicateJson {
+    #[serde(default)]
+    pub tags: Vec<DamageTagPredicateJson>,
+}
+
+/// `TagPredicate<DamageType>`。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DamageTagPredicateJson {
+    pub id: String,
+    pub expected: bool,
+}
+
 /// `item_damage` 用到的战利品条件。别的条件类型会让反序列化失败。
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
@@ -1632,6 +1710,8 @@ pub struct VersionData {
     pub block_transformers: Vec<BlockTransformer>,
     /// 带 `minecraft:item_damage` 效果的附魔，按名字排序。
     pub item_damage_enchantments: Vec<ItemDamageEnchantment>,
+    /// 带 `minecraft:damage_protection` / `damage_immunity` 效果的附魔，按名字排序。
+    pub damage_enchantments: Vec<DamageEnchantment>,
     pub recipes: RecipesFile,
     /// 按官方 `Heightmap.Types.values()` 的顺序。
     pub heightmaps: Vec<HeightmapType>,
@@ -1794,6 +1874,7 @@ fn read_version_data(
         block_maps: extracted.block_maps,
         block_transformers: extracted.block_transformers,
         item_damage_enchantments: extracted.item_damage_enchantments,
+        damage_enchantments: extracted.damage_enchantments,
         recipes: RecipesFile {
             damageable,
             dyed,

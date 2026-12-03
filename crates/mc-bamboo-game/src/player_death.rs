@@ -549,6 +549,7 @@ pub(crate) fn die_in(
     let player = parts.players.get_mut(&id).expect("玩家刚才还在");
     player.dead = true;
     player.weapon_use = None;
+    player.death_effects_in = Some(crate::player_trial_effects::DEATH_REMOVAL_TICKS);
 
     player.health.death_time = 0;
     player.last_death_location = Some((parts.dim, BlockPos::containing(position)));
@@ -675,6 +676,7 @@ pub(crate) fn award_mob_kill(
     victim: i32,
     victim_uuid: [u8; 16],
     killing_blow: Option<mc_bamboo_blocks::KillingBlow>,
+    victim_head: Option<mc_bamboo_protocol::item::ItemStack>,
 ) {
     use crate::item_use_stats::{ScoreChange, ScoreKey};
 
@@ -692,8 +694,12 @@ pub(crate) fn award_mob_kill(
                 .map(|(id, _)| *id)
         })
     {
-        let mut payload =
-            crate::advancement_triggers::killed_entity_payload(victim, region.facts.key, &blow);
+        let mut payload = crate::advancement_triggers::killed_entity_payload(
+            victim,
+            region.facts.key,
+            &blow,
+            victim_head.as_ref(),
+        );
         payload["player"] = crate::advancement_triggers::player_descriptor(region, id);
         crate::advancement_triggers::record(region, id, "minecraft:player_killed_entity", payload);
     }

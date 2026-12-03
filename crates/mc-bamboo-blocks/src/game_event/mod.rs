@@ -290,6 +290,11 @@ impl GameEvent {
         game_event_tag_contains("minecraft:shrieker_can_listen", self.id())
     }
 
+    /// `#minecraft:warden_can_listen`：监守者的 `VibrationUser.getListenableEvents()`。
+    pub fn in_warden_can_listen_tag(self) -> bool {
+        game_event_tag_contains("minecraft:warden_can_listen", self.id())
+    }
+
     /// `#minecraft:allay_can_listen`：悦灵的 `VibrationUser.getListenableEvents()`。
     pub fn in_allay_can_listen_tag(self) -> bool {
         game_event_tag_contains("minecraft:allay_can_listen", self.id())

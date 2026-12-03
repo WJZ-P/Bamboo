@@ -109,6 +109,12 @@ pub struct MobInteraction {
     /// Offset added to the mob's position for `drop_stack` (zero by default;
     /// sheared equipment uses the average `PASSENGER` attachment point).
     pub drop_offset: mc_bamboo_core::Vec3,
+    /// `Mob.shearItem` / `SulfurCube.mobInteract`：剪刀剪下了 `drop_stack` 那件装备，
+    /// 调用方给玩家触发 `PLAYER_SHEARED_EQUIPMENT`。
+    ///
+    /// `Mob.shearItem` / `SulfurCube.mobInteract`: shears took off the `drop_stack`
+    /// equipment; the caller fires `PLAYER_SHEARED_EQUIPMENT` for the player.
+    pub sheared_equipment: bool,
     /// `TamableAnimal.tame` / `AbstractHorse.tameWithName`：这次交互驯服了这只动物。
     /// 调用方按玩家进度触发器把事件发给这名玩家。
     ///
@@ -154,6 +160,7 @@ impl MobInteraction {
             limit_creative: true,
             drop_stack: None,
             drop_offset: mc_bamboo_core::Vec3::new(0.0, 0.0, 0.0),
+            sheared_equipment: false,
             tamed: false,
             filled_bucket: false,
             self_hurt: None,

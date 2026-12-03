@@ -6255,7 +6255,8 @@ mod tests {
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::TakeItemEntity { .. }
-                | Effect::BoatBubbleEvent { .. } => None,
+                | Effect::BoatBubbleEvent { .. }
+                | Effect::Advancement { .. } => None,
             })
             .collect()
     }

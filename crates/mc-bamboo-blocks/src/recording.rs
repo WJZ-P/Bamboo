@@ -854,6 +854,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::DragonRespawnTry => 59,
         Effect::EndPortalTransit { .. } => 58,
         Effect::EndGatewayTransit { .. } => 59,
+        Effect::Advancement { .. } => 60,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1152,7 +1153,9 @@ fn hash_effect(effect: &Effect) -> u64 {
             ref hit_players,
             is_small,
             play_sound,
+            source_type,
         } => {
+            source_type.hash(&mut hasher);
             center.x.to_bits().hash(&mut hasher);
             center.y.to_bits().hash(&mut hasher);
             center.z.to_bits().hash(&mut hasher);
@@ -1244,6 +1247,10 @@ fn hash_effect(effect: &Effect) -> u64 {
             entry.hash(&mut hasher);
         }
         Effect::EndPortalTransit { entity } => entity.hash(&mut hasher),
+        Effect::Advancement { player, ref event } => {
+            player.hash(&mut hasher);
+            hash_advancement_event(event, &mut hasher);
+        }
         Effect::DragonRespawnTry => {}
         Effect::RunMinecartCommand(activation) => {
             activation.entity.hash(&mut hasher);
@@ -1264,6 +1271,51 @@ fn hash_effect(effect: &Effect) -> u64 {
         }
     }
     hasher.finish()
+}
+
+fn hash_advancement_event(event: &crate::level::AdvancementEvent, hasher: &mut StableHasher) {
+    use crate::level::AdvancementEvent;
+    match event {
+        AdvancementEvent::LightningStrike {
+            bolt,
+            blocks_set_on_fire,
+            bystanders,
+        } => {
+            0_u8.hash(hasher);
+            bolt.x.to_bits().hash(hasher);
+            bolt.y.to_bits().hash(hasher);
+            bolt.z.to_bits().hash(hasher);
+            blocks_set_on_fire.hash(hasher);
+            bystanders.hash(hasher);
+        }
+        AdvancementEvent::ChanneledLightning { struck } => {
+            1_u8.hash(hasher);
+            struck.hash(hasher);
+        }
+        AdvancementEvent::KillMobNearSculkCatalyst { victim_type } => {
+            2_u8.hash(hasher);
+            victim_type.hash(hasher);
+        }
+        AdvancementEvent::AvoidVibration => 3_u8.hash(hasher),
+        AdvancementEvent::AllayDropItemOnBlock { pos, stack } => {
+            4_u8.hash(hasher);
+            pos.hash(hasher);
+            hash_slots(std::slice::from_ref(stack)).hash(hasher);
+        }
+        AdvancementEvent::PlayerHurtEntity { victim, hurt } => {
+            5_u8.hash(hasher);
+            victim.hash(hasher);
+            hurt.blow.damage_type.hash(hasher);
+            hurt.blow.direct_type.hash(hasher);
+            hurt.blow.source_type.hash(hasher);
+            hurt.blow.is_direct.hash(hasher);
+            hurt.direct.hash(hasher);
+            hurt.source.hash(hasher);
+            hurt.dealt.to_bits().hash(hasher);
+            hurt.taken.to_bits().hash(hasher);
+            hurt.blocked.hash(hasher);
+        }
+    }
 }
 
 pub fn hash_slots(slots: &[ItemStack]) -> u64 {

@@ -68,7 +68,7 @@ has_consume_particles, on_consume_effects: Vec<ConsumeEffect> }`、`UseRemainder
 |---|---|---|
 | `Player.startUsingItem` / `LivingEntity.updateUsingItem` / `Player.aiStep` / `Player.completeUsingItem` / `ServerPlayer.completeUsingItem` / `ItemStack.finishUsingItem` / `Consumable.startConsuming` / `canConsume` / `consumeTicks` | 右键可消耗物品时记 `useItem` / `useItemRemaining`；每刻 `--`，到 0 才 `completeUsingItem`；`consumeTicks = (int)(consumeSeconds*20)`（缺省 1.6s = 32 刻）；`canAlwaysEat=false` 时满饥饿且非创造不能开始；切物品 / 受伤 / 换手 / 潜行条件变化要 `releaseUsingItem` | `Player` 加 `use_item: Option<UsingItem { hand, item, remaining, total }>`（相对倒计时）；`player_consume.rs`（新）接 `interaction::on_use_item` 的 `use_item` 包、`PlayerAction::ReleaseUseItem`、`player_hurt` 的中断、`player_hurt::tick` 的每刻推进 |
 | `Consumable.shouldEmitParticlesAndSounds` / `emitParticlesAndSounds` / `onConsume` | 每 4 刻在 `remaining <= total - (int)(total*0.21875)` 之后发吃 / 喝音效与粒子，取实体随机数；完成时 `FoodData.eat(nutrition, saturation)`、`use_remainder`（碗 / 桶 / 玻璃瓶）、`on_consume_effects`、减 1 个物品、`game_event` EAT/DRINK | 同文件，音效走 `player_hurt.rs` 已有的 `Sound` 发包路径；粒子 `level_particles` 逐项对拍字节；`FoodData.eat` 加进 `player_health.rs`（`food = min(food+n, 20)`，`saturation = min(sat + n*s*2, food)`） |
-| `consume_effects/ApplyStatusEffectsConsumeEffect` / `ClearAllStatusEffectsConsumeEffect` / `RemoveStatusEffectsConsumeEffect` / `PlaySoundConsumeEffect` / `TeleportRandomlyConsumeEffect` | 按组件列表顺序应用；本轮做前 3 种 + 音效，随机传送（紫颂果）不做，明确记为已知差异 | `player_consume.rs` 调 S2 的效果施加 / 清除接口 |
+| `consume_effects/ApplyStatusEffectsConsumeEffect` / `ClearAllStatusEffectsConsumeEffect` / `RemoveStatusEffectsConsumeEffect` / `PlaySoundConsumeEffect` / `TeleportRandomlyConsumeEffect` | 按组件列表顺序应用；本轮做前 3 种 + 音效，随机传送（紫颂果）后来补上（`mob::random_teleport`） | `player_consume.rs` 调 S2 的效果施加 / 清除接口 |
 | `ServerPlayer.checkMovementStatistics` / `jumpFromGround` / `Player.attack` / `Player.causeFoodExhaustion` | 游泳 / 水下 / 水中：水平或三维位移 `cm=round(dist*100)`，`exhaustion += 0.01*cm*0.01`；地面疾跑 `0.1*cm*0.01`、普通 / 潜行 `0.0`；跳跃疾跑 0.2 / 否则 0.05；攻击命中实体 0.1；`Abilities.invulnerable` 时全跳过 | `player_exhaustion.rs`（新）从 `player_move.rs` / `interaction::on_interact_entity` / 攻击路径取每刻位移和标志，统一调 `player_health::FoodData::add_exhaustion`（上限 40，创造跳过）；挖掘消耗按 `ServerPlayerGameMode` 的破坏成功路径补 0.005（字节码待 S5 核对） |
 | `FoodData.eat` / `FoodData.tick` | `tick` 已经在 `player_health.rs`；`eat` 只在这里补 | `player_health.rs` |
 
@@ -155,9 +155,12 @@ Bamboo 重放侧的局部常量 / 分支，不改官方一侧、不删用例、�
   安全摔落距离、摔落倍率、幸运）。`scale` / `gravity` / 隐身 / 发光 / 漂浮 /
   缓降的物理副作用本轮只做「效果存在 → 属性 / 伤害 / 元数据」这条线，移动物理的
   完整改写留下一轮，文档里列成已知差异。
-- 喷溅 / 滞留 / 药箭 / 信标 / 潮涌 / 怪附带效果不做；`TeleportRandomlyConsumeEffect`
-  （紫颂果）不做；`onMobHurt` / `onMobRemoved` 等带额外实体效果（侵袭、渗浆、
-  盘丝、风爆）不做。
+- 喷溅 / 滞留 / 药箭 / 信标 / 潮涌 / 怪附带效果不做。`TeleportRandomlyConsumeEffect`
+  （紫颂果）后来补上了，玩家和狐狸共用 `mob::random_teleport` 的落点判定；
+  `onMobHurt` / `onMobRemoved` 的四个试炼效果（寄生、渗浆、编织、盘旋）也补上了，
+  见 `mob::trial_effects` 和 `player_trial_effects`，`mob-oracle --only combat` 对拍。
+  玩家吃东西时 `emitParticlesAndSounds` 对玩家随机源的取数仍没建模，所以玩家紫颂果的落点
+  序列和官方不逐位一致（狐狸那条逐位一致）。
 - 效果增删发给跟踪者的广播按官方 `sendToTrackingPlayersAndSelf` 的收件人集合实现；
   假世界只比玩家自己那份连接字节，跟踪者那份由 `entity_sync` 的既有路径覆盖，
   在报告里明说。
@@ -211,7 +214,7 @@ S1–S6 已落地，补拍两项后：`mob-oracle` 154 例 55878 刻 0 不一致
 
 ### 仍待做
 
-- 喷溅 / 滞留药水、药箭、信标、潮涌、怪附带效果、紫颂果随机传送、
+- 喷溅 / 滞留药水、药箭、信标、潮涌、怪附带效果、
   `RemoveEffects` / `PlaySound` 两种 `ConsumeEffect`、效果引起的完整移动物理改写。
 - 游泳 / 攀爬消耗目前只有 Rust 单测（用 `replay_movement` 走真的方块表），
   没有官方 `checkMovementStatistics` 的逐刻字节对拍：官方假世界不跑

@@ -88,8 +88,8 @@ impl ZombieVillagerState {
         {
             put(out, "Offers", encoded.to_tag());
         }
-        if let Some(gossips) = &villager.gossips {
-            put(out, "Gossips", gossips.clone());
+        if let Some(gossips) = villager.gossips.as_deref() {
+            put(out, "Gossips", gossips.to_tag());
         }
         put(
             out,
@@ -124,7 +124,10 @@ impl ZombieVillagerState {
         }
         villager.offers = tag::field(source, "Offers")
             .and_then(|offers| mc_bamboo_protocol::merchant::decode_offers(offers).ok());
-        villager.gossips = tag::field(source, "Gossips").cloned();
+        // 僵尸村民直接用解出来的容器（没有 `putAll`），缺键就是 `null`。
+        // A zombie villager keeps the decoded container itself (no `putAll`); a missing key is `null`.
+        villager.gossips = tag::field(source, "Gossips")
+            .map(|tag| std::sync::Arc::new(super::gossip::Gossips::from_tag(tag)));
         let time = tag::int_or(source, "ConversionTime", -1);
         if time == -1 {
             self.converting = false;
@@ -357,4 +360,12 @@ pub fn configure_new(mob: &mut Mob, random: &mut crate::entity::JavaRandom) {
 /// State carried over on cure / infection (both sides share the `Villager` fields).
 pub fn copy_villager_state(from: &Mob, to: &mut Mob) {
     to.villager = from.villager.clone();
+    // 两个方向都是新容器 `putAll`（`copy()` / 空容器 `setGossips`），哈希表顺序要重排。
+    // Both directions `putAll` into a fresh container (`copy()` / `setGossips` on an empty
+    // one), which re-lays the hash order.
+    to.villager.gossips = from
+        .villager
+        .gossips
+        .as_deref()
+        .map(|gossips| std::sync::Arc::new(gossips.copy()));
 }
