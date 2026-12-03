@@ -68,6 +68,17 @@ impl EntityIds {
         self.dimensions[dim.index()].get_or_init(Default::default)
     }
 
+    /// 为进维度的玩家占用身份；返回须先在其归属岛移除的非玩家实体。
+    /// Reserve an arriving player's identity, or return the non-player to discard on its island first.
+    pub fn claim_player(
+        &self,
+        dimension: DimId,
+        uuid: [u8; 16],
+        uid: EntityUid,
+    ) -> Result<(), EntityUid> {
+        self.identities(dimension).claim_player(uuid, uid)
+    }
+
     /// 从 [`FIRST_ENTITY_ID`] 开始的新计数器。
     pub fn new() -> Self {
         Self::default()
@@ -1197,8 +1208,16 @@ impl Drop for ChunkEntities {
     fn drop(&mut self) {
         // 活盒重新交付时转交登记；盒子最终卸载才释放。
         // A live transfer carries its claims until redelivery or final unload.
-        if let Some((ids, dim)) = &self.registration {
-            let index = ids.identities(*dim);
+        self.release_on_unload();
+    }
+}
+
+impl ChunkEntities {
+    /// 卸载结束维度占用；同维度活盒移交保留它。
+    /// Release the dimension claims on unload. A live same-dimension handoff retains them.
+    pub fn release_on_unload(&mut self) {
+        if let Some((ids, dim)) = self.registration.take() {
+            let index = ids.identities(dim);
             for row in &self.rows {
                 index.release(row.public.uuid, row.public.uid);
             }
@@ -2937,6 +2956,12 @@ impl EntityStore {
     /// 同步关注段集合。方块实体表里的登记变了才调，空集合时以后每次写入只多一个分支。
     pub fn set_watched_sections(&mut self, sections: HashSet<(i32, i32, i32)>) {
         self.watched_sections = sections;
+    }
+
+    /// 实体在配对前被玩家身份替换时，取消待发送的首次快照。
+    /// Cancel pending pairing when a player replaces an entity before its first tracking update.
+    pub fn cancel_spawn_snapshot(&mut self, uid: EntityUid) {
+        self.spawn_snapshots.remove(&uid);
     }
 
     /// 取走这一刻刚进世界的实体快照（uid 升序），同步层用它建跟踪状态。

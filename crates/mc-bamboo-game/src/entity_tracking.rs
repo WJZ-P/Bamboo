@@ -3943,9 +3943,12 @@ fn remove_missing(region: &mut Region) {
         }
     }
     for id in stale {
-        let Some(tracked) = region.entity_tracking.tracked.remove(&id) else {
-            continue;
-        };
+        remove_tracked(region, id);
+    }
+}
+
+pub(crate) fn remove_tracked(region: &mut Region, id: i32) {
+    if let Some(tracked) = region.entity_tracking.tracked.remove(&id) {
         let frames = encode_frames(&RemoveEntities { entity_ids: &[id] });
         for viewer in tracked.seen_by {
             region.links.send_frames(viewer, &frames);

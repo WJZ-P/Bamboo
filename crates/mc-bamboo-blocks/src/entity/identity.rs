@@ -68,6 +68,19 @@ impl UuidIndex {
         }
     }
 
+    pub(super) fn claim_player(&self, uuid: Uuid, uid: EntityUid) -> Result<(), EntityUid> {
+        match self.shards[self.shard(&uuid)].lock().entry(uuid) {
+            Entry::Vacant(slot) => {
+                slot.insert(uid);
+            }
+            Entry::Occupied(mut slot) if *slot.get() < super::FIRST_ENTITY_ID => {
+                slot.insert(uid);
+            }
+            Entry::Occupied(slot) => return Err(*slot.get()),
+        }
+        Ok(())
+    }
+
     /// 调用方已将同树 UUID 去重。已移除的成员参加预检，随后跳过登记。
     /// The caller deduplicates tree members. Removed members take part in the preflight only.
     pub(super) fn claim_tree(&self, mut members: Vec<(Uuid, Option<EntityUid>)>) -> bool {
