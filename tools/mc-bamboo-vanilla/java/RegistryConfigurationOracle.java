@@ -1,4 +1,5 @@
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
@@ -8,6 +9,8 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Consumer;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.LayeredRegistryAccess;
@@ -100,11 +103,7 @@ class RegistryConfigurationOracle {
                     Files.write(file, bytes);
                 } else {
                     byte[] actual = Files.readAllBytes(file);
-                    int offset = Arrays.mismatch(bytes, actual);
-                    if (offset >= 0) {
-                        throw new IllegalStateException(file + ": first differing byte at " + offset
-                                + ", lengths " + bytes.length + "/" + actual.length);
-                    }
+                    compare(file, bytes, actual);
                     bytes = actual;
                 }
                 read(file, bytes, core, loaded.layers().getLayer(RegistryLayer.STATIC));
@@ -134,6 +133,150 @@ class RegistryConfigurationOracle {
             stream.write(buffer.array(), buffer.arrayOffset() + buffer.readerIndex(), count);
         } finally {
             buffer.release();
+        }
+    }
+
+    /**
+     * 三组独立进程对照中，精确回执各有 1/33 帧、空回执各有 4/33 帧的原始字节不同。
+     * CompoundTag.write 遍历字段 map；update_tags 的组和标签名也是 map。
+     * Three independent process pairs differed in 1/33 confirmed and 4/33 full frames.
+     * Sort only compound fields and the two tag maps in private copies of the wire bytes.
+     */
+    private static void compare(Path file, byte[] expected, byte[] actual) {
+        var left = Unpooled.wrappedBuffer(expected);
+        var right = Unpooled.wrappedBuffer(actual);
+        var raw = new ArrayList<String>();
+        var differences = new ArrayList<String>();
+        int count = 0;
+        try {
+            while (left.isReadable() && right.isReadable()) {
+                var a = nextFrame(left);
+                var b = nextFrame(right);
+                ++count;
+                if (!Arrays.equals(a.bytes(), b.bytes())) {
+                    raw.add(a.name());
+                    int offset = Arrays.mismatch(a.canonical(), b.canonical());
+                    if (offset >= 0) {
+                        differences.add(a.name() + " / " + b.name() + " at byte " + offset);
+                    }
+                }
+            }
+            System.out.printf("%s: %d frames, %d raw differences %s%n", file, count, raw.size(), raw);
+            if (left.isReadable() || right.isReadable() || !differences.isEmpty()) {
+                throw new IllegalStateException(file + ": " + differences + ", remaining bytes "
+                        + left.readableBytes() + "/" + right.readableBytes());
+            }
+        } finally {
+            left.release();
+            right.release();
+        }
+    }
+
+    private record Frame(String name, byte[] bytes, byte[] canonical) {}
+
+    private static Frame nextFrame(ByteBuf stream) {
+        int start = stream.readerIndex();
+        int length = VarInt.read(stream);
+        var body = stream.readSlice(length);
+        var packet = ConfigurationProtocols.CLIENTBOUND.codec().decode(body.duplicate());
+        byte[] raw = ByteBufUtil.getBytes(stream, start, stream.readerIndex() - start);
+        var canonical = raw.clone();
+        var copy = Unpooled.wrappedBuffer(canonical);
+        try {
+            VarInt.read(copy);
+            VarInt.read(copy);
+            String name;
+            if (packet instanceof ClientboundRegistryDataPacket registry) {
+                name = registry.registry().identifier().toString();
+                skipString(copy);
+                for (int entries = VarInt.read(copy); entries > 0; entries--) {
+                    skipString(copy);
+                    if (copy.readBoolean()) {
+                        nbt(copy, copy.readUnsignedByte());
+                    }
+                }
+            } else if (packet instanceof ClientboundUpdateTagsPacket) {
+                name = "update_tags";
+                tagMap(copy, group -> tagMap(group, members -> {
+                    for (int ids = VarInt.read(members); ids > 0; ids--) {
+                        VarInt.read(members);
+                    }
+                }));
+            } else {
+                throw new IllegalArgumentException("unexpected " + packet.type());
+            }
+            if (copy.isReadable()) {
+                throw new IllegalArgumentException("trailing bytes in " + name);
+            }
+            return new Frame(name, raw, canonical);
+        } finally {
+            copy.release();
+        }
+    }
+
+    private static void skipString(ByteBuf buf) {
+        buf.skipBytes(VarInt.read(buf));
+    }
+
+    private static void tagMap(ByteBuf buf, Consumer<ByteBuf> value) {
+        int count = VarInt.read(buf);
+        int start = buf.readerIndex();
+        var entries = new TreeMap<byte[], byte[]>(Arrays::compareUnsigned);
+        for (int i = 0; i < count; ++i) {
+            int entry = buf.readerIndex();
+            int size = VarInt.read(buf);
+            byte[] key = new byte[size];
+            buf.readBytes(key);
+            value.accept(buf);
+            collect(entries, key, buf, entry);
+        }
+        putSorted(buf, start, entries);
+    }
+
+    private static void nbt(ByteBuf buf, int type) {
+        switch (type) {
+            case 1 -> buf.skipBytes(1);
+            case 2 -> buf.skipBytes(2);
+            case 3, 5 -> buf.skipBytes(4);
+            case 4, 6 -> buf.skipBytes(8);
+            case 7 -> buf.skipBytes(buf.readInt());
+            case 8 -> buf.skipBytes(buf.readUnsignedShort());
+            case 9 -> {
+                int element = buf.readUnsignedByte();
+                for (int count = buf.readInt(); count > 0; count--) {
+                    nbt(buf, element);
+                }
+            }
+            case 10 -> {
+                int start = buf.readerIndex();
+                var entries = new TreeMap<byte[], byte[]>(Arrays::compareUnsigned);
+                while (true) {
+                    int entry = buf.readerIndex();
+                    int field = buf.readUnsignedByte();
+                    if (field == 0) break;
+                    byte[] key = new byte[buf.readUnsignedShort()];
+                    buf.readBytes(key);
+                    nbt(buf, field);
+                    collect(entries, key, buf, entry);
+                }
+                putSorted(buf, start, entries);
+            }
+            case 11 -> buf.skipBytes(Math.multiplyExact(buf.readInt(), 4));
+            case 12 -> buf.skipBytes(Math.multiplyExact(buf.readInt(), 8));
+            default -> throw new IllegalArgumentException("unknown NBT type " + type);
+        }
+    }
+
+    private static void collect(Map<byte[], byte[]> entries, byte[] key, ByteBuf buf, int start) {
+        if (entries.put(key, ByteBufUtil.getBytes(buf, start, buf.readerIndex() - start)) != null) {
+            throw new IllegalArgumentException("duplicate map key at byte " + start);
+        }
+    }
+
+    private static void putSorted(ByteBuf buf, int offset, Map<byte[], byte[]> entries) {
+        for (var entry : entries.values()) {
+            buf.setBytes(offset, entry);
+            offset += entry.length;
         }
     }
 
