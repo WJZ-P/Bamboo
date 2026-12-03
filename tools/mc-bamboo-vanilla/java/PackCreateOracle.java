@@ -15,6 +15,10 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.server.permissions.LevelBasedPermissionSet;
+import net.minecraft.world.scores.ScoreHolder;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.commands.DataPackCommand;
 import net.minecraft.server.dedicated.DedicatedServer;
@@ -47,7 +51,7 @@ class PackCreateOracle {
                     String.class, Component.class);
             create.setAccessible(true);
             var outcomes = new ArrayList<String>();
-            for (String name : Arrays.copyOfRange(args, 2, args.length)) {
+            for (String name : Arrays.copyOfRange(args, 3, args.length)) {
                 try {
                     int result = (int) create.invoke(null, source, name, Component.literal("Test\u2028包"));
                     if (result != 1) throw new AssertionError(result);
@@ -66,7 +70,29 @@ class PackCreateOracle {
             discovery.add(repo.getPack(target) != null);
             discovery.add(repo.getSelectedIds().contains(target));
             repo.setSelected(List.of("vanilla", args[1], target));
-            out.println(new Gson().toJson(List.of(outcomes, discovery, List.copyOf(repo.getSelectedIds()))));
+            var selected = List.copyOf(repo.getSelectedIds());
+            var rows = new ArrayList<>();
+            try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA, repo.openAllSelected())) {
+                var official = ExecuteOracle.Official.load(resources);
+                ExecuteOracle.set(MinecraftServer.class, official.server, "storageSource", storage);
+                var scene = new ExecuteOracle.Scene(official, false);
+                var owner = scene.source.withPermission(LevelBasedPermissionSet.OWNER);
+                for (String command : new Gson().fromJson(args[2], String[].class)) {
+                    for (String holder : List.of("#success", "#result")) {
+                        ExecuteOracle.perform(official, owner, "scoreboard players set " + holder + " result 19");
+                    }
+                    var feedback = new ArrayList<String>();
+                    ExecuteOracle.perform(official, owner.withSource(new ExecuteOracle.Recording(feedback)), command);
+                    var observed = new ArrayList<Integer>();
+                    for (String holder : List.of("#success", "#result")) {
+                        ExecuteOracle.perform(official, owner, "scoreboard players operation #read result = " + holder + " result");
+                        observed.add(scene.board.getPlayerScoreInfo(ScoreHolder.forNameOnly("#read"),
+                                scene.board.getObjective("result")).value());
+                    }
+                    rows.add(List.of(feedback, observed));
+                }
+            }
+            out.println(new Gson().toJson(List.of(outcomes, discovery, selected, rows)));
         }
     }
 }

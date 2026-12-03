@@ -1,11 +1,11 @@
 //! `/datapack` 和 `/reload`（官方 `DataPackCommand`、`ReloadCommand`）。
 //!
-//! 命令只改「要选哪些包」并发出重载请求；发现包和加载在后台线程，结果在之后某一刻的
+//! 建包在主控命令动作中完成。启用和禁用发出重载请求；发现包和加载在后台线程，结果在之后某一刻的
 //! 刻首换进来（`docs/datapack-design.md` 第 2.3 节）。
 //!
 //! `/datapack` and `/reload` (official `DataPackCommand` and `ReloadCommand`).
 //!
-//! The commands only decide which packs to select and ask for a reload; discovery and
+//! Pack creation completes on the controller. Enable and disable request a reload; discovery and
 //! loading happen on a background thread and the result is swapped in at the start of a
 //! later tick (`docs/datapack-design.md`, section 2.3).
 
@@ -261,6 +261,7 @@ pub(crate) fn list(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    global.packs.repository.list_created();
     let (enabled, enabled_count) = list_enabled_message(global);
     feedback::success(region, id, enabled, false);
     let (available, available_count) = list_available_message(global);
@@ -277,6 +278,7 @@ pub(crate) fn list_available(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    global.packs.repository.list_created();
     let (message, count) = list_available_message(global);
     feedback::success(region, id, message, false);
     feedback::set_count(count);
@@ -289,6 +291,7 @@ pub(crate) fn list_enabled(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    global.packs.repository.list_created();
     let (message, count) = list_enabled_message(global);
     feedback::success(region, id, message, false);
     feedback::set_count(count);
@@ -296,21 +299,38 @@ pub(crate) fn list_enabled(
 }
 
 pub(crate) fn create(
-    _global: &mut Global,
-    _region: &mut CommandWorld<'_>,
-    _id: PlayerId,
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let name = parsed
         .get("id")
         .and_then(Value::as_str)
         .ok_or_else(|| fail("command.failed"))?;
-    mc_bamboo_datapack::create::validate_name(name)
+    let description =
+        super::text::resolved_component(global.scoreboard(), region, id, parsed, "description")?;
+    let encoded = mc_bamboo_protocol::components::archive::text::encode(&description, 0).map_err(
+        |error| {
+            fail_with(
+                "commands.datapack.create.metadata_encode_failure",
+                [name.to_owned().into(), error.to_string().into()],
+            )
+        },
+    )?;
+    global
+        .packs
+        .repository
+        .create_pack(name, &crate::loot_stacks::dyn_to_json(&encoded))
         .map_err(|error| fail_with(error.translation_key(), [name.to_owned().into()]))?;
-    Err(fail_with(
-        "commands.datapack.create.io_failure",
-        [name.to_owned().into()],
-    ))
+    feedback::success(
+        region,
+        id,
+        Component::translate("commands.datapack.create.success", [name.to_owned().into()]),
+        true,
+    );
+    feedback::set_result(1);
+    Ok(())
 }
 
 /// 官方 `ReloadCommand`：先发成功反馈，再重载「当前选中的，加上新出现且没被禁用的包」。

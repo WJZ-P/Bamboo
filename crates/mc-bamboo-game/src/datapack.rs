@@ -109,6 +109,7 @@ pub(crate) const DEFAULT_FUNCTION_PERMISSION: u8 = mc_bamboo_command::permission
 ///
 /// What a background load hands back.
 struct Loaded {
+    creation_count: usize,
     templates: crate::structure_template::Index,
     scan_sequence: u64,
     repository: Repository,
@@ -130,6 +131,7 @@ struct Pending {
 pub(crate) struct PackState {
     pub(crate) templates: Arc<crate::structure_template::Templates>,
     pub repository: Repository,
+    committed_config: PackConfig,
     pub data: Arc<DataGeneration>,
     /// 官方 `ServerFunctionManager.postReload`：换代后第一刻要跑 `#minecraft:load`。
     ///
@@ -190,6 +192,7 @@ impl Default for PackState {
         repository.configure(&PackConfig::default());
         Self {
             templates: Arc::default(),
+            committed_config: repository.config(),
             repository,
             data: Arc::new(DataGeneration::default()),
             post_reload: true,
@@ -342,6 +345,7 @@ impl PackState {
         let mut tables = mc_bamboo_loot::overlay::Overlay::default();
         apply_tables(&mut tables, &data.tables);
         Ok(Self {
+            committed_config: configured,
             repository,
             templates: Arc::new(crate::structure_template::Templates::new(
                 generated, templates,
@@ -381,7 +385,7 @@ impl PackState {
     ///
     /// The `DataPacks` to write to `level.dat`.
     pub(crate) fn config(&self) -> PackConfig {
-        self.repository.config()
+        self.committed_config.clone()
     }
 
     /// 官方 `MinecraftServer.reloadResources`：按 `selected` 重新加载。加载在后台线程，
@@ -400,6 +404,8 @@ impl PackState {
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut repository = self.repository.clone();
+        let creation_count = repository.creation_count();
+        let disabled = self.committed_config.disabled.clone();
         let permission = self.function_permission;
         let id = self.data.id + 1;
         let generated = self.templates.generated().map(std::path::Path::to_owned);
@@ -414,7 +420,6 @@ impl PackState {
                         (selected, sources)
                     }
                     Selection::Discover => {
-                        let disabled = repository.config().disabled;
                         let (selected, sources) = repository.discover_new(&disabled);
                         sources.validate(|id| !disabled.iter().any(|s| s == id))?;
                         (selected, sources)
@@ -430,6 +435,7 @@ impl PackState {
                     generated.as_deref(),
                 )?;
                 Ok(Loaded {
+                    creation_count,
                     templates,
                     scan_sequence,
                     repository,
@@ -488,7 +494,7 @@ impl PackState {
         }
     }
 
-    fn install(&mut self, loaded: Loaded) -> std::io::Result<()> {
+    fn install(&mut self, mut loaded: Loaded) -> std::io::Result<()> {
         apply_tags(&mut self.tags, &loaded.data.tags)?;
         self.tags_changed = !Arc::ptr_eq(&self.data.tag_frames, &loaded.data.tag_frames);
         if self.tags_changed
@@ -499,8 +505,10 @@ impl PackState {
         apply_tables(&mut self.tables, &loaded.data.tables);
         self.templates
             .reload(loaded.templates, loaded.scan_sequence);
-        self.repository = loaded.repository;
-        self.repository.set_selected(&loaded.selected);
+        loaded.repository.set_selected(&loaded.selected);
+        self.committed_config = loaded.repository.config();
+        self.repository
+            .accept_scan(loaded.repository, loaded.creation_count);
         let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
         let _ = std::thread::Builder::new()
             .name("bamboo-datapack-drop".to_owned())

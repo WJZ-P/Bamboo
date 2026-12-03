@@ -39,6 +39,10 @@ mod damage;
 pub(crate) mod data;
 pub(crate) mod data_source;
 mod datapack;
+#[cfg(feature = "oracle-samples")]
+mod pack_create_replay;
+#[cfg(feature = "oracle-samples")]
+pub use pack_create_replay::{CreationObservation, replay_pack_create};
 pub(crate) mod datapack_suggestions;
 mod effect;
 mod effects;

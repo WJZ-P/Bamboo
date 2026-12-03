@@ -58,7 +58,7 @@ pub fn component_json(patch: &ComponentPatch) -> Components {
 ///
 /// Vanilla `NbtOps.convertTo(JsonOps, tag)`: numbers, boolean bytes, lists and maps
 /// in their JSON form.
-fn dyn_to_json(value: &Dyn) -> Value {
+pub(crate) fn dyn_to_json(value: &Dyn) -> Value {
     match value {
         Dyn::Byte(value) => Value::from(*value),
         Dyn::Short(value) => Value::from(*value),

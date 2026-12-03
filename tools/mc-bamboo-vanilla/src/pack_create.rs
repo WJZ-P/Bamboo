@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use mc_bamboo_datapack::Repository;
+use mc_bamboo_datapack::{PackConfig, Repository};
 use serde_json::{Value, json};
 
 const NAMES: &[&str] = &[
@@ -48,7 +48,7 @@ fn contents(
     Ok(())
 }
 
-fn actual(folder: &Path, id: &str) -> Value {
+fn actual(folder: &Path, id: &str) -> (Value, PackConfig) {
     let mut repo = Repository::new(Some(folder.to_owned()));
     repo.reload();
     repo.set_selected(&["vanilla".into(), id.into()]);
@@ -61,14 +61,42 @@ fn actual(folder: &Path, id: &str) -> Value {
         .collect();
     let target = "file/new_pack";
     let before = repo.pack(target).is_some();
-    repo.reload();
+    repo.list_created();
     let discovery = [
         before,
         repo.pack(target).is_some(),
         repo.is_selected(target),
     ];
     repo.set_selected(&["vanilla".into(), id.into(), target.into()]);
-    json!([outcomes, discovery, repo.selected()])
+    (json!([outcomes, discovery, repo.selected()]), repo.config())
+}
+
+fn commands() -> Vec<String> {
+    let mut cases = Vec::new();
+    let long = "x".repeat(300);
+    for (i, prefix) in [
+        "",
+        "execute store success score #success result run ",
+        "execute store result score #result result run ",
+        "execute store success score #success result store result score #result result run ",
+    ]
+    .iter()
+    .enumerate()
+    {
+        for name in [format!("fresh_{i}"), "occupied".to_owned(), long.clone()] {
+            cases.push(format!(r#"{prefix}datapack create {name} "Test""#));
+        }
+    }
+    cases.push(r#"datapack create styled {text:"Test",bold:true}"#.to_owned());
+    cases.push(
+        r##"datapack create dynamic {score:{name:"#result",objective:"result"}}"##.to_owned(),
+    );
+    for i in 0..128 {
+        for path in ["action", "dispatch"] {
+            cases.push(format!(r#"datapack create timed_{path}_{i} "Test""#));
+        }
+    }
+    cases
 }
 
 fn compare(java: &str, root: &Path, id: &str) -> Result<(), String> {
@@ -84,10 +112,12 @@ fn compare(java: &str, root: &Path, id: &str) -> Result<(), String> {
         fs::copy(expected_folder.join(path), actual_folder.join(path))
             .map_err(|e| e.to_string())?;
     }
+    let commands = commands();
     let output =
         super::official_program(java, "tools/mc-bamboo-vanilla/java/PackCreateOracle.java")?
             .arg(expected_root)
             .arg(id)
+            .arg(serde_json::to_string(&commands).unwrap())
             .args(NAMES)
             .output()
             .map_err(|e| e.to_string())?;
@@ -95,9 +125,40 @@ fn compare(java: &str, root: &Path, id: &str) -> Result<(), String> {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
     let expected: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-    let got = actual(&actual_folder, id);
-    if expected != got {
-        return Err(format!("{id}: expected {expected}, got {got}"));
+    let (configured, config) = actual(&actual_folder, id);
+    if expected.as_array().and_then(|a| a.get(..3)) != configured.as_array().map(Vec::as_slice) {
+        return Err(format!(
+            "{id}: creation or discovery differed: {configured}"
+        ));
+    }
+    let rows = mc_bamboo_game::command::replay_pack_create(&actual_folder, &config, &commands)
+        .map_err(|e| e.to_string())?;
+    let expected_rows = expected[3].as_array().ok_or("missing command results")?;
+    if rows.len() != expected_rows.len() {
+        return Err(format!("{id}: command counts differed"));
+    }
+    for ((command, row), expected) in commands.iter().zip(&rows).zip(expected_rows) {
+        let got = json!([row.feedback, row.scores]);
+        if &got != expected {
+            return Err(format!("{id}: {command}: expected {expected}, got {got}"));
+        }
+    }
+    for path in ["action", "dispatch"] {
+        let prefix = format!("datapack create timed_{path}_");
+        let mut times: Vec<_> = commands
+            .iter()
+            .zip(&rows)
+            .filter(|(command, _)| command.starts_with(&prefix))
+            .map(|(_, row)| row.elapsed)
+            .collect();
+        times.sort_unstable();
+        println!(
+            "{id}: {} command sequences, {} synchronous creates ({path}), median {:?}, max {:?}",
+            rows.len(),
+            times.len(),
+            (times[63] + times[64]) / 2,
+            times[127]
+        );
     }
     let mut tree = BTreeMap::new();
     let mut other = BTreeMap::new();
@@ -107,15 +168,28 @@ fn compare(java: &str, root: &Path, id: &str) -> Result<(), String> {
         || !tree.contains_key("new_pack/data")
         || !tree.contains_key("new_pack/pack.mcmeta")
     {
+        let first = tree
+            .iter()
+            .find(|(key, val)| other.get(*key) != Some(*val))
+            .map(|(key, v)| {
+                (
+                    key,
+                    v.as_ref().map(|s| String::from_utf8_lossy(s)),
+                    other
+                        .get(key)
+                        .and_then(|v| v.as_ref())
+                        .map(|s| String::from_utf8_lossy(s)),
+                )
+            });
         return Err(format!(
-            "{id}: generated directory trees or file bytes differed"
+            "{id}: generated directory trees or file bytes differed: {first:?}"
         ));
     }
     println!(
         "{id}: {} creation outcomes, {} filesystem entries, discovery {}, 0 differences",
         NAMES.len(),
         tree.len(),
-        got[1]
+        configured[1]
     );
     Ok(())
 }

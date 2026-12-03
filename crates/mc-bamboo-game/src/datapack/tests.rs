@@ -542,6 +542,42 @@ fn datapack_create_distinguishes_invalid_segments_and_reserved_names() {
 }
 
 #[test]
+fn datapack_create_is_available_after_listing_and_reload_can_enable_it() {
+    let packs = Packs::new("create-discovery");
+    let mut world = harness(&[], &[]);
+    world
+        .region
+        .players
+        .get_mut(&world.id)
+        .unwrap()
+        .permission_level = 4;
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    world.run(r#"datapack create explicit "First""#);
+    world.run(r#"datapack enable "file/explicit""#);
+    assert_eq!(world.count("commands.datapack.unknown"), 1);
+    world.run("datapack list available");
+    world.run(r#"datapack enable "file/explicit""#);
+    world.global.packs.wait_for_reload();
+    assert!(world.global.packs.repository.is_selected("file/explicit"));
+
+    world.run(r#"datapack create auto "Second""#);
+    world.run("datapack list");
+    assert!(
+        !world
+            .global
+            .packs
+            .config()
+            .disabled
+            .iter()
+            .any(|id| id == "file/auto")
+    );
+    world.run("reload");
+    world.global.packs.wait_for_reload();
+    assert!(world.global.packs.repository.is_selected("file/auto"));
+}
+
+#[test]
 fn datapack_enable_and_disable_change_the_selection_and_priority() {
     let packs = Packs::new("enable");
     for (name, value) in [("low", 1), ("high", 2)] {

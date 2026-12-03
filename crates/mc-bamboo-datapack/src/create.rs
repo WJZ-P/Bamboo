@@ -160,9 +160,29 @@ mod tests {
     }
 
     #[test]
+    fn a_completed_discovery_preserves_commands_that_followed_its_scan() {
+        let scratch = Scratch::new("create-scan");
+        let mut repo = Repository::new(Some(scratch.0.clone()));
+        repo.reload();
+        repo.create_pack("before", &json!("Before")).unwrap();
+        let mut scanned = repo.clone();
+        let boundary = scanned.creation_count();
+        scanned.reload();
+        repo.create_pack("listed", &json!("Listed")).unwrap();
+        repo.list_created();
+        repo.create_pack("hidden", &json!("Hidden")).unwrap();
+        repo.accept_scan(scanned, boundary);
+        assert!(repo.pack("file/before").is_some());
+        assert!(repo.pack("file/listed").is_some());
+        assert!(repo.pack("file/hidden").is_none());
+        repo.list_created();
+        assert!(repo.pack("file/hidden").is_some());
+    }
+
+    #[test]
     fn a_missing_pack_directory_is_an_io_failure() {
         let scratch = Scratch::new("create-parent");
-        let repo = Repository::new(Some(scratch.0.join("gone")));
+        let mut repo = Repository::new(Some(scratch.0.join("gone")));
         assert!(matches!(
             repo.create_pack("pair", &json!("Test")),
             Err(CreateError::Io(_))
