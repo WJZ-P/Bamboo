@@ -656,19 +656,49 @@ fn set_mob_slot(mob: &mut Mob, id: i32, stack: ItemStack) -> bool {
 /// A block container's `Container.setItem` (`RandomizableContainerBlockEntity` /
 /// `BaseContainerBlockEntity`): unpack the loot table, store, limit the count, then
 /// `setChanged`. The caller has checked the slot exists through [`block_items`].
-pub(crate) fn set_block_slot(region: &mut Region, pos: BlockPos, id: i32, stack: ItemStack) {
+pub(crate) fn set_block_slot(
+    region: &mut Region,
+    pos: BlockPos,
+    id: i32,
+    stack: ItemStack,
+    check_placement: bool,
+) -> bool {
     let Some(kind) = container::kind_in(&region.chunks, pos) else {
-        return;
+        return false;
     };
-    crate::container_loot::unpack_at(region, pos);
-    let entry = container::entry_at(region, pos, kind);
-    if let Some(slot) = usize::try_from(id)
-        .ok()
-        .and_then(|index| entry.slots.get_mut(index))
-    {
-        *slot = limited(stack);
+    let Ok(slot) = usize::try_from(id) else {
+        return false;
+    };
+    if slot >= kind.slots() {
+        return false;
     }
+    crate::container_loot::unpack_at(region, pos);
+    if matches!(
+        kind,
+        ContainerKind::ChiseledBookshelf
+            | ContainerKind::Jukebox
+            | ContainerKind::DecoratedPot
+            | ContainerKind::Shelf
+            | ContainerKind::Crafter
+    ) {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let written = world.set_special_container_item(pos, slot, stack, check_placement);
+        let effects = world.into_effects();
+        crate::interaction::send_effects(region, None, &effects);
+        if written {
+            region.dirty.mark(pos.chunk());
+            if kind == ContainerKind::Shelf {
+                crate::block_items::refresh_update_tag(region, pos);
+                region.block_changes.changed.push(pos);
+            }
+        }
+        return written;
+    }
+    let entry = container::entry_at(region, pos, kind);
+    entry.slots[slot] = limited(stack);
     crate::region::block_entity_cell::set_changed(region, pos);
+    true
 }
 
 /// `LivingEntity.canUseSlot` 和它的覆盖（盔甲架、猪、炽足兽、马类）。

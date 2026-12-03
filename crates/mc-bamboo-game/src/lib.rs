@@ -1248,9 +1248,20 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
         global.publish(&mut region);
         region.links.flush();
     }
+    let measure_slots = line.contains("jukebox") || line.contains("_shelf ");
+    if measure_slots {
+        region
+            .chunk_observers
+            .add(mc_bamboo_core::ChunkPos::new(0, 0), id);
+        region.block_changes.changed.clear();
+        capture.0.lock().unwrap().clear();
+    }
     let mut feedback = Vec::new();
     pin(measured);
     command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
+    if measure_slots {
+        chunk_broadcast::broadcast_changes(&mut region);
+    }
     region.links.flush();
     // 设了 `EXECUTE_ORACLE_TRACE` 时打出反馈原文，和 Java 侧的同名开关对着看。
     // With `EXECUTE_ORACLE_TRACE` set, print the raw feedback to compare with the Java side.
@@ -1271,7 +1282,15 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
             .unwrap_or(0),
         feedback_mark(measured, &feedback),
         feedback_oracle_hash(&feedback),
-        replay_effect_state(&region, id),
+        replay_effect_state(
+            &region,
+            id,
+            if measure_slots {
+                replay_slot_packets(&capture.0.lock().unwrap())
+            } else {
+                String::new()
+            },
+        ),
     ]
 }
 
@@ -1284,7 +1303,7 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
 /// spawn order. A mob freshly spawned by `execute summon` is included, so both
 /// sides record that side effect in the hash.
 #[cfg(feature = "oracle-samples")]
-fn replay_effect_state(region: &region::Region, id: inbound::PlayerId) -> i32 {
+fn replay_effect_state(region: &region::Region, id: inbound::PlayerId, packets: String) -> i32 {
     use mc_bamboo_blocks::entity::mob::effects::EffectMap;
     let mut all = String::new();
     let append = |all: &mut String, index: usize, effects: &EffectMap| {
@@ -1313,7 +1332,40 @@ fn replay_effect_state(region: &region::Region, id: inbound::PlayerId) -> i32 {
             index += 1;
         }
     }
+    all.push_str(&packets);
     feedback_hash(all.as_bytes())
+}
+
+#[cfg(feature = "oracle-samples")]
+fn replay_slot_packets(mut bytes: &[u8]) -> String {
+    use mc_bamboo_data::packets::play::clientbound;
+    use mc_bamboo_protocol::{
+        components::cursor::Cursor,
+        frame::{MAX_FRAME_LEN, find_frame},
+    };
+    let mut out = String::new();
+    while let Some(frame) = find_frame(bytes, MAX_FRAME_LEN).expect("frame") {
+        let end = frame.header_len + frame.payload_len;
+        let mut r = Cursor::new(&bytes[frame.header_len..end]);
+        match r.varint().expect("id") {
+            clientbound::LEVEL_EVENT => {
+                let event = r.i32().expect("event");
+                let _pos = r.i64().expect("position");
+                out.push_str(&format!("level:{event}/{};", r.i32().expect("data")));
+            }
+            clientbound::BLOCK_ENTITY_DATA => {
+                let _pos = r.i64().expect("position");
+                if r.varint().expect("type") == mc_bamboo_data::registries::block_entity_type::SHELF
+                {
+                    let tag = r.nbt_tag().expect("update");
+                    out.push_str(&format!("shelf:{};", tag.to_snbt()));
+                }
+            }
+            _ => {}
+        }
+        bytes = &bytes[end..];
+    }
+    out
 }
 
 /// 玩家受伤对拍的一次重放：用正式的 `Player` / `Region` / [`player_hurt`]

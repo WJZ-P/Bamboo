@@ -396,6 +396,30 @@ pub(crate) fn gateway_update_tag(
 /// Other block entities send an empty tag, which the chunk packet writes as `TAG_End`, so this returns `None`.
 fn update_tag(region: &Region, pos: BlockPos) -> Option<Tag> {
     let kind = block_entity_kind(region, pos)?;
+    if kind == entities::SHELF {
+        use mc_bamboo_protocol::components::archive::slots::{SlottedItem, encode_slotted};
+        let items = region
+            .containers
+            .get(&pos)
+            .into_iter()
+            .flat_map(|entry| entry.slots.iter().enumerate())
+            .filter(|(_, stack)| !stack.is_empty())
+            .map(|(slot, stack)| {
+                encode_slotted(&SlottedItem {
+                    slot: slot as i32,
+                    stack: stack.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let align = crate::region::block_entity_cell::preserved(region, pos)
+            .and_then(|tag| mc_bamboo_storage::chunk_nbt::field(tag, "align_items_to_bottom"))
+            .is_some_and(|tag| matches!(tag, Tag::Byte(value) if *value != 0));
+        return Some(Tag::Compound(vec![
+            ("Items".into(), Tag::List(items)),
+            ("align_items_to_bottom".into(), Tag::Byte(i8::from(align))),
+        ]));
+    }
     if kind == entities::BRUSHABLE_BLOCK {
         return region
             .block_entities

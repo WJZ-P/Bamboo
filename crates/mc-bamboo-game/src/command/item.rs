@@ -119,7 +119,7 @@ pub(crate) fn modify(
                 }
                 selected += 1;
                 let modified = apply_modifier(region, id, &modifier, &current(region, pos, slot))?;
-                slots::set_block_slot(region, pos, slot, modified);
+                slots::set_block_slot(region, pos, slot, modified, false);
                 updated += 1;
             }
             tracker.track(Owner::Block(pos), updated);
@@ -462,7 +462,7 @@ fn set_items(
                     break;
                 }
                 selected += 1;
-                slots::set_block_slot(region, pos, slot, provider.next());
+                slots::set_block_slot(region, pos, slot, provider.next(), false);
                 written += 1;
             }
             tracker.track(Owner::Block(pos), written);

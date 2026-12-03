@@ -280,7 +280,7 @@ fn comparator_watches(region: &Region, pos: BlockPos) -> bool {
 
 /// 这一格原样保留的读盘条目，类型不符的不算。
 /// The preserved disk entry of this cell, ignoring one with another type.
-fn preserved(region: &Region, pos: BlockPos) -> Option<&Tag> {
+pub(crate) fn preserved(region: &Region, pos: BlockPos) -> Option<&Tag> {
     let chunk = region.chunks.chunk(pos.chunk());
     let tag = chunk.preserved_block_entity(
         pos.x.rem_euclid(16) as usize,

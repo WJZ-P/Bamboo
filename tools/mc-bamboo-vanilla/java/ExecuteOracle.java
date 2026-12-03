@@ -1017,6 +1017,8 @@ public final class ExecuteOracle {
             }
         }
         List<String> feedback = new ArrayList<>();
+        var level = (FakeLevel) scene.level;
+        level.measureSlots = line.contains("jukebox") || line.contains("_shelf ");
         CommandSourceStack measured = source.withSource(new Recording(feedback));
         if (DEBUG) {
             // 官方 `Commands.performCommand` 只在这个开关下把异常原因发给来源；只用来查假世界缺什么，
@@ -1073,6 +1075,15 @@ public final class ExecuteOracle {
                         .append(',').append(e.showIcon() ? 1 : 0).append(';');
             }
             all.append('\n');
+        }
+        var level = (FakeLevel)scene.level;
+        if (level.measureSlots) {
+            all.append(level.itemPackets);
+            if (level.shelfUpdate != null) {
+                var be = level.getBlockEntity(level.shelfUpdate);
+                var packet = (net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket)be.getUpdatePacket();
+                all.append("shelf:").append(packet.getTag()).append(';');
+            }
         }
         int hash = 0x811c9dc5;
         for (byte b : all.toString().getBytes(StandardCharsets.UTF_8)) {
@@ -1193,8 +1204,10 @@ public final class ExecuteOracle {
         Scene(Official official, boolean forAdvancements, FakeLevel fake, FakeChunkCache chunkCache,
                 boolean itemCommands) throws Exception {
             level = fake;
+            ((FakeServer)official.server).sequences = new net.minecraft.world.RandomSequences();
             fake.blocks = blocks;
-            fake.chests = new Long2ObjectOpenHashMap<>();
+            fake.blockEntities = new Long2ObjectOpenHashMap<>();
+            fake.itemPackets = new StringBuilder();
             fake.tracked = tracked;
             fake.nextId = 1;
             set(Level.class, level, "dimensionTypeRegistration", official.overworld);
@@ -1485,6 +1498,13 @@ public final class ExecuteOracle {
     }
 
     static final class FakeServer extends DedicatedServer {
+        net.minecraft.world.RandomSequences sequences;
+
+        @Override
+        public RandomSource getRandomSequence(net.minecraft.resources.Identifier key) {
+            return sequences.get(key, 0L);
+        }
+
         ReloadableServerResources managers;
         GameRules rules;
         ServerScoreboard sharedScoreboard;
@@ -1639,7 +1659,10 @@ public final class ExecuteOracle {
 
     static class FakeLevel extends ServerLevel {
         Long2ObjectOpenHashMap<BlockState> blocks;
-        Long2ObjectOpenHashMap<net.minecraft.world.level.block.entity.ChestBlockEntity> chests;
+        Long2ObjectOpenHashMap<net.minecraft.world.level.block.entity.BlockEntity> blockEntities;
+        StringBuilder itemPackets;
+        boolean measureSlots;
+        BlockPos shelfUpdate;
         List<Entity> tracked;
         ServerScoreboard board;
         net.minecraft.server.level.ServerChunkCache chunkSource;
@@ -1698,12 +1721,35 @@ public final class ExecuteOracle {
 
         @Override
         public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos) {
-            // 槽位场景用空箱子，槽位访问仍由真实的 ChestBlockEntity 实现。
-            // The slot case uses an empty chest with the real ChestBlockEntity slot access.
             var state = getBlockState(pos);
-            return state.is(Blocks.CHEST)
-                ? chests.computeIfAbsent(pos.asLong(), key -> new net.minecraft.world.level.block.entity.ChestBlockEntity(pos, state))
-                : null;
+            if (!(state.getBlock() instanceof net.minecraft.world.level.block.EntityBlock block)) return null;
+            return blockEntities.computeIfAbsent(pos.asLong(), key -> {
+                var entity = block.newBlockEntity(pos, state);
+                if (entity != null) entity.setLevel(this);
+                return entity;
+            });
+        }
+
+        @Override
+        public void sendBlockUpdated(BlockPos pos, BlockState oldState, BlockState state, int flags) {
+            if (measureSlots && state.getBlock() instanceof net.minecraft.world.level.block.ShelfBlock) shelfUpdate = pos;
+        }
+
+        @Override
+        public void blockEntityChanged(BlockPos pos) {}
+
+        @Override
+        public void updateNeighbourForOutputSignal(BlockPos pos, net.minecraft.world.level.block.Block block) {}
+
+        @Override
+        public void updateNeighborsAt(BlockPos pos, net.minecraft.world.level.block.Block block) {}
+
+        @Override
+        public void gameEvent(Holder<net.minecraft.world.level.gameevent.GameEvent> event, Vec3 pos, net.minecraft.world.level.gameevent.GameEvent.Context context) {}
+
+        @Override
+        public void levelEvent(Entity source, int type, BlockPos pos, int data) {
+            if (measureSlots) itemPackets.append("level:").append(type).append('/').append(data).append(';');
         }
 
         @Override
@@ -1712,8 +1758,10 @@ public final class ExecuteOracle {
             // Official `Level.setBlock` returns false when the state does not change, which is
             // what makes `/setblock` report `commands.setblock.failed`.
             BlockState previous = blocks.put(pos.asLong(), state);
-            if (!state.is(Blocks.CHEST)) {
-                chests.remove(pos.asLong());
+            if (previous == null || previous.getBlock() != state.getBlock()) {
+                blockEntities.remove(pos.asLong());
+            } else if (blockEntities.containsKey(pos.asLong())) {
+                blockEntities.get(pos.asLong()).setBlockState(state);
             }
             return state != (previous == null ? flatLayer(pos.getY()) : previous);
         }
