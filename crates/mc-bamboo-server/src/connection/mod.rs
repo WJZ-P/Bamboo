@@ -221,6 +221,19 @@ struct Joined {
     client: ClientInformation,
 }
 
+/// 连接日志中的地址。握手原文可能带有代理转发的玩家 IP。
+///
+/// The peer address for connection logs. Raw handshakes may contain a forwarded player IP.
+pub(crate) fn loggable_address(peer: SocketAddr, log_ips: bool) -> impl std::fmt::Display {
+    std::fmt::from_fn(move |f| {
+        if log_ips {
+            write!(f, "{peer}")
+        } else {
+            f.write_str("IP hidden")
+        }
+    })
+}
+
 /// 运行一条连接直到结束。
 ///
 /// 进入游戏之前的时限覆盖整个过程，而不是每次读取，
@@ -234,6 +247,7 @@ pub(crate) async fn handle(
     slot: OwnedSemaphorePermit,
     cancel: CancellationToken,
 ) {
+    let peer = loggable_address(peer, shared.config.log_ips);
     if let Err(error) = stream.set_nodelay(true) {
         debug!(%peer, %error, "failed to disable Nagle's algorithm");
     }
@@ -301,7 +315,7 @@ async fn pre_play(
         _ => MAX_SERVER_ADDRESS_CHARS,
     };
     let handshake = Handshake::decode_with_address_limit(&payload, max_address_chars)?;
-    debug!(?handshake, "received handshake");
+    debug!(intent = ?handshake.intent, protocol = handshake.protocol_version, "received handshake");
 
     match handshake.intent {
         // 官方 `ServerHandshakePacketListenerImpl`：`enable-status` 关着时
@@ -317,16 +331,25 @@ async fn pre_play(
             connection.finish().await?;
             Ok(None)
         }
-        Intent::Transfer => {
-            connection.refuse_login("这个服务器不接受转移连接").await?;
+        Intent::Transfer if !shared.config.accepts_transfers => {
+            connection
+                .refuse_login_translated("multiplayer.disconnect.transfers_disabled")
+                .await?;
             Ok(None)
         }
-        Intent::Login if handshake.protocol_version != PROTOCOL_VERSION => {
-            let reason = format!("请使用 Minecraft {GAME_VERSION} 连接这个服务器");
-            connection.refuse_login(&reason).await?;
+        Intent::Login | Intent::Transfer if handshake.protocol_version != PROTOCOL_VERSION => {
+            let key = if handshake.protocol_version < 754 {
+                "multiplayer.disconnect.outdated_client"
+            } else {
+                "multiplayer.disconnect.incompatible"
+            };
+            let reason = json!({ "translate": key, "with": [GAME_VERSION] });
+            connection
+                .send_login_disconnect(&reason.to_string())
+                .await?;
             Ok(None)
         }
-        Intent::Login => {
+        Intent::Login | Intent::Transfer => {
             // 官方的 600 刻从建立 Login 监听器开始算，就是这里。
             connection.phase = Phase::Login;
             let identity =
@@ -338,9 +361,10 @@ async fn pre_play(
                         return Ok(None);
                     }
                 };
-            let Some(session) = login::admit(connection, shared, identity).await? else {
+            let Some(mut session) = login::admit(connection, shared, identity).await? else {
                 return Ok(None);
             };
+            session.transferred = handshake.intent == Intent::Transfer;
             // 还没进入 Play 时被同名玩家顶掉，连接直接结束就好，客户端看到的是连接断开。
             let client = tokio::select! {
                 () = session.kicked() => return Err(ConnectionError::DuplicateLogin),
@@ -569,5 +593,19 @@ impl Connection {
 
     async fn finish(&mut self) -> io::Result<()> {
         finish(&mut self.stream).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loggable_address_respects_log_ips() {
+        for address in ["192.0.2.1:34251", "[2001:db8::1]:34251"] {
+            let peer = address.parse().unwrap();
+            assert_eq!(loggable_address(peer, true).to_string(), address);
+            assert_eq!(loggable_address(peer, false).to_string(), "IP hidden");
+        }
     }
 }

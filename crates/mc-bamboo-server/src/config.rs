@@ -252,6 +252,14 @@ pub struct ServerConfig {
     ///
     /// Official `enable-status`: when off, a server list request is closed without a reply.
     pub enable_status: bool,
+    /// 连接日志是否显示对端地址。
+    ///
+    /// Whether connection logs show the peer address.
+    pub log_ips: bool,
+    /// 是否接受转移握手。
+    ///
+    /// Whether to accept transfer handshakes.
+    pub accepts_transfers: bool,
     /// `server.properties` 所在的目录。`/setidletimeout` 这类会持久化的命令把新值写回
     /// 这里；`None`（嵌入用法）不写。
     ///
@@ -327,6 +335,8 @@ impl Default for ServerConfig {
             console_enabled: false,
             properties: mc_bamboo_game::server_properties::ServerProperties::default(),
             enable_status: true,
+            log_ips: true,
+            accepts_transfers: false,
             properties_directory: None,
             resource_pack: None,
             hide_online_players: false,

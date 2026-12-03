@@ -674,6 +674,7 @@ impl Server {
             };
 
             let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                let peer = connection::loggable_address(peer, shared.config.log_ips);
                 debug!(%peer, "too many connections, dropping this one");
                 continue;
             };

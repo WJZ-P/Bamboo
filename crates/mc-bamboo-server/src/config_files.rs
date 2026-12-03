@@ -151,6 +151,8 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "log-ips",
+    "accepts-transfers",
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
@@ -179,6 +181,8 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "log-ips",
+    "accepts-transfers",
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
@@ -1217,6 +1221,14 @@ pub struct OfficialConfig {
     ///
     /// `enable-status`: when off, server list requests get no reply.
     pub enable_status: bool,
+    /// 连接日志是否显示对端地址。
+    ///
+    /// Whether connection logs show the peer address.
+    pub log_ips: bool,
+    /// 是否接受转移握手。
+    ///
+    /// Whether to accept transfer handshakes.
+    pub accepts_transfers: bool,
     /// `chat-spam-threshold-seconds`：聊天刷屏阈值的秒数。
     ///
     /// `chat-spam-threshold-seconds`: the chat spam threshold in seconds.
@@ -1303,6 +1315,8 @@ impl Default for OfficialConfig {
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
             enable_status: parse_bool(get("enable-status")),
+            log_ips: parse_bool(get("log-ips")),
+            accepts_transfers: parse_bool(get("accepts-transfers")),
             chat_spam_threshold_seconds: get("chat-spam-threshold-seconds").parse().unwrap_or(10),
             command_spam_threshold_seconds: get("command-spam-threshold-seconds")
                 .parse()
@@ -1363,6 +1377,8 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "log-ips" => self.log_ips.to_string(),
+                "accepts-transfers" => self.accepts_transfers.to_string(),
                 "chat-spam-threshold-seconds" => self.chat_spam_threshold_seconds.to_string(),
                 "command-spam-threshold-seconds" => self.command_spam_threshold_seconds.to_string(),
                 "max-world-size" => self.max_world_size.to_string(),
@@ -1447,6 +1463,8 @@ impl OfficialConfig {
                     config.op_permission_level = parse_permission_level(&value, file);
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "log-ips" => config.log_ips = parse_bool(&value),
+                "accepts-transfers" => config.accepts_transfers = parse_bool(&value),
                 "chat-spam-threshold-seconds" => {
                     config.chat_spam_threshold_seconds =
                         parse_i32(&value, "chat-spam-threshold-seconds", file, 10);
@@ -1517,6 +1535,8 @@ impl OfficialConfig {
     pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
         config.properties = self.game_properties();
         config.enable_status = self.enable_status;
+        config.log_ips = self.log_ips;
+        config.accepts_transfers = self.accepts_transfers;
         config.properties_directory = Some(directory.to_path_buf());
         config.resource_pack = self.resource_pack_info();
         config.hide_online_players = self.hide_online_players;
@@ -2214,15 +2234,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        // 四个世界生成键和 broadcast-console-to-ops 是实现项（59 -> 54），之后又接上
-        // 难度、默认游戏模式等 12 个键和 max-world-size，passthrough 减到 41；资源包五键、
-        // hide-online-players 和 bug-report-link 再减到 34，空服暂停键再减到 33。
-        // The four world-gen keys and broadcast-console-to-ops are implemented (59 -> 54);
-        // twelve more keys (difficulty, gamemode and so on) and max-world-size bring
-        // passthrough down to 41; the five resource pack keys, hide-online-players and
-        // bug-report-link take it to 34, and empty-server pausing to 33.
-        // 空服暂停键生效后剩 33 项透传。
-        assert_eq!(defaults.official.passthrough.len(), 33);
+        assert_eq!(defaults.official.passthrough.len(), 31);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2471,7 +2483,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 33);
+        assert_eq!(loaded.unsupported_keys().len(), 31);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2806,6 +2818,28 @@ mod tests {
         // 别的键不受影响。
         // Other keys are untouched.
         assert!(text.contains("motd=A Minecraft Server\n"));
+    }
+
+    #[test]
+    fn transfer_and_address_settings_round_trip_and_reach_the_server() {
+        let dir = Temp::new();
+        let path = dir.path().join(PROPERTIES_FILE);
+        let defaults = read(dir.path()).unwrap().to_server_config(dir.path());
+        assert!(!defaults.accepts_transfers);
+        assert!(defaults.log_ips);
+        fs::write(path, "accepts-transfers=true\nlog-ips=false\n").unwrap();
+        let files = read(dir.path()).unwrap();
+        let config = files.to_server_config(dir.path());
+        assert!(config.accepts_transfers);
+        assert!(!config.log_ips);
+        write(dir.path(), &files).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), files);
+        assert!(files.non_defaults().contains(&"log-ips=false".to_owned()));
+        assert!(
+            files
+                .non_defaults()
+                .contains(&"accepts-transfers=true".to_owned())
+        );
     }
 
     #[test]

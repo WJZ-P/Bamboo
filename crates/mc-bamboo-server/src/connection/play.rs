@@ -308,6 +308,7 @@ impl RequestReader<'_> {
             // Anyone missing from it is level 0. `is_op` is the spam exemption, so a level-0 op still counts.
             permission_level: op.map_or(0, |entry| entry.level),
             is_op: op.is_some(),
+            transferred: session.transferred,
             peer_ip: self.peer_ip.clone(),
             online_at_login: session.online_at_login,
             // 连接层做这一次文件 IO：读回玩家存档，世界线程再解析。

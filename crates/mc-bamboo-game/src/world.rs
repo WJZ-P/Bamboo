@@ -3751,6 +3751,7 @@ impl World {
                 progress: data.xp_p,
             })
             .unwrap_or_default();
+        let transferred = request.transferred;
         region.add_player(
             request,
             JoinSettings {
@@ -3769,7 +3770,7 @@ impl World {
         );
         // 官方 `placeNewPlayer`：传送之后、玩家名单之前发 `server_data`。
         // Vanilla `placeNewPlayer`: `server_data` after the teleport, before the player list.
-        if !self.master.server_data_frame.is_empty() {
+        if !transferred && !self.master.server_data_frame.is_empty() {
             region.links.send_frames(id, &self.master.server_data_frame);
         }
         let now = region.now_millis();

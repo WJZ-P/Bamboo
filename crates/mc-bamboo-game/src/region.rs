@@ -1006,6 +1006,7 @@ impl Region {
             permission_level: _,
             is_op: _,
             peer_ip,
+            transferred: _,
             online_at_login: _,
             player_data: _,
             player_advancements: _,

@@ -589,7 +589,12 @@ async fn other_protocol_versions_are_told_which_version_to_use() {
 
     let (id, reason) = json_packet(&client.read_frame().await);
     assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
-    assert!(reason["text"].as_str().unwrap().contains("26.3"));
+    assert_eq!(
+        reason,
+        serde_json::json!({
+            "translate": "multiplayer.disconnect.incompatible", "with": ["26.3"]
+        })
+    );
 }
 
 #[tokio::test]
@@ -599,8 +604,60 @@ async fn transfer_intent_is_refused() {
 
     client.send(&handshake(3)).await;
 
-    let (id, _) = json_packet(&client.read_frame().await);
+    let (id, reason) = json_packet(&client.read_frame().await);
     assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
+    assert_eq!(
+        reason["translate"],
+        "multiplayer.disconnect.transfers_disabled"
+    );
+}
+
+#[tokio::test]
+async fn accepted_transfer_enters_play_without_server_data() {
+    let server = TestServer::start(ServerConfig {
+        accepts_transfers: true,
+        ..small_world()
+    })
+    .await;
+    let mut client = server.connect().await;
+    client.send(&handshake(3)).await;
+    client.send(&hello("Kitten")).await;
+    client.configure_after_hello(&[]).await;
+    client.finish_configuration().await;
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        play::clientbound::LOGIN
+    );
+    loop {
+        let id = packet_id(&client.read_frame().await);
+        assert_ne!(id, play::clientbound::SERVER_DATA);
+        if id == play::clientbound::SET_CHUNK_CACHE_CENTER {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn transfer_checks_protocol_after_checking_acceptance() {
+    for (accepts_transfers, protocol, reason) in [
+        (false, 753, "multiplayer.disconnect.transfers_disabled"),
+        (true, 753, "multiplayer.disconnect.outdated_client"),
+        (true, 754, "multiplayer.disconnect.incompatible"),
+    ] {
+        let server = TestServer::start(ServerConfig {
+            accepts_transfers,
+            ..small_world()
+        })
+        .await;
+        let mut client = server.connect().await;
+        client.send(&handshake_with_protocol(protocol, 3)).await;
+        let (id, body) = json_packet(&client.read_frame().await);
+        assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
+        assert_eq!(body["translate"], reason);
+        if accepts_transfers {
+            assert_eq!(body["with"], serde_json::json!(["26.3"]));
+        }
+    }
 }
 
 #[tokio::test]

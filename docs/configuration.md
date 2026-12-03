@@ -53,6 +53,8 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `require-resource-pack` | bool | `false` | 玩家拒绝必需资源包时断开。26.3 服务端收到下载失败回应会结束资源包配置任务 |
 | `bug-report-link` | URI | 空 | 配置阶段发送暂停菜单里的问题报告链接 |
 | `hide-online-players` | bool | `false` | 隐藏服务器列表悬停样本；仍显示在线人数。公开样本最多 12 人，关闭列名的玩家显示为匿名 |
+| `accepts-transfers` | bool | `false` | 接受转移握手时仍经过正常登录验证，进入游戏时跳过 `server_data` |
+| `log-ips` | bool | `true` | 关闭时连接日志把对端地址显示为 `IP hidden` |
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
 
 ### 玩法相关的键
@@ -124,10 +126,10 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 36 个（代码里的
-`IMPLEMENTED`），还没实现的共 **33 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 38 个（代码里的
+`IMPLEMENTED`），还没实现的共 **31 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 33 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 31 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -140,8 +142,6 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   - `entity-broadcast-range-percentage`：实体跟踪范围按实体类型的 `clientTrackingRange` 算，
     没有乘这个百分比。
   - `max-chained-neighbor-updates`：邻居更新链上限固定 1000000（官方默认值）。
-  - `accepts-transfers`：transfer 握手一律拒绝。
-  - `log-ips`：连接日志直接记录对端地址，改这个键不能隐藏地址。
   - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘。
   - `function-permission-level`：函数已能执行，加载时的权限等级固定为 2。
   - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
