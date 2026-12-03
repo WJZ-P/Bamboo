@@ -768,6 +768,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     }
                 }
             }
+            Effect::SpearDismountPlayer { target } => {
+                crate::riding::stop_riding(region, PlayerId(target))
+            }
             Effect::BoatBubbleEvent {
                 entity,
                 event,

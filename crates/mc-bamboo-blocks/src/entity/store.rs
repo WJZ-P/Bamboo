@@ -121,6 +121,8 @@ pub struct EntityPublic {
     pub kind: KindPublic,
     pub position: Vec3,
     pub delta: Vec3,
+    /// 最近两次基础 tick 之间的位移。 / Displacement between the latest base ticks.
+    pub known_speed: Vec3,
     pub on_ground: bool,
     pub yaw: f32,
     pub removed: bool,
@@ -458,6 +460,8 @@ pub struct ItemState {
 pub struct EntityState {
     pub kind: KindState,
     pub old_position: Vec3,
+    /// 上一次基础 tick 的位置。 / Position at the previous base tick.
+    pub last_known_position: Vec3,
     pub tick_count: i32,
     pub fall_distance: f64,
     pub horizontal_collision: bool,
@@ -724,6 +728,8 @@ impl EntityRow {
             position: public.position,
             delta: public.delta,
             old_position: state.old_position,
+            known_speed: public.known_speed,
+            last_known_position: state.last_known_position,
             on_ground: public.on_ground,
             horizontal_collision: state.horizontal_collision,
             vertical_collision: state.vertical_collision,
@@ -870,6 +876,8 @@ impl Entity {
             position: public.position,
             delta: public.delta,
             old_position: state.old_position,
+            known_speed: public.known_speed,
+            last_known_position: state.last_known_position,
             on_ground: public.on_ground,
             horizontal_collision: state.horizontal_collision,
             vertical_collision: state.vertical_collision,
@@ -1064,6 +1072,7 @@ impl Entity {
                 kind: public_kind,
                 position: self.position,
                 delta: self.delta,
+                known_speed: self.known_speed,
                 on_ground: self.on_ground,
                 yaw: self.y_rot,
                 removed: self.removed,
@@ -1074,6 +1083,7 @@ impl Entity {
             state: EntityState {
                 kind: state_kind,
                 old_position: self.old_position,
+                last_known_position: self.last_known_position,
                 tick_count: self.tick_count,
                 fall_distance: self.fall_distance,
                 horizontal_collision: self.horizontal_collision,

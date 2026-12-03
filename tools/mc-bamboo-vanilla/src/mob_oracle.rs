@@ -3714,6 +3714,19 @@ impl Report {
                 world.with_entity_mut(id, &mut piglin::fix_baby_dimensions);
                 ids.push(id);
             }
+            if case.name.starts_with("zombie_spear_") {
+                let item = if case.name.ends_with("_armed") {
+                    mc_bamboo_data::items::IRON_SPEAR
+                } else {
+                    mc_bamboo_data::items::IRON_SWORD
+                };
+                world.with_entity_mut(ids[0], &mut |e| {
+                    e.kind.mob_mut().unwrap().equipment.set(
+                        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                        mc_bamboo_protocol::item::ItemStack::new(item, 1),
+                    );
+                });
+            }
             if case.name == "zombie_caravan_leashed" {
                 use mc_bamboo_blocks::entity::mob::leash::{LeashDelayed, set_leashed_to};
                 let holder = ids[3];

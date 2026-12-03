@@ -111,6 +111,7 @@ pub mod snow_golem;
 pub mod spawn;
 #[cfg(test)]
 mod spawn_sound_tests;
+pub mod spear;
 pub mod spellcaster;
 pub mod spider;
 pub mod squid;
@@ -3717,6 +3718,8 @@ pub struct Mob {
     /// `Mob.setAggressive`：`ZombieAttackGoal` 抬手时置真，同步进 `MobFlags` 的第 4 位。
     pub aggressive: bool,
     pub using_item_flags: u8,
+    /// 动能武器使用时间和已接触实体。 / Active kinetic weapon use and contact history.
+    pub spear_charge: Option<Box<spear::Charge>>,
     /// `Zombie.canBreakDoors`；`finalizeSpawn` 按 0.1 概率置真。
     pub can_break_doors: bool,
     /// `BreakDoorGoal.breakTime`：240 刻破门计时，随实体行搬岛。
@@ -4759,6 +4762,7 @@ impl Mob {
             target: None,
             aggressive: false,
             using_item_flags: 0,
+            spear_charge: None,
             can_break_doors: false,
             door_break_time: 0,
             door_break_progress: -1,
@@ -5648,6 +5652,8 @@ pub struct MobPublic {
     ///
     /// The players riding this mob; the sync layer sends `set_passengers` from it.
     pub passengers: Vec<EntityUid>,
+    /// 首位乘客能否控制坐骑。 / Whether the first passenger controls this mount.
+    pub first_passenger_controls: bool,
     /// 拴绳牵引者；配对时发 `set_entity_link`。
     ///
     /// The leash holder, sent as `set_entity_link` on pairing.
@@ -5915,6 +5921,7 @@ impl MobPublic {
                 .map(|(slot, stack)| (slot, stack.clone()))
                 .collect(),
             passengers: mob.passengers.clone(),
+            first_passenger_controls: mob.controlling_passenger().is_some(),
             leash_holder: leash::leash_holder(mob),
             trader_despawn_delay: mob.wandering_trader.despawn_delay,
             armor_stand: mob.armor_stand,
@@ -6136,6 +6143,8 @@ impl MobPublic {
             );
         }
         self.passengers.clone_from(&mob.passengers);
+        self.first_passenger_controls =
+            !mob.passengers.is_empty() && mob.controlling_passenger().is_some();
         self.leash_holder = leash::leash_holder(mob);
         self.trader_despawn_delay = mob.wandering_trader.despawn_delay;
         self.armor_stand = mob.armor_stand;

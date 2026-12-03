@@ -7198,6 +7198,17 @@ public final class MobOracle {
                 tame.rider(0);
                 scenes.add(tame);
             }
+            for (int kind : new int[] {1, 92}) {
+                for (boolean spear : List.of(false, true)) {
+                    Scene chase = new Scene("zombie_spear_" + kind + (spear ? "_armed" : "_sword")).ticks(100).difficulty(2);
+                    chase.realPlayers = true;
+                    ground(chase, 24);
+                    chase.mob(kind, 0.5, 64, 0.5, 0, 3201L, 0);
+                    chase.player(10.5, 64, 0.5, Items.AIR);
+                    chase.hurts.add(new double[] {5, 0, 1.0, 0});
+                    scenes.add(chase);
+                }
+            }
             for (boolean night : List.of(false, true)) {
                 Scene visit = new Scene("zombie_visit_" + (night ? "night" : "day")).ticks(60).difficulty(2).poi().poiTake(7, 64, -1);
                 ground(visit, 20);
@@ -26470,6 +26481,10 @@ public final class MobOracle {
             mobs.add(mob);
             level.tracked.add(mob);
         }
+        if (scene.name.startsWith("zombie_spear_")) {
+            mobs.get(0).setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                    new ItemStack(scene.name.endsWith("_armed") ? Items.IRON_SPEAR : Items.IRON_SWORD));
+        }
         if (scene.name.equals("zombie_caravan_leashed")) mobs.get(0).setLeashedTo(mobs.get(3), false);
         if (scene.goldDrop != null) {
             // 猪灵场景：一堆金锭掉落物，零速度、立刻可捡。
@@ -26690,6 +26705,7 @@ public final class MobOracle {
             shieldStates.append(ShieldScenes.state(mobs, players.get(0)));
         }
         String sleepResult = "";
+        boolean chargedSpear = false;
         boolean visitedVillage = false;
         boolean llamaTargetedWolf = false;
         boolean wolfAvoidedLlama = false;
@@ -26847,6 +26863,11 @@ public final class MobOracle {
                     child.discard();
                 }
                 splits.append(']');
+            }
+            if (scene.name.startsWith("zombie_spear_")) {
+                chargedSpear |= mobs.get(0).isUsingItem();
+                if (tick == scene.ticks && chargedSpear != scene.name.endsWith("_armed"))
+                    throw new AssertionError(scene.name);
             }
             if (scene.name.startsWith("zombie_visit_")) {
                 visitedVillage |= mobs.get(0).getGoalSelector().getAvailableGoals().stream().anyMatch(g ->

@@ -7,7 +7,7 @@
 //! players on touch and split into smaller cubes when a dead one is removed. Natural spawns
 //! depend on slime chunks and on the swamp moon phase and light.
 
-use mc_bamboo_core::{BlockPos, Vec3, mth};
+use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{
     entity_types,
     registries::{attribute, mob_effect},
@@ -448,25 +448,10 @@ pub(super) fn after_tick(me: &mut Entity, mob: &mut Mob) {
     mob.cube.was_on_ground = me.on_ground;
 }
 
-/// `Mob.lookAt(target, 10, 10)`：俯仰和朝向各自最多转 10 度。
-///
-/// `Mob.lookAt(target, 10, 10)`: pitch and yaw each turn by at most 10 degrees.
-fn look_at(me: &mut Entity, mob: &mut Mob, target: CombatTarget) {
-    let dx = target.position.x - me.position.x;
-    let dz = target.position.z - me.position.z;
-    let dy = target.eye_y() - living::eye_y(me, mob);
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    let degrees = |radians: f64| radians * f64::from(180.0_f32 / std::f32::consts::PI);
-    let yaw = degrees(mth::atan2(dz, dx)) as f32 - 90.0;
-    let pitch = -degrees(mth::atan2(dy, horizontal)) as f32;
-    mob.x_rot = control::rotate_towards(mob.x_rot, pitch, 10.0);
-    me.y_rot = control::rotate_towards(me.y_rot, yaw, 10.0);
-}
-
 /// `CubeMobAttackGoal.tick`：看向目标，把移动控制的方向设成当前朝向。
 pub(super) fn attack_tick(me: &mut Entity, mob: &mut Mob, target: Option<CombatTarget>) {
     if let Some(target) = target {
-        look_at(me, mob, target);
+        living::look_at(me, mob, target, 10.0);
     }
     mob.cube.move_y_rot = me.y_rot;
     mob.cube.aggressive = can_deal_damage(mob);

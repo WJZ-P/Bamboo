@@ -1070,6 +1070,8 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         position: Vec3::new(position[0], position[1], position[2]),
         delta: Vec3::new(delta[0], delta[1], delta[2]),
         old_position: Vec3::new(position[0], position[1], position[2]),
+        known_speed: Vec3::default(),
+        last_known_position: Vec3::new(position[0], position[1], position[2]),
         on_ground: tag::bool_or(tag, "OnGround", false),
         horizontal_collision: false,
         vertical_collision: false,

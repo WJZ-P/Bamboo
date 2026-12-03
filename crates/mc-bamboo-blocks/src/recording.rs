@@ -836,6 +836,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::Particles { .. } => 37,
         Effect::BlockParticles { .. } => 60,
         Effect::Firework { .. } => 38,
+        Effect::SpearDismountPlayer { .. } => 61,
         Effect::BoatBubbleEvent { .. } => 39,
         Effect::ConstructBeacon { .. } => 40,
         Effect::ConduitChanged { .. } => 41,
@@ -1119,6 +1120,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             position.y.to_bits().hash(&mut hasher);
             position.z.to_bits().hash(&mut hasher);
         }
+        Effect::SpearDismountPlayer { target } => target.hash(&mut hasher),
         Effect::PushPlayerUp { target, distance } => {
             target.hash(&mut hasher);
             distance.to_bits().hash(&mut hasher);

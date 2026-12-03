@@ -2987,6 +2987,15 @@ impl<'a> World<'a> {
         );
     }
 
+    pub(crate) fn spear_dismount(&mut self, target: crate::entity::EntityUid, player: bool) {
+        if player {
+            self.effects.push(Effect::SpearDismountPlayer { target });
+        } else if let Some(mut passenger) = self.level.take_entity(target) {
+            self.mob_stop_riding(&mut passenger);
+            self.level.put_entity(passenger);
+        }
+    }
+
     /// `LivingEntity.stopRiding()`：骑手 `me` 正被驱动拿在手里。先 `Entity.removeVehicle`
     /// （摘两边关系，载具的 `removePassenger` 给 60 刻冷却），再 `dismountVehicle`：载具还在
     /// 且脚下不是传送门时落到载具的 `getDismountLocationForPassenger`（疣猪兽是
@@ -6298,6 +6307,7 @@ mod tests {
                 | Effect::EndGatewayTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
+                | Effect::SpearDismountPlayer { .. }
                 | Effect::BoatBubbleEvent { .. }
                 | Effect::Advancement { .. } => None,
             })

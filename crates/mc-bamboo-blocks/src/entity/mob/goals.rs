@@ -57,6 +57,7 @@ fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
 pub enum Goal {
     Float,
     ClimbOnTopOfPowderSnow,
+    SpearUse(super::spear::SpearUse),
     MoveThroughVillage(super::move_through_village::MoveThroughVillage),
     /// 新的玩家伤害触发全体玩家愤怒。 / A new hit by a player refreshes universal anger.
     ResetUniversalAnger {
@@ -938,7 +939,9 @@ impl Goal {
             Self::Interact { .. } => &[Flag::Look, Flag::Move],
             Self::TradeWithPlayer => &[Flag::Jump, Flag::Move],
             Self::WanderToPosition { .. } => &[Flag::Move],
-            Self::GuardianAttack | Self::MoveTowardsRestriction { .. } => &[Flag::Move, Flag::Look],
+            Self::SpearUse(_) | Self::GuardianAttack | Self::MoveTowardsRestriction { .. } => {
+                &[Flag::Move, Flag::Look]
+            }
             Self::ResetUniversalAnger { .. }
             | Self::Unavailable(_)
             | Self::RandomStand { .. }
@@ -1161,6 +1164,7 @@ impl Goal {
             Self::TurtleEgg { .. } => "ZombieAttackTurtleEggGoal",
             Self::RandomStand { .. } => "RandomStandGoal",
             Self::MoveThroughVillage(_) => "MoveThroughVillageGoal",
+            Self::SpearUse(_) => "SpearUseGoal",
             Self::LlamaCaravan(_) => "LlamaFollowCaravanGoal",
             Self::RunAroundLikeCrazy { .. } => "RunAroundLikeCrazyGoal",
             Self::RangedAttack { .. } => "RangedAttackGoal",
@@ -1428,7 +1432,7 @@ impl GoalSelector {
             turtle_egg,
             look,
             look_around,
-            wrap(2, Goal::Unavailable("SpearUseGoal")),
+            wrap(2, Goal::SpearUse(Default::default())),
             wrap(3, melee_attack(1.0, false, "ZombieAttackGoal")),
             wrap(6, Goal::MoveThroughVillage(Default::default())),
             wrap(
@@ -2641,6 +2645,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             }
         }
         Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
+        Goal::SpearUse(g) => g.can_use(mob, ctx),
         Goal::MoveThroughVillage(g) => g.can_use(me, mob, ctx.blocks()),
         Goal::LlamaCaravan(goal) => goal.can_use(me, mob, ctx),
         Goal::Unavailable(_) => false,
@@ -3498,6 +3503,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::GolemStroll { .. } | Goal::GolemBackToVillage { .. } => !mob.navigation.is_done(),
         Goal::OfferFlower { tick } => *tick > 0,
         Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
+        Goal::SpearUse(g) => g.can_continue(mob, ctx),
         Goal::MoveThroughVillage(g) => g.can_continue(me, mob),
         Goal::LlamaCaravan(goal) => goal.can_continue(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::can_continue(mob),
@@ -3886,6 +3892,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         // `UseItemGoal.start`：主手换成消耗品并 `startUsingItem`；这里把饮水状态设成
         // 对应的 `Drink`，`updatingUsingItem` 从下一刻起推进。
         // `UseItemGoal.start`: set the drinking state; `updatingUsingItem` advances it.
+        Goal::SpearUse(g) => g.start(mob),
         Goal::MoveThroughVillage(g) => g.start(me, mob, ctx.blocks()),
         Goal::ResetUniversalAnger { last, alert_others } => {
             *last = mob.last_hurt_by_mob_timestamp;
@@ -4123,6 +4130,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
 fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     match goal {
         Goal::ResetUniversalAnger { .. } => {}
+        Goal::SpearUse(g) => g.stop(me, mob, ctx),
         Goal::MoveThroughVillage(g) => g.stop(me, mob),
         Goal::LlamaCaravan(goal) => goal.stop(me, mob, ctx),
         Goal::SilverfishWakeFriends { .. } => {}
@@ -4848,6 +4856,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Panic { .. } | Goal::Stroll { .. } => {}
         Goal::OfferFlower { tick } => super::golem_goals::offer_flower_tick(tick),
         Goal::ResetUniversalAnger { .. } => {}
+        Goal::SpearUse(g) => g.tick(me, mob, ctx),
         Goal::MoveThroughVillage(_) => {}
         Goal::LlamaCaravan(goal) => goal.tick(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::tick(me, mob, ctx),
@@ -5009,7 +5018,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             // `ticksUntilNextAttack` 决定举不举手。
             if matches!(
                 mob.mob_type,
-                super::MobType::Zombie | super::MobType::Husk | super::MobType::Drowned
+                super::MobType::Zombie | super::MobType::Husk | super::MobType::Drowned | super::MobType::ZombifiedPiglin
             ) {
                 *raise_arm_ticks += 1;
                 mob.aggressive = *raise_arm_ticks >= 5
@@ -6454,6 +6463,17 @@ pub(crate) fn land_random_pos_away(
     vertical: i32,
     avoid: Vec3,
 ) -> Option<Vec3> {
+    land_random_pos_away_range(me, mob, view, (0.0, f64::from(horizontal)), vertical, avoid)
+}
+
+pub(super) fn land_random_pos_away_range(
+    me: &mut Entity,
+    mob: &Mob,
+    view: &dyn BlockView,
+    range: (f64, f64),
+    vertical: i32,
+    avoid: Vec3,
+) -> Option<Vec3> {
     let mut away = me.position.subtract(avoid);
     if away.length() == 0.0 {
         away = Vec3::new(
@@ -6462,19 +6482,18 @@ pub(crate) fn land_random_pos_away(
             me.random.next_double() - 0.5,
         );
     }
-    let restricted = mob_restricted(me, mob, f64::from(horizontal));
+    let restricted = mob_restricted(me, mob, range.1);
     pick_best(mob, view, || {
         let direction = random_direction_within_radians(
             me,
-            (0.0, f64::from(horizontal)),
+            range,
             vertical,
             0,
             away.x,
             away.z,
             f64::from(std::f32::consts::FRAC_PI_2),
         )?;
-        let pos =
-            land_toward_direction(me, mob, view, f64::from(horizontal), restricted, direction)?;
+        let pos = land_toward_direction(me, mob, view, range.1, restricted, direction)?;
         let moved = move_up_out_of_solid(view, pos);
         if view.fluid_state(moved).is_tagged(fluid_tags::WATER) || has_malus(mob, view, moved) {
             return None;

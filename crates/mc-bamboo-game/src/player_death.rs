@@ -1090,6 +1090,7 @@ mod tests {
             uid: 7,
             kind: KindPublic::Tnt { fuse: 0 },
             position: mc_bamboo_core::Vec3::default(),
+            known_speed: Default::default(),
             delta: mc_bamboo_core::Vec3::default(),
             on_ground: false,
             yaw: 0.0,

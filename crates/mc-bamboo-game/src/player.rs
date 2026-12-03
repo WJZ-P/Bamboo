@@ -713,7 +713,11 @@ impl Player {
             team: None,
             yaw: self.yaw,
             pitch: self.pitch,
-            combat: self.combat_memory.view(self.entity_ticks),
+            combat: mc_bamboo_blocks::entity::ctx::PlayerCombat {
+                known_movement: self.motion.known_movement,
+                vehicle: self.riding.vehicle,
+                ..self.combat_memory.view(self.entity_ticks)
+            },
             effects: mc_bamboo_blocks::entity::ctx::TargetEffects::from_map(&self.effects),
             shoulder_left: self.shoulder.left_variant(),
             shoulder_right: self.shoulder.right_variant(),

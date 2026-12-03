@@ -3269,6 +3269,8 @@ pub enum Effect {
         pos: BlockPos,
         data: Box<mc_bamboo_nbt::Tag>,
     },
+    /// 动能武器使玩家离开载具。 / Dismount a player struck by a kinetic weapon.
+    SpearDismountPlayer { target: EntityUid },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
     /// `AbstractBoat.tickBubbleColumn`：给跟踪者广播实体事件，并甩下载具的乘客。
