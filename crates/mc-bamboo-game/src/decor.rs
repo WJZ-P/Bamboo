@@ -62,7 +62,7 @@ pub(crate) fn interact(
     let target = match &public.kind {
         KindPublic::Decor(data) if data.interaction().is_some() => Target::Interaction,
         KindPublic::Cushion(cushion) => Target::Cushion {
-            occupied: !cushion.passengers.is_empty(),
+            occupied: !public.passengers.is_empty(),
             silent: cushion.base.silent,
             at: public.position,
         },

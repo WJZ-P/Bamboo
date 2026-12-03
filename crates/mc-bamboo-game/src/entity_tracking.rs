@@ -1284,7 +1284,7 @@ impl<'a> Snapshot<'a> {
             },
             sync_position: public.sync_position,
             fall_flying: false,
-            passengers: passengers_of(&public.kind),
+            passengers: &public.passengers[..],
             vehicle: public.vehicle,
         }
     }
@@ -1334,15 +1334,6 @@ impl<'a> Snapshot<'a> {
 /// 载具的乘客名单（官方 `Entity.getPassengers()`），不是载具的是空表。
 ///
 /// A vehicle's passenger list (vanilla `Entity.getPassengers()`); empty for others.
-fn passengers_of(kind: &KindPublic) -> &[i32] {
-    match kind {
-        KindPublic::Mob(mob) => &mob.passengers,
-        KindPublic::Minecart(cart) => &cart.passengers,
-        KindPublic::Boat(boat) => &boat.passengers,
-        KindPublic::Cushion(cushion) => &cushion.passengers,
-        _ => &[],
-    }
-}
 
 impl<'a> KindData<'a> {
     fn of(kind: &'a KindPublic) -> Self {
@@ -4048,7 +4039,7 @@ fn update_pairings(
         let vehicle = snapshot.vehicle.and_then(|vehicle| {
             entities
                 .public_at(vehicle)
-                .map(|public| (vehicle, passengers_of(&public.kind)))
+                .map(|public| (vehicle, &public.passengers[..]))
         });
         let frames = pairing_frames(snapshot, tracked, vehicle);
         for viewer in gained {
@@ -4190,7 +4181,7 @@ fn passenger_tracking_range(
         }
         if let Some(public) = entities.public_at(id) {
             range = range.max(entity_tracking_range(public.kind.entity_type()));
-            let children = passengers_of(&public.kind);
+            let children = &public.passengers[..];
             if !children.is_empty() && seen.insert(id) {
                 nested.extend_from_slice(children);
             }
@@ -4368,7 +4359,7 @@ mod armour_stand_tests {
             mob.armor_stand.set_small(true);
             mob.armor_stand.head_pose = armor_stand::Rotations::new(1.0, 2.0, 3.0);
         });
-        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false);
+        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false, &entity.passengers);
         let data = mob_non_default_data(&public);
         assert!(data.contains(&EntityData::ArmorStandFlags(1)));
         assert!(data.contains(&EntityData::ArmorStandHeadPose([1.0, 2.0, 3.0])));
@@ -4392,7 +4383,7 @@ mod armour_stand_tests {
     fn an_invisible_stand_syncs_the_shared_invisible_flag() {
         let mut entity = Entity::by_mob_type(MobType::ArmorStand, Vec3::default());
         entity.with_mob(|_, mob| mob.armor_stand.invisible = true);
-        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false);
+        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false, &entity.passengers);
         assert!(public.invisible);
         let data = mob_non_default_data(&public);
         assert!(data.contains(&EntityData::SharedFlags(

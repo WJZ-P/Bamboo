@@ -1184,12 +1184,9 @@ pub trait EntityCtx {
 
     /// 从本岛玩家或实体读取持久身份。 / Read the UUID of a local player or entity.
     fn uuid_of(&self, uid: EntityUid) -> Option<[u8; 16]> {
-        if uid < super::FIRST_ENTITY_ID {
-            return self.player(uid)?.uuid;
-        }
         let mut uuid = None;
         self.with_other(uid, &mut |other| uuid = Some(other.uuid));
-        uuid
+        uuid.or_else(|| self.player(uid)?.uuid)
     }
 
     /// 这一刻参与 tick 的实体 ID，按 uid 升序。

@@ -164,14 +164,10 @@ pub struct LeashKnot {
 pub struct PrimedTnt {
     /// `fuse`，默认 80 tick。
     pub fuse: i32,
-    /// `owner`：点燃它的活体的实体 ID，官方 `PrimedTnt.owner`。
-    /// 只有玩家用打火石 / 火焰弹点着时才记；红石、发射器、火焰和爆炸点燃的都是 `None`。
-    /// 不存档。
-    ///
-    /// `owner`: the id of the living entity that lit this TNT, vanilla
-    /// `PrimedTnt.owner`. Set only for a player using flint and steel or a fire
-    /// charge; redstone, dispensers, fire and explosions leave it `None`. Not saved.
+    /// 点燃者在当前维度的编号缓存。 / Cached runtime ID of the igniter.
     pub owner: Option<EntityUid>,
+    /// 存档的点燃者身份。 / Persistent reference to the igniter.
+    pub owner_uuid: Option<[u8; 16]>,
 }
 
 impl PrimedTnt {
@@ -181,6 +177,7 @@ impl PrimedTnt {
         Self {
             fuse: Self::DEFAULT_FUSE,
             owner: None,
+            owner_uuid: None,
         }
     }
 }
@@ -387,20 +384,6 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
-    /// 这个实体的乘客名单（官方 `Entity.passengers`）：生物、船、矿车和坐垫有，别的没有。
-    ///
-    /// The passenger list (vanilla `Entity.passengers`): mobs, boats, minecarts
-    /// and cushions carry one, nothing else does.
-    pub fn passengers_mut(&mut self) -> Option<&mut Vec<EntityUid>> {
-        match self {
-            Self::Mob(mob) => Some(&mut mob.passengers),
-            Self::Boat(boat) => Some(&mut boat.passengers),
-            Self::Minecart(cart) => Some(&mut cart.passengers),
-            Self::Cushion(cushion) => Some(&mut cushion.passengers),
-            _ => None,
-        }
-    }
-
     /// 已接入对应传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
     /// `canUsePortal` 恒假的（鱼钩）是 `None`（碰到门不计时）。
     ///
@@ -551,6 +534,8 @@ pub struct Movement {
 pub struct Entity {
     /// 实体的持久身份。 / Persistent entity identity.
     pub uuid: [u8; 16],
+    /// 载具的有序乘客。 / The riders in boarding order.
+    pub passengers: crate::entity::riding::Passengers,
     pub(crate) uuid_assigned: bool,
     pub(crate) uuid_reserved: bool,
     pub id: i32,
@@ -650,6 +635,7 @@ impl Entity {
         Self {
             id: 0,
             uuid: [0; 16],
+            passengers: Default::default(),
             uuid_assigned: false,
             uuid_reserved: false,
             kind,
@@ -1129,7 +1115,7 @@ impl Entity {
             &mut self.kind,
             EntityKind::Tnt(PrimedTnt {
                 fuse: 0,
-                owner: None,
+                ..PrimedTnt::new()
             }),
         );
         let result = match &mut kind {
@@ -1196,9 +1182,10 @@ impl Entity {
     }
 
     /// `PrimedTnt.setOwner`：记下点燃它的活体（玩家）。
-    pub fn set_tnt_owner(&mut self, owner: EntityUid) {
+    pub fn set_tnt_owner(&mut self, owner: EntityUid, uuid: Option<[u8; 16]>) {
         if let EntityKind::Tnt(data) = &mut self.kind {
             data.owner = Some(owner);
+            data.owner_uuid = uuid;
         }
     }
 

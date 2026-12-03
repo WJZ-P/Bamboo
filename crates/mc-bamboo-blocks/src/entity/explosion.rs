@@ -1347,6 +1347,7 @@ mod tnt_tests {
     #[test]
     fn tnt_blast_source_sets_direct_and_owner() {
         let tnt = EntityPublic {
+            passengers: Default::default(),
             uuid: [0; 16],
             uid: 7,
             kind: KindPublic::Tnt { fuse: 0 },
@@ -1384,6 +1385,7 @@ mod tnt_tests {
             Vec3::new(0.0, 64.0, 0.0),
             4.0,
             Box::new(EntityPublic {
+                passengers: Default::default(),
                 uuid: [0; 16],
                 uid: 0,
                 kind: KindPublic::Tnt { fuse: 0 },
@@ -1417,6 +1419,7 @@ mod tnt_tests {
     /// A TNT at the blast centre, used as `ServerExplosion.source` in `hurtEntities`.
     fn tnt_source() -> EntityPublic {
         EntityPublic {
+            passengers: Default::default(),
             uuid: [0; 16],
             uid: 99,
             kind: KindPublic::Tnt { fuse: 0 },

@@ -882,12 +882,9 @@ fn impostor_and_rider(region: &mut Region, uuid: uuid::Uuid, at: Vec3) -> (i32, 
     let mut crystal = Entity::new(EntityKind::EndCrystal(Box::new(EndCrystal::new())), at);
     crystal.vehicle = Some(vehicle);
     let rider = region.entities.spawn(crystal);
-    region.entities.with_mut(vehicle, |e| {
-        let EntityKind::Minecart(cart) = &mut e.kind else {
-            unreachable!()
-        };
-        cart.passengers.push(rider);
-    });
+    region
+        .entities
+        .with_mut(vehicle, |e| e.passengers.push(rider));
     (vehicle, rider)
 }
 

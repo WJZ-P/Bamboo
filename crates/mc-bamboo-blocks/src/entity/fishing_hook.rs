@@ -345,7 +345,7 @@ impl World<'_> {
         if let Some(mut entity) = self.take_entity_for_hanging(target) {
             let can_simulate = match &entity.kind {
                 EntityKind::Mob(mob) => mob
-                    .controlling_passenger()
+                    .controlling_passenger(entity.passengers.first().copied())
                     .is_none_or(|passenger| passenger >= super::FIRST_ENTITY_ID),
                 EntityKind::Item(_) => true,
                 _ => false,

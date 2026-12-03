@@ -605,7 +605,9 @@ fn run_cases(
                     .expect("jockey root is modelled");
                 let root_uid = tree[0].public.uid;
                 let passengers = match &tree[0].public.kind {
-                    mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.passengers.clone(),
+                    mc_bamboo_blocks::entity::KindPublic::Mob(_) => {
+                        tree[0].public.passengers.to_vec()
+                    }
                     _ => unreachable!("a jockey's vehicle is a mob"),
                 };
                 // 一名（鸡骑士）或两名（尸壳骆驼）乘客都要逐位对上。
@@ -1818,7 +1820,10 @@ fn entity_cases() -> Vec<Tag> {
     for fuse in [0, 80, i16::MAX as i32] {
         out.push(
             write_entity(&base(
-                EntityKind::Tnt(PrimedTnt { fuse, owner: None }),
+                EntityKind::Tnt(PrimedTnt {
+                    fuse,
+                    ..PrimedTnt::new()
+                }),
                 22,
                 pos,
             ))
@@ -2003,7 +2008,7 @@ fn parched_jockey_archive_cases() -> Vec<Tag> {
         });
     }
     store.with_mut(camel, |entity| {
-        entity.with_mob(|_, mob| mob.passengers.extend([husk, parched]));
+        entity.passengers.extend([husk, parched]);
     });
     for rider in [husk, parched] {
         store.with_mut(rider, |entity| {
@@ -2178,7 +2183,7 @@ fn jockey_archive_cases() -> Vec<Tag> {
         Vec3::new(1.5, 64.0, -1.5),
     ));
     store.with_mut(chicken, |entity| {
-        entity.with_mob(|_, mob| mob.passengers.push(zombie));
+        entity.passengers.push(zombie);
     });
     store.with_mut(zombie, |entity| {
         entity.vehicle = Some(chicken);

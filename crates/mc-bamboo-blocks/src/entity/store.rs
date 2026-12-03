@@ -149,6 +149,8 @@ const SECTION_SIZE: i32 = 16;
 pub struct EntityPublic {
     /// 实体的持久身份。 / Persistent entity identity.
     pub uuid: [u8; 16],
+    /// 载具的有序乘客。 / The riders in boarding order.
+    pub passengers: crate::entity::riding::Passengers,
     pub uid: EntityUid,
     pub kind: KindPublic,
     pub position: Vec3,
@@ -391,12 +393,23 @@ pub fn is_hard_colliding(public: &EntityPublic) -> bool {
     }
 }
 
-/// 只有自己读写、种类特有的部分。
-#[derive(Debug, Clone, PartialEq, Default)]
+impl Default for KindState {
+    fn default() -> Self {
+        Self::Tnt {
+            owner: None,
+            owner_uuid: None,
+        }
+    }
+}
+
+/// 实体种类的私有状态。 / Private per-kind entity state.
+#[derive(Debug, Clone, PartialEq)]
 pub enum KindState {
     FallingBlock(FallingBlockState),
-    #[default]
-    Tnt,
+    Tnt {
+        owner: Option<EntityUid>,
+        owner_uuid: Option<[u8; 16]>,
+    },
     Item(ItemState),
     /// 经验球自己的字段（年龄、健康、数量、跟随的玩家）。
     ExperienceOrb(super::ExperienceOrb),
@@ -674,8 +687,12 @@ impl EntityRow {
                     block_data: private.block_data,
                 })
             }
-            (KindPublic::Tnt { fuse }, KindState::Tnt) => {
-                EntityKind::Tnt(PrimedTnt { fuse, owner: None })
+            (KindPublic::Tnt { fuse }, KindState::Tnt { owner, owner_uuid }) => {
+                EntityKind::Tnt(PrimedTnt {
+                    fuse,
+                    owner,
+                    owner_uuid,
+                })
             }
             (
                 KindPublic::Item {
@@ -772,6 +789,7 @@ impl EntityRow {
         let entity = Entity {
             id: public.uid,
             uuid: public.uuid,
+            passengers: public.passengers,
             uuid_assigned: state.uuid_assigned,
             uuid_reserved: false,
             kind,
@@ -833,10 +851,13 @@ impl Entity {
                     block_data: private.block_data,
                 })
             }
-            (KindPublic::Tnt { fuse }, KindState::Tnt) => EntityKind::Tnt(PrimedTnt {
-                fuse: *fuse,
-                owner: None,
-            }),
+            (KindPublic::Tnt { fuse }, KindState::Tnt { owner, owner_uuid }) => {
+                EntityKind::Tnt(PrimedTnt {
+                    fuse: *fuse,
+                    owner,
+                    owner_uuid,
+                })
+            }
             (
                 KindPublic::Item {
                     stack,
@@ -928,6 +949,7 @@ impl Entity {
         Entity {
             id: public.uid,
             uuid: public.uuid,
+            passengers: public.passengers.clone(),
             uuid_assigned: state.uuid_assigned,
             uuid_reserved: false,
             kind,
@@ -993,7 +1015,13 @@ impl Entity {
                     block_data: data.block_data,
                 }),
             ),
-            EntityKind::Tnt(data) => (KindPublic::Tnt { fuse: data.fuse }, KindState::Tnt),
+            EntityKind::Tnt(data) => (
+                KindPublic::Tnt { fuse: data.fuse },
+                KindState::Tnt {
+                    owner: data.owner,
+                    owner_uuid: data.owner_uuid,
+                },
+            ),
             EntityKind::Item(data) => (
                 KindPublic::Item {
                     in_water: self.in_water,
@@ -1100,10 +1128,14 @@ impl Entity {
             EntityKind::Mob(mob) => {
                 let mut public = match prev_mob {
                     Some(mut reused) => {
-                        reused.refresh_from(&mob, self.in_water);
+                        reused.refresh_from(&mob, self.in_water, &self.passengers);
                         reused
                     }
-                    None => Box::new(super::mob::MobPublic::of(&mob, self.in_water)),
+                    None => Box::new(super::mob::MobPublic::of(
+                        &mob,
+                        self.in_water,
+                        &self.passengers,
+                    )),
                 };
                 // `isInLava()` 在第一刻恒假。
                 // `isInLava()` is always false on the first tick.
@@ -1135,6 +1167,7 @@ impl Entity {
             public: EntityPublic {
                 uid: self.id,
                 uuid: self.uuid,
+                passengers: self.passengers,
                 kind: public_kind,
                 position: self.position,
                 delta: self.delta,
@@ -2562,7 +2595,9 @@ impl EntityStore {
         uid
     }
 
-    fn seed_loaded_row(&mut self, mut row: EntityRow) -> EntityRow {
+    /// 回读后恢复实体的随机源，缺少 UUID 时沿用构造器抽到的值。
+    /// Restore the entity random source after decoding and retain the constructor UUID when absent.
+    pub fn seed_loaded_row(&mut self, mut row: EntityRow) -> EntityRow {
         row.state.random = JavaRandom::new(self.next_entity_seed());
         let drawn = super::mob::insecure_uuid(&mut row.state.random);
         if row.state.uuid_assigned {
@@ -2655,35 +2690,15 @@ impl EntityStore {
     }
 
     pub fn remove(&mut self, uid: EntityUid) {
-        if !self.index.contains_key(&uid) {
+        let Some(row) = self.take_row_leaving_dimension(uid) else {
             return;
-        }
-        // 直接读公开快照，不把私有状态移出来再拼回去：发布阶段可能已经把两半
-        // 分别换过（并行驱动），`with_mut` 会把它们重新拆错。
-        let (vehicle, passengers, caravan) = self
-            .public_at(uid)
-            .map(|public| {
-                let passengers = match &public.kind {
-                    KindPublic::Mob(mob) => mob.passengers.clone(),
-                    _ => Vec::new(),
-                };
-                let caravan = match &public.kind {
-                    KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
-                    _ => None,
-                };
-                (public.vehicle, passengers, caravan)
-            })
-            .unwrap_or_default();
-        self.unindex_sub(uid);
-        let row = self.index.remove(&uid).expect("刚查过 uid");
-        self.taken.remove(&uid);
-        self.taken_snapshots.remove(&uid);
-        if let Some(entry) = self.slots[row].take() {
-            self.release_uuid(entry.public.uuid, uid);
-            self.chunk_index_remove(uid, entry.public.chunk_position());
-            self.grid_remove(row, &entry.public);
-        }
-        self.free.push(row);
+        };
+        let vehicle = row.public.vehicle;
+        let passengers = row.public.passengers;
+        let caravan = match &row.public.kind {
+            KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
+            _ => None,
+        };
         if let Some(links) = caravan {
             for (other, is_head) in [(links.head, true), (links.tail, false)] {
                 if let Some(other) = other {
@@ -2711,7 +2726,7 @@ impl EntityStore {
         if let Some(vehicle) = vehicle {
             self.detach_passenger(vehicle, uid);
         }
-        for passenger in passengers {
+        for &passenger in passengers.iter() {
             if passenger < FIRST_ENTITY_ID {
                 // `Avatar.removeVehicle` 的一半由游戏层做；这里只记下是谁要下车。
                 self.enqueue_ejected_player(passenger);
@@ -2757,7 +2772,7 @@ impl EntityStore {
     /// touch any riding links, since the whole tree is inserted together.
     pub fn take_row(&mut self, uid: EntityUid) -> Option<super::EntityRow> {
         let row = self.index.remove(&uid)?;
-        self.unindex_sub(uid);
+        self.unindex_sub(uid, row);
         self.taken.remove(&uid);
         self.taken_snapshots.remove(&uid);
         let entry = self.slots[row].take()?;
@@ -2797,19 +2812,14 @@ impl EntityStore {
         let Some(entry) = self.slots.get_mut(row).and_then(Option::as_mut) else {
             return;
         };
-        if let KindPublic::Mob(mob) = &mut entry.public.kind {
-            mob.passengers.retain(|&uid| uid != passenger);
-        }
-        if let KindState::Mob(mob) = &mut entry.state.kind {
-            mob.passengers.retain(|&uid| uid != passenger);
-        }
+        entry.public.passengers.remove_uid(passenger);
     }
 
     /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致；
     /// 生物的 `Box<MobPublic>` 留在 `taken` 里，等 `put` 时原地刷新复用。
     pub fn take(&mut self, uid: EntityUid) -> Option<Entity> {
-        self.unindex_sub(uid);
         let row = self.index.remove(&uid)?;
+        self.unindex_sub(uid, row);
         let entry = self.slots[row].take()?;
         self.chunk_index_remove(uid, entry.public.chunk_position());
         self.grid_remove(row, &entry.public);
@@ -2915,12 +2925,8 @@ impl EntityStore {
         }
     }
 
-    fn unindex_sub(&mut self, uid: EntityUid) {
-        if let Some(entry) = self
-            .index
-            .get(&uid)
-            .and_then(|&row| self.slots[row].as_ref())
-        {
+    fn unindex_sub(&mut self, uid: EntityUid, row: usize) {
+        if let Some(entry) = &self.slots[row] {
             let key = entry.public.kind.type_index();
             if let Some(uids) = self.by_type.get_mut(&key) {
                 uids.remove(&uid);
@@ -3211,10 +3217,11 @@ impl EntityStore {
             self.release_uuid(slot.uuid, uid);
             self.free.push(slot.row);
         }
-        let pending = std::mem::take(&mut self.pending);
-        for row in pending {
+        let mut pending = std::mem::take(&mut self.pending);
+        for row in pending.drain(..) {
             self.insert_row(row);
         }
+        self.pending = pending;
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
     }
 
@@ -3317,8 +3324,8 @@ impl EntityStore {
         let taken = self.uids_in_chunk(chunk);
         let mut rows = Vec::with_capacity(taken.len());
         for uid in taken {
-            self.unindex_sub(uid);
             let row = self.index.remove(&uid).expect("just indexed");
+            self.unindex_sub(uid, row);
             self.taken.remove(&uid);
             let entry = self.slots[row].take().expect("indexed row is live");
             self.chunk_index_remove(uid, chunk);
@@ -3413,8 +3420,8 @@ impl EntityStore {
                 if let Some(vehicle) = entry.public.vehicle {
                     link(vehicle, uid);
                 }
-                if let KindPublic::Mob(mob) = &entry.public.kind {
-                    for &passenger in &mob.passengers {
+                {
+                    for &passenger in entry.public.passengers.iter() {
                         if passenger >= FIRST_ENTITY_ID {
                             link(uid, passenger);
                         }
@@ -3495,8 +3502,8 @@ impl EntityStore {
             out.departed_mob_events.insert(uid, entry);
         }
         for &uid in &moved {
-            self.unindex_sub(uid);
             let row = self.index.remove(&uid).expect("just indexed");
+            self.unindex_sub(uid, row);
             let entry = self.slots[row].take().expect("indexed row is live");
             self.chunk_index_remove(uid, entry.public.chunk_position());
             self.grid_remove(row, &entry.public);
@@ -3548,8 +3555,8 @@ impl EntityStore {
                     "rider {uid} and its vehicle {vehicle} ended up on different islands"
                 );
             }
-            if let KindPublic::Mob(mob) = &entry.public.kind {
-                for &passenger in &mob.passengers {
+            {
+                for &passenger in entry.public.passengers.iter() {
                     if passenger >= FIRST_ENTITY_ID {
                         debug_assert!(
                             !other.index.contains_key(&passenger),
@@ -3655,6 +3662,48 @@ impl EntityStore {
             .append(&mut std::mem::take(&mut other.spawn_snapshots));
     }
 
+    /// 恢复玩家的载具树，返回此次成功加入的成员。
+    /// Restore a player's saved riding tree and return the members actually admitted.
+    pub fn spawn_saved_tree(&mut self, rows: Vec<EntityRow>) -> Vec<EntityUid> {
+        self.load_rows(rows, true)
+            .into_iter()
+            .map(|row| {
+                let uid = row.public.uid;
+                self.queue_spawn(row);
+                uid
+            })
+            .collect()
+    }
+
+    fn load_rows(&mut self, rows: Vec<EntityRow>, require_parent: bool) -> Vec<EntityRow> {
+        let mut fresh = BTreeMap::new();
+        let mut accepted = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            if require_parent
+                && row
+                    .public
+                    .vehicle
+                    .is_some_and(|parent| !fresh.contains_key(&parent))
+            {
+                continue;
+            }
+            let uid = self
+                .ids
+                .allocate_many(network_ids(row.public.is_ender_dragon()));
+            let old = row.public.uid;
+            row.public.uid = uid;
+            let row = self.seed_loaded_row(row);
+            if self.claim_uuid(row.public.uuid, uid) {
+                fresh.insert(old, uid);
+                accepted.push(row);
+            }
+        }
+        for row in &mut accepted {
+            relink_riding(row, &fresh);
+        }
+        accepted
+    }
+
     /// 把盒子里的实体放回表里。调用方保证表里已经没有这个区块的实体。
     /// 不认识的实体类型不进表，只在 `take_chunk` 时原样带回盒子。
     /// 刚读盘的盒子按行的先后重新取号、取种子（[`ChunkEntities::from_parts`]）。
@@ -3678,35 +3727,8 @@ impl EntityStore {
         });
         let mut rows = std::mem::take(&mut entities.rows);
         if entities.from_disk {
-            // 占位号 → 新号。骑乘树里的 `vehicle` 和乘客名单存的是占位号，
-            // 全部取完号以后照这张表换掉，否则乘客会指向别的实体或者谁也不指。
-            // Placeholder id → fresh id. A riding tree's `vehicle` and passenger
-            // lists hold placeholders; once every row has its id they are
-            // rewritten through this map, or riders would point at strangers.
-            let mut fresh = BTreeMap::new();
-            rows = rows
-                .into_iter()
-                .filter_map(|mut row| {
-                    let uid = self
-                        .ids
-                        .allocate_many(network_ids(row.public.is_ender_dragon()));
-                    let old = row.public.uid;
-                    row.public.uid = uid;
-                    let row = self.seed_loaded_row(row);
-                    if self.claim_uuid(row.public.uuid, uid) {
-                        fresh.insert(old, uid);
-                        Some(row)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for row in &mut rows {
-                relink_riding(row, &fresh);
-                if let Some(raider) = LoadedRaider::of(row) {
-                    raiders.push(raider);
-                }
-            }
+            rows = self.load_rows(rows, false);
+            raiders.extend(rows.iter().filter_map(LoadedRaider::of));
         }
         for row in rows {
             if !entities.from_disk && !same_dimension {
@@ -3765,33 +3787,22 @@ impl LoadedRaider {
     }
 }
 
-/// 读盘的行重新取号以后，把它的 `vehicle` 和乘客名单（公开和私有两份）从占位号
+/// 读盘的行重新取号以后，把它的 `vehicle` 和有序乘客名单从占位号
 /// 换成新号。表里查不到的号指向这个盒子以外，按没有处理。
 ///
 /// After rows read from disk take fresh ids, rewrite a row's `vehicle` and its
-/// passenger lists (public and private copies) from placeholders to the fresh
+/// passenger list from placeholders to the fresh
 /// ids. An id missing from the map points outside this box and is dropped.
 fn relink_riding(row: &mut EntityRow, fresh: &BTreeMap<EntityUid, EntityUid>) {
-    let renumber = |passengers: &mut Vec<EntityUid>| {
-        *passengers = passengers
+    row.public.vehicle = row.public.vehicle.and_then(|uid| fresh.get(&uid).copied());
+    if !row.public.passengers.is_empty() {
+        let ids: Vec<_> = row
+            .public
+            .passengers
             .iter()
-            .filter_map(|old| fresh.get(old).copied())
+            .filter_map(|p| fresh.get(p).copied())
             .collect();
-    };
-    row.public.vehicle = row.public.vehicle.and_then(|old| fresh.get(&old).copied());
-    match &mut row.public.kind {
-        KindPublic::Mob(mob) => renumber(&mut mob.passengers),
-        KindPublic::Boat(boat) => renumber(&mut boat.passengers),
-        KindPublic::Minecart(cart) => renumber(&mut cart.passengers),
-        KindPublic::Cushion(cushion) => renumber(&mut cushion.passengers),
-        _ => {}
-    }
-    match &mut row.state.kind {
-        KindState::Mob(mob) => renumber(&mut mob.passengers),
-        KindState::Boat(boat) => renumber(&mut boat.passengers),
-        KindState::Minecart(cart) => renumber(&mut cart.passengers),
-        KindState::Cushion(cushion) => renumber(&mut cushion.passengers),
-        _ => {}
+        row.public.passengers = ids.into();
     }
 }
 
@@ -4286,7 +4297,7 @@ mod tests {
                 Vec3::new(40.5, 64.0, 0.5),
             ));
             store.with_mut(chicken, |entity| {
-                entity.with_mob(|_, mob| mob.passengers.push(zombie));
+                entity.passengers.push(zombie);
             });
             store.with_mut(zombie, |entity| entity.vehicle = Some(chicken));
             let island = store
@@ -4375,9 +4386,7 @@ mod tests {
             Entity::by_mob_type(crate::entity::mob::MobType::Cow, Vec3::new(20.5, 64.0, 0.5));
         cow.id = FIRST_ENTITY_ID + 1;
         cow.vehicle = Some(boat.id);
-        if let EntityKind::Boat(state) = &mut boat.kind {
-            crate::entity::riding::add_passenger(&mut state.passengers, cow.id, false);
-        }
+        crate::entity::riding::add_passenger(&mut boat.passengers, cow.id, false);
         let before: Vec<EntityUid> = store.ids();
         store.insert_chunk(ChunkEntities::from_parts(
             vec![boat.split(), cow.split()],
@@ -4397,10 +4406,14 @@ mod tests {
             "the rider follows its vehicle"
         );
         let vehicle = store.get(boat_uid).unwrap();
-        let EntityKind::Boat(state) = &vehicle.kind else {
+        let EntityKind::Boat(_) = &vehicle.kind else {
             panic!("the root is a boat");
         };
-        assert_eq!(state.passengers, vec![cow_uid], "the boat lists its rider");
+        assert_eq!(
+            vehicle.passengers.as_slice(),
+            [cow_uid],
+            "the boat lists its rider"
+        );
     }
 
     /// 一张表单独分配时，号的序列和原来表内自带的计数器逐个相同：从
@@ -4646,9 +4659,7 @@ mod riding_remove_tests {
             entity.vehicle = Some(vehicle);
         });
         store.with_mut_including_pending_dyn(vehicle, &mut |entity| {
-            if let Some(mob) = entity.kind.mob_mut() {
-                mob.passengers.push(passenger);
-            }
+            entity.passengers.push(passenger);
         });
         (store, vehicle, passenger)
     }
@@ -4657,16 +4668,16 @@ mod riding_remove_tests {
     fn removing_a_passenger_clears_the_vehicle_list_at_once() {
         let (mut store, vehicle, passenger) = pair();
         assert_eq!(
-            store.get(vehicle).unwrap().kind.mob().unwrap().passengers,
+            store.get(vehicle).unwrap().passengers.as_slice(),
             [passenger]
         );
         store.remove(passenger);
         // `Entity.setRemoved` 当场 `this.stopRiding()`：不能留一个悬空的乘客 uid
         // 等下一次 `tickPassenger` 去摘。
         let vehicle_entity = store.get(vehicle).expect("vehicle stays");
-        assert!(vehicle_entity.kind.mob().unwrap().passengers.is_empty());
+        assert!(vehicle_entity.passengers.is_empty());
         assert!(match &store.public_at(vehicle).unwrap().kind {
-            KindPublic::Mob(mob) => mob.passengers.is_empty(),
+            KindPublic::Mob(_) => store.public_at(vehicle).unwrap().passengers.is_empty(),
             _ => true,
         });
     }
@@ -4687,9 +4698,9 @@ mod riding_remove_tests {
         let (mut store, vehicle, rider) = pair();
         let player = 7;
         store.with_mut(vehicle, |entity| {
-            entity.with_mob(|_, mob| {
+            entity.with_mob(|me, _| {
                 assert!(super::super::riding::add_passenger(
-                    &mut mob.passengers,
+                    &mut me.passengers,
                     player,
                     true
                 ));
@@ -4697,7 +4708,7 @@ mod riding_remove_tests {
         });
         assert_eq!(
             match &store.public_at(vehicle).unwrap().kind {
-                KindPublic::Mob(mob) => mob.passengers.clone(),
+                KindPublic::Mob(_) => store.public_at(vehicle).unwrap().passengers.to_vec(),
                 _ => Vec::new(),
             },
             [player, rider]

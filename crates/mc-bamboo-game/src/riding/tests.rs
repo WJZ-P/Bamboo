@@ -44,9 +44,9 @@ fn a_rider_dropped_from_the_passenger_list_is_dismounted() {
 
     // 模拟生物阶段的甩人：这一阶段只能清载具的名单。
     // Simulate ejection in the entity phase, which can only clear the vehicle's list.
-    region.entities.with_mut(horse, |entity| {
-        entity.with_mob(|_, mob| mob.passengers.clear())
-    });
+    region
+        .entities
+        .with_mut(horse, |entity| entity.passengers.clear());
     super::tick(&mut region);
 
     assert_eq!(
@@ -56,10 +56,7 @@ fn a_rider_dropped_from_the_passenger_list_is_dismounted() {
     let passengers = region
         .entities
         .public_at(horse)
-        .and_then(|public| match &public.kind {
-            mc_bamboo_blocks::entity::KindPublic::Mob(mob) => Some(mob.passengers.clone()),
-            _ => None,
-        })
+        .map(|public| public.passengers.to_vec())
         .expect("horse");
     assert!(passengers.is_empty());
 }
@@ -151,10 +148,7 @@ fn mounting_another_vehicle_dismounts_the_first() {
     let first_passengers = region
         .entities
         .public_at(first)
-        .and_then(|public| match &public.kind {
-            mc_bamboo_blocks::entity::KindPublic::Mob(mob) => Some(mob.passengers.clone()),
-            _ => None,
-        })
+        .map(|public| public.passengers.to_vec())
         .expect("first horse");
     assert!(first_passengers.is_empty());
 }
@@ -354,7 +348,7 @@ fn dismount_side_follows_the_players_main_arm() {
 fn passenger_offsets_match_the_attachment_points() {
     let public = |kind| {
         let mob = Mob::new(kind);
-        MobPublic::of(&mob, false)
+        MobPublic::of(&mob, false, &[])
     };
     let horse = passenger_offset(&public(MobType::Horse), 0.0, 0);
     assert!((horse.y - 1.443_75).abs() < 1.0e-6);
@@ -379,7 +373,7 @@ fn passenger_offsets_match_the_attachment_points() {
 #[test]
 fn passenger_offset_rotates_with_the_vehicle() {
     let mob = Mob::new(MobType::Llama);
-    let public = MobPublic::of(&mob, false);
+    let public = MobPublic::of(&mob, false, &[]);
     let offset = passenger_offset(&public, 90.0, 0);
     assert!((offset.x - 0.3).abs() < 1.0e-6);
     assert!(offset.z.abs() < 1.0e-6);
@@ -708,7 +702,7 @@ fn a_foreign_vehicle_position_far_away_is_reset_at_once() {
 fn rearing_shifts_the_passenger_offset_for_horses_only() {
     let mut horse = Mob::new(MobType::Horse);
     horse.equine.as_mut().expect("horse").stand_anim_o = 1.0;
-    let public = MobPublic::of(&horse, false);
+    let public = MobPublic::of(&horse, false, &[]);
     let offset = super::passenger_offset(&public, 0.0, 0);
     assert!((offset.x - 0.0).abs() < 1e-9);
     assert!((offset.y - (1.443_75 + 0.15)).abs() < 1e-6);
@@ -721,7 +715,7 @@ fn rearing_shifts_the_passenger_offset_for_horses_only() {
 
     let mut llama = Mob::new(MobType::Llama);
     llama.equine.as_mut().expect("llama").stand_anim_o = 1.0;
-    let llama_public = MobPublic::of(&llama, false);
+    let llama_public = MobPublic::of(&llama, false, &[]);
     let llama_offset = super::passenger_offset(&llama_public, 0.0, 0);
     assert!((llama_offset.y - 1.37).abs() < 1e-6);
     assert!((llama_offset.z - (-0.3)).abs() < 1e-6);
@@ -757,9 +751,7 @@ fn players_and_mobs_share_one_ordered_passenger_list() {
         .entities
         .spawn(Entity::cow(Vec3::new(0.5, 64.0, 0.5)));
     region.entities.with_mut(horse, |entity| {
-        entity.with_mob(|_, mob| {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, mob_rider, false);
-        })
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, mob_rider, false)
     });
     region.entities.with_mut(mob_rider, |entity| {
         entity.vehicle = Some(horse);
@@ -768,9 +760,7 @@ fn players_and_mobs_share_one_ordered_passenger_list() {
     // 一名生物，按官方 `canAddPassenger` 本应拒绝；用统一的 `add_passenger`
     // 直接构造混合名单，验证读取侧而不是交互策略。
     region.entities.with_mut(horse, |entity| {
-        entity.with_mob(|_, mob| {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, id.0, true);
-        })
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true)
     });
     if let Some(player) = region.players.get_mut(&id) {
         player.riding.vehicle = Some(horse);
@@ -784,7 +774,10 @@ fn players_and_mobs_share_one_ordered_passenger_list() {
         .get(horse)
         .map(|entity| {
             let mob = entity.kind.mob().expect("horse is a mob");
-            (mob.first_passenger(), mob.controlling_passenger())
+            (
+                entity.passengers.first().copied(),
+                mob.controlling_passenger(entity.passengers.first().copied()),
+            )
         })
         .unwrap();
     assert_eq!(first, Some(id.0));
@@ -804,7 +797,12 @@ fn players_and_mobs_share_one_ordered_passenger_list() {
     let controlling = region
         .entities
         .get(horse)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.controlling_passenger()))
+        .and_then(|entity| {
+            entity
+                .kind
+                .mob()
+                .map(|mob| mob.controlling_passenger(entity.passengers.first().copied()))
+        })
         .unwrap();
     assert_eq!(controlling, Some(id.0));
 }
@@ -837,9 +835,9 @@ fn consistency_check_reports_both_sides_of_a_broken_link() {
     region.players.get_mut(&id).unwrap().riding.vehicle = None;
     assert_eq!(super::check_consistency(&region).len(), 1);
     region.players.get_mut(&id).unwrap().riding.vehicle = Some(horse);
-    region.entities.with_mut(horse, |entity| {
-        entity.with_mob(|_, mob| mob.passengers.clear())
-    });
+    region
+        .entities
+        .with_mut(horse, |entity| entity.passengers.clear());
     assert_eq!(super::check_consistency(&region).len(), 1);
 }
 
@@ -873,9 +871,7 @@ fn removing_the_vehicle_dismounts_player_and_mob_together() {
         .spawn(Entity::cow(Vec3::new(0.5, 64.0, 0.5)));
     super::mount(&mut region, id, horse);
     region.entities.with_mut(horse, |entity| {
-        entity.with_mob(|_, mob| {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, mob_rider, false);
-        })
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, mob_rider, false)
     });
     region.entities.with_mut(mob_rider, |entity| {
         entity.vehicle = Some(horse);
@@ -932,9 +928,7 @@ fn root_vehicle_save_and_load_round_trips_the_whole_passenger_tree() {
         .spawn(Entity::cow(Vec3::new(2.5, 65.0, -3.5)));
     super::mount(&mut region, id, horse);
     region.entities.with_mut(horse, |entity| {
-        entity.with_mob(|_, mob| {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, mob_rider, false);
-        })
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, mob_rider, false)
     });
     region.entities.with_mut(mob_rider, |entity| {
         entity.vehicle = Some(horse);
@@ -991,14 +985,50 @@ fn root_vehicle_save_and_load_round_trips_the_whole_passenger_tree() {
     // 直接补上第二位玩家（交互层的一人限制不在这里测）。
     region.players.get_mut(&id).unwrap().riding.vehicle = Some(vehicle);
     region.entities.with_mut(vehicle, |entity| {
-        entity.with_mob(|_, mob| {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, id.0, true);
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, other.0, true);
-        })
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, other.0, true)
     });
     region.players.get_mut(&other).unwrap().riding.vehicle = Some(vehicle);
     assert_eq!(super::player_passenger_count(&region, vehicle), 2);
     assert_eq!(super::root_vehicle_save(&region, id), None);
+}
+
+#[test]
+fn reconnect_restores_the_direct_item_vehicle_under_tnt_and_falling_sand() {
+    use crate::{inbound::PlayerId, player::Player, region::Region};
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use uuid::Uuid;
+
+    let id = PlayerId(7);
+    let mut region = Region::new(2, 20, false);
+    region.insert_player(Player::new(
+        id,
+        Uuid::from_u128(7),
+        "Rider".into(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::default(),
+    ));
+    let data = mc_bamboo_nbt::snbt::parse_snbt(
+        r#"{Attach:[I;0,0,0,3],Entity:{id:"minecraft:falling_block",UUID:[I;0,0,0,1],BlockState:{Name:"minecraft:sand"},Passengers:[{id:"minecraft:tnt",UUID:[I;0,0,0,2],Passengers:[{id:"minecraft:item",UUID:[I;0,0,0,3],Item:{id:"minecraft:stone",count:1}}]}]}}"#
+    ).unwrap();
+    super::load_root_vehicle(&mut region, id, &data);
+    let uid = |n: u128| region.entities.uid_by_uuid(&n.to_be_bytes()).unwrap();
+    let (root, tnt, item) = (uid(1), uid(2), uid(3));
+    assert_eq!(super::passengers(&region, root), [tnt]);
+    assert_eq!(super::passengers(&region, tnt), [item]);
+    assert_eq!(super::passengers(&region, item), [id.0]);
+    assert_eq!(region.players[&id].riding.vehicle, Some(item));
+    let saved = super::root_vehicle_save(&region, id).unwrap();
+    for vehicle in [item, tnt, root] {
+        region.entities.remove(vehicle);
+    }
+    region.players.get_mut(&id).unwrap().riding.vehicle = None;
+    super::load_root_vehicle(&mut region, id, &saved);
+    let restored = region.entities.uid_by_uuid(&3_u128.to_be_bytes()).unwrap();
+    assert_ne!(restored, item);
+    assert_eq!(region.players[&id].riding.vehicle, Some(restored));
+    assert_eq!(super::root_vehicle_save(&region, id), Some(saved));
 }
 
 /// `RootVehicle` 坏数据（没有 `Entity`、未知实体类型、`Attach` 对不上）不能让
@@ -1024,6 +1054,10 @@ fn a_broken_root_vehicle_never_panics_or_leaves_orphans() {
     let before = region.entities.ids().len();
     for tag in [
         Tag::String("oops".to_owned()),
+        mc_bamboo_nbt::snbt::parse_snbt(
+            r#"{Attach:[I;1,2,3,4],Entity:{id:"minecraft:tnt",Passengers:[{id:"minecraft:cow"}]}}"#,
+        )
+        .unwrap(),
         Tag::Compound(vec![("Attach".to_owned(), Tag::IntArray(vec![1, 2, 3, 4]))]),
         Tag::Compound(vec![(
             "Entity".to_owned(),
@@ -1069,9 +1103,7 @@ fn moving_a_riding_tree_between_tables_keeps_every_link() {
         .spawn(Entity::cow(Vec3::new(9.5, 65.0, 8.5)));
     super::mount(&mut source, id, horse);
     source.entities.with_mut(horse, |entity| {
-        entity.with_mob(|_, mob| {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, cow, false);
-        })
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, cow, false)
     });
     source.entities.with_mut(cow, |entity| {
         entity.vehicle = Some(horse);

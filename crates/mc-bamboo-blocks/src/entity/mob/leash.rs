@@ -226,7 +226,7 @@ pub fn in_leashable_area(bounds: Aabb, center: Vec3) -> bool {
 ///
 /// `Mob.canBeLeashed()` and each mob's override. `now` is the island clock (a wolf's
 /// anger reads how much remains).
-pub fn can_be_leashed(mob: &Mob, now: i64) -> bool {
+pub fn can_be_leashed(mob: &Mob, riders: &[EntityUid], now: i64) -> bool {
     match mob.mob_type {
         // `AmbientCreature`（蝙蝠）/ `AgeableWaterCreature`（海龟）/ `WaterAnimal`（鱼、
         // 蝌蚪）/ `Panda` / `AbstractVillager`（村民）：不能拴。
@@ -246,12 +246,12 @@ pub fn can_be_leashed(mob: &Mob, now: i64) -> bool {
         MobType::Wolf => !super::wolf::Wolf::is_angry(&mob.wolf, now),
         // `Nautilus.canBeLeashed()`：`!isAggravated()`；僵尸鹦鹉螺还要求不被骑。
         MobType::Nautilus => !nautilus_is_aggravated(mob),
-        MobType::ZombieNautilus => !nautilus_is_aggravated(mob) && !is_mob_controlled(mob),
+        MobType::ZombieNautilus => !nautilus_is_aggravated(mob) && !crate::entity::boat::is_mob_controlled(riders),
         // `SulfurCube.canBeLeashed()`：`hasBodyItem()`。
         MobType::SulfurCube => super::sulfur_cube::has_body_item(mob),
         // `CamelHusk` / `ZombieHorse` 的覆盖是 `!isMobControlled()`；Bamboo 没有生物骑
         // 生物，`isMobControlled()` 恒假，所以总能拴。
-        MobType::CamelHusk | MobType::ZombieHorse => !is_mob_controlled(mob),
+        MobType::CamelHusk | MobType::ZombieHorse => !crate::entity::boat::is_mob_controlled(riders),
         // `Hoglin.canBeLeashed()` / `Zoglin.canBeLeashed()` 覆写成真。
         MobType::Hoglin | MobType::Zoglin => true,
         // `Mob.canBeLeashed()`：`!(this instanceof Enemy)`。
@@ -274,13 +274,11 @@ fn nautilus_is_aggravated(mob: &Mob) -> bool {
 ///
 /// `Entity.isMobControlled()`: the first passenger is a mob, sharing the boat-side
 /// uid test (player uids are below `FIRST_ENTITY_ID`, mob uids are not).
-fn is_mob_controlled(mob: &Mob) -> bool {
-    crate::entity::boat::is_mob_controlled(&mob.passengers)
-}
 
 /// `canHaveALeashAttachedTo(holder)`：距离在断裂距离内且能拴。
 pub fn can_have_a_leash_attached_to(
     mob: &(impl Leashable + ?Sized),
+    riders: &[EntityUid],
     entity_position: Vec3,
     entity_height: f32,
     holder_position: Vec3,
@@ -295,7 +293,7 @@ pub fn can_have_a_leash_attached_to(
     ) <= mob
         .mob()
         .map_or(LEASH_TOO_FAR_DIST, |m| snap_distance_of(m.mob_type))
-        && mob.mob().is_none_or(|m| can_be_leashed(m, now))
+        && mob.mob().is_none_or(|m| can_be_leashed(m, riders, now))
 }
 
 /// `leashDistanceTo(holder)`：两个碰撞盒中心的距离。

@@ -211,6 +211,13 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 "block_state",
                 tag::encode_block_state(BlockState(blocks::TNT)),
             );
+            if let crate::entity::KindState::Tnt {
+                owner_uuid: Some(uuid),
+                ..
+            } = &state.kind
+            {
+                put(&mut out, "owner", uuid_tag(uuid));
+            }
         }
         crate::entity::KindPublic::Mob(_)
         | crate::entity::KindPublic::LightningBolt(_)
@@ -544,38 +551,6 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     Ok(Tag::Compound(out))
 }
 
-/// 一个实体的乘客名单（官方 `Entity.getPassengers()`）：生物、船和矿车各有一份，别的
-/// 实体没有乘客。名单里小于 [`crate::entity::FIRST_ENTITY_ID`] 的是玩家。
-///
-/// 存档决定「谁嵌在谁的 `Passengers` 里」「谁因此不单独成行」都必须用这一份，两边
-/// 看的名单不一样时同一个乘客会被写两次。
-///
-/// An entity's passenger list (vanilla `Entity.getPassengers()`): mobs, boats and
-/// minecarts have one, nothing else carries passengers. Ids below
-/// [`crate::entity::FIRST_ENTITY_ID`] are players.
-///
-/// Saving must use this one list both to nest passengers under `Passengers` and to
-/// skip them as rows of their own; two different views write a passenger twice.
-pub fn passenger_uids(kind: &crate::entity::KindPublic) -> &[EntityUid] {
-    match kind {
-        crate::entity::KindPublic::Mob(mob) => &mob.passengers,
-        crate::entity::KindPublic::Boat(boat) => &boat.passengers,
-        crate::entity::KindPublic::Minecart(cart) => &cart.passengers,
-        crate::entity::KindPublic::Cushion(cushion) => &cushion.passengers,
-        _ => &[],
-    }
-}
-
-pub(crate) fn passenger_uids_mut(kind: &mut EntityKind) -> Option<&mut Vec<EntityUid>> {
-    match kind {
-        EntityKind::Mob(m) => Some(&mut m.passengers),
-        EntityKind::Boat(b) => Some(&mut b.passengers),
-        EntityKind::Minecart(c) => Some(&mut c.passengers),
-        EntityKind::Cushion(c) => Some(&mut c.passengers),
-        _ => None,
-    }
-}
-
 /// `Passengers` 嵌套的最大深度。官方读档也递归，但盘上的坏数据不能把栈打穿。
 ///
 /// Maximum nesting depth of `Passengers`. Vanilla recurses too, but corrupt
@@ -606,7 +581,7 @@ fn write_tree(
     depth: usize,
 ) -> Result<Tag> {
     let mut tag = write_entity(row)?;
-    let passengers = passenger_uids(&row.public.kind);
+    let passengers = &row.public.passengers[..];
     if passengers.is_empty() {
         return Ok(tag);
     }
@@ -686,14 +661,15 @@ fn read_tree(tag: &Tag, next: &mut EntityUid, depth: usize) -> Result<Option<Vec
             let Some(mut sub) = read_tree(child_tag, next, depth + 1)? else {
                 continue;
             };
+            if !crate::entity::riding::accepts_passengers(entity.kind.entity_type()) {
+                continue;
+            }
             let child_id = sub[0].public.uid;
             // `loadPassengersRecursive` 是 `startRiding(vehicle, true, false)`：
             // 两边的关系直接建立，不看冷却和乘客数。
             sub[0].public.vehicle = Some(uid);
             sub[0].state.boarding_cooldown = 0;
-            if let Some(passengers) = passenger_uids_mut(&mut entity.kind) {
-                crate::entity::riding::add_passenger(passengers, child_id, false);
-            }
+            crate::entity::riding::add_passenger(&mut entity.passengers, child_id, false);
             out.extend(sub);
         }
     }
@@ -806,6 +782,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
     let mut entity = Entity {
         id: uid,
         uuid: [0; 16],
+        passengers: Default::default(),
         uuid_assigned: false,
         uuid_reserved: false,
         // `split` 不读尺寸，拼回来时按 `kind` 重算。
@@ -952,6 +929,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             "minecraft:tnt" => EntityKind::Tnt(PrimedTnt {
                 fuse: i32::from(tag::short_or(tag, "fuse", 80)),
                 owner: None,
+                owner_uuid: arrow::uuid_from(tag, "owner"),
             }),
             "minecraft:item" => {
                 let stack = match tag::field(tag, "Item") {

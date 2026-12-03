@@ -338,10 +338,7 @@ pub fn prepare_summon(
     pos: Vec3,
     nbt: Option<&Tag>,
 ) -> Result<SummonTree, SummonError> {
-    use crate::archive::{
-        entity::{passenger_uids_mut, prepare_nonmob},
-        tag,
-    };
+    use crate::archive::{entity::prepare_nonmob, tag};
     if !is_in_spawnable_bounds(BlockPos::containing(pos)) {
         return Err(SummonError::InvalidPosition);
     }
@@ -351,11 +348,11 @@ pub fn prepare_summon(
         return Err(SummonError::Peaceful);
     }
     let empty = Tag::Compound(Vec::new());
-    let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty))];
+    let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty), true)];
     let mut built: Vec<(Entity, bool)> = Vec::new();
     let mut displays = Vec::new();
     let mut identities = std::collections::HashSet::new();
-    while let Some((parent, name, input)) = pending.pop() {
+    while let Some((parent, name, input, attached)) = pending.pop() {
         let name = if name.contains(':') {
             std::borrow::Cow::Borrowed(name)
         } else {
@@ -388,23 +385,22 @@ pub fn prepare_summon(
         {
             finalize_spawn(world, kind, &mut entity, SpawnReason::Command);
         }
-        let fresh = identities.insert(entity.uuid);
+        let fresh = attached && identities.insert(entity.uuid);
         if let Some(parent) = parent {
             let (vehicle, present) = &mut built[parent];
-            if fresh
-                && *present
-                && let Some(ids) = passenger_uids_mut(&mut vehicle.kind)
-            {
-                ids.push(entity.id);
+            if fresh && *present {
+                vehicle.passengers.push(entity.id);
                 entity.vehicle = Some(vehicle.id);
             }
         }
-        if passenger_uids_mut(&mut entity.kind).is_some()
-            && let Some(Tag::List(children)) = tag::field(input, "Passengers")
-        {
+        if let Some(Tag::List(children)) = tag::field(input, "Passengers") {
+            // 子树先构造，再由 startRiding 判断能否挂到父实体。
+            // Construct each subtree before startRiding determines whether it remains attached.
+            let mountable =
+                attached && crate::entity::riding::accepts_passengers(entity.kind.entity_type());
             for child in children.iter().rev() {
                 if let Some(id) = tag::string_or(child, "id") {
-                    pending.push((Some(built.len()), id, child));
+                    pending.push((Some(built.len()), id, child, mountable));
                 }
             }
         }

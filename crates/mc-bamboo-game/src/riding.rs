@@ -87,14 +87,7 @@ pub(crate) fn passengers(region: &Region, vehicle: EntityUid) -> Vec<EntityUid> 
     region
         .entities
         .public_at(vehicle)
-        .map(|public| match &public.kind {
-            KindPublic::Mob(mob) => mob.passengers.clone(),
-            KindPublic::Boat(boat) => boat.passengers.clone(),
-            KindPublic::Minecart(cart) => cart.passengers.clone(),
-            KindPublic::Cushion(cushion) => cushion.passengers.clone(),
-            _ => Vec::new(),
-        })
-        .unwrap_or_default()
+        .map_or_else(Vec::new, |e| e.passengers.to_vec())
 }
 
 /// 玩家 → 载具的完整索引，由唯一的乘客名单反推。玩家侧的 `Riding.vehicle` 必须
@@ -105,13 +98,7 @@ pub(crate) fn passengers(region: &Region, vehicle: EntityUid) -> Vec<EntityUid> 
 pub(crate) fn player_vehicles(region: &Region) -> BTreeMap<PlayerId, EntityUid> {
     let mut out = BTreeMap::new();
     for public in region.entities.iter_public() {
-        let list = match &public.kind {
-            KindPublic::Mob(mob) => &mob.passengers,
-            KindPublic::Boat(boat) => &boat.passengers,
-            KindPublic::Minecart(cart) => &cart.passengers,
-            KindPublic::Cushion(cushion) => &cushion.passengers,
-            _ => continue,
-        };
+        let list = &public.passengers[..];
         for &passenger in list {
             if passenger < FIRST_ENTITY_ID {
                 out.insert(PlayerId(passenger), public.uid);
@@ -281,13 +268,8 @@ pub(crate) fn root_vehicle_save(region: &Region, id: PlayerId) -> Option<mc_bamb
 
 /// 存档里的 UUID（官方 `UUIDUtil.CODEC` 的四项 int array）。
 fn attach_of(region: &Region, vehicle: EntityUid) -> Option<mc_bamboo_nbt::Tag> {
-    let row = entity_row(region, vehicle)?;
-    let bytes = mc_bamboo_blocks::archive::entity::entity_uuid_of(&row);
-    let mut words = Vec::new();
-    for chunk in bytes.chunks(4) {
-        words.push(i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-    }
-    Some(mc_bamboo_nbt::Tag::IntArray(words))
+    let public = region.entities.public_at(vehicle)?;
+    Some(mc_bamboo_blocks::archive::entity::uuid_tag(&public.uuid))
 }
 
 fn entity_row(region: &Region, uid: EntityUid) -> Option<mc_bamboo_blocks::entity::EntityRow> {
@@ -302,7 +284,7 @@ fn entity_row(region: &Region, uid: EntityUid) -> Option<mc_bamboo_blocks::entit
 /// Vanilla `ServerPlayer.loadAndSpawnParentVehicle`: load the root and its whole
 /// passenger tree, find the direct vehicle by `Attach` and mount the player.
 pub(crate) fn load_root_vehicle(region: &mut Region, id: PlayerId, tag: &mc_bamboo_nbt::Tag) {
-    use mc_bamboo_blocks::archive::entity::{entity_uuid_of, read_entity_tree};
+    use mc_bamboo_blocks::archive::entity::read_entity_tree;
     use mc_bamboo_nbt::Tag;
 
     let Tag::Compound(entries) = tag else {
@@ -337,118 +319,17 @@ pub(crate) fn load_root_vehicle(region: &mut Region, id: PlayerId, tag: &mc_bamb
     if rows.is_empty() {
         return;
     }
-    // 官方 `loadEntityRecursive` 按 UUID 找挂载点；找不到时整棵树 discard。
-    let attach = match attach {
-        Some(bytes) => bytes,
-        None => entity_uuid_of(&rows[0]),
-    };
-    // `read_entity_tree` 给的是占位号；按块读盘时 `ChunkEntities::from_parts` 会
-    // 重新取号，这里也一样。号码计数器是各岛共用的原子量，别的岛可能同时在取号，
-    // 不能先预测号码再放：先把引用摘掉、逐行放进实体表拿到真正的号，再按
-    // 「占位号 → 新号」把整棵树里的 `vehicle` 和 `Passengers` 引用写回去。
-    //
-    // `read_entity_tree` hands out placeholder ids; chunk loading reassigns them in
-    // `ChunkEntities::from_parts`, and so do we. The id counter is an atomic shared by
-    // every island and another island may be allocating at the same time, so the ids
-    // cannot be predicted: strip the links, spawn each row to get its real id, then
-    // write the tree's `vehicle` and `Passengers` links back through the mapping.
-    let mut links = Vec::with_capacity(rows.len());
-    let mut spawned = Vec::with_capacity(rows.len());
-    for mut row in rows {
-        let uuid = entity_uuid_of(&row);
-        let placeholder = row.public.uid;
-        let vehicle = row.public.vehicle.take();
-        let passengers = match &mut row.public.kind {
-            mc_bamboo_blocks::entity::KindPublic::Mob(mob) => std::mem::take(&mut mob.passengers),
-            mc_bamboo_blocks::entity::KindPublic::Boat(boat) => {
-                std::mem::take(&mut boat.passengers)
-            }
-            mc_bamboo_blocks::entity::KindPublic::Minecart(cart) => {
-                std::mem::take(&mut cart.passengers)
-            }
-            _ => Vec::new(),
-        };
-        if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &mut row.state.kind {
-            mob.passengers.clear();
-        }
-        if let mc_bamboo_blocks::entity::KindState::Boat(boat) = &mut row.state.kind {
-            boat.passengers.clear();
-        }
-        if let mc_bamboo_blocks::entity::KindState::Minecart(cart) = &mut row.state.kind {
-            cart.passengers.clear();
-        }
-        let uid = region.entities.spawn_row(row);
-        links.push((uid, vehicle, passengers));
-        spawned.push((uid, uuid, placeholder));
-    }
-    let remap: BTreeMap<EntityUid, EntityUid> = spawned
-        .iter()
-        .map(|&(uid, _, placeholder)| (placeholder, uid))
-        .collect();
-    for (uid, vehicle, passengers) in links {
-        let vehicle = vehicle.and_then(|old| remap.get(&old).copied());
-        let passengers: Vec<EntityUid> = passengers
-            .iter()
-            .filter_map(|old| remap.get(old).copied())
-            .collect();
-        if vehicle.is_none() && passengers.is_empty() {
-            continue;
-        }
-        region.entities.with_mut(uid, |entity| {
-            entity.vehicle = vehicle;
-            match &mut entity.kind {
-                EntityKind::Boat(boat) => boat.passengers = passengers,
-                EntityKind::Minecart(cart) => cart.passengers = passengers,
-                _ => {
-                    entity.with_mob(|_, mob| mob.passengers = passengers);
-                }
-            }
-        });
-    }
-    let spawned: Vec<(EntityUid, [u8; 16])> = spawned
-        .into_iter()
-        .map(|(uid, uuid, _)| (uid, uuid))
-        .collect();
-    let Some(&(vehicle, _)) = spawned.iter().find(|(_, uuid)| *uuid == attach) else {
-        for (uid, _) in spawned {
-            region.entities.remove(uid);
-        }
+    let spawned = region.entities.spawn_saved_tree(rows);
+    if let Some(uid) = attach.and_then(|uuid| region.entities.uid_by_uuid(&uuid))
+        && spawned.contains(&uid)
+        && reattach_passenger(region, id, uid)
+    {
         return;
-    };
-    // `startRiding(vehicle, true, false)`：强制上车，不看冷却和已有乘客。
-    // 玩家侧的 `Riding.vehicle` 和载具名单都从这一份状态建起来。
-    let is_minecart = region
-        .entities
-        .public_at(vehicle)
-        .is_some_and(|public| matches!(public.kind, KindPublic::Minecart(_)));
-    if let Some(player) = region.players.get_mut(&id) {
-        player.riding.vehicle = Some(vehicle);
-        player.riding.last_vehicle = (!is_minecart).then_some(vehicle);
-        player.riding.boarding_cooldown = 0;
-        if let Some(public) = region.entities.public_at(vehicle) {
-            player.riding.first_good = public.position;
-            player.riding.last_good = public.position;
-        }
     }
-    region
-        .entities
-        .with_mut(vehicle, |entity| match &mut entity.kind {
-            EntityKind::Boat(boat) => {
-                mc_bamboo_blocks::entity::riding::add_passenger(&mut boat.passengers, id.0, true);
-            }
-            EntityKind::Minecart(cart) => {
-                mc_bamboo_blocks::entity::riding::add_passenger(&mut cart.passengers, id.0, true);
-            }
-            _ => {
-                entity.with_mob(|_, mob| {
-                    mc_bamboo_blocks::entity::riding::add_passenger(
-                        &mut mob.passengers,
-                        id.0,
-                        true,
-                    );
-                });
-            }
-        });
+    for uid in spawned {
+        region.entities.remove(uid);
+        region.entities.cancel_spawn_snapshot(uid);
+    }
 }
 
 /// 官方 `handleMoveVehicle` 的水平和竖直夹取（`clampHorizontal` / `clampVertical`）。
@@ -499,10 +380,10 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     };
     let happy_ghast = mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast;
     if happy_ghast {
-        if !mc_bamboo_blocks::entity::mob::happy_ghast::can_add_passenger(mob.passengers.len()) {
+        if !mc_bamboo_blocks::entity::mob::happy_ghast::can_add_passenger(public.passengers.len()) {
             return;
         }
-    } else if !mob.passengers.is_empty() {
+    } else if !public.passengers.is_empty() {
         return;
     }
     // `Strider.canAddPassenger`：没有乘客，且眼睛不在岩浆里。
@@ -561,13 +442,10 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
                 && mc_bamboo_blocks::entity::mob::happy_ghast::is_above(other.position(), min, max)
         });
         region.entities.with_mut(vehicle, |entity| {
-            let was_vehicle = entity
-                .kind
-                .mob()
-                .is_some_and(|mob| !mob.passengers.is_empty());
+            let was_vehicle = !entity.passengers.is_empty();
             let at = entity.position;
-            entity.with_mob(|_, mob| {
-                mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, id.0, true);
+            entity.with_mob(|me, mob| {
+                mc_bamboo_blocks::entity::riding::add_passenger(&mut me.passengers, id.0, true);
                 mc_bamboo_blocks::entity::mob::happy_ghast::after_add_passenger(
                     at,
                     mob,
@@ -578,8 +456,8 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         });
     } else {
         region.entities.with_mut(vehicle, |entity| {
-            entity.with_mob(|_, mob| {
-                mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, id.0, true);
+            entity.with_mob(|me, _| {
+                mc_bamboo_blocks::entity::riding::add_passenger(&mut me.passengers, id.0, true);
             })
         });
     }
@@ -601,8 +479,8 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     let Some((passenger_count, position)) = region
         .entities
         .with_mut(vehicle, |entity| {
-            if let EntityKind::Minecart(cart) = &entity.kind {
-                Some((cart.passengers.len(), entity.position))
+            if let EntityKind::Minecart(_) = &entity.kind {
+                Some((entity.passengers.len(), entity.position))
             } else {
                 None
             }
@@ -640,9 +518,7 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     player.riding.first_good = position;
     player.riding.last_good = position;
     region.entities.with_mut(vehicle, |entity| {
-        if let EntityKind::Minecart(cart) = &mut entity.kind {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut cart.passengers, id.0, true);
-        }
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
     crate::advancement_triggers::record(
         region,
@@ -663,9 +539,7 @@ fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
             .entities
             .public_at(vehicle)
             .and_then(|public| match &public.kind {
-                KindPublic::Cushion(cushion) => {
-                    Some((!cushion.passengers.is_empty(), public.position))
-                }
+                KindPublic::Cushion(_) => Some((!public.passengers.is_empty(), public.position)),
                 _ => None,
             })
     else {
@@ -695,9 +569,7 @@ fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     player.riding.first_good = position;
     player.riding.last_good = position;
     region.entities.with_mut(vehicle, |entity| {
-        if let EntityKind::Cushion(cushion) = &mut entity.kind {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut cushion.passengers, id.0, true);
-        }
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
     crate::advancement_triggers::record(
         region,
@@ -722,7 +594,7 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
             if let EntityKind::Boat(boat) = &entity.kind {
                 Some((
                     boat.entity_type,
-                    boat.passengers.len(),
+                    entity.passengers.len(),
                     boat.out_of_control_ticks,
                     boat.eye_in_water,
                     entity.y_rot,
@@ -768,9 +640,7 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     player.riding.first_good = position;
     player.riding.last_good = position;
     region.entities.with_mut(vehicle, |entity| {
-        if let EntityKind::Boat(boat) = &mut entity.kind {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut boat.passengers, id.0, true);
-        }
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
     crate::advancement_triggers::record(
         region,
@@ -790,19 +660,17 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
 /// checks, keeps the player's exit-rotated facing, and leaves `last_vehicle`
 /// empty for minecarts.
 pub(crate) fn reattach_passenger(region: &mut Region, id: PlayerId, vehicle: EntityUid) -> bool {
-    let Some((position, is_minecart)) =
-        region
-            .entities
-            .public_at(vehicle)
-            .and_then(|public| match &public.kind {
-                KindPublic::Minecart(_) => Some((public.position, true)),
-                KindPublic::Boat(_) | KindPublic::Mob(_) => Some((public.position, false)),
-                KindPublic::Cushion(_) => Some((public.position, true)),
-                _ => None,
-            })
-    else {
+    let Some(public) = region.entities.public_at(vehicle) else {
         return false;
     };
+    if !mc_bamboo_blocks::entity::riding::accepts_passengers(public.kind.entity_type()) {
+        return false;
+    }
+    let position = public.position;
+    let is_minecart = matches!(
+        public.kind,
+        KindPublic::Minecart(_) | KindPublic::Cushion(_)
+    );
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
@@ -815,21 +683,7 @@ pub(crate) fn reattach_passenger(region: &mut Region, id: PlayerId, vehicle: Ent
     player.riding.last_good = position;
     player.riding.boarding_cooldown = 0;
     region.entities.with_mut(vehicle, |entity| {
-        if let EntityKind::Minecart(cart) = &mut entity.kind {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut cart.passengers, id.0, true);
-            return;
-        }
-        if let EntityKind::Boat(boat) = &mut entity.kind {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut boat.passengers, id.0, true);
-            return;
-        }
-        if let EntityKind::Cushion(cushion) = &mut entity.kind {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut cushion.passengers, id.0, true);
-            return;
-        }
-        entity.with_mob(|_, mob| {
-            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, id.0, true);
-        });
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
     true
 }
@@ -870,21 +724,9 @@ pub(crate) fn entity_remove_vehicle(region: &mut Region, passenger: EntityUid) {
         return;
     };
     entity_stop(region, passenger, vehicle);
-    region.entities.with_mut(vehicle, |entity| {
-        if let EntityKind::Boat(boat) = &mut entity.kind {
-            boat.passengers.retain(|&uid| uid != passenger);
-            return;
-        }
-        if let EntityKind::Minecart(cart) = &mut entity.kind {
-            cart.passengers.retain(|&uid| uid != passenger);
-            return;
-        }
-        if let EntityKind::Cushion(cushion) = &mut entity.kind {
-            cushion.passengers.retain(|&uid| uid != passenger);
-            return;
-        }
-        entity.with_mob(|_, mob| mob.passengers.retain(|&uid| uid != passenger));
-    });
+    region
+        .entities
+        .with_mut(vehicle, |entity| entity.passengers.remove_uid(passenger));
 }
 
 /// 共用的 `stopRiding` / `removePassenger`：载具死亡、被移除、`/ride dismount`、
@@ -1046,17 +888,12 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
         player.set_position(&mut region.player_grid, target);
     }
     region.entities.with_mut(vehicle, |entity| {
-        if let EntityKind::Boat(boat) = &mut entity.kind {
-            boat.passengers.retain(|passenger| *passenger != id.0);
-            return;
-        }
+        entity.passengers.remove_uid(id.0);
         if let EntityKind::Minecart(cart) = &mut entity.kind {
-            cart.passengers.retain(|passenger| *passenger != id.0);
             cart.rider_intent = Vec3::default();
             return;
         }
         if let EntityKind::Cushion(cushion) = &mut entity.kind {
-            cushion.passengers.retain(|passenger| *passenger != id.0);
             // `Cushion.removePassenger`：坐垫还在时播起身的音效。
             // `Cushion.removePassenger`: the get-up sound while the cushion remains.
             if !entity.removed && !cushion.base.silent {
@@ -1069,13 +906,16 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
             .kind
             .mob()
             .is_some_and(|mob| mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast);
-        entity.with_mob(|_, mob| {
-            mob.passengers.retain(|passenger| *passenger != id.0);
+        entity.with_mob(|me, mob| {
             // `HappyGhast.removePassenger`：设 10 刻悬停、没人时清家并抬起护目镜。
             // `HappyGhast.removePassenger`: ten ticks of hover, clear the home and
             // raise the goggles once empty.
             if happy {
-                mc_bamboo_blocks::entity::mob::happy_ghast::after_remove_passenger(at, mob);
+                mc_bamboo_blocks::entity::mob::happy_ghast::after_remove_passenger(
+                    at,
+                    mob,
+                    me.passengers.is_empty(),
+                );
             }
         });
     });
@@ -1101,10 +941,10 @@ pub(crate) fn open_vehicle_inventory(region: &mut Region, id: PlayerId) {
     let Some(public) = region.entities.public_at(vehicle) else {
         return;
     };
-    let KindPublic::Mob(mob) = &public.kind else {
+    let KindPublic::Mob(_) = &public.kind else {
         return;
     };
-    if !mob.passengers.contains(&id.0) {
+    if !public.passengers.contains(&id.0) {
         return;
     }
     let tamed = region
@@ -1198,7 +1038,7 @@ pub(crate) fn tick(region: &mut Region) {
                 stop_riding(region, id);
                 continue;
             };
-            let listed = passengers(region, vehicle);
+            let listed = &public.passengers;
             let index = listed.iter().position(|&uid| uid == id.0).unwrap_or(0);
             let offset = match &public.kind {
                 KindPublic::Mob(mob) => passenger_offset(mob, public.yaw, index),
@@ -1222,10 +1062,7 @@ pub(crate) fn tick(region: &mut Region) {
                     f64::from(mc_bamboo_blocks::entity::cushion::HEIGHT),
                     0.0,
                 ),
-                _ => {
-                    stop_riding(region, id);
-                    continue;
-                }
+                _ => Vec3::new(0.0, f64::from(public.kind.dimensions().1), 0.0),
             };
             (
                 listed.contains(&id.0),
@@ -1299,7 +1136,7 @@ pub(crate) fn set_paddle(region: &mut Region, id: PlayerId, left: bool, right: b
     };
     // `AbstractBoat.getControllingPassenger()`：第一乘客是这个玩家才收桨状态。
     let controls = region.entities.public_at(vehicle).is_some_and(|public| {
-        matches!(&public.kind, KindPublic::Boat(boat) if boat.passengers.first() == Some(&id.0))
+        matches!(&public.kind, KindPublic::Boat(_) if public.passengers.first() == Some(&id.0))
     });
     if !controls {
         return;

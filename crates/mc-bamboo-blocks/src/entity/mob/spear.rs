@@ -222,9 +222,9 @@ fn controlling_player_speed(
     ctx: &dyn EntityCtx,
 ) -> Option<Vec3> {
     let first = match &entity.kind {
-        KindPublic::Boat(boat) => boat.passengers.first(),
+        KindPublic::Boat(_) => entity.passengers.first(),
         KindPublic::Mob(mob) if mob.first_passenger_controls && mob.is_alive() => {
-            mob.passengers.first()
+            entity.passengers.first()
         }
         _ => None,
     }?;

@@ -3908,9 +3908,7 @@ impl Report {
             {
                 let rider = player.id;
                 world.with_entity_mut(ridden, &mut |entity| {
-                    if let Some(mob) = entity.kind.mob_mut() {
-                        mob.passengers.push(rider);
-                    }
+                    entity.passengers.push(rider);
                 });
             }
             // 骑乘场景：官方 `startRiding(vehicle, false, false)`。
@@ -4271,7 +4269,7 @@ impl Report {
                     // 按 `getDismountLocationForPassenger` 重新落位。
                     let vehicle_public = world.entity(vehicle).expect("vehicle").split().public;
                     world.with_entity_mut(vehicle, &mut |entity| {
-                        entity.with_mob(|_, mob| mob.passengers.retain(|&uid| uid != rider));
+                        entity.passengers.remove_uid(rider);
                     });
                     world.with_entity_mut(rider, &mut |entity| {
                         mc_bamboo_blocks::entity::riding::stop_riding(
@@ -6814,7 +6812,7 @@ fn shown_path(level: &MobLevel, entity: &Entity, mob: &Mob) -> Option<Vec<i32>> 
     // not borrow the vehicle navigation, so its path must not delegate either;
     // keep this in step with riding::controls_vehicle.
     if vm.no_ai
-        || vm.passengers.first().copied() != Some(entity.id)
+        || vehicle.passengers.first().copied() != Some(entity.id)
         || matches!(
             mob.mob_type,
             mc_bamboo_blocks::entity::mob::MobType::Slime
@@ -7215,7 +7213,7 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         // 官方只对马科打印 `rider_count`，其它生物缺省是 0。
         // Vanilla prints `rider_count` only for equines; other mobs default to 0.
         rider_count: if mob.mob_type.is_equine() {
-            mob.passengers.len()
+            entity.passengers.len()
         } else {
             0
         },

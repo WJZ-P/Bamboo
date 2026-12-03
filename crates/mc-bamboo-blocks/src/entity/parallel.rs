@@ -23,7 +23,7 @@ use crate::{
         Entity, EntityPublic, EntityState, EntityStore, EntityUid,
         ctx::{self, BlockView, Command, CommandBuffer, EntityCtx, PlayerView, ThrottlePlan},
         mob::{living, throttle},
-        store::{KindPublic, KindState, SmallBuf, section_range},
+        store::{KindState, SmallBuf, section_range},
     },
     game_event::{GameEvent, dispatch::EventContext},
     random::LegacyRandom,
@@ -1312,15 +1312,11 @@ fn build_tree_rows(
                 .position(|&candidate| Some(uids[candidate]) == vehicle);
             let ordinal = slot
                 .and_then(|slot| {
-                    let list = match &entities
+                    let list = &entities
                         .row_at(store_rows[tree[slot]])
                         .expect("indexed row is live")
                         .public
-                        .kind
-                    {
-                        KindPublic::Mob(mob) => &mob.passengers,
-                        _ => return None,
-                    };
+                        .passengers;
                     list.iter().position(|&uid| uid == uids[index])
                 })
                 .unwrap_or(0);
@@ -1742,8 +1738,8 @@ impl TargetBatch {
                                 PushKind::NonPushable
                             }
                         }
-                        KindState::Boat(boat) => {
-                            if !entry.public.removed && boat.passengers.is_empty() {
+                        KindState::Boat(_) => {
+                            if !entry.public.removed && entry.public.passengers.is_empty() {
                                 PushKind::Pushable
                             } else {
                                 PushKind::NonPushable

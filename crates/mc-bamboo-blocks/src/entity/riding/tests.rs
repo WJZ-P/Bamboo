@@ -148,7 +148,7 @@ fn a_controlling_rider_borrows_the_vehicle_navigation_and_move_control() {
     let mut spider = entity(1, MobType::Spider, 0.5);
     let mut skeleton = entity(2, MobType::Skeleton, 10.0);
     skeleton.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers.push(2);
+    spider.passengers.push(2);
 
     // 载具和自己那份导航/移动控制各给一个可辨认的状态。
     spider.kind.mob_mut().unwrap().navigation.tick = 7;
@@ -211,29 +211,29 @@ fn non_controlling_passengers_do_not_borrow_the_vehicle_navigation() {
     let mut spider = entity(1, MobType::Spider, 0.5);
     let mut slime = entity(2, MobType::Slime, 10.0);
     slime.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers.push(2);
+    spider.passengers.push(2);
     assert!(!begin_nav_borrow(&mut slime, &spider, &view));
 
     let mut sulfur_cube = entity(4, MobType::SulfurCube, 10.0);
     sulfur_cube.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers = vec![4];
+    *spider.passengers = vec![4];
     assert!(!begin_nav_borrow(&mut sulfur_cube, &spider, &view));
 
     let mut magma_cube = entity(5, MobType::MagmaCube, 10.0);
     magma_cube.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers = vec![5];
+    *spider.passengers = vec![5];
     assert!(!begin_nav_borrow(&mut magma_cube, &spider, &view));
 
     // NoAI 载具不产生控制乘客。
     spider.kind.mob_mut().unwrap().no_ai = true;
     let mut skeleton = entity(3, MobType::Skeleton, 10.0);
     skeleton.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers = vec![3];
+    *spider.passengers = vec![3];
     assert!(!begin_nav_borrow(&mut skeleton, &spider, &view));
 
     // 第二个乘客不是 getFirstPassenger。
     spider.kind.mob_mut().unwrap().no_ai = false;
-    spider.kind.mob_mut().unwrap().passengers = vec![2, 3];
+    *spider.passengers = vec![2, 3];
     assert!(!begin_nav_borrow(&mut skeleton, &spider, &view));
 }
 
