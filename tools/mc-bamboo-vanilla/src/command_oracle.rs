@@ -32,6 +32,10 @@ const ARGUMENT_CASES: &[&str] = &[
     "clear @s *[damage,]",
     "clear @s *[damage~1]",
     "clear @s *[damage | ]",
+    "setblock ~ ~ ~ chest{LootTable:'minecraft:chests/simple_dungeon'}",
+    "setblock ~ ~ ~ chest[facing=west]{Items:[]} strict",
+    "setblock ~ ~ ~ chest{a:}",
+    "setblock ~ ~ ~ chest{a=1}",
     "give @s stick[!creative_slot_lock]",
 ];
 
@@ -163,6 +167,12 @@ const ITEM_AND_DATA: &[&str] = &[
     "give @s diamond_sword[enchantments={sharpness:5}] ;; clear @s #minecraft:swords[enchantments~[{enchantments:sharpness,levels:5}]]",
     "item replace entity @s hotbar.2 with diamond 4 ;; item replace entity @s hotbar.4 from entity @s {type:filtered,slot_source:{type:slot_range,slots:'hotbar.*'},item_filter:{items:diamond,count:{min:3}}}",
     "item replace entity @s hotbar.2 with diamond 4 ;; item replace entity @s hotbar.4 from entity @s {type:filtered,slot_source:{type:slot_range,slots:'hotbar.*'},item_filter:{items:diamond,count:{min:5}}}",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} strict",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; setblock 2 -60 2 chest{} strict",
+    "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; fill 2 -60 2 2 -60 2 barrel{Items:[]} replace chest{Items:[{id:'minecraft:diamond'}]}",
+    "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; clone 2 -60 2 2 -60 2 4 -60 6 filtered chest{Items:[{count:2}]}",
+    "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; clone 2 -60 2 2 -60 2 4 -60 6 filtered chest{Items:[{count:3}]}",
     "give @s stick[max_damage=3]",
     "item replace entity @s weapon.mainhand with stick[max_stack_size=2] 3",
     "summon item 4 -60 6 {Item:{id:'minecraft:diamond',count:3}}",
@@ -375,27 +385,42 @@ pub fn run(
         if value["type"] == "case" {
             let input = line_string(&value, "input")?;
             let expected = crate::execute_oracle::effects(&value)?;
-            let ours = if input.starts_with("give @s ") {
+            let ours = if value.get("inventory").is_some() || value.get("block_entities").is_some()
+            {
                 let command = input.clone();
-                let (result, slots) = std::thread::Builder::new()
+                let inventory = value.get("inventory").is_some();
+                let (result, snapshot) = std::thread::Builder::new()
                     .stack_size(64 << 20)
                     .spawn(move || {
-                        let mut slots = Vec::new();
-                        let result = mc_bamboo_game::replay_execute_with_inventory(
-                            &command,
-                            Some(&mut slots),
-                        );
-                        (result, slots)
+                        let mut out = Vec::new();
+                        let result = if inventory {
+                            mc_bamboo_game::replay_execute_with_snapshots(
+                                &command,
+                                Some(&mut out),
+                                None,
+                            )
+                        } else {
+                            mc_bamboo_game::replay_execute_with_snapshots(
+                                &command,
+                                None,
+                                Some(&mut out),
+                            )
+                        };
+                        (result, out)
                     })
                     .map_err(|e| e.to_string())?
                     .join()
-                    .map_err(|_| "inventory replay panicked")?;
-                let expected_slots: Vec<String> =
-                    serde_json::from_value(value["inventory"].clone())
-                        .map_err(|e| e.to_string())?;
-                if slots != expected_slots {
+                    .map_err(|_| "snapshot replay panicked")?;
+                let field = if inventory {
+                    "inventory"
+                } else {
+                    "block_entities"
+                };
+                let expected: Vec<String> =
+                    serde_json::from_value(value[field].clone()).map_err(|e| e.to_string())?;
+                if snapshot != expected {
                     stats.mismatches.push(format!(
-                        "{input}: java slots {expected_slots:?}, rust {slots:?}"
+                        "{input}: java {field} {expected:?}, rust {snapshot:?}"
                     ));
                 }
                 result

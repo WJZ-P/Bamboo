@@ -1156,16 +1156,17 @@ pub use command::dims_replay::replay_dimension_command;
 /// keys. Gated behind the `oracle-samples` feature.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_execute(line: &str) -> [i32; 7] {
-    replay_execute_with_inventory(line, None)
+    replay_execute_with_snapshots(line, None, None)
 }
 
-/// 执行同一条命令，可同时读出玩家背包的 36 个槽位。
+/// 执行同一条命令，可同时读出 36 个背包槽及两格方块实体的完整存档。
 ///
-/// Replay the command and optionally record all 36 player inventory slots.
+/// Replay the command and optionally record all 36 inventory slots and both block entities.
 #[cfg(feature = "oracle-samples")]
-pub fn replay_execute_with_inventory(
+pub fn replay_execute_with_snapshots(
     line: &str,
     inventory_out: Option<&mut Vec<String>>,
+    blocks_out: Option<&mut Vec<String>>,
 ) -> [i32; 7] {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_core::{BlockPos, Vec3};
@@ -1335,6 +1336,15 @@ pub fn replay_execute_with_inventory(
     } else {
         None
     };
+    if let Some(out) = blocks_out {
+        for pos in [BlockPos::new(2, -60, 2), BlockPos::new(4, -60, 6)] {
+            out.push(
+                region::block_entity_cell::read(&region, pos)
+                    .map(|tag| tag.to_snbt())
+                    .unwrap_or_default(),
+            );
+        }
+    }
     if let Some(out) = inventory_out {
         let inventory = &region.players[&id].inventory;
         for index in 0..36 {

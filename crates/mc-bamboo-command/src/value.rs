@@ -300,15 +300,17 @@ impl Rotation {
 }
 
 /// 官方 `blocks.BlockStateParser.parseForBlock` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BlockStateInput {
     pub state: BlockState,
     /// 命令里明确写出来的属性，顺序就是解析顺序。谓词只看这些属性。
     pub properties: Vec<(String, String)>,
+    /// 可选的方块实体数据。Optional block entity data.
+    pub nbt: Option<std::sync::Arc<mc_bamboo_nbt::Tag>>,
 }
 
 /// 官方 `BlockPredicateArgument` 的两种结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BlockPredicateInput {
     /// 指定方块和写出来的属性。
     State(BlockStateInput),
@@ -317,12 +319,35 @@ pub enum BlockPredicateInput {
         tag: String,
         block_ids: Vec<i32>,
         properties: Vec<(String, String)>,
+        nbt: Option<std::sync::Arc<mc_bamboo_nbt::Tag>>,
     },
 }
 
 impl BlockPredicateInput {
-    /// 一个状态是否满足谓词。官方 `BlockPredicate.test`，不带 NBT。
-    pub fn test(&self, state: BlockState) -> bool {
+    /// 此谓词要求的方块实体数据。Block entity data required by the predicate.
+    pub fn nbt(&self) -> Option<&mc_bamboo_nbt::Tag> {
+        match self {
+            Self::State(input) => input.nbt.as_deref(),
+            Self::Tag { nbt, .. } => nbt.as_deref(),
+        }
+    }
+
+    /// 先比状态和属性，仅在有后缀且状态满足时读取完整方块实体。
+    ///
+    /// Read the full block entity only when the state matches and a suffix requires it.
+    pub fn matches(
+        &self,
+        state: BlockState,
+        read: impl FnOnce() -> Option<mc_bamboo_nbt::Tag>,
+    ) -> bool {
+        self.matches_state(state)
+            && self.nbt().is_none_or(|expected| {
+                read().is_some_and(|found| mc_bamboo_loot::compare_nbt(expected, &found))
+            })
+    }
+
+    /// 比较方块种类与显式属性。Compare the block type and explicit properties.
+    pub fn matches_state(&self, state: BlockState) -> bool {
         match self {
             Self::State(input) => {
                 if !state.is_same_block(input.state) {

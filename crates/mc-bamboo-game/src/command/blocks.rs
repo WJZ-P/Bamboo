@@ -155,15 +155,19 @@ fn set_block(
         let input = required_state(parsed, "block")?;
         (pos, input)
     };
-    let (result, effects) = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        let result = set_block_in(&mut world, pos, input, destroy, keep, strict);
-        let effects = world.into_effects();
-        (result, effects)
-    };
-    interaction::send_effects(region, Some(id), &effects);
-    result?;
+    if input.nbt.is_some() {
+        set_block_in(
+            &mut RegionBlocks { region, id },
+            pos,
+            input,
+            destroy,
+            keep,
+            strict,
+        )?;
+    } else {
+        RegionBlocks { region, id }
+            .with_world(|world| set_block_in(world, pos, input, destroy, keep, strict))?;
+    }
     feedback::success(
         region,
         id,
@@ -177,32 +181,32 @@ fn set_block(
 }
 
 fn set_block_in(
-    world: &mut World,
+    access: &mut impl BlockAccess,
     pos: BlockPos,
     input: &BlockStateInput,
     destroy: bool,
     keep: bool,
     strict: bool,
 ) -> Result<(), CommandFail> {
-    loaded(world, pos)?;
-    if keep && !world.is_empty_block(pos) {
+    access.with_world(|world| loaded(world, pos))?;
+    if keep && !access.with_world(|world| world.is_empty_block(pos)) {
         return Err(fail("commands.setblock.failed"));
     }
     let place_needed = if destroy {
-        world.destroy_block(pos, true, UPDATE_LIMIT);
+        access.with_world(|world| world.destroy_block(pos, true, UPDATE_LIMIT));
         // 官方在破坏之后才看还要不要放：目标不是空气，或者格子里还剩东西。
         //
         // Official decides after the destroy: place unless the target is air and the cell is air.
-        !input.state.is_air() || !world.block_state(pos).is_air()
+        !input.state.is_air() || !access.with_world(|world| world.block_state(pos)).is_air()
     } else {
         true
     };
-    let old = world.block_state(pos);
-    if place_needed && !place(world, pos, input, place_flags(strict)) {
+    let old = access.with_world(|world| world.block_state(pos));
+    if place_needed && !place(access, pos, input, place_flags(strict)) {
         return Err(fail("commands.setblock.failed"));
     }
     if !strict {
-        update_neighbours(world, pos, old);
+        access.with_world(|world| update_neighbours(world, pos, old));
     }
     Ok(())
 }
@@ -225,22 +229,13 @@ fn fill(
             .and_then(|value| value.as_block_predicate());
         (from, to, input, filter)
     };
-    let (result, effects) = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        let result = fill_in(
-            &mut world,
-            from,
-            to,
-            input,
-            filter,
-            FillStyle { mode, strict, keep },
-        );
-        let effects = world.into_effects();
-        (result, effects)
+    let style = FillStyle { mode, strict, keep };
+    let mut access = RegionBlocks { region, id };
+    let count = if input.nbt.is_some() || filter.is_some_and(|filter| filter.nbt().is_some()) {
+        fill_in(&mut access, from, to, input, filter, style)?
+    } else {
+        access.with_world(|world| fill_in(world, from, to, input, filter, style))?
     };
-    interaction::send_effects(region, Some(id), &effects);
-    let count = result?;
     feedback::success(
         region,
         id,
@@ -254,7 +249,7 @@ fn fill(
 }
 
 fn fill_in(
-    world: &mut World,
+    access: &mut impl BlockAccess,
     from: BlockPos,
     to: BlockPos,
     input: &BlockStateInput,
@@ -262,8 +257,10 @@ fn fill_in(
     style: FillStyle,
 ) -> Result<i32, CommandFail> {
     let FillStyle { mode, strict, keep } = style;
-    loaded(world, from)?;
-    loaded(world, to)?;
+    access.with_world(|world| {
+        loaded(world, from)?;
+        loaded(world, to)
+    })?;
     let min_x = from.x.min(to.x);
     let min_y = from.y.min(to.y);
     let min_z = from.z.min(to.z);
@@ -276,7 +273,8 @@ fn fill_in(
     // `FillCommand` 用 `GameRules.MAX_BLOCK_MODIFICATIONS` 限制体积。
     //
     // `FillCommand` limits the volume with `GameRules.MAX_BLOCK_MODIFICATIONS`.
-    let limit = i64::from(world.block_game_rules().max_block_modifications);
+    let limit =
+        i64::from(access.with_world(|world| world.block_game_rules().max_block_modifications));
     if area > limit {
         return Err(fail_with(
             "commands.fill.toobig",
@@ -287,6 +285,7 @@ fn fill_in(
     let air = BlockStateInput {
         state: BlockState::AIR,
         properties: Vec::new(),
+        nbt: None,
     };
     let flags = place_flags(strict);
     let mut updates = Vec::new();
@@ -298,16 +297,17 @@ fn fill_in(
         for y in min_y..=max_y {
             for x in min_x..=max_x {
                 let pos = BlockPos::new(x, y, z);
-                let current = world.block_state(pos);
+                let current = access.with_world(|world| world.block_state(pos));
                 if keep && !current.is_air() {
                     continue;
                 }
-                if filter.is_some_and(|filter| !filter.test(current)) {
+                if filter.is_some_and(|filter| !filter.matches(current, || access.read_entity(pos)))
+                {
                     continue;
                 }
                 let old = current;
-                let affected =
-                    mode == FillMode::Destroy && world.destroy_block(pos, true, UPDATE_LIMIT);
+                let affected = mode == FillMode::Destroy
+                    && access.with_world(|world| world.destroy_block(pos, true, UPDATE_LIMIT));
                 let interior = x != min_x
                     && x != max_x
                     && y != min_y
@@ -319,7 +319,7 @@ fn fill_in(
                     FillMode::Hollow if interior => Some(&air),
                     _ => Some(input),
                 };
-                let did_place = placed.is_some_and(|state| place(world, pos, state, flags));
+                let did_place = placed.is_some_and(|state| place(access, pos, state, flags));
                 if did_place {
                     if !strict {
                         updates.push((pos, old));
@@ -332,9 +332,11 @@ fn fill_in(
         }
     }
     if !strict {
-        for (pos, old) in updates {
-            update_neighbours(world, pos, old);
-        }
+        access.with_world(|world| {
+            for (pos, old) in updates {
+                update_neighbours(world, pos, old);
+            }
+        });
     }
     if count == 0 {
         return Err(fail("commands.fill.failed"));
@@ -342,7 +344,76 @@ fn fill_in(
     Ok(count)
 }
 
-fn place(world: &mut World, pos: BlockPos, input: &BlockStateInput, flags: u32) -> bool {
+// 无后缀时整条命令共用一个 World；读写方块实体时要在操作之间交还区域借用。
+// Plain commands share one World. Entity loads need the region between block operations.
+trait BlockAccess {
+    fn with_world<R>(&mut self, action: impl FnOnce(&mut World) -> R) -> R;
+    fn read_entity(&self, _pos: BlockPos) -> Option<mc_bamboo_nbt::Tag> {
+        None
+    }
+    fn load_entity(&mut self, _pos: BlockPos, _tag: &mc_bamboo_nbt::Tag) -> bool {
+        false
+    }
+}
+
+impl BlockAccess for World<'_> {
+    fn with_world<R>(&mut self, action: impl FnOnce(&mut World) -> R) -> R {
+        action(self)
+    }
+}
+
+struct RegionBlocks<'a> {
+    region: &'a mut Region,
+    id: PlayerId,
+}
+
+impl BlockAccess for RegionBlocks<'_> {
+    fn with_world<R>(&mut self, action: impl FnOnce(&mut World) -> R) -> R {
+        let (mut level, ticks) = self.region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let result = action(&mut world);
+        let effects = world.into_effects();
+        interaction::send_effects(self.region, Some(self.id), &effects);
+        result
+    }
+
+    fn read_entity(&self, pos: BlockPos) -> Option<mc_bamboo_nbt::Tag> {
+        crate::region::block_entity_cell::read(self.region, pos).ok()
+    }
+
+    fn load_entity(&mut self, pos: BlockPos, tag: &mc_bamboo_nbt::Tag) -> bool {
+        use crate::region::block_entity_cell;
+        let Some(before) = self.read_entity(pos) else {
+            return false;
+        };
+        if block_entity_cell::write(self.region, pos, tag).is_err() {
+            return false;
+        }
+        let changed = self.read_entity(pos).is_some_and(|after| {
+            !mc_bamboo_protocol::components::archive::stack::tags_equal(&before, &after)
+        });
+        if changed {
+            block_entity_cell::set_changed(self.region, pos);
+        }
+        changed
+    }
+}
+
+fn place(
+    access: &mut impl BlockAccess,
+    pos: BlockPos,
+    input: &BlockStateInput,
+    flags: u32,
+) -> bool {
+    let placed = access.with_world(|world| place_state(world, pos, input, flags));
+    input
+        .nbt
+        .as_ref()
+        .is_some_and(|tag| access.load_entity(pos, tag))
+        || placed
+}
+
+fn place_state(world: &mut World, pos: BlockPos, input: &BlockStateInput, flags: u32) -> bool {
     let mut state = if flags & UPDATE_KNOWN_SHAPE != 0 {
         input.state
     } else {

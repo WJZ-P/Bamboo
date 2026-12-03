@@ -7,7 +7,7 @@
 //! block contents) is copied too. `from <dimension>` / `to <dimension>` take each side
 //! from that dimension's `Region` (dimension design section 10).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use mc_bamboo_blocks::{BlockState, World};
 use mc_bamboo_command::{BlockPredicateInput, ParsedCommand};
@@ -87,7 +87,7 @@ fn clone_in<'w, 't>(
     begin: BlockPos,
     end: BlockPos,
     destination: BlockPos,
-    filter: Option<&BlockPredicateInput>,
+    filter: &SourceFilter,
     style: Style,
 ) -> Result<i32, CommandFail> {
     let Side {
@@ -162,7 +162,7 @@ fn clone_in<'w, 't>(
             for x in min.x..=max.x {
                 let pos = BlockPos::new(x, y, z);
                 let state = source.block_state(pos);
-                if !passes(filter, style.filter, state, pos) {
+                if !filter.passes(style.filter, state, pos) {
                     continue;
                 }
                 let target = pos.offset(offset.x, offset.y, offset.z);
@@ -242,18 +242,60 @@ fn intersects(a: BlockPos, b: BlockPos, c: BlockPos, d: BlockPos) -> bool {
     a.x <= d.x && c.x <= b.x && a.y <= d.y && c.y <= b.y && a.z <= d.z && c.z <= b.z
 }
 
-/// `replace` 全部通过；`masked` 跳过源格子的空气；`filtered` 用方块谓词。
-fn passes(
-    filter: Option<&BlockPredicateInput>,
-    kind: Filter,
-    state: BlockState,
-    pos: BlockPos,
-) -> bool {
-    let _ = pos;
-    match kind {
-        Filter::Replace => true,
-        Filter::Masked => !state.is_air(),
-        Filter::Filtered => filter.is_some_and(|filter| filter.test(state)),
+struct SourceFilter<'a> {
+    predicate: Option<&'a BlockPredicateInput>,
+    matched: Option<HashSet<BlockPos>>,
+}
+
+impl<'a> SourceFilter<'a> {
+    fn new(
+        region: &Region,
+        begin: BlockPos,
+        end: BlockPos,
+        predicate: Option<&'a BlockPredicateInput>,
+    ) -> Self {
+        // 挪出活动方块实体表前记录匹配位置，且只遍历合法体积。
+        // Snapshot matching cells before taking the live entity tables, within the volume limit.
+        let matched = predicate.filter(|p| p.nbt().is_some()).map(|filter| {
+            let mut cells = HashSet::new();
+            let side = |a: i32, b: i32| i64::from(a.abs_diff(b)) + 1;
+            let volume = side(begin.x, end.x)
+                .saturating_mul(side(begin.y, end.y))
+                .saturating_mul(side(begin.z, end.z));
+            if volume <= i64::from(region.global.block_rules.max_block_modifications)
+                && super::blocks::loaded_block(region, begin).is_ok()
+                && super::blocks::loaded_block(region, end).is_ok()
+            {
+                for z in begin.z.min(end.z)..=begin.z.max(end.z) {
+                    for y in begin.y.min(end.y)..=begin.y.max(end.y) {
+                        for x in begin.x.min(end.x)..=begin.x.max(end.x) {
+                            let pos = BlockPos::new(x, y, z);
+                            let state = BlockState(region.chunks.block(pos).unwrap_or(0));
+                            if filter.matches(state, || {
+                                crate::region::block_entity_cell::read(region, pos).ok()
+                            }) {
+                                cells.insert(pos);
+                            }
+                        }
+                    }
+                }
+            }
+            cells
+        });
+        Self { predicate, matched }
+    }
+
+    fn passes(&self, kind: Filter, state: BlockState, pos: BlockPos) -> bool {
+        match kind {
+            Filter::Replace => true,
+            Filter::Masked => !state.is_air(),
+            Filter::Filtered => match &self.matched {
+                Some(cells) => cells.contains(&pos),
+                None => self
+                    .predicate
+                    .is_some_and(|filter| filter.matches_state(state)),
+            },
+        }
     }
 }
 
@@ -394,6 +436,7 @@ fn clone_command(
     region.region_or_blank(to);
     let result = {
         let (source, mut target) = region.pair_mut(from, to);
+        let filter = SourceFilter::new(source, begin, end, filter.as_ref());
         let mut source_tables = Tables::take(source);
         let mut target_tables = target.as_deref_mut().map(Tables::take);
         let result = {
@@ -417,7 +460,7 @@ fn clone_command(
                 begin,
                 end,
                 destination,
-                filter.as_ref(),
+                &filter,
                 style,
             );
             let source_effects = source_world.into_effects();

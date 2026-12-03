@@ -299,6 +299,8 @@ public final class ExecuteOracle {
         // if|unless items|slots（字面量槽位范围、实体访问器、链尾数值条件）
         "item replace entity @e[type=cow] weapon.mainhand with stone[custom_data={a:1b,b:2}] 4 ;; execute if items entity @e[type=cow] weapon.* *[custom_data~{a:1b},count={min:3}]",
         "item replace entity @e[type=cow] weapon.mainhand with stone[custom_data={a:1b}] ;; execute if items entity @e[type=cow] weapon.* *[custom_data={a:1}|damage]",
+        "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; execute if block 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'}",
+        "setblock 2 -60 2 chest{Items:[]} strict ;; execute if block 2 -60 2 chest{Items:[{id:'minecraft:stone'}]}",
         "execute if items entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand minecraft:stone run setblock 4 -60 6 stone",
         "execute unless items entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand minecraft:stone run setblock 4 -60 6 stone",
         "execute if slots entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand run setblock 4 -60 6 stone",
@@ -1073,8 +1075,18 @@ public final class ExecuteOracle {
                 + ",\"ran\":" + ran
                 + ",\"feedback\":" + hash(feedback)
                 + (inventory ? ",\"inventory\":" + inventory(scene) : "")
+                + (line.startsWith("setblock 2 -60 2 chest{") ? ",\"block_entities\":" + blockEntities(scene) : "")
                 + ",\"effects\":" + effectState(scene)
                 + "}\n");
+    }
+
+    private static String blockEntities(Scene scene) {
+        var result = new ArrayList<String>();
+        for (BlockPos pos : List.of(new BlockPos(2, -60, 2), TEST_POS)) {
+            var entity = scene.level.getBlockEntity(pos);
+            result.add(quote(entity == null ? "" : entity.saveWithFullMetadata(scene.level.registryAccess()).toString()));
+        }
+        return "[" + String.join(",", result) + "]";
     }
 
     private static String inventory(Scene scene) {
@@ -1303,6 +1315,8 @@ public final class ExecuteOracle {
             var chunkMap = allocate(net.minecraft.server.level.ChunkMap.class);
             set(net.minecraft.server.level.ChunkMap.class, chunkMap, "entityMap",
                     new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
+            set(net.minecraft.server.level.ChunkMap.class, chunkMap, "visibleChunkMap",
+                    new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>());
             chunkCache.owner = fake;
             fake.chunkSource = chunkCache;
             set(net.minecraft.server.level.ServerChunkCache.class, fake.chunkSource, "chunkMap", chunkMap);

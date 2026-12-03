@@ -593,15 +593,27 @@ fn parse_game_profile(
 /// `argument.nbt.expected.compound`。
 ///
 /// Official `TagParser.parseCompoundAsArgument`: one SNBT value that must be a compound.
-fn parse_compound_tag(reader: &mut StringReader) -> Result<Value, ParseError> {
+fn read_snbt(reader: &mut StringReader) -> Result<mc_bamboo_nbt::Tag, ParseError> {
     let start = reader.cursor();
-    let rest = reader.remaining();
-    let (tag, used) = mc_bamboo_nbt::parse_snbt_argument(&rest)
-        .map_err(|error| ParseError::text("argument.nbt.invalid", error.message))?;
+    let (tag, used) = mc_bamboo_nbt::parse_snbt_argument(&reader.remaining()).map_err(|error| {
+        let error_kind = match error.message.as_str() {
+            "expected an unquoted string" => {
+                ParseError::new("snbt.parser.expected_unquoted_string")
+            }
+            "expected ':'" => ParseError::text("argument.literal.incorrect", ":"),
+            other => ParseError::text("argument.nbt.invalid", other),
+        };
+        error_kind.at(start + error.position)
+    })?;
+    reader.set_cursor(start + used);
+    Ok(tag)
+}
+
+fn parse_compound_tag(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let tag = read_snbt(reader)?;
     if !matches!(tag, mc_bamboo_nbt::Tag::Compound(_)) {
         return Err(ParseError::new("argument.nbt.expected.compound"));
     }
-    reader.set_cursor(start + used);
     Ok(Value::Nbt(tag))
 }
 
@@ -660,12 +672,7 @@ fn parse_swizzle(reader: &mut StringReader) -> Result<Value, ParseError> {
 /// 官方 `ResourceOrTagArgument`：`#` 前缀是标签，本命令树只把它当文本解析。
 /// 官方 `NbtTagArgument`：任意 SNBT 值，存成 `Value::Nbt`。
 fn parse_nbt_tag(reader: &mut StringReader) -> Result<Value, ParseError> {
-    let start = reader.cursor();
-    let rest = reader.remaining();
-    let (tag, used) = mc_bamboo_nbt::parse_snbt_argument(&rest)
-        .map_err(|error| ParseError::text("argument.nbt.invalid", error.message))?;
-    reader.set_cursor(start + used);
-    Ok(Value::Nbt(tag))
+    read_snbt(reader).map(Value::Nbt)
 }
 
 ///

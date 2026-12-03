@@ -90,7 +90,7 @@ fn read_components(reader: &mut StringReader, id: i32) -> Result<Option<ItemStac
             reader.expect('=')?;
             reader.skip_whitespace();
             let start = reader.cursor();
-            let tag = read_snbt(reader)?;
+            let tag = super::read_snbt(reader)?;
             let value = decode_value(kind, &tag, 0).map_err(|error| {
                 ParseError::with_args(
                     "arguments.item.component.malformed",
@@ -122,15 +122,6 @@ fn read_components(reader: &mut StringReader, id: i32) -> Result<Option<ItemStac
         removed,
         ..ItemStack::new(id, 1)
     }))
-}
-
-fn read_snbt(reader: &mut StringReader) -> Result<mc_bamboo_nbt::Tag, ParseError> {
-    let start = reader.cursor();
-    let (tag, used) = mc_bamboo_nbt::parse_snbt_argument(&reader.remaining()).map_err(|error| {
-        ParseError::text("argument.nbt.invalid", error.message).at(start + error.position)
-    })?;
-    reader.set_cursor(start + used);
-    Ok(tag)
 }
 
 /// 官方 `ItemPredicateArgument.itemPredicate()`：通配符、物品和物品标签。
@@ -299,7 +290,7 @@ fn read_test(reader: &mut StringReader) -> Result<ItemTest, ParseError> {
         return Ok(kind.map_or(ItemTest::Count(IntBounds::ANY), ItemTest::Present));
     }
     reader.skip_whitespace();
-    let tag = read_snbt(reader)?;
+    let tag = super::read_snbt(reader)?;
     let malformed = |detail: String| {
         ParseError::with_args(
             if partial {

@@ -1389,7 +1389,9 @@ fn evaluate(
                 .block(pos)
                 .map(mc_bamboo_blocks::BlockState)
                 .unwrap_or(mc_bamboo_blocks::BlockState(0));
-            predicate.test(state)
+            predicate.matches(state, || {
+                crate::region::block_entity_cell::read(region, pos).ok()
+            })
         } else {
             region.chunks.block(pos).is_some()
         }
