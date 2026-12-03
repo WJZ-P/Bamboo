@@ -378,6 +378,9 @@ pub(crate) fn set_entity_slot(
     id: i32,
     stack: ItemStack,
 ) -> bool {
+    if let Some(slot) = equipment_slot_of_id(id) {
+        return super::equip::set(region, target, slot, stack);
+    }
     match target {
         Target::Player(player) => set_player_slot(region, player, id, stack),
         Target::World(uid) => set_world_slot(region, uid, id, stack),
@@ -392,7 +395,7 @@ pub(crate) fn set_entity_slot(
 /// main hand, off hand and head take anything; other slots take an empty stack or one whose
 /// `getEquipmentSlotForItem` is exactly this slot. `can_use` is `canUseSlot`; a slot it
 /// rejects makes `getEquipmentSlotForItem` fall back to the main hand.
-fn equipment_accepts(
+pub(super) fn equipment_accepts(
     slot: WireSlot,
     stack: &ItemStack,
     can_use: impl Fn(WireSlot) -> bool,
@@ -416,7 +419,7 @@ fn equipment_accepts(
 /// `minecraft:equipment_slot` 注册表 ID → 协议装备槽。
 ///
 /// `minecraft:equipment_slot` registry id → protocol equipment slot.
-const fn wire_slot_of_registry(id: i32) -> WireSlot {
+pub(super) const fn wire_slot_of_registry(id: i32) -> WireSlot {
     match id {
         1 => WireSlot::Feet,
         2 => WireSlot::Legs,
@@ -492,26 +495,7 @@ fn set_player_slot(
                 stack,
             );
         }
-        _ => {
-            let Some(slot) = equipment_slot_of_id(id) else {
-                return false;
-            };
-            // 玩家的 `canUseSlot` 恒真。
-            // A player's `canUseSlot` is always true.
-            if !equipment_accepts(slot, &stack, |_| true) {
-                return false;
-            }
-            match player.inventory.equipment_index(slot) {
-                Some(index) => index,
-                None => {
-                    let Some(worn) = player.inventory.equipment_mut(slot) else {
-                        return false;
-                    };
-                    *worn = stack;
-                    return true;
-                }
-            }
-        }
+        _ => return false,
     };
     player.inventory.slots[menu_index] = stack;
     // 官方 `containerMenu.broadcastChanges()`：没开别的菜单时马上发这一格；开着的菜单由它
@@ -593,13 +577,6 @@ fn set_world_slot(region: &mut Region, uid: i32, id: i32, stack: ItemStack) -> b
 }
 
 fn set_mob_slot(mob: &mut Mob, id: i32, stack: ItemStack) -> bool {
-    if let Some(slot) = equipment_slot_of_id(id) {
-        if !equipment_accepts(slot, &stack, |slot| can_use_slot(mob, slot)) {
-            return false;
-        }
-        mob.equipment.set(slot, stack);
-        return true;
-    }
     if mob.mob_type == MobType::Pillager && (300..300 + Pillager::SIZE as i32).contains(&id) {
         return mob.pillager.set_item((id - 300) as usize, stack);
     }
@@ -704,7 +681,7 @@ pub(crate) fn set_block_slot(
 /// `LivingEntity.canUseSlot` 和它的覆盖（盔甲架、猪、炽足兽、马类）。
 ///
 /// `LivingEntity.canUseSlot` and its overrides (armour stand, pig, strider, horses).
-fn can_use_slot(mob: &Mob, slot: WireSlot) -> bool {
+pub(super) fn can_use_slot(mob: &Mob, slot: WireSlot) -> bool {
     let grown_alive = mob.health > 0.0 && !mob.is_baby();
     match mob.mob_type {
         MobType::ArmorStand => {

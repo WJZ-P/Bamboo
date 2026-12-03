@@ -1248,7 +1248,20 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
         global.publish(&mut region);
         region.links.flush();
     }
-    let measure_slots = line.contains("jukebox") || line.contains("_shelf ");
+    let equipment = measured.contains("item replace entity")
+        && (measured.contains(" armor.") || measured.contains(" saddle "));
+    if equipment {
+        let player = region.players.get_mut(&id).expect("player");
+        player.entity_ticks = 1;
+        player.random = mc_bamboo_blocks::entity::JavaRandom::new(177);
+        for uid in [cow_a, cow_b] {
+            region.entities.with_mut(uid, |cow| {
+                cow.first_tick = false;
+                cow.random = mc_bamboo_blocks::entity::JavaRandom::new(177);
+            });
+        }
+    }
+    let measure_slots = equipment || line.contains("jukebox") || line.contains("_shelf ");
     if measure_slots {
         region
             .chunk_observers
@@ -1348,6 +1361,16 @@ fn replay_slot_packets(mut bytes: &[u8]) -> String {
         let end = frame.header_len + frame.payload_len;
         let mut r = Cursor::new(&bytes[frame.header_len..end]);
         match r.varint().expect("id") {
+            clientbound::SOUND => {
+                use std::fmt::Write;
+                let payload = &bytes[frame.header_len..end];
+                let (_, used) = mc_bamboo_protocol::codec::decode_varint(payload).expect("id");
+                out.push_str("sound:");
+                for byte in &payload[used..] {
+                    write!(out, "{byte:02x}").unwrap();
+                }
+                out.push(';');
+            }
             clientbound::LEVEL_EVENT => {
                 let event = r.i32().expect("event");
                 let _pos = r.i64().expect("position");

@@ -1018,7 +1018,14 @@ public final class ExecuteOracle {
         }
         List<String> feedback = new ArrayList<>();
         var level = (FakeLevel) scene.level;
-        level.measureSlots = line.contains("jukebox") || line.contains("_shelf ");
+        boolean equipment = command.contains("item replace entity") && (command.contains(" armor.") || command.contains(" saddle "));
+        level.measureSlots = equipment || line.contains("jukebox") || line.contains("_shelf ");
+        if (equipment) {
+            for (Entity target : scene.tracked.subList(0, 3)) {
+                set(Entity.class, target, "firstTick", false);
+                target.getRandom().setSeed(177L);
+            }
+        }
         CommandSourceStack measured = source.withSource(new Recording(feedback));
         if (DEBUG) {
             // 官方 `Commands.performCommand` 只在这个开关下把异常原因发给来源；只用来查假世界缺什么，
@@ -1746,6 +1753,21 @@ public final class ExecuteOracle {
 
         @Override
         public void gameEvent(Holder<net.minecraft.world.level.gameevent.GameEvent> event, Vec3 pos, net.minecraft.world.level.gameevent.GameEvent.Context context) {}
+
+        @Override
+        public void playSeededSound(Entity except, double x, double y, double z,
+                Holder<net.minecraft.sounds.SoundEvent> sound, net.minecraft.sounds.SoundSource source,
+                float volume, float pitch, long seed) {
+            if (!measureSlots) return;
+            var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), registryAccess());
+            try {
+                var packet = new net.minecraft.network.protocol.game.ClientboundSoundPacket(sound,source,x,y,z,volume,pitch,seed);
+                net.minecraft.network.protocol.game.ClientboundSoundPacket.STREAM_CODEC.encode(buffer,packet);
+                itemPackets.append("sound:").append(io.netty.buffer.ByteBufUtil.hexDump(buffer)).append(';');
+            } finally {
+                buffer.release();
+            }
+        }
 
         @Override
         public void levelEvent(Entity source, int type, BlockPos pos, int data) {

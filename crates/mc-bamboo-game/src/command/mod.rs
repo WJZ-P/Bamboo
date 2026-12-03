@@ -43,6 +43,7 @@ pub(crate) mod datapack_suggestions;
 mod effect;
 mod effects;
 mod enchant;
+mod equip;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
