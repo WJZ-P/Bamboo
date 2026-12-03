@@ -10,6 +10,8 @@ keywords = ["minecraft", "server"]
 categories = ["games", "network-programming"]
 
 [dependencies]
+base64 = "0.21"
+rand = "0.8"
 bytes.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 hmac.workspace = true
@@ -17,6 +19,7 @@ mc-bamboo-auth.workspace = true
 mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true
 mc-bamboo-game.workspace = true
+mc-bamboo-loot.workspace = true
 mc-bamboo-protocol.workspace = true
 md-5.workspace = true
 serde.workspace = true

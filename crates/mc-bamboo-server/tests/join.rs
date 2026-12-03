@@ -120,6 +120,7 @@ async fn join_order_matches_the_official_server() {
             play::clientbound::RECIPE_BOOK_SETTINGS,
             play::clientbound::RECIPE_BOOK_ADD,
             play::clientbound::PLAYER_POSITION,
+            play::clientbound::SERVER_DATA,
             play::clientbound::PLAYER_INFO_UPDATE,
             play::clientbound::SET_ENTITY_DATA,
             play::clientbound::UPDATE_ATTRIBUTES,
@@ -160,7 +161,8 @@ async fn events_report_players_coming_and_going() {
 #[tokio::test]
 async fn status_follows_the_online_count() {
     let server = TestServer::start(small_world()).await;
-    let client = server.join("Kitten").await;
+    let mut client = server.join("Kitten").await;
+    client.read_until(play::clientbound::LOGIN).await;
 
     let online = async || {
         let mut pinger = server.connect().await;
@@ -175,6 +177,180 @@ async fn status_follows_the_online_count() {
     drop(client);
     wait_until_empty(&server).await;
     assert_eq!(online().await, 0);
+}
+
+#[tokio::test]
+async fn configuration_waits_for_the_pack_and_only_disconnects_on_required_decline() {
+    use configuration::{clientbound as cb, serverbound as sb};
+    let pack = mc_bamboo_server::ResourcePackInfo {
+        id: Uuid::from_u128(9),
+        url: "https://example.org/pack".to_owned(),
+        hash: "a".repeat(40),
+        required: true,
+        prompt: None,
+    };
+    let server = TestServer::start(ServerConfig {
+        resource_pack: Some(pack.clone()),
+        bug_report_link: Some("https://bugs.example.org".into()),
+        ..small_world()
+    })
+    .await;
+    for (name, terminal) in [("Decline", 1), ("FailedDownload", 2), ("Loaded", 0)] {
+        let mut client = server.connect().await;
+        client.send(&handshake(LOGIN_INTENT)).await;
+        client.send(&hello(name)).await;
+        client.read_until(login::clientbound::LOGIN_FINISHED).await;
+        client
+            .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+            .await;
+        assert_eq!(packet_id(&client.read_frame().await), cb::CUSTOM_PAYLOAD);
+        let links = client.read_frame().await;
+        assert_eq!(packet_id(&links), cb::SERVER_LINKS);
+        let mut link = Reader::new(disconnect_body(&links));
+        assert_eq!(link.varint(), Ok(1));
+        assert_eq!(link.bool(), Ok(true));
+        assert_eq!(link.varint(), Ok(0));
+        assert_eq!(link.string(128), Ok("https://bugs.example.org"));
+        link.finish().unwrap();
+        assert_eq!(
+            packet_id(&client.read_frame().await),
+            cb::UPDATE_ENABLED_FEATURES
+        );
+        client.read_until(cb::SELECT_KNOWN_PACKS).await;
+        client.send(&common::official_known_packs()).await;
+        client.read_until(cb::UPDATE_TAGS).await;
+        let push = client.read_frame().await;
+        assert_eq!(packet_id(&push), cb::RESOURCE_PACK_PUSH);
+        let mut body = Reader::new(disconnect_body(&push));
+        assert_eq!(body.uuid(), Ok(pack.id));
+        assert_eq!(body.string(128), Ok(pack.url.as_str()));
+        assert_eq!(body.string(40), Ok(pack.hash.as_str()));
+        assert_eq!(body.bool(), Ok(true));
+        assert_eq!(body.bool(), Ok(false));
+        body.finish().unwrap();
+        for action in [3, 4, terminal] {
+            let mut answer = vec![sb::RESOURCE_PACK as u8];
+            answer.extend_from_slice(pack.id.as_bytes());
+            answer.push(action);
+            client.send(&frame(&answer)).await;
+        }
+        let next = client.read_frame().await;
+        if terminal == 1 {
+            assert_eq!(packet_id(&next), cb::DISCONNECT);
+            assert_eq!(
+                disconnect_body(&next),
+                translated("multiplayer.requiredTexturePrompt.disconnect")
+            );
+            client.assert_closed().await;
+        } else {
+            assert_eq!(packet_id(&next), cb::FINISH_CONFIGURATION);
+            client.finish_configuration().await;
+            client.read_until(play::clientbound::LOGIN).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn status_samples_respect_listing_preferences_and_hide_online_players() {
+    for hide in [false, true] {
+        let server = TestServer::start(ServerConfig {
+            hide_online_players: hide,
+            ..small_world()
+        })
+        .await;
+        let mut listed = server.connect().await;
+        listed
+            .configure_with(&common::client_information(2), "Listed")
+            .await;
+        listed.finish_configuration().await;
+        listed.read_until(play::clientbound::LOGIN).await;
+        let mut anonymous = server.join("Private").await;
+        anonymous.read_until(play::clientbound::LOGIN).await;
+        let mut pinger = server.connect().await;
+        pinger.send(&handshake(STATUS_INTENT)).await;
+        pinger.send(&status_request()).await;
+        let (_, status) = json_packet(&pinger.read_frame().await);
+        let players = &status["players"];
+        assert_eq!(players["online"], 2);
+        if hide {
+            assert!(players.get("sample").is_none());
+        } else {
+            let sample = players["sample"].as_array().unwrap();
+            assert_eq!(sample.len(), 2);
+            assert!(sample.iter().any(|row| row["name"] == "Listed"));
+            assert!(sample.iter().any(
+                |row| row["name"] == "Anonymous Player" && row["id"] == Uuid::nil().to_string()
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn status_and_play_send_the_same_configured_icon() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAQAAAACCEkxzAAAAD0lEQVR4nGNgGAWjgHwAAAJAAAFZNqEDAAAAAElFTkSuQmCC";
+    let bytes = STANDARD.decode(PNG).unwrap();
+    let root = std::env::temp_dir().join(format!("bamboo-icon-{}", Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("server-icon.png"), &bytes).unwrap();
+    let server = TestServer::start(ServerConfig {
+        list_directory: root.clone(),
+        motd: "Icon".into(),
+        ..small_world()
+    })
+    .await;
+    std::fs::remove_dir_all(root).unwrap();
+
+    let mut ping = server.connect().await;
+    ping.send(&handshake(STATUS_INTENT)).await;
+    ping.send(&status_request()).await;
+    let (_, status) = json_packet(&ping.read_frame().await);
+    assert_eq!(status["favicon"], format!("data:image/png;base64,{PNG}"));
+    let mut client = server.join("Icon").await;
+    let packet = client.read_until(play::clientbound::SERVER_DATA).await;
+    let mut body = Reader::new(disconnect_body(&packet));
+    assert_eq!(body.bytes(7), Ok(&b"\x08\x00\x04Icon"[..]));
+    assert_eq!(body.bool(), Ok(true));
+    assert_eq!(body.byte_array(1024), Ok(bytes.as_slice()));
+    body.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_full_status_sample_covers_twelve_consecutive_joins() {
+    let server = TestServer::start(small_world()).await;
+    let mut clients = Vec::new();
+    for n in 0..14 {
+        let mut client = server.connect().await;
+        client
+            .configure_with(&common::client_information(2), &format!("P{n}"))
+            .await;
+        client.finish_configuration().await;
+        client.read_until(play::clientbound::LOGIN).await;
+        clients.push(client);
+    }
+    let mut pinger = server.connect().await;
+    pinger.send(&handshake(STATUS_INTENT)).await;
+    pinger.send(&status_request()).await;
+    let (_, status) = json_packet(&pinger.read_frame().await);
+    let players = &status["players"];
+    assert_eq!(players["online"], 14);
+    let mut names: Vec<usize> = players["sample"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            row["name"]
+                .as_str()
+                .unwrap()
+                .strip_prefix('P')
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names.len(), 12);
+    assert!(names.windows(2).all(|pair| pair[1] == pair[0] + 1));
 }
 
 #[tokio::test]

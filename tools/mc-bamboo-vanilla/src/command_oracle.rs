@@ -131,7 +131,31 @@ const TICK_COMMANDS: &[&str] = &[
     "tick query extra",
 ];
 
-pub fn run(mut command: Command, ticks: Command, args: &[&str]) -> Result<(), String> {
+const ITEM_AND_DATA: &[&str] = &[
+    "item replace entity @s hotbar.2 with diamond 3",
+    "item replace entity @s container.40 with stone",
+    "item replace block 2 -60 2 container.0 with stone",
+    "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.27 with stone",
+    "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.26 with diamond 4",
+    "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.0 with diamond 4 ;; item replace entity @s hotbar.1 from block 2 -60 2 container.0 ;; execute store result score #total result run clear @s diamond 0",
+    "item replace entity @s hotbar.1 with stone 2 ;; item modify entity @s hotbar.1 {type:\"set_count\",count:4}",
+    "item replace entity @s hotbar.1 with stone 2 ;; item modify entity @s hotbar.1 {type:\"set_count\",count:4} ;; execute store result score #total result run clear @s stone 0",
+    "execute store result score #total result run item replace entity @e[type=cow] weapon.mainhand with stone",
+    "item replace entity @e[type=cow] weapon.mainhand with stone ;; execute if items entity @e[type=cow] weapon.mainhand stone",
+    "item replace entity @s hotbar.1 from entity @s container.40",
+    "data merge storage minecraft:t {s:\"hello\"} ;; data modify storage minecraft:t x set string storage minecraft:t s 1 4 ;; data get storage minecraft:t x",
+    "data merge storage minecraft:t {s:\"hello\"} ;; data modify storage minecraft:t x set string storage minecraft:t s -2 ;; data get storage minecraft:t x",
+    "data merge storage minecraft:t {n:3b} ;; data modify storage minecraft:t x set string storage minecraft:t n ;; data get storage minecraft:t x",
+    "data merge storage minecraft:t {s:\"abc\"} ;; data modify storage minecraft:t x set string storage minecraft:t s -1 1",
+    "data merge storage minecraft:t {a:{k:1}} ;; data modify storage minecraft:t x set string storage minecraft:t a",
+];
+
+pub fn run(
+    mut command: Command,
+    ticks: Command,
+    mut execution: Command,
+    args: &[&str],
+) -> Result<(), String> {
     let options = Options::parse(args)?;
     let output = command
         .output()
@@ -208,21 +232,58 @@ pub fn run(mut command: Command, ticks: Command, args: &[&str]) -> Result<(), St
         }
     }
     let (tick_commands, world_ticks) = compare_tick_cases(ticks, &mut stats)?;
+    let output = execution
+        .arg("items")
+        .args(ITEM_AND_DATA)
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() || std::env::var_os("EXECUTE_ORACLE_TRACE").is_some() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    if !output.status.success() {
+        return Err(format!("command execution failed: {}", output.status));
+    }
+    let mut seen = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with('{'))
+    {
+        let value: Json = serde_json::from_str(line).map_err(|err| err.to_string())?;
+        if value["type"] == "case" {
+            let input = line_string(&value, "input")?;
+            let expected = crate::execute_oracle::effects(&value)?;
+            let ours = crate::execute_oracle::replay_on_large_stack(&input)?;
+            if expected != ours {
+                stats
+                    .mismatches
+                    .push(format!("{input}: java {expected:?}, rust {ours:?}"));
+            }
+            seen.push(input);
+        }
+    }
+    if seen != ITEM_AND_DATA {
+        return Err("missing or unexpected item and data cases".into());
+    }
     for mismatch in stats.mismatches.iter().take(options.show) {
         println!("{mismatch}");
     }
     if stats.mismatches.is_empty() {
         println!(
-            "command-oracle: {} selectors, {} advancement commands, {} tick commands, {} world ticks, all matched",
-            stats.selectors, stats.advancement_commands, tick_commands, world_ticks
+            "command-oracle: {} selectors, {} advancement commands, {} tick commands, {} world ticks, {} item and data commands, all matched",
+            stats.selectors,
+            stats.advancement_commands,
+            tick_commands,
+            world_ticks,
+            seen.len()
         );
         Ok(())
     } else {
         Err(format!(
-            "command-oracle: {} mismatch(es) in {} selectors, {} advancement commands, {tick_commands} tick commands and {world_ticks} world ticks",
+            "command-oracle: {} mismatch(es) in {} selectors, {} advancement commands, {tick_commands} tick commands, {world_ticks} world ticks and {} item and data commands",
             stats.mismatches.len(),
             stats.selectors,
-            stats.advancement_commands
+            stats.advancement_commands,
+            seen.len()
         ))
     }
 }

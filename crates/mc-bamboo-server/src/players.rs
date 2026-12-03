@@ -33,7 +33,6 @@ impl JoinRefusal {
 
 /// 下一个可用的实体 ID。
 static NEXT_ENTITY_ID: AtomicI32 = AtomicI32::new(1);
-
 /// 玩家表和这名玩家的连接之间的两个信号。
 #[derive(Clone, Default)]
 pub(crate) struct SessionSignals {
@@ -50,6 +49,13 @@ pub(crate) struct OnlinePlayer {
     signals: SessionSignals,
     /// 官方 `ServerOpList.canBypassPlayerLimit`：满员时只有这个位为真的 OP 能进。
     pub(crate) bypasses_player_limit: bool,
+    /// 进服先后的序号。
+    ///
+    /// The join sequence number.
+    pub(crate) joined: Option<u64>,
+    /// 客户端是否允许在样本中显示姓名。
+    /// Whether this player allows their name in the status sample.
+    pub(crate) allows_listing: bool,
 }
 
 /// 玩家加不进玩家表的原因。
@@ -102,6 +108,8 @@ impl PlayerSession {
             },
             signals: SessionSignals::default(),
             bypasses_player_limit,
+            joined: None,
+            allows_listing: false,
         };
         loop {
             match shared.add_player(uuid, &player) {

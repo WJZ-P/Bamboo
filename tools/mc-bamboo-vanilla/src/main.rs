@@ -914,6 +914,7 @@ fn command_oracle_cli(java: &str, options: &[&str]) -> Result<(), String> {
     command_oracle::run(
         official_program(java, COMMAND_ORACLE_SOURCE)?,
         official_program(java, EXECUTE_ORACLE_SOURCE)?,
+        official_program(java, EXECUTE_ORACLE_SOURCE)?,
         options,
     )
 }
