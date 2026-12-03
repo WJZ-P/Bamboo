@@ -777,21 +777,26 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
 /// Vehicles shake at forty accumulated damage and break above it.
 fn hurt_vehicle(world: &mut World<'_>, uid: EntityUid, source: &DamageSource) -> bool {
     let mut destroy = false;
-    let mut position = Vec3::default();
+    let mut position = None;
     world.with_entity_mut(uid, &mut |entity| {
-        position = entity.position;
         let (dir, time, damage) = match &mut entity.kind {
-            EntityKind::Boat(boat) => (&mut boat.hurt_dir, &mut boat.hurt_time, &mut boat.damage),
-            EntityKind::Minecart(cart) => {
+            EntityKind::Boat(boat) if !boat.invulnerable || source.creative_player => {
+                (&mut boat.hurt_dir, &mut boat.hurt_time, &mut boat.damage)
+            }
+            EntityKind::Minecart(cart) if !cart.invulnerable || source.creative_player => {
                 (&mut cart.hurt_dir, &mut cart.hurt_time, &mut cart.damage)
             }
             _ => return,
         };
+        position = Some(entity.position);
         *dir = -*dir;
         *time = 10;
         *damage += DAMAGE * 10.0;
         destroy = source.creative_player || *damage > 40.0;
     });
+    let Some(position) = position else {
+        return false;
+    };
     world.game_event(
         GameEvent::EntityDamage,
         position,

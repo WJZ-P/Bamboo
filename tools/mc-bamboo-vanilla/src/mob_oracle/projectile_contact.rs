@@ -134,20 +134,21 @@ impl Report {
             return;
         }
         let mut level = projectile_level(1 << 24);
-        let cell = BlockPos::new(2, 64, 0);
+        let kind = path.split('_').next().unwrap_or(path);
+        let cell = BlockPos::new(2, 64, if path == "target_miss" { 2 } else { 0 });
         let at = Vec3::new(2.5, 64.25, if path.ends_with("_miss") { 2.5 } else { 0.5 });
-        if path == "target" {
+        if kind == "target" {
             level.blocks.insert(cell, BlockState(blocks::TARGET));
         }
         let mut ticks = BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
-        let target = match path {
+        let target = match kind {
             "target" => None,
             "breeze" => Some(Entity::by_mob_type(MobType::Breeze, at)),
             "fireball" => Some(Entity::new(EntityKind::LargeFireball(Box::default()), at)),
             "boat" => Some(Entity::boat(entity_type::OAK_BOAT, at)),
             "cart" => Some(Entity::minecart(MinecartKind::Rideable, at)),
-            "frame" | "frame_fixed" => {
+            "frame" => {
                 let mut frame = Entity::item_frame(cell, Direction::West, false);
                 if let EntityKind::ItemFrame(f) = &mut frame.kind {
                     f.fixed = path.ends_with("fixed");
@@ -156,7 +157,21 @@ impl Report {
             }
             _ => Some(Entity::new(EntityKind::ShulkerBullet(Box::default()), at)),
         }
-        .map(|target| world.spawn_entity(target));
+        .map(|mut target| {
+            if path.ends_with("_immune") {
+                match &mut target.kind {
+                    EntityKind::Boat(boat) => boat.invulnerable = true,
+                    EntityKind::Minecart(cart) => cart.invulnerable = true,
+                    _ => unreachable!("only vehicles in the immunity fixtures"),
+                }
+                let saved = mc_bamboo_blocks::archive::write_entity(&target.split()).unwrap();
+                target = mc_bamboo_blocks::archive::read_entity(&saved, 0)
+                    .unwrap()
+                    .expect("saved vehicle")
+                    .into_entity();
+            }
+            world.spawn_entity(target)
+        });
         let start = Vec3::new(
             if path.starts_with("blast") { -5.5 } else { 0.5 },
             64.65,
@@ -245,11 +260,22 @@ impl Report {
             if tick + 1 == case.frames.len() {
                 let exercised = match path {
                     "arrow" => shot.removed && removed,
-                    "arrow_miss" | "no_physics" => !shot.removed && !removed,
+                    "arrow_miss" | "no_physics" | "breeze_miss" | "fireball_miss" | "boat_miss"
+                    | "cart_miss" | "target_miss" => {
+                        !shot.removed
+                            && !removed
+                            && shot.delta.x > 0.0
+                            && damage == 0.0
+                            && velocity == Vec3::default()
+                            && !world.has_scheduled_tick(cell, BlockState(blocks::TARGET).block())
+                    }
                     "blast" | "blast_far" => removed == (path == "blast"),
                     "breeze" => !shot.removed && shot.delta.x < 0.0,
                     "fireball" => shot.removed && velocity.x > 0.0,
                     "boat" | "cart" => shot.removed && !removed && damage == 40.0 && time == 10,
+                    "boat_immune" | "cart_immune" => {
+                        shot.removed && !removed && damage == 0.0 && time == 0
+                    }
                     "frame" | "frame_fixed" => shot.removed && removed == (path == "frame"),
                     "target" => {
                         shot.removed

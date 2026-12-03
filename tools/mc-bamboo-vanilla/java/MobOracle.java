@@ -16124,8 +16124,11 @@ public final class MobOracle {
 
     private static int playBulletContacts(Official official, Writer out, String only) throws Exception {
         int count = 0;
-        for (String path : List.of("arrow", "arrow_miss", "blast", "blast_far", "breeze", "fireball",
-                "boat", "cart", "frame", "frame_fixed", "target", "no_physics", "player", "player_far")) {
+        for (String path : List.of("arrow", "arrow_miss", "blast", "blast_far", "breeze", "breeze_miss",
+                "fireball", "fireball_miss", "boat", "boat_miss", "boat_immune", "cart", "cart_miss", "cart_immune", "frame",
+                "frame_fixed", "target", "target_miss", "no_physics", "player", "player_far")) {
+            boolean miss = path.endsWith("_miss");
+            String kind = path.split("_", 2)[0];
             String name = "bullet_contact_" + path;
             if (only != null && !name.startsWith(only)) continue;
             FakeLevel level = contactLevel(official);
@@ -16133,22 +16136,23 @@ public final class MobOracle {
                 level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
             }
             level.bulletParticleCounts = new ArrayList<>();
-            BlockPos cell = new BlockPos(2, 64, 0);
-            if (path.equals("target")) {
+            BlockPos cell = new BlockPos(2, 64, path.equals("target_miss") ? 2 : 0);
+            if (kind.equals("target")) {
                 level.blocks.put(cell.asLong(), Blocks.TARGET.defaultBlockState());
                 level.blockTicks.addContainer(new ChunkPos(0, 0), new net.minecraft.world.ticks.LevelChunkTicks<>());
             }
-            Entity target = switch (path) {
+            Entity target = switch (kind) {
                 case "target" -> null;
                 case "breeze" -> EntityTypes.BREEZE.create(level, EntitySpawnReason.COMMAND);
                 case "fireball" -> EntityTypes.FIREBALL.create(level, EntitySpawnReason.COMMAND);
                 case "boat" -> EntityTypes.OAK_BOAT.create(level, EntitySpawnReason.COMMAND);
                 case "cart" -> EntityTypes.MINECART.create(level, EntitySpawnReason.COMMAND);
-                case "frame", "frame_fixed" -> new net.minecraft.world.entity.decoration.ItemFrame(level, cell, Direction.WEST);
+                case "frame" -> new net.minecraft.world.entity.decoration.ItemFrame(level, cell, Direction.WEST);
                 default -> EntityTypes.SHULKER_BULLET.create(level, EntitySpawnReason.COMMAND);
             };
             if (target != null) {
-                if (!path.startsWith("frame")) target.setPos(2.5, 64.25, path.endsWith("_miss") ? 2.5 : 0.5);
+                if (!path.startsWith("frame")) target.setPos(2.5, 64.25, miss ? 2.5 : 0.5);
+                target.setPermanentlyInvulnerable(path.endsWith("_immune"));
                 if (path.equals("frame_fixed")) put(net.minecraft.world.entity.decoration.ItemFrame.class, target, "fixed", Boolean.TRUE);
                 target.setId(FIRST_ID);
                 level.tracked.add(target);

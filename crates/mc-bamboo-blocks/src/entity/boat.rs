@@ -112,6 +112,9 @@ pub struct Boat {
     pub passengers: Vec<EntityUid>,
     /// `VehicleEntity.DATA_ID_HURT`。
     pub hurt_time: i32,
+    /// 永久无敌的载具仍可被创造模式的攻击者摧毁。
+    /// A creative attacker can still damage a permanently invulnerable vehicle.
+    pub invulnerable: bool,
     /// `VehicleEntity.DATA_ID_HURTDIR`。
     pub hurt_dir: i32,
     /// `VehicleEntity.DATA_ID_DAMAGE`。
@@ -174,6 +177,7 @@ impl Boat {
             custom_name_visible: false,
             passengers: Vec::new(),
             hurt_time: 0,
+            invulnerable: false,
             hurt_dir: 1,
             damage: 0.0,
             paddle_left: false,
