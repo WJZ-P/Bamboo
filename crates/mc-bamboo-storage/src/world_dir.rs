@@ -292,16 +292,35 @@ pub struct SessionLock {
 
 impl SessionLock {
     pub fn acquire(dir: &WorldDir) -> io::Result<Self> {
+        Self::acquire_validated(dir, || Ok(())).map(|(lock, ())| lock)
+    }
+
+    /// 持锁校验后才写会话标记。旧档缺锁文件时先校验，再排他创建；
+    /// 若另一个打开者已创建文件，则拿它的锁重新校验。
+    /// Validate before writing the marker. If absent, validate before creating it
+    /// exclusively and revalidate under the existing lock if another opener won the race.
+    pub fn acquire_validated<T>(
+        dir: &WorldDir,
+        mut validate: impl FnMut() -> io::Result<T>,
+    ) -> io::Result<(Self, T)> {
         fs::create_dir_all(dir.root())?;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.session_lock())?;
-        // 先拿锁再写内容：被别的进程占着时，try_lock 直接失败，不会去写被锁的文件。
-        // Take the lock before writing: when another process holds it, try_lock fails
-        // without touching the locked file.
+        let path = dir.session_lock();
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        let (mut file, checked) = match options.open(&path) {
+            Ok(file) => (file, None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let checked = validate()?;
+                match options.create_new(true).open(&path) {
+                    Ok(file) => (file, Some(checked)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        (options.create_new(false).open(&path)?, None)
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
         match file.try_lock() {
             Ok(()) => {}
             Err(error) => {
@@ -311,9 +330,15 @@ impl SessionLock {
                 ));
             }
         }
+        let checked = match checked {
+            // 新文件创建到拿锁之间也可能被另一会话用过；成功打开者会先写入标记。
+            // A session can claim a new file before its creator locks it and will write its marker first.
+            Some(checked) if file.metadata()?.len() == 0 => checked,
+            _ => validate()?,
+        };
         file.write_all(SNOWMAN)?;
         file.sync_all()?;
-        Ok(Self { _file: file })
+        Ok((Self { _file: file }, checked))
     }
 }
 
@@ -1077,6 +1102,22 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains("corrupted"))
             .collect();
         assert_eq!(backups.len(), 1, "坏文件要另存一份");
+    }
+
+    #[test]
+    fn another_opener_creating_a_lock_invalidates_the_preflight() {
+        let tmp = TempDir::new("lock-race");
+        let dir = WorldDir::new(&tmp.0);
+        let mut attempts = 0;
+        let (_lock, result) = SessionLock::acquire_validated(&dir, || {
+            attempts += 1;
+            if attempts == 1 {
+                drop(SessionLock::acquire(&dir)?);
+            }
+            Ok(attempts)
+        })
+        .unwrap();
+        assert_eq!(result, 2);
     }
 
     #[test]

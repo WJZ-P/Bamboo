@@ -298,7 +298,63 @@ fn apply_tags(
     Ok(true)
 }
 
+fn check_enabled_packs(repository: &Repository, config: &PackConfig) -> std::io::Result<()> {
+    let absent = config
+        .enabled
+        .iter()
+        .filter(|id| repository.pack(id).is_none())
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    if !absent.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("missing enabled data packs {}", absent.join(", ")),
+        ));
+    }
+    Ok(())
+}
+
 impl PackState {
+    /// 在创建维度目录前验证旧档选中的包，同时保留实际读取的关卡文件名。
+    /// Validate the saved selection before creating dimension directories and report the level file used.
+    pub(crate) fn open_world(
+        dir: &mc_bamboo_storage::world_dir::WorldDir,
+        loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
+        permission: u8,
+    ) -> std::io::Result<Self> {
+        use mc_bamboo_storage::world_dir::LevelSource;
+        let config = loaded
+            .data
+            .data_packs
+            .as_ref()
+            .filter(|_| matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback))
+            .map(|packs| PackConfig {
+                enabled: packs.enabled.clone(),
+                disabled: packs.disabled.clone(),
+            })
+            .unwrap_or_default();
+        let folder = dir.root().join("datapacks");
+        let result = (|| {
+            if config
+                .enabled
+                .iter()
+                .any(|id| id != mc_bamboo_datapack::VANILLA)
+                && !folder.try_exists()?
+            {
+                check_enabled_packs(&Repository::new(None), &config)?;
+            }
+            Self::open(Some(folder), &config, permission)
+        })();
+        result.map_err(|error| {
+            let file = if loaded.source == LevelSource::Fallback {
+                dir.level_dat_old()
+            } else {
+                dir.level_dat()
+            };
+            std::io::Error::new(error.kind(), format!("{}: {error}", file.display()))
+        })
+    }
+
     /// 开服时同步加载（官方在开服前加载完数据包）。`folder` 是世界目录下的 `datapacks`，
     /// `config` 是 `level.dat` 里的启用列表。
     ///
@@ -319,6 +375,7 @@ impl PackState {
         sources.validate(|id| {
             config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
         })?;
+        check_enabled_packs(&repository, config)?;
         let (data, templates) = load(
             &repository,
             &configured.enabled,

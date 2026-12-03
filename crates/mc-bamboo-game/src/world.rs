@@ -824,7 +824,7 @@ impl World {
 
     fn build(
         config: WorldConfig,
-        mut inbox: InboundReceiver,
+        inbox: InboundReceiver,
         keys: Arc<ServiceProfileKeys>,
         admin: Option<crate::admin::AdminInit>,
         infinite_flat: bool,
@@ -837,9 +837,19 @@ impl World {
         // 不让世界线程带着一个没锁住的世界目录继续跑。
         // Open the save synchronously at startup: create the layout, take the lock,
         // read level.dat. On failure, refuse to start instead of running unlocked.
-        let (mut save, mut startup_error) = match (&config.world_dir, infinite_flat) {
-            (Some(root), false) => match SaveSession::open(root) {
-                Ok((session, _source)) => (Some(session), None),
+        let mut global = Global::default();
+        let (mut save, startup_error) = match (&config.world_dir, infinite_flat) {
+            (Some(root), false) => match SaveSession::open_with(root, |dir, loaded| {
+                crate::datapack::PackState::open_world(
+                    dir,
+                    loaded,
+                    config.properties.function_permission_level,
+                )
+            }) {
+                Ok((session, packs)) => {
+                    global.packs = packs;
+                    (Some(session), None)
+                }
                 Err(error) => {
                     let message = format!("could not open the world directory: {error}");
                     error!(%message, "refusing to start");
@@ -848,7 +858,6 @@ impl World {
             },
             _ => (None, None),
         };
-        let mut global = Global::default();
         let authoritative_admin = admin.is_some();
         if let Some(init) = admin {
             global.admin = init.snapshot.into_state();
@@ -892,36 +901,9 @@ impl World {
                 global.time().0
             };
             save.startup().apply(&mut global, &mut region, game_time);
-            // 开服时同步加载数据包（官方也在开服前加载完）：世界目录下的 `datapacks`，启用
-            // 列表来自 `level.dat` 的 `DataPacks`。计划事件是上面刚读回来的，留着。
-            // Load data packs synchronously at startup (the official server also loads
-            // them before it starts): the world's `datapacks` folder, with the enabled
-            // list from `DataPacks` in `level.dat`. The scheduled events just restored
-            // above are kept.
-            let pack_config = save
-                .level()
-                .data_packs
-                .as_ref()
-                .filter(|_| save.has_loaded_level())
-                .map(|packs| mc_bamboo_datapack::PackConfig {
-                    enabled: packs.enabled.clone(),
-                    disabled: packs.disabled.clone(),
-                })
-                .unwrap_or_default();
-            let schedule = std::mem::take(&mut global.packs.schedule);
-            match crate::datapack::PackState::open(
-                Some(save.dir().root().join("datapacks")),
-                &pack_config,
-                config.properties.function_permission_level,
-            ) {
-                Ok(packs) => global.packs = packs,
-                Err(error) => startup_error = Some(format!("could not load data packs: {error}")),
-            }
-            global.packs.schedule = schedule;
         } else {
             global.packs.function_permission = config.properties.function_permission_level;
         }
-        global.packs.connections = Some(inbox.publish_initial_tags(&global.packs.data.tag_frames));
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
         // `difficulty` and `gamemode` from `server.properties` override the save on
         // every start, as in vanilla.
@@ -1286,6 +1268,15 @@ impl World {
                     world.master.startup_error = Some(message);
                 }
             }
+        }
+        if world.master.startup_error.is_none() {
+            let packs = &mut world.master.global.packs;
+            packs.connections = Some(
+                world
+                    .master
+                    .inbox
+                    .publish_initial_tags(&packs.data.tag_frames),
+            );
         }
         world
     }
@@ -5867,9 +5858,9 @@ mod island_split_bench;
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
 #[cfg(test)]
-mod reward_tests;
-#[cfg(test)]
 mod registry_save_tests;
+#[cfg(test)]
+mod reward_tests;
 #[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
 #[cfg(test)]

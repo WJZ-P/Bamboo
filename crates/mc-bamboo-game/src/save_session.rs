@@ -178,7 +178,32 @@ impl SaveSession {
     /// 建目录、拿独占锁、读关卡数据、写出默认的 `data/` 文件。
     /// 拿不到锁时返回错误，调用方应拒绝启动。
     pub fn open(root: &std::path::Path) -> io::Result<(Self, LevelSource)> {
+        Self::open_with(root, |_, loaded| Ok(loaded.source))
+    }
+
+    pub(crate) fn open_with<T>(
+        root: &std::path::Path,
+        mut validate: impl FnMut(&WorldDir, &mc_bamboo_storage::world_dir::LoadedLevel) -> io::Result<T>,
+    ) -> io::Result<(Self, T)> {
         let dir = WorldDir::new(root);
+        let (lock, (loaded, validated)) = SessionLock::acquire_validated(&dir, || {
+            let loaded = load_level_data(&dir);
+            let expected = mc_bamboo_data::version::DATA_VERSION;
+            if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
+                && loaded.data.data_version != expected
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "the world was saved with DataVersion {}, but only {expected} is supported; \
+                     opening it would regenerate and overwrite its chunks",
+                        loaded.data.data_version
+                    ),
+                ));
+            }
+            let validated = validate(&dir, &loaded)?;
+            Ok((loaded, validated))
+        })?;
         dir.create_layout()?;
         // 三个维度一直存在（多维度设计稿第 14 节）：官方每个 `ServerLevel` 开服就建自己的
         // 维度目录和 `data/`，下界和末地也一样。
@@ -187,29 +212,6 @@ impl SaveSession {
         // start-up, the nether's and end's too.
         for dim in [DimId::Nether, DimId::End] {
             dir.create_dimension_layout(dim)?;
-        }
-        let lock = SessionLock::acquire(&dir)?;
-        let loaded = load_level_data(&dir);
-        // 只支持一个版本：区块解码只认当前的 `DataVersion`。别的版本存的世界硬开，
-        // 每个区块都会被当成读坏、从种子重新生成，下一次存盘就盖掉原来的内容。
-        // 所以在这里拒绝启动（返回时锁随之释放），不碰世界目录里的任何文件。
-        // One version only: the chunk decoder accepts the current `DataVersion`
-        // alone. Opening a world from another version would treat every chunk as
-        // unreadable, regenerate it from the seed and overwrite it on the next
-        // save. Refuse to start instead (the lock is released on return) and
-        // leave every file in the world directory alone.
-        let expected = mc_bamboo_data::version::DATA_VERSION;
-        if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
-            && loaded.data.data_version != expected
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the world was saved with DataVersion {}, but only {expected} is supported; \
-                     opening it would regenerate and overwrite its chunks",
-                    loaded.data.data_version
-                ),
-            ));
         }
         match loaded.source {
             LevelSource::Legacy => warn!(
@@ -314,7 +316,7 @@ impl SaveSession {
                 elsewhere_raids,
                 dragon_fight,
             },
-            loaded.source,
+            validated,
         ))
     }
 
@@ -1342,5 +1344,75 @@ mod tests {
         let r1 = restored_global.maps().get(1).expect("map 1 loaded");
         assert!(r1.locked);
         assert_eq!(r1.colors, data1.colors);
+    }
+}
+
+#[cfg(test)]
+mod missing_enabled_pack {
+    use crate::{World, WorldConfig, inbound, world::tests::D6TempDir};
+    use mc_bamboo_storage::{
+        level_dat::{DataPacks, LevelData},
+        world_dir::{WorldDir, save_level_data},
+    };
+    use std::fs;
+
+    #[test]
+    fn saved_pack_selection_fails_before_the_world_writes() {
+        let tmp = D6TempDir::new("missing-enabled-pack");
+        let dir = WorldDir::new(&tmp.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        save_level_data(
+            &dir,
+            &LevelData {
+                data_packs: Some(DataPacks {
+                    enabled: vec![
+                        "vanilla".into(),
+                        "file/lost".into(),
+                        "retired_builtin".into(),
+                    ],
+                    disabled: Vec::new(),
+                }),
+                ..LevelData::default()
+            },
+        )
+        .unwrap();
+        let before = fs::read(dir.level_dat()).unwrap();
+        for backup in [false, true] {
+            if backup {
+                fs::rename(dir.level_dat(), dir.level_dat_old()).unwrap();
+                fs::write(dir.session_lock(), b"old marker").unwrap();
+            }
+            let file = if backup {
+                dir.level_dat_old()
+            } else {
+                dir.level_dat()
+            };
+            let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
+                crate::datapack::PackState::open_world(dir, level, 2)
+            });
+            let error = outcome.err().unwrap().to_string();
+            assert!(error.contains(file.to_str().unwrap()), "{error}");
+            assert!(error.contains("file/lost"), "{error}");
+            assert!(error.contains("retired_builtin"), "{error}");
+            let (_sender, receiver) = inbound::channel();
+            World::new(
+                WorldConfig {
+                    world_dir: Some(tmp.0.clone()),
+                    ..Default::default()
+                },
+                receiver,
+            )
+            .run();
+            assert_eq!(fs::read(&file).unwrap(), before);
+            assert!(!dir.root().join("datapacks").exists());
+            assert!(!dir.root().join("dimensions").exists());
+            assert!(!dir.root().join("data").exists());
+            if backup {
+                assert!(!dir.level_dat().exists());
+                assert_eq!(fs::read(dir.session_lock()).unwrap(), b"old marker");
+            } else {
+                assert!(!dir.session_lock().exists());
+            }
+        }
     }
 }
