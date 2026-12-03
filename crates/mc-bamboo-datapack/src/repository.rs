@@ -179,6 +179,16 @@ impl Repository {
         }
     }
 
+    /// 在本世界写入新包，等待下次发现时加入仓库。
+    /// Write a new world pack for the next repository discovery.
+    pub fn create_pack(
+        &self,
+        name: &str,
+        description: &serde_json::Value,
+    ) -> Result<(), crate::create::CreateError> {
+        crate::create::write(self.folder.as_deref(), name, description)
+    }
+
     /// 官方 `PackRepository.reload`：重新发现，选中的里留下还在的。
     ///
     /// Official `PackRepository.reload`: rediscover and keep the selected packs that

@@ -527,6 +527,21 @@ fn a_failed_reload_keeps_the_whole_generation_and_reports_to_the_caller() {
 }
 
 #[test]
+fn datapack_create_distinguishes_invalid_segments_and_reserved_names() {
+    let mut world = harness(&[], &[]);
+    world
+        .region
+        .players
+        .get_mut(&world.id)
+        .unwrap()
+        .permission_level = 4;
+    world.run(r#"datapack create "a/b" "Test""#);
+    world.run(r#"datapack create con.txt "Test""#);
+    assert_eq!(world.count("commands.datapack.create.invalid_name"), 1);
+    assert_eq!(world.count("commands.datapack.create.invalid_full_name"), 1);
+}
+
+#[test]
 fn datapack_enable_and_disable_change_the_selection_and_priority() {
     let packs = Packs::new("enable");
     for (name, value) in [("low", 1), ("high", 2)] {

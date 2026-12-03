@@ -295,26 +295,21 @@ pub(crate) fn list_enabled(
     Ok(())
 }
 
-/// `/datapack create` 要在命令里建目录和写 `pack.mcmeta`。Bamboo 的世界线程不写盘，
-/// 这条还没接到后台线程上，先照官方写盘失败的错误报。
-///
-/// `/datapack create` creates a directory and writes `pack.mcmeta` inside the command.
-/// Bamboo's world thread does no disk IO and this is not wired to a background thread
-/// yet, so it reports the official write-failure error.
 pub(crate) fn create(
     _global: &mut Global,
     _region: &mut CommandWorld<'_>,
     _id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let id = parsed
+    let name = parsed
         .get("id")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+        .ok_or_else(|| fail("command.failed"))?;
+    mc_bamboo_datapack::create::validate_name(name)
+        .map_err(|error| fail_with(error.translation_key(), [name.to_owned().into()]))?;
     Err(fail_with(
         "commands.datapack.create.io_failure",
-        [id.into()],
+        [name.to_owned().into()],
     ))
 }
 
