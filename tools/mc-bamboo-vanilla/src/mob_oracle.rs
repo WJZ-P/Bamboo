@@ -3887,6 +3887,13 @@ impl Report {
                     );
                 });
             }
+            if case.name.starts_with("panda_sneeze_target_") {
+                world.with_entity_mut(ids[1], &mut |e| {
+                    let panda = &mut e.kind.mob_mut().unwrap().panda;
+                    panda.sneeze(true);
+                    panda.sneeze_counter = 19;
+                });
+            }
             if case.name == "sniffer_leashed" || case.name == "zombie_caravan_leashed" {
                 use mc_bamboo_blocks::entity::mob::leash::{LeashDelayed, set_leashed_to};
                 let holder = if case.name == "sniffer_leashed" {

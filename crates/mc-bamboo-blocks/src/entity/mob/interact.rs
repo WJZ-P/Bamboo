@@ -631,6 +631,50 @@ pub(crate) fn shear_off_all(
     dropped
 }
 
+/// 金蒲公英切换年龄锁，年龄恢复到该物种的幼年起点。
+/// Toggle the age lock and restore the species' starting baby age.
+pub(super) fn golden_dandelion(
+    me: &mut Entity,
+    mob: &mut Mob,
+    req: &MobInteractRequest,
+) -> Option<MobInteraction> {
+    if req.held.item == items::GOLDEN_DANDELION
+        && (mob.is_baby() || mob.mob_type == MobType::Tadpole)
+        && mob.age_lock_particle_timer == 0
+        && !mob.mob_type.in_entity_tag("minecraft:cannot_be_age_locked")
+    {
+        mob.age_locked = !mob.age_locked;
+        if mob.mob_type == MobType::Tadpole {
+            mob.tadpole_age = 0;
+        } else {
+            living::set_age(me, mob, super::spawn::BABY_START_AGE);
+        }
+        mob.age_lock_particle_timer = 40;
+        if mob.age_locked {
+            mob.persistence_required = true;
+        }
+        let here = me.block_position();
+        mob.events.push(MobEvent::PlayerSound {
+            sound: if mob.age_locked {
+                "minecraft:item.golden_dandelion.use"
+            } else {
+                "minecraft:item.golden_dandelion.unuse"
+            },
+            position: Vec3::new(
+                f64::from(here.x) + 0.5,
+                f64::from(here.y) + 0.5,
+                f64::from(here.z) + 0.5,
+            ),
+        });
+        return Some(MobInteraction {
+            result: InteractionResult::Success,
+            shrink_held: !req.creative,
+            ..MobInteraction::pass()
+        });
+    }
+    None
+}
+
 /// `Animal.mobInteract`：吃的能让成年动物发情、让幼崽长大。
 ///
 /// `Animal.mobInteract`: food puts adults in love or ages babies up.

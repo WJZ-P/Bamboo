@@ -4875,6 +4875,23 @@ public final class MobOracle {
                 sneeze.player(20.5, 64.0, 0.5, Items.AIR);
                 scenes.add(sneeze);
             }
+            for (boolean baby : new boolean[] {true, false}) {
+                Scene age = new Scene("panda_dandelion_" + (baby ? "baby" : "adult")).ticks(50);
+                ground(age, 8);
+                age.panda(0.5,64,0.5,0F,501L,baby ? -1200 : 0,0,0,Items.AIR);
+                age.player(2.5,64,0.5,Items.AIR);
+                int flower = BuiltInRegistries.ITEM.getId(Items.GOLDEN_DANDELION);
+                for (int tick : new int[] {2, 3, 44}) age.interact(tick,0,0,flower,0);
+                scenes.add(age);
+            }
+            for (boolean wet : new boolean[] {true, false}) {
+                Scene reaction = new Scene("panda_sneeze_target_" + (wet ? "water" : "dry")).ticks(6);
+                ground(reaction, 8);
+                if (wet) reaction.set(3,64,0,Blocks.WATER.defaultBlockState());
+                reaction.panda(3.5,64,0.5,0F,512L,0,0,0,Items.AIR);
+                reaction.panda(0.5,64,0.5,0F,511L,-24000,5,5,Items.AIR);
+                scenes.add(reaction);
+            }
             {
                 // 打死看掉落：竹子，经验 1–3。
                 Scene death = new Scene("panda_death").ticks(58).drops().packets();
@@ -7806,6 +7823,10 @@ public final class MobOracle {
                 int[] geneIds = i < scene.genes.size() ? scene.genes.get(i) : new int[] {0, 0};
                 panda.setMainGene(net.minecraft.world.entity.animal.panda.Panda.Gene.byId(geneIds[0]));
                 panda.setHiddenGene(net.minecraft.world.entity.animal.panda.Panda.Gene.byId(geneIds[1]));
+                if (scene.name.startsWith("panda_sneeze_target_") && i == 1) {
+                    panda.sneeze(true);
+                    panda.setSneezeCounter(19);
+                }
                 Item hold = i < scene.holds.size() ? scene.holds.get(i) : Items.AIR;
                 if (hold != Items.AIR) {
                     panda.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
