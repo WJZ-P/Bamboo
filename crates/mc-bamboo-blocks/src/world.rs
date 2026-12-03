@@ -4749,6 +4749,10 @@ impl<'a> World<'a> {
             self.level.put_entity(entity);
             return crate::entity::end_crystal::hurt(self, id, &source);
         }
+        if matches!(entity.kind, crate::entity::EntityKind::ShulkerBullet(_)) {
+            self.level.put_entity(entity);
+            return crate::entity::shulker_bullet::hurt(self, id);
+        }
         if source.attacker_is_player
             && let Some(uid) = source.attacker
             && let Some(player) = self.level.player_mob_attack(uid)
@@ -4767,6 +4771,31 @@ impl<'a> World<'a> {
         hurt
     }
 
+    /// 让乘客执行自身的摔落规则，玩家效果由岛按命令顺序分发。
+    /// Applies the passenger's fall rules, leaving player effects to the island in command order.
+    pub fn cause_passenger_fall(
+        &mut self,
+        target: EntityUid,
+        distance: f64,
+        multiplier: f32,
+        kind: crate::entity::mob::DamageKind,
+    ) {
+        if self.level.player_view(target).is_some() {
+            self.push_effect(Effect::PassengerFall {
+                target,
+                distance,
+                multiplier,
+                kind,
+            });
+        } else {
+            self.run_on_mob(target, |me, mob, ctx| {
+                crate::entity::mob::motion::cause_fall_damage(
+                    me, mob, ctx, distance, multiplier, kind,
+                )
+            });
+        }
+    }
+
     /// 对表里一头生物跑一段带实体上下文的逻辑（龙战回调这类从外面来的调用）：取出来、
     /// 用精确上下文跑、放回去。不是生物或者找不到时返回 `None`。
     ///
@@ -4781,13 +4810,24 @@ impl<'a> World<'a> {
             &mut dyn crate::entity::ctx::EntityCtx,
         ) -> R,
     ) -> Option<R> {
+        self.run_on_entity(id, |entity, ctx| entity.with_mob(|me, mob| f(me, mob, ctx)))
+            .flatten()
+    }
+
+    /// 暂取一行实体，在同一世界上应用带上下文的移动或命中。
+    /// Borrows an entity and its world together for a movement or hit.
+    pub fn run_on_entity<R>(
+        &mut self,
+        id: EntityUid,
+        f: impl FnOnce(&mut Entity, &mut dyn crate::entity::ctx::EntityCtx) -> R,
+    ) -> Option<R> {
         let mut entity = self.level.take_entity(id)?;
-        let result = {
-            let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
-            entity.with_mob(|me, mob| f(me, mob, &mut ctx))
-        };
+        let result = f(
+            &mut entity,
+            &mut crate::entity::ctx::PreciseCtx::new(self, id),
+        );
         self.level.put_entity(entity);
-        result
+        Some(result)
     }
 
     /// 这个编号是不是某条末影龙的分体（不在表里，往下找到的第一个实体是龙）。
@@ -6537,6 +6577,8 @@ mod tests {
                 | Effect::ConduitChanged { .. }
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
+                | Effect::RidingEvents(_)
+                | Effect::PassengerFall { .. }
                 | Effect::StructureBlockPlaced { .. }
                 | Effect::StructureBlockSignal { .. }
                 | Effect::HurtPlayer { .. }

@@ -1214,6 +1214,39 @@ fn owned_wolf_death_delivers_the_private_chat_frame() {
     }
 }
 
+#[test]
+fn riding_death_reaches_the_remote_owner_queue_once() {
+    use crate::global_port::{GlobalEffect, GlobalPort};
+    use mc_bamboo_blocks::{
+        Effect,
+        entity::{
+            Entity,
+            mob::{DamageKind, DamageSource, MobType, tame},
+        },
+    };
+
+    let mut region = Region::new(2, 20, false);
+    let owner = Uuid::from_u128(1001);
+    let mut wolf = Entity::by_mob_type(MobType::Wolf, Vec3::new(0.5, -60.0, 0.5));
+    tame::tame(wolf.kind.mob_mut().unwrap(), *owner.as_bytes());
+    let id = region.entities.spawn_row(wolf.split());
+    let (mut level, ticks) = region.entity_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    assert!(world.hurt_mob(id, DamageSource::environment(DamageKind::Fall), 100.0));
+    for batch in region.entities.take_mob_events() {
+        crate::interaction::send_effects(&mut region, None, &[Effect::RidingEvents(batch)]);
+    }
+
+    let mut submitted = Vec::new();
+    let mut port = GlobalPort::Queued(&mut submitted);
+    flush_mob_events(&mut port, &mut region);
+    flush_mob_events(&mut port, &mut region);
+    assert!(matches!(
+        submitted.as_slice(),
+        [GlobalEffect::OwnerDeathMessage { owner: recipient, .. }] if *recipient == owner
+    ));
+}
+
 /// 戴头盔的僵尸：配对包最后是 `set_equipment`（只有头盔一个槽），头盔的护甲修饰符是临时的，
 /// 也跟着 `update_attributes` 发出去（官方 `AttributeSnapshot` 带全部修饰符）。
 #[test]

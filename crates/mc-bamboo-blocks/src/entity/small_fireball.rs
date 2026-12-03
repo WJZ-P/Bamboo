@@ -372,7 +372,9 @@ pub(super) fn find_hit(
         if other.removed {
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0) {
+        if other.is_redirectable_projectile()
+            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        {
             consider(other.uid, other.bounding_box(), false);
         }
     });
@@ -457,6 +459,7 @@ pub(crate) fn impact(me: &mut Entity, world: &mut World<'_>, hit: FireballHit) {
     let owner = fireball.owner;
     match (hit.target, hit.block) {
         (Some((target, player)), _) => {
+            super::throwable_hit::redirect(me, world, target);
             hit_entity(me, world, target, player, owner);
             super::throwable_hit::land_on_entity(me, world, hit.location, owner);
         }

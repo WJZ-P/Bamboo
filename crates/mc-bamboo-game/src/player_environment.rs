@@ -331,7 +331,7 @@ pub(crate) fn on_land(region: &mut Region, id: PlayerId, impact: Landing) {
     }
 }
 
-fn cause_fall_damage(
+pub(crate) fn cause_fall_damage(
     region: &mut Region,
     id: PlayerId,
     distance: f64,
@@ -354,11 +354,22 @@ fn cause_fall_damage(
     if amount == 0 {
         return false;
     }
-    let pos = landing::on_pos_legacy(player.position(), None, |_| BlockState(blocks::AIR));
+    let pos = landing::fall_sound_pos(player.position());
     let state = BlockState(region.chunks.block(pos).unwrap_or(blocks::VOID_AIR));
     play_player_fall_sound(region, id, amount > 4);
     play_block_fall_sound(region, id, state);
-    hurt(region, id, kind, amount as f32);
+    let defer_health = region
+        .players
+        .get(&id)
+        .is_some_and(|player| player.riding.is_passenger());
+    crate::player_hurt::hurt_player_with_health_sync(
+        region,
+        id,
+        DamageSource::environment(kind),
+        amount as f32,
+        &mut None,
+        defer_health,
+    );
     true
 }
 

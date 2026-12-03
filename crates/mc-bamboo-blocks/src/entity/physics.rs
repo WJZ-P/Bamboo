@@ -200,6 +200,16 @@ impl Entity {
         movement: Vec3,
         colliders: &[Aabb],
     ) {
+        self.move_nonliving(ctx, movement, colliders, false);
+    }
+
+    fn move_nonliving(
+        &mut self,
+        ctx: &mut dyn EntityCtx,
+        movement: Vec3,
+        colliders: &[Aabb],
+        client_controls: bool,
+    ) {
         let world = ctx.blocks();
         let mut delta = movement;
         if self.stuck_speed_multiplier.length_sqr() > 1.0e-7 {
@@ -237,20 +247,25 @@ impl Entity {
         let z_collision = !nearly_equal(delta.z, movement.z);
         self.horizontal_collision = x_collision || z_collision;
         let moved_vertically = delta.y.abs() > 0.0;
-        // 服务端的 `isLocalInstanceAuthoritative()` 恒为 true，所以这里没有那个条件。
-        self.vertical_collision = delta.y != movement.y;
-        self.vertical_collision_below = self.vertical_collision && delta.y < 0.0;
-        let on_ground = self.vertical_collision_below;
-        let horizontal_collision = self.horizontal_collision;
-        self.set_on_ground_with_movement(world, on_ground, horizontal_collision, movement);
+        if !client_controls || moved_vertically {
+            self.vertical_collision = delta.y != movement.y;
+            self.vertical_collision_below = self.vertical_collision && delta.y < 0.0;
+            let on_ground = self.vertical_collision_below;
+            let horizontal_collision = self.horizontal_collision;
+            self.set_on_ground_with_movement(world, on_ground, horizontal_collision, movement);
+        }
         // `minorHorizontalCollision` 只影响脚步声，不在范围里。
         let effect_pos = self.on_pos(world, 0.2);
         let effect_state = world.block_state(effect_pos);
-        self.check_fall_damage(ctx, movement.y, effect_state);
+        if !client_controls {
+            self.check_fall_damage(ctx, movement.y, effect_state);
+        }
         if self.removed {
             return;
         }
-        if moved_vertically && self.vertical_collision || self.horizontal_collision {
+        if !client_controls
+            && (moved_vertically && self.vertical_collision || self.horizontal_collision)
+        {
             self.restitute_movement_after_collisions(
                 ctx,
                 effect_state,
@@ -259,8 +274,68 @@ impl Entity {
                 movement,
             );
         }
+        if client_controls {
+            super::boat::emit_movement(self, ctx, movement);
+        }
         let factor = f64::from(self.block_speed_factor(ctx.blocks()));
         self.delta = self.delta.multiply(factor, 1.0, factor);
+    }
+
+    /// 撤销最近一次被校验拉回的移动记录。 / Removes the last rejected movement recording.
+    pub fn remove_latest_movement_recording(&mut self) {
+        self.movement_this_tick.pop();
+    }
+
+    /// 客户端载具先移动并发声。摔落判定等移动校验通过后再做。
+    /// Sweeps a client-driven vehicle and emits movement before packet validation.
+    pub fn move_client_vehicle(
+        &mut self,
+        ctx: &mut dyn EntityCtx,
+        movement: Vec3,
+        colliders: &[Aabb],
+    ) {
+        if self
+            .with_mob(|me, mob| {
+                super::mob::motion::move_living_with(me, mob, ctx, movement, Some(colliders))
+            })
+            .is_none()
+        {
+            self.move_nonliving(ctx, movement, colliders, true);
+        }
+    }
+
+    /// `doCheckFallDamage` 使用包里被接受的落点、位移和着地标志。
+    /// Checks a vehicle fall at the accepted packet position with the reported ground flag.
+    pub fn check_client_vehicle_fall(
+        &mut self,
+        ctx: &mut dyn EntityCtx,
+        delta: Vec3,
+        grounded: bool,
+    ) {
+        self.set_on_ground_with_movement(ctx.blocks(), grounded, self.horizontal_collision, delta);
+        let pos = self.on_pos(ctx.blocks(), 0.2);
+        let state = ctx.blocks().block_state(pos);
+        if self
+            .with_mob(|me, mob| {
+                super::mob::motion::check_fall_damage(me, mob, ctx, delta.y, state, pos)
+            })
+            .is_none()
+            && let super::EntityKind::Boat(boat) = &mut self.kind
+        {
+            boat.last_yd = self.delta.y;
+            if self.vehicle.is_none() {
+                if grounded {
+                    self.reset_fall_distance();
+                } else if delta.y < 0.0
+                    && !ctx
+                        .blocks()
+                        .fluid_state(self.block_position().below())
+                        .is_tagged(mc_bamboo_data::tags::fluid_tags::WATER)
+                {
+                    self.fall_distance -= f64::from(delta.y as f32);
+                }
+            }
+        }
     }
 
     /// `Entity.collide`：把位移按轴拆开，撞到方块就停在方块前面。

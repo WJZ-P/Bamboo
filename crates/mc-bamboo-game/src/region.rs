@@ -249,6 +249,8 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 骑乘事件中需在实体同步时交给主控的效果。 / Global effects from riding events, handed off at entity sync.
+    pub(crate) riding_global_effects: Vec<crate::global_port::GlobalEffect>,
     /// 拾取事件交给投掷者，跨岛奖励在全岛可借时交付。
     /// Route pickups to the thrower and reward functions to the first full-world borrow.
     pub(crate) remote_advancements: Vec<crate::advancement_rewards::Remote>,
@@ -638,6 +640,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            riding_global_effects: Vec::new(),
             remote_advancements: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),

@@ -76,8 +76,7 @@ fn sync_reference_with_port(port: &mut crate::global_port::GlobalPort<'_>, regio
 
 /// 改动之前的准备阶段：建全体 uid 的有序集合，按它找消失的实体。
 fn prepare_reference(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
-    let events = region.entities.take_mob_events();
-    send_mob_events(port, region, &events);
+    flush_mob_events(port, region);
     let live: BTreeSet<i32> = region
         .entities
         .iter_public()

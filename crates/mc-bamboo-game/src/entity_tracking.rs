@@ -3813,6 +3813,14 @@ fn send_particles(region: &mut Region, body: &[u8], position: mc_bamboo_core::Ve
     }
 }
 
+fn flush_mob_events(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
+    for effect in std::mem::take(&mut region.riding_global_effects) {
+        port.submit(region, effect);
+    }
+    let events = region.entities.take_mob_events();
+    send_mob_events(port, region, &events);
+}
+
 /// 每刻同步前的准备：生物事件、消失的实体、新实体的跟踪状态。做完以后每个在表里的实体
 /// 都有跟踪状态，主循环顺着实体表和跟踪表一起往下走，不再逐个查表。
 ///
@@ -3822,8 +3830,7 @@ fn send_particles(region: &mut Region, body: &[u8], position: mc_bamboo_core::Ve
 fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     // 生物事件（受伤、死亡、音效）先发，再发这一刻的配对和同步包。
     // Mob events go out before this tick's pairing and sync packets.
-    let events = region.entities.take_mob_events();
-    send_mob_events(port, region, &events);
+    flush_mob_events(port, region);
     remove_missing(region);
     // 新实体的 `TrackedEntity` 用生成那一刻的样子建，配对包的速度才和官方一致。
     // New entities get their `TrackedEntity` from the spawn-time snapshot, so
@@ -4230,7 +4237,6 @@ fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) 
 ///
 /// Port-free entry point for unit tests and oracle replays, running against a
 /// temporary `Global` backed by `region.global.maps`.
-#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn sync(region: &mut Region) {
     let mut global = crate::global::Global::default();
     global.set_maps((*region.global.maps).clone());

@@ -43,50 +43,48 @@ pub(super) struct ArrowDeflectFrame {
     pub(super) sounds: Vec<[i64; 7]>,
 }
 
-impl ArrowDeflectCase {
-    fn level(&self) -> MobLevel {
-        let mut blocks = Vec::new();
-        for x in -4..=4 {
-            for z in -4..=4 {
-                blocks.push((
-                    BlockPos::new(x, 63, z),
-                    BlockState(mc_bamboo_data::blocks::STONE),
-                ));
-            }
+pub(super) fn projectile_level(first_id: i32) -> MobLevel {
+    let mut blocks = Vec::new();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            blocks.push((
+                BlockPos::new(x, 63, z),
+                BlockState(mc_bamboo_data::blocks::STONE),
+            ));
         }
-        MobLevel {
-            blocks: blocks.into_iter().collect(),
-            random: LevelRandom::new(1),
-            loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
-            looting: Vec::new(),
-            rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
-            facts: ZombieFacts {
-                difficulty: 2,
-                ..ZombieFacts::default()
-            },
-            natural_spawn: None,
-            biome: None,
-            redstone: mc_bamboo_blocks::RedstoneMemory::default(),
-            block_entities: BlockEntities::default(),
-            block_events: BlockEvents::default(),
-            game_event_listeners: Default::default(),
-            warden_warnings: Default::default(),
-            darkness_ticks: 0,
-            poi: mc_bamboo_world::poi::PoiStore::new(),
-            entities: Entities::with_next_id(self.first_id),
-            players: Vec::new(),
-            game: None,
-            wrong_was_hurt: false,
-            inhabited: HashMap::new(),
-            mob_teams: HashMap::new(),
-            short_hunger: false,
-            ignore_bed_monsters: false,
-            explosion_break: 0,
-            containers: Default::default(),
-            container_open_counts: Default::default(),
-            shoulder: mc_bamboo_blocks::entity::shoulder::ShoulderState::empty(),
-            raid: None,
-        }
+    }
+    MobLevel {
+        blocks: blocks.into_iter().collect(),
+        random: LevelRandom::new(1),
+        loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
+        looting: Vec::new(),
+        rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
+        facts: ZombieFacts {
+            difficulty: 2,
+            ..ZombieFacts::default()
+        },
+        natural_spawn: None,
+        biome: None,
+        redstone: mc_bamboo_blocks::RedstoneMemory::default(),
+        block_entities: BlockEntities::default(),
+        block_events: BlockEvents::default(),
+        game_event_listeners: Default::default(),
+        warden_warnings: Default::default(),
+        darkness_ticks: 0,
+        poi: mc_bamboo_world::poi::PoiStore::new(),
+        entities: Entities::with_next_id(first_id),
+        players: Vec::new(),
+        game: None,
+        wrong_was_hurt: false,
+        inhabited: HashMap::new(),
+        mob_teams: HashMap::new(),
+        short_hunger: false,
+        ignore_bed_monsters: false,
+        explosion_break: 0,
+        containers: Default::default(),
+        container_open_counts: Default::default(),
+        shoulder: mc_bamboo_blocks::entity::shoulder::ShoulderState::empty(),
+        raid: None,
     }
 }
 
@@ -94,7 +92,7 @@ impl Report {
     pub(super) fn replay_arrow_deflect(&mut self, case: &ArrowDeflectCase) {
         self.cases += 1;
         let broken = self.break_test.as_deref() == Some("arrow_deflect");
-        let mut level = case.level();
+        let mut level = projectile_level(case.first_id);
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let velocity = Vec3::new(case.velocity[0], case.velocity[1], case.velocity[2]);

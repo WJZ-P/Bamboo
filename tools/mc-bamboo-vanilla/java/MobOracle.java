@@ -625,6 +625,12 @@ public final class MobOracle {
                 }
                 cases += playFireworkElytra(official, out, only);
             }
+            if (only == null || only.startsWith("bullet_contact")) {
+                cases += playBulletContacts(official, out, only);
+            }
+            if (only == null || only.startsWith("projectile_contact")) {
+                cases += playProjectileContact(official, out, only);
+            }
             if (only == null || only.startsWith("arrow_deflect")) {
                 cases += playArrowDeflect(official, out, only);
             }
@@ -16320,6 +16326,177 @@ public final class MobOracle {
             cases++;
         }
         return cases;
+    }
+
+    private static int playBulletContacts(Official official, Writer out, String only) throws Exception {
+        int count = 0;
+        for (String path : List.of("arrow", "arrow_miss", "blast", "blast_far", "breeze", "breeze_miss",
+                "fireball", "fireball_miss", "boat", "boat_miss", "boat_immune", "cart", "cart_miss", "cart_immune", "frame",
+                "frame_fixed", "target", "target_miss", "no_physics", "player", "player_far")) {
+            boolean miss = path.endsWith("_miss");
+            String kind = path.split("_", 2)[0];
+            String name = "bullet_contact_" + path;
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = contactLevel(official);
+            for (int x = -4; x <= 4; x++) for (int z = -4; z <= 4; z++) {
+                level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+            level.bulletParticleCounts = new ArrayList<>();
+            BlockPos cell = new BlockPos(2, 64, path.equals("target_miss") ? 2 : 0);
+            if (kind.equals("target")) {
+                level.blocks.put(cell.asLong(), Blocks.TARGET.defaultBlockState());
+                level.blockTicks.addContainer(new ChunkPos(0, 0), new net.minecraft.world.ticks.LevelChunkTicks<>());
+            }
+            Entity target = switch (kind) {
+                case "target" -> null;
+                case "breeze" -> EntityTypes.BREEZE.create(level, EntitySpawnReason.COMMAND);
+                case "fireball" -> EntityTypes.FIREBALL.create(level, EntitySpawnReason.COMMAND);
+                case "boat" -> EntityTypes.OAK_BOAT.create(level, EntitySpawnReason.COMMAND);
+                case "cart" -> EntityTypes.MINECART.create(level, EntitySpawnReason.COMMAND);
+                case "frame" -> new net.minecraft.world.entity.decoration.ItemFrame(level, cell, Direction.WEST);
+                default -> EntityTypes.SHULKER_BULLET.create(level, EntitySpawnReason.COMMAND);
+            };
+            if (target != null) {
+                if (!path.startsWith("frame")) target.setPos(2.5, 64.25, miss ? 2.5 : 0.5);
+                target.setPermanentlyInvulnerable(path.endsWith("_immune"));
+                if (path.equals("frame_fixed")) put(net.minecraft.world.entity.decoration.ItemFrame.class, target, "fixed", Boolean.TRUE);
+                target.setId(FIRST_ID);
+                level.tracked.add(target);
+            }
+            Entity shot = path.startsWith("arrow")
+                    ? new net.minecraft.world.entity.projectile.arrow.Arrow(level, 0.5, 64.65, 0.5, new ItemStack(Items.ARROW), null)
+                    : EntityTypes.SHULKER_BULLET.create(level, EntitySpawnReason.COMMAND);
+            shot.setId(FIRST_ID + 1);
+            shot.setPos(path.startsWith("blast") ? -5.5 : 0.5, 64.65, 0.5);
+            shot.setDeltaMovement(0.8, 0, 0);
+            setRandom(shot, 11L);
+            if (path.startsWith("player")) {
+                ServerPlayer player = pigPlayer(official, level);
+                player.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
+                player.setPos(path.endsWith("far") ? -10.5 : 0.5, 64, 0.5);
+                player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_SWORD));
+                putInt(LivingEntity.class, player, "attackStrengthTicker", 20);
+                var previousTarget = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+                previousTarget.setPos(-4.5, 64.0, 0.5);
+                player.setLastHurtMob(previousTarget);
+                if (player.isWithinAttackRange(player.getMainHandItem(), target.getBoundingBox(), 3.0)) {
+                    player.attack(target);
+                }
+                long[] values = {target.isRemoved() ? 1 : 0, getInt(LivingEntity.class, player, "attackStrengthTicker"),
+                    Float.floatToRawIntBits(getFloat(net.minecraft.world.food.FoodData.class, player.getFoodData(), "exhaustionLevel")),
+                    player.getMainHandItem().is(Items.IRON_SWORD) && player.getMainHandItem().getDamageValue() == 0 ? 1 : 0,
+                    player.getLastHurtMob() == null ? 0 : 1};
+                out.write("{\"type\":\"bulletContact\",\"name\":" + jsonString(name) + ",\"frames\":[" + java.util.Arrays.toString(values) + "]}\n");
+                count++;
+                continue;
+            }
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 0; tick <= 4; tick++) {
+                level.soundLog.clear();
+                level.bulletParticleCounts.clear();
+                if (tick > 0) {
+                    frames.append(',');
+                    level.gameTime++;
+                    if (path.startsWith("blast")) {
+                        if (tick == 1) {
+                            level.explode(null, path.endsWith("far") ? 16.5 : 2.0, 64.25, 0.5,
+                                    1.0F, false, net.minecraft.world.level.Level.ExplosionInteraction.NONE);
+                        }
+                    } else if (!shot.isRemoved()) {
+                        shot.commonTick();
+                        shot.tick();
+                    }
+                }
+                var vehicle = target instanceof net.minecraft.world.entity.vehicle.VehicleEntity v ? v : null;
+                var redirected = target instanceof net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball f
+                        ? f.getDeltaMovement() : Vec3.ZERO;
+                List<Long> row = new ArrayList<>();
+                for (double value : new double[]{shot.getX(), shot.getY(), shot.getZ(), shot.getDeltaMovement().x,
+                        shot.getDeltaMovement().y, shot.getDeltaMovement().z}) {
+                    row.add(Double.doubleToRawLongBits(value));
+                }
+                row.add((long) Float.floatToRawIntBits(shot.getYRot()));
+                row.add((long) Float.floatToRawIntBits(shot.getXRot()));
+                row.add(shot.isRemoved() ? 1L : 0L);
+                row.add(target != null && target.isRemoved() ? 1L : 0L);
+                row.add(vehicle == null ? 0L : (long) Float.floatToRawIntBits(vehicle.getDamage()));
+                row.add(vehicle == null ? 0L : (long) vehicle.getHurtTime());
+                row.add(vehicle == null ? 0L : (long) vehicle.getHurtDir());
+                for (double component : new double[]{redirected.x, redirected.y, redirected.z}) {
+                    row.add(Double.doubleToRawLongBits(component));
+                }
+                row.add((long) Block.getId(level.getBlockState(cell)));
+                row.add(level.getBlockTicks().hasScheduledTick(cell, Blocks.TARGET) ? 1L : 0L);
+                row.add((long) level.soundLog.size());
+                for (long[] sound : level.soundLog) row.add(sound[0]);
+                for (int particles : level.bulletParticleCounts) row.add((long) particles);
+                frames.append(row);
+            }
+            out.write("{\"type\":\"bulletContact\",\"name\":" + jsonString(name) + ",\"frames\":" + frames + "]}\n");
+            count++;
+        }
+        return count;
+    }
+
+    private static FakeLevel contactLevel(Official official) {
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+        level.spawned = new ArrayList<>();
+        level.tracked = new ArrayList<>();
+        level.levelEvents = new ArrayList<>();
+        level.soundLog = new ArrayList<>();
+        level.gameTime = START_TIME;
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        return level;
+    }
+
+    private static int playProjectileContact(Official official, Writer out, String only) throws Exception {
+        int count = 0;
+        for (String path : List.of("arrow_owned", "arrow_ownerless", "arrow_miss")) {
+            String name = "projectile_contact_" + path;
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = contactLevel(official);
+            var shooter = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+            shooter.setId(FIRST_ID);
+            shooter.setUUID(new UUID(0L,1L));
+            shooter.snapTo(-4.5, 64.0, 0.5, -60.0F, 30.0F);
+            level.tracked.add(shooter);
+            var target = new net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball(EntityTypes.FIREBALL, level);
+            target.snapTo(2.5, 64.0, path.endsWith("miss") ? 2.5 : 0.5, 0.0F, 0.0F);
+            target.setId(FIRST_ID + 1);
+            target.setDeltaMovement(0.0, 0.0, -0.25);
+            level.tracked.add(target);
+            var shot = new net.minecraft.world.entity.projectile.arrow.Arrow(level, 0.5, 64.5, 0.5,
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ARROW), null);
+            shot.setId(FIRST_ID + 2);
+            if (path.endsWith("_owned")) shot.setOwner(shooter);
+            shot.setDeltaMovement(0.8, 0, 0);
+            setRandom(shot, 11L);
+            level.tracked.add(shot);
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 0; tick <= 4; tick++) {
+                if (tick > 0) {
+                    frames.append(',');
+                    level.gameTime++;
+                    if (!shot.isRemoved()) { shot.commonTick(); shot.tick(); }
+                }
+                long[] values = {
+                    Double.doubleToRawLongBits(shot.getX()), Double.doubleToRawLongBits(shot.getY()),
+                    Double.doubleToRawLongBits(shot.getZ()), Double.doubleToRawLongBits(shot.getDeltaMovement().x),
+                    Double.doubleToRawLongBits(shot.getDeltaMovement().y), Double.doubleToRawLongBits(shot.getDeltaMovement().z),
+                    shot.isRemoved() ? 1 : 0, target.isPickable() ? 1 : 0, target.isRemoved() ? 1 : 0,
+                    Double.doubleToRawLongBits(target.getDeltaMovement().x), Double.doubleToRawLongBits(target.getDeltaMovement().y),
+                    Double.doubleToRawLongBits(target.getDeltaMovement().z), target.getOwner() == shooter ? 1 : 0,
+                    target.needsSync ? 1 : 0, Double.doubleToRawLongBits(target.accelerationPower)
+                };
+                frames.append(java.util.Arrays.toString(values));
+            }
+            out.write("{\"type\":\"projectileContact\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
+                    + ",\"frames\":" + frames + "]}\n");
+            count++;
+        }
+        return count;
     }
 
     /**
@@ -33419,10 +33596,12 @@ public final class MobOracle {
         boolean indexOrbsAtOnce;
         /** 潜影贝场景：潜影弹、复制的潜影贝、掉落物和经验球按 Bamboo 的 `prepare_entity` 换种。 */
         boolean shulkerScene;
+        List<Integer> bulletParticleCounts;
 
         @Override
         public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(
                 T particle, double x, double y, double z, int count, double xd, double yd, double zd, double speed) {
+            if (bulletParticleCounts != null) bulletParticleCounts.add(count);
             if (fishingParticles != null) {
                 fishingParticles.add(BuiltInRegistries.PARTICLE_TYPE.getId(particle.getType()));
             }
