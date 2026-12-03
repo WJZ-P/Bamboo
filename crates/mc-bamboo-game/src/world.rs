@@ -3852,7 +3852,10 @@ impl World {
         }
         // 官方 `PlayerList.placeNewPlayer` 构造 `PlayerAdvancements` 后由首 tick 发全量包。
         if let Some(player) = region.players.get_mut(&id) {
-            player.advancements = crate::advancements::join_state(request_advancements.as_deref());
+            player.advancements = crate::advancements::join_state(
+                region.global.data.advancements.clone(),
+                request_advancements.as_deref(),
+            );
             // 官方 `PlayerList.getPlayerStats` 读档，`placeNewPlayer` 再 `markAllDirty`。
             //
             // Official `PlayerList.getPlayerStats` loads the file, then `placeNewPlayer`

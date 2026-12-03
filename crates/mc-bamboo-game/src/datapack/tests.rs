@@ -1464,3 +1464,91 @@ fn a_recipe_override_changes_the_match_and_result_in_the_candidate_manager() {
     assert_eq!(run(manager), ItemStack::new(items::DIAMOND, 1));
     assert_eq!(manager.all().len(), 2042);
 }
+
+#[test]
+fn reload_migrates_surviving_criteria_and_recipe_rewards_with_their_generation() {
+    let packs = Packs::new("advancement-generation");
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let path = "probe/data/probe/advancement/craft.json";
+    packs.pack("probe");
+    packs.write("probe/data/probe/recipe/gift.json",r#"{"type":"minecraft:crafting_shapeless","ingredients":["diamond_block"],"result":{"id":"minecraft:stick"}}"#);
+    packs.write(
+        "probe/data/probe/tags/recipe/inputs.json",
+        r#"{"values":["minecraft:stick"]}"#,
+    );
+    let mut definition = serde_json::json!({"criteria":{"craft":{"trigger":"recipe_crafted","conditions":{"recipes":"#probe:inputs"}}},"rewards":{"recipes":["probe:gift"],"experience":5}});
+    packs.write(path, &definition.to_string());
+    fn reload(world: &mut Harness) {
+        let sender = super::exec::Bound::current(&world.region, world.id);
+        world
+            .global
+            .packs
+            .request_reload(super::Selection::Discover, sender);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while world.global.packs.pending.is_some() {
+            super::tick(&mut world.global, &mut world.region);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    }
+    reload(&mut world);
+    let id = world.id;
+    let index = world
+        .global
+        .packs
+        .data
+        .advancements
+        .tree()
+        .index("probe:craft")
+        .unwrap();
+    crate::advancement_triggers::fire(
+        &mut world.region,
+        id,
+        "minecraft:recipe_crafted",
+        &serde_json::json!({"recipe_id":"minecraft:stick","ingredients":[]}),
+    );
+    let player = &world.region.players[&id];
+    assert_eq!(player.experience.total, 5);
+    assert!(player.recipe_book.contains("probe:gift"));
+    let time = player.advancements.progress[&index].criteria["craft"];
+    assert!(time.is_some());
+
+    definition["criteria"]["extra"] = serde_json::json!({"trigger":"impossible"});
+    packs.write(path, &definition.to_string());
+    reload(&mut world);
+    let index = world
+        .global
+        .packs
+        .data
+        .advancements
+        .tree()
+        .index("probe:craft")
+        .unwrap();
+    let player = &world.region.players[&id];
+    assert_eq!(player.advancements.progress[&index].criteria["craft"], time);
+    assert!(!player.advancements.progress[&index].is_done());
+    assert_eq!(player.experience.total, 5);
+    let previous = Arc::clone(&world.global.packs.data);
+    definition["criteria"]["extra"] = serde_json::json!({"trigger":"probe:unknown"});
+    packs.write(path, &definition.to_string());
+    reload(&mut world);
+    assert!(Arc::ptr_eq(&previous, &world.global.packs.data));
+    world.run("advancement grant @s only probe:craft extra");
+    assert!(world.region.players[&id].advancements.progress[&index].is_done());
+    assert_eq!(world.region.players[&id].experience.total, 10);
+    std::fs::remove_dir_all(packs.0.join("probe")).unwrap();
+    reload(&mut world);
+    assert!(
+        world
+            .global
+            .packs
+            .data
+            .advancements
+            .tree()
+            .node("probe:craft")
+            .is_none()
+    );
+    assert!(!crate::advancements::encode_save(&world.region.players[&id]).contains("probe:craft"));
+}

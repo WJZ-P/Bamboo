@@ -35,6 +35,7 @@ pub(crate) struct Listeners {
 pub(crate) struct PlayerAdvancements {
     /// 进度下标 → 进度状态。官方是 LinkedHashMap，这里按 id 排序保证三种岛模式一致。
     pub progress: BTreeMap<usize, AdvancementProgress>,
+    source: crate::datapack::advancements::AdvancementSource,
     /// 当前客户端能看见的进度下标。
     pub visible: BTreeSet<usize>,
     /// 进度发生变化、下次 flush 要发给客户端的进度。
@@ -70,6 +71,7 @@ impl Default for PlayerAdvancements {
     fn default() -> Self {
         Self {
             progress: BTreeMap::new(),
+            source: Default::default(),
             visible: BTreeSet::new(),
             progress_changed: BTreeSet::new(),
             roots_to_update: BTreeSet::new(),
@@ -84,10 +86,14 @@ impl Default for PlayerAdvancements {
 impl PlayerAdvancements {
     /// 从官方格式的进度档案构造。未知进度、未知判据照官方忽略 / 按定义补齐。
     pub(crate) fn from_file(tree: &AdvancementTree, text: Option<&str>) -> Self {
-        let mut state = Self::default();
         let file = text
             .and_then(|text| ProgressFile::decode(text).ok())
             .unwrap_or_default();
+        Self::from_progress(tree, file)
+    }
+
+    fn from_progress(tree: &AdvancementTree, file: ProgressFile) -> Self {
+        let mut state = Self::default();
         for (id, mut progress) in file.progress {
             let Some(index) = tree.index(id.as_str()) else {
                 // 官方打一条 warn 后跳过，这里同样略过。
@@ -109,14 +115,18 @@ impl PlayerAdvancements {
     /// 写回官方格式的进度档案。只含有过进度的条目；配方书集合也一起写进玩家数据
     /// （第二期配方书包的接口），这里挂在存档会话上。
     pub(crate) fn to_file(&self, tree: &AdvancementTree) -> String {
+        self.progress_file(tree).encode()
+    }
+
+    fn progress_file(&self, tree: &AdvancementTree) -> ProgressFile {
         let mut file = ProgressFile::new();
         for (&index, progress) in &self.progress {
             if progress.has_progress() {
                 file.progress
-                    .insert(tree.nodes[index].id.to_owned(), progress.clone());
+                    .insert(tree.nodes[index].id.to_string(), progress.clone());
             }
         }
-        file.encode()
+        file
     }
 
     /// 取（或新建）一个进度的状态，照官方 `getOrStartProgress`。
@@ -231,34 +241,59 @@ impl PlayerAdvancements {
         tree: &AdvancementTree,
         index: usize,
         stack: &mut Vec<VisibilityRule>,
-        changed: &mut BTreeSet<usize>,
+        added: &mut BTreeSet<usize>,
         removed: &mut BTreeSet<usize>,
-    ) -> bool {
-        let done = self
-            .progress
-            .get(&index)
-            .is_some_and(AdvancementProgress::is_done);
-        let rule = match tree.nodes[index].advancement.display.as_ref() {
-            None => VisibilityRule::Hide,
-            Some(_) if done => VisibilityRule::Show,
-            Some(display) if display.hidden => VisibilityRule::Hide,
-            Some(_) => VisibilityRule::NoChange,
-        };
-        stack.push(rule);
-        let mut any_done = done;
-        for &child in &tree.nodes[index].children {
-            any_done |= self.evaluate_visibility(tree, child, stack, changed, removed);
+    ) {
+        enum Step {
+            Visit(usize),
+            Finish(usize),
         }
-        let visible = any_done || unfinished_visible(stack);
-        stack.pop();
-        if visible {
-            if self.visible.insert(index) && self.progress.contains_key(&index) {
-                changed.insert(index);
+        let mut steps = vec![Step::Visit(index)];
+        let mut subtree = Vec::new();
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Visit(node) => {
+                    let done = self
+                        .progress
+                        .get(&node)
+                        .is_some_and(AdvancementProgress::is_done);
+                    let rule = match tree.nodes[node].advancement.display.as_ref() {
+                        None => VisibilityRule::Hide,
+                        Some(_) if done => VisibilityRule::Show,
+                        Some(display) if display.hidden => VisibilityRule::Hide,
+                        Some(_) => VisibilityRule::NoChange,
+                    };
+                    stack.push(rule);
+                    subtree.push(done);
+                    steps.push(Step::Finish(node));
+                    steps.extend(
+                        tree.nodes[node]
+                            .children
+                            .iter()
+                            .rev()
+                            .map(|&child| Step::Visit(child)),
+                    );
+                }
+                Step::Finish(node) => {
+                    let done = subtree.pop().expect("对应一次 Visit");
+                    let visible = done || unfinished_visible(stack);
+                    stack.pop();
+                    if visible {
+                        if self.visible.insert(node) {
+                            added.insert(node);
+                            if self.progress.contains_key(&node) {
+                                self.progress_changed.insert(node);
+                            }
+                        }
+                    } else if self.visible.remove(&node) {
+                        removed.insert(node);
+                    }
+                    if let Some(parent) = subtree.last_mut() {
+                        *parent |= done;
+                    }
+                }
             }
-        } else if self.visible.remove(&index) {
-            removed.insert(index);
         }
-        any_done
     }
 
     /// 官方 `flushDirty`：把这一刻的变化编成一个 `UpdateAdvancements` 包。
@@ -269,52 +304,30 @@ impl PlayerAdvancements {
             self.first_packet = false;
             return;
         }
-        let mut changed = BTreeSet::new();
+        let mut added = BTreeSet::new();
         let mut removed = BTreeSet::new();
         let roots: Vec<usize> = self.roots_to_update.iter().copied().collect();
         self.roots_to_update.clear();
         for root in roots {
+            if !tree.nodes[root].mounted {
+                continue;
+            }
             let mut stack = vec![
                 VisibilityRule::NoChange,
                 VisibilityRule::NoChange,
                 VisibilityRule::NoChange,
             ];
             let root = tree.root_of(root);
-            self.evaluate_visibility(tree, root, &mut stack, &mut changed, &mut removed);
+            self.evaluate_visibility(tree, root, &mut stack, &mut added, &mut removed);
         }
-        for &index in &self.progress_changed {
-            if self.visible.contains(&index) {
-                changed.insert(index);
-            }
-        }
-        self.progress_changed.clear();
-        if changed.is_empty() && self.visible.is_empty() && removed.is_empty() {
-            self.first_packet = false;
-            return;
-        }
-        // added：首包发全部当前可见的显示节点，之后只发新变可见的。
-        let added: Vec<usize> = if self.first_packet {
-            tree.displayed
-                .iter()
-                .copied()
-                .filter(|&index| self.visible.contains(&index))
-                .collect()
-        } else {
-            changed
-                .iter()
-                .copied()
-                .filter(|&index| {
-                    tree.nodes[index].advancement.display.is_some() && self.visible.contains(&index)
-                })
-                .collect()
-        };
+        let changed = std::mem::take(&mut self.progress_changed);
         let mut definitions = Vec::with_capacity(added.len());
         let positioned: Vec<mc_bamboo_protocol::packet::play::PositionedAdvancement<'_>> = added
             .iter()
             .map(|&index| {
                 definitions.push(tree.nodes[index].advancement.write_network_bytes());
                 mc_bamboo_protocol::packet::play::PositionedAdvancement {
-                    id: tree.nodes[index].id,
+                    id: &tree.nodes[index].id,
                     definition: &[],
                     x: tree.nodes[index].x,
                     y: tree.nodes[index].y,
@@ -329,7 +342,10 @@ impl PlayerAdvancements {
                 item
             })
             .collect();
-        let removed_ids: Vec<&str> = removed.iter().map(|&index| tree.nodes[index].id).collect();
+        let removed_ids: Vec<&str> = removed
+            .iter()
+            .map(|&index| tree.nodes[index].id.as_ref())
+            .collect();
         let mut progress_bytes = Vec::with_capacity(changed.len());
         let progress_entries: Vec<ProgressEntry<'_>> = changed
             .iter()
@@ -337,7 +353,7 @@ impl PlayerAdvancements {
             .map(|&index| {
                 progress_bytes.push(self.progress[&index].write_network_bytes());
                 ProgressEntry {
-                    id: tree.nodes[index].id,
+                    id: &tree.nodes[index].id,
                     progress: &[],
                 }
             })
@@ -383,7 +399,7 @@ impl PlayerAdvancements {
         links.send(
             id,
             &SelectAdvancementsTab {
-                tab: accepted.map(|index| tree.nodes[index].id),
+                tab: accepted.map(|index| tree.nodes[index].id.as_ref()),
             },
         );
     }
@@ -410,7 +426,8 @@ fn unfinished_visible(stack: &[VisibilityRule]) -> bool {
 
 /// 客户端打开 / 关闭进度界面。
 pub(crate) fn on_seen_advancements(region: &mut Region, id: PlayerId, seen: &SeenAdvancements) {
-    let tree = AdvancementTree::global();
+    let source = region.global.data.advancements.clone();
+    let tree = source.tree();
     let tab = match seen {
         SeenAdvancements::OpenedTab(id) => tree.index(id.as_str()),
         SeenAdvancements::ClosedScreen => None,
@@ -425,7 +442,8 @@ pub(crate) fn on_seen_advancements(region: &mut Region, id: PlayerId, seen: &See
 /// 玩家 tick 里跑一次：无条件进度、触发器 flush。官方 `ServerPlayer.doTick`
 /// 每刻调 TICK 触发器，LOCATION 每 20 刻一次。
 pub(crate) fn tick(region: &mut Region) {
-    let tree = AdvancementTree::global();
+    let source = region.global.data.advancements.clone();
+    let tree = source.tree();
     let ids: Vec<PlayerId> = region.players.keys().copied().collect();
     let every_20 = region.tick.game_time() % 20 == 0;
     for id in ids {
@@ -481,19 +499,39 @@ pub fn warm_up_in_background() {
 }
 
 /// 进服时从磁盘读出进度档案。连接层在 JoinRequest 里带进来。
-pub(crate) fn join_state(text: Option<&str>) -> PlayerAdvancements {
-    PlayerAdvancements::from_file(AdvancementTree::global(), text)
+pub(crate) fn join_state(
+    source: crate::datapack::advancements::AdvancementSource,
+    text: Option<&str>,
+) -> PlayerAdvancements {
+    let mut state = PlayerAdvancements::from_file(source.tree(), text);
+    state.source = source;
+    state
+}
+
+pub(crate) fn reload(region: &mut Region) {
+    let source = &region.global.data.advancements;
+    for player in region.players.values_mut() {
+        let file = player
+            .advancements
+            .progress_file(player.advancements.source.tree());
+        let mut migrated = PlayerAdvancements::from_progress(source.tree(), file);
+        migrated.source = source.clone();
+        player.advancements = migrated;
+    }
 }
 
 /// 存盘 / 退出时写进度档案。世界线程只编码，磁盘 IO 在连接层 / 存档会话里做。
 pub(crate) fn encode_save(player: &Player) -> String {
-    player.advancements.to_file(AdvancementTree::global())
+    player
+        .advancements
+        .to_file(player.advancements.source.tree())
 }
 
 /// 公告：官方 `AdvancementType.createAnnouncement` + `PlayerList.broadcastSystemMessage`。
 /// 规则 `minecraft:show_advancement_messages` 关掉时不发。
 pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
-    let tree = AdvancementTree::global();
+    let source = region.global.data.advancements.clone();
+    let tree = source.tree();
     let Some(display) = &tree.nodes[index].advancement.display else {
         return;
     };

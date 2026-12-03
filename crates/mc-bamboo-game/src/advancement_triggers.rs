@@ -377,7 +377,8 @@ fn item_predicates_match(conditions: &Value, stacks: &[ItemStack]) -> bool {
 /// ([`player_condition_holds`]); the other conditions follow [`matches`] on the event.
 /// The event part goes first; the player's view is built only once something passes.
 pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &Value) {
-    let tree = AdvancementTree::global();
+    let source = region.global.data.advancements.clone();
+    let tree = source.tree();
     let listeners: Vec<(usize, String)> = match region
         .players
         .get(&id)
@@ -399,7 +400,11 @@ pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &V
         })
         .collect();
     let looking_at = candidates.iter().any(|(index, criterion, needs_player)| {
-        *needs_player && player_condition(*index, criterion).is_some_and(|cached| cached.looking_at)
+        *needs_player
+            && source
+                .conditions()
+                .get(*index, criterion)
+                .is_some_and(|cached| cached.looking_at)
     });
     let mut view = candidates
         .iter()
@@ -411,7 +416,13 @@ pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &V
         candidates
             .into_iter()
             .filter(|(index, criterion, needs_player)| {
-                !needs_player || player_condition_holds(region, id, &mut view, *index, criterion)
+                !needs_player
+                    || player_condition_holds(
+                        region,
+                        id,
+                        &mut view,
+                        source.conditions().get(*index, criterion),
+                    )
             })
             .map(|(index, criterion, _)| (index, criterion))
             .collect()
@@ -461,37 +472,44 @@ fn criterion_conditions<'t>(
 /// One criterion's `player` predicate parsed as a `mc-bamboo-loot` `LootItemCondition`;
 /// the whole tree is parsed on first use. `looking_at` records whether it needs the gaze
 /// ray.
+#[derive(Debug)]
 struct PlayerCondition {
-    criterion: &'static str,
+    criterion: String,
     condition: Option<mc_bamboo_loot::LootCondition>,
     looking_at: bool,
 }
 
-fn player_condition(index: usize, criterion: &str) -> Option<&'static PlayerCondition> {
-    static CONDITIONS: std::sync::OnceLock<std::collections::HashMap<usize, Vec<PlayerCondition>>> =
-        std::sync::OnceLock::new();
-    CONDITIONS
-        .get_or_init(|| {
-            let tree = AdvancementTree::global();
-            let mut out: std::collections::HashMap<usize, Vec<PlayerCondition>> =
-                std::collections::HashMap::new();
-            for (index, node) in tree.nodes.iter().enumerate() {
-                for (name, value) in &node.advancement.criteria {
-                    let Some(player) = value.conditions.get("player") else {
-                        continue;
-                    };
-                    out.entry(index).or_default().push(PlayerCondition {
-                        criterion: name.as_str(),
+#[derive(Debug, Default)]
+pub(crate) struct PlayerConditions(std::collections::HashMap<usize, Vec<PlayerCondition>>);
+
+impl PlayerConditions {
+    pub(crate) fn compile(tree: &AdvancementTree) -> Self {
+        let mut map = Self::default();
+        for (index, node) in tree.nodes.iter().enumerate() {
+            for (name, value) in &node.advancement.criteria {
+                if let Some(player) = value.conditions.get("player") {
+                    map.0.entry(index).or_default().push(PlayerCondition {
+                        criterion: name.clone(),
                         condition: mc_bamboo_loot::LootCondition::parse(player).ok(),
                         looking_at: player.to_string().contains("looking_at"),
                     });
                 }
             }
-            out
-        })
-        .get(&index)?
-        .iter()
-        .find(|cached| cached.criterion == criterion)
+        }
+        map
+    }
+
+    pub(crate) fn core() -> &'static Self {
+        static CORE: std::sync::OnceLock<PlayerConditions> = std::sync::OnceLock::new();
+        CORE.get_or_init(|| Self::compile(AdvancementTree::global()))
+    }
+
+    fn get(&self, index: usize, criterion: &str) -> Option<&PlayerCondition> {
+        self.0
+            .get(&index)?
+            .iter()
+            .find(|cached| cached.criterion == criterion)
+    }
 }
 
 /// 官方每个触发器实例都先判的 `player` 谓词（`EntityPredicate.createContext(player, player)`：
@@ -509,12 +527,9 @@ fn player_condition_holds(
     region: &Region,
     id: PlayerId,
     view: &mut Option<mc_bamboo_loot::EntityView>,
-    index: usize,
-    criterion: &str,
+    cached: Option<&PlayerCondition>,
 ) -> bool {
-    let Some(condition) =
-        player_condition(index, criterion).and_then(|cached| cached.condition.as_ref())
-    else {
+    let Some(condition) = cached.and_then(|cached| cached.condition.as_ref()) else {
         return false;
     };
     let Some(origin) = region.players.get(&id).map(|player| player.position()) else {
@@ -2063,7 +2078,8 @@ pub(crate) fn inventory_changed(region: &mut Region, id: PlayerId) {
         return;
     };
     let stacks = player.inventory.slots.clone();
-    let tree = AdvancementTree::global();
+    let source = region.global.data.advancements.clone();
+    let tree = source.tree();
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };

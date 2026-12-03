@@ -3611,7 +3611,7 @@ pub fn replay_advancement_command(line: &str) -> (i32, String, String) {
         .progress
         .iter()
         .filter(|(_, progress)| progress.is_done())
-        .map(|(index, _)| tree.nodes[*index].id)
+        .map(|(index, _)| tree.nodes[*index].id.as_ref())
         .collect();
     done.sort_unstable();
     (count, key, done.join(","))

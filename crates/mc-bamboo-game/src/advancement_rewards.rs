@@ -1,17 +1,16 @@
 //! 进度完成时的奖励，官方 `AdvancementRewards.grant`。
 //!
-//! 经验、战利品表、配方解锁、函数。函数系统 Bamboo 还没有，见文档已知差异。
-
-use mc_bamboo_advancements::AdvancementTree;
+//! 经验、战利品表和配方解锁按官方顺序处理。
+//! Experience, loot and recipe unlocks follow the reward order.
 
 use crate::{inbound::PlayerId, region::Region};
 
 /// 发一个进度的全部奖励。只在进度从「未完成」变「完成」的那一刻调用。
 pub(crate) fn grant(region: &mut Region, player: PlayerId, index: usize) {
-    let tree = AdvancementTree::global();
+    let tree = region.global.data.advancements.tree();
     let rewards = tree.nodes[index].advancement.rewards.clone();
     // 官方 `AdvancementRewards.grant` 的顺序：经验 → 战利品表 → 配方 → 函数。
-    if rewards.experience > 0
+    if rewards.experience != 0
         && let Some(target) = region.players.get_mut(&player)
     {
         // 官方 `AdvancementRewards.grant`：直接 `giveExperiencePoints`，不发包广播反馈。
@@ -25,7 +24,15 @@ pub(crate) fn grant(region: &mut Region, player: PlayerId, index: usize) {
         let Ok(table) = mc_bamboo_loot::LootTable::from_name(name) else {
             continue;
         };
-        let params = mc_bamboo_loot::LootParams::new(0.0);
+        let Some(origin) = region.players.get(&player).map(|p| p.position()) else {
+            return;
+        };
+        let mut params = mc_bamboo_loot::LootParams::new(0.0)
+            .with_origin(mc_bamboo_loot::Position::new(origin.x, origin.y, origin.z));
+        params.this_entity =
+            crate::command::predicate_view::advancement_player_view(region, player, true);
+        let level = crate::command::predicate_view::CommandLevel { region };
+        params.level = Some(&level);
         let stacks = table.get_random_items_with_seed(
             &params,
             0,
@@ -47,6 +54,5 @@ pub(crate) fn grant(region: &mut Region, player: PlayerId, index: usize) {
     if !rewards.recipes.is_empty() {
         crate::recipe_book::award_by_key(region, player, &rewards.recipes);
     }
-    // Bamboo 没有函数系统：官方的 `function` 奖励在这里跳过，见文档。
     crate::advancements::announce(region, player, index);
 }

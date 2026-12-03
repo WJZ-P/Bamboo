@@ -182,7 +182,8 @@ fn apply_inner(
     grant: bool,
 ) -> Result<(), CommandFail> {
     let _ = port;
-    let tree = AdvancementTree::global();
+    let definitions = region.global.data.advancements.clone();
+    let tree = definitions.tree();
     let selector = parsed
         .get("target")
         .and_then(Value::as_entity)
@@ -230,11 +231,12 @@ fn apply_inner(
     };
     let mut count = 0usize;
     for target in &targets {
-        let Some(player) = region.players.get_mut(target) else {
-            continue;
-        };
-        let mut state = std::mem::take(&mut player.advancements);
         for &index in &indices {
+            let Some(player) = region.players.get_mut(target) else {
+                continue;
+            };
+            let state = &mut player.advancements;
+            let was_done = state.progress.get(&index).is_some_and(|p| p.is_done());
             let names: Vec<String> = tree.nodes[index]
                 .advancement
                 .criteria
@@ -257,9 +259,11 @@ fn apply_inner(
             }
             if changed {
                 count += 1;
+                if grant && !was_done && state.progress.get(&index).is_some_and(|p| p.is_done()) {
+                    crate::advancement_rewards::grant(region, *target, index);
+                }
             }
         }
-        player.advancements = state;
     }
     let one_player = targets.len() == 1;
     let amount = if criterion.is_some() {
