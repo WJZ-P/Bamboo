@@ -98,6 +98,7 @@ mod thunder;
 mod trial_spawner;
 mod undead_horse;
 mod vault;
+mod village_spawn;
 mod villager;
 mod wandering_trader;
 mod warden;
@@ -209,6 +210,7 @@ enum Line {
     WitchThrow(Box<witch_throw::WitchThrowCase>),
     NaturalSpawn(natural_spawn::Case),
     PatrolSpawn(patrol_spawn::Case),
+    VillageSpawner(Box<village_spawn::Case>),
     RaidScene(raid::Case),
     WanderingTraderSpawner(wandering_trader::SpawnerCase),
     WanderingTraderSave(wandering_trader::SaveCase),
@@ -2718,6 +2720,18 @@ impl Report {
                 Line::WitchThrow(case) => self.replay_witch_throw(&case),
                 Line::NaturalSpawn(case) => self.replay_natural_spawn(&case)?,
                 Line::PatrolSpawn(case) => self.replay_patrol_spawn(&case)?,
+                Line::VillageSpawner(case) => {
+                    let before = self.mismatches.len();
+                    self.replay_village_spawner(&case);
+                    self.label_break(
+                        before,
+                        &[
+                            ("cat_spawner_timer", "cat_spawner_village"),
+                            ("village_siege_clock", "village_siege_night"),
+                        ],
+                        case.name(),
+                    );
+                }
                 Line::RaidScene(case) => self.replay_raid(&case),
                 Line::WanderingTraderSpawner(case) => self.replay_wandering_trader_spawner(&case),
                 Line::WanderingTraderSave(case) => self.replay_wandering_trader_save(&case),

@@ -650,6 +650,9 @@ public final class MobOracle {
             if (only == null || "patrol_spawn".equals(only) || "patrol".equals(only)) {
                 cases += playPatrolSpawns(official, out, only);
             }
+            if (only == null || only.startsWith("cat_spawner") || only.startsWith("village_siege")) {
+                cases += playVillageSpawners(official, out, only);
+            }
             if (only == null || only.startsWith("raid_")) {
                 cases += playRaidScenes(official, out, only);
             }
@@ -9637,6 +9640,245 @@ public final class MobOracle {
         row.addProperty("endNextTick", getInt(PatrolSpawner.class, spawner, "nextTick"));
         row.add("steps", steps);
         return row;
+    }
+
+    // ---- 村庄刷猫（`CatSpawner`）和僵尸围城（`VillageSiege`）----
+
+    /**
+     * 村庄刷怪器场景：平地、一名玩家、世界随机源的种子、几张有人住的床或几口钟（真 POI），
+     * 逐刻跑官方 `CatSpawner` / `VillageSiege`，记下刷出来的东西。`clockStart` 是主世界时钟
+     * 的起点（围城在 18000 刻掷骰）。
+     *
+     * Village spawner scenes: flat ground, one player, a level seed and occupied beds or
+     * bells (real POI); run vanilla `CatSpawner` / `VillageSiege` tick by tick and record
+     * what spawns. `clockStart` starts the overworld clock (the siege rolls at 18000).
+     */
+    private record VillageSpawnerScene(String name, boolean siege, long seed, int ticks,
+            long clockStart, boolean bright, int beds, int occupied, boolean bells) {}
+
+    private static int playVillageSpawners(Official official, Writer out, String only) throws Exception {
+        List<VillageSpawnerScene> scenes = new ArrayList<>(List.of(
+                new VillageSpawnerScene("cat_spawner_village", false, 11L, 14_401, 1000L, true, 7, 7, false),
+                new VillageSpawnerScene("cat_spawner_village_b", false, 12L, 14_401, 1000L, true, 7, 6, false),
+                new VillageSpawnerScene("cat_spawner_few_beds", false, 13L, 6_001, 1000L, true, 7, 4, false),
+                new VillageSpawnerScene("cat_spawner_wild", false, 14L, 6_001, 1000L, true, 0, 0, false),
+                new VillageSpawnerScene("village_siege_day", true, 21L, 200, 17_990L, true, 0, 0, true)));
+        // 围城掷骰是 18000 刻世界随机源的第一个 `nextInt(10)`：挑两个中的、一个不中的种子。
+        // The siege roll is the level random's first `nextInt(10)` at 18000: pick two seeds
+        // that roll a siege and one that does not.
+        int hits = 0;
+        boolean miss = false;
+        for (long seed = 1L; hits < 2 || !miss; seed++) {
+            boolean hit = new net.minecraft.world.level.levelgen.LegacyRandomSource(seed).nextInt(10) == 0;
+            if (hit && hits < 2) {
+                scenes.add(new VillageSpawnerScene("village_siege_night_" + (char) ('a' + hits), true, seed,
+                        140, 17_990L, false, 0, 0, true));
+                hits++;
+            } else if (!hit && !miss) {
+                scenes.add(new VillageSpawnerScene("village_siege_no_roll", true, seed, 60, 17_990L, false, 0, 0, true));
+                miss = true;
+            }
+        }
+        int count = 0;
+        for (var scene : scenes) {
+            if (only != null && !scene.name().startsWith(only)) continue;
+            out.write(villageSpawnerCase(official, scene) + "\n");
+            count++;
+        }
+        return count;
+    }
+
+    private static JsonObject villageSpawnerCase(Official official, VillageSpawnerScene scene) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.naturalScene = new NaturalScene(scene.name(), EntityTypes.ZOMBIE, "plains",
+                2, 15, 0, scene.bright() ? 0 : 11, false, 0.5, 0, 289, true, false);
+        level.injectedBrightOutside = scene.bright();
+        level.injectedSkyDarken = scene.bright() ? 0 : 11;
+        level.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        level.naturalBiome = official.registries.lookupOrThrow(Registries.BIOME)
+                .getOrThrow(ResourceKey.create(Registries.BIOME, Identifier.withDefaultNamespace("plains")));
+        put(Level.class, level, "biomeManager", new net.minecraft.world.level.biome.BiomeManager(
+                (x, y, z) -> level.naturalBiome, 0L));
+        level.naturalAttributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
+        for (int x = -80; x < 80; x++) {
+            for (int z = -80; z < 80; z++) {
+                level.blocks.put(BlockPos.asLong(x, -63, z), Blocks.GRASS_BLOCK.defaultBlockState());
+            }
+        }
+        // 床排在玩家北边一排（床头朝北）；钟按 16 格铺满 ±48，让整片都是村庄。
+        // Beds in a row north of the player (heads north); bells every 16 blocks over ±48
+        // so the whole area counts as a village.
+        JsonArray poiBlocks = new JsonArray();
+        List<BlockPos> beds = new ArrayList<>();
+        List<BlockPos> bells = new ArrayList<>();
+        for (int b = 0; b < scene.beds(); b++) {
+            BlockPos head = new BlockPos(-6 + 2 * b, -62, -4);
+            level.blocks.put(head.asLong(), Blocks.BED.red().defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART,
+                            net.minecraft.world.level.block.state.properties.BedPart.HEAD));
+            level.blocks.put(head.south().asLong(), Blocks.BED.red().defaultBlockState());
+            beds.add(head);
+        }
+        if (scene.bells()) {
+            for (int x = -48; x <= 48; x += 16) {
+                for (int z = -48; z <= 48; z += 16) {
+                    BlockPos bell = new BlockPos(x + 5, -62, z + 5);
+                    level.blocks.put(bell.asLong(), Blocks.BELL.defaultBlockState());
+                    bells.add(bell);
+                }
+            }
+        }
+        for (var entry : level.blocks.long2ObjectEntrySet()) {
+            BlockState state = entry.getValue();
+            if (state.isAir() || state.is(Blocks.GRASS_BLOCK)) continue;
+            BlockPos pos = BlockPos.of(entry.getLongKey());
+            var cell = new JsonArray();
+            cell.add(pos.getX());
+            cell.add(pos.getY());
+            cell.add(pos.getZ());
+            cell.add(Block.getId(state));
+            poiBlocks.add(cell);
+        }
+        // `VillageSiege.findRandomSpawnPos` 读 `WORLD_SURFACE`：给夹具铺到的区块建高度图。
+        // `VillageSiege.findRandomSpawnPos` reads `WORLD_SURFACE`: prime every fixture chunk.
+        for (int cx = -5; cx <= 4; cx++) {
+            for (int cz = -5; cz <= 4; cz++) {
+                Heightmap.primeHeightmaps(level.chunkSource.getChunkNow(cx, cz),
+                        java.util.Set.of(Heightmap.Types.WORLD_SURFACE));
+            }
+        }
+        level.enableRealPoi();
+        level.getPoiManager().tick(() -> true);
+        put(ServerLevel.class, level, "structureManager", new StructureManager(level, new WorldOptions(0L, true, false), null));
+        JsonArray taken = new JsonArray();
+        for (int b = 0; b < scene.occupied(); b++) {
+            BlockPos head = beds.get(b);
+            level.getPoiManager().take(h -> true, (h, p) -> p.equals(head), head, 1);
+            var cell = new JsonArray();
+            cell.add(head.getX());
+            cell.add(head.getY());
+            cell.add(head.getZ());
+            taken.add(cell);
+        }
+        // `isVillage` 只认有人占着的村庄 POI：每口钟占一张票。
+        // `isVillage` only counts occupied village POI: take one ticket per bell.
+        for (BlockPos bell : bells) {
+            level.getPoiManager().take(h -> true, (h, p) -> p.equals(bell), bell, 1);
+            var cell = new JsonArray();
+            cell.add(bell.getX());
+            cell.add(bell.getY());
+            cell.add(bell.getZ());
+            taken.add(cell);
+        }
+        level.getPoiManager().tick(() -> true);
+        ServerPlayer player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "VillageSpawnerOracle"), ClientInformation.createDefault());
+        player.setPos(0.5, -62.0, 0.5);
+        level.playersList().add(player);
+        level.getRandom().setSeed(scene.seed());
+        level.clock = scene.clockStart();
+        var markerClock = new net.minecraft.world.clock.ServerClockManager.ServerClockInstance();
+        Field markers = net.minecraft.world.clock.ServerClockManager.ServerClockInstance.class.getDeclaredField("timeMarkers");
+        markers.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var markerMap = (java.util.Map<Object, Object>) markers.get(markerClock);
+        markerMap.put(net.minecraft.world.clock.ClockTimeMarkers.ROLL_VILLAGE_SIEGE,
+                new net.minecraft.world.clock.ClockTimeMarker(null, 18_000, java.util.Optional.of(24_000), false));
+        Field total = net.minecraft.world.clock.ServerClockManager.ServerClockInstance.class.getDeclaredField("totalTicks");
+        total.setAccessible(true);
+        official.server.markerClock = markerClock;
+        var cats = new net.minecraft.world.entity.npc.CatSpawner();
+        var siege = new net.minecraft.world.entity.ai.village.VillageSiege();
+        JsonArray steps = new JsonArray();
+        int spawnedCount = 0;
+        try {
+            for (int tick = 0; tick < scene.ticks(); tick++) {
+                level.gameTime = tick;
+                level.clock = scene.clockStart() + tick;
+                total.setLong(markerClock, level.clock);
+                level.spawned.clear();
+                if (scene.siege()) {
+                    siege.tick(level, true);
+                } else {
+                    cats.tick(level, true);
+                }
+                if (level.spawned.isEmpty()) continue;
+                var step = new JsonObject();
+                step.addProperty("tick", tick);
+                step.addProperty("worldSeed", levelSeed(level));
+                JsonArray spawned = new JsonArray();
+                JsonArray variants = new JsonArray();
+                for (Entity entity : level.spawned) {
+                    spawned.add(villageSpawnRow((Mob) entity));
+                    variants.add(catVariants((Mob) entity));
+                    // `naturalScene` 让 `addFreshEntity` 把刷出来的放进 `tracked`，下一次
+                    // 「附近有几只猫」数得到它们。
+                    // `naturalScene` makes `addFreshEntity` track the spawn, so the next
+                    // "cats nearby" check counts it.
+                    spawnedCount++;
+                }
+                step.add("spawned", spawned);
+                step.add("variants", variants);
+                steps.add(step);
+            }
+        } finally {
+            official.server.markerClock = null;
+        }
+        boolean wantsSpawns = scene.name().equals("cat_spawner_village") || scene.name().equals("cat_spawner_village_b")
+                || scene.name().startsWith("village_siege_night");
+        if ((spawnedCount > 0) != wantsSpawns) {
+            throw new IllegalStateException(scene.name() + " spawned " + spawnedCount);
+        }
+        var row = new JsonObject();
+        row.addProperty("type", "villageSpawner");
+        row.addProperty("name", scene.name());
+        row.addProperty("siege", scene.siege());
+        row.addProperty("seed", scene.seed());
+        row.addProperty("ticks", scene.ticks());
+        row.addProperty("clockStart", scene.clockStart());
+        row.addProperty("bright", scene.bright());
+        row.add("poiBlocks", poiBlocks);
+        row.add("taken", taken);
+        row.addProperty("endWorldSeed", levelSeed(level));
+        row.addProperty("endCatTick", getInt(net.minecraft.world.entity.npc.CatSpawner.class, cats, "nextTick"));
+        row.addProperty("endSiege", getBoolean(net.minecraft.world.entity.ai.village.VillageSiege.class, siege, "hasSetupSiege")
+                + ":" + get(net.minecraft.world.entity.ai.village.VillageSiege.class, siege, "siegeState")
+                + ":" + getInt(net.minecraft.world.entity.ai.village.VillageSiege.class, siege, "zombiesToSpawn")
+                + ":" + getInt(net.minecraft.world.entity.ai.village.VillageSiege.class, siege, "nextSpawnTime"));
+        row.add("steps", steps);
+        return row;
+    }
+
+    /**
+     * 一只刷出来的生物：类型、x*2、y、z*2、朝向位、幼年、左撇子、不会消失、主手、头盔。
+     *
+     * One spawned mob: type, x*2, y, z*2, yaw bits, baby, left-handed, persistent, main
+     * hand and helmet.
+     */
+    private static JsonArray villageSpawnRow(Mob mob) {
+        var row = new JsonArray();
+        row.add(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()));
+        row.add((int) (mob.getX() * 2));
+        row.add((int) mob.getY());
+        row.add((int) (mob.getZ() * 2));
+        row.add(Float.floatToRawIntBits(mob.getYRot()));
+        row.add(mob.isBaby() ? 1 : 0);
+        row.add(mob.isLeftHanded() ? 1 : 0);
+        row.add(mob.isPersistenceRequired() ? 1 : 0);
+        row.add(BuiltInRegistries.ITEM.getId(mob.getMainHandItem().getItem()));
+        row.add(BuiltInRegistries.ITEM.getId(mob.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD).getItem()));
+        return row;
+    }
+
+    /** 猫的 `花色|叫声`，别的生物是 `-`。 */
+    private static String catVariants(Mob mob) throws Exception {
+        if (!(mob instanceof net.minecraft.world.entity.animal.feline.Cat cat)) return "-";
+        Method sound = net.minecraft.world.entity.animal.feline.Cat.class.getDeclaredMethod("getSoundVariant");
+        sound.setAccessible(true);
+        var holder = (Holder<?>) sound.invoke(cat);
+        return cat.getVariant().unwrapKey().orElseThrow().identifier()
+                + "|" + holder.unwrapKey().orElseThrow().identifier();
     }
 
     private static JsonObject naturalSpawnCase(Official official, NaturalScene scene, long seed) throws Exception {
@@ -30123,6 +30365,14 @@ public final class MobOracle {
         private RandomSequences sequences = new RandomSequences();
         /** 1c：`WorldData.getGameType()`（冒险模式走 findSpawn 的 fixup 分支）。 */
         GameType spawnGameType = GameType.CREATIVE;
+        /**
+         * 围城场景：带着 `roll_village_siege` 标记的真时钟实例（`isAtTimeMarker` 直接读字段，
+         * 缺省的桩里字段恒 0、没有标记）。
+         *
+         * Siege scenes: a real clock instance carrying the `roll_village_siege` marker
+         * (`isAtTimeMarker` reads the fields; the default stub has 0 and no markers).
+         */
+        net.minecraft.world.clock.ServerClockManager.ServerClockInstance markerClock;
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
@@ -30184,8 +30434,9 @@ public final class MobOracle {
         @Override
         public net.minecraft.world.clock.ServerClockManager clockManager() {
             net.minecraft.world.clock.ServerClockManager mgr = allocate(net.minecraft.world.clock.ServerClockManager.class);
-            net.minecraft.world.clock.ServerClockManager.ServerClockInstance inst =
-                    new net.minecraft.world.clock.ServerClockManager.ServerClockInstance() {
+            net.minecraft.world.clock.ServerClockManager.ServerClockInstance inst = markerClock != null
+                    ? markerClock
+                    : new net.minecraft.world.clock.ServerClockManager.ServerClockInstance() {
                         @Override
                         public long totalTicks() {
                             ServerLevel lvl = FakeServer.this.getLevel(Level.OVERWORLD);
