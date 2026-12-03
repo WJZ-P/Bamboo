@@ -326,6 +326,8 @@ pub enum MobType {
     ///
     /// The armour stand: a `LivingEntity` with no AI, broken by a two-hit hurt.
     ArmorStand,
+    /// 巨人。 / Giant.
+    Giant,
     /// 凋灵，`WitherBoss`。三头飞行 Boss：无敌期、Boss 血条、射凋灵之首、半血护甲。
     ///
     /// The `WitherBoss`: a three-headed flying boss with an invulnerability phase,
@@ -403,7 +405,7 @@ impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 90] = [
+    pub const ALL: [Self; 91] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -481,6 +483,7 @@ impl MobType {
         Self::WanderingTrader,
         Self::TraderLlama,
         Self::ArmorStand,
+        Self::Giant,
         Self::Wither,
         Self::EnderDragon,
         Self::Hoglin,
@@ -578,6 +581,7 @@ impl MobType {
             Self::WanderingTrader => ids::WANDERING_TRADER,
             Self::TraderLlama => ids::TRADER_LLAMA,
             Self::ArmorStand => ids::ARMOR_STAND,
+            Self::Giant => ids::GIANT,
             Self::Wither => ids::WITHER,
             Self::EnderDragon => ids::ENDER_DRAGON,
             Self::Hoglin => ids::HOGLIN,
@@ -675,6 +679,7 @@ impl MobType {
             Self::WanderingTrader => "minecraft:wandering_trader",
             Self::TraderLlama => "minecraft:trader_llama",
             Self::ArmorStand => "minecraft:armor_stand",
+            Self::Giant => "minecraft:giant",
             Self::Wither => "minecraft:wither",
             Self::EnderDragon => "minecraft:ender_dragon",
             Self::Hoglin => "minecraft:hoglin",
@@ -925,6 +930,7 @@ impl MobType {
             // 盔甲架的普通 / 小型两种；标记尺寸在 [`Mob::dimensions`] 里按标志位覆盖。
             // The armour stand's normal / small sizes; the marker size is handled
             // by [`Mob::dimensions`] from the flag bit.
+            (Self::Giant, _) => (3.6, 12.0, 10.44),
             (Self::ArmorStand, baby) => {
                 if baby {
                     armor_stand::BABY_DIMENSIONS
@@ -968,7 +974,8 @@ impl MobType {
     pub const fn is_monster(self) -> bool {
         matches!(
             self,
-            Self::Zombie
+            Self::Giant
+                | Self::Zombie
                 | Self::Husk
                 | Self::Drowned
                 | Self::ZombieVillager
@@ -1118,7 +1125,8 @@ impl MobType {
     pub const fn has_no_ambient_sound(self) -> bool {
         matches!(
             self,
-            Self::Creeper
+            Self::Giant
+                | Self::Creeper
                 | Self::Pufferfish
                 | Self::Slime
                 | Self::MagmaCube
@@ -1136,7 +1144,8 @@ impl MobType {
     pub const fn uses_block_step_sound(self) -> bool {
         matches!(
             self,
-            Self::Creeper
+            Self::Giant
+                | Self::Creeper
                 | Self::Enderman
                 | Self::Witch
                 | Self::Slime
@@ -1598,6 +1607,7 @@ impl MobType {
             // 盔甲架破坏时掉固定物品，不走死亡战利品表。
             // A broken armour stand drops fixed items, not a death loot table.
             Self::ArmorStand => "minecraft:entities/armor_stand",
+            Self::Giant => "minecraft:entities/giant",
             Self::Wither => "minecraft:entities/wither",
             Self::EnderDragon => "minecraft:entities/ender_dragon",
             Self::Hoglin => "minecraft:entities/hoglin",
@@ -1729,6 +1739,7 @@ impl MobType {
             | Self::Panda => None,
             Self::Sheep => Some("minecraft:entity.sheep.ambient"),
             Self::Zombie => Some("minecraft:entity.zombie.ambient"),
+            Self::Giant => None,
             Self::Husk => Some("minecraft:entity.husk.ambient"),
             Self::Skeleton => Some("minecraft:entity.skeleton.ambient"),
             Self::Stray => Some("minecraft:entity.stray.ambient"),
@@ -1864,6 +1875,7 @@ impl MobType {
             Self::Cat => None,
             Self::Parrot => Some("minecraft:entity.parrot.hurt"),
             Self::Zombie => Some("minecraft:entity.zombie.hurt"),
+            Self::Giant => Some("minecraft:entity.hostile.hurt"),
             Self::Husk => Some("minecraft:entity.husk.hurt"),
             Self::Skeleton => Some("minecraft:entity.skeleton.hurt"),
             Self::Stray => Some("minecraft:entity.stray.hurt"),
@@ -1959,6 +1971,7 @@ impl MobType {
             Self::Cat => None,
             Self::Parrot => Some("minecraft:entity.parrot.death"),
             Self::Zombie => Some("minecraft:entity.zombie.death"),
+            Self::Giant => Some("minecraft:entity.hostile.death"),
             Self::Husk => Some("minecraft:entity.husk.death"),
             Self::Skeleton => Some("minecraft:entity.skeleton.death"),
             Self::Stray => Some("minecraft:entity.stray.death"),
@@ -2049,6 +2062,7 @@ impl MobType {
             Self::PolarBear => Some("minecraft:entity.polar_bear.step"),
             Self::Panda => Some("minecraft:entity.panda.step"),
             Self::Zombie => Some("minecraft:entity.zombie.step"),
+            Self::Giant => None,
             Self::Husk => Some("minecraft:entity.husk.step"),
             Self::Skeleton => Some("minecraft:entity.skeleton.step"),
             Self::Stray => Some("minecraft:entity.stray.step"),
@@ -2243,7 +2257,7 @@ impl MobType {
             Self::TraderLlama => items::TRADER_LLAMA_SPAWN_EGG,
             // 盔甲架没有刷怪蛋，占位成空气。
             // The armour stand has no spawn egg; air stands in for it.
-            Self::ArmorStand => items::AIR,
+            Self::ArmorStand | Self::Giant => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
             Self::EnderDragon => items::ENDER_DRAGON_SPAWN_EGG,
             Self::Hoglin => items::HOGLIN_SPAWN_EGG,
@@ -2340,6 +2354,7 @@ impl MobType {
             Self::WanderingTrader => "entity.minecraft.wandering_trader",
             Self::TraderLlama => "entity.minecraft.trader_llama",
             Self::ArmorStand => "entity.minecraft.armor_stand",
+            Self::Giant => "entity.minecraft.giant",
             Self::Wither => "entity.minecraft.wither",
             Self::EnderDragon => "entity.minecraft.ender_dragon",
             Self::Hoglin => "entity.minecraft.hoglin",
@@ -4299,6 +4314,15 @@ impl Mob {
             MobType::Allay => allay::attributes(),
             MobType::Piglin | MobType::PiglinBrute => piglin::attributes(mob_type),
             MobType::ArmorStand => Attributes::armor_stand(),
+            MobType::Giant => {
+                use mc_bamboo_data::registries::attribute;
+                let mut table = Attributes::monster();
+                table.set_base(attribute::MAX_HEALTH, 100.0);
+                table.set_base(attribute::MOVEMENT_SPEED, 0.5);
+                table.set_base(attribute::ATTACK_DAMAGE, 50.0);
+                table.set_base(attribute::CAMERA_DISTANCE, 16.0);
+                table
+            }
             MobType::Wither => wither::attributes(),
             MobType::EnderDragon => ender_dragon::attributes(),
             MobType::Hoglin | MobType::Zoglin => hoglin::attributes(),
@@ -4464,7 +4488,7 @@ impl Mob {
             MobType::WanderingTrader => wandering_trader::goals(&mut navigation),
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
-            MobType::EnderDragon => GoalSelector::default(),
+            MobType::Giant | MobType::EnderDragon => GoalSelector::default(),
             // 两种都跑大脑，没有覆写 `registerGoals`。
             // Both run a brain and do not override `registerGoals`.
             MobType::Hoglin | MobType::Zoglin => GoalSelector::default(),
@@ -4589,7 +4613,7 @@ impl Mob {
             MobType::WanderingTrader => GoalSelector::default(),
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
-            MobType::EnderDragon => GoalSelector::default(),
+            MobType::Giant | MobType::EnderDragon => GoalSelector::default(),
             MobType::Hoglin | MobType::Zoglin => GoalSelector::default(),
             MobType::Blaze => blaze::targets(),
             MobType::Ghast => ghast::targets(),

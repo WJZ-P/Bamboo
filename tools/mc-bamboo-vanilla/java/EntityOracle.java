@@ -548,6 +548,7 @@ public final class EntityOracle {
             "{response:0b,width:1.0f}"},
         {"interaction_default", "minecraft:interaction", "{UUID:[I;1,2,6,2]}", ""},
         {"marker", "minecraft:marker", "{UUID:[I;1,2,7,1],data:{foo:\"bar\",n:[1,2]},Tags:[\"m\"]}", ""},
+        {"giant", "minecraft:giant", "{UUID:[I;1,2,9,1],Health:75f,Rotation:[90f,0f]}", ""},
         {"cushion_summoned", "minecraft:cushion",
             "{UUID:[I;1,2,8,1],color:\"red\",CustomName:\"Seat\",Rotation:[90.0f,0.0f]}", "{color:\"lime\"}"},
     };
