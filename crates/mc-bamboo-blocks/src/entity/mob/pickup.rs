@@ -411,6 +411,11 @@ pub(crate) fn on_item_pickup(
         }
     });
     let Some(player) = player else {
+        world.push_effect(crate::Effect::ResolveThrownPickup {
+            thrower,
+            stack,
+            entity: (taker, kind.entity_type()),
+        });
         return;
     };
     world.push_effect(crate::Effect::Advancement {

@@ -632,6 +632,7 @@ impl Region {
             chunk_observers,
             links,
             pending_triggers: Vec::new(),
+            remote_pickups: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
@@ -925,6 +926,7 @@ impl Region {
             cat_spawner: _,
             village_siege: _,
             pending_triggers,
+            remote_pickups,
             dimension_requests,
             dimension_departures,
             sound_effects: _,
@@ -959,6 +961,7 @@ impl Region {
         self.block_change_stamp
             .set(self.block_change_stamp.get().wrapping_add(1));
         self.pending_triggers.extend(pending_triggers);
+        self.remote_pickups.extend(remote_pickups);
         self.dimension_requests.extend(dimension_requests);
         self.dimension_departures.extend(dimension_departures);
         self.chunks

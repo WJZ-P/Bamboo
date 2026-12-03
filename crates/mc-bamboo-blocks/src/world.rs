@@ -6275,6 +6275,7 @@ mod tests {
                 | Effect::EntityEvent { .. }
                 | Effect::TakeItemEntity { .. }
                 | Effect::BoatBubbleEvent { .. }
+                | Effect::ResolveThrownPickup { .. }
                 | Effect::Advancement { .. } => None,
             })
             .collect()

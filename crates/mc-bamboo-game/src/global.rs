@@ -1080,6 +1080,14 @@ impl Global {
         }))
     }
 
+    /// 用实体引用中的 UUID 找在线玩家，供跨岛拾取使用。
+    /// Resolve an entity reference's UUID against the online player roster.
+    pub(crate) fn player_with_uuid(&self, uuid: uuid::Uuid) -> Option<PlayerId> {
+        self.roster
+            .iter()
+            .find_map(|(&id, entry)| (entry.uuid == uuid).then_some(id))
+    }
+
     /// 名单里这名玩家的名字。
     ///
     /// This player's name in the roster.

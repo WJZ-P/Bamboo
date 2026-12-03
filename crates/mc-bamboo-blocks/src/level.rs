@@ -3679,6 +3679,13 @@ pub enum Effect {
         player: EntityUid,
         event: AdvancementEvent,
     },
+    /// 生物拾取时投掷者不在本岛，由游戏层在同维度查找玩家。
+    /// Resolve a mob pickup's absent thrower among players of the same dimension.
+    ResolveThrownPickup {
+        thrower: [u8; 16],
+        stack: ItemStack,
+        entity: (EntityUid, i32),
+    },
 }
 
 /// [`Effect::Advancement`] 的事件。实体只带 uid 或类型，游戏层自己查描述。

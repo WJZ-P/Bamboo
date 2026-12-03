@@ -883,6 +883,77 @@ fn letters_in_flight_follow_their_chunks_through_merges_and_splits() {
     });
 }
 
+#[test]
+fn piglin_pickup_awards_a_thrower_on_another_island() {
+    use mc_bamboo_blocks::entity::{Entity, EntityKind, mob::MobType};
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    with_stack(|| {
+        let mut scene = set_up(5, Harness::new_islands(2, 0));
+        let thrower = scene.clients[0].1.id;
+        let neighbour = scene
+            .clients
+            .iter()
+            .find(|(group, _)| *group == 1)
+            .unwrap()
+            .1
+            .id;
+        let world = &mut scene.server.world;
+        let to = world.islands.island_of_player(thrower).unwrap();
+        let from = world.islands.island_of_player(neighbour).unwrap();
+        assert_ne!(from, to);
+        let uuid = world.islands.get(to).unwrap().region.players[&thrower].uuid;
+        let region = &mut world.islands.get_mut(from).unwrap().region;
+        let pos = region.players[&neighbour]
+            .position()
+            .add(Vec3::new(3.0, 0.0, 0.0));
+        let mut item = Entity::ground_item(pos, ItemStack::new(items::GOLD_INGOT, 4));
+        if let EntityKind::Item(ground) = &mut item.kind {
+            ground.thrower = Some(*uuid.as_bytes());
+        }
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+            blocks.spawn_entity(Entity::by_mob_type(MobType::Piglin, pos));
+            blocks.spawn_entity(item);
+            blocks.tick_entities();
+            blocks.into_effects()
+        };
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, mc_bamboo_blocks::Effect::ResolveThrownPickup { .. })),
+            "{effects:?}"
+        );
+        crate::interaction::send_effects(region, None, &effects);
+        assert_eq!(region.remote_pickups.len(), 1);
+        world.hand_back_island(from);
+        let region = &mut world.islands.get_mut(to).unwrap().region;
+        let event = region
+            .pending_triggers
+            .iter()
+            .find(|e| e.trigger == "minecraft:thrown_item_picked_up_by_entity")
+            .expect("投递给扔出者");
+        assert_eq!(event.player, thrower);
+        assert_eq!(
+            event.payload["entity"]["flags"]["is_baby"], false,
+            "{event:?}"
+        );
+        crate::advancement_triggers::drain(region);
+        let index = mc_bamboo_advancements::AdvancementTree::global()
+            .index("minecraft:nether/distract_piglin")
+            .unwrap();
+        assert!(
+            region.players[&thrower]
+                .advancements
+                .progress
+                .get(&index)
+                .is_some_and(|p| p.is_done())
+        );
+    });
+}
+
 /// 传送到另一个岛：玩家只在一个岛上（离境以后、到达之前也不会两边都有或两边都没有），
 /// 传送之后的那一刻原来的岛把他的视野和配对清干净、主控把他搬到新岛；在途中掉线，两边
 /// 都不留他，票也撤掉。

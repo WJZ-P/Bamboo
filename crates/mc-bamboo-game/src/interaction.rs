@@ -973,6 +973,19 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     style,
                 );
             }
+            Effect::ResolveThrownPickup {
+                thrower,
+                ref stack,
+                entity: (uid, kind),
+            } => {
+                let payload = serde_json::json!({
+                    "item": crate::advancement_triggers::item_stack_json(stack),
+                    "entity": crate::advancement_triggers::descriptor_of(region, uid, kind),
+                });
+                region
+                    .remote_pickups
+                    .push((uuid::Uuid::from_bytes(thrower), payload));
+            }
             Effect::Advancement { player, ref event } => {
                 crate::advancement_triggers::record_block_event(region, player, event);
             }

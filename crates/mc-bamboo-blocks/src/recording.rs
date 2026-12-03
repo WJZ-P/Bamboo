@@ -857,6 +857,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EndPortalTransit { .. } => 58,
         Effect::EndGatewayTransit { .. } => 59,
         Effect::Advancement { .. } => 60,
+        Effect::ResolveThrownPickup { .. } => 62,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1274,6 +1275,15 @@ fn hash_effect(effect: &Effect) -> u64 {
             entry.hash(&mut hasher);
         }
         Effect::EndPortalTransit { entity } => entity.hash(&mut hasher),
+        Effect::ResolveThrownPickup {
+            thrower,
+            ref stack,
+            entity,
+        } => {
+            thrower.hash(&mut hasher);
+            hash_slots(std::slice::from_ref(stack)).hash(&mut hasher);
+            entity.hash(&mut hasher);
+        }
         Effect::Advancement { player, ref event } => {
             player.hash(&mut hasher);
             hash_advancement_event(event, &mut hasher);

@@ -249,6 +249,9 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 源岛已记录拾取者和物品，等主控按投掷者 UUID 投递。
+    /// Pickup payloads recorded on this island, awaiting delivery by thrower UUID.
+    pub(crate) remote_pickups: Vec<(uuid::Uuid, serde_json::Value)>,
     /// 这个岛上记下、等主控刻尾收走的换维度请求（[`crate::dimension_change::request`]）。
     ///
     /// Dimension-change requests recorded on this island, collected by the
@@ -628,6 +631,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            remote_pickups: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),

@@ -523,6 +523,9 @@ pub(crate) struct Master {
     /// entities and players waiting to change dimension. A skeleton for now;
     /// the dimension-change and portal tasks fill it in.
     pub(crate) dim_transits: transits::Transits,
+    /// 目标岛正在线程上运行时，保留已解析出玩家的拾取事件。
+    /// Keep resolved pickup events while the recipient's island is running.
+    remote_pickups: Vec<(DimId, crate::advancement_triggers::PendingEvent)>,
     /// 上一刻每名玩家所在的维度和区块，用来只在跨区块时发 `PlayerMoved`。玩家票挂在他所在
     /// 维度的宿主上（多维度设计稿 2.2），换维度时从旧维度的宿主撤、到新维度的宿主挂。
     ///
@@ -976,6 +979,7 @@ impl World {
                     template_other_dimensions: false,
                 },
                 dim_transits: transits::Transits::default(),
+                remote_pickups: Vec::new(),
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: PerDim::default(),
                 dragon_fight: Some(dragon_fight::startup_fight(save.as_ref(), world_gen.seed)),
@@ -4403,11 +4407,51 @@ impl World {
         }
     }
 
+    /// 交回时按同维度玩家路由拾取进度。目标岛尚未交回时保留事件。
+    /// Deliver a pickup to its thrower's island, retaining it while that island is away.
+    fn route_thrown_pickups(&mut self, id: mc_bamboo_world::director::RegionId) {
+        let Some(island) = self.islands.get_mut(id) else {
+            return;
+        };
+        let pickups = std::mem::take(&mut island.region.remote_pickups);
+        let dim = island.region.dim;
+        for (uuid, payload) in pickups {
+            if let Some(player) = self.master.global.player_with_uuid(uuid) {
+                self.master.remote_pickups.push((
+                    dim,
+                    crate::advancement_triggers::PendingEvent {
+                        player,
+                        trigger: "minecraft:thrown_item_picked_up_by_entity",
+                        payload,
+                    },
+                ));
+            }
+        }
+        if !self.master.remote_pickups.is_empty() {
+            let pending = std::mem::take(&mut self.master.remote_pickups);
+            for (dim, event) in pending {
+                let Some(to) = self.islands.island_of_player(event.player) else {
+                    continue;
+                };
+                if crate::island::dim_of(to) == dim {
+                    if let Some(island) =
+                        self.islands.slot_mut(to).and_then(|slot| slot.parked_mut())
+                    {
+                        island.region.pending_triggers.push(event);
+                    } else {
+                        self.master.remote_pickups.push((dim, event));
+                    }
+                }
+            }
+        }
+    }
+
     /// 一个岛的交回（见 [`Self::hand_back`]）。多岛时全局改动的帧借全部玩家扇出。
     ///
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
     /// the frames of global changes fan out through every borrowed player.
     fn hand_back_island(&mut self, id: mc_bamboo_world::director::RegionId) {
+        self.route_thrown_pickups(id);
         // 分离驱动下岛这一刻开头收信产生的回执交给 Director；齐步下回执当场就给了。
         // Under the detached drive, feed the acks from this tick's mail to the
         // Director; in lockstep they were handed over on the spot.
