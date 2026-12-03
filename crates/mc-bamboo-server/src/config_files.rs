@@ -151,6 +151,8 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "query.port",
+    "enable-query",
     "function-permission-level",
     "entity-broadcast-range-percentage",
     "simulation-distance",
@@ -184,6 +186,8 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "query.port",
+    "enable-query",
     "function-permission-level",
     "entity-broadcast-range-percentage",
     "simulation-distance",
@@ -1239,6 +1243,14 @@ pub struct OfficialConfig {
     ///
     /// `enable-status`: when off, server list requests get no reply.
     pub enable_status: bool,
+    /// 查询监听的 UDP 端口。
+    ///
+    /// UDP port for the query listener.
+    pub query_port: i32,
+    /// 启用查询监听。
+    ///
+    /// Enable the query listener.
+    pub enable_query: bool,
     /// 连接日志是否显示对端地址。
     ///
     /// Whether connection logs show the peer address.
@@ -1336,6 +1348,8 @@ impl Default for OfficialConfig {
             entity_broadcast_range_percentage: 100,
             simulation_distance: 10,
             enable_status: parse_bool(get("enable-status")),
+            query_port: 25565,
+            enable_query: false,
             log_ips: parse_bool(get("log-ips")),
             accepts_transfers: parse_bool(get("accepts-transfers")),
             chat_spam_threshold_seconds: get("chat-spam-threshold-seconds").parse().unwrap_or(10),
@@ -1398,6 +1412,8 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "query.port" => self.query_port.to_string(),
+                "enable-query" => self.enable_query.to_string(),
                 "function-permission-level" => self.function_permission_level.to_string(),
                 "entity-broadcast-range-percentage" => {
                     self.entity_broadcast_range_percentage.to_string()
@@ -1494,6 +1510,8 @@ impl OfficialConfig {
                     );
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "query.port" => config.query_port = parse_i32(&value, "query.port", file, 25565),
+                "enable-query" => config.enable_query = parse_bool(&value),
                 "function-permission-level" => {
                     config.function_permission_level =
                         parse_permission_level(&value, file, "function-permission-level", 2)
@@ -1581,6 +1599,9 @@ impl OfficialConfig {
     pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
         config.properties = self.game_properties();
         config.enable_status = self.enable_status;
+        config.query_port = self.query_port;
+        config.query_host.clone_from(&self.server_ip);
+        config.enable_query = self.enable_query;
         config.log_ips = self.log_ips;
         config.accepts_transfers = self.accepts_transfers;
         config.properties_directory = Some(directory.to_path_buf());
@@ -2280,7 +2301,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 28);
+        assert_eq!(defaults.official.passthrough.len(), 26);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2529,7 +2550,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 28);
+        assert_eq!(loaded.unsupported_keys().len(), 26);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2865,6 +2886,19 @@ mod tests {
         // 别的键不受影响。
         // Other keys are untouched.
         assert!(text.contains("motd=A Minecraft Server\n"));
+    }
+
+    #[test]
+    fn query_switch_and_port_reach_the_listener() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "enable-query=true\nquery.port=34271\n",
+        )
+        .unwrap();
+        let config = read(dir.path()).unwrap().to_server_config(dir.path());
+        assert!(config.enable_query);
+        assert_eq!(config.query_port, 34271);
     }
 
     #[test]

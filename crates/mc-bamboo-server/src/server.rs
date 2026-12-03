@@ -386,6 +386,26 @@ impl Shared {
         Arc::clone(&status.frame)
     }
 
+    pub(crate) fn query_count(&self) -> usize {
+        self.players
+            .lock()
+            .expect("玩家表锁不应中毒")
+            .values()
+            .filter(|p| p.joined.is_some())
+            .count()
+    }
+
+    pub(crate) fn query_names(&self) -> Vec<String> {
+        let players = self.players.lock().expect("玩家表锁不应中毒");
+        let mut names: Vec<_> = players
+            .values()
+            .filter_map(|p| Some((p.joined?, p.info.name.clone())))
+            .collect();
+        drop(players);
+        names.sort_unstable_by_key(|p| p.0);
+        names.into_iter().map(|p| p.1).collect()
+    }
+
     /// 调用方要拿着玩家表的锁。否则两条连接同时进出时，先算出的人数可能最后才写进缓存，
     /// 服务器列表就会一直显示错的人数，直到下一次有人进出。
     fn refresh_status(&self, players: &HashMap<Uuid, OnlinePlayer>) {
@@ -643,6 +663,11 @@ impl Server {
         let slots = Arc::new(Semaphore::new(shared.config.max_pre_play_connections));
         let cancel = CancellationToken::new();
         let tasks = TaskTracker::new();
+        if shared.config.enable_query
+            && let Ok(address) = listener.local_addr()
+        {
+            crate::query::start(address, shared.clone(), &tasks, cancel.clone()).await;
+        }
         let world_stopped = CancellationToken::new();
         tokio::pin!(shutdown);
 

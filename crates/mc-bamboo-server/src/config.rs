@@ -252,6 +252,18 @@ pub struct ServerConfig {
     ///
     /// Official `enable-status`: when off, a server list request is closed without a reply.
     pub enable_status: bool,
+    /// 查询监听的 UDP 端口。
+    ///
+    /// UDP port for the query listener.
+    pub query_port: i32,
+    /// 查询应答中的主机名，空值按监听地址决定。
+    ///
+    /// Host advertised in query replies; empty uses the listener address.
+    pub query_host: String,
+    /// 启用查询监听。
+    ///
+    /// Enable the query listener.
+    pub enable_query: bool,
     /// 连接日志是否显示对端地址。
     ///
     /// Whether connection logs show the peer address.
@@ -335,6 +347,9 @@ impl Default for ServerConfig {
             console_enabled: false,
             properties: mc_bamboo_game::server_properties::ServerProperties::default(),
             enable_status: true,
+            query_port: 25565,
+            query_host: String::new(),
+            enable_query: false,
             log_ips: true,
             accepts_transfers: false,
             properties_directory: None,
