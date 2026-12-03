@@ -379,10 +379,24 @@ fn initial_entries(book: &RecipeBook) -> Vec<RecipeBookEntry<'_>> {
 /// highlighted and its display entries (toast per recipe, always highlighted) go into
 /// `added`. True when it was newly learned.
 fn learn(book: &mut RecipeBook, recipe: &Recipe, added: &mut Vec<(u32, u8)>) -> bool {
-    let Some(index) = book.source.manager().index_of(recipe) else {
+    if is_special(recipe) {
         return false;
+    }
+    let manager = book.source.manager();
+    let Some(index) = manager
+        .index_of(recipe)
+        .or_else(|| manager.index(recipe.id))
+    else {
+        if book.missing_known.iter().any(|id| id == recipe.id) {
+            return false;
+        }
+        book.missing_known.push(recipe.id.to_owned());
+        if !book.missing_highlight.iter().any(|id| id == recipe.id) {
+            book.missing_highlight.push(recipe.id.to_owned());
+        }
+        return true;
     };
-    if book.known.contains(index) || is_special(recipe) {
+    if book.known.contains(index) {
         return false;
     }
     book.known.insert(index);
@@ -546,6 +560,11 @@ pub(crate) fn on_seen_recipe(region: &mut Region, id: PlayerId, display: i32) {
 /// `update_recipes`, then the initial recipe book again.
 pub(crate) fn resend_after_reload(region: &mut Region) {
     let source = region.global.data.recipe_source();
+    for menu in region.menus.values_mut() {
+        if let Some(station) = &mut menu.station {
+            station.reload_recipes(source.clone());
+        }
+    }
     let Region { players, links, .. } = region;
     for (&id, player) in players.iter_mut() {
         player.recipe_book.migrate(source.clone());

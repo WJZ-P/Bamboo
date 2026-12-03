@@ -239,6 +239,8 @@ mod online;
 #[cfg(feature = "oracle")]
 mod oracle;
 #[cfg(feature = "oracle")]
+mod pack_menu;
+#[cfg(feature = "oracle")]
 mod pack_resources_oracle;
 #[cfg(feature = "oracle")]
 mod path_type_oracle;
@@ -484,6 +486,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla worldgen-command-oracle <java 路径> [--fixture <jsonl>]
       mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
       mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
+      mc-bamboo-vanilla pack-menu <java 路径>
       mc-bamboo-vanilla pack-resources <java 路径> <datapacks 目录> <包 id>...
       mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla recipe-sync <java 路径> [--cases N] [--seed S] [--show N] [--break update|display|book]
@@ -604,6 +607,7 @@ fn run() -> Result<(), String> {
                 official_program(java, "tools/mc-bamboo-vanilla/java/PackResourceOracle.java")?;
             pack_resources_oracle::run(command, folder, ids)
         }
+        ["pack-menu", java] => pack_menu_cli(java),
         ["recipe-oracle", java, ref options @ ..] => recipe_oracle(java, options),
         ["recipe-sync", java, ref options @ ..] => recipe_sync(java, options),
         ["loot-oracle", java, ref options @ ..] => loot_oracle(java, options),
@@ -844,6 +848,16 @@ fn oracle(java: &str, options: &[&str]) -> Result<(), String> {
 #[cfg(feature = "oracle")]
 fn light(java: &str, options: &[&str]) -> Result<(), String> {
     light::run(official_program(java, LIGHT_SOURCE)?, options)
+}
+
+#[cfg(feature = "oracle")]
+fn pack_menu_cli(java: &str) -> Result<(), String> {
+    pack_menu::run(java)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn pack_menu_cli(_java: &str) -> Result<(), String> {
+    Err("oracle feature required".into())
 }
 
 #[cfg(feature = "oracle")]

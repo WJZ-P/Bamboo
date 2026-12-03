@@ -242,7 +242,7 @@ pub use island_pool::MAX_ISLAND_THREADS;
 pub use lectern::{LecternReplay, LecternSnapshot};
 pub use loot_stacks::loot_stack;
 pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
-pub use menu::station::PlacePacket;
+pub use menu::station::{PlacePacket, replay_pack_menu};
 #[cfg(feature = "oracle-samples")]
 pub use natural_spawn::replay::{
     DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnedMob, replay_dimension_spawns,

@@ -36,10 +36,10 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 use mc_bamboo_recipes::{
-    CraftingContext, CraftingInput, RecipeManager, SmithingInput, assemble,
+    CraftingContext, CraftingInput, RecipeHandle, RecipeSource, SmithingInput, assemble,
     equipment_slot_for_item, is_brewing_fuel, is_brewing_potion_input, is_brewing_reagent,
     is_cooking_fuel, is_cooking_input, is_equippable_in_slot, is_smithing_addition,
-    is_smithing_base, is_smithing_template, remaining_items, stonecutter_recipes,
+    is_smithing_base, is_smithing_template, remaining_items,
 };
 use tracing::{debug, warn};
 
@@ -56,6 +56,8 @@ use crate::{
 };
 
 mod crafted;
+mod pack_replay;
+pub use pack_replay::replay_pack_menu;
 mod mount;
 mod place;
 
@@ -76,6 +78,7 @@ const SLOT_OFFHAND: i32 = 5;
 ///
 /// Cursor and remote slots for the 2×2 grid while no block menu is open.
 pub(crate) struct InventoryCursor {
+    recipe_used: Option<RecipeHandle>,
     carried: ItemStack,
     remote_slots: Vec<RemoteSlot>,
     remote_carried: RemoteSlot,
@@ -105,6 +108,7 @@ impl InventoryCursor {
             quickcraft_type: 0,
             quickcraft_slots: Vec::new(),
             pending_sync: 0,
+            recipe_used: None,
         }
     }
 
@@ -499,7 +503,8 @@ pub(crate) struct Station {
     ///
     /// Last stonecutter input item. Compared by item id, not count.
     stone_input: ItemStack,
-    stone_recipes: Vec<&'static Recipe<'static>>,
+    recipes: RecipeSource,
+    stone_recipes: Vec<RecipeHandle>,
     /// 这一格走过 `setItem`。熔炉原料格会因此重算时间。
     ///
     /// This slot went through `setItem`. The furnace input slot recomputes cook time.
@@ -532,12 +537,12 @@ pub(crate) struct Station {
     /// Official `ResultContainer.recipeUsed`: the recipe the crafting table, the player 2×2,
     /// the stonecutter and the smithing table computed their result from, read by
     /// `awardUsedRecipes`.
-    recipe_used: Option<&'static Recipe<'static>>,
+    recipe_used: Option<RecipeHandle>,
     /// 这次点击里 `awardUsedRecipes` 的每一次调用：配方和那一刻的相关物品，按发生顺序。
     ///
     /// Each `awardUsedRecipes` call of this click: the recipe and the relevant items at that
     /// moment, in order.
-    used_recipes: Vec<(&'static Recipe<'static>, Vec<ItemStack>)>,
+    used_recipes: Vec<(RecipeHandle, Vec<ItemStack>)>,
     /// 织布机当前可选的旗帜图案，注册表 ID。
     ///
     /// Banner patterns the loom can select right now, as registry ids.
@@ -647,6 +652,7 @@ impl Station {
             bundle_sounds: Vec::new(),
             thrown: Vec::new(),
             stone_input: ItemStack::empty(),
+            recipes: RecipeSource::default(),
             stone_recipes: Vec::new(),
             machine_set: [false; 5],
             machine_content: [false; 5],
@@ -679,12 +685,17 @@ impl Station {
         }
     }
 
+    pub(crate) fn reload_recipes(&mut self, recipes: RecipeSource) {
+        self.recipes = recipes;
+    }
+
     pub(crate) fn is_in_world_map_menu(&self) -> bool {
         self.in_world && matches!(self.kind, Kind::Cartography | Kind::Crafting)
     }
 
     fn from_player(player: &Player) -> Self {
         let mut station = Self::create(Kind::Inventory, 0, BlockPos::new(0, 0, 0));
+        station.recipes = player.recipe_book.source.clone();
         station.creative = player.game_mode == GameMode::Creative;
         station.load_player(&player.inventory.slots, player.inventory.selected);
         station.state_id = player.inventory.state_id();
@@ -698,21 +709,12 @@ impl Station {
         station
             .quickcraft_slots
             .clone_from(&player.inventory_cursor.quickcraft_slots);
-        // 物品栏菜单每次点击现造，`recipeUsed` 不跨点击保存。结果格有东西时官方的
-        // `recipeUsed` 一定是上一次 `slotChangedCraftingGrid` 给这一格算出的配方；结果格
-        // 空着时它取不走，旧值看不出来。
-        // The inventory menu is rebuilt per click, so `recipeUsed` is not kept across
-        // clicks. With a result showing, vanilla's `recipeUsed` is always the recipe the
-        // last `slotChangedCraftingGrid` computed for this grid; an empty result cannot be
-        // taken, so a stale value never shows.
-        if !station.slots[0].is_empty() {
-            let grid = station.slots[1..5].to_vec();
-            station.recipe_used = station.find_craft_recipe(&CraftingInput::of(2, 2, &grid));
-        }
+        station.recipe_used = player.inventory_cursor.recipe_used.clone();
         station
     }
 
     fn store_cursor(&self, cursor: &mut InventoryCursor) {
+        cursor.recipe_used = self.recipe_used.clone();
         cursor.carried = self.carried.clone();
         cursor.remote_slots.clone_from(&self.remote_slots);
         cursor.remote_carried = self.remote_carried.clone();
@@ -1938,20 +1940,20 @@ impl Station {
         self.slots[45] = mc_bamboo_blocks::crafter::potential_result(&self.slots[..9]);
     }
 
-    fn find_craft_recipe(&self, input: &CraftingInput) -> Option<&'static Recipe<'static>> {
+    fn find_craft_recipe(&self, input: &CraftingInput) -> Option<RecipeHandle> {
         self.find_craft_recipe_hinted(input, None)
     }
 
     fn find_craft_recipe_hinted(
         &self,
         input: &CraftingInput,
-        hint: Option<&'static Recipe<'static>>,
-    ) -> Option<&'static Recipe<'static>> {
+        hint: Option<&RecipeHandle>,
+    ) -> Option<RecipeHandle> {
         if let Some(maps) = self.world_maps.as_ref() {
             let ctx = CraftingContext::new(input, |map_id| maps.get(map_id).map(|d| d.scale));
-            RecipeManager::global().get_recipe_for(RecipeType::Crafting, &ctx, hint)
+            self.recipes.find(RecipeType::Crafting, &ctx, hint)
         } else {
-            RecipeManager::global().get_recipe_for(RecipeType::Crafting, input, hint)
+            self.recipes.find(RecipeType::Crafting, input, hint)
         }
     }
 
@@ -1965,7 +1967,9 @@ impl Station {
             return true;
         };
         crate::recipe_book::is_special(recipe)
-            || RecipeManager::global()
+            || self
+                .recipes
+                .manager()
                 .index_of(recipe)
                 .is_some_and(|index| known.contains(index))
     }
@@ -1982,7 +1986,7 @@ impl Station {
     /// 官方 `CraftingMenu.slotChangedCraftingGrid`，`hint` 是摆好的配方。
     ///
     /// Official `CraftingMenu.slotChangedCraftingGrid`; `hint` is the recipe just placed.
-    fn refresh_craft_hinted(&mut self, hint: Option<&'static Recipe<'static>>) {
+    fn refresh_craft_hinted(&mut self, hint: Option<&RecipeHandle>) {
         let width = self.grid_width();
         let len = width * width;
         let grid = self.slots[1..1 + len].to_vec();
@@ -1994,14 +1998,15 @@ impl Station {
         // `limited_crafting` rejects yields nothing.
         let recipe = self
             .find_craft_recipe_hinted(&input, hint)
-            .filter(|recipe| self.may_use_recipe(recipe));
+            .filter(|recipe| self.may_use_recipe(recipe.get()));
+        let result = recipe
+            .as_ref()
+            .and_then(|recipe| assemble(recipe.get(), input.slots()))
+            .map(normalize)
+            .unwrap_or_else(ItemStack::empty);
         if recipe.is_some() {
             self.recipe_used = recipe;
         }
-        let result = recipe
-            .and_then(|recipe| assemble(recipe, input.slots()))
-            .map(normalize)
-            .unwrap_or_else(ItemStack::empty);
         self.slots[0] = result.clone();
         self.remote_slots[0].force(&result);
         let state_id = self.bump();
@@ -2020,7 +2025,7 @@ impl Station {
         let recipe = self.find_craft_recipe(&positioned.input);
         self.post_process_map(taken);
         let remaining = match recipe {
-            Some(recipe) => remaining_items(recipe, positioned.input.slots()),
+            Some(recipe) => remaining_items(recipe.get(), positioned.input.slots()),
             None => positioned.input.slots().to_vec(),
         };
         let cropped_width = positioned.input.width();
@@ -2064,7 +2069,7 @@ impl Station {
         self.stone_recipes = if input.is_empty() {
             Vec::new()
         } else {
-            stonecutter_recipes(input.item).collect()
+            self.recipes.stonecutting(input.item)
         };
     }
 
@@ -2074,10 +2079,11 @@ impl Station {
         // `setRecipeUsed(null)` otherwise.
         self.recipe_used = usize::try_from(index)
             .ok()
-            .and_then(|index| self.stone_recipes.get(index).copied());
+            .and_then(|index| self.stone_recipes.get(index).cloned());
         let result = self
             .recipe_used
-            .and_then(|recipe| assemble(recipe, std::slice::from_ref(&self.slots[0])))
+            .as_ref()
+            .and_then(|recipe| assemble(recipe.get(), std::slice::from_ref(&self.slots[0])))
             .map(normalize)
             .unwrap_or_else(ItemStack::empty);
         self.slots[1] = result;
@@ -2146,11 +2152,11 @@ impl Station {
         // 官方 `createResult`：找到配方就 `setRecipeUsed(recipe)`，否则 `setRecipeUsed(null)`。
         // Vanilla `createResult`: `setRecipeUsed(recipe)` on a match, `setRecipeUsed(null)`
         // otherwise.
-        self.recipe_used =
-            RecipeManager::global().get_recipe_for(RecipeType::Smithing, &input, None);
+        self.recipe_used = self.recipes.find(RecipeType::Smithing, &input, None);
         let result = self
             .recipe_used
-            .and_then(|recipe| assemble(recipe, &[template, base, addition]))
+            .as_ref()
+            .and_then(|recipe| assemble(recipe.get(), &[template, base, addition]))
             .map(normalize)
             .unwrap_or_else(ItemStack::empty);
         self.slots[3] = result;
@@ -3683,6 +3689,7 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
         return false;
     };
     let mut station = Station::create(kind, container_id, pos);
+    station.recipes = region.global.data.recipe_source();
     station.creative = creative;
     station.experience_level = experience_level;
     station.in_world = true;
@@ -3792,6 +3799,7 @@ pub(crate) fn set_crafting_input(
     let mut station = Station::from_player(player);
     station.set_limited(limited.as_ref());
     station.refresh_craft();
+    player.inventory_cursor.recipe_used = station.recipe_used.take();
     player.inventory.slots[0] = std::mem::take(&mut station.slots[0]);
     crate::inventory::send_slot(player, &mut region.links, 0);
     mark_inventory_slot(player, slot);

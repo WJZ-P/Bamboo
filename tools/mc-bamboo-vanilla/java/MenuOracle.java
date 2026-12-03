@@ -196,6 +196,66 @@ public final class MenuOracle {
     private static FakeServer SERVER;
     private static final Map<RecipeType<?>, List<RecipeHolder<?>>> BY_TYPE = new HashMap<>();
 
+    private static LayeredRegistryAccess<RegistryLayer> frozen;
+    private static net.minecraft.server.ServerAdvancementManager advancementTree;
+    private static PlayerAdvancements reloadedPlayer;
+    private static List<String> reloadPackets;
+
+    private static JsonArray itemAndCount(ItemStack stack) {
+        JsonArray value = new JsonArray();
+        value.add(BuiltInRegistries.ITEM.getId(stack.getItem()));
+        value.add(stack.getCount());
+        return value;
+    }
+
+    private static JsonObject reloadMenu(java.nio.file.Path folder, String pack) throws Exception {
+        FakePlayer player = FakePlayer.create(7, false);
+        set(ServerPlayer.class, player, "recipeBook", new net.minecraft.stats.ServerRecipeBook((key, output) -> {}));
+        CraftingMenu menu = new CraftingMenu(1, player.getInventory(), ContainerLevelAccess.create(player.level(), BlockPos.ZERO));
+        player.containerMenu = menu;
+        for (int slot : new int[]{1, 4}) {
+            menu.getSlot(slot).set(new ItemStack(Items.OAK_PLANKS, 3));
+        }
+        JsonObject result = new JsonObject();
+        result.add("initial", itemAndCount(menu.getSlot(0).getItem()));
+        var repository = ServerPacksSource.createPackRepository(folder, new net.minecraft.world.level.validation.DirectoryValidator(path -> false));
+        repository.reload();
+        repository.setSelected(List.of("vanilla", pack));
+        try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
+            var pending = TagLoader.loadTagsForExistingRegistries(resources, frozen.compositeAccess());
+            var managers = ReloadableServerResources.loadResources(resources, frozen, pending, FeatureFlags.DEFAULT_FLAGS,
+                    Commands.CommandSelection.DEDICATED, LevelBasedPermissionSet.GAMEMASTER, ForkJoinPool.commonPool(), Runnable::run).get();
+            managers.updateComponentsAndStaticRegistryTags();
+            managers.getRecipeManager().finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
+            SERVER.recipes = managers.getRecipeManager();
+            var roster = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            var base = net.minecraft.server.players.PlayerList.class;
+            set(base, roster, "server", SERVER);
+            set(base, roster, "players", List.of(player));
+            set(base, roster, "registries", frozen);
+            reloadedPlayer = new PlayerAdvancements(net.minecraft.util.datafix.DataFixers.getDataFixer(), roster, advancementTree, folder.resolve("player.json"), player);
+            set(base, roster, "advancements", Map.of(player.getGameProfile().id(), reloadedPlayer));
+            advancementTree = managers.getAdvancements();
+            reloadPackets = new ArrayList<>();
+            roster.reloadResources();
+            result.add("afterReload", itemAndCount(menu.getSlot(0).getItem()));
+            menu.broadcastChanges();
+            result.add("afterBroadcast", itemAndCount(menu.getSlot(0).getItem()));
+            JsonArray packets = new JsonArray();
+            reloadPackets.forEach(packets::add);
+            result.add("packets", packets);
+            reloadPackets = null;
+            menu.clicked(0, 0, ContainerInput.PICKUP, player);
+            result.add("take", itemAndCount(menu.getCarried()));
+            result.add("next", itemAndCount(menu.getSlot(0).getItem()));
+            JsonArray inputs = new JsonArray();
+            inputs.add(menu.getSlot(1).getItem().getCount());
+            inputs.add(menu.getSlot(4).getItem().getCount());
+            result.add("inputs", inputs);
+        }
+        return result;
+    }
+
     private MenuOracle() {
     }
 
@@ -214,13 +274,16 @@ public final class MenuOracle {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         // 官方日志默认写 stdout。日志框架初始化时记下 System.out，要抢在这之前换掉。
         System.setOut(log);
-        Options options = Options.parse(args);
 
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         loadItemComponents();
         try (Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), OUTPUT_BUFFER)) {
-            new Oracle(options, out).run();
+            if (args.length == 3 && args[0].equals("--pack-reload")) {
+                out.write(reloadMenu(java.nio.file.Path.of(args[1]), args[2]).toString());
+            } else {
+                new Oracle(Options.parse(args), out).run();
+            }
         }
     }
 
@@ -251,6 +314,8 @@ public final class MenuOracle {
             managers.updateComponentsAndStaticRegistryTags();
             managers.getRecipeManager().finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
             RECIPES = managers.getRecipeManager();
+            frozen = layers;
+            advancementTree = managers.getAdvancements();
             REGISTRIES = layers.compositeAccess();
             LOOT_TABLES = managers.fullRegistries();
         }
@@ -2263,6 +2328,11 @@ public final class MenuOracle {
 
     /** 只有 getRecipeManager 和 getGameRules 会被菜单用到。 */
     private static final class FakeServer extends DedicatedServer {
+        @Override
+        public net.minecraft.server.ServerAdvancementManager getAdvancements() {
+            return advancementTree;
+        }
+
         private RecipeManager recipes;
         private GameRules rules;
 
@@ -2304,7 +2374,17 @@ public final class MenuOracle {
         }
 
         @Override
-        public void send(Packet<?> packet) {}
+        public void send(Packet<?> packet) {
+            if (reloadPackets != null) {
+                reloadPackets.add(switch (packet.getClass().getSimpleName()) {
+                    case "ClientboundUpdateTagsPacket" -> "tags";
+                    case "ClientboundUpdateRecipesPacket" -> "recipes";
+                    case "ClientboundRecipeBookSettingsPacket" -> "settings";
+                    case "ClientboundRecipeBookAddPacket" -> "book";
+                    default -> packet.getClass().getSimpleName();
+                });
+            }
+        }
 
         @Override
         public void send(Packet<?> packet, ChannelFutureListener listener) {}
@@ -2460,7 +2540,7 @@ public final class MenuOracle {
 
         @Override
         public PlayerAdvancements getAdvancements() {
-            return EmptyAdvancements.INSTANCE;
+            return reloadedPlayer == null ? EmptyAdvancements.INSTANCE : reloadedPlayer;
         }
 
         /** 铁砧取结果时会异步过滤名字，假玩家没有聊天过滤器。 */
