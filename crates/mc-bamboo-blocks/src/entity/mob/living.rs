@@ -5134,7 +5134,10 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         // items): `Mob.dropCustomDeathLoot` drops equipment by slot, then
         // `Mob.getBaseExperienceReward` adds experience per remaining item (drawn only when
         // experience is actually awarded).
-        if mob.mob_type.is_zombie() || super::piglin::is_piglin(mob.mob_type) {
+        if mob.mob_type == super::MobType::Giant
+            || mob.mob_type.is_zombie()
+            || super::piglin::is_piglin(mob.mob_type)
+        {
             super::skeleton_drops::drop_equipment(me, mob, ctx, source, by_player);
             // `Piglin.dropCustomDeathLoot`：装备之后背包逐件 `spawnAtLocation`。
             // `Piglin.dropCustomDeathLoot`: after the equipment, each inventory stack.
