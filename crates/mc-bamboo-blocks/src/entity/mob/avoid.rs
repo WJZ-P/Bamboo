@@ -82,7 +82,7 @@ impl AvoidClass {
             Self::Player => false,
             Self::Wolf => kind == MobType::Wolf,
             Self::Llama => kind.is_llama(),
-            Self::Monster => kind.is_monster(),
+            Self::Monster => kind.is_monster_class(),
             // 北极熊还没实现。Polar bears are not modelled yet.
             Self::PolarBear => false,
             Self::Armadillo => kind == MobType::Armadillo,

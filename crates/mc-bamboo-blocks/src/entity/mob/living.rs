@@ -1420,7 +1420,7 @@ pub(crate) fn play_sound(me: &Entity, mob: &mut Mob, sound: &'static str, volume
         volume,
         pitch,
         position: me.position,
-        hostile: mob.mob_type.sound_is_hostile(),
+        hostile: mob.mob_type.sound_is_hostile() || super::rabbit::is_evil(mob),
         seed: None,
     });
 }
@@ -2619,7 +2619,7 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
 /// `return` does not skip restoring a borrowed move control.
 fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.mob_type == super::MobType::Rabbit {
-        super::rabbit::custom_server_ai_step(me, mob);
+        super::rabbit::custom_server_ai_step(me, mob, ctx);
         super::rabbit::before_move_control(me, mob);
         move_control_tick(me, mob, ctx.blocks());
         look_control_tick(me, mob);
@@ -4696,6 +4696,9 @@ pub(crate) fn do_hurt_target(
         }
         // `Mob.playAttackSound` 的熊猫版本：咬中才响。
         // The panda `Mob.playAttackSound`: only on a hit.
+        if hurt && super::rabbit::is_evil(mob) {
+            super::rabbit::play_attack_sound(me, mob);
+        }
         if bites && hurt {
             play_sound(me, mob, "minecraft:entity.panda.bite", 1.0, 1.0);
         }
@@ -4759,6 +4762,9 @@ pub(crate) fn do_hurt_target(
             );
             me.delta.x *= 0.6;
             me.delta.z *= 0.6;
+        }
+        if super::rabbit::is_evil(mob) {
+            super::rabbit::play_attack_sound(me, mob);
         }
         if bites {
             play_sound(me, mob, "minecraft:entity.panda.bite", 1.0, 1.0);
@@ -5499,7 +5505,9 @@ pub(crate) fn apply_breed(
     // 构造时的 `yHeadRot` 保留。
     calf.y_rot = 0.0;
     calf.with_mob(|me, mob| {
-        mob.rabbit.variant = rabbit_variant;
+        if kind == super::MobType::Rabbit {
+            super::rabbit::set_variant(mob, rabbit_variant);
+        }
         if let Some(fox) = fox.take() {
             mob.fox = fox;
         }

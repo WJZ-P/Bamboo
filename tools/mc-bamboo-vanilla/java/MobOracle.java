@@ -4395,6 +4395,13 @@ public final class MobOracle {
                 hop.mob(6, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(hop);
             }
+            for (boolean evil : List.of(false, true)) {
+                Scene hunt = new Scene(evil ? "rabbit_killer_hunts" : "rabbit_killer_normal").ticks(60).difficulty(2);
+                Scenes.ground(hunt, 15);
+                hunt.mob(6, 0.5, 64.0, 0.5, 0.0F, 5L, 0);
+                hunt.player(4.5, 64.0, 0.5, Items.AIR);
+                scenes.add(hunt);
+            }
             Scene flee = new Scene("rabbit_flee_player").ticks(200).difficulty(2);
             Scenes.ground(flee, 15);
             flee.mob(6, 0.5, 64.0, 0.5, 0.0F, 5L, 0);
@@ -26802,6 +26809,13 @@ public final class MobOracle {
                     && mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse) {
                 horse.setTemper(scene.temper);
             }
+            if (scene.name.equals("rabbit_killer_hunts")) {
+                var rabbit = (net.minecraft.world.entity.animal.rabbit.Rabbit) mob;
+                var setVariant = rabbit.getClass().getDeclaredMethod("setVariant",
+                        net.minecraft.world.entity.animal.rabbit.Rabbit.Variant.class);
+                setVariant.setAccessible(true);
+                setVariant.invoke(rabbit, net.minecraft.world.entity.animal.rabbit.Rabbit.Variant.EVIL);
+            }
             if (mob instanceof net.minecraft.world.entity.animal.fox.Fox fox && scene.foxHunts) {
                 java.lang.reflect.Method hunts = fox.getClass().getDeclaredMethod("setTargetGoals");
                 hunts.setAccessible(true);
@@ -27573,6 +27587,15 @@ public final class MobOracle {
                     .append(',').append(scene.shieldMobHand == null ? 0 : BuiltInRegistries.ITEM.getId(scene.shieldMobHand))
                     .append(']');
             line.append(",\"shieldStates\":").append(shieldStates).append(']');
+        }
+        if (scene.name.startsWith("rabbit_killer_")) {
+            var rabbit = mobs.getFirst();
+            boolean evil = scene.name.endsWith("_hunts");
+            if ((rabbit.getTarget() != null) != evil
+                    || rabbit.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR) != (evil ? 8 : 0)
+                    || rabbit.hasCustomName() != evil) {
+                throw new IllegalStateException(scene.name + " failed to exercise the variant");
+            }
         }
         if (scene.name.startsWith("fox_stew_")) {
             ItemStack held = mobs.get(0).getMainHandItem();

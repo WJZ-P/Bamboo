@@ -3590,6 +3590,10 @@ impl Report {
                                 );
                             }
                         }
+                        if case.name == "rabbit_killer_hunts" {
+                            use mc_bamboo_blocks::entity::mob::rabbit::{self, Variant};
+                            rabbit::set_variant(mob, Variant::Evil);
+                        }
                         if case.name.starts_with("fox_stew_") {
                             let count = if case.name.ends_with("_single") { 1 } else { 2 };
                             mob.equipment.set(

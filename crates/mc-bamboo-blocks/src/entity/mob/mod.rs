@@ -1001,6 +1001,17 @@ impl MobType {
         ) || self.is_skeleton()
     }
 
+    /// 兔子和狐狸的选择器按 Monster 类继承判断；通用 is_monster 分类包含僵尸鹦鹉螺、漏掉嘎枝。
+    /// Rabbit and fox selectors test Monster ancestry. The shared gameplay classification
+    /// includes the zombie nautilus and excludes the creaking.
+    pub(super) const fn is_monster_class(self) -> bool {
+        match self {
+            Self::Creaking => true,
+            Self::ZombieNautilus => false,
+            _ => self.is_monster(),
+        }
+    }
+
     /// 是不是官方 `Raider` 一支（`PatrollingMonster` 的全部子类）：女巫和掠夺者。它们共用
     /// 巡逻、`noActionTime` 每刻加 2、巡逻中不按距离消失这几条规则。
     ///
