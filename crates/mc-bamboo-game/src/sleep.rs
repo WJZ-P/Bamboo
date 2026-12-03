@@ -22,6 +22,10 @@ use crate::{inbound::PlayerId, links::encode_frames, region::Region, world_state
 
 /// 官方 `Player.sleepCounter` 到 100 才算「睡够」。
 const DEEP_SLEEP_TICKS: i32 = 100;
+/// 官方 `Player.tick`：醒着的 `sleepCounter` 到 110 归零。
+///
+/// Vanilla `Player.tick`: the awake `sleepCounter` drops to 0 at 110.
+const AWAKE_SLEEP_COUNTER_RESET: i32 = 110;
 /// 官方 `minecraft:wake_up_from_sleep` 时间标记：0 刻，周期 24000。
 const DAY_PERIOD: i64 = 24_000;
 /// `ServerPlayer.isReachableBedBlock` 里 `Vec3.atBottomCenterOf` 的高度偏移
@@ -184,9 +188,17 @@ pub(crate) fn on_sleep_in_bed(
             player.respawn_forced = false;
         }
         // `LivingEntity.startSleeping`：把玩家挪到床上、换成睡姿。
+        let height = {
+            let (mut level, ticks) = region.block_level();
+            mc_bamboo_blocks::behaviour::building::sleep_height(
+                &mc_bamboo_blocks::World::new(&mut level, ticks),
+                pos,
+            )
+            .unwrap_or(BED_SLEEP_HEIGHT)
+        };
         let sleep_pos = Vec3::new(
             f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + BED_SLEEP_HEIGHT,
+            f64::from(pos.y) + height + 0.125,
             f64::from(pos.z) + 0.5,
         );
         // `ServerPlayer.startSleeping` 的连接层 `teleport`：走正式的
@@ -196,6 +208,7 @@ pub(crate) fn on_sleep_in_bed(
         let player = region.players.get_mut(&id).expect("玩家还在");
         player.sync.sleeping = true;
         player.sleep = Some(Sleeping { pos, counter: 0 });
+        player.awake_sleep_counter = 0;
         // `ServerPlayer.startSleeping`：`resetStat(TIME_SINCE_REST)` 清零。
         // `ServerPlayer.startSleeping`: `resetStat(TIME_SINCE_REST)` clears it.
         player
@@ -215,7 +228,10 @@ pub(crate) fn on_sleep_in_bed(
         // 睡姿同时发给所有看得到他的人。
         let frames = encode_frames(&SetEntityData {
             entity_id: id.0,
-            items: &[EntityData::Pose(EntityPose::Sleeping)],
+            items: &[
+                EntityData::Pose(EntityPose::Sleeping),
+                EntityData::SleepingPos(Some(pos)),
+            ],
         });
         player.sync.send_to_viewers(&mut region.links, &frames);
         region.links.send_frames(id, &frames);
@@ -306,9 +322,47 @@ pub(crate) fn tick_sleep_counters(region: &mut Region) {
     // `SleepStatus.update` 由 `updateSleepingPlayerList` 在每次名单变化时调用，
     // 这里每刻也重算一次，人数变了才广播。
     update_sleeping_player_list(region);
-    for player in region.players.values_mut() {
+    let mut sleepers = Vec::new();
+    for (&id, player) in &mut region.players {
         if let Some(sleep) = player.sleep.as_mut() {
             sleep.counter = (sleep.counter + 1).min(DEEP_SLEEP_TICKS);
+            let bed = sleep.pos;
+            sleepers.push((
+                id,
+                bed,
+                BlockPos::containing(player.position()),
+                player.health.is_dead_or_dying()
+                    || player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
+            ));
+        } else if player.awake_sleep_counter > 0 {
+            // `Player.tick`：醒着时计数接着涨，到 110 归零。
+            // `Player.tick`: awake, the counter keeps rising and drops to 0 at 110.
+            player.awake_sleep_counter += 1;
+            if player.awake_sleep_counter >= AWAKE_SLEEP_COUNTER_RESET {
+                player.awake_sleep_counter = 0;
+            }
+        }
+    }
+    if !sleepers.is_empty() {
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let wakes: Vec<_> = sleepers
+            .into_iter()
+            .filter_map(|(id, bed, feet, inactive)| {
+                if world.bed_denies_sleep(feet) {
+                    Some((id, false))
+                } else if inactive
+                    || mc_bamboo_blocks::behaviour::building::sleep_height(&world, bed).is_none()
+                {
+                    Some((id, true))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (id, forced) in wakes {
+            wake(region, id, forced);
+            update_sleeping_player_list(region);
         }
     }
 }
@@ -343,53 +397,124 @@ pub(crate) fn wake_from_skip(region: &mut Region) {
 /// `ServerLevel.wakeUpAllPlayers`：清掉 `occupied`、改回站姿、补发位置包。
 pub(crate) fn wake_all(region: &mut Region) {
     region.sleep.clear();
-    let sleeping: Vec<(PlayerId, BlockPos, Vec3)> = region
+    let sleeping: Vec<_> = region
         .players
         .iter()
-        .filter_map(|(&id, player)| player.sleep.map(|sleep| (id, sleep.pos, player.position())))
+        .filter_map(|(&id, p)| p.sleep.map(|_| id))
         .collect();
-    for (id, pos, position) in sleeping {
-        // 只清自己那半床；形状更新会把另一半一起清掉。
-        use mc_bamboo_blocks::{BlockState, World, state::OCCUPIED};
-        let state = region
-            .chunks
-            .block(pos)
-            .map(BlockState)
-            .unwrap_or(BlockState::AIR);
-        if state.get(OCCUPIED) {
-            let (mut level, ticks) = region.block_level();
-            let mut world = World::new(&mut level, ticks);
-            world.set_block_and_update(pos, state.with(OCCUPIED, false));
-        }
-        let player = region.players.get_mut(&id).expect("玩家还在");
-        player.sleep = None;
-        player.sync.sleeping = false;
-        let frames = encode_frames(&SetEntityData {
-            entity_id: id.0,
-            items: &[EntityData::Pose(EntityPose::Standing)],
-        });
-        player.sync.send_to_viewers(&mut region.links, &frames);
-        region.links.send_frames(id, &frames);
-        // `ServerPlayer.stopSleepInBed` 末尾走连接层 `teleport`，和进服 / `/tp`
-        // 共用递增的 teleport id 与等待确认状态。
-        let now = region.tick;
-        crate::movement::teleport(
-            player,
-            &mut region.links,
-            &mut region.player_grid,
-            now,
-            position,
-        );
+    for id in sleeping {
+        wake(region, id, false);
     }
 }
 
-/// `player_command StopSleeping`：客户端请求起床。
-pub(crate) fn stop_sleeping(region: &mut Region, id: PlayerId) {
-    if region.players.get(&id).and_then(|p| p.sleep).is_none() {
+/// 单人结束睡眠，只有强制叫醒把睡眠计时清零。
+/// End one player's sleep, clearing the sleep timer on a forced wake.
+pub(crate) fn wake(region: &mut Region, id: PlayerId, forced: bool) -> bool {
+    let Some(bed) = region
+        .players
+        .get_mut(&id)
+        .and_then(|p| begin_wake(p, &mut region.links, forced))
+    else {
+        return false;
+    };
+    finish_wake(region, id, bed);
+    true
+}
+
+/// 受伤入口可能只借到了玩家表。立即结束睡姿，再由世界执行床方块和位移。
+/// End the sleeping pose during damage resolution, then finish the block and position updates with the world.
+pub(crate) fn begin_wake(
+    player: &mut crate::player::Player,
+    links: &mut crate::links::Links,
+    forced: bool,
+) -> Option<BlockPos> {
+    let bed = player.sleep.take()?.pos;
+    let id = player.id;
+    let frames = encode_frames(&mc_bamboo_protocol::packet::play::Animate {
+        entity_id: id.0,
+        action: 0,
+    });
+    player.sync.send_to_viewers(links, &frames);
+    links.send_frames(id, &frames);
+    player.awake_sleep_counter = if forced { 0 } else { DEEP_SLEEP_TICKS };
+    player.sync.sleeping = false;
+    let frames = encode_frames(&SetEntityData {
+        entity_id: id.0,
+        items: &[
+            EntityData::Pose(EntityPose::Standing),
+            EntityData::SleepingPos(None),
+        ],
+    });
+    player.sync.send_to_viewers(links, &frames);
+    links.send_frames(id, &frames);
+    Some(bed)
+}
+
+/// 解除床的占用，并同步下床后的站位。
+/// Vacate the bed and synchronize the standing position.
+pub(crate) fn finish_wake(region: &mut Region, id: PlayerId, bed: BlockPos) {
+    let Some(yaw) = region.players.get(&id).map(|p| p.yaw) else {
         return;
+    };
+    let spot = leave_bed(region, bed, yaw);
+    let player = region.players.get_mut(&id).expect("玩家还在");
+    dismount(
+        player,
+        &mut region.links,
+        &mut region.player_grid,
+        region.tick,
+        spot,
+    );
+}
+
+/// 把下床站位同步到玩家、连接和空间索引。
+/// Apply the bed exit to the player, connection and spatial index.
+pub(crate) fn dismount(
+    player: &mut crate::player::Player,
+    links: &mut crate::links::Links,
+    grid: &mut crate::player_grid::PlayerGrid,
+    tick: crate::region::RegionTick,
+    spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+) {
+    let position = spot.map_or(player.position(), |spot| {
+        player.yaw = spot.yaw;
+        player.pitch = spot.pitch;
+        spot.position
+    });
+    crate::movement::teleport(player, links, grid, tick, position);
+}
+
+/// 执行官方离床时的方块更新并查找站位，读档和在线叫醒共用。
+/// Apply the bed's leave action and find the standing position on load or while online.
+pub(crate) fn leave_bed(
+    region: &mut Region,
+    bed: BlockPos,
+    yaw: f32,
+) -> Option<mc_bamboo_blocks::respawn::RespawnSpot> {
+    let (spot, effects) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let spot = world.leave_player_bed(bed, yaw);
+        (spot, world.into_effects())
+    };
+    crate::interaction::send_effects(region, None, &effects);
+    spot
+}
+
+/// 客户端请求离床。
+/// A client requests to leave its bed.
+pub(crate) fn stop_sleeping(region: &mut Region, id: PlayerId) {
+    if wake(region, id, false) {
+        update_sleeping_player_list(region);
     }
-    wake_all(region);
-    update_sleeping_player_list(region);
+}
+
+/// 受伤、床消失或传送导致的强制起床。
+/// Force a sleeper awake on damage, bed loss or teleportation.
+pub(crate) fn force_wake(region: &mut Region, id: PlayerId) {
+    if wake(region, id, true) {
+        update_sleeping_player_list(region);
+    }
 }
 
 /// 官方 `ClockTimeMarker.resolveTimeToMoveTo`：`wake_up_from_sleep` 在 0 刻、
@@ -478,6 +603,10 @@ mod tests {
 
     fn region_with_player() -> Region {
         let mut region = Region::new(10, 20, false);
+        region.global.sky_darken = 11;
+        region
+            .chunks
+            .set_block(BlockPos::new(8, 64, 8), mc_bamboo_data::blocks::RED_BED);
         region.insert_player(Player::new(
             ID,
             Uuid::from_u128(1),
@@ -509,6 +638,269 @@ mod tests {
             tick_sleep_counters(&mut region);
         }
         assert_eq!(region.players[&ID].time_since_rest(), 5);
+    }
+
+    #[test]
+    fn the_sleep_timer_runs_on_from_100_after_waking_and_drops_at_110() {
+        let mut region = region_with_player();
+        region.players.get_mut(&ID).unwrap().sleep = Some(Sleeping {
+            pos: BlockPos::new(8, 64, 8),
+            counter: 0,
+        });
+        for _ in 0..150 {
+            tick_sleep_counters(&mut region);
+        }
+        assert_eq!(region.players[&ID].sleep_timer(), 100);
+        // `stopSleepInBed(false, ..)`：点离床和跳夜叫醒都把计数设成 100。
+        // `stopSleepInBed(false, ..)`: leaving the bed and the night skip both set 100.
+        wake_all(&mut region);
+        assert_eq!(region.players[&ID].sleep_timer(), 100);
+        for _ in 0..9 {
+            tick_sleep_counters(&mut region);
+        }
+        assert_eq!(region.players[&ID].sleep_timer(), 109);
+        tick_sleep_counters(&mut region);
+        assert_eq!(region.players[&ID].sleep_timer(), 0);
+        tick_sleep_counters(&mut region);
+        assert_eq!(region.players[&ID].sleep_timer(), 0);
+    }
+
+    #[test]
+    fn leaving_one_bed_preserves_other_sleepers_and_the_skip_threshold() {
+        let mut region = region_with_player();
+        let other = PlayerId(2);
+        let first = BlockPos::new(8, 64, 8);
+        let second = BlockPos::new(12, 64, 8);
+        region
+            .chunks
+            .set_block(second, mc_bamboo_data::blocks::RED_BED);
+        region.insert_player(Player::new(
+            other,
+            Uuid::from_u128(2),
+            "Other".into(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::new(12.5, 64.0, 8.5),
+        ));
+        for (id, pos) in [(ID, first), (other, second)] {
+            on_sleep_in_bed(&mut region, id, pos, false, None);
+            region
+                .players
+                .get_mut(&id)
+                .unwrap()
+                .sleep
+                .as_mut()
+                .unwrap()
+                .counter = 100;
+        }
+        assert!(counts_of(&region).should_skip(100));
+        stop_sleeping(&mut region, ID);
+        assert_eq!(region.players[&ID].sleep_timer(), 100);
+        assert!(region.players[&other].sleep.is_some());
+        assert!(!counts_of(&region).should_skip(100));
+        assert!(counts_of(&region).should_skip(50));
+        region.global.sleep_skip = true;
+        wake_from_skip(&mut region);
+        assert!(region.players[&other].sleep.is_none());
+        assert_eq!(region.players[&other].sleep_timer(), 100);
+    }
+
+    #[test]
+    fn bed_loss_and_damage_force_waking_but_sunrise_keeps_the_timer() {
+        use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+        let bed = BlockPos::new(8, 64, 8);
+        for cause in ["broken", "hurt", "sunrise"] {
+            let mut region = region_with_player();
+            on_sleep_in_bed(&mut region, ID, bed, false, None);
+            match cause {
+                "hurt" => {
+                    let hit = DamageSource::environment(DamageKind::Generic);
+                    assert!(!crate::player_hurt::hurt_player(
+                        &mut region,
+                        ID,
+                        hit,
+                        0.0,
+                        &mut None
+                    ));
+                    assert!(region.players[&ID].sleep.is_some());
+                    assert!(crate::player_hurt::hurt_player(
+                        &mut region,
+                        ID,
+                        hit,
+                        1.0,
+                        &mut None
+                    ));
+                }
+                "broken" => {
+                    region.chunks.set_block(bed, mc_bamboo_data::blocks::STONE);
+                    tick_sleep_counters(&mut region);
+                }
+                _ => {
+                    region.global.sky_darken = 0;
+                    tick_sleep_counters(&mut region);
+                }
+            }
+            assert!(region.players[&ID].sleep.is_none(), "{cause}");
+            assert_eq!(
+                region.players[&ID].sleep_timer(),
+                if cause == "sunrise" { 100 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn only_hits_that_enter_living_damage_wake_the_player() {
+        use crate::{gamerules::Stored, world_state::Difficulty};
+        use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+
+        let mut region = region_with_player();
+        let bed = BlockPos::new(8, 64, 8);
+        on_sleep_in_bed(&mut region, ID, bed, false, None);
+        let sleeping = region.players[&ID].position();
+        region.global.difficulty = Difficulty::Peaceful;
+        let rules = std::sync::Arc::make_mut(&mut region.global.rules);
+        rules.set_saved(gamerules::PVP, Stored::Bool(false));
+        rules.set_saved(gamerules::FIRE_DAMAGE, Stored::Bool(false));
+        for source in [
+            DamageSource::environment(DamageKind::InFire),
+            DamageSource::environment(DamageKind::Explosion),
+            DamageSource::player(ID.0, sleeping, false),
+        ] {
+            assert!(!crate::player_hurt::hurt_player(
+                &mut region,
+                ID,
+                source,
+                1.0,
+                &mut None
+            ));
+            assert!(region.players[&ID].sleep.is_some());
+            assert_eq!(region.players[&ID].position(), sleeping);
+        }
+
+        // 受伤冷却在 stopSleeping 之后判，这一下不扣血也会下床。
+        // Hurt cooldown is checked after stopSleeping, so this hit wakes without taking health.
+        let player = region.players.get_mut(&ID).unwrap();
+        player.health.damage_cooldown = 20;
+        player.health.last_hurt = 2.0;
+        let source = DamageSource::environment(DamageKind::Generic);
+        assert!(!crate::player_hurt::hurt_player(
+            &mut region,
+            ID,
+            source,
+            1.0,
+            &mut None
+        ));
+        assert!(region.players[&ID].sleep.is_none());
+        assert_eq!(region.players[&ID].health.health, 20.0);
+    }
+
+    #[test]
+    fn lethal_hit_drops_inventory_and_experience_at_the_bed_exit() {
+        use mc_bamboo_blocks::{
+            BlockState, Effect, World,
+            entity::{
+                KindPublic,
+                mob::{DamageKind, DamageSource},
+            },
+            state::{BED_PART, BedPart, OCCUPIED},
+        };
+        use mc_bamboo_data::{blocks, items};
+        use mc_bamboo_protocol::item::ItemStack;
+
+        let bed = BlockPos::new(63, 64, 8);
+        let exit = Vec3::new(64.5, 64.0, 8.5);
+        for driver in ["direct", "precise", "parallel"] {
+            let mut region = region_with_player();
+            for x in 61..=65 {
+                for z in 6..=10 {
+                    region
+                        .chunks
+                        .set_block(BlockPos::new(x, 63, z), blocks::STONE);
+                }
+            }
+            let state = BlockState(blocks::RED_BED).with(OCCUPIED, true);
+            region
+                .chunks
+                .set_block(bed, state.with(BED_PART, BedPart::Head).0);
+            region.chunks.set_block(
+                BlockPos::new(63, 64, 9),
+                state.with(BED_PART, BedPart::Foot).0,
+            );
+            on_sleep_in_bed(&mut region, ID, bed, false, None);
+            let player = region.players.get_mut(&ID).unwrap();
+            assert_eq!(player.position(), Vec3::new(63.5, 64.6875, 8.5));
+            player.inventory.slots[36] = ItemStack::new(items::STONE, 1);
+            player.experience.level = 1;
+            let source = DamageSource::environment(DamageKind::Generic);
+            match driver {
+                "direct" => assert!(crate::player_hurt::hurt_player(
+                    &mut region,
+                    ID,
+                    source,
+                    200.0,
+                    &mut None
+                )),
+                "precise" => {
+                    let (mut level, ticks) = region.entity_level();
+                    assert!(
+                        World::new(&mut level, ticks)
+                            .hurt_player_from_mob(ID.0, source, 200.0, None)
+                    );
+                }
+                _ => crate::interaction::send_effects(
+                    &mut region,
+                    None,
+                    &[Effect::HurtPlayer {
+                        target: ID.0,
+                        source,
+                        amount: 200.0,
+                    }],
+                ),
+            }
+            let player = &region.players[&ID];
+            assert!(player.dead && player.sleep.is_none(), "{driver}");
+            assert_eq!(
+                player.last_death_location,
+                Some((region.dim, BlockPos::new(64, 64, 8))),
+                "{driver}"
+            );
+            assert_eq!(player.position(), exit, "{driver}");
+            assert_eq!(
+                region
+                    .player_grid
+                    .near(exit.x, exit.z, 0.0)
+                    .collect::<Vec<_>>(),
+                [ID],
+                "{driver}"
+            );
+            assert!(
+                !BlockState(region.chunks.block(bed).unwrap()).get(OCCUPIED),
+                "{driver}"
+            );
+            let mut stacks = Vec::new();
+            let mut experience = 0;
+            for entity in region.entities.iter_public() {
+                match &entity.kind {
+                    KindPublic::Item { stack, .. } => stacks.push((stack.clone(), entity.position)),
+                    KindPublic::ExperienceOrb { value } => {
+                        assert_eq!(entity.position, exit, "{driver}");
+                        experience += value;
+                    }
+                    _ => {}
+                }
+            }
+            // `getEyeY` 将站姿眼高从 float 扩成 double，再减去 0.3F。
+            // The standing eye height is widened before subtracting 0.3F.
+            assert_eq!(
+                stacks,
+                [(
+                    ItemStack::new(items::STONE, 1),
+                    Vec3::new(64.5, 65.31999999284744, 8.5)
+                )],
+                "{driver}"
+            );
+            assert_eq!(experience, 7, "{driver}");
+        }
     }
 
     #[test]

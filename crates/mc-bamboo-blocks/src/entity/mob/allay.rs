@@ -607,12 +607,17 @@ fn entity_event_18(mob: &mut Mob) {
 }
 
 /// `Allay` 投掷时交给游戏层的命令（起点在眼高 - 0.2）。
-pub(super) fn throw_command(stack: ItemStack, position: Vec3, delta: Vec3) -> Command {
-    // `--break-self-test allay_throw_no_delay` 改坏：扔出的物品没有拾取延迟。
+pub(super) fn throw_command(
+    thrower: [u8; 16],
+    stack: ItemStack,
+    position: Vec3,
+    delta: Vec3,
+) -> Command {
     if oracle_tamper() == Tamper::ThrowNoDelay {
         return Command::DropItemWithDelta { stack, delta };
     }
     Command::ThrowItem {
+        thrower,
         stack,
         position,
         delta,

@@ -408,6 +408,7 @@ pub(crate) fn parallel_entity_ticks(
             ..
         } = &mut *region;
         let player_views = crate::player::player_views(&*players, &global.scoreboard);
+        let player_sleeps = crate::player::player_sleeps(players);
         let block_entity_shapes = crate::entity_view::block_entity_shapes(chunks, block_entities);
         // `pickup_before_entities` 已经跑过；把实体表切进「这一刻正在 tick」的状态。
         // 这里只用实体表，不需要完整的 `RegionLevel`：区块表接下来要借给只读视图。
@@ -471,6 +472,7 @@ pub(crate) fn parallel_entity_ticks(
             block_change_stamp: block_change_stamp.get(),
             world_border: global.world_border.clone(),
             players: player_views,
+            player_sleeps,
             scoreboard: &global.scoreboard,
             pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),
             raids: raid_views,
@@ -768,6 +770,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     }
                 }
             }
+            Effect::TakeItemEntity {
+                item,
+                taker,
+                amount,
+            } => {
+                crate::entity_tracking::broadcast_take(region, item, PlayerId(taker), amount);
+            }
             Effect::BoatBubbleEvent {
                 entity,
                 event,
@@ -983,6 +992,19 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     style,
                 );
             }
+            Effect::ResolveThrownPickup {
+                thrower,
+                ref stack,
+                entity: (uid, kind),
+            } => {
+                let payload = serde_json::json!({
+                    "item": crate::advancement_triggers::item_stack_json(stack),
+                    "entity": crate::advancement_triggers::descriptor_of(region, uid, kind),
+                });
+                region
+                    .remote_pickups
+                    .push((uuid::Uuid::from_bytes(thrower), payload));
+            }
             Effect::Advancement { player, ref event } => {
                 crate::advancement_triggers::record_block_event(region, player, event);
             }
@@ -1168,25 +1190,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::EnderPearlTeleport { target, position } => {
                 crate::ender_pearl::teleport(region, target, position);
             }
+            Effect::UpdateSleepingPlayerList => crate::sleep::update_sleeping_player_list(region),
             Effect::HurtPlayer {
                 target,
                 source,
                 amount,
             } => {
-                // 只有并行驱动走到这里：精确驱动在生物自己的 tick 里当场落地
-                // （`RegionLevel::hurt_player_now`）。并行驱动按实体顺序把意图收进
-                // effects 逐个走正式入口，算阶段已经按「打中」取过数（性能模式差异）。
-                let id = crate::inbound::PlayerId(target);
-                let mut parts = region.hurt_parts();
-                let outcome =
-                    crate::player_hurt::hurt_player_by_mob(&mut parts, id, source, amount);
-                let infested = std::mem::take(&mut parts.infested);
-                if let Some(drops) = outcome.death_drops {
-                    let (mut level, ticks) = region.block_level();
-                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-                    world.spawn_player_death_drops(&drops);
-                }
-                crate::player_trial_effects::spawn_silverfish(region, &infested);
+                crate::player_hurt::land_mob_hit(region, PlayerId(target), source, amount);
             }
             Effect::DestroyProgress {
                 breaker,

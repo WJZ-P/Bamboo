@@ -259,6 +259,13 @@ pub trait BlockSource: Sync {
         found
     }
 
+    /// 见 [`super::ctx::BlockView::player_sleep`]。默认醒着。
+    ///
+    /// See [`super::ctx::BlockView::player_sleep`]. Awake by default.
+    fn player_sleep(&self, _uid: super::EntityUid) -> super::ctx::PlayerSleep {
+        super::ctx::PlayerSleep::default()
+    }
+
     /// 一个实体（按 UUID 找它的计分板名字）所在的队伍，和
     /// [`PlayerView::team`](super::ctx::PlayerView::team) 用同一套下标。默认谁都不在队伍里。
     ///
@@ -619,6 +626,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn player_by_uid(&self, uid: super::EntityUid) -> Option<PlayerView> {
         self.0.player_by_uid(uid)
+    }
+
+    fn player_sleep(&self, uid: super::EntityUid) -> super::ctx::PlayerSleep {
+        self.0.player_sleep(uid)
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {

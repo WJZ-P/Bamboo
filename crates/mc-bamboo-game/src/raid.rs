@@ -1234,6 +1234,7 @@ mod tests {
         crate::interaction::run_random_ticks(region);
         crate::phantom_spawn::tick(region);
         crate::patrol_spawn::tick(region);
+        crate::village_spawn::tick(region);
         let mut effects = Vec::new();
         let mut port = crate::global_port::GlobalPort::Queued(&mut effects);
         crate::wandering_trader_spawn::tick(region, &mut port);

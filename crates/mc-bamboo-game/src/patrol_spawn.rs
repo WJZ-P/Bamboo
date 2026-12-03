@@ -19,6 +19,11 @@ use crate::region::Region;
 ///
 /// Run the custom spawners once.
 pub(crate) fn tick(region: &mut Region) {
+    // 官方只给主世界登记自定义刷怪器。
+    // Vanilla registers custom spawners for the overworld only.
+    if !crate::village_spawn::has_custom_spawners(region) {
+        return;
+    }
     let facts = PatrolFacts {
         // 官方只有在 `SPAWN_MOBS` 为真时才调 `tickCustomSpawners`，`spawnEnemies` 再是
         // `SPAWN_MONSTERS`。

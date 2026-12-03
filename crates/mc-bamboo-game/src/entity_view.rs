@@ -69,6 +69,11 @@ pub(crate) struct ReadOnlyWorld<'a> {
     /// This island's players, copied in join order at the start of the
     /// compute phase.
     pub(crate) players: Vec<PlayerView>,
+    /// 算阶段开始时拷下来的睡眠状态（`PlayerId` 升序，只列睡着或醒来计数没归零的）。
+    ///
+    /// Sleep states copied at the start of the compute phase, in `PlayerId` order,
+    /// listing only players asleep or with a running after-waking counter.
+    pub(crate) player_sleeps: Vec<(i32, mc_bamboo_blocks::entity::ctx::PlayerSleep)>,
     /// 算阶段开始时的方块变更版本戳（守卫者激光视线缓存的键之一）。
     ///
     /// The block-change stamp at the start of the compute phase.
@@ -290,6 +295,15 @@ impl BlockSource for ReadOnlyWorld<'_> {
             .map(|index| self.players[index])
     }
 
+    fn player_sleep(
+        &self,
+        uid: mc_bamboo_blocks::entity::EntityUid,
+    ) -> mc_bamboo_blocks::entity::ctx::PlayerSleep {
+        self.player_sleeps
+            .binary_search_by_key(&uid, |(id, _)| *id)
+            .map_or_else(|_| Default::default(), |index| self.player_sleeps[index].1)
+    }
+
     fn world_border(&self) -> WorldBorder {
         self.world_border.clone()
     }
@@ -479,6 +493,7 @@ mod tests {
                 container_open_counts: Vec::new(),
                 world_border: region.global.world_border.clone(),
                 players: Vec::new(),
+                player_sleeps: Vec::new(),
                 block_change_stamp: 0,
                 scoreboard: &region.global.scoreboard,
                 pvp: true,
@@ -550,6 +565,7 @@ mod tests {
                 container_open_counts: Vec::new(),
                 world_border: region.global.world_border.clone(),
                 players: Vec::new(),
+                player_sleeps: Vec::new(),
                 block_change_stamp: 0,
                 scoreboard: &region.global.scoreboard,
                 pvp: true,

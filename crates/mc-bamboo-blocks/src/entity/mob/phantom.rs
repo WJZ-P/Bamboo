@@ -11,7 +11,10 @@
 //! shared `#burn_in_daylight` path.
 
 use mc_bamboo_core::{BlockPos, Vec3, mth};
-use mc_bamboo_data::{entity_types, registries::attribute};
+use mc_bamboo_data::{
+    entity_types,
+    registries::{attribute, entity_type},
+};
 
 use super::{
     Mob, MobType,
@@ -230,7 +233,7 @@ impl PhantomGoal {
         &mut self,
         me: &mut Entity,
         mob: &mut Mob,
-        ctx: &dyn EntityCtx,
+        ctx: &mut dyn EntityCtx,
     ) -> bool {
         match self {
             Self::AttackPlayerTarget { .. } => can_attack_target(me, mob, ctx),
@@ -246,11 +249,15 @@ impl PhantomGoal {
                 }
                 if me.tick_count > *cat_search_tick {
                     *cat_search_tick = me.tick_count + 20;
-                    // 猫的 16 格搜索和 `cat.hiss()`：`EntityCtx` 只能替自己发声，
-                    // 没有让另一只实体发声的接口，整段先不做。
-                    // The 16-block cat search and `cat.hiss()` need another entity to
-                    // make a sound, which `EntityCtx` cannot express yet; skip it.
-                    *scared_of_cat = false;
+                    // `getEntitiesOfClass(Cat, bb.inflate(16), ENTITY_STILL_ALIVE)`，每只都
+                    // `hiss()`：猫自己的随机源取音高，交给落地按名单顺序去叫。
+                    // Every cat found hisses; the pitch comes from each cat's own random,
+                    // so the commit makes them hiss in list order.
+                    let cats = cats_nearby(me, ctx);
+                    *scared_of_cat = !cats.is_empty();
+                    if *scared_of_cat {
+                        ctx.emit(Command::CatHiss { cats }, me);
+                    }
                 }
                 !*scared_of_cat
             }
@@ -314,6 +321,26 @@ impl PhantomGoal {
             Self::AttackPlayerTarget { .. } => {}
         }
     }
+}
+
+/// `PhantomSweepAttackGoal` 的猫搜索：`getEntitiesOfClass(Cat.class, bb.inflate(16),
+/// ENTITY_STILL_ALIVE)`，按世界给出的顺序。
+///
+/// The cat search of `PhantomSweepAttackGoal`: `getEntitiesOfClass(Cat.class,
+/// bb.inflate(16), ENTITY_STILL_ALIVE)`, in the order the world lists them.
+fn cats_nearby(me: &Entity, ctx: &dyn EntityCtx) -> Vec<crate::entity::EntityUid> {
+    let mut cats = Vec::new();
+    let area = me.bounding_box().inflate(16.0, 16.0, 16.0);
+    ctx.for_each_other_of_types_in(area, &[entity_type::CAT], &mut |other| {
+        if let crate::entity::KindPublic::Mob(public) = &other.kind
+            && public.mob_type == MobType::Cat
+            && !other.removed
+            && public.is_alive()
+        {
+            cats.push(other.uid);
+        }
+    });
+    cats
 }
 
 /// `Phantom.getTarget()`：幻翼只会把玩家当目标；玩家不在了就是 `null`。

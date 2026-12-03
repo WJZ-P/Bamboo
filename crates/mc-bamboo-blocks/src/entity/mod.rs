@@ -216,6 +216,13 @@ pub struct GroundItem {
     ///
     /// `target`. Only this UUID can pick the item up.
     pub target: Option<[u8; 16]>,
+    /// `thrower`：玩家亲手扔出（`createItemStackToDrop(.., thrownFromHand)`）时记下的扔出者，
+    /// 生物捡起时 `onItemPickup` 按它触发 `THROWN_ITEM_PICKED_UP_BY_ENTITY`。
+    ///
+    /// `thrower`: who threw it by hand (`createItemStackToDrop(.., thrownFromHand)`); a mob
+    /// picking it up runs `onItemPickup`, which awards `THROWN_ITEM_PICKED_UP_BY_ENTITY` to
+    /// this player.
+    pub thrower: Option<[u8; 16]>,
     /// 血量归零：下一处带上下文的驱动要跑 `ItemStack.onDestroyed` 再丢弃。
     ///
     /// Fatal damage: the next driver with a context runs `ItemStack.onDestroyed`.

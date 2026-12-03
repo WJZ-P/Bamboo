@@ -6,10 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use mc_bamboo_blocks::{
-    PlayerHurtNow,
-    entity::{EntityPublic, EntityUid, ctx::PlayerView, mob::DamageSource},
-};
+use mc_bamboo_blocks::entity::{EntityUid, ctx::PlayerView, mob::DamageSource};
 use mc_bamboo_core::{Hand, Vec3};
 use mc_bamboo_protocol::{
     item::ItemStack,
@@ -105,24 +102,15 @@ impl ReplayPlayers {
             .collect()
     }
 
-    /// 生物打一名玩家。`attacker` 是打人的生物这一刻的公开数据。`level_random` 是对拍
-    /// 假世界的 `level.random`：盔甲和盾牌的耐久附魔、盾牌的音高从它取数。
-    ///
-    /// A mob hits a player. `attacker` is the mob's public data this tick; `level_random`
-    /// is the oracle world's `level.random`, which armour and shield durability
-    /// enchantments and the shield's pitches draw from.
-    pub fn hurt(
-        &mut self,
-        target: EntityUid,
-        source: DamageSource,
-        amount: f32,
-        attacker: Option<&EntityPublic>,
-        level_random: &mc_bamboo_blocks::LevelRandom,
-    ) -> PlayerHurtNow {
-        let mut parts = self.region.hurt_parts();
-        parts.attacker = attacker;
-        parts.level_random = level_random;
-        crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount)
+    /// 向对拍世界借出正式的受伤入口，盔甲和盾牌使用外层世界的随机源。
+    /// Lend the production damage hooks to the replay world, sharing its random source for armour and shields.
+    pub fn damage_level<'a>(
+        &'a mut self,
+        level_random: &'a mc_bamboo_blocks::LevelRandom,
+    ) -> impl mc_bamboo_blocks::Level + 'a {
+        let (mut level, _) = self.region.entity_level();
+        level.random = level_random;
+        level
     }
 
     /// 山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`），返回挡下的量。

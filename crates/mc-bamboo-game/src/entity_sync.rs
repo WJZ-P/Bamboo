@@ -474,9 +474,13 @@ fn pairing_frames(player: &Player) -> Vec<u8> {
         head_yaw: sync.last_head,
         data: 0,
     }));
+    let mut metadata = sync.sent_metadata.changes_since(&Metadata::DEFAULT);
+    if let Some(bed) = player.sleep {
+        metadata.push(EntityData::SleepingPos(Some(bed.pos)));
+    }
     frames.extend(encode_frames(&SetEntityData {
         entity_id: player.id.0,
-        items: &sync.sent_metadata.changes_since(&Metadata::DEFAULT),
+        items: &metadata,
     }));
     let equipment = worn_equipment(player);
     if let Some(packet) = SetEquipment::new(player.id.0, &equipment) {
