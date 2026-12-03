@@ -506,6 +506,11 @@ public final class MobOracle {
             if (only == null || only.startsWith("copper_golem")) {
                 cases += playCopperGolem(official, out, only);
             }
+            for (String name : List.of("golem_pattern_snow", "golem_pattern_snow_incomplete", "golem_pattern_iron", "golem_pattern_iron_obstructed")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playGolemPattern(official, out, name);
+                cases++;
+            }
             for (String name : List.of("golem_iron_idle", "golem_iron_attack", "golem_iron_repair",
                     "golem_iron_death", "golem_iron_player_created", "golem_snow_idle",
                     "golem_snow_no_grief", "golem_snow_shear", "golem_snow_wet",
@@ -24878,6 +24883,51 @@ public final class MobOracle {
                     .append(',').append(spawned.getId()).append(']');
         }
         return out.append(']').toString();
+    }
+
+    private static void playGolemPattern(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.spawned = new ArrayList<>();
+        level.levelEvents = new ArrayList<>();
+        level.nextId = FIRST_ID;
+        BlockPos foot = new BlockPos(0, 64, 0);
+        BlockPos middle = foot.above();
+        BlockPos head = middle.above();
+        boolean iron = name.contains("_iron");
+        boolean obstructed = name.endsWith("_obstructed");
+        boolean missing = name.endsWith("_incomplete");
+        Block material = iron ? Blocks.IRON_BLOCK : Blocks.SNOW_BLOCK;
+        BlockPos[] cells = {foot, middle, middle.west(), middle.east(), foot.west(), head};
+        Block[] blocks = {material, missing ? Blocks.AIR : material, iron ? material : Blocks.AIR,
+                iron ? material : Blocks.AIR, obstructed ? Blocks.STONE : Blocks.AIR, Blocks.CARVED_PUMPKIN};
+        List<List<Long>> frames = new ArrayList<>();
+        for (int tick = 0; tick <= cells.length + 1; tick++) {
+            level.gameTime = START_TIME + tick;
+            if (tick > 0 && tick <= cells.length) {
+                int i = tick - 1;
+                BlockState state = blocks[i].defaultBlockState();
+                BlockState old = level.getBlockState(cells[i]);
+                level.setBlock(cells[i], state, 3);
+                if (blocks[i] == Blocks.CARVED_PUMPKIN) state.onPlace(level, cells[i], old, false);
+            }
+            List<Long> frame = new ArrayList<>();
+            for (BlockPos cell : cells) frame.add((long) Block.getId(level.getBlockState(cell)));
+            frame.add((long) level.spawned.size());
+            for (Entity entity : level.spawned) {
+                frame.add((long) BuiltInRegistries.ENTITY_TYPE.getId(entity.getType()));
+                frame.add(Double.doubleToRawLongBits(entity.getX()));
+                frame.add(Double.doubleToRawLongBits(entity.getY()));
+                frame.add(Double.doubleToRawLongBits(entity.getZ()));
+                frame.add(entity instanceof net.minecraft.world.entity.animal.golem.IronGolem golem
+                        && golem.isPlayerCreated() ? 1L : 0L);
+                frame.add(entity instanceof net.minecraft.world.entity.animal.golem.SnowGolem golem
+                        && golem.hasPumpkin() ? 1L : 0L);
+            }
+            int count = tick >= cells.length && !missing && !obstructed ? 1 : 0;
+            if (level.spawned.size() != count) throw new IllegalStateException(name + " tick " + tick);
+            frames.add(frame);
+        }
+        out.write("{\"type\":\"golemPattern\",\"name\":" + jsonString(name) + ",\"frames\":" + frames + "}\n");
     }
 
     private static void playGolem(Official official, Writer out, String name) throws Exception {
