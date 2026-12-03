@@ -580,8 +580,7 @@ pub(crate) fn has_work(global: &Global) -> bool {
 pub(crate) fn tick(global: &mut Global, region: &mut Region) {
     if let std::ops::ControlFlow::Break(outcome) = global.packs.poll() {
         if let Some(source) = outcome {
-            let failure = feedback::fail("commands.reload.failure");
-            source.enter(|| feedback::report(region, source.id, "reload", &failure));
+            source.enter(|| feedback::reload_failed(region, source.id));
         } else {
             // 官方 `PlayerList.reloadResources`：换代后每名玩家重收配方同步表和初始配方书。
             // 函数阶段借着整个世界，`region` 里是全部玩家。
