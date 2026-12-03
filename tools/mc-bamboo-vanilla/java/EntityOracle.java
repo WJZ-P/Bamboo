@@ -2210,7 +2210,7 @@ public final class EntityOracle {
         for (int i = 0; i < scene.active.size(); i++) {
             Entity entity = scene.active.get(i);
             long seed = scene.level.entitySeed(scene.level.firstId + i);
-            setRandom(entity, seed);
+            seedIdentity(entity, seed);
             RandomSource random = entity.getRandom();
             random.nextFloat();
             entity.setYRot(random.nextFloat() * 360.0F);
@@ -2674,7 +2674,7 @@ public final class EntityOracle {
         level.blocks.putAll(spec.blocks);
         var cart = new net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock(
                 EntityTypes.COMMAND_BLOCK_MINECART, level);
-        cart.setUUID(new UUID(0x0000_BAAB_0000_0000L, FIRST_ITEM_ID));
+        seedIdentity(cart, RandomSource.create(ENTITY_RANDOM_SEED).nextLong());
         String command = "/say carts can speak";
         cart.getCommandBlock().setCommand(command);
         cart.getCommandBlock().setLastOutput(Component.literal("previous"));
@@ -2808,7 +2808,7 @@ public final class EntityOracle {
             stack.getItem().useOn(new NamedMinecartContext(level, stack, hit));
             entity = level.fresh.getFirst();
         }
-        entity.setUUID(new UUID(0x0000_BAAB_0000_0000L, FIRST_ITEM_ID));
+        seedIdentity(entity, RandomSource.create(ENTITY_RANDOM_SEED).nextLong());
         var menu = (net.minecraft.world.MenuProvider) entity;
         var componentCodec = net.minecraft.network.chat.ComponentSerialization.CODEC;
         var ops = net.minecraft.nbt.NbtOps.INSTANCE;
@@ -3124,7 +3124,7 @@ public final class EntityOracle {
         level.addFreshEntity(second);
         for (AbstractBoat boat : new AbstractBoat[] {first, second}) {
             boat.setPos(0.5, 64.0, 0.5);
-            boat.setUUID(net.minecraft.core.UUIDUtil.uuidFromIntArray(new int[] {47787, 0, 0, boat.getId()}));
+            seedIdentity(boat, level.entitySeed(boat.getId()));
         }
         ((AbstractChestBoat) first).setItem(0, new ItemStack(Items.DIAMOND, 3));
         ((AbstractChestBoat) second).setItem(0, new ItemStack(Items.BREAD, 5));
@@ -3212,10 +3212,8 @@ public final class EntityOracle {
                 .get(stack.getItem()).dispense(source, stack);
         Entity boat = level.fresh.getFirst();
         // 船的实体种子从 Bamboo 的种子源取；存档里的 UUID 按 Bamboo 的实体 ID 规则固定。
-        // The entity random comes from Bamboo's seed source; the saved UUID follows
-        // Bamboo's entity-id rule.
-        set(Entity.class, boat, "random", RandomSource.create(level.entitySeed(FIRST_ITEM_ID)));
-        boat.setUUID(new UUID(0x0000_BAAB_0000_0000L, FIRST_ITEM_ID));
+        // The entity random comes from Bamboo's seed source; the UUID is the first draw from the entity random source.
+        seedIdentity(boat, level.entitySeed(FIRST_ITEM_ID));
         var reporter = net.minecraft.util.ProblemReporter.DISCARDING;
         var saved = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
         boat.save(saved);
@@ -3381,7 +3379,7 @@ public final class EntityOracle {
             // 构造函数先用了未设种子的随机源。换成和 Bamboo 一样从种子源取的种子之后，把朝向和速度重新取一遍。
             // The constructor drew from an unseeded random. Reseed like Bamboo, then redraw facing and velocity.
             long seed = level.entitySeed(item.getId());
-            setRandom(item, seed);
+            seedIdentity(item, seed);
             RandomSource random = item.getRandom();
             random.nextFloat();
             item.setYRot(random.nextFloat() * 360.0F);
@@ -3485,7 +3483,7 @@ public final class EntityOracle {
                     // `RandomSource.create()` uses a fresh seed every run. Reseed from the
                     // seed source as Bamboo does, then replay the facing and velocity draws.
                     long seed = level.entitySeed(item.getId());
-                    setRandom(item, seed);
+                    seedIdentity(item, seed);
                     RandomSource random = item.getRandom();
                     random.nextFloat();
                     item.setYRot(random.nextFloat() * 360.0F);
@@ -3748,6 +3746,11 @@ public final class EntityOracle {
      *
      * Replace the entity's own random source with a fixed seed. The field is final, so plain reflection does not stick.
      */
+    private static void seedIdentity(Entity entity, long seed) {
+        setRandom(entity, seed);
+        entity.setUUID(net.minecraft.util.Mth.createInsecureUUID(entity.getRandom()));
+    }
+
     private static void setRandom(Entity entity, long seed) {
         try {
             Field field = Entity.class.getDeclaredField("random");
