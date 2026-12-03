@@ -307,10 +307,9 @@ struct Entry {
     ///
     /// `None` is a tombstone: the player left.
     beacon: Option<Beacon>,
-    /// 变成墓碑的主控刻。
-    ///
-    /// The master tick the entry became a tombstone.
-    gone_at: u64,
+    /// 活条目是登记次序，墓碑是离开的主控刻。
+    /// Registration order while live, or the departure tick for a tombstone.
+    registered_or_gone: u64,
 }
 
 /// 全服的发射方表（官方每个 `ServerLevel` 一份 `ServerWaypointManager`；这里一张表，
@@ -329,11 +328,46 @@ pub(crate) struct WaypointBoard {
     ///
     /// Sorted by player id.
     entries: Vec<Entry>,
+    registrations: u64,
+    sizes: [usize; DimId::COUNT],
+    capacity: [usize; DimId::COUNT],
 }
 
 impl WaypointBoard {
     fn find(&self, id: i32) -> Result<usize, usize> {
         self.entries.binary_search_by_key(&id, |entry| entry.id)
+    }
+
+    fn next_registration(&mut self, dim: DimId) -> u64 {
+        let size = &mut self.sizes[dim.index()];
+        *size += 1;
+        let capacity = &mut self.capacity[dim.index()];
+        *capacity = (*capacity).max(16);
+        if *size > *capacity - *capacity / 4 {
+            *capacity *= 2;
+        }
+        self.registrations += 1;
+        self.registrations
+    }
+
+    fn reorder(&mut self, id: i32) {
+        if let Ok(index) = self.find(id) {
+            self.registrations += 1;
+            self.entries[index].registered_or_gone = self.registrations;
+        }
+    }
+
+    fn list_key(&self, dim: DimId, id: i32, count: usize) -> (usize, u64) {
+        let cap = self.capacity[dim.index()]
+            .max(16)
+            .max((count + count.div_ceil(3)).next_power_of_two());
+        let hash = id as u32;
+        let bucket = ((hash ^ (hash >> 16)) as usize) & (cap - 1);
+        let order = self
+            .find(id)
+            .ok()
+            .map_or(u64::MAX, |i| self.entries[i].registered_or_gone);
+        (bucket, order)
     }
 
     /// 主控收下一个岛的报告（交回时）。`now` 是主控刻，用来清旧墓碑。
@@ -356,7 +390,19 @@ impl WaypointBoard {
         }
         for report in reports {
             let version = self.stamp;
-            match self.find(report.id) {
+            let found = self.find(report.id);
+            let previous = found.ok().and_then(|i| self.entries[i].beacon.as_ref());
+            let level = |b: &Beacon| b.transmitting.then_some(b.dim);
+            let old = previous.and_then(level);
+            let new = report.beacon.as_ref().and_then(level);
+            let mut registered = None;
+            if old != new {
+                if let Some(dim) = old {
+                    self.sizes[dim.index()] -= 1;
+                }
+                registered = new.map(|dim| self.next_registration(dim));
+            }
+            match found {
                 Ok(index) => {
                     let entry = &mut self.entries[index];
                     if report.loud || entry.beacon.is_none() {
@@ -364,7 +410,9 @@ impl WaypointBoard {
                     }
                     entry.beacon = report.beacon;
                     if entry.beacon.is_none() {
-                        entry.gone_at = now;
+                        entry.registered_or_gone = now;
+                    } else if let Some(order) = registered {
+                        entry.registered_or_gone = order;
                     }
                 }
                 Err(index) => self.entries.insert(
@@ -373,7 +421,7 @@ impl WaypointBoard {
                         id: report.id,
                         version,
                         beacon: report.beacon,
-                        gone_at: 0,
+                        registered_or_gone: registered.unwrap_or(now),
                     },
                 ),
             }
@@ -392,15 +440,19 @@ impl WaypointBoard {
             self.stamp += 1;
             let entry = &mut self.entries[index];
             entry.version = self.stamp;
-            entry.beacon = None;
-            entry.gone_at = now;
+            if let Some(beacon) = entry.beacon.take()
+                && beacon.transmitting
+            {
+                self.sizes[beacon.dim.index()] -= 1;
+            }
+            entry.registered_or_gone = now;
         }
         self.purge(now);
     }
 
     fn purge(&mut self, now: u64) {
         self.entries.retain(|entry| {
-            entry.beacon.is_some() || now.saturating_sub(entry.gone_at) < TOMBSTONE_TICKS
+            entry.beacon.is_some() || now.saturating_sub(entry.registered_or_gone) < TOMBSTONE_TICKS
         });
     }
 
@@ -867,6 +919,14 @@ pub(crate) fn transmitters(
             list.push((Entity::World(uid), row.public.position, mob_icon(mob).color));
         }
     }
+    let count = list.len();
+    list.sort_by_key(|(target, _, _)| {
+        let id = match target {
+            Entity::Player(id) => id.0,
+            Entity::World(uid) => *uid,
+        };
+        region.global.waypoints.list_key(region.dim, id, count)
+    });
     list
 }
 
@@ -948,6 +1008,7 @@ pub(crate) fn modify(
         beacon: Some(beacon.clone()),
         loud: true,
     }]);
+    global.waypoint_board_mut().reorder(uid);
     let snapshot = global.waypoint_board();
     for dim in DimId::ALL {
         if let Some(region) = world.region_mut(dim) {

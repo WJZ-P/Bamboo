@@ -48,7 +48,8 @@ final class WaypointCommandCases {
                 "waypoint modify @s color hex -00000",
                 "waypoint modify @e[type=cow,sort=nearest,limit=1] color hex 09f",
                 "waypoint list", "team add pins", "team modify pins prefix \"[\"",
-                "team join pins @e[type=cow]", "waypoint list")) {
+                "team join pins @e[type=cow]", "waypoint list",
+                "waypoint modify @s color red", "waypoint list")) {
             listener.capture.clear();
             List<com.google.gson.JsonElement> feedback = new ArrayList<>();
             Integer[] result = {null};

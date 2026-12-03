@@ -645,7 +645,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     .iter()
                     .map(|v| v["line"].as_str().ok_or("missing command"))
                     .collect::<Result<_, _>>()?;
-                if lines.len() != 19 {
+                if lines.len() != 21 {
                     return Err("missing waypoint commands".to_owned());
                 }
                 let ours = mc_bamboo_game::command::replay_waypoints(&lines);

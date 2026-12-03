@@ -1012,6 +1012,11 @@ impl Global {
         Arc::clone(&self.waypoints)
     }
 
+    /// 命令内立即修改已有的路标板。 / Mutate the existing board during a command.
+    pub(crate) fn waypoint_board_mut(&mut self) -> &mut crate::waypoints::WaypointBoard {
+        Arc::make_mut(&mut self.waypoints)
+    }
+
     /// 并进一个岛交回的定位栏报告。
     ///
     /// Fold in the locator bar report an island handed back.
