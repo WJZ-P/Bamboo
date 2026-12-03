@@ -538,6 +538,36 @@ pub struct ClockState {
     pub rate: f32,
 }
 
+/// 当前每秒刻数和冻结标记。
+/// The current tick rate and frozen flag.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TickingState {
+    pub rate: f32,
+    pub frozen: bool,
+}
+
+impl ClientboundPacket for TickingState {
+    const ID: i32 = clientbound::TICKING_STATE;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.rate.to_be_bytes());
+        out.push(u8::from(self.frozen));
+    }
+}
+
+/// 冻结期间还要执行多少刻。
+/// Remaining ticks to run while frozen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickingStep(pub i32);
+
+impl ClientboundPacket for TickingStep {
+    const ID: i32 = clientbound::TICKING_STEP;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.0);
+    }
+}
+
 /// 同步时间。26.x 起包里带一张「时钟 → 状态」的表；官方登录时发全部时钟，
 /// `/time` 只发被改的那一个，每 20 刻的周期同步发空表（只带 `gameTime`）。
 ///
@@ -1099,6 +1129,14 @@ mod tests {
 
     #[test]
     fn level_chunks_load_start_matches_official_bytes() {
+        assert_eq!(
+            frame(&TickingState {
+                rate: 20.0,
+                frozen: true
+            }),
+            hex("07 82 01 41 a0 00 00 01")
+        );
+        assert_eq!(frame(&TickingStep(300)), hex("04 83 01 ac 02"));
         assert_eq!(frame(&LevelChunksLoadStart), hex("06 27 0d 00 00 00 00"));
     }
 
