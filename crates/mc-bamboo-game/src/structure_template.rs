@@ -660,6 +660,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn place_template_uses_the_saved_world_copy_after_restart() {
+        let generated = std::env::temp_dir().join(format!("structure-{}", uuid::Uuid::new_v4()));
+        let id = "minecraft:village/plains/houses/plains_small_house_1";
+        let pos = BlockPos::new(1, 64, 2);
+        let mut scene = crate::command::test_support::Scene::new(&[("Builder", 2)]);
+        scene.region.chunks.set_block(pos, blocks::GOLD_BLOCK);
+        let captured = fill_from_world(&scene.region, pos, [1, 1, 1], false).unwrap();
+        {
+            let manager = Templates::new(Some(generated.clone()), Index::default());
+            assert!(manager.save(id, captured, "Builder".into(), Some(scene.id(0))));
+        }
+        let index = Index::scan(Some(&generated), &ResourceManager::default());
+        std::fs::remove_dir_all(&generated).unwrap();
+        let manager = Templates::new(Some(generated), index);
+        assert_eq!(manager.get(id).unwrap().author(), "?");
+        scene.region.global.templates = Arc::new(manager);
+        let (_, result) = scene.run(&format!("place template {id} 8 64 8"));
+        assert_eq!(result, Some(1));
+        assert_eq!(
+            scene.region.chunks.block(BlockPos::new(8, 64, 8)),
+            Some(blocks::GOLD_BLOCK)
+        );
+    }
+
+    #[test]
     fn template_paths_follow_the_portable_rules() {
         let root = Path::new("/w/generated");
         assert_eq!(
