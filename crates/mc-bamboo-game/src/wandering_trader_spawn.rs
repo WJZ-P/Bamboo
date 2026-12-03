@@ -30,6 +30,11 @@ use crate::{
 ///
 /// Run the wandering-trader spawner once and publish the saved timer and effects.
 pub(crate) fn tick(region: &mut Region, port: &mut GlobalPort<'_>) {
+    // 官方只给主世界登记自定义刷怪器。
+    // Vanilla registers custom spawners for the overworld only.
+    if !crate::village_spawn::has_custom_spawners(region) {
+        return;
+    }
     let enabled = region.global.rules.bool(SPAWN_WANDERING_TRADERS);
     // `getRandomPlayer` 的 `isAlive()` 过滤：只把活着的玩家交给刷新器，
     // `nextInt(players.size())` 的世界随机源取数由方块层在 `spawn` 里做。

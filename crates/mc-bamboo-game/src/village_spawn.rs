@@ -21,12 +21,22 @@ use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::region::Region;
 
+/// 这个岛的维度有没有自定义刷怪器：官方 `MinecraftServer.createLevels` 只给主世界登记
+/// 幻翼、巡逻队、刷猫、围城、流浪商人五个，下界和末地是空表。
+///
+/// Whether this island's dimension has custom spawners: vanilla
+/// `MinecraftServer.createLevels` registers phantoms, patrols, cats, the siege and the
+/// wandering trader for the overworld only; the Nether and the End get an empty list.
+pub(crate) fn has_custom_spawners(region: &Region) -> bool {
+    region.facts.dim == DimId::Overworld
+}
+
 /// 先跑 `CatSpawner`，再跑 `VillageSiege`。
 ///
 /// Run `CatSpawner`, then `VillageSiege`.
 pub(crate) fn tick(region: &mut Region) {
     let rules = region.global.block_rules;
-    if region.facts.dim != DimId::Overworld || !rules.spawn_mobs {
+    if !has_custom_spawners(region) || !rules.spawn_mobs {
         return;
     }
     let spawn_enemies = rules.spawn_mobs && rules.spawn_monsters;
@@ -60,4 +70,44 @@ pub(crate) fn tick(region: &mut Region) {
     region.cat_spawner = cats;
     region.village_siege = siege;
     crate::interaction::send_effects(region, None, &effects);
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::dimension::{DimId, DimensionFacts};
+
+    use crate::{global_port::GlobalPort, region::Region};
+
+    /// 五个自定义刷怪器各跑一刻；返回它们跑完后的计时状态。
+    fn run_all(region: &mut Region) -> (i32, i32, i32, i32) {
+        crate::phantom_spawn::tick(region);
+        crate::patrol_spawn::tick(region);
+        super::tick(region);
+        let mut effects = Vec::new();
+        let mut port = GlobalPort::Queued(&mut effects);
+        crate::wandering_trader_spawn::tick(region, &mut port);
+        (
+            region.phantom_spawner.next_tick,
+            region.patrol_spawner.next_tick,
+            region.cat_spawner.next_tick,
+            region.wandering_trader_spawner.tick_delay,
+        )
+    }
+
+    #[test]
+    fn only_the_overworld_runs_custom_spawners() {
+        let mut overworld = Region::new(10, 20, false);
+        let before = (
+            overworld.phantom_spawner.next_tick,
+            overworld.patrol_spawner.next_tick,
+            overworld.cat_spawner.next_tick,
+            overworld.wandering_trader_spawner.tick_delay,
+        );
+        assert_ne!(run_all(&mut overworld), before);
+        for dim in [DimId::Nether, DimId::End] {
+            let mut region = Region::new(10, 20, false);
+            region.facts = DimensionFacts::of(dim);
+            assert_eq!(run_all(&mut region), before, "{dim:?}");
+        }
+    }
 }
