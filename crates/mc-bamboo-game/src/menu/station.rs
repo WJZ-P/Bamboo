@@ -3776,6 +3776,31 @@ pub(crate) fn click_menu_with_maps(
     region.menus.insert(id, menu);
 }
 
+/// 命令写入 2×2 合成格时，和点菜单一样立即重算并同步结果。
+/// Recompute and send the personal crafting result when a command writes an input slot.
+pub(crate) fn set_crafting_input(
+    region: &mut Region,
+    id: PlayerId,
+    slot: usize,
+    stack: ItemStack,
+) -> bool {
+    let limited = limited_for(region, id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
+    player.inventory.slots[slot] = stack;
+    let mut station = Station::from_player(player);
+    station.set_limited(limited.as_ref());
+    station.refresh_craft();
+    player.inventory.slots[0] = std::mem::take(&mut station.slots[0]);
+    crate::inventory::send_slot(player, &mut region.links, 0);
+    mark_inventory_slot(player, slot);
+    if !region.menus.contains_key(&id) {
+        crate::inventory::send_slot(player, &mut region.links, slot);
+    }
+    true
+}
+
 pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPacket) {
     if spectator(region, id) {
         let packets = {

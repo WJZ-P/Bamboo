@@ -502,11 +502,14 @@ fn set_player_slot(
             }
             return true;
         }
-        // `TransientCraftingContainer.setItem` + `slotsChanged`。2×2 的合成结果要到下一次
-        // 点击才重算，见 README 已知限制。
-        // `TransientCraftingContainer.setItem` + `slotsChanged`. The 2×2 result is
-        // recomputed on the next click only; see the README's known limitations.
-        500..504 => 1 + (id - 500) as usize,
+        500..504 => {
+            return crate::menu::station::set_crafting_input(
+                region,
+                player_id,
+                1 + (id - 500) as usize,
+                stack,
+            );
+        }
         _ => {
             let Some(slot) = equipment_slot_of_id(id) else {
                 return false;

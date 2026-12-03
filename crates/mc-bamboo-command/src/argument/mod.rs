@@ -727,26 +727,25 @@ fn parse_loot_predicate(reader: &mut StringReader) -> Result<Value, ParseError> 
     parse_resource_or_inline(reader, "minecraft:predicate")
 }
 
-/// 官方 `ResourceOrIdArgument.parse`：先试标识符，查不到就报 `no_such_element`（Bamboo 没有
-/// 数据包注册表，官方也不内置这几种条目）；不是标识符时读一个内联的 SNBT 值，执行时再解码。
-///
-/// Official `ResourceOrIdArgument.parse`: an identifier first, failing with
-/// `no_such_element` (Bamboo has no data-pack registry for these and vanilla ships no
-/// built-in entries); otherwise one inline SNBT value, decoded when the command runs.
+/// 先查标识符，找不到的名字在标识符末尾报错；其余输入读作内联 SNBT。
+/// Resolve identifiers first, reporting missing entries at the end of the identifier; otherwise read inline SNBT.
 fn parse_resource_or_inline(
     reader: &mut StringReader,
     registry: &'static str,
 ) -> Result<Value, ParseError> {
     let start = reader.cursor();
     if let Ok(id) = Identifier::read_non_empty(reader) {
+        let name = id.to_registry_name();
+        if registry == "minecraft:item_modifier"
+            && mc_bamboo_loot::overlay::item_modifier(&name).is_some()
+        {
+            return Ok(Value::String(name));
+        }
         // 错误位置在标识符后面（官方 `createWithContext(reader)`）。
         // The error position is after the identifier (official `createWithContext(reader)`).
         return Err(ParseError::with_args(
             "argument.resource_or_id.no_such_element",
-            [
-                ErrorArg::Text(id.to_registry_name()),
-                ErrorArg::Text(registry.to_owned()),
-            ],
+            [ErrorArg::Text(name), ErrorArg::Text(registry.to_owned())],
         ));
     }
     reader.set_cursor(start);

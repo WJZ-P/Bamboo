@@ -20,6 +20,8 @@
 //! slot fails with "no such slot", no successful write with "target failed"; the result is the
 //! number of slots written.
 
+use std::sync::Arc;
+
 use mc_bamboo_command::{ParsedCommand, SlotSourceInput, Value};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_loot::{LootContext, LootFunction, LootParams, LootStack, Position};
@@ -199,7 +201,7 @@ fn set_command(
     let source = accessor(region, id, parsed, "source")?;
     let source_slots = slot_source(parsed, "sourceSlots")?;
     let modifier = modifier(parsed)?;
-    let items = get_items(region, id, &source, source_slots, modifier.as_ref())?;
+    let items = get_items(region, id, &source, source_slots, modifier.as_deref())?;
     set_items(region, id, &target, slots, distributor, &items, None)
 }
 
@@ -290,14 +292,21 @@ fn slot_source<'a>(
 /// 内联修饰器解码成战利品函数（`LootItemFunctions.DIRECT_CODEC`）。
 ///
 /// Decode the inline modifier into a loot function (`LootItemFunctions.DIRECT_CODEC`).
-fn modifier(parsed: &ParsedCommand) -> Result<Option<LootFunction>, CommandFail> {
-    let Some(Value::Nbt(tag)) = parsed.get("modifier") else {
-        return Ok(None);
-    };
-    let json = predicate_view::tag_to_json(tag, None);
-    LootFunction::parse(&json)
-        .map(Some)
-        .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))
+fn modifier(parsed: &ParsedCommand) -> Result<Option<Arc<LootFunction>>, CommandFail> {
+    match parsed.get("modifier") {
+        Some(Value::String(name)) => mc_bamboo_loot::overlay::item_modifier(name)
+            .map(Some)
+            .ok_or_else(|| {
+                fail_with(
+                    "argument.resource_or_id.no_such_element",
+                    [name.as_str().into(), "minecraft:item_modifier".into()],
+                )
+            }),
+        Some(Value::Nbt(tag)) => LootFunction::parse(&predicate_view::tag_to_json(tag, None))
+            .map(|modifier| Some(Arc::new(modifier)))
+            .map_err(|_| fail("argument.resource_or_id.failed_to_parse")),
+        _ => Ok(None),
+    }
 }
 
 /// `SlotProvider.getSlotsFromRange`：槽位来源里这个方块容器有的槽，顺序和重复照旧，带上
@@ -748,6 +757,18 @@ mod tests {
         let (_, result) = scene.run("item replace entity @s armor.head with stone");
         assert_eq!(result, Some(1));
         assert_eq!(slot(&scene, 103).item, items::STONE);
+    }
+
+    #[test]
+    fn writing_a_personal_crafting_input_refreshes_the_result() {
+        let mut scene = scene();
+        scene.run("item replace entity @s player.crafting.0 with oak_log");
+        assert_eq!(
+            scene.region.players[&scene.id(0)].inventory.slots[0],
+            ItemStack::new(items::OAK_PLANKS, 4)
+        );
+        scene.run("item replace entity @s player.crafting.0 with air");
+        assert!(scene.region.players[&scene.id(0)].inventory.slots[0].is_empty());
     }
 
     #[test]
