@@ -1124,6 +1124,25 @@ impl Report {
                 }
                 ticks.set_time(1000 + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
+                if tick == 19 && case.name.starts_with("skeleton_reequip_") {
+                    world.run_on_mob(case.first_id, |me, mob, ctx| {
+                        let slot = match case.name.as_str() {
+                            "skeleton_reequip_bow" => EquipmentSlot::MainHand,
+                            "skeleton_reequip_head" => EquipmentSlot::Head,
+                            _ => {
+                                mob.equipment.edit(EquipmentSlot::MainHand, |bow| {
+                                    mc_bamboo_blocks::durability::set_damage_value(bow, 1);
+                                });
+                                return;
+                            }
+                        };
+                        let stack = mob.equipment.get(slot).clone();
+                        mob.equipment.set(slot, stack);
+                        if self.break_test.as_deref() != Some("skeleton_reequip") {
+                            mob.on_item_slot_set(me, ctx);
+                        }
+                    });
+                }
                 if case.shears() && (tick == 3 || tick == 6) {
                     let ours = shear_shooter(&mut world, case);
                     self.check_shearing(&case.name, tick, expected.shearing.as_ref(), &ours);
@@ -1386,7 +1405,13 @@ impl Report {
                 })
                 .collect();
             embeds += arrows.iter().filter(|arrow| arrow.ground).count();
-            let label = format!("{} tick {tick}", case.name);
+            let label = if self.break_test.as_deref() == Some("skeleton_reequip")
+                && case.name.starts_with("skeleton_reequip_")
+            {
+                format!("skeleton_reequip: {} tick {tick}", case.name)
+            } else {
+                format!("{} tick {tick}", case.name)
+            };
             self.check_arrow_frames(&label, &expected.arrows, &arrows);
             if let Some(expected_effects) = &expected.extinguished
                 && *expected_effects != extinguished

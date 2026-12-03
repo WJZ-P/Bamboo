@@ -542,6 +542,24 @@ fn set_player_slot(
 }
 
 fn set_world_slot(region: &mut Region, uid: i32, id: i32, stack: ItemStack) -> bool {
+    if let Some(slot) = equipment_slot_of_id(id)
+        && region
+            .entities
+            .public_at(uid)
+            .is_some_and(|entity| matches!(entity.kind, KindPublic::Mob(_)))
+    {
+        let (mut level, ticks) = region.block_level();
+        return mc_bamboo_blocks::World::new(&mut level, ticks)
+            .run_on_mob(uid, |me, mob, ctx| {
+                if !equipment_accepts(slot, &stack, |slot| can_use_slot(mob, slot)) {
+                    return false;
+                }
+                mob.equipment.set(slot, stack);
+                mob.on_item_slot_set(me, ctx);
+                true
+            })
+            .unwrap_or(false);
+    }
     region
         .entities
         .with_mut(uid, |entity| match &mut entity.kind {
@@ -590,13 +608,6 @@ fn set_world_slot(region: &mut Region, uid: i32, id: i32, stack: ItemStack) -> b
 }
 
 fn set_mob_slot(mob: &mut Mob, id: i32, stack: ItemStack) -> bool {
-    if let Some(slot) = equipment_slot_of_id(id) {
-        if !equipment_accepts(slot, &stack, |slot| can_use_slot(mob, slot)) {
-            return false;
-        }
-        mob.equipment.set(slot, stack);
-        return true;
-    }
     if (300..300 + VillagerInventory::SIZE as i32).contains(&id)
         && let Some(inventory) = mob_inventory_mut(mob)
     {

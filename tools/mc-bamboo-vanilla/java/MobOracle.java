@@ -325,6 +325,7 @@ public final class MobOracle {
                     "arrow_piercing_hit", "arrow_piercing_rejected",
                     "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
                     "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield",
+                    "skeleton_reequip_bow", "skeleton_reequip_head", "skeleton_reequip_durability",
                     "skeleton_offhand_tipped", "skeleton_offhand_spectral", "skeleton_offhand_stick",
                     "stray_bow_normal", "bogged_bow_normal", "bogged_bow_hard",
                     "parched_bow_normal", "parched_bow_hard", "wither_skeleton_bow_normal",
@@ -13170,7 +13171,7 @@ public final class MobOracle {
         // Parched shoot every 70 / 50 ticks, so they need longer than the skeleton's
         // 105 ticks to fire a second arrow.
         int ticks = (effectHit || enchanted) ? 4 : freeze ? 450 : shear ? 12 : bogged || parched ? 200
-                : pillager ? 190 : skeleton ? 105 : (piercing || water) ? 3 : 26;
+                : pillager ? 190 : name.startsWith("skeleton_reequip_") ? 135 : skeleton ? 105 : (piercing || water) ? 3 : 26;
         int conversions = 0;
         int sheared = 0;
         int embeds = 0;
@@ -13251,6 +13252,14 @@ public final class MobOracle {
                     player.getCooldowns().tick();
                 }
                 if (shooter != null) {
+                    if (tick == 19 && name.startsWith("skeleton_reequip_")) {
+                        if (!shooter.isUsingItem()) throw new IllegalStateException("bow must be drawn");
+                        switch (name) {
+                            case "skeleton_reequip_bow" -> shooter.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, shooter.getMainHandItem().copy());
+                            case "skeleton_reequip_head" -> shooter.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, ItemStack.EMPTY);
+                            case "skeleton_reequip_durability" -> shooter.getMainHandItem().setDamageValue(1);
+                        }
+                    }
                     shooter.checkDespawn();
                     shooter.commonTick();
                     shooter.tick();

@@ -892,6 +892,21 @@ fn mob_can_replace_current_item(
 }
 
 impl Mob {
+    /// 真实装备槽写入后立即通知 AI，包括用相同的物品覆盖原槽。原地修改耐久时跳过。
+    /// Notify the AI after every equipment slot assignment, including equal stacks.
+    /// In-place durability changes do not assign a slot.
+    pub fn on_item_slot_set(
+        &mut self,
+        me: &mut crate::entity::Entity,
+        ctx: &mut dyn crate::entity::ctx::EntityCtx,
+    ) {
+        if self.mob_type.is_skeleton() {
+            let mut goals = std::mem::take(&mut self.goals);
+            goals.reset_skeleton_weapon(me, self, ctx);
+            self.goals = goals;
+        }
+    }
+
     /// `Mob.equipItemIfPossible(level, stack)`：把一件物品套进合适的装备槽。
     ///
     /// 槽里已有装备且换上更差时（护甲 / 武器比较、绑定诅咒）套不上，返回空堆；

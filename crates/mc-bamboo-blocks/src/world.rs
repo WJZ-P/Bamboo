@@ -1301,8 +1301,13 @@ impl<'a> World<'a> {
         component_slot: i32,
         stack: ItemStack,
     ) -> Option<u16> {
-        self.level
-            .set_dispenser_equipment(entity_id, component_slot, stack)
+        let menu = self
+            .level
+            .set_dispenser_equipment(entity_id, component_slot, stack)?;
+        if entity_id >= crate::entity::FIRST_ENTITY_ID {
+            self.run_on_mob(entity_id, |me, mob, ctx| mob.on_item_slot_set(me, ctx));
+        }
+        Some(menu)
     }
 
     /// `levelEvent(null, type, pos, data)`。
