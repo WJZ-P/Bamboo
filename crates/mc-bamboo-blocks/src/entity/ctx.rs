@@ -3687,10 +3687,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.spawn_at_location(pos, stack);
         }
         Command::SetBedOccupied { pos, occupied } => {
-            let state = world.block_state(pos);
-            if state.is_tagged(mc_bamboo_data::tags::block_tags::BEDS) {
-                let next = state.with(crate::state::OCCUPIED, occupied);
-                world.set_block_and_update(pos, next);
+            if occupied {
+                let state = world.block_state(pos);
+                if state.is_a(mc_bamboo_data::BlockAncestor::AbstractBedBlock) {
+                    world.set_block_and_update(pos, state.with(crate::state::OCCUPIED, true));
+                }
+            } else {
+                world.vacate_bed(pos);
             }
         }
         Command::MinecartDetectorRail { pos } => {

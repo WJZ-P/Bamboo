@@ -122,13 +122,12 @@ impl World<'_> {
             && !rule_holds(self, bed_rule(self, state).can_sleep)
     }
 
-    /// 解除占用，执行草床的离床规则，再按玩家碰撞箱寻找下床处。
-    /// Vacate the bed, apply its leave rule and find a safe standing position.
-    pub fn leave_player_bed(
-        &mut self,
-        pos: BlockPos,
-        yaw: f32,
-    ) -> Option<crate::respawn::RespawnSpot> {
+    /// 解除床的占用并执行离床规则，返回移除前的朝向。
+    /// Vacate the bed and apply its leave rule, preserving its original facing.
+    pub(crate) fn vacate_bed(&mut self, pos: BlockPos) -> Option<mc_bamboo_core::Direction> {
+        if !self.is_loaded(pos) {
+            return None;
+        }
         let state = self.block_state(pos);
         if !state.is_a(mc_bamboo_data::BlockAncestor::AbstractBedBlock) {
             return None;
@@ -138,6 +137,17 @@ impl World<'_> {
         if state.class() == BlockClass::StrawBedBlock && bed_rule(self, state).destroy_on_leave {
             destroy_on_use(state, self, pos);
         }
+        Some(facing)
+    }
+
+    /// 解除占用，执行草床的离床规则，再按玩家碰撞箱寻找下床处。
+    /// Vacate the bed, apply its leave rule and find a safe standing position.
+    pub fn leave_player_bed(
+        &mut self,
+        pos: BlockPos,
+        yaw: f32,
+    ) -> Option<crate::respawn::RespawnSpot> {
+        let facing = self.vacate_bed(pos)?;
         let border = self.world_border();
         let body = crate::entity::mob::villager::DismountBody {
             height: crate::respawn::PLAYER_HEIGHT,
