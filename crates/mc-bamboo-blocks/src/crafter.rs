@@ -190,7 +190,7 @@ pub fn spawn_dispensed_item(world: &mut World, pos: BlockPos, stack: &ItemStack,
     );
 }
 
-fn find_recipe(input: &CraftingInput) -> Option<&'static Recipe> {
+fn find_recipe(input: &CraftingInput) -> Option<&'static Recipe<'static>> {
     RecipeManager::global().get_recipe_for(RecipeType::Crafting, input, None)
 }
 

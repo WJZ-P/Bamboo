@@ -91,6 +91,12 @@ impl TagSnapshot {
         built_in_tags().find(registry, name).map(|tag| tag.ids)
     }
 
+    /// 此注册表是否沿用内置绑定。
+    /// Whether this registry uses its core bindings.
+    pub fn core_group(&self, registry: &str) -> bool {
+        !self.changed.contains_key(registry)
+    }
+
     /// 读注册表中实际存在的标签。
     /// Read the tags actually present in a registry.
     pub fn group(&self, registry: &str) -> Group<'_> {

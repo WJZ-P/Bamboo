@@ -32,7 +32,7 @@ use crate::{
 /// 官方 `ResourceKeyArgument.getRecipe`：配方要存在且不是特殊配方。
 ///
 /// Official `ResourceKeyArgument.getRecipe`: the recipe must exist and not be special.
-fn recipes(parsed: &ParsedCommand) -> Result<Vec<&'static Recipe>, CommandFail> {
+fn recipes(parsed: &ParsedCommand) -> Result<Vec<&'static Recipe<'static>>, CommandFail> {
     let Some(id) = parsed.get("recipe").and_then(Value::as_str) else {
         return Ok(recipe_book::learnable().collect());
     };

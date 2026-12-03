@@ -211,6 +211,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "bumpalo-herd"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a57952053bc5530247762011239f17c49e82376130cdcd03da0dc49ab8bd6c3"
+dependencies = [
+ "bumpalo",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2179,6 +2188,7 @@ name = "mc-bamboo-nbt"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2199,8 +2209,12 @@ dependencies = [
 name = "mc-bamboo-recipes"
 version = "0.0.0"
 dependencies = [
+ "bumpalo-herd",
  "mc-bamboo-data",
+ "mc-bamboo-nbt",
  "mc-bamboo-protocol",
+ "self_cell",
+ "serde_json",
 ]
 
 [[package]]
@@ -3412,6 +3426,12 @@ dependencies = [
  "servo_arc",
  "smallvec",
 ]
+
+[[package]]
+name = "self_cell"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "semver"

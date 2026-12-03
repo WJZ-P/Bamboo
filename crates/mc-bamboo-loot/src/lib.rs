@@ -21,7 +21,7 @@ mod item_parts;
 mod json;
 mod name_cache;
 mod names;
-mod nbt_json;
+use mc_bamboo_nbt::json as nbt_json;
 mod number;
 pub mod overlay;
 mod pool;

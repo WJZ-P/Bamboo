@@ -58,7 +58,7 @@ pub struct BrewingStandEntity {
     total_fuel: i32,
     speed_multiplier: f32,
     /// 官方 `quickCheck` 缓存的上一份酿造配方。
-    last_recipe: Option<&'static Recipe>,
+    last_recipe: Option<&'static Recipe<'static>>,
     /// 燃料的 `setChanged` 已经发出，后面的酿造还没跑。
     ///
     /// Fuel's `setChanged` has run; the brew after it has not.
@@ -222,7 +222,7 @@ impl BrewingStandEntity {
     }
 
     /// 官方 `RecipeManager.CachedCheck.getRecipeFor`。
-    fn recipe_for(&mut self, input: BrewingInput) -> Option<&'static Recipe> {
+    fn recipe_for(&mut self, input: BrewingInput) -> Option<&'static Recipe<'static>> {
         let recipe =
             RecipeManager::global().get_recipe_for(RecipeType::Brewing, &input, self.last_recipe);
         if let Some(recipe) = recipe {

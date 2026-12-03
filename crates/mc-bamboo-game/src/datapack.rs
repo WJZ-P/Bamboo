@@ -13,6 +13,7 @@
 pub(crate) mod exec;
 pub(crate) mod library;
 pub(crate) mod network;
+mod recipes;
 pub(crate) mod schedule;
 mod table_overrides;
 mod tag_overrides;
@@ -58,6 +59,7 @@ pub(crate) struct DataGeneration {
     /// Named tags visible in this world generation.
     pub tag_snapshot: Arc<TagSnapshot>,
     pub tag_frames: Arc<network::NetworkTags>,
+    pub(super) recipes: Option<Arc<recipes::LoadedRecipes>>,
     pub(crate) tags: Option<mc_bamboo_data::tag_set::TagTable>,
     /// 数据包里的战利品表、谓词、物品修饰器的原文；换代时交给 `mc_bamboo_loot::overlay`。
     ///
@@ -73,6 +75,7 @@ impl Default for DataGeneration {
             functions: FunctionLibrary::default(),
             tag_snapshot: Arc::default(),
             tag_frames: network::NetworkTags::core(),
+            recipes: None,
             tags: None,
             tables: Default::default(),
         }
@@ -219,6 +222,7 @@ fn load(
     } else {
         Arc::new(network::NetworkTags::encode(&tag_snapshot).map_err(std::io::Error::other)?)
     };
+    let recipes = recipes::build(&resources, &tag_snapshot, previous)?;
     let tables = table_overrides::build(&resources)?;
     // 官方先装好标签再编译函数：函数里的 `#标签` 参数在编译时就按这一代解析。
     // The official server loads the tags before it compiles functions: `#tag` arguments
@@ -229,6 +233,7 @@ fn load(
         functions,
         tag_snapshot,
         tag_frames,
+        recipes,
         tags,
         tables,
     })

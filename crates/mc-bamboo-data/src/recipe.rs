@@ -12,19 +12,19 @@
 /// 标签已经展开成物品 ID，`tag` 留下名字：网络上的 `HolderSet` 编码对标签只写名字。
 /// `items` 按 ID 升序排列、没有重复，查找用二分。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ingredient {
+pub struct Ingredient<'a> {
     /// 原料本来是一个标签时才有，比如 `minecraft:planks`。
-    pub tag: Option<&'static str>,
-    pub items: &'static [i32],
+    pub tag: Option<&'a str>,
+    pub items: &'a [i32],
     /// 和 `items` 同一批物品，按官方 `HolderSet` 自己的顺序：直接列出的按数据包里写的先后，
     /// 标签按展开的先后。网络编码和配方书显示按这个顺序写。
     ///
     /// The same items as `items`, in official `HolderSet` order: listed items in data pack
     /// order, tags in expansion order. Network encoding and recipe book displays use it.
-    pub order: &'static [i32],
+    pub order: &'a [i32],
 }
 
-impl Ingredient {
+impl<'a> Ingredient<'a> {
     /// 官方的 `Ingredient.test`：物品在展开后的列表里。
     pub fn test(&self, item: i32) -> bool {
         self.items.binary_search(&item).is_ok()
@@ -54,10 +54,10 @@ pub fn has_dye_component(item: i32) -> bool {
 /// `components` 是模板自带组件补丁，按官方 `DataComponentPatch.STREAM_CODEC`
 /// 编码的字节，由 `mc-bamboo-protocol` 解码；空切片表示没有组件改动。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Stack {
+pub struct Stack<'a> {
     pub item: i32,
     pub count: i32,
-    pub components: &'static [u8],
+    pub components: &'a [u8],
 }
 
 /// 酿造配方的原料，官方的 `PotionIngredient`。
@@ -65,10 +65,10 @@ pub struct Stack {
 /// 物品条件之外还可以要求药水内容。官方数据包用到的只有直接列出药水 ID 的写法，
 /// 所以 `potions` 是药水注册表 ID，`None` 表示不限制药水。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PotionIngredient {
-    pub item: Ingredient,
+pub struct PotionIngredient<'a> {
+    pub item: Ingredient<'a>,
     /// 药水注册表 ID，见 [`crate::recipes::POTIONS`]。
-    pub potions: Option<&'static [i32]>,
+    pub potions: Option<&'a [i32]>,
 }
 
 /// 烹饪类配方的种类，对应官方的四个 `RecipeType`。
@@ -105,20 +105,20 @@ impl FireworkShape {
 
 /// 一个配方。`id` 是官方的配方键，比如 `minecraft:oak_planks`。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Recipe {
-    pub id: &'static str,
+pub struct Recipe<'a> {
+    pub id: &'a str,
     /// 官方 `Recipe.group()`：配方书把同组的配方叠成一格。空串是不分组。
     ///
     /// Official `Recipe.group()`: the recipe book stacks a group into one button. Empty
     /// means no group.
-    pub group: &'static str,
+    pub group: &'a str,
     /// 官方 `Recipe.recipeBookCategory()`。
     pub category: BookCategory,
     /// 官方 `Recipe.showNotification()`：学会时右上角弹不弹提示。
     ///
     /// Official `Recipe.showNotification()`: whether learning it shows a toast.
     pub notification: bool,
-    pub kind: RecipeKind,
+    pub kind: RecipeKind<'a>,
 }
 
 /// 官方的 `RecipeBookCategory`，判别值就是注册表 ID。
@@ -150,7 +150,7 @@ impl BookCategory {
     }
 }
 
-impl Recipe {
+impl<'a> Recipe<'a> {
     /// 配方类型，对应官方的 `Recipe.getType()`。
     pub fn recipe_type(&self) -> RecipeType {
         self.kind.recipe_type()
@@ -159,7 +159,7 @@ impl Recipe {
     /// 这个配方固定给出的产物。酿造的输出需要组件，只有物品和数量在这里。
     ///
     /// 修复物品、纹饰、地图放大的产物要看输入才知道，返回 `None`。
-    pub fn result(&self) -> Option<Stack> {
+    pub fn result(&self) -> Option<Stack<'a>> {
         self.kind.result()
     }
 }
@@ -183,143 +183,146 @@ pub enum RecipeType {
 /// 装饰罐、烟花火箭、烟花之星、淡色烟花之星、染色、浸染、转化是完整判断；
 /// 旗帜复制、书复制、地图放大、修复物品、盾牌装饰读不到组件，见各变体的注释。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RecipeKind {
+pub enum RecipeKind<'a> {
     /// `ShapedRecipe`。`pattern` 已经按 `ShapedRecipePattern` 裁掉空行空列，
     /// `width * height == pattern.len()`，`None` 的格子必须空着。
     Shaped {
         width: u8,
         height: u8,
-        pattern: &'static [Option<Ingredient>],
-        result: Stack,
+        pattern: &'a [Option<Ingredient<'a>>],
+        result: Stack<'a>,
     },
     /// `ShapelessRecipe`。
     Shapeless {
-        ingredients: &'static [Ingredient],
-        result: Stack,
+        ingredients: &'a [Ingredient<'a>],
+        result: Stack<'a>,
     },
     /// `TransmuteRecipe`（羊毛染色、床、箱子、陶罐……）。
     /// `result_item == None` 表示产物沿用输入物品（地图复制）。
     Transmute {
-        input: Ingredient,
-        material: Ingredient,
+        input: Ingredient<'a>,
+        material: Ingredient<'a>,
         min_material: i32,
         max_material: i32,
         result_item: Option<i32>,
         result_count: i32,
-        result_components: &'static [u8],
+        result_components: &'a [u8],
         add_material_count: bool,
     },
     /// `DyeRecipe`：皮革盔甲染色。
     Dye {
-        target: Ingredient,
-        dye: Ingredient,
-        result: Stack,
+        target: Ingredient<'a>,
+        dye: Ingredient<'a>,
+        result: Stack<'a>,
     },
     /// `ImbueRecipe`：药箭，3x3 摆满，中心是药水。
     Imbue {
-        source: Ingredient,
-        material: Ingredient,
-        result: Stack,
+        source: Ingredient<'a>,
+        material: Ingredient<'a>,
+        result: Stack<'a>,
     },
     /// 烧炼、高炉、烟熏炉、营火。
     Cooking {
         kind: CookingKind,
-        ingredient: Ingredient,
-        result: Stack,
+        ingredient: Ingredient<'a>,
+        result: Stack<'a>,
         experience: f32,
         time: i32,
     },
     /// `StonecutterRecipe`：同一输入可能有多个，按注册表顺序。
     Stonecutting {
-        ingredient: Ingredient,
-        result: Stack,
+        ingredient: Ingredient<'a>,
+        result: Stack<'a>,
     },
     /// `SmithingTransformRecipe`：下界合金升级之类。
     SmithingTransform {
-        template: Option<Ingredient>,
-        base: Ingredient,
-        addition: Option<Ingredient>,
-        result: Stack,
+        template: Option<Ingredient<'a>>,
+        base: Ingredient<'a>,
+        addition: Option<Ingredient<'a>>,
+        result: Stack<'a>,
     },
     /// `SmithingTrimRecipe`：产物要写纹饰组件，这里只记图案名。
     SmithingTrim {
-        template: Ingredient,
-        base: Ingredient,
-        addition: Ingredient,
-        pattern: &'static str,
+        template: Ingredient<'a>,
+        base: Ingredient<'a>,
+        addition: Ingredient<'a>,
+        pattern: &'a str,
     },
     /// `BrewingRecipe`。
     Brewing {
-        input: PotionIngredient,
-        reagent: PotionIngredient,
-        result: Stack,
+        input: PotionIngredient<'a>,
+        reagent: PotionIngredient<'a>,
+        result: Stack<'a>,
     },
     /// `FireworkRocketRecipe`：一个壳、最多三个燃料、若干烟花之星。
     FireworkRocket {
-        shell: Ingredient,
-        fuel: Ingredient,
-        star: Ingredient,
-        result: Stack,
+        shell: Ingredient<'a>,
+        fuel: Ingredient<'a>,
+        star: Ingredient<'a>,
+        result: Stack<'a>,
     },
     /// `FireworkStarRecipe`。`shapes` 是形状 → 决定形状的原料。
     FireworkStar {
-        shapes: &'static [(FireworkShape, Ingredient)],
-        trail: Ingredient,
-        twinkle: Ingredient,
-        fuel: Ingredient,
-        dye: Ingredient,
-        result: Stack,
+        shapes: &'a [(FireworkShape, Ingredient<'a>)],
+        trail: Ingredient<'a>,
+        twinkle: Ingredient<'a>,
+        fuel: Ingredient<'a>,
+        dye: Ingredient<'a>,
+        result: Stack<'a>,
     },
     /// `FireworkStarFadeRecipe`：给烟花之星加褪色。
     FireworkStarFade {
-        target: Ingredient,
-        dye: Ingredient,
-        result: Stack,
+        target: Ingredient<'a>,
+        dye: Ingredient<'a>,
+        result: Stack<'a>,
     },
     /// `MapExtendingRecipe`：地图书扩展。官方先找带 `MAP_ID` 的地图，再查存档的缩放等级。
     /// 原版 `filled_map` 没有默认的 `MAP_ID`，默认物品栈永远匹配不上，结果恒为 false。
     /// `result_item == None` 表示沿用输入的地图。
     MapExtending {
-        map: Ingredient,
-        material: Ingredient,
+        map: Ingredient<'a>,
+        material: Ingredient<'a>,
         result_item: Option<i32>,
         result_count: i32,
-        result_components: &'static [u8],
+        result_components: &'a [u8],
     },
     /// `BannerDuplicateRecipe`：两个同色旗帜，一个带图案一个不带。
     /// 原版旗帜的 `BANNER_PATTERNS` 默认是空图案，所以默认物品栈永远凑不齐“带图案的源”，
     /// 匹配结果恒为 false；这里仍照官方结构写，等组件能读以后就是完整实现。
-    BannerDuplicate { banner: Ingredient, result: Stack },
+    BannerDuplicate {
+        banner: Ingredient<'a>,
+        result: Stack<'a>,
+    },
     /// `BookCloningRecipe`：成书复制。原版成书的 `WRITTEN_BOOK_CONTENT` 没有默认值，
     /// 默认物品栈永远找不到源，匹配结果恒为 false；结构照官方保留。
     BookCloning {
-        source: Ingredient,
-        material: Ingredient,
+        source: Ingredient<'a>,
+        material: Ingredient<'a>,
         min_generation: i32,
         max_generation: i32,
-        result: Stack,
+        result: Stack<'a>,
     },
     /// `ShieldDecorationRecipe`：盾牌加旗帜图案。官方只要求另一格是空图案的盾牌，
     /// 默认物品栈的 `BANNER_PATTERNS` 都是空的，所以匹配可以完整做到。
     ShieldDecoration {
-        banner: Ingredient,
-        target: Ingredient,
-        result: Stack,
+        banner: Ingredient<'a>,
+        target: Ingredient<'a>,
+        result: Stack<'a>,
     },
     /// `RepairItemRecipe`：两个同名、数量 1、带 `max_damage` 和 `damage` 的物品。
     /// 用 [`is_damageable`] 判断，默认物品栈上可以完整匹配。
     RepairItem,
     /// `DecoratedPotRecipe`：四块陶片放在田字格里。
     DecoratedPot {
-        back: Ingredient,
-        left: Ingredient,
-        right: Ingredient,
-        front: Ingredient,
-        result: Stack,
+        back: Ingredient<'a>,
+        left: Ingredient<'a>,
+        right: Ingredient<'a>,
+        front: Ingredient<'a>,
+        result: Stack<'a>,
     },
 }
 
-impl RecipeKind {
+impl<'a> RecipeKind<'a> {
     /// 官方 `!Recipe.isSpecial()`：能进配方书的配方。动态合成（烟花、旗帜复制、修复……）和
     /// 酿造是特殊配方。
     ///
@@ -371,7 +374,7 @@ impl RecipeKind {
     }
 
     /// 不看输入就能确定的产物。
-    pub fn result(&self) -> Option<Stack> {
+    pub fn result(&self) -> Option<Stack<'a>> {
         match *self {
             Self::Shaped { result, .. }
             | Self::Shapeless { result, .. }

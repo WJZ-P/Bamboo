@@ -58,7 +58,7 @@ pub struct FurnaceEntity {
     /// 官方 `recipesUsed`：配方 ID 和做过的次数。
     recipes_used: Vec<(&'static str, i32)>,
     /// 官方 `quickCheck` 缓存的上一份配方。
-    last_recipe: Option<&'static Recipe>,
+    last_recipe: Option<&'static Recipe<'static>>,
     /// 一段没有可见事件的安静刻：`since` 之后每刻只按 `lit_step` / `cook_step`
     /// 线性推进两个数值，直到 `wake_at` 那一刻必须真跑 `server_tick`。
     sleep: Option<Sleep>,
@@ -272,7 +272,7 @@ impl FurnaceEntity {
     }
 
     /// 官方 `RecipeManager.CachedCheck.getRecipeFor`：先试上一份配方，再按注册表顺序找。
-    fn recipe_for(&mut self, stack: &ItemStack) -> Option<&'static Recipe> {
+    fn recipe_for(&mut self, stack: &ItemStack) -> Option<&'static Recipe<'static>> {
         let recipe =
             RecipeManager::global().get_recipe_for(self.recipe_type(), stack, self.last_recipe);
         if let Some(recipe) = recipe {
@@ -369,7 +369,7 @@ impl FurnaceEntity {
     }
 
     /// 官方 `setRecipeUsed`：记一次配方统计。
-    fn set_recipe_used(&mut self, recipe: &'static Recipe) {
+    fn set_recipe_used(&mut self, recipe: &'static Recipe<'static>) {
         if let Some((_, count)) = self
             .recipes_used
             .iter_mut()

@@ -5,6 +5,7 @@
 
 mod decode;
 mod file;
+pub mod json;
 pub mod path;
 pub mod snbt;
 

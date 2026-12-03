@@ -132,7 +132,9 @@ impl RecipeDisplays {
         GLOBAL.get_or_init(|| Self::build(RecipeManager::global()))
     }
 
-    fn build(manager: &RecipeManager) -> Self {
+    /// 编译这张配方表的全部显示与工作站同步数据。
+    /// Compile all displays and workstation synchronization data for this manager.
+    pub fn build(manager: &RecipeManager) -> Self {
         let recipes = manager.all();
         let mut groups: BTreeMap<&str, i32> = BTreeMap::new();
         let mut entries = Vec::new();
@@ -495,7 +497,7 @@ fn displays_of(recipe: &Recipe) -> Vec<Vec<u8>> {
 ///
 /// The ingredients each recipe contributes to the nine property sets in official
 /// `RecipeManager.finalizeRecipeLoading`.
-fn property_ingredients(recipe: &Recipe) -> [Option<Ingredient>; 9] {
+fn property_ingredients<'a>(recipe: &Recipe<'a>) -> [Option<Ingredient<'a>>; 9] {
     let mut sets: [Option<Ingredient>; 9] = [None; 9];
     match recipe.kind {
         RecipeKind::SmithingTransform {

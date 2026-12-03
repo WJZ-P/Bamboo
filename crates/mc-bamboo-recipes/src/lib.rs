@@ -10,7 +10,9 @@
 mod assemble;
 mod display;
 mod input;
+mod load;
 mod manager;
+pub use load::{RecipeFile, RecipeRegistry};
 mod matching;
 mod placement;
 mod stacked;

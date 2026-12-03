@@ -1362,3 +1362,92 @@ fn item_tags_rebind_only_when_there_are_named_results() {
     assert_eq!(bind(true, Some(&one)), one);
     assert_eq!(bind(false, Some(&one)), vanilla);
 }
+
+#[test]
+fn named_item_bindings_and_recipe_candidates_commit_together() {
+    let _lock = mc_bamboo_data::tag_set::tag_test_lock();
+    let packs = Packs::new("transaction-item-tags");
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let registry = "minecraft:item";
+    let food = "minecraft:armadillo_food";
+    let planks = "minecraft:planks";
+    let filter = |path| {
+        let meta = serde_json::json!({"pack":{"description":"probe","min_format":121,"max_format":121},"filter":{"block":[{"path":path}]}});
+        packs.write("probe/pack.mcmeta", &meta.to_string());
+    };
+    let reload = |world: &mut Harness| {
+        let sender = super::exec::Bound::current(&world.region, world.id);
+        world
+            .global
+            .packs
+            .request_reload(super::Selection::Discover, sender);
+        world.global.packs.wait_for_reload();
+    };
+    assert_eq!(
+        world.global.packs.data.tag_snapshot.group(registry).len(),
+        236
+    );
+    filter("^tags/item/");
+    reload(&mut world);
+    let data = &world.global.packs.data;
+    assert_eq!(data.id, 2);
+    assert_eq!(data.tag_snapshot.group(registry).len(), 236);
+    assert_eq!(data.tag_snapshot.find(registry, planks).unwrap().len(), 13);
+    filter("^tags/item/armadillo_food[.]json$");
+    reload(&mut world);
+    let last = Arc::clone(&world.global.packs.data);
+    assert_eq!(last.id, 3);
+    assert_eq!(last.tag_snapshot.group(registry).len(), 235);
+    assert!(last.tag_snapshot.find(registry, food).is_none());
+    assert!(last.recipes.is_none());
+    filter("^tags/item/");
+    packs.write(
+        "probe/data/example/tags/item/empty.json",
+        r#"{"values":[]}"#,
+    );
+    reload(&mut world);
+    assert!(Arc::ptr_eq(&world.global.packs.data, &last));
+    assert_eq!(
+        world
+            .global
+            .packs
+            .data
+            .tag_snapshot
+            .find(registry, planks)
+            .unwrap()
+            .len(),
+        13
+    );
+    mc_bamboo_data::reset_tags();
+}
+
+#[test]
+fn a_recipe_override_changes_the_match_and_result_in_the_candidate_manager() {
+    use mc_bamboo_data::{RecipeType, items};
+    use mc_bamboo_protocol::item::ItemStack;
+    use mc_bamboo_recipes::{CraftingInput, RecipeManager, assemble};
+    let packs = Packs::new("replace-stick");
+    packs.pack("probe");
+    packs.write("probe/data/minecraft/recipe/stick.json",r##"{"type":"minecraft:crafting_shaped","key":{"#":"#minecraft:planks"},"pattern":["#","#"],"result":{"id":"minecraft:diamond","count":1}}"##);
+    let packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let manager = packs.data.recipes.as_ref().unwrap().registry.manager();
+    let slots = [
+        ItemStack::new(items::OAK_PLANKS, 3),
+        ItemStack::new(items::OAK_PLANKS, 3),
+    ];
+    let input = CraftingInput::of(1, 2, &slots);
+    let run = |manager: &RecipeManager<'_>| {
+        let recipe = manager
+            .get_recipe_for(RecipeType::Crafting, &input, None)
+            .unwrap();
+        assert_eq!(recipe.id, "minecraft:stick");
+        assemble(recipe, &slots).unwrap()
+    };
+    assert_eq!(
+        run(RecipeManager::global()),
+        ItemStack::new(items::STICK, 4)
+    );
+    assert_eq!(run(manager), ItemStack::new(items::DIAMOND, 1));
+    assert_eq!(manager.all().len(), 2042);
+}

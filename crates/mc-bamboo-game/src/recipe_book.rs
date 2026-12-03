@@ -141,14 +141,14 @@ pub(crate) fn display_count(recipe: &Recipe) -> i32 {
 /// 按 ID 找配方（官方 `RecipeManager.byKey`）。
 ///
 /// Find a recipe by id (official `RecipeManager.byKey`).
-pub(crate) fn recipe(id: &str) -> Option<&'static Recipe> {
+pub(crate) fn recipe(id: &str) -> Option<&'static Recipe<'static>> {
     RecipeManager::global().recipe(id)
 }
 
 /// 官方 `RecipeManager.getLearnableRecipes()`：全部非特殊配方。
 ///
 /// Official `RecipeManager.getLearnableRecipes()`: every non-special recipe.
-pub(crate) fn learnable() -> impl Iterator<Item = &'static Recipe> {
+pub(crate) fn learnable() -> impl Iterator<Item = &'static Recipe<'static>> {
     RecipeManager::global()
         .all()
         .iter()
@@ -410,7 +410,7 @@ pub(crate) fn send_initial(links: &mut Links, id: PlayerId, book: &RecipeBook) {
 pub(crate) fn add_recipes<'a>(
     region: &mut Region,
     id: PlayerId,
-    recipes: impl IntoIterator<Item = &'a Recipe>,
+    recipes: impl IntoIterator<Item = &'a Recipe<'a>>,
 ) -> i32 {
     let mut added: Vec<(u32, u8)> = Vec::new();
     for recipe in recipes {
@@ -446,7 +446,7 @@ pub(crate) fn add_recipes<'a>(
 pub(crate) fn remove_recipes<'a>(
     region: &mut Region,
     id: PlayerId,
-    recipes: impl IntoIterator<Item = &'a Recipe>,
+    recipes: impl IntoIterator<Item = &'a Recipe<'a>>,
 ) -> i32 {
     let Some(player) = region.players.get_mut(&id) else {
         return 0;
@@ -466,7 +466,8 @@ pub(crate) fn remove_recipes<'a>(
 /// Official `ServerPlayer.awardRecipesByKey`: find each recipe by id and `addRecipes`;
 /// unknown ids are skipped.
 pub(crate) fn award_by_key(region: &mut Region, id: PlayerId, keys: &[String]) {
-    let recipes: Vec<&'static Recipe> = keys.iter().filter_map(|key| recipe(key)).collect();
+    let recipes: Vec<&'static Recipe<'static>> =
+        keys.iter().filter_map(|key| recipe(key)).collect();
     add_recipes(region, id, recipes);
 }
 

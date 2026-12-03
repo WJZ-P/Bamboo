@@ -480,7 +480,7 @@ pub(crate) struct Station {
     ///
     /// Last stonecutter input item. Compared by item id, not count.
     stone_input: ItemStack,
-    stone_recipes: Vec<&'static Recipe>,
+    stone_recipes: Vec<&'static Recipe<'static>>,
     /// 这一格走过 `setItem`。熔炉原料格会因此重算时间。
     ///
     /// This slot went through `setItem`. The furnace input slot recomputes cook time.
@@ -513,12 +513,12 @@ pub(crate) struct Station {
     /// Official `ResultContainer.recipeUsed`: the recipe the crafting table, the player 2×2,
     /// the stonecutter and the smithing table computed their result from, read by
     /// `awardUsedRecipes`.
-    recipe_used: Option<&'static Recipe>,
+    recipe_used: Option<&'static Recipe<'static>>,
     /// 这次点击里 `awardUsedRecipes` 的每一次调用：配方和那一刻的相关物品，按发生顺序。
     ///
     /// Each `awardUsedRecipes` call of this click: the recipe and the relevant items at that
     /// moment, in order.
-    used_recipes: Vec<(&'static Recipe, Vec<ItemStack>)>,
+    used_recipes: Vec<(&'static Recipe<'static>, Vec<ItemStack>)>,
     /// 织布机当前可选的旗帜图案，注册表 ID。
     ///
     /// Banner patterns the loom can select right now, as registry ids.
@@ -1919,15 +1919,15 @@ impl Station {
         self.slots[45] = mc_bamboo_blocks::crafter::potential_result(&self.slots[..9]);
     }
 
-    fn find_craft_recipe(&self, input: &CraftingInput) -> Option<&'static Recipe> {
+    fn find_craft_recipe(&self, input: &CraftingInput) -> Option<&'static Recipe<'static>> {
         self.find_craft_recipe_hinted(input, None)
     }
 
     fn find_craft_recipe_hinted(
         &self,
         input: &CraftingInput,
-        hint: Option<&'static Recipe>,
-    ) -> Option<&'static Recipe> {
+        hint: Option<&'static Recipe<'static>>,
+    ) -> Option<&'static Recipe<'static>> {
         if let Some(maps) = self.world_maps.as_ref() {
             let ctx = CraftingContext::new(input, |map_id| maps.get(map_id).map(|d| d.scale));
             RecipeManager::global().get_recipe_for(RecipeType::Crafting, &ctx, hint)
@@ -1963,7 +1963,7 @@ impl Station {
     /// 官方 `CraftingMenu.slotChangedCraftingGrid`，`hint` 是摆好的配方。
     ///
     /// Official `CraftingMenu.slotChangedCraftingGrid`; `hint` is the recipe just placed.
-    fn refresh_craft_hinted(&mut self, hint: Option<&'static Recipe>) {
+    fn refresh_craft_hinted(&mut self, hint: Option<&'static Recipe<'static>>) {
         let width = self.grid_width();
         let len = width * width;
         let grid = self.slots[1..1 + len].to_vec();

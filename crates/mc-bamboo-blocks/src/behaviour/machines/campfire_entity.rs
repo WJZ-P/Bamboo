@@ -43,7 +43,7 @@ pub struct CampfireEntity {
     /// `RecipeManager.CachedCheck` 记住的上一份配方。`placeFood` 不用它。
     ///
     /// The previous recipe remembered by `RecipeManager.CachedCheck`. `placeFood` does not use it.
-    last_recipe: Option<&'static mc_bamboo_data::Recipe>,
+    last_recipe: Option<&'static mc_bamboo_data::Recipe<'static>>,
     /// 上一刻看到的方块状态。状态一变，官方就会换一个新的 `CachedCheck`。
     ///
     /// The block state seen last tick. Vanilla replaces the `CachedCheck` whenever the state changes.
