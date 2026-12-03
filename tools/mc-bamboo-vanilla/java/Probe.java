@@ -5107,6 +5107,7 @@ public final class Probe {
             check("play: world is flat", spawn.isFlat());
             check("play: sea level matches the flat preset", spawn.seaLevel() == -63);
             check("play: view distance", packet.chunkRadius() == VIEW_DISTANCE);
+            check("play: simulation distance", packet.simulationDistance() == 10);
             if (online()) {
                 check("online: the login packet says the server is in online mode", packet.onlineMode());
                 check("online: the login packet enforces secure chat", packet.enforcesSecureChat());

@@ -325,9 +325,10 @@ impl World {
                 self.master.global.set_latency(*player, *millis);
                 return;
             }
-            Inbound::WhitelistReload(_) | Inbound::ConsoleCommand(_) | Inbound::Shutdown => {
-                Source::Master
-            }
+            Inbound::WhitelistReload(_)
+            | Inbound::ConsoleCommand(_)
+            | Inbound::RconCommand(..)
+            | Inbound::Shutdown => Source::Master,
         };
         if self
             .master
@@ -491,18 +492,27 @@ impl World {
             // 控制台没有岛，在主控上执行，别的岛上的玩家借到家岛上（计划 4.4）。
             // A console line read by the connection layer runs here with the
             // server-console source, on the master with every player borrowed (plan 4.4).
-            Inbound::ConsoleCommand(line) => {
+            command @ (Inbound::ConsoleCommand(_) | Inbound::RconCommand(..)) => {
                 if !self.islands.all_parked() {
-                    return wait(Inbound::ConsoleCommand(line));
+                    return wait(command);
                 }
-                let borrow = crate::command::borrow::plan_borrow(
-                    &self.islands,
-                    HOME_REGION,
-                    crate::command::console::SOURCE,
-                    &line,
-                );
+                let (line, source, reply) = match command {
+                    Inbound::ConsoleCommand(line) => (line, crate::command::console::SOURCE, None),
+                    Inbound::RconCommand(line, reply) => {
+                        (line, crate::command::console::RCON, Some(reply))
+                    }
+                    _ => unreachable!(),
+                };
+                let borrow =
+                    crate::command::borrow::plan_borrow(&self.islands, HOME_REGION, source, &line);
                 self.on_master_world(HOME_REGION, borrow, |global, world| {
-                    crate::command::console::on_console_command_in(global, world, &line);
+                    if let Some(reply) = reply {
+                        reply(crate::command::console::on_rcon_command_in(
+                            global, world, &line,
+                        ));
+                    } else {
+                        crate::command::console::on_console_command_in(global, world, &line);
+                    }
                 });
                 Ok(())
             }
@@ -542,7 +552,9 @@ impl World {
                 Held::Work(_) => true,
                 Held::Join(_) => false,
                 Held::Message(message) => match &**message {
-                    Inbound::ConsoleCommand(_) | Inbound::WhitelistReload(_) => true,
+                    Inbound::ConsoleCommand(_)
+                    | Inbound::RconCommand(..)
+                    | Inbound::WhitelistReload(_) => true,
                     Inbound::Request {
                         player, request, ..
                     } => {

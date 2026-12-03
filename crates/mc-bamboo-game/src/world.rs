@@ -513,6 +513,7 @@ impl Drop for World {
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
     editor_tickets: structure_editors::EditorTickets,
+    watchdog: Option<watchdog::Watchdog>,
     pub(crate) global: Global,
     pub(crate) exploration_trades: crate::exploration_map::trade::TradeSearches,
     pub(crate) exploration_chests: crate::exploration_map::chest::ChestSearches,
@@ -897,7 +898,7 @@ impl World {
             // them before it starts): the world's `datapacks` folder, with the enabled
             // list from `DataPacks` in `level.dat`. The scheduled events just restored
             // above are kept.
-            let config = save
+            let pack_config = save
                 .level()
                 .data_packs
                 .as_ref()
@@ -910,10 +911,12 @@ impl World {
             let schedule = std::mem::take(&mut global.packs.schedule);
             global.packs = crate::datapack::PackState::open(
                 Some(save.dir().root().join("datapacks")),
-                &config,
-                crate::datapack::DEFAULT_FUNCTION_PERMISSION,
+                &pack_config,
+                config.properties.function_permission_level,
             );
             global.packs.schedule = schedule;
+        } else {
+            global.packs.function_permission = config.properties.function_permission_level;
         }
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
         // `difficulty` and `gamemode` from `server.properties` override the save on
@@ -1011,6 +1014,7 @@ impl World {
         let mut world = Self {
             master: Master {
                 editor_tickets: Default::default(),
+                watchdog: None,
                 global,
                 exploration_chests: Default::default(),
                 exploration_trades: Default::default(),
@@ -1146,7 +1150,7 @@ impl World {
             .host
             .director_mut()
             .tickets_mut()
-            .set_simulation_distance(crate::interaction::SIMULATION_DISTANCE);
+            .set_simulation_distance(config.properties.simulation_distance);
         if infinite_flat {
             world.islands.region.use_infinite_flat_chunks();
         }
@@ -1679,7 +1683,15 @@ impl World {
         )
     }
 
-    pub fn run(mut self) {
+    /// 按计划运行主控刻，直到关服。
+    /// Run scheduled master ticks until shutdown.
+    pub fn run(self) {
+        self.run_with_tick_hook(|| {});
+    }
+
+    /// 各维度推进后执行连接刻；空服暂停时仍然执行。
+    /// Tick connections after the levels, including on paused master ticks.
+    pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
         if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
             self.stop_director();
@@ -1687,6 +1699,11 @@ impl World {
         }
         let mut timing = WallTiming;
         let mut schedule = Schedule::starting_at(self.profiler().now());
+        self.master.watchdog = watchdog::Watchdog::start(
+            self.master.global.properties.max_tick_time,
+            schedule.expected_start(),
+            schedule.interval,
+        );
         // 混合驱动（计划 5.5）：每刻只等岛到这一刻按计划的开始时刻 + 50 ms；主控自己
         // 落后了不连续补刻。
         // The hybrid drive (plan 5.5): each tick waits for islands only until
@@ -1698,6 +1715,13 @@ impl World {
             let sprint = self.master.global.tick_rate.sprinting();
             self.master.hybrid.deadline = (hybrid && !sprint).then(|| expected + schedule.interval);
             let actual = self.profiler().now();
+            if let Some(watchdog) = &self.master.watchdog {
+                watchdog.publish(if sprint {
+                    actual
+                } else {
+                    expected + schedule.interval
+                });
+            }
             let skipped = schedule.skipped_catch_up();
             let catch_up = schedule.catching_up();
             self.profiler()
@@ -1705,6 +1729,7 @@ impl World {
             if self.tick().is_break() {
                 break;
             }
+            tick_connections();
             let now = self.profiler().now();
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
@@ -3786,6 +3811,7 @@ impl World {
             join_spawn.pitch = spot.pitch;
             Some(spot.position)
         });
+        let transferred = request.transferred;
         region.add_player(
             request,
             JoinSettings {
@@ -3805,7 +3831,7 @@ impl World {
         );
         // 官方 `placeNewPlayer`：传送之后、玩家名单之前发 `server_data`。
         // Vanilla `placeNewPlayer`: `server_data` after the teleport, before the player list.
-        if !self.master.server_data_frame.is_empty() {
+        if !transferred && !self.master.server_data_frame.is_empty() {
             region.links.send_frames(id, &self.master.server_data_frame);
         }
         let now = region.now_millis();
@@ -4863,6 +4889,7 @@ impl World {
     /// and `chunk_tickets.dat`, release the lock, and finally kick everyone.
     /// Every step only logs on error so shutdown can never hang.
     fn shut_down(&mut self) -> ControlFlow<()> {
+        self.master.watchdog.take();
         // 先收回并停掉 Director 线程，之后宿主只归世界线程，原样走
         // `DirectorHost::shutdown` 的排空 / 写盘 / flush。
         // Recall and stop the Director thread first, so the host is once again
@@ -4965,6 +4992,7 @@ impl World {
     /// changes since the last save; the connection layer tells the players once
     /// the world thread has ended.
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
+        self.master.watchdog.take();
         self.stop_director();
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
@@ -5722,7 +5750,6 @@ mod island_command_tests;
 #[cfg(test)]
 #[path = "world/island_crossing_tests.rs"]
 mod island_crossing_tests;
-#[path = "world/island_death.rs"]
 mod island_death;
 #[cfg(test)]
 #[path = "world/island_death_tests.rs"]
@@ -5794,6 +5821,7 @@ pub(crate) mod tests;
 mod ticket_tests;
 #[path = "world/transits.rs"]
 pub(crate) mod transits;
+mod watchdog;
 #[cfg(test)]
 #[path = "world/waypoint_tests.rs"]
 mod waypoint_tests;

@@ -75,7 +75,7 @@ pub fn spawning_chunk_candidates(
 ///
 /// This tick's spawning-chunk candidates for the `InhabitedTime` increment.
 pub(crate) fn inhabited_time_chunks(region: &Region) -> Vec<ChunkPos> {
-    let radius = crate::interaction::SIMULATION_DISTANCE.min(region.view_distance + 1);
+    let radius = region.simulation_radius();
     let players = region
         .players
         .values()
@@ -189,7 +189,7 @@ pub(crate) fn noise_sea_level(level_type: crate::world_options::LevelType) -> i3
 /// every candidate against every player, at O(players × 289) instead of
 /// O(candidates × players).
 fn spawning_chunks(region: &Region) -> Vec<ChunkPos> {
-    let radius = crate::interaction::SIMULATION_DISTANCE.min(region.view_distance + 1);
+    let radius = region.simulation_radius();
     let levels = region.tick_levels.enabled();
     let mut found = Vec::new();
     for player in region.players.values() {
@@ -376,7 +376,7 @@ mod tests {
                 .collect()
         };
         let old_spawning = |region: &Region, candidates: &BTreeSet<ChunkPos>| -> Vec<ChunkPos> {
-            let radius = crate::interaction::SIMULATION_DISTANCE.min(region.view_distance + 1);
+            let radius = region.simulation_radius();
             candidates
                 .iter()
                 .copied()

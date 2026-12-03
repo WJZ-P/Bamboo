@@ -503,7 +503,6 @@ impl Harness {
     }
 
     fn build_with(view_distance: i32, loaded: bool, island_threads: usize, islands: bool) -> Self {
-        let (inbox, receiver) = crate::inbound::channel();
         let config = WorldConfig {
             view_distance,
             max_players: 20,
@@ -514,6 +513,11 @@ impl Harness {
             islands,
             ..Default::default()
         };
+        Self::from_config(config, loaded)
+    }
+
+    pub(super) fn from_config(config: WorldConfig, loaded: bool) -> Self {
+        let (inbox, receiver) = crate::inbound::channel();
         let mut world = if loaded {
             World::new(config, receiver)
         } else {
@@ -586,6 +590,7 @@ impl Harness {
             client,
             permission_level: 0,
             is_op: false,
+            transferred: false,
             peer_ip: "127.0.0.1".to_owned(),
             online_at_login: 0,
             player_data: None,
@@ -647,6 +652,7 @@ impl Harness {
             client: client_requesting(2),
             permission_level: 0,
             is_op: false,
+            transferred: false,
             peer_ip: "127.0.0.1".to_owned(),
             online_at_login: 0,
             player_data,
@@ -2372,6 +2378,7 @@ fn reconnecting_with_the_same_uuid_in_one_tick_keeps_the_new_player() {
         client: client_requesting(2),
         permission_level: 0,
         is_op: false,
+        transferred: false,
         peer_ip: "127.0.0.1".to_owned(),
         online_at_login: 0,
         player_data: None,
@@ -2468,6 +2475,7 @@ fn rejoin_uses_in_flight_player_save_over_stale_disk() {
         client: client_requesting(2),
         permission_level: 0,
         is_op: false,
+        transferred: false,
         peer_ip: "127.0.0.1".to_owned(),
         online_at_login: 0,
         player_data: Some(stale),
