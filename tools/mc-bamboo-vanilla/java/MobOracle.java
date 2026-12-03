@@ -515,7 +515,7 @@ public final class MobOracle {
                 cases++;
             }
             for (String name : List.of("cod_swim", "cod_beached", "salmon_swim",
-                    "tropical_fish_swim", "pufferfish_puff")) {
+                    "tropical_fish_swim", "pufferfish_puff", "cod_avoid_player", "cod_avoid_player_far")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playFish(official, out, name);
                 cases++;
@@ -13783,7 +13783,8 @@ public final class MobOracle {
         String kind = name.startsWith("cod") ? "cod"
                 : name.startsWith("salmon") ? "salmon"
                 : name.startsWith("tropical") ? "tropical_fish" : "pufferfish";
-        int ticks = beached ? 460 : 240;
+        boolean avoid = name.startsWith("cod_avoid_player");
+        int ticks = avoid ? 30 : beached ? 460 : 240;
         official.server.sequences = new RandomSequences();
         FakeLevel world = FakeLevel.create(official);
         ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
@@ -13837,6 +13838,16 @@ public final class MobOracle {
             cow.setPos(0.9, 61.0, 0.5);
             cow.setNoAi(true);
             world.tracked.add(cow);
+        }
+        double[] playerPos = null;
+        if (avoid) {
+            playerPos = new double[] { name.endsWith("_far") ? 32.5 : 2.5, 63.0, 0.5 };
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1, 2), "Swimmer"), ClientInformation.createDefault());
+            player.setId(1025);
+            player.setPos(playerPos[0], playerPos[1], playerPos[2]);
+            world.playersList().add(player);
+            world.tracked.add(player);
         }
         Sync sync = new Sync(world, fish, official.registries);
         boolean gone = false;
@@ -13920,6 +13931,7 @@ public final class MobOracle {
         out.write("{\"type\":\"fish\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
                 + ",\"blocks\":" + blocks + ",\"start\":" + Arrays.toString(start) + ",\"kind\":"
                 + jsonString(kind) + ",\"variant\":0,\"puffState\":0,\"cow\":" + (cow != null)
+                + ",\"player\":" + Arrays.toString(playerPos)
                 + ",\"frames\":" + frames + "]}\n");
         out.flush();
     }
