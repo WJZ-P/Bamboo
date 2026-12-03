@@ -1784,9 +1784,9 @@ impl Report {
                                 }
                             } else if restock {
                                 if break_test != Some("vt_no_restock")
-                                    && mob.villager.should_restock(now, day)
+                                    && mob.villager.should_restock(now, day, None)
                                 {
-                                    mob.villager.restock(now);
+                                    mob.villager.restock(now, None);
                                 }
                             } else if break_test != Some("vt_no_levelup") {
                                 let mut rng = me.random;

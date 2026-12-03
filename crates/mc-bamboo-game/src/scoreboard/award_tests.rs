@@ -220,6 +220,7 @@ fn a_mob_kill_scores_the_credited_player_and_the_killing_blow() {
         entity_type::COW,
         mob,
         None,
+        None,
     );
     server.tick();
     assert_eq!(score(&server, "Kitten", "all"), Some(1));
@@ -235,6 +236,7 @@ fn a_mob_kill_scores_the_credited_player_and_the_killing_blow() {
         Some(client.id.0),
         entity_type::COW,
         mob,
+        None,
         None,
     );
     server.tick();

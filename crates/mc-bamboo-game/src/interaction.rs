@@ -1285,6 +1285,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 victim,
                 victim_uuid,
                 killing_blow,
+                ref victim_head,
             } => {
                 crate::player_death::award_mob_kill(
                     region,
@@ -1293,6 +1294,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     victim,
                     victim_uuid,
                     Some(killing_blow),
+                    victim_head.clone(),
                 );
             }
             Effect::BredAnimals {

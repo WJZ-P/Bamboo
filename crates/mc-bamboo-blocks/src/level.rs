@@ -3591,6 +3591,13 @@ pub enum Effect {
         ///
         /// The killing blow, read by the `killing_blow` predicate of `PLAYER_KILLED_ENTITY`.
         killing_blow: KillingBlow,
+        /// 死者头盔槽的物品（空槽是 `None`）：`PLAYER_KILLED_ENTITY` 的实体谓词判灾厄旗帜
+        /// （「自愿流放」）只看这一格，不拷整套装备。
+        ///
+        /// The victim's head slot (`None` when empty): the entity predicate of
+        /// `PLAYER_KILLED_ENTITY` judges the ominous banner (Voluntary Exile) on this slot
+        /// alone, so the rest of the equipment is not copied.
+        victim_head: Option<ItemStack>,
     },
     /// `Raid.setLeader(wave, raider)`：袭击者捡起灾厄旗帜后登记为这一波的队长。
     ///
@@ -3671,6 +3678,33 @@ pub enum AdvancementEvent {
     /// `ALLAY_DROP_ITEM_ON_BLOCK` from `AllayAi.throwItem`: the block under the target and
     /// the thrown stack.
     AllayDropItemOnBlock { pos: BlockPos, stack: ItemStack },
+    /// `LivingEntity.hurtServer` 末尾的 `PLAYER_HURT_ENTITY`：伤害的造成者是玩家，受伤的是
+    /// 这只生物（`(uid, 实体类型)`）。
+    ///
+    /// `PLAYER_HURT_ENTITY` at the end of `LivingEntity.hurtServer`: a player caused the
+    /// damage and this mob (`(uid, entity type)`) took it.
+    PlayerHurtEntity {
+        victim: (EntityUid, i32),
+        hurt: HurtFacts,
+    },
+}
+
+/// 一次受伤交给 `DamagePredicate` 的事实：`hurtServer` 入口的伤害（`dealt`）、盾牌和头盔
+/// 之后的伤害（`taken`）、盾牌挡没挡，以及伤害来源（类型、直接实体、造成者）。
+///
+/// What `DamagePredicate` sees of one hurt: the amount entering `hurtServer` (`dealt`),
+/// the amount after the shield and helmet (`taken`), whether a shield blocked, and the
+/// damage source (type, direct entity, cause).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HurtFacts {
+    pub blow: KillingBlow,
+    /// `getDirectEntity()` 的 uid。
+    pub direct: Option<EntityUid>,
+    /// `getEntity()` 的 uid。
+    pub source: Option<EntityUid>,
+    pub dealt: f32,
+    pub taken: f32,
+    pub blocked: bool,
 }
 
 /// 自定义音效的名字。`Effect` 要能按值拷贝，名字放在这里，效果里只留下标。

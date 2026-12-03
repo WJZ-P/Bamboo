@@ -415,6 +415,22 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
         .block_entities
         .get::<mc_bamboo_blocks::behaviour::machines::beehive_entity::BeehiveEntity>(pos)
         .cloned();
+    // `ShulkerBoxBlock.playerWillDestroy`：不是创造模式（`preventsBlockDrops`）时
+    // `unpackLootTable(player)`，还带着表就给这名玩家报 `PLAYER_GENERATES_CONTAINER_LOOT`。
+    // 方块层挖的时候就解包了，表名先在这里记下，挖成功了再报。
+    // `ShulkerBoxBlock.playerWillDestroy`: outside creative (`preventsBlockDrops`) it calls
+    // `unpackLootTable(player)`, which credits `PLAYER_GENERATES_CONTAINER_LOOT` while a
+    // table is pending. The block layer unpacks during the destroy, so note the table here
+    // and report it once the destroy succeeds.
+    let shulker_loot = (!snapshot.actor.prevents_block_drops
+        && broken.is_a(mc_bamboo_data::BlockAncestor::ShulkerBoxBlock))
+    .then(|| {
+        region
+            .containers
+            .get(&pos)
+            .and_then(|entry| entry.loot_table.clone())
+    })
+    .flatten();
     // `GameMasterBlock` 的权限检查在这里面。没有 `canUseGameMasterBlocks` 时挖不动。
     let outcome = durability::run(region, snapshot.id, Hand::Main, |region| {
         let (mut level, ticks) = region.block_level();
@@ -424,6 +440,9 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
     send_effects(region, Some(snapshot.id), &outcome.effects);
     if outcome.result != InteractionResult::Success {
         return false;
+    }
+    if let Some(table) = shulker_loot {
+        crate::container_loot::record_generated(region, snapshot.id, table);
     }
     // `ItemStack.mineBlock`：`Item.mineBlock` 对带 `TOOL` 组件的物品返回 `true`，于是记
     // `ITEM_USED`；它在 `preventsBlockDrops` 之后、`playerDestroy` 之前。
