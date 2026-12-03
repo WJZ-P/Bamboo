@@ -4,7 +4,7 @@
 //! 一个位置处理。同一片树叶可能同时待在两个桶里：它的邻居在它自己被处理之前先被
 //! 处理时，会按「邻居距离 + 1」再登记它一次。之后它从更远的桶里再被取出时，
 //! `distance` 会被改写成那个更大的值。所以最终结果取决于 `HashSet` 的迭代顺序，
-//! 这里用 [`JavaHashSet`] 照原样重放，不做「取最小值」之类的修正。
+//! 这里用 [`JavaPosSet`] 照原样重放，不做「取最小值」之类的修正。
 //!
 //! `TreeFeature.updateLeaves`: spreads outwards from the logs and writes each leaf's
 //! `distance`.
@@ -14,7 +14,7 @@
 //! once: when a neighbour is processed before the leaf itself, the leaf is registered
 //! again at "neighbour distance + 1". When it later comes out of the farther bucket
 //! its `distance` is overwritten with that larger value. The outcome therefore depends
-//! on `HashSet` iteration order, which [`JavaHashSet`] replays as is, without any
+//! on `HashSet` iteration order, which [`JavaPosSet`] replays as is, without any
 //! "keep the minimum" correction.
 
 use std::{collections::HashSet, sync::OnceLock};
@@ -23,7 +23,7 @@ use mc_bamboo_data::{block_id_of_state, block_tag};
 
 use crate::feature::state::with_property;
 
-use super::{Pos, TreePlace, has_property, java_set::JavaHashSet, property_value};
+use super::{JavaPosSet, Pos, TreePlace, has_property, property_value};
 
 /// `Direction.values()` 的顺序：DOWN、UP、NORTH、SOUTH、WEST、EAST。
 ///
@@ -59,7 +59,7 @@ pub(crate) fn update_leaves(place: &mut TreePlace<'_, '_>) -> Option<(HashSet<Po
             shape.insert(pos);
         }
     }
-    let mut to_check: Vec<JavaHashSet> = (0..MAX_DISTANCE).map(|_| JavaHashSet::new()).collect();
+    let mut to_check: Vec<JavaPosSet> = (0..MAX_DISTANCE).map(|_| JavaPosSet::new()).collect();
     // `toCheck.get(0).addAll(logs)`：按 logs 的迭代顺序逐个 add。
     // `toCheck.get(0).addAll(logs)`: adds one by one in the iteration order of logs.
     for pos in place.trunks.iter() {
@@ -72,10 +72,9 @@ pub(crate) fn update_leaves(place: &mut TreePlace<'_, '_>) -> Option<(HashSet<Po
             if smallest >= MAX_DISTANCE {
                 return Some((shape, bounds));
             }
-            let Some(pos) = to_check[smallest].first() else {
+            let Some(pos) = to_check[smallest].pop_first() else {
                 break;
             };
-            to_check[smallest].remove(pos);
             if !bounds.is_inside(pos) {
                 continue;
             }

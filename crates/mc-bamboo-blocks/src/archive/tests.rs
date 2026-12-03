@@ -1076,6 +1076,35 @@ fn breeze_mob_save_round_trip_keeps_pose_default() {
     assert_eq!(normalize(tag), normalize(again));
 }
 
+#[test]
+fn boat_leash_round_trip_restores_attachment_without_runtime_holder() {
+    use crate::entity::mob::leash::{LeashDelayed, set_leashed_to};
+    for attachment in [
+        LeashDelayed::Entity([42; 16]),
+        LeashDelayed::Knot(BlockPos::new(-3, 64, 2)),
+    ] {
+        let mut entity = Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::default(),
+        );
+        entity.with_leashable(|_, boat| set_leashed_to(boat, 37, attachment.clone()));
+        let row = entity.split();
+        let crate::entity::KindPublic::Boat(public) = &row.public.kind else {
+            unreachable!()
+        };
+        assert_eq!(public.leash_holder, Some(37));
+        let tag = write_entity(&row).unwrap();
+        let restored = read_entity(&tag, 99).unwrap().unwrap();
+        assert_eq!(write_entity(&restored).unwrap(), tag);
+        let crate::entity::KindState::Boat(boat) = restored.state.kind else {
+            unreachable!()
+        };
+        let data = boat.leash.unwrap();
+        assert_eq!(data.attachment, attachment);
+        assert_eq!(data.holder, None);
+    }
+}
+
 /// 运输船的物品栏存档往返：27 格里非零的槽位、物品和数量都回来。
 #[test]
 fn chest_boat_save_round_trip_keeps_items() {

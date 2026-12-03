@@ -3334,9 +3334,9 @@ impl Level for Recording<'_> {
         self.level.heal_player_now(target, amount)
     }
 
-    fn warn_warden(&mut self, target: EntityUid) -> Option<i32> {
+    fn warn_warden(&mut self, pos: BlockPos, target: EntityUid) -> Option<i32> {
         self.note_entities(41);
-        self.level.warn_warden(target)
+        self.level.warn_warden(pos, target)
     }
 
     fn monster_prevents_rest(&self, pos: BlockPos, player: [u8; 16]) -> bool {
@@ -3820,6 +3820,6 @@ pub(crate) mod forwarding_tests {
         assert_eq!(recording.clock_ticks(), 13_000);
         assert!(recording.is_dark_outside());
         assert!(!recording.is_bright_outside());
-        assert_eq!(recording.warn_warden(1), Some(1));
+        assert_eq!(recording.warn_warden(BlockPos::new(0, 0, 0), 1), Some(1));
     }
 }

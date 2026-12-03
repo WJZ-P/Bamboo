@@ -889,12 +889,18 @@ public final class PlayerDataOracle {
                     spec.get("spawn_extra_particles_on_fall").getAsBoolean());
             if (spec.has("warden_spawn_tracker")) {
                 JsonObject w = spec.getAsJsonObject("warden_spawn_tracker");
+                var tracker = new net.minecraft.world.entity.monster.warden.WardenSpawnTracker(
+                        w.get("ticks_since_last_warning").getAsInt(),
+                        w.get("warning_level").getAsInt(), w.get("cooldown_ticks").getAsInt());
+                if (request.has("warn")) {
+                    tracker.tick();
+                    var increase = tracker.getClass().getDeclaredMethod("increaseWarningLevel");
+                    increase.setAccessible(true);
+                    increase.invoke(tracker);
+                    tracker.tick();
+                }
                 putCodec(tag, "warden_spawn_tracker",
-                        net.minecraft.world.entity.monster.warden.WardenSpawnTracker.CODEC,
-                        new net.minecraft.world.entity.monster.warden.WardenSpawnTracker(
-                                w.get("ticks_since_last_warning").getAsInt(),
-                                w.get("warning_level").getAsInt(),
-                                w.get("cooldown_ticks").getAsInt()));
+                        net.minecraft.world.entity.monster.warden.WardenSpawnTracker.CODEC, tracker);
             }
             // 官方有而 Bamboo 不认识的键，用来测 D9 原样保留。
             if (spec.has("unknown_tag")) {

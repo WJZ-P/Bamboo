@@ -339,6 +339,41 @@ fn run_cases(
         }
     }
 
+    // 官方文件经过在线玩家的尖啸和计时，再比较双方写出的追踪器。
+    // Compare both saved trackers after a live warning and two player ticks.
+    for (elapsed, cooldown) in [(42, 1), (12_000, 2)] {
+        let data = PlayerData {
+            warden_spawn_tracker: player_data::WardenSpawnTracker {
+                ticks_since_last_warning: elapsed,
+                warning_level: 2,
+                cooldown_ticks: cooldown,
+            },
+            ..Default::default()
+        };
+        let mut request = json!({"command": "player-write", "player": player_spec(&data)});
+        let initial = ask(stdin, lines, request.clone())?;
+        let loaded = PlayerData::from_gzip(&decode_b64(
+            initial.gzip.as_deref().ok_or("missing player gzip")?,
+        )?)
+        .map_err(|e| e.to_string())?;
+        let saved = mc_bamboo_game::replay_warden_warning_save(&loaded);
+        request["warn"] = json!(true);
+        let official = ask(stdin, lines, request)?;
+        let expected = gzip_tag(&decode_b64(
+            official.gzip.as_deref().ok_or("missing warning gzip")?,
+        )?)?;
+        let saved = saved.encode();
+        let want = field(&expected, "warden_spawn_tracker");
+        let got = field(&saved, "warden_spawn_tracker");
+        report.cases += 1;
+        report.check(
+            want.is_some() && want.map(canonical_tag) == got.map(canonical_tag),
+            format!(
+                "live warden warning ({elapsed}, {cooldown}): official {want:?}, bamboo {got:?}"
+            ),
+        );
+    }
+
     // 3a. 生命 / 饥饿的运行时存档往返：正式的 `runtime_player_data` →
     // `restore_inventory`，逐字段按原始位比较，不另写一份转换逻辑。
     #[allow(

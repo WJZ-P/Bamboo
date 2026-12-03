@@ -1034,6 +1034,27 @@ impl Entity {
         mob::living::with_mob(self, f)
     }
 
+    /// 同时访问实体和其牵引状态。 / Borrows the entity and its leashable state together.
+    pub fn with_leashable<R>(
+        &mut self,
+        f: impl FnOnce(&mut Entity, &mut dyn mob::leash::Leashable) -> R,
+    ) -> Option<R> {
+        let mut kind = std::mem::replace(
+            &mut self.kind,
+            EntityKind::Tnt(PrimedTnt {
+                fuse: 0,
+                owner: None,
+            }),
+        );
+        let result = match &mut kind {
+            EntityKind::Boat(boat) => Some(f(self, boat.as_mut())),
+            EntityKind::Mob(mob) => Some(f(self, mob.as_mut())),
+            _ => None,
+        };
+        self.kind = kind;
+        result
+    }
+
     /// `isInWater()`。
     pub const fn is_in_water(&self) -> bool {
         self.in_water

@@ -62,6 +62,8 @@ struct HappyGhastFrame {
     tied: Option<[i64; 3]>,
     #[serde(default)]
     tied_leashed: bool,
+    holder_time: Option<i32>,
+    boat_yaw: Option<i32>,
     /// 孵化场景里干恶魂方块是否已被移除。
     #[serde(default)]
     dried_gone: bool,
@@ -182,6 +184,13 @@ impl HappyGhastCase {
                 }
             });
             tied
+        } else if self.name == "happy_ghast_boat" {
+            let mut boat = Entity::boat(
+                mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                Vec3::new(10.5, 64.0, 0.5),
+            );
+            boat.y_rot = 31.0;
+            world.spawn_entity(boat)
         } else {
             -1
         };
@@ -231,7 +240,13 @@ fn oracle_player(uid: i32, position: Vec3) -> PlayerView {
 /// 用场景里的物品走和 Java 一样的 `mobInteract`（不经过游戏层，只比实体状态）。
 ///
 /// Run `mobInteract` with the scene's item, matching the Java side (no game layer).
-fn do_interact(world: &mut mc_bamboo_blocks::World<'_>, id: i32, item: i32, player_uid: i32) {
+fn do_interact(
+    world: &mut mc_bamboo_blocks::World<'_>,
+    id: i32,
+    item: i32,
+    player_uid: i32,
+    sneaking: bool,
+) {
     let held = if item == 0 {
         ItemStack::empty()
     } else {
@@ -245,7 +260,7 @@ fn do_interact(world: &mut mc_bamboo_blocks::World<'_>, id: i32, item: i32, play
         creative: false,
         position: Vec3::new(2.5, 68.0, 0.5),
         player_height: 1.8,
-        sneaking: false,
+        sneaking,
         difficulty: 2,
         hit_pos: None,
         spectator: false,
@@ -326,7 +341,13 @@ impl Report {
                 }
                 // 幼年喂雪球加速成长。
                 if case.name == "happy_ghast_grow" && tick == 3 {
-                    do_interact(&mut world, ghast_id, case.snowball, case.first_id - 1024);
+                    do_interact(
+                        &mut world,
+                        ghast_id,
+                        case.snowball,
+                        case.first_id - 1024,
+                        false,
+                    );
                 }
                 // 穿挽具 / 剪刀脱挽具。
                 if case.name == "happy_ghast_harness" {
@@ -338,9 +359,15 @@ impl Report {
                         } else {
                             case.harness
                         };
-                        do_interact(&mut world, ghast_id, item, case.first_id - 1024);
+                        do_interact(&mut world, ghast_id, item, case.first_id - 1024, false);
                     } else if tick == 10 {
-                        do_interact(&mut world, ghast_id, case.shears, case.first_id - 1024);
+                        do_interact(
+                            &mut world,
+                            ghast_id,
+                            case.shears,
+                            case.first_id - 1024,
+                            false,
+                        );
                     }
                 }
                 if case.name == "happy_ghast_ride" {
@@ -388,6 +415,25 @@ impl Report {
                     world.with_entity_mut(tied_id, &mut |entity| {
                         entity.position = at;
                     });
+                }
+                if case.name == "happy_ghast_boat" && tick == 1 {
+                    do_interact(
+                        &mut world,
+                        tied_id,
+                        mc_bamboo_data::items::LEAD,
+                        case.first_id - 1024,
+                        false,
+                    );
+                    do_interact(&mut world, ghast_id, 0, case.first_id - 1024, true);
+                }
+                if case.name == "happy_ghast_boat" && tick == 7 {
+                    do_interact(
+                        &mut world,
+                        tied_id,
+                        case.shears,
+                        case.first_id - 1024,
+                        false,
+                    );
                 }
                 world.tick_entities();
                 world.drain_effects();
@@ -506,7 +552,7 @@ fn snapshot(
             .is_a(mc_bamboo_data::BlockAncestor::DriedGhastBlock);
     let (tied, tied_leashed) = if tied_id >= 0 {
         let tied_entity = level.entities.get(tied_id)?;
-        let tied_mob = tied_entity.kind.mob()?;
+        let tied_mob = leash::of(&tied_entity.kind)?;
         (
             Some([
                 tied_entity.position.x.to_bits() as i64,
@@ -546,6 +592,9 @@ fn snapshot(
         seed: entity.random.state(),
         tied,
         tied_leashed,
+        holder_time: (case.name == "happy_ghast_boat").then_some(mob.happy_ghast.leash_holder_time),
+        boat_yaw: (case.name == "happy_ghast_boat")
+            .then(|| level.entities.get(tied_id).unwrap().y_rot.to_bits() as i32),
         dried_gone,
     })
 }

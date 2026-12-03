@@ -319,7 +319,7 @@ impl Level for TestLevel {
         self.pvp && self.teams_allow_damage(attacker, target)
     }
 
-    fn warn_warden(&mut self, target: crate::entity::EntityUid) -> Option<i32> {
+    fn warn_warden(&mut self, _pos: BlockPos, target: crate::entity::EntityUid) -> Option<i32> {
         self.warden_warnings.entry(target).or_default().try_warn()
     }
 

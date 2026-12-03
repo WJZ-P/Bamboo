@@ -44,6 +44,9 @@ pub fn entity_uuid(id: i32) -> u128 {
 pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
     match &row.public.kind {
         crate::entity::KindPublic::Mob(mob) => mob.uuid,
+        crate::entity::KindPublic::Boat(boat) => boat
+            .saved_uuid
+            .unwrap_or_else(|| entity_uuid(row.public.uid).to_be_bytes()),
         crate::entity::KindPublic::Arrow(arrow) => arrow.uuid,
         crate::entity::KindPublic::LlamaSpit(spit) => spit.uuid,
         crate::entity::KindPublic::ShulkerBullet(bullet) => bullet.uuid,
@@ -202,6 +205,9 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::EndCrystal(crystal) => uuid_tag(&crystal.uuid),
         crate::entity::KindPublic::Decor(decor) => uuid_tag(&decor.base.uuid),
         crate::entity::KindPublic::Cushion(cushion) => uuid_tag(&cushion.base.uuid),
+        crate::entity::KindPublic::Boat(boat) if let Some(uuid) = &boat.saved_uuid => {
+            uuid_tag(uuid)
+        }
         _ => entity_uuid_tag(public.uid),
     };
     put(&mut out, "UUID", uuid);
@@ -1448,6 +1454,13 @@ fn write_boat_additional(
     boat: &crate::entity::boat::Boat,
     out: &mut Vec<(String, Tag)>,
 ) -> Result<()> {
+    if let Some(data) = &boat.leash {
+        put(
+            out,
+            "leash",
+            crate::entity::mob::nbt::leash_tag(&data.attachment),
+        );
+    }
     write_vehicle_name(out, boat.custom_name.as_ref(), boat.custom_name_visible);
     let Some(chest) = &boat.chest else {
         return Ok(());
@@ -1466,6 +1479,8 @@ fn write_boat_additional(
 /// Vanilla `AbstractChestBoat.readChestVehicleSaveData`: read `LootTable` /
 /// `LootTableSeed`, or `Items` when no table is set.
 fn read_boat_additional(tag: &Tag, boat: &mut crate::entity::boat::Boat) {
+    boat.leash = crate::entity::mob::nbt::read_leash(tag);
+    boat.saved_uuid = crate::entity::mob::nbt::uuid_field(tag, "UUID");
     (boat.custom_name, boat.custom_name_visible) = read_vehicle_name(tag);
     let Some(chest) = &mut boat.chest else {
         return;
