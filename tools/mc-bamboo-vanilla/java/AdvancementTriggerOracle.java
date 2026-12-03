@@ -201,6 +201,13 @@ public final class AdvancementTriggerOracle {
         // 火把花种子喂小嗅探兽。
         // A player right-clicks a mob holding an item: gold to an adult piglin
         // (`distract_piglin_directly`), a brush on an armadillo, torchflower seeds to a snifflet.
+        "minecraft:target_hit|{\"signal_strength\":15,\"projectile\":{\"type\":\"minecraft:arrow\",\"distance\":{\"x\":29.9999999,\"y\":0,\"z\":0,\"horizontal_sqr\":900,\"absolute_sqr\":900}}}",
+        "minecraft:target_hit|{\"signal_strength\":15,\"projectile\":{\"type\":\"minecraft:arrow\",\"distance\":{\"x\":29,\"y\":0,\"z\":0,\"horizontal_sqr\":841,\"absolute_sqr\":841}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:armadillo_scute\",\"entity\":{\"type\":\"minecraft:wolf\",\"equipment\":{\"body\":{\"id\":\"minecraft:wolf_armor\",\"count\":1,\"components\":{\"minecraft:damage\":0}}}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:armadillo_scute\",\"entity\":{\"type\":\"minecraft:wolf\",\"equipment\":{\"body\":{\"id\":\"minecraft:wolf_armor\",\"count\":1,\"components\":{\"minecraft:damage\":1}}}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:armadillo_scute\",\"entity\":{\"type\":\"minecraft:wolf\",\"equipment\":{\"body\":{\"id\":\"minecraft:wolf_armor\",\"count\":1,\"components\":{\"!minecraft:damage\":{}}}}}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:skeleton\",\"equipment\":{},\"distance\":{\"x\":50,\"y\":80,\"z\":0,\"horizontal_sqr\":2500,\"absolute_sqr\":8900}},\"killing_blow\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:arrow\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":false}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:skeleton\",\"equipment\":{},\"distance\":{\"x\":49,\"y\":80,\"z\":0,\"horizontal_sqr\":2401,\"absolute_sqr\":8801}},\"killing_blow\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:arrow\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":false}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{}}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{\"feet\":\"minecraft:golden_boots\"}}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:brush\",\"entity\":{\"type\":\"minecraft:armadillo\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:overworld\",\"equipment\":{}}}",
@@ -428,7 +435,7 @@ public final class AdvancementTriggerOracle {
                 "minecraft:cod_bucket", "minecraft:water_bucket", "minecraft:axolotl_bucket",
                 "minecraft:totem_of_undying", "minecraft:gold_ingot", "minecraft:golden_helmet",
                 "minecraft:golden_boots", "minecraft:brush", "minecraft:torchflower_seeds",
-                "minecraft:wolf_armor", "minecraft:saddle", "minecraft:cake",
+                "minecraft:wolf_armor", "minecraft:armadillo_scute", "minecraft:saddle", "minecraft:cake",
                 "minecraft:diamond_pickaxe", "minecraft:lead", "minecraft:stick",
                 "minecraft:mace", "minecraft:iron_sword", "minecraft:white_banner"}) {
             ITEMS.put(name, BuiltInRegistries.ITEM.getValue(Identifier.parse(name)));
@@ -480,6 +487,10 @@ public final class AdvancementTriggerOracle {
                     return callBool(instance, "matches",
                             new Class<?>[]{ServerPlayer.class, ItemStack.class, LootContext.class},
                             PLAYER, stack(event, "item"), contextOf(event, "entity"))
+                            && playerConditionMatches(instance, event);
+                case "minecraft:target_hit":
+                    return callBool(instance, "matches", new Class<?>[]{LootContext.class, Vec3.class, int.class},
+                            contextOf(event, "projectile"), Vec3.ZERO, number(event, "signal_strength").intValue())
                             && playerConditionMatches(instance, event);
                 case "minecraft:player_interacted_with_entity":
                     return callBool(instance, "matches",
@@ -997,9 +1008,16 @@ public final class AdvancementTriggerOracle {
 
     /** 同上，直接给实体描述。 / As above, given the entity description itself. */
     private static LootContext contextOf(JsonObject spec) throws Exception {
+        Vec3 origin = Vec3.ZERO;
+        Entity entity = entityFrom(spec);
+        if (spec.has("distance")) {
+            JsonObject d = spec.getAsJsonObject("distance");
+            origin = entity.position().subtract(d.get("x").getAsDouble(), d.get("y").getAsDouble(),
+                    d.get("z").getAsDouble());
+        }
         LootParams params = new LootParams.Builder(levelOf(spec))
-                .withParameter(LootContextParams.THIS_ENTITY, entityFrom(spec))
-                .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
+                .withParameter(LootContextParams.THIS_ENTITY, entity)
+                .withParameter(LootContextParams.ORIGIN, origin)
                 .create(ENTITY_SET);
         return context(params);
     }

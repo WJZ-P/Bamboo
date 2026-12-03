@@ -56,7 +56,15 @@ fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Goal {
     Float,
-    RabbitPowderSnow,
+    ClimbOnTopOfPowderSnow,
+    SpearUse(super::spear::SpearUse),
+    MoveThroughVillage(super::move_through_village::MoveThroughVillage),
+    /// 新的玩家伤害触发全体玩家愤怒。 / A new hit by a player refreshes universal anger.
+    ResetUniversalAnger {
+        last: i32,
+        alert_others: bool,
+    },
+    LlamaCaravan(super::equine::caravan::FollowCaravan),
     RabbitRaid(super::rabbit::RaidGarden),
     Avoid(super::avoid::AvoidEntity),
     /// 狐狸自己的目标。
@@ -894,7 +902,7 @@ impl Goal {
     /// 构造函数里 `setFlags` 设的标志。
     pub const fn flags(&self) -> &'static [Flag] {
         match self {
-            Self::Float | Self::RabbitPowderSnow => &[Flag::Jump],
+            Self::Float | Self::ClimbOnTopOfPowderSnow => &[Flag::Jump],
             Self::EndermanGaze(_) => &[Flag::Target],
             Self::EndermanFreeze => &[Flag::Jump, Flag::Move],
             Self::EndermanBlock { .. } => &[],
@@ -931,8 +939,11 @@ impl Goal {
             Self::Interact { .. } => &[Flag::Look, Flag::Move],
             Self::TradeWithPlayer => &[Flag::Jump, Flag::Move],
             Self::WanderToPosition { .. } => &[Flag::Move],
-            Self::GuardianAttack | Self::MoveTowardsRestriction { .. } => &[Flag::Move, Flag::Look],
-            Self::Unavailable(_)
+            Self::SpearUse(_) | Self::GuardianAttack | Self::MoveTowardsRestriction { .. } => {
+                &[Flag::Move, Flag::Look]
+            }
+            Self::ResetUniversalAnger { .. }
+            | Self::Unavailable(_)
             | Self::RandomStand { .. }
             | Self::SkeletonTrap
             | Self::UseItem { .. } => &[],
@@ -941,7 +952,9 @@ impl Goal {
             | Self::GolemStroll { .. }
             | Self::GolemBackToVillage { .. } => &[Flag::Move],
             Self::OfferFlower { .. } => &[Flag::Move, Flag::Look],
-            Self::RunAroundLikeCrazy { .. } => &[Flag::Move],
+            Self::MoveThroughVillage(_)
+            | Self::LlamaCaravan(_)
+            | Self::RunAroundLikeCrazy { .. } => &[Flag::Move],
             Self::MeleeAttack { .. }
             | Self::Bow(_)
             | Self::RangedAttack { .. }
@@ -1049,7 +1062,7 @@ impl Goal {
             self,
             Self::Float
                 | Self::HappyGhastFloat
-                | Self::RabbitPowderSnow
+                | Self::ClimbOnTopOfPowderSnow
                 | Self::RabbitRaid(_)
                 | Self::RandomLookAround { .. }
                 | Self::MeleeAttack { .. }
@@ -1093,7 +1106,7 @@ impl Goal {
             Self::EndermanFreeze => "EndermanFreezeWhenLookedAt",
             Self::EndermanBlock { place: true } => "EndermanLeaveBlockGoal",
             Self::EndermanBlock { place: false } => "EndermanTakeBlockGoal",
-            Self::RabbitPowderSnow => "ClimbOnTopOfPowderSnowGoal",
+            Self::ClimbOnTopOfPowderSnow => "ClimbOnTopOfPowderSnowGoal",
             Self::RabbitRaid(_) => "RaidGardenGoal",
             Self::Avoid(_) => "AvoidEntityGoal",
             Self::Panic { .. } => "PanicGoal",
@@ -1111,6 +1124,7 @@ impl Goal {
             Self::GuardianAttack => "GuardianAttackGoal",
             Self::MoveTowardsRestriction { .. } => "MoveTowardsRestrictionGoal",
             Self::RandomLookAround { .. } => "RandomLookAroundGoal",
+            Self::ResetUniversalAnger { .. } => "ResetUniversalAngerTargetGoal",
             Self::Unavailable(name) => name,
             Self::SkeletonTrap => "SkeletonTrapGoal",
             Self::MoveTowardsTarget { .. } => "MoveTowardsTargetGoal",
@@ -1149,6 +1163,9 @@ impl Goal {
             Self::BreakDoor => "BreakDoorGoal",
             Self::TurtleEgg { .. } => "ZombieAttackTurtleEggGoal",
             Self::RandomStand { .. } => "RandomStandGoal",
+            Self::MoveThroughVillage(_) => "MoveThroughVillageGoal",
+            Self::SpearUse(_) => "SpearUseGoal",
+            Self::LlamaCaravan(_) => "LlamaFollowCaravanGoal",
             Self::RunAroundLikeCrazy { .. } => "RunAroundLikeCrazyGoal",
             Self::RangedAttack { .. } => "RangedAttackGoal",
             Self::DrownedTridentAttack { .. } => "DrownedTridentAttackGoal",
@@ -1415,9 +1432,9 @@ impl GoalSelector {
             turtle_egg,
             look,
             look_around,
-            wrap(2, Goal::Unavailable("SpearUseGoal")),
+            wrap(2, Goal::SpearUse(Default::default())),
             wrap(3, melee_attack(1.0, false, "ZombieAttackGoal")),
-            wrap(6, Goal::Unavailable("MoveThroughVillageGoal")),
+            wrap(6, Goal::MoveThroughVillage(Default::default())),
             wrap(
                 7,
                 Goal::Stroll {
@@ -2297,7 +2314,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::EndermanBlock { place } => {
             super::enderman::block_can_use(me, mob, ctx.blocks(), *place)
         }
-        Goal::RabbitPowderSnow => super::rabbit::can_climb_powder_snow(me, mob, ctx.blocks()),
+        Goal::ClimbOnTopOfPowderSnow => can_climb_powder_snow(me, mob, ctx.blocks()),
         Goal::RabbitRaid(raid) => raid.can_use(me, mob, ctx.blocks()),
         // `RabbitAvoidEntityGoal`：杀手兔不躲；`OcelotAvoidEntityGoal`：信任的豹猫不躲；
         // `CatAvoidEntityGoal`：驯服的猫不躲。
@@ -2633,6 +2650,10 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 UseItemKind::Milk => bright && invisible,
             }
         }
+        Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
+        Goal::SpearUse(g) => g.can_use(mob),
+        Goal::MoveThroughVillage(g) => g.can_use(me, mob, ctx.blocks()),
+        Goal::LlamaCaravan(goal) => goal.can_use(me, mob, ctx),
         Goal::Unavailable(_) => false,
         // `SkeletonTrapGoal.canUse`: `level.hasNearbyAlivePlayer(x, y, z, 10)`。
         Goal::SkeletonTrap => {
@@ -2734,6 +2755,11 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             let stamp = mob.last_hurt_by_mob_timestamp;
             stamp != *timestamp
                 && last.is_some_and(|uid| {
+                    if ctx.blocks().block_game_rules().universal_anger
+                        && player_by_uid(ctx.blocks(), uid).is_some()
+                    {
+                        return false;
+                    }
                     if mob.mob_type.is_raider() {
                         // `new HurtByTargetGoal(this, Raider.class)`：女巫和掠夺者不报复自己或别的
                         // 袭击者。
@@ -3246,7 +3272,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             super::skeleton::bow_slot(mob).is_some()
                 && (combat_target(mob, ctx).is_some() || !mob.navigation.is_done())
         }
-        Goal::RabbitPowderSnow => super::rabbit::can_climb_powder_snow(me, mob, ctx.blocks()),
+        Goal::ClimbOnTopOfPowderSnow => can_climb_powder_snow(me, mob, ctx.blocks()),
         Goal::RabbitRaid(raid) => raid.can_continue(),
         Goal::Avoid(_) => {
             !(mob.mob_type == super::MobType::Ocelot && mob.ocelot.trusting)
@@ -3482,6 +3508,10 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         }
         Goal::GolemStroll { .. } | Goal::GolemBackToVillage { .. } => !mob.navigation.is_done(),
         Goal::OfferFlower { tick } => *tick > 0,
+        Goal::ResetUniversalAnger { last, .. } => super::neutral::should_reset(mob, ctx, *last),
+        Goal::SpearUse(g) => g.can_continue(mob),
+        Goal::MoveThroughVillage(g) => g.can_continue(me, mob),
+        Goal::LlamaCaravan(goal) => goal.can_continue(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::can_continue(mob),
         Goal::MeleeAttack {
             track_target,
@@ -3710,7 +3740,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         Goal::EndermanFreeze => mob.navigation.stop(),
         Goal::EndermanBlock { .. } => {}
         Goal::RabbitRaid(raid) => raid.start(me, mob, ctx.blocks()),
-        Goal::RabbitPowderSnow => {}
+        Goal::ClimbOnTopOfPowderSnow => {}
         Goal::Avoid(avoid) => avoid.start(me, mob, ctx),
         Goal::Fox(goal) => goal.start(me, mob, ctx),
         Goal::Phantom(goal) => goal.start(me, mob, ctx),
@@ -3868,6 +3898,12 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         // `UseItemGoal.start`：主手换成消耗品并 `startUsingItem`；这里把饮水状态设成
         // 对应的 `Drink`，`updatingUsingItem` 从下一刻起推进。
         // `UseItemGoal.start`: set the drinking state; `updatingUsingItem` advances it.
+        Goal::SpearUse(g) => g.start(mob),
+        Goal::MoveThroughVillage(g) => g.start(me, mob, ctx.blocks()),
+        Goal::ResetUniversalAnger { last, alert_others } => {
+            *last = mob.last_hurt_by_mob_timestamp;
+            super::neutral::reset(me, mob, ctx, *alert_others);
+        }
         Goal::UseItem { kind } => {
             let remaining = super::wandering_trader::DRINK_DURATION;
             mob.wandering_trader.drink = match kind {
@@ -3895,6 +3931,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         Goal::Float
         | Goal::HappyGhastFloat
         | Goal::OcelotAttack { .. }
+        | Goal::LlamaCaravan(_)
         | Goal::Unavailable(_)
         | Goal::SkeletonTrap
         | Goal::CubeFloat
@@ -4098,6 +4135,10 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
 
 fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     match goal {
+        Goal::ResetUniversalAnger { .. } => {}
+        Goal::SpearUse(g) => g.stop(me, mob, ctx),
+        Goal::MoveThroughVillage(g) => g.stop(me, mob),
+        Goal::LlamaCaravan(goal) => goal.stop(me, mob, ctx),
         Goal::SilverfishWakeFriends { .. } => {}
         Goal::SilverfishMergeWithStone { .. } => mob.navigation.stop(),
         Goal::EndermanGaze(goal) => goal.stop(me, mob),
@@ -4176,7 +4217,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         | Goal::HappyGhastFloat
         | Goal::HappyGhastFloatAround { .. }
         | Goal::RabbitRaid(_)
-        | Goal::RabbitPowderSnow
+        | Goal::ClimbOnTopOfPowderSnow
         | Goal::Panic { .. }
         | Goal::RandomLookAround { .. }
         | Goal::Unavailable(_)
@@ -4790,7 +4831,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             super::rabbit::set_speed_modifier(me, mob, *speed);
         }
         Goal::RabbitRaid(raid) => raid.tick(me, mob, ctx),
-        Goal::RabbitPowderSnow => mob.jump.jump = true,
+        Goal::ClimbOnTopOfPowderSnow => mob.jump.jump = true,
         Goal::Avoid(avoid) => avoid.tick(me, mob, ctx),
         Goal::Fox(goal) => goal.tick(me, mob, ctx),
         Goal::Phantom(goal) => goal.tick(me, mob, ctx),
@@ -4820,6 +4861,10 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         }
         Goal::Panic { .. } | Goal::Stroll { .. } => {}
         Goal::OfferFlower { tick } => super::golem_goals::offer_flower_tick(tick),
+        Goal::ResetUniversalAnger { .. } => {}
+        Goal::SpearUse(g) => g.tick(me, mob, ctx),
+        Goal::MoveThroughVillage(_) => {}
+        Goal::LlamaCaravan(goal) => goal.tick(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::tick(me, mob, ctx),
         Goal::Swim { .. } | Goal::PufferfishPuff => {}
         Goal::FollowFlock { time_to_recalc, .. } => {
@@ -4979,7 +5024,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             // `ticksUntilNextAttack` 决定举不举手。
             if matches!(
                 mob.mob_type,
-                super::MobType::Zombie | super::MobType::Husk | super::MobType::Drowned
+                super::MobType::Zombie | super::MobType::Husk | super::MobType::Drowned | super::MobType::ZombifiedPiglin
             ) {
                 *raise_arm_ticks += 1;
                 mob.aggressive = *raise_arm_ticks >= 5
@@ -5093,6 +5138,29 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
 }
 
 // ---- 目标用到的查询 ----
+
+fn can_climb_powder_snow(me: &Entity, mob: &Mob, view: &dyn BlockView) -> bool {
+    if !mob.in_powder_snow && !mob.was_in_powder_snow {
+        return false;
+    }
+    if !mob
+        .mob_type
+        .in_entity_tag("minecraft:powder_snow_walkable_mobs")
+    {
+        return false;
+    }
+    let above = me.block_position().above();
+    let state = view.block_state(above);
+    state.is(blocks::POWDER_SNOW)
+        || crate::shape::block_collision_boxes(
+            state,
+            above,
+            CollisionContext::Empty,
+            view.moving_piston_shape(above).as_deref(),
+            view.shulker_box_shape(above),
+        )
+        .is_empty()
+}
 
 /// `FloatGoal.canUse`。
 pub(super) fn float_can_use(me: &Entity, mob: &Mob) -> bool {
@@ -6401,6 +6469,17 @@ pub(crate) fn land_random_pos_away(
     vertical: i32,
     avoid: Vec3,
 ) -> Option<Vec3> {
+    land_random_pos_away_range(me, mob, view, (0.0, f64::from(horizontal)), vertical, avoid)
+}
+
+pub(super) fn land_random_pos_away_range(
+    me: &mut Entity,
+    mob: &Mob,
+    view: &dyn BlockView,
+    range: (f64, f64),
+    vertical: i32,
+    avoid: Vec3,
+) -> Option<Vec3> {
     let mut away = me.position.subtract(avoid);
     if away.length() == 0.0 {
         away = Vec3::new(
@@ -6409,19 +6488,18 @@ pub(crate) fn land_random_pos_away(
             me.random.next_double() - 0.5,
         );
     }
-    let restricted = mob_restricted(me, mob, f64::from(horizontal));
+    let restricted = mob_restricted(me, mob, range.1);
     pick_best(mob, view, || {
         let direction = random_direction_within_radians(
             me,
-            (0.0, f64::from(horizontal)),
+            range,
             vertical,
             0,
             away.x,
             away.z,
             f64::from(std::f32::consts::FRAC_PI_2),
         )?;
-        let pos =
-            land_toward_direction(me, mob, view, f64::from(horizontal), restricted, direction)?;
+        let pos = land_toward_direction(me, mob, view, range.1, restricted, direction)?;
         let moved = move_up_out_of_solid(view, pos);
         if view.fluid_state(moved).is_tagged(fluid_tags::WATER) || has_malus(mob, view, moved) {
             return None;
@@ -6995,7 +7073,6 @@ fn nearest_attackable(
         .value(mc_bamboo_data::registries::attribute::FOLLOW_RANGE)
         * kind.follow_scale();
     let view = ctx.blocks();
-    let difficulty = view.difficulty();
     let mut players = Vec::new();
     view.for_each_player(&mut |player| players.push(*player));
     let eye = Vec3::new(
@@ -7018,7 +7095,7 @@ fn nearest_attackable(
         // 选择器（`isAngryAt`）在 `TargetingConditions.test` 里先于距离和视线。
         // The selector (`isAngryAt`) runs before range and sight in `TargetingConditions.test`.
         if kind == TargetType::AngerPlayer
-            && !super::neutral::is_angry_at_player(mob, &player, difficulty)
+            && !super::neutral::is_angry_at_player(mob, &player, view)
         {
             continue;
         }

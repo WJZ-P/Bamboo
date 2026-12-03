@@ -1140,7 +1140,7 @@ pub fn clamp_passenger_rotation(passenger: &mut Entity, vehicle: &EntityPublic) 
 }
 
 /// 第一乘客是不是玩家：玩家 ID 从 1 起，实体 ID 从 `FIRST_ENTITY_ID` 起。
-fn first_passenger_is_player(boat: &Boat) -> bool {
+pub(crate) fn first_passenger_is_player(boat: &Boat) -> bool {
     boat.passengers
         .first()
         .is_some_and(|&uid| uid < super::FIRST_ENTITY_ID)

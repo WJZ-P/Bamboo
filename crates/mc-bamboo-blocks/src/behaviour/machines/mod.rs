@@ -4,8 +4,7 @@
 //!
 //! 一个文件放一组官方类，文件头写着里面有哪些类。这里只有分派和几个类共用的小函数。
 //!
-//! 红石信号和元件的计划刻都移植了。活塞的方块事件和移动方块实体也移植了，世界里没有实体和
-//! 声音，所以推实体、播放音效两段没写。探测铁轨看矿车要实体，不写。发射器的物品行为在
+//! 活塞事件负责搬方块和播放音效，移动方块实体负责推动范围内的实体。发射器的物品行为在
 //! `crate::dispense`。要打开界面的方块只吃掉点击。
 //!
 //! Detector rails that look for a minecart need an entity and are not implemented.
@@ -43,7 +42,9 @@ pub use self::command_block::{
     schedule_command_tick, set_powered_and_update,
 };
 pub use self::containers::{ShulkerBoxEntity, ShulkerStatus, open_lid_box};
-pub(crate) use self::containers::{apply_shulker_neighbor_updates, open_support_shape};
+pub(crate) use self::containers::{
+    apply_shulker_neighbor_updates, open_support_shape, push_shulker_lid,
+};
 pub use self::cooking::FurnaceEntity;
 pub(crate) use self::diode::{
     comparator_reads_taken_entity, resume_comparator_placed, resume_comparator_refresh,

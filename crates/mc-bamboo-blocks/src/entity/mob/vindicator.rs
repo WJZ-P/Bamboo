@@ -18,6 +18,7 @@ use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 use super::{
     Mob,
     attributes::Attributes,
+    avoid::{AvoidClass, AvoidEntity},
     goals::{Goal, GoalSelector, TargetType},
     navigation::Navigation,
     raider::RaiderGoal,
@@ -55,7 +56,10 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     ));
     goals.extend([
         (0, Goal::Float),
-        (1, Goal::Unavailable("AvoidEntityGoal")),
+        (
+            1,
+            Goal::Avoid(AvoidEntity::new(AvoidClass::Creaking, 8.0, 1.0, 1.2)),
+        ),
         // `VindicatorBreakDoorGoal(2)`：只在有活跃袭击时能启动。
         (2, Goal::Raider(RaiderGoal::BreakDoor)),
         (3, Goal::Raider(RaiderGoal::OpenDoor)),

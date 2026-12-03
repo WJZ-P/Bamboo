@@ -12,12 +12,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.Consumer;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -110,7 +113,13 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.entity.ChunkEntities;
+import net.minecraft.world.level.entity.EntityPersistentStorage;
+import net.minecraft.world.level.entity.LevelCallback;
+import net.minecraft.world.level.entity.PersistentEntitySectionManager;
 import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.entity.EntitySectionStorage;
+import net.minecraft.world.level.entity.Visibility;
 import net.minecraft.world.level.entity.LevelEntityGetter;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.gamerules.GameRules;
@@ -141,7 +150,7 @@ public final class EntityOracle {
     public static void main(String[] args) {
         PrintStream log = System.err;
         try {
-            run(log);
+            run(log, Arrays.asList(args).contains("--include-piston-reentry"));
         } catch (Exception error) {
             error.printStackTrace(log);
             System.exit(1);
@@ -149,7 +158,7 @@ public final class EntityOracle {
         System.exit(0);
     }
 
-    private static void run(PrintStream log) throws Exception {
+    private static void run(PrintStream log, boolean includePistonReentry) throws Exception {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
         SharedConstants.tryDetectVersion();
@@ -195,6 +204,11 @@ public final class EntityOracle {
             cases += itemPickupInfinite(official, out);
             cases += orbPickup(official, out);
             cases += movingPistonCollision(official, out);
+            cases += blockEntityPushes(official, out);
+            cases += pushTargetOrder(official, out);
+            if (includePistonReentry) {
+                cases += pushTargetReentry(official, out);
+            }
             cases += dynamicShapeCollision(official, out);
             cases += minecartStraight(official, out);
             cases += minecartPowered(official, out);
@@ -242,7 +256,7 @@ public final class EntityOracle {
     private static int saveRoundTrips(Official official, Writer out) throws Exception {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
-        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
+        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball", "wither_skull", "dragon_fireball",
                 "blaze", "ghast", "fireball", "magma_cube_small", "magma_cube_big", "wither_skeleton", "zombified_piglin_angry", "zombified_piglin_baby",
                 "hoglin", "hoglin_baby", "zoglin", "zoglin_baby", "piglin_full", "piglin_baby", "piglin_brute",
                 "strider_saddled", "strider_baby", "shulker", "shulker_plain", "shulker_bullet",
@@ -455,6 +469,15 @@ public final class EntityOracle {
                     crystal.setPermanentlyInvulnerable(true);
                 }
                 entity = crystal;
+            } else if (name.equals("wither_skull") || name.equals("dragon_fireball")) {
+                entity = (name.equals("wither_skull") ? EntityTypes.WITHER_SKULL : EntityTypes.DRAGON_FIREBALL).create(level, EntitySpawnReason.COMMAND);
+                var tag = new net.minecraft.nbt.CompoundTag();
+                tag.putDouble("acceleration_power", 0.45);
+                tag.putBoolean("dangerous", true);
+                tag.putBoolean("LeftOwner", true);
+                tag.putBoolean("HasBeenShot", true);
+                entity.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, tag));
             } else if (name.equals("small_fireball")) {
                 var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
                         level, 1.5, 70.25, -3.5, new Vec3(0.3, -0.1, 0.2));
@@ -1418,6 +1441,71 @@ public final class EntityOracle {
     /** Bamboo 的 `ENTITY_RANDOM_SEED`：岛的实体种子源的初始种子。 */
     private static final long ENTITY_RANDOM_SEED = 0x0DDB1A5E5BAD5EEDL;
 
+    private static int pushTargetOrder(Official official, Writer out) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var sections = new EntitySectionStorage<>(Entity.class, ignored -> Visibility.TICKING);
+        double[][] feet = {
+                {0.05, 64.02, 0.02}, {-0.05, 63.98, -0.03}, {0.03, 63.99, -0.02},
+                {-0.04, 64.01, 0.05}, {0.02, 64.03, 0.01}, {3.0, 64, 0}
+        };
+        var ids = new IdentityHashMap<Entity, Integer>();
+        for (int i = 0; i < feet.length; i++) {
+            double[] point = feet[i];
+            Entity item = new ItemEntity(level, point[0], point[1], point[2], new ItemStack(Items.STONE));
+            sections.getOrCreateSection(SectionPos.asLong(item.blockPosition())).add(item);
+            ids.put(item, i);
+        }
+        List<Integer> order = new ArrayList<>();
+        var area = new AABB(-0.1, 64, -0.1, 0.1, 65, 0.1);
+        sections.getEntities(area, AbortableIterationConsumer.forConsumer(e -> order.add(ids.get(e))));
+        out.write("{\"type\":\"pushOrder\",\"feet\":" + Arrays.deepToString(feet) + ",\"order\":" + order + "}\n");
+        return 1;
+    }
+
+    private static int pushTargetReentry(Official official, Writer out) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var manager = new PersistentEntitySectionManager<>(Entity.class,
+                new LevelCallback<Entity>() {
+                    public void onCreated(Entity row) {}
+                    public void onDestroyed(Entity row) {}
+                    public void onTickingStart(Entity row) {}
+                    public void onTickingEnd(Entity row) {}
+                    public void onTrackingStart(Entity row) {}
+                    public void onTrackingEnd(Entity row) {}
+                    public void onSectionChange(Entity row) {}
+                }, new EntityPersistentStorage<Entity>() {
+                    public CompletableFuture<ChunkEntities<Entity>> loadEntities(ChunkPos pos) {
+                        return CompletableFuture.completedFuture(
+                                new ChunkEntities<>(pos, List.of()));
+                    }
+                    public void storeEntities(ChunkEntities<Entity> rows) {
+                        throw new AssertionError("unexpected save");
+                    }
+                    public void flush(boolean wait) {}
+                });
+        manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
+        manager.updateChunkStatus(new ChunkPos(2, 0), Visibility.TICKING);
+        manager.processPendingLoads();
+        double[][] feet = {{0.05, 64.02, 0.02}, {0.02, 64.03, 0.01}};
+        var ids = new IdentityHashMap<Entity, Integer>();
+        List<Entity> items = new ArrayList<>();
+        for (double[] at : feet) {
+            Entity item = new ItemEntity(level, at[0], at[1], at[2], new ItemStack(Items.STONE));
+            ids.put(item, items.size());
+            items.add(item);
+            if (!manager.addNewEntity(item)) throw new AssertionError("duplicate item");
+        }
+        Entity first = items.getFirst();
+        first.setPos(first.position().add(32.0, 0.0, 0.0));
+        first.setPos(feet[0][0], feet[0][1], feet[0][2]);
+        List<Integer> order = new ArrayList<>();
+        var area = new AABB(-0.1, 64, -0.1, 0.1, 65, 0.1);
+        manager.getEntityGetter().get(area, e -> order.add(ids.get(e)));
+        out.write("{\"type\":\"pushOrder\",\"reentered\":true,\"feet\":" + Arrays.deepToString(feet)
+                + ",\"order\":" + order + "}\n");
+        return 1;
+    }
+
     /**
      * 移动中的活塞：`moving_piston` 的碰撞形状来自方块实体，不推进动画（不登记 ticker），
      * 逐刻考察实体在这一份形状上的落地、滑落和空形状穿越。
@@ -1425,6 +1513,114 @@ public final class EntityOracle {
      * Moving pistons: the shape comes from the block entity. The animation is frozen (no ticker),
      * so each tick tests landing, sliding and no-block-entity pass-through against one shape.
      */
+    private static int blockEntityPushes(Official official, Writer out) throws Exception {
+        String[] kinds = {"item", "cow", "falling", "tnt", "slime", "honey", "base", "lid", "extended_base", "boat", "boat_rider", "cactus", "lid_shulker"};
+        BlockPos pos = new BlockPos(16, 64, 0);
+        Direction dir = Direction.EAST;
+        for (String kind : kinds) {
+            for (boolean contact : new boolean[]{true, false}) {
+                boolean lid = kind.startsWith("lid");
+                boolean source = kind.equals("base") || kind.equals("extended_base");
+                boolean extending = !kind.equals("base");
+                BlockState moved = switch (kind) {
+                    case "honey" -> Blocks.HONEY_BLOCK.defaultBlockState();
+                    case "slime" -> Blocks.SLIME_BLOCK.defaultBlockState();
+                    case "base" -> Blocks.PISTON.defaultBlockState().setValue(BlockStateProperties.FACING, dir);
+                    case "extended_base" -> Blocks.PISTON_HEAD.defaultBlockState().setValue(BlockStateProperties.FACING, dir);
+                    default -> Blocks.STONE.defaultBlockState();
+                };
+                BlockState state = (lid ? Blocks.SHULKER_BOX : Blocks.MOVING_PISTON)
+                        .defaultBlockState().setValue(BlockStateProperties.FACING, dir);
+                Scene scene = Scene.items(official, new Long2ObjectOpenHashMap<>(), false);
+                FakeLevel level = scene.level;
+                level.fullBlockChunks = kind.equals("lid_shulker") || kind.equals("cactus");
+                level.blocks.put(pos.asLong(), state);
+                if (lid) {
+                    attachShulker(scene, pos, state, 0.0F);
+                    ((ShulkerBoxBlockEntity) level.getBlockEntity(pos)).triggerEvent(1, 1);
+                } else {
+                    attachPiston(scene, pos, moved, dir, extending, source, 0.0F);
+                }
+                Vec3 start = switch (kind) {
+                    case "honey" -> new Vec3(15.5, 64.9375, 0.5);
+                    case "base", "extended_base" -> new Vec3(16.9, 64.45, 0.5);
+                    case "lid_shulker" -> new Vec3(17.5, 64, 0.5);
+                    case "lid" -> new Vec3(17.15, 64.4, 0.5);
+                    default -> new Vec3(15.96, 64.4, 0.5);
+                };
+                if (!contact && !kind.equals("honey")) start = start.add(0, 0, 2);
+                Entity entity = switch (kind) {
+                    case "boat", "boat_rider" -> new Boat(EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+                    case "lid_shulker" -> EntityTypes.SHULKER.create(level, EntitySpawnReason.COMMAND);
+                    case "cow", "cactus" -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+                    case "tnt" -> new PrimedTnt(level, start.x, start.y, start.z, null);
+                    case "falling" -> FallingBlockEntity.fall(level, new BlockPos(10, 80, 0), Blocks.SAND.defaultBlockState());
+                    default -> new ItemEntity(level, start.x, start.y, start.z, new ItemStack(Items.STONE));
+                };
+                level.tracked = List.of(entity);
+                entity.setPos(start);
+                Entity rider = null;
+                if (kind.equals("boat_rider")) {
+                    rider = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+                    rider.setPos(start);
+                    if (!rider.startRiding(entity, true, false)) throw new IllegalStateException("unmounted rider");
+                    level.tracked = List.of(entity, rider);
+                }
+                if (kind.equals("cactus")) level.blocks.put(pos.east().asLong(), Blocks.CACTUS.defaultBlockState());
+                if (kind.equals("lid_shulker")) {
+                    setRandom(entity, 17L);
+                    var candidate = RandomSource.create(17L);
+                    BlockPos floor = entity.blockPosition().offset(candidate.nextInt(17) - 8, candidate.nextInt(17) - 9, candidate.nextInt(17) - 8);
+                    level.blocks.put(floor.asLong(), Blocks.STONE.defaultBlockState());
+                }
+                entity.setOnGround(contact && kind.equals("honey"));
+                entity.setDeltaMovement(0.125, -0.375, 0.25);
+                out.write("{\"type\":\"blockPush\",\"kind\":\"" + kind + "\",\"contact\":" + contact
+                        + ",\"state\":" + Block.getId(state) + ",\"moved\":" + Block.getId(moved)
+                        + ",\"extending\":" + extending + ",\"source\":" + source
+                        + ",\"start\":" + Arrays.toString(new double[]{start.x, start.y, start.z}) + ",\"frames\":[");
+                for (int tick = 1; tick <= (lid ? 11 : 2); tick++) {
+                    level.gameTime = tick;
+                    float progress, previous;
+                    if (lid) {
+                        var box = (ShulkerBoxBlockEntity) level.getBlockEntity(pos);
+                        if (tick == 11) box.triggerEvent(1, 0);
+                        ShulkerBoxBlockEntity.tick(level, pos, state, box);
+                        progress = box.getProgress(1.0F);
+                        previous = box.getProgress(0.0F);
+                    } else {
+                        var piston = (PistonMovingBlockEntity) level.getBlockEntity(pos);
+                        PistonMovingBlockEntity.tick(level, pos, state, piston);
+                        progress = piston.getProgress(1.0F);
+                        previous = piston.getProgress(0.0F);
+                    }
+                    Vec3 velocity = entity.getDeltaMovement();
+                    long[] frame = {Double.doubleToRawLongBits(entity.getX()), Double.doubleToRawLongBits(entity.getY()),
+                            Double.doubleToRawLongBits(entity.getZ()), Double.doubleToRawLongBits(velocity.x),
+                            Double.doubleToRawLongBits(velocity.y), Double.doubleToRawLongBits(velocity.z),
+                            Float.floatToRawIntBits(previous), Float.floatToRawIntBits(progress)};
+                    if (kind.equals("cactus")) {
+                        frame = Arrays.copyOf(frame,9);
+                        frame[8] = Float.floatToRawIntBits(((net.minecraft.world.entity.LivingEntity) entity).getHealth());
+                    }
+                    if (rider != null) {
+                        frame = Arrays.copyOf(frame, 14);
+                        double[] riderMotion = {rider.getX(), rider.getY(), rider.getZ(), rider.getDeltaMovement().x,
+                                rider.getDeltaMovement().y, rider.getDeltaMovement().z};
+                        for (int n = 0; n < riderMotion.length; n++) frame[8 + n] = Double.doubleToRawLongBits(riderMotion[n]);
+                    }
+                    if (tick > 1) out.write(",");
+                    out.write(Arrays.toString(frame));
+                }
+                if (kind.equals("lid_shulker") && entity.position().equals(start) == contact) throw new IllegalStateException("shulker teleport control");
+                if (kind.equals("cactus") && (((net.minecraft.world.entity.LivingEntity) entity).getHealth() < 10.0F) != contact)
+                    throw new IllegalStateException("cactus damage control");
+                out.write("]}\n");
+            }
+        }
+        return kinds.length * 2;
+    }
+
     private static int movingPistonCollision(Official official, Writer out) throws Exception {
         BlockState moving = Blocks.MOVING_PISTON.defaultBlockState()
                 .setValue(MovingPistonBlock.FACING, Direction.UP);
@@ -3819,6 +4015,7 @@ public final class EntityOracle {
         private Official official;
         private Long2ObjectOpenHashMap<BlockState> blocks;
         private List<Entity> fresh;
+        private boolean fullBlockChunks;
         private List<Entity> tracked = new ArrayList<>();
         /** `EntitySelector.pushableBy` 要一个非空的记分板（无队伍时队伍规则恒 ALWAYS）。 */
         private ServerScoreboard scoreboard;
@@ -4047,7 +4244,7 @@ public final class EntityOracle {
             // 坐垫场景：`BlockScanUtils` 按区块段扫方块，给它一个按 `blocks` 填好的区块。
             // Cushion scenes: `BlockScanUtils` scans chunk sections, so hand it a chunk filled
             // from `blocks`.
-            if (sounds != null) {
+            if (sounds != null || fullBlockChunks) {
                 var chunk = new net.minecraft.world.level.chunk.LevelChunk(
                         this, new net.minecraft.world.level.ChunkPos(chunkX, chunkZ));
                 for (var entry : blocks.long2ObjectEntrySet()) {

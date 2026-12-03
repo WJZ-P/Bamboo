@@ -170,16 +170,10 @@ pub(crate) fn run_block_entity_ticks(region: &mut Region) {
             level.set_chunk_block_entity_ticking(chunk, ticks);
         }
     }
-    if region.redstone_cache.config().enabled {
-        let now = region.tick.game_time();
-        let (mut level, ticks, cache) = region.block_level_with_cache();
-        let outcome =
-            mc_bamboo_blocks::run_block_entity_tick_with_cache(&mut level, ticks, now, Some(cache));
-        send_effects(region, None, &outcome.effects);
-        return;
-    }
-    let (mut level, ticks) = region.block_level();
-    let outcome = mc_bamboo_blocks::run_block_entity_tick(&mut level, ticks);
+    let now = region.tick.game_time();
+    let (mut level, ticks, cache) = region.split_level(true);
+    let cache = cache.config().enabled.then_some(cache);
+    let outcome = mc_bamboo_blocks::run_block_entity_tick_with_cache(&mut level, ticks, now, cache);
     send_effects(region, None, &outcome.effects);
 }
 
@@ -768,6 +762,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     }
                 }
             }
+            Effect::SpearDismountPlayer { target } => {
+                crate::riding::stop_riding(region, PlayerId(target))
+            }
             Effect::TakeItemEntity {
                 item,
                 taker,
@@ -1151,7 +1148,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             } => {
                 let players = &mut region.players;
                 let links = &mut region.links;
-                if let Some(player) = players.get_mut(&PlayerId(entity_id)) {
+                if let Some(player) = players.get_mut(&PlayerId(entity_id))
+                    && usize::from(menu_slot) < player.inventory.slots.len()
+                {
                     inventory::send_slot(player, links, usize::from(menu_slot));
                 }
             }
@@ -1279,11 +1278,6 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         .get(projectile as usize)
                         .copied()
                         .unwrap_or("");
-                    let (dx, dy, dz) = (
-                        origin.x - position.x,
-                        origin.y - position.y,
-                        origin.z - position.z,
-                    );
                     crate::advancement_triggers::record(
                         region,
                         id,
@@ -1292,13 +1286,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                             "signal_strength": signal,
                             "projectile": {
                                 "type": name,
-                                "distance": {
-                                    "x": dx.abs(),
-                                    "y": dy.abs(),
-                                    "z": dz.abs(),
-                                    "horizontal_sqr": dx * dx + dz * dz,
-                                    "absolute_sqr": dx * dx + dy * dy + dz * dz,
-                                },
+                                "distance": crate::advancement_triggers::entity_distance(origin, position),
                             },
                         }),
                     );
@@ -1351,6 +1339,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 crate::raid::set_leader(region, id, wave, leader);
             }
             Effect::KillScore {
+                victim_position,
                 credit,
                 blow,
                 victim,
@@ -1364,7 +1353,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     blow,
                     victim,
                     victim_uuid,
-                    Some(killing_blow),
+                    Some((killing_blow, victim_position)),
                     victim_head.clone(),
                 );
             }
@@ -1653,23 +1642,25 @@ pub(crate) fn send_sound_to(
     except: Option<PlayerId>,
     sound: &Sound,
 ) {
-    let range = if sound.inline.is_some() {
-        if sound.volume > 1.0 {
-            16.0 * sound.volume
-        } else {
-            16.0
-        }
+    send_ranged_sound(players, links, except, sound, None);
+}
+
+pub(crate) fn send_ranged_sound(
+    players: &std::collections::BTreeMap<PlayerId, Player>,
+    links: &mut crate::links::Links,
+    except: Option<PlayerId>,
+    sound: &Sound,
+    inline_range: Option<f32>,
+) {
+    let fixed_range = if sound.inline.is_some() {
+        inline_range
     } else {
-        SOUND_EVENTS[sound.sound as usize]
-            .fixed_range
-            .unwrap_or(if sound.volume > 1.0 {
-                16.0 * sound.volume
-            } else {
-                16.0
-            })
+        SOUND_EVENTS
+            .get(sound.sound as usize)
+            .and_then(|event| event.fixed_range)
     };
-    let range = f64::from(range);
-    let frames = encode_frames(sound);
+    let range = f64::from(fixed_range.unwrap_or(16.0 * sound.volume.max(1.0)));
+    let frames = encode_frames(&sound.at_range(inline_range));
     for player in players.values() {
         if Some(player.id) == except {
             continue;

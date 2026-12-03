@@ -987,6 +987,7 @@ public final class Probe {
                 checkEditedChunks(kitten, mochi, late);
             });
             section("commands", () -> commands(kitten, mochi, late));
+            section("pushed player", () -> pushedPlayer(kitten, mochi));
             section("structure editor", () -> structureEditor(kitten));
             section("gamerules", () -> gamerules(kitten));
             section("leaving", () -> leaving(kitten, mochi, late));
@@ -1974,6 +1975,74 @@ public final class Probe {
             for (int walked = 2; walked >= 0; walked -= 1) {
                 actor.moveTo(start.add(step * walked, 0.0, 0.0), true);
                 pumpFor(TICK_MILLIS);
+            }
+        }
+
+        private void pushedPlayer(Join player, Join observer) throws IOException {
+            Vec3 home = player.position;
+            Vec3 start = new Vec3(26.125, -50.0, 8.5);
+            player.send(new ServerboundChatCommandPacket("fill 22 -51 7 27 -51 9 stone"));
+            player.send(new ServerboundChatCommandPacket("setblock 23 -50 8 piston[facing=east]"));
+            player.send(new ServerboundChatCommandPacket("setblock 24 -50 8 stone"));
+            player.send(new ServerboundChatCommandPacket("gamemode survival"));
+            await("pushed player: survival movement checks enabled", () -> player.ownGameMode == GameType.SURVIVAL);
+            player.expectedTeleports++;
+            player.send(new ServerboundChatCommandPacket("tp 26.125 -50 8.5"));
+            await("pushed player: at the end of the piston stroke", () -> near(player.position, start));
+            player.moveTo(start, true);
+            await("pushed player: observer has the starting position and ground flag",
+                    () -> observer.remote(player) != null && near(observer.remote(player).position, start)
+                            && observer.remote(player).onGround);
+
+            // 只有后半程扫到玩家。先查服务端发给旁观者的原始包，再发客户端预测的位置。
+            // Only the second half of the stroke touches. Check the server's raw observer packet before reporting prediction.
+            var face = net.minecraft.world.level.block.piston.PistonMath.getMovementArea(
+                    new net.minecraft.world.phys.AABB(24.5, -50, 8, 25.5, -49, 9), Direction.EAST, 0.5);
+            var body = EntityTypes.PLAYER.getDimensions().makeBoundingBox(start);
+            Vec3 predicted = start.add(Math.min(face.maxX - body.minX, 0.5) + 0.01, 0, 0);
+            VecDeltaCodec codec = new VecDeltaCodec();
+            codec.setBase(start);
+            var path = PositionPath.stepped(List.of(new net.minecraft.world.entity.PositionStep(predicted, EntityTypes.PLAYER.updateInterval())));
+            var expected = new ClientboundMoveEntityPacket.Pos(player.entityId, codec.tryEncode(path), true);
+            RegistryFriendlyByteBuf encoded = new RegistryFriendlyByteBuf(Unpooled.buffer(), observer.registries);
+            String expectedBody;
+            try {
+                GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(observer.registries))
+                        .codec().encode(encoded, expected);
+                expectedBody = io.netty.buffer.ByteBufUtil.hexDump(encoded);
+            } finally {
+                encoded.release();
+            }
+            boolean[] received = {false};
+            var pipeline = observer.bridge.channel.pipeline();
+            pipeline.addBefore(pipeline.context(PacketDecoder.class).name(), "piston-observer", new ChannelInboundHandlerAdapter() {
+                @Override public void channelRead(ChannelHandlerContext context, Object message) {
+                    if (message instanceof ByteBuf frame && frame.readableBytes() * 2 == expectedBody.length()
+                            && expectedBody.equals(io.netty.buffer.ByteBufUtil.hexDump(frame))) received[0] = true;
+                    context.fireChannelRead(message);
+                }
+            });
+            int corrections = player.pullbacks;
+            int velocities = player.selfMotionPackets;
+            try {
+                player.send(new ServerboundChatCommandPacket("setblock 23 -50 7 redstone_block"));
+                await("pushed player: moving stone reaches its destination",
+                        () -> Blocks.STONE.defaultBlockState().equals(observer.blocks.get(new BlockPos(25, -50, 8))));
+                await("pushed player: server advanced the player before client input",
+                        () -> near(observer.remote(player).position, predicted));
+                await("pushed player: official observer packet before client input", () -> received[0]);
+                check("pushed player: server and prediction agree", near(observer.remote(player).position, predicted));
+                player.moveTo(predicted, true);
+                pumpFor(SETTLE_MILLIS);
+                check("pushed player: no self teleport or velocity packet", corrections == player.pullbacks
+                        && velocities == player.selfMotionPackets && !player.disconnected);
+            } finally {
+                pipeline.remove("piston-observer");
+                player.send(new ServerboundChatCommandPacket("gamemode creative"));
+                player.expectedTeleports++;
+                player.send(new ServerboundChatCommandPacket("tp " + home.x + " " + home.y + " " + home.z));
+                await("pushed player: returned to starting area", () -> near(player.position, home));
+                player.send(new ServerboundChatCommandPacket("fill 22 -51 7 27 -50 9 air"));
             }
         }
 
@@ -4294,6 +4363,7 @@ public final class Probe {
         private boolean spawnAccepted;
         private boolean expectPullback;
         private int pullbacks;
+        private int selfMotionPackets;
         // 已经发出、还没收到位置包的指令传送。
         //
         // Command teleports sent whose position packet has not arrived yet.
@@ -4946,6 +5016,9 @@ public final class Probe {
                     value -> onLightUpdate((ClientboundLightUpdatePacket) value));
             handlers.put("handleChunkBatchFinished",
                     value -> onBatchFinished((ClientboundChunkBatchFinishedPacket) value));
+            handlers.put("handleSetEntityMotion", value -> {
+                if (((net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket) value).id() == entityId) selfMotionPackets++;
+            });
             handlers.put("handleSetEntityData", value -> onEntityData((ClientboundSetEntityDataPacket) value));
             handlers.put("handleUpdateAttributes",
                     value -> onAttributes((ClientboundUpdateAttributesPacket) value));

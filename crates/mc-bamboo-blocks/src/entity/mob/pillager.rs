@@ -5,7 +5,7 @@
 //! 生成时主手一把弩，三百分之一带穿透 I；队长头上戴必掉的灾厄旗帜。
 //!
 //! 袭击不在范围内：`Raider` 注册的四个袭击目标只占着注册顺序（`canUse` 恒假、不取
-//! 随机数），`Wave` / `CanJoinRaid` / `RaidId` 和 5 格背包只当存档数据。
+//! 随机数），`Wave` / `CanJoinRaid` / `RaidId` 只当存档数据；五格背包也供命令访问。
 //!
 //! Pillager: vanilla `PatrollingMonster` → `Raider` → `AbstractIllager` → `Pillager`. Its
 //! own behaviour: the crossbow (`RangedCrossbowAttackGoal`: 25 ticks to load, 20–39 more
@@ -13,8 +13,8 @@
 //! attacks (`HoldGroundAttackGoal`). It spawns with a crossbow, Piercing I one time in
 //! 300, and a leader wears an always-dropped ominous banner. Raids are out of scope: the
 //! four `Raider` raid goals only keep their registration slots (`canUse` is false and
-//! draws nothing), and `Wave` / `CanJoinRaid` / `RaidId` and the 5-slot inventory are
-//! stored data only.
+//! draws nothing). `Wave` / `CanJoinRaid` / `RaidId` are stored data only. Commands
+//! can also access the five-slot inventory.
 
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{items, registries::attribute};
@@ -24,6 +24,7 @@ use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 use super::{
     Mob,
     attributes::Attributes,
+    avoid::{AvoidClass, AvoidEntity},
     crossbow::CrossbowAttack,
     goals::{Goal, GoalSelector, TargetType},
     navigation::Navigation,
@@ -32,15 +33,64 @@ use super::{
 };
 use crate::{World, entity::Entity, entity::ctx::BlockView};
 
-/// 掠夺者自己的状态：`InventoryCarrier` 的 5 格背包，按存档里的 `Inventory` 列表原样保存。
-/// 官方只在袭击里往里放白旗，这里不会改它。
-///
-/// The pillager's own state: the 5-slot `InventoryCarrier` inventory, kept as the saved
-/// `Inventory` list. Vanilla only fills it with white banners during raids; nothing
-/// changes it here.
+/// 掠夺者的五格背包；空背包不分配。
+/// The pillager's five-slot inventory, allocated on first use.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Pillager {
-    pub inventory: Vec<Tag>,
+    inventory: Option<Box<[ItemStack; Self::SIZE]>>,
+}
+
+impl Pillager {
+    /// `Pillager` 构造的容器大小。Container size in the pillager constructor.
+    pub const SIZE: usize = 5;
+
+    /// 命令槽内的物品。The stack in a command slot.
+    pub fn item(&self, slot: usize) -> Option<&ItemStack> {
+        self.inventory.as_deref()?.get(slot)
+    }
+
+    /// `SimpleContainer.setItem`，写入时限制数量。Store a stack up to its container limit.
+    pub fn set_item(&mut self, index: usize, mut stack: ItemStack) -> bool {
+        if index >= Self::SIZE {
+            return false;
+        }
+        if stack.is_empty() && self.inventory.is_none() {
+            return true;
+        }
+        stack.count = stack.count.min(crate::container::stack_limit(&stack));
+        let items = self.inventory.get_or_insert_default();
+        items[index] = stack;
+        true
+    }
+
+    fn read_inventory(&mut self, tag: &Tag) {
+        let Some(Tag::List(entries)) = crate::archive::tag::field(tag, "Inventory") else {
+            return;
+        };
+        self.inventory = None;
+        for entry in entries {
+            let Ok(mut stack) = mc_bamboo_protocol::components::archive::slots::decode_item(entry)
+            else {
+                continue;
+            };
+            let limit = crate::container::stack_limit(&stack);
+            let slots = self.inventory.get_or_insert_default();
+            for slot in slots.iter_mut() {
+                if !slot.is_same_item_same_components(&stack) {
+                    continue;
+                }
+                let count = (limit - slot.count).max(0).min(stack.count);
+                slot.count += count;
+                stack.count -= count;
+            }
+            if !stack.is_empty()
+                && let Some(empty) = slots.iter_mut().find(|s| s.is_empty())
+            {
+                stack.count = stack.count.min(limit);
+                *empty = stack;
+            }
+        }
+    }
 }
 
 /// `Pillager.createAttributes()`：`Monster` 的缺省加 0.35 移速、24 血、5 攻击、32 跟随距离。
@@ -57,11 +107,10 @@ pub(super) fn attributes() -> Attributes {
 }
 
 /// `Pillager.registerGoals`：父类链先注册——`PatrollingMonster` 的巡逻、`Raider` 的四个
-/// 袭击目标——然后是自己的七个。`AvoidEntityGoal<Creaking>` 没有嘎枝可躲，只占位。
+/// 袭击目标——然后是自己的七个。
 ///
 /// `Pillager.registerGoals`: the superclass chain registers first — the
 /// `PatrollingMonster` patrol and the four `Raider` raid goals — then its own seven.
-/// `AvoidEntityGoal<Creaking>` has no creaking to avoid and only keeps its slot.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     let mut goals = vec![(4, Goal::Raider(RaiderGoal::patrol()))];
     goals.extend(super::raider::raider_goals(
@@ -69,7 +118,10 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     ));
     goals.extend([
         (0, Goal::Float),
-        (1, Goal::Unavailable("AvoidEntityGoal")),
+        (
+            1,
+            Goal::Avoid(AvoidEntity::new(AvoidClass::Creaking, 8.0, 1.0, 1.2)),
+        ),
         (
             2,
             Goal::Raider(RaiderGoal::HoldGround {
@@ -258,7 +310,16 @@ pub(super) fn check_spawn_rules(world: &World<'_>, pos: mc_bamboo_core::BlockPos
 pub(super) fn save(mob: &Mob, out: &mut Vec<(String, Tag)>) {
     out.push((
         "Inventory".to_owned(),
-        Tag::List(mob.pillager.inventory.clone()),
+        Tag::List(
+            mob.pillager
+                .inventory
+                .as_deref()
+                .into_iter()
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| mc_bamboo_protocol::components::archive::slots::encode_item(s).ok())
+                .collect(),
+        ),
     ));
 }
 
@@ -267,10 +328,7 @@ pub(super) fn save(mob: &Mob, out: &mut Vec<(String, Tag)>) {
 /// `Pillager.readAdditionalSaveData`: read the inventory back, and always
 /// `setCanPickUpLoot(true)` after loading.
 pub(super) fn load(mob: &mut Mob, tag: &Tag) {
-    mob.pillager.inventory = match crate::archive::tag::field(tag, "Inventory") {
-        Some(Tag::List(items)) => items.clone(),
-        _ => Vec::new(),
-    };
+    mob.pillager.read_inventory(tag);
     mob.can_pick_up_loot = true;
 }
 

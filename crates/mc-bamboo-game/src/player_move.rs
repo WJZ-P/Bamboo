@@ -14,6 +14,8 @@ use mc_bamboo_blocks::entity::{
     mob::{DamageKind, DamageSource},
     no_block_collision, overlaps_new_blocks, sweep_movement,
 };
+use mc_bamboo_blocks::portal_travel::PortalKind;
+use mc_bamboo_blocks::world::block_push::{PlayerContact, PushSource};
 use mc_bamboo_blocks::{
     Aabb, BlockEntities, BlockState, CollisionContext, EntityContext, PistonMoving,
     ShulkerBoxEntity, world::CollisionBlocks,
@@ -102,6 +104,7 @@ pub(crate) struct Motion {
     ///
     /// `verticalCollisionBelow` left by the previous `Entity.move`.
     vertical_collision_below: bool,
+    piston_deltas: Option<Box<entity::piston::PistonDeltas>>,
     stuck_speed: Vec3,
     /// `noPhysics`。旁观模式在 tick 里设上，和官方 `Player.tick` 一样。
     ///
@@ -139,6 +142,7 @@ impl Motion {
             above_ground_ticks: 0,
             client_loaded_timeout: CLIENT_LOAD_TIMEOUT,
             vertical_collision_below: false,
+            piston_deltas: None,
             stuck_speed: Vec3::default(),
             no_physics: false,
             body_height: STANDING_BODY,
@@ -159,6 +163,12 @@ impl Motion {
     /// Whether the collision box is in the fall-flying pose.
     pub(crate) fn is_fall_flying_pose(&self) -> bool {
         self.body_height == FALL_FLYING_BODY
+    }
+
+    pub(crate) fn rebase_piston(&mut self, delta: i64) {
+        if let Some(used) = &mut self.piston_deltas {
+            used.rebase(delta);
+        }
     }
 
     pub(crate) fn mark_loaded(&mut self) {
@@ -427,8 +437,8 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
         };
         std::mem::take(&mut player.motion.pending_inside)
     };
-    if inside {
-        let cells = inside_cells(region, id, &pending);
+    if inside && let Some(player) = region.players.get(&id) {
+        let cells = inside_cells(&region.chunks, player, &pending);
         apply_inside_cells(region, id, cells);
     }
     let Some(player) = region.players.get_mut(&id) else {
@@ -564,13 +574,10 @@ fn glide_velocity(player: &Player, prior: Vec3) -> Vec3 {
 /// Without movement this tick vanilla adds `oldPosition() → position()`, which for a player is
 /// the current position on both ends, so a standing player still checks its cells.
 fn inside_cells(
-    region: &Region,
-    id: PlayerId,
+    chunks: &ChunkStore,
+    player: &Player,
     pending: &[TravelSegment],
 ) -> Vec<(BlockPos, BlockState)> {
-    let Some(player) = region.players.get(&id) else {
-        return Vec::new();
-    };
     let template = movement_box(player);
     let origin = player.position();
     let standing = [TravelSegment {
@@ -599,7 +606,7 @@ fn inside_cells(
             template.moved(delta.x, delta.y, delta.z)
         },
         context,
-        &mut |pos| block_state(&region.chunks, pos),
+        &mut |pos| block_state(chunks, pos),
     )
 }
 
@@ -632,46 +639,100 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        if player.game_mode == GameMode::Spectator || player.dead || player.health.health <= 0.0 {
-            return;
-        }
-        if let Some(multiplier) = entity::stuck_multiplier(state) {
-            make_stuck_in_block(player, multiplier);
-        } else if state.is(blocks::SWEET_BERRY_BUSH) {
-            make_stuck_in_block(
-                player,
-                Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32)),
-            );
-            if berry_bush_pricks(state, player.motion.known_movement) {
+        let contact = player_cell::<false>(
+            player,
+            &mut region.pending_triggers,
+            &mut region.links,
+            &mut region.dimension_requests,
+            region.dim,
+            region.tick.game_time(),
+            pos,
+            state,
+        );
+        match contact {
+            Cell::Stop => break,
+            Cell::Hurt(kind) => {
                 crate::player_hurt::hurt_player(
                     region,
                     id,
-                    DamageSource::environment(DamageKind::SweetBerryBush),
+                    DamageSource::environment(kind),
                     1.0,
                     &mut None,
                 );
             }
-        } else if state.is(blocks::HONEY_BLOCK) {
-            honey_slide_advancement(region, id, pos);
-        } else if state.is(blocks::END_PORTAL) {
-            crate::end_portal::player_inside(region, id, pos);
-        } else if let Some(kind) = mc_bamboo_blocks::portal_travel::PortalKind::of(state) {
-            if player.riding.vehicle.is_none() && player.sleep.is_none() {
-                crate::end_gateway::touch_portal(region, id, pos, kind);
-            }
-        } else if mc_bamboo_blocks::behaviour::entity_inside::writes_world(state) {
-            let entity = inside_entity(player, id);
-            let effects = {
+            Cell::Block(entity) => {
                 let (mut level, ticks) = region.block_level();
                 let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
                 mc_bamboo_blocks::behaviour::entity_inside::entity_inside(
                     &mut world, pos, state, &entity,
                 );
-                world.into_effects()
-            };
-            crate::interaction::send_effects(region, Some(id), &effects);
+                let effects = world.into_effects();
+                crate::interaction::send_effects(region, Some(id), &effects);
+            }
+            Cell::Gateway => {
+                let (mut level, ticks) = region.block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                if mc_bamboo_blocks::behaviour::misc::end_gateway::EndGatewayBlockEntity::enter(
+                    &mut world, pos,
+                ) && let Some(player) = region.players.get_mut(&id)
+                {
+                    crate::end_gateway::touch_portal(player, pos, PortalKind::EndGateway);
+                }
+            }
+            Cell::Done => {}
         }
     }
+}
+
+enum Cell {
+    Done,
+    Stop,
+    Hurt(DamageKind),
+    Block(mc_bamboo_blocks::behaviour::entity_inside::InsideEntity),
+    Gateway,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn player_cell<const PISTON: bool>(
+    player: &mut Player,
+    triggers: &mut Vec<crate::advancement_triggers::PendingEvent>,
+    links: &mut crate::links::Links,
+    requests: &mut Vec<crate::dimension_change::DimensionRequest>,
+    dim: mc_bamboo_core::DimId,
+    now: i64,
+    pos: BlockPos,
+    state: BlockState,
+) -> Cell {
+    if player.game_mode == GameMode::Spectator || player.dead || player.health.health <= 0.0 {
+        return Cell::Stop;
+    }
+    if let Some(multiplier) = entity::stuck_multiplier(state) {
+        make_stuck_in_block(player, multiplier);
+    } else if state.is(blocks::SWEET_BERRY_BUSH) {
+        make_stuck_in_block(
+            player,
+            Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32)),
+        );
+        if berry_bush_pricks(state, player.motion.known_movement) {
+            return Cell::Hurt(DamageKind::SweetBerryBush);
+        }
+    } else if PISTON && state.is(blocks::CACTUS) {
+        return Cell::Hurt(DamageKind::Cactus);
+    } else if state.is(blocks::HONEY_BLOCK) {
+        honey_slide_advancement(player, now, triggers, pos);
+    } else if state.is(blocks::END_PORTAL) {
+        crate::end_portal::player_inside(player, links, requests, dim, pos);
+    } else if let Some(kind) = PortalKind::of(state) {
+        if player.riding.vehicle.is_none() && player.sleep.is_none() {
+            if kind == PortalKind::EndGateway {
+                return Cell::Gateway;
+            }
+            crate::end_gateway::touch_portal(player, pos, kind);
+        }
+    } else if mc_bamboo_blocks::behaviour::entity_inside::writes_world(state) {
+        return Cell::Block(inside_entity(player, player.id));
+    }
+    Cell::Done
 }
 
 /// `HoneyBlock.entityInside` 的 `maybeDoSlideAchievement`：贴着蜂蜜块侧面往下滑
@@ -687,16 +748,18 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
 /// advancement. Bamboo does not run the player's `travel` on the server (no gravity on
 /// `deltaMovement`), so `getOldDeltaY(dy) < -0.08` reads the client's vertical
 /// displacement instead: while sliding both are the vertical speed the last move used.
-fn honey_slide_advancement(region: &mut Region, id: PlayerId, pos: BlockPos) {
+fn honey_slide_advancement(
+    player: &Player,
+    now: i64,
+    triggers: &mut Vec<crate::advancement_triggers::PendingEvent>,
+    pos: BlockPos,
+) {
     const SLIDE_SPEED: f64 = -0.08;
     const EDGE: f64 = 0.4375;
     const EPSILON: f64 = 1.0e-7;
-    if region.tick.game_time() % 20 != 0 {
+    if now % 20 != 0 {
         return;
     }
-    let Some(player) = region.players.get(&id) else {
-        return;
-    };
     let at = player.position();
     // `getBbWidth() / 2.0F`：玩家各姿势的宽都是 0.6F。
     // `getBbWidth() / 2.0F`: every player pose is 0.6F wide.
@@ -707,12 +770,11 @@ fn honey_slide_advancement(region: &mut Region, id: PlayerId, pos: BlockPos) {
         && ((f64::from(pos.x) + 0.5 - at.x).abs() + EPSILON > reach
             || (f64::from(pos.z) + 0.5 - at.z).abs() + EPSILON > reach);
     if sliding {
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:slide_down_block",
-            serde_json::json!({"block": "minecraft:honey_block"}),
-        );
+        triggers.push(crate::advancement_triggers::PendingEvent {
+            player: player.id,
+            trigger: "minecraft:slide_down_block",
+            payload: serde_json::json!({"block": "minecraft:honey_block"}),
+        });
     }
 }
 
@@ -814,19 +876,7 @@ fn apply_change(
     let stands = player.motion.vertical_collision_below;
     let simulated = simulate_move(player, from_last, change.blocks, border);
     let end = start.add(simulated.movement);
-    player.motion.delta = simulated.velocity;
-    player.motion.stuck_speed = simulated.stuck_speed;
-    // 玩家在服务端不是 `isLocalInstanceAuthoritative`，所以只有竖直位移才改落地标记。
-    // `move` 里的摔落记录被跳过，只留下后面那次 `doCheckFallDamage`。
-    //
-    // A server player is not `isLocalInstanceAuthoritative`, so only a vertical move updates the
-    // ground flags. The fall record inside `move` is skipped; the later `doCheckFallDamage` remains.
-    if let Some(below) = simulated.vertical_collision_below {
-        player.motion.vertical_collision_below = below;
-        if simulated.sets_on_ground {
-            player.on_ground = below;
-        }
-    }
+    apply_simulated_state(player, &simulated);
 
     let mut x_error = change.target.x - end.x;
     let mut y_error = change.target.y - end.y;
@@ -1046,17 +1096,45 @@ struct Simulated {
     sets_on_ground: bool,
 }
 
+fn apply_simulated_state(player: &mut Player, simulated: &Simulated) {
+    player.motion.delta = simulated.velocity;
+    player.motion.stuck_speed = simulated.stuck_speed;
+    // 玩家在服务端不是 `isLocalInstanceAuthoritative`，所以只有竖直位移才改落地标记。
+    // `move` 里的摔落记录被跳过，只留下后面那次 `doCheckFallDamage`。
+    //
+    // A server player is not `isLocalInstanceAuthoritative`, so only a vertical move updates the
+    // ground flags. The fall record inside `move` is skipped; the later `doCheckFallDamage` remains.
+    if let Some(below) = simulated.vertical_collision_below {
+        player.motion.vertical_collision_below = below;
+        if simulated.sets_on_ground {
+            player.on_ground = below;
+        }
+    }
+}
+
 fn simulate_move(
     player: &Player,
     displacement: Vec3,
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
 ) -> Simulated {
+    simulate_movement::<false>(player, displacement, blocks, border, None)
+}
+
+fn simulate_movement<const EXTERNAL: bool>(
+    player: &Player,
+    displacement: Vec3,
+    blocks: &PlayerBlocks<'_>,
+    border: &mc_bamboo_blocks::WorldBorder,
+    source: Option<PushSource>,
+) -> Simulated {
     let mut velocity = player.motion.delta;
     let mut stuck_speed = player.motion.stuck_speed;
     let mut delta = displacement;
     if stuck_speed.length_sqr() > 1.0e-7 {
-        delta = delta.multiply(stuck_speed.x, stuck_speed.y, stuck_speed.z);
+        if !EXTERNAL || !matches!(source, Some(PushSource::Piston { .. })) {
+            delta = delta.multiply(stuck_speed.x, stuck_speed.y, stuck_speed.z);
+        }
         stuck_speed = Vec3::default();
         velocity = Vec3::default();
     }
@@ -1070,16 +1148,28 @@ fn simulate_move(
             sets_on_ground: false,
         };
     }
-    delta = back_off_from_edge(player, delta, blocks);
+    if !EXTERNAL {
+        delta = back_off_from_edge(player, delta, blocks);
+    }
     let resolved = sweep_movement(
         delta,
-        movement_box(player),
+        if EXTERNAL {
+            push_bounds(player)
+        } else {
+            movement_box(player)
+        },
         step_height(player),
         player.on_ground,
         move_context(player),
         CollisionBlocks {
             block_at: |pos| blocks.state(pos),
-            piston_at: |pos| blocks.piston(pos),
+            piston_at: |pos| {
+                if EXTERNAL && let Some(source) = source {
+                    source.piston_shape(pos, blocks.entities.get::<PistonMoving>(pos))
+                } else {
+                    blocks.piston(pos)
+                }
+            },
             shulker_at: |pos| blocks.shulker(pos),
         },
         border,
@@ -2100,3 +2190,6 @@ mod inside_tests {
         assert_eq!(player.motion.fall_distance, 0.0);
     }
 }
+
+mod block_push;
+use block_push::push_bounds;

@@ -1,13 +1,12 @@
 //! 北极熊：站起来警告再扑咬的近战、幼崽挨打时叫大熊、带崽的大熊主动打玩家、持久愤怒。
 //!
 //! 目标的调度在 [`goals`](super::goals) 里，这里放北极熊覆写的那几段和它自己的状态。
-//! 成年熊会选狐狸为目标；`universalAnger` 规则没有建模，`ResetUniversalAngerTargetGoal` 只占位置。
+//! 成年熊会选狐狸为目标。
 //!
 //! Polar bears: the stand-up warning before a bite, cubs calling adults when hurt, adults
 //! with a cub nearby attacking players, and persistent anger. Scheduling lives in
 //! [`goals`](super::goals); this module holds the polar bear overrides and its own state.
-//! Adults target foxes. The `universalAnger` rule is not modelled, so
-//! `ResetUniversalAngerTargetGoal` is a placeholder.
+//! Adults target foxes.
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{entity_types, registries::attribute, tags::block_tags};
@@ -177,7 +176,13 @@ pub(super) fn target_goals() -> GoalSelector {
         wrap(2, nearest(TargetType::GuardedPlayer, 10)),
         wrap(3, nearest(TargetType::AngerPlayer, 5)),
         wrap(4, nearest(TargetType::Fox, 5)),
-        wrap(5, Goal::Unavailable("ResetUniversalAngerTargetGoal")),
+        wrap(
+            5,
+            Goal::ResetUniversalAnger {
+                last: 0,
+                alert_others: false,
+            },
+        ),
     ])
 }
 

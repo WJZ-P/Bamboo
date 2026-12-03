@@ -684,6 +684,35 @@ pub(crate) fn apply_effects_from_blocks(me: &mut Entity, mob: &mut Mob, ctx: &mu
             original: None,
         });
     }
+    let movements = std::mem::take(&mut me.final_movements);
+    apply_effects_for_segments(me, mob, ctx, &movements);
+    me.final_movements = movements;
+}
+
+pub(crate) fn apply_effects_along(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    from: Vec3,
+) {
+    apply_effects_for_segments(
+        me,
+        mob,
+        ctx,
+        &[Movement {
+            from,
+            to: me.position,
+            original: None,
+        }],
+    );
+}
+
+fn apply_effects_for_segments(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    segments: &[Movement],
+) {
     if me.removed {
         return;
     }
@@ -695,10 +724,8 @@ pub(crate) fn apply_effects_from_blocks(me: &mut Entity, mob: &mut Mob, ctx: &mu
     let was_on_fire = living::is_on_fire(me.remaining_fire_ticks, mob);
     let was_freezing = mob.ticks_frozen > 0;
     let fire_before = me.remaining_fire_ticks;
-    let movements = std::mem::take(&mut me.final_movements);
     let mut collector = Collector::new();
-    check_inside_blocks(me, mob, ctx, &movements, &mut collector);
-    me.final_movements = movements;
+    check_inside_blocks(me, mob, ctx, segments, &mut collector);
     collector.flush_step();
     for action in std::mem::take(&mut collector.finals) {
         if !living::is_alive(me, mob) {

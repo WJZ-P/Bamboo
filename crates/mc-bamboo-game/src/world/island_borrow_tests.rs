@@ -273,6 +273,13 @@ fn cases(centers: &[ChunkPos], names: &BTreeMap<usize, String>) -> Vec<Vec<Step>
     )]);
     out.push(vec![Step::Player(
         0,
+        format!(
+            "summon minecraft:oak_boat {} {{Passengers:[{{id:'minecraft:cow',UUID:[I;1,2,3,4]}}]}}",
+            c(2, 9, 1, 9)
+        ),
+    )]);
+    out.push(vec![Step::Player(
+        0,
         format!("loot spawn {} loot {table}", c(2, 8, 1, 8)),
     )]);
     out.push(vec![Step::Player(

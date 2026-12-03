@@ -1,7 +1,7 @@
 //! `Block.fallOn` 的伤害参数和落地时的方块变化。
 //! Damage parameters and block changes from `Block.fallOn`.
 
-use mc_bamboo_core::{BlockPos, Direction, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, Direction, Vec3};
 use mc_bamboo_data::{BlockAncestor, blocks};
 
 use crate::{
@@ -16,6 +16,16 @@ use super::{
     ctx::{Command, EntityCtx},
     mob::DamageKind,
 };
+
+/// 脚下用于求支撑方块的薄层。 / The slice below the feet used to find the supporting block.
+#[inline]
+pub fn support_slice(bounds: Aabb) -> Aabb {
+    Aabb {
+        min_y: bounds.min_y - 1.0e-6,
+        max_y: bounds.min_y,
+        ..bounds
+    }
+}
 
 /// 方块传给 `Entity.causeFallDamage` 的参数。返回 `None` 时方块不调用伤害入口。
 /// Parameters passed by the block to `Entity.causeFallDamage`. `None` skips the call.

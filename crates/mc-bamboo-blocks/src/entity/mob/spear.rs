@@ -1,0 +1,585 @@
+//! 僵尸持矛时的接近、冲锋和退让。 / Zombie spear approach, charge and retreat.
+
+use mc_bamboo_core::Vec3;
+use mc_bamboo_data::registries::data_component_type;
+use mc_bamboo_protocol::{
+    components::{ComponentValue, defaults},
+    packet::play::EquipmentSlot,
+};
+
+use super::{Mob, MobType, goals, living};
+use crate::entity::{Entity, KindPublic, ctx::EntityCtx};
+
+/// 一次持矛追击的两个计时器和退让位置。 / Engagement timers and the retreat destination.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SpearUse {
+    engage: i32,
+    fleeing: i32,
+    away: Option<Vec3>,
+    done: bool,
+}
+
+fn use_duration(mob: &Mob) -> Option<i32> {
+    let held = mob.equipment.get(EquipmentSlot::MainHand);
+    if held.is_empty() {
+        return None;
+    }
+    let patch = held.patch();
+    let ComponentValue::KineticWeapon {
+        delay_ticks,
+        damage_conditions,
+        ..
+    } = defaults::resolve(held.item, &patch, data_component_type::KINETIC_WEAPON)?
+    else {
+        return None;
+    };
+    Some(delay_ticks.wrapping_add(damage_conditions.map_or(0, |c| c.max_duration_ticks)))
+}
+
+impl SpearUse {
+    pub(super) fn can_use(&self, mob: &Mob) -> bool {
+        mob.using_item_flags & 1 == 0 && Self::able(mob)
+    }
+
+    fn able(mob: &Mob) -> bool {
+        mob.target.is_some() && use_duration(mob).is_some()
+    }
+
+    pub(super) fn can_continue(&self, mob: &Mob) -> bool {
+        !self.done && Self::able(mob)
+    }
+
+    pub(super) fn start(&mut self, mob: &mut Mob) {
+        self.engage = -1;
+        self.fleeing = -1;
+        self.away = None;
+        self.done = false;
+        mob.aggressive = true;
+    }
+
+    pub(super) fn stop(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+        mob.navigation.stop();
+        mob.aggressive = false;
+        stop_using(me, mob, ctx);
+    }
+
+    pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+        let Some(target) = goals::combat_target(mob, ctx) else {
+            return;
+        };
+        let distance_sq = me.position.distance_to_sqr(target.position);
+        let mounted = me.vehicle.is_some();
+        let speed = if mounted {
+            let root = living::root_vehicle(me.id, me.vehicle, ctx);
+            ctx.other(root)
+                .and_then(|e| match e.kind {
+                    KindPublic::Mob(mount) => Some(mount.mob_type),
+                    _ => None,
+                })
+                .map_or(1.0, |kind| match kind {
+                    MobType::CamelHusk => 4.0,
+                    MobType::ZombieHorse => f64::from(1.4_f32),
+                    _ => 1.0,
+                })
+        } else {
+            1.0
+        };
+        let extra = if mounted { 2.0 } else { 0.0 };
+        living::look_at(me, mob, target, 30.0);
+        let eye = target.eye_position();
+        mob.look.set_look_at(eye.x, eye.y, eye.z, 30.0, 30.0);
+        let nav = living::nav_mob(me, mob, ctx.blocks());
+        if self.engage < 0 {
+            if distance_sq > 100.0 {
+                mob.navigation
+                    .move_to_entity(ctx.blocks(), &nav, target.position, speed, 1);
+                return;
+            }
+            self.engage = goals::reduced_tick_delay(use_duration(mob).unwrap_or_default());
+            let stack = mob.equipment.get(EquipmentSlot::MainHand);
+            mob.events.push(super::MobEvent::Equipment(vec![(
+                EquipmentSlot::MainHand,
+                stack.clone(),
+            )]));
+            let vibrates = matches!(
+                defaults::resolve(stack.item, &stack.patch(), data_component_type::USE_EFFECTS),
+                Some(ComponentValue::UseEffects {
+                    interact_vibrations: true,
+                    ..
+                })
+            );
+            mob.spear_charge = Some(Box::new(Charge {
+                vibrates,
+                item: stack.item,
+                elapsed: 0,
+                recent: Vec::new(),
+            }));
+            mob.using_item_flags = (mob.using_item_flags & !2) | 1;
+            if vibrates {
+                vibrate(me, ctx, crate::game_event::GameEvent::ItemInteractStart);
+            }
+        }
+        if self.engage > 0 {
+            self.engage -= 1;
+            if self.engage == 0 {
+                stop_using(me, mob, ctx);
+                let gap = distance_sq.sqrt();
+                self.away = goals::land_random_pos_away_range(
+                    me,
+                    mob,
+                    ctx.blocks(),
+                    ((9.0 + extra - gap).max(0.0), (11.0 + extra - gap).max(1.0)),
+                    7,
+                    target.position,
+                );
+                self.fleeing = 1;
+            }
+        }
+        if self.fleeing > 0 {
+            self.fleeing += 1;
+            if self.fleeing > goals::reduced_tick_delay(100) {
+                self.done = true;
+                return;
+            }
+        }
+        if let Some(away) = self.away {
+            mob.navigation.move_to(ctx.blocks(), &nav, away, speed);
+            if mob.navigation.is_done() {
+                if self.fleeing > 0 {
+                    self.done = true;
+                } else {
+                    self.away = None;
+                }
+            }
+        } else {
+            mob.navigation
+                .move_to_entity(ctx.blocks(), &nav, target.position, speed, 1);
+            if distance_sq < 4.0 || mob.navigation.is_done() {
+                let gap = distance_sq.sqrt();
+                self.away = goals::land_random_pos_away_range(
+                    me,
+                    mob,
+                    ctx.blocks(),
+                    (6.0 + extra - gap, 7.0 + extra - gap),
+                    7,
+                    target.position,
+                );
+            }
+        }
+    }
+}
+
+/// 使用中的矛；重新举矛时清空接触记录。 / A raised spear and contacts since it was raised.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Charge {
+    vibrates: bool,
+    item: i32,
+    elapsed: i32,
+    recent: Vec<(crate::entity::EntityUid, i64)>,
+}
+
+fn vibrate(me: &mut Entity, ctx: &mut dyn EntityCtx, event: crate::game_event::GameEvent) {
+    ctx.emit(
+        crate::entity::ctx::Command::GameEvent {
+            event,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        },
+        me,
+    );
+}
+
+fn stop_using(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    mob.using_item_flags &= !3;
+    if mob
+        .spear_charge
+        .take()
+        .is_some_and(|charge| charge.vibrates)
+    {
+        vibrate(me, ctx, crate::game_event::GameEvent::ItemInteractFinish);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Contact {
+    id: crate::entity::EntityUid,
+    kind: i32,
+    movement: Vec3,
+    player: bool,
+    mounted: bool,
+    living: bool,
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn controlling_player_speed(
+    entity: &crate::entity::EntityPublic,
+    ctx: &dyn EntityCtx,
+) -> Option<Vec3> {
+    let first = match &entity.kind {
+        KindPublic::Boat(boat) => boat.passengers.first(),
+        KindPublic::Mob(mob) if mob.first_passenger_controls && mob.is_alive() => {
+            mob.passengers.first()
+        }
+        _ => None,
+    }?;
+    ctx.player(*first)
+        .map(|player| player.combat.known_movement)
+}
+
+fn known_speed(entity: &crate::entity::EntityPublic, ctx: &dyn EntityCtx) -> Vec3 {
+    controlling_player_speed(entity, ctx).unwrap_or(entity.known_speed)
+}
+
+fn contacts(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, reach: (f32, f32, f32)) -> Vec<Contact> {
+    use crate::entity::arrow::{clip_entity_with_margin, clip_including_border, player_box};
+    use mc_bamboo_core::Aabb;
+    let view = ctx.blocks();
+    let eye = Vec3::new(me.position.x, living::eye_y(me, mob), me.position.z);
+    let look = Vec3::view_vector(mob.y_head_rot, mob.x_rot);
+    let start = eye.add(look.scale(f64::from(reach.0)));
+    let mut end = eye.add(look.scale(f64::from(reach.1) + dot(me.delta, look).max(0.0)));
+    let collision = me.mob_collision_context(mob);
+    if let Some(hit) = clip_including_border(view, eye, end, collision) {
+        end = hit.location;
+        if eye.distance_to_sqr(end) < eye.distance_to_sqr(start) {
+            return Vec::new();
+        }
+    }
+    let margin = f64::from(reach.2);
+    let area = Aabb::new(
+        start.x.min(end.x),
+        start.y.min(end.y),
+        start.z.min(end.z),
+        start.x.max(end.x),
+        start.y.max(end.y),
+        start.z.max(end.z),
+    )
+    .inflated(1.0 + margin / 2.0);
+    let mut hits = Vec::new();
+    let root = living::root_vehicle(me.id, me.vehicle, ctx);
+    let mut intersects = |c: Contact, bb: Aabb| {
+        if bb.contains(start.x, start.y, start.z)
+            || clip_entity_with_margin(view, bb, start, end, collision, margin).is_some()
+        {
+            hits.push(c);
+        }
+    };
+    ctx.for_each_other_in(area, &mut |other| {
+        if other.uid == me.id
+            || !other.is_pickable()
+            || match &other.kind {
+                KindPublic::Mob(m) => {
+                    !m.is_alive()
+                        || m.invulnerable_to_piercing
+                        || (m.mob_type == MobType::ArmorStand && m.armor_stand.is_marker())
+                }
+                KindPublic::EndCrystal(c) => c.invulnerable,
+                _ => false,
+            }
+        {
+            return;
+        }
+        let other_root = living::root_vehicle(other.uid, other.vehicle, ctx);
+        if root == other_root {
+            return;
+        }
+        let movement = if other.uid == other_root {
+            known_speed(other, ctx)
+        } else {
+            ctx.other(other_root)
+                .map_or(other.known_speed, |e| known_speed(&e, ctx))
+        };
+        intersects(
+            Contact {
+                id: other.uid,
+                kind: other.kind.entity_type(),
+                movement,
+                player: false,
+                mounted: other.vehicle.is_some(),
+                living: matches!(&other.kind, KindPublic::Mob(_)),
+            },
+            other.bounding_box(),
+        );
+    });
+    view.for_each_player(&mut |p| {
+        let bb = player_box(p);
+        if p.alive && !p.spectator && bb.intersects(area) {
+            let player_root = living::root_vehicle(p.uid, p.combat.vehicle, ctx);
+            if player_root == root {
+                return;
+            }
+            let velocity = p
+                .combat
+                .vehicle
+                .and_then(|id| ctx.other(id))
+                .map_or(p.combat.known_movement, |vehicle| {
+                    known_speed(&vehicle, ctx)
+                });
+            intersects(
+                Contact {
+                    id: p.uid,
+                    kind: mc_bamboo_data::registries::entity_type::PLAYER,
+                    movement: velocity,
+                    player: true,
+                    mounted: p.combat.vehicle.is_some(),
+                    living: true,
+                },
+                bb,
+            );
+        }
+    });
+    hits
+}
+
+pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    let Some(mut charge) = mob.spear_charge.take() else {
+        return;
+    };
+    let held = mob.equipment.get(EquipmentSlot::MainHand);
+    if held.is_empty() || held.item != charge.item || mob.using_item_flags & 1 == 0 {
+        mob.spear_charge = Some(charge);
+        stop_using(me, mob, ctx);
+        return;
+    }
+    let patch = held.patch();
+    let Some(ComponentValue::KineticWeapon {
+        contact_cooldown_ticks,
+        delay_ticks,
+        dismount_conditions,
+        knockback_conditions,
+        damage_conditions,
+        damage_multiplier,
+        ..
+    }) = defaults::resolve(held.item, &patch, data_component_type::KINETIC_WEAPON)
+    else {
+        mob.spear_charge = Some(charge);
+        stop_using(me, mob, ctx);
+        return;
+    };
+    let elapsed = charge.elapsed;
+    charge.elapsed = charge.elapsed.saturating_add(1);
+    if elapsed >= *delay_ticks {
+        let duration = elapsed.wrapping_sub(*delay_ticks);
+        // 网络物品也须满足 AttackRange 的存档范围，再按射线查询空间索引。
+        // Apply the AttackRange codec bounds to wire items before querying the spatial index.
+        let reach = match defaults::resolve(held.item, &patch, data_component_type::ATTACK_RANGE) {
+            Some(ComponentValue::AttackRange {
+                min_reach,
+                max_reach,
+                hitbox_margin,
+                mob_factor,
+                ..
+            }) if (0.0..=64.0).contains(min_reach)
+                && (0.0..=64.0).contains(max_reach)
+                && (0.0..=1.0).contains(hitbox_margin)
+                && (0.0..=2.0).contains(mob_factor) =>
+            {
+                (
+                    min_reach * mob_factor,
+                    max_reach * mob_factor,
+                    *hitbox_margin,
+                )
+            }
+            _ => (
+                0.0,
+                mob.attributes
+                    .value(mc_bamboo_data::registries::attribute::ENTITY_INTERACTION_RANGE)
+                    as f32,
+                0.0,
+            ),
+        };
+        let look = Vec3::view_vector(me.y_rot, mob.x_rot);
+        let movement = me
+            .vehicle
+            .and_then(|id| ctx.other(living::root_vehicle(me.id, Some(id), ctx)))
+            .map_or(me.known_speed, |e| known_speed(&e, ctx));
+        let speed = dot(look, movement.scale(20.0));
+        let now = ctx.blocks().game_time();
+        let mut hits = Vec::new();
+        for target in contacts(me, mob, ctx, reach) {
+            if let Some((_, time)) = charge.recent.iter_mut().find(|(id, _)| *id == target.id) {
+                if now.saturating_sub(*time) < i64::from(*contact_cooldown_ticks) {
+                    continue;
+                }
+                *time = now;
+            } else {
+                charge.recent.push((target.id, now));
+            }
+            let relative = (speed - dot(look, target.movement.scale(20.0))).max(0.0);
+            let test = |c: mc_bamboo_protocol::components::value::KineticCondition| {
+                duration <= c.max_duration_ticks
+                    && speed >= f64::from(c.min_speed) * f64::from(0.2_f32)
+                    && relative >= f64::from(c.min_relative_speed) * f64::from(0.2_f32)
+            };
+            let damage = damage_conditions.is_some_and(test);
+            let knockback = knockback_conditions.is_some_and(test);
+            let dismount = dismount_conditions.is_some_and(test);
+            if damage || knockback || dismount {
+                let amount = mob
+                    .attributes
+                    .base(mc_bamboo_data::registries::attribute::ATTACK_DAMAGE)
+                    as f32
+                    + mc_bamboo_core::mth::floor(relative * f64::from(*damage_multiplier)) as f32;
+                let dismount = dismount
+                    && target.mounted
+                    && !mc_bamboo_data::in_tag(
+                        "minecraft:entity_type",
+                        "minecraft:cannot_be_dismounted_by_item_usage",
+                        target.kind,
+                    );
+                hits.push(Hit {
+                    uid: target.id,
+                    kind: target.kind,
+                    player: target.player,
+                    amount,
+                    damage,
+                    knockback,
+                    dismount,
+                    living: target.living,
+                });
+            }
+        }
+        if !hits.is_empty() {
+            let kind = if let Some(ComponentValue::DamageType(id)) =
+                defaults::resolve(held.item, &patch, data_component_type::DAMAGE_TYPE)
+            {
+                mc_bamboo_data::component_registries::registry_names::DAMAGE_TYPE
+                    .get(*id as usize)
+                    .and_then(|name| name.strip_prefix("minecraft:"))
+                    .and_then(super::DamageKind::by_name)
+            } else {
+                None
+            };
+            let mut source =
+                super::DamageSource::environment(kind.unwrap_or(super::DamageKind::MobAttack))
+                    .with_non_player_cause(true);
+            source.attacker = Some(me.id);
+            source.direct = Some(me.id);
+            source.attacker_uuid = Some(mob.uuid);
+            source.attacker_type = Some(mob.mob_type.entity_type());
+            source.position = Some(me.position);
+            if let Ok(weapon) = u16::try_from(held.item) {
+                source = source.with_weapon(weapon);
+            }
+            source.disable_blocking_seconds = crate::shield::weapon_disable_seconds(held);
+            let breach = crate::entity::arrow::enchantment_level(held, "minecraft:breach");
+            source = source.with_armor_effectiveness(-0.15 * breach as f32);
+            let amount = mob
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::ATTACK_KNOCKBACK)
+                as f32
+                + crate::entity::arrow::enchantment_level(held, "minecraft:knockback") as f32;
+            let attacker = hits.iter().any(|hit| hit.player && hit.damage).then(|| {
+                let mut whole = me.clone();
+                whole.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));
+                Box::new(whole.split().public)
+            });
+            let yaw = f64::from(me.y_rot * (std::f32::consts::PI / 180.0));
+            let batch = Hits {
+                hits,
+                source,
+                attacker,
+                held: held.clone(),
+                knockback: amount,
+                direction: (
+                    f64::from(mc_bamboo_core::mth::sin(yaw)),
+                    -f64::from(mc_bamboo_core::mth::cos(yaw)),
+                ),
+            };
+            for hit in &batch.hits {
+                if hit.knockback && hit.living {
+                    me.delta = me.delta.multiply(0.6, 1.0, 0.6);
+                    if amount > 0.0 {
+                        me.delta = me.delta.multiply(0.6, 1.0, 0.6);
+                    }
+                }
+            }
+            if ctx.spear_hits(batch, me) {
+                mob.events.push(super::MobEvent::EntityEvent { event: 2 });
+            }
+        }
+    }
+    let finished = charge.elapsed >= 72_000;
+    mob.spear_charge = Some(charge);
+    if finished {
+        stop_using(me, mob, ctx);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Hit {
+    uid: crate::entity::EntityUid,
+    kind: i32,
+    player: bool,
+    living: bool,
+    amount: f32,
+    damage: bool,
+    knockback: bool,
+    dismount: bool,
+}
+
+/// 同一次动能接触的目标；落地时按实际伤害结果触发命中反馈。
+/// Contacts from one use tick. Hit feedback follows the damage results at commit time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hits {
+    hits: Vec<Hit>,
+    source: super::DamageSource,
+    held: mc_bamboo_protocol::item::ItemStack,
+    attacker: Option<Box<crate::entity::EntityPublic>>,
+    knockback: f32,
+    direction: (f64, f64),
+}
+
+impl Hits {
+    pub(in crate::entity) fn apply(self, world: &mut crate::World) -> bool {
+        let mut feedback = false;
+        for hit in self.hits {
+            let hurt = if hit.damage {
+                let amount = hit.amount + crate::entity::weapon::damage_bonus(&self.held, hit.kind);
+                if hit.player {
+                    world.hurt_player_from_mob(
+                        hit.uid,
+                        self.source,
+                        amount,
+                        self.attacker.as_deref(),
+                    )
+                } else if hit.living {
+                    world.hurt_mob(hit.uid, self.source, amount)
+                } else {
+                    world.hurt_spear_nonliving(hit.uid, self.source, amount)
+                }
+            } else {
+                false
+            };
+            if hit.knockback && hit.living {
+                for amount in [0.4, self.knockback] {
+                    if amount <= 0.0 {
+                        continue;
+                    }
+                    let strength = f64::from(amount * 0.5);
+                    if hit.player {
+                        world.knock_back_player(hit.uid, strength, self.direction);
+                    } else {
+                        world.knockback_mob(hit.uid, strength, self.direction.0, self.direction.1);
+                    }
+                }
+            }
+            if hit.dismount {
+                world.spear_dismount(hit.uid, hit.player);
+            }
+            if hurt {
+                crate::entity::weapon::post_attack_effects(
+                    world, hit.uid, &self.held, hit.kind, hit.player,
+                );
+            }
+            feedback |= hurt || hit.knockback || hit.dismount;
+        }
+        feedback
+    }
+}

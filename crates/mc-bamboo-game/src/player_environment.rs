@@ -221,14 +221,7 @@ pub(crate) fn on_land(region: &mut Region, id: PlayerId, impact: Landing) {
         ..Default::default()
     };
     let power = fall_power(player, impact.before);
-    let supports = Aabb::new(
-        body.min_x,
-        body.min_y - 1.0e-6,
-        body.min_z,
-        body.max_x,
-        body.min_y,
-        body.max_z,
-    );
+    let supports = landing::support_slice(body);
     let (supporting, pos, state) = {
         let (mut level, ticks) = region.block_level();
         let world = World::new(&mut level, ticks);

@@ -34,24 +34,13 @@ use mc_bamboo_data::{
 use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
-        AttributeModifier, AttributeOperation, AttributeSnapshot, EquipmentSlot, GameMode,
-        UpdateAttributes,
+        AttributeModifier, AttributeOperation, AttributeSnapshot, GameMode, UpdateAttributes,
     },
 };
 
 use crate::{inbound::PlayerId, links::encode_frames, player::Player, region::Region};
 
-/// 六个玩家装备槽，顺序和 [`Player::equipment_stacks`] 一致（按 `EquipmentSlot` ordinal）。
-///
-/// The six player equipment slots, in `Player::equipment_stacks` order.
-const EQUIPMENT_SLOTS: [EquipmentSlot; 6] = [
-    EquipmentSlot::MainHand,
-    EquipmentSlot::OffHand,
-    EquipmentSlot::Feet,
-    EquipmentSlot::Legs,
-    EquipmentSlot::Chest,
-    EquipmentSlot::Head,
-];
+use crate::entity_sync::EQUIPMENT_SLOTS;
 
 /// `Player.getDestroySpeed` 要读的属性值（已 `d2f`）和状态效果。
 ///
@@ -236,7 +225,7 @@ fn soul_speed_modifiers(level: i32) -> [(i32, Modifier); 2] {
 /// powder snow, crouching and active location effects.
 fn transient_modifiers(player: &Player, on_solid_for_frost: bool) -> Vec<(i32, Modifier)> {
     let mut mods = Vec::new();
-    // 装备：六槽的 attribute_modifiers 组件 + 附魔 minecraft:attributes。
+    // 装备：各槽的 attribute_modifiers 组件 + 附魔 minecraft:attributes。
     let empty = ItemStack::empty();
     let stacks = player.equipment_stacks(&empty);
     for (slot, stack) in EQUIPMENT_SLOTS.into_iter().zip(stacks) {

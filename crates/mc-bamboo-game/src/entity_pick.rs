@@ -32,26 +32,33 @@ const PICK_BUFFER: f64 = 3.0;
 
 /// `handlePickItemFromEntity`：实体在、没被移除、在交互距离（加 3 格缓冲）内，`getPickResult`
 /// 不空就 `tryPickItem`（物品栏里有就选中，创造模式没有就加一份）。
-/// Ctrl+中键点玩家打印档案（`FetchProfileCommand.printForAvatar`）没有接。
-///
-/// `handlePickItemFromEntity`: when the entity exists, is not removed and is within the
-/// interaction range plus a 3-block buffer, and `getPickResult` is not empty, run
-/// `tryPickItem` (select it when the inventory has it, add one in creative). Ctrl+middle
-/// click on a player printing the profile (`FetchProfileCommand.printForAvatar`) is not
-/// wired.
-pub(crate) fn on_pick_item_from_entity(region: &mut Region, id: PlayerId, entity_id: i32) {
+/// 带数据的选取按权限显示玩家档案。A privileged pick with data shows the target player's profile.
+pub(crate) fn on_pick_item_from_entity(
+    region: &mut Region,
+    id: PlayerId,
+    entity_id: i32,
+    include_data: bool,
+) {
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    let Some(public) = region.entities.public_at(entity_id) else {
-        return;
-    };
-    if public.removed {
-        return;
-    }
     let eye = player.position();
     let eye = mc_bamboo_core::Vec3::new(eye.x, eye.y + player.eye_height(), eye.z);
     let range = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) + PICK_BUFFER;
+    if let Some(target) = region.players.get(&PlayerId(entity_id)) {
+        if include_data
+            && player.game_mode == GameMode::Creative
+            && player.permission_level >= permission::GAMEMASTERS
+            && crate::player_move::movement_box(target).distance_to_sqr(eye) < range * range
+        {
+            let message = profile_message(target, &region.global.scoreboard);
+            crate::command::feedback::success(region, id, message, false);
+        }
+        return;
+    }
+    let Some(public) = region.entities.public_at(entity_id).filter(|e| !e.removed) else {
+        return;
+    };
     if public.bounding_box().distance_to_sqr(eye) >= range * range {
         return;
     }
@@ -71,6 +78,80 @@ pub(crate) fn on_pick_item_from_entity(region: &mut Region, id: PlayerId, entity
     for slot in changed {
         inventory::send_slot(player, &mut region.links, slot);
     }
+}
+
+fn profile_message(
+    target: &crate::player::Player,
+    board: &crate::scoreboard::Scoreboard,
+) -> mc_bamboo_protocol::text::Component {
+    use mc_bamboo_protocol::text::{Color, Component};
+    let profile = Tag::Compound(crate::block_items::resolved_profile_fields(
+        target.uuid,
+        &target.name,
+        &target.profile_properties,
+    ));
+    let snbt = profile.to_snbt();
+    let sprite = Tag::Compound(vec![("player".into(), profile)]);
+    let sprite_text = sprite.to_snbt();
+    let button = |label: Component, action: &str, value: String| {
+        let field = if action == "run_command" {
+            "command"
+        } else {
+            "value"
+        };
+        let click = Tag::Compound(vec![
+            ("action".into(), Tag::String(action.into())),
+            (field.into(), Tag::String(value)),
+        ]);
+        Component::translate(
+            "chat.square_brackets",
+            [label
+                .with_entry("click_event", click)
+                .color(Color::Green)
+                .into()],
+        )
+    };
+    let actions = [
+        button(
+            Component::translate("commands.fetchprofile.copy_component", []),
+            "copy_to_clipboard",
+            snbt.clone(),
+        ),
+        button(
+            Component::translate("commands.fetchprofile.give_item", []),
+            "run_command",
+            format!("give @s minecraft:player_head[profile={snbt}]"),
+        ),
+        button(
+            Component::translate("commands.fetchprofile.summon_mannequin", []),
+            "run_command",
+            format!("summon minecraft:mannequin ~ ~ ~ {{profile:{snbt}}}"),
+        ),
+        button(
+            Component::translate(
+                "commands.fetchprofile.copy_text",
+                [Component::trusted(sprite).color(Color::White).into()],
+            ),
+            "copy_to_clipboard",
+            sprite_text,
+        ),
+    ];
+    let mut buttons = Vec::with_capacity(7);
+    for action in actions {
+        if !buttons.is_empty() {
+            buttons.push(Component::text(" "));
+        }
+        buttons.push(action);
+    }
+    let name =
+        crate::player_death::player_display_name(board, &target.name, *target.uuid.as_bytes());
+    Component::translate(
+        "commands.fetchprofile.entity.success",
+        [
+            name.into(),
+            Component::text("").with_children(buttons).into(),
+        ],
+    )
 }
 
 /// 官方各实体的 `getPickResult`：生物是刷怪蛋（`SpawnEggItem.byId`，没有蛋的是空），盔甲架、
@@ -252,7 +333,7 @@ mod tests {
         let near = cow(&mut scene, 10.5);
         let far = cow(&mut scene, 40.5);
         let id = scene.id(0);
-        super::on_pick_item_from_entity(&mut scene.region, id, far);
+        super::on_pick_item_from_entity(&mut scene.region, id, far, false);
         assert!(
             scene.region.players[&id]
                 .inventory
@@ -261,7 +342,7 @@ mod tests {
                 .all(|stack| stack.item != items::COW_SPAWN_EGG),
             "太远不选"
         );
-        super::on_pick_item_from_entity(&mut scene.region, id, near);
+        super::on_pick_item_from_entity(&mut scene.region, id, near, false);
         let player = &scene.region.players[&id];
         assert_eq!(
             player.inventory.held(mc_bamboo_core::Hand::Main).item,
@@ -272,7 +353,7 @@ mod tests {
         let mut scene = Scene::new(&[("Kitten", 2)]);
         let near = cow(&mut scene, 10.5);
         scene.region.players.get_mut(&id).unwrap().game_mode = GameMode::Survival;
-        super::on_pick_item_from_entity(&mut scene.region, id, near);
+        super::on_pick_item_from_entity(&mut scene.region, id, near, false);
         assert!(
             scene.region.players[&id]
                 .inventory
@@ -280,6 +361,61 @@ mod tests {
                 .iter()
                 .all(|stack| stack.is_empty())
         );
+    }
+
+    #[test]
+    fn picking_a_player_requires_data_creative_permission_and_range() {
+        let mut scene = Scene::new(&[("Kitten", 2), ("Guest", 0)]);
+        let id = scene.id(0);
+        let target = scene.id(1);
+        scene
+            .region
+            .players
+            .get_mut(&target)
+            .unwrap()
+            .profile_properties
+            .push(mc_bamboo_core::profile::Property {
+                name: "textures".into(),
+                value: "skinvalue".into(),
+                signature: Some("skinsignature".into()),
+            });
+        for (data, level, mode, x, expected) in [
+            (true, 2, GameMode::Creative, 9.0, true),
+            (false, 2, GameMode::Creative, 9.0, false),
+            (true, 1, GameMode::Creative, 9.0, false),
+            (true, 2, GameMode::Survival, 9.0, false),
+            (true, 2, GameMode::Creative, 50.0, false),
+        ] {
+            let player = scene.region.players.get_mut(&id).unwrap();
+            player.permission_level = level;
+            player.game_mode = mode;
+            let mut position = player.position();
+            position.x = x;
+            scene
+                .region
+                .players
+                .get_mut(&target)
+                .unwrap()
+                .set_position(&mut scene.region.player_grid, position);
+            scene.players[0].1.take_frames();
+            super::on_pick_item_from_entity(&mut scene.region, id, target.0, data);
+            scene.region.links.flush();
+            let messages: Vec<_> = scene.players[0]
+                .1
+                .take_frames()
+                .into_iter()
+                .filter(|(packet, _)| *packet == clientbound::SYSTEM_CHAT)
+                .collect();
+            assert_eq!(messages.len(), usize::from(expected));
+            if let Some((_, body)) = messages.first() {
+                let text = String::from_utf8_lossy(body);
+                assert!(
+                    text.contains("skinsignature")
+                        && text.contains("skinvalue")
+                        && text.contains("Guest")
+                );
+            }
+        }
     }
 
     #[test]

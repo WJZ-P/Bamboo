@@ -22,7 +22,6 @@ use crate::{
         Entity,
         ctx::{BlockView, Command, EntityCtx},
     },
-    shape::CollisionContext,
     state::{AGE_7, BlockState},
     world::{UPDATE_CLIENTS, World},
 };
@@ -103,7 +102,7 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     let mut selector = GoalSelector::default();
     selector.goals = [
         (1, Goal::Float),
-        (1, Goal::RabbitPowderSnow),
+        (1, Goal::ClimbOnTopOfPowderSnow),
         (
             1,
             Goal::Panic {
@@ -343,23 +342,6 @@ pub(super) fn after_ground_jump(me: &mut Entity, mob: &mut Mob) {
         living::move_relative(me, 0.1, Vec3::new(0.0, lift, 1.0));
     }
     mob.events.push(MobEvent::EntityEvent { event: 1 });
-}
-
-pub(super) fn can_climb_powder_snow(me: &Entity, mob: &Mob, view: &dyn BlockView) -> bool {
-    if !mob.in_powder_snow && !mob.was_in_powder_snow {
-        return false;
-    }
-    let above = me.block_position().above();
-    let state = view.block_state(above);
-    state.is(blocks::POWDER_SNOW)
-        || crate::shape::block_collision_boxes(
-            state,
-            above,
-            CollisionContext::Empty,
-            view.moving_piston_shape(above).as_deref(),
-            view.shulker_box_shape(above),
-        )
-        .is_empty()
 }
 
 /// `Rabbit.RaidGardenGoal`（`MoveToBlockGoal` 的子类，速度 0.7F，水平 16 格）。
