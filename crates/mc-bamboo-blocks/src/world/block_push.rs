@@ -55,8 +55,8 @@ pub enum PlayerContact {
     Block(crate::behaviour::entity_inside::InsideEntity),
     /// 折跃门接触，需要先检查当前方块实体。 / Check the gateway before starting its timer.
     Gateway,
-    /// 玩家在这一格死亡时的掉落。 / Drops when this contact killed the player.
-    Drops(Box<crate::level::PlayerDeathDrops>),
+    /// 方块伤害已经过判定，可能需要在结算前离床。 / An accepted block hit may need a bed exit.
+    Hurt(mob::DamageKind, crate::level::PlayerHit),
 }
 
 /// 推动目标在轮到它时的姿势和位置。
@@ -91,6 +91,14 @@ pub trait PushPlayers {
     ) -> Vec<(BlockPos, BlockState)>;
     /// 在下一次移动之前处理这一格。 / Handle this cell before the next move.
     fn contact(&mut self, uid: i32, now: i64, pos: BlockPos, state: BlockState) -> PlayerContact;
+    /// 在床已清空后继续方块接触伤害。 / Resume block contact damage after vacating the bed.
+    fn finish_waking_contact(
+        &mut self,
+        uid: i32,
+        kind: mob::DamageKind,
+        accepted: crate::level::AcceptedHit,
+        spot: Option<crate::respawn::RespawnSpot>,
+    ) -> crate::PlayerHurtNow;
     /// 折跃门已允许进入。 / The gateway accepted entry.
     fn enter_gateway(&mut self, uid: i32, pos: BlockPos);
 }
@@ -409,7 +417,15 @@ impl World<'_> {
                         players.enter_gateway(uid, pos);
                     }
                 }
-                PlayerContact::Drops(drops) => self.spawn_player_death_drops(&drops),
+                PlayerContact::Hurt(kind, hit) => {
+                    self.resolve_player_hit(hit, |level, accepted, spot| {
+                        level
+                            .push_players()
+                            .map_or_else(Default::default, |players| {
+                                players.finish_waking_contact(uid, kind, accepted, spot)
+                            })
+                    });
+                }
             }
         }
     }

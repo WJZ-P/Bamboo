@@ -146,6 +146,7 @@ pub enum KindPublic {
         fuse: i32,
     },
     Item {
+        in_water: bool,
         stack: ItemStack,
         pickup_delay: i32,
         age: i32,
@@ -452,6 +453,9 @@ pub struct ItemState {
     pub bob_offs: f32,
     pub roll_velocity: bool,
     pub invulnerable_time: i32,
+    /// 掉落物扔出者的 UUID。
+    /// UUID of the entity that threw the item.
+    pub thrower: Option<[u8; 16]>,
 }
 
 /// 只有自己读写的部分。
@@ -641,6 +645,7 @@ impl EntityRow {
                     age,
                     health,
                     target,
+                    ..
                 },
                 KindState::Item(private),
             ) => EntityKind::Item(GroundItem {
@@ -650,6 +655,7 @@ impl EntityRow {
                 health,
                 bob_offs: private.bob_offs,
                 roll_velocity: private.roll_velocity,
+                thrower: private.thrower,
                 target,
                 item_destroy_pending: false,
                 invulnerable_time: private.invulnerable_time,
@@ -794,6 +800,7 @@ impl Entity {
                     age,
                     health,
                     target,
+                    ..
                 },
                 KindState::Item(private),
             ) => EntityKind::Item(GroundItem {
@@ -803,6 +810,7 @@ impl Entity {
                 health: *health,
                 bob_offs: private.bob_offs,
                 roll_velocity: private.roll_velocity,
+                thrower: private.thrower,
                 target: *target,
                 item_destroy_pending: false,
                 invulnerable_time: private.invulnerable_time,
@@ -939,6 +947,7 @@ impl Entity {
             EntityKind::Tnt(data) => (KindPublic::Tnt { fuse: data.fuse }, KindState::Tnt),
             EntityKind::Item(data) => (
                 KindPublic::Item {
+                    in_water: self.in_water,
                     stack: data.stack,
                     pickup_delay: data.pickup_delay,
                     age: data.age,
@@ -949,6 +958,7 @@ impl Entity {
                     bob_offs: data.bob_offs,
                     roll_velocity: data.roll_velocity,
                     invulnerable_time: data.invulnerable_time,
+                    thrower: data.thrower,
                 }),
             ),
             EntityKind::ExperienceOrb(orb) => (

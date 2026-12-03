@@ -9,6 +9,7 @@
 //! food / regeneration countdowns. Health reaching zero runs the death flow.
 
 use mc_bamboo_blocks::entity::{JavaRandom, mob::DamageSource};
+use mc_bamboo_blocks::level::{AcceptedHit, PlayerHit, PlayerHurtNow};
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::sounds;
 use mc_bamboo_protocol::{
@@ -175,10 +176,10 @@ pub(crate) struct HurtParts<'a> {
     /// When the region is split, this borrows the queued advancement events.
     pub pending_triggers: Option<&'a mut Vec<crate::advancement_triggers::PendingEvent>>,
     /// 这一下被盾牌挡下、要交还给攻击者 `blockedByItem` 的事实（劫掠兽）。
-    /// 受伤链路写，[`hurt_player_by_mob`] 读走。
+    /// 格挡判定写入，由结算结果带回给攻击者。
     ///
     /// What the attacker's `blockedByItem` (a ravager) needs when the shield stopped
-    /// this blow; written by the hurt path and taken by [`hurt_player_by_mob`].
+    /// this blow, carried back to the attacker in the settlement result.
     pub item_blocked: Option<mc_bamboo_blocks::ItemBlocked>,
     /// 寄生效果这一下要生的蠹虫：受伤链路写，调用方在死亡掉落之后拿走落地
     /// （[`crate::player_trial_effects::spawn_silverfish`]）。
@@ -224,16 +225,44 @@ pub(crate) fn hurt_player(
     amount: f32,
     random: &mut Option<JavaRandom>,
 ) -> bool {
+    hurt_in_region(region, id, source, amount, |parts, accepted| {
+        settle_hit(parts, id, source, amount, accepted, random)
+    })
+}
+
+/// 并行驱动在效果落地时结算生物的攻击。
+/// Resolve a mob attack when the parallel driver lands its effects.
+pub(crate) fn land_mob_hit(region: &mut Region, id: PlayerId, source: DamageSource, amount: f32) {
+    hurt_in_region(region, id, source, amount, |parts, accepted| {
+        settle_mob_hit(parts, id, source, amount, accepted)
+    });
+}
+
+fn hurt_in_region(
+    region: &mut Region,
+    id: PlayerId,
+    source: DamageSource,
+    amount: f32,
+    mut settle: impl FnMut(&mut HurtParts<'_>, AcceptedHit) -> PlayerHurtNow,
+) -> bool {
     let mut parts = region.hurt_parts();
-    let (hurt, drops) = hurt_player_in(&mut parts, id, source, amount, random);
+    let outcome = match start_hit(&mut parts, id, source, amount, &mut settle) {
+        PlayerHit::Resolved(outcome) => outcome,
+        PlayerHit::Wake { bed, accepted, .. } => {
+            crate::sleep::finish_wake(region, id, bed);
+            crate::sleep::update_sleeping_player_list(region);
+            parts = region.hurt_parts();
+            settle(&mut parts, accepted).after_bed_exit()
+        }
+    };
     let infested = std::mem::take(&mut parts.infested);
-    if let Some(drops) = drops {
+    if let Some(drops) = outcome.death_drops {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
         world.spawn_player_death_drops(&drops);
     }
     crate::player_trial_effects::spawn_silverfish(region, &infested);
-    hurt
+    outcome.hurt
 }
 
 /// 生物打玩家（`Mob.doHurtTarget` 里的 `hurtServer`）：玩家自己的实体随机源
@@ -243,11 +272,24 @@ pub(crate) fn hurt_player_by_mob(
     id: PlayerId,
     source: DamageSource,
     amount: f32,
-) -> mc_bamboo_blocks::PlayerHurtNow {
+) -> PlayerHit {
+    start_hit(parts, id, source, amount, |parts, accepted| {
+        settle_mob_hit(parts, id, source, amount, accepted)
+    })
+}
+
+/// 生物命中通过判定后，以玩家自己的随机源结算。
+/// Settle an accepted mob hit using the player's random source.
+pub(crate) fn settle_mob_hit(
+    parts: &mut HurtParts<'_>,
+    id: PlayerId,
+    source: DamageSource,
+    amount: f32,
+    accepted: AcceptedHit,
+) -> PlayerHurtNow {
     let mut random = parts.players.get(&id).map(|player| player.random);
     let defer = std::mem::replace(&mut parts.defer_health, true);
-    parts.item_blocked = None;
-    let (hurt, death_drops) = hurt_player_in(parts, id, source, amount, &mut random);
+    let outcome = settle_hit(parts, id, source, amount, accepted, &mut random);
     parts.defer_health = defer;
     // 举盾完全挡下时 `hurtServer` 返回假，但不死图腾这类效果也可能取过数，副本总要写回。
     // A fully blocked hit returns false, yet the copy may have been drawn from, so it is
@@ -255,14 +297,10 @@ pub(crate) fn hurt_player_by_mob(
     if let (Some(state), Some(player)) = (random, parts.players.get_mut(&id)) {
         player.random = state;
     }
-    if hurt && source.arrow_punch > 0 {
+    if outcome.hurt && source.arrow_punch > 0 {
         apply_arrow_push(parts, id, &source);
     }
-    mc_bamboo_blocks::PlayerHurtNow {
-        hurt,
-        death_drops,
-        blocked: parts.item_blocked.take(),
-    }
+    outcome
 }
 
 /// 玩家的击退抗性：直接从属性表读 `Attributes.KNOCKBACK_RESISTANCE`。
@@ -387,14 +425,15 @@ fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -
     !parts.rules.bool(rule)
 }
 
-/// [`hurt_player`] 的本体：返回 `wasHurt` 和打死时要在世界里生成的掉落。
-pub(crate) fn hurt_player_in(
+/// 判定命中，沉睡的玩家先交给世界处理离床。
+/// Accept the hit and let the world handle a sleeping player's bed exit.
+pub(crate) fn start_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
     amount: f32,
-    random: &mut Option<JavaRandom>,
-) -> (bool, Option<PlayerDeathDrops>) {
+    settle: impl FnOnce(&mut HurtParts<'_>, AcceptedHit) -> PlayerHurtNow,
+) -> PlayerHit {
     // 火矢先点燃，再伤害；拒绝伤害时只恢复火焰刻数，不恢复冰冻。
     // Flaming arrows ignite before damage; rejection restores only the fire timer, not freezing.
     let previous_fire = if source.arrow_ignite_ticks > 0 {
@@ -406,39 +445,48 @@ pub(crate) fn hurt_player_in(
     } else {
         None
     };
-    let outcome = hurt_player_damage(parts, id, source, amount, random);
-    if !outcome.0
-        && let Some(previous) = previous_fire
+    let Some((dealt, bed)) = accept_hit(parts, id, source, amount) else {
+        restore_fire(parts, id, previous_fire);
+        return PlayerHit::Resolved(PlayerHurtNow::default());
+    };
+    let accepted = AcceptedHit {
+        dealt,
+        previous_fire,
+    };
+    match bed {
+        Some((bed, yaw)) => PlayerHit::Wake { bed, yaw, accepted },
+        None => PlayerHit::Resolved(settle(parts, accepted)),
+    }
+}
+
+fn restore_fire(parts: &mut HurtParts<'_>, id: PlayerId, previous_fire: Option<i32>) {
+    if let Some(previous) = previous_fire
         && let Some(player) = parts.players.get_mut(&id)
     {
         crate::player_environment::set_player_fire_ticks(player, previous);
     }
-    outcome
 }
 
-fn hurt_player_damage(
+fn accept_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
     amount: f32,
-    random: &mut Option<JavaRandom>,
-) -> (bool, Option<PlayerDeathDrops>) {
+) -> Option<(f32, Option<(mc_bamboo_core::BlockPos, f32)>)> {
     if invulnerable_to(parts, id, &source) {
-        return (false, None);
+        return None;
     }
     let difficulty = parts.difficulty;
-    let Some(player) = parts.players.get_mut(&id) else {
-        return (false, None);
-    };
+    let player = parts.players.get_mut(&id)?;
     // 创造 / 旁观模式的能力无敌（官方 `Player.hurtServer` 的第二道判据）。
     // 这一期把创造模式按 `Abilities.invulnerable` 处理；旁观者直接不受伤。
     if player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator {
-        return (false, None);
+        return None;
     }
     if player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative
         && !source.kind.bypasses_invulnerability()
     {
-        return (false, None);
+        return None;
     }
     // 官方 `ServerPlayer.hurtServer`：伤害来源的实体（箭的话是射手）是玩家，而且
     // `canHarmPlayer` 为假时不受伤。`canHarmPlayer` 要 PVP 开着，并且
@@ -460,11 +508,9 @@ fn hurt_player_damage(
                     .holders_allow_damage(&victim_name, &attacker.name)
         });
     if harmless {
-        return (false, None);
+        return None;
     }
-    let Some(player) = parts.players.get_mut(&id) else {
-        return (false, None);
-    };
+    let player = parts.players.get_mut(&id)?;
     // 官方 `Player.hurtServer` 在这两道判据之后、结算伤害之前无条件
     // `removeEntitiesOnShoulder()`：受伤立刻把肩上的鹦鹉放回世界。
     // Vanilla `Player.hurtServer` calls `removeEntitiesOnShoulder()` here,
@@ -477,17 +523,47 @@ fn hurt_player_damage(
             .effects
             .has(mc_bamboo_data::registries::mob_effect::FIRE_RESISTANCE)
     {
-        return (false, None);
+        return None;
     }
-    // `Player.hurtServer` 缩放之后、`LivingEntity.hurtServer` 扣头盔和盔甲之前的
-    // `applyItemBlocking`：举起的盾先挡，挡下的量从伤害里减掉。
-    // `applyItemBlocking` between `Player.hurtServer`'s scaling and the helmet and armour
-    // in `LivingEntity.hurtServer`: a raised shield takes its share first.
-    let dealt = dealt_amount(player, &source, difficulty, amount);
-    let blocking = match dealt {
-        Some(dealt) => crate::player_shield::apply_item_blocking(parts, id, &source, dealt),
-        None => crate::player_shield::Blocking::default(),
+    let dealt = dealt_amount(player, &source, difficulty, amount)?;
+    let bed = if player.sleep.is_some() {
+        crate::sleep::begin_wake(player, parts.links, true).map(|pos| (pos, player.yaw))
+    } else {
+        None
     };
+    Some((dealt, bed))
+}
+
+/// 结算已通过判定的命中。 / Settle a previously accepted hit.
+pub(crate) fn settle_hit(
+    parts: &mut HurtParts<'_>,
+    id: PlayerId,
+    source: DamageSource,
+    amount: f32,
+    accepted: AcceptedHit,
+    random: &mut Option<JavaRandom>,
+) -> PlayerHurtNow {
+    let (hurt, death_drops) = hurt_player_damage(parts, id, source, amount, accepted.dealt, random);
+    if !hurt {
+        restore_fire(parts, id, accepted.previous_fire);
+    }
+    PlayerHurtNow {
+        hurt,
+        death_drops,
+        blocked: parts.item_blocked.take(),
+    }
+}
+
+fn hurt_player_damage(
+    parts: &mut HurtParts<'_>,
+    id: PlayerId,
+    source: DamageSource,
+    amount: f32,
+    dealt: f32,
+    random: &mut Option<JavaRandom>,
+) -> (bool, Option<PlayerDeathDrops>) {
+    let difficulty = parts.difficulty;
+    let blocking = crate::player_shield::apply_item_blocking(parts, id, &source, dealt);
     parts.item_blocked = blocking.attacker;
     // `hurtHelmet` / `hurtArmor` 扣装备耐久，坏掉的那件不再算进下面的护甲和保护附魔。
     // 量都是格挡之后的。
@@ -627,7 +703,7 @@ fn hurt_player_damage(
             blow: mc_bamboo_blocks::entity::mob::living::killing_blow(&source),
             direct: source.direct,
             source: source.attacker,
-            dealt: dealt.unwrap_or(0.0),
+            dealt,
             taken: outcome.last_hurt,
             blocked: shield_blocked,
         };

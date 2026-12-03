@@ -221,6 +221,9 @@ pub enum TicketType {
     Portal,
     EnderPearl,
     Unknown,
+    /// 结构编辑器等待区块时持有的内部加载票，独立于玩家票，不写入存档。
+    /// Internal loading lease for a pending editor operation, independent of player tickets and never saved.
+    StructureEditor,
 }
 
 impl TicketType {
@@ -249,6 +252,7 @@ impl TicketType {
             Self::Portal => "portal",
             Self::EnderPearl => "ender_pearl",
             Self::Unknown => "unknown",
+            Self::StructureEditor => "structure_editor",
         }
     }
 
@@ -271,7 +275,9 @@ impl TicketType {
     /// `TicketType.flags()`。
     pub const fn flags(self) -> u8 {
         match self {
-            Self::PlayerSpawn | Self::SpawnSearch | Self::PlayerLoading => flag::LOADING,
+            Self::PlayerSpawn | Self::SpawnSearch | Self::PlayerLoading | Self::StructureEditor => {
+                flag::LOADING
+            }
             Self::Dragon => flag::LOADING | flag::SIMULATION,
             Self::PlayerSimulation => flag::SIMULATION | flag::KEEP_DIMENSION_ACTIVE,
             Self::Forced | Self::Portal => {

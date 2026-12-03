@@ -1339,6 +1339,36 @@ fn far_monsters_despawn_beyond_the_simulation_distance_inside_the_view() {
     }
 }
 
+#[test]
+fn startup_simulation_distance_controls_the_entity_ticking_ring() {
+    for distance in [2, 4] {
+        let mut server = Harness::from_config(
+            super::WorldConfig {
+                view_distance: 5,
+                properties: crate::server_properties::ServerProperties {
+                    simulation_distance: distance,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            true,
+        );
+        let client = server.join_with("Kitten", crate::world::tests::client_requesting(5));
+        server.confirm_teleport(&client);
+        server.load_player(&client);
+        let sent = server.receive_all_chunks(&client);
+        let chunk = ChunkPos::new(3, 0);
+        assert!(sent.contains(&chunk));
+        assert_eq!(
+            server
+                .world_region()
+                .tick_levels
+                .chunk_ticks_entities(chunk),
+            distance == 4
+        );
+    }
+}
+
 /// 模拟距离小于视距：视野里、模拟距离外的区块确实发给了客户端，但不 tick。
 #[test]
 fn chunks_beyond_the_simulation_distance_are_sent_but_do_not_tick() {

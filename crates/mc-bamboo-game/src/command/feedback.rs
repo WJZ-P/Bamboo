@@ -256,6 +256,10 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
     if crate::base_command_block::capture_output(id, content) {
         return;
     }
+    if id == console::RCON {
+        console::capture(content);
+        return;
+    }
     if console::is_console(id) {
         // 官方控制台来源的 `MinecraftServer.sendSystemMessage`：把反馈打进日志。
         // Official console source `MinecraftServer.sendSystemMessage`: log the feedback.
@@ -320,7 +324,9 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     }
     let command_cart = crate::base_command_block::tracks_output(source);
     let should_broadcast = broadcast
-        && if console {
+        && if source == console::RCON {
+            region.global.properties.broadcast_rcon_to_ops
+        } else if console {
             region.broadcast_console_to_ops
         } else if let Some(track_output) = command_cart {
             track_output
@@ -335,7 +341,7 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
         return;
     }
     let name = if console {
-        Component::text(console::NAME)
+        Component::text(console::name(source))
     } else if command_cart.is_some() {
         crate::base_command_block::display_name(region, source)
     } else {
@@ -349,7 +355,7 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     //
     // Official `broadcastToAdmins`: the extra `log_admin_commands` line is skipped when
     // the source is the server itself (the console case); a player's command is logged.
-    if !console && region.global.log_admin_commands {
+    if source != console::SOURCE && region.global.log_admin_commands {
         info!(player = %plain_text(&name), "broadcasting command feedback");
     }
     // `broadcastToAdmins`：其他 OP 的 `chat.type.admin` 也看 `send_command_feedback`。

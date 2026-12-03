@@ -141,26 +141,39 @@ impl PushPlayers for RegionLevel<'_> {
             Cell::Block(entity) => PlayerContact::Block(entity),
             Cell::Gateway => PlayerContact::Gateway,
             Cell::Hurt(kind) => {
-                let Some(mut parts) = self.hurt_parts_for(None, false) else {
-                    return PlayerContact::Done;
-                };
-                let (_, drops) = crate::player_hurt::hurt_player_in(
-                    &mut parts,
-                    PlayerId(uid),
-                    DamageSource::environment(kind),
-                    1.0,
-                    &mut None,
-                );
-                let infested = std::mem::take(&mut parts.infested);
-                for spawn in &infested {
-                    mc_bamboo_blocks::entity::mob::trial_effects::spawn_silverfish(self, spawn);
-                }
-                drops.map_or(PlayerContact::Done, |drops| {
-                    PlayerContact::Drops(Box::new(drops))
+                let id = PlayerId(uid);
+                let source = DamageSource::environment(kind);
+                self.with_hurt_parts(None, false, |parts| {
+                    crate::player_hurt::start_hit(parts, id, source, 1.0, |parts, accepted| {
+                        crate::player_hurt::settle_hit(parts, id, source, 1.0, accepted, &mut None)
+                    })
                 })
+                .map_or(PlayerContact::Done, |hit| PlayerContact::Hurt(kind, hit))
             }
             Cell::Done | Cell::Stop => PlayerContact::Done,
         }
+    }
+
+    fn finish_waking_contact(
+        &mut self,
+        uid: i32,
+        kind: DamageKind,
+        accepted: mc_bamboo_blocks::level::AcceptedHit,
+        spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    ) -> mc_bamboo_blocks::PlayerHurtNow {
+        let id = PlayerId(uid);
+        self.dismount_after_hit(id, spot);
+        self.with_hurt_parts(None, false, |parts| {
+            crate::player_hurt::settle_hit(
+                parts,
+                id,
+                DamageSource::environment(kind),
+                1.0,
+                accepted,
+                &mut None,
+            )
+        })
+        .unwrap_or_default()
     }
 
     fn enter_gateway(&mut self, uid: i32, pos: BlockPos) {
@@ -175,16 +188,17 @@ mod tests {
     use super::*;
     use mc_bamboo_blocks::{
         World,
-        state::{FACING, POWERED},
+        state::{BED_PART, BedPart, FACING, HORIZONTAL_FACING, OCCUPIED, POWERED},
     };
 
     #[test]
     fn piston_moves_the_player_grid_and_presses_the_plate_before_player_tick() {
-        for (spectator, contact) in [
-            (false, blocks::OAK_PRESSURE_PLATE),
-            (true, blocks::OAK_PRESSURE_PLATE),
-            (false, blocks::CACTUS),
-            (true, blocks::CACTUS),
+        for (spectator, contact, sleeping) in [
+            (false, blocks::OAK_PRESSURE_PLATE, false),
+            (true, blocks::OAK_PRESSURE_PLATE, false),
+            (false, blocks::CACTUS, false),
+            (true, blocks::CACTUS, false),
+            (false, blocks::CACTUS, true),
         ] {
             let mut region = Region::new(2, 2, false);
             let id = PlayerId(1);
@@ -204,6 +218,22 @@ mod tests {
                 start,
             );
             player.on_ground = true;
+            let bed = pos.below();
+            if sleeping {
+                let state = BlockState(blocks::RED_BED)
+                    .with(HORIZONTAL_FACING, Direction::South)
+                    .with(OCCUPIED, true);
+                region
+                    .chunks
+                    .set_block(bed.north(), state.with(BED_PART, BedPart::Foot).0);
+                region
+                    .chunks
+                    .set_block(bed, state.with(BED_PART, BedPart::Head).0);
+                player.sleep = Some(crate::sleep::Sleeping {
+                    pos: bed,
+                    counter: 0,
+                });
+            }
             region.insert_player(player);
             let moving = BlockState(blocks::MOVING_PISTON).with(FACING, Direction::East);
             region.chunks.set_block(pos, moving.0);
@@ -226,6 +256,11 @@ mod tests {
             crate::interaction::run_block_entity_ticks(&mut region);
             let actual = region.players[&id].position();
             if contact == blocks::CACTUS {
+                if sleeping {
+                    assert!(region.players[&id].sleep.is_none());
+                    assert!(region.players[&id].teleport.awaiting_position.is_some());
+                    assert!(!BlockState(region.chunks.block(bed).unwrap()).get(OCCUPIED));
+                }
                 assert_eq!(
                     region.players[&id].health.health,
                     if spectator { 20.0 } else { 19.0 }

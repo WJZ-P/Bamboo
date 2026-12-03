@@ -150,6 +150,7 @@ pub(crate) struct RegionLevel<'a> {
 /// [`RegionLevel::player_side`]：玩家受伤链路在玩家表之外要用的连接、音效种子和规则。
 pub(crate) struct PlayerSide<'a> {
     pub(crate) grid: &'a mut crate::player_grid::PlayerGrid,
+    pub(crate) tick: crate::region::RegionTick,
     pub(crate) dimension_requests: &'a mut Vec<crate::dimension_change::DimensionRequest>,
     pub(crate) links: &'a mut crate::links::Links,
     pub(crate) sound_seeds: &'a LevelRandom,
@@ -218,14 +219,16 @@ impl EntityTables for RegionLevel<'_> {
 }
 
 impl RegionLevel<'_> {
-    /// 方块接触和生物攻击共用的玩家受伤状态。 / Shared damage state for block contacts and mob hits.
-    pub(crate) fn hurt_parts_for<'a>(
-        &'a mut self,
-        attacker: Option<&'a mc_bamboo_blocks::entity::EntityPublic>,
+    /// 在当前方块世界或实体刻里结算伤害并生成蠹虫。
+    /// Resolve player damage and any silverfish spawns in the active block or entity tick.
+    pub(crate) fn with_hurt_parts<R>(
+        &mut self,
+        attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
         defer_health: bool,
-    ) -> Option<crate::player_hurt::HurtParts<'a>> {
+        run: impl FnOnce(&mut crate::player_hurt::HurtParts<'_>) -> R,
+    ) -> Option<R> {
         let side = self.player_side.as_mut()?;
-        Some(crate::player_hurt::HurtParts {
+        let mut parts = crate::player_hurt::HurtParts {
             dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,
@@ -240,7 +243,27 @@ impl RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
-        })
+        };
+        let outcome = run(&mut parts);
+        let infested = std::mem::take(&mut parts.infested);
+        for spawn in &infested {
+            mc_bamboo_blocks::entity::mob::trial_effects::spawn_silverfish(self, spawn);
+        }
+        Some(outcome)
+    }
+
+    /// 离床后先更新位置，再结算已经通过判定的伤害。
+    /// Apply the bed exit position before settling the accepted hit.
+    pub(crate) fn dismount_after_hit(
+        &mut self,
+        id: PlayerId,
+        spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    ) {
+        if let Some(side) = self.player_side.as_mut()
+            && let Some(player) = self.players.players_mut().get_mut(&id)
+        {
+            crate::sleep::dismount(player, side.links, side.grid, side.tick, spot);
+        }
     }
 
     /// 官方 `Block.dropResources` 把挖矿者的主手物品一路传给
@@ -442,6 +465,12 @@ impl Level for RegionLevel<'_> {
         self.players
             .get(&PlayerId(uid))
             .is_some_and(|player| player.sleep.is_some())
+    }
+
+    fn player_sleep_timer(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> i32 {
+        self.players
+            .get(&PlayerId(uid))
+            .map_or(0, crate::player::Player::sleep_timer)
     }
 
     /// `Mob.equip(EquipmentTable)`：按装备表给一只还没进世界的生物套上装备。
@@ -923,6 +952,15 @@ impl Level for RegionLevel<'_> {
         // 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了。
         // 区块里那份 `getUpdateTag` 由 `Chunk::set_block` 自己丢。
         if written && previous.is_some_and(|previous| !previous.is_same_block(state)) {
+            if previous.is_some_and(|s| {
+                s.is(mc_bamboo_data::blocks::STRUCTURE_BLOCK)
+                    || s.is(mc_bamboo_data::blocks::JIGSAW)
+            }) {
+                self.loot_global
+                    .templates
+                    .editors
+                    .invalidate(self.dimension.dim, pos);
+            }
             self.block_items.remove(&pos);
         }
         if written {
@@ -1316,15 +1354,27 @@ impl Level for RegionLevel<'_> {
         source: mc_bamboo_blocks::entity::mob::DamageSource,
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
-    ) -> Option<mc_bamboo_blocks::PlayerHurtNow> {
-        let mut parts = self.hurt_parts_for(attacker, true)?;
-        let outcome =
-            crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount);
-        let infested = std::mem::take(&mut parts.infested);
-        for spawn in &infested {
-            mc_bamboo_blocks::entity::mob::trial_effects::spawn_silverfish(self, spawn);
-        }
-        Some(outcome)
+    ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
+        self.with_hurt_parts(attacker, true, |parts| {
+            crate::player_hurt::hurt_player_by_mob(parts, PlayerId(target), source, amount)
+        })
+    }
+
+    fn finish_waking_hit(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        source: mc_bamboo_blocks::entity::mob::DamageSource,
+        amount: f32,
+        attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
+        accepted: mc_bamboo_blocks::level::AcceptedHit,
+        spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    ) -> mc_bamboo_blocks::PlayerHurtNow {
+        let id = PlayerId(target);
+        self.dismount_after_hit(id, spot);
+        self.with_hurt_parts(attacker, true, |parts| {
+            crate::player_hurt::settle_mob_hit(parts, id, source, amount, accepted)
+        })
+        .unwrap_or_default()
     }
 
     /// 精确驱动里山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`）。

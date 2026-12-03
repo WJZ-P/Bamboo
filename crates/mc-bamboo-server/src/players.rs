@@ -80,6 +80,10 @@ pub(crate) struct PlayerSession {
     /// session server 或者代理给出的皮肤等属性。离线模式没有属性。
     pub(crate) properties: Vec<ProfileProperty>,
     pub(crate) entity_id: i32,
+    /// 此次登录使用了转移握手。
+    ///
+    /// This login used a transfer handshake.
+    pub(crate) transferred: bool,
     /// 登录时玩家表里的人数，世界线程按权威名单复查满员用。
     pub(crate) online_at_login: usize,
 }
@@ -130,6 +134,7 @@ impl PlayerSession {
             name,
             uuid,
             properties,
+            transferred: false,
             entity_id: NEXT_ENTITY_ID.fetch_add(1, Ordering::Relaxed),
             online_at_login: shared.online_count().saturating_sub(1),
         })

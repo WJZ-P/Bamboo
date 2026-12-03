@@ -851,22 +851,41 @@ impl<'a> World<'a> {
         amount: f32,
         attacker: Option<&crate::entity::EntityPublic>,
     ) -> (bool, Option<crate::level::ItemBlocked>) {
-        match self.level.hurt_player_now(target, source, amount, attacker) {
-            Some(outcome) => {
-                if let Some(drops) = &outcome.death_drops {
-                    self.spawn_player_death_drops(drops);
-                }
-                (outcome.hurt, outcome.blocked)
+        let Some(hit) = self.level.hurt_player_now(target, source, amount, attacker) else {
+            self.push_effect(Effect::HurtPlayer {
+                target,
+                source,
+                amount,
+            });
+            return (true, None);
+        };
+        self.resolve_player_hit(hit, |level, accepted, spot| {
+            level.finish_waking_hit(target, source, amount, attacker, accepted, spot)
+        })
+    }
+
+    fn resolve_player_hit(
+        &mut self,
+        hit: crate::level::PlayerHit,
+        finish_waking: impl FnOnce(
+            &mut dyn Level,
+            crate::level::AcceptedHit,
+            Option<crate::respawn::RespawnSpot>,
+        ) -> crate::PlayerHurtNow,
+    ) -> (bool, Option<crate::level::ItemBlocked>) {
+        let outcome = match hit {
+            crate::level::PlayerHit::Resolved(outcome) => outcome,
+            crate::level::PlayerHit::Wake { bed, yaw, accepted } => {
+                let spot = self.leave_player_bed(bed, yaw);
+                let outcome = finish_waking(self.level, accepted, spot);
+                self.push_effect(Effect::UpdateSleepingPlayerList);
+                outcome.after_bed_exit()
             }
-            None => {
-                self.push_effect(Effect::HurtPlayer {
-                    target,
-                    source,
-                    amount,
-                });
-                (true, None)
-            }
+        };
+        if let Some(drops) = &outcome.death_drops {
+            self.spawn_player_death_drops(drops);
         }
+        (outcome.hurt, outcome.blocked)
     }
 
     /// `LivingEntity.applyItemBlocking` 对玩家：精确驱动当场问盾牌，返回挡下的量；
@@ -1166,7 +1185,7 @@ impl<'a> World<'a> {
     pub fn spawn_player_death_drops(&mut self, drops: &crate::level::PlayerDeathDrops) {
         let at = Vec3::new(
             drops.position.x,
-            drops.position.y + 1.62 - 0.300_000_011_920_928_96,
+            drops.position.y + drops.eye_height - 0.300_000_011_920_928_96,
             drops.position.z,
         );
         for stack in &drops.items {
@@ -6284,7 +6303,10 @@ mod tests {
                 | Effect::ConduitChanged { .. }
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
+                | Effect::StructureBlockPlaced { .. }
+                | Effect::StructureBlockSignal { .. }
                 | Effect::HurtPlayer { .. }
+                | Effect::UpdateSleepingPlayerList
                 | Effect::IgnitePlayer { .. }
                 | Effect::DestroyProgress { .. }
                 | Effect::PlayerEffect { .. }
@@ -6322,7 +6344,9 @@ mod tests {
                 | Effect::EndGatewayTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
+                | Effect::TakeItemEntity { .. }
                 | Effect::BoatBubbleEvent { .. }
+                | Effect::ResolveThrownPickup { .. }
                 | Effect::Advancement { .. } => None,
             })
             .collect()
