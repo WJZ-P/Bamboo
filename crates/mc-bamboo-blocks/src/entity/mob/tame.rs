@@ -9,6 +9,8 @@
 //! Wolves use it first; cats and parrots can reuse it. Owners are resolved
 //! among players only.
 
+pub mod combat;
+
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::PathType;
 

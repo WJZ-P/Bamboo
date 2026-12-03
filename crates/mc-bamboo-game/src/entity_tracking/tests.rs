@@ -1117,13 +1117,79 @@ fn mob_events_reach_trackers_and_sounds_reach_listeners_in_range() {
             MobEvent::Death,
         ],
     )];
-    send_mob_events(&mut region, &events);
+    let mut global = crate::global::Global::default();
+    send_mob_events(
+        &mut crate::global_port::GlobalPort::Direct(&mut global),
+        &mut region,
+        &events,
+    );
     region.links.flush();
     let received = |id: i32| packet_ids(&sinks[&id].lock().expect("没有别人写"));
     assert_eq!(received(1), [DAMAGE_EVENT, SOUND, ENTITY_EVENT]);
     assert_eq!(received(2), [SOUND], "范围内没跟踪的人只听得到声音");
     assert!(received(3).is_empty(), "正好 16 格听不到（严格小于）");
     assert!(received(4).is_empty(), "远处的人什么都收不到");
+}
+
+/// 从致死伤害到两个玩家连接的完整聊天帧。
+/// Follow lethal damage through to the complete chat frame on both connections.
+#[test]
+fn owned_wolf_death_delivers_the_private_chat_frame() {
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        mob::{DamageKind, DamageSource, MobType, tame},
+    };
+    use mc_bamboo_protocol::{packet::play::SystemChat, text::Component};
+
+    let name = r#"{with:[{insertion:"00000000-0000-0000-0000-000000000011",hover_event:{name:{translate:"entity.minecraft.wolf"},action:"show_entity",id:"minecraft:wolf",uuid:[I;0,0,0,17]},translate:"entity.minecraft.wolf"}],translate:"death.attack.drown"}"#;
+    let content = Component::trusted(mc_bamboo_nbt::parse_snbt(name).unwrap());
+    let expected = encode_frames(&SystemChat {
+        content: &content,
+        overlay: false,
+    });
+    for (owned, show) in [(true, true), (true, false), (false, true)] {
+        let mut region = Region::new(2, 20, false);
+        Arc::make_mut(&mut region.global.rules).assign(
+            mc_bamboo_data::gamerules::SHOW_DEATH_MESSAGES,
+            if show { "true" } else { "false" },
+        );
+        let sinks = [1001, 1002].map(|id| {
+            let sink = Arc::new(Mutex::new(Vec::new()));
+            region
+                .links
+                .add(PlayerId(id), Box::new(RecordingSink(sink.clone())));
+            region.insert_player(player(id, 200.0, 0.5, 2));
+            sink
+        });
+        let mut wolf = Entity::by_mob_type(MobType::Wolf, Vec3::new(0.5, -60.0, 0.5));
+        let mob = wolf.kind.mob_mut().unwrap();
+        mob.uuid = 17_u128.to_be_bytes();
+        if owned {
+            tame::tame(mob, 1001_u128.to_be_bytes());
+        }
+        let id = region.entities.spawn_row(wolf.split());
+        let (mut level, ticks) = region.entity_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        assert!(world.hurt_mob(id, DamageSource::environment(DamageKind::Drown), 100.0));
+        let events = region.entities.take_mob_events();
+        let mut global = crate::global::Global::default();
+        send_mob_events(
+            &mut crate::global_port::GlobalPort::Direct(&mut global),
+            &mut region,
+            &events,
+        );
+        region.links.flush();
+        let owner = sinks[0].lock().unwrap();
+        assert_eq!(
+            owner.as_slice(),
+            if owned && show {
+                expected.as_slice()
+            } else {
+                &[]
+            }
+        );
+        assert!(sinks[1].lock().unwrap().is_empty());
+    }
 }
 
 /// 戴头盔的僵尸：配对包最后是 `set_equipment`（只有头盔一个槽），头盔的护甲修饰符是临时的，

@@ -727,7 +727,7 @@ fn enchantment_count(stack: &ItemStack) -> usize {
 }
 
 /// `ItemStack.has(CUSTOM_NAME)`。
-fn has_custom_name(stack: &ItemStack) -> bool {
+pub fn has_custom_name(stack: &ItemStack) -> bool {
     let Ok(patch) = ComponentPatch::from_opaque(stack) else {
         return false;
     };

@@ -22,7 +22,7 @@ pub(super) fn sync_reference(region: &mut Region) {
 }
 
 fn sync_reference_with_port(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
-    prepare_reference(region);
+    prepare_reference(port, region);
     let rows: Vec<EntityPublic> = region
         .entities
         .iter()
@@ -71,9 +71,9 @@ fn sync_reference_with_port(port: &mut crate::global_port::GlobalPort<'_>, regio
 }
 
 /// 改动之前的准备阶段：建全体 uid 的有序集合，按它找消失的实体。
-fn prepare_reference(region: &mut Region) {
+fn prepare_reference(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     let events = region.entities.take_mob_events();
-    send_mob_events(region, &events);
+    send_mob_events(port, region, &events);
     let live: BTreeSet<i32> = region
         .entities
         .iter_public()

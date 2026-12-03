@@ -4276,6 +4276,15 @@ public final class MobOracle {
                 wander.mob(8, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(wander);
             }
+            for (String suffix : List.of("sword", "fall", "hidden", "wild")) {
+                Scene pet = new Scene("wolf_death_" + suffix).ticks(8).difficulty(2).noAi();
+                Scenes.ground(pet, 8);
+                pet.mob(8, 0.5, 64.0, 0.5, 0.0F, 61L, 0);
+                pet.player(5.5, 64.0, 0.5, Items.AIR);
+                pet.player(7.5, 64.0, 0.5, Items.AIR);
+                if (!suffix.equals("wild")) pet.tamedWolf(0);
+                scenes.add(pet);
+            }
             for (boolean bypass : List.of(false, true)) {
                 Scene wear = new Scene(bypass ? "wolf_body_bypass" : "wolf_body_wear").ticks(8).difficulty(2);
                 Scenes.ground(wear, 8);
@@ -26600,6 +26609,13 @@ public final class MobOracle {
                 || scene.name.startsWith("zombified_piglin_")
                 || scene.name.startsWith("piglin_");
         int idsBeforePlayers = level.nextId;
+        boolean petDeath = scene.name.startsWith("wolf_death_");
+        var petChat = new ArrayList<String>();
+        int ownerMessages = 0;
+        if (petDeath) {
+            setRule(official, GameRules.SHOW_DEATH_MESSAGES, !scene.name.endsWith("_hidden"));
+            petChat.add("[[],[]]");
+        }
         // `drops()` 场景逐刻比新生成的掉落物、经验球和幼崽（挖出的种子、繁殖下的蛋）。
         // `drops()` scenes compare freshly spawned items/orbs/calves (dug-up seeds, laid eggs).
         List<List<String>> spawns = scene.drops ? new ArrayList<>() : null;
@@ -26869,6 +26885,12 @@ public final class MobOracle {
             if (i == 0 && scene.temper >= 0
                     && mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse) {
                 horse.setTemper(scene.temper);
+            }
+            if (petDeath) {
+                mob.setCustomName(Component.literal("Ash"));
+                ItemStack sword = new ItemStack(Items.IRON_SWORD);
+                sword.set(DataComponents.CUSTOM_NAME, Component.literal("Fang"));
+                players.get(1).setItemInHand(InteractionHand.MAIN_HAND, sword);
             }
             if (scene.name.startsWith("fox_defend_")) {
                 var trust = mob.getClass().getDeclaredMethod("addTrustedEntity", LivingEntity.class);
@@ -27270,6 +27292,13 @@ public final class MobOracle {
                 ShieldScenes.tickPlayer(scene, players.get(0));
                 ShieldScenes.startLate(scene, players.get(0), tick);
             }
+            if (petDeath && (tick == 2 || tick == 5)) {
+                Mob pet = mobs.get(0);
+                boolean fall = tick == 5 && scene.name.endsWith("_fall");
+                if (fall) pet.fallDistance = 12.0;
+                pet.hurtServer(level, fall ? pet.damageSources().fall() : pet.damageSources().playerAttack(players.get(1)),
+                        tick == 2 ? 2.0F : 1000.0F);
+            }
             // 右键交互先于玩家攻击，和 Bamboo 一侧的重放顺序相同。
             for (int[] action : scene.interactions) {
                 if (action[0] != tick) continue;
@@ -27444,6 +27473,17 @@ public final class MobOracle {
                 }
             }
             level.tracked.removeIf(Entity::isRemoved);
+            if (petDeath) {
+                var receivers = new ArrayList<String>();
+                for (int i = 0; i < zombieSinks.size(); i++) {
+                    var chats = zombieSinks.get(i).takeRaw().stream().filter(b -> b.length > 0 && b[0] == 124)
+                            .map(b -> jsonString(Base64.getEncoder().encodeToString(b))).toList();
+                    if (i == 1 && !chats.isEmpty()) throw new AssertionError("non-owner received pet death");
+                    ownerMessages += chats.size();
+                    receivers.add(String.join(",", chats).transform(s -> "[" + s + "]"));
+                }
+                petChat.add("[" + String.join(",", receivers) + "]");
+            }
             appendMobEvents(mobEvents, mobSink.takeRaw());
             takesJson.append("],[");
             for (int i = 0; i < takeList.size(); i++) {
@@ -27683,6 +27723,11 @@ public final class MobOracle {
                     .append(',').append(scene.shieldMobHand == null ? 0 : BuiltInRegistries.ITEM.getId(scene.shieldMobHand))
                     .append(']');
             line.append(",\"shieldStates\":").append(shieldStates).append(']');
+        }
+        if (petDeath) {
+            if (ownerMessages != (scene.name.endsWith("_wild") || scene.name.endsWith("_hidden") ? 0 : 1)) throw new AssertionError(scene.name);
+            line.append(",\"petChat\":[").append(String.join(",", petChat)).append(']');
+            setRule(official, GameRules.SHOW_DEATH_MESSAGES, true);
         }
         if (scene.name.startsWith("fox_defend_") && foxDefended != scene.name.endsWith("_attacker")) {
             throw new AssertionError(scene.name);

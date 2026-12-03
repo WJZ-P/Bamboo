@@ -4508,6 +4508,9 @@ fn actually_hurt(
         return;
     }
     let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;
+    if mob.tame.owner.is_some() && super::tame::is_tamable(mob.mob_type) {
+        super::tame::combat::record(me, mob, view, source, amount);
+    }
     mob.health = mth::clamp_f32(mob.health - amount, 0.0, max);
 }
 
@@ -4867,6 +4870,13 @@ pub(crate) fn apply_eat_block(world: &mut crate::world::World, pos: BlockPos, gr
 fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
     if me.removed || mob.dead {
         return;
+    }
+    if let Some(owner) = mob.tame.owner
+        && super::tame::is_tamable(mob.mob_type)
+    {
+        let notice = super::tame::combat::death(mob, owner);
+        mob.events
+            .push(MobEvent::OwnerDeathMessage(Box::new(notice)));
     }
     let killed_by_wither =
         source.attacker_type == Some(mc_bamboo_data::registries::entity_type::WITHER);

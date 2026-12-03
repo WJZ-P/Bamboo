@@ -54,6 +54,21 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
     Some(styled_with_uuid(scoreboard, uuid, entity_type, name))
 }
 
+/// 用生物自己的 UUID、种类和自定义名字构造悬停信息。
+/// Build the hover tooltip from the mob's own UUID, type and custom name.
+pub(crate) fn mob(
+    board: &Scoreboard,
+    uuid: [u8; 16],
+    kind: &str,
+    custom: Option<&Tag>,
+) -> Component {
+    let name = custom.map_or_else(
+        || Component::translate(format!("entity.{}", kind.replace(':', ".")), []),
+        |tag| Component::trusted(without_click_actions(tag.clone())),
+    );
+    styled_with_uuid(board, uuid::Uuid::from_bytes(uuid), kind, name)
+}
+
 fn without_click_actions(mut component: Tag) -> Tag {
     if let Tag::Compound(fields) = &mut component {
         fields.retain(|(key, _)| key != "click_event");

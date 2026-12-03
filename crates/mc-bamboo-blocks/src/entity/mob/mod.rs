@@ -3782,6 +3782,7 @@ pub struct Mob {
     ///
     /// The `TamableAnimal` state, used by tamable kinds only.
     pub tame: tame::Tamable,
+    pub(crate) owned_combat: Option<Box<tame::combat::History>>,
     pub wolf: wolf::Wolf,
     pub pig_sound_variant: pig::SoundVariant,
     /// 猪和炽足兽的 `ItemBasedSteering`（两者同一个类，同步给客户端的都是 `DATA_BOOST_TIME`）。
@@ -4137,6 +4138,9 @@ pub struct Mob {
 /// 要发给客户端的一次生物事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobEvent {
+    /// 有主人的可驯服动物死亡，交给游戏层生成死亡消息。
+    /// An owned tame animal died; the game layer renders its death message.
+    OwnerDeathMessage(Box<tame::combat::Death>),
     /// `LivingEntity.handleEquipmentChanges`：`sendToTrackingPlayers` 一个 `set_equipment`，
     /// 变了的槽按 ordinal。
     Equipment(
@@ -4809,6 +4813,7 @@ impl Mob {
             rabbit: rabbit::Rabbit::default(),
             fox: fox::Fox::default(),
             tame: tame::Tamable::default(),
+            owned_combat: None,
             wolf: wolf::Wolf::default(),
             pig_sound_variant: pig::SoundVariant::Classic,
             pig_steering: pig::Steering::default(),

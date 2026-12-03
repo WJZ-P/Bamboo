@@ -578,6 +578,8 @@ struct Case {
     /// 每刻生物发出的 `entity_event` 和 `set_equipment`（base64，按发生顺序）。
     #[serde(default)]
     mob_event_packets: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    pet_chat: Option<Vec<Vec<Vec<String>>>>,
     /// 每刻生物捡东西发的 `take_item_entity`：[掉落物, 捡的生物, 个数]。
     ///
     /// Per tick, the `take_item_entity` packets of mob pickups: [item, taker, count].
@@ -3372,7 +3374,7 @@ impl Report {
                     effects: Default::default(),
                 })
                 .collect(),
-            game: case.real_players.then(|| {
+            game: (case.real_players || case.pet_chat.is_some()).then(|| {
                 let health = f32::from_bits(case.player_health as u32);
                 let setups: Vec<_> = case
                     .players
@@ -3603,6 +3605,9 @@ impl Report {
                                     ItemStack::new(cow.held, 1),
                                 );
                             }
+                        }
+                        if case.pet_chat.is_some() {
+                            mob.custom_name = Some(mc_bamboo_nbt::Tag::String("Ash".into()));
                         }
                         if case.name.starts_with("fox_defend_") {
                             mob.fox.add_trusted(((1u128 << 64) | 2).to_be_bytes());
@@ -3994,6 +3999,27 @@ impl Report {
                 level.entities.ids_handle().allocate();
             }
         }
+        if case.pet_chat.is_some() {
+            use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+            let mut patch = ComponentPatch::new();
+            patch.put(
+                mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
+                PatchEntry::Set(ComponentValue::CustomName(
+                    mc_bamboo_protocol::text::Component::text("Fang"),
+                )),
+            );
+            let (added, removed) = patch.to_opaque();
+            let sword = ItemStack {
+                added,
+                removed,
+                ..ItemStack::new(mc_bamboo_data::items::IRON_SWORD, 1)
+            };
+            level.game.as_mut().unwrap().setup_pet_death(
+                case.players[1].id,
+                sword,
+                !case.name.ends_with("_hidden"),
+            );
+        }
         if case.name.starts_with("fox_defend_") {
             let victim = level.players[0].uid;
             let attacker = level.players[1].uid;
@@ -4111,6 +4137,16 @@ impl Report {
             let tick_effects;
             {
                 let mut world = World::new(&mut level, &mut ticks);
+                if case.pet_chat.is_some() && matches!(index, 2 | 5) {
+                    let fall = index == 5 && case.name.ends_with("_fall");
+                    let source = if fall {
+                        world.with_entity_mut(ids[0], &mut |pet| pet.fall_distance = 12.0);
+                        DamageSource::environment(mc_bamboo_blocks::entity::mob::DamageKind::Fall)
+                    } else {
+                        DamageSource::player(case.players[1].id, Vec3::new(7.5, 64.0, 0.5), false)
+                    };
+                    world.hurt_mob(ids[0], source, if index == 2 { 2.0 } else { 1000.0 });
+                }
                 for &[tick, cow, kind, effect, duration, amplifier] in &case.cow_effect_actions {
                     if tick != index as i32 || cow as usize >= ids.len() {
                         continue;
@@ -4506,6 +4542,25 @@ impl Report {
             {
                 // 只比 `entity_event`（34）和 `set_equipment`（104）；音效不取种子。
                 let events = level.entities.take_mob_events();
+                if let Some(packets) = &case.pet_chat {
+                    let game = level.game.as_mut().unwrap();
+                    game.send_mob_events(&mut level.entities, &events);
+                    for (i, expected) in packets[index].iter().enumerate() {
+                        let ours: Vec<_> = game
+                            .take_packets(case.players[i].id)
+                            .into_iter()
+                            .filter(|packet| packet.first() == Some(&124))
+                            .collect();
+                        compare_packet_list(
+                            &mut self.mismatches,
+                            &self.show,
+                            &case.name,
+                            index,
+                            &ours,
+                            expected,
+                        );
+                    }
+                }
                 let ours: Vec<Vec<u8>> = event_packets(&events, || 0)
                     .into_iter()
                     .filter(|body| matches!(body.first(), Some(34 | 104)))
