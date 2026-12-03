@@ -11,7 +11,7 @@
 //! sounds, animations, durability and exhaustion follow vanilla 26.3's order.
 
 use mc_bamboo_blocks::{
-    CollisionContext, EntityContext, World,
+    CollisionContext, EntityContext, ExplosionStyle, World,
     entity::{
         JavaRandom,
         arrow::{clip_entity, clip_including_border},
@@ -32,7 +32,7 @@ use mc_bamboo_protocol::{
     },
     item::ItemStack,
     packet::play::{
-        Animate, EntityEvent, Explode, GameMode, LevelParticles, Randomization, SetEntityMotion,
+        Animate, EntityEvent, GameMode, LevelParticles, Randomization, SetEntityMotion,
         SwingAnimationType,
     },
 };
@@ -335,32 +335,38 @@ fn wind_burst_multiplier(held: &ItemStack) -> Option<f32> {
     }
 }
 
-/// `ServerLevel.explode` 给攻击者自己发一份 `ClientboundExplodePacket`：风爆的
-/// gust 大粒子和 `wind_burst` 音效，`block_particles` 空（不破坏方块）。
+/// 风爆附魔 `minecraft:explode` 的 `radius`。 / The `radius` of the wind burst `explode`.
+const WIND_BURST_RADIUS: f32 = 3.5;
+
+/// 一次风爆：`ServerExplosion` 打到的方块数和被推开的玩家 `(uid, 击退)`。
 ///
-/// `ServerLevel.explode` sends the attacker its own `ClientboundExplodePacket`
-/// with the gust particle and `wind_burst` sound; no block particles.
-fn send_wind_burst_explode(
-    region: &mut Region,
-    id: PlayerId,
-    center: Vec3,
-    radius: f32,
+/// One wind burst: the block count and the pushed players `(uid, knockback)`.
+struct WindBurst {
     block_count: i32,
-    knock: Option<Vec3>,
-) {
-    let packet = Explode {
+    hit_players: Vec<(i32, Vec3)>,
+}
+
+/// 风爆附魔的 `ExplodeEffect.apply`：`attribute_to_user` 缺省为假，来源实体是 `null`，
+/// 所以 `playSound` 恒真；`ServerLevel.explode` 把爆炸包发给 64 格内每名玩家，各带
+/// `getHitPlayers` 里自己那份击退。粒子 / 音效是风弹那一套（`GUST_EMITTER_SMALL` /
+/// `GUST_EMITTER_LARGE`、空方块粒子表、`entity.wind_charge.wind_burst`），`TRIGGER`
+/// 算与方块交互，半径 3.5 不算小爆炸。
+///
+/// The wind burst's `ExplodeEffect.apply`: `attribute_to_user` defaults to false, so the
+/// source is `null` and `playSound` is always true; `ServerLevel.explode` sends the packet to
+/// every player within 64 blocks with their own `getHitPlayers` knockback. Wind charge
+/// particles and sound; `TRIGGER` interacts with blocks and radius 3.5 is not small.
+fn send_wind_burst_explode(region: &mut Region, center: Vec3, burst: &WindBurst) {
+    interaction::send_explode(
+        region,
         center,
-        radius,
-        block_count,
-        player_knockback: knock,
-        explosion_particle: particle_type::GUST_EMITTER_LARGE,
-        explosion_sound: i32::from(sounds::sound_event(
-            "minecraft:entity.wind_charge.wind_burst",
-        )),
-        block_particles: &[],
-        play_sound: true,
-    };
-    region.links.send_frames(id, &encode_frames(&packet));
+        WIND_BURST_RADIUS,
+        burst.block_count,
+        &burst.hit_players,
+        WIND_BURST_RADIUS < 2.0,
+        true,
+        ExplosionStyle::WindCharge,
+    );
 }
 
 /// `MaceItem.getAttackDamageBonus` 的分段摔落加伤（不含致密）：
@@ -1513,7 +1519,7 @@ fn land_attack(
     entity_id: i32,
     target: &TargetInfo,
     plan: &AttackPlan,
-) -> (bool, f32, Option<(Vec3, i32)>) {
+) -> (bool, f32, Option<WindBurst>) {
     let hits_player = player_target(region, entity_id);
     // `ServerPlayer.hurtServer` 先问 `canHarmPlayer`：玩家伤害可能延后落地，这一道门
     // 当场判，拒绝时 `wasHurt` 为假，走 `PLAYER_ATTACK_NODAMAGE`。
@@ -1531,9 +1537,9 @@ fn land_attack(
         .then(|| region.players.get(&PlayerId(entity_id)))
         .flatten()
         .map(|player| player.motion.delta);
-    // 风爆把攻击者自己弹起来的那一下速度和爆炸方块数，先在这个块里算出来。
-    let mut wind_burst_knock = None;
-    let mut wind_burst_block_count = 0;
+    // 风爆打到的方块数和被推开的玩家，先在这个块里算出来。
+    // The wind burst's block count and pushed players are computed in this block.
+    let mut wind_burst = None;
     let hit = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -1604,12 +1610,11 @@ fn land_attack(
                 && let Some(multiplier) = wind_burst_multiplier(&plan.held)
             {
                 let (block_count, hit_players) =
-                    world.explode_wind_burst(plan.position, 3.5, multiplier);
-                wind_burst_block_count = block_count;
-                wind_burst_knock = hit_players
-                    .iter()
-                    .find(|(uid, _)| *uid == id.0)
-                    .map(|(_, knock)| *knock);
+                    world.explode_wind_burst(plan.position, WIND_BURST_RADIUS, multiplier);
+                wind_burst = Some(WindBurst {
+                    block_count,
+                    hit_players,
+                });
             }
             post_attack_effects(
                 &mut world,
@@ -1635,12 +1640,12 @@ fn land_attack(
     {
         player.motion.delta = old;
     }
-    // 风爆把攻击者自己弹起来的那一下速度和爆炸包，交给 `finish_hit` 在
+    // 风爆的爆炸包和攻击者自己弹起来的那一下速度，交给 `finish_hit` 在
     // 重锤下砸冲量（`set_entity_motion`）之后发。
     (
         hit,
         damage_taken(region, entity_id, target.health),
-        wind_burst_knock.map(|knock| (knock, wind_burst_block_count)),
+        wind_burst,
     )
 }
 
@@ -1657,7 +1662,7 @@ fn finish_hit(
     target: &TargetInfo,
     plan: &AttackPlan,
     actual_damage: f32,
-    wind_burst: Option<(Vec3, i32)>,
+    wind_burst: Option<WindBurst>,
 ) {
     // `Player.causeExtraKnockback` 在命中之后衰减攻击者速度并取消疾跑，
     // 力道大于 0 才做；它和伤害、横扫、动画的先后顺序不影响后面读到的状态。
@@ -1756,12 +1761,23 @@ fn finish_hit(
         });
         region.links.send_frames(id, &packet);
     }
-    // 风爆 `wind_burst` 的 `pushFromExplosion` 在 `hurtEnemy` 之后：爆炸包
-    // `connection.send` 给自己，然后只改服务端速度（客户端由爆炸包拿击退），
+    // 风爆 `wind_burst` 的 `pushFromExplosion` 在 `hurtEnemy` 之后：爆炸包发给 64 格内
+    // 每名玩家（被推开的各带自己那份击退，客户端由它拿击退），攻击者再只改服务端速度，
     // 所以 `set_entity_motion` 里还是下砸冲量。
-    if let Some((knock, block_count)) = wind_burst {
-        send_wind_burst_explode(region, id, plan.position, 3.5, block_count, Some(knock));
-        if let Some(player) = region.players.get_mut(&id) {
+    // The wind burst's `pushFromExplosion` follows `hurtEnemy`: the packet goes to every
+    // player within 64 blocks (pushed ones carry their knockback, which the client applies);
+    // the attacker's server velocity is then bumped, so `set_entity_motion` keeps the smash
+    // impulse.
+    if let Some(burst) = wind_burst {
+        send_wind_burst_explode(region, plan.position, &burst);
+        let knock = burst
+            .hit_players
+            .iter()
+            .find(|(uid, _)| *uid == id.0)
+            .map(|(_, knock)| *knock);
+        if let Some(knock) = knock
+            && let Some(player) = region.players.get_mut(&id)
+        {
             player.motion.delta = player.motion.delta.add(knock);
         }
     }

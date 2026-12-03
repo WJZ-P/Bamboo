@@ -4946,7 +4946,17 @@ impl Report {
             // it, and there are no extras". Self packets still come from the merged
             // stream.
             let attack = is_attack_scene(&case.name);
-            for body in packets.get(tick).cloned().unwrap_or_default() {
+            // 攻击场景的自己包只取攻击者那条链路：观察者是 Bamboo 一侧补的收件人，官方假世界
+            // 没有这名玩家（风爆的爆炸包也会发给它）。
+            // Attack scenes take self packets from the attacker's stream only: the observer is
+            // a Bamboo-side extra recipient the official fake level lacks (the wind burst's
+            // explode packet reaches it too).
+            let own = if attack {
+                attacker_packets.get(tick)
+            } else {
+                packets.get(tick)
+            };
+            for body in own.cloned().unwrap_or_default() {
                 if is_self_packet(&body) {
                     ours_self.push(body);
                 }
