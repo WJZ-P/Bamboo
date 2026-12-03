@@ -1477,6 +1477,7 @@ impl DirectorHost {
         from: RegionId,
         death: mc_bamboo_blocks::entity::mob::neutral::PlayerDeath,
     ) {
+        self.assert_real_host();
         let area = death.area().inflated(1.);
         let mut recipients = BTreeSet::new();
         for x in (area.min_x.floor() as i32 >> 4)..=(area.max_x.floor() as i32 >> 4) {

@@ -43,8 +43,15 @@ pub(crate) fn reinforce(
     for _ in 0..50 {
         let mut offset =
             || (7 + me.random.next_int_bounded(34)) * (me.random.next_int_bounded(3) - 1);
-        let pos = origin.offset(offset(), offset(), offset());
-        if !super::natural::spawn_placement_ok(world, kind, pos)
+        let pos = BlockPos::new(
+            origin.x.wrapping_add(offset()),
+            origin.y.wrapping_add(offset()),
+            origin.z.wrapping_add(offset()),
+        );
+        // 两种生成位置都需要下方有实体方块或水；超出高度的下方是虚空。
+        // Both placement types require solid footing or water below; outside build height it is void.
+        if !world.is_inside_build_height(pos.y.saturating_sub(1))
+            || !super::natural::spawn_placement_ok(world, kind, pos)
             || !super::natural::check_spawn_rules(world, kind, pos, world.sea_level())
         {
             continue;
@@ -454,4 +461,22 @@ fn camel_husk_spawn_box(pos: BlockPos) -> Aabb {
         y + f64::from(facts.height),
         z + half,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reinforcement_offsets_wrap_at_integer_limits() {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::ticks::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        for limit in [i32::MIN, i32::MAX] {
+            let at = f64::from(limit);
+            let mut entity = Entity::zombie(mc_bamboo_core::Vec3::new(at, at, at));
+            entity.with_mob(|me, mob| reinforce(me, mob, &mut world, 1, true));
+        }
+        assert!(world.live_entities().is_empty());
+    }
 }

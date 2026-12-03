@@ -4129,8 +4129,11 @@ impl Report {
                         entries.retain(|(key, _)| key != "anger_end_time" && key != "angry_at");
                         entries.push(("AngerTime".into(), mc_bamboo_nbt::Tag::Int(145)));
                         let words = uuid
-                            .chunks_exact(4)
-                            .map(|chunk| i32::from_be_bytes(chunk.try_into().unwrap()))
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(i32::from_be_bytes)
                             .collect();
                         entries.push(("angry_at".into(), mc_bamboo_nbt::Tag::IntArray(words)));
                     }
