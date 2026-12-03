@@ -151,6 +151,8 @@ pub(crate) fn build() -> Commands {
     register_seed(&mut builder, root);
     register_spawns(&mut builder, root);
     register_clone(&mut builder, root);
+    let compute = builder.literal(root, "compute", permission::GAMEMASTERS);
+    add_compute_sources(&mut builder, compute, true);
     register_damage(&mut builder, root);
     register_effect(&mut builder, root);
     let dialog = builder.literal(root, "dialog", permission::GAMEMASTERS);
@@ -1872,6 +1874,7 @@ fn add_data_sources(builder: &mut Builder, parent: usize) {
     let from = builder.literal(parent, "from", 0);
     let string = builder.literal(parent, "string", 0);
     let compute = builder.literal(parent, "compute", 0);
+    add_compute_sources(builder, compute, false);
     for kind in ["block", "entity", "storage"] {
         let from_kind = builder.literal(from, kind, 0);
         let source = source_kind(builder, from_kind, kind, "source");
@@ -1888,46 +1891,41 @@ fn add_data_sources(builder: &mut Builder, parent: usize) {
         bind(builder, start);
         let end = builder.argument(start, "end", integer(), 0);
         bind(builder, end);
-
-        if kind == "storage" {
-            // 官方 `compute` 只有 block / default / entity 三种来源。
-            continue;
-        }
-        let compute_kind = builder.literal(compute, kind, 0);
-        let provider_parent = if kind == "block" {
-            builder.argument(compute_kind, "computePos", ArgumentType::BlockPos, 0)
-        } else {
-            builder.argument(compute_kind, "computeTarget", entity_argument(), 0)
-        };
-        for ty in ["float", "integer"] {
-            let branch = builder.literal(provider_parent, ty, 0);
-            let provider = builder.argument(
-                branch,
-                "provider",
-                if ty == "float" {
-                    ArgumentType::ContextFloatProvider
-                } else {
-                    ArgumentType::ContextIntProvider
-                },
-                0,
-            );
-            bind(builder, provider);
-        }
     }
-    let default = builder.literal(compute, "default", 0);
-    for ty in ["float", "integer"] {
-        let branch = builder.literal(default, ty, 0);
-        let provider = builder.argument(
-            branch,
-            "provider",
-            if ty == "float" {
-                ArgumentType::ContextFloatProvider
+}
+
+fn add_compute_sources(builder: &mut Builder, compute: usize, standalone: bool) {
+    for kind in ["default", "block", "entity"] {
+        let context = builder.literal(compute, kind, 0);
+        let parent = match kind {
+            "block" => builder.argument(context, "computePos", ArgumentType::BlockPos, 0),
+            "entity" => builder.argument(context, "computeTarget", entity_argument(), 0),
+            _ => context,
+        };
+        for (name, ty) in [
+            ("float", ArgumentType::ContextFloatProvider),
+            ("integer", ArgumentType::ContextIntProvider),
+        ] {
+            let branch = builder.literal(parent, name, 0);
+            let provider = builder.argument(branch, "provider", ty, 0);
+            if standalone {
+                builder.run(provider, data::compute_command);
+                if name == "float" {
+                    let scale = builder.argument(
+                        provider,
+                        "scale",
+                        ArgumentType::Float {
+                            min: -f32::MAX,
+                            max: f32::MAX,
+                        },
+                        0,
+                    );
+                    builder.run(scale, data::compute_command);
+                }
             } else {
-                ArgumentType::ContextIntProvider
-            },
-            0,
-        );
-        bind(builder, provider);
+                bind(builder, provider);
+            }
+        }
     }
 }
 

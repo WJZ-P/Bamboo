@@ -88,6 +88,13 @@ const BREAK_GROUPS: &[BreakGroup] = &[
 
 /// Java 和 Rust 都按这个脚本跑；每条命令从同一份干净场景开始。
 const SCENARIOS: &[&str] = &[
+    "compute default integer minecraft:brewing/uses_default",
+    "compute default float minecraft:cooking/fast_speed_multiplier",
+    "compute default float {type:\"constant\",value:-1.25f}",
+    "execute store result score #total result run compute block 4 -60 6 float {type:\"constant\",value:1.5f} 4",
+    "compute entity @e[type=cow,limit=1] integer {type:\"constant\",value:7}",
+    "compute default integer {type:\"div\",left:5,right:0}",
+    "compute default integer minecraft:missing",
     "execute positioned 4 -60 6 run setblock 4 -60 6 stone",
     "execute if block 4 -60 6 stone run setblock 4 -60 6 stone",
     "execute unless block 4 -60 6 stone run setblock 4 -60 6 stone",

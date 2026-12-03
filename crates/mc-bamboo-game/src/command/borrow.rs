@@ -176,7 +176,7 @@ impl Planner<'_> {
             "enchant" => self.enchant(parsed, source),
             "gamemode" => self.gamemode(parsed, source),
             "defaultgamemode" => {}
-            "data" => self.data(parsed, source),
+            "compute" | "data" => self.data(parsed, source),
             "execute" => self.execute(parsed, source, depth),
             _ => self.fallback = true,
         }
@@ -565,7 +565,7 @@ impl Planner<'_> {
     }
 
     fn data(&mut self, parsed: &ParsedCommand, source: source::Source) {
-        for name in ["target", "source"] {
+        for name in ["target", "source", "computePos"] {
             if let Some(value) = parsed.get(name)
                 && let Some(pos) = self.block_at(value, source)
             {

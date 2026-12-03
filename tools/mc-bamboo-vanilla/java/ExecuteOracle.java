@@ -90,6 +90,13 @@ public final class ExecuteOracle {
     /** 32 条整命令场景；`store bossbar`、`in`、`if score` 和 NBT 目标需要更完整的
      *  WorldData / 谓词管理器 / NBT 数据源，见 README 的已知差异。 */
     private static final String[] SCENARIOS = {
+        "compute default integer minecraft:brewing/uses_default",
+        "compute default float minecraft:cooking/fast_speed_multiplier",
+        "compute default float {type:\"constant\",value:-1.25f}",
+        "execute store result score #total result run compute block 4 -60 6 float {type:\"constant\",value:1.5f} 4",
+        "compute entity @e[type=cow,limit=1] integer {type:\"constant\",value:7}",
+        "compute default integer {type:\"div\",left:5,right:0}",
+        "compute default integer minecraft:missing",
         // 基础 run / 条件反馈
         "execute positioned 4 -60 6 run setblock 4 -60 6 stone",
         "execute if block 4 -60 6 stone run setblock 4 -60 6 stone",
@@ -1121,7 +1128,8 @@ public final class ExecuteOracle {
                     hasPlain = true;
                 }
             }
-            boolean mixed = hasComponent && hasPlain;
+            // 新命令保留混合列表中的数值类型。 / New command feedback preserves numeric types.
+            boolean mixed = hasComponent && hasPlain && !key.startsWith("command.compute.result.");
             for (Object arg : args) {
                 out.append('{');
                 if (arg instanceof Component nested) {
