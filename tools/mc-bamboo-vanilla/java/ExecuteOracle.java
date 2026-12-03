@@ -598,8 +598,8 @@ public final class ExecuteOracle {
         PrintStream log = System.err;
         try {
             run(args, log);
-        } catch (Exception error) {
-            error.printStackTrace(System.err);
+        } catch (Exception | AssertionError error) {
+            error.printStackTrace(log);
             System.exit(1);
         }
         System.exit(0);
@@ -608,10 +608,11 @@ public final class ExecuteOracle {
     private static void run(String[] args, PrintStream log) throws Exception {
         boolean advancementMode = args.length == 1 && args[0].equals("advancements");
         boolean scoreboardMode = args.length == 1 && args[0].equals("scoreboard");
+        boolean structureSave = args.length == 3 && args[0].equals("structure-save");
         boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
         boolean commandBlockMode = args.length == 1 && args[0].equals("commandblocks");
         if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode
-                && !commandBlockMode) {
+                && !commandBlockMode && !structureSave) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -633,6 +634,8 @@ public final class ExecuteOracle {
                 for (String line : ADVANCEMENT_CASES) {
                     emitAdvancement(out, official, line);
                 }
+            } else if (structureSave) {
+                WorldgenCommandCases.structureSave(out, official, resources, java.nio.file.Path.of(args[1]), args[2]);
             } else if (worldgenMode) {
                 WorldgenCommandCases.run(out, official, resources);
             } else if (commandBlockMode) {
