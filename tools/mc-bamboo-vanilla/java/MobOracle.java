@@ -5048,6 +5048,12 @@ public final class MobOracle {
                     avoid.mob(kind, 3.5, 64.0, 0.5, 0.0F, 90L + kind, 0);
                     scenes.add(avoid);
                 }
+                Scene far = new Scene("creeper_avoid_ocelot_far").ticks(10).difficulty(2);
+                far.monstersBurn = false;
+                far.fill(-16, 63, -16, 16, 63, 16, bedrock);
+                far.mob(40, 0.5, 64.0, 0.5, 0.0F, 91L, 0);
+                far.mob(21, 12.5, 64.0, 0.5, 0.0F, 111L, 0);
+                scenes.add(far);
                 // 真实玩家：比爆炸打到玩家后的血量、受伤冷却和玩家自己收到的包。
                 // A real player: health, hurt cooldown and self packets after the blast.
                 for (int difficulty : new int[] {1, 2, 3}) {
@@ -27594,8 +27600,8 @@ public final class MobOracle {
                         + " relax=" + catRelaxed + " gifts=" + catGifts);
             }
         }
-        if (scene.name.startsWith("creeper_avoid_") && !creeperFled) {
-            throw new IllegalStateException(scene.name + " never fled");
+        if (scene.name.startsWith("creeper_avoid_") && creeperFled == scene.name.endsWith("_far")) {
+            throw new IllegalStateException(scene.name + " fled=" + creeperFled);
         }
         if (scene.pickupLoot && (equipChanges > 0) == scene.name.endsWith("_no_grief")) {
             throw new IllegalStateException(scene.name + " pickups: " + equipChanges);
