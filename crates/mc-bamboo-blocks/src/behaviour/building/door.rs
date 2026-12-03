@@ -90,6 +90,7 @@ pub(crate) fn set_door_open(
         source_player: None,
         source_entity: Some(source),
         projectile_owner: None,
+        dying: None,
     };
     world.game_event(event, crate::world::block_center_public(pos), context);
 }
