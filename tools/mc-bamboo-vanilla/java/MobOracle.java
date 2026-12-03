@@ -3961,6 +3961,14 @@ public final class MobOracle {
                 day.mob(7, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(day);
             }
+            for (boolean matches : List.of(false, true)) {
+                Scene egg = new Scene(matches ? "fox_egg_cub" : "fox_egg_other").ticks(12).drops();
+                Scenes.ground(egg, 8);
+                egg.mob(7, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
+                egg.player(5.5, 64.0, 0.5, Items.AIR);
+                egg.interact(4, 0, 0, BuiltInRegistries.ITEM.getId(matches ? Items.FOX_SPAWN_EGG : Items.COW_SPAWN_EGG), 0);
+                scenes.add(egg);
+            }
             for (String suffix : List.of("single", "stacked")) {
                 Scene meal = new Scene("fox_stew_" + suffix).ticks(8);
                 Scenes.ground(meal, 4);
@@ -26644,10 +26652,8 @@ public final class MobOracle {
             players.add(player);
             zombieSinks.add(sink);
         }
-        if (netherIds) {
-            level.nextId = idsBeforePlayers;
-            level.trackOrbs = true;
-        }
+        if (netherIds || scene.name.startsWith("fox_egg_")) level.nextId = idsBeforePlayers;
+        if (netherIds) level.trackOrbs = true;
         level.playersList().addAll(players);
         // 野生动物场景要用 `getEntitiesOfClass(Player.class, ...)` 找到玩家（躲避目标）；
         // `LivingEntity.pushEntities` 也会被玩家推，所以僵尸场景同样放进实体表。
@@ -27246,7 +27252,21 @@ public final class MobOracle {
                         new ItemStack(net.minecraft.world.item.Item.byId(action[3])));
                 // 蝌蚪不是 `Animal`，它自己的 `mobInteract` 是公开的。
                 // Tadpoles are not `Animal`s; their own `mobInteract` is public.
-                if (mobs.get(action[1]) instanceof net.minecraft.world.entity.animal.frog.Tadpole tadpole) {
+                if (scene.name.startsWith("fox_egg_")) {
+                    Mob parent = mobs.get(action[1]);
+                    var result = parent.interact(actor, InteractionHand.MAIN_HAND, parent.position());
+                    boolean matches = scene.name.equals("fox_egg_cub");
+                    if (result.consumesAction() != matches || level.spawned.size() != (matches ? 1 : 0)
+                            || actor.getMainHandItem().isEmpty() != matches) throw new AssertionError(scene.name);
+                    for (Entity born : level.spawned) {
+                        var cub = (net.minecraft.world.entity.animal.fox.Fox) born;
+                        level.reseedBorn(cub);
+                        spawns.get(tick).add(spawnJson(cub));
+                        mobs.add(cub);
+                        level.tracked.add(cub);
+                    }
+                    level.spawned.clear();
+                } else if (mobs.get(action[1]) instanceof net.minecraft.world.entity.animal.frog.Tadpole tadpole) {
                     tadpole.mobInteract(actor, InteractionHand.MAIN_HAND);
                 } else if (mobs.get(action[1]) instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
                     piglin.mobInteract(actor, InteractionHand.MAIN_HAND);
@@ -29480,6 +29500,15 @@ public final class MobOracle {
             // 身体朝向：幼崽是 0，哞菇剪成的牛抄哞菇的。
             // Body yaw: 0 for a calf, copied from the mooshroom for a converted cow.
             out.append(",\"yr\":").append(Float.floatToRawIntBits(calf.getYRot()));
+            if (calf instanceof net.minecraft.world.entity.animal.fox.Fox cub) {
+                var getter = cub.getClass().getDeclaredMethod("getTrustedEntities");
+                getter.setAccessible(true);
+                var trusted = ((java.util.stream.Stream<?>) getter.invoke(cub))
+                        .map(ref -> jsonString(((net.minecraft.world.entity.EntityReference<?>) ref).getUUID().toString()))
+                        .collect(java.util.stream.Collectors.joining(","));
+                out.append(",\"trusted\":[").append(trusted).append(']');
+                out.append(",\"sleep\":").append(foxSleepCountdown(cub));
+            }
             if (calf instanceof Chicken chick) {
                 out.append(",\"egg\":").append(chick.eggTime);
             }

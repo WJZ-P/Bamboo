@@ -845,6 +845,10 @@ struct Spawn {
     /// passed as a scene starting point.
     #[serde(default)]
     genes: Option<[u8; 2]>,
+    #[serde(default)]
+    trusted: Option<Vec<String>>,
+    #[serde(default)]
+    sleep: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5781,6 +5785,8 @@ impl Report {
                         uuid: None,
                         egg: None,
                         genes: None,
+                        trusted: None,
+                        sleep: None,
                     })
                     .collect();
                 // 只比数量 / 种类 / 物品 / 经验值，不比实体 ID 和速度随机源。
@@ -6437,6 +6443,15 @@ fn spawn_snapshot(
                 uuid: None,
                 egg: None,
                 genes: None,
+                trusted: match &public.kind {
+                    KindPublic::Mob(mob)
+                        if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Fox =>
+                    {
+                        Some(mob.fox_trusted.iter().flatten().map(uuid_text).collect())
+                    }
+                    _ => None,
+                },
+                sleep: None,
             })
         })
         .collect()
@@ -6501,6 +6516,9 @@ fn apply_born_setup(world: &mut World, uid: i32, setup: &Spawn) -> bool {
         };
         found = true;
         mob.uuid = uuid;
+        if let Some(sleep) = setup.sleep {
+            mc_bamboo_blocks::entity::mob::fox::set_sleep_countdown(mob, sleep);
+        }
         if let Some(egg) = egg {
             mob.egg_time = egg;
         }
@@ -6547,6 +6565,7 @@ fn compare_spawns(
         let same = if expected.kind == "cow" {
             ours.id == expected.id
                 && ours.kind == expected.kind
+                && ours.trusted == expected.trusted
                 && ours.value == expected.value
                 && ours.x == expected.x
                 && ours.y == expected.y

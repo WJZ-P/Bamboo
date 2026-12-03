@@ -4673,6 +4673,14 @@ impl<'a> World<'a> {
                 let Some(mob) = mob.mob_mut() else {
                     return crate::entity::mob::interact::MobInteraction::pass();
                 };
+                if mob.mob_type == crate::entity::mob::MobType::Fox
+                    && crate::dispense::is_spawn_egg(request.held.item)
+                    && crate::entity::mob::living::is_alive(me, mob)
+                    && let Some(outcome) =
+                        crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
+                {
+                    return outcome;
+                }
                 crate::entity::mob::interact::interact(
                     me,
                     mob,
