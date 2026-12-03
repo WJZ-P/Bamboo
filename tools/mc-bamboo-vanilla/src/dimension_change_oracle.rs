@@ -8,7 +8,7 @@
 //! 逐项比较。
 //!
 //! 已知、有意的差异在比较前按名字去掉（多维度设计稿第 5 节，玩家感觉不到）：
-//! - `ticking_state` / `ticking_step`、`post_effects`：Bamboo 进服也不发；
+//! - `post_effects`：Bamboo 进服也不发（`ticking_state` / `ticking_step` 已照 `sendLevelInfo` 发，参与比较）；
 //! - 官方的 `sendPlayerPermissionLevel` 在假世界里只记一个标记 `permission_level`，Bamboo 对应的
 //!   是 `entity_event` + `commands` 两包；
 //! - 旧维度的 forget / remove：官方假世界里没有区块和实体管理器，Bamboo 有意不发。
@@ -42,7 +42,7 @@ const USAGE: &str = "usage: dimension-change <java> [--break-self-test] [--show 
 const DEFAULT_SHOW: usize = 8;
 
 /// 官方发、Bamboo 有意不发的包（见模块注释）。
-const OFFICIAL_ONLY: &[&str] = &["ticking_state", "ticking_step", "post_effects"];
+const OFFICIAL_ONLY: &[&str] = &["post_effects"];
 
 #[derive(Debug, Default)]
 struct Report {
@@ -337,6 +337,8 @@ fn describe(frame: &[u8]) -> Result<Value, String> {
         clientbound::SET_TIME => "set_time",
         clientbound::SET_DEFAULT_SPAWN_POSITION => "set_default_spawn_position",
         clientbound::GAME_EVENT => "game_event",
+        clientbound::TICKING_STATE => "ticking_state",
+        clientbound::TICKING_STEP => "ticking_step",
         clientbound::CONTAINER_SET_CONTENT => "container_set_content",
         clientbound::SET_HELD_SLOT => "set_held_slot",
         clientbound::UPDATE_MOB_EFFECT => "update_mob_effect",
