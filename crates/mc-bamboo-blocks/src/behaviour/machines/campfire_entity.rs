@@ -16,7 +16,7 @@ use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{RecipeKind, RecipeType, registries};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
-use mc_bamboo_recipes::{RecipeManager, assemble};
+use mc_bamboo_recipes::{RecipeHandle, RecipeSource, assemble};
 
 use crate::{
     block_entity::{BlockEntity, block_entity_clock, drop_item_stack},
@@ -43,7 +43,8 @@ pub struct CampfireEntity {
     /// `RecipeManager.CachedCheck` 记住的上一份配方。`placeFood` 不用它。
     ///
     /// The previous recipe remembered by `RecipeManager.CachedCheck`. `placeFood` does not use it.
-    last_recipe: Option<&'static mc_bamboo_data::Recipe<'static>>,
+    recipes: RecipeSource,
+    last_recipe: Option<RecipeHandle>,
     /// 上一刻看到的方块状态。状态一变，官方就会换一个新的 `CachedCheck`。
     ///
     /// The block state seen last tick. Vanilla replaces the `CachedCheck` whenever the state changes.
@@ -59,6 +60,7 @@ impl CampfireEntity {
             items: std::array::from_fn(|_| ItemStack::empty()),
             progress: [0; SLOTS],
             cooking_time: [0; SLOTS],
+            recipes: Default::default(),
             last_recipe: None,
             last_state: BlockState(0),
             sleep: None,
@@ -141,8 +143,11 @@ impl CampfireEntity {
     }
 
     /// 录制层要看到的、数据槽之外的内部状态：配方缓存和上一刻的方块状态。
-    pub fn recipe_facts(&self) -> (Option<&'static str>, u32) {
-        (self.last_recipe.map(|recipe| recipe.id), self.last_state.0)
+    pub fn recipe_facts(&self) -> (Option<&str>, u32) {
+        (
+            self.last_recipe.as_ref().map(|recipe| recipe.get().id),
+            self.last_state.0,
+        )
     }
 
     pub fn set_item(&mut self, slot: usize, stack: ItemStack) {
@@ -180,12 +185,10 @@ impl CampfireEntity {
         let Some(slot) = self.items.iter().position(ItemStack::is_empty) else {
             return false;
         };
-        let Some(recipe) =
-            RecipeManager::global().get_recipe_for(RecipeType::CampfireCooking, stack, None)
-        else {
+        let Some(recipe) = self.recipes.find(RecipeType::CampfireCooking, stack, None) else {
             return false;
         };
-        let RecipeKind::Cooking { time, .. } = recipe.kind else {
+        let RecipeKind::Cooking { time, .. } = recipe.get().kind else {
             return false;
         };
         self.cooking_time[slot] = time;
@@ -253,16 +256,16 @@ impl CampfireEntity {
 
     fn cooked_result(&mut self, slot: usize) -> ItemStack {
         let input = &self.items[slot];
-        let recipe = RecipeManager::global().get_recipe_for(
+        let recipe = self.recipes.find(
             RecipeType::CampfireCooking,
             input,
-            self.last_recipe,
+            self.last_recipe.as_ref(),
         );
         let Some(recipe) = recipe else {
             return input.clone();
         };
-        self.last_recipe = Some(recipe);
-        assemble(recipe, std::slice::from_ref(input)).unwrap_or_else(|| input.clone())
+        self.last_recipe = Some(recipe.clone());
+        assemble(recipe.get(), std::slice::from_ref(input)).unwrap_or_else(|| input.clone())
     }
 
     fn cooldown(&mut self, world: &mut World) {
@@ -282,6 +285,18 @@ impl CampfireEntity {
 }
 
 impl BlockEntity for CampfireEntity {
+    fn bind_recipes(&mut self, recipes: &RecipeSource) -> bool {
+        if &self.recipes == recipes {
+            return false;
+        }
+        self.recipes = recipes.clone();
+        self.last_recipe = self
+            .last_recipe
+            .as_ref()
+            .and_then(|r| recipes.by_key(r.get().id));
+        true
+    }
+
     fn pos(&self) -> BlockPos {
         self.pos
     }

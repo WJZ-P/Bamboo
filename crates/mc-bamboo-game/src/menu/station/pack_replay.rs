@@ -56,7 +56,7 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
     region.links.add(id, Box::new(sink.clone()));
     let pos = BlockPos::new(0, 64, 0);
     let mut station = Station::create(Kind::Crafting, 1, pos);
-    station.recipes = region.global.data.recipe_source();
+    station.open_recipes(region.global.data.recipe_source());
     for slot in [1, 4] {
         station.set_by_player(slot, ItemStack::new(items::OAK_PLANKS, 3));
     }
@@ -66,6 +66,26 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
     let mut menu = Menu::new(1, ContainerKind::Chest, Target::Single(pos), 0);
     menu.station = Some(station);
     region.menus.insert(id, menu);
+    let mut smith = Station::create(Kind::Smithing, 2, pos);
+    smith.open_recipes(region.global.data.recipe_source());
+    let smith_inputs = |menu: &Station| {
+        (0..3)
+            .map(|i| menu.may_place(i, &ItemStack::new(items::DIRT, 1)))
+            .collect::<Vec<_>>()
+    };
+    let smith_before = smith_inputs(&smith);
+    let mut stone = Station::create(Kind::Stonecutter, 3, pos);
+    let select = |menu: &mut Station, item| {
+        (0..menu.stone_recipes.len()).any(|i| {
+            menu.click_button(i as i32);
+            menu.slots[1].item == item
+        })
+    };
+    stone.open_recipes(region.global.data.recipe_source());
+    stone.set_by_player(0, ItemStack::new(items::STONE, 4));
+    if !select(&mut stone, items::STONE_BRICKS) {
+        return Err("missing stone bricks".into());
+    }
     let old = global.packs.data.id;
     global.packs.request_reload(
         Selection::Explicit(vec!["vanilla".into(), pack.into()]),
@@ -110,8 +130,23 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
         return Err("unexpected menu update after reload".into());
     }
     station.click(0, 0, ContainerInput::Pickup);
+    let source = region.global.data.recipe_source();
+    smith.reload_recipes(source.clone());
+    let smith_after = smith_inputs(&smith);
+    let mut reopened = Station::create(Kind::Smithing, 4, pos);
+    reopened.open_recipes(source.clone());
+    stone.reload_recipes(source);
+    let mut stone_facts = vec![item(&stone.slots[1])];
+    for _ in 0..2 {
+        stone.carried = ItemStack::empty();
+        stone.click(1, 0, ContainerInput::Pickup);
+        stone_facts.extend([item(&stone.carried), item(&stone.slots[1])]);
+    }
+    stone.set_by_player(0, ItemStack::empty());
+    stone.set_by_player(0, ItemStack::new(items::STONE, 2));
+    stone_facts.push(json!(select(&mut stone, items::DIAMOND)));
     Ok(
-        json!({"initial":initial,"packets":packets,"afterReload":after_reload,"afterBroadcast":after_broadcast,
+        json!({"smithBefore":smith_before,"smithAfter":smith_after,"smithReopened":smith_inputs(&reopened),"stone":stone_facts,"initial":initial,"packets":packets,"afterReload":after_reload,"afterBroadcast":after_broadcast,
         "take":item(&station.carried),"next":item(&station.slots[0]),"inputs":[station.slots[1].count,station.slots[4].count]}),
     )
 }

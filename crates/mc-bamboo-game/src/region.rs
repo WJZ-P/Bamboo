@@ -705,12 +705,25 @@ impl Region {
             self.service_keys.clone(),
         );
         blank.global = self.global.clone();
+        blank
+            .block_entities
+            .set_recipes(self.block_entities.recipes().clone());
         blank.broadcast_console_to_ops = self.broadcast_console_to_ops;
         blank.clock_millis = self.clock_millis;
         blank.tick = self.tick;
         blank.block_ticks.set_time(self.tick.game_time());
         blank.entities = Entities::with_ids(self.entities.ids_handle().clone());
         blank
+    }
+
+    /// 已停放的岛在换代时丢弃按旧配方计算的休眠日程和红石结果。
+    /// Discard sleep schedules and redstone results derived from the previous recipes.
+    pub(crate) fn bind_workstation_recipes(&mut self, recipes: mc_bamboo_recipes::RecipeSource) {
+        if self.block_entities.recipes() != &recipes {
+            self.block_entities.set_recipes(recipes);
+            self.redstone_cache =
+                mc_bamboo_blocks::cache::RedstoneCache::new(*self.redstone_cache.config());
+        }
     }
 
     /// 未签名消息和过期判断用的现在。测试可以钉死。

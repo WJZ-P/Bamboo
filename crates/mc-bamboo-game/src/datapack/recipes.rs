@@ -100,9 +100,6 @@ pub(super) fn build(
 
 impl DataGeneration {
     pub(crate) fn recipe_source(&self) -> mc_bamboo_recipes::RecipeSource {
-        self.recipes
-            .as_ref()
-            .map(|r| mc_bamboo_recipes::RecipeSource::new(Arc::clone(&r.registry)))
-            .unwrap_or_default()
+        self.recipe_source.clone()
     }
 }

@@ -198,6 +198,12 @@ pub enum Observation<'a> {
 /// A world backed by whole tables implements [`LevelTables`]; an implementation that
 /// splits state by chunk, or records reads and writes, implements this trait directly.
 pub trait LevelSideState {
+    /// 当前世界的工作站配方。
+    /// The workstations' recipe tables in this world.
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
+        &mc_bamboo_recipes::RecipeSource::CORE
+    }
+
     // 红石记忆：每个方法对应 `RedstoneMemory` 上的一个操作。
     fn comparator_output(&self, pos: BlockPos) -> i32;
     fn set_comparator_output(&mut self, pos: BlockPos, signal: i32);
@@ -327,6 +333,9 @@ pub trait LevelTables {
 }
 
 impl<T: LevelTables + ?Sized> LevelSideState for T {
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
+        self.block_entities_table().recipes()
+    }
     fn comparator_output(&self, pos: BlockPos) -> i32 {
         self.redstone_table().comparator_output(pos)
     }
@@ -3349,7 +3358,7 @@ pub enum Effect {
     ///
     /// A crafter crafted a recipe. The game layer credits nearby players' triggers.
     CrafterCrafted {
-        recipe: &'static str,
+        recipe: std::borrow::Cow<'static, str>,
         position: mc_bamboo_core::Vec3,
     },
     /// 信标激活。游戏层给范围内玩家触发 `CONSTRUCT_BEACON`。

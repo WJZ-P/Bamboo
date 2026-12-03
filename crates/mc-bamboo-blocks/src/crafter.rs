@@ -14,9 +14,9 @@
 //! is still the first registry match, so the result is the same as a cache hit.
 
 use mc_bamboo_core::{BlockPos, Direction};
-use mc_bamboo_data::{BlockAncestor, Recipe, RecipeType};
+use mc_bamboo_data::{BlockAncestor, RecipeType};
 use mc_bamboo_protocol::item::ItemStack;
-use mc_bamboo_recipes::{CraftingInput, RecipeInput, RecipeManager, assemble, remaining_items};
+use mc_bamboo_recipes::{CraftingInput, RecipeInput, RecipeSource, assemble, remaining_items};
 
 use crate::{
     container::{Container, copy_with_count},
@@ -50,10 +50,19 @@ const PARTICLES_SHOOT: i32 = 2010;
 ///
 /// The result the nine slots would craft. Empty when the input or the recipe is empty.
 pub fn potential_result(slots: &[ItemStack]) -> ItemStack {
+    potential_result_with(&RecipeSource::CORE, slots)
+}
+
+/// 当前世界的九格合成器预览。
+/// Preview a crafter grid against this world's recipes.
+pub fn potential_result_with(recipes: &RecipeSource, slots: &[ItemStack]) -> ItemStack {
     let Some(input) = craft_input(slots) else {
         return ItemStack::empty();
     };
-    let Some(recipe) = find_recipe(&input) else {
+    let Some(recipe) = recipes
+        .manager()
+        .get_recipe_for(RecipeType::Crafting, &input, None)
+    else {
         return ItemStack::empty();
     };
     assemble(recipe, input.slots())
@@ -75,17 +84,22 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     // 官方先 `getPotentialResults`，再 `assemble`。两步有一步是空的都只发 1050。
     //
     // Vanilla looks up the recipe, then `assemble`. Either step being empty only sends 1050.
-    let Some(recipe) = find_recipe(&input) else {
+    let Some(recipe) = world
+        .level()
+        .recipes()
+        .find(RecipeType::Crafting, &input, None)
+    else {
         world.level_event(SOUND_CRAFTER_FAIL, pos, 0);
         return;
     };
-    let Some(result) = assemble(recipe, input.slots()).filter(|stack| !stack.is_empty()) else {
+    let Some(result) = assemble(recipe.get(), input.slots()).filter(|stack| !stack.is_empty())
+    else {
         world.level_event(SOUND_CRAFTER_FAIL, pos, 0);
         return;
     };
     // `CrafterBlock.dispenseFrom` 给中心 17x17x17 里的 ServerPlayer 触发判据。
     world.push_effect(crate::level::Effect::CrafterCrafted {
-        recipe: recipe.id,
+        recipe: recipe.key(),
         position: mc_bamboo_core::Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,
@@ -105,7 +119,7 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     // `onCraftedBySystem` only changes maps (`MapItem.onCraftedPostProcess`). There is no map
     // data store, so that step is skipped.
     dispense_item(world, pos, result, front);
-    for remainder in remaining_items(recipe, input.slots()) {
+    for remainder in remaining_items(recipe.get(), input.slots()) {
         if !remainder.is_empty() {
             dispense_item(world, pos, remainder, front);
         }
@@ -188,10 +202,6 @@ pub fn spawn_dispensed_item(world: &mut World, pos: BlockPos, stack: &ItemStack,
         crate::dispense::dispense_position(pos, front),
         velocity,
     );
-}
-
-fn find_recipe(input: &CraftingInput) -> Option<&'static Recipe<'static>> {
-    RecipeManager::global().get_recipe_for(RecipeType::Crafting, input, None)
 }
 
 fn craft_input(slots: &[ItemStack]) -> Option<CraftingInput> {

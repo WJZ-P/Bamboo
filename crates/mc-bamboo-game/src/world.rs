@@ -1221,6 +1221,10 @@ impl World {
         world.islands.region.start_clock(time);
         world.master.hybrid.max_players = world.islands.region.max_players();
         world.master.global.publish(&mut world.islands.region);
+        world
+            .islands
+            .region
+            .bind_workstation_recipes(world.master.global.packs.data.recipe_source());
         world.islands.region.profiler.on_world_start();
         world
             .master
@@ -2354,6 +2358,7 @@ impl World {
     /// phase catches up.
     fn run_functions(&mut self, work: fn(&mut Global, &mut Region)) {
         fn run(world: &mut World, work: fn(&mut Global, &mut Region)) {
+            let generation = world.master.global.packs.data.id;
             let home = world.islands.template().unwrap_or(HOME_REGION);
             world.on_master(home, Borrow::World(BorrowClass::Other), |global, region| {
                 // 写给玩家的帧经岛的出站信箱（和控制台命令一样）。
@@ -2363,6 +2368,12 @@ impl World {
                 work(global, region);
                 region.links.deliver_mailbox();
             });
+            if generation != world.master.global.packs.data.id {
+                let recipes = world.master.global.packs.data.recipe_source();
+                for island in world.islands.parked_mut() {
+                    island.region.bind_workstation_recipes(recipes.clone());
+                }
+            }
         }
         if self.islands.all_parked() {
             run(self, work);

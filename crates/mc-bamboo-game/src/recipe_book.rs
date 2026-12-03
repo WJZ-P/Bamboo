@@ -144,6 +144,7 @@ pub(crate) fn display_count(recipe: &Recipe) -> i32 {
 /// 按 ID 找配方（官方 `RecipeManager.byKey`）。
 ///
 /// Find a recipe by id (official `RecipeManager.byKey`).
+#[cfg(test)]
 pub(crate) fn recipe(id: &str) -> Option<&'static Recipe<'static>> {
     RecipeManager::global().recipe(id)
 }
@@ -639,7 +640,7 @@ pub fn replay_recipe_book(scene: &RecipeBookScene) -> RecipeBookReplay {
     initial(&book, &mut replay);
     let mut added = Vec::new();
     for id in &scene.award {
-        if let Some(recipe) = recipe(id) {
+        if let Some(recipe) = manager.recipe(id) {
             learn(&mut book, recipe, &mut added);
         }
     }
@@ -652,7 +653,7 @@ pub fn replay_recipe_book(scene: &RecipeBookScene) -> RecipeBookReplay {
     replay.award_count = added.len() as i32;
     let mut removed = Vec::new();
     for id in &scene.take {
-        if let Some(recipe) = recipe(id) {
+        if let Some(recipe) = manager.recipe(id) {
             forget(&mut book, recipe, &mut removed);
         }
     }

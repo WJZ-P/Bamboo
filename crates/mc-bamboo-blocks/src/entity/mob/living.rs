@@ -5431,6 +5431,7 @@ pub(crate) fn apply_breed(
             mc_bamboo_core::sign::DyeColor::from_id(i32::from(parent.wool & 15)),
             mc_bamboo_core::sign::DyeColor::from_id(i32::from(partner_wool & 15)),
             world.random(),
+            world.level().recipes(),
         )
     });
     // `finalizeSpawnChildFromBreeding` 只在 `MOB_DROPS` 开着时取经验值；它在

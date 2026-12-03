@@ -36,10 +36,9 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 use mc_bamboo_recipes::{
-    CraftingContext, CraftingInput, RecipeHandle, RecipeSource, SmithingInput, assemble,
-    equipment_slot_for_item, is_brewing_fuel, is_brewing_potion_input, is_brewing_reagent,
-    is_cooking_fuel, is_cooking_input, is_equippable_in_slot, is_smithing_addition,
-    is_smithing_base, is_smithing_template, remaining_items,
+    CraftingContext, CraftingInput, RecipeHandle, RecipeProperty, RecipeSource, SmithingInput,
+    assemble, equipment_slot_for_item, is_brewing_fuel, is_cooking_fuel, is_equippable_in_slot,
+    remaining_items,
 };
 use tracing::{debug, warn};
 
@@ -504,6 +503,9 @@ pub(crate) struct Station {
     /// Last stonecutter input item. Compared by item id, not count.
     stone_input: ItemStack,
     recipes: RecipeSource,
+    /// 锻造、熔炉和酿造菜单在构造时捕获槽位的配方属性集。
+    /// Smithing, furnace and brewing menus capture slot properties at construction.
+    slot_recipes: RecipeSource,
     stone_recipes: Vec<RecipeHandle>,
     /// 这一格走过 `setItem`。熔炉原料格会因此重算时间。
     ///
@@ -653,6 +655,7 @@ impl Station {
             thrown: Vec::new(),
             stone_input: ItemStack::empty(),
             recipes: RecipeSource::default(),
+            slot_recipes: RecipeSource::default(),
             stone_recipes: Vec::new(),
             machine_set: [false; 5],
             machine_content: [false; 5],
@@ -683,6 +686,11 @@ impl Station {
             placing_recipe: false,
             limited: None,
         }
+    }
+
+    fn open_recipes(&mut self, recipes: RecipeSource) {
+        self.slot_recipes = recipes.clone();
+        self.recipes = recipes;
     }
 
     pub(crate) fn reload_recipes(&mut self, recipes: RecipeSource) {
@@ -932,9 +940,15 @@ impl Station {
             Role::Armor(slot) => is_equippable_in_slot(stack, slot),
             Role::MountSaddle | Role::MountBody => self.mount_accepts(index, stack),
             Role::SmithInput => match index {
-                0 => is_smithing_template(stack.item),
-                1 => is_smithing_base(stack.item),
-                _ => is_smithing_addition(stack.item),
+                0 => self
+                    .slot_recipes
+                    .accepts(RecipeProperty::SmithingTemplate, stack.item),
+                1 => self
+                    .slot_recipes
+                    .accepts(RecipeProperty::SmithingBase, stack.item),
+                _ => self
+                    .slot_recipes
+                    .accepts(RecipeProperty::SmithingAddition, stack.item),
             },
             Role::Machine => self.machine_may_place(index, stack),
             Role::Craft
@@ -955,8 +969,14 @@ impl Station {
             };
         }
         match index {
-            0..=2 => is_brewing_potion_input(stack.item),
-            3 => is_brewing_reagent(stack.item),
+            0..=2 => {
+                self.slot_recipes
+                    .accepts(RecipeProperty::BrewingInput, stack.item)
+                    || self.recipes.brewing_tag_contains(stack.item)
+            }
+            3 => self
+                .slot_recipes
+                .accepts(RecipeProperty::BrewingReagent, stack.item),
             4 => is_brewing_fuel(stack),
             _ => true,
         }
@@ -1717,7 +1737,11 @@ impl Station {
         if index == 0 {
             return Self::moved_or_stop(self.move_items(stack, 2, 38, false), false);
         }
-        if !stack.is_empty() && accepts_input(stack) {
+        if !stack.is_empty()
+            && self
+                .recipes
+                .accepts(RecipeProperty::Stonecutter, stack.item)
+        {
             return Self::moved_or_stop(self.move_items(stack, 0, 1, false), false);
         }
         if (2..29).contains(&index) {
@@ -1756,7 +1780,7 @@ impl Station {
             return Self::moved_or_stop(self.move_items(stack, 3, 39, true), true);
         }
         if index != 0 && index != 1 {
-            if !stack.is_empty() && is_cooking_input(kind, stack.item) {
+            if !stack.is_empty() && self.slot_recipes.accepts(kind.into(), stack.item) {
                 return Self::moved_or_stop(self.move_items(stack, 0, 1, false), false);
             }
             if is_cooking_fuel(stack) {
@@ -1793,7 +1817,7 @@ impl Station {
             if self.may_place(3, stack) {
                 return Self::moved_or_stop(self.move_items(stack, 3, 4, false), false);
             }
-            if is_brewing_potion_input(clicked.item) {
+            if self.recipes.brewing_input(clicked.item) {
                 return Self::moved_or_stop(self.move_items(stack, 0, 3, false), false);
             }
             if (5..32).contains(&index) {
@@ -1816,13 +1840,23 @@ impl Station {
     }
 
     fn can_move_into_inputs(&self, stack: &ItemStack) -> bool {
-        if is_smithing_template(stack.item) && self.slots[0].is_empty() {
+        if self
+            .slot_recipes
+            .accepts(RecipeProperty::SmithingTemplate, stack.item)
+            && self.slots[0].is_empty()
+        {
             return true;
         }
-        if is_smithing_base(stack.item) && self.slots[1].is_empty() {
+        if self
+            .slot_recipes
+            .accepts(RecipeProperty::SmithingBase, stack.item)
+            && self.slots[1].is_empty()
+        {
             return true;
         }
-        is_smithing_addition(stack.item) && self.slots[2].is_empty()
+        self.slot_recipes
+            .accepts(RecipeProperty::SmithingAddition, stack.item)
+            && self.slots[2].is_empty()
     }
 
     fn move_items(
@@ -1937,7 +1971,8 @@ impl Station {
         if self.kind != Kind::Crafter {
             return;
         }
-        self.slots[45] = mc_bamboo_blocks::crafter::potential_result(&self.slots[..9]);
+        self.slots[45] =
+            mc_bamboo_blocks::crafter::potential_result_with(&self.recipes, &self.slots[..9]);
     }
 
     fn find_craft_recipe(&self, input: &CraftingInput) -> Option<RecipeHandle> {
@@ -3053,10 +3088,6 @@ pub(crate) fn prepare_mount_replay(
     station
 }
 
-fn accepts_input(stack: &ItemStack) -> bool {
-    mc_bamboo_recipes::accepts_stonecutter_input(stack.item)
-}
-
 fn in_range(dest: i64, start: usize, end: usize, backwards: bool) -> bool {
     if backwards {
         dest >= start as i64
@@ -3406,13 +3437,13 @@ fn has_potion_contents(stack: &ItemStack) -> bool {
 fn award_furnace_recipes(
     region: &mut Region,
     id: PlayerId,
-    recipes: &[&'static str],
+    recipes: &[std::borrow::Cow<'static, str>],
     items: &[ItemStack],
 ) {
-    let found: Vec<_> = recipes
+    let source = region.global.data.recipe_source();
+    let found = recipes
         .iter()
-        .filter_map(|recipe| crate::recipe_book::recipe(recipe))
-        .collect();
+        .filter_map(|recipe| source.manager().recipe(recipe));
     crate::recipe_book::add_recipes(region, id, found);
     for recipe in recipes {
         crafted::trigger_recipe_crafted(region, id, recipe, items);
@@ -3689,7 +3720,7 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
         return false;
     };
     let mut station = Station::create(kind, container_id, pos);
-    station.recipes = region.global.data.recipe_source();
+    station.open_recipes(region.global.data.recipe_source());
     station.creative = creative;
     station.experience_level = experience_level;
     station.in_world = true;

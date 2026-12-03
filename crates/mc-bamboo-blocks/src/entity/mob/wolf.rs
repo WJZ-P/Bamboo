@@ -435,7 +435,7 @@ pub(crate) fn offspring(
 /// `DyeColor.getMixedColor`: look the two dyes up as a 2×1 crafting grid;
 /// otherwise the level random picks one of them.
 pub(super) fn mixed_dye(world: &mut crate::world::World, first: i32, second: i32) -> i32 {
-    if let Some(mixed) = dye_from_recipes(first, second) {
+    if let Some(mixed) = dye_from_recipes(world.level().recipes(), first, second) {
         return mixed;
     }
     if world.random().next_boolean() {
@@ -445,15 +445,19 @@ pub(super) fn mixed_dye(world: &mut crate::world::World, first: i32, second: i32
     }
 }
 
-fn dye_from_recipes(first: i32, second: i32) -> Option<i32> {
-    use mc_bamboo_recipes::{CraftingInput, RecipeManager, assemble};
+pub(super) fn dye_from_recipes(
+    recipes: &mc_bamboo_recipes::RecipeSource,
+    first: i32,
+    second: i32,
+) -> Option<i32> {
+    use mc_bamboo_recipes::{CraftingInput, assemble};
     let firsts = items_with_dye(first);
     let seconds = items_with_dye(second);
     for &a in &firsts {
         for &b in &seconds {
             let slots = [ItemStack::new(a, 1), ItemStack::new(b, 1)];
             let input = CraftingInput::of(2, 1, &slots);
-            let Some(recipe) = RecipeManager::global().get_recipe_for(
+            let Some(recipe) = recipes.manager().get_recipe_for(
                 mc_bamboo_data::RecipeType::Crafting,
                 &input,
                 None,
@@ -1180,8 +1184,14 @@ mod tests {
     #[test]
     fn red_and_yellow_dyes_mix_to_orange() {
         // `DyeColor` IDs: red 14, yellow 4, orange 1.
-        assert_eq!(dye_from_recipes(14, 4), Some(1));
-        assert_eq!(dye_from_recipes(14, 14), None);
+        assert_eq!(
+            dye_from_recipes(&mc_bamboo_recipes::RecipeSource::CORE, 14, 4),
+            Some(1)
+        );
+        assert_eq!(
+            dye_from_recipes(&mc_bamboo_recipes::RecipeSource::CORE, 14, 14),
+            None
+        );
     }
 
     fn request(item: i32, player: u8) -> MobInteractRequest {

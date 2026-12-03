@@ -265,7 +265,7 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 | 谓词 | `predicate/` | `LootCondition` | 按名引用（`execute if predicate <名字>`、`reference` 条件）查覆盖层 |
 | 物品修饰器 | `item_modifier/` | `LootFunction` | `/item modify <名字>`、`reference` 函数 |
 | 标签 | `tags/<注册表>/` | 生成的 `&'static [i32]` | 见下 |
-| 配方 | `recipe/` | `mc-bamboo-recipes` | 换代后重发 `update_recipes` 和配方书。已打开菜单保留展示的产物，不额外发送结果格更新包；首次领取拿到旧产物，输入变化后按新配方计算 |
+| 配方 | `recipe/` | `mc-bamboo-recipes` | 换代后重发 `update_recipes` 和配方书。已打开菜单保留展示的产物，不额外发送结果格更新包；工作台首次领取拿到旧产物，随即按新配方计算。切石机在输入物品类型变化时重建列表；锻造槽位在重开时取得新属性集 |
 | 进度 | `advancement/` | `mc-bamboo-advancements` | 换代后对每名玩家重发进度 |
 
 标签是最麻烦的：方块行为的热路径直接读生成的常量切片和按方块状态预算好的事实位。数据包

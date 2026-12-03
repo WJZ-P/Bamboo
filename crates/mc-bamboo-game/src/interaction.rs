@@ -1487,7 +1487,10 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     mc_bamboo_core::Vec3::new(x, y, z),
                 );
             }
-            Effect::CrafterCrafted { recipe, position } => {
+            Effect::CrafterCrafted {
+                ref recipe,
+                position,
+            } => {
                 // `CrafterBlock.dispenseFrom`：17x17x17 的盒子里每名玩家。
                 let ids: Vec<PlayerId> = region
                     .players

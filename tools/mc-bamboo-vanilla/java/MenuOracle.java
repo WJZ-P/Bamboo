@@ -216,7 +216,23 @@ public final class MenuOracle {
         for (int slot : new int[]{1, 4}) {
             menu.getSlot(slot).set(new ItemStack(Items.OAK_PLANKS, 3));
         }
+        var access = ContainerLevelAccess.create(player.level(), BlockPos.ZERO);
+        var smith = new SmithingMenu(2, player.getInventory(), access);
+        var stone = new StonecutterMenu(3, player.getInventory(), access);
+        stone.getSlot(0).set(new ItemStack(Items.STONE, 4));
+        boolean choseBricks = false;
+        for (int i = 0; i < stone.getNumberOfVisibleRecipes(); i++) {
+            stone.clickMenuButton(player, i);
+            if (stone.getSlot(1).getItem().is(Items.STONE_BRICKS)) {
+                choseBricks = true;
+                break;
+            }
+        }
+        if (!choseBricks) {
+            throw new IllegalStateException("missing stone bricks");
+        }
         JsonObject result = new JsonObject();
+        result.add("smithBefore", smithInputs(smith));
         result.add("initial", itemAndCount(menu.getSlot(0).getItem()));
         var repository = ServerPacksSource.createPackRepository(folder, new net.minecraft.world.level.validation.DirectoryValidator(path -> false));
         repository.reload();
@@ -227,7 +243,8 @@ public final class MenuOracle {
                     Commands.CommandSelection.DEDICATED, LevelBasedPermissionSet.GAMEMASTER, ForkJoinPool.commonPool(), Runnable::run).get();
             managers.updateComponentsAndStaticRegistryTags();
             managers.getRecipeManager().finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
-            SERVER.recipes = managers.getRecipeManager();
+            RECIPES = managers.getRecipeManager();
+            SERVER.recipes = RECIPES;
             var roster = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
             var base = net.minecraft.server.players.PlayerList.class;
             set(base, roster, "server", SERVER);
@@ -252,10 +269,40 @@ public final class MenuOracle {
             inputs.add(menu.getSlot(1).getItem().getCount());
             inputs.add(menu.getSlot(4).getItem().getCount());
             result.add("inputs", inputs);
+            result.add("smithAfter", smithInputs(smith));
+            result.add("smithReopened", smithInputs(new SmithingMenu(4, player.getInventory(), access)));
+            JsonArray stoneFacts = new JsonArray();
+            stoneFacts.add(itemAndCount(stone.getSlot(1).getItem()));
+            stone.clicked(1, 0, ContainerInput.PICKUP, player);
+            stoneFacts.add(itemAndCount(stone.getCarried()));
+            stoneFacts.add(itemAndCount(stone.getSlot(1).getItem()));
+            stone.setCarried(ItemStack.EMPTY);
+            stone.clicked(1, 0, ContainerInput.PICKUP, player);
+            stoneFacts.add(itemAndCount(stone.getCarried()));
+            stoneFacts.add(itemAndCount(stone.getSlot(1).getItem()));
+            stone.getSlot(0).set(ItemStack.EMPTY);
+            stone.getSlot(0).set(new ItemStack(Items.STONE, 2));
+            boolean foundDiamond = false;
+            for (int i = 0; i < stone.getNumberOfVisibleRecipes(); i++) {
+                stone.clickMenuButton(player, i);
+                if (stone.getSlot(1).getItem().is(Items.DIAMOND)) {
+                    foundDiamond = true;
+                    break;
+                }
+            }
+            stoneFacts.add(foundDiamond);
+            result.add("stone", stoneFacts);
         }
         return result;
     }
 
+    private static JsonArray smithInputs(SmithingMenu menu) {
+        JsonArray slots = new JsonArray();
+        for (int i = 0; i < 3; i++) {
+            slots.add(menu.getSlot(i).mayPlace(new ItemStack(Items.DIRT)));
+        }
+        return slots;
+    }
     private MenuOracle() {
     }
 

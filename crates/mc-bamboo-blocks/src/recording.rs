@@ -1090,7 +1090,10 @@ fn hash_effect(effect: &Effect) -> u64 {
             position.z.to_bits().hash(&mut hasher);
             radius.to_bits().hash(&mut hasher);
         }
-        Effect::CrafterCrafted { recipe, position } => {
+        Effect::CrafterCrafted {
+            ref recipe,
+            position,
+        } => {
             recipe.hash(&mut hasher);
             position.x.to_bits().hash(&mut hasher);
             position.y.to_bits().hash(&mut hasher);
@@ -1408,6 +1411,9 @@ pub fn entity_facts(entity: &dyn BlockEntity) -> u64 {
 }
 
 impl LevelSideState for Recording<'_> {
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
+        self.level.recipes()
+    }
     fn game_event_listeners(&self) -> Option<&crate::game_event::registry::GameEventListeners> {
         self.level.game_event_listeners()
     }

@@ -121,6 +121,8 @@ pub struct RecipeDisplays {
     ///
     /// The body of `ClientboundUpdateRecipesPacket`.
     update_recipes: Vec<u8>,
+    pub(crate) properties: [Vec<i32>; 9],
+    pub(crate) stone_inputs: Vec<i32>,
 }
 
 impl RecipeDisplays {
@@ -170,11 +172,13 @@ impl RecipeDisplays {
             }
             by_recipe.push(start..entries.len() as u32);
         }
-        let update_recipes = update_recipes_body(manager);
+        let (update_recipes, properties, stone_inputs) = update_recipes_body(manager);
         Self {
             entries,
             by_recipe,
             update_recipes,
+            properties,
+            stone_inputs,
         }
     }
 
@@ -546,7 +550,7 @@ fn property_ingredients<'a>(recipe: &Recipe<'a>) -> [Option<Ingredient<'a>>; 9] 
 /// `ClientboundUpdateRecipesPacket.STREAM_CODEC`: the property set map, then the
 /// stonecutter list (`SingleInputSet.noRecipeCodec`: ingredient plus result display).
 /// Official skips non-special recipes that cannot be placed.
-fn update_recipes_body(manager: &RecipeManager) -> Vec<u8> {
+fn update_recipes_body(manager: &RecipeManager) -> (Vec<u8>, [Vec<i32>; 9], Vec<i32>) {
     let mut sets: [Vec<i32>; 9] = Default::default();
     let mut stonecutter = Vec::new();
     for recipe in manager.all() {
@@ -564,21 +568,25 @@ fn update_recipes_body(manager: &RecipeManager) -> Vec<u8> {
     }
     let mut out = Vec::new();
     write_varint(&mut out, PROPERTY_SETS.len() as i32);
-    for (key, mut items) in PROPERTY_SETS.into_iter().zip(sets) {
+    for (key, items) in PROPERTY_SETS.into_iter().zip(&mut sets) {
         items.sort_unstable();
         items.dedup();
         write_string(&mut out, key);
         write_varint(&mut out, items.len() as i32);
-        for item in items {
+        for &item in items.iter() {
             write_varint(&mut out, item);
         }
     }
     write_varint(&mut out, stonecutter.len() as i32);
+    let mut stone_inputs = Vec::new();
     for (ingredient, result) in stonecutter {
+        stone_inputs.extend_from_slice(ingredient.items);
         write_holder_set(&mut out, &ingredient);
         result_slot(&mut out, result);
     }
-    out
+    stone_inputs.sort_unstable();
+    stone_inputs.dedup();
+    (out, sets, stone_inputs)
 }
 
 /// 一个配方 `display()` 的条数，官方 `listDisplaysForRecipe` 给出的条目数。

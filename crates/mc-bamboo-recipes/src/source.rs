@@ -7,19 +7,57 @@ use std::{fmt, sync::Arc};
 /// 查询配方及其派生显示时使用同一代。
 /// A handle to the matching and display tables of one generation.
 #[derive(Clone, Default)]
-pub struct RecipeSource(Option<Arc<RecipeRegistry>>);
+pub struct RecipeSource {
+    registry: Option<Arc<RecipeRegistry>>,
+    brewing_tag: Option<Arc<[i32]>>,
+}
+
+fn core_brewing_tag() -> &'static [i32] {
+    use mc_bamboo_data::tags::{TAG_GROUPS, item_tags};
+    TAG_GROUPS[item_tags::GROUP].tags[item_tags::BREWING_POTION_INPUTS.index].ids
+}
 
 impl RecipeSource {
     /// 绑定到一代编译好的配方。
     /// Use a compiled recipe generation.
     pub fn new(registry: Arc<RecipeRegistry>) -> Self {
-        Self(Some(registry))
+        Self {
+            registry: Some(registry),
+            ..Self::CORE
+        }
     }
+
+    /// 与本世界药水槽位判定相关的标签。
+    /// Bind the item tags used to accept brewing inputs in this world.
+    pub fn with_tags(mut self, tags: &mc_bamboo_data::tag_snapshot::TagSnapshot) -> Self {
+        if !tags.core_group("minecraft:item") {
+            let bound = tags
+                .find("minecraft:item", "minecraft:brewing_potion_inputs")
+                .unwrap_or_default();
+            if bound != core_brewing_tag() {
+                self.brewing_tag = Some(bound.into());
+            }
+        }
+        self
+    }
+
+    /// 无自定义配方或药水槽位标签。
+    /// Core recipe and brewing input bindings.
+    pub fn is_core(&self) -> bool {
+        self.registry.is_none() && self.brewing_tag.is_none()
+    }
+
+    /// 内置配方和标签的固定句柄。
+    /// The fixed core recipe and tag handle.
+    pub const CORE: Self = Self {
+        registry: None,
+        brewing_tag: None,
+    };
 
     /// 本代的配方索引。
     /// The recipe indices in this generation.
     pub fn manager(&self) -> &RecipeManager<'_> {
-        match &self.0 {
+        match &self.registry {
             Some(r) => r.manager(),
             None => RecipeManager::global(),
         }
@@ -28,7 +66,7 @@ impl RecipeSource {
     /// 本代的客户端显示与同步数据。
     /// Client displays and synchronization data for this generation.
     pub fn displays(&self) -> &RecipeDisplays {
-        match &self.0 {
+        match &self.registry {
             Some(r) => r.displays(),
             None => RecipeDisplays::global(),
         }
@@ -37,7 +75,10 @@ impl RecipeSource {
 
 impl PartialEq for RecipeSource {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
+        if self.brewing_tag != other.brewing_tag {
+            return false;
+        }
+        match (&self.registry, &other.registry) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -48,7 +89,7 @@ impl PartialEq for RecipeSource {
 impl fmt::Debug for RecipeSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("RecipeSource")
-            .field(&self.0.as_ref().map(Arc::as_ptr))
+            .field(&self.registry.as_ref().map(Arc::as_ptr))
             .finish()
     }
 }
@@ -94,7 +135,7 @@ impl RecipeSource {
     /// 按名字取得能跨代持有的定义。
     /// Resolve a name to a definition that can outlive a reload.
     pub fn by_key(&self, name: &str) -> Option<RecipeHandle> {
-        Some(RecipeHandle(match &self.0 {
+        Some(RecipeHandle(match &self.registry {
             None => StoredRecipe::Core(RecipeManager::global().recipe(name)?),
             Some(r) => StoredRecipe::Loaded(r.clone(), r.manager().index(name)?),
         }))
@@ -108,7 +149,7 @@ impl RecipeSource {
         input: &I,
         hint: Option<&RecipeHandle>,
     ) -> Option<RecipeHandle> {
-        match &self.0 {
+        match &self.registry {
             None => {
                 let manager = RecipeManager::global();
                 let hint = hint.and_then(|h| match &h.0 {
@@ -139,7 +180,7 @@ impl RecipeSource {
     /// 指定输入下的切石配方。打开的菜单持有上次选择时的列表。
     /// Stonecutting recipes for an input. Open menus retain their last input selection.
     pub fn stonecutting(&self, item: i32) -> Vec<RecipeHandle> {
-        match &self.0 {
+        match &self.registry {
             None => crate::stonecutter_recipes(item)
                 .map(|r| RecipeHandle(StoredRecipe::Core(r)))
                 .collect(),
@@ -159,6 +200,82 @@ impl RecipeSource {
                     }
                 })
                 .collect(),
+        }
+    }
+}
+
+/// 工作站检验的物品属性集，编号为派生表中的槽位。
+/// The ingredient property sets checked by workstation slots.
+#[derive(Clone, Copy)]
+pub enum RecipeProperty {
+    SmithingAddition,
+    SmithingBase,
+    SmithingTemplate,
+    Furnace,
+    BlastFurnace,
+    Smoker,
+    Campfire,
+    BrewingInput,
+    BrewingReagent,
+    Stonecutter,
+}
+
+impl RecipeSource {
+    /// 与本代发给客户端的对应属性集使用相同成员。
+    /// Test membership in the corresponding property set sent to clients.
+    pub fn accepts(&self, property: RecipeProperty, item: i32) -> bool {
+        use RecipeProperty::*;
+        use mc_bamboo_data::CookingKind;
+        if let Some(registry) = &self.registry {
+            let displays = registry.displays();
+            let items = match property {
+                Stonecutter => &displays.stone_inputs,
+                _ => &displays.properties[property as usize],
+            };
+            return items.binary_search(&item).is_ok();
+        }
+        match property {
+            SmithingAddition => crate::is_smithing_addition(item),
+            SmithingBase => crate::is_smithing_base(item),
+            SmithingTemplate => crate::is_smithing_template(item),
+            Furnace => crate::is_cooking_input(CookingKind::Smelting, item),
+            BlastFurnace => crate::is_cooking_input(CookingKind::Blasting, item),
+            Smoker => crate::is_cooking_input(CookingKind::Smoking, item),
+            Campfire => crate::is_cooking_input(CookingKind::Campfire, item),
+            BrewingInput => crate::brewing_inputs().binary_search(&item).is_ok(),
+            BrewingReagent => crate::is_brewing_reagent(item),
+            Stonecutter => crate::accepts_stonecutter_input(item),
+        }
+    }
+
+    /// 酿造输入也接受 brewing_potion_inputs 里的物品。
+    /// Brewing input slots also accept members of brewing_potion_inputs.
+    pub fn brewing_input(&self, item: i32) -> bool {
+        if self.accepts(RecipeProperty::BrewingInput, item) {
+            return true;
+        }
+        self.brewing_tag_contains(item)
+    }
+
+    /// brewing_potion_inputs 的成员随世界的标签换代。
+    /// The brewing_potion_inputs tag follows the world's current bindings.
+    pub fn brewing_tag_contains(&self, item: i32) -> bool {
+        let members = self
+            .brewing_tag
+            .as_deref()
+            .unwrap_or_else(|| core_brewing_tag());
+        members.contains(&item)
+    }
+}
+
+impl From<mc_bamboo_data::CookingKind> for RecipeProperty {
+    fn from(value: mc_bamboo_data::CookingKind) -> Self {
+        use mc_bamboo_data::CookingKind;
+        match value {
+            CookingKind::Smelting => Self::Furnace,
+            CookingKind::Blasting => Self::BlastFurnace,
+            CookingKind::Smoking => Self::Smoker,
+            CookingKind::Campfire => Self::Campfire,
         }
     }
 }

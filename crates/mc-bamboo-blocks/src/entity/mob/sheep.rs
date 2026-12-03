@@ -331,8 +331,14 @@ pub(crate) fn offspring_color(
     father: DyeColor,
     mother: DyeColor,
     random: &LegacyRandom,
+    recipes: &mc_bamboo_recipes::RecipeSource,
 ) -> DyeColor {
-    mixed_color(father, mother).unwrap_or_else(|| {
+    let mixed = if recipes.is_core() {
+        mixed_color(father, mother)
+    } else {
+        super::wolf::dye_from_recipes(recipes, father.id(), mother.id()).map(DyeColor::from_id)
+    };
+    mixed.unwrap_or_else(|| {
         if random.next_boolean() {
             father
         } else {
