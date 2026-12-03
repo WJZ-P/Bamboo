@@ -1,3 +1,6 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
@@ -22,8 +25,10 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket;
 import net.minecraft.network.protocol.configuration.ClientboundRegistryDataPacket;
 import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
+import net.minecraft.resources.FileToIdConverter;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.RegistryDataLoader.NetworkedRegistryData;
+import net.minecraft.resources.RegistryValidator;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.RegistryLayer;
@@ -94,6 +99,9 @@ class RegistryConfigurationOracle {
             System.out.printf("%s: %d recipes, %d advancements%n", selection,
                     managers.getRecipeManager().getRecipes().size(),
                     managers.getAdvancements().getAllAdvancements().size());
+            if (export) {
+                writeWorldCatalog(loaded, Path.of("world_registry_report.json"));
+            }
             var known = loaded.resources().listPacks().flatMap(p -> p.location().knownPackInfo().stream()).toList();
             var task = new SynchronizeRegistriesTask(known, loaded.layers());
             for (boolean exact : List.of(true, false)) {
@@ -120,6 +128,41 @@ class RegistryConfigurationOracle {
                 read(file, bytes, core, loaded.layers().getLayer(RegistryLayer.STATIC));
             }
         }
+    }
+
+    private static void writeWorldCatalog(Loaded loaded, Path output) throws Exception {
+        var catalog = new JsonArray();
+        var definitions = new ArrayList<>(RegistryDataLoader.WORLD_REGISTRIES);
+        definitions.addAll(RegistryDataLoader.DIMENSION_REGISTRIES);
+        for (var definition : definitions) {
+            var registry = loaded.layers().compositeAccess().lookupOrThrow(definition.key());
+            var table = new JsonObject();
+            table.addProperty("name", definition.key().identifier().toString());
+            String validator;
+            if (definition.validator() == RegistryValidator.NONE) {
+                validator = "None";
+            } else if (definition.validator() == RegistryValidator.NON_EMPTY) {
+                validator = "NonEmpty";
+            } else if (definition.key().equals(Registries.TIMELINE)) {
+                validator = "Timeline";
+            } else {
+                throw new IllegalStateException("unrecognised validator for " + definition.key());
+            }
+            table.addProperty("validator", validator);
+            var keys = new JsonArray();
+            registry.listElements().forEach(holder -> keys.add(holder.key().identifier().toString()));
+            table.add("keys", keys);
+            var files = new JsonObject();
+            var converter = FileToIdConverter.registry(definition.key());
+            for (var item : converter.listMatchingResources(loaded.resources()).entrySet()) {
+                try (var reader = item.getValue().openAsReader()) {
+                    files.addProperty(item.getKey().toString(), JsonParser.parseReader(reader).toString());
+                }
+            }
+            table.add("files", files);
+            catalog.add(table);
+        }
+        Files.writeString(output, catalog.toString());
     }
 
     private static void write(ByteArrayOutputStream stream, Packet<?> packet) {
