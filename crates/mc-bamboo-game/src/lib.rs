@@ -1261,7 +1261,13 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
             });
         }
     }
-    let measure_slots = equipment || line.contains("jukebox") || line.contains("_shelf ");
+    let measure_slots = equipment
+        || ["jukebox", "_shelf ", "chiseled_bookshelf", "decorated_pot"]
+            .iter()
+            .any(|name| line.contains(name));
+    if measure_slots {
+        region.game_event_listeners.observed = Some(Vec::new());
+    }
     if measure_slots {
         region
             .chunk_observers
@@ -1301,6 +1307,18 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
     if std::env::var_os("EXECUTE_ORACLE_TRACE").is_some() {
         eprintln!("rust feedback: {line} => {feedback:?}");
     }
+    let comparator = if measure_slots && !equipment {
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let pos = BlockPos::new(2, -60, 2);
+        Some(world.block_state(pos).analog_output_signal(
+            &world,
+            pos,
+            mc_bamboo_core::Direction::North,
+        ))
+    } else {
+        None
+    };
     let stone =
         |pos: BlockPos| i32::from(region.chunks.block(pos) == Some(mc_bamboo_data::blocks::STONE));
     let cow_pos =
@@ -1319,7 +1337,25 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
             &region,
             id,
             if measure_slots {
-                replay_slot_packets(&capture.0.lock().unwrap())
+                use std::fmt::Write;
+                let mut packets = replay_slot_packets(&capture.0.lock().unwrap());
+                for (event, pos, context) in region.game_event_listeners.observed.iter().flatten() {
+                    write!(
+                        packets,
+                        "event:{}/{:x}/{:x}/{:x}/{}/{};",
+                        event.name(),
+                        pos.x.to_bits(),
+                        pos.y.to_bits(),
+                        pos.z.to_bits(),
+                        u8::from(context.source_entity.is_some()),
+                        context.affected_state.map_or(-1, |s| s.0 as i32)
+                    )
+                    .unwrap();
+                }
+                if let Some(signal) = comparator {
+                    write!(packets, "comparator:{signal};").unwrap();
+                }
+                packets
             } else {
                 String::new()
             },

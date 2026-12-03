@@ -253,6 +253,7 @@ fn apply_jukebox(world: &mut World, pos: BlockPos) {
         on_jukebox_song_changed(world.block_state(pos), world, pos);
     } else if was_playing {
         world.set_jukebox_playing(pos, false);
+        block_event(world, pos, crate::game_event::GameEvent::JukeboxStopPlay);
         // `JukeboxSongPlayer.stop`：正在放才报 1011，然后 `onSongChanged`。
         // `JukeboxSongPlayer.stop`: 1011 only while a song is playing, then `onSongChanged`.
         world.level_event(1011, pos, 0);

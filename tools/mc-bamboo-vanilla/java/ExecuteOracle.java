@@ -24,6 +24,7 @@ import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
@@ -65,6 +66,7 @@ import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
@@ -1023,7 +1025,8 @@ public final class ExecuteOracle {
         List<String> feedback = new ArrayList<>();
         var level = (FakeLevel) scene.level;
         boolean equipment = command.contains("item replace entity") && (command.contains(" armor.") || command.contains(" saddle "));
-        level.measureSlots = equipment || line.contains("jukebox") || line.contains("_shelf ");
+        level.measureSlots = equipment || line.contains("jukebox") || line.contains("_shelf ") || line.contains("chiseled_bookshelf") || line.contains("decorated_pot");
+        level.measureComparator = level.measureSlots && !equipment;
         if (equipment) {
             for (Entity target : scene.tracked.subList(0, 3)) {
                 set(Entity.class, target, "firstTick", false);
@@ -1096,6 +1099,11 @@ public final class ExecuteOracle {
                 var be = level.getBlockEntity(level.shelfUpdate);
                 var packet = (net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket)be.getUpdatePacket();
                 all.append("shelf:").append(packet.getTag()).append(';');
+            }
+            all.append(level.slotEvents);
+            if (level.measureComparator) {
+                var pos = new BlockPos(2, -60, 2);
+                all.append("comparator:").append(level.getBlockState(pos).getAnalogOutputSignal(level,pos,Direction.NORTH)).append(';');
             }
         }
         int hash = 0x811c9dc5;
@@ -1221,6 +1229,7 @@ public final class ExecuteOracle {
             fake.blocks = blocks;
             fake.blockEntities = new Long2ObjectOpenHashMap<>();
             fake.itemPackets = new StringBuilder();
+            fake.slotEvents = new StringBuilder();
             fake.tracked = tracked;
             fake.nextId = 1;
             set(Level.class, level, "dimensionTypeRegistration", official.overworld);
@@ -1684,7 +1693,9 @@ public final class ExecuteOracle {
         Long2ObjectOpenHashMap<BlockState> blocks;
         Long2ObjectOpenHashMap<net.minecraft.world.level.block.entity.BlockEntity> blockEntities;
         StringBuilder itemPackets;
+        StringBuilder slotEvents;
         boolean measureSlots;
+        boolean measureComparator;
         BlockPos shelfUpdate;
         List<Entity> tracked;
         ServerScoreboard board;
@@ -1762,7 +1773,13 @@ public final class ExecuteOracle {
         public void blockEntityChanged(BlockPos pos) {}
 
         @Override
-        public void gameEvent(Holder<net.minecraft.world.level.gameevent.GameEvent> event, Vec3 pos, net.minecraft.world.level.gameevent.GameEvent.Context context) {}
+        public void gameEvent(Holder<net.minecraft.world.level.gameevent.GameEvent> event, Vec3 pos, net.minecraft.world.level.gameevent.GameEvent.Context context) {
+            if (measureSlots) slotEvents.append("event:").append(event.unwrapKey().orElseThrow().identifier().getPath())
+                    .append('/').append(Long.toHexString(Double.doubleToLongBits(pos.x)))
+                    .append('/').append(Long.toHexString(Double.doubleToLongBits(pos.y)))
+                    .append('/').append(Long.toHexString(Double.doubleToLongBits(pos.z)))
+                    .append('/').append(context.sourceEntity() == null ? 0 : 1).append('/').append(context.affectedState() == null ? -1 : Block.getId(context.affectedState())).append(';');
+        }
 
         @Override
         public void playSeededSound(Entity except, double x, double y, double z,

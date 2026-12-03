@@ -1339,6 +1339,14 @@ impl<'a> World<'a> {
         source: Vec3,
         context: crate::game_event::dispatch::EventContext,
     ) {
+        #[cfg(feature = "oracle-samples")]
+        if let Some(events) = self
+            .level
+            .game_event_listeners_mut()
+            .and_then(|table| table.observed.as_mut())
+        {
+            events.push((event, source, context));
+        }
         let deliveries = crate::game_event::dispatch::post(self, event, source, context);
         for delivery in deliveries {
             self.deliver_game_event(delivery);

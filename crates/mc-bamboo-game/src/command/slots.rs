@@ -626,13 +626,11 @@ fn set_mob_slot(mob: &mut Mob, id: i32, stack: ItemStack) -> bool {
     }
 }
 
-/// 方块容器的 `Container.setItem`（`RandomizableContainerBlockEntity` /
-/// `BaseContainerBlockEntity`）：先解包战利品表，放进去，截到上限，再 `setChanged`。
-/// 调用方先用 [`block_items`] 确认过这一格存在。
+/// 解包战利品表后按容器类型写入，并应用该方块的状态、比较器和同步副作用。
+/// 调用方先用 [`block_items`] 确认过槽位存在。
 ///
-/// A block container's `Container.setItem` (`RandomizableContainerBlockEntity` /
-/// `BaseContainerBlockEntity`): unpack the loot table, store, limit the count, then
-/// `setChanged`. The caller has checked the slot exists through [`block_items`].
+/// Unpack loot and invoke the block's slot setter, including state, comparator and tracker updates.
+/// The caller checked the slot through [`block_items`].
 pub(crate) fn set_block_slot(
     region: &mut Region,
     pos: BlockPos,
