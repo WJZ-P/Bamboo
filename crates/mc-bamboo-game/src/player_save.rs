@@ -118,6 +118,8 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
+    data.equipment.body.clone_from(&player.inventory.body);
+    data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);
     data.warden_spawn_tracker = mc_bamboo_storage::player_data::WardenSpawnTracker {
         ticks_since_last_warning: player.warden_spawn_tracker.ticks_since_last_warning,
@@ -284,6 +286,8 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     // `LivingEntity.readAdditionalSaveData`: `equipment`'s head, chest, legs and
     // feet sit in menu slots 5..8 and the offhand in 45.
     let worn = &data.equipment;
+    player.inventory.body.clone_from(&worn.body);
+    player.inventory.saddle.clone_from(&worn.saddle);
     for (menu, stack) in [
         (5, &worn.head),
         (6, &worn.chest),

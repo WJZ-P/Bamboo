@@ -990,7 +990,8 @@ public final class ExecuteOracle {
         // not leak into the next case.
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
-        Scene scene = new Scene(official, false);
+        Scene scene = new Scene(official, false, allocate(FakeLevel.class), allocate(FakeChunkCache.class),
+                line.contains("item replace") || line.contains("item modify"));
         if (line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
             var menu = new net.minecraft.world.inventory.InventoryMenu(player.getInventory(), true, player);
@@ -1186,6 +1187,11 @@ public final class ExecuteOracle {
 
         Scene(Official official, boolean forAdvancements, FakeLevel fake, FakeChunkCache chunkCache)
                 throws Exception {
+            this(official, forAdvancements, fake, chunkCache, false);
+        }
+
+        Scene(Official official, boolean forAdvancements, FakeLevel fake, FakeChunkCache chunkCache,
+                boolean itemCommands) throws Exception {
             level = fake;
             fake.blocks = blocks;
             fake.chests = new Long2ObjectOpenHashMap<>();
@@ -1229,7 +1235,7 @@ public final class ExecuteOracle {
             // 队伍、显示位和 Boss 栏命令会 `getPlayerList().broadcastAll`：给一个没有玩家的名单。
             // Team, display-slot and boss-bar commands call `getPlayerList().broadcastAll`:
             // give them an empty list.
-            var playerList = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            var playerList = allocate(ScenePlayerList.class);
             set(net.minecraft.server.players.PlayerList.class, playerList, "players",
                     new ArrayList<ServerPlayer>());
             official.server.setPlayerList(playerList);
@@ -1249,7 +1255,10 @@ public final class ExecuteOracle {
             set(net.minecraft.server.level.ServerChunkCache.class, fake.chunkSource, "chunkMap", chunkMap);
             set(ServerLevel.class, level, "chunkSource", fake.chunkSource);
 
-            ServerPlayer player = allocate(ServerPlayer.class);
+            var profile = new com.mojang.authlib.GameProfile(
+                    java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"), "Kitten");
+            ServerPlayer player = itemCommands ? new ServerPlayer(official.server, level, profile,
+                    net.minecraft.server.level.ClientInformation.createDefault()) : allocate(ServerPlayer.class);
             this.player = player;
             set(net.minecraft.server.level.ServerPlayer.class, player, "server", official.server);
             // `allocate(ServerPlayer)` 不跑构造函数；`/effect` 的
@@ -1367,6 +1376,20 @@ public final class ExecuteOracle {
                     LevelBasedPermissionSet.GAMEMASTER,
                     official.server,
                     player);
+        }
+    }
+
+    private static final class ScenePlayerList extends net.minecraft.server.dedicated.DedicatedPlayerList {
+        private ScenePlayerList() { super(null, null, null); }
+
+        @Override
+        public net.minecraft.stats.ServerStatsCounter getPlayerStats(net.minecraft.world.entity.player.Player player) {
+            return null;
+        }
+
+        @Override
+        public net.minecraft.server.PlayerAdvancements getPlayerAdvancements(ServerPlayer player) {
+            return null;
         }
     }
 
@@ -1488,6 +1511,11 @@ public final class ExecuteOracle {
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
+        }
+
+        @Override
+        public net.minecraft.world.level.GameType getDefaultGameType() {
+            return net.minecraft.world.level.GameType.CREATIVE;
         }
 
         @Override

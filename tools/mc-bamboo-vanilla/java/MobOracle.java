@@ -6517,6 +6517,18 @@ public final class MobOracle {
                 merge.equipment(new int[] {0, 0, 0, 0, 0}, new int[] {0, 0, 0, 0});
                 scenes.add(merge);
             }
+            for (int cursed : new int[] {-1, 41, 42}) {
+                int[] inventory = new int[43];
+                inventory[41] = BuiltInRegistries.ITEM.getId(Items.IRON_HORSE_ARMOR);
+                inventory[42] = BuiltInRegistries.ITEM.getId(Items.SADDLE);
+                Scene death = new Scene("player_death_body_saddle_" + cursed).ticks(4).life()
+                        .rules(false, false, true, true).inventory(inventory, new int[] {cursed})
+                        .death(1, "minecraft:generic_kill", Float.MAX_VALUE, -1);
+                ground(death, 4);
+                death.player(0.5, 64.0, 0.5, Items.AIR);
+                death.equipment(new int[] {0, 0, 0, 0, 0}, new int[] {0, 0, 0, 0});
+                scenes.add(death);
+            }
             // 死亡消息：/kill、/damage 若干类型、被牛以外的攻击者注入。
             for (String kind : new String[] {"generic_kill", "generic", "mob_attack",
                     "player_attack", "magic", "on_fire", "lava", "starve", "fall"}) {
@@ -28273,7 +28285,8 @@ public final class MobOracle {
         // 物品栏：前几格放给定物品，`vanishingSlots` 里的打上消失诅咒。
         var enchantments = official.registries.lookupOrThrow(Registries.ENCHANTMENT);
         for (int slot = 0; slot < scene.inventoryItems.length; slot++) {
-            ItemStack stack = new ItemStack(Item.byId(scene.inventoryItems[slot]), 1 + slot);
+            if (scene.inventoryItems[slot] == 0) continue;
+            ItemStack stack = new ItemStack(Item.byId(scene.inventoryItems[slot]), slot >= 36 ? 1 : 1 + slot);
             for (int cursed : scene.vanishingSlots) {
                 if (cursed == slot) {
                     stack.enchant(enchantments.getOrThrow(Enchantments.VANISHING_CURSE), 1);

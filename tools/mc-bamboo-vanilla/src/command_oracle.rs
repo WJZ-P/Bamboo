@@ -134,6 +134,11 @@ const TICK_COMMANDS: &[&str] = &[
 const ITEM_AND_DATA: &[&str] = &[
     "item replace entity @s hotbar.2 with diamond 3",
     "item replace entity @s container.40 with stone",
+    "item replace entity @s armor.body with iron_horse_armor ;; execute if items entity @s armor.body iron_horse_armor",
+    "item replace entity @s saddle with saddle ;; execute store result score #total result run clear @s saddle 0",
+    "item replace entity @s saddle with iron_horse_armor",
+    "item replace entity @s armor.body with saddle",
+    "item replace entity @s saddle with saddle ;; data get entity @s equipment.saddle.id",
     "item replace block 2 -60 2 container.0 with stone",
     "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.27 with stone",
     "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.26 with diamond 4",

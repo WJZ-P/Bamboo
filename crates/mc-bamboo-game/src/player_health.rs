@@ -208,26 +208,12 @@ impl PlayerHealth {
     }
 
     /// 官方 `Player.getArmorCoverPercentage()`：四格盔甲里非空的比例。
-    pub fn armor_cover(equipment: &[&ItemStack; 6]) -> f32 {
-        let filled = equipment[2..]
+    pub fn armor_cover(equipment: &[&ItemStack; 8]) -> f32 {
+        equipment[2..6]
             .iter()
             .filter(|stack| !stack.is_empty())
-            .count();
-        if equipment.len() < 6 {
-            0.0
-        } else {
-            filled as f32 / 4.0
-        }
-    }
-
-    /// 六个装备槽的护甲值、韧性，以及这一击（`kind`）的附魔减伤。
-    ///
-    /// Armour and toughness of the six slots plus the enchantment protection against `kind`.
-    pub fn armor_values(
-        equipment: &[&ItemStack; 6],
-        kind: mc_bamboo_blocks::entity::mob::DamageKind,
-    ) -> ArmorValues {
-        rules::armor_values(equipment, kind)
+            .count() as f32
+            / 4.0
     }
 
     /// 这一击走到冷却判定为止的结果，和 [`Self::hurt`] 同一组前置判据。盔甲和头盔扣耐久

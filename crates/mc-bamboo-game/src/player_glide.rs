@@ -193,10 +193,10 @@ fn damage_glider(region: &mut Region, id: PlayerId) {
     if player.game_mode == GameMode::Creative {
         return;
     }
-    let Some(slot) = player.inventory.equipment_index(equipment) else {
+    let menu_slot = player.inventory.equipment_index(equipment);
+    let Some(stack) = player.inventory.equipment_mut(equipment) else {
         return;
     };
-    let stack = &mut player.inventory.slots[slot];
     let before = damage_of(stack);
     let damaged = hurt_and_break(stack.clone(), 1, region.random.source());
     if damaged.matches(stack) {
@@ -211,7 +211,9 @@ fn damage_glider(region: &mut Region, id: PlayerId) {
     } else {
         damaged
     };
-    crate::player_weapon::sync_slots(region, id, [slot]);
+    if let Some(slot) = menu_slot {
+        crate::player_weapon::sync_slots(region, id, [slot]);
+    }
     if let Some((before, after)) = before.zip(after).filter(|(before, after)| before != after) {
         crate::advancement_triggers::record(
             region,

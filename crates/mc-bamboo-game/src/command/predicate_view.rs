@@ -303,14 +303,13 @@ fn player_entity_view_without_nbt(player: &Player) -> EntityView {
         Some(game_stack_to_loot(player.inventory.held(Hand::Main)));
     view.equipment[EquipmentSlot::Offhand.index()] =
         Some(game_stack_to_loot(player.inventory.held(Hand::Off)));
-    // 四格人形盔甲；玩家没有 `Body` / `Saddle` 槽，`Inventory::equipment` 对它们返回 None。
-    // The four humanoid armor slots; a player has no `Body` / `Saddle` slot and
-    // `Inventory::equipment` returns None for those.
     for (loot, wire) in [
         (EquipmentSlot::Feet, WireSlot::Feet),
         (EquipmentSlot::Legs, WireSlot::Legs),
         (EquipmentSlot::Chest, WireSlot::Chest),
         (EquipmentSlot::Head, WireSlot::Head),
+        (EquipmentSlot::Body, WireSlot::Body),
+        (EquipmentSlot::Saddle, WireSlot::Saddle),
     ] {
         view.equipment[loot.index()] = player.inventory.equipment(wire).map(game_stack_to_loot);
     }

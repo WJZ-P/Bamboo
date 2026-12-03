@@ -495,7 +495,12 @@ fn set_items(
         return Err(match known {
             Some(item) => fail_with(
                 "commands.item.target.failed.known_item",
-                [stack_display_name(item).into()],
+                [Component::text(format!(
+                    "{} {}",
+                    item.count,
+                    mc_bamboo_data::items::ITEMS[item.item as usize].name
+                ))
+                .into()],
             ),
             None => fail("commands.item.target.failed"),
         });
@@ -745,9 +750,7 @@ mod tests {
         let (messages, _) = scene.run("item replace entity @s armor.chest with diamond");
         assert_eq!(
             messages,
-            [
-                "commands.item.target.failed.known_item(chat.square_brackets(item.minecraft.diamond))"
-            ]
+            ["commands.item.target.failed.known_item(1 minecraft:diamond)"]
         );
         let (_, result) = scene.run("item replace entity @s armor.chest with diamond_chestplate");
         assert_eq!(result, Some(1));

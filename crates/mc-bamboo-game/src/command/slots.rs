@@ -20,7 +20,7 @@ use mc_bamboo_blocks::entity::{
     mob::{Mob, MobType, villager::VillagerInventory},
 };
 use mc_bamboo_command::ItemPredicateInput;
-use mc_bamboo_core::{BlockPos, Hand};
+use mc_bamboo_core::BlockPos;
 use mc_bamboo_loot::LootStack;
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_protocol::packet::play::EquipmentSlot as WireSlot;
@@ -217,25 +217,11 @@ fn player_items(region: &Region, id: crate::inbound::PlayerId) -> BTreeMap<i32, 
     for slot in 0..36 {
         out.insert(slot as i32, inv.slots[menu_slot(slot)].clone());
     }
-    out.insert(98, inv.held(Hand::Main).clone());
-    out.insert(99, inv.held(Hand::Off).clone());
-    for (id, wire) in [
-        (100, WireSlot::Feet),
-        (101, WireSlot::Legs),
-        (102, WireSlot::Chest),
-        (103, WireSlot::Head),
-    ] {
-        let stack = inv
-            .equipment(wire)
-            .cloned()
-            .unwrap_or_else(ItemStack::empty);
-        out.insert(id, stack);
+    for slot in crate::entity_sync::EQUIPMENT_SLOTS {
+        if let Some(stack) = inv.equipment(slot) {
+            out.insert(slot_id(slot), stack.clone());
+        }
     }
-    // 玩家没有 Body / Saddle 装备槽，但 `LivingEntity.getSlot` 仍返回一格空的。
-    // Players have no body/saddle equipment, but `LivingEntity.getSlot` still
-    // returns an empty slot for those ids.
-    out.insert(105, ItemStack::empty());
-    out.insert(106, ItemStack::empty());
     for (index, stack) in player.ender_chest.slots.iter().take(27).enumerate() {
         out.insert(200 + index as i32, stack.clone());
     }
@@ -521,10 +507,13 @@ fn set_player_slot(
             }
             match player.inventory.equipment_index(slot) {
                 Some(index) => index,
-                // 玩家身上没有身体 / 鞍的格子可放；放空等于没变。
-                // The player has nowhere to keep body or saddle items; an empty stack is
-                // no change.
-                None => return stack.is_empty(),
+                None => {
+                    let Some(worn) = player.inventory.equipment_mut(slot) else {
+                        return false;
+                    };
+                    *worn = stack;
+                    return true;
+                }
             }
         }
     };

@@ -47,6 +47,9 @@ const STATE_ID_MASK: i32 = 32767;
 pub(crate) struct Inventory {
     /// 下标是菜单槽位，`blocks-inventory.md` 8.1。
     pub(crate) slots: Vec<ItemStack>,
+    /// 无菜单格的两件装备。Equipment outside the player menu.
+    pub(crate) body: ItemStack,
+    pub(crate) saddle: ItemStack,
     /// 选中的快捷栏格，0 到 8。
     pub(crate) selected: u8,
     /// 每发一个 `container_set_slot` 加一。创造模式不发 `container_click`，所以客户端不会回传。
@@ -57,6 +60,8 @@ impl Default for Inventory {
     fn default() -> Self {
         Self {
             slots: vec![ItemStack::empty(); MENU_SLOTS],
+            body: ItemStack::empty(),
+            saddle: ItemStack::empty(),
             selected: 0,
             state_id: 0,
         }
@@ -64,8 +69,7 @@ impl Default for Inventory {
 }
 
 impl Inventory {
-    /// 装备在玩家菜单里的槽位。玩家没有 `Body` 和 `Saddle` 槽。
-    /// The equipment's player-menu slot. Players have no body or saddle slots.
+    /// 装备对应的菜单格。The menu slot for visible inventory equipment.
     pub(crate) fn equipment_index(&self, slot: EquipmentSlot) -> Option<usize> {
         Some(match slot {
             EquipmentSlot::MainHand => self.hand_slot(Hand::Main),
@@ -81,14 +85,24 @@ impl Inventory {
     /// 这个装备槽现在的物品。主手是快捷栏选中的那格。
     /// The item in the equipment slot. The main hand is the selected hotbar slot.
     pub(crate) fn equipment(&self, slot: EquipmentSlot) -> Option<&ItemStack> {
-        self.slots.get(self.equipment_index(slot)?)
+        match slot {
+            EquipmentSlot::Body => Some(&self.body),
+            EquipmentSlot::Saddle => Some(&self.saddle),
+            _ => self.slots.get(self.equipment_index(slot)?),
+        }
     }
 
     /// 这个装备槽的可变引用。
     /// Mutable access to the equipment slot.
     pub(crate) fn equipment_mut(&mut self, slot: EquipmentSlot) -> Option<&mut ItemStack> {
-        let index = self.equipment_index(slot)?;
-        self.slots.get_mut(index)
+        match slot {
+            EquipmentSlot::Body => Some(&mut self.body),
+            EquipmentSlot::Saddle => Some(&mut self.saddle),
+            _ => {
+                let index = self.equipment_index(slot)?;
+                self.slots.get_mut(index)
+            }
+        }
     }
 
     /// 这只手里的物品。
@@ -186,6 +200,7 @@ impl Inventory {
     fn contains(&self, stack: &ItemStack) -> bool {
         self.slots[ARMOR_START..]
             .iter()
+            .chain([&self.body, &self.saddle])
             .any(|candidate| !candidate.is_empty() && candidate.is_same_item_same_components(stack))
     }
 
@@ -734,6 +749,8 @@ pub fn receive_like_player(
     }
     let mut inventory = Inventory {
         slots: slots.to_vec(),
+        body: ItemStack::empty(),
+        saddle: ItemStack::empty(),
         selected,
         state_id: 0,
     };
@@ -790,12 +807,13 @@ pub(crate) fn clear_or_count(
             counting_only,
         );
     }
-    count += clear_slot(
+    for stack in [
         &mut inventory.slots[OFF_HAND],
-        predicate,
-        amount_to_remove - count,
-        counting_only,
-    );
+        &mut inventory.body,
+        &mut inventory.saddle,
+    ] {
+        count += clear_slot(stack, predicate, amount_to_remove - count, counting_only);
+    }
     // Bamboo 的 0 号是合成结果，输入格是 1 到 4，和官方的 craftSlots 对应。
     //
     // Slot 0 is the crafting result. Slots 1 through 4 are the inputs, matching official craftSlots.

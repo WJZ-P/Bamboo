@@ -40,15 +40,7 @@ const BLOCKS_PER_CHUNK: i32 = 16;
 /// 官方 `LivingEntity.DATA_HEALTH_ID` 的默认值是 1，玩家构造函数才设成 20。
 const DEFAULT_HEALTH_ON_PAIRING: f32 = 20.0;
 
-/// 玩家有的装备槽，按 ordinal 排序。
-pub(crate) const EQUIPMENT_SLOTS: [EquipmentSlot; 6] = [
-    EquipmentSlot::MainHand,
-    EquipmentSlot::OffHand,
-    EquipmentSlot::Feet,
-    EquipmentSlot::Legs,
-    EquipmentSlot::Chest,
-    EquipmentSlot::Head,
-];
+pub(crate) use mc_bamboo_blocks::entity::mob::equipment::SLOTS as EQUIPMENT_SLOTS;
 
 /// 上次发出去的装备。官方 `LivingEntity.equipmentHasChanged` 用 `ItemStack.matches` 比，
 /// 所以物品、数量和组件任何一样变了都要重发。

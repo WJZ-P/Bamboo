@@ -2005,7 +2005,10 @@ pub fn replay_player_life(
     // 物品栏按 Java 场景的下标：0.. 对应官方 Inventory.items，
     // 在 Bamboo 里就是快捷栏 36..。
     for (index, &item) in scene.inventory_items.iter().enumerate() {
-        let mut stack = ItemStack::new(item, 1 + index as i32);
+        if item == 0 {
+            continue;
+        }
+        let mut stack = ItemStack::new(item, if index >= 36 { 1 } else { 1 + index as i32 });
         if scene.vanishing_slots.contains(&(index as i32)) && !scene.break_vanishing {
             let mut bytes = Vec::new();
             write_varint(&mut bytes, 1);
@@ -2016,8 +2019,14 @@ pub fn replay_player_life(
                 bytes,
             ));
         }
-        if let Some(slot) = player.inventory.slots.get_mut(36 + index) {
-            *slot = stack;
+        let inv = &mut player.inventory;
+        match index {
+            0..36 => inv.slots[inventory::menu_slot(index)] = stack,
+            36..40 => inv.slots[8 - (index - 36)] = stack,
+            40 => inv.slots[45] = stack,
+            41 => inv.body = stack,
+            42 => inv.saddle = stack,
+            _ => {}
         }
     }
     player.random = mc_bamboo_blocks::entity::JavaRandom::new(
