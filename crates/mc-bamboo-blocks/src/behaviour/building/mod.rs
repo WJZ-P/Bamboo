@@ -6,6 +6,7 @@
 pub(crate) mod bed;
 mod carpet;
 mod door;
+pub(crate) use door::set_door_open;
 mod fence;
 mod fence_gate;
 mod glazed_terracotta;

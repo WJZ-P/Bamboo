@@ -53,6 +53,48 @@ fn play_sound(world: &mut World, pos: BlockPos, block: &Block, open: bool, excep
     }
 }
 
+/// `DoorBlock.setOpen(entity, level, state, pos, open)`：生物开关门（村民的
+/// `InteractWithDoor`）。不是门、或者已经是目标状态就什么都不做；否则 `setBlock(10)`、
+/// 放开 / 关门声（发声的是生物，不排除谁）、发 `BLOCK_OPEN` / `BLOCK_CLOSE` 游戏事件。
+///
+/// `DoorBlock.setOpen(entity, level, state, pos, open)`: a mob opening or closing a door
+/// (the villager's `InteractWithDoor`). Nothing happens for a non-door or a door already in
+/// that state; otherwise `setBlock(10)`, the open / close sound (from a mob, nobody excluded)
+/// and the `BLOCK_OPEN` / `BLOCK_CLOSE` game event.
+pub(crate) fn set_door_open(
+    world: &mut World,
+    pos: BlockPos,
+    open: bool,
+    source: crate::entity::EntityUid,
+) {
+    let state = world.block_state(pos);
+    if !state.is_a(BlockAncestor::DoorBlock) || state.get(OPEN) == open {
+        return;
+    }
+    world.set_block(
+        pos,
+        state.with(OPEN, open),
+        UPDATE_CLIENTS | UPDATE_IMMEDIATE,
+    );
+    play_sound(world, pos, state.block(), open, false);
+    let event = if open {
+        crate::game_event::GameEvent::BlockOpen
+    } else {
+        crate::game_event::GameEvent::BlockClose
+    };
+    let context = crate::game_event::dispatch::EventContext {
+        affected_state: None,
+        sneaking: false,
+        dampens_vibrations: false,
+        spectator: false,
+        source_player: None,
+        source_entity: Some(source),
+        projectile_owner: None,
+        dying: None,
+    };
+    world.game_event(event, crate::world::block_center_public(pos), context);
+}
+
 /// `getHinge`：先贴着另一扇门，再贴着实心方块，都一样时看点在门的哪一边。
 fn hinge(ctx: &PlaceContext, world: &World) -> DoorHingeSide {
     let pos = ctx.clicked_pos();

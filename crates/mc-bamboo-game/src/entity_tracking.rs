@@ -3350,7 +3350,9 @@ fn event_packet(
             event: 18,
         })),
         // 驯服事件不是网络包；在 `send_mob_events` 里按 UUID 触发进度。
-        MobEvent::Tamed { .. } | MobEvent::CuredZombieVillager { .. } => EventPacket::Nothing,
+        MobEvent::Tamed { .. }
+        | MobEvent::CuredZombieVillager { .. }
+        | MobEvent::MerchantOffersChanged { .. } => EventPacket::Nothing,
         MobEvent::EntityEvent { event } => EventPacket::Tracking(packet_body(&EntityEvent {
             entity_id: id,
             event: *event,
@@ -3500,6 +3502,15 @@ fn send_mob_events(
                         }),
                     );
                 }
+                continue;
+            }
+            if let mc_bamboo_blocks::entity::mob::MobEvent::MerchantOffersChanged { player } = event
+            {
+                crate::merchant::refresh_trading_screen(
+                    region,
+                    crate::inbound::PlayerId(*player),
+                    *id,
+                );
                 continue;
             }
             if let mc_bamboo_blocks::entity::mob::MobEvent::Tamed { player } = event {
