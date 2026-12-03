@@ -38,7 +38,14 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
     let mut region = Region::new(2, 20, false);
     let mut global = Global::default();
     let config = mc_bamboo_datapack::PackConfig {
-        disabled: vec!["file/probe".into(), "file/probe.zip".into()],
+        disabled: [
+            "file/probe",
+            "file/probe.zip",
+            "file/broken",
+            "file/broken.zip",
+        ]
+        .map(String::from)
+        .into(),
         ..Default::default()
     };
     global.packs =
@@ -87,30 +94,29 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
     if !select(&mut stone, items::STONE_BRICKS) {
         return Err("missing stone bricks".into());
     }
-    let old = global.packs.data.id;
-    global.packs.request_reload(
-        Selection::Explicit(vec!["vanilla".into(), pack.into()]),
-        Bound::current(&region, id),
-    );
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while global.packs.data.id == old {
-        datapack::tick(&mut global, &mut region);
-        if !datapack::has_work(&global) && global.packs.data.id == old {
-            return Err("menu fixture failed to reload".into());
-        }
-        if Instant::now() >= deadline {
-            return Err("menu fixture reload timed out".into());
-        }
-        std::thread::yield_now();
+    let (connection, mut inbox) = crate::inbound::channel();
+    global.packs.connections = Some(inbox.publish_initial_tags(&global.packs.data.tag_frames));
+    if !select_packs(
+        &mut global,
+        &mut region,
+        id,
+        vec!["vanilla".into(), pack.into()],
+    )? {
+        return Err("menu fixture failed to reload".into());
     }
     region.links.flush();
     let bytes = std::mem::take(&mut *sink.0.lock().unwrap());
     let mut reader = Reader::new(&bytes);
     let mut packets = Vec::new();
+    let mut reload_payloads = Vec::new();
     while !reader.remaining().is_empty() {
         let len = reader.varint().map_err(|e| e.to_string())?;
-        let mut body = Reader::new(reader.bytes(len as usize).map_err(|e| e.to_string())?);
+        let bytes = reader.bytes(len as usize).map_err(|e| e.to_string())?;
+        let mut body = Reader::new(bytes);
         let packet = body.varint().map_err(|e| e.to_string())?;
+        if packet != packets::UPDATE_TAGS {
+            reload_payloads.push(hex(bytes));
+        }
         packets.push(match packet {
             packets::UPDATE_TAGS => "tags",
             packets::UPDATE_RECIPES => "recipes",
@@ -148,7 +154,11 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
     stone_facts.push(json!(select(&mut stone, items::DIAMOND)));
     let mut result = json!({"smithBefore":smith_before,"smithAfter":smith_after,"smithReopened":smith_inputs(&reopened),"stone":stone_facts,"initial":initial,"packets":packets,"afterReload":after_reload,"afterBroadcast":after_broadcast,
         "take":item(&station.carried),"next":item(&station.slots[0]),"inputs":[station.slots[1].count,station.slots[4].count]});
-    result["rewardRecipients"] = reward_recipients(&mut global, &mut region, id, sink)?;
+    result["reloadPayloads"] = json!(reload_payloads);
+    let (roster, craft, captures) = reward_recipients(&mut global, &mut region, id, sink)?;
+    result["rewardRecipients"] = roster;
+    result["craft"] = craft;
+    result["lifecycle"] = lifecycle(&mut global, &mut region, id, pack, &connection, &captures)?;
     Ok(result)
 }
 
@@ -157,7 +167,7 @@ fn reward_recipients(
     region: &mut Region,
     owner: PlayerId,
     sink: Capture,
-) -> Result<Value, String> {
+) -> Result<(Value, Value, Vec<Capture>), String> {
     let mut captures = vec![sink];
     for index in [2, 3] {
         let id = PlayerId(index);
@@ -187,25 +197,292 @@ fn reward_recipients(
         index,
     );
     region.links.flush();
+    let roster = packet_bytes(&captures, &[packets::SET_TITLES_ANIMATION])?;
+    let tree = region.global.data.advancements.clone();
+    let index = tree
+        .tree()
+        .index("probe:craft")
+        .ok_or("missing craft advancement")?;
+    let flush = |region: &mut Region| {
+        let player = region.players.get_mut(&owner).unwrap();
+        player
+            .advancements
+            .flush(tree.tree(), &mut region.links, owner);
+        region.links.flush();
+    };
+    flush(region);
+    packet_bytes(&captures, &[])?;
+    let pos = BlockPos::new(0, 64, 0);
+    if !region
+        .chunks
+        .set_block(pos, mc_bamboo_data::blocks::CRAFTING_TABLE)
+    {
+        return Err("could not place the crafting table".into());
+    }
+    let mut bench = Station::create(Kind::Crafting, 5, pos);
+    bench.in_world = true;
+    bench.open_recipes(region.global.data.recipe_source());
+    bench.set_by_player(1, ItemStack::new(items::DIRT, 1));
+    let result = item(&bench.slots[0]);
+    let mut menu = Menu::new(5, ContainerKind::Chest, Target::Single(pos), 0);
+    menu.station = Some(bench);
+    region.menus.insert(owner, menu);
+    crate::advancement_rewards::with_maps(global, region, false, |region, maps| {
+        crate::menu::on_click_with_maps(
+            region,
+            maps,
+            owner,
+            crate::menu::ClickPacket {
+                container_id: 5,
+                state_id: 0,
+                slot: 0,
+                button: 0,
+                input: ContainerInput::Pickup,
+                changed_slots: Default::default(),
+                carried: mc_bamboo_protocol::packet::play::HashedStack::Empty,
+            },
+        );
+    });
+    let player = &mut region.players.get_mut(&owner).unwrap();
+    let progress = player
+        .advancements
+        .progress
+        .get_mut(&index)
+        .ok_or("craft progress missing")?;
+    if !progress.is_done() {
+        return Err("craft did not award probe:craft".into());
+    }
+    let obtained = progress
+        .criteria
+        .get_mut("made")
+        .and_then(Option::as_mut)
+        .ok_or("criterion missing")?;
+    *obtained = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+        .unwrap()
+        .into();
+    flush(region);
+    let take = item(
+        &region.menus[&owner]
+            .station
+            .as_ref()
+            .ok_or("missing craft menu")?
+            .carried,
+    );
+    let packets = packet_bytes(
+        &captures,
+        &[
+            packets::RECIPE_BOOK_ADD,
+            packets::UPDATE_ADVANCEMENTS,
+            packets::SET_TITLES_ANIMATION,
+        ],
+    )?;
+    Ok((
+        roster,
+        json!({"result":result, "take":take, "done":true, "packets":packets}),
+        captures,
+    ))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(result, "{byte:02x}").expect("写入字符串");
+    }
+    result
+}
+
+fn packet_bytes(captures: &[Capture], ids: &[i32]) -> Result<Value, String> {
     let mut result = Vec::new();
-    for sink in captures {
-        let bytes = sink.0.lock().unwrap();
+    for capture in captures {
+        let bytes = std::mem::take(&mut *capture.0.lock().unwrap());
         let mut reader = Reader::new(&bytes);
         let mut packets = Vec::new();
         while !reader.remaining().is_empty() {
             let len = reader.varint().map_err(|e| e.to_string())?;
             let bytes = reader.bytes(len as usize).map_err(|e| e.to_string())?;
-            if Reader::new(bytes).varint().map_err(|e| e.to_string())?
-                == packets::SET_TITLES_ANIMATION
-            {
-                let mut hex = String::new();
-                for byte in bytes {
-                    write!(hex, "{byte:02x}").expect("写入字符串");
-                }
-                packets.push(hex);
+            if ids.contains(&Reader::new(bytes).varint().map_err(|e| e.to_string())?) {
+                packets.push(hex(bytes));
             }
         }
         result.push(packets);
     }
     Ok(json!(result))
+}
+
+fn select_packs(
+    global: &mut Global,
+    region: &mut Region,
+    owner: PlayerId,
+    selected: Vec<String>,
+) -> Result<bool, String> {
+    let before = global.packs.data.id;
+    global
+        .packs
+        .request_reload(Selection::Explicit(selected), Bound::current(region, owner));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while datapack::has_work(global) {
+        datapack::tick(global, region);
+        if Instant::now() >= deadline {
+            return Err("pack reload timed out".into());
+        }
+        std::thread::yield_now();
+    }
+    region.links.flush();
+    Ok(global.packs.data.id != before)
+}
+
+fn earth(bytes: &[u8]) -> Result<Value, String> {
+    fn read(bytes: &[u8]) -> Result<Value, mc_bamboo_protocol::codec::DecodeError> {
+        let mut r = Reader::new(bytes);
+        let mut result = Value::Null;
+        for _ in 0..r.varint()? {
+            let registry = r.string(32767)?;
+            for _ in 0..r.varint()? {
+                let name = r.string(32767)?;
+                let len = r.varint()?;
+                let collect = registry == "minecraft:item" && name == "probe:earth";
+                let mut ids = Vec::new();
+                for _ in 0..len {
+                    let id = r.varint()?;
+                    if collect {
+                        ids.push(id);
+                    }
+                }
+                if collect {
+                    result = json!(ids);
+                }
+            }
+        }
+        Ok(result)
+    }
+    read(bytes).map_err(|e| e.to_string())
+}
+
+fn sync_packets(frames: &[u8], configuration: bool) -> Result<Vec<Value>, String> {
+    let mut reader = Reader::new(frames);
+    let mut out = Vec::new();
+    while !reader.remaining().is_empty() {
+        let len = reader.varint().map_err(|e| e.to_string())?;
+        let bytes = reader.bytes(len as usize).map_err(|e| e.to_string())?;
+        let mut payload = Reader::new(bytes);
+        let id = payload.varint().map_err(|e| e.to_string())?;
+        if configuration || id == packets::UPDATE_TAGS {
+            out.push(earth(payload.remaining())?);
+        } else if matches!(
+            id,
+            packets::UPDATE_RECIPES | packets::RECIPE_BOOK_SETTINGS | packets::RECIPE_BOOK_ADD
+        ) {
+            out.push(hex(bytes).into());
+        }
+    }
+    Ok(out)
+}
+
+fn join(
+    region: &mut Region,
+    id: PlayerId,
+    sent: Arc<crate::NetworkTags>,
+) -> Result<Vec<Value>, String> {
+    let sink = Capture::default();
+    let mut book = crate::recipe_book::RecipeBook::default();
+    book.migrate(region.global.data.recipe_source());
+    let request = crate::inbound::JoinRequest {
+        id,
+        uuid: uuid::Uuid::from_u128(id.0 as u128),
+        name: format!("Join{}", id.0),
+        properties: vec![],
+        client: ClientInformation::default(),
+        configuration_tags: Some(sent),
+        transferred: false,
+        permission_level: 0,
+        is_op: false,
+        peer_ip: String::new(),
+        online_at_login: 0,
+        player_data: None,
+        player_advancements: None,
+        player_stats: None,
+        sink: Box::new(sink.clone()),
+        inbox: Default::default(),
+    };
+    region.add_player(
+        request,
+        crate::region::JoinSettings {
+            game_mode: GameMode::Survival,
+            difficulty_frames: &[],
+            spawn: Default::default(),
+            bed_exit: None,
+            hashed_seed: 0,
+            permission_level: 0,
+            is_op: false,
+            experience: Default::default(),
+            new_player: false,
+            recipe_book: book,
+        },
+    );
+    region.links.flush();
+    sync_packets(&sink.0.lock().unwrap(), false)
+}
+
+fn lifecycle(
+    global: &mut Global,
+    region: &mut Region,
+    owner: PlayerId,
+    pack: &str,
+    connection: &crate::inbound::InboundSender,
+    captures: &[Capture],
+) -> Result<Value, String> {
+    let mut switches = Vec::new();
+    let mut stale = None;
+    for install in [false, true] {
+        let mut selected = vec!["vanilla".into()];
+        if install {
+            stale = Some(connection.configuration_tags());
+            selected.push(pack.into());
+        }
+        if !select_packs(global, region, owner, selected)? {
+            return Err("could not change selection".into());
+        }
+        let sync = sync_packets(&std::mem::take(&mut *captures[0].0.lock().unwrap()), false)?;
+        let tree = global.packs.data.advancements.tree();
+        let index = tree.index("probe:craft");
+        let player = &region.players[&owner];
+        let done = index
+            .and_then(|i| player.advancements.progress.get(&i))
+            .is_some_and(|p| p.is_done());
+        switches.push(json!({"definition":index.is_some(),"done":done,"known":player.recipe_book.contains("probe:prize"),"sync":sync}));
+    }
+    let sent = connection.configuration_tags();
+    let mut joining = sync_packets(sent.configuration(), true)?;
+    joining.extend(join(region, PlayerId(4), sent)?);
+    let repaired = join(
+        region,
+        PlayerId(5),
+        stale.ok_or("missing old configuration")?,
+    )?;
+    if repaired != joining {
+        return Err("stale configuration was not repaired before recipes".into());
+    }
+    for capture in captures {
+        capture.0.lock().unwrap().clear();
+    }
+    let old = Arc::clone(&global.packs.data);
+    let broken = if pack.ends_with(".zip") {
+        "file/broken.zip"
+    } else {
+        "file/broken"
+    };
+    let changed = select_packs(
+        global,
+        region,
+        owner,
+        vec!["vanilla".into(), pack.into(), broken.into()],
+    )?;
+    let retained = !changed && Arc::ptr_eq(&old, &global.packs.data);
+    for capture in captures {
+        if !sync_packets(&capture.0.lock().unwrap(), false)?.is_empty() {
+            return Err("failed reload sent synchronization packets".into());
+        }
+    }
+    let failures = packet_bytes(captures, &[packets::SYSTEM_CHAT])?;
+    Ok(json!({"switches":switches,"join":joining,"failures":failures,"retained":retained}))
 }
