@@ -1064,7 +1064,7 @@ impl Region {
             self.links
                 .send_frames(id, &self.global.data.tag_frames.play);
         }
-        crate::recipe_book::send_update_recipes(&mut self.links, id);
+        crate::recipe_book::send_update_recipes(&mut self.links, id, &recipe_book.source);
         // 官方在能力包之后、传送之前发权限事件和命令树。
         //
         // Official sends the permission event and the command tree after abilities and before the teleport.

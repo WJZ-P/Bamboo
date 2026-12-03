@@ -15,7 +15,7 @@ use serde_json::Value;
 use super::DataGeneration;
 
 pub(crate) struct LoadedRecipes {
-    pub(super) registry: RecipeRegistry,
+    pub(super) registry: Arc<RecipeRegistry>,
     files: Vec<RecipeFile>,
 }
 
@@ -92,5 +92,17 @@ pub(super) fn build(
         return Ok(Some(Arc::clone(old)));
     }
     let registry = RecipeRegistry::load(&files, tags).map_err(io::Error::other)?;
-    Ok(Some(Arc::new(LoadedRecipes { registry, files })))
+    Ok(Some(Arc::new(LoadedRecipes {
+        registry: Arc::new(registry),
+        files,
+    })))
+}
+
+impl DataGeneration {
+    pub(crate) fn recipe_source(&self) -> mc_bamboo_recipes::RecipeSource {
+        self.recipes
+            .as_ref()
+            .map(|r| mc_bamboo_recipes::RecipeSource::new(Arc::clone(&r.registry)))
+            .unwrap_or_default()
+    }
 }

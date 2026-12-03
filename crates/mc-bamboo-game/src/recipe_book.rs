@@ -23,7 +23,7 @@ use mc_bamboo_protocol::packet::play::{
     RECIPE_FLAG_HIGHLIGHT, RECIPE_FLAG_NOTIFICATION, RecipeBookAdd, RecipeBookEntry,
     RecipeBookRemove, RecipeBookSettings, RecipeBookSettingsPacket, RecipeBookType, UpdateRecipes,
 };
-use mc_bamboo_recipes::{RecipeDisplays, RecipeManager};
+use mc_bamboo_recipes::{RecipeDisplays, RecipeManager, RecipeSource};
 
 use crate::{inbound::PlayerId, links::Links, region::Region};
 
@@ -114,6 +114,9 @@ impl RecipeSet {
 /// One player's recipe book.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RecipeBook {
+    pub(crate) source: RecipeSource,
+    missing_known: Vec<String>,
+    missing_highlight: Vec<String>,
     known: RecipeSet,
     highlight: RecipeSet,
     pub(crate) settings: RecipeBookSettings,
@@ -148,6 +151,7 @@ pub(crate) fn recipe(id: &str) -> Option<&'static Recipe<'static>> {
 /// 官方 `RecipeManager.getLearnableRecipes()`：全部非特殊配方。
 ///
 /// Official `RecipeManager.getLearnableRecipes()`: every non-special recipe.
+#[cfg(test)]
 pub(crate) fn learnable() -> impl Iterator<Item = &'static Recipe<'static>> {
     RecipeManager::global()
         .all()
@@ -155,16 +159,13 @@ pub(crate) fn learnable() -> impl Iterator<Item = &'static Recipe<'static>> {
         .filter(|recipe| !is_special(recipe))
 }
 
-fn index_of(recipe: &Recipe) -> Option<usize> {
-    RecipeManager::global().index_of(recipe)
-}
-
 impl RecipeBook {
     /// 官方 `ServerRecipeBook.contains`。
     ///
     /// Official `ServerRecipeBook.contains`.
     pub(crate) fn contains(&self, id: &str) -> bool {
-        RecipeManager::global()
+        self.source
+            .manager()
             .index(id)
             .is_some_and(|index| self.known.contains(index))
     }
@@ -193,10 +194,43 @@ impl RecipeBook {
     /// to decode drops the whole book (official `input.read` yields nothing). Ids missing
     /// from the recipe table are skipped.
     pub(crate) fn from_tag(tag: Option<&Tag>) -> Self {
-        Self::decode(tag).unwrap_or_default()
+        Self::read(tag, RecipeSource::default())
     }
 
-    fn decode(tag: Option<&Tag>) -> Option<Self> {
+    pub(crate) fn read(tag: Option<&Tag>, source: RecipeSource) -> Self {
+        let mut book = Self::decode(tag, source.manager()).unwrap_or_default();
+        book.source = source;
+        book
+    }
+
+    pub(crate) fn migrate(&mut self, source: RecipeSource) {
+        if self.source == source {
+            return;
+        }
+        let old = self.source.manager();
+        let new = source.manager();
+        let rebind = |set: &mut RecipeSet, missing: &mut Vec<String>| {
+            let mut next = RecipeSet::default();
+            let names = std::mem::take(missing);
+            for name in set
+                .iter()
+                .filter_map(|i| old.all().get(i).map(|r| r.id))
+                .chain(names.iter().map(String::as_str))
+            {
+                if let Some(i) = new.index(name) {
+                    next.insert(i);
+                } else {
+                    missing.push(name.to_owned());
+                }
+            }
+            *set = next;
+        };
+        rebind(&mut self.known, &mut self.missing_known);
+        rebind(&mut self.highlight, &mut self.missing_highlight);
+        self.source = source;
+    }
+
+    fn decode(tag: Option<&Tag>, manager: &RecipeManager) -> Option<Self> {
         let Some(Tag::Compound(entries)) = tag else {
             return None;
         };
@@ -206,7 +240,6 @@ impl RecipeBook {
                 .find(|(key, _)| key == name)
                 .map(|(_, value)| value)
         };
-        let manager = RecipeManager::global();
         let ids = |value: Option<&Tag>| -> Option<RecipeSet> {
             let Some(Tag::List(items)) = value else {
                 return None;
@@ -232,6 +265,7 @@ impl RecipeBook {
             known: ids(field("recipes"))?,
             highlight: ids(field("toBeDisplayed"))?,
             settings,
+            ..Default::default()
         })
     }
 
@@ -242,12 +276,13 @@ impl RecipeBook {
     /// the flags that are on first (`optionalFieldOf(..., false)` omits false), then the
     /// two lists.
     pub(crate) fn to_tag(&self) -> Tag {
-        let recipes = RecipeManager::global().all();
-        let list = |set: &RecipeSet| {
+        let recipes = self.source.manager().all();
+        let list = |set: &RecipeSet, missing: &[String]| {
             Tag::List(
                 set.iter()
                     .filter_map(|index| recipes.get(index))
                     .map(|recipe| Tag::String(recipe.id.to_owned()))
+                    .chain(missing.iter().cloned().map(Tag::String))
                     .collect(),
             )
         };
@@ -260,8 +295,11 @@ impl RecipeBook {
                 entries.push(((*filtering).to_owned(), Tag::Byte(1)));
             }
         }
-        entries.push(("recipes".to_owned(), list(&self.known)));
-        entries.push(("toBeDisplayed".to_owned(), list(&self.highlight)));
+        entries.push(("recipes".to_owned(), list(&self.known, &self.missing_known)));
+        entries.push((
+            "toBeDisplayed".to_owned(),
+            list(&self.highlight, &self.missing_highlight),
+        ));
         Tag::Compound(entries)
     }
 }
@@ -289,11 +327,11 @@ fn flag(value: Option<&Tag>) -> Option<bool> {
 /// `ClientboundUpdateRecipesPacket`，进服和重载后发。
 ///
 /// `ClientboundUpdateRecipesPacket`, sent on join and after a reload.
-pub(crate) fn send_update_recipes(links: &mut Links, id: PlayerId) {
+pub(crate) fn send_update_recipes(links: &mut Links, id: PlayerId, source: &RecipeSource) {
     links.send(
         id,
         &UpdateRecipes {
-            body: RecipeDisplays::global().update_recipes_body(),
+            body: source.displays().update_recipes_body(),
         },
     );
 }
@@ -301,8 +339,7 @@ pub(crate) fn send_update_recipes(links: &mut Links, id: PlayerId) {
 /// 显示 ID 和标志位换成编好的添加包条目。
 ///
 /// Display ids with flags turned into encoded add packet entries.
-fn add_entries(added: &[(u32, u8)]) -> Vec<RecipeBookEntry<'static>> {
-    let displays = RecipeDisplays::global();
+fn add_entries<'a>(displays: &'a RecipeDisplays, added: &[(u32, u8)]) -> Vec<RecipeBookEntry<'a>> {
     added
         .iter()
         .filter_map(|&(display, flags)| {
@@ -318,8 +355,8 @@ fn add_entries(added: &[(u32, u8)]) -> Vec<RecipeBookEntry<'static>> {
 ///
 /// The initial book's entries: every display entry of the known recipes, no toast, the
 /// highlight following the highlighted set.
-fn initial_entries(book: &RecipeBook) -> Vec<RecipeBookEntry<'static>> {
-    let displays = RecipeDisplays::global();
+fn initial_entries(book: &RecipeBook) -> Vec<RecipeBookEntry<'_>> {
+    let displays = book.source.displays();
     let entries: Vec<(u32, u8)> = book
         .known
         .iter()
@@ -332,7 +369,7 @@ fn initial_entries(book: &RecipeBook) -> Vec<RecipeBookEntry<'static>> {
             displays.ids_of(recipe).map(move |display| (display, flags))
         })
         .collect();
-    add_entries(&entries)
+    add_entries(displays, &entries)
 }
 
 /// `addRecipes` 循环里的一步：没学过的非特殊配方记成已知并高亮，它的显示条目（提示位按配方、
@@ -342,7 +379,7 @@ fn initial_entries(book: &RecipeBook) -> Vec<RecipeBookEntry<'static>> {
 /// highlighted and its display entries (toast per recipe, always highlighted) go into
 /// `added`. True when it was newly learned.
 fn learn(book: &mut RecipeBook, recipe: &Recipe, added: &mut Vec<(u32, u8)>) -> bool {
-    let Some(index) = index_of(recipe) else {
+    let Some(index) = book.source.manager().index_of(recipe) else {
         return false;
     };
     if book.known.contains(index) || is_special(recipe) {
@@ -357,7 +394,8 @@ fn learn(book: &mut RecipeBook, recipe: &Recipe, added: &mut Vec<(u32, u8)>) -> 
             0
         };
     added.extend(
-        RecipeDisplays::global()
+        book.source
+            .displays()
             .ids_of(index)
             .map(|display| (display, flags)),
     );
@@ -369,12 +407,13 @@ fn learn(book: &mut RecipeBook, recipe: &Recipe, added: &mut Vec<(u32, u8)>) -> 
 /// One step of the `removeRecipes` loop: a known recipe is forgotten (with its highlight)
 /// and its display ids go into `removed`.
 fn forget(book: &mut RecipeBook, recipe: &Recipe, removed: &mut Vec<i32>) {
-    if let Some(index) = index_of(recipe)
+    if let Some(index) = book.source.manager().index_of(recipe)
         && book.known.remove(index)
     {
         book.highlight.remove(index);
         removed.extend(
-            RecipeDisplays::global()
+            book.source
+                .displays()
                 .ids_of(index)
                 .map(|display| display as i32),
         );
@@ -430,7 +469,7 @@ pub(crate) fn add_recipes<'a>(
         region.links.send(
             id,
             &RecipeBookAdd {
-                entries: &add_entries(&added),
+                entries: &add_entries(region.global.data.recipe_source().displays(), &added),
                 replace: false,
             },
         );
@@ -466,9 +505,12 @@ pub(crate) fn remove_recipes<'a>(
 /// Official `ServerPlayer.awardRecipesByKey`: find each recipe by id and `addRecipes`;
 /// unknown ids are skipped.
 pub(crate) fn award_by_key(region: &mut Region, id: PlayerId, keys: &[String]) {
-    let recipes: Vec<&'static Recipe<'static>> =
-        keys.iter().filter_map(|key| recipe(key)).collect();
-    add_recipes(region, id, recipes);
+    let source = region.global.data.recipe_source();
+    add_recipes(
+        region,
+        id,
+        keys.iter().filter_map(|key| source.manager().recipe(key)),
+    );
 }
 
 /// 官方 `handleRecipeBookChangeSettingsPacket`。
@@ -491,10 +533,9 @@ pub(crate) fn on_change_settings(
 /// Official `handleRecipeBookSeenRecipePacket`: if the display id resolves, drop that
 /// recipe's highlight.
 pub(crate) fn on_seen_recipe(region: &mut Region, id: PlayerId, display: i32) {
-    let Some(entry) = RecipeDisplays::global().entry(display) else {
-        return;
-    };
-    if let Some(player) = region.players.get_mut(&id) {
+    if let Some(player) = region.players.get_mut(&id)
+        && let Some(entry) = player.recipe_book.source.displays().entry(display)
+    {
         player.recipe_book.highlight.remove(entry.recipe);
     }
 }
@@ -504,9 +545,11 @@ pub(crate) fn on_seen_recipe(region: &mut Region, id: PlayerId, display: i32) {
 /// The second half of official `PlayerList.reloadResources`: every player gets
 /// `update_recipes`, then the initial recipe book again.
 pub(crate) fn resend_after_reload(region: &mut Region) {
+    let source = region.global.data.recipe_source();
     let Region { players, links, .. } = region;
-    for (&id, player) in players.iter() {
-        send_update_recipes(links, id);
+    for (&id, player) in players.iter_mut() {
+        player.recipe_book.migrate(source.clone());
+        send_update_recipes(links, id, &source);
         send_initial(links, id, &player.recipe_book);
     }
 }
@@ -583,7 +626,7 @@ pub fn replay_recipe_book(scene: &RecipeBookScene) -> RecipeBookReplay {
     }
     if !added.is_empty() {
         replay.packets.push(body(&RecipeBookAdd {
-            entries: &add_entries(&added),
+            entries: &add_entries(book.source.displays(), &added),
             replace: false,
         }));
     }
@@ -615,6 +658,44 @@ pub fn replay_round_trip(tag: &Tag) -> Tag {
 mod tests {
     use super::*;
     use mc_bamboo_data::recipes::RECIPES;
+
+    #[test]
+    fn live_book_rebinds_keys_and_restores_missing_highlights() {
+        use mc_bamboo_recipes::{RecipeFile, RecipeRegistry};
+        let source = |names: &[&str]| {
+            let files: Vec<_> = names.iter().map(|id| RecipeFile {
+                id: (*id).to_owned(), pack: "probe".into(),
+                contents: br#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:diamond"}}"#.to_vec(),
+            }).collect();
+            RecipeSource::new(std::sync::Arc::new(
+                RecipeRegistry::load(&files, &Default::default()).unwrap(),
+            ))
+        };
+        let original = source(&["probe:a", "probe:b"]);
+        let replacement = source(&["probe:b", "probe:c"]);
+        let mut book = RecipeBook {
+            source: original.clone(),
+            ..Default::default()
+        };
+        book.known.insert(0);
+        book.known.insert(1);
+        book.highlight.insert(0);
+        book.settings.open[0] = true;
+        let initial = book.to_tag();
+        book.migrate(replacement.clone());
+        assert!(book.contains("probe:b"));
+        assert!(!book.contains("probe:c"));
+        assert_eq!(initial_entries(&book).len(), 1);
+        assert_eq!(initial_entries(&book)[0].flags, 0);
+        assert!(book.settings.open[0]);
+        let disk = book.to_tag();
+        let mut joined = RecipeBook::read(Some(&disk), replacement);
+        joined.migrate(original.clone());
+        assert!(!joined.contains("probe:a"));
+        book.migrate(original);
+        assert_eq!(book.to_tag(), initial);
+        assert_eq!(initial_entries(&book)[0].flags, RECIPE_FLAG_HIGHLIGHT);
+    }
 
     /// 官方 26.3 实测：`RecipeManager` 2042 个配方里可学的 1739 个，显示条目共 1746 个
     /// （`map_cloning` 一个配方 8 条）。

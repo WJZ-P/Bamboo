@@ -32,11 +32,21 @@ use crate::{
 /// 官方 `ResourceKeyArgument.getRecipe`：配方要存在且不是特殊配方。
 ///
 /// Official `ResourceKeyArgument.getRecipe`: the recipe must exist and not be special.
-fn recipes(parsed: &ParsedCommand) -> Result<Vec<&'static Recipe<'static>>, CommandFail> {
+fn recipes<'a>(
+    manager: &mc_bamboo_recipes::RecipeManager<'a>,
+    parsed: &ParsedCommand,
+) -> Result<Vec<&'a Recipe<'a>>, CommandFail> {
     let Some(id) = parsed.get("recipe").and_then(Value::as_str) else {
-        return Ok(recipe_book::learnable().collect());
+        return Ok(manager
+            .all()
+            .iter()
+            .filter(|r| !recipe_book::is_special(r))
+            .collect());
     };
-    match recipe_book::recipe(id).filter(|recipe| !recipe_book::is_special(recipe)) {
+    match manager
+        .recipe(id)
+        .filter(|recipe| !recipe_book::is_special(recipe))
+    {
         Some(recipe) => Ok(vec![recipe]),
         None => Err(fail_with(
             "recipe.notFound",
@@ -56,7 +66,8 @@ fn change(
         .and_then(Value::as_entity)
         .ok_or_else(|| fail("command.failed"))?;
     let targets = select::players(region, id, source::level(region, id), selector)?;
-    let recipes = recipes(parsed)?;
+    let source = region.global.data.recipe_source();
+    let recipes = recipes(source.manager(), parsed)?;
     let mut tracker = Tracker::new();
     for target in targets {
         let changed = if give {
