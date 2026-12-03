@@ -87,14 +87,19 @@ pub(crate) fn passengers(region: &Region, vehicle: EntityUid) -> Vec<EntityUid> 
     region
         .entities
         .public_at(vehicle)
-        .map(|public| match &public.kind {
-            KindPublic::Mob(mob) => mob.passengers.clone(),
-            KindPublic::Boat(boat) => boat.passengers.clone(),
-            KindPublic::Minecart(cart) => cart.passengers.clone(),
-            KindPublic::Cushion(cushion) => cushion.passengers.clone(),
-            _ => Vec::new(),
-        })
+        .map(|public| passenger_ids(&public.kind).to_vec())
         .unwrap_or_default()
+}
+
+/// 载具的实时乘客列表。 / The vehicle's current passenger list.
+pub(crate) fn passenger_ids(kind: &KindPublic) -> &[EntityUid] {
+    match kind {
+        KindPublic::Mob(mob) => &mob.passengers,
+        KindPublic::Boat(boat) => &boat.passengers,
+        KindPublic::Minecart(cart) => &cart.passengers,
+        KindPublic::Cushion(cushion) => &cushion.passengers,
+        _ => &[],
+    }
 }
 
 /// 玩家 → 载具的完整索引，由唯一的乘客名单反推。玩家侧的 `Riding.vehicle` 必须

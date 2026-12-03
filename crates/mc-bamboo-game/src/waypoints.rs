@@ -207,13 +207,46 @@ pub(crate) struct Beacon {
     /// In vanilla's `waypoints` set: transmit range above 0 and receive range
     /// above 0 too (vanilla `removePlayer` also untracks the player).
     pub(crate) transmitting: bool,
-    pub(crate) spectator: bool,
+    visibility: Visibility,
     /// 官方 `firstTick` 已经过去（`makeWaypointConnectionWith` 在第一刻之前一律不连）。
     ///
     /// Vanilla `firstTick` is over (`makeWaypointConnectionWith` refuses before
     /// the first tick).
     pub(crate) ready: bool,
     pub(crate) icon: Icon,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Visibility {
+    Normal,
+    Spectator,
+    Passengers(Arc<[i32]>),
+}
+
+impl Visibility {
+    fn for_mob(entities: &mc_bamboo_blocks::entity::EntityStore, passengers: &[i32]) -> Self {
+        if passengers.is_empty() {
+            return Self::Normal;
+        }
+        let mut pending = passengers.to_vec();
+        let mut visited = std::collections::BTreeSet::new();
+        let mut players = Vec::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if id < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+                players.push(id);
+            } else if let Some(public) = entities.public_at(id) {
+                pending.extend_from_slice(crate::riding::passenger_ids(&public.kind));
+            }
+        }
+        if players.is_empty() {
+            Self::Normal
+        } else {
+            Self::Passengers(players.into())
+        }
+    }
 }
 
 impl Beacon {
@@ -508,7 +541,11 @@ fn ignores(source: &Beacon, receiver: &Receiver) -> bool {
     if receiver.spectator {
         return false;
     }
-    if source.spectator {
+    if match &source.visibility {
+        Visibility::Normal => false,
+        Visibility::Spectator => true,
+        Visibility::Passengers(players) => players.contains(&receiver.id.0),
+    } {
         return true;
     }
     let range = source.transmit_range.min(receiver.receive_range);
@@ -752,7 +789,11 @@ fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool) -> Beacon {
         transmit_range,
         transmitting: (transmit_range > 0.0 && receive_range > 0.0)
             || player.waypoints.command_tracked,
-        spectator: player.game_mode == GameMode::Spectator,
+        visibility: if player.game_mode == GameMode::Spectator {
+            Visibility::Spectator
+        } else {
+            Visibility::Normal
+        },
         // 官方 `firstTick` 在实体第一次 tick 完才清；进服那一刻玩家段已经数过一次。
         // Vanilla clears `firstTick` after the entity's first tick; the join
         // tick's player segment has already counted one.
@@ -797,7 +838,7 @@ fn mob_beacon(
         position: row.public.position,
         transmit_range: mob.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE),
         transmitting: true,
-        spectator: false,
+        visibility: Visibility::for_mob(entities, &mob.passengers),
         ready: !row.state.first_tick,
         icon,
     })
@@ -1149,7 +1190,7 @@ mod tests {
             position: Vec3::new(x, y, z),
             transmit_range: 6.0e7,
             transmitting: true,
-            spectator: false,
+            visibility: Visibility::Normal,
             ready: true,
             icon: Icon::default(),
         }
@@ -1307,7 +1348,7 @@ mod tests {
         );
         // 发射方是旁观者：看不见；接收方是旁观者：谁都看得见，距离也不管。
         let spectating = Beacon {
-            spectator: true,
+            visibility: Visibility::Spectator,
             ..source.clone()
         };
         assert_eq!(step(None, Some(&spectating), &receiver), Step::Keep);
@@ -1320,6 +1361,18 @@ mod tests {
             Step::Track(_)
         ));
         assert!(matches!(step(None, Some(&short), &watcher), Step::Track(_)));
+        let vehicle = Beacon {
+            visibility: Visibility::Passengers(Arc::from([receiver.id.0])),
+            ..source.clone()
+        };
+        assert_eq!(
+            step(Some(&connection), Some(&vehicle), &receiver),
+            Step::Untrack
+        );
+        assert!(matches!(
+            step(None, Some(&vehicle), &watcher),
+            Step::Track(_)
+        ));
         // 别的维度、没就绪、走了：断开。
         let nether = Beacon {
             dim: DimId::Nether,
@@ -1341,6 +1394,31 @@ mod tests {
             ..receiver
         };
         assert_eq!(step(Some(&connection), Some(&source), &deaf), Step::Untrack);
+    }
+
+    #[test]
+    fn indirect_riders_are_hidden_from_their_living_vehicle() {
+        use mc_bamboo_blocks::entity::{Entity, EntityStore, mob::MobType};
+        let mut entities = EntityStore::new();
+        let mut carrier = Entity::by_mob_type(MobType::Cow, Vec3::default());
+        carrier.kind.mob_mut().unwrap().passengers.push(RECEIVER.0);
+        let middle = entities.spawn(carrier);
+        let hidden = Visibility::for_mob(&entities, &[middle]);
+        assert_eq!(hidden, Visibility::Passengers(Arc::from([RECEIVER.0])));
+        let source = Beacon {
+            visibility: hidden,
+            ..beacon(8.0, 64.0, 8.0)
+        };
+        let receiver = receiver_at(0.0, 0.0, 8);
+        assert_eq!(step(None, Some(&source), &receiver), Step::Keep);
+        let watcher = Receiver {
+            spectator: true,
+            ..receiver
+        };
+        assert!(matches!(
+            step(None, Some(&source), &watcher),
+            Step::Track(_)
+        ));
     }
 
     #[test]
@@ -1366,7 +1444,7 @@ mod tests {
         assert_eq!(classify(None, &source), Change::Loud);
         assert_eq!(classify(Some(&source), &source), Change::None);
         let spectating = Beacon {
-            spectator: true,
+            visibility: Visibility::Spectator,
             ..source.clone()
         };
         assert_eq!(classify(Some(&source), &spectating), Change::Quiet);
@@ -1398,7 +1476,7 @@ mod tests {
             vec![Report {
                 id,
                 beacon: Some(Beacon {
-                    spectator: true,
+                    visibility: Visibility::Spectator,
                     ..beacon(0.0, 0.0, 0.0)
                 }),
                 loud: false,
@@ -1407,7 +1485,11 @@ mod tests {
         );
         assert_eq!(board.stamp, 1);
         assert_eq!(board.entries[0].version, 1);
-        assert!(board.beacon(id).is_some_and(|beacon| beacon.spectator));
+        assert!(
+            board
+                .beacon(id)
+                .is_some_and(|beacon| beacon.visibility == Visibility::Spectator)
+        );
         board.remove(id, 12);
         assert_eq!(board.stamp, 2);
         assert!(board.beacon(id).is_none());
