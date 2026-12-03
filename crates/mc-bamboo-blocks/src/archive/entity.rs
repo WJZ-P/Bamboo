@@ -53,7 +53,7 @@ pub fn public_uuid(public: &crate::entity::EntityPublic) -> [u8; 16] {
         crate::entity::KindPublic::Mob(mob) => mob.uuid,
         crate::entity::KindPublic::Boat(boat) => boat
             .saved_uuid
-            .unwrap_or_else(|| entity_uuid(row.public.uid).to_be_bytes()),
+            .unwrap_or_else(|| entity_uuid(public.uid).to_be_bytes()),
         crate::entity::KindPublic::Arrow(arrow) => arrow.uuid,
         crate::entity::KindPublic::LlamaSpit(spit) => spit.uuid,
         crate::entity::KindPublic::ShulkerBullet(bullet) => bullet.uuid,
