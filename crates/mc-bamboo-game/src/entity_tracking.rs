@@ -398,6 +398,12 @@ impl TrackedEntity {
         // 总带着它，哪怕它是缺省值。
         // Every display load writes the interpolation start (index 8) with
         // `set(…, true)`, so the first `packDirty` always carries it, default or not.
+        if let KindData::Mob(mob) = &snapshot.data
+            && mob.mannequin.as_ref().is_some_and(|m| m.layers == 0)
+        {
+            pending_dirty.push(EntityData::ModelCustomisation(0));
+            pending_dirty.sort_by_key(EntityData::index);
+        }
         let last_decor = match snapshot.data {
             KindData::Decor(data) => {
                 if let Some(forced) = decor::forced_interpolation_start(data)
@@ -1841,6 +1847,26 @@ fn minecart_default_data(
 /// default. Only these cow indices can become non-default.
 fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType) -> EntityData {
     use mc_bamboo_data::entity_types as facts;
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Mannequin {
+        match index {
+            15 => {
+                return EntityData::MainHand(mc_bamboo_protocol::packet::play::HumanoidArm::Right);
+            }
+            16 => return EntityData::ModelCustomisation(0),
+            17 => {
+                return EntityData::MannequinProfile(Box::new(
+                    mc_bamboo_protocol::components::value::ResolvableProfile::empty(),
+                ));
+            }
+            18 => return EntityData::MannequinImmovable(false),
+            19 => {
+                return EntityData::MannequinDescription(Some(
+                    mc_bamboo_blocks::entity::mob::mannequin::Mannequin::label().clone(),
+                ));
+            }
+            _ => {}
+        }
+    }
     if kind == mc_bamboo_blocks::entity::mob::MobType::ArmorStand {
         use mc_bamboo_blocks::entity::mob::armor_stand as stand;
         let rot = |r: stand::Rotations| [r.x, r.y, r.z];
@@ -2607,6 +2633,10 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         out.push(EntityData::Pose(
             mc_bamboo_protocol::packet::play::Pose::Dying,
         ));
+    } else if let Some(mannequin) = &mob.mannequin {
+        if mannequin.pose != mc_bamboo_protocol::packet::play::Pose::Standing {
+            out.push(EntityData::Pose(mannequin.pose));
+        }
     } else if mob.sleeping_pos.is_some() {
         out.push(EntityData::Pose(
             mc_bamboo_protocol::packet::play::Pose::Sleeping,
@@ -2669,7 +2699,31 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
     }
     // 盔甲架不是 `Mob`：索引 15 起是客户端标志和姿势，没有 Mob 层的三个标志。
     // An armour stand is not a `Mob`: index 15 onward holds its flags and poses.
-    if mob.mob_type != mc_bamboo_blocks::entity::mob::MobType::ArmorStand {
+    if let Some(mannequin) = &mob.mannequin {
+        if mannequin.left_hand {
+            out.push(EntityData::MainHand(
+                mc_bamboo_protocol::packet::play::HumanoidArm::Left,
+            ));
+        }
+        if mannequin.layers != 0 {
+            out.push(EntityData::ModelCustomisation(mannequin.layers));
+        }
+        if mannequin.profile != mc_bamboo_protocol::components::value::ResolvableProfile::empty() {
+            out.push(EntityData::MannequinProfile(Box::new(
+                mannequin.profile.clone(),
+            )));
+        }
+        if mannequin.immovable {
+            out.push(EntityData::MannequinImmovable(true));
+        }
+        if mannequin.description.as_ref()
+            != Some(mc_bamboo_blocks::entity::mob::mannequin::Mannequin::label())
+        {
+            out.push(EntityData::MannequinDescription(
+                mannequin.description.clone(),
+            ));
+        }
+    } else if mob.mob_type != mc_bamboo_blocks::entity::mob::MobType::ArmorStand {
         let mut mob_flags = 0u8;
         if mob.no_ai {
             mob_flags |= 1;

@@ -283,7 +283,7 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
     // 这些 Mob 层和年龄 / 求爱键一概不写。
     // The armour stand is not a `Mob` / `AgeableMob`: its parent chain stops at
     // `LivingEntity`, so none of these Mob / age / love keys are written.
-    if mob.mob_type != MobType::ArmorStand {
+    if !matches!(mob.mob_type, MobType::ArmorStand | MobType::Mannequin) {
         // ---- Mob ----
         // `SulfurCube.canPickUpLoot()` = `!hasBodyItem()`，存档写的是覆写后的值。
         let can_pick_up_loot = if mob.mob_type == MobType::SulfurCube {
@@ -783,6 +783,9 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         // `ArmorStand.addAdditionalSaveData`：六个布尔、`DisabledSlots` 与 `Pose`。
         // `ArmorStand.addAdditionalSaveData`: the six booleans, `DisabledSlots` and `Pose`.
         mob.armor_stand.write_nbt(mob, &mut out);
+    }
+    if let Some(mannequin) = &mob.mannequin {
+        mannequin.write(&mut out)?;
     }
     for (key, value) in &mob.passthrough {
         out.retain(|(existing, _)| existing != key);
@@ -1323,6 +1326,14 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             let (width, height, eye) = mob.armor_stand.dimensions();
             me.dimensions = (width, height);
             mob.eye_height = eye;
+        }
+        if mob.mob_type == MobType::Mannequin {
+            let mannequin = super::mannequin::Mannequin::read(tag);
+            let (width, height, eye) = mannequin.dimensions();
+            mob.eye_height = eye;
+            me.dimensions = (width, height);
+            mob.no_ai = true;
+            mob.mannequin = Some(std::sync::Arc::new(mannequin));
         }
         mob.passthrough = match tag {
             Tag::Compound(entries) => entries

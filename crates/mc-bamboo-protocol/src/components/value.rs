@@ -981,6 +981,23 @@ pub struct ResolvableProfile {
 }
 
 impl ResolvableProfile {
+    /// 人偶缺省的空档案。 / The empty profile used by mannequins.
+    pub fn empty() -> Self {
+        Self {
+            profile: Err(PartialProfile {
+                name: None,
+                id: None,
+                properties: Vec::new(),
+            }),
+            skin_patch: SkinPatch {
+                body: None,
+                cape: None,
+                elytra: None,
+                slim: None,
+            },
+        }
+    }
+
     pub fn read(cursor: &mut Cursor<'_>) -> Result<Self, DecodeError> {
         let profile = cursor.either(
             |cursor| {
