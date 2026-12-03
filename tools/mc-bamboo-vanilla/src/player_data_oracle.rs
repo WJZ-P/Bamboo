@@ -312,6 +312,10 @@ fn run_cases(
         let gzip = decode_b64(official.gzip.as_deref().unwrap_or_default())?;
         let mut decoded =
             PlayerData::from_gzip(&gzip).map_err(|error| format!("{name}: {error}"))?;
+        report.check(
+            decoded.equipment == data.equipment,
+            format!("{name}: equipment from official file"),
+        );
         // 配方书经过游戏的读写，和真正进服再存档一样。
         // The recipe book goes through the game's reader and writer, as a real join and save
         // would.
@@ -1290,6 +1294,11 @@ fn player_cases() -> Vec<(String, PlayerData)> {
     empty.ender_items = Vec::new();
     cases.push(("player empty inventory".into(), empty));
 
+    let mut equipped = cases[0].1.clone();
+    equipped.equipment.body = ItemStack::new(mc_bamboo_data::items::IRON_HORSE_ARMOR, 1);
+    equipped.equipment.saddle = ItemStack::new(mc_bamboo_data::items::SADDLE, 1);
+    cases.push(("player body armor and saddle".into(), equipped));
+
     let mut full = cases[1].1.clone();
     full.inventory = (0..INVENTORY_SLOTS)
         .map(|slot| SlottedItem {
@@ -1860,6 +1869,14 @@ fn player_spec(data: &PlayerData) -> Value {
             "cooldown_ticks": data.warden_spawn_tracker.cooldown_ticks,
         },
     });
+    for (name, stack) in [
+        ("body", &data.equipment.body),
+        ("saddle", &data.equipment.saddle),
+    ] {
+        if !stack.is_empty() {
+            spec[name] = json!(stack.item);
+        }
+    }
     if let Some(previous) = data.previous_game_type {
         spec["previous_game_type"] = json!(previous);
     }

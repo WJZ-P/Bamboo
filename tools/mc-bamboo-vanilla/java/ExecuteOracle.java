@@ -24,6 +24,7 @@ import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
@@ -65,6 +66,7 @@ import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
@@ -320,6 +322,10 @@ public final class ExecuteOracle {
         // positioned over / summon
         "execute positioned over world_surface run setblock 4 -60 6 stone",
         "execute positioned over motion_blocking run setblock 4 -60 6 stone",
+        "execute summon minecraft:oak_boat if entity @s[type=oak_boat] run setblock 4 -60 6 stone",
+        "execute summon minecraft:chest_minecart at @s run setblock 4 -60 6 stone",
+        "execute summon minecraft:wither_skull if entity @s[type=wither_skull] run setblock 4 -60 6 stone",
+        "summon oak_boat 4 -60 6 {Passengers:[{id:'minecraft:cow',Passengers:[{id:'minecraft:sheep'}]}]} ;; execute as @e[type=sheep] on vehicle on vehicle if entity @s[type=oak_boat] run setblock 4 -60 6 stone",
         "execute summon minecraft:cow run setblock 4 -60 6 stone",
         "execute summon minecraft:pig at @s run setblock 4 -60 6 stone",
         "setblock 2 -58 2 stone strict ;; setblock 2 -57 2 water strict ;; execute positioned 2 500 2 positioned over ocean_floor if block ~ ~-1 ~ stone run setblock 4 -60 6 stone",
@@ -993,7 +999,8 @@ public final class ExecuteOracle {
         // not leak into the next case.
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
-        Scene scene = new Scene(official, false);
+        Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
+                line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
             var menu = new net.minecraft.world.inventory.InventoryMenu(player.getInventory(), true, player);
@@ -1019,7 +1026,19 @@ public final class ExecuteOracle {
             }
         }
         List<String> feedback = new ArrayList<>();
-        CommandSourceStack measured = source.withSource(new Recording(feedback));
+        var level = (FakeLevel) scene.level;
+        boolean equipment = command.contains("item replace entity") && (command.contains(" armor.") || command.contains(" saddle "));
+        level.measureSlots = equipment || line.contains("jukebox") || line.contains("_shelf ") || line.contains("chiseled_bookshelf") || line.contains("decorated_pot");
+        level.measureComparator = level.measureSlots && !equipment;
+        if (equipment) {
+            for (Entity target : scene.tracked.subList(0, 3)) {
+                set(Entity.class, target, "firstTick", false);
+                target.getRandom().setSeed(177L);
+            }
+        }
+        var recording = new Recording(feedback);
+        recording.fullComponent = command.equals("fetchprofile entity @s");
+        CommandSourceStack measured = source.withSource(recording);
         if (DEBUG) {
             // 官方 `Commands.performCommand` 只在这个开关下把异常原因发给来源；只用来查假世界缺什么，
             // 开着时反馈会多一行，对拍结果不作数。
@@ -1075,6 +1094,20 @@ public final class ExecuteOracle {
                         .append(',').append(e.showIcon() ? 1 : 0).append(';');
             }
             all.append('\n');
+        }
+        var level = (FakeLevel)scene.level;
+        if (level.measureSlots) {
+            all.append(level.itemPackets);
+            if (level.shelfUpdate != null) {
+                var be = level.getBlockEntity(level.shelfUpdate);
+                var packet = (net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket)be.getUpdatePacket();
+                all.append("shelf:").append(packet.getTag()).append(';');
+            }
+            all.append(level.slotEvents);
+            if (level.measureComparator) {
+                var pos = new BlockPos(2, -60, 2);
+                all.append("comparator:").append(level.getBlockState(pos).getAnalogOutputSignal(level,pos,Direction.NORTH)).append(';');
+            }
         }
         int hash = 0x811c9dc5;
         for (byte b : all.toString().getBytes(StandardCharsets.UTF_8)) {
@@ -1189,10 +1222,18 @@ public final class ExecuteOracle {
 
         Scene(Official official, boolean forAdvancements, FakeLevel fake, FakeChunkCache chunkCache)
                 throws Exception {
+            this(official, forAdvancements, fake, chunkCache, false);
+        }
+
+        Scene(Official official, boolean forAdvancements, FakeLevel fake, FakeChunkCache chunkCache,
+                boolean itemCommands) throws Exception {
             level = fake;
+            ((FakeServer)official.server).sequences = new net.minecraft.world.RandomSequences();
             fake.blocks = blocks;
-            fake.chests = new Long2ObjectOpenHashMap<>();
-            fake.tracked = tracked;
+            fake.blockEntities = new Long2ObjectOpenHashMap<>();
+            fake.itemPackets = new StringBuilder();
+            fake.slotEvents = new StringBuilder();
+            fake.initEntities(tracked);
             fake.nextId = 1;
             set(Level.class, level, "dimensionTypeRegistration", official.overworld);
             set(Level.class, level, "dimension", Level.OVERWORLD);
@@ -1232,7 +1273,7 @@ public final class ExecuteOracle {
             // 队伍、显示位和 Boss 栏命令会 `getPlayerList().broadcastAll`：给一个没有玩家的名单。
             // Team, display-slot and boss-bar commands call `getPlayerList().broadcastAll`:
             // give them an empty list.
-            var playerList = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            var playerList = allocate(ScenePlayerList.class);
             set(net.minecraft.server.players.PlayerList.class, playerList, "players",
                     new ArrayList<ServerPlayer>());
             official.server.setPlayerList(playerList);
@@ -1252,7 +1293,10 @@ public final class ExecuteOracle {
             set(net.minecraft.server.level.ServerChunkCache.class, fake.chunkSource, "chunkMap", chunkMap);
             set(ServerLevel.class, level, "chunkSource", fake.chunkSource);
 
-            ServerPlayer player = allocate(ServerPlayer.class);
+            var profile = new com.mojang.authlib.GameProfile(
+                    java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"), "Kitten");
+            ServerPlayer player = itemCommands ? new ServerPlayer(official.server, level, profile,
+                    net.minecraft.server.level.ClientInformation.createDefault()) : allocate(ServerPlayer.class);
             this.player = player;
             set(net.minecraft.server.level.ServerPlayer.class, player, "server", official.server);
             // `allocate(ServerPlayer)` 不跑构造函数；`/effect` 的
@@ -1355,12 +1399,12 @@ public final class ExecuteOracle {
                     (key, output) -> official.server.getRecipeManager()
                             .listDisplaysForRecipe(key, output)));
             level.players().add(player);
-            tracked.add(player);
+            level.addFreshEntity(player);
             for (int i = 0; i < 2; i++) {
                 Cow cow = new Cow(EntityTypes.COW, level);
                 cow.setId((1 << 24) + i);
                 cow.setPos(i == 0 ? 2.5 : 6.5, -60.0, i == 0 ? 2.5 : 6.5);
-                tracked.add(cow);
+                level.addFreshEntity(cow);
             }
             source = new CommandSourceStack(
                     CommandSource.NULL,
@@ -1370,6 +1414,20 @@ public final class ExecuteOracle {
                     LevelBasedPermissionSet.GAMEMASTER,
                     official.server,
                     player);
+        }
+    }
+
+    private static final class ScenePlayerList extends net.minecraft.server.dedicated.DedicatedPlayerList {
+        private ScenePlayerList() { super(null, null, null); }
+
+        @Override
+        public net.minecraft.stats.ServerStatsCounter getPlayerStats(net.minecraft.world.entity.player.Player player) {
+            return null;
+        }
+
+        @Override
+        public net.minecraft.server.PlayerAdvancements getPlayerAdvancements(ServerPlayer player) {
+            return null;
         }
     }
 
@@ -1388,6 +1446,7 @@ public final class ExecuteOracle {
 
     static final class Recording implements CommandSource {
         private final List<String> lines;
+        boolean fullComponent;
 
         Recording(List<String> lines) {
             this.lines = lines;
@@ -1395,7 +1454,7 @@ public final class ExecuteOracle {
 
         @Override
         public void sendSystemMessage(Component message) {
-            lines.add(decompose(message));
+            lines.add(fullComponent ? net.minecraft.network.chat.ComponentSerialization.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, message).getOrThrow().toString() : decompose(message));
         }
 
         @Override
@@ -1465,6 +1524,13 @@ public final class ExecuteOracle {
     }
 
     static final class FakeServer extends DedicatedServer {
+        net.minecraft.world.RandomSequences sequences;
+
+        @Override
+        public RandomSource getRandomSequence(net.minecraft.resources.Identifier key) {
+            return sequences.get(key, 0L);
+        }
+
         ReloadableServerResources managers;
         GameRules rules;
         ServerScoreboard sharedScoreboard;
@@ -1491,6 +1557,11 @@ public final class ExecuteOracle {
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
+        }
+
+        @Override
+        public net.minecraft.world.level.GameType getDefaultGameType() {
+            return net.minecraft.world.level.GameType.CREATIVE;
         }
 
         @Override
@@ -1612,9 +1683,23 @@ public final class ExecuteOracle {
         }
     }
 
+    static final class SlotLevel extends FakeLevel {
+        @Override
+        public void updateNeighbourForOutputSignal(BlockPos pos, net.minecraft.world.level.block.Block block) {}
+
+        @Override
+        public void updateNeighborsAt(BlockPos pos, net.minecraft.world.level.block.Block block) {}
+
+    }
+
     static class FakeLevel extends ServerLevel {
         Long2ObjectOpenHashMap<BlockState> blocks;
-        Long2ObjectOpenHashMap<net.minecraft.world.level.block.entity.ChestBlockEntity> chests;
+        Long2ObjectOpenHashMap<net.minecraft.world.level.block.entity.BlockEntity> blockEntities;
+        StringBuilder itemPackets;
+        StringBuilder slotEvents;
+        boolean measureSlots;
+        boolean measureComparator;
+        BlockPos shelfUpdate;
         List<Entity> tracked;
         ServerScoreboard board;
         net.minecraft.server.level.ServerChunkCache chunkSource;
@@ -1626,6 +1711,23 @@ public final class ExecuteOracle {
         // Unsafe 分配的实例不跑字段初始化器，第一次用到时再建。
         // Unsafe-allocated instances skip field initializers; build on first use.
         LevelData fixedLevelData;
+
+        void initEntities(List<Entity> entities) {
+            tracked = entities;
+            // 命令按实体管理器的真实 UUID 索引预检，再逐个加入载具和乘客。
+            // The command checks the actual UUID index before inserting each tree member.
+            var callbacks = new net.minecraft.world.level.entity.LevelCallback<Entity>() {
+                public void onCreated(Entity entity) { tracked.add(entity); }
+                public void onDestroyed(Entity entity) { tracked.remove(entity); }
+                public void onTickingStart(Entity entity) {}
+                public void onTickingEnd(Entity entity) {}
+                public void onTrackingStart(Entity entity) {}
+                public void onTrackingEnd(Entity entity) {}
+                public void onSectionChange(Entity entity) {}
+            };
+            set(ServerLevel.class, this, "entityManager",
+                    new net.minecraft.world.level.entity.PersistentEntitySectionManager<>(Entity.class, callbacks, null));
+        }
 
         FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -1673,12 +1775,50 @@ public final class ExecuteOracle {
 
         @Override
         public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos) {
-            // 槽位场景用空箱子，槽位访问仍由真实的 ChestBlockEntity 实现。
-            // The slot case uses an empty chest with the real ChestBlockEntity slot access.
             var state = getBlockState(pos);
-            return state.is(Blocks.CHEST)
-                ? chests.computeIfAbsent(pos.asLong(), key -> new net.minecraft.world.level.block.entity.ChestBlockEntity(pos, state))
-                : null;
+            if (!(state.getBlock() instanceof net.minecraft.world.level.block.EntityBlock block)) return null;
+            return blockEntities.computeIfAbsent(pos.asLong(), key -> {
+                var entity = block.newBlockEntity(pos, state);
+                if (entity != null) entity.setLevel(this);
+                return entity;
+            });
+        }
+
+        @Override
+        public void sendBlockUpdated(BlockPos pos, BlockState oldState, BlockState state, int flags) {
+            if (measureSlots && state.getBlock() instanceof net.minecraft.world.level.block.ShelfBlock) shelfUpdate = pos;
+        }
+
+        @Override
+        public void blockEntityChanged(BlockPos pos) {}
+
+        @Override
+        public void gameEvent(Holder<net.minecraft.world.level.gameevent.GameEvent> event, Vec3 pos, net.minecraft.world.level.gameevent.GameEvent.Context context) {
+            if (measureSlots) slotEvents.append("event:").append(event.unwrapKey().orElseThrow().identifier().getPath())
+                    .append('/').append(Long.toHexString(Double.doubleToLongBits(pos.x)))
+                    .append('/').append(Long.toHexString(Double.doubleToLongBits(pos.y)))
+                    .append('/').append(Long.toHexString(Double.doubleToLongBits(pos.z)))
+                    .append('/').append(context.sourceEntity() == null ? 0 : 1).append('/').append(context.affectedState() == null ? -1 : Block.getId(context.affectedState())).append(';');
+        }
+
+        @Override
+        public void playSeededSound(Entity except, double x, double y, double z,
+                Holder<net.minecraft.sounds.SoundEvent> sound, net.minecraft.sounds.SoundSource source,
+                float volume, float pitch, long seed) {
+            if (!measureSlots) return;
+            var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), registryAccess());
+            try {
+                var packet = new net.minecraft.network.protocol.game.ClientboundSoundPacket(sound,source,x,y,z,volume,pitch,seed);
+                net.minecraft.network.protocol.game.ClientboundSoundPacket.STREAM_CODEC.encode(buffer,packet);
+                itemPackets.append("sound:").append(io.netty.buffer.ByteBufUtil.hexDump(buffer)).append(';');
+            } finally {
+                buffer.release();
+            }
+        }
+
+        @Override
+        public void levelEvent(Entity source, int type, BlockPos pos, int data) {
+            if (measureSlots) itemPackets.append("level:").append(type).append('/').append(data).append(';');
         }
 
         @Override
@@ -1687,8 +1827,10 @@ public final class ExecuteOracle {
             // Official `Level.setBlock` returns false when the state does not change, which is
             // what makes `/setblock` report `commands.setblock.failed`.
             BlockState previous = blocks.put(pos.asLong(), state);
-            if (!state.is(Blocks.CHEST)) {
-                chests.remove(pos.asLong());
+            if (previous == null || previous.getBlock() != state.getBlock()) {
+                blockEntities.remove(pos.asLong());
+            } else if (blockEntities.containsKey(pos.asLong())) {
+                blockEntities.get(pos.asLong()).setBlockState(state);
             }
             return state != (previous == null ? flatLayer(pos.getY()) : previous);
         }
@@ -1759,11 +1901,6 @@ public final class ExecuteOracle {
             return true;
         }
 
-        // `execute summon` 走 `SummonCommand.createEntity`：假世界没有实体管理器、
-        // 随机源和维度类型，补齐这三处让召唤本身能跑完，从而对拍重定向逻辑。
-        // `execute summon` uses `SummonCommand.createEntity`: the fake world has no
-        // entity manager, random source or dimension type, so stub these three to let
-        // the spawn finish and compare the redirect behaviour.
         @Override
         public RandomSource getRandom() {
             return RandomSource.create();
@@ -1772,12 +1909,6 @@ public final class ExecuteOracle {
         @Override
         public DifficultyInstance getCurrentDifficultyAt(BlockPos pos) {
             return new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
-        }
-
-        @Override
-        public boolean tryAddFreshEntityWithPassengers(Entity entity) {
-            tracked.add(entity);
-            return true;
         }
 
         // `location_check` 的 `structures` 要 `level.structureManager()`；Unsafe 分配的

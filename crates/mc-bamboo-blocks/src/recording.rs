@@ -2504,6 +2504,13 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn dispenser_targets_in(&self, bounds: Aabb) -> Vec<EquipTarget> {
+        let targets = self.level.dispenser_targets_in(bounds);
+        self.read(None, K_TARGETS, targets.len());
+        self.uncacheable(Uncacheable::Entities);
+        targets
+    }
+
     fn set_dispenser_equipment(
         &mut self,
         entity_id: i32,

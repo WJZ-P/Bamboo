@@ -146,6 +146,12 @@ fn loot_command(
         Some(coords) => source::position(coords, command_source),
         None => command_source.position,
     };
+    let name = match request.source {
+        Source::Mine => region.chunks.block(source_position).and_then(|state| {
+            mc_bamboo_data::loot::block_loot_table(BlockState(state).block().name)
+        }),
+        _ => None,
+    };
     let stacks = evaluate(
         region,
         &global.random_sequences,
@@ -244,7 +250,6 @@ fn loot_command(
     // Official `CommandResponseTracker.dispatch`: exactly one delivered stack uses single
     // (that stack's count and name), anything else multiple (the delivered count); with a
     // table name both variants also carry it.
-    let name = parsed.get("loot_table").and_then(Value::as_str);
     let only = delivered.only.filter(|_| delivered.count == 1);
     let key = match (name, only.is_some()) {
         (Some(_), true) => "commands.drop.success.single_with_table",
@@ -253,12 +258,14 @@ fn loot_command(
         (None, false) => "commands.drop.success.multiple",
     };
     let mut args = Vec::new();
-    match only.and_then(|index| stacks.get(index)) {
-        Some(stack) => {
-            args.push(stack.count.into());
-            args.push(Component::text(item_name(stack.item)).into());
-        }
-        None => args.push(TranslateArg::from(delivered.count)),
+    if let Some(index) = only {
+        let stack = stacks
+            .get(index)
+            .map_or_else(ItemStack::empty, crate::loot_stacks::loot_stack);
+        args.push(stack.count.into());
+        args.push(super::item::stack_display_name(&stack).into());
+    } else {
+        args.push(TranslateArg::from(delivered.count));
     }
     if let Some(name) = name {
         args.push(Component::text(name).into());
@@ -285,14 +292,6 @@ impl Delivered {
         self.count = self.count.wrapping_add(1);
         self.only = (self.count == 1).then_some(index);
     }
-}
-
-/// `ItemStack.getHoverName` 的文本。物品组件的译名还没接，用注册表短名。
-fn item_name(item: i32) -> &'static str {
-    mc_bamboo_data::items::ITEMS
-        .get(item as usize)
-        .map(|item| item.name)
-        .unwrap_or("item")
 }
 
 /// 官方 `LootCommand.dropInWorld`：每件物品一个 `ItemEntity`，位置就是
@@ -430,6 +429,26 @@ fn distribute_container(
     slots: Option<(i32, usize)>,
     delivered: &mut Delivered,
 ) -> Result<(), CommandFail> {
+    if let Some((start, count)) = slots {
+        use super::slots::{BlockRole, container_at, set_block_slot};
+        let kind = container_at(region, pos, BlockRole::Target)?;
+        let size = kind.slots() as i32;
+        if !(0..size).contains(&start) {
+            return Err(fail_with(
+                "commands.item.target.no_such_slot",
+                [start.into()],
+            ));
+        }
+        for offset in 0..count.min((size - start) as usize) {
+            let stack = stacks
+                .get(offset)
+                .map_or_else(ItemStack::empty, crate::loot_stacks::loot_stack);
+            if set_block_slot(region, pos, start + offset as i32, stack, true) {
+                delivered.track(offset);
+            }
+        }
+        return Ok(());
+    }
     let state = region
         .chunks
         .block(pos)
@@ -438,13 +457,9 @@ fn distribute_container(
         .ok_or_else(|| fail("command.failed"))?;
     crate::container::forget_loot_table(region, pos);
     let entry = crate::container::entry_in(&mut region.containers, pos, state);
-    let start = slots.map_or(0, |(slot, _)| slot.max(0) as usize);
-    let limit = slots.map_or(entry.slots.len(), |(_, count)| count);
-    for (offset, stack) in stacks.iter().take(limit).enumerate() {
-        if let Some(slot) = entry.slots.get_mut(start + offset) {
-            *slot = crate::loot_stacks::loot_stack(stack);
-            delivered.track(offset);
-        }
+    for (offset, (slot, stack)) in entry.slots.iter_mut().zip(stacks).enumerate() {
+        *slot = crate::loot_stacks::loot_stack(stack);
+        delivered.track(offset);
     }
     Ok(())
 }

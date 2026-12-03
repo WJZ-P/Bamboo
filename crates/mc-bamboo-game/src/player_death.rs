@@ -599,14 +599,18 @@ pub(crate) fn die_in(
     let mut drops = Vec::new();
     if !keep_inventory {
         let player = parts.players.get_mut(&id).expect("玩家刚才还在");
-        // `Inventory.dropAll` 只有背包、盔甲和副手。前五格是 2×2 合成格和它的结果预览，
-        // 属于 `InventoryMenu`：预览不是真物品，材料到重生时才由 `InventoryMenu.removed`
-        // 丢出来（`menu::on_removed`）。
-        // `Inventory.dropAll` covers the main inventory, armour and offhand. The first
-        // five slots are the 2×2 grid and its result preview, which belong to
-        // `InventoryMenu`: the preview is not a real item, and the ingredients are
-        // dropped at respawn by `InventoryMenu.removed` (`menu::on_removed`).
-        for slot in &mut player.inventory.slots[crate::inventory::ARMOR_START..] {
+        // 背包先掉，装备按枚举顺序掉。Drop inventory items before equipment in ordinal order.
+        let inv = &mut player.inventory;
+        let (armor, rest) = inv.slots[crate::inventory::ARMOR_START..].split_at_mut(4);
+        let (storage, hands) = rest.split_at_mut(27);
+        let (hotbar, offhand) = hands.split_at_mut(9);
+        for slot in hotbar
+            .iter_mut()
+            .chain(storage)
+            .chain(offhand)
+            .chain(armor.iter_mut().rev())
+            .chain([&mut inv.body, &mut inv.saddle])
+        {
             if slot.is_empty() {
                 continue;
             }
@@ -614,8 +618,7 @@ pub(crate) fn die_in(
                 *slot = ItemStack::empty();
                 continue;
             }
-            drops.push(slot.clone());
-            *slot = ItemStack::empty();
+            drops.push(std::mem::take(slot));
         }
     }
     let reward = if keep_inventory || spectator {

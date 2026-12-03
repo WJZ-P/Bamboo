@@ -85,6 +85,8 @@ impl WindChargeVariant {
 /// `AbstractWindCharge` / `WindCharge` 自己的状态。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WindCharge {
+    /// `AbstractHurtingProjectile.accelerationPower`。
+    pub acceleration_power: f64,
     pub uuid: [u8; 16],
     pub variant: WindChargeVariant,
     pub owner: Option<EntityUid>,
@@ -104,6 +106,7 @@ impl WindCharge {
     pub fn new(variant: WindChargeVariant) -> Self {
         Self {
             variant,
+            acceleration_power: 0.0,
             no_deflect_ticks: if variant == WindChargeVariant::Player {
                 NO_DEFLECT_TICKS
             } else {
@@ -202,7 +205,11 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if charge.no_deflect_ticks > 0 {
         charge.no_deflect_ticks -= 1;
     }
-    // `getInertia() == 1`、`accelerationPower == 0`：水中也不额外减速。
+    if charge.acceleration_power != 0.0 {
+        me.delta = me
+            .delta
+            .add(me.delta.normalize().scale(charge.acceleration_power));
+    }
     let movement = me.delta;
     let hit = find_hit(me, ctx, movement);
     let position = hit

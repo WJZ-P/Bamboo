@@ -3757,8 +3757,7 @@ impl World {
         let entry = RosterEntry {
             uuid,
             name: request.name.clone(),
-            // 皮肤只有名单要用，直接搬过来。
-            properties: std::mem::take(&mut request.properties),
+            properties: request.properties.clone(),
             game_mode,
             latency: 0,
             show_hat: shows_hat(&request.client),

@@ -224,6 +224,10 @@ enum Line {
     EggThrow(egg::EggThrowCase),
     EggDispense(egg::EggDispenseCase),
     DispenserSpawnEgg(egg::DispenserSpawnEggCase),
+    DispenserMob {
+        name: String,
+        result: Vec<i32>,
+    },
     EnderPearl(Box<ender_pearl::PearlCase>),
     PearlThrow(ender_pearl::PearlThrowCase),
     Squid(Box<squid::SquidCase>),
@@ -2724,6 +2728,14 @@ impl Report {
                 Line::Egg(case) => self.replay_egg(&case),
                 Line::EggThrow(case) => self.replay_egg_throw(&case),
                 Line::EggDispense(case) => self.replay_egg_dispense(&case),
+                Line::DispenserMob { name, result } => {
+                    self.cases += 1;
+                    self.steps += 1;
+                    let actual = mc_bamboo_game::replay_dispenser_mob(&name);
+                    if actual != result {
+                        self.mismatch(format!("{name}: official {result:?}, bamboo {actual:?}"));
+                    }
+                }
                 Line::DispenserSpawnEgg(case) => self.replay_dispenser_spawn_egg(&case),
                 Line::EnderPearl(case) => self.replay_ender_pearl(&case),
                 Line::PearlThrow(case) => self.replay_pearl_throw(&case),

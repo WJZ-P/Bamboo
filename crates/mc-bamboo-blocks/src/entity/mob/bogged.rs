@@ -5,7 +5,7 @@
 //! every 70 ticks (50 on hard), tip their arrows with 100 ticks of poison and can be
 //! sheared for their mushrooms (`Shearable`).
 
-use mc_bamboo_core::{Hand, Vec3};
+use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{
     items,
     registries::{attribute, mob_effect},
@@ -13,7 +13,7 @@ use mc_bamboo_data::{
 use mc_bamboo_protocol::item::ItemStack;
 
 use super::{
-    EntityLootRequest, Mob, MobEvent,
+    EntityLootRequest, Mob,
     attributes::Attributes,
     interact::{MobInteractRequest, MobInteraction},
 };
@@ -57,12 +57,20 @@ pub(super) fn interact(mob: &Mob, req: &MobInteractRequest) -> MobInteraction {
 ///
 /// `Bogged.shear` plus the later `hurtAndBreak(1)`: the sound, the `shearing/bogged` table,
 /// one `spawnAtLocation` per stack at `getBbHeight()` (no extra velocity), then sheared.
-pub(crate) fn apply_shear(world: &mut World, entity: &mut Entity, hand: Hand, tool: &ItemStack) {
+pub(crate) fn apply_shear(
+    world: &mut World,
+    entity: &mut Entity,
+    dispenser: bool,
+    tool: &ItemStack,
+) {
     let Some(request) = entity.with_mob(|me, mob| {
-        mob.events.push(MobEvent::PlayerSound {
-            sound: "minecraft:entity.bogged.shear",
-            position: me.position,
-        });
+        super::interact::shear_sound(
+            world,
+            mob,
+            me.position,
+            "minecraft:entity.bogged.shear",
+            dispenser,
+        );
         EntityLootRequest::new("minecraft:shearing/bogged", me, mob, Some(tool.clone()))
     }) else {
         return;
@@ -73,7 +81,6 @@ pub(crate) fn apply_shear(world: &mut World, entity: &mut Entity, hand: Hand, to
         world.spawn_at_location(at, drop);
     }
     entity.with_mob(|_, mob| mob.bogged_sheared = true);
-    crate::durability::hurt_hand(world, hand, 1);
 }
 
 #[cfg(test)]
@@ -90,7 +97,7 @@ mod tests {
         MobInteractRequest {
             player_uid: 7,
             player_uuid: [7; 16],
-            hand: Hand::Main,
+            hand: mc_bamboo_core::Hand::Main,
             held: ItemStack::new(item, 1),
             creative: false,
             player_height: 1.8,

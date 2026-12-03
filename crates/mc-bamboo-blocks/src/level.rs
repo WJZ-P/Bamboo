@@ -2221,6 +2221,15 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// 获取前方碰撞盒内的装备目标。
+    /// Equipment candidates intersecting the front cell.
+    fn dispenser_targets_in(&self, bounds: Aabb) -> Vec<EquipTarget> {
+        self.dispenser_targets()
+            .into_iter()
+            .filter(|target| target.bounds.intersects(bounds))
+            .collect()
+    }
+
     /// `LivingEntity.setItemSlot`。写不进这一格时返回 `None`。
     ///
     /// 返回值是玩家物品栏菜单槽，调用方用它发 `container_set_slot`。不是玩家时可以是任意非空值。

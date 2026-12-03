@@ -2,9 +2,7 @@
 //!
 //! 蜜脾涂得上蜡时发 3003 和涂蜡的声音，不处理玩家路径里双箱子的第二声。涂不上就抛一次，成功仍是真。
 //! 荧石对着充能不满的重生锚才充能。满了成功是假。不是锚就抛一次，成功仍是真。
-//! 剪刀只收满蜜的蜂巢。蜜脾掉落的表走自己的 `random_sequence`，不碰 `level.random`；
-//! `popResource` 从 `level.random` 取三次位置偏移并生成蜜脾实体。没有羊可剪，
-//! 所以蜂巢失败就是失败。刷子前面没有犰狳，成功是假，物品留着。
+//! 剪刀优先收满蜜的蜂巢，再剪前方实体。蜜脾掉落的表走自己的 `random_sequence`，不碰 `level.random`。刷子前面没有犰狳，成功是假，物品留着。
 //!
 //! Honeycomb, glowstone, shears and the brush.
 //!
@@ -12,10 +10,9 @@
 //! double chest is not part of this path. A miss throws once and success stays true.
 //! Glowstone charges a respawn anchor that is not full. A full anchor fails. Anything else
 //! throws once and success stays true.
-//! Shears only harvest a full hive. The honeycomb loot table uses its own `random_sequence`
+//! Shears harvest a full hive before checking nearby entities. The honeycomb loot table uses its own `random_sequence`
 //! and does not touch `level.random`. `popResource` draws three position offsets from
-//! `level.random` and spawns the honeycomb item. There is no sheep to shear, so a hive
-//! miss is a failure. A brush with no armadillo fails and keeps the item.
+//! `level.random` and spawns the honeycomb item. A brush with no armadillo fails and keeps the item.
 
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{BlockAncestor, blocks, items, sounds::sound_event, tags::block_tags};
@@ -99,12 +96,12 @@ fn charge(world: &mut World, pos: BlockPos, state: BlockState) {
     );
 }
 
-/// `ShearsDispenseItemBehavior`。蜂巢成功才扣 1 点耐久。
+/// `ShearsDispenseItemBehavior`。剪成功才扣 1 点耐久。
 ///
-/// `ShearsDispenseItemBehavior`. Durability is spent only when the hive succeeds.
+/// `ShearsDispenseItemBehavior`. Durability is spent only when shearing succeeds.
 fn shears(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack) -> Shot {
     let target = pos.relative(facing);
-    if !shear_hive(world, target) {
+    if !shear_hive(world, target) && !world.shear_for_dispenser(target, &stack) {
         return Shot::optional(stack, false);
     }
     Shot::optional(
@@ -133,5 +130,11 @@ fn shear_hive(world: &mut World, pos: BlockPos) -> bool {
     // offsets and spawns the honeycomb item.
     world.pop_resource(pos, ItemStack::new(items::HONEYCOMB, 3));
     world.set_block_and_update(pos, state.with(crate::state::LEVEL_HONEY, 0));
+    crate::entity::leash_knot::shear_game_event(
+        world,
+        crate::world::block_center_public(pos),
+        None,
+        false,
+    );
     true
 }

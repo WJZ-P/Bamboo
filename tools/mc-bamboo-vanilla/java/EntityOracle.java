@@ -242,7 +242,7 @@ public final class EntityOracle {
     private static int saveRoundTrips(Official official, Writer out) throws Exception {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
-        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
+        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball", "wither_skull", "dragon_fireball",
                 "blaze", "ghast", "fireball", "magma_cube_small", "magma_cube_big", "wither_skeleton", "zombified_piglin_angry", "zombified_piglin_baby",
                 "hoglin", "hoglin_baby", "zoglin", "zoglin_baby", "piglin_full", "piglin_baby", "piglin_brute",
                 "strider_saddled", "strider_baby", "shulker", "shulker_plain", "shulker_bullet",
@@ -455,6 +455,15 @@ public final class EntityOracle {
                     crystal.setPermanentlyInvulnerable(true);
                 }
                 entity = crystal;
+            } else if (name.equals("wither_skull") || name.equals("dragon_fireball")) {
+                entity = (name.equals("wither_skull") ? EntityTypes.WITHER_SKULL : EntityTypes.DRAGON_FIREBALL).create(level, EntitySpawnReason.COMMAND);
+                var tag = new net.minecraft.nbt.CompoundTag();
+                tag.putDouble("acceleration_power", 0.45);
+                tag.putBoolean("dangerous", true);
+                tag.putBoolean("LeftOwner", true);
+                tag.putBoolean("HasBeenShot", true);
+                entity.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, tag));
             } else if (name.equals("small_fireball")) {
                 var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
                         level, 1.5, 70.25, -3.5, new Vec3(0.3, -0.1, 0.2));

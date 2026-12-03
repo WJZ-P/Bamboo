@@ -1351,6 +1351,14 @@ impl<'a> World<'a> {
         source: Vec3,
         context: crate::game_event::dispatch::EventContext,
     ) {
+        #[cfg(feature = "oracle-samples")]
+        if let Some(events) = self
+            .level
+            .game_event_listeners_mut()
+            .and_then(|table| table.observed.as_mut())
+        {
+            events.push((event, source, context));
+        }
         let deliveries = crate::game_event::dispatch::post(self, event, source, context);
         for delivery in deliveries {
             self.deliver_game_event(delivery);
@@ -2570,6 +2578,77 @@ impl<'a> World<'a> {
     /// mounts it once the parent is in the table.
     pub(crate) fn queue_ready_rider(&mut self, rider: crate::entity::Entity) {
         self.ready_riders.push(rider);
+    }
+
+    pub(crate) fn nearby_leashed_to(&self, entity: &Entity) -> Vec<EntityUid> {
+        use crate::entity::KindPublic;
+        let c = entity.bounding_box().center();
+        let area = crate::shape::Aabb::new(
+            c.x - 16.0,
+            c.y - 16.0,
+            c.z - 16.0,
+            c.x + 16.0,
+            c.y + 16.0,
+            c.z + 16.0,
+        );
+        let mut ids = Vec::new();
+        self.level
+            .for_each_entity_in_section_order(area, &mut |row| {
+                let holder = match &row.kind {
+                    KindPublic::Mob(mob) => mob.leash_holder,
+                    KindPublic::Boat(boat) => boat.leash_holder,
+                    _ => None,
+                };
+                if holder == Some(entity.id) {
+                    ids.push(row.uid);
+                }
+            });
+        ids
+    }
+
+    pub(crate) fn shear_for_dispenser(&mut self, pos: BlockPos, tool: &ItemStack) -> bool {
+        use crate::entity::mob::{self, MobType};
+        let area = crate::shape::Aabb::new(0., 0., 0., 1., 1., 1.).at(pos);
+        let mut ids = Vec::new();
+        self.level
+            .for_each_entity_in_section_order(area, &mut |row| {
+                if !row.removed {
+                    ids.push(row.uid);
+                }
+            });
+        for id in ids {
+            let Some(mut entity) = self.level.take_entity(id) else {
+                continue;
+            };
+            let snipped = entity
+                .with_leashable(|me, leash| mob::interact::shear_off_all(self, me, leash, None))
+                .unwrap_or(false);
+            let shear = !snipped
+                && entity.kind.mob().is_some_and(|mob| {
+                    !mob.is_dead_or_dying()
+                        && match mob.mob_type {
+                            MobType::Sheep => !mob.is_baby() && !mob::sheep::is_sheared(mob),
+                            MobType::Mooshroom => !mob.is_baby(),
+                            MobType::Bogged => !mob.bogged_sheared,
+                            MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
+                            _ => false,
+                        }
+                });
+            if shear {
+                mob::interact::apply_shear(self, &mut entity, true, tool);
+                crate::entity::leash_knot::shear_game_event(
+                    self,
+                    block_center_public(pos),
+                    None,
+                    false,
+                );
+            }
+            self.level.put_entity(entity);
+            if shear || snipped {
+                return true;
+            }
+        }
+        false
     }
 
     /// `ServerLevelAccessor.getEntitiesOfClass(Chicken.class, box, ENTITY_NOT_BEING_RIDDEN)`
@@ -4703,12 +4782,10 @@ impl<'a> World<'a> {
                 &request.held,
             );
         } else if outcome.shear {
-            crate::entity::mob::interact::apply_shear(
-                self,
-                &mut entity,
-                request.hand,
-                &request.held,
-            );
+            crate::entity::mob::interact::apply_shear(self, &mut entity, false, &request.held);
+            if !outcome.damage_held {
+                crate::durability::hurt_hand(self, request.hand, 1);
+            }
         }
         if let Some(stack) = outcome.drop_stack.clone() {
             // `Entity.spawnAtLocation(stack, offset)`：按偏移生成一件掉落物。

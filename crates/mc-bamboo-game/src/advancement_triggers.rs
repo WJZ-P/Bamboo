@@ -1669,6 +1669,8 @@ pub(crate) fn player_descriptor_in(
     let mut equipment = serde_json::Map::new();
     for (slot, name) in [
         (EquipmentSlot::Head, "head"),
+        (EquipmentSlot::Body, "body"),
+        (EquipmentSlot::Saddle, "saddle"),
         (EquipmentSlot::Chest, "chest"),
         (EquipmentSlot::Legs, "legs"),
         (EquipmentSlot::Feet, "feet"),
