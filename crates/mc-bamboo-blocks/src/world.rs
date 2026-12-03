@@ -1015,8 +1015,8 @@ impl<'a> World<'a> {
     }
 
     /// 幽匿尖啸体 `tryToWarn`：给这名玩家加一级监守者警告，返回警告后的等级。
-    pub fn warn_player(&mut self, target: crate::entity::EntityUid) -> Option<i32> {
-        self.level.warn_warden(target)
+    pub fn warn_player(&mut self, pos: BlockPos, target: crate::entity::EntityUid) -> Option<i32> {
+        self.level.warn_warden(pos, target)
     }
 
     /// `Warden.applyDarknessAround`：给半径内的玩家上黑暗效果。

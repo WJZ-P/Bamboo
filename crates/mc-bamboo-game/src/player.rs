@@ -241,6 +241,8 @@ pub(crate) struct Player {
     /// Saved content loaded from disk that has no runtime model (respawn point,
     /// recipe book, ...), written back verbatim by the next save.
     pub(crate) carried_save: crate::player_save::CarriedSave,
+    /// 监守者警告随玩家计时并存档。 / Live warning state saved with the player.
+    pub(crate) warden_spawn_tracker: mc_bamboo_blocks::behaviour::misc::warden::WardenSpawnTracker,
     /// `Entity.tags`：`/tag` 和选择器 `tag=` 用，按官方 `HashSet` 的遍历顺序存，随存档走。
     ///
     /// `Entity.tags`: used by `/tag` and the `tag=` selector, kept in official `HashSet`
@@ -455,6 +457,7 @@ impl Player {
             fishing: None,
             saved_ender_pearls: Vec::new(),
             carried_save: crate::player_save::CarriedSave::default(),
+            warden_spawn_tracker: Default::default(),
             tags: Vec::new(),
             camera: None,
             recipe_book: crate::recipe_book::RecipeBook::default(),

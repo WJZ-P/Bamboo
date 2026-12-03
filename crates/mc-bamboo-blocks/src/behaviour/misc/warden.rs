@@ -1,16 +1,20 @@
 //! `WardenSpawnTracker`：玩家触发的监守者警告等级，存在玩家档里。
 //!
-//! 26.3 里它每刻随玩家 `doTick` 推进，幽匿尖啸体 `tryShriek` 时按
-//! [`WardenSpawnTracker::try_warn`] 累积；达到 4 级才尝试召唤监守者（监守者本体
-//! 这一轮还没有，召唤留成接口）。警告等级每 12000 刻没有新警告就掉一级，两次
+//! 26.3 里它每刻随玩家 `ServerPlayer.tick` 推进，幽匿尖啸体 `tryShriek` 时按
+//! [`WardenSpawnTracker::try_warn`] 累积；达到 4 级才尝试召唤监守者。
+//! 警告等级每 12000 刻没有新警告就掉一级，两次
 //! 累积之间至少隔 200 刻。
 
 use mc_bamboo_nbt::Tag;
 
 /// 幽匿尖啸体 `tryToWarn`：给这名玩家加一级警告，返回警告后的等级。
 /// 世界不存玩家警告等级时返回 `None`。
-pub fn warn_player(world: &mut crate::World<'_>, player: crate::entity::EntityUid) -> Option<i32> {
-    world.warn_player(player)
+pub fn warn_player(
+    world: &mut crate::World<'_>,
+    pos: mc_bamboo_core::BlockPos,
+    player: crate::entity::EntityUid,
+) -> Option<i32> {
+    world.warn_player(pos, player)
 }
 
 /// `WardenSpawnTracker.MAX_WARNING_LEVEL`。
@@ -25,9 +29,12 @@ pub const PLAYER_SEARCH_RADIUS: f64 = 16.0;
 /// 一名玩家的监守者警告状态。`Default` 是官方新建玩家时的值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WardenSpawnTracker {
-    ticks_since_last_warning: i32,
-    warning_level: i32,
-    cooldown_ticks: i32,
+    /// 上次警告后经过的刻数。 / Ticks since the last warning.
+    pub ticks_since_last_warning: i32,
+    /// 当前警告等级。 / Current warning level.
+    pub warning_level: i32,
+    /// 下次可累积警告前的刻数。 / Ticks before another warning can accumulate.
+    pub cooldown_ticks: i32,
 }
 
 impl WardenSpawnTracker {
@@ -73,7 +80,7 @@ impl WardenSpawnTracker {
         }
         self.ticks_since_last_warning = 0;
         self.cooldown_ticks = INCREASE_COOLDOWN;
-        self.set_warning_level(self.warning_level + 1);
+        self.set_warning_level(self.warning_level.wrapping_add(1));
     }
 
     /// `decreaseWarningLevel()`。
@@ -82,7 +89,7 @@ impl WardenSpawnTracker {
     }
 
     /// `tryWarn` 的单玩家路径：不在冷却里就加一级，返回警告后的等级。
-    /// 冷却没过、或附近已经有监守者（这一轮还没有监守者，见 README 限制）时返回 `None`。
+    /// 冷却没过时返回 `None`。 / Returns `None` during the cooldown.
     pub fn try_warn(&mut self) -> Option<i32> {
         if self.on_cooldown() {
             return None;
@@ -118,7 +125,7 @@ impl WardenSpawnTracker {
                 "ticks_since_last_warning" => {
                     tracker.ticks_since_last_warning = int.max(0);
                 }
-                "warning_level" => tracker.set_warning_level(int),
+                "warning_level" => tracker.warning_level = int.max(0),
                 "cooldown_ticks" => tracker.cooldown_ticks = int.max(0),
                 _ => {}
             }

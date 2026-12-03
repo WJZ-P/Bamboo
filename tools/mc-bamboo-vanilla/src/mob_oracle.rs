@@ -1832,7 +1832,11 @@ impl Level for MobLevel {
         true
     }
 
-    fn warn_warden(&mut self, target: mc_bamboo_blocks::entity::EntityUid) -> Option<i32> {
+    fn warn_warden(
+        &mut self,
+        _pos: BlockPos,
+        target: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<i32> {
         self.warden_warnings.entry(target).or_default().try_warn()
     }
 

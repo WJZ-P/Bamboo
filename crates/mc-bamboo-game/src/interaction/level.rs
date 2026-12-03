@@ -257,6 +257,51 @@ mod player_table;
 pub(crate) use player_table::PlayerTable;
 
 impl Level for RegionLevel<'_> {
+    fn warn_warden(
+        &mut self,
+        pos: BlockPos,
+        target: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<i32> {
+        use mc_bamboo_blocks::behaviour::misc::warden::PLAYER_SEARCH_RADIUS;
+        let target = PlayerId(target);
+        let mut tracker = self.players.get(&target)?.warden_spawn_tracker;
+        let area = Aabb::new(-23.5, -23.5, -23.5, 24.5, 24.5, 24.5).at(pos);
+        let mut warden = false;
+        self.entities
+            .for_each_of_types_in(area, &[entity_type::WARDEN], &mut |entity| warden |= !entity.removed);
+        if warden {
+            return None;
+        }
+        let center = area.center();
+        let nearby = |player: &Player| {
+            player.id == target
+                || (!player.dead
+                    && player.health.health > 0.0
+                    && player.game_mode != GameMode::Spectator
+                    && player.position().distance_to_sqr(center)
+                        < PLAYER_SEARCH_RADIUS * PLAYER_SEARCH_RADIUS)
+        };
+        for player in self.players.values().filter(|p| nearby(p)) {
+            let other = player.warden_spawn_tracker;
+            if other.on_cooldown() {
+                return None;
+            }
+            if other.warning_level() > tracker.warning_level() {
+                tracker = other;
+            }
+        }
+        let level = tracker.try_warn()?;
+        for player in self
+            .players
+            .players_mut()
+            .values_mut()
+            .filter(|p| nearby(p))
+        {
+            player.warden_spawn_tracker = tracker;
+        }
+        Some(level)
+    }
+
     fn world_border(&self) -> WorldBorder {
         self.world_border.clone()
     }

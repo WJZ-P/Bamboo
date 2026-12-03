@@ -114,7 +114,8 @@ impl SculkShriekerEntity {
         }
         self.warning_level = 0;
         if self.can_respond(world) {
-            let Some(level) = crate::behaviour::misc::warden::warn_player(world, player) else {
+            let Some(level) = crate::behaviour::misc::warden::warn_player(world, self.pos, player)
+            else {
                 return;
             };
             self.warning_level = level;

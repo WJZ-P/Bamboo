@@ -73,6 +73,7 @@ pub(crate) fn tick(region: &mut Region) {
         // 官方 `ServerPlayer.tick` 在死亡后仍递减 damageCooldownTime，
         // `LivingEntity.baseTick` 也递减 hurtTime；只有 `isAlive()` 为真才
         // 跑 `tickRegeneration` / `FoodData.tick`。
+        player.warden_spawn_tracker.tick();
         player.health.tick_cooldowns();
         // 等出生点区块就绪时不跑玩家 tick、回血和饥饿。
         // No player tick, regeneration or food while spawn chunks are pending.
