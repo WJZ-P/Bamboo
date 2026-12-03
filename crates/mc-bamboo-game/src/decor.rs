@@ -171,3 +171,179 @@ pub(crate) fn record_attack(region: &mut Region, id: PlayerId, entity_id: i32) -
     crate::advancement_triggers::record(region, id, "minecraft:player_hurt_entity", payload);
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::command::{on_command, tests::world_with};
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        decor::{DecorKind, PlayerAction},
+    };
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_data::registries::entity_type;
+    use mc_bamboo_nbt::Tag;
+
+    /// `/summon` 带 NBT 的文字展示实体，`/data merge` 改文字，标记从不配对。
+    ///
+    /// A summoned text display with NBT, `/data merge` changes its text, and a
+    /// marker never pairs.
+    #[test]
+    fn summon_and_merge_text_displays_and_markers() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "summon minecraft:text_display 2.5 -60 2.5 {text:\"Hi\",line_width:80}",
+            None,
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "summon minecraft:marker 2.5 -60 2.5 {data:{k:1}}",
+            None,
+        );
+        let mut display = None;
+        let mut marker = None;
+        for uid in region.entities.ids() {
+            match region.entities.public_at(uid).map(|public| &public.kind) {
+                Some(mc_bamboo_blocks::entity::KindPublic::Decor(data)) if data.is_marker() => {
+                    marker = Some(uid);
+                }
+                Some(mc_bamboo_blocks::entity::KindPublic::Decor(_)) => display = Some(uid),
+                _ => {}
+            }
+        }
+        let (display, marker) = (display.expect("展示实体"), marker.expect("标记"));
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "data merge entity @e[type=text_display,limit=1] {text:\"Bye\"}",
+            None,
+        );
+        let entity = region.entities.get(display).expect("展示实体还在");
+        let DecorKind::Text { text, .. } = &entity.decor_data().expect("装饰实体").kind else {
+            panic!("文字展示实体");
+        };
+        assert_eq!(text.text, Tag::String("Bye".to_owned()));
+        assert_eq!(text.line_width, 80);
+        let saved = mc_bamboo_blocks::archive::write_entity(
+            &region.entities.get(marker).expect("标记").split(),
+        )
+        .expect("存档");
+        assert!(
+            saved.to_snbt().contains("data:{k:1}"),
+            "{}",
+            saved.to_snbt()
+        );
+        crate::entity_tracking::sync(&mut region);
+        assert!(region.entity_tracking.seen_by(marker).is_empty());
+    }
+
+    /// 左键 / 右键交互实体记下玩家和时刻，`execute on attacker|target` 找得到这名玩家。
+    ///
+    /// Clicking an interaction records the player and the time, and
+    /// `execute on attacker|target` finds the player.
+    #[test]
+    fn interactions_remember_the_player() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        let uid = region.entities.spawn(
+            Entity::decor(entity_type::INTERACTION, Vec3::new(1.5, -60.0, 1.5)).expect("类型"),
+        );
+        let _ = super::record_attack(&mut region, id, uid);
+        let _ = super::interact(
+            &mut region,
+            id,
+            uid,
+            mc_bamboo_core::Hand::Main,
+            false,
+            "minecraft:air",
+        );
+        let uuid = *region.players[&id].uuid.as_bytes();
+        let entity = region.entities.get(uid).expect("交互实体");
+        let interaction = entity
+            .decor_data()
+            .and_then(|data| data.interaction())
+            .expect("字段");
+        assert_eq!(interaction.attack.map(|action| action.player), Some(uuid));
+        assert!(
+            matches!(interaction.interaction, Some(PlayerAction { player, .. }) if player == uuid)
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "execute as @e[type=interaction] on attacker run tag @s add hit",
+            None,
+        );
+        assert!(region.players[&id].tags.iter().any(|tag| tag == "hit"));
+    }
+
+    /// 手工跑的微基准：视野里摆 5000 个没人动的文字展示实体，整刻多花多少。用法：
+    /// `cargo test -p mc-bamboo-game --release --lib decor::tests::idle -- --ignored --nocapture`。
+    ///
+    /// Manual microbenchmark: the extra cost per tick of 5000 idle text displays in view.
+    #[test]
+    #[ignore = "手工跑的微基准"]
+    fn idle_text_displays_cost_per_tick() {
+        use std::time::{Duration, Instant};
+
+        fn setup(count: usize) -> crate::world::tests::Harness {
+            let mut server = crate::world::tests::Harness::new(8);
+            let _client = server.join_and_settle("Viewer");
+            let center = server
+                .region()
+                .players
+                .values()
+                .next()
+                .expect("玩家")
+                .position();
+            for index in 0..count {
+                let x = center.x - 32.0 + (index % 64) as f64;
+                let z = center.z - 32.0 + ((index / 64) % 64) as f64;
+                let y = center.y + 2.0 + (index / 4096) as f64;
+                let mut entity =
+                    Entity::decor(entity_type::TEXT_DISPLAY, Vec3::new(x, y, z)).expect("类型");
+                if let Some(data) = entity.decor_mut()
+                    && let DecorKind::Text { text, .. } = &mut data.kind
+                {
+                    text.text = Tag::String(format!("Hologram #{index}"));
+                }
+                server.region().entities.spawn(entity);
+            }
+            for _ in 0..60 {
+                server.tick();
+            }
+            server
+        }
+
+        fn run(server: &mut crate::world::tests::Harness, ticks: u32) -> Duration {
+            let start = Instant::now();
+            for _ in 0..ticks {
+                server.tick();
+            }
+            start.elapsed() / ticks
+        }
+
+        let mut empty = setup(0);
+        let mut full = setup(5000);
+        let seen = full
+            .region()
+            .entity_tracking
+            .pairs()
+            .iter()
+            .filter(|(_, viewers)| !viewers.is_empty())
+            .count();
+        let (mut base, mut loaded) = (Duration::MAX, Duration::MAX);
+        for _ in 0..5 {
+            base = base.min(run(&mut empty, 200));
+            loaded = loaded.min(run(&mut full, 200));
+        }
+        println!(
+            "idle text displays: {seen} paired; empty {base:?}/tick, 5000 displays {loaded:?}/tick, extra {:?}",
+            loaded.saturating_sub(base)
+        );
+    }
+}
