@@ -209,16 +209,14 @@ impl EntityTracking {
     ///
     /// Recipients of `Level.broadcastEntityEvent`: only the players tracking
     /// this entity. Empty when the entity has no tracking entry yet.
-    /// `/data` 改写了展示实体：下一次同步强制带上插值开始（index 8）。
+    /// `/data` 改写了展示实体：下一次同步强制带上读档必定置脏的项（插值开始，物品展示实体
+    /// 还有物品）。
     ///
-    /// `/data` rewrote a display: the next sync forces the interpolation start.
-    pub fn force_interpolation_start(
-        &mut self,
-        id: i32,
-        data: &mc_bamboo_blocks::entity::decor::Decor,
-    ) {
+    /// `/data` rewrote a display: the next sync forces the items a reload always
+    /// dirties (the interpolation start, and an item display's item).
+    pub fn force_reload_dirty(&mut self, id: i32, data: &mc_bamboo_blocks::entity::decor::Decor) {
         if let Some(tracked) = self.tracked.get_mut(&id) {
-            tracked.force_interpolation_start(data);
+            tracked.force_reload_dirty(data);
         }
     }
 
@@ -451,15 +449,12 @@ impl TrackedEntity {
         false
     }
 
-    /// 展示实体被 `/data` 改过以后：官方读档时插值开始（index 8）总是强制置脏。
+    /// 展示实体被 `/data` 改过以后：官方读档必定置脏的项（见 [`decor::forced_on_reload`]）。
     ///
-    /// After `/data` rewrote a display: loading always forces the interpolation
-    /// start (index 8) dirty.
-    pub(crate) fn force_interpolation_start(
-        &mut self,
-        data: &mc_bamboo_blocks::entity::decor::Decor,
-    ) {
-        if let Some(forced) = decor::forced_interpolation_start(data) {
+    /// After `/data` rewrote a display: the items a reload always dirties (see
+    /// [`decor::forced_on_reload`]).
+    pub(crate) fn force_reload_dirty(&mut self, data: &mc_bamboo_blocks::entity::decor::Decor) {
+        for forced in decor::forced_on_reload(data) {
             self.pending_dirty
                 .retain(|item| item.index() != forced.index());
             self.pending_dirty.push(forced);

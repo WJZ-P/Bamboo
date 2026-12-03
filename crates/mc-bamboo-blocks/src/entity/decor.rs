@@ -24,6 +24,8 @@ use crate::state::BlockState;
 
 use super::{Entity, EntityKind};
 
+mod matrix;
+
 /// `Entity.getMaxAirSupply()` 的缺省值，`Air` 键缺了就是它。
 ///
 /// The default `Entity.getMaxAirSupply()`, used when `Air` is absent.
@@ -124,10 +126,45 @@ impl Transformation {
     };
 }
 
+impl Transformation {
+    /// `new Transformation(Matrix4fc)` 分解出的四项；`values` 是 `ExtraCodecs.MATRIX4F` 按行
+    /// 读的 16 个数。
+    ///
+    /// The four parts of `new Transformation(Matrix4fc)`; `values` are the 16
+    /// numbers `ExtraCodecs.MATRIX4F` reads row by row.
+    pub fn from_matrix(values: [f32; 16]) -> Self {
+        matrix::decompose(values)
+    }
+}
+
 impl Default for Transformation {
     fn default() -> Self {
         Self::IDENTITY
     }
+}
+
+/// `Quaternionf.normalize()`（JOML 不开 FMA：`x*x + (y*y + (z*z + w*w))`，
+/// `invsqrt = 1 / (float) sqrt(double)`）。
+///
+/// `Quaternionf.normalize()` as JOML computes it without FMA.
+pub(crate) fn normalize_quaternion([x, y, z, w]: [f32; 4]) -> [f32; 4] {
+    let norm = x * x + (y * y + (z * z + w * w));
+    let inverse = 1.0 / (f64::from(norm).sqrt() as f32);
+    [x * inverse, y * inverse, z * inverse, w * inverse]
+}
+
+/// JOML `Math.cosFromSin(sin, angle)`：开方再按角所在的半圈定符号。
+///
+/// JOML `Math.cosFromSin(sin, angle)`.
+pub(crate) fn cos_from_sin(sin: f32, angle: f32) -> f32 {
+    let cos = (f64::from(1.0 - sin * sin).sqrt()) as f32;
+    let shifted = angle + std::f32::consts::FRAC_PI_2;
+    let turn = 6.283_185_5_f32;
+    let mut b = shifted - (shifted / turn) as i32 as f32 * turn;
+    if f64::from(b) < 0.0 {
+        b += turn;
+    }
+    if b >= std::f32::consts::PI { -cos } else { cos }
 }
 
 /// `Display.BillboardConstraints` 的存档名，按 ID 排。

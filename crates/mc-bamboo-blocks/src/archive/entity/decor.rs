@@ -107,30 +107,6 @@ fn floats<const N: usize>(value: &Tag) -> Option<[f32; N]> {
     numbers.try_into().ok()
 }
 
-/// `Quaternionf.normalize()`（JOML 不开 FMA：`x*x + (y*y + (z*z + w*w))`，
-/// `invsqrt = 1 / (float) sqrt(double)`）。
-///
-/// `Quaternionf.normalize()` as JOML computes it without FMA.
-fn normalize([x, y, z, w]: [f32; 4]) -> [f32; 4] {
-    let norm = x * x + (y * y + (z * z + w * w));
-    let inverse = 1.0 / (f64::from(norm).sqrt() as f32);
-    [x * inverse, y * inverse, z * inverse, w * inverse]
-}
-
-/// JOML `Math.cosFromSin(sin, angle)`：开方再按角所在的半圈定符号。
-///
-/// JOML `Math.cosFromSin(sin, angle)`.
-fn cos_from_sin(sin: f32, angle: f32) -> f32 {
-    let cos = (f64::from(1.0 - sin * sin).sqrt()) as f32;
-    let shifted = angle + std::f32::consts::FRAC_PI_2;
-    let turn = 6.283_185_5_f32;
-    let mut b = shifted - (shifted / turn) as i32 as f32 * turn;
-    if f64::from(b) < 0.0 {
-        b += turn;
-    }
-    if b >= std::f32::consts::PI { -cos } else { cos }
-}
-
 /// `ExtraCodecs.QUATERNIONF`：四个数（读完归一化），或者 `{angle, axis}`（`AxisAngle4f` 转
 /// 四元数，不归一化）。
 ///
@@ -138,7 +114,7 @@ fn cos_from_sin(sin: f32, angle: f32) -> f32 {
 /// converted through `AxisAngle4f` (not normalized).
 fn quaternion(value: &Tag) -> Option<[f32; 4]> {
     if let Some(components) = floats::<4>(value) {
-        return Some(normalize(components));
+        return Some(crate::entity::decor::normalize_quaternion(components));
     }
     let angle = tag::java_f32(tag::field(value, "angle")?).ok()?;
     let [x, y, z] = floats::<3>(tag::field(value, "axis")?)?;
@@ -151,24 +127,27 @@ fn quaternion(value: &Tag) -> Option<[f32; 4]> {
         angle
     } % turn;
     let half = angle * 0.5;
-    let sin = (f64::from(half).sin()) as f32;
-    let cos = cos_from_sin(sin, half);
+    let sin = mc_bamboo_core::jmath::sin(f64::from(half)) as f32;
+    let cos = crate::entity::decor::cos_from_sin(sin, half);
     Some([x * sin, y * sin, z * sin, cos])
 }
 
-/// `Transformation.EXTENDED_CODEC`：四项都要有（`fieldOf`），解不开时官方再试 16 个数的
-/// 矩阵；矩阵形式要做 SVD 分解，这里不支持，和解不开一样落回单位变换。
+/// `Transformation.EXTENDED_CODEC`：先按四项读（`fieldOf`，都要有），解不开再试
+/// `ExtraCodecs.MATRIX4F`（恰好 16 个数，按行），矩阵走 `MatrixUtil.svdDecompose` 分解。
 ///
-/// `Transformation.EXTENDED_CODEC`: all four fields are required; the 16-number
-/// matrix alternative needs an SVD decomposition, unsupported here, which falls
-/// back to the identity like an undecodable value.
+/// `Transformation.EXTENDED_CODEC`: the four fields first (all required), then
+/// `ExtraCodecs.MATRIX4F` (exactly 16 numbers, row by row), decomposed through
+/// `MatrixUtil.svdDecompose`.
 fn transformation(value: &Tag) -> Option<Transformation> {
-    Some(Transformation {
-        translation: floats::<3>(tag::field(value, "translation")?)?,
-        left_rotation: quaternion(tag::field(value, "left_rotation")?)?,
-        scale: floats::<3>(tag::field(value, "scale")?)?,
-        right_rotation: quaternion(tag::field(value, "right_rotation")?)?,
-    })
+    let parts = || {
+        Some(Transformation {
+            translation: floats::<3>(tag::field(value, "translation")?)?,
+            left_rotation: quaternion(tag::field(value, "left_rotation")?)?,
+            scale: floats::<3>(tag::field(value, "scale")?)?,
+            right_rotation: quaternion(tag::field(value, "right_rotation")?)?,
+        })
+    };
+    parts().or_else(|| floats::<16>(value).map(Transformation::from_matrix))
 }
 
 fn float_list(values: &[f32]) -> Tag {

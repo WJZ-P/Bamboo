@@ -299,7 +299,7 @@ pub(crate) fn write(
                     .public_at(uid)
                     .map(|public| public.kind.clone())
                 {
-                    region.entity_tracking.force_interpolation_start(uid, &data);
+                    region.entity_tracking.force_reload_dirty(uid, &data);
                 }
                 Ok(())
             }

@@ -199,7 +199,7 @@ impl Report {
         merge(&mut data, &parse(&case.merge)?);
         let rebuilt = load(&data, case.id)?;
         if let KindPublic::Decor(data) = &rebuilt.public.kind {
-            tracking.force_interpolation_start(case.id, data);
+            tracking.force_reload_dirty(case.id, data);
         }
         if !is_marker {
             let snapshot = Snapshot::of(&rebuilt.public);
