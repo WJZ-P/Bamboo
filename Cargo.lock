@@ -1932,6 +1932,7 @@ dependencies = [
  "mc-bamboo-blocks",
  "mc-bamboo-core",
  "mc-bamboo-data",
+ "mc-bamboo-loot",
  "mc-bamboo-nbt",
  "mc-bamboo-protocol",
  "mc-bamboo-worldgen",
@@ -2095,6 +2096,7 @@ dependencies = [
 name = "mc-bamboo-server"
 version = "0.0.0"
 dependencies = [
+ "base64 0.21.7",
  "bytes",
  "chrono",
  "flate2",
@@ -2103,8 +2105,10 @@ dependencies = [
  "mc-bamboo-core",
  "mc-bamboo-data",
  "mc-bamboo-game",
+ "mc-bamboo-loot",
  "mc-bamboo-protocol",
  "md-5",
+ "rand",
  "serde",
  "serde_json",
  "sha2",
@@ -2988,6 +2992,7 @@ version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
+ "libc",
  "rand_chacha",
  "rand_core",
 ]

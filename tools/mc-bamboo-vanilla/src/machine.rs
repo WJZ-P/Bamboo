@@ -30,11 +30,14 @@ use mc_bamboo_blocks::{
             conduit_entity::{ConduitBlockEntity, frame_offsets},
         },
     },
+    brush::{self, BrushableBlockEntity},
+    context::{Actor, BlockHit},
     entity::{Entities, ctx::PlayerView},
+    interact::run_scheduled_ticks,
     level::Effect,
 };
-use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, Vec3, sign::SignContent};
-use mc_bamboo_data::{CookingKind, blocks, recipes, registries::mob_effect, sounds};
+use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, LightLayer, Vec3, sign::SignContent};
+use mc_bamboo_data::{CookingKind, blocks, items, recipes, registries::mob_effect, sounds};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, cursor::Cursor},
@@ -54,6 +57,29 @@ struct Document {
     beacons: Vec<BeaconRun>,
     #[serde(default)]
     conduits: Vec<ConduitRun>,
+    brushes: Vec<BrushRun>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BrushRun {
+    block: u32,
+    seed: i64,
+    pause: bool,
+    ticks: Vec<BrushFrame>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct BrushFrame {
+    state: u32,
+    completion: Option<i32>,
+    drops: Vec<BrushDrop>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct BrushDrop {
+    item: i32,
+    count: i32,
+    motion: [f64; 6],
 }
 
 #[derive(Debug, Deserialize)]
@@ -530,11 +556,17 @@ fn compare(document: &Document, break_test: &str) -> Result<(), String> {
     for run in &document.conduits {
         replay_conduit(run, &mut conduit_ticks, &mut mismatches, break_test);
     }
+    let mut brush_ticks = 0;
+    for run in &document.brushes {
+        replay_brush(run, &mut mismatches)?;
+        brush_ticks += run.ticks.len();
+    }
     println!(
-        "machine: {} runs ({ticks} ticks), {} beacon runs ({beacon_ticks} ticks), {} conduit runs ({conduit_ticks} ticks)",
+        "machine: {} runs ({ticks} ticks), {} beacon runs ({beacon_ticks} ticks), {} conduit runs ({conduit_ticks} ticks), {} brush runs ({brush_ticks} ticks)",
         document.runs.len(),
         document.beacons.len(),
         document.conduits.len(),
+        document.brushes.len(),
     );
     if mismatches.is_empty() {
         println!("MACHINE RESULT: 0 mismatches");
@@ -545,6 +577,89 @@ fn compare(document: &Document, break_test: &str) -> Result<(), String> {
         }
         Err(format!("MACHINE RESULT: {} mismatches", mismatches.len()))
     }
+}
+
+fn replay_brush(run: &BrushRun, mismatches: &mut Vec<String>) -> Result<(), String> {
+    let mut level = MachineLevel::new(run.seed, BlockState(run.block));
+    level.set_block(POS.below(), BlockState(blocks::STONE));
+    let mut scheduled = BlockTicks::default();
+    let item = mc_bamboo_protocol::components::archive::stack::encode_stack(
+        items::EMERALD,
+        1,
+        &ComponentPatch::default(),
+    )
+    .map_err(|error| error.to_string())?
+    .to_tag();
+    let entity = BrushableBlockEntity::read(POS, &Tag::Compound(vec![("item".into(), item)]));
+    level.block_entities.insert(Box::new(entity));
+    let brush = ItemStack::new(items::BRUSH, 1);
+    let actor = Actor {
+        uid: 1,
+        uuid: [0; 16],
+        position: Vec3::new(-2.0, 0.0, 0.5),
+        yaw: -90.0,
+        head_yaw: -90.0,
+        pitch: 0.0,
+        secondary_use: false,
+        main_hand: brush.item,
+        off_hand: items::AIR,
+        eye_height: 1.62,
+        block_interaction_range: 4.5,
+        may_build: true,
+        prevents_block_drops: false,
+        can_use_game_master_blocks: false,
+        respawn: None,
+    };
+    let hit = BlockHit {
+        pos: POS,
+        face: Direction::West,
+        location: Vec3::new(0.0, 0.5, 0.5),
+        inside: false,
+    };
+    for (i, expected) in run.ticks.iter().enumerate() {
+        let tick = i as i32 + 1;
+        let mut effects = run_scheduled_ticks(&mut level, &mut scheduled, i64::from(tick)).effects;
+        if brush::is_stroke(brush::USE_DURATION - tick + 1)
+            && (!run.pause || !(20..65).contains(&tick))
+        {
+            let mut world = World::new(&mut level, &mut scheduled);
+            brush::stroke(&mut world, hit, &actor, Hand::Main, &brush);
+            effects.extend(world.into_effects());
+        }
+        let completion = effects.iter().find_map(|effect| match effect {
+            Effect::LevelEvent {
+                event: 3008, data, ..
+            } => Some(*data),
+            _ => None,
+        });
+        let drops = level
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                let ground = entity.ground()?;
+                let pos = entity.position;
+                let delta = entity.delta;
+                Some(BrushDrop {
+                    item: ground.stack.item,
+                    count: ground.stack.count,
+                    motion: [pos.x, pos.y, pos.z, delta.x, delta.y, delta.z],
+                })
+            })
+            .collect();
+        let got = BrushFrame {
+            state: level.block_state(POS).0,
+            completion,
+            drops,
+        };
+        if got != *expected {
+            mismatches.push(format!(
+                "brush {} t={tick}: official {expected:?}, bamboo {got:?}",
+                run.block
+            ));
+        }
+        level.entities = Entities::default();
+    }
+    Ok(())
 }
 
 fn conduit_player(uid: i32, x: f64, y: f64, z: f64, _in_water: bool) -> PlayerView {

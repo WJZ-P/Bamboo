@@ -617,6 +617,87 @@ pub(crate) fn apply_gift(
     }
 }
 
+/// 商人交易表懒生成要的全部输入：商人种类、品种、职业、等级和位置（交易表的原点）。
+///
+/// Everything lazy offer generation needs: the merchant kind, villager type, profession,
+/// level and position (the trade origin).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MerchantOffersRequest {
+    pub mob_type: super::MobType,
+    pub villager_type: i32,
+    pub profession: i32,
+    pub level: i32,
+    pub position: mc_bamboo_core::Vec3,
+}
+
+impl MerchantOffersRequest {
+    pub fn of(mob: &super::Mob, position: mc_bamboo_core::Vec3) -> Self {
+        Self {
+            mob_type: mob.mob_type,
+            villager_type: mob.villager.kind,
+            profession: mob.villager.profession,
+            level: mob.villager.level,
+            position,
+        }
+    }
+}
+
+/// `getOffers()` 的懒生成：交易表还没有就当场生成（精确驱动）；驱动生成不了时发命令，
+/// 提交阶段补上。返回这一刻是否已经有交易表。
+///
+/// The lazy `getOffers()`: generate the offers in place when missing (precise driver);
+/// when the driver cannot, emit a command that fills them in at commit. Returns whether
+/// the offers exist now.
+pub(crate) fn ensure_offers(
+    me: &mut Entity,
+    mob: &mut super::Mob,
+    ctx: &mut dyn crate::entity::ctx::EntityCtx,
+) -> bool {
+    if mob.villager.offers.is_some() {
+        return true;
+    }
+    let request = MerchantOffersRequest::of(mob, me.position);
+    match ctx.merchant_offers(&request) {
+        Some(offers) => {
+            mob.villager.offers = Some(offers);
+            true
+        }
+        None => {
+            ctx.emit(
+                crate::entity::ctx::Command::GenerateMerchantOffers {
+                    merchant: me.id,
+                    request,
+                },
+                me,
+            );
+            false
+        }
+    }
+}
+
+/// [`crate::entity::ctx::Command::GenerateMerchantOffers`] 落地：生成后只在商人还没有
+/// 交易表时写进去。
+///
+/// Lands a [`crate::entity::ctx::Command::GenerateMerchantOffers`]: generate, and store
+/// only if the merchant still has no offers.
+pub(crate) fn apply_generated_offers(
+    world: &mut World,
+    merchant: EntityUid,
+    request: &MerchantOffersRequest,
+) {
+    let Some(offers) = world.merchant_offers(request) else {
+        return;
+    };
+    let mut offers = Some(offers);
+    world.with_entity_mut(merchant, &mut |entity| {
+        if let EntityKind::Mob(mob) = &mut entity.kind
+            && mob.villager.offers.is_none()
+        {
+            mob.villager.offers = offers.take();
+        }
+    });
+}
+
 /// `BehaviorUtils.throwItem` 造出来的掉落物：给定位置和速度，`setDefaultPickUpDelay`。
 ///
 /// The item `BehaviorUtils.throwItem` creates: the given position and velocity plus
@@ -715,6 +796,9 @@ pub struct Villager {
     pub last_gossip_time: i64,
     /// `AbstractVillager.offers`：`None` 表示还没生成（官方 `offers == null`）。
     pub offers: Option<Vec<MerchantOffer>>,
+    /// 最早还在等待结构查询的报价等级，卸载后在下次交易时恢复。
+    /// Earliest offer tier waiting for a structure search, resumed on the next trade after a reload.
+    pub pending_offer_level: Option<i32>,
     /// `AbstractVillager.inventory`：8 格物品栏。
     ///
     /// `AbstractVillager.inventory`: 8-slot villager inventory.
@@ -761,6 +845,7 @@ impl Default for Villager {
             gossips: None,
             last_gossip_time: 0,
             offers: None,
+            pending_offer_level: None,
             inventory: VillagerInventory::default(),
             sleeping: false,
             sleeping_pos: None,
@@ -802,12 +887,6 @@ pub struct VillagerPublic {
     /// The first / last node of the current navigation path.
     pub path_front: Option<BlockPos>,
     pub path_back: Option<BlockPos>,
-    /// `InteractWithDoor.isMobComingThroughDoor` 要的：有 `PATH` 记忆、路径没走完时的
-    /// `(getPreviousNode, getNextNode)`。
-    ///
-    /// What `InteractWithDoor.isMobComingThroughDoor` reads: `(getPreviousNode,
-    /// getNextNode)` while a `PATH` memory exists and the path is not done.
-    pub door_path: Option<(BlockPos, BlockPos)>,
     /// `LivingEntity.isSleeping()`。
     ///
     /// `LivingEntity.isSleeping()`.
@@ -820,6 +899,10 @@ pub struct VillagerPublic {
     ///
     /// `MemoryModuleType.GOLEM_DETECTED_RECENTLY` holds a value.
     pub golem_detected_recently: bool,
+    /// `MemoryModuleType.INTERACTION_TARGET`：小孩玩捉人时互相看「你在追谁」。
+    ///
+    /// `MemoryModuleType.INTERACTION_TARGET`: kids playing tag read who each other chases.
+    pub interaction_target: Option<EntityUid>,
     /// `Villager.canBreed()`。
     ///
     /// `Villager.canBreed()`.
@@ -866,7 +949,6 @@ impl VillagerPublic {
         let villager = &mob.villager;
         let brain = mob.brain.as_deref();
         let navigation = &mob.navigation;
-        let mut has_path_memory = false;
         match brain {
             Some(brain) => {
                 refresh_global_pos(
@@ -880,37 +962,27 @@ impl VillagerPublic {
                 self.last_slept = brain.memories.long(MemoryType::LastSlept);
                 self.golem_detected_recently =
                     brain.memories.has(MemoryType::GolemDetectedRecently);
-                has_path_memory = brain.memories.has(MemoryType::Path);
+                self.interaction_target = brain.memories.entity(MemoryType::InteractionTarget);
             }
             None => {
                 self.job_site = None;
                 self.potential_job_site = None;
                 self.last_slept = None;
                 self.golem_detected_recently = false;
+                self.interaction_target = None;
             }
         }
-        let (path_front, path_back, door_path) = match navigation.path.as_ref() {
-            Some(path) if !path.nodes.is_empty() => {
-                let door =
-                    (has_path_memory && !path.is_done() && path.next_node_index > 0).then(|| {
-                        (
-                            path.nodes[path.next_node_index - 1].pos(),
-                            path.next_node_pos(),
-                        )
-                    });
-                (
-                    Some(path.nodes[0].pos()),
-                    path.end_node().map(|node| node.pos()),
-                    door,
-                )
-            }
-            _ => (None, None, None),
+        let (path_front, path_back) = match navigation.path.as_ref() {
+            Some(path) if !path.nodes.is_empty() => (
+                Some(path.nodes[0].pos()),
+                path.end_node().map(|node| node.pos()),
+            ),
+            _ => (None, None),
         };
         self.profession = villager.profession;
         self.experience = villager.xp;
         self.path_front = path_front;
         self.path_back = path_back;
-        self.door_path = door_path;
         self.sleeping = villager.sleeping;
         self.breedable = villager.can_breed(mob.age);
         self.wants_more_food = villager.wants_more_food();
@@ -957,6 +1029,7 @@ impl Villager {
     pub fn set_profession(&mut self, profession: i32) {
         if self.profession != profession {
             self.offers = None;
+            self.pending_offer_level = None;
         }
         self.profession = profession;
     }
@@ -1053,6 +1126,19 @@ impl Villager {
             self.reset_number_of_restocks(trading);
         }
         allowed_to_restock(self, game_time) && needs_to_restock(self)
+    }
+
+    /// `shouldRestock` 这一次会不会读交易表：`resetNumberOfRestocks`（超过 12000 刻或换了
+    /// 一天）和 `needsToRestock`（`allowedToRestock` 为真时）都会 `getOffers()`，交易表还
+    /// 没生成时就在这里生成。
+    ///
+    /// Whether this `shouldRestock` reads the offers: both `resetNumberOfRestocks` (12000
+    /// ticks overdue or a new day) and `needsToRestock` (when `allowedToRestock`) call
+    /// `getOffers()`, which generates missing offers.
+    pub fn restock_reads_offers(&self, game_time: i64, day: i64) -> bool {
+        let reset = game_time > self.last_restock + 12_000
+            || (self.last_restock_check_day > 0 && day > self.last_restock_check_day);
+        reset || allowed_to_restock(self, game_time)
     }
 
     /// `Villager.restock()`：先按使用次数给每笔交易折算需求，再清零使用次数；
@@ -1307,6 +1393,9 @@ impl Villager {
                 .map_or(Tag::List(Vec::new()), super::gossip::Gossips::to_tag),
         );
         put(out, "Xp", Tag::Int(self.xp));
+        if let Some(level) = self.pending_offer_level {
+            put(out, "pending_trade_tier", Tag::Int(level));
+        }
         put(out, "LastRestock", Tag::Long(self.last_restock));
         put(out, "LastGossipDecay", Tag::Long(self.last_gossip_decay));
         put(out, "RestocksToday", Tag::Int(self.restocks_today));
@@ -1332,6 +1421,8 @@ impl Villager {
                 self.read_data(data);
             }
         }
+        let pending = tag::int_or(tag, "pending_trade_tier", 0);
+        self.pending_offer_level = (2..=self.level).contains(&pending).then_some(pending);
         self.food_level = tag::byte_or(tag, "FoodLevel", 0);
         // `gossips.clear()` 保留哈希表长度，再 `putAll` 解出来的临时容器。
         // `gossips.clear()` keeps the table length, then `putAll` the decoded container.
@@ -2304,6 +2395,26 @@ mod tests {
                 assert_eq!(mob.villager.level, 1);
             });
         });
+    }
+
+    #[test]
+    fn unfinished_offer_tier_is_saved_and_cleared_on_profession_change() {
+        let cartographer = facts::profession_id("minecraft:cartographer").unwrap();
+        let farmer = facts::profession_id("minecraft:farmer").unwrap();
+        let mut original = Villager::default();
+        original.set_profession(cartographer);
+        original.with_level(2);
+        original.pending_offer_level = Some(2);
+        let mut fields = Vec::new();
+        original.write_villager_nbt(&mut fields);
+
+        let mut resumed = Villager::default();
+        resumed.read_villager_nbt(&Tag::Compound(fields));
+        assert_eq!(resumed.profession, cartographer);
+        assert_eq!(resumed.level, 2);
+        assert_eq!(resumed.pending_offer_level, Some(2));
+        resumed.set_profession(farmer);
+        assert_eq!(resumed.pending_offer_level, None);
     }
 
     /// 存档的 8 个键和原样保留的 `Offers` / `Inventory` 能读回。

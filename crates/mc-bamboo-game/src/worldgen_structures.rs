@@ -836,6 +836,38 @@ pub(crate) fn locate_structure<'a>(
     max_search_radius: i32,
     loaded: impl Fn(mc_bamboo_core::ChunkPos) -> Option<Option<&'a Tag>>,
 ) -> Option<(mc_bamboo_core::BlockPos, String)> {
+    locate_structure_with(config, destination, origin, max_search_radius, |pos| {
+        Ok(loaded(pos).map(|tag| tag.map(std::borrow::Cow::Borrowed)))
+    })
+}
+
+/// 由调用者提供跨岛或磁盘上的结构标签，其他候选照旧从生成器取起点。
+/// Search with saved metadata supplied by the caller before inspecting generated starts.
+pub(crate) fn locate_structure_with<'a>(
+    config: &WorldGenConfig,
+    destination: &[String],
+    origin: mc_bamboo_core::BlockPos,
+    max_search_radius: i32,
+    loaded: impl Fn(
+        mc_bamboo_core::ChunkPos,
+    ) -> Result<Option<Option<std::borrow::Cow<'a, Tag>>>, String>,
+) -> Option<(mc_bamboo_core::BlockPos, String)> {
+    locate_structure_search(config, destination, origin, max_search_radius, loaded, None)
+}
+
+pub(crate) type ClaimStart<'a> =
+    dyn Fn(mc_bamboo_core::ChunkPos, &str, Option<Tag>) -> Result<bool, String> + 'a;
+
+pub(crate) fn locate_structure_search<'a>(
+    config: &WorldGenConfig,
+    destination: &[String],
+    origin: mc_bamboo_core::BlockPos,
+    max_search_radius: i32,
+    loaded: impl Fn(
+        mc_bamboo_core::ChunkPos,
+    ) -> Result<Option<Option<std::borrow::Cow<'a, Tag>>>, String>,
+    claim: Option<&ClaimStart<'_>>,
+) -> Option<(mc_bamboo_core::BlockPos, String)> {
     if !config.generate_structures
         || destination.is_empty()
         || origin.x.unsigned_abs() > i32::MAX as u32 / 2
@@ -876,28 +908,33 @@ pub(crate) fn locate_structure<'a>(
                           chunk: (i32, i32)|
          -> Result<Option<(i32, i32, String)>, String> {
             let pos = mc_bamboo_core::ChunkPos::new(chunk.0, chunk.1);
-            if let Some(tag) = loaded(pos) {
-                return Ok(tag.and_then(|tag| saved_structure_at(tag, structures)));
+            if let Some(tag) = loaded(pos)? {
+                return match tag.as_deref() {
+                    Some(tag) => search_saved_structure(tag, structures, pos, claim),
+                    None => Ok(None),
+                };
             }
             let disk = DISK_STRUCTURES
                 .with(|map| map.borrow().get(&(key.clone(), chunk.0, chunk.1)).cloned());
             if let Some(tag) = disk {
-                return Ok(saved_structure_at(&tag, structures));
+                return search_saved_structure(&tag, structures, pos, claim);
             }
             if let Some(starts) = thread.starts.get(&chunk) {
-                return Ok(structures.iter().find_map(|name| {
+                let hit = structures.iter().find_map(|name| {
                     let start = starts.get(name)?;
                     start
                         .is_valid()
                         .then(|| (start.chunk_x, start.chunk_z, (*name).to_owned()))
-                }));
+                });
+                return claim_generated_start(config, thread, &state, dims, pos, hit, claim);
             }
             let cache_key = (index, chunk.0, chunk.1);
             if let Some(found) = thread.locate_starts.get(&cache_key) {
-                return Ok(found
+                let hit = found
                     .as_ref()
                     .filter(|name| structures.contains(&name.as_str()))
-                    .map(|name| (chunk.0, chunk.1, name.clone())));
+                    .map(|name| (chunk.0, chunk.1, name.clone()));
+                return claim_generated_start(config, thread, &state, dims, pos, hit, claim);
             }
             if !state
                 .sets
@@ -945,7 +982,7 @@ pub(crate) fn locate_structure<'a>(
                 thread.locate_starts.clear();
             }
             thread.locate_starts.insert(cache_key, found);
-            Ok(hit)
+            claim_generated_start(config, thread, &state, dims, pos, hit, claim)
         };
 
         fn dist_sqr(pos: mc_bamboo_core::BlockPos, origin: mc_bamboo_core::BlockPos) -> f64 {
@@ -1062,18 +1099,67 @@ pub(crate) fn locate_structure<'a>(
     result.ok().flatten()
 }
 
-fn saved_structure_at(tag: &Tag, names: &[&str]) -> Option<(i32, i32, String)> {
-    let Tag::Compound(fields) = tag else {
-        return None;
+type LocatedStart = (i32, i32, String);
+
+fn search_saved_structure(
+    tag: &Tag,
+    names: &[&str],
+    pos: mc_bamboo_core::ChunkPos,
+    claim: Option<&ClaimStart<'_>>,
+) -> Result<Option<LocatedStart>, String> {
+    let Some(Tag::Compound(starts)) = mc_bamboo_storage::chunk_nbt::field(tag, "starts") else {
+        return Ok(None);
     };
-    let Tag::Compound(starts) = &fields.iter().find(|(key, _)| key == "starts")?.1 else {
-        return None;
-    };
-    names.iter().find_map(|name| {
+    for &name in names {
         let short = name.strip_prefix("minecraft:").unwrap_or(name);
-        let (_, tag) = starts.iter().find(|(id, _)| id == name || id == short)?;
-        let start = load_start(tag)?;
-        (!start.pieces.is_empty()).then(|| (start.chunk_x, start.chunk_z, (*name).to_owned()))
+        let Some((_, tag)) = starts.iter().find(|(id, _)| id == name || id == short) else {
+            continue;
+        };
+        let Some(start) = load_start(tag) else {
+            continue;
+        };
+        if start.pieces.is_empty() {
+            continue;
+        }
+        if let Some(claim) = claim
+            && (start.references >= 1 || !claim(pos, name, None)?)
+        {
+            continue;
+        }
+        return Ok(Some((start.chunk_x, start.chunk_z, name.to_owned())));
+    }
+    Ok(None)
+}
+
+fn claim_generated_start(
+    config: &WorldGenConfig,
+    thread: &mut StructureThread,
+    state: &WorldStructureState,
+    dims: (i32, i32, i32),
+    pos: mc_bamboo_core::ChunkPos,
+    hit: Option<LocatedStart>,
+    claim: Option<&ClaimStart<'_>>,
+) -> Result<Option<LocatedStart>, String> {
+    let (Some((_, _, name)), Some(claim)) = (&hit, claim) else {
+        return Ok(hit);
+    };
+    thread.preset.reset();
+    thread.router.reset_context();
+    thread.generator.reset_biome_state();
+    let starts = create_structures(
+        state,
+        &thread.generator,
+        &mut thread.router,
+        &thread.preset,
+        dims,
+        (pos.x, pos.z),
+        &WorldStructureStarts::default(),
+    )?;
+    let tag = encode_structures(config, &starts, &References::new())?;
+    Ok(if claim(pos, name, Some(tag))? {
+        hit
+    } else {
+        None
     })
 }
 

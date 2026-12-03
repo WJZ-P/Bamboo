@@ -308,7 +308,7 @@ impl World {
         sections: &BTreeSet<SectionPos>,
     ) -> bool {
         let inside = |pos: ChunkPos| sections.contains(&SectionPos::of(pos));
-        let Some(island) = self.islands.get_mut(from) else {
+        let Some(island) = self.islands.get(from) else {
             self.master.host.split_posts(from, to, sections, &[]);
             return true;
         };
@@ -346,10 +346,11 @@ impl World {
         crate::region::island_split::lap("ready");
         let origin = *sections.first().expect("拆出来的部分不为空");
         let time = island.region.global.time.0;
+        let salt = self.islands.derivation_salt(origin, time);
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut random = island
             .region
-            .derive_island_random(island.region.global.seed, origin);
+            .derive_island_random(island.region.global.seed ^ salt, origin);
         #[cfg(test)]
         if self.master.split_break == Some(FreshEntityBreak::MixParentSeeds) {
             random.entity_seeds ^= island.region.entities.entity_seed_state();
@@ -358,6 +359,7 @@ impl World {
         let skip = self.master.split_skip;
         #[cfg(not(test))]
         let skip = None;
+        let island = self.islands.get_mut(from).expect("拆分的岛仍停放着");
         let Ok(mut child) = island.split_off_island_skipping(to, &chunks, &players, random, skip)
         else {
             return false;
@@ -385,7 +387,7 @@ impl World {
             if target.is_empty() {
                 let random = target
                     .region
-                    .derive_island_random(target.region.global.seed, origin);
+                    .derive_island_random(target.region.global.seed ^ salt, origin);
                 target.region.replace_random(random);
             }
             let delta = target.region.tick.game_time() - child.region.tick.game_time();

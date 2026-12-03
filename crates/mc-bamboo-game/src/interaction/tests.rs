@@ -3716,3 +3716,284 @@ fn flint_on_a_sulfur_cube_respects_tnt_explodes() {
     );
     assert_eq!(fuse(&mut server), 120, "the rule on primes the cube");
 }
+
+#[test]
+fn clicking_lodestone_binds_one_compass() {
+    use mc_bamboo_protocol::components::{ComponentPatch, value::GlobalPos};
+
+    for (game_mode, count, unbound) in [
+        (GameMode::Survival, 1, 0),
+        (GameMode::Survival, 3, 2),
+        (GameMode::Creative, 3, 3),
+    ] {
+        let (mut server, client) = settled();
+        set_lodestone(&mut server, blocks::LODESTONE);
+        let player = player_mut(&mut server, &client);
+        player.game_mode = game_mode;
+        let hand_slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[hand_slot] = ItemStack::new(items::COMPASS, count);
+
+        click_top(&server, &client, ABOVE, 1);
+        server.tick();
+
+        let tracker = ComponentValue::LodestoneTracker {
+            target: Some(GlobalPos {
+                dimension: "minecraft:overworld".to_owned(),
+                pos: ABOVE,
+            }),
+            tracked: true,
+        };
+        let inventory = &server.player(&client).inventory;
+        assert_eq!(
+            inventory
+                .slots
+                .iter()
+                .filter(|stack| {
+                    stack.item == items::COMPASS
+                        && ComponentPatch::from_opaque(stack)
+                            .unwrap()
+                            .get(kinds::LODESTONE_TRACKER)
+                            == Some(&tracker)
+                })
+                .map(|stack| stack.count)
+                .sum::<i32>(),
+            1
+        );
+        let held = inventory.held(Hand::Main);
+        assert_eq!(held.count, if unbound == 0 { 1 } else { unbound });
+        assert_eq!(
+            ComponentPatch::from_opaque(held)
+                .unwrap()
+                .get(kinds::LODESTONE_TRACKER),
+            (unbound == 0).then_some(&tracker)
+        );
+    }
+}
+
+#[test]
+fn brushing_completes_both_archaeology_blocks_on_the_tenth_stroke() {
+    use mc_bamboo_blocks::{World, brush::BrushableBlockEntity, state::DUSTED};
+    use mc_bamboo_nbt::Tag;
+
+    for (block, replacement) in [
+        (blocks::SUSPICIOUS_SAND, blocks::SAND),
+        (blocks::SUSPICIOUS_GRAVEL, blocks::GRAVEL),
+    ] {
+        let (mut server, client) = settled();
+        look(&mut server, &client, -90.0, 29.0);
+        let saved = Tag::Compound(vec![(
+            "item".into(),
+            Tag::Compound(vec![
+                ("id".into(), Tag::String("minecraft:diamond".into())),
+                ("count".into(), Tag::Int(1)),
+            ]),
+        )]);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = World::new(&mut level, ticks);
+            world.set_block_and_update(ABOVE, BlockState(block));
+            world.set_block_entity(Box::new(BrushableBlockEntity::read(ABOVE, &saved)));
+        }
+        player_mut(&mut server, &client).game_mode = GameMode::Survival;
+        player_mut(&mut server, &client).inventory.slots[36] = ItemStack::new(items::BRUSH, 1);
+        click_top(&server, &client, ABOVE, 1);
+
+        for tick in 1..=95 {
+            server.tick();
+            let state = state_at(&mut server, ABOVE);
+            if tick < 95 {
+                assert_eq!(state.block().default_state, block, "tick {tick}");
+                let dusted = match tick {
+                    1..=4 => 0,
+                    5..=24 => 1,
+                    25..=54 => 2,
+                    _ => 3,
+                };
+                assert_eq!(state.get(DUSTED), dusted, "tick {tick}");
+            } else {
+                assert!(state.is(replacement));
+            }
+        }
+        assert_eq!(
+            mc_bamboo_blocks::durability::damage_of(
+                server.player(&client).inventory.held(Hand::Main)
+            ),
+            Some(1)
+        );
+        assert!(server.region().entities.iter().any(|entity| {
+            matches!(&entity.kind, EntityKind::Item(item) if item.stack == ItemStack::new(items::DIAMOND, 1))
+                && entity.position == Vec3::new(10.5, -59.375, 8.5)
+        }));
+    }
+}
+
+fn set_lodestone(server: &mut Harness, state: u32) {
+    let (mut level, ticks) = server.region().block_level();
+    mc_bamboo_blocks::World::new(&mut level, ticks).set_block_and_update(ABOVE, BlockState(state));
+}
+
+#[test]
+fn lodestone_compass_loses_only_its_target_after_the_poi_is_removed() {
+    use mc_bamboo_protocol::components::{ComponentPatch, PatchEntry, value::GlobalPos};
+
+    let (mut server, client) = settled();
+    set_lodestone(&mut server, blocks::LODESTONE);
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    player_mut(&mut server, &client).inventory.slots[36] = ItemStack::new(items::COMPASS, 1);
+    click_top(&server, &client, ABOVE, 1);
+    server.tick();
+    let bound = server.player(&client).inventory.held(Hand::Main).clone();
+    let patch = ComponentPatch::from_opaque(&bound).unwrap();
+    assert!(matches!(
+        patch.get(kinds::LODESTONE_TRACKER),
+        Some(ComponentValue::LodestoneTracker { target: Some(target), tracked: true })
+            if target.pos == ABOVE
+    ));
+    let with_target = |dimension: &str, tracked| {
+        let mut stack = bound.clone();
+        let mut patch = patch.clone();
+        patch.put(
+            kinds::LODESTONE_TRACKER,
+            PatchEntry::Set(ComponentValue::LodestoneTracker {
+                target: Some(GlobalPos {
+                    dimension: dimension.to_owned(),
+                    pos: ABOVE,
+                }),
+                tracked,
+            }),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+        stack
+    };
+    let untracked = with_target("minecraft:overworld", false);
+    let other_dim = with_target("minecraft:the_nether", true);
+    player_mut(&mut server, &client).inventory.slots[9] = untracked.clone();
+    player_mut(&mut server, &client).inventory.slots[10] = other_dim.clone();
+    set_lodestone(&mut server, blocks::AIR);
+    server.tick();
+    let inventory = &server.player(&client).inventory;
+    assert_eq!(
+        ComponentPatch::from_opaque(inventory.held(Hand::Main))
+            .unwrap()
+            .get(kinds::LODESTONE_TRACKER),
+        Some(&ComponentValue::LodestoneTracker {
+            target: None,
+            tracked: true
+        })
+    );
+    assert_eq!(inventory.slots[9], untracked);
+    assert_eq!(inventory.slots[10], other_dim);
+}
+
+#[test]
+fn a_shipwreck_chest_waits_for_the_map_before_unpacking_loot() {
+    open_explorer_chest(
+        "minecraft:chests/shipwreck_map",
+        7,
+        items::BURIED_TREASURE_MAP,
+    );
+}
+
+#[test]
+fn a_secret_camp_chest_can_claim_an_explorer_map_target() {
+    open_explorer_chest(
+        "minecraft:chests/abandoned_camp_secret_chest",
+        42,
+        items::BURIED_ANCIENT_CITY_MAP,
+    );
+}
+
+fn open_explorer_chest(table: &str, loot_seed: i64, expected_item: i32) {
+    let (mut server, client) = settled();
+    let world_gen = &mut server.world.master.global.world_gen;
+    world_gen.seed = 42;
+    world_gen.level_type = crate::world_options::LevelType::Normal;
+    world_gen.generate_structures = true;
+    server.world.publish_global();
+    set_block(&mut server, ABOVE, blocks::CHEST);
+    crate::container_loot::set(
+        &mut server.region().containers,
+        ABOVE,
+        crate::container::ContainerKind::Chest,
+        Some(crate::container_loot::ContainerLoot {
+            table: table.into(),
+            seed: loot_seed,
+        }),
+    );
+
+    click_top(&server, &client, ABOVE, 1);
+    server.tick();
+    assert!(
+        server
+            .region()
+            .containers
+            .get(&ABOVE)
+            .unwrap()
+            .loot_table
+            .is_some()
+    );
+    assert!(!server.region().menus.contains_key(&client.id));
+
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !server.region().menus.contains_key(&client.id) && std::time::Instant::now() < timeout {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        server.tick();
+    }
+    let slots = &server.region().containers.get(&ABOVE).unwrap().slots;
+    let stack = slots
+        .iter()
+        .find(|stack| stack.item == expected_item)
+        .expect("藏宝图在箱子里");
+    let map_id = crate::map::stack_map_id(stack).expect("藏宝图已分配编号");
+    assert!(server.region().menus.contains_key(&client.id));
+    assert!(server.world.master.global.maps().get(map_id).is_some());
+}
+
+#[test]
+fn cartographer_waits_for_the_explorer_offer_and_registers_its_map() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_data::villager;
+
+    let (mut server, client) = settled();
+    let world_gen = &mut server.world.master.global.world_gen;
+    world_gen.seed = 42;
+    world_gen.level_type = crate::world_options::LevelType::Normal;
+    world_gen.generate_structures = true;
+    server.world.publish_global();
+
+    let cartographer = server.region().entities.spawn(Entity::by_mob_type(
+        MobType::Villager,
+        Vec3::new(10.5, -60.0, 8.5),
+    ));
+    server.region().entities.with_mut(cartographer, |entity| {
+        if let EntityKind::Mob(mob) = &mut entity.kind {
+            mob.no_ai = true;
+            mob.villager.profession = villager::profession_id("minecraft:cartographer").unwrap();
+            mob.villager.level = 5;
+            mob.villager.kind = villager::type_id("minecraft:plains").unwrap();
+        }
+    });
+    crate::interaction::on_interact_entity(
+        server.region(),
+        client.id,
+        cartographer,
+        Hand::Main,
+        false,
+    );
+    assert_eq!(server.region().block_changes.exploration_trades.len(), 1);
+    assert!(!server.region().menus.contains_key(&client.id));
+
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(50);
+    while !server.region().menus.contains_key(&client.id) && std::time::Instant::now() < timeout {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        server.tick();
+    }
+    assert!(server.region().menus.contains_key(&client.id));
+    let offers = crate::merchant::villager_offers(server.region(), cartographer).unwrap();
+    let map = offers
+        .iter()
+        .find(|offer| offer.result.item == items::WOODLAND_MANSION_MAP)
+        .expect("林地探险家地图");
+    let map_id = crate::map::stack_map_id(&map.result).expect("报价有地图编号");
+    assert!(server.world.master.global.maps().get(map_id).is_some());
+}

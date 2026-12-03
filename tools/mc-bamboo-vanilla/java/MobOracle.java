@@ -19366,6 +19366,9 @@ public final class MobOracle {
             long levelSeed = randomSeed(world.getRandom());
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= scene.ticks(); tick++) {
+                // 这一刻扔出去的物品（`addFreshEntity` 只进 `spawned`）从这个下标起。
+                // Items thrown this tick (`addFreshEntity` only fills `spawned`) start here.
+                int spawnedMark = world.spawned.size();
                 if (tick > 0) {
                     world.gameTime = 1000L + tick;
                     if (scene.note() != null && tick == scene.note()[0]) {
@@ -19428,6 +19431,7 @@ public final class MobOracle {
                         .append(",\"items\":").append((int) world.tracked.stream()
                                 .filter(e -> e instanceof net.minecraft.world.entity.item.ItemEntity)
                                 .count())
+                        .append(",\"thrownDelays\":").append(thrownPickupDelays(world, spawnedMark))
                         .append(",\"mobSeed\":").append(randomSeed(allay))
                         .append(",\"levelSeed\":").append(randomSeed(world.getRandom()))
                         .append('}');
@@ -19444,6 +19448,19 @@ public final class MobOracle {
         }
         out.flush();
         return cases;
+    }
+
+    /** 这一刻新扔出的掉落物的 `pickupDelay`（`BehaviorUtils.throwItem` 设成 10）。 */
+    private static String thrownPickupDelays(FakeLevel world, int from) {
+        StringBuilder out = new StringBuilder("[");
+        for (int i = from; i < world.spawned.size(); i++) {
+            if (world.spawned.get(i) instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                if (out.length() > 1) out.append(',');
+                out.append(((Integer) readField(net.minecraft.world.entity.item.ItemEntity.class, item,
+                        "pickupDelay")).intValue());
+            }
+        }
+        return out.append(']').toString();
     }
 
     @SuppressWarnings("unchecked")
@@ -22391,7 +22408,12 @@ public final class MobOracle {
                 "villager_life_golem",
                 "villager_life_gossip",
                 "villager_life_door",
-                "villager_life_defend"
+                "villager_life_defend",
+                "villager_life_show_trades",
+                "villager_life_piglin_door",
+                "villager_life_copper_golem_door",
+                "villager_life_kids_tag",
+                "villager_life_kids_bed"
         };
         int count = 0;
         for (String name : scenes) {
@@ -22422,11 +22444,82 @@ public final class MobOracle {
         return out.toString();
     }
 
+    /** 村民交易表的紧凑文本；直接读字段，不走 `getOffers()`（那会当场生成）。 */
+    private static String lifeOffersText(Villager v) throws Exception {
+        var offers = (net.minecraft.world.item.trading.MerchantOffers) readField(
+                net.minecraft.world.entity.npc.villager.AbstractVillager.class, v, "offers");
+        if (offers == null) return "null";
+        StringBuilder out = new StringBuilder();
+        for (var offer : offers) {
+            if (out.length() > 0) out.append(';');
+            var a = offer.getItemCostA();
+            out.append(BuiltInRegistries.ITEM.getId(a.item().value())).append('*').append(a.count());
+            var b = offer.getItemCostB();
+            if (b.isPresent()) {
+                out.append('+').append(BuiltInRegistries.ITEM.getId(b.get().item().value()))
+                        .append('*').append(b.get().count());
+            }
+            out.append('>').append(BuiltInRegistries.ITEM.getId(offer.getResult().getItem()))
+                    .append('*').append(offer.getResult().getCount())
+                    .append('/').append(offer.getUses()).append('/').append(offer.getMaxUses())
+                    .append('/').append(offer.getXp())
+                    .append('/').append(Float.floatToRawIntBits(offer.getPriceMultiplier()))
+                    .append('/').append(offer.getSpecialPriceDiff());
+        }
+        return out.toString();
+    }
+
+    /** 带大脑的非村民（猪灵、铜傀儡）：朝向全 0、种子、UUID、洗牌种子、传感器延迟 1。 */
+    private static Mob lifeBrainMob(FakeLevel world, EntityType<? extends Mob> type, int id, double x,
+            double z, long seed) throws Exception {
+        Mob mob = type.create(world, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+        mob.setId(id);
+        mob.setUUID(new UUID(0L, 1L + (id - FIRST_ID)));
+        mob.snapTo(x, 64.0, z, 0.0F, 0.0F);
+        mob.setYHeadRot(0.0F);
+        mob.setYBodyRot(0.0F);
+        setRandom(mob, seed);
+        BrainOracle.reseedShuffles(mob, randomSeed(mob));
+        BrainOracle.fixSensorDelays(mob, 1L);
+        world.tracked.add(mob);
+        return mob;
+    }
+
+    /** 一格宽的走廊，中间一扇关着的橡木门（村民 / 猪灵 / 铜傀儡开门场景共用）。 */
+    private static void lifeDoorCorridor(FakeLevel world, List<BlockPos> watchBlocks) {
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        for (int z = 1; z <= 4; z++) {
+            for (int y = 64; y <= 65; y++) {
+                world.blocks.put(BlockPos.asLong(-1, y, z), stone);
+                world.blocks.put(BlockPos.asLong(1, y, z), stone);
+            }
+        }
+        BlockState lower = Blocks.OAK_DOOR.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.NORTH)
+                .setValue(net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER);
+        BlockState upper = lower.setValue(net.minecraft.world.level.block.DoorBlock.HALF,
+                net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER);
+        world.blocks.put(BlockPos.asLong(0, 64, 3), lower);
+        world.blocks.put(BlockPos.asLong(0, 65, 3), upper);
+        world.shapeUpdates = true;
+        watchBlocks.add(new BlockPos(0, 64, 3));
+        watchBlocks.add(new BlockPos(0, 65, 3));
+    }
+
     private static Villager lifeVillager(FakeLevel world, int id, double x, double z, long seed)
             throws Exception {
+        return lifeVillager(world, id, x, z, seed, false);
+    }
+
+    private static Villager lifeVillager(FakeLevel world, int id, double x, double z, long seed,
+            boolean baby) throws Exception {
         Villager v = (Villager) EntityTypes.VILLAGER.create(world, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
         v.setId(id);
         v.setUUID(new UUID(0L, 1L + (id - FIRST_ID)));
+        // 幼崽：`setAge` 过年龄边界会 `refreshBrain`，换成小孩的大脑。
+        // Babies: crossing the age boundary in `setAge` refreshes into the baby brain.
+        if (baby) v.setAge(-24000);
         v.snapTo(x, 64.0, z, 0.0F, 0.0F);
         v.setYHeadRot(0.0F);
         v.setYBodyRot(0.0F);
@@ -22459,11 +22552,20 @@ public final class MobOracle {
             boolean gossip = name.equals("villager_life_gossip");
             boolean door = name.equals("villager_life_door");
             boolean defend = name.equals("villager_life_defend");
-            long clockStart = 2000L;
+            boolean showTrades = name.equals("villager_life_show_trades");
+            boolean piglinDoor = name.equals("villager_life_piglin_door");
+            boolean golemDoor = name.equals("villager_life_copper_golem_door");
+            boolean kidsTag = name.equals("villager_life_kids_tag");
+            boolean kidsBed = name.equals("villager_life_kids_bed");
+            boolean kids = kidsTag || kidsBed;
+            // 小孩场景在 3500：日程是 PLAY。
+            // The kid scenes start at 3500, inside the PLAY schedule.
+            long clockStart = kids ? 3500L : 2000L;
             // 召唤场景从 980 开始：第 20 刻（1000）正好落在恐慌中的 `gameTime % 100 == 0`。
             // The golem scene starts at 980 so tick 20 (1000) hits `gameTime % 100 == 0` mid-panic.
             long baseTime = gossip ? 10000L : golem ? 980L : 1000L;
-            int totalTicks = breed ? 340 : golem ? 125 : gossip ? 70 : door ? 90 : 40;
+            int totalTicks = breed ? 340 : golem ? 125 : gossip ? 70 : door ? 90 : showTrades ? 120
+                    : piglinDoor ? 90 : golemDoor ? 160 : kids ? 200 : 40;
             List<BlockPos> watchPois = new ArrayList<>();
             List<BlockPos> watchBlocks = new ArrayList<>();
 
@@ -22475,6 +22577,16 @@ public final class MobOracle {
                     world.placeBed(bed, Direction.NORTH);
                     watchPois.add(bed);
                 }
+            }
+            if (kids) {
+                // 一张床：既是村庄 POI（玩捉人时往村子里跑），也是小孩蹦的床。
+                // One bed: a village POI (tag runs stay in the village) and the bed to jump on.
+                BlockPos bed = new BlockPos(0, 64, 4);
+                world.placeBed(bed, Direction.NORTH);
+                watchPois.add(bed);
+            }
+            if (piglinDoor || golemDoor) {
+                lifeDoorCorridor(world, watchBlocks);
             }
             if (door) {
                 // 一格宽的走廊，中间一扇关着的橡木门。
@@ -22524,9 +22636,13 @@ public final class MobOracle {
             put(ServerLevel.class, world, "environmentAttributes", official.attributes);
             world.updateSkyBrightness();
             world.getRandom().setSeed(1L);
+            // 交易表的随机序列从头开始（和 Bamboo 的 `RandomSequences::new(0)` 一样）。
+            // Trade random sequences start fresh, like Bamboo's `RandomSequences::new(0)`.
+            official.server.sequences = new RandomSequences();
 
             List<Entity> sceneEntities = new ArrayList<>();
             int playerId = FIRST_ID + 1024;
+            ServerPlayer tradePlayer = null;
             if (breed) {
                 Villager a = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
                 Villager b = lifeVillager(world, FIRST_ID + 1, 2.5, 0.5, 73L);
@@ -22582,6 +22698,58 @@ public final class MobOracle {
                 // The first tick already paths, and `canUpdatePath` needs the mob on the ground.
                 v.setOnGround(true);
                 sceneEntities.add(v);
+            } else if (showTrades) {
+                // 盔甲匠 1 级、交易表还没生成；玩家拿着绿宝石站在 2 格外，第 70 刻换成煤。
+                // A level-1 armorer with no offers yet; the player holds emeralds 2 blocks
+                // away and switches to coal at tick 70.
+                Villager v = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
+                var registries = official.registries;
+                v.setVillagerData(new net.minecraft.world.entity.npc.villager.VillagerData(
+                        registries.lookupOrThrow(net.minecraft.core.registries.Registries.VILLAGER_TYPE)
+                                .getOrThrow(net.minecraft.world.entity.npc.villager.VillagerType.PLAINS),
+                        registries.lookupOrThrow(net.minecraft.core.registries.Registries.VILLAGER_PROFESSION)
+                                .getOrThrow(net.minecraft.world.entity.npc.villager.VillagerProfession.ARMORER),
+                        1));
+                v.setVillagerDataFinalized(true);
+                // 有 1 点经验：`ResetProfession` 不会把没有工作站的村民打回无业。
+                // One xp point so `ResetProfession` keeps the profession without a job site.
+                v.setVillagerXp(1);
+                sceneEntities.add(v);
+                ServerPlayer player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 2L), "LifeOracle"), ClientInformation.createDefault());
+                player.setId(playerId);
+                player.setPos(2.5, 64.0, 0.5);
+                player.setYRot(0.0F);
+                player.setYHeadRot(0.0F);
+                player.setYBodyRot(0.0F);
+                player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.EMERALD, 5));
+                world.playersList().add(player);
+                world.tracked.add(player);
+                tradePlayer = player;
+            } else if (piglinDoor || golemDoor) {
+                Mob walker = lifeBrainMob(world,
+                        piglinDoor ? EntityTypes.PIGLIN : EntityTypes.COPPER_GOLEM,
+                        FIRST_ID, 0.5, 0.5, 71L);
+                walker.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.WALK_TARGET,
+                        new net.minecraft.world.entity.ai.memory.WalkTarget(new BlockPos(0, 64, 6),
+                                golemDoor ? 1.0F : 0.5F, 0));
+                walker.setOnGround(true);
+                if (golemDoor) {
+                    // 构造时按自己的随机源抽的搬运冷却改成定值，整场都不去搬东西。
+                    // The constructor's random transport cooldown becomes a fixed value that
+                    // outlasts the scene.
+                    walker.getBrain().setMemory(
+                            net.minecraft.world.entity.ai.memory.MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS, 400);
+                }
+                sceneEntities.add(walker);
+            } else if (kidsTag) {
+                double[][] spots = {{0.5, 0.5}, {2.5, 0.5}, {0.5, -2.5}};
+                long[] seeds = {71L, 73L, 79L};
+                for (int i = 0; i < 3; i++) {
+                    sceneEntities.add(lifeVillager(world, FIRST_ID + i, spots[i][0], spots[i][1], seeds[i], true));
+                }
+            } else if (kidsBed) {
+                sceneEntities.add(lifeVillager(world, FIRST_ID, 0.5, 0.5, 83L, true));
             } else if (defend) {
                 var ironGolem = new net.minecraft.world.entity.animal.golem.IronGolem(EntityTypes.IRON_GOLEM, world);
                 ironGolem.setId(FIRST_ID);
@@ -22614,6 +22782,9 @@ public final class MobOracle {
                 if (tick > 0) {
                     world.gameTime = baseTime + tick;
                     world.clock = clockStart + tick;
+                    if (tradePlayer != null && tick == 70) {
+                        tradePlayer.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COAL, 5));
+                    }
                     official.attributes.invalidateTickCache();
                     world.updateSkyBrightness();
                     world.spawned.clear();
@@ -22673,7 +22844,11 @@ public final class MobOracle {
                                 .append(",\"food\":").append(((Integer) get(Villager.class, v, "foodLevel")).intValue())
                                 .append(",\"bread\":").append(v.getInventory().countItem(Items.BREAD))
                                 .append(",\"kind\":").append(jsonString(kind))
-                                .append(",\"gossips\":").append(jsonString(gossipText(v.getGossips())));
+                                .append(",\"gossips\":").append(jsonString(gossipText(v.getGossips())))
+                                .append(",\"hand\":").append(jsonString(
+                                        BuiltInRegistries.ITEM.getId(v.getMainHandItem().getItem()) + "*"
+                                                + v.getMainHandItem().getCount()))
+                                .append(",\"offers\":").append(jsonString(lifeOffersText(v)));
                     }
                     if (e instanceof net.minecraft.world.entity.animal.golem.IronGolem g) {
                         var range = g.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE);
@@ -22693,7 +22868,10 @@ public final class MobOracle {
                                 "thrower") != null;
                         frames.append(",\"item\":").append(BuiltInRegistries.ITEM.getId(item.getItem().getItem()))
                                 .append(",\"count\":").append(item.getItem().getCount())
-                                .append(",\"thrown\":").append(thrown);
+                                .append(",\"thrown\":").append(thrown)
+                                .append(",\"pickupDelay\":").append(((Integer) readField(
+                                        net.minecraft.world.entity.item.ItemEntity.class, item,
+                                        "pickupDelay")).intValue());
                     }
                     frames.append('}');
                 }
@@ -28336,6 +28514,7 @@ public final class MobOracle {
         c.send(new net.minecraft.network.protocol.game.ClientboundGameEventPacket(
                 net.minecraft.network.protocol.game.ClientboundGameEventPacket.LEVEL_CHUNKS_LOAD_START,
                 0.0F));
+        g.tickRateManager().updateJoiningPlayer(player);
         // `sendPlayerPermissionLevel`：entity_event 权限 + 命令树由 Bamboo 侧
         // 的 `send_session` 按自己的权限等级生成；这里只记 entity_event。
         c.send(new net.minecraft.network.protocol.game.ClientboundEntityEventPacket(
@@ -29714,6 +29893,7 @@ public final class MobOracle {
             connection.send(new net.minecraft.network.protocol.game.ClientboundGameEventPacket(
                     net.minecraft.network.protocol.game.ClientboundGameEventPacket.LEVEL_CHUNKS_LOAD_START,
                     0.0F));
+            level.getServer().tickRateManager().updateJoiningPlayer(player);
             if (lifeSelf != null) {
                 // `PlayerList.sendAllPlayerInfo` 的 initInventoryMenu 部分：
                 // 权限事件、命令树、配对元数据、装备、整套物品栏、手持槽、能力。
@@ -30634,6 +30814,7 @@ public final class MobOracle {
             FakeServer server = allocate(FakeServer.class);
             server.managers = managers;
             server.rules = rules;
+            put(MinecraftServer.class, server, "tickRateManager", new net.minecraft.server.ServerTickRateManager(server));
             server.sequences = new RandomSequences();
             return server;
         }

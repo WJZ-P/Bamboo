@@ -193,6 +193,7 @@ pub(crate) struct Global {
     /// Bamboo does the same at the start of `World::tick`. It cannot be
     /// replaced by `GameTime`, which resumes from `level.dat`'s `Time`.
     server_ticks: i32,
+    pub(crate) tick_rate: crate::tick_rate::ServerTickRateManager,
     /// 测试专用：故意按 `gameTime` 判断周期同步（旧的错相位），改坏确认。
     #[cfg(test)]
     pub(crate) time_sync_break_by_game_time: bool,
@@ -244,6 +245,9 @@ pub(crate) struct Global {
     /// The one server-wide map index and map data store (`data/minecraft/maps/`).
     /// Shared with [`GlobalView`]; each map is copy-on-write via `Arc`.
     maps: Arc<crate::map::MapStore>,
+    pub(crate) lodestones: crate::lodestone::Cache,
+    pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
+    pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     /// 全服一份的自定义 Boss 栏。不写存档。
     ///
     /// The one set of custom boss bars for the whole server. Never saved.
@@ -452,6 +456,7 @@ impl Default for Global {
             end_clock: Clock::default(),
             roster: BTreeMap::new(),
             server_ticks: 0,
+            tick_rate: Default::default(),
             #[cfg(test)]
             time_sync_break_by_game_time: false,
             ticks_since_latency_broadcast: 0,
@@ -461,6 +466,9 @@ impl Default for Global {
             empty_time: PerDim::default(),
             scoreboard: Arc::default(),
             maps: Arc::default(),
+            lodestones: crate::lodestone::Cache::default(),
+            exploration_chests: Vec::new(),
+            exploration_trades: Vec::new(),
             boss_bars: crate::scoreboard::BossBars::default(),
             waypoints: Arc::default(),
             world_border: PerDim::default(),
@@ -709,6 +717,7 @@ impl Global {
             Weather::default()
         };
         GlobalView {
+            ticking: self.tick_rate.snapshot,
             time: self.time,
             clock: self.clock,
             end_clock: self.end_clock,
@@ -747,6 +756,7 @@ impl Global {
             has_ops: !self.admin.ops.is_empty(),
             scoreboard: Arc::clone(&self.scoreboard),
             maps: Arc::clone(&self.maps),
+            lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
             wandering_trader_data: self.wandering_trader_data,
             data: Arc::clone(&self.packs.data),
@@ -1045,6 +1055,12 @@ impl Global {
         update_frames(PlayerInfoUpdate::ALL_ACTIONS, &entries)
     }
 
+    /// 全服在线名单是否为空。
+    /// Whether the server-wide player list is empty.
+    pub(crate) fn empty(&self) -> bool {
+        self.roster.is_empty()
+    }
+
     /// 把玩家加入名单，返回发给所有人的 Tab 列表更新。
     pub(crate) fn add_player(&mut self, id: PlayerId, entry: RosterEntry) -> Vec<u8> {
         let frames = encode_frames(&PlayerInfoUpdate {
@@ -1164,6 +1180,7 @@ impl Global {
 /// the three command booleans) are ready-made hot-path copies published along.
 #[derive(Clone)]
 pub(crate) struct GlobalView {
+    pub(crate) ticking: crate::tick_rate::TickSnapshot,
     pub(crate) time: GameTime,
     /// 主世界时钟。
     pub(crate) clock: Clock,
@@ -1248,6 +1265,7 @@ pub(crate) struct GlobalView {
     pub(crate) scoreboard: Arc<Scoreboard>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,
+    pub(crate) lodestones: Arc<crate::lodestone::Facts>,
     /// 定位栏的发射方表（别的岛上的玩家最多旧一刻）；权威副本在 `Global`。
     ///
     /// The locator bar's transmitter table (players on other islands at most one

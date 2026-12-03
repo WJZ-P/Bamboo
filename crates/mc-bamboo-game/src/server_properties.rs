@@ -53,6 +53,9 @@ pub struct ServerProperties {
     ///
     /// `player-idle-timeout`: minutes of idling before a kick; 0 never kicks.
     pub player_idle_timeout: i32,
+    /// 空服多少秒后暂停。
+    /// Seconds before an empty server pauses.
+    pub pause_when_empty_seconds: i32,
     /// `enforce-whitelist`：白名单变动后踢掉不在名单上的在线玩家。
     ///
     /// `enforce-whitelist`: kick online players that are no longer listed.
@@ -89,6 +92,7 @@ impl Default for ServerProperties {
             spawn_protection: 0,
             allow_flight: false,
             player_idle_timeout: 0,
+            pause_when_empty_seconds: 60,
             enforce_whitelist: false,
             op_permission_level: 4,
             chat_spam_threshold_seconds: 10,

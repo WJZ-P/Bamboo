@@ -91,7 +91,7 @@ ID 全部来自 `packets.json` 的 `play.serverbound`，共 69 个，`tablecheck
 | 19 | `container_close` | 关创造模式界面，`LocalPlayer.closeContainer` | 同一个方法里 `clientSideCloseContainer`，不等回包 |
 | 23 | `debug_subscription_request` | 打开 FPS 图表时集合变化，`ClientDebugSubscriber.tick` | 发完不等回包，服务端 tick 图表没有数据 |
 | 26 | `interact` | 右键其他玩家，`MultiPlayerGameMode.interact` | 发完本地 `interactOn`，结果只决定本地要不要继续 `use_item`。官方在这里写潜行标志，M2 的潜行来自 `player_input` |
-| 37 | `pick_item_from_entity` | 中键点其他玩家 | 客户端不预测。官方 `getPickResult` 对玩家是 null，也什么都不做 |
+| 37 | `pick_item_from_entity` | 中键点实体 | 客户端不预测。照 `handlePickItemFromEntity` 实现（`entity_pick.rs`）：交互距离加 3 格缓冲内取 `getPickResult`（生物是刷怪蛋，盔甲架、船、矿车、拴绳结、画、末影水晶、物品展示框各自的物品；玩家是 null），再走和中键选方块同一份 `tryPickItem`。Ctrl+中键点玩家打印档案（`FetchProfileCommand.printForAvatar`）没有接 |
 | 44 | `player_loaded` | `ClientPacketListener.notifyPlayerLoaded` | 官方只结束 60 tick 门限，没有回包，见 `chunks-movement.md` 2.6 |
 | 51 | `seen_advancements` | 关进度界面，`AdvancementsScreen.removed` | 官方只处理 `OPENED_TAB`。没有 `update_advancements` 时选中页是 null，`OPENED_TAB` 不会发 |
 
@@ -145,11 +145,12 @@ ID 全部来自 `packets.json` 的 `play.serverbound`，共 69 个，`tablecheck
 | `set_game_rule`（58） | 等级至少 2 时照 `ServerGamePacketListenerImpl.handleSetGameRule` 写入并给每个 OP 发普通系统消息。未知规则记日志，反序列化失败忽略 |
 | `change_game_mode`（5） | 等级至少 2 时走 `GameModeCommand.setGameMode`。不够等级只记日志 |
 | `set_command_block`（55） | 等级至少 2 且创造模式的 `instabuild`（`canUseGameMasterBlocks`）时能改模式、命令和条件。命令不执行 |
-| `block_entity_tag_query`（2）、`entity_tag_query`（25） | F3+I 会发。还没有方块实体和实体的 NBT 查询回包 |
+| `block_entity_tag_query`（2）、`entity_tag_query`（25） | 等级至少 2 时回 `tag_query`：方块实体按 `saveWithoutMetadata`（没有方块实体时回空标签），实体（含玩家）按 `saveWithoutId`，实体不在时不回包 |
 | `change_difficulty`（4）、`lock_difficulty`（29） | 按钮会亮。难度仍是固定值，这两个包丢弃 |
 | `jigsaw_generate`（27）、`set_jigsaw_block`（59）、`set_structure_block`（60）、`set_test_block`（61）、`test_instance_block_action`（65） | 管理员在创造模式可以放下这些方块，没有对应的方块实体，编辑包丢弃 |
 | `set_command_minecart`（56） | 没有命令方块矿车 |
-| `spectator_action`（63）、`teleport_to_entity`（64） | F3+F4 能切到旁观，但旁观点选和传送还没做，包丢弃 |
+| `spectator_action`（63） | 旁观点选还没做，包丢弃 |
+| `teleport_to_entity`（64） | 旁观者照 `handleTeleportToEntityPacket` 按 UUID 在每个维度里找实体（含玩家），传到它的坐标和朝向；不同维度走跨维度传送。在主控上借整个世界执行 |
 
 ---
 
@@ -177,7 +178,7 @@ ID 全部来自 `packets.json` 的 `play.serverbound`，共 69 个，`tablecheck
 |---|---|---|
 | `InWorldGameRulesScreen` | `game_rule_values` | 等级至少 2 时回包，界面能停下。没有权限时入口按钮禁用，服务端收到请求也只记日志 |
 | `ClientSuggestionProvider` | `command_suggestions` | 只是没有补全 |
-| `DebugQueryHandler` | `tag_query` | 回调不触发，没有权限时根本不发 |
+| `DebugQueryHandler` | `tag_query` | 等级至少 2 时回包；没有权限时客户端根本不发 |
 | `DialogScreen` 的 `WAIT_FOR_RESPONSE` | 服务端动作 | 只有服务端发对话框才有 |
 | `ServerReconfigScreen` | Configuration 流程 | 只有 `start_configuration` 才进 |
 | `ProgressScreen` | 断开时的本地清理 | 多人游戏不等服务端（`Minecraft.disconnectWithProgressScreen`） |

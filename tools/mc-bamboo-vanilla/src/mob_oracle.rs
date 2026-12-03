@@ -1984,6 +1984,21 @@ impl Level for MobLevel {
         self.loot_drops(state, pos, Some(radius))
     }
 
+    /// `AbstractVillager.getOffers()` 的懒生成：和游戏层同一个求值，随机序列是世界种子 0 的
+    /// 那一套（官方假服务器的 `getRandomSequence` 也是种子 0）。
+    ///
+    /// The lazy `AbstractVillager.getOffers()`: the game layer's evaluation on the
+    /// world-seed-0 sequences (the official fake server's `getRandomSequence` uses seed 0).
+    fn merchant_offers(
+        &mut self,
+        request: &mc_bamboo_blocks::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        Some(mc_bamboo_game::merchant::generate_offers(
+            request,
+            &self.loot_sequences,
+        ))
+    }
+
     /// `LivingEntity.dropFromLootTable`：官方一侧用真的 `minecraft:entities/cow` 表，
     /// 世界种子 0 的随机序列，攻击者的主手带抢夺等级。
     ///

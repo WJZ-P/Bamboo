@@ -1226,7 +1226,7 @@ fn a_snapshot_save_and_clean_unload_keep_portals_in_the_index() {
             .world
             .master
             .host
-            .save_loaded_dirty(&mut islands, 6000, true);
+            .save_loaded_dirty(&mut islands, 6000, true, true);
     }
     let mut indexed = server
         .world

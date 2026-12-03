@@ -5515,6 +5515,13 @@ pub struct MobPublic {
     ///
     /// Compact public villager state; `Some` only for `MobType::Villager`, null for other mobs.
     pub villager: Option<Box<villager::VillagerPublic>>,
+    /// `InteractWithDoor.isMobComingThroughDoor` 要的：有 `PATH` 记忆、路径没走完时的
+    /// `(getPreviousNode, getNextNode)`。只给会开门的村民、猪灵、猪灵蛮兵和铜傀儡算。
+    ///
+    /// What `InteractWithDoor.isMobComingThroughDoor` reads: `(getPreviousNode,
+    /// getNextNode)` while a `PATH` memory exists and the path is not done. Only computed
+    /// for the door users: villagers, piglins, piglin brutes and copper golems.
+    pub door_path: Option<(BlockPos, BlockPos)>,
     /// `ZombieVillager.DATA_CONVERTING_ID`。
     pub zombie_villager_converting: bool,
     /// `Bat.DATA_ID_FLAGS`。
@@ -5722,6 +5729,34 @@ pub struct MobPublic {
     pub(crate) equipment_gen: attributes::CacheGen,
 }
 
+/// 会开门的生物（村民、猪灵、猪灵蛮兵、铜傀儡）当前路径的上一个 / 下一个节点，
+/// 见 [`MobPublic::door_path`]。
+///
+/// The previous / next path node of a door-using mob (villager, piglin, piglin brute,
+/// copper golem); see [`MobPublic::door_path`].
+fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
+    if !matches!(
+        mob.mob_type,
+        MobType::Villager | MobType::Piglin | MobType::PiglinBrute | MobType::CopperGolem
+    ) {
+        return None;
+    }
+    if !mob
+        .brain
+        .as_ref()
+        .is_some_and(|brain| brain.memories.has(brain::memory::MemoryType::Path))
+    {
+        return None;
+    }
+    let path = mob.navigation.path.as_ref()?;
+    (!path.nodes.is_empty() && !path.is_done() && path.next_node_index > 0).then(|| {
+        (
+            path.nodes[path.next_node_index - 1].pos(),
+            path.next_node_pos(),
+        )
+    })
+}
+
 impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool) -> Self {
         Self {
@@ -5813,6 +5848,7 @@ impl MobPublic {
             sleeping_pos: mob.villager.sleeping_pos,
             villager: (mob.mob_type == MobType::Villager)
                 .then(|| Box::new(villager::VillagerPublic::of(mob))),
+            door_path: door_path(mob),
             zombie_villager_converting: mob.zombie_villager.converting,
             phantom_size: mob.phantom.size,
             frog: mob.frog,
@@ -6017,6 +6053,7 @@ impl MobPublic {
         } else {
             self.villager = None;
         }
+        self.door_path = door_path(mob);
         self.zombie_villager_converting = mob.zombie_villager.converting;
         self.phantom_size = mob.phantom.size;
         self.frog = mob.frog;

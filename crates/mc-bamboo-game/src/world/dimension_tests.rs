@@ -821,3 +821,51 @@ fn the_transit_table_records_and_voids_requests() {
         "下线的玩家的在途作废"
     );
 }
+
+#[test]
+fn frozen_dimension_hosts_only_age_simulation_tickets_during_steps() {
+    let mut server = Harness::new_loaded_with_drive(2, IslandDrive::Lockstep);
+    for dim in DimId::iter() {
+        server.world.apply_ticket_ops_in(
+            dim,
+            [TicketOp::Add {
+                ty: TicketType::Portal,
+                pos: NETHER_CHUNK,
+                level: 31,
+            }],
+        );
+    }
+    let ages = |server: &Harness| {
+        DimId::iter()
+            .map(|dim| {
+                server
+                    .world
+                    .master
+                    .host
+                    .get(dim)
+                    .unwrap()
+                    .director()
+                    .tickets()
+                    .tickets_at(NETHER_CHUNK)
+                    .into_iter()
+                    .find(|t| t.ty == TicketType::Portal)
+                    .unwrap()
+                    .ticks_left
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = ages(&server);
+    server.world.master.global.tick_rate.snapshot.state.frozen = true;
+    for _ in 0..3 {
+        server.tick();
+    }
+    assert_eq!(ages(&server), initial);
+    server.world.master.global.tick_rate.snapshot.step.0 = 2;
+    for _ in 0..4 {
+        server.tick();
+    }
+    assert_eq!(
+        ages(&server),
+        initial.iter().map(|left| left - 2).collect::<Vec<_>>()
+    );
+}

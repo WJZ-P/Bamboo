@@ -189,7 +189,12 @@ fn loot_command(
             let slots = match request.target {
                 Target::ReplaceBlock => {
                     let slot = slot_index(parsed)?;
-                    let count = parsed.get("count").and_then(Value::as_integer).unwrap_or(1);
+                    // 没写数量时是物品堆数（官方 `lambda$addTargets$3`）。
+                    // The count defaults to the number of stacks (vanilla `lambda$addTargets$3`).
+                    let count = parsed
+                        .get("count")
+                        .and_then(Value::as_integer)
+                        .unwrap_or(stacks.len() as i32);
                     Some((slot, count.max(0) as usize))
                 }
                 _ => None,
@@ -203,28 +208,26 @@ fn loot_command(
                 .ok_or_else(|| fail("command.failed"))?;
             let targets = select::targets(region, id, players::level_of(region, id), selector)?;
             let slot = slot_index(parsed)?;
+            // 官方 `LootCommand.entityReplace` / `setSlots`：没写数量时是物品堆数；第 i 格放第 i
+            // 堆（不够就放空），`getSlot` 有这一格且 `set` 成功才算送达。
+            // Vanilla `LootCommand.entityReplace` / `setSlots`: the count defaults to the
+            // number of stacks; slot i gets stack i (empty when out), and a delivery counts
+            // when `getSlot` has the slot and `set` succeeds.
+            let count = parsed
+                .get("count")
+                .and_then(Value::as_integer)
+                .unwrap_or(stacks.len() as i32);
             for target in targets {
-                let select::Target::Player(target) = target else {
-                    // 官方 `replace entity` 也认非玩家实体的物品栏；Bamboo 只有玩家有。
-                    // Official `replace entity` accepts non-player inventories too;
-                    // Bamboo only models the player's.
-                    continue;
-                };
-                let region = region.region_of(select::Target::Player(target));
-                if let Some(player) = region.players.get_mut(&target) {
-                    for (offset, stack) in stacks.iter().enumerate() {
-                        if let Some(item) = player
-                            .inventory
-                            .slots
-                            .get_mut((slot as usize).saturating_add(offset))
-                        {
-                            *item = if offset < stacks.len() {
-                                crate::loot_stacks::loot_stack(stack)
-                            } else {
-                                ItemStack::empty()
-                            };
-                            delivered.track(offset);
-                        }
+                for offset in 0..count.max(0) {
+                    let stack = stacks
+                        .get(offset as usize)
+                        .map_or_else(ItemStack::empty, crate::loot_stacks::loot_stack);
+                    let index = slot.wrapping_add(offset);
+                    let region = region.region_of(target);
+                    if crate::command::slots::entity_items(region, target).contains_key(&index)
+                        && crate::command::slots::set_entity_slot(region, target, index, stack)
+                    {
+                        delivered.track(offset as usize);
                     }
                 }
             }
@@ -577,6 +580,25 @@ mod tests {
                 .all(|stack| stack.is_empty())
         );
         assert_eq!(region.entities.iter().count(), 0);
+    }
+
+    #[test]
+    fn replace_entity_writes_through_the_slot_provider() {
+        let (mut global, mut region, id) = world();
+        command::on_command(
+            &mut global,
+            &mut region,
+            id,
+            "loot replace entity Kitten weapon.mainhand loot minecraft:blocks/stone",
+            None,
+        );
+        assert_eq!(
+            region.players[&id]
+                .inventory
+                .held(mc_bamboo_core::Hand::Main)
+                .item,
+            mc_bamboo_data::items::COBBLESTONE
+        );
     }
 
     #[test]

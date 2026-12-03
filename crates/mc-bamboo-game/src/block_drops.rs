@@ -213,14 +213,13 @@ fn pop_loot_stack(world: &mut World, pos: BlockPos, stack: LootStack) {
     world.pop_resource(pos, loot_stacks::loot_stack(&stack));
 }
 
-/// 战利品条件要问的世界。天气接上了，群系和亮度还没有，问到就让求值报不支持。
-///
-/// The world loot conditions can ask. Weather is wired up; biome and light still
-/// fail as unsupported.
+/// 战利品条件读取的世界视图。
+/// World view for loot conditions.
 pub(crate) struct ChunkLevel<'a> {
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
+    pub(crate) explorer: Option<&'a crate::exploration_map::ResolveMap<'a>>,
     /// 这些区块所在维度的资源键，`location_check` 的 `dimension` 读它。
     ///
     /// The dimension key of these chunks, read by `location_check`'s `dimension`.
@@ -237,12 +236,20 @@ impl<'a> ChunkLevel<'a> {
             chunks,
             weather: global.block_weather,
             global: Some(global),
+            explorer: None,
             dimension: dimension.key,
         }
     }
 }
 
 impl LevelView for ChunkLevel<'_> {
+    fn exploration_map(
+        &self,
+        request: &mc_bamboo_loot::ExplorationMapRequest<'_>,
+    ) -> mc_bamboo_loot::Result<Option<mc_bamboo_loot::ExplorationMapResult>> {
+        Ok(self.explorer.and_then(|resolve| resolve(request)))
+    }
+
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
         Some(self.global?.command_storage.get(name))
     }
@@ -260,8 +267,10 @@ impl LevelView for ChunkLevel<'_> {
         self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
     }
 
-    fn biome(&self, _: i32, _: i32, _: i32) -> Option<i32> {
-        None
+    fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        let config = &self.global?.world_gen;
+        let biomes = crate::biome_lookup::LevelBiomes::new(self.chunks, config);
+        Some(biomes.biome(BlockPos::new(x, y, z)) as i32)
     }
 
     fn can_see_sky(&self, _: i32, _: i32, _: i32) -> Option<bool> {

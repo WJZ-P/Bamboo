@@ -1,0 +1,903 @@
+//! `/item`：官方 `ItemCommands`。
+//!
+//! 目标和来源都是一个 `ItemAccessor`：方块（`BlockItemAccessor`，方块实体得是容器）或者一组
+//! 实体（`EntityItemAccessor`）。槽位来源展开成槽号，按 `SlotProvider.getSlot` 留下存在的槽
+//! （顺序和重复都保留），读写都走 [`super::slots`]。
+//!
+//! - `replace` / `fill` / `override` 按 `ItemProvider` 把物品一格一格放进去：`replace` 放完
+//!   就停，`fill` 循环放满，`override` 放完以后剩下的格放空。每个目标从头开始。
+//! - `modify` 只改非空的格，逐格 `get → 复制 → 修饰器 → set`。
+//! - 一个槽都没选中（槽不存在，或者 `modify` 选中的格全空）报「没有这个槽」；选中了但一格
+//!   都没放进去报「目标没变」。成功消息和返回值照 `CommandResponseTracker`：返回值是成功
+//!   放进去的格数之和。
+//!
+//! `/item`: vanilla `ItemCommands`. Target and source are an `ItemAccessor`: a block
+//! (`BlockItemAccessor`, whose block entity must be a container) or a set of entities
+//! (`EntityItemAccessor`). A slot source expands to slot ids; the slots `SlotProvider.getSlot`
+//! knows are kept (order and duplicates included); reads and writes go through
+//! [`super::slots`]. `replace` / `fill` / `override` hand items out through an `ItemProvider`
+//! (stop when out, cycle, or pad with empty); `modify` edits non-empty slots only. No selected
+//! slot fails with "no such slot", no successful write with "target failed"; the result is the
+//! number of slots written.
+
+use std::sync::Arc;
+
+use mc_bamboo_command::{ParsedCommand, SlotSourceInput, Value};
+use mc_bamboo_core::BlockPos;
+use mc_bamboo_loot::{LootContext, LootFunction, LootParams, LootStack, Position};
+use mc_bamboo_protocol::{
+    components::{ComponentValue, defaults},
+    item::ItemStack,
+    text::{Color, Component, TranslateArg},
+};
+
+use crate::{
+    command::{
+        CommandWorld,
+        blocks::{block_position, loaded_block},
+        command_world::Dims,
+        feedback::{self, CommandFail, fail, fail_with},
+        players, predicate_view,
+        response::Tracker,
+        select::{self, Target},
+        slots::{self, BlockRole},
+        source,
+    },
+    global_port::GlobalPort,
+    inbound::PlayerId,
+    region::Region,
+};
+
+/// 官方 `ItemCommands` 注册的三种 `ItemDistributor`。
+///
+/// The three `ItemDistributor`s vanilla `ItemCommands` registers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Distributor {
+    /// `ItemProvider.of`：放完就停。
+    Replace,
+    /// `ItemProvider.cycle`：循环放。
+    Fill,
+    /// `ItemProvider.of(...).orElseProvide(EMPTY)`：放完以后放空。
+    Override,
+}
+
+pub(crate) fn replace(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<(), CommandFail> {
+    let _ = port;
+    set_command(region, id, parsed, Distributor::Replace)
+}
+
+pub(crate) fn fill(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<(), CommandFail> {
+    let _ = port;
+    set_command(region, id, parsed, Distributor::Fill)
+}
+
+pub(crate) fn override_items(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<(), CommandFail> {
+    let _ = port;
+    set_command(region, id, parsed, Distributor::Override)
+}
+
+/// `item modify <目标> <槽位> <修饰器>`。
+///
+/// `item modify <target> <slots> <modifier>`.
+pub(crate) fn modify(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<(), CommandFail> {
+    let _ = port;
+    let target = accessor(region, id, parsed, "target")?;
+    let slots = slot_source(parsed, "slots")?;
+    let modifier = modifier(parsed)?.ok_or_else(|| fail("command.failed"))?;
+    let mut selected = 0;
+    let mut tracker = Tracker::new();
+    match &target {
+        Accessor::Block(pos) => {
+            let pos = *pos;
+            let existing = block_collection(region, pos, slots, BlockRole::Target)?;
+            let mut updated = 0;
+            for (slot, stack) in existing {
+                // `SlotSelector.NON_EMPTY_SLOTS`：空格不选，也不算选中。
+                // `SlotSelector.NON_EMPTY_SLOTS`: empty slots are neither selected nor counted.
+                if stack.is_empty() {
+                    continue;
+                }
+                selected += 1;
+                let modified = apply_modifier(region, id, &modifier, &current(region, pos, slot))?;
+                slots::set_block_slot(region, pos, slot, modified);
+                updated += 1;
+            }
+            tracker.track(Owner::Block(pos), updated);
+        }
+        Accessor::Entities(targets) => {
+            for &target in targets {
+                let existing = entity_collection(region, target, slots);
+                let mut updated = 0;
+                for (slot, stack) in existing {
+                    if stack.is_empty() {
+                        continue;
+                    }
+                    selected += 1;
+                    // `CountingModifier.accept`：每格当场读、改、写，后面的格看得到前面的改动。
+                    // `CountingModifier.accept`: each slot is read, modified and written in
+                    // turn, so later slots see earlier changes.
+                    let now = entity_item(region, target, slot).unwrap_or(stack);
+                    let modified = apply_modifier(region, id, &modifier, &now)?;
+                    if slots::set_entity_slot(region.region_of(target), target, slot, modified) {
+                        updated += 1;
+                    }
+                }
+                tracker.track(Owner::Entity(target), updated);
+            }
+        }
+    }
+    if selected == 0 {
+        return Err(no_such_slot(slots, Side::Target));
+    }
+    let (only, count) = tracker.non_zero();
+    let total = tracker.total();
+    if count == 0 {
+        return Err(fail("commands.item.target.failed"));
+    }
+    let message = match only {
+        Some(Owner::Block(pos)) => Component::translate(
+            "commands.item.block.modify.success",
+            [total.into(), pos.x.into(), pos.y.into(), pos.z.into()],
+        ),
+        Some(Owner::Entity(target)) => Component::translate(
+            "commands.item.entity.modify.success.single",
+            [total.into(), entity_display(region, *target).into()],
+        ),
+        None => Component::translate(
+            "commands.item.entity.modify.success.multiple",
+            [TranslateArg::from(count)],
+        ),
+    };
+    feedback::success(region, id, message, true);
+    feedback::set_result(total);
+    Ok(())
+}
+
+/// `replace` / `fill` / `override` 的执行节点：`with <物品> [数量]` 或 `from <来源> <槽位> [修饰器]`。
+///
+/// The executable nodes of `replace` / `fill` / `override`: `with <item> [count]` or
+/// `from <source> <slots> [modifier]`.
+fn set_command(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+    distributor: Distributor,
+) -> Result<(), CommandFail> {
+    let target = accessor(region, id, parsed, "target")?;
+    let slots = slot_source(parsed, "slots")?;
+    if let Some(item) = parsed.get("item").and_then(Value::as_item) {
+        let count = parsed.get("count").and_then(Value::as_integer).unwrap_or(1);
+        let stack = create_item_stack(&item, count)?;
+        return set_items(
+            region,
+            id,
+            &target,
+            slots,
+            distributor,
+            std::slice::from_ref(&stack),
+            Some(&stack),
+        );
+    }
+    let source = accessor(region, id, parsed, "source")?;
+    let source_slots = slot_source(parsed, "sourceSlots")?;
+    let modifier = modifier(parsed)?;
+    let items = get_items(region, id, &source, source_slots, modifier.as_deref())?;
+    set_items(region, id, &target, slots, distributor, &items, None)
+}
+
+/// `ItemInput.createItemStack(count)`：超过这种物品的堆叠上限报 `arguments.item.overstacked`。
+/// Bamboo 的物品参数不带组件，见 README。
+///
+/// `ItemInput.createItemStack(count)`: above the item's stack limit it fails with
+/// `arguments.item.overstacked`. Bamboo's item argument carries no components (README).
+fn create_item_stack(
+    item: &mc_bamboo_command::ItemInput,
+    count: i32,
+) -> Result<ItemStack, CommandFail> {
+    let id = mc_bamboo_data::items::ITEMS
+        .iter()
+        .position(|candidate| candidate.name == item.item.name)
+        .unwrap_or(0) as i32;
+    let stack = ItemStack::new(id, count);
+    let limit = stack.max_stack_size();
+    if count > limit {
+        return Err(fail_with(
+            "arguments.item.overstacked",
+            [
+                Component::text(item.item.name).into(),
+                TranslateArg::from(limit),
+            ],
+        ));
+    }
+    Ok(stack)
+}
+
+/// 一个 `ItemAccessor`。
+///
+/// One `ItemAccessor`.
+enum Accessor {
+    Block(BlockPos),
+    Entities(Vec<Target>),
+}
+
+/// `CommandResponseTracker` 记的元素：方块位置或者实体。
+///
+/// The element a `CommandResponseTracker` records: a block position or an entity.
+#[derive(Clone, Copy)]
+enum Owner {
+    Block(BlockPos),
+    Entity(Target),
+}
+
+/// 是目标那一侧还是来源那一侧报错。
+///
+/// Whether the error is about the target side or the source side.
+#[derive(Clone, Copy)]
+enum Side {
+    Target,
+    Source,
+}
+
+/// `ArgProvider.access`：方块是 `BlockPosArgument.getLoadedBlockPos`，实体是
+/// `EntityArgument.getEntities`（一个都没有时报错）。
+///
+/// `ArgProvider.access`: a block is `BlockPosArgument.getLoadedBlockPos`, entities are
+/// `EntityArgument.getEntities` (failing when there are none).
+fn accessor(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+    name: &str,
+) -> Result<Accessor, CommandFail> {
+    let value = parsed.get(name).ok_or_else(|| fail("command.failed"))?;
+    if let Some(selector) = value.as_entity() {
+        let targets = select::targets(region, id, players::level_of(region, id), selector)?;
+        return Ok(Accessor::Entities(targets));
+    }
+    let coords = value.as_block_pos().ok_or_else(|| fail("command.failed"))?;
+    let pos = block_position(coords, source::of(region, id));
+    Ok(Accessor::Block(loaded_block(region, pos)?))
+}
+
+fn slot_source<'a>(
+    parsed: &'a ParsedCommand,
+    name: &str,
+) -> Result<&'a SlotSourceInput, CommandFail> {
+    match parsed.get(name) {
+        Some(Value::SlotSource(slots)) => Ok(slots),
+        _ => Err(fail("command.failed")),
+    }
+}
+
+/// 内联修饰器解码成战利品函数（`LootItemFunctions.DIRECT_CODEC`）。
+///
+/// Decode the inline modifier into a loot function (`LootItemFunctions.DIRECT_CODEC`).
+fn modifier(parsed: &ParsedCommand) -> Result<Option<Arc<LootFunction>>, CommandFail> {
+    match parsed.get("modifier") {
+        Some(Value::String(name)) => mc_bamboo_loot::overlay::item_modifier(name)
+            .map(Some)
+            .ok_or_else(|| {
+                fail_with(
+                    "argument.resource_or_id.no_such_element",
+                    [name.as_str().into(), "minecraft:item_modifier".into()],
+                )
+            }),
+        Some(Value::Nbt(tag)) => LootFunction::parse(&predicate_view::tag_to_json(tag, None))
+            .map(|modifier| Some(Arc::new(modifier)))
+            .map_err(|_| fail("argument.resource_or_id.failed_to_parse")),
+        _ => Ok(None),
+    }
+}
+
+/// `SlotProvider.getSlotsFromRange`：槽位来源里这个方块容器有的槽，顺序和重复照旧，带上
+/// 现在的物品（读物品会先解包战利品表）。
+///
+/// `SlotProvider.getSlotsFromRange`: the slots of the source this block container has, in
+/// order with duplicates, with their current items (reading unpacks the loot table first).
+fn block_collection(
+    region: &mut Region,
+    pos: BlockPos,
+    slots: &SlotSourceInput,
+    role: BlockRole,
+) -> Result<Vec<(i32, ItemStack)>, CommandFail> {
+    let items = slots::block_items(region, pos, &slots.ids, true, role)?;
+    Ok(slots
+        .ids
+        .iter()
+        .filter_map(|id| items.get(id).map(|stack| (*id, stack.clone())))
+        .collect())
+}
+
+/// 同 [`block_collection`]，一个实体（在它自己所在的那一份里找）。
+///
+/// Like [`block_collection`], for one entity (looked up in the share holding it).
+fn entity_collection(
+    region: &mut CommandWorld<'_>,
+    target: Target,
+    slots: &SlotSourceInput,
+) -> Vec<(i32, ItemStack)> {
+    let items = slots::entity_items(region.region_of(target), target);
+    slots
+        .ids
+        .iter()
+        .filter_map(|id| items.get(id).map(|stack| (*id, stack.clone())))
+        .collect()
+}
+
+fn entity_item(region: &mut CommandWorld<'_>, target: Target, slot: i32) -> Option<ItemStack> {
+    slots::entity_items(region.region_of(target), target).remove(&slot)
+}
+
+fn current(region: &Region, pos: BlockPos, slot: i32) -> ItemStack {
+    region
+        .containers
+        .get(&pos)
+        .and_then(|entry| entry.slots.get(usize::try_from(slot).ok()?))
+        .cloned()
+        .unwrap_or_else(ItemStack::empty)
+}
+
+/// `ItemCommands.getItems`：来源各格物品的副本（空格也算一件），有修饰器时逐件修饰；一件都没有
+/// 时报来源「没有这个槽」。
+///
+/// `ItemCommands.getItems`: copies of the source slots' items (an empty slot counts too),
+/// each passed through the modifier when there is one; none at all fails with the source's
+/// "no such slot".
+fn get_items(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    source: &Accessor,
+    slots: &SlotSourceInput,
+    modifier: Option<&LootFunction>,
+) -> Result<Vec<ItemStack>, CommandFail> {
+    let copies: Vec<ItemStack> = match source {
+        Accessor::Block(pos) => block_collection(region, *pos, slots, BlockRole::Source)?
+            .into_iter()
+            .map(|(_, stack)| stack)
+            .collect(),
+        Accessor::Entities(targets) => targets
+            .iter()
+            .flat_map(|&target| entity_collection(region, target, slots))
+            .map(|(_, stack)| stack)
+            .collect(),
+    };
+    let items = match modifier {
+        Some(modifier) => copies
+            .iter()
+            .map(|stack| apply_modifier(region, id, modifier, stack))
+            .collect::<Result<Vec<_>, _>>()?,
+        None => copies,
+    };
+    if items.is_empty() {
+        return Err(no_such_slot(slots, Side::Source));
+    }
+    Ok(items)
+}
+
+/// 官方 `ItemProvider` 的三种实现（`ArrayItemProvider`、`Cycled`、`FallbackItemProvider`）。
+///
+/// The three vanilla `ItemProvider` implementations (`ArrayItemProvider`, `Cycled`,
+/// `FallbackItemProvider`).
+struct Provider<'a> {
+    items: &'a [ItemStack],
+    distributor: Distributor,
+    position: usize,
+}
+
+impl Provider<'_> {
+    fn restart(&mut self) {
+        self.position = 0;
+    }
+
+    fn has_next(&self) -> bool {
+        match self.distributor {
+            Distributor::Replace => self.position < self.items.len(),
+            Distributor::Fill => !self.items.is_empty(),
+            Distributor::Override => true,
+        }
+    }
+
+    fn next(&mut self) -> ItemStack {
+        let at = self.position;
+        self.position += 1;
+        match self.distributor {
+            Distributor::Fill => self.items[at % self.items.len()].clone(),
+            Distributor::Replace | Distributor::Override => {
+                self.items.get(at).cloned().unwrap_or_else(ItemStack::empty)
+            }
+        }
+    }
+}
+
+/// `ItemCommands.setItems`：每个目标从头取物品，逐格 `replaceSlotItems`，再按
+/// `getReplaceSuccess` 反馈。`known` 是 `with` 给的物品（消息里带上它的名字）。
+///
+/// `ItemCommands.setItems`: each target restarts the provider and runs
+/// `replaceSlotItems` slot by slot, then reports through `getReplaceSuccess`. `known` is
+/// the `with` item (named in the messages).
+fn set_items(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    target: &Accessor,
+    slots: &SlotSourceInput,
+    distributor: Distributor,
+    items: &[ItemStack],
+    known: Option<&ItemStack>,
+) -> Result<(), CommandFail> {
+    let mut provider = Provider {
+        items,
+        distributor,
+        position: 0,
+    };
+    let mut selected = 0;
+    let mut tracker = Tracker::new();
+    match target {
+        Accessor::Block(pos) => {
+            let pos = *pos;
+            let existing = block_collection(region, pos, slots, BlockRole::Target)?;
+            provider.restart();
+            let mut written = 0;
+            for (slot, _) in existing {
+                if !provider.has_next() {
+                    break;
+                }
+                selected += 1;
+                slots::set_block_slot(region, pos, slot, provider.next());
+                written += 1;
+            }
+            tracker.track(Owner::Block(pos), written);
+        }
+        Accessor::Entities(targets) => {
+            for &target in targets {
+                let existing = entity_collection(region, target, slots);
+                provider.restart();
+                let mut written = 0;
+                for (slot, _) in existing {
+                    if !provider.has_next() {
+                        break;
+                    }
+                    selected += 1;
+                    let stack = provider.next();
+                    if slots::set_entity_slot(region.region_of(target), target, slot, stack) {
+                        written += 1;
+                    }
+                }
+                tracker.track(Owner::Entity(target), written);
+            }
+        }
+    }
+    if selected == 0 {
+        return Err(no_such_slot(slots, Side::Target));
+    }
+    let (only, count) = tracker.non_zero();
+    let total = tracker.total();
+    if count == 0 {
+        return Err(match known {
+            Some(item) => fail_with(
+                "commands.item.target.failed.known_item",
+                [stack_display_name(item).into()],
+            ),
+            None => fail("commands.item.target.failed"),
+        });
+    }
+    let message = match (only, known) {
+        (Some(Owner::Block(pos)), None) => Component::translate(
+            "commands.item.block.replace.success",
+            [total.into(), pos.x.into(), pos.y.into(), pos.z.into()],
+        ),
+        (Some(Owner::Block(pos)), Some(item)) => Component::translate(
+            "commands.item.block.replace.success.known_item",
+            [
+                total.into(),
+                pos.x.into(),
+                pos.y.into(),
+                pos.z.into(),
+                stack_display_name(item).into(),
+            ],
+        ),
+        (Some(Owner::Entity(target)), None) => Component::translate(
+            "commands.item.entity.replace.success.single",
+            [total.into(), entity_display(region, *target).into()],
+        ),
+        (Some(Owner::Entity(target)), Some(item)) => Component::translate(
+            "commands.item.entity.replace.success.single.known_item",
+            [
+                total.into(),
+                entity_display(region, *target).into(),
+                stack_display_name(item).into(),
+            ],
+        ),
+        (None, None) => Component::translate(
+            "commands.item.entity.replace.success.multiple",
+            [TranslateArg::from(count)],
+        ),
+        (None, Some(item)) => Component::translate(
+            "commands.item.entity.replace.success.multiple.known_item",
+            [TranslateArg::from(count), stack_display_name(item).into()],
+        ),
+    };
+    feedback::success(region, id, message, true);
+    feedback::set_result(total);
+    Ok(())
+}
+
+/// 「没有这个槽」：字面量范围带名字，内联来源用 `.unnamed`。
+///
+/// "No such slot": a literal range is named, an inline source uses `.unnamed`.
+fn no_such_slot(slots: &SlotSourceInput, side: Side) -> CommandFail {
+    let (named, unnamed) = match side {
+        Side::Target => (
+            "commands.item.target.no_such_slot",
+            "commands.item.target.no_such_slot.unnamed",
+        ),
+        Side::Source => (
+            "commands.item.source.no_such_slot",
+            "commands.item.source.no_such_slot.unnamed",
+        ),
+    };
+    match &slots.name {
+        Some(name) => fail_with(named, [Component::text(name.clone()).into()]),
+        None => fail(unnamed),
+    }
+}
+
+/// `ItemCommands.applyModifier`：`LootContextParamSets.COMMAND`（来源位置、来源实体），随机源是
+/// 世界的；修饰完 `limitSize(getMaxStackSize())`。
+///
+/// `ItemCommands.applyModifier`: `LootContextParamSets.COMMAND` (source position and
+/// entity) with the level's random; the result is `limitSize(getMaxStackSize())`d.
+fn apply_modifier(
+    region: &CommandWorld<'_>,
+    id: PlayerId,
+    modifier: &LootFunction,
+    stack: &ItemStack,
+) -> Result<ItemStack, CommandFail> {
+    let command_source = source::of(region, id);
+    let here = region.here();
+    let this_entity = command_source
+        .entity
+        .and_then(|entity| predicate_view::entity_view(region.holder(entity), entity, 0));
+    let level = predicate_view::CommandLevel { region: here };
+    let origin = command_source.position;
+    let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
+    params.level = Some(&level);
+    params.this_entity = this_entity;
+    let random = here.random.source();
+    let context = LootContext::new(&params, random);
+    let modified = modifier
+        .apply(full_loot_stack(stack), &context)
+        .map_err(|_| fail("command.failed"))?;
+    let mut out = crate::loot_stacks::loot_stack(&modified);
+    let limit = out.max_stack_size();
+    if out.count > limit {
+        out.count = limit;
+    }
+    Ok(out)
+}
+
+/// 物品堆连全部组件（含移除项 `!名字`）一起变成战利品物品堆，修饰器读写的就是这些组件。
+///
+/// The whole stack, every component included (removals as `!name`), as a loot stack: the
+/// components the modifier reads and writes.
+fn full_loot_stack(stack: &ItemStack) -> LootStack {
+    if stack.is_empty() {
+        return LootStack::empty();
+    }
+    let patch = stack.patch();
+    let mut out = LootStack::new(stack.item, stack.count);
+    out.components = crate::loot_stacks::component_json(&patch);
+    for (kind, entry) in patch.entries() {
+        if matches!(entry, mc_bamboo_protocol::components::PatchEntry::Removed)
+            && let Some(name) =
+                mc_bamboo_data::registries::data_component_type::NAMES.get(*kind as usize)
+        {
+            out.components
+                .insert(format!("!{name}"), serde_json::Value::Null);
+        }
+    }
+    out
+}
+
+fn entity_display(region: &CommandWorld<'_>, target: Target) -> Component {
+    source::display_name(region, target).unwrap_or_else(|| Component::text(""))
+}
+
+/// 官方 `ItemStack.getDisplayName()`：`[名字]`，有自定义名字时斜体；非空物品按稀有度上色、
+/// 悬停显示物品。
+///
+/// Vanilla `ItemStack.getDisplayName()`: `[name]`, italic with a custom name; a non-empty
+/// stack is coloured by rarity and shows the item on hover.
+pub(crate) fn stack_display_name(stack: &ItemStack) -> Component {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    let patch = stack.patch();
+    let resolve = |kind| defaults::resolve(stack.item, &patch, kind);
+    let (name, custom) = match resolve(kinds::CUSTOM_NAME) {
+        Some(ComponentValue::CustomName(name)) => (name.clone(), true),
+        _ => match resolve(kinds::ITEM_NAME) {
+            Some(ComponentValue::ItemName(name)) => (name.clone(), false),
+            _ => (Component::text(""), false),
+        },
+    };
+    let mut inner = Component::text("").extra(name);
+    if custom {
+        inner = inner.italic();
+    }
+    let wrapped = Component::translate("chat.square_brackets", [inner.into()]);
+    if stack.is_empty() {
+        return wrapped;
+    }
+    let enchanted = matches!(
+        resolve(kinds::ENCHANTMENTS),
+        Some(ComponentValue::Enchantments(levels)) if !levels.is_empty()
+    );
+    let rarity = match resolve(kinds::RARITY) {
+        Some(ComponentValue::Rarity(rarity)) => *rarity,
+        _ => 0,
+    };
+    // `ItemStack.getRarity`：附魔过的普通 / 少见变稀有，稀有变史诗。
+    // `ItemStack.getRarity`: enchanted common / uncommon become rare, rare becomes epic.
+    let rarity = match (enchanted, rarity) {
+        (true, 0 | 1) => 2,
+        (true, 2) => 3,
+        (_, rarity) => rarity,
+    };
+    let color = match rarity {
+        1 => Color::Yellow,
+        2 => Color::Aqua,
+        3 => Color::LightPurple,
+        _ => Color::White,
+    };
+    let mut out = wrapped.color(color);
+    if let Ok(mc_bamboo_nbt::Tag::Compound(mut fields)) =
+        mc_bamboo_protocol::components::archive::slots::encode_item(stack)
+    {
+        fields.insert(
+            0,
+            (
+                "action".to_owned(),
+                mc_bamboo_nbt::Tag::String("show_item".to_owned()),
+            ),
+        );
+        out = out.with_entry("hover_event", mc_bamboo_nbt::Tag::Compound(fields));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_blocks::entity::{EntityKind, mob::MobType};
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+    use crate::command::{select::Target, slots, test_support::Scene};
+
+    fn scene() -> Scene {
+        Scene::new(&[("Kitten", 2)])
+    }
+
+    fn slot(scene: &Scene, id: i32) -> ItemStack {
+        slots::entity_items(&scene.region, Target::Player(scene.id(0)))
+            .remove(&id)
+            .unwrap_or_else(ItemStack::empty)
+    }
+
+    fn container(scene: &Scene, pos: BlockPos, index: usize) -> ItemStack {
+        scene
+            .region
+            .containers
+            .get(&pos)
+            .and_then(|entry| entry.slots.get(index).cloned())
+            .unwrap_or_else(ItemStack::empty)
+    }
+
+    fn surface() -> i32 {
+        mc_bamboo_world::flat::surface_y()
+    }
+
+    #[test]
+    fn replace_with_an_item_writes_the_slot_and_names_it() {
+        let mut scene = scene();
+        let (messages, result) = scene.run("item replace entity @s weapon.mainhand with diamond 3");
+        assert_eq!(result, Some(1));
+        assert_eq!(
+            messages,
+            [
+                "commands.item.entity.replace.success.single.known_item(1, Kitten, \
+                 chat.square_brackets(item.minecraft.diamond))"
+            ]
+        );
+        assert_eq!(slot(&scene, 98), ItemStack::new(items::DIAMOND, 3));
+        // 超过堆叠上限照官方 `createItemStack` 报错。
+        // Above the stack limit fails like vanilla `createItemStack`.
+        let (messages, result) =
+            scene.run("item replace entity @s weapon.offhand with diamond_sword 2");
+        assert_eq!(result, None);
+        assert_eq!(
+            messages,
+            ["arguments.item.overstacked(minecraft:diamond_sword, 1)"]
+        );
+    }
+
+    #[test]
+    fn armour_slots_only_take_matching_items() {
+        let mut scene = scene();
+        let (messages, _) = scene.run("item replace entity @s armor.chest with diamond");
+        assert_eq!(
+            messages,
+            [
+                "commands.item.target.failed.known_item(chat.square_brackets(item.minecraft.diamond))"
+            ]
+        );
+        let (_, result) = scene.run("item replace entity @s armor.chest with diamond_chestplate");
+        assert_eq!(result, Some(1));
+        assert_eq!(slot(&scene, 102).item, items::DIAMOND_CHESTPLATE);
+        // 头盔槽什么都收。
+        // The head slot takes anything.
+        let (_, result) = scene.run("item replace entity @s armor.head with stone");
+        assert_eq!(result, Some(1));
+        assert_eq!(slot(&scene, 103).item, items::STONE);
+    }
+
+    #[test]
+    fn writing_a_personal_crafting_input_refreshes_the_result() {
+        let mut scene = scene();
+        scene.run("item replace entity @s player.crafting.0 with oak_log");
+        assert_eq!(
+            scene.region.players[&scene.id(0)].inventory.slots[0],
+            ItemStack::new(items::OAK_PLANKS, 4)
+        );
+        scene.run("item replace entity @s player.crafting.0 with air");
+        assert!(scene.region.players[&scene.id(0)].inventory.slots[0].is_empty());
+    }
+
+    #[test]
+    fn missing_slots_and_non_containers_fail_like_vanilla() {
+        let mut scene = scene();
+        let y = surface();
+        let (messages, _) = scene.run(&format!(
+            "item replace block 2 {y} 2 container.0 with stone"
+        ));
+        assert_eq!(
+            messages,
+            [format!("commands.item.target.not_a_container(2, {y}, 2)")]
+        );
+        scene.run(&format!("setblock 2 {} 2 hopper", y + 1));
+        let (messages, _) = scene.run(&format!(
+            "item replace block 2 {} 2 container.20 with stone",
+            y + 1
+        ));
+        assert_eq!(
+            messages,
+            ["commands.item.target.no_such_slot(container.20)"]
+        );
+        let (messages, _) = scene.run(&format!("item replace block 2 {} 2 [] with stone", y + 1));
+        assert_eq!(messages, ["commands.item.target.no_such_slot.unnamed"]);
+        // `modify` 只选非空格：空格报没有这个槽。
+        // `modify` selects non-empty slots only: an empty one is "no such slot".
+        let (messages, _) =
+            scene.run("item modify entity @s weapon.mainhand {type:\"set_count\",count:5}");
+        assert_eq!(
+            messages,
+            ["commands.item.target.no_such_slot(weapon.mainhand)"]
+        );
+    }
+
+    #[test]
+    fn containers_fill_override_and_copy_between_owners() {
+        let mut scene = scene();
+        let y = surface() + 1;
+        let pos = BlockPos::new(3, y, 3);
+        scene.run(&format!("setblock 3 {y} 3 chest"));
+        let (messages, result) =
+            scene.run(&format!("item fill block 3 {y} 3 container.* with stone 2"));
+        assert_eq!(result, Some(27));
+        assert_eq!(
+            messages,
+            [format!(
+                "commands.item.block.replace.success.known_item(27, 3, {y}, 3, \
+                 chat.square_brackets(block.minecraft.stone))"
+            )]
+        );
+        assert_eq!(container(&scene, pos, 26), ItemStack::new(items::STONE, 2));
+        scene.run("item replace entity @s hotbar.0 with diamond 4");
+        let (messages, result) = scene.run(&format!(
+            "item override block 3 {y} 3 container.* from entity @s hotbar.0"
+        ));
+        assert_eq!(result, Some(27));
+        assert_eq!(
+            messages,
+            [format!(
+                "commands.item.block.replace.success(27, 3, {y}, 3)"
+            )]
+        );
+        assert_eq!(container(&scene, pos, 0), ItemStack::new(items::DIAMOND, 4));
+        assert!(container(&scene, pos, 1).is_empty());
+        // 来源格不存在：玩家没有 `container.40`。
+        // A missing source slot: players have no `container.40`.
+        let (messages, _) = scene.run(&format!(
+            "item replace block 3 {y} 3 container.5 from entity @s container.40"
+        ));
+        assert_eq!(
+            messages,
+            ["commands.item.source.no_such_slot(container.40)"]
+        );
+        let (_, result) = scene.run(&format!(
+            "item replace entity @s hotbar.* from block 3 {y} 3 container.0 {{type:\"set_count\",count:1}}"
+        ));
+        assert_eq!(result, Some(1));
+        assert_eq!(slot(&scene, 0), ItemStack::new(items::DIAMOND, 1));
+    }
+
+    #[test]
+    fn modify_applies_the_inline_modifier() {
+        let mut scene = scene();
+        scene.run("item replace entity @s weapon.mainhand with stone 3");
+        let (messages, result) =
+            scene.run("item modify entity @s weapon.mainhand {type:\"set_count\",count:70}");
+        assert_eq!(result, Some(1));
+        assert_eq!(
+            messages,
+            ["commands.item.entity.modify.success.single(1, Kitten)"]
+        );
+        // 修饰完照官方 `limitSize` 截到堆叠上限。
+        // The result is limited to the stack size like vanilla `limitSize`.
+        assert_eq!(slot(&scene, 98), ItemStack::new(items::STONE, 64));
+        let (messages, _) = scene.run("item modify entity @s weapon.mainhand minecraft:nope");
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages[0].starts_with("argument.resource_or_id.no_such_element"),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn mobs_and_armour_stands_take_equipment() {
+        let mut scene = scene();
+        let y = surface() + 1;
+        scene.run(&format!("summon zombie 4 {y} 8"));
+        scene.run(&format!("summon armor_stand 6 {y} 8"));
+        let (messages, result) =
+            scene.run("item replace entity @e[type=!player] armor.head with diamond_helmet");
+        assert_eq!(result, Some(2));
+        assert_eq!(
+            messages,
+            [
+                "commands.item.entity.replace.success.multiple.known_item(2, \
+              chat.square_brackets(item.minecraft.diamond_helmet))"
+            ]
+        );
+        let (_, result) = scene
+            .run("item replace entity @e[type=armor_stand] armor.body with diamond_horse_armor");
+        assert_eq!(result, None, "盔甲架不能用身体槽");
+        let mut heads = Vec::new();
+        for entity in scene.region.entities.iter() {
+            if let EntityKind::Mob(mob) = &entity.kind {
+                heads.push((mob.mob_type, mob.equipment.get(EquipmentSlot::Head).item));
+            }
+        }
+        heads.sort_by_key(|(kind, _)| *kind as i32);
+        assert!(heads.contains(&(MobType::Zombie, items::DIAMOND_HELMET)));
+        assert!(heads.contains(&(MobType::ArmorStand, items::DIAMOND_HELMET)));
+    }
+}

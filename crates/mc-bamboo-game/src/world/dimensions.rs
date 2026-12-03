@@ -304,7 +304,9 @@ impl World {
             if active {
                 *empty = 0;
             }
-            *empty = empty.saturating_add(1);
+            if self.master.global.tick_rate.snapshot.runs_normally {
+                *empty = empty.saturating_add(1);
+            }
         }
     }
 
