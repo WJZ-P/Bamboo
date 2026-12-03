@@ -1059,11 +1059,12 @@ mod tests {
         // 导入后两个新文件都在；之后 load 就不再看旧文件了。
         assert!(directory.join(PROPERTIES_FILE).exists());
         assert!(directory.join(BAMBOO_FILE).exists());
-        // 四个世界生成键、broadcast-console-to-ops、max-world-size 和难度等 13 个键是已实现项，
-        // 剩下的未实现键是 41 个。
-        // The four world-gen keys, broadcast-console-to-ops, max-world-size and the
-        // difficulty keys are implemented; 41 official keys remain unimplemented.
-        assert_eq!(files.unsupported_keys().len(), 41);
+        // 四个世界生成键、broadcast-console-to-ops、max-world-size、难度等 13 个键、空服暂停、
+        // 资源包五键、hide-online-players 和 bug-report-link 是已实现项，剩下的未实现键是 33 个。
+        // The four world-gen keys, broadcast-console-to-ops, max-world-size, the difficulty
+        // keys, empty-server pausing, the five resource pack keys, hide-online-players and
+        // bug-report-link are implemented; 33 official keys remain unimplemented.
+        assert_eq!(files.unsupported_keys().len(), 33);
     }
 
     #[test]
