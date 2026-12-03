@@ -1231,6 +1231,19 @@ public final class ExecuteOracle {
             fake.itemPackets = new StringBuilder();
             fake.slotEvents = new StringBuilder();
             fake.tracked = tracked;
+            // 命令按实体管理器的真实 UUID 索引预检，再逐个加入载具和乘客。
+            // The command checks the actual UUID index before inserting each tree member.
+            var callbacks = new net.minecraft.world.level.entity.LevelCallback<Entity>() {
+                public void onCreated(Entity entity) { tracked.add(entity); }
+                public void onDestroyed(Entity entity) { tracked.remove(entity); }
+                public void onTickingStart(Entity entity) {}
+                public void onTickingEnd(Entity entity) {}
+                public void onTrackingStart(Entity entity) {}
+                public void onTrackingEnd(Entity entity) {}
+                public void onSectionChange(Entity entity) {}
+            };
+            set(ServerLevel.class, level, "entityManager",
+                    new net.minecraft.world.level.entity.PersistentEntitySectionManager<>(Entity.class, callbacks, null));
             fake.nextId = 1;
             set(Level.class, level, "dimensionTypeRegistration", official.overworld);
             set(Level.class, level, "dimension", Level.OVERWORLD);
@@ -1396,12 +1409,12 @@ public final class ExecuteOracle {
                     (key, output) -> official.server.getRecipeManager()
                             .listDisplaysForRecipe(key, output)));
             level.players().add(player);
-            tracked.add(player);
+            level.addFreshEntity(player);
             for (int i = 0; i < 2; i++) {
                 Cow cow = new Cow(EntityTypes.COW, level);
                 cow.setId((1 << 24) + i);
                 cow.setPos(i == 0 ? 2.5 : 6.5, -60.0, i == 0 ? 2.5 : 6.5);
-                tracked.add(cow);
+                level.addFreshEntity(cow);
             }
             source = new CommandSourceStack(
                     CommandSource.NULL,
@@ -1881,11 +1894,6 @@ public final class ExecuteOracle {
             return true;
         }
 
-        // `execute summon` 走 `SummonCommand.createEntity`：假世界没有实体管理器、
-        // 随机源和维度类型，补齐这三处让召唤本身能跑完，从而对拍重定向逻辑。
-        // `execute summon` uses `SummonCommand.createEntity`: the fake world has no
-        // entity manager, random source or dimension type, so stub these three to let
-        // the spawn finish and compare the redirect behaviour.
         @Override
         public RandomSource getRandom() {
             return RandomSource.create();
@@ -1894,26 +1902,6 @@ public final class ExecuteOracle {
         @Override
         public DifficultyInstance getCurrentDifficultyAt(BlockPos pos) {
             return new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
-        }
-
-        @Override
-        public boolean addFreshEntity(Entity entity) {
-            if (entity.isRemoved() || tracked.stream().anyMatch(e -> e.getUUID().equals(entity.getUUID()))) {
-                return false;
-            }
-            tracked.add(entity);
-            return true;
-        }
-
-        @Override
-        public boolean tryAddFreshEntityWithPassengers(Entity entity) {
-            var tree = entity.getSelfAndPassengers().toList();
-            if (tree.stream().anyMatch(member -> tracked.stream()
-                    .anyMatch(existing -> existing.getUUID().equals(member.getUUID())))) {
-                return false;
-            }
-            tree.forEach(this::addFreshEntity);
-            return true;
         }
 
         // `location_check` 的 `structures` 要 `level.structureManager()`；Unsafe 分配的

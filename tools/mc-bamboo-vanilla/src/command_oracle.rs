@@ -146,6 +146,8 @@ const ITEM_AND_DATA: &[&str] = &[
     "summon experience_orb 4 -60 6 {Value:9s,Motion:[0.2d,0.1d,0.3d]} ;; data get entity @e[type=experience_orb,limit=1] Motion",
     "summon wither_skull 4 -60 6 {dangerous:1b,acceleration_power:0.4d} ;; data get entity @e[type=wither_skull,limit=1] acceleration_power",
     "summon dragon_fireball 4 -60 6 ;; data get entity @e[type=dragon_fireball,limit=1] acceleration_power",
+    "summon oak_boat 4 -60 6 {Passengers:[{id:'minecraft:pig',UUID:[I;1,2,3,4]},{id:'minecraft:sheep',UUID:[I;1,2,3,4]}]}",
+    "summon oak_boat 4 -60 6 {Passengers:[{id:'minecraft:pig',UUID:[I;1,2,3,4]},{id:'minecraft:sheep',UUID:[I;1,2,3,4]}]} ;; execute if entity @e[type=sheep]",
     "summon oak_boat 4 -60 6 {UUID:[I;1,2,3,4]} ;; summon minecraft:marker 4 -60 6 {UUID:[I;1,2,3,4]}",
     "summon end_crystal 1 -60 1 {UUID:[I;1,2,3,4]} ;; summon minecart 4 -60 6 {Passengers:[{id:'minecraft:cow',UUID:[I;1,2,3,4]}]}",
     "summon oak_boat 4 -60 6 {Passengers:[{id:'minecraft:pig',Pos:[20d,30d,40d]},{id:'minecraft:sheep'}]} ;; data get entity @e[type=oak_boat,limit=1] Passengers[0].Pos",
