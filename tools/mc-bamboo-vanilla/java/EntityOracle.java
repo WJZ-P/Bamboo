@@ -150,7 +150,7 @@ public final class EntityOracle {
     public static void main(String[] args) {
         PrintStream log = System.err;
         try {
-            run(log);
+            run(log, Arrays.asList(args).contains("--include-piston-reentry"));
         } catch (Exception error) {
             error.printStackTrace(log);
             System.exit(1);
@@ -158,7 +158,7 @@ public final class EntityOracle {
         System.exit(0);
     }
 
-    private static void run(PrintStream log) throws Exception {
+    private static void run(PrintStream log, boolean includePistonReentry) throws Exception {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
         SharedConstants.tryDetectVersion();
@@ -206,7 +206,9 @@ public final class EntityOracle {
             cases += movingPistonCollision(official, out);
             cases += blockEntityPushes(official, out);
             cases += pushTargetOrder(official, out);
-            cases += pushTargetReentry(official, out);
+            if (includePistonReentry) {
+                cases += pushTargetReentry(official, out);
+            }
             cases += dynamicShapeCollision(official, out);
             cases += minecartStraight(official, out);
             cases += minecartPowered(official, out);

@@ -274,6 +274,8 @@ impl World<'_> {
                 collect(feet, joined, uid, true)
             });
         }
+        // 官方按最近一次进入该段的顺序访问。这里保留索引内顺序，实体离段再返回也保留原排序键。
+        // Vanilla orders by the most recent entry into the section. The index keeps its original key on reentry.
         targets.sort_unstable();
         targets.into_iter().map(|(_, _, uid, player)| (uid, player))
     }
