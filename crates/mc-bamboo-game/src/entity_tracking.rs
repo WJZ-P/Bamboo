@@ -361,7 +361,7 @@ pub struct TrackedEntity {
     /// Where the entity was (x, z bits and chunk) when pairing was last judged;
     /// `None` before the first time. When it is unchanged and so are the
     /// players, the pairing cannot change and is not judged again.
-    paired_at: Option<(u64, u64, ChunkPos)>,
+    paired_at: Option<(u64, u64, ChunkPos, i32)>,
     /// 看得见这个实体的玩家。它们的客户端里有这个实体。
     seen_by: BTreeSet<PlayerId>,
     /// 装饰实体上一次算元数据时的那份数据。指针没变就是数据没变（实体表拆合只复制引用，
@@ -3893,10 +3893,15 @@ fn sync_entities(
         // 实体没动、玩家也都没变：配对结果和上次判定时相同，只和变了的玩家重判。
         // Entity unmoved and players unchanged: the pairing equals the last
         // judgement, so only the changed players are judged again.
+        let range = region
+            .global
+            .properties
+            .scaled_tracking_range(passenger_tracking_range(&snapshot, entities));
         let at = (
             public.position.x.to_bits(),
             public.position.z.to_bits(),
             snapshot.chunk,
+            range,
         );
         let moved = tracked.paired_at != Some(at);
         tracked.paired_at = Some(at);
@@ -3904,7 +3909,15 @@ fn sync_entities(
         let only =
             (!moved && changed.len() * 4 < tracked.seen_by.len() + nearby.len()).then_some(changed);
         if moved || !changed.is_empty() {
-            update_pairings(&viewers, nearby, only, links, &snapshot, tracked, entities);
+            update_pairings(
+                &viewers,
+                nearby,
+                only,
+                links,
+                (&snapshot, range),
+                tracked,
+                entities,
+            );
         }
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 在自身 `tickCount % 10 == 0`
         // 时（含刚追踪的第 0 刻）先对维度内玩家广播框内地图，再冲脏元数据并 `tickCount++`。
@@ -4013,11 +4026,10 @@ fn update_pairings(
     nearby: &[PlayerId],
     only: Option<&[PlayerId]>,
     links: &mut Links,
-    snapshot: &Snapshot<'_>,
+    (snapshot, entity_range): (&Snapshot<'_>, i32),
     tracked: &mut TrackedEntity,
     entities: &mc_bamboo_blocks::entity::EntityStore,
 ) {
-    let entity_range = entity_tracking_range(snapshot.entity_type);
     let visible = |viewer: Option<&Viewer<'_>>| {
         viewer.is_some_and(|viewer| viewer_sees(viewer, entity_range, snapshot))
     };
@@ -4199,14 +4211,44 @@ pub(crate) fn drain_events_for_oracle(region: &mut Region, viewer: crate::inboun
 /// The live path uses [`viewer_sees`] (the same test with the player's side
 /// precomputed); this copy is the reference for tests.
 #[cfg(test)]
-fn is_visible(player: &Player, snapshot: &Snapshot, view_distance: i32) -> bool {
-    let entity_range = entity_tracking_range(snapshot.entity_type);
+fn is_visible(player: &Player, snapshot: &Snapshot, view_distance: i32, entity_range: i32) -> bool {
     let player_range = player.view_distance(view_distance) * BLOCKS_PER_CHUNK;
     let range = f64::from(entity_range.min(player_range));
     let dx = player.position().x - snapshot.position.x;
     let dz = player.position().z - snapshot.position.z;
     // 区块还没发到时不配对：`add_entity` 到达时区块要已经加载了。
     dx * dx + dz * dz <= range * range && player.chunks.is_chunk_tracked(snapshot.chunk)
+}
+
+/// 乘客也要随载具可见；骑乘链可能来自存档。
+///
+/// Include indirect passengers in the range, including trees restored from disk.
+fn passenger_tracking_range(
+    snapshot: &Snapshot<'_>,
+    entities: &mc_bamboo_blocks::entity::EntityStore,
+) -> i32 {
+    let mut range = entity_tracking_range(snapshot.entity_type);
+    if snapshot.passengers.is_empty() {
+        return range;
+    }
+    let mut nested = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut passengers = snapshot.passengers.iter().copied();
+    while let Some(id) = passengers.next().or_else(|| nested.pop()) {
+        if id < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            return range.max(entity_tracking_range(
+                mc_bamboo_data::registries::entity_type::PLAYER,
+            ));
+        }
+        if let Some(public) = entities.public_at(id) {
+            range = range.max(entity_tracking_range(public.kind.entity_type()));
+            let children = passengers_of(&public.kind);
+            if !children.is_empty() && seen.insert(id) {
+                nested.extend_from_slice(children);
+            }
+        }
+    }
+    range
 }
 
 /// 实体类型在 `clientTrackingRange` 里写的区块数换成格。

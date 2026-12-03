@@ -64,6 +64,26 @@ pub struct ServerProperties {
     ///
     /// `op-permission-level`: the level of entries created by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 单个主控刻超过期限后允许的毫秒数，非正值关闭。
+    ///
+    /// Milliseconds a master tick may overrun its deadline. Nonpositive values disable the watchdog.
+    pub max_tick_time: i64,
+    /// 远程控制台命令是否通知在线管理员。
+    ///
+    /// Whether remote console commands inform online operators.
+    pub broadcast_rcon_to_ops: bool,
+    /// 加载函数时可用的命令权限等级。
+    ///
+    /// Permission level used when compiling functions.
+    pub function_permission_level: u8,
+    /// 实体跟踪距离的百分比。
+    ///
+    /// Percentage of the entity tracking range.
+    pub entity_broadcast_range_percentage: i32,
+    /// 登录包和玩家模拟票的距离（区块）。
+    ///
+    /// Distance in chunks for the login packet and player simulation tickets.
+    pub simulation_distance: i32,
     /// `chat-spam-threshold-seconds`：聊天刷屏阈值的秒数，0 或更小表示不踢。
     ///
     /// `chat-spam-threshold-seconds`: the chat spam threshold in seconds; 0 or less never kicks.
@@ -95,10 +115,21 @@ impl Default for ServerProperties {
             pause_when_empty_seconds: 60,
             enforce_whitelist: false,
             op_permission_level: 4,
+            max_tick_time: 60_000,
+            broadcast_rcon_to_ops: true,
+            function_permission_level: 2,
+            entity_broadcast_range_percentage: 100,
+            simulation_distance: 10,
             chat_spam_threshold_seconds: 10,
             command_spam_threshold_seconds: 10,
             max_world_size: mc_bamboo_blocks::world_border::ABSOLUTE_MAX_SIZE,
         }
+    }
+}
+
+impl ServerProperties {
+    pub(crate) fn scaled_tracking_range(&self, blocks: i32) -> i32 {
+        blocks * self.entity_broadcast_range_percentage.clamp(10, 1000) / 100
     }
 }
 

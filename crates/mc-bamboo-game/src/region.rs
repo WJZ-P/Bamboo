@@ -730,6 +730,16 @@ impl Region {
         blank
     }
 
+    /// 无限平坦世界用玩家的模拟半径和加载半径计算可运行的区块。
+    ///
+    /// Ticking radius around a player in an infinite flat world.
+    pub(crate) fn simulation_radius(&self) -> i32 {
+        self.global
+            .properties
+            .simulation_distance
+            .clamp(-1, self.view_distance + 1)
+    }
+
     /// 未签名消息和过期判断用的现在。测试可以钉死。
     ///
     /// Now, for unsigned messages and expiry checks. Tests can pin it.
@@ -1026,6 +1036,7 @@ impl Region {
             permission_level: _,
             is_op: _,
             peer_ip,
+            transferred: _,
             online_at_login: _,
             player_data: _,
             player_advancements: _,
@@ -1050,7 +1061,7 @@ impl Region {
             dimensions: &LEVEL_KEYS,
             max_players: self.max_players,
             view_distance: self.view_distance,
-            simulation_distance: self.view_distance,
+            simulation_distance: self.global.properties.simulation_distance,
             dimension_type: self.facts.type_id,
             dimension: self.facts.key,
             hashed_seed: state_seed_hash,

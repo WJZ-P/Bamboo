@@ -15,6 +15,9 @@ mod lists;
 pub mod logging;
 mod ops;
 mod players;
+mod query;
+mod rate;
+mod rcon;
 mod server;
 
 pub use config::{

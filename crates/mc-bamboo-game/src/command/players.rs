@@ -738,6 +738,9 @@ pub(crate) fn level_of(region: &impl crate::command::command_world::Dims, id: Pl
 }
 
 fn player_name(region: &Region, id: PlayerId) -> String {
+    if super::console::is_console(id) {
+        return super::console::name(id).to_owned();
+    }
     region
         .players
         .get(&id)

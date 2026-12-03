@@ -172,7 +172,10 @@ pub(super) async fn serve(
 /// 用翻译键在配置阶段断开。
 ///
 /// Disconnect in configuration with a translation key.
-async fn disconnect(connection: &mut Connection, key: &str) -> Result<(), ConnectionError> {
+pub(super) async fn disconnect(
+    connection: &mut Connection,
+    key: &str,
+) -> Result<(), ConnectionError> {
     let reason = Component::translate(key, []);
     let mut frame = Vec::new();
     append_frame(&mut frame, &ConfigurationDisconnect { reason: &reason })?;

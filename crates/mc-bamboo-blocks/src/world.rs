@@ -6280,6 +6280,8 @@ mod tests {
                 | Effect::ConduitChanged { .. }
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
+                | Effect::StructureBlockPlaced { .. }
+                | Effect::StructureBlockSignal { .. }
                 | Effect::HurtPlayer { .. }
                 | Effect::UpdateSleepingPlayerList
                 | Effect::IgnitePlayer { .. }

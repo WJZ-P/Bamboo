@@ -40,8 +40,6 @@ use crate::{
     region::Region,
 };
 
-/// `server.properties` 的 `simulation-distance` 默认值，单位是区块。
-pub(crate) const SIMULATION_DISTANCE: i32 = 10;
 /// `LevelEvent.PARTICLES_AND_SOUND_PLANT_GROWTH`：骨粉的粒子。
 const BONE_MEAL_EVENT: i32 = 1505;
 /// 讲台翻页，`LecternBlock.signalPageChange` 的 `levelEvent(1043, pos, 0)`。
@@ -571,7 +569,7 @@ fn random_ticking_chunks(region: &Region) -> Vec<ChunkPos> {
         // 拷一份坐标：`block_level()` 后面要可变借用整个 region。
         return region.tick_levels.random_chunks().iter().copied().collect();
     }
-    let radius = SIMULATION_DISTANCE.min(region.view_distance + 1);
+    let radius = region.simulation_radius();
     let mut chunks = BTreeSet::new();
     for player in region.players.values() {
         let center = player.chunk_pos();
@@ -1178,6 +1176,12 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 }
                 let content = Component::translate(key, args);
                 crate::chat::send_system_message(region, id, &content, true);
+            }
+            Effect::StructureBlockPlaced { pos } => {
+                crate::structure_editor::placed(region, pos, initiator)
+            }
+            Effect::StructureBlockSignal { pos, powered } => {
+                crate::structure_editor::signal(region, pos, powered)
             }
             Effect::OpenCommandBlock { pos } => {
                 if let Some(id) = initiator {
