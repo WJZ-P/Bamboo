@@ -3934,7 +3934,10 @@ fn open_explorer_chest(table: &str, loot_seed: i64, expected_item: i32) {
     );
     assert!(!server.region().menus.contains_key(&client.id));
 
-    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // 地图在后台线程找目标；机器满载时 30 秒不够（全套验证里超时过），给到 120 秒。
+    // The map target search runs on a background thread; 30 s was not enough on a fully loaded
+    // machine during the full verification, so allow 120 s.
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(120);
     while !server.region().menus.contains_key(&client.id) && std::time::Instant::now() < timeout {
         std::thread::sleep(std::time::Duration::from_millis(10));
         server.tick();
