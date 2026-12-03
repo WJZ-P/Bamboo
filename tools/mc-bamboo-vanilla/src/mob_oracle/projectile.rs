@@ -534,6 +534,33 @@ impl ProjectileCase {
                 mob.equipment
                     .set(EquipmentSlot::MainHand, self.shooter_weapon());
             }
+            if self.name.starts_with("skeleton_offhand_") {
+                use mc_bamboo_data::{
+                    items,
+                    registries::{data_component_type, potion},
+                };
+                use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+                let item = match self.name.as_str() {
+                    "skeleton_offhand_tipped" => items::TIPPED_ARROW,
+                    "skeleton_offhand_spectral" => items::SPECTRAL_ARROW,
+                    _ => items::STICK,
+                };
+                let mut ammo = ItemStack::new(item, 3);
+                if item == items::TIPPED_ARROW {
+                    let mut patch = ComponentPatch::new();
+                    patch.put(
+                        data_component_type::POTION_CONTENTS,
+                        PatchEntry::Set(ComponentValue::PotionContents {
+                            potion: Some(potion::POISON),
+                            custom_color: None,
+                            custom_effects: Vec::new(),
+                            custom_name: None,
+                        }),
+                    );
+                    (ammo.added, ammo.removed) = patch.to_opaque();
+                }
+                mob.equipment.set(EquipmentSlot::OffHand, ammo);
+            }
             world.add_prepared_entity(skeleton);
         } else if self.drowned() {
             // 溺尸远程投掷：用生产 `perform_ranged_attack` 共用的 `aimed_trident_shot`

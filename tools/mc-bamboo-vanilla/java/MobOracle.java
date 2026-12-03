@@ -325,6 +325,7 @@ public final class MobOracle {
                     "arrow_piercing_hit", "arrow_piercing_rejected",
                     "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
                     "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield",
+                    "skeleton_offhand_tipped", "skeleton_offhand_spectral", "skeleton_offhand_stick",
                     "stray_bow_normal", "bogged_bow_normal", "bogged_bow_hard",
                     "parched_bow_normal", "parched_bow_hard", "wither_skeleton_bow_normal",
                     "skeleton_freeze", "bogged_shear",
@@ -8372,43 +8373,18 @@ public final class MobOracle {
         @Override
         protected net.minecraft.world.entity.projectile.arrow.AbstractArrow getArrow(
                 ItemStack projectile, float power, ItemStack weapon) {
-            FakeLevel world = (FakeLevel) level();
-            var arrow = ((net.minecraft.world.item.ArrowItem) Items.ARROW).createArrow(world, projectile, this, weapon);
-            setRandom(arrow, world.entitySeeds.nextLong());
-            arrow.setUUID(Mth.createInsecureUUID(arrow.getRandom()));
-            arrow.setBaseDamageFromMob(power);
-            return arrow;
+            return seededArrow(this, power, super.getArrow(projectile, power, weapon));
         }
     }
 
-    // 流浪者 / 沼骸：先让官方的 `getArrow` 造一支箭（带它加的药水效果），再换成带种子的箭，
-    // 把官方那支箭上的 `potion_contents` 自定义效果原样搬过去。丢掉的那支箭把实体 ID 还回去。
-    // Strays and bogged: let vanilla `getArrow` build its arrow (with the effect it adds),
-    // then swap in a seeded arrow carrying the same custom `potion_contents` effects. The
-    // discarded arrow returns its entity id.
+    // 保留官方造出的箭，以可重放的实体种子重算随机伤害和散布。
+    // Keep the official projectile and replay its random damage and spread with the scene seed.
     private static net.minecraft.world.entity.projectile.arrow.AbstractArrow seededArrow(
-            Mob shooter, ItemStack projectile, float power, ItemStack weapon,
-            java.util.function.Supplier<net.minecraft.world.entity.projectile.arrow.AbstractArrow> vanilla) {
+            Mob shooter, float power, net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow) {
         FakeLevel world = (FakeLevel) shooter.level();
-        int id = world.nextId;
-        var official = vanilla.get();
-        world.nextId = id;
-        var arrow = ((net.minecraft.world.item.ArrowItem) Items.ARROW).createArrow(world, projectile, shooter, weapon);
         setRandom(arrow, world.entitySeeds.nextLong());
         arrow.setUUID(Mth.createInsecureUUID(arrow.getRandom()));
         arrow.setBaseDamageFromMob(power);
-        var contents = official.getPickupItemStackOrigin().get(DataComponents.POTION_CONTENTS);
-        if (contents != null && arrow instanceof net.minecraft.world.entity.projectile.arrow.Arrow tipped) {
-            for (var effect : contents.customEffects()) {
-                tipped.addEffect(new net.minecraft.world.effect.MobEffectInstance(effect));
-            }
-        }
-        // 凋灵骷髅的 `getArrow` 把箭点着（`igniteForSeconds(100)`）；照搬官方箭的着火刻数。
-        // The wither skeleton's `getArrow` sets the arrow alight (`igniteForSeconds(100)`);
-        // copy the official arrow's fire ticks.
-        if (official.getRemainingFireTicks() > 0) {
-            arrow.setRemainingFireTicks(official.getRemainingFireTicks());
-        }
         return arrow;
     }
 
@@ -8588,7 +8564,7 @@ public final class MobOracle {
         @Override
         protected net.minecraft.world.entity.projectile.arrow.AbstractArrow getArrow(
                 ItemStack projectile, float power, ItemStack weapon) {
-            return seededArrow(this, projectile, power, weapon, () -> super.getArrow(projectile, power, weapon));
+            return seededArrow(this, power, super.getArrow(projectile, power, weapon));
         }
     }
 
@@ -8600,7 +8576,7 @@ public final class MobOracle {
         @Override
         protected net.minecraft.world.entity.projectile.arrow.AbstractArrow getArrow(
                 ItemStack projectile, float power, ItemStack weapon) {
-            return seededArrow(this, projectile, power, weapon, () -> super.getArrow(projectile, power, weapon));
+            return seededArrow(this, power, super.getArrow(projectile, power, weapon));
         }
     }
 
@@ -8614,7 +8590,7 @@ public final class MobOracle {
         @Override
         protected net.minecraft.world.entity.projectile.arrow.AbstractArrow getArrow(
                 ItemStack projectile, float power, ItemStack weapon) {
-            return seededArrow(this, projectile, power, weapon, () -> super.getArrow(projectile, power, weapon));
+            return seededArrow(this, power, super.getArrow(projectile, power, weapon));
         }
     }
 
@@ -8628,7 +8604,7 @@ public final class MobOracle {
         @Override
         protected net.minecraft.world.entity.projectile.arrow.AbstractArrow getArrow(
                 ItemStack projectile, float power, ItemStack weapon) {
-            return seededArrow(this, projectile, power, weapon, () -> super.getArrow(projectile, power, weapon));
+            return seededArrow(this, power, super.getArrow(projectile, power, weapon));
         }
     }
 
@@ -13028,6 +13004,17 @@ public final class MobOracle {
                 enchant(official, weapon, Enchantments.PIERCING, 1);
             }
             shooter.setItemInHand(InteractionHand.MAIN_HAND, weapon);
+            if (name.startsWith("skeleton_offhand_")) {
+                ItemStack ammo = new ItemStack(switch (name) {
+                    case "skeleton_offhand_tipped" -> Items.TIPPED_ARROW;
+                    case "skeleton_offhand_spectral" -> Items.SPECTRAL_ARROW;
+                    default -> Items.STICK;
+                }, 3);
+                if (ammo.is(Items.TIPPED_ARROW)) {
+                    ammo.set(DataComponents.POTION_CONTENTS, new PotionContents(Potions.POISON));
+                }
+                shooter.setItemInHand(InteractionHand.OFF_HAND, ammo);
+            }
             world.tracked.add(shooter);
         } else if (drowned) {
             // 固定初态触发：用一个带种子的官方 `OracleDrowned` 在 setup 走一次
@@ -13469,6 +13456,13 @@ public final class MobOracle {
         }
         if (enchanted && (player.getHealth() >= 16.0F || player.getDeltaMovement().x <= 1.2)) {
             throw new IllegalStateException("projectile scenario missed powered damage or Punch");
+        }
+        if (name.startsWith("skeleton_offhand_")) {
+            Item expected = name.endsWith("_stick") ? Items.ARROW : shooter.getOffhandItem().getItem();
+            if (arrows.isEmpty() || shooter.getOffhandItem().getCount() != 3
+                    || arrows.stream().anyMatch(a -> !a.getPickupItemStackOrigin().is(expected))) {
+                throw new IllegalStateException(name + " did not use the expected ammunition");
+            }
         }
         if (effectTarget != null && !effectTarget.hasEffect(effectType)) {
             throw new IllegalStateException("projectile scenario missed " + name);

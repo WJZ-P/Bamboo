@@ -1404,6 +1404,7 @@ pub enum Command {
         direction: Vec3,
         owner_uuid: [u8; 16],
         weapon: ItemStack,
+        ammo: ItemStack,
         difficulty: i32,
         /// `Stray.getArrow` / `Bogged.getArrow` 加的效果：（效果 ID，时长）。
         ///
@@ -2779,6 +2780,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             direction,
             owner_uuid,
             weapon,
+            ammo,
             difficulty,
             effect,
             ignite,
@@ -2788,6 +2790,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 direction,
                 owner_uuid,
                 weapon,
+                ammo,
                 difficulty,
                 effect,
                 ignite,

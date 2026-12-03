@@ -412,6 +412,20 @@ impl Default for MobEquipment {
 }
 
 impl MobEquipment {
+    /// 弓和弩的手持箭弹药，优先取副手。 Held arrow ammunition, off hand first.
+    pub(super) fn held_arrow_slot(&self) -> Option<EquipmentSlot> {
+        [EquipmentSlot::OffHand, EquipmentSlot::MainHand]
+            .into_iter()
+            .find(|&slot| {
+                let stack = self.get(slot);
+                !stack.is_empty()
+                    && crate::state::item_is_tagged(
+                        stack.item,
+                        mc_bamboo_data::tags::item_tags::ARROWS,
+                    )
+            })
+    }
+
     pub(crate) fn generation(&self) -> u64 {
         self.generation.0
     }
