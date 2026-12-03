@@ -1466,10 +1466,10 @@ fn equipment_changes_without_viewers_are_remembered() {
 
 #[test]
 fn range_is_sixteen_blocks_per_chunk_up_to_the_tracking_limit() {
-    assert_eq!(visible_range(2), 32.0);
-    assert_eq!(visible_range(10), 160.0);
-    assert_eq!(visible_range(32), 512.0);
-    assert_eq!(visible_range(33), 512.0);
+    assert_eq!(visible_range(2, MAX_TRACKING_RANGE), 32.0);
+    assert_eq!(visible_range(10, MAX_TRACKING_RANGE), 160.0);
+    assert_eq!(visible_range(32, MAX_TRACKING_RANGE), 512.0);
+    assert_eq!(visible_range(33, MAX_TRACKING_RANGE), 512.0);
 }
 
 // 下面是走完整 tick 的多人场景。

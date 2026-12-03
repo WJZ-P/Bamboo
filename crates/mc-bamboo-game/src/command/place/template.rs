@@ -2,8 +2,6 @@
 //!
 //! Template options and the live-level adapter for template blocks and entities.
 
-use std::{sync::OnceLock, time::Instant};
-
 use mc_bamboo_blocks::{
     World,
     archive::entity::read_entity_tree,
@@ -13,7 +11,7 @@ use mc_bamboo_blocks::{
     },
 };
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
-use mc_bamboo_data::{block_of_state, blocks, structures::ENTRIES};
+use mc_bamboo_data::{block_of_state, blocks};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_worldgen::{
     feature::shape_update::BlockAccess,
@@ -87,10 +85,8 @@ fn place(
     let name = argument(parsed, "template")?;
     let pos = position(region, id, parsed, "pos")?;
     let invalid = || fail_with("commands.place.template.invalid", [name.into()]);
-    ENTRIES
-        .binary_search_by_key(&name, |entry| entry.0)
-        .map_err(|_| invalid())?;
-    let template = StructureTemplate::load_cached(name).map_err(|_| invalid())?;
+    let found = region.global.templates.get(name).ok_or_else(invalid)?;
+    let template = found.template();
     let (sx, sy, sz) = template.size;
     if pos.x.unsigned_abs() >= i32::MAX as u32 / 2
         || pos.y.unsigned_abs() >= i32::MAX as u32 / 2
@@ -121,27 +117,16 @@ fn place(
         .get("seed")
         .and_then(Value::as_integer)
         .unwrap_or_default();
-    let settings = PlaceSettings::new(mirror, rotation, (0, 0)).with_command_settings(
+    let options = Placement {
+        mirror,
+        rotation,
         strict,
         integrity,
-        random_seed(seed),
-    );
-    let random = WorldgenRandom::new(Algorithm::Legacy.new_instance(random_seed(seed)));
-    let pos_tuple = (pos.x, pos.y, pos.z);
-    let mut level = LiveTemplate {
-        region,
-        source: id,
-        flags: UPDATE_CLIENTS
-            | if strict {
-                UPDATE_SKIP_ALL_SIDEEFFECTS
-            } else {
-                0
-            },
+        seed: i64::from(seed),
+        ignore_entities: false,
     };
-    place_in_world(&mut level, &template, pos_tuple, &settings, &random)
-        .ok_or_else(|| fail("commands.place.template.failed"))?;
-    for entity in place_entities(&template, pos_tuple, mirror as u32, rotation as u32, None) {
-        spawn_entity(region, entity, false);
+    if !place_loaded(region, id, template, pos, &options) {
+        return Err(fail("commands.place.template.failed"));
     }
     report(
         region,
@@ -153,12 +138,54 @@ fn place(
     Ok(())
 }
 
-fn random_seed(seed: i32) -> i64 {
-    if seed != 0 {
-        return i64::from(seed);
+pub(crate) struct Placement {
+    pub(crate) mirror: u8,
+    pub(crate) rotation: u8,
+    pub(crate) strict: bool,
+    pub(crate) integrity: f32,
+    pub(crate) seed: i64,
+    pub(crate) ignore_entities: bool,
+}
+
+pub(crate) fn place_loaded(
+    region: &mut Region,
+    id: PlayerId,
+    template: &StructureTemplate,
+    pos: BlockPos,
+    options: &Placement,
+) -> bool {
+    let Placement {
+        mirror,
+        rotation,
+        strict,
+        integrity,
+        seed,
+        ignore_entities,
+    } = *options;
+    let random_seed = || if seed == 0 { region.now_millis() } else { seed };
+    let settings = PlaceSettings::new(i32::from(mirror), i32::from(rotation), (0, 0))
+        .with_command_settings(strict, integrity, random_seed());
+    let random = WorldgenRandom::new(Algorithm::Legacy.new_instance(random_seed()));
+    let pos_tuple = (pos.x, pos.y, pos.z);
+    let mut level = LiveTemplate {
+        region,
+        source: id,
+        flags: UPDATE_CLIENTS
+            | if strict {
+                UPDATE_SKIP_ALL_SIDEEFFECTS
+            } else {
+                0
+            },
+    };
+    if place_in_world(&mut level, template, pos_tuple, &settings, &random).is_none() {
+        return false;
     }
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as i64
+    if !ignore_entities {
+        for entity in place_entities(template, pos_tuple, mirror as u32, rotation as u32, None) {
+            spawn_entity(region, entity, false);
+        }
+    }
+    true
 }
 
 pub(super) fn spawn_entity(region: &mut Region, entity: PlacedEntity, finalize: bool) {

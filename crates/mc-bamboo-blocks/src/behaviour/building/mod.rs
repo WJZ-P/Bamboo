@@ -4,6 +4,7 @@
 //! 一个文件放一组官方类，文件头写着里面有哪些类。这里只有分派和几个类共用的小函数。
 
 pub(crate) mod bed;
+pub use bed::sleep_height;
 mod carpet;
 mod door;
 pub(crate) use door::set_door_open;

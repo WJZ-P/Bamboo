@@ -1389,6 +1389,8 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             // 生物对玩家的伤害意图不属于方块题，游戏层单独处理。
             | Effect::RidingEvents(_)
             | Effect::PassengerFall { .. }
+            | Effect::UpdateSleepingPlayerList
+            | Effect::ResolveThrownPickup { .. }
             | Effect::HurtPlayer { .. }
             | Effect::IgnitePlayer { .. }
             | Effect::DestroyProgress { .. }
@@ -1425,6 +1427,8 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
                 | Effect::BlockParticles { .. } => None,
             Effect::Firework { .. } => None,
             Effect::BoatBubbleEvent { .. }
+            | Effect::StructureBlockPlaced { .. }
+            | Effect::StructureBlockSignal { .. }
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
             | Effect::EnderDragonKilled { .. }
@@ -1434,6 +1438,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::EndPortalTransit { .. }
             | Effect::EndGatewayTransit { .. }
             | Effect::EntityEvent { .. }
+            | Effect::TakeItemEntity { .. }
             | Effect::FallingBlockData { .. } => None,
             Effect::ConduitChanged { .. } | Effect::Advancement { .. } => None,
         })
@@ -1553,6 +1558,8 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::OpenCommandBlock { .. }
             | Effect::RidingEvents(_)
             | Effect::PassengerFall { .. }
+            | Effect::UpdateSleepingPlayerList
+            | Effect::ResolveThrownPickup { .. }
             | Effect::HurtPlayer { .. }
             | Effect::IgnitePlayer { .. }
             | Effect::DestroyProgress { .. }
@@ -1582,6 +1589,8 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::RaidSetLeader { .. }
             | Effect::Firework { .. }
             | Effect::BoatBubbleEvent { .. }
+            | Effect::StructureBlockPlaced { .. }
+            | Effect::StructureBlockSignal { .. }
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
             | Effect::EnderDragonKilled { .. }
@@ -1592,6 +1601,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::EndGatewayTransit { .. }
             | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
+            | Effect::TakeItemEntity { .. }
             | Effect::ConduitChanged { .. }
             | Effect::Advancement { .. } => {}
         }

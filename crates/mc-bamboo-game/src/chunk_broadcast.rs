@@ -143,6 +143,10 @@ pub(crate) fn block_entity_data_frames(
     let kind = block_of_state(state)?.block_entity_type?;
     let data = if kind == mc_bamboo_data::registries::block_entity_type::END_GATEWAY {
         crate::block_items::gateway_update_tag(block_entities, pos)
+    } else if let Some(bytes) =
+        crate::structure_editor::update_bytes(chunks.chunk(pos.chunk()), pos, kind)
+    {
+        bytes
     } else {
         match chunks.sign(pos) {
             Some(content) => sign::update_tag(&content),

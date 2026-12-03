@@ -436,7 +436,12 @@ fn guardian_frames_match(
 /// 在指定刻应用激光打断动作，同时改方块世界和游戏层玩家的视图。
 ///
 /// Apply the mid-laser interrupt to both the block world and the game-layer player.
-fn apply_interrupt(case: &GuardianCase, level: &mut MobLevel, player_uid: i32) {
+fn apply_interrupt(
+    case: &GuardianCase,
+    level: &mut MobLevel,
+    ticks: &mut BlockTicks,
+    player_uid: i32,
+) {
     let Some(action) = &case.interrupt else {
         return;
     };
@@ -463,13 +468,12 @@ fn apply_interrupt(case: &GuardianCase, level: &mut MobLevel, player_uid: i32) {
             }
         }
         "kill" => {
-            if let Some(game) = level.game.as_mut() {
-                game.hurt(
+            if level.game.is_some() {
+                World::new(level, ticks).hurt_player_from_mob(
                     player_uid,
                     DamageSource::environment(DamageKind::Generic),
                     100.0,
                     None,
-                    &level.random,
                 );
             }
             if let Some(player) = level.players.first_mut() {
@@ -737,7 +741,7 @@ impl Report {
             if let Some(action) = &case.interrupt
                 && tick == action.tick as usize
             {
-                apply_interrupt(case, &mut level, player_uid);
+                apply_interrupt(case, &mut level, &mut ticks, player_uid);
             }
             let ours = frame_of(&level, guardian);
             // 玩家状态直接读游戏层真实玩家（含 cooldown / lastHurt 的落地结果）。

@@ -124,6 +124,13 @@ pub(crate) struct Player {
     ///
     /// Official `Player.sleepCounter` / `SLEEPING_POS_ID`: set while in bed.
     pub(crate) sleep: Option<crate::sleep::Sleeping>,
+    /// 醒着时的 `Player.sleepCounter`：`stopSleepInBed(false, ..)` 把它设成 100，之后每刻
+    /// 加一，到 110 归零；被迫醒来（换维度）是 0。睡着时看 [`Self::sleep`] 里的计数。
+    ///
+    /// `Player.sleepCounter` while awake: `stopSleepInBed(false, ..)` sets it to 100,
+    /// then it counts up each tick and drops to 0 at 110; a forced wake (changing
+    /// dimension) leaves 0. While asleep the counter in [`Self::sleep`] applies.
+    pub(crate) awake_sleep_counter: i32,
     /// 官方 `ServerPlayer.respawnConfig`：`/spawnpoint` 设的玩家重生点。
     ///
     /// Official `ServerPlayer.respawnConfig`: the player's spawn set by `/spawnpoint`.
@@ -434,6 +441,7 @@ impl Player {
             drop_spam: 0,
             chat: PlayerChat::default(),
             sleep: None,
+            awake_sleep_counter: 0,
             respawn: None,
             spawn_pending: None,
             inbox: crate::inbound::PlayerInbox::default(),
@@ -627,6 +635,15 @@ impl Player {
         }
     }
 
+    /// `Player.getSleepTimer()`：睡着时是床上的计数，醒着时是醒来后的那段计数。
+    ///
+    /// `Player.getSleepTimer()`: the in-bed counter while asleep, the after-waking
+    /// counter otherwise.
+    pub(crate) fn sleep_timer(&self) -> i32 {
+        self.sleep
+            .map_or(self.awake_sleep_counter, |sleep| sleep.counter)
+    }
+
     /// 实体逻辑使用的玩家高度。滑翔时用 `Avatar.POSES` 的 0.6。
     /// Player height for entity logic. The glide height is 0.6 from `Avatar.POSES`.
     pub(crate) fn height(&self) -> f32 {
@@ -783,6 +800,28 @@ pub(crate) fn player_views(
     players
         .iter()
         .map(|(id, player)| player.view_in(*id, board))
+        .collect()
+}
+
+/// 算阶段的睡眠快照：按 `PlayerId` 升序，只列睡着或醒来计数还没归零的玩家。
+///
+/// The compute phase's sleep snapshot, in `PlayerId` order; only players asleep or
+/// with a running after-waking counter are listed.
+pub(crate) fn player_sleeps(
+    players: &std::collections::BTreeMap<PlayerId, Player>,
+) -> Vec<(i32, mc_bamboo_blocks::entity::ctx::PlayerSleep)> {
+    players
+        .iter()
+        .filter(|(_, player)| player.sleep.is_some() || player.awake_sleep_counter > 0)
+        .map(|(id, player)| {
+            (
+                id.0,
+                mc_bamboo_blocks::entity::ctx::PlayerSleep {
+                    sleeping: player.sleep.is_some(),
+                    timer: player.sleep_timer(),
+                },
+            )
+        })
         .collect()
 }
 
