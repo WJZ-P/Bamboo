@@ -16,6 +16,7 @@ async fn start(game: u16, query: u16) -> TestServer {
         ServerConfig {
             view_distance: 2,
             enable_query: true,
+            level_name: "maps/竹".into(),
             query_port: query.into(),
             hide_online_players: true,
             motd: "竹林".into(),
@@ -57,7 +58,7 @@ async fn query_status_and_expiration() {
     let mut status = b"\xfe\xfd\x00EFGH".to_vec();
     status.extend_from_slice(&token.to_be_bytes());
     socket.send(&status).await.unwrap();
-    let mut wanted = "\0ABCD竹林\0SMP\0world\x001\x0020\0".as_bytes().to_vec();
+    let mut wanted = "\0ABCD竹林\0SMP\0maps/竹\x001\x0020\0".as_bytes().to_vec();
     wanted.extend_from_slice(&34270u16.to_le_bytes());
     wanted.extend_from_slice(b"127.0.0.1\0");
     assert_eq!(receive(&socket).await, wanted);

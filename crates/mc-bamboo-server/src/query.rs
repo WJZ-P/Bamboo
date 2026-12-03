@@ -60,13 +60,7 @@ async fn host_ip(game: SocketAddr, configured: &str) -> String {
 
 async fn serve(socket: UdpSocket, game: SocketAddr, shared: &Shared) {
     let host = host_ip(game, &shared.config.query_host).await;
-    let map = shared
-        .config
-        .world_dir
-        .as_deref()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("world");
+    let map = shared.config.level_name.as_str();
     let mut challenges = HashMap::new();
     // 官方以 Date.getTime() 签发、以 Util.getMillis()（单调时钟）清扫。统一时钟，
     // 使旧令牌过期，并及时释放来源记录。

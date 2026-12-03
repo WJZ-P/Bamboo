@@ -1661,6 +1661,7 @@ impl OfficialConfig {
         config.enable_rcon = self.enable_rcon;
         config.query_port = self.query_port;
         config.query_host.clone_from(&self.server_ip);
+        config.level_name.clone_from(&self.level_name);
         config.enable_query = self.enable_query;
         config.log_ips = self.log_ips;
         config.accepts_transfers = self.accepts_transfers;

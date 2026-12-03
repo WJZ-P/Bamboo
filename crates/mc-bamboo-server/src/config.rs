@@ -276,6 +276,10 @@ pub struct ServerConfig {
     ///
     /// Host advertised in query replies; empty uses the listener address.
     pub query_host: String,
+    /// 存档标识，查询应答按原样写出。
+    ///
+    /// Level storage identifier returned verbatim by the query service.
+    pub level_name: String,
     /// 启用查询监听。
     ///
     /// Enable the query listener.
@@ -369,6 +373,7 @@ impl Default for ServerConfig {
             enable_rcon: false,
             query_port: 25565,
             query_host: String::new(),
+            level_name: "world".into(),
             enable_query: false,
             log_ips: true,
             accepts_transfers: false,

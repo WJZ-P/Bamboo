@@ -38,7 +38,7 @@ class QueryBytes {
                 case "getServerIp" -> "127.0.0.1";
                 case "getServerVersion" -> "26.3";
                 case "getPluginNames" -> "";
-                case "getLevelIdName" -> "world";
+                case "getLevelIdName" -> "maps/竹";
                 case "getServerPort" -> game;
                 case "getMaxPlayers" -> 20;
                 case "getPlayerCount" -> 1;
