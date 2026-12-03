@@ -1867,7 +1867,9 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     mob.zza *= 0.98;
     // `isImmobile()`：缺省是濒死，马科另有覆写，劫掠兽再加上三个计时器。
     // `isImmobile()`: dying by default; equines override it, ravagers add the timers.
-    let immobile = if mob.mob_type == super::MobType::Ravager {
+    let immobile = if let Some(mannequin) = &mob.mannequin {
+        mannequin.immovable || mob.health <= 0.0
+    } else if mob.mob_type == super::MobType::Ravager {
         super::ravager::is_immobile(mob)
     } else {
         super::equine::is_immobile(mob)
@@ -1969,7 +1971,10 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             super::happy_ghast::tick_ridden(me, mob, pitch, yaw);
         }
         me.delta = Vec3::default();
-    } else if !mob.no_ai || mob.mob_type == super::MobType::ArmorStand {
+    } else if !mob.no_ai
+        || mob.mob_type == super::MobType::ArmorStand
+        || mob.mannequin.as_ref().is_some_and(|m| !m.immovable)
+    {
         timing::span!(Travel);
         if mob.mob_type == super::MobType::ArmorStand {
             // `ArmorStand.travel`：标记或 `NoGravity` 时没有物理，直接返回；
@@ -5076,6 +5081,16 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     }
     let adult = !mob.is_baby();
     let drops = ctx.blocks().block_game_rules().mob_drops;
+    if mob.mob_type == super::MobType::Mannequin {
+        mob.events.push(MobEvent::Death);
+        if drops {
+            ctx.emit(
+                Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
+                me,
+            );
+        }
+        return;
+    }
     // 村民不是 `Animal`：只有战利品表（官方的 `entities/villager` 是空表），
     // `xpReward` 是 0，没有 `Animal.getBaseExperienceReward` 那次抽数。
     //
@@ -5213,7 +5228,10 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         // items): `Mob.dropCustomDeathLoot` drops equipment by slot, then
         // `Mob.getBaseExperienceReward` adds experience per remaining item (drawn only when
         // experience is actually awarded).
-        if mob.mob_type.is_zombie() || super::piglin::is_piglin(mob.mob_type) {
+        if mob.mob_type == super::MobType::Giant
+            || mob.mob_type.is_zombie()
+            || super::piglin::is_piglin(mob.mob_type)
+        {
             super::skeleton_drops::drop_equipment(me, mob, ctx, source, by_player);
             // `Piglin.dropCustomDeathLoot`：装备之后背包逐件 `spawnAtLocation`。
             // `Piglin.dropCustomDeathLoot`: after the equipment, each inventory stack.

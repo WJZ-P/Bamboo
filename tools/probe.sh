@@ -158,6 +158,7 @@ JSON
 cat > "$TMP/server.properties" <<'PROPS'
 online-mode=false
 motd=A Bamboo Server
+bug-report-link=https://example.invalid/bugs
 resource-pack=https://example.invalid/probe.zip
 resource-pack-sha1=0123456789abcdef0123456789abcdef01234567
 require-resource-pack=true

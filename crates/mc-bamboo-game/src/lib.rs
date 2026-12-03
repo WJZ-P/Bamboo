@@ -2968,6 +2968,8 @@ pub fn replay_player_effects(
     };
     // 官方 `ServerPlayer.doTick` 进服第一刻补的 set_health 不进对拍：
     // Java 侧在 tick 0 之前把它丢掉了。
+    player_effects::send_post_effects(&mut region, id);
+    player_effects::send_post_effects(&mut region, observer);
     region.links.send(
         id,
         &SetHealth {
@@ -2977,7 +2979,9 @@ pub fn replay_player_effects(
         },
     );
     region.links.flush();
-    let _ = take(&capture);
+    let login_effects = take(&observer_capture);
+    assert_eq!(login_effects.len(), 1);
+    assert_eq!(take(&capture).first(), login_effects.first());
     if let Some(player) = region.players.get_mut(&id) {
         player.health_sync = player_hurt::HealthSync::of(player);
     }

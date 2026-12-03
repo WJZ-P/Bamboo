@@ -517,6 +517,7 @@ impl Region {
         }
         lap("Entities");
         let moved_entities: BTreeSet<i32> = entities.ids().into_iter().collect();
+        let mob_waypoints = split_map(&mut self.mob_waypoints, |uid| moved_entities.contains(uid));
         let entity_tracking = if moves(IslandPart::EntityTracking) {
             self.entity_tracking.split_off(&moved_entities, players)
         } else {
@@ -674,6 +675,7 @@ impl Region {
             loot_sequences,
             sound_seed_generator,
             entities,
+            mob_waypoints,
             entity_tracking,
             wither_boss_bars,
             dragon_fight,
@@ -899,6 +901,7 @@ impl Region {
             loot_sequences,
             sound_seed_generator,
             entities,
+            mob_waypoints,
             entity_tracking,
             wither_boss_bars,
             dragon_fight,
@@ -985,6 +988,7 @@ impl Region {
         self.command_blocks.absorb(command_blocks);
         lap("merge Containers/BlockItems/CommandBlocks");
         self.entities.absorb(entities);
+        self.mob_waypoints.extend(mob_waypoints);
         lap("merge Entities");
         self.entity_tracking.absorb(entity_tracking);
         self.wither_boss_bars.absorb(wither_boss_bars);

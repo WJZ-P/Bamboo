@@ -283,11 +283,13 @@ pub(crate) fn join(
             true,
         );
     } else {
-        ok(
+        feedback::success(
             region,
             id,
-            "commands.team.join.success.multiple",
-            args([changed.into(), shown.into()]),
+            Component::translate_typed(
+                "commands.team.join.success.multiple",
+                [changed.into(), shown.into()],
+            ),
             true,
         );
     }

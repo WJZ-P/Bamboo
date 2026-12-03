@@ -23,7 +23,7 @@ pub mod book;
 pub mod bundle;
 pub mod cursor;
 pub mod defaults;
-mod dialog;
+pub(crate) mod dialog;
 pub mod java_hash;
 mod nbt_path;
 pub mod nbt_wire;
