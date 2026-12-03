@@ -290,6 +290,7 @@ enum EggTarget {
     ///
     /// A mob or an end crystal: both go through `World::hurt_mob`.
     Mob(EntityUid),
+    Cushion(EntityUid),
     Player(EntityUid),
     /// TNT 和下落方块：`isPickable` 为真，但 `hurt` 不改任何状态。
     ///
@@ -413,6 +414,7 @@ fn find_hit(
             KindPublic::EndCrystal(_) => {
                 consider(other.uid, bb, EggTarget::Mob(other.uid));
             }
+            KindPublic::Cushion(_) => consider(other.uid, bb, EggTarget::Cushion(other.uid)),
             KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {
                 consider(other.uid, bb, EggTarget::Other);
             }
@@ -500,7 +502,7 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
         _ => ThrowableKind::Egg,
     };
     if kind == ThrowableKind::Snowball {
-        snowball_impact(me, world, hit);
+        hurt_target(me, world, hit.target, true);
         land(me, world, hit);
         if let EntityKind::Egg(egg) = &mut me.kind {
             egg.cracked = true;
@@ -518,19 +520,7 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
         me.removed = true;
         return;
     }
-    match hit.target {
-        EggTarget::Mob(uid) => {
-            world.hurt_mob(uid, damage_source(me, world), 0.0);
-        }
-        EggTarget::Player(uid) => {
-            let source = damage_source(me, world);
-            let owner = source
-                .attacker
-                .and_then(|uid| world.level().entity_public(uid));
-            world.hurt_player_from_mob(uid, source, 0.0, owner.as_ref());
-        }
-        EggTarget::Block | EggTarget::Other => {}
-    }
+    hurt_target(me, world, hit.target, false);
     land(me, world, hit);
     if me.random.next_int_bounded(8) == 0 {
         let count = if me.random.next_int_bounded(32) == 0 {
@@ -586,19 +576,7 @@ fn land(me: &Entity, world: &mut World<'_>, hit: EggHit) {
 fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
     // `onHitEntity`：官方在 `Projectile.onHit` 里先调它，再进 `onHit`。
     // `onHitEntity`: `Projectile.onHit` calls it before `onHit`.
-    let source = damage_source(me, world);
-    match hit.target {
-        EggTarget::Mob(uid) => {
-            world.hurt_mob(uid, source, 0.0);
-        }
-        EggTarget::Player(uid) => {
-            let owner = source
-                .attacker
-                .and_then(|uid| world.level().entity_public(uid));
-            world.hurt_player_from_mob(uid, source, 0.0, owner.as_ref());
-        }
-        EggTarget::Block | EggTarget::Other => {}
-    }
+    hurt_target(me, world, hit.target, false);
     land(me, world, hit);
     // 32 个 PORTAL 粒子：每个取 `nextDouble()` 抬 y、两个 `nextGaussian()` 当 x/z 偏移。
     // 26.3 的 `Level.addParticle` 在服务端是空实现，没有粒子包，但随机数照取。
@@ -715,38 +693,43 @@ fn experience_bottle_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit)
     super::orb::award_with_direction(world, hit.location, direction, amount);
 }
 
-/// `Snowball.onHitEntity`：`hurt(thrown(this, owner), blaze ? 3 : 0)`。
-/// 官方只对 `Blaze` 实例给 3 点，别的实体（含玩家）照样走 0 点受伤链路。
+/// 鸡蛋、雪球和末影珍珠的实体命中都走 thrown 伤害；只有雪球打烈焰人时伤害为 3。
 ///
-/// `Snowball.onHitEntity`: `hurt(thrown(this, owner), blaze ? 3 : 0)`.
-/// Only a `Blaze` instance takes 3; every other entity still goes through the
-/// 0-damage hurt path.
-fn snowball_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
-    let (target, amount) = match hit.target {
+/// Eggs, snowballs and pearls deal thrown damage. Only snowballs hitting a blaze deal 3.
+fn hurt_target(me: &Entity, world: &mut World<'_>, target: EggTarget, snowball: bool) {
+    match target {
         EggTarget::Mob(uid) => {
-            let blaze = world
-                .level()
-                .entity_public(uid)
-                .is_some_and(|public| {
-                    matches!(&public.kind, KindPublic::Mob(mob)
-                        if mob.mob_type.entity_type() == mc_bamboo_data::registries::entity_type::BLAZE)
-                });
-            (Some((uid, false)), if blaze { 3.0 } else { 0.0 })
+            let blaze = snowball && world.level().entity_public(uid).is_some_and(|public|
+                matches!(&public.kind, KindPublic::Mob(mob) if mob.mob_type == MobType::Blaze));
+            world.hurt_mob(uid, damage_source(me, world), if blaze { 3.0 } else { 0.0 });
         }
-        EggTarget::Player(uid) => (Some((uid, true)), 0.0),
-        EggTarget::Block | EggTarget::Other => (None, 0.0),
-    };
-    let Some((uid, is_player)) = target else {
-        return;
-    };
-    let source = damage_source(me, world);
-    if is_player {
-        let owner = source
-            .attacker
-            .and_then(|uid| world.level().entity_public(uid));
-        world.hurt_player_from_mob(uid, source, amount, owner.as_ref());
-    } else {
-        world.hurt_mob(uid, source, amount);
+        EggTarget::Player(uid) => {
+            let source = damage_source(me, world);
+            let owner = source
+                .attacker
+                .and_then(|id| world.level().entity_public(id));
+            world.hurt_player_from_mob(uid, source, 0.0, owner.as_ref());
+        }
+        EggTarget::Cushion(uid) => {
+            let source = damage_source(me, world);
+            if let Some(player) = source.attacker.filter(|_| source.attacker_is_player)
+                && (!source.attacker_may_build
+                    || !world
+                        .entity(uid)
+                        .is_some_and(|c| world.player_may_interact(player, c.block_position())))
+            {
+                return;
+            }
+            world.hurt_hanging(
+                uid,
+                super::hanging::HangingHurt::from_damage_kind(
+                    DamageKind::Thrown,
+                    source.creative_player,
+                    source.scale_when_non_player,
+                ),
+            );
+        }
+        EggTarget::Block | EggTarget::Other => {}
     }
 }
 
@@ -778,7 +761,7 @@ fn damage_source(me: &Entity, world: &World<'_>) -> DamageSource {
         position: Some(me.position),
         projectile_motion: Some(me.delta),
         attacker_uuid: egg.owner_uuid,
-        attacker_may_build: true,
+        attacker_may_build: owner_player.is_none_or(|p| matches!(p.game_mode, 0 | 1)),
         scale_when_non_player: owner_mob
             .as_ref()
             .is_some_and(|owner| matches!(owner.kind, KindPublic::Mob(_))),
