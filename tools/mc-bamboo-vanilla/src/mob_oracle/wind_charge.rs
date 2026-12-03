@@ -1,5 +1,10 @@
-//! 风弹逐刻对拍：官方夹具里一枚固定起点 / 速度的风弹朝墙或牛飞去，
-//! 逐刻比位置、速度、朝向、消失、牛的血量与击退速度、世界随机源和最终方块。
+//! 风弹逐刻对拍：官方夹具里一枚固定起点 / 速度的风弹（玩家的或旋风人的）朝墙或牛飞去，
+//! 逐刻比位置、速度、朝向、消失、牛的血量与击退速度、世界随机源、场景外旁观玩家收到的
+//! 爆炸包字节（粒子、音效）和最终方块。
+//!
+//! Wind charge parity: a player or breeze charge with a fixed start and velocity flies at a
+//! wall or a cow; each tick compares motion, removal, the cow, the level random and the
+//! explode packet bytes (particles, sound) a watcher outside the scene receives.
 
 use mc_bamboo_blocks::{
     BlockState, BlockTicks, LevelRandom, World,
@@ -26,7 +31,14 @@ pub(super) struct WindChargeCase {
     pub(super) frames: Vec<[i64; 14]>,
     /// 结束时场景方块 `[x,y,z,state]`，顺序与官方一致。
     pub(super) final_blocks: Vec<[i32; 4]>,
+    /// 每刻旁观玩家收到的爆炸包（base64）。 / The watcher's explode packets per tick.
+    #[serde(default)]
+    pub(super) explodes: Vec<Vec<String>>,
 }
+
+/// 场景外旁观玩家：`(0.5, 64, 30.5)`，和官方一侧同一位置。
+/// The watcher outside the scene, at the official side's position.
+const WATCHER: i32 = 900;
 
 impl WindChargeCase {
     fn level(&self) -> MobLevel {
@@ -66,7 +78,18 @@ impl WindChargeCase {
             poi: mc_bamboo_world::poi::PoiStore::new(),
             entities: Entities::with_next_id(self.first_id),
             players: Vec::new(),
-            game: None,
+            game: Some(mc_bamboo_game::ReplayPlayers::new(
+                2,
+                &[mc_bamboo_game::ReplayPlayerSetup {
+                    id: WATCHER,
+                    uuid: (1 << 64) | 99,
+                    name: "ExplodeWatcher".to_owned(),
+                    position: Vec3::new(0.5, 64.0, 30.5),
+                    health: 20.0,
+                    seed: mc_bamboo_blocks::entity::ENTITY_RANDOM_SEED,
+                    creative: false,
+                }],
+            )),
             wrong_was_hurt: false,
             inhabited: HashMap::new(),
             mob_teams: HashMap::new(),
@@ -83,6 +106,20 @@ impl WindChargeCase {
 
 impl Report {
     pub(super) fn replay_wind_charge(&mut self, case: &WindChargeCase) {
+        let before = self.mismatches.len();
+        self.replay_wind_charge_inner(case);
+        // 改坏确认时报错行冠上改坏名，自检按它认。
+        // Under a break check, prefix the mismatch lines with its name for the self-test.
+        if let Some(name) = self.break_test.clone()
+            && self.mismatches.len() > before
+        {
+            for message in &mut self.mismatches[before..] {
+                *message = format!("{name}: {message}");
+            }
+        }
+    }
+
+    fn replay_wind_charge_inner(&mut self, case: &WindChargeCase) {
         self.cases += 1;
         let broken = self.break_test.as_deref() == Some("wind_charge");
         let mut level = case.level();
@@ -97,7 +134,11 @@ impl Report {
                 direction: velocity,
                 power: 1.0,
                 uncertainty: 0.0,
-                variant: WindChargeVariant::Player,
+                variant: if case.name.contains("breeze") {
+                    WindChargeVariant::Breeze
+                } else {
+                    WindChargeVariant::Player
+                },
                 owner: None,
                 owner_uuid: None,
             });
@@ -116,6 +157,7 @@ impl Report {
         };
         let _ = level.entities.take_spawn_snapshots();
         let mut last_charge: Option<Entity> = None;
+        let mut explodes = 0;
         let last_cow: Option<Entity> = None;
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick > 0 {
@@ -126,7 +168,24 @@ impl Report {
                 if let Some(kept) = world.tick_one_entity_kept(charge_id) {
                     last_charge = Some(kept);
                 }
-                let _ = world.drain_effects();
+                let effects = world.drain_effects();
+                if let Some(game) = level.game.as_mut() {
+                    for effect in &effects {
+                        send_explode_effect(game, effect, self.break_test.as_deref());
+                    }
+                }
+            }
+            if let (Some(game), Some(expected)) = (level.game.as_mut(), case.explodes.get(tick)) {
+                let ours = take_explode_packets(game, WATCHER);
+                explodes += expected.len();
+                compare_packet_list(
+                    &mut self.mismatches,
+                    &self.show,
+                    &case.name,
+                    tick,
+                    &ours,
+                    expected,
+                );
             }
             let entity = level.entities.get(charge_id).or(last_charge.clone());
             let (position, delta, yaw, pitch, removed) = match &entity {
@@ -199,6 +258,17 @@ impl Report {
                 ));
             }
         }
-        println!("{}: {} ticks", case.name, case.frames.len());
+        // 官方一侧真的炸了才算比过爆炸包。 / The official side must really have exploded.
+        if explodes == 0 {
+            self.mismatch(format!(
+                "{}: the official side sent no explode packet",
+                case.name
+            ));
+        }
+        println!(
+            "{}: {} ticks, {explodes} explode packets",
+            case.name,
+            case.frames.len()
+        );
     }
 }

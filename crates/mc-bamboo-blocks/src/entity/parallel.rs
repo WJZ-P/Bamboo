@@ -1932,6 +1932,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
     world
         .entities_mut()
         .publish_entities(&publish_rows, publish_entities);
+    world.mark_idle_decor_chunks();
     // 上面是「发布」，还差算阶段自己 `discard` 的那几行：按标记逐个拿掉。
     for (index, result) in results.iter().enumerate() {
         if result.removed {

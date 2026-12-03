@@ -13,6 +13,8 @@ pub mod area_effect_cloud;
 pub mod arrow;
 pub mod boat;
 pub mod ctx;
+pub mod cushion;
+pub mod decor;
 pub mod dragon_fireball;
 pub mod end_crystal;
 pub mod evoker_fangs;
@@ -356,6 +358,15 @@ pub enum EntityKind {
     /// A boat / raft / chest boat, vanilla `AbstractBoat`. Not a mob; it has no
     /// `Mob` state of its own.
     Boat(Box<boat::Boat>),
+    /// 展示实体、交互实体和标记，见 [`decor`]。数据放在 `Arc` 里，两半共用。
+    ///
+    /// Displays, interactions and markers, see [`decor`]. The data sits in an
+    /// `Arc` shared by both row halves.
+    Decor(std::sync::Arc<decor::Decor>),
+    /// 坐垫，`Cushion`。
+    ///
+    /// A cushion, vanilla `Cushion`.
+    Cushion(Box<cushion::Cushion>),
 }
 
 impl EntityKind {
@@ -406,7 +417,7 @@ impl EntityKind {
     }
 
     /// 注册表 ID，发 `add_entity` 包时用。
-    pub const fn entity_type(&self) -> i32 {
+    pub fn entity_type(&self) -> i32 {
         match self {
             Self::FallingBlock(_) => mc_bamboo_data::registries::entity_type::FALLING_BLOCK,
             Self::Tnt(_) => mc_bamboo_data::registries::entity_type::TNT,
@@ -438,6 +449,8 @@ impl EntityKind {
             Self::Mob(mob) => mob.mob_type.entity_type(),
             Self::Minecart(cart) => cart.entity_type,
             Self::Boat(boat) => boat.entity_type,
+            Self::Decor(decor) => decor.entity_type(),
+            Self::Cushion(_) => mc_bamboo_data::registries::entity_type::CUSHION,
         }
     }
 
@@ -445,6 +458,9 @@ impl EntityKind {
     pub fn dimensions(&self) -> (f32, f32) {
         if let Self::Mob(mob) = self {
             return mob.dimensions();
+        }
+        if let Self::Decor(decor) = self {
+            return decor.dimensions();
         }
         if let Self::LeashKnot(_) = self {
             return (0.375, 0.5);
@@ -812,6 +828,8 @@ impl Entity {
             EntityKind::EyeOfEnder(_) => eye_of_ender::tick(self, ctx),
             EntityKind::EndCrystal(_) => end_crystal::tick(self, ctx),
             EntityKind::LeashKnot(_) => leash_knot::tick(self, ctx),
+            EntityKind::Decor(_) => decor::tick(self),
+            EntityKind::Cushion(_) => cushion::tick(self, ctx),
             EntityKind::Boat(_) => boat::tick(self, ctx),
             EntityKind::Painting(_) => hanging::tick_painting(self, ctx),
             EntityKind::ItemFrame(_) => hanging::tick_item_frame(self, ctx),

@@ -75,6 +75,18 @@ const SERIALIZER_WOLF_SOUND_VARIANT: i32 = 26;
 /// `EntityDataSerializers.PAINTING_VARIANT`, serializer id 34.
 const SERIALIZER_PAINTING_VARIANT: i32 = 34;
 const SERIALIZER_HUMANOID_ARM: i32 = 42;
+/// `EntityDataSerializers.VECTOR3`（ID 39）：三个 `float`。
+///
+/// `EntityDataSerializers.VECTOR3` (id 39): three floats.
+const SERIALIZER_VECTOR3: i32 = 39;
+/// `EntityDataSerializers.QUATERNION`（ID 40）：`x y z w` 四个 `float`。
+///
+/// `EntityDataSerializers.QUATERNION` (id 40): four floats, `x y z w`.
+const SERIALIZER_QUATERNION: i32 = 40;
+/// `EntityDataSerializers.DYE_COLOR`（ID 43）：`DyeColor` 的 VarInt ID。
+///
+/// `EntityDataSerializers.DYE_COLOR` (id 43): the `DyeColor` id as a VarInt.
+const SERIALIZER_DYE_COLOR: i32 = 43;
 
 /// `HappyGhast` 在 `Animal` 之后定义的两项布尔元数据：
 /// `Animal` 的 `DATA_BABY_ID`(16) / `AGE_LOCKED`(17) 之后依次是 18、19。
@@ -739,6 +751,80 @@ pub enum EntityData {
     ///
     /// `Painting.DATA_PAINTING_VARIANT_ID` (PAINTING_VARIANT, index 9, registry id written as `id + 1`).
     PaintingVariant(i32),
+    /// 按 index 写的 BYTE 项：展示实体的广告牌模式、物品展示上下文、文字透明度和标志位。
+    ///
+    /// A BYTE item at an explicit index: a display's billboard, item context, text
+    /// opacity and style flags.
+    IndexedByte {
+        index: u8,
+        value: u8,
+    },
+    /// 按 index 写的 INT 项：展示实体的插值时长、亮度、发光色、行宽和背景色。
+    ///
+    /// An INT item at an explicit index: a display's interpolation fields,
+    /// brightness, glow colour, line width and background.
+    IndexedInt {
+        index: u8,
+        value: i32,
+    },
+    /// 按 index 写的 FLOAT 项：展示实体的视距、阴影、宽高，交互实体的宽高。
+    ///
+    /// A FLOAT item at an explicit index: a display's view range, shadow and size,
+    /// an interaction's width and height.
+    IndexedFloat {
+        index: u8,
+        value: f32,
+    },
+    /// 按 index 写的 BOOLEAN 项：交互实体的 `response`。
+    ///
+    /// A BOOLEAN item at an explicit index: an interaction's `response`.
+    IndexedBool {
+        index: u8,
+        value: bool,
+    },
+    /// 按 index 写的 VECTOR3 项：展示实体的平移和缩放。
+    ///
+    /// A VECTOR3 item at an explicit index: a display's translation and scale.
+    IndexedVector3 {
+        index: u8,
+        value: [f32; 3],
+    },
+    /// 按 index 写的 QUATERNION 项（`x y z w`）：展示实体的左右旋转。
+    ///
+    /// A QUATERNION item (`x y z w`) at an explicit index: a display's rotations.
+    IndexedQuaternion {
+        index: u8,
+        value: [f32; 4],
+    },
+    /// 按 index 写的 COMPONENT 项（NBT 形式的文本组件）：文字展示实体的文字。
+    ///
+    /// A COMPONENT item (the component as NBT) at an explicit index: a text
+    /// display's text.
+    IndexedComponent {
+        index: u8,
+        value: Tag,
+    },
+    /// 按 index 写的 BLOCK_STATE 项：方块展示实体的方块状态 ID。
+    ///
+    /// A BLOCK_STATE item at an explicit index: a block display's state id.
+    IndexedBlockState {
+        index: u8,
+        value: i32,
+    },
+    /// 按 index 写的 ITEM_STACK 项：物品展示实体的物品。
+    ///
+    /// An ITEM_STACK item at an explicit index: an item display's stack.
+    IndexedItem {
+        index: u8,
+        value: ItemStack,
+    },
+    /// 按 index 写的 DYE_COLOR 项（`DyeColor` ID）：坐垫的颜色。
+    ///
+    /// A DYE_COLOR item (the `DyeColor` id) at an explicit index: a cushion's colour.
+    IndexedDyeColor {
+        index: u8,
+        value: i32,
+    },
 }
 
 /// [`EntityData::SharedFlags`] 里表示按住潜行键的位。
@@ -761,6 +847,16 @@ impl EntityData {
     pub const fn index(&self) -> u8 {
         match self {
             Self::PiglinFlag { index, .. } => *index,
+            Self::IndexedByte { index, .. }
+            | Self::IndexedInt { index, .. }
+            | Self::IndexedFloat { index, .. }
+            | Self::IndexedBool { index, .. }
+            | Self::IndexedVector3 { index, .. }
+            | Self::IndexedQuaternion { index, .. }
+            | Self::IndexedComponent { index, .. }
+            | Self::IndexedBlockState { index, .. }
+            | Self::IndexedItem { index, .. }
+            | Self::IndexedDyeColor { index, .. } => *index,
             Self::SharedFlags(_) => 0,
             Self::AirSupply(_) => 1,
             Self::CustomName(_) | Self::NoCustomName => 2,
@@ -1561,6 +1657,50 @@ impl EntityData {
                 // `PaintingVariant.STREAM_CODEC` = `ByteBufCodecs.holder(PAINTING_VARIANT, DIRECT_STREAM_CODEC)`：
                 // 注册表项写 `id + 1` 的 VarInt（0 留给内联定义）。
                 write_varint(out, *variant + 1);
+            }
+            Self::IndexedByte { index, value } => {
+                write_data_header(out, *index, SERIALIZER_BYTE);
+                out.push(*value);
+            }
+            Self::IndexedInt { index, value } => {
+                write_data_header(out, *index, SERIALIZER_INT);
+                write_varint(out, *value);
+            }
+            Self::IndexedFloat { index, value } => {
+                write_data_header(out, *index, SERIALIZER_FLOAT);
+                write_f32(out, *value);
+            }
+            Self::IndexedBool { index, value } => {
+                write_data_header(out, *index, SERIALIZER_BOOLEAN);
+                write_bool(out, *value);
+            }
+            Self::IndexedVector3 { index, value } => {
+                write_data_header(out, *index, SERIALIZER_VECTOR3);
+                for component in value {
+                    write_f32(out, *component);
+                }
+            }
+            Self::IndexedQuaternion { index, value } => {
+                write_data_header(out, *index, SERIALIZER_QUATERNION);
+                for component in value {
+                    write_f32(out, *component);
+                }
+            }
+            Self::IndexedComponent { index, value } => {
+                write_data_header(out, *index, SERIALIZER_COMPONENT);
+                value.write_network(out);
+            }
+            Self::IndexedBlockState { index, value } => {
+                write_data_header(out, *index, SERIALIZER_BLOCK_STATE);
+                write_varint(out, *value);
+            }
+            Self::IndexedItem { index, value } => {
+                write_data_header(out, *index, SERIALIZER_ITEM_STACK);
+                value.write(out);
+            }
+            Self::IndexedDyeColor { index, value } => {
+                write_data_header(out, *index, SERIALIZER_DYE_COLOR);
+                write_varint(out, *value);
             }
         }
     }

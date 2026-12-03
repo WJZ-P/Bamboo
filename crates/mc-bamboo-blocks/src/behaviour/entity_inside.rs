@@ -63,7 +63,12 @@ impl InsideEntity {
             uid: me.id,
             bounds: me.bounding_box(),
             living: false,
-            ignores_triggers: matches!(me.kind, EntityKind::OminousItemSpawner(_)),
+            // `Display` / `Interaction` / `Marker.isIgnoringBlockTriggers()` 恒真。
+            // Displays, interactions and markers always ignore block triggers.
+            ignores_triggers: matches!(
+                me.kind,
+                EntityKind::OminousItemSpawner(_) | EntityKind::Decor(_)
+            ),
             arrow: matches!(me.kind, EntityKind::Arrow(_)),
             context: EventContext {
                 source_entity: Some(me.id),
@@ -118,7 +123,7 @@ fn public_candidate(kind: &KindPublic) -> Candidate {
             living: true,
             ignores_triggers: mob_ignores_block_triggers(mob.mob_type, mob.armor_stand.is_marker()),
         },
-        KindPublic::OminousItemSpawner(_) => Candidate {
+        KindPublic::OminousItemSpawner(_) | KindPublic::Decor(_) => Candidate {
             living: false,
             ignores_triggers: true,
         },

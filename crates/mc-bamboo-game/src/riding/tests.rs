@@ -64,12 +64,13 @@ fn a_rider_dropped_from_the_passenger_list_is_dismounted() {
     assert!(passengers.is_empty());
 }
 
-/// 官方 `Entity.removePassenger` / `baseTick`：下车后 60 刻内不能再上，冷却每刻减一。
+/// 官方 `Entity.stopRiding` → `Player.removeVehicle`：`removePassenger` 给的 60 刻冷却被
+/// 玩家的覆写清成 0，下车以后马上能再上。
 ///
-/// Vanilla `Entity.removePassenger` / `baseTick`: no mounting for 60 ticks after a
-/// dismount, and the cooldown drops by one each tick.
+/// Vanilla `Entity.stopRiding` → `Player.removeVehicle`: the 60 ticks from
+/// `removePassenger` are cleared by the player override, so remounting works at once.
 #[test]
-fn dismounting_starts_the_boarding_cooldown() {
+fn a_dismounted_player_may_mount_again_at_once() {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
     use uuid::Uuid;
@@ -93,25 +94,6 @@ fn dismounting_starts_the_boarding_cooldown() {
     ));
     super::mount(&mut region, id, horse);
     super::dismount(&mut region, id);
-    assert_eq!(
-        region
-            .players
-            .get(&id)
-            .expect("player")
-            .riding
-            .boarding_cooldown,
-        60
-    );
-
-    super::mount(&mut region, id, horse);
-    assert_eq!(
-        region.players.get(&id).expect("player").riding.vehicle,
-        None,
-        "the cooldown blocks the mount"
-    );
-    for _ in 0..60 {
-        super::tick(&mut region);
-    }
     assert_eq!(
         region
             .players

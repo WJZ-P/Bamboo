@@ -1472,3 +1472,52 @@ fn hanging_entities_sync_add_packet_and_metadata_deltas() {
         "clearing item frame must emit default metadata values"
     );
 }
+
+fn decor_text_display(text: &str) -> mc_bamboo_blocks::entity::Entity {
+    use mc_bamboo_blocks::entity::decor::DecorKind;
+    let mut entity = mc_bamboo_blocks::entity::Entity::decor(
+        entity_type::TEXT_DISPLAY,
+        Vec3::new(2.5, -60.0, 2.5),
+    )
+    .expect("类型");
+    if let Some(data) = entity.decor_mut()
+        && let DecorKind::Text { text: data, .. } = &mut data.kind
+    {
+        data.text = mc_bamboo_nbt::Tag::String(text.to_owned());
+    }
+    entity
+}
+
+/// 改了文字的展示实体要在下一刻发出 index 23；没改过的不发任何东西。
+///
+/// A display whose text changed sends index 23 next tick; an untouched one sends nothing.
+#[test]
+fn a_changed_text_is_sent_and_an_idle_one_is_not() {
+    let mut entity = decor_text_display("Hello");
+    entity.id = 1 << 24;
+    let row = entity.clone().split();
+    let snapshot = Snapshot::of(&row.public);
+    let mut tracked = TrackedEntity::new(&snapshot);
+    let _ = tracked.pairing_packets(&snapshot);
+    let _ = tracked.step(&snapshot, false, false);
+    let idle = tracked.step(&snapshot, false, false);
+    assert!(idle.is_empty(), "静止的展示实体不该发包：{idle:?}");
+    let mut changed = row.into_entity();
+    if let Some(data) = changed.decor_mut()
+        && let mc_bamboo_blocks::entity::decor::DecorKind::Text { text, .. } = &mut data.kind
+    {
+        text.text = mc_bamboo_nbt::Tag::String("Bye".to_owned());
+    }
+    let row = changed.split();
+    let snapshot = Snapshot::of(&row.public);
+    let packets = tracked.step(&snapshot, false, false);
+    let expected =
+        mc_bamboo_protocol::frame::packet_body(&mc_bamboo_protocol::packet::play::SetEntityData {
+            entity_id: 1 << 24,
+            items: &[EntityData::IndexedComponent {
+                index: 23,
+                value: mc_bamboo_nbt::Tag::String("Bye".to_owned()),
+            }],
+        });
+    assert_eq!(packets, vec![expected]);
+}

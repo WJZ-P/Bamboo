@@ -1233,6 +1233,11 @@ public final class MobOracle {
         float playerExhaustion = 0.0F;
         /** 玩家受伤场景：逐刻比玩家自己的包字节。 */
         boolean playerPackets;
+        /**
+         * 只收爆炸包的额外玩家（进实体表，会被爆炸推开），逐刻比各自收到的爆炸包。
+         * Extra players that only record explode packets (tracked, so blasts push them).
+         */
+        List<double[]> explodeWatchers = new ArrayList<>();
         /** 1b 玩家生命场景：死亡 / 重生 / 饥饿与回血。 */
         boolean playerLife;
         /** 1c 落脚点场景：官方 `PlayerSpawnFinder.findSpawn` / 个人出生点。 */
@@ -1668,6 +1673,11 @@ public final class MobOracle {
 
         Scene playerPackets() {
             playerPackets = true;
+            return this;
+        }
+
+        Scene explodeWatcher(double x, double y, double z) {
+            explodeWatchers.add(new double[] {x, y, z});
             return this;
         }
 
@@ -6448,6 +6458,11 @@ public final class MobOracle {
                 windBurst.player(0.5, 64.0, 0.5, Items.MACE);
                 windBurst.cow(2.5, 64.0, 0.5, 0.0F, 253L);
                 windBurst.equipment(new int[] {0, 0, 0, 0, mace}, new int[] {0, 0, 0, 0});
+                // 两名爆炸包旁观玩家：一个在 5 格外（风爆 7 格内被推开、离牛 7 格不吃下砸击退），
+                // 一个在 30 格外（只收包、不被推）。
+                // Two explode watchers: one 5 blocks away (pushed by the burst, 7 from the cow so
+                // outside the smash knockback) and one 30 blocks away (packet only).
+                windBurst.explodeWatcher(-4.5, 64.0, 0.5).explodeWatcher(0.5, 64.0, 30.5);
                 windBurst.attackEnchant("minecraft:wind_burst", 1)
                         .attackSetup(33, false, 5.0, false).attack(1, 0);
                 scenes.add(windBurst);
@@ -7466,6 +7481,24 @@ public final class MobOracle {
         level.playersList().addAll(players);
         // `LivingEntity.pushEntities` 也会被玩家推：玩家要进实体表，排在牛前面。
         level.tracked.addAll(0, players);
+        // 爆炸包旁观玩家：进玩家表（`ServerLevel.explode` 按它发包）和实体表（`hurtEntities`
+        // 按它找被推开的玩家），每人一条只记爆炸包的连接。
+        // Explode watchers join the player list (packet recipients) and the entity list
+        // (`hurtEntities` pushes them); each gets a connection that records explode packets.
+        List<Bytes> watcherSinks = new ArrayList<>();
+        List<List<List<String>>> watcherPackets = new ArrayList<>();
+        // 旁观玩家不占场景实体 ID：构造时取的 `nextId` 还回去，自己的 ID 放到高位。
+        // Watchers take no scene entity ids: `nextId` is restored and they get high ids.
+        int sceneNextId = level.nextId;
+        for (int w = 0; w < scene.explodeWatchers.size(); w++) {
+            double[] at = scene.explodeWatchers.get(w);
+            ServerPlayer watcher = explodeWatcherPlayer(official, level, at[0], at[1], at[2], 200L + w);
+            watcher.setId((1 << 24) + 200 + w);
+            level.tracked.add(watcher);
+            watcherSinks.add(((RecordingListener) watcher.connection).bytes);
+            watcherPackets.add(new ArrayList<>());
+        }
+        level.nextId = sceneNextId;
         List<Animal> cows = new ArrayList<>();
         int playerIds = level.nextId;
         /** 逐刻的出站包字节；外层数组是刻，内层是那一刻这一头牛的全部包。 */
@@ -7681,6 +7714,9 @@ public final class MobOracle {
             playerSinks.get(0).add(new net.minecraft.network.protocol.game.ClientboundSetHealthPacket(
                     health, food, saturation));
             playerPackets.get(0).addAll(playerSinks.get(0).take());
+            for (int w = 0; w < watcherSinks.size(); w++) {
+                watcherPackets.get(w).add(watcherSinks.get(w).take());
+            }
         }
         /** 已经发过 `remove_entities` 的牛，按 `cows` 下标。 */
         java.util.Set<Integer> removed = new java.util.HashSet<>();
@@ -7883,6 +7919,9 @@ public final class MobOracle {
                 }
                 playerSteps.get(tick).add(playerStepJson(target));
                 playerPackets.get(tick).addAll(playerSinks.get(0).take());
+                for (int w = 0; w < watcherSinks.size(); w++) {
+                    watcherPackets.get(w).add(watcherSinks.get(w).take());
+                }
             }
             for (int[] egg : scene.eggs) {
                 if (egg[0] != tick) {
@@ -8047,6 +8086,20 @@ public final class MobOracle {
         appendPackets(line, playerSteps);
         line.append(",\"playerPackets\":");
         appendPackets(line, playerPackets);
+        if (!scene.explodeWatchers.isEmpty()) {
+            line.append(",\"explodeWatchers\":[");
+            for (int w = 0; w < scene.explodeWatchers.size(); w++) {
+                double[] at = scene.explodeWatchers.get(w);
+                if (w > 0) line.append(',');
+                line.append('[').append(at[0]).append(',').append(at[1]).append(',').append(at[2]).append(']');
+            }
+            line.append("],\"watcherPackets\":[");
+            for (int w = 0; w < watcherPackets.size(); w++) {
+                if (w > 0) line.append(',');
+                appendPackets(line, watcherPackets.get(w));
+            }
+            line.append(']');
+        }
         // 攻击场景：把充能 / 疾跑 / 下落 / 着地和主手附魔报给 Bamboo 一侧照填。
         line.append(",\"attackCharge\":").append(scene.attackCharge);
         line.append(",\"attackSprint\":").append(scene.attackSprint);
@@ -15210,11 +15263,51 @@ public final class MobOracle {
         out.flush();
     }
 
+    /**
+     * 只收爆炸包的旁观玩家：站在场景外 30 格（`ServerLevel.explode` 发包的 64 格以内、
+     * 爆炸伤害和击退够不着），连接只记 `ClientboundExplodePacket`。
+     *
+     * A watcher that only records explode packets: 30 blocks outside the scene, inside the
+     * 64-block packet range of `ServerLevel.explode` but beyond any blast damage or knockback.
+     */
+    private static Bytes explodeWatcher(Official official, FakeLevel level, double x, double y, double z)
+            throws Exception {
+        ServerPlayer player = explodeWatcherPlayer(official, level, x, y, z, 99L);
+        return ((RecordingListener) player.connection).bytes;
+    }
+
+    /** 同上，返回玩家本身；`uuid` 是 UUID 的低 64 位。 / As above, returning the player. */
+    private static ServerPlayer explodeWatcherPlayer(Official official, FakeLevel level, double x, double y,
+            double z, long uuid) throws Exception {
+        ServerPlayer player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, uuid), "Watcher" + uuid), ClientInformation.createDefault());
+        player.setPos(x, y, z);
+        player.setGameMode(GameType.SURVIVAL);
+        level.playersList().add(player);
+        RecordingListener connection = allocate(RecordingListener.class);
+        put(ServerGamePacketListenerImpl.class, connection, "player", player);
+        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                connection, "server", official.server);
+        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
+        connection.bytes = new Bytes(official.registries);
+        connection.bytes.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundExplodePacket;
+        put(ServerPlayer.class, player, "connection", connection);
+        return player;
+    }
+
+    /** 这一刻旁观玩家收到的爆炸包，JSON 字符串数组。 / This tick's explode packets as a JSON array. */
+    private static String takeExplodes(Bytes watcher) {
+        return watcher.take().stream().map(MobOracle::jsonString)
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+    }
+
     private static int playWindCharge(Official official, Writer out, String only) throws Exception {
         int cases = 0;
-        for (String name : List.of("wind_charge_block", "wind_charge_mob")) {
+        for (String name : List.of("wind_charge_block", "wind_charge_mob", "wind_charge_breeze_block")) {
             if (only != null && !name.startsWith(only)) continue;
             boolean mob = name.endsWith("mob");
+            boolean breeze = name.contains("breeze");
             FakeLevel level = FakeLevel.create(official);
             ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
             level.nextId = FIRST_ID;
@@ -15243,15 +15336,26 @@ public final class MobOracle {
                 cow.setPersistenceRequired();
                 level.tracked.add(cow);
             }
-            var charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
-                    level, 0.5, 64.5, 0.5, new net.minecraft.world.phys.Vec3(0.8, 0.0, 0.0));
+            net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.AbstractWindCharge charge;
+            if (breeze) {
+                // 旋风人风弹：同样的起点和速度，只换实体类型（半径 3、`BREEZE_WIND_CHARGE_BURST`）。
+                // A breeze charge: same start and velocity, only the entity type differs.
+                charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.BreezeWindCharge(
+                        EntityTypes.BREEZE_WIND_CHARGE, level);
+                charge.snapTo(0.5, 64.5, 0.5, 0.0F, 0.0F);
+            } else {
+                charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
+                        level, 0.5, 64.5, 0.5, new net.minecraft.world.phys.Vec3(0.8, 0.0, 0.0));
+            }
             setRandom(charge, 11L);
             charge.setUUID(new UUID(0L, 1L));
             charge.setId(FIRST_ID);
             charge.setDeltaMovement(0.8, 0.0, 0.0);
             level.tracked.add(charge);
+            Bytes watcher = explodeWatcher(official, level, 0.5, 64.0, 30.5);
             int ticks = 12;
             StringBuilder frames = new StringBuilder("[");
+            StringBuilder explodes = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 if (tick > 0) {
                     level.gameTime++;
@@ -15261,6 +15365,8 @@ public final class MobOracle {
                         charge.tick();
                     }
                 }
+                if (tick > 0) explodes.append(',');
+                explodes.append(takeExplodes(watcher));
                 if (tick > 0) frames.append(',');
                 frames.append('[')
                         .append(Double.doubleToRawLongBits(charge.getX())).append(',')
@@ -15290,10 +15396,12 @@ public final class MobOracle {
                         .append(Block.getId(level.getBlockState(pos))).append(']');
             }
             blocks.append(']');
+            explodes.append(']');
             out.write("{\"type\":\"windCharge\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"mob\":" + mob + ",\"start\":[0.5,64.5,0.5]"
                     + ",\"velocity\":[0.8,0.0,0.0],\"frames\":" + frames
+                    + ",\"explodes\":" + explodes
                     + ",\"finalBlocks\":" + blocks + "}\n");
             cases++;
         }
@@ -28985,22 +29093,25 @@ public final class MobOracle {
 
     /**
      * 战斗效果对拍：穿专项保护甲的僵尸挨摔落 / 火 / 爆炸 / 弹射物伤害，狐狸吃紫颂果随机传送，
-     * 编织 / 盘旋 / 渗浆 / 寄生四个试炼效果的死亡和受伤回调。逐刻比每只场景生物的位置、速度、
-     * 朝向、随机源、血量、受伤 / 死亡计时，新生成的实体、蜘蛛网、等级事件和世界随机源。
+     * 编织 / 盘旋 / 渗浆 / 寄生四个试炼效果的死亡和受伤回调，带盘旋的 TNT 硫磺方块怪引信归零。
+     * 逐刻比每只场景生物的位置、速度、朝向、随机源、血量、受伤 / 死亡计时，新生成的实体、
+     * 蜘蛛网、等级事件和世界随机源；有爆炸的场景再比 30 格外旁观玩家收到的爆炸包字节。
      * 场景生物的随机源和朝向两边都直接设成场景给的值，不重放构造时的取数。
      *
      * <p>Combat-effect parity: zombies in specialised protection armour taking fall, fire,
      * explosion and projectile damage, a fox eating chorus fruit, and the death and hurt
-     * callbacks of the weaving, wind charged, oozing and infested effects. Per tick it compares
-     * each scene mob's motion, random, health and hurt / death timers, freshly spawned
-     * entities, cobwebs, level events and the level random. Scene mobs get the scene's random
+     * callbacks of the weaving, wind charged, oozing and infested effects, and a wind-charged
+     * TNT sulfur cube running out its fuse. Per tick it compares each scene mob's motion,
+     * random, health and hurt / death timers, freshly spawned entities, cobwebs, level events
+     * and the level random, plus the explode packet bytes a watcher 30 blocks out receives in
+     * scenes with explosions. Scene mobs get the scene's random
      * and facing on both sides; constructor draws are not replayed.
      */
     private static int playCombat(Official official, Writer out, String only) throws Exception {
         String[] names = {"combat_zombie_feather_falling", "combat_zombie_fire_protection",
                 "combat_zombie_blast_protection", "combat_zombie_projectile_protection",
                 "combat_chorus_fox", "combat_weaving", "combat_wind_charged", "combat_oozing",
-                "combat_infested"};
+                "combat_infested", "combat_sulfur_cube"};
         int cases = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
@@ -29030,7 +29141,12 @@ public final class MobOracle {
             throws Exception {
         boolean zombie = name.startsWith("combat_zombie_");
         boolean fox = name.equals("combat_chorus_fox");
-        String effect = zombie || fox ? null : "minecraft:" + name.substring("combat_".length());
+        // 硫磺方块怪：装 TNT、引信 10 的立方体，带盘旋；归零时先 TNT 式爆炸再风爆。
+        // Sulfur cube: a TNT cube on a 10-tick fuse with wind charged; at zero it explodes,
+        // then the death callback bursts.
+        boolean sulfur = name.equals("combat_sulfur_cube");
+        String effect = zombie || fox ? null
+                : sulfur ? "minecraft:wind_charged" : "minecraft:" + name.substring("combat_".length());
         // 盔甲：脚、腿、胸、头四件铁甲；专项附魔分别在脚 4 级、胸 2 级、头 1 级，腿上一件保护 III。
         // Armour: four iron pieces; the specialised enchantment at 4 on the feet, 2 on the
         // chest and 1 on the head, plus protection III on the legs.
@@ -29053,14 +29169,18 @@ public final class MobOracle {
                 for (int i = 0; i < many.length; i++) many[i] = new String[] {String.valueOf(1 + i * 11), "minecraft:generic", "0.25"};
                 yield many;
             }
-            case "combat_chorus_fox" -> new String[0][];
+            case "combat_chorus_fox", "combat_sulfur_cube" -> new String[0][];
             default -> new String[][] {{"3", "minecraft:generic", "100"}};
         };
-        int ticks = zombie ? 70 : fox ? 6 : name.equals("combat_infested") ? hurts.length * 11 + 2 : 30;
+        int ticks = zombie ? 70 : fox ? 6 : sulfur ? 14
+                : name.equals("combat_infested") ? hurts.length * 11 + 2 : 30;
         // 死亡 / 受伤回调生出实体以后就停：新实体的行为不在这里比。
         // Stop once a callback spawns entities: their behaviour is not compared here.
         boolean stopOnSpawn = name.equals("combat_oozing") || name.equals("combat_infested");
         setRule(official, GameRules.MOB_DROPS, false);
+        // 炸掉的泥土照样算战利品、取三次位置偏移，只是不生成掉落物实体。
+        // Blasted dirt still rolls its loot and the three offsets, without spawning items.
+        setRule(official, GameRules.BLOCK_DROPS, !sulfur);
         FakeLevel world = FakeLevel.create(official);
         ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
         world.levelEvents = new ArrayList<>();
@@ -29076,7 +29196,7 @@ public final class MobOracle {
         List<double[]> starts = new ArrayList<>();
         List<Integer> kinds = new ArrayList<>();
         starts.add(new double[] {0.5, 61.0, 0.5});
-        kinds.add(zombie ? 0 : fox ? 2 : 1);
+        kinds.add(zombie ? 0 : fox ? 2 : sulfur ? 3 : 1);
         if (name.equals("combat_wind_charged")) {
             starts.add(new double[] {2.5, 61.0, 0.5});
             kinds.add(1);
@@ -29084,7 +29204,8 @@ public final class MobOracle {
         int countdown = 100;
         for (int i = 0; i < starts.size(); i++) {
             int kind = kinds.get(i);
-            Mob mob = (Mob) (kind == 0 ? EntityTypes.ZOMBIE : kind == 2 ? EntityTypes.FOX : EntityTypes.COW)
+            Mob mob = (Mob) (kind == 0 ? EntityTypes.ZOMBIE : kind == 2 ? EntityTypes.FOX
+                    : kind == 3 ? EntityTypes.SULFUR_CUBE : EntityTypes.COW)
                     .create(world, EntitySpawnReason.COMMAND);
             mob.setId(FIRST_ID + i);
             setRandom(mob, seed + i);
@@ -29119,6 +29240,19 @@ public final class MobOracle {
                     if (type.getSimpleName().equals("SleepGoal")) putInt(type, goal.getGoal(), "countdown", countdown);
                 }
             }
+            if (i == 0 && sulfur) {
+                // 同 `playSulfurCube` 的夹具：大小 2、移动朝向钉 0，再装 TNT、引信直接设成 10。
+                // The `playSulfurCube` fixture: size 2, move yaw pinned to 0, TNT, fuse set to 10.
+                var cube = (net.minecraft.world.entity.monster.cubemob.SulfurCube) mob;
+                var control = cube.getMoveControl();
+                var yaw = Class.forName("net.minecraft.world.entity.monster.cubemob.AbstractCubeMob$CubeMobMoveControl")
+                        .getDeclaredField("yRot");
+                yaw.setAccessible(true);
+                yaw.setFloat(control, 0.0F);
+                cube.setSize(2, true);
+                cube.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.TNT));
+                putInt(net.minecraft.world.entity.monster.cubemob.SulfurCube.class, cube, "fuse", 10);
+            }
             if (i == 0 && effect != null) {
                 var holder = official.registries.lookupOrThrow(Registries.MOB_EFFECT)
                         .getOrThrow(ResourceKey.create(Registries.MOB_EFFECT, Identifier.parse(effect)));
@@ -29127,6 +29261,10 @@ public final class MobOracle {
             world.tracked.add(mob);
             mobs.add(mob);
         }
+        // 有爆炸的场景在 30 格外放一个只收爆炸包的旁观玩家。
+        // Scenes with explosions get a watcher 30 blocks out that only records explode packets.
+        Bytes watcher = sulfur || name.equals("combat_wind_charged")
+                ? explodeWatcher(official, world, 0.5, 61.0, 30.5) : null;
         var damageTypes = official.registries.lookupOrThrow(Registries.DAMAGE_TYPE);
         var frames = new StringBuilder("[");
         boolean anySpawned = false;
@@ -29191,12 +29329,14 @@ public final class MobOracle {
             frames.append(",\"levelEvents\":").append(world.levelEvents.stream().map(Arrays::toString)
                     .collect(java.util.stream.Collectors.joining(",", "[", "]")));
             world.levelEvents.clear();
+            if (watcher != null) frames.append(",\"explodes\":").append(takeExplodes(watcher));
             frames.append('}');
             if (stopOnSpawn && !world.spawned.isEmpty()) {
                 break;
             }
         }
         setRule(official, GameRules.MOB_DROPS, true);
+        setRule(official, GameRules.BLOCK_DROPS, true);
         line.append("{\"type\":\"combat\",\"name\":").append(jsonString(name))
                 .append(",\"firstId\":").append(FIRST_ID).append(",\"seed\":").append(seed)
                 .append(",\"countdown\":").append(countdown)

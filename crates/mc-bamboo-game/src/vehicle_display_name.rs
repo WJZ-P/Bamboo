@@ -31,6 +31,8 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
     let name = match &public.kind {
         KindPublic::Boat(boat) => boat.custom_name.as_ref(),
         KindPublic::Minecart(cart) => cart.custom_name.as_ref(),
+        KindPublic::Decor(data) => data.base.custom_name.as_ref(),
+        KindPublic::Cushion(cushion) => cushion.base.custom_name.as_ref(),
         _ => return None,
     };
     let entity_type = mc_bamboo_data::registries::entity_type::name_of(public.kind.entity_type())?;
@@ -38,7 +40,18 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
         || Component::translate(format!("entity.{}", entity_type.replace(':', ".")), []),
         |tag| Component::trusted(without_click_actions(tag.clone())),
     );
-    Some(styled(scoreboard, public.uid, entity_type, name))
+    // 装饰实体和坐垫有自己的 UUID（构造时取或读档来的），别的按网络 ID 推。
+    // Decor entities and cushions carry their own UUID; others derive it from the id.
+    let own = match &public.kind {
+        KindPublic::Decor(data) => Some(data.base.uuid),
+        KindPublic::Cushion(cushion) => Some(cushion.base.uuid),
+        _ => None,
+    };
+    let uuid = own.map_or_else(
+        || uuid::Uuid::from_u128(archive::entity_uuid(public.uid)),
+        uuid::Uuid::from_bytes,
+    );
+    Some(styled_with_uuid(scoreboard, uuid, entity_type, name))
 }
 
 fn without_click_actions(mut component: Tag) -> Tag {
@@ -69,7 +82,23 @@ pub(crate) fn styled(
     entity_type: &str,
     name: Component,
 ) -> Component {
-    let uuid = uuid::Uuid::from_u128(archive::entity_uuid(uid));
+    styled_with_uuid(
+        scoreboard,
+        uuid::Uuid::from_u128(archive::entity_uuid(uid)),
+        entity_type,
+        name,
+    )
+}
+
+/// [`styled`]，UUID 由调用方给。
+///
+/// [`styled`] with the UUID supplied by the caller.
+fn styled_with_uuid(
+    scoreboard: &Scoreboard,
+    uuid: uuid::Uuid,
+    entity_type: &str,
+    name: Component,
+) -> Component {
     let (most, least) = uuid.as_u64_pair();
     let tooltip = Tag::Compound(vec![
         ("action".to_owned(), Tag::String("show_entity".to_owned())),

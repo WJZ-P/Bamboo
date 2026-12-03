@@ -37,6 +37,8 @@ use serde::Deserialize;
 
 use crate::oracle::collect_log;
 
+mod decor;
+
 const MIN_Y: i32 = -64;
 const MAX_Y: i32 = 319;
 
@@ -53,6 +55,8 @@ enum Line {
     DispenserBoat(DispenserBoat),
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
+    Decor(Box<decor::DecorCase>),
+    CushionScene(Box<decor::CushionScene>),
 }
 
 /// 官方实体 `save` 的 NBT 和 `load` 再 `save` 的 NBT；Bamboo 读第一份再写，逐键比较。
@@ -729,6 +733,14 @@ impl Report {
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
+                }
+                Line::Decor(case) => {
+                    self.cases += 1;
+                    self.replay_decor(&case);
+                }
+                Line::CushionScene(scene) => {
+                    self.cases += 1;
+                    self.replay_cushion_scene(&scene);
                 }
                 Line::BoatFacts(facts) => {
                     self.boat_facts = true;
@@ -2334,6 +2346,8 @@ fn snap_of(entity: Entity) -> OfficialEntity {
         ),
         EntityKind::EyeOfEnder(_) => ("eye_of_ender".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::EndCrystal(_) => ("end_crystal".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::Decor(_) => ("decor".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::Cushion(_) => ("cushion".to_owned(), -1, -1, -1, 0, -1, -1, -1),
     };
     OfficialEntity {
         kind,

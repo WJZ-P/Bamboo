@@ -640,6 +640,10 @@ pub struct HangingDrop {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HangingDropKind {
+    /// 坐垫：`Cushion.dropItem`。
+    ///
+    /// A cushion: `Cushion.dropItem`.
+    Cushion(super::cushion::CushionDrop),
     Painting,
     ItemFrame {
         glowing: bool,
@@ -783,6 +787,9 @@ pub(crate) fn tick_item_frame(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 /// [`Command::DropHanging`] 的串行落地（自然脱落，`breaker = None`）。
 pub(crate) fn apply_drop_command(world: &mut World, me: &mut Entity, drop: HangingDrop) {
     match drop.kind {
+        HangingDropKind::Cushion(cushion) => {
+            super::cushion::apply_drop(world, drop.position, cushion);
+        }
         HangingDropKind::Painting => {
             if !world.block_game_rules().entity_drops {
                 return;
@@ -953,6 +960,18 @@ impl HangingHurt {
         }
     }
 
+    /// 没有来源实体的环境伤害（着火、岩浆）。
+    ///
+    /// Environmental damage without a source entity (fire, lava).
+    pub const fn environment() -> Self {
+        Self {
+            creative_player: false,
+            attacker_is_mob: false,
+            is_explosion: false,
+            bypasses_invulnerability: false,
+        }
+    }
+
     pub const fn explosion(attacker_is_mob: bool) -> Self {
         Self {
             creative_player: false,
@@ -994,6 +1013,7 @@ pub fn hurt(world: &mut World, uid: EntityUid, source: HangingHurt) -> bool {
         return false;
     }
     let result = match &entity.kind {
+        EntityKind::Cushion(_) => super::cushion::hurt(world, &mut entity, source),
         EntityKind::Painting(_) => hurt_painting(world, &mut entity, source),
         EntityKind::ItemFrame(_) => hurt_item_frame(world, &mut entity, source),
         _ => false,
@@ -1237,7 +1257,7 @@ pub(crate) fn hurt_hanging_by_explosion(
         if entity.removed
             || !matches!(
                 entity.kind,
-                EntityKind::Painting(_) | EntityKind::ItemFrame(_)
+                EntityKind::Painting(_) | EntityKind::ItemFrame(_) | EntityKind::Cushion(_)
             )
         {
             continue;

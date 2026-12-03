@@ -3096,6 +3096,72 @@ pub struct KillingBlow {
     pub is_direct: bool,
 }
 
+/// `ServerLevel.explode` 的粒子 / 音效参数：`smallExplosionParticles`、`largeExplosionParticles`、
+/// `blockParticles` 和 `explosionSound`。`ClientboundExplodePacket` 按 `isSmall()` 挑小 / 大粒子，
+/// 其余照抄。
+///
+/// The particle and sound arguments of `ServerLevel.explode`: `smallExplosionParticles`,
+/// `largeExplosionParticles`, `blockParticles` and `explosionSound`. The
+/// `ClientboundExplodePacket` picks the small or large particle by `isSmall()` and copies
+/// the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExplosionStyle {
+    /// `Level.explode` 的缺省（TNT、苦力怕、火球、重生锚……）：`EXPLOSION` /
+    /// `EXPLOSION_EMITTER`、`Explosion.DEFAULT_EXPLOSION_BLOCK_PARTICLES`、`entity.generic.explode`。
+    ///
+    /// The `Level.explode` default (TNT, creepers, fireballs, respawn anchors…): `EXPLOSION` /
+    /// `EXPLOSION_EMITTER`, `Explosion.DEFAULT_EXPLOSION_BLOCK_PARTICLES`, `entity.generic.explode`.
+    Default,
+    /// `WindCharge.explode`（玩家扔的风弹）：`GUST_EMITTER_SMALL` / `GUST_EMITTER_LARGE`、
+    /// 空的方块粒子表、`entity.wind_charge.wind_burst`。重锤的风爆附魔也是这一组。
+    ///
+    /// `WindCharge.explode` (a thrown wind charge): `GUST_EMITTER_SMALL` / `GUST_EMITTER_LARGE`,
+    /// no block particles, `entity.wind_charge.wind_burst`. The mace's wind burst uses the same.
+    WindCharge,
+    /// `BreezeWindCharge.explode` 和 `WindChargedMobEffect.onMobRemoved`：同样的旋风粒子和空表，
+    /// 音效是 `entity.breeze.wind_burst`。
+    ///
+    /// `BreezeWindCharge.explode` and `WindChargedMobEffect.onMobRemoved`: the same gust
+    /// particles and empty list, with `entity.breeze.wind_burst`.
+    BreezeWindCharge,
+}
+
+impl ExplosionStyle {
+    /// `smallExplosionParticles` 的粒子类型 ID。 / The small particle type id.
+    pub const fn small_particle(self) -> i32 {
+        use mc_bamboo_data::registries::particle_type;
+        match self {
+            Self::Default => particle_type::EXPLOSION,
+            Self::WindCharge | Self::BreezeWindCharge => particle_type::GUST_EMITTER_SMALL,
+        }
+    }
+
+    /// `largeExplosionParticles` 的粒子类型 ID。 / The large particle type id.
+    pub const fn large_particle(self) -> i32 {
+        use mc_bamboo_data::registries::particle_type;
+        match self {
+            Self::Default => particle_type::EXPLOSION_EMITTER,
+            Self::WindCharge | Self::BreezeWindCharge => particle_type::GUST_EMITTER_LARGE,
+        }
+    }
+
+    /// `explosionSound` 的注册名。 / The registry name of `explosionSound`.
+    pub const fn sound(self) -> &'static str {
+        match self {
+            Self::Default => "minecraft:entity.generic.explode",
+            Self::WindCharge => "minecraft:entity.wind_charge.wind_burst",
+            Self::BreezeWindCharge => "minecraft:entity.breeze.wind_burst",
+        }
+    }
+
+    /// `blockParticles` 是缺省表（真）还是 `WeightedList.of()`（假）。
+    ///
+    /// Whether `blockParticles` is the default list (true) or `WeightedList.of()` (false).
+    pub const fn default_block_particles(self) -> bool {
+        matches!(self, Self::Default)
+    }
+}
+
 /// 一次操作留下的、方块以外的结果，由调用方发给玩家。
 ///
 /// The non-block results of one action, handed to the caller for delivery.
@@ -3348,6 +3414,11 @@ pub enum Effect {
         /// The entity type of `ServerExplosion.source`, which hit players record through
         /// `onExplosionHit(source)`.
         source_type: Option<i32>,
+        /// `ServerLevel.explode` 传进来的小 / 大粒子、音效和方块粒子表，原样写进爆炸包。
+        ///
+        /// The small / large particles, sound and block particle list handed to
+        /// `ServerLevel.explode`, written into the blast packet as they are.
+        style: ExplosionStyle,
     },
     /// `levelEvent`：客户端自己放粒子和声音。传播范围是 64 格，坐标是方块整数坐标。
     LevelEvent {
@@ -3372,6 +3443,19 @@ pub enum Effect {
     /// A simple `ServerLevel.sendParticles` packet (the catalyst's `sculk_soul`).
     Particles {
         particle: i32,
+        position: mc_bamboo_core::Vec3,
+        offset: mc_bamboo_core::Vec3,
+        speed: f32,
+        count: i32,
+    },
+    /// `ServerLevel.sendParticles` 带方块状态的粒子（`BlockParticleOption`，坐垫碎裂的羊毛粒子）。
+    /// 游戏层发给 32 格内的玩家。
+    ///
+    /// A `ServerLevel.sendParticles` with a block-state option (`BlockParticleOption`,
+    /// the cushion's wool break particles), sent to players within 32 blocks.
+    BlockParticles {
+        particle: i32,
+        state: crate::BlockState,
         position: mc_bamboo_core::Vec3,
         offset: mc_bamboo_core::Vec3,
         speed: f32,

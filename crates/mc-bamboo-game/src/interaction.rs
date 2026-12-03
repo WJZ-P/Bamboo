@@ -13,7 +13,9 @@ pub(crate) use mining::tick_mining;
 
 use std::{collections::BTreeSet, mem};
 
-use mc_bamboo_blocks::{Actor, BlockHit, BlockState, Effect, InteractionResult, LevelSideState};
+use mc_bamboo_blocks::{
+    Actor, BlockHit, BlockState, Effect, ExplosionStyle, InteractionResult, LevelSideState,
+};
 use mc_bamboo_command::permission;
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{BlockAncestor, SOUND_EVENTS, items, registries::attribute, sounds};
@@ -944,6 +946,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 is_small,
                 play_sound,
                 source_type,
+                style,
             } => {
                 // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
                 // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
@@ -958,6 +961,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     hit_players,
                     is_small,
                     play_sound,
+                    style,
                 );
             }
             Effect::Advancement { player, ref event } => {
@@ -980,6 +984,41 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             Effect::GlobalLevelEvent { event, pos, data } => {
                 send_global_level_event(region, event, pos, data);
+            }
+            Effect::BlockParticles {
+                particle,
+                state,
+                position,
+                offset,
+                speed,
+                count,
+            } => {
+                // `BlockParticleOption`：粒子类型后面跟方块状态 ID。
+                // `BlockParticleOption`: the particle type, then the block state id.
+                let mut options = Vec::new();
+                mc_bamboo_protocol::codec::write_varint(&mut options, particle);
+                mc_bamboo_protocol::codec::write_varint(&mut options, state.0 as i32);
+                let packet = mc_bamboo_protocol::packet::play::LevelParticles {
+                    options: &options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: offset.x as f32,
+                    y_dist: offset.y as f32,
+                    z_dist: offset.z as f32,
+                    max_speed: speed,
+                    count,
+                    randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
+                };
+                let frames = encode_frames(&packet);
+                for player in region.players.values() {
+                    let delta = player.position().subtract(position);
+                    if delta.length_sqr() < 32.0 * 32.0 {
+                        region.links.send_frames(player.id, &frames);
+                    }
+                }
             }
             Effect::Particles {
                 particle,
@@ -1610,10 +1649,14 @@ pub(crate) fn hears_level_event(player: &Player, pos: BlockPos) -> bool {
 }
 
 /// `ServerLevel.explode` 把 `ClientboundExplodePacket` 发给 64 格内的每名玩家，
-/// 各带 `getHitPlayers` 里自己那份击退向量。
+/// 各带 `getHitPlayers` 里自己那份击退向量。粒子（`isSmall` 选小 / 大）、音效和
+/// 方块粒子表取 `explode` 调用方传的那一套（`style`）。
 ///
 /// `ServerLevel.explode` sends `ClientboundExplodePacket` to every player within
-/// 64 blocks, each carrying their own `getHitPlayers` knockback.
+/// 64 blocks, each carrying their own `getHitPlayers` knockback. The particle
+/// (small or large by `isSmall`), sound and block particle list are the set the
+/// `explode` caller passed (`style`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn send_explode(
     region: &mut Region,
     center: Vec3,
@@ -1622,13 +1665,19 @@ pub(crate) fn send_explode(
     hit_players: &[(i32, Vec3)],
     is_small: bool,
     play_sound: bool,
+    style: ExplosionStyle,
 ) {
     let particle = if is_small {
-        mc_bamboo_data::registries::particle_type::EXPLOSION
+        style.small_particle()
     } else {
-        mc_bamboo_data::registries::particle_type::EXPLOSION_EMITTER
+        style.large_particle()
     };
-    let sound = i32::from(sounds::sound_event("minecraft:entity.generic.explode"));
+    let sound = i32::from(sounds::sound_event(style.sound()));
+    let block_particles = if style.default_block_particles() {
+        DEFAULT_EXPLOSION_BLOCK_PARTICLES
+    } else {
+        &[]
+    };
     for player in region.players.values() {
         let Vec3 { x, y, z } = player.position();
         let dx = center.x - x;
@@ -1648,7 +1697,7 @@ pub(crate) fn send_explode(
             player_knockback: knockback,
             explosion_particle: particle,
             explosion_sound: sound,
-            block_particles: DEFAULT_EXPLOSION_BLOCK_PARTICLES,
+            block_particles,
             play_sound,
         };
         region.links.send(player.id, &packet);
@@ -2484,6 +2533,39 @@ pub(crate) fn on_interact_entity_at(
         mc_bamboo_blocks::entity::KindPublic::Boat(boat)
             if mc_bamboo_blocks::entity::boat::is_chest(boat.entity_type)
     );
+    let target_bounds = target.bounding_box();
+    let is_decor_target = matches!(
+        &target.kind,
+        mc_bamboo_blocks::entity::KindPublic::Cushion(_)
+    ) || matches!(
+        &target.kind,
+        mc_bamboo_blocks::entity::KindPublic::Decor(data) if data.interaction().is_some()
+    );
+    if is_decor_target {
+        // `isWithinEntityInteractionRange(target.getBoundingBox(), 3.0)`：交互实体可以很大，
+        // 照官方按碰撞箱算距离。
+        // `isWithinEntityInteractionRange(target.getBoundingBox(), 3.0)`: an interaction
+        // can be large, so the distance goes to its box as in vanilla.
+        let eye = Vec3::new(position.x, position.y + eye_height, position.z);
+        let range = entity_reach + 3.0;
+        if target_removed || target_bounds.distance_to_sqr(eye) >= range * range {
+            return;
+        }
+        let held = match hand {
+            Hand::Main => &main_held,
+            Hand::Off => &off_held,
+        };
+        let held_name = item_name_of(held.item);
+        let _ = crate::decor::interact(
+            region,
+            id,
+            entity_id,
+            hand,
+            using_secondary_action,
+            &held_name,
+        );
+        return;
+    }
     if target_removed || !(target_is_mob || is_knot || is_boat || is_item_frame || is_minecart) {
         return;
     }
@@ -2676,6 +2758,27 @@ pub(crate) fn on_interact_entity_at(
             hit_pos: Some(location),
             spectator: game_mode == GameMode::Spectator,
         };
+        // `SulfurCube.mobInteract`：走到点燃那一支时 `tntExplodes` 关着就提示
+        // `block.minecraft.tnt.disabled` 并返回 `PASS`（不点燃、不扣物品）。生物交互读不到
+        // 游戏规则，所以在这里先拦。旁观者到不了 `mobInteract`。
+        // `SulfurCube.mobInteract`: the priming branch shows `block.minecraft.tnt.disabled`
+        // and passes while `tntExplodes` is off. Mob interaction cannot read game rules, so
+        // it is intercepted here. Spectators never reach `mobInteract`.
+        if game_mode != GameMode::Spectator
+            && (request.held.item == items::FLINT_AND_STEEL
+                || request.held.item == items::FIRE_CHARGE)
+            && !region
+                .global
+                .rules
+                .bool(mc_bamboo_data::gamerules::TNT_EXPLODES)
+            && let Some(target) = region.entities.get(entity_id)
+            && let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &target.kind
+            && mc_bamboo_blocks::entity::mob::sulfur_cube::primes_on_use(mob, request.held.item)
+        {
+            let content = Component::translate("block.minecraft.tnt.disabled", Vec::new());
+            crate::chat::send_system_message(region, id, &content, true);
+            continue;
+        }
         // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。
         // Shears lose durability inside the interaction, so lend the hands to block logic.
         let outcome = crate::durability::run(region, id, try_hand, |region| {

@@ -914,7 +914,10 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
         if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
             || matches!(
                 &other.kind,
-                KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::EndCrystal(_)
+                KindPublic::Painting(_)
+                    | KindPublic::ItemFrame(_)
+                    | KindPublic::EndCrystal(_)
+                    | KindPublic::Cushion(_)
             )
         {
             consider(other.uid, other.position, other.bounding_box(), false);
@@ -1282,9 +1285,12 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         ..DamageSource::environment(DamageKind::Arrow)
     };
     let is_hanging = !hit.player
-        && world
-            .entity(hit.uid)
-            .is_some_and(|e| matches!(e.kind, EntityKind::Painting(_) | EntityKind::ItemFrame(_)));
+        && world.entity(hit.uid).is_some_and(|e| {
+            matches!(
+                e.kind,
+                EntityKind::Painting(_) | EntityKind::ItemFrame(_) | EntityKind::Cushion(_)
+            )
+        });
     // 末影水晶：`hurtServer` 挨打就炸（`World::hurt_mob` 转给它）；不是活体，击退、药水效果和
     // `KILLED_BY_ARROW` 都在官方的 `instanceof LivingEntity` 分支里，跳过。
     // An end crystal explodes when hurt (`World::hurt_mob` forwards it); it is

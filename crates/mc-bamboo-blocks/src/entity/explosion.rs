@@ -21,7 +21,7 @@ use mc_bamboo_data::{BlockAncestor, blocks};
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
-    Effect,
+    Effect, ExplosionStyle,
     entity::{
         EntityKind, EntityPublic, EntityUid, KindPublic,
         ctx::{BlockView, PlayerView},
@@ -170,6 +170,7 @@ impl World<'_> {
             is_small: radius < 2.0,
             play_sound: true,
             source_type: Some(source.kind.entity_type()),
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -181,9 +182,17 @@ impl World<'_> {
     /// 然后直接返回（不掉落、不破坏）。射线照旧取世界随机源，`interactWithBlocks`
     /// 的打乱不发生。
     ///
+    /// 爆炸包的粒子和音效看 `style`（`WindCharge.explode` 传风弹的小 / 大阵风粒子和
+    /// `WIND_CHARGE_BURST`，旋风人风弹和盘旋传 `BREEZE_WIND_CHARGE_BURST`），`isSmall`
+    /// 照 `ServerExplosion.isSmall`：`TRIGGER_BLOCK` 算与方块交互，只看半径是否小于 2。
+    /// `play_sound` 是 `source == null || !source.isSilent()`。
+    ///
     /// Wind charge explosions (`TRIGGER`): no entity damage but exposure-scaled
     /// knockback; blocks are gathered by the rays and only doors, buttons and
-    /// levers are toggled, without drops or removal.
+    /// levers are toggled, without drops or removal. The packet's particles and sound
+    /// follow `style`; `isSmall` is `radius < 2` because `TRIGGER_BLOCK` counts as
+    /// interacting with blocks; `play_sound` is `source == null || !source.isSilent()`.
+    #[allow(clippy::too_many_arguments)]
     pub fn explode_wind_charge(
         &mut self,
         center: Vec3,
@@ -192,6 +201,8 @@ impl World<'_> {
         source: EntityUid,
         source_type: i32,
         can_trigger_blocks: bool,
+        style: ExplosionStyle,
+        play_sound: bool,
     ) {
         let mut broken = self.calculate_wind_charge_positions(center, radius);
         let block_count = broken.len() as i32;
@@ -212,9 +223,10 @@ impl World<'_> {
             radius,
             block_count,
             hit_players,
-            is_small: true,
-            play_sound: true,
+            is_small: radius < 2.0,
+            play_sound,
             source_type: Some(source_type),
+            style,
         });
     }
 
@@ -369,7 +381,31 @@ impl World<'_> {
         resistance_cap: Option<f32>,
     ) {
         let damage = blast_source(source);
-        self.explode_mob_with(source, center, radius, resistance_cap, damage, false);
+        self.explode_mob_with(source, center, radius, resistance_cap, damage, false, false);
+    }
+
+    /// `SulfurCube.tickFuse` 的 `explode(this, getDefaultDamageSource, null, x, getY(0.0625), z,
+    /// power, causesFire, mobGriefing ? TNT : NONE)`：伤害来源和苦力怕一样（自己既是直接来源
+    /// 也是责任方），`mobGriefing` 关着时是 `NONE`（`KEEP`，不动方块），开着时是 `TNT`，掉落
+    /// 衰减看 `tntExplosionDropDecay`；`causesFire` 不受 `mobGriefing` 管。粒子和音效是缺省那套。
+    /// 门控 `tntExplodes` 在调用方。传送过门时的 `USED_PORTAL_DAMAGE_CALCULATOR`（不炸下界
+    /// 传送门方块）和 TNT 一样没做。
+    ///
+    /// The `explode(this, getDefaultDamageSource, null, x, getY(0.0625), z, power, causesFire,
+    /// mobGriefing ? TNT : NONE)` of `SulfurCube.tickFuse`: the creeper's damage source (the cube
+    /// is both direct and causing entity), `NONE` (`KEEP`) without `mobGriefing`, otherwise `TNT`
+    /// whose drop decay follows `tntExplosionDropDecay`; `causesFire` ignores `mobGriefing`.
+    /// Default particles and sound. The caller gates on `tntExplodes`. The
+    /// `USED_PORTAL_DAMAGE_CALCULATOR` after a portal trip is not modelled, as for TNT.
+    pub(crate) fn explode_sulfur_cube(
+        &mut self,
+        source: &EntityPublic,
+        center: Vec3,
+        radius: f32,
+        fire: bool,
+    ) {
+        let damage = blast_source(source);
+        self.explode_mob_with(source, center, radius, None, damage, fire, true);
     }
 
     /// `LargeFireball.onHit` 的 `level.explode(this, x, y, z, power, mobGriefing, MOB)`：
@@ -388,14 +424,19 @@ impl World<'_> {
         fire: bool,
         damage: DamageSource,
     ) {
-        self.explode_mob_with(source, center, radius, None, damage, fire);
+        self.explode_mob_with(source, center, radius, None, damage, fire, false);
     }
 
     /// `ServerExplosion.explode` 的 `MOB` 分支：射线、伤实体、`mobGriefing` 时破坏方块，
-    /// `fire` 时放火，最后发爆炸包。
+    /// `fire` 时放火，最后发爆炸包。`tnt_decay` 为真时是硫磺方块怪的
+    /// `mobGriefing ? TNT : NONE`：同样只在 `mobGriefing` 开着时动方块，但掉落衰减看
+    /// `tntExplosionDropDecay`。
     ///
     /// The `MOB` branch of `ServerExplosion.explode`: rays, entities, blocks under
-    /// `mobGriefing`, fire when `fire` is set, then the blast packet.
+    /// `mobGriefing`, fire when `fire` is set, then the blast packet. With `tnt_decay` it is
+    /// the sulfur cube's `mobGriefing ? TNT : NONE`: blocks still need `mobGriefing`, but the
+    /// drop decay follows `tntExplosionDropDecay`.
+    #[allow(clippy::too_many_arguments)]
     fn explode_mob_with(
         &mut self,
         source: &EntityPublic,
@@ -404,6 +445,7 @@ impl World<'_> {
         resistance_cap: Option<f32>,
         damage: DamageSource,
         fire: bool,
+        tnt_decay: bool,
     ) {
         let rules = self.block_game_rules();
         let mut broken = self.calculate_exploded_positions(center, radius, None, resistance_cap);
@@ -433,7 +475,12 @@ impl World<'_> {
         );
         let interacts = rules.mob_griefing;
         if interacts {
-            let decay = rules.mob_explosion_drop_decay.then_some(radius);
+            let decays = if tnt_decay {
+                rules.tnt_explosion_drop_decay
+            } else {
+                rules.mob_explosion_drop_decay
+            };
+            let decay = decays.then_some(radius);
             self.interact_with_blocks(&mut broken, decay);
         }
         if fire {
@@ -448,6 +495,7 @@ impl World<'_> {
             is_small: radius < 2.0 || !interacts,
             play_sound: !silent,
             source_type: Some(source.kind.entity_type()),
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -499,6 +547,7 @@ impl World<'_> {
             is_small: false,
             play_sound: true,
             source_type: None,
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -540,6 +589,7 @@ impl World<'_> {
             is_small: false,
             play_sound: true,
             source_type: Some(source.kind.entity_type()),
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -569,6 +619,7 @@ impl World<'_> {
             is_small: false,
             play_sound: true,
             source_type: None,
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -608,6 +659,7 @@ impl World<'_> {
             is_small: true,
             play_sound: true,
             source_type: public.as_ref().map(|public| public.kind.entity_type()),
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -1433,6 +1485,93 @@ mod tnt_tests {
 }
 
 #[cfg(test)]
+mod sulfur_cube_tests {
+    use super::*;
+    use crate::{
+        BlockTicks,
+        entity::{Entity, mob::MobType},
+        state::BlockState,
+        testing::TestLevel,
+    };
+
+    fn cube_source(center: Vec3) -> EntityPublic {
+        Entity::by_mob_type(MobType::SulfurCube, center)
+            .split()
+            .public
+    }
+
+    fn blast(level: &mut TestLevel, sulfur: bool) -> Vec<Effect> {
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                level.set(BlockPos::new(dx, 63, dz), BlockState(blocks::DIRT));
+            }
+        }
+        let center = Vec3::new(0.5, 64.0, 0.5);
+        let source = cube_source(center);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        if sulfur {
+            world.explode_sulfur_cube(&source, center, 3.0, false);
+        } else {
+            world.explode_mob(&source, center, 3.0, None);
+        }
+        world.into_effects()
+    }
+
+    fn branches(level: &TestLevel) -> (usize, usize) {
+        let count = |name: &str| {
+            level
+                .drop_order
+                .iter()
+                .filter(|(kind, _)| *kind == name)
+                .count()
+        };
+        (count("explosion"), count("explosion_decayed"))
+    }
+
+    /// 硫磺方块怪是 `mobGriefing ? TNT : NONE`：缺省规则下 `tntExplosionDropDecay` 关着，
+    /// 掉落不衰减；同一处苦力怕式的 `MOB` 爆炸看 `mobExplosionDropDecay`（缺省开），会衰减。
+    #[test]
+    fn sulfur_cube_drops_follow_the_tnt_decay_rule() {
+        let mut level = TestLevel::new();
+        assert!(!level.rules.tnt_explosion_drop_decay);
+        assert!(level.rules.mob_explosion_drop_decay);
+        blast(&mut level, true);
+        let (plain, decayed) = branches(&level);
+        assert!(plain > 0, "the cube breaks blocks");
+        assert_eq!(decayed, 0, "no decay under the default TNT rule");
+
+        let mut level = TestLevel::new();
+        blast(&mut level, false);
+        let (plain, decayed) = branches(&level);
+        assert_eq!(plain, 0);
+        assert!(decayed > 0, "a MOB blast decays under the default rule");
+
+        let mut level = TestLevel::new();
+        level.rules.tnt_explosion_drop_decay = true;
+        blast(&mut level, true);
+        assert_eq!(branches(&level).0, 0, "the TNT rule turns decay on");
+    }
+
+    /// `mobGriefing` 关着时是 `NONE`：方块不动，`isSmall` 为真，粒子和音效是缺省那套。
+    #[test]
+    fn sulfur_cube_keeps_blocks_without_mob_griefing() {
+        let mut level = TestLevel::new();
+        level.rules.mob_griefing = false;
+        let effects = blast(&mut level, true);
+        assert_eq!(branches(&level), (0, 0));
+        assert_eq!(level.get(BlockPos::new(0, 63, 0)), BlockState(blocks::DIRT));
+        let packet = effects.iter().find_map(|effect| match effect {
+            Effect::Explode {
+                is_small, style, ..
+            } => Some((*is_small, *style)),
+            _ => None,
+        });
+        assert_eq!(packet, Some((true, ExplosionStyle::Default)));
+    }
+}
+
+#[cfg(test)]
 mod wind_charge_tests {
     use super::*;
     use crate::{BlockTicks, entity::Entity, testing::TestLevel};
@@ -1458,6 +1597,8 @@ mod wind_charge_tests {
             0,
             mc_bamboo_data::registries::entity_type::WIND_CHARGE,
             true,
+            ExplosionStyle::WindCharge,
+            true,
         );
         let after = world.entity(cow).expect("cow still there");
         assert_eq!(
@@ -1467,5 +1608,54 @@ mod wind_charge_tests {
         );
         assert_ne!(after.delta, Vec3::default(), "the cow is pushed");
         assert_eq!(world.block_state(pos), BlockState(blocks::STONE));
+    }
+
+    /// 爆炸包的样式和 `isSmall`：`TRIGGER_BLOCK` 算与方块交互，所以只看半径；
+    /// 玩家风弹（1.2）是小阵风粒子，旋风人风弹（3.0）是大阵风粒子。
+    #[test]
+    fn wind_charge_packets_carry_their_style_and_size() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.explode_wind_charge(
+            Vec3::new(0.5, 64.5, 0.5),
+            1.2,
+            1.22,
+            0,
+            mc_bamboo_data::registries::entity_type::WIND_CHARGE,
+            true,
+            ExplosionStyle::WindCharge,
+            true,
+        );
+        world.explode_wind_charge(
+            Vec3::new(0.5, 64.5, 0.5),
+            3.0,
+            1.0,
+            0,
+            mc_bamboo_data::registries::entity_type::BREEZE_WIND_CHARGE,
+            true,
+            ExplosionStyle::BreezeWindCharge,
+            false,
+        );
+        let blasts: Vec<_> = world
+            .into_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Explode {
+                    is_small,
+                    play_sound,
+                    style,
+                    ..
+                } => Some((is_small, play_sound, style)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            blasts,
+            vec![
+                (true, true, ExplosionStyle::WindCharge),
+                (false, false, ExplosionStyle::BreezeWindCharge),
+            ]
+        );
     }
 }

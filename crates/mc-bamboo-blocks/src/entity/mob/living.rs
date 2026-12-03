@@ -3945,7 +3945,8 @@ pub(crate) fn hurt_server(
         amount
     };
     if mob.mob_type == super::MobType::SulfurCube {
-        super::sulfur_cube::prime_on_hurt(me, mob, &source);
+        let tnt_explodes = ctx.blocks().block_game_rules().tnt_explodes;
+        super::sulfur_cube::prime_on_hurt(me, mob, &source, tnt_explodes);
     }
     // `WitherBoss.hurtServer`：半血护甲弹箭、无敌期、亡灵攻击者一律无效；
     // 放行前把破坏方块倒计时和空闲射击计数推进。
