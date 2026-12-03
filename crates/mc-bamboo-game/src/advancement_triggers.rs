@@ -377,28 +377,30 @@ fn item_predicates_match(conditions: &Value, stacks: &[ItemStack]) -> bool {
 /// ([`player_condition_holds`]); the other conditions follow [`matches`] on the event.
 /// The event part goes first; the player's view is built only once something passes.
 pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &Value) {
-    let source = region.global.data.advancements.clone();
-    let tree = source.tree();
-    let listeners: Vec<(usize, String)> = match region
+    let Some(listeners) = region
         .players
         .get(&id)
         .and_then(|player| player.advancements.listeners.by_trigger.get(trigger))
-    {
-        Some(listeners) if !listeners.is_empty() => listeners.clone(),
-        _ => return,
+    else {
+        return;
     };
+    let source = region.global.data.advancements.clone();
+    let tree = source.tree();
     // 先只判事件这一半，记下哪些还要判 `player` 谓词。
     // The event half first, noting which still need the `player` predicate.
-    let candidates: Vec<(usize, String, bool)> = listeners
-        .into_iter()
+    let candidates: Vec<_> = listeners
+        .iter()
         .filter_map(|(index, criterion)| {
-            let conditions = criterion_conditions(tree, index, &criterion)?;
+            let conditions = criterion_conditions(tree, *index, criterion)?;
             matches_event(trigger, payload, conditions).then(|| {
                 let needs_player = conditions.get("player").is_some();
-                (index, criterion, needs_player)
+                (*index, criterion.clone(), needs_player)
             })
         })
         .collect();
+    if candidates.is_empty() {
+        return;
+    }
     let looking_at = candidates.iter().any(|(index, criterion, needs_player)| {
         *needs_player
             && source

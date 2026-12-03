@@ -161,7 +161,8 @@ fn optional_ingredient_matches(ingredient: Option<Ingredient>, stack: &ItemStack
     }
 }
 
-/// `ShapedRecipePattern.matches`：先比原料数和尺寸，再按镜像、正向依次试。
+/// `ShapedRecipePattern.matches`：尺寸和原料数都相等时，按镜像、正向依次试。
+/// Match the dimensions and ingredient count before checking either orientation.
 fn shaped_matches(
     input: &CraftingInput,
     width: u8,
@@ -169,11 +170,11 @@ fn shaped_matches(
     pattern: &[Option<Ingredient>],
 ) -> bool {
     let (width, height) = (usize::from(width), usize::from(height));
-    let present = pattern.iter().filter(|cell| cell.is_some()).count();
-    if input.ingredient_count() != present {
+    if input.width() != width || input.height() != height {
         return false;
     }
-    if input.width() != width || input.height() != height {
+    let present = pattern.iter().filter(|cell| cell.is_some()).count();
+    if input.ingredient_count() != present {
         return false;
     }
     if !is_symmetrical(width, height, pattern)
