@@ -2109,6 +2109,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `LivingEntity.kill` → 掉落、经验球、死亡动画，其它非玩家实体直接 `remove(KILLED)`。玩家目标走
   `hurt_player` 的 `genericKill` 伤害 → `player_death` 的完整死亡流程（死亡界面包、掉落物、经验球、
   死亡消息、`last_death_location`），再等客户端 `PERFORM_RESPAWN` 由 `player_respawn` 重生。
+  `/clear` 和 `/execute if items` 可按物品、标签、组件值或组件子谓词匹配，逗号表示同时满足，竖线表示任一满足，感叹号取反。
+  `/item … from` 的内联 `filtered` 来源能按 `item_filter` 筛选已有槽位范围和分组，并保留原顺序。已知限制是 `contents`、`limit_slots` 和具名槽位来源还未实现。
   实体选择器 `@e` / `@n` / `@s` 现在同时
   遍历玩家和非玩家实体，按官方 `EntitySelector` 的 `type`（含 `!` 与 `#` 标签）、`distance`、
   `x/y/z/dx/dy/dz`、`sort`、`limit`、`name`、`tag`、`gamemode`、`team`、`scores` 过滤和排序；

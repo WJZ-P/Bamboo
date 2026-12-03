@@ -326,7 +326,10 @@ fn read_nbt(bytes: &[u8]) -> Result<Tag> {
     Ok(tag)
 }
 
-fn tags_equal(left: &Tag, right: &Tag) -> bool {
+/// 比较存档值，复合标签忽略键顺序，列表保留顺序。
+///
+/// Compare persistent values with unordered compound keys and ordered list elements.
+pub fn tags_equal(left: &Tag, right: &Tag) -> bool {
     match (left, right) {
         (Tag::Float(left), Tag::Float(right)) => left.to_bits() == right.to_bits(),
         (Tag::Double(left), Tag::Double(right)) => left.to_bits() == right.to_bits(),

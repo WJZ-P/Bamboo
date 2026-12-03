@@ -297,6 +297,8 @@ public final class ExecuteOracle {
         "execute if predicate {type:\"location_check\",predicate:{biomes:\"#minecraft:is_nether\"}} run setblock 4 -60 6 stone",
         "setblock 2 -60 2 stone ;; execute positioned 2 -59 2 if predicate {type:\"location_check\",offsetY:-1,predicate:{block:{blocks:\"minecraft:stone\"}}} run setblock 4 -60 6 stone",
         // if|unless items|slots（字面量槽位范围、实体访问器、链尾数值条件）
+        "item replace entity @e[type=cow] weapon.mainhand with stone[custom_data={a:1b,b:2}] 4 ;; execute if items entity @e[type=cow] weapon.* *[custom_data~{a:1b},count={min:3}]",
+        "item replace entity @e[type=cow] weapon.mainhand with stone[custom_data={a:1b}] ;; execute if items entity @e[type=cow] weapon.* *[custom_data={a:1}|damage]",
         "execute if items entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand minecraft:stone run setblock 4 -60 6 stone",
         "execute unless items entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand minecraft:stone run setblock 4 -60 6 stone",
         "execute if slots entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand run setblock 4 -60 6 stone",

@@ -3,7 +3,6 @@
 //! `/give` and `/clear`. Inventory changes go through the existing `inventory` helpers.
 
 use mc_bamboo_command::{ItemPredicateInput, ParsedCommand};
-use mc_bamboo_data::items::ITEMS;
 use mc_bamboo_protocol::{
     item::ItemStack,
     text::{Component, TranslateArg},
@@ -164,9 +163,7 @@ fn matches_item(predicate: Option<&ItemPredicateInput>, stack: &ItemStack) -> bo
     let Some(predicate) = predicate else {
         return true;
     };
-    ITEMS
-        .get(stack.item as usize)
-        .is_some_and(|item| predicate.test(item))
+    predicate.test(stack)
 }
 
 fn clear_failure(region: &Region, only: Option<PlayerId>, count: i32) -> CommandFail {

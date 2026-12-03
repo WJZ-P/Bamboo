@@ -792,6 +792,7 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
         // 字面量范围的 `Result.name()` 是范围名（`SlotRange.getSerializedName`）。
         // A literal range's `Result.name()` is the range name (`SlotRange.getSerializedName`).
         return Ok(Value::SlotSource(SlotSourceInput {
+            filters: Vec::new(),
             ids: ids.to_vec(),
             name: Some(name.to_string()),
         }));
@@ -811,10 +812,15 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
         return Err(ParseError::new("command.failed"));
     };
     let mut ids = Vec::new();
-    if collect_slot_ranges(&tag, &mut ids) {
+    let mut filters = Vec::new();
+    if collect_slot_ranges(&tag, &mut ids, &mut filters) {
         // 内联来源没有注册名（`Holder.getRegisteredNameIfPresent` 为空）。
         // An inline source has no registered name.
-        Ok(Value::SlotSource(SlotSourceInput { ids, name: None }))
+        Ok(Value::SlotSource(SlotSourceInput {
+            ids,
+            name: None,
+            filters,
+        }))
     } else {
         Err(ParseError::text(
             "argument.resource_or_id.failed_to_parse",
@@ -827,10 +833,16 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
 ///
 /// Container ranges, empty sources and groups flatten to ordered ids; preserve duplicates
 /// like `SlotCollection.concat`.
-fn collect_slot_ranges(tag: &mc_bamboo_nbt::Tag, ids: &mut Vec<i32>) -> bool {
+fn collect_slot_ranges(
+    tag: &mc_bamboo_nbt::Tag,
+    ids: &mut Vec<i32>,
+    filters: &mut Vec<crate::value::SlotFilter>,
+) -> bool {
     use mc_bamboo_nbt::Tag;
     match tag {
-        Tag::List(terms) => terms.iter().all(|term| collect_slot_ranges(term, ids)),
+        Tag::List(terms) => terms
+            .iter()
+            .all(|term| collect_slot_ranges(term, ids, filters)),
         Tag::Compound(entries) => {
             let field = |name| {
                 entries
@@ -841,8 +853,28 @@ fn collect_slot_ranges(tag: &mc_bamboo_nbt::Tag, ids: &mut Vec<i32>) -> bool {
             match field("type") {
                 Some(Tag::String(kind)) => match kind.strip_prefix("minecraft:").unwrap_or(kind) {
                     "empty" => true,
+                    "filtered" => {
+                        let (Some(source), Some(tag)) =
+                            (field("slot_source"), field("item_filter"))
+                        else {
+                            return false;
+                        };
+                        let start = ids.len();
+                        if !collect_slot_ranges(source, ids, filters) {
+                            return false;
+                        }
+                        let Ok(predicate) = mc_bamboo_loot::ItemPredicate::parse_tag(tag) else {
+                            return false;
+                        };
+                        filters.push(crate::value::SlotFilter {
+                            range: start..ids.len(),
+                            tag: tag.clone(),
+                            predicate: std::sync::Arc::new(predicate),
+                        });
+                        true
+                    }
                     "group" => {
-                        matches!(field("terms"), Some(terms @ Tag::List(_)) if collect_slot_ranges(terms, ids))
+                        matches!(field("terms"), Some(terms @ Tag::List(_)) if collect_slot_ranges(terms, ids, filters))
                     }
                     "slot_range"
                         if field("source").is_none_or(
@@ -1112,6 +1144,7 @@ mod tests {
         assert_eq!(
             ArgumentType::SlotSource.parse(&mut reader).unwrap(),
             Value::SlotSource(SlotSourceInput {
+                filters: Vec::new(),
                 ids: [&[99], &[98, 99][..], &[99]].concat(),
                 name: None
             })
@@ -1120,6 +1153,7 @@ mod tests {
         assert_eq!(
             ArgumentType::SlotSource.parse(&mut reader).unwrap(),
             Value::SlotSource(SlotSourceInput {
+                filters: Vec::new(),
                 ids: vec![98, 99],
                 name: Some("weapon.*".to_owned())
             })

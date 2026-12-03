@@ -328,7 +328,7 @@ fn block_collection(
 ) -> Result<Vec<(i32, ItemStack)>, CommandFail> {
     let items = slots::block_items(region, pos, &slots.ids, true, role)?;
     Ok(slots
-        .ids
+        .matching_ids(&items)
         .iter()
         .filter_map(|id| items.get(id).map(|stack| (*id, stack.clone())))
         .collect())
@@ -344,7 +344,7 @@ fn entity_collection(
 ) -> Vec<(i32, ItemStack)> {
     let items = slots::entity_items(region.region_of(target), target);
     slots
-        .ids
+        .matching_ids(&items)
         .iter()
         .filter_map(|id| items.get(id).map(|stack| (*id, stack.clone())))
         .collect()

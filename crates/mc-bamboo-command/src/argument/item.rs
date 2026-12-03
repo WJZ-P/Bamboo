@@ -141,6 +141,7 @@ pub fn parse_item_predicate(reader: &mut StringReader) -> Result<Value, ParseErr
     match parse_item_predicate_inner(reader) {
         Ok(predicate) => Ok(Value::ItemPredicate(predicate)),
         Err(error) => {
+            let error = error.at(reader.cursor());
             reader.set_cursor(start);
             Err(error)
         }
@@ -148,44 +149,202 @@ pub fn parse_item_predicate(reader: &mut StringReader) -> Result<Value, ParseErr
 }
 
 fn parse_item_predicate_inner(reader: &mut StringReader) -> Result<ItemPredicateInput, ParseError> {
-    if reader.can_read() && reader.peek() == '*' {
-        reader.skip();
-        reject_components(reader)?;
-        return Ok(ItemPredicateInput::Any);
-    }
-    if reader.can_read() && reader.peek() == SYNTAX_START_TAG {
-        reader.skip();
-        let id = Identifier::read(reader)?;
-        let name = id.to_registry_name();
-        let Some(ids) = item_tag(&name) else {
-            return Err(ParseError::text("arguments.item.tag.unknown", name));
-        };
-        reject_components(reader)?;
-        return Ok(ItemPredicateInput::Tag {
+    let base = if take(reader, '*') {
+        ItemPredicateInput::Any
+    } else if take(reader, SYNTAX_START_TAG) {
+        let name = Identifier::read_non_empty(reader)?.to_registry_name();
+        let ids = item_tag(&name).ok_or_else(|| {
+            ParseError::text("arguments.item.tag.unknown", &name).at(reader.cursor())
+        })?;
+        ItemPredicateInput::Tag {
             tag: name,
             item_ids: ids.to_vec(),
-        });
-    }
-    let start = reader.cursor();
-    let id = Identifier::read(reader)?;
-    let name = id.to_registry_name();
-    let Some(item) = item_by_name(&name) else {
-        reader.set_cursor(start);
-        return Err(ParseError::text("argument.item.id.invalid", name));
+        }
+    } else {
+        let name = Identifier::read_non_empty(reader)?.to_registry_name();
+        let item = item_by_name(&name).ok_or_else(|| {
+            ParseError::text("argument.item.id.invalid", name).at(reader.cursor())
+        })?;
+        ItemPredicateInput::Item(item)
     };
-    reject_components(reader)?;
-    Ok(ItemPredicateInput::Item(item))
+    let start = reader.cursor();
+    reader.skip_whitespace();
+    if !take(reader, '[') {
+        reader.set_cursor(start);
+        return Ok(base);
+    }
+    reader.skip_whitespace();
+    if take(reader, ']') {
+        return Ok(base);
+    }
+    let mut groups = Vec::new();
+    loop {
+        let mut alternatives = Vec::new();
+        loop {
+            reader.skip_whitespace();
+            let inverted = take(reader, '!');
+            reader.skip_whitespace();
+            alternatives.push((inverted, read_test(reader)?));
+            reader.skip_whitespace();
+            if !take(reader, '|') {
+                break;
+            }
+        }
+        groups.push(alternatives);
+        if take(reader, ']') {
+            break;
+        }
+        if !take(reader, ',') {
+            return Err(ParseError::text("argument.literal.incorrect", "]").at(reader.cursor()));
+        }
+    }
+    Ok(ItemPredicateInput::Components(
+        Box::new(base),
+        std::sync::Arc::new(ItemConditions {
+            source: reader.slice(start, reader.cursor()),
+            groups,
+        }),
+    ))
 }
 
-fn reject_components(reader: &mut StringReader) -> Result<(), ParseError> {
-    if reader.can_read() && reader.peek() == SYNTAX_START_COMPONENTS {
+fn take(reader: &mut StringReader, c: char) -> bool {
+    if reader.can_read() && reader.peek() == c {
         reader.skip();
-        return Err(ParseError::text(
-            "command.exception",
-            "item data components are not supported by Bamboo",
-        ));
+        true
+    } else {
+        false
     }
-    Ok(())
+}
+
+/// 逗号分隔的条件组，组内的任选一项成立即可。
+///
+/// Comma-separated conditions, each containing alternatives.
+#[derive(Clone, Debug)]
+pub struct ItemConditions {
+    source: String,
+    groups: Vec<Vec<(bool, ItemTest)>>,
+}
+
+impl PartialEq for ItemConditions {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ItemTest {
+    Count(mc_bamboo_loot::IntBounds),
+    Present(i32),
+    Exact(i32, Box<mc_bamboo_protocol::components::ComponentValue>),
+    Partial(Box<mc_bamboo_loot::ItemSubPredicate>),
+}
+
+impl ItemConditions {
+    pub(crate) fn matches(&self, stack: &ItemStack) -> bool {
+        use mc_bamboo_loot::{ComponentSource, PatchSource};
+        let patch = stack.patch();
+        let source = PatchSource {
+            item: stack.item,
+            patch: &patch,
+        };
+        self.groups.iter().all(|group| {
+            group.iter().any(|(inverted, test)| {
+                let passed = match test {
+                    ItemTest::Count(bounds) => bounds.matches(stack.count),
+                    ItemTest::Present(kind) => {
+                        !stack.is_empty() && source.component(*kind).is_some()
+                    }
+                    ItemTest::Exact(kind, expected) => {
+                        !stack.is_empty()
+                            && source
+                                .component(*kind)
+                                .is_some_and(|actual| components_equal(expected, &actual))
+                    }
+                    ItemTest::Partial(predicate) => predicate.matches(&source).unwrap_or(false),
+                };
+                passed != *inverted
+            })
+        })
+    }
+}
+
+fn components_equal(
+    expected: &mc_bamboo_protocol::components::ComponentValue,
+    actual: &mc_bamboo_protocol::components::ComponentValue,
+) -> bool {
+    use mc_bamboo_protocol::components::archive::{components::encode_value, stack::tags_equal};
+    expected == actual
+        || match (encode_value(expected, 0), encode_value(actual, 0)) {
+            (Ok(a), Ok(b)) => tags_equal(&a.to_tag(), &b.to_tag()),
+            _ => false,
+        }
+}
+
+fn read_test(reader: &mut StringReader) -> Result<ItemTest, ParseError> {
+    use mc_bamboo_loot::{IntBounds, ItemSubPredicate, tag_to_json};
+    let name = Identifier::read_non_empty(reader)?.to_registry_name();
+    let end = reader.cursor();
+    reader.skip_whitespace();
+    let kind = name_id(Registry::DATA_COMPONENT_TYPE, &name).filter(|&k| !is_transient(k));
+    let count = name == "minecraft:count";
+    let partial = take(reader, '~');
+    let sub = name_id(Registry::DATA_COMPONENT_PREDICATE_TYPE, &name).is_some();
+    if !count && kind.is_none() && !(partial && sub) {
+        return Err(ParseError::text("arguments.item.component.unknown", name).at(end));
+    }
+    if !partial && !take(reader, '=') {
+        if !reader.can_read() {
+            return Err(ParseError::text("argument.literal.incorrect", "=").at(reader.cursor()));
+        }
+        return Ok(kind.map_or(ItemTest::Count(IntBounds::ANY), ItemTest::Present));
+    }
+    reader.skip_whitespace();
+    let tag = read_snbt(reader)?;
+    let malformed = |detail: String| {
+        ParseError::with_args(
+            if partial {
+                "arguments.item.predicate.malformed"
+            } else {
+                "arguments.item.component.malformed"
+            },
+            [name.clone().into(), detail.into()],
+        )
+        .at(reader.cursor())
+    };
+    if count {
+        return IntBounds::parse(&tag_to_json(&tag), &name)
+            .map(ItemTest::Count)
+            .map_err(|e| malformed(e.to_string()));
+    }
+    if partial && sub {
+        let body =
+            if name == "minecraft:custom_data" && matches!(tag, mc_bamboo_nbt::Tag::Compound(_)) {
+                tag_to_json(&mc_bamboo_nbt::Tag::String(tag.to_snbt()))
+            } else {
+                tag_to_json(&tag)
+            };
+        let parsed = ItemSubPredicate::parse(&name, &body, &name).map_err(|e| {
+            malformed(if name == "minecraft:damage" && !body.is_object() {
+                format!("Not a map: {}", tag.to_snbt())
+            } else {
+                e.to_string()
+            })
+        })?;
+        return parsed
+            .map(|p| ItemTest::Partial(Box::new(p)))
+            .ok_or_else(|| ParseError::text("arguments.item.predicate.unknown", name).at(end));
+    }
+    let kind =
+        kind.ok_or_else(|| ParseError::text("arguments.item.component.unknown", &name).at(end))?;
+    if partial {
+        if !matches!(tag, mc_bamboo_nbt::Tag::Compound(_)) {
+            return Err(malformed(format!("Not a map: {}", tag.to_snbt())));
+        }
+        return Ok(ItemTest::Present(kind));
+    }
+    decode_value(kind, &tag, 0)
+        .map(|value| ItemTest::Exact(kind, Box::new(value)))
+        .map_err(|e| malformed(e.to_string()))
 }
 
 /// 官方物品标签的条目 ID。`name` 要带命名空间。
