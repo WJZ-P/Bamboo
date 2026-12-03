@@ -107,6 +107,8 @@ pub enum ScenarioKind {
     /// N 台机器分散，机器之间隔 4 个区块以上。
     Spread4,
     Spread16,
+    /// 128 台朝上的活塞反复顶起掉落物。 / 128 upward pistons repeatedly lift dropped items.
+    PistonItems,
     Spread64,
     /// 同样的台数但连成一片，分不出单元。
     Big16,
@@ -269,6 +271,7 @@ impl ScenarioKind {
             "dims-3" => Self::Dims3,
             "dims-portal" => Self::DimsPortal,
             "spread-4" => Self::Spread4,
+            "piston-items" => Self::PistonItems,
             "spread-16" => Self::Spread16,
             "spread-64" => Self::Spread64,
             "big-16" => Self::Big16,
@@ -299,6 +302,7 @@ impl ScenarioKind {
             Self::Dims3 => "dims-3",
             Self::DimsPortal => "dims-portal",
             Self::Spread4 => "spread-4",
+            Self::PistonItems => "piston-items",
             Self::Spread16 => "spread-16",
             Self::Spread64 => "spread-64",
             Self::Big16 => "big-16",
@@ -328,9 +332,12 @@ impl ScenarioKind {
         match self {
             Self::Dims3 => (crate::dimensions::DEFAULT_BOTS.total(), "fly", "spread", 90),
             Self::DimsPortal => (12, "wander", "cluster", 90),
-            Self::Spread4 | Self::Big16 | Self::Spread16 | Self::Big64 | Self::Spread64 => {
-                (1, "stand", "cluster", 60)
-            }
+            Self::PistonItems
+            | Self::Spread4
+            | Self::Big16
+            | Self::Spread16
+            | Self::Big64
+            | Self::Spread64 => (1, "stand", "cluster", 60),
             Self::Spread16Players => (50, "wander", "cluster", 60),
             Self::Normal20Walk | Self::Normal50Walk => {
                 let n = if self == Self::Normal20Walk { 20 } else { 50 };
@@ -523,7 +530,11 @@ pub fn configure(kind: ScenarioKind) -> BenchHooks {
         })
         .collect();
     let groups = kind.groups();
-    let chunks = if kind.genload().is_some() {
+    let chunks = if kind == ScenarioKind::PistonItems {
+        (-1..=5)
+            .flat_map(|x| (-1..=4).map(move |z| ChunkPos::new(x, z)))
+            .collect()
+    } else if kind.genload().is_some() {
         // genload 和 normal-* 一样：以出生点为中心预生成 21×21 个真实地形区块；
         // `setup` 会按 `spawn_chunk()` 把这片方框平移到出生点。
         // Like normal-*: pre-generate a 21×21 block of real terrain centred on
@@ -788,7 +799,7 @@ fn setup_scene(world: &mut BenchWorld<'_>) -> bool {
                 action.shift(dx, dz);
             }
             plan.offset = (dx, dz);
-        } else if plan.placements.is_empty() {
+        } else if plan.placements.is_empty() && plan.kind != ScenarioKind::PistonItems {
             // 真实地形（normal-*）没有机器，只把预生成方框平移到出生点。
             // Real-terrain normal-* has no machines: shift only the box.
             for chunk in &mut plan.chunks {
@@ -808,6 +819,34 @@ fn setup_scene(world: &mut BenchWorld<'_>) -> bool {
         // then place machines (they bring their own floor).
         if plan.kind.genload().is_some() && (!plan.placements.is_empty() || plan.mobs > 0) {
             build_genload_platform(world, plan.offset);
+        }
+        if plan.kind == ScenarioKind::PistonItems {
+            let piston = BlockState(blocks::PISTON).with(
+                mc_bamboo_blocks::state::FACING,
+                mc_bamboo_core::Direction::Up,
+            );
+            for x in 0..16 {
+                for z in 0..8 {
+                    let base = BlockPos::new(4 * x + 2, 63, 4 * z + 2);
+                    world.set_block(base, piston.0);
+                    for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                        for dy in 1..=3 {
+                            world.set_block(base.offset(dx, dy, dz), blocks::STONE);
+                        }
+                    }
+                    for (dx, dz) in [(0.25, 0.25), (0.25, 0.75), (0.75, 0.25), (0.75, 0.75)] {
+                        world.spawn_item(
+                            Vec3::new(f64::from(base.x) + dx, 64.0, f64::from(base.z) + dz),
+                            ItemStack::new(items::DIAMOND_SWORD, 1),
+                        );
+                    }
+                    plan.actions.push(Action::Clock {
+                        pos: base.offset(0, -1, 0),
+                        period: 12,
+                        offset: i64::from((x + z) % 12),
+                    });
+                }
+            }
         }
         let builds = machines::all();
         for placement in &plan.placements {
