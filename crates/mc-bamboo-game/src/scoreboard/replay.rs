@@ -122,6 +122,13 @@ impl Scene {
         let board = self.global.scoreboard();
         let pair = || (self.holder(words[1]), self.holder(words[2]));
         match words.first().copied() {
+            Some("stat") => {
+                let stat = custom_stat_id(&format!("minecraft:{}", words[1]));
+                Some(format!(
+                    "L[stat:{}]",
+                    self.region.players[&self.id].item_use_stats.custom(stat)
+                ))
+            }
             Some("teamsallow") => {
                 let (attacker, target) = pair();
                 Some(format!(
@@ -228,6 +235,10 @@ pub fn replay_scoreboard(line: &str) -> (String, String) {
             scene.id,
             step,
             &mut lines,
+        );
+        super::flush_awards(
+            &mut GlobalPort::Direct(&mut scene.global),
+            &mut scene.region,
         );
         scene.region.links.flush();
         feedback.extend(lines);

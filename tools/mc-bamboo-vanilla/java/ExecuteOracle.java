@@ -554,6 +554,9 @@ public final class ExecuteOracle {
         "scoreboard objectives add bow minecraft.used:minecraft.bow ;; !used bow 1 ;; !used bow 1 ;; !used egg 1",
         "scoreboard objectives add a minecraft.used:minecraft.bow ;; scoreboard objectives add b minecraft.used:minecraft.bow ;; scoreboard objectives add c minecraft.used:minecraft.egg ;; !used bow 1",
         "!used bow 1 ;; scoreboard objectives add bow minecraft.used:minecraft.bow ;; !used bow 1",
+        "scoreboard objectives add resisted minecraft.custom:minecraft.damage_dealt_resisted ;; scoreboard objectives add absorbed minecraft.custom:minecraft.damage_dealt_absorbed ;; effect give @e[type=cow,limit=1,sort=nearest] resistance 30 ;; effect give @e[type=cow,limit=1,sort=nearest] absorption 30 ;; damage @e[type=cow,limit=1,sort=nearest] 5 minecraft:player_attack by @s ;; !stat damage_dealt_resisted ;; !stat damage_dealt_absorbed",
+        "scoreboard objectives add resisted minecraft.custom:minecraft.damage_dealt_resisted ;; scoreboard objectives add absorbed minecraft.custom:minecraft.damage_dealt_absorbed ;; effect give @e[type=cow,limit=1,sort=nearest] absorption 30 ;; damage @e[type=cow,limit=1,sort=nearest] 0.25 minecraft:player_attack by @s ;; !stat damage_dealt_resisted ;; !stat damage_dealt_absorbed",
+        "scoreboard objectives add resisted minecraft.custom:minecraft.damage_dealt_resisted ;; scoreboard objectives add absorbed minecraft.custom:minecraft.damage_dealt_absorbed ;; effect give @e[type=cow,limit=1,sort=nearest] resistance 30 ;; damage @e[type=cow,limit=1,sort=nearest] 5 minecraft:generic ;; !stat damage_dealt_resisted ;; !stat damage_dealt_absorbed",
         "scoreboard objectives add dealt minecraft.custom:minecraft.damage_dealt ;; !custom damage_dealt 35 ;; !custom damage_dealt 0 ;; !custom damage_dealt 7",
         "scoreboard objectives add dealt minecraft.custom:minecraft.damage_dealt ;; !custom damage_dealt 0",
         "scoreboard objectives add talk minecraft.custom:minecraft.talked_to_villager ;; scoreboard objectives add trade minecraft.custom:minecraft.traded_with_villager ;; !custom talked_to_villager 1 ;; !custom traded_with_villager 1 ;; !custom talked_to_villager 1",
@@ -760,7 +763,8 @@ public final class ExecuteOracle {
      */
     private static void emitScoreboard(Writer out, Official official, String line)
             throws Exception {
-        Scene scene = new Scene(official, false);
+        Scene scene = new Scene(official, false, allocate(FakeLevel.class), allocate(FakeChunkCache.class),
+                line.contains(" ;; damage "));
         // 队伍命令会 `getPlayerList().broadcastAll`：给一个没有玩家的名单。
         // Team commands call `getPlayerList().broadcastAll`: give them an empty list.
         var list = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
@@ -847,6 +851,8 @@ public final class ExecuteOracle {
             case "custom" -> player.awardStat(
                     net.minecraft.stats.Stats.CUSTOM.get(customStat(words[1])),
                     Integer.parseInt(words[2]));
+            case "stat" -> feedback.add("L[stat:" + player.getStats().getValue(
+                    net.minecraft.stats.Stats.CUSTOM.get(customStat(words[1]))) + "]");
             case "reset" -> player.resetStat(
                     net.minecraft.stats.Stats.CUSTOM.get(customStat(words[1])));
             case "killscore" -> player.awardKillScore(cow, null);

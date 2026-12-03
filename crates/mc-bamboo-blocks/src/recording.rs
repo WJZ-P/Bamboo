@@ -1013,9 +1013,14 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             amount.to_bits().hash(&mut hasher);
         }
-        Effect::AwardCustomStat { player, stat } => {
+        Effect::AwardCustomStat {
+            player,
+            stat,
+            amount,
+        } => {
             player.hash(&mut hasher);
             stat.hash(&mut hasher);
+            amount.hash(&mut hasher);
         }
         Effect::ExtinguishPlayer { target } => target.hash(&mut hasher),
         Effect::TargetBlockHit {

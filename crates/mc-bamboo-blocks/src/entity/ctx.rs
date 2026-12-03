@@ -2432,6 +2432,13 @@ pub enum Command {
         delta: Vec3,
         thrower: [u8; 16],
     },
+    /// 在伤害结算时给攻击玩家记统计。
+    /// Award the attacking player's statistic during damage calculation.
+    AwardCustomStat {
+        player: EntityUid,
+        stat: i32,
+        amount: i32,
+    },
     /// 实体 AI 对一名玩家的进度触发器调用，落地时交给游戏层（[`crate::Effect::Advancement`]）。
     ///
     /// An advancement trigger call from entity AI, handed to the game layer on apply
@@ -3435,6 +3442,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                     }
                 });
             }
+        }
+        Command::AwardCustomStat {
+            player,
+            stat,
+            amount,
+        } => {
+            world.push_effect(crate::Effect::AwardCustomStat {
+                player,
+                stat,
+                amount,
+            });
         }
         Command::Advancement { player, event } => {
             world.push_effect(crate::Effect::Advancement { player, event });
