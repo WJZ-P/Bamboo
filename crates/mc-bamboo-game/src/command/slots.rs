@@ -16,7 +16,9 @@
 use std::collections::BTreeMap;
 
 use mc_bamboo_blocks::entity::{
-    EntityKind, KindPublic,
+    EntityKind, KindPublic, KindState,
+    decor::DecorKind,
+    mob::pillager::Pillager,
     mob::{Mob, MobType, villager::VillagerInventory},
 };
 use mc_bamboo_command::ItemPredicateInput;
@@ -242,81 +244,75 @@ fn player_items(region: &Region, id: crate::inbound::PlayerId) -> BTreeMap<i32, 
 ///
 /// World entity `SlotProvider`: equipment slots and modeled entity container overrides.
 fn world_items(region: &Region, uid: i32) -> BTreeMap<i32, ItemStack> {
-    let Some(public) = region.entities.public_at(uid) else {
+    let Some(row) = region
+        .entities
+        .row_of(uid)
+        .and_then(|i| region.entities.row_at(i))
+    else {
         return BTreeMap::new();
     };
-    let slots = match &public.kind {
-        KindPublic::Mob(mob) => {
+    match (&row.public.kind, &row.state.kind) {
+        (KindPublic::Mob(public), KindState::Mob(mob)) => {
             let mut out = EQUIPMENT_IDS
                 .into_iter()
                 .map(|id| (id, ItemStack::empty()))
                 .collect::<BTreeMap<_, _>>();
             out.extend(
-                mob.equipment
+                public
+                    .equipment
                     .iter()
                     .map(|(slot, stack)| (slot_id(*slot), stack.clone())),
             );
-            if (has_mob_inventory(mob.mob_type) || mob.equine.is_some())
-                && let Some(entity) = region.entities.get(uid)
-                && let Some(mob) = entity.kind.mob()
-            {
-                if let Some(inventory) = mob_inventory(mob) {
-                    out.extend(
-                        (0..VillagerInventory::SIZE)
-                            .map(|index| (300 + index as i32, inventory.get(index))),
-                    );
-                }
-                if let Some(equine) = &mob.equine {
-                    if is_chested_equine(mob.mob_type) {
-                        let chest = if equine.chested {
-                            ItemStack::new(mc_bamboo_data::items::CHEST, 1)
-                        } else {
-                            ItemStack::empty()
-                        };
-                        out.insert(499, chest);
-                    }
-                    out.extend(
-                        equine
-                            .chest_items
-                            .iter()
-                            .enumerate()
-                            .map(|(index, stack)| (500 + index as i32, stack.clone())),
-                    );
-                }
+            if mob.mob_type == MobType::Pillager {
+                out.extend((0..Pillager::SIZE).map(|i| {
+                    (
+                        300 + i as i32,
+                        mob.pillager.item(i).cloned().unwrap_or_default(),
+                    )
+                }));
             }
-            return out;
+            if let Some(inventory) = mob_inventory(mob) {
+                out.extend(
+                    (0..VillagerInventory::SIZE)
+                        .map(|index| (300 + index as i32, inventory.get(index))),
+                );
+            }
+            if let Some(equine) = &mob.equine {
+                if is_chested_equine(mob.mob_type) {
+                    let chest = if equine.chested {
+                        ItemStack::new(mc_bamboo_data::items::CHEST, 1)
+                    } else {
+                        ItemStack::empty()
+                    };
+                    out.insert(499, chest);
+                }
+                out.extend(
+                    equine
+                        .chest_items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, stack)| (500 + index as i32, stack.clone())),
+                );
+            }
+            out
         }
-        KindPublic::Item { stack, .. } => return single_stack(stack),
-        KindPublic::ItemFrame(frame) => return single_stack(&frame.item),
-        KindPublic::Arrow(_) | KindPublic::Boat(_) | KindPublic::Minecart(_) => {
-            region.entities.get(uid)
+        (KindPublic::Item { stack, .. }, _) => single_stack(stack),
+        (KindPublic::ItemFrame(frame), _) => single_stack(&frame.item),
+        (KindPublic::SmallFireball(ball) | KindPublic::LargeFireball(ball), _) => {
+            single_stack(&ball.item)
         }
-        _ => None,
-    };
-    let Some(entity) = slots else {
-        return BTreeMap::new();
-    };
-    match entity.kind {
-        EntityKind::Arrow(arrow) => single_stack(&arrow.pickup_item),
-        EntityKind::Boat(boat) => boat
+        (KindPublic::Decor(decor), _) => match &decor.kind {
+            DecorKind::Item { stack, .. } => single_stack(stack),
+            _ => BTreeMap::new(),
+        },
+        (_, KindState::Arrow(arrow)) => single_stack(&arrow.pickup_item),
+        (_, KindState::Boat(boat)) => boat
             .chest
+            .as_ref()
             .map_or_else(BTreeMap::new, |chest| indexed(&chest.items)),
-        EntityKind::Minecart(cart) => indexed(&cart.items),
+        (_, KindState::Minecart(cart)) => indexed(&cart.items),
         _ => BTreeMap::new(),
     }
-}
-
-/// 有 300 号起的 8 格背包的生物：村民、流浪商人（`AbstractVillager`）和猪灵（`Piglin`）。
-/// 掠夺者的 `InventoryCarrier` 只按存档原样保存，不在这里。
-///
-/// Mobs with the 8-slot inventory from slot 300: villagers, wandering traders
-/// (`AbstractVillager`) and piglins (`Piglin`). The pillager's `InventoryCarrier` is
-/// only kept as saved and is not exposed here.
-fn has_mob_inventory(kind: MobType) -> bool {
-    matches!(
-        kind,
-        MobType::Villager | MobType::WanderingTrader | MobType::Piglin
-    )
 }
 
 fn mob_inventory(mob: &Mob) -> Option<&VillagerInventory> {
@@ -549,6 +545,24 @@ fn set_world_slot(region: &mut Region, uid: i32, id: i32, stack: ItemStack) -> b
                 frame.item = stack;
                 true
             }
+            EntityKind::SmallFireball(ball) if id == 0 => {
+                ball.item = mc_bamboo_blocks::entity::small_fireball::item_copy(&stack);
+                true
+            }
+            EntityKind::LargeFireball(ball) if id == 0 => {
+                ball.core.item = mc_bamboo_blocks::entity::small_fireball::item_copy(&stack);
+                true
+            }
+            EntityKind::Decor(decor) if id == 0 => {
+                if let DecorKind::Item { stack: item, .. } =
+                    &mut std::sync::Arc::make_mut(decor).kind
+                {
+                    *item = stack;
+                    true
+                } else {
+                    false
+                }
+            }
             EntityKind::Arrow(arrow) if id == 0 => {
                 arrow.pickup_item = stack;
                 true
@@ -585,6 +599,9 @@ fn set_mob_slot(mob: &mut Mob, id: i32, stack: ItemStack) -> bool {
         }
         mob.equipment.set(slot, stack);
         return true;
+    }
+    if mob.mob_type == MobType::Pillager && (300..300 + Pillager::SIZE as i32).contains(&id) {
+        return mob.pillager.set_item((id - 300) as usize, stack);
     }
     if (300..300 + VillagerInventory::SIZE as i32).contains(&id)
         && let Some(inventory) = mob_inventory_mut(mob)

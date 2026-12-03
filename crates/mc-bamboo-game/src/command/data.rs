@@ -801,12 +801,10 @@ fn modified(
 }
 
 fn entity_name(region: &impl crate::command::command_world::Dims, target: &Source) -> Component {
-    Component::text(
-        target
-            .entity
-            .and_then(|entity| source::entity_name(region, entity))
-            .unwrap_or_default(),
-    )
+    target
+        .entity
+        .and_then(|entity| source::display_name(region, entity))
+        .unwrap_or_else(|| Component::text(""))
 }
 
 #[cfg(test)]
