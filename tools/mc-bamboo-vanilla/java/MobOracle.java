@@ -434,7 +434,9 @@ public final class MobOracle {
                 cases++;
             }
             for (String name : List.of("silverfish_wake", "silverfish_merge", "silverfish_melee",
-                    "endermite_life", "endermite_persistent", "endermite_melee", "endermite_target")) {
+                    "endermite_life", "endermite_persistent", "endermite_melee", "endermite_target",
+                    "silverfish_powder_snow", "silverfish_powder_snow_roof",
+                    "endermite_powder_snow", "endermite_powder_snow_roof")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playSmallMob(official, out, name);
                 cases++;
@@ -17902,6 +17904,13 @@ public final class MobOracle {
                 world.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
             }
         }
+        boolean snow = name.contains("_powder_snow");
+        boolean roof = name.endsWith("_roof");
+        if (snow) {
+            world.blocks.put(BlockPos.asLong(0, 61, 0), Blocks.POWDER_SNOW.defaultBlockState());
+            if (roof) world.blocks.put(BlockPos.asLong(0, 62, 0), Blocks.STONE.defaultBlockState());
+            ticks = 12;
+        }
         if (merge) {
             // 六个相邻格都是宿主方块：随机选到哪个方向都能钻进去。
             world.blocks.put(BlockPos.asLong(1, 61, 0), Blocks.STONE.defaultBlockState());
@@ -18024,6 +18033,9 @@ public final class MobOracle {
                                 Float.floatToRawIntBits(mob.getYHeadRot()), Float.floatToRawIntBits(mob.zza),
                                 mob.onGround() ? 1 : 0}))
                         .append(",\"life\":").append(silverfish ? 0 : lifeField.getInt(mob))
+                        .append(",\"climbing\":").append(mob.getGoalSelector().getAvailableGoals().stream()
+                                .anyMatch(g -> g.isRunning() && g.getGoal() instanceof
+                                        net.minecraft.world.entity.ai.goal.ClimbOnTopOfPowderSnowGoal))
                         .append(",\"friends\":").append(friendsGoal == null ? 0 : friendsField.getInt(friendsGoal))
                         .append(",\"target\":").append(enderman == null ? 0
                                 : (enderman.getTarget() == mob ? 1 : enderman.getTarget() == null ? 0 : 2));
@@ -18047,6 +18059,9 @@ public final class MobOracle {
                     }
                 }
             }
+        }
+        if (snow && frames.toString().contains("\"climbing\":true") == roof) {
+            throw new IllegalStateException(name + ": unexpected powder snow goal activity");
         }
         if (wake && hurtTicks != 1) throw new IllegalStateException(name + ": no hurt");
         if (life && !gone) throw new IllegalStateException(name + ": lifetime did not expire");

@@ -56,7 +56,7 @@ fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Goal {
     Float,
-    RabbitPowderSnow,
+    ClimbOnTopOfPowderSnow,
     RabbitRaid(super::rabbit::RaidGarden),
     Avoid(super::avoid::AvoidEntity),
     /// 狐狸自己的目标。
@@ -894,7 +894,7 @@ impl Goal {
     /// 构造函数里 `setFlags` 设的标志。
     pub const fn flags(&self) -> &'static [Flag] {
         match self {
-            Self::Float | Self::RabbitPowderSnow => &[Flag::Jump],
+            Self::Float | Self::ClimbOnTopOfPowderSnow => &[Flag::Jump],
             Self::EndermanGaze(_) => &[Flag::Target],
             Self::EndermanFreeze => &[Flag::Jump, Flag::Move],
             Self::EndermanBlock { .. } => &[],
@@ -1049,7 +1049,7 @@ impl Goal {
             self,
             Self::Float
                 | Self::HappyGhastFloat
-                | Self::RabbitPowderSnow
+                | Self::ClimbOnTopOfPowderSnow
                 | Self::RabbitRaid(_)
                 | Self::RandomLookAround { .. }
                 | Self::MeleeAttack { .. }
@@ -1093,7 +1093,7 @@ impl Goal {
             Self::EndermanFreeze => "EndermanFreezeWhenLookedAt",
             Self::EndermanBlock { place: true } => "EndermanLeaveBlockGoal",
             Self::EndermanBlock { place: false } => "EndermanTakeBlockGoal",
-            Self::RabbitPowderSnow => "ClimbOnTopOfPowderSnowGoal",
+            Self::ClimbOnTopOfPowderSnow => "ClimbOnTopOfPowderSnowGoal",
             Self::RabbitRaid(_) => "RaidGardenGoal",
             Self::Avoid(_) => "AvoidEntityGoal",
             Self::Panic { .. } => "PanicGoal",
@@ -2291,7 +2291,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::EndermanBlock { place } => {
             super::enderman::block_can_use(me, mob, ctx.blocks(), *place)
         }
-        Goal::RabbitPowderSnow => super::rabbit::can_climb_powder_snow(me, mob, ctx.blocks()),
+        Goal::ClimbOnTopOfPowderSnow => can_climb_powder_snow(me, mob, ctx.blocks()),
         Goal::RabbitRaid(raid) => raid.can_use(me, mob, ctx.blocks()),
         // `RabbitAvoidEntityGoal`：杀手兔不躲；`OcelotAvoidEntityGoal`：信任的豹猫不躲；
         // `CatAvoidEntityGoal`：驯服的猫不躲。
@@ -3240,7 +3240,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             super::skeleton::bow_slot(mob).is_some()
                 && (combat_target(mob, ctx).is_some() || !mob.navigation.is_done())
         }
-        Goal::RabbitPowderSnow => super::rabbit::can_climb_powder_snow(me, mob, ctx.blocks()),
+        Goal::ClimbOnTopOfPowderSnow => can_climb_powder_snow(me, mob, ctx.blocks()),
         Goal::RabbitRaid(raid) => raid.can_continue(),
         Goal::Avoid(_) => {
             !(mob.mob_type == super::MobType::Ocelot && mob.ocelot.trusting)
@@ -3704,7 +3704,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         Goal::EndermanFreeze => mob.navigation.stop(),
         Goal::EndermanBlock { .. } => {}
         Goal::RabbitRaid(raid) => raid.start(me, mob, ctx.blocks()),
-        Goal::RabbitPowderSnow => {}
+        Goal::ClimbOnTopOfPowderSnow => {}
         Goal::Avoid(avoid) => avoid.start(me, mob, ctx),
         Goal::Fox(goal) => goal.start(me, mob, ctx),
         Goal::Phantom(goal) => goal.start(me, mob, ctx),
@@ -4170,7 +4170,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         | Goal::HappyGhastFloat
         | Goal::HappyGhastFloatAround { .. }
         | Goal::RabbitRaid(_)
-        | Goal::RabbitPowderSnow
+        | Goal::ClimbOnTopOfPowderSnow
         | Goal::Panic { .. }
         | Goal::RandomLookAround { .. }
         | Goal::Unavailable(_)
@@ -4784,7 +4784,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             super::rabbit::set_speed_modifier(me, mob, *speed);
         }
         Goal::RabbitRaid(raid) => raid.tick(me, mob, ctx),
-        Goal::RabbitPowderSnow => mob.jump.jump = true,
+        Goal::ClimbOnTopOfPowderSnow => mob.jump.jump = true,
         Goal::Avoid(avoid) => avoid.tick(me, mob, ctx),
         Goal::Fox(goal) => goal.tick(me, mob, ctx),
         Goal::Phantom(goal) => goal.tick(me, mob, ctx),
@@ -5087,6 +5087,29 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
 }
 
 // ---- 目标用到的查询 ----
+
+fn can_climb_powder_snow(me: &Entity, mob: &Mob, view: &dyn BlockView) -> bool {
+    if !mob.in_powder_snow && !mob.was_in_powder_snow {
+        return false;
+    }
+    if !mob
+        .mob_type
+        .in_entity_tag("minecraft:powder_snow_walkable_mobs")
+    {
+        return false;
+    }
+    let above = me.block_position().above();
+    let state = view.block_state(above);
+    state.is(blocks::POWDER_SNOW)
+        || crate::shape::block_collision_boxes(
+            state,
+            above,
+            CollisionContext::Empty,
+            view.moving_piston_shape(above).as_deref(),
+            view.shulker_box_shape(above),
+        )
+        .is_empty()
+}
 
 /// `FloatGoal.canUse`。
 pub(super) fn float_can_use(me: &Entity, mob: &Mob) -> bool {
