@@ -89,6 +89,101 @@ pub(crate) fn rule_holds(world: &World, test: BedRuleTest) -> bool {
     }
 }
 
+/// 床头的实际睡眠高度。草床用相连床脚的形状。
+/// Sleep height at the head, using the connected foot shape for straw beds.
+pub fn sleep_height(blocks: &dyn crate::entity::ctx::BlockView, pos: BlockPos) -> Option<f64> {
+    let state = blocks.block_state(pos);
+    if !state.is_a(mc_bamboo_data::BlockAncestor::AbstractBedBlock) {
+        return None;
+    }
+    let (state, pos) =
+        if state.class() == BlockClass::StrawBedBlock && state.get(BED_PART) == BedPart::Head {
+            let foot = pos.relative(state.get(HORIZONTAL_FACING).opposite());
+            let other = blocks.block_state(foot);
+            if !other.is_same_block(state) || other.get(BED_PART) != BedPart::Foot {
+                return None;
+            }
+            (other, foot)
+        } else {
+            (state, pos)
+        };
+    crate::shape::outline_boxes(state, pos)
+        .iter()
+        .map(|b| b.max_y)
+        .reduce(f64::max)
+}
+
+impl World<'_> {
+    /// `Player.tick` 在玩家脚下的床变得不能睡时起床。
+    /// Player.tick wakes a sleeper if the bed at their feet no longer permits sleep.
+    pub fn bed_denies_sleep(&self, pos: BlockPos) -> bool {
+        let state = self.block_state(pos);
+        state.is_a(mc_bamboo_data::BlockAncestor::AbstractBedBlock)
+            && !rule_holds(self, bed_rule(self, state).can_sleep)
+    }
+
+    /// 解除占用，执行草床的离床规则，再按玩家碰撞箱寻找下床处。
+    /// Vacate the bed, apply its leave rule and find a safe standing position.
+    pub fn leave_player_bed(
+        &mut self,
+        pos: BlockPos,
+        yaw: f32,
+    ) -> Option<crate::respawn::RespawnSpot> {
+        let state = self.block_state(pos);
+        if !state.is_a(mc_bamboo_data::BlockAncestor::AbstractBedBlock) {
+            return None;
+        }
+        let facing = state.get(HORIZONTAL_FACING);
+        self.set_block_and_update(pos, state.with(OCCUPIED, false));
+        if state.class() == BlockClass::StrawBedBlock && bed_rule(self, state).destroy_on_leave {
+            destroy_on_use(state, self, pos);
+        }
+        let border = self.world_border();
+        let body = crate::entity::mob::villager::DismountBody {
+            height: crate::respawn::PLAYER_HEIGHT,
+            player_border: Some(&border),
+        };
+        let position =
+            crate::entity::mob::villager::find_stand_up_position(self, pos, facing, yaw, body)
+                .unwrap_or_else(|| {
+                    Vec3::new(
+                        f64::from(pos.x) + 0.5,
+                        f64::from(pos.y) + 1.1,
+                        f64::from(pos.z) + 0.5,
+                    )
+                });
+        Some(crate::respawn::RespawnSpot {
+            position,
+            yaw: crate::respawn::look_at_yaw(position, pos),
+            pitch: 0.0,
+        })
+    }
+}
+
+fn wake_occupying_villager(world: &mut World, head: BlockPos) -> bool {
+    let mut first = None;
+    let area = crate::shape::Aabb::new(0.0, 0.0, 0.0, 1.0, 1.0, 1.0).at(head);
+    let villager = mc_bamboo_data::registries::entity_type::VILLAGER;
+    world
+        .level()
+        .for_each_entity_of_types_in(area, &[villager], &mut |other| {
+            if let crate::entity::KindPublic::Mob(mob) = &other.kind
+                && mob.sleeping_pos.is_some()
+                && !other.removed
+                && first.is_none()
+            {
+                first = Some(other.uid);
+            }
+        });
+    first
+        .and_then(|uid| {
+            world.run_on_mob(uid, |me, mob, ctx| {
+                crate::entity::mob::villager::stop_sleeping(me, mob, None, ctx)
+            })
+        })
+        .is_some()
+}
+
 /// `BedBlock.destroyOnUse` / `StrawBedBlock.destroyOnUse`，`head` 是床头。
 ///
 /// 普通床：`removeBlock(head)`，床尾随形状更新一起没了（官方随后再查一次床尾，那时已经是
@@ -218,6 +313,9 @@ impl Behaviour for Bed {
             return destroy_on_use(head_state, world, head);
         }
         if head_state.get(OCCUPIED) {
+            if wake_occupying_villager(world, head) {
+                return InteractionResult::SuccessServer;
+            }
             // 已经有人睡：官方先试着踢村民，没有村民就发 `block.minecraft.bed.occupied`。
             world.push_effect(Effect::Overlay {
                 key: "block.minecraft.bed.occupied",
@@ -395,6 +493,44 @@ mod tests {
                 .iter()
                 .any(|effect| matches!(effect, Effect::SleepInBed { problem: None, .. }))
         );
+    }
+
+    #[test]
+    fn an_occupied_bed_only_ejects_a_sleeping_villager() {
+        let mut level = placed_bed();
+        level.sky_darken = 11;
+        let head = FOOT.south();
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let villager = world.spawn_entity(crate::entity::Entity::by_mob_type(
+            crate::entity::mob::MobType::Villager,
+            Vec3::new(
+                f64::from(head.x) + 0.5,
+                f64::from(head.y) + 0.5625,
+                f64::from(head.z) + 0.5,
+            ),
+        ));
+        world.run_on_mob(villager, |me, mob, ctx| {
+            crate::entity::mob::villager::start_sleeping(me, mob, ctx, head)
+        });
+        let outcome = use_item(&mut level, &sleeper(), top_of(FOOT));
+        assert!(!level.get(head).get(OCCUPIED));
+        assert!(
+            !outcome
+                .effects
+                .iter()
+                .any(|e| matches!(e, Effect::Overlay { .. } | Effect::SleepInBed { .. }))
+        );
+        use_item(&mut level, &sleeper(), top_of(FOOT));
+        let outcome = use_item(&mut level, &sleeper(), top_of(FOOT));
+        assert!(level.get(head).get(OCCUPIED));
+        assert!(outcome.effects.iter().any(|e| matches!(
+            e,
+            Effect::Overlay {
+                key: "block.minecraft.bed.occupied",
+                ..
+            }
+        )));
     }
 
     /// 下界和末地的 `bed_rule` 是 `destroy_on_use`：右键床尾也会换到床头，拆掉两半再在床头中心

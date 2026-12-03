@@ -1203,6 +1203,7 @@ impl Level for RegionLevel<'_> {
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
+            wake_bed: None,
             infested: Vec::new(),
         };
         let outcome =
@@ -1238,6 +1239,7 @@ impl Level for RegionLevel<'_> {
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
+            wake_bed: None,
             infested: Vec::new(),
         };
         Some(
@@ -1278,6 +1280,7 @@ impl Level for RegionLevel<'_> {
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
+            wake_bed: None,
             infested: Vec::new(),
         };
         crate::player_hurt::knock_back_player(&mut parts, PlayerId(target), strength, direction);
@@ -1315,6 +1318,7 @@ impl Level for RegionLevel<'_> {
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
+            wake_bed: None,
             infested: Vec::new(),
         };
         crate::player_hurt::push_player(&mut parts, PlayerId(target), push);

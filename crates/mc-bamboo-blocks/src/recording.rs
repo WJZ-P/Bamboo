@@ -814,6 +814,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
+        Effect::FinishWakingPlayer { .. } => 61,
         Effect::HurtPlayer { .. } => 20,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
@@ -966,6 +967,10 @@ fn hash_effect(effect: &Effect) -> u64 {
         } => {
             entity_id.hash(&mut hasher);
             menu_slot.hash(&mut hasher);
+        }
+        Effect::FinishWakingPlayer { target, bed } => {
+            target.hash(&mut hasher);
+            bed.hash(&mut hasher);
         }
         Effect::HurtPlayer {
             target,

@@ -765,6 +765,7 @@ pub(crate) fn snap_player(region: &mut Region, id: PlayerId, absolute: Vec3, yaw
 }
 
 fn move_player(region: &mut Region, id: PlayerId, absolute: Vec3, plan: RotationPlan) {
+    crate::sleep::force_wake(region, id);
     let Some(player) = region.players.get(&id) else {
         return;
     };

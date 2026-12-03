@@ -832,6 +832,9 @@ impl<'a> World<'a> {
     ) -> (bool, Option<crate::level::ItemBlocked>) {
         match self.level.hurt_player_now(target, source, amount, attacker) {
             Some(outcome) => {
+                if let Some(bed) = outcome.wake_bed {
+                    self.push_effect(Effect::FinishWakingPlayer { target, bed });
+                }
                 if let Some(drops) = &outcome.death_drops {
                     self.spawn_player_death_drops(drops);
                 }
@@ -6232,6 +6235,7 @@ mod tests {
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
                 | Effect::HurtPlayer { .. }
+                | Effect::FinishWakingPlayer { .. }
                 | Effect::IgnitePlayer { .. }
                 | Effect::DestroyProgress { .. }
                 | Effect::PlayerEffect { .. }

@@ -2996,6 +2996,9 @@ impl BedProblem {
 /// [`Level::hurt_player_now`] 的结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerHurtNow {
+    /// 这次伤害叫醒玩家时要释放的床。
+    /// Bed vacated by the sleeping player during this hit.
+    pub wake_bed: Option<BlockPos>,
     /// 官方 `hurtServer` 的返回值。
     pub hurt: bool,
     /// 这一下把玩家打死时，`ServerPlayer.die` 要在世界里生成的掉落。
@@ -3525,6 +3528,9 @@ pub enum Effect {
     /// `sendBlockUpdated(..., 2)` after the conduit's target reference changed:
     /// resend `getUpdateTag` (`Target`) to clients tracking this chunk.
     ConduitChanged { pos: mc_bamboo_core::BlockPos },
+    /// 精确驱动在伤害入口叫醒了玩家，世界现在处理离床位置。
+    /// Resolve the bed exit for a player woken inside the precise hurt path.
+    FinishWakingPlayer { target: EntityUid, bed: BlockPos },
     /// 一次生物对玩家的近战伤害。算阶段记意图，同一刻的实体循环里按实体顺序
     /// 调玩家的 `hurtServer`（游戏层接正式入口）。
     HurtPlayer {

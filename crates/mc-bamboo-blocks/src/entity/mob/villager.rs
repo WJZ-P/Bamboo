@@ -1692,30 +1692,13 @@ pub fn release_all_pois(
     }
 }
 
-/// `AbstractBedBlock.getSleepHeight`：床的轮廓最高 Y（普通床为 `9/16 = 0.5625`）。
-///
-/// `AbstractBedBlock.getSleepHeight`: maximum Y of the bed outline (`0.5625` for beds).
-fn bed_sleep_height(blocks: &dyn crate::entity::ctx::BlockView, pos: BlockPos) -> Option<f64> {
-    let state = blocks.block_state(pos);
-    if !state.is_tagged(mc_bamboo_data::tags::block_tags::BEDS) {
-        return None;
-    }
-    let boxes = crate::shape::outline_boxes(state, pos);
-    boxes
-        .iter()
-        .map(|b| b.max_y)
-        .fold(None, |acc: Option<f64>, y| {
-            Some(acc.map_or(y, |m| m.max(y)))
-        })
-}
-
 /// `LivingEntity.checkBedExists()`。
 ///
 /// `LivingEntity.checkBedExists()`.
 pub fn check_bed_exists(mob: &super::Mob, blocks: &dyn crate::entity::ctx::BlockView) -> bool {
     mob.villager
         .sleeping_pos
-        .is_some_and(|pos| bed_sleep_height(blocks, pos).is_some())
+        .is_some_and(|pos| crate::behaviour::building::sleep_height(blocks, pos).is_some())
 }
 
 /// `LivingEntity.startSleeping(BlockPos)`：贴床定位、置 `OCCUPIED=true`、切 `SLEEPING` 姿势
@@ -1729,7 +1712,7 @@ pub fn start_sleeping(
     ctx: &mut dyn crate::entity::ctx::EntityCtx,
     pos: BlockPos,
 ) -> bool {
-    let Some(sleep_height) = bed_sleep_height(ctx.blocks(), pos) else {
+    let Some(sleep_height) = crate::behaviour::building::sleep_height(ctx.blocks(), pos) else {
         return false;
     };
     me.position = mc_bamboo_core::Vec3::new(

@@ -1158,6 +1158,10 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::EnderPearlTeleport { target, position } => {
                 crate::ender_pearl::teleport(region, target, position);
             }
+            Effect::FinishWakingPlayer { target, bed } => {
+                crate::sleep::finish_wake(region, PlayerId(target), bed);
+                crate::sleep::update_sleeping_player_list(region);
+            }
             Effect::HurtPlayer {
                 target,
                 source,
@@ -1171,6 +1175,10 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 let outcome =
                     crate::player_hurt::hurt_player_by_mob(&mut parts, id, source, amount);
                 let infested = std::mem::take(&mut parts.infested);
+                if let Some(bed) = outcome.wake_bed {
+                    crate::sleep::finish_wake(region, id, bed);
+                    crate::sleep::update_sleeping_player_list(region);
+                }
                 if let Some(drops) = outcome.death_drops {
                     let (mut level, ticks) = region.block_level();
                     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);

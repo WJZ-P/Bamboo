@@ -179,6 +179,9 @@ pub(crate) struct HurtParts<'a> {
     /// What the attacker's `blockedByItem` (a ravager) needs when the shield stopped
     /// this blow; written by the hurt path and taken by [`hurt_player_by_mob`].
     pub item_blocked: Option<mc_bamboo_blocks::ItemBlocked>,
+    /// 受伤时结束的睡眠位置，交回世界解除床的占用。
+    /// The bed to vacate after resolving a hit on a sleeper.
+    pub wake_bed: Option<mc_bamboo_core::BlockPos>,
     /// 寄生效果这一下要生的蠹虫：受伤链路写，调用方在死亡掉落之后拿走落地
     /// （[`crate::player_trial_effects::spawn_silverfish`]）。
     ///
@@ -205,6 +208,7 @@ impl Region {
             defer_health: false,
             pending_triggers: Some(&mut self.pending_triggers),
             item_blocked: None,
+            wake_bed: None,
             infested: Vec::new(),
         }
     }
@@ -226,6 +230,10 @@ pub(crate) fn hurt_player(
     let mut parts = region.hurt_parts();
     let (hurt, drops) = hurt_player_in(&mut parts, id, source, amount, random);
     let infested = std::mem::take(&mut parts.infested);
+    if let Some(bed) = parts.wake_bed {
+        crate::sleep::finish_wake(region, id, bed);
+        crate::sleep::update_sleeping_player_list(region);
+    }
     if let Some(drops) = drops {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
@@ -260,6 +268,7 @@ pub(crate) fn hurt_player_by_mob(
     mc_bamboo_blocks::PlayerHurtNow {
         hurt,
         death_drops,
+        wake_bed: parts.wake_bed.take(),
         blocked: parts.item_blocked.take(),
     }
 }
@@ -483,6 +492,9 @@ fn hurt_player_damage(
     // `applyItemBlocking` between `Player.hurtServer`'s scaling and the helmet and armour
     // in `LivingEntity.hurtServer`: a raised shield takes its share first.
     let dealt = dealt_amount(player, &source, difficulty, amount);
+    if dealt.is_some() && player.sleep.is_some() {
+        parts.wake_bed = crate::sleep::begin_wake(player, parts.links, true);
+    }
     let blocking = match dealt {
         Some(dealt) => crate::player_shield::apply_item_blocking(parts, id, &source, dealt),
         None => crate::player_shield::Blocking::default(),

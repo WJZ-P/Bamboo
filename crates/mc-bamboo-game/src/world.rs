@@ -3983,6 +3983,7 @@ impl World {
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 连接已经结束了，后面的包都不用写给它。
         region.links.remove(id);
+        crate::sleep::wake(region, id, true);
         region.last_action_millis.remove(&id);
         region.peer_ips.remove(&id);
 
