@@ -406,7 +406,7 @@ fn fluid_inside(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
 /// tick 里的移除加掉落：发一条命令，串行阶段落地。
 ///
 /// Removal and drop from inside the tick, landed in the serial phase.
-fn break_from_tick(me: &mut Entity, ctx: &mut dyn EntityCtx, burn_pitch: Option<f32>) {
+pub(crate) fn break_from_tick(me: &mut Entity, ctx: &mut dyn EntityCtx, burn_pitch: Option<f32>) {
     let EntityKind::Cushion(cushion) = &me.kind else {
         return;
     };

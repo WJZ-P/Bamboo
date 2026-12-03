@@ -2,7 +2,7 @@
 //!
 //! 活塞要信号才动：`checkIfExtend` 只发方块事件，事件在下一刻由 `runBlockEvents` 执行，
 //! 这时才真的推方块。要移动的方块换成 `moving_piston` 加一个方块实体，两刻后放回原处，
-//! 见 [`piston_entity`](super::piston_entity)。世界里没有实体，推实体的那段没写。
+//! 见 [`piston_entity`](super::piston_entity)。实体由移动方块实体在推进动画时推动。
 //! 伸出和收回的音效在 `triggerEvent` 里发出去，音调用的就是官方从世界随机源取的那一个数。
 
 mod delete_after_move;

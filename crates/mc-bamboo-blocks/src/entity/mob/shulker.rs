@@ -878,7 +878,7 @@ pub(crate) fn movement_colliders(
 /// `Shulker.teleportSomewhere`：在 ±8 格里随机试 5 个点。
 ///
 /// `Shulker.teleportSomewhere`: try 5 random spots within ±8 blocks.
-pub(super) fn teleport_somewhere(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
+pub(crate) fn teleport_somewhere(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     if mob.no_ai || !living::is_alive(me, mob) {
         return false;
     }
@@ -978,7 +978,7 @@ pub fn pack_difference(from: BlockPos, to: BlockPos) -> i32 {
 ///
 /// `Shulker.setPos` as used by the teleport: pin to the block centre; with a
 /// non-zero `tickCount` and a new cell, reset the lid and set `needsSync`.
-fn set_pos(me: &mut Entity, mob: &mut Mob, position: Vec3) {
+pub(crate) fn set_pos(me: &mut Entity, mob: &mut Mob, position: Vec3) {
     let before = me.block_position();
     me.position = snap(position);
     if me.tick_count == 0 {

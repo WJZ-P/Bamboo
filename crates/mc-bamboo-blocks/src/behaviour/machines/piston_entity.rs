@@ -1,18 +1,20 @@
 //! `PistonMovingBlockEntity`：活塞动画期间那一格上的方块实体。
 //!
 //! 活塞把要移动的方块换成 `moving_piston` 并挂上这个实体，实体每刻推进半格，
-//! 到一格时把真正的方块放回去。世界里没有实体，所以官方的推实体和粘实体两段没写。
+//! 按移动面推动实体，到一格时把真正的方块放回去。
 
 use std::any::Any;
 
-use mc_bamboo_core::{BlockPos, Direction};
+use mc_bamboo_core::{Axis, BlockPos, Direction, Vec3};
 use mc_bamboo_data::{BlockClass, blocks};
 use mc_bamboo_nbt::Tag;
 
 use crate::{
+    Aabb,
     block_entity::BlockEntity,
     shape::{self, Boxes, CollisionContext},
     state::{BlockState, EXTENDED, FACING, SHORT, WATERLOGGED},
+    world::block_push::{BlockPush, PushSource},
     world::{
         UPDATE_ALL, UPDATE_CLIENTS, UPDATE_INVISIBLE, UPDATE_KNOWN_SHAPE, UPDATE_LIMIT,
         UPDATE_MOVE_BY_PISTON, UPDATE_NEIGHBORS, UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS, World,
@@ -119,6 +121,14 @@ impl PistonMoving {
         self.progress_o = progress;
     }
 
+    fn movement_direction(&self) -> Direction {
+        if self.extending {
+            self.direction
+        } else {
+            self.direction.opposite()
+        }
+    }
+
     /// `getExtendedProgress`：伸长时从 -1 走到 0，缩回时从 1 走到 0。
     fn extended_progress(&self, progress: f32) -> f32 {
         if self.extending {
@@ -129,9 +139,13 @@ impl PistonMoving {
     }
 
     /// `getCollisionShape`：源活塞缩回时还有一段活塞头的形状。
-    ///
-    /// 官方的 `NOCLIP` 只在推实体时设置，这里没有实体，所以永远走普通分支。
     pub(super) fn collision_boxes(&self) -> Boxes {
+        self.collision_boxes_for(None)
+    }
+
+    /// 推实体期间，同向且还没走完的活塞只留下静止底座。
+    /// During a push, unfinished pistons moving in the same direction retain only the base.
+    pub fn collision_boxes_for(&self, noclip: Option<Direction>) -> Boxes {
         let mut boxes = Vec::new();
         if !self.extending
             && self.is_source_piston
@@ -141,6 +155,10 @@ impl PistonMoving {
             boxes.extend(
                 shape::collision_boxes(extended, self.pos, CollisionContext::Empty).into_owned(),
             );
+        }
+
+        if self.progress < 1.0 && noclip == Some(self.movement_direction()) {
+            return std::borrow::Cow::Owned(boxes);
         }
 
         let short = self.extending != (1.0 - self.progress < SHORT_THRESHOLD);
@@ -164,6 +182,69 @@ impl PistonMoving {
         std::borrow::Cow::Owned(boxes)
     }
 
+    fn push_entities(&self, world: &mut World, step: f64) {
+        let travel = self.movement_direction();
+        let retracting_source = !self.extending && self.is_source_piston;
+        let base = (retracting_source && self.moved_state.class() == BlockClass::PistonBaseBlock)
+            .then(|| self.moved_state.with(EXTENDED, true));
+        let state = if base.is_some() {
+            BlockState(blocks::PISTON_HEAD)
+                .with(SHORT, self.progress > SHORT_THRESHOLD)
+                .with(FACING, self.moved_state.get(FACING))
+        } else {
+            self.moved_state
+        };
+        let boxes = shape::collision_boxes(state, self.pos, CollisionContext::Empty);
+        let offset = Vec3::new(
+            f64::from(self.pos.x),
+            f64::from(self.pos.y),
+            f64::from(self.pos.z),
+        )
+        .relative(
+            self.direction,
+            f64::from(self.extended_progress(self.progress)),
+        );
+        let Some(bounds) = boxes.iter().copied().reduce(union) else {
+            return;
+        };
+        let start = bounds.moved(offset.x, offset.y, offset.z);
+        let motion = Vec3::default().relative(travel, step);
+        let area = start.expanded_towards(motion.x, motion.y, motion.z);
+        let source = PushSource::Piston {
+            pos: self.pos,
+            travel,
+            base,
+        };
+        world.push_from_block(
+            self.pos,
+            travel,
+            area,
+            source,
+            BlockPush::Sweep {
+                parts: &boxes,
+                offset,
+                step,
+                slime: self.moved_state.is(blocks::SLIME_BLOCK),
+                retracting_source,
+            },
+        );
+        if self.moved_state.is(blocks::HONEY_BLOCK) && travel.axis() != Axis::Y {
+            let top = Aabb::new(0., bounds.max_y, 0., 1., 1.5000010000000001, 1.)
+                .moved(offset.x, offset.y, offset.z);
+            world.push_from_block(
+                self.pos,
+                travel,
+                top,
+                source,
+                BlockPush::Carry {
+                    top,
+                    support_box: start,
+                    step,
+                },
+            );
+        }
+    }
+
     /// `finalTick`：立刻结束这一次移动，在方块被别的操作替换之前把方块放回去。
     pub(super) fn final_tick(&mut self, world: &mut World) {
         if self.progress_o >= 1.0 {
@@ -184,7 +265,7 @@ impl PistonMoving {
         world.neighbor_changed(self.pos, new_state.block());
     }
 
-    /// `tick`：推进半格，走完一格时把方块放回去。官方每刻还推一遍实体，这里没有。
+    /// `tick`：推进半格，走完一格时把方块放回去。
     fn tick(&mut self, world: &mut World) {
         self.progress_o = self.progress;
         if self.progress_o >= 1.0 {
@@ -227,11 +308,24 @@ impl PistonMoving {
             return;
         }
 
-        self.progress += PROGRESS_PER_TICK;
+        let next = self.progress + PROGRESS_PER_TICK;
+        self.push_entities(world, f64::from(next - self.progress));
+        self.progress = next;
         if self.progress >= 1.0 {
             self.progress = 1.0;
         }
     }
+}
+
+fn union(a: Aabb, b: Aabb) -> Aabb {
+    Aabb::new(
+        a.min_x.min(b.min_x),
+        a.min_y.min(b.min_y),
+        a.min_z.min(b.min_z),
+        a.max_x.max(b.max_x),
+        a.max_y.max(b.max_y),
+        a.max_z.max(b.max_z),
+    )
 }
 
 impl BlockEntity for PistonMoving {
@@ -269,5 +363,29 @@ impl BlockEntity for PistonMoving {
             Tag::Byte(i8::from(self.is_source_piston)),
         );
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noclip_keeps_the_retracting_base_and_other_movement_directions() {
+        let pos = BlockPos::new(0, 64, 0);
+        let state = BlockState(blocks::PISTON).with(FACING, Direction::East);
+        let mut moving = PistonMoving::new(pos, state, Direction::East, false, true);
+        let base = shape::collision_boxes(state.with(EXTENDED, true), pos, CollisionContext::Empty);
+        assert_eq!(moving.collision_boxes_for(Some(Direction::West)), base);
+        assert_eq!(
+            moving.collision_boxes_for(Some(Direction::East)),
+            moving.collision_boxes()
+        );
+        assert_ne!(moving.collision_boxes(), base);
+        moving.set_archive_progress(1.0);
+        assert_eq!(
+            moving.collision_boxes_for(Some(Direction::West)),
+            moving.collision_boxes()
+        );
     }
 }

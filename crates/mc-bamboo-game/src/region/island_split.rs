@@ -1105,6 +1105,7 @@ impl Region {
             lecterns.rebase(delta);
             for player in players.values_mut() {
                 player.teleport.sent_at = player.teleport.sent_at.rebased(delta);
+                player.motion.rebase_piston(delta);
             }
         }
         for (id, player) in players {

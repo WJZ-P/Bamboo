@@ -2002,6 +2002,11 @@ impl LevelEntities for Recording<'_> {
 }
 
 impl Level for Recording<'_> {
+    fn push_players(&mut self) -> Option<&mut dyn crate::world::block_push::PushPlayers> {
+        self.note_entities(32);
+        self.level.push_players()
+    }
+
     fn observe_partition_enabled(&self) -> bool {
         self.level.observe_partition_enabled()
     }

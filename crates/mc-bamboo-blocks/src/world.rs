@@ -2,6 +2,8 @@
 //!
 //! `Behaviour` 的方法都通过 [`World`] 读写世界。方法名和官方相同，要对照时直接搜官方的名字。
 
+pub mod block_push;
+
 use std::{borrow::BorrowMut, collections::VecDeque};
 
 use mc_bamboo_core::{
@@ -309,6 +311,14 @@ pub(crate) enum DeferredRead {
     ///
     /// Shulker `doNeighborUpdates`. The open shape lives on the block entity.
     ShulkerNeighbors { pos: BlockPos },
+    /// 邻居看见更新后的盖子，再按这次开盖扫过的范围推实体。
+    /// Neighbours see the new lid shape before entities in its swept area move.
+    ShulkerPush {
+        pos: BlockPos,
+        facing: Direction,
+        old: f32,
+        new: f32,
+    },
 }
 
 impl DeferredRead {
@@ -318,15 +328,16 @@ impl DeferredRead {
             | Self::ComparatorNeighbor { pos, .. }
             | Self::ComparatorPlaced { pos }
             | Self::ComparatorRefresh { pos }
-            | Self::ShulkerNeighbors { pos } => pos,
+            | Self::ShulkerNeighbors { pos }
+            | Self::ShulkerPush { pos, .. } => pos,
         }
     }
 
     fn is_blocked(self, world: &World) -> bool {
         match self {
-            Self::OutputSignal { pos, .. } | Self::ShulkerNeighbors { pos } => {
-                world.block_entity_is_taken(pos)
-            }
+            Self::OutputSignal { pos, .. }
+            | Self::ShulkerNeighbors { pos }
+            | Self::ShulkerPush { pos, .. } => world.block_entity_is_taken(pos),
             Self::ComparatorNeighbor { pos, .. }
             | Self::ComparatorPlaced { pos }
             | Self::ComparatorRefresh { pos } => {
@@ -352,6 +363,14 @@ impl DeferredRead {
             Self::ComparatorRefresh { pos } => {
                 crate::behaviour::machines::resume_comparator_refresh(world, pos);
             }
+            Self::ShulkerPush {
+                pos,
+                facing,
+                old,
+                new,
+            } => {
+                crate::behaviour::machines::push_shulker_lid(world, pos, facing, old, new);
+            }
             Self::ShulkerNeighbors { pos } => {
                 crate::behaviour::machines::apply_shulker_neighbor_updates(world, pos);
             }
@@ -361,6 +380,7 @@ impl DeferredRead {
 
 /// 一次操作期间的世界。
 pub struct World<'a> {
+    push_source: Option<block_push::PushSource>,
     level: &'a mut dyn Level,
     ticks: &'a mut BlockTicks,
     updates: NeighborQueue,
@@ -724,6 +744,7 @@ impl<'a> World<'a> {
             existing_jockey_vehicle: None,
             unlanded_ignites: Vec::new(),
             husk_jockey: false,
+            push_source: None,
             dropped_skull_creepers: Vec::new(),
         }
     }
@@ -830,23 +851,35 @@ impl<'a> World<'a> {
         amount: f32,
         attacker: Option<&crate::entity::EntityPublic>,
     ) -> (bool, Option<crate::level::ItemBlocked>) {
-        let outcome = match self.level.hurt_player_now(target, source, amount, attacker) {
-            Some(crate::level::PlayerHit::Resolved(outcome)) => outcome,
-            Some(crate::level::PlayerHit::Wake { bed, yaw, accepted }) => {
+        let Some(hit) = self.level.hurt_player_now(target, source, amount, attacker) else {
+            self.push_effect(Effect::HurtPlayer {
+                target,
+                source,
+                amount,
+            });
+            return (true, None);
+        };
+        self.resolve_player_hit(hit, |level, accepted, spot| {
+            level.finish_waking_hit(target, source, amount, attacker, accepted, spot)
+        })
+    }
+
+    fn resolve_player_hit(
+        &mut self,
+        hit: crate::level::PlayerHit,
+        finish_waking: impl FnOnce(
+            &mut dyn Level,
+            crate::level::AcceptedHit,
+            Option<crate::respawn::RespawnSpot>,
+        ) -> crate::PlayerHurtNow,
+    ) -> (bool, Option<crate::level::ItemBlocked>) {
+        let outcome = match hit {
+            crate::level::PlayerHit::Resolved(outcome) => outcome,
+            crate::level::PlayerHit::Wake { bed, yaw, accepted } => {
                 let spot = self.leave_player_bed(bed, yaw);
-                let outcome = self
-                    .level
-                    .finish_waking_hit(target, source, amount, attacker, accepted, spot);
+                let outcome = finish_waking(self.level, accepted, spot);
                 self.push_effect(Effect::UpdateSleepingPlayerList);
                 outcome.after_bed_exit()
-            }
-            None => {
-                self.push_effect(Effect::HurtPlayer {
-                    target,
-                    source,
-                    amount,
-                });
-                return (true, None);
             }
         };
         if let Some(drops) = &outcome.death_drops {
@@ -5740,10 +5773,13 @@ impl<'a> World<'a> {
     }
 
     /// `MovingPistonBlock.getCollisionShape`：这一格有移动中的活塞方块实体时用它算出的
-    /// 形状，没有时是空的。方块实体正在 tick、暂时不在表里时官方也读不到，这里照旧。
+    /// 形状。正在推动实体时，用取出前的底座和这次推动的方向。
     pub(crate) fn moving_piston_shape(&self, pos: BlockPos) -> Option<Vec<shape::Aabb>> {
-        self.block_entity::<PistonMoving>(pos)
-            .map(PistonMoving::collision_shape)
+        let piston = self.block_entity::<PistonMoving>(pos);
+        match self.push_source {
+            Some(source) => source.piston_shape(pos, piston),
+            None => piston.map(PistonMoving::collision_shape),
+        }
     }
 
     /// `ShulkerBoxBlock.getShape`：有潜影盒实体时按它的开盖进度算，没有时是整格。

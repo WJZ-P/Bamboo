@@ -151,6 +151,7 @@ pub(crate) struct RegionLevel<'a> {
 pub(crate) struct PlayerSide<'a> {
     pub(crate) grid: &'a mut crate::player_grid::PlayerGrid,
     pub(crate) tick: crate::region::RegionTick,
+    pub(crate) dimension_requests: &'a mut Vec<crate::dimension_change::DimensionRequest>,
     pub(crate) links: &'a mut crate::links::Links,
     pub(crate) sound_seeds: &'a LevelRandom,
     pub(crate) rules: &'a crate::gamerules::GameRuleSet,
@@ -218,9 +219,12 @@ impl EntityTables for RegionLevel<'_> {
 }
 
 impl RegionLevel<'_> {
-    fn with_mob_hurt_parts<R>(
+    /// 在当前方块世界或实体刻里结算伤害并生成蠹虫。
+    /// Resolve player damage and any silverfish spawns in the active block or entity tick.
+    pub(crate) fn with_hurt_parts<R>(
         &mut self,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
+        defer_health: bool,
         run: impl FnOnce(&mut crate::player_hurt::HurtParts<'_>) -> R,
     ) -> Option<R> {
         let side = self.player_side.as_mut()?;
@@ -235,7 +239,7 @@ impl RegionLevel<'_> {
             rules: side.rules,
             scoreboard: self.scoreboard,
             attacker,
-            defer_health: true,
+            defer_health,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
@@ -246,6 +250,20 @@ impl RegionLevel<'_> {
             mc_bamboo_blocks::entity::mob::trial_effects::spawn_silverfish(self, spawn);
         }
         Some(outcome)
+    }
+
+    /// 离床后先更新位置，再结算已经通过判定的伤害。
+    /// Apply the bed exit position before settling the accepted hit.
+    pub(crate) fn dismount_after_hit(
+        &mut self,
+        id: PlayerId,
+        spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    ) {
+        if let Some(side) = self.player_side.as_mut()
+            && let Some(player) = self.players.players_mut().get_mut(&id)
+        {
+            crate::sleep::dismount(player, side.links, side.grid, side.tick, spot);
+        }
     }
 
     /// 官方 `Block.dropResources` 把挖矿者的主手物品一路传给
@@ -289,6 +307,13 @@ mod player_table;
 pub(crate) use player_table::PlayerTable;
 
 impl Level for RegionLevel<'_> {
+    fn push_players(
+        &mut self,
+    ) -> Option<&mut dyn mc_bamboo_blocks::world::block_push::PushPlayers> {
+        self.player_side.as_ref()?;
+        Some(self)
+    }
+
     fn warn_warden(
         &mut self,
         pos: BlockPos,
@@ -1330,7 +1355,7 @@ impl Level for RegionLevel<'_> {
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
-        self.with_mob_hurt_parts(attacker, |parts| {
+        self.with_hurt_parts(attacker, true, |parts| {
             crate::player_hurt::hurt_player_by_mob(parts, PlayerId(target), source, amount)
         })
     }
@@ -1345,12 +1370,8 @@ impl Level for RegionLevel<'_> {
         spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
     ) -> mc_bamboo_blocks::PlayerHurtNow {
         let id = PlayerId(target);
-        if let Some(side) = self.player_side.as_mut()
-            && let Some(player) = self.players.players_mut().get_mut(&id)
-        {
-            crate::sleep::dismount(player, side.links, side.grid, side.tick, spot);
-        }
-        self.with_mob_hurt_parts(attacker, |parts| {
+        self.dismount_after_hit(id, spot);
+        self.with_hurt_parts(attacker, true, |parts| {
             crate::player_hurt::settle_mob_hit(parts, id, source, amount, accepted)
         })
         .unwrap_or_default()

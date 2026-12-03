@@ -1,0 +1,589 @@
+//! 方块实体在自己的刻内推动实体，后面的 ticker 读到更新后的空间索引。
+//! Block entities push during their own tick so later tickers see the updated spatial index.
+
+use mc_bamboo_core::{BlockPos, Direction, Vec3};
+
+use crate::{
+    Aabb, BlockState, PistonMoving, World,
+    entity::{Entity, EntityKind, KindPublic, ctx::PreciseCtx, mob},
+    shape::{self, CollisionContext},
+};
+
+/// 当前正在 tick 的方块实体已从表里取出，碰撞查询仍需看到它的静止部分。
+/// The ticking block entity is out of the table, but its stationary shape still collides.
+#[derive(Clone, Copy)]
+pub enum PushSource {
+    /// 活塞的实际移动方向和缩回时留在原位的底座。
+    /// Actual travel direction and the base left in place during retraction.
+    Piston {
+        pos: BlockPos,
+        travel: Direction,
+        base: Option<BlockState>,
+    },
+    /// 潜影盒开盖推动。
+    /// Movement from an opening shulker box.
+    ShulkerBox,
+}
+
+impl PushSource {
+    /// 推动期间查询任意一格的移动活塞形状。
+    /// Resolve a moving piston's shape during this push.
+    pub fn piston_shape(self, pos: BlockPos, entity: Option<&PistonMoving>) -> Option<Vec<Aabb>> {
+        let Self::Piston {
+            pos: source,
+            travel,
+            base,
+        } = self
+        else {
+            return entity.map(PistonMoving::collision_shape);
+        };
+        if source == pos {
+            return base.map(|state| {
+                shape::collision_boxes(state, pos, CollisionContext::Empty).into_owned()
+            });
+        }
+        entity.map(|piston| piston.collision_boxes_for(Some(travel)).into_owned())
+    }
+}
+
+/// 玩家移动后要在正在执行的方块世界里同步结算的部分。
+/// The part of a player contact that needs the active block world.
+pub enum PlayerContact {
+    /// 本格已经结算。 / This cell has been handled.
+    Done,
+    /// 压力板、绊线等方块写入。 / A pressure plate, tripwire or other block write.
+    Block(crate::behaviour::entity_inside::InsideEntity),
+    /// 折跃门接触，需要先检查当前方块实体。 / Check the gateway before starting its timer.
+    Gateway,
+    /// 方块伤害已经过判定，可能需要在结算前离床。 / An accepted block hit may need a bed exit.
+    Hurt(mob::DamageKind, crate::level::PlayerHit),
+}
+
+/// 推动目标在轮到它时的姿势和位置。
+/// A player's current pose and position when their turn comes.
+pub struct PushBody {
+    /// 脚点。 / Feet position.
+    pub feet: Vec3,
+    /// 当前姿势的实体盒。 / Current pose bounds.
+    pub bounds: Aabb,
+    /// 当前着地标志。 / Current ground flag.
+    pub grounded: bool,
+    /// 支撑方块查询的碰撞上下文。 / Collision context for the supporting block.
+    pub collision: CollisionContext,
+}
+
+/// 只在活动方块的扫过范围内访问玩家。
+/// Player access restricted to the active block's swept volume.
+pub trait PushPlayers {
+    /// 蜂蜜带动用自己的查询谓词，可以包含着地的旁观者。
+    /// Honey uses its own query predicate, which can include grounded spectators.
+    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32));
+    /// 取当前位置，并在精筛之前赋粘液速度。 / Read the body and apply slime velocity before narrow-phase checks.
+    fn body(&mut self, uid: i32, slime: Option<Direction>) -> Option<PushBody>;
+    /// 当场移动并更新索引，返回活塞沿途需结算的格子。
+    /// Move and reindex immediately, returning cells the piston must dispatch.
+    fn move_player(
+        &mut self,
+        uid: i32,
+        source: PushSource,
+        now: i64,
+        delta: Vec3,
+    ) -> Vec<(BlockPos, BlockState)>;
+    /// 在下一次移动之前处理这一格。 / Handle this cell before the next move.
+    fn contact(&mut self, uid: i32, now: i64, pos: BlockPos, state: BlockState) -> PlayerContact;
+    /// 在床已清空后继续方块接触伤害。 / Resume block contact damage after vacating the bed.
+    fn finish_waking_contact(
+        &mut self,
+        uid: i32,
+        kind: mob::DamageKind,
+        accepted: crate::level::AcceptedHit,
+        spot: Option<crate::respawn::RespawnSpot>,
+    ) -> crate::PlayerHurtNow;
+    /// 折跃门已允许进入。 / The gateway accepted entry.
+    fn enter_gateway(&mut self, uid: i32, pos: BlockPos);
+}
+
+pub(crate) enum BlockPush<'a> {
+    Sweep {
+        parts: &'a [Aabb],
+        offset: Vec3,
+        step: f64,
+        slime: bool,
+        retracting_source: bool,
+    },
+    Carry {
+        top: Aabb,
+        support_box: Aabb,
+        step: f64,
+    },
+    Lid(f64),
+}
+
+impl BlockPush<'_> {
+    pub(crate) fn distance(
+        &self,
+        pos: BlockPos,
+        dir: Direction,
+        bounds: Aabb,
+        feet: Vec3,
+        grounded: bool,
+        support: Option<BlockPos>,
+    ) -> f64 {
+        match *self {
+            Self::Sweep {
+                parts,
+                offset,
+                step,
+                ..
+            } => {
+                let mut overlap = 0.0_f64;
+                for part in parts {
+                    let face = movement_area(part.moved(offset.x, offset.y, offset.z), dir, step);
+                    if face.intersects(bounds) {
+                        overlap = overlap.max(penetration(face, dir, bounds));
+                        if overlap >= step {
+                            break;
+                        }
+                    }
+                }
+                if overlap > 0.0 {
+                    overlap.min(step) + 0.01
+                } else {
+                    0.0
+                }
+            }
+            Self::Carry { top, step, .. }
+                if grounded
+                    && (support == Some(pos)
+                        || (top.min_x..=top.max_x).contains(&feet.x)
+                            && (top.min_z..=top.max_z).contains(&feet.z)) =>
+            {
+                step
+            }
+            Self::Carry { .. } => 0.0,
+            Self::Lid(step) => step,
+        }
+    }
+
+    fn correction(&self, pos: BlockPos, dir: Direction, bounds: Aabb) -> f64 {
+        let Self::Sweep {
+            step,
+            retracting_source: true,
+            ..
+        } = *self
+        else {
+            return 0.0;
+        };
+        let base = Aabb::new(0., 0., 0., 1., 1., 1.).at(pos);
+        if !base.intersects(bounds) {
+            return 0.0;
+        }
+        let out = dir.opposite();
+        let depth = penetration(base, out, bounds) + 0.01;
+        let clipped = depth.min(base.size(out.axis()) + 0.01);
+        if (depth - clipped).abs() < 0.01 {
+            depth.min(step) + 0.01
+        } else {
+            0.0
+        }
+    }
+}
+
+fn movement_area(mut bounds: Aabb, dir: Direction, step: f64) -> Aabb {
+    match dir {
+        Direction::East => {
+            bounds.min_x = bounds.max_x;
+            bounds.max_x += step;
+        }
+        Direction::West => {
+            bounds.max_x = bounds.min_x;
+            bounds.min_x -= step;
+        }
+        Direction::Up => {
+            bounds.min_y = bounds.max_y;
+            bounds.max_y += step;
+        }
+        Direction::Down => {
+            bounds.max_y = bounds.min_y;
+            bounds.min_y -= step;
+        }
+        Direction::South => {
+            bounds.min_z = bounds.max_z;
+            bounds.max_z += step;
+        }
+        Direction::North => {
+            bounds.max_z = bounds.min_z;
+            bounds.min_z -= step;
+        }
+    }
+    bounds
+}
+
+fn penetration(face: Aabb, dir: Direction, bounds: Aabb) -> f64 {
+    let axis = dir.axis();
+    if dir.is_positive() {
+        face.max(axis) - bounds.min(axis)
+    } else {
+        bounds.max(axis) - face.min(axis)
+    }
+}
+
+impl World<'_> {
+    /// 对拍普通活塞查询的访问顺序。 / Visit order for an ordinary piston sweep.
+    #[cfg(feature = "oracle-samples")]
+    pub fn piston_query_order(&mut self, area: Aabb) -> Vec<i32> {
+        self.block_push_targets(area, false)
+            .map(|(uid, _)| uid)
+            .collect()
+    }
+
+    fn block_push_targets(
+        &mut self,
+        area: Aabb,
+        include_spectators: bool,
+    ) -> impl ExactSizeIterator<Item = (i32, bool)> + use<> {
+        let first = foot_section(Vec3::new(
+            area.min_x - 2.0,
+            area.min_y - 4.0,
+            area.min_z - 2.0,
+        ));
+        let last = foot_section(Vec3::new(area.max_x + 2.0, area.max_y, area.max_z + 2.0));
+        let mut targets = Vec::new();
+        let mut collect = |feet, order, uid, player| {
+            let (x, y, z) = foot_section(feet);
+            if (first.0..=last.0).contains(&x)
+                && (first.1..=last.1).contains(&y)
+                && (first.2..=last.2).contains(&z)
+            {
+                targets.push((
+                    crate::entity::store::section_key((x, y, z)),
+                    order,
+                    uid,
+                    player,
+                ));
+            }
+        };
+        self.level.for_each_entity_in(area, &mut |row| {
+            let ignores_push = match &row.kind {
+                KindPublic::AreaEffectCloud(_)
+                | KindPublic::OminousItemSpawner(_)
+                | KindPublic::Decor(_) => true,
+                KindPublic::Mob(mob) => {
+                    mob.mob_type == mob::MobType::ArmorStand && mob.armor_stand.is_marker()
+                }
+                _ => false,
+            };
+            if !row.removed && !ignores_push {
+                collect(row.position, row.uid, row.uid, false);
+            }
+        });
+        if let Some(players) = self.level.push_players() {
+            players.visit(area, include_spectators, &mut |uid, feet, joined| {
+                collect(feet, joined, uid, true)
+            });
+        }
+        // 官方按最近一次进入该段的顺序访问。这里保留索引内顺序，实体离段再返回也保留原排序键。
+        // Vanilla orders by the most recent entry into the section. The index keeps its original key on reentry.
+        targets.sort_unstable();
+        targets.into_iter().map(|(_, _, uid, player)| (uid, player))
+    }
+
+    pub(crate) fn push_from_block(
+        &mut self,
+        pos: BlockPos,
+        dir: Direction,
+        area: Aabb,
+        source: PushSource,
+        push: BlockPush<'_>,
+    ) {
+        let targets = self.block_push_targets(area, matches!(push, BlockPush::Carry { .. }));
+        if targets.len() == 0 {
+            return;
+        }
+        let previous = self.push_source.replace(source);
+        let now = self.ticks.now();
+        for (uid, player) in targets {
+            if player {
+                self.push_block_player(uid, pos, dir, source, &push);
+                continue;
+            }
+            let Some(mut entity) = self.level.take_entity(uid) else {
+                continue;
+            };
+            let mut ctx = PreciseCtx::new(self, uid);
+            if matches!(push, BlockPush::Sweep { slime: true, .. }) && takes_slime_velocity(&entity)
+            {
+                let component = if dir.is_positive() { 1.0 } else { -1.0 };
+                entity.delta = crate::entity::with_axis(entity.delta, dir.axis(), component);
+            }
+            let distance = push.distance(
+                pos,
+                dir,
+                entity.bounding_box(),
+                entity.position,
+                entity.on_ground,
+                entity.main_supporting_block,
+            );
+            if distance > 0.0 {
+                move_by_block(&mut entity, &mut ctx, source, now, dir, distance);
+                let correction = push.correction(pos, dir, entity.bounding_box());
+                if correction > 0.0 {
+                    move_by_block(
+                        &mut entity,
+                        &mut ctx,
+                        source,
+                        now,
+                        dir.opposite(),
+                        correction,
+                    );
+                }
+            }
+            let removed = entity.removed;
+            self.level.put_entity(entity);
+            if removed {
+                self.remove_entity(uid);
+            }
+        }
+        self.push_source = previous;
+    }
+
+    fn push_block_player(
+        &mut self,
+        uid: i32,
+        pos: BlockPos,
+        dir: Direction,
+        source: PushSource,
+        push: &BlockPush<'_>,
+    ) {
+        let slime = matches!(push, BlockPush::Sweep { slime: true, .. }).then_some(dir);
+        let Some(body) = self.level.push_players().and_then(|p| p.body(uid, slime)) else {
+            return;
+        };
+        let support = if let BlockPush::Carry { support_box, .. } = push
+            && body.grounded
+        {
+            let below = crate::entity::landing::support_slice(body.bounds);
+            let mut contacts = self.block_collisions(below, body.collision);
+            if below.intersects(*support_box) {
+                contacts.push((pos, Vec::new()));
+            }
+            super::nearest_supporting(body.feet, contacts)
+        } else {
+            None
+        };
+        let step = push.distance(pos, dir, body.bounds, body.feet, body.grounded, support);
+        if step <= 0.0 {
+            return;
+        }
+        self.move_player_from_block(uid, source, Vec3::default().relative(dir, step));
+        if matches!(
+            push,
+            BlockPush::Sweep {
+                retracting_source: true,
+                ..
+            }
+        ) && let Some(body) = self.level.push_players().and_then(|p| p.body(uid, None))
+        {
+            let correction = push.correction(pos, dir, body.bounds);
+            if correction > 0.0 {
+                self.move_player_from_block(
+                    uid,
+                    source,
+                    Vec3::default().relative(dir.opposite(), correction),
+                );
+            }
+        }
+    }
+
+    fn move_player_from_block(&mut self, uid: i32, source: PushSource, delta: Vec3) {
+        let now = self.game_time();
+        let Some(players) = self.level.push_players() else {
+            return;
+        };
+        let cells = players.move_player(uid, source, now, delta);
+        for (pos, state) in cells {
+            let Some(players) = self.level.push_players() else {
+                return;
+            };
+            match players.contact(uid, now, pos, state) {
+                PlayerContact::Done => {}
+                PlayerContact::Block(entity) => {
+                    crate::behaviour::entity_inside::entity_inside(self, pos, state, &entity)
+                }
+                PlayerContact::Gateway => {
+                    if crate::behaviour::misc::end_gateway::EndGatewayBlockEntity::enter(self, pos)
+                        && let Some(players) = self.level.push_players()
+                    {
+                        players.enter_gateway(uid, pos);
+                    }
+                }
+                PlayerContact::Hurt(kind, hit) => {
+                    self.resolve_player_hit(hit, |level, accepted, spot| {
+                        level
+                            .push_players()
+                            .map_or_else(Default::default, |players| {
+                                players.finish_waking_contact(uid, kind, accepted, spot)
+                            })
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn foot_section(feet: Vec3) -> (i32, i32, i32) {
+    let axis = |v: f64| (v.floor() as i32).div_euclid(16);
+    (axis(feet.x), axis(feet.y), axis(feet.z))
+}
+
+fn takes_slime_velocity(entity: &Entity) -> bool {
+    match &entity.kind {
+        EntityKind::Mob(m) => {
+            m.mob_type != mob::MobType::Shulker
+                && m.controlling_passenger()
+                    .is_none_or(|uid| uid >= crate::entity::FIRST_ENTITY_ID)
+        }
+        EntityKind::Boat(boat) => !crate::entity::boat::first_passenger_is_player(boat),
+        _ => true,
+    }
+}
+
+fn move_by_block(
+    entity: &mut Entity,
+    ctx: &mut PreciseCtx<'_, '_>,
+    source: PushSource,
+    now: i64,
+    dir: Direction,
+    distance: f64,
+) {
+    use crate::entity::ctx::EntityCtx;
+    let piston = matches!(source, PushSource::Piston { .. });
+    let from = entity.position;
+    let mut delta = Vec3::default().relative(dir, distance);
+    if move_attached(entity, ctx) {
+        return;
+    }
+    let no_physics = match &entity.kind {
+        EntityKind::Mob(mob) => mob.no_physics,
+        EntityKind::Item(_) => entity.item_no_physics,
+        EntityKind::Arrow(arrow) => arrow.no_physics,
+        EntityKind::ShulkerBullet(_) => true,
+        _ => false,
+    };
+    if no_physics {
+        entity.position = from.add(delta);
+        entity.horizontal_collision = false;
+        entity.vertical_collision = false;
+        entity.vertical_collision_below = false;
+        if piston {
+            entity.movement_this_tick.pop();
+        }
+        return;
+    }
+    if piston {
+        delta = entity
+            .piston_deltas
+            .get_or_insert_with(Default::default)
+            .limit(now, delta);
+        if delta != Vec3::default() && entity.stuck_speed_multiplier.length_sqr() > 1.0e-7 {
+            entity.stuck_speed_multiplier = Vec3::default();
+            entity.delta = Vec3::default();
+        }
+    }
+    if delta != Vec3::default() {
+        if matches!(entity.kind, EntityKind::Mob(_)) {
+            entity.with_mob(|me, mob| {
+                if mob.mob_type == mob::MobType::Shulker && !piston {
+                    mob::shulker::teleport_somewhere(me, mob, ctx);
+                } else {
+                    mob::motion::move_living(me, mob, ctx, delta);
+                    if mob.mob_type == mob::MobType::Shulker && me.vehicle.is_none() {
+                        let to = me.position;
+                        me.position = from;
+                        mob::shulker::set_pos(me, mob, to);
+                    }
+                }
+            });
+        } else {
+            entity.move_entity(ctx, delta);
+        }
+    }
+    if matches!(entity.kind, EntityKind::Arrow(_)) {
+        crate::entity::arrow::fall_after_external_move(entity, ctx);
+    }
+    if piston {
+        if entity.removed {
+            entity.movement_this_tick.pop();
+            return;
+        }
+        if matches!(entity.kind, EntityKind::Mob(_)) {
+            entity.with_mob(|me, mob| mob::motion::apply_effects_along(me, mob, ctx, from));
+        } else {
+            entity
+                .apply_effects_along(ctx.blocks(), from)
+                .emit(entity, ctx);
+        }
+        entity.movement_this_tick.pop();
+    }
+}
+
+fn move_attached(entity: &mut Entity, ctx: &mut PreciseCtx<'_, '_>) -> bool {
+    use crate::entity::{
+        ctx::{Command, EntityCtx},
+        hanging::{HangingDrop, HangingDropKind},
+    };
+    let (kind, pos, direction, custom_name) = match &mut entity.kind {
+        EntityKind::Cushion(_) => {
+            crate::entity::cushion::break_from_tick(entity, ctx, None);
+            return true;
+        }
+        EntityKind::LeashKnot(_) => {
+            entity.discard();
+            ctx.emit(
+                Command::LeashKnotUntied {
+                    position: entity.position,
+                },
+                entity,
+            );
+            return true;
+        }
+        EntityKind::Painting(p) => (
+            HangingDropKind::Painting,
+            p.pos,
+            p.direction,
+            p.custom_name.clone(),
+        ),
+        EntityKind::ItemFrame(frame) => {
+            if frame.fixed {
+                return true;
+            }
+            (
+                HangingDropKind::ItemFrame {
+                    glowing: frame.glowing,
+                    item: std::mem::replace(
+                        &mut frame.item,
+                        mc_bamboo_protocol::item::ItemStack::empty(),
+                    ),
+                    drop_chance: frame.drop_chance,
+                    fixed: false,
+                },
+                frame.pos,
+                frame.direction,
+                frame.custom_name.clone(),
+            )
+        }
+        _ => return false,
+    };
+    entity.discard();
+    ctx.emit(
+        Command::DropHanging(HangingDrop {
+            kind,
+            position: entity.position,
+            pos,
+            direction,
+            custom_name,
+        }),
+        entity,
+    );
+    true
+}

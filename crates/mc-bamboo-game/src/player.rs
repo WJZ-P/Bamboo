@@ -42,6 +42,9 @@ pub(crate) const HALF_WIDTH: f64 = 0.3;
 /// 世界里的一名玩家。
 pub(crate) struct Player {
     pub(crate) id: PlayerId,
+    /// 玩家和普通实体用独立编号段；进场时记下下一实体编号以合并查询顺序。
+    /// Player and entity ids use separate ranges. Remember the next entity id on entry to merge queries.
+    pub(crate) push_order: i32,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
@@ -410,6 +413,7 @@ impl Player {
         let enchantment_seed = 0;
         let mut player = Self {
             id,
+            push_order: 0,
             uuid,
             name,
             profile_properties: Vec::new(),

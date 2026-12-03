@@ -430,7 +430,9 @@ fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -
     !parts.rules.bool(rule)
 }
 
-fn start_hit(
+/// 判定命中，沉睡的玩家先交给世界处理离床。
+/// Accept the hit and let the world handle a sleeping player's bed exit.
+pub(crate) fn start_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
@@ -537,7 +539,8 @@ fn accept_hit(
     Some((dealt, bed))
 }
 
-fn settle_hit(
+/// 结算已通过判定的命中。 / Settle a previously accepted hit.
+pub(crate) fn settle_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
