@@ -3922,6 +3922,11 @@ public final class MobOracle {
                 dig.mob(24, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(dig);
             }
+            Scene leashed = new Scene("sniffer_leashed").ticks(180).drops();
+            Scenes.ground(leashed, 15);
+            leashed.mob(24, 0.5, 64.0, 0.5, 0.0F, 23L, 0);
+            leashed.cow(1.5, 64.0, 0.5, 0.0F, 7L);
+            scenes.add(leashed);
             // 闲逛对照：这个种子只跑 Scenting / DoNothing / 踱步，不进入挖掘。
             // Idle control: this seed only runs Scenting / DoNothing / strolling, no digging.
             Scene wander = new Scene("sniffer_wander_11").ticks(600).drops();
@@ -27040,6 +27045,10 @@ public final class MobOracle {
         if (scene.name.startsWith("zombie_spear_")) {
             mobs.get(0).setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
                     new ItemStack(scene.name.endsWith("_armed") ? Items.IRON_SPEAR : Items.IRON_SWORD));
+        }
+        if (scene.name.equals("sniffer_leashed")) {
+            mobs.get(1).setNoAi(true);
+            mobs.get(0).setLeashedTo(mobs.get(1), false);
         }
         if (scene.name.equals("zombie_caravan_leashed")) mobs.get(0).setLeashedTo(mobs.get(3), false);
         if (scene.goldDrop != null) {

@@ -3887,9 +3887,14 @@ impl Report {
                     );
                 });
             }
-            if case.name == "zombie_caravan_leashed" {
+            if case.name == "sniffer_leashed" || case.name == "zombie_caravan_leashed" {
                 use mc_bamboo_blocks::entity::mob::leash::{LeashDelayed, set_leashed_to};
-                let holder = ids[3];
+                let holder = if case.name == "sniffer_leashed" {
+                    world.with_entity_mut(ids[1], &mut |e| e.kind.mob_mut().unwrap().no_ai = true);
+                    ids[1]
+                } else {
+                    ids[3]
+                };
                 let uuid = world.entity(holder).unwrap().kind.mob().unwrap().uuid;
                 world.with_entity_mut(ids[0], &mut |e| {
                     set_leashed_to(
