@@ -1103,9 +1103,11 @@ fn hash_effect(effect: &Effect) -> u64 {
         }
         Effect::CrafterCrafted {
             ref recipe,
+            ref ingredients,
             position,
         } => {
             recipe.hash(&mut hasher);
+            hash_slots(ingredients).hash(&mut hasher);
             position.x.to_bits().hash(&mut hasher);
             position.y.to_bits().hash(&mut hasher);
             position.z.to_bits().hash(&mut hasher);

@@ -98,7 +98,7 @@ pub(crate) struct TriggerTracking {
 ///
 /// Whether the player still listens to this trigger (per-tick events check first so the
 /// event is not built for nothing).
-fn listens(player: &crate::player::Player, trigger: &str) -> bool {
+pub(crate) fn listens(player: &crate::player::Player, trigger: &str) -> bool {
     player
         .advancements
         .listeners
@@ -620,7 +620,6 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
         "minecraft:slept_in_bed"
         | "minecraft:effects_changed"
         | "minecraft:using_item"
-        | "minecraft:recipe_unlocked"
         | "minecraft:placed_block"
         | "minecraft:item_used_on_block"
         | "minecraft:consume_item" => {
@@ -628,8 +627,20 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
                 "item", "recipe", "recipes", "block", "blocks", "id", "location", "biome",
             ]) && matches_item_or_id(conditions, payload)
         }
-        "minecraft:recipe_crafted" => {
-            known_conditions(&["recipes", "ingredients"]) && recipe_crafted_matches(fields, payload)
+        "minecraft:recipe_unlocked" => {
+            known_conditions(&["recipes"])
+                && fields
+                    .get("recipes")
+                    .is_some_and(|set| id_set_contains(set, payload.get("recipe")))
+        }
+        "minecraft:recipe_crafted" | "minecraft:crafter_recipe_crafted" => {
+            let event_key = if trigger == "minecraft:recipe_crafted" {
+                "recipe_id"
+            } else {
+                "recipes"
+            };
+            known_conditions(&["recipes", "ingredients"])
+                && recipe_crafted_matches(fields, payload, event_key)
         }
         "minecraft:inventory_changed" => oracle_inventory_changed(conditions, payload),
         "minecraft:location" => location_matches(conditions, payload),
@@ -697,8 +708,8 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
             known_conditions(&["item", "durability", "delta"])
                 && matches_item_field(conditions, payload)
         }
-        "minecraft:filled_bucket" | "minecraft:crafter_recipe_crafted" => {
-            known_conditions(&["item", "recipes"]) && matches_item_field(conditions, payload)
+        "minecraft:filled_bucket" => {
+            known_conditions(&["item"]) && matches_item_field(conditions, payload)
         }
         "minecraft:enter_block" => {
             known_conditions(&["block", "blocks", "state"])
@@ -883,7 +894,7 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
             known_conditions(&["loot_tables"])
                 && fields
                     .get("loot_tables")
-                    .is_some_and(|set| loot_table_set_contains(set, payload.get("loot_table")))
+                    .is_some_and(|set| id_set_contains(set, payload.get("loot_table")))
         }
         // `LevitationTrigger`：漂浮开始的位置到此刻位置的 `DistancePredicate`，持续刻数的整数区间。
         // `LevitationTrigger`: the distance from where levitation started to now, and the
@@ -1070,24 +1081,17 @@ fn matches_item_or_id(conditions: &Value, payload: &Value) -> bool {
     })
 }
 
-/// `RecipeCraftedTrigger.TriggerInstance.matches`：26.3 的条件字段是 `recipes`（配方的
-/// `HolderSet`：一个 ID 或 ID 列表），事件的配方要在里面；`ingredients` 里每条物品谓词各自
-/// 吃掉一件还没被别的谓词用过的物品。数据包里没有配方标签，`#` 开头的一律不命中。
-///
-/// `RecipeCraftedTrigger.TriggerInstance.matches`: in 26.3 the condition field is `recipes`
-/// (a recipe `HolderSet`: one id or a list of ids) and the event's recipe must be in it;
-/// every item predicate in `ingredients` consumes one item no earlier predicate has taken.
-/// There are no recipe tags in the data, so a `#` entry never matches.
-fn recipe_crafted_matches(fields: &serde_json::Map<String, Value>, payload: &Value) -> bool {
-    let Some(recipe) = payload.get("recipe_id").and_then(Value::as_str) else {
-        return false;
-    };
-    let in_set = match fields.get("recipes") {
-        Some(Value::String(id)) => id == recipe,
-        Some(Value::Array(ids)) => ids.iter().any(|id| id.as_str() == Some(recipe)),
-        _ => false,
-    };
-    if !in_set {
+/// 配方标签在加载时展开。每条原料谓词消费一个尚未匹配的输入格。
+/// Recipe tags are expanded at load time. Each predicate consumes a distinct input slot.
+fn recipe_crafted_matches(
+    fields: &serde_json::Map<String, Value>,
+    payload: &Value,
+    event_key: &str,
+) -> bool {
+    if !fields
+        .get("recipes")
+        .is_some_and(|set| id_set_contains(set, payload.get(event_key)))
+    {
         return false;
     }
     let Some(predicates) = fields.get("ingredients") else {
@@ -1248,12 +1252,9 @@ fn block_set_matches(expected: &Value, actual: Option<&Value>) -> bool {
         .is_ok_and(|ids| ids.contains(&block))
 }
 
-/// `LootTableTrigger` 的 `loot_tables`：一个表名或表名列表（战利品表没有标签）。
-/// 没写命名空间的按 `Identifier.parse` 补 `minecraft:`。
-///
-/// `LootTableTrigger.loot_tables`: one table or a list (loot tables have no tags). A
-/// missing namespace is `minecraft:`, as `Identifier.parse` reads it.
-fn loot_table_set_contains(expected: &Value, actual: Option<&Value>) -> bool {
+/// 与单个或一组注册名比较，省略命名空间时补 `minecraft:`。
+/// Compare a single identifier or a list, applying the default namespace.
+fn id_set_contains(expected: &Value, actual: Option<&Value>) -> bool {
     let Some(actual) = actual.and_then(Value::as_str) else {
         return false;
     };
@@ -2233,6 +2234,20 @@ mod tests {
             "ingredients": [{"items": "minecraft:coal"}, {"items": "minecraft:coal"}],
         });
         assert!(!matches("minecraft:recipe_crafted", &payload, &two_coal));
+        let crafter = serde_json::json!({
+            "recipes": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "ingredients": ["minecraft:raw_iron", "minecraft:coal", "minecraft:iron_ingot"],
+        });
+        assert!(matches(
+            "minecraft:crafter_recipe_crafted",
+            &crafter,
+            &one_coal
+        ));
+        assert!(!matches(
+            "minecraft:crafter_recipe_crafted",
+            &crafter,
+            &two_coal
+        ));
     }
 
     #[test]

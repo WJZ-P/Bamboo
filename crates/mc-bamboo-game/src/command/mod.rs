@@ -345,6 +345,22 @@ pub(crate) fn run_ready(
     command: &str,
     parsed: ParsedCommand,
 ) {
+    if region.global.data.advancements.has_reward_functions() {
+        crate::datapack::exec::in_context(port, region, |port, region| {
+            dispatch_ready(port, region, source, command, parsed)
+        });
+    } else {
+        dispatch_ready(port, region, source, command, parsed);
+    }
+}
+
+fn dispatch_ready(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    command: &str,
+    parsed: ParsedCommand,
+) {
     match commands()
         .actions
         .get(parsed.action)

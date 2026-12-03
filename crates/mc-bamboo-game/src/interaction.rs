@@ -1506,9 +1506,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             Effect::CrafterCrafted {
                 ref recipe,
+                ref ingredients,
                 position,
             } => {
                 // `CrafterBlock.dispenseFrom`：17x17x17 的盒子里每名玩家。
+                let trigger = "minecraft:crafter_recipe_crafted";
                 let ids: Vec<PlayerId> = region
                     .players
                     .iter()
@@ -1517,16 +1519,19 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         (p.x - position.x).abs() <= 8.5
                             && (p.y - position.y).abs() <= 8.5
                             && (p.z - position.z).abs() <= 8.5
+                            && crate::advancement_triggers::listens(player, trigger)
                     })
                     .map(|(id, _)| *id)
                     .collect();
-                for id in ids {
-                    crate::advancement_triggers::record(
-                        region,
-                        id,
-                        "minecraft:crafter_recipe_crafted",
-                        serde_json::json!({"recipes": recipe}),
-                    );
+                if !ids.is_empty() {
+                    let items: Vec<_> = ingredients
+                        .iter()
+                        .map(crate::advancement_triggers::item_stack_json)
+                        .collect();
+                    let event = serde_json::json!({"recipes": recipe, "ingredients": items});
+                    for id in ids {
+                        crate::advancement_triggers::fire(region, id, trigger, &event);
+                    }
                 }
             }
             Effect::ConstructBeacon { target, levels } => {

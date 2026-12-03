@@ -1595,3 +1595,22 @@ fn player_reward_uses_three_player_roster_and_outer_function_order() {
     assert_eq!(world.score("Second"), Some(1));
     assert_eq!(world.region.players[&PlayerId(2)].permission_level, 0);
 }
+
+#[test]
+fn a_top_level_recipe_command_finishes_its_triggered_reward_before_returning() {
+    let packs = Packs::new("recipe-command-reward");
+    packs.pack("probe");
+    packs.write("probe/data/probe/advancement/award.json",
+        r#"{"criteria":{"known":{"trigger":"recipe_unlocked","conditions":{"recipes":"minecraft:stick"}}},"rewards":{"function":"probe:award"}}"#);
+    packs.write(
+        "probe/data/probe/function/award.mcfunction",
+        "scoreboard players add #count x 1",
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    crate::advancements::reload(&mut world.region);
+    world.run("recipe give @s minecraft:stick");
+    assert_eq!(world.score("#count"), Some(1));
+    assert!(world.region.remote_advancements.is_empty());
+}

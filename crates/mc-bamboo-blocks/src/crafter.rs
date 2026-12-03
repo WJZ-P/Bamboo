@@ -100,6 +100,7 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     // `CrafterBlock.dispenseFrom` 给中心 17x17x17 里的 ServerPlayer 触发判据。
     world.push_effect(crate::level::Effect::CrafterCrafted {
         recipe: recipe.key(),
+        ingredients: slots,
         position: mc_bamboo_core::Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,

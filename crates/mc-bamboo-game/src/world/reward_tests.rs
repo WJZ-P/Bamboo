@@ -24,9 +24,9 @@ fn generation() -> Arc<DataGeneration> {
         let dir = WorldDir::new("reward-boundary");
         dir.write("datapacks/counter/data/counter/advancement/craft.json",
             r#"{"criteria":{"made":{"trigger":"minecraft:recipe_crafted","conditions":{"recipes":"minecraft:stick"}}},"rewards":{"function":"counter:award"}}"#);
-        dir.write("datapacks/counter/data/counter/function/award.mcfunction","function counter:targets");
+        dir.write("datapacks/counter/data/counter/function/award.mcfunction","function counter:targets {amount:1}");
         dir.write("datapacks/counter/data/counter/function/targets.mcfunction",
-            "execute store result score #seen x if entity @a\nscoreboard players add #runs x 1\nexecute if entity @s run scoreboard players add #self x 1\nexecute if dimension minecraft:overworld run scoreboard players add #origin x 1");
+            "execute store result score #seen x if entity @a\n$scoreboard players add #runs x $(amount)\nexecute if entity @s run scoreboard players add #self x 1\nexecute if dimension minecraft:overworld run scoreboard players add #origin x 1");
         dir.write("datapacks/counter/data/counter/advancement/local.json",
             r#"{"criteria":{"made":{"trigger":"minecraft:recipe_crafted","conditions":{"recipes":"minecraft:oak_planks"}}},"rewards":{"function":"counter:local"}}"#);
         dir.write("datapacks/counter/data/counter/function/local.mcfunction", "function counter:xp");

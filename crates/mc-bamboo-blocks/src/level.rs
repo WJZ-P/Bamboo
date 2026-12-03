@@ -3428,6 +3428,7 @@ pub enum Effect {
     /// A crafter crafted a recipe. The game layer credits nearby players' triggers.
     CrafterCrafted {
         recipe: std::borrow::Cow<'static, str>,
+        ingredients: Vec<ItemStack>,
         position: mc_bamboo_core::Vec3,
     },
     /// 信标激活。游戏层给范围内玩家触发 `CONSTRUCT_BEACON`。

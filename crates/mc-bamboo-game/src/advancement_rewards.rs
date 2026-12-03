@@ -234,9 +234,16 @@ impl Reward {
         let dim = self.sender.source.dim.unwrap_or(world.current());
         let generation = Arc::clone(&self.generation);
         world.with_dim(dim, |world| {
-            let previous = PINNED.replace(Some(generation));
-            with_full_world(true, || self.run(&mut GlobalPort::Direct(global), world));
-            PINNED.set(previous);
+            struct Restore(Option<Arc<DataGeneration>>);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    PINNED.set(self.0.take());
+                }
+            }
+            let _restore = Restore(PINNED.replace(Some(Arc::clone(&generation))));
+            generation.tag_snapshot.with_parser(|| {
+                with_full_world(true, || self.run(&mut GlobalPort::Direct(global), world));
+            });
         });
     }
 }
