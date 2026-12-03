@@ -107,7 +107,7 @@ pub enum ScenarioKind {
     /// N 台机器分散，机器之间隔 4 个区块以上。
     Spread4,
     Spread16,
-    /// 128 台朝上的活塞反复顶起掉落物。 / 128 upward pistons repeatedly lift dropped items.
+    /// 128 对相向的活塞来回推动掉落物。 / 128 opposing piston pairs shuttle dropped items.
     PistonItems,
     Spread64,
     /// 同样的台数但连成一片，分不出单元。
@@ -821,30 +821,38 @@ fn setup_scene(world: &mut BenchWorld<'_>) -> bool {
             build_genload_platform(world, plan.offset);
         }
         if plan.kind == ScenarioKind::PistonItems {
-            let piston = BlockState(blocks::PISTON).with(
-                mc_bamboo_blocks::state::FACING,
-                mc_bamboo_core::Direction::Up,
-            );
+            use mc_bamboo_blocks::state::FACING;
+            use mc_bamboo_core::Direction;
+            let piston = BlockState(blocks::PISTON);
             for x in 0..16 {
                 for z in 0..8 {
-                    let base = BlockPos::new(4 * x + 2, 63, 4 * z + 2);
-                    world.set_block(base, piston.0);
-                    for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                        for dy in 1..=3 {
-                            world.set_block(base.offset(dx, dy, dz), blocks::STONE);
+                    let west = BlockPos::new(4 * x, 64, 4 * z);
+                    let east = west.offset(3, 0, 0);
+                    world.set_block(west, piston.with(FACING, Direction::East).0);
+                    world.set_block(east, piston.with(FACING, Direction::West).0);
+                    for dx in 1..=2 {
+                        for (dy, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                            world.set_block(west.offset(dx, dy, dz), blocks::STONE);
                         }
                     }
-                    for (dx, dz) in [(0.25, 0.25), (0.25, 0.75), (0.75, 0.25), (0.75, 0.75)] {
+                    for (dx, dz) in [(1.25, 0.25), (1.25, 0.75), (1.75, 0.25), (1.75, 0.75)] {
                         world.spawn_item(
-                            Vec3::new(f64::from(base.x) + dx, 64.0, f64::from(base.z) + dz),
+                            Vec3::new(
+                                f64::from(west.x) + dx,
+                                f64::from(west.y),
+                                f64::from(west.z) + dz,
+                            ),
                             ItemStack::new(items::DIAMOND_SWORD, 1),
                         );
                     }
-                    plan.actions.push(Action::Clock {
-                        pos: base.offset(0, -1, 0),
-                        period: 12,
-                        offset: i64::from((x + z) % 12),
-                    });
+                    world.set_block_and_update(east.below(), blocks::REDSTONE_BLOCK);
+                    for pos in [west.below(), east.below()] {
+                        plan.actions.push(Action::Clock {
+                            pos,
+                            period: 12,
+                            offset: i64::from((x + z) % 12),
+                        });
+                    }
                 }
             }
         }
