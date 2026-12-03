@@ -188,6 +188,7 @@ async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut config = mc_bamboo_server::ServerConfig {
         max_players,
         view_distance,
+        console_enabled: true,
         world_dir,
         world_gen,
         ..mc_bamboo_server::ServerConfig::default()
