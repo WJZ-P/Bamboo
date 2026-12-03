@@ -130,6 +130,7 @@ async fn join_order_matches_the_official_server() {
             play::clientbound::GAME_EVENT,
             play::clientbound::TICKING_STATE,
             play::clientbound::TICKING_STEP,
+            play::clientbound::POST_EFFECTS,
             play::clientbound::SET_CHUNK_CACHE_CENTER,
         ]
     );
