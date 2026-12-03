@@ -13,6 +13,20 @@ use std::process::Command;
 use mc_bamboo_command::{StringReader, Value, argument::entity::parse_entity, permission};
 use serde_json::Value as Json;
 
+const ARGUMENT_CASES: &[&str] = &[
+    "give @s diamond_sword[enchantments={sharpness:5}]",
+    "give @s diamond_sword[damage=5,!max_damage]",
+    "give @s stick[nope=1]",
+    "give @s stick[damage]",
+    "give @s stick[damage=one]",
+    "give @s stick[max_stack_size=0]",
+    "give @s stick[damage=-1]",
+    "give @s stick[max_damage=0]",
+    "give @s stick[!damage,damage=1]",
+    "give @s stick[damage=1,",
+    "give @s stick[!creative_slot_lock]",
+];
+
 const USAGE: &str = "usage: command-oracle <java> [--show N] [--break-self-test]";
 
 #[derive(Debug)]
@@ -132,6 +146,12 @@ const TICK_COMMANDS: &[&str] = &[
 ];
 
 const ITEM_AND_DATA: &[&str] = &[
+    "give @s diamond_sword[enchantments={sharpness:5},!damage]",
+    "give @s stick[max_stack_size=2,custom_data={a:1}] 5",
+    "give @s chest[container_loot={loot_table:\"minecraft:chests/simple_dungeon\"}]",
+    "give @s stick[max_stack_size=2] 201",
+    "give @s stick[max_damage=3]",
+    "item replace entity @s weapon.mainhand with stick[max_stack_size=2] 3",
     "summon item 4 -60 6 {Item:{id:'minecraft:diamond',count:3}}",
     "summon trident 4 -60 6 ;; data get entity @e[type=trident,limit=1] item",
     "summon spectral_arrow 4 -60 6 ;; data get entity @e[type=spectral_arrow,limit=1] item",
@@ -212,6 +232,7 @@ pub fn run(
 ) -> Result<(), String> {
     let options = Options::parse(args)?;
     let output = command
+        .args(ARGUMENT_CASES)
         .output()
         .map_err(|error| format!("cannot run java: {error}"))?;
     if !output.status.success() {
@@ -224,6 +245,7 @@ pub fn run(
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut stats = Stats::default();
+    let mut seen_arguments = Vec::new();
     let mut seen_selectors = Vec::new();
     let mut seen_advancements = Vec::new();
     let (graph, _) = mc_bamboo_game::command::test_commands();
@@ -270,10 +292,44 @@ pub fn run(
                         .push(format!("advancement {input}: java {expected}, rust {ours}"));
                 }
             }
+            Some("argument") => {
+                let input = line_string(&value, "input")?;
+                let expected = line_string(&value, "result")?;
+                let ours = match graph.parse(&input, permission::GAMEMASTERS) {
+                    Ok(_) => "ok".to_owned(),
+                    Err(failure) => {
+                        let cursor = failure
+                            .error
+                            .context_cursor(failure.cursor)
+                            .map_or(-1, |v| v as i32);
+                        let mut message = format!("{cursor}|{}", failure.error.key);
+                        for arg in failure.error.args {
+                            use mc_bamboo_command::ErrorArg;
+                            message.push('|');
+                            message.push_str(&match arg {
+                                ErrorArg::Text(text) => text,
+                                ErrorArg::Int(value) => value.to_string(),
+                                ErrorArg::Float(value) => value.to_string(),
+                                ErrorArg::Bool(value) => value.to_string(),
+                            });
+                        }
+                        message
+                    }
+                };
+                if ours != expected {
+                    stats
+                        .mismatches
+                        .push(format!("{input}: java {expected}, rust {ours}"));
+                }
+                seen_arguments.push(input);
+            }
             Some("command") => return Err("unexpected oracle command line".to_owned()),
             Some("end") => {}
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
+    }
+    if seen_arguments != ARGUMENT_CASES {
+        return Err("missing or unexpected argument cases".into());
     }
     for selector in SELECTORS {
         if !seen_selectors.iter().any(|seen| seen == selector) {
@@ -306,7 +362,33 @@ pub fn run(
         if value["type"] == "case" {
             let input = line_string(&value, "input")?;
             let expected = crate::execute_oracle::effects(&value)?;
-            let ours = crate::execute_oracle::replay_on_large_stack(&input)?;
+            let ours = if input.starts_with("give @s ") {
+                let command = input.clone();
+                let (result, slots) = std::thread::Builder::new()
+                    .stack_size(64 << 20)
+                    .spawn(move || {
+                        let mut slots = Vec::new();
+                        let result = mc_bamboo_game::replay_execute_with_inventory(
+                            &command,
+                            Some(&mut slots),
+                        );
+                        (result, slots)
+                    })
+                    .map_err(|e| e.to_string())?
+                    .join()
+                    .map_err(|_| "inventory replay panicked")?;
+                let expected_slots: Vec<String> =
+                    serde_json::from_value(value["inventory"].clone())
+                        .map_err(|e| e.to_string())?;
+                if slots != expected_slots {
+                    stats.mismatches.push(format!(
+                        "{input}: java slots {expected_slots:?}, rust {slots:?}"
+                    ));
+                }
+                result
+            } else {
+                crate::execute_oracle::replay_on_large_stack(&input)?
+            };
             if expected != ours {
                 stats
                     .mismatches
@@ -323,7 +405,8 @@ pub fn run(
     }
     if stats.mismatches.is_empty() {
         println!(
-            "command-oracle: {} selectors, {} advancement commands, {} tick commands, {} world ticks, {} item and data commands, all matched",
+            "command-oracle: {} argument cases, {} selectors, {} advancement commands, {} tick commands, {} world ticks, {} item and data commands, all matched",
+            seen_arguments.len(),
             stats.selectors,
             stats.advancement_commands,
             tick_commands,

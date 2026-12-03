@@ -466,8 +466,10 @@ impl CommandGraph {
                 permission_level,
             ) {
                 exceptions.push(LocatedError {
+                    cursor: error
+                        .context_cursor(child_reader.cursor())
+                        .unwrap_or(child_reader.cursor()),
                     error,
-                    cursor: child_reader.cursor(),
                 });
                 continue;
             }

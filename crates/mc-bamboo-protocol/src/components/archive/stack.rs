@@ -305,7 +305,10 @@ fn hashes(patch: &ComponentPatch) -> Result<HashedComponents> {
     Ok(HashedComponents { added, removed })
 }
 
-pub(super) fn is_transient(kind: i32) -> bool {
+/// 只在线上传递、没有存档格式的组件类型。
+///
+/// Component types with a stream codec only.
+pub fn is_transient(kind: i32) -> bool {
     matches!(
         kind,
         kinds::CREATIVE_SLOT_LOCK | kinds::ADDITIONAL_TRADE_COST | kinds::MAP_POST_PROCESSING

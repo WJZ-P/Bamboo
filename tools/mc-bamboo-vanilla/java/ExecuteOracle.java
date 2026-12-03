@@ -999,9 +999,10 @@ public final class ExecuteOracle {
         // not leak into the next case.
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
+        boolean inventory = line.startsWith("give @s ");
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
-                line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
-        if (line.contains("item replace") || line.contains("item modify")) {
+                inventory || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
+        if (inventory || line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
             var menu = new net.minecraft.world.inventory.InventoryMenu(player.getInventory(), true, player);
             set(net.minecraft.world.entity.player.Player.class, player, "inventoryMenu", menu);
@@ -1069,8 +1070,20 @@ public final class ExecuteOracle {
                 + ",\"score\":" + score
                 + ",\"ran\":" + ran
                 + ",\"feedback\":" + hash(feedback)
+                + (inventory ? ",\"inventory\":" + inventory(scene) : "")
                 + ",\"effects\":" + effectState(scene)
                 + "}\n");
+    }
+
+    private static String inventory(Scene scene) {
+        var stacks = new ArrayList<String>();
+        var ops = scene.level.registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+        for (int slot = 0; slot < 36; slot++) {
+            var stack = scene.player.getInventory().getItem(slot);
+            stacks.add(quote(stack.isEmpty() ? "" : net.minecraft.world.item.ItemStack.CODEC
+                    .encodeStart(ops, stack).getOrThrow().toString()));
+        }
+        return "[" + String.join(",", stacks) + "]";
     }
 
     /** 玩家 + 两头牛的 `activeEffects`：按实体 ID 和效果 ID 排序后逐字段哈希。 */

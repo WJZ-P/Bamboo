@@ -66,11 +66,19 @@ pub(super) fn float_dyn(value: Result<f32>) -> Result<Dyn> {
 }
 
 pub(super) fn positive_i32(value: i32) -> Result<i32> {
-    write::range_i32(value, 1, i32::MAX)
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err(Error::new(format!("Value must be positive: {value}")))
+    }
 }
 
 pub(super) fn non_negative_i32(value: i32) -> Result<i32> {
-    write::range_i32(value, 0, i32::MAX)
+    if value >= 0 {
+        Ok(value)
+    } else {
+        Err(Error::new(format!("Value must be non-negative: {value}")))
+    }
 }
 
 /// 官方 `ExtraCodecs.floatRange`：`compareTo` 的全序，`-0.0` 小于 `0.0`。

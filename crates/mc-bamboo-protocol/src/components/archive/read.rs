@@ -114,7 +114,7 @@ pub fn long(tag: &Tag) -> Result<i64> {
         Tag::Long(value) => Ok(*value),
         Tag::Float(value) => Ok(*value as i64),
         Tag::Double(value) => Ok(*value as i64),
-        _ => Err(Error::new("expected a number")),
+        _ => Err(Error::new("Not a number")),
     }
 }
 
@@ -137,7 +137,7 @@ pub fn number(tag: &Tag) -> Result<f64> {
         Tag::Long(value) => Ok(*value as f64),
         Tag::Float(value) => Ok(f64::from(*value)),
         Tag::Double(value) => Ok(*value),
-        _ => Err(Error::new("expected a number")),
+        _ => Err(Error::new("Not a number")),
     }
 }
 
@@ -150,7 +150,7 @@ pub fn java_i32(tag: &Tag) -> Result<i32> {
         Tag::Long(value) => Ok(*value as i32),
         Tag::Float(value) => Ok(*value as i32),
         Tag::Double(value) => Ok(*value as i32),
-        _ => Err(Error::new("expected a number")),
+        _ => Err(Error::new("Not a number")),
     }
 }
 

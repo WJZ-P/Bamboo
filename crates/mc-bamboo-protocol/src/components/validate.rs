@@ -4,7 +4,7 @@
 //! 会检查。想把客户端发来的组件转发给其他玩家时，先过一遍这里。
 //!
 //! 和官方一样看的是「物品的默认组件被补丁覆盖之后」的结果，默认组件来自
-//! [`crate::components::defaults`]。收纳袋的总重量没算，见 README 的已知限制。
+//! [`crate::components::defaults`]。
 
 use mc_bamboo_data::registries::data_component_type as kinds;
 
@@ -39,7 +39,7 @@ pub fn validate_components(item: i32, patch: &ComponentPatch) -> Result<(), Deco
         && max_stack_size(item, patch) > 1
     {
         return Err(DecodeError::InvalidComponentValue(
-            "item cannot be both damageable and stackable",
+            "Item cannot be both damageable and stackable",
         ));
     }
 
@@ -47,11 +47,15 @@ pub fn validate_components(item: i32, patch: &ComponentPatch) -> Result<(), Deco
     {
         validate_contained_sizes(slots.iter().flatten())?;
     }
-    // 官方还会查收纳袋的总重量，我们没算，见 README 的已知限制。
     if let Some(ComponentValue::BundleContents(stacks)) =
         defaults::resolve(item, patch, kinds::BUNDLE_CONTENTS)
     {
         validate_contained_sizes(stacks.iter())?;
+        if super::bundle::content_weight(stacks).is_none() {
+            return Err(DecodeError::InvalidComponentValue(
+                "Excessive total bundle weight",
+            ));
+        }
     }
     if let Some(ComponentValue::ChargedProjectiles(stacks)) =
         defaults::resolve(item, patch, kinds::CHARGED_PROJECTILES)

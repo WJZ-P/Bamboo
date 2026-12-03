@@ -93,9 +93,6 @@ public final class CommandOracle {
     }
 
     private static void run(String[] args, PrintStream log) throws Exception {
-        if (args.length != 0) {
-            throw new IllegalArgumentException("unexpected arguments");
-        }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
         SharedConstants.tryDetectVersion();
@@ -126,6 +123,28 @@ public final class CommandOracle {
                     net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER);
             for (String input : ADVANCEMENT_COMMANDS) {
                 emitAdvancement(out, dispatcher, source, input);
+            }
+            var lookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var context = net.minecraft.commands.Commands.createValidationContext(lookup);
+            net.minecraft.server.commands.GiveCommand.register(dispatcher, context);
+            for (String input : args) {
+                var parsed = dispatcher.parse(input, source);
+                var exception = net.minecraft.commands.Commands.getParseException(parsed);
+                String result = "ok";
+                if (exception != null) {
+                    var message = exception.getRawMessage();
+                    if (message instanceof net.minecraft.network.chat.Component component
+                            && component.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tr) {
+                        result = exception.getCursor() + "|" + tr.getKey();
+                        for (Object arg : tr.getArgs()) {
+                            result += "|" + arg;
+                        }
+                    } else {
+                        result = exception.getCursor() + "|" + message.getString();
+                    }
+                }
+                out.write("{\"type\":\"argument\",\"input\":" + quote(input)
+                        + ",\"result\":" + quote(result) + "}\n");
             }
             out.write("{\"type\":\"end\"}\n");
             out.flush();

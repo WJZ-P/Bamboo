@@ -163,7 +163,9 @@ pub fn range_i32(value: i32, min: i32, max: i32) -> Result<i32> {
     if (min..=max).contains(&value) {
         Ok(value)
     } else {
-        Err(Error::new(format!("{value} is not in [{min};{max}]")))
+        Err(Error::new(format!(
+            "Value must be within range [{min};{max}]: {value}"
+        )))
     }
 }
 

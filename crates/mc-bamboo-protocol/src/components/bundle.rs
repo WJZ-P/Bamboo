@@ -171,7 +171,7 @@ fn template_weight(template: &ItemStackTemplate) -> Option<Fraction> {
 }
 
 /// 官方 `computeContentWeight`。算术溢出时和官方 `DataResult.error` 一样算失败。
-fn content_weight(items: &[ItemStackTemplate]) -> Option<Fraction> {
+pub(super) fn content_weight(items: &[ItemStackTemplate]) -> Option<Fraction> {
     let mut total = Fraction::ZERO;
     for item in items {
         let weight = template_weight(item)?;

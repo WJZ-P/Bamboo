@@ -349,10 +349,30 @@ impl BlockPredicateInput {
     }
 }
 
-/// 官方 `ItemParser` 的结果。Bamboo 不支持物品组件，所以只有物品本身。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 物品参数及已按存档格式解码的组件补丁。
+///
+/// An item argument and its decoded component patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemInput {
     pub item: &'static Item,
+    pub(crate) id: i32,
+    pub(crate) template: Option<std::sync::Arc<mc_bamboo_protocol::item::ItemStack>>,
+}
+
+impl ItemInput {
+    /// 用已解析的组件构造指定数量的物品堆。
+    ///
+    /// Create a stack with the parsed components and requested count.
+    pub fn stack(&self, count: i32) -> mc_bamboo_protocol::item::ItemStack {
+        match &self.template {
+            None => mc_bamboo_protocol::item::ItemStack::new(self.id, count),
+            Some(template) => {
+                let mut stack = template.as_ref().clone();
+                stack.count = count;
+                stack
+            }
+        }
+    }
 }
 
 /// 官方 `SlotSourceArgument.Result`：展开后的槽位编号（按顺序、保留重复）和名字。字面量
@@ -701,9 +721,9 @@ impl Value {
         }
     }
 
-    pub fn as_item(&self) -> Option<ItemInput> {
+    pub fn as_item(&self) -> Option<&ItemInput> {
         match self {
-            Self::Item(value) => Some(*value),
+            Self::Item(value) => Some(value),
             _ => None,
         }
     }

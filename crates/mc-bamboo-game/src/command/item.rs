@@ -187,7 +187,7 @@ fn set_command(
     let slots = slot_source(parsed, "slots")?;
     if let Some(item) = parsed.get("item").and_then(Value::as_item) {
         let count = parsed.get("count").and_then(Value::as_integer).unwrap_or(1);
-        let stack = create_item_stack(&item, count)?;
+        let (stack, _) = create_item_stack(item, count)?;
         return set_items(
             region,
             id,
@@ -205,31 +205,37 @@ fn set_command(
     set_items(region, id, &target, slots, distributor, &items, None)
 }
 
-/// `ItemInput.createItemStack(count)`：超过这种物品的堆叠上限报 `arguments.item.overstacked`。
-/// Bamboo 的物品参数不带组件，见 README。
+/// 先检查打好补丁后的堆叠上限，再检查组件能否一起使用。
 ///
-/// `ItemInput.createItemStack(count)`: above the item's stack limit it fails with
-/// `arguments.item.overstacked`. Bamboo's item argument carries no components (README).
-fn create_item_stack(
+/// Check the patched limit before validating the component combination.
+pub(super) fn create_item_stack(
     item: &mc_bamboo_command::ItemInput,
     count: i32,
-) -> Result<ItemStack, CommandFail> {
-    let id = mc_bamboo_data::items::ITEMS
-        .iter()
-        .position(|candidate| candidate.name == item.item.name)
-        .unwrap_or(0) as i32;
-    let stack = ItemStack::new(id, count);
-    let limit = stack.max_stack_size();
+) -> Result<(ItemStack, i32), CommandFail> {
+    let stack = item.stack(count);
+    let patched = !stack.added.is_empty() || !stack.removed.is_empty();
+    let limit = if patched || stack.is_empty() {
+        stack.max_stack_size()
+    } else {
+        item.item.max_stack_size
+    };
     if count > limit {
         return Err(fail_with(
             "arguments.item.overstacked",
-            [
-                Component::text(item.item.name).into(),
-                TranslateArg::from(limit),
-            ],
+            [TranslateArg::from(item.item.name), limit.into()],
         ));
     }
-    Ok(stack)
+    if patched {
+        mc_bamboo_protocol::components::validate::validate_stack(&stack).map_err(|error| {
+            use mc_bamboo_protocol::codec::DecodeError;
+            let reason = match error {
+                DecodeError::InvalidComponentValue(reason) => reason.to_owned(),
+                _ => error.to_string(),
+            };
+            fail_with("arguments.item.malformed", [reason.into()])
+        })?;
+    }
+    Ok((stack, limit))
 }
 
 /// 一个 `ItemAccessor`。

@@ -1156,6 +1156,17 @@ pub use command::dims_replay::replay_dimension_command;
 /// keys. Gated behind the `oracle-samples` feature.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_execute(line: &str) -> [i32; 7] {
+    replay_execute_with_inventory(line, None)
+}
+
+/// 执行同一条命令，可同时读出玩家背包的 36 个槽位。
+///
+/// Replay the command and optionally record all 36 player inventory slots.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_execute_with_inventory(
+    line: &str,
+    inventory_out: Option<&mut Vec<String>>,
+) -> [i32; 7] {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_core::{BlockPos, Vec3};
     use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
@@ -1324,6 +1335,19 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
     } else {
         None
     };
+    if let Some(out) = inventory_out {
+        let inventory = &region.players[&id].inventory;
+        for index in 0..36 {
+            let stack = &inventory.slots[inventory::menu_slot(index)];
+            out.push(if stack.is_empty() {
+                String::new()
+            } else {
+                mc_bamboo_protocol::components::archive::slots::encode_item(stack)
+                    .expect("valid inventory stack")
+                    .to_snbt()
+            });
+        }
+    }
     let stone =
         |pos: BlockPos| i32::from(region.chunks.block(pos) == Some(mc_bamboo_data::blocks::STONE));
     let cow_pos =
