@@ -85,7 +85,7 @@ final class DimensionCommandCases {
                 ExecuteOracle.allocate(ExecuteOracle.FakeChunkCache.class);
         level.blocks = new Long2ObjectOpenHashMap<>();
         level.blockEntities = new Long2ObjectOpenHashMap<>();
-        level.tracked = new ArrayList<>();
+        level.initEntities(new ArrayList<>());
         level.nextId = 1;
         ExecuteOracle.set(Level.class, level, "dimensionTypeRegistration", type);
         ExecuteOracle.set(Level.class, level, "dimension", key);
@@ -136,7 +136,7 @@ final class DimensionCommandCases {
         Cow cow = new Cow(EntityTypes.COW, nether);
         cow.setId((1 << 24) + 2);
         cow.setPos(2.5, 64.0, 2.5);
-        nether.tracked.add(cow);
+        nether.addFreshEntity(cow);
         List<Entity> overworldCows = new ArrayList<>();
         for (Entity entity : scene.tracked) {
             if (entity instanceof Cow) {

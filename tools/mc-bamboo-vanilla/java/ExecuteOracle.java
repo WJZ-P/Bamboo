@@ -1230,20 +1230,7 @@ public final class ExecuteOracle {
             fake.blockEntities = new Long2ObjectOpenHashMap<>();
             fake.itemPackets = new StringBuilder();
             fake.slotEvents = new StringBuilder();
-            fake.tracked = tracked;
-            // 命令按实体管理器的真实 UUID 索引预检，再逐个加入载具和乘客。
-            // The command checks the actual UUID index before inserting each tree member.
-            var callbacks = new net.minecraft.world.level.entity.LevelCallback<Entity>() {
-                public void onCreated(Entity entity) { tracked.add(entity); }
-                public void onDestroyed(Entity entity) { tracked.remove(entity); }
-                public void onTickingStart(Entity entity) {}
-                public void onTickingEnd(Entity entity) {}
-                public void onTrackingStart(Entity entity) {}
-                public void onTrackingEnd(Entity entity) {}
-                public void onSectionChange(Entity entity) {}
-            };
-            set(ServerLevel.class, level, "entityManager",
-                    new net.minecraft.world.level.entity.PersistentEntitySectionManager<>(Entity.class, callbacks, null));
+            fake.initEntities(tracked);
             fake.nextId = 1;
             set(Level.class, level, "dimensionTypeRegistration", official.overworld);
             set(Level.class, level, "dimension", Level.OVERWORLD);
@@ -1721,6 +1708,23 @@ public final class ExecuteOracle {
         // Unsafe 分配的实例不跑字段初始化器，第一次用到时再建。
         // Unsafe-allocated instances skip field initializers; build on first use.
         LevelData fixedLevelData;
+
+        void initEntities(List<Entity> entities) {
+            tracked = entities;
+            // 命令按实体管理器的真实 UUID 索引预检，再逐个加入载具和乘客。
+            // The command checks the actual UUID index before inserting each tree member.
+            var callbacks = new net.minecraft.world.level.entity.LevelCallback<Entity>() {
+                public void onCreated(Entity entity) { tracked.add(entity); }
+                public void onDestroyed(Entity entity) { tracked.remove(entity); }
+                public void onTickingStart(Entity entity) {}
+                public void onTickingEnd(Entity entity) {}
+                public void onTrackingStart(Entity entity) {}
+                public void onTrackingEnd(Entity entity) {}
+                public void onSectionChange(Entity entity) {}
+            };
+            set(ServerLevel.class, this, "entityManager",
+                    new net.minecraft.world.level.entity.PersistentEntitySectionManager<>(Entity.class, callbacks, null));
+        }
 
         FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
