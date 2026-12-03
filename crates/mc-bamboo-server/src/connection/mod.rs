@@ -96,8 +96,6 @@ enum ConnectionError {
     UnexpectedPacket,
     #[error("invalid forwarded player data: {0}")]
     InvalidForwarding(String),
-    #[error("client does not know the official data packs")]
-    UnknownDataPacks,
     #[error("client did not answer the keep-alive")]
     KeepAliveTimeout,
     #[error("writing to the client took too long")]

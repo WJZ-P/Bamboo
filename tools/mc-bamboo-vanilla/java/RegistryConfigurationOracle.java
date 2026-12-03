@@ -57,23 +57,25 @@ class RegistryConfigurationOracle {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length < 4 || !(args[0].equals("record") || args[0].equals("check"))) {
-            throw new IllegalArgumentException("expected record|check DATAPACKS FRAME_DIR PACK_ID...");
+        boolean export = args.length == 2 && args[0].equals("export-core");
+        if (!export && (args.length < 4 || !(args[0].equals("record") || args[0].equals("check")))) {
+            throw new IllegalArgumentException("expected export-core OUTPUT_DIR or record|check DATAPACKS FRAME_DIR PACK_ID...");
         }
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        var repository = ServerPacksSource.createPackRepository(
+        var repository = export ? ServerPacksSource.createVanillaTrustedRepository()
+                : ServerPacksSource.createPackRepository(
                 Path.of(args[1]), new DirectoryValidator(path -> false));
-        var selection = Arrays.asList(args).subList(3, args.length);
+        var selection = export ? List.of("vanilla") : Arrays.asList(args).subList(3, args.length);
         repository.reload();
         var disabled = repository.getAvailableIds().stream().filter(id -> !selection.contains(id)).toList();
         var settings = new WorldDataConfiguration(new DataPackConfig(selection, disabled), FeatureFlags.DEFAULT_FLAGS);
         var packs = new WorldLoader.PackConfig(repository, settings, false, false);
         var config = new WorldLoader.InitConfig(packs, Commands.CommandSelection.DEDICATED,
                 LevelBasedPermissionSet.GAMEMASTER);
-        var directory = Path.of(args[2]);
+        var directory = Path.of(args[export ? 1 : 2]);
         boolean record = args[0].equals("record");
-        if (record) {
+        if (record || export) {
             Files.createDirectories(directory);
         }
         try (Loaded loaded = WorldLoader.load(config, context -> {
@@ -97,7 +99,16 @@ class RegistryConfigurationOracle {
             for (boolean exact : List.of(true, false)) {
                 var file = directory.resolve(exact ? "confirmed.frames" : "unconfirmed.frames");
                 var expected = new ByteArrayOutputStream();
-                task.handleResponse(exact ? known : List.of(), packet -> write(expected, packet));
+                task.handleResponse(exact ? known : List.of(), packet -> {
+                    if (!export || packet instanceof ClientboundRegistryDataPacket) {
+                        write(expected, packet);
+                    }
+                });
+                if (export) {
+                    var name = exact ? "registry_confirmed.bin" : "registry_full.bin";
+                    Files.write(directory.resolve(name), expected.toByteArray());
+                    continue;
+                }
                 byte[] bytes = expected.toByteArray();
                 if (record) {
                     Files.write(file, bytes);

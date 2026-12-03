@@ -36,17 +36,6 @@ async fn wait_until_empty(server: &TestServer) {
     .expect("player stayed in the player list");
 }
 
-/// 读取 Configuration 状态的断开原因。原因是 NBT 字符串：类型、两字节长度、内容。
-fn disconnect_reason(payload: &[u8]) -> String {
-    let mut reader = Reader::new(payload);
-    reader.varint().unwrap();
-    assert_eq!(reader.u8(), Ok(8), "reason should be an NBT string");
-    let len = usize::from(reader.u16().unwrap());
-    let text = reader.rest();
-    assert_eq!(text.len(), len);
-    String::from_utf8(text.to_vec()).unwrap()
-}
-
 #[tokio::test]
 async fn login_reports_the_configured_simulation_distance_independently() {
     for (simulation_distance, port) in [(3, 34287), (10, 34288)] {
@@ -695,7 +684,7 @@ async fn transfer_checks_protocol_after_checking_acceptance() {
 }
 
 #[tokio::test]
-async fn client_without_the_official_packs_is_refused() {
+async fn client_without_the_official_packs_receives_all_definitions() {
     let server = TestServer::start(small_world()).await;
     let mut client = server.connect().await;
     client.send(&handshake(LOGIN_INTENT)).await;
@@ -712,11 +701,35 @@ async fn client_without_the_official_packs_is_refused() {
     write_varint(&mut no_packs, 0);
     client.send(&frame(&no_packs)).await;
 
-    let disconnect = client
-        .read_until(configuration::clientbound::DISCONNECT)
-        .await;
-    assert!(disconnect_reason(&disconnect).contains("官方数据"));
-    wait_until_empty(&server).await;
+    let mut entries = 0;
+    for registry in mc_bamboo_data::registries::SYNCED_REGISTRIES {
+        let payload = client.read_frame().await;
+        let mut body = mc_bamboo_protocol::components::cursor::Cursor::new(&payload);
+        assert_eq!(body.varint(), Ok(configuration::clientbound::REGISTRY_DATA));
+        assert_eq!(body.identifier().unwrap(), registry.name);
+        assert_eq!(body.varint(), Ok(registry.entries.len() as i32));
+        for &name in registry.entries {
+            assert_eq!(body.identifier().unwrap(), name);
+            assert_eq!(body.bool(), Ok(true));
+            body.nbt_tag().unwrap();
+            entries += 1;
+        }
+        body.finish().unwrap();
+    }
+    assert_eq!(entries, 432);
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        configuration::clientbound::UPDATE_TAGS
+    );
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        configuration::clientbound::FINISH_CONFIGURATION
+    );
+    client.finish_configuration().await;
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        play::clientbound::LOGIN
+    );
 }
 
 #[tokio::test]

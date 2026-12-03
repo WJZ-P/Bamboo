@@ -734,6 +734,7 @@ fn generate(server_jar: &str, java: &str) -> Result<(), String> {
     let output_dir = root.join(OUTPUT_DIR);
     fs::create_dir_all(&output_dir).map_err(|error| format!("无法创建输出目录：{error}"))?;
     generate::write_all(&data, &output_dir)?;
+    export_core_registries(java, &output_dir)?;
     structure_templates::export(&work_dir, &output_dir)?;
     jungle_temple_ops::export(java, &work_dir, &root)?;
 
@@ -753,6 +754,7 @@ fn extract(java: &str) -> Result<(), String> {
     let output_dir = root.join(OUTPUT_DIR);
     fs::create_dir_all(&output_dir).map_err(|error| format!("无法创建输出目录：{error}"))?;
     generate::write_all(&data, &output_dir)?;
+    export_core_registries(java, &output_dir)?;
     structure_templates::export(&work_dir, &output_dir)?;
     jungle_temple_ops::export(java, &work_dir, &root)?;
 
@@ -1516,8 +1518,23 @@ fn end_gateway_oracle_cli(_java: &str, _options: &[&str]) -> Result<(), String> 
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 
+fn export_core_registries(java: &str, output_dir: &Path) -> Result<(), String> {
+    let status = official_program(
+        java,
+        "tools/mc-bamboo-vanilla/java/RegistryConfigurationOracle.java",
+    )?
+    .arg("export-core")
+    .arg(output_dir)
+    .status()
+    .map_err(|err| err.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("core registry export failed: {status}"))
+    }
+}
+
 /// 用官方解压出来的 jar 当 classpath，运行一个单文件 Java 程序。
-#[cfg(feature = "oracle")]
 fn official_program(java: &str, source: &str) -> Result<Command, String> {
     let root = workspace_root();
     let work_dir = root.join(WORK_DIR);

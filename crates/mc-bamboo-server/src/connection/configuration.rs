@@ -3,9 +3,8 @@
 //! The configuration state: sync registries and tags before entering the world, and
 //! push the server resource pack.
 
-use mc_bamboo_data::registries::KNOWN_PACKS;
+use mc_bamboo_data::{registries::KNOWN_PACKS, world_registries};
 use mc_bamboo_protocol::{
-    GAME_VERSION,
     frame::append_frame,
     packet::{
         configuration::{
@@ -100,17 +99,12 @@ pub(super) async fn serve(
                 return Err(ConnectionError::UnexpectedPacket);
             }
             ConfigurationRequest::SelectKnownPacks(packs) => {
-                // 我们只发送条目名，内容要靠客户端本地的官方数据。
-                if !knows_official_packs(&packs) {
-                    refuse(connection).await?;
-                    return Err(ConnectionError::UnknownDataPacks);
-                }
-                // 配了资源包时这一批以资源包推送结尾，否则以结束配置结尾。
-                // With a pack configured this batch ends in the push, otherwise in the
-                // finish notice.
-                connection
-                    .write(&shared.responses.configuration_data)
-                    .await?;
+                let registries = if knows_official_packs(&packs) {
+                    world_registries::CORE_CONFIRMED
+                } else {
+                    world_registries::CORE_FULL
+                };
+                connection.write(registries).await?;
                 if let Some(ready) = shared.configuration_ready.get() {
                     ready.cancelled().await;
                 }
@@ -197,21 +191,17 @@ fn knows_official_packs(packs: &[(&str, &str, &str)]) -> bool {
         })
 }
 
-async fn refuse(connection: &mut Connection) -> Result<(), ConnectionError> {
-    let reason = Component::text(format!("客户端缺少 Minecraft {GAME_VERSION} 的官方数据"));
-    let mut frame = Vec::new();
-    append_frame(&mut frame, &ConfigurationDisconnect { reason: &reason })?;
-    connection.write(&frame).await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn accepts_exactly_the_official_packs() {
-        assert!(knows_official_packs(&[("minecraft", "core", GAME_VERSION)]));
+        assert!(knows_official_packs(&[(
+            "minecraft",
+            "core",
+            mc_bamboo_protocol::GAME_VERSION
+        )]));
 
         assert!(!knows_official_packs(&[]));
         assert!(!knows_official_packs(&[("minecraft", "core", "1.0")]));

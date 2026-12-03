@@ -29,8 +29,8 @@ use mc_bamboo_protocol::{
     frame::{FrameError, append_frame},
     packet::{
         configuration::{
-            Brand, FinishConfiguration, RegistryData, ResourcePackPush, SelectKnownPacks,
-            ServerLink, ServerLinks, UpdateEnabledFeatures,
+            Brand, FinishConfiguration, ResourcePackPush, SelectKnownPacks, ServerLink,
+            ServerLinks, UpdateEnabledFeatures,
         },
         status::StatusResponse,
     },
@@ -75,9 +75,6 @@ const WORLD_STOP_TIMEOUT: Duration = Duration::from_millis(200);
 pub(crate) struct PreEncodedResponses {
     /// 配置阶段开头的几个包。
     pub(crate) configuration_start: Vec<u8>,
-    /// 配置标签之前的注册表帧。
-    /// Registry frames preceding the world's configuration tags.
-    pub(crate) configuration_data: Vec<u8>,
     /// 世界标签之后发送的资源包推送或结束配置通知。
     /// Resource pack push or finish notice following the world's tags.
     pub(crate) after_tags: Vec<u8>,
@@ -126,10 +123,6 @@ impl PreEncodedResponses {
             },
         )?;
 
-        let mut configuration_data = Vec::new();
-        for registry in registries::SYNCED_REGISTRIES {
-            append_frame(&mut configuration_data, &RegistryData { registry })?;
-        }
         let mut finish_configuration = Vec::new();
         append_frame(&mut finish_configuration, &FinishConfiguration)?;
         let mut after_tags = Vec::new();
@@ -149,7 +142,6 @@ impl PreEncodedResponses {
 
         Ok(Self {
             configuration_start,
-            configuration_data,
             after_tags,
             finish_configuration,
         })
