@@ -261,6 +261,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             uid: 0,
             kind,
             position: pos,
+            known_speed: Default::default(),
             delta: Vec3::default(),
             on_ground: false,
             yaw: 0.0,

@@ -124,6 +124,7 @@ fn tnt_dirt(decay: bool) -> i32 {
                 uid: 99,
                 kind: KindPublic::Tnt { fuse: 0 },
                 position: center,
+                known_speed: Default::default(),
                 delta: Vec3::default(),
                 on_ground: false,
                 yaw: 0.0,

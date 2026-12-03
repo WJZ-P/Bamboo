@@ -122,7 +122,13 @@ pub(super) fn target_goals() -> GoalSelector {
                 light_gate: false,
             },
         ),
-        wrap(4, Goal::Unavailable("ResetUniversalAngerTargetGoal")),
+        wrap(
+            4,
+            Goal::ResetUniversalAnger {
+                last: 0,
+                alert_others: false,
+            },
+        ),
     ])
 }
 
@@ -212,6 +218,11 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     }
 }
 
+pub(super) fn refresh_anger(me: &mut Entity, mob: &mut Mob, now: i64) {
+    stop_being_angry(me, mob);
+    mob.enderman.anger_end_time = now + i64::from(400 + me.random.next_int_bounded(381));
+}
+
 fn stop_being_angry(me: &mut Entity, mob: &mut Mob) {
     mob.enderman.angry_at = None;
     mob.enderman.anger_end_time = -1;
@@ -281,6 +292,10 @@ impl GazeGoal {
     fn anger_inducing(me: &Entity, mob: &Mob, player: PlayerView, view: &dyn BlockView) -> bool {
         is_staring(me, mob, player, view)
             || (player.uuid.is_some() && player.uuid == mob.enderman.angry_at)
+            || (mob.enderman.angry_at.is_none()
+                && mob.enderman.anger_end_time > 0
+                && mob.enderman.anger_end_time > view.game_time()
+                && view.block_game_rules().universal_anger)
     }
 
     pub(super) fn can_use(&mut self, me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> bool {

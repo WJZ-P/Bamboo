@@ -239,7 +239,7 @@ fn follow_mommy(me: &Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         let state = state(mob);
         (state.bred, state.eating)
     };
-    if !bred || !mob.is_baby() || eating {
+    if !bred || !mob.is_baby() || eating || state(mob).caravan.head.is_some() {
         return;
     }
     let area = me.bounding_box().inflate(16.0, 16.0, 16.0);

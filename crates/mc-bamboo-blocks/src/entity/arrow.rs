@@ -981,7 +981,7 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
 /// checking for a block between the outside contact and the box center; the
 /// result is the inflated box's outside contact. `AbstractArrow.findHitEntities`
 /// uses this path.
-fn clip_entity_with_margin(
+pub(super) fn clip_entity_with_margin(
     view: &dyn BlockView,
     bb: Aabb,
     from: Vec3,

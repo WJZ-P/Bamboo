@@ -812,7 +812,10 @@ pub fn rotate_if_necessary(current: f32, target: f32, max: f32) -> f32 {
 
 /// `Mth.positiveCeilDiv`：`-Math.floorDiv(-a, b)`。
 pub const fn positive_ceil_div(value: i32, divisor: i32) -> i32 {
-    -(-value).div_euclid(divisor)
+    let dividend = value.wrapping_neg();
+    let quotient = dividend.wrapping_div(divisor);
+    let round_down = (dividend ^ divisor) < 0 && dividend.wrapping_rem(divisor) != 0;
+    quotient.wrapping_sub(round_down as i32).wrapping_neg()
 }
 
 /// `Mth.floor(float)`：先转成 `double` 再向下取整。
@@ -848,6 +851,9 @@ mod tests {
         assert_eq!(positive_ceil_div(120, 2), 60);
         assert_eq!(positive_ceil_div(79, 2), 40);
         assert_eq!(positive_ceil_div(0, 2), 0);
+        assert_eq!(positive_ceil_div(i32::MIN, 2), 1_073_741_824);
+        assert_eq!(positive_ceil_div(i32::MIN, -1), i32::MIN);
+        assert_eq!(positive_ceil_div(-3, -2), 2);
     }
 
     /// 官方 `Mth.SIN` 全部 65536 个数的位模式依次做 FNV-1a 的结果。

@@ -36,6 +36,24 @@ use crate::{
     shape::{self, CollisionContext},
 };
 
+/// 同时限制俯仰和朝向的每刻转角。 / Limit both pitch and yaw as in `Mob.lookAt`.
+pub(super) fn look_at(
+    me: &mut Entity,
+    mob: &mut Mob,
+    target: super::goals::CombatTarget,
+    degrees_per_tick: f32,
+) {
+    let dx = target.position.x - me.position.x;
+    let dz = target.position.z - me.position.z;
+    let dy = target.eye_y() - eye_y(me, mob);
+    let horizontal = (dx * dx + dz * dz).sqrt();
+    let degrees = |radians: f64| radians * f64::from(180.0_f32 / std::f32::consts::PI);
+    let yaw = degrees(mth::atan2(dz, dx)) as f32 - 90.0;
+    let pitch = -degrees(mth::atan2(dy, horizontal)) as f32;
+    mob.x_rot = control::rotate_towards(mob.x_rot, pitch, degrees_per_tick);
+    me.y_rot = control::rotate_towards(me.y_rot, yaw, degrees_per_tick);
+}
+
 /// 生物的一刻，`Entity.tick` 交到这里。`kind` 在这期间被换成一个占位。
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
     let mut kind = std::mem::replace(
@@ -190,6 +208,9 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // `WanderingTrader` 的 `UseItemGoal` 走同一条 `updatingUsingItem()`。
     if mob.mob_type == super::MobType::WanderingTrader && !me.removed {
         super::wandering_trader::use_tick(me, mob);
+    }
+    if mob.spear_charge.is_some() && !me.removed {
+        super::spear::use_tick(me, mob, ctx);
     }
     detect_equipment_updates(me, mob, ctx);
     // `LivingEntity.tick`：睡在床上但床没了时立刻起床。
@@ -4882,6 +4903,7 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
             victim: mob.mob_type.entity_type(),
             victim_uuid: mob.uuid,
             killing_blow: killing_blow(source),
+            victim_position: me.position,
             victim_head: (!head.is_empty()).then(|| head.clone()),
         },
         me,
