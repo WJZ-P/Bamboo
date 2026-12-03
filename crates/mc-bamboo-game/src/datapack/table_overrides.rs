@@ -16,7 +16,13 @@ use tracing::error;
 /// Read the winner for every name in the directory. Log invalid JSON and propagate IO errors.
 fn read(resources: &ResourceManager, directory: &str) -> std::io::Result<HashMap<String, String>> {
     let mut out = HashMap::new();
+    if resources.unchanged(directory, ".json", false) {
+        return Ok(out);
+    }
     for resource in resources.list(directory, ".json") {
+        if resource.is_builtin() {
+            continue;
+        }
         let id = resource.id(directory, ".json");
         let text = String::from_utf8(resource.read()?)
             .map_err(|failure| failure.to_string())

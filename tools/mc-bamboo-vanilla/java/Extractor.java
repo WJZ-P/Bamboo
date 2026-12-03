@@ -320,6 +320,8 @@ public final class Extractor {
             root.add("tagSources", dataFiles(resources, "tags"));
             root.add("villagerFacts", villagerFacts(layers.compositeAccess()));
             root.add("advancements", dataFiles(resources, "advancement"));
+            root.add("itemModifiers", dataFiles(resources, "item_modifier"));
+            root.add("slotSources", dataFiles(resources, "slot_source"));
             root.add("lootTables", dataFiles(resources, "loot_table"));
             root.add("lootPredicates", dataFiles(resources, "predicate"));
             root.add("contextIntProviders", dataFiles(resources, "context_int_provider"));
