@@ -151,6 +151,7 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "entity-broadcast-range-percentage",
     "simulation-distance",
     "log-ips",
     "accepts-transfers",
@@ -182,6 +183,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "entity-broadcast-range-percentage",
     "simulation-distance",
     "log-ips",
     "accepts-transfers",
@@ -1219,6 +1221,10 @@ pub struct OfficialConfig {
     ///
     /// `op-permission-level`: the level granted by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 实体跟踪距离的百分比。
+    ///
+    /// Percentage of the entity tracking range.
+    pub entity_broadcast_range_percentage: i32,
     /// 登录包和玩家模拟票的距离（区块）。
     ///
     /// Distance in chunks for the login packet and player simulation tickets.
@@ -1320,6 +1326,7 @@ impl Default for OfficialConfig {
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
+            entity_broadcast_range_percentage: 100,
             simulation_distance: 10,
             enable_status: parse_bool(get("enable-status")),
             log_ips: parse_bool(get("log-ips")),
@@ -1384,6 +1391,9 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "entity-broadcast-range-percentage" => {
+                    self.entity_broadcast_range_percentage.to_string()
+                }
                 "simulation-distance" => self.simulation_distance.to_string(),
                 "log-ips" => self.log_ips.to_string(),
                 "accepts-transfers" => self.accepts_transfers.to_string(),
@@ -1471,6 +1481,11 @@ impl OfficialConfig {
                     config.op_permission_level = parse_permission_level(&value, file);
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "entity-broadcast-range-percentage" => {
+                    config.entity_broadcast_range_percentage =
+                        parse_i32(&value, "entity-broadcast-range-percentage", file, 100)
+                            .clamp(10, 1000)
+                }
                 "simulation-distance" => {
                     config.simulation_distance = parse_i32(&value, "simulation-distance", file, 10)
                 }
@@ -1529,6 +1544,7 @@ impl OfficialConfig {
             pause_when_empty_seconds: self.pause_when_empty_seconds,
             enforce_whitelist: self.enforce_whitelist,
             op_permission_level: self.op_permission_level,
+            entity_broadcast_range_percentage: self.entity_broadcast_range_percentage,
             simulation_distance: self.simulation_distance,
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
             command_spam_threshold_seconds: self.command_spam_threshold_seconds,
@@ -2246,7 +2262,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 30);
+        assert_eq!(defaults.official.passthrough.len(), 29);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2495,7 +2511,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 30);
+        assert_eq!(loaded.unsupported_keys().len(), 29);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
