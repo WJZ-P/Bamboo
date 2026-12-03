@@ -304,7 +304,7 @@ impl SummonTree {
 
     /// 按根优先的顺序把整棵树加入世界。
     /// Insert the tree into the world in root-first order.
-    pub fn add(self, world: &mut World) -> EntityUid {
+    pub fn add_to_world(self, world: &mut World) -> EntityUid {
         for (entity, fresh) in self.members {
             if fresh && !entity.removed {
                 world.add_prepared_entity(entity);

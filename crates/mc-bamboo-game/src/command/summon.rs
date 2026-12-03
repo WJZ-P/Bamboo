@@ -141,7 +141,7 @@ fn create(
     });
     let (mut level, ticks) = region.block_level();
     let mut world = World::new(&mut level, ticks);
-    let uid = tree.add(&mut world);
+    let uid = tree.add_to_world(&mut world);
     let effects = world.into_effects();
     interaction::send_effects(region, Some(id), &effects);
     Ok(uid)
