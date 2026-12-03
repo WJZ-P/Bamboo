@@ -93,6 +93,7 @@ impl GroundItem {
             roll_velocity,
             target: None,
             item_destroy_pending: false,
+            invulnerable_time: 0,
         }
     }
 
@@ -548,6 +549,20 @@ impl Entity {
         }
     }
 
+    /// `Entity.thunderHit`（`ItemEntity` 不覆写）：着火刻数加一，正好变成 0 时点着 8 秒，
+    /// 再受 5 点闪电伤害（血量 5，挨一下就碎，除非还在临时无敌里）。
+    ///
+    /// `Entity.thunderHit` (not overridden by `ItemEntity`): one more fire tick,
+    /// eight seconds of fire when that lands on 0, then 5 lightning damage (an
+    /// item has 5 health, so it breaks unless temporarily invulnerable).
+    pub(crate) fn thunder_hit_item(&mut self) {
+        self.remaining_fire_ticks = self.remaining_fire_ticks.wrapping_add(1);
+        if self.remaining_fire_ticks == 0 {
+            self.ignite_for_seconds(8.0);
+        }
+        self.hurt_item(DamageKind::LightningBolt, 5.0);
+    }
+
     /// `BaseFireBlock.fireIgnite`。物品不是 `ServerPlayer`，不会额外取 `level.random`。
     ///
     /// `BaseFireBlock.fireIgnite`. An item is not a `ServerPlayer`, so this draws no `level.random`.
@@ -594,7 +609,7 @@ impl Entity {
         let Some(item) = self.ground() else {
             return false;
         };
-        if !can_be_hurt_by(&item.stack, kind) {
+        if item.invulnerable_time > 0 || !can_be_hurt_by(&item.stack, kind) {
             return false;
         }
         let health = item.health;
@@ -699,6 +714,7 @@ enum DamageKind {
     OnFire,
     Lava,
     Cactus,
+    LightningBolt,
     Explosion,
 }
 
@@ -708,6 +724,7 @@ impl DamageKind {
             Self::InFire => "minecraft:in_fire",
             Self::OnFire => "minecraft:on_fire",
             Self::Lava => "minecraft:lava",
+            Self::LightningBolt => "minecraft:lightning_bolt",
             Self::Cactus => "minecraft:cactus",
             Self::Explosion => "minecraft:explosion",
         }

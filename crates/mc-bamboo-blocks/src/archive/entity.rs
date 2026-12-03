@@ -184,6 +184,17 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     ) || base.is_some_and(|base| base.invulnerable);
     put(&mut out, "Invulnerable", Tag::Byte(i8::from(invulnerable)));
     put(&mut out, "PortalCooldown", Tag::Int(state.portal_cooldown));
+    // `invulnerable_time` 只在大于 0 时写；非生物实体里只有地上的物品记了它。
+    // `invulnerable_time` only when positive; among non-mobs only ground items keep it.
+    if let crate::entity::KindState::Item(item) = &state.kind
+        && item.invulnerable_time > 0
+    {
+        put(
+            &mut out,
+            "invulnerable_time",
+            Tag::Int(item.invulnerable_time),
+        );
+    }
     let uuid = match &public.kind {
         crate::entity::KindPublic::Arrow(arrow) => uuid_tag(&arrow.uuid),
         crate::entity::KindPublic::LlamaSpit(spit) => uuid_tag(&spit.uuid),
@@ -896,6 +907,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         _ => None,
                     },
                     item_destroy_pending: false,
+                    invulnerable_time: tag::int_or(tag, "invulnerable_time", 0),
                 })
             }
             "minecraft:lightning_bolt" => EntityKind::LightningBolt(Box::default()),

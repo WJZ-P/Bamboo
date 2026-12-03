@@ -398,6 +398,7 @@ fn three_entity_kinds_round_trip() {
             roll_velocity: false,
             target: Some([7u8; 16]),
             item_destroy_pending: false,
+            invulnerable_time: 0,
         }),
         EntityKind::OminousItemSpawner(Box::new(
             crate::entity::ominous_item_spawner::OminousItemSpawner {
