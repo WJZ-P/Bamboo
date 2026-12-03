@@ -1962,13 +1962,13 @@ pub trait Level: LevelSideState + LevelEntities {
         !self.dimension_has_fixed_time() && self.sky_darken() >= 4
     }
 
-    /// 精确驱动当场落地生物对玩家的一次伤害，官方 `Mob.doHurtTarget` 里的
-    /// `target.hurtServer(...)`。返回真实的 `wasHurt` 和死亡掉落；`None` 表示这一层
-    /// 不能当场落地，调用方改成延后的 [`Effect::HurtPlayer`]。`attacker` 是打人的生物
-    /// 这一刻的公开数据：它正在 tick，不在实体表里，死亡消息要靠它拿名字。
+    /// 精确驱动处理生物打玩家。普通命中直接返回结果，睡眠命中把床位交给世界，
+    /// 以便解除占用并从下床处继续结算。没有玩家借用时返回 `None`，由效果阶段执行。
+    /// `attacker` 是正在 tick 的生物，死亡消息读取它的名字。
     ///
-    /// Applies a mob's hit on a player at once in the precise driver. `None` means
-    /// this level cannot, and the caller falls back to a deferred effect.
+    /// Resolve an ordinary mob hit immediately. For a sleeper, return the bed so the world
+    /// can vacate it before resuming damage. Without player access, defer the hit as an effect.
+    /// The current attacker supplies the name for the death message while outside the entity table.
     fn hurt_player_now(
         &mut self,
         _target: crate::entity::EntityUid,

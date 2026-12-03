@@ -175,10 +175,10 @@ pub(crate) struct HurtParts<'a> {
     /// When the region is split, this borrows the queued advancement events.
     pub pending_triggers: Option<&'a mut Vec<crate::advancement_triggers::PendingEvent>>,
     /// 这一下被盾牌挡下、要交还给攻击者 `blockedByItem` 的事实（劫掠兽）。
-    /// 受伤链路写，[`hurt_player_by_mob`] 读走。
+    /// 格挡判定写入，由结算结果带回给攻击者。
     ///
     /// What the attacker's `blockedByItem` (a ravager) needs when the shield stopped
-    /// this blow; written by the hurt path and taken by [`hurt_player_by_mob`].
+    /// this blow, carried back to the attacker in the settlement result.
     pub item_blocked: Option<mc_bamboo_blocks::ItemBlocked>,
     /// 寄生效果这一下要生的蠹虫：受伤链路写，调用方在死亡掉落之后拿走落地
     /// （[`crate::player_trial_effects::spawn_silverfish`]）。
