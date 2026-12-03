@@ -42,11 +42,38 @@ pub(crate) const PERMISSION: u8 = permission::OWNERS;
 /// official console source has `entity == null`.
 pub(crate) const SOURCE: PlayerId = PlayerId(i32::MIN);
 
+/// 远程控制台使用独立来源，以便回送反馈和识别广播者。
+///
+/// A separate source for remote console feedback and broadcasts.
+pub(crate) const RCON: PlayerId = PlayerId(i32::MIN + 2);
+
+thread_local! {
+    static OUTPUT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+pub(crate) fn name(id: PlayerId) -> &'static str {
+    if id == RCON { "Rcon" } else { NAME }
+}
+
+pub(crate) fn capture(content: &mc_bamboo_protocol::text::Component) {
+    OUTPUT.with_borrow_mut(|out| super::rcon_text::append(content.tag(), out));
+}
+
+pub(crate) fn on_rcon_command_in(
+    global: &mut Global,
+    world: &mut CommandWorld<'_>,
+    line: &str,
+) -> String {
+    OUTPUT.with_borrow_mut(String::clear);
+    run_console(global, world, RCON, line);
+    OUTPUT.take()
+}
+
 /// 这个来源是不是服务器控制台。
 ///
 /// Whether a source is the server console.
 pub(crate) fn is_console(id: PlayerId) -> bool {
-    id == SOURCE
+    id == SOURCE || id == RCON
 }
 
 /// 官方 `DedicatedServer.handleConsoleInputs` → `Commands.performPrefixedCommand`：
@@ -70,6 +97,10 @@ pub(crate) fn on_console_command(global: &mut Global, region: &mut Region, line:
 ///
 /// Like [`on_console_command`], on the dimensions the master lent.
 pub(crate) fn on_console_command_in(global: &mut Global, world: &mut CommandWorld<'_>, line: &str) {
+    run_console(global, world, SOURCE, line);
+}
+
+fn run_console(global: &mut Global, world: &mut CommandWorld<'_>, source: PlayerId, line: &str) {
     // 控制台命令在主控执行：写给玩家的帧经岛的出站信箱（见 `global_port::apply`）。借了
     // 几个维度时不开信箱：合池要在几份之间搬玩家，信箱开着搬不了；这时岛都停放着，直接写
     // 和信箱交付的先后、时点一样。
@@ -82,7 +113,7 @@ pub(crate) fn on_console_command_in(global: &mut Global, world: &mut CommandWorl
     if !several {
         world.links.open_mailbox();
     }
-    run_prefixed(&mut GlobalPort::Direct(global), world, SOURCE, line);
+    run_prefixed(&mut GlobalPort::Direct(global), world, source, line);
     if !several {
         world.links.deliver_mailbox();
     }
@@ -181,6 +212,26 @@ mod tests {
         on_console_command(&mut global, &mut region, "stop");
         region.links.flush();
         assert!(broadcasted(&sink));
+    }
+
+    #[test]
+    fn remote_feedback_uses_the_remote_broadcast_setting() {
+        for broadcast in [false, true] {
+            let (mut global, mut region, sink) = world_with_op();
+            region.global.properties.broadcast_rcon_to_ops = broadcast;
+            region.broadcast_console_to_ops = !broadcast;
+            let out =
+                on_rcon_command_in(&mut global, &mut CommandWorld::single(&mut region), "stop");
+            assert_eq!(out, "Stopping the server");
+            assert!(global.admin.stop_requested);
+            region.links.flush();
+            let bytes = sink.0.lock().unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert_eq!(
+                text.contains("chat.type.admin") && text.contains("Rcon"),
+                broadcast
+            );
+        }
     }
 
     #[test]

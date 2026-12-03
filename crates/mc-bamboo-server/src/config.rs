@@ -252,6 +252,18 @@ pub struct ServerConfig {
     ///
     /// Official `enable-status`: when off, a server list request is closed without a reply.
     pub enable_status: bool,
+    /// 远程控制台密码；空值关闭监听。
+    ///
+    /// Remote console password; an empty password disables the listener.
+    pub rcon_password: String,
+    /// 远程控制台的监听端口。
+    ///
+    /// Remote console listener port.
+    pub rcon_port: i32,
+    /// 启用远程控制台。
+    ///
+    /// Enable the remote console.
+    pub enable_rcon: bool,
     /// 查询监听的 UDP 端口。
     ///
     /// UDP port for the query listener.
@@ -347,6 +359,9 @@ impl Default for ServerConfig {
             console_enabled: false,
             properties: mc_bamboo_game::server_properties::ServerProperties::default(),
             enable_status: true,
+            rcon_password: String::new(),
+            rcon_port: 25575,
+            enable_rcon: false,
             query_port: 25565,
             query_host: String::new(),
             enable_query: false,

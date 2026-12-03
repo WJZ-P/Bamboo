@@ -64,6 +64,10 @@ pub struct ServerProperties {
     ///
     /// `op-permission-level`: the level of entries created by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 远程控制台命令是否通知在线管理员。
+    ///
+    /// Whether remote console commands inform online operators.
+    pub broadcast_rcon_to_ops: bool,
     /// 加载函数时可用的命令权限等级。
     ///
     /// Permission level used when compiling functions.
@@ -107,6 +111,7 @@ impl Default for ServerProperties {
             pause_when_empty_seconds: 60,
             enforce_whitelist: false,
             op_permission_level: 4,
+            broadcast_rcon_to_ops: true,
             function_permission_level: 2,
             entity_broadcast_range_percentage: 100,
             simulation_distance: 10,

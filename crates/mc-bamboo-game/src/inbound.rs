@@ -133,6 +133,10 @@ pub enum Inbound {
     /// A console line read from stdin by the input thread, executed by the world thread
     /// with the server-console source.
     ConsoleCommand(String),
+    /// 在刻边界执行已认证连接的命令，回调只交付结果。
+    ///
+    /// Run an authenticated command at the tick boundary; the callback delivers its output.
+    RconCommand(String, Box<dyn FnOnce(String) + Send>),
     /// 踢出所有玩家并结束世界线程。
     Shutdown,
 }

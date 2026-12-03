@@ -663,6 +663,11 @@ impl Server {
         let slots = Arc::new(Semaphore::new(shared.config.max_pre_play_connections));
         let cancel = CancellationToken::new();
         let tasks = TaskTracker::new();
+        if shared.config.enable_rcon
+            && let Ok(address) = listener.local_addr()
+        {
+            crate::rcon::start(address, shared.clone(), &tasks, cancel.clone()).await;
+        }
         if shared.config.enable_query
             && let Ok(address) = listener.local_addr()
         {

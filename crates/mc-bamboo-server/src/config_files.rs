@@ -151,6 +151,10 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "broadcast-rcon-to-ops",
+    "rcon.password",
+    "rcon.port",
+    "enable-rcon",
     "query.port",
     "enable-query",
     "function-permission-level",
@@ -186,6 +190,10 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "broadcast-rcon-to-ops",
+    "rcon.password",
+    "rcon.port",
+    "enable-rcon",
     "query.port",
     "enable-query",
     "function-permission-level",
@@ -1227,6 +1235,10 @@ pub struct OfficialConfig {
     ///
     /// `op-permission-level`: the level granted by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 远程控制台命令是否通知在线管理员。
+    ///
+    /// Whether remote console commands inform online operators.
+    pub broadcast_rcon_to_ops: bool,
     /// 加载函数时可用的命令权限等级。
     ///
     /// Permission level used when compiling functions.
@@ -1243,6 +1255,18 @@ pub struct OfficialConfig {
     ///
     /// `enable-status`: when off, server list requests get no reply.
     pub enable_status: bool,
+    /// 远程控制台密码；空值关闭监听。
+    ///
+    /// Remote console password; an empty password disables the listener.
+    pub rcon_password: String,
+    /// 远程控制台的监听端口。
+    ///
+    /// Remote console listener port.
+    pub rcon_port: i32,
+    /// 启用远程控制台。
+    ///
+    /// Enable the remote console.
+    pub enable_rcon: bool,
     /// 查询监听的 UDP 端口。
     ///
     /// UDP port for the query listener.
@@ -1344,10 +1368,14 @@ impl Default for OfficialConfig {
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
+            broadcast_rcon_to_ops: true,
             function_permission_level: 2,
             entity_broadcast_range_percentage: 100,
             simulation_distance: 10,
             enable_status: parse_bool(get("enable-status")),
+            rcon_password: String::new(),
+            rcon_port: 25575,
+            enable_rcon: false,
             query_port: 25565,
             enable_query: false,
             log_ips: parse_bool(get("log-ips")),
@@ -1412,6 +1440,10 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "broadcast-rcon-to-ops" => self.broadcast_rcon_to_ops.to_string(),
+                "rcon.password" => self.rcon_password.clone(),
+                "rcon.port" => self.rcon_port.to_string(),
+                "enable-rcon" => self.enable_rcon.to_string(),
                 "query.port" => self.query_port.to_string(),
                 "enable-query" => self.enable_query.to_string(),
                 "function-permission-level" => self.function_permission_level.to_string(),
@@ -1510,6 +1542,10 @@ impl OfficialConfig {
                     );
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "broadcast-rcon-to-ops" => config.broadcast_rcon_to_ops = parse_bool(&value),
+                "rcon.password" => config.rcon_password = value,
+                "rcon.port" => config.rcon_port = parse_i32(&value, "rcon.port", file, 25575),
+                "enable-rcon" => config.enable_rcon = parse_bool(&value),
                 "query.port" => config.query_port = parse_i32(&value, "query.port", file, 25565),
                 "enable-query" => config.enable_query = parse_bool(&value),
                 "function-permission-level" => {
@@ -1579,6 +1615,7 @@ impl OfficialConfig {
             pause_when_empty_seconds: self.pause_when_empty_seconds,
             enforce_whitelist: self.enforce_whitelist,
             op_permission_level: self.op_permission_level,
+            broadcast_rcon_to_ops: self.broadcast_rcon_to_ops,
             function_permission_level: self.function_permission_level,
             entity_broadcast_range_percentage: self.entity_broadcast_range_percentage,
             simulation_distance: self.simulation_distance,
@@ -1599,6 +1636,9 @@ impl OfficialConfig {
     pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
         config.properties = self.game_properties();
         config.enable_status = self.enable_status;
+        config.rcon_password = self.rcon_password.clone();
+        config.rcon_port = self.rcon_port;
+        config.enable_rcon = self.enable_rcon;
         config.query_port = self.query_port;
         config.query_host.clone_from(&self.server_ip);
         config.enable_query = self.enable_query;
@@ -2056,7 +2096,12 @@ impl ConfigFiles {
         for (key, value) in self.official.entries() {
             let late = LATE_OFFICIAL_KEYS.contains(&key.as_str());
             if late && !default_entries.contains(&(key.clone(), value.clone())) {
-                out.push(format!("{key}={value}"));
+                let shown = if key == "rcon.password" {
+                    "已设置"
+                } else {
+                    &value
+                };
+                out.push(format!("{key}={shown}"));
             }
         }
         // `bamboo.toml` 逐键比文件里的写法；密钥只报「已设置」。
@@ -2301,7 +2346,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 26);
+        assert_eq!(defaults.official.passthrough.len(), 22);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2550,7 +2595,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 26);
+        assert_eq!(loaded.unsupported_keys().len(), 22);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2972,12 +3017,14 @@ mod tests {
     fn non_defaults_hide_secrets() {
         let mut files = ConfigFiles::default();
         files.bamboo.forwarding_secret = "supersecret".to_owned();
+        files.official.rcon_password = "supersecret".to_owned();
         let changed = files.non_defaults();
         assert!(
             changed
                 .iter()
                 .any(|line| line == "forwarding_secret=已设置")
         );
+        assert!(changed.contains(&"rcon.password=已设置".to_owned()));
         assert!(!changed.iter().any(|line| line.contains("supersecret")));
     }
 

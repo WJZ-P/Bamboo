@@ -56,6 +56,8 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `accepts-transfers` | bool | `false` | 接受转移握手时仍经过正常登录验证，进入游戏时跳过 `server_data` |
 | `log-ips` | bool | `true` | 关闭时连接日志把对端地址显示为 `IP hidden` |
 | `enable-query` / `query.port` | bool / 整数 | `false` / `25565` | 提供 GameSpy4 UDP 查询。完整状态缓存 5 秒，玩家段按进服顺序列出玩家，和官方一样独立于 `hide-online-players` |
+| `enable-rcon` / `rcon.port` / `rcon.password` | bool / 整数 / 字符串 | `false` / `25575` / 空 | 远程控制台使用 TCP；密码为空或端口无效时关闭。命令在主控刻边界以等级 4 执行 |
+| `broadcast-rcon-to-ops` | bool | `true` | 将应广播的远程控制台命令反馈发给在线 OP，另受游戏规则 `send_command_feedback` 控制 |
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
 
 GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getTime()` 记录签发时间，却用基于 `System.nanoTime()` 的 `Util.getMillis()` 清扫，两个时间基准不同，令牌在常规运行中不会过期。Bamboo 两端都用单调时钟，让旧令牌和对应来源记录能及时释放。
@@ -132,10 +134,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 43 个（代码里的
-`IMPLEMENTED`），还没实现的共 **26 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 47 个（代码里的
+`IMPLEMENTED`），还没实现的共 **22 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 26 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 22 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -149,8 +151,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 - **对应的功能 Bamboo 还没有**：
   `rate-limit`（没有包速率限制）、`max-tick-time`（不控制整服卡刻超时；岛卡死有独立的检测）、
   `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
-  `enable-rcon` / `rcon.port` / `rcon.password` /
-  `broadcast-rcon-to-ops`（RCON）、`management-server-*` 八个键和 `status-heartbeat-interval`
+  `management-server-*` 八个键和 `status-heartbeat-interval`
   （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
 
 `management-server-secret` 官方是启动时随机生成的，Bamboo 不实现管理服务器，
