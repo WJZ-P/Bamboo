@@ -1682,6 +1682,19 @@ pub enum Command {
         /// death messages need its name.
         source: Box<EntityPublic>,
     },
+    /// 硫磺方块怪引信归零的爆炸（`mobGriefing ? TNT : NONE`，见
+    /// [`World::explode_sulfur_cube`]）。发出者就是爆炸的来源实体。
+    ///
+    /// A sulfur cube's fuse explosion (`mobGriefing ? TNT : NONE`, see
+    /// [`World::explode_sulfur_cube`]). The emitter is the source entity.
+    ExplodeSulfurCube {
+        center: Vec3,
+        radius: f32,
+        /// `ExplosionData.causesFire`。
+        fire: bool,
+        /// 同 [`Command::ExplodeMob`] 的 `source`。 / As `source` of [`Command::ExplodeMob`].
+        source: Box<EntityPublic>,
+    },
     /// 下落方块这一刻的落地判定和后果：能不能放回去、发 1031 还是 1029、
     /// 要不要掉成物品、自己消不消失。需要 `&mut World` 的只读判定也在这里。
     ///
@@ -2620,6 +2633,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             radius,
             source,
         } => world.explode_mob(&source, center, radius, None),
+        Command::ExplodeSulfurCube {
+            center,
+            radius,
+            fire,
+            source,
+        } => world.explode_sulfur_cube(&source, center, radius, fire),
         Command::LandFallingBlock {
             data,
             entity_drops,

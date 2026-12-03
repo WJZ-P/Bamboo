@@ -480,6 +480,14 @@ struct Case {
     player_steps: Option<Vec<Vec<String>>>,
     #[serde(default)]
     player_packets: Option<Vec<Vec<String>>>,
+    /// 攻击场景的爆炸包旁观玩家位置，和它们逐刻收到的爆炸包（按旁观玩家、再按刻）。
+    ///
+    /// Attack scenes: explode watcher positions and the explode packets each received,
+    /// per watcher, then per tick.
+    #[serde(default)]
+    explode_watchers: Vec<[f64; 3]>,
+    #[serde(default)]
+    watcher_packets: Vec<Vec<Vec<String>>>,
     /// 攻击场景：玩家 `attackStrengthTicker` 初值、疾跑 / 下落 / 着地状态、
     /// 主手附魔，以及横扫用的额外牛位置。
     ///
@@ -1272,6 +1280,38 @@ struct MobLevel {
 }
 
 impl MobLevel {
+    /// 真的方块战利品表：世界种子 0 的随机序列，表没有序列时取世界随机源。爆炸掉落带衰减时
+    /// 多一个 `EXPLOSION_RADIUS`。
+    ///
+    /// The real block loot table with world-seed-0 random sequences (the level random when a
+    /// table has none); decayed explosion drops add `EXPLOSION_RADIUS`.
+    fn loot_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        explosion_radius: Option<f32>,
+    ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        let view = LootBlocks(&self.blocks);
+        let params = mc_bamboo_loot::BlockDropParams {
+            state,
+            pos: (pos.x, pos.y, pos.z),
+            level: &view,
+            block_entity: None,
+            breaker: None,
+            tool: None,
+            explosion_radius,
+            luck: 0.0,
+        };
+        match mc_bamboo_loot::block_drops(&params, Some(&self.loot_sequences), self.random.source())
+        {
+            Ok(stacks) => stacks
+                .iter()
+                .map(|stack| mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count))
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// 按 `(x, y, z)` 规范序把当前 `blocks` 里的全部 POI 方块登记到常驻 `poi` 表中，
     /// 与 Java 侧 `FakeLevel.registerPoiFromBlocks()` 保持同一桶内插入序。
     ///
@@ -1918,25 +1958,26 @@ impl Level for MobLevel {
         state: BlockState,
         pos: BlockPos,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        let view = LootBlocks(&self.blocks);
-        let params = mc_bamboo_loot::BlockDropParams {
-            state,
-            pos: (pos.x, pos.y, pos.z),
-            level: &view,
-            block_entity: None,
-            breaker: None,
-            tool: None,
-            explosion_radius: None,
-            luck: 0.0,
-        };
-        match mc_bamboo_loot::block_drops(&params, Some(&self.loot_sequences), self.random.source())
-        {
-            Ok(stacks) => stacks
-                .iter()
-                .map(|stack| mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count))
-                .collect(),
-            Err(_) => Vec::new(),
-        }
+        self.loot_drops(state, pos, None)
+    }
+
+    /// `BlockBehaviour.onExplosionHit` 的 `getDrops`（`DESTROY`，不带 `EXPLOSION_RADIUS`）。
+    fn explosion_block_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+    ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        self.loot_drops(state, pos, None)
+    }
+
+    /// 同上，`DESTROY_WITH_DECAY` 带 `EXPLOSION_RADIUS`。 / As above with `EXPLOSION_RADIUS`.
+    fn explosion_block_drops_decayed(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        radius: f32,
+    ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        self.loot_drops(state, pos, Some(radius))
     }
 
     /// `LivingEntity.dropFromLootTable`：官方一侧用真的 `minecraft:entities/cow` 表，
@@ -4040,43 +4081,7 @@ impl Report {
             // `compare_zombie_player` 再和官方逐字节比（含击退向量）。
             if let Some(game) = level.game.as_mut() {
                 for effect in &tick_effects {
-                    if let mc_bamboo_blocks::Effect::Explode {
-                        center,
-                        radius,
-                        block_count,
-                        hit_players,
-                        is_small,
-                        play_sound,
-                        ..
-                    } = effect
-                    {
-                        // 改坏确认：粒子、方块数和击退向量各有一处故意改错。
-                        let break_test = self.break_test.as_deref();
-                        let is_small = if break_test == Some("explode_particle") {
-                            !*is_small
-                        } else {
-                            *is_small
-                        };
-                        let block_count = if break_test == Some("explode_block_count") {
-                            *block_count + 1
-                        } else {
-                            *block_count
-                        };
-                        let empty: Vec<(i32, mc_bamboo_core::Vec3)> = Vec::new();
-                        let knock = if break_test == Some("explode_knockback") {
-                            empty.as_slice()
-                        } else {
-                            hit_players.as_slice()
-                        };
-                        game.send_explode(
-                            *center,
-                            *radius,
-                            block_count,
-                            knock,
-                            is_small,
-                            *play_sound,
-                        );
-                    }
+                    send_explode_effect(game, effect, self.break_test.as_deref());
                 }
             }
             // 这一刻新生成的实体：快照是在 `addFreshEntity` 时记下的，官方
@@ -4779,6 +4784,11 @@ impl Report {
             mob_owners: case.cows.iter().map(|cow| cow.owner).collect(),
             cow_chests: case.cows.iter().map(|cow| cow.chest).collect(),
             player_teams: case.players.iter().map(|player| player.team).collect(),
+            explode_watchers: case
+                .explode_watchers
+                .iter()
+                .map(|&[x, y, z]| (x, y, z))
+                .collect(),
         };
         // 故意改坏：难度缩放、护甲公式（用空装备）、保护附魔等级、
         // 无敌帧（每次伤害前清冷却）、击退（去掉来源位置）、攻击充能值
@@ -4840,9 +4850,68 @@ impl Report {
                 .retain(|(name, _)| name != "minecraft:wind_burst"),
             // 长矛蓄力改坏：取消蓄力，牛不受伤（和官方分叉）。
             Some("spear_charge") => scene.kinetic_start = -1,
+            // 风爆旁观改坏：旁观玩家挪开 0.25 格，被推开那位的击退向量和官方分叉。
+            // Wind burst watcher break: shift the watchers by 0.25, so the pushed one's
+            // knockback diverges from vanilla.
+            Some("mace_wind_burst_watchers") => {
+                for watcher in &mut scene.explode_watchers {
+                    watcher.0 += 0.25;
+                }
+            }
             _ => {}
         }
         let output = replay_player_hurt(&scene);
+        // 爆炸包旁观玩家：逐刻只比各自收到的爆炸包字节（含被推开那位的击退向量）。
+        // Explode watchers: per tick, compare only the explode packet bytes each received
+        // (including the pushed one's knockback).
+        for (watcher, expected_ticks) in case.watcher_packets.iter().enumerate() {
+            // 覆盖检查：官方一侧每名旁观玩家都真的收到过爆炸包，并报出谁带了击退。
+            // Coverage: every watcher really got an explode packet on the official side.
+            let knockbacks: Vec<bool> = expected_ticks
+                .iter()
+                .flatten()
+                .filter_map(|text| base64_stub::decode(text).ok())
+                .filter_map(|bytes| explode_has_knockback(&bytes))
+                .collect();
+            if knockbacks.is_empty() {
+                self.mismatch(format!(
+                    "{} watcher {watcher}: the official side sent no explode packet",
+                    case.name
+                ));
+            } else {
+                println!(
+                    "{} watcher {watcher}: {} explode packets, knockback {:?}",
+                    case.name,
+                    knockbacks.len(),
+                    knockbacks
+                );
+            }
+            for (tick, expected) in expected_ticks.iter().enumerate() {
+                let ours: Vec<Vec<u8>> = output
+                    .watcher_packets
+                    .get(tick)
+                    .and_then(|watchers| watchers.get(watcher))
+                    .map(|packets| {
+                        packets
+                            .iter()
+                            .filter(|body| {
+                                packet_id(body)
+                                    == Some(mc_bamboo_data::packets::play::clientbound::EXPLODE)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                compare_packet_list(
+                    &mut self.mismatches,
+                    &self.show,
+                    &format!("{} watcher {watcher}", case.name),
+                    tick,
+                    &ours,
+                    expected,
+                );
+            }
+        }
         let (steps, packets, observer_packets, attacker_packets, cow_states) = (
             output.steps,
             output.packets,
@@ -4941,15 +5010,24 @@ impl Report {
             let mut ours_tracking = Vec::new();
             // 官方收集器是整个服务端一份流，每个广播包只记一次；Bamboo 每个收件人
             // 一份。攻击场景取两名收件人里的最大份数：等于「至少一个客户端收到、
-            // 且没有多发」。自己收到的包仍从合成流里挑。
+            // 且没有多发」。自己收到的包另见下面。
             //
             // The official collector is one server-wide stream that records each
             // broadcast once; Bamboo records one per recipient. Attack scenes take
             // the maximum count across the two recipients: "at least one client got
-            // it, and there are no extras". Self packets still come from the merged
-            // stream.
+            // it, and there are no extras". Self packets are picked below.
             let attack = is_attack_scene(&case.name);
-            for body in packets.get(tick).cloned().unwrap_or_default() {
+            // 攻击场景的自己包只取攻击者那条链路：观察者是 Bamboo 一侧补的收件人，官方假世界
+            // 没有这名玩家（风爆的爆炸包也会发给它）。
+            // Attack scenes take self packets from the attacker's stream only: the observer is
+            // a Bamboo-side extra recipient the official fake level lacks (the wind burst's
+            // explode packet reaches it too).
+            let own = if attack {
+                attacker_packets.get(tick)
+            } else {
+                packets.get(tick)
+            };
+            for body in own.cloned().unwrap_or_default() {
                 if is_self_packet(&body) {
                     ours_self.push(body);
                 }
@@ -5750,6 +5828,78 @@ impl PlayerStepJson {
 }
 
 /// 包 ID + 包体（不含帧长头）的 ID。
+/// 把一条 `Effect::Explode` 交给游戏层的正式发包入口（不是爆炸就什么也不做）。改坏确认：
+/// 粒子大小、方块数、击退向量和样式（粒子 / 音效）各有一处故意改错。
+///
+/// Hands an `Effect::Explode` to the game layer's production packet path (anything else is
+/// ignored). Break checks flip the particle size, the block count, the knockback and the
+/// style (particles / sound).
+pub(super) fn send_explode_effect(
+    game: &mut mc_bamboo_game::ReplayPlayers,
+    effect: &mc_bamboo_blocks::Effect,
+    break_test: Option<&str>,
+) {
+    use mc_bamboo_blocks::ExplosionStyle;
+    let mc_bamboo_blocks::Effect::Explode {
+        center,
+        radius,
+        block_count,
+        hit_players,
+        is_small,
+        play_sound,
+        style,
+        ..
+    } = effect
+    else {
+        return;
+    };
+    let style = match (break_test, style) {
+        (Some("explode_style"), ExplosionStyle::Default) => ExplosionStyle::WindCharge,
+        (Some("explode_style"), _) => ExplosionStyle::Default,
+        _ => *style,
+    };
+    let is_small = *is_small ^ (break_test == Some("explode_particle"));
+    let block_count = *block_count + i32::from(break_test == Some("explode_block_count"));
+    let knock: &[(i32, mc_bamboo_core::Vec3)] = if break_test == Some("explode_knockback") {
+        &[]
+    } else {
+        hit_players
+    };
+    game.send_explode(
+        *center,
+        *radius,
+        block_count,
+        knock,
+        is_small,
+        *play_sound,
+        style,
+    );
+}
+
+/// 爆炸包（包 ID + 包体）里有没有给收件人的击退向量：中心三个 double、半径 float、
+/// 方块数 int 之后是 `Optional<Vec3>` 的布尔前缀。不是爆炸包时返回 `None`。
+///
+/// Whether an explode packet (id + body) carries knockback for its recipient: the
+/// `Optional<Vec3>` flag after the centre, radius and block count. `None` for other packets.
+fn explode_has_knockback(bytes: &[u8]) -> Option<bool> {
+    if packet_id(bytes) != Some(mc_bamboo_data::packets::play::clientbound::EXPLODE) {
+        return None;
+    }
+    let id_len = bytes.iter().position(|byte| byte & 0x80 == 0)? + 1;
+    Some(*bytes.get(id_len + 3 * 8 + 4 + 4)? != 0)
+}
+
+/// 这名玩家这一刻收到的爆炸包（包 ID + 包体）。 / This tick's explode packets for the player.
+pub(super) fn take_explode_packets(
+    game: &mut mc_bamboo_game::ReplayPlayers,
+    player: i32,
+) -> Vec<Vec<u8>> {
+    game.take_packets(player)
+        .into_iter()
+        .filter(|body| packet_id(body) == Some(mc_bamboo_data::packets::play::clientbound::EXPLODE))
+        .collect()
+}
+
 fn packet_id(bytes: &[u8]) -> Option<i32> {
     let mut value = 0_i32;
     let mut shift = 0;

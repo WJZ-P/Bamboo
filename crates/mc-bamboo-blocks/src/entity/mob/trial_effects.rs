@@ -16,7 +16,7 @@ use mc_bamboo_data::{blocks, registries::entity_type, registries::mob_effect};
 
 use super::{Mob, MobType};
 use crate::{
-    World,
+    ExplosionStyle, World,
     entity::{
         Entity, JavaRandom,
         ctx::{BlockView, Command, EntityCtx},
@@ -274,7 +274,8 @@ pub(crate) fn apply(me: &Entity, world: &mut World, command: TrialEffectCommand)
     match command {
         TrialEffectCommand::Cobwebs(positions) => place_cobwebs(world, &positions),
         TrialEffectCommand::WindBurst { center, radius } => {
-            wind_burst(world, me.id, me.kind.entity_type(), center, radius)
+            let silent = me.kind.mob().is_some_and(|mob| mob.silent);
+            wind_burst(world, me.id, me.kind.entity_type(), center, radius, !silent)
         }
         TrialEffectCommand::Slimes { position, count } => {
             for _ in 0..count {
@@ -296,15 +297,34 @@ pub fn place_cobwebs(world: &mut World, positions: &[BlockPos]) {
 }
 
 /// 盘旋的落地：`ServerLevel.explode(entity, null, AbstractWindCharge.EXPLOSION_DAMAGE_CALCULATOR,
-/// ..., TRIGGER, ...)`：和风弹同一种不伤实体、按曝光击退（倍率 1）的触发型爆炸；来源实体不是
-/// 旋风人风弹，所以总能触发方块。
+/// ..., TRIGGER, GUST_EMITTER_SMALL, GUST_EMITTER_LARGE, ..., BREEZE_WIND_CHARGE_BURST)`：和风弹
+/// 同一种不伤实体、按曝光击退（倍率 1）的触发型爆炸，粒子和音效同旋风人风弹；来源实体不是
+/// 旋风人风弹，所以总能触发方块。`play_sound` 是 `!entity.isSilent()`。
 ///
 /// Wind charged's landing: `ServerLevel.explode(entity, null,
-/// AbstractWindCharge.EXPLOSION_DAMAGE_CALCULATOR, ..., TRIGGER, ...)`, the same harmless,
-/// exposure-scaled (multiplier 1) trigger explosion as a wind charge; the source is not a
-/// breeze wind charge, so blocks are always triggered.
-pub fn wind_burst(world: &mut World, source: i32, source_type: i32, center: Vec3, radius: f32) {
-    world.explode_wind_charge(center, radius, 1.0, source, source_type, true);
+/// AbstractWindCharge.EXPLOSION_DAMAGE_CALCULATOR, ..., TRIGGER, GUST_EMITTER_SMALL,
+/// GUST_EMITTER_LARGE, ..., BREEZE_WIND_CHARGE_BURST)`, the same harmless, exposure-scaled
+/// (multiplier 1) trigger explosion as a wind charge with the breeze charge's particles and
+/// sound; the source is not a breeze wind charge, so blocks are always triggered.
+/// `play_sound` is `!entity.isSilent()`.
+pub fn wind_burst(
+    world: &mut World,
+    source: i32,
+    source_type: i32,
+    center: Vec3,
+    radius: f32,
+    play_sound: bool,
+) {
+    world.explode_wind_charge(
+        center,
+        radius,
+        1.0,
+        source,
+        source_type,
+        true,
+        ExplosionStyle::BreezeWindCharge,
+        play_sound,
+    );
 }
 
 /// 渗浆的落地（`spawnSlimeOffspring`）：`EntityTypes.SLIME.create(TRIGGERED)`、`setSize(2, true)`、

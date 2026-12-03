@@ -1,18 +1,21 @@
-//! 战斗效果对拍：穿专项保护甲的僵尸挨四类伤害、狐狸吃紫颂果、四个试炼效果。
+//! 战斗效果对拍：穿专项保护甲的僵尸挨四类伤害、狐狸吃紫颂果、四个试炼效果、
+//! 带盘旋的 TNT 硫磺方块怪引信归零。
 //!
 //! 官方一侧在假世界里直接 `hurtServer` 和逐刻 `tick`；这里按同样的方块、种子和伤害表重放，
 //! 逐刻比每只场景生物的位置、速度、朝向、随机源、血量、受伤 / 死亡计时，新生成的实体、
-//! 蜘蛛网、等级事件和世界随机源。
+//! 蜘蛛网、等级事件和世界随机源；有爆炸的场景再比场景外旁观玩家收到的爆炸包字节。
 //!
 //! Combat-effect parity: zombies in specialised protection armour taking four kinds of
-//! damage, a fox eating chorus fruit, and the four trial effects. The official side calls
-//! `hurtServer` and ticks in the fake level; this replays the same blocks, seeds and hurt
-//! table and compares, per tick, each scene mob's motion, random, health and hurt / death
-//! timers, spawned entities, cobwebs, level events and the level random.
+//! damage, a fox eating chorus fruit, the four trial effects, and a wind-charged TNT sulfur
+//! cube running out its fuse. The official side calls `hurtServer` and ticks in the fake
+//! level; this replays the same blocks, seeds and hurt table and compares, per tick, each
+//! scene mob's motion, random, health and hurt / death timers, spawned entities, cobwebs,
+//! level events and the level random, plus, in scenes with explosions, the explode packet
+//! bytes a watcher outside the scene receives.
 
 use mc_bamboo_blocks::entity::{
     EntityPublic,
-    mob::{DamageKind, DamageSource, MobType, effects::EffectInstance, fox},
+    mob::{DamageKind, DamageSource, MobType, effects::EffectInstance, fox, sulfur_cube},
 };
 use mc_bamboo_data::{
     blocks, items,
@@ -56,7 +59,14 @@ struct CombatFrame {
     webs: Vec<[i32; 3]>,
     level_seed: i64,
     level_events: Vec<[i32; 5]>,
+    /// 旁观玩家这一刻收到的爆炸包（base64），只有爆炸场景有。
+    /// The watcher's explode packets this tick (base64); explosion scenes only.
+    #[serde(default)]
+    explodes: Option<Vec<String>>,
 }
+
+/// 场景外 30 格的旁观玩家。 / The watcher 30 blocks outside the scene.
+const WATCHER: i32 = 900;
 
 #[derive(Debug, Deserialize)]
 struct MobFrame {
@@ -74,9 +84,19 @@ struct MobState {
 }
 
 impl CombatCase {
+    fn sulfur(&self) -> bool {
+        self.name == "combat_sulfur_cube"
+    }
+
+    /// 有爆炸、带旁观玩家的场景。 / Scenes with explosions and a watcher.
+    fn watched(&self) -> bool {
+        self.sulfur() || self.name == "combat_wind_charged"
+    }
+
     fn level(&self) -> MobLevel {
         let mut rules = mc_bamboo_blocks::BlockGameRules::vanilla();
         rules.mob_drops = false;
+        rules.block_drops = !self.sulfur();
         MobLevel {
             raid: None,
             blocks: self
@@ -103,7 +123,20 @@ impl CombatCase {
             poi: mc_bamboo_world::poi::PoiStore::new(),
             entities: Entities::with_next_id(self.first_id + 16),
             players: Vec::new(),
-            game: None,
+            game: self.watched().then(|| {
+                mc_bamboo_game::ReplayPlayers::new(
+                    2,
+                    &[mc_bamboo_game::ReplayPlayerSetup {
+                        id: WATCHER,
+                        uuid: (1 << 64) | 99,
+                        name: "ExplodeWatcher".to_owned(),
+                        position: Vec3::new(0.5, 61.0, 30.5),
+                        health: 20.0,
+                        seed: mc_bamboo_blocks::entity::ENTITY_RANDOM_SEED,
+                        creative: false,
+                    }],
+                )
+            }),
             inhabited: Default::default(),
             mob_teams: Default::default(),
             ignore_bed_monsters: false,
@@ -127,6 +160,7 @@ impl CombatCase {
             "combat_wind_charged" => Some(mob_effect::WIND_CHARGED),
             "combat_oozing" => Some(mob_effect::OOZING),
             "combat_infested" => Some(mob_effect::INFESTED),
+            "combat_sulfur_cube" => Some(mob_effect::WIND_CHARGED),
             _ => None,
         }
     }
@@ -140,6 +174,8 @@ impl CombatCase {
             MobType::Zombie
         } else if fox_scene {
             MobType::Fox
+        } else if self.sulfur() {
+            MobType::SulfurCube
         } else {
             MobType::Cow
         }];
@@ -215,6 +251,20 @@ impl CombatCase {
                     .set(EquipmentSlot::MainHand, ItemStack::new(food, 1));
                 mob.fox.ticks_since_eaten = 600;
                 fox::set_sleep_countdown(mob, countdown);
+            });
+        }
+        if self.sulfur() {
+            // 和 `sulfur_cube` 对拍同样的夹具：大小 2、移动朝向钉 0、重力 0.08（假世界里没有
+            // 原型的属性修饰），再装 TNT、引信 10。
+            // The `sulfur_cube` oracle's fixture: size 2, move yaw pinned to 0, gravity 0.08
+            // (no archetype modifiers in the fake level), then TNT and a 10-tick fuse.
+            entity.with_mob(|me, mob| {
+                mob.cube.move_y_rot = 0.0;
+                mob.attributes
+                    .set_base_for_oracle(mc_bamboo_data::registries::attribute::GRAVITY, 0.08);
+                sulfur_cube::set_size(me, mob, 2, true);
+                assert!(sulfur_cube::equip_item(mob, &ItemStack::new(items::TNT, 1)));
+                mob.sulfur_cube.fuse = 10;
             });
         }
         // 改坏确认：不挂试炼效果。 / Break check: no trial effect.
@@ -310,12 +360,21 @@ impl Report {
         self.cases += 1;
         let break_test = self.break_test.clone();
         let mut level = case.level();
+        // 改坏确认：硫磺方块怪的掉落按衰减算（旧的 `MOB` 爆炸那样），合并后的掉落堆数变了，
+        // `popResource` 取世界随机源的次数跟着变。
+        // Break check: decay the sulfur cube's drops as the old `MOB` blast did; the merged
+        // stack count, and so the `popResource` level-random draws, change.
+        if break_test.as_deref() == Some("sulfur_cube_decay") {
+            level.rules.tnt_explosion_drop_decay = true;
+        }
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let ids = case.spawn(&mut level, break_test.as_deref());
         let mut spawned_total = 0;
+        let mut explodes = 0;
         for (tick, expected) in case.frames.iter().enumerate() {
             let mut level_events = Vec::new();
+            let mut blasts = Vec::new();
             if tick != 0 {
                 ticks.set_time(1000 + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
@@ -337,12 +396,30 @@ impl Report {
                     );
                 }
                 for effect in world.drain_effects() {
-                    if let mc_bamboo_blocks::Effect::LevelEvent {
-                        event, pos, data, ..
-                    } = effect
-                    {
-                        level_events.push([event, pos.x, pos.y, pos.z, data]);
+                    match effect {
+                        mc_bamboo_blocks::Effect::LevelEvent {
+                            event, pos, data, ..
+                        } => level_events.push([event, pos.x, pos.y, pos.z, data]),
+                        mc_bamboo_blocks::Effect::Explode { .. } => blasts.push(effect),
+                        _ => {}
                     }
+                }
+            }
+            if let Some(game) = level.game.as_mut() {
+                for blast in &blasts {
+                    send_explode_effect(game, blast, break_test.as_deref());
+                }
+                if let Some(expected) = &expected.explodes {
+                    let ours = take_explode_packets(game, WATCHER);
+                    explodes += expected.len();
+                    compare_packet_list(
+                        &mut self.mismatches,
+                        &self.show,
+                        &case.name,
+                        tick,
+                        &ours,
+                        expected,
+                    );
                 }
             }
             let _ = level.entities.take_mob_events();
@@ -406,8 +483,15 @@ impl Report {
                 return;
             }
         }
+        // 有旁观玩家的场景，官方一侧必须真的炸过。 / Watched scenes must really explode.
+        if case.watched() && explodes == 0 {
+            self.mismatch(format!(
+                "{}: the official side sent no explode packet",
+                case.name
+            ));
+        }
         println!(
-            "{}: {} ticks, {spawned_total} spawned",
+            "{}: {} ticks, {spawned_total} spawned, {explodes} explode packets",
             case.name,
             case.frames.len()
         );
