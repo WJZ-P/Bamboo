@@ -480,6 +480,14 @@ struct Case {
     player_steps: Option<Vec<Vec<String>>>,
     #[serde(default)]
     player_packets: Option<Vec<Vec<String>>>,
+    /// 攻击场景的爆炸包旁观玩家位置，和它们逐刻收到的爆炸包（按旁观玩家、再按刻）。
+    ///
+    /// Attack scenes: explode watcher positions and the explode packets each received,
+    /// per watcher, then per tick.
+    #[serde(default)]
+    explode_watchers: Vec<[f64; 3]>,
+    #[serde(default)]
+    watcher_packets: Vec<Vec<Vec<String>>>,
     /// 攻击场景：玩家 `attackStrengthTicker` 初值、疾跑 / 下落 / 着地状态、
     /// 主手附魔，以及横扫用的额外牛位置。
     ///
@@ -4776,6 +4784,11 @@ impl Report {
             mob_owners: case.cows.iter().map(|cow| cow.owner).collect(),
             cow_chests: case.cows.iter().map(|cow| cow.chest).collect(),
             player_teams: case.players.iter().map(|player| player.team).collect(),
+            explode_watchers: case
+                .explode_watchers
+                .iter()
+                .map(|&[x, y, z]| (x, y, z))
+                .collect(),
         };
         // 故意改坏：难度缩放、护甲公式（用空装备）、保护附魔等级、
         // 无敌帧（每次伤害前清冷却）、击退（去掉来源位置）、攻击充能值
@@ -4837,9 +4850,68 @@ impl Report {
                 .retain(|(name, _)| name != "minecraft:wind_burst"),
             // 长矛蓄力改坏：取消蓄力，牛不受伤（和官方分叉）。
             Some("spear_charge") => scene.kinetic_start = -1,
+            // 风爆旁观改坏：旁观玩家挪开 0.25 格，被推开那位的击退向量和官方分叉。
+            // Wind burst watcher break: shift the watchers by 0.25, so the pushed one's
+            // knockback diverges from vanilla.
+            Some("mace_wind_burst_watchers") => {
+                for watcher in &mut scene.explode_watchers {
+                    watcher.0 += 0.25;
+                }
+            }
             _ => {}
         }
         let output = replay_player_hurt(&scene);
+        // 爆炸包旁观玩家：逐刻只比各自收到的爆炸包字节（含被推开那位的击退向量）。
+        // Explode watchers: per tick, compare only the explode packet bytes each received
+        // (including the pushed one's knockback).
+        for (watcher, expected_ticks) in case.watcher_packets.iter().enumerate() {
+            // 覆盖检查：官方一侧每名旁观玩家都真的收到过爆炸包，并报出谁带了击退。
+            // Coverage: every watcher really got an explode packet on the official side.
+            let knockbacks: Vec<bool> = expected_ticks
+                .iter()
+                .flatten()
+                .filter_map(|text| base64_stub::decode(text).ok())
+                .filter_map(|bytes| explode_has_knockback(&bytes))
+                .collect();
+            if knockbacks.is_empty() {
+                self.mismatch(format!(
+                    "{} watcher {watcher}: the official side sent no explode packet",
+                    case.name
+                ));
+            } else {
+                println!(
+                    "{} watcher {watcher}: {} explode packets, knockback {:?}",
+                    case.name,
+                    knockbacks.len(),
+                    knockbacks
+                );
+            }
+            for (tick, expected) in expected_ticks.iter().enumerate() {
+                let ours: Vec<Vec<u8>> = output
+                    .watcher_packets
+                    .get(tick)
+                    .and_then(|watchers| watchers.get(watcher))
+                    .map(|packets| {
+                        packets
+                            .iter()
+                            .filter(|body| {
+                                packet_id(body)
+                                    == Some(mc_bamboo_data::packets::play::clientbound::EXPLODE)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                compare_packet_list(
+                    &mut self.mismatches,
+                    &self.show,
+                    &format!("{} watcher {watcher}", case.name),
+                    tick,
+                    &ours,
+                    expected,
+                );
+            }
+        }
         let (steps, packets, observer_packets, attacker_packets, cow_states) = (
             output.steps,
             output.packets,
@@ -4938,13 +5010,12 @@ impl Report {
             let mut ours_tracking = Vec::new();
             // 官方收集器是整个服务端一份流，每个广播包只记一次；Bamboo 每个收件人
             // 一份。攻击场景取两名收件人里的最大份数：等于「至少一个客户端收到、
-            // 且没有多发」。自己收到的包仍从合成流里挑。
+            // 且没有多发」。自己收到的包另见下面。
             //
             // The official collector is one server-wide stream that records each
             // broadcast once; Bamboo records one per recipient. Attack scenes take
             // the maximum count across the two recipients: "at least one client got
-            // it, and there are no extras". Self packets still come from the merged
-            // stream.
+            // it, and there are no extras". Self packets are picked below.
             let attack = is_attack_scene(&case.name);
             // 攻击场景的自己包只取攻击者那条链路：观察者是 Bamboo 一侧补的收件人，官方假世界
             // 没有这名玩家（风爆的爆炸包也会发给它）。
@@ -5803,6 +5874,19 @@ pub(super) fn send_explode_effect(
         *play_sound,
         style,
     );
+}
+
+/// 爆炸包（包 ID + 包体）里有没有给收件人的击退向量：中心三个 double、半径 float、
+/// 方块数 int 之后是 `Optional<Vec3>` 的布尔前缀。不是爆炸包时返回 `None`。
+///
+/// Whether an explode packet (id + body) carries knockback for its recipient: the
+/// `Optional<Vec3>` flag after the centre, radius and block count. `None` for other packets.
+fn explode_has_knockback(bytes: &[u8]) -> Option<bool> {
+    if packet_id(bytes) != Some(mc_bamboo_data::packets::play::clientbound::EXPLODE) {
+        return None;
+    }
+    let id_len = bytes.iter().position(|byte| byte & 0x80 == 0)? + 1;
+    Some(*bytes.get(id_len + 3 * 8 + 4 + 4)? != 0)
 }
 
 /// 这名玩家这一刻收到的爆炸包（包 ID + 包体）。 / This tick's explode packets for the player.

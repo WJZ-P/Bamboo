@@ -1233,6 +1233,11 @@ public final class MobOracle {
         float playerExhaustion = 0.0F;
         /** 玩家受伤场景：逐刻比玩家自己的包字节。 */
         boolean playerPackets;
+        /**
+         * 只收爆炸包的额外玩家（进实体表，会被爆炸推开），逐刻比各自收到的爆炸包。
+         * Extra players that only record explode packets (tracked, so blasts push them).
+         */
+        List<double[]> explodeWatchers = new ArrayList<>();
         /** 1b 玩家生命场景：死亡 / 重生 / 饥饿与回血。 */
         boolean playerLife;
         /** 1c 落脚点场景：官方 `PlayerSpawnFinder.findSpawn` / 个人出生点。 */
@@ -1668,6 +1673,11 @@ public final class MobOracle {
 
         Scene playerPackets() {
             playerPackets = true;
+            return this;
+        }
+
+        Scene explodeWatcher(double x, double y, double z) {
+            explodeWatchers.add(new double[] {x, y, z});
             return this;
         }
 
@@ -6448,6 +6458,11 @@ public final class MobOracle {
                 windBurst.player(0.5, 64.0, 0.5, Items.MACE);
                 windBurst.cow(2.5, 64.0, 0.5, 0.0F, 253L);
                 windBurst.equipment(new int[] {0, 0, 0, 0, mace}, new int[] {0, 0, 0, 0});
+                // 两名爆炸包旁观玩家：一个在 5 格外（风爆 7 格内被推开、离牛 7 格不吃下砸击退），
+                // 一个在 30 格外（只收包、不被推）。
+                // Two explode watchers: one 5 blocks away (pushed by the burst, 7 from the cow so
+                // outside the smash knockback) and one 30 blocks away (packet only).
+                windBurst.explodeWatcher(-4.5, 64.0, 0.5).explodeWatcher(0.5, 64.0, 30.5);
                 windBurst.attackEnchant("minecraft:wind_burst", 1)
                         .attackSetup(33, false, 5.0, false).attack(1, 0);
                 scenes.add(windBurst);
@@ -7466,6 +7481,24 @@ public final class MobOracle {
         level.playersList().addAll(players);
         // `LivingEntity.pushEntities` 也会被玩家推：玩家要进实体表，排在牛前面。
         level.tracked.addAll(0, players);
+        // 爆炸包旁观玩家：进玩家表（`ServerLevel.explode` 按它发包）和实体表（`hurtEntities`
+        // 按它找被推开的玩家），每人一条只记爆炸包的连接。
+        // Explode watchers join the player list (packet recipients) and the entity list
+        // (`hurtEntities` pushes them); each gets a connection that records explode packets.
+        List<Bytes> watcherSinks = new ArrayList<>();
+        List<List<List<String>>> watcherPackets = new ArrayList<>();
+        // 旁观玩家不占场景实体 ID：构造时取的 `nextId` 还回去，自己的 ID 放到高位。
+        // Watchers take no scene entity ids: `nextId` is restored and they get high ids.
+        int sceneNextId = level.nextId;
+        for (int w = 0; w < scene.explodeWatchers.size(); w++) {
+            double[] at = scene.explodeWatchers.get(w);
+            ServerPlayer watcher = explodeWatcherPlayer(official, level, at[0], at[1], at[2], 200L + w);
+            watcher.setId((1 << 24) + 200 + w);
+            level.tracked.add(watcher);
+            watcherSinks.add(((RecordingListener) watcher.connection).bytes);
+            watcherPackets.add(new ArrayList<>());
+        }
+        level.nextId = sceneNextId;
         List<Animal> cows = new ArrayList<>();
         int playerIds = level.nextId;
         /** 逐刻的出站包字节；外层数组是刻，内层是那一刻这一头牛的全部包。 */
@@ -7681,6 +7714,9 @@ public final class MobOracle {
             playerSinks.get(0).add(new net.minecraft.network.protocol.game.ClientboundSetHealthPacket(
                     health, food, saturation));
             playerPackets.get(0).addAll(playerSinks.get(0).take());
+            for (int w = 0; w < watcherSinks.size(); w++) {
+                watcherPackets.get(w).add(watcherSinks.get(w).take());
+            }
         }
         /** 已经发过 `remove_entities` 的牛，按 `cows` 下标。 */
         java.util.Set<Integer> removed = new java.util.HashSet<>();
@@ -7883,6 +7919,9 @@ public final class MobOracle {
                 }
                 playerSteps.get(tick).add(playerStepJson(target));
                 playerPackets.get(tick).addAll(playerSinks.get(0).take());
+                for (int w = 0; w < watcherSinks.size(); w++) {
+                    watcherPackets.get(w).add(watcherSinks.get(w).take());
+                }
             }
             for (int[] egg : scene.eggs) {
                 if (egg[0] != tick) {
@@ -8047,6 +8086,20 @@ public final class MobOracle {
         appendPackets(line, playerSteps);
         line.append(",\"playerPackets\":");
         appendPackets(line, playerPackets);
+        if (!scene.explodeWatchers.isEmpty()) {
+            line.append(",\"explodeWatchers\":[");
+            for (int w = 0; w < scene.explodeWatchers.size(); w++) {
+                double[] at = scene.explodeWatchers.get(w);
+                if (w > 0) line.append(',');
+                line.append('[').append(at[0]).append(',').append(at[1]).append(',').append(at[2]).append(']');
+            }
+            line.append("],\"watcherPackets\":[");
+            for (int w = 0; w < watcherPackets.size(); w++) {
+                if (w > 0) line.append(',');
+                appendPackets(line, watcherPackets.get(w));
+            }
+            line.append(']');
+        }
         // 攻击场景：把充能 / 疾跑 / 下落 / 着地和主手附魔报给 Bamboo 一侧照填。
         line.append(",\"attackCharge\":").append(scene.attackCharge);
         line.append(",\"attackSprint\":").append(scene.attackSprint);
@@ -15219,8 +15272,15 @@ public final class MobOracle {
      */
     private static Bytes explodeWatcher(Official official, FakeLevel level, double x, double y, double z)
             throws Exception {
+        ServerPlayer player = explodeWatcherPlayer(official, level, x, y, z, 99L);
+        return ((RecordingListener) player.connection).bytes;
+    }
+
+    /** 同上，返回玩家本身；`uuid` 是 UUID 的低 64 位。 / As above, returning the player. */
+    private static ServerPlayer explodeWatcherPlayer(Official official, FakeLevel level, double x, double y,
+            double z, long uuid) throws Exception {
         ServerPlayer player = new ServerPlayer(official.server, level,
-                new GameProfile(new UUID(1L, 99L), "ExplodeWatcher"), ClientInformation.createDefault());
+                new GameProfile(new UUID(1L, uuid), "Watcher" + uuid), ClientInformation.createDefault());
         player.setPos(x, y, z);
         player.setGameMode(GameType.SURVIVAL);
         level.playersList().add(player);
@@ -15233,7 +15293,7 @@ public final class MobOracle {
         connection.bytes = new Bytes(official.registries);
         connection.bytes.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundExplodePacket;
         put(ServerPlayer.class, player, "connection", connection);
-        return connection.bytes;
+        return player;
     }
 
     /** 这一刻旁观玩家收到的爆炸包，JSON 字符串数组。 / This tick's explode packets as a JSON array. */
