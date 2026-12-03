@@ -468,6 +468,9 @@ pub struct EntityState {
     /// 上一次基础 tick 的位置。 / Position at the previous base tick.
     pub last_known_position: Vec3,
     pub tick_count: i32,
+    /// 最近一次攻击的活体目标和攻击者自己的刻数。
+    /// The last living victim and the attacker's tick count at impact.
+    pub last_hurt_mob: Option<(EntityUid, i32)>,
     pub fall_distance: f64,
     pub horizontal_collision: bool,
     pub vertical_collision: bool,
@@ -750,6 +753,7 @@ impl EntityRow {
             vertical_collision_below: state.vertical_collision_below,
             fall_distance: state.fall_distance,
             tick_count: state.tick_count,
+            last_hurt_mob: state.last_hurt_mob,
             main_supporting_block: state.main_supporting_block,
             item_no_physics: state.item_no_physics,
             piston_deltas: state.piston_deltas,
@@ -903,6 +907,7 @@ impl Entity {
             vertical_collision_below: state.vertical_collision_below,
             fall_distance: state.fall_distance,
             tick_count: state.tick_count,
+            last_hurt_mob: state.last_hurt_mob,
             main_supporting_block: state.main_supporting_block,
             item_no_physics: state.item_no_physics,
             piston_deltas: state.piston_deltas,
@@ -1068,6 +1073,7 @@ impl Entity {
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
                 public.tick_count = self.tick_count;
+                public.last_hurt_mob = self.last_hurt_mob;
                 (KindPublic::Mob(public), KindState::Mob(mob))
             }
             EntityKind::Minecart(cart) => (
@@ -1109,6 +1115,7 @@ impl Entity {
                 old_position: self.old_position,
                 last_known_position: self.last_known_position,
                 tick_count: self.tick_count,
+                last_hurt_mob: self.last_hurt_mob,
                 fall_distance: self.fall_distance,
                 horizontal_collision: self.horizontal_collision,
                 vertical_collision: self.vertical_collision,

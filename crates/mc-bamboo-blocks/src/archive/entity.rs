@@ -1243,6 +1243,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         vertical_collision_below: false,
         fall_distance: tag::double_or(tag, "fall_distance", 0.0),
         tick_count: 0,
+        last_hurt_mob: None,
         main_supporting_block: None,
         item_no_physics: false,
         piston_deltas: None,

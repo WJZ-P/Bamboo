@@ -52,6 +52,7 @@ pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
 mod item;
+pub(crate) use item::stack_display_name;
 mod items;
 mod kill;
 mod locate;

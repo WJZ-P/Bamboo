@@ -627,6 +627,31 @@ pub(super) fn can_armor_absorb(mob: &Mob, source: super::DamageSource) -> bool {
         && !super::goals::damage_type_tagged("minecraft:bypasses_wolf_armor", source.kind)
 }
 
+/// 狼继承的减伤路径只消耗身体槽。 The wolf's ordinary armour wear affects the body slot alone.
+pub(super) fn hurt_body_armor(
+    mob: &mut Mob,
+    view: &dyn BlockView,
+    kind: super::DamageKind,
+    amount: f32,
+) {
+    let slot = EquipmentSlot::Body;
+    let Some(damage) = crate::durability::equipment_damage(amount) else {
+        return;
+    };
+    if crate::durability::damageable_equipment(mob.equipment.get(slot), kind).is_none() {
+        return;
+    }
+    let mut broken = false;
+    mob.equipment.edit(slot, |stack| {
+        broken = view.hurt_mob_equipment(stack, damage)
+    });
+    if broken {
+        mob.events.push(MobEvent::EntityEvent {
+            event: super::equipment::break_event(slot),
+        });
+    }
+}
+
 /// `Crackiness.WOLF_ARMOR` 的四个阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CrackLevel {

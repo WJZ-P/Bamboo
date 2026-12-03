@@ -63,15 +63,7 @@ pub(super) fn drop_equipment(
             &mut me.random,
         ) {
             ctx.emit(Command::DropItem { stack }, me);
-            if mob.mob_type.is_skeleton() {
-                // `setItemSlot(slot, EMPTY)` → `AbstractSkeleton.onEquipItem` →
-                // `reassessWeaponGoal`：正在跑的近战 / 弓目标当场停下。
-                // `setItemSlot(slot, EMPTY)` → `AbstractSkeleton.onEquipItem` →
-                // `reassessWeaponGoal`: the running melee / bow goal stops at once.
-                let mut goals = std::mem::take(&mut mob.goals);
-                goals.reset_skeleton_weapon(me, mob, ctx);
-                mob.goals = goals;
-            }
+            mob.on_item_slot_set(me, ctx);
         }
     }
 }

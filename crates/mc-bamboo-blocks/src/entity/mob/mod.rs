@@ -1003,6 +1003,17 @@ impl MobType {
         ) || self.is_skeleton()
     }
 
+    /// 兔子和狐狸的选择器按 Monster 类继承判断；通用 is_monster 分类包含僵尸鹦鹉螺、漏掉嘎枝。
+    /// Rabbit and fox selectors test Monster ancestry. The shared gameplay classification
+    /// includes the zombie nautilus and excludes the creaking.
+    pub(super) const fn is_monster_class(self) -> bool {
+        match self {
+            Self::Creaking => true,
+            Self::ZombieNautilus => false,
+            _ => self.is_monster(),
+        }
+    }
+
     /// 是不是官方 `Raider` 一支（`PatrollingMonster` 的全部子类）：女巫和掠夺者。它们共用
     /// 巡逻、`noActionTime` 每刻加 2、巡逻中不按距离消失这几条规则。
     ///
@@ -3270,6 +3281,9 @@ pub struct DamageSource {
     /// The direct entity is an arrow with a positive pierce level: `applyItemBlocking`
     /// returns 0 for it, so a shield cannot stop it.
     pub direct_piercing: bool,
+    /// 普通近战在伤害成立后记住目标，缓冲的命令也在实际结算时更新。
+    /// Base melee attacks remember their victim after damage resolves.
+    pub remember_melee_victim: bool,
     /// 直接实体是 `AbstractThrownPotion` 时，药水在不在 `hurts_water_sensitive_entities`
     /// 标签里；不是投掷药水时为 `None`。末影人按它走 `hurtWithCleanWater`。
     ///
@@ -3316,6 +3330,7 @@ impl DamageSource {
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
+            remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
         }
@@ -3460,6 +3475,7 @@ impl DamageSource {
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
+            remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
         }
@@ -3630,6 +3646,8 @@ pub struct Mob {
     pub death_time: i32,
     /// `damageCooldownTime`：受伤后 20 刻内的减伤冷却。
     pub damage_cooldown: i32,
+    /// 实体共享潜行标志，和蹲姿独立。 The shift-key flag, independent of pose.
+    pub shift_key_down: bool,
     pub last_hurt: f32,
     pub last_damage_source: Option<DamageSource>,
     /// 绝对时刻（岛的时钟），合并时要平移。
@@ -3768,6 +3786,7 @@ pub struct Mob {
     ///
     /// The `TamableAnimal` state, used by tamable kinds only.
     pub tame: tame::Tamable,
+    pub(crate) owned_combat: Option<Box<tame::combat::History>>,
     pub wolf: wolf::Wolf,
     pub pig_sound_variant: pig::SoundVariant,
     /// 猪和炽足兽的 `ItemBasedSteering`（两者同一个类，同步给客户端的都是 `DATA_BOOST_TIME`）。
@@ -4123,6 +4142,9 @@ pub struct Mob {
 /// 要发给客户端的一次生物事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobEvent {
+    /// 有主人的可驯服动物死亡，交给游戏层生成死亡消息。
+    /// An owned tame animal died; the game layer renders its death message.
+    OwnerDeathMessage(Box<tame::combat::Death>),
     /// `LivingEntity.handleEquipmentChanges`：`sendToTrackingPlayers` 一个 `set_equipment`，
     /// 变了的槽按 ordinal。
     Equipment(
@@ -4642,6 +4664,7 @@ impl Mob {
             hurt_duration: 0,
             death_time: 0,
             damage_cooldown: 0,
+            shift_key_down: false,
             last_hurt: 0.0,
             last_damage_source: None,
             last_damage_stamp: 0,
@@ -4795,6 +4818,7 @@ impl Mob {
             rabbit: rabbit::Rabbit::default(),
             fox: fox::Fox::default(),
             tame: tame::Tamable::default(),
+            owned_combat: None,
             wolf: wolf::Wolf::default(),
             pig_sound_variant: pig::SoundVariant::Classic,
             pig_steering: pig::Steering::default(),
@@ -5527,6 +5551,8 @@ pub struct MobPublic {
     ///
     /// `LivingEntity.SLEEPING_POS_ID`: the bed head position while sleeping.
     pub sleeping_pos: Option<BlockPos>,
+    /// 共享实体标志的第 1 位。 Bit 1 of the shared entity flags.
+    pub shift_key_down: bool,
     /// 村民的紧凑公开状态，只在 `MobType::Villager` 时有值，其余生物只占一个空指针。
     ///
     /// Compact public villager state; `Some` only for `MobType::Villager`, null for other mobs.
@@ -5708,6 +5734,9 @@ pub struct MobPublic {
     ///
     /// `Entity.tickCount`.
     pub tick_count: i32,
+    /// 攻击者最近打过的活体目标及命中刻。
+    /// Last living victim and hit tick on the attacker's clock.
+    pub last_hurt_mob: Option<(EntityUid, i32)>,
     /// 潜影贝的贴面、开合、颜色（别的生物缺省）。
     ///
     /// The shulker's face, lid and colour (defaults for other mobs).
@@ -5865,6 +5894,7 @@ impl MobPublic {
             villager_finalized: mob.villager.finalized,
             villager_unhappy: mob.villager.unhappy,
             sleeping_pos: mob.villager.sleeping_pos,
+            shift_key_down: mob.shift_key_down,
             villager: (mob.mob_type == MobType::Villager)
                 .then(|| Box::new(villager::VillagerPublic::of(mob))),
             door_path: door_path(mob),
@@ -5941,6 +5971,7 @@ impl MobPublic {
             dragon_parts: (mob.mob_type == MobType::EnderDragon)
                 .then(|| Box::new(mob.dragon.part_boxes())),
             tick_count: 0,
+            last_hurt_mob: None,
             wither_boss_progress: mob.wither.boss_progress,
             wither_boss_uuid: mob.wither.boss_uuid,
             shulker: mob.shulker.public(),
@@ -6070,6 +6101,7 @@ impl MobPublic {
         self.villager_finalized = mob.villager.finalized;
         self.villager_unhappy = mob.villager.unhappy;
         self.sleeping_pos = mob.villager.sleeping_pos;
+        self.shift_key_down = mob.shift_key_down;
         if mob.mob_type == MobType::Villager {
             if let Some(existing) = self.villager.as_deref_mut() {
                 existing.refresh_from(mob);

@@ -1743,6 +1743,10 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// 箭命中时更新射手的攻击目标，射中非活体时清除。
+    /// Update the shooter's attack memory at impact, clearing it for nonliving hits.
+    fn set_player_last_hurt_mob(&mut self, _uid: EntityUid, _target: Option<EntityUid>) {}
+
     fn player_mob_attack(&self, _uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
         None
     }

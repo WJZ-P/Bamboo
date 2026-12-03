@@ -3467,7 +3467,8 @@ fn event_packet(
             event: 18,
         })),
         // 驯服事件不是网络包；在 `send_mob_events` 里按 UUID 触发进度。
-        MobEvent::Tamed { .. }
+        MobEvent::OwnerDeathMessage(_)
+        | MobEvent::Tamed { .. }
         | MobEvent::CuredZombieVillager { .. }
         | MobEvent::MerchantOffersChanged { .. } => EventPacket::Nothing,
         MobEvent::EntityEvent { event } => EventPacket::Tracking(packet_body(&EntityEvent {
@@ -3595,12 +3596,38 @@ fn event_packet(
 /// (`interaction::send_sound`, the block-sound path). Events keep their order.
 /// They used to reach every player on the island, so distant players got them
 /// and, with several islands, the recipients depended on the partition.
-fn send_mob_events(
+pub(crate) fn send_mob_events(
+    port: &mut crate::global_port::GlobalPort<'_>,
     region: &mut Region,
     events: &[(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>)],
 ) {
     for (id, mob_events) in events {
         for event in mob_events {
+            if let mc_bamboo_blocks::entity::mob::MobEvent::OwnerDeathMessage(death) = event {
+                if region
+                    .global
+                    .rules
+                    .bool(mc_bamboo_data::gamerules::SHOW_DEATH_MESSAGES)
+                {
+                    let content = crate::player_death::owned_death_message(region, death);
+                    if let Some((&owner, _)) = region
+                        .players
+                        .iter()
+                        .find(|(_, player)| player.uuid.as_bytes() == &death.owner)
+                    {
+                        crate::chat::send_system_message(region, owner, &content, false);
+                    } else {
+                        port.submit(
+                            region,
+                            crate::global_port::GlobalEffect::OwnerDeathMessage {
+                                owner: uuid::Uuid::from_bytes(death.owner),
+                                content,
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
             if let mc_bamboo_blocks::entity::mob::MobEvent::CuredZombieVillager { player } = event {
                 let players: Vec<crate::inbound::PlayerId> = region
                     .players
@@ -3738,11 +3765,11 @@ fn send_particles(region: &mut Region, body: &[u8], position: mc_bamboo_core::Ve
 /// Pre-sync work: mob events, departed entities and spawn-time tracking state.
 /// Afterwards every entity in the table has tracking state, so the main loop
 /// walks the entity table and the tracking table side by side.
-fn prepare_sync(region: &mut Region) {
+fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     // 生物事件（受伤、死亡、音效）先发，再发这一刻的配对和同步包。
     // Mob events go out before this tick's pairing and sync packets.
     let events = region.entities.take_mob_events();
-    send_mob_events(region, &events);
+    send_mob_events(port, region, &events);
     remove_missing(region);
     // 新实体的 `TrackedEntity` 用生成那一刻的样子建，配对包的速度才和官方一致。
     // New entities get their `TrackedEntity` from the spawn-time snapshot, so
@@ -3790,7 +3817,7 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
     // The outer loop still walks the whole table in uid order: every entity
     // advances its sync baseline and departed ones send removals. Snapshots
     // borrow the table's public data; pairing looks up `chunk_observers`.
-    prepare_sync(region);
+    prepare_sync(port, region);
     let changed = changed_viewers(region);
     let mut after = None;
     // 展示框地图的广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。

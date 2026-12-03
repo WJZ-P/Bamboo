@@ -1334,8 +1334,13 @@ impl<'a> World<'a> {
         component_slot: i32,
         stack: ItemStack,
     ) -> Option<u16> {
-        self.level
-            .set_dispenser_equipment(entity_id, component_slot, stack)
+        let menu = self
+            .level
+            .set_dispenser_equipment(entity_id, component_slot, stack)?;
+        if entity_id >= crate::entity::FIRST_ENTITY_ID {
+            self.run_on_mob(entity_id, |me, mob, ctx| mob.on_item_slot_set(me, ctx));
+        }
+        Some(menu)
     }
 
     /// `levelEvent(null, type, pos, data)`。
@@ -4894,6 +4899,14 @@ impl<'a> World<'a> {
                 let Some(mob) = mob.mob_mut() else {
                     return crate::entity::mob::interact::MobInteraction::pass();
                 };
+                if mob.mob_type == crate::entity::mob::MobType::Fox
+                    && crate::dispense::is_spawn_egg(request.held.item)
+                    && crate::entity::mob::living::is_alive(me, mob)
+                    && let Some(outcome) =
+                        crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
+                {
+                    return outcome;
+                }
                 crate::entity::mob::interact::interact(
                     me,
                     mob,

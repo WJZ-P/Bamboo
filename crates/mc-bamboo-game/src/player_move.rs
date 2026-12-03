@@ -789,6 +789,7 @@ fn inside_entity(
         living: true,
         ignores_triggers: false,
         arrow: false,
+        falling_block: false,
         context: mc_bamboo_blocks::game_event::dispatch::EventContext {
             sneaking: player.sync.shift_key_down,
             source_player: Some(id.0),

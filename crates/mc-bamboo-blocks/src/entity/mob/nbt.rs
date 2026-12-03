@@ -1063,7 +1063,10 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             mob.turtle.has_egg = tag::bool_or(tag, "has_egg", false);
         }
         if mob.mob_type == MobType::Rabbit {
-            mob.rabbit.variant = super::rabbit::Variant::from_id(tag::int_or(tag, "RabbitType", 0));
+            super::rabbit::set_variant(
+                mob,
+                super::rabbit::Variant::from_id(tag::int_or(tag, "RabbitType", 0)),
+            );
             mob.rabbit.more_carrot_ticks = tag::int_or(tag, "MoreCarrotTicks", 0);
         }
         if mob.mob_type == MobType::Fox {
