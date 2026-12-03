@@ -997,7 +997,7 @@ fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use mc_bamboo_blocks::BlockState;
     use mc_bamboo_core::{BlockPos, Vec3};
     use mc_bamboo_data::blocks;
@@ -1008,7 +1008,7 @@ mod tests {
     use super::*;
     use crate::{global::Global, inbound::PlayerId, player::Player, region::Region};
 
-    pub(super) fn world_with(name: &str, level: u8) -> (Global, Region, PlayerId) {
+    pub(crate) fn world_with(name: &str, level: u8) -> (Global, Region, PlayerId) {
         let mut region = Region::new(2, 20, false);
         let id = PlayerId(1);
         let mut player = Player::new(

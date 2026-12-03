@@ -930,6 +930,18 @@ fn attack_inner(
     if try_attack_hanging(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;
     }
+    if try_attack_interaction(
+        region,
+        id,
+        entity_id,
+        eye,
+        game_mode,
+        entity_reach,
+        &held,
+        ticker,
+    ) {
+        return;
+    }
     if try_attack_shulker_bullet(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;
     }
@@ -1003,8 +1015,13 @@ fn try_attack_hanging(
     let attach_pos = match &public.kind {
         mc_bamboo_blocks::entity::KindPublic::Painting(p) => p.pos,
         mc_bamboo_blocks::entity::KindPublic::ItemFrame(f) => f.pos,
+        mc_bamboo_blocks::entity::KindPublic::Cushion(c) => c.pos,
         _ => return false,
     };
+    let is_cushion = matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::Cushion(_)
+    );
     if public.removed {
         return true;
     }
@@ -1024,6 +1041,24 @@ fn try_attack_hanging(
     {
         return true;
     }
+    // `Cushion.isBreakingDeniedFor`：不能建造的玩家（冒险模式）打不动，`hurtServer` 是假，
+    // `skipAttackInteraction` 也是假，于是接着走一遍没有伤害的 `Player.attack`。
+    // `Cushion.isBreakingDeniedFor`: a player who may not build (adventure) cannot
+    // break it; `hurtServer` and so `skipAttackInteraction` are false, and the
+    // attack continues without damage.
+    if is_cushion
+        && region
+            .players
+            .get(&id)
+            .is_some_and(|player| player.game_mode == GameMode::Adventure)
+    {
+        let ticker = region
+            .players
+            .get(&id)
+            .map_or(0, |player| player.attack_strength_ticker);
+        attack_without_damage(region, id, held, ticker);
+        return true;
+    }
     let (hurt, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -1038,6 +1073,102 @@ fn try_attack_hanging(
         entity_sync::broadcast_swing(region, id, Hand::Main);
     }
     true
+}
+
+/// `Interaction.skipAttackInteraction`：玩家左键交互实体时记下攻击者并触发
+/// `player_hurt_entity`；`response` 为假时攻击到此为止，为真时接着走一遍没有伤害的
+/// `Player.attack`（`Interaction.hurtServer` 恒假）。只接住交互实体，返回 `true`。
+///
+/// `Interaction.skipAttackInteraction`: record the attacker and fire
+/// `player_hurt_entity`; with `response` false the attack stops, otherwise it
+/// continues without damage (`Interaction.hurtServer` is always false). Returns
+/// `true` only for interactions.
+#[allow(clippy::too_many_arguments)]
+fn try_attack_interaction(
+    region: &mut Region,
+    id: PlayerId,
+    entity_id: i32,
+    eye: Vec3,
+    game_mode: GameMode,
+    entity_reach: f32,
+    held: &ItemStack,
+    ticker: i32,
+) -> bool {
+    let Some(public) = region.entities.public_at(entity_id) else {
+        return false;
+    };
+    let mc_bamboo_blocks::entity::KindPublic::Decor(data) = &public.kind else {
+        return false;
+    };
+    if data.interaction().is_none() {
+        return false;
+    }
+    if public.removed {
+        return true;
+    }
+    let creative = game_mode == GameMode::Creative;
+    let range = attack_range(held, entity_reach);
+    // `handleAttack` 的几道门：世界边界、按碰撞箱算的攻击距离、穿刺武器、`cannotAttackWithItem`。
+    // The `handleAttack` gates: world border, reach to the box, piercing weapons and
+    // `cannotAttackWithItem`.
+    let delay = strength_delay(&region.players[&id]);
+    if !region
+        .global
+        .world_border
+        .is_within_bounds_pos(BlockPos::containing(public.position))
+        || !range.is_in_range(eye, public.bounding_box(), ATTACK_RANGE_BUFFER, creative)
+        || has_piercing_weapon(held)
+        || cannot_attack_with_item(ticker, held, delay)
+    {
+        return true;
+    }
+    if crate::decor::record_attack(region, id, entity_id) {
+        attack_without_damage(region, id, held, ticker);
+    }
+    true
+}
+
+/// 目标挨打却不受伤时 `Player.attack` 剩下的部分：伤害大于零才往下走；充能清零，
+/// 疾跑满充能时 `PLAYER_ATTACK_KNOCKBACK`，`hurtOrSimulate` 为假于是 `PLAYER_ATTACK_NODAMAGE`。
+///
+/// The rest of `Player.attack` when the target takes no damage: only with positive
+/// damage; the charge resets, a full-strength sprint plays
+/// `PLAYER_ATTACK_KNOCKBACK`, and the failed `hurtOrSimulate` plays
+/// `PLAYER_ATTACK_NODAMAGE`.
+fn attack_without_damage(region: &mut Region, id: PlayerId, held: &ItemStack, ticker: i32) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let delay = strength_delay(player);
+    let s = strength_scale(ticker, delay);
+    let base_damage = player.attributes.value(attribute::ATTACK_DAMAGE) as f32
+        * (BASE_SCALE_MIN + s * s * BASE_SCALE_SPAN);
+    let magic_boost = s * damage_bonus(held, mc_bamboo_data::registries::entity_type::INTERACTION);
+    // `onAttack()` → `resetOnlyAttackStrengthTicker()`。
+    player.attack_strength_ticker = 0;
+    if base_damage <= 0.0 && magic_boost <= 0.0 {
+        return;
+    }
+    let knockback = player.sync.is_sprinting() && s > FULL_STRENGTH;
+    let position = player.position();
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        if knockback {
+            push_sound(
+                &mut world,
+                position,
+                "minecraft:entity.player.attack.knockback",
+            );
+        }
+        push_sound(
+            &mut world,
+            position,
+            "minecraft:entity.player.attack.nodamage",
+        );
+        world.into_effects()
+    };
+    interaction::send_effects(region, Some(id), &effects);
 }
 
 /// `Player.attack` → `deflectProjectile`：`#redirectable_projectile` 里建模了的大火球。

@@ -115,6 +115,12 @@ fn summon(
             | "minecraft:small_fireball"
             | "minecraft:fireball"
             | "minecraft:end_crystal"
+            | "minecraft:block_display"
+            | "minecraft:item_display"
+            | "minecraft:text_display"
+            | "minecraft:interaction"
+            | "minecraft:marker"
+            | "minecraft:cushion"
     ) {
         return summon_archived(region, id, &entity, position, nbt);
     }

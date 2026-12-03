@@ -5168,6 +5168,16 @@ impl<'a> World<'a> {
     /// entity ticks once in id order, then its passenger tree runs
     /// `commonTick + rideTick + positionRider` recursively in boarding order.
     /// Player passengers stay outside the entity table.
+    /// 没进 tick 名单的静止装饰实体：所在区块照样记成「实体变了」，和 tick 过的实体一样。
+    ///
+    /// Idle decor entities left off the tick list still mark their chunks as
+    /// having changed entities, like ticked entities do.
+    pub(crate) fn mark_idle_decor_chunks(&mut self) {
+        for chunk in self.level.entities_table().idle_decor_chunks() {
+            self.level.mark_entity_chunk_dirty(chunk);
+        }
+    }
+
     pub fn tick_entities(&mut self) {
         // 一刻开头清空寻路去重集合（测试构建的压测探针；正式构建是空操作）。
         #[cfg(test)]
@@ -5179,7 +5189,11 @@ impl<'a> World<'a> {
         // 所以精确和并行的分档、节奏、唤醒名额逐位一致。乘客跟根实体用同一档。
         let plans = self.throttle_plans();
         // 名单在本刻开头取一次：递归时按乘客表找人，新生成的实体这一刻不 tick。
-        let uids = self.level.entity_uids();
+        // 和并行驱动、降频计划用同一份名单（静止的装饰实体不在里面）。
+        // The same list the parallel driver and the throttle plans use (idle decor
+        // entities are not on it).
+        let uids = self.level.entities_table().tick_rows().0;
+        self.mark_idle_decor_chunks();
         for (index, id) in uids.into_iter().enumerate() {
             // 先只看公开数据，决定这一刻要不要把它取出来。
             // Peek at the public data first to decide whether to take it out.
@@ -6244,6 +6258,7 @@ mod tests {
                 | Effect::Explode { .. }
                 | Effect::PlayerShoulder { .. }
                 | Effect::Particles { .. }
+                | Effect::BlockParticles { .. }
                 | Effect::VibrationParticle { .. }
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)

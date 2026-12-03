@@ -12,6 +12,7 @@ use mc_bamboo_protocol::{components::archive::slots, item::ItemStack};
 
 mod area_effect_cloud;
 mod arrow;
+mod decor;
 mod egg;
 mod shulker_bullet;
 mod spit;
@@ -56,6 +57,8 @@ pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
         crate::entity::KindPublic::Painting(painting) => painting.uuid,
         crate::entity::KindPublic::ItemFrame(frame) => frame.uuid,
         crate::entity::KindPublic::EyeOfEnder(eye) => eye.uuid,
+        crate::entity::KindPublic::Decor(decor) => decor.base.uuid,
+        crate::entity::KindPublic::Cushion(cushion) => cushion.base.uuid,
         _ => entity_uuid(row.public.uid).to_be_bytes(),
     }
 }
@@ -113,6 +116,8 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::Minecart(cart) => cart.entity_type,
         crate::entity::KindPublic::EyeOfEnder(_) => kinds::EYE_OF_ENDER,
         crate::entity::KindPublic::EndCrystal(_) => kinds::END_CRYSTAL,
+        crate::entity::KindPublic::Decor(decor) => decor.entity_type(),
+        crate::entity::KindPublic::Cushion(_) => kinds::CUSHION,
         crate::entity::KindPublic::Mob(_) => return crate::entity::mob::nbt::write_mob(row),
     };
     put(
@@ -145,6 +150,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 crate::entity::KindPublic::FireworkRocket(firework) => firework.pitch,
                 crate::entity::KindPublic::Minecart(cart) => cart.pitch,
                 crate::entity::KindPublic::ItemFrame(frame) => frame.x_rot,
+                crate::entity::KindPublic::Decor(decor) => decor.x_rot,
                 _ => 0.0,
             }),
         ]),
@@ -155,8 +161,19 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         "Fire",
         Tag::Short(clamp_short(state.remaining_fire_ticks)),
     );
-    // 官方 getAirSupply() 默认 300；Bamboo 没有空气字段。
-    put(&mut out, "Air", Tag::Short(300));
+    // 官方 getAirSupply() 默认 300；Bamboo 的非生物实体只有装饰实体和坐垫记了空气值。
+    // Vanilla's getAirSupply() defaults to 300; among non-mobs only decor entities
+    // and cushions keep an air value.
+    let base = match &public.kind {
+        crate::entity::KindPublic::Decor(decor) => Some(&decor.base),
+        crate::entity::KindPublic::Cushion(cushion) => Some(&cushion.base),
+        _ => None,
+    };
+    put(
+        &mut out,
+        "Air",
+        Tag::Short(base.map_or(300, |base| base.air) as i16),
+    );
     put(&mut out, "OnGround", Tag::Byte(i8::from(public.on_ground)));
     // `Invulnerable` 是 `permanentlyInvulnerable`；非生物实体里只有末影水晶建模了它。
     // `Invulnerable` is `permanentlyInvulnerable`; only end crystals model it
@@ -164,7 +181,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     let invulnerable = matches!(
         &public.kind,
         crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable
-    );
+    ) || base.is_some_and(|base| base.invulnerable);
     put(&mut out, "Invulnerable", Tag::Byte(i8::from(invulnerable)));
     put(&mut out, "PortalCooldown", Tag::Int(state.portal_cooldown));
     let uuid = match &public.kind {
@@ -183,9 +200,14 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::ItemFrame(frame) => uuid_tag(&frame.uuid),
         crate::entity::KindPublic::EyeOfEnder(eye) => uuid_tag(&eye.uuid),
         crate::entity::KindPublic::EndCrystal(crystal) => uuid_tag(&crystal.uuid),
+        crate::entity::KindPublic::Decor(decor) => uuid_tag(&decor.base.uuid),
+        crate::entity::KindPublic::Cushion(cushion) => uuid_tag(&cushion.base.uuid),
         _ => entity_uuid_tag(public.uid),
     };
     put(&mut out, "UUID", uuid);
+    if let Some(base) = base {
+        decor::write_base_optional(base, &mut out);
+    }
     // `Entity.saveWithoutId`：标签集合非空才写 `Tags`，顺序就是集合的遍历顺序。
     // `Entity.saveWithoutId`: `Tags` only when the set is non-empty, in iteration order.
     if !state.tags.is_empty() {
@@ -194,6 +216,9 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             "Tags",
             Tag::List(state.tags.iter().cloned().map(Tag::String).collect()),
         );
+    }
+    if let Some(base) = base {
+        decor::write_custom_data(base, &mut out);
     }
 
     match &public.kind {
@@ -237,6 +262,8 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::Mob(_)
         | crate::entity::KindPublic::LightningBolt(_)
         | crate::entity::KindPublic::FishingHook(_) => {}
+        crate::entity::KindPublic::Decor(data) => decor::write(data, &mut out)?,
+        crate::entity::KindPublic::Cushion(cushion) => decor::write_cushion(cushion, &mut out),
         crate::entity::KindPublic::LeashKnot { pos } => {
             // `BlockAttachedEntity.addAdditionalSaveData`：`block_pos` 键。
             put(
@@ -565,6 +592,7 @@ pub fn passenger_uids(kind: &crate::entity::KindPublic) -> &[EntityUid] {
         crate::entity::KindPublic::Mob(mob) => &mob.passengers,
         crate::entity::KindPublic::Boat(boat) => &boat.passengers,
         crate::entity::KindPublic::Minecart(cart) => &cart.passengers,
+        crate::entity::KindPublic::Cushion(cushion) => &cushion.passengers,
         _ => &[],
     }
 }
@@ -999,6 +1027,21 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 orb.count = tag::int_or(tag, "Count", 1).max(1);
                 EntityKind::ExperienceOrb(orb)
             }
+            "minecraft:cushion" => {
+                let block_pos = read_attached_block_pos(tag, position);
+                EntityKind::Cushion(Box::new(decor::read_cushion(tag, block_pos)))
+            }
+            "minecraft:block_display"
+            | "minecraft:item_display"
+            | "minecraft:text_display"
+            | "minecraft:interaction"
+            | "minecraft:marker" => {
+                let entity_type = kinds::by_name(id).unwrap_or(kinds::MARKER);
+                let Some(data) = decor::read(tag, entity_type, rotation) else {
+                    return Ok(None);
+                };
+                EntityKind::Decor(std::sync::Arc::new(data))
+            }
             _ => {
                 if let Some(entity_type) = boat_type {
                     let mut boat = crate::entity::boat::Boat::new(entity_type);
@@ -1069,6 +1112,11 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         // `AreaEffectCloud.readAdditionalSaveData`: `Age` loads into `tickCount`.
         EntityKind::AreaEffectCloud(_) => {
             entity.tick_count = tag::int_or(tag, "Age", 0);
+        }
+        // `Entity.load` 末尾 `setRot(yRot % 360, …)`。
+        // `setRot(yRot % 360, …)` at the end of `Entity.load`.
+        EntityKind::Decor(_) | EntityKind::Cushion(_) => {
+            entity.y_rot = decor::yaw(rotation[0]);
         }
         _ => {}
     }
