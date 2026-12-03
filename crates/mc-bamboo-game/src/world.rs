@@ -3504,9 +3504,9 @@ impl World {
             mut request,
             permission_level,
             is_op,
-            restored,
+            mut restored,
             game_mode,
-            join_spawn,
+            mut join_spawn,
             difficulty_frames,
             spawn_chunk,
         } = *pending;
@@ -3559,12 +3559,26 @@ impl World {
                 progress: data.xp_p,
             })
             .unwrap_or_default();
+        let bed_exit = restored.as_mut().and_then(|data| {
+            let [x, y, z] = data.sleeping_pos?;
+            data.sleep_timer = 0;
+            let spot = crate::sleep::leave_bed(
+                region,
+                mc_bamboo_core::BlockPos::new(x, y, z),
+                data.rotation[0],
+            )?;
+            data.rotation = [spot.yaw, spot.pitch];
+            join_spawn.yaw = spot.yaw;
+            join_spawn.pitch = spot.pitch;
+            Some(spot.position)
+        });
         region.add_player(
             request,
             JoinSettings {
                 game_mode,
                 difficulty_frames: &difficulty_frames,
                 spawn: join_spawn,
+                bed_exit,
                 hashed_seed,
                 permission_level,
                 is_op,

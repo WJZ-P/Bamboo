@@ -509,6 +509,9 @@ pub(crate) struct JoinSettings<'a> {
     pub(crate) game_mode: GameMode,
     pub(crate) difficulty_frames: &'a [u8],
     pub(crate) spawn: RespawnData,
+    /// 在睡眠中保存的玩家，首次位置同步用离床点。
+    /// Use a saved sleeper's dismount for the initial position packet.
+    pub(crate) bed_exit: Option<Vec3>,
     pub(crate) hashed_seed: i64,
     pub(crate) permission_level: u8,
     pub(crate) is_op: bool,
@@ -1003,6 +1006,7 @@ impl Region {
             game_mode,
             difficulty_frames,
             spawn,
+            bed_exit,
             hashed_seed: state_seed_hash,
             permission_level,
             is_op,
@@ -1085,7 +1089,9 @@ impl Region {
         // `PrepareSpawnTask`: compute the exact landing and send
         // `player_position` when chunks are ready; otherwise use a temporary
         // position and let `finish_pending` complete it after ticket delivery.
-        let (position, ready) = if new_player {
+        let (position, ready) = if let Some(exit) = bed_exit {
+            (exit, true)
+        } else if new_player {
             match crate::spawn_landing::landing(self, None, None, false, true) {
                 Ok((landing, _)) => (landing.position, true),
                 Err(crate::spawn_landing::NotReady) => (temporary_position(self), false),

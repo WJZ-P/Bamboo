@@ -456,12 +456,7 @@ pub(crate) fn finish_wake(region: &mut Region, id: PlayerId, bed: BlockPos) {
     let Some(yaw) = region.players.get(&id).map(|p| p.yaw) else {
         return;
     };
-    let (spot, effects) = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        let spot = world.leave_player_bed(bed, yaw);
-        (spot, world.into_effects())
-    };
+    let spot = leave_bed(region, bed, yaw);
     let player = region.players.get_mut(&id).expect("玩家还在");
     let position = spot.map_or(player.position(), |spot| {
         player.yaw = spot.yaw;
@@ -475,7 +470,23 @@ pub(crate) fn finish_wake(region: &mut Region, id: PlayerId, bed: BlockPos) {
         region.tick,
         position,
     );
+}
+
+/// 执行官方离床时的方块更新并查找站位，读档和在线叫醒共用。
+/// Apply the bed's leave action and find the standing position on load or while online.
+pub(crate) fn leave_bed(
+    region: &mut Region,
+    bed: BlockPos,
+    yaw: f32,
+) -> Option<mc_bamboo_blocks::respawn::RespawnSpot> {
+    let (spot, effects) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let spot = world.leave_player_bed(bed, yaw);
+        (spot, world.into_effects())
+    };
     crate::interaction::send_effects(region, None, &effects);
+    spot
 }
 
 /// 客户端请求离床。

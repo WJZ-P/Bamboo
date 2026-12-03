@@ -122,6 +122,8 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         score: player.score,
     });
     player.carried_save.write(&mut data);
+    data.sleep_timer = player.sleep_timer() as i16;
+    data.sleeping_pos = player.sleep.map(|bed| [bed.pos.x, bed.pos.y, bed.pos.z]);
     data.tags.clone_from(&player.tags);
     // `ServerPlayer.addAdditionalSaveData`：总是写 `recipeBook`。
     // `ServerPlayer.addAdditionalSaveData`: `recipeBook` is always written.
@@ -340,6 +342,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     }
     player.dead = player.health.health <= 0.0;
     player.awaiting_respawn = player.dead;
+    player.awake_sleep_counter = i32::from(data.sleep_timer);
     player.yaw = data.rotation[0];
     player.pitch = data.rotation[1];
     player.head_yaw = data.rotation[0];
