@@ -517,6 +517,7 @@ impl Region {
         }
         lap("Entities");
         let moved_entities: BTreeSet<i32> = entities.ids().into_iter().collect();
+        let mob_waypoints = split_map(&mut self.mob_waypoints, |uid| moved_entities.contains(uid));
         let entity_tracking = if moves(IslandPart::EntityTracking) {
             self.entity_tracking.split_off(&moved_entities, players)
         } else {
@@ -631,7 +632,8 @@ impl Region {
             chunk_observers,
             links,
             pending_triggers: Vec::new(),
-            remote_pickups: Vec::new(),
+            riding_global_effects: Vec::new(),
+            remote_advancements: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
@@ -674,6 +676,7 @@ impl Region {
             loot_sequences,
             sound_seed_generator,
             entities,
+            mob_waypoints,
             entity_tracking,
             wither_boss_bars,
             dragon_fight,
@@ -899,6 +902,7 @@ impl Region {
             loot_sequences,
             sound_seed_generator,
             entities,
+            mob_waypoints,
             entity_tracking,
             wither_boss_bars,
             dragon_fight,
@@ -925,7 +929,8 @@ impl Region {
             cat_spawner: _,
             village_siege: _,
             pending_triggers,
-            remote_pickups,
+            riding_global_effects,
+            remote_advancements,
             dimension_requests,
             dimension_departures,
             sound_effects: _,
@@ -960,7 +965,8 @@ impl Region {
         self.block_change_stamp
             .set(self.block_change_stamp.get().wrapping_add(1));
         self.pending_triggers.extend(pending_triggers);
-        self.remote_pickups.extend(remote_pickups);
+        self.riding_global_effects.extend(riding_global_effects);
+        self.remote_advancements.extend(remote_advancements);
         self.dimension_requests.extend(dimension_requests);
         self.dimension_departures.extend(dimension_departures);
         self.chunks
@@ -985,6 +991,7 @@ impl Region {
         self.command_blocks.absorb(command_blocks);
         lap("merge Containers/BlockItems/CommandBlocks");
         self.entities.absorb(entities);
+        self.mob_waypoints.extend(mob_waypoints);
         lap("merge Entities");
         self.entity_tracking.absorb(entity_tracking);
         self.wither_boss_bars.absorb(wither_boss_bars);
@@ -1105,6 +1112,7 @@ impl Region {
             lecterns.rebase(delta);
             for player in players.values_mut() {
                 player.teleport.sent_at = player.teleport.sent_at.rebased(delta);
+                player.motion.rebase_piston(delta);
             }
         }
         for (id, player) in players {

@@ -19,7 +19,7 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 
 use super::{
-    DamageKind, DamageSource, Mob, MobEvent,
+    DamageKind, DamageSource, Mob,
     attributes::Attributes,
     goals::{CombatTarget, Goal, GoalSelector, TargetType, WrappedGoal, reduced_tick_delay},
     interact::{MobInteractRequest, MobInteraction},
@@ -235,18 +235,22 @@ pub(super) fn interact(mob: &Mob, req: &MobInteractRequest) -> MobInteraction {
     }
 }
 
-/// `SnowGolem.shear` + `hurtAndBreak(1)`：关南瓜、播玩家音源、按战利品表掉南瓜。
+/// 剪下南瓜，按调用方选择音源并生成战利品。
+/// Shear the pumpkin, using the caller’s sound source and the shearing loot table.
 pub(crate) fn apply_shear(
     world: &mut crate::world::World,
     entity: &mut Entity,
-    hand: mc_bamboo_core::Hand,
+    dispenser: bool,
     tool: &ItemStack,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
-        mob.events.push(MobEvent::PlayerSound {
-            sound: "minecraft:entity.snow_golem.shear",
-            position: me.position,
-        });
+        super::interact::shear_sound(
+            world,
+            mob,
+            me.position,
+            "minecraft:entity.snow_golem.shear",
+            dispenser,
+        );
         super::EntityLootRequest::new("minecraft:shearing/snow_golem", me, mob, Some(tool.clone()))
     }) else {
         return;
@@ -257,7 +261,6 @@ pub(crate) fn apply_shear(
         world.spawn_at_location(at, drop);
     }
     entity.with_mob(|_, mob| mob.snow_golem.set_pumpkin(false));
-    crate::durability::hurt_hand(world, hand, 1);
 }
 
 /// `SnowGolem.addAdditionalSaveData` / `readAdditionalSaveData`。

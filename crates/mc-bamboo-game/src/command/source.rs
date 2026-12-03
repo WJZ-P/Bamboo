@@ -70,7 +70,9 @@ pub(crate) enum Entity {
 ///
 /// The source's permission level. The console is fixed at 4; players use their table entry.
 pub(crate) fn level(region: &impl Dims, id: PlayerId) -> u8 {
-    if crate::base_command_block::tracks_output(id).is_some() {
+    if let Some(permission) = bound_permission(id) {
+        permission
+    } else if crate::base_command_block::tracks_output(id).is_some() {
         mc_bamboo_command::permission::GAMEMASTERS
     } else if console::is_console(id) {
         console::PERMISSION
@@ -87,7 +89,27 @@ pub(crate) fn level(region: &impl Dims, id: PlayerId) -> u8 {
 thread_local! {
     /// `/execute` 每个分支临时替换的来源；动作查 `of` 时先读它。
     /// One temporary `/execute` context per source; `of` checks it first.
+    static PERMISSION: std::cell::Cell<Option<(PlayerId, u8)>> = const { std::cell::Cell::new(None) };
     static OVERRIDES: RefCell<Vec<(PlayerId, Source)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 奖励来源的权限随调用帧传递。
+/// The permission of a reward source follows its call frame.
+pub(crate) fn bound_permission(id: PlayerId) -> Option<u8> {
+    PERMISSION
+        .get()
+        .and_then(|(owner, level)| (owner == id).then_some(level))
+}
+
+pub(crate) fn with_permission<T>(
+    id: PlayerId,
+    permission: Option<u8>,
+    work: impl FnOnce() -> T,
+) -> T {
+    let previous = PERMISSION.replace(permission.map(|level| (id, level)));
+    let result = work();
+    PERMISSION.set(previous);
+    result
 }
 
 /// 在一次回调期间把来源换成新的位置/朝向/执行者。可嵌套。
@@ -115,6 +137,12 @@ pub(crate) fn of(region: &impl Dims, id: PlayerId) -> Source {
     }) {
         return overridden;
     }
+    original(region, id)
+}
+
+/// 从实体本身创建来源，奖励独立于触发它的命令来源。
+/// Construct the source from the entity itself, independently of the triggering command.
+pub(crate) fn original(region: &impl Dims, id: PlayerId) -> Source {
     if console::is_console(id) {
         let pos = region.here().global.spawn.pos;
         Source {

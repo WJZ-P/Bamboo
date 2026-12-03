@@ -824,7 +824,7 @@ impl World {
 
     fn build(
         config: WorldConfig,
-        inbox: InboundReceiver,
+        mut inbox: InboundReceiver,
         keys: Arc<ServiceProfileKeys>,
         admin: Option<crate::admin::AdminInit>,
         infinite_flat: bool,
@@ -837,7 +837,7 @@ impl World {
         // 不让世界线程带着一个没锁住的世界目录继续跑。
         // Open the save synchronously at startup: create the layout, take the lock,
         // read level.dat. On failure, refuse to start instead of running unlocked.
-        let (mut save, startup_error) = match (&config.world_dir, infinite_flat) {
+        let (mut save, mut startup_error) = match (&config.world_dir, infinite_flat) {
             (Some(root), false) => match SaveSession::open(root) {
                 Ok((session, _source)) => (Some(session), None),
                 Err(error) => {
@@ -909,15 +909,19 @@ impl World {
                 })
                 .unwrap_or_default();
             let schedule = std::mem::take(&mut global.packs.schedule);
-            global.packs = crate::datapack::PackState::open(
+            match crate::datapack::PackState::open(
                 Some(save.dir().root().join("datapacks")),
                 &pack_config,
                 config.properties.function_permission_level,
-            );
+            ) {
+                Ok(packs) => global.packs = packs,
+                Err(error) => startup_error = Some(format!("could not load data packs: {error}")),
+            }
             global.packs.schedule = schedule;
         } else {
             global.packs.function_permission = config.properties.function_permission_level;
         }
+        global.packs.connections = Some(inbox.publish_initial_tags(&global.packs.data.tag_frames));
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
         // `difficulty` and `gamemode` from `server.properties` override the save on
         // every start, as in vanilla.
@@ -1227,6 +1231,10 @@ impl World {
         world.islands.region.start_clock(time);
         world.master.hybrid.max_players = world.islands.region.max_players();
         world.master.global.publish(&mut world.islands.region);
+        world
+            .islands
+            .region
+            .bind_workstation_recipes(world.master.global.packs.data.recipe_source());
         world.islands.region.profiler.on_world_start();
         world
             .master
@@ -2384,6 +2392,7 @@ impl World {
     /// phase catches up.
     fn run_functions(&mut self, work: fn(&mut Global, &mut Region)) {
         fn run(world: &mut World, work: fn(&mut Global, &mut Region)) {
+            let generation = world.master.global.packs.data.id;
             let home = world.islands.template().unwrap_or(HOME_REGION);
             world.on_master(home, Borrow::World(BorrowClass::Other), |global, region| {
                 // 写给玩家的帧经岛的出站信箱（和控制台命令一样）。
@@ -2393,6 +2402,12 @@ impl World {
                 work(global, region);
                 region.links.deliver_mailbox();
             });
+            if generation != world.master.global.packs.data.id {
+                let recipes = world.master.global.packs.data.recipe_source();
+                for island in world.islands.parked_mut() {
+                    island.region.bind_workstation_recipes(recipes.clone());
+                }
+            }
         }
         if self.islands.all_parked() {
             run(self, work);
@@ -2433,16 +2448,6 @@ impl World {
         // Ticks home owed too many of under the hybrid drive and dropped whole: the master
         // makes up their context-free share of `#tick`.
         self.run_dropped_home_ticks();
-        if std::mem::take(&mut self.master.global.packs.tags_changed) {
-            // 官方 `PlayerList.reloadResources`：重载以后给所有人重发标签。
-            // Official `PlayerList.reloadResources`: resend the tags to everyone after a
-            // reload.
-            let frames =
-                crate::links::encode_frames(&mc_bamboo_protocol::packet::play::UpdateTags {
-                    groups: mc_bamboo_data::active_tags().groups,
-                });
-            self.broadcast_all(&frames);
-        }
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
             self.start_island_ticks();
@@ -3757,8 +3762,7 @@ impl World {
         let entry = RosterEntry {
             uuid,
             name: request.name.clone(),
-            // 皮肤只有名单要用，直接搬过来。
-            properties: std::mem::take(&mut request.properties),
+            properties: request.properties.clone(),
             game_mode,
             latency: 0,
             show_hat: shows_hat(&request.client),
@@ -3824,8 +3828,9 @@ impl World {
                 is_op,
                 experience: join_experience,
                 new_player: restored.is_none(),
-                recipe_book: crate::recipe_book::RecipeBook::from_tag(
+                recipe_book: crate::recipe_book::RecipeBook::read(
                     restored.as_ref().and_then(|data| data.recipe_book.as_ref()),
+                    region.global.data.recipe_source(),
                 ),
             },
         );
@@ -3879,7 +3884,7 @@ impl World {
         // `set_default_spawn_position` carries the world spawn from `LevelData`, not
         // the saved player position. The player's position comes from
         // `JoinSettings.spawn` above (the save), and the chunk center from `player.chunk_pos()`.
-        region.start_loading_chunks(id);
+        region.send_level_info(id);
 
         // `XpSeed == 0`（没有存档或存档里写 0）时按官方从玩家随机源抽一次种子；
         // 保存过非 0 种子时不取随机数。两种情况的后续随机序列都和官方一致。
@@ -3897,6 +3902,8 @@ impl World {
             restore_inventory(player, data);
             crate::player_effects::send_active(region, id);
         }
+        crate::player_effects::send_post_effects(region, id);
+        region.start_loading_chunks(id);
         // `loadAndSpawnEnderPearls`：把存下来的飞行珍珠放回实体表并注册到玩家身上。
         if let Some(data) = &restored {
             crate::ender_pearl::load(region, id, data);
@@ -3908,7 +3915,10 @@ impl World {
         }
         // 官方 `PlayerList.placeNewPlayer` 构造 `PlayerAdvancements` 后由首 tick 发全量包。
         if let Some(player) = region.players.get_mut(&id) {
-            player.advancements = crate::advancements::join_state(request_advancements.as_deref());
+            player.advancements = crate::advancements::join_state(
+                region.global.data.advancements.clone(),
+                request_advancements.as_deref(),
+            );
             // 官方 `PlayerList.getPlayerStats` 读档，`placeNewPlayer` 再 `markAllDirty`。
             //
             // Official `PlayerList.getPlayerStats` loads the file, then `placeNewPlayer`
@@ -4443,7 +4453,20 @@ impl World {
         if island_inbound::needs_master(self.region_of(island), player, &request) {
             self.on_master_request(island, player, request);
         } else {
-            island_inbound::on_region_request(self.region_of(island), player, request);
+            let several = self.islands.several();
+            let region = &mut self.islands.get_mut(island).expect("在表里").region;
+            if several {
+                island_inbound::on_region_request(region, player, request);
+                if !region.remote_advancements.is_empty() {
+                    self.route_remote_advancements(island);
+                }
+            } else {
+                crate::advancement_rewards::with_authority(
+                    &mut self.master.global,
+                    region,
+                    |region| island_inbound::on_region_request(region, player, request),
+                );
+            }
         }
     }
 
@@ -4459,6 +4482,7 @@ impl World {
         player: PlayerId,
         request: PlayRequest,
     ) {
+        let several = self.islands.several();
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         match request {
             PlayRequest::SetStructureBlock(edit) => {
@@ -4517,11 +4541,13 @@ impl World {
                     inside,
                     sequence,
                 };
-                interaction::on_use_item_on_with_maps(
+                crate::advancement_rewards::with_maps(
+                    &mut self.master.global,
                     region,
-                    Some(self.master.global.maps_mut()),
-                    player,
-                    packet,
+                    several,
+                    |region, maps| {
+                        interaction::on_use_item_on_with_maps(region, maps, player, packet)
+                    },
                 );
                 self.publish_global();
             }
@@ -4531,13 +4557,20 @@ impl World {
                 yaw,
                 pitch,
             } => {
-                interaction::on_use_item_with_maps(
+                crate::advancement_rewards::with_maps(
+                    &mut self.master.global,
                     region,
-                    Some(self.master.global.maps_mut()),
-                    player,
-                    hand,
-                    sequence,
-                    (yaw, pitch),
+                    several,
+                    |region, maps| {
+                        interaction::on_use_item_with_maps(
+                            region,
+                            maps,
+                            player,
+                            hand,
+                            sequence,
+                            (yaw, pitch),
+                        )
+                    },
                 );
                 self.publish_global();
             }
@@ -4559,15 +4592,23 @@ impl World {
                     changed_slots,
                     carried,
                 };
-                menu::on_click_with_maps(
+                crate::advancement_rewards::with_maps(
+                    &mut self.master.global,
                     region,
-                    Some(self.master.global.maps_mut()),
-                    player,
-                    packet,
+                    several,
+                    |region, maps| menu::on_click_with_maps(region, maps, player, packet),
                 );
                 self.publish_global();
             }
             other => island_inbound::on_region_request(region, player, other),
+        }
+        if several
+            && self
+                .islands
+                .get(island)
+                .is_some_and(|i| !i.region.remote_advancements.is_empty())
+        {
+            self.route_remote_advancements(island);
         }
     }
 
@@ -4710,15 +4751,30 @@ impl World {
         }
     }
 
-    /// 交回时按同维度玩家路由拾取进度。目标岛尚未交回时保留事件。
-    /// Deliver a pickup to its thrower's island, retaining it while that island is away.
-    fn route_thrown_pickups(&mut self, id: mc_bamboo_world::director::RegionId) {
+    /// 交回时投递跨岛的进度事件。目标岛未回的拾取事件继续保留。
+    /// Route cross-island advancement events. Keep pickups while the thrower's island is away.
+    fn route_remote_advancements(&mut self, id: mc_bamboo_world::director::RegionId) {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
-        let pickups = std::mem::take(&mut island.region.remote_pickups);
+        let deliveries = std::mem::take(&mut island.region.remote_advancements);
         let dim = island.region.dim;
-        for (uuid, payload) in pickups {
+        for delivery in deliveries {
+            let (uuid, payload) = match delivery {
+                crate::advancement_rewards::Remote::Pickup(uuid, payload) => (uuid, payload),
+                crate::advancement_rewards::Remote::Reward(reward) => {
+                    self.run_or_hold(Box::new(move |world| {
+                        world.on_master_world(
+                            HOME_REGION,
+                            Borrow::World(BorrowClass::Other),
+                            |global, regions| {
+                                reward.deliver(global, regions);
+                            },
+                        );
+                    }));
+                    continue;
+                }
+            };
             if let Some(player) = self.master.global.player_with_uuid(uuid) {
                 self.master.remote_pickups.push((
                     dim,
@@ -4754,7 +4810,7 @@ impl World {
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
     /// the frames of global changes fan out through every borrowed player.
     fn hand_back_island(&mut self, id: mc_bamboo_world::director::RegionId) {
-        self.route_thrown_pickups(id);
+        self.route_remote_advancements(id);
         // 分离驱动下岛这一刻开头收信产生的回执交给 Director；齐步下回执当场就给了。
         // Under the detached drive, feed the acks from this tick's mail to the
         // Director; in lockstep they were handed over on the spot.
@@ -5278,7 +5334,13 @@ fn run_island_world(
         let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
-    let activations = interaction::run_entity_ticks(entity_threads, region, entity_pool);
+    let tick_entities =
+        |region: &mut Region| interaction::run_entity_ticks(entity_threads, region, entity_pool);
+    let activations = if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut()) {
+        crate::advancement_rewards::with_authority(global, region, tick_entities)
+    } else {
+        tick_entities(region)
+    };
     if !activations.is_empty() {
         let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
@@ -5315,25 +5377,7 @@ fn run_island_world(
     region.profiler.lap(Phase::BlockEntities);
 }
 
-/// 岛一刻的玩家段（多维度设计稿 3.2）：玩家每刻的那几十趟、视野、方块广播、实体同步、
-/// 发区块。官方是全部维度 tick 完以后连接阶段的 `ServerPlayer.doTick` 和之后的发送。
-///
-/// The player segment of an island's tick (dimension design 3.2): the
-/// players' per-tick passes, views, block broadcasts, entity sync and chunk
-/// sending; vanilla's `ServerPlayer.doTick` in the connection phase after
-/// every dimension has ticked, and the sends after it.
-fn run_island_players(
-    island: &mut Island,
-    master: Option<(&mut Global, PortMode)>,
-    entity_pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
-) {
-    let (mut global, port_mode) = match master {
-        Some((global, mode)) => (Some(global), mode),
-        None => (None, PortMode::Queued),
-    };
-    #[cfg(test)]
-    dimensions::trace_segment(island.id, dimensions::Segment::Players);
-    let region = &mut island.region;
+fn tick_player_state(region: &mut Region) {
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
     //
@@ -5402,6 +5446,31 @@ fn run_island_players(
     // 官方 `ServerPlayer.doTick`：进度触发器、首包/增量包都在玩家 tick 末尾 flush。
     crate::advancements::tick(region);
     crate::command::admin::tick_idle(region);
+}
+
+/// 岛一刻的玩家段（多维度设计稿 3.2）：玩家每刻的那几十趟、视野、方块广播、实体同步、
+/// 发区块。官方是全部维度 tick 完以后连接阶段的 `ServerPlayer.doTick` 和之后的发送。
+///
+/// The player segment of an island's tick (dimension design 3.2): the
+/// players' per-tick passes, views, block broadcasts, entity sync and chunk
+/// sending; vanilla's `ServerPlayer.doTick` in the connection phase after
+/// every dimension has ticked, and the sends after it.
+fn run_island_players(
+    island: &mut Island,
+    master: Option<(&mut Global, PortMode)>,
+    entity_pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) {
+    let (mut global, port_mode) = match master {
+        Some((global, mode)) => (Some(global), mode),
+        None => (None, PortMode::Queued),
+    };
+    #[cfg(test)]
+    dimensions::trace_segment(island.id, dimensions::Segment::Players);
+    if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut()) {
+        crate::advancement_rewards::with_authority(global, &mut island.region, tick_player_state);
+    } else {
+        tick_player_state(&mut island.region);
+    }
     // 官方 `ServerPlayer.doTick` 每刻加的五项时间统计。
     //
     // The five time stats official `ServerPlayer.doTick` awards every tick.
@@ -5791,6 +5860,8 @@ mod island_split_bench;
 #[cfg(test)]
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
+#[cfg(test)]
+mod reward_tests;
 #[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
 #[cfg(test)]

@@ -1121,6 +1121,7 @@ pub fn replay(
                 uid: 0,
                 kind: mc_bamboo_blocks::entity::KindPublic::Tnt { fuse: 0 },
                 position: centre,
+                known_speed: Default::default(),
                 delta: Vec3::default(),
                 on_ground: false,
                 yaw: 0.0,
@@ -1426,7 +1427,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::Particles { .. }
                 | Effect::BlockParticles { .. } => None,
             Effect::Firework { .. } => None,
-            Effect::BoatBubbleEvent { .. }
+            Effect::SpearDismountPlayer { .. } | Effect::BoatBubbleEvent { .. }
             | Effect::StructureBlockPlaced { .. }
             | Effect::StructureBlockSignal { .. }
             | Effect::RunMinecartCommand(_)
@@ -1588,7 +1589,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::KillScore { .. }
             | Effect::RaidSetLeader { .. }
             | Effect::Firework { .. }
-            | Effect::BoatBubbleEvent { .. }
+            | Effect::SpearDismountPlayer { .. } | Effect::BoatBubbleEvent { .. }
             | Effect::StructureBlockPlaced { .. }
             | Effect::StructureBlockSignal { .. }
             | Effect::RunMinecartCommand(_)

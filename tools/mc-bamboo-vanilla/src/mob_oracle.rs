@@ -225,6 +225,10 @@ enum Line {
     EggThrow(egg::EggThrowCase),
     EggDispense(egg::EggDispenseCase),
     DispenserSpawnEgg(egg::DispenserSpawnEggCase),
+    DispenserMob {
+        name: String,
+        result: Vec<i32>,
+    },
     EnderPearl(Box<ender_pearl::PearlCase>),
     PearlThrow(ender_pearl::PearlThrowCase),
     Squid(Box<squid::SquidCase>),
@@ -581,6 +585,8 @@ struct Case {
     /// 每刻生物发出的 `entity_event` 和 `set_equipment`（base64，按发生顺序）。
     #[serde(default)]
     mob_event_packets: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    pet_chat: Option<Vec<Vec<Vec<String>>>>,
     /// 每刻生物捡东西发的 `take_item_entity`：[掉落物, 捡的生物, 个数]。
     ///
     /// Per tick, the `take_item_entity` packets of mob pickups: [item, taker, count].
@@ -848,6 +854,10 @@ struct Spawn {
     /// passed as a scene starting point.
     #[serde(default)]
     genes: Option<[u8; 2]>,
+    #[serde(default)]
+    trusted: Option<Vec<String>>,
+    #[serde(default)]
+    sleep: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1007,6 +1017,8 @@ struct CowStep {
     baby: bool,
     #[serde(default)]
     aggr: bool,
+    #[serde(default, rename = "caravanHead")]
+    caravan_head: Option<i32>,
     #[serde(default)]
     doors: bool,
     #[serde(default)]
@@ -2456,6 +2468,16 @@ impl Level for MobLevel {
         mc_bamboo_game::loot_stack(&stacks[index])
     }
 
+    fn set_player_last_hurt_mob(&mut self, uid: i32, target: Option<i32>) {
+        if let Some(game) = self.game.as_mut() {
+            game.damage_level(&self.random)
+                .set_player_last_hurt_mob(uid, target);
+        } else if let Some(player) = self.players.iter_mut().find(|player| player.uid == uid) {
+            player.combat.last_hurt_mob = target;
+            player.combat.last_hurt_mob_timestamp = player.combat.tick_count;
+        }
+    }
+
     fn player_mob_attack(
         &self,
         uid: i32,
@@ -2711,6 +2733,14 @@ impl Report {
                 Line::Egg(case) => self.replay_egg(&case),
                 Line::EggThrow(case) => self.replay_egg_throw(&case),
                 Line::EggDispense(case) => self.replay_egg_dispense(&case),
+                Line::DispenserMob { name, result } => {
+                    self.cases += 1;
+                    self.steps += 1;
+                    let actual = mc_bamboo_game::replay_dispenser_mob(&name);
+                    if actual != result {
+                        self.mismatch(format!("{name}: official {result:?}, bamboo {actual:?}"));
+                    }
+                }
                 Line::DispenserSpawnEgg(case) => self.replay_dispenser_spawn_egg(&case),
                 Line::EnderPearl(case) => self.replay_ender_pearl(&case),
                 Line::PearlThrow(case) => self.replay_pearl_throw(&case),
@@ -3300,7 +3330,7 @@ impl Report {
                 thundering: false,
                 bees_stay: None,
                 spawner_light: None,
-                compare_equipment: case.pickup_loot,
+                compare_equipment: case.pickup_loot || case.name.starts_with("fox_stew_"),
                 player_sleep: None,
             },
             natural_spawn: None,
@@ -3363,7 +3393,7 @@ impl Report {
                     effects: Default::default(),
                 })
                 .collect(),
-            game: case.real_players.then(|| {
+            game: (case.real_players || case.pet_chat.is_some()).then(|| {
                 let health = f32::from_bits(case.player_health as u32);
                 let setups: Vec<_> = case
                     .players
@@ -3426,6 +3456,7 @@ impl Report {
                 level.poi_take(pos, u32::MAX);
             }
         }
+        level.rules.universal_anger = case.name == "zombified_piglin_universal_on";
         if case.name.ends_with("_no_grief") {
             // 和 `MobOracle.play` 一样按场景名关掉 `mobGriefing`。
             // Turn `mobGriefing` off by scene name, like `MobOracle.play`.
@@ -3473,6 +3504,7 @@ impl Report {
                     7 => mc_bamboo_blocks::entity::mob::MobType::Fox,
                     8 => mc_bamboo_blocks::entity::mob::MobType::Wolf,
                     9..=12 => equine::scene_kind(cow.kind),
+                    95 => mc_bamboo_blocks::entity::mob::MobType::TraderLlama,
                     13 => mc_bamboo_blocks::entity::mob::MobType::Armadillo,
                     14 => mc_bamboo_blocks::entity::mob::MobType::Goat,
                     18 => mc_bamboo_blocks::entity::mob::MobType::Frog,
@@ -3594,6 +3626,43 @@ impl Report {
                                     ItemStack::new(cow.held, 1),
                                 );
                             }
+                        }
+                        if case.pet_chat.is_some() {
+                            mob.custom_name = Some(mc_bamboo_nbt::Tag::String("Ash".into()));
+                        }
+                        if case.name.starts_with("fox_defend_") {
+                            mob.fox.add_trusted(((1u128 << 64) | 2).to_be_bytes());
+                        }
+                        if case.name.starts_with("wolf_owner_") {
+                            if index == 0 {
+                                mob.no_ai = true;
+                            } else {
+                                mob.goals
+                                    .goals
+                                    .retain(|entry| entry.goal.name() == "FollowOwnerGoal");
+                            }
+                        }
+                        if case.name.starts_with("wolf_body_") {
+                            mob.equipment.set(
+                                mc_bamboo_protocol::packet::play::EquipmentSlot::Body,
+                                ItemStack::new(mc_bamboo_data::items::IRON_CHESTPLATE, 1),
+                            );
+                        }
+                        if case.name.starts_with("fox_alert_") && index == 1 {
+                            mob.no_ai = true;
+                            mob.shift_key_down = case.name.ends_with("_discrete");
+                        }
+                        if case.name == "rabbit_killer_hunts" {
+                            use mc_bamboo_blocks::entity::mob::rabbit::{self, Variant};
+                            rabbit::set_variant(mob, Variant::Evil);
+                        }
+                        if case.name.starts_with("fox_stew_") {
+                            let count = if case.name.ends_with("_single") { 1 } else { 2 };
+                            mob.equipment.set(
+                                mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                                ItemStack::new(mc_bamboo_data::items::MUSHROOM_STEW, count),
+                            );
+                            mob.fox.ticks_since_eaten = 600;
                         }
                         pillager::setup(&case.name, index, mob);
                         shield::setup_mob(case.shield_setup, index, mob);
@@ -3863,6 +3932,31 @@ impl Report {
                 world.with_entity_mut(id, &mut piglin::fix_baby_dimensions);
                 ids.push(id);
             }
+            if case.name.starts_with("zombie_spear_") {
+                let item = if case.name.ends_with("_armed") {
+                    mc_bamboo_data::items::IRON_SPEAR
+                } else {
+                    mc_bamboo_data::items::IRON_SWORD
+                };
+                world.with_entity_mut(ids[0], &mut |e| {
+                    e.kind.mob_mut().unwrap().equipment.set(
+                        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                        mc_bamboo_protocol::item::ItemStack::new(item, 1),
+                    );
+                });
+            }
+            if case.name == "zombie_caravan_leashed" {
+                use mc_bamboo_blocks::entity::mob::leash::{LeashDelayed, set_leashed_to};
+                let holder = ids[3];
+                let uuid = world.entity(holder).unwrap().kind.mob().unwrap().uuid;
+                world.with_entity_mut(ids[0], &mut |e| {
+                    set_leashed_to(
+                        e.kind.mob_mut().unwrap(),
+                        holder,
+                        LeashDelayed::Entity(uuid),
+                    );
+                });
+            }
             // 骑乘场景：官方 `startRiding` 之后，0 号生物身上坐着这名玩家。
             //
             // Riding scene: after vanilla's `startRiding` this player sits on mob 0.
@@ -3949,6 +4043,37 @@ impl Report {
         {
             for _ in 0..case.players.len() {
                 level.entities.ids_handle().allocate();
+            }
+        }
+        if case.pet_chat.is_some() {
+            use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+            let mut patch = ComponentPatch::new();
+            patch.put(
+                mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
+                PatchEntry::Set(ComponentValue::CustomName(
+                    mc_bamboo_protocol::text::Component::text("Fang"),
+                )),
+            );
+            let (added, removed) = patch.to_opaque();
+            let sword = ItemStack {
+                added,
+                removed,
+                ..ItemStack::new(mc_bamboo_data::items::IRON_SWORD, 1)
+            };
+            level.game.as_mut().unwrap().setup_pet_death(
+                case.players[1].id,
+                sword,
+                !case.name.ends_with("_hidden"),
+            );
+        }
+        if case.name.starts_with("fox_defend_") {
+            let victim = level.players[0].uid;
+            let attacker = level.players[1].uid;
+            level.players[0].combat.tick_count = 7;
+            level.players[0].combat.last_hurt_by_mob = Some(attacker);
+            level.players[0].combat.last_hurt_by_mob_timestamp = 7;
+            if case.name.ends_with("_attacker") {
+                level.players[1].combat.last_hurt_mob = Some(victim);
             }
         }
         let Some(first) = case.steps.first() else {
@@ -4058,6 +4183,16 @@ impl Report {
             let tick_effects;
             {
                 let mut world = World::new(&mut level, &mut ticks);
+                if case.pet_chat.is_some() && matches!(index, 2 | 5) {
+                    let fall = index == 5 && case.name.ends_with("_fall");
+                    let source = if fall {
+                        world.with_entity_mut(ids[0], &mut |pet| pet.fall_distance = 12.0);
+                        DamageSource::environment(mc_bamboo_blocks::entity::mob::DamageKind::Fall)
+                    } else {
+                        DamageSource::player(case.players[1].id, Vec3::new(7.5, 64.0, 0.5), false)
+                    };
+                    world.hurt_mob(ids[0], source, if index == 2 { 2.0 } else { 1000.0 });
+                }
                 for &[tick, cow, kind, effect, duration, amplifier] in &case.cow_effect_actions {
                     if tick != index as i32 || cow as usize >= ids.len() {
                         continue;
@@ -4453,6 +4588,25 @@ impl Report {
             {
                 // 只比 `entity_event`（34）和 `set_equipment`（104）；音效不取种子。
                 let events = level.entities.take_mob_events();
+                if let Some(packets) = &case.pet_chat {
+                    let game = level.game.as_mut().unwrap();
+                    game.send_mob_events(&mut level.entities, &events);
+                    for (i, expected) in packets[index].iter().enumerate() {
+                        let ours: Vec<_> = game
+                            .take_packets(case.players[i].id)
+                            .into_iter()
+                            .filter(|packet| packet.first() == Some(&124))
+                            .collect();
+                        compare_packet_list(
+                            &mut self.mismatches,
+                            &self.show,
+                            &case.name,
+                            index,
+                            &ours,
+                            expected,
+                        );
+                    }
+                }
                 let ours: Vec<Vec<u8>> = event_packets(&events, || 0)
                     .into_iter()
                     .filter(|body| matches!(body.first(), Some(34 | 104)))
@@ -4803,6 +4957,7 @@ impl Report {
                 bits64!(armor);
                 plain!(eq);
                 plain!(tmp);
+                plain!(caravan_head);
                 plain!(rider_count);
                 plain!(owner);
                 plain!(turtle_egg);
@@ -5755,6 +5910,8 @@ impl Report {
                         uuid: None,
                         egg: None,
                         genes: None,
+                        trusted: None,
+                        sleep: None,
                     })
                     .collect();
                 // 只比数量 / 种类 / 物品 / 经验值，不比实体 ID 和速度随机源。
@@ -6411,6 +6568,15 @@ fn spawn_snapshot(
                 uuid: None,
                 egg: None,
                 genes: None,
+                trusted: match &public.kind {
+                    KindPublic::Mob(mob)
+                        if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Fox =>
+                    {
+                        Some(mob.fox_trusted.iter().flatten().map(uuid_text).collect())
+                    }
+                    _ => None,
+                },
+                sleep: None,
             })
         })
         .collect()
@@ -6475,6 +6641,9 @@ fn apply_born_setup(world: &mut World, uid: i32, setup: &Spawn) -> bool {
         };
         found = true;
         mob.uuid = uuid;
+        if let Some(sleep) = setup.sleep {
+            mc_bamboo_blocks::entity::mob::fox::set_sleep_countdown(mob, sleep);
+        }
         if let Some(egg) = egg {
             mob.egg_time = egg;
         }
@@ -6521,6 +6690,7 @@ fn compare_spawns(
         let same = if expected.kind == "cow" {
             ours.id == expected.id
                 && ours.kind == expected.kind
+                && ours.trusted == expected.trusted
                 && ours.value == expected.value
                 && ours.x == expected.x
                 && ours.y == expected.y
@@ -7080,6 +7250,7 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         // Zombie-style scenes compare the baby flag for zombies and equines; other animals use age.
         baby: (mob.mob_type.uses_baby_metadata() || mob.mob_type.is_equine()) && mob.is_baby(),
         aggr: mob.aggressive,
+        caravan_head: mob.equine.as_ref().and_then(|e| e.caravan.head),
         doors: mob.can_break_doors,
         ph: 0,
         pht: 0,

@@ -70,21 +70,22 @@ pub(crate) struct Named {
 /// a missing tag is the empty list (`ServerFunctionLibrary.getTag` never returns null, so
 /// `tag.unknown` cannot actually be reported).
 pub(crate) fn named(region: &Region, text: &str) -> Result<Named, CommandFail> {
-    let library = &region.global.data.functions;
-    if let Some(name) = text.strip_prefix('#') {
-        return Ok(Named {
-            name: name.to_owned(),
-            tag: true,
-            functions: library.tag(name),
-        });
-    }
-    let function = library
-        .function(text)
-        .ok_or_else(|| fail_with("arguments.function.unknown", [text.to_owned().into()]))?;
-    Ok(Named {
-        name: text.to_owned(),
-        tag: false,
-        functions: Arc::from([Arc::clone(function)]),
+    crate::advancement_rewards::with_library(region, |library| {
+        if let Some(name) = text.strip_prefix('#') {
+            return Ok(Named {
+                name: name.to_owned(),
+                tag: true,
+                functions: library.tag(name),
+            });
+        }
+        let function = library
+            .function(text)
+            .ok_or_else(|| fail_with("arguments.function.unknown", [text.to_owned().into()]))?;
+        Ok(Named {
+            name: text.to_owned(),
+            tag: false,
+            functions: Arc::from([Arc::clone(function)]),
+        })
     })
 }
 
@@ -272,17 +273,17 @@ pub(crate) fn function(
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| fail("command.failed"))?;
-    let library = &region.global.data.functions;
     let (single, tagged);
     let functions: &[Arc<Function>] = match text.strip_prefix('#') {
         Some(tag) => {
-            tagged = library.tag(tag);
+            tagged = crate::advancement_rewards::with_library(region, |library| library.tag(tag));
             &tagged
         }
         None => {
-            single = Arc::clone(library.function(text).ok_or_else(|| {
-                fail_with("arguments.function.unknown", [text.to_owned().into()])
-            })?);
+            single = crate::advancement_rewards::with_library(region, |library| {
+                library.function(text).cloned()
+            })
+            .ok_or_else(|| fail_with("arguments.function.unknown", [text.to_owned().into()]))?;
             std::slice::from_ref(&single)
         }
     };

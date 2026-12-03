@@ -2,6 +2,8 @@
 //!
 //! `Behaviour` 的方法都通过 [`World`] 读写世界。方法名和官方相同，要对照时直接搜官方的名字。
 
+pub mod block_push;
+
 use std::{borrow::BorrowMut, collections::VecDeque};
 
 use mc_bamboo_core::{
@@ -309,6 +311,14 @@ pub(crate) enum DeferredRead {
     ///
     /// Shulker `doNeighborUpdates`. The open shape lives on the block entity.
     ShulkerNeighbors { pos: BlockPos },
+    /// 邻居看见更新后的盖子，再按这次开盖扫过的范围推实体。
+    /// Neighbours see the new lid shape before entities in its swept area move.
+    ShulkerPush {
+        pos: BlockPos,
+        facing: Direction,
+        old: f32,
+        new: f32,
+    },
 }
 
 impl DeferredRead {
@@ -318,15 +328,16 @@ impl DeferredRead {
             | Self::ComparatorNeighbor { pos, .. }
             | Self::ComparatorPlaced { pos }
             | Self::ComparatorRefresh { pos }
-            | Self::ShulkerNeighbors { pos } => pos,
+            | Self::ShulkerNeighbors { pos }
+            | Self::ShulkerPush { pos, .. } => pos,
         }
     }
 
     fn is_blocked(self, world: &World) -> bool {
         match self {
-            Self::OutputSignal { pos, .. } | Self::ShulkerNeighbors { pos } => {
-                world.block_entity_is_taken(pos)
-            }
+            Self::OutputSignal { pos, .. }
+            | Self::ShulkerNeighbors { pos }
+            | Self::ShulkerPush { pos, .. } => world.block_entity_is_taken(pos),
             Self::ComparatorNeighbor { pos, .. }
             | Self::ComparatorPlaced { pos }
             | Self::ComparatorRefresh { pos } => {
@@ -352,6 +363,14 @@ impl DeferredRead {
             Self::ComparatorRefresh { pos } => {
                 crate::behaviour::machines::resume_comparator_refresh(world, pos);
             }
+            Self::ShulkerPush {
+                pos,
+                facing,
+                old,
+                new,
+            } => {
+                crate::behaviour::machines::push_shulker_lid(world, pos, facing, old, new);
+            }
             Self::ShulkerNeighbors { pos } => {
                 crate::behaviour::machines::apply_shulker_neighbor_updates(world, pos);
             }
@@ -361,6 +380,7 @@ impl DeferredRead {
 
 /// 一次操作期间的世界。
 pub struct World<'a> {
+    push_source: Option<block_push::PushSource>,
     level: &'a mut dyn Level,
     ticks: &'a mut BlockTicks,
     updates: NeighborQueue,
@@ -724,6 +744,7 @@ impl<'a> World<'a> {
             existing_jockey_vehicle: None,
             unlanded_ignites: Vec::new(),
             husk_jockey: false,
+            push_source: None,
             dropped_skull_creepers: Vec::new(),
         }
     }
@@ -830,23 +851,35 @@ impl<'a> World<'a> {
         amount: f32,
         attacker: Option<&crate::entity::EntityPublic>,
     ) -> (bool, Option<crate::level::ItemBlocked>) {
-        let outcome = match self.level.hurt_player_now(target, source, amount, attacker) {
-            Some(crate::level::PlayerHit::Resolved(outcome)) => outcome,
-            Some(crate::level::PlayerHit::Wake { bed, yaw, accepted }) => {
+        let Some(hit) = self.level.hurt_player_now(target, source, amount, attacker) else {
+            self.push_effect(Effect::HurtPlayer {
+                target,
+                source,
+                amount,
+            });
+            return (true, None);
+        };
+        self.resolve_player_hit(hit, |level, accepted, spot| {
+            level.finish_waking_hit(target, source, amount, attacker, accepted, spot)
+        })
+    }
+
+    fn resolve_player_hit(
+        &mut self,
+        hit: crate::level::PlayerHit,
+        finish_waking: impl FnOnce(
+            &mut dyn Level,
+            crate::level::AcceptedHit,
+            Option<crate::respawn::RespawnSpot>,
+        ) -> crate::PlayerHurtNow,
+    ) -> (bool, Option<crate::level::ItemBlocked>) {
+        let outcome = match hit {
+            crate::level::PlayerHit::Resolved(outcome) => outcome,
+            crate::level::PlayerHit::Wake { bed, yaw, accepted } => {
                 let spot = self.leave_player_bed(bed, yaw);
-                let outcome = self
-                    .level
-                    .finish_waking_hit(target, source, amount, attacker, accepted, spot);
+                let outcome = finish_waking(self.level, accepted, spot);
                 self.push_effect(Effect::UpdateSleepingPlayerList);
                 outcome.after_bed_exit()
-            }
-            None => {
-                self.push_effect(Effect::HurtPlayer {
-                    target,
-                    source,
-                    amount,
-                });
-                return (true, None);
             }
         };
         if let Some(drops) = &outcome.death_drops {
@@ -1301,8 +1334,13 @@ impl<'a> World<'a> {
         component_slot: i32,
         stack: ItemStack,
     ) -> Option<u16> {
-        self.level
-            .set_dispenser_equipment(entity_id, component_slot, stack)
+        let menu = self
+            .level
+            .set_dispenser_equipment(entity_id, component_slot, stack)?;
+        if entity_id >= crate::entity::FIRST_ENTITY_ID {
+            self.run_on_mob(entity_id, |me, mob, ctx| mob.on_item_slot_set(me, ctx));
+        }
+        Some(menu)
     }
 
     /// `levelEvent(null, type, pos, data)`。
@@ -1346,6 +1384,14 @@ impl<'a> World<'a> {
         source: Vec3,
         context: crate::game_event::dispatch::EventContext,
     ) {
+        #[cfg(feature = "oracle-samples")]
+        if let Some(events) = self
+            .level
+            .game_event_listeners_mut()
+            .and_then(|table| table.observed.as_mut())
+        {
+            events.push((event, source, context));
+        }
         let deliveries = crate::game_event::dispatch::post(self, event, source, context);
         for delivery in deliveries {
             self.deliver_game_event(delivery);
@@ -2567,6 +2613,77 @@ impl<'a> World<'a> {
         self.ready_riders.push(rider);
     }
 
+    pub(crate) fn nearby_leashed_to(&self, entity: &Entity) -> Vec<EntityUid> {
+        use crate::entity::KindPublic;
+        let c = entity.bounding_box().center();
+        let area = crate::shape::Aabb::new(
+            c.x - 16.0,
+            c.y - 16.0,
+            c.z - 16.0,
+            c.x + 16.0,
+            c.y + 16.0,
+            c.z + 16.0,
+        );
+        let mut ids = Vec::new();
+        self.level
+            .for_each_entity_in_section_order(area, &mut |row| {
+                let holder = match &row.kind {
+                    KindPublic::Mob(mob) => mob.leash_holder,
+                    KindPublic::Boat(boat) => boat.leash_holder,
+                    _ => None,
+                };
+                if holder == Some(entity.id) {
+                    ids.push(row.uid);
+                }
+            });
+        ids
+    }
+
+    pub(crate) fn shear_for_dispenser(&mut self, pos: BlockPos, tool: &ItemStack) -> bool {
+        use crate::entity::mob::{self, MobType};
+        let area = crate::shape::Aabb::new(0., 0., 0., 1., 1., 1.).at(pos);
+        let mut ids = Vec::new();
+        self.level
+            .for_each_entity_in_section_order(area, &mut |row| {
+                if !row.removed {
+                    ids.push(row.uid);
+                }
+            });
+        for id in ids {
+            let Some(mut entity) = self.level.take_entity(id) else {
+                continue;
+            };
+            let snipped = entity
+                .with_leashable(|me, leash| mob::interact::shear_off_all(self, me, leash, None))
+                .unwrap_or(false);
+            let shear = !snipped
+                && entity.kind.mob().is_some_and(|mob| {
+                    !mob.is_dead_or_dying()
+                        && match mob.mob_type {
+                            MobType::Sheep => !mob.is_baby() && !mob::sheep::is_sheared(mob),
+                            MobType::Mooshroom => !mob.is_baby(),
+                            MobType::Bogged => !mob.bogged_sheared,
+                            MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
+                            _ => false,
+                        }
+                });
+            if shear {
+                mob::interact::apply_shear(self, &mut entity, true, tool);
+                crate::entity::leash_knot::shear_game_event(
+                    self,
+                    block_center_public(pos),
+                    None,
+                    false,
+                );
+            }
+            self.level.put_entity(entity);
+            if shear || snipped {
+                return true;
+            }
+        }
+        false
+    }
+
     /// `ServerLevelAccessor.getEntitiesOfClass(Chicken.class, box, ENTITY_NOT_BEING_RIDDEN)`
     /// 的只读近似：按 uid 升序返回范围内没人骑的鸡。供鸡骑士的第一支判定用。
     ///
@@ -2992,6 +3109,120 @@ impl<'a> World<'a> {
                 ..Default::default()
             },
         );
+    }
+
+    /// 矛横扫路径中的非生物也会受伤。 / Apply a spear contact to a non-living entity.
+    pub(crate) fn hurt_spear_nonliving(
+        &mut self,
+        uid: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> bool {
+        use crate::entity::{EntityKind, KindPublic, minecart::MinecartKind};
+        let Some(public) = self.level.entity_public(uid) else {
+            return false;
+        };
+        match public.kind {
+            KindPublic::Painting(_) | KindPublic::Cushion(_) | KindPublic::ItemFrame(_) => {
+                return self.hurt_hanging(
+                    uid,
+                    crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true),
+                );
+            }
+            KindPublic::EndCrystal(_) => return self.hurt_mob(uid, source, amount),
+            KindPublic::Boat(_) | KindPublic::Minecart(_) => {}
+            _ => return false,
+        }
+        let Some(mut entity) = self.level.take_entity(uid) else {
+            return false;
+        };
+        let (damage, container) = match &mut entity.kind {
+            EntityKind::Boat(boat) => {
+                boat.hurt_dir = -boat.hurt_dir;
+                boat.hurt_time = 10;
+                boat.damage += amount * 10.0;
+                (boat.damage, boat.chest.is_some())
+            }
+            EntityKind::Minecart(cart) => {
+                cart.hurt_dir = -cart.hurt_dir;
+                cart.hurt_time = 10;
+                cart.damage += amount * 10.0;
+                (cart.damage, cart.is_container())
+            }
+            _ => {
+                self.level.put_entity(entity);
+                return false;
+            }
+        };
+        let position = entity.position;
+        self.game_event(
+            crate::game_event::GameEvent::EntityDamage,
+            position,
+            crate::game_event::dispatch::EventContext {
+                source_entity: source.attacker,
+                ..Default::default()
+            },
+        );
+        if damage <= 40.0 {
+            self.level.put_entity(entity);
+            return true;
+        }
+        if let EntityKind::Minecart(cart) = &mut entity.kind
+            && cart.kind() == MinecartKind::Tnt
+            && (entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z)
+                >= f64::from(0.01_f32)
+        {
+            if cart.fuse < 0 {
+                cart.fuse = entity.random.next_int_bounded(20) + entity.random.next_int_bounded(20);
+            }
+            self.level.put_entity(entity);
+            return true;
+        }
+        if container {
+            self.level.put_entity(entity);
+            self.unpack_entity_container_loot_table(uid);
+            let Some(filled) = self.level.take_entity(uid) else {
+                return true;
+            };
+            entity = filled;
+        }
+        entity
+            .with_leashable(|me, boat| crate::entity::mob::leash::drop_leash_world(self, me, boat));
+        let (stack, contents) = match &entity.kind {
+            EntityKind::Boat(boat) => (
+                boat.drop_stack(),
+                boat.chest
+                    .as_ref()
+                    .map(|chest| chest.items.as_slice())
+                    .unwrap_or_default(),
+            ),
+            EntityKind::Minecart(cart) => (cart.drop_stack(), cart.items.as_slice()),
+            _ => {
+                self.level.put_entity(entity);
+                return true;
+            }
+        };
+        if self.level.block_game_rules().entity_drops {
+            self.spawn_at_location(position, stack);
+        }
+        for item in contents.iter().filter(|item| !item.is_empty()) {
+            self.spawn_at_location(position, item.clone());
+        }
+        self.eject_passengers_of(&entity);
+        entity.discard();
+        self.level.put_entity(entity);
+        self.remove_entity(uid);
+        true
+    }
+
+    /// 挑落骑手时解除乘坐关系。 / Detach a rider struck by a dismounting spear.
+    pub(crate) fn spear_dismount(&mut self, target: crate::entity::EntityUid, player: bool) {
+        if player {
+            self.effects.push(Effect::SpearDismountPlayer { target });
+        } else if let Some(mut passenger) = self.level.take_entity(target) {
+            self.mob_stop_riding(&mut passenger);
+            self.level.put_entity(passenger);
+        }
     }
 
     /// `LivingEntity.stopRiding()`：骑手 `me` 正被驱动拿在手里。先 `Entity.removeVehicle`
@@ -4708,6 +4939,14 @@ impl<'a> World<'a> {
                 let Some(mob) = mob.mob_mut() else {
                     return crate::entity::mob::interact::MobInteraction::pass();
                 };
+                if mob.mob_type == crate::entity::mob::MobType::Fox
+                    && crate::dispense::is_spawn_egg(request.held.item)
+                    && crate::entity::mob::living::is_alive(me, mob)
+                    && let Some(outcome) =
+                        crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
+                {
+                    return outcome;
+                }
                 crate::entity::mob::interact::interact(
                     me,
                     mob,
@@ -4730,12 +4969,10 @@ impl<'a> World<'a> {
                 &request.held,
             );
         } else if outcome.shear {
-            crate::entity::mob::interact::apply_shear(
-                self,
-                &mut entity,
-                request.hand,
-                &request.held,
-            );
+            crate::entity::mob::interact::apply_shear(self, &mut entity, false, &request.held);
+            if !outcome.damage_held {
+                crate::durability::hurt_hand(self, request.hand, 1);
+            }
         }
         if let Some(stack) = outcome.drop_stack.clone() {
             // `Entity.spawnAtLocation(stack, offset)`：按偏移生成一件掉落物。
@@ -5703,10 +5940,13 @@ impl<'a> World<'a> {
     }
 
     /// `MovingPistonBlock.getCollisionShape`：这一格有移动中的活塞方块实体时用它算出的
-    /// 形状，没有时是空的。方块实体正在 tick、暂时不在表里时官方也读不到，这里照旧。
+    /// 形状。正在推动实体时，用取出前的底座和这次推动的方向。
     pub(crate) fn moving_piston_shape(&self, pos: BlockPos) -> Option<Vec<shape::Aabb>> {
-        self.block_entity::<PistonMoving>(pos)
-            .map(PistonMoving::collision_shape)
+        let piston = self.block_entity::<PistonMoving>(pos);
+        match self.push_source {
+            Some(source) => source.piston_shape(pos, piston),
+            None => piston.map(PistonMoving::collision_shape),
+        }
     }
 
     /// `ShulkerBoxBlock.getShape`：有潜影盒实体时按它的开盖进度算，没有时是整格。
@@ -6167,6 +6407,36 @@ mod tests {
     }
 
     #[test]
+    fn spear_contact_damages_and_breaks_vehicles() {
+        use crate::entity::{
+            EntityKind,
+            minecart::MinecartKind,
+            mob::{DamageKind, DamageSource},
+        };
+        let mut level = TestLevel::new();
+        with_world(&mut level, |world| {
+            let at = Vec3::new(0.5, 64.0, 0.5);
+            let source = DamageSource::environment(DamageKind::Spear).with_non_player_cause(true);
+            for vehicle in [
+                Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at),
+                Entity::minecart(MinecartKind::Rideable, at),
+            ] {
+                let uid = world.spawn_entity(vehicle);
+                assert!(world.hurt_spear_nonliving(uid, source, 4.0));
+                let hit = world.entity(uid).expect("载具仍在");
+                let (damage, time) = match hit.kind {
+                    EntityKind::Boat(boat) => (boat.damage, boat.hurt_time),
+                    EntityKind::Minecart(cart) => (cart.damage, cart.hurt_time),
+                    _ => unreachable!(),
+                };
+                assert_eq!((damage, time), (40.0, 10));
+                assert!(world.hurt_spear_nonliving(uid, source, 1.0));
+                assert!(world.entity(uid).is_none());
+            }
+        });
+    }
+
+    #[test]
     fn post_process_generation_ticks_waterlogged_blocks_before_updating_the_shape() {
         let mut level = TestLevel::new();
         let pos = BlockPos::new(15, 64, 0);
@@ -6350,6 +6620,7 @@ mod tests {
                 | Effect::EndGatewayTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
+                | Effect::SpearDismountPlayer { .. }
                 | Effect::TakeItemEntity { .. }
                 | Effect::BoatBubbleEvent { .. }
                 | Effect::ResolveThrownPickup { .. }

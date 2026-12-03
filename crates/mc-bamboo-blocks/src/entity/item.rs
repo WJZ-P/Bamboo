@@ -217,6 +217,7 @@ impl Entity {
         }
 
         let no_physics = !block_space_free(ctx.blocks(), me, me.bounding_box().deflated(1.0e-7));
+        me.item_no_physics = no_physics;
         if no_physics {
             me.move_towards_closest_space(ctx.blocks());
         }

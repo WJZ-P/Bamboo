@@ -419,7 +419,12 @@ fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -
     if let Some(player) = parts.players.get(&id) {
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
-        if damage::immune_to_damage(damage::SIX_SLOTS.into_iter().zip(equipment), kind) {
+        if damage::immune_to_damage(
+            crate::entity_sync::EQUIPMENT_SLOTS
+                .into_iter()
+                .zip(equipment),
+            kind,
+        ) {
             return true;
         }
     }
@@ -437,7 +442,9 @@ fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -
     !parts.rules.bool(rule)
 }
 
-fn start_hit(
+/// 判定命中，沉睡的玩家先交给世界处理离床。
+/// Accept the hit and let the world handle a sleeping player's bed exit.
+pub(crate) fn start_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
@@ -544,7 +551,8 @@ fn accept_hit(
     Some((dealt, bed))
 }
 
-fn settle_hit(
+/// 结算已通过判定的命中。 / Settle a previously accepted hit.
+pub(crate) fn settle_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
@@ -587,7 +595,15 @@ fn hurt_player_damage(
     let armor = {
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
-        let mut armor = crate::player_health::PlayerHealth::armor_values(&equipment, source.kind);
+        let mut armor = mc_bamboo_blocks::entity::mob::damage::ArmorValues {
+            protection: mc_bamboo_blocks::entity::mob::damage::damage_protection(
+                crate::entity_sync::EQUIPMENT_SLOTS
+                    .into_iter()
+                    .zip(equipment),
+                source.kind,
+            ),
+            ..Default::default()
+        };
         // 官方 `LivingEntity.getDamageAfterArmorAbsorb`：`getArmorValue()` 取
         // `Mth.floor(getAttributeValue(ARMOR))`，韧性取 `(float) getAttributeValue(ARMOR_TOUGHNESS)`。
         // 保护附魔等级和抗性提升效果仍从装备附魔与效果表读。

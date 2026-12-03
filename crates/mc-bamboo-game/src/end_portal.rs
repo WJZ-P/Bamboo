@@ -54,11 +54,14 @@ pub(crate) fn destination(region: &Region) -> (DimId, TransitTarget) {
 /// spectators and the dead): nothing while riding or sleeping
 /// (`canUsePortal(false)` is false); in the end without the credits seen, the credits; otherwise the
 /// timer.
-pub(crate) fn player_inside(region: &mut Region, id: PlayerId, pos: BlockPos) {
-    let in_end = region.dim == DimId::End;
-    let Some(player) = region.players.get_mut(&id) else {
-        return;
-    };
+pub(crate) fn player_inside(
+    player: &mut crate::player::Player,
+    links: &mut crate::links::Links,
+    requests: &mut Vec<dimension_change::DimensionRequest>,
+    dim: DimId,
+    pos: BlockPos,
+) {
+    let in_end = dim == DimId::End;
     if player.won_game || player.riding.vehicle.is_some() || player.sleep.is_some() {
         return;
     }
@@ -67,7 +70,7 @@ pub(crate) fn player_inside(region: &mut Region, id: PlayerId, pos: BlockPos) {
     #[cfg(not(test))]
     let credits = true;
     if in_end && credits && !player.carried_save.seen_credits() {
-        show_end_credits(region, id);
+        show_end_credits(player, links, requests);
         return;
     }
     player
@@ -82,23 +85,30 @@ pub(crate) fn player_inside(region: &mut Region, id: PlayerId, pos: BlockPos) {
 /// `seenCredits`. Getting off, leaving the dimension and entering the credits
 /// table are the master's at the tick tail ([`TransitTarget::Credits`]); the
 /// player touches no portal until then.
-pub(crate) fn show_end_credits(region: &mut Region, id: PlayerId) {
-    let Some(player) = region.players.get_mut(&id) else {
-        return;
-    };
+fn show_end_credits(
+    player: &mut crate::player::Player,
+    links: &mut crate::links::Links,
+    requests: &mut Vec<dimension_change::DimensionRequest>,
+) {
+    let id = player.id;
     if player.won_game {
         return;
     }
     player.won_game = true;
     player.carried_save.set_seen_credits(true);
-    region.links.send(
+    links.send(
         id,
         &GameEvent {
             event: GameEvent::WIN_GAME,
             param: 0.0,
         },
     );
-    dimension_change::request(region, id, DimId::Overworld, TransitTarget::Credits);
+    requests.push(dimension_change::DimensionRequest {
+        player: id,
+        to: DimId::Overworld,
+        target: TransitTarget::Credits,
+        spectator_use: false,
+    });
 }
 
 /// 玩家在末地传送门里的计时到了：登记换维度，人留在源岛上，刻尾由主控搬。
@@ -299,7 +309,11 @@ pub fn replay_end_credits(scene: &EndCreditsScene) -> EndCreditsSample {
     let mut end = oracle_region(DimId::End, &[]);
     end.links.add(id, Box::new(capture.clone()));
     end.insert_player(player);
-    show_end_credits(&mut end, id);
+    show_end_credits(
+        end.players.get_mut(&id).unwrap(),
+        &mut end.links,
+        &mut end.dimension_requests,
+    );
     end.links.flush();
     let before = take(&capture);
     let (won_game, seen_credits) = end.players.get(&id).map_or((false, false), |player| {

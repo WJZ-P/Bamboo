@@ -85,6 +85,8 @@ impl WindChargeVariant {
 /// `AbstractWindCharge` / `WindCharge` 自己的状态。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WindCharge {
+    /// `AbstractHurtingProjectile.accelerationPower`。
+    pub acceleration_power: f64,
     pub uuid: [u8; 16],
     pub variant: WindChargeVariant,
     pub owner: Option<EntityUid>,
@@ -96,9 +98,6 @@ pub struct WindCharge {
     pub has_been_shot: bool,
     /// `WindCharge.noDeflectTicks`。
     pub no_deflect_ticks: i32,
-    /// 改向后的每刻加速度。
-    /// Acceleration per tick after a redirection.
-    pub acceleration_power: f64,
     pub needs_sync: bool,
     pub sync_velocity: bool,
 }
@@ -107,6 +106,7 @@ impl WindCharge {
     pub fn new(variant: WindChargeVariant) -> Self {
         Self {
             variant,
+            acceleration_power: 0.0,
             no_deflect_ticks: if variant == WindChargeVariant::Player {
                 NO_DEFLECT_TICKS
             } else {

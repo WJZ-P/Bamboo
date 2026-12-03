@@ -728,8 +728,11 @@ pub struct PlayerView {
 /// A player's `getLastHurtByMob` / `getLastHurtMob` with their timestamps (the
 /// player's own tick count), and whether `getLastDamageSource(100)` exists and
 /// is outside `#no_wolf_retaliation`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PlayerCombat {
+    /// 客户端上报的运动与当前载具，用于动能接触。 / Reported movement and mount for kinetic contacts.
+    pub known_movement: Vec3,
+    pub vehicle: Option<EntityUid>,
     /// 玩家自己的 `tickCount`（两个时间戳都按它记）。
     ///
     /// The player's own `tickCount`, the clock of both timestamps.
@@ -1231,6 +1234,19 @@ pub trait EntityCtx {
     /// `me` 是发出者的完整视图；落地函数可以直接改它，tick 函数在 `emit` 之后
     /// 看到的就是改完的自己。tick 函数不能根据 `emit` 之后自己的状态分支。
     fn emit(&mut self, command: Command, me: &mut Entity);
+    /// 精确驱动直接施加伤害；并行驱动在命令落地时按实际结果发送反馈。
+    /// The exact driver returns hit feedback immediately, the parallel driver emits it at commit.
+    fn spear_hits(&mut self, hits: super::mob::spear::Hits, me: &mut Entity) -> bool {
+        self.emit(Command::SpearHits(Box::new(hits)), me);
+        false
+    }
+
+    /// 认领羊驼队尾。并行模式推迟到落地，返回 None。
+    /// Claim a llama tail, returning None when deferred until parallel commit.
+    fn claim_caravan_tail(&mut self, me: &mut Entity, head: EntityUid) -> Option<bool> {
+        self.emit(Command::JoinCaravan { head }, me);
+        None
+    }
 
     /// 读档时取得绳结；并行算阶段缺少绳结时交给提交阶段创建并重连。
     /// Resolves a saved knot, deferring creation and attachment to parallel commit if needed.
@@ -1355,6 +1371,8 @@ pub enum Command {
         multiplier: f32,
         kind: super::mob::DamageKind,
     },
+    /// 同一刻矛接触的所有目标。 / All contacts from one spear use tick.
+    SpearHits(Box<super::mob::spear::Hits>),
     /// `AbstractBoat.tickBubbleColumn` 的气泡柱冲量：广播实体事件（71/72），
     /// down 方向还要 `ejectPassengers()`，把甩下来的乘客交给游戏层。
     ///
@@ -1413,6 +1431,7 @@ pub enum Command {
         direction: Vec3,
         owner_uuid: [u8; 16],
         weapon: ItemStack,
+        ammo: ItemStack,
         difficulty: i32,
         /// `Stray.getArrow` / `Bogged.getArrow` 加的效果：（效果 ID，时长）。
         ///
@@ -1871,6 +1890,18 @@ pub enum Command {
         pos: BlockPos,
         place: bool,
     },
+    /// 各同类用自己的随机源重新计时。 / Each neighbour resamples its own anger timer.
+    RefreshUniversalAnger {
+        others: Vec<EntityUid>,
+        now: i64,
+    },
+    /// 商队入队与离队。 / Join or leave a caravan.
+    JoinCaravan {
+        head: EntityUid,
+    },
+    LeaveCaravan {
+        head: EntityUid,
+    },
     AwardDeathExperience {
         amount: i32,
     },
@@ -1885,6 +1916,7 @@ pub enum Command {
         victim: i32,
         victim_uuid: [u8; 16],
         killing_blow: crate::KillingBlow,
+        victim_position: Vec3,
         victim_head: Option<ItemStack>,
     },
     /// `Raider.die`：把英雄与离队信息交给游戏层。
@@ -2754,6 +2786,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::MobStartRiding { vehicle } => {
             world.mob_start_riding(me, vehicle);
         }
+        Command::SpearHits(batch) => {
+            if batch.apply(world) {
+                world.push_effect(crate::Effect::EntityEvent {
+                    entity: me.id,
+                    event: 2,
+                });
+            }
+        }
         Command::MobStopRiding => world.mob_stop_riding(me),
         Command::BoardBoat { passenger, vehicle } => {
             world.with_entity_mut(passenger, &mut |rider| {
@@ -2805,6 +2845,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             direction,
             owner_uuid,
             weapon,
+            ammo,
             difficulty,
             effect,
             ignite,
@@ -2814,6 +2855,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 direction,
                 owner_uuid,
                 weapon,
+                ammo,
                 difficulty,
                 effect,
                 ignite,
@@ -3117,6 +3159,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::EndermanBlock { origin, pos, place } => {
             super::mob::enderman::apply_block_goal(me, world, origin, pos, place)
         }
+        Command::RefreshUniversalAnger { others, now } => {
+            for id in others {
+                world.with_entity_mut(id, &mut |entity| {
+                    entity.with_mob(|me, mob| super::mob::neutral::refresh(me, mob, now));
+                });
+            }
+        }
+        Command::JoinCaravan { head } => super::mob::equine::caravan::commit_join(world, me, head),
+        Command::LeaveCaravan { head } => {
+            super::mob::equine::caravan::release_tail(world, me.id, head)
+        }
         Command::DropMobLoot(loot) => {
             for stack in world.mob_loot_drops(loot, me.position) {
                 world.spawn_at_location(me.position, stack);
@@ -3129,8 +3182,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             victim_uuid,
             killing_blow,
             victim_head,
+            victim_position,
         } => {
             world.push_effect(crate::Effect::KillScore {
+                victim_position,
                 credit,
                 blow,
                 victim,
@@ -3209,7 +3264,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             source,
             amount,
         } => {
-            super::mob::living::apply_hurt_player(world, me, target, source, amount);
+            if super::mob::living::apply_hurt_player(world, me, target, source, amount)
+                && source.remember_melee_victim
+            {
+                me.last_hurt_mob = Some((target, me.tick_count));
+            }
         }
         Command::SonicBoomPush {
             target,
@@ -3242,10 +3301,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             amount,
             on_hit,
         } => {
-            if world.hurt_mob(target, source, amount)
-                && let Some(effect) = on_hit
-            {
-                world.give_mob_effect(target, effect);
+            if world.hurt_mob(target, source, amount) {
+                if source.remember_melee_victim {
+                    me.last_hurt_mob = Some((target, me.tick_count));
+                }
+                if let Some(effect) = on_hit {
+                    world.give_mob_effect(target, effect);
+                }
             }
         }
         Command::AddPlayerEffect {
@@ -3929,6 +3991,16 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         self.world.level().entities_table().has_hard_colliders()
     }
 
+    fn spear_hits(&mut self, hits: super::mob::spear::Hits, _me: &mut Entity) -> bool {
+        hits.apply(self.world)
+    }
+
+    fn claim_caravan_tail(&mut self, me: &mut Entity, head: EntityUid) -> Option<bool> {
+        Some(super::mob::equine::caravan::claim_tail(
+            self.world, me.id, head,
+        ))
+    }
+
     fn emit(&mut self, command: Command, me: &mut Entity) {
         apply(command, me, self.world);
     }
@@ -3970,11 +4042,16 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         target: EntityUid,
         source: crate::entity::mob::DamageSource,
         amount: f32,
-        _me: &mut Entity,
+        me: &mut Entity,
         attacker: &EntityPublic,
     ) -> (bool, Option<crate::level::ItemBlocked>) {
-        self.world
-            .hurt_player_blocked(target, source, amount, Some(attacker))
+        let hit = self
+            .world
+            .hurt_player_blocked(target, source, amount, Some(attacker));
+        if hit.0 && source.remember_melee_victim {
+            me.last_hurt_mob = Some((target, me.tick_count));
+        }
+        hit
     }
 }
 

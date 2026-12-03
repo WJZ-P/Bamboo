@@ -14,7 +14,6 @@
 //!   重生以后的位置和标志。
 //!
 //! 已知、有意的差异在比较前按名字去掉（多维度设计稿第 5、8.2 节，玩家感觉不到）：
-//! - `post_effects`：Bamboo 进服也不发（`ticking_state` / `ticking_step` 已照 `sendLevelInfo` 发，参与比较）；
 //! - 官方 `restoreFrom` 在重生包之前给旧客户端玩家补发效果（`update_mob_effect`），客户端收到重生包
 //!   就扔了；Bamboo 只发重生包之后的那一份；
 //! - 官方的 `sendPlayerPermissionLevel` 在假世界里只记一个标记 `permission_level`，Bamboo 对应
@@ -54,9 +53,6 @@ use crate::oracle::collect_log;
 
 const USAGE: &str = "usage: end-portal-oracle <java> [--break-self-test] [--show N]";
 const DEFAULT_SHOW: usize = 8;
-
-/// 官方发、Bamboo 有意不发的包（见模块注释）。
-const OFFICIAL_ONLY: &[&str] = &["post_effects"];
 
 #[derive(Debug, Default)]
 struct Report {
@@ -535,7 +531,7 @@ fn compare_credits(line: &Value, report: &mut Report, which: Option<Break>) -> R
     for packet in line["after"].as_array().ok_or("no packets after")? {
         let kind = packet["type"].as_str().unwrap_or_default();
         respawned |= kind == "respawn";
-        if OFFICIAL_ONLY.contains(&kind) || (!respawned && kind == "update_mob_effect") {
+        if !respawned && kind == "update_mob_effect" {
             continue;
         }
         official.push(packet.clone());
@@ -610,6 +606,7 @@ fn describe(frame: &[u8]) -> Result<Value, String> {
         clientbound::GAME_EVENT => "game_event",
         clientbound::TICKING_STATE => "ticking_state",
         clientbound::TICKING_STEP => "ticking_step",
+        clientbound::POST_EFFECTS => "post_effects",
         clientbound::SET_EXPERIENCE => "set_experience",
         clientbound::CONTAINER_SET_CONTENT => "container_set_content",
         clientbound::SET_HELD_SLOT => "set_held_slot",

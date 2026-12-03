@@ -82,7 +82,7 @@ impl AvoidClass {
             Self::Player => false,
             Self::Wolf => kind == MobType::Wolf,
             Self::Llama => kind.is_llama(),
-            Self::Monster => kind.is_monster(),
+            Self::Monster => kind.is_monster_class(),
             // 北极熊还没实现。Polar bears are not modelled yet.
             Self::PolarBear => false,
             Self::Armadillo => kind == MobType::Armadillo,
@@ -260,7 +260,7 @@ impl AvoidEntity {
         let area = me.bounding_box().inflate(max, 3.0, max);
         let mut best = -1.0_f64;
         let mut found = None;
-        for candidate in self.candidates(me, ctx, area) {
+        for candidate in self.candidates(me, mob, ctx, area) {
             if !self.test(me, mob, ctx, &candidate) {
                 continue;
             }
@@ -277,12 +277,50 @@ impl AvoidEntity {
         found
     }
 
-    fn candidates(&self, me: &Entity, ctx: &dyn EntityCtx, area: Aabb) -> Vec<CandidateView> {
+    fn test_player(
+        &self,
+        me: &Entity,
+        mob: &mut Mob,
+        view: &dyn crate::entity::ctx::BlockView,
+        player: &PlayerView,
+    ) -> bool {
+        // `LivingEntity.canAttack`：和平难度不把玩家当敌人；创造模式的
+        // `abilities.invulnerable` 让 `canBeSeenAsEnemy` 为假。
+        // `LivingEntity.canAttack`: players are no enemies on peaceful,
+        // and creative invulnerability fails `canBeSeenAsEnemy`.
+        if player.creative || view.difficulty() == 0 {
+            return false;
+        }
+        // `predicateOnAvoidEntity`：狐狸不躲潜行的、信任的玩家，保护时谁都不躲。
+        // Foxes ignore sneaking or trusted players and avoid nobody while defending.
+        if self.filter == AvoidFilter::FoxPlayer
+            && (player.sneaking || mob.fox.trusts(player.uuid) || mob.fox.is_defending())
+        {
+            return false;
+        }
+        goals::targeting_test(me, mob, view, player, f64::from(self.max_dist), true, false)
+    }
+
+    fn candidates(
+        &self,
+        me: &Entity,
+        mob: &mut Mob,
+        ctx: &dyn EntityCtx,
+        area: Aabb,
+    ) -> Vec<CandidateView> {
         let mut out = Vec::new();
         if self.class == AvoidClass::Player {
             ctx.blocks().for_each_player(&mut |player| {
-                if player_box(player).intersects(area) {
-                    out.push(Candidate::Player(*player).into());
+                if player_box(player).intersects(area)
+                    && self.test_player(me, mob, ctx.blocks(), player)
+                {
+                    out.push(
+                        Candidate::Player {
+                            uid: player.uid,
+                            position: player.position,
+                        }
+                        .into(),
+                    );
                 }
             });
             return out;
@@ -321,31 +359,7 @@ impl AvoidEntity {
     ) -> bool {
         let view = ctx.blocks();
         match candidate.source {
-            Candidate::Player(player) => {
-                // `LivingEntity.canAttack`：和平难度不把玩家当敌人；创造模式的
-                // `abilities.invulnerable` 让 `canBeSeenAsEnemy` 为假。
-                // `LivingEntity.canAttack`: players are no enemies on peaceful,
-                // and creative invulnerability fails `canBeSeenAsEnemy`.
-                if player.creative || view.difficulty() == 0 {
-                    return false;
-                }
-                // `predicateOnAvoidEntity`：狐狸不躲潜行的、信任的玩家，保护时谁都不躲。
-                // Foxes ignore sneaking or trusted players and avoid nobody while defending.
-                if self.filter == AvoidFilter::FoxPlayer
-                    && (player.sneaking || mob.fox.trusts(player.uuid) || mob.fox.is_defending())
-                {
-                    return false;
-                }
-                goals::targeting_test(
-                    me,
-                    mob,
-                    view,
-                    &player,
-                    f64::from(self.max_dist),
-                    true,
-                    false,
-                )
-            }
+            Candidate::Player { .. } => true,
             Candidate::Mob {
                 uid,
                 position,
@@ -389,7 +403,10 @@ impl AvoidEntity {
 
 #[derive(Debug, Clone, Copy)]
 enum Candidate {
-    Player(PlayerView),
+    Player {
+        uid: EntityUid,
+        position: Vec3,
+    },
     Mob {
         uid: EntityUid,
         position: Vec3,
@@ -418,7 +435,7 @@ impl CandidateView {
     const fn llama_strength(self) -> i32 {
         match self.source {
             Candidate::Mob { llama_strength, .. } => llama_strength,
-            Candidate::Player(_) => 0,
+            Candidate::Player { .. } => 0,
         }
     }
 }
@@ -426,7 +443,7 @@ impl CandidateView {
 impl From<Candidate> for CandidateView {
     fn from(source: Candidate) -> Self {
         let (uid, position) = match source {
-            Candidate::Player(player) => (player.uid, player.position),
+            Candidate::Player { uid, position } => (uid, position),
             Candidate::Mob { uid, position, .. } => (uid, position),
         };
         Self {

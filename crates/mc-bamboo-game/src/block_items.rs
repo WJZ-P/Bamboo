@@ -396,6 +396,34 @@ pub(crate) fn gateway_update_tag(
 /// Other block entities send an empty tag, which the chunk packet writes as `TAG_End`, so this returns `None`.
 fn update_tag(region: &Region, pos: BlockPos) -> Option<Tag> {
     let kind = block_entity_kind(region, pos)?;
+    if kind == entities::SHELF {
+        use mc_bamboo_protocol::components::archive::slots::{SlottedItem, encode_slotted};
+        let items = region
+            .containers
+            .get(&pos)
+            .into_iter()
+            .flat_map(|entry| entry.slots.iter().enumerate())
+            .filter(|(_, stack)| !stack.is_empty())
+            .map(|(slot, stack)| {
+                encode_slotted(&SlottedItem {
+                    slot: slot as i32,
+                    stack: stack.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let align = crate::region::block_entity_cell::preserved(
+            region.chunks.chunk(pos.chunk()),
+            pos,
+            "minecraft:shelf",
+        )
+        .and_then(|tag| mc_bamboo_storage::chunk_nbt::field(tag, "align_items_to_bottom"))
+        .is_some_and(|tag| matches!(tag, Tag::Byte(value) if *value != 0));
+        return Some(Tag::Compound(vec![
+            ("Items".into(), Tag::List(items)),
+            ("align_items_to_bottom".into(), Tag::Byte(i8::from(align))),
+        ]));
+    }
     if kind == entities::BRUSHABLE_BLOCK {
         return region
             .block_entities
@@ -512,13 +540,7 @@ fn profile_tag(profile: &ResolvableProfile) -> Tag {
     let mut entries = Vec::new();
     match &profile.profile {
         // `ExtraCodecs.STORED_GAME_PROFILE`：UUID 和名字都是必填的。
-        Ok(full) => {
-            entries.push(("id".to_owned(), uuid_tag(full.id)));
-            entries.push(("name".to_owned(), Tag::String(full.name.clone())));
-            if !full.properties.is_empty() {
-                entries.push(("properties".to_owned(), properties_tag(&full.properties)));
-            }
-        }
+        Ok(full) => entries = resolved_profile_fields(full.id, &full.name, &full.properties),
         // `ResolvableProfile.Partial.MAP_CODEC`：名字和 UUID 都是可选的。
         Err(partial) => {
             if let Some(name) = &partial.name {
@@ -549,6 +571,21 @@ fn profile_tag(profile: &ResolvableProfile) -> Tag {
         entries.push(("model".to_owned(), Tag::String(model.to_owned())));
     }
     Tag::Compound(entries)
+}
+
+pub(crate) fn resolved_profile_fields(
+    id: Uuid,
+    name: &str,
+    properties: &[mc_bamboo_core::profile::Property],
+) -> Vec<(String, Tag)> {
+    let mut fields = vec![
+        ("id".into(), uuid_tag(id)),
+        ("name".into(), Tag::String(name.to_owned())),
+    ];
+    if !properties.is_empty() {
+        fields.push(("properties".into(), properties_tag(properties)));
+    }
+    fields
 }
 
 /// 官方 `ExtraCodecs.PROPERTY_MAP` 写出来的那一份：一串 `{name, value, signature?}`。

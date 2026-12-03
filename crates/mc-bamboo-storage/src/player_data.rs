@@ -124,6 +124,8 @@ pub struct PlayerData {
     ///
     /// Vanilla `LivingEntity.active_effects`: the list is omitted when empty.
     pub active_effects: Option<Tag>,
+    /// 客户端依次应用的后处理效果。 / Post-processing effects in client application order.
+    pub post_effects: Vec<String>,
     /// `LivingEntity.equipment`：盔甲和副手，官方存在 `equipment` 复合标签里
     /// （`EntityEquipment.CODEC`），不在 `Inventory` 里。
     ///
@@ -190,11 +192,8 @@ pub struct PlayerData {
     pub nested_preserved: Vec<(String, Tag)>,
 }
 
-/// 玩家的 `EntityEquipment`：四件盔甲和副手。`preserved` 是别的装备槽
-/// （`body`、`saddle`、`mainhand`），原样写回。
-///
-/// A player's `EntityEquipment`: four armour pieces and the offhand. `preserved`
-/// holds the other slots (`body`, `saddle`, `mainhand`), written back verbatim.
+/// 玩家的装备，保留未建模的键。
+/// Player equipment, including unmodeled keys for round trips.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Equipment {
     pub head: ItemStack,
@@ -202,6 +201,8 @@ pub struct Equipment {
     pub legs: ItemStack,
     pub feet: ItemStack,
     pub offhand: ItemStack,
+    pub body: ItemStack,
+    pub saddle: ItemStack,
     pub preserved: Vec<(String, Tag)>,
 }
 
@@ -211,13 +212,15 @@ const LEGACY_EQUIPMENT_END: usize = 41;
 
 impl Equipment {
     /// `EquipmentSlot` 的名字和对应的字段，按官方枚举的先后。
-    fn slots(&self) -> [(&'static str, &ItemStack); 5] {
+    fn slots(&self) -> [(&'static str, &ItemStack); 7] {
         [
             ("offhand", &self.offhand),
             ("feet", &self.feet),
             ("legs", &self.legs),
             ("chest", &self.chest),
             ("head", &self.head),
+            ("body", &self.body),
+            ("saddle", &self.saddle),
         ]
     }
 
@@ -228,6 +231,8 @@ impl Equipment {
             "legs" => &mut self.legs,
             "chest" => &mut self.chest,
             "head" => &mut self.head,
+            "body" => &mut self.body,
+            "saddle" => &mut self.saddle,
             _ => return None,
         })
     }
@@ -460,6 +465,7 @@ impl Default for PlayerData {
             food_exhaustion: 0.0,
             attributes: None,
             active_effects: None,
+            post_effects: Vec::new(),
             equipment: Equipment::default(),
             ender_pearls: Vec::new(),
             root_vehicle: None,
@@ -517,6 +523,7 @@ const KNOWN_KEYS: &[&str] = &[
     "foodExhaustionLevel",
     "attributes",
     "active_effects",
+    "post_effects",
     "equipment",
     "ender_pearls",
     "RootVehicle",
@@ -670,6 +677,11 @@ impl PlayerData {
         if let Some(list) = &self.attributes {
             push(&mut root, "attributes", list.clone());
         }
+        push(
+            &mut root,
+            "post_effects",
+            Tag::List(self.post_effects.iter().cloned().map(Tag::String).collect()),
+        );
         if let Some(list) = &self.active_effects {
             push(&mut root, "active_effects", list.clone());
         }
@@ -788,6 +800,17 @@ impl PlayerData {
         data.food_saturation = opt_f32(entries, "foodSaturationLevel", 5.0)?;
         data.food_exhaustion = opt_f32(entries, "foodExhaustionLevel", 0.0)?;
         data.attributes = field_of(entries, "attributes").cloned();
+        if let Some(Tag::List(items)) = field_of(entries, "post_effects") {
+            data.post_effects = items
+                .iter()
+                .filter_map(|tag| match tag {
+                    Tag::String(s) => {
+                        mc_bamboo_protocol::components::cursor::parse_identifier(s).ok()
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
         data.active_effects = field_of(entries, "active_effects").cloned();
         // `childrenListOrEmpty`：不是复合标签列表时按空表处理。
         data.ender_pearls = match field_of(entries, "ender_pearls") {

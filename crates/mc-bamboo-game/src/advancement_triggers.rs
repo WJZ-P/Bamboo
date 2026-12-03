@@ -98,7 +98,7 @@ pub(crate) struct TriggerTracking {
 ///
 /// Whether the player still listens to this trigger (per-tick events check first so the
 /// event is not built for nothing).
-fn listens(player: &crate::player::Player, trigger: &str) -> bool {
+pub(crate) fn listens(player: &crate::player::Player, trigger: &str) -> bool {
     player
         .advancements
         .listeners
@@ -241,10 +241,7 @@ pub(crate) fn record_block_event(
                 "lightning": {
                     "type": "minecraft:lightning_bolt",
                     "dimension": region.facts.key,
-                    "distance": distance_between(
-                        Some(&serde_json::json!([origin.x, origin.y, origin.z])),
-                        Some(&serde_json::json!([bolt.x, bolt.y, bolt.z])),
-                    ),
+                    "distance": entity_distance(origin, *bolt),
                     "lightning": {"blocks_set_on_fire": blocks_set_on_fire},
                 },
                 "bystanders": bystanders
@@ -387,29 +384,36 @@ fn item_predicates_match(conditions: &Value, stacks: &[ItemStack]) -> bool {
 /// ([`player_condition_holds`]); the other conditions follow [`matches`] on the event.
 /// The event part goes first; the player's view is built only once something passes.
 pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &Value) {
-    let tree = AdvancementTree::global();
-    let listeners: Vec<(usize, String)> = match region
+    let Some(listeners) = region
         .players
         .get(&id)
         .and_then(|player| player.advancements.listeners.by_trigger.get(trigger))
-    {
-        Some(listeners) if !listeners.is_empty() => listeners.clone(),
-        _ => return,
+    else {
+        return;
     };
+    let source = region.global.data.advancements.clone();
+    let tree = source.tree();
     // 先只判事件这一半，记下哪些还要判 `player` 谓词。
     // The event half first, noting which still need the `player` predicate.
-    let candidates: Vec<(usize, String, bool)> = listeners
-        .into_iter()
+    let candidates: Vec<_> = listeners
+        .iter()
         .filter_map(|(index, criterion)| {
-            let conditions = criterion_conditions(tree, index, &criterion)?;
+            let conditions = criterion_conditions(tree, *index, criterion)?;
             matches_event(trigger, payload, conditions).then(|| {
                 let needs_player = conditions.get("player").is_some();
-                (index, criterion, needs_player)
+                (*index, criterion.clone(), needs_player)
             })
         })
         .collect();
+    if candidates.is_empty() {
+        return;
+    }
     let looking_at = candidates.iter().any(|(index, criterion, needs_player)| {
-        *needs_player && player_condition(*index, criterion).is_some_and(|cached| cached.looking_at)
+        *needs_player
+            && source
+                .conditions()
+                .get(*index, criterion)
+                .is_some_and(|cached| cached.looking_at)
     });
     let mut view = candidates
         .iter()
@@ -421,7 +425,13 @@ pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &V
         candidates
             .into_iter()
             .filter(|(index, criterion, needs_player)| {
-                !needs_player || player_condition_holds(region, id, &mut view, *index, criterion)
+                !needs_player
+                    || player_condition_holds(
+                        region,
+                        id,
+                        &mut view,
+                        source.conditions().get(*index, criterion),
+                    )
             })
             .map(|(index, criterion, _)| (index, criterion))
             .collect()
@@ -471,37 +481,44 @@ fn criterion_conditions<'t>(
 /// One criterion's `player` predicate parsed as a `mc-bamboo-loot` `LootItemCondition`;
 /// the whole tree is parsed on first use. `looking_at` records whether it needs the gaze
 /// ray.
+#[derive(Debug)]
 struct PlayerCondition {
-    criterion: &'static str,
+    criterion: String,
     condition: Option<mc_bamboo_loot::LootCondition>,
     looking_at: bool,
 }
 
-fn player_condition(index: usize, criterion: &str) -> Option<&'static PlayerCondition> {
-    static CONDITIONS: std::sync::OnceLock<std::collections::HashMap<usize, Vec<PlayerCondition>>> =
-        std::sync::OnceLock::new();
-    CONDITIONS
-        .get_or_init(|| {
-            let tree = AdvancementTree::global();
-            let mut out: std::collections::HashMap<usize, Vec<PlayerCondition>> =
-                std::collections::HashMap::new();
-            for (index, node) in tree.nodes.iter().enumerate() {
-                for (name, value) in &node.advancement.criteria {
-                    let Some(player) = value.conditions.get("player") else {
-                        continue;
-                    };
-                    out.entry(index).or_default().push(PlayerCondition {
-                        criterion: name.as_str(),
+#[derive(Debug, Default)]
+pub(crate) struct PlayerConditions(std::collections::HashMap<usize, Vec<PlayerCondition>>);
+
+impl PlayerConditions {
+    pub(crate) fn compile(tree: &AdvancementTree) -> Self {
+        let mut map = Self::default();
+        for (index, node) in tree.nodes.iter().enumerate() {
+            for (name, value) in &node.advancement.criteria {
+                if let Some(player) = value.conditions.get("player") {
+                    map.0.entry(index).or_default().push(PlayerCondition {
+                        criterion: name.clone(),
                         condition: mc_bamboo_loot::LootCondition::parse(player).ok(),
                         looking_at: player.to_string().contains("looking_at"),
                     });
                 }
             }
-            out
-        })
-        .get(&index)?
-        .iter()
-        .find(|cached| cached.criterion == criterion)
+        }
+        map
+    }
+
+    pub(crate) fn core() -> &'static Self {
+        static CORE: std::sync::OnceLock<PlayerConditions> = std::sync::OnceLock::new();
+        CORE.get_or_init(|| Self::compile(AdvancementTree::global()))
+    }
+
+    fn get(&self, index: usize, criterion: &str) -> Option<&PlayerCondition> {
+        self.0
+            .get(&index)?
+            .iter()
+            .find(|cached| cached.criterion == criterion)
+    }
 }
 
 /// 官方每个触发器实例都先判的 `player` 谓词（`EntityPredicate.createContext(player, player)`：
@@ -519,12 +536,9 @@ fn player_condition_holds(
     region: &Region,
     id: PlayerId,
     view: &mut Option<mc_bamboo_loot::EntityView>,
-    index: usize,
-    criterion: &str,
+    cached: Option<&PlayerCondition>,
 ) -> bool {
-    let Some(condition) =
-        player_condition(index, criterion).and_then(|cached| cached.condition.as_ref())
-    else {
+    let Some(condition) = cached.and_then(|cached| cached.condition.as_ref()) else {
         return false;
     };
     let Some(origin) = region.players.get(&id).map(|player| player.position()) else {
@@ -603,7 +617,6 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
         "minecraft:slept_in_bed"
         | "minecraft:effects_changed"
         | "minecraft:using_item"
-        | "minecraft:recipe_unlocked"
         | "minecraft:placed_block"
         | "minecraft:item_used_on_block"
         | "minecraft:consume_item" => {
@@ -611,8 +624,20 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
                 "item", "recipe", "recipes", "block", "blocks", "id", "location", "biome",
             ]) && matches_item_or_id(conditions, payload)
         }
-        "minecraft:recipe_crafted" => {
-            known_conditions(&["recipes", "ingredients"]) && recipe_crafted_matches(fields, payload)
+        "minecraft:recipe_unlocked" => {
+            known_conditions(&["recipes"])
+                && fields
+                    .get("recipes")
+                    .is_some_and(|set| id_set_contains(set, payload.get("recipe")))
+        }
+        "minecraft:recipe_crafted" | "minecraft:crafter_recipe_crafted" => {
+            let event_key = if trigger == "minecraft:recipe_crafted" {
+                "recipe_id"
+            } else {
+                "recipes"
+            };
+            known_conditions(&["recipes", "ingredients"])
+                && recipe_crafted_matches(fields, payload, event_key)
         }
         "minecraft:inventory_changed" => oracle_inventory_changed(conditions, payload),
         "minecraft:location" => location_matches(conditions, payload),
@@ -680,8 +705,8 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
             known_conditions(&["item", "durability", "delta"])
                 && matches_item_field(conditions, payload)
         }
-        "minecraft:filled_bucket" | "minecraft:crafter_recipe_crafted" => {
-            known_conditions(&["item", "recipes"]) && matches_item_field(conditions, payload)
+        "minecraft:filled_bucket" => {
+            known_conditions(&["item"]) && matches_item_field(conditions, payload)
         }
         "minecraft:enter_block" => {
             known_conditions(&["block", "blocks", "state"])
@@ -866,7 +891,7 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
             known_conditions(&["loot_tables"])
                 && fields
                     .get("loot_tables")
-                    .is_some_and(|set| loot_table_set_contains(set, payload.get("loot_table")))
+                    .is_some_and(|set| id_set_contains(set, payload.get("loot_table")))
         }
         // `LevitationTrigger`：漂浮开始的位置到此刻位置的 `DistancePredicate`，持续刻数的整数区间。
         // `LevitationTrigger`: the distance from where levitation started to now, and the
@@ -1053,24 +1078,17 @@ fn matches_item_or_id(conditions: &Value, payload: &Value) -> bool {
     })
 }
 
-/// `RecipeCraftedTrigger.TriggerInstance.matches`：26.3 的条件字段是 `recipes`（配方的
-/// `HolderSet`：一个 ID 或 ID 列表），事件的配方要在里面；`ingredients` 里每条物品谓词各自
-/// 吃掉一件还没被别的谓词用过的物品。数据包里没有配方标签，`#` 开头的一律不命中。
-///
-/// `RecipeCraftedTrigger.TriggerInstance.matches`: in 26.3 the condition field is `recipes`
-/// (a recipe `HolderSet`: one id or a list of ids) and the event's recipe must be in it;
-/// every item predicate in `ingredients` consumes one item no earlier predicate has taken.
-/// There are no recipe tags in the data, so a `#` entry never matches.
-fn recipe_crafted_matches(fields: &serde_json::Map<String, Value>, payload: &Value) -> bool {
-    let Some(recipe) = payload.get("recipe_id").and_then(Value::as_str) else {
-        return false;
-    };
-    let in_set = match fields.get("recipes") {
-        Some(Value::String(id)) => id == recipe,
-        Some(Value::Array(ids)) => ids.iter().any(|id| id.as_str() == Some(recipe)),
-        _ => false,
-    };
-    if !in_set {
+/// 配方标签在加载时展开。每条原料谓词消费一个尚未匹配的输入格。
+/// Recipe tags are expanded at load time. Each predicate consumes a distinct input slot.
+fn recipe_crafted_matches(
+    fields: &serde_json::Map<String, Value>,
+    payload: &Value,
+    event_key: &str,
+) -> bool {
+    if !fields
+        .get("recipes")
+        .is_some_and(|set| id_set_contains(set, payload.get(event_key)))
+    {
         return false;
     }
     let Some(predicates) = fields.get("ingredients") else {
@@ -1231,12 +1249,9 @@ fn block_set_matches(expected: &Value, actual: Option<&Value>) -> bool {
         .is_ok_and(|ids| ids.contains(&block))
 }
 
-/// `LootTableTrigger` 的 `loot_tables`：一个表名或表名列表（战利品表没有标签）。
-/// 没写命名空间的按 `Identifier.parse` 补 `minecraft:`。
-///
-/// `LootTableTrigger.loot_tables`: one table or a list (loot tables have no tags). A
-/// missing namespace is `minecraft:`, as `Identifier.parse` reads it.
-fn loot_table_set_contains(expected: &Value, actual: Option<&Value>) -> bool {
+/// 与单个或一组注册名比较，省略命名空间时补 `minecraft:`。
+/// Compare a single identifier or a list, applying the default namespace.
+fn id_set_contains(expected: &Value, actual: Option<&Value>) -> bool {
     let Some(actual) = actual.and_then(Value::as_str) else {
         return false;
     };
@@ -1296,7 +1311,17 @@ fn loot_stack_of(value: &Value) -> Option<mc_bamboo_loot::LootStack> {
 ///
 /// A game stack in the `ItemStack.CODEC` shape, for [`item_stack_matches`].
 pub(crate) fn item_stack_json(stack: &ItemStack) -> Value {
-    let components = crate::loot_stacks::component_json(&stack.patch());
+    use mc_bamboo_protocol::components::PatchEntry;
+    let patch = stack.patch();
+    let mut components = crate::loot_stacks::component_json(&patch);
+    for (kind, entry) in patch.entries() {
+        if matches!(entry, PatchEntry::Removed)
+            && let Some(name) =
+                mc_bamboo_data::registries::data_component_type::NAMES.get(*kind as usize)
+        {
+            components.insert(format!("!{name}"), serde_json::json!({}));
+        }
+    }
     serde_json::json!({
         "id": item_name(stack.item),
         "count": stack.count,
@@ -1629,16 +1654,30 @@ fn entity_predicate_value(predicate: &Value, actual: &Value) -> Option<bool> {
 /// horizontal and 3D squared lengths are summed in `float`.
 fn distance_between(start: Option<&Value>, end: Option<&Value>) -> Option<Value> {
     let coord = |value: Option<&Value>, index: usize| value?.get(index)?.as_f64();
-    let dx = (coord(start, 0)? - coord(end, 0)?) as f32;
-    let dy = (coord(start, 1)? - coord(end, 1)?) as f32;
-    let dz = (coord(start, 2)? - coord(end, 2)?) as f32;
-    Some(serde_json::json!({
+    let position = |v| {
+        Some(mc_bamboo_core::Vec3::new(
+            coord(v, 0)?,
+            coord(v, 1)?,
+            coord(v, 2)?,
+        ))
+    };
+    Some(entity_distance(position(start)?, position(end)?))
+}
+
+/// 两个实体脚底间的距离，按官方的单精度差值计算。
+///
+/// Distances between entity positions, using the official single-precision deltas.
+pub(crate) fn entity_distance(start: mc_bamboo_core::Vec3, end: mc_bamboo_core::Vec3) -> Value {
+    let dx = (start.x - end.x) as f32;
+    let dy = (start.y - end.y) as f32;
+    let dz = (start.z - end.z) as f32;
+    serde_json::json!({
         "x": f64::from(dx.abs()),
         "y": f64::from(dy.abs()),
         "z": f64::from(dz.abs()),
         "horizontal_sqr": f64::from(dx * dx + dz * dz),
         "absolute_sqr": f64::from(dx * dx + dy * dy + dz * dz),
-    }))
+    })
 }
 
 /// 进度谓词看到的一名玩家：所在维度、载具（`null` 是没骑东西）、四个盔甲槽和两只手。
@@ -1669,6 +1708,8 @@ pub(crate) fn player_descriptor_in(
     let mut equipment = serde_json::Map::new();
     for (slot, name) in [
         (EquipmentSlot::Head, "head"),
+        (EquipmentSlot::Body, "body"),
+        (EquipmentSlot::Saddle, "saddle"),
         (EquipmentSlot::Chest, "chest"),
         (EquipmentSlot::Legs, "legs"),
         (EquipmentSlot::Feet, "feet"),
@@ -1719,7 +1760,8 @@ pub(crate) fn entity_descriptor_in(
         let equipment: serde_json::Map<String, Value> = mob
             .equipment
             .iter()
-            .map(|(slot, stack)| (slot_name(*slot).to_owned(), item_name(stack.item).into()))
+            .filter(|(_, stack)| !stack.is_empty())
+            .map(|(slot, stack)| (slot_name(*slot).to_owned(), item_stack_json(stack)))
             .collect();
         out["flags"] = serde_json::json!({"is_baby": mob.baby});
         out["equipment"] = Value::Object(equipment);
@@ -2071,7 +2113,8 @@ pub(crate) fn inventory_changed(region: &mut Region, id: PlayerId) {
         return;
     };
     let stacks = player.inventory.slots.clone();
-    let tree = AdvancementTree::global();
+    let source = region.global.data.advancements.clone();
+    let tree = source.tree();
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -2128,6 +2171,21 @@ mod tests {
         }
         assert!(CONNECTED_TRIGGERS.contains(&"minecraft:used_totem"));
         assert!(CONNECTED_TRIGGERS.contains(&"minecraft:target_hit"));
+    }
+
+    #[test]
+    fn horizontal_entity_distance_rounds_before_squaring() {
+        use mc_bamboo_core::Vec3;
+        for (x, matches) in [(29.9999999, true), (29.99999, false)] {
+            let distance = entity_distance(Vec3::default(), Vec3::new(x, 80.0, 0.0));
+            assert_eq!(
+                distance_matches(
+                    &serde_json::json!({"horizontal": {"min": 30}}),
+                    Some(&distance)
+                ),
+                matches
+            );
+        }
     }
 
     /// `adventure/bullseye`：信号 15，弹射物离玩家水平距离至少 30。
@@ -2215,6 +2273,20 @@ mod tests {
             "ingredients": [{"items": "minecraft:coal"}, {"items": "minecraft:coal"}],
         });
         assert!(!matches("minecraft:recipe_crafted", &payload, &two_coal));
+        let crafter = serde_json::json!({
+            "recipes": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "ingredients": ["minecraft:raw_iron", "minecraft:coal", "minecraft:iron_ingot"],
+        });
+        assert!(matches(
+            "minecraft:crafter_recipe_crafted",
+            &crafter,
+            &one_coal
+        ));
+        assert!(!matches(
+            "minecraft:crafter_recipe_crafted",
+            &crafter,
+            &two_coal
+        ));
     }
 
     #[test]

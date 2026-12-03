@@ -151,6 +151,7 @@ pub(crate) struct RegionLevel<'a> {
 pub(crate) struct PlayerSide<'a> {
     pub(crate) grid: &'a mut crate::player_grid::PlayerGrid,
     pub(crate) tick: crate::region::RegionTick,
+    pub(crate) dimension_requests: &'a mut Vec<crate::dimension_change::DimensionRequest>,
     pub(crate) links: &'a mut crate::links::Links,
     pub(crate) sound_seeds: &'a LevelRandom,
     pub(crate) rules: &'a crate::gamerules::GameRuleSet,
@@ -218,9 +219,12 @@ impl EntityTables for RegionLevel<'_> {
 }
 
 impl RegionLevel<'_> {
-    fn with_mob_hurt_parts<R>(
+    /// 在当前方块世界或实体刻里结算伤害并生成蠹虫。
+    /// Resolve player damage and any silverfish spawns in the active block or entity tick.
+    pub(crate) fn with_hurt_parts<R>(
         &mut self,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
+        defer_health: bool,
         run: impl FnOnce(&mut crate::player_hurt::HurtParts<'_>) -> R,
     ) -> Option<R> {
         let side = self.player_side.as_mut()?;
@@ -235,7 +239,7 @@ impl RegionLevel<'_> {
             rules: side.rules,
             scoreboard: self.scoreboard,
             attacker,
-            defer_health: true,
+            defer_health,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
@@ -246,6 +250,20 @@ impl RegionLevel<'_> {
             mc_bamboo_blocks::entity::mob::trial_effects::spawn_silverfish(self, spawn);
         }
         Some(outcome)
+    }
+
+    /// 离床后先更新位置，再结算已经通过判定的伤害。
+    /// Apply the bed exit position before settling the accepted hit.
+    pub(crate) fn dismount_after_hit(
+        &mut self,
+        id: PlayerId,
+        spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    ) {
+        if let Some(side) = self.player_side.as_mut()
+            && let Some(player) = self.players.players_mut().get_mut(&id)
+        {
+            crate::sleep::dismount(player, side.links, side.grid, side.tick, spot);
+        }
     }
 
     /// 官方 `Block.dropResources` 把挖矿者的主手物品一路传给
@@ -289,6 +307,13 @@ mod player_table;
 pub(crate) use player_table::PlayerTable;
 
 impl Level for RegionLevel<'_> {
+    fn push_players(
+        &mut self,
+    ) -> Option<&mut dyn mc_bamboo_blocks::world::block_push::PushPlayers> {
+        self.player_side.as_ref()?;
+        Some(self)
+    }
+
     fn warn_warden(
         &mut self,
         pos: BlockPos,
@@ -1330,7 +1355,7 @@ impl Level for RegionLevel<'_> {
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
-        self.with_mob_hurt_parts(attacker, |parts| {
+        self.with_hurt_parts(attacker, true, |parts| {
             crate::player_hurt::hurt_player_by_mob(parts, PlayerId(target), source, amount)
         })
     }
@@ -1345,12 +1370,8 @@ impl Level for RegionLevel<'_> {
         spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
     ) -> mc_bamboo_blocks::PlayerHurtNow {
         let id = PlayerId(target);
-        if let Some(side) = self.player_side.as_mut()
-            && let Some(player) = self.players.players_mut().get_mut(&id)
-        {
-            crate::sleep::dismount(player, side.links, side.grid, side.tick, spot);
-        }
-        self.with_mob_hurt_parts(attacker, |parts| {
+        self.dismount_after_hit(id, spot);
+        self.with_hurt_parts(attacker, true, |parts| {
             crate::player_hurt::settle_mob_hit(parts, id, source, amount, accepted)
         })
         .unwrap_or_default()
@@ -2114,6 +2135,14 @@ impl Level for RegionLevel<'_> {
         date.month() == 10 && date.day() == 31
     }
 
+    fn set_player_last_hurt_mob(&mut self, uid: i32, target: Option<i32>) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
+            player
+                .combat_memory
+                .set_last_hurt_mob(target, player.entity_ticks);
+        }
+    }
+
     fn player_mob_attack(
         &self,
         uid: i32,
@@ -2157,10 +2186,25 @@ impl Level for RegionLevel<'_> {
         targets
     }
 
-    /// 写进玩家物品栏。`Body` 和 `Saddle` 这套物品栏没有，返回 `None`。
-    ///
-    /// Write into the player inventory. This inventory has no `Body` or `Saddle` slot, so those
-    /// return `None`.
+    fn dispenser_targets_in(&self, bounds: Aabb) -> Vec<EquipTarget> {
+        let mut targets: Vec<_> = self
+            .players
+            .values()
+            .filter(|player| player.bounding_box().intersects(bounds))
+            .map(equip_target)
+            .collect();
+        self.entities.for_each_in(bounds, &mut |row| {
+            if !row.removed
+                && let Some(target) = mob_equip_target(row)
+            {
+                targets.push(target);
+            }
+        });
+        targets
+    }
+
+    /// 写入玩家或生物的装备。
+    /// Writes the selected player or mob equipment slot.
     fn set_dispenser_equipment(
         &mut self,
         entity_id: i32,
@@ -2226,54 +2270,52 @@ impl Level for RegionLevel<'_> {
     }
 }
 
-/// 一只生物能被发射器看到的装备；只有猪的鞍槽支持发射器装填。
-///
-/// The equipment a dispenser can see on a mob; only a pig's saddle slot is supported.
+/// 发射器可写的生物装备槽。
+/// Equipment slots a dispenser can fill on this mob.
 fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<EquipTarget> {
     use mc_bamboo_blocks::entity::mob::MobType;
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
     let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
         return None;
     };
-    // 猪只能用发射器上鞍（幼猪不行）；狼只能用发射器穿身体铠甲（`canUseSlot` 恒真，
-    // 不限年龄）；快乐恶魂成年才能穿 BODY 槽的挽具（`canUseSlot`）。
-    // Pigs take a saddle from a dispenser (not babies); wolves take body armour
-    // (Wolf.canUseSlot is always true, so no age restriction); only adult happy
-    // ghasts take a BODY harness from a dispenser (`canUseSlot`).
-    // `ArmorStand.canUseSlot`：BODY / SADDLE 不可用，其余看 `isDisabled`。
-    // `ArmorStand.canUseSlot`: BODY / SADDLE are out, the rest honour `isDisabled`.
     if mob.mob_type == MobType::ArmorStand {
         return Some(armour_stand_equip_target(public, mob));
     }
-    let (slot, index) = match mob.mob_type {
-        MobType::Pig if !mob.baby => (EquipmentSlot::Saddle, 7),
-        // `Strider.canDispenserEquipIntoSlot(SADDLE)` 为真，`canUseSlot` 要成年。
-        // `Strider.canDispenserEquipIntoSlot(SADDLE)` holds; `canUseSlot` needs an adult.
-        MobType::Strider if !mob.baby => (EquipmentSlot::Saddle, 7),
-        MobType::Wolf => (EquipmentSlot::Body, 6),
-        MobType::HappyGhast if !mob.baby => (EquipmentSlot::Body, 6),
+    use EquipmentSlot::{Body, Saddle};
+    let grown = mob.health > 0.0 && !mob.baby;
+    let (body, saddle) = match mob.mob_type {
+        MobType::Pig | MobType::Strider => (false, grown),
+        MobType::Wolf => (true, false),
+        MobType::HappyGhast => (grown, false),
+        MobType::Nautilus | MobType::ZombieNautilus => {
+            let available =
+                grown && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0;
+            (available, available)
+        }
+        kind if kind.is_equine() && mob.equine.is_some_and(|e| e.is_tamed()) => {
+            let needs_adult = matches!(
+                kind,
+                MobType::Donkey | MobType::Mule | MobType::Camel | MobType::CamelHusk
+            );
+            (true, !needs_adult || grown)
+        }
         _ => return None,
     };
-    let (width, height) = public.kind.dimensions();
-    let half = f64::from(width) / 2.0;
-    let mut equipment: [Option<ItemStack>; 8] = std::array::from_fn(|_| None);
-    equipment[index] = Some(
-        mob.equipment
-            .iter()
-            .find(|(candidate, _)| *candidate == slot)
-            .map(|(_, stack)| stack.clone())
-            .unwrap_or_else(ItemStack::empty),
-    );
+    let mut equipment = std::array::from_fn(|_| None);
+    for (index, slot, available) in [(6, Body, body), (7, Saddle, saddle)] {
+        if available {
+            equipment[index] = Some(
+                mob.equipment
+                    .iter()
+                    .find(|(s, _)| *s == slot)
+                    .map(|(_, item)| item.clone())
+                    .unwrap_or_else(ItemStack::empty),
+            );
+        }
+    }
     Some(EquipTarget {
         entity_id: public.uid,
-        bounds: Aabb::new(
-            public.position.x - half,
-            public.position.y,
-            public.position.z - half,
-            public.position.x + half,
-            public.position.y + f64::from(height),
-            public.position.z + half,
-        ),
+        bounds: public.bounding_box(),
         spectator: false,
         entity_type: mob.mob_type.entity_type(),
         baby: mob.baby,
@@ -2338,7 +2380,7 @@ fn armour_stand_equip_target(
     }
 }
 
-/// 一名玩家能被发射器看到的装备。身体和鞍是 `None`。
+/// 一名玩家能被发射器看到的装备。
 ///
 /// Equipment a dispenser can see on one player. Body and saddle are `None`.
 fn equip_target(player: &Player) -> EquipTarget {

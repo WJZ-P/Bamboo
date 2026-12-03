@@ -119,7 +119,7 @@ pub(crate) fn modify(
                 }
                 selected += 1;
                 let modified = apply_modifier(region, id, &modifier, &current(region, pos, slot))?;
-                slots::set_block_slot(region, pos, slot, modified);
+                slots::set_block_slot(region, pos, slot, modified, false);
                 updated += 1;
             }
             tracker.track(Owner::Block(pos), updated);
@@ -462,7 +462,7 @@ fn set_items(
                     break;
                 }
                 selected += 1;
-                slots::set_block_slot(region, pos, slot, provider.next());
+                slots::set_block_slot(region, pos, slot, provider.next(), false);
                 written += 1;
             }
             tracker.track(Owner::Block(pos), written);
@@ -495,7 +495,12 @@ fn set_items(
         return Err(match known {
             Some(item) => fail_with(
                 "commands.item.target.failed.known_item",
-                [stack_display_name(item).into()],
+                [Component::text(format!(
+                    "{} {}",
+                    item.count,
+                    mc_bamboo_data::items::ITEMS[item.item as usize].name
+                ))
+                .into()],
             ),
             None => fail("commands.item.target.failed"),
         });
@@ -745,9 +750,7 @@ mod tests {
         let (messages, _) = scene.run("item replace entity @s armor.chest with diamond");
         assert_eq!(
             messages,
-            [
-                "commands.item.target.failed.known_item(chat.square_brackets(item.minecraft.diamond))"
-            ]
+            ["commands.item.target.failed.known_item(1 minecraft:diamond)"]
         );
         let (_, result) = scene.run("item replace entity @s armor.chest with diamond_chestplate");
         assert_eq!(result, Some(1));
@@ -869,6 +872,53 @@ mod tests {
             messages[0].starts_with("argument.resource_or_id.no_such_element"),
             "{messages:?}"
         );
+    }
+
+    #[test]
+    fn replacing_a_skeletons_bow_with_the_same_bow_stops_its_draw_immediately() {
+        use mc_bamboo_blocks::{
+            World,
+            entity::{Entity, mob::goals::Goal},
+        };
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_protocol::packet::play::GameMode;
+
+        let mut scene = scene();
+        let player = scene.id(0);
+        scene.region.players.get_mut(&player).unwrap().game_mode = GameMode::Survival;
+        let position = Vec3::new(4.5, f64::from(surface() + 1), 8.5);
+        let bow = ItemStack::new(items::BOW, 1);
+        let mut skeleton = Entity::by_mob_type(MobType::Skeleton, position);
+        let mob = skeleton.kind.mob_mut().unwrap();
+        mob.equipment.set(EquipmentSlot::MainHand, bow.clone());
+        mob.target = Some(player.0);
+        let id = scene.region.entities.spawn_row(skeleton.split());
+        let state = |scene: &Scene| {
+            let entity = scene.region.entities.get(id).unwrap();
+            let mob = entity.kind.mob().unwrap();
+            assert_eq!(mob.equipment.get(EquipmentSlot::MainHand), &bow);
+            let goal = mob
+                .goals
+                .goals
+                .iter()
+                .find(|goal| matches!(goal.goal, Goal::Bow(_)))
+                .unwrap();
+            (goal.running, mob.aggressive, mob.using_item_flags)
+        };
+        {
+            let (mut level, ticks) = scene.region.entity_level();
+            let mut world = World::new(&mut level, ticks);
+            world.tick_entities();
+            world.tick_entities();
+        }
+        assert_eq!(state(&scene), (true, true, 1));
+        let (_, rejected) = scene.run("item replace entity @e[type=skeleton] armor.chest with bow");
+        assert_eq!(rejected, None);
+        assert_eq!(state(&scene), (true, true, 1));
+        let (_, result) =
+            scene.run("item replace entity @e[type=skeleton] weapon.mainhand with bow");
+        assert_eq!(result, Some(1));
+        assert_eq!(state(&scene), (false, false, 0));
     }
 
     #[test]

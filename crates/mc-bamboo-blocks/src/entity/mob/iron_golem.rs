@@ -201,7 +201,13 @@ pub(super) fn target_goals() -> GoalSelector {
             3,
             nearest(TargetType::IronGolemPrey, reduced_tick_delay(5), false),
         ),
-        wrap(4, Goal::Unavailable("ResetUniversalAngerTargetGoal")),
+        wrap(
+            4,
+            Goal::ResetUniversalAnger {
+                last: 0,
+                alert_others: false,
+            },
+        ),
     ])
 }
 

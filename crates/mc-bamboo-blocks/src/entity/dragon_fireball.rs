@@ -38,6 +38,7 @@ pub const ENTITY_TYPE: i32 = types::DRAGON_FIREBALL;
 /// The `DragonFireball`'s own state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DragonFireball {
+    pub acceleration_power: f64,
     pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
@@ -101,6 +102,7 @@ impl Entity {
     /// 初速是归一化方向乘 0.1，朝向清零。
     pub fn dragon_fireball(shot: &DragonFireballShot) -> Self {
         let fireball = DragonFireball {
+            acceleration_power: ACCELERATION_POWER,
             owner: shot.owner,
             owner_uuid: shot.owner_uuid,
             needs_sync: true,
@@ -132,14 +134,14 @@ impl World<'_> {
 ///
 /// `AbstractHurtingProjectile.tick`.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let owner = {
+    let (owner, acceleration_power) = {
         let EntityKind::DragonFireball(fireball) = &mut me.kind else {
             return;
         };
         fireball.needs_sync = false;
         fireball.sync_velocity = false;
         fireball.has_been_shot = true;
-        fireball.owner
+        (fireball.owner, fireball.acceleration_power)
     };
     // `owner == null || !owner.isRemoved()`：射手（龙）不在了就 `discard()`。
     if let Some(owner) = owner
@@ -151,7 +153,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let inertia = if me.in_water { LIQUID_INERTIA } else { INERTIA };
     me.delta = me
         .delta
-        .add(me.delta.normalize().scale(ACCELERATION_POWER))
+        .add(me.delta.normalize().scale(acceleration_power))
         .scale(f64::from(inertia));
     let movement = me.delta;
     let hit = find_hit(me, ctx, movement);

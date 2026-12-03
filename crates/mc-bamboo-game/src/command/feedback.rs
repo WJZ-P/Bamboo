@@ -125,6 +125,20 @@ fn redden(message: &Component) -> Component {
     Component::text("").color(Color::Red).extra(message.clone())
 }
 
+/// 异步重载只回复原来源；固定反馈的网络复合标签按官方的键序编码。
+/// Reply to the saved reload source using the wire key order of this fixed feedback.
+pub(crate) fn reload_failed(region: &mut Region, id: PlayerId) {
+    if !is_silent() {
+        let message = Component::translate("commands.reload.failure", []);
+        let red = Component::trusted(Tag::Compound(vec![
+            ("color".into(), Tag::String(Color::Red.name().into())),
+            ("extra".into(), Tag::List(vec![message.tag().clone()])),
+            ("text".into(), Tag::String(String::new())),
+        ]));
+        send_system(region, id, &red);
+    }
+}
+
 thread_local! {
     /// 官方 `CommandSourceStack.silent`（`withSuppressedOutput`）：函数里的命令不发成功
     /// 和失败反馈。

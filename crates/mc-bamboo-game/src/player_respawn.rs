@@ -87,6 +87,8 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
     // Vanilla rebuilds `ServerPlayer` and calls `restoreFrom(old, false)`:
     // effects clear, attribute base values carry over (`assignBaseValues`),
     // permanent modifiers clear, then transient modifiers rebuild.
+    player.post_effects.clear();
+    player.post_effects_dirty = true;
     player.effects = mc_bamboo_blocks::entity::mob::effects::EffectMap::new();
     // 新对象没有漂浮起点和开始下落的位置；`restoreFrom` 抄被炸到的位置和炸它的实体。
     // A fresh object has no levitation start or fall start; `restoreFrom` copies the
@@ -170,6 +172,8 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    player.post_effects.clear();
+    player.post_effects_dirty = true;
     // 新对象没有开始下落的位置；效果是 `addEffect` 重新加上的，漂浮起点从此刻重新算；
     // 被炸到的位置照抄。
     // A fresh object has no fall start; effects are re-added through `addEffect`, so the
@@ -549,6 +553,7 @@ fn respawn_placed(
     // `PlayerList.sendActivePlayerEffects`（第 7 步）。重生后为空，
     // 但保留调用点：改成功效保留规则时这里会按官方补发。
     crate::player_effects::send_active(region, id);
+    crate::player_effects::send_post_effects(region, id);
 
     // `PlayerList.sendLevelInfo`。
     region.links.send(
@@ -692,15 +697,11 @@ fn send_pairing_packets(region: &mut Region, id: PlayerId) {
     );
     let empty = ItemStack::empty();
     let stacks = player.equipment_stacks(&empty);
-    let slots = [
-        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::OffHand,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::Feet,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::Legs,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::Chest,
-        mc_bamboo_protocol::packet::play::EquipmentSlot::Head,
-    ];
-    let equipment: Vec<_> = slots.iter().copied().zip(stacks.iter().copied()).collect();
+    let equipment: Vec<_> = crate::entity_sync::EQUIPMENT_SLOTS
+        .into_iter()
+        .zip(stacks)
+        .filter(|(slot, stack)| (*slot as u8) < 6 || !stack.is_empty())
+        .collect();
     if let Some(packet) = SetEquipment::new(id.0, &equipment) {
         region.links.send(id, &packet);
     }

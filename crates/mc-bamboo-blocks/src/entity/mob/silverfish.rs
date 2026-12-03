@@ -52,14 +52,11 @@ fn wrap(priority: i32, goal: Goal) -> WrappedGoal {
     }
 }
 
-/// `Silverfish.registerGoals`：细雪的那条目标只占注册位，不取随机数。
-///
-/// `Silverfish.registerGoals`: the powder-snow goal keeps its slot but draws nothing.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     navigation.flags.can_float = true;
     GoalSelector::from_goals(vec![
         wrap(1, Goal::Float),
-        wrap(1, Goal::Unavailable("ClimbOnTopOfPowderSnowGoal")),
+        wrap(1, Goal::ClimbOnTopOfPowderSnow),
         wrap(
             3,
             Goal::SilverfishWakeFriends {

@@ -10,9 +10,12 @@
 mod assemble;
 mod display;
 mod input;
+mod load;
 mod manager;
+pub use load::{RecipeFile, RecipeRegistry};
 mod matching;
 mod placement;
+mod source;
 mod stacked;
 mod workstations;
 
@@ -24,6 +27,7 @@ pub use input::{
 };
 pub use manager::RecipeManager;
 pub use placement::{Placement, grid_walk, placement};
+pub use source::{RecipeHandle, RecipeProperty, RecipeSource};
 pub use stacked::StackedContents;
 pub use workstations::{
     accepts_stonecutter_input, brewing_fuel, brewing_inputs, brewing_reagents, cooking_fuel,

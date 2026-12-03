@@ -452,7 +452,10 @@ public final class Probe {
 
     /** M2 会发的全部包。收到别的说明服务端走了规格之外的路径。 */
     private static final Set<String> M2_PACKETS = Set.of(
+        "handlePostEffects",
             "handleRespawn",
+            "handleShowDialog",
+            "handleClearDialog",
             "handleWaypoint",
             "handleServerData",
             "handleTagQueryPacket",
@@ -987,12 +990,14 @@ public final class Probe {
                 checkEditedChunks(kitten, mochi, late);
             });
             section("commands", () -> commands(kitten, mochi, late));
+            section("pushed player", () -> pushedPlayer(kitten, mochi));
             section("structure editor", () -> structureEditor(kitten));
             section("gamerules", () -> gamerules(kitten));
             section("leaving", () -> leaving(kitten, mochi, late));
             // 放在离开之后：远处传送会让对方先删一次实体，离开那一段按事件第一次出现的位置比先后。
             // After leaving: a far teleport makes the other side drop the entity once, and the
             // leaving section compares the first occurrence of each event.
+            section("dialogs", () -> dialogs(kitten));
             section("locator bar", () -> locatorBar(kitten, late));
             section("world border", () -> worldBorder(kitten, late));
             section("dimension change", () -> dimensionChange(kitten, late));
@@ -1974,6 +1979,74 @@ public final class Probe {
             for (int walked = 2; walked >= 0; walked -= 1) {
                 actor.moveTo(start.add(step * walked, 0.0, 0.0), true);
                 pumpFor(TICK_MILLIS);
+            }
+        }
+
+        private void pushedPlayer(Join player, Join observer) throws IOException {
+            Vec3 home = player.position;
+            Vec3 start = new Vec3(26.125, -50.0, 8.5);
+            player.send(new ServerboundChatCommandPacket("fill 22 -51 7 27 -51 9 stone"));
+            player.send(new ServerboundChatCommandPacket("setblock 23 -50 8 piston[facing=east]"));
+            player.send(new ServerboundChatCommandPacket("setblock 24 -50 8 stone"));
+            player.send(new ServerboundChatCommandPacket("gamemode survival"));
+            await("pushed player: survival movement checks enabled", () -> player.ownGameMode == GameType.SURVIVAL);
+            player.expectedTeleports++;
+            player.send(new ServerboundChatCommandPacket("tp 26.125 -50 8.5"));
+            await("pushed player: at the end of the piston stroke", () -> near(player.position, start));
+            player.moveTo(start, true);
+            await("pushed player: observer has the starting position and ground flag",
+                    () -> observer.remote(player) != null && near(observer.remote(player).position, start)
+                            && observer.remote(player).onGround);
+
+            // 只有后半程扫到玩家。先查服务端发给旁观者的原始包，再发客户端预测的位置。
+            // Only the second half of the stroke touches. Check the server's raw observer packet before reporting prediction.
+            var face = net.minecraft.world.level.block.piston.PistonMath.getMovementArea(
+                    new net.minecraft.world.phys.AABB(24.5, -50, 8, 25.5, -49, 9), Direction.EAST, 0.5);
+            var body = EntityTypes.PLAYER.getDimensions().makeBoundingBox(start);
+            Vec3 predicted = start.add(Math.min(face.maxX - body.minX, 0.5) + 0.01, 0, 0);
+            VecDeltaCodec codec = new VecDeltaCodec();
+            codec.setBase(start);
+            var path = PositionPath.stepped(List.of(new net.minecraft.world.entity.PositionStep(predicted, EntityTypes.PLAYER.updateInterval())));
+            var expected = new ClientboundMoveEntityPacket.Pos(player.entityId, codec.tryEncode(path), true);
+            RegistryFriendlyByteBuf encoded = new RegistryFriendlyByteBuf(Unpooled.buffer(), observer.registries);
+            String expectedBody;
+            try {
+                GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(observer.registries))
+                        .codec().encode(encoded, expected);
+                expectedBody = io.netty.buffer.ByteBufUtil.hexDump(encoded);
+            } finally {
+                encoded.release();
+            }
+            boolean[] received = {false};
+            var pipeline = observer.bridge.channel.pipeline();
+            pipeline.addBefore(pipeline.context(PacketDecoder.class).name(), "piston-observer", new ChannelInboundHandlerAdapter() {
+                @Override public void channelRead(ChannelHandlerContext context, Object message) {
+                    if (message instanceof ByteBuf frame && frame.readableBytes() * 2 == expectedBody.length()
+                            && expectedBody.equals(io.netty.buffer.ByteBufUtil.hexDump(frame))) received[0] = true;
+                    context.fireChannelRead(message);
+                }
+            });
+            int corrections = player.pullbacks;
+            int velocities = player.selfMotionPackets;
+            try {
+                player.send(new ServerboundChatCommandPacket("setblock 23 -50 7 redstone_block"));
+                await("pushed player: moving stone reaches its destination",
+                        () -> Blocks.STONE.defaultBlockState().equals(observer.blocks.get(new BlockPos(25, -50, 8))));
+                await("pushed player: server advanced the player before client input",
+                        () -> near(observer.remote(player).position, predicted));
+                await("pushed player: official observer packet before client input", () -> received[0]);
+                check("pushed player: server and prediction agree", near(observer.remote(player).position, predicted));
+                player.moveTo(predicted, true);
+                pumpFor(SETTLE_MILLIS);
+                check("pushed player: no self teleport or velocity packet", corrections == player.pullbacks
+                        && velocities == player.selfMotionPackets && !player.disconnected);
+            } finally {
+                pipeline.remove("piston-observer");
+                player.send(new ServerboundChatCommandPacket("gamemode creative"));
+                player.expectedTeleports++;
+                player.send(new ServerboundChatCommandPacket("tp " + home.x + " " + home.y + " " + home.z));
+                await("pushed player: returned to starting area", () -> near(player.position, home));
+                player.send(new ServerboundChatCommandPacket("fill 22 -51 7 27 -50 9 air"));
             }
         }
 
@@ -3515,6 +3588,24 @@ public final class Probe {
          * and sends nether chunks while the other player stops seeing it; going back with
          * `/execute in minecraft:overworld run tp` brings the overworld respawn and chunks.
          */
+        private void dialogs(Join actor) throws IOException {
+            if ("1".equals(System.getenv("BAMBOO_PROBE_REQUIRED_PACK"))) {
+                check("dialogs: the configuration supplies the bug report link", actor.bugReportLink);
+            }
+            actor.send(new ServerboundChatCommandPacket("dialog show @s server_links"));
+            await("dialogs: the server links button resolves to the built-in dialog", () ->
+                    actor.dialog != null && actor.dialog.is(net.minecraft.server.dialog.Dialogs.SERVER_LINKS)
+                            && actor.dialog.value() instanceof net.minecraft.server.dialog.ServerLinksDialog);
+            actor.send(new ServerboundChatCommandPacket("dialog show @s {type:'notice',title:'Hello'}"));
+            await("dialogs: the client decodes the inline notice", () ->
+                    actor.dialog != null && actor.dialog.unwrapKey().isEmpty()
+                            && actor.dialog.value().common().title().getString().equals("Hello"));
+            actor.send(new net.minecraft.network.protocol.common.ServerboundCustomClickActionPacket(
+                    Identifier.parse("probe:clicked"), java.util.Optional.of(net.minecraft.nbt.IntTag.valueOf(7))));
+            actor.send(new ServerboundChatCommandPacket("dialog clear @s"));
+            await("dialogs: clear closes the open notice", () -> actor.dialog == null);
+        }
+
         /**
          * 定位栏（官方 `ServerWaypointManager`）：两人互相连着；走一步对方收到 UPDATE（方块坐标）；
          * 潜行对方收到 UNTRACK、松开收到 TRACK；传送到 600 格外收到方位角，100 格外收到区块；
@@ -4294,6 +4385,7 @@ public final class Probe {
         private boolean spawnAccepted;
         private boolean expectPullback;
         private int pullbacks;
+        private int selfMotionPackets;
         // 已经发出、还没收到位置包的指令传送。
         //
         // Command teleports sent whose position packet has not arrived yet.
@@ -4426,6 +4518,8 @@ public final class Probe {
          * <p>Locator bar waypoint packets: decoded by the official decoder, then encoded again by the
          * official encoder and read back (the waypoint classes are package-private).
          */
+        boolean bugReportLink;
+        net.minecraft.core.Holder<net.minecraft.server.dialog.Dialog> dialog;
         final List<Waypoint> waypoints = new ArrayList<>();
         final List<ClientboundSetBorderWarningDelayPacket> borderWarningDelays = new ArrayList<>();
         final List<ClientboundSetBorderWarningDistancePacket> borderWarningDistances = new ArrayList<>();
@@ -4795,6 +4889,11 @@ public final class Probe {
 
             connection.setupInboundProtocol(ConfigurationProtocols.CLIENTBOUND, listener(
                     ClientConfigurationPacketListener.class, Map.of(
+                            "handleServerLinks", value -> bugReportLink =
+                                    ((net.minecraft.network.protocol.common.ClientboundServerLinksPacket) value)
+                                            .links().stream().anyMatch(link -> link.type().left().orElse(null)
+                                                    == net.minecraft.server.ServerLinks.KnownLinkType.BUG_REPORT
+                                                    && link.link().equals("https://example.invalid/bugs")),
                             "handleResourcePackPush", value -> {
                                 var pack = (ClientboundResourcePackPushPacket) value;
                                 if (DECLINING_PLAYER.equals(player)) {
@@ -4834,6 +4933,8 @@ public final class Probe {
 
         private void onSelectKnownPacks(ClientboundSelectKnownPacks packet) {
             check("configuration: core pack is offered", !packet.knownPacks().isEmpty());
+            connection.send(new net.minecraft.network.protocol.common.ServerboundCustomClickActionPacket(
+                    Identifier.parse("probe:configured"), java.util.Optional.empty()));
             connection.send(new ServerboundSelectKnownPacks(packet.knownPacks()));
         }
 
@@ -4930,6 +5031,9 @@ public final class Probe {
                     value -> borderSizes.add((ClientboundSetBorderSizePacket) value));
             handlers.put("handleSetBorderLerpSize",
                     value -> borderLerpSizes.add((ClientboundSetBorderLerpSizePacket) value));
+            handlers.put("handleShowDialog", value -> dialog =
+                    ((net.minecraft.network.protocol.common.ClientboundShowDialogPacket) value).dialog());
+            handlers.put("handleClearDialog", value -> dialog = null);
             handlers.put("handleWaypoint",
                     value -> waypoints.add(Waypoint.of((ClientboundTrackedWaypointPacket) value)));
             handlers.put("handleSetBorderWarningDelay",
@@ -4946,6 +5050,9 @@ public final class Probe {
                     value -> onLightUpdate((ClientboundLightUpdatePacket) value));
             handlers.put("handleChunkBatchFinished",
                     value -> onBatchFinished((ClientboundChunkBatchFinishedPacket) value));
+            handlers.put("handleSetEntityMotion", value -> {
+                if (((net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket) value).id() == entityId) selfMotionPackets++;
+            });
             handlers.put("handleSetEntityData", value -> onEntityData((ClientboundSetEntityDataPacket) value));
             handlers.put("handleUpdateAttributes",
                     value -> onAttributes((ClientboundUpdateAttributesPacket) value));

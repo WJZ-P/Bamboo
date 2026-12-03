@@ -61,12 +61,32 @@ impl ClientboundPacket for Sound {
     const ID: i32 = clientbound::SOUND;
 
     fn write_body(&self, out: &mut Vec<u8>) {
+        self.write_with_range(out, None);
+    }
+}
+
+impl Sound {
+    /// 内联声音可另带固定听距。Encode a fixed range carried by an inline sound.
+    pub fn at_range(&self, range: Option<f32>) -> impl ClientboundPacket + '_ {
+        struct Ranged<'a>(&'a Sound, Option<f32>);
+        impl ClientboundPacket for Ranged<'_> {
+            const ID: i32 = Sound::ID;
+            fn write_body(&self, out: &mut Vec<u8>) {
+                self.0.write_with_range(out, self.1);
+            }
+        }
+        Ranged(self, range)
+    }
+
+    fn write_with_range(&self, out: &mut Vec<u8>, range: Option<f32>) {
         // Holder：注册表 ID 加一；0 后面是内联的 `SoundEvent`，见 `ByteBufCodecs.holder`。
         if let Some(name) = &self.inline {
             write_varint(out, 0);
             write_string(out, name);
-            // 可变范围：`Optional` 空，没有固定距离。
-            write_bool(out, false);
+            write_bool(out, range.is_some());
+            if let Some(range) = range {
+                write_f32(out, range);
+            }
         } else {
             write_varint(out, self.sound + 1);
         }

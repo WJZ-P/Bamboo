@@ -247,12 +247,8 @@ impl Visitor {
         self.push("]", Style::Plain);
     }
 
-    /// `visitCompound`：键序按传入的复合标签顺序（官方是 `CompoundTag` 的 HashMap 键序，
-    /// 见模块文档的已知差异），深度到 64 就折叠。
-    ///
-    /// `visitCompound`: keys follow the input compound's order (official uses the
-    /// `CompoundTag` HashMap order, see the module doc's known difference); depth 64
-    /// folds the structure.
+    /// `CompoundTag.keySet` 按桶序遍历，每个键前带一个缩进组件。
+    /// Compound keys follow hash bucket order and each has an indentation component.
     fn compound(&mut self, entries: &[(String, Tag)]) {
         self.push("{", Style::Plain);
         if entries.is_empty() {
@@ -264,7 +260,11 @@ impl Visitor {
             self.push("}", Style::Plain);
             return;
         }
-        for (index, (key, value)) in entries.iter().enumerate() {
+        let keys: Vec<_> = entries.iter().map(|(key, _)| key.clone()).collect();
+        let order = mc_bamboo_protocol::components::java_hash::iteration_order(&keys);
+        for (index, entry) in order.into_iter().enumerate() {
+            let (key, value) = &entries[entry];
+            self.push("", Style::Plain);
             self.key(key);
             self.push(":", Style::Plain);
             self.push(" ", Style::Plain);

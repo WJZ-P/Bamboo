@@ -40,9 +40,19 @@ pub(crate) mod data;
 pub(crate) mod data_source;
 mod datapack;
 pub(crate) mod datapack_suggestions;
+mod dialog;
+mod posteffect;
+mod waypoint;
+#[cfg(feature = "oracle-samples")]
+pub use dialog::replay_dialog_command;
+#[cfg(feature = "oracle-samples")]
+pub use posteffect::replay_post_effects;
+#[cfg(feature = "oracle-samples")]
+pub use waypoint::{replay_foreign_waypoint, replay_waypoints};
 mod effect;
 mod effects;
 mod enchant;
+mod equip;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
@@ -51,6 +61,7 @@ pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
 mod item;
+pub(crate) use item::stack_display_name;
 mod items;
 mod kill;
 mod locate;
@@ -111,7 +122,7 @@ mod world_settings;
 
 #[cfg(test)]
 mod parse_fuzz;
-#[cfg(test)]
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) mod test_support;
 
 use std::sync::OnceLock;
@@ -268,7 +279,12 @@ pub(crate) fn on_player_command(
         return;
     }
     let level = level_of(region, id);
-    match commands().graph.parse(command, level) {
+    match region
+        .global
+        .data
+        .tag_snapshot
+        .with_parser(|| commands().graph.parse(command, level))
+    {
         Ok(parsed) => {
             if signed.is_none()
                 && secure_chat::enforces(region)
@@ -334,6 +350,22 @@ pub(crate) fn run(
 }
 
 pub(crate) fn run_ready(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    command: &str,
+    parsed: ParsedCommand,
+) {
+    if region.global.data.advancements.has_reward_functions() {
+        crate::datapack::exec::in_context(port, region, |port, region| {
+            dispatch_ready(port, region, source, command, parsed)
+        });
+    } else {
+        dispatch_ready(port, region, source, command, parsed);
+    }
+}
+
+fn dispatch_ready(
     port: &mut GlobalPort<'_>,
     region: &mut CommandWorld<'_>,
     source: PlayerId,
@@ -561,7 +593,12 @@ pub(crate) fn run_prefixed(
     line: &str,
 ) {
     let command = line.strip_prefix('/').unwrap_or(line);
-    match commands().graph.parse(command, source::level(region, id)) {
+    match region
+        .global
+        .data
+        .tag_snapshot
+        .with_parser(|| commands().graph.parse(command, source::level(region, id)))
+    {
         Ok(parsed) => run(port, region, id, command, parsed),
         Err(failure) => feedback::report(
             region,
@@ -594,7 +631,12 @@ pub(crate) fn run_block_command(
         return;
     }
     let command = line.strip_prefix('/').unwrap_or(line);
-    match commands().graph.parse(command, source::level(region, id)) {
+    match region
+        .global
+        .data
+        .tag_snapshot
+        .with_parser(|| commands().graph.parse(command, source::level(region, id)))
+    {
         Ok(parsed) => {
             if crate::structure_editor::defer_place(region, id, &parsed) {
                 return;
@@ -808,7 +850,9 @@ pub(crate) fn on_suggestion(
             datapack_suggestions::while_suggesting(snapshot, || {
                 tag::while_suggesting(region, id, body, || {
                     attribute::while_suggesting(region, id, body, || {
-                        commands().graph.suggestions(body, cursor, level, &names)
+                        region.global.data.tag_snapshot.with_parser(|| {
+                            commands().graph.suggestions(body, cursor, level, &names)
+                        })
                     })
                 })
             })
@@ -961,6 +1005,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Operation
         | ArgumentType::DisplaySlot
         | ArgumentType::Style
+        | ArgumentType::HexColor
         | ArgumentType::TeamColor
         | ArgumentType::CompoundTag
         | ArgumentType::Swizzle
@@ -968,6 +1013,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Heightmap
         | ArgumentType::SlotSource
         | ArgumentType::LootPredicate
+        | ArgumentType::Dialog
         | ArgumentType::LootModifier
         | ArgumentType::FloatRange
         | ArgumentType::Function

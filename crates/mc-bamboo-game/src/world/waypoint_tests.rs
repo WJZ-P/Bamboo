@@ -336,6 +336,39 @@ fn players_on_two_islands_see_each_other(threads: usize) {
     alice.take_frames();
     bob.take_frames();
 
+    server
+        .world
+        .islands
+        .get_mut(here.unwrap())
+        .unwrap()
+        .region
+        .players
+        .get_mut(&alice.id)
+        .unwrap()
+        .permission_level = 4;
+    for color in ["red", "red", "reset"] {
+        server.request(
+            &alice,
+            PlayRequest::unsigned_command(format!("waypoint modify Bob color {color}")),
+        );
+    }
+    server.tick();
+    let changes: Vec<_> = about(&waypoints(&alice), &bob)
+        .into_iter()
+        .map(|v| (v.operation, v.color))
+        .collect();
+    let red = Some([255, 85, 85]);
+    assert_eq!(
+        changes,
+        [
+            (UNTRACK, None),
+            (TRACK, red),
+            (UNTRACK, None),
+            (TRACK, red),
+            (UNTRACK, None),
+            (TRACK, None)
+        ]
+    );
     let settle = |server: &mut Harness| {
         for _ in 0..3 {
             server.tick();

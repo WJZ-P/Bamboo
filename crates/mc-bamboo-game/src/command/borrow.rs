@@ -57,6 +57,7 @@ struct Candidate {
 /// 一次规划的可变状态。
 struct Planner<'a> {
     islands: &'a Islands,
+    home_dim: mc_bamboo_core::DimId,
     /// 来源的权限等级。
     level: u8,
     /// 借进来的岛（恒含发起人的岛）。
@@ -112,6 +113,7 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     }
     let mut planner = Planner {
         islands,
+        home_dim: home.region.dim,
         level,
         set: BTreeSet::from([into]),
         fallback: false,
@@ -176,7 +178,22 @@ impl Planner<'_> {
             "enchant" => self.enchant(parsed, source),
             "gamemode" => self.gamemode(parsed, source),
             "defaultgamemode" => {}
-            "data" => self.data(parsed, source),
+            "waypoint" => {
+                self.selectors_in(parsed.arguments.iter().map(|(_, v)| v), source);
+                let dim = source.dim.unwrap_or(self.home_dim);
+                let list = parsed.get("waypoint").is_none();
+                for island in self.islands.iter() {
+                    let region = &island.region;
+                    if (region.dim == dim
+                        && (!region.players.is_empty()
+                            || (list && !region.mob_waypoints.is_empty())))
+                        || (list && region.global.waypoints.has_listed_mob(dim, region))
+                    {
+                        self.set.insert(island.id);
+                    }
+                }
+            }
+            "compute" | "data" => self.data(parsed, source),
             "execute" => self.execute(parsed, source, depth),
             _ => self.fallback = true,
         }
@@ -429,44 +446,54 @@ impl Planner<'_> {
     }
 
     fn summon(&mut self, parsed: &ParsedCommand, source: source::Source) {
-        if parsed.get("entity").and_then(Value::as_str) == Some("minecraft:text_display")
-            && parsed
-                .get("nbt")
-                .and_then(Value::as_nbt)
-                .and_then(|tag| mc_bamboo_blocks::archive::field(tag, "text"))
-                .and_then(mc_bamboo_protocol::components::text::checked_display_text)
-                .is_some_and(|(_, dynamic)| dynamic)
-        {
-            self.fallback = true;
-            return;
-        }
-        // NBT 里的 `Pos` 会覆盖命令的 `pos`（`nbt::load_into` 先读 `Pos`）。
+        use mc_bamboo_blocks::archive::field;
         let pos = parsed
-            .get("nbt")
-            .and_then(Value::as_nbt)
-            .and_then(mc_bamboo_blocks::archive::entity::saved_position)
-            .or_else(|| {
-                parsed
-                    .get("pos")
-                    .and_then(|value| self.vec_at(value, source))
-            })
+            .get("pos")
+            .and_then(|value| self.vec_at(value, source))
             .unwrap_or(source.position);
         self.point(BlockPos::containing(pos));
-        // 显式 UUID 撞车：`summon_cow` 末尾 `has_mob_uuid` 扫全表，规划期只读
-        // 解出 UUID，逐岛查有没有实体占用，有就把那个岛借进来（计划 4.5.1）。
+        let Some(root) = parsed.get("nbt").and_then(Value::as_nbt) else {
+            return;
+        };
+        let kind = parsed.get("entity").and_then(Value::as_str);
+        let mut pending = vec![(kind, root)];
+        let mut identities = std::collections::HashSet::new();
+        while let Some((kind, tag)) = pending.pop() {
+            if matches!(kind, Some("text_display" | "minecraft:text_display"))
+                && field(tag, "text")
+                    .and_then(mc_bamboo_protocol::components::text::checked_display_text)
+                    .is_some_and(|(_, dynamic)| dynamic)
+            {
+                self.fallback = true;
+                return;
+            }
+            if let Some(uuid) = explicit_uuid(tag) {
+                identities.insert(uuid);
+            }
+            if let Some(Tag::List(children)) = field(tag, "Passengers") {
+                pending.extend(children.iter().filter_map(|child| {
+                    let Tag::String(id) = field(child, "id")? else {
+                        return None;
+                    };
+                    Some((Some(id.as_str()), child))
+                }));
+            }
+        }
+        if identities.is_empty() {
+            return;
+        }
         #[cfg(test)]
         if self.islands.borrow_break == crate::island::BorrowBreak::MissUuid {
             return;
         }
-        let Some(uuid) = parsed
-            .get("nbt")
-            .and_then(Value::as_nbt)
-            .and_then(explicit_uuid)
-        else {
-            return;
-        };
         for island in self.islands.iter() {
-            if island.region.entities.has_mob_uuid(&uuid) {
+            if island.region.entities.contains_summoned_uuid(&identities)
+                || island
+                    .region
+                    .players
+                    .values()
+                    .any(|p| identities.contains(p.uuid.as_bytes()))
+            {
                 self.set.insert(island.id);
             }
         }
@@ -576,7 +603,7 @@ impl Planner<'_> {
     }
 
     fn data(&mut self, parsed: &ParsedCommand, source: source::Source) {
-        for name in ["target", "source"] {
+        for name in ["target", "source", "computePos"] {
             if let Some(value) = parsed.get(name)
                 && let Some(pos) = self.block_at(value, source)
             {

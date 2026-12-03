@@ -58,6 +58,7 @@ pub const DANGEROUS_RESISTANCE_CAP: f32 = 0.8;
 /// The `WitherSkull`'s own state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WitherSkull {
+    pub acceleration_power: f64,
     pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
@@ -77,6 +78,7 @@ impl WitherSkull {
     pub fn new(dangerous: bool) -> Self {
         Self {
             dangerous,
+            acceleration_power: ACCELERATION_POWER,
             ..Self::default()
         }
     }
@@ -185,6 +187,10 @@ pub struct WitherSkullHit {
 /// the velocity then scale by inertia; water uses `getLiquidInertia()`, otherwise
 /// `getInertia()` (0.73 for a dangerous skull).
 pub fn apply_inertia(delta: Vec3, in_water: bool, dangerous: bool) -> Vec3 {
+    apply_acceleration(delta, in_water, dangerous, ACCELERATION_POWER)
+}
+
+fn apply_acceleration(delta: Vec3, in_water: bool, dangerous: bool, power: f64) -> Vec3 {
     let inertia = if in_water {
         LIQUID_INERTIA
     } else if dangerous {
@@ -193,7 +199,7 @@ pub fn apply_inertia(delta: Vec3, in_water: bool, dangerous: bool) -> Vec3 {
         INERTIA
     };
     delta
-        .add(delta.normalize().scale(ACCELERATION_POWER))
+        .add(delta.normalize().scale(power))
         .scale(f64::from(inertia))
 }
 
@@ -201,14 +207,14 @@ pub fn apply_inertia(delta: Vec3, in_water: bool, dangerous: bool) -> Vec3 {
 ///
 /// `AbstractHurtingProjectile.tick`: `applyInertia` → hit search → `setPos` → `onHit`.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let dangerous = {
+    let (dangerous, power) = {
         let EntityKind::WitherSkull(skull) = &mut me.kind else {
             return;
         };
         skull.needs_sync = false;
         skull.sync_velocity = false;
         skull.has_been_shot = true;
-        skull.dangerous
+        (skull.dangerous, skull.acceleration_power)
     };
     let in_water = me.in_water;
     // `applyInertia()` 水中分支的 4 个 BUBBLE 粒子用的是 `Level.addParticle`，服务端
@@ -217,7 +223,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // The water branch's four BUBBLE particles use `Level.addParticle`, a no-op on
     // the server (`ServerLevel` does not override it), so the client draws them and
     // nothing is sent; only the inertia switches to `getLiquidInertia()`.
-    me.delta = apply_inertia(me.delta, in_water, dangerous);
+    me.delta = apply_acceleration(me.delta, in_water, dangerous, power);
     let movement = me.delta;
     let hit = find_hit(me, ctx, movement);
     let position = hit

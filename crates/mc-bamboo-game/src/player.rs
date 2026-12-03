@@ -42,8 +42,12 @@ pub(crate) const HALF_WIDTH: f64 = 0.3;
 /// 世界里的一名玩家。
 pub(crate) struct Player {
     pub(crate) id: PlayerId,
+    /// 玩家和普通实体用独立编号段；进场时记下下一实体编号以合并查询顺序。
+    /// Player and entity ids use separate ranges. Remember the next entity id on entry to merge queries.
+    pub(crate) push_order: i32,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
+    pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
     pub(crate) game_mode: GameMode,
     /// 命令权限等级，0 到 4，来自 `ops.json`。
     ///
@@ -168,6 +172,8 @@ pub(crate) struct Player {
     /// `LivingEntity.activeEffects`: the same shared map as mobs, with
     /// relative countdowns only.
     pub(crate) effects: EffectMap,
+    pub(crate) post_effects: Vec<String>,
+    pub(crate) post_effects_dirty: bool,
     /// `ServerPlayer.raidOmenPosition`：不祥之兆转成袭击之兆时记下的村庄坐标，
     /// 袭击之兆倒计时结束用它建袭击，用完清掉。官方不存档。
     ///
@@ -409,8 +415,10 @@ impl Player {
         let enchantment_seed = 0;
         let mut player = Self {
             id,
+            push_order: 0,
             uuid,
             name,
+            profile_properties: Vec::new(),
             game_mode,
             permission_level: 0,
             is_op: false,
@@ -448,6 +456,8 @@ impl Player {
             recorded_criteria: crate::scoreboard::UNRECORDED_CRITERIA,
             health: PlayerHealth::default(),
             effects: EffectMap::new(),
+            post_effects: Vec::new(),
+            post_effects_dirty: true,
             attributes: Attributes::player(),
             location_effects: ActiveLocationEffects::default(),
             soul_speed_level: 0,
@@ -604,18 +614,10 @@ impl Player {
         PlayerHealth::armor_cover(&equipment)
     }
 
-    /// 六个装备槽，顺序是主手、副手、靴子、护腿、胸甲、头盔。
-    /// `fallback` 只在槽位表缺格时用，正常路径不会用到。
-    pub(crate) fn equipment_stacks<'a>(&'a self, fallback: &'a ItemStack) -> [&'a ItemStack; 6] {
-        let get = |slot| self.inventory.equipment(slot).unwrap_or(fallback);
-        [
-            get(EquipmentSlot::MainHand),
-            get(EquipmentSlot::OffHand),
-            get(EquipmentSlot::Feet),
-            get(EquipmentSlot::Legs),
-            get(EquipmentSlot::Chest),
-            get(EquipmentSlot::Head),
-        ]
+    /// 按官方枚举顺序读取装备。Equipment in wire ordinal order.
+    pub(crate) fn equipment_stacks<'a>(&'a self, fallback: &'a ItemStack) -> [&'a ItemStack; 8] {
+        crate::entity_sync::EQUIPMENT_SLOTS
+            .map(|slot| self.inventory.equipment(slot).unwrap_or(fallback))
     }
 
     /// 眼睛离脚底多高。
@@ -730,7 +732,11 @@ impl Player {
             team: None,
             yaw: self.yaw,
             pitch: self.pitch,
-            combat: self.combat_memory.view(self.entity_ticks),
+            combat: mc_bamboo_blocks::entity::ctx::PlayerCombat {
+                known_movement: self.motion.known_movement,
+                vehicle: self.riding.vehicle,
+                ..self.combat_memory.view(self.entity_ticks)
+            },
             effects: mc_bamboo_blocks::entity::ctx::TargetEffects::from_map(&self.effects),
             shoulder_left: self.shoulder.left_variant(),
             shoulder_right: self.shoulder.right_variant(),

@@ -384,14 +384,7 @@ impl Entity {
     ) {
         if on_ground {
             let bounds = self.bounding_box();
-            let test_area = Aabb::new(
-                bounds.min_x,
-                bounds.min_y - 1.0e-6,
-                bounds.min_z,
-                bounds.max_x,
-                bounds.min_y,
-                bounds.max_z,
-            );
+            let test_area = super::landing::support_slice(bounds);
             let context = self.collision_context();
             let mut supporting = world.find_supporting_block(self.position, test_area, context);
             if supporting.is_some() || self.on_ground_no_blocks {
@@ -681,7 +674,9 @@ impl Entity {
                 if let Some(kind) = PortalKind::of(state) {
                     triggers.portals.push((pos, kind));
                 }
-                if entity_inside::writes_world(state) {
+                if entity_inside::writes_world(state)
+                    || (state.is(blocks::FROGSPAWN) && self.kind.is_falling_block())
+                {
                     triggers.cells.push((pos, state));
                 }
             }

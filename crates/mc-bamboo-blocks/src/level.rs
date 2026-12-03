@@ -198,6 +198,12 @@ pub enum Observation<'a> {
 /// A world backed by whole tables implements [`LevelTables`]; an implementation that
 /// splits state by chunk, or records reads and writes, implements this trait directly.
 pub trait LevelSideState {
+    /// 当前世界的工作站配方。
+    /// The workstations' recipe tables in this world.
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
+        &mc_bamboo_recipes::RecipeSource::CORE
+    }
+
     // 红石记忆：每个方法对应 `RedstoneMemory` 上的一个操作。
     fn comparator_output(&self, pos: BlockPos) -> i32;
     fn set_comparator_output(&mut self, pos: BlockPos, signal: i32);
@@ -327,6 +333,9 @@ pub trait LevelTables {
 }
 
 impl<T: LevelTables + ?Sized> LevelSideState for T {
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
+        self.block_entities_table().recipes()
+    }
     fn comparator_output(&self, pos: BlockPos) -> i32 {
         self.redstone_table().comparator_output(pos)
     }
@@ -928,6 +937,11 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 当前活动方块可推动的玩家。 / Players available to the active block.
+    fn push_players(&mut self) -> Option<&mut dyn crate::world::block_push::PushPlayers> {
+        None
+    }
+
     /// 世界外返回 `void_air`。
     fn block_state(&self, pos: BlockPos) -> BlockState;
 
@@ -1738,6 +1752,10 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// 箭命中时更新射手的攻击目标，射中非活体时清除。
+    /// Update the shooter's attack memory at impact, clearing it for nonliving hits.
+    fn set_player_last_hurt_mob(&mut self, _uid: EntityUid, _target: Option<EntityUid>) {}
+
     fn player_mob_attack(&self, _uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
         None
     }
@@ -2215,6 +2233,15 @@ pub trait Level: LevelSideState + LevelEntities {
     /// Living entities visible to `getEntitiesOfClass`. None by default.
     fn dispenser_targets(&self) -> Vec<EquipTarget> {
         Vec::new()
+    }
+
+    /// 获取前方碰撞盒内的装备目标。
+    /// Equipment candidates intersecting the front cell.
+    fn dispenser_targets_in(&self, bounds: Aabb) -> Vec<EquipTarget> {
+        self.dispenser_targets()
+            .into_iter()
+            .filter(|target| target.bounds.intersects(bounds))
+            .collect()
     }
 
     /// `LivingEntity.setItemSlot`。写不进这一格时返回 `None`。
@@ -3338,6 +3365,8 @@ pub enum Effect {
         pos: BlockPos,
         data: Box<mc_bamboo_nbt::Tag>,
     },
+    /// 动能武器使玩家离开载具。 / Dismount a player struck by a kinetic weapon.
+    SpearDismountPlayer { target: EntityUid },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
     /// `LivingEntity.take(item, amount)`：生物捡起掉落物，发给跟踪这件掉落物的玩家
@@ -3428,7 +3457,8 @@ pub enum Effect {
     ///
     /// A crafter crafted a recipe. The game layer credits nearby players' triggers.
     CrafterCrafted {
-        recipe: &'static str,
+        recipe: std::borrow::Cow<'static, str>,
+        ingredients: Vec<ItemStack>,
         position: mc_bamboo_core::Vec3,
     },
     /// 信标激活。游戏层给范围内玩家触发 `CONSTRUCT_BEACON`。
@@ -3724,6 +3754,7 @@ pub enum Effect {
         ///
         /// The victim's entity type registry id.
         victim: i32,
+        victim_position: mc_bamboo_core::Vec3,
         victim_uuid: [u8; 16],
         /// 致命一击，`PLAYER_KILLED_ENTITY` 的 `killing_blow` 谓词读它。
         ///

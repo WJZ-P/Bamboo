@@ -61,6 +61,8 @@ import net.minecraft.world.ItemStackWithSlot;
 import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.entity.EntityEquipment;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.level.DataPackConfig;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -531,6 +533,10 @@ public final class PlayerDataOracle {
             fields.add("attributes", canonical(tagList(input.listOrEmpty("attributes",
                     AttributeInstance.Packed.CODEC).stream()
                     .map(one -> AttributeInstance.Packed.CODEC.encodeStart(ops(), one).getOrThrow()))));
+            JsonArray postEffects = new JsonArray();
+            input.read("post_effects", net.minecraft.resources.Identifier.CODEC.listOf()).orElse(List.of())
+                    .forEach(effect -> postEffects.add(effect.toString()));
+            fields.add("post_effects", postEffects);
             fields.add("active_effects", canonical(tagList(input.listOrEmpty("active_effects",
                     MobEffectInstance.CODEC).stream()
                     .map(one -> MobEffectInstance.CODEC.encodeStart(ops(), one).getOrThrow()))));
@@ -636,6 +642,8 @@ public final class PlayerDataOracle {
             tag.putFloat("AbsorptionAmount", input.getFloatOr("AbsorptionAmount", 0.0F));
             tag.putBoolean("FallFlying", input.getBooleanOr("FallFlying", false));
             putCodec(tag, "Inventory", ItemStackWithSlot.CODEC.listOf(), inventoryOf(input, "Inventory"));
+            input.read("equipment", EntityEquipment.CODEC)
+                    .ifPresent(worn -> putCodec(tag, "equipment", EntityEquipment.CODEC, worn));
             tag.putInt("SelectedItemSlot", input.getIntOr("SelectedItemSlot", 0));
             tag.putShort("SleepTimer", (short) input.getShortOr("SleepTimer", (short) 0));
             tag.putFloat("XpP", input.getFloatOr("XpP", 0.0F));
@@ -654,6 +662,8 @@ public final class PlayerDataOracle {
             input.read("attributes", AttributeInstance.Packed.LIST_CODEC)
                     .ifPresent(attrs -> putCodec(tag, "attributes", AttributeInstance.Packed.LIST_CODEC, attrs));
             // `LivingEntity.addAdditionalSaveData`：空表不写键。
+            var postEffects = net.minecraft.resources.Identifier.CODEC.listOf();
+            putCodec(tag, "post_effects", postEffects, input.read("post_effects", postEffects).orElse(List.of()));
             var effects = input.listOrEmpty("active_effects", MobEffectInstance.CODEC)
                     .stream().toList();
             if (!effects.isEmpty()) {
@@ -760,6 +770,14 @@ public final class PlayerDataOracle {
                 inventory.add(slotTag(element.getAsJsonObject()));
             }
             tag.put("Inventory", inventory);
+            EntityEquipment worn = new EntityEquipment();
+            for (EquipmentSlot slot : List.of(EquipmentSlot.BODY, EquipmentSlot.SADDLE)) {
+                if (spec.has(slot.getSerializedName())) {
+                    worn.set(slot, new ItemStack(net.minecraft.world.item.Item.byId(
+                            spec.get(slot.getSerializedName()).getAsInt())));
+                }
+            }
+            if (!worn.isEmpty()) putCodec(tag, "equipment", EntityEquipment.CODEC, worn);
             tag.putInt("SelectedItemSlot", spec.get("selected_item_slot").getAsInt());
             tag.putShort("SleepTimer", (short) spec.get("sleep_timer").getAsInt());
             tag.putFloat("XpP", spec.get("xp_p").getAsFloat());
@@ -812,6 +830,11 @@ public final class PlayerDataOracle {
                 }
                 putCodec(tag, "attributes", AttributeInstance.Packed.LIST_CODEC, attrs);
             }
+            var postEffects = new ArrayList<net.minecraft.resources.Identifier>();
+            for (var effect : spec.getAsJsonArray("post_effects")) {
+                postEffects.add(net.minecraft.resources.Identifier.parse(effect.getAsString()));
+            }
+            putCodec(tag, "post_effects", net.minecraft.resources.Identifier.CODEC.listOf(), postEffects);
             if (spec.has("active_effects")) {
                 ListTag effects = new ListTag();
                 for (var element : spec.getAsJsonArray("active_effects")) {

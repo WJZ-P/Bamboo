@@ -249,9 +249,11 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
-    /// 源岛已记录拾取者和物品，等主控按投掷者 UUID 投递。
-    /// Pickup payloads recorded on this island, awaiting delivery by thrower UUID.
-    pub(crate) remote_pickups: Vec<(uuid::Uuid, serde_json::Value)>,
+    /// 骑乘事件中需在实体同步时交给主控的效果。 / Global effects from riding events, handed off at entity sync.
+    pub(crate) riding_global_effects: Vec<crate::global_port::GlobalEffect>,
+    /// 拾取事件交给投掷者，跨岛奖励在全岛可借时交付。
+    /// Route pickups to the thrower and reward functions to the first full-world borrow.
+    pub(crate) remote_advancements: Vec<crate::advancement_rewards::Remote>,
     /// 这个岛上记下、等主控刻尾收走的换维度请求（[`crate::dimension_change::request`]）。
     ///
     /// Dimension-change requests recorded on this island, collected by the
@@ -375,6 +377,7 @@ pub(crate) struct Region {
     ///
     /// Falling blocks and primed TNT. The world thread owns them; see `docs/folia.md`.
     pub(crate) entities: Entities,
+    pub(crate) mob_waypoints: BTreeMap<i32, crate::waypoints::MobRegistration>,
     /// 这些实体和玩家之间的配对。
     ///
     /// Pairing between those entities and players.
@@ -548,7 +551,10 @@ impl Region {
     /// 让玩家进入世界：放进玩家表，也记进网格和区块观察者索引。
     ///
     /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
-    pub(crate) fn insert_player(&mut self, player: Player) {
+    pub(crate) fn insert_player(&mut self, mut player: Player) {
+        if player.push_order == 0 {
+            player.push_order = self.entities.ids_handle().peek();
+        }
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {
             self.chunk_observers.add_view(player.id, view);
@@ -634,7 +640,8 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
-            remote_pickups: Vec::new(),
+            riding_global_effects: Vec::new(),
+            remote_advancements: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
@@ -677,6 +684,7 @@ impl Region {
             loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
             sound_seed_generator: LevelRandom::new(unique_seed()),
             entities: Entities::default(),
+            mob_waypoints: BTreeMap::new(),
             entity_tracking: EntityTracking::default(),
             wither_boss_bars: Default::default(),
             dragon_fight: None,
@@ -722,12 +730,25 @@ impl Region {
             self.service_keys.clone(),
         );
         blank.global = self.global.clone();
+        blank
+            .block_entities
+            .set_recipes(self.block_entities.recipes().clone());
         blank.broadcast_console_to_ops = self.broadcast_console_to_ops;
         blank.clock_millis = self.clock_millis;
         blank.tick = self.tick;
         blank.block_ticks.set_time(self.tick.game_time());
         blank.entities = Entities::with_ids(self.entities.ids_handle().clone());
         blank
+    }
+
+    /// 已停放的岛在换代时丢弃按旧配方计算的休眠日程和红石结果。
+    /// Discard sleep schedules and redstone results derived from the previous recipes.
+    pub(crate) fn bind_workstation_recipes(&mut self, recipes: mc_bamboo_recipes::RecipeSource) {
+        if self.block_entities.recipes() != &recipes {
+            self.block_entities.set_recipes(recipes);
+            self.redstone_cache =
+                mc_bamboo_blocks::cache::RedstoneCache::new(*self.redstone_cache.config());
+        }
     }
 
     /// 无限平坦世界用玩家的模拟半径和加载半径计算可运行的区块。
@@ -840,6 +861,7 @@ impl Region {
         if parts.teleports {
             for player in self.players.values_mut() {
                 player.teleport.sent_at = player.teleport.sent_at.rebased(delta);
+                player.motion.rebase_piston(delta);
             }
         }
         if parts.entities {
@@ -931,7 +953,7 @@ impl Region {
         (level, ticks)
     }
 
-    fn split_level(
+    pub(crate) fn split_level(
         &mut self,
         with_players: bool,
     ) -> (
@@ -944,6 +966,7 @@ impl Region {
             grid: &mut self.player_grid,
             tick: self.tick,
             links: &mut self.links,
+            dimension_requests: &mut self.dimension_requests,
             sound_seeds: &self.sound_seed_generator,
             rules: &self.global.rules,
             pending_triggers: &mut self.pending_triggers,
@@ -1026,12 +1049,12 @@ impl Region {
             new_player,
             recipe_book,
         } = settings;
-        // 属性已经进了 Tab 名单，这里用不到。
         let JoinRequest {
             id,
             uuid,
             name,
-            properties: _,
+            properties,
+            configuration_tags,
             client,
             permission_level: _,
             is_op: _,
@@ -1088,7 +1111,13 @@ impl Region {
         self.links.send(id, &ABILITIES);
         // 官方在能力包（和 `set_held_slot`）之后发配方同步表。
         // Official sends the recipe sync tables after abilities (and `set_held_slot`).
-        crate::recipe_book::send_update_recipes(&mut self.links, id);
+        if configuration_tags
+            .is_some_and(|sent| !std::sync::Arc::ptr_eq(&sent, &self.global.data.tag_frames))
+        {
+            self.links
+                .send_frames(id, &self.global.data.tag_frames.play);
+        }
+        crate::recipe_book::send_update_recipes(&mut self.links, id, &recipe_book.source);
         // 官方在能力包之后、传送之前发权限事件和命令树。
         //
         // Official sends the permission event and the command tree after abilities and before the teleport.
@@ -1122,6 +1151,7 @@ impl Region {
             )
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
+        player.profile_properties = properties;
         player.dim = self.dim;
         player.experience = experience;
         player.permission_level = permission_level;
@@ -1165,21 +1195,10 @@ impl Region {
         crate::player_attributes::send_full_to_self(self, id);
     }
 
-    /// 官方 `PlayerList.sendLevelInfo`：`initialize_border` 开头，然后 `set_time`、
-    /// `set_default_spawn_position`、下雨时的三个 `game_event`，最后 `game_event` 13
-    /// 和 `set_chunk_cache_center`。`world_spawn` 是 `LevelData` 里的世界出生点，
-    /// 只用于 `set_default_spawn_position`；区块中心取 `player.chunk_pos()`（玩家位置）。
+    /// 玩家收到进服状态后，按当前位置初始化区块视野。
     ///
-    /// Official `PlayerList.sendLevelInfo`: `initialize_border` first, then `set_time`,
-    /// `set_default_spawn_position`, the three rain `game_event`s, and finally
-    /// `game_event` 13 and `set_chunk_cache_center`. `world_spawn` is the world spawn
-    /// from `LevelData`, used only for `set_default_spawn_position`; the chunk cache
-    /// center comes from `player.chunk_pos()` (the player position).
-    ///
-    /// 时间、时钟、出生点、天气和边界都读岛上的全局快照。
-    /// Time, clock, spawn, weather and the border come from the island's global snapshot.
+    /// Initialize the player's chunk view after synchronizing the join state.
     pub(crate) fn start_loading_chunks(&mut self, id: PlayerId) {
-        self.send_level_info(id);
         let now = self.profiler.now();
         if let Some(player) = self.players.get_mut(&id) {
             player.chunks.sender.set_now(now);

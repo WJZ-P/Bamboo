@@ -241,6 +241,9 @@ fn required_entity<'a>(
 }
 
 fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
+    if let Some(level) = crate::command::source::bound_permission(id) {
+        return level;
+    }
     region
         .holder(crate::command::select::Target::Player(id))
         .players

@@ -352,8 +352,11 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::PickItemFromBlock { pos, include_data } => {
             inventory::on_pick_item_from_block(region, player, pos, include_data);
         }
-        PlayRequest::PickItemFromEntity { entity_id, .. } => {
-            crate::entity_pick::on_pick_item_from_entity(region, player, entity_id);
+        PlayRequest::PickItemFromEntity {
+            entity_id,
+            include_data,
+        } => {
+            crate::entity_pick::on_pick_item_from_entity(region, player, entity_id, include_data);
         }
         PlayRequest::BlockEntityTagQuery {
             transaction_id,
@@ -476,6 +479,7 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::KeepAlive(_)
         | PlayRequest::PingRequest(_)
         | PlayRequest::ResourcePack { .. }
+        | PlayRequest::CustomClickAction(_)
         | PlayRequest::Other(_) => {}
     }
 }

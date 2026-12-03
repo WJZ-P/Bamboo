@@ -132,11 +132,11 @@ impl Station {
     /// world thread then runs `triggerRecipeCrafted`); a non-special recipe is also unlocked
     /// and clears `recipeUsed`.
     fn award_used_recipes(&mut self, items: Vec<ItemStack>) {
-        let Some(recipe) = self.recipe_used else {
+        let Some(recipe) = self.recipe_used.as_ref() else {
             return;
         };
-        self.used_recipes.push((recipe, items));
-        if !crate::recipe_book::is_special(recipe) {
+        self.used_recipes.push((recipe.clone(), items));
+        if !crate::recipe_book::is_special(recipe.get()) {
             self.recipe_used = None;
         }
     }
@@ -171,12 +171,12 @@ pub(super) fn award_to(player: &mut crate::player::Player, station: &mut Station
 pub(super) fn award_used_recipes(
     region: &mut Region,
     id: PlayerId,
-    used: Vec<(&'static mc_bamboo_data::Recipe, Vec<ItemStack>)>,
+    used: Vec<(mc_bamboo_recipes::RecipeHandle, Vec<ItemStack>)>,
 ) {
     for (recipe, items) in used {
-        trigger_recipe_crafted(region, id, recipe.id, &items);
-        if !crate::recipe_book::is_special(recipe) {
-            crate::recipe_book::add_recipes(region, id, [recipe]);
+        trigger_recipe_crafted(region, id, recipe.get().id, &items);
+        if !crate::recipe_book::is_special(recipe.get()) {
+            crate::recipe_book::add_recipes(region, id, [recipe.get()]);
         }
     }
 }
@@ -300,12 +300,12 @@ mod tests {
         station.click(0, 0, ContainerInput::Pickup);
         assert_eq!(station.used_recipes.len(), 1);
         let (recipe, grid) = &station.used_recipes[0];
-        assert_eq!(recipe.id, "minecraft:oak_planks");
+        assert_eq!(recipe.get().id, "minecraft:oak_planks");
         assert_eq!(grid.len(), 9);
         assert_eq!(grid[0], ItemStack::new(items::OAK_LOG, 2));
         assert!(grid[1..].iter().all(ItemStack::is_empty));
         assert_eq!(
-            station.recipe_used.map(|recipe| recipe.id),
+            station.recipe_used.as_ref().map(|recipe| recipe.get().id),
             Some("minecraft:oak_planks")
         );
     }
@@ -323,7 +323,7 @@ mod tests {
         let ids: Vec<_> = station
             .used_recipes
             .iter()
-            .map(|(recipe, grid)| (recipe.id, grid[0].count))
+            .map(|(recipe, grid)| (recipe.get().id, grid[0].count))
             .collect();
         assert_eq!(
             ids,

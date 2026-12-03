@@ -79,7 +79,12 @@ impl CarriedSave {
 
     fn of(data: &PlayerData) -> Self {
         Self {
-            preserved: data.preserved.clone(),
+            preserved: data
+                .preserved
+                .iter()
+                .filter(|(name, _)| name != "locator_bar_icon")
+                .cloned()
+                .collect(),
             nested_preserved: data.nested_preserved.clone(),
             equipment_preserved: data.equipment.preserved.clone(),
             seen_credits: data.seen_credits,
@@ -118,7 +123,12 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
+    data.equipment.body.clone_from(&player.inventory.body);
+    data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);
+    if let Some(icon) = player.waypoints.icon.save() {
+        data.preserved.push(("locator_bar_icon".to_owned(), icon));
+    }
     data.warden_spawn_tracker = mc_bamboo_storage::player_data::WardenSpawnTracker {
         ticks_since_last_warning: player.warden_spawn_tracker.ticks_since_last_warning,
         warning_level: player.warden_spawn_tracker.warning_level,
@@ -138,6 +148,7 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
     data.attributes = Some(mc_bamboo_blocks::entity::mob::nbt::attributes_tag(
         &player.attributes,
     ));
+    data.post_effects.clone_from(&player.post_effects);
     // `LivingEntity.addAdditionalSaveData`：空表不写 `active_effects`。
     if !player.effects.is_empty() {
         data.active_effects = Some(mc_bamboo_blocks::entity::mob::nbt::effects_tag(
@@ -252,6 +263,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         mc_bamboo_blocks::entity::mob::nbt::read_attributes_tag(&mut player.attributes, tag);
     }
     // `LivingEntity.readAdditionalSaveData`：读盘不触发 `onEffectAdded` 的包。
+    player.post_effects.clone_from(&data.post_effects);
     player.effects = data
         .active_effects
         .as_ref()
@@ -263,10 +275,6 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         warning_level: data.warden_spawn_tracker.warning_level,
         cooldown_ticks: data.warden_spawn_tracker.cooldown_ticks,
     };
-    // `LivingEntity.readAdditionalSaveData` 的 `locator_bar_icon`：Bamboo 不改它，原样跟着
-    // `preserved` 写回；这里只读出来给定位栏用。
-    // The `locator_bar_icon` of `LivingEntity.readAdditionalSaveData`: Bamboo never
-    // changes it and writes it back through `preserved`; read it for the locator bar.
     player.waypoints.icon = data
         .preserved
         .iter()
@@ -286,6 +294,8 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     // `LivingEntity.readAdditionalSaveData`: `equipment`'s head, chest, legs and
     // feet sit in menu slots 5..8 and the offhand in 45.
     let worn = &data.equipment;
+    player.inventory.body.clone_from(&worn.body);
+    player.inventory.saddle.clone_from(&worn.saddle);
     for (menu, stack) in [
         (5, &worn.head),
         (6, &worn.chest),
@@ -317,7 +327,10 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     };
     player.score = data.score;
     player.tags.clone_from(&data.tags);
-    player.recipe_book = crate::recipe_book::RecipeBook::from_tag(data.recipe_book.as_ref());
+    player.recipe_book = crate::recipe_book::RecipeBook::read(
+        data.recipe_book.as_ref(),
+        player.recipe_book.source.clone(),
+    );
     // 不认识的维度（数据包自定义维度）读不进来：Bamboo 只有三个原版维度。
     // Unknown dimensions (datapack ones) do not load: Bamboo has the three vanilla ones.
     player.portal.cooldown = data.portal_cooldown;
@@ -365,6 +378,48 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_locator_icon_follows_live_changes_and_reset() {
+        use mc_bamboo_nbt::Tag;
+        let mut player = Player::new(
+            crate::inbound::PlayerId(1),
+            uuid::Uuid::nil(),
+            "Kitten".into(),
+            GameMode::Survival,
+            mc_bamboo_protocol::packet::play::ClientInformation::default(),
+            mc_bamboo_core::Vec3::default(),
+        );
+        let mut disk = runtime_player_data(&player);
+        disk.preserved.push((
+            "locator_bar_icon".to_owned(),
+            mc_bamboo_nbt::parse_snbt("{style:'bowtie',color:1}").unwrap(),
+        ));
+        restore_inventory(&mut player, &disk);
+        assert_eq!(
+            player.waypoints.icon.style.as_deref(),
+            Some("minecraft:bowtie")
+        );
+        player.waypoints.icon.color = Some(0x123456);
+        let saved = PlayerData::decode(&runtime_player_data(&player).encode()).unwrap();
+        let entries: Vec<_> = saved
+            .preserved
+            .iter()
+            .filter(|(key, _)| key == "locator_bar_icon")
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(&entries[0].1, Tag::Compound(_)));
+        restore_inventory(&mut player, &saved);
+        assert_eq!(player.waypoints.icon.color, Some(0x123456));
+        player.waypoints.icon = Default::default();
+        let reset = runtime_player_data(&player);
+        assert!(
+            !reset
+                .preserved
+                .iter()
+                .any(|(name, _)| name == "locator_bar_icon")
+        );
+    }
 
     #[test]
     fn fall_flying_round_trips_through_player_data() {

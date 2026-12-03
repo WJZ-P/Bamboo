@@ -841,6 +841,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::Particles { .. } => 37,
         Effect::BlockParticles { .. } => 60,
         Effect::Firework { .. } => 38,
+        Effect::SpearDismountPlayer { .. } => 61,
         Effect::BoatBubbleEvent { .. } => 39,
         Effect::ConstructBeacon { .. } => 40,
         Effect::ConduitChanged { .. } => 41,
@@ -1070,12 +1071,16 @@ fn hash_effect(effect: &Effect) -> u64 {
             blow,
             victim,
             victim_uuid,
+            victim_position,
             ..
         } => {
             credit.hash(&mut hasher);
             blow.hash(&mut hasher);
             victim.hash(&mut hasher);
             victim_uuid.hash(&mut hasher);
+            victim_position.x.to_bits().hash(&mut hasher);
+            victim_position.y.to_bits().hash(&mut hasher);
+            victim_position.z.to_bits().hash(&mut hasher);
         }
         Effect::RaidSetLeader { id, wave, leader } => {
             id.hash(&mut hasher);
@@ -1117,8 +1122,13 @@ fn hash_effect(effect: &Effect) -> u64 {
             position.z.to_bits().hash(&mut hasher);
             radius.to_bits().hash(&mut hasher);
         }
-        Effect::CrafterCrafted { recipe, position } => {
+        Effect::CrafterCrafted {
+            ref recipe,
+            ref ingredients,
+            position,
+        } => {
             recipe.hash(&mut hasher);
+            hash_slots(ingredients).hash(&mut hasher);
             position.x.to_bits().hash(&mut hasher);
             position.y.to_bits().hash(&mut hasher);
             position.z.to_bits().hash(&mut hasher);
@@ -1142,6 +1152,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             position.y.to_bits().hash(&mut hasher);
             position.z.to_bits().hash(&mut hasher);
         }
+        Effect::SpearDismountPlayer { target } => target.hash(&mut hasher),
         Effect::PushPlayerUp { target, distance } => {
             target.hash(&mut hasher);
             distance.to_bits().hash(&mut hasher);
@@ -1458,6 +1469,9 @@ pub fn entity_facts(entity: &dyn BlockEntity) -> u64 {
 }
 
 impl LevelSideState for Recording<'_> {
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
+        self.level.recipes()
+    }
     fn game_event_listeners(&self) -> Option<&crate::game_event::registry::GameEventListeners> {
         self.level.game_event_listeners()
     }
@@ -2018,6 +2032,11 @@ impl LevelEntities for Recording<'_> {
 }
 
 impl Level for Recording<'_> {
+    fn push_players(&mut self) -> Option<&mut dyn crate::world::block_push::PushPlayers> {
+        self.note_entities(32);
+        self.level.push_players()
+    }
+
     fn observe_partition_enabled(&self) -> bool {
         self.level.observe_partition_enabled()
     }
@@ -2518,6 +2537,13 @@ impl Level for Recording<'_> {
         self.read(None, K_TARGETS, value.len());
         self.uncacheable(Uncacheable::Entities);
         value
+    }
+
+    fn dispenser_targets_in(&self, bounds: Aabb) -> Vec<EquipTarget> {
+        let targets = self.level.dispenser_targets_in(bounds);
+        self.read(None, K_TARGETS, targets.len());
+        self.uncacheable(Uncacheable::Entities);
+        targets
     }
 
     fn set_dispenser_equipment(
@@ -3112,6 +3138,11 @@ impl Level for Recording<'_> {
         let value = self.level.is_halloween();
         self.time(18, value);
         value
+    }
+
+    fn set_player_last_hurt_mob(&mut self, uid: EntityUid, target: Option<EntityUid>) {
+        self.note_entities(46);
+        self.level.set_player_last_hurt_mob(uid, target);
     }
 
     fn player_mob_attack(&self, uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {

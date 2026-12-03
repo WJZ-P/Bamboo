@@ -21,6 +21,16 @@ pub enum ListenerRef {
 /// 按岛的监听者登记表。
 #[derive(Clone, Debug, Default)]
 pub struct GameEventListeners {
+    /// 对拍时记录实际投递入口的事件、发生位置及来源实体。
+    /// Events at dispatch, their positions and source entities during replay.
+    #[cfg(feature = "oracle-samples")]
+    pub observed: Option<
+        Vec<(
+            super::GameEvent,
+            mc_bamboo_core::Vec3,
+            super::dispatch::EventContext,
+        )>,
+    >,
     sections: HashMap<(ChunkPos, i32), Vec<ListenerRef>>,
     /// 实体监听者当前登记在哪个区段，对应官方 `DynamicGameEventListener.lastSection`。
     /// 用 `BTreeMap` 让每刻的同步按 uid 升序，精确与并行驱动逐位一致。

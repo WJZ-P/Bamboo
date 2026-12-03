@@ -47,6 +47,8 @@ fn scene_kind(kind: i32) -> MobType {
         41 => MobType::Spider,
         52 => MobType::Drowned,
         53 => MobType::Pillager,
+        54 => MobType::Vindicator,
+        82 => MobType::Creaking,
         60 => MobType::Turtle,
         70 => MobType::Villager,
         71 => MobType::IronGolem,
@@ -401,6 +403,15 @@ impl Report {
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let (attacker, victim) = case.spawn(&mut level, &mut ticks, self.break_test.as_deref());
+        if case.name.starts_with("attack_target_illager_")
+            && case.frames.iter().any(|frame| frame.attacker.avoiding)
+                != case.name.ends_with("_near")
+        {
+            self.mismatch(format!(
+                "{}: unexpected official avoidance activity",
+                case.name
+            ));
+        }
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick != 0 {
                 ticks.set_time(1000 + tick as i64);

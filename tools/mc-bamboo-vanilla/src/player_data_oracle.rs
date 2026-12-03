@@ -312,6 +312,10 @@ fn run_cases(
         let gzip = decode_b64(official.gzip.as_deref().unwrap_or_default())?;
         let mut decoded =
             PlayerData::from_gzip(&gzip).map_err(|error| format!("{name}: {error}"))?;
+        report.check(
+            decoded.equipment == data.equipment,
+            format!("{name}: equipment from official file"),
+        );
         // 配方书经过游戏的读写，和真正进服再存档一样。
         // The recipe book goes through the game's reader and writer, as a real join and save
         // would.
@@ -976,6 +980,10 @@ fn check_player_fields(report: &mut Report, name: &str, data: &PlayerData, field
             expected_effects
         ),
     );
+    report.check(
+        get("post_effects") == json!(data.post_effects),
+        format!("{name}: ordered post effects"),
+    );
     // `ender_pearls`：官方 `childrenListOrEmpty` 的条数和列表的规范 JSON
     // 都要和 Bamboo 写出的那一份一致。
     let expected_pearls = if data.ender_pearls.is_empty() {
@@ -1285,10 +1293,20 @@ fn player_cases() -> Vec<(String, PlayerData)> {
         };
         cases.push((format!("player {name}"), data));
     }
+    let mut ordered = cases[0].1.clone();
+    ordered.post_effects = ["example:b", "minecraft:blur", "example:b"]
+        .map(str::to_owned)
+        .into();
+    cases.push(("ordered and repeated post effects".into(), ordered));
     let mut empty = cases[0].1.clone();
     empty.inventory = Vec::new();
     empty.ender_items = Vec::new();
     cases.push(("player empty inventory".into(), empty));
+
+    let mut equipped = cases[0].1.clone();
+    equipped.equipment.body = ItemStack::new(mc_bamboo_data::items::IRON_HORSE_ARMOR, 1);
+    equipped.equipment.saddle = ItemStack::new(mc_bamboo_data::items::SADDLE, 1);
+    cases.push(("player body armor and saddle".into(), equipped));
 
     let mut full = cases[1].1.clone();
     full.inventory = (0..INVENTORY_SLOTS)
@@ -1860,6 +1878,14 @@ fn player_spec(data: &PlayerData) -> Value {
             "cooldown_ticks": data.warden_spawn_tracker.cooldown_ticks,
         },
     });
+    for (name, stack) in [
+        ("body", &data.equipment.body),
+        ("saddle", &data.equipment.saddle),
+    ] {
+        if !stack.is_empty() {
+            spec[name] = json!(stack.item);
+        }
+    }
     if let Some(previous) = data.previous_game_type {
         spec["previous_game_type"] = json!(previous);
     }
@@ -1881,6 +1907,7 @@ fn player_spec(data: &PlayerData) -> Value {
         spec["last_death_y"] = json!(pos[1]);
         spec["last_death_z"] = json!(pos[2]);
     }
+    spec["post_effects"] = json!(data.post_effects);
     if !data.ender_pearls.is_empty() {
         // 每项是 Bamboo 写出的「带空名字的复合标签」字节，Java 侧用官方
         // `NbtIo.read` 解回来再装进 `ender_pearls` 列表。

@@ -6,7 +6,7 @@
 //! flowers, shearing into a cow, the bred calf's type and the lightning swap. Goals,
 //! attributes and sounds are `AbstractCow`'s (the sound set is always `classic`).
 
-use mc_bamboo_core::{BlockPos, Hand, Vec3};
+use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{
     blocks, entity_types, items,
     registries::{data_component_type as kinds, mob_effect},
@@ -19,7 +19,7 @@ use mc_bamboo_protocol::{
 };
 
 use super::{
-    Mob, MobEvent, MobType,
+    Mob, MobType,
     conversion::{self, ConversionParams},
     interact::{MobInteractRequest, MobInteraction},
     living,
@@ -210,14 +210,18 @@ fn eat_flower(
 /// `MushroomCow.shear` 加上 `mobInteract` 之后的 `hurtAndBreak(1)`：剪毛声，`convertTo(COW)`
 /// 先构造牛（拿 ID 和种子）并抄状态，回调里按 `shearing/mooshroom` 表每个蘑菇生成一个物品
 /// 实体（`getY(1.0)`，直接 `new ItemEntity`，拾取延迟 0），然后牛进世界、哞菇丢弃。
-/// 爆炸粒子没有发。
 ///
 /// `MushroomCow.shear` plus the later `hurtAndBreak(1)`: the shear sound, then
 /// `convertTo(COW)` builds the cow first (id and seed) and copies state; its callback drops
 /// one item entity per mushroom of `shearing/mooshroom` at `getY(1.0)` (a plain
 /// `new ItemEntity`, pickup delay 0); the cow joins the world and the mooshroom is
-/// discarded. The explosion particle is not sent.
-pub(crate) fn apply_shear(world: &mut World, entity: &mut Entity, hand: Hand, tool: &ItemStack) {
+/// discarded.
+pub(crate) fn apply_shear(
+    world: &mut World,
+    entity: &mut Entity,
+    dispenser: bool,
+    tool: &ItemStack,
+) {
     let Some(request) = entity.with_mob(|me, mob| {
         super::EntityLootRequest::new("minecraft:shearing/mooshroom", me, mob, Some(tool.clone()))
     }) else {
@@ -237,10 +241,20 @@ pub(crate) fn apply_shear(world: &mut World, entity: &mut Entity, hand: Hand, to
     // mooshroom is discarded this very tick.
     let position = entity.position;
     cow.with_mob(|_, mob| {
-        mob.events.push(MobEvent::PlayerSound {
-            sound: "minecraft:entity.mooshroom.shear",
+        super::interact::shear_sound(
+            world,
+            mob,
             position,
-        });
+            "minecraft:entity.mooshroom.shear",
+            dispenser,
+        );
+    });
+    world.push_effect(crate::level::Effect::Particles {
+        particle: mc_bamboo_data::registries::particle_type::EXPLOSION,
+        position: position.add(Vec3::new(0.0, f64::from(entity.dimensions.1) * 0.5, 0.0)),
+        offset: Vec3::default(),
+        speed: 0.0,
+        count: 1,
     });
     let at = Vec3::new(
         entity.position.x,
@@ -256,7 +270,6 @@ pub(crate) fn apply_shear(world: &mut World, entity: &mut Entity, hand: Hand, to
     }
     world.add_prepared_entity(cow);
     entity.discard();
-    crate::durability::hurt_hand(world, hand, 1);
 }
 
 /// `MushroomCow.getOffspringVariant`：父母同色时先抽 `nextInt(1024)`，中了就变成另一种；

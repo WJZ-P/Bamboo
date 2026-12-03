@@ -10,8 +10,11 @@
 //! functions happen on a background thread; the world thread only receives the result at
 //! the start of a tick and swaps one pointer.
 
+pub(crate) mod advancements;
 pub(crate) mod exec;
 pub(crate) mod library;
+pub(crate) mod network;
+mod recipes;
 pub(crate) mod schedule;
 mod table_overrides;
 mod tag_overrides;
@@ -26,7 +29,8 @@ use std::{
     },
 };
 
-use mc_bamboo_datapack::{PackConfig, Repository, ResourceManager};
+use mc_bamboo_data::tag_snapshot::TagSnapshot;
+use mc_bamboo_datapack::{PackConfig, Repository, ResourceManager, Sources};
 use mc_bamboo_protocol::text::Component;
 use tracing::{info, warn};
 
@@ -46,26 +50,41 @@ use self::{
 ///
 /// Everything one load produces. It never changes once built; swapping generations is
 /// swapping this `Arc`.
-#[derive(Default)]
 pub(crate) struct DataGeneration {
     /// 每换一代加一。
     ///
     /// Incremented with every generation.
     pub id: u64,
     pub functions: FunctionLibrary,
-    /// 数据包覆盖以后的整张标签表；没有包动标签时是 `None`（用内置的）。换代时由
-    /// [`PackState`] 交给 `mc_bamboo_data::install_tags` 预编译成位集并生效。
-    ///
-    /// The whole tag table after data pack overrides; `None` when no pack touches a tag
-    /// (the built-in one is used). At a swap [`PackState`] hands it to
-    /// `mc_bamboo_data::install_tags`, which precompiles the bitsets and puts them in
-    /// effect.
-    pub tags: Option<mc_bamboo_data::tag_set::TagTable>,
+    /// 本世界这一代按名可见的标签。
+    /// Named tags visible in this world generation.
+    pub tag_snapshot: Arc<TagSnapshot>,
+    pub tag_frames: Arc<network::NetworkTags>,
+    pub(crate) advancements: advancements::AdvancementSource,
+    pub(crate) recipe_source: mc_bamboo_recipes::RecipeSource,
+    pub(super) recipes: Option<Arc<recipes::LoadedRecipes>>,
+    pub(crate) tags: Option<mc_bamboo_data::tag_set::TagTable>,
     /// 数据包里的战利品表、谓词、物品修饰器的原文；换代时交给 `mc_bamboo_loot::overlay`。
     ///
     /// The raw loot tables, predicates and item modifiers of the data packs; a swap hands
     /// them to `mc_bamboo_loot::overlay`.
     pub tables: mc_bamboo_loot::overlay::Overlay,
+}
+
+impl Default for DataGeneration {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            functions: FunctionLibrary::default(),
+            tag_snapshot: Arc::default(),
+            tag_frames: network::NetworkTags::core(),
+            advancements: Default::default(),
+            recipe_source: Default::default(),
+            recipes: None,
+            tags: None,
+            tables: Default::default(),
+        }
+    }
 }
 
 /// 主控发给岛的一批到期计划事件。
@@ -98,11 +117,10 @@ struct Loaded {
 }
 
 struct Pending {
-    receiver: Receiver<Loaded>,
-    /// 发起重载的来源；加载线程没交回结果就退出时给它发 `commands.reload.failure`。
+    receiver: Receiver<std::io::Result<Loaded>>,
+    /// 加载失败时接收 `commands.reload.failure` 的命令来源。
     ///
-    /// The source that asked for the reload; it gets `commands.reload.failure` when the
-    /// loader thread exits without a result.
+    /// The command source that receives `commands.reload.failure` if loading fails.
     source: Bound,
 }
 
@@ -130,6 +148,7 @@ pub(crate) struct PackState {
     /// A swap changed the tags: `World` must resend `update_tags` to every player online
     /// (official `PlayerList.reloadResources`) and then clears this.
     pub tags_changed: bool,
+    pub(crate) connections: Option<crate::inbound::ConfigurationTags>,
     /// 现在生效的战利品表 / 谓词 / 物品修饰器覆盖层。
     ///
     /// The loot table / predicate / item modifier overlay in effect.
@@ -162,7 +181,7 @@ pub(crate) enum Selection {
     /// `/reload`: the current selection plus new packs that are not disabled (official
     /// `ReloadCommand.discoverNewPacks`). Discovery reads the disk, so it happens on the
     /// background thread.
-    Discover { disabled: Vec<String> },
+    Discover,
 }
 
 impl Default for PackState {
@@ -178,6 +197,7 @@ impl Default for PackState {
             schedule: schedule::TimerQueue::default(),
             tags: None,
             tags_changed: false,
+            connections: None,
             tables: mc_bamboo_loot::overlay::Overlay::default(),
             pending: None,
             target: None,
@@ -192,29 +212,52 @@ impl Default for PackState {
 fn load(
     repository: &Repository,
     selected: &[String],
+    sources: &Sources,
     permission: u8,
     id: u64,
+    previous: Option<&DataGeneration>,
     generated: Option<&std::path::Path>,
-) -> (DataGeneration, crate::structure_template::Index) {
+) -> std::io::Result<(DataGeneration, crate::structure_template::Index)> {
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
-    let resources = ResourceManager::new(packs);
-    let tags = tag_overrides::build(&resources);
-    let tables = table_overrides::build(&resources);
+    let resources = ResourceManager::new(packs, sources, mc_bamboo_data::PACK_FILES)?;
+    let tag_snapshot = Arc::new(tag_overrides::build(
+        &resources,
+        previous.map(|p| p.tag_snapshot.as_ref()),
+    )?);
+    let tags = tag_snapshot.numeric_slots();
+    let tag_frames = if let Some(last) = previous.filter(|last| last.tag_snapshot == tag_snapshot) {
+        Arc::clone(&last.tag_frames)
+    } else if *tag_snapshot == TagSnapshot::default() {
+        network::NetworkTags::core()
+    } else {
+        Arc::new(network::NetworkTags::encode(&tag_snapshot).map_err(std::io::Error::other)?)
+    };
+    let recipes = recipes::build(&resources, &tag_snapshot, previous)?;
+    let recipe_source = recipes
+        .as_ref()
+        .map(|r| mc_bamboo_recipes::RecipeSource::new(Arc::clone(&r.registry)))
+        .unwrap_or_default()
+        .with_tags(&tag_snapshot);
+    let advancements = advancements::build(&resources, &tag_snapshot, &recipe_source)?;
+    let tables = table_overrides::build(&resources)?;
     // 官方先装好标签再编译函数：函数里的 `#标签` 参数在编译时就按这一代解析。
     // The official server loads the tags before it compiles functions: `#tag` arguments
     // inside a function resolve against this generation at compile time.
-    let functions = mc_bamboo_data::tag_set::with_pending_tags(tags.as_ref(), || {
-        FunctionLibrary::load(&resources, permission)
-    });
-    (
+    let functions = tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission))?;
+    Ok((
         DataGeneration {
             id,
             functions,
+            tag_snapshot,
+            tag_frames,
+            recipe_source,
+            advancements,
+            recipes,
             tags,
             tables,
         },
-        crate::structure_template::Index::scan(generated, &resources),
-    )
+        crate::structure_template::Index::scan(generated, &resources)?,
+    ))
 }
 
 /// 让一代数据的战利品表 / 谓词 / 物品修饰器覆盖层生效；和这个 `PackState` 上一次装的相同时
@@ -241,21 +284,18 @@ fn apply_tables(
 fn apply_tags(
     current: &mut Option<mc_bamboo_data::tag_set::TagTable>,
     new: &Option<mc_bamboo_data::tag_set::TagTable>,
-) -> bool {
+) -> std::io::Result<bool> {
     if current == new {
-        return false;
+        return Ok(false);
     }
     match new {
         Some(table) => {
-            if let Err(error) = mc_bamboo_data::install_tags(table.clone()) {
-                warn!("Failed to apply data pack tags: {error}");
-                return false;
-            }
+            mc_bamboo_data::install_tags(table.clone()).map_err(std::io::Error::other)?;
         }
         None => mc_bamboo_data::reset_tags(),
     }
     current.clone_from(new);
-    true
+    Ok(true)
 }
 
 impl PackState {
@@ -265,14 +305,29 @@ impl PackState {
     /// The synchronous load at startup (the official server loads data packs before it
     /// starts). `folder` is the world's `datapacks` directory and `config` the enabled
     /// list from `level.dat`.
-    pub(crate) fn open(folder: Option<PathBuf>, config: &PackConfig, permission: u8) -> Self {
+    pub(crate) fn open(
+        folder: Option<PathBuf>,
+        config: &PackConfig,
+        permission: u8,
+    ) -> std::io::Result<Self> {
         let generated = folder
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(|p| p.join("generated"));
         let mut repository = Repository::new(folder);
-        let selected = repository.configure(config).enabled;
-        let (data, templates) = load(&repository, &selected, permission, 1, generated.as_deref());
+        let (configured, sources) = repository.configure(config);
+        sources.validate(|id| {
+            config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
+        })?;
+        let (data, templates) = load(
+            &repository,
+            &configured.enabled,
+            &sources,
+            permission,
+            1,
+            None,
+            generated.as_deref(),
+        )?;
         info!(
             packs = %repository.display_selected(),
             functions = data.functions.function_count(),
@@ -283,10 +338,10 @@ impl PackState {
         // Nobody is online at startup: the tags take effect at once and joining players
         // get this set in the configuration phase.
         let mut tags = None;
-        apply_tags(&mut tags, &data.tags);
+        apply_tags(&mut tags, &data.tags)?;
         let mut tables = mc_bamboo_loot::overlay::Overlay::default();
         apply_tables(&mut tables, &data.tables);
-        Self {
+        Ok(Self {
             repository,
             templates: Arc::new(crate::structure_template::Templates::new(
                 generated, templates,
@@ -297,11 +352,12 @@ impl PackState {
             schedule: schedule::TimerQueue::default(),
             tags,
             tags_changed: false,
+            connections: None,
             tables,
             pending: None,
             target: None,
             queued: None,
-        }
+        })
     }
 
     /// 现在算数的选中表：已经要求但还没换进来的那份，没有就是仓库里的。
@@ -344,33 +400,52 @@ impl PackState {
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut repository = self.repository.clone();
-        repository.set_selected(&self.selection());
         let permission = self.function_permission;
         let id = self.data.id + 1;
         let generated = self.templates.generated().map(std::path::Path::to_owned);
         let scan_sequence = self.templates.sequence();
+        let previous = Arc::clone(&self.data);
         let work = move || {
-            let selected = match selection {
-                Selection::Explicit(selected) => selected,
-                Selection::Discover { disabled } => repository.discover_new(&disabled),
-            };
-            let (data, templates) =
-                load(&repository, &selected, permission, id, generated.as_deref());
-            let _ = sender.send(Loaded {
-                templates,
-                scan_sequence,
-                repository,
-                selected,
-                data,
-            });
+            let result = (|| {
+                let (selected, sources) = match selection {
+                    Selection::Explicit(selected) => {
+                        let sources = repository.reload();
+                        sources.validate(|id| selected.iter().any(|s| s == id))?;
+                        (selected, sources)
+                    }
+                    Selection::Discover => {
+                        let disabled = repository.config().disabled;
+                        let (selected, sources) = repository.discover_new(&disabled);
+                        sources.validate(|id| !disabled.iter().any(|s| s == id))?;
+                        (selected, sources)
+                    }
+                };
+                let (data, templates) = load(
+                    &repository,
+                    &selected,
+                    &sources,
+                    permission,
+                    id,
+                    Some(&previous),
+                    generated.as_deref(),
+                )?;
+                Ok(Loaded {
+                    templates,
+                    scan_sequence,
+                    repository,
+                    selected,
+                    data,
+                })
+            })();
+            let _ = sender.send(result);
         };
-        match std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("bamboo-datapack".to_owned())
             .spawn(work)
         {
-            Ok(_) => self.pending = Some(Pending { receiver, source }),
-            Err(error) => warn!("Failed to execute reload: {error}"),
+            warn!("Failed to start data pack loader: {error}");
         }
+        self.pending = Some(Pending { receiver, source });
     }
 
     /// 测试用：等后台加载交回结果。
@@ -392,35 +467,46 @@ impl PackState {
         let Some(pending) = &self.pending else {
             return ControlFlow::Continue(());
         };
-        match pending.receiver.try_recv() {
-            Err(TryRecvError::Empty) => ControlFlow::Continue(()),
+        let source = pending.source;
+        let result = match pending.receiver.try_recv() {
+            Err(TryRecvError::Empty) => return ControlFlow::Continue(()),
             Err(TryRecvError::Disconnected) => {
-                let source = pending.source;
-                self.pending = None;
+                Err(std::io::Error::other("loader exited without a result"))
+            }
+            Ok(result) => result,
+        };
+        self.pending = None;
+        if self.queued.is_none() {
+            self.target = None;
+        }
+        match result.and_then(|loaded| self.install(loaded)) {
+            Ok(()) => ControlFlow::Break(None),
+            Err(error) => {
+                warn!("Failed to load data packs: {error}");
                 ControlFlow::Break(Some(source))
             }
-            Ok(loaded) => {
-                self.pending = None;
-                self.templates
-                    .reload(loaded.templates, loaded.scan_sequence);
-                self.repository = loaded.repository;
-                self.repository.set_selected(&loaded.selected);
-                if self.queued.is_none() {
-                    self.target = None;
-                }
-                // 旧的一代可能很大，释放放到后台线程，不占这一刻。
-                // The old generation may be large; drop it on a background thread, not
-                // in this tick.
-                self.tags_changed |= apply_tags(&mut self.tags, &loaded.data.tags);
-                apply_tables(&mut self.tables, &loaded.data.tables);
-                let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
-                let _ = std::thread::Builder::new()
-                    .name("bamboo-datapack-drop".to_owned())
-                    .spawn(move || drop(old));
-                self.post_reload = true;
-                ControlFlow::Break(None)
-            }
         }
+    }
+
+    fn install(&mut self, loaded: Loaded) -> std::io::Result<()> {
+        apply_tags(&mut self.tags, &loaded.data.tags)?;
+        self.tags_changed = !Arc::ptr_eq(&self.data.tag_frames, &loaded.data.tag_frames);
+        if self.tags_changed
+            && let Some(connections) = &self.connections
+        {
+            connections.publish(&loaded.data.tag_frames);
+        }
+        apply_tables(&mut self.tables, &loaded.data.tables);
+        self.templates
+            .reload(loaded.templates, loaded.scan_sequence);
+        self.repository = loaded.repository;
+        self.repository.set_selected(&loaded.selected);
+        let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
+        let _ = std::thread::Builder::new()
+            .name("bamboo-datapack-drop".to_owned())
+            .spawn(move || drop(old));
+        self.post_reload = true;
+        Ok(())
     }
 }
 
@@ -494,25 +580,22 @@ pub(crate) fn has_work(global: &Global) -> bool {
 pub(crate) fn tick(global: &mut Global, region: &mut Region) {
     if let std::ops::ControlFlow::Break(outcome) = global.packs.poll() {
         if let Some(source) = outcome {
-            warn!("Failed to execute reload: the loader thread exited without a result");
-            let failure = feedback::fail("commands.reload.failure");
-            source.enter(|| feedback::report(region, source.id, "reload", &failure));
+            source.enter(|| feedback::reload_failed(region, source.id));
         } else {
             // 官方 `PlayerList.reloadResources`：换代后每名玩家重收配方同步表和初始配方书。
             // 函数阶段借着整个世界，`region` 里是全部玩家。
             // Official `PlayerList.reloadResources`: after the swap every player gets the
             // recipe sync tables and the initial recipe book again. The function phase
             // borrows the whole world, so `region` holds every player.
+            global.publish(region);
+            region.bind_workstation_recipes(global.packs.data.recipe_source());
+            crate::advancements::reload(region);
+            region.links.broadcast(&global.packs.data.tag_frames.play);
             crate::recipe_book::resend_after_reload(region);
         }
         if let Some((selection, source)) = global.packs.queued.take() {
             global.packs.request_reload(selection, source);
         }
-        // 函数名按岛上快照里的那一代解析：换代后先发布，`#load` 里的 `function` 才指向
-        // 新的一代。
-        // Function names resolve against the generation in the island's snapshot, so
-        // publish right after a swap for `function` inside `#load` to reach the new one.
-        global.publish(region);
     }
     if !global.tick_rate.snapshot.runs_normally {
         return;

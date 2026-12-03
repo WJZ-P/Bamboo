@@ -9,6 +9,8 @@
 //! Wolves use it first; cats and parrots can reuse it. Owners are resolved
 //! among players only.
 
+pub mod combat;
+
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::PathType;
 
@@ -135,11 +137,12 @@ pub fn refuses_target(mob: &Mob, target_uuid: Option<[u8; 16]>) -> bool {
     is_tamable(mob.mob_type) && mob.tame.is_owned_by(target_uuid)
 }
 
-/// `unableToMoveToOwner`：坐着、骑着、拴着（`isPassenger` 还没建模）或主人是旁观者。
+/// `unableToMoveToOwner`：坐着、骑着、拴着或主人是旁观者。
 ///
 /// `unableToMoveToOwner`: sitting, a passenger, leashed or the owner is a spectator.
-pub fn unable_to_move_to_owner(mob: &Mob, view: &dyn BlockView) -> bool {
+pub fn unable_to_move_to_owner(me: &Entity, mob: &Mob, view: &dyn BlockView) -> bool {
     mob.tame.ordered_to_sit
+        || me.vehicle.is_some()
         || super::leash::may_be_leashed(mob)
         || owner(mob, view).is_some_and(|owner| owner.spectator)
 }
@@ -290,7 +293,7 @@ impl TameGoal {
                 let Some(owner) = owner(mob, view) else {
                     return false;
                 };
-                if unable_to_move_to_owner(mob, view) {
+                if unable_to_move_to_owner(me, mob, view) {
                     return false;
                 }
                 let start = f64::from(*start_distance * *start_distance);
@@ -339,7 +342,7 @@ impl TameGoal {
                 owner: found,
                 ..
             } => {
-                if mob.navigation.is_done() || unable_to_move_to_owner(mob, view) {
+                if mob.navigation.is_done() || unable_to_move_to_owner(me, mob, view) {
                     return false;
                 }
                 let Some(owner) = found.and_then(|uid| goals::player_by_uid(view, uid)) else {

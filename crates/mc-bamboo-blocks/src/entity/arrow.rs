@@ -635,6 +635,31 @@ fn trident_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     false
 }
 
+pub(crate) fn fall_after_external_move(me: &mut Entity, ctx: &dyn EntityCtx) {
+    if !matches!(&me.kind, EntityKind::Arrow(a) if a.in_ground) {
+        return;
+    }
+    let area = at_point(me.position, 0.06);
+    if ctx
+        .blocks()
+        .block_collisions(area, crate::shape::CollisionContext::Empty)
+        .is_empty()
+        && let EntityKind::Arrow(arrow) = &mut me.kind
+    {
+        start_falling(&mut me.delta, &mut me.random, arrow);
+    }
+}
+
+fn start_falling(delta: &mut Vec3, random: &mut super::JavaRandom, arrow: &mut Arrow) {
+    arrow.in_ground = false;
+    *delta = Vec3::new(
+        delta.x * f64::from(random.next_float() * 0.2),
+        delta.y * f64::from(random.next_float() * 0.2),
+        delta.z * f64::from(random.next_float() * 0.2),
+    );
+    arrow.life = 0;
+}
+
 fn tick_or_check_ground(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     let blocks = ctx.blocks();
     let position = me.position;
@@ -674,13 +699,7 @@ fn tick_or_check_ground(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     }
     if arrow.in_ground {
         if arrow.last_state != Some(current_state) && nearby_blocks.is_empty() {
-            arrow.in_ground = false;
-            me.delta = Vec3::new(
-                me.delta.x * f64::from(me.random.next_float() * 0.2),
-                me.delta.y * f64::from(me.random.next_float() * 0.2),
-                me.delta.z * f64::from(me.random.next_float() * 0.2),
-            );
-            arrow.life = 0;
+            start_falling(&mut me.delta, &mut me.random, arrow);
         } else {
             arrow.life += 1;
             // `ThrownTrident.tickDespawn`：可捡回且带忠诚的三叉戟不会到时消失。
@@ -964,7 +983,7 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
 /// checking for a block between the outside contact and the box center; the
 /// result is the inflated box's outside contact. `AbstractArrow.findHitEntities`
 /// uses this path.
-fn clip_entity_with_margin(
+pub(super) fn clip_entity_with_margin(
     view: &dyn BlockView,
     bb: Aabb,
     from: Vec3,
@@ -1297,6 +1316,27 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         direct_type: Some(arrow.variant.entity_type()),
         ..DamageSource::environment(DamageKind::Arrow)
     };
+    if cause.is_some() {
+        let living = hit.player
+            || world
+                .level()
+                .entities_table()
+                .public_at(hit.uid)
+                .is_some_and(|target| matches!(target.kind, KindPublic::Mob(_)));
+        let victim = living.then_some(hit.uid);
+        if let Some(player) = owner_player {
+            world
+                .level_mut()
+                .set_player_last_hurt_mob(player.uid, victim);
+        } else if let Some(owner) = owner
+            .as_ref()
+            .filter(|owner| matches!(owner.kind, KindPublic::Mob(_)))
+        {
+            world.with_entity_mut(owner.uid, &mut |entity| {
+                entity.last_hurt_mob = victim.map(|uid| (uid, entity.tick_count));
+            });
+        }
+    }
     let is_hanging = !hit.player
         && world.entity(hit.uid).is_some_and(|e| {
             matches!(

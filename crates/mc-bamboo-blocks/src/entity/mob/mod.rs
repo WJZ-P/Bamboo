@@ -69,8 +69,10 @@ pub mod interact;
 pub mod iron_golem;
 pub mod leash;
 pub mod living;
+pub mod mannequin;
 pub mod mooshroom;
 pub mod motion;
+pub mod move_through_village;
 pub mod natural;
 pub mod natural_gen;
 pub mod nautilus;
@@ -111,6 +113,7 @@ pub mod snow_golem;
 pub mod spawn;
 #[cfg(test)]
 mod spawn_sound_tests;
+pub mod spear;
 pub mod spellcaster;
 pub mod spider;
 pub mod squid;
@@ -328,6 +331,10 @@ pub enum MobType {
     ///
     /// The armour stand: a `LivingEntity` with no AI, broken by a two-hit hurt.
     ArmorStand,
+    /// 巨人。 / Giant.
+    Giant,
+    /// 人偶。 / Mannequin.
+    Mannequin,
     /// 凋灵，`WitherBoss`。三头飞行 Boss：无敌期、Boss 血条、射凋灵之首、半血护甲。
     ///
     /// The `WitherBoss`: a three-headed flying boss with an invulnerability phase,
@@ -405,7 +412,7 @@ impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 90] = [
+    pub const ALL: [Self; 92] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -483,6 +490,8 @@ impl MobType {
         Self::WanderingTrader,
         Self::TraderLlama,
         Self::ArmorStand,
+        Self::Giant,
+        Self::Mannequin,
         Self::Wither,
         Self::EnderDragon,
         Self::Hoglin,
@@ -580,6 +589,8 @@ impl MobType {
             Self::WanderingTrader => ids::WANDERING_TRADER,
             Self::TraderLlama => ids::TRADER_LLAMA,
             Self::ArmorStand => ids::ARMOR_STAND,
+            Self::Giant => ids::GIANT,
+            Self::Mannequin => ids::MANNEQUIN,
             Self::Wither => ids::WITHER,
             Self::EnderDragon => ids::ENDER_DRAGON,
             Self::Hoglin => ids::HOGLIN,
@@ -677,6 +688,8 @@ impl MobType {
             Self::WanderingTrader => "minecraft:wandering_trader",
             Self::TraderLlama => "minecraft:trader_llama",
             Self::ArmorStand => "minecraft:armor_stand",
+            Self::Giant => "minecraft:giant",
+            Self::Mannequin => "minecraft:mannequin",
             Self::Wither => "minecraft:wither",
             Self::EnderDragon => "minecraft:ender_dragon",
             Self::Hoglin => "minecraft:hoglin",
@@ -927,6 +940,8 @@ impl MobType {
             // 盔甲架的普通 / 小型两种；标记尺寸在 [`Mob::dimensions`] 里按标志位覆盖。
             // The armour stand's normal / small sizes; the marker size is handled
             // by [`Mob::dimensions`] from the flag bit.
+            (Self::Mannequin, _) => (0.6, 1.8, 1.62),
+            (Self::Giant, _) => (3.6, 12.0, 10.44),
             (Self::ArmorStand, baby) => {
                 if baby {
                     armor_stand::BABY_DIMENSIONS
@@ -970,7 +985,8 @@ impl MobType {
     pub const fn is_monster(self) -> bool {
         matches!(
             self,
-            Self::Zombie
+            Self::Giant
+                | Self::Zombie
                 | Self::Husk
                 | Self::Drowned
                 | Self::ZombieVillager
@@ -999,6 +1015,17 @@ impl MobType {
                 | Self::Piglin
                 | Self::PiglinBrute
         ) || self.is_skeleton()
+    }
+
+    /// 兔子和狐狸的选择器按 Monster 类继承判断；通用 is_monster 分类包含僵尸鹦鹉螺、漏掉嘎枝。
+    /// Rabbit and fox selectors test Monster ancestry. The shared gameplay classification
+    /// includes the zombie nautilus and excludes the creaking.
+    pub(super) const fn is_monster_class(self) -> bool {
+        match self {
+            Self::Creaking => true,
+            Self::ZombieNautilus => false,
+            _ => self.is_monster(),
+        }
     }
 
     /// 是不是官方 `Raider` 一支（`PatrollingMonster` 的全部子类）：女巫和掠夺者。它们共用
@@ -1120,7 +1147,9 @@ impl MobType {
     pub const fn has_no_ambient_sound(self) -> bool {
         matches!(
             self,
-            Self::Creeper
+            Self::Mannequin
+                | Self::Giant
+                | Self::Creeper
                 | Self::Pufferfish
                 | Self::Slime
                 | Self::MagmaCube
@@ -1138,7 +1167,9 @@ impl MobType {
     pub const fn uses_block_step_sound(self) -> bool {
         matches!(
             self,
-            Self::Creeper
+            Self::Mannequin
+                | Self::Giant
+                | Self::Creeper
                 | Self::Enderman
                 | Self::Witch
                 | Self::Slime
@@ -1411,7 +1442,7 @@ impl MobType {
     pub const fn is_pushable(self) -> bool {
         // 蝙蝠和盔甲架都不推别人也不被推。
         // Bats and armour stands neither push nor get pushed.
-        !matches!(self, Self::Bat | Self::ArmorStand)
+        !matches!(self, Self::Bat | Self::ArmorStand | Self::Mannequin)
     }
 
     /// 把 `checkFallDamage` 覆写成空方法的已建模类型。
@@ -1600,6 +1631,8 @@ impl MobType {
             // 盔甲架破坏时掉固定物品，不走死亡战利品表。
             // A broken armour stand drops fixed items, not a death loot table.
             Self::ArmorStand => "minecraft:entities/armor_stand",
+            Self::Giant => "minecraft:entities/giant",
+            Self::Mannequin => "minecraft:entities/mannequin",
             Self::Wither => "minecraft:entities/wither",
             Self::EnderDragon => "minecraft:entities/ender_dragon",
             Self::Hoglin => "minecraft:entities/hoglin",
@@ -1731,6 +1764,7 @@ impl MobType {
             | Self::Panda => None,
             Self::Sheep => Some("minecraft:entity.sheep.ambient"),
             Self::Zombie => Some("minecraft:entity.zombie.ambient"),
+            Self::Giant | Self::Mannequin => None,
             Self::Husk => Some("minecraft:entity.husk.ambient"),
             Self::Skeleton => Some("minecraft:entity.skeleton.ambient"),
             Self::Stray => Some("minecraft:entity.stray.ambient"),
@@ -1866,6 +1900,8 @@ impl MobType {
             Self::Cat => None,
             Self::Parrot => Some("minecraft:entity.parrot.hurt"),
             Self::Zombie => Some("minecraft:entity.zombie.hurt"),
+            Self::Giant => Some("minecraft:entity.hostile.hurt"),
+            Self::Mannequin => Some("minecraft:entity.generic.hurt"),
             Self::Husk => Some("minecraft:entity.husk.hurt"),
             Self::Skeleton => Some("minecraft:entity.skeleton.hurt"),
             Self::Stray => Some("minecraft:entity.stray.hurt"),
@@ -1961,6 +1997,8 @@ impl MobType {
             Self::Cat => None,
             Self::Parrot => Some("minecraft:entity.parrot.death"),
             Self::Zombie => Some("minecraft:entity.zombie.death"),
+            Self::Giant => Some("minecraft:entity.hostile.death"),
+            Self::Mannequin => Some("minecraft:entity.generic.death"),
             Self::Husk => Some("minecraft:entity.husk.death"),
             Self::Skeleton => Some("minecraft:entity.skeleton.death"),
             Self::Stray => Some("minecraft:entity.stray.death"),
@@ -2051,6 +2089,7 @@ impl MobType {
             Self::PolarBear => Some("minecraft:entity.polar_bear.step"),
             Self::Panda => Some("minecraft:entity.panda.step"),
             Self::Zombie => Some("minecraft:entity.zombie.step"),
+            Self::Giant | Self::Mannequin => None,
             Self::Husk => Some("minecraft:entity.husk.step"),
             Self::Skeleton => Some("minecraft:entity.skeleton.step"),
             Self::Stray => Some("minecraft:entity.stray.step"),
@@ -2245,7 +2284,7 @@ impl MobType {
             Self::TraderLlama => items::TRADER_LLAMA_SPAWN_EGG,
             // 盔甲架没有刷怪蛋，占位成空气。
             // The armour stand has no spawn egg; air stands in for it.
-            Self::ArmorStand => items::AIR,
+            Self::ArmorStand | Self::Giant | Self::Mannequin => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
             Self::EnderDragon => items::ENDER_DRAGON_SPAWN_EGG,
             Self::Hoglin => items::HOGLIN_SPAWN_EGG,
@@ -2342,6 +2381,8 @@ impl MobType {
             Self::WanderingTrader => "entity.minecraft.wandering_trader",
             Self::TraderLlama => "entity.minecraft.trader_llama",
             Self::ArmorStand => "entity.minecraft.armor_stand",
+            Self::Giant => "entity.minecraft.giant",
+            Self::Mannequin => "entity.minecraft.mannequin",
             Self::Wither => "entity.minecraft.wither",
             Self::EnderDragon => "entity.minecraft.ender_dragon",
             Self::Hoglin => "entity.minecraft.hoglin",
@@ -2395,7 +2436,7 @@ impl MobType {
             //
             // `EntityTypes.VILLAGER` is `MobCategory.MISC`; in 26.3 `WANDERING_TRADER` is
             // `MobCategory.CREATURE` (villagers' `SetEntityLookTarget(CREATURE)` sees traders).
-            Self::Villager => MobCategory::Misc,
+            Self::Mannequin | Self::Villager => MobCategory::Misc,
             Self::WanderingTrader => MobCategory::Creature,
             // `EntityTypes.IRON_GOLEM` / `SNOW_GOLEM` / `COPPER_GOLEM` 也是 `MobCategory.MISC`：
             // 村民的 `SetEntityLookTarget(CREATURE)` 不看它们，也不占动物的生成名额。
@@ -3268,6 +3309,9 @@ pub struct DamageSource {
     /// The direct entity is an arrow with a positive pierce level: `applyItemBlocking`
     /// returns 0 for it, so a shield cannot stop it.
     pub direct_piercing: bool,
+    /// 普通近战在伤害成立后记住目标，缓冲的命令也在实际结算时更新。
+    /// Base melee attacks remember their victim after damage resolves.
+    pub remember_melee_victim: bool,
     /// 直接实体是 `AbstractThrownPotion` 时，药水在不在 `hurts_water_sensitive_entities`
     /// 标签里；不是投掷药水时为 `None`。末影人按它走 `hurtWithCleanWater`。
     ///
@@ -3314,6 +3358,7 @@ impl DamageSource {
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
+            remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
         }
@@ -3458,6 +3503,7 @@ impl DamageSource {
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
+            remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
         }
@@ -3628,6 +3674,8 @@ pub struct Mob {
     pub death_time: i32,
     /// `damageCooldownTime`：受伤后 20 刻内的减伤冷却。
     pub damage_cooldown: i32,
+    /// 实体共享潜行标志，和蹲姿独立。 The shift-key flag, independent of pose.
+    pub shift_key_down: bool,
     pub last_hurt: f32,
     pub last_damage_source: Option<DamageSource>,
     /// 绝对时刻（岛的时钟），合并时要平移。
@@ -3718,6 +3766,8 @@ pub struct Mob {
     /// `Mob.setAggressive`：`ZombieAttackGoal` 抬手时置真，同步进 `MobFlags` 的第 4 位。
     pub aggressive: bool,
     pub using_item_flags: u8,
+    /// 动能武器使用时间和已接触实体。 / Active kinetic weapon use and contact history.
+    pub spear_charge: Option<Box<spear::Charge>>,
     /// `Zombie.canBreakDoors`；`finalizeSpawn` 按 0.1 概率置真。
     pub can_break_doors: bool,
     /// `BreakDoorGoal.breakTime`：240 刻破门计时，随实体行搬岛。
@@ -3764,6 +3814,7 @@ pub struct Mob {
     ///
     /// The `TamableAnimal` state, used by tamable kinds only.
     pub tame: tame::Tamable,
+    pub(crate) owned_combat: Option<Box<tame::combat::History>>,
     pub wolf: wolf::Wolf,
     pub pig_sound_variant: pig::SoundVariant,
     /// 猪和炽足兽的 `ItemBasedSteering`（两者同一个类，同步给客户端的都是 `DATA_BOOST_TIME`）。
@@ -4114,11 +4165,16 @@ pub struct Mob {
     ///
     /// The armour stand's own state; default for every other mob.
     pub armor_stand: armor_stand::ArmorStand,
+    /// 人偶共享的外观快照。 / Shared mannequin appearance snapshot.
+    pub mannequin: Option<std::sync::Arc<mannequin::Mannequin>>,
 }
 
 /// 要发给客户端的一次生物事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobEvent {
+    /// 有主人的可驯服动物死亡，交给游戏层生成死亡消息。
+    /// An owned tame animal died; the game layer renders its death message.
+    OwnerDeathMessage(Box<tame::combat::Death>),
     /// `LivingEntity.handleEquipmentChanges`：`sendToTrackingPlayers` 一个 `set_equipment`，
     /// 变了的槽按 ordinal。
     Equipment(
@@ -4301,6 +4357,16 @@ impl Mob {
             MobType::Allay => allay::attributes(),
             MobType::Piglin | MobType::PiglinBrute => piglin::attributes(mob_type),
             MobType::ArmorStand => Attributes::armor_stand(),
+            MobType::Mannequin => Attributes::living(),
+            MobType::Giant => {
+                use mc_bamboo_data::registries::attribute;
+                let mut table = Attributes::monster();
+                table.set_base(attribute::MAX_HEALTH, 100.0);
+                table.set_base(attribute::MOVEMENT_SPEED, 0.5);
+                table.set_base(attribute::ATTACK_DAMAGE, 50.0);
+                table.set_base(attribute::CAMERA_DISTANCE, 16.0);
+                table
+            }
             MobType::Wither => wither::attributes(),
             MobType::EnderDragon => ender_dragon::attributes(),
             MobType::Hoglin | MobType::Zoglin => hoglin::attributes(),
@@ -4466,7 +4532,7 @@ impl Mob {
             MobType::WanderingTrader => wandering_trader::goals(&mut navigation),
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
-            MobType::EnderDragon => GoalSelector::default(),
+            MobType::Giant | MobType::EnderDragon | MobType::Mannequin => GoalSelector::default(),
             // 两种都跑大脑，没有覆写 `registerGoals`。
             // Both run a brain and do not override `registerGoals`.
             MobType::Hoglin | MobType::Zoglin => GoalSelector::default(),
@@ -4591,7 +4657,7 @@ impl Mob {
             MobType::WanderingTrader => GoalSelector::default(),
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
-            MobType::EnderDragon => GoalSelector::default(),
+            MobType::Giant | MobType::EnderDragon | MobType::Mannequin => GoalSelector::default(),
             MobType::Hoglin | MobType::Zoglin => GoalSelector::default(),
             MobType::Blaze => blaze::targets(),
             MobType::Ghast => ghast::targets(),
@@ -4638,6 +4704,7 @@ impl Mob {
             hurt_duration: 0,
             death_time: 0,
             damage_cooldown: 0,
+            shift_key_down: false,
             last_hurt: 0.0,
             last_damage_source: None,
             last_damage_stamp: 0,
@@ -4753,13 +4820,14 @@ impl Mob {
             left_handed: false,
             // 盔甲架不是 `Mob`，`noAi` 恒为真。
             // The armour stand is not a `Mob`, so `noAi` is always true.
-            no_ai: mob_type == MobType::ArmorStand,
+            no_ai: matches!(mob_type, MobType::ArmorStand | MobType::Mannequin),
             can_pick_up_loot: mob_type == MobType::Dolphin,
             home: None,
             loot_table_seed: 0,
             target: None,
             aggressive: false,
             using_item_flags: 0,
+            spear_charge: None,
             can_break_doors: false,
             door_break_time: 0,
             door_break_progress: -1,
@@ -4790,6 +4858,7 @@ impl Mob {
             rabbit: rabbit::Rabbit::default(),
             fox: fox::Fox::default(),
             tame: tame::Tamable::default(),
+            owned_combat: None,
             wolf: wolf::Wolf::default(),
             pig_sound_variant: pig::SoundVariant::Classic,
             pig_steering: pig::Steering::default(),
@@ -4888,6 +4957,7 @@ impl Mob {
             skeleton_horse: (mob_type == MobType::SkeletonHorse)
                 .then(|| Box::new(skeleton_horse::SkeletonHorseState::default())),
             armor_stand: armor_stand::ArmorStand::default(),
+            mannequin: (mob_type == MobType::Mannequin).then(Default::default),
         };
         if mob_type == MobType::Villager {
             // `Villager` 构造函数末尾的 `setCanPickUpLoot(true)`。
@@ -5054,6 +5124,10 @@ impl Mob {
 
     /// （宽，高）。
     pub fn dimensions(&self) -> (f32, f32) {
+        if let Some(mannequin) = &self.mannequin {
+            let (w, h, _) = mannequin.dimensions();
+            return (w, h);
+        }
         if self.mob_type.is_slime_like() {
             let (width, height, _) = slime::dimensions(self.mob_type, self.cube.size);
             return (width, height);
@@ -5291,6 +5365,11 @@ impl Mob {
         self.first_passenger()
     }
 
+    fn invulnerable_to_piercing(&self) -> bool {
+        self.invulnerable
+            && !(self.mob_type == MobType::SulfurCube && sulfur_cube::is_primed(&self.sulfur_cube))
+    }
+
     /// `PathfinderMob.isPanicking`：大脑里有 `IS_PANICKING` 记忆，或者正在跑的目标里有恐慌。
     ///
     /// `PathfinderMob.isPanicking`: an `IS_PANICKING` memory in the brain, or a running
@@ -5323,6 +5402,10 @@ impl Mob {
 /// 别的实体和追踪同步能读到的生物数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobPublic {
+    /// 视线控制器的目标坐标。 / The position requested by the look control.
+    pub look_wanted: Vec3,
+    /// 当前姿势的眼高。 / Eye height in the current pose.
+    pub eye_height: f32,
     /// `Allay.DATA_DANCING` / `DATA_CAN_DUPLICATE`。
     pub allay_dancing: bool,
     /// 猪灵一系别人读得到的状态。
@@ -5516,6 +5599,8 @@ pub struct MobPublic {
     ///
     /// `LivingEntity.SLEEPING_POS_ID`: the bed head position while sleeping.
     pub sleeping_pos: Option<BlockPos>,
+    /// 共享实体标志的第 1 位。 Bit 1 of the shared entity flags.
+    pub shift_key_down: bool,
     /// 村民的紧凑公开状态，只在 `MobType::Villager` 时有值，其余生物只占一个空指针。
     ///
     /// Compact public villager state; `Some` only for `MobType::Villager`, null for other mobs.
@@ -5577,10 +5662,7 @@ pub struct MobPublic {
     pub custom_name: Option<mc_bamboo_nbt::Tag>,
     pub custom_name_visible: bool,
     pub glowing: bool,
-    /// `Entity.FLAG_INVISIBLE`（共享标志 index 0 的 bit 5）；目前只有盔甲架置位。
-    ///
-    /// `Entity.FLAG_INVISIBLE` (bit 5 of the shared flags, index 0); only the
-    /// armour stand sets it today.
+    /// 隐身效果与盔甲架的隐身标志。 / Invisibility from effects or the armour stand flag.
     pub invisible: bool,
     pub left_handed: bool,
     pub dying: bool,
@@ -5630,6 +5712,8 @@ pub struct MobPublic {
     /// 硫磺方块怪的 `MAX_FUSE` / `FROM_BUCKET` 元数据。
     pub sulfur_cube_max_fuse: i32,
     pub sulfur_cube_from_bucket: bool,
+    /// 无敌生物免疫穿刺，已点燃的硫磺方块怪除外。 / Primed sulfur cubes can be pierced even when invulnerable.
+    pub invulnerable_to_piercing: bool,
     /// `CopperGolem.DATA_WEATHER_STATE` / `COPPER_GOLEM_STATE` 的网络 ID。
     ///
     /// The network ids of `CopperGolem.DATA_WEATHER_STATE` / `COPPER_GOLEM_STATE`.
@@ -5651,6 +5735,8 @@ pub struct MobPublic {
     ///
     /// The players riding this mob; the sync layer sends `set_passengers` from it.
     pub passengers: Vec<EntityUid>,
+    /// 首位乘客能否控制坐骑。 / Whether the first passenger controls this mount.
+    pub first_passenger_controls: bool,
     /// 拴绳牵引者；配对时发 `set_entity_link`。
     ///
     /// The leash holder, sent as `set_entity_link` on pairing.
@@ -5665,6 +5751,8 @@ pub struct MobPublic {
     ///
     /// The armour stand's synced state (client flags and six poses); default elsewhere.
     pub armor_stand: armor_stand::ArmorStand,
+    /// 人偶共享的外观快照。 / Shared mannequin appearance snapshot.
+    pub mannequin: Option<std::sync::Arc<mannequin::Mannequin>>,
     /// `WitherBoss.DATA_TARGET_A/B/C`：三个头各自的目标实体 ID（0 表示没有）。
     ///
     /// `WitherBoss.DATA_TARGET_A/B/C`: each head's target entity id (0 means none).
@@ -5696,6 +5784,9 @@ pub struct MobPublic {
     ///
     /// `Entity.tickCount`.
     pub tick_count: i32,
+    /// 攻击者最近打过的活体目标及命中刻。
+    /// Last living victim and hit tick on the attacker's clock.
+    pub last_hurt_mob: Option<(EntityUid, i32)>,
     /// 潜影贝的贴面、开合、颜色（别的生物缺省）。
     ///
     /// The shulker's face, lid and colour (defaults for other mobs).
@@ -5765,6 +5856,8 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
 impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool) -> Self {
         Self {
+            look_wanted: Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z),
+            eye_height: mob.eye_height,
             allay_dancing: mob.allay.dancing,
             piglin: piglin::PiglinPublic::of(mob),
             allay_can_duplicate: mob.allay.can_duplicate,
@@ -5852,6 +5945,7 @@ impl MobPublic {
             villager_finalized: mob.villager.finalized,
             villager_unhappy: mob.villager.unhappy,
             sleeping_pos: mob.villager.sleeping_pos,
+            shift_key_down: mob.shift_key_down,
             villager: (mob.mob_type == MobType::Villager)
                 .then(|| Box::new(villager::VillagerPublic::of(mob))),
             door_path: door_path(mob),
@@ -5880,7 +5974,10 @@ impl MobPublic {
             custom_name: mob.custom_name.clone(),
             custom_name_visible: mob.custom_name_visible,
             glowing: mob.glowing,
-            invisible: mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible,
+            invisible: (mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible)
+                || mob
+                    .effects
+                    .has(mc_bamboo_data::registries::mob_effect::INVISIBILITY),
             left_handed: mob.left_handed,
             dying: mob.is_dead_or_dying() || mob.dragon.pose_dying,
             happy_ghast_is_leash_holder: mob.happy_ghast.is_leash_holder,
@@ -5903,6 +6000,7 @@ impl MobPublic {
             cube_size: mob.cube.size,
             sulfur_cube_max_fuse: mob.sulfur_cube.max_fuse,
             sulfur_cube_from_bucket: mob.sulfur_cube.from_bucket,
+            invulnerable_to_piercing: mob.invulnerable_to_piercing(),
             copper_golem_weather_state: mob.copper_golem.weather_state.id(),
             copper_golem_state: mob.copper_golem.state.id(),
             creaking: mob.creaking,
@@ -5914,15 +6012,18 @@ impl MobPublic {
                 .map(|(slot, stack)| (slot, stack.clone()))
                 .collect(),
             passengers: mob.passengers.clone(),
+            first_passenger_controls: mob.controlling_passenger().is_some(),
             leash_holder: leash::leash_holder(mob),
             trader_despawn_delay: mob.wandering_trader.despawn_delay,
             armor_stand: mob.armor_stand,
+            mannequin: mob.mannequin.clone(),
             wither_targets: mob.wither.targets,
             wither_invulnerable_ticks: mob.wither.invulnerable_ticks,
             dragon_phase: mob.dragon.phase,
             dragon_parts: (mob.mob_type == MobType::EnderDragon)
                 .then(|| Box::new(mob.dragon.part_boxes())),
             tick_count: 0,
+            last_hurt_mob: None,
             wither_boss_progress: mob.wither.boss_progress,
             wither_boss_uuid: mob.wither.boss_uuid,
             shulker: mob.shulker.public(),
@@ -5945,6 +6046,8 @@ impl MobPublic {
     /// on owned fields, and skip attributes, status effects and equipment when
     /// their generation counters have not changed.
     pub fn refresh_from(&mut self, mob: &Mob, in_water: bool) {
+        self.look_wanted = Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z);
+        self.eye_height = mob.eye_height;
         self.allay_dancing = mob.allay.dancing;
         self.piglin = piglin::PiglinPublic::of(mob);
         self.allay_can_duplicate = mob.allay.can_duplicate;
@@ -6051,6 +6154,7 @@ impl MobPublic {
         self.villager_finalized = mob.villager.finalized;
         self.villager_unhappy = mob.villager.unhappy;
         self.sleeping_pos = mob.villager.sleeping_pos;
+        self.shift_key_down = mob.shift_key_down;
         if mob.mob_type == MobType::Villager {
             if let Some(existing) = self.villager.as_deref_mut() {
                 existing.refresh_from(mob);
@@ -6087,7 +6191,10 @@ impl MobPublic {
         }
         self.custom_name_visible = mob.custom_name_visible;
         self.glowing = mob.glowing;
-        self.invisible = mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible;
+        self.invisible = (mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible)
+            || mob
+                .effects
+                .has(mc_bamboo_data::registries::mob_effect::INVISIBILITY);
         self.left_handed = mob.left_handed;
         self.dying = mob.is_dead_or_dying() || mob.dragon.pose_dying;
         self.happy_ghast_is_leash_holder = mob.happy_ghast.is_leash_holder;
@@ -6109,6 +6216,7 @@ impl MobPublic {
         self.cube_size = mob.cube.size;
         self.sulfur_cube_max_fuse = mob.sulfur_cube.max_fuse;
         self.sulfur_cube_from_bucket = mob.sulfur_cube.from_bucket;
+        self.invulnerable_to_piercing = mob.invulnerable_to_piercing();
         self.copper_golem_weather_state = mob.copper_golem.weather_state.id();
         self.copper_golem_state = mob.copper_golem.state.id();
         self.creaking = mob.creaking;
@@ -6131,9 +6239,12 @@ impl MobPublic {
             );
         }
         self.passengers.clone_from(&mob.passengers);
+        self.first_passenger_controls =
+            !mob.passengers.is_empty() && mob.controlling_passenger().is_some();
         self.leash_holder = leash::leash_holder(mob);
         self.trader_despawn_delay = mob.wandering_trader.despawn_delay;
         self.armor_stand = mob.armor_stand;
+        self.mannequin.clone_from(&mob.mannequin);
         self.wither_targets = mob.wither.targets;
         self.wither_invulnerable_ticks = mob.wither.invulnerable_ticks;
         self.dragon_phase = mob.dragon.phase;
@@ -6160,6 +6271,10 @@ impl MobPublic {
     }
 
     pub fn dimensions(&self) -> (f32, f32) {
+        if let Some(mannequin) = &self.mannequin {
+            let (w, h, _) = mannequin.dimensions();
+            return (w, h);
+        }
         if self.mob_type.is_slime_like() {
             let (width, height, _) = slime::dimensions(self.mob_type, self.cube_size);
             return (width, height);
@@ -6565,6 +6680,8 @@ mod tests {
         let attr_ptr = public.attributes.entries.as_ptr();
 
         // 标量变化：不触发属性表重建，保留原有缓冲指针。
+        zombie.look.set_look_at(4.0, 1.0, 3.0, 30.0, 30.0);
+        zombie.eye_height = 1.0;
         zombie.health = 12.5;
         zombie.x_rot = 15.0;
         zombie.y_head_rot = 45.0;

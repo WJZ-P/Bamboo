@@ -121,6 +121,8 @@ pub struct EntityPublic {
     pub kind: KindPublic,
     pub position: Vec3,
     pub delta: Vec3,
+    /// 最近两次基础 tick 之间的位移。 / Displacement between the latest base ticks.
+    pub known_speed: Vec3,
     pub on_ground: bool,
     pub yaw: f32,
     pub removed: bool,
@@ -463,13 +465,24 @@ pub struct ItemState {
 pub struct EntityState {
     pub kind: KindState,
     pub old_position: Vec3,
+    /// 上一次基础 tick 的位置。 / Position at the previous base tick.
+    pub last_known_position: Vec3,
     pub tick_count: i32,
+    /// 最近一次攻击的活体目标和攻击者自己的刻数。
+    /// The last living victim and the attacker's tick count at impact.
+    pub last_hurt_mob: Option<(EntityUid, i32)>,
     pub fall_distance: f64,
     pub horizontal_collision: bool,
     pub vertical_collision: bool,
     pub vertical_collision_below: bool,
     pub on_ground_no_blocks: bool,
     pub main_supporting_block: Option<BlockPos>,
+    /// 物品上一次物理刻判定的穿墙状态。
+    /// The no-physics flag from the last item tick.
+    pub item_no_physics: bool,
+    /// 活塞给这行用过的位移。
+    /// Piston displacement consumed by this entity.
+    pub piston_deltas: Option<Box<super::piston::PistonDeltas>>,
     pub in_water: bool,
     pub first_tick: bool,
     pub remaining_fire_ticks: i32,
@@ -736,13 +749,18 @@ impl EntityRow {
             position: public.position,
             delta: public.delta,
             old_position: state.old_position,
+            known_speed: public.known_speed,
+            last_known_position: state.last_known_position,
             on_ground: public.on_ground,
             horizontal_collision: state.horizontal_collision,
             vertical_collision: state.vertical_collision,
             vertical_collision_below: state.vertical_collision_below,
             fall_distance: state.fall_distance,
             tick_count: state.tick_count,
+            last_hurt_mob: state.last_hurt_mob,
             main_supporting_block: state.main_supporting_block,
+            item_no_physics: state.item_no_physics,
+            piston_deltas: state.piston_deltas,
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
@@ -885,13 +903,18 @@ impl Entity {
             position: public.position,
             delta: public.delta,
             old_position: state.old_position,
+            known_speed: public.known_speed,
+            last_known_position: state.last_known_position,
             on_ground: public.on_ground,
             horizontal_collision: state.horizontal_collision,
             vertical_collision: state.vertical_collision,
             vertical_collision_below: state.vertical_collision_below,
             fall_distance: state.fall_distance,
             tick_count: state.tick_count,
+            last_hurt_mob: state.last_hurt_mob,
             main_supporting_block: state.main_supporting_block,
+            item_no_physics: state.item_no_physics,
+            piston_deltas: state.piston_deltas,
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
@@ -1054,6 +1077,7 @@ impl Entity {
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
                 public.tick_count = self.tick_count;
+                public.last_hurt_mob = self.last_hurt_mob;
                 (KindPublic::Mob(public), KindState::Mob(mob))
             }
             EntityKind::Minecart(cart) => (
@@ -1082,6 +1106,7 @@ impl Entity {
                 kind: public_kind,
                 position: self.position,
                 delta: self.delta,
+                known_speed: self.known_speed,
                 on_ground: self.on_ground,
                 yaw: self.y_rot,
                 removed: self.removed,
@@ -1092,13 +1117,17 @@ impl Entity {
             state: EntityState {
                 kind: state_kind,
                 old_position: self.old_position,
+                last_known_position: self.last_known_position,
                 tick_count: self.tick_count,
+                last_hurt_mob: self.last_hurt_mob,
                 fall_distance: self.fall_distance,
                 horizontal_collision: self.horizontal_collision,
                 vertical_collision: self.vertical_collision,
                 vertical_collision_below: self.vertical_collision_below,
                 on_ground_no_blocks: self.on_ground_no_blocks,
                 main_supporting_block: self.main_supporting_block,
+                item_no_physics: self.item_no_physics,
+                piston_deltas: self.piston_deltas,
                 in_water: self.in_water,
                 first_tick: self.first_tick,
                 remaining_fire_ticks: self.remaining_fire_ticks,
@@ -2425,6 +2454,16 @@ impl EntityStore {
         self.slots.iter().flatten().any(matches) || self.pending.iter().any(matches)
     }
 
+    /// 已发布或待加入的实体是否占用召唤树中的持久 UUID。
+    /// Whether a published or pending entity owns a persistent UUID in the summon tree.
+    pub fn contains_summoned_uuid(&self, uuids: &std::collections::HashSet<[u8; 16]>) -> bool {
+        self.slots.iter().flatten().chain(&self.pending).any(|row| {
+            !row.public.removed
+                && crate::archive::entity::persistent_uuid(&row.public.kind)
+                    .is_some_and(|uuid| uuids.contains(&uuid))
+        })
+    }
+
     /// 从 [`EntityRow`] 直接生成，给命令落地时串行分配 ID 用。
     pub fn spawn_row(&mut self, mut row: EntityRow) -> EntityUid {
         let uid = self
@@ -2529,16 +2568,20 @@ impl EntityStore {
         }
         // 直接读公开快照，不把私有状态移出来再拼回去：发布阶段可能已经把两半
         // 分别换过（并行驱动），`with_mut` 会把它们重新拆错。
-        let (vehicle, passengers) = self
+        let (vehicle, passengers, caravan) = self
             .public_at(uid)
             .map(|public| {
                 let passengers = match &public.kind {
                     KindPublic::Mob(mob) => mob.passengers.clone(),
                     _ => Vec::new(),
                 };
-                (public.vehicle, passengers)
+                let caravan = match &public.kind {
+                    KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
+                    _ => None,
+                };
+                (public.vehicle, passengers, caravan)
             })
-            .unwrap_or((None, Vec::new()));
+            .unwrap_or_default();
         self.unindex_sub(uid);
         let row = self.index.remove(&uid).expect("刚查过 uid");
         self.taken.remove(&uid);
@@ -2548,6 +2591,24 @@ impl EntityStore {
             self.grid_remove(row, &entry.public);
         }
         self.free.push(row);
+        if let Some(links) = caravan {
+            for (other, is_head) in [(links.head, true), (links.tail, false)] {
+                if let Some(other) = other {
+                    self.with_mut(other, |entity| {
+                        if let Some(e) = entity.kind.mob_mut().and_then(|mob| mob.equine.as_mut()) {
+                            let reverse = if is_head {
+                                &mut e.caravan.tail
+                            } else {
+                                &mut e.caravan.head
+                            };
+                            if *reverse == Some(uid) {
+                                *reverse = None;
+                            }
+                        }
+                    });
+                }
+            }
+        }
         // `Entity.setRemoved`：`reason.shouldDestroy()` 时先 `this.stopRiding()`，
         // 再 `getPassengers().forEach(stopRiding)`。两边都当刻断，不等下一次 tick 的
         // `tickPassenger` 补；被移除的实体已经离表，不重新落位。
@@ -2961,6 +3022,9 @@ impl EntityStore {
     pub fn rebase(&mut self, delta: i64) {
         let rows = self.slots.iter_mut().flatten().chain(&mut self.pending);
         for row in rows {
+            if let Some(used) = &mut row.state.piston_deltas {
+                used.rebase(delta);
+            }
             match &mut row.state.kind {
                 KindState::Mob(mob) => mob.rebase(delta),
                 KindState::Minecart(cart) => {
@@ -3650,7 +3714,7 @@ fn note_grid_rows_read(count: usize) {
 }
 
 /// `SectionPos.asLong(x, y, z)`：`x << 42 | z << 20 | y`（各轴按官方位宽掩码）。
-fn section_key((x, y, z): (i32, i32, i32)) -> i64 {
+pub(crate) fn section_key((x, y, z): (i32, i32, i32)) -> i64 {
     ((i64::from(x) & 0x3F_FFFF) << 42)
         | ((i64::from(z) & 0x3F_FFFF) << 20)
         | (i64::from(y) & 0xF_FFFF)

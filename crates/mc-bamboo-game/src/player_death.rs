@@ -162,6 +162,94 @@ pub(crate) fn death_message(
     localized_death_message(last, msg, &name(), kill_credit)
 }
 
+/// 狼等可驯服动物和玩家共用死亡消息选择器。显示实体和武器用死亡时的值。
+/// Tame animals share player death message selection. Resolve names and weapons at death.
+pub(crate) fn owned_death_message(
+    region: &Region,
+    death: &mc_bamboo_blocks::entity::mob::tame::combat::Death,
+) -> Component {
+    use mc_bamboo_blocks::entity::KindPublic;
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+
+    let board = &region.global.scoreboard;
+    let name = crate::vehicle_display_name::mob(
+        board,
+        death.uuid,
+        death.kind.name(),
+        death.custom_name.as_ref(),
+    );
+    let display = |id| {
+        if let Some(player) = region.players.get(&PlayerId(id)) {
+            return Some(player_display_name(
+                board,
+                &player.name,
+                *player.uuid.as_bytes(),
+            ));
+        }
+        let entity = region.entities.public_at(id)?;
+        if let KindPublic::Mob(mob) = &entity.kind {
+            return Some(crate::vehicle_display_name::mob(
+                board,
+                mob.uuid,
+                mob.mob_type.name(),
+                mob.custom_name.as_ref(),
+            ));
+        }
+        crate::vehicle_display_name::of(board, entity)
+    };
+    let entries: Vec<_> = death
+        .entries
+        .iter()
+        .map(|hit| {
+            let attacker = hit.attacker.or(hit.direct).and_then(display).or_else(|| {
+                let kind = mc_bamboo_data::registries::entity_type::name_of(hit.attacker_type?)?;
+                Some(crate::vehicle_display_name::mob(
+                    board,
+                    hit.attacker_uuid?,
+                    kind,
+                    None,
+                ))
+            });
+            let weapon = hit
+                .attacker
+                .and_then(|id| {
+                    if let Some(player) = region.players.get(&PlayerId(id)) {
+                        return Some(player.inventory.held(Hand::Main));
+                    }
+                    let public = region.entities.public_at(id)?;
+                    let KindPublic::Mob(mob) = &public.kind else {
+                        return None;
+                    };
+                    mob.equipment.iter().find_map(|(slot, stack)| {
+                        (*slot == EquipmentSlot::MainHand).then_some(stack)
+                    })
+                })
+                .filter(|stack| mc_bamboo_blocks::entity::mob::equipment::has_custom_name(stack))
+                .map(crate::command::stack_display_name);
+            CombatEntry {
+                kind: hit.kind,
+                attacker,
+                weapon,
+                damage: hit.damage,
+                fall_distance: hit.fall_distance,
+                fall_location: hit.fall_location,
+            }
+        })
+        .collect();
+    let credit = death
+        .player_credit
+        .and_then(|uuid| {
+            region
+                .players
+                .values()
+                .find(|p| p.uuid.as_bytes() == &uuid)
+                .map(|p| player_display_name(board, &p.name, uuid))
+        })
+        .or_else(|| death.kill_credit.and_then(display));
+    let message = death_message(&entries, &name, credit.as_ref());
+    mc_bamboo_protocol::components::text::checked_component(message.tag()).unwrap_or(message)
+}
+
 /// 官方 `DamageSource.getLocalizedDeathMessage`。
 /// 有攻击者实体时用 `death.attack.<msgId>`（命名武器是 `.item`）；
 /// 没有攻击者实体时看 `getKillCredit()`：有归属用
@@ -511,14 +599,18 @@ pub(crate) fn die_in(
     let mut drops = Vec::new();
     if !keep_inventory {
         let player = parts.players.get_mut(&id).expect("玩家刚才还在");
-        // `Inventory.dropAll` 只有背包、盔甲和副手。前五格是 2×2 合成格和它的结果预览，
-        // 属于 `InventoryMenu`：预览不是真物品，材料到重生时才由 `InventoryMenu.removed`
-        // 丢出来（`menu::on_removed`）。
-        // `Inventory.dropAll` covers the main inventory, armour and offhand. The first
-        // five slots are the 2×2 grid and its result preview, which belong to
-        // `InventoryMenu`: the preview is not a real item, and the ingredients are
-        // dropped at respawn by `InventoryMenu.removed` (`menu::on_removed`).
-        for slot in &mut player.inventory.slots[crate::inventory::ARMOR_START..] {
+        // 背包先掉，装备按枚举顺序掉。Drop inventory items before equipment in ordinal order.
+        let inv = &mut player.inventory;
+        let (armor, rest) = inv.slots[crate::inventory::ARMOR_START..].split_at_mut(4);
+        let (storage, hands) = rest.split_at_mut(27);
+        let (hotbar, offhand) = hands.split_at_mut(9);
+        for slot in hotbar
+            .iter_mut()
+            .chain(storage)
+            .chain(offhand)
+            .chain(armor.iter_mut().rev())
+            .chain([&mut inv.body, &mut inv.saddle])
+        {
             if slot.is_empty() {
                 continue;
             }
@@ -526,8 +618,7 @@ pub(crate) fn die_in(
                 *slot = ItemStack::empty();
                 continue;
             }
-            drops.push(slot.clone());
-            *slot = ItemStack::empty();
+            drops.push(std::mem::take(slot));
         }
     }
     let reward = if keep_inventory || spectator {
@@ -676,7 +767,7 @@ pub(crate) fn award_mob_kill(
     blow: Option<i32>,
     victim: i32,
     victim_uuid: [u8; 16],
-    killing_blow: Option<mc_bamboo_blocks::KillingBlow>,
+    killing_blow: Option<(mc_bamboo_blocks::KillingBlow, mc_bamboo_core::Vec3)>,
     victim_head: Option<mc_bamboo_protocol::item::ItemStack>,
 ) {
     use crate::item_use_stats::{ScoreChange, ScoreKey};
@@ -686,7 +777,7 @@ pub(crate) fn award_mob_kill(
     // source)`，给击杀归属的那名玩家。
     // The last step of `ServerPlayer.awardKillScore`: `PLAYER_KILLED_ENTITY.trigger(this,
     // killed, source)` for the credited player.
-    if let Some(blow) = killing_blow
+    if let Some((blow, victim_position)) = killing_blow
         && let Some(id) = credit.and_then(|uuid| {
             region
                 .players
@@ -700,6 +791,10 @@ pub(crate) fn award_mob_kill(
             region.facts.key,
             &blow,
             victim_head.as_ref(),
+        );
+        payload["entity"]["distance"] = crate::advancement_triggers::entity_distance(
+            region.players[&id].position(),
+            victim_position,
         );
         payload["player"] = crate::advancement_triggers::player_descriptor(region, id);
         crate::advancement_triggers::record(region, id, "minecraft:player_killed_entity", payload);
@@ -1087,6 +1182,7 @@ mod tests {
             uid: 7,
             kind: KindPublic::Tnt { fuse: 0 },
             position: mc_bamboo_core::Vec3::default(),
+            known_speed: Default::default(),
             delta: mc_bamboo_core::Vec3::default(),
             on_ground: false,
             yaw: 0.0,

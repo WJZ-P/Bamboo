@@ -18,19 +18,7 @@ use mc_bamboo_protocol::{
 
 use crate::{entity_tracking, inbound::PlayerId, inventory, player::Player, region::Region};
 
-/// 官方 `EquipmentSlot.VALUES` 里玩家有的前六格，顺序不能改：
-/// 候选名单的顺序决定 `Util.getRandom` 抽到哪一件。
-///
-/// The player's first six `EquipmentSlot.VALUES`, in order: the candidate
-/// list order decides which item `Util.getRandom` picks.
-const EQUIPMENT: [EquipmentSlot; 6] = [
-    EquipmentSlot::MainHand,
-    EquipmentSlot::OffHand,
-    EquipmentSlot::Feet,
-    EquipmentSlot::Legs,
-    EquipmentSlot::Chest,
-    EquipmentSlot::Head,
-];
+use crate::entity_sync::EQUIPMENT_SLOTS;
 
 /// 官方 `ExperienceOrb.repairPlayerItems`。返回剩下的经验点数：没有可修补的
 /// 装备时就是 `amount`，修完还有剩余时递归找下一件。改过的物品栏槽记进 `changed`。
@@ -45,7 +33,7 @@ pub(crate) fn repair_player_items(
     changed: &mut Vec<usize>,
 ) -> i32 {
     let mut candidates = Vec::new();
-    for &slot in &EQUIPMENT {
+    for slot in EQUIPMENT_SLOTS {
         let Some(stack) = player.inventory.equipment(slot) else {
             continue;
         };
@@ -108,7 +96,7 @@ pub(crate) fn repair_player_items(
         let (added, removed) = patch.to_opaque();
         stack.added = added;
         stack.removed = removed;
-        changed.push(inventory_slot(chosen, player));
+        changed.extend(player.inventory.equipment_index(chosen));
         // `amount - repair * amount / repairAmount`，全是 int 运算。
         // All of `amount - repair * amount / repairAmount` is int arithmetic.
         let leftover = amount.wrapping_sub(
@@ -128,31 +116,10 @@ fn matching_slot(enchantment: i32, slot: EquipmentSlot) -> bool {
     let Some(def) = enchantment_def(enchantment) else {
         return false;
     };
-    let name = match slot {
-        EquipmentSlot::MainHand => "mainhand",
-        EquipmentSlot::OffHand => "offhand",
-        EquipmentSlot::Feet => "feet",
-        EquipmentSlot::Legs => "legs",
-        EquipmentSlot::Chest => "chest",
-        EquipmentSlot::Head => "head",
-        _ => return false,
-    };
+    let name = mc_bamboo_blocks::entity::mob::equipment::slot_name(slot);
     def.slots
         .iter()
         .any(|group| group == "any" || group == name)
-}
-
-/// 装备槽对应的 `InventoryMenu` 槽位，改完要发 `container_set_slot`。
-fn inventory_slot(slot: EquipmentSlot, player: &Player) -> usize {
-    match slot {
-        EquipmentSlot::MainHand => player.inventory.hand_slot(mc_bamboo_core::Hand::Main),
-        EquipmentSlot::OffHand => player.inventory.hand_slot(mc_bamboo_core::Hand::Off),
-        EquipmentSlot::Feet => 8,
-        EquipmentSlot::Legs => 7,
-        EquipmentSlot::Chest => 6,
-        EquipmentSlot::Head => 5,
-        _ => 0,
-    }
 }
 
 /// 玩家碰一颗经验球。调用方已经按官方顺序抽过一次随机源。

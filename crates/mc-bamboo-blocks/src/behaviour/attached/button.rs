@@ -271,6 +271,7 @@ mod tests {
             living: !arrow,
             ignores_triggers: false,
             arrow,
+            falling_block: false,
             context: EventContext::default(),
         }
     }

@@ -81,12 +81,10 @@ fn wrap(priority: i32, goal: Goal) -> WrappedGoal {
 /// `Zombie.registerGoals` 的三个（海龟蛋、看玩家、四处看），再接
 /// `ZombifiedPiglin.addBehaviourGoals`：`(1, SpearUseGoal)`、`(2, ZombieAttackGoal)`、
 /// `(7, WaterAvoidingRandomStrollGoal)`。按 `addGoal` 的顺序排，不按优先级。
-/// 用矛的近战没有建模，和僵尸一样只占位。
 ///
 /// The three goals of `Zombie.registerGoals` (turtle eggs, look at player, look around),
 /// then `ZombifiedPiglin.addBehaviourGoals`: `(1, SpearUseGoal)`, `(2, ZombieAttackGoal)`,
-/// `(7, WaterAvoidingRandomStrollGoal)`, in `addGoal` order. Spear melee is a placeholder,
-/// as for zombies.
+/// `(7, WaterAvoidingRandomStrollGoal)`, in `addGoal` order.
 pub(super) fn goals() -> GoalSelector {
     GoalSelector::from_goals(vec![
         wrap(4, Goal::TurtleEgg { speed: 1.0 }),
@@ -107,7 +105,7 @@ pub(super) fn goals() -> GoalSelector {
                 look_time: 0,
             },
         ),
-        wrap(1, Goal::Unavailable("SpearUseGoal")),
+        wrap(1, Goal::SpearUse(Default::default())),
         wrap(2, goals::melee_attack(1.0, false, "ZombieAttackGoal")),
         wrap(
             7,
@@ -124,12 +122,11 @@ pub(super) fn goals() -> GoalSelector {
 
 /// `ZombifiedPiglin.addBehaviourGoals` 的 `targetSelector`：`(1, HurtByTargetGoal` 叫同类
 /// `)`、`(2, NearestAttackableTargetGoal<Player>(10, true, false, isAngryAt))`、
-/// `(3, ResetUniversalAngerTargetGoal)`（`universalAnger` 规则没有建模，只占位）。
+/// `(3, ResetUniversalAngerTargetGoal)`。
 ///
 /// The `targetSelector` of `ZombifiedPiglin.addBehaviourGoals`: `(1, HurtByTargetGoal`
 /// alerting kin`)`, `(2, NearestAttackableTargetGoal<Player>(10, true, false, isAngryAt))`
-/// and `(3, ResetUniversalAngerTargetGoal)` (a placeholder; `universalAnger` is not
-/// modelled).
+/// and `(3, ResetUniversalAngerTargetGoal)`.
 pub(super) fn targets() -> GoalSelector {
     GoalSelector::from_goals(vec![
         wrap(
@@ -140,7 +137,13 @@ pub(super) fn targets() -> GoalSelector {
             },
         ),
         wrap(2, Goal::nearest_target(TargetType::AngerPlayer)),
-        wrap(3, Goal::Unavailable("ResetUniversalAngerTargetGoal")),
+        wrap(
+            3,
+            Goal::ResetUniversalAnger {
+                last: 0,
+                alert_others: true,
+            },
+        ),
     ])
 }
 
