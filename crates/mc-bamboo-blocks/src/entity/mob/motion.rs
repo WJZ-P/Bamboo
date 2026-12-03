@@ -243,6 +243,8 @@ fn fall_on(
     state: BlockState,
     distance: f64,
 ) {
+    let first = mob.events.len();
+    let ordered = !mob.passengers.is_empty() || me.vehicle.is_some();
     if state.is(blocks::TURTLE_EGG) {
         if !mob.mob_type.is_zombie() {
             destroy_turtle_egg(me, mob.mob_type, ctx, pos, 3);
@@ -261,10 +263,13 @@ fn fall_on(
     } else if state.is_a(BlockAncestor::PowderSnowBlock) && distance >= 4.0 {
         play_fall_sound(me, mob, distance >= 7.0);
     }
+    flush_riding_events(me, mob, ctx, first, ordered);
     if let Some((distance, multiplier, kind)) = landing::fall_damage(state, distance, false) {
         let damage = cause_fall_damage(me, mob, ctx, distance, multiplier, kind);
         if damage && state.is(blocks::HONEY_BLOCK) {
+            let first = mob.events.len();
             play_block_fall_sound(me, mob, state);
+            flush_riding_events(me, mob, ctx, first, ordered);
         }
     }
 }
@@ -333,7 +338,7 @@ pub(crate) fn cause_fall_damage(
         damage -= 5;
     }
     if damage > 0 {
-        let pos = me.on_pos(ctx.blocks(), 0.2);
+        let pos = landing::fall_sound_pos(me.position);
         if mob.mob_type.is_equine() {
             if !mob.mob_type.is_llama() || distance >= 6.0 {
                 living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);

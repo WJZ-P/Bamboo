@@ -190,6 +190,10 @@ public final class MovementOracle {
                     count++;
                 }
             }
+            play(official, out, "landing_mount_horse_12_edge", GameType.SURVIVAL,
+                    false, false, false, true, new Vec3(0.5, 81.6, 0.5), false,
+                    List.of(new Placed(new BlockPos(1, 79, 0), Blocks.OAK_PLANKS.defaultBlockState())), List.of());
+            count++;
             count += vehicles(official, out);
             count += supportBlocks(official, out);
             count += footsteps(official, out);
@@ -202,12 +206,19 @@ public final class MovementOracle {
 
     private static int vehicles(Official official, Writer out) throws Exception {
         int count = 0;
-        for (String path : List.of("walk", "crystal", "fall", "hover", "gravity", "block", "collider", "boat", "trapped")) {
-            Vec3 start = new Vec3(0.5, path.equals("fall") ? 92.0 : 80.0, 0.5);
+        for (String path : List.of("walk", "crystal", "fall", "honey", "hover", "gravity", "block", "collider", "boat", "trapped")) {
+            boolean falling = path.equals("fall") || path.equals("honey");
+            double ground = path.equals("honey") ? 79.9375 : 80.0;
+            var surface = switch (path) {
+                case "crystal" -> Blocks.AMETHYST_BLOCK;
+                case "honey" -> Blocks.HONEY_BLOCK;
+                default -> Blocks.STONE;
+            };
+            Vec3 start = new Vec3(0.5, falling ? ground + 12.0 : ground, 0.5);
             List<Placed> blocks = new ArrayList<>();
             if (!path.equals("hover") && !path.equals("gravity")) {
                 for (int x = -1; x <= 9; x++) {
-                    blocks.add(new Placed(new BlockPos(x,79,0), (path.equals("crystal") ? Blocks.AMETHYST_BLOCK : Blocks.STONE).defaultBlockState()));
+                    blocks.add(new Placed(new BlockPos(x,79,0), surface.defaultBlockState()));
                 }
             }
             blocks.add(new Placed(new BlockPos(3,80,2), Blocks.SCULK_SENSOR.defaultBlockState()));
@@ -221,20 +232,20 @@ public final class MovementOracle {
                 case "hover" -> 81;
                 case "gravity" -> 82;
                 case "walk", "crystal", "boat" -> 48;
-                case "fall" -> 6;
+                case "fall", "honey" -> 6;
                 case "trapped" -> 2;
                 default -> 1;
             };
             for (int t=1; t<=ticks; t++) {
                 Vec3 to = switch (path) {
                     case "walk", "crystal", "boat" -> start.add((12 - Math.abs(t % 24 - 12)) * 0.5, 0, 0);
-                    case "fall" -> new Vec3(0.5, Math.max(80, 92-3*t), 0.5);
+                    case "fall", "honey" -> new Vec3(0.5, Math.max(ground, start.y - 3 * t), 0.5);
                     case "block" -> start.add(0,1,0);
                     case "trapped" -> start.add(t == 1 ? 1.5 : -1.5,0,0);
                     case "collider" -> start.add(2,0,0);
                     default -> start;
                 };
-                packets.add(new Step("vehicle", null, to, to.y == 80 && !path.equals("hover") && !path.equals("gravity")));
+                packets.add(new Step("vehicle", null, to, to.y == ground && !path.equals("hover") && !path.equals("gravity")));
                 packets.add(serverTick());
             }
             play(official, out, "vehicle_" + path, GameType.SURVIVAL,false,false,false,true,start,false,blocks,packets);
@@ -832,6 +843,7 @@ public final class MovementOracle {
             vehicle.snapTo(0.5, 80.0, 0.5, 0.0F, 0.0F);
             vehicle.setId(3);
             vehicle.setPermanentlyInvulnerable(true);
+            vehicle.mainSupportingBlockPos = java.util.Optional.of(blocks.getFirst().pos);
             put(Entity.class, vehicle, "passengers", com.google.common.collect.ImmutableList.of(player));
             put(Entity.class, player, "vehicle", vehicle);
             vehicle.causeFallDamage(mountFall, 1.0F, vehicle.damageSources().fall());
@@ -1315,13 +1327,14 @@ public final class MovementOracle {
         @Override
         public void sendToTrackingPlayersAndSelf(Entity entity,
                 Packet<? super ClientGamePacketListener> packet) {
-            if (observer != null) observer.send(packet);
+            sendToTrackingPlayers(entity, packet);
             if (entity instanceof ServerPlayer player) player.connection.send(packet);
         }
 
         @Override
         public void sendToTrackingPlayers(Entity entity, Packet<? super ClientGamePacketListener> packet) {
             if (observer != null) observer.send(packet);
+            if (entity.getFirstPassenger() instanceof VehicleRider rider) rider.connection.send(packet);
         }
     }
 

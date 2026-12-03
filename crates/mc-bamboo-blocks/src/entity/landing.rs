@@ -108,6 +108,16 @@ pub fn fall_particles(
     Some((at, (150.0 * spread) as i32))
 }
 
+/// 落地音色取实体中心下方 0.2 格处的方块。
+/// The fall sound samples the block 0.2 blocks below the entity's feet.
+pub fn fall_sound_pos(position: Vec3) -> BlockPos {
+    BlockPos::containing(Vec3::new(
+        position.x,
+        position.y - f64::from(0.2_f32),
+        position.z,
+    ))
+}
+
 /// `Entity.getOnPosLegacy` 的零点二格偏移，优先取支撑方块的 X/Z。
 /// The 0.2-block offset in `Entity.getOnPosLegacy`, using the support block's X/Z.
 pub fn on_pos_legacy(
@@ -117,11 +127,7 @@ pub fn on_pos_legacy(
 ) -> BlockPos {
     use mc_bamboo_data::tags::block_tags;
 
-    let below = BlockPos::containing(Vec3::new(
-        position.x,
-        position.y - f64::from(0.2_f32),
-        position.z,
-    ));
+    let below = fall_sound_pos(position);
     let Some(main) = supporting else {
         return below;
     };

@@ -1837,6 +1837,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     if let ReplayMode::MountedFall(kind, distance) = mode {
         region.use_entity_ids(mc_bamboo_blocks::EntityIds::starting_at(3));
         let mut vehicle = entity::Entity::by_mob_type(kind, Vec3::new(0.5, 80.0, 0.5));
+        vehicle.main_supporting_block = sample.blocks.first().map(|(pos, _)| *pos);
         vehicle.with_mob(|_, mob| {
             mob.invulnerable = true;
             mob.passengers.push(id.0);
@@ -1893,6 +1894,12 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         player.random = entity::JavaRandom::new(7351);
         let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
         emission::check_support(player, &blocks, sample.start, Vec3::default());
+    }
+    if vehicle.is_some() {
+        crate::entity_tracking::sync(&mut region);
+        region.links.flush();
+        sink.clear();
+        landing_observer.as_ref().expect("observer").clear();
     }
     if mode == ReplayMode::Steps || vehicle.is_some() {
         region.chunks.set_block(sensor, blocks::SCULK_SENSOR);

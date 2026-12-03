@@ -361,7 +361,7 @@ pub(crate) fn cause_fall_damage(
     if amount == 0 {
         return false;
     }
-    let pos = landing::on_pos_legacy(player.position(), None, |_| BlockState(blocks::AIR));
+    let pos = landing::fall_sound_pos(player.position());
     let state = BlockState(region.chunks.block(pos).unwrap_or(blocks::VOID_AIR));
     play_player_fall_sound(region, id, amount > 4);
     play_block_fall_sound(region, id, state);
