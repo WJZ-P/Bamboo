@@ -3722,6 +3722,17 @@ public final class MobOracle {
             // 拿粘液球的玩家引诱；两只都喂了以后繁殖，怀孕的那只去水边产卵。
             // A player with a slime ball tempts them; once both are fed they breed and
             // the pregnant one lays frogspawn at the water's edge.
+            for (boolean hit : new boolean[] {true, false}) {
+                Scene spawn = new Scene(hit ? "frog_spawn_crushed" : "frog_spawn_missed").ticks(18);
+                Scenes.ground(spawn, 4);
+                spawn.set(0, 62, 0, Blocks.STONE.defaultBlockState());
+                spawn.set(0, 63, 0, Scenes.WATER);
+                spawn.set(0, 64, 0, Blocks.FROGSPAWN.defaultBlockState());
+                spawn.mob(0, -3.5, 64.0, -3.5, 0.0F, 31L, 0);
+                spawn.anvilBlock = new int[] {hit ? 0 : 1, 67, 0};
+                spawn.anvilSeed = 37L;
+                scenes.add(spawn);
+            }
             Scene breed = new Scene("frog_breed").ticks(900);
             Scenes.ground(breed, 15);
             breed.fill(4, 63, -3, 9, 63, 3, Scenes.WATER);
@@ -27547,6 +27558,12 @@ public final class MobOracle {
                     .append(',').append(scene.shieldMobHand == null ? 0 : BuiltInRegistries.ITEM.getId(scene.shieldMobHand))
                     .append(']');
             line.append(",\"shieldStates\":").append(shieldStates).append(']');
+        }
+        if (scene.name.startsWith("frog_spawn_")) {
+            boolean survived = level.getBlockState(new BlockPos(0, 64, 0)).is(Blocks.FROGSPAWN);
+            if (survived != scene.name.endsWith("_missed")) {
+                throw new IllegalStateException(scene.name + " did not exercise the falling block");
+            }
         }
         if (!scene.playerArmor.isEmpty()) {
             ArmorScenes.check(scene, players.get(0), anvilEntity);

@@ -606,7 +606,9 @@ impl Entity {
                 if let Some(kind) = PortalKind::of(state) {
                     triggers.portals.push((pos, kind));
                 }
-                if entity_inside::writes_world(state) {
+                if entity_inside::writes_world(state)
+                    || (state.is(blocks::FROGSPAWN) && self.kind.is_falling_block())
+                {
                     triggers.cells.push((pos, state));
                 }
             }
