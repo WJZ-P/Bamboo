@@ -2626,14 +2626,52 @@ fn spectator_passes_a_blocked_chest_without_placing() {
 }
 
 #[test]
-fn spectator_portals_say_they_cannot_teleport() {
-    let (mut server, client) = settled();
-    set_spectator(&mut server, &client);
-    for portal in [
-        blocks::NETHER_PORTAL,
-        blocks::END_PORTAL,
-        blocks::END_GATEWAY,
+fn spectator_portals_resolve_the_clicked_block() {
+    use mc_bamboo_core::DimId;
+    for (portal, destination) in [
+        (blocks::NETHER_PORTAL, None),
+        (blocks::END_PORTAL, Some(DimId::End)),
+        (blocks::NETHER_PORTAL, Some(DimId::Nether)),
+        (blocks::END_GATEWAY, None),
     ] {
+        let mut server = Harness::new_loaded_with_drive(2, crate::island::IslandDrive::Lockstep);
+        let client = server.join_and_settle("Kitten");
+        client.take_frames();
+        if destination == Some(DimId::Nether) {
+            let exit = BlockPos::new(1, 5, 1);
+            server
+                .world
+                .force_chunk_in(DimId::Nether, exit.chunk(), true);
+            for _ in 0..64 {
+                if server
+                    .world
+                    .islands
+                    .island_of_chunk_in(DimId::Nether, exit.chunk())
+                    .is_some()
+                {
+                    break;
+                }
+                server.tick();
+            }
+            let island = server
+                .world
+                .islands
+                .island_of_chunk_in(DimId::Nether, exit.chunk())
+                .unwrap();
+            let (mut level, ticks) = server
+                .world
+                .islands
+                .get_mut(island)
+                .unwrap()
+                .region
+                .block_level();
+            mc_bamboo_blocks::World::new(&mut level, ticks).set_block(
+                exit,
+                BlockState(blocks::NETHER_PORTAL),
+                18,
+            );
+        }
+        set_spectator(&mut server, &client);
         set_block(&mut server, GROUND, portal);
         hold_stack(
             &mut server,
@@ -2642,22 +2680,38 @@ fn spectator_portals_say_they_cannot_teleport() {
         );
 
         click_top(&server, &client, GROUND, 1);
-        server.tick();
+        let mut frames = Vec::new();
+        let mut failure = false;
+        for _ in 0..64 {
+            server.tick();
+            let batch = client.take_frames();
+            failure |= batch.iter().any(|frame| {
+                frame.id == clientbound::SYSTEM_CHAT
+                    && frame
+                        .body
+                        .windows(b"spectator.cannot_teleport".len())
+                        .any(|w| w == b"spectator.cannot_teleport")
+            });
+            frames.extend(batch);
+            if failure || Some(server.player_region(&client).dim) == destination {
+                break;
+            }
+        }
 
         assert_eq!(block_at(&mut server, GROUND), Some(portal));
         assert_eq!(block_at(&mut server, ABOVE), Some(blocks::AIR));
-        let frames = client.take_frames();
-        let chat = frames
-            .iter()
-            .find(|frame| frame.id == clientbound::SYSTEM_CHAT)
-            .expect("传送失败要有快捷栏上方的提示");
         assert!(
-            chat.body
-                .windows(b"spectator.cannot_teleport".len())
-                .any(|window| window == b"spectator.cannot_teleport"),
-            "portal {portal}"
+            frames.contains(&ack(1)),
+            "portal {portal} must acknowledge the click"
         );
-        assert_eq!(frames.last(), Some(&ack(1)));
+        if portal == blocks::END_GATEWAY {
+            assert_eq!(frames.last(), Some(&ack(1)));
+        }
+        assert_eq!(failure, destination.is_none(), "portal {portal}");
+        assert_eq!(
+            server.player_region(&client).dim,
+            destination.unwrap_or(DimId::Overworld)
+        );
     }
 }
 

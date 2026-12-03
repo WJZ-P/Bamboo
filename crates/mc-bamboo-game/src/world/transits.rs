@@ -84,6 +84,28 @@ pub(crate) struct PlayerTransit {
     pub(crate) to: DimId,
     pub(crate) target: TransitTarget,
     pub(crate) since: u64,
+    /// 这次请求来自旁观者点门。 / The request came from a spectator clicking a portal.
+    pub(crate) spectator_use: bool,
+}
+
+impl PlayerTransit {
+    /// 旁观者点门后，先退回自己的镜头，再按实际出口维度检查过门规则。
+    /// For a clicked portal, restore the camera and check the resolved dimension's rule.
+    pub(super) fn can_enter_portal(&self, region: &mut crate::region::Region, to: DimId) -> bool {
+        if self.spectator_use {
+            crate::camera::set_camera(region, self.player, None);
+            return crate::nether_portal::allowed_to_enter(region, to);
+        }
+        true
+    }
+
+    /// 出口为空时给点门的旁观者回提示。 / Report a missing exit to the spectator who clicked.
+    pub(super) fn missing_portal(&self, region: &mut crate::region::Region) -> Landing {
+        if self.spectator_use {
+            crate::interaction::spectator_portal_failed(region, self.player);
+        }
+        Landing::Done
+    }
 }
 
 /// 主控独占的在途表。
@@ -138,6 +160,7 @@ impl crate::world::Master {
         player: PlayerId,
         to: DimId,
         target: TransitTarget,
+        spectator_use: bool,
     ) {
         let since = self.director_tick;
         let transits = &mut self.dim_transits.players;
@@ -147,6 +170,7 @@ impl crate::world::Master {
             to,
             target,
             since,
+            spectator_use,
         });
     }
 
@@ -241,8 +265,12 @@ impl World {
             }
         }
         for request in requests {
-            self.master
-                .request_player_transit(request.player, request.to, request.target);
+            self.master.request_player_transit(
+                request.player,
+                request.to,
+                request.target,
+                request.spectator_use,
+            );
         }
         self.master.accept_departures(departures);
     }
@@ -281,35 +309,36 @@ impl World {
                 self.move_player_to(from, id, transit.to, pos, yaw, pitch)
             }
             TransitTarget::EndGateway { entry } => {
-                self.land_player_through_gateway(from, id, transit.to, entry, None)
+                self.land_player_through_gateway(from, transit, entry, None)
             }
             TransitTarget::RiddenEndGateway { entry, vehicle } => {
-                self.land_player_through_gateway(from, id, transit.to, entry, Some(vehicle))
+                self.land_player_through_gateway(from, transit, entry, Some(vehicle))
             }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
-            TransitTarget::EndPlatform => self.land_player_on_end_platform(from, id),
+            TransitTarget::EndPlatform => self.land_player_on_end_platform(from, transit),
             TransitTarget::EndReturn => {
                 let waited = self.master.director_tick.saturating_sub(transit.since);
-                self.land_player_end_return(from, id, waited)
+                self.land_player_end_return(from, transit, waited)
             }
             TransitTarget::Credits => self.enter_credits(from, id),
             TransitTarget::NetherPortal {
                 pos,
                 axis,
                 relative,
-            } => self.land_player_through_portal(from, id, transit.to, pos, axis, relative),
+            } => self.land_player_through_portal(from, transit, pos, axis, relative),
         }
     }
 
     fn land_player_through_gateway(
         &mut self,
         from: RegionId,
-        id: PlayerId,
-        dim: DimId,
+        transit: &PlayerTransit,
         entry: mc_bamboo_core::BlockPos,
         vehicle: Option<mc_bamboo_blocks::entity::EntityUid>,
     ) -> Landing {
         use super::portal_landing::PortalExit;
+        let id = transit.player;
+        let dim = transit.to;
 
         if self
             .islands
@@ -321,7 +350,10 @@ impl World {
         }
         match self.resolve_end_gateway(dim, entry) {
             PortalExit::Wait => Landing::Wait,
-            PortalExit::Fail => Landing::Done,
+            PortalExit::Fail => {
+                let region = &mut self.islands.get_mut(from).expect("源岛已停放").region;
+                transit.missing_portal(region)
+            }
             PortalExit::Ready { pos, .. } => {
                 let Some(from) = self.islands.island_of_player(id) else {
                     return Landing::Done;
@@ -330,7 +362,7 @@ impl World {
                     return Landing::Wait;
                 }
                 let region = &mut self.islands.get_mut(from).expect("玩家岛已停放").region;
-                if region.dim != dim {
+                if region.dim != dim || !transit.can_enter_portal(region, dim) {
                     return Landing::Done;
                 }
                 if let Some(vehicle) = vehicle {
@@ -368,12 +400,14 @@ impl World {
     fn land_player_through_portal(
         &mut self,
         from: RegionId,
-        id: PlayerId,
-        to: DimId,
+        transit: &PlayerTransit,
         target: mc_bamboo_core::BlockPos,
         entry_axis: mc_bamboo_core::Axis,
         relative: Vec3,
     ) -> Landing {
+        let spectator_use = transit.spectator_use;
+        let id = transit.player;
+        let to = transit.to;
         let Some(player) = self
             .islands
             .get(from)
@@ -395,13 +429,21 @@ impl World {
                 (bounds.max_x - bounds.min_x) as f32,
                 (bounds.max_y - bounds.min_y) as f32,
             ),
-            spectator: player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
+            spectator: spectator_use
+                || player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
         };
         let (yaw, pitch) = (player.yaw, player.pitch);
         match self.resolve_nether_portal(trip) {
             super::portal_landing::PortalExit::Wait => Landing::Wait,
-            super::portal_landing::PortalExit::Fail => Landing::Done,
+            super::portal_landing::PortalExit::Fail => {
+                let region = &mut self.islands.get_mut(from).expect("源岛已停放").region;
+                transit.missing_portal(region)
+            }
             super::portal_landing::PortalExit::Ready { pos, yaw: turn, .. } => {
+                let region = &mut self.islands.get_mut(from).expect("源岛已停放").region;
+                if !transit.can_enter_portal(region, to) {
+                    return Landing::Done;
+                }
                 let landing = self.move_player_to(from, id, to, pos, yaw + turn, pitch);
                 if matches!(landing, Landing::Done)
                     && let Some(island) = self.islands.island_of_player(id)
@@ -617,6 +659,7 @@ impl World {
                 id,
                 world_spawn.dim,
                 TransitTarget::Respawn { missing },
+                false,
             );
             return Landing::Done;
         }

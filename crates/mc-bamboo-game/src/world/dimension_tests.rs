@@ -778,7 +778,7 @@ fn the_transit_table_records_and_voids_requests() {
     let mut server = Harness::new(2);
     let client = server.join_and_settle("Kitten");
     let master = &mut server.world.master;
-    master.request_player_transit(client.id, DimId::Nether, TransitTarget::EndPlatform);
+    master.request_player_transit(client.id, DimId::Nether, TransitTarget::EndPlatform, false);
     master.request_player_transit(
         client.id,
         DimId::End,
@@ -787,6 +787,7 @@ fn the_transit_table_records_and_voids_requests() {
             yaw: 0.0,
             pitch: 0.0,
         },
+        false,
     );
     master.accept_departures([Departure {
         from: 0,

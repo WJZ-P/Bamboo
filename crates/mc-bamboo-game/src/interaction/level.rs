@@ -268,7 +268,9 @@ impl Level for RegionLevel<'_> {
         let area = Aabb::new(-23.5, -23.5, -23.5, 24.5, 24.5, 24.5).at(pos);
         let mut warden = false;
         self.entities
-            .for_each_of_types_in(area, &[entity_type::WARDEN], &mut |entity| warden |= !entity.removed);
+            .for_each_of_types_in(area, &[entity_type::WARDEN], &mut |entity| {
+                warden |= !entity.removed
+            });
         if warden {
             return None;
         }

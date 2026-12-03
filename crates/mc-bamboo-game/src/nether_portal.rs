@@ -95,7 +95,7 @@ pub(crate) fn departure_target(
 /// after the cooldown is set and the destination (with any portal it builds in the nether) is
 /// resolved; Bamboo resolves the destination on the destination island, so with the rule off
 /// nothing is sent and no portal is built ahead on the nether side (players cannot see it).
-fn allowed_to_enter(region: &Region, to: DimId) -> bool {
+pub(crate) fn allowed_to_enter(region: &Region, to: DimId) -> bool {
     to != DimId::Nether
         || region
             .global
@@ -181,7 +181,7 @@ pub(crate) fn tick_players(region: &mut Region) {
             Some(portal_travel::PortalKind::EndGateway) => {
                 crate::end_gateway::send_player_through(region, id, entry);
             }
-            _ => send_player_through(region, id, entry),
+            _ => send_player_through(region, id, entry, false),
         }
     }
 }
@@ -190,8 +190,13 @@ pub(crate) fn tick_players(region: &mut Region) {
 ///
 /// A player's timer fired: record a dimension-change request; the player
 /// stays on the source island until the master moves them at the tick tail.
-fn send_player_through(region: &mut Region, id: PlayerId, entry: BlockPos) {
-    if !allowed_to_enter(region, other_side(region.dim)) {
+pub(crate) fn send_player_through(
+    region: &mut Region,
+    id: PlayerId,
+    entry: BlockPos,
+    spectator_use: bool,
+) {
+    if !spectator_use && !allowed_to_enter(region, other_side(region.dim)) {
         return;
     }
     let Some(player) = region.players.get(&id) else {
@@ -206,7 +211,7 @@ fn send_player_through(region: &mut Region, id: PlayerId, entry: BlockPos) {
         (bounds.max_y - bounds.min_y) as f32,
     );
     let (to, target) = departure_target(region, position, entry, dimensions, true);
-    dimension_change::request(region, id, to, target);
+    dimension_change::request_portal(region, id, to, target, spectator_use);
 }
 
 #[cfg(test)]
@@ -241,20 +246,20 @@ mod tests {
     fn the_nether_rule_blocks_only_entering_the_nether() {
         let entry = BlockPos::new(0, 64, 0);
         let (mut region, id) = region_with_player(DimId::Overworld);
-        send_player_through(&mut region, id, entry);
+        send_player_through(&mut region, id, entry, false);
         assert_eq!(region.dimension_requests.len(), 1);
         assert_eq!(region.dimension_requests[0].to, DimId::Nether);
 
         let (mut region, id) = region_with_player(DimId::Overworld);
         let _ = std::sync::Arc::make_mut(&mut region.global.rules)
             .assign(gamerules::ALLOW_ENTERING_NETHER_USING_PORTALS, "false");
-        send_player_through(&mut region, id, entry);
+        send_player_through(&mut region, id, entry, false);
         assert!(region.dimension_requests.is_empty());
 
         let (mut region, id) = region_with_player(DimId::Nether);
         let _ = std::sync::Arc::make_mut(&mut region.global.rules)
             .assign(gamerules::ALLOW_ENTERING_NETHER_USING_PORTALS, "false");
-        send_player_through(&mut region, id, entry);
+        send_player_through(&mut region, id, entry, false);
         assert_eq!(region.dimension_requests.len(), 1);
         assert_eq!(region.dimension_requests[0].to, DimId::Overworld);
     }

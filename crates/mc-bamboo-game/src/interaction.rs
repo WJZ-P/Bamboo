@@ -18,7 +18,7 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_command::permission;
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
-use mc_bamboo_data::{BlockAncestor, SOUND_EVENTS, items, registries::attribute, sounds};
+use mc_bamboo_data::{SOUND_EVENTS, items, registries::attribute, sounds};
 use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
@@ -2056,20 +2056,44 @@ fn spectator_use_item_on(region: &mut Region, id: PlayerId, packet: &UseItemOn) 
         swing(region, id, packet.hand, InteractionResult::Consume);
         return;
     }
-    let portal = region
+    use mc_bamboo_blocks::portal_travel::PortalKind;
+    let kind = region
         .chunks
         .block(packet.pos)
-        .is_some_and(|state| BlockState(state).is_a(BlockAncestor::Portal));
-    if portal {
-        let content = Component::translate("spectator.cannot_teleport", []).color(Color::Red);
-        // 官方 `sendOverlayMessage` → `sendSystemMessage(message, true)`，overlay 恒发。
-        //
-        // Official `sendOverlayMessage` → `sendSystemMessage(message, true)`; overlay always arrives.
-        crate::chat::send_system_message(region, id, &content, true);
-        swing(region, id, packet.hand, InteractionResult::Consume);
-        return;
+        .and_then(|state| PortalKind::of(BlockState(state)));
+    match kind {
+        Some(PortalKind::Nether) => {
+            crate::nether_portal::send_player_through(region, id, packet.pos, true)
+        }
+        Some(PortalKind::End) => {
+            let (to, target) = crate::end_portal::destination(region);
+            crate::dimension_change::request_portal(region, id, to, target, true);
+        }
+        Some(PortalKind::EndGateway) => {
+            if crate::end_gateway::can_resolve(region, packet.pos) {
+                crate::dimension_change::request_portal(
+                    region,
+                    id,
+                    region.dim,
+                    crate::dimension_change::TransitTarget::EndGateway { entry: packet.pos },
+                    true,
+                );
+            } else {
+                spectator_portal_failed(region, id);
+            }
+        }
+        None => {
+            swing(region, id, packet.hand, InteractionResult::Pass);
+            return;
+        }
     }
-    swing(region, id, packet.hand, InteractionResult::Pass);
+    swing(region, id, packet.hand, InteractionResult::Consume);
+}
+
+/// 旁观者点到没有出口的传送门。 / A spectator used a portal without a destination.
+pub(crate) fn spectator_portal_failed(region: &mut Region, id: PlayerId) {
+    let content = Component::translate("spectator.cannot_teleport", []).color(Color::Red);
+    crate::chat::send_system_message(region, id, &content, true);
 }
 
 /// `BlockHitResult`。点击点和官方解码时一样，是整数坐标加上 `f32` 的偏移。
