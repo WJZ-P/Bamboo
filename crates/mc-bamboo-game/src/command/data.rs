@@ -79,7 +79,7 @@ pub(crate) fn targets_storage(parsed: &ParsedCommand) -> bool {
     matches!(target_kind(&literal_words(parsed)), Some(Kind::Storage))
 }
 
-fn literal_words(parsed: &ParsedCommand) -> Vec<String> {
+pub(super) fn literal_words(parsed: &ParsedCommand) -> Vec<String> {
     let graph = &commands().graph;
     parsed
         .nodes

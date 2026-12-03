@@ -335,6 +335,10 @@ fn find_with_source(
     // Official `limitToType`: `@a` / `@p` / `@r` / `type=player` / `level=` narrow
     // candidates to players; another `type=` narrows to that entity type and still
     // needs the non-player entities.
+    let here = source
+        .dim
+        .and_then(|dim| world.shares().find(|region| region.dim == dim))
+        .unwrap_or(world.here());
     let players_only = !selector.includes_entities;
     let limit = result_limit(selector);
     let mut found = Vec::new();
@@ -352,8 +356,7 @@ fn find_with_source(
         // `arbitrary`) returns at once.
         if !skip_players {
             let mut players: Vec<(PlayerId, &Region)> = if selector.world_limited {
-                let here = world.here();
-                let dim = world.here_dim();
+                let dim = here.dim;
                 here.players
                     .keys()
                     .filter(|&&id| world.player_dim(id) == dim)
@@ -393,7 +396,6 @@ fn find_with_source(
     // `addEntities` stops adding once `size >= limit`. Within a dimension vanilla walks
     // ascending entity ids; Bamboo's player ids start at 1 and non-player ids at
     // `FIRST_ENTITY_ID`, so players come first.
-    let here = world.here();
     let here_only = selector.world_limited
         || super::command_world::broken(super::command_world::DimBreak::SelectorHereOnly);
     let shares: Vec<&Region> = if here_only {
@@ -410,7 +412,7 @@ fn find_with_source(
                 // 限定世界时借进来的别的维度的玩家不算（见 `Dims::player_dim`）。
                 // When world-limited, players lent in from another dimension do not count
                 // (see `Dims::player_dim`).
-                if selector.world_limited && world.player_dim(*player) != world.here_dim() {
+                if selector.world_limited && world.player_dim(*player) != here.dim {
                     continue;
                 }
                 let target = Target::Player(*player);
@@ -515,14 +517,7 @@ fn player_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
 fn entity_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
     let bytes = uuid.as_bytes();
     region.entities.iter_public().find_map(|public| {
-        let archive = match &public.kind {
-            // 生物的存档 `UUID` 和网络层的 UUID 是同一份。
-            // A mob's archive `UUID` is the same as its network UUID.
-            mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.uuid,
-            // 其它实体的网络 UUID 由实体表按 ID 派生。
-            // Other entities derive their network UUID from the entity id.
-            _ => mc_bamboo_blocks::archive::entity_uuid(public.uid).to_be_bytes(),
-        };
+        let archive = mc_bamboo_blocks::archive::entity::public_uuid(public);
         (&archive == bytes).then_some(Target::World(public.uid))
     })
 }
@@ -550,6 +545,36 @@ fn matches(
     let Some(facts) = Facts::of(player, public, row) else {
         return false;
     };
+    matches_facts(facts, selector, origin, volume, board)
+}
+
+/// 实体刚读入、还没入表时，带条件的 @s 也要用同一套筛选。
+///
+/// Filter a detached command source with the same predicates as a live entity.
+pub(super) fn matches_self(
+    row: &mc_bamboo_blocks::entity::EntityRow,
+    selector: &EntitySelector,
+    board: &crate::scoreboard::Scoreboard,
+) -> bool {
+    let origin = selector.position(row.public.position);
+    Facts::of(None, Some(&row.public), Some(row)).is_some_and(|facts| {
+        matches_facts(
+            facts,
+            selector,
+            origin,
+            volume_box(origin, selector),
+            Some(board),
+        )
+    })
+}
+
+fn matches_facts(
+    facts: Facts<'_>,
+    selector: &EntitySelector,
+    origin: Vec3,
+    volume: Option<Aabb>,
+    board: Option<&crate::scoreboard::Scoreboard>,
+) -> bool {
     for (name, inverted) in &selector.name_filters {
         if (facts.plain_name.as_str() == name.as_str()) == *inverted {
             return false;
@@ -571,12 +596,11 @@ fn matches(
         }
     }
     for (team, inverted) in &selector.team_filters {
-        let in_team = match player {
-            Some(player) => board
-                .and_then(|board| board.team_of(&player.name))
-                .is_some_and(|name| name == team),
-            None => false,
-        };
+        let holder = facts.entity.map(crate::scoreboard::entity_holder);
+        let in_team = board
+            .and_then(|board| board.team_of(holder.as_deref().unwrap_or(facts.score_name)))
+            .unwrap_or("")
+            == team;
         if in_team == *inverted {
             return false;
         }
@@ -602,7 +626,7 @@ fn matches(
     if selector
         .level
         .as_ref()
-        .is_some_and(|bounds| player.is_none() || !bounds.contains(0))
+        .is_some_and(|bounds| facts.entity.is_some() || !bounds.contains(0))
     {
         return false;
     }
@@ -692,6 +716,7 @@ impl<'a> Facts<'a> {
             (None, Some(public), row) => {
                 let (pitch, yaw) = match &public.kind {
                     mc_bamboo_blocks::entity::KindPublic::Mob(mob) => (mob.x_rot, public.yaw),
+                    mc_bamboo_blocks::entity::KindPublic::Decor(data) => (data.x_rot, public.yaw),
                     _ => (0.0, public.yaw),
                 };
                 // `Entity.entityTags()` 存在存档那一半；公开那一半没有带出来。
@@ -727,9 +752,14 @@ fn plain_name_of(
     public: &EntityPublic,
     row: Option<&mc_bamboo_blocks::entity::EntityRow>,
 ) -> String {
-    if let Some(mc_bamboo_blocks::entity::KindState::Mob(mob)) = row.map(|row| &row.state.kind)
-        && let Some(tag) = &mob.custom_name
-    {
+    let name = match &public.kind {
+        mc_bamboo_blocks::entity::KindPublic::Decor(data) => data.base.custom_name.as_ref(),
+        _ => row.and_then(|row| match &row.state.kind {
+            mc_bamboo_blocks::entity::KindState::Mob(mob) => mob.custom_name.as_ref(),
+            _ => None,
+        }),
+    };
+    if let Some(tag) = name {
         return match tag {
             mc_bamboo_nbt::Tag::String(text) => text.clone(),
             mc_bamboo_nbt::Tag::Compound(entries) => entries

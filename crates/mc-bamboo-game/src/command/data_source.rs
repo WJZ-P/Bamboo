@@ -175,11 +175,7 @@ pub(crate) fn write_in(
     source: &Source,
     tag: &Tag,
 ) -> Result<(), &'static str> {
-    let region = match source.entity {
-        Some(entity) if source.kind == Kind::Entity => world.holder_mut(entity),
-        _ => world.here_mut(),
-    };
-    write(global, region, source, tag)
+    write(global, world, source, tag)
 }
 
 /// 读写这个来源的那一份：实体看拿着它的，方块看当前维度。
@@ -249,7 +245,7 @@ fn read_with(
 /// 官方 `DataAccessor.setData()`：把整条复合标签写回去。
 pub(crate) fn write(
     global: &mut Global,
-    region: &mut Region,
+    world: &mut impl crate::command::command_world::Dims,
     source: &Source,
     tag: &Tag,
 ) -> Result<(), &'static str> {
@@ -267,11 +263,34 @@ pub(crate) fn write(
             // 官方 `EntityDataAccessor.setData` 对玩家抛 `commands.data.entity.invalid`。
             Target::Player(_) => Err("commands.data.entity.invalid"),
             Target::World(uid) => {
+                let target = Target::World(uid);
+                let region = world.holder(target);
                 let row = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
                 let tag = keep_identity(tag, &row);
-                let rebuilt = read_entity(&tag, uid)
+                let previous = super::text::display::text(&row);
+                let mut rebuilt = read_entity(&tag, uid)
                     .map_err(|_| "command.failed")?
-                    .unwrap_or(row);
+                    .unwrap_or_else(|| row.clone());
+                if let Some(previous) = previous {
+                    let input = mc_bamboo_blocks::archive::field(&tag, "text");
+                    if input
+                        .and_then(mc_bamboo_protocol::components::text::checked_component)
+                        .is_none()
+                    {
+                        super::text::display::swap_text(&mut rebuilt, previous.clone());
+                    } else if super::text::display::text(&rebuilt)
+                        .is_some_and(super::text::display::dynamic)
+                    {
+                        super::text::display::resolve(
+                            world,
+                            &mut rebuilt,
+                            previous.clone(),
+                            region.dim,
+                            |pos| block_entity_tag(region, pos).ok(),
+                        );
+                    }
+                }
+                let region = world.holder_mut(target);
                 let mut rebuilt = rebuilt.into_entity();
                 rebuilt.id = uid;
                 region.entities.with_mut(uid, |live| {
@@ -310,7 +329,7 @@ pub(crate) fn write(
         },
         Kind::Block => {
             let pos = source.block.ok_or("command.failed")?;
-            block_entity_cell::set_data(region, pos, tag).map_err(cell_error)
+            block_entity_cell::set_data(world.here_mut(), pos, tag).map_err(cell_error)
         }
     }
 }

@@ -242,6 +242,55 @@ mod tests {
         assert!(region.entity_tracking.seen_by(marker).is_empty());
     }
 
+    #[test]
+    fn dynamic_display_text_uses_its_saved_position_and_preserves_the_previous_text_on_error() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        for line in [
+            r#"summon marker 2 -60 2 {CustomName:"Near"}"#,
+            r#"summon marker 12 -60 2 {CustomName:"Far"}"#,
+            "scoreboard objectives add count dummy",
+            "scoreboard players set 00000000-0000-0000-0000-000000000031 count 37",
+            r#"data merge storage test:display {line:"Stored"}"#,
+            "setblock 3 -60 2 chest",
+        ] {
+            on_command(&mut global, &mut region, id, line, None);
+        }
+        global.publish(&mut region);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            r#"summon text_display 12 -60 2 {Pos:[2d,-60d,2d],UUID:[I;0,0,0,49],CustomName:"Label",text:{text:"",extra:[{selector:"@e[type=marker,sort=nearest,limit=1]"},{score:{name:"*",objective:"count"}},{nbt:"CustomName",entity:"@s",interpret:1b},{nbt:"line",storage:"test:display",interpret:1b},{nbt:"id",block:"~1 ~ ~",interpret:1b}]}}"#,
+            None,
+        );
+        let uid = region
+            .entities
+            .iter_public()
+            .find(|p| p.kind.entity_type() == entity_type::TEXT_DISPLAY)
+            .unwrap()
+            .uid;
+        let saved = |region: &crate::region::Region| {
+            let row = region.entities.get(uid).unwrap().split();
+            assert_eq!(row.public.position, Vec3::new(12.5, -60.0, 2.5));
+            crate::command::text::display::text(&row).unwrap().clone()
+        };
+        let resolved = saved(&region);
+        let encoded = resolved.to_snbt();
+        for expected in ["Near", "37", "Label", "Stored", "minecraft:chest"] {
+            assert!(encoded.contains(expected), "{expected}: {encoded}");
+        }
+        assert!(!encoded.contains("Far"));
+        assert!(!crate::command::text::display::dynamic(&resolved));
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            r#"data modify entity @e[type=text_display,limit=1] text set value {score:{name:"@e[type=marker]",objective:"count"}}"#,
+            None,
+        );
+        assert_eq!(saved(&region), resolved);
+    }
+
     /// 左键 / 右键交互实体记下玩家和时刻，`execute on attacker|target` 找得到这名玩家。
     ///
     /// Clicking an interaction records the player and the time, and

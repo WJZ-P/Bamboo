@@ -42,7 +42,14 @@ pub fn entity_uuid(id: i32) -> u128 {
 /// The UUID in a row's public data: `read_mob` loads the saved `UUID` into
 /// `MobPublic.uuid`, which `RootVehicle/Attach` matches on rejoin.
 pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
-    match &row.public.kind {
+    public_uuid(&row.public)
+}
+
+/// 实体在存档和记分板上使用的 UUID。
+///
+/// The UUID used by entity saves and score holders.
+pub fn public_uuid(public: &crate::entity::EntityPublic) -> [u8; 16] {
+    match &public.kind {
         crate::entity::KindPublic::Mob(mob) => mob.uuid,
         crate::entity::KindPublic::Arrow(arrow) => arrow.uuid,
         crate::entity::KindPublic::LlamaSpit(spit) => spit.uuid,
@@ -59,7 +66,7 @@ pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
         crate::entity::KindPublic::EyeOfEnder(eye) => eye.uuid,
         crate::entity::KindPublic::Decor(decor) => decor.base.uuid,
         crate::entity::KindPublic::Cushion(cushion) => cushion.base.uuid,
-        _ => entity_uuid(row.public.uid).to_be_bytes(),
+        _ => entity_uuid(public.uid).to_be_bytes(),
     }
 }
 
