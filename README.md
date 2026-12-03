@@ -2929,9 +2929,7 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
   `trap_gear` 逐位对拍四名骑士的 `finalizeSpawn` 装备与 `MOB_SPAWN_EQUIPMENT` 附魔，
   `trap_near` / `trap_far` 比 `isTrap` / `isTame`、生成实体数和随机源。
   三匹新马的跳跃力随机化走 `randomize_skeleton`，同样写进属性表。
-- 服务端不发 `LIGHTNING_STRIKE` 游戏事件，也不播官方天气层的雷声 / 撞击声
-  （那两声是客户端 `playLocalSound`；天气层另有 `globalLevelEvent`），
-  雷击的进度触发器（`LIGHTNING_STRIKE` / `CHANNELED_LIGHTNING`）未接。
+- 雷声和撞击声由客户端播放。服务端尚未发出雷击振动游戏事件；`lightning_strike` 进度在闪电消失时检查，引雷三叉戟命中后的 `channeled_lightning` 会检查被击中的实体。
 - 僵尸马的自然刷怪照官方 `SpawnPlacements` 走 `Monster::checkMonsterSpawnRules`（要够黑），
   类别是 `MobCategory.MONSTER`（算怪物上限）；`mob-oracle --only natural_spawn` 的
   `zombie_horse_day` 场景确认平原白天不刷。**夜里刷出的僵尸马没有骑手**：官方
