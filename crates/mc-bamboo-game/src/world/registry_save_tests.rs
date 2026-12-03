@@ -133,9 +133,11 @@ fn reopen(missing: bool, parallel: bool, load_prefix: bool) {
             file.seek(SeekFrom::Start(4096)).unwrap();
             file.read_exact(&mut times).unwrap();
             if times
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .take(1023)
-                .all(|time| time != [0, 0, 0, 0])
+                .all(|time| *time != [0, 0, 0, 0])
                 && !server.world.master.host.is_placeholder()
                 && server.world.master.host.parked_count() == 0
                 && server.world.master.host.save_queue.is_empty()

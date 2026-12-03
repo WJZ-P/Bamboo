@@ -1415,6 +1415,30 @@ mod tests {
     /// 官方 `SerializableChunkData.write()` 生成的 NBT 能被读回来。
     /// 这个文件由 `tools/mc-bamboo-vanilla` 的 storage oracle 生成，不启动服务端。
     #[test]
+    fn disk_palette_distinguishes_missing_definitions_from_corruption() {
+        for (decode, registry) in [
+            (
+                super::parse_state_palette_entry as fn(&Tag) -> Result<u32, ChunkNbtError>,
+                "minecraft:block",
+            ),
+            (super::parse_biome_palette_entry, "minecraft:worldgen/biome"),
+        ] {
+            assert!(matches!(
+                decode(&Tag::String("probe:lost".into())),
+                Err(ChunkNbtError::MissingKey { registry: actual, key }) if actual == registry && key == "probe:lost"
+            ));
+            assert!(matches!(
+                decode(&Tag::Int(7)),
+                Err(ChunkNbtError::Malformed(_))
+            ));
+            assert!(matches!(
+                decode(&Tag::String("bad NAME".into())),
+                Err(ChunkNbtError::Malformed(_))
+            ));
+        }
+    }
+
+    #[test]
     fn official_chunk_is_readable_when_present() {
         let Ok(bytes) = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
