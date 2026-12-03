@@ -446,6 +446,39 @@ fn shearing_wolf_armor_awards_shear_brilliance() {
     ));
 }
 
+#[test]
+fn repairing_wolf_armor_awards_only_after_the_last_point_of_damage_is_repaired() {
+    use mc_bamboo_blocks::entity::mob::tame::FLAG_TAME;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+    let (mut server, client) = settled();
+    let pos = Vec3::new(11.5, -59.0, 8.5);
+    let uid = server
+        .region()
+        .entities
+        .spawn(Entity::by_mob_type(MobType::Wolf, pos));
+    server.region().entities.with_mut(uid, |entity| {
+        entity.with_mob(|_, mob| {
+            mob.tame.owner = Some(*client.uuid.as_bytes());
+            mob.tame.flags |= FLAG_TAME;
+            mob.tame.ordered_to_sit = true;
+            mob.tame.set_in_sitting_pose(true);
+            let mut armor = ItemStack::new(items::WOLF_ARMOR, 1);
+            mc_bamboo_blocks::durability::set_damage_value(&mut armor, 9);
+            mob.equipment.set(EquipmentSlot::Body, armor);
+        });
+    });
+    for expected in [false, true] {
+        hold(&server, &client, items::ARMADILLO_SCUTE);
+        server.tick();
+        interact(&mut server, &client, uid, pos);
+        assert_eq!(
+            done(&server, &client, "minecraft:husbandry/repair_wolf_armor"),
+            expected
+        );
+    }
+}
+
 /// 不带精准采集挖掉蜂巢：`emptyAllLivingFromHive` 按紧急情况把 3 只蜂都放出来（方块实体
 /// 已经从世界里拆下，放蜂用的是拆下来的那份），`BEE_NEST_DESTROYED` 报 0 只，判据不过。
 ///

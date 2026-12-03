@@ -241,10 +241,7 @@ pub(crate) fn record_block_event(
                 "lightning": {
                     "type": "minecraft:lightning_bolt",
                     "dimension": region.facts.key,
-                    "distance": distance_between(
-                        Some(&serde_json::json!([origin.x, origin.y, origin.z])),
-                        Some(&serde_json::json!([bolt.x, bolt.y, bolt.z])),
-                    ),
+                    "distance": entity_distance(origin, *bolt),
                     "lightning": {"blocks_set_on_fire": blocks_set_on_fire},
                 },
                 "bystanders": bystanders
@@ -1288,7 +1285,17 @@ fn loot_stack_of(value: &Value) -> Option<mc_bamboo_loot::LootStack> {
 ///
 /// A game stack in the `ItemStack.CODEC` shape, for [`item_stack_matches`].
 pub(crate) fn item_stack_json(stack: &ItemStack) -> Value {
-    let components = crate::loot_stacks::component_json(&stack.patch());
+    use mc_bamboo_protocol::components::PatchEntry;
+    let patch = stack.patch();
+    let mut components = crate::loot_stacks::component_json(&patch);
+    for (kind, entry) in patch.entries() {
+        if matches!(entry, PatchEntry::Removed)
+            && let Some(name) =
+                mc_bamboo_data::registries::data_component_type::NAMES.get(*kind as usize)
+        {
+            components.insert(format!("!{name}"), serde_json::json!({}));
+        }
+    }
     serde_json::json!({
         "id": item_name(stack.item),
         "count": stack.count,
@@ -1621,16 +1628,30 @@ fn entity_predicate_value(predicate: &Value, actual: &Value) -> Option<bool> {
 /// horizontal and 3D squared lengths are summed in `float`.
 fn distance_between(start: Option<&Value>, end: Option<&Value>) -> Option<Value> {
     let coord = |value: Option<&Value>, index: usize| value?.get(index)?.as_f64();
-    let dx = (coord(start, 0)? - coord(end, 0)?) as f32;
-    let dy = (coord(start, 1)? - coord(end, 1)?) as f32;
-    let dz = (coord(start, 2)? - coord(end, 2)?) as f32;
-    Some(serde_json::json!({
+    let position = |v| {
+        Some(mc_bamboo_core::Vec3::new(
+            coord(v, 0)?,
+            coord(v, 1)?,
+            coord(v, 2)?,
+        ))
+    };
+    Some(entity_distance(position(start)?, position(end)?))
+}
+
+/// 两个实体脚底间的距离，按官方的单精度差值计算。
+///
+/// Distances between entity positions, using the official single-precision deltas.
+pub(crate) fn entity_distance(start: mc_bamboo_core::Vec3, end: mc_bamboo_core::Vec3) -> Value {
+    let dx = (start.x - end.x) as f32;
+    let dy = (start.y - end.y) as f32;
+    let dz = (start.z - end.z) as f32;
+    serde_json::json!({
         "x": f64::from(dx.abs()),
         "y": f64::from(dy.abs()),
         "z": f64::from(dz.abs()),
         "horizontal_sqr": f64::from(dx * dx + dz * dz),
         "absolute_sqr": f64::from(dx * dx + dy * dy + dz * dz),
-    }))
+    })
 }
 
 /// 进度谓词看到的一名玩家：所在维度、载具（`null` 是没骑东西）、四个盔甲槽和两只手。
@@ -1711,7 +1732,8 @@ pub(crate) fn entity_descriptor_in(
         let equipment: serde_json::Map<String, Value> = mob
             .equipment
             .iter()
-            .map(|(slot, stack)| (slot_name(*slot).to_owned(), item_name(stack.item).into()))
+            .filter(|(_, stack)| !stack.is_empty())
+            .map(|(slot, stack)| (slot_name(*slot).to_owned(), item_stack_json(stack)))
             .collect();
         out["flags"] = serde_json::json!({"is_baby": mob.baby});
         out["equipment"] = Value::Object(equipment);
@@ -2120,6 +2142,21 @@ mod tests {
         }
         assert!(CONNECTED_TRIGGERS.contains(&"minecraft:used_totem"));
         assert!(CONNECTED_TRIGGERS.contains(&"minecraft:target_hit"));
+    }
+
+    #[test]
+    fn horizontal_entity_distance_rounds_before_squaring() {
+        use mc_bamboo_core::Vec3;
+        for (x, matches) in [(29.9999999, true), (29.99999, false)] {
+            let distance = entity_distance(Vec3::default(), Vec3::new(x, 80.0, 0.0));
+            assert_eq!(
+                distance_matches(
+                    &serde_json::json!({"horizontal": {"min": 30}}),
+                    Some(&distance)
+                ),
+                matches
+            );
+        }
     }
 
     /// `adventure/bullseye`：信号 15，弹射物离玩家水平距离至少 30。

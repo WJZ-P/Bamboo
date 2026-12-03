@@ -197,8 +197,7 @@
   `thrown_item_picked_up_by_entity`、`player_generates_container_loot` 的入口不全（见表）。条件字段没建模时一律判为不匹配，不白送判据。
 - **事件描述里的实体谓词**（`matches` 判 `player` 以外的实体条件）：建模了
   `minecraft:entity_type`（名字、`#标签`、列表）、`distance`、`vehicle`、`location` 的维度、
-  `flags`、`equipment`（玩家和生物描述只带物品名，只能判只写 `items` 的物品谓词；被杀生物的
-  头盔槽带整堆物品，组件也能判）、`components` 里猫 / 狼 / 青蛙的品种、
+  `flags`、`equipment`（生物描述带各槽物品堆，能判狼铠的耐久；玩家描述带物品名；击杀事件带死者头盔与击杀时的距离）、`components` 里猫 / 狼 / 青蛙的品种、
   `type_specific/lightning` 的 `blocks_set_on_fire`。没建模的：`lightning_strike` 的
   `entity_struck`（官方判据不用）。
 - **伤害谓词**：`DamagePredicate` / `DamageSourcePredicate` 按 26.3 字节码建模（`dealt` /

@@ -4861,6 +4861,7 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
             victim: mob.mob_type.entity_type(),
             victim_uuid: mob.uuid,
             killing_blow: killing_blow(source),
+            victim_position: me.position,
             victim_head: (!head.is_empty()).then(|| head.clone()),
         },
         me,

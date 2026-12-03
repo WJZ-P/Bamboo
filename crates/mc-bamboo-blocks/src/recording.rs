@@ -1043,12 +1043,16 @@ fn hash_effect(effect: &Effect) -> u64 {
             blow,
             victim,
             victim_uuid,
+            victim_position,
             ..
         } => {
             credit.hash(&mut hasher);
             blow.hash(&mut hasher);
             victim.hash(&mut hasher);
             victim_uuid.hash(&mut hasher);
+            victim_position.x.to_bits().hash(&mut hasher);
+            victim_position.y.to_bits().hash(&mut hasher);
+            victim_position.z.to_bits().hash(&mut hasher);
         }
         Effect::RaidSetLeader { id, wave, leader } => {
             id.hash(&mut hasher);

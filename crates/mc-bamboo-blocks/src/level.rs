@@ -3630,6 +3630,7 @@ pub enum Effect {
         ///
         /// The victim's entity type registry id.
         victim: i32,
+        victim_position: mc_bamboo_core::Vec3,
         victim_uuid: [u8; 16],
         /// 致命一击，`PLAYER_KILLED_ENTITY` 的 `killing_blow` 谓词读它。
         ///

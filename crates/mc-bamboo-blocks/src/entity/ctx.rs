@@ -1843,6 +1843,7 @@ pub enum Command {
         victim: i32,
         victim_uuid: [u8; 16],
         killing_blow: crate::KillingBlow,
+        victim_position: Vec3,
         victim_head: Option<ItemStack>,
     },
     /// `Raider.die`：把英雄与离队信息交给游戏层。
@@ -3022,8 +3023,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             victim_uuid,
             killing_blow,
             victim_head,
+            victim_position,
         } => {
             world.push_effect(crate::Effect::KillScore {
+                victim_position,
                 credit,
                 blow,
                 victim,
