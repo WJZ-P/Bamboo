@@ -28,6 +28,7 @@ pub(crate) const BLOCK_SOURCE: PlayerId = PlayerId(i32::MIN + 1);
 /// 谁在执行：决定 `getDisplayName` 怎么取。
 ///
 /// Who is running: decides how `getDisplayName` is found.
+#[derive(Clone)]
 pub(crate) enum Owner {
     /// 命令方块矿车：按实体现取名字。
     ///
@@ -108,6 +109,17 @@ pub(crate) fn tracks_output(id: PlayerId) -> Option<bool> {
             .as_ref()
             .filter(|output| output.id == id)
             .map(|output| output.track_output)
+    })
+}
+
+/// 延迟完成的命令仍将输出交给发起它的方块或矿车。
+/// Keep the output receiver of a block or cart command that will finish later.
+pub(crate) fn output_receiver(id: PlayerId) -> Option<(Owner, bool)> {
+    OUTPUT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|output| output.id == id)
+            .map(|output| (output.owner.clone(), output.track_output))
     })
 }
 

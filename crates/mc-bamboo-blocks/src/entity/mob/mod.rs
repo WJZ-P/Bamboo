@@ -89,6 +89,7 @@ pub mod pathfinding;
 pub mod patrol;
 pub mod phantom;
 pub mod phantom_spawner;
+pub mod pickup;
 pub mod pig;
 pub mod piglin;
 pub mod piglin_ai;
@@ -127,6 +128,7 @@ pub mod trader_llama;
 pub mod trial_effects;
 pub mod turtle;
 pub mod vex;
+pub mod village_spawners;
 pub mod villager;
 pub mod villager_ai;
 pub mod vindicator;
@@ -4756,7 +4758,7 @@ impl Mob {
             // 盔甲架不是 `Mob`，`noAi` 恒为真。
             // The armour stand is not a `Mob`, so `noAi` is always true.
             no_ai: mob_type == MobType::ArmorStand,
-            can_pick_up_loot: false,
+            can_pick_up_loot: mob_type == MobType::Dolphin,
             home: None,
             loot_table_seed: 0,
             target: None,

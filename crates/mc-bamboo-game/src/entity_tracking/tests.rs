@@ -147,6 +147,27 @@ fn item_particles_carry_the_item_stack_template() {
 }
 
 #[test]
+fn broadcast_percentage_changes_pairing_inside_a_tracked_chunk() {
+    let mut pair = Pair::new(4, &[(1, 0.5, 0.5, 4)]);
+    pair.settle_chunks();
+    let uid = pair.spawn(1, 24.5, 0.5);
+    for (percentage, visible) in [(10, false), (15, true), (100, true)] {
+        for region in [&mut pair.old, &mut pair.new] {
+            region.global.properties.entity_broadcast_range_percentage = percentage;
+        }
+        let (_, seen) = pair.step();
+        assert_eq!(
+            seen.iter()
+                .find(|(id, _)| *id == uid)
+                .unwrap()
+                .1
+                .contains(&PlayerId(1)),
+            visible
+        );
+    }
+}
+
+#[test]
 fn tracking_ranges_come_from_the_entity_type() {
     assert_eq!(entity_tracking_range(entity_type::FALLING_BLOCK), 160);
     assert_eq!(entity_tracking_range(entity_type::TNT), 160);
@@ -199,6 +220,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
     let (kind, state) = match kind % 3 {
         0 => (
             KindPublic::Item {
+                in_water: false,
                 stack: ItemStack::new(1, 1 + (kind % 5) as i32),
                 pickup_delay: 0,
                 age: 0,
@@ -209,6 +231,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
                 bob_offs: 0.0,
                 roll_velocity: false,
                 invulnerable_time: 0,
+                thrower: None,
             }),
         ),
         1 => (

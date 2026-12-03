@@ -45,6 +45,10 @@ fn sync_reference_with_port(port: &mut crate::global_port::GlobalPort<'_>, regio
                 snapshot,
                 tracked,
                 view_distance,
+                region
+                    .global
+                    .properties
+                    .scaled_tracking_range(passenger_tracking_range(snapshot, &region.entities)),
                 &index,
             );
             if let KindData::ItemFrame(frame) = &snapshot.data
@@ -111,11 +115,12 @@ pub(super) fn update_pairings_full_scan(
     snapshot: &Snapshot<'_>,
     tracked: &mut TrackedEntity,
     view_distance: i32,
+    entity_range: i32,
     index: &PassengerIndex,
 ) {
     let mut visible: Vec<PlayerId> = Vec::new();
     for player in players.values() {
-        if is_visible(player, snapshot, view_distance) {
+        if is_visible(player, snapshot, view_distance, entity_range) {
             visible.push(player.id);
         }
     }

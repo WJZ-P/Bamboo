@@ -135,7 +135,7 @@ pub fn uses_legacy_keys(tag: &Tag) -> bool {
 /// 一个状态的全部属性取值，按官方 `StateDefinition` 的顺序。
 ///
 /// Every property value of a state, in `StateDefinition` order.
-fn property_values(
+pub fn property_values(
     block: &'static Block,
     state: u32,
 ) -> impl Iterator<Item = (&'static str, &'static str)> {

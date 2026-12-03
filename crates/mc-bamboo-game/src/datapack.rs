@@ -90,6 +90,8 @@ pub(crate) const DEFAULT_FUNCTION_PERMISSION: u8 = mc_bamboo_command::permission
 ///
 /// What a background load hands back.
 struct Loaded {
+    templates: crate::structure_template::Index,
+    scan_sequence: u64,
     repository: Repository,
     selected: Vec<String>,
     data: DataGeneration,
@@ -108,6 +110,7 @@ struct Pending {
 ///
 /// The mutable data pack state. It lives in `Global` and only the master touches it.
 pub(crate) struct PackState {
+    pub(crate) templates: Arc<crate::structure_template::Templates>,
     pub repository: Repository,
     pub data: Arc<DataGeneration>,
     /// 官方 `ServerFunctionManager.postReload`：换代后第一刻要跑 `#minecraft:load`。
@@ -167,6 +170,7 @@ impl Default for PackState {
         let mut repository = Repository::new(None);
         repository.configure(&PackConfig::default());
         Self {
+            templates: Arc::default(),
             repository,
             data: Arc::new(DataGeneration::default()),
             post_reload: true,
@@ -185,7 +189,13 @@ impl Default for PackState {
 /// 把 `selected` 里的包加载成一代数据。纯函数，可以在任何线程跑。
 ///
 /// Load the packs in `selected` into one generation. Pure, so it runs on any thread.
-fn load(repository: &Repository, selected: &[String], permission: u8, id: u64) -> DataGeneration {
+fn load(
+    repository: &Repository,
+    selected: &[String],
+    permission: u8,
+    id: u64,
+    generated: Option<&std::path::Path>,
+) -> (DataGeneration, crate::structure_template::Index) {
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
     let resources = ResourceManager::new(packs);
     let tags = tag_overrides::build(&resources);
@@ -196,12 +206,15 @@ fn load(repository: &Repository, selected: &[String], permission: u8, id: u64) -
     let functions = mc_bamboo_data::tag_set::with_pending_tags(tags.as_ref(), || {
         FunctionLibrary::load(&resources, permission)
     });
-    DataGeneration {
-        id,
-        functions,
-        tags,
-        tables,
-    }
+    (
+        DataGeneration {
+            id,
+            functions,
+            tags,
+            tables,
+        },
+        crate::structure_template::Index::scan(generated, &resources),
+    )
 }
 
 /// 让一代数据的战利品表 / 谓词 / 物品修饰器覆盖层生效；和这个 `PackState` 上一次装的相同时
@@ -253,9 +266,13 @@ impl PackState {
     /// starts). `folder` is the world's `datapacks` directory and `config` the enabled
     /// list from `level.dat`.
     pub(crate) fn open(folder: Option<PathBuf>, config: &PackConfig, permission: u8) -> Self {
+        let generated = folder
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|p| p.join("generated"));
         let mut repository = Repository::new(folder);
         let selected = repository.configure(config).enabled;
-        let data = load(&repository, &selected, permission, 1);
+        let (data, templates) = load(&repository, &selected, permission, 1, generated.as_deref());
         info!(
             packs = %repository.display_selected(),
             functions = data.functions.function_count(),
@@ -271,6 +288,9 @@ impl PackState {
         apply_tables(&mut tables, &data.tables);
         Self {
             repository,
+            templates: Arc::new(crate::structure_template::Templates::new(
+                generated, templates,
+            )),
             data: Arc::new(data),
             post_reload: true,
             function_permission: permission,
@@ -327,13 +347,18 @@ impl PackState {
         repository.set_selected(&self.selection());
         let permission = self.function_permission;
         let id = self.data.id + 1;
+        let generated = self.templates.generated().map(std::path::Path::to_owned);
+        let scan_sequence = self.templates.sequence();
         let work = move || {
             let selected = match selection {
                 Selection::Explicit(selected) => selected,
                 Selection::Discover { disabled } => repository.discover_new(&disabled),
             };
-            let data = load(&repository, &selected, permission, id);
+            let (data, templates) =
+                load(&repository, &selected, permission, id, generated.as_deref());
             let _ = sender.send(Loaded {
+                templates,
+                scan_sequence,
                 repository,
                 selected,
                 data,
@@ -376,6 +401,8 @@ impl PackState {
             }
             Ok(loaded) => {
                 self.pending = None;
+                self.templates
+                    .reload(loaded.templates, loaded.scan_sequence);
                 self.repository = loaded.repository;
                 self.repository.set_selected(&loaded.selected);
                 if self.queued.is_none() {

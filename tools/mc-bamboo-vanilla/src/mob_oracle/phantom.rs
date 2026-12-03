@@ -213,6 +213,11 @@ pub(super) struct PhantomCase {
     has_player: bool,
     player_id: i32,
     player_pos: [f64; 3],
+    /// `phantom_cat`：玩家旁边一只不动（NoAI）的猫的位置。
+    ///
+    /// `phantom_cat`: where a motionless (NoAI) cat sits beside the player.
+    #[serde(default)]
+    cat: Option<[f64; 3]>,
     sky_darken: i32,
     can_see_sky: bool,
     monsters_burn: bool,
@@ -228,6 +233,11 @@ struct PhantomFrame {
     #[serde(flatten)]
     state: Option<PhantomAiState>,
     level_seed: i64,
+    /// 猫的随机源（嘶声的音高从这里取）；没有猫的场景不写。
+    ///
+    /// The cat's random (the hiss pitch draws from it); absent without a cat.
+    #[serde(default)]
+    cat_seed: Option<i64>,
     level_events: Vec<[i32; 5]>,
     packets: Vec<String>,
 }
@@ -269,6 +279,10 @@ struct PhantomAiState {
 }
 
 impl PhantomCase {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     fn level(&self) -> MobLevel {
         MobLevel {
             raid: None,
@@ -382,6 +396,19 @@ impl Report {
             entity.with_mob(|_, mob| mob.phantom.anchor = Some(BlockPos::new(x, y, z)));
             world.spawn_entity(entity)
         };
+        // 改坏确认 `phantom_cat`：猫挪到 20 格外，幻翼搜不到它，照样俯冲咬人。
+        // Break check `phantom_cat`: the cat sits 20 blocks away, out of the search.
+        let cat_id = case.cat.map(|[x, y, z]| {
+            let shift = if self.break_test.as_deref() == Some("phantom_cat") {
+                20.0
+            } else {
+                0.0
+            };
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut cat = Entity::by_mob_type(MobType::Cat, Vec3::new(x + shift, y, z));
+            cat.with_mob(|_, mob| mob.no_ai = true);
+            world.spawn_entity(cat)
+        });
         let mut tracking = EntityTracking::default();
         let sound_source = mc_bamboo_blocks::LegacyRandom::new(12345);
         let mut was_gone = false;
@@ -449,6 +476,16 @@ impl Report {
                     "{label} level events: official {:?}, bamboo {level_events:?}",
                     expected.level_events
                 ));
+            }
+            if let Some(expected_cat) = expected.cat_seed {
+                let ours_cat = cat_id
+                    .and_then(|id| level.entities.get(id))
+                    .map(|entity| entity.random.state());
+                if ours_cat != Some(expected_cat) {
+                    self.mismatch(format!(
+                        "{label} cat random: official {expected_cat}, bamboo {ours_cat:?}"
+                    ));
+                }
             }
             let level_seed = level.random.source().seed();
             if level_seed != expected.level_seed {

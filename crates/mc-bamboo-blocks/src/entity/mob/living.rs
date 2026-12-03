@@ -2184,7 +2184,11 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 let leftover = mob.villager.inventory.add_item(stack);
                 taken.count -= leftover.count;
                 ctx.emit(
-                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
+                    crate::entity::ctx::Command::VillagerPickUpItem {
+                        item,
+                        taken,
+                        kind: mob.mob_type,
+                    },
                     me,
                 );
             }
@@ -2227,11 +2231,24 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 let mut taken = stack.clone();
                 taken.count = count;
                 ctx.emit(
-                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
+                    crate::entity::ctx::Command::VillagerPickUpItem {
+                        item,
+                        taken,
+                        kind: mob.mob_type,
+                    },
                     me,
                 );
             }
         }
+    }
+    // `Mob.aiStep` 的通用捡东西：僵尸、骷髅这类按 `wantsToPickUp` / `equipItemIfPossible`。
+    // The generic `Mob.aiStep` pickup: zombies, skeletons and the like.
+    if super::pickup::checks_ground(mob)
+        && is_alive(me, mob)
+        && !mob.dead
+        && ctx.blocks().block_game_rules().mob_griefing
+    {
+        super::pickup::pick_up_items(me, mob, ctx);
     }
     // `Mob.aiStep` 的捡东西那一段：悦灵（`InventoryCarrier.pickUpItem`）。
     // `Allay.canPickUpLoot()` 还要求手里有模板物品、不在捡物冷却里。
@@ -2273,7 +2290,11 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 let leftover = mob.allay.add_item(stack);
                 taken.count -= leftover.count;
                 ctx.emit(
-                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
+                    crate::entity::ctx::Command::VillagerPickUpItem {
+                        item,
+                        taken,
+                        kind: mob.mob_type,
+                    },
                     me,
                 );
             }

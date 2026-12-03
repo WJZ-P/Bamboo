@@ -123,7 +123,7 @@
 | `item_durability_changed` | 已接 | `durability::run` 比较两只手前后的 `damage` 值 |
 | `fall_from_height` | 已接 | `player_environment::on_land`：落地时按下落距离与起点 y 触发 |
 | `thrown_item_picked_up_by_player` | 已接 | `drops::pickup_before_entities`：玩家收下掉落物时触发 |
-| `thrown_item_picked_up_by_entity` | 部分 | 只有判定；官方 `LivingEntity.onItemPickup`（生物捡起玩家扔的东西）在 Bamboo 各生物的捡拾路径里都没接。官方唯一判据 `distract_piglin` 和直接递金子的 `distract_piglin_directly` 是「任一」，进度仍拿得到 |
+| `thrown_item_picked_up_by_entity` | 已接 | `LivingEntity.onItemPickup`：生物或玩家捡起玩家亲手扔出的物品，给扔出者检查掉落物和拾取实体 |
 | `summoned_entity` | 已接 | `Effect::SummonedEntity`：南瓜图案生成铁 / 雪 / 铜傀儡（5 格）、凋灵头图案（50 格） |
 | `target_hit` | 已接 | `Effect::TargetBlockHit`：玩家的弹射物打中标靶时带信号强度和弹射物 |
 | `enter_block` | 已接 | `player_environment::tick_player`：卡在方块里时传方块状态 |
