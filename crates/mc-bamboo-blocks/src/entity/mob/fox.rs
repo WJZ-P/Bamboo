@@ -301,7 +301,13 @@ fn avoid(class: AvoidClass, max_dist: f32, filter: AvoidFilter) -> Goal {
 /// `Fox.registerGoals` 的 targetSelector：只有保护信任对象的那一个。
 pub(super) fn target_goals() -> GoalSelector {
     let mut selector = GoalSelector::default();
-    selector.goals = vec![wrap(3, Goal::Fox(FoxGoal::DefendTrusted { timestamp: 0 }))];
+    selector.goals = vec![wrap(
+        3,
+        Goal::Fox(FoxGoal::DefendTrusted {
+            timestamp: 0,
+            found: None,
+        }),
+    )];
     selector
 }
 

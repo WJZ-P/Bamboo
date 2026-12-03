@@ -1290,6 +1290,27 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         direct_type: Some(arrow.variant.entity_type()),
         ..DamageSource::environment(DamageKind::Arrow)
     };
+    if cause.is_some() {
+        let living = hit.player
+            || world
+                .level()
+                .entities_table()
+                .public_at(hit.uid)
+                .is_some_and(|target| matches!(target.kind, KindPublic::Mob(_)));
+        let victim = living.then_some(hit.uid);
+        if let Some(player) = owner_player {
+            world
+                .level_mut()
+                .set_player_last_hurt_mob(player.uid, victim);
+        } else if let Some(owner) = owner
+            .as_ref()
+            .filter(|owner| matches!(owner.kind, KindPublic::Mob(_)))
+        {
+            world.with_entity_mut(owner.uid, &mut |entity| {
+                entity.last_hurt_mob = victim.map(|uid| (uid, entity.tick_count));
+            });
+        }
+    }
     let is_hanging = !hit.player
         && world.entity(hit.uid).is_some_and(|e| {
             matches!(

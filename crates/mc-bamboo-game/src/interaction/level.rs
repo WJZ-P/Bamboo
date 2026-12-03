@@ -2105,6 +2105,14 @@ impl Level for RegionLevel<'_> {
         date.month() == 10 && date.day() == 31
     }
 
+    fn set_player_last_hurt_mob(&mut self, uid: i32, target: Option<i32>) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
+            player
+                .combat_memory
+                .set_last_hurt_mob(target, player.entity_ticks);
+        }
+    }
+
     fn player_mob_attack(
         &self,
         uid: i32,

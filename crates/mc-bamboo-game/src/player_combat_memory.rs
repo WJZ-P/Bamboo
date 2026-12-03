@@ -57,7 +57,11 @@ impl CombatMemory {
     ///
     /// `setLastHurtMob(target)` after `Player.attack` lands.
     pub(crate) fn record_attack(&mut self, target: EntityUid, now: i32) {
-        self.last_hurt_mob = Some(target);
+        self.set_last_hurt_mob(Some(target), now);
+    }
+
+    pub(crate) fn set_last_hurt_mob(&mut self, target: Option<EntityUid>, now: i32) {
+        self.last_hurt_mob = target;
         self.last_hurt_mob_timestamp = now;
     }
 

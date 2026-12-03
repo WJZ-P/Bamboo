@@ -2457,6 +2457,16 @@ impl Level for MobLevel {
         mc_bamboo_game::loot_stack(&stacks[index])
     }
 
+    fn set_player_last_hurt_mob(&mut self, uid: i32, target: Option<i32>) {
+        if let Some(game) = self.game.as_mut() {
+            game.damage_level(&self.random)
+                .set_player_last_hurt_mob(uid, target);
+        } else if let Some(player) = self.players.iter_mut().find(|player| player.uid == uid) {
+            player.combat.last_hurt_mob = target;
+            player.combat.last_hurt_mob_timestamp = player.combat.tick_count;
+        }
+    }
+
     fn player_mob_attack(
         &self,
         uid: i32,
@@ -3594,6 +3604,9 @@ impl Report {
                                 );
                             }
                         }
+                        if case.name.starts_with("fox_defend_") {
+                            mob.fox.add_trusted(((1u128 << 64) | 2).to_be_bytes());
+                        }
                         if case.name.starts_with("wolf_owner_") {
                             if index == 0 {
                                 mob.no_ai = true;
@@ -3979,6 +3992,16 @@ impl Report {
         {
             for _ in 0..case.players.len() {
                 level.entities.ids_handle().allocate();
+            }
+        }
+        if case.name.starts_with("fox_defend_") {
+            let victim = level.players[0].uid;
+            let attacker = level.players[1].uid;
+            level.players[0].combat.tick_count = 7;
+            level.players[0].combat.last_hurt_by_mob = Some(attacker);
+            level.players[0].combat.last_hurt_by_mob_timestamp = 7;
+            if case.name.ends_with("_attacker") {
+                level.players[1].combat.last_hurt_mob = Some(victim);
             }
         }
         let Some(first) = case.steps.first() else {

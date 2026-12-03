@@ -571,6 +571,9 @@ pub struct Entity {
     pub fall_distance: f64,
     /// `tickCount`。
     pub tick_count: i32,
+    /// 最近一次攻击的活体目标和攻击者自己的刻数。
+    /// The last living victim and the attacker's tick count at impact.
+    pub last_hurt_mob: Option<(EntityUid, i32)>,
     /// `mainSupportingBlockPos`。
     pub main_supporting_block: Option<BlockPos>,
     /// `onGroundNoBlocks`。
@@ -649,6 +652,7 @@ impl Entity {
             vertical_collision_below: false,
             fall_distance: 0.0,
             tick_count: 0,
+            last_hurt_mob: None,
             main_supporting_block: None,
             on_ground_no_blocks: false,
             in_water: false,

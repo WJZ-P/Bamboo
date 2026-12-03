@@ -325,6 +325,7 @@ public final class MobOracle {
                     "arrow_piercing_hit", "arrow_piercing_rejected",
                     "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
                     "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield",
+                    "arrow_memory_hit", "arrow_memory_miss", "arrow_memory_blocked",
                     "skeleton_reequip_bow", "skeleton_reequip_head", "skeleton_reequip_durability",
                     "skeleton_offhand_tipped", "skeleton_offhand_spectral", "skeleton_offhand_stick",
                     "stray_bow_normal", "bogged_bow_normal", "bogged_bow_hard",
@@ -3960,6 +3961,14 @@ public final class MobOracle {
                 Scenes.ground(day, 15);
                 day.mob(7, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(day);
+            }
+            for (boolean armed : List.of(false, true)) {
+                Scene defend = new Scene(armed ? "fox_defend_attacker" : "fox_defend_idle").ticks(40).difficulty(2);
+                Scenes.ground(defend, 18);
+                defend.mob(7, 0.5, 64.0, 0.5, 0.0F, 19L, 0);
+                defend.player(-5.5, 64.0, 0.5, Items.AIR);
+                defend.player(13.5, 64.0, 0.5, Items.AIR);
+                scenes.add(defend);
             }
             for (boolean matches : List.of(false, true)) {
                 Scene egg = new Scene(matches ? "fox_egg_cub" : "fox_egg_other").ticks(12).drops();
@@ -12869,6 +12878,7 @@ public final class MobOracle {
         boolean piercing = name.startsWith("arrow_piercing_");
         boolean water = name.startsWith("arrow_water_");
         boolean waterTail = name.equals("arrow_water_after_pierce");
+        boolean memory = name.startsWith("arrow_memory_");
         boolean rejected = name.endsWith("_rejected");
         // 三叉戟逐刻场景：飞行插地、命中生物、忠诚返回、引雷、溺尸远程。
         // Trident tick-by-tick scenes: stick / hit mob / loyalty / channeling / drowned.
@@ -12992,7 +13002,7 @@ public final class MobOracle {
         // 落点在玩家中心后面，盾牌不挡）。
         // Skeleton vs shield: closer, so arrows fly flat into the front of the box (from
         // 11 blocks they drop through the top behind the player's centre and miss the shield).
-        double playerX = shieldTarget ? 5.5 : (effectHit || channeling) ? 18.5 : skeleton ? 11.5
+        double playerX = memory ? -12.5 : shieldTarget ? 5.5 : (effectHit || channeling) ? 18.5 : skeleton ? 11.5
                 : (waterTail || piercing) ? 2.0 : hasWall ? 18.5 : 6.5;
         player.setPos(playerX, 64.0, 0.5);
         setRandom(player, ENTITY_RANDOM_SEED);
@@ -13176,6 +13186,7 @@ public final class MobOracle {
             arrow.setUUID(Mth.createInsecureUUID(arrow.getRandom()));
             arrow.setPos(0.5, water ? 65.25 : piercing ? 65.0 : 65.5, 0.5);
             arrow.setNoGravity(noGravity);
+            if (memory) arrow.setOwner(player);
             if (piercing || waterTail) {
                 var setPierce = net.minecraft.world.entity.projectile.arrow.AbstractArrow.class
                         .getDeclaredMethod("setPierceLevel", byte.class);
@@ -13208,9 +13219,10 @@ public final class MobOracle {
         // 引雷 post_attack 的受害者：一只静止的牛，闪电落在它自己的位置。
         // The channeling post_attack victim: a still cow, the bolt lands on it.
         Cow channelingVictim = null;
-        if (channelingMob || channelingCovered) {
+        if (memory || channelingMob || channelingCovered) {
             channelingVictim = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
-            channelingVictim.setPos(6.5, 64.0, 0.5);
+            channelingVictim.setPos(6.5, 64.0, name.equals("arrow_memory_miss") ? 4.5 : 0.5);
+            if (name.equals("arrow_memory_blocked")) channelingVictim.setPermanentlyInvulnerable(true);
             channelingVictim.setNoAi(true);
             world.tracked.add(channelingVictim);
         }
@@ -13399,6 +13411,8 @@ public final class MobOracle {
             }
             frames.append("],\"packets\":").append(arrowPackets.stream().map(MobOracle::jsonString)
                     .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+            if (memory) frames.append(",\"lastVictim\":").append(
+                    player.getLastHurtMob() == null ? -1 : player.getLastHurtMob().getId());
             if (shooter != null) {
                 frames.append(",\"shooter\":").append(projectileMotion(shooter));
                 frames.append(",\"shooterSeed\":").append(randomSeed(shooter));
@@ -13525,6 +13539,9 @@ public final class MobOracle {
                     || arrows.stream().anyMatch(a -> !a.getPickupItemStackOrigin().is(expected))) {
                 throw new IllegalStateException(name + " did not use the expected ammunition");
             }
+        }
+        if (memory && (player.getLastHurtMob() == channelingVictim) == name.equals("arrow_memory_miss")) {
+            throw new AssertionError(name);
         }
         if (effectTarget != null && !effectTarget.hasEffect(effectType)) {
             throw new IllegalStateException("projectile scenario missed " + name);
@@ -26853,6 +26870,14 @@ public final class MobOracle {
                     && mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse) {
                 horse.setTemper(scene.temper);
             }
+            if (scene.name.startsWith("fox_defend_")) {
+                var trust = mob.getClass().getDeclaredMethod("addTrustedEntity", LivingEntity.class);
+                trust.setAccessible(true);
+                trust.invoke(mob, players.get(0));
+                players.get(0).tickCount = 7;
+                players.get(0).setLastHurtByMob(players.get(1));
+                if (scene.name.endsWith("_attacker")) players.get(1).setLastHurtMob(players.get(0));
+            }
             if (scene.name.startsWith("wolf_owner_")) {
                 if (i == 0) mob.setNoAi(true);
                 else mob.getGoalSelector().removeAllGoals(goal -> !(goal instanceof net.minecraft.world.entity.ai.goal.FollowOwnerGoal));
@@ -27212,6 +27237,7 @@ public final class MobOracle {
         String[] lastEquip = new String[mobs.size()];
         for (int i = 0; i < mobs.size(); i++) lastEquip[i] = equipState(mobs.get(i));
         boolean wolfAvoidedLlama = false;
+        boolean foxDefended = false;
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
             if (level.realSky) {
@@ -27449,6 +27475,7 @@ public final class MobOracle {
                 }
             }
             line.append(',').append(zombieStepJson(mobs, players, level));
+            if (scene.name.startsWith("fox_defend_") && mobs.get(0).getTarget() == players.get(1)) foxDefended = true;
             if (horseChase) {
                 for (Entity fresh : level.spawned) {
                     if (fresh instanceof net.minecraft.world.entity.projectile.arrow.Arrow) {
@@ -27656,6 +27683,9 @@ public final class MobOracle {
                     .append(',').append(scene.shieldMobHand == null ? 0 : BuiltInRegistries.ITEM.getId(scene.shieldMobHand))
                     .append(']');
             line.append(",\"shieldStates\":").append(shieldStates).append(']');
+        }
+        if (scene.name.startsWith("fox_defend_") && foxDefended != scene.name.endsWith("_attacker")) {
+            throw new AssertionError(scene.name);
         }
         if (scene.name.startsWith("rabbit_killer_")) {
             var rabbit = mobs.getFirst();

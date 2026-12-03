@@ -76,6 +76,7 @@ struct ProjectileFrame {
     packets: Vec<String>,
     shooter: Option<[i64; 8]>,
     shooter_seed: Option<i64>,
+    last_victim: Option<i32>,
     aggressive: Option<bool>,
     drawing: Option<bool>,
     player_thermal: Option<[i32; 2]>,
@@ -730,6 +731,10 @@ impl ProjectileCase {
             let mut arrow = world.prepare_entity(Entity::arrow(Vec3::new(0.5, y, 0.5)));
             if let EntityKind::Arrow(data) = &mut arrow.kind {
                 data.no_gravity = self.starts_without_gravity();
+                if self.name.starts_with("arrow_memory_") {
+                    data.owner = Some(self.player_id);
+                    data.owner_uuid = Some(((1u128 << 64) | 2).to_be_bytes());
+                }
                 self.configure_effect_arrow(data);
                 if self.power_punch() {
                     use mc_bamboo_protocol::components::{
@@ -785,9 +790,17 @@ impl ProjectileCase {
                 );
             }
             world.add_prepared_entity(arrow);
-            if self.effect().is_some() {
-                let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(6.5, 64.0, 0.5));
-                target.with_mob(|_, mob| mob.no_ai = true);
+            if self.effect().is_some() || self.name.starts_with("arrow_memory_") {
+                let z = if self.name == "arrow_memory_miss" {
+                    4.5
+                } else {
+                    0.5
+                };
+                let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(6.5, 64.0, z));
+                target.with_mob(|_, mob| {
+                    mob.no_ai = true;
+                    mob.invulnerable = self.name == "arrow_memory_blocked";
+                });
                 world.spawn_entity(target);
             }
             if self.piercing() {
@@ -1413,6 +1426,17 @@ impl Report {
                 format!("{} tick {tick}", case.name)
             };
             self.check_arrow_frames(&label, &expected.arrows, &arrows);
+            if let Some(victim) = expected.last_victim {
+                let ours = level.game.as_ref().unwrap().views()[0]
+                    .combat
+                    .last_hurt_mob
+                    .unwrap_or(-1);
+                if ours != victim {
+                    self.mismatch(format!(
+                        "{label} last victim: official {victim}, bamboo {ours}"
+                    ));
+                }
+            }
             if let Some(expected_effects) = &expected.extinguished
                 && *expected_effects != extinguished
             {

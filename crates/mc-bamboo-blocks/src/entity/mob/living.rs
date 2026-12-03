@@ -968,6 +968,17 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
         mob.last_hurt_by_player = None;
         mob.last_hurt_by_player_ref = None;
     }
+    if let Some((victim, _)) = me.last_hurt_mob {
+        let mut alive = false;
+        if !ctx.with_other(victim, &mut |other| {
+            alive = !other.removed && matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive());
+        }) {
+            alive = ctx.player(victim).is_some_and(|player| player.alive);
+        }
+        if !alive {
+            me.last_hurt_mob = None;
+        }
+    }
     if mob.last_hurt_by_mob.is_some() || mob.last_hurt_by_mob_ref.is_some() {
         // `getLastHurtByMob()` 按引用找实体：玩家不在实体表里，从玩家表找；读盘后只剩
         // UUID 的引用找不到实体，当作没了。
@@ -4579,6 +4590,7 @@ pub(crate) fn do_hurt_target(
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
     source.attacker_uuid = Some(mob.uuid);
+    source.remember_melee_victim = true;
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
     if super::tame::is_tamable(mob.mob_type) && mob.tame.is_tame() {
@@ -4808,9 +4820,9 @@ pub(crate) fn apply_hurt_player(
     target: crate::entity::EntityUid,
     source: DamageSource,
     amount: f32,
-) {
+) -> bool {
     let attacker = me.clone().split().public;
-    let _ = world.hurt_player_from_mob(target, source, amount, Some(&attacker));
+    world.hurt_player_from_mob(target, source, amount, Some(&attacker))
 }
 
 /// 落地 [`Command::EatBlock`]：重查目标方块仍在原位后再 `destroyBlock(pos, false)` 吃草，

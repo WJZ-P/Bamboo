@@ -52,7 +52,10 @@ pub enum FoxGoal {
     /// `PerchAndSearchGoal`。
     Perch(Perch),
     /// `DefendTrustedTargetGoal`。
-    DefendTrusted { timestamp: i32 },
+    DefendTrusted {
+        timestamp: i32,
+        found: Option<(EntityUid, i32)>,
+    },
 }
 
 /// `MoveToBlockGoal` 的字段加 `ticksWaited`。
@@ -182,14 +185,12 @@ impl FoxGoal {
             }
             Self::SearchForItems => search_can_use(me, mob, ctx),
             Self::Perch(_) => perch_can_use(me, mob, ctx),
-            Self::DefendTrusted { .. } => {
-                // `DefendTrustedTargetGoal.canUse`：先取 `nextInt(randomInterval)`。
-                // 信任对象的 `getLastHurtByMob` 这一期拿不到（玩家视图里没有），
-                // 所以找到信任对象也不会触发保护。
-                // The trusted entity's `getLastHurtByMob` is not exposed yet, so
-                // a found trusted entity never triggers the defence.
-                let _ = me.random.next_int_bounded(reduced_tick_delay(10));
-                false
+            Self::DefendTrusted { timestamp, found } => {
+                if me.random.next_int_bounded(reduced_tick_delay(10)) != 0 {
+                    return false;
+                }
+                *found = trusted_attacker(me, mob, ctx, *timestamp);
+                found.is_some()
             }
         }
     }
@@ -201,9 +202,8 @@ impl FoxGoal {
         ctx: &mut dyn EntityCtx,
     ) -> bool {
         match self {
-            Self::Float | Self::SearchForItems | Self::StalkPrey | Self::DefendTrusted { .. } => {
-                self.can_use(me, mob, ctx)
-            }
+            Self::DefendTrusted { .. } => goals::target_goal_can_continue(me, mob, ctx),
+            Self::Float | Self::SearchForItems | Self::StalkPrey => self.can_use(me, mob, ctx),
             Self::Faceplant { countdown } => mob.fox.has(FLAG_FACEPLANTED) && *countdown > 0,
             Self::Pounce => pounce_can_continue(me, mob, ctx),
             Self::SeekShelter { .. } => !mob.navigation.is_done(),
@@ -244,7 +244,15 @@ impl FoxGoal {
                     .set_wanted_position(me.position.x, me.position.y, me.position.z, 0.0);
             }
             Self::StrollThroughVillage { .. } => mob.fox.clear_states(),
-            Self::DefendTrusted { .. } => {}
+            Self::DefendTrusted { timestamp, found } => {
+                if let Some((target, stamp)) = *found {
+                    mob.target = Some(target);
+                    *timestamp = stamp;
+                    living::play_sound(me, mob, "minecraft:entity.fox.aggro", 1.0, 1.0);
+                    mob.fox.set(super::fox::FLAG_DEFENDING, true);
+                    mob.fox.set(FLAG_SLEEPING, false);
+                }
+            }
             Self::EatBerries(berries) => {
                 berries.ticks_waited = 0;
                 mob.fox.set(FLAG_SITTING, false);
@@ -652,6 +660,77 @@ fn alertable_mob(fox: &super::fox::Fox, target: &super::MobPublic) -> bool {
                 && !target.shift_key_down
         }
     }
+}
+
+/// 首个在线信任者决定是否防卫，包括它没有新受伤记录的情况。
+/// The first resolved trusted player decides the result even without a new hit.
+fn trusted_attacker(
+    me: &Entity,
+    mob: &mut Mob,
+    ctx: &dyn EntityCtx,
+    timestamp: i32,
+) -> Option<(EntityUid, i32)> {
+    let trusted = mob.fox.trusted.into_iter().flatten().find_map(|uuid| {
+        let mut found = None;
+        ctx.blocks().for_each_player(&mut |player| {
+            if player.uuid == Some(uuid) {
+                found = Some(player.combat);
+            }
+        });
+        found
+    })?;
+    let uid = trusted.last_hurt_by_mob?;
+    let stamp = trusted.last_hurt_by_mob_timestamp;
+    if stamp == timestamp || uid == me.id {
+        return None;
+    }
+    let target = goals::attack_candidate(mob, ctx, uid)?;
+    if !within_home(mob, BlockPos::containing(target.position)) {
+        return None;
+    }
+    let range = mob
+        .attributes
+        .value(mc_bamboo_data::registries::attribute::FOLLOW_RANGE);
+    let eligible = if let Some(player) = ctx.player(uid) {
+        player.combat.last_hurt_mob.is_some()
+            && player.combat.last_hurt_mob_timestamp < player.combat.tick_count.wrapping_add(600)
+            && !mob.fox.trusts(player.uuid)
+            && goals::targeting_test(me, mob, ctx.blocks(), &player, range, true, true)
+    } else {
+        let other = ctx.other(uid)?;
+        let KindPublic::Mob(attacker) = &other.kind else {
+            return None;
+        };
+        let (_, last_hit) = attacker.last_hurt_mob?;
+        let view = ctx.blocks();
+        let allied = view
+            .entity_team(&mob.uuid)
+            .is_some_and(|team| view.entity_team(&attacker.uuid) == Some(team));
+        let mut visibility = if attacker.shift_key_down { 0.8 } else { 1.0 };
+        if attacker.invisible {
+            let worn = attacker
+                .equipment
+                .iter()
+                .filter(|(slot, _)| {
+                    matches!(
+                        slot,
+                        EquipmentSlot::Head
+                            | EquipmentSlot::Chest
+                            | EquipmentSlot::Legs
+                            | EquipmentSlot::Feet
+                    )
+                })
+                .count();
+            visibility *= 0.7 * f64::from((worn as f32 / 4.0).max(0.1));
+        }
+        let limit = (range * visibility).max(2.0);
+        last_hit < attacker.tick_count.wrapping_add(600)
+            && !allied
+            && !mob.fox.trusts(Some(attacker.uuid))
+            && me.position.distance_to_sqr(target.position) <= limit * limit
+            && living::has_line_of_sight(me, mob, view, uid, target.eye_position())
+    };
+    eligible.then_some((uid, stamp))
 }
 
 /// `SleepGoal.canSleep`：倒计时没到就减一。

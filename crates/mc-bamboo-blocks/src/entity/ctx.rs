@@ -3184,7 +3184,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             source,
             amount,
         } => {
-            super::mob::living::apply_hurt_player(world, me, target, source, amount);
+            if super::mob::living::apply_hurt_player(world, me, target, source, amount)
+                && source.remember_melee_victim
+            {
+                me.last_hurt_mob = Some((target, me.tick_count));
+            }
         }
         Command::SonicBoomPush {
             target,
@@ -3217,10 +3221,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             amount,
             on_hit,
         } => {
-            if world.hurt_mob(target, source, amount)
-                && let Some(effect) = on_hit
-            {
-                world.give_mob_effect(target, effect);
+            if world.hurt_mob(target, source, amount) {
+                if source.remember_melee_victim {
+                    me.last_hurt_mob = Some((target, me.tick_count));
+                }
+                if let Some(effect) = on_hit {
+                    world.give_mob_effect(target, effect);
+                }
             }
         }
         Command::AddPlayerEffect {
@@ -3945,11 +3952,16 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         target: EntityUid,
         source: crate::entity::mob::DamageSource,
         amount: f32,
-        _me: &mut Entity,
+        me: &mut Entity,
         attacker: &EntityPublic,
     ) -> (bool, Option<crate::level::ItemBlocked>) {
-        self.world
-            .hurt_player_blocked(target, source, amount, Some(attacker))
+        let hit = self
+            .world
+            .hurt_player_blocked(target, source, amount, Some(attacker));
+        if hit.0 && source.remember_melee_victim {
+            me.last_hurt_mob = Some((target, me.tick_count));
+        }
+        hit
     }
 }
 
