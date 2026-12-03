@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use mc_bamboo_auth::{
     ProfileKeySchedule, ServerKeyPair, Timeouts, fetch_profile_keys, public_keys_url,
 };
@@ -27,10 +28,14 @@ use mc_bamboo_protocol::{
     GAME_VERSION, PROTOCOL_VERSION,
     frame::{FrameError, append_frame},
     packet::{
-        configuration::{Brand, RegistryData, SelectKnownPacks, UpdateEnabledFeatures},
+        configuration::{
+            Brand, FinishConfiguration, RegistryData, ResourcePackPush, SelectKnownPacks,
+            ServerLink, ServerLinks, UpdateEnabledFeatures,
+        },
         status::StatusResponse,
     },
 };
+use rand::{Rng, seq::SliceRandom};
 use serde_json::json;
 #[cfg(test)]
 use tokio::time::timeout;
@@ -70,14 +75,44 @@ const WORLD_STOP_TIMEOUT: Duration = Duration::from_millis(200);
 pub(crate) struct PreEncodedResponses {
     /// 配置阶段开头的几个包。
     pub(crate) configuration_start: Vec<u8>,
-    /// 注册表、标签，以及结束配置的通知。
+    /// 配置标签之前的注册表帧。
+    /// Registry frames preceding the world's configuration tags.
     pub(crate) configuration_data: Vec<u8>,
+    /// 世界标签之后发送的资源包推送或结束配置通知。
+    /// Resource pack push or finish notice following the world's tags.
+    pub(crate) after_tags: Vec<u8>,
+    /// 单独的结束配置通知，资源包回应之后发。
+    ///
+    /// The finish notice on its own, sent after the resource pack answer.
+    pub(crate) finish_configuration: Vec<u8>,
 }
 
 impl PreEncodedResponses {
-    fn new() -> Result<Self, FrameError> {
+    /// 官方 `ServerConfigurationPacketListenerImpl.startConfiguration` 的顺序：品牌、服务器链接
+    /// （有的话）、启用的特性，然后 `SynchronizeRegistriesTask` 问已知数据包；客户端回答后
+    /// 发注册表和标签，再是可选的 `ServerResourcePackConfigurationTask`，最后
+    /// `JoinWorldTask` 结束配置。
+    ///
+    /// The order of vanilla `ServerConfigurationPacketListenerImpl.startConfiguration`:
+    /// brand, server links (when any), enabled features, then `SynchronizeRegistriesTask`
+    /// asks for known packs; after the answer come registries and tags, then the
+    /// optional `ServerResourcePackConfigurationTask`, and `JoinWorldTask` finishes.
+    fn new(config: &ServerConfig) -> Result<Self, FrameError> {
         let mut configuration_start = Vec::new();
         append_frame(&mut configuration_start, &Brand { name: SERVER_BRAND })?;
+        if let Some(link) = &config.bug_report_link {
+            // `ServerLinks.KnownLinkType.BUG_REPORT` 的 ID 是 0。
+            // The id of `ServerLinks.KnownLinkType.BUG_REPORT` is 0.
+            append_frame(
+                &mut configuration_start,
+                &ServerLinks {
+                    links: &[ServerLink {
+                        known_type: 0,
+                        url: link,
+                    }],
+                },
+            )?;
+        }
         append_frame(
             &mut configuration_start,
             &UpdateEnabledFeatures {
@@ -95,27 +130,186 @@ impl PreEncodedResponses {
         for registry in registries::SYNCED_REGISTRIES {
             append_frame(&mut configuration_data, &RegistryData { registry })?;
         }
+        let mut finish_configuration = Vec::new();
+        append_frame(&mut finish_configuration, &FinishConfiguration)?;
+        let mut after_tags = Vec::new();
+        match &config.resource_pack {
+            Some(pack) => append_frame(
+                &mut after_tags,
+                &ResourcePackPush {
+                    id: pack.id,
+                    url: &pack.url,
+                    hash: &pack.hash,
+                    required: pack.required,
+                    prompt: pack.prompt.as_ref(),
+                },
+            )?,
+            None => after_tags.extend_from_slice(&finish_configuration),
+        }
 
         Ok(Self {
             configuration_start,
             configuration_data,
+            after_tags,
+            finish_configuration,
         })
     }
 }
 
-/// 编码服务器列表的响应。只有在线人数变化时才需要重新编码。
+/// 官方 `MinecraftServer.STATUS_EXPIRE_TIME_NANOS`：服务器列表响应（含随机的玩家样本）
+/// 最多用 5 秒就重建。
+///
+/// Vanilla `MinecraftServer.STATUS_EXPIRE_TIME_NANOS`: the server list response (with
+/// its random player sample) is rebuilt after at most 5 seconds.
+const STATUS_EXPIRY: Duration = Duration::from_secs(5);
+/// 官方 `buildPlayerStatus` 的样本上限。
+///
+/// The sample cap of vanilla `buildPlayerStatus`.
+const STATUS_SAMPLE_LIMIT: usize = 12;
+/// 官方 `MinecraftServer.ANONYMOUS_PLAYER_PROFILE` 的名字，UUID 是全零。
+///
+/// The name of vanilla `MinecraftServer.ANONYMOUS_PLAYER_PROFILE`; the UUID is nil.
+const ANONYMOUS_PLAYER_NAME: &str = "Anonymous Player";
+
+/// 服务器列表响应的缓存和它建好的时刻。
+///
+/// The cached server list response and when it was built.
+struct StatusCache {
+    frame: Arc<[u8]>,
+    built: Option<std::time::Instant>,
+}
+
+/// 官方 `buildPlayerStatus`：`hide-online-players` 时没有样本；否则按进服顺序随机取一段
+/// 至多 12 名玩家，不许列出的换成匿名玩家，再打乱。
+///
+/// Vanilla `buildPlayerStatus`: no sample with `hide-online-players`; otherwise a random
+/// run of at most 12 players in join order, those that disallow listing replaced by the
+/// anonymous player, then shuffled.
+fn status_sample(
+    players: &HashMap<Uuid, OnlinePlayer>,
+    hide: bool,
+) -> (usize, Vec<(String, Uuid)>) {
+    let playing = players.iter().filter(|(_, player)| player.joined.is_some());
+    if hide {
+        return (playing.count(), Vec::new());
+    }
+    let mut joined: Vec<_> = playing.collect();
+    let online = joined.len();
+    let size = online.min(STATUS_SAMPLE_LIMIT);
+    let mut rng = rand::thread_rng();
+    let offset = rng.gen_range(0..=online - size);
+    // 两次划分就能取出按进服顺序相邻的一段，无需给全服排序。
+    // Partition twice to select a consecutive run without sorting the whole roster.
+    if offset > 0 {
+        joined.select_nth_unstable_by_key(offset, |(_, player)| player.joined);
+    }
+    let remaining = &mut joined[offset..];
+    if size < remaining.len() {
+        remaining.select_nth_unstable_by_key(size, |(_, player)| player.joined);
+    }
+    let mut sample: Vec<_> = remaining[..size]
+        .iter()
+        .map(|(uuid, player)| {
+            if player.allows_listing {
+                (player.info.name.clone(), **uuid)
+            } else {
+                (ANONYMOUS_PLAYER_NAME.to_owned(), Uuid::nil())
+            }
+        })
+        .collect();
+    sample.shuffle(&mut rng);
+    (online, sample)
+}
+
+/// 官方 `MinecraftServer.loadStatusIcon`：服务器目录的 `server-icon.png`，没有时用世界目录的
+/// `icon.png`。必须是 64x64 的 PNG，否则记错误、不用图标。
+///
+/// Vanilla `MinecraftServer.loadStatusIcon`: `server-icon.png` in the server directory,
+/// else `icon.png` in the world directory. It must be a 64x64 PNG; otherwise the error is
+/// logged and there is no icon.
+fn load_server_icon(config: &ServerConfig) -> Option<Arc<[u8]>> {
+    let server_icon = config.list_directory.join("server-icon.png");
+    let path = if server_icon.is_file() {
+        server_icon
+    } else {
+        let world_icon = config.world_dir.as_ref()?.join("icon.png");
+        if !world_icon.is_file() {
+            return None;
+        }
+        world_icon
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            error!(%error, path = %path.display(), "Couldn't load server icon");
+            return None;
+        }
+    };
+    match png_size(&bytes) {
+        Some((64, 64)) => Some(bytes.into()),
+        Some((width, height)) => {
+            error!(width, height, path = %path.display(), "Couldn't load server icon: must be 64x64");
+            None
+        }
+        None => {
+            error!(path = %path.display(), "Couldn't load server icon: not a valid PNG");
+            None
+        }
+    }
+}
+
+/// 官方 `PngInfo.fromBytes` 的检查：PNG 签名、长度 13 的 `IHDR`、合法的位深和颜色类型。
+/// 返回宽和高。
+///
+/// The checks of vanilla `PngInfo.fromBytes`: the PNG signature, a 13-byte `IHDR`, a
+/// valid bit depth and colour type. Returns the width and height.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let int = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    if bytes.get(..8)? != SIGNATURE || int(8)? != 13 || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let (width, height) = (int(16)?, int(20)?);
+    let bit_depth = *bytes.get(24)?;
+    let colour_type = *bytes.get(25)?;
+    let valid = width > 0
+        && height > 0
+        && matches!(bit_depth, 1 | 2 | 4 | 8 | 16)
+        && matches!(colour_type, 0 | 2 | 3 | 4 | 6);
+    valid.then_some((width, height))
+}
+
+/// 编码服务器列表的响应（官方 `buildServerStatus`）。
+///
+/// Encode the server list response (vanilla `buildServerStatus`).
 fn encode_status(
     config: &ServerConfig,
     online: usize,
+    sample: &[(String, Uuid)],
     enforces_secure_chat: bool,
+    favicon: Option<&str>,
 ) -> Result<Arc<[u8]>, FrameError> {
-    let status_json = json!({
+    let mut players = json!({ "max": config.max_players, "online": online });
+    // `lenientOptionalFieldOf("sample", List.of())`：空样本不写。
+    // `lenientOptionalFieldOf("sample", List.of())`: an empty sample is omitted.
+    if !sample.is_empty() {
+        players["sample"] = sample
+            .iter()
+            .map(|(name, id)| json!({ "id": id.to_string(), "name": name }))
+            .collect();
+    }
+    let mut status = json!({
         "version": { "name": format!("Bamboo {GAME_VERSION}"), "protocol": PROTOCOL_VERSION },
-        "players": { "max": config.max_players, "online": online },
+        "players": players,
         "description": { "text": config.motd },
         "enforcesSecureChat": enforces_secure_chat,
-    })
-    .to_string();
+    });
+    if let Some(favicon) = favicon {
+        status["favicon"] = favicon.into();
+    }
+    let status_json = status.to_string();
 
     let mut frame = Vec::new();
     append_frame(&mut frame, &StatusResponse { json: &status_json })?;
@@ -148,7 +342,12 @@ pub(crate) struct Shared {
     keys_ready: watch::Sender<bool>,
     /// 发给世界线程的消息。世界线程结束后发送会失败。
     pub(crate) inbox: InboundSender,
-    status: RwLock<Arc<[u8]>>,
+    status: RwLock<StatusCache>,
+    /// 官方 `loadStatusIcon` 读到的图标（PNG 原始字节）和它的 `favicon` 文本。
+    ///
+    /// The icon read by vanilla `loadStatusIcon` (raw PNG bytes) and its `favicon` text.
+    pub(crate) server_icon: Option<Arc<[u8]>>,
+    favicon: Option<String>,
     players: Mutex<HashMap<Uuid, OnlinePlayer>>,
     events: broadcast::Sender<ServerEvent>,
     /// 第二次 Ctrl+C / 桌面端再按一次停止时取消：强制退出，不等存盘。
@@ -157,19 +356,67 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    /// 当前的服务器列表响应。
+    /// 当前的服务器列表响应。用了 5 秒的重建一次，玩家样本跟着换（官方每 5 秒重建）。
+    ///
+    /// The current server list response, rebuilt once it is 5 seconds old so the player
+    /// sample changes (vanilla rebuilds it every 5 seconds).
     pub(crate) fn status_frame(&self) -> Arc<[u8]> {
+        let cached = || {
+            let status = self.status.read().expect("状态缓存的锁不应该中毒");
+            status
+                .built
+                .filter(|time| time.elapsed() < STATUS_EXPIRY)
+                .map(|_| Arc::clone(&status.frame))
+        };
+        if let Some(frame) = cached() {
+            return frame;
+        }
+        let players = self.players.lock().expect("玩家表的锁不应该中毒");
+        // 一批状态请求同时遇到过期帧时，只让第一个重新抽样。
+        // Only the first concurrent request to see an expired frame resamples the roster.
+        if let Some(frame) = cached() {
+            return frame;
+        }
+        self.refresh_status(&players);
         let status = self.status.read().expect("状态缓存的锁不应该中毒");
-        Arc::clone(&status)
+        Arc::clone(&status.frame)
     }
 
     /// 调用方要拿着玩家表的锁。否则两条连接同时进出时，先算出的人数可能最后才写进缓存，
     /// 服务器列表就会一直显示错的人数，直到下一次有人进出。
-    fn refresh_status(&self, online: usize) {
+    fn refresh_status(&self, players: &HashMap<Uuid, OnlinePlayer>) {
         let enforced = enforces_secure_chat(&self.config, &self.profile_keys);
-        match encode_status(&self.config, online, enforced) {
-            Ok(frame) => *self.status.write().expect("状态缓存的锁不应该中毒") = frame,
+        let (online, sample) = status_sample(players, self.config.hide_online_players);
+        match encode_status(
+            &self.config,
+            online,
+            &sample,
+            enforced,
+            self.favicon.as_deref(),
+        ) {
+            Ok(frame) => {
+                *self.status.write().expect("状态缓存的锁不应该中毒") = StatusCache {
+                    frame,
+                    built: Some(std::time::Instant::now()),
+                };
+            }
             Err(error) => warn!(%error, "failed to refresh the server status"),
+        }
+    }
+
+    /// 配置结束后才出现在服务器列表里，后续客户端设置也从这里更新。
+    /// List players once they finish configuration and track subsequent listing preferences.
+    pub(crate) fn set_player_listing(&self, uuid: Uuid, allows_listing: bool) {
+        let mut players = self.players.lock().expect("玩家表的锁不应该中毒");
+        if let Some(player) = players.get_mut(&uuid)
+            && (player.joined.is_none() || player.allows_listing != allows_listing)
+        {
+            static NEXT_JOIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            player.joined.get_or_insert_with(|| {
+                NEXT_JOIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            });
+            player.allows_listing = allows_listing;
+            self.status.write().expect("状态缓存的锁不应该中毒").built = None;
         }
     }
 
@@ -188,7 +435,6 @@ impl Shared {
             return Err(AddPlayerError::Full);
         }
         players.insert(uuid, player.clone());
-        self.refresh_status(players.len());
         Ok(())
     }
 
@@ -206,7 +452,12 @@ impl Shared {
     pub(crate) fn remove_player(&self, uuid: Uuid) -> Option<OnlinePlayer> {
         let mut players = self.players.lock().expect("玩家表的锁不应该中毒");
         let removed = players.remove(&uuid);
-        self.refresh_status(players.len());
+        if removed
+            .as_ref()
+            .is_some_and(|player| player.joined.is_some())
+        {
+            self.status.write().expect("状态缓存的锁不应该中毒").built = None;
+        }
         removed
     }
 
@@ -274,10 +525,14 @@ impl Server {
     /// 超出合法范围的配置项在这里修正，见 [`ServerConfig`] 各字段的说明。
     pub fn new(listener: TcpListener, config: ServerConfig) -> Result<Self, FrameError> {
         let config = config.normalized();
-        let responses = PreEncodedResponses::new()?;
+        let responses = PreEncodedResponses::new(&config)?;
         let profile_keys = Arc::new(ServiceProfileKeys::empty());
         let (keys_ready, _) = watch::channel(false);
-        let status = encode_status(&config, 0, false)?;
+        let server_icon = load_server_icon(&config);
+        let favicon = server_icon
+            .as_deref()
+            .map(|icon| format!("data:image/png;base64,{}", STANDARD.encode(icon)));
+        let status = encode_status(&config, 0, &[], false, favicon.as_deref())?;
         let (events, _) = broadcast::channel(EVENT_BUFFER_LEN);
         let (inbox_sender, inbox) = mc_bamboo_game::inbound_channel();
         let keypair = config.online_mode.then(ServerKeyPair::generate);
@@ -296,7 +551,12 @@ impl Server {
             profile_keys,
             keys_ready,
             inbox: inbox_sender.clone(),
-            status: RwLock::new(status),
+            status: RwLock::new(StatusCache {
+                frame: status,
+                built: Some(std::time::Instant::now()),
+            }),
+            server_icon,
+            favicon,
             players: Mutex::new(HashMap::new()),
             events,
             force_stop: CancellationToken::new(),
@@ -342,7 +602,7 @@ impl Server {
         // The advancement tree is prepared alongside the world thread so the
         // first player to join does not wait for it to parse on the world thread.
         mc_bamboo_game::advancements::warm_up_in_background();
-        let config = world_config(&self.shared.config);
+        let config = world_config(&self.shared.config, self.shared.server_icon.clone());
         let keys = Arc::clone(&self.shared.profile_keys);
         let admin = self.admin.split();
         // 命令行版（从 server.properties 建的配置）才起读 stdin 的控制台线程；
@@ -556,8 +816,8 @@ async fn refresh_profile_keys(shared: Arc<Shared>, cancel: CancellationToken) {
         let delay = match fetch_profile_keys(&url, timeouts).await {
             Ok(keys) => {
                 if shared.profile_keys.replace(&keys) {
-                    let online = shared.players.lock().expect("玩家表的锁不应该中毒").len();
-                    shared.refresh_status(online);
+                    let players = shared.players.lock().expect("玩家表的锁不应该中毒");
+                    shared.refresh_status(&players);
                     schedule.after_success()
                 } else {
                     warn!(
@@ -582,7 +842,7 @@ async fn refresh_profile_keys(shared: Arc<Shared>, cancel: CancellationToken) {
     }
 }
 
-fn world_config(config: &ServerConfig) -> WorldConfig {
+fn world_config(config: &ServerConfig, server_icon: Option<Arc<[u8]>>) -> WorldConfig {
     WorldConfig {
         view_distance: i32::from(config.view_distance),
         max_players: i32::try_from(config.max_players).unwrap_or(i32::MAX),
@@ -623,6 +883,10 @@ fn world_config(config: &ServerConfig) -> WorldConfig {
         properties: config.properties,
         // 压测钩子由 `mc-bamboo-loadtest serve` 在起服前装好；正式服务端是 `None`。
         bench: mc_bamboo_game::bench::installed(),
+        server_data: Some(mc_bamboo_game::JoinServerData {
+            motd: config.motd.clone(),
+            icon: server_icon,
+        }),
     }
 }
 
@@ -1182,7 +1446,7 @@ mod tests {
 
         let server = Server::new(listener, config).unwrap();
 
-        let world = world_config(&server.shared.config);
+        let world = world_config(&server.shared.config, None);
         assert_eq!(world.view_distance, 2);
         assert_eq!(world.max_players, i32::MAX);
     }

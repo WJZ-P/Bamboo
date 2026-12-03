@@ -88,6 +88,7 @@ fn autosaving_every_tick_is_invisible_to_the_running_world() {
             &mut saved.world.islands.all_mut(),
             tick as u64 + 1,
             true,
+            false,
         );
         saved.tick();
         control.tick();

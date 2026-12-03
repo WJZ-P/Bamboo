@@ -40,6 +40,34 @@ pub enum ForwardingMode {
 /// [`WorldConfig::director_mode`]: mc_bamboo_game::WorldConfig::director_mode
 pub use mc_bamboo_game::DirectorMode;
 
+/// 官方 `MinecraftServer.ServerResourcePackInfo`：配置阶段推送的服务器资源包。
+///
+/// Vanilla `MinecraftServer.ServerResourcePackInfo`: the server resource pack pushed
+/// during configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResourcePackInfo {
+    /// 资源包 UUID；`resource-pack-id` 为空时是地址的 `UUID.nameUUIDFromBytes`。
+    ///
+    /// The pack UUID; `UUID.nameUUIDFromBytes` of the URL when `resource-pack-id` is empty.
+    pub id: uuid::Uuid,
+    /// 下载地址。
+    ///
+    /// The download URL.
+    pub url: String,
+    /// SHA-1 文本，可以为空。
+    ///
+    /// The SHA-1 text, possibly empty.
+    pub hash: String,
+    /// 拒绝时断开。
+    ///
+    /// Disconnect when declined.
+    pub required: bool,
+    /// 提示文字。
+    ///
+    /// The prompt text.
+    pub prompt: Option<mc_bamboo_protocol::text::Component>,
+}
+
 /// 服务端运行参数。
 ///
 /// [`ServerConfig::default()`] 是不读配置文件的嵌入用法（测试、对拍、压测）的缺省：生物和
@@ -230,6 +258,21 @@ pub struct ServerConfig {
     /// The directory holding `server.properties`. Commands that persist a value, such
     /// as `/setidletimeout`, write it back there; `None` (embedded use) writes nothing.
     pub properties_directory: Option<std::path::PathBuf>,
+    /// 官方 `resource-pack` 一组键解析出的服务器资源包，配置阶段推给每个进服的玩家。
+    /// `None` 不推送。
+    ///
+    /// The server resource pack parsed from the official `resource-pack` keys, pushed to
+    /// every joining player during configuration. `None` pushes nothing.
+    pub resource_pack: Option<ResourcePackInfo>,
+    /// 官方 `hide-online-players`：服务器列表不给在线玩家样本。
+    ///
+    /// Official `hide-online-players`: the server list gets no online player sample.
+    pub hide_online_players: bool,
+    /// 官方 `bug-report-link` 校验过的地址，配置阶段作为「报告错误」服务器链接发出。
+    ///
+    /// The validated official `bug-report-link`, sent during configuration as the
+    /// "report bug" server link.
+    pub bug_report_link: Option<String>,
     /// Director 的推进方式（`thread` | `tick`，缺省 `thread`；没有计算池时 `thread`
     /// 按 `tick` 跑）：`bamboo.toml` 的 `director_mode`。
     ///
@@ -285,6 +328,9 @@ impl Default for ServerConfig {
             properties: mc_bamboo_game::server_properties::ServerProperties::default(),
             enable_status: true,
             properties_directory: None,
+            resource_pack: None,
+            hide_online_players: false,
+            bug_report_link: None,
             director_mode: DirectorMode::Thread,
         }
     }

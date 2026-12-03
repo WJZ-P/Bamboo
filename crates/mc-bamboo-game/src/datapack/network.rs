@@ -7,7 +7,7 @@ use mc_bamboo_data::{packets, tag_snapshot::TagSnapshot};
 use mc_bamboo_protocol::{
     codec::{write_string, write_varint},
     frame::{FrameError, append_frame},
-    packet::{ClientboundPacket, configuration::FinishConfiguration},
+    packet::ClientboundPacket,
 };
 
 struct Tags<'a, const ID: i32>(&'a TagSnapshot);
@@ -31,16 +31,16 @@ impl<const ID: i32> ClientboundPacket for Tags<'_, ID> {
     }
 }
 
-/// 一次编码的配置结尾和 Play 标签帧。配置跨越重载时比较这份快照。
-/// Preencoded configuration tail and play tags. A join keeps the snapshot sent during configuration.
+/// 一次编码的配置和 Play 标签帧。配置跨越重载时比较这份快照。
+/// Preencoded configuration and play tag frames. A join keeps the snapshot sent during configuration.
 pub struct NetworkTags {
     configuration: Vec<u8>,
     pub(crate) play: Vec<u8>,
 }
 
 impl NetworkTags {
-    /// 配置里的标签和结束帧。
-    /// The tag and finish frames in configuration.
+    /// 配置阶段的标签帧。
+    /// The configuration tag frame.
     pub fn configuration(&self) -> &[u8] {
         &self.configuration
     }
@@ -51,7 +51,6 @@ impl NetworkTags {
             &mut configuration,
             &Tags::<{ packets::configuration::clientbound::UPDATE_TAGS }>(snapshot),
         )?;
-        append_frame(&mut configuration, &FinishConfiguration)?;
         let mut play = Vec::new();
         append_frame(
             &mut play,
@@ -82,7 +81,6 @@ mod tests {
         let groups = mc_bamboo_data::tags::TAG_GROUPS;
         let mut config = Vec::new();
         append_frame(&mut config, &configuration::UpdateTags { groups }).unwrap();
-        append_frame(&mut config, &FinishConfiguration).unwrap();
         assert_eq!(config, core.configuration);
         let mut expected = Vec::new();
         append_frame(&mut expected, &play::UpdateTags { groups }).unwrap();

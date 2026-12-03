@@ -76,7 +76,7 @@ impl IslandRandom {
     /// 原岛的随机状态都无关。加上建岛时刻是因为同一块地方拆出来、合回去、再拆出来时
     /// 起源 section 相同：只看起源的话新岛会把上一次那串随机数从头重放一遍，实体的种子
     /// 重复，牛的 UUID（取自实体自己的随机源）就和上一次那头撞上，`/summon` 和刷怪蛋失败。
-    /// 同一刻同一起源只派生一次（`Islands::note_derivation` 断言）。战利品的按名序列沿用
+    /// 同一游戏时间内重复建岛时，主控给 base 加盐。战利品的按名序列沿用
     /// 原来的世界种子，`salt` 换成派生值（总设计稿 6.6「按世界种子、序列名、region 起源
     /// section 派生」）。
     ///
@@ -86,8 +86,7 @@ impl IslandRandom {
     /// area split off, merged back and split off again has the same origin:
     /// without it the new island would replay the previous run of numbers,
     /// repeating entity seeds and so cow UUIDs (taken from the entity's own
-    /// random), making `/summon` and spawn eggs fail. One derivation per
-    /// origin per tick (asserted by `Islands::note_derivation`).
+    /// random), making `/summon` and spawn eggs fail. The master salts the base when the same origin is reused at the same game time.
     pub(crate) fn derive(base: i64, origin: SectionPos, time: i64, loot_world_seed: i64) -> Self {
         let stream = |index: u64| -> i64 {
             let key = (u64::from(origin.x as u32) << 32) | u64::from(origin.z as u32);

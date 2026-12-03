@@ -197,6 +197,7 @@ async fn second_player_gets_the_merged_join_sequence() {
             clientbound::RECIPE_BOOK_SETTINGS,
             clientbound::RECIPE_BOOK_ADD,
             clientbound::PLAYER_POSITION,
+            clientbound::SERVER_DATA,
             clientbound::PLAYER_INFO_UPDATE,
             clientbound::PLAYER_INFO_UPDATE,
             clientbound::SET_ENTITY_DATA,
@@ -205,6 +206,8 @@ async fn second_player_gets_the_merged_join_sequence() {
             clientbound::SET_TIME,
             clientbound::SET_DEFAULT_SPAWN_POSITION,
             clientbound::GAME_EVENT,
+            clientbound::TICKING_STATE,
+            clientbound::TICKING_STEP,
             clientbound::SET_CHUNK_CACHE_CENTER,
         ]
     );

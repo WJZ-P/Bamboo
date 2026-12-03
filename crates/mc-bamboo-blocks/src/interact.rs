@@ -482,6 +482,18 @@ pub fn run_block_event_phase_with_cache(
     outcome_from(world, InteractionResult::Pass, false)
 }
 
+/// 冻结世界里仍要模拟的玩家载具。
+/// Simulate the vehicles that carry players in a frozen level.
+pub fn run_player_vehicle_ticks(
+    level: &mut dyn Level,
+    ticks: &mut BlockTicks,
+    roots: Vec<i32>,
+) -> Outcome {
+    let mut world = World::new(level, ticks);
+    world.tick_player_vehicles(roots);
+    finish(world, InteractionResult::Pass)
+}
+
 /// 到期的方块计划刻，带缓存的驱动循环。`STOP` 为真时碰到命令方块那一条就停下交回
 /// （已出队），它不进缓存触发，见 [`run_due_ticks_until_command`]。
 ///

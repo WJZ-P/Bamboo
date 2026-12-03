@@ -355,6 +355,18 @@ pub struct ItemInput {
     pub item: &'static Item,
 }
 
+/// 官方 `SlotSourceArgument.Result`：展开后的槽位编号（按顺序、保留重复）和名字。字面量
+/// 范围的名字是范围名，内联来源没有名字；`/item` 的「没有这个槽」报错用它。
+///
+/// Official `SlotSourceArgument.Result`: the expanded slot ids (in order, duplicates kept)
+/// and the name. A literal range is named after the range, an inline source has no
+/// name; `/item`'s "no such slot" errors use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotSourceInput {
+    pub ids: Vec<i32>,
+    pub name: Option<String>,
+}
+
 /// 官方 `ItemPredicateArgument` 的结果，Bamboo 只支持物品和物品标签。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemPredicateInput {
@@ -559,7 +571,7 @@ pub enum Value {
     BlockPredicate(BlockPredicateInput),
     Item(ItemInput),
     ItemPredicate(ItemPredicateInput),
-    SlotSource(Vec<i32>),
+    SlotSource(SlotSourceInput),
     Message(Message),
     /// 官方 `ComponentArgument` 解析出的 SNBT 标签，交给网络层的组件 `Codec` 校验。
     Component(Tag),

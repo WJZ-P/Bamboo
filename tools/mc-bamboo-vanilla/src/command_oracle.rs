@@ -98,7 +98,64 @@ const COW: i32 = 1 << 24;
 const ITEM: i32 = (1 << 24) + 1;
 const SPAWN: (f64, f64, f64) = (8.0, 0.0, 8.0);
 
-pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
+const TICK_COMMANDS: &[&str] = &[
+    "tick query",
+    "tick step",
+    "tick step stop",
+    "tick sprint stop",
+    "tick rate 1.25",
+    "tick query",
+    "tick rate 10000",
+    "tick query",
+    "tick freeze",
+    "tick query",
+    "tick step",
+    "tick step 8388609",
+    "tick step 5",
+    "tick step 1s",
+    "tick step stop",
+    "tick unfreeze",
+    "tick sprint 2",
+    "tick query",
+    "tick sprint 1s",
+    "tick sprint stop",
+    "tick sprint 10",
+    "tick freeze",
+    "tick unfreeze",
+    "tick rate 0",
+    "tick rate 10001",
+    "tick rate nope",
+    "tick step 0",
+    "tick step 3q",
+    "tick sprint -2",
+    "tick query extra",
+];
+
+const ITEM_AND_DATA: &[&str] = &[
+    "item replace entity @s hotbar.2 with diamond 3",
+    "item replace entity @s container.40 with stone",
+    "item replace block 2 -60 2 container.0 with stone",
+    "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.27 with stone",
+    "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.26 with diamond 4",
+    "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.0 with diamond 4 ;; item replace entity @s hotbar.1 from block 2 -60 2 container.0 ;; execute store result score #total result run clear @s diamond 0",
+    "item replace entity @s hotbar.1 with stone 2 ;; item modify entity @s hotbar.1 {type:\"set_count\",count:4}",
+    "item replace entity @s hotbar.1 with stone 2 ;; item modify entity @s hotbar.1 {type:\"set_count\",count:4} ;; execute store result score #total result run clear @s stone 0",
+    "execute store result score #total result run item replace entity @e[type=cow] weapon.mainhand with stone",
+    "item replace entity @e[type=cow] weapon.mainhand with stone ;; execute if items entity @e[type=cow] weapon.mainhand stone",
+    "item replace entity @s hotbar.1 from entity @s container.40",
+    "data merge storage minecraft:t {s:\"hello\"} ;; data modify storage minecraft:t x set string storage minecraft:t s 1 4 ;; data get storage minecraft:t x",
+    "data merge storage minecraft:t {s:\"hello\"} ;; data modify storage minecraft:t x set string storage minecraft:t s -2 ;; data get storage minecraft:t x",
+    "data merge storage minecraft:t {n:3b} ;; data modify storage minecraft:t x set string storage minecraft:t n ;; data get storage minecraft:t x",
+    "data merge storage minecraft:t {s:\"abc\"} ;; data modify storage minecraft:t x set string storage minecraft:t s -1 1",
+    "data merge storage minecraft:t {a:{k:1}} ;; data modify storage minecraft:t x set string storage minecraft:t a",
+];
+
+pub fn run(
+    mut command: Command,
+    ticks: Command,
+    mut execution: Command,
+    args: &[&str],
+) -> Result<(), String> {
     let options = Options::parse(args)?;
     let output = command
         .output()
@@ -174,22 +231,113 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             return Err(format!("oracle did not emit advancement command {command}"));
         }
     }
+    let (tick_commands, world_ticks) = compare_tick_cases(ticks, &mut stats)?;
+    let output = execution
+        .arg("items")
+        .args(ITEM_AND_DATA)
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() || std::env::var_os("EXECUTE_ORACLE_TRACE").is_some() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    if !output.status.success() {
+        return Err(format!("command execution failed: {}", output.status));
+    }
+    let mut seen = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with('{'))
+    {
+        let value: Json = serde_json::from_str(line).map_err(|err| err.to_string())?;
+        if value["type"] == "case" {
+            let input = line_string(&value, "input")?;
+            let expected = crate::execute_oracle::effects(&value)?;
+            let ours = crate::execute_oracle::replay_on_large_stack(&input)?;
+            if expected != ours {
+                stats
+                    .mismatches
+                    .push(format!("{input}: java {expected:?}, rust {ours:?}"));
+            }
+            seen.push(input);
+        }
+    }
+    if seen != ITEM_AND_DATA {
+        return Err("missing or unexpected item and data cases".into());
+    }
     for mismatch in stats.mismatches.iter().take(options.show) {
         println!("{mismatch}");
     }
     if stats.mismatches.is_empty() {
         println!(
-            "command-oracle: {} selectors, {} advancement commands, all matched",
-            stats.selectors, stats.advancement_commands
+            "command-oracle: {} selectors, {} advancement commands, {} tick commands, {} world ticks, {} item and data commands, all matched",
+            stats.selectors,
+            stats.advancement_commands,
+            tick_commands,
+            world_ticks,
+            seen.len()
         );
         Ok(())
     } else {
         Err(format!(
-            "command-oracle: {} mismatch(es) in {} selectors",
+            "command-oracle: {} mismatch(es) in {} selectors, {} advancement commands, {tick_commands} tick commands, {world_ticks} world ticks and {} item and data commands",
             stats.mismatches.len(),
-            stats.selectors
+            stats.selectors,
+            stats.advancement_commands,
+            seen.len()
         ))
     }
+}
+
+fn compare_tick_cases(mut command: Command, stats: &mut Stats) -> Result<(usize, usize), String> {
+    let output = command
+        .arg("ticks")
+        .args(TICK_COMMANDS)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "tick commands: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let mut rows = Vec::new();
+    let mut trace = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with('{'))
+    {
+        let mut row: Json = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        if row["type"] == "tick" {
+            row.as_object_mut().unwrap().remove("type");
+            rows.push(row);
+        } else if row["type"] == "tick_world" {
+            trace.push(row["trace"].clone());
+        }
+    }
+    if rows.len() != TICK_COMMANDS.len() {
+        return Err(format!(
+            "expected {} tick commands, got {}",
+            TICK_COMMANDS.len(),
+            rows.len()
+        ));
+    }
+    for (java, rust) in rows
+        .iter()
+        .zip(mc_bamboo_game::command::replay_tick_commands(TICK_COMMANDS))
+    {
+        if *java != rust {
+            stats
+                .mismatches
+                .push(format!("tick command: java {java}, rust {rust}"));
+        }
+    }
+    let ours = serde_json::json!(mc_bamboo_game::command::replay_tick_world());
+    if serde_json::json!(trace) != ours {
+        stats
+            .mismatches
+            .push(format!("tick world: java {trace:?}, rust {ours}"));
+    }
+    Ok((rows.len(), trace.len()))
 }
 
 fn line_string(value: &Json, name: &str) -> Result<String, String> {

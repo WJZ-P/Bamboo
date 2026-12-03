@@ -1004,6 +1004,19 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
     assert!(overlay::item_modifier("test:broken").is_none());
     assert!(overlay::item_modifier("test:missing").is_none());
 
+    world.run("item replace entity @s hotbar.1 with stone");
+    world.run("item modify entity @s hotbar.1 test:both");
+    let slot = crate::inventory::menu_slot(1);
+    assert_eq!(
+        world.region.players[&world.id].inventory.slots[slot].count,
+        5
+    );
+    world.run("item replace entity @s hotbar.1 from entity @s hotbar.1 test:three");
+    assert_eq!(
+        world.region.players[&world.id].inventory.slots[slot].count,
+        3
+    );
+
     world.run("datapack disable \"file/t\"");
     for _ in 0..20_000 {
         super::tick(&mut world.global, &mut world.region);

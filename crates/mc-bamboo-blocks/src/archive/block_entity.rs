@@ -129,6 +129,13 @@ pub fn create_block_entity(
     state: BlockState,
     tag: &Tag,
 ) -> Result<Option<Box<dyn BlockEntity>>> {
+    if id == "minecraft:brushable_block" {
+        return Ok(state
+            .is_a(mc_bamboo_data::BlockAncestor::BrushableBlock)
+            .then(|| {
+                Box::new(crate::brush::BrushableBlockEntity::read(pos, tag)) as Box<dyn BlockEntity>
+            }));
+    }
     if id == "minecraft:sculk_catalyst" {
         return Ok(Some(Box::new(
             crate::behaviour::misc::sculk_catalyst::SculkCatalystEntity::read(pos, tag),

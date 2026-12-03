@@ -170,10 +170,12 @@ public final class TradeOracle {
                 String name = "cartographer/" + level;
                 if (only != null && !name.startsWith(only)) continue;
                 for (String type : TYPES) {
-                    JsonObject line = world.explorerCaseOf(
-                            "cartographer", level, type, 123456789L, EXPLORE_TARGET);
-                    cases++;
-                    OUT.println(line);
+                    for (BlockPos target : new BlockPos[]{EXPLORE_TARGET, null}) {
+                        JsonObject line = world.explorerCaseOf(
+                                "cartographer", level, type, 123456789L, target);
+                        cases++;
+                        OUT.println(line);
+                    }
                 }
             }
             // 声望定价：官方 `onReputationEventFrom` 记八卦，再用私有的
@@ -368,7 +370,10 @@ public final class TradeOracle {
             try {
                 JsonObject result = caseOf(profession, villagerLevel, type, seed);
                 result.addProperty("kind", "explorer_trade");
-                if (this.level.maps.isEmpty()) throw new IllegalStateException("no explorer map created");
+                result.addProperty("found", target != null);
+                if (this.level.maps.isEmpty() == (target != null)) {
+                    throw new IllegalStateException("unexpected explorer map creation");
+                }
                 return result;
             } finally {
                 this.level.exploreTarget = null;

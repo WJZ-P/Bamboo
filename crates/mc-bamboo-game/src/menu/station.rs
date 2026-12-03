@@ -118,6 +118,25 @@ impl InventoryCursor {
     }
 }
 
+/// 没开别的菜单时改玩家物品栏菜单的光标（`/item` 的 `player.cursor`），随即像官方
+/// `inventoryMenu.broadcastChanges` 那样发 `set_cursor_item`。
+///
+/// Set the inventory menu's cursor while no other menu is open (`/item`'s
+/// `player.cursor`), then send `set_cursor_item` like vanilla
+/// `inventoryMenu.broadcastChanges`.
+pub(crate) fn set_inventory_carried(
+    player: &mut Player,
+    links: &mut crate::links::Links,
+    stack: ItemStack,
+) {
+    player.inventory_cursor.remote_carried.force(&stack);
+    links.send(
+        player.id,
+        &mc_bamboo_protocol::packet::play::SetCursorItem { stack: &stack },
+    );
+    player.inventory_cursor.carried = stack;
+}
+
 /// 记下这一格改了、等玩家 tick 再发。
 ///
 /// Note that this slot changed; the player tick sends it.
@@ -3755,6 +3774,31 @@ pub(crate) fn click_menu_with_maps(
         }
     }
     region.menus.insert(id, menu);
+}
+
+/// 命令写入 2×2 合成格时，和点菜单一样立即重算并同步结果。
+/// Recompute and send the personal crafting result when a command writes an input slot.
+pub(crate) fn set_crafting_input(
+    region: &mut Region,
+    id: PlayerId,
+    slot: usize,
+    stack: ItemStack,
+) -> bool {
+    let limited = limited_for(region, id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
+    player.inventory.slots[slot] = stack;
+    let mut station = Station::from_player(player);
+    station.set_limited(limited.as_ref());
+    station.refresh_craft();
+    player.inventory.slots[0] = std::mem::take(&mut station.slots[0]);
+    crate::inventory::send_slot(player, &mut region.links, 0);
+    mark_inventory_slot(player, slot);
+    if !region.menus.contains_key(&id) {
+        crate::inventory::send_slot(player, &mut region.links, slot);
+    }
+    true
 }
 
 pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPacket) {

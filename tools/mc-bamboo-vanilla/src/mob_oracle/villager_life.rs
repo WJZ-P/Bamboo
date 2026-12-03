@@ -75,6 +75,12 @@ struct LifeEntity {
     count: Option<i32>,
     #[serde(default)]
     thrown: Option<bool>,
+    #[serde(default)]
+    pickup_delay: Option<i32>,
+    #[serde(default)]
+    hand: Option<String>,
+    #[serde(default)]
+    offers: Option<String>,
 }
 
 /// 场景用的 UUID：`(most, least)` 大端拼起来。
@@ -108,6 +114,34 @@ fn gossip_text(gossips: Option<&mc_bamboo_blocks::entity::mob::gossip::Gossips>)
                 entry.kind.name(),
                 entry.value
             )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// 交易表的紧凑文本，和 Java 一侧的 `lifeOffersText` 逐字相同；还没生成是 `null`。
+fn offers_text(offers: Option<&[mc_bamboo_protocol::merchant::MerchantOffer]>) -> String {
+    let Some(offers) = offers else {
+        return "null".to_owned();
+    };
+    offers
+        .iter()
+        .map(|offer| {
+            let mut text = format!("{}*{}", offer.base_cost_a.item, offer.base_cost_a.count);
+            if let Some(b) = &offer.cost_b {
+                text.push_str(&format!("+{}*{}", b.item, b.count));
+            }
+            text.push_str(&format!(
+                ">{}*{}/{}/{}/{}/{}/{}",
+                offer.result.item,
+                offer.result.count,
+                offer.uses,
+                offer.max_uses,
+                offer.xp,
+                offer.price_multiplier.to_bits() as i32,
+                offer.special_price_diff
+            ));
+            text
         })
         .collect::<Vec<_>>()
         .join(";")
@@ -155,6 +189,11 @@ fn snapshot(level: &MobLevel, entity: &Entity) -> LifeEntity {
                         .to_owned(),
                 );
                 out.gossips = Some(gossip_text(mob.villager.gossips.as_deref()));
+                let hand = mob
+                    .equipment
+                    .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
+                out.hand = Some(format!("{}*{}", hand.item, hand.count));
+                out.offers = Some(offers_text(mob.villager.offers.as_deref()));
             }
             if mob.mob_type == MobType::IronGolem {
                 let range = mob
@@ -173,6 +212,7 @@ fn snapshot(level: &MobLevel, entity: &Entity) -> LifeEntity {
             out.motion = motion_bits(entity, 0.0);
             out.item = Some(item.stack.item);
             out.count = Some(item.stack.count);
+            out.pickup_delay = Some(item.pickup_delay);
         }
         _ => out.motion = motion_bits(entity, 0.0),
     }
@@ -189,10 +229,30 @@ fn place_villager(
     seed: i64,
     setup: &mut dyn FnMut(&mut mc_bamboo_blocks::entity::mob::Mob),
 ) -> i32 {
+    place_villager_aged(level, ticks, first_id, position, seed, false, setup)
+}
+
+/// [`place_villager`]，`baby` 为真时照 Java 先 `setAge(-24000)`（换幼崽尺寸、`refreshBrain`）。
+fn place_villager_aged(
+    level: &mut MobLevel,
+    ticks: &mut BlockTicks,
+    first_id: i32,
+    position: Vec3,
+    seed: i64,
+    baby: bool,
+    setup: &mut dyn FnMut(&mut mc_bamboo_blocks::entity::mob::Mob),
+) -> i32 {
     let mut entity = Entity::by_mob_type(MobType::Villager, position);
     let mut world = World::new(level, ticks);
     let game_time = world.game_time();
-    entity.with_mob(|_, mob| {
+    entity.with_mob(|me, mob| {
+        if baby {
+            let (width, height, eye) = MobType::Villager.dimensions(true);
+            me.dimensions = (width, height);
+            mob.age = -24_000;
+            mob.eye_height = eye;
+            villager_ai::refresh_brain_offline(me, mob);
+        }
         villager_ai::register_brain_goals(mob, &world, game_time);
     });
     let id = world.spawn_entity(entity);
@@ -251,6 +311,56 @@ fn plain_mob(
     id
 }
 
+/// 带大脑的非村民（猪灵、铜傀儡）：[`plain_mob`] 之外，照 Java 播种洗牌、传感器延迟 1。
+fn brain_mob(
+    level: &mut MobLevel,
+    ticks: &mut BlockTicks,
+    kind: MobType,
+    position: Vec3,
+    seed: i64,
+    least: u64,
+) -> i32 {
+    let id = plain_mob(level, ticks, kind, position, seed, least, false);
+    World::new(level, ticks).with_entity_mut(id, &mut |entity| {
+        entity.with_mob(|me, mob| {
+            if let Some(brain) = mob.brain.as_mut() {
+                brain.seed_shuffles(me.random.state());
+                for sensor in &mut brain.sensors {
+                    sensor.time_to_tick = 1;
+                }
+            }
+        });
+    });
+    id
+}
+
+/// 一格宽的走廊，中间一扇关着的橡木门（村民 / 猪灵 / 铜傀儡开门场景共用）。
+fn door_corridor(
+    blocks_map: &mut std::collections::HashMap<BlockPos, BlockState>,
+    watch_blocks: &mut Vec<BlockPos>,
+) {
+    use mc_bamboo_blocks::state::{DOUBLE_BLOCK_HALF, DoubleBlockHalf};
+    use mc_bamboo_data::blocks;
+    let stone = BlockState(blocks::STONE);
+    for z in 1..=4 {
+        for y in 64..=65 {
+            blocks_map.insert(BlockPos::new(-1, y, z), stone);
+            blocks_map.insert(BlockPos::new(1, y, z), stone);
+        }
+    }
+    let lower = BlockState(blocks::OAK_DOOR)
+        .with(
+            mc_bamboo_blocks::state::HORIZONTAL_FACING,
+            mc_bamboo_core::Direction::North,
+        )
+        .with(DOUBLE_BLOCK_HALF, DoubleBlockHalf::Lower);
+    let upper = lower.with(DOUBLE_BLOCK_HALF, DoubleBlockHalf::Upper);
+    blocks_map.insert(BlockPos::new(0, 64, 3), lower);
+    blocks_map.insert(BlockPos::new(0, 65, 3), upper);
+    watch_blocks.push(BlockPos::new(0, 64, 3));
+    watch_blocks.push(BlockPos::new(0, 65, 3));
+}
+
 impl Report {
     /// 重放一个村民生活场景；改坏自检时把这一场的不一致都标上改坏名，事后清掉改坏开关。
     ///
@@ -284,6 +394,12 @@ impl Report {
         let gossip = name == "villager_life_gossip";
         let door = name == "villager_life_door";
         let defend = name == "villager_life_defend";
+        let show_trades = name == "villager_life_show_trades";
+        let piglin_door = name == "villager_life_piglin_door";
+        let golem_door = name == "villager_life_copper_golem_door";
+        let kids_tag = name == "villager_life_kids_tag";
+        let kids_bed = name == "villager_life_kids_bed";
+        let kids = kids_tag || kids_bed;
 
         let stone = BlockState(blocks::STONE);
         let mut blocks_map = std::collections::HashMap::new();
@@ -305,6 +421,19 @@ impl Report {
                 blocks_map.insert(BlockPos::new(x, 64, 6), bed.with(BED_PART, BedPart::Foot));
                 watch_pois.push(head);
             }
+        }
+        if kids {
+            // 一张床：村庄 POI，也是小孩蹦的床。
+            // One bed: a village POI and the bed the kids jump on.
+            let bed = BlockState(blocks::RED_BED)
+                .with(mc_bamboo_blocks::state::HORIZONTAL_FACING, Direction::North);
+            let head = BlockPos::new(0, 64, 4);
+            blocks_map.insert(head, bed.with(BED_PART, BedPart::Head));
+            blocks_map.insert(BlockPos::new(0, 64, 5), bed.with(BED_PART, BedPart::Foot));
+            watch_pois.push(head);
+        }
+        if piglin_door || golem_door {
+            door_corridor(&mut blocks_map, &mut watch_blocks);
         }
         if door {
             for z in 1..=4 {
@@ -532,6 +661,86 @@ impl Report {
             level
                 .players
                 .push(super::bat::player_view(case.player_id, [-9.5, 64.0, 0.5]));
+        } else if show_trades {
+            let armorer = mc_bamboo_data::villager::profession_id("minecraft:armorer").unwrap_or(0);
+            scene.push(place_villager(
+                &mut level,
+                &mut ticks,
+                first_id,
+                Vec3::new(0.5, 64.0, 0.5),
+                71,
+                &mut |mob| {
+                    mob.villager.profession = armorer;
+                    mob.villager.level = 1;
+                    mob.villager.finalized = true;
+                    mob.villager.xp = 1;
+                },
+            ));
+            let mut player = super::bat::player_view(case.player_id, [2.5, 64.0, 0.5]);
+            player.main_hand = items::EMERALD;
+            level.players.push(player);
+        } else if piglin_door || golem_door {
+            let kind = if piglin_door {
+                MobType::Piglin
+            } else {
+                MobType::CopperGolem
+            };
+            let walker = brain_mob(
+                &mut level,
+                &mut ticks,
+                kind,
+                Vec3::new(0.5, 64.0, 0.5),
+                71,
+                1,
+            );
+            World::new(&mut level, &mut ticks).with_entity_mut(walker, &mut |entity| {
+                // 第一刻就要寻路：`GroundPathNavigation.canUpdatePath` 要求站在地上。
+                // The first tick already paths, and `canUpdatePath` needs the ground.
+                entity.on_ground = true;
+                entity.with_mob(|_, mob| {
+                    if let Some(brain) = mob.brain.as_mut() {
+                        if golem_door {
+                            brain.memories.set(
+                                MemoryType::TransportItemsCooldownTicks,
+                                MemoryValue::Int(400),
+                            );
+                        }
+                        brain.memories.set(
+                            MemoryType::WalkTarget,
+                            MemoryValue::Walk(WalkTarget {
+                                target: PositionTracker::at_block(BlockPos::new(0, 64, 6)),
+                                // 铜傀儡慢，用 1.0 才能在场景里走过门。
+                                // The copper golem is slow; 1.0 gets it through the door.
+                                speed: if golem_door { 1.0 } else { 0.5 },
+                                close_enough: 0,
+                            }),
+                        );
+                    }
+                });
+            });
+            scene.push(walker);
+        } else if kids_tag {
+            for (x, z, seed) in [(0.5, 0.5, 71), (2.5, 0.5, 73), (0.5, -2.5, 79)] {
+                scene.push(place_villager_aged(
+                    &mut level,
+                    &mut ticks,
+                    first_id,
+                    Vec3::new(x, 64.0, z),
+                    seed,
+                    true,
+                    &mut |_| {},
+                ));
+            }
+        } else if kids_bed {
+            scene.push(place_villager_aged(
+                &mut level,
+                &mut ticks,
+                first_id,
+                Vec3::new(0.5, 64.0, 0.5),
+                83,
+                true,
+                &mut |_| {},
+            ));
         }
 
         let mut born_seed = 9000_i64;
@@ -541,6 +750,12 @@ impl Report {
                 let tick_i64 = tick as i64;
                 ticks.set_time(case.base_time + tick_i64);
                 set_clock(&mut level, case.clock_start + tick_i64);
+                if show_trades
+                    && tick == 70
+                    && let Some(player) = level.players.first_mut()
+                {
+                    player.main_hand = items::COAL;
+                }
                 {
                     let mut world = World::new(&mut level, &mut ticks);
                     world.tick_entities();
@@ -635,6 +850,7 @@ impl Report {
                     if ours_cmp.motion != exp_motion
                         || ours_cmp.item != exp.item
                         || ours_cmp.count != exp.count
+                        || ours_cmp.pickup_delay != exp.pickup_delay
                         || ours_cmp.removed != exp.removed
                     {
                         self.mismatch(format!(

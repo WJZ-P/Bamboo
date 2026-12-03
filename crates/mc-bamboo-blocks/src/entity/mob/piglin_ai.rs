@@ -165,7 +165,7 @@ fn core_activity() -> ActivityData {
         vec![
             Kind::LookAtTargetSink { min: 45, max: 90 },
             Kind::MoveToTargetSink(MoveToTargetSink::new(false)),
-            Kind::InteractWithDoor,
+            super::villager_ai::interact_with_door(),
             piglin(Behavior::CopyMemory(CopyMemory::BabyAvoidNemesis)),
             piglin(Behavior::CopyMemory(CopyMemory::AvoidZombified)),
             piglin(Behavior::StopHoldingItemIfNoLongerAdmiring),
@@ -366,7 +366,7 @@ fn brute_core_activity() -> ActivityData {
         vec![
             Kind::LookAtTargetSink { min: 45, max: 90 },
             Kind::MoveToTargetSink(MoveToTargetSink::new(false)),
-            Kind::InteractWithDoor,
+            super::villager_ai::interact_with_door(),
             piglin(Behavior::StopBeingAngryIfTargetDead),
         ],
     )
@@ -2577,7 +2577,7 @@ fn throw_command(me: &Entity, mob: &Mob, stack: ItemStack, aim: Vec3) -> Command
         .subtract(me.position)
         .normalize()
         .multiply(speed, speed, speed);
-    Command::AllayThrow {
+    Command::ThrowItem {
         stack,
         position: origin,
         delta,
@@ -2635,7 +2635,9 @@ pub(crate) fn apply_barter(
             .subtract(position)
             .normalize()
             .multiply(speed, speed, speed);
-        world.spawn_entity(Entity::ground_item_with_delta(origin, stack, delta));
+        // `BehaviorUtils.throwItem` 带 `setDefaultPickUpDelay`。
+        // `BehaviorUtils.throwItem` sets the default pickup delay.
+        world.spawn_entity(super::villager::thrown_item(origin, stack, delta));
     }
 }
 

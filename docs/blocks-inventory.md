@@ -276,7 +276,7 @@ fn pack_section(x: i32, y: i32, z: i32) -> i64 {
 |---|---|---|---|
 | `minecraft:player_input` | 43 (0x2B) | 1 字节位掩码，`0x20` 是 shift | 更新 `sneaking`（`handlePlayerInput`），第 7 章要用 |
 | `minecraft:container_close` | 19 (0x13) | VarInt 容器 ID | 关创造模式界面时发，id 是 0，忽略 |
-| `minecraft:pick_item_from_entity` | 37 (0x25) | `entity VarInt`，`include_data Boolean` | 中键点其他玩家时发。`Entity.getPickResult` 默认 null，`Player` 没有覆盖，官方什么都不做，忽略 |
+| `minecraft:pick_item_from_entity` | 37 (0x25) | `entity VarInt`，`include_data Boolean` | 中键点实体时发。照 `handlePickItemFromEntity` 处理（见 `coverage.md` 第 37 号）；点玩家时 `getPickResult` 是 null，什么都不做 |
 
 创造模式不发 `container_click`（18）。`CreativeModeInventoryScreen.slotClicked` 覆盖了父类方法，不走 `handleContainerInput`。
 

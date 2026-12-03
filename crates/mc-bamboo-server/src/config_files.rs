@@ -146,6 +146,7 @@ const IMPLEMENTED: &[&str] = &[
     "hardcore",
     "spawn-protection",
     "allow-flight",
+    "pause-when-empty-seconds",
     "player-idle-timeout",
     "enforce-whitelist",
     "op-permission-level",
@@ -153,6 +154,13 @@ const IMPLEMENTED: &[&str] = &[
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
+    "require-resource-pack",
+    "resource-pack",
+    "resource-pack-id",
+    "resource-pack-prompt",
+    "resource-pack-sha1",
+    "hide-online-players",
+    "bug-report-link",
 ];
 
 /// 启动日志里按写回原文比较默认值的官方键（见 [`ConfigFiles::non_defaults`]）。
@@ -166,6 +174,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "hardcore",
     "spawn-protection",
     "allow-flight",
+    "pause-when-empty-seconds",
     "player-idle-timeout",
     "enforce-whitelist",
     "op-permission-level",
@@ -173,6 +182,13 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
+    "require-resource-pack",
+    "resource-pack",
+    "resource-pack-id",
+    "resource-pack-prompt",
+    "resource-pack-sha1",
+    "hide-online-players",
+    "bug-report-link",
 ];
 
 /// `bamboo.toml` 里写出来、界面和文档里列出的项：开服的人看得懂、可能要改的那几项。
@@ -1186,6 +1202,9 @@ pub struct OfficialConfig {
     /// `player-idle-timeout`: minutes before an idle kick, 0 is off. `/setidletimeout`
     /// writes it back.
     pub player_idle_timeout: i32,
+    /// 空服暂停延迟。
+    /// Delay before an empty server pauses.
+    pub pause_when_empty_seconds: i32,
     /// `enforce-whitelist`：白名单变动后踢掉不在名单上的在线玩家。
     ///
     /// `enforce-whitelist`: kick online players that are no longer whitelisted.
@@ -1212,6 +1231,35 @@ pub struct OfficialConfig {
     /// `max-world-size`: the world border's absolute maximum, clamped to 1..=29999984 on
     /// read (`Mth.clamp` in vanilla `DedicatedServerProperties`) and written back clamped.
     pub max_world_size: i32,
+    /// `require-resource-pack`：拒绝服务器资源包的玩家被断开。
+    ///
+    /// `require-resource-pack`: players that decline the server resource pack are
+    /// disconnected.
+    pub require_resource_pack: bool,
+    /// `resource-pack`：资源包下载地址，空串不推送。
+    ///
+    /// `resource-pack`: the pack's download URL; empty pushes nothing.
+    pub resource_pack: String,
+    /// `resource-pack-id`：资源包 UUID 原文，空串按地址算。
+    ///
+    /// `resource-pack-id`: the pack UUID text; empty derives it from the URL.
+    pub resource_pack_id: String,
+    /// `resource-pack-prompt`：提示文字的 JSON 文本组件原文。
+    ///
+    /// `resource-pack-prompt`: the prompt as JSON text component source.
+    pub resource_pack_prompt: String,
+    /// `resource-pack-sha1`：资源包的 SHA-1。
+    ///
+    /// `resource-pack-sha1`: the pack's SHA-1.
+    pub resource_pack_sha1: String,
+    /// `hide-online-players`：服务器列表不给在线玩家样本。
+    ///
+    /// `hide-online-players`: the server list gets no online player sample.
+    pub hide_online_players: bool,
+    /// `bug-report-link`：暂停菜单「报告错误」链接，只认 http / https。
+    ///
+    /// `bug-report-link`: the pause menu "report bug" link; only http / https.
+    pub bug_report_link: String,
     /// 未实现或未知的键，按读入顺序保存原文，写回时原样输出。
     passthrough: Vec<(String, String)>,
 }
@@ -1250,6 +1298,7 @@ impl Default for OfficialConfig {
             hardcore: parse_bool(get("hardcore")),
             spawn_protection: get("spawn-protection").parse().unwrap_or(16),
             allow_flight: parse_bool(get("allow-flight")),
+            pause_when_empty_seconds: get("pause-when-empty-seconds").parse().unwrap_or(60),
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
@@ -1259,6 +1308,13 @@ impl Default for OfficialConfig {
                 .parse()
                 .unwrap_or(10),
             max_world_size: get("max-world-size").parse().unwrap_or(MAX_WORLD_SIZE),
+            require_resource_pack: parse_bool(get("require-resource-pack")),
+            resource_pack: get("resource-pack").to_owned(),
+            resource_pack_id: get("resource-pack-id").to_owned(),
+            resource_pack_prompt: get("resource-pack-prompt").to_owned(),
+            resource_pack_sha1: get("resource-pack-sha1").to_owned(),
+            hide_online_players: parse_bool(get("hide-online-players")),
+            bug_report_link: get("bug-report-link").to_owned(),
             passthrough,
         }
     }
@@ -1302,6 +1358,7 @@ impl OfficialConfig {
                 "hardcore" => self.hardcore.to_string(),
                 "spawn-protection" => self.spawn_protection.to_string(),
                 "allow-flight" => self.allow_flight.to_string(),
+                "pause-when-empty-seconds" => self.pause_when_empty_seconds.to_string(),
                 "player-idle-timeout" => self.player_idle_timeout.to_string(),
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
@@ -1309,6 +1366,13 @@ impl OfficialConfig {
                 "chat-spam-threshold-seconds" => self.chat_spam_threshold_seconds.to_string(),
                 "command-spam-threshold-seconds" => self.command_spam_threshold_seconds.to_string(),
                 "max-world-size" => self.max_world_size.to_string(),
+                "require-resource-pack" => self.require_resource_pack.to_string(),
+                "resource-pack" => self.resource_pack.clone(),
+                "resource-pack-id" => self.resource_pack_id.clone(),
+                "resource-pack-prompt" => self.resource_pack_prompt.clone(),
+                "resource-pack-sha1" => self.resource_pack_sha1.clone(),
+                "hide-online-players" => self.hide_online_players.to_string(),
+                "bug-report-link" => self.bug_report_link.clone(),
                 _ => continue,
             };
             out.push(((*key).to_owned(), value));
@@ -1371,6 +1435,10 @@ impl OfficialConfig {
                     config.spawn_protection = parse_i32(&value, "spawn-protection", file, 16);
                 }
                 "allow-flight" => config.allow_flight = parse_bool(&value),
+                "pause-when-empty-seconds" => {
+                    config.pause_when_empty_seconds =
+                        parse_i32(&value, "pause-when-empty-seconds", file, 60)
+                }
                 "player-idle-timeout" => {
                     config.player_idle_timeout = parse_i32(&value, "player-idle-timeout", file, 0);
                 }
@@ -1395,6 +1463,13 @@ impl OfficialConfig {
                         parse_i32(&value, "max-world-size", file, MAX_WORLD_SIZE)
                             .clamp(1, MAX_WORLD_SIZE);
                 }
+                "require-resource-pack" => config.require_resource_pack = parse_bool(&value),
+                "resource-pack" => config.resource_pack = value,
+                "resource-pack-id" => config.resource_pack_id = value,
+                "resource-pack-prompt" => config.resource_pack_prompt = value,
+                "resource-pack-sha1" => config.resource_pack_sha1 = value,
+                "hide-online-players" => config.hide_online_players = parse_bool(&value),
+                "bug-report-link" => config.bug_report_link = value,
                 _ => unreachable!("IMPLEMENTED 和 match 必须同步"),
             }
         }
@@ -1422,6 +1497,7 @@ impl OfficialConfig {
             spawn_protection: self.spawn_protection,
             allow_flight: self.allow_flight,
             player_idle_timeout: self.player_idle_timeout,
+            pause_when_empty_seconds: self.pause_when_empty_seconds,
             enforce_whitelist: self.enforce_whitelist,
             op_permission_level: self.op_permission_level,
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
@@ -1442,6 +1518,160 @@ impl OfficialConfig {
         config.properties = self.game_properties();
         config.enable_status = self.enable_status;
         config.properties_directory = Some(directory.to_path_buf());
+        config.resource_pack = self.resource_pack_info();
+        config.hide_online_players = self.hide_online_players;
+        config.bug_report_link = bug_report_link(&self.bug_report_link);
+    }
+
+    /// 官方 `DedicatedServerProperties.getServerPackInfo`：地址为空不推送；`resource-pack-sha1`
+    /// 为空时退回已废弃的 `resource-pack-hash`；`resource-pack-id` 为空时取地址的
+    /// `UUID.nameUUIDFromBytes`，写错时整个资源包作废。
+    ///
+    /// Vanilla `DedicatedServerProperties.getServerPackInfo`: an empty URL pushes
+    /// nothing; an empty `resource-pack-sha1` falls back to the deprecated
+    /// `resource-pack-hash`; an empty `resource-pack-id` takes `UUID.nameUUIDFromBytes`
+    /// of the URL, and a malformed one drops the pack.
+    fn resource_pack_info(&self) -> Option<crate::config::ResourcePackInfo> {
+        let url = &self.resource_pack;
+        if url.is_empty() {
+            return None;
+        }
+        let legacy = self
+            .passthrough
+            .iter()
+            .find(|(key, _)| key == "resource-pack-hash")
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !value.is_empty());
+        let hash = if !self.resource_pack_sha1.is_empty() {
+            if legacy.is_some() {
+                warn!(
+                    "resource-pack-hash is deprecated and found along side resource-pack-sha1. resource-pack-hash will be ignored."
+                );
+            }
+            self.resource_pack_sha1.clone()
+        } else if let Some(legacy) = legacy {
+            warn!("resource-pack-hash is deprecated. Please use resource-pack-sha1 instead.");
+            legacy.to_owned()
+        } else {
+            String::new()
+        };
+        if hash.is_empty() {
+            warn!(
+                "You specified a resource pack without providing a sha1 hash. Pack will be updated on the client only if you change the name of the pack."
+            );
+        } else if !is_sha1(&hash) {
+            warn!("Invalid sha1 for resource-pack-sha1");
+        }
+        let prompt = resource_pack_prompt(&self.resource_pack_prompt);
+        let id = if self.resource_pack_id.is_empty() {
+            let id = name_uuid_from_bytes(url.as_bytes());
+            warn!(%id, "resource-pack-id missing, using default");
+            id
+        } else {
+            match java_uuid_from_string(&self.resource_pack_id) {
+                Some(id) => id,
+                None => {
+                    warn!(value = %self.resource_pack_id, "Failed to parse resource-pack-id into UUID");
+                    return None;
+                }
+            }
+        };
+        Some(crate::config::ResourcePackInfo {
+            id,
+            url: url.clone(),
+            hash,
+            required: self.require_resource_pack,
+            prompt,
+        })
+    }
+}
+
+/// 官方 `SHA1` 正则 `^[a-fA-F0-9]{40}$`。
+///
+/// The vanilla `SHA1` pattern `^[a-fA-F0-9]{40}$`.
+fn is_sha1(hash: &str) -> bool {
+    hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// 官方 `parseResourcePackPrompt`：空串没有提示；JSON 解析或文本 `Codec` 失败时记日志、
+/// 没有提示。
+///
+/// Vanilla `parseResourcePackPrompt`: an empty string has no prompt; a JSON or text
+/// codec failure is logged and leaves no prompt.
+fn resource_pack_prompt(text: &str) -> Option<mc_bamboo_protocol::text::Component> {
+    if text.is_empty() {
+        return None;
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .map(|json| mc_bamboo_loot::json_to_tag(&json))
+        .and_then(|tag| mc_bamboo_protocol::components::text::checked_component(&tag));
+    if parsed.is_none() {
+        warn!(prompt = text, "Failed to parse resource pack prompt");
+    }
+    parsed
+}
+
+/// Java `UUID.nameUUIDFromBytes`：MD5 之后标成第 3 版、IETF 变体。
+///
+/// Java `UUID.nameUUIDFromBytes`: MD5, then stamped as version 3 with the IETF variant.
+fn name_uuid_from_bytes(bytes: &[u8]) -> uuid::Uuid {
+    use md5::{Digest, Md5};
+    uuid::Builder::from_md5_bytes(Md5::digest(bytes).into()).into_uuid()
+}
+
+/// Java `UUID.fromString`：最长 36 个字符，五段用 `-` 分开，每段按 `Long.parseLong(.., 16)`
+/// 读（可以带正负号）再截到各自的位宽。
+///
+/// Java `UUID.fromString`: at most 36 characters, five groups split by `-`, each read
+/// with `Long.parseLong(.., 16)` (a sign is allowed) and masked to its width.
+fn java_uuid_from_string(text: &str) -> Option<uuid::Uuid> {
+    if text.len() > 36 {
+        return None;
+    }
+    let parts: Vec<&str> = text.split('-').collect();
+    let [a, b, c, d, e] = parts.as_slice() else {
+        return None;
+    };
+    let group = |part: &str, bits: u32| -> Option<u64> {
+        let value = i64::from_str_radix(part, 16).ok()? as u64;
+        Some(value & ((1_u64 << bits) - 1))
+    };
+    let most = (group(a, 32)? << 32) | (group(b, 16)? << 16) | group(c, 16)?;
+    let least = (group(d, 16)? << 48) | group(e, 48)?;
+    Some(uuid::Uuid::from_u64_pair(most, least))
+}
+
+/// 官方 `DedicatedServer.parseBugReportLink`：空串没有链接；`Util.parseAndValidateUntrustedUri`
+/// 只收 http / https，坏地址记日志、不发链接。
+///
+/// Vanilla `DedicatedServer.parseBugReportLink`: empty has no link;
+/// `Util.parseAndValidateUntrustedUri` accepts only http / https, and a bad address is
+/// logged and sends no link.
+fn bug_report_link(link: &str) -> Option<String> {
+    if link.is_empty() {
+        return None;
+    }
+    let accepted = link.split_once(':').is_some_and(|(scheme, tail)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !tail.is_empty()
+            && !tail.starts_with('#')
+            && tail != "//"
+            && tail.matches('#').count() <= 1
+            && !tail
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control() || "\"<>\\^`{|}".contains(ch))
+            && tail.match_indices('%').all(|(index, _)| {
+                tail.as_bytes()
+                    .get(index + 1..index + 3)
+                    .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+            })
+    });
+    if accepted {
+        Some(link.to_owned())
+    } else {
+        warn!(link, "Failed to parse bug link");
+        None
     }
 }
 
@@ -1985,11 +2215,14 @@ mod tests {
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
         // 四个世界生成键和 broadcast-console-to-ops 是实现项（59 -> 54），之后又接上
-        // 难度、默认游戏模式等 12 个键和 max-world-size，passthrough 减到 41。
+        // 难度、默认游戏模式等 12 个键和 max-world-size，passthrough 减到 41；资源包五键、
+        // hide-online-players 和 bug-report-link 再减到 34，空服暂停键再减到 33。
         // The four world-gen keys and broadcast-console-to-ops are implemented (59 -> 54);
         // twelve more keys (difficulty, gamemode and so on) and max-world-size bring
-        // passthrough down to 41.
-        assert_eq!(defaults.official.passthrough.len(), 41);
+        // passthrough down to 41; the five resource pack keys, hide-online-players and
+        // bug-report-link take it to 34, and empty-server pausing to 33.
+        // 空服暂停键生效后剩 33 项透传。
+        assert_eq!(defaults.official.passthrough.len(), 33);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -1997,6 +2230,7 @@ mod tests {
         assert_eq!(defaults.official.spawn_protection, 16);
         assert!(!defaults.official.allow_flight);
         assert_eq!(defaults.official.player_idle_timeout, 0);
+        assert_eq!(defaults.official.pause_when_empty_seconds, 60);
         assert!(!defaults.official.enforce_whitelist);
         assert_eq!(defaults.official.op_permission_level, 4);
         assert!(defaults.official.enable_status);
@@ -2237,7 +2471,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 41);
+        assert_eq!(loaded.unsupported_keys().len(), 33);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2474,7 +2708,7 @@ mod tests {
         fs::write(
             dir.path().join(PROPERTIES_FILE),
             "difficulty=2\ngamemode=1\nforce-gamemode=true\nhardcore=TRUE\nspawn-protection=0\n\
-             allow-flight=true\nplayer-idle-timeout=7\nenforce-whitelist=true\n\
+             allow-flight=true\npause-when-empty-seconds=-1\nplayer-idle-timeout=7\nenforce-whitelist=true\n\
              op-permission-level=9\nenable-status=false\nchat-spam-threshold-seconds=3\n\
              command-spam-threshold-seconds=0\n",
         )
@@ -2489,6 +2723,7 @@ mod tests {
         assert_eq!(properties.spawn_protection, 0);
         assert!(properties.allow_flight);
         assert_eq!(properties.player_idle_timeout, 7);
+        assert_eq!(properties.pause_when_empty_seconds, -1);
         assert!(properties.enforce_whitelist);
         assert_eq!(properties.op_permission_level, 4);
         assert_eq!(properties.chat_spam_threshold_seconds, 3);
@@ -2631,5 +2866,91 @@ mod tests {
         let reread = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
         assert_eq!(read(dir.path()).unwrap(), loaded);
         assert!(reread.contains("level-type=minecraft\\:normal\n"));
+    }
+
+    /// 资源包、玩家样本和错误报告链接这几个官方键：解析、写回，交给运行时的是
+    /// `getServerPackInfo` / `parseBugReportLink` 的结果。
+    ///
+    /// The resource pack, player sample and bug report keys: parsed, written back, and
+    /// handed to the runtime as `getServerPackInfo` / `parseBugReportLink` produce them.
+    #[test]
+    fn resource_pack_and_status_keys_parse_like_vanilla() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "resource-pack=https\\://example.com/pack.zip\nrequire-resource-pack=true\n\
+             resource-pack-sha1=0123456789abcdef0123456789ABCDEF01234567\n\
+             resource-pack-prompt={\"text\":\"hi\",\"bold\":true}\n\
+             hide-online-players=true\nbug-report-link=https\\://example.com/bugs\n",
+        )
+        .unwrap();
+        let loaded = read(dir.path()).unwrap();
+        let config = loaded.to_server_config(dir.path());
+        let pack = config.resource_pack.expect("a pack with a URL is pushed");
+        // 没写 `resource-pack-id` 时是地址的 `UUID.nameUUIDFromBytes`（Java 算出的值）。
+        // Without `resource-pack-id` it is `UUID.nameUUIDFromBytes` of the URL (from Java).
+        assert_eq!(pack.id.to_string(), "50227fe1-89d1-393b-8884-7d487e29fa5a");
+        assert_eq!(pack.url, "https://example.com/pack.zip");
+        assert_eq!(pack.hash, "0123456789abcdef0123456789ABCDEF01234567");
+        assert!(pack.required);
+        let prompt = pack.prompt.expect("a valid JSON prompt");
+        let mut wire = Vec::new();
+        prompt.write(&mut wire);
+        // 线上是带 `bold` 和 `text` 的复合标签。
+        // On the wire it is a compound with `bold` and `text`.
+        assert_eq!(wire[0], 10);
+        assert!(wire.windows(4).any(|window| window == b"bold"));
+        assert!(wire.windows(2).any(|window| window == b"hi"));
+        assert!(config.hide_online_players);
+        assert_eq!(
+            config.bug_report_link.as_deref(),
+            Some("https://example.com/bugs")
+        );
+        write(dir.path(), &loaded).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), loaded);
+        assert!(
+            loaded
+                .non_defaults()
+                .contains(&"hide-online-players=true".to_owned())
+        );
+    }
+
+    #[test]
+    fn bad_resource_pack_keys_fall_back_like_vanilla() {
+        let mut official = OfficialConfig::default();
+        assert_eq!(official.resource_pack_info(), None);
+        official.resource_pack = "http://a/p.zip".to_owned();
+        // `UUID.fromString` 每段按 `Long.parseLong` 读再截位宽（Java 的结果）。
+        // `UUID.fromString` reads each group with `Long.parseLong` and masks it (as Java).
+        official.resource_pack_id = "123456789-2-3-4-5".to_owned();
+        let pack = official.resource_pack_info().unwrap();
+        assert_eq!(pack.id.to_string(), "23456789-0002-0003-0004-000000000005");
+        assert_eq!(pack.hash, "");
+        assert_eq!(pack.prompt, None);
+        assert!(!pack.required);
+        // 写错的 UUID 让整个资源包作废；坏的提示只是没有提示。
+        // A malformed UUID drops the whole pack; a bad prompt just has no prompt.
+        official.resource_pack_id = "not-a-uuid".to_owned();
+        assert_eq!(official.resource_pack_info(), None);
+        official.resource_pack_id = String::new();
+        official.resource_pack_prompt = "{oops".to_owned();
+        assert_eq!(official.resource_pack_info().unwrap().prompt, None);
+        // 只写了废弃的 `resource-pack-hash` 时用它。
+        // Only the deprecated `resource-pack-hash` is used when it is the only hash.
+        official
+            .passthrough
+            .push(("resource-pack-hash".to_owned(), "abc".to_owned()));
+        assert_eq!(official.resource_pack_info().unwrap().hash, "abc");
+        official.resource_pack_sha1 = "def".to_owned();
+        assert_eq!(official.resource_pack_info().unwrap().hash, "def");
+
+        assert_eq!(bug_report_link(""), None);
+        assert_eq!(bug_report_link("ftp://example.com"), None);
+        assert_eq!(bug_report_link("example.com/bugs"), None);
+        assert_eq!(bug_report_link("https://a b"), None);
+        assert_eq!(bug_report_link("http:"), None);
+        assert_eq!(bug_report_link("https://"), None);
+        assert_eq!(bug_report_link("https://example.org/%zz"), None);
+        assert_eq!(bug_report_link("HTTP://x").as_deref(), Some("HTTP://x"));
     }
 }

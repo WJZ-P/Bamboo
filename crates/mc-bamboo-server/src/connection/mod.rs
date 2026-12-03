@@ -11,9 +11,10 @@ mod play;
 mod status;
 
 use std::{
+    future::Future,
     io,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -34,8 +35,8 @@ use serde_json::json;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::OwnedSemaphorePermit,
-    time::timeout,
+    sync::{OwnedSemaphorePermit, watch},
+    time::{Instant, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -109,7 +110,14 @@ enum ConnectionError {
     DuplicateLogin,
     #[error("the server is stopping")]
     ServerStopped,
+    #[error("client declined the required resource pack")]
+    ResourcePackDeclined,
 }
+
+/// 官方拒绝必需资源包时的断开原因。
+///
+/// The vanilla disconnect reason for declining a required resource pack.
+const REQUIRED_PACK_DECLINED: &str = "multiplayer.requiredTexturePrompt.disconnect";
 
 impl ConnectionError {
     /// 在 Play 状态告诉客户端的断开原因，是客户端语言文件里的翻译键。
@@ -120,7 +128,88 @@ impl ConnectionError {
             Self::TooManyRequests => Some("disconnect.exceeded_packet_rate"),
             Self::DuplicateLogin => Some("multiplayer.disconnect.duplicate_login"),
             Self::ServerStopped => Some("multiplayer.disconnect.server_shutdown"),
+            Self::ResourcePackDeclined => Some(REQUIRED_PACK_DECLINED),
             _ => None,
+        }
+    }
+}
+
+/// 进入游戏之前的总时限。等服务器资源包时暂停：官方配置阶段本来就没有总时限，下载和
+/// 重载资源包可能要很久，这段时间由配置阶段的心跳判断客户端还在不在。
+///
+/// The time limit before play. It pauses while the server resource pack loads: vanilla
+/// has no overall limit in configuration, downloading and reloading a pack can take a
+/// while, and configuration keep-alives tell whether the client is still there.
+struct PrePlayClock {
+    /// 到点的时刻；`None` 表示暂停中。
+    ///
+    /// When the limit expires; `None` while paused.
+    deadline: watch::Sender<Option<Instant>>,
+    /// 暂停时还剩的时间。
+    ///
+    /// The time left when paused.
+    remaining: Mutex<Duration>,
+}
+
+/// 进入游戏之前的时限到点了。
+///
+/// The time limit before play expired.
+struct TimedOut;
+
+impl PrePlayClock {
+    fn new(limit: Duration) -> Self {
+        Self {
+            deadline: watch::Sender::new(Some(Instant::now() + limit)),
+            remaining: Mutex::new(limit),
+        }
+    }
+
+    /// 暂停计时。
+    ///
+    /// Pause the clock.
+    fn pause(&self) {
+        let deadline = self.deadline.send_replace(None);
+        if let Some(deadline) = deadline {
+            *self.remaining.lock().expect("进服时限的锁不应该中毒") =
+                deadline.saturating_duration_since(Instant::now());
+        }
+    }
+
+    /// 从暂停时剩下的时间接着算。
+    ///
+    /// Continue from the time left when paused.
+    fn resume(&self) {
+        let remaining = *self.remaining.lock().expect("进服时限的锁不应该中毒");
+        self.deadline.send_if_modified(|deadline| {
+            let paused = deadline.is_none();
+            if paused {
+                *deadline = Some(Instant::now() + remaining);
+            }
+            paused
+        });
+    }
+
+    /// 在时限内跑完 `future`。暂停和恢复会重新设定到点的时刻。
+    ///
+    /// Run `future` within the limit. Pausing and resuming move the deadline.
+    async fn limit<F: Future>(&self, future: F) -> Result<F::Output, TimedOut> {
+        tokio::pin!(future);
+        let mut changes = self.deadline.subscribe();
+        loop {
+            let deadline = *changes.borrow_and_update();
+            let expiry = async move {
+                match deadline {
+                    Some(deadline) => sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                output = &mut future => return Ok(output),
+                () = expiry => return Err(TimedOut),
+                // 发送端就在 `self` 里，不会先没；改了就按新的时刻重来。
+                // The sender lives in `self` and cannot go away; on a change, start over.
+                _ = changes.changed() => {}
+            }
         }
     }
 }
@@ -150,9 +239,9 @@ pub(crate) async fn handle(
     }
 
     let mut connection = Connection::new(stream, pre_login_frame_len(shared.config.forwarding));
-    let time_limit = shared.config.pre_play_timeout;
+    let clock = PrePlayClock::new(shared.config.pre_play_timeout);
     let outcome = {
-        let pre_play = timeout(time_limit, pre_play(&mut connection, &shared));
+        let pre_play = clock.limit(pre_play(&mut connection, &shared, &clock));
         tokio::select! {
             () = cancel.cancelled() => {
                 debug!(%peer, "connection closed by shutdown");
@@ -201,6 +290,7 @@ async fn say_goodbye_to_a_slow_login(connection: &mut Connection) {
 async fn pre_play(
     connection: &mut Connection,
     shared: &Arc<Shared>,
+    clock: &PrePlayClock,
 ) -> Result<Option<Joined>, ConnectionError> {
     let Some(payload) = connection.next_frame().await? else {
         return Ok(None);
@@ -254,7 +344,7 @@ async fn pre_play(
             // 还没进入 Play 时被同名玩家顶掉，连接直接结束就好，客户端看到的是连接断开。
             let client = tokio::select! {
                 () = session.kicked() => return Err(ConnectionError::DuplicateLogin),
-                client = configure(connection, &session, shared) => client?,
+                client = configure(connection, &session, shared, clock) => client?,
             };
             Ok(Some(Joined { session, client }))
         }
@@ -265,10 +355,11 @@ async fn configure(
     connection: &mut Connection,
     session: &PlayerSession,
     shared: &Shared,
+    clock: &PrePlayClock,
 ) -> Result<ClientInformation, ConnectionError> {
     login::finish(connection, session, shared).await?;
     connection.phase = Phase::Configuration;
-    configuration::serve(connection, shared).await
+    configuration::serve(connection, shared, clock).await
 }
 
 /// 返回下一帧的负载。客户端关闭连接后返回 `None`。

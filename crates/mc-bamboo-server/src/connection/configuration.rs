@@ -1,36 +1,102 @@
-//! Configuration 状态：进入世界之前同步注册表和标签。
+//! Configuration 状态：进入世界之前同步注册表和标签，推送服务器资源包。
+//!
+//! The configuration state: sync registries and tags before entering the world, and
+//! push the server resource pack.
 
 use mc_bamboo_data::registries::KNOWN_PACKS;
 use mc_bamboo_protocol::{
     GAME_VERSION,
     frame::append_frame,
     packet::{
-        configuration::{ConfigurationDisconnect, ConfigurationRequest},
+        configuration::{
+            ConfigurationDisconnect, ConfigurationKeepAlive, ConfigurationRequest,
+            ResourcePackAction,
+        },
         play::ClientInformation,
     },
     text::Component,
 };
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
-use super::{Connection, ConnectionError};
+use super::{
+    Connection, ConnectionError, PrePlayClock, REQUIRED_PACK_DECLINED, play::KeepAliveState,
+};
 use crate::server::Shared;
+
+/// 配置走到哪一步了（官方 `ServerConfigurationPacketListenerImpl` 的任务队列）。
+///
+/// How far configuration has got (the task queue of vanilla
+/// `ServerConfigurationPacketListenerImpl`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// `SynchronizeRegistriesTask`：等客户端报已知数据包。
+    ///
+    /// `SynchronizeRegistriesTask`: waiting for the client's known packs.
+    KnownPacks,
+    /// `ServerResourcePackConfigurationTask`：等资源包的最终回应。
+    ///
+    /// `ServerResourcePackConfigurationTask`: waiting for the final pack answer.
+    ResourcePack,
+    /// `JoinWorldTask`：结束配置已经发出，等客户端确认。
+    ///
+    /// `JoinWorldTask`: the finish notice is out, waiting for the client's ack.
+    Finishing,
+}
+
+/// 读循环里发生的事：心跳到点，或者读到一帧。
+///
+/// What happened in the read loop: a keep-alive tick or a frame.
+enum Event {
+    Tick,
+    Frame(Option<bytes::Bytes>),
+}
 
 /// 走完 Configuration，返回客户端的设置。客户端没发时是默认值，和官方相同。
 pub(super) async fn serve(
     connection: &mut Connection,
     shared: &Shared,
+    clock: &PrePlayClock,
 ) -> Result<ClientInformation, ConnectionError> {
     connection
         .write(&shared.responses.configuration_start)
         .await?;
 
     let mut client = ClientInformation::default();
-    let mut data_sent = false;
+    let mut stage = Stage::KnownPacks;
+    let mut keep_alive = KeepAliveState::default();
+    let period = shared.config.keep_alive_interval;
+    let mut ticks = interval_at(Instant::now() + period, period);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let Some(payload) = connection.next_frame().await? else {
-            return Err(ConnectionError::ClosedBeforeJoining);
+        // 只有等资源包时才发心跳：别的步骤都很快，进服总时限兜底。
+        // Keep-alives only while waiting for the pack: the other steps are quick and the
+        // overall limit covers them.
+        let event = if stage == Stage::ResourcePack {
+            tokio::select! {
+                _ = ticks.tick() => Event::Tick,
+                frame = connection.next_frame() => Event::Frame(frame?),
+            }
+        } else {
+            Event::Frame(connection.next_frame().await?)
+        };
+        let payload = match event {
+            Event::Tick => {
+                // 官方 `keepConnectionAlive`：上一个心跳还没回就是超时。
+                // Vanilla `keepConnectionAlive`: an unanswered previous keep-alive is a timeout.
+                let Some(id) = keep_alive.challenge(Instant::now()) else {
+                    disconnect(connection, "disconnect.timeout").await?;
+                    return Err(ConnectionError::KeepAliveTimeout);
+                };
+                let mut frame = Vec::new();
+                append_frame(&mut frame, &ConfigurationKeepAlive { id })?;
+                connection.write(&frame).await?;
+                continue;
+            }
+            Event::Frame(Some(payload)) => payload,
+            Event::Frame(None) => return Err(ConnectionError::ClosedBeforeJoining),
         };
         match ConfigurationRequest::decode(&payload)? {
-            ConfigurationRequest::SelectKnownPacks(_) if data_sent => {
+            ConfigurationRequest::SelectKnownPacks(_) if stage != Stage::KnownPacks => {
                 return Err(ConnectionError::UnexpectedPacket);
             }
             ConfigurationRequest::SelectKnownPacks(packs) => {
@@ -39,6 +105,9 @@ pub(super) async fn serve(
                     refuse(connection).await?;
                     return Err(ConnectionError::UnknownDataPacks);
                 }
+                // 配了资源包时这一批以资源包推送结尾，否则以结束配置结尾。
+                // With a pack configured this batch ends in the push, otherwise in the
+                // finish notice.
                 connection
                     .write(&shared.responses.configuration_data)
                     .await?;
@@ -48,10 +117,56 @@ pub(super) async fn serve(
                 let tags = shared.inbox.configuration_tags();
                 connection.write(tags.configuration()).await?;
                 connection.configuration_tags = Some(tags);
-                data_sent = true;
+                connection.write(&shared.responses.after_tags).await?;
+                if shared.config.resource_pack.is_some() {
+                    stage = Stage::ResourcePack;
+                    clock.pause();
+                    ticks.reset();
+                } else {
+                    stage = Stage::Finishing;
+                }
             }
             ConfigurationRequest::ClientInformation(information) => client = information,
-            ConfigurationRequest::FinishConfiguration if data_sent => return Ok(client),
+            // 官方 `ServerCommonPacketListenerImpl.handleResourcePackResponse`：拒绝了必需的
+            // 资源包就断开；`ServerConfigurationPacketListenerImpl` 再在最终回应时结束资源包
+            // 任务，不在这一步时就是非法的。
+            // Vanilla `ServerCommonPacketListenerImpl.handleResourcePackResponse`:
+            // declining a required pack disconnects; `ServerConfigurationPacketListenerImpl`
+            // then finishes the pack task on a final answer, which is illegal at any
+            // other step.
+            ConfigurationRequest::ResourcePack { action, .. } => {
+                if action == ResourcePackAction::Declined
+                    && shared
+                        .config
+                        .resource_pack
+                        .as_ref()
+                        .is_some_and(|pack| pack.required)
+                {
+                    disconnect(connection, REQUIRED_PACK_DECLINED).await?;
+                    return Err(ConnectionError::ResourcePackDeclined);
+                }
+                if action.is_terminal() {
+                    if stage != Stage::ResourcePack {
+                        return Err(ConnectionError::UnexpectedPacket);
+                    }
+                    connection
+                        .write(&shared.responses.finish_configuration)
+                        .await?;
+                    clock.resume();
+                    stage = Stage::Finishing;
+                }
+            }
+            // 官方 `handleKeepAlive`：只认正在等的那个；对不上就是超时。
+            // Vanilla `handleKeepAlive`: only the pending id counts; anything else times out.
+            ConfigurationRequest::KeepAlive(id) => {
+                if keep_alive.answer(id, Instant::now()).is_none() {
+                    disconnect(connection, "disconnect.timeout").await?;
+                    return Err(ConnectionError::KeepAliveTimeout);
+                }
+            }
+            ConfigurationRequest::FinishConfiguration if stage == Stage::Finishing => {
+                return Ok(client);
+            }
             ConfigurationRequest::FinishConfiguration => {
                 return Err(ConnectionError::UnexpectedPacket);
             }
@@ -59,6 +174,17 @@ pub(super) async fn serve(
             ConfigurationRequest::Other(_) => {}
         }
     }
+}
+
+/// 用翻译键在配置阶段断开。
+///
+/// Disconnect in configuration with a translation key.
+async fn disconnect(connection: &mut Connection, key: &str) -> Result<(), ConnectionError> {
+    let reason = Component::translate(key, []);
+    let mut frame = Vec::new();
+    append_frame(&mut frame, &ConfigurationDisconnect { reason: &reason })?;
+    connection.write(&frame).await?;
+    Ok(())
 }
 
 fn knows_official_packs(packs: &[(&str, &str, &str)]) -> bool {
