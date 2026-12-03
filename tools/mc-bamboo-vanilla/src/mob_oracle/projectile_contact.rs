@@ -101,3 +101,177 @@ impl Report {
         println!("{}: {} frames", case.name, case.frames.len());
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub(super) struct BulletCase {
+    name: String,
+    frames: Vec<Vec<i64>>,
+}
+
+impl Report {
+    pub(super) fn bullet_contact(&mut self, case: &BulletCase) {
+        use mc_bamboo_blocks::{BlockState, Effect, entity::minecart::MinecartKind};
+        use mc_bamboo_core::{BlockPos, Direction};
+        use mc_bamboo_data::{blocks, registries::entity_type};
+        self.cases += 1;
+        let path = case.name.strip_prefix("bullet_contact_").unwrap();
+        if path.starts_with("player") {
+            let actual = mc_bamboo_game::replay_bullet_attack(path.ends_with("far"));
+            if case.frames.len() != 1 || case.frames[0] != actual {
+                self.mismatch(format!(
+                    "{} official {:?}, bamboo {actual:?}",
+                    case.name, case.frames
+                ));
+            }
+            if (actual[0] != 0) == path.ends_with("far") {
+                self.mismatch(format!(
+                    "{} did not exercise the intended attack range",
+                    case.name
+                ));
+            }
+            self.steps += 1;
+            println!("{}: 1 attack", case.name);
+            return;
+        }
+        let mut level = projectile_level(1 << 24);
+        let cell = BlockPos::new(2, 64, 0);
+        let at = Vec3::new(2.5, 64.25, if path.ends_with("_miss") { 2.5 } else { 0.5 });
+        if path == "target" {
+            level.blocks.insert(cell, BlockState(blocks::TARGET));
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let target = match path {
+            "target" => None,
+            "breeze" => Some(Entity::by_mob_type(MobType::Breeze, at)),
+            "fireball" => Some(Entity::new(EntityKind::LargeFireball(Box::default()), at)),
+            "boat" => Some(Entity::boat(entity_type::OAK_BOAT, at)),
+            "cart" => Some(Entity::minecart(MinecartKind::Rideable, at)),
+            "frame" | "frame_fixed" => {
+                let mut frame = Entity::item_frame(cell, Direction::West, false);
+                if let EntityKind::ItemFrame(f) = &mut frame.kind {
+                    f.fixed = path.ends_with("fixed");
+                }
+                Some(frame)
+            }
+            _ => Some(Entity::new(EntityKind::ShulkerBullet(Box::default()), at)),
+        }
+        .map(|target| world.spawn_entity(target));
+        let start = Vec3::new(
+            if path.starts_with("blast") { -5.5 } else { 0.5 },
+            64.65,
+            0.5,
+        );
+        let mut shot = if path.starts_with("arrow") {
+            Entity::arrow(start)
+        } else {
+            Entity::new(EntityKind::ShulkerBullet(Box::default()), start)
+        };
+        shot.delta = Vec3::new(0.8, 0.0, 0.0);
+        let shot_id = world.spawn_entity(shot);
+        world.with_entity_mut(shot_id, &mut |p| p.random = JavaRandom::new(11));
+        let mut shot = world.entity(shot_id).unwrap();
+        for (tick, expected) in case.frames.iter().enumerate() {
+            if tick > 0 {
+                if path.starts_with("blast") {
+                    if tick == 1 {
+                        let center =
+                            Vec3::new(if path.ends_with("far") { 16.5 } else { 2.0 }, 64.25, 0.5);
+                        let source = Entity::primed_tnt(center, 0.0).split().public;
+                        world.explode_tnt(center, 1.0, Box::new(source), None);
+                    }
+                } else if let Some(entity) = world.tick_one_entity_kept(shot_id) {
+                    shot = entity;
+                }
+            }
+            let target_state = target.and_then(|id| world.entity(id));
+            let (damage, time, dir) = match target_state.as_ref().map(|e| &e.kind) {
+                Some(EntityKind::Boat(v)) => (v.damage, v.hurt_time, v.hurt_dir),
+                Some(EntityKind::Minecart(v)) => (v.damage, v.hurt_time, v.hurt_dir),
+                _ => (0.0, 0, 0),
+            };
+            let velocity = target_state
+                .as_ref()
+                .filter(|e| matches!(e.kind, EntityKind::LargeFireball(_)))
+                .map_or(Vec3::default(), |e| e.delta);
+            let removed = target.is_some() && target_state.as_ref().is_none_or(|e| e.removed);
+            let pitch = match &shot.kind {
+                EntityKind::Arrow(p) => p.pitch,
+                EntityKind::ShulkerBullet(p) => p.pitch,
+                _ => 0.0,
+            };
+            let float = |v: f32| i64::from(v.to_bits() as i32);
+            let double = |v: f64| v.to_bits() as i64;
+            let mut row = vec![
+                double(shot.position.x),
+                double(shot.position.y),
+                double(shot.position.z),
+                double(shot.delta.x),
+                double(shot.delta.y),
+                double(shot.delta.z),
+                float(shot.y_rot),
+                float(pitch),
+                i64::from(shot.removed),
+                i64::from(removed),
+                float(damage),
+                i64::from(time),
+                i64::from(dir),
+                double(velocity.x),
+                double(velocity.y),
+                double(velocity.z),
+                i64::from(world.block_state(cell).0),
+                i64::from(world.has_scheduled_tick(cell, BlockState(blocks::TARGET).block())),
+            ];
+            let effects = world.drain_effects();
+            let sounds: Vec<_> = effects
+                .iter()
+                .filter_map(|e| {
+                    if let Effect::Sound { sound, .. } = e {
+                        Some(i64::from(*sound))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            row.push(sounds.len() as i64);
+            row.extend(sounds);
+            row.extend(effects.iter().filter_map(|e| {
+                if let Effect::Particles { count, .. } = e {
+                    Some(i64::from(*count))
+                } else {
+                    None
+                }
+            }));
+            if tick + 1 == case.frames.len() {
+                let exercised = match path {
+                    "arrow" => shot.removed && removed,
+                    "arrow_miss" | "no_physics" => !shot.removed && !removed,
+                    "blast" | "blast_far" => removed == (path == "blast"),
+                    "breeze" => !shot.removed && shot.delta.x < 0.0,
+                    "fireball" => shot.removed && velocity.x > 0.0,
+                    "boat" | "cart" => shot.removed && !removed && damage == 40.0 && time == 10,
+                    "frame" | "frame_fixed" => shot.removed && removed == (path == "frame"),
+                    "target" => {
+                        shot.removed
+                            && world.has_scheduled_tick(cell, BlockState(blocks::TARGET).block())
+                    }
+                    _ => false,
+                };
+                if !exercised {
+                    self.mismatch(format!(
+                        "{} did not exercise its intended contact: {row:?}",
+                        case.name
+                    ));
+                }
+            }
+            if *expected != row {
+                self.mismatch(format!(
+                    "{} tick {tick}: official {expected:?}, bamboo {row:?}",
+                    case.name
+                ));
+            }
+            self.steps += 1;
+        }
+        println!("{}: {} frames", case.name, case.frames.len());
+    }
+}

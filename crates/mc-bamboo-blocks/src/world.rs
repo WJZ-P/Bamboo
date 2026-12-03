@@ -4511,6 +4511,10 @@ impl<'a> World<'a> {
             self.level.put_entity(entity);
             return crate::entity::end_crystal::hurt(self, id, &source);
         }
+        if matches!(entity.kind, crate::entity::EntityKind::ShulkerBullet(_)) {
+            self.level.put_entity(entity);
+            return crate::entity::shulker_bullet::hurt(self, id);
+        }
         if source.attacker_is_player
             && let Some(uid) = source.attacker
             && let Some(player) = self.level.player_mob_attack(uid)

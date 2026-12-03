@@ -1615,6 +1615,9 @@ pub enum Command {
     /// A shulker bullet hit this tick: the damage / levitation of `onHitEntity` or
     /// the particles and sound of `onHitBlock`.
     ShulkerBulletHit(super::shulker_bullet::BulletHit),
+    /// 命中旋风人时在其位置播反弹音效。
+    /// Play the deflection sound at the breeze.
+    BreezeDeflectSound(Vec3),
     /// 浮漂挂住可转向投射物前命中它。
     /// A fishing hook strikes a redirectable projectile before attaching.
     RedirectProjectile(EntityUid),
@@ -2863,6 +2866,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::shulker_bullet::spawn(world, &shot);
         }
         Command::RedirectProjectile(uid) => super::throwable_hit::redirect(me, world, uid),
+        Command::BreezeDeflectSound(at) => super::arrow::breeze_deflect_sound(world, at),
         Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
         Command::ShulkerPush { targets, movement } => {
             super::mob::shulker::push(world, &targets, movement);

@@ -5365,6 +5365,9 @@ pub struct MobPublic {
     pub no_ai: bool,
     pub silent: bool,
     pub no_gravity: bool,
+    /// 穿墙的目标不会被潜影弹击中。
+    /// A shulker bullet ignores a target while it has no physics.
+    pub no_physics: bool,
     /// `LivingEntity.isInvulnerable()`：NBT 的 `Invulnerable` 标志。
     ///
     /// `LivingEntity.isInvulnerable()`: the NBT `Invulnerable` flag.
@@ -5785,6 +5788,7 @@ impl MobPublic {
             no_ai: mob.no_ai,
             silent: mob.silent,
             no_gravity: mob.no_gravity,
+            no_physics: mob.no_physics,
             invulnerable: mob.invulnerable,
             variant: mob.variant,
             sound_variant: mob.sound_variant,
@@ -5983,6 +5987,7 @@ impl MobPublic {
         self.no_ai = mob.no_ai;
         self.silent = mob.silent;
         self.no_gravity = mob.no_gravity;
+        self.no_physics = mob.no_physics;
         self.invulnerable = mob.invulnerable;
         self.variant = mob.variant;
         self.sound_variant = mob.sound_variant;

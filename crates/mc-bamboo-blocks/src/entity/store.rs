@@ -573,6 +573,10 @@ impl EntityPublic {
             KindPublic::FallingBlock { .. }
                 | KindPublic::Tnt { .. }
                 | KindPublic::LeashKnot { .. }
+                | KindPublic::Painting(_)
+                | KindPublic::ItemFrame(_)
+                | KindPublic::ShulkerBullet(_)
+                | KindPublic::Minecart(_)
                 | KindPublic::Boat(_)
                 | KindPublic::EndCrystal(_)
                 | KindPublic::Cushion(_)

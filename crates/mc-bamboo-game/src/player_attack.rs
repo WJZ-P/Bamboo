@@ -99,6 +99,48 @@ pub(crate) fn tick(region: &mut Region) {
     }
 }
 
+/// 重放玩家对潜影弹的攻击，记录移除标志、攻击冷却和饥饿消耗。
+/// Replay a player attacking a shulker bullet and record removal, cooldown and exhaustion.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_bullet_attack(far: bool) -> [i64; 5] {
+    use mc_bamboo_blocks::entity::{Entity, EntityKind};
+    let mut region = Region::new(2, 20, false);
+    let id = PlayerId(1);
+    let mut player = Player::new(
+        id,
+        uuid::Uuid::from_u128(1),
+        "Rider".into(),
+        GameMode::Survival,
+        mc_bamboo_protocol::packet::play::ClientInformation::default(),
+        Vec3::new(if far { -10.5 } else { 0.5 }, 64.0, 0.5),
+    );
+    let sword = ItemStack::new(items::IRON_SWORD, 1);
+    player.inventory.slots[36] = sword.clone();
+    player.attack_strength_ticker = 20;
+    region.insert_player(player);
+    let bullet = region.entities.spawn(Entity::new(
+        EntityKind::ShulkerBullet(Box::default()),
+        Vec3::new(2.5, 64.25, 0.5),
+    ));
+    on_attack(&mut region, id, bullet);
+    player_exhaustion::flush(&mut region);
+    let removed = region.entities.public_at(bullet).is_none_or(|p| p.removed);
+    let player = &region.players[&id];
+    [
+        i64::from(removed),
+        i64::from(player.attack_strength_ticker),
+        i64::from(player.health.food.exhaustion.to_bits()),
+        i64::from(*player.inventory.held(Hand::Main) == sword),
+        i64::from(
+            player
+                .combat_memory
+                .view(player.entity_ticks)
+                .last_hurt_mob
+                .is_some(),
+        ),
+    ]
+}
+
 /// `ServerGamePacketListenerImpl.handlePunch`：`resetAttackStrengthTicker()`，
 /// 挥空也重置攻击冷却。
 ///
@@ -942,9 +984,6 @@ fn attack_inner(
     ) {
         return;
     }
-    if try_attack_shulker_bullet(region, id, entity_id, eye, game_mode, entity_reach, &held) {
-        return;
-    }
     if try_deflect_projectile(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;
     }
@@ -1237,58 +1276,6 @@ fn try_deflect_projectile(
         world.into_effects()
     };
     interaction::send_effects(region, Some(id), &effects);
-    true
-}
-
-/// 玩家打潜影弹：`ShulkerBullet.hurtServer` 不看伤害多少，放音效、暴击粒子后直接
-/// `destroy()`。`Player.attack` 剩下的那些（充能清零、攻击音效、横扫、耐久、饥饿）
-/// 这里不跑，返回 `true` 表示已由潜影弹接住。
-///
-/// A player hitting a shulker bullet: `ShulkerBullet.hurtServer` ignores the amount,
-/// plays its sound and crit particles and `destroy()`s. The rest of `Player.attack`
-/// (charge reset, attack sounds, sweep, durability, exhaustion) is not run here;
-/// `true` means the bullet took the hit.
-fn try_attack_shulker_bullet(
-    region: &mut Region,
-    id: PlayerId,
-    entity_id: i32,
-    eye: Vec3,
-    game_mode: GameMode,
-    entity_reach: f32,
-    held: &ItemStack,
-) -> bool {
-    let Some(public) = region.entities.public_at(entity_id) else {
-        return false;
-    };
-    if !matches!(
-        public.kind,
-        mc_bamboo_blocks::entity::KindPublic::ShulkerBullet(_)
-    ) {
-        return false;
-    }
-    if public.removed {
-        return true;
-    }
-    let creative = game_mode == GameMode::Creative;
-    let range = attack_range(held, entity_reach);
-    if !region
-        .global
-        .world_border
-        .is_within_bounds_pos(BlockPos::containing(public.position))
-        || !range.is_in_range(eye, public.bounding_box(), ATTACK_RANGE_BUFFER, creative)
-    {
-        return true;
-    }
-    let (hurt, effects) = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        let hurt = mc_bamboo_blocks::entity::shulker_bullet::hurt(&mut world, entity_id);
-        (hurt, world.into_effects())
-    };
-    interaction::send_effects(region, Some(id), &effects);
-    if hurt {
-        entity_sync::broadcast_swing(region, id, Hand::Main);
-    }
     true
 }
 
@@ -1732,12 +1719,13 @@ fn land_attack(
                 );
             }
             // `itemAttackInteraction` 里的 `hurtEnemy`：重锤下砸的范围击退和落地音。
-            if plan.smash {
+            if plan.smash && target.is_living {
                 mace_smash_effects(&mut world, plan);
             }
             // 风爆 `wind_burst`：post_attack 的 explode，对攻击者生效。需求是
             // `direct_attacker !is_flying && fall_distance >= 1.5`（下砸才有）。
             if plan.smash
+                && target.is_living
                 && let Some(multiplier) = wind_burst_multiplier(&plan.held)
             {
                 let (block_count, hit_players) =
@@ -1857,30 +1845,35 @@ fn finish_hit(
     //
     // `itemAttackInteraction` → `ItemStack.hurtEnemy`: a weapon with the
     // `WEAPON` component also awards one `Stats.ITEM_USED.get(item)`.
-    if weapon_component(&plan.held) {
+    if target.is_living && weapon_component(&plan.held) {
         item_use_stats::award(region, id, plan.held.item);
     }
     // `itemAttackInteraction`：主手武器 `hurtEnemy` 扣 1 点耐久。
     //
     // `itemAttackInteraction`: `hurtEnemy` spends one durability point.
-    durability::run(region, id, Hand::Main, |region| {
-        let (mut level, ticks) = region.block_level();
-        let world = World::new(&mut level, ticks);
-        mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
-    });
+    if target.is_living {
+        durability::run(region, id, Hand::Main, |region| {
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
+        });
+    }
     // 打中之后记 `lastHurtMob`，加 0.1 饥饿消耗（pending，tick 末尾 flush），挥手。
     //
     // After a hit: record `lastHurtMob`, add 0.1 exhaustion (pending, flushed
     // at tick end) and swing.
     if let Some(player) = region.players.get_mut(&id) {
         let now = player.entity_ticks;
-        player.combat_memory.record_attack(entity_id, now);
+        player
+            .combat_memory
+            .record_attack(target.is_living.then_some(entity_id), now);
         player.health_sync = player_hurt::HealthSync::of(player);
     }
     // `MaceItem.hurtEnemy` 的下砸竖直速度和 `postHurtEnemy` 的摔落清零：
     // 命中之后把攻击者的竖直速度设成下砸冲量、摔落距离归零，并像官方那样给
     // 攻击者自己补一个 `set_entity_motion`（`ServerPlayer` 的 `connection.send`）。
     if plan.smash
+        && target.is_living
         && let Some(player) = region.players.get_mut(&id)
     {
         player.motion.delta.y = SMASH_IMPULSE_Y;
@@ -2011,13 +2004,14 @@ fn player_center_y(region: &Region, id: PlayerId) -> f64 {
     player.position().y + f64::from(height * 0.5)
 }
 
-/// `Entity.isAttackable()` 的简化版：只让生物和玩家挨打；掉落物、经验球、
-/// 箭、矿车等都忽略（官方对其中一部分会断开连接）。
-///
-/// Simplified `Entity.isAttackable()`: only mobs and players; items, orbs,
-/// arrows and vehicles are ignored (vanilla disconnects on some of them).
+/// 由通常的玩家攻击流程结算的实体类型。
+/// Entity kinds handled by the normal player attack path.
 fn is_attackable(kind: &mc_bamboo_blocks::entity::KindPublic) -> bool {
-    matches!(kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
+    matches!(
+        kind,
+        mc_bamboo_blocks::entity::KindPublic::Mob(_)
+            | mc_bamboo_blocks::entity::KindPublic::ShulkerBullet(_)
+    )
 }
 
 /// `Player.causeExtraKnockback` 对生物目标的那一下 `LivingEntity.knockback`：
@@ -2680,7 +2674,7 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
         });
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
-            player.combat_memory.record_attack(target.id, now);
+            player.combat_memory.record_attack(Some(target.id), now);
             player.health_sync = player_hurt::HealthSync::of(player);
         }
         player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
@@ -2976,7 +2970,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         });
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
-            player.combat_memory.record_attack(target.id, now);
+            player.combat_memory.record_attack(Some(target.id), now);
             player.health_sync = player_hurt::HealthSync::of(player);
         }
         player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);

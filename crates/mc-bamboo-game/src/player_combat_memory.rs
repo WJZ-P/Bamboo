@@ -56,8 +56,8 @@ impl CombatMemory {
     /// `Player.attack` 打中之后的 `setLastHurtMob(target)`。
     ///
     /// `setLastHurtMob(target)` after `Player.attack` lands.
-    pub(crate) fn record_attack(&mut self, target: EntityUid, now: i32) {
-        self.last_hurt_mob = Some(target);
+    pub(crate) fn record_attack(&mut self, target: Option<EntityUid>, now: i32) {
+        self.last_hurt_mob = target;
         self.last_hurt_mob_timestamp = now;
     }
 
@@ -103,7 +103,7 @@ mod tests {
     #[test]
     fn attacks_keep_their_own_timestamp() {
         let mut memory = CombatMemory::default();
-        memory.record_attack(4, 7);
+        memory.record_attack(Some(4), 7);
         let view = memory.view(500);
         assert_eq!(view.last_hurt_mob, Some(4));
         assert_eq!(view.last_hurt_mob_timestamp, 7);

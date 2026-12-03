@@ -44,8 +44,8 @@ pub(super) fn redirect(me: &Entity, world: &mut World<'_>, target: EntityUid) {
         EntityKind::LargeFireball(p) => (p.core.owner, p.core.owner_uuid),
         _ => return,
     };
-    let velocity = if matches!(me.kind, EntityKind::ShulkerBullet(_)) {
-        Some(me.delta.normalize())
+    let velocity = if let EntityKind::ShulkerBullet(bullet) = &me.kind {
+        Some(bullet.known_speed.normalize())
     } else {
         owner.and_then(|uid| {
             if let Some(player) = world.level().player_view(uid) {
@@ -118,7 +118,7 @@ pub(crate) fn hit_block(
 ) {
     let projectile = ProjectileHit {
         entity_type: me.kind.entity_type(),
-        on_fire: me.remaining_fire_ticks > 0,
+        on_fire: me.remaining_fire_ticks > 0 && !matches!(me.kind, EntityKind::ShulkerBullet(_)),
         owner,
         owner_living: owner_is_living(world, owner),
         delta: me.delta,
