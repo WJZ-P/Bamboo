@@ -14,7 +14,6 @@ use crate::{
         players, select,
     },
     inbound::PlayerId,
-    region::Region,
 };
 
 /// 官方 `AdvancementCommands` 的五种范围。
@@ -176,12 +175,11 @@ pub(crate) fn apply(
 
 fn apply_inner(
     port: &mut crate::global_port::GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
     grant: bool,
 ) -> Result<(), CommandFail> {
-    let _ = port;
     let definitions = region.global.data.advancements.clone();
     let tree = definitions.tree();
     let selector = parsed
@@ -260,7 +258,7 @@ fn apply_inner(
             if changed {
                 count += 1;
                 if grant && !was_done && state.progress.get(&index).is_some_and(|p| p.is_done()) {
-                    crate::advancement_rewards::grant(region, *target, index);
+                    crate::advancement_rewards::grant_in(port, region, *target, index);
                 }
             }
         }

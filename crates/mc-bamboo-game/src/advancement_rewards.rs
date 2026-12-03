@@ -7,6 +7,11 @@ use crate::{inbound::PlayerId, region::Region};
 
 /// 发一个进度的全部奖励。只在进度从「未完成」变「完成」的那一刻调用。
 pub(crate) fn grant(region: &mut Region, player: PlayerId, index: usize) {
+    grant_items(region, player, index);
+    crate::advancements::announce(region, player, index);
+}
+
+fn grant_items(region: &mut Region, player: PlayerId, index: usize) {
     let tree = region.global.data.advancements.tree();
     let rewards = tree.nodes[index].advancement.rewards.clone();
     // 官方 `AdvancementRewards.grant` 的顺序：经验 → 战利品表 → 配方 → 函数。
@@ -54,5 +59,44 @@ pub(crate) fn grant(region: &mut Region, player: PlayerId, index: usize) {
     if !rewards.recipes.is_empty() {
         crate::recipe_book::award_by_key(region, player, &rewards.recipes);
     }
-    crate::advancements::announce(region, player, index);
+}
+
+/// 命令奖励沿用外层执行队列；独立调用把队列跑完再返回。
+/// Reuse the outer command queue for a reward, draining a standalone call before it returns.
+pub(crate) fn grant_in(
+    port: &mut crate::global_port::GlobalPort<'_>,
+    world: &mut crate::command::CommandWorld<'_>,
+    player: PlayerId,
+    index: usize,
+) {
+    use crate::{
+        command::source,
+        datapack::{
+            self,
+            exec::{self, Bound, Callback},
+        },
+    };
+
+    grant_items(world, player, index);
+    let data = &world.global.data;
+    if let Some(name) = &data.advancements.tree().nodes[index]
+        .advancement
+        .rewards
+        .function
+        && let Some(function) = data.functions.function(name)
+        && let Ok(body) = function.instantiate(None)
+    {
+        let mut source = source::original(world, player);
+        source.dim = Some(world.current());
+        let sender = Bound {
+            id: player,
+            source,
+            silent: true,
+            permission: Some(datapack::DEFAULT_FUNCTION_PERMISSION),
+        };
+        exec::in_context(port, world, |_, _| {
+            exec::queue_call(body, sender, Callback::EMPTY, false)
+        });
+    }
+    crate::advancements::announce(world, player, index);
 }

@@ -1552,3 +1552,46 @@ fn reload_migrates_surviving_criteria_and_recipe_rewards_with_their_generation()
     );
     assert!(!crate::advancements::encode_save(&world.region.players[&id]).contains("probe:craft"));
 }
+
+#[test]
+fn player_reward_uses_three_player_roster_and_outer_function_order() {
+    let packs = Packs::new("advancement-reward-roster");
+    packs.pack("probe");
+    packs.write(
+        "probe/data/probe/advancement/award.json",
+        r#"{"criteria":{"once":{"trigger":"impossible"}},"rewards":{"function":"probe:reward"}}"#,
+    );
+    packs.write(
+        "probe/data/probe/function/reward.mcfunction",
+        "function probe:nested",
+    );
+    packs.write(
+        "probe/data/probe/function/nested.mcfunction",
+        "execute store result score #seen x if entity @a\nscoreboard players add @s x 1",
+    );
+    packs.write("probe/data/probe/function/outer.mcfunction", "advancement grant Second only probe:award\nscoreboard players operation #after x = Second x");
+
+    let mut world = harness(&[], &[]);
+    for (index, name) in [(2, "Second"), (3, "Third")] {
+        let id = PlayerId(index);
+        let player = Player::new(
+            id,
+            Uuid::from_u128(index as u128),
+            name.into(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::default(),
+        );
+        world.region.insert_player(player);
+    }
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    crate::advancements::reload(&mut world.region);
+    world.run("function probe:outer");
+    assert_eq!(world.score("#seen"), Some(3));
+    assert_eq!(world.score("Second"), Some(1));
+    assert_eq!(world.score("#after"), Some(1));
+    world.run("advancement grant Second only probe:award");
+    assert_eq!(world.score("Second"), Some(1));
+    assert_eq!(world.region.players[&PlayerId(2)].permission_level, 0);
+}

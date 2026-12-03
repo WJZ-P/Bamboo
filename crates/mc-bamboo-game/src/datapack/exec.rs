@@ -49,6 +49,7 @@ pub(crate) struct Bound {
     pub id: PlayerId,
     pub source: Source,
     pub silent: bool,
+    pub permission: Option<u8>,
 }
 
 impl Bound {
@@ -60,6 +61,7 @@ impl Bound {
             id,
             source: source::of(region, id),
             silent: feedback::is_silent(),
+            permission: source::bound_permission(id),
         }
     }
 
@@ -78,7 +80,9 @@ impl Bound {
     /// Run some code as this source.
     pub(crate) fn enter<T>(self, f: impl FnOnce() -> T) -> T {
         source::with_override(self.id, self.source, || {
-            feedback::with_silence(self.silent, f)
+            source::with_permission(self.id, self.permission, || {
+                feedback::with_silence(self.silent, f)
+            })
         })
     }
 }
