@@ -529,6 +529,8 @@ public final class Probe {
             "handleSetPlayerInventory",
             "handleSetSpawn",
             "handleSetTime",
+            "handleTickingState",
+            "handleTickingStep",
             "handleSoundEvent",
             "handleSwingAnimation",
             "handleSystemChat",
@@ -3046,6 +3048,16 @@ public final class Probe {
          * <p>Parse with the command tree the client received, then send a few commands for real.
          */
         private void commands(Join actor, Join observer, Join late) throws IOException {
+            check("tick: join synchronizes rate and remaining steps",
+                    actor.tickState != null && !actor.tickState.isFrozen()
+                            && actor.tickState.tickRate() == 20.0F && actor.tickSteps == 0);
+            actor.send(new ServerboundChatCommandPacket("tick freeze"));
+            await("tick: freeze reaches operator and observer",
+                    () -> actor.tickState.isFrozen() && observer.tickState.isFrozen());
+            actor.send(new ServerboundChatCommandPacket("tick step 5"));
+            await("tick: both clients decode five steps", () -> actor.tickSteps == 5 && observer.tickSteps == 5);
+            actor.send(new ServerboundChatCommandPacket("tick unfreeze"));
+            await("tick: both clients resume", () -> !actor.tickState.isFrozen() && !observer.tickState.isFrozen());
             check("commands: literals the client can run parse",
                     actor.commandParses("list")
                             && actor.commandParses("help")
@@ -4129,6 +4141,8 @@ public final class Probe {
     private static final int WAYPOINT_AZIMUTH = 3;
 
     private static final class Join {
+        net.minecraft.network.protocol.game.ClientboundTickingStatePacket tickState;
+        int tickSteps = -1;
         final String player;
         /** 服务端最后认下来的 UUID。离线模式里它就是客户端自己算出的那个。 */
         UUID uuid;
@@ -4796,6 +4810,10 @@ public final class Probe {
             handlers.put("handleMovePlayer", value -> onPosition((ClientboundPlayerPositionPacket) value));
             handlers.put("handlePlayerInfoUpdate", value -> onPlayerInfo((ClientboundPlayerInfoUpdatePacket) value));
             handlers.put("handlePlayerInfoRemove", value -> onPlayerInfoRemove((ClientboundPlayerInfoRemovePacket) value));
+            handlers.put("handleTickingState", value -> tickState =
+                    (net.minecraft.network.protocol.game.ClientboundTickingStatePacket) value);
+            handlers.put("handleTickingStep", value -> tickSteps =
+                    ((net.minecraft.network.protocol.game.ClientboundTickingStepPacket) value).tickSteps());
             handlers.put("handleSetTime", value -> onSetTime((ClientboundSetTimePacket) value));
             handlers.put("handleGameEvent", value -> onGameEvent((ClientboundGameEventPacket) value));
             handlers.put("handleGameRuleValues", value -> onGameRuleValues((ClientboundGameRuleValuesPacket) value));
