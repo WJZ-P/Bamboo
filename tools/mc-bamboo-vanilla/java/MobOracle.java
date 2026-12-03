@@ -16654,6 +16654,9 @@ public final class MobOracle {
     private static int playHanging(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : List.of(
+                "hanging_summon_painting",
+                "hanging_summon_item_frame",
+                "hanging_summon_glow_item_frame",
                 "hanging_painting_4x4",
                 "hanging_painting_2x1",
                 "hanging_item_frame_comparator",
@@ -16688,6 +16691,11 @@ public final class MobOracle {
         player.getAbilities().instabuild = false;
         player.getAbilities().mayBuild = true;
 
+        boolean summoned = name.startsWith("hanging_summon_");
+        String summonTag = "{UUID:[I;4,3,2,1],variant:'minecraft:kebab',facing:0b,Facing:3b}";
+        if (summoned && !name.equals("hanging_summon_item_frame")) {
+            level.blocks.put(BlockPos.asLong(0, 64, 0), Blocks.STONE.defaultBlockState());
+        }
         BlockPos comparatorPos = null;
         if (name.equals("hanging_painting_4x4")) {
             for (int x = 0; x <= 3; x++) {
@@ -16729,7 +16737,7 @@ public final class MobOracle {
         net.minecraft.world.entity.decoration.ItemFrame fixedFrame = null;
         Sync mainSync = null;
         Sync fixedSync = null;
-        int totalTicks = (name.startsWith("hanging_painting_") || name.equals("hanging_glow_frame_and_fixed"))
+        int totalTicks = (summoned || name.startsWith("hanging_painting_") || name.equals("hanging_glow_frame_and_fixed"))
                 ? 112
                 : 35;
 
@@ -16750,7 +16758,22 @@ public final class MobOracle {
                 });
             }
 
-            if (name.equals("hanging_painting_4x4")) {
+            if (summoned && tick == 0) {
+                Vec3 pos = new Vec3(0.75, 64.125, 1.875);
+                var source = new net.minecraft.commands.CommandSourceStack(net.minecraft.commands.CommandSource.NULL,
+                        pos, net.minecraft.world.phys.Vec2.ZERO, level, LevelBasedPermissionSet.GAMEMASTER,
+                        net.minecraft.network.chat.Component.literal("fixture"), official.server);
+                var type = BuiltInRegistries.ENTITY_TYPE.getValue(
+                        net.minecraft.resources.Identifier.withDefaultNamespace(name.substring("hanging_summon_".length())));
+                mainEntity = (net.minecraft.world.entity.decoration.HangingEntity)
+                        net.minecraft.server.commands.SummonCommand.createEntity(source, type.builtInRegistryHolder(),
+                                pos, net.minecraft.nbt.TagParser.parseCompoundFully(summonTag), false);
+                mainEntity.setId(FIRST_ID);
+                Sync sync = new Sync(level, mainEntity, official.registries);
+                sync.entity.sendPairingData(null, sync.bytes::add);
+                tickPackets.addAll(sync.take());
+                mainSync = sync;
+            } else if (name.equals("hanging_painting_4x4")) {
                 if (tick == 0) {
                     player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.PAINTING, 2));
                     var hit = new net.minecraft.world.phys.BlockHitResult(
@@ -16885,6 +16908,9 @@ public final class MobOracle {
             }
 
             int alive = (mainEntity != null && !mainEntity.isRemoved()) ? 1 : 0;
+            if (summoned && (alive != 0) != (!name.equals("hanging_summon_item_frame") || tick < 101)) {
+                throw new IllegalStateException(name + " at tick " + tick + " alive=" + alive);
+            }
             int fixedAlive = (fixedFrame != null && !fixedFrame.isRemoved()) ? 1 : 0;
             int variantId = -1;
             int dirId = -1;
@@ -16966,6 +16992,7 @@ public final class MobOracle {
         }
         frames.append(']');
         out.write("{\"type\":\"hanging\",\"name\":" + jsonString(name)
+                + (summoned ? ",\"summonTag\":" + jsonString(summonTag) : "")
                 + ",\"firstId\":" + FIRST_ID
                 + ",\"frames\":" + frames + "}\n");
     }

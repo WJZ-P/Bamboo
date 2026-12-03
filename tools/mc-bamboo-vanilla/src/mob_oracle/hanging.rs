@@ -31,6 +31,7 @@ use super::*;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct HangingCase {
+    summon_tag: Option<String>,
     pub(super) name: String,
     pub(super) first_id: i32,
     pub(super) frames: Vec<HangingFrame>,
@@ -57,7 +58,9 @@ pub(super) struct HangingFrame {
 impl HangingCase {
     fn level(&self) -> MobLevel {
         let mut blocks_map = HashMap::new();
-        if self.name == "hanging_painting_4x4" {
+        if self.summon_tag.is_some() && self.name != "hanging_summon_item_frame" {
+            blocks_map.insert(BlockPos::new(0, 64, 0), BlockState(blocks::STONE));
+        } else if self.name == "hanging_painting_4x4" {
             for x in 0..=3 {
                 for y in 64..=67 {
                     blocks_map.insert(BlockPos::new(x, y, 0), BlockState(blocks::STONE));
@@ -210,7 +213,36 @@ impl Report {
                 effects.extend(due.effects);
             }
 
-            if case.name == "hanging_painting_4x4" {
+            if let Some(tag) = &case.summon_tag {
+                if tick == 0 {
+                    let kind = case
+                        .name
+                        .strip_prefix("hanging_summon_")
+                        .expect("summon fixture");
+                    let tag = mc_bamboo_nbt::parse_snbt(tag).expect("summon tag");
+                    let mut world = World::new(&mut level, &mut ticks);
+                    match mc_bamboo_blocks::entity::mob::spawn::prepare_summon(
+                        &mut world,
+                        kind,
+                        Vec3::new(0.75, 64.125, 1.875),
+                        Some(&tag),
+                    ) {
+                        Ok(tree) => main_uid = Some(tree.add_to_world(&mut world)),
+                        Err(err) => {
+                            self.mismatch(format!("{} summon failed: {err:?}", case.name));
+                            return;
+                        }
+                    }
+                    for snap in level.entities.take_spawn_snapshots() {
+                        let snapshot = Snapshot::of(&snap);
+                        tick_packets.extend(
+                            tracking
+                                .tracked_for_oracle(&snapshot)
+                                .pairing_packets(&snapshot),
+                        );
+                    }
+                }
+            } else if case.name == "hanging_painting_4x4" {
                 if tick == 0 {
                     hand = ItemStack::new(items::PAINTING, 2);
                     action_result = run_use_on(
