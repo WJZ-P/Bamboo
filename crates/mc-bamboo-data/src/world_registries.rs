@@ -1,9 +1,7 @@
 //! 内置世界注册表的配置帧，运行时共享生成好的字节。
 //! Configuration frames shared by worlds using the core registry definitions.
 
-#[path = "generated/world_registry_files.rs"]
-mod sources;
-pub use sources::{CORE_FILES, CORE_TABLES};
+pub use crate::generated::world_registry_files::{CORE_FILES, CORE_TABLES};
 
 /// 注册表所有条目绑定之后的校验规则。
 /// Validation applied after all registry holders have been bound.
