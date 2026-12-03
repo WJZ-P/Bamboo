@@ -224,6 +224,7 @@ public final class EntityOracle {
             cases += boatFacts(official, out);
             cases += dispenserBoat(official, out);
             cases += saveRoundTrips(official, out);
+            cases += decorEntities(official, out);
             out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
@@ -500,6 +501,198 @@ public final class EntityOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 展示实体、交互实体、标记和坐垫：`/summon` 一样用同一份 NBT 读出实体（`loadEntityRecursive`
+     * 再 `snapTo`），记下 `ServerEntity.sendPairingData` 和第一次 `sendChanges` 的包、`save` 的
+     * NBT 和读回再存的 NBT；带 `merge` 的再照 `/data merge entity` 合并、`load`，记下下一次
+     * `sendChanges` 的包。标记从不发给客户端，只比存档。
+     *
+     * <p>Displays, interactions, markers and cushions loaded from one NBT the way `/summon`
+     * does: the pairing and first `sendChanges` packets, the save and the reloaded save, and
+     * with `merge` the packets after a `/data merge entity`. Markers are never sent, so only
+     * their saves are compared.
+     */
+    private static final String[][] DECOR_CASES = {
+        {"text_display_plain", "minecraft:text_display", "{UUID:[I;1,2,3,4],text:\"Hello\"}", ""},
+        {"text_display_full", "minecraft:text_display",
+            "{UUID:[I;1,2,3,5],Rotation:[45.0f,30.0f],Glowing:1b,CustomName:\"Holo\",CustomNameVisible:1b,"
+                + "Tags:[\"a\",\"b\"],data:{k:1},text:{text:\"Hi\",color:\"red\",bold:1b,extra:[\" there\"]},"
+                + "line_width:120,background:123456,text_opacity:-2b,shadow:1b,see_through:1b,"
+                + "default_background:1b,alignment:\"left\",billboard:\"center\",brightness:{block:12,sky:3},"
+                + "view_range:2.5f,shadow_radius:1.5f,shadow_strength:0.5f,width:2.0f,height:1.0f,"
+                + "glow_color_override:16711680,interpolation_duration:20,teleport_duration:70,start_interpolation:5,"
+                + "transformation:{translation:[1.0f,2.0f,3.0f],left_rotation:{angle:1.5707964f,axis:[0.0f,1.0f,0.0f]},"
+                + "scale:[2.0f,2.0f,2.0f],right_rotation:[0.0f,0.0f,0.6f,0.8f]}}",
+            "{text:\"Bye\",line_width:50,alignment:\"right\"}"},
+        {"text_display_bad_text", "minecraft:text_display", "{UUID:[I;1,2,3,6],text:{bogus:1b},alignment:\"middle\"}", ""},
+        {"text_display_merge_unchanged_text", "minecraft:text_display",
+            "{UUID:[I;1,2,3,7],text:\"Same\",interpolation_duration:4}", "{start_interpolation:0}"},
+        {"block_display", "minecraft:block_display",
+            "{UUID:[I;1,2,4,1],block_state:{id:\"minecraft:oak_stairs\",properties:{facing:\"east\",half:\"top\"}},"
+                + "transformation:{translation:[-0.5f,0.0f,-0.5f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
+                + "scale:[1.0f,1.0f,1.0f],right_rotation:[0.0f,0.0f,0.0f,1.0f]},shadow_radius:0.25f}",
+            "{block_state:{Name:\"minecraft:air\"},billboard:\"vertical\"}"},
+        {"block_display_legacy_state", "minecraft:block_display",
+            "{UUID:[I;1,2,4,2],block_state:{Name:\"minecraft:stone\"},brightness:{block:16,sky:3}}", ""},
+        {"item_display", "minecraft:item_display",
+            "{UUID:[I;1,2,5,1],item:{id:\"minecraft:diamond_sword\",count:1},item_display:\"head\",Silent:1b,NoGravity:1b,"
+                + "Air:20s,TicksFrozen:7,HasVisualFire:1b,Invulnerable:1b,Fire:30s}",
+            "{item:{id:\"minecraft:air\",count:1},item_display:\"none\",TicksFrozen:0}"},
+        {"item_display_empty", "minecraft:item_display", "{UUID:[I;1,2,5,2]}", ""},
+        {"interaction_full", "minecraft:interaction",
+            "{UUID:[I;1,2,6,1],width:2.5f,height:0.5f,response:1b,attack:{player:[I;9,9,9,9],timestamp:12L},"
+                + "interaction:{player:[I;8,8,8,8],timestamp:13L},CustomName:{text:\"Click\"}}",
+            "{response:0b,width:1.0f}"},
+        {"interaction_default", "minecraft:interaction", "{UUID:[I;1,2,6,2]}", ""},
+        {"marker", "minecraft:marker", "{UUID:[I;1,2,7,1],data:{foo:\"bar\",n:[1,2]},Tags:[\"m\"]}", ""},
+        {"cushion_summoned", "minecraft:cushion",
+            "{UUID:[I;1,2,8,1],color:\"red\",CustomName:\"Seat\",Rotation:[90.0f,0.0f]}", "{color:\"lime\"}"},
+    };
+
+    private static int decorEntities(Official official, Writer out) throws Exception {
+        int cases = 0;
+        var reporter = net.minecraft.util.ProblemReporter.DISCARDING;
+        for (String[] spec : DECOR_CASES) {
+            String name = spec[0];
+            FakeLevel level = FakeLevel.create(official, 1L);
+            level.nextId = FIRST_ITEM_ID;
+            level.firstId = FIRST_ITEM_ID;
+            level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.STONE.defaultBlockState());
+            net.minecraft.nbt.CompoundTag tag = net.minecraft.nbt.TagParser.parseCompoundFully(spec[2]);
+            tag.putString("id", spec[1]);
+            Entity entity = EntityType.loadEntityRecursive(
+                    tag,
+                    level,
+                    new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.COMMAND, false),
+                    loaded -> {
+                        loaded.snapTo(0.5, 64.0, 0.5, loaded.getYRot(), loaded.getXRot());
+                        return loaded;
+                    });
+            if (entity == null) {
+                throw new IllegalStateException(name + ": did not load");
+            }
+            entity.setId(FIRST_ITEM_ID);
+            DecorPackets packets = new DecorPackets(official.registries);
+            List<String> pairing = List.of();
+            List<String> first = List.of();
+            List<String> merged = List.of();
+            net.minecraft.server.level.ServerEntity tracker = null;
+            if (!(entity instanceof net.minecraft.world.entity.Marker)) {
+                tracker = new net.minecraft.server.level.ServerEntity(level, entity,
+                        entity.getType().hasUpdateInterval()
+                                ? net.minecraft.world.entity.UpdateInterval.periodic(entity.getType().updateInterval())
+                                : net.minecraft.world.entity.UpdateInterval.NEVER,
+                        entity.getType().trackDeltas(), packets);
+                tracker.sendPairingData(null, packets::add);
+                pairing = packets.take();
+                tracker.sendChanges();
+                first = packets.take();
+            }
+            var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
+            entity.save(output);
+            String nbt = output.buildResult().toString();
+            Entity copy = entity.getType().create(level, EntitySpawnReason.LOAD);
+            copy.load(net.minecraft.world.level.storage.TagValueInput.create(reporter, official.registries, output.buildResult()));
+            var again = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
+            copy.save(again);
+            String mergedNbt = "";
+            if (!spec[3].isEmpty()) {
+                // `DataCommands` 的 `merge`：`EntityDataAccessor.getData` 的 `saveWithoutId`，合并补丁，
+                // `setData` 里 `load` 再把 UUID 设回去。
+                // `/data merge`: `saveWithoutId`, merge the patch, then `setData` loads it and
+                // restores the UUID.
+                var current = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
+                entity.saveWithoutId(current);
+                net.minecraft.nbt.CompoundTag data = current.buildResult();
+                net.minecraft.nbt.CompoundTag patched = data.copy().merge(net.minecraft.nbt.TagParser.parseCompoundFully(spec[3]));
+                UUID uuid = entity.getUUID();
+                entity.load(net.minecraft.world.level.storage.TagValueInput.create(reporter, official.registries, patched));
+                entity.setUUID(uuid);
+                if (tracker != null) {
+                    tracker.sendChanges();
+                    merged = packets.take();
+                }
+                var after = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
+                entity.save(after);
+                mergedNbt = after.buildResult().toString();
+            }
+            out.write("{\"type\":\"decor\",\"name\":" + jsonString(name)
+                    + ",\"entityType\":" + jsonString(spec[1])
+                    + ",\"summon\":" + jsonString(spec[2])
+                    + ",\"merge\":" + jsonString(spec[3])
+                    + ",\"id\":" + FIRST_ITEM_ID
+                    + ",\"pairing\":" + jsonStrings(pairing)
+                    + ",\"first\":" + jsonStrings(first)
+                    + ",\"merged\":" + jsonStrings(merged)
+                    + ",\"nbt\":" + jsonString(nbt)
+                    + ",\"reloaded\":" + jsonString(again.buildResult().toString())
+                    + ",\"mergedNbt\":" + jsonString(mergedNbt) + "}\n");
+            cases++;
+        }
+        return cases;
+    }
+
+    private static String jsonStrings(List<String> values) {
+        StringBuilder out = new StringBuilder("[");
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
+                out.append(',');
+            }
+            out.append(jsonString(values.get(i)));
+        }
+        return out.append(']').toString();
+    }
+
+    /** 把 `ServerEntity` 发出的包按 `StreamCodec` 写成「包 ID 的 VarInt + 包体」的 base64。 */
+    private static final class DecorPackets implements net.minecraft.server.level.ServerEntity.Synchronizer {
+        private final net.minecraft.network.ProtocolInfo<net.minecraft.network.protocol.game.ClientGamePacketListener> protocol;
+        private final RegistryAccess registries;
+        private final List<String> collected = new ArrayList<>();
+
+        DecorPackets(RegistryAccess registries) {
+            this.registries = registries;
+            this.protocol = net.minecraft.network.protocol.game.GameProtocols.CLIENTBOUND_TEMPLATE.bind(
+                    net.minecraft.network.RegistryFriendlyByteBuf.decorator(registries));
+        }
+
+        void add(net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundBundlePacket bundle) {
+                for (var inner : bundle.subPackets()) {
+                    add(inner);
+                }
+                return;
+            }
+            var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), registries);
+            protocol.codec().encode(buffer, packet);
+            byte[] body = new byte[buffer.readableBytes()];
+            buffer.readBytes(body);
+            collected.add(java.util.Base64.getEncoder().encodeToString(body));
+        }
+
+        List<String> take() {
+            List<String> out = new ArrayList<>(collected);
+            collected.clear();
+            return out;
+        }
+
+        @Override
+        public void sendToTrackingPlayers(net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
+            add(packet);
+        }
+
+        @Override
+        public void sendToTrackingPlayersAndSelf(net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
+            add(packet);
+        }
+
+        @Override
+        public void sendToTrackingPlayersFiltered(
+                net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet,
+                java.util.function.Predicate<net.minecraft.server.level.ServerPlayer> filter) {
+            add(packet);
+        }
     }
 
     /**

@@ -212,7 +212,7 @@ impl EntityTracking {
     /// `/data` 改写了展示实体：下一次同步强制带上插值开始（index 8）。
     ///
     /// `/data` rewrote a display: the next sync forces the interpolation start.
-    pub(crate) fn force_interpolation_start(
+    pub fn force_interpolation_start(
         &mut self,
         id: i32,
         data: &mc_bamboo_blocks::entity::decor::Decor,

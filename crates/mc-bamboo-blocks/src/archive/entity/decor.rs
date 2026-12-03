@@ -296,7 +296,14 @@ pub(super) fn read(input: &Tag, entity_type: i32, rotation: [f32; 2]) -> Option<
     match &mut decor.kind {
         DecorKind::Block { display, state } => {
             *display = read_display(input);
+            // `BlockState.CODEC` 只认裸注册名或 `{id, properties}`；`Name` / `Properties`
+            // 这种旧写法官方读不出来，展示实体就是空气（区块里那条兼容只为 Bamboo 的旧存档）。
+            // `BlockState.CODEC` takes a bare name or `{id, properties}`; the legacy
+            // `Name` / `Properties` form fails in vanilla and leaves the display as air.
             *state = tag::field(input, "block_state")
+                .filter(|value| {
+                    !matches!(value, Tag::Compound(_)) || tag::field(value, "id").is_some()
+                })
                 .and_then(|value| super::tag::decode_block_state(value).ok())
                 .unwrap_or(BlockState::AIR);
         }

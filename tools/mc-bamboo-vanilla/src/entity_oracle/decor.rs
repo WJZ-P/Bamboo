@@ -1,0 +1,221 @@
+//! 展示实体、交互实体、标记和坐垫的静态对拍：官方和 Bamboo 用同一份 `/summon` NBT 读出实体，
+//! 比配对包（`add_entity` + `set_entity_data`）、第一刻 `sendChanges` 的包、存档和读回再存，
+//! 带补丁的再照 `/data merge entity` 改一遍，比下一刻的包和改后的存档。
+//!
+//! Static parity for displays, interactions, markers and cushions: both sides
+//! load one `/summon` NBT and compare the pairing packets, the first
+//! `sendChanges`, the save and its reload; with a patch, a `/data merge entity`
+//! follows and the next packets and the save are compared too.
+
+use mc_bamboo_blocks::{archive, entity::KindPublic};
+use mc_bamboo_game::entity_tracking::{EntityTracking, Snapshot};
+use mc_bamboo_nbt::Tag;
+use serde::Deserialize;
+
+use super::{Report, canonical_tag, save_field};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DecorCase {
+    name: String,
+    entity_type: String,
+    summon: String,
+    merge: String,
+    id: i32,
+    pairing: Vec<String>,
+    first: Vec<String>,
+    merged: Vec<String>,
+    nbt: String,
+    reloaded: String,
+    merged_nbt: String,
+}
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn decode(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buffer = 0_u32;
+    let mut bits = 0;
+    for byte in input.bytes() {
+        let Some(value) = ALPHABET.iter().position(|&candidate| candidate == byte) else {
+            break;
+        };
+        buffer = buffer << 6 | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 官方 `CompoundTag.merge`：复合标签逐键递归合并，别的值整个替换。
+///
+/// Vanilla `CompoundTag.merge`: compounds merge key by key, other values replace.
+fn merge(root: &mut Tag, patch: &Tag) {
+    let (Tag::Compound(entries), Tag::Compound(additions)) = (root, patch) else {
+        return;
+    };
+    for (key, value) in additions {
+        match entries.iter_mut().find(|(name, _)| name == key) {
+            Some((_, slot @ Tag::Compound(_))) if matches!(value, Tag::Compound(_)) => {
+                merge(slot, value);
+            }
+            Some((_, slot)) => *slot = value.clone(),
+            None => entries.push((key.clone(), value.clone())),
+        }
+    }
+}
+
+/// `/summon <type> 0.5 64 0.5 <nbt>`：去掉 `id` / `Pos`，补上类型和命令里的坐标再读。
+///
+/// `/summon <type> 0.5 64 0.5 <nbt>`: drop `id` / `Pos`, add the type and the
+/// command position, then load.
+fn summon_tag(entity_type: &str, snbt: &str) -> Result<Tag, String> {
+    let Tag::Compound(mut fields) =
+        mc_bamboo_nbt::parse_snbt(snbt).map_err(|error| format!("{error:?}"))?
+    else {
+        return Err("summon NBT is not a compound".to_owned());
+    };
+    fields.retain(|(key, _)| key != "id" && key != "Pos");
+    fields.push(("id".to_owned(), Tag::String(entity_type.to_owned())));
+    fields.push((
+        "Pos".to_owned(),
+        Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+    ));
+    Ok(Tag::Compound(fields))
+}
+
+fn load(tag: &Tag, id: i32) -> Result<mc_bamboo_blocks::entity::EntityRow, String> {
+    let row = archive::read_entity(tag, id)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("unknown entity id")?;
+    let mut entity = row.into_entity();
+    entity.id = id;
+    Ok(entity.split())
+}
+
+impl Report {
+    fn compare_packets(&mut self, label: &str, want: &[String], got: &[Vec<u8>]) {
+        self.steps += 1;
+        let want: Vec<Vec<u8>> = want.iter().map(|text| decode(text)).collect();
+        if want.len() != got.len() {
+            self.mismatch(format!(
+                "{label}: official sent {} packets {:?}, bamboo {} {:?}",
+                want.len(),
+                want.iter().map(|bytes| hex(bytes)).collect::<Vec<_>>(),
+                got.len(),
+                got.iter().map(|bytes| hex(bytes)).collect::<Vec<_>>()
+            ));
+            return;
+        }
+        for (index, (want, got)) in want.iter().zip(got).enumerate() {
+            if want != got {
+                self.mismatch(format!(
+                    "{label} packet {index}: official {}, bamboo {}",
+                    hex(want),
+                    hex(got)
+                ));
+            }
+        }
+    }
+
+    fn compare_saves(&mut self, label: &str, official: &Tag, ours: &Tag) {
+        let expected = canonical_tag(official);
+        let actual = canonical_tag(ours);
+        let (Tag::Compound(want), Tag::Compound(got)) = (&expected, &actual) else {
+            self.mismatch(format!("{label}: a save is not a compound"));
+            return;
+        };
+        for (key, value) in want {
+            self.steps += 1;
+            let ours = save_field(&actual, key);
+            if ours != Some(value) {
+                self.mismatch(format!(
+                    "{label} NBT {key}: official {value:?}, bamboo {ours:?}"
+                ));
+            }
+        }
+        for (key, _) in got {
+            if save_field(&expected, key).is_none() {
+                self.mismatch(format!("{label} NBT {key}: bamboo writes an extra key"));
+            }
+        }
+    }
+
+    pub(super) fn replay_decor(&mut self, case: &DecorCase) {
+        let result = self.replay_decor_inner(case);
+        if let Err(error) = result {
+            self.mismatch(format!("{}: {error}", case.name));
+        }
+        println!("{}: decor entity compared", case.name);
+    }
+
+    fn replay_decor_inner(&mut self, case: &DecorCase) -> Result<(), String> {
+        let parse =
+            |text: &str| mc_bamboo_nbt::parse_snbt(text).map_err(|error| format!("{error:?}"));
+        let row = load(&summon_tag(&case.entity_type, &case.summon)?, case.id)?;
+        let is_marker = matches!(&row.public.kind, KindPublic::Decor(data) if data.is_marker());
+        let mut tracking = EntityTracking::default();
+        if is_marker {
+            // 标记从不发给客户端：配对表里根本不该有它。
+            // A marker is never sent, so it never pairs.
+            if !case.pairing.is_empty() || !case.first.is_empty() {
+                self.mismatch(format!("{}: official sent marker packets", case.name));
+            }
+        } else {
+            let snapshot = Snapshot::of(&row.public);
+            let tracked = tracking.tracked_for_oracle(&snapshot);
+            let pairing = tracked.pairing_packets(&snapshot);
+            let first = tracked.step(&snapshot, snapshot.needs_sync, snapshot.sync_velocity);
+            self.compare_packets(&format!("{} pairing", case.name), &case.pairing, &pairing);
+            self.compare_packets(&format!("{} first tick", case.name), &case.first, &first);
+        }
+        let ours = archive::write_entity(&row).map_err(|error| format!("{error:?}"))?;
+        self.compare_saves(
+            &format!("{} summoned", case.name),
+            &parse(&case.nbt)?,
+            &ours,
+        );
+        let reread = load(&parse(&case.nbt)?, case.id)?;
+        let rewritten = archive::write_entity(&reread).map_err(|error| format!("{error:?}"))?;
+        self.compare_saves(
+            &format!("{} round trip", case.name),
+            &parse(&case.reloaded)?,
+            &rewritten,
+        );
+        if case.merge.is_empty() {
+            return Ok(());
+        }
+        // `/data merge entity`：自己的存档并上补丁再读回，替换实体；展示实体强制置脏插值开始。
+        // `/data merge entity`: our save merged with the patch, read back and swapped
+        // in; displays force the interpolation start dirty.
+        let mut data = ours;
+        merge(&mut data, &parse(&case.merge)?);
+        let rebuilt = load(&data, case.id)?;
+        if let KindPublic::Decor(data) = &rebuilt.public.kind {
+            tracking.force_interpolation_start(case.id, data);
+        }
+        if !is_marker {
+            let snapshot = Snapshot::of(&rebuilt.public);
+            let merged = tracking.tracked_for_oracle(&snapshot).step(
+                &snapshot,
+                snapshot.needs_sync,
+                snapshot.sync_velocity,
+            );
+            self.compare_packets(&format!("{} merged", case.name), &case.merged, &merged);
+        }
+        let after = archive::write_entity(&rebuilt).map_err(|error| format!("{error:?}"))?;
+        self.compare_saves(
+            &format!("{} merged", case.name),
+            &parse(&case.merged_nbt)?,
+            &after,
+        );
+        Ok(())
+    }
+}
