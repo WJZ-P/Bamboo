@@ -100,6 +100,7 @@ mod trial_spawner;
 mod undead_horse;
 mod vault;
 mod villager;
+mod villager_life;
 mod wandering_trader;
 mod warden;
 mod water_mob;
@@ -261,6 +262,7 @@ enum Line {
     VillagerPoi(Box<villager::VillagerPoiCase>),
     VillagerPhase4(Box<villager::VillagerPhase4Case>),
     VillagerTrade(Box<villager::VillagerTradeCase>),
+    VillagerLife(Box<villager_life::VillagerLifeCase>),
     AttackTarget(Box<attack_target::AttackTargetCase>),
     Guardian(Box<guardian_scene::GuardianCase>),
     Fish(Box<fish::FishCase>),
@@ -2614,6 +2616,7 @@ impl Report {
                 Line::VillagerPoi(case) => self.replay_villager_poi(&case),
                 Line::VillagerPhase4(case) => self.replay_villager_phase4(&case),
                 Line::VillagerTrade(case) => self.replay_villager_trade(&case),
+                Line::VillagerLife(case) => self.replay_villager_life(&case),
                 Line::AttackTarget(case) => self.replay_attack_target(&case),
                 Line::Guardian(case) => self.replay_guardian(&case),
                 Line::Fish(case) => self.replay_fish(&case),

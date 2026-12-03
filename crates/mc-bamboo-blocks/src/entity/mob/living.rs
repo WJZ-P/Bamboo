@@ -317,6 +317,11 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.mob_type == super::MobType::Panda {
         super::panda::tick_end(me, mob, ctx);
     }
+    // `Villager.tick` 在 `super.tick()` 之后：不乐意计数减一、到点衰减八卦。
+    // `Villager.tick` after `super.tick()`: count the unhappy timer down and decay gossip.
+    if mob.mob_type == super::MobType::Villager {
+        super::villager::tick_end(mob, ctx.blocks().game_time());
+    }
     if mob.mob_type == super::MobType::Fox && !me.removed {
         super::fox::tick_after(me, mob, ctx);
     }
@@ -4189,6 +4194,23 @@ fn hurt_living(
         // `resolveMobResponsibleForDamage`：`#no_anger`（山羊冲撞）不记仇。
         // `resolveMobResponsibleForDamage`: `#no_anger` (a goat ram) leaves no grudge.
         if !source.kind.no_anger() {
+            // `Villager.setLastHurtByMob`：攻击者记一条 `VILLAGER_HURT` 八卦；还活着且是玩家
+            // 打的，冒愤怒粒子（实体事件 13）。
+            // `Villager.setLastHurtByMob`: the attacker gets a `VILLAGER_HURT` gossip, and a
+            // living villager hit by a player shows angry particles (entity event 13).
+            if mob.mob_type == super::MobType::Villager
+                && let Some(uuid) = source.attacker_uuid
+            {
+                super::villager::on_reputation_event_from(
+                    mob,
+                    ctx.blocks(),
+                    super::villager::ReputationEvent::VillagerHurt,
+                    uuid,
+                );
+                if is_alive(me, mob) && source.attacker_is_player {
+                    mob.events.push(MobEvent::EntityEvent { event: 13 });
+                }
+            }
             mob.last_hurt_by_mob = Some(attacker);
             mob.last_hurt_by_mob_ref = source.attacker_uuid;
             mob.last_hurt_by_mob_timestamp = me.tick_count;
@@ -4983,9 +5005,14 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         if mob.villager.sleeping {
             super::villager::stop_sleeping(me, mob, None, ctx);
         }
-        // `Villager.die` 在 `super.die` 之前归还全部 POI 票（覆盖普通死亡与僵尸转化）。
-        // `Villager.die` releases all POI tickets before `super.die` (covers both
-        // regular death and zombie conversion).
+        // `Villager.die`：先 `tellWitnessesThatIWasMurdered(source.getEntity())`，再在
+        // `super.die` 之前归还全部 POI 票（覆盖普通死亡与僵尸转化）。
+        // `Villager.die`: `tellWitnessesThatIWasMurdered(source.getEntity())` first, then
+        // release all POI tickets before `super.die` (covers both regular death and zombie
+        // conversion).
+        if let Some(killer) = source.attacker_uuid {
+            super::villager::tell_witnesses_murdered(me, mob, ctx, killer);
+        }
         super::villager::release_all_pois(me, mob, ctx);
         // 僵尸杀死村民时官方走 `Zombie.killedEntity` 的转化分支。
         // Vanilla routes a villager killed by a zombie through

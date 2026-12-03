@@ -560,26 +560,35 @@ pub trait BlockView {
     }
 }
 
-/// 生物选药或决策时要看的目标药水效果（女巫的 `performRangedAttack` 读这三项）。
+/// 生物选药或决策时要看的目标药水效果（女巫的 `performRangedAttack` 读前三项，村民
+/// 打折和送礼读村庄英雄的等级）。
 ///
-/// Target potion effects inspected by mob AI (`Witch.performRangedAttack` reads these three).
+/// Target potion effects inspected by mob AI (`Witch.performRangedAttack` reads the first
+/// three; villager discounts and gifts read the hero-of-the-village amplifier).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TargetEffects {
     pub slowness: bool,
     pub poison: bool,
     pub weakness: bool,
+    /// `HERO_OF_THE_VILLAGE` 的等级，没有这个效果是 `None`。
+    ///
+    /// The `HERO_OF_THE_VILLAGE` amplifier, `None` without the effect.
+    pub hero_of_the_village: Option<i32>,
 }
 
 impl TargetEffects {
-    /// 从效果表提取这三项标志。
+    /// 从效果表提取这几项。
     ///
-    /// Extracts the three flags from an active effect map.
+    /// Extracts these fields from an active effect map.
     pub fn from_map(effects: &super::mob::effects::EffectMap) -> Self {
         use mc_bamboo_data::registries::mob_effect;
         Self {
             slowness: effects.has(mob_effect::SLOWNESS),
             poison: effects.has(mob_effect::POISON),
             weakness: effects.has(mob_effect::WEAKNESS),
+            hero_of_the_village: effects
+                .get(mob_effect::HERO_OF_THE_VILLAGE)
+                .map(|instance| instance.amplifier),
         }
     }
 }
@@ -2363,6 +2372,59 @@ pub enum Command {
     JumpMobs {
         others: Vec<EntityUid>,
     },
+    /// 村民对另一只村民的改动：繁殖伴侣的实体事件 / 吃饭 / 年龄，八卦对象的八卦时刻，
+    /// 目击者的声望，召唤铁傀儡之后的 `GolemSensor.golemDetected`。
+    ///
+    /// A villager changing another villager: the breeding partner's entity events / eating /
+    /// age, the gossip partner's gossip time, a witness's reputation, and
+    /// `GolemSensor.golemDetected` after a golem was summoned.
+    VillagerOther {
+        target: EntityUid,
+        op: super::mob::villager::OtherOp,
+    },
+    /// `VillagerMakeLove.breed` 的伴侣和幼崽一侧（发起者自己的年龄在 tick 里已经改了）。
+    ///
+    /// The partner and child side of `VillagerMakeLove.breed` (the initiator's own age was
+    /// set in its tick).
+    VillagerBirth(Box<super::mob::villager::Birth>),
+    /// `SpawnUtil.trySpawnMob(IRON_GOLEM, MOB_SUMMONED, ...)` 选好落点、取完世界随机数之后的
+    /// 生成。
+    ///
+    /// The spawn after `SpawnUtil.trySpawnMob(IRON_GOLEM, MOB_SUMMONED, ...)` picked the spot
+    /// and drew the level randoms.
+    SpawnSummonedGolem(Box<super::mob::villager::SummonedGolem>),
+    /// `DoorBlock.setOpen(entity, level, state, pos, open)`：同一种门且开关状态不同才
+    /// `setBlock(10)`、放开 / 关门声（世界随机源取音高）、发 `BLOCK_OPEN` / `BLOCK_CLOSE`。
+    ///
+    /// `DoorBlock.setOpen(entity, level, state, pos, open)`: only for the same door with a
+    /// different open state, `setBlock(10)`, the open / close sound (pitch from the level
+    /// random) and `BLOCK_OPEN` / `BLOCK_CLOSE`.
+    SetDoorOpen {
+        pos: BlockPos,
+        open: bool,
+    },
+    /// `BehaviorUtils.throwItem(entity, stack, pos)`：扔出的掉落物带 `setDefaultPickUpDelay`
+    /// （10 刻内谁都捡不起来）。`position` / `delta` 由扔东西的一方算好。
+    ///
+    /// `BehaviorUtils.throwItem(entity, stack, pos)`: the thrown item gets
+    /// `setDefaultPickUpDelay` (nobody can pick it up for 10 ticks). The thrower computes
+    /// `position` / `delta`.
+    ThrowItem {
+        stack: ItemStack,
+        position: Vec3,
+        delta: Vec3,
+    },
+    /// `GiveGiftToHero.throwGift`：落地时按礼物战利品表抽，逐件 `BehaviorUtils.throwItem`
+    /// 朝英雄扔出去。
+    ///
+    /// `GiveGiftToHero.throwGift`: roll the gift loot table when this lands and
+    /// `BehaviorUtils.throwItem` each stack at the hero.
+    VillagerGift {
+        request: super::mob::EntityLootRequest,
+        position: Vec3,
+        eye_y: f64,
+        target: Vec3,
+    },
     /// `PoiManager.take`：在 `pos` 处扣一张匹配 `type_mask` 的 POI 票。
     ///
     /// `PoiManager.take`: consumes one ticket for a matching POI at `pos`.
@@ -3408,6 +3470,31 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::PoiTake { pos, type_mask } => {
             let _ = world.poi_take(pos, type_mask);
+        }
+        Command::VillagerOther { target, op } => {
+            super::mob::villager::apply_other(world, target, op);
+        }
+        Command::VillagerBirth(birth) => {
+            super::mob::villager::apply_birth(world, *birth);
+        }
+        Command::SpawnSummonedGolem(golem) => {
+            super::mob::villager::apply_summoned_golem(world, *golem);
+        }
+        Command::ThrowItem {
+            stack,
+            position,
+            delta,
+        } => {
+            world.spawn_entity(super::mob::villager::thrown_item(position, stack, delta));
+        }
+        Command::VillagerGift {
+            request,
+            position,
+            eye_y,
+            target,
+        } => super::mob::villager::apply_gift(world, request, position, eye_y, target),
+        Command::SetDoorOpen { pos, open } => {
+            crate::behaviour::building::set_door_open(world, pos, open, me.id);
         }
         Command::PoiRelease { pos } => {
             let _ = world.poi_release(pos);

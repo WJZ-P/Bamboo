@@ -135,8 +135,83 @@ pub(super) fn offer_flower_can_use(me: &mut Entity, ctx: &dyn EntityCtx) -> bool
 
 /// `DefendVillageTargetGoal.canUse`：附近没有村民，`getNearbyEntities` 返回空表，
 /// 不取随机数，直接返回 false。
-pub(super) const fn defend_village_can_use() -> bool {
-    false
+pub(super) fn defend_village_can_use(
+    me: &Entity,
+    mob: &mut Mob,
+    ctx: &dyn EntityCtx,
+    potential_target: &mut Option<EntityUid>,
+) -> bool {
+    let area = me.bounding_box().inflate(10.0, 8.0, 10.0);
+    // `getNearbyEntities(Villager, attackTargeting, golem, box)`：碰撞箱和盒子相交、过得了
+    // `forCombat().range(64)` 的村民，连同它们的八卦。
+    // `getNearbyEntities(Villager, attackTargeting, golem, box)`: villagers whose box meets
+    // the area and that pass `forCombat().range(64)`, with their gossip.
+    let mut villagers = Vec::new();
+    ctx.for_each_other_in(area, &mut |other| {
+        if other.removed {
+            return;
+        }
+        if let crate::entity::KindPublic::Mob(public) = &other.kind
+            && public.mob_type == super::MobType::Villager
+            && public.is_alive()
+            && !public.invulnerable
+            && let Some(villager) = public.villager.as_deref()
+            && let Some(gossips) = villager.gossips.clone()
+        {
+            let eye = public.mob_type.dimensions(public.baby).2;
+            villagers.push((other.uid, other.position, eye, gossips));
+        }
+    });
+    if villagers.is_empty() && potential_target.is_none() {
+        return false;
+    }
+    let range = 64.0_f64;
+    villagers.retain(|(uid, position, eye, _)| {
+        if me.position.distance_to_sqr(*position) > range * range {
+            return false;
+        }
+        let eye_position = Vec3::new(position.x, position.y + f64::from(*eye), position.z);
+        living::has_line_of_sight(me, mob, ctx.blocks(), *uid, eye_position)
+    });
+    // `getNearbyPlayers(attackTargeting, golem, box)`：脚在盒子里、过得了同一个条件；
+    // 玩家造的傀儡 `canAttack(player)` 为假。
+    // `getNearbyPlayers(attackTargeting, golem, box)`: feet inside the box, same
+    // conditions; a player-made golem's `canAttack(player)` is false.
+    let mut players = Vec::new();
+    if !mob.iron_golem.is_player_created() {
+        ctx.blocks().for_each_player(&mut |player| {
+            if area.contains(player.position.x, player.position.y, player.position.z) {
+                players.push(*player);
+            }
+        });
+        players.retain(|player| {
+            super::goals::targeting_test_pub(me, mob, ctx.blocks(), player, range)
+        });
+    }
+    // `--break-self-test villager_life_defend` 改坏：门槛改成 -1000。
+    let threshold = if super::villager_ai::life_tamper() == 5 {
+        -1000
+    } else {
+        -100
+    };
+    for (_, _, _, gossips) in &villagers {
+        for player in &players {
+            if player
+                .uuid
+                .is_some_and(|uuid| gossips.reputation(&uuid) <= threshold)
+            {
+                *potential_target = Some(player.uid);
+            }
+        }
+    }
+    let Some(uid) = *potential_target else {
+        return false;
+    };
+    // 官方的 `potentialTarget` 一直留着；玩家已经不在世界里时这里不再拿它当目标。
+    // Vanilla keeps `potentialTarget`; a player no longer in the world is not targeted here.
+    ctx.blocks()
+        .player_by_uid(uid)
+        .is_some_and(|player| !player.spectator && !player.creative)
 }
 
 /// `OfferFlowerGoal.tick`。
