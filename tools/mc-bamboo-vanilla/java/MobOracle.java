@@ -28052,6 +28052,7 @@ public final class MobOracle {
                 connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
         connection.bytes = self;
         put(ServerPlayer.class, player, "connection", connection);
+        player.sendPostEffects();
         level.lifePlayer = player;
         level.playersList().add(player);
         official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
@@ -28475,7 +28476,7 @@ public final class MobOracle {
         c.send(new ClientboundChangeDifficultyPacket(level.getDifficulty(), false));
         c.send(new ClientboundSetExperiencePacket(player.experienceProgress,
                 player.totalExperience, player.experienceLevel));
-        // `sendActivePlayerEffects`（空）/ `sendLevelInfo`
+        player.sendPostEffects();
         c.send(new net.minecraft.network.protocol.game.ClientboundInitializeBorderPacket(
                 level.getWorldBorder()));
         c.send(new net.minecraft.network.protocol.game.ClientboundSetTimePacket(

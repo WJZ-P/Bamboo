@@ -264,12 +264,7 @@ fn compare_teleport(
         Some(Break::SwapPackets) if bamboo.len() > 4 => bamboo.swap(3, 4),
         _ => {}
     }
-    let official_packets: Vec<Value> = official["packets"]
-        .as_array()
-        .ok_or("no packets")?
-        .iter()
-        .cloned()
-        .collect();
+    let official_packets: Vec<Value> = official["packets"].as_array().ok_or("no packets")?.to_vec();
     report.compare(
         &format!("{name}: packets"),
         &Value::Array(official_packets),
