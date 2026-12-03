@@ -377,29 +377,53 @@ public final class LootOracle {
     }
 
     private static void explorerCases(World world, long seed) throws Exception {
-        // 同一张表分别覆盖找到结构和找不到结构，两次用同一个战利品种子。
-        // Run the same table with and without a destination, using the same loot seed.
-        for (boolean found : new boolean[]{true, false}) {
+        int cases = 0;
+        for (ResourceKey<LootTable> table : List.of(
+                BuiltInLootTables.SHIPWRECK_MAP,
+                BuiltInLootTables.UNDERWATER_RUIN_SMALL,
+                BuiltInLootTables.UNDERWATER_RUIN_BIG,
+                BuiltInLootTables.ABANDONED_CAMP_COMMON_CHEST,
+                BuiltInLootTables.ABANDONED_CAMP_SECRET_CHEST)) {
+            long caseSeed = seed == 0 ? 1 : seed;
             world.level.explorer = true;
-            world.level.target = found ? new BlockPos(1234, 0, -567) : null;
+            world.level.skipKnown = table == BuiltInLootTables.ABANDONED_CAMP_COMMON_CHEST
+                    || table == BuiltInLootTables.ABANDONED_CAMP_SECRET_CHEST;
+            world.level.target = new BlockPos(1234, 0, -567);
             world.level.map = null;
-            CaseResult result = world.chestFill(BuiltInLootTables.SHIPWRECK_MAP, seed, 27, 1, 64, 2, 0);
-            if ((world.level.map != null) != found) throw new IllegalStateException("unexpected map creation");
-            JsonObject line = new JsonObject();
-            line.addProperty("kind", found ? "explorer_chest" : "chest");
-            line.addProperty("table", "minecraft:chests/shipwreck_map");
-            line.addProperty("seed", Long.toString(seed));
-            line.addProperty("slots", 27);
-            line.addProperty("x", 1);
-            line.addProperty("y", 64);
-            line.addProperty("z", 2);
-            line.add("items", result.items);
-            line.addProperty("nextLong", Long.toString(result.nextLong));
-            OUT.println(line);
+            CaseResult hit = null;
+            // 废墟地图有权重。先找会抽到地图的种子，再用同一随机序列比对未找到目标。
+            // Ruin maps are weighted. Use the same map-producing loot seed for the miss.
+            for (int attempt = 0; attempt < 512; attempt++, caseSeed++) {
+                if (caseSeed == 0) caseSeed++;
+                hit = world.chestFill(table, caseSeed, 27, 1, 64, 2, 0);
+                if (world.level.map != null) break;
+            }
+            if (world.level.map == null) throw new IllegalStateException("no map rolled for " + table);
+            for (boolean found : new boolean[]{true, false}) {
+                world.level.target = found ? new BlockPos(1234, 0, -567) : null;
+                CaseResult result = hit;
+                if (!found) {
+                    world.level.map = null;
+                    result = world.chestFill(table, caseSeed, 27, 1, 64, 2, 0);
+                    if (world.level.map != null) throw new IllegalStateException("unexpected map creation");
+                }
+                JsonObject line = new JsonObject();
+                line.addProperty("kind", found ? "explorer_chest" : "chest");
+                line.addProperty("table", table.identifier().toString());
+                line.addProperty("seed", Long.toString(caseSeed));
+                line.addProperty("slots", 27);
+                line.addProperty("x", 1);
+                line.addProperty("y", 64);
+                line.addProperty("z", 2);
+                line.add("items", result.items);
+                line.addProperty("nextLong", Long.toString(result.nextLong));
+                OUT.println(line);
+                cases++;
+            }
         }
         JsonObject summary = new JsonObject();
         summary.addProperty("kind", "summary");
-        summary.addProperty("cases", 2);
+        summary.addProperty("cases", cases);
         summary.addProperty("excluded", 0);
         OUT.println(summary);
     }
@@ -1105,6 +1129,10 @@ public final class LootOracle {
         json.addProperty("item", BuiltInRegistries.ITEM.getId(stack.getItem()));
         json.addProperty("count", stack.getCount());
         json.add("components", changedComponents(stack));
+        if (stack.has(DataComponents.MAP_ID)) {
+            json.addProperty("mapNameOverride", !java.util.Objects.equals(
+                    stack.get(DataComponents.ITEM_NAME), new ItemStack(stack.getItem()).get(DataComponents.ITEM_NAME)));
+        }
         // 物品原型上的组件。Bamboo 记下的是函数写出的绝对值，比对前要扣掉和原型相同的部分。
         // Components on a fresh stack. Bamboo stores the absolute value a function wrote,
         // so the comparison drops anything that already matches this baseline.
@@ -1277,6 +1305,7 @@ public final class LootOracle {
         int nextEntityId = 1;
 
         boolean explorer;
+        boolean skipKnown;
         BlockPos target;
         MapItemSavedData map;
 
@@ -1285,10 +1314,22 @@ public final class LootOracle {
                 net.minecraft.core.HolderSet<net.minecraft.world.level.levelgen.structure.Structure> destination,
                 BlockPos origin, int radius, boolean skipKnown) {
             if (!explorer) return super.findNearestMapStructure(destination, origin, radius, skipKnown);
-            if (!origin.equals(new BlockPos(1, 64, 2)) || radius != 50 || skipKnown) {
-                throw new IllegalStateException("unexpected shipwreck search arguments");
+            if (!origin.equals(new BlockPos(1, 64, 2)) || radius != 50 || skipKnown != this.skipKnown) {
+                throw new IllegalStateException("unexpected chest map search arguments");
             }
             return target;
+        }
+
+        @Override
+        public net.minecraft.world.level.StructureManager structureManager() {
+            if (!explorer) return super.structureManager();
+            return new net.minecraft.world.level.StructureManager(
+                    this, new net.minecraft.world.level.levelgen.WorldOptions(0L, true, false), null) {
+                @Override public net.minecraft.world.level.levelgen.structure.StructureStart getStructureAt(
+                        BlockPos pos, net.minecraft.core.HolderSet<net.minecraft.world.level.levelgen.structure.Structure> structures) {
+                    return net.minecraft.world.level.levelgen.structure.StructureStart.INVALID_START;
+                }
+            };
         }
 
         @Override public MapId getFreeMapId() { return new MapId(0); }

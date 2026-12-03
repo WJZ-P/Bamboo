@@ -514,6 +514,9 @@ pub(crate) fn tick(global: &mut Global, region: &mut Region) {
         // publish right after a swap for `function` inside `#load` to reach the new one.
         global.publish(region);
     }
+    if !global.tick_rate.snapshot.runs_normally {
+        return;
+    }
     let data = Arc::clone(&global.packs.data);
     let load = std::mem::take(&mut global.packs.post_reload);
     // 多岛时 `#tick` 由各岛在自己的线程上跑（[`tick_island`]）；`#load` 一次重载只跑一次，
@@ -551,6 +554,9 @@ pub(crate) fn tick_island(port: &mut GlobalPort<'_>, region: &mut Region, primar
     // 岛合回一个以后主控接着跑 `#tick`，但已经发到岛上的计划事件还是在这里跑完。
     // Once the islands merge back into one the master runs `#tick` again, but scheduled
     // events already handed to the island still run here.
+    if !region.global.ticking.runs_normally {
+        return;
+    }
     let ticking =
         region.global.functions_on_islands && !region.global.data.functions.tick.is_empty();
     run_island_functions(port, region, primary, ticking);

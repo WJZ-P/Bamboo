@@ -372,6 +372,41 @@ pub enum PlayRequest {
     RecipeBookSeenRecipe {
         recipe: i32,
     },
+    /// `ServerboundTeleportToEntityPacket`：旁观者在菜单里选了一个实体（按 UUID）传送过去。
+    ///
+    /// `ServerboundTeleportToEntityPacket`: a spectator picked an entity (by UUID) in the
+    /// menu to teleport to.
+    TeleportToEntity {
+        uuid: uuid::Uuid,
+    },
+    /// `ServerboundPickItemFromEntityPacket`：中键点实体。
+    ///
+    /// `ServerboundPickItemFromEntityPacket`: middle-click on an entity.
+    PickItemFromEntity {
+        entity_id: i32,
+        include_data: bool,
+    },
+    /// `ServerboundBlockEntityTagQueryPacket`：F3+I 查方块实体的 NBT。
+    ///
+    /// `ServerboundBlockEntityTagQueryPacket`: F3+I asks for a block entity's NBT.
+    BlockEntityTagQuery {
+        transaction_id: i32,
+        pos: BlockPos,
+    },
+    /// `ServerboundEntityTagQueryPacket`：F3+I 查实体的 NBT。
+    ///
+    /// `ServerboundEntityTagQueryPacket`: F3+I asks for an entity's NBT.
+    EntityTagQuery {
+        transaction_id: i32,
+        entity_id: i32,
+    },
+    /// `ServerboundResourcePackPacket`（游戏阶段）：客户端对资源包推送的回应。
+    ///
+    /// `ServerboundResourcePackPacket` (play): the client's answer to a resource pack push.
+    ResourcePack {
+        id: uuid::Uuid,
+        action: crate::packet::configuration::ResourcePackAction,
+    },
     /// 服务端不解码的包，内容是包 ID。
     Other(i32),
 }
@@ -579,6 +614,25 @@ impl PlayRequest {
             }
             serverbound::RECIPE_BOOK_SEEN_RECIPE => Self::RecipeBookSeenRecipe {
                 recipe: reader.varint()?,
+            },
+            serverbound::RESOURCE_PACK => Self::ResourcePack {
+                id: reader.uuid()?,
+                action: crate::packet::configuration::ResourcePackAction::read(&mut reader)?,
+            },
+            serverbound::TELEPORT_TO_ENTITY => Self::TeleportToEntity {
+                uuid: reader.uuid()?,
+            },
+            serverbound::PICK_ITEM_FROM_ENTITY => Self::PickItemFromEntity {
+                entity_id: reader.varint()?,
+                include_data: reader.bool()?,
+            },
+            serverbound::BLOCK_ENTITY_TAG_QUERY => Self::BlockEntityTagQuery {
+                transaction_id: reader.varint()?,
+                pos: reader.block_pos()?,
+            },
+            serverbound::ENTITY_TAG_QUERY => Self::EntityTagQuery {
+                transaction_id: reader.varint()?,
+                entity_id: reader.varint()?,
             },
             serverbound::SEEN_ADVANCEMENTS => {
                 return super::advancement::decode_seen_advancements(

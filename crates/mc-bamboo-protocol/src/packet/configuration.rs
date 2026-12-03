@@ -7,7 +7,7 @@ use mc_bamboo_data::{
 
 use super::{ClientboundPacket, play::ClientInformation};
 use crate::{
-    codec::{DecodeError, Reader, write_bool, write_string, write_varint},
+    codec::{DecodeError, Reader, write_bool, write_i64, write_string, write_uuid, write_varint},
     text::Component,
 };
 
@@ -26,7 +26,64 @@ pub enum ConfigurationRequest<'a> {
     ClientInformation(ClientInformation),
     /// 客户端已经收到全部配置，准备进入 Play 状态。
     FinishConfiguration,
+    /// `ServerboundResourcePackPacket`：客户端对一个资源包推送的回应。
+    ///
+    /// `ServerboundResourcePackPacket`: the client's answer to a resource pack push.
+    ResourcePack {
+        id: uuid::Uuid,
+        action: ResourcePackAction,
+    },
+    /// `ServerboundKeepAlivePacket`（配置阶段）：心跳回应。
+    ///
+    /// `ServerboundKeepAlivePacket` (configuration): a keep-alive answer.
+    KeepAlive(i64),
     Other(i32),
+}
+
+/// `ServerboundResourcePackPacket.Action`，按枚举序号编码。
+///
+/// `ServerboundResourcePackPacket.Action`, encoded by ordinal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourcePackAction {
+    SuccessfullyLoaded,
+    Declined,
+    FailedDownload,
+    Accepted,
+    Downloaded,
+    InvalidUrl,
+    FailedReload,
+    Discarded,
+}
+
+impl ResourcePackAction {
+    const ALL: [Self; 8] = [
+        Self::SuccessfullyLoaded,
+        Self::Declined,
+        Self::FailedDownload,
+        Self::Accepted,
+        Self::Downloaded,
+        Self::InvalidUrl,
+        Self::FailedReload,
+        Self::Discarded,
+    ];
+
+    /// 按序号读，越界是非法包。
+    ///
+    /// Read by ordinal; out of range is a malformed packet.
+    pub fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let ordinal = reader.varint()?;
+        usize::try_from(ordinal)
+            .ok()
+            .and_then(|index| Self::ALL.get(index).copied())
+            .ok_or(DecodeError::InvalidEnum(ordinal))
+    }
+
+    /// 官方 `Action.isTerminal`：除了 `ACCEPTED` 和 `DOWNLOADED` 都是最终结果。
+    ///
+    /// Vanilla `Action.isTerminal`: everything but `ACCEPTED` and `DOWNLOADED` is final.
+    pub fn is_terminal(self) -> bool {
+        !matches!(self, Self::Accepted | Self::Downloaded)
+    }
 }
 
 impl<'a> ConfigurationRequest<'a> {
@@ -56,7 +113,80 @@ impl<'a> ConfigurationRequest<'a> {
                 reader.finish()?;
                 Ok(Self::FinishConfiguration)
             }
+            serverbound::RESOURCE_PACK => {
+                let id = reader.uuid()?;
+                let action = ResourcePackAction::read(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::ResourcePack { id, action })
+            }
+            serverbound::KEEP_ALIVE => {
+                let id = reader.i64()?;
+                reader.finish()?;
+                Ok(Self::KeepAlive(id))
+            }
             other => Ok(Self::Other(other)),
+        }
+    }
+}
+
+/// `ClientboundServerLinksPacket` 的一项：已知链接类型（`ServerLinks.KnownLinkType` 的 ID）
+/// 和链接文本。
+///
+/// One entry of `ClientboundServerLinksPacket`: a known link type (the
+/// `ServerLinks.KnownLinkType` id) and the link text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerLink<'a> {
+    pub known_type: i32,
+    pub url: &'a str,
+}
+
+/// `ClientboundServerLinksPacket`：暂停菜单里的「服务器链接」。
+///
+/// `ClientboundServerLinksPacket`: the "server links" of the pause menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerLinks<'a> {
+    pub links: &'a [ServerLink<'a>],
+}
+
+impl ClientboundPacket for ServerLinks<'_> {
+    const ID: i32 = clientbound::SERVER_LINKS;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.links.len() as i32);
+        for link in self.links {
+            // `ByteBufCodecs.either`：先写是不是左边（已知类型）。
+            // `ByteBufCodecs.either`: whether it is the left side (a known type) first.
+            write_bool(out, true);
+            write_varint(out, link.known_type);
+            write_string(out, link.url);
+        }
+    }
+}
+
+/// `ClientboundResourcePackPushPacket`（配置阶段）：要客户端下载并启用一个资源包。
+///
+/// `ClientboundResourcePackPushPacket` (configuration): ask the client to download and
+/// apply a resource pack.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResourcePackPush<'a> {
+    pub id: uuid::Uuid,
+    pub url: &'a str,
+    pub hash: &'a str,
+    pub required: bool,
+    pub prompt: Option<&'a Component>,
+}
+
+impl ClientboundPacket for ResourcePackPush<'_> {
+    const ID: i32 = clientbound::RESOURCE_PACK_PUSH;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_uuid(out, self.id);
+        write_string(out, self.url);
+        write_string(out, self.hash);
+        write_bool(out, self.required);
+        write_bool(out, self.prompt.is_some());
+        if let Some(prompt) = self.prompt {
+            prompt.write(out);
         }
     }
 }
@@ -169,6 +299,23 @@ impl ClientboundPacket for FinishConfiguration {
     fn write_body(&self, _out: &mut Vec<u8>) {}
 }
 
+/// `ClientboundKeepAlivePacket`（配置阶段）：等资源包时保持连接。
+///
+/// `ClientboundKeepAlivePacket` (configuration): keeps the connection alive while the
+/// resource pack loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigurationKeepAlive {
+    pub id: i64,
+}
+
+impl ClientboundPacket for ConfigurationKeepAlive {
+    const ID: i32 = clientbound::KEEP_ALIVE;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_i64(out, self.id);
+    }
+}
+
 /// 在 Configuration 状态断开连接。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConfigurationDisconnect<'a> {
@@ -271,6 +418,71 @@ mod tests {
         assert_eq!(
             body(&ConfigurationDisconnect { reason: &reason }),
             [8, 0, 2, b'h', b'i']
+        );
+    }
+
+    #[test]
+    fn decodes_resource_pack_answers_and_keep_alives() {
+        let id = uuid::Uuid::from_u128(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+        let mut payload = vec![serverbound::RESOURCE_PACK as u8];
+        payload.extend_from_slice(id.as_bytes());
+        write_varint(&mut payload, 1);
+        assert_eq!(
+            ConfigurationRequest::decode(&payload),
+            Ok(ConfigurationRequest::ResourcePack {
+                id,
+                action: ResourcePackAction::Declined,
+            })
+        );
+        // 序号越界是非法包。
+        // An out-of-range ordinal is a malformed packet.
+        let last = payload.len() - 1;
+        payload[last] = 8;
+        assert_eq!(
+            ConfigurationRequest::decode(&payload),
+            Err(DecodeError::InvalidEnum(8))
+        );
+
+        let mut payload = vec![serverbound::KEEP_ALIVE as u8];
+        payload.extend_from_slice(&7_i64.to_be_bytes());
+        assert_eq!(
+            ConfigurationRequest::decode(&payload),
+            Ok(ConfigurationRequest::KeepAlive(7))
+        );
+        assert!(!ResourcePackAction::Accepted.is_terminal());
+        assert!(!ResourcePackAction::Downloaded.is_terminal());
+        assert!(ResourcePackAction::FailedDownload.is_terminal());
+    }
+
+    #[test]
+    fn resource_pack_push_and_server_links_match_the_stream_codecs() {
+        let id = uuid::Uuid::from_u128(1);
+        let prompt = Component::text("p");
+        let mut expected = vec![0; 15];
+        expected.push(1);
+        expected.extend_from_slice(&[1, b'u', 1, b'h', 1, 1, 8, 0, 1, b'p']);
+        assert_eq!(
+            body(&ResourcePackPush {
+                id,
+                url: "u",
+                hash: "h",
+                required: true,
+                prompt: Some(&prompt),
+            }),
+            expected
+        );
+        assert_eq!(
+            body(&ServerLinks {
+                links: &[ServerLink {
+                    known_type: 0,
+                    url: "x"
+                }],
+            }),
+            [1, 1, 0, 1, b'x']
+        );
+        assert_eq!(
+            body(&ConfigurationKeepAlive { id: 2 }),
+            [0, 0, 0, 0, 0, 0, 0, 2]
         );
     }
 

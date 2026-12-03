@@ -84,6 +84,7 @@ final class DimensionCommandCases {
         ExecuteOracle.FakeChunkCache cache =
                 ExecuteOracle.allocate(ExecuteOracle.FakeChunkCache.class);
         level.blocks = new Long2ObjectOpenHashMap<>();
+        level.chests = new Long2ObjectOpenHashMap<>();
         level.tracked = new ArrayList<>();
         level.nextId = 1;
         ExecuteOracle.set(Level.class, level, "dimensionTypeRegistration", type);

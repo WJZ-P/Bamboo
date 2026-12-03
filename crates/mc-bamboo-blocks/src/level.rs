@@ -1529,6 +1529,23 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// 求值一张考古战利品表，返回第一个物品堆。
+    /// Evaluate an archaeology loot table and return its first stack.
+    fn brush_loot(
+        &mut self,
+        _pos: BlockPos,
+        _table: &str,
+        _seed: i64,
+        _player: i32,
+        _tool: &ItemStack,
+    ) -> ItemStack {
+        ItemStack::empty()
+    }
+
+    /// 写客户端渲染可刷方块所需的标签。
+    /// Write the update tag the client uses to render the brushable block.
+    fn set_brush_update_tag(&mut self, _pos: BlockPos, _tag: &Tag) {}
+
     /// 生物死时的战利品，取战利品表自己的随机序列。默认不掉落。
     ///
     /// Mob death loot. The draw uses the table's random sequence. Default: nothing.
@@ -1552,6 +1569,20 @@ pub trait Level: LevelSideState + LevelEntities {
     ) -> Vec<ItemStack> {
         let _ = request;
         Vec::new()
+    }
+
+    /// `AbstractVillager.getOffers()` 的懒生成（`updateTrades`）：按村民的职业、等级、
+    /// 品种和位置求交易表，随机源和打开交易界面时是同一套。`None` 表示这个世界生成不了。
+    ///
+    /// The lazy generation in `AbstractVillager.getOffers()` (`updateTrades`): evaluate the
+    /// offers for the villager's profession, level, type and position, from the same
+    /// random sources the trading screen uses. `None` when this level cannot generate.
+    fn merchant_offers(
+        &mut self,
+        request: &crate::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        let _ = request;
+        None
     }
 
     /// 世界里的玩家，按加入顺序。生物的 AI 读它。

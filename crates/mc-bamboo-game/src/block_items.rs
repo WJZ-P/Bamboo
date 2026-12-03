@@ -396,6 +396,12 @@ pub(crate) fn gateway_update_tag(
 /// Other block entities send an empty tag, which the chunk packet writes as `TAG_End`, so this returns `None`.
 fn update_tag(region: &Region, pos: BlockPos) -> Option<Tag> {
     let kind = block_entity_kind(region, pos)?;
+    if kind == entities::BRUSHABLE_BLOCK {
+        return region
+            .block_entities
+            .get::<mc_bamboo_blocks::brush::BrushableBlockEntity>(pos)
+            .map(mc_bamboo_blocks::brush::BrushableBlockEntity::update_tag);
+    }
     if kind == entities::DECORATED_POT {
         let patch = region.block_items.get(&pos).cloned().unwrap_or_default();
         return pot_tag(region, pos, &patch);

@@ -46,9 +46,13 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `server-port` | 整数 | `25565` | 监听端口 |
 | `view-distance` | 整数 | `10` | 客户端渲染半径；Bamboo 把它夹在 2..32 |
 | `max-players` | 整数 | `20` | 同时在线的玩家上限 |
-| `network-compression-threshold` | 整数 | `256` | 包负载超过这么多字节才压缩；负数关闭，0 压缩每个包 |
+| `network-compression-threshold` | 整数 | `256` | 包负载达到这么多字节就压缩；负数关闭，0 压缩每个包 |
 | `enforce-secure-profile` | bool | `true` | 正版玩家的聊天必须带 Mojang 签过的公钥；没开正版验证或没取到公钥时不生效 |
 | `broadcast-console-to-ops` | bool | `true` | 控制台命令的反馈要不要广播给在线 OP |
+| `resource-pack` / `resource-pack-id` / `resource-pack-sha1` / `resource-pack-prompt` | 文本 | 空 | 配置阶段推送该地址的资源包。未指定 UUID 时按地址生成，提示使用 JSON 文本组件 |
+| `require-resource-pack` | bool | `false` | 玩家拒绝必需资源包时断开。26.3 服务端收到下载失败回应会结束资源包配置任务 |
+| `bug-report-link` | URI | 空 | 配置阶段发送暂停菜单里的问题报告链接 |
+| `hide-online-players` | bool | `false` | 隐藏服务器列表悬停样本；仍显示在线人数。公开样本最多 12 人，关闭列名的玩家显示为匿名 |
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
 
 ### 玩法相关的键
@@ -66,6 +70,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `hardcore` | bool | `false` | **只对全新世界生效**，之后以 `level.dat` 的 `hardcore` 为准。极限模式下难度固定 HARD，`login` 包带极限标志，死亡后重生成旁观模式 |
 | `spawn-protection` | 整数 | `16` | 世界出生点周围的保护半径（X、Z 上的方形，不看 Y）。OP 名单为空、玩家是 OP、半径不大于 0 时不保护。挡开始挖方块、对着方块右键（发 `build.spawn_protection` 提示）、玩家踩农田和海龟蛋 |
 | `allow-flight` | bool | `false` | 为 `true` 时不踢悬空超过 80 刻的生存 / 冒险玩家 |
+| `pause-when-empty-seconds` | 整数（秒） | `60` | 空服持续指定秒数 × 20 刻后存盘并暂停，有人加入或开始冲刺时恢复。非正数关闭。 |
 | `player-idle-timeout` | 整数（分钟） | `0` | 挂机多久踢出，0 不踢。`/setidletimeout` 改完**写回这个文件**（官方 `Settings.update`） |
 | `enforce-whitelist` | bool | `false` | 白名单打开时，`/whitelist on` / `remove` / `reload` 之后踢掉不在名单上的在线玩家 |
 | `op-permission-level` | 整数 | `4` | `/op` 新建条目的权限等级，夹在 0..=4（官方 `PermissionLevel.byId` 的 CLAMP）；不是整数用 4 |
@@ -81,9 +86,9 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 `ServerConfig::default()`（嵌入用法）不读这些键：难度 EASY、默认创造模式、没有出生点保护、
 `allow-flight` 关、不写回文件。
 
-出生点保护还没接到的官方调用点：水桶、玻璃瓶、刷怪蛋的射线落点（`level.mayInteract`），
-玩家射出的弹射物（营火、紫颂花、饰纹陶罐、滴水石锥、TNT 的 `projectile.mayInteract`），
-着火实体融化细雪 / 给炼药锅降水位，以及盔甲架、挂饰实体和坐垫。这些地方仍然只看世界边界。
+水桶、玻璃瓶和刷怪蛋检查射线落点是否受保护。玩家发射弹射物改变营火、紫颂花、饰纹陶罐、
+滴水石锥和 TNT 时也检查保护；左键攻击盔甲架、画、物品展示框和坐垫同样受保护。
+着火实体融化细雪或降低炼药锅水位的交互尚未接入。
 
 ### 世界生成相关的键
 
@@ -119,10 +124,10 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 28 个（代码里的
-`IMPLEMENTED`），还没实现的共 **41 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 36 个（代码里的
+`IMPLEMENTED`），还没实现的共 **33 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 41 个。
+读到时按未知键原样保留，不算进这 33 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -135,17 +140,14 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   - `entity-broadcast-range-percentage`：实体跟踪范围按实体类型的 `clientTrackingRange` 算，
     没有乘这个百分比。
   - `max-chained-neighbor-updates`：邻居更新链上限固定 1000000（官方默认值）。
-  - `hide-online-players`：服务器列表回应里本来就没有玩家样本。
   - `accepts-transfers`：transfer 握手一律拒绝。
-  - `log-ips`：日志由别的任务在改，这一轮不动。
-  - `sync-chunk-writes`、`region-file-compression`：存档写盘固定同步落盘、zlib 压缩。
+  - `log-ips`：连接日志直接记录对端地址，改这个键不能隐藏地址。
+  - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘。
+  - `function-permission-level`：函数已能执行，加载时的权限等级固定为 2。
+  - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
 - **对应的功能 Bamboo 还没有**：
-  `function-permission-level`（没有函数）、`pause-when-empty-seconds`（没人时不暂停）、
-  `rate-limit`（没有包速率限制）、`max-tick-time`（没有看门狗）、
-  `initial-enabled-packs` / `initial-disabled-packs`（数据包选择）、
-  `resource-pack` / `resource-pack-id` / `resource-pack-sha1` / `require-resource-pack` /
-  `resource-pack-prompt`（不推送资源包）、`bug-report-link` / `enable-code-of-conduct`
-  （不发服务器链接和行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
+  `rate-limit`（没有包速率限制）、`max-tick-time`（不控制整服卡刻超时；岛卡死有独立的检测）、
+  `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
   `enable-query` / `query.port`（GameSpy4 查询）、`enable-rcon` / `rcon.port` / `rcon.password` /
   `broadcast-rcon-to-ops`（RCON）、`management-server-*` 八个键和 `status-heartbeat-interval`
   （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。

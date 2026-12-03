@@ -57,7 +57,7 @@ use crate::{
 
 /// 元数据键：官方 `saveMetadata` 写的坐标和类型，`loadWithComponents` 不读。
 /// Metadata keys written by vanilla `saveMetadata`; `loadWithComponents` ignores them.
-const METADATA: [&str; 4] = ["id", "x", "y", "z"];
+pub(crate) const METADATA: [&str; 4] = ["id", "x", "y", "z"];
 
 /// 一格已加载方块实体的只读视图。借 region 的表，不克隆整柱。
 /// A read-only view of one loaded cell, borrowing the region tables without cloning the column.
@@ -247,7 +247,7 @@ pub(crate) fn merge_falling_block_data(region: &mut Region, pos: BlockPos, data:
 ///
 /// Vanilla `BlockEntity.setChanged(level, pos, state)`: `blockEntityChanged` (save dirty
 /// mark), then `updateNeighbourForOutputSignal` unless the block is air.
-fn set_changed(region: &mut Region, pos: BlockPos) {
+pub(crate) fn set_changed(region: &mut Region, pos: BlockPos) {
     region.dirty.mark(pos.chunk());
     let state = BlockState(region.chunks.block(pos).unwrap_or(0));
     // 只有旁边真有比较器时才通知：比较器读容器会先解包战利品表，没有比较器时官方

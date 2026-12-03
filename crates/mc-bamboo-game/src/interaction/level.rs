@@ -644,6 +644,55 @@ impl Level for RegionLevel<'_> {
         stacks.iter().map(crate::loot_stacks::loot_stack).collect()
     }
 
+    fn brush_loot(
+        &mut self,
+        pos: BlockPos,
+        table: &str,
+        seed: i64,
+        player: i32,
+        tool: &ItemStack,
+    ) -> ItemStack {
+        let Ok(table) = mc_bamboo_loot::LootTable::from_name(table) else {
+            return ItemStack::empty();
+        };
+        let player = self.players.get(&PlayerId(player));
+        let luck = player.map_or(0.0, |p| {
+            p.attributes
+                .value(mc_bamboo_data::registries::attribute::LUCK) as f32
+        });
+        let view =
+            crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global, self.dimension);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(mc_bamboo_loot::Position::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            this_entity: player.map(|p| player_loot_view(self.chunks, self.block_entities, p)),
+            tool: Some(game_stack_to_loot(tool)),
+            luck,
+            ..Default::default()
+        };
+        table
+            .get_random_items_with_seed(
+                &params,
+                seed,
+                Some(self.loot_sequences),
+                self.random.source(),
+            )
+            .ok()
+            .and_then(|stacks| stacks.first().map(crate::loot_stacks::loot_stack))
+            .unwrap_or_else(ItemStack::empty)
+    }
+
+    fn set_brush_update_tag(&mut self, pos: BlockPos, tag: &Tag) {
+        let mut bytes = Vec::new();
+        tag.write_network(&mut bytes);
+        self.chunks.set_update_tag(pos, Some(bytes));
+        self.dirty.mark(pos.chunk());
+    }
+
     fn vault_random_display_item(&mut self, loot_table: &str, pos: BlockPos) -> ItemStack {
         let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
             return ItemStack::empty();
@@ -784,6 +833,11 @@ impl Level for RegionLevel<'_> {
             // Bamboo 单世界线程、多岛并行，这里同刻顺序应用（文档里记的已知差异）。
             let old = previous.map_or(mc_bamboo_data::blocks::VOID_AIR, |old| old.0);
             self.poi.on_block_state_change(pos, old, state.0);
+            if (old == blocks::LODESTONE) != (state.0 == blocks::LODESTONE) {
+                self.changes
+                    .lodestones
+                    .insert(pos, state.0 == blocks::LODESTONE);
+            }
         }
         // 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了。
         // 区块里那份 `getUpdateTag` 由 `Chunk::set_block` 自己丢。
@@ -1665,6 +1719,9 @@ impl Level for RegionLevel<'_> {
         }
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
+                player: None,
+                luck: 0.0,
+                explorer: None,
                 chunks: self.chunks,
                 containers: self.containers,
                 sequences: self.loot_sequences,
@@ -1954,6 +2011,16 @@ impl Level for RegionLevel<'_> {
         request: mc_bamboo_blocks::entity::mob::EntityLootRequest,
     ) -> Vec<ItemStack> {
         farm_loot::entity_loot_drops(self, request)
+    }
+
+    fn merchant_offers(
+        &mut self,
+        request: &mc_bamboo_blocks::entity::mob::villager::MerchantOffersRequest,
+    ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
+        Some(crate::merchant::generate_offers(
+            request,
+            self.loot_sequences,
+        ))
     }
 
     fn is_halloween(&self) -> bool {

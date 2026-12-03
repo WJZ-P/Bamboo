@@ -112,6 +112,8 @@ pub(crate) struct PendingJoin {
 /// (plan 5.5.6).
 #[derive(Default)]
 pub(crate) struct HybridState {
+    frozen_ticks: u64,
+    home_frozen_debt: u32,
     /// 岛交回（落座）时并进来的信箱计数（交付，收回）：岛这一刻在自己的线程上收下 /
     /// 交还了多少区块。每刻的统计点记进剖析器后清零。只是统计。
     ///
@@ -811,7 +813,9 @@ impl World {
             slot.debt = 0;
             self.master.profiler.record_island_dropped(id, dropped);
             if id == HOME_REGION {
-                self.master.hybrid.home_dropped += dropped;
+                self.master.hybrid.home_dropped += dropped.saturating_sub(u64::from(
+                    std::mem::take(&mut self.master.hybrid.home_frozen_debt),
+                ));
             }
         }
         if let Some(payload) = panic {
@@ -968,14 +972,20 @@ impl World {
     /// held work can run.
     pub(super) fn begin_hybrid_tick(&mut self) -> ControlFlow<()> {
         self.master.hybrid.tick += 1;
+        self.master.hybrid.frozen_ticks = (self.master.hybrid.frozen_ticks << 1)
+            | u64::from(!self.master.global.tick_rate.snapshot.runs_normally);
         #[cfg(test)]
         self.release_stalls();
+        self.collect_hybrid_returns();
+        ControlFlow::Continue(())
+    }
+
+    pub(super) fn collect_hybrid_returns(&mut self) {
         self.take_in_returned();
         // 这一刻没有岛刚回来时也试一遍：全部岛可能在上一刻的末尾就都停放了。
         // Try even when no island just came back: they may all have parked at
         // the end of the last tick.
         self.drain_held();
-        ControlFlow::Continue(())
     }
 
     /// 把一个停放着的岛派给 tick 线程。
@@ -994,6 +1004,13 @@ impl World {
         let tick_key = tick.saturating_sub(u64::from(slot.debt));
         let replay = slot.held.clone();
         let mut island = slot.take(ticket);
+        // 欠刻重放当时的模拟决定。最多保留 40 刻；超过的欠刻会在落座时丢掉。
+        // Replay the simulation decision of the owed tick. Seating drops debt beyond forty.
+        const {
+            assert!(MAX_DEBT < u64::BITS);
+        }
+        island.region.global.ticking.runs_normally =
+            (self.master.hybrid.frozen_ticks >> slot.debt) & 1 == 0;
         island.tick_key = tick_key;
         island.replay = replay;
         island.dispatch();
@@ -1131,6 +1148,18 @@ impl World {
         for id in self.islands.away_ids() {
             if let Some(slot) = self.islands.slot_mut(id) {
                 slot.debt = slot.debt.saturating_add(1);
+                if id == HOME_REGION && slot.debt > MAX_DEBT {
+                    // 达到丢刻门槛时从历史位图数起，再累计后续冻结刻。
+                    // Count the history at the drop threshold, then accumulate beyond it.
+                    if slot.debt == MAX_DEBT + 1 {
+                        let mask = (1_u64 << (MAX_DEBT + 1)) - 1;
+                        self.master.hybrid.home_frozen_debt =
+                            (self.master.hybrid.frozen_ticks & mask).count_ones();
+                    } else if !self.master.global.tick_rate.snapshot.runs_normally {
+                        self.master.hybrid.home_frozen_debt =
+                            self.master.hybrid.home_frozen_debt.saturating_add(1);
+                    }
+                }
             }
         }
         for id in self.islands.parked_ids() {

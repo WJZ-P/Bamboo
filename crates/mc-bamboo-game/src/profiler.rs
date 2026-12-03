@@ -1441,7 +1441,7 @@ impl Profiler {
     }
 
     /// tick 结束：记总耗时，到点就打一份报告并清零。
-    pub(crate) fn end_tick(&mut self) {
+    pub(crate) fn end_tick(&mut self) -> Duration {
         let now = self.clock.now();
         let elapsed = now.saturating_duration_since(self.tick_start);
         self.histogram_mut(Series::Metric(Metric::TickTotal))
@@ -1473,6 +1473,7 @@ impl Profiler {
             self.reset_samples();
             self.last_report = now;
         }
+        elapsed
     }
 
     fn phase_line(out: &mut String, name: &str, histogram: &Histogram) {

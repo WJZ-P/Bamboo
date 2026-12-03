@@ -26,8 +26,8 @@ use mc_bamboo_game::{
     PlayerId,
     map::{
         COLORS_LEN, MapBanner, MapFrame, MapIndex, MapItemSavedData, MapStore, banner_from_world,
-        decoration_id_from_name, make_filled_map, on_crafted_post_process,
-        render_biome_preview_map, stack_map_id, update_colors, update_colors_with_banner_lookup,
+        make_filled_map, on_crafted_post_process, stack_map_id, update_colors,
+        update_colors_with_banner_lookup,
     },
     world_options::{LevelType, WorldGenConfig},
     worldgen::{build_region_column, generate_chunk},
@@ -464,11 +464,33 @@ fn run_explorer(java: &str) -> Result<(), String> {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
     let official = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
-    let mut data =
-        MapItemSavedData::create_fresh(1234.0, -567.0, 1, true, true, "minecraft:overworld");
-    render_biome_preview_map(&mut data, 63, |x, _, z| {
-        x < 1200 || (-550..-520).contains(&z)
-    });
+    use mc_bamboo_data::registries::biome;
+    use mc_bamboo_game::exploration_map::prepare_exploration_map;
+    use mc_bamboo_loot::ExplorationMapRequest;
+
+    let request = ExplorationMapRequest {
+        origin: (0, 64, 0),
+        destination: "#minecraft:on_treasure_maps",
+        decoration: "minecraft:red_x",
+        zoom: 1,
+        search_radius: 50,
+        skip_existing_chunks: false,
+    };
+    let target = BlockPos::new(1234, 0, -567);
+    let data = prepare_exploration_map(
+        "minecraft:overworld",
+        63,
+        |x, _, z| {
+            Some(if x < 1200 || (-550..-520).contains(&z) {
+                biome::OCEAN
+            } else {
+                biome::PLAINS
+            })
+        },
+        &request,
+        target,
+    );
+    let mut data = MapItemSavedData::from_tag(&data.to_tag()).ok_or("cannot load explorer map")?;
     let player = PlayerId(1);
     data.tick_carried_by_player(
         player,
@@ -479,8 +501,13 @@ fn run_explorer(java: &str) -> Result<(), String> {
         0,
         "minecraft:overworld",
     );
-    let marker = decoration_id_from_name("minecraft:red_x").ok_or("red_x not registered")?;
-    data.add_decoration(marker, None, "+".to_owned(), 1234.0, -567.0, 180.0, None);
+    let marker = Tag::Compound(vec![
+        ("type".into(), Tag::String(request.decoration.into())),
+        ("x".into(), Tag::Double(f64::from(target.x))),
+        ("z".into(), Tag::Double(f64::from(target.z))),
+        ("rotation".into(), Tag::Float(180.0)),
+    ]);
+    data.add_stack_decorations(&Tag::Compound(vec![("+".into(), marker)]), 0);
     let packet = encode_update_packet(&mut data, player);
     compare_packets("explorer preview", &[Some(official)], &[packet])?;
     println!("map-oracle explorer: 16384 preview pixels and 1 marker packet, 0 mismatches");

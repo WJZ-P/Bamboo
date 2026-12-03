@@ -93,6 +93,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-ta
 # Probe.java runs /stop at wrap-up; the crash test leaves this unset so kill -9
 # still hits a running server.
 export BAMBOO_PROBE_STOP=1
+export BAMBOO_PROBE_REQUIRED_PACK=1
 # 探针按精确模式校准：缺省显式选齐步（island_threads = 0），不靠缺省值（岛的实施计划
 # 第 9 节第 7 条）；多岛也显式关掉（BAMBOO_ISLANDS=0）。PROBE_ISLAND_THREADS=<n>
 # 换成别的线程数；PROBE_ISLANDS=1 打开多岛；=default 不设，走服务端的缺省配置，
@@ -157,6 +158,9 @@ JSON
 cat > "$TMP/server.properties" <<'PROPS'
 online-mode=false
 motd=A Bamboo Server
+resource-pack=https://example.invalid/probe.zip
+resource-pack-sha1=0123456789abcdef0123456789abcdef01234567
+require-resource-pack=true
 view-distance=8
 max-players=20
 network-compression-threshold=256

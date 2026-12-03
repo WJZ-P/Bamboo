@@ -413,7 +413,7 @@ pub fn upgrade_seed_to_128bit(seed: i64) -> Seed128 {
 /// `Xoroshiro128PlusPlus`：世界生成和随机序列用的随机数发生器。
 ///
 /// 战利品表的 `random_sequence` 用它，取数的顺序影响同一条序列后面的结果。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct XoroshiroRandom {
     seed_lo: Cell<i64>,
     seed_hi: Cell<i64>,

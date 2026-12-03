@@ -723,7 +723,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     }
 }
 
-fn effects(value: &Json) -> Result<[i32; 7], String> {
+pub(crate) fn effects(value: &Json) -> Result<[i32; 7], String> {
     let mut out = [0; 7];
     for (index, name) in [
         "stone_4_6",
@@ -752,7 +752,7 @@ fn effects(value: &Json) -> Result<[i32; 7], String> {
 /// Replay one command on a thread with a large stack. In debug builds the command chain's
 /// frames are big enough to overflow the 1 MB main-thread stack on the first case (the
 /// merge base does too); island threads use a large stack anyway.
-fn replay_on_large_stack(input: &str) -> Result<[i32; 7], String> {
+pub(crate) fn replay_on_large_stack(input: &str) -> Result<[i32; 7], String> {
     const STACK: usize = 64 << 20;
     let input = input.to_owned();
     std::thread::Builder::new()

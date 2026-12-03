@@ -19,7 +19,7 @@ mod server;
 
 pub use config::{
     CLIENT_READ_TIMEOUT, DirectorMode, ForwardingMode, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE,
-    ServerConfig,
+    ResourcePackInfo, ServerConfig,
 };
 pub use event::{PlayerInfo, ServerEvent};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};

@@ -485,3 +485,52 @@ fn merge_runs_a_pending_batch_once(director: bool) {
         let _ = std::fs::remove_dir_all(&root);
     });
 }
+
+#[test]
+fn freeze_and_step_latch_before_functions_and_advance_exactly_five_ticks() {
+    let dir = WorldDir::new("freeze-step");
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    console(&mut server, "tick freeze");
+    let before = server.global().time().0;
+    assert_eq!(score(&server, "#ticks"), Some(1));
+    console(&mut server, "tick step 5");
+    for n in 1..=7 {
+        server.tick();
+        assert_eq!(score(&server, "#ticks"), Some(1 + n.min(5)));
+        assert_eq!(server.global().time().0, before + i64::from(n.min(5)));
+    }
+    console(&mut server, "tick unfreeze");
+    assert_eq!(score(&server, "#ticks"), Some(6));
+    server.tick();
+    assert_eq!(score(&server, "#ticks"), Some(7));
+    server.shut_down();
+}
+
+#[test]
+fn empty_pause_keeps_console_live_and_resumes_on_join() {
+    let dir = WorldDir::new("empty-pause");
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    server
+        .world
+        .master
+        .global
+        .properties
+        .pause_when_empty_seconds = 1;
+    for _ in 0..24 {
+        server.tick();
+    }
+    assert_eq!(score(&server, "#ticks"), Some(19));
+    assert_eq!(server.global().server_ticks(), 19);
+    let director = server.world.master.director_tick;
+    console(&mut server, "scoreboard players set #console x 12");
+    console(&mut server, "save-all flush");
+    server.tick();
+    assert!(server.world.master.pending_save_success.is_empty());
+    assert_eq!(score(&server, "#console"), Some(12));
+    assert_eq!(server.world.master.director_tick, director);
+    let _client = server.join("Returning");
+    server.tick();
+    assert_eq!(score(&server, "#ticks"), Some(20));
+    assert_eq!(server.world.master.director_tick, director + 1);
+    server.shut_down();
+}

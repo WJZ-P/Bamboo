@@ -213,6 +213,44 @@ pub fn field<'a>(tag: &'a Tag, key: &str) -> Option<&'a Tag> {
         .map(|(_, value)| value)
 }
 
+/// 尝试认领结构起点。读写同一个官方引用计数，保留其余字段。
+/// Claim an available start by updating its vanilla reference count in place.
+pub fn claim_structure_start(structures: &mut Tag, name: &str) -> bool {
+    let Tag::Compound(fields) = structures else {
+        return false;
+    };
+    let Some((_, Tag::Compound(starts))) = fields.iter_mut().rfind(|(key, _)| key == "starts")
+    else {
+        return false;
+    };
+    let short_name = name.strip_prefix("minecraft:").unwrap_or(name);
+    let Some((_, start)) = starts
+        .iter_mut()
+        .rfind(|(key, _)| key == name || key == short_name)
+    else {
+        return false;
+    };
+    if matches!(field(start, "id"), Some(Tag::String(id)) if id == "INVALID")
+        || !matches!(field(start, "Children"), Some(Tag::List(pieces)) if !pieces.is_empty())
+    {
+        return false;
+    }
+    let references = match field(start, "references") {
+        Some(Tag::Int(references)) => *references,
+        _ => 0,
+    };
+    if references >= 1 {
+        return false;
+    }
+    if let Tag::Compound(fields) = start {
+        match fields.iter_mut().rfind(|(key, _)| key == "references") {
+            Some((_, value)) => *value = Tag::Int(references + 1),
+            None => fields.push(("references".to_owned(), Tag::Int(references + 1))),
+        }
+    }
+    true
+}
+
 fn as_int(tag: Option<&Tag>, key: &str) -> Result<i32, ChunkNbtError> {
     match tag {
         Some(Tag::Int(value)) => Ok(*value),
