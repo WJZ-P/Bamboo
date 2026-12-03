@@ -100,9 +100,77 @@ impl LeashData {
     }
 }
 
+/// 船和生物独有的拴绳状态。 / Leash state owned by boats and mobs.
+pub trait Leashable {
+    /// 当前牵引数据。 / Current attachment data.
+    fn leash(&self) -> &Option<LeashData>;
+    /// 可写的牵引数据。 / Mutable attachment data.
+    fn leash_mut(&mut self) -> &mut Option<LeashData>;
+    /// 待同步的事件。 / Pending synchronization events.
+    fn events(&mut self) -> &mut Vec<MobEvent>;
+    /// 生物特有行为。 / Mob-specific leash behavior.
+    fn mob(&self) -> Option<&Mob> {
+        None
+    }
+    /// 可写的生物状态。 / Mutable mob state.
+    fn mob_mut(&mut self) -> Option<&mut Mob> {
+        None
+    }
+    /// 牵引者的持久身份。 / Persistent identity when holding a leash.
+    fn holder_uuid(&self, uid: EntityUid) -> [u8; 16];
+}
+
+impl Leashable for Mob {
+    fn leash(&self) -> &Option<LeashData> {
+        &self.leash
+    }
+    fn leash_mut(&mut self) -> &mut Option<LeashData> {
+        &mut self.leash
+    }
+    fn events(&mut self) -> &mut Vec<MobEvent> {
+        &mut self.events
+    }
+    fn mob(&self) -> Option<&Mob> {
+        Some(self)
+    }
+    fn mob_mut(&mut self) -> Option<&mut Mob> {
+        Some(self)
+    }
+    fn holder_uuid(&self, _: EntityUid) -> [u8; 16] {
+        self.uuid
+    }
+}
+
+impl Leashable for crate::entity::boat::Boat {
+    fn leash(&self) -> &Option<LeashData> {
+        &self.leash
+    }
+    fn leash_mut(&mut self) -> &mut Option<LeashData> {
+        &mut self.leash
+    }
+    fn events(&mut self) -> &mut Vec<MobEvent> {
+        &mut self.events
+    }
+    fn holder_uuid(&self, uid: EntityUid) -> [u8; 16] {
+        self.saved_uuid
+            .unwrap_or_else(|| crate::archive::entity_uuid(uid).to_be_bytes())
+    }
+}
+
+/// 实体可被拴住时借用其状态。 / Borrows the attachment state of a leashable entity.
+pub fn of(kind: &crate::entity::EntityKind) -> Option<&dyn Leashable> {
+    match kind {
+        crate::entity::EntityKind::Boat(boat) => Some(boat.as_ref()),
+        crate::entity::EntityKind::Mob(mob) => Some(mob.as_ref()),
+        _ => None,
+    }
+}
+
 /// `isLeashed()`：有牵引数据且牵引者非空。
-pub fn is_leashed(mob: &Mob) -> bool {
-    mob.leash.as_ref().is_some_and(|data| data.holder.is_some())
+pub fn is_leashed(mob: &(impl Leashable + ?Sized)) -> bool {
+    mob.leash()
+        .as_ref()
+        .is_some_and(|data| data.holder.is_some())
 }
 
 /// `mayBeLeashed()`：有牵引数据（不管牵引者有没有重连上）。
@@ -111,8 +179,8 @@ pub fn may_be_leashed(mob: &Mob) -> bool {
 }
 
 /// `getLeashHolder()`：当前牵引者的 uid。
-pub fn leash_holder(mob: &Mob) -> Option<EntityUid> {
-    mob.leash.as_ref().and_then(|data| data.holder)
+pub fn leash_holder(mob: &(impl Leashable + ?Sized)) -> Option<EntityUid> {
+    mob.leash().as_ref().and_then(|data| data.holder)
 }
 
 /// `leashSnapDistance()`。
@@ -221,7 +289,7 @@ fn is_mob_controlled(mob: &Mob) -> bool {
 
 /// `canHaveALeashAttachedTo(holder)`：距离在断裂距离内且能拴。
 pub fn can_have_a_leash_attached_to(
-    mob: &Mob,
+    mob: &(impl Leashable + ?Sized),
     entity_position: Vec3,
     entity_height: f32,
     holder_position: Vec3,
@@ -233,8 +301,10 @@ pub fn can_have_a_leash_attached_to(
         entity_height,
         holder_position,
         holder_height,
-    ) <= snap_distance_of(mob.mob_type)
-        && can_be_leashed(mob, now)
+    ) <= mob
+        .mob()
+        .map_or(LEASH_TOO_FAR_DIST, |m| snap_distance_of(m.mob_type))
+        && mob.mob().is_none_or(|m| can_be_leashed(m, now))
 }
 
 /// `leashDistanceTo(holder)`：两个碰撞盒中心的距离。
@@ -269,8 +339,7 @@ struct HolderInfo {
     no_ai_mob: bool,
     /// `Entity.supportQuadLeashAsHolder()`：目前只有快乐恶魂。
     quad_holder: bool,
-    /// `Entity.getQuadLeashHolderOffsets()`：快乐恶魂的四个实体坐标偏移。
-    quad_offsets: Option<[Vec3; 4]>,
+    yaw: f32,
 }
 
 /// 按 uid 找牵引者。玩家优先（uid 可能同时指向玩家和实体表里的某一行）。
@@ -297,7 +366,7 @@ fn resolve_holder(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<HolderInfo> {
             interactable: view.alive && !view.spectator,
             no_ai_mob: false,
             quad_holder: false,
-            quad_offsets: None,
+            yaw: 0.0,
         });
     }
     let mut out = None;
@@ -319,7 +388,7 @@ fn resolve_holder(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<HolderInfo> {
                 crate::entity::KindPublic::Mob(mob) if mob.no_ai
             ),
             quad_holder: happy,
-            quad_offsets: happy.then(|| super::happy_ghast::quad_holder_offsets(width, height)),
+            yaw: public.yaw,
         });
     });
     out
@@ -366,7 +435,8 @@ fn is_panicking(mob: &Mob) -> bool {
 
 /// `PathfinderMob.whenLeashedTo(holder)`：每刻把家设到牵引者所在方块，半径
 /// `leashElasticDistance() - 1`（6-1=5）。父类 `Mob.whenLeashedTo` →
-/// `Leashable.whenLeashedTo` → `holder.notifyLeashHolder(this)` 是空操作。
+/// `Leashable.whenLeashedTo` 的牵引者通知由共享的 tick 路径发送。
+/// The shared tick path dispatches the holder notification.
 ///
 /// 官方 `tickLeash` 在算完 `leashDistanceTo` 之后、判断 snap / elastic 之前无条件调它。
 fn when_leashed_to(mob: &mut Mob, holder: &HolderInfo) {
@@ -423,11 +493,12 @@ fn close_range_leash_behaviour(
 
 /// `onElasticLeashPull()`：默认 `checkFallDistanceAccumulation()`；`AbstractHorse` 系
 /// 额外停下吃草，`Camel` 系额外从坐姿站起来。这些只在弹性拉扯那一刻发生。
-fn on_elastic_leash_pull(me: &mut Entity, mob: &mut Mob, time: i64) {
+fn on_elastic_leash_pull(me: &mut Entity, mob: Option<&mut Mob>, time: i64) {
     // `Entity.checkFallDistanceAccumulation()`。
     if me.delta.y > -0.5 && me.fall_distance > 1.0 {
         me.fall_distance = 1.0;
     }
+    let Some(mob) = mob else { return };
     // `AbstractHorse.onElasticLeashPull`：`if (isEating()) setEating(false)`。
     // 马科 / 羊驼 / 骆驼都继承 `AbstractHorse`。
     if mob.mob_type.is_equine()
@@ -452,18 +523,23 @@ fn on_elastic_leash_pull(me: &mut Entity, mob: &mut Mob, time: i64) {
 }
 
 /// 每刻的拉扯：`Leashable.tickLeash`。
-pub fn tick_leash(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mut dyn EntityCtx) {
     // `restoreLeashFromSave`：读档进来的牵引者身份每刻试着重连成 uid。
-    let attachment = mob.leash.as_ref().map(|data| data.attachment.clone());
+    let attachment = mob
+        .leash()
+        .as_ref()
+        .filter(|d| d.holder.is_none())
+        .map(|data| data.attachment.clone());
     if let Some(attachment) = attachment {
-        if let Some(uid) = resolve_attachment(ctx, attachment) {
-            if let Some(data) = mob.leash.as_mut() {
+        let entity_attachment = matches!(attachment, LeashDelayed::Entity(_));
+        if let Some(uid) = resolve_attachment(ctx, me, attachment) {
+            if let Some(data) = mob.leash_mut().as_mut() {
                 data.holder = Some(uid);
-                mob.events.push(MobEvent::LeashLink { holder: Some(uid) });
+                mob.events().push(MobEvent::LeashLink { holder: Some(uid) });
             }
-        } else if me.tick_count > 100 {
+        } else if entity_attachment && me.tick_count > 100 {
             // 100 刻后还没找到：掉一根拴绳，绳子清空。
-            mob.leash = None;
+            *mob.leash_mut() = None;
             ctx.emit(
                 crate::entity::ctx::Command::DropItem { stack: lead_item() },
                 me,
@@ -475,7 +551,7 @@ pub fn tick_leash(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         return;
     };
     // 自己和牵引者都「还能和世界交互」；否则按游戏规则掉拴绳或直接解掉。
-    let entity_interactable = super::living::is_alive(me, mob);
+    let entity_interactable = !me.removed && mob.mob().is_none_or(|m| m.health > 0.0);
     let holder = resolve_holder(ctx, holder_uid);
     let Some(holder) = holder else {
         // 牵引者不在这张表里（跨岛或已消失）：`dropLeash()` 掉拴绳、断链、通知。
@@ -495,10 +571,21 @@ pub fn tick_leash(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let dist = leash_distance_to(me.position, me.dimensions.1, holder.position, holder.height);
     // `whenLeashedTo(holder)`：官方在算完 `leashDistanceTo` 之后、判断 snap / elastic
     // 之前每刻无条件调用（`setHomeTo`），让被拴的寻路生物把游荡目标限制在牵引者附近。
-    when_leashed_to(mob, &holder);
-    if dist > snap_distance_of(mob.mob_type) {
+    if let Some(m) = mob.mob_mut() {
+        when_leashed_to(m, &holder);
+    } else if holder.quad_holder {
+        ctx.emit(
+            crate::entity::ctx::Command::NotifyQuadLeashHolder(holder_uid),
+            me,
+        );
+    }
+    if dist
+        > mob
+            .mob()
+            .map_or(LEASH_TOO_FAR_DIST, |m| snap_distance_of(m.mob_type))
+    {
         // `level.playSound(null, holder.pos, LEAD_BREAK, NEUTRAL, 1, 1)`。
-        mob.events.push(MobEvent::Sound {
+        mob.events().push(MobEvent::Sound {
             sound: "minecraft:item.lead.break",
             volume: 1.0,
             pitch: 1.0,
@@ -510,26 +597,29 @@ pub fn tick_leash(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         // 官方 `tickLeash` 在断绳分支用 `goto` 跳到尾部，仍用局部 leashData 执行
         // `setYRot(yRot - angularMomentum)`——这一帧照样把累计角动量应用到朝向。
         // 之后 leashData 已弃用，`ang *= friction` 无副作用，可省。
-        if let Some(data) = mob.leash.as_ref() {
+        if let Some(data) = mob.leash().as_ref() {
             me.y_rot = (f64::from(me.y_rot) - data.angular_momentum) as f32;
         }
         drop_leash(me, mob, ctx);
-        mob.goals.set_control_flag(super::goals::Flag::Move, false);
+        if let Some(m) = mob.mob_mut() {
+            m.goals.set_control_flag(super::goals::Flag::Move, false);
+        }
         return;
     }
-    let elastic_threshold =
-        elastic_distance_of(mob.mob_type) - f64::from(holder.width) - f64::from(me.dimensions.0);
+    let elastic_threshold = mob
+        .mob()
+        .map_or(LEASH_ELASTIC_DIST, |m| elastic_distance_of(m.mob_type))
+        - f64::from(holder.width)
+        - f64::from(me.dimensions.0);
     if dist > elastic_threshold && elastic_interactions(me, mob, &holder) {
         // `onElasticLeashPull()`：默认 `checkFallDistanceAccumulation()`，马科 / 骆驼
         // 另有附加行为。
-        on_elastic_leash_pull(me, mob, ctx.blocks().game_time());
-    } else {
-        // `closeRangeLeashBehaviour(holder)`：没断绳、没弹性拉扯时，被拴的寻路生物
-        // 自己朝牵引者走过来（打开 MOVE 控制位并导航）。
-        close_range_leash_behaviour(me, mob, &holder, ctx);
+        on_elastic_leash_pull(me, mob.mob_mut(), ctx.blocks().game_time());
+    } else if let Some(m) = mob.mob_mut() {
+        close_range_leash_behaviour(me, m, &holder, ctx);
     }
     // `entity.setYRot((float)(yRot - angularMomentum))`，再按摩擦衰减角动量。
-    if let Some(data) = mob.leash.as_mut() {
+    if let Some(data) = mob.leash_mut().as_mut() {
         me.y_rot = (f64::from(me.y_rot) - data.angular_momentum) as f32;
         data.angular_momentum *= f64::from(angular_friction(me, ctx));
     }
@@ -547,27 +637,17 @@ fn angular_friction(me: &Entity, ctx: &dyn EntityCtx) -> f32 {
     }
 }
 
-/// `Leashable.supportQuadLeash()`：船为 true，其余（含快乐恶魂）沿用
-/// `SUPPORTS_QUAD_AS_LEASHED`（false）。快乐恶魂覆写的是 holder 侧，作为被拴方
-/// 仍是单点。
-///
-/// Vanilla `Leashable.supportQuadLeash()`: true for boats; everything else keeps
-/// `SUPPORTS_QUAD_AS_LEASHED`. A happy ghast overrides the holder side instead.
-fn supports_quad_as_leashed(kind: &crate::entity::EntityKind) -> bool {
-    if matches!(kind, crate::entity::EntityKind::Boat(_)) {
-        crate::entity::boat::supports_quad_leash()
-    } else {
-        super::happy_ghast::SUPPORTS_QUAD_AS_LEASHED
-    }
-}
-
 /// `Leashable.checkElasticInteractions`：四方拴绳时按四个角分别算弹簧再累加，
 /// 合力乘 0.25；单点拴绳沿用老路径。四点的偏移与弹簧计算复用快乐恶魂那一套。
 ///
 /// `Leashable.checkElasticInteractions`: with a quad leash each of the four corners
 /// contributes a spring whose accumulated wrench is scaled by 0.25; single-point
 /// leashes keep the old path. Quad offsets and springs reuse the happy ghast path.
-fn elastic_interactions(me: &mut Entity, mob: &mut Mob, holder: &HolderInfo) -> bool {
+fn elastic_interactions(
+    me: &mut Entity,
+    mob: &mut (impl Leashable + ?Sized),
+    holder: &HolderInfo,
+) -> bool {
     // `getHolderMovement(holder)`：STIFFNESS 项用。NoAI 生物 / 服务端玩家都是 ZERO。
     let holder_movement = if holder.no_ai_mob {
         Vec3::default()
@@ -576,11 +656,17 @@ fn elastic_interactions(me: &mut Entity, mob: &mut Mob, holder: &HolderInfo) -> 
     };
     // `computeDampenedSpringInteraction` 的 dampening 判断用「被拴生物」自己的
     // `getKnownMovement`（NoAI→ZERO），不是 holder 的。
-    let leashed_movement = if mob.no_ai { Vec3::default() } else { me.delta };
+    let leashed_movement = if mob.mob().is_some_and(|m| m.no_ai) {
+        Vec3::default()
+    } else {
+        me.delta
+    };
     // `holder.supportQuadLeashAsHolder() && this.supportQuadLeash()`：牵引者
     // 支持四点（快乐恶魂）且被拴的一方也支持四点（船）时走四点路径。
-    let quad = holder.quad_holder && supports_quad_as_leashed(&me.kind);
-    let elastic = elastic_distance_of(mob.mob_type);
+    let quad = holder.quad_holder && mob.mob().is_none();
+    let elastic = mob
+        .mob()
+        .map_or(LEASH_ELASTIC_DIST, |m| elastic_distance_of(m.mob_type));
     let mut force = Vec3::default();
     let mut torque = 0.0;
     let mut pulled = false;
@@ -605,19 +691,14 @@ fn elastic_interactions(me: &mut Entity, mob: &mut Mob, holder: &HolderInfo) -> 
                 -(me.y_rot * DEG_TO_RAD),
             );
             let holder_offset = y_rot(
-                holder.quad_offsets.map_or_else(
-                    || {
-                        super::happy_ghast::SHARED_QUAD_ATTACHMENT_POINTS[index].multiply(
-                            holder_scale.x,
-                            holder_scale.y,
-                            holder_scale.z,
-                        )
-                    },
-                    |offsets| offsets[index],
+                super::happy_ghast::SHARED_QUAD_ATTACHMENT_POINTS[index].multiply(
+                    holder_scale.x,
+                    holder_scale.y,
+                    holder_scale.z,
                 ),
-                0.0,
+                -(holder.yaw * DEG_TO_RAD),
             );
-            let Some((point_force, point_torque)) = quad_spring(
+            let Some((point_force, point_torque)) = dampened_spring(
                 me.position.add(entity_offset),
                 holder.position.add(holder_offset),
                 leashed_movement,
@@ -666,7 +747,7 @@ fn elastic_interactions(me: &mut Entity, mob: &mut Mob, holder: &HolderInfo) -> 
     if !pulled {
         return false;
     }
-    let Some(data) = mob.leash.as_mut() else {
+    let Some(data) = mob.leash_mut().as_mut() else {
         return false;
     };
     data.angular_momentum += TORSIONAL_ELASTICITY * torque;
@@ -678,36 +759,6 @@ fn elastic_interactions(me: &mut Entity, mob: &mut Mob, holder: &HolderInfo) -> 
     .add(holder_movement.subtract(me.delta).scale(STIFFNESS));
     me.delta = me.delta.add(delta);
     true
-}
-
-/// `Leashable.computeElasticInteraction` 里每个角的弹簧：
-/// `holderPoint.distanceTo(entityPoint) >= elastic` 才出力，力指向 holder；
-/// dampening 判 `dot(getHolderMovement(holder), force) >= 0`，力矩按附着点算。
-///
-/// One corner spring in `Leashable.computeElasticInteraction`: it only pushes when
-/// `holderPoint.distanceTo(entityPoint) >= elastic`, the force points to the holder,
-/// dampening reads `dot(getHolderMovement(holder), force) >= 0`, and the torque
-/// comes from the attachment point.
-fn quad_spring(
-    entity_point: Vec3,
-    holder_point: Vec3,
-    holder_movement: Vec3,
-    attachment_point: Vec3,
-    elastic: f64,
-) -> Option<(Vec3, f64)> {
-    let dist = distance_to(holder_point, entity_point);
-    if dist < elastic {
-        return None;
-    }
-    let mut force = entity_point
-        .subtract(holder_point)
-        .normalize()
-        .scale(dist - elastic);
-    let torque = attachment_point.z * force.x - attachment_point.x * force.z;
-    if dot(holder_movement, force) >= 0.0 {
-        force = force.scale(SPRING_DAMPENING);
-    }
-    Some((force, torque))
 }
 
 /// `computeDampenedSpringInteraction`（单点路径）：超过弹性距离时给一个（力，力矩）。
@@ -755,10 +806,14 @@ fn distance_to(a: Vec3, b: Vec3) -> f64 {
 }
 
 /// 按身份（UUID 或拴绳结位置）把读档的牵引者重连成 uid。
-fn resolve_attachment(ctx: &dyn EntityCtx, attachment: LeashDelayed) -> Option<EntityUid> {
+fn resolve_attachment(
+    ctx: &mut dyn EntityCtx,
+    me: &mut Entity,
+    attachment: LeashDelayed,
+) -> Option<EntityUid> {
     match attachment {
         LeashDelayed::Entity(uuid) => crate::entity::arrow::resolve_owner(ctx, uuid),
-        LeashDelayed::Knot(_pos) => None,
+        LeashDelayed::Knot(pos) => ctx.restore_leash_knot(pos, me),
     }
 }
 
@@ -766,20 +821,20 @@ fn resolve_attachment(ctx: &dyn EntityCtx, attachment: LeashDelayed) -> Option<E
 /// `attachment` 是牵引者身份（玩家 / 生物的 UUID），存档时原样写回。返回旧牵引者
 /// （`setLeashedTo` 里旧牵引者非空且不同时要 `notifyLeasheeRemoved`）。
 pub fn set_leashed_to(
-    mob: &mut Mob,
+    mob: &mut (impl Leashable + ?Sized),
     holder: EntityUid,
     attachment: LeashDelayed,
 ) -> Option<EntityUid> {
     let old = leash_holder(mob);
     // 官方 `setLeashedTo`：已有 `LeashData` 时复用同一个对象（保留 `angularMomentum`），
     // 只 `setLeashHolder` 并清掉 delayed 身份；只有原来没有牵引数据时才新建。
-    if let Some(data) = mob.leash.as_mut() {
+    if let Some(data) = mob.leash_mut().as_mut() {
         data.holder = Some(holder);
         data.attachment = attachment;
     } else {
-        mob.leash = Some(LeashData::new(holder, attachment));
+        *mob.leash_mut() = Some(LeashData::new(holder, attachment));
     }
-    mob.events.push(MobEvent::LeashLink {
+    mob.events().push(MobEvent::LeashLink {
         holder: Some(holder),
     });
     old.filter(|&old| old != holder)
@@ -795,10 +850,10 @@ pub struct LeashDrop {
 /// `Leashable.dropLeash()` 第一段：有牵引者时清牵引数据、排队 `set_entity_link`
 /// 断链包，返回要落地的拴绳掉落信息。`spawnAtLocation` / `notifyLeasheeRemoved`
 /// 由调用方按精确 / 并行 / `World` 三种驱动各自落地。
-pub fn begin_drop_leash(me: &Entity, mob: &mut Mob) -> Option<LeashDrop> {
+pub fn begin_drop_leash(me: &Entity, mob: &mut (impl Leashable + ?Sized)) -> Option<LeashDrop> {
     let old = leash_holder(mob)?;
     clear_leash(mob);
-    mob.events.push(MobEvent::LeashLink { holder: None });
+    mob.events().push(MobEvent::LeashLink { holder: None });
     Some(LeashDrop {
         position: me.position,
         old_holder: old,
@@ -814,7 +869,11 @@ pub fn finish_drop_leash(world: &mut crate::world::World<'_>, drop: LeashDrop) {
 
 /// 官方 `dropLeash()`：解开、掉一根拴绳、发断链包、通知旧牵引者。
 /// tick 路径用 [`crate::entity::ctx::Command`] 落地（并行驱动按 uid 顺序应用）。
-pub fn drop_leash(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> Option<EntityUid> {
+pub fn drop_leash(
+    me: &mut Entity,
+    mob: &mut (impl Leashable + ?Sized),
+    ctx: &mut dyn EntityCtx,
+) -> Option<EntityUid> {
     let drop = begin_drop_leash(me, mob)?;
     ctx.emit(
         crate::entity::ctx::Command::DropItem { stack: lead_item() },
@@ -831,7 +890,7 @@ pub fn drop_leash(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> Op
 pub fn drop_leash_world(
     world: &mut crate::world::World<'_>,
     me: &Entity,
-    mob: &mut Mob,
+    mob: &mut (impl Leashable + ?Sized),
 ) -> Option<EntityUid> {
     let drop = begin_drop_leash(me, mob)?;
     finish_drop_leash(world, drop);
@@ -839,15 +898,17 @@ pub fn drop_leash_world(
 }
 
 /// `removeLeash()`：解开但**不**掉拴绳，广播 `set_entity_link` 断开。返回旧牵引者。
-pub fn remove_leash(mob: &mut Mob) -> Option<EntityUid> {
+pub fn remove_leash(mob: &mut (impl Leashable + ?Sized)) -> Option<EntityUid> {
     let old = leash_holder(mob);
     clear_leash(mob);
-    mob.events.push(MobEvent::LeashLink { holder: None });
+    mob.events().push(MobEvent::LeashLink { holder: None });
     old
 }
 
 /// 清掉牵引数据，并跑 `Mob.onLeashRemoved()`（`getLeashData() == null` 时 `clearHome()`）。
-fn clear_leash(mob: &mut Mob) {
-    mob.leash = None;
-    mob.home = None;
+fn clear_leash(mob: &mut (impl Leashable + ?Sized)) {
+    *mob.leash_mut() = None;
+    if let Some(m) = mob.mob_mut() {
+        m.home = None;
+    }
 }

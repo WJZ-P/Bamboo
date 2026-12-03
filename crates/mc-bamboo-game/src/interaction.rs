@@ -2672,24 +2672,6 @@ pub(crate) fn on_interact_entity_at(
         }
         return;
     }
-    if is_boat {
-        let is_chest = boat_is_chest;
-        // `AbstractBoat.interact`：`super.interact` 放行后，非潜行且
-        // `outOfControlTicks < 60` 时 `player.startRiding(this)`。
-        if !using_secondary_action {
-            crate::riding::mount(region, id, entity_id);
-            if crate::riding::passengers(region, entity_id).contains(&id.0) {
-                swing(region, id, hand, InteractionResult::Success);
-                return;
-            }
-        }
-        // `AbstractChestBoat.interact`：super 返回 PASS（没上成船或潜行）时
-        // `interactWithContainerVehicle(player)` 打开 27 格菜单。
-        if is_chest {
-            crate::menu::open_entity_container(region, id, entity_id);
-        }
-        return;
-    }
     if is_item_frame {
         // 物品展示框：空框放手上物品，已有物品则顺时针旋转 45 度。
         // Item frame: place held item when empty, otherwise rotate by 45 degrees.
@@ -2810,6 +2792,25 @@ pub(crate) fn on_interact_entity_at(
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
             world.interact_mob(entity_id, &request)
         });
+        if is_boat && !outcome.result.consumes_action() {
+            let is_chest = boat_is_chest;
+            // `AbstractBoat.interact`：`super.interact` 放行后，非潜行且
+            // `outOfControlTicks < 60` 时 `player.startRiding(this)`。
+            if !using_secondary_action {
+                crate::riding::mount(region, id, entity_id);
+                if crate::riding::passengers(region, entity_id).contains(&id.0) {
+                    swing(region, id, try_hand, InteractionResult::Success);
+                    return;
+                }
+            }
+            // `AbstractChestBoat.interact`：super 返回 PASS（没上成船或潜行）时
+            // `interactWithContainerVehicle(player)` 打开 27 格菜单。
+            if is_chest {
+                crate::menu::open_entity_container(region, id, entity_id);
+                return;
+            }
+            continue;
+        }
         // 村民不由 `mobInteract` 处理：右键按 `Villager.mobInteract` 分支走
         // （幼年摇头、`NONE` 职业摇头 + 消耗、有职业进交易菜单）。
         // Bamboo's mobInteract does not implement villagers; handle `Villager.mobInteract`

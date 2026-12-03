@@ -2778,6 +2778,8 @@ impl EntityStore {
         let mut out = Vec::new();
         let take = |row: &mut EntityRow| -> Option<(EntityUid, Vec<super::mob::MobEvent>)> {
             match &mut row.state.kind {
+                super::KindState::Boat(boat) => (!boat.events.is_empty())
+                    .then(|| (row.public.uid, std::mem::take(&mut boat.events))),
                 super::KindState::Mob(mob) => (!mob.events.is_empty())
                     .then(|| (row.public.uid, std::mem::take(&mut mob.events))),
                 // 药水箭褪色的 `broadcastEntityEvent(this, 0)` 走同一条事件通道。

@@ -594,13 +594,17 @@ impl TrackedEntity {
             {
                 out.put(&packet);
             }
-            // `sendPairingData`：拴着就发 `set_entity_link`，客户端才画得出绳子。
-            if let Some(holder) = mob.leash_holder {
-                out.put(&mc_bamboo_protocol::packet::play::SetEntityLink {
-                    source_id: snapshot.id,
-                    dest_id: holder,
-                });
-            }
+        }
+        let holder = match &snapshot.data {
+            KindData::Mob(mob) => mob.leash_holder,
+            KindData::Boat(boat) => boat.leash_holder,
+            _ => None,
+        };
+        if let Some(dest_id) = holder {
+            out.put(&mc_bamboo_protocol::packet::play::SetEntityLink {
+                source_id: snapshot.id,
+                dest_id,
+            });
         }
         // 官方 `sendPairingData` 最后两句：自己有乘客就发自己的名单，自己在骑就发
         // 载具的名单（乘客那一侧客户端才知道自己挂在谁身上）。
@@ -1419,6 +1423,7 @@ impl<'a> KindData<'a> {
     fn stable_uuid(&self) -> Option<[u8; 16]> {
         match self {
             Self::Mob(mob) => Some(mob.uuid),
+            Self::Boat(boat) => boat.saved_uuid,
             Self::Arrow(arrow) => Some(arrow.uuid),
             Self::LlamaSpit(spit) => Some(spit.uuid),
             Self::Egg(egg) => Some(egg.uuid),

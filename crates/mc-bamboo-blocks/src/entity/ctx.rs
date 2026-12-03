@@ -1205,6 +1205,32 @@ pub trait EntityCtx {
     /// 看到的就是改完的自己。tick 函数不能根据 `emit` 之后自己的状态分支。
     fn emit(&mut self, command: Command, me: &mut Entity);
 
+    /// 读档时取得绳结；并行算阶段缺少绳结时交给提交阶段创建并重连。
+    /// Resolves a saved knot, deferring creation and attachment to parallel commit if needed.
+    fn restore_leash_knot(&mut self, pos: BlockPos, me: &mut Entity) -> Option<EntityUid> {
+        let mut found = None;
+        let center = super::leash_knot::knot_position(pos);
+        self.for_each_other_in(
+            Aabb::new(
+                center.x - 1.0,
+                center.y - 1.0,
+                center.z - 1.0,
+                center.x + 1.0,
+                center.y + 1.0,
+                center.z + 1.0,
+            ),
+            &mut |entity| {
+                if matches!(entity.kind, super::KindPublic::LeashKnot{pos: p} if p == pos) {
+                    found = Some(entity.uid);
+                }
+            },
+        );
+        if found.is_none() {
+            self.emit(Command::RestoreLeashKnot(pos), me);
+        }
+        found
+    }
+
     /// 精确驱动当场尝试进入；并行驱动在提交阶段按实体顺序争用门。
     ///
     /// Enter immediately in the precise driver, or compete for the gateway
@@ -1743,6 +1769,10 @@ pub enum Command {
     /// `notifyLeasheeRemoved` from `Leashable.dropLeash` / `setLeashedTo`: the old
     /// holder is a fence knot and no mob is left tied to it, so the knot vanishes.
     NotifyLeasheeRemoved(EntityUid),
+    /// 快乐恶魂被四点绳牵引者通知。 / Refreshes a happy ghast holding a quad leash.
+    NotifyQuadLeashHolder(EntityUid),
+    /// 读回栅栏位置时重建绳结。 / Restores a fence knot for a saved attachment.
+    RestoreLeashKnot(BlockPos),
     /// `LeashFenceKnotEntity.dropItem`：栅栏没了，结消失时放 `LEAD_UNTIED`（只放音、
     /// 不掉拴绳，26.3 就是这样）。
     ///
@@ -2872,6 +2902,28 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::raider::apply_patrol_target(world, &others, target);
         }
         Command::SuckIntoHopper => crate::hopper::suck_touching_item(world, me),
+        Command::NotifyQuadLeashHolder(holder) => {
+            world.with_entity_mut(holder, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    if mob.mob_type == super::mob::MobType::HappyGhast {
+                        super::mob::happy_ghast::notify_leash_holder(mob, true);
+                    }
+                });
+            });
+        }
+        Command::RestoreLeashKnot(pos) => {
+            me.with_leashable(|_, target| {
+                let attachment = super::mob::leash::LeashDelayed::Knot(pos);
+                if target
+                    .leash()
+                    .as_ref()
+                    .is_some_and(|d| d.holder.is_none() && d.attachment == attachment)
+                {
+                    let uid = super::leash_knot::get_or_create(world, pos);
+                    super::mob::leash::set_leashed_to(target, uid, attachment);
+                }
+            });
+        }
         Command::NotifyLeasheeRemoved(holder) => {
             super::leash_knot::notify_leashee_removed(world, holder);
         }
@@ -3705,6 +3757,10 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 
     fn emit(&mut self, command: Command, me: &mut Entity) {
         apply(command, me, self.world);
+    }
+
+    fn restore_leash_knot(&mut self, pos: BlockPos, _: &mut Entity) -> Option<EntityUid> {
+        Some(super::leash_knot::get_or_create(self.world, pos))
     }
 
     fn enter_end_gateway(

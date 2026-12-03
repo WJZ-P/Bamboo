@@ -24802,7 +24802,7 @@ public final class MobOracle {
      */
     private static int playHappyGhast(Official official, Writer out, String only) throws Exception {
         String[] names = {"happy_ghast_hatch", "happy_ghast_grow", "happy_ghast_harness",
-                "happy_ghast_ride", "happy_ghast_quad", "happy_ghast_save"};
+                "happy_ghast_ride", "happy_ghast_quad", "happy_ghast_boat", "happy_ghast_save"};
         int cases = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
@@ -24871,19 +24871,27 @@ public final class MobOracle {
             int shears = BuiltInRegistries.ITEM.getId(Items.SHEARS);
             int snowball = BuiltInRegistries.ITEM.getId(Items.SNOWBALL);
 
-            // 四点拴绳：一头牛拴到快乐恶魂身上，牛离得远时产生弹性拉扯。
-            Cow tied = null;
+            // 牛和船分别覆盖单点、四点拴绳。
+            // The cow and boat exercise single and quad attachments.
+            Entity tied = null;
             if (name.equals("happy_ghast_quad")) {
                 tied = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
                 world.entitySeeds.nextLong();
                 setRandom(tied, 0x54494544L);
                 tied.setId(FIRST_ID + 1);
                 tied.setUUID(new UUID(0L, 3L));
-                tied.setPersistenceRequired();
-                tied.setNoAi(true);
+                ((Cow)tied).setPersistenceRequired();
+                ((Cow)tied).setNoAi(true);
                 tied.snapTo(10.5, 64.0, 0.5, 0.0F, 0.0F);
-                tied.setLeashedTo(ghast, true);
+                ((net.minecraft.world.entity.Leashable)tied).setLeashedTo(ghast, true);
                 world.tracked.add(tied);
+            } else if (name.equals("happy_ghast_boat")) {
+                var boat = EntityTypes.OAK_BOAT.create(world, EntitySpawnReason.COMMAND);
+                world.entitySeeds.nextLong();
+                boat.setId(FIRST_ID + 1);
+                boat.snapTo(10.5, 64.0, 0.5, 31.0F, 0.0F);
+                world.tracked.add(boat);
+                tied = boat;
             }
 
             // 存档往返场景：按官方 `saveWithoutId` / `load` 比逐键 NBT。
@@ -24917,6 +24925,7 @@ public final class MobOracle {
                 case "happy_ghast_hatch" -> 6;
                 case "happy_ghast_ride" -> 60;
                 case "happy_ghast_quad" -> 40;
+                case "happy_ghast_boat" -> 14;
                 default -> 40;
             };
             StringBuilder frames = new StringBuilder("[");
@@ -24960,8 +24969,22 @@ public final class MobOracle {
                         }
                     }
                     if (name.equals("happy_ghast_quad") && tick > 0) {
-                        // 牛每刻走远一点，快乐恶魂的 holder 四点偏移参与弹簧。
+                        // 单点绳的牛逐刻走远。
+                        // Move the single-leashed cow farther away each tick.
                         tied.setPos(10.5 + tick * 0.15, 64.0, 0.5);
+                    }
+                    if (name.equals("happy_ghast_boat") && tick == 1) {
+                        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.LEAD));
+                        player.interactOn(tied, InteractionHand.MAIN_HAND, tied.position());
+                        player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                        player.setShiftKeyDown(true);
+                        player.interactOn(ghast, InteractionHand.MAIN_HAND, ghast.position());
+                        player.setShiftKeyDown(false);
+                    }
+                    if (name.equals("happy_ghast_boat") && tick == 7) {
+                        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.SHEARS));
+                        player.interactOn(tied, InteractionHand.MAIN_HAND, tied.position());
+                        player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
                     }
                     // 骑乘场景：玩家位置由客户端权威决定，夹具只推进载具的 tickRidden。
                     if (name.equals("happy_ghast_ride") && tick > 3) {
@@ -24976,6 +24999,9 @@ public final class MobOracle {
                             mob.checkDespawn();
                             mob.commonTick();
                             mob.tick();
+                        } else if (e instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat boat) {
+                            boat.commonTick();
+                            boat.tick();
                         }
                     }
                 }
@@ -25003,7 +25029,7 @@ public final class MobOracle {
 
     /** 一帧的快乐恶魂状态：位置、朝向、血量、年龄、尺寸、装备、元数据、绳状态、方块状态。 */
     private static String happyGhastFrame(
-            net.minecraft.world.entity.animal.happyghast.HappyGhast ghast, Cow tied,
+            net.minecraft.world.entity.animal.happyghast.HappyGhast ghast, Entity tied,
             FakeLevel world, String name, int tick) throws Exception {
         Vec3 p = ghast.position();
         var dims = ghast.getDimensions(net.minecraft.world.entity.Pose.STANDING);
@@ -25038,7 +25064,11 @@ public final class MobOracle {
             out.append(",\"tied\":[").append(Double.doubleToRawLongBits(q.x)).append(',')
                     .append(Double.doubleToRawLongBits(q.y)).append(',')
                     .append(Double.doubleToRawLongBits(q.z)).append(']');
-            out.append(",\"tiedLeashed\":").append(tied.isLeashed());
+            out.append(",\"tiedLeashed\":").append(((net.minecraft.world.entity.Leashable)tied).isLeashed());
+            if (name.equals("happy_ghast_boat")) {
+                out.append(",\"holderTime\":").append(getInt(ghast.getClass(), ghast, "leashHolderTime"));
+                out.append(",\"boatYaw\":").append(Float.floatToRawIntBits(tied.getYRot()));
+            }
         }
         if (name.equals("happy_ghast_hatch")) {
             // 只比方块还在不在：官方假世界 `removeBlock` 留空气，Bamboo 按

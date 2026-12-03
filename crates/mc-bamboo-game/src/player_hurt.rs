@@ -1119,6 +1119,7 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
     });
     let position = public.position;
     let mut destroyed = false;
+    let mut leash_drop = None;
     let mut drop_stack = ItemStack::empty();
     let mut chest_items: Vec<mc_bamboo_protocol::item::ItemStack> = Vec::new();
     region.entities.with_mut(entity_id, |entity| {
@@ -1140,6 +1141,11 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
                         .cloned()
                         .collect();
                 }
+                leash_drop = entity
+                    .with_leashable(|me, data| {
+                        mc_bamboo_blocks::entity::mob::leash::begin_drop_leash(me, data)
+                    })
+                    .flatten();
                 entity.discard();
             }
         }
@@ -1151,6 +1157,11 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
         let dropped = crate::container_loot::unpack_entity_container(region, entity_id, None, 0.0)
             .unwrap_or(chest_items);
         drop_vehicle_contents(region, position, drop_stack, &dropped);
+        if let Some(drop) = leash_drop {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            mc_bamboo_blocks::entity::mob::leash::finish_drop_leash(&mut world, drop);
+        }
     }
 }
 
