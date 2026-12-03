@@ -452,7 +452,11 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             let crate::entity::KindState::WindCharge(saved) = &state.kind else {
                 return Err(Error::new("mismatched wind charge entity halves"));
             };
-            put(&mut out, "acceleration_power", Tag::Double(0.0));
+            put(
+                &mut out,
+                "acceleration_power",
+                Tag::Double(saved.acceleration_power),
+            );
             if let Some(uuid) = saved.owner_uuid {
                 put(&mut out, "Owner", uuid_tag(&uuid));
             }
@@ -969,6 +973,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     pitch: rotation[1],
                     left_owner: tag::bool_or(tag, "LeftOwner", false),
                     has_been_shot: tag::bool_or(tag, "HasBeenShot", false),
+                    acceleration_power: tag::double_or(tag, "acceleration_power", 0.1),
                     ..crate::entity::wind_charge::WindCharge::new(variant)
                 }))
             }

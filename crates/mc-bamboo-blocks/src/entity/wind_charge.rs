@@ -96,6 +96,9 @@ pub struct WindCharge {
     pub has_been_shot: bool,
     /// `WindCharge.noDeflectTicks`。
     pub no_deflect_ticks: i32,
+    /// 改向后的每刻加速度。
+    /// Acceleration per tick after a redirection.
+    pub acceleration_power: f64,
     pub needs_sync: bool,
     pub sync_velocity: bool,
 }
@@ -202,7 +205,11 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if charge.no_deflect_ticks > 0 {
         charge.no_deflect_ticks -= 1;
     }
-    // `getInertia() == 1`、`accelerationPower == 0`：水中也不额外减速。
+    if charge.acceleration_power != 0.0 {
+        me.delta = me
+            .delta
+            .add(me.delta.normalize().scale(charge.acceleration_power));
+    }
     let movement = me.delta;
     let hit = find_hit(me, ctx, movement);
     let position = hit
@@ -306,7 +313,8 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
         // 末影水晶也能打中：`hurt_mob` 把它转给 `end_crystal::hurt`，先炸水晶再起风爆。
         // End crystals are hit too: `hurt_mob` hands them to `end_crystal::hurt`,
         // so the crystal explodes before the wind burst.
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        if other.is_redirectable_projectile()
+            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
             || matches!(other.kind, KindPublic::EndCrystal(_))
         {
             consider(other.uid, other.bounding_box(), false);
@@ -343,6 +351,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
     let variant = charge.variant;
     let owner = charge.owner;
     if let Some((target, player)) = hit.target {
+        super::throwable_hit::redirect(me, world, target);
         let mut damage = super::mob::DamageSource::environment(super::mob::DamageKind::WindCharge);
         damage.direct = Some(me.id);
         damage.attacker = owner;

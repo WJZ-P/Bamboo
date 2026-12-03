@@ -614,6 +614,9 @@ public final class MobOracle {
                 }
                 cases += playFireworkElytra(official, out, only);
             }
+            if (only == null || only.startsWith("projectile_contact")) {
+                cases += playProjectileContact(official, out, only);
+            }
             if (only == null || only.startsWith("arrow_deflect")) {
                 cases += playArrowDeflect(official, out, only);
             }
@@ -15743,6 +15746,62 @@ public final class MobOracle {
             cases++;
         }
         return cases;
+    }
+
+    private static int playProjectileContact(Official official, Writer out, String only) throws Exception {
+        int count = 0;
+        for (String path : List.of("arrow_owned", "arrow_ownerless", "arrow_miss")) {
+            String name = "projectile_contact_" + path;
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = FakeLevel.create(official);
+            level.nextId = FIRST_ID;
+            level.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            level.spawned = new ArrayList<>();
+            level.tracked = new ArrayList<>();
+            level.levelEvents = new ArrayList<>();
+            level.soundLog = new ArrayList<>();
+            level.gameTime = START_TIME;
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            var shooter = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+            shooter.setId(FIRST_ID);
+            shooter.setUUID(new UUID(0L,1L));
+            shooter.snapTo(-4.5, 64.0, 0.5, -60.0F, 30.0F);
+            level.tracked.add(shooter);
+            var target = new net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball(EntityTypes.FIREBALL, level);
+            target.snapTo(2.5, 64.0, path.endsWith("miss") ? 2.5 : 0.5, 0.0F, 0.0F);
+            target.setId(FIRST_ID + 1);
+            target.setDeltaMovement(0.0, 0.0, -0.25);
+            level.tracked.add(target);
+            var shot = new net.minecraft.world.entity.projectile.arrow.Arrow(level, 0.5, 64.5, 0.5,
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ARROW), null);
+            shot.setId(FIRST_ID + 2);
+            if (path.endsWith("_owned")) shot.setOwner(shooter);
+            shot.setDeltaMovement(0.8, 0, 0);
+            setRandom(shot, 11L);
+            level.tracked.add(shot);
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 0; tick <= 4; tick++) {
+                if (tick > 0) {
+                    frames.append(',');
+                    level.gameTime++;
+                    if (!shot.isRemoved()) { shot.commonTick(); shot.tick(); }
+                }
+                long[] values = {
+                    Double.doubleToRawLongBits(shot.getX()), Double.doubleToRawLongBits(shot.getY()),
+                    Double.doubleToRawLongBits(shot.getZ()), Double.doubleToRawLongBits(shot.getDeltaMovement().x),
+                    Double.doubleToRawLongBits(shot.getDeltaMovement().y), Double.doubleToRawLongBits(shot.getDeltaMovement().z),
+                    shot.isRemoved() ? 1 : 0, target.isPickable() ? 1 : 0, target.isRemoved() ? 1 : 0,
+                    Double.doubleToRawLongBits(target.getDeltaMovement().x), Double.doubleToRawLongBits(target.getDeltaMovement().y),
+                    Double.doubleToRawLongBits(target.getDeltaMovement().z), target.getOwner() == shooter ? 1 : 0,
+                    target.needsSync ? 1 : 0, Double.doubleToRawLongBits(target.accelerationPower)
+                };
+                frames.append(java.util.Arrays.toString(values));
+            }
+            out.write("{\"type\":\"projectileContact\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
+                    + ",\"frames\":" + frames + "]}\n");
+            count++;
+        }
+        return count;
     }
 
     /**

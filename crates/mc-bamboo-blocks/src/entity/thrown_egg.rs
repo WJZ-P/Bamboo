@@ -404,6 +404,9 @@ fn find_hit(
             return;
         }
         match &other.kind {
+            _ if other.is_redirectable_projectile() => {
+                consider(other.uid, bb, EggTarget::Mob(other.uid))
+            }
             KindPublic::Mob(mob) if mob.health > 0.0 => {
                 consider(other.uid, bb, EggTarget::Mob(other.uid));
             }
@@ -496,6 +499,9 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
         && super::arrow::deflect_off_target(me, world, uid)
     {
         return;
+    }
+    if let EggTarget::Mob(uid) = hit.target {
+        super::throwable_hit::redirect(me, world, uid);
     }
     let kind = match &me.kind {
         EntityKind::Egg(egg) => egg.kind,

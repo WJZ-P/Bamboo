@@ -553,18 +553,17 @@ impl EntityPublic {
         matches!(&self.kind, KindPublic::Mob(mob) if mob.mob_type == super::mob::MobType::EnderDragon)
     }
 
-    /// 官方 `Entity.isPickable()`：`EntitySelector.CAN_BE_PICKED` 按它过滤实体。
-    /// 基类默认返回假，只有活着的生物、船、矿车、TNT、下落方块和挂在方块上的
-    /// 实体（拴绳结、画、展示框）覆写为真；投掷物、掉落物、经验球、闪电、
-    /// 唤魔者尖牙、烟花、风弹等继承默认，不可被选取。`getEntities` 也不会收进
-    /// 已移除的实体，所以这里一并判假。
-    ///
-    /// Vanilla `Entity.isPickable()`: `EntitySelector.CAN_BE_PICKED` filters on it.
-    /// The base class returns false; living entities, boats, minecarts, TNT,
-    /// falling blocks and block-attached entities (leash knots, paintings, item
-    /// frames) override it to true. Projectiles, items, XP orbs, lightning, evoker
-    /// fangs, rockets and wind charges stay unpickable. A removed entity is never
-    /// returned by vanilla `getEntities`, so it is false here too.
+    /// 投射物可将该目标改向，对应 `#redirectable_projectile`。
+    /// Whether a projectile hit can redirect this target.
+    pub fn is_redirectable_projectile(&self) -> bool {
+        matches!(
+            self.kind,
+            KindPublic::LargeFireball(_) | KindPublic::WindCharge(_)
+        )
+    }
+
+    /// 实体仍在世界中，且覆写了官方的 `isPickable`。
+    /// Whether this entity is still present and implements the vanilla pickable override.
     pub fn is_pickable(&self) -> bool {
         if self.removed {
             return false;
@@ -577,7 +576,8 @@ impl EntityPublic {
                 | KindPublic::Boat(_)
                 | KindPublic::EndCrystal(_)
                 | KindPublic::Cushion(_)
-        ) || matches!(&self.kind, KindPublic::Decor(decor) if decor.is_pickable())
+        ) || self.is_redirectable_projectile()
+            || matches!(&self.kind, KindPublic::Decor(decor) if decor.is_pickable())
             || matches!(
                 // `EnderDragon.isPickable()` 假：打中的是分体（第 2 期）。
                 // `EnderDragon.isPickable()` is false: its parts are hit (phase 2).

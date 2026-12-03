@@ -19,6 +19,79 @@ use crate::{
     world::World,
 };
 
+/// 先对可转向的目标执行 onRedirectProjectile，然后由调用方处理命中。
+/// Redirect a tagged target before the incoming projectile handles its entity hit.
+pub(super) fn redirect(me: &Entity, world: &mut World<'_>, target: EntityUid) {
+    let mut tagged = false;
+    world.level().with_entity_public(target, &mut |entity| {
+        tagged = !entity.removed && entity.is_redirectable_projectile();
+    });
+    if !tagged {
+        return;
+    }
+    let (owner, uuid) = match &me.kind {
+        EntityKind::Arrow(p) => (p.owner, p.owner_uuid),
+        EntityKind::Egg(p) => (p.owner, p.owner_uuid),
+        EntityKind::SmallFireball(p) => (p.owner, p.owner_uuid),
+        EntityKind::WindCharge(p) => (p.owner, p.owner_uuid),
+        EntityKind::DragonFireball(p) => (p.owner, p.owner_uuid),
+        EntityKind::WitherSkull(p) => (p.owner, p.owner_uuid),
+        EntityKind::ShulkerBullet(p) => (p.owner, p.owner_uuid),
+        EntityKind::SplashPotion(p) => (p.owner, p.owner_uuid),
+        EntityKind::LlamaSpit(p) => (p.owner, p.owner_uuid),
+        EntityKind::FishingHook(p) => (p.owner, p.owner_uuid),
+        EntityKind::FireworkRocket(p) => (p.owner, p.owner_uuid),
+        EntityKind::LargeFireball(p) => (p.core.owner, p.core.owner_uuid),
+        _ => return,
+    };
+    let velocity = if matches!(me.kind, EntityKind::ShulkerBullet(_)) {
+        Some(me.delta.normalize())
+    } else {
+        owner.and_then(|uid| {
+            if let Some(player) = world.level().player_view(uid) {
+                return Some(player.look_direction);
+            }
+            world.level().entity_public(uid).map(|entity| {
+                let pitch = match &entity.kind {
+                    super::KindPublic::Mob(mob) => mob.x_rot,
+                    _ => 0.0,
+                };
+                Vec3::view_vector(entity.yaw, pitch)
+            })
+        })
+    };
+    world.with_entity_mut(target, &mut |entity| {
+        let (target_owner, target_uuid, power, sync, sync_velocity) = match &mut entity.kind {
+            EntityKind::LargeFireball(fireball) => {
+                let core = &mut fireball.core;
+                (
+                    &mut core.owner,
+                    &mut core.owner_uuid,
+                    &mut core.acceleration_power,
+                    &mut core.needs_sync,
+                    &mut core.sync_velocity,
+                )
+            }
+            EntityKind::WindCharge(charge) if charge.no_deflect_ticks <= 0 => (
+                &mut charge.owner,
+                &mut charge.owner_uuid,
+                &mut charge.acceleration_power,
+                &mut charge.needs_sync,
+                &mut charge.sync_velocity,
+            ),
+            _ => return,
+        };
+        if let Some(velocity) = velocity {
+            entity.delta = velocity;
+            *sync = true;
+            *sync_velocity = true;
+        }
+        *target_owner = owner;
+        *target_uuid = uuid;
+        *power = super::small_fireball::DEFAULT_ACCELERATION_POWER;
+    });
+}
+
 /// 主人是不是活体：玩家或者生物（`TntBlock.prime` 的点燃者只收 `LivingEntity`）。
 ///
 /// Whether the owner is living: a player or a mob (`TntBlock.prime` only takes a

@@ -80,6 +80,7 @@ mod pillager;
 mod player_armor;
 mod pressure_plate;
 mod projectile;
+mod projectile_contact;
 mod raid;
 mod sculk_catalyst;
 mod sculk_sensor;
@@ -284,6 +285,7 @@ enum Line {
     EnderEyeSave(ender_eye::EnderEyeSaveCase),
     FireworkElytra(Box<firework::FireworkElytraCase>),
     ArrowDeflect(Box<arrow_deflect::ArrowDeflectCase>),
+    ProjectileContact(Box<projectile_contact::Case>),
     OminousItemSpawner(Box<ominous_item_spawner::OminousItemSpawnerCase>),
     Hanging(Box<hanging::HangingCase>),
     TrialSpawner(Box<trial_spawner::TrialSpawnerCase>),
@@ -2697,6 +2699,7 @@ impl Report {
                 Line::EnderEyeFramePush(case) => self.replay_ender_eye_frame_push(&case),
                 Line::EnderEyeSave(case) => self.replay_ender_eye_save(&case),
                 Line::FireworkElytra(case) => self.replay_firework_elytra(&case),
+                Line::ProjectileContact(case) => self.projectile_contact(&case),
                 Line::ArrowDeflect(case) => self.replay_arrow_deflect(&case),
                 Line::OminousItemSpawner(case) => self.replay_ominous_item_spawner(&case),
                 Line::Hanging(case) => self.replay_hanging(&case),

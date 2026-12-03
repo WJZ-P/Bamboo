@@ -911,7 +911,8 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
             }
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        if other.is_redirectable_projectile()
+            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
             || matches!(
                 &other.kind,
                 KindPublic::Painting(_)
@@ -1214,6 +1215,7 @@ fn hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bo
     if deflect_off_target(me, world, hit.uid) {
         return false;
     }
+    super::throwable_hit::redirect(me, world, hit.uid);
     let goes_on = on_hit_entity(me, world, hit);
     let owner = match &me.kind {
         EntityKind::Arrow(arrow) => arrow.owner,

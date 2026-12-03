@@ -243,6 +243,10 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
         if other.removed {
             return;
         }
+        if other.is_redirectable_projectile() {
+            consider(other.uid, other.bounding_box());
+            return;
+        }
         let KindPublic::Mob(mob) = &other.kind else {
             return;
         };
@@ -297,7 +301,10 @@ pub fn impact(me: &mut Entity, world: &mut World<'_>, hit: DragonFireballHit) {
     // `Projectile.onHit`：实体分支 `onHitEntity` 是空的，方块分支 `onHitBlock`；两边都发
     // `PROJECTILE_LAND`。
     match (hit.target, hit.block) {
-        (Some(_), _) => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
+        (Some(uid), _) => {
+            super::throwable_hit::redirect(me, world, uid);
+            super::throwable_hit::land_on_entity(me, world, hit.location, owner);
+        }
         (None, Some(block)) => {
             super::throwable_hit::hit_block(me, world, block, owner);
             super::throwable_hit::land_on_block(me, world, block, owner);

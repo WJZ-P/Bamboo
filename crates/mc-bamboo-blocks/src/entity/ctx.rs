@@ -1615,6 +1615,9 @@ pub enum Command {
     /// A shulker bullet hit this tick: the damage / levitation of `onHitEntity` or
     /// the particles and sound of `onHitBlock`.
     ShulkerBulletHit(super::shulker_bullet::BulletHit),
+    /// 浮漂挂住可转向投射物前命中它。
+    /// A fishing hook strikes a redirectable projectile before attaching.
+    RedirectProjectile(EntityUid),
     /// `Shulker.onPeekAmountChange`：张开的壳把这些实体按 `MoverType.SHULKER` 推开。
     ///
     /// `Shulker.onPeekAmountChange`: the opening lid moves these entities with
@@ -2859,6 +2862,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::ShootShulkerBullet(shot) => {
             super::shulker_bullet::spawn(world, &shot);
         }
+        Command::RedirectProjectile(uid) => super::throwable_hit::redirect(me, world, uid),
         Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
         Command::ShulkerPush { targets, movement } => {
             super::mob::shulker::push(world, &targets, movement);
