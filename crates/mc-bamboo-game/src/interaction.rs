@@ -985,6 +985,41 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::GlobalLevelEvent { event, pos, data } => {
                 send_global_level_event(region, event, pos, data);
             }
+            Effect::BlockParticles {
+                particle,
+                state,
+                position,
+                offset,
+                speed,
+                count,
+            } => {
+                // `BlockParticleOption`：粒子类型后面跟方块状态 ID。
+                // `BlockParticleOption`: the particle type, then the block state id.
+                let mut options = Vec::new();
+                mc_bamboo_protocol::codec::write_varint(&mut options, particle);
+                mc_bamboo_protocol::codec::write_varint(&mut options, state.0 as i32);
+                let packet = mc_bamboo_protocol::packet::play::LevelParticles {
+                    options: &options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: offset.x as f32,
+                    y_dist: offset.y as f32,
+                    z_dist: offset.z as f32,
+                    max_speed: speed,
+                    count,
+                    randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
+                };
+                let frames = encode_frames(&packet);
+                for player in region.players.values() {
+                    let delta = player.position().subtract(position);
+                    if delta.length_sqr() < 32.0 * 32.0 {
+                        region.links.send_frames(player.id, &frames);
+                    }
+                }
+            }
             Effect::Particles {
                 particle,
                 position,
@@ -2498,6 +2533,39 @@ pub(crate) fn on_interact_entity_at(
         mc_bamboo_blocks::entity::KindPublic::Boat(boat)
             if mc_bamboo_blocks::entity::boat::is_chest(boat.entity_type)
     );
+    let target_bounds = target.bounding_box();
+    let is_decor_target = matches!(
+        &target.kind,
+        mc_bamboo_blocks::entity::KindPublic::Cushion(_)
+    ) || matches!(
+        &target.kind,
+        mc_bamboo_blocks::entity::KindPublic::Decor(data) if data.interaction().is_some()
+    );
+    if is_decor_target {
+        // `isWithinEntityInteractionRange(target.getBoundingBox(), 3.0)`：交互实体可以很大，
+        // 照官方按碰撞箱算距离。
+        // `isWithinEntityInteractionRange(target.getBoundingBox(), 3.0)`: an interaction
+        // can be large, so the distance goes to its box as in vanilla.
+        let eye = Vec3::new(position.x, position.y + eye_height, position.z);
+        let range = entity_reach + 3.0;
+        if target_removed || target_bounds.distance_to_sqr(eye) >= range * range {
+            return;
+        }
+        let held = match hand {
+            Hand::Main => &main_held,
+            Hand::Off => &off_held,
+        };
+        let held_name = item_name_of(held.item);
+        let _ = crate::decor::interact(
+            region,
+            id,
+            entity_id,
+            hand,
+            using_secondary_action,
+            &held_name,
+        );
+        return;
+    }
     if target_removed || !(target_is_mob || is_knot || is_boat || is_item_frame || is_minecart) {
         return;
     }

@@ -833,6 +833,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RaiderDied { .. } => 35,
         Effect::RaidSetLeader { .. } => 36,
         Effect::Particles { .. } => 37,
+        Effect::BlockParticles { .. } => 60,
         Effect::Firework { .. } => 38,
         Effect::BoatBubbleEvent { .. } => 39,
         Effect::ConstructBeacon { .. } => 40,
@@ -1179,6 +1180,25 @@ fn hash_effect(effect: &Effect) -> u64 {
             count,
         } => {
             particle.hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            offset.x.to_bits().hash(&mut hasher);
+            offset.y.to_bits().hash(&mut hasher);
+            offset.z.to_bits().hash(&mut hasher);
+            speed.to_bits().hash(&mut hasher);
+            count.hash(&mut hasher);
+        }
+        Effect::BlockParticles {
+            particle,
+            state,
+            position,
+            offset,
+            speed,
+            count,
+        } => {
+            particle.hash(&mut hasher);
+            state.0.hash(&mut hasher);
             position.x.to_bits().hash(&mut hasher);
             position.y.to_bits().hash(&mut hasher);
             position.z.to_bits().hash(&mut hasher);

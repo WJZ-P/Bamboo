@@ -1049,3 +1049,34 @@ B 退出：
 3. **官方放方块时线上是否真的有两个 `swing_animation`**：字节码有两个调用点，`SwingState` 同一 tick 不拦截已经跑过，但没有抓真实流量。Bamboo 发一次，不依赖这一点。
 4. **`set_equipment`、`set_creative_mode_slot` 例子里的物品**：harness 绑定的是空组件表（完整组件要加载数据包），不影响字节，因为线上只写 patch。
 5. **Linear 和 1 步 Stepped 在 ticks = 2 时等价**：由 `SteppedInterpolationHandler.addSteps` 推断。Bamboo 用和官方相同的形式，所以不依赖这个结论。
+
+## 16. 展示实体、交互实体、标记和坐垫
+
+照 26.3 的 `Display` 三个子类、`Interaction`、`Marker`、`Cushion` / `CushionItem` 做（`decor-entities` 分支）。
+
+- **数据放法**：前五种是一个 `EntityKind::Decor`，存档和同步要的全部字段在一份 `Arc<Decor>` 里，实体表拆合两半只复制引用；
+  只有命令（`/data`、`/tp`）和交互改得动它们，改的时候写时复制。追踪器拿着上一次算元数据时的那份 `Arc`，
+  指针没变就不重算非缺省值。坐垫是 `EntityKind::Cushion`，走 `BlockAttachedEntity` 那一套（100 刻查一次站不站得住）。
+- **每刻成本**：官方这几种的服务端 `tick` 是空的（展示实体只在骑乘时查载具），不跑 `baseTick`。没骑东西、没有待发位置同步的
+  装饰实体不进 tick 名单（`EntityPublic::is_idle_decor`），两种驱动都只把它们的区块记成「实体变了」。
+  手工基准 `decor::tests::idle_text_displays_cost_per_tick`：视野里 5000 个静止文字展示实体，release 下整刻多花约 0.25 ms，
+  其中实体刻约 0.06 ms、追踪同步约 0.17 ms（展示实体更新周期是 1，官方每刻同样要跑一遍 `sendChanges`）。
+- **同步**：元数据 8–27 照 `defineSynchedData`，非缺省按 `Object.equals` 判（浮点按位）。展示实体每次读档都用 `set(…, true)`
+  写插值开始（index 8），所以第一次 `sendChanges` 和每次 `/data merge` 之后都强制带上它。标记的追踪范围是 0、
+  `getAddEntityPacket` 直接抛异常，从不配对。
+- **交互实体**：左键记 `attack`、触发 `player_hurt_entity`，`response` 为假时攻击到此为止；右键记 `interaction`、返回 `CONSUME`
+  并触发 `player_interacted_with_entity`；`execute on attacker|target` 按记下的 UUID 找玩家。距离按碰撞箱算。
+- **坐垫**：`CushionItem.useOn` 只认顶面，`#cushion_uses_collision_shape` 先按碰撞形状重算点击；右键坐上、潜行下来落在
+  `(x, 碰撞箱顶, z)`；手打（冒险模式打不掉）、箭、爆炸、着火、雷击都会掉成带名字的坐垫。玩家下车后官方 `Player.removeVehicle`
+  把冷却清零，所以马上能再坐（这条对所有载具都改了）。
+- **对拍**：`entity-oracle` 的 `decor` 行（同一份 `/summon` NBT 比配对包、第一刻包、存档往返和 `/data merge` 后的包）和
+  `cushionScene` 行（放置、支撑被挖、被打掉、坐上去）；探针里 `/summon minecraft:text_display` 等由官方解码器解开。
+
+已知差异（都没做）：
+
+1. 文字展示实体读档时官方用实体自己当命令来源 `ComponentUtils.resolve`，`selector` / `score` / `nbt` 内容会展开；
+   Bamboo 只按组件编解码规整，动态内容原样发给客户端。
+2. `transformation` 写成 16 个数的矩阵时官方要做 SVD 分解；Bamboo 不支持，按解不开处理成单位变换。
+3. 坐垫泡在岩浆里（`tickAtCheckInterval` 的流体 `entityInside`）不会烧掉；雪球、鸡蛋砸坐垫不碎；物品上的 `entity_data` 不应用。
+4. 爆炸的击退不改装饰实体的速度（官方会改 `Motion`，客户端看不出）。
+5. 玩家坐着时服务端位置没减去玩家的载具挂点 0.6（所有载具一样的老差异，客户端按载具自己摆乘客，看不出）。

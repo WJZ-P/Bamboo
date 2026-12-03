@@ -240,11 +240,19 @@ pub enum KindPublic {
     ///
     /// A minecart: its kind, passenger list and synced data.
     Minecart(Box<super::minecart::MinecartPublic>),
+    /// 展示实体、交互实体和标记：和私有那一半共用同一份 `Arc`。
+    ///
+    /// Displays, interactions and markers, sharing one `Arc` with the private half.
+    Decor(Arc<super::decor::Decor>),
+    /// 坐垫：位置、颜色、乘客和公共字段。
+    ///
+    /// A cushion: attachment cell, colour, passengers and the common fields.
+    Cushion(Box<super::cushion::CushionPublic>),
 }
 
 impl KindPublic {
     /// 注册表 ID，发 `add_entity` 包时用。
-    pub const fn entity_type(&self) -> i32 {
+    pub fn entity_type(&self) -> i32 {
         match self {
             Self::FallingBlock { .. } => mc_bamboo_data::registries::entity_type::FALLING_BLOCK,
             Self::Tnt { .. } => mc_bamboo_data::registries::entity_type::TNT,
@@ -276,6 +284,8 @@ impl KindPublic {
             Self::Mob(mob) => mob.mob_type.entity_type(),
             Self::Minecart(cart) => cart.entity_type,
             Self::Boat(boat) => boat.entity_type,
+            Self::Decor(decor) => decor.entity_type(),
+            Self::Cushion(_) => mc_bamboo_data::registries::entity_type::CUSHION,
         }
     }
 
@@ -283,6 +293,9 @@ impl KindPublic {
     pub fn dimensions(&self) -> (f32, f32) {
         if let Self::Mob(mob) = self {
             return mob.dimensions();
+        }
+        if let Self::Decor(decor) = self {
+            return decor.dimensions();
         }
         if let Self::LeashKnot { .. } = self {
             return (0.375, 0.5);
@@ -320,7 +333,7 @@ impl KindPublic {
     ///
     /// Key for the per-type sub-index; matches the registry id so future mobs
     /// need no structural change.
-    pub const fn type_index(&self) -> usize {
+    pub fn type_index(&self) -> usize {
         self.entity_type() as usize
     }
 }
@@ -410,6 +423,14 @@ pub enum KindState {
     ///
     /// The full state of a minecart.
     Minecart(Box<super::minecart::Minecart>),
+    /// 装饰实体：和公开那一半共用同一份 `Arc`。
+    ///
+    /// A decor entity, sharing one `Arc` with the public half.
+    Decor(Arc<super::decor::Decor>),
+    /// 坐垫的全部状态。
+    ///
+    /// The full state of a cushion.
+    Cushion(Box<super::cushion::Cushion>),
 }
 
 /// `FallingBlockEntity` 里别人不读的字段。
@@ -504,6 +525,22 @@ impl EntityPublic {
         BlockPos::containing(self.position)
     }
 
+    /// 这一刻的 tick 什么都不会改的装饰实体：展示实体、交互实体和标记的服务端 `tick`
+    /// 是空的（展示实体只在骑乘时查载具），不跑 `baseTick`；没骑东西、没有待发的位置
+    /// 同步时，`tickCount` 和上一刻位置这两处官方会动的字段也没人读。
+    ///
+    /// A decor entity whose tick changes nothing: the server `tick` of displays,
+    /// interactions and markers is empty (displays only check a vehicle) and skips
+    /// `baseTick`; when not riding and without a pending position sync, the
+    /// `tickCount` and previous position vanilla would touch are read by nobody.
+    pub fn is_idle_decor(&self) -> bool {
+        matches!(self.kind, KindPublic::Decor(_))
+            && self.vehicle.is_none()
+            && !self.sync_position
+            && !self.precise
+            && !self.removed
+    }
+
     pub fn chunk_position(&self) -> ChunkPos {
         ChunkPos::containing(self.position.x, self.position.z)
     }
@@ -538,12 +575,14 @@ impl EntityPublic {
                 | KindPublic::LeashKnot { .. }
                 | KindPublic::Boat(_)
                 | KindPublic::EndCrystal(_)
-        ) || matches!(
-            // `EnderDragon.isPickable()` 假：打中的是分体（第 2 期）。
-            // `EnderDragon.isPickable()` is false: its parts are hit (phase 2).
-            &self.kind,
-            KindPublic::Mob(mob) if mob.mob_type != super::mob::MobType::EnderDragon
-        )
+                | KindPublic::Cushion(_)
+        ) || matches!(&self.kind, KindPublic::Decor(decor) if decor.is_pickable())
+            || matches!(
+                // `EnderDragon.isPickable()` 假：打中的是分体（第 2 期）。
+                // `EnderDragon.isPickable()` is false: its parts are hit (phase 2).
+                &self.kind,
+                KindPublic::Mob(mob) if mob.mob_type != super::mob::MobType::EnderDragon
+            )
     }
 }
 
@@ -670,6 +709,8 @@ impl EntityRow {
             }
             (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
             (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
+            (KindPublic::Decor(_), KindState::Decor(decor)) => EntityKind::Decor(decor),
+            (KindPublic::Cushion(_), KindState::Cushion(cushion)) => EntityKind::Cushion(cushion),
             // 两半永远成对生成，配对错了是内部错误而不是客户端输入。
             _ => unreachable!("mismatched public and private entity halves"),
         };
@@ -815,6 +856,8 @@ impl Entity {
             (KindPublic::Mob(_), KindState::Mob(mob)) => EntityKind::Mob(mob),
             (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
             (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
+            (KindPublic::Decor(_), KindState::Decor(decor)) => EntityKind::Decor(decor),
+            (KindPublic::Cushion(_), KindState::Cushion(cushion)) => EntityKind::Cushion(cushion),
             _ => unreachable!("mismatched public and private entity halves"),
         };
         let dimensions = kind.dimensions();
@@ -1002,6 +1045,17 @@ impl Entity {
             EntityKind::Boat(boat) => (
                 KindPublic::Boat(Box::new(super::boat::BoatPublic::of(&boat))),
                 KindState::Boat(boat),
+            ),
+            // 只复制引用：装饰实体没被改过时，公开那一半和上一刻是同一份。
+            // Only the reference is copied: an unchanged decor entity publishes the
+            // same data as last tick.
+            EntityKind::Decor(decor) => (
+                KindPublic::Decor(Arc::clone(&decor)),
+                KindState::Decor(decor),
+            ),
+            EntityKind::Cushion(cushion) => (
+                KindPublic::Cushion(Box::new(cushion.public())),
+                KindState::Cushion(cushion),
             ),
         };
         EntityRow {
@@ -2298,6 +2352,23 @@ impl EntityStore {
         if let EntityKind::EyeOfEnder(eye) = &mut entity.kind {
             eye.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
+        // `Entity.<init>` 的 UUID；读档 / `/summon` 带了 `UUID` 的，官方随后 `load` 时盖掉，
+        // 这里读出来的不是全零就保留。
+        // The `Entity.<init>` UUID; a saved / summoned `UUID` overrides it in
+        // vanilla's later `load`, so a non-zero loaded one is kept here.
+        let drawn = matches!(entity.kind, EntityKind::Decor(_) | EntityKind::Cushion(_))
+            .then(|| super::mob::insecure_uuid(&mut entity.random));
+        if let Some(drawn) = drawn {
+            match &mut entity.kind {
+                EntityKind::Decor(decor) if decor.base.uuid == [0; 16] => {
+                    Arc::make_mut(decor).base.uuid = drawn;
+                }
+                EntityKind::Cushion(cushion) if cushion.base.uuid == [0; 16] => {
+                    cushion.base.uuid = drawn;
+                }
+                _ => {}
+            }
+        }
         super::end_crystal::finish_spawn(&mut entity);
         if matches!(entity.kind, super::EntityKind::LightningBolt(_)) {
             super::lightning::finish_spawn(&mut entity);
@@ -2977,10 +3048,37 @@ impl EntityStore {
             Vec::with_capacity(self.index.len()),
         );
         for (&uid, &row) in &self.index {
+            // 静止的装饰实体这一刻的 tick 什么都不改，不进名单：几千个全息字不用逐个取出放回。
+            // An idle decor entity's tick changes nothing, so it stays off the list:
+            // thousands of holograms are never taken out and put back.
+            if self
+                .slots
+                .get(row)
+                .and_then(Option::as_ref)
+                .is_some_and(|slot| slot.public.is_idle_decor())
+            {
+                continue;
+            }
             uids.push(uid);
             rows.push(row);
         }
         (uids, rows)
+    }
+
+    /// 不进 tick 名单的静止装饰实体所在的区块（去重，升序）。两种驱动都把它们标成
+    /// 「实体变了」，和 tick 过的实体一样等下一轮实体存盘。
+    ///
+    /// The chunks of idle decor entities left off the tick list (deduplicated,
+    /// ascending). Both drivers mark them like ticked entities, so their entity
+    /// files join the next save round.
+    pub fn idle_decor_chunks(&self) -> Vec<ChunkPos> {
+        let mut chunks = BTreeSet::new();
+        for slot in self.slots.iter().flatten() {
+            if slot.public.is_idle_decor() {
+                chunks.insert(slot.public.chunk_position());
+            }
+        }
+        chunks.into_iter().collect()
     }
 
     /// 只读的一个空间索引格子。算阶段的范围查询只访问覆盖到的那几个格子。
@@ -3445,12 +3543,14 @@ fn relink_riding(row: &mut EntityRow, fresh: &BTreeMap<EntityUid, EntityUid>) {
         KindPublic::Mob(mob) => renumber(&mut mob.passengers),
         KindPublic::Boat(boat) => renumber(&mut boat.passengers),
         KindPublic::Minecart(cart) => renumber(&mut cart.passengers),
+        KindPublic::Cushion(cushion) => renumber(&mut cushion.passengers),
         _ => {}
     }
     match &mut row.state.kind {
         KindState::Mob(mob) => renumber(&mut mob.passengers),
         KindState::Boat(boat) => renumber(&mut boat.passengers),
         KindState::Minecart(cart) => renumber(&mut cart.passengers),
+        KindState::Cushion(cushion) => renumber(&mut cushion.passengers),
         _ => {}
     }
 }

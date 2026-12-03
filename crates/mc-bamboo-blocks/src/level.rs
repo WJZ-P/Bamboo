@@ -3434,6 +3434,19 @@ pub enum Effect {
         speed: f32,
         count: i32,
     },
+    /// `ServerLevel.sendParticles` 带方块状态的粒子（`BlockParticleOption`，坐垫碎裂的羊毛粒子）。
+    /// 游戏层发给 32 格内的玩家。
+    ///
+    /// A `ServerLevel.sendParticles` with a block-state option (`BlockParticleOption`,
+    /// the cushion's wool break particles), sent to players within 32 blocks.
+    BlockParticles {
+        particle: i32,
+        state: crate::BlockState,
+        position: mc_bamboo_core::Vec3,
+        offset: mc_bamboo_core::Vec3,
+        speed: f32,
+        count: i32,
+    },
     /// 音符盒响了，`NoteBlock.triggerEvent`。`pitch` 是官方的 `getPitchFromNote(note)`，
     /// `seed` 是官方传给 `playSeededSound` 的那个随机数。
     ///

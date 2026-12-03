@@ -224,6 +224,8 @@ public final class EntityOracle {
             cases += boatFacts(official, out);
             cases += dispenserBoat(official, out);
             cases += saveRoundTrips(official, out);
+            cases += decorEntities(official, out);
+            cases += cushionScenes(official, out);
             out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
@@ -500,6 +502,415 @@ public final class EntityOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 展示实体、交互实体、标记和坐垫：`/summon` 一样用同一份 NBT 读出实体（`loadEntityRecursive`
+     * 再 `snapTo`），记下 `ServerEntity.sendPairingData` 和第一次 `sendChanges` 的包、`save` 的
+     * NBT 和读回再存的 NBT；带 `merge` 的再照 `/data merge entity` 合并、`load`，记下下一次
+     * `sendChanges` 的包。标记从不发给客户端，只比存档。
+     *
+     * <p>Displays, interactions, markers and cushions loaded from one NBT the way `/summon`
+     * does: the pairing and first `sendChanges` packets, the save and the reloaded save, and
+     * with `merge` the packets after a `/data merge entity`. Markers are never sent, so only
+     * their saves are compared.
+     */
+    private static final String[][] DECOR_CASES = {
+        {"text_display_plain", "minecraft:text_display", "{UUID:[I;1,2,3,4],text:\"Hello\"}", ""},
+        {"text_display_full", "minecraft:text_display",
+            "{UUID:[I;1,2,3,5],Rotation:[45.0f,30.0f],Glowing:1b,CustomName:\"Holo\",CustomNameVisible:1b,"
+                + "Tags:[\"a\",\"b\"],data:{k:1},text:{text:\"Hi\",color:\"red\",bold:1b,extra:[\" there\"]},"
+                + "line_width:120,background:123456,text_opacity:-2b,shadow:1b,see_through:1b,"
+                + "default_background:1b,alignment:\"left\",billboard:\"center\",brightness:{block:12,sky:3},"
+                + "view_range:2.5f,shadow_radius:1.5f,shadow_strength:0.5f,width:2.0f,height:1.0f,"
+                + "glow_color_override:16711680,interpolation_duration:20,teleport_duration:70,start_interpolation:5,"
+                + "transformation:{translation:[1.0f,2.0f,3.0f],left_rotation:{angle:1.5707964f,axis:[0.0f,1.0f,0.0f]},"
+                + "scale:[2.0f,2.0f,2.0f],right_rotation:[0.0f,0.0f,0.6f,0.8f]}}",
+            "{text:\"Bye\",line_width:50,alignment:\"right\"}"},
+        {"text_display_bad_text", "minecraft:text_display", "{UUID:[I;1,2,3,6],text:{bogus:1b},alignment:\"middle\"}", ""},
+        {"text_display_merge_unchanged_text", "minecraft:text_display",
+            "{UUID:[I;1,2,3,7],text:\"Same\",interpolation_duration:4}", "{start_interpolation:0}"},
+        {"block_display", "minecraft:block_display",
+            "{UUID:[I;1,2,4,1],block_state:{id:\"minecraft:oak_stairs\",properties:{facing:\"east\",half:\"top\"}},"
+                + "transformation:{translation:[-0.5f,0.0f,-0.5f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
+                + "scale:[1.0f,1.0f,1.0f],right_rotation:[0.0f,0.0f,0.0f,1.0f]},shadow_radius:0.25f}",
+            "{block_state:{Name:\"minecraft:air\"},billboard:\"vertical\"}"},
+        {"block_display_legacy_state", "minecraft:block_display",
+            "{UUID:[I;1,2,4,2],block_state:{Name:\"minecraft:stone\"},brightness:{block:16,sky:3}}", ""},
+        {"item_display", "minecraft:item_display",
+            "{UUID:[I;1,2,5,1],item:{id:\"minecraft:diamond_sword\",count:1},item_display:\"head\",Silent:1b,NoGravity:1b,"
+                + "Air:20s,TicksFrozen:7,HasVisualFire:1b,Invulnerable:1b,Fire:30s}",
+            "{item:{id:\"minecraft:air\",count:1},item_display:\"none\",TicksFrozen:0}"},
+        {"item_display_empty", "minecraft:item_display", "{UUID:[I;1,2,5,2]}", ""},
+        {"interaction_full", "minecraft:interaction",
+            "{UUID:[I;1,2,6,1],width:2.5f,height:0.5f,response:1b,attack:{player:[I;9,9,9,9],timestamp:12L},"
+                + "interaction:{player:[I;8,8,8,8],timestamp:13L},CustomName:{text:\"Click\"}}",
+            "{response:0b,width:1.0f}"},
+        {"interaction_default", "minecraft:interaction", "{UUID:[I;1,2,6,2]}", ""},
+        {"marker", "minecraft:marker", "{UUID:[I;1,2,7,1],data:{foo:\"bar\",n:[1,2]},Tags:[\"m\"]}", ""},
+        {"cushion_summoned", "minecraft:cushion",
+            "{UUID:[I;1,2,8,1],color:\"red\",CustomName:\"Seat\",Rotation:[90.0f,0.0f]}", "{color:\"lime\"}"},
+    };
+
+    private static int decorEntities(Official official, Writer out) throws Exception {
+        int cases = 0;
+        var reporter = net.minecraft.util.ProblemReporter.DISCARDING;
+        for (String[] spec : DECOR_CASES) {
+            String name = spec[0];
+            FakeLevel level = FakeLevel.create(official, 1L);
+            level.nextId = FIRST_ITEM_ID;
+            level.firstId = FIRST_ITEM_ID;
+            level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.STONE.defaultBlockState());
+            net.minecraft.nbt.CompoundTag tag = net.minecraft.nbt.TagParser.parseCompoundFully(spec[2]);
+            tag.putString("id", spec[1]);
+            Entity entity = EntityType.loadEntityRecursive(
+                    tag,
+                    level,
+                    new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.COMMAND, false),
+                    loaded -> {
+                        loaded.snapTo(0.5, 64.0, 0.5, loaded.getYRot(), loaded.getXRot());
+                        return loaded;
+                    });
+            if (entity == null) {
+                throw new IllegalStateException(name + ": did not load");
+            }
+            entity.setId(FIRST_ITEM_ID);
+            DecorPackets packets = new DecorPackets(official.registries);
+            List<String> pairing = List.of();
+            List<String> first = List.of();
+            List<String> merged = List.of();
+            net.minecraft.server.level.ServerEntity tracker = null;
+            if (!(entity instanceof net.minecraft.world.entity.Marker)) {
+                tracker = new net.minecraft.server.level.ServerEntity(level, entity,
+                        entity.getType().hasUpdateInterval()
+                                ? net.minecraft.world.entity.UpdateInterval.periodic(entity.getType().updateInterval())
+                                : net.minecraft.world.entity.UpdateInterval.NEVER,
+                        entity.getType().trackDeltas(), packets);
+                tracker.sendPairingData(null, packets::add);
+                pairing = packets.take();
+                tracker.sendChanges();
+                first = packets.take();
+            }
+            var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
+            entity.save(output);
+            String nbt = output.buildResult().toString();
+            Entity copy = entity.getType().create(level, EntitySpawnReason.LOAD);
+            copy.load(net.minecraft.world.level.storage.TagValueInput.create(reporter, official.registries, output.buildResult()));
+            var again = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
+            copy.save(again);
+            String mergedNbt = "";
+            if (!spec[3].isEmpty()) {
+                // `DataCommands` 的 `merge`：`EntityDataAccessor.getData` 的 `saveWithoutId`，合并补丁，
+                // `setData` 里 `load` 再把 UUID 设回去。
+                // `/data merge`: `saveWithoutId`, merge the patch, then `setData` loads it and
+                // restores the UUID.
+                var current = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
+                entity.saveWithoutId(current);
+                net.minecraft.nbt.CompoundTag data = current.buildResult();
+                net.minecraft.nbt.CompoundTag patched = data.copy().merge(net.minecraft.nbt.TagParser.parseCompoundFully(spec[3]));
+                UUID uuid = entity.getUUID();
+                entity.load(net.minecraft.world.level.storage.TagValueInput.create(reporter, official.registries, patched));
+                entity.setUUID(uuid);
+                if (tracker != null) {
+                    tracker.sendChanges();
+                    merged = packets.take();
+                }
+                var after = net.minecraft.world.level.storage.TagValueOutput.createWithContext(reporter, official.registries);
+                entity.save(after);
+                mergedNbt = after.buildResult().toString();
+            }
+            out.write("{\"type\":\"decor\",\"name\":" + jsonString(name)
+                    + ",\"entityType\":" + jsonString(spec[1])
+                    + ",\"summon\":" + jsonString(spec[2])
+                    + ",\"merge\":" + jsonString(spec[3])
+                    + ",\"id\":" + FIRST_ITEM_ID
+                    + ",\"pairing\":" + jsonStrings(pairing)
+                    + ",\"first\":" + jsonStrings(first)
+                    + ",\"merged\":" + jsonStrings(merged)
+                    + ",\"nbt\":" + jsonString(nbt)
+                    + ",\"reloaded\":" + jsonString(again.buildResult().toString())
+                    + ",\"mergedNbt\":" + jsonString(mergedNbt) + "}\n");
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 坐垫的四个场景：放置（再放、侧面、被埋、堆肥桶里）、支撑方块被挖后第 101 刻掉落、
+     * 生存 / 创造玩家打掉、坐上去（占着、站起来、潜行、再坐）。每步记下交互结果、场上的坐垫、
+     * 新掉出的物品、音效、乘客数、玩家没在骑时的位置和手里的数量。
+     *
+     * <p>The four cushion scenes: placing (again, on a side, buried, in a composter), the
+     * support mined and the drop on tick 101, punched by survival / creative players, and
+     * sitting (occupied, standing up, sneaking, sitting again). Every step records the result,
+     * the cushions, new drops, sounds, passengers, the player when not riding and the held count.
+     */
+    private static int cushionScenes(Official official, Writer out) throws Exception {
+        int cases = 0;
+        for (String name : List.of("cushion_place", "cushion_support_mined", "cushion_punched", "cushion_sit")) {
+            FakeLevel level = FakeLevel.create(official, 1L);
+            level.nextId = FIRST_ITEM_ID;
+            level.firstId = FIRST_ITEM_ID;
+            level.sounds = new ArrayList<>();
+            level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.STONE.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(2, 63, 0), Blocks.STONE.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(2, 64, 0), Blocks.STONE.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(4, 63, 0), Blocks.COMPOSTER.defaultBlockState());
+            CushionPlayer player = new CushionPlayer(level,
+                    new com.mojang.authlib.GameProfile(new UUID(1L, 9L), "CushionOracle"));
+            player.setPos(0.5, 64.0, 3.5);
+            player.setYRot(170.0F);
+            ItemStack stack = new ItemStack(Items.CUSHION.pick(net.minecraft.world.item.DyeColor.RED), 3);
+            stack.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, Component.literal("Seat"));
+            player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+            List<String> steps = new ArrayList<>();
+            Vec3 top = new Vec3(0.3, 64.0, 0.7);
+            switch (name) {
+                case "cushion_place" -> {
+                    steps.add(cushionStep(level, player, "place", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    steps.add(cushionStep(level, player, "place_again", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    steps.add(cushionStep(level, player, "place_side",
+                            place(player, new BlockPos(2, 63, 0), Direction.NORTH, new Vec3(2.5, 63.5, 0.0))));
+                    steps.add(cushionStep(level, player, "place_buried",
+                            place(player, new BlockPos(2, 63, 0), Direction.UP, new Vec3(2.5, 64.0, 0.5))));
+                    // 站到堆肥桶正上方往下点：视线穿过桶口落到桶底。
+                    // Stand right above the composter and click down through its mouth.
+                    player.setPos(4.5, 65.0, 0.5);
+                    steps.add(cushionStep(level, player, "place_composter",
+                            place(player, new BlockPos(4, 63, 0), Direction.UP, new Vec3(4.5, 63.125, 0.5))));
+                }
+                case "cushion_support_mined" -> {
+                    steps.add(cushionStep(level, player, "place", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.AIR.defaultBlockState());
+                    for (int tick = 1; tick <= 105; tick++) {
+                        for (Entity entity : List.copyOf(level.tracked)) {
+                            if (!entity.isRemoved()) {
+                                entity.tickCount++;
+                                entity.tick();
+                            }
+                        }
+                        steps.add(cushionStep(level, player, "tick " + tick, null));
+                    }
+                }
+                case "cushion_punched" -> {
+                    steps.add(cushionStep(level, player, "place", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    firstCushion(level).skipAttackInteraction(player);
+                    steps.add(cushionStep(level, player, "punch", null));
+                    steps.add(cushionStep(level, player, "place_creative",
+                            place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    player.mode = net.minecraft.world.level.GameType.CREATIVE;
+                    player.getAbilities().instabuild = true;
+                    firstCushion(level).skipAttackInteraction(player);
+                    steps.add(cushionStep(level, player, "punch_creative", null));
+                }
+                case "cushion_sit" -> {
+                    steps.add(cushionStep(level, player, "place", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    var cushion = firstCushion(level);
+                    steps.add(cushionStep(level, player, "sit", cushion.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO)));
+                    steps.add(cushionStep(level, player, "sit_occupied",
+                            cushion.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO)));
+                    player.stopRiding();
+                    steps.add(cushionStep(level, player, "stand", null));
+                    player.setShiftKeyDown(true);
+                    steps.add(cushionStep(level, player, "sit_sneaking",
+                            cushion.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO)));
+                    player.setShiftKeyDown(false);
+                    steps.add(cushionStep(level, player, "sit_again",
+                            cushion.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO)));
+                }
+                default -> throw new IllegalStateException(name);
+            }
+            out.write("{\"type\":\"cushionScene\",\"name\":" + jsonString(name) + ",\"steps\":[" + String.join(",", steps) + "]}\n");
+            cases++;
+        }
+        return cases;
+    }
+
+    private static net.minecraft.world.InteractionResult place(CushionPlayer player, BlockPos pos, Direction face, Vec3 at) {
+        var hit = new net.minecraft.world.phys.BlockHitResult(at, face, pos, false);
+        var context = new net.minecraft.world.item.context.UseOnContext(player, InteractionHand.MAIN_HAND, hit);
+        return player.getItemInHand(InteractionHand.MAIN_HAND).useOn(context);
+    }
+
+    private static net.minecraft.world.entity.decoration.Cushion firstCushion(FakeLevel level) {
+        for (Entity entity : level.tracked) {
+            if (entity instanceof net.minecraft.world.entity.decoration.Cushion cushion && !cushion.isRemoved()) {
+                return cushion;
+            }
+        }
+        throw new IllegalStateException("no cushion");
+    }
+
+    private static String cushionStep(FakeLevel level, CushionPlayer player, String label,
+            net.minecraft.world.InteractionResult result) {
+        List<Entity> fresh = new ArrayList<>(level.fresh);
+        level.fresh.clear();
+        for (Entity entity : fresh) {
+            if (entity instanceof net.minecraft.world.entity.decoration.Cushion) {
+                level.tracked.add(entity);
+            }
+        }
+        String resultName;
+        if (result == null) {
+            resultName = "";
+        } else if (result instanceof net.minecraft.world.InteractionResult.Success success) {
+            resultName = switch (success.swingSource()) {
+                case PREDICTED -> "success";
+                case SERVER_ONLY -> "success_server";
+                case NONE -> "consume";
+            };
+        } else if (result instanceof net.minecraft.world.InteractionResult.Fail) {
+            resultName = "fail";
+        } else {
+            resultName = "pass";
+        }
+        StringBuilder line = new StringBuilder("{\"label\":").append(jsonString(label))
+                .append(",\"result\":\"").append(resultName).append("\",\"cushions\":[");
+        int passengers = -1;
+        boolean first = true;
+        for (Entity entity : level.tracked) {
+            if (!(entity instanceof net.minecraft.world.entity.decoration.Cushion cushion) || cushion.isRemoved()) {
+                continue;
+            }
+            if (passengers < 0) {
+                passengers = cushion.getPassengers().size();
+            }
+            if (!first) {
+                line.append(',');
+            }
+            first = false;
+            line.append('[').append(Double.doubleToRawLongBits(cushion.getX()))
+                    .append(',').append(Double.doubleToRawLongBits(cushion.getY()))
+                    .append(',').append(Double.doubleToRawLongBits(cushion.getZ()))
+                    .append(',').append(Float.floatToRawIntBits(cushion.getYRot()))
+                    .append(',').append(cushion.getColor().getId())
+                    .append(',').append(cushion.getPos().getX())
+                    .append(',').append(cushion.getPos().getY())
+                    .append(',').append(cushion.getPos().getZ()).append(']');
+        }
+        line.append("],\"items\":[");
+        first = true;
+        var componentCodec = net.minecraft.network.chat.ComponentSerialization.CODEC;
+        for (Entity entity : fresh) {
+            if (!(entity instanceof ItemEntity item)) {
+                continue;
+            }
+            if (!first) {
+                line.append(',');
+            }
+            first = false;
+            var stack = item.getItem();
+            var customName = stack.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME);
+            String name = customName == null ? ""
+                    : componentCodec.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, customName).getOrThrow().toString();
+            line.append('[').append(BuiltInRegistries.ITEM.getId(stack.getItem()))
+                    .append(',').append(stack.getCount())
+                    .append(',').append(jsonString(name))
+                    .append(",[").append(Double.doubleToRawLongBits(item.getX()))
+                    .append(',').append(Double.doubleToRawLongBits(item.getY()))
+                    .append(',').append(Double.doubleToRawLongBits(item.getZ())).append("]]");
+        }
+        line.append("],\"sounds\":").append(jsonStrings(level.sounds));
+        level.sounds.clear();
+        line.append(",\"passengers\":").append(Math.max(passengers, 0));
+        line.append(",\"player\":[");
+        if (!player.isPassenger()) {
+            line.append(Double.doubleToRawLongBits(player.getX())).append(',')
+                    .append(Double.doubleToRawLongBits(player.getY())).append(',')
+                    .append(Double.doubleToRawLongBits(player.getZ()));
+        }
+        line.append("],\"held\":").append(player.getItemInHand(InteractionHand.MAIN_HAND).getCount()).append('}');
+        // 移除了的实体在真实世界里不再被 `getEntitiesOfClass` 看到。
+        // Removed entities are no longer seen by `getEntitiesOfClass` in a real level.
+        level.tracked.removeIf(Entity::isRemoved);
+        return line.toString();
+    }
+
+    /** 坐垫场景里的玩家：只是一个 `Player`，不接网络。 */
+    private static final class CushionPlayer extends Player {
+        net.minecraft.world.level.GameType mode = net.minecraft.world.level.GameType.SURVIVAL;
+        private final com.mojang.authlib.GameProfile profile;
+
+        CushionPlayer(Level level, com.mojang.authlib.GameProfile profile) {
+            super(level, profile);
+            this.profile = profile;
+        }
+
+        @Override
+        public net.minecraft.world.level.GameType gameMode() {
+            return mode;
+        }
+
+        @Override
+        public net.minecraft.world.item.component.ResolvableProfile getProfile() {
+            return net.minecraft.world.item.component.ResolvableProfile.createResolved(profile);
+        }
+
+        @Override
+        public net.minecraft.world.entity.HumanoidArm getMainArm() {
+            return net.minecraft.world.entity.HumanoidArm.RIGHT;
+        }
+    }
+
+    private static String jsonStrings(List<String> values) {
+        StringBuilder out = new StringBuilder("[");
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
+                out.append(',');
+            }
+            out.append(jsonString(values.get(i)));
+        }
+        return out.append(']').toString();
+    }
+
+    /** 把 `ServerEntity` 发出的包按 `StreamCodec` 写成「包 ID 的 VarInt + 包体」的 base64。 */
+    private static final class DecorPackets implements net.minecraft.server.level.ServerEntity.Synchronizer {
+        private final net.minecraft.network.ProtocolInfo<net.minecraft.network.protocol.game.ClientGamePacketListener> protocol;
+        private final RegistryAccess registries;
+        private final List<String> collected = new ArrayList<>();
+
+        DecorPackets(RegistryAccess registries) {
+            this.registries = registries;
+            this.protocol = net.minecraft.network.protocol.game.GameProtocols.CLIENTBOUND_TEMPLATE.bind(
+                    net.minecraft.network.RegistryFriendlyByteBuf.decorator(registries));
+        }
+
+        void add(net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundBundlePacket bundle) {
+                for (var inner : bundle.subPackets()) {
+                    add(inner);
+                }
+                return;
+            }
+            var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), registries);
+            protocol.codec().encode(buffer, packet);
+            byte[] body = new byte[buffer.readableBytes()];
+            buffer.readBytes(body);
+            collected.add(java.util.Base64.getEncoder().encodeToString(body));
+        }
+
+        List<String> take() {
+            List<String> out = new ArrayList<>(collected);
+            collected.clear();
+            return out;
+        }
+
+        @Override
+        public void sendToTrackingPlayers(net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
+            add(packet);
+        }
+
+        @Override
+        public void sendToTrackingPlayersAndSelf(net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
+            add(packet);
+        }
+
+        @Override
+        public void sendToTrackingPlayersFiltered(
+                net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet,
+                java.util.function.Predicate<net.minecraft.server.level.ServerPlayer> filter) {
+            add(packet);
+        }
     }
 
     /**
@@ -3348,6 +3759,12 @@ public final class EntityOracle {
         public GameRules getGameRules() {
             return rules;
         }
+
+        /** 场景里没有出生点保护。 */
+        @Override
+        public boolean isUnderSpawnProtection(ServerLevel level, BlockPos pos, Player player) {
+            return false;
+        }
     }
 
     /** 落地时 onPlace 会排计划刻，只需要游戏时间，别的都用不到。 */
@@ -3619,6 +4036,22 @@ public final class EntityOracle {
 
         @Override
         public ChunkAccess getChunk(int chunkX, int chunkZ, ChunkStatus status, boolean loadOrGenerate) {
+            // 坐垫场景：`BlockScanUtils` 按区块段扫方块，给它一个按 `blocks` 填好的区块。
+            // Cushion scenes: `BlockScanUtils` scans chunk sections, so hand it a chunk filled
+            // from `blocks`.
+            if (sounds != null) {
+                var chunk = new net.minecraft.world.level.chunk.LevelChunk(
+                        this, new net.minecraft.world.level.ChunkPos(chunkX, chunkZ));
+                for (var entry : blocks.long2ObjectEntrySet()) {
+                    BlockPos pos = BlockPos.of(entry.getLongKey());
+                    if (pos.getX() >> 4 != chunkX || pos.getZ() >> 4 != chunkZ) {
+                        continue;
+                    }
+                    chunk.getSection(chunk.getSectionIndex(pos.getY()))
+                            .setBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, entry.getValue(), false);
+                }
+                return chunk;
+            }
             // 流体扫描先问区块的 section 有没有流体。不加载的那一次只为了这个检查。
             // The fluid scan asks whether a chunk section contains fluid. The non-loading call is only that check.
             if (loadOrGenerate) {
@@ -3751,10 +4184,17 @@ public final class EntityOracle {
             }
         }
 
+        /** 坐垫场景开着时记下播过的音效名。 */
+        List<String> sounds;
+
         @Override
         public void playSeededSound(
                 Entity except, double x, double y, double z, Holder<net.minecraft.sounds.SoundEvent> sound,
-                net.minecraft.sounds.SoundSource source, float volume, float pitch, long seed) {}
+                net.minecraft.sounds.SoundSource source, float volume, float pitch, long seed) {
+            if (sounds != null) {
+                sounds.add(sound.unwrapKey().orElseThrow().identifier().toString());
+            }
+        }
 
         @Override
         public void playSeededSound(
