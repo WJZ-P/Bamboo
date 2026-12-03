@@ -196,11 +196,22 @@ pub(super) fn parse_hex_color(reader: &mut StringReader) -> Result<Value, ParseE
         _ => return Err(ParseError::text("argument.hexcolor.invalid", name)),
     };
     let mut rgb = -1_i32;
-    for digits in name.as_bytes().chunks_exact(width) {
-        let value = str::from_utf8(digits)
-            .ok()
-            .and_then(|s| i32::from_str_radix(s, 16).ok())
-            .ok_or_else(|| ParseError::text("argument.hexcolor.invalid", &name))?;
+    for start in (0..name.len()).step_by(width) {
+        let digits = &name[start..start + width];
+        let value = i32::from_str_radix(digits, 16).map_err(|_| {
+            let signed = digits.starts_with(['+', '-']);
+            let index = digits
+                .bytes()
+                .enumerate()
+                .find_map(|(i, byte)| {
+                    (!(signed && i == 0 || byte.is_ascii_hexdigit())).then_some(i)
+                })
+                .unwrap_or(0);
+            ParseError::text(
+                "command.exception",
+                format!("Error at index {index} in: \"{digits}\""),
+            )
+        })?;
         rgb = (rgb << 8) | (if width == 1 { value * 17 } else { value } & 255);
     }
     Ok(Value::Integer(rgb))

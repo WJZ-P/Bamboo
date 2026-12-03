@@ -44,6 +44,8 @@ final class WaypointCommandCases {
                 "waypoint modify @s color hex F0a", "waypoint modify @s style set example:pin", "waypoint list",
                 "waypoint modify @s style reset", "waypoint modify @s color reset",
                 "waypoint modify @p[name=Nobody] color red", "waypoint modify @s color hex FFFF",
+                "waypoint modify @s color hex G00", "waypoint modify @s color hex 0x1Z00",
+                "waypoint modify @s color hex -00000",
                 "waypoint modify @e[type=cow,sort=nearest,limit=1] color hex 09f",
                 "waypoint list")) {
             listener.capture.clear();
@@ -64,11 +66,41 @@ final class WaypointCommandCases {
                     } finally { buf.release(); }
                 }
             }
-            if (line.startsWith("waypoint modify @s ") && !line.endsWith("FFFF") && packets.size() != 2) {
+            if (line.startsWith("waypoint modify @s ") && result[0] != null && packets.size() != 2) {
                 throw new IllegalStateException("expected disconnect and reconnect for " + line + ": " + packets);
             }
             rows.add(new Step(line, result[0], feedback, packets));
         }
         out.write(gson.toJson(java.util.Map.of("type", "waypoint", "steps", rows)) + "\n");
+        verifyForeignRegistration(official, scene, receiver, manager, listener);
+    }
+
+    private static void verifyForeignRegistration(ExecuteOracle.Official official,
+            ExecuteOracle.Scene scene, net.minecraft.server.level.ServerPlayer receiver,
+            ServerWaypointManager manager, ExecuteOracle.SilentListener listener) throws Exception {
+        var nether = DimensionCommandCases.level(official, scene, net.minecraft.world.level.Level.NETHER, official.nether);
+        var foreign = new ServerWaypointManager();
+        ExecuteOracle.set(ServerLevel.class, nether, "waypointManager", foreign);
+        manager.removePlayer(receiver);
+        ExecuteOracle.set(Entity.class, receiver, "level", nether);
+        foreign.addPlayer(receiver);
+        var fromNether = scene.source.withLevel(nether);
+        List<Integer> counts = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            listener.capture.clear();
+            ExecuteOracle.perform(official, fromNether, "waypoint modify @s color red");
+            counts.add((int) listener.capture.stream().filter(ClientboundTrackedWaypointPacket.class::isInstance).count());
+        }
+        boolean nativeBefore = manager.transmitters().contains(scene.player);
+        boolean foreignBefore = foreign.transmitters().contains(scene.player);
+        manager.removePlayer(scene.player);
+        foreign.breakAllConnections();
+        listener.capture.clear();
+        foreign.updatePlayer(receiver);
+        counts.add((int) listener.capture.stream().filter(ClientboundTrackedWaypointPacket.class::isInstance).count());
+        if (!nativeBefore || !foreignBefore || manager.transmitters().contains(scene.player)
+                || !foreign.transmitters().contains(scene.player) || !counts.equals(List.of(1, 2, 1))) {
+            throw new IllegalStateException("foreign transmitter membership or packet counts: " + counts);
+        }
     }
 }

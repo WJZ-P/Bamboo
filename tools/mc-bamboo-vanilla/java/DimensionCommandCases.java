@@ -77,7 +77,7 @@ final class DimensionCommandCases {
     }
 
     /** 一份和 `Scene` 里的主世界同样搭法的假世界，换成别的维度。 */
-    private static ExecuteOracle.FakeLevel level(ExecuteOracle.Official official,
+    static ExecuteOracle.FakeLevel level(ExecuteOracle.Official official,
             ExecuteOracle.Scene scene, ResourceKey<Level> key, Holder<DimensionType> type)
             throws Exception {
         ExecuteOracle.FakeLevel level = ExecuteOracle.allocate(ExecuteOracle.FakeLevel.class);
