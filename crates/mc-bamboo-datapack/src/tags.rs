@@ -105,40 +105,23 @@ pub fn read_file(text: &str, source: &str) -> Result<(Vec<Entry>, bool), String>
 }
 
 /// 官方 `TagLoader.load`：把 `directory` 下每个标签在各包里的文件自下而上合起来，
-/// `replace` 清掉之前的。读不了的文件记一条错误后跳过。
+/// `replace` 清掉之前的条目。语法错误跳过对应文件，读取错误交回加载方。
 ///
 /// Official `TagLoader.load`: merge every pack's file of each tag under `directory`,
-/// bottom up, with `replace` clearing what came before. Unreadable files are logged and
-/// skipped.
-pub fn load(resources: &ResourceManager, directory: &str) -> HashMap<String, Vec<Entry>> {
-    let mut builders: HashMap<String, Vec<Entry>> = HashMap::new();
-    load_onto(&mut builders, resources, directory);
-    builders
-}
-
-/// 同 [`load`]，但从 `builders` 里已有的一层（内置标签的原文）往上叠：包里的文件接在
-/// 后面，`replace` 把下面的全清掉。返回有没有读到任何文件。
-///
-/// Like [`load`], but stacking on the layer already in `builders` (the raw built-in
-/// tags): pack files append and `replace` clears everything below. Returns whether any
-/// file was read.
-pub fn load_onto(
-    builders: &mut HashMap<String, Vec<Entry>>,
+/// bottom up, with `replace` clearing prior entries. Syntax errors are local to a file.
+/// Read errors abort the load.
+pub fn load(
     resources: &ResourceManager,
     directory: &str,
-) -> bool {
-    let mut any = false;
+) -> std::io::Result<HashMap<String, Vec<Entry>>> {
+    let mut builders: HashMap<String, Vec<Entry>> = HashMap::new();
     for stack in resources.list_stacks(directory, ".json") {
         for resource in stack {
             let id = resource.id(directory, ".json");
-            let parsed = resource
-                .read()
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| read_file(&String::from_utf8_lossy(&bytes), &resource.pack));
+            let parsed = read_file(&String::from_utf8_lossy(&resource.read()?), &resource.pack);
             // 官方先 `computeIfAbsent` 再解析，所以坏文件也会留下一个空标签。
             // The official code calls `computeIfAbsent` before decoding, so a broken file
             // still leaves an empty tag behind.
-            any = true;
             let contents = builders.entry(id.clone()).or_default();
             match parsed {
                 Ok((entries, replace)) => {
@@ -154,7 +137,7 @@ pub fn load_onto(
             }
         }
     }
-    any
+    Ok(builders)
 }
 
 /// 官方 `TagLoader.build`：按依赖顺序展开每个标签。`element` 查一个元素（查不到返回

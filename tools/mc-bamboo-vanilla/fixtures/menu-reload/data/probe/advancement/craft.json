@@ -1,0 +1,1 @@
+{"display":{"icon":{"id":"minecraft:emerald"},"background":"minecraft:block/stone","title":"Token","description":"Craft a token","announce_to_chat":false,"show_toast":true},"criteria":{"made":{"trigger":"minecraft:recipe_crafted","conditions":{"recipes":"probe:token"}}},"rewards":{"recipes":["probe:prize"],"function":"probe:award"}}

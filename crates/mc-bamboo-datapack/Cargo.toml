@@ -10,6 +10,13 @@ keywords = ["minecraft"]
 categories = ["games"]
 
 [dependencies]
+cap-std.workspace = true
+# 压缩包沿用工作区的 DEFLATE 后端。
+# Use the workspace DEFLATE backend for archive entries.
+flate2.workspace = true
+cap-fs-ext.workspace = true
 regex.workspace = true
+regex-syntax.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+zip.workspace = true

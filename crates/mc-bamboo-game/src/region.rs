@@ -249,9 +249,9 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
-    /// 源岛已记录拾取者和物品，等主控按投掷者 UUID 投递。
-    /// Pickup payloads recorded on this island, awaiting delivery by thrower UUID.
-    pub(crate) remote_pickups: Vec<(uuid::Uuid, serde_json::Value)>,
+    /// 拾取事件交给投掷者，跨岛奖励在全岛可借时交付。
+    /// Route pickups to the thrower and reward functions to the first full-world borrow.
+    pub(crate) remote_advancements: Vec<crate::advancement_rewards::Remote>,
     /// 这个岛上记下、等主控刻尾收走的换维度请求（[`crate::dimension_change::request`]）。
     ///
     /// Dimension-change requests recorded on this island, collected by the
@@ -638,7 +638,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
-            remote_pickups: Vec::new(),
+            remote_advancements: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
@@ -727,12 +727,25 @@ impl Region {
             self.service_keys.clone(),
         );
         blank.global = self.global.clone();
+        blank
+            .block_entities
+            .set_recipes(self.block_entities.recipes().clone());
         blank.broadcast_console_to_ops = self.broadcast_console_to_ops;
         blank.clock_millis = self.clock_millis;
         blank.tick = self.tick;
         blank.block_ticks.set_time(self.tick.game_time());
         blank.entities = Entities::with_ids(self.entities.ids_handle().clone());
         blank
+    }
+
+    /// 已停放的岛在换代时丢弃按旧配方计算的休眠日程和红石结果。
+    /// Discard sleep schedules and redstone results derived from the previous recipes.
+    pub(crate) fn bind_workstation_recipes(&mut self, recipes: mc_bamboo_recipes::RecipeSource) {
+        if self.block_entities.recipes() != &recipes {
+            self.block_entities.set_recipes(recipes);
+            self.redstone_cache =
+                mc_bamboo_blocks::cache::RedstoneCache::new(*self.redstone_cache.config());
+        }
     }
 
     /// 无限平坦世界用玩家的模拟半径和加载半径计算可运行的区块。
@@ -1038,6 +1051,7 @@ impl Region {
             uuid,
             name,
             properties,
+            configuration_tags,
             client,
             permission_level: _,
             is_op: _,
@@ -1094,7 +1108,13 @@ impl Region {
         self.links.send(id, &ABILITIES);
         // 官方在能力包（和 `set_held_slot`）之后发配方同步表。
         // Official sends the recipe sync tables after abilities (and `set_held_slot`).
-        crate::recipe_book::send_update_recipes(&mut self.links, id);
+        if configuration_tags
+            .is_some_and(|sent| !std::sync::Arc::ptr_eq(&sent, &self.global.data.tag_frames))
+        {
+            self.links
+                .send_frames(id, &self.global.data.tag_frames.play);
+        }
+        crate::recipe_book::send_update_recipes(&mut self.links, id, &recipe_book.source);
         // 官方在能力包之后、传送之前发权限事件和命令树。
         //
         // Official sends the permission event and the command tree after abilities and before the teleport.

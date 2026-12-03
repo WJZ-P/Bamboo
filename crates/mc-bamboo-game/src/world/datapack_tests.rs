@@ -11,10 +11,10 @@ use crate::{inbound::Inbound, world::tests::Harness};
 ///
 /// A temporary world directory with one data pack: `#load` creates the objective and
 /// `#tick` adds one every tick.
-struct WorldDir(PathBuf);
+pub(super) struct WorldDir(PathBuf);
 
 impl WorldDir {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "bamboo-world-datapack-{name}-{}",
             std::process::id()
@@ -48,13 +48,13 @@ impl WorldDir {
         dir
     }
 
-    fn write(&self, relative: &str, text: &str) {
+    pub(super) fn write(&self, relative: &str, text: &str) {
         let path = self.0.join(relative);
         std::fs::create_dir_all(path.parent().expect("有上级目录")).expect("目录建得出来");
         std::fs::write(path, text).expect("文件写得进去");
     }
 
-    fn root(&self) -> &Path {
+    pub(super) fn root(&self) -> &Path {
         &self.0
     }
 }
@@ -182,9 +182,8 @@ fn install(server: &mut Harness, sources: &[(&str, &str)], tags: &[(&str, &[&str
     let packs = &mut server.world.master.global.packs;
     packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
         id: packs.data.id + 1,
-        tags: None,
-        tables: Default::default(),
         functions: crate::datapack::library::FunctionLibrary::from_sources(sources, tags),
+        ..Default::default()
     });
     packs.post_reload = false;
 }

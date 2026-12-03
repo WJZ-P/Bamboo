@@ -715,11 +715,7 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
     }
     let name = Identifier::read(reader)?.to_registry_name();
     let found = if is_tag {
-        mc_bamboo_data::tag_set::parse_tags()
-            .groups
-            .iter()
-            .find(|group| group.registry == registry)
-            .is_some_and(|group| group.tags.iter().any(|tag| tag.name == name))
+        mc_bamboo_data::tag_snapshot::parser_tag(registry, &name, |ids| ids.is_some())
     } else {
         if registry == "minecraft:point_of_interest_type" {
             mc_bamboo_data::poi::poi_type_id(&name).is_some()
@@ -1031,15 +1027,9 @@ fn suggest_resource_or_tag(registry: &str, lower: &str, out: &mut Vec<String>) {
             suggest_identifier(entry, lower, out);
         }
     }
-    if let Some(group) = mc_bamboo_data::tag_set::parse_tags()
-        .groups
-        .iter()
-        .find(|group| group.registry == registry)
-    {
-        for tag in group.tags {
-            suggest_tag(tag.name, lower, out);
-        }
-    }
+    mc_bamboo_data::tag_snapshot::parser_group(registry, |group| {
+        group.for_each(|name, _| suggest_tag(name, lower, out))
+    });
 }
 
 fn suggest_tag(name: &str, lower: &str, out: &mut Vec<String>) {

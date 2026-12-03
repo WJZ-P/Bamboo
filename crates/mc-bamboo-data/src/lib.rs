@@ -48,6 +48,7 @@ pub use recipe::{
 };
 
 pub mod tag_set;
+pub mod tag_snapshot;
 pub use tag_set::{
     TagCache, active_generation, active_tags, built_in_tags, install_tags, reset_tags,
 };
@@ -58,8 +59,10 @@ pub use generated::{
     block_maps, block_transformers, blocks, command_argument_types, component_enums,
     component_registries, crafting_remainders, damage_enchantments, entity_types, environment,
     gamerules, heightmaps, item_components, item_damage, items, jukebox_songs, light, loot,
-    mob_spawns, packets, poi, potions, recipes, registries, saved_world, shapes, slot_ranges,
-    sounds, states, structure_map_tags, structures, tags, version, worldgen,
+    mob_spawns,
+    pack_files::PACK_FILES,
+    packets, poi, potions, recipes, registries, saved_world, shapes, slot_ranges, sounds, states,
+    structure_map_tags, structures, tags, version, worldgen,
 };
 
 pub use generated::sounds::{

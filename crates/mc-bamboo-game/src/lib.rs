@@ -229,6 +229,7 @@ pub mod worldgen_structures;
 
 pub use bench::{BenchContainer, BenchHooks, BenchWorld};
 pub use command::test_commands;
+pub use datapack::network::NetworkTags;
 pub use director_host::MailBudget;
 pub use inbound::{
     InFlight, Inbound, InboundReceiver, InboundSender, JoinRequest, PlayerId, PlayerInbox,
@@ -246,7 +247,7 @@ pub use island_pool::MAX_ISLAND_THREADS;
 pub use lectern::{LecternReplay, LecternSnapshot};
 pub use loot_stacks::loot_stack;
 pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
-pub use menu::station::PlacePacket;
+pub use menu::station::{PlacePacket, replay_pack_menu};
 #[cfg(feature = "oracle-samples")]
 pub use natural_spawn::replay::{
     DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnedMob, replay_dimension_spawns,
@@ -3886,7 +3887,7 @@ pub fn replay_advancement_command(line: &str) -> (i32, String, String) {
         .progress
         .iter()
         .filter(|(_, progress)| progress.is_done())
-        .map(|(index, _)| tree.nodes[*index].id)
+        .map(|(index, _)| tree.nodes[*index].id.as_ref())
         .collect();
     done.sort_unstable();
     (count, key, done.join(","))

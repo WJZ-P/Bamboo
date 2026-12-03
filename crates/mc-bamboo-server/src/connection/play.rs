@@ -58,6 +58,7 @@ pub(super) async fn serve(
     cancel: CancellationToken,
 ) -> Result<(), ConnectionError> {
     let Connection {
+        configuration_tags,
         rate,
         mut stream,
         mut read_buffer,
@@ -80,6 +81,7 @@ pub(super) async fn serve(
     };
 
     let reader = RequestReader {
+        configuration_tags,
         rate,
         player,
         shared,
@@ -267,6 +269,7 @@ async fn write_queue<W: AsyncWrite + Unpin>(
 
 /// 读帧、解码，并决定每个请求由谁处理。
 struct RequestReader<'a> {
+    configuration_tags: Option<Arc<mc_bamboo_game::NetworkTags>>,
     rate: Option<Arc<crate::rate::Counter>>,
     player: PlayerId,
     shared: &'a Shared,
@@ -301,6 +304,7 @@ impl RequestReader<'_> {
             .get(&session.uuid)
             .map(|entry| entry.entry);
         let request = JoinRequest {
+            configuration_tags: self.configuration_tags.take(),
             id: self.player,
             uuid: session.uuid,
             name: session.name.clone(),

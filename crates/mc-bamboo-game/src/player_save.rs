@@ -327,7 +327,10 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     };
     player.score = data.score;
     player.tags.clone_from(&data.tags);
-    player.recipe_book = crate::recipe_book::RecipeBook::from_tag(data.recipe_book.as_ref());
+    player.recipe_book = crate::recipe_book::RecipeBook::read(
+        data.recipe_book.as_ref(),
+        player.recipe_book.source.clone(),
+    );
     // 不认识的维度（数据包自定义维度）读不进来：Bamboo 只有三个原版维度。
     // Unknown dimensions (datapack ones) do not load: Bamboo has the three vanilla ones.
     player.portal.cooldown = data.portal_cooldown;

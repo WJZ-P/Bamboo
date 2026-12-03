@@ -585,6 +585,14 @@ impl Global {
         Arc::make_mut(&mut self.maps)
     }
 
+    pub(crate) fn adopt_region_maps(&mut self, region: &Region) {
+        self.maps = Arc::clone(&region.global.maps);
+    }
+
+    pub(crate) fn publish_maps(&self, region: &mut Region) {
+        region.global.maps = Arc::clone(&self.maps);
+    }
+
     /// 开服读档或测试时替换全服地图表。
     ///
     /// Replace the server-wide map store (startup load or tests).

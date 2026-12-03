@@ -240,6 +240,9 @@ fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool)
 }
 
 fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
+    if let Some(level) = crate::command::source::bound_permission(id) {
+        return level;
+    }
     if crate::command::console::is_console(id) {
         return crate::command::console::PERMISSION;
     }

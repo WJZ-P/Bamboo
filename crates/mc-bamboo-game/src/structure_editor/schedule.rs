@@ -389,6 +389,7 @@ pub(crate) fn defer_place(
             id,
             source,
             silent: crate::command::feedback::is_silent(),
+            permission: crate::command::source::bound_permission(id),
         },
         dim,
         name: name.to_owned(),

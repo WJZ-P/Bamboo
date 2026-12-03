@@ -958,7 +958,7 @@ fn stack_with_patch(item: i32, count: i32, hex: &str) -> Result<ItemStack, Strin
     })
 }
 
-fn unhex(text: &str) -> Result<Vec<u8>, String> {
+pub(super) fn unhex(text: &str) -> Result<Vec<u8>, String> {
     if !text.len().is_multiple_of(2) {
         return Err(format!("odd hex length {}", text.len()));
     }

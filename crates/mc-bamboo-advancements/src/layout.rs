@@ -42,64 +42,44 @@ impl Tree {
         if source.nodes[root].advancement.display.is_none() {
             return tree;
         }
-        let index = tree.add_node(source, root, None, None, 1, 0);
-        tree.root = index;
+        let mut pending = vec![(root, None::<usize>)];
+        while let Some((node, parent)) = pending.pop() {
+            let parent = if source.nodes[node].advancement.display.is_some() {
+                let index = tree.positions.len();
+                let previous_sibling =
+                    parent.and_then(|p| tree.positions[p].children.last().copied());
+                let child_index = parent.map_or(1, |p| tree.positions[p].children.len() as i32 + 1);
+                let x = parent.map_or(0, |p| tree.positions[p].x + 1);
+                tree.positions.push(Position {
+                    node,
+                    parent,
+                    previous_sibling,
+                    child_index,
+                    children: Vec::new(),
+                    ancestor: index,
+                    thread: None,
+                    x,
+                    y: -1.0,
+                    modifier: 0.0,
+                    change: 0.0,
+                    shift: 0.0,
+                });
+                if let Some(parent) = parent {
+                    tree.positions[parent].children.push(index);
+                }
+                Some(index)
+            } else {
+                parent
+            };
+            pending.extend(
+                source.nodes[node]
+                    .children
+                    .iter()
+                    .rev()
+                    .map(|&child| (child, parent)),
+            );
+        }
         tree
-    }
-
-    fn add_node(
-        &mut self,
-        source: &AdvancementTree,
-        node: usize,
-        parent: Option<usize>,
-        previous_sibling: Option<usize>,
-        child_index: i32,
-        x: i32,
-    ) -> usize {
-        let index = self.positions.len();
-        self.positions.push(Position {
-            node,
-            parent,
-            previous_sibling,
-            child_index,
-            children: Vec::new(),
-            ancestor: index,
-            thread: None,
-            x,
-            y: -1.0,
-            modifier: 0.0,
-            change: 0.0,
-            shift: 0.0,
-        });
-        // 官方构造器里的局部变量 `previousSibling` 初始化成 null，和本节点自己的
-        // `previousSibling` 字段同名但不是同一个值：子节点链表从空开始。
-        let mut previous = None;
-        for &child in &source.nodes[node].children {
-            previous = self.add_child(source, child, index, previous);
-        }
-        index
-    }
-
-    /// 官方 `addChild`：无显示节点不下沉，而是把它的显示后代挂到当前层。
-    fn add_child(
-        &mut self,
-        source: &AdvancementTree,
-        node: usize,
-        parent: usize,
-        previous_sibling: Option<usize>,
-    ) -> Option<usize> {
-        if source.nodes[node].advancement.display.is_some() {
-            let child_index = self.positions[parent].children.len() as i32 + 1;
-            let x = self.positions[parent].x + 1;
-            let index = self.add_node(source, node, Some(parent), previous_sibling, child_index, x);
-            self.positions[parent].children.push(index);
-            return Some(index);
-        }
-        let mut previous = previous_sibling;
-        for &grandchild in &source.nodes[node].children {
-            previous = self.add_child(source, grandchild, parent, previous);
-        }
-        previous
     }
 
     fn previous_or_thread(&self, index: usize) -> Option<usize> {
@@ -116,51 +96,61 @@ impl Tree {
     }
 
     fn first_walk(&mut self, index: usize) {
-        if self.positions[index].children.is_empty() {
-            self.positions[index].y = match self.positions[index].previous_sibling {
-                Some(previous) => self.positions[previous].y + 1.0,
-                None => 0.0,
-            };
-            return;
+        enum Step {
+            Visit(usize),
+            Apportion(usize, usize),
+            Finish(usize),
         }
-        let children = self.positions[index].children.clone();
-        let mut default_ancestor = None;
-        for &child in &children {
-            self.first_walk(child);
-            let candidate = default_ancestor.unwrap_or(child);
-            default_ancestor = Some(self.apportion(child, candidate));
-        }
-        self.execute_shifts(index);
-        let first = self.positions[children[0]].y;
-        let last = self.positions[*children.last().expect("children 非空")].y;
-        // 官方 `firstWalk` 在 children 为空时走 previousSibling.y+1；这里 children 非空。
-        let midpoint = (first + last) / 2.0;
-        if let Some(previous) = self.positions[index].previous_sibling {
-            self.positions[index].y = self.positions[previous].y + 1.0;
-            self.positions[index].modifier = self.positions[index].y - midpoint;
-        } else {
-            self.positions[index].y = midpoint;
+        let mut defaults = vec![0; self.positions.len()];
+        let mut pending = vec![Step::Visit(index)];
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Visit(node) => {
+                    let children = &self.positions[node].children;
+                    let Some(&first) = children.first() else {
+                        self.positions[node].y = self.positions[node]
+                            .previous_sibling
+                            .map_or(0.0, |previous| self.positions[previous].y + 1.0);
+                        continue;
+                    };
+                    defaults[node] = first;
+                    pending.push(Step::Finish(node));
+                    for &child in children.iter().rev() {
+                        pending.push(Step::Apportion(node, child));
+                        pending.push(Step::Visit(child));
+                    }
+                }
+                Step::Apportion(parent, child) => {
+                    defaults[parent] = self.apportion(child, defaults[parent]);
+                }
+                Step::Finish(node) => {
+                    self.execute_shifts(node);
+                    let children = &self.positions[node].children;
+                    let first = self.positions[children[0]].y;
+                    let last = self.positions[children[children.len() - 1]].y;
+                    let midpoint = (first + last) / 2.0;
+                    if let Some(previous) = self.positions[node].previous_sibling {
+                        self.positions[node].y = self.positions[previous].y + 1.0;
+                        self.positions[node].modifier = self.positions[node].y - midpoint;
+                    } else {
+                        self.positions[node].y = midpoint;
+                    }
+                }
+            }
         }
     }
 
-    fn second_walk(&mut self, index: usize, modulus: f32, depth: i32, mut minimum: f32) -> f32 {
-        self.positions[index].y += modulus;
-        self.positions[index].x = depth;
-        if self.positions[index].y < minimum {
-            minimum = self.positions[index].y;
-        }
-        let child_modulus = modulus + self.positions[index].modifier;
-        for child in self.positions[index].children.clone() {
-            minimum = self.second_walk(child, child_modulus, depth + 1, minimum);
+    fn second_walk(&mut self) -> f32 {
+        let mut minimum = self.positions[self.root].y;
+        let mut pending = vec![(self.root, 0.0)];
+        while let Some((node, modulus)) = pending.pop() {
+            let position = &mut self.positions[node];
+            position.y += modulus;
+            minimum = minimum.min(position.y);
+            let next = modulus + position.modifier;
+            pending.extend(position.children.iter().map(|&child| (child, next)));
         }
         minimum
-    }
-
-    fn third_walk(&mut self, index: usize, amount: f32) {
-        self.positions[index].y += amount;
-        for child in self.positions[index].children.clone() {
-            self.third_walk(child, amount);
-        }
     }
 
     fn execute_shifts(&mut self, index: usize) {
@@ -276,9 +266,11 @@ pub fn position(source: &AdvancementTree, root: usize) -> Vec<(usize, (f32, f32)
     let mut tree = Tree::new(source, root);
     let root_index = tree.root;
     tree.first_walk(root_index);
-    let minimum = tree.second_walk(root_index, 0.0, 0, tree.positions[root_index].y);
+    let minimum = tree.second_walk();
     if minimum < 0.0 {
-        tree.third_walk(root_index, -minimum);
+        for position in &mut tree.positions {
+            position.y -= minimum;
+        }
     }
     tree.positions
         .iter()

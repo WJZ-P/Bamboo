@@ -8,12 +8,12 @@
 use std::any::Any;
 
 use mc_bamboo_core::BlockPos;
-use mc_bamboo_data::{Recipe, RecipeType};
+use mc_bamboo_data::RecipeType;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_recipes::{
-    BrewingInput, RecipeManager, assemble, brewing_fuel, crafting_remainder, is_brewing_reagent,
-    potion_id,
+    BrewingInput, RecipeHandle, RecipeProperty, RecipeSource, assemble, brewing_fuel,
+    crafting_remainder, potion_id,
 };
 
 use crate::{
@@ -58,7 +58,8 @@ pub struct BrewingStandEntity {
     total_fuel: i32,
     speed_multiplier: f32,
     /// 官方 `quickCheck` 缓存的上一份酿造配方。
-    last_recipe: Option<&'static Recipe>,
+    recipes: RecipeSource,
+    last_recipe: Option<RecipeHandle>,
     /// 燃料的 `setChanged` 已经发出，后面的酿造还没跑。
     ///
     /// Fuel's `setChanged` has run; the brew after it has not.
@@ -73,11 +74,11 @@ pub struct BrewingStandEntity {
 
 /// 酿造台里录制层要看的状态（数据槽之外）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BrewingFacts {
+pub struct BrewingFacts<'a> {
     pub last_potion_count: Option<[bool; 3]>,
     pub ingredient: Option<i32>,
     pub speed_multiplier: u32,
-    pub last_recipe: Option<&'static str>,
+    pub last_recipe: Option<&'a str>,
     pub yield_tick: bool,
     pub tick_phase: u8,
 }
@@ -95,6 +96,7 @@ impl BrewingStandEntity {
             fuel: 0,
             total_fuel: 0,
             speed_multiplier: DEFAULT_SPEED_MULTIPLIER,
+            recipes: Default::default(),
             last_recipe: None,
             yield_tick: false,
             tick_phase: 0,
@@ -145,13 +147,13 @@ impl BrewingStandEntity {
     }
 
     /// 录制层要看到的、数据槽之外的内部状态。
-    pub fn observed_facts(&self) -> BrewingFacts {
+    pub fn observed_facts(&self) -> BrewingFacts<'_> {
         // 安静刻里配方缓存不变；`yield_tick` / `tick_phase` 只在真跑的两段里变。
         BrewingFacts {
             last_potion_count: self.last_potion_count,
             ingredient: self.ingredient,
             speed_multiplier: self.speed_multiplier.to_bits(),
-            last_recipe: self.last_recipe.map(|recipe| recipe.id),
+            last_recipe: self.last_recipe.as_ref().map(|recipe| recipe.get().id),
             yield_tick: self.yield_tick,
             tick_phase: self.tick_phase,
         }
@@ -218,15 +220,16 @@ impl BrewingStandEntity {
     /// 官方 `canPlaceItem`。`level` 一定有；材料格查 `BREWING_REAGENTS`，
     /// 药水格要求是药水输入并且这一格现在是空的。
     pub fn can_place_item(&self, slot: usize, stack: &ItemStack) -> bool {
-        crate::machine_container::brewing_can_place(&self.items, slot, stack)
+        crate::machine_container::brewing_can_place(&self.recipes, &self.items, slot, stack)
     }
 
     /// 官方 `RecipeManager.CachedCheck.getRecipeFor`。
-    fn recipe_for(&mut self, input: BrewingInput) -> Option<&'static Recipe> {
-        let recipe =
-            RecipeManager::global().get_recipe_for(RecipeType::Brewing, &input, self.last_recipe);
-        if let Some(recipe) = recipe {
-            self.last_recipe = Some(recipe);
+    fn recipe_for(&mut self, input: BrewingInput) -> Option<RecipeHandle> {
+        let recipe = self
+            .recipes
+            .find(RecipeType::Brewing, &input, self.last_recipe.as_ref());
+        if let Some(recipe) = &recipe {
+            self.last_recipe = Some(recipe.clone());
         }
         recipe
     }
@@ -251,7 +254,11 @@ impl BrewingStandEntity {
     /// 官方 `isBrewable`。每试一格都会过一遍 `quickCheck`，配方缓存跟着更新。
     fn is_brewable(&mut self) -> bool {
         let ingredient = &self.items[SLOT_INGREDIENT];
-        if ingredient.is_empty() || !is_brewing_reagent(ingredient.item) {
+        if ingredient.is_empty()
+            || !self
+                .recipes
+                .accepts(RecipeProperty::BrewingReagent, ingredient.item)
+        {
             return false;
         }
         for slot in SLOT_FIRST_POTION..SLOT_INGREDIENT {
@@ -272,8 +279,9 @@ impl BrewingStandEntity {
             let input = self.input_for(slot);
             if let Some(recipe) = self.recipe_for(input.clone()) {
                 // 官方 `items.set(dest, recipe.assemble(input))`，`EMPTY` 也照样写回去。
-                self.items[slot] = assemble(recipe, &[input.input.clone(), input.reagent.clone()])
-                    .unwrap_or_else(ItemStack::empty);
+                self.items[slot] =
+                    assemble(recipe.get(), &[input.input.clone(), input.reagent.clone()])
+                        .unwrap_or_else(ItemStack::empty);
             }
         }
 
@@ -439,6 +447,18 @@ impl BrewingStandEntity {
 }
 
 impl BlockEntity for BrewingStandEntity {
+    fn bind_recipes(&mut self, recipes: &RecipeSource) -> bool {
+        if &self.recipes == recipes {
+            return false;
+        }
+        self.recipes = recipes.clone();
+        self.last_recipe = self
+            .last_recipe
+            .as_ref()
+            .and_then(|r| recipes.by_key(r.get().id));
+        true
+    }
+
     fn pos(&self) -> BlockPos {
         self.pos
     }
