@@ -260,7 +260,12 @@ pub(crate) fn on_player_command(
         return;
     }
     let level = level_of(region, id);
-    match commands().graph.parse(command, level) {
+    match region
+        .global
+        .data
+        .tag_snapshot
+        .with_parser(|| commands().graph.parse(command, level))
+    {
         Ok(parsed) => {
             if signed.is_none()
                 && secure_chat::enforces(region)
@@ -540,7 +545,12 @@ pub(crate) fn run_prefixed(
     line: &str,
 ) {
     let command = line.strip_prefix('/').unwrap_or(line);
-    match commands().graph.parse(command, source::level(region, id)) {
+    match region
+        .global
+        .data
+        .tag_snapshot
+        .with_parser(|| commands().graph.parse(command, source::level(region, id)))
+    {
         Ok(parsed) => run(port, region, id, command, parsed),
         Err(failure) => feedback::report(
             region,
@@ -573,7 +583,12 @@ pub(crate) fn run_block_command(
         return;
     }
     let command = line.strip_prefix('/').unwrap_or(line);
-    match commands().graph.parse(command, source::level(region, id)) {
+    match region
+        .global
+        .data
+        .tag_snapshot
+        .with_parser(|| commands().graph.parse(command, source::level(region, id)))
+    {
         Ok(parsed) => {
             let action = commands()
                 .actions
@@ -784,7 +799,9 @@ pub(crate) fn on_suggestion(
             datapack_suggestions::while_suggesting(snapshot, || {
                 tag::while_suggesting(region, id, body, || {
                     attribute::while_suggesting(region, id, body, || {
-                        commands().graph.suggestions(body, cursor, level, &names)
+                        region.global.data.tag_snapshot.with_parser(|| {
+                            commands().graph.suggestions(body, cursor, level, &names)
+                        })
                     })
                 })
             })

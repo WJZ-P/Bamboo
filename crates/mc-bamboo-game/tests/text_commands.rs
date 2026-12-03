@@ -71,6 +71,7 @@ impl Harness {
         self.next_id += 1;
         let sink = Sink::default();
         let join = JoinRequest {
+            configuration_tags: None,
             id,
             uuid: Uuid::from_u128(u128::from(id.0 as u32)),
             name: name.to_owned(),

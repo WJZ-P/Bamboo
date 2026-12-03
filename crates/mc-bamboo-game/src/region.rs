@@ -1002,6 +1002,7 @@ impl Region {
             uuid,
             name,
             properties: _,
+            configuration_tags,
             client,
             permission_level: _,
             is_op: _,
@@ -1057,6 +1058,12 @@ impl Region {
         self.links.send(id, &ABILITIES);
         // 官方在能力包（和 `set_held_slot`）之后发配方同步表。
         // Official sends the recipe sync tables after abilities (and `set_held_slot`).
+        if configuration_tags
+            .is_some_and(|sent| !std::sync::Arc::ptr_eq(&sent, &self.global.data.tag_frames))
+        {
+            self.links
+                .send_frames(id, &self.global.data.tag_frames.play);
+        }
         crate::recipe_book::send_update_recipes(&mut self.links, id);
         // 官方在能力包之后、传送之前发权限事件和命令树。
         //

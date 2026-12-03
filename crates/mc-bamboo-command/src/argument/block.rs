@@ -118,17 +118,13 @@ fn read_tag(reader: &mut StringReader) -> Result<(String, Vec<i32>), ParseError>
     reader.skip();
     let id = Identifier::read(reader)?;
     let name = id.to_registry_name();
-    // 加载线程编译函数时按新一代的标签解析（`tag_set::parse_tags`）。
-    // While the loader thread compiles functions this reads the next generation
-    // (`tag_set::parse_tags`).
-    let Some(ids) = mc_bamboo_data::tag_set::parse_tags()
-        .find("minecraft:block", &name)
-        .map(|tag| tag.ids)
-    else {
+    let Some(ids) = mc_bamboo_data::tag_snapshot::parser_tag("minecraft:block", &name, |ids| {
+        ids.map(<[i32]>::to_vec)
+    }) else {
         reader.set_cursor(start);
         return Err(ParseError::text("arguments.block.tag.unknown", name));
     };
-    Ok((name, ids.to_vec()))
+    Ok((name, ids))
 }
 
 /// 官方 `readProperties`。状态本身不在这里改，返回值由调用方按顺序应用。

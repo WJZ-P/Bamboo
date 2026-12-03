@@ -273,6 +273,7 @@ public final class Extractor {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
 
+        JsonArray bootstrapTags = tags(RegistryLayer.createRegistryAccess());
         PackRepository repository = ServerPacksSource.createVanillaTrustedRepository();
         repository.reload();
         repository.setSelected(List.of("vanilla"));
@@ -286,6 +287,7 @@ public final class Extractor {
             root.add("knownPacks", knownPacks(resources));
             root.add("enabledFeatures", enabledFeatures());
             root.add("syncedRegistries", syncedRegistries(layers));
+            root.add("bootstrapTags", bootstrapTags);
             root.add("tags", tags(layers));
             root.add("blockStates", blockStates());
             root.add("poiTypes", poiTypes());

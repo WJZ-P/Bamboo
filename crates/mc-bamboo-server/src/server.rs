@@ -8,7 +8,7 @@ use std::{
     net::SocketAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
         mpsc::{self, Receiver},
     },
     thread,
@@ -27,10 +27,7 @@ use mc_bamboo_protocol::{
     GAME_VERSION, PROTOCOL_VERSION,
     frame::{FrameError, append_frame},
     packet::{
-        configuration::{
-            Brand, FinishConfiguration, RegistryData, SelectKnownPacks, UpdateEnabledFeatures,
-            UpdateTags,
-        },
+        configuration::{Brand, RegistryData, SelectKnownPacks, UpdateEnabledFeatures},
         status::StatusResponse,
     },
 };
@@ -98,13 +95,6 @@ impl PreEncodedResponses {
         for registry in registries::SYNCED_REGISTRIES {
             append_frame(&mut configuration_data, &RegistryData { registry })?;
         }
-        append_frame(
-            &mut configuration_data,
-            &UpdateTags {
-                groups: mc_bamboo_data::active_tags().groups,
-            },
-        )?;
-        append_frame(&mut configuration_data, &FinishConfiguration)?;
 
         Ok(Self {
             configuration_start,
@@ -134,6 +124,7 @@ fn encode_status(
 
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
+    pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) config: ServerConfig,
     pub(crate) responses: PreEncodedResponses,
     /// 世界线程发布出来的管理名单快照，登录准入只读这一份。
@@ -295,6 +286,7 @@ impl Server {
         let snapshot = lists.load();
         let (messages, message_receiver) = mpsc::channel();
         let shared = Arc::new(Shared {
+            configuration_ready: OnceLock::new(),
             config,
             responses,
             admin: RwLock::new(Arc::new(snapshot.clone())),
@@ -361,8 +353,17 @@ impl Server {
         if self.shared.config.console_enabled {
             crate::console::spawn(self.inbox_sender.clone());
         }
+        let ready = self
+            .shared
+            .configuration_ready
+            .get_or_init(CancellationToken::new)
+            .clone();
         self.run_with_world(
-            move |inbox| World::with_admin(config, inbox, keys, admin).run(),
+            move |inbox| {
+                let world = World::with_admin(config, inbox, keys, admin);
+                ready.cancel();
+                world.run()
+            },
             shutdown,
         )
         .await;

@@ -238,8 +238,6 @@ mod tests {
             let packs = &mut scene.server.world.master.global.packs;
             packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
                 id: packs.data.id + 1,
-                tags: None,
-                tables: Default::default(),
                 functions: crate::datapack::library::FunctionLibrary::from_sources(
                     &[
                         (
@@ -251,6 +249,7 @@ mod tests {
                     ],
                     &[("minecraft:tick", &["a:tick"])],
                 ),
+                ..Default::default()
             });
             packs.post_reload = false;
             console(&scene, "schedule function a:later 4t");
@@ -309,8 +308,6 @@ mod tests {
             let packs = &mut scene.server.world.master.global.packs;
             packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
                 id: packs.data.id + 1,
-                tags: None,
-                tables: Default::default(),
                 functions: crate::datapack::library::FunctionLibrary::from_sources(
                     &[(
                         "a:tick",
@@ -320,6 +317,7 @@ mod tests {
                     )],
                     &[("minecraft:tick", &["a:tick"])],
                 ),
+                ..Default::default()
             });
             packs.post_reload = false;
             scene.server.tick();
@@ -366,12 +364,11 @@ mod tests {
             let packs = &mut scene.server.world.master.global.packs;
             packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
                 id: packs.data.id + 1,
-                tags: None,
-                tables: Default::default(),
                 functions: crate::datapack::library::FunctionLibrary::from_sources(
                     &[("a:tick", "scoreboard players add #ticks x 1")],
                     &[("minecraft:tick", &["a:tick"])],
                 ),
+                ..Default::default()
             });
             packs.post_reload = false;
             scene.server.tick();
@@ -444,8 +441,6 @@ mod tests {
         let packs = &mut scene.server.world.master.global.packs;
         packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
             id: packs.data.id + 1,
-            tags: None,
-            tables: Default::default(),
             functions: crate::datapack::library::FunctionLibrary::from_sources(
                 &[(
                     "a:tick",
@@ -454,6 +449,7 @@ mod tests {
                 )],
                 &[("minecraft:tick", &["a:tick"])],
             ),
+            ..Default::default()
         });
         packs.post_reload = false;
         let start = scene.server.world.master.hybrid.tick;

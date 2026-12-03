@@ -42,6 +42,12 @@ pub(super) async fn serve(
                 connection
                     .write(&shared.responses.configuration_data)
                     .await?;
+                if let Some(ready) = shared.configuration_ready.get() {
+                    ready.cancelled().await;
+                }
+                let tags = shared.inbox.configuration_tags();
+                connection.write(tags.configuration()).await?;
+                connection.configuration_tags = Some(tags);
                 data_sent = true;
             }
             ConfigurationRequest::ClientInformation(information) => client = information,

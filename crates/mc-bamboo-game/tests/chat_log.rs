@@ -88,6 +88,7 @@ fn chat_is_logged_with_the_not_secure_tag() {
     let world = World::new(config, receiver);
     let player = PlayerId(1);
     let join = JoinRequest {
+        configuration_tags: None,
         id: player,
         uuid: Uuid::from_u128(1),
         name: "Kitten".to_owned(),

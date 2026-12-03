@@ -76,9 +76,8 @@ fn harness(sources: &[(&str, &str)], tags: &[(&str, &[&str])]) -> Harness {
     let mut global = Global::default();
     global.packs.data = Arc::new(DataGeneration {
         id: 2,
-        tags: None,
-        tables: Default::default(),
         functions: FunctionLibrary::from_sources(sources, tags),
+        ..Default::default()
     });
     let mut harness = Harness {
         global,
@@ -662,12 +661,11 @@ fn suggestion_snapshot_reads_the_current_generation() {
     let mut global = Global::default();
     global.packs.data = Arc::new(DataGeneration {
         id: 3,
-        tags: None,
-        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[("minecraft:foo", "say hi")],
             &[("minecraft:load", &["minecraft:foo"])],
         ),
+        ..Default::default()
     });
     global.packs.schedule.schedule(
         "minecraft:foo",
@@ -763,12 +761,11 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     // A tick whose functions write no global state publishes nothing.
     world.global.packs.data = Arc::new(DataGeneration {
         id: 3,
-        tags: None,
-        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[("a:idle", "execute if score #a x matches 7 run return 1")],
             &[("minecraft:tick", &["a:idle"])],
         ),
+        ..Default::default()
     });
     world.global.publish(&mut world.region);
     let before = crate::global::full_publishes();
@@ -780,8 +777,6 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     // at the end of the batch.
     world.global.packs.data = Arc::new(DataGeneration {
         id: 4,
-        tags: None,
-        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[
                 ("a:one", "scoreboard players set #a x 2"),
@@ -789,6 +784,7 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
             ],
             &[("minecraft:tick", &["a:one", "a:rule"])],
         ),
+        ..Default::default()
     });
     world.global.publish(&mut world.region);
     let before = crate::global::full_publishes();
@@ -1310,4 +1306,59 @@ fn data_modify_storage_from_an_entity_writes_the_storage() {
             )
             .expect("解析得了")
     ));
+}
+
+#[test]
+fn item_tags_rebind_only_when_there_are_named_results() {
+    use mc_bamboo_data::tag_snapshot::TagSnapshot;
+    use mc_bamboo_datapack::{Repository, ResourceManager};
+
+    let packs = Packs::new("named-item-tags");
+    let bind = |with_pack, previous: Option<&TagSnapshot>| {
+        let mut repo = Repository::new(Some(packs.0.clone()));
+        let sources = repo.reload();
+        let mut selection = vec!["vanilla".to_owned()];
+        if with_pack {
+            selection.push("file/probe".to_owned());
+        }
+        repo.set_selected(&selection);
+        let resources =
+            ResourceManager::new(repo.selected_packs(), &sources, mc_bamboo_data::PACK_FILES)
+                .unwrap();
+        super::tag_overrides::build(&resources, previous).unwrap()
+    };
+    let filter = |path| {
+        let meta = serde_json::json!({"pack":{"description":"probe","min_format":121,"max_format":121},
+            "filter":{"block":[{"path":path}]}});
+        packs.write("probe/pack.mcmeta", &meta.to_string());
+    };
+    let registry = "minecraft:item";
+    let planks = "minecraft:planks";
+    let food = "minecraft:armadillo_food";
+    let vanilla = bind(false, None);
+    assert_eq!(vanilla.group(registry).len(), 236);
+    assert_eq!(vanilla.find(registry, planks).unwrap().len(), 13);
+    filter("^tags/item/");
+    let cold = bind(true, None);
+    assert_eq!(cold.group(registry).len(), 16);
+    assert!(cold.find(registry, planks).is_none());
+    let unchanged = bind(true, Some(&vanilla));
+    assert_eq!(vanilla, unchanged);
+    filter("^tags/item/armadillo_food[.]json$");
+    let deleted = bind(true, Some(&unchanged));
+    assert_eq!(deleted.group(registry).len(), 235);
+    assert_eq!(deleted.find(registry, food), None);
+    assert_eq!(deleted.find(registry, planks).unwrap().len(), 13);
+    filter("^tags/item/");
+    packs.write(
+        "probe/data/example/tags/item/empty.json",
+        r#"{"values":[]}"#,
+    );
+    let one = bind(true, Some(&deleted));
+    assert_eq!(one.group(registry).len(), 1);
+    assert_eq!(one.find(registry, "example:empty"), Some(&[][..]));
+    assert_eq!(one.find(registry, planks), None);
+    std::fs::remove_file(packs.0.join("probe/data/example/tags/item/empty.json")).unwrap();
+    assert_eq!(bind(true, Some(&one)), one);
+    assert_eq!(bind(false, Some(&one)), vanilla);
 }

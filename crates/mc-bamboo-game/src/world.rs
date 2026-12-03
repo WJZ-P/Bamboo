@@ -857,6 +857,8 @@ impl World {
             }
             global.packs.schedule = schedule;
         }
+        inbox.1.publish(&global.packs.data.tag_frames);
+        global.packs.connections = Some(inbox.1.clone());
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
         // `difficulty` and `gamemode` from `server.properties` override the save on
         // every start, as in vanilla.
@@ -2233,16 +2235,6 @@ impl World {
         // Ticks home owed too many of under the hybrid drive and dropped whole: the master
         // makes up their context-free share of `#tick`.
         self.run_dropped_home_ticks();
-        if std::mem::take(&mut self.master.global.packs.tags_changed) {
-            // 官方 `PlayerList.reloadResources`：重载以后给所有人重发标签。
-            // Official `PlayerList.reloadResources`: resend the tags to everyone after a
-            // reload.
-            let frames =
-                crate::links::encode_frames(&mc_bamboo_protocol::packet::play::UpdateTags {
-                    groups: mc_bamboo_data::active_tags().groups,
-                });
-            self.broadcast_all(&frames);
-        }
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
             self.start_island_ticks();

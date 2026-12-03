@@ -57,6 +57,7 @@ pub(super) async fn serve(
     cancel: CancellationToken,
 ) -> Result<(), ConnectionError> {
     let Connection {
+        configuration_tags,
         mut stream,
         mut read_buffer,
         max_frame_len,
@@ -78,6 +79,7 @@ pub(super) async fn serve(
     };
 
     let reader = RequestReader {
+        configuration_tags,
         player,
         shared,
         player_inbox: &player_inbox,
@@ -261,6 +263,7 @@ async fn write_queue<W: AsyncWrite + Unpin>(
 
 /// 读帧、解码，并决定每个请求由谁处理。
 struct RequestReader<'a> {
+    configuration_tags: Option<Arc<mc_bamboo_game::NetworkTags>>,
     player: PlayerId,
     shared: &'a Shared,
     /// 这名玩家自己的入站队列，请求走它；进服和延迟走主控队列。
@@ -291,6 +294,7 @@ impl RequestReader<'_> {
             .get(&session.uuid)
             .map(|entry| entry.entry);
         let request = JoinRequest {
+            configuration_tags: self.configuration_tags.take(),
             id: self.player,
             uuid: session.uuid,
             name: session.name.clone(),

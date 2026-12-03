@@ -1,7 +1,7 @@
 //! 世界线程和连接任务之间的约定。
 
 use std::sync::{
-    Arc, Mutex, PoisonError,
+    Arc, Mutex, PoisonError, RwLock,
     atomic::{AtomicU64, AtomicUsize, Ordering},
     mpsc::{self, Receiver, Sender, TryRecvError},
 };
@@ -56,6 +56,9 @@ pub struct JoinRequest {
     pub properties: Vec<ProfileProperty>,
     /// Configuration 阶段收到的客户端设置，没收到时是默认值。
     pub client: ClientInformation,
+    /// 配置时已经发给此连接的标签。
+    /// The tag frames sent during this connection’s configuration.
+    pub configuration_tags: Option<Arc<crate::NetworkTags>>,
     /// `ops.json` 里的权限等级，0 到 4。不在表里就是 0。
     ///
     /// Permission level from `ops.json`, 0 through 4. Missing players are 0.
@@ -175,11 +178,13 @@ pub struct Sequenced {
 /// player ([`InboundSender::player_channel`]); all of them share one counter.
 pub fn channel() -> (InboundSender, InboundReceiver) {
     let (sender, receiver) = mpsc::channel();
+    let tags = ConfigurationTags(Arc::new(RwLock::new(crate::NetworkTags::core())));
     let sender = InboundSender {
+        tags: tags.clone(),
         stamp: Stamp(Arc::new(AtomicU64::new(0))),
         sender,
     };
-    (sender, InboundReceiver(receiver))
+    (sender, InboundReceiver(receiver, tags))
 }
 
 /// 收端已经不在了（世界线程结束，或者世界已经不收这名玩家的消息）。
@@ -210,11 +215,18 @@ impl Stamp {
 /// places without a player queue); the world handles them by number all the same.
 #[derive(Clone)]
 pub struct InboundSender {
+    tags: ConfigurationTags,
     stamp: Stamp,
     sender: Sender<Sequenced>,
 }
 
 impl InboundSender {
+    /// 本世界最近一次提交的配置标签。
+    /// The latest configuration tags committed by this world.
+    pub fn configuration_tags(&self) -> Arc<crate::NetworkTags> {
+        Arc::clone(&self.tags.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// 盖上序号发出。世界线程已经结束时失败。
     pub fn send(&self, message: Inbound) -> Result<(), Closed> {
         self.sender
@@ -241,7 +253,16 @@ impl InboundSender {
 /// 主控队列的收端，世界线程持有。
 ///
 /// The master queue's receiver, held by the world thread.
-pub struct InboundReceiver(Receiver<Sequenced>);
+pub struct InboundReceiver(Receiver<Sequenced>, pub(crate) ConfigurationTags);
+
+#[derive(Clone)]
+pub(crate) struct ConfigurationTags(Arc<RwLock<Arc<crate::NetworkTags>>>);
+
+impl ConfigurationTags {
+    pub(crate) fn publish(&self, snapshot: &Arc<crate::NetworkTags>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::clone(snapshot);
+    }
+}
 
 /// 按序号阻塞地逐条取，所有发端都没了时结束。给替换世界线程的测试用。
 ///

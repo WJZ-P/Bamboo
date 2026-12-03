@@ -12,6 +12,7 @@
 
 pub(crate) mod exec;
 pub(crate) mod library;
+pub(crate) mod network;
 pub(crate) mod schedule;
 mod table_overrides;
 mod tag_overrides;
@@ -26,6 +27,7 @@ use std::{
     },
 };
 
+use mc_bamboo_data::tag_snapshot::TagSnapshot;
 use mc_bamboo_datapack::{PackConfig, Repository, ResourceManager, Sources};
 use mc_bamboo_protocol::text::Component;
 use tracing::{info, warn};
@@ -46,26 +48,35 @@ use self::{
 ///
 /// Everything one load produces. It never changes once built; swapping generations is
 /// swapping this `Arc`.
-#[derive(Default)]
 pub(crate) struct DataGeneration {
     /// 每换一代加一。
     ///
     /// Incremented with every generation.
     pub id: u64,
     pub functions: FunctionLibrary,
-    /// 数据包覆盖以后的整张标签表；没有包动标签时是 `None`（用内置的）。换代时由
-    /// [`PackState`] 交给 `mc_bamboo_data::install_tags` 预编译成位集并生效。
-    ///
-    /// The whole tag table after data pack overrides; `None` when no pack touches a tag
-    /// (the built-in one is used). At a swap [`PackState`] hands it to
-    /// `mc_bamboo_data::install_tags`, which precompiles the bitsets and puts them in
-    /// effect.
-    pub tags: Option<mc_bamboo_data::tag_set::TagTable>,
+    /// 本世界这一代按名可见的标签。
+    /// Named tags visible in this world generation.
+    pub tag_snapshot: Arc<TagSnapshot>,
+    pub tag_frames: Arc<network::NetworkTags>,
+    pub(crate) tags: Option<mc_bamboo_data::tag_set::TagTable>,
     /// 数据包里的战利品表、谓词、物品修饰器的原文；换代时交给 `mc_bamboo_loot::overlay`。
     ///
     /// The raw loot tables, predicates and item modifiers of the data packs; a swap hands
     /// them to `mc_bamboo_loot::overlay`.
     pub tables: mc_bamboo_loot::overlay::Overlay,
+}
+
+impl Default for DataGeneration {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            functions: FunctionLibrary::default(),
+            tag_snapshot: Arc::default(),
+            tag_frames: network::NetworkTags::core(),
+            tags: None,
+            tables: Default::default(),
+        }
+    }
 }
 
 /// 主控发给岛的一批到期计划事件。
@@ -126,6 +137,7 @@ pub(crate) struct PackState {
     /// A swap changed the tags: `World` must resend `update_tags` to every player online
     /// (official `PlayerList.reloadResources`) and then clears this.
     pub tags_changed: bool,
+    pub(crate) connections: Option<crate::inbound::ConfigurationTags>,
     /// 现在生效的战利品表 / 谓词 / 物品修饰器覆盖层。
     ///
     /// The loot table / predicate / item modifier overlay in effect.
@@ -173,6 +185,7 @@ impl Default for PackState {
             schedule: schedule::TimerQueue::default(),
             tags: None,
             tags_changed: false,
+            connections: None,
             tables: mc_bamboo_loot::overlay::Overlay::default(),
             pending: None,
             target: None,
@@ -190,20 +203,32 @@ fn load(
     sources: &Sources,
     permission: u8,
     id: u64,
+    previous: Option<&DataGeneration>,
 ) -> std::io::Result<DataGeneration> {
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
     let resources = ResourceManager::new(packs, sources, mc_bamboo_data::PACK_FILES)?;
-    let tags = tag_overrides::build(&resources)?;
+    let tag_snapshot = Arc::new(tag_overrides::build(
+        &resources,
+        previous.map(|p| p.tag_snapshot.as_ref()),
+    )?);
+    let tags = tag_snapshot.numeric_slots();
+    let tag_frames = if let Some(last) = previous.filter(|last| last.tag_snapshot == tag_snapshot) {
+        Arc::clone(&last.tag_frames)
+    } else if *tag_snapshot == TagSnapshot::default() {
+        network::NetworkTags::core()
+    } else {
+        Arc::new(network::NetworkTags::encode(&tag_snapshot).map_err(std::io::Error::other)?)
+    };
     let tables = table_overrides::build(&resources)?;
     // 官方先装好标签再编译函数：函数里的 `#标签` 参数在编译时就按这一代解析。
     // The official server loads the tags before it compiles functions: `#tag` arguments
     // inside a function resolve against this generation at compile time.
-    let functions = mc_bamboo_data::tag_set::with_pending_tags(tags.as_ref(), || {
-        FunctionLibrary::load(&resources, permission)
-    })?;
+    let functions = tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission))?;
     Ok(DataGeneration {
         id,
         functions,
+        tag_snapshot,
+        tag_frames,
         tags,
         tables,
     })
@@ -264,7 +289,14 @@ impl PackState {
         sources.validate(|id| {
             config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
         })?;
-        let data = load(&repository, &configured.enabled, &sources, permission, 1)?;
+        let data = load(
+            &repository,
+            &configured.enabled,
+            &sources,
+            permission,
+            1,
+            None,
+        )?;
         info!(
             packs = %repository.display_selected(),
             functions = data.functions.function_count(),
@@ -286,6 +318,7 @@ impl PackState {
             schedule: schedule::TimerQueue::default(),
             tags,
             tags_changed: false,
+            connections: None,
             tables,
             pending: None,
             target: None,
@@ -335,6 +368,7 @@ impl PackState {
         let mut repository = self.repository.clone();
         let permission = self.function_permission;
         let id = self.data.id + 1;
+        let previous = Arc::clone(&self.data);
         let work = move || {
             let result = (|| {
                 let (selected, sources) = match selection {
@@ -350,7 +384,14 @@ impl PackState {
                         (selected, sources)
                     }
                 };
-                let data = load(&repository, &selected, &sources, permission, id)?;
+                let data = load(
+                    &repository,
+                    &selected,
+                    &sources,
+                    permission,
+                    id,
+                    Some(&previous),
+                )?;
                 Ok(Loaded {
                     repository,
                     selected,
@@ -409,7 +450,13 @@ impl PackState {
     }
 
     fn install(&mut self, loaded: Loaded) -> std::io::Result<()> {
-        self.tags_changed |= apply_tags(&mut self.tags, &loaded.data.tags)?;
+        apply_tags(&mut self.tags, &loaded.data.tags)?;
+        self.tags_changed = !Arc::ptr_eq(&self.data.tag_frames, &loaded.data.tag_frames);
+        if self.tags_changed
+            && let Some(connections) = &self.connections
+        {
+            connections.publish(&loaded.data.tag_frames);
+        }
         apply_tables(&mut self.tables, &loaded.data.tables);
         self.repository = loaded.repository;
         self.repository.set_selected(&loaded.selected);
@@ -500,16 +547,13 @@ pub(crate) fn tick(global: &mut Global, region: &mut Region) {
             // Official `PlayerList.reloadResources`: after the swap every player gets the
             // recipe sync tables and the initial recipe book again. The function phase
             // borrows the whole world, so `region` holds every player.
+            global.publish(region);
+            region.links.broadcast(&global.packs.data.tag_frames.play);
             crate::recipe_book::resend_after_reload(region);
         }
         if let Some((selection, source)) = global.packs.queued.take() {
             global.packs.request_reload(selection, source);
         }
-        // 函数名按岛上快照里的那一代解析：换代后先发布，`#load` 里的 `function` 才指向
-        // 新的一代。
-        // Function names resolve against the generation in the island's snapshot, so
-        // publish right after a swap for `function` inside `#load` to reach the new one.
-        global.publish(region);
     }
     let data = Arc::clone(&global.packs.data);
     let load = std::mem::take(&mut global.packs.post_reload);

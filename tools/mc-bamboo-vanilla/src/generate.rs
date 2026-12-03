@@ -5559,6 +5559,24 @@ fn tag_sources_file(data: &VersionData) -> Result<String, String> {
         let _ = writeln!(out, "    ] }},");
     }
     out.push_str("];\n");
+    out.push('\n');
+    out.push_str("/// 初次加载前已绑定的标签。\n/// Tags bound before the first pack load.\n#[rustfmt::skip]\npub const BOOTSTRAP_TAGS: &[crate::TagGroup] = &[\n");
+    for group in &data.bootstrap_tags {
+        let _ = writeln!(
+            out,
+            "    crate::TagGroup {{ registry: {:?}, tags: &[",
+            group.registry
+        );
+        for tag in &group.tags {
+            let _ = writeln!(
+                out,
+                "        crate::Tag {{ name: {:?}, ids: &{:?} }},",
+                tag.name, tag.ids
+            );
+        }
+        out.push_str("    ] },\n");
+    }
+    out.push_str("];\n");
     Ok(out)
 }
 

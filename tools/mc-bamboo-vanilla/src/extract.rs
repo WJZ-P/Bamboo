@@ -32,6 +32,7 @@ pub struct Extracted {
     pub known_packs: Vec<KnownPack>,
     pub enabled_features: Vec<String>,
     pub synced_registries: Vec<SyncedRegistry>,
+    pub bootstrap_tags: Vec<TagGroup>,
     pub tags: Vec<TagGroup>,
     pub block_states: BlockStates,
     /// 按注册表 ID 排列的 21 种 POI 类型。旧的提取结果没有这一项。
@@ -1698,6 +1699,7 @@ pub struct VersionData {
     pub known_packs: Vec<KnownPack>,
     pub enabled_features: Vec<String>,
     pub synced_registries: Vec<SyncedRegistry>,
+    pub bootstrap_tags: Vec<TagGroup>,
     pub tags: Vec<TagGroup>,
     pub block_states: BlockStates,
     pub poi_types: Vec<PoiTypeFact>,
@@ -1867,6 +1869,7 @@ fn read_version_data(
         known_packs: extracted.known_packs,
         enabled_features: extracted.enabled_features,
         synced_registries: extracted.synced_registries,
+        bootstrap_tags: extracted.bootstrap_tags,
         tags: extracted.tags,
         block_states: extracted.block_states,
         poi_types: extracted.poi_types,

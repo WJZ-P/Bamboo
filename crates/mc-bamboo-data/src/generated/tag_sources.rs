@@ -812,3 +812,51 @@ pub const TAG_SOURCES: &[TagSourceGroup] = &[
         TagSource { name: "minecraft:without_zombie_sieges", entries: &["minecraft:mushroom_fields"] },
     ] },
 ];
+
+/// 初次加载前已绑定的标签。
+/// Tags bound before the first pack load.
+#[rustfmt::skip]
+pub const BOOTSTRAP_TAGS: &[crate::TagGroup] = &[
+    crate::TagGroup { registry: "minecraft:block", tags: &[
+        crate::Tag { name: "minecraft:incorrect_for_copper_tool", ids: &[] },
+        crate::Tag { name: "minecraft:incorrect_for_diamond_tool", ids: &[] },
+        crate::Tag { name: "minecraft:incorrect_for_gold_tool", ids: &[] },
+        crate::Tag { name: "minecraft:incorrect_for_iron_tool", ids: &[] },
+        crate::Tag { name: "minecraft:incorrect_for_netherite_tool", ids: &[] },
+        crate::Tag { name: "minecraft:incorrect_for_stone_tool", ids: &[] },
+        crate::Tag { name: "minecraft:incorrect_for_wooden_tool", ids: &[] },
+        crate::Tag { name: "minecraft:mineable/axe", ids: &[] },
+        crate::Tag { name: "minecraft:mineable/hoe", ids: &[] },
+        crate::Tag { name: "minecraft:mineable/pickaxe", ids: &[] },
+        crate::Tag { name: "minecraft:mineable/shovel", ids: &[] },
+        crate::Tag { name: "minecraft:shears_extreme_breaking_speed", ids: &[] },
+        crate::Tag { name: "minecraft:shears_major_breaking_speed", ids: &[] },
+        crate::Tag { name: "minecraft:shears_minor_breaking_speed", ids: &[] },
+        crate::Tag { name: "minecraft:sword_efficient", ids: &[] },
+        crate::Tag { name: "minecraft:sword_instantly_mines", ids: &[] },
+    ] },
+    crate::TagGroup { registry: "minecraft:entity_type", tags: &[
+        crate::Tag { name: "minecraft:can_equip_harness", ids: &[] },
+        crate::Tag { name: "minecraft:can_equip_saddle", ids: &[] },
+        crate::Tag { name: "minecraft:can_wear_horse_armor", ids: &[] },
+        crate::Tag { name: "minecraft:can_wear_nautilus_armor", ids: &[] },
+    ] },
+    crate::TagGroup { registry: "minecraft:item", tags: &[
+        crate::Tag { name: "minecraft:copper_tool_materials", ids: &[] },
+        crate::Tag { name: "minecraft:diamond_tool_materials", ids: &[] },
+        crate::Tag { name: "minecraft:gold_tool_materials", ids: &[] },
+        crate::Tag { name: "minecraft:iron_tool_materials", ids: &[] },
+        crate::Tag { name: "minecraft:netherite_tool_materials", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_chain_armor", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_copper_armor", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_diamond_armor", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_gold_armor", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_iron_armor", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_leather_armor", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_netherite_armor", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_turtle_helmet", ids: &[] },
+        crate::Tag { name: "minecraft:repairs_wolf_armor", ids: &[] },
+        crate::Tag { name: "minecraft:stone_tool_materials", ids: &[] },
+        crate::Tag { name: "minecraft:wooden_tool_materials", ids: &[] },
+    ] },
+];

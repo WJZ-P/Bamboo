@@ -340,6 +340,7 @@ async fn finish(stream: &mut TcpStream) -> io::Result<()> {
 
 /// 切分成协议帧的 TCP 流。
 struct Connection {
+    configuration_tags: Option<Arc<mc_bamboo_game::NetworkTags>>,
     stream: TcpStream,
     read_buffer: BytesMut,
     max_frame_len: usize,
@@ -362,6 +363,7 @@ impl Connection {
         Self {
             stream,
             read_buffer: BytesMut::with_capacity(max_frame_len),
+            configuration_tags: None,
             max_frame_len,
             peer_ip,
             compression: None,

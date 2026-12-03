@@ -579,6 +579,7 @@ impl Harness {
         let uuid = Uuid::from_u128(id.0 as u128);
         let (player_sender, player_inbox) = self.inbox.player_channel();
         let request = JoinRequest {
+            configuration_tags: None,
             id,
             uuid,
             name: name.to_owned(),
@@ -640,6 +641,7 @@ impl Harness {
         let sink = FakeSink::default();
         let (player_sender, player_inbox) = self.inbox.player_channel();
         let request = JoinRequest {
+            configuration_tags: None,
             id,
             uuid,
             name: name.to_owned(),
@@ -2316,6 +2318,7 @@ fn reconnecting_with_the_same_uuid_in_one_tick_keeps_the_new_player() {
 
     server.leave(&old);
     let request = JoinRequest {
+        configuration_tags: None,
         id: new_id,
         uuid: old.uuid,
         name: "Kitten".to_owned(),
@@ -2412,6 +2415,7 @@ fn rejoin_uses_in_flight_player_save_over_stale_disk() {
     // 这次写的 PlayerWritten 回执要到下一刻才收，所以待写副本此刻一定还在。
     server.leave(&old);
     let request = JoinRequest {
+        configuration_tags: None,
         id: new_id,
         uuid,
         name: "Kitten".to_owned(),

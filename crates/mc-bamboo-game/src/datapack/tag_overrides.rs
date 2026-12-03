@@ -19,13 +19,18 @@
 //! The result goes to `mc_bamboo_data::install_tags`, which precompiles the bitsets and
 //! puts them in effect.
 
+#[cfg(test)]
 use std::collections::HashMap;
 
-use mc_bamboo_data::tag_set::{TAG_SOURCES, TagSourceGroup, TagTable, registry_entry_ids};
-use mc_bamboo_datapack::{
-    ResourceManager,
-    tags::{self, Entry},
+#[cfg(test)]
+use mc_bamboo_data::tag_set::TagSourceGroup;
+use mc_bamboo_data::{
+    tag_set::{BOOTSTRAP_TAGS, TAG_SOURCES, registry_entry_ids},
+    tag_snapshot::TagSnapshot,
 };
+#[cfg(test)]
+use mc_bamboo_datapack::tags::Entry;
+use mc_bamboo_datapack::{ResourceManager, tags};
 
 /// 官方 `Registries.tagsDirPath`：`tags/` 加注册表名的路径部分。
 ///
@@ -71,55 +76,48 @@ fn built_in_layer(group: &TagSourceGroup) -> HashMap<String, Vec<Entry>> {
         .collect()
 }
 
-/// 把一层标签展开成 ID 表：内置的标签在前、保持内置的顺序（它们的下标编译在各处的常量
-/// 里；展开失败的留一个空标签占位），数据包新加的按名字排在后面。
-///
-/// Resolve one layer into id tables: built-in tags first in their built-in order (their
-/// indexes are compiled into constants everywhere; one that fails to resolve keeps an
-/// empty placeholder), tags added by data packs after them, sorted by name.
-fn resolve(
-    group: &TagSourceGroup,
-    layer: &HashMap<String, Vec<Entry>>,
-) -> Option<Vec<(String, Vec<i32>)>> {
-    let ids = registry_entry_ids(group.registry)?;
-    let mut built = tags::build(layer, |name| ids.get(name).copied(), |a, b| a == b);
-    let mut ordered: Vec<(String, Vec<i32>)> = group
-        .tags
-        .iter()
-        .map(|tag| {
-            (
-                tag.name.to_owned(),
-                built.remove(tag.name).unwrap_or_default(),
-            )
-        })
-        .collect();
-    let mut added: Vec<(String, Vec<i32>)> = built.into_iter().collect();
-    added.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    ordered.extend(added);
-    Some(ordered)
-}
-
-/// 选中的包覆盖以后的整张标签表；没有包动任何标签时是 `None`（用内置的，不解析任何
-/// 东西）。
-///
-/// The whole tag table after the selected packs' overrides; `None` when no pack touches
-/// a tag (the built-in tables are used and nothing is parsed).
-pub(crate) fn build(resources: &ResourceManager) -> std::io::Result<Option<TagTable>> {
-    if TAG_SOURCES
-        .iter()
-        .all(|group| resources.unchanged(&directory(group.registry), ".json", true))
-    {
-        return Ok(None);
+/// 只有找到可绑定的名字时才替换整个注册表的标签。
+/// Rebind a registry only when the loader resolves at least one named tag.
+pub(crate) fn build(
+    resources: &ResourceManager,
+    previous: Option<&TagSnapshot>,
+) -> std::io::Result<TagSnapshot> {
+    let mut snapshot = TagSnapshot::default();
+    for registry in TAG_SOURCES.iter().map(|group| group.registry).chain(
+        mc_bamboo_data::registries::SYNCED_REGISTRIES
+            .iter()
+            .map(|r| r.name)
+            .filter(|name| !TAG_SOURCES.iter().any(|g| g.registry == *name)),
+    ) {
+        let directory = directory(registry);
+        if resources.unchanged(&directory, ".json", true) {
+            if !TAG_SOURCES.iter().any(|group| group.registry == registry)
+                && let Some(previous) = previous
+            {
+                snapshot.retain_group(registry, previous);
+            }
+            continue;
+        }
+        let layer = tags::load(resources, &directory)?;
+        let ids = registry_entry_ids(registry)
+            .ok_or_else(|| std::io::Error::other(format!("unknown tag registry {registry}")))?;
+        let resolved = tags::build(&layer, |name| ids.get(name).copied(), |a, b| a == b);
+        if !resolved.is_empty() {
+            snapshot.bind(registry, resolved.into_iter().collect());
+        } else if let Some(previous) = previous {
+            snapshot.retain_group(registry, previous);
+        } else {
+            let names = BOOTSTRAP_TAGS
+                .iter()
+                .find(|group| group.registry == registry)
+                .into_iter()
+                .flat_map(|g| g.tags)
+                .map(|tag| (tag.name.to_owned(), tag.ids.to_vec()))
+                .collect();
+            snapshot.bind(registry, names);
+        }
     }
-    let mut table = TagTable::new();
-    for group in TAG_SOURCES {
-        let layer = tags::load(resources, &directory(group.registry))?;
-        let tags = resolve(group, &layer).ok_or_else(|| {
-            std::io::Error::other(format!("unknown tag registry {}", group.registry))
-        })?;
-        table.push((group.registry.to_owned(), tags));
-    }
-    Ok(Some(table))
+    Ok(snapshot)
 }
 
 #[cfg(test)]
@@ -143,12 +141,21 @@ mod tests {
         let mut tags = 0;
         for (sources, expected) in TAG_SOURCES.iter().zip(TAG_GROUPS) {
             assert_eq!(sources.registry, expected.registry);
-            let resolved = resolve(sources, &built_in_layer(sources))
-                .unwrap_or_else(|| panic!("{} 没有条目名表", sources.registry));
+            let ids = registry_entry_ids(sources.registry).expect("registry entry ids");
+            let resolved = tags::build(
+                &built_in_layer(sources),
+                |name| ids.get(name).copied(),
+                |a, b| a == b,
+            );
             assert_eq!(resolved.len(), expected.tags.len(), "{}", sources.registry);
-            for ((name, ids), tag) in resolved.iter().zip(expected.tags) {
-                assert_eq!(name, tag.name);
-                assert_eq!(ids, tag.ids, "{} {name}", sources.registry);
+            for tag in expected.tags {
+                assert_eq!(
+                    resolved.get(tag.name).map(Vec::as_slice),
+                    Some(tag.ids),
+                    "{} {}",
+                    sources.registry,
+                    tag.name
+                );
                 tags += 1;
             }
         }
