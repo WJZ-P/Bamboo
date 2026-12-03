@@ -2110,10 +2110,25 @@ impl Level for RegionLevel<'_> {
         targets
     }
 
-    /// 写进玩家物品栏。`Body` 和 `Saddle` 这套物品栏没有，返回 `None`。
-    ///
-    /// Write into the player inventory. This inventory has no `Body` or `Saddle` slot, so those
-    /// return `None`.
+    fn dispenser_targets_in(&self, bounds: Aabb) -> Vec<EquipTarget> {
+        let mut targets: Vec<_> = self
+            .players
+            .values()
+            .filter(|player| player.bounding_box().intersects(bounds))
+            .map(equip_target)
+            .collect();
+        self.entities.for_each_in(bounds, &mut |row| {
+            if !row.removed
+                && let Some(target) = mob_equip_target(row)
+            {
+                targets.push(target);
+            }
+        });
+        targets
+    }
+
+    /// 写入玩家或生物的装备。
+    /// Writes the selected player or mob equipment slot.
     fn set_dispenser_equipment(
         &mut self,
         entity_id: i32,
@@ -2179,54 +2194,52 @@ impl Level for RegionLevel<'_> {
     }
 }
 
-/// 一只生物能被发射器看到的装备；只有猪的鞍槽支持发射器装填。
-///
-/// The equipment a dispenser can see on a mob; only a pig's saddle slot is supported.
+/// 发射器可写的生物装备槽。
+/// Equipment slots a dispenser can fill on this mob.
 fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<EquipTarget> {
     use mc_bamboo_blocks::entity::mob::MobType;
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
     let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
         return None;
     };
-    // 猪只能用发射器上鞍（幼猪不行）；狼只能用发射器穿身体铠甲（`canUseSlot` 恒真，
-    // 不限年龄）；快乐恶魂成年才能穿 BODY 槽的挽具（`canUseSlot`）。
-    // Pigs take a saddle from a dispenser (not babies); wolves take body armour
-    // (Wolf.canUseSlot is always true, so no age restriction); only adult happy
-    // ghasts take a BODY harness from a dispenser (`canUseSlot`).
-    // `ArmorStand.canUseSlot`：BODY / SADDLE 不可用，其余看 `isDisabled`。
-    // `ArmorStand.canUseSlot`: BODY / SADDLE are out, the rest honour `isDisabled`.
     if mob.mob_type == MobType::ArmorStand {
         return Some(armour_stand_equip_target(public, mob));
     }
-    let (slot, index) = match mob.mob_type {
-        MobType::Pig if !mob.baby => (EquipmentSlot::Saddle, 7),
-        // `Strider.canDispenserEquipIntoSlot(SADDLE)` 为真，`canUseSlot` 要成年。
-        // `Strider.canDispenserEquipIntoSlot(SADDLE)` holds; `canUseSlot` needs an adult.
-        MobType::Strider if !mob.baby => (EquipmentSlot::Saddle, 7),
-        MobType::Wolf => (EquipmentSlot::Body, 6),
-        MobType::HappyGhast if !mob.baby => (EquipmentSlot::Body, 6),
+    use EquipmentSlot::{Body, Saddle};
+    let grown = mob.health > 0.0 && !mob.baby;
+    let (body, saddle) = match mob.mob_type {
+        MobType::Pig | MobType::Strider => (false, grown),
+        MobType::Wolf => (true, false),
+        MobType::HappyGhast => (grown, false),
+        MobType::Nautilus | MobType::ZombieNautilus => {
+            let available =
+                grown && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0;
+            (available, available)
+        }
+        kind if kind.is_equine() && mob.equine.is_some_and(|e| e.is_tamed()) => {
+            let needs_adult = matches!(
+                kind,
+                MobType::Donkey | MobType::Mule | MobType::Camel | MobType::CamelHusk
+            );
+            (true, !needs_adult || grown)
+        }
         _ => return None,
     };
-    let (width, height) = public.kind.dimensions();
-    let half = f64::from(width) / 2.0;
-    let mut equipment: [Option<ItemStack>; 8] = std::array::from_fn(|_| None);
-    equipment[index] = Some(
-        mob.equipment
-            .iter()
-            .find(|(candidate, _)| *candidate == slot)
-            .map(|(_, stack)| stack.clone())
-            .unwrap_or_else(ItemStack::empty),
-    );
+    let mut equipment = std::array::from_fn(|_| None);
+    for (index, slot, available) in [(6, Body, body), (7, Saddle, saddle)] {
+        if available {
+            equipment[index] = Some(
+                mob.equipment
+                    .iter()
+                    .find(|(s, _)| *s == slot)
+                    .map(|(_, item)| item.clone())
+                    .unwrap_or_else(ItemStack::empty),
+            );
+        }
+    }
     Some(EquipTarget {
         entity_id: public.uid,
-        bounds: Aabb::new(
-            public.position.x - half,
-            public.position.y,
-            public.position.z - half,
-            public.position.x + half,
-            public.position.y + f64::from(height),
-            public.position.z + half,
-        ),
+        bounds: public.bounding_box(),
         spectator: false,
         entity_type: mob.mob_type.entity_type(),
         baby: mob.baby,
@@ -2291,7 +2304,7 @@ fn armour_stand_equip_target(
     }
 }
 
-/// 一名玩家能被发射器看到的装备。身体和鞍是 `None`。
+/// 一名玩家能被发射器看到的装备。
 ///
 /// Equipment a dispenser can see on one player. Body and saddle are `None`.
 fn equip_target(player: &Player) -> EquipTarget {

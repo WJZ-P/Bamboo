@@ -1128,7 +1128,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             } => {
                 let players = &mut region.players;
                 let links = &mut region.links;
-                if let Some(player) = players.get_mut(&PlayerId(entity_id)) {
+                if let Some(player) = players.get_mut(&PlayerId(entity_id))
+                    && usize::from(menu_slot) < player.inventory.slots.len()
+                {
                     inventory::send_slot(player, links, usize::from(menu_slot));
                 }
             }

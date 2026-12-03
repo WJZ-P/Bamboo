@@ -867,6 +867,15 @@ pub(crate) fn set_dispenser_slot(
     component_slot: i32,
     stack: ItemStack,
 ) -> Option<usize> {
+    if matches!(component_slot, 6 | 7) {
+        let slot = if component_slot == 6 {
+            EquipmentSlot::Body
+        } else {
+            EquipmentSlot::Saddle
+        };
+        *inventory.equipment_mut(slot)? = stack;
+        return Some(usize::from(u16::MAX));
+    }
     let index = match component_slot {
         0 => inventory.hand_slot(Hand::Main),
         1 => 8,

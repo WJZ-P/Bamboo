@@ -413,6 +413,12 @@ public final class MobOracle {
                 playEggDispense(official, out, name);
                 cases++;
             }
+            for (String name : List.of("dispenser_mob_sheep", "dispenser_mob_sheep_baby", "dispenser_mob_sheep_shorn",
+                    "dispenser_mob_mooshroom", "dispenser_mob_horse", "dispenser_mob_horse_foal", "dispenser_mob_horse_wild")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playDispenserMob(official, out, name);
+                cases++;
+            }
             if (only == null || "dispenser_spawn_egg".startsWith(only)) {
                 playDispenserSpawnEgg(official, out);
                 cases++;
@@ -11792,6 +11798,42 @@ public final class MobOracle {
                 + ",\"left\":" + stack.getCount()
                 + ",\"levelSeed\":" + randomSeed(level.getRandom()) + "}\n");
         out.flush();
+    }
+
+    private static void playDispenserMob(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.soundLog = new ArrayList<>();
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        official.server.sequences = new RandomSequences();
+        boolean horse = name.contains("horse");
+        var type = horse ? EntityTypes.HORSE : name.contains("mooshroom") ? EntityTypes.MOOSHROOM : EntityTypes.SHEEP;
+        var mob = type.create(level, EntitySpawnReason.COMMAND);
+        mob.snapTo(1.5, 64, 0.5, 0, 0);
+        if (mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse mount) mount.setTamed(!name.endsWith("wild"));
+        if (name.endsWith("baby") || name.endsWith("foal")) mob.setAge(-200);
+        if (name.endsWith("shorn")) ((Sheep)mob).setSheared(true);
+        if (name.equals("dispenser_mob_horse")) putBoolean(Entity.class, mob, "firstTick", false);
+        level.tracked.add(mob);
+        var stack = new ItemStack(horse ? Items.SADDLE : Items.SHEARS);
+        var state = Blocks.DISPENSER.defaultBlockState().setValue(net.minecraft.world.level.block.DispenserBlock.FACING, Direction.EAST);
+        var source = new net.minecraft.core.dispenser.BlockSource(level, new BlockPos(0,64,0), state, null);
+        var method = net.minecraft.world.level.block.DispenserBlock.class.getDeclaredMethod("getDispenseMethod", Level.class, ItemStack.class);
+        method.setAccessible(true);
+        var behavior = (net.minecraft.core.dispenser.DispenseItemBehavior)method.invoke(Blocks.DISPENSER, level, stack);
+        var left = behavior.dispense(source, stack);
+        var slot = net.minecraft.world.entity.EquipmentSlot.SADDLE;
+        var result = new ArrayList<Integer>(List.of(left.getCount(), left.getDamageValue(), mob.isRemoved() ? 1 : 0,
+                mob instanceof Sheep sheep && sheep.isSheared() ? 1 : 0, mob.getItemBySlot(slot).getCount(),
+                mob.isPersistenceRequired() ? 1 : 0, mob.getDropChances().byEquipment(slot) > 1 ? 1 : 0));
+        result.add((int)level.spawned.stream().filter(e -> e.getType() == EntityTypes.COW).count());
+        var drops = level.spawned.stream().filter(e -> e instanceof net.minecraft.world.entity.item.ItemEntity)
+                .map(e -> ((net.minecraft.world.entity.item.ItemEntity)e).getItem()).toList();
+        result.add(drops.size());
+        for (var drop : drops) {result.add(BuiltInRegistries.ITEM.getId(drop.getItem())); result.add(drop.getCount());}
+        for (var sound : level.soundLog) {result.add((int)sound[0]); result.add((int)sound[1]);}
+        out.write("{\"type\":\"dispenserMob\",\"name\":" + jsonString(name) + ",\"result\":" + result + "}\n");
     }
 
     /**

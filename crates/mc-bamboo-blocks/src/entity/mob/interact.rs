@@ -461,7 +461,7 @@ pub fn leash_interact(
         }
     }
     // 分支 2：剪刀 → 剪断自己牵着的和牵着自己的所有拴绳。
-    if req.held.item == items::SHEARS && shear_off_all(world, me, mob, req) {
+    if req.held.item == items::SHEARS && shear_off_all(world, me, mob, Some(req)) {
         return Some(MobInteraction {
             result: InteractionResult::Success,
             damage_held: true,
@@ -564,13 +564,13 @@ fn leash_holder_is_player(world: &World, mob: &dyn super::leash::Leashable) -> b
 }
 
 /// `shearOffAllLeashConnections` → `dropAllLeashConnections(player)`。
-fn shear_off_all(
+pub(crate) fn shear_off_all(
     world: &mut World,
     me: &mut Entity,
     mob: &mut dyn super::leash::Leashable,
-    req: &MobInteractRequest,
+    req: Option<&MobInteractRequest>,
 ) -> bool {
-    let others = leashed_to(world, me.id);
+    let others = world.nearby_leashed_to(me);
     let mut drops = Vec::new();
     if super::leash::is_leashed(mob)
         && let Some(drop) = super::leash::begin_drop_leash(me, mob)
@@ -597,9 +597,26 @@ fn shear_off_all(
         crate::entity::leash_knot::shear_game_event(
             world,
             me.position,
-            Some(req.player_uid),
-            req.sneaking,
+            req.map(|r| r.player_uid),
+            req.is_some_and(|r| r.sneaking),
         );
+        if req.is_none() {
+            use mc_bamboo_data::sounds;
+            let source = match mob.mob() {
+                Some(mob) if mob.mob_type.sound_is_hostile() => sounds::HOSTILE,
+                _ => sounds::NEUTRAL,
+            };
+            let pos = mc_bamboo_core::BlockPos::containing(me.position);
+            world.play_sound(
+                crate::world::block_center_public(pos),
+                sounds::sound_event("minecraft:item.shears.snip"),
+                source,
+                1.0,
+                1.0,
+                false,
+            );
+            return true;
+        }
         // `shearOffAllLeashConnections`：`ServerLevel.playSound(null, blockPosition,
         // SHEARS_SNIP, player.getSoundSource())`。Bamboo 的音源按玩家的处理，这里记实体事件。
         mob.events().push(MobEvent::Sound {
@@ -612,19 +629,6 @@ fn shear_off_all(
         });
     }
     dropped
-}
-
-/// `leashableLeashedTo(this)`：牵着者是这头生物的 uid。
-fn leashed_to(world: &World, holder: EntityUid) -> Vec<EntityUid> {
-    let mut out = Vec::new();
-    for entity in world.live_entities() {
-        if let Some(mob) = super::leash::of(&entity.kind)
-            && super::leash::leash_holder(mob) == Some(holder)
-        {
-            out.push(entity.id);
-        }
-    }
-    out
 }
 
 /// `Animal.mobInteract`：吃的能让成年动物发情、让幼崽长大。
@@ -774,20 +778,42 @@ fn sniffer_eat_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
     });
 }
 
+pub(super) fn shear_sound(
+    world: &mut World,
+    mob: &mut Mob,
+    position: Vec3,
+    sound: &'static str,
+    dispenser: bool,
+) {
+    if dispenser {
+        use mc_bamboo_data::sounds;
+        world.play_sound(
+            position,
+            sounds::sound_event(sound),
+            sounds::BLOCKS,
+            1.0,
+            1.0,
+            false,
+        );
+    } else {
+        mob.events.push(MobEvent::PlayerSound { sound, position });
+    }
+}
+
 /// `Shearable.shear` 的落地：按种类分给羊或哞菇。
 ///
 /// Applies `Shearable.shear` for the sheep or the mooshroom.
 pub(crate) fn apply_shear(
     world: &mut crate::world::World,
     entity: &mut Entity,
-    hand: Hand,
+    dispenser: bool,
     tool: &ItemStack,
 ) {
     match entity.kind.mob().map(|mob| mob.mob_type) {
-        Some(MobType::Sheep) => sheep::apply_shear(world, entity, hand, tool),
-        Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, hand, tool),
-        Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, hand, tool),
-        Some(MobType::SnowGolem) => super::snow_golem::apply_shear(world, entity, hand, tool),
+        Some(MobType::Sheep) => sheep::apply_shear(world, entity, dispenser, tool),
+        Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, dispenser, tool),
+        Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, dispenser, tool),
+        Some(MobType::SnowGolem) => super::snow_golem::apply_shear(world, entity, dispenser, tool),
         _ => {}
     }
 }

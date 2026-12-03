@@ -2571,6 +2571,103 @@ fn feedback_hash(bytes: &[u8]) -> i32 {
     hash as i32
 }
 
+/// 发射器剪毛与上鞍后的实体、掉落、声音和物品耐久。
+/// Mob state, drops, sounds and durability after one dispenser activation.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
+    use mc_bamboo_blocks::{
+        World,
+        entity::{
+            EntityKind,
+            mob::{MobType, sheep, spawn::summon_mob},
+        },
+    };
+    use mc_bamboo_core::{BlockPos, Direction, Vec3};
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+    let mut region = region::Region::new(2, 20, false);
+    let kind = if name.contains("horse") {
+        MobType::Horse
+    } else if name.contains("mooshroom") {
+        MobType::Mooshroom
+    } else {
+        MobType::Sheep
+    };
+    let (id, left, effects) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let nbt = mc_bamboo_nbt::parse_snbt(&format!(
+            "{{Tame:{}b,Age:{},Sheared:{}b}}",
+            i32::from(!name.ends_with("wild")),
+            if name.ends_with("baby") || name.ends_with("foal") {
+                -200
+            } else {
+                0
+            },
+            i32::from(name.ends_with("shorn"))
+        ))
+        .unwrap();
+        let id = summon_mob(&mut world, kind, Vec3::new(1.5, 64., 0.5), Some(&nbt)).unwrap();
+        if name == "dispenser_mob_horse" {
+            world.with_entity_mut(id, &mut |e| e.first_tick = false);
+        }
+        let stack = ItemStack::new(
+            if kind == MobType::Horse {
+                items::SADDLE
+            } else {
+                items::SHEARS
+            },
+            1,
+        );
+        let left = mc_bamboo_blocks::dispense::execute_at(
+            &mut world,
+            BlockPos::new(0, 64, 0),
+            Direction::East,
+            stack,
+        );
+        (id, left, world.into_effects())
+    };
+    let entity = region.entities.get(id);
+    let mob = entity.as_ref().and_then(|e| e.kind.mob());
+    let mut out = vec![
+        left.count,
+        mc_bamboo_blocks::durability::damage_of(&left).unwrap_or(0),
+        i32::from(entity.as_ref().is_none_or(|e| e.removed)),
+        i32::from(mob.is_some_and(|m| m.mob_type == MobType::Sheep && sheep::is_sheared(m))),
+        mob.map_or(0, |m| m.equipment.get(EquipmentSlot::Saddle).count),
+        i32::from(mob.is_some_and(|m| m.persistence_required)),
+        i32::from(mob.is_some_and(|m| m.equipment.drop_chance(EquipmentSlot::Saddle) > 1.0)),
+    ];
+    out.push(
+        region
+            .entities
+            .iter()
+            .filter(|e| e.kind.mob().is_some_and(|m| m.mob_type == MobType::Cow))
+            .count() as i32,
+    );
+    let drops: Vec<_> = region
+        .entities
+        .iter()
+        .filter_map(|e| {
+            if let EntityKind::Item(item) = e.kind {
+                Some(item.stack)
+            } else {
+                None
+            }
+        })
+        .collect();
+    out.push(drops.len() as i32);
+    for item in drops {
+        out.extend([item.item, item.count]);
+    }
+    for effect in effects {
+        if let mc_bamboo_blocks::level::Effect::Sound { sound, source, .. } = effect {
+            out.extend([sound, i32::from(source.id())]);
+        }
+    }
+    out
+}
+
 /// `clock-oracle` 用：把官方逐刻给出的时钟初值和天气 / 时间推进参数在
 /// Bamboo 的同一份实现里重放，返回每个时刻的两份时钟状态和 `sky_darken`。
 /// 只在 `oracle-samples` feature 下编进库里。
