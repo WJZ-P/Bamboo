@@ -509,6 +509,10 @@ impl LevelView for FishingLevelView<'_> {
     /// `LocationPredicate` 读的是 `level.getBiome(pos)`（八角插值）。
     ///
     /// `LocationPredicate` reads `level.getBiome(pos)` (octant interpolated).
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        self.global.data.recipe_source.manager()
+    }
+
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
         let biomes = crate::biome_lookup::LevelBiomes::new(self.chunks, &self.global.world_gen);
         i32::try_from(biomes.biome(BlockPos::new(x, y, z))).ok()

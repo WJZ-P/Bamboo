@@ -536,7 +536,10 @@ impl Level for RegionLevel<'_> {
         let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
             return Vec::new();
         };
+        let level =
+            crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global, self.dimension);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
+        params.level = Some(&level);
         params.this_entity = Some(mc_bamboo_loot::EntityView::new(mob_type.entity_type()));
         params.origin = Some(origin);
         let Ok(stacks) = table.get_random_items(&params, self.random.source()) else {
@@ -640,7 +643,10 @@ impl Level for RegionLevel<'_> {
             (pos.z as f32 / 30.0).floor() as i32,
         );
         let seed = self.world_seed.wrapping_add(low.pack());
-        let params = mc_bamboo_loot::LootParams::new(0.0);
+        let level =
+            crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global, self.dimension);
+        let mut params = mc_bamboo_loot::LootParams::new(0.0);
+        params.level = Some(&level);
         let Ok(stacks) = table.get_random_items_with_seed(
             &params,
             seed,
@@ -663,7 +669,10 @@ impl Level for RegionLevel<'_> {
         let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
             return false;
         };
-        let params = mc_bamboo_loot::LootParams::new(0.0);
+        let level =
+            crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global, self.dimension);
+        let mut params = mc_bamboo_loot::LootParams::new(0.0);
+        params.level = Some(&level);
         let Ok(stacks) = table.get_random_items(&params, self.random.source()) else {
             return false;
         };
@@ -735,6 +744,9 @@ impl Level for RegionLevel<'_> {
                 f64::from(pos.y) + 0.5,
                 f64::from(pos.z) + 0.5,
             ));
+        let view =
+            crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global, self.dimension);
+        params.level = Some(&view);
         params.tool = Some(game_stack_to_loot(key));
         params.this_entity = Some(
             self.players

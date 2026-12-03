@@ -600,6 +600,10 @@ impl LevelView for CommandLevel<'_> {
             .map(BlockState)
     }
 
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        self.region.global.data.recipe_source.manager()
+    }
+
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
         biome_at(self.region, BlockPos::new(x, y, z))
     }

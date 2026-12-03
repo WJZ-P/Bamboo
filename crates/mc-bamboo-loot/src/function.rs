@@ -580,7 +580,13 @@ impl LootFunction {
                     None => Ok(stack),
                 }
             }
-            FunctionBody::Smelt { use_input_count } => Ok(smelt(stack, *use_input_count)),
+            FunctionBody::Smelt { use_input_count } => {
+                let recipes = match context.params.level {
+                    Some(level) => level.recipes(),
+                    None => mc_bamboo_recipes::RecipeManager::global(),
+                };
+                smelt(stack, *use_input_count, recipes)
+            }
             FunctionBody::LimitCount { min, max } => {
                 let input = stack.count;
                 let count = match (min, max) {
@@ -1242,97 +1248,30 @@ fn set_random_potion(
 }
 
 /// `SmeltItemFunction.run`：按输入找熔炉配方，结果的数量按输入数量放大。
-fn smelt(stack: LootStack, use_input_count: bool) -> LootStack {
+pub(crate) fn smelt(
+    stack: LootStack,
+    use_input_count: bool,
+    recipes: &mc_bamboo_recipes::RecipeManager<'_>,
+) -> Result<LootStack> {
     if stack.is_empty() {
-        return stack;
+        return Ok(stack);
     }
-    let Some(recipe) = smelting_recipes()
-        .iter()
-        .find(|recipe| recipe.matches(stack.item))
-    else {
-        return stack;
+    let Some(recipe) = recipes.smelting(stack.item) else {
+        return Ok(stack);
     };
-    let mut result = LootStack::new(recipe.result, recipe.count);
-    let new_count = (if use_input_count { stack.count } else { 1 }).wrapping_mul(recipe.count);
-    result.set_count(new_count.min(result.max_stack_size()));
-    result
+    let input = mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count);
+    let Some(output) =
+        mc_bamboo_recipes::assemble(recipe, &[input]).filter(|output| !output.is_empty())
+    else {
+        return Ok(stack);
+    };
+    let count = (if use_input_count { stack.count } else { 1 }).wrapping_mul(output.count);
+    let limit = output.max_stack_size();
+    Ok(LootStack::from_item_stack(&output)?.copy_with_count(count.min(limit)))
 }
 
-/// 测试用：`furnace_smelt` 对一个栈的结果（`use_input_count` 为真）。
-///
-/// For tests: what `furnace_smelt` makes of one stack (`use_input_count` true).
-#[cfg(test)]
-pub(crate) fn smelt_for_test(stack: LootStack) -> LootStack {
-    smelt(stack, true)
-}
-
-struct SmeltingRecipe {
-    ingredients: Vec<Ingredient>,
-    result: i32,
-    count: i32,
-}
-
-enum Ingredient {
-    Item(i32),
-    Tag(&'static [i32]),
-}
-
-impl SmeltingRecipe {
-    fn matches(&self, item: i32) -> bool {
-        self.ingredients.iter().any(|ingredient| match ingredient {
-            Ingredient::Item(id) => *id == item,
-            Ingredient::Tag(ids) => ids.contains(&item),
-        })
-    }
-}
-
-/// 熔炉配方。原料里的标签按现在这一代标签展开，标签换代（`/reload`）后重算。
-///
-/// The smelting recipes. Tag ingredients expand against the tags in effect and are
-/// recomputed after the tags change (`/reload`).
-fn smelting_recipes() -> &'static Vec<SmeltingRecipe> {
-    static RECIPES: mc_bamboo_data::TagCache<Vec<SmeltingRecipe>> = mc_bamboo_data::TagCache::new();
-    RECIPES.get(|| {
-        loot::SMELTING_RECIPES
-            .iter()
-            .map(|(name, raw)| {
-                parse_smelting_recipe(name, raw).expect("生成器导出的熔炉配方必须能解析")
-            })
-            .collect()
-    })
-}
-
-fn parse_smelting_recipe(name: &str, raw: &str) -> Result<SmeltingRecipe> {
-    let value: Value = serde_json::from_str(raw)
-        .map_err(|error| LootError::Invalid(format!("smelting recipe `{name}`: {error}")))?;
-    let map = object(&value, name)?;
-    let mut ingredients = Vec::new();
-    for raw in super::json::string_or_list(required(map, "ingredient", name)?, "ingredient")? {
-        let (name, is_tag) = super::json::holder_name(raw);
-        if is_tag {
-            let ids = names::tag_ids("minecraft:item", name).ok_or_else(|| {
-                LootError::Invalid(format!("unknown item tag `{raw}` in smelting recipe"))
-            })?;
-            ingredients.push(Ingredient::Tag(ids));
-        } else {
-            let item = names::item_id(name).ok_or_else(|| {
-                LootError::Invalid(format!("unknown item `{raw}` in smelting recipe"))
-            })?;
-            ingredients.push(Ingredient::Item(item));
-        }
-    }
-    let result = object(required(map, "result", name)?, "result")?;
-    let result_item =
-        names::single_registry_id(required(result, "id", "result")?, Registry::Item, "result")?;
-    let count = super::json::opt_i32(result, "count", "result", 1)?;
-    Ok(SmeltingRecipe {
-        ingredients,
-        result: result_item,
-        count,
-    })
-}
-
-/// 供 `entry`、`pool` 解析 `modifier` 字段。
+/// 解析条目和池中的修饰器。
+/// Decode the modifier of an entry or pool.
 pub(crate) fn parse_modifier(value: Option<&Value>) -> Result<Option<LootFunction>> {
     value.map(LootFunction::parse).transpose()
 }

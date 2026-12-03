@@ -72,6 +72,6 @@ pub use predicate::{
 pub use random_sequence::{RandomSequence, RandomSequences};
 pub use stack::{
     Components, ENCHANTMENTS as ENCHANTMENTS_COMPONENT, EnchantmentLevels, LootStack,
-    NoEnchantments,
+    NoEnchantments, dyn_to_json,
 };
 pub use table::{LootContainer, LootTable, create_stack_splitter, shuffle_and_split_items};

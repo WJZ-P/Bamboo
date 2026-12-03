@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+pub(crate) use mc_bamboo_loot::dyn_to_json;
 use mc_bamboo_loot::{Components, LootStack};
 use mc_bamboo_protocol::{
     components::{
@@ -20,7 +21,7 @@ use mc_bamboo_protocol::{
     },
     item::ItemStack,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tracing::warn;
 
 /// 把方块实体收集出的组件转成 `BLOCK_ENTITY` 参数里的 JSON 组件表。
@@ -52,39 +53,6 @@ pub fn component_json(patch: &ComponentPatch) -> Components {
         }
     }
     out
-}
-
-/// 官方 `NbtOps.convertTo(JsonOps, tag)`：数值、布尔字节、列表和映射都按 JSON 表示。
-///
-/// Vanilla `NbtOps.convertTo(JsonOps, tag)`: numbers, boolean bytes, lists and maps
-/// in their JSON form.
-pub(crate) fn dyn_to_json(value: &Dyn) -> Value {
-    match value {
-        Dyn::Byte(value) => Value::from(*value),
-        Dyn::Short(value) => Value::from(*value),
-        Dyn::Int(value) => Value::from(*value),
-        Dyn::Long(value) => Value::from(*value),
-        Dyn::Float(value) => Value::from(*value),
-        Dyn::Double(value) => Value::from(*value),
-        Dyn::Bool(value) => Value::Bool(*value),
-        Dyn::String(value) => Value::String(value.clone()),
-        Dyn::List(values) => Value::Array(values.iter().map(dyn_to_json).collect()),
-        Dyn::Map(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(name, value)| (name.clone(), dyn_to_json(value)))
-                .collect::<Map<String, Value>>(),
-        ),
-        Dyn::ByteArray(values) => {
-            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
-        }
-        Dyn::IntArray(values) => {
-            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
-        }
-        Dyn::LongArray(values) => {
-            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
-        }
-    }
 }
 
 /// 把战利品表的一堆变成游戏里的物品堆。

@@ -259,8 +259,39 @@ struct Report {
 /// 启动官方进程，边读边比较。
 ///
 /// Starts the official process and compares each case as it arrives.
-pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
-    let options = Options::parse(args)?;
+pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
+    run_cases(
+        command,
+        Options::parse(args)?,
+        include_str!("../java/loot-functions.json"),
+        &FlatLevel(None),
+    )
+}
+
+pub(super) fn pack_functions(
+    mut command: Command,
+    folder: &std::path::Path,
+    selected: &str,
+    fixture: &std::path::Path,
+    world: &dyn LevelView,
+) -> Result<(), String> {
+    command
+        .arg("--packs")
+        .arg(folder)
+        .arg("--selected")
+        .arg(selected)
+        .arg("--functions")
+        .arg(fixture);
+    let cases = std::fs::read_to_string(fixture).map_err(|e| e.to_string())?;
+    run_cases(command, Options::parse(&["--cases", "4"])?, &cases, world)
+}
+
+fn run_cases(
+    mut command: Command,
+    options: Options,
+    functions: &str,
+    world: &dyn LevelView,
+) -> Result<(), String> {
     let mut child = command
         .args(&options.forwarded)
         .stdout(Stdio::piped())
@@ -272,12 +303,11 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
 
     let mut report = Report {
         show: options.show.unwrap_or(DEFAULT_SHOW),
-        functions: serde_json::from_str(include_str!("../java/loot-functions.json"))
-            .map_err(|error| error.to_string())?,
+        functions: serde_json::from_str(functions).map_err(|error| error.to_string())?,
         break_function_rng: options.break_function_rng,
         ..Report::default()
     };
-    let read = report.read_lines(BufReader::new(stdout));
+    let read = report.read_lines(BufReader::new(stdout), world);
     if read.is_err() {
         let _ = child.kill();
     }
@@ -293,7 +323,11 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
 }
 
 impl Report {
-    fn read_lines(&mut self, source: BufReader<impl Read>) -> Result<(), String> {
+    fn read_lines(
+        &mut self,
+        source: BufReader<impl Read>,
+        world: &dyn LevelView,
+    ) -> Result<(), String> {
         for line in source.lines() {
             let line = line.map_err(|error| format!("cannot read from java: {error}"))?;
             if !line.starts_with('{') {
@@ -321,7 +355,7 @@ impl Report {
                 }
                 "function" => {
                     self.function += 1;
-                    if let Err(error) = self.check_function(&case) {
+                    if let Err(error) = self.check_function(&case, world) {
                         self.mismatch(format!("{} (seed {:?}): {error}", case.scenario, case.seed));
                     }
                 }
@@ -336,7 +370,7 @@ impl Report {
         Ok(())
     }
 
-    fn check_function(&self, case: &Line) -> Result<(), String> {
+    fn check_function(&self, case: &Line, world: &dyn LevelView) -> Result<(), String> {
         let scenario = self
             .functions
             .iter()
@@ -371,7 +405,7 @@ impl Report {
         }
         let mut params = LootParams::new(0.0).with_origin(Position::new(0.0, 0.0, 0.0));
         params.this_entity = Some(entity);
-        params.level = Some(&FlatLevel(None));
+        params.level = Some(world);
         let context = LootContext::new(&params, &random);
         let output = modifier
             .apply(LootStack::new(item, 1), &context)

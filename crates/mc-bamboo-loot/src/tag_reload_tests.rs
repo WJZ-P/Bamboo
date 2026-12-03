@@ -47,15 +47,36 @@ fn enchantment_definitions_follow_a_tag_change() {
 /// (`furnace_smelt`).
 #[test]
 fn smelting_ingredients_follow_a_tag_change() {
-    let _guard = tag_test_lock();
+    use mc_bamboo_data::tag_snapshot::TagSnapshot;
+    use mc_bamboo_recipes::{RecipeFile, RecipeManager, RecipeRegistry};
     let bush = item_id("minecraft:dead_bush").expect("有枯萎的灌木");
     let charcoal = item_id("minecraft:charcoal").expect("有木炭");
-    let smelt = || crate::function::smelt_for_test(LootStack::new(bush, 1)).item;
-    assert_eq!(smelt(), bush);
-    install_with("minecraft:logs_that_burn", bush);
-    assert_eq!(smelt(), charcoal);
-    reset_tags();
-    assert_eq!(smelt(), bush);
+    let smelt = |recipes: &RecipeManager<'_>| {
+        crate::function::smelt(LootStack::new(bush, 1), true, recipes)
+            .unwrap()
+            .item
+    };
+    assert_eq!(smelt(RecipeManager::global()), bush);
+    let mut tags = TagSnapshot::default();
+    let key = "minecraft:logs_that_burn";
+    let mut items = tags.find("minecraft:item", key).unwrap().to_vec();
+    items.push(bush);
+    tags.bind("minecraft:item", [(key.to_owned(), items)].into());
+    let (id, json) = mc_bamboo_data::loot::SMELTING_RECIPES
+        .iter()
+        .find(|(name, _)| *name == "minecraft:charcoal")
+        .unwrap();
+    let registry = RecipeRegistry::load(
+        &[RecipeFile {
+            id: (*id).to_owned(),
+            pack: "fixture".to_owned(),
+            contents: json.as_bytes().to_vec(),
+        }],
+        &tags,
+    )
+    .unwrap();
+    assert_eq!(smelt(registry.manager()), charcoal);
+    assert_eq!(smelt(RecipeManager::global()), bush);
 }
 
 /// 按名字缓存的战利品表、交易在标签换代以后重新解析（解析时 `#标签` 当场展开）。

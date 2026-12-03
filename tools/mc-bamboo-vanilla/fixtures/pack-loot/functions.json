@@ -1,0 +1,7 @@
+[
+  {"name":"tagged_input","item":"minecraft:stick","modifier":{"type":"minecraft:furnace_smelt"}},
+  {"name":"cap_count","item":"minecraft:stick","modifier":[{"type":"minecraft:set_count","count":4},{"type":"minecraft:furnace_smelt","use_input_count":true}]},
+  {"name":"ignore_input_count","item":"minecraft:stick","modifier":[{"type":"minecraft:set_count","count":4},{"type":"minecraft:furnace_smelt","use_input_count":false}]},
+  {"name":"no_recipe","item":"minecraft:diamond","modifier":{"type":"minecraft:furnace_smelt"}},
+  {"name":"core_recipe","item":"minecraft:raw_gold","modifier":{"type":"minecraft:furnace_smelt"}}
+]

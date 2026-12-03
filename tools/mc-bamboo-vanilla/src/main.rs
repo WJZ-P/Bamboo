@@ -241,6 +241,8 @@ mod oracle;
 #[cfg(feature = "oracle")]
 mod pack_create;
 #[cfg(feature = "oracle")]
+mod pack_loot;
+#[cfg(feature = "oracle")]
 mod pack_menu;
 #[cfg(feature = "oracle")]
 mod pack_resources_oracle;
@@ -489,6 +491,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
       mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla pack-create-files <java 路径>
+      mc-bamboo-vanilla pack-loot <java 路径>
       mc-bamboo-vanilla pack-menu <java 路径>
       mc-bamboo-vanilla pack-resources <java 路径> <datapacks 目录> <包 id>...
       mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -610,6 +613,8 @@ fn run() -> Result<(), String> {
                 official_program(java, "tools/mc-bamboo-vanilla/java/PackResourceOracle.java")?;
             pack_resources_oracle::run(command, folder, ids)
         }
+        #[cfg(feature = "oracle")]
+        ["pack-loot", java] => pack_loot::run(java),
         #[cfg(feature = "oracle")]
         ["pack-create-files", java] => pack_create::run(java),
         ["pack-menu", java] => pack_menu_cli(java),

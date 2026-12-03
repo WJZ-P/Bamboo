@@ -185,11 +185,15 @@ public final class LootOracle {
         String entityTable = null;
         boolean explorer = false;
         Path functions = null;
+        Path packs = null;
+        String selectedPack = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--cases" -> cases = Integer.parseInt(args[++i]);
                 case "--seed" -> seed = Long.parseLong(args[++i]);
                 case "--explorer" -> explorer = true;
+                case "--packs" -> packs = Path.of(args[++i]);
+                case "--selected" -> selectedPack = args[++i];
                 case "--functions" -> functions = Path.of(args[++i]);
                 case "--entity-table" -> entityTable = args[++i];
                 default -> throw new IllegalArgumentException(
@@ -199,9 +203,12 @@ public final class LootOracle {
 
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        PackRepository repository = ServerPacksSource.createVanillaTrustedRepository();
+        PackRepository repository = packs == null ? ServerPacksSource.createVanillaTrustedRepository()
+                : ServerPacksSource.createPackRepository(packs, new net.minecraft.world.level.validation.DirectoryValidator(path -> false));
         repository.reload();
-        repository.setSelected(List.of("vanilla"));
+        var selection = selectedPack == null ? List.of("vanilla") : List.of("vanilla", selectedPack);
+        repository.setSelected(selection);
+        if (!List.copyOf(repository.getSelectedIds()).equals(selection)) throw new AssertionError(selection);
         try (CloseableResourceManager resources =
                 new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
             World world = World.load(resources);

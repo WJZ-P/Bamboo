@@ -341,6 +341,12 @@ pub struct ExplorationMapResult {
 /// 返回 `None` 表示本实现拿不到这个信息，求值会以 `Unsupported` 结束。
 /// 不能拿默认值冒充：比如把生物群系当成 0，背鳍箱子的条件就会悄悄变错。
 pub trait LevelView {
+    /// 此世界当前数据代的配方，供掉落修饰器读取。
+    /// Recipes of this world's data generation, used by loot modifiers.
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        mc_bamboo_recipes::RecipeManager::global()
+    }
+
     fn is_loaded(&self, x: i32, y: i32, z: i32) -> Option<bool>;
     fn block_state(&self, x: i32, y: i32, z: i32) -> Option<BlockState>;
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32>;

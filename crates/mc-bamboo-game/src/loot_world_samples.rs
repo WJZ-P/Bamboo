@@ -40,6 +40,24 @@ pub fn with_world<T>(evaluate: impl FnOnce(&dyn LevelView) -> T) -> T {
     ))
 }
 
+/// 用已选择指定包的游戏世界运行同一组掉落条件和修饰器。
+/// Evaluate loot conditions and modifiers with the packs selected in a game world.
+pub fn with_packs<T>(
+    folder: &std::path::Path,
+    config: &mc_bamboo_datapack::PackConfig,
+    evaluate: impl FnOnce(&dyn LevelView) -> T,
+) -> std::io::Result<T> {
+    let mut global = crate::global::Global::default();
+    global.packs = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
+    let mut region = Region::new(2, 20, false);
+    global.publish(&mut region);
+    Ok(evaluate(&ChunkLevel::new(
+        &region.chunks,
+        &region.global,
+        region.facts,
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Tag, with_world};
