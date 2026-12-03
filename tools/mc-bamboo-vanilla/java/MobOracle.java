@@ -4259,6 +4259,23 @@ public final class MobOracle {
                 wander.mob(8, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(wander);
             }
+            for (boolean bypass : List.of(false, true)) {
+                Scene wear = new Scene(bypass ? "wolf_body_bypass" : "wolf_body_wear").ticks(8).difficulty(2);
+                Scenes.ground(wear, 8);
+                wear.mob(8, 0.5, 64.0, 0.5, 0.0F, 61L, 0);
+                wear.hurts.add(new double[]{3, 0, 8.0, bypass ? -2 : -1});
+                scenes.add(wear);
+            }
+            for (boolean riding : List.of(false, true)) {
+                Scene follow = new Scene(riding ? "wolf_owner_riding" : "wolf_owner_walking").ticks(42);
+                Scenes.ground(follow, 18);
+                follow.mob(0, 0.5, 64.0, 0.5, 0.0F, 17L, 0);
+                follow.mob(8, 0.5, 64.0, 0.5, 0.0F, 61L, 0);
+                follow.player(11.5, 64.0, 0.5, Items.AIR);
+                follow.tamedWolf(1);
+                if (riding) follow.ride(1, 0);
+                scenes.add(follow);
+            }
             Scene hunt = new Scene("wolf_hunt_rabbit").ticks(300);
             Scenes.ground(hunt, 15);
             hunt.mob(8, 0.5, 64.0, 0.5, 0.0F, 51L, 0);
@@ -26829,6 +26846,13 @@ public final class MobOracle {
             if (i == 0 && scene.temper >= 0
                     && mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse) {
                 horse.setTemper(scene.temper);
+            }
+            if (scene.name.startsWith("wolf_owner_")) {
+                if (i == 0) mob.setNoAi(true);
+                else mob.getGoalSelector().removeAllGoals(goal -> !(goal instanceof net.minecraft.world.entity.ai.goal.FollowOwnerGoal));
+            }
+            if (scene.name.startsWith("wolf_body_")) {
+                mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.IRON_CHESTPLATE));
             }
             if (scene.name.startsWith("fox_alert_") && i == 1) {
                 mob.setNoAi(true);

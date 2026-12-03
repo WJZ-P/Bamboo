@@ -4829,7 +4829,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         // `TamableAnimalPanicGoal.tick` teleports to a distant owner first.
         Goal::Panic { .. } if super::tame::is_tamable(mob.mob_type) => {
             let view = ctx.blocks();
-            if !super::tame::unable_to_move_to_owner(mob, view)
+            if !super::tame::unable_to_move_to_owner(me, mob, view)
                 && super::tame::should_try_teleport_to_owner(me, mob, view)
             {
                 super::tame::try_to_teleport_to_owner(me, mob, view);

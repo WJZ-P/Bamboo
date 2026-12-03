@@ -4197,14 +4197,14 @@ fn hurt_living(
         if amount <= mob.last_hurt {
             return false;
         }
-        actually_hurt(me, mob, source, amount - mob.last_hurt);
+        actually_hurt(me, mob, ctx.blocks(), source, amount - mob.last_hurt);
         after_actually_hurt(me, mob, &source, ctx.blocks().game_time());
         mob.last_hurt = amount;
         false
     } else {
         mob.last_hurt = amount;
         mob.damage_cooldown = 20;
-        actually_hurt(me, mob, source, amount);
+        actually_hurt(me, mob, ctx.blocks(), source, amount);
         after_actually_hurt(me, mob, &source, ctx.blocks().game_time());
         mob.hurt_duration = 10;
         mob.hurt_time = mob.hurt_duration;
@@ -4446,7 +4446,13 @@ fn after_actually_hurt(me: &mut Entity, mob: &mut Mob, source: &DamageSource, ti
 }
 
 /// `Animal.actuallyHurt` → `LivingEntity.actuallyHurt`。没有护甲、效果和吸收。
-fn actually_hurt(me: &mut Entity, mob: &mut Mob, source: DamageSource, amount: f32) {
+fn actually_hurt(
+    me: &mut Entity,
+    mob: &mut Mob,
+    view: &dyn BlockView,
+    source: DamageSource,
+    amount: f32,
+) {
     // `Wolf.actuallyHurt`：狼铠把这次伤害全吸收掉，只扣耐久、不掉血。
     // `Wolf.actuallyHurt`: wolf armour absorbs the hit, spending durability only.
     if super::wolf::can_armor_absorb(mob, source) {
@@ -4454,9 +4460,11 @@ fn actually_hurt(me: &mut Entity, mob: &mut Mob, source: DamageSource, amount: f
         return;
     }
     mob.in_love = 0;
-    let _ = me;
     let mut amount = amount;
     if !source.kind.bypasses_armor() {
+        if mob.mob_type == super::MobType::Wolf {
+            super::wolf::hurt_body_armor(mob, view, source.kind, amount);
+        }
         let armor = mth::floor(mob.attributes.value(attribute::ARMOR)) as f32;
         let toughness = mob.attributes.value(attribute::ARMOR_TOUGHNESS) as f32;
         let factor = 2.0 + toughness / 4.0;

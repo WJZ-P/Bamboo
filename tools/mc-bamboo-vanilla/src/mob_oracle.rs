@@ -3590,6 +3590,21 @@ impl Report {
                                 );
                             }
                         }
+                        if case.name.starts_with("wolf_owner_") {
+                            if index == 0 {
+                                mob.no_ai = true;
+                            } else {
+                                mob.goals
+                                    .goals
+                                    .retain(|entry| entry.goal.name() == "FollowOwnerGoal");
+                            }
+                        }
+                        if case.name.starts_with("wolf_body_") {
+                            mob.equipment.set(
+                                mc_bamboo_protocol::packet::play::EquipmentSlot::Body,
+                                ItemStack::new(mc_bamboo_data::items::IRON_CHESTPLATE, 1),
+                            );
+                        }
                         if case.name.starts_with("fox_alert_") && index == 1 {
                             mob.no_ai = true;
                             mob.shift_key_down = case.name.ends_with("_discrete");
