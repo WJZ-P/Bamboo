@@ -1137,11 +1137,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `getDeltaMovement()`，移动校验的 `expected`（官方判据 `moved - expected > 300 * packets` 里减掉的那一顶）因此变大，
 客户端那份加速则靠同步过来的 `DATA_ATTACHED_TO_TARGET` 在本地对同一玩家施加；`elytra_movement_check` 关掉时这段校验整体跳过。
 
+烟花加速按官方 `isFallFlying()` 门控：玩家中途落地后烟花不再加速、但仍跟随到寿命。左右手（`getMainArm()`）
+与副手判断、解拴绳（`LEAD_BREAK`）、`dropLeash()` 掉 `LEAD` 物品和 `dropAllLeashConnections` 的 SHEAR 事件
+都已接入；烟花 `use` 的 SHEAR 源实体为空（字节码与任务书「null 不发」不同，按字节码），细节见「烟花火箭」一节。
+
 已知限制：
 
-- 烟花加速按官方 `isFallFlying()` 门控：玩家中途落地后烟花不再加速、但仍跟随到寿命。左右手（`getMainArm()`）
-  与副手判断、解拴绳（`LEAD_BREAK`）、`dropLeash()` 掉 `LEAD` 物品和 `dropAllLeashConnections` 的 SHEAR 事件
-  都已接入；烟花 `use` 的 SHEAR 源实体为空（字节码与任务书「null 不发」不同，按字节码），细节见「烟花火箭」一节。
 - 移动校验比官方严，也有几处更松。激流、睡眠、击退宽限、切维度和单人房主仍有差异。
   非滑翔时的预期位移主要来自跳跃和卡在方块里的减速。碰撞算方块和世界边界，
   边界按官方 `Entity.collectCollidersIgnoringWorldBorder` 的条件（离边界够近）才把碰撞形状加进来；
@@ -2913,6 +2914,14 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
   骷髅马能在水下走（`getWaterSlowDown = 0.96`、`#can_breathe_under_water`）、不溺水；
   驯服与交互、战利品表、刷怪蛋和存档都接好。
 
+**骑士已经真的骑在马上**：「生物骑生物」的载具模型已接入（见「生物骑乘」一节；
+蜘蛛骑士、鸡骑士、骆驼尸壳骑士也都在）。`SkeletonTrapGoal.tick` 照官方生成四名骷髅骑士，
+`spawn_trap` 给原陷阱马 `add_passenger`、给三匹新马各 `start_riding`，
+乘客名单、`set_passengers` 同步包和逐刻骑手位置都走通用骑乘链；
+`trap_gear` 逐位对拍四名骑士的 `finalizeSpawn` 装备与 `MOB_SPAWN_EQUIPMENT` 附魔，
+`trap_near` / `trap_far` 比 `isTrap` / `isTame`、生成实体数和随机源。
+三匹新马的跳跃力随机化走 `randomize_skeleton`，同样写进属性表。
+
 **已知限制**：
 
 - 官方 POI 记录在区块未加载时也存在，`getHeight` 还会强制加载区块；Bamboo 只看已加载的区块。
@@ -2922,13 +2931,6 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
   接上：非和平难度下 `convertTo(ZOMBIFIED_PIGLIN, ConversionParams.single(this, false, true))`，
   转换时 `convertCommon` 不转移乘客——新僵尸猪灵不带乘客生成，原来的猪被 `discard` 掉，
   骑在上面的玩家走「生物骑乘」一节里载具被移除时的下车（这一步没有单独对拍）。
-- **骑士已经真的骑在马上**：「生物骑生物」的载具模型已接入（见「生物骑乘」一节；
-  蜘蛛骑士、鸡骑士、骆驼尸壳骑士也都在）。`SkeletonTrapGoal.tick` 照官方生成四名骷髅骑士，
-  `spawn_trap` 给原陷阱马 `add_passenger`、给三匹新马各 `start_riding`，
-  乘客名单、`set_passengers` 同步包和逐刻骑手位置都走通用骑乘链；
-  `trap_gear` 逐位对拍四名骑士的 `finalizeSpawn` 装备与 `MOB_SPAWN_EQUIPMENT` 附魔，
-  `trap_near` / `trap_far` 比 `isTrap` / `isTame`、生成实体数和随机源。
-  三匹新马的跳跃力随机化走 `randomize_skeleton`，同样写进属性表。
 - 雷声和撞击声由客户端播放。服务端尚未发出雷击振动游戏事件；`lightning_strike` 进度在闪电消失时检查，引雷三叉戟命中后的 `channeled_lightning` 会检查被击中的实体。
 - 僵尸马的自然刷怪照官方 `SpawnPlacements` 走 `Monster::checkMonsterSpawnRules`（要够黑），
   类别是 `MobCategory.MONSTER`（算怪物上限）；`mob-oracle --only natural_spawn` 的
