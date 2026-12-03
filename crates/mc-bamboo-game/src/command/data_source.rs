@@ -283,8 +283,12 @@ pub(crate) fn write(
                     let vehicle = live.vehicle;
                     let cooldown = live.boarding_cooldown;
                     let passengers = live.kind.passengers_mut().map(std::mem::take);
-                    let split = rebuilt.clone().split();
-                    *live = split.into_entity();
+                    if let mc_bamboo_blocks::entity::EntityKind::Decor(before) = &live.kind
+                        && let Some(after) = rebuilt.decor_mut()
+                    {
+                        after.push_generation = before.push_generation;
+                    }
+                    *live = rebuilt;
                     live.vehicle = vehicle;
                     live.boarding_cooldown = cooldown;
                     if let (Some(list), Some(slot)) = (passengers, live.kind.passengers_mut()) {

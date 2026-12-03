@@ -429,7 +429,7 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             // `BlockAttachedEntity.thunderHit` 是空的；坐垫覆写成 `kill` 加掉落。
             // `BlockAttachedEntity.thunderHit` is empty; a cushion overrides it with
             // `kill` and a drop.
-            KindPublic::Cushion(_) => super::cushion::thunder_hit(world, uid),
+            KindPublic::Cushion(_) => super::cushion::break_and_drop(world, uid, true),
             KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::LeashKnot { .. } => {}
             // 地上的物品有血量：着火加一，再挨 5 点闪电伤害。
             // A ground item has health: one more fire tick, then 5 lightning damage.

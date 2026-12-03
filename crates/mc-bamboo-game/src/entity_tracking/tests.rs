@@ -1522,3 +1522,27 @@ fn a_changed_text_is_sent_and_an_idle_one_is_not() {
         });
     assert_eq!(packets, vec![expected]);
 }
+
+#[test]
+fn a_pushed_interaction_sends_its_motion_before_the_next_interval() {
+    let mut entity = mc_bamboo_blocks::entity::Entity::decor(
+        entity_type::INTERACTION,
+        Vec3::new(0.0, 64.0, 0.0),
+    )
+    .unwrap();
+    entity.id = 777;
+    let row = entity.clone().split();
+    let initial = Snapshot::of(&row.public);
+    let mut tracked = TrackedEntity::new(&initial);
+    let _ = tracked.step(&initial, false, false);
+    entity.delta = Vec3::new(0.25, 0.0, 0.0);
+    entity.decor_mut().unwrap().push_generation += 1;
+    let row = entity.split();
+    let pushed = Snapshot::of(&row.public);
+    let expected = mc_bamboo_protocol::frame::packet_body(&SetEntityMotion {
+        entity_id: pushed.id,
+        movement: pushed.delta,
+    });
+    assert_eq!(tracked.step(&pushed, false, false), vec![expected]);
+    assert!(tracked.step(&pushed, false, false).is_empty());
+}

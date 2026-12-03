@@ -516,16 +516,16 @@ pub(crate) fn hurt(
     true
 }
 
-/// `Cushion.thunderHit`：没移除就 `kill` 再 `dropItem(闪电)`。
+/// 闪电直接打碎坐垫，非零推动也会打碎，只有前者保护掉落物。
 ///
-/// `Cushion.thunderHit`: when not removed, `kill` then `dropItem(lightning)`.
-pub(crate) fn thunder_hit(world: &mut crate::world::World, uid: EntityUid) {
+/// Lightning and nonzero pushes both break the seat. Lightning also protects its drop.
+pub(crate) fn break_and_drop(world: &mut crate::world::World, uid: EntityUid, lightning: bool) {
     let Some(mut entity) = world.take_entity_for_hanging(uid) else {
         return;
     };
     let drop = match &entity.kind {
         EntityKind::Cushion(cushion) if !entity.removed => Some(CushionDrop {
-            lightning: true,
+            lightning,
             ..CushionDrop::of(cushion)
         }),
         _ => None,
@@ -652,7 +652,7 @@ mod tests {
         let mut ticks = BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
         let uid = world.spawn_entity(Entity::cushion(Vec3::new(0.5, 64.0, 0.5), 14));
-        thunder_hit(&mut world, uid);
+        break_and_drop(&mut world, uid, true);
         let item = world
             .live_entities()
             .into_iter()

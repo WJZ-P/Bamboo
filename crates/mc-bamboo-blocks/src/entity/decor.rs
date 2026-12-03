@@ -358,6 +358,9 @@ pub enum DecorKind {
 /// All of a decor entity's own data, shared by both row halves through an [`Arc`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decor {
+    /// 最近的推动序号，用于追踪器消费一次速度同步。
+    /// Generation of the last push, consumed once per tracker.
+    pub push_generation: u32,
     pub base: EntityBase,
     /// `xRot`（存档 `Rotation[1]`，`add_entity` 的俯仰角）。展示实体用它定朝向。
     ///
@@ -390,6 +393,7 @@ impl Decor {
             _ => return None,
         };
         Some(Self {
+            push_generation: 0,
             base: EntityBase::default(),
             x_rot: 0.0,
             kind,
