@@ -3,7 +3,7 @@
 //! 一次放置的流程：取树高、树叶高度和半径 → 检查高度范围和可用空间 → 放树根 →
 //! 放树干（得到若干树叶挂点）→ 每个挂点放树叶 → 装饰器 → `updateLeaves` 把树叶的
 //! `distance` 写好。树根、树干、树叶、装饰的位置各记在一个和 Java `HashSet` 迭代顺序
-//! 一致的集合里，见 [`java_set`]。
+//! 一致的集合里，见 [`crate::feature::java_set`]。
 //!
 //! `TreeFeature`, translated line by line from official 26.3 `TreeFeature.place` /
 //! `doPlace`.
@@ -12,14 +12,14 @@
 //! range and free space → place roots → place the trunk (yielding foliage attachments)
 //! → place foliage at each attachment → decorators → `updateLeaves` writes the leaves'
 //! `distance`. Root, trunk, foliage and decoration positions are each recorded in a set
-//! that iterates like Java's `HashSet`, see [`java_set`].
+//! that iterates like Java's `HashSet`, see [`crate::feature::java_set`].
 //!
 
 pub mod config;
 pub mod decorator;
 pub mod fallen;
 pub mod foliage;
-pub mod java_set;
+
 pub mod leaves;
 pub mod root;
 pub mod trunk;
@@ -38,9 +38,9 @@ use crate::feature::{
     placement::PlaceOutcome, shape_update::update_shape_at_edge, world::FeatureWorld,
 };
 
+use super::java_set::JavaPosSet;
 use config::TreeConfig;
 use decorator::Recursion;
-use java_set::JavaHashSet;
 
 pub(crate) type Pos = (i32, i32, i32);
 
@@ -216,20 +216,20 @@ impl TreeFeature {
 /// The world plus the four `HashSet<BlockPos>` of one official placement.
 pub(crate) struct TreePlace<'a, 'w> {
     pub world: &'w mut FeatureWorld<'a>,
-    pub roots: JavaHashSet,
-    pub trunks: JavaHashSet,
-    pub foliage: JavaHashSet,
-    pub decorations: JavaHashSet,
+    pub roots: JavaPosSet,
+    pub trunks: JavaPosSet,
+    pub foliage: JavaPosSet,
+    pub decorations: JavaPosSet,
 }
 
 impl<'a, 'w> TreePlace<'a, 'w> {
     fn new(world: &'w mut FeatureWorld<'a>) -> Self {
         Self {
             world,
-            roots: JavaHashSet::new(),
-            trunks: JavaHashSet::new(),
-            foliage: JavaHashSet::new(),
-            decorations: JavaHashSet::new(),
+            roots: JavaPosSet::new(),
+            trunks: JavaPosSet::new(),
+            foliage: JavaPosSet::new(),
+            decorations: JavaPosSet::new(),
         }
     }
 
