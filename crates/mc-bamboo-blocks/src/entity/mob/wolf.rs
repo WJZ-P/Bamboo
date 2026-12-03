@@ -311,7 +311,13 @@ pub(super) fn target_goals() -> GoalSelector {
         wrap(5, Goal::Wolf(WolfGoal::nearest(WolfTarget::Prey))),
         wrap(6, Goal::Wolf(WolfGoal::nearest(WolfTarget::BabyTurtle))),
         wrap(7, Goal::Wolf(WolfGoal::nearest(WolfTarget::Skeleton))),
-        wrap(8, Goal::Wolf(WolfGoal::ResetUniversalAnger)),
+        wrap(
+            8,
+            Goal::ResetUniversalAnger {
+                last: 0,
+                alert_others: true,
+            },
+        ),
     ];
     selector
 }
@@ -862,7 +868,7 @@ pub(super) fn wants_to_attack(ctx: &dyn EntityCtx, target: EntityUid, owner: &Pl
 // ---- 持续仇恨（NeutralMob）----
 
 /// `Wolf.startPersistentAngerTimer`：`TimeUtil.rangeOfSeconds(20, 39)` 取一次。
-fn start_persistent_anger_timer(me: &mut Entity, mob: &mut Mob, now: i64) {
+pub(super) fn start_persistent_anger_timer(me: &mut Entity, mob: &mut Mob, now: i64) {
     let ticks = me.random.next_int_bounded(39 * 20 - 20 * 20 + 1) + 20 * 20;
     mob.wolf.anger_end_time = now + i64::from(ticks);
 }
@@ -965,11 +971,13 @@ fn player_by_uuid(view: &dyn BlockView, uuid: [u8; 16]) -> Option<PlayerView> {
     found
 }
 
-/// `NeutralMob.isAngryAt`（`universalAnger` 规则 Bamboo 没有，按关闭算）。
-///
-/// `NeutralMob.isAngryAt`; the `universalAnger` rule is treated as off.
+/// 狼按持久 UUID 或通用愤怒选择可攻击的玩家。
+/// Wolves select an attackable player by persistent UUID or universal anger.
 pub(super) fn is_angry_at(mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> bool {
     anger_matches(mob, ctx, uid)
+        || (mob.wolf.angry_at.is_none()
+            && mob.wolf.is_angry(ctx.blocks().game_time())
+            && ctx.blocks().block_game_rules().universal_anger)
 }
 
 // ---- 每刻的钩子 ----

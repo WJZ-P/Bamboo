@@ -216,6 +216,9 @@ pub(super) fn reset(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, ale
 pub(in crate::entity) fn refresh(me: &mut Entity, mob: &mut Mob, now: i64) {
     if mob.mob_type == super::MobType::Enderman {
         super::enderman::refresh_anger(me, mob, now);
+    } else if mob.mob_type == super::MobType::Wolf {
+        super::wolf::stop_being_angry(me, mob);
+        super::wolf::start_persistent_anger_timer(me, mob, now);
     } else {
         stop_being_angry(mob);
         mob.anger.end_time = now + i64::from(400 + me.random.next_int_bounded(381));

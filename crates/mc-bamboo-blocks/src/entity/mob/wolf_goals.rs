@@ -71,11 +71,6 @@ pub enum WolfGoal {
         found: Option<EntityUid>,
         unseen_ticks: i32,
     },
-    /// `ResetUniversalAngerTargetGoal(wolf, true)`：Bamboo 没有 `universalAnger` 规则，
-    /// 按关闭算，`canUse` 恒假。
-    ///
-    /// The `universalAnger` rule does not exist in Bamboo and counts as off.
-    ResetUniversalAnger,
 }
 
 /// `Goal.reducedTickDelay(10)`：`NearestAttackableTargetGoal.randomInterval`。
@@ -120,7 +115,6 @@ impl WolfGoal {
             Self::AvoidLlama(_) => &[Flag::Move],
             Self::Beg { .. } => &[Flag::Look],
             Self::HurtBy { .. } | Self::Nearest { .. } => &[Flag::Target],
-            Self::ResetUniversalAnger => &[],
         }
     }
 
@@ -131,7 +125,6 @@ impl WolfGoal {
             Self::HurtBy { .. } => "HurtByTargetGoal",
             Self::Nearest { kind, .. } if kind.wild_only() => "NonTameRandomTargetGoal",
             Self::Nearest { .. } => "NearestAttackableTargetGoal",
-            Self::ResetUniversalAnger => "ResetUniversalAngerTargetGoal",
         }
     }
 
@@ -155,6 +148,10 @@ impl WolfGoal {
             }
             Self::HurtBy { timestamp, .. } => {
                 mob.last_hurt_by_mob_timestamp != *timestamp
+                    && !(ctx.blocks().block_game_rules().universal_anger
+                        && mob
+                            .last_hurt_by_mob
+                            .is_some_and(|uid| goals::player_by_uid(ctx.blocks(), uid).is_some()))
                     && mob
                         .last_hurt_by_mob
                         .is_some_and(|uid| hurt_by_can_attack(mob, ctx, uid))
@@ -169,7 +166,6 @@ impl WolfGoal {
                 *found = find_target(me, mob, ctx, *kind);
                 found.is_some()
             }
-            Self::ResetUniversalAnger => false,
         }
     }
 
@@ -209,7 +205,6 @@ impl WolfGoal {
                 let seen = kind.must_see().then_some(unseen_ticks);
                 target_goal_continue(me, mob, ctx, seen, 60)
             }
-            Self::ResetUniversalAnger => false,
         }
     }
 
@@ -240,7 +235,6 @@ impl WolfGoal {
                 mob.target = *found;
                 *unseen_ticks = 0;
             }
-            Self::ResetUniversalAnger => {}
         }
     }
 
@@ -256,7 +250,6 @@ impl WolfGoal {
                 mob.target = None;
                 *found = None;
             }
-            Self::ResetUniversalAnger => {}
         }
     }
 

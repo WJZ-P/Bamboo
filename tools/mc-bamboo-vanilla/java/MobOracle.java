@@ -4261,6 +4261,16 @@ public final class MobOracle {
             angry.player(4.5, 64.0, 0.5, Items.AIR);
             angry.hurts.add(new double[] {5, 0, 1.0, 0});
             scenes.add(angry);
+            for (boolean enabled : List.of(false, true)) {
+                Scene wolves = new Scene("wolf_universal_" + (enabled ? "on" : "off")).ticks(24).difficulty(2);
+                wolves.realPlayers = true;
+                Scenes.ground(wolves, 16);
+                wolves.mob(8, 0.5, 64, 0.5, 0, 71L, 0);
+                wolves.mob(8, 0.5, 64, 3.5, 0, 72L, 0);
+                wolves.player(12.5, 64, 0.5, Items.AIR);
+                wolves.hurts.add(new double[] {5, 0, 1.0, 0});
+                scenes.add(wolves);
+            }
             Scene wet = new Scene("wolf_wet").ticks(400);
             Scenes.ground(wet, 10);
             wet.fill(-1, 63, -1, 1, 63, 1, Scenes.WATER);
@@ -7514,7 +7524,7 @@ public final class MobOracle {
         // 只有名字以 `_no_grief` 结尾的场景关掉 `mobGriefing`，每个场景都重设一次。
         // Only scenes named `*_no_grief` turn `mobGriefing` off; every scene resets it.
         setRule(official, GameRules.MOB_GRIEFING, !scene.name.endsWith("_no_grief"));
-        setRule(official, GameRules.UNIVERSAL_ANGER, scene.name.equals("zombified_piglin_universal_on"));
+        setRule(official, GameRules.UNIVERSAL_ANGER, scene.name.endsWith("_universal_on"));
         if (scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
                 || scene.name.startsWith("polar_bear_fight_")
                 || scene.name.startsWith("ocelot_hunt_") || scene.name.startsWith("cat_hunt_")
@@ -27422,10 +27432,10 @@ public final class MobOracle {
                 if (tick == scene.ticks && visitedVillage != scene.name.endsWith("_night"))
                     throw new AssertionError(scene.name);
             }
-            if (tick == 6 && scene.name.startsWith("zombified_piglin_universal_")) {
+            if (tick == 6 && (scene.name.startsWith("zombified_piglin_universal_") || scene.name.startsWith("wolf_universal_"))) {
                 for (Mob member : mobs) {
-                    var piglin = (net.minecraft.world.entity.monster.zombie.ZombifiedPiglin) member;
-                    if (!piglin.isAngry() || (piglin.getPersistentAngerTarget() == null) != scene.name.endsWith("_on"))
+                    var neutral = (net.minecraft.world.entity.NeutralMob) member;
+                    if (!neutral.isAngry() || (neutral.getPersistentAngerTarget() == null) != scene.name.endsWith("_on"))
                         throw new AssertionError(scene.name);
                 }
             }

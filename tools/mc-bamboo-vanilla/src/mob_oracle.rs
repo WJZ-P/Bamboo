@@ -3435,7 +3435,7 @@ impl Report {
                 level.poi_take(pos, u32::MAX);
             }
         }
-        level.rules.universal_anger = case.name == "zombified_piglin_universal_on";
+        level.rules.universal_anger = case.name.ends_with("_universal_on");
         if case.name.ends_with("_no_grief") {
             // 和 `MobOracle.play` 一样按场景名关掉 `mobGriefing`。
             // Turn `mobGriefing` off by scene name, like `MobOracle.play`.
