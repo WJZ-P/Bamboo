@@ -66,6 +66,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `hardcore` | bool | `false` | **只对全新世界生效**，之后以 `level.dat` 的 `hardcore` 为准。极限模式下难度固定 HARD，`login` 包带极限标志，死亡后重生成旁观模式 |
 | `spawn-protection` | 整数 | `16` | 世界出生点周围的保护半径（X、Z 上的方形，不看 Y）。OP 名单为空、玩家是 OP、半径不大于 0 时不保护。挡开始挖方块、对着方块右键（发 `build.spawn_protection` 提示）、玩家踩农田和海龟蛋 |
 | `allow-flight` | bool | `false` | 为 `true` 时不踢悬空超过 80 刻的生存 / 冒险玩家 |
+| `pause-when-empty-seconds` | 整数（秒） | `60` | 空服持续指定秒数 × 20 刻后存盘并暂停，有人加入或开始冲刺时恢复。非正数关闭。 |
 | `player-idle-timeout` | 整数（分钟） | `0` | 挂机多久踢出，0 不踢。`/setidletimeout` 改完**写回这个文件**（官方 `Settings.update`） |
 | `enforce-whitelist` | bool | `false` | 白名单打开时，`/whitelist on` / `remove` / `reload` 之后踢掉不在名单上的在线玩家 |
 | `op-permission-level` | 整数 | `4` | `/op` 新建条目的权限等级，夹在 0..=4（官方 `PermissionLevel.byId` 的 CLAMP）；不是整数用 4 |
@@ -119,10 +120,10 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 28 个（代码里的
-`IMPLEMENTED`），还没实现的共 **41 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 29 个（代码里的
+`IMPLEMENTED`），还没实现的共 **40 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 41 个。
+读到时按未知键原样保留，不算进这 40 个。
 
 按原因分组：
 
@@ -140,7 +141,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   - `log-ips`：日志由别的任务在改，这一轮不动。
   - `sync-chunk-writes`、`region-file-compression`：存档写盘固定同步落盘、zlib 压缩。
 - **对应的功能 Bamboo 还没有**：
-  `function-permission-level`（没有函数）、`pause-when-empty-seconds`（没人时不暂停）、
+  `function-permission-level`（没有函数）、
   `rate-limit`（没有包速率限制）、`max-tick-time`（没有看门狗）、
   `initial-enabled-packs` / `initial-disabled-packs`（数据包选择）、
   `resource-pack` / `resource-pack-id` / `resource-pack-sha1` / `require-resource-pack` /
