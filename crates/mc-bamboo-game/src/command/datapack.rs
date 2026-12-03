@@ -328,7 +328,6 @@ pub(crate) fn reload(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let disabled = global.packs.config().disabled;
     feedback::success(
         region,
         id,
@@ -339,8 +338,6 @@ pub(crate) fn reload(
     // Official `ReloadCommand` returns 0 even on success.
     feedback::set_result(0);
     let source = Bound::current(region, id);
-    global
-        .packs
-        .request_reload(Selection::Discover { disabled }, source);
+    global.packs.request_reload(Selection::Discover, source);
     Ok(())
 }

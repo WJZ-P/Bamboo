@@ -6,305 +6,224 @@
 //! (official `MultiPackResourceManager`, `FallbackResourceManager`, `PathPackResources`
 //! and `OverlayedPackResources`).
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+use std::{collections::BTreeMap, io, sync::Arc};
+
+use crate::{
+    archive::{Archive, safe_path},
+    directory::Directory,
+    ident,
+    meta::Filter,
+    repository::{Pack, PackFiles, PackSource, Sources},
 };
 
-use tracing::{error, warn};
+/// 按命名空间和路径排列的内置文件，键形如 `minecraft/recipe/stick.json`。
+/// Built-in files keyed by namespace and path, such as `minecraft/recipe/stick.json`.
+pub type BuiltinFiles = &'static [(&'static str, &'static str)];
 
-use crate::{ident, meta::Filter, repository::Pack};
+#[derive(Debug, Clone)]
+enum Content {
+    Directory(Arc<Directory>, String),
+    Archive(Arc<Archive>, String),
+    BuiltIn(&'static [u8]),
+}
 
-/// 服务端数据的顶层目录（官方 `PackType.SERVER_DATA.getDirectory()`）。
-///
-/// The top directory of server data (official `PackType.SERVER_DATA.getDirectory()`).
-const DATA_DIRECTORY: &str = "data";
-
-/// 查到的一个资源。
-///
-/// One resource that was found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 生效的某个文件和提供它的包。
+/// A resource and the selected pack that supplies it.
+#[derive(Debug, Clone)]
 pub struct Resource {
+    /// 资源的命名空间。
+    /// The resource namespace.
     pub namespace: String,
-    /// 命名空间下的完整路径，带目录前缀和扩展名，例如 `function/a/b.mcfunction`。
-    ///
-    /// The full path below the namespace, with the directory prefix and the extension,
-    /// for example `function/a/b.mcfunction`.
+    /// 命名空间内的文件路径，含目录和扩展名。
+    /// The file path within the namespace, including directory and extension.
     pub path: String,
-    pub file: PathBuf,
-    /// 提供它的包的 id。
-    ///
-    /// The id of the pack that provides it.
+    /// 提供这份文件的选中包 ID。
+    /// The selected pack id supplying this file.
     pub pack: String,
+    content: Content,
 }
 
 impl Resource {
-    /// 去掉目录前缀和扩展名以后的标识符（官方 `FileToIdConverter.fileToId`）。
-    ///
-    /// The identifier without the directory prefix and the extension (official
-    /// `FileToIdConverter.fileToId`).
+    /// 官方 `FileToIdConverter.fileToId`。
+    /// The key returned by `FileToIdConverter.fileToId`.
     pub fn id(&self, directory: &str, extension: &str) -> String {
         let inner = &self.path[directory.len() + 1..self.path.len() - extension.len()];
         format!("{}:{inner}", self.namespace)
     }
 
-    pub fn read(&self) -> std::io::Result<Vec<u8>> {
-        std::fs::read(&self.file)
+    /// 读取胜出的文件，读取错误指明包和条目。
+    /// Read the winning file, identifying its pack and entry on error.
+    pub fn read(&self) -> io::Result<Vec<u8>> {
+        let (name, result) = match &self.content {
+            Content::Directory(dir, name) => (name, dir.read(name)),
+            Content::Archive(zip, name) => (name, zip.read(name)),
+            Content::BuiltIn(data) => return Ok(data.to_vec()),
+        };
+        result.map_err(|error| {
+            io::Error::new(error.kind(), format!("{}!/{name}: {error}", self.pack))
+        })
+    }
+
+    /// 此文件是否来自核心包。
+    /// Whether the core pack provided this file.
+    pub fn is_builtin(&self) -> bool {
+        matches!(self.content, Content::BuiltIn(_))
     }
 }
 
-/// 一个打开的包：根目录的栈（适用的覆盖层倒序在前，包本体在最后）和它的过滤器。
-///
-/// One opened pack: its stack of roots (applicable overlays in reverse order first, the
-/// pack itself last) and its filter.
 #[derive(Debug, Clone)]
 struct Opened {
     id: String,
-    roots: Vec<PathBuf>,
     filter: Option<Filter>,
-    namespaces: BTreeSet<String>,
+    builtin: Option<BuiltinFiles>,
+    files: BTreeMap<String, Content>,
 }
 
-/// 某个命名空间里的一层（官方 `FallbackResourceManager.PackEntry`）。
-///
-/// One layer of a namespace (official `FallbackResourceManager.PackEntry`).
-#[derive(Debug, Clone, Copy)]
-struct Layer {
-    pack: usize,
-    /// 这个包自己有没有这个命名空间；没有时这一层只起过滤作用。
-    ///
-    /// Whether the pack itself has the namespace; if not the layer only filters.
-    provides: bool,
-    filters: bool,
-}
-
-/// 官方 `MultiPackResourceManager`。
-///
-/// Official `MultiPackResourceManager`.
+/// 官方 `MultiPackResourceManager`。所有权只覆盖这一次加载。
+/// The resource stack for a single load.
 #[derive(Debug, Clone, Default)]
 pub struct ResourceManager {
     packs: Vec<Opened>,
-    namespaces: BTreeMap<String, Vec<Layer>>,
+    builtin: BuiltinFiles,
 }
 
 impl ResourceManager {
-    /// `packs` 的优先级从低到高。没有根目录的包（内置包）不提供文件。
-    ///
-    /// `packs` is ordered lowest priority first. Packs without a root (the built-in one)
-    /// provide no files.
-    pub fn new<'a>(packs: impl IntoIterator<Item = &'a Pack>) -> Self {
-        let packs: Vec<Opened> = packs.into_iter().filter_map(open).collect();
-        let all: BTreeSet<&String> = packs.iter().flat_map(|pack| &pack.namespaces).collect();
-        let mut namespaces: BTreeMap<String, Vec<Layer>> = BTreeMap::new();
-        for (index, pack) in packs.iter().enumerate() {
-            for &namespace in &all {
-                let provides = pack.namespaces.contains(namespace);
-                let filters = pack
-                    .filter
-                    .as_ref()
-                    .is_some_and(|filter| filter.namespace_filtered(namespace));
-                if provides || filters {
-                    namespaces
-                        .entry(namespace.clone())
-                        .or_default()
-                        .push(Layer {
-                            pack: index,
-                            provides,
-                            filters,
-                        });
-                }
-            }
+    /// 按从低到高的选中顺序打开同一次发现中的资源。
+    /// Open resources from the same discovery in increasing selection priority.
+    pub fn new<'a>(
+        packs: impl IntoIterator<Item = &'a Pack>,
+        sources: &Sources,
+        builtin: BuiltinFiles,
+    ) -> io::Result<Self> {
+        let mut opened = Vec::new();
+        for pack in packs {
+            let layer = Opened::new(pack, sources, builtin)
+                .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", pack.id)))?;
+            opened.push(layer);
         }
-        Self { packs, namespaces }
+        Ok(Self {
+            packs: opened,
+            builtin,
+        })
     }
 
-    /// 这一层是不是把 `path` 屏蔽掉了（只对排在它下面的包生效）。
-    ///
-    /// Whether this layer filters `path` (which only affects packs below it).
-    fn filtered(&self, layer: Layer, path: &str) -> bool {
-        layer.filters
-            && self.packs[layer.pack]
-                .filter
-                .as_ref()
-                .is_some_and(|filter| filter.path_filtered(path))
-    }
-
-    /// 官方 `listResources`：`directory` 下以 `extension` 结尾的每个资源取最上面一份。
-    ///
-    /// Official `listResources`: the topmost copy of every resource under `directory`
-    /// that ends with `extension`.
-    pub fn list(&self, directory: &str, extension: &str) -> Vec<Resource> {
-        let mut out = Vec::new();
-        for (namespace, layers) in &self.namespaces {
-            let mut top: BTreeMap<String, Resource> = BTreeMap::new();
-            for &layer in layers {
-                top.retain(|path, _| !self.filtered(layer, path));
-                if layer.provides {
-                    for resource in self.list_pack(layer.pack, namespace, directory, extension) {
-                        top.insert(resource.path.clone(), resource);
-                    }
-                }
-            }
-            out.extend(top.into_values());
+    /// 生效的文件是否仍是核心包原表。标签需要每一层都相同。
+    /// Whether the effective files still match the core layer, including every layer for tags.
+    pub fn unchanged(&self, directory: &str, extension: &str, stacked: bool) -> bool {
+        if self.packs.len() == 1 && self.packs[0].builtin.is_some() {
+            return true;
         }
-        out
-    }
-
-    /// 官方 `listResourceStacks`：每个资源在各包里的全部版本，自下而上。
-    ///
-    /// Official `listResourceStacks`: every copy of each resource across the packs, bottom
-    /// to top.
-    pub fn list_stacks(&self, directory: &str, extension: &str) -> Vec<Vec<Resource>> {
-        let mut out = Vec::new();
-        for (namespace, layers) in &self.namespaces {
-            let mut found: BTreeMap<String, Vec<Resource>> = BTreeMap::new();
-            for &layer in layers {
-                for (path, stack) in &mut found {
-                    if self.filtered(layer, path) {
-                        stack.clear();
-                    }
-                }
-                if layer.provides {
-                    for resource in self.list_pack(layer.pack, namespace, directory, extension) {
-                        found
-                            .entry(resource.path.clone())
-                            .or_default()
-                            .push(resource);
-                    }
-                }
-            }
-            out.extend(found.into_values().filter(|stack| !stack.is_empty()));
-        }
-        out
-    }
-
-    /// 一个包里某个命名空间下的资源：覆盖层栈里靠前的优先（官方
-    /// `OverlayedPackResources.listResources` 的 `putIfAbsent`）。
-    ///
-    /// One pack's resources in a namespace: earlier roots of the overlay stack win (the
-    /// `putIfAbsent` of official `OverlayedPackResources.listResources`).
-    fn list_pack(
-        &self,
-        pack: usize,
-        namespace: &str,
-        directory: &str,
-        extension: &str,
-    ) -> Vec<Resource> {
-        let opened = &self.packs[pack];
-        let mut found: BTreeMap<String, PathBuf> = BTreeMap::new();
-        for root in &opened.roots {
-            let base = root.join(DATA_DIRECTORY).join(namespace);
-            let mut files = Vec::new();
-            walk(&base.join(directory), &mut files);
-            for file in files {
-                let Some(path) = relative_path(&base, &file) else {
-                    continue;
-                };
-                if path.ends_with(extension) {
-                    found.entry(path).or_insert(file);
-                }
-            }
-        }
-        found
-            .into_iter()
-            .map(|(path, file)| Resource {
-                namespace: namespace.to_owned(),
-                path,
-                file,
-                pack: opened.id.clone(),
+        let prefix = format!("{directory}/");
+        let matches = |key: &str| {
+            key.split_once('/')
+                .is_some_and(|(_, path)| path.starts_with(&prefix) && path.ends_with(extension))
+        };
+        let expected = self.builtin.iter().filter(|(key, _)| matches(key)).count();
+        let stacks = self.list_stacks(directory, extension);
+        stacks.len() == expected
+            && stacks.iter().all(|stack| {
+                (!stacked || stack.len() == 1) && stack.last().is_some_and(Resource::is_builtin)
             })
+    }
+
+    /// 每个名字取最上面的文件。
+    /// List the highest-priority file for each key.
+    pub fn list(&self, directory: &str, extension: &str) -> Vec<Resource> {
+        self.list_stacks(directory, extension)
+            .into_iter()
+            .filter_map(|mut stack| stack.pop())
             .collect()
     }
-}
 
-fn open(pack: &Pack) -> Option<Opened> {
-    let root = pack.root.as_ref()?;
-    // 官方 `OverlayedPackResources`：覆盖层倒过来排在前面，包本体垫底。
-    // Official `OverlayedPackResources`: overlays reversed first, the pack itself last.
-    let mut roots: Vec<PathBuf> = pack
-        .meta
-        .overlays
-        .iter()
-        .rev()
-        .map(|overlay| root.join(overlay))
-        .collect();
-    roots.push(root.clone());
-    let namespaces = roots.iter().flat_map(|root| namespaces_of(root)).collect();
-    Some(Opened {
-        id: pack.id.clone(),
-        roots,
-        filter: pack.meta.filter.clone(),
-        namespaces,
-    })
-}
-
-/// 官方 `PathPackResources.getNamespaces`：`data/` 下名字合法的目录。
-///
-/// Official `PathPackResources.getNamespaces`: validly named directories under `data/`.
-fn namespaces_of(root: &Path) -> Vec<String> {
-    let data = root.join(DATA_DIRECTORY);
-    let Ok(entries) = std::fs::read_dir(&data) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !entry.path().is_dir() {
-            warn!(
-                "Non-directory entry {} found in namespace directory, rejecting",
-                entry.path().display()
-            );
-        } else if ident::valid_namespace(&name) {
-            out.push(name);
-        } else {
-            warn!(
-                "Non [a-z0-9_.-] character in namespace {name} in pack directory {}, ignoring",
-                data.display()
-            );
+    /// 文件按路径、命名空间排序，同名的从低到高。
+    /// List by path then namespace, with each stack in increasing priority.
+    pub fn list_stacks(&self, directory: &str, extension: &str) -> Vec<Vec<Resource>> {
+        let prefix = format!("{directory}/");
+        let mut stacks: BTreeMap<(String, String), Vec<Resource>> = BTreeMap::new();
+        for pack in &self.packs {
+            if let Some(filter) = &pack.filter {
+                stacks.retain(|(path, ns), _| {
+                    !filter.namespace_filtered(ns) || !filter.path_filtered(path)
+                });
+            }
+            let mut push = |key: &str, content: &Content| {
+                let Some((ns, path)) = key.split_once('/') else {
+                    return;
+                };
+                if path.starts_with(&prefix) && path.ends_with(extension) {
+                    stacks
+                        .entry((path.to_owned(), ns.to_owned()))
+                        .or_default()
+                        .push(Resource {
+                            namespace: ns.to_owned(),
+                            path: path.to_owned(),
+                            pack: pack.id.clone(),
+                            content: content.clone(),
+                        });
+                }
+            };
+            for &(key, data) in pack.builtin.unwrap_or_default() {
+                push(key, &Content::BuiltIn(data.as_bytes()));
+            }
+            for (key, content) in &pack.files {
+                push(key, content);
+            }
         }
+        stacks.into_values().collect()
     }
-    out
 }
 
-/// 递归收集普通文件（官方 `Files.find(…, isRegularFile)`，不跟随符号链接）。
-///
-/// Collect regular files recursively (official `Files.find(…, isRegularFile)`, which
-/// does not follow symbolic links).
-fn walk(directory: &Path, out: &mut Vec<PathBuf>) {
-    let entries = match std::fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => return,
-        Err(error) => {
-            error!("Failed to list path {}: {error}", directory.display());
-            return;
+impl Opened {
+    fn new(pack: &Pack, sources: &Sources, builtin: BuiltinFiles) -> io::Result<Self> {
+        if let Some(error) = &pack.meta.filter_error {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("pack.mcmeta filter: {error}"),
+            ));
         }
-    };
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
+        let mut layer = Self {
+            id: pack.id.clone(),
+            filter: pack.meta.filter.clone(),
+            builtin: (pack.source == PackSource::BuiltIn).then_some(builtin),
+            files: BTreeMap::new(),
         };
-        if kind.is_dir() {
-            walk(&entry.path(), out);
-        } else if kind.is_file() {
-            out.push(entry.path());
+        if pack.source == PackSource::BuiltIn {
+            return Ok(layer);
         }
+        let files = sources
+            .files
+            .get(&pack.id)
+            .ok_or_else(|| io::Error::other("pack was not discovered"))?;
+        let directory_entries;
+        let entries = match files {
+            PackFiles::Directory(dir) => {
+                directory_entries = dir.entries(&pack.meta.overlays)?;
+                &directory_entries[..]
+            }
+            PackFiles::Archive(zip) => zip.entries(),
+        };
+        for prefix in std::iter::once("data/".to_owned())
+            .chain(pack.meta.overlays.iter().map(|dir| format!("{dir}/data/")))
+        {
+            for entry in entries {
+                let Some(key) = entry.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let Some((ns, path)) = key.split_once('/') else {
+                    continue;
+                };
+                if !safe_path(key) || !ident::valid_namespace(ns) || !ident::valid_path(path) {
+                    continue;
+                }
+                let content = match files {
+                    PackFiles::Directory(dir) => Content::Directory(Arc::clone(dir), entry.clone()),
+                    PackFiles::Archive(zip) => Content::Archive(Arc::clone(zip), entry.clone()),
+                };
+                layer.files.insert(key.to_owned(), content);
+            }
+        }
+        Ok(layer)
     }
-}
-
-/// `file` 相对命名空间目录的路径，用 `/` 连接；不是合法的标识符路径时丢掉
-/// （官方 `Identifier.tryBuild` 返回空）。
-///
-/// The path of `file` relative to the namespace directory, joined with `/`; dropped when
-/// it is not a valid identifier path (official `Identifier.tryBuild` returns null).
-fn relative_path(base: &Path, file: &Path) -> Option<String> {
-    let relative = file.strip_prefix(base).ok()?;
-    let parts = relative
-        .components()
-        .map(|part| part.as_os_str().to_str())
-        .collect::<Option<Vec<_>>>()?;
-    let path = parts.join("/");
-    ident::valid_path(&path).then_some(path)
 }
 
 #[cfg(test)]
@@ -314,10 +233,10 @@ mod tests {
 
     fn manager(scratch: &Scratch, order: &[&str]) -> ResourceManager {
         let mut repository = Repository::new(Some(scratch.0.clone()));
-        repository.configure(&PackConfig::default());
+        let (_, sources) = repository.configure(&PackConfig::default());
         let ids: Vec<String> = order.iter().map(|name| format!("file/{name}")).collect();
         repository.set_selected(&ids);
-        ResourceManager::new(repository.selected_packs())
+        ResourceManager::new(repository.selected_packs(), &sources, &[]).unwrap()
     }
 
     fn summary(resources: &[Resource]) -> Vec<String> {
@@ -374,9 +293,9 @@ mod tests {
         assert_eq!(
             summary(&found),
             [
-                "a:keep@file/low",
                 "b:hide_me@file/low",
-                "c:hide_own@file/high"
+                "c:hide_own@file/high",
+                "a:keep@file/low"
             ]
         );
         // 过滤器在下面时什么都挡不住。
@@ -453,6 +372,202 @@ mod tests {
         assert_eq!(
             packs,
             [vec!["file/high"], vec!["file/low", "file/mid", "file/high"]]
+        );
+    }
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+    use crate::repository::{PackConfig, Repository, tests::Scratch};
+    use std::{fs::File, io::Write};
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    const META: &str = r#"{"pack":{"description":"test","min_format":121,"max_format":121},"overlays":{"entries":[{"directory":"current","min_format":121,"max_format":121}]}}"#;
+    const BASE: BuiltinFiles = &[
+        ("a/recipe/stick.json", "core stick"),
+        ("a/tags/item/wood.json", "core wood"),
+    ];
+
+    fn write_archive(
+        scratch: &Scratch,
+        name: &str,
+        files: &[(&str, &str)],
+        method: CompressionMethod,
+    ) {
+        let mut writer = ZipWriter::new(File::create(scratch.0.join(name)).unwrap());
+        for &(name, data) in files {
+            writer
+                .start_file(
+                    name,
+                    SimpleFileOptions::default().compression_method(method),
+                )
+                .unwrap();
+            writer.write_all(data.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn opened(scratch: &Scratch, order: &[&str]) -> io::Result<ResourceManager> {
+        let mut repo = Repository::new(Some(scratch.0.clone()));
+        let sources = repo.reload();
+        sources.validate(|id| order.contains(&id))?;
+        repo.set_selected(&order.iter().map(|&id| id.to_owned()).collect::<Vec<_>>());
+        ResourceManager::new(repo.selected_packs(), &sources, BASE)
+    }
+
+    #[test]
+    fn archives_and_directories_have_the_same_winners_and_tag_stacks() {
+        let scratch = Scratch::new("archive-overlays");
+        let files = [
+            ("pack.mcmeta", META),
+            ("data/a/recipe/stick.json", "pack base"),
+            ("current/data/a/recipe/stick.json", "overlay"),
+            ("data/a/tags/item/wood.json", "base tag"),
+            ("current/data/a/tags/item/wood.json", "overlay tag"),
+            ("data/other/recipe/stick.json", "other"),
+        ];
+        for &(path, data) in &files {
+            scratch.write(&format!("folder/{path}"), data);
+        }
+        write_archive(&scratch, "packed.zip", &files, CompressionMethod::Deflated);
+        for pack in ["file/folder", "file/packed.zip"] {
+            let manager = opened(&scratch, &["vanilla", pack]).unwrap();
+            let recipes = manager.list("recipe", ".json");
+            assert_eq!(recipes.len(), 2);
+            assert_eq!(recipes[0].namespace, "a");
+            assert_eq!(recipes[0].pack, pack);
+            assert_eq!(recipes[0].read().unwrap(), b"overlay");
+            assert_eq!(recipes[1].read().unwrap(), b"other");
+            let tags = manager.list_stacks("tags/item", ".json");
+            assert_eq!(tags.len(), 1);
+            assert_eq!(tags[0].len(), 2);
+            assert!(tags[0][0].is_builtin());
+            assert_eq!(tags[0][0].read().unwrap(), b"core wood");
+            assert_eq!(tags[0][1].read().unwrap(), b"overlay tag");
+        }
+    }
+
+    #[test]
+    fn metadata_alone_can_delete_core_files_and_reversing_the_order_restores_them() {
+        let scratch = Scratch::new("filter-core");
+        let meta = r#"{"pack":{"description":"filter","min_format":121,"max_format":121},"filter":{"block":[{"namespace":"^a$","path":"^recipe/"}]}}"#;
+        write_archive(
+            &scratch,
+            "filter.zip",
+            &[("pack.mcmeta", meta)],
+            CompressionMethod::Stored,
+        );
+        let filtered = opened(&scratch, &["vanilla", "file/filter.zip"]).unwrap();
+        assert!(filtered.list("recipe", ".json").is_empty());
+        assert!(!filtered.unchanged("recipe", ".json", false));
+        assert!(filtered.unchanged("tags/item", ".json", true));
+        let restored = opened(&scratch, &["file/filter.zip", "vanilla"]).unwrap();
+        assert!(restored.unchanged("recipe", ".json", false));
+        assert_eq!(
+            restored.list("recipe", ".json")[0].read().unwrap(),
+            b"core stick"
+        );
+        assert!(
+            opened(&scratch, &["file/filter.zip"])
+                .unwrap()
+                .list("tags/item", ".json")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_damaged_winning_entry_reports_the_pack_and_member() {
+        let scratch = Scratch::new("crc");
+        let name = "data/a/recipe/x.json";
+        write_archive(
+            &scratch,
+            "damaged.zip",
+            &[("pack.mcmeta", META), (name, "unique payload")],
+            CompressionMethod::Stored,
+        );
+        let path = scratch.0.join("damaged.zip");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let offset = bytes
+            .windows(14)
+            .position(|s| s == b"unique payload")
+            .unwrap();
+        bytes[offset] ^= 1;
+        std::fs::write(path, bytes).unwrap();
+        let manager = opened(&scratch, &["file/damaged.zip"]).unwrap();
+        let err = manager.list("recipe", ".json")[0]
+            .read()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("file/damaged.zip!/data/a/recipe/x.json"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn zip_requires_root_metadata_and_only_a_selected_unsupported_filter_fails() {
+        let scratch = Scratch::new("zip-discovery");
+        write_archive(
+            &scratch,
+            "nested.zip",
+            &[("outer/pack.mcmeta", META)],
+            CompressionMethod::Stored,
+        );
+        scratch.write("broken.zip", "bad archive");
+        let meta =
+            r#"{"pack":{"description":"filter"},"filter":{"block":[{"path":"(?=recipe)"}]}}"#;
+        scratch.write("unsupported/pack.mcmeta", meta);
+        let mut repo = Repository::new(Some(scratch.0.clone()));
+        let (config, sources) = repo.configure(&PackConfig::default());
+        assert_eq!(config.enabled, ["vanilla", "file/unsupported"]);
+        assert!(
+            sources
+                .validate(|id| id == "file/broken.zip")
+                .unwrap_err()
+                .to_string()
+                .contains("broken.zip")
+        );
+        assert!(
+            opened(&scratch, &["file/unsupported"])
+                .unwrap_err()
+                .to_string()
+                .contains("file/unsupported: pack.mcmeta filter")
+        );
+        assert!(opened(&scratch, &["vanilla"]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_opened_as_metadata_overlays_or_data() {
+        use std::os::unix::fs::symlink;
+        let scratch = Scratch::new("ignore-links");
+        scratch.write("real/pack.mcmeta", META);
+        scratch.write("real/data/a/recipe/x.json", "inside");
+        scratch.pack("linked");
+        symlink("../real/data", scratch.0.join("linked/data")).unwrap();
+        symlink("../real", scratch.0.join("real/current")).unwrap();
+        std::fs::create_dir(scratch.0.join("metadata")).unwrap();
+        symlink(
+            "../real/pack.mcmeta",
+            scratch.0.join("metadata/pack.mcmeta"),
+        )
+        .unwrap();
+        assert!(
+            opened(&scratch, &["file/linked"])
+                .unwrap()
+                .list("recipe", ".json")
+                .is_empty()
+        );
+        let mut repo = Repository::new(Some(scratch.0.clone()));
+        let (config, _) = repo.configure(&PackConfig::default());
+        assert_eq!(config.enabled, ["vanilla", "file/linked", "file/real"]);
+        assert_eq!(
+            opened(&scratch, &["file/real"])
+                .unwrap()
+                .list("recipe", ".json")
+                .len(),
+            1
         );
     }
 }

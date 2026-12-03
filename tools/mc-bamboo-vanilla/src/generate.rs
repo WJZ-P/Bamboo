@@ -108,6 +108,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     write_file(output_dir, "heightmaps.rs", &heightmaps)?;
     write_file(output_dir, "slot_ranges.rs", &slot_ranges)?;
     write_file(output_dir, "sounds.rs", &sounds)?;
+    write_pack_files(data, output_dir)?;
     let path = output_dir.join("advancements.json");
     fs::write(&path, advancements)
         .map_err(|error| format!("无法写入 {}：{error}", path.display()))?;
@@ -980,6 +981,33 @@ fn expand_tag(
     }
     stack.pop();
     Ok(())
+}
+
+/// 核心包覆盖前的文件，保留判据和原料的对象键序。
+/// Preserve criterion and ingredient member order in the core resource layer.
+fn write_pack_files(data: &VersionData, output_dir: &Path) -> Result<(), String> {
+    let mut files = BTreeMap::new();
+    for (dir, sources) in [
+        ("recipe", &data.recipe_sources),
+        ("advancement", &data.advancements),
+        ("tags", &data.tag_sources),
+    ] {
+        for (id, text) in sources {
+            let (ns, path) = id
+                .split_once(':')
+                .ok_or_else(|| format!("invalid resource key {id}"))?;
+            files.insert(format!("{ns}/{dir}/{path}.json"), text);
+        }
+    }
+    let mut out = String::from(
+        "/// 核心包的配方、进度和标签原文。\n/// Raw recipes, advancements and tags in the core pack.\n#[rustfmt::skip]\npub static PACK_FILES: &[(&str, &str)] = &[\n",
+    );
+    for (key, text) in files {
+        let raw: String = text.lines().map(str::trim).collect();
+        let _ = writeln!(out, "    ({key:?}, {raw:?}),");
+    }
+    out.push_str("];\n");
+    fs::write(output_dir.join("pack_files.rs"), out).map_err(|err| err.to_string())
 }
 
 fn write_file(output_dir: &Path, name: &str, content: &str) -> Result<(), String> {

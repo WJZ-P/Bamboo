@@ -775,7 +775,7 @@ impl World {
         // 不让世界线程带着一个没锁住的世界目录继续跑。
         // Open the save synchronously at startup: create the layout, take the lock,
         // read level.dat. On failure, refuse to start instead of running unlocked.
-        let (mut save, startup_error) = match (&config.world_dir, infinite_flat) {
+        let (mut save, mut startup_error) = match (&config.world_dir, infinite_flat) {
             (Some(root), false) => match SaveSession::open(root) {
                 Ok((session, _source)) => (Some(session), None),
                 Err(error) => {
@@ -847,11 +847,14 @@ impl World {
                 })
                 .unwrap_or_default();
             let schedule = std::mem::take(&mut global.packs.schedule);
-            global.packs = crate::datapack::PackState::open(
+            match crate::datapack::PackState::open(
                 Some(save.dir().root().join("datapacks")),
                 &config,
                 crate::datapack::DEFAULT_FUNCTION_PERMISSION,
-            );
+            ) {
+                Ok(packs) => global.packs = packs,
+                Err(error) => startup_error = Some(format!("could not load data packs: {error}")),
+            }
             global.packs.schedule = schedule;
         }
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。

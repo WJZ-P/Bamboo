@@ -446,7 +446,7 @@ fn packs_load_from_disk_and_reload_swaps_at_the_next_tick() {
     );
     packs.write("one/data/a/function/broken.mcfunction", "nosuchcommand\n");
     let mut world = harness(&[], &[]);
-    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
     // The library lives in the island snapshot: publish once after replacing the
     // authoritative copy (the world loop publishes every tick).
@@ -496,6 +496,38 @@ fn packs_load_from_disk_and_reload_swaps_at_the_next_tick() {
 }
 
 #[test]
+fn a_failed_reload_keeps_the_whole_generation_and_reports_to_the_caller() {
+    let packs = Packs::new("rollback");
+    packs.pack("one");
+    packs.write(
+        "one/data/a/function/set.mcfunction",
+        "scoreboard players set #v x 1",
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let committed = Arc::clone(&world.global.packs.data);
+    let selection = world.global.packs.config();
+    packs.write(
+        "one/data/a/function/set.mcfunction",
+        "scoreboard players set #v x 2",
+    );
+    packs.write("broken.zip", "incomplete");
+    world.run("reload");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while world.global.packs.pending.is_some() {
+        assert!(std::time::Instant::now() < deadline, "reload timed out");
+        super::tick(&mut world.global, &mut world.region);
+        std::thread::yield_now();
+    }
+    assert!(Arc::ptr_eq(&committed, &world.global.packs.data));
+    assert_eq!(world.global.packs.config(), selection);
+    assert_eq!(world.count("commands.reload.failure"), 1);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1));
+}
+
+#[test]
 fn datapack_enable_and_disable_change_the_selection_and_priority() {
     let packs = Packs::new("enable");
     for (name, value) in [("low", 1), ("high", 2)] {
@@ -514,7 +546,7 @@ fn datapack_enable_and_disable_change_the_selection_and_priority() {
         ],
         disabled: Vec::new(),
     };
-    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2).unwrap();
     // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
     // The library lives in the island snapshot: publish once after replacing the
     // authoritative copy (the world loop publishes every tick).
@@ -582,7 +614,7 @@ fn consecutive_datapack_commands_build_on_the_pending_selection() {
         enabled: vec!["vanilla".to_owned(), "file/a".to_owned()],
         disabled: vec!["file/b".to_owned(), "file/c".to_owned()],
     };
-    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2).unwrap();
     // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
     // The library lives in the island snapshot: publish once after replacing the
     // authoritative copy (the world loop publishes every tick).
@@ -838,7 +870,7 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
         ],
         disabled: Vec::new(),
     };
-    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2).unwrap();
     world.global.publish(&mut world.region);
 
     let set = active_tags();
@@ -955,7 +987,7 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
         r#"{"type": "minecraft:block", "pools": []}"#,
     );
     let mut world = harness(&[], &[]);
-    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     world.global.publish(&mut world.region);
 
     // 新表解析得出来，说明它引用的谓词也是从数据包里找到的。
@@ -1021,7 +1053,7 @@ fn functions_compile_against_the_tags_of_their_own_generation() {
         ),
     );
     let mut world = harness(&[], &[]);
-    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     world.global.publish(&mut world.region);
     world.run(&format!("setblock 8 {y} 8 minecraft:glass"));
     world.run("function test:probe");

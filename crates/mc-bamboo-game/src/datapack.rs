@@ -26,7 +26,7 @@ use std::{
     },
 };
 
-use mc_bamboo_datapack::{PackConfig, Repository, ResourceManager};
+use mc_bamboo_datapack::{PackConfig, Repository, ResourceManager, Sources};
 use mc_bamboo_protocol::text::Component;
 use tracing::{info, warn};
 
@@ -96,11 +96,10 @@ struct Loaded {
 }
 
 struct Pending {
-    receiver: Receiver<Loaded>,
-    /// 发起重载的来源；加载线程没交回结果就退出时给它发 `commands.reload.failure`。
+    receiver: Receiver<std::io::Result<Loaded>>,
+    /// 加载失败时接收 `commands.reload.failure` 的命令来源。
     ///
-    /// The source that asked for the reload; it gets `commands.reload.failure` when the
-    /// loader thread exits without a result.
+    /// The command source that receives `commands.reload.failure` if loading fails.
     source: Bound,
 }
 
@@ -159,7 +158,7 @@ pub(crate) enum Selection {
     /// `/reload`: the current selection plus new packs that are not disabled (official
     /// `ReloadCommand.discoverNewPacks`). Discovery reads the disk, so it happens on the
     /// background thread.
-    Discover { disabled: Vec<String> },
+    Discover,
 }
 
 impl Default for PackState {
@@ -185,23 +184,29 @@ impl Default for PackState {
 /// 把 `selected` 里的包加载成一代数据。纯函数，可以在任何线程跑。
 ///
 /// Load the packs in `selected` into one generation. Pure, so it runs on any thread.
-fn load(repository: &Repository, selected: &[String], permission: u8, id: u64) -> DataGeneration {
+fn load(
+    repository: &Repository,
+    selected: &[String],
+    sources: &Sources,
+    permission: u8,
+    id: u64,
+) -> std::io::Result<DataGeneration> {
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
-    let resources = ResourceManager::new(packs);
-    let tags = tag_overrides::build(&resources);
-    let tables = table_overrides::build(&resources);
+    let resources = ResourceManager::new(packs, sources, mc_bamboo_data::PACK_FILES)?;
+    let tags = tag_overrides::build(&resources)?;
+    let tables = table_overrides::build(&resources)?;
     // 官方先装好标签再编译函数：函数里的 `#标签` 参数在编译时就按这一代解析。
     // The official server loads the tags before it compiles functions: `#tag` arguments
     // inside a function resolve against this generation at compile time.
     let functions = mc_bamboo_data::tag_set::with_pending_tags(tags.as_ref(), || {
         FunctionLibrary::load(&resources, permission)
-    });
-    DataGeneration {
+    })?;
+    Ok(DataGeneration {
         id,
         functions,
         tags,
         tables,
-    }
+    })
 }
 
 /// 让一代数据的战利品表 / 谓词 / 物品修饰器覆盖层生效；和这个 `PackState` 上一次装的相同时
@@ -228,21 +233,18 @@ fn apply_tables(
 fn apply_tags(
     current: &mut Option<mc_bamboo_data::tag_set::TagTable>,
     new: &Option<mc_bamboo_data::tag_set::TagTable>,
-) -> bool {
+) -> std::io::Result<bool> {
     if current == new {
-        return false;
+        return Ok(false);
     }
     match new {
         Some(table) => {
-            if let Err(error) = mc_bamboo_data::install_tags(table.clone()) {
-                warn!("Failed to apply data pack tags: {error}");
-                return false;
-            }
+            mc_bamboo_data::install_tags(table.clone()).map_err(std::io::Error::other)?;
         }
         None => mc_bamboo_data::reset_tags(),
     }
     current.clone_from(new);
-    true
+    Ok(true)
 }
 
 impl PackState {
@@ -252,10 +254,17 @@ impl PackState {
     /// The synchronous load at startup (the official server loads data packs before it
     /// starts). `folder` is the world's `datapacks` directory and `config` the enabled
     /// list from `level.dat`.
-    pub(crate) fn open(folder: Option<PathBuf>, config: &PackConfig, permission: u8) -> Self {
+    pub(crate) fn open(
+        folder: Option<PathBuf>,
+        config: &PackConfig,
+        permission: u8,
+    ) -> std::io::Result<Self> {
         let mut repository = Repository::new(folder);
-        let selected = repository.configure(config).enabled;
-        let data = load(&repository, &selected, permission, 1);
+        let (configured, sources) = repository.configure(config);
+        sources.validate(|id| {
+            config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
+        })?;
+        let data = load(&repository, &configured.enabled, &sources, permission, 1)?;
         info!(
             packs = %repository.display_selected(),
             functions = data.functions.function_count(),
@@ -266,10 +275,10 @@ impl PackState {
         // Nobody is online at startup: the tags take effect at once and joining players
         // get this set in the configuration phase.
         let mut tags = None;
-        apply_tags(&mut tags, &data.tags);
+        apply_tags(&mut tags, &data.tags)?;
         let mut tables = mc_bamboo_loot::overlay::Overlay::default();
         apply_tables(&mut tables, &data.tables);
-        Self {
+        Ok(Self {
             repository,
             data: Arc::new(data),
             post_reload: true,
@@ -281,7 +290,7 @@ impl PackState {
             pending: None,
             target: None,
             queued: None,
-        }
+        })
     }
 
     /// 现在算数的选中表：已经要求但还没换进来的那份，没有就是仓库里的。
@@ -324,28 +333,39 @@ impl PackState {
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut repository = self.repository.clone();
-        repository.set_selected(&self.selection());
         let permission = self.function_permission;
         let id = self.data.id + 1;
         let work = move || {
-            let selected = match selection {
-                Selection::Explicit(selected) => selected,
-                Selection::Discover { disabled } => repository.discover_new(&disabled),
-            };
-            let data = load(&repository, &selected, permission, id);
-            let _ = sender.send(Loaded {
-                repository,
-                selected,
-                data,
-            });
+            let result = (|| {
+                let (selected, sources) = match selection {
+                    Selection::Explicit(selected) => {
+                        let sources = repository.reload();
+                        sources.validate(|id| selected.iter().any(|s| s == id))?;
+                        (selected, sources)
+                    }
+                    Selection::Discover => {
+                        let disabled = repository.config().disabled;
+                        let (selected, sources) = repository.discover_new(&disabled);
+                        sources.validate(|id| !disabled.iter().any(|s| s == id))?;
+                        (selected, sources)
+                    }
+                };
+                let data = load(&repository, &selected, &sources, permission, id)?;
+                Ok(Loaded {
+                    repository,
+                    selected,
+                    data,
+                })
+            })();
+            let _ = sender.send(result);
         };
-        match std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("bamboo-datapack".to_owned())
             .spawn(work)
         {
-            Ok(_) => self.pending = Some(Pending { receiver, source }),
-            Err(error) => warn!("Failed to execute reload: {error}"),
+            warn!("Failed to start data pack loader: {error}");
         }
+        self.pending = Some(Pending { receiver, source });
     }
 
     /// 测试用：等后台加载交回结果。
@@ -367,33 +387,38 @@ impl PackState {
         let Some(pending) = &self.pending else {
             return ControlFlow::Continue(());
         };
-        match pending.receiver.try_recv() {
-            Err(TryRecvError::Empty) => ControlFlow::Continue(()),
+        let source = pending.source;
+        let result = match pending.receiver.try_recv() {
+            Err(TryRecvError::Empty) => return ControlFlow::Continue(()),
             Err(TryRecvError::Disconnected) => {
-                let source = pending.source;
-                self.pending = None;
+                Err(std::io::Error::other("loader exited without a result"))
+            }
+            Ok(result) => result,
+        };
+        self.pending = None;
+        if self.queued.is_none() {
+            self.target = None;
+        }
+        match result.and_then(|loaded| self.install(loaded)) {
+            Ok(()) => ControlFlow::Break(None),
+            Err(error) => {
+                warn!("Failed to load data packs: {error}");
                 ControlFlow::Break(Some(source))
             }
-            Ok(loaded) => {
-                self.pending = None;
-                self.repository = loaded.repository;
-                self.repository.set_selected(&loaded.selected);
-                if self.queued.is_none() {
-                    self.target = None;
-                }
-                // 旧的一代可能很大，释放放到后台线程，不占这一刻。
-                // The old generation may be large; drop it on a background thread, not
-                // in this tick.
-                self.tags_changed |= apply_tags(&mut self.tags, &loaded.data.tags);
-                apply_tables(&mut self.tables, &loaded.data.tables);
-                let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
-                let _ = std::thread::Builder::new()
-                    .name("bamboo-datapack-drop".to_owned())
-                    .spawn(move || drop(old));
-                self.post_reload = true;
-                ControlFlow::Break(None)
-            }
         }
+    }
+
+    fn install(&mut self, loaded: Loaded) -> std::io::Result<()> {
+        self.tags_changed |= apply_tags(&mut self.tags, &loaded.data.tags)?;
+        apply_tables(&mut self.tables, &loaded.data.tables);
+        self.repository = loaded.repository;
+        self.repository.set_selected(&loaded.selected);
+        let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
+        let _ = std::thread::Builder::new()
+            .name("bamboo-datapack-drop".to_owned())
+            .spawn(move || drop(old));
+        self.post_reload = true;
+        Ok(())
     }
 }
 
@@ -467,7 +492,6 @@ pub(crate) fn has_work(global: &Global) -> bool {
 pub(crate) fn tick(global: &mut Global, region: &mut Region) {
     if let std::ops::ControlFlow::Break(outcome) = global.packs.poll() {
         if let Some(source) = outcome {
-            warn!("Failed to execute reload: the loader thread exited without a result");
             let failure = feedback::fail("commands.reload.failure");
             source.enter(|| feedback::report(region, source.id, "reload", &failure));
         } else {

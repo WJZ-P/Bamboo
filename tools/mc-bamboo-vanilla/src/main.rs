@@ -31,6 +31,7 @@
 //!     再让官方 ItemPredicate 对一批物品堆和谓词的全组合出题，用 mc-bamboo-loot 和容器锁重放
 //!     Then the official ItemPredicate answers a stack-by-predicate product, replayed by
 //!     mc-bamboo-loot and the container lock.
+//! mc-bamboo-vanilla pack-resources <java 路径> <datapacks 目录> <包 id>...
 //! mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
 //! mc-bamboo-vanilla recipe-sync <java 路径> [--cases N] [--seed S] [--show N] [--break update|display|book]
 //!     让官方 RecipeManager 对大量网格和输入查配方，用 mc-bamboo-recipes 重放并比较
@@ -237,6 +238,8 @@ mod natural_spawn;
 mod online;
 #[cfg(feature = "oracle")]
 mod oracle;
+#[cfg(feature = "oracle")]
+mod pack_resources_oracle;
 #[cfg(feature = "oracle")]
 mod path_type_oracle;
 #[cfg(feature = "oracle")]
@@ -481,6 +484,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla worldgen-command-oracle <java 路径> [--fixture <jsonl>]
       mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
       mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
+      mc-bamboo-vanilla pack-resources <java 路径> <datapacks 目录> <包 id>...
       mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla recipe-sync <java 路径> [--cases N] [--seed S] [--show N] [--break update|display|book]
       mc-bamboo-vanilla loot-oracle <java 路径> [--explorer | --entity-table ID] [--cases N] [--seed S] [--show N]
@@ -594,6 +598,12 @@ fn run() -> Result<(), String> {
         }
         ["scoreboard-oracle", java, ref options @ ..] => scoreboard_oracle_cli(java, options),
         ["predicate-oracle", java, ref options @ ..] => predicate_oracle(java, options),
+        #[cfg(feature = "oracle")]
+        ["pack-resources", java, folder, ref ids @ ..] => {
+            let command =
+                official_program(java, "tools/mc-bamboo-vanilla/java/PackResourceOracle.java")?;
+            pack_resources_oracle::run(command, folder, ids)
+        }
         ["recipe-oracle", java, ref options @ ..] => recipe_oracle(java, options),
         ["recipe-sync", java, ref options @ ..] => recipe_sync(java, options),
         ["loot-oracle", java, ref options @ ..] => loot_oracle(java, options),

@@ -30,6 +30,8 @@ mc-bamboo-world = { path = "crates/mc-bamboo-world", version = "0.0.0" }
 mc-bamboo-worldgen = { path = "crates/mc-bamboo-worldgen", version = "0.0.0" }
 
 aes = "0.8"
+cap-std = "4.0.2"
+cap-fs-ext = "4.0.2"
 bytes = "1.12.1"
 cfb8 = "0.8"
 flate2 = "1.1.11"
@@ -42,6 +44,7 @@ native-tls = "0.2"
 # 数据包 `filter` 段的正则（官方是 java.util.regex）。
 # Regular expressions of the data pack `filter` section (java.util.regex officially).
 regex = "1.13"
+regex-syntax = "0.8.11"
 rand_core = { version = "0.6", features = ["getrandom"] }
 rsa = "0.9"
 serde = { version = "1", features = ["derive"] }
@@ -65,3 +68,4 @@ tracing = "0.1.44"
 toml = "1.2.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2"] }

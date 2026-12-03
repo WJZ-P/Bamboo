@@ -366,14 +366,11 @@ impl FunctionLibrary {
     ///
     /// Official `ServerFunctionLibrary.reload`: a function that does not compile is
     /// logged and dropped.
-    pub(crate) fn load(resources: &ResourceManager, permission: u8) -> Self {
+    pub(crate) fn load(resources: &ResourceManager, permission: u8) -> std::io::Result<Self> {
         let mut functions = HashMap::new();
         for resource in resources.list(source::DIRECTORY, source::EXTENSION) {
             let id = resource.id(source::DIRECTORY, source::EXTENSION);
-            let built = resource
-                .read()
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| build(&id, &String::from_utf8_lossy(&bytes), permission));
+            let built = build(&id, &String::from_utf8_lossy(&resource.read()?), permission);
             match built {
                 Ok(function) => {
                     functions.insert(id, Arc::new(function));
@@ -387,20 +384,20 @@ impl FunctionLibrary {
     fn with_functions(
         functions: HashMap<String, Arc<Function>>,
         resources: &ResourceManager,
-    ) -> Self {
-        let builders = tags::load(resources, source::TAG_DIRECTORY);
+    ) -> std::io::Result<Self> {
+        let builders = tags::load(resources, source::TAG_DIRECTORY)?;
         let tags: HashMap<String, Arc<[Arc<Function>]>> =
             tags::build(&builders, |id| functions.get(id).cloned(), Arc::ptr_eq)
                 .into_iter()
                 .map(|(id, members)| (id, members.into()))
                 .collect();
         let tagged = |id: &str| tags.get(id).cloned().unwrap_or_else(|| Arc::from([]));
-        Self {
+        Ok(Self {
             tick: tagged("minecraft:tick"),
             load: tagged("minecraft:load"),
             functions,
             tags,
-        }
+        })
     }
 
     pub(crate) fn function(&self, id: &str) -> Option<&Arc<Function>> {
@@ -446,7 +443,7 @@ impl FunctionLibrary {
                 ((*id).to_owned(), Arc::new(function))
             })
             .collect();
-        let mut library = Self::with_functions(functions, &ResourceManager::default());
+        let mut library = Self::with_functions(functions, &ResourceManager::default()).unwrap();
         for (id, members) in tags {
             let members: Vec<Arc<Function>> = members
                 .iter()

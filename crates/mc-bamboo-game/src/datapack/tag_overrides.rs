@@ -40,6 +40,7 @@ fn directory(registry: &str) -> String {
 /// 内置的那一层：每个标签的原文条目。
 ///
 /// The built-in layer: the raw entries of every tag.
+#[cfg(test)]
 fn built_in_layer(group: &TagSourceGroup) -> HashMap<String, Vec<Entry>> {
     group
         .tags
@@ -103,23 +104,22 @@ fn resolve(
 ///
 /// The whole tag table after the selected packs' overrides; `None` when no pack touches
 /// a tag (the built-in tables are used and nothing is parsed).
-pub(crate) fn build(resources: &ResourceManager) -> Option<TagTable> {
-    let touched = TAG_SOURCES.iter().any(|group| {
-        !resources
-            .list_stacks(&directory(group.registry), ".json")
-            .is_empty()
-    });
-    if !touched {
-        return None;
-    }
-    TAG_SOURCES
+pub(crate) fn build(resources: &ResourceManager) -> std::io::Result<Option<TagTable>> {
+    if TAG_SOURCES
         .iter()
-        .map(|group| {
-            let mut layer = built_in_layer(group);
-            tags::load_onto(&mut layer, resources, &directory(group.registry));
-            Some((group.registry.to_owned(), resolve(group, &layer)?))
-        })
-        .collect()
+        .all(|group| resources.unchanged(&directory(group.registry), ".json", true))
+    {
+        return Ok(None);
+    }
+    let mut table = TagTable::new();
+    for group in TAG_SOURCES {
+        let layer = tags::load(resources, &directory(group.registry))?;
+        let tags = resolve(group, &layer).ok_or_else(|| {
+            std::io::Error::other(format!("unknown tag registry {}", group.registry))
+        })?;
+        table.push((group.registry.to_owned(), tags));
+    }
+    Ok(Some(table))
 }
 
 #[cfg(test)]

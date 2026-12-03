@@ -17,6 +17,7 @@ oracle = [
     "dep:mc-bamboo-command",
     "dep:mc-bamboo-core",
     "dep:mc-bamboo-data",
+    "dep:mc-bamboo-datapack",
     "dep:mc-bamboo-game",
     "dep:mc-bamboo-loot",
     "dep:mc-bamboo-nbt",
@@ -37,6 +38,7 @@ mc-bamboo-blocks = { workspace = true, optional = true, features = ["oracle-samp
 mc-bamboo-command = { workspace = true, optional = true }
 mc-bamboo-core = { workspace = true, optional = true }
 mc-bamboo-data = { workspace = true, optional = true }
+mc-bamboo-datapack = { workspace = true, optional = true }
 mc-bamboo-game = { workspace = true, optional = true, features = ["oracle-samples"] }
 mc-bamboo-loot = { workspace = true, optional = true }
 mc-bamboo-nbt = { workspace = true, optional = true }

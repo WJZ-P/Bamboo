@@ -6,13 +6,17 @@
 
 use std::{
     collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde_json::json;
 use tracing::{info, warn};
 
 use crate::{
+    archive::Archive,
+    directory::Directory,
     format::Compatibility,
     meta::{self, PackMeta},
 };
@@ -60,10 +64,6 @@ pub struct Pack {
     pub title: String,
     pub source: PackSource,
     pub meta: PackMeta,
-    /// 包的根目录；内置包没有（它的数据是编译进来的表）。
-    ///
-    /// The pack's root directory; the built-in pack has none (its data is compiled in).
-    pub root: Option<PathBuf>,
 }
 
 impl Pack {
@@ -101,8 +101,8 @@ impl Pack {
                     .collect(),
                 overlays: Vec::new(),
                 filter: None,
+                filter_error: None,
             },
-            root: None,
         }
     }
 }
@@ -123,6 +123,37 @@ impl Default for PackConfig {
             enabled: vec![VANILLA.to_owned()],
             disabled: Vec::new(),
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum PackFiles {
+    Directory(Arc<Directory>),
+    Archive(Arc<Archive>),
+}
+
+/// 一次发现打开的文件，构建候选后即可关闭。
+/// Files opened by one discovery pass, released after the candidate is built.
+#[derive(Debug, Default)]
+pub struct Sources {
+    pub(crate) files: BTreeMap<String, PackFiles>,
+    errors: BTreeMap<String, String>,
+    folder_error: Option<String>,
+}
+
+impl Sources {
+    /// 检查本次请求涉及的发现错误。已禁用包的错误不阻止其他包加载。
+    /// Report discovery errors for this request. Disabled packs do not prevent loading.
+    pub fn validate(&self, requested: impl Fn(&str) -> bool) -> io::Result<()> {
+        if let Some(error) = &self.folder_error {
+            return Err(io::Error::other(error.clone()));
+        }
+        for (pack, reason) in &self.errors {
+            if requested(pack) {
+                return Err(io::Error::other(format!("{pack}: {reason}")));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -152,15 +183,17 @@ impl Repository {
     ///
     /// Official `PackRepository.reload`: rediscover and keep the selected packs that
     /// still exist.
-    pub fn reload(&mut self) {
+    pub fn reload(&mut self) -> Sources {
         let mut available = BTreeMap::from([(VANILLA.to_owned(), Pack::vanilla())]);
-        if let Some(folder) = &self.folder {
-            for pack in discover(folder) {
-                available.insert(pack.id.clone(), pack);
-            }
+        let mut sources = Sources::default();
+        if let Some(folder) = &self.folder
+            && let Err(error) = discover(folder, &mut available, &mut sources)
+        {
+            sources.folder_error = Some(format!("{}: {error}", folder.display()));
         }
         self.available = available;
         self.selected.retain(|id| self.available.contains_key(id));
+        sources
     }
 
     /// 官方 `MinecraftServer.configurePackRepository`（非初始化、非安全模式）：开服时按
@@ -169,8 +202,8 @@ impl Repository {
     /// Official `MinecraftServer.configurePackRepository` (not init mode, not safe mode):
     /// choose the selection from the `level.dat` config at startup and return the config
     /// to write back.
-    pub fn configure(&mut self, config: &PackConfig) -> PackConfig {
-        self.reload();
+    pub fn configure(&mut self, config: &PackConfig) -> (PackConfig, Sources) {
+        let sources = self.reload();
         let mut selected: Vec<String> = Vec::new();
         for id in &config.enabled {
             if !self.available.contains_key(id) {
@@ -211,7 +244,7 @@ impl Repository {
             selected.push(VANILLA.to_owned());
         }
         self.selected = selected;
-        self.config()
+        (self.config(), sources)
     }
 
     /// 官方 `ReloadCommand.discoverNewPacks`：重新发现，返回「当前选中的，加上新出现且
@@ -220,15 +253,15 @@ impl Repository {
     /// Official `ReloadCommand.discoverNewPacks`: rediscover and return the current
     /// selection plus new packs that are not in `disabled`. The selection itself changes
     /// only in [`Self::set_selected`], once the load has succeeded.
-    pub fn discover_new(&mut self, disabled: &[String]) -> Vec<String> {
-        self.reload();
+    pub fn discover_new(&mut self, disabled: &[String]) -> (Vec<String>, Sources) {
+        let sources = self.reload();
         let mut selected = self.selected.clone();
         for id in self.available.keys() {
             if !disabled.contains(id) && !selected.contains(id) {
                 selected.push(id.clone());
             }
         }
-        selected
+        (selected, sources)
     }
 
     /// 官方 `PackRepository.setSelected`：只留下可用的。
@@ -319,57 +352,70 @@ impl Repository {
 ///
 /// Official `FolderRepositorySource.loadPacks`: create the folder when missing and judge
 /// each entry like `PackDetector.detectPackResources`.
-fn discover(folder: &Path) -> Vec<Pack> {
-    let entries = match std::fs::create_dir_all(folder).and_then(|()| std::fs::read_dir(folder)) {
-        Ok(entries) => entries,
-        Err(error) => {
-            warn!("Failed to list packs in {}: {error}", folder.display());
-            return Vec::new();
-        }
-    };
-    let mut packs = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        // `symlink_metadata` 不跟随链接；符号链接一律不认（设计稿第 10 节第 10 条）。
-        // `symlink_metadata` does not follow links; symlinks are never accepted (design
-        // section 10, item 10).
-        let kind = match std::fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata.file_type(),
-            Err(error) => {
-                warn!(
-                    "Failed to read properties of '{}', ignoring: {error}",
-                    path.display()
+fn discover(
+    folder: &Path,
+    available: &mut BTreeMap<String, Pack>,
+    sources: &mut Sources,
+) -> io::Result<()> {
+    let root = Directory::packs_folder(folder)?;
+    for entry in root.0.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let kind = entry.file_type()?;
+        let id = format!("file/{name}");
+        let discovered = (|| {
+            let files = if kind.is_dir() {
+                PackFiles::Directory(Arc::new(root.child(name)?))
+            } else if kind.is_file() && name.ends_with(".zip") {
+                PackFiles::Archive(Arc::new(Archive::open(root.file(name)?)?))
+            } else {
+                return Ok(None);
+            };
+            let metadata = match &files {
+                PackFiles::Archive(zip) => {
+                    if zip
+                        .entries()
+                        .binary_search_by(|key| key.as_str().cmp(meta::FILE_NAME))
+                        .is_err()
+                    {
+                        return Ok(None);
+                    }
+                    zip.read(meta::FILE_NAME)
+                }
+                PackFiles::Directory(dir) => match dir.0.symlink_metadata(meta::FILE_NAME) {
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Ok(meta) if !meta.is_file() => return Ok(None),
+                    Err(err) => return Err(err),
+                    Ok(_) => dir.read(meta::FILE_NAME),
+                },
+            }
+            .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", meta::FILE_NAME)))?;
+            let meta = meta::parse(&String::from_utf8_lossy(&metadata), &id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, meta::FILE_NAME))?;
+            Ok(Some((files, meta)))
+        })();
+        match discovered {
+            Ok(Some((files, meta))) => {
+                sources.files.insert(id.clone(), files);
+                available.insert(
+                    id.clone(),
+                    Pack {
+                        id,
+                        title: name.to_owned(),
+                        source: PackSource::World,
+                        meta,
+                    },
                 );
-                continue;
             }
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if kind.is_symlink() {
-            warn!(
-                "Ignoring potential pack entry: {} is a symbolic link",
-                path.display()
-            );
-        } else if kind.is_dir() && path.join(meta::FILE_NAME).is_file() {
-            let id = format!("file/{name}");
-            if let Some(meta) = meta::read(&path, &id) {
-                packs.push(Pack {
-                    id,
-                    title: name,
-                    source: PackSource::World,
-                    meta,
-                    root: Some(path),
-                });
+            Ok(None) => info!("Found non-pack entry '{}', ignoring", name),
+            Err(error) => {
+                warn!("Failed to discover pack {id}: {error}");
+                sources.errors.insert(id, error.to_string());
             }
-        } else if kind.is_file() && name.ends_with(".zip") {
-            warn!(
-                "Ignoring pack archive '{}': zip data packs are not supported yet",
-                path.display()
-            );
-        } else {
-            info!("Found non-pack entry '{}', ignoring", path.display());
         }
     }
-    packs
+    Ok(())
 }
 
 #[cfg(test)]
@@ -426,7 +472,7 @@ pub(crate) mod tests {
         scratch.write("empty/readme", "no pack.mcmeta");
         scratch.write("archive.zip", "");
         let mut repository = Repository::new(Some(scratch.0.clone()));
-        let config = repository.configure(&PackConfig::default());
+        let (config, _) = repository.configure(&PackConfig::default());
         assert_eq!(config.enabled, ids(&["vanilla", "file/a", "file/b"]));
         assert!(config.disabled.is_empty());
     }
@@ -442,7 +488,7 @@ pub(crate) mod tests {
             enabled: ids(&["file/b", "file/gone", "vanilla"]),
             disabled: ids(&["file/c"]),
         };
-        let config = repository.configure(&saved);
+        let (config, _) = repository.configure(&saved);
         // `file/a` 是新出现的，接在最后；`file/gone` 不在了；`file/c` 仍然禁用。
         // `file/a` is new and goes last; `file/gone` is missing; `file/c` stays disabled.
         assert_eq!(config.enabled, ids(&["file/b", "vanilla", "file/a"]));
@@ -452,7 +498,7 @@ pub(crate) mod tests {
     #[test]
     fn disabling_everything_forces_vanilla() {
         let mut repository = Repository::new(None);
-        let config = repository.configure(&PackConfig {
+        let (config, _) = repository.configure(&PackConfig {
             enabled: Vec::new(),
             disabled: ids(&["vanilla"]),
         });
@@ -467,7 +513,7 @@ pub(crate) mod tests {
         repository.configure(&PackConfig::default());
         scratch.pack("b");
         scratch.pack("c");
-        let next = repository.discover_new(&ids(&["file/c"]));
+        let (next, _) = repository.discover_new(&ids(&["file/c"]));
         assert_eq!(next, ids(&["vanilla", "file/a", "file/b"]));
         // 选中表要等加载成功才换。
         // The selection changes only after a successful load.
@@ -485,7 +531,7 @@ pub(crate) mod tests {
                 "features": {"enabled": ["minecraft:trade_rebalance"]}}"#,
         );
         let mut repository = Repository::new(Some(scratch.0.clone()));
-        let config = repository.configure(&PackConfig::default());
+        let (config, _) = repository.configure(&PackConfig::default());
         assert_eq!(config.enabled, ids(&["vanilla"]));
         assert_eq!(config.disabled, ids(&["file/a"]));
         let pack = repository.pack("file/a").expect("包在仓库里");

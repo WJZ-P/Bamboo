@@ -301,6 +301,7 @@ public final class Extractor {
             root.add("itemDamageEnchantments", itemDamageEnchantments(layers.compositeAccess()));
             root.add("damageEnchantments", damageEnchantments(layers.compositeAccess()));
             root.add("recipes", recipes(layers.compositeAccess()));
+            root.add("recipeSources", dataFiles(resources, "recipe"));
             root.add("heightmaps", heightmaps());
             root.add("slotRanges", slotRanges());
             root.add("soundTables", new SoundTables().build());
