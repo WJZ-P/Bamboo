@@ -3590,6 +3590,10 @@ impl Report {
                                 );
                             }
                         }
+                        if case.name.starts_with("fox_alert_") && index == 1 {
+                            mob.no_ai = true;
+                            mob.shift_key_down = case.name.ends_with("_discrete");
+                        }
                         if case.name == "rabbit_killer_hunts" {
                             use mc_bamboo_blocks::entity::mob::rabbit::{self, Variant};
                             rabbit::set_variant(mob, Variant::Evil);

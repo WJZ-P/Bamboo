@@ -266,7 +266,7 @@ pub(super) fn goals(navigation: &mut Navigation, sleep_countdown: i32) -> GoalSe
                 time_to_recalc_path: 0,
             },
         ),
-        wrap(9, Goal::Fox(FoxGoal::StrollThroughVillage)),
+        wrap(9, Goal::Fox(FoxGoal::StrollThroughVillage { wanted: None })),
         wrap(10, Goal::Fox(FoxGoal::eat_berries())),
         wrap(10, Goal::LeapAtTarget { yd: 0.4 }),
         wrap(

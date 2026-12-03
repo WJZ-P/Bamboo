@@ -3639,6 +3639,8 @@ pub struct Mob {
     pub death_time: i32,
     /// `damageCooldownTime`：受伤后 20 刻内的减伤冷却。
     pub damage_cooldown: i32,
+    /// 实体共享潜行标志，和蹲姿独立。 The shift-key flag, independent of pose.
+    pub shift_key_down: bool,
     pub last_hurt: f32,
     pub last_damage_source: Option<DamageSource>,
     /// 绝对时刻（岛的时钟），合并时要平移。
@@ -4649,6 +4651,7 @@ impl Mob {
             hurt_duration: 0,
             death_time: 0,
             damage_cooldown: 0,
+            shift_key_down: false,
             last_hurt: 0.0,
             last_damage_source: None,
             last_damage_stamp: 0,
@@ -5524,6 +5527,8 @@ pub struct MobPublic {
     ///
     /// `LivingEntity.SLEEPING_POS_ID`: the bed head position while sleeping.
     pub sleeping_pos: Option<BlockPos>,
+    /// 共享实体标志的第 1 位。 Bit 1 of the shared entity flags.
+    pub shift_key_down: bool,
     /// 村民的紧凑公开状态，只在 `MobType::Villager` 时有值，其余生物只占一个空指针。
     ///
     /// Compact public villager state; `Some` only for `MobType::Villager`, null for other mobs.
@@ -5859,6 +5864,7 @@ impl MobPublic {
             villager_finalized: mob.villager.finalized,
             villager_unhappy: mob.villager.unhappy,
             sleeping_pos: mob.villager.sleeping_pos,
+            shift_key_down: mob.shift_key_down,
             villager: (mob.mob_type == MobType::Villager)
                 .then(|| Box::new(villager::VillagerPublic::of(mob))),
             door_path: door_path(mob),
@@ -6057,6 +6063,7 @@ impl MobPublic {
         self.villager_finalized = mob.villager.finalized;
         self.villager_unhappy = mob.villager.unhappy;
         self.sleeping_pos = mob.villager.sleeping_pos;
+        self.shift_key_down = mob.shift_key_down;
         if mob.mob_type == MobType::Villager {
             if let Some(existing) = self.villager.as_deref_mut() {
                 existing.refresh_from(mob);

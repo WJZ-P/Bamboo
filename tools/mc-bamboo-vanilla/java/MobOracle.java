@@ -3968,6 +3968,27 @@ public final class MobOracle {
                 meal.mob(7, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
                 scenes.add(meal);
             }
+            for (boolean night : List.of(false, true)) {
+                for (boolean occupied : List.of(false, true)) {
+                    Scene village = new Scene("fox_village_" + (night ? "night_" : "day_")
+                            + (occupied ? "occupied" : "vacant")).ticks(700).poi();
+                    village.brightOutside = !night;
+                    village.skyDarken = night ? 11 : 0;
+                    Scenes.ground(village, 20);
+                    village.set(5, 64, 1, Blocks.BELL.defaultBlockState());
+                    if (occupied) village.poiTake(5, 64, 1);
+                    village.mob(7, 0.5, 64.0, 0.5, 0.0F, 9L, 0);
+                    scenes.add(village);
+                }
+            }
+            for (boolean discrete : List.of(false, true)) {
+                Scene alert = new Scene(discrete ? "fox_alert_discrete" : "fox_alert_awake").ticks(170);
+                Scenes.ground(alert, 15);
+                alert.fill(-12, 66, -12, 12, 66, 12, Scenes.STONE);
+                alert.mob(7, 0.5, 64.0, 0.5, 0.0F, 21L, 0);
+                alert.mob(0, 3.5, 64.0, 0.5, 0.0F, 62L, 0);
+                scenes.add(alert);
+            }
             Scene night = new Scene("fox_night").ticks(600);
             night.skyDarken = 11;
             night.brightOutside = false;
@@ -26809,6 +26830,10 @@ public final class MobOracle {
                     && mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse) {
                 horse.setTemper(scene.temper);
             }
+            if (scene.name.startsWith("fox_alert_") && i == 1) {
+                mob.setNoAi(true);
+                mob.setShiftKeyDown(scene.name.endsWith("_discrete"));
+            }
             if (scene.name.equals("rabbit_killer_hunts")) {
                 var rabbit = (net.minecraft.world.entity.animal.rabbit.Rabbit) mob;
                 var setVariant = rabbit.getClass().getDeclaredMethod("setVariant",
@@ -32448,13 +32473,13 @@ public final class MobOracle {
          */
         @Override
         public BlockPos getHeightmapPos(Heightmap.Types type, BlockPos pos) {
-            if (type != Heightmap.Types.MOTION_BLOCKING) {
+            if (type != Heightmap.Types.MOTION_BLOCKING && type != Heightmap.Types.MOTION_BLOCKING_NO_LEAVES) {
                 return super.getHeightmapPos(type, pos);
             }
             for (int y = getMaxY(); y >= getMinY(); y--) {
                 BlockState state = getBlockState(new BlockPos(pos.getX(), y, pos.getZ()));
-                if (state.is(net.minecraft.tags.BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP)
-                        || !state.getFluidState().isEmpty()) {
+                if ((state.is(net.minecraft.tags.BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) || !state.getFluidState().isEmpty())
+                        && (type != Heightmap.Types.MOTION_BLOCKING_NO_LEAVES || !state.is(net.minecraft.tags.BlockTags.LEAVES))) {
                     return new BlockPos(pos.getX(), y + 1, pos.getZ());
                 }
             }
