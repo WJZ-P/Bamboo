@@ -1,23 +1,27 @@
 //! 跨维度登记与命令列表。 / Cross-level registrations and command listings.
 
 use super::*;
-use crate::command::{
-    CommandWorld,
-    source::{self, Entity},
+use crate::command::{CommandWorld, source::Entity};
+use mc_bamboo_blocks::entity::{
+    EntityStore, KindState,
+    mob::{Mob, MobType},
 };
 use mc_bamboo_protocol::text::Component;
 
 #[derive(Clone, Debug)]
 pub(super) enum Name {
     Player(String),
-    Mob(Component),
+    Mob(MobType, Option<Tag>),
 }
 
 impl Name {
     pub(super) fn of(region: &Region, target: Entity) -> Option<Self> {
         match target {
             Entity::Player(id) => Some(Self::Player(region.players.get(&id)?.name.clone())),
-            Entity::World(_) => source::display_name(region, target).map(Self::Mob),
+            Entity::World(uid) => {
+                let mob = mob_state(&region.entities, uid)?;
+                Some(Self::Mob(mob.mob_type, mob.custom_name.clone()))
+            }
         }
     }
 
@@ -26,14 +30,33 @@ impl Name {
             Self::Player(name) => {
                 crate::player_death::player_display_name(scoreboard, name, *uuid.as_bytes())
             }
-            Self::Mob(name) => {
+            Self::Mob(kind, custom) => {
+                let name = custom.clone().map_or_else(
+                    || Component::translate(kind.translation_key(), []),
+                    Component::trusted,
+                );
                 let holder = uuid.to_string();
                 scoreboard
-                    .format_holder_name(&holder, name.clone())
+                    .format_holder_name(&holder, name)
                     .with_entry("insertion", Tag::String(holder))
             }
         }
     }
+}
+
+fn mob_state(entities: &EntityStore, id: i32) -> Option<&Mob> {
+    let row = entities.row_at(entities.row_of(id)?)?;
+    match &row.state.kind {
+        KindState::Mob(mob) => Some(mob),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Label {
+    uuid: Uuid,
+    name: Name,
+    color: Option<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +165,39 @@ impl WaypointBoard {
         }
     }
 
+    pub(super) fn changed_mob_label(&self, entities: &EntityStore, id: i32) -> Option<Box<Label>> {
+        let rows = self.foreign.as_deref()?;
+        let mob = mob_state(entities, id)?;
+        let uuid = Uuid::from_bytes(mob.uuid);
+        let row = rows
+            .range((id, DimId::Overworld)..=(id, DimId::End))
+            .map(|(_, r)| r)
+            .find(|r| r.attached && r.snapshot.uuid == uuid)?;
+        let color = mob_icon(mob).color;
+        if matches!(&row.name, Name::Mob(kind, name) if *kind == mob.mob_type && *name == mob.custom_name)
+            && row.color == color
+        {
+            return None;
+        }
+        Some(Box::new(Label {
+            uuid,
+            color,
+            name: Name::Mob(mob.mob_type, mob.custom_name.clone()),
+        }))
+    }
+
+    pub(super) fn apply_label(&mut self, id: i32, label: Label) {
+        if let Some(rows) = self.foreign.as_mut() {
+            for (_, row) in Arc::make_mut(rows).range_mut((id, DimId::Overworld)..=(id, DimId::End))
+            {
+                if row.attached && row.snapshot.uuid == label.uuid {
+                    row.name.clone_from(&label.name);
+                    row.color = label.color;
+                }
+            }
+        }
+    }
+
     /// 仅列出时借用还在其他维度的已登记实体。 / Borrow live foreign entities for a listing.
     pub(crate) fn has_listed_mob(&self, dim: DimId, region: &Region) -> bool {
         self.foreign.as_deref().is_some_and(|rows| {
@@ -200,53 +256,92 @@ pub(crate) fn transmitters(
             list.push(Listing {
                 id,
                 position: row.position,
-                color: world
-                    .entities
-                    .row_of(id)
-                    .and_then(|idx| world.entities.row_at(idx))
-                    .and_then(|r| match &r.state.kind {
-                        mc_bamboo_blocks::entity::KindState::Mob(mob) => mob_icon(mob).color,
-                        _ => None,
-                    }),
+                color: mob_state(&world.entities, id).and_then(|m| mob_icon(m).color),
                 name: name.render(scoreboard, registered.beacon.uuid),
             });
         }
     }
     if let Some(rows) = &board.foreign {
-        for (&(id, _), row) in rows.iter().filter(|((_, level), _)| *level == dim) {
-            let beacon = row.beacon(board.native(id));
-            let target = match &row.name {
-                Name::Player(_) => Entity::Player(PlayerId(id)),
-                Name::Mob(_) => Entity::World(id),
-            };
-            let owner = world.region_of(target);
-            let live = if row.attached {
-                Name::of(owner, target)
-            } else {
-                None
-            };
-            let position = match (live.as_ref(), target) {
-                (Some(_), Entity::Player(p)) => owner.players[&p].position(),
-                (Some(_), Entity::World(id)) => owner
-                    .entities
-                    .public_at(id)
-                    .map_or(beacon.position, |p| p.position),
-                _ => beacon.position,
-            };
-            if !list.iter().any(|e| e.id == id) {
-                list.push(Listing {
-                    id,
-                    position,
-                    color: row.color,
-                    name: live
-                        .as_ref()
-                        .unwrap_or(&row.name)
-                        .render(scoreboard, beacon.uuid),
-                });
+        let native: std::collections::BTreeSet<_> = list.iter().map(|e| e.id).collect();
+        for (&(id, level), row) in rows.iter() {
+            if level != dim || native.contains(&id) {
+                continue;
             }
+            let beacon = row.beacon(board.native(id));
+            let live = row.attached.then(|| match &row.name {
+                Name::Player(_) => {
+                    let target = PlayerId(id);
+                    let p = world.region_of(Entity::Player(target)).players.get(&target)?;
+                    (p.uuid == beacon.uuid).then(|| (Name::Player(p.name.clone()), p.position(), p.waypoints.icon.color))
+                }
+                Name::Mob(..) => {
+                    let owner = world.region_of(Entity::World(id));
+                    let mob = mob_state(&owner.entities, id)?;
+                    let public = owner.entities.public_at(id)?;
+                    (mob.uuid == *beacon.uuid.as_bytes() && !public.removed).then(|| (
+                        Name::Mob(mob.mob_type, mob.custom_name.clone()), public.position, mob_icon(mob).color))
+                }
+            }).flatten();
+            let (name, position, color) = live.unwrap_or_else(|| (row.name.clone(), beacon.position, row.color));
+            list.push(Listing { id, position, color, name: name.render(scoreboard, beacon.uuid) });
         }
     }
     let count = list.len();
-    list.sort_by_key(|entry| board.list_key(dim, entry.id, count));
+    list.sort_by_cached_key(|entry| board.list_key(dim, entry.id, count));
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_bamboo_blocks::entity::Entity as WorldEntity;
+
+    #[test]
+    fn detached_mob_keeps_its_last_name_colour_and_position() {
+        let mut region = Region::new(2, 20, false);
+        let id = region.entities.spawn(WorldEntity::cow(Vec3::default()));
+        let target = Entity::World(id);
+        let mut source =
+            mob_beacon(&region.entities, id, region.dim, &region.global.scoreboard).unwrap();
+        source.foreign = true;
+        let mut board = WaypointBoard::default();
+        let dim = DimId::Nether;
+        board.register_foreign(
+            dim,
+            id,
+            &source.beacon,
+            Name::of(&region, target).unwrap(),
+            None,
+        );
+        region.mob_waypoints.insert(id, source);
+        region.global.waypoints = Arc::new(board.clone());
+        let end = Vec3::new(12.0, 3.0, -4.0);
+        region.entities.with_mut(id, |entity| {
+            entity.position = end;
+            let mob = entity.kind.mob_mut().unwrap();
+            mob.custom_name = Some(Tag::String("Birch".into()));
+            let icon = Icon {
+                style: None,
+                color: Some(0x8090a0),
+            };
+            mob.passthrough
+                .push(("locator_bar_icon".into(), icon.save().unwrap()));
+        });
+        let mut reports = Vec::new();
+        tick(&mut region, &mut reports);
+        board.apply(reports, 1);
+        region.global.waypoints = Arc::new(board.clone());
+        region.entities.remove(id);
+        let mut reports = Vec::new();
+        tick(&mut region, &mut reports);
+        board.apply(reports, 2);
+        board.purge(2 + TOMBSTONE_TICKS);
+        let row = board.foreign(dim, id).unwrap();
+        assert!(!row.attached);
+        assert_eq!(row.snapshot.position, end);
+        assert_eq!(row.color, Some(0x8090a0));
+        assert!(
+            matches!(&row.name, Name::Mob(MobType::Cow, Some(Tag::String(name))) if name == "Birch")
+        );
+    }
 }

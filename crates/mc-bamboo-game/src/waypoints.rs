@@ -36,7 +36,7 @@
 mod registration;
 
 pub(crate) use registration::transmitters;
-use registration::{Foreign, Name};
+use registration::{Foreign, Label, Name};
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -295,7 +295,8 @@ pub(crate) struct Report {
     id: i32,
     beacon: Option<Beacon>,
     loud: bool,
-    refresh: bool,
+    registration: Option<bool>,
+    label: Option<Box<Label>>,
 }
 
 #[derive(Debug, Clone)]
@@ -398,6 +399,14 @@ impl WaypointBoard {
             self.stamp += 1;
         }
         for report in reports {
+            if let Some(label) = report.label {
+                self.apply_label(report.id, *label);
+            }
+            if report.registration == Some(false)
+                && let Some(beacon) = &report.beacon
+            {
+                self.take_foreign(beacon.dim, report.id);
+            }
             let version = self.stamp;
             let found = self.find(report.id);
             let previous = found.ok().and_then(|i| self.entries[i].beacon.as_ref());
@@ -439,7 +448,7 @@ impl WaypointBoard {
                     if report.loud || entry.beacon.is_none() {
                         entry.version = version;
                     }
-                    if report.refresh {
+                    if report.registration == Some(true) {
                         entry.refreshed = version;
                     }
                     entry.beacon = report.beacon;
@@ -454,7 +463,11 @@ impl WaypointBoard {
                     Entry {
                         id: report.id,
                         version,
-                        refreshed: if report.refresh { version } else { 0 },
+                        refreshed: if report.registration == Some(true) {
+                            version
+                        } else {
+                            0
+                        },
                         beacon: report.beacon,
                         registered_or_gone: registered.unwrap_or(now),
                     },
@@ -905,24 +918,24 @@ fn player_ranges(player: &Player) -> (Range, Range) {
 }
 
 impl WaypointState {
-    fn observe_ranges(&mut self, tx: Range, rx: Range) -> bool {
+    fn observe_ranges(&mut self, tx: Range, rx: Range) -> Option<bool> {
         let Some((old_tx, old_rx)) = self.ranges.replace((tx, rx)) else {
             self.registered = tx.value > 0.0 && rx.value > 0.0;
-            return false;
+            return None;
         };
-        let mut refresh = false;
+        let mut registration = None;
         if rx != old_rx {
             self.refresh_receiver = rx.value > 0.0;
             if rx.value <= 0.0 || tx.value > 0.0 {
                 self.registered = rx.value > 0.0;
-                refresh = self.registered;
+                registration = Some(self.registered);
             }
         }
         if tx != old_tx {
             self.registered = tx.value > 0.0;
-            refresh = self.registered;
+            registration = Some(self.registered);
         }
-        refresh
+        registration
     }
 }
 
@@ -969,6 +982,7 @@ fn mob_icon(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Icon {
 /// A modified mob transmitter and the attribute version at its last refresh.
 #[derive(Debug)]
 pub(crate) struct MobRegistration {
+    foreign: bool,
     beacon: Beacon,
     version: u64,
 }
@@ -1003,6 +1017,7 @@ fn mob_beacon(
     }
     let range = Range::of(&mob.attributes, attribute::WAYPOINT_TRANSMIT_RANGE);
     Some(MobRegistration {
+        foreign: false,
         version: range.version,
         beacon: Beacon {
             uuid,
@@ -1095,9 +1110,11 @@ pub(crate) fn modify(
                 return false;
             };
             if let Some(old) = owner.mob_waypoints.get(&uid) {
+                row.foreign = old.foreign;
                 row.version = old.version;
                 row.beacon.transmitting = old.beacon.transmitting;
             }
+            row.foreign |= owner.dim != level;
             row.beacon.transmitting |= owner.dim == level;
             let beacon = row.beacon.clone();
             owner.mob_waypoints.insert(uid, row);
@@ -1109,7 +1126,8 @@ pub(crate) fn modify(
         id: uid,
         beacon: Some(beacon.clone()),
         loud: local,
-        refresh: false,
+        registration: None,
+        label: None,
     }]);
     let board = global.waypoint_board_mut();
     board.refresh_labels(uid, owner, target, &beacon, color);
@@ -1262,6 +1280,14 @@ fn evaluate_entry(
 pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
     if !region.mob_waypoints.is_empty() {
         region.mob_waypoints.retain(|&uid, previous| {
+            let label = if previous.foreign {
+                region
+                    .global
+                    .waypoints
+                    .changed_mob_label(&region.entities, uid)
+            } else {
+                None
+            };
             let Some(mut row) =
                 mob_beacon(&region.entities, uid, region.dim, &region.global.scoreboard)
             else {
@@ -1269,7 +1295,8 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
                     id: uid,
                     beacon: None,
                     loud: true,
-                    refresh: false,
+                    registration: None,
+                    label,
                 });
                 return false;
             };
@@ -1278,14 +1305,15 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
             if !dirty {
                 row.beacon.transmitting = previous.beacon.transmitting;
             }
-            let refresh = dirty && row.beacon.transmitting;
             let change = classify(Some(&previous.beacon), &row.beacon);
-            if change != Change::None || dirty {
+            if change != Change::None || dirty || label.is_some() {
+                row.foreign = previous.foreign;
                 reports.push(Report {
                     id: uid,
                     beacon: Some(row.beacon.clone()),
                     loud: change == Change::Loud || dirty,
-                    refresh,
+                    registration: dirty.then_some(row.beacon.transmitting),
+                    label,
                 });
                 *previous = row;
             }
@@ -1315,10 +1343,10 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
         {
             player.waypoints.ranges = None;
         }
-        let refresh = player.waypoints.observe_ranges(tx, rx);
+        let registration = player.waypoints.observe_ranges(tx, rx);
         let beacon = beacon_of(player, scoreboard, teams, tx.value);
         let change = classify(player.waypoints.reported.as_ref(), &beacon);
-        if change != Change::None || refresh {
+        if change != Change::None || registration.is_some() {
             player.waypoints.respawned |= player
                 .waypoints
                 .reported
@@ -1327,8 +1355,9 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
             reports.push(Report {
                 id: player.id.0,
                 beacon: Some(beacon.clone()),
-                loud: change == Change::Loud || refresh,
-                refresh,
+                loud: change == Change::Loud || registration.is_some(),
+                registration,
+                label: None,
             });
             player.waypoints.reported = Some(beacon);
         }
@@ -1761,7 +1790,8 @@ mod tests {
                 id,
                 beacon: Some(beacon(0.0, 0.0, 0.0)),
                 loud: true,
-                refresh: false,
+                registration: None,
+                label: None,
             }],
             10,
         );
@@ -1775,7 +1805,8 @@ mod tests {
                     ..beacon(0.0, 0.0, 0.0)
                 }),
                 loud: false,
-                refresh: false,
+                registration: None,
+                label: None,
             }],
             11,
         );
