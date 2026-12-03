@@ -1683,8 +1683,8 @@ impl World {
         self.run_with_tick_hook(|| {});
     }
 
-    /// 在每一主控刻通知连接层推进其连接刻。
-    /// Advance the network connection tick once at the start of each master tick.
+    /// 各维度推进后执行连接刻；空服暂停时仍然执行。
+    /// Tick connections after the levels, including on paused master ticks.
     pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
         if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
@@ -1716,7 +1716,6 @@ impl World {
                     expected + schedule.interval
                 });
             }
-            tick_connections();
             let skipped = schedule.skipped_catch_up();
             let catch_up = schedule.catching_up();
             self.profiler()
@@ -1724,6 +1723,7 @@ impl World {
             if self.tick().is_break() {
                 break;
             }
+            tick_connections();
             let now = self.profiler().now();
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
