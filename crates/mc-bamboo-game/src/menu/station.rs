@@ -118,6 +118,25 @@ impl InventoryCursor {
     }
 }
 
+/// 没开别的菜单时改玩家物品栏菜单的光标（`/item` 的 `player.cursor`），随即像官方
+/// `inventoryMenu.broadcastChanges` 那样发 `set_cursor_item`。
+///
+/// Set the inventory menu's cursor while no other menu is open (`/item`'s
+/// `player.cursor`), then send `set_cursor_item` like vanilla
+/// `inventoryMenu.broadcastChanges`.
+pub(crate) fn set_inventory_carried(
+    player: &mut Player,
+    links: &mut crate::links::Links,
+    stack: ItemStack,
+) {
+    player.inventory_cursor.remote_carried.force(&stack);
+    links.send(
+        player.id,
+        &mc_bamboo_protocol::packet::play::SetCursorItem { stack: &stack },
+    );
+    player.inventory_cursor.carried = stack;
+}
+
 /// 记下这一格改了、等玩家 tick 再发。
 ///
 /// Note that this slot changed; the player tick sends it.

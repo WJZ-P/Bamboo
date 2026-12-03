@@ -184,6 +184,16 @@ impl Menu {
             .map_or(&self.carried, station::Station::carried)
     }
 
+    /// `AbstractContainerMenu.setCarried`：下一次 `broadcastChanges` 把新光标发给客户端。
+    ///
+    /// `AbstractContainerMenu.setCarried`: the next `broadcastChanges` sends the new cursor.
+    pub(crate) fn set_carried(&mut self, stack: ItemStack) {
+        match self.station.as_mut() {
+            Some(station) => station.set_carried(stack),
+            None => self.carried = stack,
+        }
+    }
+
     fn new(container_id: i32, kind: ContainerKind, target: Target, container_size: usize) -> Self {
         let slots_len = container_size + PLAYER_SLOTS;
         Self {

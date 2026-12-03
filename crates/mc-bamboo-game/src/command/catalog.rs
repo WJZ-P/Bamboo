@@ -9,9 +9,9 @@ use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
     damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, forceload,
-    function, gamerule, items, kill, loot, particle, players, playsound, random, recipe, ride,
-    rotate, save, scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag, team,
-    teleport, text, time, title, trigger, weather, world_border, world_settings,
+    function, gamerule, item, items, kill, loot, particle, players, playsound, random, recipe,
+    ride, rotate, save, scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag,
+    team, teleport, text, time, title, trigger, weather, world_border, world_settings,
 };
 
 pub(super) struct Builder {
@@ -126,6 +126,7 @@ pub(crate) fn build() -> Commands {
     register_gamerule(&mut builder, root);
     register_give(&mut builder, root);
     register_help(&mut builder, root);
+    register_item(&mut builder, root);
     register_kick(&mut builder, root);
     register_kill(&mut builder, root);
     register_list(&mut builder, root);
@@ -613,6 +614,74 @@ fn register_effect(builder: &mut Builder, root: usize) {
     // 官方 `give <effect> infinite` 分支的 `hideParticles` 也可以不带等级。
     let infinite_only_hide = builder.argument(infinite, "hideParticles", ArgumentType::Bool, 0);
     builder.run_island(infinite_only_hide, effect::give_infinite);
+}
+
+/// `ItemCommands.register`：对方块和实体两种目标各挂 `replace`、`fill`、`override` 和
+/// `modify`。前三个的 `<slots>` 下面先是两种来源的 `from`，再是 `with <item> [count]`。
+///
+/// `ItemCommands.register`: `replace`, `fill`, `override` and `modify` for both block and
+/// entity targets. Under the first three's `<slots>` come `from` with both sources, then
+/// `with <item> [count]`.
+fn register_item(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "item", permission::GAMEMASTERS);
+    for target in [ItemAccessorKind::Block, ItemAccessorKind::Entity] {
+        for (mode, action) in [
+            ("replace", item::replace as IslandFn),
+            ("fill", item::fill),
+            ("override", item::override_items),
+        ] {
+            let literal = builder.literal(command, mode, 0);
+            let target_node = item_accessor(builder, literal, target, "target");
+            let slots = builder.argument(target_node, "slots", ArgumentType::SlotSource, 0);
+            for source in [ItemAccessorKind::Block, ItemAccessorKind::Entity] {
+                let from = builder.literal(slots, "from", 0);
+                let source_node = item_accessor(builder, from, source, "source");
+                let source_slots =
+                    builder.argument(source_node, "sourceSlots", ArgumentType::SlotSource, 0);
+                builder.run_island(source_slots, action);
+                let modifier =
+                    builder.argument(source_slots, "modifier", ArgumentType::LootModifier, 0);
+                builder.run_island(modifier, action);
+            }
+            let with = builder.literal(slots, "with", 0);
+            let item = builder.argument(with, "item", ArgumentType::Item, 0);
+            builder.run_island(item, action);
+            let count =
+                builder.argument(item, "count", ArgumentType::Integer { min: 1, max: 99 }, 0);
+            builder.run_island(count, action);
+        }
+        let literal = builder.literal(command, "modify", 0);
+        let target_node = item_accessor(builder, literal, target, "target");
+        let slots = builder.argument(target_node, "slots", ArgumentType::SlotSource, 0);
+        let modifier = builder.argument(slots, "modifier", ArgumentType::LootModifier, 0);
+        builder.run_island(modifier, item::modify);
+    }
+}
+
+/// `BlockItemAccessor.PROVIDER` / `EntityItemAccessor.PROVIDER`。
+#[derive(Clone, Copy)]
+enum ItemAccessorKind {
+    Block,
+    Entity,
+}
+
+/// `ArgProvider.wrap`：`block <name:block_pos>` 或 `entity <name:entities>`。
+fn item_accessor(
+    builder: &mut Builder,
+    parent: usize,
+    kind: ItemAccessorKind,
+    name: &str,
+) -> usize {
+    match kind {
+        ItemAccessorKind::Block => {
+            let literal = builder.literal(parent, "block", 0);
+            builder.argument(literal, name, ArgumentType::BlockPos, 0)
+        }
+        ItemAccessorKind::Entity => {
+            let literal = builder.literal(parent, "entity", 0);
+            builder.argument(literal, name, entities_argument(), 0)
+        }
+    }
 }
 
 fn register_kick(builder: &mut Builder, root: usize) {

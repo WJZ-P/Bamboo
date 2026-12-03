@@ -1315,9 +1315,10 @@ fn slots_condition(
 ) -> Result<Verdict, CommandFail> {
     let value = |name: &str| parsed.step_value(step, name);
     let is_items = layer_branch(parsed, step) == Some("items");
-    let Some(Value::SlotSource(ids)) = value("slots") else {
+    let Some(Value::SlotSource(slots)) = value("slots") else {
         return Err(fail("command.failed"));
     };
+    let ids = &slots.ids;
     let predicate = if is_items {
         Some(
             value("item_predicate")

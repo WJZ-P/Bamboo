@@ -50,6 +50,7 @@ mod fillbiome;
 pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
+mod item;
 mod items;
 mod kill;
 mod locate;
@@ -944,6 +945,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Heightmap
         | ArgumentType::SlotSource
         | ArgumentType::LootPredicate
+        | ArgumentType::LootModifier
         | ArgumentType::FloatRange
         | ArgumentType::Function
         | ArgumentType::NbtTag
