@@ -686,6 +686,20 @@ fn cos_from_sin(sin: f32, angle: f32) -> f32 {
     if b >= PI { -cos } else { cos }
 }
 
+/// JOML 的 `Math.sin(float)`，给别的单精度向量旋转用（寄生的蠹虫初速度）。
+///
+/// JOML's `Math.sin(float)` for other single-precision rotations (the infested silverfish).
+pub(super) fn joml_sin(angle: f32) -> f32 {
+    sin(angle)
+}
+
+/// JOML 的 `Math.cosFromSin(sin, angle)`（非快速路径）。
+///
+/// JOML's `Math.cosFromSin(sin, angle)` (the non-fast path).
+pub(super) fn joml_cos_from_sin(sin: f32, angle: f32) -> f32 {
+    cos_from_sin(sin, angle)
+}
+
 /// `Math.absEqualsOne`。
 const fn abs_equals_one(value: f32) -> bool {
     value.to_bits() & 0x7fff_ffff == 0x3f80_0000

@@ -47,6 +47,7 @@ mod bee_locate;
 mod bee_release;
 mod brain;
 mod breeze;
+mod combat;
 mod copper_golem;
 mod creaking;
 mod egg;
@@ -99,6 +100,7 @@ mod trial_spawner;
 mod undead_horse;
 mod vault;
 mod villager;
+mod villager_life;
 mod wandering_trader;
 mod warden;
 mod water_mob;
@@ -246,6 +248,7 @@ enum Line {
     Spawner(Box<spawner::SpawnerCase>),
     SulfurCube(Box<sulfur_cube::SulfurCubeCase>),
     SulfurCubeSave(sulfur_cube::SulfurCubeSaveCase),
+    Combat(Box<combat::CombatCase>),
     SmallMobDeath(small_mob::SmallMobDeathCase),
     Creaking(Box<creaking::CreakingCase>),
     VillagerSpawn(villager::VillagerSpawnCase),
@@ -259,6 +262,7 @@ enum Line {
     VillagerPoi(Box<villager::VillagerPoiCase>),
     VillagerPhase4(Box<villager::VillagerPhase4Case>),
     VillagerTrade(Box<villager::VillagerTradeCase>),
+    VillagerLife(Box<villager_life::VillagerLifeCase>),
     AttackTarget(Box<attack_target::AttackTargetCase>),
     Guardian(Box<guardian_scene::GuardianCase>),
     Fish(Box<fish::FishCase>),
@@ -467,6 +471,11 @@ struct Case {
     player_equipment: Vec<[i32; 5]>,
     #[serde(default)]
     player_protection: Vec<[i32; 4]>,
+    /// `player_protection` 四个等级用的附魔，缺省是保护。
+    ///
+    /// The enchantment of the four `player_protection` levels; protection by default.
+    #[serde(default)]
+    player_enchantment: Option<String>,
     #[serde(default)]
     player_steps: Option<Vec<Vec<String>>>,
     #[serde(default)]
@@ -2593,6 +2602,7 @@ impl Report {
                 Line::Spawner(case) => self.replay_spawner(&case),
                 Line::SulfurCube(case) => self.replay_sulfur_cube(&case),
                 Line::SulfurCubeSave(case) => self.replay_sulfur_cube_save(&case),
+                Line::Combat(case) => self.replay_combat(&case),
                 Line::SmallMobDeath(case) => self.replay_small_mob_death(&case),
                 Line::Creaking(case) => creaking::replay_creaking(self, &case),
                 Line::VillagerSpawn(case) => self.replay_villager_spawn(&case),
@@ -2606,6 +2616,7 @@ impl Report {
                 Line::VillagerPoi(case) => self.replay_villager_poi(&case),
                 Line::VillagerPhase4(case) => self.replay_villager_phase4(&case),
                 Line::VillagerTrade(case) => self.replay_villager_trade(&case),
+                Line::VillagerLife(case) => self.replay_villager_life(&case),
                 Line::AttackTarget(case) => self.replay_attack_target(&case),
                 Line::Guardian(case) => self.replay_guardian(&case),
                 Line::Fish(case) => self.replay_fish(&case),
@@ -3048,7 +3059,15 @@ impl Report {
             return;
         }
         if case.player_steps.is_some() {
+            let before = self.mismatches.len();
             self.replay_player_hurt(case);
+            // 改坏确认时报错行冠上改坏名，自检按它认。
+            // Under a break check, prefix the mismatch lines with its name for the self-test.
+            if let Some(name) = self.break_test.clone() {
+                for message in &mut self.mismatches[before..] {
+                    *message = format!("{name}: {message}");
+                }
+            }
             return;
         }
         // 吃草场景先确认官方那一侧真的发生了场景想测的事。
@@ -4028,6 +4047,7 @@ impl Report {
                         hit_players,
                         is_small,
                         play_sound,
+                        ..
                     } = effect
                     {
                         // 改坏确认：粒子、方块数和击退向量各有一处故意改错。
@@ -4682,6 +4702,17 @@ impl Report {
             equipment[..5].copy_from_slice(items);
         }
         let protection = case.player_protection.first().copied().unwrap_or([0; 4]);
+        let protection_enchantment = {
+            let name = case
+                .player_enchantment
+                .as_deref()
+                .unwrap_or("minecraft:protection");
+            mc_bamboo_data::registries::SYNCED_REGISTRIES
+                .iter()
+                .find(|registry| registry.name == "minecraft:enchantment")
+                .and_then(|registry| registry.entries.iter().position(|entry| *entry == name))
+                .map_or(-1, |id| id as i32)
+        };
         let actions: Vec<ReplayPlayerAction> = case
             .player_actions
             .iter()
@@ -4707,6 +4738,7 @@ impl Report {
             seed,
             equipment,
             protection,
+            protection_enchantment,
             attack_cow: actions.iter().any(|action| action.attack_cow) || case.kinetic_start >= 0,
             actions,
             no_cooldown: false,
@@ -4762,6 +4794,20 @@ impl Report {
             Some("difficulty") => scene.difficulty = 2,
             Some("armor") => scene.equipment = [0; 6],
             Some("protection") => scene.protection = [0; 4],
+            // 专项保护改坏：把盔甲上的专项附魔当成普通保护。
+            // Specialised protection break: treat the armour's enchantment as plain protection.
+            Some("special_protection") => {
+                scene.protection_enchantment = mc_bamboo_data::registries::SYNCED_REGISTRIES
+                    .iter()
+                    .find(|registry| registry.name == "minecraft:enchantment")
+                    .and_then(|registry| {
+                        registry
+                            .entries
+                            .iter()
+                            .position(|entry| *entry == "minecraft:protection")
+                    })
+                    .map_or(-1, |id| id as i32);
+            }
             Some("cooldown") => scene.no_cooldown = true,
             Some("knockback") => {
                 for action in &mut scene.actions {

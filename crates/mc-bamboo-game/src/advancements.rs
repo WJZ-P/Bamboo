@@ -438,7 +438,13 @@ pub(crate) fn tick(region: &mut Region) {
         for index in automatic {
             crate::advancement_rewards::grant(region, id, index);
         }
+        // 官方 `ServerPlayer.tick`：TICK、LEVITATION、`trackStartFallingPosition`、
+        // `trackEnteredOrExitedLavaOnVehicle`，按这个顺序。
+        // Vanilla `ServerPlayer.tick`: TICK, LEVITATION, `trackStartFallingPosition`,
+        // `trackEnteredOrExitedLavaOnVehicle`, in this order.
         crate::advancement_triggers::trigger_tick(region, id);
+        crate::advancement_triggers::trigger_levitation(region, id);
+        crate::advancement_triggers::track_start_falling(region, id);
         crate::advancement_triggers::track_lava_vehicle(region, id);
         // 方块侧 / 实体侧这一刻攒下的事件，统一在玩家 tick 末尾 dispatch。
         crate::advancement_triggers::drain(region);

@@ -466,8 +466,21 @@ fn throw_item(cx: &mut Cx, at: Vec3) {
     );
     let direction = target.subtract(cx.me.position).normalize();
     let delta = direction.multiply(0.2, 0.3, 0.2);
+    // 扔出之后给喜欢的玩家触发 `ALLAY_DROP_ITEM_ON_BLOCK`：位置是送达点那格往下一格。
+    // After the throw the liked player gets `ALLAY_DROP_ITEM_ON_BLOCK` for the block under
+    // the delivery point.
+    let award = liked_player(cx).map(|player| crate::entity::ctx::Command::Advancement {
+        player,
+        event: crate::level::AdvancementEvent::AllayDropItemOnBlock {
+            pos: mc_bamboo_core::BlockPos::containing(at).below(),
+            stack: stack.clone(),
+        },
+    });
     cx.ctx
         .emit(super::allay::throw_command(stack, origin, delta), cx.me);
+    if let Some(award) = award {
+        cx.ctx.emit(award, cx.me);
+    }
     let time = cx.ctx.blocks().game_time();
     // `level.random.nextDouble() < 0.9`，先抽一个 double 再抽音高下标。
     if time % 7 == 0 && cx.ctx.blocks().level_random_double() < 0.9 {

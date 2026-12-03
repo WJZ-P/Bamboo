@@ -642,6 +642,8 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
                     &mut None,
                 );
             }
+        } else if state.is(blocks::HONEY_BLOCK) {
+            honey_slide_advancement(region, id, pos);
         } else if state.is(blocks::END_PORTAL) {
             crate::end_portal::player_inside(region, id, pos);
         } else if let Some(kind) = mc_bamboo_blocks::portal_travel::PortalKind::of(state) {
@@ -660,6 +662,48 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
             };
             crate::interaction::send_effects(region, Some(id), &effects);
         }
+    }
+}
+
+/// `HoneyBlock.entityInside` 的 `maybeDoSlideAchievement`：贴着蜂蜜块侧面往下滑
+/// （`isSlidingDown`），游戏时间是 20 的倍数时触发 `HONEY_BLOCK_SLIDE`。滑落的速度和粒子
+/// 由客户端自己预测，这里只管进度。
+///
+/// Bamboo 不在服务端跑玩家的 `travel`（`deltaMovement` 没有重力），`getOldDeltaY(dy) <
+/// -0.08` 改用客户端报的竖直位移：滑落时两者都是上一段真正用来移动的竖直速度。
+///
+/// `maybeDoSlideAchievement` of `HoneyBlock.entityInside`: sliding down the side of a
+/// honey block (`isSlidingDown`) fires `HONEY_BLOCK_SLIDE` when the game time is a
+/// multiple of 20. The client predicts the slide speed and particles; this only does the
+/// advancement. Bamboo does not run the player's `travel` on the server (no gravity on
+/// `deltaMovement`), so `getOldDeltaY(dy) < -0.08` reads the client's vertical
+/// displacement instead: while sliding both are the vertical speed the last move used.
+fn honey_slide_advancement(region: &mut Region, id: PlayerId, pos: BlockPos) {
+    const SLIDE_SPEED: f64 = -0.08;
+    const EDGE: f64 = 0.4375;
+    const EPSILON: f64 = 1.0e-7;
+    if region.tick.game_time() % 20 != 0 {
+        return;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let at = player.position();
+    // `getBbWidth() / 2.0F`：玩家各姿势的宽都是 0.6F。
+    // `getBbWidth() / 2.0F`: every player pose is 0.6F wide.
+    let reach = EDGE + f64::from(0.6_f32 / 2.0);
+    let sliding = !player.on_ground
+        && at.y <= f64::from(pos.y) + 0.9375 - EPSILON
+        && player.motion.known_movement.y < SLIDE_SPEED
+        && ((f64::from(pos.x) + 0.5 - at.x).abs() + EPSILON > reach
+            || (f64::from(pos.z) + 0.5 - at.z).abs() + EPSILON > reach);
+    if sliding {
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:slide_down_block",
+            serde_json::json!({"block": "minecraft:honey_block"}),
+        );
     }
 }
 

@@ -1185,7 +1185,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   中心那一列的 `MOTION_BLOCKING` 高度（那一列没加载时是 `getMinY()`）：进服 / 重生发的出生点包、重生找落点、
   出生点保护和自然刷怪离出生点的距离都读调整过的那份，进服找落点照 `PrepareSpawnTask` 读存档里的原值；
   官方每刻在 `levels` 之前算一次缓存起来，Bamboo 在用到时现算。还没接的：`PortalForcer`（没有下界传送门）、
-  `LivingEntity.randomTeleport`（紫颂果的随机传送没做，末影人的传送照官方夹进边界）；
+  `LivingEntity.randomTeleport`（紫颂果的随机传送和末影人的传送都照官方夹进边界）；
   `canSpawnEntitiesInChunk`、刷怪和生物 AI 里的边界判断用不上。
   边界状态写进官方按维度存放的 `dimensions/minecraft/overworld/data/minecraft/world_border.dat`
   （`export_settings` / `restore`，`restore` 传存档里的游戏时间），启动时读回，编码和官方

@@ -1251,13 +1251,15 @@ impl Level for RegionLevel<'_> {
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
+            infested: Vec::new(),
         };
-        Some(crate::player_hurt::hurt_player_by_mob(
-            &mut parts,
-            PlayerId(target),
-            source,
-            amount,
-        ))
+        let outcome =
+            crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount);
+        let infested = std::mem::take(&mut parts.infested);
+        for spawn in &infested {
+            mc_bamboo_blocks::entity::mob::trial_effects::spawn_silverfish(self, spawn);
+        }
+        Some(outcome)
     }
 
     /// 精确驱动里山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`）。
@@ -1284,6 +1286,7 @@ impl Level for RegionLevel<'_> {
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
+            infested: Vec::new(),
         };
         Some(
             crate::player_shield::apply_item_blocking(
@@ -1323,6 +1326,7 @@ impl Level for RegionLevel<'_> {
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
+            infested: Vec::new(),
         };
         crate::player_hurt::knock_back_player(&mut parts, PlayerId(target), strength, direction);
         true
@@ -1359,6 +1363,7 @@ impl Level for RegionLevel<'_> {
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
+            infested: Vec::new(),
         };
         crate::player_hurt::push_player(&mut parts, PlayerId(target), push);
         true

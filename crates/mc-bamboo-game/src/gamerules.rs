@@ -156,6 +156,7 @@ impl GameRuleSet {
             mob_drops: self.bool(gamerules::MOB_DROPS),
             mob_explosion_drop_decay: self.bool(gamerules::MOB_EXPLOSION_DROP_DECAY),
             block_explosion_drop_decay: self.bool(gamerules::BLOCK_EXPLOSION_DROP_DECAY),
+            tnt_explosion_drop_decay: self.bool(gamerules::TNT_EXPLOSION_DROP_DECAY),
             spawner_blocks_work: self.bool(gamerules::SPAWNER_BLOCKS_WORK),
             projectiles_can_break_blocks: self.bool(gamerules::PROJECTILES_CAN_BREAK_BLOCKS),
             max_entity_cramming: self.int(gamerules::MAX_ENTITY_CRAMMING),

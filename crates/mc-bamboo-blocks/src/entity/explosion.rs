@@ -152,7 +152,14 @@ impl World<'_> {
             Some(source.uid),
             &damage,
         );
-        self.interact_with_blocks(&mut broken, None);
+        // `ServerLevel.explode` 的 `TNT` 分支：`tnt_explosion_drop_decay` 开着时按半径衰减掉落。
+        // The `TNT` branch of `ServerLevel.explode`: drops decay by radius when
+        // `tnt_explosion_drop_decay` is on.
+        let decay = self
+            .block_game_rules()
+            .tnt_explosion_drop_decay
+            .then_some(radius);
+        self.interact_with_blocks(&mut broken, decay);
         self.push_effect(Effect::Explode {
             center,
             radius,
@@ -162,6 +169,7 @@ impl World<'_> {
             // TNT always interacts with blocks, so `isSmall` only looks at the radius.
             is_small: radius < 2.0,
             play_sound: true,
+            source_type: Some(source.kind.entity_type()),
         });
     }
 
@@ -182,6 +190,7 @@ impl World<'_> {
         radius: f32,
         knockback: f32,
         source: EntityUid,
+        source_type: i32,
         can_trigger_blocks: bool,
     ) {
         let mut broken = self.calculate_wind_charge_positions(center, radius);
@@ -205,6 +214,7 @@ impl World<'_> {
             hit_players,
             is_small: true,
             play_sound: true,
+            source_type: Some(source_type),
         });
     }
 
@@ -437,6 +447,7 @@ impl World<'_> {
             hit_players,
             is_small: radius < 2.0 || !interacts,
             play_sound: !silent,
+            source_type: Some(source.kind.entity_type()),
         });
     }
 
@@ -487,6 +498,7 @@ impl World<'_> {
             hit_players,
             is_small: false,
             play_sound: true,
+            source_type: None,
         });
     }
 
@@ -527,6 +539,7 @@ impl World<'_> {
             hit_players,
             is_small: false,
             play_sound: true,
+            source_type: Some(source.kind.entity_type()),
         });
     }
 
@@ -555,6 +568,7 @@ impl World<'_> {
             hit_players,
             is_small: false,
             play_sound: true,
+            source_type: None,
         });
     }
 
@@ -593,6 +607,7 @@ impl World<'_> {
             hit_players,
             is_small: true,
             play_sound: true,
+            source_type: public.as_ref().map(|public| public.kind.entity_type()),
         });
     }
 
@@ -1436,7 +1451,14 @@ mod wind_charge_tests {
             Vec3::new(1.0, 64.0, 0.5),
         ));
         let before = world.entity(cow).expect("cow").kind.mob().unwrap().health;
-        world.explode_wind_charge(Vec3::new(1.5, 64.5, 0.5), 1.2, 1.22, 0, true);
+        world.explode_wind_charge(
+            Vec3::new(1.5, 64.5, 0.5),
+            1.2,
+            1.22,
+            0,
+            mc_bamboo_data::registries::entity_type::WIND_CHARGE,
+            true,
+        );
         let after = world.entity(cow).expect("cow still there");
         assert_eq!(
             after.kind.mob().unwrap().health,

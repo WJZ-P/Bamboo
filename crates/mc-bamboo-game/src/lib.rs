@@ -28,6 +28,8 @@
 
 pub mod admin;
 pub mod advancement_rewards;
+#[cfg(test)]
+mod advancement_trigger_tests;
 pub mod advancement_triggers;
 pub mod advancements;
 #[cfg(test)]
@@ -156,6 +158,7 @@ mod player_save;
 mod player_shield;
 mod player_shoulder;
 mod player_totem;
+mod player_trial_effects;
 pub mod player_weapon;
 pub mod player_wind_charge;
 pub mod poi_query;
@@ -1394,10 +1397,10 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
         }
         let mut stack = mc_bamboo_protocol::item::ItemStack::new(item, 1);
         if index < 4 && scene.protection[index] > 0 {
-            // `minecraft:enchantments` 的线上补丁：单个 (28, level)。
+            // `minecraft:enchantments` 的线上补丁：单个 (附魔, level)。
             let mut bytes = Vec::new();
             mc_bamboo_protocol::codec::write_varint(&mut bytes, 1); // 一项
-            mc_bamboo_protocol::codec::write_varint(&mut bytes, 28); // minecraft:protection
+            mc_bamboo_protocol::codec::write_varint(&mut bytes, scene.protection_enchantment);
             mc_bamboo_protocol::codec::write_varint(&mut bytes, scene.protection[index]);
             stack.added.push((
                 mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
@@ -2223,6 +2226,11 @@ pub struct ReplayPlayerHurt {
     pub seed: i64,
     pub equipment: [i32; 6],
     pub protection: [i32; 4],
+    /// `protection` 那四个等级所属附魔的注册表 ID（普通保护或某种专项保护）。
+    ///
+    /// The enchantment registry id of the four `protection` levels (plain or specialised
+    /// protection).
+    pub protection_enchantment: i32,
     pub attack_cow: bool,
     pub actions: Vec<ReplayPlayerAction>,
     /// 对拍改坏确认：跳过无敌帧 / 击退。

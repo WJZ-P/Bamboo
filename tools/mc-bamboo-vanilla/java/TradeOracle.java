@@ -77,6 +77,34 @@ public final class TradeOracle {
         "desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga"
     };
     private static final long[] SEEDS = {0L, 1L, 123456789L, -987654321L};
+    /** 声望定价题用的交易表：职业、等级、品种、世界种子。 */
+    /** Offer lists for the reputation-pricing questions: profession, level, type, seed. */
+    private static final Object[][] REPUTATION_BASES = {
+        {"armorer", 5, "plains", 1L},
+        {"librarian", 3, "taiga", 123456789L},
+        {"farmer", 1, "desert", 0L},
+        {"cleric", 4, "snow", -987654321L},
+        {"fletcher", 2, "jungle", 1L},
+    };
+    /**
+     * 声望事件序列（`事件` 或 `事件*次数`，`other:` 前缀记在另一个玩家头上）和英雄效果等级
+     * （-1 为没有效果）。
+     *
+     * Reputation event sequences (`event` or `event*count`; an `other:` prefix credits a
+     * second player) and the hero effect amplifier (-1 for none).
+     */
+    private static final Object[][] REPUTATION_SCENARIOS = {
+        {"cured", -1},
+        {"cured,cured,cured", -1},
+        {"trade*30", -1},
+        {"hurt*3", -1},
+        {"killed*2", -1},
+        {"cured,hurt*2,trade*5,killed", -1},
+        {"", 0},
+        {"cured", 4},
+        {"golem_killed,hurt", 1},
+        {"other:killed*4,other:cured", -1},
+    };
     /** 探险地图场景里假世界固定报告的结构落点。 */
     /** Fixed structure position reported by the fake world in explorer scenarios. */
     private static final BlockPos EXPLORE_TARGET = new BlockPos(1234, 0, -567);
@@ -148,6 +176,23 @@ public final class TradeOracle {
                         cases++;
                         OUT.println(line);
                     }
+                }
+            }
+            // 声望定价：官方 `onReputationEventFrom` 记八卦，再用私有的
+            // `updateSpecialPrices(Player)` 改价（假玩家只带 UUID 和效果表）。
+            // Reputation pricing: vanilla `onReputationEventFrom` records gossip, then the
+            // private `updateSpecialPrices(Player)` reprices (a fake player carrying only a
+            // UUID and an effect map).
+            for (Object[] base : REPUTATION_BASES) {
+                String profession = (String) base[0];
+                int level = (Integer) base[1];
+                String name = "reputation/" + profession + "/" + level;
+                if (only != null && !name.startsWith(only)) continue;
+                for (Object[] scenario : REPUTATION_SCENARIOS) {
+                    JsonObject line = world.reputationCaseOf(profession, level, (String) base[2],
+                            (Long) base[3], (String) scenario[0], (Integer) scenario[1]);
+                    cases++;
+                    OUT.println(line);
                 }
             }
             JsonObject summary = new JsonObject();
@@ -232,6 +277,70 @@ public final class TradeOracle {
         }
 
         JsonObject caseOf(String profession, int level, String type, long seed) throws Exception {
+            Villager mob = villagerOf(profession, level, type, seed);
+            MerchantOffers offers = mob.getOffers();
+            return caseLine("trade", profession, level, type, seed, offers, ops);
+        }
+
+        /** 声望定价题：生成交易表后按事件序列记八卦，带不带英雄效果都调一次改价。 */
+        /** Reputation question: generate offers, record the events, then reprice once. */
+        JsonObject reputationCaseOf(String profession, int level, String type, long seed,
+                String events, int hero) throws Exception {
+            Villager mob = villagerOf(profession, level, type, seed);
+            mob.getOffers();
+            net.minecraft.server.level.ServerPlayer player = fakePlayer(new java.util.UUID(7L, 9L), hero);
+            net.minecraft.server.level.ServerPlayer other = fakePlayer(new java.util.UUID(7L, 10L), -1);
+            for (String token : events.split(",")) {
+                if (token.isEmpty()) continue;
+                net.minecraft.server.level.ServerPlayer source = player;
+                if (token.startsWith("other:")) {
+                    source = other;
+                    token = token.substring("other:".length());
+                }
+                int times = 1;
+                int star = token.indexOf('*');
+                if (star >= 0) {
+                    times = Integer.parseInt(token.substring(star + 1));
+                    token = token.substring(0, star);
+                }
+                net.minecraft.world.entity.ai.village.ReputationEventType event = switch (token) {
+                    case "cured" -> net.minecraft.world.entity.ai.village.ReputationEventType.ZOMBIE_VILLAGER_CURED;
+                    case "golem_killed" -> net.minecraft.world.entity.ai.village.ReputationEventType.GOLEM_KILLED;
+                    case "hurt" -> net.minecraft.world.entity.ai.village.ReputationEventType.VILLAGER_HURT;
+                    case "killed" -> net.minecraft.world.entity.ai.village.ReputationEventType.VILLAGER_KILLED;
+                    case "trade" -> net.minecraft.world.entity.ai.village.ReputationEventType.TRADE;
+                    default -> throw new IllegalArgumentException("event " + token);
+                };
+                for (int i = 0; i < times; i++) mob.onReputationEventFrom(event, source);
+            }
+            Method update = Villager.class.getDeclaredMethod("updateSpecialPrices",
+                    net.minecraft.world.entity.player.Player.class);
+            update.setAccessible(true);
+            update.invoke(mob, player);
+            JsonObject line = caseLine("reputation_trade", profession, level, type, seed, mob.getOffers(), ops);
+            line.addProperty("events", events);
+            line.addProperty("hero", hero);
+            line.addProperty("reputation", mob.getPlayerReputation(player));
+            return line;
+        }
+
+        /** 只有 UUID 和效果表的玩家：`getPlayerReputation` / `getEffect` 只读这两样。 */
+        /** A player with just a UUID and an effect map, all `updateSpecialPrices` reads. */
+        static net.minecraft.server.level.ServerPlayer fakePlayer(java.util.UUID uuid, int hero) {
+            var player = allocate(net.minecraft.server.level.ServerPlayer.class);
+            set(net.minecraft.world.entity.Entity.class, player, "uuid", uuid);
+            Map<Holder<net.minecraft.world.effect.MobEffect>, net.minecraft.world.effect.MobEffectInstance> effects =
+                    new HashMap<>();
+            if (hero >= 0) {
+                effects.put(net.minecraft.world.effect.MobEffects.HERO_OF_THE_VILLAGE,
+                        new net.minecraft.world.effect.MobEffectInstance(
+                                net.minecraft.world.effect.MobEffects.HERO_OF_THE_VILLAGE, 1200, hero));
+            }
+            set(net.minecraft.world.entity.LivingEntity.class, player, "activeEffects", effects);
+            return player;
+        }
+
+        Villager villagerOf(String profession, int level, String type, long seed) throws Exception {
             server.sequences = new RandomSequences();
             server.worldSeed = seed;
             set(Level.class, this.level, "random", RandomSource.create(seed));
@@ -248,8 +357,7 @@ public final class TradeOracle {
                     .get(Identifier.withDefaultNamespace(profession))
                     .orElseThrow(() -> new IllegalStateException("profession " + profession + " of " + jobs.keySet()));
             mob.setVillagerData(new VillagerData(variant, job, level));
-            MerchantOffers offers = mob.getOffers();
-            return caseLine("trade", profession, level, type, seed, offers, ops);
+            return mob;
         }
 
         /** 制图师探险地图场景：临时让假世界报告一个结构落点，重置地图 ID 分配。 */

@@ -83,6 +83,9 @@ struct Report {
     mismatches: usize,
     show: usize,
     examples: Vec<String>,
+    /// 声望题里官方交易表确实被改了价的题数，证明题目不是空跑。
+    /// Reputation cases whose official offers really were repriced.
+    repriced: std::cell::Cell<usize>,
 }
 
 impl Report {
@@ -112,73 +115,93 @@ impl Report {
         if case["kind"] == "wandering_trade" {
             return self.compare_wandering(case);
         }
-        let profession = case["profession"].as_str().unwrap_or("?");
-        let level: i32 = case["level"]
-            .as_i64()
-            .unwrap_or(0)
-            .try_into()
-            .map_err(|_| "bad level".to_owned())?;
-        let variant = case["type"].as_str().unwrap_or("plains");
-        let seed: i64 = case["seed"]
-            .as_str()
-            .unwrap_or("0")
-            .parse()
-            .map_err(|_| "bad seed".to_owned())?;
-        let id = data::profession_id(&format!("minecraft:{profession}"))
-            .ok_or_else(|| format!("unknown profession {profession}"))?;
-        let set_name = data::profession(id)
-            .ok_or_else(|| format!("no profession {id}"))?
-            .trade_sets_by_level
-            .get(level.saturating_sub(1) as usize)
-            .copied()
-            .unwrap_or("");
-        if set_name.is_empty() {
-            return Err(format!("{profession}/{level} has no trade set"));
+        if case["kind"] == "reputation_trade" {
+            return self.compare_reputation(case);
         }
-        let set = TradeSet::parse(set_name).map_err(|error| format!("{set_name}: {error}"))?;
-        let params = TradeParams {
-            world_seed: seed,
-            origin: mc_bamboo_loot::Position::new(1.5, 64.0, 2.5),
-            villager_type: Box::leak(format!("minecraft:{variant}").into_boxed_str()),
-        };
-        let sequences = RandomSequences::new(seed);
-        let fallback = mc_bamboo_blocks::random::XoroshiroRandom::new(seed, seed ^ 0x9e37_79b9);
-        let mut offers = Vec::new();
-        // 探险地图场景：注入一个固定结构落点的假世界视图，和 Java 侧的
-        // `FakeLevel.findNearestMapStructure` 对齐；其余场景仍走无世界的路径。
-        // Explorer-map cases: inject a fake level view reporting the same fixed
-        // structure position as Java's `FakeLevel.findNearestMapStructure`.
-        let explorer = case["kind"] == "explorer_trade";
-        let level_view = ExplorerLevel {
-            found: case["found"] == true,
-            ..ExplorerLevel::default()
-        };
-        let generated = if explorer {
-            add_offers_from_trade_set_with_level(
-                &set,
-                &params,
-                Some(&level_view),
-                Some(&sequences),
-                &fallback,
-                &mut offers,
-            )
-        } else {
-            add_offers_from_trade_set(&set, &params, Some(&sequences), &fallback, &mut offers)
-        };
-        generated.map_err(|error| format!("{profession}/{level}/{variant}/{seed}: {error}"))?;
-        let encoded = encode_offers(
-            &offers
-                .iter()
-                .map(to_merchant_offer)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| format!("{profession}/{level}: {error}"))?,
-        )
-        .map_err(|error| format!("{profession}/{level}: {error}"))?;
+        let (label, offers) = villager_offers(case)?;
+        let encoded = encode_offers(&offers).map_err(|error| format!("{label}: {error}"))?;
         let ours = dyn_to_json(&encoded);
         let expected = &case["offers"];
         if canonical(&ours) != canonical(expected) {
             return Err(format!(
-                "{profession}/{level}/{variant}/{seed}\n  official: {expected}\n  bamboo:   {ours}"
+                "{label}\n  official: {expected}\n  bamboo:   {ours}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// 声望定价题：同一份交易表，按事件序列给村民记八卦，再走
+    /// `Villager::update_special_prices`，比改价后的交易表和玩家声望。
+    ///
+    /// Reputation pricing: the same offers, the event sequence recorded as gossip, then
+    /// `Villager::update_special_prices`; compares the repriced offers and the reputation.
+    fn compare_reputation(&self, case: &Value) -> Result<(), String> {
+        use mc_bamboo_blocks::entity::mob::villager::{ReputationEvent, Villager};
+
+        let (label, offers) = villager_offers(case)?;
+        let events = case["events"].as_str().unwrap_or("");
+        let hero = case["hero"].as_i64().unwrap_or(-1);
+        let label = format!("{label}/[{events}]/hero {hero}");
+        let player = uuid_bytes(7, 9);
+        let other = uuid_bytes(7, 10);
+        let mut villager = Villager {
+            offers: Some(offers),
+            ..Villager::default()
+        };
+        for token in events.split(',').filter(|token| !token.is_empty()) {
+            let (source, token) = match token.strip_prefix("other:") {
+                Some(rest) => (other, rest),
+                None => (player, token),
+            };
+            let (name, times) = match token.split_once('*') {
+                Some((name, times)) => (
+                    name,
+                    times
+                        .parse::<usize>()
+                        .map_err(|_| format!("{label}: bad count {token}"))?,
+                ),
+                None => (token, 1),
+            };
+            let event = match name {
+                "cured" => Some(ReputationEvent::ZombieVillagerCured),
+                // `GOLEM_KILLED` 官方没有任何分支处理。
+                // Vanilla handles `GOLEM_KILLED` in no branch.
+                "golem_killed" => None,
+                "hurt" => Some(ReputationEvent::VillagerHurt),
+                "killed" => Some(ReputationEvent::VillagerKilled),
+                "trade" => Some(ReputationEvent::Trade),
+                _ => return Err(format!("{label}: unknown event {name}")),
+            };
+            if let Some(event) = event {
+                for _ in 0..times {
+                    villager.on_reputation_event(event, source);
+                }
+            }
+        }
+        let repriced = case["offers"]["Recipes"].as_array().is_some_and(|offers| {
+            offers
+                .iter()
+                .any(|offer| offer["specialPrice"].as_i64().is_some_and(|diff| diff != 0))
+        });
+        if repriced {
+            self.repriced.set(self.repriced.get() + 1);
+        }
+        let reputation = villager.reputation(&player);
+        let hero = i32::try_from(hero).ok().filter(|level| *level >= 0);
+        villager.update_special_prices(reputation, hero);
+        if case["reputation"].as_i64() != Some(i64::from(reputation)) {
+            return Err(format!(
+                "{label}: reputation official {}, bamboo {reputation}",
+                case["reputation"]
+            ));
+        }
+        let encoded = encode_offers(villager.offers.as_deref().unwrap_or_default())
+            .map_err(|error| format!("{label}: {error}"))?;
+        let ours = dyn_to_json(&encoded);
+        let expected = &case["offers"];
+        if canonical(&ours) != canonical(expected) {
+            return Err(format!(
+                "{label}\n  official: {expected}\n  bamboo:   {ours}"
             ));
         }
         Ok(())
@@ -235,9 +258,90 @@ impl Report {
                 self.examples.join("\n")
             ));
         }
-        println!("trade-oracle: {} cases, 0 mismatches", self.cases);
+        println!(
+            "trade-oracle: {} cases ({} repriced by reputation), 0 mismatches",
+            self.cases,
+            self.repriced.get()
+        );
         Ok(())
     }
+}
+
+/// 题目里的职业、等级、品种和世界种子跑一遍 `mc-bamboo-loot::trade`，得到协议层交易表。
+///
+/// Runs `mc-bamboo-loot::trade` for the case's profession, level, type and world seed and
+/// returns the protocol-level offers with a label.
+fn villager_offers(case: &Value) -> Result<(String, Vec<MerchantOffer>), String> {
+    let profession = case["profession"].as_str().unwrap_or("?");
+    let level: i32 = case["level"]
+        .as_i64()
+        .unwrap_or(0)
+        .try_into()
+        .map_err(|_| "bad level".to_owned())?;
+    let variant = case["type"].as_str().unwrap_or("plains");
+    let seed: i64 = case["seed"]
+        .as_str()
+        .unwrap_or("0")
+        .parse()
+        .map_err(|_| "bad seed".to_owned())?;
+    let id = data::profession_id(&format!("minecraft:{profession}"))
+        .ok_or_else(|| format!("unknown profession {profession}"))?;
+    let set_name = data::profession(id)
+        .ok_or_else(|| format!("no profession {id}"))?
+        .trade_sets_by_level
+        .get(level.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("");
+    if set_name.is_empty() {
+        return Err(format!("{profession}/{level} has no trade set"));
+    }
+    let set = TradeSet::parse(set_name).map_err(|error| format!("{set_name}: {error}"))?;
+    let params = TradeParams {
+        world_seed: seed,
+        origin: mc_bamboo_loot::Position::new(1.5, 64.0, 2.5),
+        villager_type: Box::leak(format!("minecraft:{variant}").into_boxed_str()),
+    };
+    let sequences = RandomSequences::new(seed);
+    let fallback = mc_bamboo_blocks::random::XoroshiroRandom::new(seed, seed ^ 0x9e37_79b9);
+    let mut offers = Vec::new();
+    // 探险地图场景：注入一个固定结构落点的假世界视图，和 Java 侧的
+    // `FakeLevel.findNearestMapStructure` 对齐；其余场景仍走无世界的路径。
+    // Explorer-map cases: inject a fake level view reporting the same fixed
+    // structure position as Java's `FakeLevel.findNearestMapStructure`.
+    let explorer = case["kind"] == "explorer_trade";
+    let level_view = ExplorerLevel {
+        found: case["found"] == true,
+        ..ExplorerLevel::default()
+    };
+    let generated = if explorer {
+        add_offers_from_trade_set_with_level(
+            &set,
+            &params,
+            Some(&level_view),
+            Some(&sequences),
+            &fallback,
+            &mut offers,
+        )
+    } else {
+        add_offers_from_trade_set(&set, &params, Some(&sequences), &fallback, &mut offers)
+    };
+    generated.map_err(|error| format!("{profession}/{level}/{variant}/{seed}: {error}"))?;
+    let offers = offers
+        .iter()
+        .map(to_merchant_offer)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("{profession}/{level}: {error}"))?;
+    Ok((format!("{profession}/{level}/{variant}/{seed}"), offers))
+}
+
+/// `new UUID(most, least)` 的 16 字节大端表示。
+///
+/// The 16 big-endian bytes of `new UUID(most, least)`.
+fn uuid_bytes(most: i64, least: i64) -> [u8; 16] {
+    let mut out = [0; 16];
+    out[..8].copy_from_slice(&most.to_be_bytes());
+    out[8..].copy_from_slice(&least.to_be_bytes());
+    out
 }
 
 /// Gson 把 `float` 写成最短的 float 十进制，serde_json 写的是转成 `f64` 后的

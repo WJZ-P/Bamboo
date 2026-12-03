@@ -581,7 +581,9 @@ impl World {
             }
         });
         if request.level_up.is_some() {
-            crate::merchant::refresh_offers_for_trader(region, request.villager);
+            if let Some(player) = villager.trading_player {
+                crate::merchant::refresh_trading_screen(region, PlayerId(player), request.villager);
+            }
             if let Some(next_tier) = next_tier {
                 self.master.global.exploration_trades.push(OpenTrade {
                     level_up: Some(next_tier),

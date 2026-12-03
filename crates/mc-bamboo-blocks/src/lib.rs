@@ -100,10 +100,10 @@ pub use interact::{
 pub use item_exchange::{ItemExchange, wash_dyed_color};
 pub use item_use::{StickSelect, debug_stick_select};
 pub use level::{
-    ArchiveRedstone, BedProblem, ChunkRedstone, CommandBlockFlags, Effect, EntityTables,
-    ItemBlocked, KillingBlow, LecternFacts, Level, LevelEntities, LevelSideState, LevelTables,
-    Observation, PlayerDeathDrops, PlayerHurtNow, RedstoneEntry, RedstoneMemory, Trigger,
-    custom_sound_name, intern_custom_sound, monster_prevents_rest_in,
+    AdvancementEvent, ArchiveRedstone, BedProblem, ChunkRedstone, CommandBlockFlags, Effect,
+    EntityTables, HurtFacts, ItemBlocked, KillingBlow, LecternFacts, Level, LevelEntities,
+    LevelSideState, LevelTables, Observation, PlayerDeathDrops, PlayerHurtNow, RedstoneEntry,
+    RedstoneMemory, Trigger, custom_sound_name, intern_custom_sound, monster_prevents_rest_in,
 };
 pub use machine_container::entity_container_items;
 pub use random::{LegacyRandom, LevelRandom, RandomSource, Seed128, XoroshiroRandom, shuffle};

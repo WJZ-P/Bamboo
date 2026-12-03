@@ -171,7 +171,7 @@ pub enum ReleaseStatus {
 }
 
 /// 蜂巢方块实体。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BeehiveEntity {
     pos: BlockPos,
     bees: Vec<Occupant>,

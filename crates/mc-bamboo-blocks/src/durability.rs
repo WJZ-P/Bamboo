@@ -297,20 +297,39 @@ fn tool_matches(matcher: ToolMatch, item: i32) -> bool {
 }
 
 fn apply_effect(effect: ValueEffect, level: i32, random: &LegacyRandom, input: f32) -> f32 {
+    apply_effect_with(effect, level, Some(random), input)
+}
+
+/// `EnchantmentValueEffect.process`，不带随机源：附魔减伤这类效果的生成表保证不含
+/// `remove_binomial`，万一出现就原样返回。
+///
+/// `EnchantmentValueEffect.process` without a random source. The generated tables of effects
+/// such as damage protection contain no `remove_binomial`; one would leave the value as is.
+pub(crate) fn apply_value_effect(effect: ValueEffect, level: i32, input: f32) -> f32 {
+    apply_effect_with(effect, level, None, input)
+}
+
+fn apply_effect_with(
+    effect: ValueEffect,
+    level: i32,
+    random: Option<&LegacyRandom>,
+    input: f32,
+) -> f32 {
     match effect {
         ValueEffect::Add(value) => input + calculate(value, level),
         ValueEffect::Multiply(factor) => input * calculate(factor, level),
         ValueEffect::Set(value) => calculate(value, level),
-        ValueEffect::RemoveBinomial { chance } => {
-            remove_binomial(calculate(chance, level), random, input)
-        }
+        ValueEffect::RemoveBinomial { chance } => match random {
+            Some(random) => remove_binomial(calculate(chance, level), random, input),
+            None => input,
+        },
         ValueEffect::Exponential { base, exponent } => {
             (f64::from(input)
                 * f64::from(calculate(base, level)).powf(f64::from(calculate(exponent, level))))
                 as f32
         }
         ValueEffect::AllOf(effects) => effects.iter().fold(input, |input, effect| {
-            apply_effect(*effect, level, random, input)
+            apply_effect_with(*effect, level, random, input)
         }),
     }
 }

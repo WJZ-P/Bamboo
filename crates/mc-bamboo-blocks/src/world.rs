@@ -6254,7 +6254,8 @@ mod tests {
                 | Effect::EndGatewayTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
-                | Effect::BoatBubbleEvent { .. } => None,
+                | Effect::BoatBubbleEvent { .. }
+                | Effect::Advancement { .. } => None,
             })
             .collect()
     }

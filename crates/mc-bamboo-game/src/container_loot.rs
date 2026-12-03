@@ -20,6 +20,7 @@ use tracing::debug;
 use crate::{
     block_drops::ChunkLevel,
     container::{ContainerEntry, ContainerKind},
+    inbound::PlayerId,
     loot_stacks,
     region::Region,
 };
@@ -274,18 +275,63 @@ pub(crate) fn unpack_entity_container_with(
     Some(items)
 }
 
+/// 运输船 / 容器矿车菜单的 `unpackChestVehicleLootTable(player)`：同 [`unpack_at_for_player`]，
+/// 表在实体上。
+///
+/// `unpackChestVehicleLootTable(player)` for a chest boat or container cart menu: as
+/// [`unpack_at_for_player`], with the table on the entity.
+pub(crate) fn unpack_entity_container_for_player(
+    region: &mut Region,
+    entity: i32,
+    player: PlayerId,
+    view: EntityView,
+    luck: f32,
+) {
+    let table = region.entities.get(entity).and_then(|e| match e.kind {
+        mc_bamboo_blocks::entity::EntityKind::Boat(boat) => boat.chest?.loot_table,
+        mc_bamboo_blocks::entity::EntityKind::Minecart(cart) if cart.is_container() => {
+            cart.loot_table
+        }
+        _ => None,
+    });
+    if let Some(table) = table {
+        record_generated(region, player, table);
+    }
+    unpack_entity_container(region, entity, Some(view), luck);
+}
+
+/// `CriteriaTriggers.GENERATE_LOOT.trigger(player, lootTable)`。
+pub(crate) fn record_generated(region: &mut Region, player: PlayerId, table: String) {
+    crate::advancement_triggers::record(
+        region,
+        player,
+        "minecraft:player_generates_container_loot",
+        serde_json::json!({ "loot_table": table }),
+    );
+}
+
 /// `Region` 上的入口：菜单打开、破坏和容器表读写共用。
 pub(crate) fn unpack_at(region: &mut Region, pos: BlockPos) {
     unpack_at_for_player(region, pos, None, None);
 }
 
-/// 首次开箱带开箱者的上下文；已准备的地图由主控在求值时分配。
+/// 首次打开容器时先触发战利品进度，再带开箱者与已准备的地图求值。
+///
+/// Trigger the container loot criterion before unpacking with the opener and any prepared maps.
 pub(crate) fn unpack_at_for_player(
     region: &mut Region,
     pos: BlockPos,
-    player: Option<crate::inbound::PlayerId>,
+    player: Option<PlayerId>,
     explorer: Option<&crate::exploration_map::ResolveMap<'_>>,
 ) {
+    if let Some(player) = player
+        && let Some(table) = region
+            .containers
+            .get(&pos)
+            .and_then(|entry| entry.loot_table.clone())
+    {
+        record_generated(region, player, table);
+    }
     let (player, luck) = opener_context(region, player);
     let state = Unpack {
         player,

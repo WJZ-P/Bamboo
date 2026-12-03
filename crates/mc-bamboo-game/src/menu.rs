@@ -1262,7 +1262,7 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
                 .value(mc_bamboo_data::registries::attribute::LUCK) as f32,
         )
     };
-    crate::container_loot::unpack_entity_container(region, entity, Some(view), luck);
+    crate::container_loot::unpack_entity_container_for_player(region, entity, id, view, luck);
     if region.menus.contains_key(&id) {
         close_menu(region, id);
     }

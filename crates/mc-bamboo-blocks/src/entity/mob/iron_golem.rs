@@ -109,7 +109,11 @@ pub(super) fn goals(_navigation: &mut Navigation) -> GoalSelector {
         goal,
     };
     GoalSelector::from_goals(vec![
-        wrap(1, Goal::melee(1.0, true)),
+        // 官方 `new MeleeAttackGoal(this, 1.0, true)`：第三个参数是
+        // `followingTargetEvenIfNotSeen`，不是僵尸的抬手。
+        // Vanilla `new MeleeAttackGoal(this, 1.0, true)`: the flag is
+        // `followingTargetEvenIfNotSeen`, not the zombie arm raise.
+        wrap(1, super::goals::melee_attack(1.0, true, "MeleeAttackGoal")),
         wrap(
             2,
             Goal::MoveTowardsTarget {
@@ -174,7 +178,12 @@ pub(super) fn target_goals() -> GoalSelector {
         goal,
     };
     GoalSelector::from_goals(vec![
-        wrap(1, Goal::DefendVillageTarget),
+        wrap(
+            1,
+            Goal::DefendVillageTarget {
+                potential_target: None,
+            },
+        ),
         wrap(
             2,
             Goal::HurtByTarget {

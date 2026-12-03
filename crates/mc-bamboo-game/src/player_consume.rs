@@ -456,9 +456,156 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
             // 音效由客户端在吃 / 喝动画里播；移除指定效果要查 HolderSet，
             // 26.3 的可消耗物品里没有用到它的，留到下一轮。
         }
-        ConsumeEffect::TeleportRandomly { .. } => {
-            // 紫颂果的随机传送不做（见差异文档）。
+        ConsumeEffect::TeleportRandomly {
+            diameter,
+            directional_particles,
+        } => {
+            teleport_randomly(region, id, *diameter, *directional_particles);
         }
+    }
+}
+
+/// `TeleportRandomlyConsumeEffect.apply` 落到玩家身上（吃紫颂果）：最多 16 次，每次从玩家随机源
+/// 取三个 `nextDouble` 定目标；骑着东西就先下来；落点判定和狐狸共用
+/// [`mc_bamboo_blocks::entity::mob::random_teleport`]。成功后照官方顺序：`ServerPlayer.teleportTo`
+/// （保留速度和朝向的相对传送）、46 号实体事件（自己和跟踪者）、在原位置发 `TELEPORT` 游戏事件、
+/// 在新位置放 `item.chorus_fruit.teleport`（PLAYERS，不排除自己）、按需发 2017 等级事件，最后清
+/// 摔落距离。
+///
+/// `TeleportRandomlyConsumeEffect.apply` on a player (eating chorus fruit): up to 16 tries,
+/// each drawing three `nextDouble`s from the player random; a riding player dismounts first;
+/// the landing check is shared with foxes in
+/// [`mc_bamboo_blocks::entity::mob::random_teleport`]. On success, in vanilla order:
+/// `ServerPlayer.teleportTo` (a relative teleport keeping velocity and rotation), entity event
+/// 46 (self and trackers), the `TELEPORT` game event at the old position,
+/// `item.chorus_fruit.teleport` at the new one (PLAYERS, the eater included), level event 2017
+/// when asked, then the fall distance reset.
+fn teleport_randomly(region: &mut Region, id: PlayerId, diameter: f32, directional: bool) {
+    use mc_bamboo_blocks::{
+        Effect, World,
+        entity::mob::random_teleport,
+        game_event::{GameEvent, dispatch::EventContext},
+        shape::Aabb,
+    };
+
+    // `noCollision(null, box)` 的实体部分：船和活着的潜影贝。
+    // The entity part of `noCollision(null, box)`: boats and living shulkers.
+    let colliders: Vec<Aabb> = if region.entities.has_hard_colliders() {
+        region
+            .entities
+            .hard_colliding_uids()
+            .filter_map(|uid| region.entities.public_at(uid))
+            .map(|public| public.bounding_box())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for _ in 0..random_teleport::CONSUME_ATTEMPTS {
+        let (min_y, logical_height) = {
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            (world.min_y(), world.dimension().logical_height)
+        };
+        let Some(player) = region.players.get_mut(&id) else {
+            return;
+        };
+        let position = player.position();
+        let random = &mut player.random;
+        let wanted = random_teleport::consume_attempt(
+            position,
+            diameter,
+            min_y,
+            logical_height,
+            &mut || random.next_double(),
+        );
+        if player.riding.vehicle.is_some() {
+            crate::riding::stop_riding(region, id);
+        }
+        let Some(player) = region.players.get(&id) else {
+            return;
+        };
+        let old = player.position();
+        let bounds = player.bounding_box();
+        let (half, height) = (
+            (bounds.max_x - bounds.min_x) / 2.0,
+            bounds.max_y - bounds.min_y,
+        );
+        let landing = {
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            let bounds_at = |at: mc_bamboo_core::Vec3| {
+                Aabb::new(
+                    at.x - half,
+                    at.y,
+                    at.z - half,
+                    at.x + half,
+                    at.y + height,
+                    at.z + half,
+                )
+            };
+            let entity_collision = |bounds: Aabb| {
+                let area = bounds.inflated(1.0e-7);
+                colliders.iter().any(|other| other.intersects(area))
+            };
+            random_teleport::random_teleport_target(
+                &world,
+                wanted,
+                &bounds_at,
+                &entity_collision,
+                random_teleport::consumable_does_not_teleport_to,
+            )
+        };
+        let Some(landing) = landing else {
+            continue;
+        };
+        let now = region.tick;
+        let Some(player) = region.players.get_mut(&id) else {
+            return;
+        };
+        crate::movement::teleport_keeping_motion(
+            player,
+            &mut region.links,
+            &mut region.player_grid,
+            now,
+            landing,
+        );
+        player.motion.fall_distance = 0.0;
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            world.push_effect(Effect::EntityEvent {
+                entity: id.0,
+                event: 46,
+            });
+            world.game_event(
+                GameEvent::Teleport,
+                old,
+                EventContext {
+                    source_entity: Some(id.0),
+                    ..Default::default()
+                },
+            );
+            world.play_sound(
+                landing,
+                mc_bamboo_data::sounds::sound_event("minecraft:item.chorus_fruit.teleport"),
+                mc_bamboo_data::sounds::PLAYERS,
+                1.0,
+                1.0,
+                false,
+            );
+            if directional {
+                let from = mc_bamboo_core::BlockPos::containing(old);
+                let to = mc_bamboo_core::BlockPos::containing(landing);
+                world.level_event(
+                    2017,
+                    from,
+                    random_teleport::clamped_pack_difference(from, to),
+                );
+            }
+            world.drain_effects()
+        };
+        crate::interaction::send_effects(region, Some(id), &effects);
+        return;
     }
 }
 
@@ -625,6 +772,83 @@ mod tests {
             region.players[&id].inventory.held(Hand::Main).item,
             items::BUCKET
         );
+    }
+
+    /// 紫颂果：吃完从玩家随机源取点，落到 16 格方框里铺着石头的地面上，摔落距离清零；
+    /// 没有地面可落时 16 次都失败，人留在原地（取数照样发生）。
+    ///
+    /// Chorus fruit: after eating, the target comes from the player random and lands on the
+    /// stone floor inside the 16-block box with the fall distance cleared; with nowhere to
+    /// land all 16 tries fail and the player stays (the draws still happen).
+    #[test]
+    fn chorus_fruit_teleports_onto_the_floor() {
+        let (mut region, id) = region_with_item(items::CHORUS_FRUIT, 1);
+        region.use_infinite_flat_chunks();
+        for x in -10..=10 {
+            for z in -10..=10 {
+                region.chunks.set_block(
+                    mc_bamboo_core::BlockPos::new(x, 63, z),
+                    mc_bamboo_data::blocks::STONE,
+                );
+            }
+        }
+        let start_at = Vec3::new(0.5, 64.0, 0.5);
+        {
+            let Region {
+                players,
+                player_grid,
+                ..
+            } = &mut region;
+            let player = players.get_mut(&id).unwrap();
+            player.set_position(player_grid, start_at);
+            player.motion.fall_distance = 3.0;
+            player.random = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        }
+        assert!(start(&mut region, id, Hand::Main));
+        for _ in 0..32 {
+            tick(&mut region);
+        }
+        let player = &region.players[&id];
+        let landed = player.position();
+        // 第一次就落下：x / z 是头两个、第三个 `nextDouble`，y 每往下找一格减 1（在地面上方
+        // 不到一格处，不吸附到地面），玩家随机源正好走了三步。
+        // The first try lands: x / z come from the first and third `nextDouble`, y drops by one
+        // per block scanned (less than a block above the floor, not snapped onto it), and the
+        // player random moved exactly three steps.
+        let facts = mc_bamboo_data::dimension::DimensionFacts::of(region.dim);
+        let mut expected = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        let wanted = mc_bamboo_blocks::entity::mob::random_teleport::consume_attempt(
+            start_at,
+            16.0,
+            facts.min_y,
+            facts.logical_height,
+            &mut || expected.next_double(),
+        );
+        let scanned = mc_bamboo_core::BlockPos::containing(wanted).y - 64;
+        assert!(scanned >= 0, "{wanted:?}");
+        assert_eq!(
+            (landed.x, landed.y, landed.z),
+            (wanted.x, wanted.y - f64::from(scanned), wanted.z)
+        );
+        assert!((64.0..65.0).contains(&landed.y), "{landed:?}");
+        assert_eq!(player.random.state(), expected.state());
+        assert_eq!(player.motion.fall_distance, 0.0);
+        assert!(player.teleport.is_awaiting());
+        // 改坏确认：把 y、z 两次取数对调，落点就和实际不同。
+        // Break check: swapping the y and z draws gives a different spot.
+        let mut swapped = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        let x = swapped.next_double();
+        let z = swapped.next_double();
+        let y = swapped.next_double();
+        let mut draws = [x, y, z].into_iter();
+        let wrong = mc_bamboo_blocks::entity::mob::random_teleport::consume_attempt(
+            start_at,
+            16.0,
+            facts.min_y,
+            facts.logical_height,
+            &mut || draws.next().unwrap_or(0.0),
+        );
+        assert_ne!((wrong.x, wrong.z), (landed.x, landed.z));
     }
 
     #[test]

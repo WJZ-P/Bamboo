@@ -89,17 +89,17 @@
 
 ## 58 种触发器的接入表
 
-「已接」= 有事件入口且会判定；「不做」= Bamboo 没有对应系统（下界 / 末地 /
-村庄 / 钓鱼 / 袭击 / 不死图腾 / 标靶等），只解析不触发。
+「已接」= 有事件入口且会判定；「部分」= 有判定和一部分入口；「不做」= 没有入口，只解析。
 所有 58 种的判据 JSON 都能解析；条件字段没建模时一律判为不匹配，不白送判据。
+判据里的 `player` 谓词在游戏里按真实世界求值（见下文）。
 
 | 触发器 | 状态 | 入口 / 缺失 |
 | --- | --- | --- |
 | `tick` | 已接 | `advancements::tick`，26.3 每刻 |
-| `location` | 已接 | `advancements::tick`，每 20 刻 |
+| `location` | 已接 | `advancements::tick`，每 20 刻；条件全在 `player` 谓词里（群系、结构、坐标、脚下方块、装备） |
 | `inventory_changed` | 已接 | `inventory::give_or_drop` 等物品栏变化 |
 | `recipe_unlocked` | 已接 | `recipe_book::add_recipes`：`/recipe`、进度奖励、取出熔炉产物 |
-| `recipe_crafted` | 已接 | 取出熔炉产物（`awardUsedRecipesAndPopExperience`），`recipe_id` 和 `ingredients` 照官方判；工作台合成还没接 |
+| `recipe_crafted` | 已接 | `menu/station/crafted.rs::trigger_recipe_crafted`：工作台、锻造台取结果，熔炉的 `awardUsedRecipesAndPopExperience` |
 | `placed_block` | 已接 | `interaction::on_use_item_on` 放置成功 |
 | `item_used_on_block` | 已接 | `interaction::on_use_item_on` |
 | `any_block_use` | 已接 | `interaction::on_use_item_on` |
@@ -107,86 +107,111 @@
 | `consume_item` | 已接 | `player_consume::complete` |
 | `slept_in_bed` | 已接 | `sleep::on_sleep_in_bed` |
 | `effects_changed` | 已接 | `player_effects::give` |
-| `player_hurt_entity` | 已接 | `player_attack::on_attack` |
-| `player_killed_entity` | 已接 | `player_attack::on_attack`（击杀分支） |
-| `player_interacted_with_entity` | 已接 | `player_attack::on_attack` / `interaction::on_interact_entity` |
+| `player_hurt_entity` | 已接 | 受伤那一方的 `hurtServer` 末尾（官方 `LivingEntity.hurtServer`）：生物在方块层 `living::hurt_living`（`Effect::Advancement` 回传），玩家在 `player_hurt::hurt_player_damage`；近战、箭、三叉戟和其他由玩家造成的弹射物伤害都走这里。`damage` 是 `DamagePredicate`（`dealt` / `taken` / `blocked` / `source_entity` / `type` 的标签、直接实体、造成者、`is_direct`），直接实体和造成者按 uid 查完整描述（含装备），落地中的箭 / 三叉戟带自己的类型 |
+| `player_killed_entity` | 已接 | `Effect::KillScore` → `player_death::award_mob_kill`（官方 `awardKillScore`），只在真打死时报；死者描述带头盔槽的整堆物品（「自愿流放」判灾厄旗帜的组件），别的装备槽算没建模 |
+| `player_interacted_with_entity` | 已接 | `interaction::on_interact_entity` 交互成功 |
 | `started_riding` | 已接 | `riding::mount` |
 | `shot_crossbow` | 已接 | `player_weapon::shoot_crossbow` |
 | `using_item` | 已接 | `player_weapon::spawn_arrow` |
 | `enchanted_item` | 已接 | `command::enchant` 成功改完主手物品，传物品与等级 |
-| `tame_animal` | 已接 | `MobInteraction::tamed` / `MobEvent::Tamed`（狼、猫、马科驯服） |
+| `tame_animal` | 已接 | `MobInteraction::tamed`（狼、猫，带品种组件）/ `MobEvent::Tamed`（马科、鹦鹉螺） |
 | `bred_animals` | 已接 | `Effect::BredAnimals`：幼崽落地时按求爱者 UUID 触发 |
 | `entity_killed_player` | 已接 | `player_death::die_in`：击杀者实体类型经 `HurtParts` 回传 |
-| `entity_hurt_player` | 已接 | `player_hurt::hurt_player_damage`：实际扣血时带伤害来源与数值 |
-| `used_totem` | 不做 | 不死图腾 / `checkTotemDeathProtection` 系统 Bamboo 没有建模 |
+| `entity_hurt_player` | 已接 | `player_hurt::hurt_player_damage`：实际扣血时报，`damage` 和 `player_hurt_entity` 同一套 `DamagePredicate` |
+| `used_totem` | 已接 | `player_totem`：不死图腾救命时 |
 | `killed_by_arrow` | 已接 | `Effect::KilledByArrow`：箭击杀实体时回传射手、受击者类型与武器 |
 | `item_durability_changed` | 已接 | `durability::run` 比较两只手前后的 `damage` 值 |
 | `fall_from_height` | 已接 | `player_environment::on_land`：落地时按下落距离与起点 y 触发 |
 | `thrown_item_picked_up_by_player` | 已接 | `drops::pickup_before_entities`：玩家收下掉落物时触发 |
+| `thrown_item_picked_up_by_entity` | 部分 | 只有判定；官方 `LivingEntity.onItemPickup`（生物捡起玩家扔的东西）在 Bamboo 各生物的捡拾路径里都没接。官方唯一判据 `distract_piglin` 和直接递金子的 `distract_piglin_directly` 是「任一」，进度仍拿得到 |
 | `summoned_entity` | 已接 | `Effect::SummonedEntity`：南瓜图案生成铁 / 雪 / 铜傀儡（5 格）、凋灵头图案（50 格） |
-| `target_hit` | 已接 | `Effect::TargetBlockHit`：玩家的弹射物打中标靶时带信号强度和弹射物（实体谓词支持 `minecraft:entity_type` 与 `minecraft:distance`，原点是玩家） |
+| `target_hit` | 已接 | `Effect::TargetBlockHit`：玩家的弹射物打中标靶时带信号强度和弹射物 |
 | `enter_block` | 已接 | `player_environment::tick_player`：卡在方块里时传方块状态 |
 | `filled_bucket` | 已接 | `Effect::FilledBucket` / `MobInteraction::filled_bucket`：装流体与装生物桶 |
 | `crafter_recipe_crafted` | 已接 | `Effect::CrafterCrafted`：合成器吐出产物时给 17³ 内玩家 |
-| `impossible` | 不做 | 官方定义里没用到；永不触发 |
-| `brewed_potion` | 不做 | 酿造台出药水的玩家归因没做 |
 | `construct_beacon` | 已接 | `Effect::ConstructBeacon`：信标激活时给范围内玩家带当前塔层数 |
-| `used_ender_eye` | 已接 | `player_ender_eye::use_eye`：抛出末影之眼后传水平距离平方，按 `MinMaxBounds.Doubles.matchesSqr` 判定 `distance` |
-| `cured_zombie_villager` | 不做 | 村民没做 |
-| `villager_trade` | 不做 | 村民交易没做 |
-| `hero_of_the_village` | 不做 | 袭击没做 |
-| `voluntary_exile` | 不做 | 袭击没做 |
-| `levitation` | 不做 | 潜影贝 / 漂浮效果时长没做 |
-| `changed_dimension` | 已接 | `dimension_change::arrive`：换维度到达时带来去两个维度键（`advancement_triggers::record_dimension_change`） |
-| `nether_travel` | 已接 | 下界 → 主世界且记着进下界的位置时，起点是那个位置，`distance` 量到到达点；到达的不是下界就清掉进下界的位置（存档键 `entered_nether_pos`） |
-| `fishing_rod_hooked` | 不做 | 钓鱼没做 |
-| `channeled_lightning` | 不做 | 引雷 / 闪电实体没做 |
-| `spear_mobs` | 不做 | 长矛没做 |
-| `slide_down_block` | 不做 | 蜂蜜块滑落没做 |
-| `bee_nest_destroyed` | 不做 | 蜂箱破坏的蜜蜂释放没做 |
-| `player_generates_container_loot` | 不做 | 容器第一次开箱的玩家归因没做 |
-| `thrown_item_picked_up_by_entity` | 不做 | 生物捡物品没做 |
-| `player_sheared_equipment` | 不做 | 狼铠 / 剪装备没做 |
-| `lightning_strike` | 不做 | 闪电实体没做 |
-| `ride_entity_in_lava` | 不做 | 岩浆里骑乘没做 |
-| `kill_mob_near_sculk_catalyst` | 不做 | 幽匿催发体没做 |
-| `allay_drop_item_on_block` | 不做 | 悦灵没做 |
-| `avoid_vibration` | 不做 | 幽匿感测体没做 |
-| `fall_after_explosion` | 不做 | 爆炸后摔落归因没做 |
+| `used_ender_eye` | 已接 | `player_ender_eye::use_eye`：抛出末影之眼后传水平距离平方 |
+| `cured_zombie_villager` | 已接 | 僵尸村民转化完成的 `MobEvent`（`entity_tracking`） |
+| `villager_trade` | 已接 | `merchant`：取出交易结果 |
+| `changed_dimension` | 已接 | `dimension_change::arrive`：换维度到达时带来去两个维度键 |
+| `nether_travel` | 已接 | 下界 → 主世界且记着进下界的位置时，起点是那个位置，`distance` 量到到达点 |
+| `fishing_rod_hooked` | 已接 | `player_fishing`：收竿钓上物品或钩住实体 |
+| `ride_entity_in_lava` | 已接 | `advancement_triggers::track_lava_vehicle`：载具在岩浆里时每刻 |
+| `spear_mobs` | 已接 | `player_attack`：长矛冲刺命中后带还活着的被刺实体数（官方不判数量，0 也报），判 `count` |
+| `brewed_potion` | 已接 | `menu/station.rs`：从酿造台药水格取走带 `POTION_CONTENTS` 的物品（`PotionSlot.onTake`，含 Shift 快速移动） |
+| `player_generates_container_loot` | 部分 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；`interaction::mining::destroy_block`：非创造模式挖掉还带着表的潜影盒（`ShulkerBoxBlock.playerWillDestroy`）。考古刷子（`BrushableBlockEntity`）不在这个分支 |
+| `hero_of_the_village` | 已接 | `raid::give_hero_of_the_village`：袭击胜利时给非旁观的英雄 |
+| `levitation` | 已接 | 新加上漂浮时 `player_effects` 记下刻数和位置，去掉时清掉；`advancements::tick` 每刻带起点和持续刻数触发 |
+| `slide_down_block` | 已接 | `player_move::apply_inside_cells` 的蜂蜜块：贴着侧面往下滑、游戏时间是 20 的倍数（见已知差异） |
+| `bee_nest_destroyed` | 已接 | `interaction/mining.rs`：生存挖掉蜂巢 / 蜂箱，带扣耐久前的工具和巢里剩下的蜂数 |
+| `lightning_strike` | 已接 | `entity/lightning.rs`：闪电消失那一刻给 256 格内玩家，带闪电（引着的格数）和 15 格盒里没被劈的旁观者（`Effect::Advancement`） |
+| `channeled_lightning` | 已接 | `entity/lightning.rs`：`cause` 是玩家的闪电每刻劈中实体后（`Effect::Advancement`） |
+| `fall_after_explosion` | 已接 | 爆炸效果给被炸到的玩家记炸点和爆炸来源类型（`onExplosionHit`）；`advancements::tick` 里摔落距离刚变正时触发（`trackStartFallingPosition`） |
+| `kill_mob_near_sculk_catalyst` | 已接 | `sculk_catalyst.rs`：催发体收到 `ENTITY_DIE`、经验大于 0、最后伤害它的是玩家（`Effect::Advancement`） |
+| `avoid_vibration` | 已接 | `game_event/dispatch.rs`：潜行的玩家发出可忽略的振动、传到手上空闲的幽匿感测体或监守者（在挡振动判定之前） |
+| `allay_drop_item_on_block` | 已接 | `allay_ai::throw_item`：悦灵扔出物品后给喜欢的玩家，带落点下面那格和物品（`Effect::Advancement`） |
+| `player_sheared_equipment` | 已接 | `MobInteraction::sheared_equipment`：剪刀剪下狼铠 / 马铠 / 鞍 / 挽具、硫磺方块吐出方块 |
+| `voluntary_exile` | 不做 | 官方没有判据用它（「自愿流放」改用 `player_killed_entity`） |
+| `impossible` | 不做 | 永不触发 |
 
-18 个原「待接」触发器现在都接在现有入口上：方块层新加的
-`Effect::BredAnimals` / `SummonedEntity` / `KilledByArrow` / `CrafterCrafted`
-把借用被拆开的事件带回 `send_effects`，其余用 `HurtParts::pending_triggers`
-或直接 `record`，统一由 `Region::pending_triggers` 的 `drain` 在玩家 tick 末尾派发。
-`used_totem`（不死图腾）列「不做」：Bamboo 没有对应的判定系统，只保留判据解析。
-`target_hit` 在弹射物打方块走 `onProjectileHit` 之后接上：`TargetBlock.onProjectileHit`
-给玩家主人记统计后发 `Effect::TargetBlockHit`。
+方块层和实体层要给某名玩家报进度时发 `Effect::Advancement { player, event }`
+（`mc_bamboo_blocks::AdvancementEvent`），实体带 uid 和当时的类型，游戏层
+`advancement_triggers::record_block_event` 再拼事件原文；原来那几种专用效果
+（`BredAnimals` / `SummonedEntity` / `KilledByArrow` / `CrafterCrafted` /
+`ConstructBeacon` / `TargetBlockHit`）照旧。其余入口直接 `record` 或经
+`HurtParts::pending_triggers`，统一由 `Region::pending_triggers` 的 `drain` 在玩家 tick
+末尾派发；`tick`、`location`、`levitation`、`fall_after_explosion` 在玩家 tick 里当场派发，
+顺序照官方 `ServerPlayer.tick`。
+
+**`player` 谓词**：官方每个触发器实例都先判 `player` 谓词
+（`EntityPredicate.createContext(player, player)`）。游戏里 `advancement_triggers::fire`
+先按事件判触发器自己的条件，过了的再用 `mc-bamboo-loot` 的 `LootItemCondition` 在
+真实世界上判 `player` 谓词：玩家视角是 `command::predicate_view::advancement_player_view`
+（和 `/execute if predicate` 同一份，补上载具，不建 NBT 和槽位），世界是 `CommandLevel`。
+群系、结构、坐标、脚下方块、装备、视线（望远镜）、载具和乘客（山羊坐船）都看得到。
+每条判据的 `player` 谓词在整棵树第一次用到时解析好缓存。
 
 `advancement-trigger-oracle java` 用官方 `ServerAdvancementManager` 里
 `Criterion.CODEC` 解析出的**真实触发器实例**，在 JVM 内的假世界、假物品栏和
-`LootContext` 上反射调用实例自己的 `matches`，对 43 组固定事件输入判定，
-导出 19 种触发器共 4253 条判定；Rust 侧 `advancement_triggers::matches_trigger`
-复用正式判定规则逐条复放，0 不一致；`--break-self-test` 改坏一处能报出来。
+`LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 41 种触发器共
+5386 条判定，并按触发器打印官方判真 / 判假的条数；Rust 侧
+`advancement_triggers::matches_trigger` 复用正式判定规则逐条复放，0 不一致；
+`--break-self-test` 改坏一处能报出来。新接的 13 种和 `spear_mobs` 每种至少一条判真，
+除了四种官方判据没有条件的（`brewed_potion`、`hero_of_the_village`、`avoid_vibration`、
+`kill_mob_near_sculk_catalyst`，没有能判假的输入）每种至少一条判假。对拍里的 `player`
+谓词仍按事件里的玩家描述判（`matches`）；真实世界那一路由端到端测试和谓词对拍覆盖。
 `loot` 奖励接了现有的 `LootTable::get_random_items_with_seed` +
-`inventory::give_or_drop`；`location` 的群系接了 `ChunkStore::biome_at` +
-`BIOME_CLIMATES`。
+`inventory::give_or_drop`。
 
-游戏内集成测试（`interaction/advancement_tests.rs`）走真实流程验证判据完成：
-驯服狼拿到 `husbandry/tame_an_animal`、两头牛繁殖拿到
-`husbandry/breed_an_animal`、水桶装鳕鱼完成 `tactical_fishing` 的
-`cod_bucket` 判据，另有空桶舀水与空手右键合成器的事件记录检查。
+游戏内端到端测试走真实事件来源、跑一次进度 tick，检查官方进度完成并且
+`update_advancements` 里带着它：`advancement_trigger_tests.rs`（取药水、开堡垒箱子、
+漂浮 50 格、风弹炸起后下落、潜行过幽匿感测体、悦灵送蛋糕、蜂蜜块滑落、平原群系、
+穿皮革靴站细雪）、`interaction/advancement_tests.rs`（精准采集蜂巢、闪电与村民、
+引雷劈村民、催发体旁杀僵尸、剪狼铠、挖带堡垒表的潜影盒（创造模式不给）、打死戴灾厄旗帜的
+掠夺者（白旗帜不给）、满弓射中僵尸、扔三叉戟打中僵尸，以及原有的驯服 / 繁殖 / 装桶）、
+`raid.rs`（袭击胜利）。
 
 ## 已知差异
 
-- **触发器覆盖**：58 种全部能解析并建监听；31 种在 `CONNECTED_TRIGGERS` 里
-  （见表），都有明确的现有事件调用点。27 种「不做」的触发器列进表里，原因都是
-  Bamboo 没有对应系统（下界 / 末地、村庄与袭击、钓鱼、悦灵、不死图腾、标靶等）。
-  条件字段没建模时一律判为不匹配，不白送判据：实体谓词只实现了
-  `minecraft:entity_type`，物品谓词按 ID / 标签，伤害谓词按 `blocked` 与
-  `#minecraft:is_projectile`，距离谓词按 `y` 的 min / max。
-- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 4253 条判定覆盖
-  19 种有固定事件输入的触发器；其余 39 种（含 27 种「不做」）没有官方实例
-  判定题，判据 JSON 仍全部能解析。
+- **触发器覆盖**：58 种全部能解析并建监听；56 种在 `CONNECTED_TRIGGERS` 里，其中
+  `thrown_item_picked_up_by_entity`、`player_generates_container_loot` 的入口不全（见表）。条件字段没建模时一律判为不匹配，不白送判据。
+- **事件描述里的实体谓词**（`matches` 判 `player` 以外的实体条件）：建模了
+  `minecraft:entity_type`（名字、`#标签`、列表）、`distance`、`vehicle`、`location` 的维度、
+  `flags`、`equipment`（玩家和生物描述只带物品名，只能判只写 `items` 的物品谓词；被杀生物的
+  头盔槽带整堆物品，组件也能判）、`components` 里猫 / 狼 / 青蛙的品种、
+  `type_specific/lightning` 的 `blocks_set_on_fire`。没建模的：`lightning_strike` 的
+  `entity_struck`（官方判据不用）。
+- **伤害谓词**：`DamagePredicate` / `DamageSourcePredicate` 按 26.3 字节码建模（`dealt` /
+  `taken` 先转 `double` 再比；`source_entity` 和 `type` 里的实体为空不匹配）。生物不举盾，
+  `blocked` 恒假。已经死掉 / 被移走的受伤生物只剩类型和维度。
+- **蜂蜜块滑落**：Bamboo 不在服务端跑玩家的 `travel`（`deltaMovement` 没有重力），
+  `isSlidingDown` 的 `getOldDeltaY(dy) < -0.08` 改用这一刻客户端报的竖直位移判断，
+  滑落时两者都是上一段真正用来移动的竖直速度。
+- **爆炸摔落**：`currentExplosionImpactPos` / `Cause` 不存档（官方存）；开始下落的位置
+  在摔落距离归零时清掉，代替官方的 `resetFallDistance`；创造模式飞着、旁观者被炸到时
+  官方也记炸点，Bamboo 只给爆炸包里有击退的玩家记。
+- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 5386 条判定覆盖 41 种有固定
+  事件输入的触发器；其余 17 种没有官方实例判定题，判据 JSON 仍全部能解析。
 - **`function` 奖励**：Bamboo 没有函数系统，留到第二期。内置 26.3 定义里没有
   function 奖励。
 - **配方书**：奖励的配方和 `/recipe` 共用玩家的服务器端配方书，存进玩家 NBT 的
@@ -196,8 +221,9 @@
   `/advancement` 的程度，`grant @s everything` 会走到配方奖励里更深的字段，
   所以执行对拍用 `revoke everything` 预置状态 + `only/from/through/until`
   组题；`everything` 的语法题仍在 `command-oracle` 里覆盖。
-- **群系**：`location` 现在从 `ChunkStore::biome_at` 查真实群系 ID，但超平坦
-  世界里区块的群系表固定是 plains，其它群系只由已生成的噪声世界区块给出。
+- **群系**：`location` 的群系从 `CommandLevel` 查真实群系，但超平坦世界里区块的群系表
+  固定是 plains，其它群系只由已生成的噪声世界区块给出；结构判定用已交付区块里的结构引用，
+  结构标签（`#`）没导出，问到就判不匹配（官方判据没用）。
 
 ## 第二期（配方书）
 
