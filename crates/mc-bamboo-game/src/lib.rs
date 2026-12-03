@@ -251,7 +251,7 @@ pub use natural_spawn::spawning_chunk_candidates;
 pub use outgoing::{Outgoing, Segment, SharedFrames};
 pub use player_move::{
     MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
-    replay_inside, replay_landing, replay_movement,
+    replay_inside, replay_landing, replay_movement, replay_steps,
 };
 pub use recipe_book::{
     RecipeBookReplay, RecipeBookScene, replay_recipe_book,

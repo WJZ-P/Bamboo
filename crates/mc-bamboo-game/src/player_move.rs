@@ -9,6 +9,8 @@
 //! with the position the client reported. A large disagreement rubber-bands without a disconnect.
 //! Only staying airborne too long disconnects for flying.
 
+mod emission;
+
 use mc_bamboo_blocks::entity::{
     self, TravelSegment, enclosed_in_air,
     mob::{DamageKind, DamageSource},
@@ -71,6 +73,10 @@ const METRES_PER_TICK: f32 = 100.0;
 /// The movement fields `ServerGamePacketListenerImpl` keeps for one player.
 #[derive(Debug, Clone)]
 pub(crate) struct Motion {
+    steps: emission::Steps,
+    was_touching_water: bool,
+    supporting_block: Option<BlockPos>,
+    on_ground_no_blocks: bool,
     first_good: Vec3,
     last_good: Vec3,
     /// `Entity.deltaMovement`。速度检查用它的长度平方。
@@ -126,6 +132,10 @@ pub(crate) struct Motion {
 impl Motion {
     pub(crate) fn new(position: Vec3) -> Self {
         Self {
+            steps: emission::Steps::default(),
+            was_touching_water: false,
+            supporting_block: None,
+            on_ground_no_blocks: false,
             first_good: position,
             last_good: position,
             delta: Vec3::default(),
@@ -187,16 +197,10 @@ pub(crate) fn on_move_player(
     on_ground: bool,
     horizontal_collision: bool,
 ) {
-    // 边界快照在借出玩家表之前取：两种借用互不相交。
-    //
-    // Take the border snapshot before borrowing the player map: the borrows are disjoint.
-    let border = region.global.world_border.clone();
     let Region {
         players,
         player_grid,
         links,
-        chunks,
-        block_entities,
         tick,
         ..
     } = region;
@@ -261,25 +265,17 @@ pub(crate) fn on_move_player(
         return;
     }
 
-    let sample = PlayerBlocks::new(chunks, block_entities);
-    let landing = apply_change(
-        player,
-        player_grid,
-        links,
-        *tick,
-        Attempt {
-            target: reported,
-            yaw,
-            pitch,
-            on_ground,
-            horizontal_collision,
-            check_speed: region.global.ticking.runs_normally
-                && should_check_speed(player, &region.global.rules),
-            allow_flight: region.global.properties.allow_flight,
-        },
-        &sample,
-        &border,
-    );
+    let attempt = Attempt {
+        target: reported,
+        yaw,
+        pitch,
+        on_ground,
+        horizontal_collision,
+        check_speed: region.global.ticking.runs_normally
+            && should_check_speed(player, &region.global.rules),
+        allow_flight: region.global.properties.allow_flight,
+    };
+    let landing = apply_change(region, id, attempt);
     if let Some(landing) = landing {
         crate::player_environment::on_land(region, id, landing);
     }
@@ -295,17 +291,10 @@ pub(crate) fn on_accept_teleportation(
     position: Vec3,
     (yaw, pitch): (f32, f32),
 ) {
-    // 边界快照在借出玩家表之前取：两种借用互不相交。
-    //
-    // Take the border snapshot before borrowing the player map: the borrows are disjoint.
-    let border = region.global.world_border.clone();
     let Region {
         players,
         player_grid,
         links,
-        chunks,
-        block_entities,
-        tick,
         ..
     } = region;
     let Some(player) = players.get_mut(&id) else {
@@ -327,24 +316,16 @@ pub(crate) fn on_accept_teleportation(
         .expect("上面已经确认过");
     player.set_position(player_grid, awaiting);
     player.motion.last_good = awaiting;
-    let sample = PlayerBlocks::new(chunks, block_entities);
-    apply_change(
-        player,
-        player_grid,
-        links,
-        *tick,
-        Attempt {
-            target: position,
-            yaw,
-            pitch,
-            on_ground: false,
-            horizontal_collision: false,
-            check_speed: should_check_speed(player, &region.global.rules),
-            allow_flight: region.global.properties.allow_flight,
-        },
-        &sample,
-        &border,
-    );
+    let attempt = Attempt {
+        target: position,
+        yaw,
+        pitch,
+        on_ground: false,
+        horizontal_collision: false,
+        check_speed: should_check_speed(player, &region.global.rules),
+        allow_flight: region.global.properties.allow_flight,
+    };
+    apply_change(region, id, attempt);
 }
 
 /// `handleClientTickEnd`：清掉“这一客户端 tick 已经收过位置”的标记。
@@ -493,7 +474,20 @@ pub(crate) fn travel_fall_flying(region: &mut Region, id: PlayerId) {
         player.motion.vertical_collision_below = below;
         player.on_ground = below;
     }
+    if simulated.sets_on_ground {
+        emission::check_support(player, &blocks, end, simulated.movement);
+    }
+    let step = emission::step(
+        player,
+        &blocks,
+        end,
+        simulated.movement,
+        simulated.emission_velocity,
+    );
     remember_inside(player, position, end, simulated.attempted, end);
+    if let Some(step) = step {
+        step.send(region, id, end);
+    }
     let horizontal_collision = (simulated.attempted.x - simulated.movement.x).abs() >= 1.0e-5
         || (simulated.attempted.z - simulated.movement.z).abs() >= 1.0e-5;
     if horizontal_collision {
@@ -775,38 +769,20 @@ struct Attempt {
     allow_flight: bool,
 }
 
-struct Change<'a> {
-    target: Vec3,
-    yaw: f32,
-    pitch: f32,
-    on_ground: bool,
-    horizontal_collision: bool,
-    allow_flight: bool,
-    blocks: &'a PlayerBlocks<'a>,
-}
-
-fn apply_change(
-    player: &mut Player,
-    grid: &mut crate::player_grid::PlayerGrid,
-    links: &mut crate::links::Links,
-    now: crate::region::RegionTick,
-    attempt: Attempt,
-    blocks: &PlayerBlocks<'_>,
-    border: &mc_bamboo_blocks::WorldBorder,
-) -> Option<Landing> {
-    let change = Change {
-        target: clamp_position(attempt.target),
-        yaw: attempt.yaw,
-        pitch: attempt.pitch,
-        on_ground: attempt.on_ground,
-        horizontal_collision: attempt.horizontal_collision,
-        allow_flight: attempt.allow_flight,
-        blocks,
-    };
-    if reject_speed(player, &change, attempt.check_speed) {
-        movement::teleport(player, links, grid, now, player.position());
+fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Option<Landing> {
+    let player = region.players.get_mut(&id)?;
+    change.target = clamp_position(change.target);
+    if reject_speed(player, &change, change.check_speed) {
+        movement::teleport(
+            player,
+            &mut region.links,
+            &mut region.player_grid,
+            region.tick,
+            player.position(),
+        );
         return None;
     }
+    let blocks = &PlayerBlocks::new(&region.chunks, &region.block_entities);
     let start = player.position();
     let from_last = change.target.subtract(player.motion.last_good);
     let moved_up = from_last.y > 0.0;
@@ -819,9 +795,9 @@ fn apply_change(
         && player.motion.tick_count >= player.motion.last_supported_blocks_send.wrapping_add(200)
     {
         player.motion.last_supported_blocks_send = player.motion.tick_count;
-        send_support_blocks(player, links, blocks);
+        send_support_blocks(player, &mut region.links, blocks);
     }
-    let simulated = simulate_move(player, from_last, change.blocks, border);
+    let simulated = simulate_move(player, from_last, blocks, &region.global.world_border);
     let end = start.add(simulated.movement);
     player.motion.delta = simulated.velocity;
     player.motion.stuck_speed = simulated.stuck_speed;
@@ -834,8 +810,24 @@ fn apply_change(
         player.motion.vertical_collision_below = below;
         if simulated.sets_on_ground {
             player.on_ground = below;
+            emission::check_support(player, blocks, end, simulated.movement);
         }
     }
+    if let Some(step) = emission::step(
+        player,
+        blocks,
+        end,
+        simulated.movement,
+        simulated.emission_velocity,
+    ) {
+        step.send(region, id, end);
+    }
+    let player = region.players.get_mut(&id)?;
+    let grid = &mut region.player_grid;
+    let links = &mut region.links;
+    let now = region.tick;
+    let border = &region.global.world_border;
+    let blocks = &PlayerBlocks::new(&region.chunks, &region.block_entities);
 
     let mut x_error = change.target.x - end.x;
     let mut y_error = change.target.y - end.y;
@@ -870,9 +862,9 @@ fn apply_change(
             old_box,
             context_at(player, end.y, false),
             CollisionBlocks {
-                block_at: |pos: BlockPos| change.blocks.state(pos),
-                piston_at: |pos| change.blocks.piston(pos),
-                shulker_at: |pos| change.blocks.shulker(pos),
+                block_at: |pos: BlockPos| blocks.state(pos),
+                piston_at: |pos| blocks.piston(pos),
+                shulker_at: |pos| blocks.shulker(pos),
             },
         ) && border.no_border_collision(player.position().x, player.position().z, old_box);
     let newly = overlaps_new_blocks(
@@ -882,30 +874,26 @@ fn apply_change(
         change.target,
         context_at(player, old_box.min_y, true),
         CollisionBlocks {
-            block_at: |pos: BlockPos| change.blocks.state(pos),
-            piston_at: |pos| change.blocks.piston(pos),
-            shulker_at: |pos| change.blocks.shulker(pos),
+            block_at: |pos: BlockPos| blocks.state(pos),
+            piston_at: |pos| blocks.piston(pos),
+            shulker_at: |pos| blocks.shulker(pos),
         },
     );
     let accept = player.motion.no_physics || (!fail || !old_clear) && !newly;
     if !accept {
         set_rotation(player, change.yaw, change.pitch);
         movement::teleport(player, links, grid, now, start);
-        return check_fall(player, change.blocks, Vec3::default(), change.on_ground);
+        return check_fall(player, blocks, Vec3::default(), change.on_ground);
     }
 
     player.set_position(grid, change.target);
     set_rotation(player, change.yaw, change.pitch);
-    player.motion.client_is_floating = floating_now(
-        player,
-        from_last.y,
-        stands,
-        change.allow_flight,
-        change.blocks,
-    );
+    player.motion.client_is_floating =
+        floating_now(player, from_last.y, stands, change.allow_flight, blocks);
     player.on_ground = change.on_ground;
     player.motion.client_horizontal_collision = change.horizontal_collision;
     let client_delta = change.target.subtract(start);
+    emission::check_support(player, blocks, change.target, client_delta);
     player.motion.known_movement = client_delta;
     player.motion.received_movement_this_tick = true;
     // `ServerPlayer.checkMovementStatistics`：按客户端报告的位移算消耗的厘米数。
@@ -918,18 +906,18 @@ fn apply_change(
         change.target.y + player.eye_height(),
         change.target.z,
     ));
-    let eye_state = change.blocks.state(eye);
-    let feet_state = change.blocks.state(feet);
+    let eye_state = blocks.state(eye);
+    let feet_state = blocks.state(feet);
     let eye_in_water = eye_state
         .fluid()
         .is_tagged(mc_bamboo_data::tags::fluid_tags::WATER);
     let fall_flying = player.sync.is_fall_flying();
     let in_water = if fall_flying {
-        touches_fluid(player, change.blocks, fluid_tags::WATER)
+        touches_fluid(player, blocks, fluid_tags::WATER)
     } else {
         feet_state.fluid().is_water()
     };
-    let on_climbable = crate::player_glide::on_climbable(player, change.blocks);
+    let on_climbable = crate::player_glide::on_climbable(player, blocks);
     let swimming = !fall_flying && player.motion.body_height == SWIMMING_BODY && !player.on_ground;
     let move_state = crate::stats::movement::MoveState {
         swimming,
@@ -960,7 +948,7 @@ fn apply_change(
     ) {
         crate::player_exhaustion::add(player, amount);
     }
-    let landing = check_fall(player, change.blocks, client_delta, change.on_ground);
+    let landing = check_fall(player, blocks, client_delta, change.on_ground);
     if moved_up && landing.is_none() {
         player.motion.fall_distance = 0.0;
     }
@@ -1016,7 +1004,7 @@ fn check_fall(
             }
         }
     }
-    if touches_fluid(player, blocks, fluid_tags::WATER) {
+    if player.motion.was_touching_water {
         player.motion.fall_distance = 0.0;
         return None;
     }
@@ -1038,7 +1026,7 @@ fn should_check_speed(player: &Player, rules: &crate::gamerules::GameRuleSet) ->
         && (!player.sync.is_fall_flying() || rules.bool(gamerules::ELYTRA_MOVEMENT_CHECK))
 }
 
-fn reject_speed(player: &mut Player, change: &Change<'_>, check_speed: bool) -> bool {
+fn reject_speed(player: &mut Player, change: &Attempt, check_speed: bool) -> bool {
     player.motion.received_move_packets = player.motion.received_move_packets.wrapping_add(1);
     let mut packets = player
         .motion
@@ -1075,6 +1063,7 @@ fn reject_speed(player: &mut Player, change: &Change<'_>, check_speed: bool) -> 
 }
 
 struct Simulated {
+    emission_velocity: Vec3,
     movement: Vec3,
     attempted: Vec3,
     velocity: Vec3,
@@ -1102,6 +1091,7 @@ fn simulate_move(
     }
     if player.motion.no_physics {
         return Simulated {
+            emission_velocity: velocity,
             movement: delta,
             attempted: delta,
             velocity,
@@ -1143,11 +1133,11 @@ fn simulate_move(
             velocity.z = -velocity.z * restitution;
         }
     }
-    velocity = velocity.multiply(factor, 1.0, factor);
     Simulated {
+        emission_velocity: velocity,
         movement: resolved,
         attempted: delta,
-        velocity,
+        velocity: velocity.multiply(factor, 1.0, factor),
         stuck_speed,
         vertical_collision_below: moved_vertically
             .then_some(delta.y != resolved.y && delta.y < 0.0),
@@ -1411,10 +1401,11 @@ pub(crate) fn update_body(player: &mut Player, blocks: &PlayerBlocks<'_>) {
 /// position at the end of this tick (the start of the next one), which is what the
 /// entity phase sees at vanilla's `baseTick` moment.
 fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>) {
+    player.motion.was_touching_water = touches_fluid(player, blocks, fluid_tags::WATER);
     let swimming = if player.sync.flying {
         false
     } else {
-        let in_water = player_in_water(player, blocks);
+        let in_water = player.motion.was_touching_water;
         let sprinting = player.sync.is_sprinting();
         let passenger = player.riding.is_passenger();
         if player.motion.swimming {
@@ -1426,14 +1417,6 @@ fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>) {
         }
     };
     player.motion.swimming = swimming;
-}
-
-/// 玩家脚下方块（`blockPosition`）的流体是水。
-///
-/// The fluid of the player's feet block (`blockPosition`) is water.
-fn player_in_water(player: &Player, blocks: &PlayerBlocks<'_>) -> bool {
-    let feet = BlockPos::containing(player.position());
-    fluid_is_water(blocks, feet)
 }
 
 /// 这一格的流体在 `#water` 里。
@@ -1636,6 +1619,9 @@ pub struct MoveReplayReport {
     pub landing: Option<MoveLandingReport>,
     /// 碰方块场景每一步之后的方块状态、计划刻和信号。
     pub inside: Option<MoveInsideReport>,
+    /// 每步两名收件人的累计包数，以及感测体收到的事件和源坐标位模式。
+    /// Cumulative recipient packet counts and the sensor event and source coordinate bits per step.
+    pub steps: Vec<[i64; 6]>,
 }
 
 /// 碰方块场景（压力板、绊线、甜浆果丛）每一步之后的观察，按样本方块的顺序。
@@ -1655,6 +1641,7 @@ pub struct MoveInsideReport {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplayMode {
     Plain,
+    Steps,
     /// 落地场景：抓包，结束时补发血量和方块变化。值是 `fallDamage` 规则。
     Landing(bool),
     /// 碰方块场景：同样抓包；服务端刻先跑到期的计划刻、广播方块变化，每一步记下观察。
@@ -1680,6 +1667,12 @@ pub fn replay_movement(sample: &MoveReplay) -> MoveReplayReport {
 /// Replays a landing scene and captures packets received by the falling player and observer.
 pub fn replay_landing(sample: &MoveReplay, fall_damage: bool) -> MoveReplayReport {
     replay_moves(sample, ReplayMode::Landing(fall_damage))
+}
+
+/// 重放脚步场景，逐步读附近感测体的真实候选和两条连接上的包。
+/// Replay footsteps and observe a nearby sensor and both connections after each input.
+pub fn replay_steps(sample: &MoveReplay) -> MoveReplayReport {
+    replay_moves(sample, ReplayMode::Steps)
 }
 
 /// 重放碰方块场景：服务端刻里先跑到期的计划刻、广播方块变化，再收尾玩家的这一刻
@@ -1713,7 +1706,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     let landing_fall_damage = match mode {
         ReplayMode::Plain => None,
         ReplayMode::Landing(fall_damage) => Some(fall_damage),
-        ReplayMode::Inside => Some(true),
+        ReplayMode::Inside | ReplayMode::Steps => Some(true),
     };
     let mut inside = (mode == ReplayMode::Inside).then(MoveInsideReport::default);
     let mut region = Region::new(8, 20, false);
@@ -1798,6 +1791,19 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         observer_sink
     });
 
+    let sensor = BlockPos::new(3, 80, 2);
+    let mut steps = Vec::new();
+    if mode == ReplayMode::Steps {
+        let player = region.players.get_mut(&id).expect("replay player");
+        player.random = entity::JavaRandom::new(7351);
+        let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
+        emission::check_support(player, &blocks, sample.start, Vec3::default());
+        region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+        let (mut level, ticks) = region.block_level();
+        mc_bamboo_blocks::World::new(&mut level, ticks).set_block_entity(
+            mc_bamboo_blocks::behaviour::misc::sculk_entity::create_block_entity(sensor, false),
+        );
+    }
     for packet in &sample.packets {
         if !region.links.is_open(id) {
             break;
@@ -1837,6 +1843,13 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
             MoveReplayPacket::TickEnd => on_client_tick_end(&mut region, id),
             MoveReplayPacket::ServerTick => {
                 region.advance_tick();
+                if mode == ReplayMode::Steps {
+                    region
+                        .players
+                        .get_mut(&id)
+                        .expect("replay player")
+                        .entity_ticks += 1;
+                }
                 if inside.is_some() {
                     // 移动重放里没有命令方块，全局类命令无处可去：排队端口收下就丢。
                     // Movement replays hold no command blocks; a queued port is enough.
@@ -1850,6 +1863,36 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
                 crate::player_glide::tick(&mut region);
                 finish_tick(&mut region);
             }
+        }
+        if mode == ReplayMode::Steps {
+            use mc_bamboo_blocks::behaviour::misc::sculk_entity::{
+                SculkSensorEntity, create_block_entity,
+            };
+            region.links.flush();
+            let mut row = [
+                sink.packets().len() as i64,
+                landing_observer.as_ref().expect("observer").packets().len() as i64,
+                -1,
+                0,
+                0,
+                0,
+            ];
+            if let Some((event, pos, _)) = region
+                .block_entities
+                .get::<SculkSensorEntity>(sensor)
+                .and_then(SculkSensorEntity::candidate)
+            {
+                row[2..].copy_from_slice(&[
+                    i64::from(event.id()),
+                    pos.x.to_bits() as i64,
+                    pos.y.to_bits() as i64,
+                    pos.z.to_bits() as i64,
+                ]);
+                region
+                    .block_entities
+                    .insert(create_block_entity(sensor, false));
+            }
+            steps.push(row);
         }
         if let Some(report) = &mut inside {
             observe_inside(&mut region, sample, report);
@@ -1878,6 +1921,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         fall_flying: player.sync.is_fall_flying(),
         health: player.health.health,
         exhaustion: player.pending_exhaustion,
+        steps,
         landing: landing_observer.map(|observer| MoveLandingReport {
             blocks: sample
                 .blocks

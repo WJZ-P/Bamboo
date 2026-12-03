@@ -1618,7 +1618,22 @@ fn send_level_event(
 /// `playSeededSound` 的广播。范围是音效的固定范围，没有就是音量大于 1 时的 16 × 音量，否则 16。
 /// 内联的音效是 `createVariableRangeEvent`，没有固定范围。
 pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &Sound) {
-    send_sound_to(&region.players, &mut region.links, except, sound);
+    let range = sound_range(sound);
+    if range <= LEVEL_EVENT_RADIUS {
+        let nearby = region
+            .player_grid
+            .near(sound.x, sound.z, range)
+            .filter_map(|id| region.players.get(&id));
+        send_audible(nearby, &mut region.links, except, sound, range);
+    } else {
+        send_audible(
+            region.players.values(),
+            &mut region.links,
+            except,
+            sound,
+            range,
+        );
+    }
 }
 
 /// [`send_sound`] 只用玩家表和连接的那一半。
@@ -1628,33 +1643,33 @@ pub(crate) fn send_sound_to(
     except: Option<PlayerId>,
     sound: &Sound,
 ) {
-    let range = if sound.inline.is_some() {
-        if sound.volume > 1.0 {
-            16.0 * sound.volume
-        } else {
-            16.0
-        }
-    } else {
-        SOUND_EVENTS[sound.sound as usize]
-            .fixed_range
-            .unwrap_or(if sound.volume > 1.0 {
-                16.0 * sound.volume
-            } else {
-                16.0
-            })
-    };
-    let range = f64::from(range);
-    let frames = encode_frames(sound);
-    for player in players.values() {
-        if Some(player.id) == except {
-            continue;
-        }
-        let Vec3 { x, y, z } = player.position();
-        let dx = sound.x - x;
-        let dy = sound.y - y;
-        let dz = sound.z - z;
-        if dx * dx + dy * dy + dz * dz < range * range {
-            links.send_frames(player.id, &frames);
+    send_audible(players.values(), links, except, sound, sound_range(sound));
+}
+
+fn sound_range(sound: &Sound) -> f64 {
+    let fixed = sound
+        .inline
+        .is_none()
+        .then(|| SOUND_EVENTS[sound.sound as usize].fixed_range)
+        .flatten();
+    f64::from(fixed.unwrap_or(16.0 * sound.volume.max(1.0)))
+}
+
+fn send_audible<'a>(
+    players: impl Iterator<Item = &'a Player>,
+    links: &mut crate::links::Links,
+    except: Option<PlayerId>,
+    sound: &Sound,
+    range: f64,
+) {
+    let origin = Vec3::new(sound.x, sound.y, sound.z);
+    let mut frames = None;
+    for player in players {
+        if Some(player.id) != except && player.position().distance_to_sqr(origin) < range * range {
+            links.send_frames(
+                player.id,
+                frames.get_or_insert_with(|| encode_frames(sound)),
+            );
         }
     }
 }

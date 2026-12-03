@@ -16,7 +16,7 @@ use std::{
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::version;
 use mc_bamboo_game::{
-    MoveReplay, MoveReplayPacket, replay_inside, replay_landing, replay_movement,
+    MoveReplay, MoveReplayPacket, replay_inside, replay_landing, replay_movement, replay_steps,
 };
 use mc_bamboo_protocol::packet::play::GameMode;
 use serde::Deserialize;
@@ -94,6 +94,7 @@ struct Case {
     /// 碰方块场景（`inside_`）每一步之后的方块状态、计划刻和信号。
     #[serde(default)]
     inside: Option<Inside>,
+    steps: Option<Vec<[i64; 6]>>,
     mode: String,
     shift: bool,
     sprint: bool,
@@ -262,7 +263,9 @@ impl Report {
                 .map(replay_packet)
                 .collect::<Result<Vec<_>, _>>()?,
         };
-        let report = if case.inside.is_some() {
+        let report = if case.steps.is_some() {
+            replay_steps(&sample)
+        } else if case.inside.is_some() {
             replay_inside(&sample)
         } else if let Some(landing) = &case.landing {
             replay_landing(&sample, landing.fall_damage)
@@ -305,6 +308,48 @@ impl Report {
                 report.fall_flying,
                 report.health,
             ));
+        }
+        if let Some(expected) = &case.steps {
+            let (sounds, vibrations, event) = match case.name.as_str() {
+                "footstep_stone" | "footstep_inside" => (14, 14, "step"),
+                "footstep_crystal" => (16, 14, "step"),
+                "footstep_combination" | "footstep_wading" => (28, 14, "step"),
+                "footstep_swim" => (14, 14, "swim"),
+                "footstep_sneak" | "footstep_flying" => (0, 0, "step"),
+                name => return Err(format!("unexpected footstep scene {name}")),
+            };
+            let id = mc_bamboo_blocks::game_event::GameEvent::from_name(event)
+                .expect("movement event")
+                .id();
+            if !expected
+                .last()
+                .is_some_and(|row| row[0] == 0 && row[1] == sounds)
+                || expected
+                    .iter()
+                    .filter(|row| row[2] == i64::from(id))
+                    .count()
+                    != vibrations
+            {
+                self.mismatches.push(format!(
+                    "{} missed the expected recipient or vibration coverage",
+                    case.name
+                ));
+            }
+            if let Some((step, (theirs, ours))) = expected
+                .iter()
+                .zip(&report.steps)
+                .enumerate()
+                .find(|(_, (a, b))| a != b)
+            {
+                self.mismatches.push(format!(
+                    "{} step {step}: official {theirs:?}, bamboo {ours:?}",
+                    case.name
+                ));
+            }
+            if expected.len() != report.steps.len() || expected.len() != sample.packets.len() {
+                self.mismatches
+                    .push(format!("{} step count mismatch", case.name));
+            }
         }
         if case.name.starts_with("inside_") {
             self.compare_inside(case, &report)?;

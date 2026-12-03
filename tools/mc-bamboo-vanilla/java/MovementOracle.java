@@ -183,11 +183,55 @@ public final class MovementOracle {
             int count = 0;
             count += fixed(official, out);
             count += supportBlocks(official, out);
+            count += footsteps(official, out);
             count += inside(official, out);
             count += random(official, out, cases, seed);
             out.write("{\"type\":\"end\",\"cases\":" + count + "}\n");
             out.flush();
         }
+    }
+
+    private static int footsteps(Official official, Writer out) throws Exception {
+        int count = 0;
+        for (String path : List.of("stone", "combination", "inside", "crystal", "wading", "swim", "sneak", "flying")) {
+            boolean water = path.equals("wading") || path.equals("swim");
+            boolean swimming = path.equals("swim");
+            boolean flying = path.equals("flying");
+            List<Placed> blocks = new ArrayList<>();
+            blocks.add(new Placed(new BlockPos(3, 80, 2), Blocks.SCULK_SENSOR.defaultBlockState()));
+            for (int x = 0; x <= 8; x++) {
+                blocks.add(new Placed(new BlockPos(x, 79, 0),
+                        (path.equals("crystal") ? Blocks.AMETHYST_BLOCK : Blocks.STONE).defaultBlockState()));
+                if (water || path.equals("combination") || path.equals("inside")) {
+                    var above = water ? Blocks.WATER : path.equals("combination") ? Blocks.CRIMSON_ROOTS : Blocks.PINK_PETALS;
+                    blocks.add(new Placed(new BlockPos(x, 80, 0), above.defaultBlockState()));
+                }
+                if (swimming) {
+                    blocks.add(new Placed(new BlockPos(x, 81, 0), Blocks.WATER.defaultBlockState()));
+                    blocks.add(new Placed(new BlockPos(x, 82, 0), Blocks.WATER.defaultBlockState()));
+                }
+            }
+            Vec3 start = new Vec3(0.5, swimming ? 80.5 : 80.0, 0.5);
+            List<Step> steps = new ArrayList<>();
+            if (water) steps.add(new Step("velocity", null, new Vec3(0.25, -0.125, 0.5), false));
+            for (int t = 1; t <= 48; t++) {
+                double dx = (12 - Math.abs(t % 24 - 12)) * 0.5;
+                steps.add(move(start.add(dx, 0.0, 0.0), !swimming));
+                steps.add(tickEnd());
+                steps.add(serverTick());
+            }
+            play(official, out, "footstep_" + path, flying ? GameType.CREATIVE : GameType.SURVIVAL,
+                    path.equals("sneak"), swimming, flying, true, start, !swimming, blocks, steps);
+            count++;
+        }
+        return count;
+    }
+
+    private static void updateFluid(ServerPlayer player) throws Exception {
+        Method update = Entity.class.getDeclaredMethod("updateFluidInteraction");
+        update.setAccessible(true);
+        update.invoke(player);
+        player.updateSwimming();
     }
 
     private static int supportBlocks(Official official, Writer out) throws Exception {
@@ -403,9 +447,6 @@ public final class MovementOracle {
     /**
      * 玩家碰方块的 `entityInside`：压力板、绊线、甜浆果丛。服务端刻里先跑到期的计划刻、
      * 广播方块变化，再跑玩家的 `applyEffectsFromBlocks`（官方 `LivingEntity.aiStep` 的末尾）。
-     *
-     * 水平总位移都压在 1.6 格以内：`moveDist` 不超过初始的 `nextStep`，官方不放脚步声，
-     * 音效种子和 Bamboo（不放玩家脚步声）对得上。
      *
      * Player `entityInside`: pressure plates, tripwires and sweet berry bushes. Each server tick
      * runs the due block ticks and broadcasts changes before the player's `applyEffectsFromBlocks`.
@@ -655,7 +696,8 @@ public final class MovementOracle {
         session = new Session();
         boolean landing = name.startsWith("landing_");
         boolean inside = name.startsWith("inside_");
-        boolean capture = landing || inside || name.startsWith("support_");
+        boolean steps = name.startsWith("footstep_");
+        boolean capture = steps || landing || inside || name.startsWith("support_");
         FakeLevel level = FakeLevel.create(official);
         for (Placed placed : blocks) {
             level.blocks.put(placed.pos.asLong(), placed.state);
@@ -720,6 +762,13 @@ public final class MovementOracle {
         setInt(listener, "tickCount", 1);
         setInt(listener, "clientLoadedTimeoutTimer", loaded ? 0 : 60);
         listener.resetPosition();
+        List<String> stepRows = new ArrayList<>();
+        if (steps) {
+            player.getRandom().setSeed(7351);
+            updateFluid(player);
+            level.stepObservations = true;
+            level.stepObservation = "-1,0,0,0";
+        }
         for (Step step : packets) {
             if (session.kicked) {
                 break;
@@ -737,9 +786,19 @@ public final class MovementOracle {
                     if (inside) {
                         tickBlocks(level);
                     }
+                    if (steps) {
+                        player.tickCount++;
+                        updateFluid(player);
+                    }
                     serverTick(listener, player, inside);
                 }
                 default -> throw new IllegalStateException(step.kind);
+            }
+            if (steps) {
+                stepRows.add("[" + listener.capture.bodies.size() + ","
+                        + ((StillChunks) level.chunkSource).observer.capture.bodies.size() + ","
+                        + level.stepObservation + "]");
+                level.stepObservation = "-1,0,0,0";
             }
             if (inside) {
                 recordInside(level, blocks, insideStates, insideTicks, insideSignals);
@@ -772,6 +831,9 @@ public final class MovementOracle {
         line.append(",\"fallFlying\":").append(player.isFallFlying());
         if (packets.stream().anyMatch(step -> "startGlide".equals(step.kind))) {
             line.append(",\"glideHealthBits\":").append(Float.floatToRawIntBits(player.getHealth()));
+        }
+        if (steps) {
+            line.append(",\"steps\":[").append(String.join(",", stepRows)).append(']');
         }
         if (inside) {
             line.append(",\"inside\":{\"states\":[").append(String.join(",", insideStates))
@@ -1564,7 +1626,16 @@ public final class MovementOracle {
         }
 
         @Override
-        public void gameEvent(Holder<GameEvent> gameEvent, Vec3 position, GameEvent.Context context) {}
+        public void gameEvent(Holder<GameEvent> gameEvent, Vec3 position, GameEvent.Context context) {
+            if (stepObservations && (gameEvent == GameEvent.STEP || gameEvent == GameEvent.SWIM)) {
+                int id = registryAccess().lookupOrThrow(Registries.GAME_EVENT).getId(gameEvent.value());
+                stepObservation = id + "," + Double.doubleToRawLongBits(position.x) + ","
+                        + Double.doubleToRawLongBits(position.y) + "," + Double.doubleToRawLongBits(position.z);
+            }
+        }
+
+        private boolean stepObservations;
+        private String stepObservation;
 
         @Override
         public void sendBlockUpdated(BlockPos pos, BlockState old, BlockState current, int flags) {}
