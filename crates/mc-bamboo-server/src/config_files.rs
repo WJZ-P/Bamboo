@@ -1640,25 +1640,21 @@ fn bug_report_link(link: &str) -> Option<String> {
     if link.is_empty() {
         return None;
     }
-    let scheme = link.split_once(':').map(|(scheme, _)| scheme);
-    let valid_scheme = scheme.is_some_and(|scheme| {
-        let mut chars = scheme.chars();
-        chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic())
-            && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+    let accepted = link.split_once(':').is_some_and(|(scheme, tail)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !tail.is_empty()
+            && !tail.starts_with('#')
+            && tail != "//"
+            && tail.matches('#').count() <= 1
+            && !tail
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control() || "\"<>\\^`{|}".contains(ch))
+            && tail.match_indices('%').all(|(index, _)| {
+                tail.as_bytes()
+                    .get(index + 1..index + 3)
+                    .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+            })
     });
-    // `java.net.URI` 不收空白、控制字符和这几个符号。
-    // `java.net.URI` rejects whitespace, control characters and these symbols.
-    let clean = !link
-        .chars()
-        .any(|ch| ch.is_whitespace() || ch.is_control() || "\"<>\\^`{|}".contains(ch));
-    let accepted = valid_scheme
-        && clean
-        && scheme.is_some_and(|scheme| {
-            let scheme = scheme.to_ascii_lowercase();
-            scheme == "http" || scheme == "https"
-        });
     if accepted {
         Some(link.to_owned())
     } else {
@@ -2937,6 +2933,9 @@ mod tests {
         assert_eq!(bug_report_link("ftp://example.com"), None);
         assert_eq!(bug_report_link("example.com/bugs"), None);
         assert_eq!(bug_report_link("https://a b"), None);
+        assert_eq!(bug_report_link("http:"), None);
+        assert_eq!(bug_report_link("https://"), None);
+        assert_eq!(bug_report_link("https://example.org/%zz"), None);
         assert_eq!(bug_report_link("HTTP://x").as_deref(), Some("HTTP://x"));
     }
 }

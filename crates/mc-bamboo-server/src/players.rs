@@ -52,7 +52,7 @@ pub(crate) struct OnlinePlayer {
     /// 进服先后的序号。
     ///
     /// The join sequence number.
-    pub(crate) joined: Option<std::time::Instant>,
+    pub(crate) joined: Option<u64>,
     /// 客户端是否允许在样本中显示姓名。
     /// Whether this player allows their name in the status sample.
     pub(crate) allows_listing: bool,

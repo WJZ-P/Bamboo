@@ -284,6 +284,36 @@ async fn status_samples_respect_listing_preferences_and_hide_online_players() {
 }
 
 #[tokio::test]
+async fn status_and_play_send_the_same_configured_icon() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAQAAAACCEkxzAAAAD0lEQVR4nGNgGAWjgHwAAAJAAAFZNqEDAAAAAElFTkSuQmCC";
+    let bytes = STANDARD.decode(PNG).unwrap();
+    let root = std::env::temp_dir().join(format!("bamboo-icon-{}", Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("server-icon.png"), &bytes).unwrap();
+    let server = TestServer::start(ServerConfig {
+        list_directory: root.clone(),
+        motd: "Icon".into(),
+        ..small_world()
+    })
+    .await;
+    std::fs::remove_dir_all(root).unwrap();
+
+    let mut ping = server.connect().await;
+    ping.send(&handshake(STATUS_INTENT)).await;
+    ping.send(&status_request()).await;
+    let (_, status) = json_packet(&ping.read_frame().await);
+    assert_eq!(status["favicon"], format!("data:image/png;base64,{PNG}"));
+    let mut client = server.join("Icon").await;
+    let packet = client.read_until(play::clientbound::SERVER_DATA).await;
+    let mut body = Reader::new(disconnect_body(&packet));
+    assert_eq!(body.bytes(7), Ok(&b"\x08\x00\x04Icon"[..]));
+    assert_eq!(body.bool(), Ok(true));
+    assert_eq!(body.byte_array(1024), Ok(bytes.as_slice()));
+    body.finish().unwrap();
+}
+
+#[tokio::test]
 async fn a_full_status_sample_covers_twelve_consecutive_joins() {
     let server = TestServer::start(small_world()).await;
     let mut clients = Vec::new();

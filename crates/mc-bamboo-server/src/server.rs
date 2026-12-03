@@ -365,16 +365,22 @@ impl Shared {
     /// The current server list response, rebuilt once it is 5 seconds old so the player
     /// sample changes (vanilla rebuilds it every 5 seconds).
     pub(crate) fn status_frame(&self) -> Arc<[u8]> {
-        {
+        let cached = || {
             let status = self.status.read().expect("状态缓存的锁不应该中毒");
-            if status
+            status
                 .built
-                .is_some_and(|time| time.elapsed() < STATUS_EXPIRY)
-            {
-                return Arc::clone(&status.frame);
-            }
+                .filter(|time| time.elapsed() < STATUS_EXPIRY)
+                .map(|_| Arc::clone(&status.frame))
+        };
+        if let Some(frame) = cached() {
+            return frame;
         }
         let players = self.players.lock().expect("玩家表的锁不应该中毒");
+        // 一批状态请求同时遇到过期帧时，只让第一个重新抽样。
+        // Only the first concurrent request to see an expired frame resamples the roster.
+        if let Some(frame) = cached() {
+            return frame;
+        }
         self.refresh_status(&players);
         let status = self.status.read().expect("状态缓存的锁不应该中毒");
         Arc::clone(&status.frame)
@@ -409,7 +415,10 @@ impl Shared {
         if let Some(player) = players.get_mut(&uuid)
             && (player.joined.is_none() || player.allows_listing != allows_listing)
         {
-            player.joined.get_or_insert_with(std::time::Instant::now);
+            static NEXT_JOIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            player.joined.get_or_insert_with(|| {
+                NEXT_JOIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            });
             player.allows_listing = allows_listing;
             self.status.write().expect("状态缓存的锁不应该中毒").built = None;
         }
