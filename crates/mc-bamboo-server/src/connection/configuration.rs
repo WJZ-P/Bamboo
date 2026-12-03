@@ -3,7 +3,7 @@
 //! The configuration state: sync registries and tags before entering the world, and
 //! push the server resource pack.
 
-use mc_bamboo_data::{registries::KNOWN_PACKS, world_registries};
+use mc_bamboo_data::registries::KNOWN_PACKS;
 use mc_bamboo_protocol::{
     frame::append_frame,
     packet::{
@@ -99,12 +99,10 @@ pub(super) async fn serve(
                 return Err(ConnectionError::UnexpectedPacket);
             }
             ConfigurationRequest::SelectKnownPacks(packs) => {
-                let registries = if knows_official_packs(&packs) {
-                    world_registries::CORE_CONFIRMED
-                } else {
-                    world_registries::CORE_FULL
-                };
-                connection.write(registries).await?;
+                let registries = shared
+                    .responses
+                    .core_registry_reply(knows_official_packs(&packs), connection.compression)?;
+                connection.write_wire(registries).await?;
                 if let Some(ready) = shared.configuration_ready.get() {
                     ready.cancelled().await;
                 }

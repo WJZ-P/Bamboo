@@ -562,7 +562,11 @@ impl Connection {
                 None
             }
         };
-        let payload = compressed.as_deref().unwrap_or(frames);
+        self.write_wire(compressed.as_deref().unwrap_or(frames))
+            .await
+    }
+
+    async fn write_wire(&mut self, payload: &[u8]) -> Result<(), ConnectionError> {
         match &mut self.encryption {
             Some(encryption) => {
                 let mut encrypted = payload.to_vec();

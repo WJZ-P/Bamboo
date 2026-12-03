@@ -30,6 +30,17 @@
 
 其余字节原样比较，包括帧长、包号、表序、条目序、键、内容有无、NBT 的数值类型和位模式、空列表的元素类型、所有列表和标签成员的顺序。任一规范化帧有差异，对拍即失败。生产编码沿原有顺序写入；排序和副本分配都在对拍程序内。
 
+## 通过实际连接核对核心包
+
+在只启用 vanilla 的存档上，分别发送完整回执和空回执。捕获实际连接收到的帧，在独立进程中以相同的包选择重新编码并回读。下列原始差异是同一轮实测。
+
+| 回执 | 帧数 | 表数 | 条目数 | 有 NBT | 标签组 | 原始字节有差异的帧 | 规范化后有差异的帧 |
+|---|---:|---:|---:|---:|---:|---|---:|
+| 完整 | 33 | 32 | 432 | 0 | 15 | 1（`update_tags`） | 0 |
+| 空 | 33 | 32 | 432 | 432 | 15 | 4（`worldgen/biome`、`dimension_type`、`timeline`、`update_tags`） | 0 |
+
+三次独立改坏均使对拍失败。修改画的条目键在第 40 字节检出，将画的整型字段改为浮点型在第 80 字节检出，对调聊天参数列表中两项在第 67 字节检出。偏移从该帧的首字节算起，起点为 0。
+
 ## 复现
 
 在包含 26.3 内层归档与所需依赖的类路径中运行 `tools/mc-bamboo-vanilla/java/RegistryConfigurationOracle.java`。工作目录用本工作树的临时目录。参数依次是 `record|check`、世界的 datapacks 目录、帧目录、从低到高的选中包 ID。例如第一次传 `record datapacks plain-a vanilla`，另开进程传 `check datapacks plain-a vanilla`；也可另录 `plain-b` 保留两次的原始字节。目录包选择 `vanilla file/paint`，zip 选择 `vanilla file/paint.zip`。`confirmed.frames` 和 `unconfirmed.frames` 分别保存两种回执的原始未压缩帧。
