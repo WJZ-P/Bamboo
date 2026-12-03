@@ -10,7 +10,7 @@ use mc_bamboo_protocol::item::ItemStack;
 
 use super::{
     block_entity::{BlockEntityKind, create_block_entity, write_block_entity_additional},
-    entity::{entity_uuid_tag, read_entity, read_entity_tree, write_entity, write_entity_tree},
+    entity::{read_entity, read_entity_tree, uuid_tag, write_entity, write_entity_tree},
     tag::{self, field, put},
     ticks::{decode_chunk_ticks, encode_chunk_ticks},
 };
@@ -369,6 +369,7 @@ fn saved_ticks_with_unknown_ids_are_skipped() {
 fn entity_row(kind: EntityKind, position: Vec3) -> crate::entity::EntityRow {
     let mut entity = Entity::new(kind, position);
     entity.id = 17;
+    entity.set_uuid([0x17; 16]);
     entity.delta = Vec3::new(0.1, -0.2, 0.3);
     entity.on_ground = true;
     entity.fall_distance = 4.5;
@@ -378,10 +379,16 @@ fn entity_row(kind: EntityKind, position: Vec3) -> crate::entity::EntityRow {
 
 #[test]
 fn entity_uuid_matches_the_network_layer() {
-    let uuid = entity_uuid_tag(17);
-    // UUIDUtil.CODEC 是 [most>>32, most, least>>32, least]；
-    // 0x0000_BAAB 在高 64 位的低半部分。
-    assert_eq!(uuid, Tag::IntArray(vec![0x0000_baab, 0, 0, 17]));
+    let bytes = 0x89abcdef_01234567_fedcba98_76543210_u128.to_be_bytes();
+    assert_eq!(
+        uuid_tag(&bytes),
+        Tag::IntArray(vec![
+            0x89abcdef_u32 as i32,
+            0x01234567,
+            0xfedcba98_u32 as i32,
+            0x76543210
+        ])
+    );
 }
 
 #[test]
@@ -425,15 +432,41 @@ fn three_entity_kinds_round_trip() {
         assert_eq!(rebuilt.state.fall_distance, 4.5);
         assert_eq!(rebuilt.state.remaining_fire_ticks, 12);
         let again = write_entity(&rebuilt).unwrap();
-        // 读回时 ID 由生成流程重新分配，UUID 不同；其余键一致。
-        let normalize = |tag: Tag| match tag {
-            Tag::Compound(mut values) => {
-                values.retain(|(key, _)| key != "UUID");
-                Tag::Compound(values)
-            }
-            other => other,
-        };
-        assert_eq!(normalize(tag), normalize(again));
+        assert_eq!(tag, again);
+    }
+}
+
+#[test]
+fn explicit_uuid_survives_reload_and_a_new_network_id() {
+    for kind in [
+        "minecart",
+        "item",
+        "experience_orb",
+        "tnt",
+        "falling_block",
+        "cow",
+        "oak_boat",
+    ] {
+        for uuid in [[0; 16], *b"persistent uuid!"] {
+            let source = Tag::Compound(vec![
+                ("id".into(), Tag::String(format!("minecraft:{kind}"))),
+                ("UUID".into(), uuid_tag(&uuid)),
+                (
+                    "Item".into(),
+                    Tag::Compound(vec![("id".into(), Tag::String("minecraft:stone".into()))]),
+                ),
+            ]);
+            let row = read_entity(&source, 1).unwrap().unwrap();
+            assert_eq!(row.public.uuid, uuid, "{kind}");
+            let stored = write_entity(&row).unwrap();
+            assert_eq!(field(&stored, "UUID"), Some(&uuid_tag(&uuid)), "{kind}");
+            let reloaded = read_entity(&stored, 42).unwrap().unwrap();
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            stored.write_named("", &mut before);
+            write_entity(&reloaded).unwrap().write_named("", &mut after);
+            assert_eq!(before, after, "{kind}");
+        }
     }
 }
 

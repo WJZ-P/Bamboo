@@ -868,6 +868,11 @@ impl World {
         // attached before any entity exists. With one island the handle lives
         // only in its store; later islands clone it from there.
         region.use_entity_ids(mc_bamboo_blocks::EntityIds::new());
+        if config.world_dir.is_some() {
+            region
+                .entities
+                .set_entity_seeds(crate::region::unique_seed());
+        }
         // 控制台命令反馈的广播开关来自 `server.properties`，启动时带进世界线程。
         // The console-feedback broadcast flag comes from `server.properties` at startup.
         region.broadcast_console_to_ops = config.broadcast_console_to_ops;
@@ -4303,7 +4308,9 @@ impl World {
                 }
             }
         }
-        region.remove_player(id);
+        if let Some(player) = region.remove_player(id) {
+            region.entities.release_uuid(*player.uuid.as_bytes(), id.0);
+        }
         self.apply_ticket_ops([TicketOp::PlayerMoved {
             id: u64::from(id.0 as u32),
             to: None,

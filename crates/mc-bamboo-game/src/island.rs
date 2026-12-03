@@ -112,6 +112,21 @@ pub(crate) fn relabel_dimension(region: &mut Region, dim: DimId) {
         region.chunks.loaded_count().unwrap_or(0) == 0,
         "只能改没有区块的岛的维度"
     );
+    if region.dim != dim {
+        for player in region.players.values() {
+            region
+                .entities
+                .release_uuid(*player.uuid.as_bytes(), player.id.0);
+        }
+    }
+    region.entities.set_dimension(dim);
+    if region.dim != dim {
+        for player in region.players.values() {
+            region
+                .entities
+                .claim_uuid(*player.uuid.as_bytes(), player.id.0);
+        }
+    }
     region.dim = dim;
     region.facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
     // 区块表和 POI 表按这个维度的世界高度和天空光重建（空岛，没有内容要搬）。

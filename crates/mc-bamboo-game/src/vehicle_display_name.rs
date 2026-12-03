@@ -1,6 +1,6 @@
 use mc_bamboo_blocks::{
     archive,
-    entity::{EntityPublic, EntityUid, KindPublic},
+    entity::{EntityPublic, KindPublic},
 };
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::text::Component;
@@ -21,9 +21,9 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
             "entity.minecraft.falling_block_type",
             [mc_bamboo_protocol::text::TranslateArg::from(block)],
         );
-        return Some(styled(
+        return Some(styled_with_uuid(
             scoreboard,
-            public.uid,
+            uuid::Uuid::from_bytes(public.uuid),
             "minecraft:falling_block",
             name,
         ));
@@ -39,7 +39,12 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
             Some(ComponentValue::ItemName(name)) if !stack.is_empty() => name.clone(),
             _ => Component::text(""),
         };
-        return Some(styled(scoreboard, public.uid, "minecraft:item", name));
+        return Some(styled_with_uuid(
+            scoreboard,
+            uuid::Uuid::from_bytes(public.uuid),
+            "minecraft:item",
+            name,
+        ));
     }
     let name = match &public.kind {
         KindPublic::Boat(boat) => boat.custom_name.as_ref(),
@@ -100,23 +105,6 @@ fn without_click_actions(mut component: Tag) -> Tag {
 /// `Entity.getDisplayName` 的队伍样式、悬停信息和 UUID 插入文本。
 ///
 /// Team formatting, hover tooltip and UUID insertion from `Entity.getDisplayName`.
-pub(crate) fn styled(
-    scoreboard: &Scoreboard,
-    uid: EntityUid,
-    entity_type: &str,
-    name: Component,
-) -> Component {
-    styled_with_uuid(
-        scoreboard,
-        uuid::Uuid::from_u128(archive::entity_uuid(uid)),
-        entity_type,
-        name,
-    )
-}
-
-/// [`styled`]，UUID 由调用方给。
-///
-/// [`styled`] with the UUID supplied by the caller.
 pub(crate) fn styled_with_uuid(
     scoreboard: &Scoreboard,
     uuid: uuid::Uuid,

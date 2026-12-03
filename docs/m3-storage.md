@@ -778,8 +778,7 @@ convert <输入目录> <输出目录> --from anvil|linear --to anvil|linear
   实体文件里不认识的 `id` 和根键原样保留。空实体区块不写文件（`IOWorker.STORE_EMPTY`）。
 - 物品条目按 `player-data` 的约定不做 D9（`ItemStack.CODEC` 是 MapCodec，多余的键忽略）；
   已建模的三种实体里官方有而 Bamboo 不建模的键，这次也不保留，读回按官方默认值补齐。
-  **这是一条已知限制**：实体还没有持久 UUID 和随身携带的未建模 NBT，做生物之前要补；
-  现在 `UUID` 由实体 ID 确定性派生（和网络层同一个推导），读回时 uid 由生成流程重分配。
+  实体把持久 UUID 写入四项整数数组，读档时保留原值。读回时生成流程单独分配网络实体编号。
 - 官方不存的 Bamboo 状态一律不写、也不加私有键：火把抖动表（S9）、容器开合人数和
   `recheck_at` / `dead`、潜影盒开盖动画、`HopperEntity.tickedGameTime`、
   `PistonMoving.lastTicked`、各种配方/方块状态缓存、实体的随机源 / `tickCount` /

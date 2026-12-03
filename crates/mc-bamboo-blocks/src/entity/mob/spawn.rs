@@ -289,6 +289,11 @@ pub struct SummonTree {
 }
 
 impl SummonTree {
+    /// 根实体的 UUID，丢弃的空物品同样有身份。 / Root UUID, including discarded empty items.
+    pub fn root_uuid(&self) -> [u8; 16] {
+        self.members[0].0.uuid
+    }
+
     /// 用各展示实体读档时的位置求值；解析后的文字随首次同步一起发出。
     /// Resolve at each display's load position before its initial tracker snapshot.
     pub fn resolve_displays(&mut self, mut resolve: impl FnMut(&mut crate::entity::EntityRow)) {
@@ -304,14 +309,24 @@ impl SummonTree {
 
     /// 按根优先的顺序把整棵树加入世界。
     /// Insert the tree into the world in root-first order.
-    pub fn add_to_world(self, world: &mut World) -> EntityUid {
-        for (entity, fresh) in self.members {
+    pub fn add_to_world(self, world: &mut World) -> Result<EntityUid, SummonError> {
+        let members = self
+            .members
+            .iter()
+            .filter(|(_, fresh)| *fresh)
+            .map(|(e, _)| (e.uuid, (!e.removed).then_some(e.id)))
+            .collect();
+        if !world.level().entities_table().claim_tree(members) {
+            return Err(SummonError::DuplicateUuid);
+        }
+        for (mut entity, fresh) in self.members {
             if fresh && !entity.removed {
+                entity.uuid_reserved = true;
                 world.add_prepared_entity(entity);
             }
         }
         world.finish_jockeys(self.root);
-        self.root
+        Ok(self.root)
     }
 }
 
@@ -373,8 +388,7 @@ pub fn prepare_summon(
         {
             finalize_spawn(world, kind, &mut entity, SpawnReason::Command);
         }
-        let fresh = crate::archive::entity::persistent_uuid_mut(&mut entity.kind)
-            .is_none_or(|uuid| identities.insert(*uuid));
+        let fresh = identities.insert(entity.uuid);
         if let Some(parent) = parent {
             let (vehicle, present) = &mut built[parent];
             if fresh
@@ -567,7 +581,7 @@ fn spawn_egg_with(
     // `TypedEntityData.loadInto`: save, merge `ENTITY_DATA`, load. `Health` is
     // clamped to the post-`finalizeSpawn` maximum (random for equines).
     if let Some(data) = entity_data {
-        let uuid = entity.kind.mob().map(|mob| mob.uuid);
+        let uuid = entity.uuid;
         let mut entries = match nbt::write_mob(&entity.clone().split()) {
             Ok(Tag::Compound(entries)) => entries,
             _ => Vec::new(),
@@ -580,9 +594,7 @@ fn spawn_egg_with(
             }
         }
         let _ = nbt::load_into(&mut entity, &Tag::Compound(entries));
-        if let Some(uuid) = uuid {
-            entity.with_mob(|_, mob| mob.uuid = uuid);
-        }
+        entity.set_uuid(uuid);
     }
     // 手里的刷怪蛋也带着缺省的 `entity_data`（只有 `id`），官方同样走一遍 `loadInto`，
     // `setHealth` 把血量夹到 `finalizeSpawn` 之后的最大血量。两条路径都要夹。

@@ -1179,6 +1179,19 @@ pub trait EntityCtx {
         self.blocks().player_by_uid(uid)
     }
 
+    /// 按持久身份解析本岛可见实体。 / Resolve a visible island entity by UUID.
+    fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid>;
+
+    /// 从本岛玩家或实体读取持久身份。 / Read the UUID of a local player or entity.
+    fn uuid_of(&self, uid: EntityUid) -> Option<[u8; 16]> {
+        if uid < super::FIRST_ENTITY_ID {
+            return self.player(uid)?.uuid;
+        }
+        let mut uuid = None;
+        self.with_other(uid, &mut |other| uuid = Some(other.uuid));
+        uuid
+    }
+
     /// 这一刻参与 tick 的实体 ID，按 uid 升序。
     fn entity_uids(&self) -> Vec<EntityUid>;
     /// 范围查询，按 uid 升序访问。空间索引查出来之后要排序。
@@ -3913,6 +3926,14 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 
     fn with_other(&self, uid: EntityUid, visit: &mut dyn FnMut(&EntityPublic)) -> bool {
         self.world.level().with_entity_public(uid, visit)
+    }
+
+    fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
+        self.world
+            .level()
+            .entities_table()
+            .uid_by_uuid(uuid)
+            .filter(|uid| *uid != self.uid())
     }
 
     fn entity_uids(&self) -> Vec<EntityUid> {

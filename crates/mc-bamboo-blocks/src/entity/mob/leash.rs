@@ -116,8 +116,6 @@ pub trait Leashable {
     fn mob_mut(&mut self) -> Option<&mut Mob> {
         None
     }
-    /// 牵引者的持久身份。 / Persistent identity when holding a leash.
-    fn holder_uuid(&self, uid: EntityUid) -> [u8; 16];
 }
 
 impl Leashable for Mob {
@@ -136,9 +134,6 @@ impl Leashable for Mob {
     fn mob_mut(&mut self) -> Option<&mut Mob> {
         Some(self)
     }
-    fn holder_uuid(&self, _: EntityUid) -> [u8; 16] {
-        self.uuid
-    }
 }
 
 impl Leashable for crate::entity::boat::Boat {
@@ -150,10 +145,6 @@ impl Leashable for crate::entity::boat::Boat {
     }
     fn events(&mut self) -> &mut Vec<MobEvent> {
         &mut self.events
-    }
-    fn holder_uuid(&self, uid: EntityUid) -> [u8; 16] {
-        self.saved_uuid
-            .unwrap_or_else(|| crate::archive::entity_uuid(uid).to_be_bytes())
     }
 }
 

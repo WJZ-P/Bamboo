@@ -838,6 +838,9 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
     if !(rotation[0].is_finite() && rotation[1].is_finite()) {
         return Err(Error::new("Entity has invalid rotation"));
     }
+    if let Some(uuid) = uuid_field(tag, "UUID") {
+        entity.set_uuid(uuid);
+    }
     let loaded = entity.with_mob(|me, mob| {
         me.delta = Vec3::new(clip(motion[0]), clip(motion[1]), clip(motion[2]));
         // `Entity.load` 的 `reapplyPosition()` 走 `Shulker.setPos`：读进来就钉到方块中心
@@ -870,9 +873,6 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         mob.invulnerable = tag::bool_or(tag, "Invulnerable", false);
         mob.invulnerable_time = tag::int_or(tag, "invulnerable_time", 0);
         mob.portal_cooldown = tag::int_or(tag, "PortalCooldown", 0);
-        if let Some(uuid) = uuid_field(tag, "UUID") {
-            mob.uuid = uuid;
-        }
         mob.custom_name = tag::field(tag, "CustomName").map(normalize_component);
         mob.custom_name_visible = tag::bool_or(tag, "CustomNameVisible", false);
         mob.silent = tag::bool_or(tag, "Silent", false);

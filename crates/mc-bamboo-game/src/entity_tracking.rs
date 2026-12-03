@@ -510,10 +510,7 @@ impl TrackedEntity {
     ) {
         out.put(&AddEntity {
             entity_id: snapshot.id,
-            uuid: snapshot
-                .data
-                .stable_uuid()
-                .map_or_else(|| entity_uuid(snapshot.id), Uuid::from_bytes),
+            uuid: Uuid::from_bytes(*snapshot.uuid),
             entity_type: snapshot.entity_type,
             position: snapshot.data.add_entity_position().unwrap_or(self.base),
             movement: self.pairing_movement,
@@ -1069,6 +1066,7 @@ impl TrackedEntity {
 /// data. The oracle feeds the same snapshot to [`TrackedEntity::step`].
 #[derive(Debug, Clone)]
 pub struct Snapshot<'a> {
+    uuid: &'a [u8; 16],
     id: i32,
     entity_type: i32,
     position: Vec3,
@@ -1245,6 +1243,7 @@ impl<'a> Snapshot<'a> {
     pub fn of(public: &'a EntityPublic) -> Self {
         Self {
             id: public.uid,
+            uuid: &public.uuid,
             entity_type: public.kind.entity_type(),
             position: public.position,
             delta: public.delta,
@@ -1414,33 +1413,6 @@ impl<'a> KindData<'a> {
                 | Self::ShulkerBullet(_)
                 | Self::FireworkRocket(_)
         )
-    }
-
-    /// 生物自己的 UUID；其它三类按网络 ID 派生。
-    fn stable_uuid(&self) -> Option<[u8; 16]> {
-        match self {
-            Self::Mob(mob) => Some(mob.uuid),
-            Self::Boat(boat) => boat.saved_uuid,
-            Self::Arrow(arrow) => Some(arrow.uuid),
-            Self::LlamaSpit(spit) => Some(spit.uuid),
-            Self::Egg(egg) => Some(egg.uuid),
-            Self::SplashPotion(potion) => Some(potion.uuid),
-            Self::AreaEffectCloud(cloud) => Some(cloud.uuid),
-            Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => Some(fireball.uuid),
-            Self::WindCharge(charge) => Some(charge.uuid),
-            Self::WitherSkull(skull) => Some(skull.uuid),
-            Self::DragonFireball(fireball) => Some(fireball.uuid),
-            Self::ShulkerBullet(bullet) => Some(bullet.uuid),
-            Self::FireworkRocket(firework) => Some(firework.uuid),
-            Self::FishingHook(hook) => Some(hook.uuid),
-            Self::EyeOfEnder(eye) => Some(eye.uuid),
-            Self::EndCrystal(crystal) => Some(crystal.uuid),
-            Self::Painting(painting) => Some(painting.uuid),
-            Self::ItemFrame(frame) => Some(frame.uuid),
-            Self::Decor(data) => Some(data.base.uuid),
-            Self::Cushion(cushion) => Some(cushion.base.uuid),
-            _ => None,
-        }
     }
 
     /// `getXRot()`。只有生物有俯仰角。
@@ -4252,12 +4224,6 @@ fn frame_from_body(body: &[u8]) -> Vec<u8> {
     frames.extend_from_slice(&header.0[..header.1]);
     frames.extend_from_slice(body);
     frames
-}
-
-/// 官方实体的 UUID 是随机的；这里由实体 ID 推出来，同一个实体每次重启都一样，
-/// 测试才比得了。客户端只要求它唯一。存档里的 `UUID` 用同一份推导。
-fn entity_uuid(id: i32) -> Uuid {
-    Uuid::from_u128(mc_bamboo_blocks::archive::entity_uuid(id))
 }
 
 /// 每 tick 调用一次。对应 `ServerEntity.sendChanges`：核心逻辑全在

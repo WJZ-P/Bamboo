@@ -3679,7 +3679,7 @@ pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> 
             });
             team
         }),
-        _ => view.entity_team(&crate::archive::entity_uuid(other.uid).to_be_bytes()),
+        _ => view.entity_team(&other.uuid),
     }
 }
 
@@ -3814,7 +3814,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.mob_type == super::MobType::Warden {
         let mut pushed: Vec<_> = others.iter().map(|(uid, pos)| (*uid, *pos)).collect();
         pushed.extend_from_slice(&pushed_players);
-        super::warden_ai::do_push(me, mob, &pushed);
+        super::warden_ai::do_push(me, mob, &pushed, ctx);
     }
     // `Entity.push(Entity)` 只有 `!entity.isVehicle()` 才推得动自己这一半；载具和它的
     // 乘客共享 root vehicle，整对被 `isPassengerOfSameVehicle` 跳过，所以这里也不推。

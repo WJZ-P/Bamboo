@@ -1121,9 +1121,7 @@ pub(super) fn push_and_pickup(me: &mut Entity, world: &mut World) {
     let bounds = me
         .bounding_box()
         .inflate(f64::from(0.2_f32), 0.0, f64::from(0.2_f32));
-    let team = world
-        .level()
-        .entity_team(&crate::archive::entity_uuid(me.id).to_be_bytes());
+    let team = world.level().entity_team(&me.uuid);
     let mut candidates = Vec::new();
     world
         .level()
@@ -1172,10 +1170,7 @@ fn collide_with_entity(
     };
     let other_cart = matches!(other.kind, EntityKind::Minecart(_));
     if fast {
-        let uuid = other.kind.mob().map_or_else(
-            || crate::archive::entity_uuid(other.id).to_be_bytes(),
-            |mob| mob.uuid,
-        );
+        let uuid = other.uuid;
         if !can_push_teams(team, world.level().entity_team(&uuid), world) {
             return false;
         }

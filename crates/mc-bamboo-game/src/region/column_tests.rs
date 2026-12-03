@@ -2274,6 +2274,7 @@ fn loaded_raiders_rejoin_their_raid() {
     let packed = InlineCodec
         .encode(CHUNK, boxes.get(&CHUNK).expect("盒子存在"))
         .expect("编码成功");
+    drop(boxes);
     let decoded = InlineCodec.decode(CHUNK, &packed).expect("解码成功");
     region
         .insert_column(CHUNK, decoded.column)

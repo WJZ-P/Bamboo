@@ -603,13 +603,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // UUID derived from its entity id) against the other's collision rule. Boarding and
     // pushing share that list, so both pass this gate first.
     let view = ctx.blocks();
-    let teams = super::mob::living::PushTeams::of_team(view, || {
-        view.entity_team(
-            &boat
-                .saved_uuid
-                .unwrap_or_else(|| crate::archive::entity_uuid(me.id).to_be_bytes()),
-        )
-    });
+    let teams = super::mob::living::PushTeams::of_team(view, || view.entity_team(&me.uuid));
     ctx.for_each_other_in(push_box, &mut |public| {
         let pushable = match &public.kind {
             KindPublic::Boat(_) | KindPublic::Minecart(_) => true,

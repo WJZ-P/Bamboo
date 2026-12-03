@@ -181,8 +181,20 @@ fn update_intervals_come_from_the_entity_type() {
 
 #[test]
 fn entity_uuids_are_unique() {
-    assert_ne!(entity_uuid(1), entity_uuid(2));
-    assert_eq!(entity_uuid(1), entity_uuid(1));
+    let mut store = mc_bamboo_blocks::EntityStore::new();
+    store.set_entity_seeds(0);
+    let mut add = || {
+        let entity = mc_bamboo_blocks::entity::Entity::experience_orb(Vec3::default(), 1);
+        let uid = store.spawn(entity);
+        let row = store.public_at(uid).unwrap();
+        *Snapshot::of(row).uuid
+    };
+    let first = add();
+    assert_eq!(
+        first,
+        0x42ac53f1_1841_413f_8b0d_96f82f7815fa_u128.to_be_bytes()
+    );
+    assert_ne!(add(), first);
 }
 
 #[derive(Default)]
@@ -258,6 +270,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
     };
     EntityRow {
         public: EntityPublic {
+            uuid: [0; 16],
             uid: 0,
             kind,
             position: pos,
@@ -1436,7 +1449,7 @@ fn hanging_entities_sync_add_packet_and_metadata_deltas() {
     let p_pairing = p_tracked.pairing_packets(&p_snap);
     let expected_add = mc_bamboo_protocol::frame::packet_body(&AddEntity {
         entity_id: 77,
-        uuid: Uuid::from_bytes(p_snap.data.stable_uuid().expect("painting uuid")),
+        uuid: Uuid::from_bytes(*p_snap.uuid),
         entity_type: mc_bamboo_data::registries::entity_type::PAINTING,
         position: pos.corner(),
         movement: Vec3::default(),

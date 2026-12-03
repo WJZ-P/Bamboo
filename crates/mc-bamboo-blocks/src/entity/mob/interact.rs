@@ -416,7 +416,7 @@ pub fn leash_interact(
         && alive
         && mob.mob().is_none_or(|m| !m.is_baby())
     {
-        let own_uuid = mob.holder_uuid(me.id);
+        let own_uuid = me.uuid;
         let transfers = leashed_to_player_in_area(world, me.position, req.player_uid);
         let mut tied = false;
         for uid in transfers {

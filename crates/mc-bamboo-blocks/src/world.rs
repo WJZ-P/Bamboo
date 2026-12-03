@@ -4493,6 +4493,7 @@ impl<'a> World<'a> {
         let section = crate::game_event::dispatch::entity_listener_section(&entity);
         let uid = self.level.add_prepared_entity(entity);
         if let Some((chunk, y)) = section
+            && self.level.entities_table().spawn_was_accepted(uid)
             && let Some(table) = self.level.game_event_listeners_mut()
         {
             table.sync_entity(uid, chunk, y);

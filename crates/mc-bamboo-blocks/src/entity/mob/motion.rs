@@ -1341,6 +1341,10 @@ mod tests {
             None
         }
 
+        fn uid_by_uuid(&self, _: &[u8; 16]) -> Option<crate::entity::EntityUid> {
+            None
+        }
+
         fn entity_uids(&self) -> Vec<crate::entity::EntityUid> {
             Vec::new()
         }

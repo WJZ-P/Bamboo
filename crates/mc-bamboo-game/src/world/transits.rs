@@ -974,7 +974,7 @@ impl World {
                 } else {
                     let root = departure.rows.first().map(|row| row.public.uid);
                     for row in departure.rows {
-                        region.entities.insert_row_preserving(row);
+                        region.entities.admit_row(row);
                     }
                     if let Some(root) = root {
                         crate::end_gateway::teleport_riding_tree(region, root, pos);
@@ -1025,7 +1025,7 @@ impl World {
             "a departed entity waited too long and goes back"
         );
         for row in departure.rows {
-            island.region.entities.insert_row_preserving(row);
+            island.region.entities.admit_row(row);
         }
         for (id, vehicle) in departure.players {
             crate::riding::reattach_passenger(&mut island.region, id, vehicle);

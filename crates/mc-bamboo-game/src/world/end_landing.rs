@@ -270,7 +270,7 @@ pub(crate) fn arrive_entities_keeping_motion(
 ) {
     let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
     for row in rows {
-        region.entities.insert_row_preserving(row);
+        region.entities.admit_row(row);
     }
     for (index, uid) in uids.into_iter().enumerate() {
         region.entities.with_mut(uid, |entity| {

@@ -1146,6 +1146,7 @@ impl Region {
         } else {
             player.spawn_pending = Some(crate::spawn_landing::PendingLanding::join());
         }
+        self.entities.claim_uuid(*player.uuid.as_bytes(), id.0);
         self.insert_player(player);
     }
 

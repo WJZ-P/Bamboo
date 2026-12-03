@@ -454,17 +454,16 @@ fn furnish_entities(side: &mut Side) {
             f64::from(center.z * 16) + 8.5,
         );
         let region = region_at(&mut side.scene.server.world, *center);
-        let uid = region.entities.spawn(Entity::cow(pos));
+        let mut cow = Entity::cow(pos);
         if group == 1 {
             let mut uuid = [0u8; 16];
             uuid[3] = 1;
             uuid[7] = 2;
             uuid[11] = 3;
             uuid[15] = 4;
-            region.entities.with_mut(uid, |entity| {
-                entity.with_mob(|_, mob| mob.uuid = uuid);
-            });
+            cow.set_uuid(uuid);
         }
+        region.entities.spawn(cow);
     }
 }
 

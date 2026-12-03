@@ -1040,19 +1040,7 @@ pub(crate) fn resolve_owner(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<Entit
             player = Some(view.uid);
         }
     });
-    player.or_else(|| {
-        ctx.entity_uids().into_iter().find(|&uid| {
-            ctx.other(uid).is_some_and(|entity| match &entity.kind {
-                KindPublic::Mob(mob) => mob.uuid == uuid,
-                KindPublic::Boat(boat) => {
-                    boat.saved_uuid
-                        .unwrap_or_else(|| crate::archive::entity_uuid(uid).to_be_bytes())
-                        == uuid
-                }
-                _ => false,
-            })
-        })
-    })
+    player.or_else(|| ctx.uid_by_uuid(&uuid))
 }
 
 pub(crate) fn player_box(player: &PlayerView) -> Aabb {

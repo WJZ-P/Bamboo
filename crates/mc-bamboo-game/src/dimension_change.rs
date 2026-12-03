@@ -437,7 +437,7 @@ pub(crate) fn send_entity(
     }
     let rows: Vec<EntityRow> = tree
         .into_iter()
-        .filter_map(|uid| region.entities.take_row(uid))
+        .filter_map(|uid| region.entities.take_row_leaving_dimension(uid))
         .collect();
     if rows.is_empty() {
         return false;
@@ -469,7 +469,7 @@ pub(crate) fn arrive_entities(
 ) {
     let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
     for row in rows {
-        region.entities.insert_row_preserving(row);
+        region.entities.admit_row(row);
     }
     #[cfg(test)]
     if broken(TransitBreak::EntityKeepsPosition) {
@@ -508,7 +508,7 @@ pub(crate) fn arrive_entities_through_portal(
 ) {
     let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
     for row in rows {
-        region.entities.insert_row_preserving(row);
+        region.entities.admit_row(row);
     }
     for (index, uid) in uids.into_iter().enumerate() {
         region.entities.with_mut(uid, |entity| {
