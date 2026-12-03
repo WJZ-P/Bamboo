@@ -597,6 +597,10 @@ fn read_snbt(reader: &mut StringReader) -> Result<mc_bamboo_nbt::Tag, ParseError
     let start = reader.cursor();
     let (tag, used) = mc_bamboo_nbt::parse_snbt_argument(&reader.remaining()).map_err(|error| {
         let error_kind = match error.message.as_str() {
+            "expected '}'" if error.position < reader.remaining_length() => {
+                ParseError::text("argument.literal.incorrect", ",")
+            }
+            "expected a compound key" => ParseError::text("argument.literal.incorrect", "\""),
             "expected an unquoted string" => {
                 ParseError::new("snbt.parser.expected_unquoted_string")
             }

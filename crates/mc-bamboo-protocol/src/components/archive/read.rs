@@ -87,7 +87,7 @@ pub fn enum_id(names: &[&str], tag: &Tag) -> Result<i32> {
         .iter()
         .position(|entry| *entry == name)
         .map(|index| index as i32)
-        .ok_or_else(|| Error::new(format!("{name} is not a known enum name")))
+        .ok_or_else(|| Error::new(format!("Unknown element name:{name}")))
 }
 
 /// 官方 `Codec.BYTE`。
@@ -163,7 +163,7 @@ pub fn list(tag: &Tag) -> Result<Vec<Tag>> {
         Tag::ByteArray(values) => Ok(values.iter().map(|value| Tag::Byte(*value)).collect()),
         Tag::IntArray(values) => Ok(values.iter().map(|value| Tag::Int(*value)).collect()),
         Tag::LongArray(values) => Ok(values.iter().map(|value| Tag::Long(*value)).collect()),
-        _ => Err(Error::new("expected a list")),
+        _ => Err(Error::new(format!("Not a list: {}", tag.to_snbt()))),
     }
 }
 

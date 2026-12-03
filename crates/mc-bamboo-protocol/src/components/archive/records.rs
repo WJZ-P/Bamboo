@@ -122,7 +122,7 @@ fn sparse_id(ids: &[i32], labels: &[&str], tag: &Tag) -> Result<i32> {
         .iter()
         .position(|entry| *entry == name)
         .and_then(|index| ids.get(index).copied())
-        .ok_or_else(|| Error::new(format!("{name} is not a known enum name")))
+        .ok_or_else(|| Error::new(format!("Unknown element name:{name}")))
 }
 
 fn empty_list() -> Dyn {
@@ -214,10 +214,24 @@ fn list_tag(tag: &Tag) -> Result<Tag> {
 }
 
 fn custom_entries(tag: &Tag) -> Result<Vec<(String, Tag)>> {
-    if let Tag::String(text) = tag {
-        return parse_snbt_compound(text).map_err(|error| Error::new(error.to_string()));
+    match tag {
+        Tag::Compound(entries) => Ok(entries.clone()),
+        other => {
+            let secondary = if let Tag::String(text) = other {
+                match mc_bamboo_nbt::parse_snbt(text) {
+                    Ok(Tag::Compound(entries)) => return Ok(entries),
+                    Ok(value) => format!("Expected compound tag, got {}", value.to_snbt()),
+                    Err(error) => error.to_string(),
+                }
+            } else {
+                "Not a string".to_owned()
+            };
+            Err(Error::new(format!(
+                "Failed to parse either. First: Not a compound tag: {}; Second: {secondary}",
+                other.to_snbt()
+            )))
+        }
     }
-    Ok(read::compound(tag)?.to_vec())
 }
 
 pub(super) fn encode_use_effects(can_sprint: bool, interact: bool, speed: f32) -> Result<Dyn> {
@@ -1916,17 +1930,69 @@ fn decode_lore(tag: &Tag, _depth: u32) -> Result<Vec<Component>> {
 }
 
 fn decode_enchantments(tag: &Tag) -> Result<Vec<(i32, i32)>> {
+    let Tag::Compound(entries) = tag else {
+        return Err(Error::new(format!("Not a map: {}", tag.to_snbt())));
+    };
     let mut out = Vec::new();
-    for (key, value) in read::compound(tag)? {
-        let id = read::registry_id(Registry::ENCHANTMENT, &Tag::String(key.clone()))?;
-        let level = write::range_i32(read::int(value)?, 1, 255)?;
-        if let Some((_, existing)) = out.iter_mut().find(|(kind, _)| *kind == id) {
-            *existing = level;
-        } else {
-            out.push((id, level));
+    let mut failures = Vec::new();
+    for (index, (key, value)) in entries.iter().enumerate() {
+        let id = read::identifier(&Tag::String(key.clone())).and_then(|name| {
+            read::name_id(Registry::ENCHANTMENT, &name).ok_or_else(|| {
+                Error::new(format!(
+                    "Failed to get element {name} from registry minecraft:enchantment"
+                ))
+            })
+        });
+        let level = read::int(value).and_then(|level| {
+            if (1..=255).contains(&level) {
+                Ok(level)
+            } else {
+                Err(Error::new(format!(
+                    "Value {level} outside of range [1:255]"
+                )))
+            }
+        });
+        match (id, level) {
+            (Ok(id), Ok(level)) => {
+                if let Some((_, existing)) = out.iter_mut().find(|(kind, _)| *kind == id) {
+                    *existing = level;
+                } else {
+                    out.push((id, level));
+                }
+            }
+            (id, level) => {
+                let messages = level
+                    .err()
+                    .into_iter()
+                    .chain(id.err())
+                    .map(|error| error.message)
+                    .collect::<Vec<_>>();
+                failures.push((index, messages.join("; ")));
+            }
         }
     }
-    Ok(out)
+    if failures.is_empty() {
+        return Ok(out);
+    }
+    // MapCodec 逆序累加错误，missed input 只含没有解开的项。
+    // MapCodec prepends errors and retains only undecodable entries in missed input.
+    let keys: Vec<_> = entries.iter().map(|(key, _)| key.clone()).collect();
+    let mut errors = Vec::new();
+    let mut missed = Vec::new();
+    for index in crate::components::java_hash::iteration_order(&keys)
+        .into_iter()
+        .rev()
+    {
+        if let Ok(i) = failures.binary_search_by_key(&index, |(n, _)| *n) {
+            errors.push(failures[i].1.as_str());
+            missed.push(entries[index].clone());
+        }
+    }
+    Err(Error::new(format!(
+        "{} missed input: {}",
+        errors.join("; "),
+        Tag::Compound(missed).to_snbt()
+    )))
 }
 
 fn decode_adventure(tag: &Tag, depth: u32) -> Result<Vec<BlockPredicate>> {
