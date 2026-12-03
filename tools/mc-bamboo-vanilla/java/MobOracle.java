@@ -26389,6 +26389,11 @@ public final class MobOracle {
         // 实体事件和 `sendToTrackingPlayers` 的包：这里只比装备和实体事件两种。
         Bytes mobSink = new Bytes(official.registries);
         level.mobPackets = mobSink::add;
+        // 生物捡起掉落物时的 `take_item_entity`：每刻记 [掉落物, 捡的生物, 个数]。
+        // `take_item_entity` when a mob picks up an item: [item, taker, count] per tick.
+        StringBuilder takesJson = new StringBuilder("[[");
+        java.util.List<int[]> takeList = new java.util.ArrayList<>();
+        level.takes = take -> takeList.add(new int[] {take.getItemId(), take.getPlayerId(), take.getAmount()});
         // 盾牌 / 图腾场景：玩家自己的实体事件（35 图腾、47 / 48 用坏）也发给他自己。
         // Shield / totem scenes: the player's own entity events (35 totem, 47 / 48 break)
         // reach the player too.
@@ -27097,6 +27102,14 @@ public final class MobOracle {
             }
             level.tracked.removeIf(Entity::isRemoved);
             appendMobEvents(mobEvents, mobSink.takeRaw());
+            takesJson.append("],[");
+            for (int i = 0; i < takeList.size(); i++) {
+                int[] take = takeList.get(i);
+                if (i > 0) takesJson.append(',');
+                takesJson.append('[').append(take[0]).append(',').append(take[1]).append(',')
+                        .append(take[2]).append(']');
+            }
+            takeList.clear();
             levelEventsJson.append("],[");
             for (int i = 0; i < worldEvents.size(); i++) {
                 int[] event = worldEvents.get(i);
@@ -27310,6 +27323,7 @@ public final class MobOracle {
             line.append(",\"cubeSplits\":").append(splits).append(']');
         }
         line.append(",\"mobEventPackets\":").append(mobEvents).append("]]");
+        line.append(",\"takes\":").append(takesJson).append("]]");
         line.append(",\"sleepResult\":").append(jsonString(sleepResult));
         line.append(",\"levelEvents\":").append(levelEventsJson).append("]]");
         line.append(",\"spawns\":");
@@ -31424,6 +31438,10 @@ public final class MobOracle {
             if (level.mobPackets != null && entity instanceof Mob) {
                 level.mobPackets.accept(packet);
             }
+            if (level.takes != null
+                    && packet instanceof net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket take) {
+                level.takes.accept(take);
+            }
         }
     }
 
@@ -32829,6 +32847,8 @@ public final class MobOracle {
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> packets;
         /** 僵尸场景：只收生物自己发出的实体事件和 `sendToTrackingPlayers` 包。 */
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> mobPackets;
+        /** 僵尸场景：生物捡东西时 `LivingEntity.take` 发给跟踪掉落物的人的 `take_item_entity`。 */
+        java.util.function.Consumer<net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket> takes;
         /** 盾牌 / 图腾场景：玩家自己的实体事件转给他自己的连接。 */
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> playerEvents;
 

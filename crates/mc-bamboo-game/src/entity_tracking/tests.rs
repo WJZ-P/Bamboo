@@ -208,6 +208,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             KindState::Item(ItemState {
                 bob_offs: 0.0,
                 roll_velocity: false,
+                thrower: None,
             }),
         ),
         1 => (

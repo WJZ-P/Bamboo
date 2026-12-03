@@ -296,6 +296,16 @@ pub(crate) fn record_block_event(
                 serde_json::json!({"block": block, "item": item_stack_json(stack)}),
             )
         }
+        AdvancementEvent::ThrownItemPickedUpByEntity {
+            stack,
+            entity: (uid, kind),
+        } => (
+            "minecraft:thrown_item_picked_up_by_entity",
+            serde_json::json!({
+                "item": item_stack_json(stack),
+                "entity": descriptor_of(region, *uid, *kind),
+            }),
+        ),
     };
     record(region, id, trigger, payload);
 }

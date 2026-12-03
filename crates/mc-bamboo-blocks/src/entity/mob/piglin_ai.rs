@@ -2578,6 +2578,7 @@ fn throw_command(me: &Entity, mob: &Mob, stack: ItemStack, aim: Vec3) -> Command
         .normalize()
         .multiply(speed, speed, speed);
     Command::AllayThrow {
+        thrower: mob.uuid,
         stack,
         position: origin,
         delta,
@@ -2603,6 +2604,7 @@ fn throw_barter_items(
     let eye_y = me.position.y + f64::from(mob.eye_height);
     ctx.emit(
         Command::PiglinBarter {
+            thrower: mob.uuid,
             request,
             position: me.position,
             eye_y,
@@ -2622,6 +2624,7 @@ pub(crate) fn apply_barter(
     position: Vec3,
     eye_y: f64,
     target: Vec3,
+    thrower: [u8; 16],
 ) {
     let stacks = world.entity_loot_drops(request);
     let aim = target.add(Vec3::new(0.0, 1.0, 0.0));
@@ -2635,7 +2638,7 @@ pub(crate) fn apply_barter(
             .subtract(position)
             .normalize()
             .multiply(speed, speed, speed);
-        world.spawn_entity(Entity::ground_item_with_delta(origin, stack, delta));
+        world.spawn_entity(Entity::thrown_item(origin, stack, delta, thrower));
     }
 }
 

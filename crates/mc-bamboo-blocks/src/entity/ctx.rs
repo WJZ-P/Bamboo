@@ -2090,6 +2090,7 @@ pub enum Command {
     /// The level side of `Fox.pickUpItem`: drop the extra, spit the old item
     /// and discard the picked entity.
     FoxPickUpItem {
+        thrower: [u8; 16],
         item: EntityUid,
         spit: Option<ItemStack>,
         spit_at: mc_bamboo_core::Vec3,
@@ -2343,6 +2344,7 @@ pub enum Command {
     /// A piglin barter: rolls `gameplay/piglin_bartering` when it lands and throws the
     /// stacks toward above `target`.
     PiglinBarter {
+        thrower: [u8; 16],
         request: super::mob::EntityLootRequest,
         position: Vec3,
         eye_y: f64,
@@ -2350,6 +2352,7 @@ pub enum Command {
     },
     /// `AllayAi.throwItem`：从眼睛下方 0.2 格朝目标上方扔出一个掉落物。
     AllayThrow {
+        thrower: [u8; 16],
         stack: ItemStack,
         position: Vec3,
         delta: Vec3,
@@ -2467,6 +2470,7 @@ pub enum Command {
     /// `setDefaultPickUpDelay` (nobody can pick it up for 10 ticks). The thrower computes
     /// `position` / `delta`.
     ThrowItem {
+        thrower: [u8; 16],
         stack: ItemStack,
         position: Vec3,
         delta: Vec3,
@@ -2477,6 +2481,7 @@ pub enum Command {
     /// `GiveGiftToHero.throwGift`: roll the gift loot table when this lands and
     /// `BehaviorUtils.throwItem` each stack at the hero.
     VillagerGift {
+        thrower: [u8; 16],
         request: super::mob::EntityLootRequest,
         position: Vec3,
         eye_y: f64,
@@ -2502,6 +2507,7 @@ pub enum Command {
     /// already put `taken` in `slot`; the commit runs `take` and shrinks the ground stack,
     /// giving back from the slot whatever the ground no longer covers.
     MobPickUpItem {
+        kind: super::mob::MobType,
         item: EntityUid,
         slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
         taken: ItemStack,
@@ -2513,6 +2519,7 @@ pub enum Command {
     /// tick already added `taken` to the inventory; the commit discards or shrinks
     /// the ground item and takes back whatever the item no longer covers.
     VillagerPickUpItem {
+        kind: super::mob::MobType,
         item: EntityUid,
         taken: ItemStack,
     },
@@ -3183,10 +3190,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::RabbitEatCarrots { pos } => super::mob::rabbit::eat_carrots(world, pos),
         Command::FoxPickUpItem {
+            thrower,
             item,
             spit,
             spit_at,
-        } => super::mob::fox::apply_pick_up(me, world, item, spit, spit_at),
+        } => super::mob::fox::apply_pick_up(me, world, item, spit, spit_at, thrower),
         Command::FoxClearStates { target } => {
             world.with_entity_mut(target, &mut |entity| {
                 entity.with_mob(|_, mob| mob.fox.clear_states());
@@ -3277,11 +3285,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.spawn_entity(Entity::ground_item_with_delta(me.position, stack, delta));
         }
         Command::AllayThrow {
+            thrower,
             stack,
             position,
             delta,
         } => {
-            world.spawn_entity(Entity::ground_item_with_delta(position, stack, delta));
+            world.spawn_entity(Entity::thrown_item(position, stack, delta, thrower));
         }
         Command::Advancement { player, event } => {
             world.push_effect(crate::Effect::Advancement { player, event });
@@ -3290,12 +3299,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::piglin_ai::apply_alert(world, &others, alert);
         }
         Command::PiglinBarter {
+            thrower,
             request,
             position,
             eye_y,
             target,
         } => {
-            super::mob::piglin_ai::apply_barter(world, request, position, eye_y, target);
+            super::mob::piglin_ai::apply_barter(world, request, position, eye_y, target, thrower);
         }
         Command::DropEntityLoot(request) => {
             let origin = request.origin;
@@ -3567,29 +3577,38 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::villager::apply_summoned_golem(world, *golem);
         }
         Command::ThrowItem {
+            thrower,
             stack,
             position,
             delta,
         } => {
-            world.spawn_entity(super::mob::villager::thrown_item(position, stack, delta));
+            world.spawn_entity(super::mob::villager::thrown_item(
+                position, stack, delta, thrower,
+            ));
         }
         Command::VillagerGift {
+            thrower,
             request,
             position,
             eye_y,
             target,
-        } => super::mob::villager::apply_gift(world, request, position, eye_y, target),
+        } => super::mob::villager::apply_gift(world, request, position, eye_y, target, thrower),
         Command::SetDoorOpen { pos, open } => {
             crate::behaviour::building::set_door_open(world, pos, open, me.id);
         }
         Command::PoiRelease { pos } => {
             let _ = world.poi_release(pos);
         }
-        Command::VillagerPickUpItem { item, taken } => {
-            super::mob::villager::apply_pick_up(world, item, &taken, me);
+        Command::VillagerPickUpItem { item, taken, kind } => {
+            super::mob::villager::apply_pick_up(world, item, &taken, kind, me);
         }
-        Command::MobPickUpItem { item, slot, taken } => {
-            super::mob::pickup::apply_pick_up(world, item, slot, &taken, me);
+        Command::MobPickUpItem {
+            item,
+            slot,
+            taken,
+            kind,
+        } => {
+            super::mob::pickup::apply_pick_up(world, item, slot, &taken, kind, me);
         }
         Command::VillagerCompostExtract { pos } => {
             super::mob::villager::apply_compost_extract(world, pos);

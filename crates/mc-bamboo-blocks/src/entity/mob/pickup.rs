@@ -141,7 +141,15 @@ pub(super) fn pick_up_items(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         if taken.is_empty() {
             continue;
         }
-        ctx.emit(Command::MobPickUpItem { item, slot, taken }, me);
+        ctx.emit(
+            Command::MobPickUpItem {
+                item,
+                slot,
+                taken,
+                kind: mob.mob_type,
+            },
+            me,
+        );
     }
 }
 
@@ -234,31 +242,10 @@ pub(crate) fn apply_pick_up(
     item: EntityUid,
     slot: EquipmentSlot,
     taken: &ItemStack,
+    kind: super::MobType,
     me: &mut Entity,
 ) {
-    let mut granted = 0;
-    world.with_entity_mut(item, &mut |entity| {
-        if entity.removed {
-            return;
-        }
-        let EntityKind::Item(ground) = &mut entity.kind else {
-            return;
-        };
-        granted = taken.count.min(ground.stack.count);
-        let remaining = ground.stack.count - granted;
-        if remaining <= 0 {
-            entity.discard();
-        } else {
-            ground.stack.count = remaining;
-        }
-    });
-    if granted > 0 {
-        world.push_effect(crate::Effect::TakeItemEntity {
-            item,
-            taker: me.id,
-            amount: granted,
-        });
-    }
+    let granted = take_ground(world, item, taken.count, me.id, kind);
     let excess = taken.count - granted;
     if excess <= 0 {
         return;
@@ -272,6 +259,80 @@ pub(crate) fn apply_pick_up(
             }
             mob.equipment.set(slot, held);
         }
+    });
+}
+
+/// 按落地时剩余数量结算一次拾取。只有硫磺方块怪把空堆留给掉落物自己的 tick。
+/// Commit against the remaining count. Only a sulfur cube leaves an empty item to tick.
+pub(super) fn take_ground(
+    world: &mut World,
+    item: EntityUid,
+    count: i32,
+    taker: EntityUid,
+    kind: MobType,
+) -> i32 {
+    let mut granted = 0;
+    let mut award = None;
+    world.with_entity_mut(item, &mut |entity| {
+        if let EntityKind::Item(ground) = &mut entity.kind
+            && !entity.removed
+            && !ground.stack.is_empty()
+            && count > 0
+        {
+            granted = count.min(ground.stack.count);
+            award = ground.thrower.map(|uuid| (uuid, ground.stack.clone()));
+            ground.stack.count -= granted;
+            if ground.stack.is_empty() && kind != MobType::SulfurCube {
+                entity.discard();
+            }
+        }
+    });
+    if granted > 0 {
+        if let Some((uuid, stack)) = award {
+            on_item_pickup(world, Some(uuid), stack, taker, kind);
+        }
+        world.push_effect(crate::Effect::TakeItemEntity {
+            item,
+            taker,
+            amount: granted,
+        });
+    }
+    granted
+}
+
+/// `LivingEntity.onItemPickup`：掉落物的 `getOwner()`（`thrower`）是这一层里的玩家时，
+/// 给他触发 `THROWN_ITEM_PICKED_UP_BY_ENTITY`，物品是 `stack`（调用处那一刻地上那堆），
+/// 实体是捡起的生物。玩家不多、捡东西也不频繁，逐个比 UUID 就够了。
+///
+/// `LivingEntity.onItemPickup`: when the item's `getOwner()` (`thrower`) is a player in
+/// this level, award them `THROWN_ITEM_PICKED_UP_BY_ENTITY` with `stack` (the ground
+/// stack at the call site) and the mob that picked it up. Players are few and pickups
+/// rare, so a UUID scan is enough.
+pub(crate) fn on_item_pickup(
+    world: &mut World,
+    thrower: Option<[u8; 16]>,
+    stack: ItemStack,
+    taker: EntityUid,
+    kind: MobType,
+) {
+    let Some(thrower) = thrower else {
+        return;
+    };
+    let mut player = None;
+    world.level().for_each_player(&mut |view| {
+        if player.is_none() && view.uuid == Some(thrower) {
+            player = Some(view.uid);
+        }
+    });
+    let Some(player) = player else {
+        return;
+    };
+    world.push_effect(crate::Effect::Advancement {
+        player,
+        event: crate::level::AdvancementEvent::ThrownItemPickedUpByEntity {
+            stack,
+            entity: (taker, kind.entity_type()),
+        },
     });
 }
 
@@ -357,5 +418,189 @@ mod tests {
         ] {
             assert!(uses_generic_pickup(kind), "{kind:?}");
         }
+    }
+
+    const THROWER: [u8; 16] = [5; 16];
+
+    /// 一层里站着 uid 3、UUID 是 [`THROWER`] 的玩家；一只没进世界、id 900 的 `kind`
+    /// 当捡东西的那只；地上那堆是 `count` 个 `item`。
+    fn pickup_world(
+        item: i32,
+        count: i32,
+        kind: MobType,
+    ) -> (crate::testing::TestLevel, Entity, ItemStack) {
+        let mut level = crate::testing::TestLevel::new();
+        let mut player = super::super::throttle::test_player(3, mc_bamboo_core::Vec3::default());
+        player.uuid = Some(THROWER);
+        level.players.push(player);
+        let mut me = Entity::by_mob_type(kind, mc_bamboo_core::Vec3::default());
+        me.id = 900;
+        (level, me, ItemStack::new(item, count))
+    }
+
+    fn spawn_ground(world: &mut World, stack: ItemStack, thrower: Option<[u8; 16]>) -> EntityUid {
+        let mut entity = Entity::ground_item(mc_bamboo_core::Vec3::default(), stack);
+        if let EntityKind::Item(ground) = &mut entity.kind {
+            ground.thrower = thrower;
+        }
+        world.spawn_entity(entity)
+    }
+
+    fn award(stack: ItemStack, entity: (EntityUid, i32)) -> crate::Effect {
+        crate::Effect::Advancement {
+            player: 3,
+            event: crate::level::AdvancementEvent::ThrownItemPickedUpByEntity { stack, entity },
+        }
+    }
+
+    fn take(item: EntityUid, amount: i32) -> crate::Effect {
+        crate::Effect::TakeItemEntity {
+            item,
+            taker: 900,
+            amount,
+        }
+    }
+
+    /// `Mob.pickUpItem`：扔出者是这一层的玩家时先给他进度（整堆），再发 `take`；
+    /// 没有扔出者或扔出者不在这一层时只发 `take`。
+    #[test]
+    fn a_generic_pickup_awards_the_thrower_then_takes() {
+        for (thrower, awarded) in [(Some(THROWER), true), (Some([6; 16]), false), (None, false)] {
+            let (mut level, mut me, ground) = pickup_world(items::IRON_SWORD, 1, MobType::Zombie);
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let item = spawn_ground(&mut world, ground.clone(), thrower);
+            apply_pick_up(
+                &mut world,
+                item,
+                EquipmentSlot::MainHand,
+                &ground,
+                MobType::Zombie,
+                &mut me,
+            );
+            let mut expected = Vec::new();
+            if awarded {
+                expected.push(award(ground.clone(), (900, entity_type::ZOMBIE)));
+            }
+            expected.push(take(item, 1));
+            let effects: Vec<_> = world
+                .into_effects()
+                .into_iter()
+                .filter(|effect| {
+                    matches!(
+                        effect,
+                        crate::Effect::Advancement { .. } | crate::Effect::TakeItemEntity { .. }
+                    )
+                })
+                .collect();
+            assert_eq!(effects, expected, "{thrower:?}");
+        }
+    }
+
+    #[test]
+    fn piglin_and_allay_pick_up_through_the_entity_tick() {
+        for (kind, gold, count) in [
+            (MobType::Piglin, items::GOLD_INGOT, 1),
+            (MobType::Allay, items::GOLD_INGOT, 4),
+        ] {
+            let (mut level, mut mob, stack) = pickup_world(gold, 4, kind);
+            if kind == MobType::Allay {
+                mob.with_mob(|_, m| {
+                    m.equipment
+                        .set(EquipmentSlot::MainHand, ItemStack::new(gold, 1))
+                });
+            }
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = world.spawn_entity(mob);
+            let item = spawn_ground(&mut world, stack.clone(), Some(THROWER));
+            world.tick_entities();
+            let effects = world.into_effects();
+            assert!(
+                effects.contains(&award(stack, (uid, kind.entity_type()))),
+                "{kind:?}"
+            );
+            assert!(
+                effects.contains(&crate::Effect::TakeItemEntity {
+                    item,
+                    taker: uid,
+                    amount: count
+                }),
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// 熊猫整堆拿走，`take` 是整堆个数；狐狸先把多的放回地上，进度里只剩嘴里那一件，
+    /// `take` 的个数是 0；村民 / 猪灵 / 悦灵进度是整堆，`take` 是放进背包的个数。
+    #[test]
+    fn own_pickups_award_the_thrower_and_take() {
+        let effects_of = |world: World| -> Vec<crate::Effect> {
+            world
+                .into_effects()
+                .into_iter()
+                .filter(|effect| {
+                    matches!(
+                        effect,
+                        crate::Effect::Advancement { .. } | crate::Effect::TakeItemEntity { .. }
+                    )
+                })
+                .collect()
+        };
+        // 熊猫。
+        let (mut level, mut me, ground) = pickup_world(items::BAMBOO, 4, MobType::Panda);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let item = spawn_ground(&mut world, ground.clone(), Some(THROWER));
+        super::super::panda::apply_pick_up(&mut world, item, &ground, &mut me);
+        assert_eq!(
+            effects_of(world),
+            vec![
+                award(ground.clone(), (900, entity_type::PANDA)),
+                take(item, 4)
+            ]
+        );
+        // 狐狸。
+        let (mut level, mut me, ground) = pickup_world(items::SWEET_BERRIES, 5, MobType::Fox);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let item = spawn_ground(&mut world, ground.clone(), Some(THROWER));
+        super::super::fox::apply_pick_up(
+            &mut me,
+            &mut world,
+            item,
+            None,
+            mc_bamboo_core::Vec3::default(),
+            [0; 16],
+        );
+        assert_eq!(
+            effects_of(world),
+            vec![
+                award(stack(items::SWEET_BERRIES), (900, entity_type::FOX)),
+                take(item, 0)
+            ]
+        );
+        // 村民拿了 3 个里的 2 个（背包只放得下 2 个）。
+        let (mut level, mut me, ground) = pickup_world(items::BREAD, 3, MobType::Villager);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let item = spawn_ground(&mut world, ground.clone(), Some(THROWER));
+        let taken = ItemStack::new(items::BREAD, 2);
+        super::super::villager::apply_pick_up(&mut world, item, &taken, MobType::Villager, &mut me);
+        assert_eq!(
+            effects_of(world),
+            vec![
+                award(ground.clone(), (900, entity_type::VILLAGER)),
+                take(item, 2)
+            ]
+        );
+        // 背包放不下：什么都不发。
+        let (mut level, mut me, ground) = pickup_world(items::BREAD, 3, MobType::Villager);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let item = spawn_ground(&mut world, ground, Some(THROWER));
+        let none = ItemStack::new(items::BREAD, 0);
+        super::super::villager::apply_pick_up(&mut world, item, &none, MobType::Villager, &mut me);
+        assert!(effects_of(world).is_empty());
     }
 }

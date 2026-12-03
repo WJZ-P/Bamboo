@@ -725,6 +725,7 @@ fn pick_up(
     mob.fox.ticks_since_eaten = 0;
     ctx.emit(
         Command::FoxPickUpItem {
+            thrower: mob.uuid,
             item,
             spit: (!old.is_empty()).then_some(old),
             spit_at: Vec3::new(
@@ -756,16 +757,19 @@ pub(crate) fn apply_pick_up(
     item: crate::entity::EntityUid,
     spit: Option<ItemStack>,
     spit_at: Vec3,
+    fox_uuid: [u8; 16],
 ) {
     // `with_entity_mut` 连这一刻刚生成、还没并进 tick 列表的物品也找得到。
     // `with_entity_mut` also finds an item spawned this tick and not yet listed.
     let mut current = None;
+    let mut thrower = None;
     world.with_entity_mut(item, &mut |found| {
         if let crate::entity::EntityKind::Item(ground) = &found.kind
             && !found.removed
             && !ground.stack.is_empty()
         {
             current = Some(ground.stack.clone());
+            thrower = ground.thrower;
         }
     });
     let Some(mut rest) = current else {
@@ -777,13 +781,31 @@ pub(crate) fn apply_pick_up(
         });
         return;
     };
+    let mut one = rest.clone();
+    one.count = 1;
     rest.count -= 1;
     if rest.count > 0 {
         world.spawn_item_with_delay(me.position, rest, 0);
     }
-    if let Some(spit) = spit {
-        world.spawn_item_with_delay(spit_at, spit, 40);
+    if let Some(spit) = spit
+        && let Some(uid) = world.spawn_item_with_delay(spit_at, spit, 40)
+    {
+        world.with_entity_mut(uid, &mut |entity| {
+            if let Some(ground) = entity.ground_mut() {
+                ground.thrower = Some(fox_uuid);
+            }
+        });
     }
+    // `onItemPickup` 时地上只剩嘴里那一件；`setItemSlot(stack.split(1))` 之后才
+    // `take(entity, stack.getCount())`，所以包里的个数是 0。
+    // At `onItemPickup` the ground holds only the one for the mouth; `take(entity,
+    // stack.getCount())` runs after `setItemSlot(stack.split(1))`, so the packet says 0.
+    super::pickup::on_item_pickup(world, thrower, one, me.id, super::MobType::Fox);
+    world.push_effect(crate::Effect::TakeItemEntity {
+        item,
+        taker: me.id,
+        amount: 0,
+    });
     world.with_entity_mut(item, &mut |entity| entity.discard());
 }
 

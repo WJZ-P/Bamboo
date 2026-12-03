@@ -578,6 +578,11 @@ struct Case {
     /// 每刻生物发出的 `entity_event` 和 `set_equipment`（base64，按发生顺序）。
     #[serde(default)]
     mob_event_packets: Option<Vec<Vec<String>>>,
+    /// 每刻生物捡东西发的 `take_item_entity`：[掉落物, 捡的生物, 个数]。
+    ///
+    /// Per tick, the `take_item_entity` packets of mob pickups: [item, taker, count].
+    #[serde(default)]
+    takes: Option<Vec<Vec<[i32; 3]>>>,
     /// 僵尸场景：（刻、x、y、z、状态 ID），那一刻实体 tick 之前直接写进方块表。
     #[serde(default)]
     place_at: Vec<[i32; 5]>,
@@ -3150,6 +3155,7 @@ impl Report {
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("cat_gift_timer", "cat_relax_"),
                 ("zombie_pickup_off", "zombie_pickup_"),
+                ("take_packets", ""),
             ],
             &case.name,
         );
@@ -4367,6 +4373,27 @@ impl Report {
                 if &ours != expected && self.mismatches.len() < self.show {
                     self.mismatches.push(format!(
                         "{} tick {index} level events: official {expected:?} bamboo {ours:?}",
+                        case.name
+                    ));
+                }
+            }
+            if let Some(expected) = case.takes.as_ref().and_then(|all| all.get(index)) {
+                let ours: Vec<[i32; 3]> = tick_effects
+                    .iter()
+                    .filter_map(|effect| match *effect {
+                        mc_bamboo_blocks::Effect::TakeItemEntity {
+                            item,
+                            taker,
+                            amount,
+                        } if self.break_test.as_deref() != Some("take_packets") => {
+                            Some([item, taker, amount])
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if &ours != expected && self.mismatches.len() < self.show {
+                    self.mismatches.push(format!(
+                        "{} tick {index} take_item_entity: official {expected:?} bamboo {ours:?}",
                         case.name
                     ));
                 }

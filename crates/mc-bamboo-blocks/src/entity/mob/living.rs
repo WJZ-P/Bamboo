@@ -2163,7 +2163,11 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 let leftover = mob.villager.inventory.add_item(stack);
                 taken.count -= leftover.count;
                 ctx.emit(
-                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
+                    crate::entity::ctx::Command::VillagerPickUpItem {
+                        item,
+                        taken,
+                        kind: mob.mob_type,
+                    },
                     me,
                 );
             }
@@ -2206,7 +2210,11 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 let mut taken = stack.clone();
                 taken.count = count;
                 ctx.emit(
-                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
+                    crate::entity::ctx::Command::VillagerPickUpItem {
+                        item,
+                        taken,
+                        kind: mob.mob_type,
+                    },
                     me,
                 );
             }
@@ -2262,7 +2270,11 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 let leftover = mob.allay.add_item(stack);
                 taken.count -= leftover.count;
                 ctx.emit(
-                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
+                    crate::entity::ctx::Command::VillagerPickUpItem {
+                        item,
+                        taken,
+                        kind: mob.mob_type,
+                    },
                     me,
                 );
             }

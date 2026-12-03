@@ -3519,6 +3519,7 @@ fn throw_item(cx: &mut Cx, stack: ItemStack, target: Vec3) {
         .multiply(speed, speed, speed);
     cx.ctx.emit(
         Command::ThrowItem {
+            thrower: cx.mob.uuid,
             stack,
             position: origin,
             delta,
@@ -4061,6 +4062,7 @@ fn gift_tick(state: &mut GiftState, cx: &mut Cx) {
             let eye_y = living::eye_y(cx.me, cx.mob);
             cx.ctx.emit(
                 Command::VillagerGift {
+                    thrower: cx.mob.uuid,
                     request,
                     position: cx.me.position,
                     eye_y,

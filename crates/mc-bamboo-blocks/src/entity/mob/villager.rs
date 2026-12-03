@@ -601,6 +601,7 @@ pub(crate) fn apply_gift(
     position: mc_bamboo_core::Vec3,
     eye_y: f64,
     target: mc_bamboo_core::Vec3,
+    thrower: [u8; 16],
 ) {
     let stacks = world.entity_loot_drops(request);
     let origin = mc_bamboo_core::Vec3::new(position.x, eye_y - f64::from(0.3_f32), position.z);
@@ -613,7 +614,7 @@ pub(crate) fn apply_gift(
             .subtract(position)
             .normalize()
             .multiply(speed, speed, speed);
-        world.spawn_entity(thrown_item(origin, stack, delta));
+        world.spawn_entity(thrown_item(origin, stack, delta, thrower));
     }
 }
 
@@ -625,8 +626,9 @@ pub(crate) fn thrown_item(
     position: mc_bamboo_core::Vec3,
     stack: ItemStack,
     delta: mc_bamboo_core::Vec3,
+    thrower: [u8; 16],
 ) -> Entity {
-    let mut entity = Entity::ground_item_with_delta(position, stack, delta);
+    let mut entity = Entity::thrown_item(position, stack, delta, thrower);
     if let EntityKind::Item(item) = &mut entity.kind {
         item.set_default_pickup_delay();
     }
@@ -1490,24 +1492,10 @@ pub(crate) fn apply_pick_up(
     world: &mut World,
     item: EntityUid,
     taken: &ItemStack,
+    kind: super::MobType,
     me: &mut Entity,
 ) {
-    let mut granted = 0;
-    world.with_entity_mut(item, &mut |entity| {
-        if entity.removed {
-            return;
-        }
-        let EntityKind::Item(ground) = &mut entity.kind else {
-            return;
-        };
-        granted = taken.count.min(ground.stack.count);
-        let remaining = ground.stack.count - granted;
-        if remaining <= 0 {
-            entity.discard();
-        } else {
-            ground.stack.count = remaining;
-        }
-    });
+    let granted = super::pickup::take_ground(world, item, taken.count, me.id, kind);
     let excess = taken.count - granted;
     if excess <= 0 {
         return;

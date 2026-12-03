@@ -451,6 +451,9 @@ pub struct FallingBlockState {
 pub struct ItemState {
     pub bob_offs: f32,
     pub roll_velocity: bool,
+    /// 掉落物扔出者的 UUID。
+    /// UUID of the entity that threw the item.
+    pub thrower: Option<[u8; 16]>,
 }
 
 /// 只有自己读写的部分。
@@ -643,6 +646,7 @@ impl EntityRow {
                 health,
                 bob_offs: private.bob_offs,
                 roll_velocity: private.roll_velocity,
+                thrower: private.thrower,
                 target,
                 item_destroy_pending: false,
             }),
@@ -793,6 +797,7 @@ impl Entity {
                 health: *health,
                 bob_offs: private.bob_offs,
                 roll_velocity: private.roll_velocity,
+                thrower: private.thrower,
                 target: *target,
                 item_destroy_pending: false,
             }),
@@ -935,6 +940,7 @@ impl Entity {
                 KindState::Item(ItemState {
                     bob_offs: data.bob_offs,
                     roll_velocity: data.roll_velocity,
+                    thrower: data.thrower,
                 }),
             ),
             EntityKind::ExperienceOrb(orb) => (

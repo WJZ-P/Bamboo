@@ -3719,6 +3719,16 @@ pub enum AdvancementEvent {
         victim: (EntityUid, i32),
         hurt: HurtFacts,
     },
+    /// `LivingEntity.onItemPickup` 的 `THROWN_ITEM_PICKED_UP_BY_ENTITY`：掉落物的扔出者是
+    /// 这名玩家，`entity`（`(uid, 实体类型)`）捡起了它；物品是 `onItemPickup` 那一刻地上那堆。
+    ///
+    /// `THROWN_ITEM_PICKED_UP_BY_ENTITY` from `LivingEntity.onItemPickup`: this player threw
+    /// the item and `entity` (`(uid, entity type)`) picked it up; the stack is the ground
+    /// stack as `onItemPickup` sees it.
+    ThrownItemPickedUpByEntity {
+        stack: ItemStack,
+        entity: (EntityUid, i32),
+    },
 }
 
 /// 一次受伤交给 `DamagePredicate` 的事实：`hurtServer` 入口的伤害（`dealt`）、盾牌和头盔

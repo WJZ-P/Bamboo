@@ -1337,6 +1337,11 @@ fn hash_advancement_event(event: &crate::level::AdvancementEvent, hasher: &mut S
             hurt.taken.to_bits().hash(hasher);
             hurt.blocked.hash(hasher);
         }
+        AdvancementEvent::ThrownItemPickedUpByEntity { stack, entity } => {
+            6_u8.hash(hasher);
+            hash_slots(std::slice::from_ref(stack)).hash(hasher);
+            entity.hash(hasher);
+        }
     }
 }
 

@@ -92,6 +92,7 @@ impl GroundItem {
             bob_offs: 0.0,
             roll_velocity,
             target: None,
+            thrower: None,
             item_destroy_pending: false,
         }
     }
@@ -127,6 +128,21 @@ impl Entity {
     pub fn ground_item_with_delta(position: Vec3, stack: ItemStack, delta: Vec3) -> Self {
         let mut entity = Self::new(EntityKind::Item(GroundItem::new(stack, false)), position);
         entity.delta = delta;
+        entity
+    }
+
+    /// 生物扔出的物品保留扔出者，供拾取进度使用。
+    /// Keep the throwing mob's UUID for pickup criteria.
+    pub(crate) fn thrown_item(
+        position: Vec3,
+        stack: ItemStack,
+        delta: Vec3,
+        thrower: [u8; 16],
+    ) -> Self {
+        let mut entity = Self::ground_item_with_delta(position, stack, delta);
+        if let Some(ground) = entity.ground_mut() {
+            ground.thrower = Some(thrower);
+        }
         entity
     }
 

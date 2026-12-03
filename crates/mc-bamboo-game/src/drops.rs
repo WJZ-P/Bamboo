@@ -101,7 +101,7 @@ pub(crate) fn throw_from_hand(region: &mut Region, id: PlayerId, stack: ItemStac
         return;
     }
     let (item, count) = (stack.item, stack.count);
-    spawn_throw(region, id, stack);
+    spawn_thrown(region, id, stack, true);
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -114,18 +114,34 @@ pub(crate) fn throw_from_hand(region: &mut Region, id: PlayerId, stack: ItemStac
 ///
 /// A menu throw, or a stack that no longer fits. The velocity formula matches Q.
 pub(crate) fn spawn_throw(region: &mut Region, id: PlayerId, stack: ItemStack) {
+    spawn_thrown(region, id, stack, false);
+}
+
+/// `LivingEntity.createItemStackToDrop(stack, false, thrownFromHand)`：亲手扔出的才
+/// `setThrower(this)`。
+///
+/// `LivingEntity.createItemStackToDrop(stack, false, thrownFromHand)`: only a hand throw
+/// runs `setThrower(this)`.
+fn spawn_thrown(region: &mut Region, id: PlayerId, stack: ItemStack, from_hand: bool) {
     if stack.is_empty() {
         return;
     }
-    let (position, delta) = {
+    let (position, delta, uuid) = {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        (throw_position(player), throw_delta(player))
+        (
+            throw_position(player),
+            throw_delta(player),
+            *player.uuid.as_bytes(),
+        )
     };
     let (mut level, ticks) = region.block_level();
     let mut world = World::new(&mut level, ticks);
-    let thrown = Entity::ground_item(position, stack);
+    let mut thrown = Entity::ground_item(position, stack);
+    if from_hand && let mc_bamboo_blocks::entity::EntityKind::Item(ground) = &mut thrown.kind {
+        ground.thrower = Some(uuid);
+    }
     let entity_id = world.spawn_entity(thrown);
     world.with_entity_mut(entity_id, &mut |entity| {
         mc_bamboo_blocks::entity::set_throw_velocity(entity, delta);
@@ -303,6 +319,8 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
             .ground()
             .map(|item| item.stack.clone())
             .unwrap_or_else(ItemStack::empty);
+        let thrower = entity.ground().and_then(|item| item.thrower);
+        let original_stack = stack.clone();
         let original = stack.count;
         let picked_item = stack.item;
         let (left, changed, picked_any) = {
@@ -329,17 +347,23 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
             Stat::new(StatKind::PickedUp, picked_item),
             original,
         );
-        // `ServerPlayer.take` 的 THROWN_ITEM_PICKED_UP_BY_PLAYER：官方把
-        // 掉落物的 owner（悦灵 / 玩家）作为第三个实体上下文。
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:thrown_item_picked_up_by_player",
-            serde_json::json!({
-                "item": crate::interaction::item_name_of(picked_item),
-                "entity": {"type": "minecraft:player"},
-            }),
-        );
+        // `ServerPlayer.onItemPickup`：先是 `LivingEntity.onItemPickup`（扔出者是玩家时给他
+        // `THROWN_ITEM_PICKED_UP_BY_ENTITY`，实体是捡的人），再在 `getOwner()` 不为空时给捡的人
+        // `THROWN_ITEM_PICKED_UP_BY_PLAYER`，实体是扔出者。物品是捡完之后的 `getItem()`：
+        // 全捡走时个数改回原来的，只捡走一部分时是剩下的。
+        // `ServerPlayer.onItemPickup`: first `LivingEntity.onItemPickup` (a player thrower
+        // gets `THROWN_ITEM_PICKED_UP_BY_ENTITY` with the picker as the entity), then, when
+        // `getOwner()` is set, the picker gets `THROWN_ITEM_PICKED_UP_BY_PLAYER` with the
+        // thrower as the entity. The stack is `getItem()` after the pickup: the original
+        // count when all of it went, the rest when only part did.
+        if let Some(uuid) = thrower {
+            let seen = if left.is_empty() {
+                &original_stack
+            } else {
+                &left
+            };
+            record_thrown_pickup(region, id, uuid, seen);
+        }
         if let Some(player) = region.players.get_mut(&id) {
             for slot in changed {
                 inventory::send_slot(player, &mut region.links, slot);
@@ -529,6 +553,47 @@ pub fn replay_arrow_pickup(
     (entity.removed, arrows, arrow.pickup_item.count)
 }
 
+fn record_thrown_pickup(region: &mut Region, picker: PlayerId, uuid: [u8; 16], stack: &ItemStack) {
+    use crate::advancement_triggers::{
+        entity_descriptor, item_stack_json, player_descriptor, record,
+    };
+    let player = region
+        .players
+        .iter()
+        .find_map(|(id, p)| (*p.uuid.as_bytes() == uuid).then_some(*id));
+    let owner = if let Some(thrower) = player {
+        record(
+            region,
+            thrower,
+            "minecraft:thrown_item_picked_up_by_entity",
+            serde_json::json!({"item": item_stack_json(stack), "entity": player_descriptor(region, picker)}),
+        );
+        player_descriptor(region, thrower)
+    } else {
+        let Some(uid) = region
+            .entities
+            .iter_public()
+            .find_map(|row| match &row.kind {
+                mc_bamboo_blocks::entity::KindPublic::Mob(mob)
+                    if !row.removed && mob.uuid == uuid =>
+                {
+                    Some(row.uid)
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+        entity_descriptor(region, uid)
+    };
+    record(
+        region,
+        picker,
+        "minecraft:thrown_item_picked_up_by_player",
+        serde_json::json!({"item": item_stack_json(stack), "entity": owner}),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,6 +677,86 @@ mod tests {
             !player
                 .effects
                 .has(mc_bamboo_data::registries::mob_effect::POISON)
+        );
+    }
+
+    fn thrower_of(region: &Region) -> Vec<Option<[u8; 16]>> {
+        region
+            .entities
+            .iter()
+            .filter_map(|entity| entity.ground().map(|item| item.thrower))
+            .collect()
+    }
+
+    /// `createItemStackToDrop(.., thrownFromHand)`：亲手扔的记下扔出者，背包放不下掉出来的
+    /// 不记；捡起时扔出者拿 `thrown_item_picked_up_by_entity`（实体是捡的人），捡的人拿
+    /// `thrown_item_picked_up_by_player`（实体是扔出者）。没有扔出者时两样都没有。
+    ///
+    /// `createItemStackToDrop(.., thrownFromHand)`: a hand throw records the thrower, a stack
+    /// that no longer fits does not; on pickup the thrower gets
+    /// `thrown_item_picked_up_by_entity` (the picker as the entity) and the picker gets
+    /// `thrown_item_picked_up_by_player` (the thrower as the entity). Neither fires
+    /// without a thrower.
+    #[test]
+    fn a_thrown_stack_remembers_its_thrower_for_pickup_triggers() {
+        let thrower = PlayerId(101);
+        let picker = PlayerId(102);
+        let mut region = Region::new(2, 20, false);
+        for (id, uuid, at) in [
+            (thrower, [1; 16], Vec3::new(0.5, 64.0, 0.5)),
+            (picker, [2; 16], Vec3::new(8.5, 64.0, 0.5)),
+        ] {
+            region.insert_player(Player::new(
+                id,
+                Uuid::from_bytes(uuid),
+                format!("Thrower{}", id.0),
+                GameMode::Survival,
+                ClientInformation::default(),
+                at,
+            ));
+        }
+        throw_from_hand(&mut region, thrower, ItemStack::new(1, 3));
+        assert_eq!(thrower_of(&region), vec![Some([1; 16])]);
+        spawn_throw(&mut region, thrower, ItemStack::new(1, 2));
+        let mut throwers = thrower_of(&region);
+        throwers.sort();
+        assert_eq!(throwers, vec![None, Some([1; 16])]);
+        for uid in region.entities.ids() {
+            region.entities.with_mut_dyn(uid, &mut |entity| {
+                entity.position = Vec3::new(8.5, 64.0, 0.5);
+                if let EntityKind::Item(item) = &mut entity.kind {
+                    item.pickup_delay = 0;
+                }
+            });
+        }
+        region.pending_triggers.clear();
+        pickup_before_entities(&mut region);
+        let fired: Vec<(i32, &str, serde_json::Value)> = region
+            .pending_triggers
+            .iter()
+            .filter(|event| event.trigger.starts_with("minecraft:thrown_item"))
+            .map(|event| {
+                (
+                    event.player.0,
+                    event.trigger,
+                    event.payload["entity"]["type"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            fired,
+            vec![
+                (
+                    101,
+                    "minecraft:thrown_item_picked_up_by_entity",
+                    serde_json::json!("minecraft:player")
+                ),
+                (
+                    102,
+                    "minecraft:thrown_item_picked_up_by_player",
+                    serde_json::json!("minecraft:player")
+                ),
+            ]
         );
     }
 
