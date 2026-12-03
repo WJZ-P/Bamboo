@@ -184,7 +184,7 @@ pub fn start_riding_jump(entity: &mut super::Entity, mob: &mut Mob, scale: i32) 
 ///
 /// Mob kinds. Cows use the `Animal` branch; zombies and husks the
 /// `Monster` → `Zombie` branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum MobType {
     #[default]
     Cow,
@@ -3897,6 +3897,7 @@ pub struct Mob {
     ///
     /// Persistent anger of neutral mobs (`NeutralMob`); polar bears use it.
     pub anger: neutral::Anger,
+    pub(crate) anger_read: Option<Box<neutral::AngerRead>>,
     /// 僵尸猪灵的两个计时：第一声生气叫声和下一次叫同伴。相对刻数，不存档。
     ///
     /// The zombified piglin's two countdowns: the first angry sound and the next alert.
@@ -4828,6 +4829,7 @@ impl Mob {
             cat: cat::Cat::default(),
             parrot: parrot::Parrot::default(),
             anger: neutral::Anger::default(),
+            anger_read: None,
             zombified_piglin: zombified_piglin::ZombifiedPiglinState::default(),
             creeper: creeper::CreeperState::default(),
             spider: spider::SpiderState::default(),

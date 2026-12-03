@@ -917,9 +917,9 @@ impl Islands {
         self.slots.values_mut().map(|slot| &mut **slot)
     }
 
-    /// 仅磁盘动态文字在交付前借岛。等待时整柱仍在信箱内，收回和换档继续按原代数处理。
+    /// 磁盘动态文字和持久仇恨引用在交付前借岛。等待时整柱仍在信箱内，收回和换档继续按原代数处理。
     ///
-    /// Borrow only for unresolved disk text. The mailbox keeps ownership while waiting,
+    /// Borrow for unresolved disk text and persistent anger references. The mailbox keeps ownership while waiting,
     /// so reclaims and tier changes still apply to the original delivery generation.
     pub(crate) fn take_mail(
         &mut self,
@@ -929,9 +929,9 @@ impl Islands {
         report: &mut MailReport,
     ) -> bool {
         let mut text = if self.several() {
-            TextDelivery::Borrow
+            EntityReadDelivery::Borrow
         } else {
-            TextDelivery::Local
+            EntityReadDelivery::Local
         };
         let mut island = self.get_mut(id).expect("停放着的岛");
         island.mailbox.receive(&mut island.region, posted);
@@ -946,7 +946,7 @@ impl Islands {
                     let (generation, desired, mut column) =
                         island.mailbox.deliveries.remove(&pos).expect("待交付的柱");
                     self.with_command_regions(id, &Borrow::World(BorrowClass::Other), |world| {
-                        column.resolve_display_text(world, pos);
+                        column.resolve_entity_reads(world, pos);
                     });
                     self.get_mut(id)
                         .expect("归还的岛")
@@ -954,7 +954,7 @@ impl Islands {
                         .deliveries
                         .insert(pos, (generation, desired, column));
                 }
-                ControlFlow::Break(_) => text = TextDelivery::Wait,
+                ControlFlow::Break(_) => text = EntityReadDelivery::Wait,
             }
             island = self.get_mut(id).expect("停放着的岛");
         }
@@ -2427,7 +2427,7 @@ impl MailReport {
 }
 
 #[derive(Clone, Copy)]
-enum TextDelivery {
+enum EntityReadDelivery {
     Local,
     Borrow,
     Wait,
@@ -2643,7 +2643,7 @@ impl ChunkMailbox {
             let Some((_, _, mut column)) = deliveries.remove(pos) else {
                 return true;
             };
-            column.cancel_text_borrow();
+            column.cancel_read_borrow();
             returned += 1;
             events.push(Event::Returned {
                 pos: *pos,
@@ -2672,7 +2672,7 @@ impl ChunkMailbox {
         order: &MailOrder,
         report: &mut MailReport,
     ) {
-        let _ = self.apply_ready(island, region, order, report, TextDelivery::Local);
+        let _ = self.apply_ready(island, region, order, report, EntityReadDelivery::Local);
     }
 
     fn apply_ready(
@@ -2681,7 +2681,7 @@ impl ChunkMailbox {
         region: &mut Region,
         order: &MailOrder,
         report: &mut MailReport,
-        text: TextDelivery,
+        text: EntityReadDelivery,
     ) -> ControlFlow<ChunkPos, bool> {
         let mut pending = ControlFlow::Continue(false);
         let delivery_left = self.budget_left.deliveries;
@@ -2730,15 +2730,15 @@ impl ChunkMailbox {
             let Some((generation, desired, mut column)) = self.deliveries.remove(&pos) else {
                 continue;
             };
-            if !matches!(text, TextDelivery::Local) && column.has_pending_text() {
-                if matches!(text, TextDelivery::Borrow) {
+            if !matches!(text, EntityReadDelivery::Local) && column.has_pending_reads() {
+                if matches!(text, EntityReadDelivery::Borrow) {
                     // 先发布排在前面的柱，后面的选择器和方块查询才看得到它。
                     // Publish earlier columns before resolving later selectors and block queries.
                     self.deliveries.insert(pos, (generation, desired, column));
                     pending = ControlFlow::Break(pos);
                     break;
                 }
-                if column.request_text_borrow() {
+                if column.request_read_borrow() {
                     pending = ControlFlow::Continue(true);
                 }
                 self.deliveries.insert(pos, (generation, desired, column));

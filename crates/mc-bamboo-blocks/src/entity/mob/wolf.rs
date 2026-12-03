@@ -950,14 +950,15 @@ fn update_persistent_anger(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) 
     }
 }
 
-/// 原始目标是不是一头已经死了（或者已经离开实体表）的生物。
+/// 原始目标在本岛并已死亡。远端目标保留持久 UUID。
+/// A known dead mob on this island. Remote targets retain their persistent UUID.
 fn previous_mob_dead(ctx: &dyn EntityCtx, uid: EntityUid) -> bool {
     match ctx.other(uid) {
         Some(other) => match &other.kind {
             KindPublic::Mob(public) => !public.is_alive() || other.removed,
             _ => false,
         },
-        None => true,
+        None => false,
     }
 }
 

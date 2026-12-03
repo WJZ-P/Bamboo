@@ -274,6 +274,7 @@ fn prepare_summoned_mob(
 ) -> Result<Entity, SummonError> {
     let mut entity = world.prepare_entity(Entity::by_mob_type(kind, Vec3::default()));
     nbt::load_into(&mut entity, tag).map_err(|error| SummonError::Failed(error.0))?;
+    world.restore_loaded_anger(&mut entity);
     let x_rot = entity.kind.mob().map_or(0.0, |mob| mob.x_rot);
     let y_rot = entity.y_rot;
     snap_to(&mut entity, pos, y_rot, x_rot);
@@ -580,6 +581,7 @@ fn spawn_egg_with(
             }
         }
         let _ = nbt::load_into(&mut entity, &Tag::Compound(entries));
+        world.restore_loaded_anger(&mut entity);
         if let Some(uuid) = uuid {
             entity.with_mob(|_, mob| mob.uuid = uuid);
         }

@@ -27,7 +27,7 @@ pub(crate) struct EndermanState {
     pub creepy: bool,
     pub stared_at: bool,
     target_change_time: i32,
-    anger_end_time: i64,
+    pub(super) anger_end_time: i64,
     pub(super) angry_at: Option<[u8; 16]>,
     pending_block: Option<(BlockPos, BlockPos, bool)>,
 }

@@ -4112,6 +4112,34 @@ impl Report {
             let tick_effects;
             {
                 let mut world = World::new(&mut level, &mut ticks);
+                if index == 2 && case.name.contains("_read_anger_") {
+                    use mc_bamboo_blocks::entity::mob::nbt;
+                    let mut entity = world.take_entity_for_oracle(ids[0]).unwrap();
+                    let mut tag = nbt::write_mob(&entity.clone().split()).unwrap();
+                    let found = case.name.ends_with("_found");
+                    let uuid = if found {
+                        world.player_views()[0].uuid.unwrap()
+                    } else {
+                        77u128.to_be_bytes()
+                    };
+                    if let mc_bamboo_nbt::Tag::Compound(entries) = &mut tag {
+                        entries.retain(|(key, _)| key != "anger_end_time" && key != "angry_at");
+                        entries.push(("AngerTime".into(), mc_bamboo_nbt::Tag::Int(145)));
+                        let words = uuid
+                            .chunks_exact(4)
+                            .map(|chunk| i32::from_be_bytes(chunk.try_into().unwrap()))
+                            .collect();
+                        entries.push(("angry_at".into(), mc_bamboo_nbt::Tag::IntArray(words)));
+                    }
+                    nbt::load_into(&mut entity, &tag).unwrap();
+                    world.restore_loaded_anger(&mut entity);
+                    let target = entity.kind.mob().unwrap().target;
+                    if target != found.then_some(case.players[0].id) {
+                        self.mismatches
+                            .push(format!("{} at load target {:?}", case.name, target));
+                    }
+                    world.put_entity_for_oracle(entity);
+                }
                 for &[tick, cow, kind, effect, duration, amplifier] in &case.cow_effect_actions {
                     if tick != index as i32 || cow as usize >= ids.len() {
                         continue;

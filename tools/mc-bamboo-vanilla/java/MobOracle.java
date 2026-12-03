@@ -4282,6 +4282,17 @@ public final class MobOracle {
                 deaths.mob(8, 20.5, 64, 0.5, 0, 83L, 0);
                 scenes.add(deaths);
             }
+            for (int kind : new int[] {8, 43, 92}) {
+                for (boolean found : List.of(false, true)) {
+                    String species = kind == 8 ? "wolf" : kind == 43 ? "zombie_enderman" : "zombified_piglin";
+                    Scene load = new Scene("zombie_read_anger_" + species + "_" + (found ? "found" : "missing")).ticks(8).difficulty(2);
+                    load.realPlayers = true;
+                    Scenes.ground(load, 12);
+                    load.mob(kind, 0.5, 64, 0.5, 0, 311L, 0);
+                    load.player(50.5, 64, 0.5, Items.AIR);
+                    scenes.add(load);
+                }
+            }
             Scene wet = new Scene("wolf_wet").ticks(400);
             Scenes.ground(wet, 10);
             wet.fill(-1, 63, -1, 1, 63, 1, Scenes.WATER);
@@ -27281,6 +27292,25 @@ public final class MobOracle {
                 level.clock = scene.clockStart + tick;
                 official.attributes.invalidateTickCache();
                 level.updateSkyBrightness();
+            }
+            if (tick == 2 && scene.name.contains("_read_anger_")) {
+                Mob mob = mobs.get(0);
+                var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                mob.saveWithoutId(output);
+                var tag = output.buildResult();
+                tag.remove("anger_end_time");
+                tag.putInt("AngerTime", 145);
+                boolean found = scene.name.endsWith("_found");
+                UUID uuid = found ? players.get(0).getUUID() : new UUID(0, 77);
+                tag.store("angry_at", net.minecraft.core.UUIDUtil.CODEC, uuid);
+                mob.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, tag));
+                var neutral = (net.minecraft.world.entity.NeutralMob) mob;
+                if (mob.getTarget() != (found ? players.get(0) : null)
+                        || neutral.getPersistentAngerEndTime() != level.getGameTime() + 145
+                        || !uuid.equals(neutral.getPersistentAngerTarget().getUUID()))
+                    throw new AssertionError(scene.name + " at load");
             }
             if (tick == 3 && scene.name.startsWith("wolf_forgive_")) {
                 for (int i = 0; i < mobs.size(); i++) {

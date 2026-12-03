@@ -465,6 +465,7 @@ impl BaseSpawner {
                 self.delay(world, pos, minecart);
                 return;
             }
+            world.restore_loaded_anger(&mut entity);
             let y_rot = entity.y_rot;
             let x_rot = entity.kind.mob().map_or(0.0, |mob| mob.x_rot);
             spawn::snap_to(&mut entity, at, y_rot, x_rot);

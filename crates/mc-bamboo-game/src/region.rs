@@ -55,6 +55,7 @@ const LEVEL_KEYS: [&str; DimId::COUNT] = [
 
 pub mod chunk_content;
 mod column;
+pub(crate) use column::prepare_loaded_anger;
 pub(crate) use column::take_pristine_cost;
 pub(crate) mod block_entity_cell;
 #[cfg(test)]

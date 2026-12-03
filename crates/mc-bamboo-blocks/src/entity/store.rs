@@ -2436,6 +2436,20 @@ impl EntityStore {
         uid
     }
 
+    /// 查找已发布的活物引用。UUID 索引接入时只需替换这里。
+    /// Resolve a published living reference. The UUID index can replace this lookup.
+    pub fn loaded_anger_target(
+        &self,
+        uuid: &[u8; 16],
+    ) -> Option<super::mob::neutral::LoadedTarget> {
+        self.iter_public().find_map(|entity| match &entity.kind {
+            KindPublic::Mob(mob) if &mob.uuid == uuid => {
+                super::mob::neutral::LoadedTarget::mob(entity)
+            }
+            _ => None,
+        })
+    }
+
     /// 表里（含这一拍刚生成的）有没有这个 UUID 的生物，`tryAddFreshEntityWithPassengers` 用。
     ///
     /// Whether a mob with this UUID is in the table, pending ones included.
@@ -2455,6 +2469,14 @@ impl EntityStore {
         })
     }
 
+    fn finish_read_anger(row: &mut EntityRow) {
+        if matches!(&row.state.kind, KindState::Mob(mob) if mob.anger_read.is_some()) {
+            let mut entity = row.clone().into_entity();
+            entity.with_mob(super::mob::neutral::finish_read);
+            *row = entity.split();
+        }
+    }
+
     /// 从 [`EntityRow`] 直接生成，给命令落地时串行分配 ID 用。
     pub fn spawn_row(&mut self, mut row: EntityRow) -> EntityUid {
         let uid = self
@@ -2462,6 +2484,7 @@ impl EntityStore {
             .allocate_many(network_ids(row.public.is_ender_dragon()));
         row.public.uid = uid;
         row.state.random = JavaRandom::new(self.next_entity_seed());
+        Self::finish_read_anger(&mut row);
         row.public.removed = false;
         self.spawn_snapshots.insert(uid, row.public.clone());
         if self.ticking {
@@ -3574,6 +3597,7 @@ impl EntityStore {
                 row.state.random = JavaRandom::new(self.next_entity_seed());
             }
             for row in &mut rows {
+                Self::finish_read_anger(row);
                 relink_riding(row, &fresh);
                 if let Some(raider) = LoadedRaider::of(row) {
                     raiders.push(raider);

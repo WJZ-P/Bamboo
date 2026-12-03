@@ -295,13 +295,34 @@ fn entity_row(region: &Region, uid: EntityUid) -> Option<mc_bamboo_blocks::entit
     region.entities.row_at(row).cloned()
 }
 
+/// 只有根载具或乘客带持久仇恨时，进服才需要借其他岛查询。
+/// A joining rider needs other islands only for a persisted anger reference in the riding tree.
+pub(crate) fn root_has_anger(tag: &mc_bamboo_nbt::Tag) -> bool {
+    use mc_bamboo_blocks::archive::tag::field;
+    use mc_bamboo_nbt::Tag;
+    let mut tree: Vec<_> = field(tag, "Entity").into_iter().collect();
+    while let Some(entity) = tree.pop() {
+        if matches!(field(entity, "angry_at"), Some(Tag::IntArray(words)) if words.len() == 4) {
+            return true;
+        }
+        if let Some(Tag::List(children)) = field(entity, "Passengers") {
+            tree.extend(children);
+        }
+    }
+    false
+}
+
 /// 官方 `ServerPlayer.loadAndSpawnParentVehicle`：把 `RootVehicle/Entity` 的根载具
 /// 连整棵 `Passengers` 读回实体表，按 `Attach` 找到玩家该骑上的那一只，再
 /// `startRiding(vehicle, force=true)`。读不出、找不到挂载点或不是生物时不改世界。
 ///
 /// Vanilla `ServerPlayer.loadAndSpawnParentVehicle`: load the root and its whole
 /// passenger tree, find the direct vehicle by `Attach` and mount the player.
-pub(crate) fn load_root_vehicle(region: &mut Region, id: PlayerId, tag: &mc_bamboo_nbt::Tag) {
+pub(crate) fn load_root_vehicle(
+    world: &mut impl crate::command::command_world::Dims,
+    id: PlayerId,
+    tag: &mc_bamboo_nbt::Tag,
+) {
     use mc_bamboo_blocks::archive::entity::{entity_uuid_of, read_entity_tree};
     use mc_bamboo_nbt::Tag;
 
@@ -331,12 +352,16 @@ pub(crate) fn load_root_vehicle(region: &mut Region, id: PlayerId, tag: &mc_bamb
         return;
     };
     let mut next_uid = FIRST_ENTITY_ID;
-    let Ok(Some(rows)) = read_entity_tree(entity_tag, &mut next_uid) else {
+    let Ok(Some(mut rows)) = read_entity_tree(entity_tag, &mut next_uid) else {
         return;
     };
     if rows.is_empty() {
         return;
     }
+    for row in &mut rows {
+        crate::region::prepare_loaded_anger(world, row);
+    }
+    let region = world.here_mut();
     // 官方 `loadEntityRecursive` 按 UUID 找挂载点；找不到时整棵树 discard。
     let attach = match attach {
         Some(bytes) => bytes,

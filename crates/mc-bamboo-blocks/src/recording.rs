@@ -1869,6 +1869,16 @@ impl LevelEntities for Recording<'_> {
         uid
     }
 
+    fn loaded_anger_target(
+        &self,
+        uuid: &[u8; 16],
+    ) -> Option<crate::entity::mob::neutral::LoadedTarget> {
+        self.note_entities(0);
+        let value = self.level.loaded_anger_target(uuid);
+        self.read(None, K_ENTITIES, (uuid, value));
+        value
+    }
+
     fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool {
         self.note_entities(0);
         let value = self.level.has_mob_uuid(uuid);

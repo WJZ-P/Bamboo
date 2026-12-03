@@ -88,6 +88,137 @@ fn persistent_target(mob: &Mob) -> Option<[u8; 16]> {
     }
 }
 
+/// 读档当刻解析到的活物，可作为仇恨引用，即使不能成为战斗目标。
+/// Living entity resolved at load, even if unsuitable as a combat target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LoadedTarget {
+    uid: EntityUid,
+    kind: Option<super::MobType>,
+    attackable: bool,
+}
+
+impl LoadedTarget {
+    /// 已发布生物，不加载区块。 / An already published mob, without loading chunks.
+    pub fn mob(entity: &crate::entity::EntityPublic) -> Option<Self> {
+        let KindPublic::Mob(mob) = &entity.kind else {
+            return None;
+        };
+        (!entity.removed).then_some(Self {
+            uid: entity.uid,
+            kind: Some(mob.mob_type),
+            attackable: mob.is_alive()
+                && !mob.invulnerable
+                && mob.mob_type != super::MobType::Ghast,
+        })
+    }
+
+    /// 已登录玩家的 `Mob.asValidTarget` 条件。 / Player conditions for `Mob.asValidTarget`.
+    pub fn player(view: PlayerView) -> Self {
+        Self {
+            uid: view.uid,
+            kind: None,
+            attackable: view.alive && !view.creative && !view.spectator,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AngerRead {
+    pub(super) remaining: Option<i32>,
+    resolved: Option<LoadedTarget>,
+}
+
+pub(super) fn begin_read(me: &mut Entity, mob: &mut Mob, input: &Tag) {
+    use super::MobType::*;
+    use crate::archive::tag;
+    if !matches!(
+        mob.mob_type,
+        Bee | IronGolem | PolarBear | Enderman | Wolf | ZombifiedPiglin
+    ) {
+        return;
+    }
+    let remaining = if tag::field(input, "anger_end_time")
+        .and_then(|t| tag::java_i64(t).ok())
+        .is_none()
+    {
+        tag::field(input, "AngerTime").and_then(|t| tag::java_i32(t).ok())
+    } else {
+        None
+    };
+    mob.anger_read = (remaining.is_some() || persistent_target(mob).is_some()).then(|| {
+        Box::new(AngerRead {
+            remaining,
+            resolved: None,
+        })
+    });
+    if persistent_target(mob).is_none() {
+        super::enderman::set_target(me, mob, None);
+    }
+}
+
+impl Mob {
+    /// 仇恨引用或旧式相对计时仍需要世界上下文。
+    /// The reference or legacy relative time still needs world context.
+    pub fn needs_anger_read(&self) -> bool {
+        self.anger_read.is_some()
+    }
+
+    /// 读档后、发布前要从世界解析的持久引用。
+    /// A persistent reference to resolve between decoding and publication.
+    pub fn angry_at_to_resolve(&self) -> Option<[u8; 16]> {
+        self.anger_read
+            .as_ref()
+            .and_then(|_| persistent_target(self))
+    }
+
+    /// 柱交付时保存查找结果；实体随机种子分配后再执行种类的 setTarget。
+    /// Keep the lookup until the mob has its entity seed for species-specific setTarget.
+    pub fn prepare_loaded_anger(&mut self, now: i64, difficulty: i32, found: Option<LoadedTarget>) {
+        let uuid = persistent_target(self);
+        let Some(pending) = self.anger_read.as_mut() else {
+            return;
+        };
+        if let Some(ticks) = pending.remaining.take() {
+            let end = now.wrapping_add(i64::from(ticks));
+            match self.mob_type {
+                super::MobType::Wolf => self.wolf.anger_end_time = end,
+                super::MobType::Enderman => self.enderman.anger_end_time = end,
+                _ => {
+                    self.anger.end_time = end;
+                    if self.mob_type == super::MobType::Bee {
+                        self.bee.anger_end_time = end;
+                    }
+                }
+            }
+        }
+        pending.resolved = found.map(|mut target| {
+            target.attackable &= !(target.kind.is_none() && difficulty == 0
+                || self.mob_type == super::MobType::Wolf
+                    && self.tame.owner.is_some()
+                    && self.tame.owner == uuid
+                || self.mob_type == super::MobType::IronGolem
+                    && (target.kind == Some(super::MobType::Creeper)
+                        || target.kind.is_none() && self.iron_golem.is_player_created()));
+            target
+        });
+    }
+}
+
+/// 查找发生在读档当刻。后续 AI 只看本岛，远端目标进入本岛后可按持久 UUID 重新获得。
+/// Lookup is at load time. Later AI sees its own island and can reacquire the persistent UUID locally.
+pub(crate) fn finish_read(me: &mut Entity, mob: &mut Mob) {
+    let Some(read) = mob.anger_read.take() else {
+        return;
+    };
+    let found = read.resolved.map(|target| target.uid);
+    super::zombified_piglin::before_set_target(me, mob, mob.target.is_some(), found);
+    super::enderman::set_target(me, mob, found);
+    mob.target = read
+        .resolved
+        .filter(|target| target.attackable)
+        .map(|target| target.uid);
+}
+
 /// `NeutralMob.NO_ANGER_END_TIME`。
 const NO_ANGER_END_TIME: i64 = -1;
 
@@ -306,13 +437,8 @@ pub(super) fn write_nbt(mob: &Mob, out: &mut Vec<(String, Tag)>) {
     }
 }
 
-/// `NeutralMob.readPersistentAngerSaveData`：没有 `anger_end_time` 时是 -1。旧存档的
-/// `AngerTime`（剩余刻数）没有读，见 README 已知限制；`setTarget` 那一步也不做，
-/// 目标由 `NearestAttackableTargetGoal(isAngryAt)` 重新找回来。
-///
-/// `NeutralMob.readPersistentAngerSaveData`: -1 without `anger_end_time`. The legacy
-/// `AngerTime` (remaining ticks) is not read (see the README limits), nor is the target
-/// restored here; `NearestAttackableTargetGoal(isAngryAt)` finds it again.
+/// 解码持久字段；世界查找与旧版计时换算在实体发布前完成。
+/// Decode persistent fields before world lookup and legacy time conversion at publication.
 pub(super) fn read_nbt(mob: &mut Mob, tag: &Tag) {
     mob.anger.end_time = crate::archive::tag::long_or(tag, "anger_end_time", NO_ANGER_END_TIME);
     mob.anger.target = nbt::uuid_field(tag, "angry_at");
