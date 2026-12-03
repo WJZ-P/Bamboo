@@ -6,6 +6,8 @@ mod feature;
 mod snapshot;
 mod structure;
 mod template;
+pub(crate) use structure::{place_jigsaw_pieces, plan_jigsaw};
+pub(crate) use template::{Placement, place_loaded};
 
 use mc_bamboo_blocks::{
     BlockState, World,

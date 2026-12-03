@@ -199,8 +199,13 @@ mod spawn_protection;
 /// 结构刷怪覆盖（`ChunkGenerator.getMobsAt`）；对拍工具也用它。
 ///
 /// The structure spawn override (`ChunkGenerator.getMobsAt`), also used by the oracle.
+mod structure_editor;
 pub mod structure_spawn;
+mod structure_template;
+#[cfg(feature = "oracle-samples")]
+pub use structure_template::save_structure_sample;
 mod tick_levels;
+mod village_spawn;
 mod wandering_trader_spawn;
 mod waypoints;
 mod weather;

@@ -59,6 +59,7 @@ pub(super) async fn serve(
 ) -> Result<(), ConnectionError> {
     let Connection {
         configuration_tags,
+        rate,
         mut stream,
         mut read_buffer,
         max_frame_len,
@@ -81,6 +82,7 @@ pub(super) async fn serve(
 
     let reader = RequestReader {
         configuration_tags,
+        rate,
         player,
         shared,
         player_inbox: &player_inbox,
@@ -156,6 +158,7 @@ async fn exchange(
     };
 
     let writer = write_queue(&mut write_half, queue, WRITE_TIMEOUT, compression, encrypt);
+    let rate = reader.rate.clone();
     let requests = async {
         reader.join(session, client, &outbound)?;
         reader
@@ -171,6 +174,7 @@ async fn exchange(
             let flushed = written.is_ok();
             return (written, flushed);
         }
+        () = crate::rate::Counter::exceeded(rate.as_ref()) => Err(ConnectionError::TooManyRequests),
         () = session.kicked() => Err(ConnectionError::DuplicateLogin),
         () = cancel.cancelled() => Err(ConnectionError::ServerStopped),
         () = outbound.overflowed() => Err(ConnectionError::OutboundOverflow),
@@ -266,6 +270,7 @@ async fn write_queue<W: AsyncWrite + Unpin>(
 /// 读帧、解码，并决定每个请求由谁处理。
 struct RequestReader<'a> {
     configuration_tags: Option<Arc<mc_bamboo_game::NetworkTags>>,
+    rate: Option<Arc<crate::rate::Counter>>,
     player: PlayerId,
     shared: &'a Shared,
     /// 这名玩家自己的入站队列，请求走它；进服和延迟走主控队列。
@@ -312,6 +317,7 @@ impl RequestReader<'_> {
             // Anyone missing from it is level 0. `is_op` is the spam exemption, so a level-0 op still counts.
             permission_level: op.map_or(0, |entry| entry.level),
             is_op: op.is_some(),
+            transferred: session.transferred,
             peer_ip: self.peer_ip.clone(),
             online_at_login: session.online_at_login,
             // 连接层做这一次文件 IO：读回玩家存档，世界线程再解析。
@@ -385,6 +391,7 @@ impl RequestReader<'_> {
                         return Ok(());
                     };
                     let request = PlayRequest::decode(&payload)?;
+                    if let Some(rate) = &self.rate { rate.received(); }
                     self.handle(request, &mut keep_alive, &in_flight, outbound)?;
                 }
             }

@@ -136,6 +136,10 @@ fn block_entity_data_frames(region: &Region, pos: BlockPos, state: u32) -> Optio
     let kind = block_of_state(state)?.block_entity_type?;
     let data = if kind == mc_bamboo_data::registries::block_entity_type::END_GATEWAY {
         crate::block_items::gateway_update_tag(&region.block_entities, pos)
+    } else if let Some(bytes) =
+        crate::structure_editor::update_bytes(region.chunks.chunk(pos.chunk()), pos, kind)
+    {
+        bytes
     } else {
         match region.chunks.sign(pos) {
             Some(content) => sign::update_tag(&content),

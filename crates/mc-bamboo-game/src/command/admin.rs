@@ -256,7 +256,7 @@ fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> 
 
 fn player_name(region: &Region, id: PlayerId) -> String {
     if crate::command::console::is_console(id) {
-        return crate::command::console::NAME.to_owned();
+        return crate::command::console::name(id).to_owned();
     }
     region
         .players

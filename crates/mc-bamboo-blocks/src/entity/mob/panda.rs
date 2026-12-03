@@ -850,6 +850,7 @@ pub(crate) fn apply_pick_up(
     // `with_entity_mut` 连这一刻刚生成、还没并进 tick 列表的物品也找得到。
     // `with_entity_mut` also finds an item spawned this tick and not yet listed.
     let mut current = ItemStack::empty();
+    let mut thrower = None;
     world.with_entity_mut(item, &mut |entity| {
         if entity.removed {
             return;
@@ -858,9 +859,26 @@ pub(crate) fn apply_pick_up(
             && !ground.stack.is_empty()
         {
             current = ground.stack.clone();
+            thrower = ground.thrower;
             entity.discard();
         }
     });
+    // `Panda.pickUpItem`：`onItemPickup`，再 `take(entity, 整堆个数)`，然后才 `discard`。
+    // `Panda.pickUpItem`: `onItemPickup`, then `take(entity, whole count)`, then `discard`.
+    if !current.is_empty() {
+        super::pickup::on_item_pickup(
+            world,
+            thrower,
+            current.clone(),
+            me.id,
+            super::MobType::Panda,
+        );
+        world.push_effect(crate::Effect::TakeItemEntity {
+            item,
+            taker: me.id,
+            amount: current.count,
+        });
+    }
     if current != *taken {
         me.with_mob(|_, mob| {
             if current.is_empty() {

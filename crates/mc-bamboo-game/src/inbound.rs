@@ -59,6 +59,10 @@ pub struct JoinRequest {
     /// 配置时已经发给此连接的标签。
     /// The tag frames sent during this connection’s configuration.
     pub configuration_tags: Option<Arc<crate::NetworkTags>>,
+    /// 转移登录时跳过服务器状态包。
+    ///
+    /// Skip the server status packet on a transfer login.
+    pub transferred: bool,
     /// `ops.json` 里的权限等级，0 到 4。不在表里就是 0。
     ///
     /// Permission level from `ops.json`, 0 through 4. Missing players are 0.
@@ -132,6 +136,10 @@ pub enum Inbound {
     /// A console line read from stdin by the input thread, executed by the world thread
     /// with the server-console source.
     ConsoleCommand(String),
+    /// 在刻边界执行已认证连接的命令，回调只交付结果。
+    ///
+    /// Run an authenticated command at the tick boundary; the callback delivers its output.
+    RconCommand(String, Box<dyn FnOnce(String) + Send>),
     /// 踢出所有玩家并结束世界线程。
     Shutdown,
 }

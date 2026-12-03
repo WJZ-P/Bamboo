@@ -79,7 +79,11 @@ impl TestServer {
     /// Start with the given spawn-radius override; `None` keeps the official
     /// default instead of overriding the rule.
     async fn start_with_spawn_radius(spawn_radius: Option<i32>, config: ServerConfig) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::start_on_port(spawn_radius, config, 0).await
+    }
+
+    pub async fn start_on_port(spawn_radius: Option<i32>, config: ServerConfig, port: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let config = ServerConfig {
             spawn_radius,
@@ -558,4 +562,43 @@ pub fn pong_value(payload: &[u8]) -> i64 {
     let value = reader.i64().unwrap();
     reader.finish().unwrap();
     value
+}
+
+/// 在独立进程内调用官方编码器，临时文件留在工作树内。
+///
+/// Invoke the reference encoder in a separate process inside the worktree.
+pub fn run_ops_oracle(class: &str, game: u16, port: u16) {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+    fn jars(dir: &Path, paths: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                jars(&path, paths);
+            } else if path.extension().is_some_and(|ext| ext == "jar") {
+                paths.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let mut paths = vec![root.join("target/vanilla/versions/26.3/server-26.3.jar")];
+    jars(&root.join("target/vanilla/libraries"), &mut paths);
+    let dir = root.join("target/agent-tmp").join(class);
+    fs::create_dir_all(&dir).unwrap();
+    let status = Command::new("java")
+        .arg("-cp")
+        .arg(std::env::join_paths(paths).unwrap())
+        .arg(root.join(format!("tools/mc-bamboo-vanilla/java/{class}.java")))
+        .args([game.to_string(), port.to_string()])
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{class}: {status}");
 }

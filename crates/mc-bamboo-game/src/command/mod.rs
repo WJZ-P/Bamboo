@@ -57,11 +57,12 @@ mod locate;
 mod looking_at;
 mod loot;
 mod particle;
-mod place;
+pub(crate) mod place;
 mod players;
 mod playsound;
 pub(crate) mod predicate_view;
 mod random;
+mod rcon_text;
 mod recipe;
 mod response;
 mod ride;
@@ -325,6 +326,19 @@ pub(crate) fn on_player_command(
 ///
 /// Run a parsed command: island commands at once, global ones through `port`.
 pub(crate) fn run(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    command: &str,
+    parsed: ParsedCommand,
+) {
+    if crate::structure_editor::defer_place(region, source, &parsed) {
+        return;
+    }
+    run_ready(port, region, source, command, parsed);
+}
+
+pub(crate) fn run_ready(
     port: &mut GlobalPort<'_>,
     region: &mut CommandWorld<'_>,
     source: PlayerId,
@@ -597,6 +611,9 @@ pub(crate) fn run_block_command(
         .with_parser(|| commands().graph.parse(command, source::level(region, id)))
     {
         Ok(parsed) => {
+            if crate::structure_editor::defer_place(region, id, &parsed) {
+                return;
+            }
             let action = commands()
                 .actions
                 .get(parsed.action)

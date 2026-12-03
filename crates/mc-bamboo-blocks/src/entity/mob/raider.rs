@@ -764,29 +764,7 @@ impl RaiderGoal {
                     }) else {
                         return;
                     };
-                    let old = mob.equipment.get(EquipmentSlot::Head).clone();
-                    let chance = mob.equipment.drop_chance(EquipmentSlot::Head);
-                    // `!old.isEmpty()` 短路：旧头盔空着时不抽 `nextFloat`。
-                    // `!old.isEmpty()` short-circuits: no `nextFloat` for an empty head.
-                    let drop_old = !old.is_empty() && {
-                        let roll = (me.random.next_float() - 0.1_f32).max(0.0_f32);
-                        f64::from(roll) < f64::from(chance)
-                    };
-                    let was_leader = mob.raider.patrol_leader;
-                    mob.equipment.set(EquipmentSlot::Head, banner);
-                    mob.equipment.set_drop_chance(EquipmentSlot::Head, 2.0);
-                    mob.raider.set_patrol_leader(true);
-                    ctx.emit(
-                        Command::RaiderPickUpBanner {
-                            item: uid,
-                            old,
-                            old_drop_chance: chance,
-                            drop_old,
-                            was_leader,
-                            raid: mob.raider.raid_id.map(|id| (id, mob.raider.wave)),
-                        },
-                        me,
-                    );
+                    pick_up_leader_banner(me, mob, ctx, uid, &banner);
                 }
             }
             Self::PathfindToRaid => pathfind_tick(me, mob, ctx),
@@ -857,6 +835,52 @@ fn celebration_can_use(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
             .raider
             .raid_view(ctx.blocks(), me.position)
             .is_some_and(|raid| raid.is_loss)
+}
+
+/// `Raider.pickUpItem` 的队长分支；其余旗帜回退到普通换装。
+/// Handle a vacant raid captaincy, falling back to ordinary equipment for other banners.
+pub(super) fn pick_up_leader_banner(
+    me: &mut Entity,
+    mob: &mut super::Mob,
+    ctx: &mut dyn EntityCtx,
+    uid: EntityUid,
+    banner: &ItemStack,
+) -> bool {
+    if !banner.matches(&ominous_banner()) {
+        return false;
+    }
+    let Some(raid) = mob.raider.raid_view(ctx.blocks(), me.position) else {
+        return false;
+    };
+    let wave = mob.raider.wave;
+    if !raid.active || raid.leaders.get(wave as usize).copied().unwrap_or(0) != 0 {
+        return false;
+    }
+    let old = mob.equipment.get(EquipmentSlot::Head).clone();
+    let chance = mob.equipment.drop_chance(EquipmentSlot::Head);
+    // `!old.isEmpty()` 短路：旧头盔空着时不抽 `nextFloat`。
+    // `!old.isEmpty()` short-circuits: no `nextFloat` for an empty head.
+    let drop_old = !old.is_empty() && {
+        let roll = (me.random.next_float() - 0.1_f32).max(0.0_f32);
+        f64::from(roll) < f64::from(chance)
+    };
+    let was_leader = mob.raider.patrol_leader;
+    mob.equipment.set(EquipmentSlot::Head, banner.clone());
+    mob.equipment.set_drop_chance(EquipmentSlot::Head, 2.0);
+    mob.raider.set_patrol_leader(true);
+    ctx.emit(
+        Command::RaiderPickUpBanner {
+            item: uid,
+            kind: mob.mob_type,
+            old,
+            old_drop_chance: chance,
+            drop_old,
+            was_leader,
+            raid: Some((raid.id, wave)),
+        },
+        me,
+    );
+    true
 }
 
 /// `cannotPickUpBanner`：没有活跃袭击、袭击结束、不能当队长、已经戴着旗帜，
@@ -1139,15 +1163,20 @@ pub(crate) fn apply_pick_up_banner(
     world: &mut World,
     me: &mut Entity,
     item: EntityUid,
+    kind: super::MobType,
     old: OldHelmet,
     raid: Option<(i32, i32)>,
 ) {
-    let mut present = false;
+    let mut stack = None;
     world.with_entity_mut(item, &mut |entity| {
-        present = !entity.removed
-            && matches!(&entity.kind, crate::entity::EntityKind::Item(ground) if !ground.stack.is_empty());
+        if !entity.removed
+            && let Some(g) = entity.ground()
+            && !g.stack.is_empty()
+        {
+            stack = Some((g.stack.clone(), g.thrower));
+        }
     });
-    if !present {
+    let Some((banner, thrower)) = stack else {
         me.with_mob(|_, mob| {
             mob.equipment.set(EquipmentSlot::Head, old.stack);
             mob.equipment
@@ -1155,10 +1184,18 @@ pub(crate) fn apply_pick_up_banner(
             mob.raider.set_patrol_leader(old.was_leader);
         });
         return;
-    }
+    };
     if old.drop {
         world.spawn_at_location(me.position, old.stack);
     }
+    let amount = banner.count;
+    super::pickup::on_item_pickup(world, thrower, banner, me.id, kind);
+    world.push_effect(crate::Effect::TakeItemEntity {
+        item,
+        taker: me.id,
+        amount,
+    });
+    world.remove_entity(item);
     if let Some((id, wave)) = raid {
         world.push_effect(crate::Effect::RaidSetLeader {
             id,
@@ -1166,7 +1203,6 @@ pub(crate) fn apply_pick_up_banner(
             leader: me.id,
         });
     }
-    world.remove_entity(item);
 }
 
 /// 落地 [`Command::RaiderJoinRaid`]：把附近没参加袭击的袭击者登记进名册。
@@ -1561,6 +1597,7 @@ mod tests {
         for raider in &mut raiders {
             ctx::apply(
                 ctx::Command::RaiderPickUpBanner {
+                    kind: super::super::MobType::Pillager,
                     item,
                     old: helmet.clone(),
                     old_drop_chance: 0.085,

@@ -151,6 +151,19 @@ const IMPLEMENTED: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "max-tick-time",
+    "rate-limit",
+    "broadcast-rcon-to-ops",
+    "rcon.password",
+    "rcon.port",
+    "enable-rcon",
+    "query.port",
+    "enable-query",
+    "function-permission-level",
+    "entity-broadcast-range-percentage",
+    "simulation-distance",
+    "log-ips",
+    "accepts-transfers",
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
@@ -179,6 +192,19 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enforce-whitelist",
     "op-permission-level",
     "enable-status",
+    "max-tick-time",
+    "rate-limit",
+    "broadcast-rcon-to-ops",
+    "rcon.password",
+    "rcon.port",
+    "enable-rcon",
+    "query.port",
+    "enable-query",
+    "function-permission-level",
+    "entity-broadcast-range-percentage",
+    "simulation-distance",
+    "log-ips",
+    "accepts-transfers",
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
@@ -1213,10 +1239,62 @@ pub struct OfficialConfig {
     ///
     /// `op-permission-level`: the level granted by `/op`, 0 to 4.
     pub op_permission_level: u8,
+    /// 单个主控刻超过期限后允许的毫秒数，非正值关闭。
+    ///
+    /// Milliseconds a master tick may overrun its deadline. Nonpositive values disable the watchdog.
+    pub max_tick_time: i64,
+    /// 远程控制台命令是否通知在线管理员。
+    ///
+    /// Whether remote console commands inform online operators.
+    pub broadcast_rcon_to_ops: bool,
+    /// 加载函数时可用的命令权限等级。
+    ///
+    /// Permission level used when compiling functions.
+    pub function_permission_level: u8,
+    /// 实体跟踪距离的百分比。
+    ///
+    /// Percentage of the entity tracking range.
+    pub entity_broadcast_range_percentage: i32,
+    /// 登录包和玩家模拟票的距离（区块）。
+    ///
+    /// Distance in chunks for the login packet and player simulation tickets.
+    pub simulation_distance: i32,
     /// `enable-status`：关掉后不回应服务器列表请求。
     ///
     /// `enable-status`: when off, server list requests get no reply.
     pub enable_status: bool,
+    /// 平滑入站包速率上限，非正值关闭。
+    ///
+    /// Maximum smoothed incoming packet rate. Nonpositive values disable the limit.
+    pub rate_limit: i32,
+    /// 远程控制台密码；空值关闭监听。
+    ///
+    /// Remote console password; an empty password disables the listener.
+    pub rcon_password: String,
+    /// 远程控制台的监听端口。
+    ///
+    /// Remote console listener port.
+    pub rcon_port: i32,
+    /// 启用远程控制台。
+    ///
+    /// Enable the remote console.
+    pub enable_rcon: bool,
+    /// 查询监听的 UDP 端口。
+    ///
+    /// UDP port for the query listener.
+    pub query_port: i32,
+    /// 启用查询监听。
+    ///
+    /// Enable the query listener.
+    pub enable_query: bool,
+    /// 连接日志是否显示对端地址。
+    ///
+    /// Whether connection logs show the peer address.
+    pub log_ips: bool,
+    /// 是否接受转移握手。
+    ///
+    /// Whether to accept transfer handshakes.
+    pub accepts_transfers: bool,
     /// `chat-spam-threshold-seconds`：聊天刷屏阈值的秒数。
     ///
     /// `chat-spam-threshold-seconds`: the chat spam threshold in seconds.
@@ -1302,7 +1380,20 @@ impl Default for OfficialConfig {
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
+            max_tick_time: 60_000,
+            broadcast_rcon_to_ops: true,
+            function_permission_level: 2,
+            entity_broadcast_range_percentage: 100,
+            simulation_distance: 10,
             enable_status: parse_bool(get("enable-status")),
+            rate_limit: 0,
+            rcon_password: String::new(),
+            rcon_port: 25575,
+            enable_rcon: false,
+            query_port: 25565,
+            enable_query: false,
+            log_ips: parse_bool(get("log-ips")),
+            accepts_transfers: parse_bool(get("accepts-transfers")),
             chat_spam_threshold_seconds: get("chat-spam-threshold-seconds").parse().unwrap_or(10),
             command_spam_threshold_seconds: get("command-spam-threshold-seconds")
                 .parse()
@@ -1363,6 +1454,21 @@ impl OfficialConfig {
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
+                "max-tick-time" => self.max_tick_time.to_string(),
+                "rate-limit" => self.rate_limit.to_string(),
+                "broadcast-rcon-to-ops" => self.broadcast_rcon_to_ops.to_string(),
+                "rcon.password" => self.rcon_password.clone(),
+                "rcon.port" => self.rcon_port.to_string(),
+                "enable-rcon" => self.enable_rcon.to_string(),
+                "query.port" => self.query_port.to_string(),
+                "enable-query" => self.enable_query.to_string(),
+                "function-permission-level" => self.function_permission_level.to_string(),
+                "entity-broadcast-range-percentage" => {
+                    self.entity_broadcast_range_percentage.to_string()
+                }
+                "simulation-distance" => self.simulation_distance.to_string(),
+                "log-ips" => self.log_ips.to_string(),
+                "accepts-transfers" => self.accepts_transfers.to_string(),
                 "chat-spam-threshold-seconds" => self.chat_spam_threshold_seconds.to_string(),
                 "command-spam-threshold-seconds" => self.command_spam_threshold_seconds.to_string(),
                 "max-world-size" => self.max_world_size.to_string(),
@@ -1444,9 +1550,36 @@ impl OfficialConfig {
                 }
                 "enforce-whitelist" => config.enforce_whitelist = parse_bool(&value),
                 "op-permission-level" => {
-                    config.op_permission_level = parse_permission_level(&value, file);
+                    config.op_permission_level = parse_permission_level(
+                        &value,
+                        file,
+                        "op-permission-level",
+                        DEFAULT_OP_PERMISSION_LEVEL,
+                    );
                 }
                 "enable-status" => config.enable_status = parse_bool(&value),
+                "max-tick-time" => config.max_tick_time = value.parse().unwrap_or(60_000),
+                "rate-limit" => config.rate_limit = value.parse().unwrap_or(0),
+                "broadcast-rcon-to-ops" => config.broadcast_rcon_to_ops = parse_bool(&value),
+                "rcon.password" => config.rcon_password = value,
+                "rcon.port" => config.rcon_port = parse_i32(&value, "rcon.port", file, 25575),
+                "enable-rcon" => config.enable_rcon = parse_bool(&value),
+                "query.port" => config.query_port = parse_i32(&value, "query.port", file, 25565),
+                "enable-query" => config.enable_query = parse_bool(&value),
+                "function-permission-level" => {
+                    config.function_permission_level =
+                        parse_permission_level(&value, file, "function-permission-level", 2)
+                }
+                "entity-broadcast-range-percentage" => {
+                    config.entity_broadcast_range_percentage =
+                        parse_i32(&value, "entity-broadcast-range-percentage", file, 100)
+                            .clamp(10, 1000)
+                }
+                "simulation-distance" => {
+                    config.simulation_distance = parse_i32(&value, "simulation-distance", file, 10)
+                }
+                "log-ips" => config.log_ips = parse_bool(&value),
+                "accepts-transfers" => config.accepts_transfers = parse_bool(&value),
                 "chat-spam-threshold-seconds" => {
                     config.chat_spam_threshold_seconds =
                         parse_i32(&value, "chat-spam-threshold-seconds", file, 10);
@@ -1500,6 +1633,11 @@ impl OfficialConfig {
             pause_when_empty_seconds: self.pause_when_empty_seconds,
             enforce_whitelist: self.enforce_whitelist,
             op_permission_level: self.op_permission_level,
+            max_tick_time: self.max_tick_time,
+            broadcast_rcon_to_ops: self.broadcast_rcon_to_ops,
+            function_permission_level: self.function_permission_level,
+            entity_broadcast_range_percentage: self.entity_broadcast_range_percentage,
+            simulation_distance: self.simulation_distance,
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
             command_spam_threshold_seconds: self.command_spam_threshold_seconds,
             max_world_size: self.max_world_size,
@@ -1517,6 +1655,16 @@ impl OfficialConfig {
     pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
         config.properties = self.game_properties();
         config.enable_status = self.enable_status;
+        config.rate_limit = self.rate_limit;
+        config.rcon_password = self.rcon_password.clone();
+        config.rcon_port = self.rcon_port;
+        config.enable_rcon = self.enable_rcon;
+        config.query_port = self.query_port;
+        config.query_host.clone_from(&self.server_ip);
+        config.level_name.clone_from(&self.level_name);
+        config.enable_query = self.enable_query;
+        config.log_ips = self.log_ips;
+        config.accepts_transfers = self.accepts_transfers;
         config.properties_directory = Some(directory.to_path_buf());
         config.resource_pack = self.resource_pack_info();
         config.hide_online_players = self.hide_online_players;
@@ -1691,10 +1839,10 @@ fn parse_difficulty(value: &str, file: &Path) -> Difficulty {
     })
 }
 
-fn parse_permission_level(value: &str, file: &Path) -> u8 {
+fn parse_permission_level(value: &str, file: &Path, key: &str, default: u8) -> u8 {
     server_properties::parse_permission_level(value).unwrap_or_else(|| {
-        warn!(key = "op-permission-level", original = value, file = %file.display(), used = DEFAULT_OP_PERMISSION_LEVEL, "invalid server.properties value, using default");
-        DEFAULT_OP_PERMISSION_LEVEL
+        warn!(key, original = value, file = %file.display(), used = default, "invalid server.properties value, using default");
+        default
     })
 }
 
@@ -1969,7 +2117,12 @@ impl ConfigFiles {
         for (key, value) in self.official.entries() {
             let late = LATE_OFFICIAL_KEYS.contains(&key.as_str());
             if late && !default_entries.contains(&(key.clone(), value.clone())) {
-                out.push(format!("{key}={value}"));
+                let shown = if key == "rcon.password" {
+                    "已设置"
+                } else {
+                    &value
+                };
+                out.push(format!("{key}={shown}"));
             }
         }
         // `bamboo.toml` 逐键比文件里的写法；密钥只报「已设置」。
@@ -2214,15 +2367,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        // 四个世界生成键和 broadcast-console-to-ops 是实现项（59 -> 54），之后又接上
-        // 难度、默认游戏模式等 12 个键和 max-world-size，passthrough 减到 41；资源包五键、
-        // hide-online-players 和 bug-report-link 再减到 34，空服暂停键再减到 33。
-        // The four world-gen keys and broadcast-console-to-ops are implemented (59 -> 54);
-        // twelve more keys (difficulty, gamemode and so on) and max-world-size bring
-        // passthrough down to 41; the five resource pack keys, hide-online-players and
-        // bug-report-link take it to 34, and empty-server pausing to 33.
-        // 空服暂停键生效后剩 33 项透传。
-        assert_eq!(defaults.official.passthrough.len(), 33);
+        assert_eq!(defaults.official.passthrough.len(), 20);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2471,7 +2616,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 33);
+        assert_eq!(loaded.unsupported_keys().len(), 20);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2707,7 +2852,7 @@ mod tests {
         let dir = Temp::new();
         fs::write(
             dir.path().join(PROPERTIES_FILE),
-            "difficulty=2\ngamemode=1\nforce-gamemode=true\nhardcore=TRUE\nspawn-protection=0\n\
+            "difficulty=2\ngamemode=1\nforce-gamemode=true\nhardcore=TRUE\nspawn-protection=0\nsimulation-distance=3\n\
              allow-flight=true\npause-when-empty-seconds=-1\nplayer-idle-timeout=7\nenforce-whitelist=true\n\
              op-permission-level=9\nenable-status=false\nchat-spam-threshold-seconds=3\n\
              command-spam-threshold-seconds=0\n",
@@ -2721,6 +2866,7 @@ mod tests {
         assert!(properties.force_game_mode);
         assert!(properties.hardcore);
         assert_eq!(properties.spawn_protection, 0);
+        assert_eq!(properties.simulation_distance, 3);
         assert!(properties.allow_flight);
         assert_eq!(properties.player_idle_timeout, 7);
         assert_eq!(properties.pause_when_empty_seconds, -1);
@@ -2809,6 +2955,100 @@ mod tests {
     }
 
     #[test]
+    fn query_switch_and_port_reach_the_listener() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "enable-query=true\nquery.port=34271\n",
+        )
+        .unwrap();
+        let config = read(dir.path()).unwrap().to_server_config(dir.path());
+        assert!(config.enable_query);
+        assert_eq!(config.query_port, 34271);
+    }
+
+    #[test]
+    fn function_compilation_permission_uses_its_own_default_and_clamps_levels() {
+        let dir = Temp::new();
+        for (text, level) in [("bad", 2), ("-3", 0), ("1", 1), ("7", 4)] {
+            fs::write(
+                dir.path().join(PROPERTIES_FILE),
+                format!("function-permission-level={text}\n"),
+            )
+            .unwrap();
+            let files = read(dir.path()).unwrap();
+            assert_eq!(
+                files
+                    .to_server_config(dir.path())
+                    .properties
+                    .function_permission_level,
+                level
+            );
+            assert!(
+                files
+                    .official
+                    .to_properties()
+                    .contains(&format!("function-permission-level={level}\n"))
+            );
+        }
+    }
+
+    #[test]
+    fn transfer_and_address_settings_round_trip_and_reach_the_server() {
+        let dir = Temp::new();
+        let path = dir.path().join(PROPERTIES_FILE);
+        let defaults = read(dir.path()).unwrap().to_server_config(dir.path());
+        assert!(!defaults.accepts_transfers);
+        assert!(defaults.log_ips);
+        fs::write(path, "accepts-transfers=true\nlog-ips=false\n").unwrap();
+        let files = read(dir.path()).unwrap();
+        let config = files.to_server_config(dir.path());
+        assert!(config.accepts_transfers);
+        assert!(!config.log_ips);
+        write(dir.path(), &files).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), files);
+        assert!(files.non_defaults().contains(&"log-ips=false".to_owned()));
+        assert!(
+            files
+                .non_defaults()
+                .contains(&"accepts-transfers=true".to_owned())
+        );
+    }
+
+    #[test]
+    fn server_operations_properties_reach_runtime_and_round_trip() {
+        let dir = Temp::new();
+        let defaults = read(dir.path()).unwrap().to_server_config(dir.path());
+        assert_eq!(defaults.properties.max_tick_time, 60_000);
+        assert_eq!(defaults.rate_limit, 0);
+        assert_eq!(defaults.properties.simulation_distance, 10);
+        assert_eq!(defaults.properties.entity_broadcast_range_percentage, 100);
+        assert!(!defaults.enable_query && !defaults.enable_rcon);
+        assert_eq!((defaults.query_port, defaults.rcon_port), (25565, 25575));
+        assert!(defaults.rcon_password.is_empty());
+        assert!(defaults.properties.broadcast_rcon_to_ops);
+        fs::write(dir.path().join(PROPERTIES_FILE), concat!(
+            "max-tick-time=9876543210\nrate-limit=33\nsimulation-distance=3\n",
+            "entity-broadcast-range-percentage=1001\nfunction-permission-level=4\n",
+            "enable-rcon=true\nrcon.port=34281\nrcon.password=sample\nbroadcast-rcon-to-ops=false\n",
+            "enable-query=true\nquery.port=34271\n",
+        )).unwrap();
+        let files = read(dir.path()).unwrap();
+        let config = files.to_server_config(dir.path());
+        assert_eq!(config.properties.max_tick_time, 9_876_543_210);
+        assert_eq!(config.rate_limit, 33);
+        assert_eq!(config.properties.simulation_distance, 3);
+        assert_eq!(config.properties.entity_broadcast_range_percentage, 1000);
+        assert_eq!(config.properties.function_permission_level, 4);
+        assert!(config.enable_rcon && config.enable_query);
+        assert_eq!((config.rcon_port, config.query_port), (34281, 34271));
+        assert_eq!(config.rcon_password, "sample");
+        assert!(!config.properties.broadcast_rcon_to_ops);
+        write(dir.path(), &files).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), files);
+    }
+
+    #[test]
     fn console_config_reaches_the_server_and_round_trips() {
         let dir = Temp::new();
         let mut files = ConfigFiles::default();
@@ -2831,12 +3071,14 @@ mod tests {
     fn non_defaults_hide_secrets() {
         let mut files = ConfigFiles::default();
         files.bamboo.forwarding_secret = "supersecret".to_owned();
+        files.official.rcon_password = "supersecret".to_owned();
         let changed = files.non_defaults();
         assert!(
             changed
                 .iter()
                 .any(|line| line == "forwarding_secret=已设置")
         );
+        assert!(changed.contains(&"rcon.password=已设置".to_owned()));
         assert!(!changed.iter().any(|line| line.contains("supersecret")));
     }
 

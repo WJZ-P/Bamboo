@@ -869,6 +869,9 @@ fn run_entry(
     let outcome = bound.enter(|| {
         with_tail_mode(TailMode::default(), || {
             region.with_dim(dim, |region| {
+                if crate::structure_editor::defer_place(region, bound.id, &entry.parsed) {
+                    return Ok(());
+                }
                 command::run_compiled(port, region, bound.id, &entry.parsed, entry.action)
             })
         })

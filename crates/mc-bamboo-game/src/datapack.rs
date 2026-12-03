@@ -109,6 +109,8 @@ pub(crate) const DEFAULT_FUNCTION_PERMISSION: u8 = mc_bamboo_command::permission
 ///
 /// What a background load hands back.
 struct Loaded {
+    templates: crate::structure_template::Index,
+    scan_sequence: u64,
     repository: Repository,
     selected: Vec<String>,
     data: DataGeneration,
@@ -126,6 +128,7 @@ struct Pending {
 ///
 /// The mutable data pack state. It lives in `Global` and only the master touches it.
 pub(crate) struct PackState {
+    pub(crate) templates: Arc<crate::structure_template::Templates>,
     pub repository: Repository,
     pub data: Arc<DataGeneration>,
     /// 官方 `ServerFunctionManager.postReload`：换代后第一刻要跑 `#minecraft:load`。
@@ -186,6 +189,7 @@ impl Default for PackState {
         let mut repository = Repository::new(None);
         repository.configure(&PackConfig::default());
         Self {
+            templates: Arc::default(),
             repository,
             data: Arc::new(DataGeneration::default()),
             post_reload: true,
@@ -212,7 +216,8 @@ fn load(
     permission: u8,
     id: u64,
     previous: Option<&DataGeneration>,
-) -> std::io::Result<DataGeneration> {
+    generated: Option<&std::path::Path>,
+) -> std::io::Result<(DataGeneration, crate::structure_template::Index)> {
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
     let resources = ResourceManager::new(packs, sources, mc_bamboo_data::PACK_FILES)?;
     let tag_snapshot = Arc::new(tag_overrides::build(
@@ -239,17 +244,20 @@ fn load(
     // The official server loads the tags before it compiles functions: `#tag` arguments
     // inside a function resolve against this generation at compile time.
     let functions = tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission))?;
-    Ok(DataGeneration {
-        id,
-        functions,
-        tag_snapshot,
-        tag_frames,
-        recipe_source,
-        advancements,
-        recipes,
-        tags,
-        tables,
-    })
+    Ok((
+        DataGeneration {
+            id,
+            functions,
+            tag_snapshot,
+            tag_frames,
+            recipe_source,
+            advancements,
+            recipes,
+            tags,
+            tables,
+        },
+        crate::structure_template::Index::scan(generated, &resources)?,
+    ))
 }
 
 /// 让一代数据的战利品表 / 谓词 / 物品修饰器覆盖层生效；和这个 `PackState` 上一次装的相同时
@@ -302,18 +310,23 @@ impl PackState {
         config: &PackConfig,
         permission: u8,
     ) -> std::io::Result<Self> {
+        let generated = folder
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|p| p.join("generated"));
         let mut repository = Repository::new(folder);
         let (configured, sources) = repository.configure(config);
         sources.validate(|id| {
             config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
         })?;
-        let data = load(
+        let (data, templates) = load(
             &repository,
             &configured.enabled,
             &sources,
             permission,
             1,
             None,
+            generated.as_deref(),
         )?;
         info!(
             packs = %repository.display_selected(),
@@ -330,6 +343,9 @@ impl PackState {
         apply_tables(&mut tables, &data.tables);
         Ok(Self {
             repository,
+            templates: Arc::new(crate::structure_template::Templates::new(
+                generated, templates,
+            )),
             data: Arc::new(data),
             post_reload: true,
             function_permission: permission,
@@ -386,6 +402,8 @@ impl PackState {
         let mut repository = self.repository.clone();
         let permission = self.function_permission;
         let id = self.data.id + 1;
+        let generated = self.templates.generated().map(std::path::Path::to_owned);
+        let scan_sequence = self.templates.sequence();
         let previous = Arc::clone(&self.data);
         let work = move || {
             let result = (|| {
@@ -402,15 +420,18 @@ impl PackState {
                         (selected, sources)
                     }
                 };
-                let data = load(
+                let (data, templates) = load(
                     &repository,
                     &selected,
                     &sources,
                     permission,
                     id,
                     Some(&previous),
+                    generated.as_deref(),
                 )?;
                 Ok(Loaded {
+                    templates,
+                    scan_sequence,
                     repository,
                     selected,
                     data,
@@ -476,6 +497,8 @@ impl PackState {
             connections.publish(&loaded.data.tag_frames);
         }
         apply_tables(&mut self.tables, &loaded.data.tables);
+        self.templates
+            .reload(loaded.templates, loaded.scan_sequence);
         self.repository = loaded.repository;
         self.repository.set_selected(&loaded.selected);
         let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));

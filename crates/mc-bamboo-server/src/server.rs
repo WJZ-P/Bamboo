@@ -319,6 +319,7 @@ fn encode_status(
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
+    pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) config: ServerConfig,
     pub(crate) responses: PreEncodedResponses,
     /// 世界线程发布出来的管理名单快照，登录准入只读这一份。
@@ -380,6 +381,26 @@ impl Shared {
         self.refresh_status(&players);
         let status = self.status.read().expect("状态缓存的锁不应该中毒");
         Arc::clone(&status.frame)
+    }
+
+    pub(crate) fn query_count(&self) -> usize {
+        self.players
+            .lock()
+            .expect("玩家表锁不应中毒")
+            .values()
+            .filter(|p| p.joined.is_some())
+            .count()
+    }
+
+    pub(crate) fn query_names(&self) -> Vec<String> {
+        let players = self.players.lock().expect("玩家表锁不应中毒");
+        let mut names: Vec<_> = players
+            .values()
+            .filter_map(|p| Some((p.joined?, p.info.name.clone())))
+            .collect();
+        drop(players);
+        names.sort_unstable_by_key(|p| p.0);
+        names.into_iter().map(|p| p.1).collect()
     }
 
     /// 调用方要拿着玩家表的锁。否则两条连接同时进出时，先算出的人数可能最后才写进缓存，
@@ -511,6 +532,7 @@ pub struct Server {
     listener: TcpListener,
     shared: Arc<Shared>,
     inbox: InboundReceiver,
+    rate_samples: Option<crate::rate::Samples>,
     admin: AdminInit,
     /// 世界线程发布名单变更的接收端，由 `run` 里的写盘任务消费。
     message_receiver: Receiver<AdminMessage>,
@@ -540,8 +562,12 @@ impl Server {
         let lists = ListDirectory::at(config.list_directory.clone());
         let snapshot = lists.load();
         let (messages, message_receiver) = mpsc::channel();
+        let (rate_registrations, rate_samples) = (config.rate_limit > 0)
+            .then(|| crate::rate::Samples::new(config.rate_limit))
+            .unzip();
         let shared = Arc::new(Shared {
             configuration_ready: OnceLock::new(),
+            rate_registrations,
             config,
             responses,
             admin: RwLock::new(Arc::new(snapshot.clone())),
@@ -565,6 +591,7 @@ impl Server {
             listener,
             shared,
             inbox,
+            rate_samples,
             admin: AdminInit {
                 snapshot,
                 messages: Some(messages),
@@ -621,12 +648,18 @@ impl Server {
                 .get_or_init(CancellationToken::new)
                 .clone()
         });
+        let samples = self.rate_samples.take();
         self.run_with_world(
             move |mut inbox| {
                 if let Some(ready) = ready {
                     inbox.on_initial_tags(move || ready.cancel());
                 }
-                World::with_admin(config, inbox, keys, admin).run()
+                let world = World::with_admin(config, inbox, keys, admin);
+                if let Some(mut samples) = samples {
+                    world.run_with_tick_hook(move || samples.tick());
+                } else {
+                    world.run();
+                }
             },
             shutdown,
         )
@@ -643,6 +676,7 @@ impl Server {
             listener,
             shared,
             inbox,
+            rate_samples: _,
             admin: _,
             message_receiver,
             inbox_sender,
@@ -653,6 +687,16 @@ impl Server {
         let slots = Arc::new(Semaphore::new(shared.config.max_pre_play_connections));
         let cancel = CancellationToken::new();
         let tasks = TaskTracker::new();
+        if shared.config.enable_rcon
+            && let Ok(address) = listener.local_addr()
+        {
+            crate::rcon::start(address, shared.clone(), &tasks, cancel.clone()).await;
+        }
+        if shared.config.enable_query
+            && let Ok(address) = listener.local_addr()
+        {
+            crate::query::start(address, shared.clone(), &tasks, cancel.clone()).await;
+        }
         let world_stopped = CancellationToken::new();
         tokio::pin!(shutdown);
 
@@ -684,6 +728,7 @@ impl Server {
             };
 
             let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                let peer = connection::loggable_address(peer, shared.config.log_ips);
                 debug!(%peer, "too many connections, dropping this one");
                 continue;
             };

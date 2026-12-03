@@ -79,6 +79,7 @@ impl Harness {
             client: ClientInformation::default(),
             permission_level: level,
             is_op: level > 0,
+            transferred: false,
             peer_ip: "127.0.0.1".to_owned(),
             online_at_login: 0,
             player_data: None,

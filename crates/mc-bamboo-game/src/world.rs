@@ -512,6 +512,8 @@ impl Drop for World {
 /// the parked island), so master and island share one schedule and catch up
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
+    editor_tickets: structure_editors::EditorTickets,
+    watchdog: Option<watchdog::Watchdog>,
     pub(crate) global: Global,
     pub(crate) exploration_trades: crate::exploration_map::trade::TradeSearches,
     pub(crate) exploration_chests: crate::exploration_map::chest::ChestSearches,
@@ -577,6 +579,9 @@ pub(crate) struct Master {
     /// entities and players waiting to change dimension. A skeleton for now;
     /// the dimension-change and portal tasks fill it in.
     pub(crate) dim_transits: transits::Transits,
+    /// 目标岛正在线程上运行时，保留已解析出玩家的拾取事件。
+    /// Keep resolved pickup events while the recipient's island is running.
+    remote_pickups: Vec<(DimId, crate::advancement_triggers::PendingEvent)>,
     /// 上一刻每名玩家所在的维度和区块，用来只在跨区块时发 `PlayerMoved`。玩家票挂在他所在
     /// 维度的宿主上（多维度设计稿 2.2），换维度时从旧维度的宿主撤、到新维度的宿主挂。
     ///
@@ -893,7 +898,7 @@ impl World {
             // them before it starts): the world's `datapacks` folder, with the enabled
             // list from `DataPacks` in `level.dat`. The scheduled events just restored
             // above are kept.
-            let config = save
+            let pack_config = save
                 .level()
                 .data_packs
                 .as_ref()
@@ -906,13 +911,15 @@ impl World {
             let schedule = std::mem::take(&mut global.packs.schedule);
             match crate::datapack::PackState::open(
                 Some(save.dir().root().join("datapacks")),
-                &config,
-                crate::datapack::DEFAULT_FUNCTION_PERMISSION,
+                &pack_config,
+                config.properties.function_permission_level,
             ) {
                 Ok(packs) => global.packs = packs,
                 Err(error) => startup_error = Some(format!("could not load data packs: {error}")),
             }
             global.packs.schedule = schedule;
+        } else {
+            global.packs.function_permission = config.properties.function_permission_level;
         }
         global.packs.connections = Some(inbox.publish_initial_tags(&global.packs.data.tag_frames));
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
@@ -1010,6 +1017,8 @@ impl World {
         };
         let mut world = Self {
             master: Master {
+                editor_tickets: Default::default(),
+                watchdog: None,
                 global,
                 exploration_chests: Default::default(),
                 exploration_trades: Default::default(),
@@ -1044,6 +1053,7 @@ impl World {
                     .map(JoinServerData::frame)
                     .unwrap_or_default(),
                 dim_transits: transits::Transits::default(),
+                remote_pickups: Vec::new(),
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: PerDim::default(),
                 dragon_fight: Some(dragon_fight::startup_fight(save.as_ref(), world_gen.seed)),
@@ -1144,7 +1154,7 @@ impl World {
             .host
             .director_mut()
             .tickets_mut()
-            .set_simulation_distance(crate::interaction::SIMULATION_DISTANCE);
+            .set_simulation_distance(config.properties.simulation_distance);
         if infinite_flat {
             world.islands.region.use_infinite_flat_chunks();
         }
@@ -1681,7 +1691,15 @@ impl World {
         )
     }
 
-    pub fn run(mut self) {
+    /// 按计划运行主控刻，直到关服。
+    /// Run scheduled master ticks until shutdown.
+    pub fn run(self) {
+        self.run_with_tick_hook(|| {});
+    }
+
+    /// 各维度推进后执行连接刻；空服暂停时仍然执行。
+    /// Tick connections after the levels, including on paused master ticks.
+    pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
         if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
             self.stop_director();
@@ -1689,6 +1707,11 @@ impl World {
         }
         let mut timing = WallTiming;
         let mut schedule = Schedule::starting_at(self.profiler().now());
+        self.master.watchdog = watchdog::Watchdog::start(
+            self.master.global.properties.max_tick_time,
+            schedule.expected_start(),
+            schedule.interval,
+        );
         // 混合驱动（计划 5.5）：每刻只等岛到这一刻按计划的开始时刻 + 50 ms；主控自己
         // 落后了不连续补刻。
         // The hybrid drive (plan 5.5): each tick waits for islands only until
@@ -1700,6 +1723,13 @@ impl World {
             let sprint = self.master.global.tick_rate.sprinting();
             self.master.hybrid.deadline = (hybrid && !sprint).then(|| expected + schedule.interval);
             let actual = self.profiler().now();
+            if let Some(watchdog) = &self.master.watchdog {
+                watchdog.publish(if sprint {
+                    actual
+                } else {
+                    expected + schedule.interval
+                });
+            }
             let skipped = schedule.skipped_catch_up();
             let catch_up = schedule.catching_up();
             self.profiler()
@@ -1707,6 +1737,7 @@ impl World {
             if self.tick().is_break() {
                 break;
             }
+            tick_connections();
             let now = self.profiler().now();
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
@@ -2144,7 +2175,10 @@ impl World {
             return false;
         }
         self.master.empty_ticks = self.master.empty_ticks.wrapping_add(1);
+        // 等结构操作收回区块票再空服暂停，否则暂停时 Director 不会交付剩余区块。
+        // Finish pending editor tickets before pausing. A paused Director cannot deliver their chunks.
         self.master.empty_ticks >= threshold
+            && !self.master.global.packs.templates.editors.pending()
     }
 
     fn record_bench_island(&self, id: u32, busy: Duration) {
@@ -2521,6 +2555,19 @@ impl World {
     /// move tickets to the players' new positions.
     fn inbound_phase(&mut self) -> ControlFlow<()> {
         self.poll_world_io::<false>()?;
+        self.poll_structure_editors();
+        for (player, name, ok) in self.master.global.packs.templates.take_replies() {
+            self.run_or_hold(Box::new(move |world| {
+                if let Some(island) = world.islands.island_of_player(player) {
+                    crate::structure_editor::message(
+                        world.region_of(island),
+                        player,
+                        if ok { "save_success" } else { "save_failure" },
+                        Some(&name),
+                    );
+                }
+            }));
+        }
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
         // Publish this tick's global snapshot to the island (island plan, step 5a).
         self.publish_global();
@@ -3701,9 +3748,9 @@ impl World {
             mut request,
             permission_level,
             is_op,
-            restored,
+            mut restored,
             game_mode,
-            join_spawn,
+            mut join_spawn,
             difficulty_frames,
             spawn_chunk,
         } = *pending;
@@ -3756,12 +3803,27 @@ impl World {
                 progress: data.xp_p,
             })
             .unwrap_or_default();
+        let bed_exit = restored.as_mut().and_then(|data| {
+            let [x, y, z] = data.sleeping_pos?;
+            data.sleep_timer = 0;
+            let spot = crate::sleep::leave_bed(
+                region,
+                mc_bamboo_core::BlockPos::new(x, y, z),
+                data.rotation[0],
+            )?;
+            data.rotation = [spot.yaw, spot.pitch];
+            join_spawn.yaw = spot.yaw;
+            join_spawn.pitch = spot.pitch;
+            Some(spot.position)
+        });
+        let transferred = request.transferred;
         region.add_player(
             request,
             JoinSettings {
                 game_mode,
                 difficulty_frames: &difficulty_frames,
                 spawn: join_spawn,
+                bed_exit,
                 hashed_seed,
                 permission_level,
                 is_op,
@@ -3775,7 +3837,7 @@ impl World {
         );
         // 官方 `placeNewPlayer`：传送之后、玩家名单之前发 `server_data`。
         // Vanilla `placeNewPlayer`: `server_data` after the teleport, before the player list.
-        if !self.master.server_data_frame.is_empty() {
+        if !transferred && !self.master.server_data_frame.is_empty() {
             region.links.send_frames(id, &self.master.server_data_frame);
         }
         let now = region.now_millis();
@@ -4199,6 +4261,7 @@ impl World {
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 连接已经结束了，后面的包都不用写给它。
         region.links.remove(id);
+        crate::sleep::wake(region, id, true);
         region.last_action_millis.remove(&id);
         region.peer_ips.remove(&id);
 
@@ -4407,6 +4470,32 @@ impl World {
     ) {
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         match request {
+            PlayRequest::SetStructureBlock(edit) => {
+                if region
+                    .players
+                    .get(&player)
+                    .is_some_and(crate::command_block::player_can_use)
+                {
+                    self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
+                        crate::structure_editor::set_structure(region, player, *edit)
+                    });
+                }
+            }
+            PlayRequest::JigsawGenerate {
+                pos,
+                levels,
+                keep_jigsaws,
+            } => {
+                if region
+                    .players
+                    .get(&player)
+                    .is_some_and(crate::command_block::player_can_use)
+                {
+                    self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
+                        crate::structure_editor::generate(region, player, pos, levels, keep_jigsaws)
+                    });
+                }
+            }
             PlayRequest::ClientInformation(information) => {
                 self.on_client_information(island, player, information);
             }
@@ -4630,11 +4719,51 @@ impl World {
         }
     }
 
+    /// 交回时按同维度玩家路由拾取进度。目标岛尚未交回时保留事件。
+    /// Deliver a pickup to its thrower's island, retaining it while that island is away.
+    fn route_thrown_pickups(&mut self, id: mc_bamboo_world::director::RegionId) {
+        let Some(island) = self.islands.get_mut(id) else {
+            return;
+        };
+        let pickups = std::mem::take(&mut island.region.remote_pickups);
+        let dim = island.region.dim;
+        for (uuid, payload) in pickups {
+            if let Some(player) = self.master.global.player_with_uuid(uuid) {
+                self.master.remote_pickups.push((
+                    dim,
+                    crate::advancement_triggers::PendingEvent {
+                        player,
+                        trigger: "minecraft:thrown_item_picked_up_by_entity",
+                        payload,
+                    },
+                ));
+            }
+        }
+        if !self.master.remote_pickups.is_empty() {
+            let pending = std::mem::take(&mut self.master.remote_pickups);
+            for (dim, event) in pending {
+                let Some(to) = self.islands.island_of_player(event.player) else {
+                    continue;
+                };
+                if crate::island::dim_of(to) == dim {
+                    if let Some(island) =
+                        self.islands.slot_mut(to).and_then(|slot| slot.parked_mut())
+                    {
+                        island.region.pending_triggers.push(event);
+                    } else {
+                        self.master.remote_pickups.push((dim, event));
+                    }
+                }
+            }
+        }
+    }
+
     /// 一个岛的交回（见 [`Self::hand_back`]）。多岛时全局改动的帧借全部玩家扇出。
     ///
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
     /// the frames of global changes fan out through every borrowed player.
     fn hand_back_island(&mut self, id: mc_bamboo_world::director::RegionId) {
+        self.route_thrown_pickups(id);
         // 分离驱动下岛这一刻开头收信产生的回执交给 Director；齐步下回执当场就给了。
         // Under the detached drive, feed the acks from this tick's mail to the
         // Director; in lockstep they were handed over on the spot.
@@ -4769,6 +4898,7 @@ impl World {
     /// and `chunk_tickets.dat`, release the lock, and finally kick everyone.
     /// Every step only logs on error so shutdown can never hang.
     fn shut_down(&mut self) -> ControlFlow<()> {
+        self.master.watchdog.take();
         // 先收回并停掉 Director 线程，之后宿主只归世界线程，原样走
         // `DirectorHost::shutdown` 的排空 / 写盘 / flush。
         // Recall and stop the Director thread first, so the host is once again
@@ -4871,6 +5001,7 @@ impl World {
     /// changes since the last save; the connection layer tells the players once
     /// the world thread has ended.
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
+        self.master.watchdog.take();
         self.stop_director();
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
@@ -5003,16 +5134,16 @@ pub(crate) fn run_raids_and_chunk_source(region: &mut Region, port: &mut GlobalP
     interaction::run_random_ticks(region);
     // 官方 `tickChunks` 在自然刷怪和逐区块随机刻之后调 `tickCustomSpawners`；主世界的
     // 自定义刷怪器按 `MinecraftServer.createLevels` 里的顺序是 `PhantomSpawner`、
-    // `PatrolSpawner`，再往后的猫、村庄围攻、流浪商人；Bamboo 只建模前后三个，
-    // 刷新器仍按这个相对顺序跑，且都在随机刻之后、方块事件和实体之前。
+    // `PatrolSpawner`、`CatSpawner`、`VillageSiege`、`WanderingTraderSpawner`，
+    // 都在随机刻之后、方块事件和实体之前。
     // Vanilla `tickChunks` calls `tickCustomSpawners` after natural spawning and the
     // per-chunk random ticks. The overworld's custom spawners run in
     // `MinecraftServer.createLevels` order: `PhantomSpawner`, `PatrolSpawner`,
-    // then the cat, village-siege and wandering-trader spawners. Bamboo models
-    // the first two and the last; they keep that relative order, all after the
-    // random ticks and before block events and entities.
+    // `CatSpawner`, `VillageSiege`, `WanderingTraderSpawner`, all after the random
+    // ticks and before block events and entities.
     crate::phantom_spawn::tick(region);
     crate::patrol_spawn::tick(region);
+    crate::village_spawn::tick(region);
     crate::wandering_trader_spawn::tick(region, port);
 }
 
@@ -5628,7 +5759,6 @@ mod island_command_tests;
 #[cfg(test)]
 #[path = "world/island_crossing_tests.rs"]
 mod island_crossing_tests;
-#[path = "world/island_death.rs"]
 mod island_death;
 #[cfg(test)]
 #[path = "world/island_death_tests.rs"]
@@ -5700,6 +5830,7 @@ pub(crate) mod tests;
 mod ticket_tests;
 #[path = "world/transits.rs"]
 pub(crate) mod transits;
+mod watchdog;
 #[cfg(test)]
 #[path = "world/waypoint_tests.rs"]
 mod waypoint_tests;
@@ -5716,3 +5847,6 @@ pub(crate) mod end_landing;
 #[cfg(test)]
 #[path = "world/end_portal_tests.rs"]
 mod end_portal_tests;
+
+#[path = "world/structure_editors.rs"]
+mod structure_editors;

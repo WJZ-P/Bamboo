@@ -354,9 +354,11 @@ pub fn place_command_jigsaw(
     random: &WorldgenRandom,
     processor_lists: &ProcessorLists,
     context: &FeaturePlacementContext<'_>,
+    keep_jigsaws: bool,
 ) -> Result<(), String> {
     let bounds = [i32::MIN, i32::MIN, i32::MIN, i32::MAX, i32::MAX, i32::MAX];
     let inputs = JigsawPlaceInputs {
+        keep_jigsaws,
         seed: world.seed,
         chunk_bb: &bounds,
         processor_lists,
@@ -432,6 +434,7 @@ fn place_start(
                 }
                 let before = world.write_count;
                 let inputs = JigsawPlaceInputs {
+                    keep_jigsaws: false,
                     seed: options.seed,
                     chunk_bb: &chunk_bb,
                     processor_lists: options.processor_lists,
@@ -575,6 +578,7 @@ fn jigsaw_intersects(piece: &jigsaw::Piece, chunk_bb: &[i32; 6]) -> bool {
 /// 递归 `place_pool_element` 时不变的调用上下文。
 /// Shared context for a recursive `place_pool_element` call.
 struct JigsawPlaceInputs<'a> {
+    keep_jigsaws: bool,
     seed: i64,
     chunk_bb: &'a [i32; 6],
     processor_lists: &'a ProcessorLists,
@@ -706,7 +710,8 @@ fn place_single_pool_element(
         _ => Vec::new(),
     };
     // `SinglePoolElement.getSettings` 的 processor 链（含 legacy 的 pop-then-append）。
-    let chain = jigsaw::place::assemble_processors(element, &configured, false).unwrap_or_default();
+    let chain = jigsaw::place::assemble_processors(element, &configured, inputs.keep_jigsaws)
+        .unwrap_or_default();
     // processor 只读世界当前状态，先拷一份快照，让 `place_piece` 独占可变 `world`。
     // Processors only read the pre-placement world; snapshot it so `place_piece`
     // can take the mutable borrow.

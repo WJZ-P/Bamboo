@@ -107,6 +107,15 @@ impl ResourceManager {
         })
     }
 
+    /// 最底层的内置资源会不会被已选包的过滤器屏蔽。
+    /// Whether a selected pack hides a resource in the built-in bottom layer.
+    pub fn hides_builtin(&self, namespace: &str, path: &str) -> bool {
+        self.packs
+            .iter()
+            .filter_map(|pack| pack.filter.as_ref())
+            .any(|filter| filter.namespace_filtered(namespace) && filter.path_filtered(path))
+    }
+
     /// 生效的文件是否仍是核心包原表。标签需要每一层都相同。
     /// Whether the effective files still match the core layer, including every layer for tags.
     pub fn unchanged(&self, directory: &str, extension: &str, stacked: bool) -> bool {

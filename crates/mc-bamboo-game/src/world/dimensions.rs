@@ -144,7 +144,7 @@ impl World {
         {
             let tickets = host.director_mut().tickets_mut();
             tickets.set_view_distance(setup.view_distance);
-            tickets.set_simulation_distance(crate::interaction::SIMULATION_DISTANCE);
+            tickets.set_simulation_distance(self.master.global.properties.simulation_distance);
         }
         #[allow(unused_mut)]
         let mut world_gen = setup.world_gen.for_dimension(dim);

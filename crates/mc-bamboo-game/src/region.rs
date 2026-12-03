@@ -249,6 +249,9 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 源岛已记录拾取者和物品，等主控按投掷者 UUID 投递。
+    /// Pickup payloads recorded on this island, awaiting delivery by thrower UUID.
+    pub(crate) remote_pickups: Vec<(uuid::Uuid, serde_json::Value)>,
     /// 这个岛上记下、等主控刻尾收走的换维度请求（[`crate::dimension_change::request`]）。
     ///
     /// Dimension-change requests recorded on this island, collected by the
@@ -454,6 +457,14 @@ pub(crate) struct Region {
     /// `WanderingTraderSpawner`'s in-memory state: `tickDelay` and the RNG's
     /// internal seed; the two saved fields are the global snapshot.
     pub(crate) wandering_trader_spawner: WanderingTraderSpawnerState,
+    /// `CatSpawner.nextTick`：村庄刷猫的倒数，不存档。
+    ///
+    /// `CatSpawner.nextTick`: the village cat countdown; not saved.
+    pub(crate) cat_spawner: mc_bamboo_blocks::entity::mob::village_spawners::CatSpawner,
+    /// `VillageSiege` 的全部内存状态，不存档。
+    ///
+    /// All of `VillageSiege`'s in-memory state; not saved.
+    pub(crate) village_siege: mc_bamboo_blocks::entity::mob::village_spawners::VillageSiege,
 }
 
 /// 刷新器在岛上的内存状态（不存档；只存随机源的内部种子，便于克隆）。
@@ -498,6 +509,9 @@ pub(crate) struct JoinSettings<'a> {
     pub(crate) game_mode: GameMode,
     pub(crate) difficulty_frames: &'a [u8],
     pub(crate) spawn: RespawnData,
+    /// 在睡眠中保存的玩家，首次位置同步用离床点。
+    /// Use a saved sleeper's dismount for the initial position packet.
+    pub(crate) bed_exit: Option<Vec3>,
     pub(crate) hashed_seed: i64,
     pub(crate) permission_level: u8,
     pub(crate) is_op: bool,
@@ -620,6 +634,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            remote_pickups: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
@@ -685,6 +700,8 @@ impl Region {
             sleep: crate::sleep::SleepStatus::default(),
             phantom_spawner: Default::default(),
             wandering_trader_spawner: WanderingTraderSpawnerState::default(),
+            cat_spawner: Default::default(),
+            village_siege: Default::default(),
         }
     }
 
@@ -724,6 +741,16 @@ impl Region {
             self.redstone_cache =
                 mc_bamboo_blocks::cache::RedstoneCache::new(*self.redstone_cache.config());
         }
+    }
+
+    /// 无限平坦世界用玩家的模拟半径和加载半径计算可运行的区块。
+    ///
+    /// Ticking radius around a player in an infinite flat world.
+    pub(crate) fn simulation_radius(&self) -> i32 {
+        self.global
+            .properties
+            .simulation_distance
+            .clamp(-1, self.view_distance + 1)
     }
 
     /// 未签名消息和过期判断用的现在。测试可以钉死。
@@ -927,6 +954,8 @@ impl Region {
     ) {
         let entity_rules = self.entity_game_rules();
         let player_side = with_players.then(|| crate::interaction::level::PlayerSide {
+            grid: &mut self.player_grid,
+            tick: self.tick,
             links: &mut self.links,
             sound_seeds: &self.sound_seed_generator,
             rules: &self.global.rules,
@@ -1002,6 +1031,7 @@ impl Region {
             game_mode,
             difficulty_frames,
             spawn,
+            bed_exit,
             hashed_seed: state_seed_hash,
             permission_level,
             is_op,
@@ -1020,6 +1050,7 @@ impl Region {
             permission_level: _,
             is_op: _,
             peer_ip,
+            transferred: _,
             online_at_login: _,
             player_data: _,
             player_advancements: _,
@@ -1044,7 +1075,7 @@ impl Region {
             dimensions: &LEVEL_KEYS,
             max_players: self.max_players,
             view_distance: self.view_distance,
-            simulation_distance: self.view_distance,
+            simulation_distance: self.global.properties.simulation_distance,
             dimension_type: self.facts.type_id,
             dimension: self.facts.key,
             hashed_seed: state_seed_hash,
@@ -1091,7 +1122,9 @@ impl Region {
         // `PrepareSpawnTask`: compute the exact landing and send
         // `player_position` when chunks are ready; otherwise use a temporary
         // position and let `finish_pending` complete it after ticket delivery.
-        let (position, ready) = if new_player {
+        let (position, ready) = if let Some(exit) = bed_exit {
+            (exit, true)
+        } else if new_player {
             match crate::spawn_landing::landing(self, None, None, false, true) {
                 Ok((landing, _)) => (landing.position, true),
                 Err(crate::spawn_landing::NotReady) => (temporary_position(self), false),

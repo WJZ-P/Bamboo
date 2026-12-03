@@ -483,7 +483,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla components <java 路径> [--show N]
       mc-bamboo-vanilla command-oracle <java 路径> [--show N] [--break-self-test]
       mc-bamboo-vanilla execute-oracle <java 路径> [--show N] [--break-self-test] [--command-blocks-only]
-      mc-bamboo-vanilla worldgen-command-oracle <java 路径> [--fixture <jsonl>]
+      mc-bamboo-vanilla worldgen-command-oracle <java 路径> [--fixture <jsonl> | --structure-save]
       mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
       mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla pack-menu <java 路径>
