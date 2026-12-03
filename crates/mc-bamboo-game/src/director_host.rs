@@ -1885,13 +1885,15 @@ impl DirectorHost {
     }
 
     /// 每刻推进。预算和计数由 [`Self::begin_tick`] 在刻开头重置。
-    pub(crate) fn tick(&mut self, island: &mut IslandAccess<'_>, now_tick: u64) {
+    pub(crate) fn tick(&mut self, island: &mut IslandAccess<'_>, now_tick: u64, simulate: bool) {
         self.assert_real_host();
         self.replay_outbound();
         self.last_tick = now_tick;
         if self.infinite_flat {
             self.profiler.start_sub(SubPhase::TicketUpdate);
-            self.director.tickets_mut().tick(&mut |_| false);
+            if simulate {
+                self.director.tickets_mut().tick(&mut |_| false);
+            }
             let _ = self.director.tickets_mut().run_updates();
             self.profiler.end_sub();
             return;
@@ -1899,7 +1901,11 @@ impl DirectorHost {
         self.pace_saves(now_tick);
         self.release_ready_save_barriers();
         let mut events = std::mem::take(&mut self.initial_scratch);
-        events.push(Event::Tick { now_tick });
+        events.push(if simulate {
+            Event::Tick { now_tick }
+        } else {
+            Event::FrozenTick { now_tick }
+        });
         self.pump(island, events);
         // 分区器每刻只推进一次（`World` 在这之后调 `finish_island_tick`）：收包阶段和
         // poll_io 的 pump 只攒增量。

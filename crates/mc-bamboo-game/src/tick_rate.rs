@@ -1,7 +1,7 @@
 //! 全服节拍由主控推进，每个岛只读本刻的快照。
 //! The master advances the server clock and publishes one tick decision to its islands.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mc_bamboo_protocol::packet::play::{TickingState, TickingStep};
 use mc_bamboo_protocol::text::Component;
@@ -20,6 +20,7 @@ struct Sprint {
     remaining: i32,
     elapsed: Duration,
     was_frozen: bool,
+    started: Option<Instant>,
 }
 
 /// 服务器权威的节拍状态和最近一百刻耗时。
@@ -71,6 +72,7 @@ impl ServerTickRateManager {
             remaining: ticks,
             elapsed: Duration::ZERO,
             was_frozen: self.snapshot.state.frozen,
+            started: None,
         });
         self.snapshot.state.frozen = false;
         replacing
@@ -84,11 +86,12 @@ impl ServerTickRateManager {
         self.sprint.as_ref().is_some_and(|s| s.remaining > 0)
     }
 
-    pub(crate) fn start_sprint_tick(&mut self) -> bool {
+    pub(crate) fn start_sprint_tick(&mut self, now: Instant) -> bool {
         if self.snapshot.runs_normally
             && let Some(sprint) = &mut self.sprint
             && sprint.remaining > 0
         {
+            sprint.started = Some(now);
             sprint.remaining -= 1;
             true
         } else {
@@ -113,16 +116,21 @@ impl ServerTickRateManager {
         ))
     }
 
-    pub(crate) fn record_tick(&mut self, elapsed: Duration, sprinting: bool) {
+    pub(crate) fn record_tick(&mut self, elapsed: Duration) {
         self.times[self.samples % self.times.len()] = elapsed.as_nanos() as u64;
         self.samples = self.samples.wrapping_add(1);
-        if sprinting && let Some(sprint) = &mut self.sprint {
-            sprint.elapsed += elapsed;
+    }
+
+    pub(crate) fn end_sprint_tick(&mut self, now: Instant) {
+        if let Some(sprint) = &mut self.sprint
+            && let Some(start) = sprint.started.take()
+        {
+            sprint.elapsed += now.saturating_duration_since(start);
         }
     }
 
-    pub(crate) fn query(&self) -> [Component; 3] {
-        let average = self.times.iter().sum::<u64>() / self.samples.clamp(1, 100) as u64;
+    pub(crate) fn query(&self, server_ticks: i32) -> [Component; 3] {
+        let average = self.times.iter().sum::<u64>() / server_ticks.clamp(1, 100) as u64;
         let status = if self.sprinting() {
             "commands.tick.status.sprinting"
         } else if self.snapshot.state.frozen {

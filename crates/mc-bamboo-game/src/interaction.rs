@@ -201,6 +201,22 @@ pub(crate) fn run_entity_ticks(
     // 把骑在矿车里的第一玩家乘客的方向按键同步进矿车，供 `OldMinecartBehavior.moveAlongTrack` 读。
     // Sync each riding player's `getLastClientMoveIntent` onto its minecart before entity ticks.
     sync_minecart_rider_intents(region);
+    if !region.global.ticking.runs_normally {
+        let mut roots: Vec<_> = region
+            .players
+            .values()
+            .filter_map(|p| p.riding.vehicle)
+            .map(|v| crate::riding::root_vehicle(region, v))
+            .collect();
+        if roots.is_empty() {
+            return Vec::new();
+        }
+        roots.sort_unstable();
+        roots.dedup();
+        let (mut level, ticks) = region.entity_level();
+        let outcome = mc_bamboo_blocks::run_player_vehicle_ticks(&mut level, ticks, roots);
+        return send_entity_effects(region, &outcome.effects);
+    }
     if entity_threads == 0 {
         let (mut level, ticks) = region.entity_level();
         let outcome = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
@@ -512,7 +528,7 @@ fn send_entity_effects(
 /// 遍历，官方按哈希顺序并打乱前者，这是已有的差异。
 pub(crate) fn run_random_ticks(region: &mut Region) {
     // `tickSpawningChunk` 第一句是 `incrementInhabitedTime`，在 `tickThunder` 之前。
-    // 官方只在 `TickRateManager.runsNormally()` 时走到这里；Bamboo 没有暂停 / 冻结刻，恒为真。
+    // 官方只在 `TickRateManager.runsNormally()` 时走到这里。
     // 累加只写 ChunkStore 的单独一张表，不换区块版本、不进存盘集合。
     for chunk in crate::natural_spawn::inhabited_time_chunks(region) {
         region.chunks.increment_inhabited_time(chunk);

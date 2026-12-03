@@ -64,11 +64,12 @@ pub(super) fn execute(
         })
         .skip_while(|s| *s != "tick")
         .skip(1);
+    let count = global.server_ticks();
     let manager = &mut global.tick_rate;
     let time = parsed.get("time").and_then(Value::as_time).unwrap_or(1);
     let (message, result) = match (literals.next(), literals.next()) {
         (Some("query"), _) => {
-            for message in manager.query() {
+            for message in manager.query(count) {
                 feedback::success(region, id, message, false);
             }
             feedback::set_result(manager.snapshot.state.rate as i32);
@@ -227,6 +228,22 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_sprint_discards_the_old_ticks_elapsed_time() {
+        let mut rate = ServerTickRateManager::default();
+        let start = std::time::Instant::now();
+        rate.start_sprint(5);
+        assert!(rate.start_sprint_tick(start));
+        assert!(rate.start_sprint(1));
+        rate.end_sprint_tick(start + Duration::from_secs(10));
+        assert!(rate.start_sprint_tick(start + Duration::from_secs(12)));
+        rate.end_sprint_tick(start + Duration::from_millis(12_005));
+        assert_eq!(
+            rate.finish_sprint().unwrap(),
+            Component::translate_typed("commands.tick.sprint.report", [200.into(), "5.00".into()])
+        );
+    }
+
+    #[test]
     fn tick_sprint_restores_freeze_after_its_last_measured_tick() {
         let mut scene = Scene::new(&[("Operator", 3)]);
         scene.run("tick freeze");
@@ -237,13 +254,14 @@ mod tests {
         );
         let rate = &mut scene.global.tick_rate;
         assert!(!rate.snapshot.state.frozen);
-        assert!(!rate.start_sprint_tick());
+        let now = std::time::Instant::now();
+        assert!(!rate.start_sprint_tick(now));
         rate.tick();
         for _ in 0..2 {
-            assert!(rate.start_sprint_tick());
-            rate.record_tick(Duration::from_millis(4), true);
+            assert!(rate.start_sprint_tick(now));
+            rate.end_sprint_tick(now + Duration::from_millis(4));
         }
-        assert!(!rate.start_sprint_tick());
+        assert!(!rate.start_sprint_tick(now));
         assert!(rate.sprinting());
         assert!(!rate.can_stop_sprint());
         let report = rate.finish_sprint().unwrap();

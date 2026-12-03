@@ -271,7 +271,8 @@ pub(crate) fn on_move_player(
             pitch,
             on_ground,
             horizontal_collision,
-            check_speed: should_check_speed(player, &region.global.rules),
+            check_speed: region.global.ticking.runs_normally
+                && should_check_speed(player, &region.global.rules),
             allow_flight: region.global.properties.allow_flight,
         },
         &sample,
@@ -446,6 +447,11 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     }
     let here = player.position();
     player.motion.sync_goods(here);
+    if !region.global.ticking.runs_normally && player.teleport.awaiting_position.is_some() {
+        // 传送重发按连接刻计时；冻结的岛时钟不走。
+        // Teleport retries count connection ticks even when the island clock is frozen.
+        player.teleport.sent_at = player.teleport.sent_at.rebased(-1);
+    }
     player.motion.tick_count = player.motion.tick_count.wrapping_add(1);
     player.motion.known_move_packets = player.motion.received_move_packets;
     let kick = flying_tick(player);

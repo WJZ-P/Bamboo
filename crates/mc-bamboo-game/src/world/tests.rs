@@ -2659,6 +2659,32 @@ fn read_cell_on_disk(
     region.read(pos, 32 << 20).unwrap()
 }
 
+#[test]
+fn empty_pause_writes_dirty_forced_chunks_before_any_subsequent_simulation() {
+    let tmp = D6TempDir::new("empty-pause-dirty");
+    let dir = mc_bamboo_storage::world_dir::WorldDir::new(&tmp.0);
+    let mut server = Harness::new_loaded_with_save(2, &tmp.0);
+    let pos = BlockPos::new(5, -59, 5);
+    server.ensure_loaded(&[pos.chunk()]);
+    server
+        .world
+        .master
+        .global
+        .properties
+        .pause_when_empty_seconds = 1;
+    server.world.master.empty_ticks = 19;
+    server.set_block(pos, blocks::DIAMOND_BLOCK);
+    server.world.islands.region.touch(pos);
+    let before = server.global().server_ticks();
+    server.tick();
+    server.world.master.host.flush_io();
+    assert_eq!(server.global().server_ticks(), before);
+    let bytes = read_cell_on_disk(&dir, 0, pos.chunk()).expect("暂停时写入脏区块");
+    let saved = mc_bamboo_storage::chunk_nbt::decode_bytes(&bytes).unwrap();
+    assert_eq!(saved.column.chunk().block(5, -59, 5), blocks::DIAMOND_BLOCK);
+    server.shut_down();
+}
+
 /// 官方实体不在区块里：实体动了不让区块变脏（方块那一份不重写），实体那一份只在
 /// 6000 刻自动保存开的那一轮里单独写出；`/save-all` 连实体一起存。
 ///

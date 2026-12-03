@@ -561,6 +561,7 @@ pub(crate) struct Master {
     pub(crate) director_tick: u64,
     sprinting_this_tick: bool,
     empty_ticks: i32,
+    paused: bool,
     /// 存档会话。`None` 表示这一局不存档。
     save: Option<SaveSession>,
     /// 启动阶段打开存档失败的原因；非空时 `run` 直接拒绝启动。
@@ -987,6 +988,7 @@ impl World {
                 director_tick: 0,
                 sprinting_this_tick: false,
                 empty_ticks: 0,
+                paused: false,
                 save,
                 startup_error,
                 pending_save_success: Vec::new(),
@@ -1651,11 +1653,15 @@ impl World {
             // W1 inter-tick window: the world thread only sleeps on the pacer
             // here, so lend the host to the Director thread and recall right
             // after waking, before the next tick. Both are no-ops when off.
-            self.lend_director();
+            if !self.master.paused {
+                self.lend_director();
+            }
             self.master
                 .pacer
                 .wait_until(schedule.deadline(), &mut timing);
-            self.recall_director();
+            if !self.master.paused {
+                self.recall_director();
+            }
         }
         // 每个出口都收回并停掉 Director 线程，之后原样走现有的关服流程。
         // Every exit recalls and stops the Director thread; the existing
@@ -1912,43 +1918,71 @@ impl World {
         // Official `MinecraftServer.tickServer` does `++tickCount` before
         // `tickChildren`; the periodic time sync uses this since-launch count,
         // independent of the saved `gameTime`.
-        self.master.sprinting_this_tick = self.master.global.tick_rate.start_sprint_tick();
-        if !self.master.sprinting_this_tick
-            && self.master.global.tick_rate.sprinting()
-            && self.master.global.tick_rate.snapshot.runs_normally
+        if self.master.global.tick_rate.sprinting()
+            && !self.master.global.tick_rate.can_stop_sprint()
+            && let Some(report) = self.master.global.tick_rate.finish_sprint()
         {
-            self.run_or_hold(Box::new(|world| {
-                world.on_master(HOME_REGION, Borrow::All, |global, region| {
-                    crate::command::tick::finish(&mut global.tick_rate, region);
+            // 先结束旧冲刺；延迟送达的报告只能携带结果，不能再次修改管理器。
+            // Finish the old sprint now. A delayed report carries only the result.
+            self.run_or_hold(Box::new(move |world| {
+                world.on_master(HOME_REGION, Borrow::All, |_, region| {
+                    crate::command::feedback::success(
+                        region,
+                        crate::command::console::SOURCE,
+                        report,
+                        true,
+                    );
                 });
             }));
+            self.broadcast_all(&crate::links::encode_frames(
+                &self.master.global.tick_rate.snapshot.state,
+            ));
         }
+        self.master.sprinting_this_tick = false;
         if self.empty_pause_due() {
             // 连接队列里可能已经有进服、冲刺或关服请求。
             // A join, sprint or shutdown may already be waiting in the connection queue.
             if self.hybrid() {
-                self.begin_hybrid_tick()?;
+                self.collect_hybrid_returns();
+            }
+            if !self.master.pending_save_success.is_empty() {
+                self.poll_world_io()?;
             }
             self.process_inbox()?;
             self.consume_save_commands();
+            if self.master.global.admin.stop_requested {
+                return self.shut_down();
+            }
             if self.master.global.empty() && !self.master.global.tick_rate.sprinting() {
-                if self.master.empty_ticks
-                    == self
-                        .master
-                        .global
-                        .properties
-                        .pause_when_empty_seconds
-                        .wrapping_mul(20)
-                {
+                if !self.master.paused {
+                    self.master.paused = true;
                     tracing::info!(
                         "Server empty for {} seconds, pausing",
                         self.master.global.properties.pause_when_empty_seconds
                     );
-                    self.run_or_hold(Box::new(Self::autosave));
+                    self.run_or_hold(Box::new(|world| {
+                        if world.master.save.as_ref().is_some_and(|s| s.auto_save()) {
+                            world.snapshot_dirty_dimensions();
+                        }
+                        world.autosave();
+                    }));
                 }
                 return ControlFlow::Continue(());
             }
             self.master.empty_ticks = 0;
+        }
+        self.master.paused = false;
+        // 保留函数、玩家输入与控制台的 FIFO 顺序。它们请求的节拍在下一刻锁存；
+        // 已排队的玩家命令因此可能比官方多执行一刻世界模拟。
+        // Preserve function and inbound ordering. Tick controls take effect at the next
+        // boundary, so queued player commands can leave one extra simulation tick.
+        self.master.global.tick_rate.tick();
+        if self.master.global.tick_rate.sprinting() {
+            self.master.sprinting_this_tick = self
+                .master
+                .global
+                .tick_rate
+                .start_sprint_tick(Instant::now());
         }
         self.master.global.increment_server_ticks();
         self.profiler().begin_tick();
@@ -2015,10 +2049,10 @@ impl World {
             crate::bench::tick_sample(tick, elapsed, elapsed.saturating_sub(island_time));
         }
         let elapsed = self.profiler().end_tick();
-        self.master
-            .global
-            .tick_rate
-            .record_tick(elapsed, self.master.sprinting_this_tick);
+        self.master.global.tick_rate.record_tick(elapsed);
+        if self.master.sprinting_this_tick {
+            self.master.global.tick_rate.end_sprint_tick(Instant::now());
+        }
         flow
     }
 
@@ -2315,7 +2349,6 @@ impl World {
             self.start_island_ticks();
         }
         self.inbound_phase()?;
-        self.master.global.tick_rate.tick();
         if hybrid {
             self.advance_world_clock();
             self.profiler().lap(Phase::WeatherAndTime);
@@ -2417,6 +2450,30 @@ impl World {
     /// handle this tick's inbound messages, bench hooks and save commands, and
     /// move tickets to the players' new positions.
     fn inbound_phase(&mut self) -> ControlFlow<()> {
+        self.poll_world_io()?;
+        // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
+        // Publish this tick's global snapshot to the island (island plan, step 5a).
+        self.publish_global();
+        self.process_inbox()?;
+        // 压测输入跑在收包阶段，等价于一名管理员在世界线程上翻拉杆 / 补物品；
+        // 它的耗时记进 `inbox`，不进后面三个方块侧阶段。默认配置下这里是空操作。
+        self.run_bench_hooks();
+        self.consume_save_commands();
+        self.consume_ticket_requests();
+        self.sync_player_tickets();
+        // 这一刻玩家票刚挂上；区块在下一段的 Director 步进里交付。
+        // 已交付 / 新交付的候选区块就绪后，`Region::advance_tick` 与邮筒
+        // 收信处完成落位（见那里）。
+        for island in self.islands.parked_mut() {
+            crate::spawn_landing::finish_pending(&mut island.region);
+        }
+        // 区块就绪后由 `Region::advance_tick` 完成落位（见那里）。
+        // `Region::advance_tick` finishes the landing once chunks are ready.
+        self.profiler().lap(Phase::Inbox);
+        ControlFlow::Continue(())
+    }
+
+    fn poll_world_io(&mut self) -> ControlFlow<()> {
         // 上一刻发出去的读盘请求，结果在这一刻开头经信箱收回。
         // Read requests dispatched last tick are collected at the start of this tick.
         for host in self.master.host.iter_mut() {
@@ -2464,25 +2521,6 @@ impl World {
             error!("Director thread stopped unexpectedly; shutting down");
             return self.shut_down();
         }
-        // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
-        // Publish this tick's global snapshot to the island (island plan, step 5a).
-        self.publish_global();
-        self.process_inbox()?;
-        // 压测输入跑在收包阶段，等价于一名管理员在世界线程上翻拉杆 / 补物品；
-        // 它的耗时记进 `inbox`，不进后面三个方块侧阶段。默认配置下这里是空操作。
-        self.run_bench_hooks();
-        self.consume_save_commands();
-        self.consume_ticket_requests();
-        self.sync_player_tickets();
-        // 这一刻玩家票刚挂上；区块在下一段的 Director 步进里交付。
-        // 已交付 / 新交付的候选区块就绪后，`Region::advance_tick` 与邮筒
-        // 收信处完成落位（见那里）。
-        for island in self.islands.parked_mut() {
-            crate::spawn_landing::finish_pending(&mut island.region);
-        }
-        // 区块就绪后由 `Region::advance_tick` 完成落位（见那里）。
-        // `Region::advance_tick` finishes the landing once chunks are ready.
-        self.profiler().lap(Phase::Inbox);
         ControlFlow::Continue(())
     }
 
@@ -3777,14 +3815,7 @@ impl World {
         }
     }
 
-    /// 照官方 saveEverything：先给所有脏的已加载区块拍快照交给 IO 线程，
-    /// 再存玩家，最后把 level.dat / data/ 的字节交给 IO 线程。
-    /// 世界线程只编码、不碰磁盘，也不阻塞等 IO（R5 / F3）。岛这时一定停放着。
-    /// Like official saveEverything: snapshot dirty loaded chunks, save
-    /// players, then hand level.dat/data bytes to the IO thread. The world
-    /// thread only encodes, never blocks on IO. The island is parked here.
-    fn save_all(&mut self, flush: bool, source: PlayerId) {
-        debug_assert!(self.islands.all_parked());
+    fn snapshot_dirty_dimensions(&mut self) {
         // 每个维度的宿主给自己维度的岛拍快照（只有主世界时就是原来那一次）。
         // Each dimension's host snapshots its own islands (with only the
         // overworld that is the one call it always was).
@@ -3795,6 +3826,17 @@ impl World {
                 host.snapshot_all_dirty(&mut islands, tick);
             }
         }
+    }
+
+    /// 照官方 saveEverything：先给所有脏的已加载区块拍快照交给 IO 线程，
+    /// 再存玩家，最后把 level.dat / data/ 的字节交给 IO 线程。
+    /// 世界线程只编码、不碰磁盘，也不阻塞等 IO（R5 / F3）。岛这时一定停放着。
+    /// Like official saveEverything: snapshot dirty loaded chunks, save
+    /// players, then hand level.dat/data bytes to the IO thread. The world
+    /// thread only encodes, never blocks on IO. The island is parked here.
+    fn save_all(&mut self, flush: bool, source: PlayerId) {
+        debug_assert!(self.islands.all_parked());
+        self.snapshot_dirty_dimensions();
         self.save_all_players();
         let raid_tables = self.raid_tables();
         self.stage_dragon_fight_save();
@@ -4936,37 +4978,40 @@ fn run_island_world(
     // primed TNT spawned by block or random ticks move in the same game tick.
     let entity_threads = island.entity_threads;
     let region = &mut island.region;
-    region
-        .profiler
-        .begin_chunk_phase(ChunkPhase::ScheduledTicks);
-    region.profiler.begin_partition_phase();
-    {
-        let mut port = match (port_mode, global.as_deref_mut()) {
-            (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
-            _ => GlobalPort::Queued(&mut island.effects),
-        };
-        interaction::run_block_ticks(&mut port, region);
+    let simulate = region.global.ticking.runs_normally;
+    if simulate {
+        region
+            .profiler
+            .begin_chunk_phase(ChunkPhase::ScheduledTicks);
+        region.profiler.begin_partition_phase();
+        {
+            let mut port = match (port_mode, global.as_deref_mut()) {
+                (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
+                _ => GlobalPort::Queued(&mut island.effects),
+            };
+            interaction::run_block_ticks(&mut port, region);
+        }
+        region.profiler.end_partition_phase();
+        region.profiler.end_chunk_phase();
+        region.profiler.lap(Phase::ScheduledTicks);
+        {
+            let mut port = match (port_mode, global.as_deref_mut()) {
+                (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
+                _ => GlobalPort::Queued(&mut island.effects),
+            };
+            run_raids_and_chunk_source(region, &mut port);
+        }
+        // 凋灵的实体 Boss 血条：跟着 `EntityTracking` 每刻刷新观众和进度。
+        // Wither entity boss bars: refresh audience and progress each tick.
+        crate::wither_boss::tick(region);
+        region.profiler.lap(Phase::RandomTicks);
+        region.profiler.begin_chunk_phase(ChunkPhase::BlockEvents);
+        region.profiler.begin_partition_phase();
+        interaction::run_block_events(region);
+        region.profiler.end_partition_phase();
+        region.profiler.end_chunk_phase();
+        region.profiler.lap(Phase::BlockEvents);
     }
-    region.profiler.end_partition_phase();
-    region.profiler.end_chunk_phase();
-    region.profiler.lap(Phase::ScheduledTicks);
-    {
-        let mut port = match (port_mode, global.as_deref_mut()) {
-            (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
-            _ => GlobalPort::Queued(&mut island.effects),
-        };
-        run_raids_and_chunk_source(region, &mut port);
-    }
-    // 凋灵的实体 Boss 血条：跟着 `EntityTracking` 每刻刷新观众和进度。
-    // Wither entity boss bars: refresh audience and progress each tick.
-    crate::wither_boss::tick(region);
-    region.profiler.lap(Phase::RandomTicks);
-    region.profiler.begin_chunk_phase(ChunkPhase::BlockEvents);
-    region.profiler.begin_partition_phase();
-    interaction::run_block_events(region);
-    region.profiler.end_partition_phase();
-    region.profiler.end_chunk_phase();
-    region.profiler.lap(Phase::BlockEvents);
     // `ThrownEnderpearl.tick` 开头按 `ender_pearls_vanish_on_death` 丢弃死掉主人的珍珠。
     // 放在实体阶段之前，和官方「珍珠自己的 tick 先检查」同一位置。
     //
@@ -4994,9 +5039,11 @@ fn run_island_world(
     // `ServerLevel.tick`：龙战在方块事件之后、实体之前（只有持有它的末地岛有）。
     // `ServerLevel.tick`: the dragon fight after block events and before
     // entities (only the end island holding it has one).
-    crate::dragon_fight::tick_island(region);
-    let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
-    crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
+    if simulate {
+        crate::dragon_fight::tick_island(region);
+        let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
+        crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
+    }
     let activations = interaction::run_entity_ticks(entity_threads, region, entity_pool);
     if !activations.is_empty() {
         let mut port = match (port_mode, global) {
@@ -5022,6 +5069,9 @@ fn run_island_world(
     crate::camera::tick(region);
     if island.entity_threads == 0 {
         region.profiler.lap(Phase::Entities);
+    }
+    if !simulate {
+        return;
     }
     region.profiler.begin_chunk_phase(ChunkPhase::BlockEntities);
     region.profiler.begin_partition_phase();
@@ -5066,7 +5116,9 @@ fn run_island_players(
     // 这里跟着玩家 tick 放在随机刻之后。
     interaction::tick_mining(region);
     // 方块实体的 tick：告示牌在这里清掉走远的编辑者。
-    sign::tick_editors(region);
+    if region.global.ticking.runs_normally {
+        sign::tick_editors(region);
+    }
     // 容器开合人数的重查和菜单同步。
     container::tick(region);
     menu::tick(region);
@@ -5248,7 +5300,11 @@ impl Master {
             .rules()
             .bool(mc_bamboo_data::gamerules::SPAWN_MONSTERS);
         self.host.set_spawn_monsters(spawn_monsters);
-        self.host.tick(island, self.director_tick);
+        self.host.tick(
+            island,
+            self.director_tick,
+            self.global.tick_rate.snapshot.runs_normally,
+        );
         // 下界、末地的宿主（建了的话）接着各推一步，顺序固定 主世界 → 下界 → 末地。
         // The nether's and end's hosts (when built) step next, always
         // overworld → nether → end.
@@ -5257,7 +5313,11 @@ impl Master {
                 host.set_saves_enabled(saves_enabled);
                 host.set_spawn_mobs(spawn_mobs);
                 host.set_spawn_monsters(spawn_monsters);
-                host.tick(island, self.director_tick);
+                host.tick(
+                    island,
+                    self.director_tick,
+                    self.global.tick_rate.snapshot.runs_normally,
+                );
             }
         }
     }
@@ -5393,7 +5453,9 @@ impl Schedule {
 /// The function phase at the very start of a tick: catch up on late scheduled events
 /// (normally none; see `World::run_functions`), then run `#load` / `#tick`.
 fn function_phase(global: &mut Global, region: &mut Region) {
-    crate::command::function::tick_schedule(global, region);
+    if global.tick_rate.snapshot.runs_normally {
+        crate::command::function::tick_schedule(global, region);
+    }
     crate::datapack::tick(global, region);
 }
 

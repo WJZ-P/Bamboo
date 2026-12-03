@@ -2772,3 +2772,31 @@ fn deliveries_taken_by_a_late_island_are_counted() {
         );
     });
 }
+
+#[test]
+fn island_debt_replays_the_five_steps_even_after_the_master_refreezes() {
+    bounded(|| {
+        let mut scene = scene(54, 4);
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        let (_, before) = group_state(&mut scene, 1).unwrap();
+        scene
+            .server
+            .world
+            .master
+            .global
+            .tick_rate
+            .snapshot
+            .state
+            .frozen = true;
+        scene.server.world.stall_island(victim, 1, 9);
+        for n in 0..12 {
+            if n == 2 {
+                scene.server.world.master.global.tick_rate.snapshot.step.0 = 5;
+            }
+            scene.server.tick();
+        }
+        assert_eq!(scene.server.world.islands.debt(victim), 0);
+        assert_eq!(group_state(&mut scene, 1).unwrap().1 - before, 5);
+    });
+}
