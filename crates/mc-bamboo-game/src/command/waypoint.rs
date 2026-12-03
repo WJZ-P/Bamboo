@@ -12,7 +12,7 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::text::Component;
 
 pub(super) fn list(
-    _: &mut Global,
+    global: &mut Global,
     world: &mut CommandWorld<'_>,
     id: PlayerId,
     _: &ParsedCommand,
@@ -24,7 +24,7 @@ pub(super) fn list(
             select::Target::Player(id) => {
                 let p = &world.players[&id];
                 crate::player_death::player_display_name(
-                    &world.global.scoreboard,
+                    global.scoreboard(),
                     &p.name,
                     *p.uuid.as_bytes(),
                 )
@@ -35,10 +35,11 @@ pub(super) fn list(
                 if let Some(mc_bamboo_blocks::KindPublic::Mob(mob)) =
                     world.entities.public_at(uid).map(|p| &p.kind)
                 {
-                    name.with_entry(
-                        "insertion",
-                        Tag::String(uuid::Uuid::from_bytes(mob.uuid).to_string()),
-                    )
+                    let holder = uuid::Uuid::from_bytes(mob.uuid).to_string();
+                    global
+                        .scoreboard()
+                        .format_holder_name(&holder, name)
+                        .with_entry("insertion", Tag::String(holder))
                 } else {
                     name
                 }
