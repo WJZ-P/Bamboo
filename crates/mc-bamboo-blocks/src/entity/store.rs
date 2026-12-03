@@ -2504,16 +2504,20 @@ impl EntityStore {
         }
         // 直接读公开快照，不把私有状态移出来再拼回去：发布阶段可能已经把两半
         // 分别换过（并行驱动），`with_mut` 会把它们重新拆错。
-        let (vehicle, passengers) = self
+        let (vehicle, passengers, caravan) = self
             .public_at(uid)
             .map(|public| {
                 let passengers = match &public.kind {
                     KindPublic::Mob(mob) => mob.passengers.clone(),
                     _ => Vec::new(),
                 };
-                (public.vehicle, passengers)
+                let caravan = match &public.kind {
+                    KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
+                    _ => None,
+                };
+                (public.vehicle, passengers, caravan)
             })
-            .unwrap_or((None, Vec::new()));
+            .unwrap_or_default();
         self.unindex_sub(uid);
         let row = self.index.remove(&uid).expect("刚查过 uid");
         self.taken.remove(&uid);
@@ -2523,6 +2527,24 @@ impl EntityStore {
             self.grid_remove(row, &entry.public);
         }
         self.free.push(row);
+        if let Some(links) = caravan {
+            for (other, is_head) in [(links.head, true), (links.tail, false)] {
+                if let Some(other) = other {
+                    self.with_mut(other, |entity| {
+                        if let Some(e) = entity.kind.mob_mut().and_then(|mob| mob.equine.as_mut()) {
+                            let reverse = if is_head {
+                                &mut e.caravan.tail
+                            } else {
+                                &mut e.caravan.head
+                            };
+                            if *reverse == Some(uid) {
+                                *reverse = None;
+                            }
+                        }
+                    });
+                }
+            }
+        }
         // `Entity.setRemoved`：`reason.shouldDestroy()` 时先 `this.stopRiding()`，
         // 再 `getPassengers().forEach(stopRiding)`。两边都当刻断，不等下一次 tick 的
         // `tickPassenger` 补；被移除的实体已经离表，不重新落位。

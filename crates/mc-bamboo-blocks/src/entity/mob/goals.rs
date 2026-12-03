@@ -57,6 +57,7 @@ fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
 pub enum Goal {
     Float,
     ClimbOnTopOfPowderSnow,
+    LlamaCaravan(super::equine::caravan::FollowCaravan),
     RabbitRaid(super::rabbit::RaidGarden),
     Avoid(super::avoid::AvoidEntity),
     /// 狐狸自己的目标。
@@ -941,7 +942,7 @@ impl Goal {
             | Self::GolemStroll { .. }
             | Self::GolemBackToVillage { .. } => &[Flag::Move],
             Self::OfferFlower { .. } => &[Flag::Move, Flag::Look],
-            Self::RunAroundLikeCrazy { .. } => &[Flag::Move],
+            Self::LlamaCaravan(_) | Self::RunAroundLikeCrazy { .. } => &[Flag::Move],
             Self::MeleeAttack { .. }
             | Self::Bow(_)
             | Self::RangedAttack { .. }
@@ -1149,6 +1150,7 @@ impl Goal {
             Self::BreakDoor => "BreakDoorGoal",
             Self::TurtleEgg { .. } => "ZombieAttackTurtleEggGoal",
             Self::RandomStand { .. } => "RandomStandGoal",
+            Self::LlamaCaravan(_) => "LlamaFollowCaravanGoal",
             Self::RunAroundLikeCrazy { .. } => "RunAroundLikeCrazyGoal",
             Self::RangedAttack { .. } => "RangedAttackGoal",
             Self::DrownedTridentAttack { .. } => "DrownedTridentAttackGoal",
@@ -2627,6 +2629,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 UseItemKind::Milk => bright && invisible,
             }
         }
+        Goal::LlamaCaravan(goal) => goal.can_use(me, mob, ctx),
         Goal::Unavailable(_) => false,
         // `SkeletonTrapGoal.canUse`: `level.hasNearbyAlivePlayer(x, y, z, 10)`。
         Goal::SkeletonTrap => {
@@ -3476,6 +3479,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         }
         Goal::GolemStroll { .. } | Goal::GolemBackToVillage { .. } => !mob.navigation.is_done(),
         Goal::OfferFlower { tick } => *tick > 0,
+        Goal::LlamaCaravan(goal) => goal.can_continue(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::can_continue(mob),
         Goal::MeleeAttack {
             track_target,
@@ -3889,6 +3893,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         Goal::Float
         | Goal::HappyGhastFloat
         | Goal::OcelotAttack { .. }
+        | Goal::LlamaCaravan(_)
         | Goal::Unavailable(_)
         | Goal::SkeletonTrap
         | Goal::CubeFloat
@@ -4092,6 +4097,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
 
 fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     match goal {
+        Goal::LlamaCaravan(goal) => goal.stop(me, mob, ctx),
         Goal::SilverfishWakeFriends { .. } => {}
         Goal::SilverfishMergeWithStone { .. } => mob.navigation.stop(),
         Goal::EndermanGaze(goal) => goal.stop(me, mob),
@@ -4814,6 +4820,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         }
         Goal::Panic { .. } | Goal::Stroll { .. } => {}
         Goal::OfferFlower { tick } => super::golem_goals::offer_flower_tick(tick),
+        Goal::LlamaCaravan(goal) => goal.tick(me, mob, ctx),
         Goal::RunAroundLikeCrazy { .. } => super::equine::tame::tick(me, mob, ctx),
         Goal::Swim { .. } | Goal::PufferfishPuff => {}
         Goal::FollowFlock { time_to_recalc, .. } => {

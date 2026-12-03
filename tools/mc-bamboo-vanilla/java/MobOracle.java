@@ -7181,6 +7181,15 @@ public final class MobOracle {
                 tame.rider(0);
                 scenes.add(tame);
             }
+            for (boolean leashed : List.of(false, true)) {
+                Scene caravan = new Scene("zombie_caravan_" + (leashed ? "leashed" : "loose")).ticks(18).difficulty(2);
+                ground(caravan, 16);
+                caravan.mob(12, 0.5, 64.0, 0.5, 0, 71L, 0);
+                caravan.mob(12, 4.5, 64.0, 0.5, 0, 72L, 0);
+                caravan.mob(95, 8.5, 64.0, 0.5, 0, 73L, 0);
+                caravan.mob(0, 0.5, 64.0, 2.5, 0, 74L, 0);
+                scenes.add(caravan);
+            }
             Scene herd = new Scene("zombie_equine_herd").ticks(1200).difficulty(2);
             ground(herd, 12);
             herd.mob(9, 0.5, 64.0, 0.5, 0.0F, 71L, 0);
@@ -26270,6 +26279,7 @@ public final class MobOracle {
                 case 10 -> EntityTypes.DONKEY.create(level, EntitySpawnReason.COMMAND);
                 case 11 -> EntityTypes.MULE.create(level, EntitySpawnReason.COMMAND);
                 case 12 -> EntityTypes.LLAMA.create(level, EntitySpawnReason.COMMAND);
+                case 95 -> EntityTypes.TRADER_LLAMA.create(level, EntitySpawnReason.COMMAND);
                 case 13 -> EntityTypes.ARMADILLO.create(level, EntitySpawnReason.COMMAND);
                 case 14 -> EntityTypes.GOAT.create(level, EntitySpawnReason.COMMAND);
                 case 18 -> EntityTypes.FROG.create(level, EntitySpawnReason.COMMAND);
@@ -26432,6 +26442,7 @@ public final class MobOracle {
             mobs.add(mob);
             level.tracked.add(mob);
         }
+        if (scene.name.equals("zombie_caravan_leashed")) mobs.get(0).setLeashedTo(mobs.get(3), false);
         if (scene.goldDrop != null) {
             // 猪灵场景：一堆金锭掉落物，零速度、立刻可捡。
             // Piglin scenes: a stack of gold ingots, motionless and pickable at once.
@@ -26807,6 +26818,13 @@ public final class MobOracle {
                     child.discard();
                 }
                 splits.append(']');
+            }
+            if (tick == 1 && scene.name.startsWith("zombie_caravan_")) {
+                var b = (net.minecraft.world.entity.animal.equine.Llama) mobs.get(1);
+                var c = (net.minecraft.world.entity.animal.equine.Llama) mobs.get(2);
+                boolean tied = scene.name.equals("zombie_caravan_leashed");
+                if (b.getCaravanHead() != (tied ? mobs.get(0) : null)
+                        || c.getCaravanHead() != (tied ? b : null)) throw new AssertionError(scene.name);
             }
             if (scene.name.startsWith("zombie_equine_llama_wolf")) {
                 if (mobs.get(0).getTarget() == mobs.get(1)) llamaTargetedWolf = true;
@@ -27303,6 +27321,8 @@ public final class MobOracle {
                     out.append(",\"owner\":").append(jsonString(horse.getOwnerReference().getUUID().toString()));
                 }
             }
+            if (mob instanceof net.minecraft.world.entity.animal.equine.Llama llama && llama.inCaravan())
+                out.append(",\"caravanHead\":").append(llama.getCaravanHead().getId());
             out.append(",\"aggr\":").append(mob.isAggressive());
             out.append(",\"brain\":").append(jsonString(BrainOracle.dump(mob)));
             out.append(",\"doors\":").append(mob instanceof Zombie z2 && z2.canBreakDoors());

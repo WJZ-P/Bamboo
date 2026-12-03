@@ -979,6 +979,8 @@ struct CowStep {
     baby: bool,
     #[serde(default)]
     aggr: bool,
+    #[serde(default, rename = "caravanHead")]
+    caravan_head: Option<i32>,
     #[serde(default)]
     doors: bool,
     #[serde(default)]
@@ -3341,6 +3343,7 @@ impl Report {
                     7 => mc_bamboo_blocks::entity::mob::MobType::Fox,
                     8 => mc_bamboo_blocks::entity::mob::MobType::Wolf,
                     9..=12 => equine::scene_kind(cow.kind),
+                    95 => mc_bamboo_blocks::entity::mob::MobType::TraderLlama,
                     13 => mc_bamboo_blocks::entity::mob::MobType::Armadillo,
                     14 => mc_bamboo_blocks::entity::mob::MobType::Goat,
                     18 => mc_bamboo_blocks::entity::mob::MobType::Frog,
@@ -3709,6 +3712,18 @@ impl Report {
                 }
                 world.with_entity_mut(id, &mut piglin::fix_baby_dimensions);
                 ids.push(id);
+            }
+            if case.name == "zombie_caravan_leashed" {
+                use mc_bamboo_blocks::entity::mob::leash::{LeashDelayed, set_leashed_to};
+                let holder = ids[3];
+                let uuid = world.entity(holder).unwrap().kind.mob().unwrap().uuid;
+                world.with_entity_mut(ids[0], &mut |e| {
+                    set_leashed_to(
+                        e.kind.mob_mut().unwrap(),
+                        holder,
+                        LeashDelayed::Entity(uuid),
+                    );
+                });
             }
             // 骑乘场景：官方 `startRiding` 之后，0 号生物身上坐着这名玩家。
             //
@@ -4610,6 +4625,7 @@ impl Report {
                 bits64!(armor);
                 plain!(eq);
                 plain!(tmp);
+                plain!(caravan_head);
                 plain!(rider_count);
                 plain!(owner);
                 plain!(turtle_egg);
@@ -6827,6 +6843,7 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         // Zombie-style scenes compare the baby flag for zombies and equines; other animals use age.
         baby: (mob.mob_type.uses_baby_metadata() || mob.mob_type.is_equine()) && mob.is_baby(),
         aggr: mob.aggressive,
+        caravan_head: mob.equine.as_ref().and_then(|e| e.caravan.head),
         doors: mob.can_break_doors,
         ph: 0,
         pht: 0,

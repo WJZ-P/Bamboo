@@ -20,6 +20,7 @@ use crate::{
     random::RandomSource,
 };
 
+pub(in crate::entity) mod caravan;
 mod death;
 mod goals;
 pub(super) mod horse;
@@ -48,6 +49,8 @@ pub(super) use ranged::{ranged_attack_tick, take_did_spit};
 /// the rider attachment point.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EquinePublic {
+    /// 临时商队链接。 / Transient caravan links.
+    pub caravan: caravan::Links,
     pub flags: u8,
     pub variant: i32,
     pub chested: bool,
@@ -64,6 +67,7 @@ impl EquinePublic {
     /// Copy the synced fields out of the state.
     pub fn of(state: &EquineState) -> Self {
         Self {
+            caravan: state.caravan,
             flags: state.flags(),
             variant: state.variant,
             chested: state.chested,
@@ -88,6 +92,8 @@ impl EquinePublic {
 /// horse and llama variants, llama strength and the server-side timers.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EquineState {
+    /// 临时商队链接。 / Transient caravan links.
+    pub caravan: caravan::Links,
     pub tame: bool,
     pub temper: i32,
     pub owner: Option<[u8; 16]>,

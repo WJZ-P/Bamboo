@@ -1204,6 +1204,12 @@ pub trait EntityCtx {
     /// `me` 是发出者的完整视图；落地函数可以直接改它，tick 函数在 `emit` 之后
     /// 看到的就是改完的自己。tick 函数不能根据 `emit` 之后自己的状态分支。
     fn emit(&mut self, command: Command, me: &mut Entity);
+    /// 认领羊驼队尾。并行模式推迟到落地，返回 None。
+    /// Claim a llama tail, returning None when deferred until parallel commit.
+    fn claim_caravan_tail(&mut self, me: &mut Entity, head: EntityUid) -> Option<bool> {
+        self.emit(Command::JoinCaravan { head }, me);
+        None
+    }
 
     /// 读档时取得绳结；并行算阶段缺少绳结时交给提交阶段创建并重连。
     /// Resolves a saved knot, deferring creation and attachment to parallel commit if needed.
@@ -1828,6 +1834,13 @@ pub enum Command {
         origin: BlockPos,
         pos: BlockPos,
         place: bool,
+    },
+    /// 商队入队与离队。 / Join or leave a caravan.
+    JoinCaravan {
+        head: EntityUid,
+    },
+    LeaveCaravan {
+        head: EntityUid,
     },
     AwardDeathExperience {
         amount: i32,
@@ -3011,6 +3024,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::EndermanBlock { origin, pos, place } => {
             super::mob::enderman::apply_block_goal(me, world, origin, pos, place)
         }
+        Command::JoinCaravan { head } => super::mob::equine::caravan::commit_join(world, me, head),
+        Command::LeaveCaravan { head } => {
+            super::mob::equine::caravan::release_tail(world, me.id, head)
+        }
         Command::DropMobLoot(loot) => {
             for stack in world.mob_loot_drops(loot, me.position) {
                 world.spawn_at_location(me.position, stack);
@@ -3768,6 +3785,12 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 
     fn any_hard_colliders(&self) -> bool {
         self.world.level().entities_table().has_hard_colliders()
+    }
+
+    fn claim_caravan_tail(&mut self, me: &mut Entity, head: EntityUid) -> Option<bool> {
+        Some(super::mob::equine::caravan::claim_tail(
+            self.world, me.id, head,
+        ))
     }
 
     fn emit(&mut self, command: Command, me: &mut Entity) {
