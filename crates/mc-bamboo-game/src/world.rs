@@ -1951,6 +1951,8 @@ impl World {
             }
             if !self.master.paused {
                 self.master.paused = true;
+                let count = self.master.global.server_ticks();
+                self.master.global.tick_rate.reset_autosave(count);
                 tracing::info!(
                     "Server empty for {} seconds, pausing",
                     self.master.global.properties.pause_when_empty_seconds
@@ -3217,10 +3219,11 @@ impl World {
             + self.master.dim_transits.credits.flush();
         self.profiler().record(Metric::FlushBytes, flush_bytes);
         self.profiler().lap(Phase::Flush);
-        // 运行中每 6000 tick 自动保存一次（官方 `autoSave`，`save-on` 控制开关）。
-        // Run-time autosave every 6000 ticks (official `autoSave`, gated by save-on).
-        if self.master.director_tick > 0
-            && self.master.director_tick.is_multiple_of(6_000)
+        // 正常每五分钟开启存盘轮。冲刺时按最近的实测刻速换算。
+        // Start a save round every five minutes, using measured throughput during a sprint.
+        let count = self.master.global.server_ticks();
+        let full_save = self.master.global.tick_rate.autosave_due(count);
+        if full_save
             && self
                 .master
                 .save
@@ -3250,7 +3253,7 @@ impl World {
                 for dim in self.master.host.dims().collect::<Vec<_>>() {
                     let mut islands = self.islands.all_mut_in(dim);
                     if let Some(host) = self.master.host.get_mut(dim) {
-                        host.save_loaded_dirty(&mut islands, tick, save_enabled);
+                        host.save_loaded_dirty(&mut islands, tick, save_enabled, full_save);
                     }
                 }
             }
@@ -3280,7 +3283,7 @@ impl World {
                     let Some(host) = self.master.host.get_mut(dim) else {
                         continue;
                     };
-                    let plan = host.plan_saves(report, tick, save_enabled);
+                    let plan = host.plan_saves(report, tick, save_enabled, full_save);
                     self.assign_save_plan_in(dim, plan);
                 }
                 for (flush, source) in std::mem::take(&mut self.master.deferred_save_all) {

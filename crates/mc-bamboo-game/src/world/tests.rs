@@ -2529,11 +2529,12 @@ fn d6_saves_a_loaded_dirty_chunk_and_keeps_it_loaded() {
 
     // 有待算光照时快照按复查「中 6」推迟；先跑几刻让光照算完再重试。
     for t in 1..8 {
-        server
-            .world
-            .master
-            .host
-            .save_loaded_dirty(&mut server.world.islands.all_mut(), t, true);
+        server.world.master.host.save_loaded_dirty(
+            &mut server.world.islands.all_mut(),
+            t,
+            true,
+            t.is_multiple_of(6000),
+        );
     }
     server.world.master.host.flush_io();
 
@@ -2553,11 +2554,12 @@ fn d6_saves_a_loaded_dirty_chunk_and_keeps_it_loaded() {
     // pos must not be written again. A light-emitting block also dirties nearby
     // chunks, which D6 paces over the following ticks; only assert about pos.
     for t in 2..12 {
-        server
-            .world
-            .master
-            .host
-            .save_loaded_dirty(&mut server.world.islands.all_mut(), t, true);
+        server.world.master.host.save_loaded_dirty(
+            &mut server.world.islands.all_mut(),
+            t,
+            true,
+            t.is_multiple_of(6000),
+        );
         server.world.master.host.flush_io();
         assert!(
             !written_chunks(&server.world.master.host).contains(&pos),
@@ -2738,11 +2740,12 @@ fn entity_changes_wait_for_the_entity_round_and_write_only_the_entity_file() {
     );
     // 匀速保存的普通刻：既不整柱重存，也不单写实体。
     for t in 2..30 {
-        server
-            .world
-            .master
-            .host
-            .save_loaded_dirty(&mut server.world.islands.all_mut(), t, true);
+        server.world.master.host.save_loaded_dirty(
+            &mut server.world.islands.all_mut(),
+            t,
+            true,
+            t.is_multiple_of(6000),
+        );
     }
     server.world.master.host.flush_io();
     assert!(
@@ -2750,11 +2753,12 @@ fn entity_changes_wait_for_the_entity_round_and_write_only_the_entity_file() {
         "实体改动不触发 10 秒一次的整柱重存"
     );
     // 6000 刻自动保存那一刻开一轮：只写实体那一份，方块那一份不动。
-    server
-        .world
-        .master
-        .host
-        .save_loaded_dirty(&mut server.world.islands.all_mut(), 6000, true);
+    server.world.master.host.save_loaded_dirty(
+        &mut server.world.islands.all_mut(),
+        6000,
+        true,
+        true,
+    );
     server.world.master.host.flush_io();
     assert!(written_chunks(&server.world.master.host).contains(&pos));
     assert_eq!(
@@ -2849,11 +2853,12 @@ fn an_entity_leaving_a_chunk_rewrites_both_entity_files() {
             .dirty_loaded_chunks(islands[0], false);
         assert!(dirty.is_empty(), "实体走动不让区块整柱变脏：{dirty:?}");
     }
-    server
-        .world
-        .master
-        .host
-        .save_loaded_dirty(&mut server.world.islands.all_mut(), 6000, true);
+    server.world.master.host.save_loaded_dirty(
+        &mut server.world.islands.all_mut(),
+        6000,
+        true,
+        true,
+    );
     server.world.master.host.flush_io();
     let written = written_chunks(&server.world.master.host);
     assert!(
@@ -2891,11 +2896,12 @@ fn an_entity_round_saves_a_chunk_not_on_disk_whole() {
     )));
     assert!(!server.world.master.host.io().unwrap().has_chunk(pos));
     for t in [6000, 6001, 6002] {
-        server
-            .world
-            .master
-            .host
-            .save_loaded_dirty(&mut server.world.islands.all_mut(), t, true);
+        server.world.master.host.save_loaded_dirty(
+            &mut server.world.islands.all_mut(),
+            t,
+            true,
+            t.is_multiple_of(6000),
+        );
     }
     server.world.master.host.flush_io();
     assert!(written_chunks(&server.world.master.host).contains(&pos));
@@ -2923,11 +2929,12 @@ fn d6_stops_when_auto_save_is_off() {
     server.set_block(mc_bamboo_core::BlockPos::new(3, -60, 3), blocks::GLOWSTONE);
     server.world.islands.region.touch(BlockPos::new(3, -60, 3));
 
-    server
-        .world
-        .master
-        .host
-        .save_loaded_dirty(&mut server.world.islands.all_mut(), 1, false);
+    server.world.master.host.save_loaded_dirty(
+        &mut server.world.islands.all_mut(),
+        1,
+        false,
+        false,
+    );
     server.world.master.host.flush_io();
     assert!(
         written_chunks(&server.world.master.host).is_empty(),
@@ -3104,7 +3111,7 @@ fn d6_saves_a_chunk_with_only_a_container_edit() {
         .world
         .master
         .host
-        .save_loaded_dirty(&mut server.world.islands.all_mut(), 1, true);
+        .save_loaded_dirty(&mut server.world.islands.all_mut(), 1, true, false);
     server.world.master.host.flush_io();
     assert!(
         written_chunks(&server.world.master.host).contains(&pos),

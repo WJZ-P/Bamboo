@@ -80,7 +80,7 @@ pub(super) fn execute(
                 .get("rate")
                 .and_then(Value::as_float)
                 .ok_or_else(|| fail("command.failed"))?;
-            manager.set_rate(rate);
+            manager.set_rate(rate, count);
             state(manager, region);
             (
                 Component::translate("commands.tick.rate.success", [tenths(rate).into()]),
