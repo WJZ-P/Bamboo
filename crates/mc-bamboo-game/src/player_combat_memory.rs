@@ -67,6 +67,8 @@ impl CombatMemory {
     pub(crate) fn view(&self, now: i32) -> PlayerCombat {
         let hurt_by_fresh = now.wrapping_sub(self.last_hurt_by_mob_timestamp) <= HURT_BY_MEMORY;
         PlayerCombat {
+            known_movement: Default::default(),
+            vehicle: None,
             tick_count: now,
             last_hurt_by_mob: self.last_hurt_by_mob.filter(|_| hurt_by_fresh),
             last_hurt_by_mob_timestamp: self.last_hurt_by_mob_timestamp,

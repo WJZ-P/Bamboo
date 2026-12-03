@@ -50,6 +50,7 @@ struct SmallState {
     life: i32,
     /// 蠹虫的 `WakeUpFriendsGoal.lookForFriends`；末影螨恒 0。
     friends: i32,
+    climbing: bool,
     /// 末影人的目标：0 没有，1 是末影螨，2 是别的。
     target: i32,
 }
@@ -134,6 +135,13 @@ fn small_state(entity: &Entity) -> SmallState {
         ],
         life: mob.endermite.life,
         friends,
+        climbing: mob.goals.goals.iter().any(|g| {
+            g.running
+                && matches!(
+                    g.goal,
+                    mc_bamboo_blocks::entity::mob::goals::Goal::ClimbOnTopOfPowderSnow
+                )
+        }),
         target: 0,
     }
 }

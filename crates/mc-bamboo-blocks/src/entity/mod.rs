@@ -42,6 +42,7 @@ pub mod store;
 mod throwable_hit;
 pub mod thrown_egg;
 pub mod view;
+pub mod weapon;
 pub mod wind_charge;
 pub mod wither_skull;
 
@@ -564,6 +565,9 @@ pub struct Entity {
     pub delta: Vec3,
     /// 上一 tick 的位置，官方的 `xo`、`yo`、`zo`。
     pub old_position: Vec3,
+    /// 上两次 baseTick 之间的位移，动能武器按它算相对速度。 / Displacement between base ticks used for kinetic hits.
+    pub known_speed: Vec3,
+    pub(crate) last_known_position: Vec3,
     pub on_ground: bool,
     pub horizontal_collision: bool,
     pub vertical_collision: bool,
@@ -646,6 +650,8 @@ impl Entity {
             position,
             delta: Vec3::default(),
             old_position: position,
+            known_speed: Vec3::default(),
+            last_known_position: position,
             on_ground: false,
             horizontal_collision: false,
             vertical_collision: false,
@@ -819,6 +825,12 @@ impl Entity {
             }
             return;
         }
+        self.known_speed = if self.tick_count == 0 {
+            Vec3::default()
+        } else {
+            self.position.subtract(self.last_known_position)
+        };
+        self.last_known_position = self.position;
         // 生物在 `commonTick` 之前还要跑 `checkDespawn`，整段自己管。
         // Mobs run `checkDespawn` before `commonTick`, so they handle the whole tick.
         if matches!(self.kind, EntityKind::Mob(_)) {

@@ -1981,3 +1981,59 @@ fn bucketed_commit_matches_serial_apply_bit_for_bit() {
 
     assert_eq!(format!("{bucketed:?}"), format!("{serial:?}"));
 }
+
+#[test]
+fn caravan_tail_contention_keeps_one_reciprocal_chain() {
+    use crate::entity::mob::{
+        MobType,
+        leash::{LeashDelayed, set_leashed_to},
+    };
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    let spawn = |world: &mut World, kind, x| {
+        world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(x, 65.0, 0.5)))
+    };
+    let holder = spawn(&mut world, MobType::Cow, -1.5);
+    let a = spawn(&mut world, MobType::Llama, 0.5);
+    let b = spawn(&mut world, MobType::Llama, 4.5);
+    let c = spawn(&mut world, MobType::TraderLlama, 8.5);
+    let uuid = world.entity(holder).unwrap().kind.mob().unwrap().uuid;
+    world.with_entity_mut(a, &mut |e| {
+        set_leashed_to(
+            e.kind.mob_mut().unwrap(),
+            holder,
+            LeashDelayed::Entity(uuid),
+        );
+    });
+    let links = |world: &World, id| {
+        world
+            .entity(id)
+            .unwrap()
+            .kind
+            .mob()
+            .unwrap()
+            .equine
+            .as_ref()
+            .unwrap()
+            .caravan
+    };
+    let blocks = flat_blocks();
+    tick_entities_parallel(&blocks, &mut world, &InlineExecutor);
+    assert_eq!(links(&world, a).tail, Some(b));
+    assert_eq!(links(&world, b).head, Some(a));
+    assert_eq!(links(&world, c).head, None);
+    for _ in 0..4 {
+        tick_entities_parallel(&blocks, &mut world, &InlineExecutor);
+    }
+    assert_eq!(links(&world, a).head, None);
+    assert_eq!(links(&world, a).tail, Some(b));
+    assert_eq!(links(&world, b).head, Some(a));
+    assert_eq!(links(&world, b).tail, Some(c));
+    assert_eq!(links(&world, c).head, Some(b));
+    assert_eq!(links(&world, c).tail, None);
+    world.remove_entity(b);
+    assert_eq!(links(&world, a).tail, None);
+    assert_eq!(links(&world, c).head, None);
+}

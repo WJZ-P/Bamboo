@@ -762,6 +762,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     }
                 }
             }
+            Effect::SpearDismountPlayer { target } => {
+                crate::riding::stop_riding(region, PlayerId(target))
+            }
             Effect::TakeItemEntity {
                 item,
                 taker,
@@ -1272,11 +1275,6 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         .get(projectile as usize)
                         .copied()
                         .unwrap_or("");
-                    let (dx, dy, dz) = (
-                        origin.x - position.x,
-                        origin.y - position.y,
-                        origin.z - position.z,
-                    );
                     crate::advancement_triggers::record(
                         region,
                         id,
@@ -1285,13 +1283,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                             "signal_strength": signal,
                             "projectile": {
                                 "type": name,
-                                "distance": {
-                                    "x": dx.abs(),
-                                    "y": dy.abs(),
-                                    "z": dz.abs(),
-                                    "horizontal_sqr": dx * dx + dz * dz,
-                                    "absolute_sqr": dx * dx + dy * dy + dz * dz,
-                                },
+                                "distance": crate::advancement_triggers::entity_distance(origin, position),
                             },
                         }),
                     );
@@ -1344,6 +1336,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 crate::raid::set_leader(region, id, wave, leader);
             }
             Effect::KillScore {
+                victim_position,
                 credit,
                 blow,
                 victim,
@@ -1357,7 +1350,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     blow,
                     victim,
                     victim_uuid,
-                    Some(killing_blow),
+                    Some((killing_blow, victim_position)),
                     victim_head.clone(),
                 );
             }

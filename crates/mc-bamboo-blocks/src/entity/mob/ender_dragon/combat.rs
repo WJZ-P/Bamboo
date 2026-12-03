@@ -11,7 +11,7 @@ use super::{BODY, HEAD, NECK, WING1, WING2, part_box, phases};
 use crate::{
     entity::{
         Entity, EntityUid, KindPublic,
-        ctx::{Command, EntityCtx, PlayerView},
+        ctx::{Command, EntityCtx},
         mob::{DamageKind, DamageSource, Mob},
     },
     state::BlockState,
@@ -55,28 +55,14 @@ pub(super) fn check_crystals(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx
 
 /// 一个能挨翅膀 / 头的活物：玩家或者生物。
 #[derive(Debug, Clone, Copy)]
-enum Victim {
-    Player(PlayerView),
-    Mob {
-        uid: EntityUid,
-        position: Vec3,
-        team: Option<u32>,
-        hurt_by_mob_at: i32,
-        tick_count: i32,
-    },
+struct Victim {
+    uid: EntityUid,
+    position: Vec3,
+    team: Option<u32>,
+    recently_hurt: bool,
+    is_player: bool,
 }
 
-impl Victim {
-    fn position(&self) -> Vec3 {
-        match self {
-            Self::Player(player) => player.position,
-            Self::Mob { position, .. } => *position,
-        }
-    }
-}
-
-/// `level.getEntities(dragon, area, NO_CREATIVE_OR_SPECTATOR)` 里的活物（分体不是活物，
-/// 过滤掉），生物在前（按 uid），玩家在后。
 fn living_in(me: &Entity, ctx: &dyn EntityCtx, area: Aabb) -> Vec<Victim> {
     let view = ctx.blocks();
     let mut out = Vec::new();
@@ -87,12 +73,12 @@ fn living_in(me: &Entity, ctx: &dyn EntityCtx, area: Aabb) -> Vec<Victim> {
         let KindPublic::Mob(public) = &other.kind else {
             return;
         };
-        out.push(Victim::Mob {
+        out.push(Victim {
+            is_player: false,
             uid: other.uid,
             position: other.position,
             team: view.entity_team(&public.uuid),
-            hurt_by_mob_at: public.last_hurt_by_mob_timestamp,
-            tick_count: public.tick_count,
+            recently_hurt: public.last_hurt_by_mob_timestamp >= public.tick_count - 2,
         });
     });
     view.for_each_player(&mut |player| {
@@ -109,7 +95,14 @@ fn living_in(me: &Entity, ctx: &dyn EntityCtx, area: Aabb) -> Vec<Victim> {
             player.position.z + half,
         );
         if bb.intersects(area) {
-            out.push(Victim::Player(*player));
+            out.push(Victim {
+                is_player: true,
+                uid: player.uid,
+                position: player.position,
+                team: player.team,
+                recently_hurt: player.combat.last_hurt_by_mob_timestamp
+                    >= player.combat.tick_count - 2,
+            });
         }
     });
     out
@@ -137,24 +130,23 @@ fn teams_allow(ctx: &dyn EntityCtx, mob: &Mob, target_team: Option<u32>) -> bool
 /// Bamboo 没有通用框架，和凋灵之首一样当空操作。
 fn strike(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, victim: &Victim, amount: f32) {
     let source = mob_attack(me, mob);
-    match victim {
-        Victim::Player(player) => {
-            let attacker = {
-                let mut whole = me.clone();
-                whole.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));
-                whole.split().public
-            };
-            ctx.hurt_player(player.uid, source, amount, me, &attacker);
-        }
-        Victim::Mob { uid, .. } => ctx.emit(
+    if victim.is_player {
+        let attacker = {
+            let mut whole = me.clone();
+            whole.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));
+            whole.split().public
+        };
+        ctx.hurt_player(victim.uid, source, amount, me, &attacker);
+    } else {
+        ctx.emit(
             Command::HurtMob {
-                target: *uid,
+                target: victim.uid,
                 source,
                 amount,
                 on_hit: None,
             },
             me,
-        ),
+        );
     }
 }
 
@@ -174,11 +166,7 @@ pub(super) fn wing_knockback(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entit
         let area = mob.dragon.part_box(part).inflated(1.0);
         let victims = living_in(me, ctx, area);
         for victim in &victims {
-            let team = match victim {
-                Victim::Player(player) => player.team,
-                Victim::Mob { team, .. } => *team,
-            };
-            if teams_allow(ctx, mob, team) {
+            if teams_allow(ctx, mob, victim.team) {
                 strike(me, mob, ctx, victim, 10.0);
             }
         }
@@ -192,45 +180,23 @@ fn knock_back(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, victims: &[Vi
     let center_x = (body.min_x + body.max_x) / 2.0;
     let center_z = (body.min_z + body.max_z) / 2.0;
     for victim in victims {
-        let position = victim.position();
+        let position = victim.position;
         let dx = position.x - center_x;
         let dz = position.z - center_z;
         let d = (dx * dx + dz * dz).max(0.1);
         let push = Vec3::new(dx / d * 4.0, 0.200_000_002_980_232_24, dz / d * 4.0);
-        let (team, recently) = match victim {
-            Victim::Player(player) => {
-                ctx.emit(
-                    Command::SonicBoomPush {
-                        target: player.uid,
-                        player: true,
-                        push,
-                    },
-                    me,
-                );
-                (
-                    player.team,
-                    player.combat.last_hurt_by_mob_timestamp >= player.combat.tick_count - 2,
-                )
-            }
-            Victim::Mob {
-                uid,
-                team,
-                hurt_by_mob_at,
-                tick_count,
-                ..
-            } => {
-                ctx.emit(
-                    Command::SonicBoomPush {
-                        target: *uid,
-                        player: false,
-                        push,
-                    },
-                    me,
-                );
-                (*team, *hurt_by_mob_at >= *tick_count - 2)
-            }
-        };
-        if !phases::is_sitting(mob.dragon.phase) && !recently && teams_allow(ctx, mob, team) {
+        ctx.emit(
+            Command::SonicBoomPush {
+                target: victim.uid,
+                player: victim.is_player,
+                push,
+            },
+            me,
+        );
+        if !phases::is_sitting(mob.dragon.phase)
+            && !victim.recently_hurt
+            && teams_allow(ctx, mob, victim.team)
+        {
             strike(me, mob, ctx, victim, 5.0);
         }
     }

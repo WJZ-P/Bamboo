@@ -121,6 +121,8 @@ pub struct EntityPublic {
     pub kind: KindPublic,
     pub position: Vec3,
     pub delta: Vec3,
+    /// 最近两次基础 tick 之间的位移。 / Displacement between the latest base ticks.
+    pub known_speed: Vec3,
     pub on_ground: bool,
     pub yaw: f32,
     pub removed: bool,
@@ -463,6 +465,8 @@ pub struct ItemState {
 pub struct EntityState {
     pub kind: KindState,
     pub old_position: Vec3,
+    /// 上一次基础 tick 的位置。 / Position at the previous base tick.
+    pub last_known_position: Vec3,
     pub tick_count: i32,
     pub fall_distance: f64,
     pub horizontal_collision: bool,
@@ -738,6 +742,8 @@ impl EntityRow {
             position: public.position,
             delta: public.delta,
             old_position: state.old_position,
+            known_speed: public.known_speed,
+            last_known_position: state.last_known_position,
             on_ground: public.on_ground,
             horizontal_collision: state.horizontal_collision,
             vertical_collision: state.vertical_collision,
@@ -889,6 +895,8 @@ impl Entity {
             position: public.position,
             delta: public.delta,
             old_position: state.old_position,
+            known_speed: public.known_speed,
+            last_known_position: state.last_known_position,
             on_ground: public.on_ground,
             horizontal_collision: state.horizontal_collision,
             vertical_collision: state.vertical_collision,
@@ -1088,6 +1096,7 @@ impl Entity {
                 kind: public_kind,
                 position: self.position,
                 delta: self.delta,
+                known_speed: self.known_speed,
                 on_ground: self.on_ground,
                 yaw: self.y_rot,
                 removed: self.removed,
@@ -1098,6 +1107,7 @@ impl Entity {
             state: EntityState {
                 kind: state_kind,
                 old_position: self.old_position,
+                last_known_position: self.last_known_position,
                 tick_count: self.tick_count,
                 fall_distance: self.fall_distance,
                 horizontal_collision: self.horizontal_collision,
@@ -2547,16 +2557,20 @@ impl EntityStore {
         }
         // 直接读公开快照，不把私有状态移出来再拼回去：发布阶段可能已经把两半
         // 分别换过（并行驱动），`with_mut` 会把它们重新拆错。
-        let (vehicle, passengers) = self
+        let (vehicle, passengers, caravan) = self
             .public_at(uid)
             .map(|public| {
                 let passengers = match &public.kind {
                     KindPublic::Mob(mob) => mob.passengers.clone(),
                     _ => Vec::new(),
                 };
-                (public.vehicle, passengers)
+                let caravan = match &public.kind {
+                    KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
+                    _ => None,
+                };
+                (public.vehicle, passengers, caravan)
             })
-            .unwrap_or((None, Vec::new()));
+            .unwrap_or_default();
         self.unindex_sub(uid);
         let row = self.index.remove(&uid).expect("刚查过 uid");
         self.taken.remove(&uid);
@@ -2566,6 +2580,24 @@ impl EntityStore {
             self.grid_remove(row, &entry.public);
         }
         self.free.push(row);
+        if let Some(links) = caravan {
+            for (other, is_head) in [(links.head, true), (links.tail, false)] {
+                if let Some(other) = other {
+                    self.with_mut(other, |entity| {
+                        if let Some(e) = entity.kind.mob_mut().and_then(|mob| mob.equine.as_mut()) {
+                            let reverse = if is_head {
+                                &mut e.caravan.tail
+                            } else {
+                                &mut e.caravan.head
+                            };
+                            if *reverse == Some(uid) {
+                                *reverse = None;
+                            }
+                        }
+                    });
+                }
+            }
+        }
         // `Entity.setRemoved`：`reason.shouldDestroy()` 时先 `this.stopRiding()`，
         // 再 `getPassengers().forEach(stopRiding)`。两边都当刻断，不等下一次 tick 的
         // `tickPassenger` 补；被移除的实体已经离表，不重新落位。

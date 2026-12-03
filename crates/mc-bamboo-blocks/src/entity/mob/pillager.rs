@@ -24,6 +24,7 @@ use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 use super::{
     Mob,
     attributes::Attributes,
+    avoid::{AvoidClass, AvoidEntity},
     crossbow::CrossbowAttack,
     goals::{Goal, GoalSelector, TargetType},
     navigation::Navigation,
@@ -106,11 +107,10 @@ pub(super) fn attributes() -> Attributes {
 }
 
 /// `Pillager.registerGoals`：父类链先注册——`PatrollingMonster` 的巡逻、`Raider` 的四个
-/// 袭击目标——然后是自己的七个。`AvoidEntityGoal<Creaking>` 没有嘎枝可躲，只占位。
+/// 袭击目标——然后是自己的七个。
 ///
 /// `Pillager.registerGoals`: the superclass chain registers first — the
 /// `PatrollingMonster` patrol and the four `Raider` raid goals — then its own seven.
-/// `AvoidEntityGoal<Creaking>` has no creaking to avoid and only keeps its slot.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     let mut goals = vec![(4, Goal::Raider(RaiderGoal::patrol()))];
     goals.extend(super::raider::raider_goals(
@@ -118,7 +118,10 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     ));
     goals.extend([
         (0, Goal::Float),
-        (1, Goal::Unavailable("AvoidEntityGoal")),
+        (
+            1,
+            Goal::Avoid(AvoidEntity::new(AvoidClass::Creaking, 8.0, 1.0, 1.2)),
+        ),
         (
             2,
             Goal::Raider(RaiderGoal::HoldGround {

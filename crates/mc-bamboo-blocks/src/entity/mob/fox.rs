@@ -222,7 +222,7 @@ pub(super) fn goals(navigation: &mut Navigation, sleep_countdown: i32) -> GoalSe
     let mut selector = GoalSelector::default();
     selector.goals = vec![
         wrap(0, Goal::Fox(FoxGoal::Float)),
-        wrap(0, Goal::RabbitPowderSnow),
+        wrap(0, Goal::ClimbOnTopOfPowderSnow),
         wrap(1, Goal::Fox(FoxGoal::Faceplant { countdown: 0 })),
         wrap(
             2,

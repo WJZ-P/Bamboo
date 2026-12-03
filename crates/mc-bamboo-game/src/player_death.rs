@@ -679,7 +679,7 @@ pub(crate) fn award_mob_kill(
     blow: Option<i32>,
     victim: i32,
     victim_uuid: [u8; 16],
-    killing_blow: Option<mc_bamboo_blocks::KillingBlow>,
+    killing_blow: Option<(mc_bamboo_blocks::KillingBlow, mc_bamboo_core::Vec3)>,
     victim_head: Option<mc_bamboo_protocol::item::ItemStack>,
 ) {
     use crate::item_use_stats::{ScoreChange, ScoreKey};
@@ -689,7 +689,7 @@ pub(crate) fn award_mob_kill(
     // source)`，给击杀归属的那名玩家。
     // The last step of `ServerPlayer.awardKillScore`: `PLAYER_KILLED_ENTITY.trigger(this,
     // killed, source)` for the credited player.
-    if let Some(blow) = killing_blow
+    if let Some((blow, victim_position)) = killing_blow
         && let Some(id) = credit.and_then(|uuid| {
             region
                 .players
@@ -703,6 +703,10 @@ pub(crate) fn award_mob_kill(
             region.facts.key,
             &blow,
             victim_head.as_ref(),
+        );
+        payload["entity"]["distance"] = crate::advancement_triggers::entity_distance(
+            region.players[&id].position(),
+            victim_position,
         );
         payload["player"] = crate::advancement_triggers::player_descriptor(region, id);
         crate::advancement_triggers::record(region, id, "minecraft:player_killed_entity", payload);
@@ -1090,6 +1094,7 @@ mod tests {
             uid: 7,
             kind: KindPublic::Tnt { fuse: 0 },
             position: mc_bamboo_core::Vec3::default(),
+            known_speed: Default::default(),
             delta: mc_bamboo_core::Vec3::default(),
             on_ground: false,
             yaw: 0.0,

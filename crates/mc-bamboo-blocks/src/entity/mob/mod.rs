@@ -71,6 +71,7 @@ pub mod leash;
 pub mod living;
 pub mod mooshroom;
 pub mod motion;
+pub mod move_through_village;
 pub mod natural;
 pub mod natural_gen;
 pub mod nautilus;
@@ -111,6 +112,7 @@ pub mod snow_golem;
 pub mod spawn;
 #[cfg(test)]
 mod spawn_sound_tests;
+pub mod spear;
 pub mod spellcaster;
 pub mod spider;
 pub mod squid;
@@ -3718,6 +3720,8 @@ pub struct Mob {
     /// `Mob.setAggressive`：`ZombieAttackGoal` 抬手时置真，同步进 `MobFlags` 的第 4 位。
     pub aggressive: bool,
     pub using_item_flags: u8,
+    /// 动能武器使用时间和已接触实体。 / Active kinetic weapon use and contact history.
+    pub spear_charge: Option<Box<spear::Charge>>,
     /// `Zombie.canBreakDoors`；`finalizeSpawn` 按 0.1 概率置真。
     pub can_break_doors: bool,
     /// `BreakDoorGoal.breakTime`：240 刻破门计时，随实体行搬岛。
@@ -4760,6 +4764,7 @@ impl Mob {
             target: None,
             aggressive: false,
             using_item_flags: 0,
+            spear_charge: None,
             can_break_doors: false,
             door_break_time: 0,
             door_break_progress: -1,
@@ -5291,6 +5296,11 @@ impl Mob {
         self.first_passenger()
     }
 
+    fn invulnerable_to_piercing(&self) -> bool {
+        self.invulnerable
+            && !(self.mob_type == MobType::SulfurCube && sulfur_cube::is_primed(&self.sulfur_cube))
+    }
+
     /// `PathfinderMob.isPanicking`：大脑里有 `IS_PANICKING` 记忆，或者正在跑的目标里有恐慌。
     ///
     /// `PathfinderMob.isPanicking`: an `IS_PANICKING` memory in the brain, or a running
@@ -5323,6 +5333,10 @@ impl Mob {
 /// 别的实体和追踪同步能读到的生物数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobPublic {
+    /// 视线控制器的目标坐标。 / The position requested by the look control.
+    pub look_wanted: Vec3,
+    /// 当前姿势的眼高。 / Eye height in the current pose.
+    pub eye_height: f32,
     /// `Allay.DATA_DANCING` / `DATA_CAN_DUPLICATE`。
     pub allay_dancing: bool,
     /// 猪灵一系别人读得到的状态。
@@ -5574,10 +5588,7 @@ pub struct MobPublic {
     pub custom_name: Option<mc_bamboo_nbt::Tag>,
     pub custom_name_visible: bool,
     pub glowing: bool,
-    /// `Entity.FLAG_INVISIBLE`（共享标志 index 0 的 bit 5）；目前只有盔甲架置位。
-    ///
-    /// `Entity.FLAG_INVISIBLE` (bit 5 of the shared flags, index 0); only the
-    /// armour stand sets it today.
+    /// 隐身效果与盔甲架的隐身标志。 / Invisibility from effects or the armour stand flag.
     pub invisible: bool,
     pub left_handed: bool,
     pub dying: bool,
@@ -5627,6 +5638,8 @@ pub struct MobPublic {
     /// 硫磺方块怪的 `MAX_FUSE` / `FROM_BUCKET` 元数据。
     pub sulfur_cube_max_fuse: i32,
     pub sulfur_cube_from_bucket: bool,
+    /// 无敌生物免疫穿刺，已点燃的硫磺方块怪除外。 / Primed sulfur cubes can be pierced even when invulnerable.
+    pub invulnerable_to_piercing: bool,
     /// `CopperGolem.DATA_WEATHER_STATE` / `COPPER_GOLEM_STATE` 的网络 ID。
     ///
     /// The network ids of `CopperGolem.DATA_WEATHER_STATE` / `COPPER_GOLEM_STATE`.
@@ -5648,6 +5661,8 @@ pub struct MobPublic {
     ///
     /// The players riding this mob; the sync layer sends `set_passengers` from it.
     pub passengers: Vec<EntityUid>,
+    /// 首位乘客能否控制坐骑。 / Whether the first passenger controls this mount.
+    pub first_passenger_controls: bool,
     /// 拴绳牵引者；配对时发 `set_entity_link`。
     ///
     /// The leash holder, sent as `set_entity_link` on pairing.
@@ -5762,6 +5777,8 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
 impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool) -> Self {
         Self {
+            look_wanted: Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z),
+            eye_height: mob.eye_height,
             allay_dancing: mob.allay.dancing,
             piglin: piglin::PiglinPublic::of(mob),
             allay_can_duplicate: mob.allay.can_duplicate,
@@ -5876,7 +5893,10 @@ impl MobPublic {
             custom_name: mob.custom_name.clone(),
             custom_name_visible: mob.custom_name_visible,
             glowing: mob.glowing,
-            invisible: mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible,
+            invisible: (mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible)
+                || mob
+                    .effects
+                    .has(mc_bamboo_data::registries::mob_effect::INVISIBILITY),
             left_handed: mob.left_handed,
             dying: mob.is_dead_or_dying() || mob.dragon.pose_dying,
             happy_ghast_is_leash_holder: mob.happy_ghast.is_leash_holder,
@@ -5899,6 +5919,7 @@ impl MobPublic {
             cube_size: mob.cube.size,
             sulfur_cube_max_fuse: mob.sulfur_cube.max_fuse,
             sulfur_cube_from_bucket: mob.sulfur_cube.from_bucket,
+            invulnerable_to_piercing: mob.invulnerable_to_piercing(),
             copper_golem_weather_state: mob.copper_golem.weather_state.id(),
             copper_golem_state: mob.copper_golem.state.id(),
             creaking: mob.creaking,
@@ -5910,6 +5931,7 @@ impl MobPublic {
                 .map(|(slot, stack)| (slot, stack.clone()))
                 .collect(),
             passengers: mob.passengers.clone(),
+            first_passenger_controls: mob.controlling_passenger().is_some(),
             leash_holder: leash::leash_holder(mob),
             trader_despawn_delay: mob.wandering_trader.despawn_delay,
             armor_stand: mob.armor_stand,
@@ -5941,6 +5963,8 @@ impl MobPublic {
     /// on owned fields, and skip attributes, status effects and equipment when
     /// their generation counters have not changed.
     pub fn refresh_from(&mut self, mob: &Mob, in_water: bool) {
+        self.look_wanted = Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z);
+        self.eye_height = mob.eye_height;
         self.allay_dancing = mob.allay.dancing;
         self.piglin = piglin::PiglinPublic::of(mob);
         self.allay_can_duplicate = mob.allay.can_duplicate;
@@ -6082,7 +6106,10 @@ impl MobPublic {
         }
         self.custom_name_visible = mob.custom_name_visible;
         self.glowing = mob.glowing;
-        self.invisible = mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible;
+        self.invisible = (mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible)
+            || mob
+                .effects
+                .has(mc_bamboo_data::registries::mob_effect::INVISIBILITY);
         self.left_handed = mob.left_handed;
         self.dying = mob.is_dead_or_dying() || mob.dragon.pose_dying;
         self.happy_ghast_is_leash_holder = mob.happy_ghast.is_leash_holder;
@@ -6104,6 +6131,7 @@ impl MobPublic {
         self.cube_size = mob.cube.size;
         self.sulfur_cube_max_fuse = mob.sulfur_cube.max_fuse;
         self.sulfur_cube_from_bucket = mob.sulfur_cube.from_bucket;
+        self.invulnerable_to_piercing = mob.invulnerable_to_piercing();
         self.copper_golem_weather_state = mob.copper_golem.weather_state.id();
         self.copper_golem_state = mob.copper_golem.state.id();
         self.creaking = mob.creaking;
@@ -6126,6 +6154,8 @@ impl MobPublic {
             );
         }
         self.passengers.clone_from(&mob.passengers);
+        self.first_passenger_controls =
+            !mob.passengers.is_empty() && mob.controlling_passenger().is_some();
         self.leash_holder = leash::leash_holder(mob);
         self.trader_despawn_delay = mob.wandering_trader.despawn_delay;
         self.armor_stand = mob.armor_stand;
@@ -6560,6 +6590,8 @@ mod tests {
         let attr_ptr = public.attributes.entries.as_ptr();
 
         // 标量变化：不触发属性表重建，保留原有缓冲指针。
+        zombie.look.set_look_at(4.0, 1.0, 3.0, 30.0, 30.0);
+        zombie.eye_height = 1.0;
         zombie.health = 12.5;
         zombie.x_rot = 15.0;
         zombie.y_head_rot = 45.0;
