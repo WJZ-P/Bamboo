@@ -240,53 +240,95 @@ fn include_template(
     area.include(x.saturating_add(dx), z.saturating_add(dz));
 }
 
+pub(crate) struct DeferredPlace {
+    pub(crate) receiver: Option<(crate::base_command_block::Owner, bool)>,
+    pub(crate) id: PlayerId,
+    pub(crate) source: crate::command::source::Source,
+    pub(crate) dim: DimId,
+    pub(crate) name: String,
+    pub(crate) parsed: mc_bamboo_command::ParsedCommand,
+}
+
+pub(crate) enum Entry {
+    Editor(Request),
+    Place(Box<DeferredPlace>),
+}
+
+impl Entry {
+    fn editor_mut(&mut self) -> Option<&mut Request> {
+        match self {
+            Self::Editor(req) => Some(req),
+            Self::Place(_) => None,
+        }
+    }
+    fn conflicts(&self, dim: DimId, name: Option<&str>, area: Option<Area>) -> bool {
+        match self {
+            Self::Editor(req) => {
+                !req.cancelled
+                    && (name.is_some() && req.name.as_deref() == name
+                        || dim == req.dim
+                            && req.scope.zip(area).is_none_or(|(a, b)| a.intersects(b)))
+            }
+            Self::Place(cmd) => name == Some(cmd.name.as_str()) || cmd.dim == dim,
+        }
+    }
+}
+
+impl From<Request> for Entry {
+    fn from(req: Request) -> Self {
+        Self::Editor(req)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Queue {
     pending: AtomicBool,
-    entries: Mutex<VecDeque<Request>>,
+    entries: Mutex<VecDeque<Entry>>,
 }
 
 impl Queue {
     pub(crate) fn pending(&self) -> bool {
         self.pending.load(Ordering::Acquire)
     }
-    fn entries(&self) -> std::sync::MutexGuard<'_, VecDeque<Request>> {
+    fn entries(&self) -> std::sync::MutexGuard<'_, VecDeque<Entry>> {
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn conflicts(&self, request: &Request) -> bool {
-        self.pending()
-            && self.entries().iter().any(|older| {
-                !older.cancelled
-                    && ((older.name.is_some() && older.name == request.name)
-                        || (older.dim == request.dim
-                            && (older.pos == request.pos
-                                || older
-                                    .scope
-                                    .zip(request.scope)
-                                    .is_none_or(|(a, b)| a.intersects(b)))))
-            })
+        self.conflicts_with(request.dim, request.name.as_deref(), request.scope)
     }
-    fn push(&self, request: Request) {
+    fn conflicts_with(&self, dim: DimId, name: Option<&str>, area: Option<Area>) -> bool {
+        self.pending()
+            && self
+                .entries()
+                .iter()
+                .any(|entry| entry.conflicts(dim, name, area))
+    }
+    fn push(&self, request: impl Into<Entry>) {
         let mut q = self.entries();
-        q.push_back(request);
+        q.push_back(request.into());
         self.pending.store(true, Ordering::Release);
     }
-    pub(crate) fn pop(&self) -> Option<Request> {
+    pub(crate) fn pop(&self) -> Option<Entry> {
         let mut q = self.entries();
         let next = q.pop_front();
         self.pending.store(!q.is_empty(), Ordering::Release);
         next
     }
-    pub(crate) fn put_back(&self, request: Request) {
+    pub(crate) fn put_back(&self, request: impl Into<Entry>) {
         let mut q = self.entries();
-        q.push_front(request);
+        q.push_front(request.into());
         self.pending.store(true, Ordering::Release);
     }
     pub(crate) fn unload(&self, dim: DimId, chunks: &std::collections::BTreeSet<ChunkPos>) {
         if self.pending() {
-            for req in self.entries().iter_mut().filter(|r| r.dim == dim) {
+            for req in self
+                .entries()
+                .iter_mut()
+                .filter_map(Entry::editor_mut)
+                .filter(|r| r.dim == dim)
+            {
                 if chunks.contains(&req.pos.chunk()) {
                     req.cancelled = true;
                     req.lost_target = false;
@@ -306,6 +348,7 @@ impl Queue {
             for req in self
                 .entries()
                 .iter_mut()
+                .filter_map(Entry::editor_mut)
                 .filter(|r| r.dim == dim && r.pos == pos)
             {
                 req.cancelled = true;
@@ -313,6 +356,43 @@ impl Queue {
             }
         }
     }
+}
+
+/// 延后整条命令，让嵌套 execute 的结果和 store 回调在实际放置时结算。
+/// Resume the whole command so nested execute results and store callbacks see the actual placement.
+pub(crate) fn defer_place(
+    world: &crate::command::CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &mc_bamboo_command::ParsedCommand,
+) -> bool {
+    let templates = &world.global.templates;
+    if !templates.may_wait() {
+        return false;
+    }
+    let mut leaf = parsed;
+    while let Some(tail) = leaf.run_parsed.as_deref() {
+        leaf = tail;
+    }
+    let Some(name) = leaf
+        .get("template")
+        .and_then(mc_bamboo_command::Value::as_str)
+    else {
+        return false;
+    };
+    let source = crate::command::source::of(world, id);
+    let dim = source.dim.unwrap_or(world.dim);
+    if !templates.editors.conflicts_with(dim, Some(name), None) && !templates.wait_for_file(name) {
+        return false;
+    }
+    templates.editors.push(Entry::Place(Box::new(DeferredPlace {
+        receiver: crate::base_command_block::output_receiver(id),
+        id,
+        source,
+        dim,
+        name: name.to_owned(),
+        parsed: parsed.clone(),
+    })));
+    true
 }
 
 fn submit(region: &mut Region, player: Option<PlayerId>, pos: BlockPos, action: Action) {

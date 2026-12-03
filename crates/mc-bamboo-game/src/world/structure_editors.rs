@@ -4,7 +4,7 @@
 use super::World;
 use crate::{
     island::{Borrow, BorrowClass},
-    structure_editor::{Area, Request},
+    structure_editor::{Area, DeferredPlace, Entry, Request},
 };
 use mc_bamboo_core::DimId;
 use mc_bamboo_world::{
@@ -80,9 +80,79 @@ impl World {
         self.editor_lease(None);
     }
 
+    fn resume_place(&mut self, cmd: DeferredPlace) {
+        use crate::base_command_block::{self, Owner};
+        use mc_bamboo_blocks::entity::EntityKind;
+        let pos = mc_bamboo_core::BlockPos::containing(cmd.source.position);
+        let owner = match &cmd.receiver {
+            Some((Owner::Block(_), _)) => self
+                .islands
+                .island_of_chunk_in(cmd.dim, pos.chunk())
+                .filter(|&island| {
+                    self.islands
+                        .get(island)
+                        .is_some_and(|i| i.region.command_blocks.contains_key(&pos))
+                }),
+            Some((Owner::Minecart, _)) => self
+                .islands
+                .iter()
+                .find(|i| i.region.dim == cmd.dim && i.region.entities.get(cmd.id.0).is_some())
+                .map(|i| i.id),
+            None if crate::command::console::is_console(cmd.id) => {
+                Some(mc_bamboo_world::director::HOME_REGION)
+            }
+            None => self.islands.island_of_player(cmd.id).filter(|&owner| {
+                self.islands.get(owner).is_some_and(|island| {
+                    let region = &island.region;
+                    region.dim == cmd.dim
+                        && region.links.is_open(cmd.id)
+                        && region.players.get(&cmd.id).is_some_and(|p| {
+                            p.permission_level >= mc_bamboo_command::permission::GAMEMASTERS
+                        })
+                })
+            }),
+        };
+        let Some(owner) = owner else { return };
+        self.with_players_world(owner, Borrow::World(BorrowClass::Other), |port, world| {
+            let run = |world: &mut crate::command::CommandWorld<'_>| {
+                let line = cmd.parsed.input.clone();
+                crate::command::run_ready(port, world, cmd.id, &line, cmd.parsed);
+            };
+            if let Some((receiver, track)) = cmd.receiver {
+                let block = matches!(receiver, Owner::Block(_));
+                let output =
+                    base_command_block::capture(cmd.id, receiver, track, cmd.source, || run(world));
+                if block {
+                    crate::command_block::finish_output(world, pos, output);
+                } else {
+                    world.entities.with_mut(cmd.id.0, |e| {
+                        if let EntityKind::Minecart(cart) = &mut e.kind
+                            && let Some(base) = &mut cart.command_block
+                        {
+                            crate::minecart_command::finish_output(base, output);
+                        }
+                    });
+                }
+            } else {
+                crate::command::source::with_override(cmd.id, cmd.source, || run(world));
+            }
+        });
+    }
+
     fn resume_structure_editors(&mut self) {
         let templates = self.master.global.packs.templates.clone();
-        while let Some(mut req) = templates.editors.pop() {
+        while let Some(entry) = templates.editors.pop() {
+            let mut req = match entry {
+                Entry::Editor(req) => req,
+                Entry::Place(cmd) => {
+                    if templates.wait_for_file(&cmd.name) {
+                        templates.editors.put_back(Entry::Place(cmd));
+                        break;
+                    }
+                    self.resume_place(*cmd);
+                    continue;
+                }
+            };
             let Some(owner) = self.islands.island_of_chunk_in(req.dim, req.pos.chunk()) else {
                 self.editor_lease(None);
                 continue;
@@ -399,6 +469,101 @@ mod tests {
         assert!(drained(&h));
         assert!(!ticket(&h, edge));
         assert!(block_entity_cell::read(h.region(), pos).is_ok());
+    }
+
+    #[test]
+    fn leaving_cancels_a_waiting_scan_and_returns_its_tickets() {
+        let (mut h, c, pos) = setup();
+        start(&mut h, pos);
+        send(
+            &mut h,
+            &c,
+            edit(pos, StructureMode::Save, StructureUpdateType::ScanArea),
+        );
+        h.world.poll_structure_editors();
+        assert!(ticket(&h, pos.chunk()));
+        h.world.on_leave(c.id);
+        h.world.poll_structure_editors();
+        assert!(drained(&h));
+        assert!(!ticket(&h, pos.chunk()));
+        assert!(!ticket(&h, pos.offset(80, 0, 0).chunk()));
+    }
+
+    #[test]
+    fn place_after_corner_eviction_reads_the_replaced_file_and_returns_its_result() {
+        use crate::structure_template::{Index, Templates, fill_from_world};
+        let dir = D6TempDir::new("structure-place");
+        let (mut h, c, pos) = join(Harness::new_loaded_with_save_threads_and_drive(
+            2,
+            &dir.0,
+            0,
+            IslandDrive::Lockstep,
+        ));
+        let name = "sample:pending";
+        let templates = h.global().packs.templates.clone();
+        let sample = pos.above();
+        h.region().chunks.set_block(sample, blocks::GOLD_BLOCK);
+        let gold = fill_from_world(h.region(), sample, [1, 1, 1], false).unwrap();
+        assert!(templates.save(name, gold, "Builder".into(), None));
+        h.region().chunks.set_block(sample, blocks::DIAMOND_BLOCK);
+        let diamond = fill_from_world(h.region(), sample, [1, 1, 1], false).unwrap();
+        let path = templates.generated().unwrap().to_owned();
+        {
+            let external = Templates::new(Some(path.clone()), Index::default());
+            assert!(external.save(name, diamond, String::new(), Some(c.id)));
+        }
+        let command = |h: &mut Harness, line: &str| {
+            h.world.on_request(
+                c.id,
+                PlayRequest::ChatCommand {
+                    command: line.into(),
+                    signed: None,
+                },
+            )
+        };
+        let dest = BlockPos::new(10, 65, 0);
+        command(&mut h, "place template sample:pending 10 65 0");
+        assert_eq!(h.region().chunks.block(dest), Some(blocks::GOLD_BLOCK));
+        start(&mut h, pos);
+        send(
+            &mut h,
+            &c,
+            edit(pos, StructureMode::Corner, StructureUpdateType::UpdateData),
+        );
+        crate::structure_editor::signal(h.region(), pos, true);
+        command(
+            &mut h,
+            "execute store result storage sample:result count int 1 run place template sample:pending 10 65 0",
+        );
+        assert!(!drained(&h));
+        until(&mut h, drained);
+        assert_eq!(h.region().chunks.block(dest), Some(blocks::DIAMOND_BLOCK));
+        assert_eq!(
+            int_or(
+                &h.global().command_storage.get("sample:result"),
+                "count",
+                -1
+            ),
+            1
+        );
+        std::fs::remove_file(crate::structure_template::template_path(&path, name).unwrap())
+            .unwrap();
+        crate::structure_editor::signal(h.region(), pos, false);
+        crate::structure_editor::signal(h.region(), pos, true);
+        command(
+            &mut h,
+            "execute store success storage sample:result present int 1 run place template sample:pending 11 65 0",
+        );
+        until(&mut h, drained);
+        assert!(templates.get(name).is_none());
+        assert_eq!(
+            int_or(
+                &h.global().command_storage.get("sample:result"),
+                "present",
+                -1
+            ),
+            0
+        );
     }
 
     #[test]

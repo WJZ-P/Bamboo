@@ -152,7 +152,10 @@ fn jigsaw_layout(
 }
 
 mod schedule;
-pub(crate) use schedule::{Area, Queue, Request, generate, set_jigsaw, set_structure, signal};
+pub(crate) use schedule::{
+    Area, DeferredPlace, Entry, Queue, Request, defer_place, generate, set_jigsaw, set_structure,
+    signal,
+};
 
 const OFFSET: [&str; 3] = ["posX", "posY", "posZ"];
 const SIZE: [&str; 3] = ["sizeX", "sizeY", "sizeZ"];

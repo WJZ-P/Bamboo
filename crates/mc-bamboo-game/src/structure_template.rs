@@ -227,6 +227,7 @@ struct Replies {
 pub(crate) struct Templates {
     pub(crate) editors: crate::structure_editor::Queue,
     generated: Option<PathBuf>,
+    stale: Arc<AtomicBool>,
     state: Arc<Mutex<State>>,
     writer: Mutex<Option<Writer>>,
     replies: Arc<Replies>,
@@ -242,6 +243,7 @@ impl Templates {
     pub(crate) fn new(generated: Option<PathBuf>, disk: Index) -> Self {
         Self {
             generated,
+            stale: Arc::default(),
             editors: Default::default(),
             state: Arc::new(Mutex::new(State {
                 disk,
@@ -263,6 +265,7 @@ impl Templates {
         let mut state = lock(&self.state);
         state.cache.clear();
         state.invalidated.clear();
+        self.stale.store(false, Ordering::Release);
         state.writes.retain(|_, (seq, _)| *seq > started);
         state.disk = disk;
     }
@@ -298,6 +301,7 @@ impl Templates {
             state.sequence += 1;
             let version = state.sequence;
             state.invalidated.insert(id.into(), (version, false));
+            self.stale.store(true, Ordering::Release);
         }
     }
 
@@ -309,7 +313,10 @@ impl Templates {
         player: Option<PlayerId>,
     ) -> bool {
         let mut state = lock(&self.state);
-        state.invalidated.remove(id);
+        if state.invalidated.remove(id).is_some() {
+            self.stale
+                .store(!state.invalidated.is_empty(), Ordering::Release);
+        }
         state.cache.insert(id.into(), (template.clone(), author));
         let Some(player) = player else { return true };
         let Some(path) = self.generated().and_then(|root| template_path(root, id)) else {
@@ -323,9 +330,16 @@ impl Templates {
         }))
     }
 
+    pub(crate) fn may_wait(&self) -> bool {
+        self.editors.pending() || self.stale.load(Ordering::Acquire)
+    }
+
     /// 官方 remove 后首次 get 会重新打开文件。把它与先前的保存交给同一线程按序执行。
     /// Vanilla reopens the file on the first get after removal. Read after earlier writes on the same worker.
     pub(crate) fn wait_for_file(&self, id: &str) -> bool {
+        if !self.stale.load(Ordering::Acquire) {
+            return false;
+        }
         let mut state = lock(&self.state);
         let Some((version, reading)) = state.invalidated.get_mut(id) else {
             return false;
@@ -343,7 +357,10 @@ impl Templates {
             *reading = true;
             return true;
         }
-        state.invalidated.remove(id);
+        if state.invalidated.remove(id).is_some() {
+            self.stale
+                .store(!state.invalidated.is_empty(), Ordering::Release);
+        }
         false
     }
 
@@ -353,8 +370,9 @@ impl Templates {
             let (tx, rx) = mpsc::channel();
             let state = self.state.clone();
             let replies = self.replies.clone();
+            let stale = self.stale.clone();
             let worker = std::thread::Builder::new().name("structure-files".into());
-            let Ok(join) = worker.spawn(move || run_files(rx, &state, &replies)) else {
+            let Ok(join) = worker.spawn(move || run_files(rx, &state, &replies, &stale)) else {
                 return false;
             };
             *writer = Some(Writer { tx, join });
@@ -372,7 +390,12 @@ impl Templates {
     }
 }
 
-fn run_files(rx: mpsc::Receiver<FileJob>, state: &Mutex<State>, replies: &Replies) {
+fn run_files(
+    rx: mpsc::Receiver<FileJob>,
+    state: &Mutex<State>,
+    replies: &Replies,
+    stale: &AtomicBool,
+) {
     for job in rx {
         match job {
             FileJob::Read { path, id, version } => {
@@ -380,6 +403,7 @@ fn run_files(rx: mpsc::Receiver<FileJob>, state: &Mutex<State>, replies: &Replie
                 let mut state = lock(state);
                 if state.invalidated.get(&id) == Some(&(version, true)) {
                     state.invalidated.remove(&id);
+                    stale.store(!state.invalidated.is_empty(), Ordering::Release);
                     state.sequence += 1;
                     let seq = state.sequence;
                     state.writes.insert(id, (seq, template));

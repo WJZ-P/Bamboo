@@ -319,6 +319,19 @@ pub(crate) fn run(
     command: &str,
     parsed: ParsedCommand,
 ) {
+    if crate::structure_editor::defer_place(region, source, &parsed) {
+        return;
+    }
+    run_ready(port, region, source, command, parsed);
+}
+
+pub(crate) fn run_ready(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    command: &str,
+    parsed: ParsedCommand,
+) {
     match commands()
         .actions
         .get(parsed.action)
@@ -575,6 +588,9 @@ pub(crate) fn run_block_command(
     let command = line.strip_prefix('/').unwrap_or(line);
     match commands().graph.parse(command, source::level(region, id)) {
         Ok(parsed) => {
+            if crate::structure_editor::defer_place(region, id, &parsed) {
+                return;
+            }
             let action = commands()
                 .actions
                 .get(parsed.action)
