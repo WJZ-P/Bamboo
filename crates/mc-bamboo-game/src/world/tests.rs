@@ -1191,6 +1191,8 @@ fn join_writes_the_ten_steps_in_order_in_one_tick() {
         clientbound::SET_TIME,
         clientbound::SET_DEFAULT_SPAWN_POSITION,
         clientbound::GAME_EVENT,
+        clientbound::TICKING_STATE,
+        clientbound::TICKING_STEP,
         clientbound::SET_CHUNK_CACHE_CENTER,
         // 官方 `placeNewPlayer` 不发这两包；`ServerPlayer.doTick` 在进服这一刻
         // 发现 `lastSentHealth` 和 `lastSentExp` 还是构造时的哨兵值，

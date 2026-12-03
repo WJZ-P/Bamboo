@@ -3555,7 +3555,6 @@ impl DirectorHost {
             panic!("injected Director thread panic (test)");
         }
         let mut replies = std::mem::take(&mut self.io_replies);
-        replies.clear();
         if let Some(io) = &self.io {
             while replies.len() < max_replies {
                 let Some(reply) = io.try_recv() else { break };
@@ -3786,7 +3785,6 @@ impl DirectorHost {
         // replies look like "all arrived at the start of this call".
         self.replay_outbound();
         let mut replies = std::mem::take(&mut self.io_replies);
-        replies.clear();
         if let Some(io) = &self.io {
             while let Some(reply) = io.try_recv() {
                 replies.push(reply);
@@ -3805,6 +3803,21 @@ impl DirectorHost {
             self.done_scratch = done;
         }
         self.io_replies = replies;
+    }
+
+    /// 空服只收存盘回执。读回来的区块留给恢复后的首刻派发。
+    /// Process save acknowledgements while paused and retain reads for the first active tick.
+    pub(crate) fn poll_paused_saves(&mut self) {
+        let mut writes = Vec::new();
+        if let Some(io) = &self.io {
+            while let Some(reply) = io.try_recv() {
+                match reply {
+                    Reply::Read { .. } => self.io_replies.push(reply),
+                    _ => writes.push(reply),
+                }
+            }
+        }
+        self.done_scratch = self.absorb_io_replies(&mut writes);
     }
 
     /// 处理一批 IO 回执：写盘类（`Written` / `WriteFailed` / `PlayerWritten` /

@@ -1706,6 +1706,9 @@ impl World {
     #[doc(hidden)]
     pub fn force_chunks_unpaced(&mut self, positions: &[mc_bamboo_core::ChunkPos]) {
         use mc_bamboo_world::director::TicketOp;
+        // 无玩家的生成测量需要持续交付请求的区块。
+        // Headless generation measurements must keep delivering the requested chunks.
+        self.master.global.properties.pause_when_empty_seconds = 0;
         // 改权威副本再发布：快照每刻都会从 `Global` 重新发布。
         // Change the authoritative copy and publish: the snapshot is republished every tick.
         self.master
@@ -1725,6 +1728,7 @@ impl World {
     #[doc(hidden)]
     pub fn load_chunks_unpaced(&mut self, positions: &[ChunkPos], level: i32) {
         use mc_bamboo_world::ticket::TicketType;
+        self.master.global.properties.pause_when_empty_seconds = 0;
         self.apply_ticket_ops(positions.iter().map(|&pos| TicketOp::Add {
             ty: TicketType::PlayerLoading,
             pos,
@@ -1945,28 +1949,26 @@ impl World {
             if self.hybrid() {
                 self.collect_hybrid_returns();
             }
-            if !self.master.pending_save_success.is_empty() {
-                self.poll_world_io()?;
+            if !self.master.paused {
+                self.master.paused = true;
+                tracing::info!(
+                    "Server empty for {} seconds, pausing",
+                    self.master.global.properties.pause_when_empty_seconds
+                );
+                self.run_or_hold(Box::new(|world| {
+                    if world.master.save.as_ref().is_some_and(|s| s.auto_save()) {
+                        world.snapshot_dirty_dimensions();
+                    }
+                    world.autosave();
+                }));
             }
+            self.poll_world_io::<true>()?;
             self.process_inbox()?;
             self.consume_save_commands();
             if self.master.global.admin.stop_requested {
                 return self.shut_down();
             }
             if self.master.global.empty() && !self.master.global.tick_rate.sprinting() {
-                if !self.master.paused {
-                    self.master.paused = true;
-                    tracing::info!(
-                        "Server empty for {} seconds, pausing",
-                        self.master.global.properties.pause_when_empty_seconds
-                    );
-                    self.run_or_hold(Box::new(|world| {
-                        if world.master.save.as_ref().is_some_and(|s| s.auto_save()) {
-                            world.snapshot_dirty_dimensions();
-                        }
-                        world.autosave();
-                    }));
-                }
                 return ControlFlow::Continue(());
             }
             self.master.empty_ticks = 0;
@@ -2450,7 +2452,7 @@ impl World {
     /// handle this tick's inbound messages, bench hooks and save commands, and
     /// move tickets to the players' new positions.
     fn inbound_phase(&mut self) -> ControlFlow<()> {
-        self.poll_world_io()?;
+        self.poll_world_io::<false>()?;
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
         // Publish this tick's global snapshot to the island (island plan, step 5a).
         self.publish_global();
@@ -2473,11 +2475,15 @@ impl World {
         ControlFlow::Continue(())
     }
 
-    fn poll_world_io(&mut self) -> ControlFlow<()> {
+    fn poll_world_io<const PAUSED: bool>(&mut self) -> ControlFlow<()> {
         // 上一刻发出去的读盘请求，结果在这一刻开头经信箱收回。
         // Read requests dispatched last tick are collected at the start of this tick.
         for host in self.master.host.iter_mut() {
-            host.poll_io(&mut island_access(self.master.drive, &mut self.islands));
+            if PAUSED {
+                host.poll_paused_saves();
+            } else {
+                host.poll_io(&mut island_access(self.master.drive, &mut self.islands));
+            }
         }
         // 每次 `/save-all` 等自己那道栅栏；请求里全部快照提交完之后才登记等待。
         // Each `/save-all` waits for its own barrier, registered only after all
@@ -3793,7 +3799,9 @@ impl World {
         for request in requests {
             match request {
                 SaveCommand::SaveAll { flush, source } => {
-                    if self.master.drive == IslandDrive::Detached {
+                    if self.master.paused {
+                        self.run_or_hold(Box::new(move |world| world.save_all(flush, source)));
+                    } else if self.master.drive == IslandDrive::Detached {
                         // 岛还在跑：等它这一刻交回、停放之后再过栅栏（第 2 节第 23 行）。
                         // The island is running: pass the barrier once it parks.
                         self.master.deferred_save_all.push((flush, source));
@@ -5001,9 +5009,11 @@ fn run_island_world(
             };
             run_raids_and_chunk_source(region, &mut port);
         }
-        // 凋灵的实体 Boss 血条：跟着 `EntityTracking` 每刻刷新观众和进度。
-        // Wither entity boss bars: refresh audience and progress each tick.
-        crate::wither_boss::tick(region);
+    }
+    // 冻结时玩家仍可进出跟踪范围，实体血条随跟踪关系一起同步。
+    // Players can still enter or leave tracking range while simulation is frozen.
+    crate::wither_boss::tick(region);
+    if simulate {
         region.profiler.lap(Phase::RandomTicks);
         region.profiler.begin_chunk_phase(ChunkPhase::BlockEvents);
         region.profiler.begin_partition_phase();

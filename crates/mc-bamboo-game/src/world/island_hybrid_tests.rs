@@ -2800,3 +2800,38 @@ fn island_debt_replays_the_five_steps_even_after_the_master_refreezes() {
         assert_eq!(group_state(&mut scene, 1).unwrap().1 - before, 5);
     });
 }
+
+#[test]
+fn a_deferred_sprint_report_does_not_restore_over_a_new_sprint() {
+    bounded(|| {
+        let mut scene = scene(54, 4);
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        scene.server.world.stall_island(victim, 1, 4);
+        let clock = &mut scene.server.world.master.global.tick_rate;
+        clock.snapshot.state.frozen = true;
+        clock.start_sprint(1);
+        scene.server.tick();
+        scene.server.tick();
+        assert!(
+            scene
+                .server
+                .world
+                .master
+                .global
+                .tick_rate
+                .snapshot
+                .state
+                .frozen
+        );
+        assert!(scene.server.world.master.hybrid.held_len() > 0);
+        scene.server.world.master.global.tick_rate.start_sprint(8);
+        for _ in 0..4 {
+            scene.server.tick();
+        }
+        let clock = &scene.server.world.master.global.tick_rate;
+        assert!(scene.server.world.islands.all_parked());
+        assert!(clock.can_stop_sprint());
+        assert!(!clock.snapshot.state.frozen);
+    });
+}
