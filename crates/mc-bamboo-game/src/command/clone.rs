@@ -112,6 +112,11 @@ fn clone_in<'w, 't>(
             }
         };
     }
+    // getLoadedDimensionAndPosition 在计算包围盒之前检查三个输入位置。
+    // getLoadedDimensionAndPosition checks all input positions before building the boxes.
+    loaded(source, begin)?;
+    loaded(source, end)?;
+    loaded(target!(), destination)?;
     let same = to.is_none();
     let min = BlockPos::new(begin.x.min(end.x), begin.y.min(end.y), begin.z.min(end.z));
     let max = BlockPos::new(begin.x.max(end.x), begin.y.max(end.y), begin.z.max(end.z));
@@ -146,9 +151,6 @@ fn clone_in<'w, 't>(
     // 官方 `fromLevel.hasChunksAt(begin, end)`、`toLevel.hasChunksAt(destination, destEnd)`。
     // Official `fromLevel.hasChunksAt(begin, end)` and `toLevel.hasChunksAt(destination,
     // destEnd)`.
-    loaded(source, begin)?;
-    loaded(source, end)?;
-    loaded(target!(), destination)?;
     loaded(target!(), dest_max)?;
 
     let offset = BlockPos::new(dest_min.x - min.x, dest_min.y - min.y, dest_min.z - min.z);
@@ -697,6 +699,18 @@ mod tests {
             states,
             vec![blocks::AIR, blocks::STONE, blocks::DIRT, blocks::STONE]
         );
+    }
+
+    #[test]
+    fn filtered_clone_rejects_out_of_world_extents_before_subtracting() {
+        let (mut global, mut region, id) = world();
+        run(
+            &mut global,
+            &mut region,
+            id,
+            "clone -2147483648 -60 0 2147483647 -60 0 2 -60 2 filtered chest{}",
+        );
+        assert_eq!(at(&region, BlockPos::new(2, -60, 2)), blocks::AIR);
     }
 
     #[test]

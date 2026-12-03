@@ -963,7 +963,7 @@ mod tests {
         // 看不到猪：判假，而不是报「不支持」。
         // No pig in sight: false, not unsupported.
         assert!(matches!(
-            test(&mut region, origin, Some(Target::World(cow)), &tag),
+            test(&region, origin, Some(Target::World(cow)), &tag),
             Ok(false)
         ));
     }

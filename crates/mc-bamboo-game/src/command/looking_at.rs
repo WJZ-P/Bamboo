@@ -181,7 +181,7 @@ mod tests {
             // The eyes (1.62) are above the cow (1.4), so look slightly down.
             player.pitch = 5.0;
         }
-        assert_eq!(target(&mut region, id), Some(Target::World(cow)));
+        assert_eq!(target(&region, id), Some(Target::World(cow)));
         assert!(
             looks_at_cow(&mut region, id),
             "yaw 0 looks along +z at the cow"
