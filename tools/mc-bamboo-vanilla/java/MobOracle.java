@@ -4604,6 +4604,13 @@ public final class MobOracle {
             int seeds = BuiltInRegistries.ITEM.getId(Items.WHEAT_SEEDS);
             int cookie = BuiltInRegistries.ITEM.getId(Items.COOKIE);
             int air = BuiltInRegistries.ITEM.getId(Items.AIR);
+            for (boolean same : List.of(false, true)) {
+                Scene follow = new Scene("zombie_parrot_follow_" + (same ? "same" : "cow")).ticks(32);
+                ground(follow, 12);
+                follow.mob(23, 0.5, 64, 0.5, 0, 904L, 0);
+                follow.mob(same ? 23 : 0, 5.5, 64, 0.5, 0, 71L, 0);
+                scenes.add(follow);
+            }
             {
                 Scene idle = new Scene("parrot_idle").ticks(400).packets();
                 ground(idle, 24);
@@ -26818,6 +26825,11 @@ public final class MobOracle {
                     child.discard();
                 }
                 splits.append(']');
+            }
+            if (tick == 1 && scene.name.startsWith("zombie_parrot_follow_")) {
+                boolean follows = mobs.get(0).getGoalSelector().getAvailableGoals().stream().anyMatch(g ->
+                        g.isRunning() && g.getGoal() instanceof net.minecraft.world.entity.ai.goal.FollowMobGoal);
+                if (follows != scene.name.endsWith("_cow")) throw new AssertionError(scene.name);
             }
             if (tick == 1 && scene.name.startsWith("zombie_caravan_")) {
                 var b = (net.minecraft.world.entity.animal.equine.Llama) mobs.get(1);

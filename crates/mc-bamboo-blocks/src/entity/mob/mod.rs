@@ -5321,6 +5321,10 @@ impl Mob {
 /// 别的实体和追踪同步能读到的生物数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobPublic {
+    /// 视线控制器的目标坐标。 / The position requested by the look control.
+    pub look_wanted: Vec3,
+    /// 当前姿势的眼高。 / Eye height in the current pose.
+    pub eye_height: f32,
     /// `Allay.DATA_DANCING` / `DATA_CAN_DUPLICATE`。
     pub allay_dancing: bool,
     /// 猪灵一系别人读得到的状态。
@@ -5572,10 +5576,7 @@ pub struct MobPublic {
     pub custom_name: Option<mc_bamboo_nbt::Tag>,
     pub custom_name_visible: bool,
     pub glowing: bool,
-    /// `Entity.FLAG_INVISIBLE`（共享标志 index 0 的 bit 5）；目前只有盔甲架置位。
-    ///
-    /// `Entity.FLAG_INVISIBLE` (bit 5 of the shared flags, index 0); only the
-    /// armour stand sets it today.
+    /// 隐身效果与盔甲架的隐身标志。 / Invisibility from effects or the armour stand flag.
     pub invisible: bool,
     pub left_handed: bool,
     pub dying: bool,
@@ -5760,6 +5761,8 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
 impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool) -> Self {
         Self {
+            look_wanted: Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z),
+            eye_height: mob.eye_height,
             allay_dancing: mob.allay.dancing,
             piglin: piglin::PiglinPublic::of(mob),
             allay_can_duplicate: mob.allay.can_duplicate,
@@ -5874,7 +5877,10 @@ impl MobPublic {
             custom_name: mob.custom_name.clone(),
             custom_name_visible: mob.custom_name_visible,
             glowing: mob.glowing,
-            invisible: mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible,
+            invisible: (mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible)
+                || mob
+                    .effects
+                    .has(mc_bamboo_data::registries::mob_effect::INVISIBILITY),
             left_handed: mob.left_handed,
             dying: mob.is_dead_or_dying() || mob.dragon.pose_dying,
             happy_ghast_is_leash_holder: mob.happy_ghast.is_leash_holder,

@@ -228,12 +228,10 @@ impl Parrot {
     }
 }
 
-/// `EntityTypes.PARROT`：`sized(0.5F, 0.9F)`，眼高走默认的 `height * 0.85`。
-///
-/// `EntityTypes.PARROT`: `sized(0.5F, 0.9F)` with the default `height * 0.85` eye height.
+/// 鹦鹉的注册尺寸和眼高。 / Registered parrot dimensions and eye height.
 pub(super) const fn dimensions() -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[MobType::Parrot.entity_type() as usize];
-    (facts.width, facts.height, facts.height * 0.85)
+    (facts.width, facts.height, facts.eye_height)
 }
 
 /// `Parrot.createAttributes`：`MAX_HEALTH` 6、`FLYING_SPEED` 0.4、`MOVEMENT_SPEED` 0.2、
@@ -286,6 +284,12 @@ pub enum ParrotGoal {
         wanted: Vec3,
         force_trigger: bool,
     },
+    /// 跟随搜索范围内第一只可见的异类生物。 / Follow the first visible mob of another class.
+    FollowMob {
+        target: Option<crate::entity::EntityUid>,
+        recalc: i32,
+        old_water_cost: f32,
+    },
     /// `LandOnOwnersShoulderGoal`：目标本身会跑，但上肩的落地还没做（见 README）。
     ///
     /// `LandOnOwnersShoulderGoal`: the goal itself runs, but landing on the shoulder is
@@ -297,6 +301,7 @@ impl ParrotGoal {
     pub const fn flags(&self) -> &'static [Flag] {
         match self {
             Self::Wander { .. } => &[Flag::Move],
+            Self::FollowMob { .. } => &[Flag::Move, Flag::Look],
             Self::LandOnShoulder { .. } => &[],
         }
     }
@@ -304,6 +309,7 @@ impl ParrotGoal {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Wander { .. } => "ParrotWanderGoal",
+            Self::FollowMob { .. } => "FollowMobGoal",
             Self::LandOnShoulder { .. } => "LandOnOwnersShoulderGoal",
         }
     }
@@ -315,6 +321,22 @@ impl ParrotGoal {
     pub(super) fn can_use(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> bool {
         let view = ctx.blocks();
         match self {
+            Self::FollowMob { target, .. } => {
+                let area = me.bounding_box().inflate(7.0, 7.0, 7.0);
+                let mut first = None;
+                ctx.for_each_other_in(area, &mut |other| {
+                    if first.is_none()
+                        && !other.removed
+                        && let crate::entity::KindPublic::Mob(candidate) = &other.kind
+                        && !matches!(candidate.mob_type, MobType::Parrot | MobType::ArmorStand)
+                        && !candidate.invisible
+                    {
+                        first = Some(other.uid);
+                    }
+                });
+                *target = first;
+                target.is_some()
+            }
             Self::Wander {
                 interval,
                 wanted,
@@ -356,11 +378,17 @@ impl ParrotGoal {
 
     pub(super) fn can_continue(
         &mut self,
-        _me: &mut Entity,
+        me: &mut Entity,
         mob: &mut Mob,
-        _ctx: &dyn EntityCtx,
+        ctx: &dyn EntityCtx,
     ) -> bool {
         match self {
+            Self::FollowMob { target, .. } => {
+                !mob.navigation.is_done()
+                    && target
+                        .and_then(|id| ctx.other(id))
+                        .is_some_and(|e| me.position.distance_to_sqr(e.position) > 9.0)
+            }
             Self::Wander { .. } => !mob.navigation.is_done() && mob.passengers.is_empty(),
             Self::LandOnShoulder { .. } => true,
         }
@@ -368,6 +396,15 @@ impl ParrotGoal {
 
     pub(super) fn start(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
         match self {
+            Self::FollowMob {
+                recalc,
+                old_water_cost,
+                ..
+            } => {
+                *recalc = 0;
+                *old_water_cost = mob.malus.get(mc_bamboo_data::PathType::Water);
+                mob.malus.set(mc_bamboo_data::PathType::Water, 0.0);
+            }
             Self::Wander { speed, wanted, .. } => {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 mob.navigation.move_to(ctx.blocks(), &nav, *wanted, *speed);
@@ -380,6 +417,16 @@ impl ParrotGoal {
 
     pub(super) fn stop(&mut self, mob: &mut Mob) {
         match self {
+            Self::FollowMob {
+                target,
+                old_water_cost,
+                ..
+            } => {
+                *target = None;
+                mob.navigation.stop();
+                mob.malus
+                    .set(mc_bamboo_data::PathType::Water, *old_water_cost);
+            }
             Self::Wander { .. } => mob.navigation.stop(),
             Self::LandOnShoulder { .. } => {}
         }
@@ -387,6 +434,47 @@ impl ParrotGoal {
 
     pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         match self {
+            Self::FollowMob { target, recalc, .. } => {
+                if super::leash::is_leashed(mob) {
+                    return;
+                }
+                let Some(other) = target.and_then(|id| ctx.other(id)) else {
+                    return;
+                };
+                let crate::entity::KindPublic::Mob(candidate) = &other.kind else {
+                    return;
+                };
+                let pos = other.position;
+                mob.look.set_look_at(
+                    pos.x,
+                    pos.y + f64::from(candidate.eye_height),
+                    pos.z,
+                    10.0,
+                    super::goals::max_head_x_rot(mob),
+                );
+                *recalc -= 1;
+                if *recalc > 0 {
+                    return;
+                }
+                *recalc = reduced_tick_delay(10);
+                let nav = living::nav_mob(me, mob, ctx.blocks());
+                let distance_sq = me.position.distance_to_sqr(pos);
+                if distance_sq > 9.0 {
+                    mob.navigation
+                        .move_to_entity(ctx.blocks(), &nav, pos, 1.0, 1);
+                } else {
+                    mob.navigation.stop();
+                    // 官方的第二次判断直接比较距离平方与 3。 / The second check compares squared distance directly to 3.
+                    if distance_sq <= 3.0 || candidate.look_wanted == me.position {
+                        let away = Vec3::new(
+                            2.0 * me.position.x - pos.x,
+                            me.position.y,
+                            2.0 * me.position.z - pos.z,
+                        );
+                        mob.navigation.move_to(ctx.blocks(), &nav, away, 1.0);
+                    }
+                }
+            }
             Self::Wander { .. } => {}
             Self::LandOnShoulder {
                 sitting_on_shoulder,
@@ -487,7 +575,14 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
                 sitting_on_shoulder: false,
             }),
         ),
-        wrap(3, Goal::Unavailable("FollowMobGoal")),
+        wrap(
+            3,
+            Goal::Parrot(ParrotGoal::FollowMob {
+                target: None,
+                recalc: 0,
+                old_water_cost: 0.0,
+            }),
+        ),
     ])
 }
 
@@ -913,7 +1008,7 @@ mod tests {
     fn variants_attributes_and_dimensions_match_vanilla() {
         assert_eq!(VARIANTS[0], "red_blue");
         assert_eq!(VARIANTS[4], "gray");
-        assert_eq!(dimensions(), (0.5, 0.9, 0.9 * 0.85));
+        assert_eq!(dimensions(), (0.5, 0.9, 0.54));
         let attrs = attributes();
         assert_eq!(attrs.value(attribute::MAX_HEALTH), 6.0);
         assert_eq!(attrs.value(attribute::FLYING_SPEED), f64::from(0.4_f32));
