@@ -587,12 +587,12 @@ pub(super) fn can_hold(mob: &Mob, stack: &ItemStack) -> bool {
 /// `ItemStack.finishUsingItem` 在狐狸身上（`Consumable.onConsume`）：
 /// `emitParticlesAndSounds` 和 `FoodProperties.onConsume` 的随机数和声音，按组件顺序跑
 /// `on_consume_effects`（紫颂果的随机传送也在这里），发 `EAT` / `DRINK` 游戏事件，然后减一个。
-/// `use_remainder` 这一期不建模。
+/// 吃掉最后一个时把组件指定的剩余物留在嘴里。
 ///
 /// `ItemStack.finishUsingItem` on a fox (`Consumable.onConsume`): the draws and sounds of
 /// `emitParticlesAndSounds` and `FoodProperties.onConsume`, the `on_consume_effects` in
 /// component order (including the chorus fruit's random teleport), the `EAT` / `DRINK` game
-/// event, then one item is consumed. `use_remainder` is not modelled.
+/// event, then one item is consumed. The last serving leaves its use remainder.
 fn eat(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mouth: ItemStack) {
     use mc_bamboo_data::registries::data_component_type as kinds;
     use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, defaults};
@@ -660,7 +660,17 @@ fn eat(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mouth: ItemStack
     let mut rest = mouth;
     rest.count -= 1;
     if rest.count <= 0 {
-        rest = ItemStack::empty();
+        rest = match defaults::resolve(rest.item, &patch, kinds::USE_REMAINDER) {
+            Some(ComponentValue::UseRemainder(template)) => {
+                let (added, removed) = template.components.to_opaque();
+                ItemStack {
+                    added,
+                    removed,
+                    ..ItemStack::new(template.item, template.count)
+                }
+            }
+            _ => ItemStack::empty(),
+        };
     }
     mob.equipment.set(EquipmentSlot::MainHand, rest);
 }

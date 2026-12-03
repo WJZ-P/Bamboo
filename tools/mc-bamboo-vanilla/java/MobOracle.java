@@ -3959,6 +3959,13 @@ public final class MobOracle {
                 day.mob(7, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(day);
             }
+            for (String suffix : List.of("single", "stacked")) {
+                Scene meal = new Scene("fox_stew_" + suffix).ticks(8);
+                Scenes.ground(meal, 4);
+                meal.onGround = true;
+                meal.mob(7, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
+                scenes.add(meal);
+            }
             Scene night = new Scene("fox_night").ticks(600);
             night.skyDarken = 11;
             night.brightOutside = false;
@@ -26828,6 +26835,11 @@ public final class MobOracle {
                     && scene.carried != null) {
                 enderman.setCarriedBlock(scene.carried);
             }
+            if (scene.name.startsWith("fox_stew_")) {
+                mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.MUSHROOM_STEW, scene.name.endsWith("_single") ? 1 : 2));
+                putInt(net.minecraft.world.entity.animal.fox.Fox.class, mob, "ticksSinceEaten", 600);
+            }
             PillagerScenes.setup(scene, i, mob);
             SpellScenes.setup(scene, i, mob);
             ShieldScenes.setupMob(scene, i, mob);
@@ -26883,7 +26895,7 @@ public final class MobOracle {
             dropped.setNoPickUpDelay();
             level.tracked.add(dropped);
         }
-        level.compareEquipment = scene.pickupLoot;
+        level.compareEquipment = scene.pickupLoot || scene.name.startsWith("fox_stew_");
         for (double[] ground : scene.groundItems) {
             // 捡东西场景：一件掉落物，零速度、立刻可捡。
             // Pickup scenes: one motionless item, pickable at once.
@@ -27558,6 +27570,13 @@ public final class MobOracle {
                     .append(',').append(scene.shieldMobHand == null ? 0 : BuiltInRegistries.ITEM.getId(scene.shieldMobHand))
                     .append(']');
             line.append(",\"shieldStates\":").append(shieldStates).append(']');
+        }
+        if (scene.name.startsWith("fox_stew_")) {
+            ItemStack held = mobs.get(0).getMainHandItem();
+            Item expected = scene.name.endsWith("_single") ? Items.BOWL : Items.MUSHROOM_STEW;
+            if (!held.is(expected) || held.getCount() != 1) {
+                throw new IllegalStateException(scene.name + " did not finish the stew");
+            }
         }
         if (scene.name.startsWith("frog_spawn_")) {
             boolean survived = level.getBlockState(new BlockPos(0, 64, 0)).is(Blocks.FROGSPAWN);

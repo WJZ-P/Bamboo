@@ -3295,7 +3295,7 @@ impl Report {
                 thundering: false,
                 bees_stay: None,
                 spawner_light: None,
-                compare_equipment: case.pickup_loot,
+                compare_equipment: case.pickup_loot || case.name.starts_with("fox_stew_"),
                 player_sleep: None,
             },
             natural_spawn: None,
@@ -3589,6 +3589,14 @@ impl Report {
                                     ItemStack::new(cow.held, 1),
                                 );
                             }
+                        }
+                        if case.name.starts_with("fox_stew_") {
+                            let count = if case.name.ends_with("_single") { 1 } else { 2 };
+                            mob.equipment.set(
+                                mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                                ItemStack::new(mc_bamboo_data::items::MUSHROOM_STEW, count),
+                            );
+                            mob.fox.ticks_since_eaten = 600;
                         }
                         pillager::setup(&case.name, index, mob);
                         shield::setup_mob(case.shield_setup, index, mob);
