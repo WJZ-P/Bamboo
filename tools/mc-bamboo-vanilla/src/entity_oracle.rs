@@ -56,6 +56,7 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    CushionScene(Box<decor::CushionScene>),
 }
 
 /// 官方实体 `save` 的 NBT 和 `load` 再 `save` 的 NBT；Bamboo 读第一份再写，逐键比较。
@@ -736,6 +737,10 @@ impl Report {
                 Line::Decor(case) => {
                     self.cases += 1;
                     self.replay_decor(&case);
+                }
+                Line::CushionScene(scene) => {
+                    self.cases += 1;
+                    self.replay_cushion_scene(&scene);
                 }
                 Line::BoatFacts(facts) => {
                     self.boat_facts = true;

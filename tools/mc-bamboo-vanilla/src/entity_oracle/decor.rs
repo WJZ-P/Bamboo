@@ -219,3 +219,94 @@ impl Report {
         Ok(())
     }
 }
+
+/// 坐垫场景的一步，字段和 [`mc_bamboo_game::decor_oracle::CushionStep`] 一一对应。
+///
+/// One cushion scene step, field for field like the game crate's `CushionStep`.
+#[derive(Debug, Deserialize)]
+pub(super) struct CushionStepLine {
+    label: String,
+    result: String,
+    cushions: Vec<[i64; 8]>,
+    items: Vec<(i32, i32, String, [i64; 3])>,
+    sounds: Vec<String>,
+    passengers: usize,
+    player: Vec<i64>,
+    held: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct CushionScene {
+    name: String,
+    steps: Vec<CushionStepLine>,
+}
+
+impl Report {
+    pub(super) fn replay_cushion_scene(&mut self, scene: &CushionScene) {
+        let ours = match mc_bamboo_game::decor_oracle::replay_cushion_scene(&scene.name) {
+            Ok(steps) => steps,
+            Err(error) => {
+                self.mismatch(format!("{}: {error}", scene.name));
+                return;
+            }
+        };
+        if ours.len() != scene.steps.len() {
+            self.mismatch(format!(
+                "{}: official {} steps, bamboo {}",
+                scene.name,
+                scene.steps.len(),
+                ours.len()
+            ));
+            return;
+        }
+        for (want, got) in scene.steps.iter().zip(&ours) {
+            self.steps += 1;
+            let label = format!("{} {}", scene.name, want.label);
+            if want.label != got.label {
+                self.mismatch(format!("{label}: bamboo step is {}", got.label));
+                continue;
+            }
+            let mut check = |field: &str, same: bool, detail: String| {
+                if !same {
+                    self.mismatch(format!("{label} {field}: {detail}"));
+                }
+            };
+            check(
+                "result",
+                want.result == got.result,
+                format!("official {}, bamboo {}", want.result, got.result),
+            );
+            check(
+                "cushions",
+                want.cushions == got.cushions,
+                format!("official {:?}, bamboo {:?}", want.cushions, got.cushions),
+            );
+            check(
+                "items",
+                want.items == got.items,
+                format!("official {:?}, bamboo {:?}", want.items, got.items),
+            );
+            check(
+                "sounds",
+                want.sounds == got.sounds,
+                format!("official {:?}, bamboo {:?}", want.sounds, got.sounds),
+            );
+            check(
+                "passengers",
+                want.passengers == got.passengers,
+                format!("official {}, bamboo {}", want.passengers, got.passengers),
+            );
+            check(
+                "player",
+                want.player == got.player,
+                format!("official {:?}, bamboo {:?}", want.player, got.player),
+            );
+            check(
+                "held",
+                want.held == got.held,
+                format!("official {}, bamboo {}", want.held, got.held),
+            );
+        }
+        println!("{}: cushion scene compared", scene.name);
+    }
+}

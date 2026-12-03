@@ -1007,10 +1007,13 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
             public.yaw,
         )
     });
-    // 官方 `Entity.removePassenger`：乘客下车后 60 刻内不能再上。
+    // 官方 `Entity.stopRiding` → `removeVehicle`：`Entity.removePassenger` 先给乘客 60 刻冷却，
+    // 玩家的 `Player.removeVehicle` 随后又把它清成 0，所以玩家下车后马上就能再上。
     //
-    // Vanilla `Entity.removePassenger`: the passenger cannot mount again for 60 ticks.
-    unlink(region, id, target, 60);
+    // Vanilla `Entity.stopRiding` → `removeVehicle`: `Entity.removePassenger` sets a
+    // 60-tick cooldown, then `Player.removeVehicle` clears it, so a player may mount
+    // again right away.
+    unlink(region, id, target, 0);
 }
 
 /// 官方 `Player.removeVehicle`：`ServerPlayer.teleport` 不是作为乘客传送时（`/tp`、末影珍珠）

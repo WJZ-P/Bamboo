@@ -225,6 +225,7 @@ public final class EntityOracle {
             cases += dispenserBoat(official, out);
             cases += saveRoundTrips(official, out);
             cases += decorEntities(official, out);
+            cases += cushionScenes(official, out);
             out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
@@ -632,6 +633,223 @@ public final class EntityOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 坐垫的四个场景：放置（再放、侧面、被埋、堆肥桶里）、支撑方块被挖后第 101 刻掉落、
+     * 生存 / 创造玩家打掉、坐上去（占着、站起来、潜行、再坐）。每步记下交互结果、场上的坐垫、
+     * 新掉出的物品、音效、乘客数、玩家没在骑时的位置和手里的数量。
+     *
+     * <p>The four cushion scenes: placing (again, on a side, buried, in a composter), the
+     * support mined and the drop on tick 101, punched by survival / creative players, and
+     * sitting (occupied, standing up, sneaking, sitting again). Every step records the result,
+     * the cushions, new drops, sounds, passengers, the player when not riding and the held count.
+     */
+    private static int cushionScenes(Official official, Writer out) throws Exception {
+        int cases = 0;
+        for (String name : List.of("cushion_place", "cushion_support_mined", "cushion_punched", "cushion_sit")) {
+            FakeLevel level = FakeLevel.create(official, 1L);
+            level.nextId = FIRST_ITEM_ID;
+            level.firstId = FIRST_ITEM_ID;
+            level.sounds = new ArrayList<>();
+            level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.STONE.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(2, 63, 0), Blocks.STONE.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(2, 64, 0), Blocks.STONE.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(4, 63, 0), Blocks.COMPOSTER.defaultBlockState());
+            CushionPlayer player = new CushionPlayer(level,
+                    new com.mojang.authlib.GameProfile(new UUID(1L, 9L), "CushionOracle"));
+            player.setPos(0.5, 64.0, 3.5);
+            player.setYRot(170.0F);
+            ItemStack stack = new ItemStack(Items.CUSHION.pick(net.minecraft.world.item.DyeColor.RED), 3);
+            stack.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, Component.literal("Seat"));
+            player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+            List<String> steps = new ArrayList<>();
+            Vec3 top = new Vec3(0.3, 64.0, 0.7);
+            switch (name) {
+                case "cushion_place" -> {
+                    steps.add(cushionStep(level, player, "place", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    steps.add(cushionStep(level, player, "place_again", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    steps.add(cushionStep(level, player, "place_side",
+                            place(player, new BlockPos(2, 63, 0), Direction.NORTH, new Vec3(2.5, 63.5, 0.0))));
+                    steps.add(cushionStep(level, player, "place_buried",
+                            place(player, new BlockPos(2, 63, 0), Direction.UP, new Vec3(2.5, 64.0, 0.5))));
+                    // 站到堆肥桶正上方往下点：视线穿过桶口落到桶底。
+                    // Stand right above the composter and click down through its mouth.
+                    player.setPos(4.5, 65.0, 0.5);
+                    steps.add(cushionStep(level, player, "place_composter",
+                            place(player, new BlockPos(4, 63, 0), Direction.UP, new Vec3(4.5, 63.125, 0.5))));
+                }
+                case "cushion_support_mined" -> {
+                    steps.add(cushionStep(level, player, "place", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.AIR.defaultBlockState());
+                    for (int tick = 1; tick <= 105; tick++) {
+                        for (Entity entity : List.copyOf(level.tracked)) {
+                            if (!entity.isRemoved()) {
+                                entity.tickCount++;
+                                entity.tick();
+                            }
+                        }
+                        steps.add(cushionStep(level, player, "tick " + tick, null));
+                    }
+                }
+                case "cushion_punched" -> {
+                    steps.add(cushionStep(level, player, "place", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    firstCushion(level).skipAttackInteraction(player);
+                    steps.add(cushionStep(level, player, "punch", null));
+                    steps.add(cushionStep(level, player, "place_creative",
+                            place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    player.mode = net.minecraft.world.level.GameType.CREATIVE;
+                    player.getAbilities().instabuild = true;
+                    firstCushion(level).skipAttackInteraction(player);
+                    steps.add(cushionStep(level, player, "punch_creative", null));
+                }
+                case "cushion_sit" -> {
+                    steps.add(cushionStep(level, player, "place", place(player, new BlockPos(0, 63, 0), Direction.UP, top)));
+                    var cushion = firstCushion(level);
+                    steps.add(cushionStep(level, player, "sit", cushion.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO)));
+                    steps.add(cushionStep(level, player, "sit_occupied",
+                            cushion.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO)));
+                    player.stopRiding();
+                    steps.add(cushionStep(level, player, "stand", null));
+                    player.setShiftKeyDown(true);
+                    steps.add(cushionStep(level, player, "sit_sneaking",
+                            cushion.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO)));
+                    player.setShiftKeyDown(false);
+                    steps.add(cushionStep(level, player, "sit_again",
+                            cushion.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO)));
+                }
+                default -> throw new IllegalStateException(name);
+            }
+            out.write("{\"type\":\"cushionScene\",\"name\":" + jsonString(name) + ",\"steps\":[" + String.join(",", steps) + "]}\n");
+            cases++;
+        }
+        return cases;
+    }
+
+    private static net.minecraft.world.InteractionResult place(CushionPlayer player, BlockPos pos, Direction face, Vec3 at) {
+        var hit = new net.minecraft.world.phys.BlockHitResult(at, face, pos, false);
+        var context = new net.minecraft.world.item.context.UseOnContext(player, InteractionHand.MAIN_HAND, hit);
+        return player.getItemInHand(InteractionHand.MAIN_HAND).useOn(context);
+    }
+
+    private static net.minecraft.world.entity.decoration.Cushion firstCushion(FakeLevel level) {
+        for (Entity entity : level.tracked) {
+            if (entity instanceof net.minecraft.world.entity.decoration.Cushion cushion && !cushion.isRemoved()) {
+                return cushion;
+            }
+        }
+        throw new IllegalStateException("no cushion");
+    }
+
+    private static String cushionStep(FakeLevel level, CushionPlayer player, String label,
+            net.minecraft.world.InteractionResult result) {
+        List<Entity> fresh = new ArrayList<>(level.fresh);
+        level.fresh.clear();
+        for (Entity entity : fresh) {
+            if (entity instanceof net.minecraft.world.entity.decoration.Cushion) {
+                level.tracked.add(entity);
+            }
+        }
+        String resultName;
+        if (result == null) {
+            resultName = "";
+        } else if (result instanceof net.minecraft.world.InteractionResult.Success success) {
+            resultName = switch (success.swingSource()) {
+                case PREDICTED -> "success";
+                case SERVER_ONLY -> "success_server";
+                case NONE -> "consume";
+            };
+        } else if (result instanceof net.minecraft.world.InteractionResult.Fail) {
+            resultName = "fail";
+        } else {
+            resultName = "pass";
+        }
+        StringBuilder line = new StringBuilder("{\"label\":").append(jsonString(label))
+                .append(",\"result\":\"").append(resultName).append("\",\"cushions\":[");
+        int passengers = -1;
+        boolean first = true;
+        for (Entity entity : level.tracked) {
+            if (!(entity instanceof net.minecraft.world.entity.decoration.Cushion cushion) || cushion.isRemoved()) {
+                continue;
+            }
+            if (passengers < 0) {
+                passengers = cushion.getPassengers().size();
+            }
+            if (!first) {
+                line.append(',');
+            }
+            first = false;
+            line.append('[').append(Double.doubleToRawLongBits(cushion.getX()))
+                    .append(',').append(Double.doubleToRawLongBits(cushion.getY()))
+                    .append(',').append(Double.doubleToRawLongBits(cushion.getZ()))
+                    .append(',').append(Float.floatToRawIntBits(cushion.getYRot()))
+                    .append(',').append(cushion.getColor().getId())
+                    .append(',').append(cushion.getPos().getX())
+                    .append(',').append(cushion.getPos().getY())
+                    .append(',').append(cushion.getPos().getZ()).append(']');
+        }
+        line.append("],\"items\":[");
+        first = true;
+        var componentCodec = net.minecraft.network.chat.ComponentSerialization.CODEC;
+        for (Entity entity : fresh) {
+            if (!(entity instanceof ItemEntity item)) {
+                continue;
+            }
+            if (!first) {
+                line.append(',');
+            }
+            first = false;
+            var stack = item.getItem();
+            var customName = stack.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME);
+            String name = customName == null ? ""
+                    : componentCodec.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, customName).getOrThrow().toString();
+            line.append('[').append(BuiltInRegistries.ITEM.getId(stack.getItem()))
+                    .append(',').append(stack.getCount())
+                    .append(',').append(jsonString(name))
+                    .append(",[").append(Double.doubleToRawLongBits(item.getX()))
+                    .append(',').append(Double.doubleToRawLongBits(item.getY()))
+                    .append(',').append(Double.doubleToRawLongBits(item.getZ())).append("]]");
+        }
+        line.append("],\"sounds\":").append(jsonStrings(level.sounds));
+        level.sounds.clear();
+        line.append(",\"passengers\":").append(Math.max(passengers, 0));
+        line.append(",\"player\":[");
+        if (!player.isPassenger()) {
+            line.append(Double.doubleToRawLongBits(player.getX())).append(',')
+                    .append(Double.doubleToRawLongBits(player.getY())).append(',')
+                    .append(Double.doubleToRawLongBits(player.getZ()));
+        }
+        line.append("],\"held\":").append(player.getItemInHand(InteractionHand.MAIN_HAND).getCount()).append('}');
+        // 移除了的实体在真实世界里不再被 `getEntitiesOfClass` 看到。
+        // Removed entities are no longer seen by `getEntitiesOfClass` in a real level.
+        level.tracked.removeIf(Entity::isRemoved);
+        return line.toString();
+    }
+
+    /** 坐垫场景里的玩家：只是一个 `Player`，不接网络。 */
+    private static final class CushionPlayer extends Player {
+        net.minecraft.world.level.GameType mode = net.minecraft.world.level.GameType.SURVIVAL;
+        private final com.mojang.authlib.GameProfile profile;
+
+        CushionPlayer(Level level, com.mojang.authlib.GameProfile profile) {
+            super(level, profile);
+            this.profile = profile;
+        }
+
+        @Override
+        public net.minecraft.world.level.GameType gameMode() {
+            return mode;
+        }
+
+        @Override
+        public net.minecraft.world.item.component.ResolvableProfile getProfile() {
+            return net.minecraft.world.item.component.ResolvableProfile.createResolved(profile);
+        }
+
+        @Override
+        public net.minecraft.world.entity.HumanoidArm getMainArm() {
+            return net.minecraft.world.entity.HumanoidArm.RIGHT;
+        }
     }
 
     private static String jsonStrings(List<String> values) {
@@ -3541,6 +3759,12 @@ public final class EntityOracle {
         public GameRules getGameRules() {
             return rules;
         }
+
+        /** 场景里没有出生点保护。 */
+        @Override
+        public boolean isUnderSpawnProtection(ServerLevel level, BlockPos pos, Player player) {
+            return false;
+        }
     }
 
     /** 落地时 onPlace 会排计划刻，只需要游戏时间，别的都用不到。 */
@@ -3812,6 +4036,22 @@ public final class EntityOracle {
 
         @Override
         public ChunkAccess getChunk(int chunkX, int chunkZ, ChunkStatus status, boolean loadOrGenerate) {
+            // 坐垫场景：`BlockScanUtils` 按区块段扫方块，给它一个按 `blocks` 填好的区块。
+            // Cushion scenes: `BlockScanUtils` scans chunk sections, so hand it a chunk filled
+            // from `blocks`.
+            if (sounds != null) {
+                var chunk = new net.minecraft.world.level.chunk.LevelChunk(
+                        this, new net.minecraft.world.level.ChunkPos(chunkX, chunkZ));
+                for (var entry : blocks.long2ObjectEntrySet()) {
+                    BlockPos pos = BlockPos.of(entry.getLongKey());
+                    if (pos.getX() >> 4 != chunkX || pos.getZ() >> 4 != chunkZ) {
+                        continue;
+                    }
+                    chunk.getSection(chunk.getSectionIndex(pos.getY()))
+                            .setBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, entry.getValue(), false);
+                }
+                return chunk;
+            }
             // 流体扫描先问区块的 section 有没有流体。不加载的那一次只为了这个检查。
             // The fluid scan asks whether a chunk section contains fluid. The non-loading call is only that check.
             if (loadOrGenerate) {
@@ -3944,10 +4184,17 @@ public final class EntityOracle {
             }
         }
 
+        /** 坐垫场景开着时记下播过的音效名。 */
+        List<String> sounds;
+
         @Override
         public void playSeededSound(
                 Entity except, double x, double y, double z, Holder<net.minecraft.sounds.SoundEvent> sound,
-                net.minecraft.sounds.SoundSource source, float volume, float pitch, long seed) {}
+                net.minecraft.sounds.SoundSource source, float volume, float pitch, long seed) {
+            if (sounds != null) {
+                sounds.add(sound.unwrapKey().orElseThrow().identifier().toString());
+            }
+        }
 
         @Override
         public void playSeededSound(

@@ -210,7 +210,11 @@ fn has_anchor_below(blocks: &dyn BlockView, bounds: Aabb) -> bool {
                 acc.max_z.max(part.max_z),
             )
         });
-        outer.intersects(anchor)
+        // `bounds().move(pos)`：外形是相对这一格的。
+        // `bounds().move(pos)`: the outline is relative to the cell.
+        outer
+            .moved(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z))
+            .intersects(anchor)
     })
 }
 

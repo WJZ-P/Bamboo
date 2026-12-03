@@ -59,7 +59,10 @@ mod container;
 mod container_loot;
 mod datapack;
 mod debug_stick;
-mod decor;
+pub(crate) mod decor;
+#[cfg(feature = "oracle-samples")]
+#[doc(hidden)]
+pub mod decor_oracle;
 pub mod diagnostics;
 mod dimension_change;
 mod director_host;
