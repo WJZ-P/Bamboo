@@ -343,51 +343,6 @@ fn ordered_groups(table: TagTable) -> Result<Vec<TagGroup>, String> {
     Ok(ordered)
 }
 
-thread_local! {
-    /// 加载线程编译新一代函数时，命令解析看的那一份标签（见 [`with_pending_tags`]）。
-    ///
-    /// The tags the command parser reads while the loader thread compiles the next
-    /// generation's functions (see [`with_pending_tags`]).
-    static PENDING: std::cell::Cell<Option<&'static TagSet>> = const { std::cell::Cell::new(None) };
-}
-
-/// 在这个线程上把 `table`（`None` 是内置的标签）当成命令解析看的标签跑 `f`。官方先装好
-/// 新一代标签再编译函数；Bamboo 的新一代在换代时才生效，所以加载线程编译函数时用这一份，
-/// 函数里按标签解析的参数（`#标签` 方块 / 物品谓词、资源或标签参数）拿到的是新一代的条目。
-/// 这份另外编译一次、泄漏掉，不占代数。
-///
-/// Run `f` on this thread with `table` (`None` for the built-in tags) as the tags the
-/// command parser reads. The official server loads the new tags before it compiles
-/// functions; in Bamboo the new generation takes effect only at the swap, so the loader
-/// thread compiles functions against this set and tag arguments (`#tag` block / item
-/// predicates, resource-or-tag arguments) get the new generation's entries. This set is
-/// compiled separately and leaked, and takes no generation.
-pub fn with_pending_tags<T>(table: Option<&TagTable>, f: impl FnOnce() -> T) -> T {
-    let pending = match table {
-        Some(table) => match ordered_groups(table.clone()) {
-            Ok(ordered) => Box::leak(Box::new(TagSet::compile(ordered.leak(), u64::MAX))),
-            Err(_) => active_tags(),
-        },
-        None => built_in_tags(),
-    };
-    let before = PENDING.with(|cell| cell.replace(Some(pending)));
-    let result = f();
-    PENDING.with(|cell| cell.set(before));
-    result
-}
-
-/// 命令解析看的标签：加载线程编译函数时是 [`with_pending_tags`] 给的那一份，别的时候就是
-/// [`active_tags`]。只有命令解析用它，游戏逻辑的热路径不多一次线程局部读。
-///
-/// The tags the command parser reads: the set from [`with_pending_tags`] while the loader
-/// thread compiles functions, [`active_tags`] otherwise. Only the command parser uses it,
-/// so hot game paths pay no thread-local read.
-pub fn parse_tags() -> &'static TagSet {
-    PENDING
-        .with(std::cell::Cell::get)
-        .unwrap_or_else(active_tags)
-}
-
 fn leak_group((registry, tags): (String, Vec<(String, Vec<i32>)>)) -> TagGroup {
     let tags: Vec<Tag> = tags
         .into_iter()
