@@ -259,6 +259,9 @@ impl<'a> CommandWorld<'a> {
         let storage = source.global.command_storage.clone();
         let rules = std::sync::Arc::clone(&source.global.rules);
         if let Some(target) = self.slots[to.index()].get_mut() {
+            target
+                .entities
+                .track_score_removals(scoreboard.tracks_removals());
             target.global.scoreboard = scoreboard;
             target.global.command_storage = storage;
             target.global.rules = rules;

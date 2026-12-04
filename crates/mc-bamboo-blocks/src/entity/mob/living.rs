@@ -4114,7 +4114,30 @@ pub(crate) fn hurt_server(
         }
         return hurt;
     }
-    living_hurt_server(me, mob, ctx, source, amount)
+    let hurt = living_hurt_server(me, mob, ctx, source, amount);
+    if hurt
+        && mob.mob_type.is_zombie()
+        && ctx.blocks().difficulty() == 3
+        && let Some(target) = super::goals::combat_target(mob, ctx)
+            .map(|t| t.uid)
+            .or_else(|| source.living_attacker())
+        && f64::from(me.random.next_float())
+            < mob
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::SPAWN_REINFORCEMENTS)
+    {
+        let rules = ctx.blocks().block_game_rules();
+        if rules.spawn_mobs && rules.spawn_monsters {
+            let valid = ctx
+                .blocks()
+                .player_by_uid(target)
+                .map(super::neutral::LoadedTarget::player)
+                .or_else(|| super::neutral::LoadedTarget::mob(&ctx.other(target)?))
+                .is_some_and(|target| target.attackable);
+            ctx.reinforce_zombie(me, mob, target, valid);
+        }
+    }
+    hurt
 }
 
 /// `isInvulnerableTo` 里已建模的部分：已移除，或无敌且伤害不能穿透。
@@ -4258,14 +4281,14 @@ fn hurt_living(
         if amount <= mob.last_hurt {
             return false;
         }
-        actually_hurt(me, mob, ctx.blocks(), source, amount - mob.last_hurt);
+        actually_hurt(me, mob, ctx, source, amount - mob.last_hurt);
         after_actually_hurt(me, mob, &source, ctx.blocks().game_time());
         mob.last_hurt = amount;
         false
     } else {
         mob.last_hurt = amount;
         mob.damage_cooldown = 20;
-        actually_hurt(me, mob, ctx.blocks(), source, amount);
+        actually_hurt(me, mob, ctx, source, amount);
         after_actually_hurt(me, mob, &source, ctx.blocks().game_time());
         mob.hurt_duration = 10;
         mob.hurt_time = mob.hurt_duration;
@@ -4506,14 +4529,15 @@ fn after_actually_hurt(me: &mut Entity, mob: &mut Mob, source: &DamageSource, ti
     }
 }
 
-/// `Animal.actuallyHurt` → `LivingEntity.actuallyHurt`。没有护甲、效果和吸收。
+/// `Animal.actuallyHurt` → `LivingEntity.actuallyHurt`。
 fn actually_hurt(
     me: &mut Entity,
     mob: &mut Mob,
-    view: &dyn BlockView,
+    ctx: &mut dyn EntityCtx,
     source: DamageSource,
     amount: f32,
 ) {
+    use mc_bamboo_data::registries::custom_stat;
     // `Wolf.actuallyHurt`：狼铠把这次伤害全吸收掉，只扣耐久、不掉血。
     // `Wolf.actuallyHurt`: wolf armour absorbs the hit, spending durability only.
     if super::wolf::can_armor_absorb(mob, source) {
@@ -4524,7 +4548,7 @@ fn actually_hurt(
     let mut amount = amount;
     if !source.kind.bypasses_armor() {
         if mob.mob_type == super::MobType::Wolf {
-            super::wolf::hurt_body_armor(mob, view, source.kind, amount);
+            super::wolf::hurt_body_armor(mob, ctx.blocks(), source.kind, amount);
         }
         let armor = mth::floor(mob.attributes.value(attribute::ARMOR)) as f32;
         let toughness = mob.attributes.value(attribute::ARMOR_TOUGHNESS) as f32;
@@ -4538,13 +4562,13 @@ fn actually_hurt(
     // `LivingEntity.getDamageAfterMagicAbsorb`：抗性效果，再是附魔减伤，和玩家同一个函数。
     // `LivingEntity.getDamageAfterMagicAbsorb`: resistance, then enchantment protection, the
     // same function players use.
-    amount = super::damage::magic_absorb(
+    let (reduced, resisted) = super::damage::magic_absorb(
         amount,
         source.kind,
         mob.effects.amplifier(mob_effect::RESISTANCE),
         || super::damage::damage_protection(equipment_in_order(mob), source.kind),
-    )
-    .0;
+    );
+    amount = reduced;
     // 女巫覆写了它：先走父类，再把魔法 / 荆棘乘 0.15、自己打自己的伤害清零。
     // The witch override: the superclass first, then magic and thorns times 0.15 and
     // self-inflicted damage zeroed.
@@ -4553,13 +4577,34 @@ fn actually_hurt(
     }
     let before = amount;
     amount = mth::java_max_f32(amount - mob.absorption, 0.0);
-    mob.absorption = (mob.absorption - (before - amount)).max(0.0);
+    let absorbed = before - amount;
+    mob.absorption = (mob.absorption - absorbed).max(0.0);
+    if source.attacker_is_player
+        && let Some(player) = source.attacker
+    {
+        for (stat, value) in [
+            (custom_stat::DAMAGE_DEALT_RESISTED, resisted),
+            (custom_stat::DAMAGE_DEALT_ABSORBED, absorbed),
+        ] {
+            if value > 0.0 && value < 3.402_823_5e37 {
+                let amount = crate::shield::java_round(value * 10.0);
+                ctx.emit(
+                    Command::AwardCustomStat {
+                        player,
+                        stat,
+                        amount,
+                    },
+                    me,
+                );
+            }
+        }
+    }
     if amount == 0.0 {
         return;
     }
     let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;
     if mob.tame.owner.is_some() && super::tame::is_tamable(mob.mob_type) {
-        super::tame::combat::record(me, mob, view, source, amount);
+        super::tame::combat::record(me, mob, ctx.blocks(), source, amount);
     }
     mob.health = mth::clamp_f32(mob.health - amount, 0.0, max);
 }

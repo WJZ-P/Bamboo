@@ -102,6 +102,29 @@ impl ReplayPlayers {
             .collect()
     }
 
+    /// 用场景的实体表走正式玩家死亡入口，核对中立生物的消气。
+    /// Exercise the production death path with the scene's entities.
+    pub fn kill_with_entities(
+        &mut self,
+        id: EntityUid,
+        entities: &mut mc_bamboo_blocks::entity::Entities,
+        forgive: bool,
+    ) {
+        std::sync::Arc::make_mut(&mut self.region.global.rules).assign(
+            mc_bamboo_data::gamerules::FORGIVE_DEAD_PLAYERS,
+            if forgive { "true" } else { "false" },
+        );
+        std::mem::swap(&mut self.region.entities, entities);
+        crate::player_hurt::hurt_player(
+            &mut self.region,
+            PlayerId(id),
+            DamageSource::environment(mc_bamboo_blocks::entity::mob::DamageKind::GenericKill),
+            f32::MAX,
+            &mut None,
+        );
+        std::mem::swap(&mut self.region.entities, entities);
+    }
+
     /// 向对拍世界借出正式的受伤入口，盔甲和盾牌使用外层世界的随机源。
     /// Lend the production damage hooks to the replay world, sharing its random source for armour and shields.
     pub fn damage_level<'a>(

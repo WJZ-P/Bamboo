@@ -100,6 +100,7 @@ pub(crate) struct PendingJoin {
     pub(crate) permission_level: u8,
     pub(crate) is_op: bool,
     pub(crate) restored: Option<PlayerData>,
+    pub(crate) lookup_rider_anger: bool,
     pub(crate) game_mode: mc_bamboo_protocol::packet::play::GameMode,
     pub(crate) join_spawn: RespawnData,
     pub(crate) difficulty_frames: Vec<u8>,
@@ -550,7 +551,7 @@ impl World {
         self.master.hybrid.held.values().any(|queue| {
             queue.front().is_some_and(|(_, held)| match held {
                 Held::Work(_) => true,
-                Held::Join(_) => false,
+                Held::Join(pending) => pending.lookup_rider_anger,
                 Held::Message(message) => match &**message {
                     Inbound::ConsoleCommand(_)
                     | Inbound::RconCommand(..)

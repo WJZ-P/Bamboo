@@ -142,6 +142,7 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
                 world.push_effect(Effect::AwardCustomStat {
                     player,
                     stat: custom_stat::BELL_RING,
+                    amount: 1,
                 });
             }
         }
@@ -220,6 +221,7 @@ fn target_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) {
         world.push_effect(Effect::AwardCustomStat {
             player,
             stat: custom_stat::TARGET_HIT,
+            amount: 1,
         });
         world.push_effect(Effect::TargetBlockHit {
             player,
@@ -511,7 +513,7 @@ mod tests {
             let stats = effects
                 .iter()
                 .filter(|effect| {
-                    matches!(effect, crate::Effect::AwardCustomStat { player, stat }
+                    matches!(effect, crate::Effect::AwardCustomStat { player, stat, amount: 1 }
                         if *player == SHOOTER
                             && *stat == mc_bamboo_data::registries::custom_stat::TARGET_HIT)
                 })

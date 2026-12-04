@@ -867,6 +867,9 @@ pub(crate) fn run_island_functions(
         region.due_functions = due;
     }
     if matches!(port, GlobalPort::Queued(_)) {
+        region
+            .entities
+            .track_score_removals(scoreboard.tracks_removals());
         region.global.scoreboard = scoreboard;
         region.global.command_storage = storage;
     }

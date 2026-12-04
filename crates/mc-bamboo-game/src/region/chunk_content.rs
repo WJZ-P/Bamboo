@@ -496,6 +496,8 @@ pub fn decode_in(
         }
     });
     let mut pending_text = Vec::new();
+    let mut pending_anger = Vec::new();
+    let mut lookup_anger = false;
     if let Some(file) = file {
         problems.extend(file.problems.into_iter().map(|message| Problem {
             at: "entities".to_owned(),
@@ -521,6 +523,12 @@ pub fn decode_in(
                         if crate::command::text::display::needs_resolution(&row) {
                             pending_text.push(rows.len());
                         }
+                        if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind
+                            && mob.needs_anger_read()
+                        {
+                            pending_anger.push(rows.len());
+                            lookup_anger |= mob.angry_at_to_resolve().is_some();
+                        }
                         rows.push(row);
                     }
                 }
@@ -544,7 +552,7 @@ pub fn decode_in(
     parts.entities = ChunkEntities::from_parts(rows, preserved_entities);
 
     let mut column = RegionColumn::from_parts(parts);
-    column.mark_display_text(pending_text);
+    column.mark_entity_reads(pending_text, pending_anger, lookup_anger);
     column.set_legacy_block_states(decoded.legacy_block_states);
     Ok(DecodedChunk {
         column,

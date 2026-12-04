@@ -1047,9 +1047,14 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             amount.to_bits().hash(&mut hasher);
         }
-        Effect::AwardCustomStat { player, stat } => {
+        Effect::AwardCustomStat {
+            player,
+            stat,
+            amount,
+        } => {
             player.hash(&mut hasher);
             stat.hash(&mut hasher);
+            amount.hash(&mut hasher);
         }
         Effect::ExtinguishPlayer { target } => target.hash(&mut hasher),
         Effect::TargetBlockHit {
@@ -1904,6 +1909,16 @@ impl LevelEntities for Recording<'_> {
         let uid = self.level.add_prepared_entity(entity);
         self.read(None, K_ENTITIES, (5_u8, uid));
         uid
+    }
+
+    fn loaded_anger_target(
+        &self,
+        uuid: &[u8; 16],
+    ) -> Option<crate::entity::mob::neutral::LoadedTarget> {
+        self.note_entities(0);
+        let value = self.level.loaded_anger_target(uuid);
+        self.read(None, K_ENTITIES, (uuid, value));
+        value
     }
 
     fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool {

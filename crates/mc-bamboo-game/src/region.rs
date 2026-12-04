@@ -55,6 +55,7 @@ const LEVEL_KEYS: [&str; DimId::COUNT] = [
 
 pub mod chunk_content;
 mod column;
+pub(crate) use column::prepare_loaded_anger;
 pub(crate) use column::take_pristine_cost;
 pub(crate) mod block_entity_cell;
 #[cfg(test)]
@@ -249,6 +250,10 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 等待提交的生物队色击杀分。 / Mob kills awaiting team-colour scores.
+    pub(crate) team_kill_victims: Vec<([u8; 16], String)>,
+    /// 等主控转给附近岛的玩家死亡通知。 / Player deaths to forward to nearby islands.
+    pub(crate) neutral_deaths: Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
     /// 合成器本刻产出的地图，交回主控前供本岛配方读取。
     /// Maps crafted this tick, available to island recipes until hand-back.
     pub(crate) crafted_maps: Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
@@ -654,6 +659,8 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            team_kill_victims: Vec::new(),
+            neutral_deaths: Vec::new(),
             pending_global_sounds: Vec::new(),
             crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
@@ -986,6 +993,7 @@ impl Region {
             dimension_requests: &mut self.dimension_requests,
             sound_seeds: &self.sound_seed_generator,
             rules: &self.global.rules,
+            neutral_deaths: &mut self.neutral_deaths,
             pending_triggers: &mut self.pending_triggers,
         });
         let level = RegionLevel {

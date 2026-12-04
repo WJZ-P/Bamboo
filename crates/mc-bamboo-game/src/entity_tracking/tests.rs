@@ -1911,7 +1911,7 @@ fn disk_display_waits_for_remote_data_and_pairs_with_the_same_bytes_as_one_islan
             else {
                 panic!("原代数应退回待交付柱");
             };
-            assert!(raw.has_pending_text());
+            assert!(raw.has_pending_reads());
             let saved = chunk_content::encode(&raw, pos).unwrap();
             let raw = chunk_content::decode(pos, &saved.chunk, saved.entities.as_ref())
                 .unwrap()
@@ -1961,7 +1961,7 @@ fn disk_display_waits_for_remote_data_and_pairs_with_the_same_bytes_as_one_islan
         let reread = chunk_content::decode(pos, &saved.chunk, saved.entities.as_ref())
             .unwrap()
             .column;
-        assert!(!reread.has_pending_text());
+        assert!(!reread.has_pending_reads());
         assert_eq!(display::text(&reread.entities().rows()[0]), Some(text));
         if multiple {
             let away = islands.slot_mut(1).unwrap().take(2);

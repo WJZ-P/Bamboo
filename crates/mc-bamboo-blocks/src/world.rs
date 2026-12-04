@@ -4488,6 +4488,33 @@ impl<'a> World<'a> {
         self.level.prepare_entity(entity)
     }
 
+    /// 生成时读取实体数据，在它首次加入世界前恢复仇恨目标。只查这个世界能看到的岛，
+    /// 不像读盘交付那样跨岛、跨维度（见 README 已知限制）。
+    ///
+    /// Restore anger while loading entity data, before its first insertion. Only the
+    /// islands this world can see are searched, unlike disk delivery, which crosses
+    /// islands and dimensions (see the README limits).
+    pub fn restore_loaded_anger(&self, entity: &mut Entity) {
+        if !entity
+            .kind
+            .mob()
+            .is_some_and(|mob| mob.anger_read.is_some())
+        {
+            return;
+        }
+        entity.with_mob(|me, mob| {
+            let found = mob.angry_at_to_resolve().and_then(|uuid| {
+                self.player_views()
+                    .into_iter()
+                    .find(|player| player.uuid == Some(uuid))
+                    .map(crate::entity::mob::neutral::LoadedTarget::player)
+                    .or_else(|| self.level.loaded_anger_target(&uuid))
+            });
+            mob.prepare_loaded_anger(self.game_time(), self.difficulty_id(), found);
+            crate::entity::mob::neutral::finish_read(me, mob);
+        });
+    }
+
     /// 放进一个 [`Self::prepare_entity`] 过的实体。
     pub fn add_prepared_entity(&mut self, entity: Entity) -> i32 {
         let section = crate::game_event::dispatch::entity_listener_section(&entity);

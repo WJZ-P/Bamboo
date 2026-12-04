@@ -172,7 +172,7 @@ fn run_give(
         };
         if ok {
             successes += 1;
-            only_name = source::entity_name(region, *target);
+            only_name = super::kill::display(region, *target, source::entity_name(region, *target));
         }
     }
     let seconds = TranslateArg::from(ticks / 20);
@@ -186,10 +186,7 @@ fn run_give(
         "commands.effect.give.success.multiple",
         vec![
             label,
-            only_name
-                .clone()
-                .map(|name| Component::text(name).into())
-                .unwrap_or_else(|| TranslateArg::from(0)),
+            only_name.unwrap_or_else(|| TranslateArg::from(0)),
             seconds,
         ],
         vec![
@@ -235,7 +232,7 @@ pub(crate) fn clear(
         };
         if ok {
             successes += 1;
-            only_name = source::entity_name(region, *target);
+            only_name = super::kill::display(region, *target, source::entity_name(region, *target));
         }
     }
     let (failed, single, multiple) = if effect.is_some() {
@@ -254,9 +251,7 @@ pub(crate) fn clear(
     let label: Vec<TranslateArg> = effect
         .map(|effect| vec![display(effect).into()])
         .unwrap_or_default();
-    let name = only_name
-        .map(|name| Component::text(name).into())
-        .unwrap_or_else(|| TranslateArg::from(0));
+    let name = only_name.unwrap_or_else(|| TranslateArg::from(0));
     let mut single_args = label.clone();
     single_args.push(name);
     let mut multiple_args = label;

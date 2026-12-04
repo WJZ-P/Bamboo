@@ -2291,3 +2291,43 @@ fn loaded_raiders_rejoin_their_raid() {
     assert_eq!(raid.total_raiders(), 1, "the raid counts its raider again");
     assert_eq!(raid.raiders.get(&2), Some(&vec![uid]), "under its wave");
 }
+
+#[test]
+fn disk_anger_resolves_an_entity_in_another_dimension_before_publication() {
+    use crate::command::command_world::CommandWorld;
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_core::{DimId, Vec3};
+    use mc_bamboo_storage::chunk_content::EntityFile;
+
+    let mut home = Region::new(2, 20, false);
+    let mut nether = Region::new(2, 20, false);
+    crate::island::relabel_dimension(&mut nether, DimId::Nether);
+    let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(1000., 70., 1000.));
+    cow.with_mob(|_, m| m.uuid = 77u128.to_be_bytes());
+    let cow_id = nether.entities.add(cow);
+    let chunk = super::chunk_content::encode(&super::RegionColumn::from_template(), CHUNK)
+        .unwrap()
+        .chunk;
+    let mut file = EntityFile::empty(CHUNK);
+    file.entities.push(mc_bamboo_nbt::parse_snbt(r#"{id:"minecraft:zombified_piglin",Pos:[1d,65d,1d],AngerTime:145,angry_at:[I;0,0,0,77]}"#).unwrap());
+    let mut column = super::chunk_content::decode(CHUNK, &chunk, file.encode().as_ref())
+        .unwrap()
+        .column;
+    assert!(column.has_pending_reads());
+    // 模拟等岛期间被收回，旧版剩余刻数还不能丢。 / Preserve the relative time across a reclaim while waiting.
+    let saved = super::chunk_content::encode(&column, CHUNK).unwrap();
+    column = super::chunk_content::decode(CHUNK, &saved.chunk, saved.entities.as_ref())
+        .unwrap()
+        .column;
+    let now = home.tick.game_time();
+    let world = CommandWorld::lent([&mut home, &mut nether], DimId::Overworld);
+    column.resolve_entity_reads(&world, CHUNK);
+    drop(world);
+    home.deliver_column(CHUNK, column).unwrap();
+    let mob = home.entities.iter().next().unwrap();
+    let mob = mob.kind.mob().unwrap();
+    assert_eq!(mob.target, Some(cow_id));
+    assert_eq!(mob.anger.target, Some(77u128.to_be_bytes()));
+    assert_eq!(mob.anger.end_time, now + 145);
+    assert!((80..=120).contains(&mob.zombified_piglin.ticks_until_next_alert));
+}

@@ -3745,7 +3745,12 @@ impl World {
         } else {
             self.apply_ticket_ops_in(join_spawn.dim, [ticket]);
         }
+        let lookup_rider_anger = restored
+            .as_ref()
+            .and_then(|data| data.root_vehicle.as_ref())
+            .is_some_and(crate::riding::root_has_anger);
         Some(Box::new(island_hybrid::PendingJoin {
+            lookup_rider_anger,
             request,
             permission_level,
             is_op,
@@ -3847,11 +3852,13 @@ impl World {
             return Err(pending);
         };
         if !self.islands.can_ensure(target)
+            || pending.lookup_rider_anger && !self.islands.all_parked()
             || !self.reserve_player_uuid(dim, pending.request.id, pending.request.uuid)
         {
             return Err(pending);
         }
         let island_hybrid::PendingJoin {
+            lookup_rider_anger,
             mut request,
             permission_level,
             is_op,
@@ -4017,9 +4024,20 @@ impl World {
             // `PrepareSpawnTask` 的 `loadAndSpawnParentVehicle`：把根载具连整棵
             // 乘客树放回世界，按 `Attach` 重新骑上。
             if let Some(tag) = &data.root_vehicle {
-                crate::riding::load_root_vehicle(region, id, tag);
+                if lookup_rider_anger {
+                    self.islands.with_command_regions(
+                        target,
+                        &Borrow::World(BorrowClass::Other),
+                        |world| {
+                            crate::riding::load_root_vehicle(world, id, tag);
+                        },
+                    );
+                } else {
+                    crate::riding::load_root_vehicle(region, id, tag);
+                }
             }
         }
+        let region = &mut self.islands.get_mut(target).expect("玩家所在的岛").region;
         // 官方 `PlayerList.placeNewPlayer` 构造 `PlayerAdvancements` 后由首 tick 发全量包。
         if let Some(player) = region.players.get_mut(&id) {
             player.advancements = crate::advancements::join_state(
@@ -4417,7 +4435,7 @@ impl World {
                     );
                 }
                 for uid in all {
-                    region.entities.remove(uid);
+                    region.entities.unload(uid);
                 }
             }
         }
@@ -4919,6 +4937,16 @@ impl World {
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
     /// the frames of global changes fan out through every borrowed player.
     fn hand_back_island(&mut self, id: mc_bamboo_world::director::RegionId) {
+        if let Some(island) = self.islands.get_mut(id)
+            && !island.region.neutral_deaths.is_empty()
+        {
+            let deaths = std::mem::take(&mut island.region.neutral_deaths);
+            if self.islands.several() {
+                for death in deaths {
+                    self.master.host.of(id).post_neutral_death(id, death);
+                }
+            }
+        }
         if let Some(island) = self.islands.get_mut(id) {
             let sounds = std::mem::take(&mut island.region.pending_global_sounds);
             if !sounds.is_empty() {

@@ -151,6 +151,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.LocalMobCapCalculator;
@@ -4394,6 +4395,38 @@ public final class MobOracle {
             angry.player(4.5, 64.0, 0.5, Items.AIR);
             angry.hurts.add(new double[] {5, 0, 1.0, 0});
             scenes.add(angry);
+            for (boolean enabled : List.of(false, true)) {
+                Scene wolves = new Scene("wolf_universal_" + (enabled ? "on" : "off")).ticks(24).difficulty(2);
+                wolves.realPlayers = true;
+                Scenes.ground(wolves, 16);
+                wolves.mob(8, 0.5, 64, 0.5, 0, 71L, 0);
+                wolves.mob(8, 0.5, 64, 3.5, 0, 72L, 0);
+                wolves.player(12.5, 64, 0.5, Items.AIR);
+                wolves.hurts.add(new double[] {5, 0, 1.0, 0});
+                scenes.add(wolves);
+            }
+            for (boolean enabled : List.of(false, true)) {
+                Scene deaths = new Scene("wolf_forgive_" + (enabled ? "on" : "off")).ticks(8).difficulty(2);
+                deaths.realPlayers = true;
+                Scenes.ground(deaths, 40);
+                deaths.player(0.9, 64, 0.5, Items.AIR);
+                deaths.player(-20, 64, 0.5, Items.AIR);
+                deaths.mob(8, 33.1, 64, 0.5, 0, 81L, 0);
+                deaths.mob(8, 34.1, 64, 0.5, 0, 82L, 0);
+                deaths.mob(8, 20.5, 64, 0.5, 0, 83L, 0);
+                scenes.add(deaths);
+            }
+            for (int kind : new int[] {8, 43, 92}) {
+                for (boolean found : List.of(false, true)) {
+                    String species = kind == 8 ? "wolf" : kind == 43 ? "zombie_enderman" : "zombified_piglin";
+                    Scene load = new Scene("zombie_read_anger_" + species + "_" + (found ? "found" : "missing")).ticks(8).difficulty(2);
+                    load.realPlayers = true;
+                    Scenes.ground(load, 12);
+                    load.mob(kind, 0.5, 64, 0.5, 0, 311L, 0);
+                    load.player(50.5, 64, 0.5, Items.AIR);
+                    scenes.add(load);
+                }
+            }
             Scene wet = new Scene("wolf_wet").ticks(400);
             Scenes.ground(wet, 10);
             wet.fill(-1, 63, -1, 1, 63, 1, Scenes.WATER);
@@ -6064,6 +6097,15 @@ public final class MobOracle {
                 universal.hurts.add(new double[]{5, 0, 1.0, 0});
                 scenes.add(universal);
             }
+            for (String mode : List.of("hard", "normal", "disabled", "zero", "no_ground")) {
+                Scene call = new Scene("zombie_reinforce_" + mode).ticks(5).difficulty(mode.equals("normal") ? 2 : 3);
+                call.realPlayers = true;
+                ground(call, mode.equals("no_ground") ? 1 : 48);
+                call.mob(mode.equals("zero") ? 1 : 92, 0.5, 64, 0.5, 0, 3201L, 0);
+                call.player(2.5, 64, 0.5, Items.AIR);
+                call.hurts.add(new double[] {5, 0, 1.0, 0});
+                scenes.add(call);
+            }
             Scene group = new Scene("zombified_piglin_group").ticks(160).difficulty(2);
             group.realPlayers = true;
             ground(group, 48);
@@ -7677,7 +7719,9 @@ public final class MobOracle {
         // 只有名字以 `_no_grief` 结尾的场景关掉 `mobGriefing`，每个场景都重设一次。
         // Only scenes named `*_no_grief` turn `mobGriefing` off; every scene resets it.
         setRule(official, GameRules.MOB_GRIEFING, !scene.name.endsWith("_no_grief"));
-        setRule(official, GameRules.UNIVERSAL_ANGER, scene.name.equals("zombified_piglin_universal_on"));
+        setRule(official, GameRules.SPAWN_MONSTERS, !scene.name.equals("zombie_reinforce_disabled"));
+        setRule(official, GameRules.FORGIVE_DEAD_PLAYERS, !scene.name.equals("wolf_forgive_off"));
+        setRule(official, GameRules.UNIVERSAL_ANGER, scene.name.endsWith("_universal_on"));
         if (scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
                 || scene.name.startsWith("polar_bear_fight_")
                 || scene.name.startsWith("ocelot_hunt_") || scene.name.startsWith("cat_hunt_")
@@ -28052,6 +28096,7 @@ public final class MobOracle {
         int equipChanges = 0;
         String[] lastEquip = new String[mobs.size()];
         for (int i = 0; i < mobs.size(); i++) lastEquip[i] = equipState(mobs.get(i));
+        long[] reinforcement = null;
         boolean wolfAvoidedLlama = false;
         boolean foxDefended = false;
         for (int tick = 1; tick <= scene.ticks; tick++) {
@@ -28060,6 +28105,38 @@ public final class MobOracle {
                 level.clock = scene.clockStart + tick;
                 official.attributes.invalidateTickCache();
                 level.updateSkyBrightness();
+            }
+            if (tick == 2 && scene.name.contains("_read_anger_")) {
+                Mob mob = mobs.get(0);
+                var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                mob.saveWithoutId(output);
+                var tag = output.buildResult();
+                tag.remove("anger_end_time");
+                tag.putInt("AngerTime", 145);
+                boolean found = scene.name.endsWith("_found");
+                UUID uuid = found ? players.get(0).getUUID() : new UUID(0, 77);
+                tag.store("angry_at", net.minecraft.core.UUIDUtil.CODEC, uuid);
+                mob.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, tag));
+                var neutral = (net.minecraft.world.entity.NeutralMob) mob;
+                if (mob.getTarget() != (found ? players.get(0) : null)
+                        || neutral.getPersistentAngerEndTime() != level.getGameTime() + 145
+                        || !uuid.equals(neutral.getPersistentAngerTarget().getUUID()))
+                    throw new AssertionError(scene.name + " at load");
+            }
+            if (tick == 3 && scene.name.startsWith("wolf_forgive_")) {
+                for (int i = 0; i < mobs.size(); i++) {
+                    var neutral = (net.minecraft.world.entity.NeutralMob) mobs.get(i);
+                    neutral.setPersistentAngerEndTime(800);
+                    neutral.setPersistentAngerTarget(net.minecraft.world.entity.EntityReference.of(players.get(i == 2 ? 1 : 0)));
+                }
+                players.get(0).hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE);
+                for (int i = 0; i < mobs.size(); i++) {
+                    var neutral = (net.minecraft.world.entity.NeutralMob) mobs.get(i);
+                    if ((neutral.getPersistentAngerTarget() == null) != (i == 0 && scene.name.endsWith("_on")))
+                        throw new AssertionError(scene.name + " wolf " + i);
+                }
             }
             if (scene.name.startsWith("zombie_inhabited_")) {
                 incrementInhabitedTime(level, players);
@@ -28136,6 +28213,11 @@ public final class MobOracle {
             // A player kill drops its loot at once (`LivingEntity.die` → `dropAllDeathLoot`);
             // Bamboo counts those in this tick's spawns, so clear before the hits.
             level.spawned.clear();
+            if (tick == 5 && scene.name.startsWith("zombie_reinforce_")) {
+                level.captureReinforcement = true;
+                mobs.get(0).getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE)
+                        .setBaseValue(scene.name.endsWith("_zero") ? 0 : 1);
+            }
             for (double[] hurt : scene.hurts) {
                 if ((int) hurt[0] == tick && (int) hurt[1] < mobs.size()) {
                     Mob target = mobs.get((int) hurt[1]);
@@ -28153,6 +28235,22 @@ public final class MobOracle {
                         target.hurtServer(level, level.damageSources().drown(), (float) hurt[2]);
                     }
                 }
+            }
+            if (level.captureReinforcement) {
+                level.captureReinforcement = false;
+                Mob called = level.lastReinforcement;
+                boolean success = scene.name.endsWith("_hard");
+                if (success != (called != null)) throw new AssertionError(scene.name + " called " + called);
+                var caller = mobs.get(0).getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE);
+                var charge = caller.getModifier(net.minecraft.resources.Identifier.withDefaultNamespace("reinforcement_caller_charge"));
+                var calleeCharge = called == null ? null : called.getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE)
+                        .getModifier(net.minecraft.resources.Identifier.withDefaultNamespace("reinforcement_callee_charge"));
+                reinforcement = new long[]{called == null ? 0 : 1, called == null ? 0 : (long)called.getX(),
+                    called == null ? 0 : (long)called.getY(), called == null ? 0 : (long)called.getZ(),
+                    called == null || called.getTarget() == null ? -1 : called.getTarget().getId(),
+                    Double.doubleToRawLongBits(charge == null ? 0 : charge.amount()),
+                    Double.doubleToRawLongBits(calleeCharge == null ? 0 : calleeCharge.amount()),
+                    randomSeed(level.getRandom())};
             }
             if (scene.rideDismountTick == tick
                     && scene.rideDismountRider >= 0
@@ -28244,10 +28342,10 @@ public final class MobOracle {
                 if (tick == scene.ticks && visitedVillage != scene.name.endsWith("_night"))
                     throw new AssertionError(scene.name);
             }
-            if (tick == 6 && scene.name.startsWith("zombified_piglin_universal_")) {
+            if (tick == 6 && (scene.name.startsWith("zombified_piglin_universal_") || scene.name.startsWith("wolf_universal_"))) {
                 for (Mob member : mobs) {
-                    var piglin = (net.minecraft.world.entity.monster.zombie.ZombifiedPiglin) member;
-                    if (!piglin.isAngry() || (piglin.getPersistentAngerTarget() == null) != scene.name.endsWith("_on"))
+                    var neutral = (net.minecraft.world.entity.NeutralMob) member;
+                    if (!neutral.isAngry() || (neutral.getPersistentAngerTarget() == null) != scene.name.endsWith("_on"))
                         throw new AssertionError(scene.name);
                 }
             }
@@ -28295,6 +28393,10 @@ public final class MobOracle {
                         wolfAvoidedLlama = true;
                     }
                 }
+            }
+            if (level.lastReinforcement != null) {
+                level.lastReinforcement.commonTick();
+                level.lastReinforcement.tick();
             }
             level.tracked.removeIf(Entity::isRemoved);
             if (petDeath) {
@@ -28598,6 +28700,7 @@ public final class MobOracle {
         if (tntEntity != null) {
             line.append(",\"tntSteps\":[").append(tntSteps).append(']');
         }
+        if (reinforcement != null) line.append(",\"reinforcement\":").append(Arrays.toString(reinforcement));
         line.append("}\n");
         out.write(line.toString());
         if (scene.drops) {
@@ -31600,6 +31703,7 @@ public final class MobOracle {
             blockJson.append(']');
             int ticks = 40;
             Entity subject;
+            StringBuilder strikes = new StringBuilder("[");
             if (trap) {
                 net.minecraft.world.entity.animal.equine.SkeletonHorse horse =
                         EntityTypes.SKELETON_HORSE.create(level, EntitySpawnReason.EVENT);
@@ -31631,6 +31735,13 @@ public final class MobOracle {
             }
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
+                final int frame = tick;
+                level.strikeObserver = (source, position) -> {
+                    if (strikes.length() > 1) strikes.append(',');
+                    strikes.append('[').append(frame).append(',').append(source == null ? -1 : source.getId())
+                            .append(',').append(position.x).append(',').append(position.y)
+                            .append(',').append(position.z).append(']');
+                };
                 if (tick > 0) {
                     if (name.equals("trap_near") && tick == 4) {
                         ServerPlayer player = new ServerPlayer(official.server, level,
@@ -31690,7 +31801,7 @@ public final class MobOracle {
                 out.write("{\"type\":\"lightning\",\"name\":" + jsonString(name)
                         + ",\"firstId\":" + FIRST_ID + ",\"seed\":7,\"start\":[0.5,64.0,0.5],\"visual\":"
                         + name.equals("lightning_visual") + ",\"blocks\":" + blockJson
-                        + ",\"frames\":" + frames + ",\"finalBlocks\":" + finalBlocks + "}\n");
+                        + ",\"strikes\":" + strikes.append(']') + ",\"frames\":" + frames + ",\"finalBlocks\":" + finalBlocks + "}\n");
             }
             cases++;
         }
@@ -32866,6 +32977,9 @@ public final class MobOracle {
         /** 刷怪笼对拍：生成的实体进 `tracked`，`MaxNearbyEntities` 计数才和官方一致。 */
         /// Spawner parity: spawned entities also enter `tracked` so the
         /// `MaxNearbyEntities` count matches the official one.
+        boolean captureReinforcement;
+        Mob lastReinforcement;
+        Mob seededReinforcement;
         boolean spawnerScene;
         /**
          * 新生成的经验球也进 `tracked`，`ExperienceOrb.tryMergeToExisting` 才找得到同一刻
@@ -33475,7 +33589,20 @@ public final class MobOracle {
         }
 
         @Override
+        public boolean isUnobstructed(Entity entity) {
+            if (captureReinforcement && entity instanceof Zombie candidate && candidate != seededReinforcement) {
+                seededReinforcement = candidate;
+                setRandom(candidate, entitySeeds.nextLong());
+                candidate.setUUID(Mth.createInsecureUUID(candidate.getRandom()));
+                candidate.getRandom().nextFloat();
+                candidate.setId(FIRST_ID + 1);
+            }
+            return super.isUnobstructed(entity);
+        }
+
+        @Override
         public boolean addFreshEntity(Entity entity) {
+            if (captureReinforcement && entity instanceof Zombie called) lastReinforcement = called;
             // `EntityType.spawn` 在加入世界之后才叫 `playAmbientSound`。官方实体的
             // 随机源不带种子，这里换成 Bamboo 的种子源并只重放构造时的三个数，
             // 这样那一声的音高也是确定的（其余场景的牛仍由场景显式给种子）。
@@ -34014,6 +34141,8 @@ public final class MobOracle {
         /** 幽匿场景装上真的 `GameEventDispatcher`，`gameEvent` 走官方完整分发。 */
         net.minecraft.world.level.gameevent.GameEventDispatcher gameEventDispatcher;
 
+        java.util.function.BiConsumer<Entity, Vec3> strikeObserver;
+
         void enableGameEvents() {
             if (gameEventDispatcher == null) {
                 gameEventDispatcher = new net.minecraft.world.level.gameevent.GameEventDispatcher(this);
@@ -34040,6 +34169,9 @@ public final class MobOracle {
 
         @Override
         public void gameEvent(Holder<GameEvent> gameEvent, Vec3 position, GameEvent.Context context) {
+            if (strikeObserver != null && gameEvent == GameEvent.LIGHTNING_STRIKE) {
+                strikeObserver.accept(context.sourceEntity(), position);
+            }
             if (gameEventLog != null) {
                 gameEventLog.add(gameEvent.getRegisteredName() + "@" + position.x + "," + position.y + "," + position.z);
             }
