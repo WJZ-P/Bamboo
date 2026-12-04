@@ -279,6 +279,7 @@ enum Line {
     PhantomSpawn(Box<phantom::PhantomSpawnCase>),
     Phantom(Box<phantom::PhantomCase>),
     WaterMob(Box<water_mob::WaterMobCase>),
+    DolphinGrace(Box<water_mob::DolphinGraceCase>),
     Nautilus(Box<nautilus::NautilusCase>),
     AxolotlBreed(water_mob::AxolotlBreedCase),
     WindCharge(Box<wind_charge::WindChargeCase>),
@@ -2810,6 +2811,7 @@ impl Report {
                     self.label_break(before, &[("phantom_cat", "phantom_cat")], case.name());
                 }
                 Line::WaterMob(case) => self.replay_water_mob(&case),
+                Line::DolphinGrace(case) => self.replay_dolphin_grace(&case),
                 Line::Nautilus(case) => self.replay_nautilus(&case),
                 Line::AxolotlBreed(case) => self.replay_axolotl_breed(&case),
                 Line::WindCharge(case) => self.replay_wind_charge(&case),

@@ -320,6 +320,8 @@ impl SpawnEggDataCase {
         };
         let item = if self.name == "spawn_egg_use_named" {
             mc_bamboo_data::items::COW_SPAWN_EGG
+        } else if self.name.starts_with("spawn_egg_water") {
+            mc_bamboo_data::items::DOLPHIN_SPAWN_EGG
         } else {
             mc_bamboo_data::items::PIG_SPAWN_EGG
         };
@@ -371,7 +373,7 @@ impl SpawnEggDataCase {
 
     /// Java 的 `Double.toString`：整数值也带一位小数。
     /// Java's `Double.toString`: whole numbers keep one decimal.
-    fn java_double(value: f64) -> String {
+    pub(super) fn java_double(value: f64) -> String {
         if value.fract() == 0.0 && value.abs() < 1.0e7 {
             format!("{value:.1}")
         } else {
@@ -390,7 +392,53 @@ impl SpawnEggDataCase {
         let stack = self.stack();
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
-        let (result, left) = if self.name.starts_with("spawn_egg_dispense") {
+        let (result, left) = if self.name.starts_with("spawn_egg_water") {
+            let stone_top = self.name == "spawn_egg_water_stone";
+            for y in 60..=64 {
+                let state = if stone_top && y == 64 {
+                    BlockState(mc_bamboo_data::blocks::STONE)
+                } else {
+                    BlockState(mc_bamboo_data::blocks::WATER).default_state()
+                };
+                level.blocks.insert(BlockPos::new(0, y, 0), state);
+            }
+            let actor = Actor {
+                uid: 0,
+                uuid: [0; 16],
+                position: Vec3::new(0.5, 65.0, 0.5),
+                yaw: 0.0,
+                head_yaw: 0.0,
+                pitch: 90.0,
+                secondary_use: false,
+                main_hand: stack.item,
+                off_hand: mc_bamboo_data::items::AIR,
+                eye_height: 1.62,
+                block_interaction_range: 5.0,
+                may_build: true,
+                prevents_block_drops: false,
+                can_use_game_master_blocks: false,
+                respawn: None,
+            };
+            let outcome = mc_bamboo_blocks::use_item_with_stack(
+                &mut level,
+                &mut ticks,
+                &actor,
+                mc_bamboo_core::Hand::Main,
+                &stack,
+            );
+            let result = match outcome.result {
+                InteractionResult::Success
+                | InteractionResult::SuccessServer
+                | InteractionResult::Consume => "Success",
+                InteractionResult::Fail => "Fail",
+                _ => "Pass",
+            };
+            let shrunk = matches!(
+                outcome.item_exchange,
+                Some(mc_bamboo_blocks::ItemExchange::Shrink)
+            );
+            (result.to_owned(), stack.count - i32::from(shrunk))
+        } else if self.name.starts_with("spawn_egg_dispense") {
             let mut world = World::new(&mut level, &mut ticks);
             let left = mc_bamboo_blocks::dispense::execute_at(
                 &mut world,

@@ -427,7 +427,8 @@ public final class MobOracle {
                 cases++;
             }
             for (String name : List.of("spawn_egg_use_stand", "spawn_egg_use_pig", "spawn_egg_use_named",
-                    "spawn_egg_use_removed", "spawn_egg_dispense_stand")) {
+                    "spawn_egg_use_removed", "spawn_egg_dispense_stand", "spawn_egg_water_dolphin",
+                    "spawn_egg_water_stone")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playSpawnEggData(official, out, name);
                 cases++;
@@ -556,6 +557,11 @@ public final class MobOracle {
                     "axolotl_water", "axolotl_land", "axolotl_variant", "axolotl_baby")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playWaterMob(official, out, name);
+                cases++;
+            }
+            for (String name : List.of("dolphin_grace_swimming", "dolphin_grace_walking")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playDolphinGrace(official, out, name);
                 cases++;
             }
             for (String name : List.of("nautilus_swim", "nautilus_brain",
@@ -12452,7 +12458,8 @@ public final class MobOracle {
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
         level.getRandom().setSeed(1L);
-        Item item = name.equals("spawn_egg_use_named") ? Items.COW_SPAWN_EGG : Items.PIG_SPAWN_EGG;
+        Item item = name.equals("spawn_egg_use_named") ? Items.COW_SPAWN_EGG
+                : name.startsWith("spawn_egg_water") ? Items.DOLPHIN_SPAWN_EGG : Items.PIG_SPAWN_EGG;
         ItemStack stack = new ItemStack(item, 3);
         String data = switch (name) {
             case "spawn_egg_use_stand", "spawn_egg_dispense_stand" -> "{id:\"minecraft:armor_stand\",Small:1b,ShowArms:1b}";
@@ -12476,7 +12483,25 @@ public final class MobOracle {
         }
         String result;
         ItemStack left;
-        if (name.startsWith("spawn_egg_dispense")) {
+        if (name.startsWith("spawn_egg_water")) {
+            // `SpawnEggItem.use`：玩家朝正下方看，`SOURCE_ONLY` 射线打到水源才生成；
+            // 反例里射线先打到石头，返回 `PASS`。
+            // `SpawnEggItem.use`: the player looks straight down; only a `SOURCE_ONLY` hit on
+            // a water source spawns. The counter-case hits stone first and passes.
+            boolean stoneTop = name.equals("spawn_egg_water_stone");
+            for (int y = 60; y <= 64; y++) {
+                level.setBlock(new BlockPos(0, y, 0), stoneTop && y == 64
+                        ? Blocks.STONE.defaultBlockState() : Blocks.WATER.defaultBlockState(), 3);
+            }
+            ServerPlayer player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 2L), "EggOracle"), ClientInformation.createDefault());
+            player.setPos(0.5, 65.0, 0.5);
+            player.setXRot(90.0F);
+            player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+            level.mayInteractAnywhere = true;
+            result = item.use(level, player, InteractionHand.MAIN_HAND).getClass().getSimpleName();
+            left = player.getMainHandItem();
+        } else if (name.startsWith("spawn_egg_dispense")) {
             BlockPos pos = new BlockPos(0, 64, 0);
             var state = Blocks.DISPENSER.defaultBlockState()
                     .setValue(net.minecraft.world.level.block.DispenserBlock.FACING, Direction.EAST);
@@ -14408,6 +14433,98 @@ public final class MobOracle {
                 + ",\"dolphin\":" + dolphin + ",\"baby\":" + baby + ",\"variant\":" + variant
                 + ",\"registered\":" + registeredGoals(mob.getGoalSelector())
                 + (dolphin ? "" : ",\"brain\":" + brainTable(mob))
+                + ",\"frames\":" + frames + "]}\n");
+        out.flush();
+    }
+
+    /**
+     * 海豚恩惠逐刻场景：开着 AI 的海豚和 4 格外泡在水里的玩家（不 tick）。玩家在游泳时
+     * `DolphinSwimWithPlayerGoal` 启动给 100 刻 `DOLPHINS_GRACE`，之后每刻世界随机源 1/6
+     * 再给一次；不游泳的反例一次都不给。逐刻比给了哪几次、目标是否在跑、海豚和世界
+     * 随机源、以及海豚的位置和速度。
+     *
+     * Dolphin's Grace per tick: a dolphin with AI and a player in the water four blocks away
+     * (not ticked). A swimming player makes `DolphinSwimWithPlayerGoal` start with 100 ticks
+     * of `DOLPHINS_GRACE`, then each tick a 1-in-6 world-random roll grants it again; the
+     * non-swimming counter-case never gets it. Each tick compares the grants, whether the
+     * goal runs, the dolphin and world randoms, and the dolphin's position and velocity.
+     */
+    private static void playDolphinGrace(Official official, Writer out, String name) throws Exception {
+        boolean swimming = name.equals("dolphin_grace_swimming");
+        int ticks = 40;
+        FakeLevel world = FakeLevel.create(official);
+        ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+        for (int x = -8; x <= 8; x++) {
+            for (int z = -8; z <= 8; z++) {
+                boolean wall = Math.abs(x) == 8 || Math.abs(z) == 8;
+                world.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
+                for (int y = 61; y <= 66; y++) {
+                    world.blocks.put(BlockPos.asLong(x, y, z),
+                            wall ? Blocks.STONE.defaultBlockState() : Blocks.WATER.defaultBlockState());
+                }
+            }
+        }
+        String blocks = blockArray(world.blocks);
+        world.nextId = FIRST_ID;
+        world.gameEventLog = new ArrayList<>();
+        var dolphin = EntityTypes.DOLPHIN.create(world, EntitySpawnReason.COMMAND);
+        setRandom(dolphin, 0x5EED_5EEDL);
+        dolphin.setUUID(new UUID(1L, 2L));
+        dolphin.setYRot(0.0F);
+        dolphin.setYHeadRot(0.0F);
+        dolphin.setPos(0.5, 63.0, 0.5);
+        world.tracked.add(dolphin);
+        List<int[]> grants = new ArrayList<>();
+        // 玩家不 tick、没有连接：只记下海豚给的效果，不真的加上去。
+        // The player never ticks and has no connection: record the dolphin's grants only.
+        ServerPlayer player = new ServerPlayer(official.server, world,
+                new GameProfile(new UUID(3L, 4L), "GraceOracle"), ClientInformation.createDefault()) {
+            @Override
+            public boolean addEffect(MobEffectInstance effect, Entity source) {
+                if (effect.is(MobEffects.DOLPHINS_GRACE) && source == dolphin) {
+                    grants.add(new int[] {effect.getDuration(), effect.getAmplifier()});
+                }
+                return true;
+            }
+        };
+        player.setId(FIRST_ID + 1);
+        player.setPos(4.5, 63.0, 0.5);
+        player.setSwimming(swimming);
+        world.playersList().add(player);
+        var frames = new StringBuilder("[");
+        for (int tick = 0; tick <= ticks; tick++) {
+            if (tick > 0) {
+                world.gameTime++;
+                if (!dolphin.isRemoved()) {
+                    dolphin.checkDespawn();
+                    dolphin.commonTick();
+                    dolphin.tick();
+                }
+            }
+            boolean running = dolphin.getGoalSelector().getAvailableGoals().stream().anyMatch(
+                    goal -> goal.isRunning() && goal.getGoal().getClass().getSimpleName()
+                            .equals("DolphinSwimWithPlayerGoal"));
+            frames.append(tick == 0 ? "" : ",");
+            frames.append("{\"grants\":[");
+            for (int i = 0; i < grants.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(Arrays.toString(grants.get(i)));
+            }
+            grants.clear();
+            frames.append("],\"events\":[");
+            for (int i = 0; i < world.gameEventLog.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(jsonString(world.gameEventLog.get(i)));
+            }
+            world.gameEventLog.clear();
+            frames.append("],\"running\":").append(running)
+                    .append(",\"seed\":").append(randomSeed(dolphin))
+                    .append(",\"levelSeed\":").append(randomSeed(world.getRandom()))
+                    .append(",\"motion\":").append(projectileMotion(dolphin))
+                    .append('}');
+        }
+        out.write("{\"type\":\"dolphinGrace\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
+                + ",\"blocks\":" + blocks + ",\"swimming\":" + swimming
                 + ",\"frames\":" + frames + "]}\n");
         out.flush();
     }
@@ -33849,6 +33966,21 @@ public final class MobOracle {
 
         /** 刷怪蛋场景：记下每个游戏事件的名字和发生位置。 */
         List<String> gameEventLog;
+
+        /**
+         * 刷怪蛋对水面的场景：假服务器没有管理员表，`isUnderSpawnProtection` 会空指针；
+         * 出生点保护在 Bamboo 那边由游戏层管，这里一律放行。
+         *
+         * Water-surface egg scenes: the fake server has no op list, so
+         * `isUnderSpawnProtection` would throw; spawn protection lives in Bamboo's game
+         * layer, so allow everything here.
+         */
+        boolean mayInteractAnywhere;
+
+        @Override
+        public boolean mayInteract(Entity entity, BlockPos pos) {
+            return mayInteractAnywhere || super.mayInteract(entity, pos);
+        }
 
         @Override
         public void gameEvent(Holder<GameEvent> gameEvent, Vec3 position, GameEvent.Context context) {
