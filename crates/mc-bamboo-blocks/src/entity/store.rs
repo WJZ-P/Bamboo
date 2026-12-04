@@ -4507,6 +4507,15 @@ mod tests {
         store.end_tick();
         assert_eq!(store.uid_by_uuid(&[7; 16]), Some(third));
         assert!(!store.has_mob_uuid(&[6; 16]));
+
+        // 并行驱动发布算好的整行时同样跟着换。
+        // Publishing a computed row for the parallel driver follows the change as well.
+        let row = store.row_of(third).unwrap();
+        let mut computed = store.get(third).unwrap();
+        computed.set_uuid([10; 16]);
+        store.publish_entities(&[row], vec![computed]);
+        assert_eq!(store.uid_by_uuid(&[10; 16]), Some(third));
+        assert_eq!(store.registered_uid(&[7; 16]), None);
     }
 
     fn item_at(x: f64) -> Entity {

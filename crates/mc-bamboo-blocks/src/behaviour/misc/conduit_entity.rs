@@ -575,4 +575,59 @@ mod tests {
             Effect::Sound { sound, .. } if *sound == i32::from(sound_event(AMBIENT_SHORT))
         )));
     }
+
+    /// 选中的目标按 UUID 找回来挨打；下一次刷新沿用同一个 UUID，目标没了就清掉。
+    ///
+    /// The chosen target is found again by UUID and hurt; the next refresh keeps the
+    /// same UUID, and a target that is gone is dropped.
+    #[test]
+    fn a_hunting_conduit_follows_its_target_by_uuid() {
+        let mut level = TestLevel::new();
+        water(&mut level, POS);
+        for (i, j, k) in frame_offsets() {
+            level.set(
+                POS.offset(i, j, k),
+                BlockState(mc_bamboo_data::blocks::SEA_LANTERN),
+            );
+        }
+        let mut ticks = BlockTicks::new();
+        let mut zombie = Entity::zombie(Vec3::new(2.5, 64.0, 0.5));
+        zombie.in_water = true;
+        zombie.set_uuid([9; 16]);
+        let mut world = World::new(&mut level, &mut ticks);
+        let id = world.spawn_entity(zombie);
+        let mut entity = ConduitBlockEntity::new(POS);
+        entity.server_tick(&mut world);
+        assert!(entity.is_hunting());
+        assert_eq!(entity.target, Some([9; 16]));
+        let attacks = |effects: &[Effect]| {
+            effects
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Effect::Sound { sound, .. } if *sound == i32::from(sound_event(ATTACK_TARGET))
+                ))
+                .count()
+        };
+        assert_eq!(attacks(&world.drain_effects()), 1);
+        let health = |world: &World| {
+            world
+                .entity(id)
+                .and_then(|e| e.kind.mob().map(|m| m.health))
+        };
+        assert_eq!(health(&world), Some(16.0));
+
+        ticks.set_time(BLOCK_REFRESH_RATE);
+        let mut world = World::new(&mut level, &mut ticks);
+        entity.server_tick(&mut world);
+        assert_eq!(entity.target, Some([9; 16]), "沿用原来的目标");
+        assert_eq!(attacks(&world.drain_effects()), 1);
+
+        world.remove_entity(id);
+        ticks.set_time(2 * BLOCK_REFRESH_RATE);
+        let mut world = World::new(&mut level, &mut ticks);
+        entity.server_tick(&mut world);
+        assert_eq!(entity.target, None, "目标不在了");
+        assert_eq!(attacks(&world.drain_effects()), 0);
+    }
 }
