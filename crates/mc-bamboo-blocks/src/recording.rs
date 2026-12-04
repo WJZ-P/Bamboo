@@ -3407,6 +3407,29 @@ impl Level for Recording<'_> {
         self.level.apply_item_blocking_now(target, source, amount)
     }
 
+    fn player_victim_effects_now(
+        &self,
+        target: EntityUid,
+    ) -> Option<Vec<crate::entity::post_attack::VictimEffect>> {
+        self.note_entities(47);
+        self.level.player_victim_effects_now(target)
+    }
+
+    fn damage_player_item_now(
+        &mut self,
+        target: EntityUid,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        amount: i32,
+    ) -> bool {
+        self.note_entities(48);
+        self.level.damage_player_item_now(target, slot, amount)
+    }
+
+    fn player_random_float_now(&mut self, target: EntityUid) -> Option<f32> {
+        self.note_entities(49);
+        self.level.player_random_float_now(target)
+    }
+
     fn teleport_player_now(&mut self, target: EntityUid, position: mc_bamboo_core::Vec3) -> bool {
         self.note_entities(34);
         self.level.teleport_player_now(target, position)

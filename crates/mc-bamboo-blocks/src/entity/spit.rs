@@ -369,12 +369,24 @@ pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
         attacker_uuid: Some(owner_mob.uuid),
         attacker_may_build: true,
         scale_when_non_player: true,
+        post_attack: super::mob::PostAttack::OnHurt,
         ..DamageSource::environment(DamageKind::Spit)
     };
-    if hit.player {
-        world.hurt_player_from_mob(hit.target, source, 1.0, Some(&owner));
+    let (hurt, victim) = if hit.player {
+        (
+            world.hurt_player_from_mob(hit.target, source, 1.0, Some(&owner)),
+            super::post_attack::Victim::Player(hit.target),
+        )
     } else {
-        world.hurt_mob(hit.target, source, 1.0);
+        (
+            world.hurt_mob(hit.target, source, 1.0),
+            super::post_attack::Victim::Mob(hit.target),
+        )
+    };
+    // 打中了接着 `doPostAttackEffects`：被吐的一方的荆棘反打羊驼。
+    // A landed hit runs `doPostAttackEffects`: the target's Thorns hits the llama back.
+    if hurt {
+        super::post_attack::after_world_hit(world, None, victim, &source);
     }
 }
 

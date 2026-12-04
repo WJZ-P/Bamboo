@@ -1254,7 +1254,12 @@ pub trait EntityCtx {
     fn emit(&mut self, command: Command, me: &mut Entity);
     /// 精确驱动直接施加伤害；并行驱动在命令落地时按实际结果发送反馈。
     /// The exact driver returns hit feedback immediately, the parallel driver emits it at commit.
-    fn spear_hits(&mut self, hits: super::mob::spear::Hits, me: &mut Entity) -> bool {
+    fn spear_hits(
+        &mut self,
+        hits: super::mob::spear::Hits,
+        me: &mut Entity,
+        _mob: &mut super::mob::Mob,
+    ) -> bool {
         self.emit(Command::SpearHits(Box::new(hits)), me);
         false
     }
@@ -2385,11 +2390,12 @@ pub enum Command {
         memory: super::mob::brain::memory::MemoryType,
         value: Option<super::mob::brain::memory::MemoryValue>,
     },
-    /// `RamTarget.tick` 撞到活体：`hurtServer(noAggroMobAttack)`，然后不管打没打中都
-    /// `knockback(strength, dx, dz)`。
+    /// `RamTarget.tick` 撞到活体之后的击退：伤害和命中后效果已经在发命令之前打过，这里不管
+    /// 打没打中都 `knockback(strength, dx, dz)`（`source` / `amount` 给玩家单独问盾牌用）。
     ///
-    /// `RamTarget.tick` hitting a living entity: `hurtServer(noAggroMobAttack)`, then
-    /// `knockback(strength, dx, dz)` whether or not the hit landed.
+    /// The knockback after `RamTarget.tick` hits a living entity: the damage and post-attack
+    /// effects were dealt before the command; this knocks back with `knockback(strength, dx,
+    /// dz)` whether or not it landed (`source` / `amount` ask a player's shield separately).
     RamHit {
         target: EntityUid,
         player: bool,
@@ -2845,7 +2851,18 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.mob_start_riding(me, vehicle);
         }
         Command::SpearHits(batch) => {
-            if batch.apply(world) {
+            // 落地阶段攻击者整个拿在手里，荆棘反打它要用。
+            // The attacker is held whole at commit; Thorns hits it back.
+            let mut batch = Some(*batch);
+            let feedback = me
+                .with_mob(|me, mob| {
+                    batch
+                        .take()
+                        .is_some_and(|batch| batch.apply(world, Some((me, mob))))
+                })
+                .unwrap_or(false)
+                || batch.take().is_some_and(|batch| batch.apply(world, None));
+            if feedback {
                 world.push_effect(crate::Effect::EntityEvent {
                     entity: me.id,
                     event: 2,
@@ -3329,17 +3346,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // 当场落地了才读得到玩家的装备；延后的伤害带着 `post_attack`，由游戏层补跑。
             // The player's equipment is readable only when the hit landed now; a deferred hit
             // carries `post_attack` and the game layer runs it.
-            if hurt && source.post_attack {
-                let _ = me.with_mob(|me, mob| {
-                    let mut ctx = PreciseCtx::new(world, me.id);
-                    super::post_attack::after_held_hit(
-                        me,
-                        mob,
-                        &mut ctx,
-                        super::post_attack::Victim::Player(target),
-                        &source,
-                    );
-                });
+            if source.post_attack.runs(hurt) {
+                super::post_attack::after_command_hit(
+                    me,
+                    world,
+                    super::post_attack::Victim::Player(target),
+                    &source,
+                );
             }
         }
         Command::SonicBoomPush {
@@ -3378,17 +3391,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // The parallel commit of a mob melee hit: the attacker is held whole here, so the
             // post-attack enchantment effects run now (vanilla runs them after the extra
             // knockback; this runs them before it, a same-tick performance-mode difference).
-            if land_hurt_mob(world, me, target, source, amount, on_hit) && source.post_attack {
-                let _ = me.with_mob(|me, mob| {
-                    let mut ctx = PreciseCtx::new(world, me.id);
-                    super::post_attack::after_held_hit(
-                        me,
-                        mob,
-                        &mut ctx,
-                        super::post_attack::Victim::Mob(target),
-                        &source,
-                    );
-                });
+            let hurt = land_hurt_mob(world, me, target, source, amount, on_hit);
+            if source.post_attack.runs(hurt) {
+                super::post_attack::after_command_hit(
+                    me,
+                    world,
+                    super::post_attack::Victim::Mob(target),
+                    &source,
+                );
             }
         }
         Command::AddPlayerEffect {
@@ -3801,7 +3811,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             target,
             source,
             amount,
-        } => super::mob::frog::apply_eat(world, target, source, amount),
+        } => super::mob::frog::apply_eat(me, world, target, source, amount),
         Command::CopperGolemStatue { pos, pose, facing } => {
             super::mob::copper_golem::apply_statue(world, me, pos, pose, facing)
         }
@@ -4076,8 +4086,13 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         self.world.level().entities_table().has_hard_colliders()
     }
 
-    fn spear_hits(&mut self, hits: super::mob::spear::Hits, _me: &mut Entity) -> bool {
-        hits.apply(self.world)
+    fn spear_hits(
+        &mut self,
+        hits: super::mob::spear::Hits,
+        me: &mut Entity,
+        mob: &mut super::mob::Mob,
+    ) -> bool {
+        hits.apply(self.world, Some((me, mob)))
     }
 
     fn claim_caravan_tail(&mut self, me: &mut Entity, head: EntityUid) -> Option<bool> {

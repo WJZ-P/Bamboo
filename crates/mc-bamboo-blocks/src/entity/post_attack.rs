@@ -366,13 +366,29 @@ pub fn after_held_hit(
     victim: Victim,
     source: &DamageSource,
 ) {
+    if let Some(victim_type) = held_victim_side(me, mob, ctx, victim, source) {
+        held_weapon_effects(mob, ctx, victim, victim_type);
+    }
+}
+
+/// [`after_held_hit`] 的被打者一侧。这一刻读不到被打者（延后的玩家伤害、不在表里）时返回
+/// `None`，读到了返回被打者的实体类型，调用方接着跑攻击者一侧。
+///
+/// The victim side of [`after_held_hit`]. Returns `None` when the victim cannot be read now
+/// (a deferred player hit, not in the table), otherwise the victim's entity type for the
+/// caller to go on with the attacker side.
+pub fn held_victim_side(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    victim: Victim,
+    source: &DamageSource,
+) -> Option<i32> {
     let mut found = None;
     if !ctx.with_world(&mut |world| found = world.post_attack_victim(victim)) {
-        return;
+        return None;
     }
-    let Some((effects, wearer)) = found else {
-        return;
-    };
+    let (effects, wearer) = found?;
     if !effects.is_empty() {
         let has_attacker = source.attacker.is_some();
         run(
@@ -387,7 +403,7 @@ pub fn after_held_hit(
             },
         );
     }
-    held_weapon_effects(mob, ctx, victim, wearer.entity_type);
+    Some(wearer.entity_type)
 }
 
 /// 攻击者一侧：`runIterationOnItem(getWeaponItem(), MAINHAND, attacker)`。生物近战是直接伤害，
@@ -456,6 +472,34 @@ pub fn after_world_hit(
             wearer,
         },
     );
+}
+
+/// 并行驱动落地一条带着命中后效果的伤害命令（[`crate::entity::ctx::Command::HurtMob`] /
+/// [`crate::entity::ctx::Command::HurtPlayer`]）：发命令的是生物时它整个拿在手里，走
+/// [`after_held_hit`]；是尖牙时攻击者（召唤者）在世界里，走 [`after_world_hit`]。精确驱动的
+/// 这些攻击当场落地、自己跑，不发带效果的命令；被驱动拿走了生物数据的占位实体两样都不是，
+/// 这里什么也不做。
+///
+/// The parallel commit of a damage command that carries post-attack effects
+/// ([`crate::entity::ctx::Command::HurtMob`] / [`crate::entity::ctx::Command::HurtPlayer`]):
+/// a mob sender is held whole and goes through [`after_held_hit`]; for evoker fangs the
+/// attacker (the caster) lives in the world and [`after_world_hit`] runs. The precise driver
+/// lands these attacks on the spot and runs the effects itself without such commands; a
+/// placeholder whose mob data the driver took out is neither, and nothing happens.
+pub fn after_command_hit(
+    me: &mut Entity,
+    world: &mut World<'_>,
+    victim: Victim,
+    source: &DamageSource,
+) {
+    if matches!(me.kind, crate::entity::EntityKind::EvokerFangs(_)) {
+        after_world_hit(world, Some(me), victim, source);
+        return;
+    }
+    let _ = me.with_mob(|me, mob| {
+        let mut ctx = crate::entity::ctx::PreciseCtx::new(world, me.id);
+        after_held_hit(me, mob, &mut ctx, victim, source);
+    });
 }
 
 /// 攻击者是表里的生物时，它武器上的攻击者一侧效果（延后落地的生物近战）。

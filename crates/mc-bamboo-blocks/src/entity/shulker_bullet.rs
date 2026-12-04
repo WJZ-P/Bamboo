@@ -689,6 +689,7 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             position: Some(me.position),
             projectile_motion: Some(me.delta),
             scale_when_non_player: owner.is_some(),
+            post_attack: super::mob::PostAttack::OnHurt,
             ..DamageSource::environment(DamageKind::MobProjectile)
         };
         if let Some(owner) = &owner
@@ -726,10 +727,17 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             }
         };
         if hurt {
-            // `EnchantmentHelper.doPostAttackEffects` 只看目标身上的 `POST_ATTACK` 附魔，
-            // Bamboo 没有通用框架，按凋灵之首那样当空操作。
-            // `EnchantmentHelper.doPostAttackEffects` only reads the target's
-            // `POST_ATTACK` enchantments; as with wither skulls it is a no-op here.
+            // 先 `EnchantmentHelper.doPostAttackEffects`（被打者的荆棘反打发射它的潜影贝或
+            // 玩家；没有主人时没有攻击者），再挂漂浮。
+            // `EnchantmentHelper.doPostAttackEffects` first (the victim's Thorns hits the
+            // shulker or player that fired it; without an owner there is no attacker), then
+            // the levitation.
+            let victim = if player {
+                super::post_attack::Victim::Player(target)
+            } else {
+                super::post_attack::Victim::Mob(target)
+            };
+            super::post_attack::after_world_hit(world, None, victim, &source);
             if player {
                 world.give_player_effect(
                     target,

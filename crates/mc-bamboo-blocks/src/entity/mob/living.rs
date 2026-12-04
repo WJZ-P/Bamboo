@@ -4667,7 +4667,7 @@ pub(crate) fn do_hurt_target(
     source.direct = Some(me.id);
     source.attacker_uuid = Some(mob.uuid);
     source.remember_melee_victim = true;
-    source.post_attack = true;
+    source.post_attack = super::PostAttack::OnHurt;
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
     if super::tame::is_tamable(mob.mob_type) && mob.tame.is_tame() {

@@ -373,21 +373,20 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
         damage.attacker = owner;
         damage.position = Some(me.position);
         damage.projectile_motion = Some(me.delta);
+        if owner.is_some() {
+            damage.post_attack = super::mob::PostAttack::OnHurt;
+        }
         let hurt = if player {
             world.hurt_player_from_mob(target, damage, amount, None)
         } else {
             world.hurt_mob(target, damage, amount)
         };
         if hurt {
-            // 目标还活着时官方跑 `EnchantmentHelper.doPostAttackEffects`（遍历目标
-            // 装备的 `POST_ATTACK` 附魔）；凋灵之首命中的生物 / 无装备目标没有这类
-            // 附魔，Bamboo 也无通用 POST_ATTACK 框架，按字节码的空结果处理。被打死
-            // 则 `owner.heal(5.0)`。
-            // While the target is alive vanilla runs
-            // `EnchantmentHelper.doPostAttackEffects` (the target's `POST_ATTACK`
-            // enchantments); wither-skull mob targets have none and Bamboo has no
-            // generic POST_ATTACK framework, so it is a no-op. A killed target
-            // makes `owner.heal(5.0)`.
+            // 有主人时：目标还活着就跑 `EnchantmentHelper.doPostAttackEffects`（被打者的荆棘
+            // 反打凋灵），被打死则 `owner.heal(5.0)`。
+            // With an owner: while the target is alive vanilla runs
+            // `EnchantmentHelper.doPostAttackEffects` (the victim's Thorns hits the wither);
+            // a killed target makes `owner.heal(5.0)`.
             let target_alive = if player {
                 true
             } else {
@@ -397,6 +396,23 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                 });
                 alive
             };
+            if target_alive && owner.is_some() {
+                let victim = if player {
+                    // 当场落地时看玩家这一刻还活着没有；延后的伤害由落地的一方补跑。
+                    // A hit landed now checks whether the player is still alive; a deferred
+                    // hit is run by whoever lands it.
+                    world
+                        .level()
+                        .player_view(target)
+                        .filter(|view| view.alive)
+                        .map(|_| super::post_attack::Victim::Player(target))
+                } else {
+                    Some(super::post_attack::Victim::Mob(target))
+                };
+                if let Some(victim) = victim {
+                    super::post_attack::after_world_hit(world, None, victim, &damage);
+                }
+            }
             if !target_alive && let Some(owner_id) = owner {
                 world.with_entity_mut(owner_id, &mut |entity| {
                     entity.with_mob(|_, mob| {
