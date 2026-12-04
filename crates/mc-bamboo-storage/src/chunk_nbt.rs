@@ -273,9 +273,15 @@ fn as_string<'a>(tag: Option<&'a Tag>, key: &str) -> Result<&'a str, ChunkNbtErr
 }
 
 fn as_list(tag: Option<&Tag>, key: &str) -> Result<Vec<Tag>, ChunkNbtError> {
+    list_items(tag, key).map(<[Tag]>::to_vec)
+}
+
+/// 和 [`as_list`] 一样检查，但借着看，不拷贝整个列表。
+/// Like [`as_list`] but borrowed: no copy of the whole list.
+fn list_items<'a>(tag: Option<&'a Tag>, key: &str) -> Result<&'a [Tag], ChunkNbtError> {
     match tag {
-        Some(Tag::List(values)) => Ok(values.clone()),
-        None => Ok(Vec::new()),
+        Some(Tag::List(values)) => Ok(values),
+        None => Ok(&[]),
         _ => Err(ChunkNbtError::Malformed(format!("{key} must be a list"))),
     }
 }
@@ -289,9 +295,9 @@ fn as_long_array(tag: &Tag, key: &str) -> Result<Vec<u64>, ChunkNbtError> {
     }
 }
 
-fn as_byte_array(tag: &Tag, key: &str) -> Result<Vec<i8>, ChunkNbtError> {
+fn as_byte_array<'a>(tag: &'a Tag, key: &str) -> Result<&'a [i8], ChunkNbtError> {
     match tag {
-        Tag::ByteArray(values) => Ok(values.clone()),
+        Tag::ByteArray(values) => Ok(values),
         _ => Err(ChunkNbtError::Malformed(format!(
             "{key} must be a byte array"
         ))),
@@ -991,9 +997,9 @@ pub fn decode_in(
         light_on,
         ..ChunkColumnParts::empty_in(height, has_skylight)
     };
-    let section_list = as_list(field(root, "sections"), "sections")?;
+    let section_list = list_items(field(root, "sections"), "sections")?;
     let mut legacy_block_states = false;
-    for tag in &section_list {
+    for tag in section_list {
         let y = match field(tag, "Y") {
             Some(Tag::Byte(value)) => i32::from(*value),
             _ => {
@@ -1155,22 +1161,12 @@ pub fn decode_in(
         &post_processing,
         &heightmaps_raw,
     );
-    let mut column =
+    // `from_parts` 把这份读盘带来的 LastUpdate / InhabitedTime / 原样保留键原样装到
+    // 这一柱上，不用再装第二遍。
+    // `from_parts` installs this on-disk metadata on the column as is; no
+    // second install is needed.
+    let column =
         ChunkColumn::from_parts(parts).map_err(|error| ChunkNbtError::Column(error.to_string()))?;
-    // 显式再装一次：`from_parts` 之后上层组装会替换方块层，把读盘带来的
-    // LastUpdate / InhabitedTime / 原样保留键固定在这一柱上。
-    // Re-install explicitly: the caller may rebuild the block layer afterwards,
-    // so pin the on-disk metadata to this column now.
-    let archive = parts_archive_meta(
-        last_update,
-        inhabited_time,
-        persisted_status,
-        &unknown,
-        &structures,
-        &post_processing,
-        &heightmaps_raw,
-    );
-    column.chunk_mut().set_archive(archive);
 
     Ok(DecodedChunk {
         column: Box::new(column),
