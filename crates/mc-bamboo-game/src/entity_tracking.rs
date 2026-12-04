@@ -320,15 +320,18 @@ impl EntityTracking {
 pub struct TrackedEntity {
     /// `positionCodec` 的基准点，上次发给客户端的位置。
     base: Vec3,
-    /// 上次发出去的速度。
-    last_movement: Vec3,
-    /// 配对包里的速度：`ServerEntity` 在实体刚进世界时把 `getDeltaMovement()`
-    /// 记进 `lastSentMovement`，之后不再跟着实体变。
+    /// 上次发出去的速度，官方的 `ServerEntity.lastSentMovement`：实体刚进世界时记下
+    /// `getDeltaMovement()`，之后每发一次 `set_entity_motion` 就换成发出去的那个值。配对包
+    /// （`ClientboundAddEntityPacket` 取 `getLastSentMovement()`）用的也是它：刚生成就配对的
+    /// 带生成时的速度，后来才看到它的玩家拿到的是最近发过的速度，不是生成时的。
     ///
-    /// Velocity for the pairing packet: vanilla's `ServerEntity` snapshots
-    /// `getDeltaMovement()` when the entity joins the world and never follows
-    /// later changes.
-    pairing_movement: Vec3,
+    /// The last velocity sent, vanilla's `ServerEntity.lastSentMovement`: it starts as
+    /// `getDeltaMovement()` when the entity joins the world and becomes whatever each
+    /// `set_entity_motion` carried. The pairing packet uses it too
+    /// (`ClientboundAddEntityPacket` reads `getLastSentMovement()`): a pairing at spawn
+    /// carries the spawn velocity, and a player who sees the entity later gets the velocity
+    /// last sent, not the one it spawned with.
+    last_movement: Vec3,
     /// 上次发出去的打包角度（`yRot`、`xRot`、`yHeadRot`）。
     last_yaw: u8,
     last_pitch: u8,
@@ -418,7 +421,6 @@ impl TrackedEntity {
         Self {
             base: snapshot.position,
             last_movement: snapshot.delta,
-            pairing_movement: snapshot.delta,
             last_yaw: pack_degrees(snapshot.yaw),
             last_pitch: snapshot.data.mob_x_rot().map_or(0, pack_degrees),
             last_head: snapshot.data.mob_head_rot().map_or(0, pack_degrees),
@@ -519,7 +521,7 @@ impl TrackedEntity {
             uuid: Uuid::from_bytes(*snapshot.uuid),
             entity_type: snapshot.entity_type,
             position: snapshot.data.add_entity_position().unwrap_or(self.base),
-            movement: self.pairing_movement,
+            movement: self.last_movement,
             pitch: self.last_pitch,
             yaw: self.last_yaw,
             head_yaw: self.last_head,
@@ -3791,9 +3793,11 @@ fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Regi
     // Mob events go out before this tick's pairing and sync packets.
     flush_mob_events(port, region);
     remove_missing(region);
-    // 新实体的 `TrackedEntity` 用生成那一刻的样子建，配对包的速度才和官方一致。
-    // New entities get their `TrackedEntity` from the spawn-time snapshot, so
-    // the pairing packet's velocity matches vanilla.
+    // 新实体的 `TrackedEntity` 用生成那一刻的样子建：官方在实体进世界时建 `ServerEntity`
+    // 并当场配对，这时配对包带的是生成时的速度，这一刻的同步再发后来变了的速度。
+    // New entities get their `TrackedEntity` from the spawn-time snapshot: vanilla builds
+    // the `ServerEntity` and pairs as the entity joins the world, so that pairing packet
+    // carries the spawn velocity and this tick's sync then sends what it changed to.
     for public in region.entities.take_spawn_snapshots() {
         let tracked = &mut region.entity_tracking.tracked;
         if let std::collections::btree_map::Entry::Vacant(entry) = tracked.entry(public.uid) {
