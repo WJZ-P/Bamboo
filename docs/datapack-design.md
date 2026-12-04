@@ -590,9 +590,30 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 冻住」的几个 `OnceLock` 改成了按标签下标的位测试。把世界生成改成跟着包的标签走，要先给这些缓存的键加上
 世界（或标签代），和第三期「世界生成用到的定义被包改了就拒绝开世界」一起放开。
 
-**验收。** `world/datapack_tests.rs` 的 `two_worlds_in_one_process_read_their_own_tags`：同一个进程两个世界各
-装各的包，岛线程、计算线程、Director 线程都开着，标签查询、掉落（正确工具判定）、附魔台各读各的，没开世界
-的线程读内置的。调试构建跑全套测试和探针时没绑定的读会直接 panic。
+**验收。** 调试构建跑全套测试和探针时没绑定的读会直接 panic。另外有四条测试守着「绑的是自己世界的那一代」：
+
+- `world/datapack_tests.rs` 的 `two_worlds_in_one_process_read_their_own_tags`：同一个进程两个世界各装各的包，
+  计算线程、Director 线程都开着。函数里的 `#标签`、掉落（正确工具判定）、附魔台各读各的，没开世界的线程读内置
+  的；岛线程上跑的方块刻也是：玻璃上的沙子只在把玻璃放进 `#fire` 的那个世界里掉下去。
+- 同一个文件的 `a_saved_painting_item_keeps_the_key_of_its_world`：箱子里一幅包加的画，区块卸载时由计算线程
+  编码存盘，盘上写的是这个世界的键；再加载回来（计算线程解码）还是这幅画。
+- server 的 `tests/registry_packs.rs`：`two_worlds_with_different_startup_tables_open_side_by_side`（两个启动表
+  不同的世界同时开着，聊天类型和画的编号各按各的表）和 `a_client_item_is_decoded_against_the_tables_of_its_world`
+  （客户端发来的物品在连接任务上解码，只在这个世界的表里有的画编号收得下）。
+- `datapack/tests.rs` 的 `repeated_swaps_free_old_generations_and_reuse_tag_sets`：换代以后旧代和它的标签集都
+  已释放，当前线程读到的是新的一代。
+
+改坏确认（2026-12-04，每处改完跑测试再还原）：
+
+| 改坏 | 抓到它的测试 |
+|---|---|
+| 岛线程入口不绑定 | 6 条：`island_pool_tests` 的 5 条和两个世界那条，都是 `bamboo-island-0` 没绑定就读的 panic |
+| 岛线程绑成内置表 | 两个世界那条：沙子没掉下去 |
+| 计算线程每件活不绑定 | `a_saved_painting_item_keeps_the_key_of_its_world`：`bamboo-chunk-worker-0` 没绑定就读，这次存盘失败 |
+| 连接任务解码一帧时不绑定 | `a_client_item_is_decoded_against_the_tables_of_its_world`：`tokio-rt-worker` 没绑定就读 |
+| 换代时主控线程不就地换绑定 | `data_packs_override_tags_and_a_reload_recompiles_them`、`repeated_swaps_free_old_generations_and_reuse_tag_sets` |
+| 换代时多留一份旧代的标签集 | `repeated_swaps_free_old_generations_and_reuse_tag_sets` |
+| 有包编译的标签集活着时近路不关 | `world_data` 的 4 条单元测试，调试构建（近路和绑定不一致的断言）和发布构建都失败 |
 
 **没选的两条路。** 显式把标签集传到每个调用点：最干净，没有漏绑线程的问题，但方块行为、生物 AI 的 trait 签名
 要改几百处。保持进程级指针、只做回收（按岛借还的边界找静默期释放）：解决不了多世界隔离，`&'static` 的接口
