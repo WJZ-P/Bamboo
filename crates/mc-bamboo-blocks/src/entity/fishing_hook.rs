@@ -101,7 +101,6 @@ pub enum FishingEffect {
 /// `FishingHook` 的完整状态。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FishingHook {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     /// `xRot`。
@@ -144,7 +143,6 @@ pub struct FishingHook {
 impl Default for FishingHook {
     fn default() -> Self {
         Self {
-            uuid: [0; 16],
             owner: None,
             owner_uuid: None,
             pitch: 0.0,
@@ -181,7 +179,6 @@ impl FishingHook {
 
     pub(crate) fn public(&self) -> FishingHookPublic {
         FishingHookPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             hooked_entity_data: self.hooked_in.map_or(0, |id| id + 1),
@@ -193,12 +190,6 @@ impl FishingHook {
         }
     }
 
-    /// `UUID.getLeastSignificantBits()`。
-    pub fn uuid_lsb(&self) -> i64 {
-        let bytes: [u8; 8] = self.uuid[8..16].try_into().unwrap_or([0; 8]);
-        i64::from_be_bytes(bytes)
-    }
-
     /// `FishingHook.isOpenWaterFishing()`。
     pub const fn is_open_water_fishing(&self) -> bool {
         self.open_water
@@ -208,7 +199,6 @@ impl FishingHook {
 /// 同步层和外部只读查询看到的那一半。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FishingHookPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     /// `DATA_HOOKED_ENTITY`：0 为空，否则 `hookedIn.getId() + 1`。
@@ -378,17 +368,23 @@ pub fn caught_item_velocity(owner_pos: Vec3, hook_pos: Vec3) -> Vec3 {
     Vec3::new(dx * 0.1, dy * 0.1 + dist.sqrt() * 0.08, dz * 0.1)
 }
 
+/// `UUID.getLeastSignificantBits()`。
+fn uuid_lsb(uuid: &[u8; 16]) -> i64 {
+    let bytes: [u8; 8] = uuid[8..16].try_into().unwrap_or([0; 8]);
+    i64::from_be_bytes(bytes)
+}
+
 /// `FishingHook.tick()`。
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // 1. 重设 `syncronizedRandom` 种子：`uuid.lsb ^ gameTime`。
     let game_time = ctx.blocks().game_time();
+    let lsb = uuid_lsb(&me.uuid);
     let (owner_uid, mut hooked_in, current_state) = {
         let EntityKind::FishingHook(hook) = &mut me.kind else {
             return;
         };
         hook.needs_sync = false;
         hook.sync_velocity = false;
-        let lsb = hook.uuid_lsb();
         hook.synchronized_random = JavaRandom::new(lsb ^ game_time);
         hook.has_been_shot = true;
         (hook.owner, hook.hooked_in, hook.state)

@@ -58,7 +58,6 @@ pub(super) fn read(input: &Tag, pitch: f32, variant: ArrowVariant) -> Arrow {
         other => other,
     };
     arrow.no_gravity = tag::bool_or(input, "NoGravity", false);
-    arrow.uuid = uuid_from(input, "UUID").unwrap_or([0; 16]);
     arrow.owner_uuid = uuid_from(input, "Owner");
     arrow.left_owner = tag::bool_or(input, "LeftOwner", false);
     arrow.has_been_shot = tag::bool_or(input, "HasBeenShot", false);

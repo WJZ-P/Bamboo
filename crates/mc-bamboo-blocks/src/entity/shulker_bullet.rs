@@ -55,7 +55,6 @@ pub const LEVITATION_TICKS: i32 = 200;
 /// The bullet's own state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShulkerBullet {
-    pub uuid: [u8; 16],
     /// 主人（射它的潜影贝）的实体 ID；读盘后为空，按 `owner_uuid` 再找。
     ///
     /// The owner's entity id; empty after loading until found by `owner_uuid`.
@@ -97,7 +96,6 @@ pub struct ShulkerBullet {
 impl ShulkerBullet {
     pub(crate) const fn public(&self) -> ShulkerBulletPublic {
         ShulkerBulletPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             needs_sync: self.needs_sync,
@@ -110,7 +108,6 @@ impl ShulkerBullet {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShulkerBulletPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub needs_sync: bool,

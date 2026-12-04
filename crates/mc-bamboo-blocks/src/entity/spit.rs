@@ -36,7 +36,6 @@ const AIR_DRAG: f32 = 0.99;
 /// The spit's own fields.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LlamaSpit {
-    pub uuid: [u8; 16],
     /// 主人（吐口水的羊驼）的实体 ID；读盘后为空，按 `owner_uuid` 再找。
     ///
     /// The owner's entity id; empty after loading until found by `owner_uuid`.
@@ -54,12 +53,11 @@ pub struct LlamaSpit {
     pub(crate) needs_sync: bool,
 }
 
-/// 口水给别人读的部分：同步要的 UUID、主人、俯仰角和 `needsSync`。
+/// 口水给别人读的部分：同步要的主人、俯仰角和 `needsSync`。
 ///
-/// The public half: UUID, owner, pitch and `needsSync` for the sync layer.
+/// The public half: owner, pitch and `needsSync` for the sync layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LlamaSpitPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub needs_sync: bool,
@@ -68,7 +66,6 @@ pub struct LlamaSpitPublic {
 impl LlamaSpit {
     pub(crate) const fn public(&self) -> LlamaSpitPublic {
         LlamaSpitPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             needs_sync: self.needs_sync,

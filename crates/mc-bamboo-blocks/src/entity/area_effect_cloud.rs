@@ -46,7 +46,6 @@ const BASE_POTION_COLOR: i32 = -13_083_194;
 /// The vanilla fields, defaulting as the constructor and `defineSynchedData` do.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AreaEffectCloud {
-    pub uuid: [u8; 16],
     /// `DATA_RADIUS`，夹在 `[0, 32]`。
     pub radius: f32,
     /// `DATA_WAITING`。
@@ -93,7 +92,6 @@ pub struct AreaEffectCloud {
 impl Default for AreaEffectCloud {
     fn default() -> Self {
         Self {
-            uuid: [0; 16],
             radius: DEFAULT_RADIUS,
             waiting: false,
             duration: -1,
@@ -134,7 +132,6 @@ pub enum CloudParticle {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AreaEffectCloudPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub radius: f32,
     pub waiting: bool,
@@ -253,7 +250,6 @@ impl AreaEffectCloud {
 
     pub(crate) fn public(&self) -> AreaEffectCloudPublic {
         AreaEffectCloudPublic {
-            uuid: self.uuid,
             owner: self.owner,
             radius: self.radius,
             waiting: self.waiting,

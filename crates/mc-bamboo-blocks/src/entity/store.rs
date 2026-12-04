@@ -217,31 +217,31 @@ pub enum KindPublic {
     ///
     /// An ominous item spawner: the synced `DATA_ITEM`.
     OminousItemSpawner(ItemStack),
-    /// 风弹：同步要的 UUID、主人、种类和俯仰角。
+    /// 风弹：同步要的主人、种类和俯仰角。
     WindCharge(super::wind_charge::WindChargePublic),
-    /// 凋灵之首：同步要的 UUID、主人、危险标志和俯仰角。
+    /// 凋灵之首：同步要的主人、危险标志和俯仰角。
     ///
-    /// A wither skull: the synced UUID, owner, dangerous flag and pitch.
+    /// A wither skull: the synced owner, dangerous flag and pitch.
     WitherSkull(super::wither_skull::WitherSkullPublic),
-    /// 龙息弹：UUID、射手和朝向。
+    /// 龙息弹：射手和朝向。
     ///
-    /// A dragon fireball: UUID, owner and facing.
+    /// A dragon fireball: owner and facing.
     DragonFireball(super::dragon_fireball::DragonFireballPublic),
-    /// 潜影弹：同步要的 UUID、主人、俯仰角和 `needsSync`。
+    /// 潜影弹：同步要的主人、俯仰角和 `needsSync`。
     ///
-    /// A shulker bullet: the synced UUID, owner, pitch and `needsSync`.
+    /// A shulker bullet: the synced owner, pitch and `needsSync`.
     ShulkerBullet(super::shulker_bullet::ShulkerBulletPublic),
-    /// 烟花火箭：同步要的 UUID、主人、俯仰角和物品堆。
+    /// 烟花火箭：同步要的主人、俯仰角和物品堆。
     FireworkRocket(super::firework_rocket::FireworkRocketPublic),
-    /// 钓鱼浮漂：同步要的 UUID、主人、俯仰角、被钩实体与咬钩标记。
+    /// 钓鱼浮漂：同步要的主人、俯仰角、被钩实体与咬钩标记。
     FishingHook(super::fishing_hook::FishingHookPublic),
-    /// 末影之眼：同步要的 UUID 与 `DATA_ITEM_STACK`。
+    /// 末影之眼：同步要的 `DATA_ITEM_STACK`。
     ///
-    /// An eye of ender: synced UUID and `DATA_ITEM_STACK`.
+    /// An eye of ender: the synced `DATA_ITEM_STACK`.
     EyeOfEnder(super::eye_of_ender::EyeOfEnderPublic),
-    /// 末影水晶：同步要的光束目标、底座，存档和龙战要的 UUID、无敌。
+    /// 末影水晶：同步要的光束目标、底座，存档和龙战要的无敌。
     ///
-    /// An end crystal: the synced beam target and base, plus the UUID and
+    /// An end crystal: the synced beam target and base, plus the
     /// invulnerability that saving and the dragon fight read.
     EndCrystal(super::end_crystal::EndCrystalPublic),
     /// 生物：血量、朝向、年龄这些别的实体和同步要读的。
@@ -249,9 +249,9 @@ pub enum KindPublic {
     /// 船：木种 / 乘客名单和同步数据。
     Boat(Box<super::boat::BoatPublic>),
     Arrow(super::arrow::ArrowPublic),
-    /// 羊驼的口水：同步要的 UUID、主人和俯仰角。
+    /// 羊驼的口水：同步要的主人和俯仰角。
     ///
-    /// Llama spit: the UUID, owner and pitch the sync layer needs.
+    /// Llama spit: the owner and pitch the sync layer needs.
     LlamaSpit(super::spit::LlamaSpitPublic),
     /// 扔出的鸡蛋：同步要它的物品、主人和俯仰角。
     ///
@@ -265,13 +265,13 @@ pub enum KindPublic {
     ///
     /// An area effect cloud: the synced radius, waiting flag and particle.
     AreaEffectCloud(Box<super::area_effect_cloud::AreaEffectCloudPublic>),
-    /// 小火球：同步要的 UUID、主人、物品、俯仰角和着火标志。
+    /// 小火球：同步要的主人、物品、俯仰角和着火标志。
     ///
-    /// A small fireball: the synced UUID, owner, item, pitch and burning flag.
+    /// A small fireball: the synced owner, item, pitch and burning flag.
     SmallFireball(Box<super::small_fireball::SmallFireballPublic>),
-    /// 大火球：同步要的和小火球一样（UUID、主人、物品、俯仰角、着火标志）。
+    /// 大火球：同步要的和小火球一样（主人、物品、俯仰角、着火标志）。
     ///
-    /// A large fireball: synced like the small one (UUID, owner, item, pitch, burning flag).
+    /// A large fireball: synced like the small one (owner, item, pitch, burning flag).
     LargeFireball(Box<super::small_fireball::SmallFireballPublic>),
     /// 矿车：种类、乘客名单和同步数据。
     ///

@@ -987,8 +987,15 @@ fn region_crystal(region: &mut crate::region::Region, position: Vec3) -> [u8; 16
     let (mut level, ticks) = region.block_level();
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
     let uid = world.spawn_entity(mc_bamboo_blocks::entity::end_crystal::entity(position));
-    match world.entity(uid).map(|entity| entity.kind) {
-        Some(mc_bamboo_blocks::entity::EntityKind::EndCrystal(crystal)) => crystal.uuid,
+    match world.entity(uid) {
+        Some(entity)
+            if matches!(
+                entity.kind,
+                mc_bamboo_blocks::entity::EntityKind::EndCrystal(_)
+            ) =>
+        {
+            entity.uuid
+        }
         _ => panic!("刚放的水晶"),
     }
 }

@@ -873,7 +873,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             }
             "minecraft:dragon_fireball" => EntityKind::DragonFireball(Box::new(
                 crate::entity::dragon_fireball::DragonFireball {
-                    uuid: arrow::uuid_from(tag, "UUID").unwrap_or_default(),
                     owner_uuid: arrow::uuid_from(tag, "Owner"),
                     pitch: rotation[1],
                     left_owner: tag::bool_or(tag, "LeftOwner", false),
@@ -884,7 +883,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             )),
             "minecraft:wither_skull" => {
                 EntityKind::WitherSkull(Box::new(crate::entity::wither_skull::WitherSkull {
-                    uuid: arrow::uuid_from(tag, "UUID").unwrap_or_default(),
                     owner_uuid: arrow::uuid_from(tag, "Owner"),
                     pitch: rotation[1],
                     left_owner: tag::bool_or(tag, "LeftOwner", false),
@@ -963,7 +961,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     crate::entity::wind_charge::WindChargeVariant::Player
                 };
                 EntityKind::WindCharge(Box::new(crate::entity::wind_charge::WindCharge {
-                    uuid: arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]),
                     acceleration_power: tag::double_or(tag, "acceleration_power", 0.1),
                     variant,
                     owner_uuid: arrow::uuid_from(tag, "Owner"),
@@ -988,8 +985,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 let item = tag::field(tag, "Item")
                     .and_then(|value| slots::decode_item(value).ok())
                     .unwrap_or_else(crate::entity::eye_of_ender::default_item);
-                let mut eye = crate::entity::eye_of_ender::EyeOfEnder::new(item);
-                eye.uuid = arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]);
+                let eye = crate::entity::eye_of_ender::EyeOfEnder::new(item);
                 EntityKind::EyeOfEnder(Box::new(eye))
             }
             "minecraft:end_crystal" => {
@@ -1000,7 +996,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 // is the common key.
                 let words = tag::int_array(tag, "beam_target");
                 let mut crystal = crate::entity::end_crystal::EndCrystal::new();
-                crystal.uuid = arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]);
                 crystal.beam_target =
                     (words.len() == 3).then(|| BlockPos::new(words[0], words[1], words[2]));
                 crystal.show_bottom = tag::bool_or(tag, "ShowBottom", true);
@@ -1014,7 +1009,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     .unwrap_or_else(|| ItemStack::new(mc_bamboo_data::items::FIREWORK_ROCKET, 1));
                 EntityKind::FireworkRocket(Box::new(
                     crate::entity::firework_rocket::FireworkRocket {
-                        uuid: arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]),
                         owner: None,
                         owner_uuid: arrow::uuid_from(tag, "Owner"),
                         item,
@@ -1236,7 +1230,6 @@ fn read_fireball(tag: &Tag, pitch: f32) -> crate::entity::small_fireball::SmallF
         .and_then(|value| slots::decode_item(value).ok())
         .unwrap_or_else(ItemStack::empty);
     let mut fireball = crate::entity::small_fireball::SmallFireball::new(&item);
-    fireball.uuid = arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]);
     fireball.owner_uuid = arrow::uuid_from(tag, "Owner");
     fireball.pitch = pitch;
     fireball.left_owner = tag::bool_or(tag, "LeftOwner", false);

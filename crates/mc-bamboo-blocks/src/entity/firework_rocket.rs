@@ -54,7 +54,6 @@ fn oracle_break() -> u8 {
 /// The `FireworkRocketEntity` fields plus the owner and flags from `Projectile`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FireworkRocket {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     /// `DATA_ID_FIREWORKS_ITEM`：构造时存的一份物品堆拷贝。
@@ -82,7 +81,6 @@ pub struct FireworkRocket {
 impl FireworkRocket {
     pub fn new(shot: &FireworkShot) -> Self {
         Self {
-            uuid: [0; 16],
             owner: shot.owner,
             owner_uuid: shot.owner_uuid,
             item: shot.item.clone(),
@@ -101,7 +99,6 @@ impl FireworkRocket {
 
     pub(crate) fn public(&self) -> FireworkRocketPublic {
         FireworkRocketPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             item: self.item.clone(),
@@ -125,7 +122,6 @@ impl FireworkRocket {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FireworkRocketPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub item: ItemStack,

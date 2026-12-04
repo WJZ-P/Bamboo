@@ -21,7 +21,6 @@ pub(super) fn write(spit: &LlamaSpit, out: &mut Vec<(String, Tag)>) {
 
 pub(super) fn read(input: &Tag, pitch: f32) -> LlamaSpit {
     LlamaSpit {
-        uuid: uuid_from(input, "UUID").unwrap_or([0; 16]),
         owner_uuid: uuid_from(input, "Owner"),
         pitch,
         left_owner: tag::bool_or(input, "LeftOwner", false),

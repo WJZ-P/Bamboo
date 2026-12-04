@@ -34,7 +34,6 @@ use super::{reference::sync_reference, *};
 fn dangerous_wither_skull_syncs_metadata() {
     use mc_bamboo_blocks::entity::wither_skull::WitherSkullPublic;
     let skull = |dangerous| WitherSkullPublic {
-        uuid: [0; 16],
         owner: None,
         dangerous,
         pitch: 0.0,

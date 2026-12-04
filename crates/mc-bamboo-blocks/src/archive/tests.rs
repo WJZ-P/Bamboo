@@ -415,7 +415,6 @@ fn three_entity_kinds_round_trip() {
             },
         )),
         EntityKind::EyeOfEnder(Box::new(crate::entity::eye_of_ender::EyeOfEnder {
-            uuid: [3u8; 16],
             item: crate::entity::eye_of_ender::default_item(),
             target: None,
             life: 12,
@@ -1056,7 +1055,6 @@ fn wind_charge_save_round_trip_keeps_variant_and_owner() {
         crate::entity::wind_charge::WindChargeVariant::Breeze,
     ] {
         let mut charge = crate::entity::wind_charge::WindCharge::new(variant);
-        charge.uuid = [7_u8; 16];
         charge.owner_uuid = Some([9_u8; 16]);
         charge.left_owner = true;
         charge.has_been_shot = true;

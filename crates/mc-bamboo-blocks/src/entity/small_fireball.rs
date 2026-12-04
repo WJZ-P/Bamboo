@@ -45,7 +45,6 @@ pub const DEFAULT_ACCELERATION_POWER: f64 = 0.1;
 /// The `SmallFireball` state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmallFireball {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     /// `Fireball.DATA_ITEM_STACK`：`setItem` 存数量为 1 的拷贝，空堆换成一个火焰弹。
@@ -70,7 +69,6 @@ impl SmallFireball {
     /// `new SmallFireball(...)` 加 `setItem(stack)`。
     pub fn new(stack: &ItemStack) -> Self {
         Self {
-            uuid: [0; 16],
             owner: None,
             owner_uuid: None,
             item: item_copy(stack),
@@ -86,7 +84,6 @@ impl SmallFireball {
 
     pub(crate) fn public(&self) -> SmallFireballPublic {
         SmallFireballPublic {
-            uuid: self.uuid,
             owner: self.owner,
             item: self.item.clone(),
             pitch: self.pitch,
@@ -114,7 +111,6 @@ pub fn item_copy(stack: &ItemStack) -> ItemStack {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmallFireballPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub item: ItemStack,
     pub pitch: f32,

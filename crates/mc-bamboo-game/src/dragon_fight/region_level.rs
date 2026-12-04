@@ -13,7 +13,7 @@
 //! each and hand the effects to `interaction::send_effects`.
 
 use mc_bamboo_blocks::{
-    BlockState, Effect, World,
+    BlockState, Effect, EntityPublic, World,
     entity::{EntityKind, KindPublic},
 };
 use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Vec3};
@@ -74,17 +74,21 @@ impl RegionFightLevel<'_> {
         interaction::send_effects(self.region, None, &effects);
     }
 
+    /// 本岛表里 UUID 是这个的末影水晶，已标记移除的也算。走维度登记表，不扫全表。
+    ///
+    /// The end crystal with this UUID in the island's table, including one marked
+    /// removed. Looked up through the dimension registry instead of a table scan.
+    fn crystal_public(&self, uuid: [u8; 16]) -> Option<&EntityPublic> {
+        let uid = self.region.entities.registered_uid(&uuid)?;
+        let public = self.region.entities.public_at(uid)?;
+        matches!(public.kind, KindPublic::EndCrystal(_)).then_some(public)
+    }
+
     /// 活着的、UUID 是这个的末影水晶的编号和位置。
     fn crystal(&self, uuid: [u8; 16]) -> Option<(i32, Vec3)> {
-        self.region
-            .entities
-            .iter_public()
-            .find_map(|public| match &public.kind {
-                KindPublic::EndCrystal(crystal) if !public.removed && crystal.uuid == uuid => {
-                    Some((public.uid, public.position))
-                }
-                _ => None,
-            })
+        self.crystal_public(uuid)
+            .filter(|public| !public.removed)
+            .map(|public| (public.uid, public.position))
     }
 
     /// UUID 是 `uuid` 的末影龙的实体编号。
@@ -208,10 +212,10 @@ impl FightLevel for RegionFightLevel<'_> {
             .entities
             .iter_public()
             .filter_map(|public| match &public.kind {
-                KindPublic::EndCrystal(crystal)
+                KindPublic::EndCrystal(_)
                     if !public.removed && public.bounding_box().intersects(area) =>
                 {
-                    Some(crystal.uuid)
+                    Some(public.uuid)
                 }
                 _ => None,
             })
@@ -237,14 +241,7 @@ impl FightLevel for RegionFightLevel<'_> {
         // 被前一颗的爆炸打掉的水晶还在表里（只是标了移除）时照样用它的编号当伤害的直接来源。
         // A crystal killed by the previous blast may still be listed; its id
         // stays the damage's direct source.
-        let source = self
-            .region
-            .entities
-            .iter_public()
-            .find_map(|public| match &public.kind {
-                KindPublic::EndCrystal(crystal) if crystal.uuid == uuid => Some(public.uid),
-                _ => None,
-            });
+        let source = self.crystal_public(uuid).map(|public| public.uid);
         self.with_world(|world| world.explode_respawn_crystal(source, position));
     }
 

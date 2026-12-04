@@ -52,7 +52,7 @@ fn spawning_draws_the_uuid_then_the_time() {
     let EntityKind::EndCrystal(crystal) = &entity.kind else {
         panic!("不是水晶");
     };
-    assert_ne!(crystal.uuid, [0; 16]);
+    assert_ne!(entity.uuid, [0; 16]);
     assert!((0..100_000).contains(&crystal.time));
     assert!(crystal.show_bottom);
     assert_eq!(crystal.beam_target, None);
@@ -210,7 +210,6 @@ fn kill_notifies_without_exploding() {
 #[test]
 fn save_round_trip() {
     let mut crystal = EndCrystal::new();
-    crystal.uuid = [7; 16];
     crystal.beam_target = Some(BlockPos::new(1, -2, 3));
     crystal.show_bottom = false;
     crystal.invulnerable = true;
@@ -219,7 +218,7 @@ fn save_round_trip() {
         Vec3::new(1.5, 70.0, -2.5),
     );
     entity.id = 5;
-    entity.set_uuid(crystal.uuid);
+    entity.set_uuid([7; 16]);
     let tag = crate::archive::entity::write_entity(&entity.split()).expect("写得出来");
     let field = |key: &str| match &tag {
         mc_bamboo_nbt::Tag::Compound(entries) => entries
@@ -245,7 +244,7 @@ fn save_round_trip() {
     let EntityKind::EndCrystal(read) = &back.kind else {
         panic!("读回来不是水晶");
     };
-    assert_eq!(read.uuid, crystal.uuid);
+    assert_eq!(back.uuid, [7; 16]);
     assert_eq!(read.beam_target, crystal.beam_target);
     assert_eq!(read.show_bottom, crystal.show_bottom);
     assert_eq!(read.invulnerable, crystal.invulnerable);
