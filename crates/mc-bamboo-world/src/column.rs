@@ -256,11 +256,13 @@ impl ChunkColumn {
                     return Err(ColumnPartsError::UnknownBiome(id));
                 }
             }
-            let blocks =
-                PalettedContainer::from_blocks_disk(section.block_palette, section.block_data)?;
+            let (blocks, counts) = PalettedContainer::from_blocks_disk_counted(
+                section.block_palette,
+                section.block_data,
+            )?;
             let biomes =
                 PalettedContainer::from_biomes_disk(section.biome_palette, section.biome_data)?;
-            sections.push(Section::from_disk(blocks, biomes));
+            sections.push(Section::from_disk(blocks, biomes, &counts));
         }
         let mut chunk = Chunk::from_sections(height, sections, &parts.heightmaps)?;
         for (x, y, z, content) in parts.signs {

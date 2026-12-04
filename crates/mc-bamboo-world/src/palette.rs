@@ -214,6 +214,55 @@ fn for_each_packed(data: &[u64], bits: u8, entries: usize, mut each: impl FnMut(
     }
 }
 
+/// 数打包数据里前 `entries` 个下标各出现几次，交回长 `1 << BITS` 的表；数据不够长时
+/// 只数到数据末尾。四张分表轮流加一：大片同一种方块时相邻两格的下标相同，落在
+/// 不同的表上就不用等上一次加完，最后再把四张表加起来。每张表每格最多 4096，
+/// 加起来也放得下 `u16`。
+///
+/// Count how often each stored index appears among the first `entries`
+/// values, as a table of `1 << BITS` slots (stopping early if the data runs
+/// out). Four interleaved tables keep a run of one index from serialising on a
+/// single counter; they are summed at the end. No slot exceeds 4096.
+fn histogram<const BITS: u32>(data: &[u64], entries: usize) -> Vec<u16> {
+    const { assert!(BITS >= 1 && BITS <= 8) };
+    let per_word = 64 / BITS as usize;
+    let mask = (1u64 << BITS) - 1;
+    let mut lanes = [[0u16; 256]; 4];
+    let full = (entries / per_word).min(data.len());
+    for &word in &data[..full] {
+        for slot in 0..per_word {
+            let index = ((word >> (slot as u32 * BITS)) & mask) as u8;
+            lanes[slot & 3][usize::from(index)] += 1;
+        }
+    }
+    if let Some(&word) = data.get(full) {
+        for slot in 0..(entries - full * per_word).min(per_word) {
+            let index = ((word >> (slot as u32 * BITS)) & mask) as u8;
+            lanes[slot & 3][usize::from(index)] += 1;
+        }
+    }
+    (0..1usize << BITS)
+        .map(|index| lanes[0][index] + lanes[1][index] + lanes[2][index] + lanes[3][index])
+        .collect()
+}
+
+/// [`histogram`] 按运行时位数分派；`bits` 超过 8（全局 ID）时为 `None`。
+///
+/// [`histogram`] dispatched on a runtime width; `None` above 8 bits (global ids).
+fn histogram_for(bits: u8, data: &[u64], entries: usize) -> Option<Vec<u16>> {
+    Some(match bits {
+        1 => histogram::<1>(data, entries),
+        2 => histogram::<2>(data, entries),
+        3 => histogram::<3>(data, entries),
+        4 => histogram::<4>(data, entries),
+        5 => histogram::<5>(data, entries),
+        6 => histogram::<6>(data, entries),
+        7 => histogram::<7>(data, entries),
+        8 => histogram::<8>(data, entries),
+        _ => return None,
+    })
+}
+
 /// 磁盘下标数组里第一个落在调色板之外的下标（按格子顺序），全部合法时为 `None`。
 /// 调用方保证 `bits > 0`、`data` 至少有 [`disk_data_len`] 个字。
 ///
@@ -312,6 +361,24 @@ impl PalettedContainer {
         palette: Vec<u32>,
         data: Vec<u64>,
     ) -> Result<Self, PackedError> {
+        Self::from_disk_counting(rules, palette, data, false).map(|(container, _)| container)
+    }
+
+    /// 读盘建容器。`count` 为真且下标数组就是内存里的局部调色板形式（方块 4..=8 位）时，
+    /// 越界检查和 [`index_counts`](Self::index_counts) 共用一遍直方图，交回计数；
+    /// 其余情况交回 `None`。报错和逐格检查完全一样（按格子顺序第一个越界的下标）。
+    ///
+    /// Build a container from its disk form. With `count` set and the stored
+    /// indices already in the in-memory local-palette form (4..=8 block bits),
+    /// one histogram serves both the range check and
+    /// [`index_counts`](Self::index_counts), which is returned; otherwise `None`.
+    /// Errors match the per-cell check (the first bad index in cell order).
+    fn from_disk_counting(
+        rules: &'static Rules,
+        palette: Vec<u32>,
+        data: Vec<u64>,
+        count: bool,
+    ) -> Result<(Self, Option<Vec<u16>>), PackedError> {
         if palette.is_empty() {
             return Err(PackedError::EmptyPalette);
         }
@@ -327,32 +394,65 @@ impl PalettedContainer {
             });
         }
         if disk_bits == 0 {
-            return Ok(Self {
-                rules,
-                bits: 0,
-                palette,
-                data,
-            });
+            return Ok((
+                Self {
+                    rules,
+                    bits: 0,
+                    palette,
+                    data,
+                },
+                None,
+            ));
         }
         // 高位多余的值会让下标数组读出来落到调色板之外，先查一遍再决定怎么存。
         // 官方磁盘形式里存的永远是调色板下标，即使配置是 `Configuration.Global`
         // （它的 `bitsInStorage` 是请求的位数，打包内容仍是 HashMapPalette 的下标）。
         let entries = rules.entries;
-        if let Some(stored) = first_index_out_of_range(&data, disk_bits, entries, palette.len()) {
-            return Err(PackedError::IndexOutOfRange {
-                index: stored,
-                size: palette.len(),
-            });
+        let size = palette.len();
+        let memory_bits = rules.bits_for_palette(size);
+        // 局部调色板直接用盘上的下标：一遍直方图同时查越界、数每个下标出现几次。
+        // A local palette keeps the disk indices: one histogram both checks the
+        // range and counts every index.
+        if count
+            && memory_bits == disk_bits
+            && let Some(mut counts) = histogram_for(disk_bits, &data, entries)
+        {
+            if counts
+                .get(size..)
+                .is_some_and(|rest| rest.iter().any(|&n| n != 0))
+            {
+                // 有越界的下标：再按格子顺序找出第一个，报错和逐格检查一样。
+                // Some index is out of range: find the first in cell order so
+                // the error matches the per-cell check.
+                let index =
+                    first_index_out_of_range(&data, disk_bits, entries, size).unwrap_or(u32::MAX);
+                return Err(PackedError::IndexOutOfRange { index, size });
+            }
+            counts.truncate(size);
+            return Ok((
+                Self {
+                    rules,
+                    bits: disk_bits,
+                    palette,
+                    data,
+                },
+                Some(counts),
+            ));
+        }
+        if let Some(index) = first_index_out_of_range(&data, disk_bits, entries, size) {
+            return Err(PackedError::IndexOutOfRange { index, size });
         }
 
-        let memory_bits = rules.bits_for_palette(palette.len());
         if memory_bits == disk_bits {
-            return Ok(Self {
-                rules,
-                bits: disk_bits,
-                palette,
-                data,
-            });
+            return Ok((
+                Self {
+                    rules,
+                    bits: disk_bits,
+                    palette,
+                    data,
+                },
+                None,
+            ));
         }
         // 只可能发生在磁盘位数超过内存里的局部上限时：内存改用全局 ID。
         debug_assert!(rules.is_global(memory_bits));
@@ -360,17 +460,30 @@ impl PalettedContainer {
         for_each_packed(&data, disk_bits, entries, |stored| {
             packer.push(palette[stored as usize]);
         });
-        Ok(Self {
-            rules,
-            bits: memory_bits,
-            palette: Vec::new(),
-            data: packer.finish(),
-        })
+        Ok((
+            Self {
+                rules,
+                bits: memory_bits,
+                palette: Vec::new(),
+                data: packer.finish(),
+            },
+            None,
+        ))
     }
 
-    /// 方块容器的磁盘形式。
-    pub(crate) fn from_blocks_disk(palette: Vec<u32>, data: Vec<u64>) -> Result<Self, PackedError> {
-        Self::from_disk(&BLOCK_RULES, palette, data)
+    /// 方块容器的磁盘形式，同时交回 [`index_counts`](Self::index_counts)：局部调色板时
+    /// 越界检查顺带数好，不用再扫一遍。
+    ///
+    /// The block container's disk form plus its
+    /// [`index_counts`](Self::index_counts); with a local palette the range check
+    /// counts as it goes, saving a second scan.
+    pub(crate) fn from_blocks_disk_counted(
+        palette: Vec<u32>,
+        data: Vec<u64>,
+    ) -> Result<(Self, Vec<u16>), PackedError> {
+        let (container, counts) = Self::from_disk_counting(&BLOCK_RULES, palette, data, true)?;
+        let counts = counts.unwrap_or_else(|| container.index_counts());
+        Ok((container, counts))
     }
 
     /// 生物群系容器的磁盘形式。
@@ -381,7 +494,7 @@ impl PalettedContainer {
     /// 从按容器下标（y、z、x）排好的 4096 个方块状态直接建容器。
     ///
     /// 调色板按第一次出现的顺序排，和 [`packed_for_disk`](Self::packed_for_disk) 后再
-    /// [`from_blocks_disk`](Self::from_blocks_disk) 读回来的容器读出的值、调色板内容完全相同，
+    /// [`from_blocks_disk_counted`](Self::from_blocks_disk_counted) 读回来的容器读出的值、调色板内容完全相同，
     /// 但省掉逐格 `set` 的扩容重打包和磁盘形式的往返。
     ///
     /// `counts` 给 [`Section::from_disk`](crate::chunk::Section::from_disk) 用：扫描时
@@ -390,7 +503,7 @@ impl PalettedContainer {
     ///
     /// Build a block container straight from 4096 states in container index
     /// order (y, z, x). The palette is in first-appearance order, so reads and
-    /// palette contents equal a `packed_for_disk` + `from_blocks_disk` round
+    /// palette contents equal a `packed_for_disk` + `from_blocks_disk_counted` round
     /// trip, without per-cell `set` repacking or the disk round trip. `counts`
     /// lets the section skip its second scan: non-air / random-ticking / fluid
     /// cell counts per palette entry (empty for the global-id form).
@@ -607,10 +720,14 @@ impl PalettedContainer {
             PaletteView::Indirect(states) => states.len(),
             PaletteView::Global => 0,
         };
-        let mut counts = vec![0u16; size];
         if self.bits == 0 || size == 0 {
+            return vec![0u16; size];
+        }
+        if let Some(mut counts) = histogram_for(self.bits, &self.data, self.rules.entries) {
+            counts.resize(size, 0);
             return counts;
         }
+        let mut counts = vec![0u16; size];
         for_each_packed(&self.data, self.bits, self.rules.entries, |stored| {
             if let Some(count) = counts.get_mut(stored as usize) {
                 *count += 1;
@@ -919,7 +1036,11 @@ mod tests {
             if tail != 0 {
                 *data.last_mut().unwrap() |= u64::MAX << (tail * bits as usize);
             }
-            containers.push(PalettedContainer::from_blocks_disk(palette, data).expect("合法的段"));
+            let (container, counts) =
+                PalettedContainer::from_blocks_disk_counted(palette, data).expect("合法的段");
+            // 读盘时顺带数的计数和逐格数的一样。
+            assert_eq!(counts, reference_index_counts(&container));
+            containers.push(container);
         }
         for container in &containers {
             assert_eq!(
@@ -945,7 +1066,7 @@ mod tests {
         write_packed(&mut data, 4, 100, 9);
         write_packed(&mut data, 4, 200, 5);
         assert_eq!(
-            PalettedContainer::from_blocks_disk(palette.clone(), data.clone()).unwrap_err(),
+            PalettedContainer::from_blocks_disk_counted(palette.clone(), data.clone()).unwrap_err(),
             PackedError::IndexOutOfRange { index: 9, size: 3 }
         );
         assert_eq!(
@@ -953,6 +1074,27 @@ mod tests {
             Some(9)
         );
         assert_eq!(first_index_out_of_range(&data, 4, 100, 3), None);
+
+        // 第 4096 格之后的空位不是格子，里面的值越界也不报（5 位时末字只用 4 格）。
+        // Slots past the 4096th cell are not cells; out-of-range bits there are fine.
+        let palette: Vec<u32> = (0..20).collect();
+        let mut data = vec![0u64; disk_data_len(BLOCKS_PER_SECTION, 5)];
+        *data.last_mut().unwrap() |= 31 << (4 * 5);
+        assert!(PalettedContainer::from_blocks_disk_counted(palette, data).is_ok());
+
+        // 全局 ID 形式（盘上 9 位）不走直方图，同样报第一个越界下标。
+        // The global-id form (9 bits on disk) skips the histogram and reports alike.
+        let palette: Vec<u32> = (0..300).collect();
+        let mut data = vec![0u64; disk_data_len(BLOCKS_PER_SECTION, 9)];
+        write_packed(&mut data, 9, 7, 400);
+        write_packed(&mut data, 9, 8, 301);
+        assert_eq!(
+            PalettedContainer::from_blocks_disk_counted(palette, data).unwrap_err(),
+            PackedError::IndexOutOfRange {
+                index: 400,
+                size: 300
+            }
+        );
     }
 
     #[test]

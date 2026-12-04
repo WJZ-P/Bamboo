@@ -283,7 +283,17 @@ impl Section {
     }
 
     /// 从磁盘调色板组装区块段，按官方 `LevelChunkSection.recalcBlockCounts` 统计计数。
-    pub(crate) fn from_disk(blocks: PalettedContainer, biomes: PalettedContainer) -> Self {
+    /// `counts` 是方块容器的 [`index_counts`](PalettedContainer::index_counts)
+    /// （读盘时越界检查顺带数好的那份）。
+    ///
+    /// Assemble a section from disk containers, counting like vanilla
+    /// `LevelChunkSection.recalcBlockCounts`. `counts` is the block container's
+    /// [`index_counts`](PalettedContainer::index_counts), taken during the load check.
+    pub(crate) fn from_disk(
+        blocks: PalettedContainer,
+        biomes: PalettedContainer,
+        counts: &[u16],
+    ) -> Self {
         let mut section = Self {
             blocks,
             biomes,
@@ -293,14 +303,8 @@ impl Section {
             dangerous_path_neighbors: 0,
             block_hash: OnceLock::new(),
         };
-        section.recount();
+        section.recount_with_counts(counts);
         section
-    }
-
-    /// 统计每个调色板下标出现的次数，再按调色板汇总三种计数。
-    fn recount(&mut self) {
-        let counts = self.blocks.index_counts();
-        self.recount_with_counts(&counts);
     }
 
     /// 用现成的每格计数统计三种计数（生成期光照的批量路径）。
@@ -1640,7 +1644,13 @@ mod tests {
         let disk_sections = source
             .sections()
             .iter()
-            .map(|section| Section::from_disk(section.blocks.clone(), section.biomes.clone()))
+            .map(|section| {
+                Section::from_disk(
+                    section.blocks.clone(),
+                    section.biomes.clone(),
+                    &section.blocks.index_counts(),
+                )
+            })
             .collect();
         let mut rebuilt = Chunk::from_sections(
             LevelHeight::OVERWORLD,
