@@ -41,6 +41,57 @@
 
 三次独立改坏均使对拍失败。修改画的条目键在第 40 字节检出，将画的整型字段改为浮点型在第 80 字节检出，对调聊天参数列表中两项在第 67 字节检出。偏移从该帧的首字节算起，起点为 0。
 
+## 启动表的加载和冻结
+
+打开世界时，选中的包叠在内置的核心定义上，对 51 张世界表和 `dimension` 逐表列出 `<命名空间>/<表目录>/<路径>.json`。有效文件按键排序（先比路径，再比命名空间），序号即数字 ID。没有过滤器、选中的包里也没有这些目录下的文件时，加载直接返回，世界使用生成器导出的核心表和预编码的两份配置帧。
+
+加载结果随数据代保存，`/reload` 沿用上一代的同一份。运行中启用的包里若有启动表文件，要到下次打开世界才生效；这时可选标签成员引用的新键查不到，按可选成员跳过。
+
+目前有两张表按包的内容生效，称为接入表。
+
+| 表 | 服务端读者 |
+|---|---|
+| `painting_variant` | 画的尺寸和面积、放置时的候选、存档里的 `variant` 键、实体元数据和物品组件里的 ID、`#painting_variant/*` 的成员 ID |
+| `chat_type` | 玩家聊天、`/say`、`/me`、`/msg`、`/teammsg` 包里的类型 ID；服务端日志和 RCON 文本所用的装饰 |
+
+接入表的定义按官方直接 codec 的形状校验。画的宽高在 1 到 16 之间，`asset_id` 是合法标识符，`title` 和 `author` 是文本组件。聊天类型的 `chat` 和 `narration` 各有翻译键、参数列表和可选样式。任何一份文件解不开，或包把一张不可为空的表清空，都按官方的写法汇总成 `Failed to load registries due to N error(s)`，世界不打开。服务端代码按键使用的七个聊天类型必须都在；过滤器隐藏其中一个时，在打开世界时报错。
+
+其余启动表有新增、覆盖或被过滤掉的文件时，记一条警告，列出表名和键，继续使用核心定义。这些表的两份配置帧也仍是核心内容。
+
+配置阶段的帧在加载时编码一次，两种回执各一份，压缩阈值打开时另存压缩后的字节。来源是核心包且内容未被覆盖的条目，在客户端确认核心包时只发键。新增和覆盖的条目始终带内容。连接在世界就绪后再取帧，因此收到 `select_known_packs` 回执时若世界还在打开，会等到打开完成。
+
+标签的成员 ID 按世界表的编号计算。包只改了画的定义、没有改标签文件时，`#painting_variant/placeable` 的成员也会跟着新编号重算并发给客户端。
+
+## 通过实际连接核对带包的世界
+
+世界目录分别启用目录包 `file/paint` 和同内容的 `file/paint.zip`。测试用实际连接各发一次完整回执和空回执，把收到的帧原样写盘，再由独立进程里的官方编码器按相同的包选择重新编码并回读。
+
+| 包 | 回执 | 帧数 | 表数 | 条目数 | 有 NBT | 标签组 | 原始字节有差异的帧 | 规范化后有差异的帧 |
+|---|---|---:|---:|---:|---:|---:|---|---:|
+| 目录 | 完整 | 33 | 32 | 433 | 2 | 15 | 1（`update_tags`） | 0 |
+| 目录 | 空 | 33 | 32 | 433 | 433 | 15 | 4（`worldgen/biome`、`dimension_type`、`timeline`、`update_tags`） | 0 |
+| zip | 完整 | 33 | 32 | 433 | 2 | 15 | 1（`update_tags`） | 0 |
+| zip | 空 | 33 | 32 | 433 | 433 | 15 | 3（`dimension_type`、`timeline`、`update_tags`） | 0 |
+
+画和聊天两张表的帧，原始字节与官方相同。
+
+## 画和聊天的端到端检查
+
+`crates/mc-bamboo-server/tests/registry_packs.rs` 在同一个进程里串行跑三项。
+
+1. 加入 `probe:aaa` 并把 `minecraft:kebab` 改成 2×1 的包。两种回执的 32 张表共 433 条，画表里 `probe:aaa` 为 0，`minecraft:kebab` 为 25。完整回执里只有这两条带内容，空回执 433 条都带。`#painting_variant/placeable` 的每个成员比核心编号大 1。两条连接都进入游戏阶段。
+2. 运行中往包里再加一幅画 `probe:zzz`、把它作为可选成员写进 `#painting_variant/placeable`，并加一个物品标签，然后 `/reload`。新连接收到的注册表帧与重载前逐字节相同，物品标签当场生效，画的标签成员不变。关服重开后画表是 53 条，`probe:zzz` 为 52 并进入该标签。
+3. 包同时改聊天表和画表。玩家聊天包里的类型值是新编号加 1，`/say` 也是；日志按包里的装饰写成 `[pack] Alice: hello`。读入存档里 `variant` 为 `minecraft:kebab` 的画，元数据里的 ID 是新编号加 1，尺寸是 2×1。物品上的 `painting_variant` 组件按键往返。关服后进程回到核心表。再加一幅排在前面的画并重新打开，同一个存档里的画跟着键换成新编号。
+
 ## 复现
 
 在包含 26.3 内层归档与所需依赖的类路径中运行 `tools/mc-bamboo-vanilla/java/RegistryConfigurationOracle.java`。工作目录用本工作树的临时目录。参数依次是 `record|check`、世界的 datapacks 目录、帧目录、从低到高的选中包 ID。例如第一次传 `record datapacks plain-a vanilla`，另开进程传 `check datapacks plain-a vanilla`；也可另录 `plain-b` 保留两次的原始字节。目录包选择 `vanilla file/paint`，zip 选择 `vanilla file/paint.zip`。`confirmed.frames` 和 `unconfirmed.frames` 分别保存两种回执的原始未压缩帧。
+
+本端的帧由一个默认不跑的测试抓取。`REGISTRY_CAPTURE_WORLD` 指向已经放好 `datapacks/` 的世界目录，`REGISTRY_CAPTURE_OUT` 是输出目录，`REGISTRY_CAPTURE_PORT` 缺省 34782。
+
+```
+REGISTRY_CAPTURE_WORLD=<世界目录> REGISTRY_CAPTURE_OUT=<帧目录> \
+  cargo test -p mc-bamboo-server --test registry_packs capture_configuration_frames -- --ignored
+```
+
+随后对同一个帧目录运行 `check`，包选择与世界启用的一致。
