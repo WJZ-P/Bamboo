@@ -227,6 +227,10 @@ pub struct RegionFile {
     pub repaired: usize,
     /// 头本身没读够 8192 字节，官方只 warn，这里也记下来。
     pub short_header: bool,
+    /// 上次成功落盘以来改过文件（写、删区块，修头，新建）。没改过的文件不用再落盘。
+    /// Modified since the last successful sync (chunk writes or deletes, a
+    /// repaired header, a new file); untouched files need no sync.
+    dirty: bool,
 }
 
 /// 一个区域的坐标。
@@ -317,11 +321,14 @@ impl RegionFile {
             compression,
             repaired,
             short_header,
+            dirty: false,
         };
         if repaired > 0 {
+            region.dirty = true;
             region.write_header()?;
         }
         if size < HEADER_BYTES {
+            region.dirty = true;
             region.file.set_len(HEADER_BYTES as u64)?;
         }
         Ok(region)
@@ -412,6 +419,7 @@ impl RegionFile {
         let index = offset_index(pos)?;
         let Some(compressed) = compressed else {
             if self.offsets[index] != 0 {
+                self.dirty = true;
                 let old = self.offsets[index];
                 self.offsets[index] = 0;
                 self.timestamps[index] = timestamp;
@@ -460,6 +468,7 @@ impl RegionFile {
             return Err(AnvilError::TooLarge(record_len));
         }
         let sector = self.sectors.allocate(count);
+        self.dirty = true;
 
         // 官方顺序：先写载荷，再改头，最后跑提交动作（`.mcc` 的 rename）并释放旧扇区。
         let tmp_path = self.external_dir.join(format!(
@@ -539,13 +548,30 @@ impl RegionFile {
 
     /// 关服时落盘：补到整扇区再 `sync_all`。
     pub fn sync(&mut self) -> Result<(), AnvilError> {
-        let size = self.file.metadata()?.len();
+        self.pad_to_sector()?;
+        self.file.sync_all()?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// 上次成功落盘以来有没有改过这个文件；没改过的不用再 [`sync`](Self::sync)。
+    ///
+    /// Whether the file changed since its last successful sync; an unchanged
+    /// file needs no [`sync`](Self::sync).
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// 文件补到整扇区（官方 `RegionFile.padToFullSector`），返回元数据。
+    /// Pad the file to a whole sector (vanilla `padToFullSector`).
+    fn pad_to_sector(&mut self) -> Result<fs::Metadata, AnvilError> {
+        let metadata = self.file.metadata()?;
+        let size = metadata.len();
         let padded = size.div_ceil(SECTOR_BYTES as u64) * SECTOR_BYTES as u64;
         if padded > size {
             self.file.set_len(padded)?;
         }
-        self.file.sync_all()?;
-        Ok(())
+        Ok(metadata)
     }
 
     /// 文件路径，供日志使用。
@@ -557,6 +583,82 @@ impl RegionFile {
     pub fn compression(&self) -> RegionCompression {
         self.compression
     }
+}
+
+/// 把一批区域文件一起落盘，返回失败文件的 `(下标, 原因)`。效果和逐个
+/// [`RegionFile::sync`] 相同：没报失败的文件，数据和元数据都已经在介质上。
+///
+/// 苹果系统上 `sync_all` 是 `F_FULLFSYNC`：先把文件交给磁盘，再让磁盘把整个写缓存
+/// 刷进介质；后一步是整块盘的，逐个文件做就要刷很多遍。这里先对每个文件做普通
+/// `fsync`（把数据交给磁盘），再在每块盘上对一个文件做一次 `F_FULLFSYNC`，落盘
+/// 保证不变，刷缓存只做一次。别的系统上 `sync_all` 本来就是 `fsync`，逐个做。
+///
+/// Sync a batch of region files; returns `(index, error)` per failure. Same
+/// effect as calling [`RegionFile::sync`] on each: every file not reported has
+/// its data and metadata on stable storage. On Apple systems `sync_all` is
+/// `F_FULLFSYNC`, which hands the file to the drive and then flushes the
+/// drive's whole write cache; doing that per file flushes the cache over and
+/// over. Here each file gets a plain `fsync` (handing its data to the drive)
+/// and each device then gets one `F_FULLFSYNC`, so the guarantee is the same
+/// with a single cache flush. Elsewhere `sync_all` already is `fsync`.
+#[cfg(target_vendor = "apple")]
+pub fn sync_batch(files: &mut [&mut RegionFile]) -> Vec<(usize, AnvilError)> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+
+    let mut failures = Vec::new();
+    // 已经交给磁盘的文件：(设备号, 下标)。
+    // Files handed to their drive: (device, index).
+    let mut handed: Vec<(u64, usize)> = Vec::with_capacity(files.len());
+    for (index, region) in files.iter_mut().enumerate() {
+        let handed_over = region.pad_to_sector().and_then(|metadata| {
+            loop {
+                // SAFETY: 描述符来自还开着的 `File`，`fsync` 不碰内存。
+                // SAFETY: the descriptor belongs to a live `File`; `fsync` touches no memory.
+                if unsafe { libc::fsync(region.file.as_raw_fd()) } == 0 {
+                    return Ok(metadata.dev());
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error.into());
+                }
+            }
+        });
+        match handed_over {
+            Ok(device) => handed.push((device, index)),
+            Err(error) => failures.push((index, error)),
+        }
+    }
+    handed.sort_unstable();
+    for group in handed.chunk_by(|a, b| a.0 == b.0) {
+        let (_, last) = group[group.len() - 1];
+        // 整块盘的写缓存刷一次：这一组交给磁盘的数据都落到介质上。
+        // One cache flush per device puts everything handed to it on stable storage.
+        match files[last].file.sync_all() {
+            Ok(()) => {
+                for &(_, index) in group {
+                    files[index].dirty = false;
+                }
+            }
+            Err(error) => {
+                for &(_, index) in group {
+                    failures.push((index, AnvilError::Io(error.to_string())));
+                }
+            }
+        }
+    }
+    failures.sort_by_key(|&(index, _)| index);
+    failures
+}
+
+/// 见上面苹果系统的版本；这里逐个 [`RegionFile::sync`]。
+/// See the Apple version above; here every file is synced on its own.
+#[cfg(not(target_vendor = "apple"))]
+pub fn sync_batch(files: &mut [&mut RegionFile]) -> Vec<(usize, AnvilError)> {
+    files
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, region)| region.sync().err().map(|error| (index, error)))
+        .collect()
 }
 
 fn read_at(file: &mut File, offset: u64, out: &mut [u8]) -> Result<usize, AnvilError> {
@@ -631,6 +733,75 @@ mod tests {
             out.push((state >> 24) as u8);
         }
         out
+    }
+
+    /// 只有改过的文件才算脏：新建、写、删已有的区块会置位，落盘后清掉；原样打开的
+    /// 完好文件和删不存在的区块不置位。
+    /// Only modified files are dirty: creating, writing and deleting an existing
+    /// chunk set it, a sync clears it; reopening an intact file or deleting a
+    /// missing chunk does not.
+    #[test]
+    fn only_modified_region_files_need_a_sync() {
+        let dir = TempDir::new("dirty");
+        let place = RegionPos { x: 0, z: 0 };
+        let pos = ChunkPos::new(3, 4);
+        let mut region = open_region(&dir.0, place, RegionCompression::Zlib).expect("打开");
+        assert!(region.is_dirty(), "新建的文件要落盘");
+        region.sync().expect("落盘");
+        assert!(!region.is_dirty());
+        region
+            .write(ChunkPos::new(5, 5), None, 1)
+            .expect("删不存在的");
+        assert!(!region.is_dirty(), "什么都没改");
+        region.write(pos, Some(&sample(1)), 1).expect("写");
+        assert!(region.is_dirty());
+        region.sync().expect("落盘");
+        drop(region);
+
+        let mut region = open_region(&dir.0, place, RegionCompression::Zlib).expect("重开");
+        assert!(!region.is_dirty(), "原样打开不用落盘");
+        region.write(pos, None, 2).expect("删");
+        assert!(region.is_dirty());
+    }
+
+    /// 一批一起落盘：全部成功、全部清掉脏标记，重开后数据都在。
+    /// A batch sync succeeds for every file, clears them all and keeps the data.
+    #[test]
+    fn batch_sync_lands_every_file() {
+        let dir = TempDir::new("batch");
+        let mut regions: Vec<RegionFile> = (0..5)
+            .map(|x| {
+                open_region(&dir.0, RegionPos { x, z: 0 }, RegionCompression::Zlib).expect("打开")
+            })
+            .collect();
+        for (x, region) in regions.iter_mut().enumerate() {
+            region
+                .write(ChunkPos::new(x as i32 * 32, 1), Some(&sample(x as u64)), 7)
+                .expect("写");
+        }
+        // 中间一个先落过盘、没再改：它不进这一批。
+        regions[2].sync().expect("落盘");
+        let mut dirty: Vec<&mut RegionFile> = regions
+            .iter_mut()
+            .filter(|region| region.is_dirty())
+            .collect();
+        assert_eq!(dirty.len(), 4);
+        assert!(sync_batch(&mut dirty).is_empty());
+        assert!(regions.iter().all(|region| !region.is_dirty()));
+        drop(regions);
+        for x in 0..5 {
+            let mut region =
+                open_region(&dir.0, RegionPos { x, z: 0 }, RegionCompression::Zlib).expect("重开");
+            let size = fs::metadata(region.path()).expect("元数据").len();
+            assert_eq!(size % SECTOR_BYTES as u64, 0, "补到整扇区");
+            assert_eq!(
+                region
+                    .read(ChunkPos::new(x * 32, 1), 1 << 20)
+                    .expect("读")
+                    .as_deref(),
+                Some(&sample(x as u64)[..])
+            );
+        }
     }
 
     #[test]
