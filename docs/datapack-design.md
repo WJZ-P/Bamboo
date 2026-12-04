@@ -258,6 +258,7 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 ## 7. 数据驱动表的覆盖（第三阶段）
 
 每一类都是「后台解析成 Bamboo 现有的内部表示 → 进 `TableOverlay` → 读的地方先查覆盖层」。
+（这是当初的方案。战利品族现在归每一代所有、没有覆盖层，见 10.4；标签的读法见 10.3 和 10.5。）
 
 | 类 | 目录 | 现有内部表示 | 接口 |
 |---|---|---|---|
@@ -427,6 +428,95 @@ tag_sources.rs 原文 ───────▶ 没有包动标签 → None      
   形状相同）。世界生成仍读内置的 `TAG_GROUPS`。
 - 限制见 README「数据包和函数」的已知限制。
 
+## 10.4 战利品族按代所有（已实现）
+
+官方 `ReloadableServerRegistries.reload` 把 `RegistryDataLoader.RELOADABLE_REGISTRIES` 里的表整体重建，
+其中六张属于战利品族：`loot_table`、`predicate`、`item_modifier`、`context_int_provider`、
+`context_float_provider`、`slot_source`。Bamboo 里它们是 `mc_bamboo_loot::LootData`，每一代数据一份：
+
+```text
+后台加载线程                                             主控（换代）              读的一侧
+table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGeneration.loot      求值：LevelView::loot_data()
+  没有包动六张表和标签 → LootData::built_in()（进程里一份）  随整代一起换；旧的一代      / LootParams.data / LootContext::data()
+  输入和上一代一样     → 复用上一代的 Arc                    没人拿着就释放             解析：LootData::scope（线程局部），
+  否则 LootData::new + validate()                                                    DataGeneration::with_parser 包住命令解析、
+    任一条目解不出、引用绑不上、绕回自己 → 整个候选作废                                  补全、函数编译和奖励
+```
+
+- **根的形状照官方各表的编解码**：`predicate` 是带 `type` 的对象；`item_modifier` 和 `slot_source` 的根只能是
+  带 `type` 的对象（数组、名字都不行）；两种提供器的根是常量或带 `type` 的对象，不能是名字（`Codec.INT`
+  对 `1.5` 取整数部分，照做）。表里的条件 / 函数位置是 holder：名字、内联值，或列表（可以混着写），
+  `sequence` 的 `functions` 和 `all_of` / `any_of` 的 `terms` 还可以写 `#标签`。
+- **三种失败分开**：解码失败（坏 JSON、缺 `type`、未知类型、多余的根形状）、引用不到（名字或标签没绑上）、
+  递归引用，都让整个候选作废、世界留在原来那一代；参数集不符之类的语义诊断只记日志（官方
+  `ProblemReporter` 里只有 `isFatal` 的才抛）。
+- **命令参数**（官方 `ResourceOrIdArgument`）：名字在解析期按这一代查，没有报
+  `argument.resource_or_id.no_such_element`；内联值在解析期按那张表的内联编解码检查一遍，里面按名字的引用也要
+  绑得上，否则 `argument.resource_or_id.failed_to_parse`。函数里出现这样的行，那个函数加载不上，候选照常接受。
+  `execute if|unless predicate`、`item modify`、`loot ... loot <表>`、两种提供器参数和槽位来源都走这条路，补全
+  列这一代的名字。
+- **熔炉和酿造台的数值**：`ResolvableInt` / `ResolvableFloat` 按名字查提供器。没有包动战利品族的代，机器走
+  `mc-bamboo-recipes` 里写死的内置数值（和注册表求值逐项相等，有单测守着）；否则 `RecipeSource` 带一份
+  `FuelNumbers`（`datapack/fuel_numbers.rs`），在这一代上求值，上下文是这种工作站的缺省方块状态和原点。
+- **`furnace_smelt`** 经 `LevelView::recipes()` 读这一代的配方，产物带组件，数量照 `use_input_count`。
+- **服务端标签**（`tags/loot_table`、`tags/predicate` 等不发给客户端的标签）在 `ReloadableTags` 里按代保存，
+  六张表自己的标签同时放进 `LootData` 供解析期展开。
+- 对拍：`pack-loot`（表、命名谓词 / 修饰器 / 提供器的求值和工作站数值）、`pack-registry-tags`、
+  `pack-registry-elements`（49 个变体的接受 / 作废、名字和能编译的函数）都是目录包和 zip 各跑一遍。
+
+已知和官方不一样的地方：
+
+- 工作站数值的上下文没有世界视图和方块实体，随机数是这一代自己的流：包里的提供器用到位置、天气、容器内容或
+  随机数时结果和官方不同。只改常量、按方块分支的提供器一致。
+- 堆肥桶的 `compostable_*` 提供器在表里、能被引用，但堆肥桶本身还读写死的概率。
+- 内联参数在解析期检查一次、执行时再解码一次。
+- `minecraft:loot_table` 条目的 `#标签` 在求值时经 `LevelView::loot_table_tag` 查，不在解析期展开。
+- 交易集、`villager_trade` 是世界注册表（第三期），这里只让它们解析时看这一代的标签。
+
+## 10.5 数字标签的读者按世界绑定（方案，没做，等拍板）
+
+**现状。** `BlockState::is_tagged`（324 处）、`item_is_tagged`（81 处）、`in_tag`（59 处）、`block_tag` /
+`item_tag` / `entity_type_tag`（约 70 处，返回 `&'static [i32]`）、直接拿 `active_tags()` 的约 30 处和附魔菜单的
+`TagCache` 都读 10.3 的进程级指针。后果有两条：同一个进程里的几个世界共用最后装上的那一份；换下来的不释放
+（现在按内容复用，占的份数是出现过的不同内容数，来回启用停用同一组包不涨；每次重载都换一份新内容才会涨到
+4096 份的上限）。按名字的读者（命令、配方、进度、发包、战利品族）已经读各自那一代的 `TagSnapshot`，不受影响。
+
+**倾向的做法：线程绑定。** `TagSet` 归 `DataGeneration`（`Arc`），每条干活的线程在入口把当前世界那一代绑到
+一个线程局部指针上，`active_tags()` 读它。调用点（近 600 处）不用改签名。
+
+独立小基准（`rustc -O`，和 `TagSet::contains` 一样的两层下标加位测试，8 个标签 × 1200 个条目，每组取 15 轮
+里最快的一轮，五组结果相差不到 2%）每次查询：
+
+| 读法 | 每次查询 |
+|---|---:|
+| 现在的进程级指针（原子读 + `LazyLock`） | 0.79 ns |
+| 线程局部指针，已绑定 | 0.41 ns |
+| 线程局部指针，没绑定、回落到内置 | 0.88 ns |
+| 把 `&TagSet` 当参数传 | 0.38–0.40 ns |
+
+所以绑定以后无包的热路径不会变慢（内置的那一份也绑上，不走回落）。
+
+要动的地方和风险：
+
+1. **线程入口要全**。漏掉一条线程，它就悄悄读内置的那一份。要绑的有：主控的刻、岛线程（`island_pool`）、岛
+   线程自己的实体并行池（`entity/parallel.rs`、`entity/store.rs`）、Director 线程、`compute_pool`、世界生成和
+   结构的工作线程（`worldgen.rs`、`worldgen_structures.rs`、`worldgen_features.rs`、`structure_template.rs`）、
+   探险家地图的搜索线程、`chunk_tracking`、`outgoing`、进度、数据包加载线程、协议层换栈执行的
+   `stack_hop` / `deep_stack`，以及连接线程（物品组件解码读标签：`components/dialog.rs`、`cursor.rs`、
+   `archive/read.rs`）。调试构建里对「没绑定就读」断言才能把漏的找出来，这又要求所有直接调这些函数的单元
+   测试先绑定。
+2. **`&'static` 的接口要换成借用**：`block_tag` 等三个函数、`TagSet::find` / `group` / `groups`、`TagCache`
+   （附魔菜单的定义表、`lock.rs` 的 `item_tag`）。约 100 个调用点要逐个看有没有把切片留到这次调用之后。
+3. **换代的那一刻**：岛不在主控手里时它自己的线程什么时候换绑定（现在是「那一刻的中途看到新标签」，绑定以后
+   可以改成岛交回时换，反而更干净）。
+4. **世界生成**读的标签另算：`feature/block_predicate`、`simple_block`、`survival`、`tree/*`、`huge_mushroom`
+   直接读内置表或者第一次用到时冻住，`structure/registry` 在启动时烘焙群系集合，`FEATURE_CACHE` 的键里没有世界
+   和标签代。这些牵涉启动注册表（第三期），要和它对齐以后一起改。
+
+**另外两条路。** 显式把标签集传到每个调用点：最干净，没有漏绑线程的问题，但方块行为、生物 AI 的 trait 签名
+要改几百处。保持进程级指针、只做回收（按岛借还的边界找静默期释放）：解决不了多世界隔离，`&'static` 的接口
+照样要换。
+
 ## 11. 现状
 
 （2026-11-28）
@@ -461,3 +551,7 @@ tag_sources.rs 原文 ───────▶ 没有包动标签 → None      
 - 续做（接手）：`scheduled_events.dat` 的官方 `TimerQueue.CODEC` 双向对拍已补进 `mc-bamboo-vanilla saved-data`
   （`SavedDataOracle` 的 `scheduled` 模式 + `mc-bamboo-game` 的两份 `oracle-samples` 样例），存档关键路径 0 不一致；
   没有改动线程模型、tick 顺序或生产代码的行为。第 5、6 步和第 10 节的拍板点仍未动。
+- （2026-12-04）第二期：`/datapack create`（同步写盘，见 10.1「建包命令的可见性与耗时」）；战利品族按代所有
+  （10.4），`mc_bamboo_loot::overlay` 和按名字的进程级缓存已删；`execute if|unless predicate`、`item modify`、
+  `loot` 的名字参数、内联参数和补全读当前这一代；熔炉 / 酿造台数值按代求值；服务端标签按代保存。数字标签的
+  读者还读进程级指针（10.5 的方案等拍板），只先做了按内容复用。

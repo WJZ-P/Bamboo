@@ -2448,4 +2448,6 @@ fn is_shulker_box_item(stack: &ItemStack) -> bool {
 pub mod replay;
 
 #[cfg(test)]
+mod hot_loops;
+#[cfg(test)]
 mod tests;

@@ -1143,6 +1143,106 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
     assert_eq!(Arc::strong_count(&loot), 1);
 }
 
+/// 来回停用、启用同一个包（改标签、六张表、配方和函数）：每换一代，上一代在世界交出来
+/// 以后就没人拿着，随即释放；数字标签集按内容复用，装过的份数不随换代次数涨。
+///
+/// Disabling and enabling one pack (tags, the six loot registries, a recipe and a
+/// function) over and over: after every swap nothing holds the previous generation once
+/// the world has let go of it, so it is freed, and numeric tag sets are reused by content,
+/// so the number installed does not grow with the swaps.
+#[test]
+fn repeated_swaps_free_old_generations_and_reuse_tag_sets() {
+    use mc_bamboo_loot::LootData;
+
+    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
+    let packs = Packs::new("swaps");
+    packs.pack("p");
+    packs.write(
+        "p/data/test/tags/block/shiny.json",
+        r#"{"values": ["minecraft:glass", "minecraft:bedrock"]}"#,
+    );
+    packs.write(
+        "p/data/test/tags/item/gifts.json",
+        r#"{"values": ["minecraft:stick"]}"#,
+    );
+    packs.write(
+        "p/data/test/predicate/always.json",
+        r#"{"type": "minecraft:random_chance", "chance": 1.0}"#,
+    );
+    packs.write(
+        "p/data/test/item_modifier/three.json",
+        r#"{"type": "minecraft:set_count", "count": 3}"#,
+    );
+    packs.write(
+        "p/data/test/loot_table/gift.json",
+        r#"{"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item",
+            "name": "minecraft:stick", "condition": "test:always",
+            "modifier": "test:three"}]}]}"#,
+    );
+    packs.write(
+        "p/data/minecraft/context_int_provider/cooking/time_coal.json",
+        "321",
+    );
+    packs.write(
+        "p/data/test/function/gift.mcfunction",
+        "execute if predicate test:always run loot give @s loot test:gift\n",
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+
+    let swap = |world: &mut Harness, line: &str| {
+        world.run(line);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while world.global.packs.pending.is_some() || world.global.packs.queued.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the swap timed out");
+            super::tick(&mut world.global, &mut world.region);
+            std::thread::yield_now();
+        }
+        world.global.publish(&mut world.region);
+    };
+    // 先各走一遍，让两种内容的标签集都装过。
+    // One round first, so that the tag sets of both contents are installed.
+    swap(&mut world, "datapack disable \"file/p\"");
+    swap(&mut world, "datapack enable \"file/p\"");
+    let sets = mc_bamboo_data::installed_tag_sets();
+
+    for round in 0..12 {
+        for line in ["datapack disable \"file/p\"", "datapack enable \"file/p\""] {
+            let old = Arc::downgrade(&world.global.packs.data);
+            let old_loot = Arc::downgrade(&world.global.packs.data.loot);
+            let with_pack = !Arc::ptr_eq(&world.global.packs.data.loot, LootData::built_in());
+            swap(&mut world, line);
+            assert!(
+                old.upgrade().is_none(),
+                "round {round}: the generation before `{line}` is still held"
+            );
+            // 内置的那一份是进程里的静态值，本来就不释放。
+            // The built-in value is a process static and is never freed.
+            assert_eq!(
+                old_loot.upgrade().is_none(),
+                with_pack,
+                "round {round}: the loot family before `{line}`"
+            );
+        }
+        // 带包的这一代还是活的：函数、谓词、表和修饰器都在。
+        // The generation with the pack works: function, predicate, table and modifier.
+        world.run("clear @s");
+        world.run("function test:gift");
+        let sticks: i32 = world.region.players[&world.id]
+            .inventory
+            .slots
+            .iter()
+            .filter(|stack| stack.item == mc_bamboo_data::items::STICK)
+            .map(|stack| stack.count)
+            .sum();
+        assert_eq!(sticks, 3, "round {round}");
+    }
+    assert_eq!(mc_bamboo_data::installed_tag_sets(), sets);
+    swap(&mut world, "datapack disable \"file/p\"");
+    mc_bamboo_data::reset_tags();
+}
+
 /// 六张表里任何一个条目解不出来、引用绑不上或者绕回自己，整个候选作废，世界留在原来
 /// 那一代（官方 `ReloadableServerRegistries.reload`）。
 ///
