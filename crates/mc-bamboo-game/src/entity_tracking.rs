@@ -3878,11 +3878,12 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
     // borrow the table's public data; pairing looks up `chunk_observers`.
     prepare_sync(port, region);
     let changed = changed_viewers(region);
+    let mut judged = Vec::new();
     let mut after = None;
     // 展示框地图的广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。
     // A framed-map broadcast needs the whole `Region`: stop, hand it to the
     // port, then resume from the next entity.
-    while let Some((uid, effect)) = sync_entities(region, after, &changed) {
+    while let Some((uid, effect)) = sync_entities(region, after, &changed, &mut judged) {
         port.submit(
             region,
             crate::global_port::GlobalEffect::FramedMapTick(effect),
@@ -3909,7 +3910,8 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
 fn sync_entities(
     region: &mut Region,
     after: Option<i32>,
-    changed: &[PlayerId],
+    changed: &[ViewerChange],
+    judged: &mut Vec<PlayerId>,
 ) -> Option<(i32, crate::map::FramedMapTickEffect)> {
     let view_distance = region.view_distance;
     let game_time = region.tick.game_time();
@@ -3965,9 +3967,24 @@ fn sync_entities(
         let moved = tracked.paired_at != Some(at);
         tracked.paired_at = Some(at);
         let nearby = observers.viewers(snapshot.chunk);
-        let only =
-            (!moved && changed.len() * 4 < tracked.seen_by.len() + nearby.len()).then_some(changed);
-        if moved || !changed.is_empty() {
+        // 实体没动时只有「硬变」的玩家和锚点落在可见边界附近的「小挪」玩家可能翻转
+        // （[`ViewerChange::may_flip`]），其余玩家和它的结果都和上次判定时相同。
+        // With the entity unmoved only hard-changed players and softly moved
+        // ones whose anchor lies near the visible edge can flip
+        // ([`ViewerChange::may_flip`]); everybody else's result equals the
+        // last judgement.
+        judged.clear();
+        if !moved {
+            judged.extend(
+                changed
+                    .iter()
+                    .filter(|change| change.may_flip(snapshot.position, range))
+                    .map(|change| change.id),
+            );
+        }
+        if moved || !judged.is_empty() {
+            let only = (!moved && judged.len() * 4 < tracked.seen_by.len() + nearby.len())
+                .then_some(judged.as_slice());
             update_pairings(
                 &viewers,
                 nearby,
@@ -4169,53 +4186,137 @@ fn update_pairings(
     }
 }
 
-/// 配对判定要看的玩家一侧的全部输入：水平位置（位）、可见距离、视图和已发区块的变动计数。
+/// 玩家只在锚点这么近的范围里挪动（格）时算「小挪」：没动的实体只需和锚点落在可见边界
+/// 附近的小挪玩家重判。
+///
+/// How far (blocks) a player may drift from their anchor and still count as
+/// a soft move: an unmoved entity re-judges a softly moving player only when
+/// the anchor lies near the visible edge.
+const VIEWER_SKIN: f64 = 4.0;
+
+/// 边界带两边各多留的余量，盖住浮点误差。
+///
+/// Extra width on both sides of the edge band, covering rounding.
+const BAND_MARGIN: f64 = 1.0 / 64.0;
+
+/// 配对判定要看的玩家一侧的全部输入：水平位置（位）、可见距离、视图和已发区块的变动计数；
+/// 外加锚点：上次「硬变」（新来、可见距离或区块变了、离锚点超过 [`VIEWER_SKIN`]）时的位置。
 ///
 /// Every player-side input of the pairing test: horizontal position (bits),
-/// visible range, the view and the change count of the sent chunks.
+/// visible range, the view and the change count of the sent chunks; plus the
+/// anchor, the position at the last hard change (new, range or chunks
+/// changed, or more than [`VIEWER_SKIN`] from the anchor).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ViewerKey {
     x: u64,
     z: u64,
     range: i32,
     chunks: (Option<crate::chunk_tracking::ChunkView>, u64),
+    anchor: (f64, f64),
 }
 
-impl ViewerKey {
-    fn of(player: &Player, view_distance: i32) -> Self {
-        Self {
-            x: player.position().x.to_bits(),
-            z: player.position().z.to_bits(),
-            range: player.view_distance(view_distance) * BLOCKS_PER_CHUNK,
-            chunks: player.chunks.pairing_state(),
-        }
+/// 和上一刻配对时相比变了的一名玩家。`soft` 是只挪了位置、还在锚点 [`VIEWER_SKIN`] 以内时的
+/// （锚点 x，锚点 z，玩家的可见距离）；`None` 是硬变（新来、走了、可见距离或区块变了、
+/// 离开了锚点）。
+///
+/// One player changed since last tick's pairing. `soft` is (anchor x, anchor
+/// z, the player's visible range) when only the position moved and stayed
+/// within [`VIEWER_SKIN`] of the anchor; `None` for a hard change (new, gone,
+/// range or chunks changed, or left the anchor).
+#[derive(Debug, Clone, Copy)]
+struct ViewerChange {
+    id: PlayerId,
+    soft: Option<(f64, f64, i32)>,
+}
+
+impl ViewerChange {
+    /// 和一个没动的实体（位置 `at`、追踪距离 `entity_range`）的判定结果会不会变。硬变的
+    /// 都可能变；小挪的玩家离锚点不到 [`VIEWER_SKIN`]，所以锚点离实体比可见距离近出（或
+    /// 远出）[`VIEWER_SKIN`] 加余量以上时，现在的位置也一定在里面（外面），区块和可见
+    /// 距离又都没变，结果和上次判定时相同。
+    ///
+    /// Whether the result against an unmoved entity (at `at`, tracking range
+    /// `entity_range`) can change. Hard changes always can. A soft mover is
+    /// within [`VIEWER_SKIN`] of the anchor, so when the anchor is more than
+    /// [`VIEWER_SKIN`] plus the margin inside (or outside) the visible range,
+    /// the current position is too, and with chunks and range unchanged the
+    /// result equals the last judgement.
+    fn may_flip(&self, at: Vec3, entity_range: i32) -> bool {
+        let Some((ax, az, viewer_range)) = self.soft else {
+            return true;
+        };
+        let range = f64::from(entity_range.min(viewer_range));
+        let inner = (range - VIEWER_SKIN - BAND_MARGIN).max(0.0);
+        let outer = range + VIEWER_SKIN + BAND_MARGIN;
+        let dx = ax - at.x;
+        let dz = az - at.z;
+        let distance = dx * dx + dz * dz;
+        inner * inner <= distance && distance <= outer * outer
     }
 }
 
 /// 和上一刻配对时相比变了的玩家，按 `PlayerId` 升序：新来的、走了的、配对输入（位置、
-/// 可见距离、视图、已发区块）变了的。顺手把这一刻的样子记下来。
+/// 可见距离、视图、已发区块）变了的；只挪了位置、还在锚点附近的记成小挪。顺手把这一刻的
+/// 样子记下来。
 ///
 /// Players changed since last tick's pairing, ascending by `PlayerId`: new
 /// ones, departed ones, and those whose pairing inputs (position, range,
-/// view, sent chunks) changed. Records this tick's state on the way.
-fn changed_viewers(region: &mut Region) -> Vec<PlayerId> {
+/// view, sent chunks) changed, with position-only moves near the anchor
+/// marked soft. Records this tick's state on the way.
+fn changed_viewers(region: &mut Region) -> Vec<ViewerChange> {
     let view_distance = region.view_distance;
     let mut changed = Vec::new();
     let mut next = Vec::with_capacity(region.players.len());
     {
         let mut previous = region.entity_tracking.viewer_keys.iter().peekable();
         for player in region.players.values() {
-            let key = ViewerKey::of(player, view_distance);
+            let position = player.position();
+            let mut key = ViewerKey {
+                x: position.x.to_bits(),
+                z: position.z.to_bits(),
+                range: player.view_distance(view_distance) * BLOCKS_PER_CHUNK,
+                chunks: player.chunks.pairing_state(),
+                anchor: (position.x, position.z),
+            };
             while let Some((gone, _)) = previous.next_if(|(id, _)| *id < player.id) {
-                changed.push(*gone);
+                changed.push(ViewerChange {
+                    id: *gone,
+                    soft: None,
+                });
             }
-            match previous.next_if(|(id, _)| *id == player.id) {
-                Some((_, before)) if *before == key => {}
-                _ => changed.push(player.id),
+            let before = previous
+                .next_if(|(id, _)| *id == player.id)
+                .map(|(_, key)| key);
+            match before {
+                Some(before) if before.range == key.range && before.chunks == key.chunks => {
+                    let (ax, az) = before.anchor;
+                    let (dx, dz) = (position.x - ax, position.z - az);
+                    if dx * dx + dz * dz <= VIEWER_SKIN * VIEWER_SKIN {
+                        key.anchor = before.anchor;
+                        if (before.x, before.z) != (key.x, key.z) {
+                            changed.push(ViewerChange {
+                                id: player.id,
+                                soft: Some((ax, az, key.range)),
+                            });
+                        }
+                    } else {
+                        changed.push(ViewerChange {
+                            id: player.id,
+                            soft: None,
+                        });
+                    }
+                }
+                _ => changed.push(ViewerChange {
+                    id: player.id,
+                    soft: None,
+                }),
             }
             next.push((player.id, key));
         }
-        changed.extend(previous.map(|(gone, _)| *gone));
+        changed.extend(previous.map(|(gone, _)| ViewerChange {
+            id: *gone,
+            soft: None,
+        }));
     }
     region.entity_tracking.viewer_keys = next;
     changed

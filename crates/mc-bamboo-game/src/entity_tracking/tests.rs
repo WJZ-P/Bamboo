@@ -992,6 +992,68 @@ fn public_snapshots_match_the_full_table_in_uid_order() {
     }
 }
 
+/// 没动的实体只和「硬变」的玩家、锚点落在可见边界附近的「小挪」玩家重判。一圈静止的
+/// 掉落物摆在 60–102 格（物品的追踪距离和视距取小，正好跨过 64 / 96 两条边），三名玩家在
+/// 原点附近小步来回挪、偶尔跳一大段（离开锚点）、偶尔改视距，每刻照正式顺序推进区块视图和
+/// 发区块（已发区块变了也是硬变）。和全量重判的老写法逐刻比每人收到的字节和观察者集合，
+/// 进出都要出现很多次。
+///
+/// An unmoved entity re-judges only hard-changed players and soft movers
+/// whose anchor lies near the visible edge. A ring of still drops at 60-102
+/// blocks (the item tracking range and view distance, whichever is smaller,
+/// put edges at 64 and 96); three players take small steps around the
+/// origin, sometimes jump far (leaving the anchor) or change view distance,
+/// and chunk views and sending advance every tick (a change of sent chunks is
+/// hard too). Each tick every player's bytes and every viewer set must match
+/// the full re-judging reference, with many pairings and unpairings.
+#[test]
+fn unmoved_entities_rejudge_only_players_that_may_cross_the_edge() {
+    for seed in [5_u64, 17, 99] {
+        let mut rng = Rng(seed);
+        let mut positions = [(0.5, 0.5), (3.5, -2.5), (-4.5, 6.5)];
+        let mut pair = Pair::new(8, &[(1, 0.5, 0.5, 8), (2, 3.5, -2.5, 8), (3, -4.5, 6.5, 6)]);
+        pair.settle_chunks();
+        for index in 0..96 {
+            let angle = f64::from(index) * std::f64::consts::TAU / 96.0;
+            let distance = 60.0 + f64::from(index % 8) * 6.0;
+            pair.spawn(0, distance * angle.cos(), distance * angle.sin());
+        }
+        let mut flips = 0;
+        let mut last: Vec<(i32, Vec<PlayerId>)> = Vec::new();
+        for _ in 0..300 {
+            for (index, (x, z)) in positions.iter_mut().enumerate() {
+                if rng.below(40) == 0 {
+                    *x += (rng.below(25) as f64) - 12.0;
+                    *z += (rng.below(25) as f64) - 12.0;
+                } else {
+                    *x += (rng.below(81) as f64 - 40.0) / 100.0;
+                    *z += (rng.below(81) as f64 - 40.0) / 100.0;
+                }
+                pair.move_player(PlayerId(1 + index as i32), *x, *z);
+            }
+            if rng.below(50) == 0 {
+                let id = PlayerId(1 + rng.below(3) as i32);
+                pair.set_client_view(id, 4 + rng.below(9) as i8);
+            }
+            for region in [&mut pair.old, &mut pair.new] {
+                crate::chunk_tracking::update_views(region);
+                crate::chunk_tracking::send_chunks(region);
+                for player in region.players.values_mut() {
+                    player.chunks.sender.fill_quota_for_test();
+                }
+            }
+            let (_, seen) = pair.step();
+            flips += seen
+                .iter()
+                .zip(last.iter().chain(std::iter::repeat(&(0, Vec::new()))))
+                .filter(|(now, before)| now.1 != before.1)
+                .count();
+            last = seen;
+        }
+        assert!(flips > 100, "种子 {seed} 进出太少：{flips}");
+    }
+}
+
 /// 手工跑的微基准：N 组相距 1024 格的物品和玩家，同一份世界里交替量
 /// 全表扫描和空间索引两版 `sync`。用法：
 /// `cargo test -p mc-bamboo-game --release --lib entity_tracking::tests::stress -- --ignored --nocapture`。
@@ -1837,4 +1899,123 @@ fn disk_display_waits_for_remote_data_and_pairs_with_the_same_bytes_as_one_islan
         packets
     };
     crate::world::with_stack(move || assert_eq!(run(false), run(true)));
+}
+
+/// 手工跑的微基准，照 islands-8 的一个岛：10 名玩家在 (8.5, 8.5) 半径 8 格里游走（每刻
+/// 0.215 格），256 个掉落物 16×16、间距 2 格摆在约 60–100 格外，`BENCH_MOBS`（缺省 90）只
+/// 牛和僵尸散在 100 格内、每刻都挪一点。每刻照正式顺序推进区块视图和发区块（不计时），
+/// 再计一次 `sync` 加刷出。`BENCH_ROUNDS` 轮（缺省 4）× `BENCH_TICKS` 刻（缺省 400）。
+/// 用法：`cargo test -p mc-bamboo-game --release --lib
+/// entity_tracking::tests::island_tracking_bench -- --ignored --nocapture`。
+///
+/// Manual microbenchmark shaped like one islands-8 island: 10 players
+/// wandering within 8 blocks of (8.5, 8.5) at 0.215 blocks a tick, 256 drops
+/// in a 16×16 grid 2 blocks apart some 60-100 blocks away, and `BENCH_MOBS`
+/// (90) cows and zombies within 100 blocks that all move a little every tick.
+/// Each tick advances chunk views and chunk sending as the server does
+/// (untimed), then times one `sync` plus flush.
+#[test]
+#[ignore = "手工跑的微基准"]
+fn island_tracking_bench() {
+    use std::time::{Duration, Instant};
+
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+
+    let number = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    let mobs = number("BENCH_MOBS", 90);
+    let rounds = number("BENCH_ROUNDS", 4);
+    let ticks = number("BENCH_TICKS", 400);
+    let mut rng = Rng(20_261_204);
+    let center = (8.5, 8.5);
+    let players: Vec<(i32, f64, f64, i8)> = (0..10)
+        .map(|bot| {
+            let x = center.0 + f64::from(bot % 4) - 1.5;
+            let z = center.1 + f64::from(bot / 4) - 1.0;
+            (1 + bot, x, z, 8)
+        })
+        .collect();
+    let mut positions: Vec<(f64, f64)> = players.iter().map(|&(_, x, z, _)| (x, z)).collect();
+    let mut pair = Pair::new(8, &players);
+    pair.settle_chunks();
+    for index in 0..256 {
+        let x = 64.0 + 2.0 * f64::from(index % 16) + 0.5;
+        let z = -16.0 + 2.0 * f64::from(index / 16) + 0.5;
+        pair.spawn(0, x, z);
+    }
+    let mut herd = Vec::new();
+    for index in 0..mobs {
+        let kind = if index % 2 == 0 {
+            MobType::Cow
+        } else {
+            MobType::Zombie
+        };
+        let x = f64::from((rng.below(200) as i32) - 100) + 0.5;
+        let z = f64::from((rng.below(200) as i32) - 100) + 0.5;
+        herd.push(pair.spawn_entity(Entity::by_mob_type(kind, Vec3::new(x, -60.0, z))));
+    }
+    let region = &mut pair.new;
+    let tick_once = |region: &mut Region, rng: &mut Rng, positions: &mut [(f64, f64)]| {
+        for (index, (x, z)) in positions.iter_mut().enumerate() {
+            let angle = rng.below(360) as f64 * std::f64::consts::PI / 180.0;
+            let (mut nx, mut nz) = (*x + 0.215 * angle.cos(), *z + 0.215 * angle.sin());
+            if (nx - center.0).hypot(nz - center.1) > 8.0 {
+                (nx, nz) = (*x - 0.215 * angle.cos(), *z - 0.215 * angle.sin());
+            }
+            (*x, *z) = (nx, nz);
+            let id = PlayerId(1 + index as i32);
+            region
+                .players
+                .get_mut(&id)
+                .expect("玩家已进服")
+                .set_position(&mut region.player_grid, Vec3::new(nx, -60.0, nz));
+        }
+        for &uid in &herd {
+            let step = (rng.below(200) as f64 - 100.0) / 1000.0;
+            let turn = rng.below(4) == 0;
+            region
+                .entities
+                .with_mut(uid, |entity| {
+                    entity.position.x += step;
+                    entity.position.z -= step / 2.0;
+                    entity.delta = Vec3::new(step, 0.0, -step / 2.0);
+                    if turn {
+                        entity.y_rot += 10.0;
+                    }
+                })
+                .expect("生物还在");
+        }
+        crate::chunk_tracking::update_views(region);
+        crate::chunk_tracking::send_chunks(region);
+        region.links.flush();
+        for player in region.players.values_mut() {
+            player.chunks.sender.fill_quota_for_test();
+        }
+        let started = Instant::now();
+        sync(region);
+        region.links.flush();
+        started.elapsed()
+    };
+    for _ in 0..40 {
+        tick_once(region, &mut rng, &mut positions);
+    }
+    for round in 0..rounds {
+        let mut spent = Duration::ZERO;
+        for _ in 0..ticks {
+            spent += tick_once(region, &mut rng, &mut positions);
+            for (a, b) in pair.sinks.values() {
+                a.lock().expect("假 sink 的锁").clear();
+                b.lock().expect("假 sink 的锁").clear();
+            }
+        }
+        println!(
+            "ISLAND-TRACKING-BENCH round={round} entities={} mobs={mobs} sync={:.3}us",
+            256 + mobs,
+            spent.as_secs_f64() * 1e6 / ticks as f64
+        );
+    }
 }
