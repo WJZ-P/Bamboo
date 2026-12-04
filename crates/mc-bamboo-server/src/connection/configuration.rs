@@ -99,13 +99,24 @@ pub(super) async fn serve(
                 return Err(ConnectionError::UnexpectedPacket);
             }
             ConfigurationRequest::SelectKnownPacks(packs) => {
-                let registries = shared
-                    .responses
-                    .core_registry_reply(knows_official_packs(&packs), connection.compression)?;
-                connection.write_wire(registries).await?;
+                // 注册表在打开世界时才冻结：等世界宣布就绪，再取它的帧。
+                // Registries freeze when the world opens: wait for the world before taking its frames.
                 if let Some(ready) = shared.configuration_ready.get() {
                     ready.cancelled().await;
                 }
+                let confirmed = knows_official_packs(&packs);
+                let registries = match shared.inbox.configuration_registries() {
+                    Some(world) => match connection.compression {
+                        Some(threshold) => world.compressed(confirmed, |frames| {
+                            mc_bamboo_protocol::compression::encode_frames(frames, threshold)
+                        })?,
+                        None => world.frames(confirmed),
+                    },
+                    None => shared
+                        .responses
+                        .core_registry_reply(confirmed, connection.compression)?,
+                };
+                connection.write_wire(registries).await?;
                 let tags = shared.inbox.configuration_tags();
                 connection.write(tags.configuration()).await?;
                 connection.configuration_tags = Some(tags);

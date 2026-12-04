@@ -20,6 +20,7 @@ mod table_overrides;
 mod tag_overrides;
 #[cfg(test)]
 mod tests;
+pub(crate) mod world_registries;
 
 use std::{
     path::PathBuf,
@@ -60,6 +61,10 @@ pub(crate) struct DataGeneration {
     /// Named tags visible in this world generation.
     pub tag_snapshot: Arc<TagSnapshot>,
     pub tag_frames: Arc<network::NetworkTags>,
+    /// 打开世界时冻结的启动表；全部沿用核心表时没有。换代不重读，各代共享同一份。
+    /// The startup registries frozen when the world opened, absent when all are core. Reloads do not
+    /// reread them; every generation shares the same copy.
+    pub(crate) world: Option<Arc<world_registries::WorldData>>,
     pub(crate) advancements: advancements::AdvancementSource,
     pub(crate) recipe_source: mc_bamboo_recipes::RecipeSource,
     pub(super) recipes: Option<Arc<recipes::LoadedRecipes>>,
@@ -78,6 +83,7 @@ impl Default for DataGeneration {
             functions: FunctionLibrary::default(),
             tag_snapshot: Arc::default(),
             tag_frames: network::NetworkTags::core(),
+            world: None,
             advancements: Default::default(),
             recipe_source: Default::default(),
             recipes: None,
@@ -149,6 +155,9 @@ pub(crate) struct PackState {
     /// (official `PlayerList.reloadResources`) and then clears this.
     pub tags_changed: bool,
     pub(crate) connections: Option<crate::inbound::ConfigurationTags>,
+    /// 本世界的启动表对进程的绑定，随世界关闭释放。
+    /// This world's hold on the process binding of its startup registries, released with the world.
+    _registries: Option<mc_bamboo_data::world_registries::Binding>,
     /// 现在生效的战利品表 / 谓词 / 物品修饰器覆盖层。
     ///
     /// The loot table / predicate / item modifier overlay in effect.
@@ -198,6 +207,7 @@ impl Default for PackState {
             tags: None,
             tags_changed: false,
             connections: None,
+            _registries: None,
             tables: mc_bamboo_loot::overlay::Overlay::default(),
             pending: None,
             target: None,
@@ -220,9 +230,17 @@ fn load(
 ) -> std::io::Result<(DataGeneration, crate::structure_template::Index)> {
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
     let resources = ResourceManager::new(packs, sources, mc_bamboo_data::PACK_FILES)?;
+    // 官方 `WorldLoader.load` 先冻结世界表再建可重载资源；`/reload` 沿用开世界时的那一份。
+    // Official `WorldLoader.load` freezes the world registries before the reloadable resources, and
+    // `/reload` keeps the copy from when the world opened.
+    let world = match previous {
+        Some(last) => last.world.clone(),
+        None => world_registries::load(&resources)?.map(Arc::new),
+    };
     let tag_snapshot = Arc::new(tag_overrides::build(
         &resources,
         previous.map(|p| p.tag_snapshot.as_ref()),
+        world.as_deref().map(|world| &world.tables),
     )?);
     let tags = tag_snapshot.numeric_slots();
     let tag_frames = if let Some(last) = previous.filter(|last| last.tag_snapshot == tag_snapshot) {
@@ -250,6 +268,7 @@ fn load(
             functions,
             tag_snapshot,
             tag_frames,
+            world,
             recipe_source,
             advancements,
             recipes,
@@ -394,6 +413,14 @@ impl PackState {
         // 开服时还没有玩家：标签直接生效，进服的人在配置阶段拿到的就是这一份。
         // Nobody is online at startup: the tags take effect at once and joining players
         // get this set in the configuration phase.
+        // 启动表和标签一样在这里对进程生效：存档里的名字从这一刻起按本世界的 ID 解析。
+        // Like the tags, the startup registries take effect for the process here: names in the save
+        // resolve to this world's ids from now on.
+        let registries = match &data.world {
+            Some(world) => mc_bamboo_data::world_registries::bind(&world.tables)
+                .map_err(std::io::Error::other)?,
+            None => None,
+        };
         let mut tags = None;
         apply_tags(&mut tags, &data.tags)?;
         let mut tables = mc_bamboo_loot::overlay::Overlay::default();
@@ -410,6 +437,7 @@ impl PackState {
             tags,
             tags_changed: false,
             connections: None,
+            _registries: registries,
             tables,
             pending: None,
             target: None,

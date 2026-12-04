@@ -1,0 +1,524 @@
+//! 打开世界时加载并冻结的启动注册表（官方 `RegistryDataLoader.load` 的 WORLD 和 DIMENSION 两层）。
+//!
+//! 选中的包没有碰启动表的目录、也没有过滤器时什么都不做，世界沿用核心静态表和生成好的配置帧。
+//! 否则逐表求出生效文件：按官方 `Identifier.compareTo`（先路径后命名空间）排序得到本次的数字 ID，
+//! 记下每条定义的来源包。已经接入游戏逻辑的表（[`WIRED_TABLES`]）按各自的 `Codec` 解码、校验并
+//! 生成网络 NBT；所有错误收齐后整批失败。其余表有改动时逐表告警并沿用核心定义，等对应的消费者
+//! 接入后再放开。冻结以后直到关服不再变化，`/reload` 只换可重载的那 8 张表和标签。
+//!
+//! Startup registries loaded and frozen when a world opens (the WORLD and DIMENSION layers of
+//! official `RegistryDataLoader.load`).
+//!
+//! Nothing happens when the selected packs neither touch a startup registry directory nor carry a
+//! filter: the world keeps the core statics and the generated configuration frames. Otherwise each
+//! table resolves its effective files, sorted by official `Identifier.compareTo` (path, then
+//! namespace) to give this run's numeric ids, with the pack supplying each definition. Tables wired
+//! to gameplay ([`WIRED_TABLES`]) are decoded and validated by their codecs and projected to network
+//! NBT; every error is collected and fails the whole batch. A changed table without a consumer is
+//! reported and keeps its core definitions until that consumer exists. The result stays frozen until
+//! shutdown; `/reload` only replaces the eight reloadable tables and the tags.
+
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+};
+
+use mc_bamboo_data::{
+    packets,
+    registries::SYNCED_REGISTRIES,
+    world_registries::{
+        self, CORE_FILES, CORE_TABLES, ChatDecoration, ChatParameter, OwnedChatDecoration,
+        Validator, WIRED_TABLES, WorldTables,
+    },
+};
+use mc_bamboo_datapack::{Resource, ResourceManager, ident};
+use mc_bamboo_nbt::Tag;
+use mc_bamboo_protocol::{
+    codec::{write_bool, write_string, write_varint},
+    components::{java_hash::iteration_order, text},
+    frame::append_frame,
+    packet::ClientboundPacket,
+};
+use serde_json::Value;
+use tracing::warn;
+
+/// 一个世界冻结的启动数据：与核心不同的表，以及配置阶段要发的注册表帧。
+/// The startup data frozen for one world: tables differing from core and its configuration frames.
+#[derive(Debug)]
+pub(crate) struct WorldData {
+    pub(crate) tables: WorldTables,
+    pub(crate) frames: Arc<NetworkRegistries>,
+}
+
+/// 一个世界的 32 个 `registry_data` 帧，分客户端确认了全部已知包和其余回执两种。
+/// 压缩结果在本世界的连接之间共享。
+///
+/// The 32 `registry_data` frames of one world, for a client that confirmed every known pack and for
+/// any other reply. Compressed copies are shared by this world's connections.
+#[derive(Debug)]
+pub struct NetworkRegistries {
+    confirmed: Vec<u8>,
+    full: Vec<u8>,
+    compressed_confirmed: OnceLock<Vec<u8>>,
+    compressed_full: OnceLock<Vec<u8>>,
+}
+
+impl NetworkRegistries {
+    /// 未压缩的帧。
+    /// The uncompressed frames.
+    pub fn frames(&self, confirmed: bool) -> &[u8] {
+        if confirmed {
+            &self.confirmed
+        } else {
+            &self.full
+        }
+    }
+
+    /// 按服务器的压缩设置取帧，首次使用时压缩一次。
+    /// The frames under the server's compression setting, compressed once on first use.
+    pub fn compressed<E>(
+        &self,
+        confirmed: bool,
+        compress: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<&[u8], E> {
+        let cache = if confirmed {
+            &self.compressed_confirmed
+        } else {
+            &self.compressed_full
+        };
+        if let Some(bytes) = cache.get() {
+            return Ok(bytes);
+        }
+        let bytes = compress(self.frames(confirmed))?;
+        Ok(cache.get_or_init(|| bytes))
+    }
+}
+
+/// 一条生效的定义。
+/// One effective definition.
+struct Entry {
+    key: String,
+    /// 胜出的文件来自核心包：客户端确认了核心包时不带内容。
+    /// The winning file comes from the core pack, so a client that confirmed it gets no content.
+    core: bool,
+    /// 网络 `Codec` 写出的 NBT 字节。
+    /// The NBT bytes written by the network codec.
+    nbt: Vec<u8>,
+}
+
+struct RegistryFrame<'a> {
+    name: &'a str,
+    entries: &'a [Entry],
+    full: bool,
+}
+
+impl ClientboundPacket for RegistryFrame<'_> {
+    const ID: i32 = packets::configuration::clientbound::REGISTRY_DATA;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_string(out, self.name);
+        write_varint(out, self.entries.len() as i32);
+        for entry in self.entries {
+            write_string(out, &entry.key);
+            let content = self.full || !entry.core;
+            write_bool(out, content);
+            if content {
+                out.extend_from_slice(&entry.nbt);
+            }
+        }
+    }
+}
+
+/// 官方 `Registries.elementsDirPath`：`minecraft` 命名空间的注册表目录就是键的路径。
+/// Official `Registries.elementsDirPath`: a `minecraft` registry's directory is the path of its key.
+fn directory(registry: &str) -> &str {
+    registry.strip_prefix("minecraft:").unwrap_or(registry)
+}
+
+/// 官方 `Identifier.compareTo`：先比路径，再比命名空间。
+/// Official `Identifier.compareTo`: path first, then namespace.
+fn identifier_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let split = |id: &'_ str| -> (String, String) {
+        let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+        (path.to_owned(), namespace.to_owned())
+    };
+    split(a).cmp(&split(b))
+}
+
+/// 一张表的生效文件，按本次注册顺序排列。
+/// The effective files of one table in this run's registration order.
+fn effective(resources: &ResourceManager, registry: &str) -> Vec<(String, Resource)> {
+    let directory = directory(registry);
+    let mut files: Vec<(String, Resource)> = resources
+        .list(directory, ".json")
+        .into_iter()
+        .map(|resource| (resource.id(directory, ".json"), resource))
+        .collect();
+    files.sort_by(|a, b| identifier_order(&a.0, &b.0));
+    files
+}
+
+fn core_keys(registry: &str) -> impl Iterator<Item = String> {
+    let prefix = format!("minecraft/{}/", directory(registry));
+    CORE_FILES.iter().filter_map(move |(key, _)| {
+        let name = key.strip_prefix(&prefix)?.strip_suffix(".json")?;
+        Some(format!("minecraft:{name}"))
+    })
+}
+
+fn is_core(registry: &str, files: &[(String, Resource)]) -> bool {
+    files.iter().all(|(_, resource)| resource.is_builtin())
+        && files.len() == core_keys(registry).count()
+}
+
+/// 没有消费者的表：报告与核心不同的定义，然后沿用核心表。
+/// A table without a consumer: report the definitions differing from core and keep the core table.
+fn report_unsupported(registry: &str, files: &[(String, Resource)]) {
+    let describe = |items: Vec<String>| {
+        let shown = items.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+        if items.len() > 8 {
+            format!("{shown} (+{} more)", items.len() - 8)
+        } else {
+            shown
+        }
+    };
+    let core: Vec<String> = core_keys(registry).collect();
+    let from_packs = |known: bool| {
+        files
+            .iter()
+            .filter(|(key, resource)| !resource.is_builtin() && core.contains(key) == known)
+            .map(|(key, resource)| format!("{key} ({})", resource.pack))
+            .collect::<Vec<_>>()
+    };
+    let removed = core
+        .iter()
+        .filter(|key| !files.iter().any(|(present, _)| present == *key))
+        .cloned()
+        .collect::<Vec<_>>();
+    warn!(
+        registry,
+        added = %describe(from_packs(false)),
+        replaced = %describe(from_packs(true)),
+        removed = %describe(removed),
+        "data pack definitions in this startup registry are not supported yet; the core definitions stay in effect"
+    );
+}
+
+/// `Codec.INT` 读 JSON 数字：小数截断（`Number.intValue`）。
+/// `Codec.INT` on a JSON number: fractions truncate (`Number.intValue`).
+fn int(value: Option<&Value>, name: &str) -> Result<i32, String> {
+    let value = value.ok_or_else(|| format!("No key {name}"))?;
+    let Value::Number(number) = value else {
+        return Err(format!("{name}: Not a number: {value}"));
+    };
+    Ok(match number.as_i64() {
+        Some(integer) => integer as i32,
+        None => number.as_f64().unwrap_or(0.0) as i64 as i32,
+    })
+}
+
+fn string<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a str, String> {
+    let value = value.ok_or_else(|| format!("No key {name}"))?;
+    value
+        .as_str()
+        .ok_or_else(|| format!("{name}: Not a string: {value}"))
+}
+
+/// 官方 `ExtraCodecs.intRange(1, 16)`。
+/// Official `ExtraCodecs.intRange(1, 16)`.
+fn painting_side(value: Option<&Value>, name: &str) -> Result<i32, String> {
+    let side = int(value, name)?;
+    if (1..=16).contains(&side) {
+        Ok(side)
+    } else {
+        Err(format!("{name}: Value {side} outside of range [1:16]"))
+    }
+}
+
+fn component(value: &Value, name: &str) -> Result<Tag, String> {
+    text::checked_component(&mc_bamboo_nbt::json::json_to_tag(value))
+        .map(|component| component.tag().clone())
+        .ok_or_else(|| format!("{name}: Not a valid text component: {value}"))
+}
+
+/// 官方 `PaintingVariant.DIRECT_CODEC`：返回（宽，高）和网络 NBT。
+/// Official `PaintingVariant.DIRECT_CODEC`: the (width, height) and the network NBT.
+fn painting(value: &Value) -> Result<((i32, i32), Tag), String> {
+    let Value::Object(fields) = value else {
+        return Err(format!("Not a JSON object: {value}"));
+    };
+    let width = painting_side(fields.get("width"), "width")?;
+    let height = painting_side(fields.get("height"), "height")?;
+    let asset = string(fields.get("asset_id"), "asset_id")?;
+    let asset = ident::parse(asset)
+        .ok_or_else(|| format!("asset_id: Not a valid resource location: {asset}"))?;
+    let mut out = vec![
+        ("width".to_owned(), Tag::Int(width)),
+        ("height".to_owned(), Tag::Int(height)),
+        ("asset_id".to_owned(), Tag::String(asset)),
+    ];
+    for name in ["title", "author"] {
+        if let Some(value) = fields.get(name) {
+            out.push((name.to_owned(), component(value, name)?));
+        }
+    }
+    Ok(((width, height), top_level_order(out)))
+}
+
+/// 只重排这一层的键：嵌套的文本组件和样式已经是官方顺序。
+/// Reorder this level's keys only; nested text components and styles are already in official order.
+fn top_level_order(fields: Vec<(String, Tag)>) -> Tag {
+    let keys: Vec<String> = fields.iter().map(|(key, _)| key.clone()).collect();
+    let order = iteration_order(&keys);
+    let mut fields: Vec<Option<(String, Tag)>> = fields.into_iter().map(Some).collect();
+    Tag::Compound(
+        order
+            .into_iter()
+            .filter_map(|index| fields.get_mut(index).and_then(Option::take))
+            .collect(),
+    )
+}
+
+/// 官方 `ChatTypeDecoration.CODEC`。
+/// Official `ChatTypeDecoration.CODEC`.
+fn decoration(value: Option<&Value>, name: &str) -> Result<(OwnedChatDecoration, Tag), String> {
+    let value = value.ok_or_else(|| format!("No key {name}"))?;
+    let Value::Object(fields) = value else {
+        return Err(format!("{name}: Not a JSON object: {value}"));
+    };
+    let key = string(fields.get("translation_key"), "translation_key")
+        .map_err(|error| format!("{name}: {error}"))?;
+    let Some(Value::Array(listed)) = fields.get("parameters") else {
+        return Err(format!("{name}: parameters: Not a list"));
+    };
+    let mut parameters = Vec::with_capacity(listed.len());
+    for parameter in listed {
+        let parsed = parameter.as_str().and_then(ChatParameter::parse);
+        parameters.push(
+            parsed
+                .ok_or_else(|| format!("{name}: parameters: Unknown element name: {parameter}"))?,
+        );
+    }
+    let mut out = vec![
+        ("translation_key".to_owned(), Tag::String(key.to_owned())),
+        (
+            "parameters".to_owned(),
+            Tag::List(
+                parameters
+                    .iter()
+                    .map(|parameter| Tag::String(parameter.name().to_owned()))
+                    .collect(),
+            ),
+        ),
+    ];
+    if let Some(style) = fields.get("style") {
+        let style = text::checked_style(&mc_bamboo_nbt::json::json_to_tag(style))
+            .ok_or_else(|| format!("{name}: style: Not a valid style: {style}"))?;
+        // `optionalFieldOf("style", Style.EMPTY)`：等于缺省值时不写。
+        // `optionalFieldOf("style", Style.EMPTY)`: a value equal to the default is not written.
+        if !matches!(&style, Tag::Compound(entries) if entries.is_empty()) {
+            out.push(("style".to_owned(), style));
+        }
+    }
+    Ok((
+        ChatDecoration {
+            translation_key: key.to_owned(),
+            parameters,
+        },
+        top_level_order(out),
+    ))
+}
+
+/// 官方 `ChatType.DIRECT_CODEC`：返回聊天栏装饰和网络 NBT。
+/// Official `ChatType.DIRECT_CODEC`: the chat decoration and the network NBT.
+fn chat_type(value: &Value) -> Result<(OwnedChatDecoration, Tag), String> {
+    let Value::Object(fields) = value else {
+        return Err(format!("Not a JSON object: {value}"));
+    };
+    let (chat, chat_tag) = decoration(fields.get("chat"), "chat")?;
+    let (_, narration_tag) = decoration(fields.get("narration"), "narration")?;
+    Ok((
+        chat,
+        top_level_order(vec![
+            ("chat".to_owned(), chat_tag),
+            ("narration".to_owned(), narration_tag),
+        ]),
+    ))
+}
+
+/// 读出并解析一条定义的 JSON。
+/// Read and parse the JSON of one definition.
+fn read(resource: &Resource) -> Result<Value, String> {
+    let bytes = resource.read().map_err(|error| error.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("Invalid JSON: {error}"))
+}
+
+/// 一张接入表的解码结果。
+/// The decoded content of one wired table.
+struct Decoded<T> {
+    entries: Vec<Entry>,
+    values: Vec<(String, T)>,
+}
+
+fn decode_table<T>(
+    registry: &str,
+    files: &[(String, Resource)],
+    errors: &mut Vec<String>,
+    decode: impl Fn(&Value) -> Result<(T, Tag), String>,
+) -> Decoded<T> {
+    let mut decoded = Decoded {
+        entries: Vec::with_capacity(files.len()),
+        values: Vec::with_capacity(files.len()),
+    };
+    for (key, resource) in files {
+        match read(resource).and_then(|value| decode(&value)) {
+            Ok((value, tag)) => {
+                let mut nbt = Vec::new();
+                tag.write_network(&mut nbt);
+                decoded.entries.push(Entry {
+                    key: key.clone(),
+                    core: resource.is_builtin(),
+                    nbt,
+                });
+                decoded.values.push((key.clone(), value));
+            }
+            Err(error) => errors.push(format!(
+                "{registry} {key} (pack {}, data/{}/{}): {error}",
+                resource.pack, resource.namespace, resource.path
+            )),
+        }
+    }
+    decoded
+}
+
+/// 把生成好的核心帧按表切开。
+/// Split the generated core frames by table.
+fn core_frames(bytes: &'static [u8]) -> Vec<&'static [u8]> {
+    let mut frames = Vec::with_capacity(SYNCED_REGISTRIES.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let mut length = 0usize;
+        let mut read = 0;
+        loop {
+            let byte = rest[read];
+            length |= usize::from(byte & 0x7f) << (7 * read);
+            read += 1;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        let (frame, tail) = rest.split_at(read + length);
+        frames.push(frame);
+        rest = tail;
+    }
+    frames
+}
+
+fn frames(changed: &[(&'static str, Vec<Entry>)], full: bool) -> io::Result<Vec<u8>> {
+    let core = core_frames(if full {
+        world_registries::CORE_FULL
+    } else {
+        world_registries::CORE_CONFIRMED
+    });
+    if core.len() != SYNCED_REGISTRIES.len() {
+        return Err(io::Error::other(
+            "core registry frames do not match the synced tables",
+        ));
+    }
+    let mut out = Vec::new();
+    for (registry, frame) in SYNCED_REGISTRIES.iter().zip(core) {
+        match changed.iter().find(|(name, _)| *name == registry.name) {
+            Some((name, entries)) => append_frame(
+                &mut out,
+                &RegistryFrame {
+                    name,
+                    entries,
+                    full,
+                },
+            )
+            .map_err(io::Error::other)?,
+            None => out.extend_from_slice(frame),
+        }
+    }
+    Ok(out)
+}
+
+/// 加载并冻结启动表。选中的包没有改动任何启动表时返回 `None`。
+/// 接入表里的任何错误都收齐后整批失败，报出注册表、键、包和文件。
+///
+/// Load and freeze the startup registries. Returns `None` when the selected packs change none of
+/// them. Errors in wired tables are collected and fail the whole batch, naming the registry, key,
+/// pack and file.
+pub(crate) fn load(resources: &ResourceManager) -> io::Result<Option<WorldData>> {
+    let directories: Vec<&str> = CORE_TABLES
+        .iter()
+        .map(|table| directory(table.name))
+        .collect();
+    if !resources.touches(&directories, ".json") {
+        return Ok(None);
+    }
+    let resources = resources.with_builtin(CORE_FILES);
+    let mut errors = Vec::new();
+    let mut tables = WorldTables::default();
+    let mut changed: Vec<(&'static str, Vec<Entry>)> = Vec::new();
+    for table in CORE_TABLES {
+        let files = effective(&resources, table.name);
+        if is_core(table.name, &files) {
+            continue;
+        }
+        if !WIRED_TABLES.contains(&table.name) {
+            report_unsupported(table.name, &files);
+            continue;
+        }
+        if table.validator == Validator::NonEmpty && files.is_empty() {
+            errors.push(format!("Registry must be non-empty: {}", table.name));
+        }
+        match table.name {
+            "minecraft:painting_variant" => {
+                let decoded = decode_table(table.name, &files, &mut errors, painting);
+                tables.paintings = Some(decoded.values);
+                changed.push((table.name, decoded.entries));
+            }
+            "minecraft:chat_type" => {
+                let decoded = decode_table(table.name, &files, &mut errors, chat_type);
+                for name in mc_bamboo_data::registries::chat_type::NAMES {
+                    if !files.iter().any(|(key, _)| key == name) {
+                        errors.push(format!(
+                            "{} {name}: the server binds this chat type but no selected pack defines it",
+                            table.name
+                        ));
+                    }
+                }
+                tables.chat_types = Some(decoded.values);
+                changed.push((table.name, decoded.entries));
+            }
+            _ => unreachable!("every wired table has a decoder"),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Failed to load registries due to {} error(s):\n  {}",
+                errors.len(),
+                errors.join("\n  ")
+            ),
+        ));
+    }
+    if changed.is_empty() {
+        return Ok(None);
+    }
+    let frames = NetworkRegistries {
+        confirmed: frames(&changed, false)?,
+        full: frames(&changed, true)?,
+        compressed_confirmed: OnceLock::new(),
+        compressed_full: OnceLock::new(),
+    };
+    Ok(Some(WorldData {
+        tables,
+        frames: Arc::new(frames),
+    }))
+}
+
+#[cfg(test)]
+mod tests;

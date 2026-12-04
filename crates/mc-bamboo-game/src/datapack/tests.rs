@@ -1338,7 +1338,7 @@ fn item_tags_rebind_only_when_there_are_named_results() {
         let resources =
             ResourceManager::new(repo.selected_packs(), &sources, mc_bamboo_data::PACK_FILES)
                 .unwrap();
-        super::tag_overrides::build(&resources, previous).unwrap()
+        super::tag_overrides::build(&resources, previous, None).unwrap()
     };
     let filter = |path| {
         let meta = serde_json::json!({"pack":{"description":"probe","min_format":121,"max_format":121},

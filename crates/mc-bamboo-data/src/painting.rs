@@ -4,8 +4,6 @@
 //! Static table for `minecraft:painting_variant`: dimensions (width, height in blocks)
 //! indexed by synced registry id, name/id lookup, and `#minecraft:placeable` order.
 
-use crate::registries;
-
 /// 官方 `minecraft:painting_variant` 的注册表名。
 const REGISTRY_NAME: &str = "minecraft:painting_variant";
 /// 可摆放画变体的标签名。
@@ -79,17 +77,18 @@ pub const DEFAULT_VARIANT: i32 = 0;
 ///
 /// Names of all painting variants in registry order.
 pub fn entries() -> &'static [&'static str] {
-    registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == REGISTRY_NAME)
-        .map_or(&[], |registry| registry.entries)
+    crate::world_registries::keys(REGISTRY_NAME).unwrap_or(&[])
 }
 
 /// 按注册表 ID 取 `(宽, 高)`；越界返回 `None`。
 ///
 /// Return `(width, height)` for a registry id, or `None` if out of range.
 pub fn size(id: i32) -> Option<(i32, i32)> {
-    usize::try_from(id).ok().and_then(|i| SIZES.get(i).copied())
+    let sizes = match crate::world_registries::active().and_then(|world| world.paintings.as_ref()) {
+        Some(table) => table.sizes,
+        None => SIZES,
+    };
+    usize::try_from(id).ok().and_then(|i| sizes.get(i).copied())
 }
 
 /// 变体的面积（`width * height`）；越界返回 1。

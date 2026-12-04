@@ -1271,6 +1271,9 @@ impl World {
         }
         if world.master.startup_error.is_none() {
             let packs = &mut world.master.global.packs;
+            if let Some(registries) = &packs.data.world {
+                world.master.inbox.publish_registries(&registries.frames);
+            }
             packs.connections = Some(
                 world
                     .master

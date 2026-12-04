@@ -1,0 +1,384 @@
+use mc_bamboo_data::world_registries::CORE_CHAT_DECORATIONS;
+use mc_bamboo_datapack::Repository;
+
+use super::*;
+
+/// 每个测试自己的世界 `datapacks` 目录。
+/// A private world `datapacks` directory per test.
+struct Packs(std::path::PathBuf);
+
+impl Packs {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "bamboo-world-registries-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn pack(&self, name: &str) {
+        self.write(
+            &format!("{name}/pack.mcmeta"),
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+    }
+
+    fn resources(&self, selected: &[&str]) -> ResourceManager {
+        let mut repository = Repository::new(Some(self.0.clone()));
+        let sources = repository.reload();
+        let selection: Vec<String> = selected.iter().map(|id| (*id).to_owned()).collect();
+        repository.set_selected(&selection);
+        ResourceManager::new(
+            repository.selected_packs(),
+            &sources,
+            mc_bamboo_data::PACK_FILES,
+        )
+        .unwrap()
+    }
+}
+
+impl Drop for Packs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn core_values(registry: &str) -> Vec<(String, Value)> {
+    let prefix = format!("minecraft/{}/", directory(registry));
+    CORE_FILES
+        .iter()
+        .filter_map(|(key, text)| {
+            let name = key.strip_prefix(&prefix)?.strip_suffix(".json")?;
+            Some((
+                format!("minecraft:{name}"),
+                serde_json::from_str(text).unwrap(),
+            ))
+        })
+        .collect()
+}
+
+fn core_frame(registry: &str, full: bool) -> &'static [u8] {
+    let frames = core_frames(if full {
+        world_registries::CORE_FULL
+    } else {
+        world_registries::CORE_CONFIRMED
+    });
+    let index = SYNCED_REGISTRIES
+        .iter()
+        .position(|candidate| candidate.name == registry)
+        .unwrap();
+    frames[index]
+}
+
+/// 两张接入表的核心定义经本端 `Codec` 写出的帧，和官方编码器导出的核心帧逐字节相同：
+/// 字段类型、缺省值省略、文本组件和样式的规整、复合标签的键序都在这里核对。
+///
+/// Frames written by the local codecs for the core definitions of both wired tables equal the core
+/// frames exported from the official encoder byte for byte: field types, omitted defaults, text
+/// component and style normalization, and compound key order are all checked here.
+#[test]
+fn core_definitions_encode_to_the_official_frames() {
+    fn frame_of<T>(
+        registry: &'static str,
+        decode: impl Fn(&Value) -> Result<(T, Tag), String>,
+        full: bool,
+    ) -> (Vec<u8>, Vec<T>) {
+        let mut values = Vec::new();
+        let entries: Vec<Entry> = core_values(registry)
+            .into_iter()
+            .map(|(key, value)| {
+                let (decoded, tag) = decode(&value).unwrap();
+                values.push(decoded);
+                let mut nbt = Vec::new();
+                tag.write_network(&mut nbt);
+                Entry {
+                    key,
+                    core: true,
+                    nbt,
+                }
+            })
+            .collect();
+        let mut out = Vec::new();
+        append_frame(
+            &mut out,
+            &RegistryFrame {
+                name: registry,
+                entries: &entries,
+                full,
+            },
+        )
+        .unwrap();
+        (out, values)
+    }
+    for full in [false, true] {
+        let (frame, sizes) = frame_of("minecraft:painting_variant", painting, full);
+        assert_eq!(frame, core_frame("minecraft:painting_variant", full));
+        assert_eq!(sizes, mc_bamboo_data::painting::SIZES);
+        let (frame, decorations) = frame_of("minecraft:chat_type", chat_type, full);
+        assert_eq!(frame, core_frame("minecraft:chat_type", full));
+        assert_eq!(decorations.len(), CORE_CHAT_DECORATIONS.len());
+        for (decoded, core) in decorations.iter().zip(&CORE_CHAT_DECORATIONS) {
+            assert_eq!(decoded.translation_key, core.translation_key);
+            assert_eq!(decoded.parameters, core.parameters);
+        }
+    }
+}
+
+#[test]
+fn packs_that_leave_startup_registries_alone_keep_the_core_tables() {
+    let packs = Packs::new("untouched");
+    packs.pack("recipes");
+    packs.write(
+        "recipes/data/probe/recipe/example.json",
+        r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:dirt"],"result":{"id":"minecraft:diamond"}}"#,
+    );
+    packs.write(
+        "recipes/data/probe/tags/painting_variant/placeable.json",
+        r#"{"values":[]}"#,
+    );
+    assert!(load(&packs.resources(&["vanilla"])).unwrap().is_none());
+    assert!(
+        load(&packs.resources(&["vanilla", "file/recipes"]))
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// 新键按路径再按命名空间排进核心键之间，覆盖同名键只换来源；两种回执的帧只在内容有无上不同。
+/// New keys sort among the core keys by path and then namespace, and an override only changes the
+/// source; the frames of the two replies differ only in which entries carry content.
+#[test]
+fn added_and_replaced_paintings_renumber_the_table_and_mark_their_source() {
+    let packs = Packs::new("paintings");
+    packs.pack("paint");
+    packs.write(
+        "paint/data/probe/painting_variant/aaa.json",
+        r#"{"width":3,"height":1,"asset_id":"probe:added"}"#,
+    );
+    packs.write(
+        "paint/data/minecraft/painting_variant/kebab.json",
+        r#"{"width":2,"height":1,"asset_id":"minecraft:kebab"}"#,
+    );
+    // `kebab-x` 排在 `kebab` 之后：比较的是去掉扩展名的路径。
+    // `kebab-x` sorts after `kebab`: the comparison uses the path without its extension.
+    packs.write(
+        "paint/data/probe/painting_variant/kebab-x.json",
+        r#"{"width":1,"height":2,"asset_id":"x","title":{"text":"T"},"author":"A"}"#,
+    );
+    packs.write(
+        "paint/data/a/painting_variant/kebab.json",
+        r#"{"width":4,"height":4,"asset_id":"a:k"}"#,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/paint"]))
+        .unwrap()
+        .unwrap();
+    assert!(world.tables.chat_types.is_none());
+    let paintings = world.tables.paintings.as_ref().unwrap();
+    assert_eq!(paintings.len(), 54);
+    assert_eq!(paintings[0], ("probe:aaa".to_owned(), (3, 1)));
+    let at = |key: &str| paintings.iter().position(|(name, _)| name == key).unwrap();
+    assert_eq!(at("minecraft:alban"), 1);
+    assert_eq!(at("a:kebab"), 25);
+    assert_eq!(at("minecraft:kebab"), 26);
+    assert_eq!(paintings[26].1, (2, 1));
+    assert_eq!(at("probe:kebab-x"), 27);
+
+    let read = |full: bool| {
+        let frames = world.frames.frames(!full);
+        let mut rest = frames;
+        let mut tables = Vec::new();
+        while !rest.is_empty() {
+            let mut reader = mc_bamboo_protocol::codec::Reader::new(rest);
+            let length = reader.varint().unwrap() as usize;
+            let header = rest.len() - reader.rest().len();
+            let mut body =
+                mc_bamboo_protocol::components::cursor::Cursor::new(&rest[header..header + length]);
+            assert_eq!(
+                body.varint(),
+                Ok(packets::configuration::clientbound::REGISTRY_DATA)
+            );
+            let name = body.identifier().unwrap();
+            let mut entries = Vec::new();
+            for _ in 0..body.varint().unwrap() {
+                let key = body.identifier().unwrap();
+                let content = body.bool().unwrap().then(|| body.nbt_tag().unwrap());
+                entries.push((key, content));
+            }
+            body.finish().unwrap();
+            tables.push((name, entries));
+            rest = &rest[header + length..];
+        }
+        tables
+    };
+    let confirmed = read(false);
+    let full = read(true);
+    assert_eq!(confirmed.len(), 32);
+    let total: usize = confirmed.iter().map(|(_, entries)| entries.len()).sum();
+    assert_eq!(total, 435);
+    type Read = (String, Vec<(String, Option<Tag>)>);
+    let with_content = |tables: &[Read]| {
+        tables
+            .iter()
+            .flat_map(|(_, entries)| entries)
+            .filter(|(_, content)| content.is_some())
+            .count()
+    };
+    assert_eq!(with_content(&confirmed), 4);
+    assert_eq!(with_content(&full), 435);
+    let (_, entries) = confirmed
+        .iter()
+        .find(|(name, _)| name == "minecraft:painting_variant")
+        .unwrap();
+    let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+    let expected: Vec<&str> = paintings.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, expected);
+    assert!(entries[1].1.is_none());
+    // 纯文本标题塌成字符串标签，和官方 `ComponentSerialization` 一样。
+    // A plain title collapses to a string tag, as official `ComponentSerialization` writes it.
+    let Some(Tag::Compound(fields)) = &entries[27].1 else {
+        panic!("probe:kebab-x carries content");
+    };
+    let field = |name: &str| fields.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+    assert_eq!(field("title"), Some(&Tag::String("T".to_owned())));
+    assert_eq!(field("author"), Some(&Tag::String("A".to_owned())));
+    assert_eq!(
+        field("asset_id"),
+        Some(&Tag::String("minecraft:x".to_owned()))
+    );
+    assert_eq!(field("width"), Some(&Tag::Int(1)));
+
+    // 标签文件没有变，成员 ID 也要跟着本世界的编号走。
+    // The tag file is unchanged, yet member ids follow this world's numbering.
+    let tags = super::super::tag_overrides::build(
+        &packs.resources(&["vanilla", "file/paint"]),
+        None,
+        Some(&world.tables),
+    )
+    .unwrap();
+    let placeable = tags
+        .find("minecraft:painting_variant", "minecraft:placeable")
+        .unwrap();
+    let core = mc_bamboo_data::tag_snapshot::TagSnapshot::default();
+    let core_placeable = core
+        .find("minecraft:painting_variant", "minecraft:placeable")
+        .unwrap();
+    assert_eq!(placeable.len(), core_placeable.len());
+    let core_keys = mc_bamboo_data::registries::SYNCED_REGISTRIES
+        .iter()
+        .find(|registry| registry.name == "minecraft:painting_variant")
+        .unwrap()
+        .entries;
+    for (&id, &core_id) in placeable.iter().zip(core_placeable) {
+        assert_eq!(paintings[id as usize].0, core_keys[core_id as usize]);
+    }
+}
+
+#[test]
+fn every_bad_definition_is_reported_and_the_batch_fails() {
+    let packs = Packs::new("errors");
+    packs.pack("bad");
+    packs.write(
+        "bad/data/probe/painting_variant/wide.json",
+        r#"{"width":17,"height":1,"asset_id":"probe:wide"}"#,
+    );
+    packs.write("bad/data/probe/painting_variant/broken.json", "{");
+    packs.write(
+        "bad/data/probe/chat_type/shout.json",
+        r#"{"chat":{"translation_key":"k","parameters":["sender","everyone"]},"narration":{"translation_key":"k","parameters":[]}}"#,
+    );
+    packs.write(
+        "bad/data/probe/chat_type/fine.json",
+        r#"{"chat":{"translation_key":"k","parameters":[],"style":{}},"narration":{"translation_key":"k","parameters":["content"]}}"#,
+    );
+    let error = load(&packs.resources(&["vanilla", "file/bad"]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("due to 3 error(s)"), "{error}");
+    assert!(
+        error.contains(
+            "minecraft:painting_variant probe:wide (pack file/bad, data/probe/painting_variant/wide.json): width: Value 17 outside of range [1:16]"
+        ),
+        "{error}"
+    );
+    assert!(error.contains("probe:broken"), "{error}");
+    assert!(error.contains("Invalid JSON"), "{error}");
+    assert!(
+        error.contains("minecraft:chat_type probe:shout") && error.contains("\"everyone\""),
+        "{error}"
+    );
+    assert!(!error.contains("probe:fine"), "{error}");
+}
+
+#[test]
+fn filters_can_empty_a_table_that_must_not_be_empty_or_hide_a_bound_chat_type() {
+    let packs = Packs::new("filters");
+    let filter = |name: &str, path: &str| {
+        packs.write(
+            &format!("{name}/pack.mcmeta"),
+            &serde_json::json!({
+                "pack": {"description": "x", "min_format": 121, "max_format": 121},
+                "filter": {"block": [{"namespace": "minecraft", "path": path}]}
+            })
+            .to_string(),
+        );
+    };
+    filter("nopaint", "^painting_variant/");
+    filter("nosay", "^chat_type/say_command\\.json$");
+    let error = load(&packs.resources(&["vanilla", "file/nopaint"]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Registry must be non-empty: minecraft:painting_variant"),
+        "{error}"
+    );
+    let error = load(&packs.resources(&["vanilla", "file/nosay"]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("minecraft:chat_type minecraft:say_command"),
+        "{error}"
+    );
+}
+
+/// 没有消费者的表有改动时沿用核心定义；同一个包里接入表的改动照常生效。
+/// A changed table without a consumer keeps its core definitions, while a change to a wired table in
+/// the same pack still applies.
+#[test]
+fn unsupported_tables_keep_core_definitions() {
+    let packs = Packs::new("unsupported");
+    packs.pack("mixed");
+    packs.write(
+        "mixed/data/probe/wolf_variant/blue.json",
+        r#"{"assets":{"angry":"a","tame":"b","wild":"c"},"spawn_conditions":[]}"#,
+    );
+    packs.write("mixed/data/probe/dimension/moon.json", "{}");
+    assert!(
+        load(&packs.resources(&["vanilla", "file/mixed"]))
+            .unwrap()
+            .is_none()
+    );
+    packs.write(
+        "mixed/data/probe/chat_type/zzz.json",
+        r##"{"chat":{"translation_key":"probe.chat","parameters":["content","sender"],"style":{"bold":true,"color":"#00ff00"}},"narration":{"translation_key":"chat.type.text.narrate","parameters":["sender","content"]}}"##,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/mixed"]))
+        .unwrap()
+        .unwrap();
+    assert!(world.tables.paintings.is_none());
+    let chat = world.tables.chat_types.as_ref().unwrap();
+    assert_eq!(chat.len(), 8);
+    assert_eq!(chat[7].0, "probe:zzz");
+    assert_eq!(chat[7].1.translation_key, "probe.chat");
+    assert_eq!(
+        chat[7].1.parameters,
+        [ChatParameter::Content, ChatParameter::Sender]
+    );
+}

@@ -107,6 +107,42 @@ impl ResourceManager {
         })
     }
 
+    /// 同一批已打开的包换一份内置底层，用来查另一类核心资源。
+    /// The same opened packs over another set of built-in files, for a different class of core resources.
+    pub fn with_builtin(&self, builtin: BuiltinFiles) -> Self {
+        let mut packs = self.packs.clone();
+        for pack in &mut packs {
+            if pack.builtin.is_some() {
+                pack.builtin = Some(builtin);
+            }
+        }
+        Self { packs, builtin }
+    }
+
+    /// 选中的包会不会影响这些目录下的文件：任何一个过滤器，或者包里有这些目录的文件。
+    /// 没有时这些目录的生效内容就是内置底层，调用方不必再逐个目录列文件。
+    ///
+    /// Whether the selected packs can affect files under these directories: any filter, or a pack file
+    /// in one of them. Otherwise the effective content is the built-in layer and callers need not list
+    /// each directory.
+    pub fn touches(&self, directories: &[&str], extension: &str) -> bool {
+        if !self.packs.iter().any(|pack| pack.builtin.is_some()) {
+            return true;
+        }
+        self.packs.iter().any(|pack| {
+            pack.filter.is_some()
+                || pack.files.keys().any(|key| {
+                    key.split_once('/').is_some_and(|(_, path)| {
+                        path.ends_with(extension)
+                            && directories.iter().any(|directory| {
+                                path.strip_prefix(directory)
+                                    .is_some_and(|rest| rest.starts_with('/'))
+                            })
+                    })
+                })
+        })
+    }
+
     /// 最底层的内置资源会不会被已选包的过滤器屏蔽。
     /// Whether a selected pack hides a resource in the built-in bottom layer.
     pub fn hides_builtin(&self, namespace: &str, path: &str) -> bool {
