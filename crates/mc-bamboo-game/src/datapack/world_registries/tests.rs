@@ -144,12 +144,10 @@ fn packs_that_leave_startup_registries_alone_keep_the_core_tables() {
         "recipes/data/probe/tags/painting_variant/placeable.json",
         r#"{"values":[]}"#,
     );
-    assert!(load(&packs.resources(&["vanilla"])).unwrap().is_none());
-    assert!(
-        load(&packs.resources(&["vanilla", "file/recipes"]))
-            .unwrap()
-            .is_none()
-    );
+    let plain = load(&packs.resources(&["vanilla"])).unwrap();
+    assert!(plain.world.is_none() && plain.unsupported.is_empty());
+    let recipes = load(&packs.resources(&["vanilla", "file/recipes"])).unwrap();
+    assert!(recipes.world.is_none() && recipes.unsupported.is_empty());
 }
 
 /// 新键按路径再按命名空间排进核心键之间，覆盖同名键只换来源；两种回执的帧只在内容有无上不同。
@@ -179,6 +177,7 @@ fn added_and_replaced_paintings_renumber_the_table_and_mark_their_source() {
     );
     let world = load(&packs.resources(&["vanilla", "file/paint"]))
         .unwrap()
+        .world
         .unwrap();
     assert!(world.tables.chat_types.is_none());
     let paintings = world.tables.paintings.as_ref().unwrap();
@@ -360,10 +359,20 @@ fn unsupported_tables_keep_core_definitions() {
         r#"{"assets":{"angry":"a","tame":"b","wild":"c"},"spawn_conditions":[]}"#,
     );
     packs.write("mixed/data/probe/dimension/moon.json", "{}");
-    assert!(
-        load(&packs.resources(&["vanilla", "file/mixed"]))
-            .unwrap()
-            .is_none()
+    let loaded = load(&packs.resources(&["vanilla", "file/mixed"])).unwrap();
+    assert!(loaded.world.is_none());
+    let change = |registry: &'static str, key: &str| Change {
+        registry,
+        key: key.to_owned(),
+        kind: ChangeKind::Added,
+        pack: "file/mixed".to_owned(),
+    };
+    assert_eq!(
+        loaded.unsupported,
+        [
+            change("minecraft:wolf_variant", "probe:blue"),
+            change("minecraft:dimension", "probe:moon"),
+        ]
     );
     packs.write(
         "mixed/data/probe/chat_type/zzz.json",
@@ -371,6 +380,7 @@ fn unsupported_tables_keep_core_definitions() {
     );
     let world = load(&packs.resources(&["vanilla", "file/mixed"]))
         .unwrap()
+        .world
         .unwrap();
     assert!(world.tables.paintings.is_none());
     let chat = world.tables.chat_types.as_ref().unwrap();

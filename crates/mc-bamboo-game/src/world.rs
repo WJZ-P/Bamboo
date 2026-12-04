@@ -844,6 +844,7 @@ impl World {
                     dir,
                     loaded,
                     config.properties.function_permission_level,
+                    &config.world_gen,
                 )
             }) {
                 Ok((session, packs)) => {

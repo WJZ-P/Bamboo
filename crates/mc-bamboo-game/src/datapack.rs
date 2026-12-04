@@ -65,6 +65,13 @@ pub(crate) struct DataGeneration {
     /// The startup registries frozen when the world opened, absent when all are core. Reloads do not
     /// reread them; every generation shares the same copy.
     pub(crate) world: Option<Arc<world_registries::WorldData>>,
+    /// 没有接入的启动表里包改动的定义，开世界时列一次。这些表沿用核心定义；其中会改变
+    /// 世界生成的在 [`PackState::open_world`] 里拦下。
+    ///
+    /// Definitions packs changed in startup registries without a consumer, listed once when the
+    /// world opens. Those tables keep core definitions; [`PackState::open_world`] stops the ones
+    /// that would alter world generation.
+    pub(crate) startup_changes: Arc<[world_registries::Change]>,
     pub(crate) advancements: advancements::AdvancementSource,
     pub(crate) recipe_source: mc_bamboo_recipes::RecipeSource,
     pub(super) recipes: Option<Arc<recipes::LoadedRecipes>>,
@@ -84,6 +91,7 @@ impl Default for DataGeneration {
             tag_snapshot: Arc::default(),
             tag_frames: network::NetworkTags::core(),
             world: None,
+            startup_changes: Arc::from([]),
             advancements: Default::default(),
             recipe_source: Default::default(),
             recipes: None,
@@ -233,9 +241,12 @@ fn load(
     // 官方 `WorldLoader.load` 先冻结世界表再建可重载资源；`/reload` 沿用开世界时的那一份。
     // Official `WorldLoader.load` freezes the world registries before the reloadable resources, and
     // `/reload` keeps the copy from when the world opened.
-    let world = match previous {
-        Some(last) => last.world.clone(),
-        None => world_registries::load(&resources)?.map(Arc::new),
+    let (world, startup_changes) = match previous {
+        Some(last) => (last.world.clone(), Arc::clone(&last.startup_changes)),
+        None => {
+            let loaded = world_registries::load(&resources)?;
+            (loaded.world.map(Arc::new), Arc::from(loaded.unsupported))
+        }
     };
     let tag_snapshot = Arc::new(tag_overrides::build(
         &resources,
@@ -269,6 +280,7 @@ fn load(
             tag_snapshot,
             tag_frames,
             world,
+            startup_changes,
             recipe_source,
             advancements,
             recipes,
@@ -340,6 +352,7 @@ impl PackState {
         dir: &mc_bamboo_storage::world_dir::WorldDir,
         loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
         permission: u8,
+        new_world: &crate::world_options::WorldGenConfig,
     ) -> std::io::Result<Self> {
         use mc_bamboo_storage::world_dir::LevelSource;
         let config = loaded
@@ -364,14 +377,73 @@ impl PackState {
             }
             Self::open(Some(folder), &config, permission)
         })();
-        result.map_err(|error| {
+        let state = result.map_err(|error| {
             let file = if loaded.source == LevelSource::Fallback {
                 dir.level_dat_old()
             } else {
                 dir.level_dat()
             };
             std::io::Error::new(error.kind(), format!("{}: {error}", file.display()))
-        })
+        })?;
+        state.check_generation(dir, loaded, new_world)?;
+        Ok(state)
+    }
+
+    /// 世界生成还读不了包里的定义。三个维度实际用到的生成定义被包新增、覆盖或过滤时，官方
+    /// 会照包生成并存盘，这里生成出来的地形不同，所以在建目录、写任何文件之前拒开，报出包、
+    /// 注册表和键。没有包改动未接入的启动表时什么都不做。
+    ///
+    /// World generation cannot read pack definitions yet. When a pack adds, replaces or filters a
+    /// generation definition the three dimensions actually use, the official server generates and
+    /// saves with it and the terrain here would differ, so the world is refused before any
+    /// directory or file is written, naming the pack, registry and key. Nothing happens when no
+    /// pack changes a startup registry without a consumer.
+    fn check_generation(
+        &self,
+        dir: &mc_bamboo_storage::world_dir::WorldDir,
+        loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
+        new_world: &crate::world_options::WorldGenConfig,
+    ) -> std::io::Result<()> {
+        use mc_bamboo_storage::world_dir::LevelSource;
+        if self.data.startup_changes.is_empty() {
+            return Ok(());
+        }
+        // 和开世界后选生成参数的规则一致：读得懂的存档设置优先，否则用配置建新的。
+        // The same rule that later picks the generation config: saved settings that decode win,
+        // otherwise new ones come from the configuration.
+        let saved = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
+            .then(|| {
+                mc_bamboo_storage::world_dir::read_saved_data_at(
+                    &dir.saved_data("minecraft:world_gen_settings"),
+                )
+            })
+            .flatten()
+            .filter(|data| crate::world_gen_settings::decode(data).is_some());
+        let (settings, preset) = match saved {
+            Some(data) => (crate::world_gen_settings::with_all_stems(data), None),
+            None => (
+                crate::world_gen_settings::encode(new_world),
+                Some(new_world.level_type.id()),
+            ),
+        };
+        let conflicts =
+            world_registries::generation::conflicts(&self.data.startup_changes, &settings, preset);
+        if conflicts.is_empty() {
+            return Ok(());
+        }
+        let shown = conflicts.iter().take(16).cloned().collect::<Vec<_>>();
+        let more = match conflicts.len() - shown.len() {
+            0 => String::new(),
+            rest => format!(" (+{rest} more)"),
+        };
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{}: data packs change world generation definitions that this server does not apply yet: {}{more}; the world was not opened and the save is unchanged",
+                dir.root().join("datapacks").display(),
+                shown.join(", ")
+            ),
+        ))
     }
 
     /// 开服时同步加载（官方在开服前加载完数据包）。`folder` 是世界目录下的 `datapacks`，

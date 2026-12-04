@@ -1410,7 +1410,7 @@ mod missing_enabled_pack {
                 dir.level_dat()
             };
             let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
-                crate::datapack::PackState::open_world(dir, level, 2)
+                crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
             });
             let error = outcome.err().unwrap().to_string();
             assert!(error.contains(file.to_str().unwrap()), "{error}");
@@ -1481,7 +1481,7 @@ mod missing_enabled_pack {
         let level_before = fs::read(dir.level_dat()).unwrap();
 
         let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2)
+            crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
         });
         let error = outcome.err().unwrap().to_string();
         assert!(error.contains(file.to_str().unwrap()), "{error}");
@@ -1513,8 +1513,182 @@ mod missing_enabled_pack {
 
         write_saved_data(&dir, "minecraft:world_gen_settings", &healthy).unwrap();
         let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2)
+            crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
         });
         assert!(opened.is_ok(), "{:?}", opened.err().map(|e| e.to_string()));
+    }
+
+    /// 世界目录下每个文件的相对路径和字节。
+    /// The relative path and bytes of every file under the world directory.
+    fn snapshot(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        fn walk(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            out: &mut Vec<(std::path::PathBuf, Vec<u8>)>,
+        ) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    let relative = path.strip_prefix(root).unwrap().to_owned();
+                    out.push((relative, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, root, &mut out);
+        out.sort();
+        out
+    }
+
+    fn core_definition(path: &str) -> &'static str {
+        mc_bamboo_data::world_registries::CORE_FILES
+            .iter()
+            .find(|(key, _)| *key == path)
+            .unwrap()
+            .1
+    }
+
+    fn write_pack(dir: &WorldDir, name: &str, files: &[(&str, &str)]) {
+        let pack = dir.root().join("datapacks").join(name);
+        let _ = fs::remove_dir_all(&pack);
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        )
+        .unwrap();
+        for (relative, text) in files {
+            let path = pack.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    /// 启用的包把主世界噪声设置的海平面从 63 改成 91：官方会照 91 生成，这里的生成器还读不到，
+    /// 所以拒开，报出包、注册表、键和维度，世界目录里每个文件的字节都不变。同一个包只改没有
+    /// 维度用到的生成定义和别的未接入表时，只告警、照常打开。没有存档的新世界同样在建任何
+    /// 文件之前拒开。
+    ///
+    /// An enabled pack raises the overworld noise settings' sea level from 63 to 91. The official
+    /// server would generate with 91 and the generators here cannot read it yet, so the world is
+    /// refused, naming the pack, registry, key and dimension, with every file under the world
+    /// directory byte-identical. When the same pack only changes a generation definition no
+    /// dimension uses and another table without a consumer, the world opens with a warning. A new
+    /// world without a save is refused the same way before any file is created.
+    #[test]
+    fn packs_changing_generation_in_use_fail_before_the_world_writes() {
+        use mc_bamboo_storage::world_dir::write_saved_data;
+
+        let overworld = "minecraft/worldgen/noise_settings/overworld.json";
+        let core = core_definition(overworld);
+        assert_eq!(core.matches("\"sea_level\":63").count(), 1);
+        let raised = core.replace("\"sea_level\":63", "\"sea_level\":91");
+        let expected = "file/sea replaces minecraft:worldgen/noise_settings minecraft:overworld \
+                        (used by dimension minecraft:overworld)";
+        let normal = crate::world_options::WorldGenConfig {
+            seed: 1234,
+            level_type: crate::world_options::LevelType::Normal,
+            ..Default::default()
+        };
+        let open = |dir: &WorldDir| {
+            super::SaveSession::open_with(dir.root(), |dir, level| {
+                crate::datapack::PackState::open_world(dir, level, 2, &normal)
+            })
+        };
+        let run = |root: &std::path::Path| {
+            let (_sender, receiver) = inbound::channel();
+            World::new(
+                WorldConfig {
+                    world_dir: Some(root.to_owned()),
+                    world_gen: normal.clone(),
+                    ..Default::default()
+                },
+                receiver,
+            )
+            .run();
+        };
+
+        // 已有存档。
+        // An existing save.
+        let tmp = D6TempDir::new("generation-pack-in-use");
+        let dir = WorldDir::new(&tmp.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        save_level_data(
+            &dir,
+            &LevelData {
+                data_packs: Some(DataPacks {
+                    enabled: vec!["vanilla".into(), "file/sea".into()],
+                    disabled: Vec::new(),
+                }),
+                ..LevelData::default()
+            },
+        )
+        .unwrap();
+        let settings =
+            crate::world_gen_settings::with_all_stems(crate::world_gen_settings::encode(&normal));
+        write_saved_data(&dir, "minecraft:world_gen_settings", &settings).unwrap();
+        write_pack(
+            &dir,
+            "sea",
+            &[(
+                "data/minecraft/worldgen/noise_settings/overworld.json",
+                &raised,
+            )],
+        );
+        let before = snapshot(dir.root());
+        let error = open(&dir).err().unwrap().to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(
+            error.contains(dir.root().join("datapacks").to_str().unwrap()),
+            "{error}"
+        );
+        assert!(
+            error.contains("the world was not opened and the save is unchanged"),
+            "{error}"
+        );
+        run(dir.root());
+        assert_eq!(snapshot(dir.root()), before);
+
+        // 同一个包改成只动没有维度用到的噪声设置和一张别的未接入表：照常打开。
+        // The same pack now only touches noise settings no dimension uses and another table without
+        // a consumer: the world opens.
+        write_pack(
+            &dir,
+            "sea",
+            &[
+                (
+                    "data/minecraft/worldgen/noise_settings/caves.json",
+                    &core_definition("minecraft/worldgen/noise_settings/caves.json")
+                        .replace("\"sea_level\":32", "\"sea_level\":40"),
+                ),
+                (
+                    "data/probe/wolf_variant/blue.json",
+                    r#"{"assets":{"angry":"a","tame":"b","wild":"c"},"spawn_conditions":[]}"#,
+                ),
+            ],
+        );
+        let opened = open(&dir);
+        assert!(opened.is_ok(), "{:?}", opened.err().map(|e| e.to_string()));
+        drop(opened);
+
+        // 新世界：只有 `datapacks`，新发现的包默认启用。
+        // A new world: only `datapacks`, and a newly found pack is enabled by default.
+        let tmp = D6TempDir::new("generation-pack-new-world");
+        let dir = WorldDir::new(&tmp.0);
+        write_pack(
+            &dir,
+            "sea",
+            &[(
+                "data/minecraft/worldgen/noise_settings/overworld.json",
+                &raised,
+            )],
+        );
+        let before = snapshot(dir.root());
+        let error = open(&dir).err().unwrap().to_string();
+        assert!(error.contains(expected), "{error}");
+        run(dir.root());
+        assert_eq!(snapshot(dir.root()), before);
     }
 }

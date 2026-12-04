@@ -50,6 +50,21 @@ pub(crate) struct WorldData {
     pub(crate) frames: Arc<NetworkRegistries>,
 }
 
+/// 一次加载的结果。
+/// What one load produced.
+#[derive(Debug, Default)]
+pub(crate) struct Loaded {
+    /// 接入表有改动时冻结的数据；全部沿用核心表时没有。
+    /// The frozen data when a wired table changed, absent when every wired table is core.
+    pub(crate) world: Option<WorldData>,
+    /// 没有接入的表里与核心不同的定义。这些表沿用核心定义；其中会改变世界生成的由
+    /// [`generation::conflicts`] 找出来。
+    ///
+    /// Definitions differing from core in tables without a consumer. Those tables keep their core
+    /// definitions; [`generation::conflicts`] finds the ones that would alter world generation.
+    pub(crate) unsupported: Vec<Change>,
+}
+
 /// 一个世界的 32 个 `registry_data` 帧，分客户端确认了全部已知包和其余回执两种。
 /// 压缩结果在本世界的连接之间共享。
 ///
@@ -171,10 +186,90 @@ fn is_core(registry: &str, files: &[(String, Resource)]) -> bool {
         && files.len() == core_keys(registry).count()
 }
 
-/// 没有消费者的表：报告与核心不同的定义，然后沿用核心表。
-/// A table without a consumer: report the definitions differing from core and keep the core table.
-fn report_unsupported(registry: &str, files: &[(String, Resource)]) {
-    let describe = |items: Vec<String>| {
+/// 包对一条启动表定义做的事。
+/// What a pack does to one startup registry definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangeKind {
+    /// 核心表里没有的键。
+    /// A key the core table lacks.
+    Added,
+    /// 盖掉核心定义。
+    /// Replaces the core definition.
+    Replaced,
+    /// 过滤器把核心定义藏掉，也没有包补上。
+    /// A filter hides the core definition and no pack supplies another.
+    Filtered,
+}
+
+/// 没有接入的表里，一条和核心不同的定义，以及造成它的包。
+/// One definition differing from core in a table without a consumer, and the pack behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub(crate) registry: &'static str,
+    pub(crate) key: String,
+    pub(crate) kind: ChangeKind,
+    pub(crate) pack: String,
+}
+
+impl std::fmt::Display for Change {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let action = match self.kind {
+            ChangeKind::Added => "adds",
+            ChangeKind::Replaced => "replaces",
+            ChangeKind::Filtered => "filters out",
+        };
+        write!(out, "{} {action} {} {}", self.pack, self.registry, self.key)
+    }
+}
+
+/// 没有消费者的表：列出与核心不同的定义并告警，世界沿用核心表。
+/// A table without a consumer: list and report the definitions differing from core; the world keeps
+/// the core table.
+fn unsupported_changes(
+    resources: &ResourceManager,
+    registry: &'static str,
+    files: &[(String, Resource)],
+) -> Vec<Change> {
+    let core: Vec<String> = core_keys(registry).collect();
+    let mut changes: Vec<Change> = files
+        .iter()
+        .filter(|(_, resource)| !resource.is_builtin())
+        .map(|(key, resource)| Change {
+            registry,
+            key: key.clone(),
+            kind: if core.contains(key) {
+                ChangeKind::Replaced
+            } else {
+                ChangeKind::Added
+            },
+            pack: resource.pack.clone(),
+        })
+        .collect();
+    for key in &core {
+        if files.iter().any(|(present, _)| present == key) {
+            continue;
+        }
+        let path = format!(
+            "{}/{}.json",
+            directory(registry),
+            &key["minecraft:".len()..]
+        );
+        changes.push(Change {
+            registry,
+            key: key.clone(),
+            kind: ChangeKind::Filtered,
+            pack: resources
+                .hidden_by("minecraft", &path)
+                .unwrap_or("a pack filter")
+                .to_owned(),
+        });
+    }
+    let describe = |kind: ChangeKind| {
+        let items: Vec<String> = changes
+            .iter()
+            .filter(|change| change.kind == kind)
+            .map(|change| format!("{} ({})", change.key, change.pack))
+            .collect();
         let shown = items.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
         if items.len() > 8 {
             format!("{shown} (+{} more)", items.len() - 8)
@@ -182,26 +277,14 @@ fn report_unsupported(registry: &str, files: &[(String, Resource)]) {
             shown
         }
     };
-    let core: Vec<String> = core_keys(registry).collect();
-    let from_packs = |known: bool| {
-        files
-            .iter()
-            .filter(|(key, resource)| !resource.is_builtin() && core.contains(key) == known)
-            .map(|(key, resource)| format!("{key} ({})", resource.pack))
-            .collect::<Vec<_>>()
-    };
-    let removed = core
-        .iter()
-        .filter(|key| !files.iter().any(|(present, _)| present == *key))
-        .cloned()
-        .collect::<Vec<_>>();
     warn!(
         registry,
-        added = %describe(from_packs(false)),
-        replaced = %describe(from_packs(true)),
-        removed = %describe(removed),
+        added = %describe(ChangeKind::Added),
+        replaced = %describe(ChangeKind::Replaced),
+        removed = %describe(ChangeKind::Filtered),
         "data pack definitions in this startup registry are not supported yet; the core definitions stay in effect"
     );
+    changes
 }
 
 /// `Codec.INT` 读 JSON 数字：小数截断（`Number.intValue`）。
@@ -443,31 +526,32 @@ fn frames(changed: &[(&'static str, Vec<Entry>)], full: bool) -> io::Result<Vec<
     Ok(out)
 }
 
-/// 加载并冻结启动表。选中的包没有改动任何启动表时返回 `None`。
+/// 加载并冻结启动表。选中的包没有改动任何启动表时结果是空的。
 /// 接入表里的任何错误都收齐后整批失败，报出注册表、键、包和文件。
 ///
-/// Load and freeze the startup registries. Returns `None` when the selected packs change none of
-/// them. Errors in wired tables are collected and fail the whole batch, naming the registry, key,
+/// Load and freeze the startup registries. The result is empty when the selected packs change none
+/// of them. Errors in wired tables are collected and fail the whole batch, naming the registry, key,
 /// pack and file.
-pub(crate) fn load(resources: &ResourceManager) -> io::Result<Option<WorldData>> {
+pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let directories: Vec<&str> = CORE_TABLES
         .iter()
         .map(|table| directory(table.name))
         .collect();
     if !resources.touches(&directories, ".json") {
-        return Ok(None);
+        return Ok(Loaded::default());
     }
     let resources = resources.with_builtin(CORE_FILES);
     let mut errors = Vec::new();
     let mut tables = WorldTables::default();
     let mut changed: Vec<(&'static str, Vec<Entry>)> = Vec::new();
+    let mut unsupported = Vec::new();
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
         if is_core(table.name, &files) {
             continue;
         }
         if !WIRED_TABLES.contains(&table.name) {
-            report_unsupported(table.name, &files);
+            unsupported.extend(unsupported_changes(&resources, table.name, &files));
             continue;
         }
         if table.validator == Validator::NonEmpty && files.is_empty() {
@@ -506,7 +590,10 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Option<WorldData>>
         ));
     }
     if changed.is_empty() {
-        return Ok(None);
+        return Ok(Loaded {
+            world: None,
+            unsupported,
+        });
     }
     let frames = NetworkRegistries {
         confirmed: frames(&changed, false)?,
@@ -514,11 +601,15 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Option<WorldData>>
         compressed_confirmed: OnceLock::new(),
         compressed_full: OnceLock::new(),
     };
-    Ok(Some(WorldData {
-        tables,
-        frames: Arc::new(frames),
-    }))
+    Ok(Loaded {
+        world: Some(WorldData {
+            tables,
+            frames: Arc::new(frames),
+        }),
+        unsupported,
+    })
 }
 
+pub(crate) mod generation;
 #[cfg(test)]
 mod tests;

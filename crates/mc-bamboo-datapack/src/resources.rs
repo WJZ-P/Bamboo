@@ -152,6 +152,20 @@ impl ResourceManager {
             .any(|filter| filter.namespace_filtered(namespace) && filter.path_filtered(path))
     }
 
+    /// 过滤器屏蔽这份文件的包里优先级最高的那个。
+    /// The highest-priority selected pack whose filter hides this file.
+    pub fn hidden_by(&self, namespace: &str, path: &str) -> Option<&str> {
+        self.packs
+            .iter()
+            .rev()
+            .find(|pack| {
+                pack.filter.as_ref().is_some_and(|filter| {
+                    filter.namespace_filtered(namespace) && filter.path_filtered(path)
+                })
+            })
+            .map(|pack| pack.id.as_str())
+    }
+
     /// 生效的文件是否仍是核心包原表。标签需要每一层都相同。
     /// Whether the effective files still match the core layer, including every layer for tags.
     pub fn unchanged(&self, directory: &str, extension: &str, stacked: bool) -> bool {
