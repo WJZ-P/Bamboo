@@ -2071,7 +2071,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   读已交付区块的引用和结构起点，逐个检查结构件包围盒，不重新生成）。
   已知差异：`in` 可切换三个内置维度；关系只读当前命令上下文可见的已建模数据，
   玩家攻击者等关系仍未接。`/summon` 与 `/execute summon` 共用已建模实体的构造和 NBT 回读入口。所有允许载客的实体共用有序乘客表，包括掉落物、经验球、点燃的 TNT 和下落方块。命令按 NBT 次序加载、定位各层乘客，再整树检查已有持久 UUID 冲突。同一份新树内重复 UUID 时，命令仍成功，只登记首次出现的成员；当前乘客表只能引用已登记的实体。区块和玩家存档保留各层关系，重连时以直接载具的 UUID 复位。所有已建模实体都从实体随机源生成 UUID，命令或存档中的 `UUID` 会保留，跨岛移交和重连沿用同一身份。每个维度分别查重。精确模式按加入顺序保留首个实体；并行模式中，两个岛同时加入相同 UUID 时由调度决定谁先登记。玩家登录或跨维度时优先取得自己的 UUID。若已有同 UUID 的非玩家实体，服务端记录警告，解除骑乘、原地留下乘客并丢弃旧实体及其物品。官方 26.3 在此处会因类型转换失败而异常。
-  具名 `SlotSource`、内联的 `contents`、`limit_slots` 和非容器上下文来源、熔炉/酿造台等
+  内联的 `contents`、`limit_slots` 和非容器上下文来源、熔炉/酿造台等
   不在通用容器表内的方块实体，以及部分实体专有槽位仍未支持。结构标签（`#minecraft:...`）未导出，
   引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时也不做生成器回退。
   营火烟雾、会话内已记录的全部统计（清单见计分板一节）和已知配方已接；未接统计见计分板一节。
@@ -2116,7 +2116,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `hurt_player` 的 `genericKill` 伤害 → `player_death` 的完整死亡流程（死亡界面包、掉落物、经验球、
   死亡消息、`last_death_location`），再等客户端 `PERFORM_RESPAWN` 由 `player_respawn` 重生。
   `/clear` 和 `/execute if items` 可按物品、标签、组件值或组件子谓词匹配，逗号表示同时满足，竖线表示任一满足，感叹号取反。
-  `/item … from` 的内联 `filtered` 来源能按 `item_filter` 筛选已有槽位范围和分组，并保留原顺序。已知限制是 `contents`、`limit_slots` 和具名槽位来源还未实现。
+  `/item … from` 的内联 `filtered` 来源能按 `item_filter` 筛选已有槽位范围和分组，并保留原顺序；注册表里的具名来源按这一代的定义展开，同样支持其中的 `filtered`。已知限制是 `contents` 和 `limit_slots` 还未实现。
   复杂组件和 SNBT 的失败诊断还有两类差异。以下光标从命令首字母按 0 起计，不含斜线。
 
   - `give @s stick[food={nutrition:"bad",saturation:"bad"}]` 两端均在 19 报 `arguments.item.component.malformed`，首个参数均为 `minecraft:food`。官方的详情为 `Not a number; Not a number`，Bamboo 为 `Not a number`，存档解码在第一个坏字段返回。
