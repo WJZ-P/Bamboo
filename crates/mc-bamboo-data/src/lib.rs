@@ -63,8 +63,8 @@ pub use generated::{
     gamerules, heightmaps, item_components, item_damage, items, jukebox_songs, light, loot,
     mob_spawns,
     pack_files::PACK_FILES,
-    packets, poi, potions, recipes, registries, saved_world, shapes, slot_ranges, sounds, states,
-    structure_map_tags, structures, tags, version, worldgen,
+    packets, poi, post_attack, potions, recipes, registries, saved_world, shapes, slot_ranges,
+    sounds, states, structure_map_tags, structures, tags, version, worldgen,
 };
 
 pub use generated::sounds::{
@@ -751,6 +751,103 @@ pub struct DamageEnchantment {
     /// The condition of each `minecraft:damage_immunity` entry; `None` means no
     /// `requirements`, so the immunity always applies.
     pub immunity: &'static [Option<DamageCondition>],
+}
+
+/// 一个带 `minecraft:post_attack` 效果的附魔，数据在 [`post_attack`]。
+///
+/// An enchantment with `minecraft:post_attack` effects. The table is [`post_attack`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostAttackEnchantment {
+    /// 附魔注册表 ID。
+    ///
+    /// Enchantment registry id.
+    pub enchantment: i32,
+    /// `slots` 的 `EquipmentSlotGroup` ID，编号同 [`DamageEnchantment::slots`]。
+    ///
+    /// The `EquipmentSlotGroup` ids of `slots`, numbered as in [`DamageEnchantment::slots`].
+    pub slots: &'static [i32],
+    /// `minecraft:post_attack`，按官方 `getEffects` 的顺序。
+    ///
+    /// `minecraft:post_attack`, in official `getEffects` order.
+    pub effects: &'static [PostAttackEffect],
+}
+
+/// `TargetedConditionalEffect<EnchantmentEntityEffect>`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostAttackEffect {
+    /// 附魔要在谁身上（`enchanted`）：只有和 `doPostAttack` 传进来的那一方相同时才跑。
+    ///
+    /// Who carries the enchantment (`enchanted`): runs only when it equals the side
+    /// `doPostAttack` was called for.
+    pub enchanted: EnchantmentTarget,
+    /// 效果落到谁身上（`affected`）。
+    ///
+    /// Who the effect lands on (`affected`).
+    pub affected: EnchantmentTarget,
+    pub effect: EntityEffect,
+    /// `None` 表示没有 `requirements`，效果总是生效。
+    ///
+    /// `None` means the effect has no `requirements` and always runs.
+    pub requirement: Option<PostAttackCondition>,
+}
+
+/// `EnchantmentTarget`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnchantmentTarget {
+    Attacker,
+    DamagingEntity,
+    Victim,
+}
+
+/// `EnchantmentEntityEffect`。被打者一侧的效果生成器只放行能逐条解释的几种；攻击者一侧的
+/// 效果由各自的专门实现处理，这里只留类型名，让测试能发现新加的效果。
+///
+/// `EnchantmentEntityEffect`. On the victim side the generator only lets through the shapes that
+/// are interpreted entry by entry; attacker-side effects have dedicated implementations and keep
+/// only their type names here, so tests notice new ones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EntityEffect {
+    /// `AllOf.EntityEffects`：按顺序逐个套用。
+    ///
+    /// `AllOf.EntityEffects`: apply each effect in order.
+    AllOf(&'static [EntityEffect]),
+    /// `DamageEntity`：`Mth.randomBetween(entity.getRandom(), min, max)` 的伤害，伤害来源是
+    /// 附魔物品的持有者。
+    ///
+    /// `DamageEntity`: `Mth.randomBetween(entity.getRandom(), min, max)` damage whose source
+    /// is the enchanted item's owner.
+    DamageEntity {
+        damage_type: &'static str,
+        min_damage: LevelBasedValue,
+        max_damage: LevelBasedValue,
+    },
+    /// `ChangeItemDamage`：附魔物品 `hurtAndBreak((int) amount)`。
+    ///
+    /// `ChangeItemDamage`: `hurtAndBreak((int) amount)` on the enchanted item.
+    ChangeItemDamage { amount: LevelBasedValue },
+    /// 攻击者一侧、由专门实现处理的效果：只留官方类型名。
+    ///
+    /// An attacker-side effect handled by a dedicated implementation: only the type name.
+    Dedicated(&'static str),
+}
+
+/// `post_attack` 的条件。被打者一侧只放行 `random_chance` 配 `enchantment_level`；攻击者一侧的
+/// 条件由专门实现处理。
+///
+/// The conditions of `post_attack`. On the victim side only `random_chance` with
+/// `enchantment_level` gets through; attacker-side conditions belong to dedicated implementations.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PostAttackCondition {
+    /// `LootItemRandomChanceCondition`：`random.nextFloat() < chance`，`chance` 是
+    /// `EnchantmentLevelProvider` 按附魔等级算的值。
+    ///
+    /// `LootItemRandomChanceCondition`: `random.nextFloat() < chance`, with `chance` an
+    /// `EnchantmentLevelProvider` value for the enchantment level.
+    RandomChance(LevelBasedValue),
+    /// 攻击者一侧、由专门实现处理的条件。
+    ///
+    /// An attacker-side condition handled by a dedicated implementation.
+    Dedicated,
 }
 
 /// `ConditionalEffect<EnchantmentValueEffect>`，条件是伤害来源谓词。

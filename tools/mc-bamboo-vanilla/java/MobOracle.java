@@ -325,7 +325,7 @@ public final class MobOracle {
                     "arrow_no_gravity", "arrow_despawn", "arrow_flame_hit", "arrow_flame_rejected",
                     "arrow_piercing_hit", "arrow_piercing_rejected",
                     "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
-                    "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield",
+                    "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield", "skeleton_bow_thorns",
                     "arrow_memory_hit", "arrow_memory_miss", "arrow_memory_blocked",
                     "skeleton_reequip_bow", "skeleton_reequip_head", "skeleton_reequip_durability",
                     "skeleton_offhand_tipped", "skeleton_offhand_spectral", "skeleton_offhand_stick",
@@ -1471,14 +1471,31 @@ public final class MobOracle {
         int helmetDamage;
         /**
          * 盔甲场景：0 号玩家身上的盔甲，每件 {槽（0 脚、1 腿、2 胸、3 头）, 物品 ID, 耐久损耗,
-         * 耐久附魔等级, 保护附魔等级}。见 {@link ArmorScenes}。
+         * 耐久附魔等级, 保护附魔等级, 荆棘附魔等级}。见 {@link ArmorScenes}。
          */
         final List<int[]> playerArmor = new ArrayList<>();
+        /**
+         * 多生物场景：给生物穿的盔甲，每件 {生物下标, 槽（0 脚、1 腿、2 胸、3 头）, 物品 ID,
+         * 荆棘附魔等级}，相当于用命令给装备。见 {@link ThornsScenes}。
+         *
+         * Multi-mob scenes: armour put on mobs, each {mob index, slot (0 feet, 1 legs,
+         * 2 chest, 3 head), item id, Thorns level}, like equipment given by a command.
+         */
+        final List<int[]> mobArmor = new ArrayList<>();
+        /**
+         * 多生物场景：逐刻比受伤音、死亡音和荆棘音（非玩家声源，见 `FakeLevel.hurtSoundFilter`）。
+         *
+         * Multi-mob scenes: compare hurt, death and thorns sounds per tick (non-player sources,
+         * see `FakeLevel.hurtSoundFilter`).
+         */
+        boolean hurtSounds;
         /** 盔甲场景：开局在这一格放一个下落的铁砧（`setHurtsEntities(2.0F, 40)`），null 是没有。 */
         int[] anvilBlock;
         long anvilSeed;
         /** 攻击场景：目标牛（0 号）胸口穿的盔甲，0 是空（破甲对拍用）。 */
         int targetChest;
+        /** 攻击场景：目标牛那件胸甲上的荆棘附魔等级，0 是没有。 */
+        int targetChestThorns;
         /** 苦力怕场景：第 0 位带电，第 1 位已点燃。 */
         int creeperFlags;
         /** 末影人场景：初始搬着的方块，`null` 表示空手。 */
@@ -1971,6 +1988,12 @@ public final class MobOracle {
             return this;
         }
 
+        /** 攻击场景：目标牛那件胸甲带荆棘附魔。 */
+        Scene targetChestThorns(int level) {
+            targetChestThorns = level;
+            return this;
+        }
+
         /** 长矛蓄力场景：在第 `start` 刻开始蓄力，前向速度 `speed`（方块 / tick）。 */
         Scene kinetic(int start, double speed) {
             kineticStart = start;
@@ -2373,7 +2396,7 @@ public final class MobOracle {
             Scenes.ground(gold, 16);
             gold.mob(93, 0.5, 64.0, 0.5, 0.0F, 4111L, 0);
             gold.player(3.5, 64.0, 0.5, Items.AIR);
-            gold.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            gold.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0, 0});
             scenes.add(gold);
             // 没穿金甲的玩家：拿金剑的猪灵追上去砍。
             // A player without gold: the sword piglin chases and hits.
@@ -2402,7 +2425,7 @@ public final class MobOracle {
             Scenes.ground(drop, 16);
             drop.mob(93, 0.5, 64.0, 0.5, 0.0F, 4131L, 4);
             drop.player(-3.5, 64.0, 0.5, Items.AIR);
-            drop.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            drop.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0, 0});
             drop.goldDrop = new double[] {3.5, 64.0, 2.5, 1};
             scenes.add(drop);
             // 玩家拿金锭右键：收下一个开始看，看完把换来的东西扔给玩家。
@@ -2413,7 +2436,7 @@ public final class MobOracle {
             Scenes.ground(give, 16);
             give.mob(93, 0.5, 64.0, 0.5, 0.0F, 4141L, 0);
             give.player(2.5, 64.0, 0.5, Items.AIR);
-            give.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            give.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0, 0});
             give.interactions.add(new int[] {5, 0, 0, goldIngot, 0});
             scenes.add(give);
             // 穿金甲的玩家开箱子：附近闲逛的猪灵照样记仇来砍。
@@ -2424,7 +2447,7 @@ public final class MobOracle {
             chest.mob(93, 0.5, 64.0, 0.5, 0.0F, 4151L, 0);
             chest.mob(93, -2.5, 64.0, 3.5, 0.0F, 4153L, 0);
             chest.player(4.5, 64.0, 1.5, Items.AIR);
-            chest.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            chest.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0, 0});
             chest.piglinAnger = new int[] {50, 0, 1};
             scenes.add(chest);
             // 穿金甲的玩家打了一只：它记仇并叫上旁边的同伴。
@@ -2435,7 +2458,7 @@ public final class MobOracle {
             hurt.mob(93, 0.5, 64.0, 0.5, 0.0F, 4161L, 0);
             hurt.mob(93, -3.5, 64.0, 2.5, 0.0F, 4163L, 0);
             hurt.player(3.5, 64.0, 0.5, Items.AIR);
-            hurt.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            hurt.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0, 0});
             // 第 50 刻才打：两个传感器（活物表、猪灵专属）都各扫过两遍，`NEARBY_ADULT_PIGLINS`
             // 里才一定有同伴可叫。
             // Hit on tick 50: both sensors (living entities, piglin specific) have scanned
@@ -2449,7 +2472,7 @@ public final class MobOracle {
             Scenes.ground(brute, 16);
             brute.mob(94, 0.5, 64.0, 0.5, 0.0F, 4171L, 0);
             brute.player(5.5, 64.0, 0.5, Items.AIR);
-            brute.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            brute.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0, 0});
             scenes.add(brute);
             Scene home = new Scene("piglin_brute_home").ticks(400).difficulty(2);
             Scenes.ground(home, 16);
@@ -4193,6 +4216,22 @@ public final class MobOracle {
             Scene turtle = zombieHits("zombie_armor_turtle", 2, 23L);
             piece(turtle, 3, Items.TURTLE_HELMET, 0, 0, 0);
             scenes.add(turtle);
+            // 荆棘：护腿荆棘 II、胸甲荆棘 III。僵尸每打中一下，`doPostAttackEffects` 按
+            // `EquipmentSlot.VALUES` 的顺序给每件掷一次 `0.15 × 等级`（世界随机源），中了就用僵尸
+            // 自己的随机源取 1..5 点荆棘伤害打回去，再扣那件 2 点耐久。僵尸的血量、击退、随机源、
+            // 盔甲耐久和受伤 / 荆棘音效都逐刻比。
+            // Thorns: Thorns II leggings and a Thorns III chestplate. Every zombie hit runs
+            // `doPostAttackEffects`, rolling `0.15 × level` per piece in `EquipmentSlot.VALUES`
+            // order (level random); a hit draws 1..5 thorns damage from the zombie's own random,
+            // then spends 2 on that piece. The zombie's health, knockback and random, the armour
+            // and the hurt / thorns sounds are compared per tick.
+            Scene thorns = zombieHits("zombie_armor_thorns", 2, 23L);
+            piece(thorns, 0, Items.IRON_BOOTS, 0, 0, 0);
+            piece(thorns, 1, Items.IRON_LEGGINGS, 0, 0, 0, 2);
+            piece(thorns, 2, Items.IRON_CHESTPLATE, 0, 0, 0, 3);
+            piece(thorns, 3, Items.IRON_HELMET, 0, 0, 0);
+            thorns.hurtSounds = true;
+            scenes.add(thorns);
             // 铁砧砸头：先用乘 0.75 之前的量扣头盔，再用乘过的量扣全套（头盔再扣一次）。
             // An anvil on the head: the helmet takes the amount before the 0.75 scale, then
             // the whole set takes the scaled amount (the helmet once more).
@@ -4238,17 +4277,27 @@ public final class MobOracle {
 
         private static void piece(Scene scene, int slot, Item item, int damage, int unbreaking,
                 int protection) {
+            piece(scene, slot, item, damage, unbreaking, protection, 0);
+        }
+
+        private static void piece(Scene scene, int slot, Item item, int damage, int unbreaking,
+                int protection, int thorns) {
             scene.playerArmor.add(new int[] {
-                    slot, BuiltInRegistries.ITEM.getId(item), damage, unbreaking, protection});
+                    slot, BuiltInRegistries.ITEM.getId(item), damage, unbreaking, protection, thorns});
         }
 
         /** 给 0 号玩家穿上场景的盔甲，再照 `baseTick` 的 `detectEquipmentUpdates` 刷进属性表。 */
         static void equip(Official official, Scene scene, ServerPlayer player) throws Exception {
-            if (scene.playerArmor.isEmpty()) {
+            equip(official, scene.playerArmor, player);
+        }
+
+        /** 同上，盔甲直接给出（投射物场景没有 `Scene`）。 */
+        static void equip(Official official, List<int[]> armor, ServerPlayer player) throws Exception {
+            if (armor.isEmpty()) {
                 return;
             }
             var enchantments = official.registries.lookupOrThrow(Registries.ENCHANTMENT);
-            for (int[] piece : scene.playerArmor) {
+            for (int[] piece : armor) {
                 ItemStack stack = new ItemStack(Item.byId(piece[1]));
                 if (piece[2] != 0) stack.setDamageValue(piece[2]);
                 if (piece[3] > 0) {
@@ -4258,6 +4307,10 @@ public final class MobOracle {
                 if (piece[4] > 0) {
                     stack.enchant(enchantments.getOrThrow(
                             net.minecraft.world.item.enchantment.Enchantments.PROTECTION), piece[4]);
+                }
+                if (piece[5] > 0) {
+                    stack.enchant(enchantments.getOrThrow(
+                            net.minecraft.world.item.enchantment.Enchantments.THORNS), piece[5]);
                 }
                 player.setItemSlot(SLOTS[piece[0]], stack);
             }
@@ -4288,6 +4341,11 @@ public final class MobOracle {
                 return;
             }
             if (!first) out.append(',');
+            state(player, out);
+        }
+
+        /** 四个盔甲槽各 {物品 ID, 耐久损耗, 数量}（空槽全 0），再加护甲属性值的位。 */
+        static void state(ServerPlayer player, StringBuilder out) {
             out.append('[');
             for (net.minecraft.world.entity.EquipmentSlot slot : SLOTS) {
                 ItemStack stack = player.getItemBySlot(slot);
@@ -4320,6 +4378,55 @@ public final class MobOracle {
             }
             if (!spent || (anvil != null && !anvil.isRemoved())) {
                 throw new IllegalStateException(scene.name + " never spent armour durability");
+            }
+        }
+    }
+
+    /**
+     * 命中后附魔（荆棘）的多生物场景：生物身上的盔甲相当于用命令给的装备，荆棘打回攻击者。
+     * `Scene.hurtSounds` 让假世界逐刻记受伤音、死亡音和荆棘音。
+     *
+     * Post-attack enchantment (Thorns) scenes on the multi-mob path: mob armour is like
+     * equipment given by a command, and Thorns hits the attacker back. `Scene.hurtSounds`
+     * makes the fake level log hurt, death and thorns sounds per tick.
+     */
+    static final class ThornsScenes {
+        static void add(List<Scene> scenes) {
+            // 山羊冲撞一头穿荆棘甲的牛：`RamTarget` 打中后跑 `doPostAttackEffects`，牛身上
+            // 四件荆棘 III 各掷一次，中了就打回山羊并扣那件的耐久（耐久变化走 `set_equipment`）。
+            // A goat rams a cow in Thorns III armour: `RamTarget` runs `doPostAttackEffects`
+            // after the hit, each of the four pieces rolls, and a hit hurts the goat and spends
+            // that piece (the durability change goes out as `set_equipment`).
+            Scene goat = new Scene("goat_ram_cow_thorns").ticks(400);
+            Scenes.ground(goat, 15);
+            goat.mob(14, 0.5, 64.0, 0.5, 0.0F, 53L, 0);
+            goat.mob(0, 6.5, 64.0, 0.5, 0.0F, 59L, 0);
+            int slot = 0;
+            for (Item item : new Item[] {Items.IRON_BOOTS, Items.IRON_LEGGINGS,
+                    Items.IRON_CHESTPLATE, Items.IRON_HELMET}) {
+                goat.mobArmor.add(new int[] {1, slot++, BuiltInRegistries.ITEM.getId(item), 3});
+            }
+            goat.hurtSounds = true;
+            scenes.add(goat);
+        }
+
+        /** 给第 `index` 只生物穿上场景里的盔甲（荆棘附魔照 `enchant` 写进物品）。 */
+        static void equip(Official official, Scene scene, int index, Mob mob) {
+            for (int[] piece : scene.mobArmor) {
+                if (piece[0] != index) continue;
+                ItemStack stack = new ItemStack(Item.byId(piece[2]));
+                if (piece[3] > 0) {
+                    stack.enchant(official.registries.lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(
+                            net.minecraft.world.item.enchantment.Enchantments.THORNS), piece[3]);
+                }
+                mob.setItemSlot(ArmorScenes.SLOTS[piece[1]], stack);
+            }
+        }
+
+        /** 荆棘场景必须真的打回去过：至少记到一声 `enchant.thorns.hit`。 */
+        static void check(Scene scene, int thornsHits) {
+            if (scene.hurtSounds && thornsHits == 0) {
+                throw new IllegalStateException(scene.name + " never triggered thorns");
             }
         }
     }
@@ -6802,6 +6909,27 @@ public final class MobOracle {
                     breachScene.attackSetup(0, false, 2.0, true).attack(1, 0);
                     scenes.add(breachScene);
                 }
+                // 荆棘：目标牛穿荆棘 V 铁胸甲（相当于用命令给的装备）。玩家满充能一剑打中后
+                // `itemAttackInteraction` → `doPostAttackEffects`：世界随机源（种子 1，第一个
+                // `nextFloat` 是 0.7309）对 `0.15 × 5 = 0.75` 掷一次，刚好打中（IV 级的 0.6 就
+                // 打不中），再用玩家自己的随机源取 1..5 点荆棘伤害打回玩家，扣胸甲 2 点耐久。
+                // 逐刻比玩家血量和随机源、牛的胸甲耐久，以及受伤 / 荆棘音效包。
+                // Thorns: the target cow wears a Thorns V iron chestplate (like equipment given
+                // by a command). After a full-strength sword hit, `itemAttackInteraction` →
+                // `doPostAttackEffects` rolls the level random (seed 1, first `nextFloat`
+                // 0.7309) against `0.15 × 5 = 0.75`, which just passes (level IV's 0.6 would
+                // not); 1..5 thorns damage from the player's own random then hurts the player
+                // and the chestplate loses 2. Player health and random, the chestplate damage
+                // and the hurt / thorns sound packets are compared per tick.
+                Scene thorns = new Scene("player_attack_thorns").ticks(6)
+                        .playerPackets().packets();
+                ground(thorns, 4);
+                thorns.player(0.5, 64.0, 0.5, Items.DIAMOND_SWORD);
+                thorns.cow(2.5, 64.0, 0.5, 0.0F, 255L);
+                thorns.targetChest(ironChest).targetChestThorns(5);
+                thorns.equipment(new int[] {0, 0, 0, 0, sword}, new int[] {0, 0, 0, 0});
+                thorns.attackSetup(20, false, 0.0, true).attack(1, 0);
+                scenes.add(thorns);
                 // 长矛左键穿刺：一次打到排成一线的两头牛（射线穿过两头的包围盒）。
                 int spear = BuiltInRegistries.ITEM.getId(Items.IRON_SPEAR);
                 Scene stab = new Scene("player_attack_spear_stab").ticks(6)
@@ -7367,6 +7495,7 @@ public final class MobOracle {
             SpellScenes.add(scenes);
             ShieldScenes.add(scenes);
             ArmorScenes.add(scenes);
+            ThornsScenes.add(scenes);
             Scene witch = new Scene("witch_drink_fire").ticks(140).difficulty(2).fire(200);
             ground(witch, 16);
             witch.mob(51, 0.5, 64.0, 0.5, 0.0F, 503L, 0);
@@ -7958,8 +8087,16 @@ public final class MobOracle {
             cow.setYBodyRot(scene.yaws.get(i)[0]);
             if (scene.targetChest != 0 && i == 0) {
                 // 破甲对拍：目标牛穿一件胸甲，`detectEquipmentUpdates` 刷进盔甲属性。
-                cow.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST,
-                        new ItemStack(Item.byId(scene.targetChest)));
+                ItemStack chest = new ItemStack(Item.byId(scene.targetChest));
+                if (scene.targetChestThorns > 0) {
+                    // 荆棘对拍：胸甲带荆棘，玩家打中后 `doPostAttackEffects` 打回玩家。
+                    // Thorns oracle: the chestplate carries Thorns, which hits the player back
+                    // through `doPostAttackEffects`.
+                    chest.enchant(official.registries.lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(
+                            net.minecraft.world.item.enchantment.Enchantments.THORNS),
+                            scene.targetChestThorns);
+                }
+                cow.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, chest);
                 java.lang.reflect.Method detect = LivingEntity.class.getDeclaredMethod("detectEquipmentUpdates");
                 detect.setAccessible(true);
                 detect.invoke(cow);
@@ -8057,6 +8194,7 @@ public final class MobOracle {
                     ? 8 : animalKind(scene.name));
             line.append(",\"owner\":").append(scene.tamedWolves.getOrDefault(i, -1));
             line.append(",\"chest\":").append(i == 0 ? scene.targetChest : 0);
+            line.append(",\"chestThorns\":").append(i == 0 ? scene.targetChestThorns : 0);
             line.append(",\"wool\":").append(cows.get(i) instanceof Sheep sheep
                     ? (sheep.getColor().getId() | (sheep.isSheared() ? 16 : 0))
                     : scene.name.startsWith("mooshroom_") ? scene.wool : 0);
@@ -8455,6 +8593,12 @@ public final class MobOracle {
         }
         line.append("],\"interactions\":");
         appendSpawns(line, interactions);
+        if (scene.targetChestThorns > 0 && cows.get(0).getItemBySlot(
+                net.minecraft.world.entity.EquipmentSlot.CHEST).getDamageValue() == 0) {
+            // 荆棘场景必须真的打回去过：胸甲扣了耐久。
+            // The thorns scene must really hit back: the chestplate lost durability.
+            throw new IllegalStateException(scene.name + " never triggered thorns");
+        }
         line.append(",\"difficulty\":").append(scene.difficulty);
         line.append(",\"playerHealth\":").append(Float.floatToRawIntBits(scene.playerHealth));
         line.append(",\"playerAbsorption\":").append(Float.floatToRawIntBits(scene.playerAbsorption));
@@ -13287,6 +13431,18 @@ public final class MobOracle {
         // A skeleton shoots a player holding up a shield: blocked arrows bounce back
         // (`REVERSE`) and wear the shield.
         boolean shieldTarget = name.equals("skeleton_bow_shield");
+        // 骷髅射穿荆棘甲的玩家：箭打中后 `doPostAttackEffects`（受害者一侧）让荆棘打回箭的
+        // 主人（骷髅），再扣那件盔甲的耐久。逐刻比玩家盔甲、骷髅的血量 / 击退 / 随机源和
+        // 受伤 / 荆棘音效。
+        // A skeleton shoots a player in Thorns armour: after the arrow hits,
+        // `doPostAttackEffects` (victim side) lets Thorns hit the arrow's owner (the skeleton)
+        // and spends the piece. Player armour, the skeleton's health / knockback / random and
+        // the hurt / thorns sounds are compared per tick.
+        boolean thornsTarget = name.equals("skeleton_bow_thorns");
+        List<int[]> thornsArmor = thornsTarget
+                ? List.of(new int[] {1, BuiltInRegistries.ITEM.getId(Items.IRON_LEGGINGS), 0, 0, 0, 3},
+                        new int[] {2, BuiltInRegistries.ITEM.getId(Items.IRON_CHESTPLATE), 0, 0, 0, 3})
+                : List.of();
         boolean wall = name.equals("arrow_hits_wall");
         boolean overlap = name.equals("arrow_block_overlaps_flight");
         boolean noGravity = name.equals("arrow_no_gravity");
@@ -13402,6 +13558,10 @@ public final class MobOracle {
                 world.injectedCanSeeSkyExcept = new BlockPos(6, 64, 0);
             }
         }
+        if (thornsTarget) {
+            world.soundLog = new ArrayList<>();
+            world.hurtSoundFilter = true;
+        }
         if (drowned) {
             // 只比 `item.trident.*` 世界音效；`entity.drowned.shoot` 是实体事件音（Bamboo 侧
             // 走 MobEvent::Sound 实体包，不在 world `sounds` 里），跳过以免两侧通道不一致。
@@ -13443,6 +13603,7 @@ public final class MobOracle {
             player.setTicksFrozen(80);
         }
         player.getAbilities().invulnerable = rejected || passive;
+        ArmorScenes.equip(official, thornsArmor, player);
         if (ownerDead) {
             // `LivingEntity.isAlive()` = !isRemoved && health > 0；血量归零即视为死亡。
             // `LivingEntity.isAlive()`: !isRemoved && health > 0; zero health is dead.
@@ -13660,6 +13821,7 @@ public final class MobOracle {
         int extinguishes = 0;
         int totalTridentDrops = 0;
         int totalChannelingBolts = 0;
+        int thornsHits = 0;
         Bytes arrowEvents = new Bytes(official.registries);
         int[] puffs = {0};
         if (fade) {
@@ -13921,6 +14083,18 @@ public final class MobOracle {
                             .append(']');
                 }
             }
+            if (thornsTarget) {
+                frames.append(",\"playerArmor\":");
+                ArmorScenes.state(player, frames);
+                frames.append(",\"sounds\":").append(world.soundLog.stream()
+                        .map(Arrays::toString).collect(java.util.stream.Collectors.joining(",", "[", "]")));
+                for (long[] sound : world.soundLog) {
+                    if (sound[0] == BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.THORNS_HIT)) {
+                        thornsHits++;
+                    }
+                }
+                world.soundLog.clear();
+            }
             if (shieldTarget) {
                 // 举盾的玩家：和 `ShieldScenes.state` 同一份状态（这里没有生物列）。
                 // The shield-raising player: the same state as `ShieldScenes.state` (no mob rows).
@@ -14015,7 +14189,12 @@ public final class MobOracle {
                     + " player_fire=" + player.getRemainingFireTicks()
                     + " arrow_fire=" + arrows.getFirst().getRemainingFireTicks());
         }
+        if (thornsTarget && (thornsHits == 0 || shooter.getHealth() == shooter.getMaxHealth())) {
+            throw new IllegalStateException("thorns scenario never hit the skeleton back: " + name);
+        }
         out.write("{\"type\":\"projectile\",\"name\":" + jsonString(name) + ",\"difficulty\":" + difficulty.getId()
+                + ",\"playerArmor\":" + thornsArmor.stream().map(Arrays::toString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]")).replace(" ", "")
                 + ",\"wall\":" + wall + ",\"skeleton\":" + skeleton + ",\"firstId\":" + FIRST_ID
                 + ",\"playerId\":" + playerId + ",\"playerX\":" + playerX + ",\"blocks\":" + blocks
                 + ",\"shots\":" + arrows.size() + ",\"embeds\":" + embeds + ",\"frames\":" + frames + "]"
@@ -27540,6 +27719,16 @@ public final class MobOracle {
         boolean ravagerStunned = false;
         boolean ravagerKnockedBack = false;
         StringBuilder mobEvents = new StringBuilder("[[");
+        // 荆棘场景：逐刻的受伤音、死亡音和荆棘音（`hurtSoundFilter`），第 0 刻是空表。
+        // Thorns scenes: per-tick hurt, death and thorns sounds (`hurtSoundFilter`); tick 0
+        // is empty.
+        StringBuilder hurtSoundsJson = new StringBuilder("[[");
+        int thornsHits = 0;
+        int thornsSound = BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.THORNS_HIT);
+        if (scene.hurtSounds) {
+            level.soundLog = new ArrayList<>();
+            level.hurtSoundFilter = true;
+        }
         java.util.List<int[]> worldEvents = new java.util.ArrayList<>();
         level.zombieLevelEvents = worldEvents::add;
         level.shapeUpdates = true;
@@ -27789,6 +27978,7 @@ public final class MobOracle {
             PillagerScenes.setup(scene, i, mob);
             SpellScenes.setup(scene, i, mob);
             ShieldScenes.setupMob(scene, i, mob);
+            ThornsScenes.equip(official, scene, i, mob);
             if (mob instanceof net.minecraft.world.entity.monster.skeleton.WitherSkeleton witherSkeleton) {
                 // `WitherSkeleton.finalizeSpawn` 给的石剑和攻击力 4（两边都不跑 `finalizeSpawn`）。
                 // The stone sword and attack 4 of `WitherSkeleton.finalizeSpawn` (neither side
@@ -28411,6 +28601,16 @@ public final class MobOracle {
                 petChat.add("[" + String.join(",", receivers) + "]");
             }
             appendMobEvents(mobEvents, mobSink.takeRaw());
+            if (scene.hurtSounds) {
+                hurtSoundsJson.append("],[");
+                for (int i = 0; i < level.soundLog.size(); i++) {
+                    long[] sound = level.soundLog.get(i);
+                    if (sound[0] == thornsSound) thornsHits++;
+                    if (i > 0) hurtSoundsJson.append(',');
+                    hurtSoundsJson.append(Arrays.toString(sound).replace(" ", ""));
+                }
+                level.soundLog.clear();
+            }
             takesJson.append("],[");
             for (int i = 0; i < takeList.size(); i++) {
                 int[] take = takeList.get(i);
@@ -28518,6 +28718,7 @@ public final class MobOracle {
             }
         }
         SpellScenes.check(scene, mobs, players, spellFangsCount, spellArrowsCount, spellVexCharged);
+        ThornsScenes.check(scene, thornsHits);
         if (shieldScene) {
             ShieldScenes.check(scene, mobs, players.get(0), shieldDisabled, ravagerStunned, ravagerKnockedBack);
         }
@@ -28633,6 +28834,13 @@ public final class MobOracle {
             line.append(",\"cubeSplits\":").append(splits).append(']');
         }
         line.append(",\"mobEventPackets\":").append(mobEvents).append("]]");
+        if (scene.hurtSounds) {
+            line.append(",\"hurtSounds\":").append(hurtSoundsJson).append("]]");
+        }
+        if (!scene.mobArmor.isEmpty()) {
+            line.append(",\"mobArmor\":").append(scene.mobArmor.stream().map(Arrays::toString)
+                    .collect(java.util.stream.Collectors.joining(",", "[", "]")).replace(" ", ""));
+        }
         line.append(",\"takes\":").append(takesJson).append("]]");
         line.append(",\"sleepResult\":").append(jsonString(sleepResult));
         line.append(",\"levelEvents\":").append(levelEventsJson).append("]]");
@@ -28688,7 +28896,7 @@ public final class MobOracle {
                 int[] piece = scene.playerArmor.get(i);
                 line.append('[').append(piece[0]).append(',').append(piece[1]).append(',')
                         .append(piece[2]).append(',').append(piece[3]).append(',')
-                        .append(piece[4]).append(']');
+                        .append(piece[4]).append(',').append(piece[5]).append(']');
             }
             line.append("],\"zombiePlayerArmor\":[").append(armorSteps).append(']');
         }
@@ -31206,6 +31414,12 @@ public final class MobOracle {
             out.append(",\"fire\":").append(cow.getRemainingFireTicks());
             out.append(",\"air\":").append(cow.getAirSupply());
             out.append(",\"seed\":").append(randomSeed(cow));
+            ItemStack chest = cow.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST);
+            if (!chest.isEmpty()) {
+                // 穿胸甲的牛（破甲 / 荆棘对拍）：胸甲的耐久损耗。
+                // A cow in a chestplate (breach / thorns oracle): the chestplate's damage.
+                out.append(",\"cd\":").append(chest.getDamageValue());
+            }
             out.append(",\"age\":").append(cow.getAge());
             out.append(",\"love\":").append(cow.getInLoveTime());
             out.append(",\"lh\":").append(cow.isLeftHanded());
@@ -32936,6 +33150,15 @@ public final class MobOracle {
         /// Channeling scenes: log only `item.trident.*` level sounds, skipping the
         /// victim's voice (an entity event packet on the Bamboo side).
         boolean tridentSoundFilter;
+        /**
+         * 荆棘场景：`soundLog` 只记非玩家声源的受伤音、死亡音和 `enchant.thorns.hit`，也就是
+         * 命中后附魔改变得了的那几声；脚步、叫声这些和荆棘无关的声音不进逐刻比较。
+         *
+         * Thorns scenes: `soundLog` keeps only non-player hurt, death and `enchant.thorns.hit`
+         * sounds, the ones a post-attack enchantment can change; steps and ambient calls stay
+         * out of the per-tick compare.
+         */
+        boolean hurtSoundFilter;
         DifficultyInstance spawnDifficulty;
         NaturalScene naturalScene;
         boolean worldGenRegion;
@@ -34321,7 +34544,10 @@ public final class MobOracle {
                 String path = sound.value().location().getPath();
                 boolean trident = path.startsWith("item.trident.")
                         || path.startsWith("entity.player.attack.");
-                if (!tridentSoundFilter || trident) {
+                boolean hurt = source != net.minecraft.sounds.SoundSource.PLAYERS
+                        && (path.equals("enchant.thorns.hit") || path.endsWith(".hurt")
+                                || path.endsWith(".death"));
+                if ((!tridentSoundFilter || trident) && (!hurtSoundFilter || hurt)) {
                     soundLog.add(new long[] {
                             net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(sound.value()),
                             source.ordinal(),

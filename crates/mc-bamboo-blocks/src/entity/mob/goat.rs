@@ -1302,6 +1302,32 @@ fn ram_entity(direction: Vec3, cx: &mut Cx, target: &LivingView) {
     let speed_factor = mth::clamp_f32(cx.mob.speed * 1.65, 0.2, 3.0) + boost;
     let force = if cx.mob.is_baby() { 1.0 } else { 2.5 };
     let strength = f64::from(1.0_f32 * speed_factor) * force;
+    // `RamTarget.tick`：`hurtServer` 返回真就接着 `doPostAttackEffects`（被撞者的荆棘），
+    // 然后不管打没打中都击退。精确驱动当场打、当场跑；并行驱动把伤害缓冲成命令，命中后效果
+    // 在落地阶段（生物）或游戏层的效果阶段（玩家）补跑。
+    // `RamTarget.tick`: when `hurtServer` returns true, `doPostAttackEffects` follows (the
+    // rammed entity's Thorns), then the knockback whether or not it landed. The precise driver
+    // hurts and runs it at once; the parallel driver buffers the damage as a command and the
+    // post-attack effects run at commit (mobs) or in the game's effect phase (players).
+    source.post_attack = super::PostAttack::OnHurt;
+    let landed_now = if target.player {
+        let attacker = {
+            let mut whole = cx.me.clone();
+            whole.kind = crate::entity::EntityKind::Mob(Box::new(cx.mob.clone()));
+            whole.split().public
+        };
+        let victim = crate::entity::post_attack::Victim::Player(target.uid);
+        cx.ctx
+            .hurt_player(target.uid, source, damage, cx.me, &attacker)
+            .then_some(victim)
+    } else {
+        let victim = crate::entity::post_attack::Victim::Mob(target.uid);
+        (cx.ctx.hurt_mob_now(target.uid, source, damage, None, cx.me) == Some(true))
+            .then_some(victim)
+    };
+    if let Some(victim) = landed_now {
+        crate::entity::post_attack::after_held_hit(cx.me, cx.mob, cx.ctx, victim, &source);
+    }
     cx.ctx.emit(
         Command::RamHit {
             target: target.uid,
@@ -1316,10 +1342,11 @@ fn ram_entity(direction: Vec3, cx: &mut Cx, target: &LivingView) {
     );
 }
 
-/// 落地 [`Command::RamHit`]：先 `hurtServer`，再不管打没打中都 `knockback`。
+/// 落地 [`Command::RamHit`] 的击退：伤害已经在 [`ram_entity`] 里打过，这里不管打没打中都
+/// `knockback`（玩家先单独问一次盾牌）。
 ///
-/// Applies [`Command::RamHit`]: `hurtServer` first, then `knockback` whether or not the
-/// hit landed.
+/// Applies [`Command::RamHit`]'s knockback: the damage was dealt in [`ram_entity`]; this
+/// knocks back whether or not it landed (asking a player's shield separately first).
 pub(crate) fn apply_ram_hit(
     me: &Entity,
     world: &mut crate::world::World,
@@ -1329,8 +1356,8 @@ pub(crate) fn apply_ram_hit(
     amount: f32,
     (strength, dx, dz): (f64, f64, f64),
 ) {
+    let _ = me;
     if player {
-        living::apply_hurt_player(world, me, target, source, amount);
         // `RamTarget.tick`：伤害之外再拿 `mobAttack(goat)` 单独问一次
         // `applyItemBlocking(level, source, attackDamage)`，挡下了击退力道乘 0.5。
         // `RamTarget.tick`: besides the damage, ask `applyItemBlocking` once more with
@@ -1350,7 +1377,6 @@ pub(crate) fn apply_ram_hit(
         world.knock_back_player(target, strength, (dx, dz));
         return;
     }
-    let _ = world.hurt_mob(target, source, amount);
     world.with_entity_mut(target, &mut |entity| {
         entity.with_mob(|me, mob| {
             // `LivingEntity.knockback` 只在扣掉击退抗性后还有力道时置 `needsSync`。

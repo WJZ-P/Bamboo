@@ -334,6 +334,13 @@ fn apply_effect_with(
     }
 }
 
+/// `LevelBasedValue.calculate`，给附魔效果的解释器用。
+///
+/// `LevelBasedValue.calculate`, for the enchantment effect interpreters.
+pub(crate) fn level_value(value: LevelBasedValue, level: i32) -> f32 {
+    calculate(value, level)
+}
+
 /// `LevelBasedValue.calculate`。
 fn calculate(value: LevelBasedValue, level: i32) -> f32 {
     match value {
@@ -591,11 +598,47 @@ pub fn hurt_equipment_on_damage(
     infinite_materials: bool,
 ) -> Option<EquipmentDamage> {
     let patch = damageable_equipment(stack, kind)?;
-    let spent = durability_change(stack.item, &patch, damage, random, infinite_materials);
+    spend(stack, &patch, damage, random, infinite_materials)
+}
+
+/// `ItemStack.hurtAndBreak(amount, level, player, onBreak)` 本身，不带 `doHurtEquipment` 的
+/// 装备条件：附魔效果 `change_item_damage` 用它。玩家拿着时创造模式在附魔取数之前返回，
+/// 耐久附魔从 `random`（`level.random`）取数；不能损耗的物品不扣。没扣时返回 `None`。
+///
+/// `ItemStack.hurtAndBreak(amount, level, player, onBreak)` itself, without
+/// `doHurtEquipment`'s equipment checks: the `change_item_damage` enchantment effect uses it.
+/// Held by a player, creative returns before the enchantment draws; durability enchantments
+/// draw from `random` (`level.random`); undamageable items take nothing. Returns `None` when
+/// nothing was spent.
+pub fn hurt_and_break_tracked(
+    stack: &mut ItemStack,
+    amount: i32,
+    random: &LegacyRandom,
+    infinite_materials: bool,
+) -> Option<EquipmentDamage> {
+    if stack.is_empty() {
+        return None;
+    }
+    let patch = ComponentPatch::from_opaque(stack).ok()?;
+    spend(stack, &patch, amount, random, infinite_materials)
+}
+
+/// `hurtAndBreak` 的扣减和写回：`processDurabilityChange`，变了就 `applyDamage`。
+///
+/// The spend-and-write of `hurtAndBreak`: `processDurabilityChange`, then `applyDamage` when
+/// the value changed.
+fn spend(
+    stack: &mut ItemStack,
+    patch: &ComponentPatch,
+    amount: i32,
+    random: &LegacyRandom,
+    infinite_materials: bool,
+) -> Option<EquipmentDamage> {
+    let spent = durability_change(stack.item, patch, amount, random, infinite_materials);
     if spent == 0 {
         return None;
     }
-    let before = damage_value(stack.item, &patch);
+    let before = damage_value(stack.item, patch);
     let broke = write_damage(stack, before.wrapping_add(spent));
     let after = damage_of(stack).unwrap_or(before);
     if broke {

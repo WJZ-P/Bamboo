@@ -11,8 +11,9 @@ use crate::extract::{
     BedRuleFact, BiomeClimateFact, Block, BlockField, BlockPredicate, CompostLayers,
     DamageConditionJson, DimensionFact, ExtractedIngredient, ExtractedPotionIngredient,
     ExtractedRecipe, ExtractedRecipeKind, ExtractedShape, ExtractedStack, FieldValue, GameRuleFact,
-    HeightmapType, Item, LevelValueJson, LootConditionJson, Property, PropertyKind, SlotRangeFact,
-    StateProvider, TagGroup, TypedLevelJson, ValueEffectJson, VersionData,
+    HeightmapType, Item, LevelValueJson, LootConditionJson, PostAttackEffectJson, Property,
+    PropertyKind, SlotRangeFact, StateProvider, TagGroup, TypedLevelJson, ValueEffectJson,
+    VersionData,
 };
 
 const HEADER: &str = "// 这个文件由 mc-bamboo-vanilla 生成，不要手动修改。\n\n";
@@ -49,6 +50,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     let transformers = block_transformers_file(data)?;
     let item_damage = item_damage_file(data)?;
     let damage_enchantments = damage_enchantments_file(data)?;
+    let post_attack = post_attack_file(data)?;
     let recipes = recipes_file(data)?;
     let heightmaps = heightmaps_file(data)?;
     let slot_ranges = slot_ranges_file(&data.slot_ranges);
@@ -74,6 +76,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     write_file(output_dir, "block_transformers.rs", &transformers)?;
     write_file(output_dir, "item_damage.rs", &item_damage)?;
     write_file(output_dir, "damage_enchantments.rs", &damage_enchantments)?;
+    write_file(output_dir, "post_attack.rs", &post_attack)?;
     write_file(output_dir, "items.rs", &items)?;
     write_file(output_dir, "jukebox_songs.rs", &jukebox_songs_file(data))?;
     write_file(output_dir, "potions.rs", &potions_file(data))?;
@@ -1454,6 +1457,7 @@ pub mod mob_spawns;
 pub mod pack_files;
 pub mod packets;
 pub mod poi;
+pub mod post_attack;
 pub mod potions;
 pub mod recipes;
 pub mod registries;
@@ -2921,6 +2925,183 @@ fn damage_enchantments_file(data: &VersionData) -> Result<String, String> {
             .to_owned();
     header.push_str(&out);
     Ok(header)
+}
+
+/// `EnchantmentHelper.doPostAttackEffects` 用的 `minecraft:post_attack` 效果，连同附魔的 `slots`。
+///
+/// 被打者一侧（`enchanted == victim`）的效果由运行时逐条解释，所以只放行 `all_of`、
+/// `damage_entity`、`change_item_damage`，条件只放行 `random_chance` 配 `enchantment_level`，
+/// `affected` 只放行 `attacker`；别的形状让生成器停下来。攻击者一侧的效果各有专门实现，
+/// 这里只记类型名。
+///
+/// The `minecraft:post_attack` effects read by `EnchantmentHelper.doPostAttackEffects`, with
+/// each enchantment's `slots`. Victim-side effects (`enchanted == victim`) are interpreted entry
+/// by entry at runtime, so only `all_of`, `damage_entity` and `change_item_damage` get through,
+/// with `random_chance` over `enchantment_level` as the only condition and `attacker` as the
+/// only `affected`; any other shape stops the generator. Attacker-side effects have dedicated
+/// implementations and only keep their type names.
+fn post_attack_file(data: &VersionData) -> Result<String, String> {
+    let enchantments = registry_entries(data, ENCHANTMENT_REGISTRY)
+        .ok_or_else(|| format!("没有注册表 {ENCHANTMENT_REGISTRY}"))?;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "/// 带 `minecraft:post_attack` 效果的附魔。顺序是附魔名字的字典序，查找按注册表 ID。"
+    );
+    let _ = writeln!(out, "pub static POST_ATTACK: &[PostAttackEnchantment] = &[");
+    for enchantment in &data.post_attack_enchantments {
+        let id = registry_id(enchantments, &enchantment.name)?;
+        let slots = enchantment
+            .slots
+            .iter()
+            .map(String::as_str)
+            .map(equipment_slot_group_id)
+            .collect::<Result<Vec<_>, _>>()?;
+        let _ = writeln!(out, "    PostAttackEnchantment {{");
+        let _ = writeln!(out, "        enchantment: {id},");
+        let _ = writeln!(out, "        slots: &{slots:?},");
+        let _ = writeln!(out, "        effects: &[");
+        for effect in &enchantment.effects {
+            let entry = post_attack_effect(effect)
+                .map_err(|error| format!("{} 的 post_attack：{error}", enchantment.name))?;
+            let _ = writeln!(out, "{entry}");
+        }
+        let _ = writeln!(out, "        ],");
+        let _ = writeln!(out, "    }},");
+    }
+    let _ = writeln!(out, "];");
+    let mut header = "use crate::{\n    EnchantmentTarget, EntityEffect, LevelBasedValue, PostAttackCondition, PostAttackEffect,\n    PostAttackEnchantment,\n};\n\n".to_owned();
+    header.push_str(&out);
+    Ok(header)
+}
+
+/// 一条 `TargetedConditionalEffect<EnchantmentEntityEffect>`。
+///
+/// One `TargetedConditionalEffect<EnchantmentEntityEffect>`.
+fn post_attack_effect(effect: &PostAttackEffectJson) -> Result<String, String> {
+    let enchanted = enchantment_target(&effect.enchanted)?;
+    let affected = enchantment_target(&effect.affected)?;
+    let victim_side = effect.enchanted == "victim";
+    if victim_side && effect.affected != "attacker" {
+        return Err(format!(
+            "被打者一侧的 affected 是 {}，运行时只解释 attacker",
+            effect.affected
+        ));
+    }
+    let body = entity_effect(&effect.effect, victim_side)?;
+    let requirement = match &effect.requirements {
+        None => "None".to_owned(),
+        Some(_) if !victim_side => "Some(PostAttackCondition::Dedicated)".to_owned(),
+        Some(condition) => format!("Some({})", post_attack_condition(condition)?),
+    };
+    Ok(format!(
+        "            PostAttackEffect {{\n                enchanted: {enchanted},\n                affected: {affected},\n                effect: {body},\n                requirement: {requirement},\n            }},"
+    ))
+}
+
+/// `EnchantmentTarget` 的序列化名。
+///
+/// An `EnchantmentTarget` serialised name.
+fn enchantment_target(name: &str) -> Result<&'static str, String> {
+    Ok(match name {
+        "attacker" => "EnchantmentTarget::Attacker",
+        "damaging_entity" => "EnchantmentTarget::DamagingEntity",
+        "victim" => "EnchantmentTarget::Victim",
+        other => return Err(format!("不认识的 EnchantmentTarget {other}")),
+    })
+}
+
+/// `EnchantmentEntityEffect`。`interpreted` 为真时（被打者一侧）只放行运行时解释得了的类型。
+///
+/// An `EnchantmentEntityEffect`. With `interpreted` (the victim side) only the types the
+/// runtime interprets get through.
+fn entity_effect(effect: &serde_json::Value, interpreted: bool) -> Result<String, String> {
+    let object = effect
+        .as_object()
+        .ok_or_else(|| format!("效果不是对象：{effect}"))?;
+    let kind = object
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("效果没有 type：{effect}"))?;
+    let expect_keys = |keys: &[&str]| -> Result<(), String> {
+        match object.keys().find(|key| !keys.contains(&key.as_str())) {
+            Some(key) => Err(format!("{kind} 多了字段 {key}")),
+            None => Ok(()),
+        }
+    };
+    let field = |name: &str| -> Result<&serde_json::Value, String> {
+        object
+            .get(name)
+            .ok_or_else(|| format!("{kind} 缺字段 {name}"))
+    };
+    Ok(match kind {
+        "minecraft:all_of" => {
+            expect_keys(&["type", "effects"])?;
+            let parts = field("effects")?
+                .as_array()
+                .ok_or_else(|| "all_of 的 effects 不是数组".to_owned())?
+                .iter()
+                .map(|part| entity_effect(part, interpreted))
+                .collect::<Result<Vec<_>, _>>()?;
+            format!("EntityEffect::AllOf(&[{}])", parts.join(", "))
+        }
+        _ if !interpreted => format!("EntityEffect::Dedicated({kind:?})"),
+        "minecraft:damage_entity" => {
+            expect_keys(&["type", "damage_type", "min_damage", "max_damage"])?;
+            let damage_type = field("damage_type")?
+                .as_str()
+                .ok_or_else(|| "damage_type 不是字符串".to_owned())?;
+            format!(
+                "EntityEffect::DamageEntity {{ damage_type: {damage_type:?}, min_damage: {}, max_damage: {} }}",
+                level_value_of(field("min_damage")?)?,
+                level_value_of(field("max_damage")?)?
+            )
+        }
+        "minecraft:change_item_damage" => {
+            expect_keys(&["type", "amount"])?;
+            format!(
+                "EntityEffect::ChangeItemDamage {{ amount: {} }}",
+                level_value_of(field("amount")?)?
+            )
+        }
+        other => return Err(format!("被打者一侧的效果 {other} 运行时不解释")),
+    })
+}
+
+/// 被打者一侧的条件：只认 `random_chance`，几率是 `enchantment_level`。
+///
+/// A victim-side condition: only `random_chance` with an `enchantment_level` chance.
+fn post_attack_condition(condition: &serde_json::Value) -> Result<String, String> {
+    let kind = condition.get("type").and_then(serde_json::Value::as_str);
+    if kind != Some("minecraft:random_chance")
+        || condition.as_object().map(serde_json::Map::len) != Some(2)
+    {
+        return Err(format!("被打者一侧的条件运行时不解释：{condition}"));
+    }
+    let chance = condition
+        .get("chance")
+        .ok_or_else(|| "random_chance 缺 chance".to_owned())?;
+    if chance.get("type").and_then(serde_json::Value::as_str) != Some("minecraft:enchantment_level")
+        || chance.as_object().map(serde_json::Map::len) != Some(2)
+    {
+        return Err(format!("random_chance 的几率运行时不解释：{chance}"));
+    }
+    let amount = chance
+        .get("amount")
+        .ok_or_else(|| "enchantment_level 缺 amount".to_owned())?;
+    Ok(format!(
+        "PostAttackCondition::RandomChance({})",
+        level_value_of(amount)?
+    ))
+}
+
+/// 原样 JSON 里的 `LevelBasedValue`。
+///
+/// A `LevelBasedValue` from raw JSON.
+fn level_value_of(value: &serde_json::Value) -> Result<String, String> {
+    let parsed: LevelValueJson = serde_json::from_value(value.clone())
+        .map_err(|error| format!("LevelBasedValue 解不开（{error}）：{value}"))?;
+    level_value(&parsed)
 }
 
 /// `EquipmentSlotGroup` 的序列化名换成 ID（`ByIdMap` 用的那个）。

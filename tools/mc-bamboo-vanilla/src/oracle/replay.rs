@@ -1451,6 +1451,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::UpdateSleepingPlayerList
             | Effect::ResolveThrownPickup { .. }
             | Effect::HurtPlayer { .. }
+            | Effect::HurtPlayerBetween { .. }
             | Effect::IgnitePlayer { .. }
             | Effect::DestroyProgress { .. }
             // 药水箭给玩家的效果不属于方块题。
@@ -1620,6 +1621,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::UpdateSleepingPlayerList
             | Effect::ResolveThrownPickup { .. }
             | Effect::HurtPlayer { .. }
+            | Effect::HurtPlayerBetween { .. }
             | Effect::IgnitePlayer { .. }
             | Effect::DestroyProgress { .. }
             | Effect::PlayerEffect { .. }

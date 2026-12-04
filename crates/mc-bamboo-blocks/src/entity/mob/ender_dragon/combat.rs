@@ -12,7 +12,8 @@ use crate::{
     entity::{
         Entity, EntityUid, KindPublic,
         ctx::{Command, EntityCtx},
-        mob::{DamageKind, DamageSource, Mob},
+        mob::{DamageKind, DamageSource, Mob, PostAttack},
+        post_attack,
     },
     state::BlockState,
 };
@@ -125,11 +126,18 @@ fn teams_allow(ctx: &dyn EntityCtx, me: &Entity, target_team: Option<u32>) -> bo
     view.teams_allow_damage(view.entity_team(&me.uuid), target_team)
 }
 
-/// 打一个活物：玩家走 `hurt_player`，生物发 [`Command::HurtMob`]。
-/// `EnchantmentHelper.doPostAttackEffects`（受害者身上 `POST_ATTACK` 的附魔，比如荆棘）
-/// Bamboo 没有通用框架，和凋灵之首一样当空操作。
-fn strike(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, victim: &Victim, amount: f32) {
-    let source = mob_attack(me, mob);
+/// 打一个活物：玩家走 `hurt_player`，生物走 `hurt_mob_now`；然后不管打没打中都跑
+/// `EnchantmentHelper.doPostAttackEffects`（官方把 `hurtServer` 的返回值丢掉了），被打者的
+/// 荆棘会反打龙。并行驱动这一刻碰不到被打者，伤害带着 [`PostAttack::Always`] 由落地的一方补跑。
+///
+/// Hit a living thing: players through `hurt_player`, mobs through `hurt_mob_now`; then
+/// run `EnchantmentHelper.doPostAttackEffects` whether or not it landed (vanilla discards the
+/// `hurtServer` result), so the victim's Thorns hits the dragon back. The parallel driver
+/// cannot reach the victim now; the damage carries [`PostAttack::Always`] and whoever lands it
+/// runs the effects.
+fn strike(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, victim: &Victim, amount: f32) {
+    let mut source = mob_attack(me, mob);
+    source.post_attack = PostAttack::Always;
     if victim.is_player {
         let attacker = {
             let mut whole = me.clone();
@@ -138,16 +146,14 @@ fn strike(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, victim: &Victim, 
         };
         ctx.hurt_player(victim.uid, source, amount, me, &attacker);
     } else {
-        ctx.emit(
-            Command::HurtMob {
-                target: victim.uid,
-                source,
-                amount,
-                on_hit: None,
-            },
-            me,
-        );
+        let _ = ctx.hurt_mob_now(victim.uid, source, amount, None, me);
     }
+    let hit = if victim.is_player {
+        post_attack::Victim::Player(victim.uid)
+    } else {
+        post_attack::Victim::Mob(victim.uid)
+    };
+    post_attack::after_held_hit(me, mob, ctx, hit, &source);
 }
 
 /// `aiStep` 里 `!wasHurtRecently()` 那一段：两翼（新位置）的 `knockBack`，头和颈
@@ -175,7 +181,7 @@ pub(super) fn wing_knockback(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entit
 
 /// `knockBack(level, entities)`：以身体的水平中心往外推，`d = max(dx² + dz², 0.1)`，
 /// `push(dx/d·4, 0.2, dz/d·4)`；不坐着、对方 2 刻内没被生物打过、队伍允许时再打 5 点。
-fn knock_back(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, victims: &[Victim]) {
+fn knock_back(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, victims: &[Victim]) {
     let body = mob.dragon.part_box(BODY);
     let center_x = (body.min_x + body.max_x) / 2.0;
     let center_z = (body.min_z + body.max_z) / 2.0;

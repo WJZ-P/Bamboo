@@ -53,6 +53,7 @@ pub mod item;
 mod orb;
 mod physics;
 pub mod piston;
+pub mod post_attack;
 pub(crate) mod resize;
 mod tnt;
 

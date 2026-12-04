@@ -2005,7 +2005,8 @@ ADVENTURE 的 fixup 分支；草方块每列都能站）。因此：
 - 未对拍：死亡掉落（粘液球）和经验球的生成、存档 NBT 和官方逐键比较、元数据包字节、
   `/summon` 和刷怪蛋、并行驱动下的逐位一致。
 - 没做：岩浆怪；水里改大小时的溅水（只保住那一次取数）；脚步声的
-  `getPrimaryStepSoundBlockPos`；`push(Entity)` 打铁傀儡；附魔的 `doPostAttackEffects`。
+  `getPrimaryStepSoundBlockPos`；`push(Entity)` 打铁傀儡。附魔的 `doPostAttackEffects`
+  已接（见「命中后附魔效果」一节）。
 ### 5.8 溺尸、女巫和喷溅药水（2026-11-21）
 
 - **溺尸**（`entity/mob/drowned.rs`）：`MobType::Drowned` 接进属性、目标、音效、刷怪和存档表；
@@ -3155,3 +3156,130 @@ impulse、造成 5 点 `minecraft:ender_pearl` 伤害，最后 `discard()`。命
 服务端不发粒子包；自动存档用每刻刷新的快照，不是存档那一刻的实时实体状态；物品冷却目前
 只被末影珍珠查询。
 
+
+## 13. 命中后附魔效果（post-attack-enchant，2026-12-04）
+
+**官方入口**。`EnchantmentHelper.doPostAttackEffects(level, victim, source)` 就是
+`doPostAttackEffectsWithItemSource(level, victim, source, source.getEntity() instanceof LivingEntity l
+? l.getWeaponItem() : null)`，而 `WithItemSourceOnBreak` 的顺序照字节码分两段：
+
+1. 被打者是 `LivingEntity` 时 `runIterationOnEquipment(victim)`，按 `EquipmentSlot.VALUES` 的顺序
+   遍历它每个槽的物品（空物品、没有附魔的跳过），对每个附魔跑 `doPostAttack(VICTIM, victim, source)`。
+2. `item != null` 时：`source.getEntity()` 是 `LivingEntity` 就
+   `runIterationOnItem(item, MAINHAND, attacker)` 跑 `ATTACKER`；否则有 `onBreak` 回调（三叉戟）就用
+   `EnchantedItemInUse(item, null, null, onBreak)` 跑 `ATTACKER`。
+
+`Enchantment.doPostAttack` 对 `POST_ATTACK` 列表里 `enchanted == target` 的每一条
+`TargetedConditionalEffect`：先 `matches(damageContext(...))`（条件先求值，所以**随机数先取**，
+`random_chance` 用的是 `level.getRandom()`，因为 `LootContext.Builder.create(Optional.empty())`），
+再按 `affected` 取实体（`ATTACKER`→`source.getEntity()`、`DAMAGING_ENTITY`→`getDirectEntity()`、
+`VICTIM`→`victim`），取不到就跳过，最后 `effect.apply(level, lvl, item, affected, affected.position())`。
+
+26.3 带 `post_attack` 的附魔只有五个：荆棘（`enchanted = victim`，`affected = attacker`）、
+节肢杀手 / 火焰附加 / 引雷 / 风爆（都是 `enchanted = attacker`）。也就是说**被打者一侧只有荆棘**：
+`random_chance 0.15 × 等级` → `all_of[damage_entity(thorns, 1..5 按等级), change_item_damage(2)]`。
+`DamageEntity.apply` 的伤害量是 `Mth.randomBetween(受影响实体.getRandom(), min, max)`
+（**攻击者自己的随机源**），伤害源的 causing 和 direct 都是穿甲的那个人；`ChangeItemDamage.apply`
+只在物品有 `MAX_DAMAGE` 和 `DAMAGE` 时 `hurtAndBreak(amount, level, owner as ServerPlayer?, onBreak)`，
+扣的是**被打者**那一件。荆棘命中后 `LivingEntity.playSecondaryHurtSound` 在受伤音 / 死亡音之后再放
+一声 `enchant.thorns.hit`（玩家 `PLAYERS`，其余 `HOSTILE`，音量音高都是 1，不看 `isSilent`）。
+顺带一条事实：26.3 的 `LivingEntity.hurtArmor` 是空方法、`Mob` 也没覆写，所以生物挨打根本不掉盔甲
+耐久，生物身上盔甲唯一会扣耐久的来源就是荆棘。
+
+**Bamboo 的实现**。被打者一侧做成一个按生成表解释的通用框架，不是写死荆棘：
+生成器导出 `mc_bamboo_data::post_attack::POST_ATTACK`（条件、`affected`、效果树都按等级带
+`LevelBasedValue`），`crates/mc-bamboo-blocks/src/entity/post_attack.rs` 里的 `run` 逐条解释
+（`RandomChance` 取 `site.level_random_float()`、`AllOf` 递归、`DamageEntity` → `damage_attacker`、
+`ChangeItemDamage` → `damage_victim_item`），攻击者一侧的火焰附加 / 节肢杀手 / 风爆 / 引雷仍走各自
+已有的专门实现。`has_attacker` 就是 `source.getEntity() != null`：为假时条件照样求值（**几率照样取数**）、
+效果一个也不落，这一点和官方一致。
+
+效果落地分两种 `Site`：攻击者正被驱动拿在手里（生物近战）时直接改它（`HeldSite`）；攻击者在实体表里
+或者是玩家时按 uid 从世界里找（`WorldSite`）。`DamageSource.post_attack` 从布尔换成三态
+`PostAttack {No, OnHurt, Always}`：绝大多数攻击是 `OnHurt`（`hurtServer` 返回真才跑），末影龙的
+`knockBack` / `hurt(List)` 和大火球的 `onHitEntity` 把 `hurtServer` 的返回值丢掉、照样跑，是 `Always`。
+
+**接上的命中路径**（按官方调用点一条条对的）：`Mob.doHurtTarget` 的公共路径（含恼鬼 `ChargeAttack`、
+守卫者、蜜蜂 `Bee.doHurtTarget`、青蛙 `ShootTongue.eatEntity`）、`IronGolem.doHurtTarget`、
+`RamTarget.tick`（山羊冲撞）、`HoglinBase.hurtAndThrowTarget`（疣猪兽 / 僵尸疣猪兽）、
+`AbstractCubeMob.dealDamage`（史莱姆碰玩家）、`EnderDragon.knockBack` 和 `hurt(List)`（Always）、
+`EvokerFangs.dealDamageTo`（要有主人）、生物长矛、`Player.itemAttackInteraction`（玩家攻击）、
+`Player.doSweepAttack`（每个横扫命中的 nearby 都跑一次）、`Player.stabAttack` 和
+`LivingEntity.stabAttack`（动能刺击）、`AbstractArrow`、`ThrownTrident`（走 `OnBreak` 分支）、
+`ShulkerBullet`、`WitherSkull`（要有主人、目标是活体）、`LlamaSpit`（主人要是活体）、
+`AbstractWindCharge`、`SmallFireball`、`LargeFireball`（Always）的 `onHitEntity`。
+
+**官方本来就不跑这一步的路径**（照字节码，Bamboo 也不跑）：环境 / 方块 / 命令 / 药水 / 爆炸 / 闪电
+这些不带攻击者的伤害根本不经过 `doPostAttackEffects`；苦力怕的 `doHurtTarget` 直接返回真（伤害全靠
+爆炸）；`SulfurCube.canDealDamage` 恒假，接触伤害 `applyContactDamage` 不跑；尖牙没主人、凋灵之首
+没主人或目标不是活体、羊驼口水的主人不是活体时整步不跑；风弹 / 潜影弹 / 小火球打到非活体不跑。
+另外 `Projectile.hurtServer` 只 `markHurt` 就返回假，所以荆棘打到无主的箭 / 火球时只消耗它的随机数、
+效果不落地。
+
+**跨岛**。荆棘只能打「攻击者」，而唯一可能不在同一个岛上的攻击者是投射物的主人。Bamboo 原本就把
+主人不在本岛的投射物当无主处理（`attacker` 是投射物自己），所以这种命中只会扣被打者的盔甲耐久、
+不会隔着岛打主人。荆棘打到玩家攻击者身上时，能当场取到这名玩家的随机源（精确驱动、玩家就在
+这个岛上）就当场取数当场打；取不到（并行驱动的算阶段、玩家不在本岛）就把整件事延后成
+`Effect::HurtPlayerBetween`，由游戏层在同一刻的效果阶段取数再打（官方是当场），同一刻内的包
+顺序因此和官方不同。
+
+**对拍**（`mob-oracle`，四个新场景，都是双端逐刻比）：
+
+- `zombie_armor_thorns`：僵尸打穿荆棘甲的玩家目标（护腿荆棘 II、胸甲荆棘 III，命令给的装备）。
+  逐刻比僵尸血量 / 击退 / 随机源、盔甲耐久（走 `set_equipment` 包）和受伤 / 荆棘音效。
+- `player_attack_thorns`：玩家拿钻石剑满蓄力打一头穿荆棘 V 铁胸甲的牛。假世界的世界随机源第一个
+  `nextFloat` 是 0.7309，所以只有 `0.15 × 5 = 0.75` 才掷得中（IV 级的 0.6 不行）；中了就用玩家自己的
+  随机源取 1..5 点荆棘伤害打回玩家、扣胸甲 2 点耐久。逐刻比玩家血量 / 随机源 / 速度 / 饥饿、
+  胸甲耐久、自己收到的包和效果包。
+- `goat_ram_cow_thorns`：山羊冲撞一头四件荆棘 III 铁甲的牛（400 刻），`RamTarget` 命中后每件各掷一次。
+- `skeleton_bow_thorns`：骷髅用弓射穿荆棘 III 护腿 + 胸甲的玩家，荆棘打回箭的主人。逐刻比玩家盔甲、
+  骷髅血量 / 击退 / 随机源和受伤 / 荆棘音效；Java 侧断言射手掉过血、至少响过一声 `enchant.thorns.hit`，
+  不然直接抛异常（避免「两边都没触发也算过」）。
+
+两处顺手修的既有缺陷（都是这四个场景暴露的）：
+
+- `player_hurt::knockback` 的竖直速度上限写成了 `f64::from(0.4_f32)`，字节码里是 `ldc2_w double 0.4d`
+  （只有强度是 `dealDefaultKnockback` 传的 float `0.4f`）。着地、没有击退抗性时官方的 y 速度正好是
+  `0.4`，Bamboo 多出 6e-9。
+- `player_attack` 命中之后无条件把 `health_sync` 重设成当前值，把「攻击里被荆棘反伤改掉的血量」
+  一起吞了，玩家阶段就不再补 `set_health`。改成只重设食物 / 饱和那两项（`HealthSync::rebase_food`），
+  血量那一项留给玩家阶段按官方 `doTick` 判断。
+
+**改坏确认**（`mob-oracle --break-self-test`，四处都只在荆棘真的触发之后的路径上，没有附魔时
+不碰那个开关）：`thorns_chance` 把几率系数折半（荆棘 V 的 0.75 变 0.375，掷不中了）、
+`thorns_damage` 把伤害区间整体 +1、`thorns_item_damage` 多扣 1 点耐久、`thorns_sound` 把
+`enchant.thorns.hit` 的音高改成 0.5。四处分别在 `player_attack_thorns`（20 条）、
+`skeleton_bow_thorns`（21 条）、`zombie_armor_thorns`（21 条）、`goat_ram_cow_thorns`（14 条）
+报不一致，自检都是 `detector works`。
+
+**热路径**。命中后附魔这一步在没有相关附魔时只多两件事：扫一遍被打者的装备槽找带附魔的物品，
+以及一次空表判断。`melee_hit_bench`（`timing/stress.rs`，一只僵尸反复近战打一头牛，每轮 20 万下，
+`cargo test -p mc-bamboo-blocks --release --lib melee_hit_bench -- --ignored --nocapture`）做了
+改前（origin/main）改后交替各 7 轮的对照。这台机器同时在跑别的工作树（load 50+），中位数两边
+一起在 1.3–2.6 µs 之间晃，所以看受干扰最小的样本（各轮 min 的最小值）：光身的牛 1330.6 → 1313.8 ns
+（−1.3%），穿四件不带附魔铁甲、僵尸拿不带附魔铁剑的 1406.8 → 1377.3 ns（−2.1%）；最好的一轮
+中位数 1337.8 → 1325.8 / 1411.1 → 1382.9。也就是说没有相关附魔时这条路没有变慢。
+
+**已知差异**（都是同一刻内的先后，结算的量和触发与否不变）：
+
+- 并行驱动里生物打生物的命中后效果在落地阶段补跑，排在额外击退之前（官方在之后）。
+- 荆棘打玩家攻击者、当场取不到玩家随机源时延后成 `Effect::HurtPlayerBetween`（见「跨岛」）。
+- 玩家攻击时武器 `hurtEnemy` 扣的耐久在 Bamboo 的 `finish_hit` 里，晚于荆棘结算（官方在命中后
+  效果之前）。武器带耐久、打穿荆棘甲的生物时，耐久判定和荆棘几率这两次世界随机数的先后和官方相反。
+- 箭打中活体时 `play_hit_sound` 排在击退和命中后效果之前（既有顺序，官方在最后）；无主箭的伤害源
+  攻击者就是箭自己，触发荆棘时箭自己随机源的两次取数（音高、荆棘伤害量）先后和官方相反。
+- 无主的大火球被荆棘打：官方 `Projectile.hurtServer` 只 `markHurt`，下一刻多发一个速度同步包；
+  Bamboo 没有建模投射物的 `hurtMarked`，不发这个包。
+
+Bamboo 本来就没实现的两条命中路径不在本节：史莱姆推铁傀儡（`AbstractCubeMob.push(IronGolem)`）
+和鹦鹉螺 `ChargeAttack` 的冲撞伤害，实现时照同样的方式接上这一步。
+
+**验证**：四个新场景都只剩所有场景共有的 12 处三角表末位差，零新增；全量
+`mob-oracle java --show 2000` 仍是 237 处，和改前基线一样，没有荆棘相关条目。`cargo fmt --all --check`
+通过，`cargo clippy --workspace --all-targets` 0 警告；`mc-bamboo-blocks`（1635）、`mc-bamboo-game`（2293，
+`BAMBOO_TEST_LOADED=1` 时 2287）、`mc-bamboo-data`（73）、`mc-bamboo-vanilla`（112）的测试 0 失败；
+`entity-oracle` 163 例 3513 步 0 不一致；探针精确、缺省两种配置都跑到 948/948（缺省配置满载时
+放置那组时序检查有已知的偶发）。`tools/check-generated.sh` 过不了，但原因不在本节：两遍全量导出里
+本节新增的 `post_attack.rs` 和其余生成文件都逐字节不变，只有 `registry_full.bin` 每遍都变。这个文件是官方
+`SynchronizeRegistriesTask` 写出的、给没确认已知包的客户端用的注册表包，生物群系 `attributes` 表的
+键序每次运行都不同（单独连跑三次官方导出，得到三个不同的文件），和本节无关，没有动它。

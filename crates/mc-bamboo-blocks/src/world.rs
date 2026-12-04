@@ -6620,6 +6620,7 @@ mod tests {
                 | Effect::StructureBlockPlaced { .. }
                 | Effect::StructureBlockSignal { .. }
                 | Effect::HurtPlayer { .. }
+                | Effect::HurtPlayerBetween { .. }
                 | Effect::UpdateSleepingPlayerList
                 | Effect::IgnitePlayer { .. }
                 | Effect::DestroyProgress { .. }

@@ -660,19 +660,46 @@ fn do_hurt_target(cx: &mut Cx, target: EntityUid) {
     source.attacker_uuid = Some(cx.me.uuid);
     source.attacker_type = Some(cx.mob.mob_type.entity_type());
     source.position = Some(cx.me.position);
+    // `hurtServer` 打中之后、`throwTarget` 之前跑 `doPostAttackEffects`（被打者的荆棘）。
+    // `doPostAttackEffects` runs after a landed `hurtServer` and before `throwTarget`.
+    source.post_attack = super::PostAttack::OnHurt;
     let knockback = cx.mob.attributes.value(attribute::ATTACK_KNOCKBACK);
-    cx.ctx.emit(
-        Command::HoglinHit(hoglin::HoglinHit {
-            target,
-            player: view.player,
-            source,
-            amount,
-            throw: !baby,
-            knockback,
-            attacker: cx.me.position,
-        }),
-        cx.me,
-    );
+    let hit = hoglin::HoglinHit {
+        target,
+        player: view.player,
+        source,
+        amount,
+        throw: !baby,
+        knockback,
+        attacker: cx.me.position,
+    };
+    // 精确驱动当场打、跑命中后效果、再顶；并行驱动整件事交给落地阶段。
+    // The precise driver hits, runs the post-attack effects and throws now; the parallel
+    // driver hands the whole thing to the commit.
+    let me: &Entity = cx.me;
+    let mut landed = None;
+    if !cx
+        .ctx
+        .with_world(&mut |world| landed = Some(land_hit(me, world, &hit)))
+    {
+        cx.ctx.emit(Command::HoglinHit(hit), cx.me);
+        return;
+    }
+    let Some(landed) = landed else {
+        return;
+    };
+    if hit.source.post_attack.runs(landed.hurt) {
+        crate::entity::post_attack::after_held_hit(
+            cx.me,
+            cx.mob,
+            cx.ctx,
+            hit_victim(&hit),
+            &hit.source,
+        );
+    }
+    if landed.throw {
+        cx.ctx.with_world(&mut |world| throw_target(world, &hit));
+    }
 }
 
 /// `HoglinAi.piglinsOutnumberHoglins`：幼年恒假；看得见的成年猪灵比成年疣猪兽（算上自己）多。
@@ -1116,43 +1143,96 @@ fn nearest_of(
     }
 }
 
-/// 落地 [`Command::HoglinHit`]：`hurtServer(mobAttack)`，打中了（或被盾挡住时的
-/// `blockedByItem`）且攻击者成年就 `throwTarget`。
+/// [`land_hit`] 的结果：`hurtServer` 打中没有，要不要接着 `throwTarget`。
 ///
-/// Lands [`Command::HoglinHit`]: `hurtServer(mobAttack)`, then `throwTarget` when an adult
-/// attacker hit (or, for a shield block, through `blockedByItem`).
-pub(crate) fn apply_hit(me: &Entity, world: &mut World, hit: hoglin::HoglinHit) {
+/// What [`land_hit`] reports: whether `hurtServer` landed and whether `throwTarget` follows.
+#[derive(Clone, Copy)]
+pub(crate) struct Landed {
+    hurt: bool,
+    throw: bool,
+}
+
+/// 落地 [`Command::HoglinHit`]（并行驱动的落地阶段，攻击者整个拿在手里）：
+/// `hurtServer(mobAttack)`，打中了跑命中后的附魔效果，再在打中（或被盾挡住时的
+/// `blockedByItem`）且攻击者成年时 `throwTarget`。
+///
+/// Lands [`Command::HoglinHit`] (the parallel driver's commit, with the attacker held whole):
+/// `hurtServer(mobAttack)`, the post-attack enchantment effects on a landed hit, then
+/// `throwTarget` when an adult attacker hit (or, for a shield block, through `blockedByItem`).
+pub(crate) fn apply_hit(me: &mut Entity, world: &mut World, hit: hoglin::HoglinHit) {
+    let landed = land_hit(me, world, &hit);
+    if hit.source.post_attack.runs(landed.hurt) {
+        let _ = me.with_mob(|me, mob| {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(world, me.id);
+            crate::entity::post_attack::after_held_hit(
+                me,
+                mob,
+                &mut ctx,
+                hit_victim(&hit),
+                &hit.source,
+            );
+        });
+    }
+    if landed.throw {
+        throw_target(world, &hit);
+    }
+}
+
+/// 命中后效果的被打者。
+///
+/// The victim the post-attack effects see.
+fn hit_victim(hit: &hoglin::HoglinHit) -> crate::entity::post_attack::Victim {
+    if hit.player {
+        crate::entity::post_attack::Victim::Player(hit.target)
+    } else {
+        crate::entity::post_attack::Victim::Mob(hit.target)
+    }
+}
+
+/// `HoglinBase.hurtAndThrowTarget` 的 `hurtServer(mobAttack)`。
+///
+/// The `hurtServer(mobAttack)` of `HoglinBase.hurtAndThrowTarget`.
+pub(crate) fn land_hit(me: &Entity, world: &mut World, hit: &hoglin::HoglinHit) -> Landed {
+    if hit.player {
+        let public = me.clone().split().public;
+        let (hurt, blocked) =
+            world.hurt_player_blocked(hit.target, hit.source, hit.amount, Some(&public));
+        // `Player.applyItemBlocking` 挡下时调攻击者的 `blockedByItem`：成年才顶。
+        // A shield block calls the attacker's `blockedByItem`, which throws for adults.
+        return Landed {
+            hurt,
+            throw: hit.throw && (hurt || blocked.is_some()),
+        };
+    }
+    let hurt = world.hurt_mob(hit.target, hit.source, hit.amount);
+    Landed {
+        hurt,
+        throw: hurt && hit.throw,
+    }
+}
+
+/// `HoglinBase.throwTarget`：按目标的击退抗性推一下。
+///
+/// `HoglinBase.throwTarget`: push the target by its knockback resistance.
+pub(crate) fn throw_target(world: &mut World, hit: &hoglin::HoglinHit) {
     let hoglin::HoglinHit {
         target,
         player,
-        source,
-        amount,
-        throw,
         knockback,
         attacker,
-    } = hit;
+        ..
+    } = *hit;
     if player {
-        let public = me.clone().split().public;
-        let (hurt, blocked) = world.hurt_player_blocked(target, source, amount, Some(&public));
-        // `Player.applyItemBlocking` 挡下时调攻击者的 `blockedByItem`：成年才顶。
-        // A shield block calls the attacker's `blockedByItem`, which throws for adults.
-        if throw && (hurt || blocked.is_some()) {
-            let resistance = world.player_knockback_resistance(target);
-            let position = world
-                .player_views()
-                .into_iter()
-                .find(|view| view.uid == target);
-            if let Some(view) = position
-                && let Some(push) =
-                    throw_push(world, knockback, resistance, attacker, view.position)
-            {
-                world.push_player(target, push);
-            }
+        let resistance = world.player_knockback_resistance(target);
+        let position = world
+            .player_views()
+            .into_iter()
+            .find(|view| view.uid == target);
+        if let Some(view) = position
+            && let Some(push) = throw_push(world, knockback, resistance, attacker, view.position)
+        {
+            world.push_player(target, push);
         }
-        return;
-    }
-    let hurt = world.hurt_mob(target, source, amount);
-    if !hurt || !throw {
         return;
     }
     let mut state = None;

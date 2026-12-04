@@ -267,20 +267,19 @@ pub(super) fn do_hurt_target(
     source.direct = Some(me.id);
     source.attacker_uuid = Some(me.uuid);
     source.position = Some(me.position);
-    let hit = if target.is_player {
+    source.post_attack = super::PostAttack::OnHurt;
+    // 精确驱动当场知道打没打中；并行驱动按打中算，生物目标的命中后效果在落地阶段补跑。
+    // The precise driver knows at once whether it landed; the parallel driver counts a hit
+    // and a mob target's post-attack effects run at commit.
+    let (hit, landed_now) = if target.is_player {
         let attacker = me.clone().split().public;
-        ctx.hurt_player(target.uid, source, amount, me, &attacker)
+        let hit = ctx.hurt_player(target.uid, source, amount, me, &attacker);
+        (hit, hit)
     } else {
-        ctx.emit(
-            crate::entity::ctx::Command::HurtMob {
-                target: target.uid,
-                source,
-                amount,
-                on_hit: None,
-            },
-            me,
-        );
-        true
+        match ctx.hurt_mob_now(target.uid, source, amount, None, me) {
+            Some(hit) => (hit, hit),
+            None => (true, false),
+        }
     };
     if hit {
         let resistance = target.knockback_resistance;
@@ -292,6 +291,16 @@ pub(super) fn do_hurt_target(
             },
             me,
         );
+    }
+    // `IronGolem.doHurtTarget`：抛起目标之后 `doPostAttackEffects`，再放攻击声。
+    // `IronGolem.doHurtTarget`: `doPostAttackEffects` after the lift, before the attack sound.
+    if landed_now {
+        let victim = if target.is_player {
+            crate::entity::post_attack::Victim::Player(target.uid)
+        } else {
+            crate::entity::post_attack::Victim::Mob(target.uid)
+        };
+        crate::entity::post_attack::after_held_hit(me, mob, ctx, victim, &source);
     }
     living::play_sound(me, mob, "minecraft:entity.iron_golem.attack", 1.0, 1.0);
     hit

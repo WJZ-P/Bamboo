@@ -14,7 +14,8 @@ use mc_bamboo_blocks::{
     CollisionContext, EntityContext, ExplosionStyle, World,
     entity::{
         arrow::{clip_entity, clip_including_border},
-        mob::DamageSource,
+        mob::{DamageSource, PostAttack},
+        post_attack::{self, Victim},
         weapon::{damage_bonus, post_attack_effects},
     },
 };
@@ -39,7 +40,7 @@ use mc_bamboo_protocol::{
 
 use crate::{
     durability, entity_sync, inbound::PlayerId, interaction, item_use_stats, links::encode_frames,
-    player::Player, player_exhaustion, player_hurt, region::Region,
+    player::Player, player_exhaustion, region::Region,
 };
 
 /// `getAttackStrengthScale(0.5F)` 的容差，官方 `Player.attack` 里恒为 0.5。
@@ -1531,6 +1532,11 @@ fn plan_attack(
     };
     let creative = player_is_creative(region, id);
     let mut source = DamageSource::player(id.0, position, creative);
+    // 打中之后 `itemAttackInteraction` 跑 `doPostAttackEffectsWithItemSource`；打玩家的伤害
+    // 延后落地，由落地的一方看它补跑被打者一侧。
+    // After a hit `itemAttackInteraction` runs `doPostAttackEffectsWithItemSource`; a hit on a
+    // player lands later and whoever lands it reads this to run the victim side.
+    source.post_attack = PostAttack::OnHurt;
     if !held.is_empty()
         && let Ok(weapon) = u16::try_from(held.item)
     {
@@ -1676,6 +1682,11 @@ fn land_attack(
             if plan.smash && target.is_living {
                 mace_smash_effects(&mut world, plan);
             }
+            // `doPostAttackEffectsWithItemSource`：先是被打者一侧（荆棘），再是武器上的风爆、
+            // 火焰附加、节肢杀手。
+            // `doPostAttackEffectsWithItemSource`: the victim side (Thorns) first, then the
+            // weapon's Wind Burst, Fire Aspect and Bane of Arthropods.
+            victim_post_attack(&mut world, entity_id, hits_player, &plan.source);
             // 风爆 `wind_burst`：post_attack 的 explode，对攻击者生效。需求是
             // `direct_attacker !is_flying && fall_distance >= 1.5`（下砸才有）。
             if plan.smash
@@ -1821,7 +1832,8 @@ fn finish_hit(
         player
             .combat_memory
             .set_last_hurt_mob(target.is_living.then_some(entity_id), now);
-        player.health_sync = player_hurt::HealthSync::of(player);
+        let sync = player.health_sync.rebase_food(player);
+        player.health_sync = sync;
     }
     // `MaceItem.hurtEnemy` 的下砸竖直速度和 `postHurtEnemy` 的摔落清零：
     // 命中之后把攻击者的竖直速度设成下砸冲量、摔落距离归零，并像官方那样给
@@ -2139,6 +2151,7 @@ fn do_sweep(
     for target in nearby {
         let enchanted = (sweep_base + damage_bonus(spec.held, target.entity_type)) * spec.s;
         let mut source = DamageSource::player(attacker.0, spec.player_position, spec.creative);
+        source.post_attack = PostAttack::OnHurt;
         if !spec.held.is_empty()
             && let Ok(weapon) = u16::try_from(spec.held.item)
         {
@@ -2161,6 +2174,7 @@ fn do_sweep(
             }
             // 官方 `doSweepAttack` 对每个打中的 nearby 也调一次 `doPostAttackEffects`。
             // Vanilla `doSweepAttack` also calls `doPostAttackEffects` on each hurt nearby.
+            victim_post_attack(world, target.id, target.is_player, &source);
             post_attack_effects(
                 world,
                 target.id,
@@ -2170,6 +2184,22 @@ fn do_sweep(
             );
         }
     }
+}
+
+/// `doPostAttackEffects` 的被打者一侧：被打生物装备上的荆棘反打这名玩家（玩家受伤延后成
+/// 效果，这一批效果发出时落地）。被打的是玩家时伤害已经延后，这一刻读不到装备，落地时由效果
+/// 阶段补跑。
+///
+/// The victim side of `doPostAttackEffects`: Thorns on the hit mob's equipment hits this
+/// player back (the player's hurt is deferred as an effect and lands when this batch is sent).
+/// A hit player was deferred and cannot be read now; the effect phase runs it on landing.
+fn victim_post_attack(world: &mut World<'_>, target: i32, is_player: bool, source: &DamageSource) {
+    let victim = if is_player {
+        Victim::Player(target)
+    } else {
+        Victim::Mob(target)
+    };
+    post_attack::after_world_hit(world, None, victim, source);
 }
 
 // ===== 长矛穿刺（PiercingWeapon） =====
@@ -2508,6 +2538,7 @@ fn stab_hit(
     let total = base + magic_boost;
     let mut source = DamageSource::player(attacker.0, setup.position, setup.creative);
     source.kind = mc_bamboo_blocks::entity::mob::DamageKind::Spear;
+    source.post_attack = PostAttack::OnHurt;
     if let Ok(weapon) = u16::try_from(setup.held.item) {
         source = source.with_weapon(weapon);
     }
@@ -2532,6 +2563,9 @@ fn stab_hit(
                 target.is_player,
             );
         }
+        // `itemAttackInteraction(..., hurt)`：被打者一侧，再是武器一侧。
+        // `itemAttackInteraction(..., hurt)`: the victim side, then the weapon side.
+        victim_post_attack(world, target.id, target.is_player, &source);
         post_attack_effects(
             world,
             target.id,
@@ -2568,7 +2602,8 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
             player.combat_memory.record_attack(target.id, now);
-            player.health_sync = player_hurt::HealthSync::of(player);
+            let sync = player.health_sync.rebase_food(player);
+            player.health_sync = sync;
         }
         player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
     }
@@ -2864,7 +2899,8 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
             player.combat_memory.record_attack(target.id, now);
-            player.health_sync = player_hurt::HealthSync::of(player);
+            let sync = player.health_sync.rebase_food(player);
+            player.health_sync = sync;
         }
         player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
     }
@@ -2951,6 +2987,7 @@ fn kinetic_stab_hit(
     };
     let mut source = DamageSource::player(attacker.0, setup.position, setup.creative);
     source.kind = mc_bamboo_blocks::entity::mob::DamageKind::Spear;
+    source.post_attack = PostAttack::OnHurt;
     if let Ok(weapon) = u16::try_from(setup.held.item) {
         source = source.with_weapon(weapon);
     }
@@ -2975,6 +3012,7 @@ fn kinetic_stab_hit(
     }
     if hurt || plan.knockback {
         if hurt {
+            victim_post_attack(world, target.id, target.is_player, &source);
             post_attack_effects(
                 world,
                 target.id,

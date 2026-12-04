@@ -51,6 +51,8 @@ pub struct Extracted {
     pub item_damage_enchantments: Vec<ItemDamageEnchantment>,
     /// 带 `minecraft:damage_protection` / `damage_immunity` 效果的附魔，按名字排序。
     pub damage_enchantments: Vec<DamageEnchantment>,
+    /// 带 `minecraft:post_attack` 效果的附魔，按名字排序。
+    pub post_attack_enchantments: Vec<PostAttackEnchantment>,
     pub recipes: RecipesFile,
     pub heightmaps: Vec<HeightmapType>,
     /// `SlotRanges.SLOTS`：每个槽位范围名对应的槽位编号，顺序官方一致。
@@ -1039,6 +1041,33 @@ pub struct DamageEnchantment {
     pub immunity: Vec<DamageImmunityEffect>,
 }
 
+/// 一个附魔上的 `minecraft:post_attack` 效果和 `slots`。效果先按原样留着，生成器再按
+/// `enchanted` 分开：被打者一侧的要能解释，攻击者一侧的只记类型名。
+///
+/// One enchantment's `minecraft:post_attack` effects and `slots`. The effects stay raw here;
+/// the generator splits them by `enchanted`: victim-side ones must be interpretable, attacker-side
+/// ones only keep their type names.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostAttackEnchantment {
+    pub name: String,
+    /// `EquipmentSlotGroup.getSerializedName()`。
+    pub slots: Vec<String>,
+    pub effects: Vec<PostAttackEffectJson>,
+}
+
+/// `TargetedConditionalEffect<EnchantmentEntityEffect>`。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostAttackEffectJson {
+    /// `EnchantmentTarget` 的序列化名：`attacker` / `damaging_entity` / `victim`。
+    pub enchanted: String,
+    pub affected: String,
+    pub effect: serde_json::Value,
+    #[serde(default)]
+    pub requirements: Option<serde_json::Value>,
+}
+
 /// `ConditionalEffect<EnchantmentValueEffect>`，条件是伤害来源谓词。
 #[derive(Debug, Deserialize)]
 pub struct DamageValueEffect {
@@ -1723,6 +1752,8 @@ pub struct VersionData {
     pub item_damage_enchantments: Vec<ItemDamageEnchantment>,
     /// 带 `minecraft:damage_protection` / `damage_immunity` 效果的附魔，按名字排序。
     pub damage_enchantments: Vec<DamageEnchantment>,
+    /// 带 `minecraft:post_attack` 效果的附魔，按名字排序。
+    pub post_attack_enchantments: Vec<PostAttackEnchantment>,
     pub recipes: RecipesFile,
     /// 按官方 `Heightmap.Types.values()` 的顺序。
     pub heightmaps: Vec<HeightmapType>,
@@ -1896,6 +1927,7 @@ fn read_version_data(
         block_transformers: extracted.block_transformers,
         item_damage_enchantments: extracted.item_damage_enchantments,
         damage_enchantments: extracted.damage_enchantments,
+        post_attack_enchantments: extracted.post_attack_enchantments,
         recipes: RecipesFile {
             damageable,
             dyed,

@@ -136,6 +136,23 @@ impl ReplayPlayers {
         level
     }
 
+    /// 这名玩家装备上被打者一侧的命中后附魔效果（荆棘），和正式路径的
+    /// `player_victim_effects_now` 同一份读法。
+    ///
+    /// The victim-side post-attack effects (Thorns) on this player's equipment, read like
+    /// the production `player_victim_effects_now`.
+    pub fn victim_effects(
+        &self,
+        target: EntityUid,
+    ) -> Option<Vec<mc_bamboo_blocks::entity::post_attack::VictimEffect>> {
+        let player = self.region.players.get(&PlayerId(target))?;
+        Some(mc_bamboo_blocks::entity::post_attack::victim_effects(
+            mc_bamboo_blocks::entity::mob::equipment::SLOTS
+                .into_iter()
+                .filter_map(|slot| Some((slot, player.inventory.equipment(slot)?))),
+        ))
+    }
+
     /// 山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`），返回挡下的量。
     ///
     /// A goat ram asking the shield on its own; returns the blocked amount.

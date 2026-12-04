@@ -182,9 +182,18 @@ fn slime_touch(region: &mut Region, id: PlayerId, slime: mc_bamboo_blocks::entit
     // 带玩家那一半的世界：受伤当场走正式入口，和生物在自己 tick 里打人是同一条路。
     // A world with the player half: the hit runs the real hurt path at once, the same way
     // a mob hits from its own tick.
-    let (mut level, ticks) = region.entity_level();
-    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    mc_bamboo_blocks::entity::mob::slime::player_touch(&mut world, slime, id.0);
+    let effects = {
+        let (mut level, ticks) = region.entity_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        mc_bamboo_blocks::entity::mob::slime::player_touch(&mut world, slime, id.0);
+        world.drain_effects()
+    };
+    // 荆棘反打史莱姆时世界里攒下的结果（比如把它打死时给玩家记的击杀）。
+    // What the world collected while Thorns hit the slime back (such as the kill credited to
+    // the player when it dies).
+    if !effects.is_empty() {
+        crate::interaction::send_effects(region, None, &effects);
+    }
 }
 
 /// `Pufferfish.playerTouch`：玩家碰到膨胀的河豚时受伤、中毒，没被静音时再给这名玩家

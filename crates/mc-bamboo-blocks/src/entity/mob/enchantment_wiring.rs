@@ -189,7 +189,7 @@ fn freeze_cells_for(ctx: &dyn EntityCtx, req: &fx::FreezeRequest) -> Vec<BlockPo
 /// `change_item_damage` 的 `hurtAndBreak`；破损时当场撤掉这件的属性与 location 效果。
 ///
 /// `change_item_damage`'s `hurtAndBreak`; on break, deactivate this item's effects.
-fn damage_item(
+pub(crate) fn damage_item(
     me: &mut Entity,
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
