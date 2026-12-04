@@ -291,7 +291,7 @@ mod tests {
     fn display_name_uses_the_custom_name() {
         use mc_bamboo_blocks::entity::mob::{Mob, MobPublic, MobType};
         use mc_bamboo_nbt::Tag;
-        let mut public = MobPublic::of(&Mob::new(MobType::Wither), false);
+        let mut public = MobPublic::of(&Mob::new(MobType::Wither), false, &[]);
         assert_eq!(
             display_name(&public),
             Component::translate("entity.minecraft.wither", [])

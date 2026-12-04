@@ -201,7 +201,7 @@ pub(in crate::entity::mob) fn random_stand_can_use(
         return false;
     }
     *next_stand = -AMBIENT_STAND_INTERVAL;
-    !life::is_immobile(mob) && me.random.next_int_bounded(10) == 0
+    !life::is_immobile(me, mob) && me.random.next_int_bounded(10) == 0
 }
 
 /// `RandomStandGoal.start`：扬蹄，再 `playSound(getAmbientStandSound())`（音量、音高都是 1）。

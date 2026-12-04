@@ -81,6 +81,7 @@ fn built_in_layer(group: &TagSourceGroup) -> HashMap<String, Vec<Entry>> {
 pub(crate) fn build(
     resources: &ResourceManager,
     previous: Option<&TagSnapshot>,
+    world: Option<&mc_bamboo_data::world_registries::WorldTables>,
 ) -> std::io::Result<TagSnapshot> {
     let mut snapshot = TagSnapshot::default();
     for registry in TAG_SOURCES.iter().map(|group| group.registry).chain(
@@ -90,7 +91,10 @@ pub(crate) fn build(
             .filter(|name| !TAG_SOURCES.iter().any(|g| g.registry == *name)),
     ) {
         let directory = directory(registry);
-        if resources.unchanged(&directory, ".json", true) {
+        // 启动表在本世界换了数字 ID 时，标签文件没变也要按新 ID 重新绑定。
+        // A startup table renumbered for this world rebinds its tags even when no tag file changed.
+        let world_keys = world.and_then(|tables| tables.keys(registry));
+        if world_keys.is_none() && resources.unchanged(&directory, ".json", true) {
             if !TAG_SOURCES.iter().any(|group| group.registry == registry)
                 && let Some(previous) = previous
             {
@@ -99,10 +103,17 @@ pub(crate) fn build(
             continue;
         }
         let layer = tags::load(resources, &directory)?;
-        let ids = registry_entry_ids(registry)
-            .ok_or_else(|| std::io::Error::other(format!("unknown tag registry {registry}")))?;
+        let ids = match world_keys {
+            Some(keys) => keys
+                .into_iter()
+                .enumerate()
+                .map(|(id, key)| (key.to_owned(), id as i32))
+                .collect(),
+            None => registry_entry_ids(registry)
+                .ok_or_else(|| std::io::Error::other(format!("unknown tag registry {registry}")))?,
+        };
         let resolved = tags::build(&layer, |name| ids.get(name).copied(), |a, b| a == b);
-        if !resolved.is_empty() {
+        if !resolved.is_empty() || world_keys_bound(world, registry) {
             snapshot.bind(registry, resolved.into_iter().collect());
         } else if let Some(previous) = previous {
             snapshot.retain_group(registry, previous);
@@ -118,6 +129,15 @@ pub(crate) fn build(
         }
     }
     Ok(snapshot)
+}
+
+/// 换了数字 ID 的表不能退回按核心 ID 写的内置绑定。
+/// A renumbered table cannot fall back to bindings written with core ids.
+fn world_keys_bound(
+    world: Option<&mc_bamboo_data::world_registries::WorldTables>,
+    registry: &str,
+) -> bool {
+    world.is_some_and(|tables| tables.keys(registry).is_some())
 }
 
 #[cfg(test)]

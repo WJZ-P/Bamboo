@@ -39,7 +39,7 @@ pub(in crate::entity::mob) fn can_use(
     ctx: &mut dyn EntityCtx,
     wanted: &mut Vec3,
 ) -> bool {
-    if is_tamed(mob) || !mob.is_vehicle() {
+    if is_tamed(mob) || me.passengers.is_empty() {
         return false;
     }
     match default_random_pos(me, mob, ctx.blocks(), 5, 4) {
@@ -69,8 +69,8 @@ pub(in crate::entity::mob) fn start(
 ///
 /// `RunAroundLikeCrazyGoal.canContinueToUse`: still untamed, the path is not done
 /// and someone is still riding.
-pub(in crate::entity::mob) fn can_continue(mob: &Mob) -> bool {
-    !is_tamed(mob) && !mob.navigation.is_done() && mob.is_vehicle()
+pub(in crate::entity::mob) fn can_continue(me: &Entity, mob: &Mob) -> bool {
+    !is_tamed(mob) && !mob.navigation.is_done() && !me.passengers.is_empty()
 }
 
 /// `RunAroundLikeCrazyGoal.tick`：按 `nextInt(adjustedTickDelay(50))` 抽签；抽中就
@@ -90,7 +90,7 @@ pub(in crate::entity::mob) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn
     if me.random.next_int_bounded(reduced_tick_delay(50)) != 0 {
         return;
     }
-    let Some(rider) = mob.first_passenger() else {
+    let Some(rider) = me.passengers.first().copied() else {
         return;
     };
     if let Some(player) = ctx.player(rider)
@@ -115,7 +115,7 @@ pub(in crate::entity::mob) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn
     // passenger list no longer holds the rider. Remember who was just ejected so
     // `push_entities` later in this tick does not push against the unmoved rider.
     mob.ejected_passenger = Some(rider);
-    mob.passengers.clear();
+    me.passengers.clear();
     life::make_mad(me, mob);
     mob.events.push(MobEvent::EntityEvent { event: 6 });
 }
@@ -217,11 +217,11 @@ mod tests {
         level.players.push(rider());
         let mut horse = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
         horse.on_ground = true;
-        horse.with_mob(|_, mob| {
+        horse.with_mob(|me, mob| {
             let state = mob.equine.as_mut().expect("equine state");
             state.temper = temper;
             state.tame = tame;
-            mob.passengers.push(RIDER);
+            me.passengers.push(RIDER);
         });
         (level, horse)
     }
@@ -245,7 +245,7 @@ mod tests {
                 (
                     state.tame,
                     state.owner,
-                    mob.passengers.clone(),
+                    me.passengers.to_vec(),
                     mob.events.clone(),
                 )
             })
@@ -279,7 +279,7 @@ mod tests {
                 (
                     state.tame,
                     state.temper,
-                    mob.passengers.clone(),
+                    me.passengers.to_vec(),
                     mob.events.clone(),
                 )
             })
@@ -308,7 +308,7 @@ mod tests {
             .with_mob(|me, mob| {
                 let mut seen = Vec::new();
                 for tick in 1..=400 {
-                    if !mob.is_vehicle() {
+                    if me.passengers.is_empty() {
                         break;
                     }
                     me.tick_count = tick;
@@ -354,7 +354,7 @@ mod tests {
             assert_eq!(started, !tame, "{kind:?} tame={tame}");
         }
         let (mut level, mut horse) = ridden(MobType::Horse, 0, false);
-        horse.with_mob(|_, mob| mob.passengers.clear());
+        horse.passengers.clear();
         let mut ticks = BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
         let started = horse

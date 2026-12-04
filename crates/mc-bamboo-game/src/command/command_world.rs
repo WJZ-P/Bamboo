@@ -504,6 +504,7 @@ impl<'a> CommandWorld<'a> {
             blank.block_ticks.set_time(like.tick.game_time());
             blank.entities =
                 mc_bamboo_blocks::entity::Entities::with_ids(like.entities.ids_handle().clone());
+            blank.entities.set_dimension(dim);
             return *blank;
         }
         let mut blank = like.blank_like();

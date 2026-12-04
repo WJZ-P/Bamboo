@@ -405,7 +405,7 @@ fn finalize_structure_mob(
     let top = topmost_vehicle(&level.entities, uid);
     let tag = level.entry(top);
     for uid in level.entities.ids() {
-        level.entities.take_row(uid);
+        level.entities.take_row_leaving_dimension(uid);
     }
     tag
 }
@@ -426,13 +426,13 @@ fn finalize_entry(level: &mut RegionLevel<'_>, ticks: &mut BlockTicks, entry: &T
         ids.allocate();
     }
     let mut rows = rows.into_iter();
-    let mut entity = rows.next()?.into_entity();
+    let mut entity = level.entities.seed_loaded_row(rows.next()?).into_entity();
     // 模板里的乘客（官方模板都没有）原样跟着根实体进表。
     // Template passengers (no vanilla template has any) follow the root as is.
     for passenger in rows {
-        level.entities.insert_row_preserving(passenger);
+        let passenger = level.entities.seed_loaded_row(passenger);
+        level.entities.admit_row(passenger);
     }
-    entity.random = JavaRandom::new(level.entities.next_entity_seed());
     let uid = entity.id;
     // 盔甲架在 Bamboo 里借用生物的结构，官方它不是 `Mob`，不跑 `finalizeSpawn`。
     // Armour stands borrow the mob structure here but are not a vanilla `Mob`.
@@ -454,7 +454,7 @@ fn finalize_entry(level: &mut RegionLevel<'_>, ticks: &mut BlockTicks, entry: &T
     let top = topmost_vehicle(&level.entities, uid);
     let tag = level.entry(top);
     for uid in level.entities.ids() {
-        level.entities.take_row(uid);
+        level.entities.take_row_leaving_dimension(uid);
     }
     tag
 }
@@ -498,7 +498,7 @@ pub(crate) fn generation_spawn_rows(
         .entities
         .ids()
         .into_iter()
-        .filter_map(|uid| level.entities.take_row(uid))
+        .filter_map(|uid| level.entities.take_row_leaving_dimension(uid))
         .collect()
 }
 

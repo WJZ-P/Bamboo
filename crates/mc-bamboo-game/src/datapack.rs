@@ -20,6 +20,7 @@ mod table_overrides;
 mod tag_overrides;
 #[cfg(test)]
 mod tests;
+pub(crate) mod world_registries;
 
 use std::{
     path::PathBuf,
@@ -60,6 +61,17 @@ pub(crate) struct DataGeneration {
     /// Named tags visible in this world generation.
     pub tag_snapshot: Arc<TagSnapshot>,
     pub tag_frames: Arc<network::NetworkTags>,
+    /// 打开世界时冻结的启动表；全部沿用核心表时没有。换代不重读，各代共享同一份。
+    /// The startup registries frozen when the world opened, absent when all are core. Reloads do not
+    /// reread them; every generation shares the same copy.
+    pub(crate) world: Option<Arc<world_registries::WorldData>>,
+    /// 没有接入的启动表里包改动的定义，开世界时列一次。这些表沿用核心定义；其中会改变
+    /// 世界生成的在 [`PackState::open_world`] 里拦下。
+    ///
+    /// Definitions packs changed in startup registries without a consumer, listed once when the
+    /// world opens. Those tables keep core definitions; [`PackState::open_world`] stops the ones
+    /// that would alter world generation.
+    pub(crate) startup_changes: Arc<[world_registries::Change]>,
     pub(crate) advancements: advancements::AdvancementSource,
     pub(crate) recipe_source: mc_bamboo_recipes::RecipeSource,
     pub(super) recipes: Option<Arc<recipes::LoadedRecipes>>,
@@ -78,6 +90,8 @@ impl Default for DataGeneration {
             functions: FunctionLibrary::default(),
             tag_snapshot: Arc::default(),
             tag_frames: network::NetworkTags::core(),
+            world: None,
+            startup_changes: Arc::from([]),
             advancements: Default::default(),
             recipe_source: Default::default(),
             recipes: None,
@@ -149,6 +163,9 @@ pub(crate) struct PackState {
     /// (official `PlayerList.reloadResources`) and then clears this.
     pub tags_changed: bool,
     pub(crate) connections: Option<crate::inbound::ConfigurationTags>,
+    /// 本世界的启动表对进程的绑定，随世界关闭释放。
+    /// This world's hold on the process binding of its startup registries, released with the world.
+    _registries: Option<mc_bamboo_data::world_registries::Binding>,
     /// 现在生效的战利品表 / 谓词 / 物品修饰器覆盖层。
     ///
     /// The loot table / predicate / item modifier overlay in effect.
@@ -198,6 +215,7 @@ impl Default for PackState {
             tags: None,
             tags_changed: false,
             connections: None,
+            _registries: None,
             tables: mc_bamboo_loot::overlay::Overlay::default(),
             pending: None,
             target: None,
@@ -220,9 +238,20 @@ fn load(
 ) -> std::io::Result<(DataGeneration, crate::structure_template::Index)> {
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
     let resources = ResourceManager::new(packs, sources, mc_bamboo_data::PACK_FILES)?;
+    // 官方 `WorldLoader.load` 先冻结世界表再建可重载资源；`/reload` 沿用开世界时的那一份。
+    // Official `WorldLoader.load` freezes the world registries before the reloadable resources, and
+    // `/reload` keeps the copy from when the world opened.
+    let (world, startup_changes) = match previous {
+        Some(last) => (last.world.clone(), Arc::clone(&last.startup_changes)),
+        None => {
+            let loaded = world_registries::load(&resources)?;
+            (loaded.world.map(Arc::new), Arc::from(loaded.unsupported))
+        }
+    };
     let tag_snapshot = Arc::new(tag_overrides::build(
         &resources,
         previous.map(|p| p.tag_snapshot.as_ref()),
+        world.as_deref().map(|world| &world.tables),
     )?);
     let tags = tag_snapshot.numeric_slots();
     let tag_frames = if let Some(last) = previous.filter(|last| last.tag_snapshot == tag_snapshot) {
@@ -250,6 +279,8 @@ fn load(
             functions,
             tag_snapshot,
             tag_frames,
+            world,
+            startup_changes,
             recipe_source,
             advancements,
             recipes,
@@ -298,7 +329,123 @@ fn apply_tags(
     Ok(true)
 }
 
+fn check_enabled_packs(repository: &Repository, config: &PackConfig) -> std::io::Result<()> {
+    let absent = config
+        .enabled
+        .iter()
+        .filter(|id| repository.pack(id).is_none())
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    if !absent.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("missing enabled data packs {}", absent.join(", ")),
+        ));
+    }
+    Ok(())
+}
+
 impl PackState {
+    /// 在创建维度目录前验证旧档选中的包，同时保留实际读取的关卡文件名。
+    /// Validate the saved selection before creating dimension directories and report the level file used.
+    pub(crate) fn open_world(
+        dir: &mc_bamboo_storage::world_dir::WorldDir,
+        loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
+        permission: u8,
+        new_world: &crate::world_options::WorldGenConfig,
+    ) -> std::io::Result<Self> {
+        use mc_bamboo_storage::world_dir::LevelSource;
+        let config = loaded
+            .data
+            .data_packs
+            .as_ref()
+            .filter(|_| matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback))
+            .map(|packs| PackConfig {
+                enabled: packs.enabled.clone(),
+                disabled: packs.disabled.clone(),
+            })
+            .unwrap_or_default();
+        let folder = dir.root().join("datapacks");
+        let result = (|| {
+            if config
+                .enabled
+                .iter()
+                .any(|id| id != mc_bamboo_datapack::VANILLA)
+                && !folder.try_exists()?
+            {
+                check_enabled_packs(&Repository::new(None), &config)?;
+            }
+            Self::open(Some(folder), &config, permission)
+        })();
+        let state = result.map_err(|error| {
+            let file = if loaded.source == LevelSource::Fallback {
+                dir.level_dat_old()
+            } else {
+                dir.level_dat()
+            };
+            std::io::Error::new(error.kind(), format!("{}: {error}", file.display()))
+        })?;
+        state.check_generation(dir, loaded, new_world)?;
+        Ok(state)
+    }
+
+    /// 世界生成还读不了包里的定义。三个维度实际用到的生成定义被包新增、覆盖或过滤时，官方
+    /// 会照包生成并存盘，这里生成出来的地形不同，所以在建目录、写任何文件之前拒开，报出包、
+    /// 注册表和键。没有包改动未接入的启动表时什么都不做。
+    ///
+    /// World generation cannot read pack definitions yet. When a pack adds, replaces or filters a
+    /// generation definition the three dimensions actually use, the official server generates and
+    /// saves with it and the terrain here would differ, so the world is refused before any
+    /// directory or file is written, naming the pack, registry and key. Nothing happens when no
+    /// pack changes a startup registry without a consumer.
+    fn check_generation(
+        &self,
+        dir: &mc_bamboo_storage::world_dir::WorldDir,
+        loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
+        new_world: &crate::world_options::WorldGenConfig,
+    ) -> std::io::Result<()> {
+        use mc_bamboo_storage::world_dir::LevelSource;
+        if self.data.startup_changes.is_empty() {
+            return Ok(());
+        }
+        // 和开世界后选生成参数的规则一致：读得懂的存档设置优先，否则用配置建新的。
+        // The same rule that later picks the generation config: saved settings that decode win,
+        // otherwise new ones come from the configuration.
+        let saved = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
+            .then(|| {
+                mc_bamboo_storage::world_dir::read_saved_data_at(
+                    &dir.saved_data("minecraft:world_gen_settings"),
+                )
+            })
+            .flatten()
+            .filter(|data| crate::world_gen_settings::decode(data).is_some());
+        let (settings, preset) = match saved {
+            Some(data) => (crate::world_gen_settings::with_all_stems(data), None),
+            None => (
+                crate::world_gen_settings::encode(new_world),
+                Some(new_world.level_type.id()),
+            ),
+        };
+        let conflicts =
+            world_registries::generation::conflicts(&self.data.startup_changes, &settings, preset);
+        if conflicts.is_empty() {
+            return Ok(());
+        }
+        let shown = conflicts.iter().take(16).cloned().collect::<Vec<_>>();
+        let more = match conflicts.len() - shown.len() {
+            0 => String::new(),
+            rest => format!(" (+{rest} more)"),
+        };
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{}: data packs change world generation definitions that this server does not apply yet: {}{more}; the world was not opened and the save is unchanged",
+                dir.root().join("datapacks").display(),
+                shown.join(", ")
+            ),
+        ))
+    }
+
     /// 开服时同步加载（官方在开服前加载完数据包）。`folder` 是世界目录下的 `datapacks`，
     /// `config` 是 `level.dat` 里的启用列表。
     ///
@@ -319,6 +466,7 @@ impl PackState {
         sources.validate(|id| {
             config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
         })?;
+        check_enabled_packs(&repository, config)?;
         let (data, templates) = load(
             &repository,
             &configured.enabled,
@@ -337,6 +485,14 @@ impl PackState {
         // 开服时还没有玩家：标签直接生效，进服的人在配置阶段拿到的就是这一份。
         // Nobody is online at startup: the tags take effect at once and joining players
         // get this set in the configuration phase.
+        // 启动表和标签一样在这里对进程生效：存档里的名字从这一刻起按本世界的 ID 解析。
+        // Like the tags, the startup registries take effect for the process here: names in the save
+        // resolve to this world's ids from now on.
+        let registries = match &data.world {
+            Some(world) => mc_bamboo_data::world_registries::bind(&world.tables)
+                .map_err(std::io::Error::other)?,
+            None => None,
+        };
         let mut tags = None;
         apply_tags(&mut tags, &data.tags)?;
         let mut tables = mc_bamboo_loot::overlay::Overlay::default();
@@ -353,6 +509,7 @@ impl PackState {
             tags,
             tags_changed: false,
             connections: None,
+            _registries: registries,
             tables,
             pending: None,
             target: None,

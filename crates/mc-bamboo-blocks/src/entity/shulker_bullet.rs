@@ -220,10 +220,7 @@ fn target_from_world(
     }
     let public = world.level().entity_public(uid)?;
     let (_, height) = public.kind.dimensions();
-    let uuid = match &public.kind {
-        KindPublic::Mob(mob) => mob.uuid,
-        _ => crate::archive::entity::entity_uuid(uid).to_be_bytes(),
-    };
+    let uuid = public.uuid;
     let alive = !public.removed
         && match &public.kind {
             KindPublic::Mob(mob) => mob.is_alive(),
@@ -546,7 +543,7 @@ fn resolve_target(bullet: &mut ShulkerBullet, ctx: &dyn EntityCtx) -> Option<Tar
         }
         let mut same = false;
         ctx.with_other(uid, &mut |other| {
-            same = matches!(&other.kind, KindPublic::Mob(mob) if mob.uuid == uuid);
+            same = other.uuid == uuid;
         });
         same
     };

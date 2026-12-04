@@ -289,6 +289,11 @@ pub struct SummonTree {
 }
 
 impl SummonTree {
+    /// 根实体的 UUID，丢弃的空物品同样有身份。 / Root UUID, including discarded empty items.
+    pub fn root_uuid(&self) -> [u8; 16] {
+        self.members[0].0.uuid
+    }
+
     /// 用各展示实体读档时的位置求值；解析后的文字随首次同步一起发出。
     /// Resolve at each display's load position before its initial tracker snapshot.
     pub fn resolve_displays(&mut self, mut resolve: impl FnMut(&mut crate::entity::EntityRow)) {
@@ -304,14 +309,24 @@ impl SummonTree {
 
     /// 按根优先的顺序把整棵树加入世界。
     /// Insert the tree into the world in root-first order.
-    pub fn add_to_world(self, world: &mut World) -> EntityUid {
-        for (entity, fresh) in self.members {
+    pub fn add_to_world(self, world: &mut World) -> Result<EntityUid, SummonError> {
+        let members = self
+            .members
+            .iter()
+            .filter(|(_, fresh)| *fresh)
+            .map(|(e, _)| (e.uuid, (!e.removed).then_some(e.id)))
+            .collect();
+        if !world.level().entities_table().claim_tree(members) {
+            return Err(SummonError::DuplicateUuid);
+        }
+        for (mut entity, fresh) in self.members {
             if fresh && !entity.removed {
+                entity.uuid_reserved = true;
                 world.add_prepared_entity(entity);
             }
         }
         world.finish_jockeys(self.root);
-        self.root
+        Ok(self.root)
     }
 }
 
@@ -323,10 +338,7 @@ pub fn prepare_summon(
     pos: Vec3,
     nbt: Option<&Tag>,
 ) -> Result<SummonTree, SummonError> {
-    use crate::archive::{
-        entity::{passenger_uids_mut, prepare_nonmob},
-        tag,
-    };
+    use crate::archive::{entity::prepare_nonmob, tag};
     if !is_in_spawnable_bounds(BlockPos::containing(pos)) {
         return Err(SummonError::InvalidPosition);
     }
@@ -336,11 +348,11 @@ pub fn prepare_summon(
         return Err(SummonError::Peaceful);
     }
     let empty = Tag::Compound(Vec::new());
-    let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty))];
+    let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty), true)];
     let mut built: Vec<(Entity, bool)> = Vec::new();
     let mut displays = Vec::new();
     let mut identities = std::collections::HashSet::new();
-    while let Some((parent, name, input)) = pending.pop() {
+    while let Some((parent, name, input, attached)) = pending.pop() {
         let name = if name.contains(':') {
             std::borrow::Cow::Borrowed(name)
         } else {
@@ -373,24 +385,22 @@ pub fn prepare_summon(
         {
             finalize_spawn(world, kind, &mut entity, SpawnReason::Command);
         }
-        let fresh = crate::archive::entity::persistent_uuid_mut(&mut entity.kind)
-            .is_none_or(|uuid| identities.insert(*uuid));
+        let fresh = attached && identities.insert(entity.uuid);
         if let Some(parent) = parent {
             let (vehicle, present) = &mut built[parent];
-            if fresh
-                && *present
-                && let Some(ids) = passenger_uids_mut(&mut vehicle.kind)
-            {
-                ids.push(entity.id);
+            if fresh && *present {
+                vehicle.passengers.push(entity.id);
                 entity.vehicle = Some(vehicle.id);
             }
         }
-        if passenger_uids_mut(&mut entity.kind).is_some()
-            && let Some(Tag::List(children)) = tag::field(input, "Passengers")
-        {
+        if let Some(Tag::List(children)) = tag::field(input, "Passengers") {
+            // 子树先构造，再由 startRiding 判断能否挂到父实体。
+            // Construct each subtree before startRiding determines whether it remains attached.
+            let mountable =
+                attached && crate::entity::riding::accepts_passengers(entity.kind.entity_type());
             for child in children.iter().rev() {
                 if let Some(id) = tag::string_or(child, "id") {
-                    pending.push((Some(built.len()), id, child));
+                    pending.push((Some(built.len()), id, child, mountable));
                 }
             }
         }
@@ -467,6 +477,32 @@ pub fn spawn_egg(
         custom_name,
         SpawnReason::SpawnItemUse,
         None,
+    )
+}
+
+/// 玩家手里的刷怪蛋：和 [`spawn_egg`] 一样，另外套上物品名字；`entity_data` 有条目时
+/// 照 `TypedEntityData.loadInto` 合进去。
+///
+/// A spawn egg in a player's hand: as [`spawn_egg`], plus the item's name and, when the
+/// `entity_data` has entries, the `TypedEntityData.loadInto` round trip.
+pub fn spawn_item_use_egg(
+    world: &mut World,
+    kind: MobType,
+    pos: BlockPos,
+    should_offset_y: bool,
+    offset_more: bool,
+    custom_name: Option<Tag>,
+    entity_data: Option<&[(String, Tag)]>,
+) -> EntityUid {
+    spawn_egg_with(
+        world,
+        kind,
+        pos,
+        should_offset_y,
+        offset_more,
+        custom_name,
+        SpawnReason::SpawnItemUse,
+        entity_data,
     )
 }
 
@@ -551,11 +587,18 @@ fn spawn_egg_with(
         yaw,
         0.0,
     );
-    entity.with_mob(|me, mob| {
-        mob.y_head_rot = me.y_rot;
-        mob.y_body_rot = me.y_rot;
-    });
-    finalize_spawn(world, kind, &mut entity, reason);
+    // `EntityType.create` 只对 `Mob` 设头和身体的朝向、跑 `finalizeSpawn`；盔甲架和
+    // 假人是 `LivingEntity`，都跳过。
+    // `EntityType.create` only sets the head / body yaw and runs `finalizeSpawn` for a
+    // `Mob`; armour stands and mannequins are plain `LivingEntity`s and skip both.
+    let is_mob = kind.is_mob_class();
+    if is_mob {
+        entity.with_mob(|me, mob| {
+            mob.y_head_rot = me.y_rot;
+            mob.y_body_rot = me.y_rot;
+        });
+        finalize_spawn(world, kind, &mut entity, reason);
+    }
     // `appendComponentsConfig`：刷怪蛋的 `custom_name` 套到实体上。
     if let Some(name) = custom_name {
         entity.with_mob(|_, mob| mob.custom_name = Some(name));
@@ -567,7 +610,7 @@ fn spawn_egg_with(
     // `TypedEntityData.loadInto`: save, merge `ENTITY_DATA`, load. `Health` is
     // clamped to the post-`finalizeSpawn` maximum (random for equines).
     if let Some(data) = entity_data {
-        let uuid = entity.kind.mob().map(|mob| mob.uuid);
+        let uuid = entity.uuid;
         let mut entries = match nbt::write_mob(&entity.clone().split()) {
             Ok(Tag::Compound(entries)) => entries,
             _ => Vec::new(),
@@ -580,9 +623,7 @@ fn spawn_egg_with(
             }
         }
         let _ = nbt::load_into(&mut entity, &Tag::Compound(entries));
-        if let Some(uuid) = uuid {
-            entity.with_mob(|_, mob| mob.uuid = uuid);
-        }
+        entity.set_uuid(uuid);
     }
     // 手里的刷怪蛋也带着缺省的 `entity_data`（只有 `id`），官方同样走一遍 `loadInto`，
     // `setHealth` 把血量夹到 `finalizeSpawn` 之后的最大血量。两条路径都要夹。
@@ -593,6 +634,9 @@ fn spawn_egg_with(
     entity.with_mob(|_, mob| living::clamp_health(mob));
     let uid = world.add_prepared_entity(entity);
     world.finish_jockeys(uid);
+    if !is_mob {
+        return uid;
+    }
     // `Mob.playAmbientSound`：放进世界之后叫一声，用生物自己的随机源取音高。
     if kind == MobType::Fox {
         // `Fox.playAmbientSound` 要看天色和 16 格内的玩家，先在世界里取好。
@@ -728,6 +772,12 @@ fn finalize_spawn_in_group(
     reason: SpawnReason,
     group: &mut Option<SpawnGroup>,
 ) {
+    // `finalizeSpawn` 是 `Mob` 的方法；盔甲架和假人没有这一步，也不取随机数。
+    // `finalizeSpawn` belongs to `Mob`; armour stands and mannequins skip it and draw
+    // nothing.
+    if !kind.is_mob_class() {
+        return;
+    }
     if kind.is_skeleton() {
         super::skeleton::finalize_spawn(world, entity);
         return;
@@ -775,6 +825,60 @@ fn finalize_spawn_in_group(
     }
     if matches!(kind, MobType::IronGolem | MobType::SnowGolem) {
         entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        return;
+    }
+    // `CopperGolem.finalizeSpawn`：先 `playSpawnSound`（`Entity.playSound`，不静音才响，
+    // 中性、音量音高 1），再 `Mob.finalizeSpawn`。
+    // `CopperGolem.finalizeSpawn`: `playSpawnSound` first (`Entity.playSound`, only when
+    // not silent, neutral at volume and pitch 1), then `Mob.finalizeSpawn`.
+    if kind == MobType::CopperGolem {
+        if entity.with_mob(|_, mob| !mob.silent).unwrap_or(false) {
+            world.play_sound(
+                entity.position,
+                mc_bamboo_data::sounds::sound_event("minecraft:entity.copper_golem.spawn"),
+                mc_bamboo_data::sounds::NEUTRAL,
+                1.0,
+                1.0,
+                false,
+            );
+        }
+        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        return;
+    }
+    // 悦灵、旋风人、末影龙、凋灵没有自己的 `finalizeSpawn`，只有 `Mob` 那层。
+    // Allays, breezes, the ender dragon and the wither have no `finalizeSpawn` of their
+    // own: only the `Mob` layer.
+    if matches!(
+        kind,
+        MobType::Allay | MobType::Breeze | MobType::EnderDragon | MobType::Wither
+    ) {
+        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        return;
+    }
+    // 蜜蜂、嗅探兽、快乐恶魂没有自己的 `finalizeSpawn`，直接是 `AgeableMob` 那层
+    // （没有品种和叫声那几次取数）。
+    // Bees, sniffers and happy ghasts have no `finalizeSpawn` of their own and go straight
+    // to `AgeableMob` (none of the variant or sound draws).
+    if matches!(kind, MobType::Bee | MobType::Sniffer | MobType::HappyGhast) {
+        finalize_ageable(entity, world.random(), group, 0.05);
+        return;
+    }
+    // `Warden.finalizeSpawn`：DIG_COOLDOWN 1200 刻；TRIGGERED 的出土姿态和叫声由
+    // `warden_spawn` 自己处理，再 `Mob.finalizeSpawn`。
+    // `Warden.finalizeSpawn`: DIG_COOLDOWN for 1200 ticks (`warden_spawn` handles the
+    // TRIGGERED emerging pose and sound itself), then `Mob.finalizeSpawn`.
+    if kind == MobType::Warden {
+        entity.with_mob(|_, mob| {
+            if let Some(brain) = mob.brain.as_mut() {
+                use crate::entity::mob::brain::memory::{MemoryType, MemoryValue};
+                brain.memories.set_with_ttl(
+                    MemoryType::DigCooldown,
+                    MemoryValue::Unit,
+                    i64::from(super::warden_ai::DIGGING_COOLDOWN),
+                );
+            }
+            finalize_mob(world.random(), mob);
+        });
         return;
     }
     // `Shulker.finalizeSpawn`：朝向清零、头跟着，再走 `Mob.finalizeSpawn`。

@@ -87,10 +87,12 @@ pub(crate) fn use_on(world: &mut World, item: &Item, ctx: &UseContext) -> Intera
             hanging::use_on(world, ctx)
         }
         // `SpawnEggItem.useOn`：被点格的碰撞形状为空时生成在那一格，否则沿点击面
-        // 挪一格；流体方块直接放过。落点和 `shouldOffsetYMore` 见 `spawn_egg::use_egg`。
+        // 挪一格。生成什么看物品堆的 `entity_data`，落点和 `shouldOffsetYMore` 见
+        // `spawn_egg::use_egg`。
         // `SpawnEggItem.useOn`: spawn in the clicked cell when its collision shape is
-        // empty, otherwise one cell along the clicked face; fluid cells are refused.
-        _ if spawn_egg::mob_of(ctx.item).is_some() => spawn_egg::use_on(world, ctx),
+        // empty, otherwise one cell along the clicked face. The stack's `entity_data`
+        // picks the entity; see `spawn_egg::use_egg` for the position.
+        _ if crate::dispense::is_spawn_egg(ctx.item) => spawn_egg::use_on(world, ctx),
         _ => default_use_on(world, item, ctx),
     }
 }

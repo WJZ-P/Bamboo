@@ -458,6 +458,13 @@ impl World<'_> {
                 //
                 // `VibrationSystem.Listener.handleGameEvent`: record a candidate; the
                 // entity's own `VibrationSystem.Ticker` fires `User.onReceiveVibration`.
+                let uuid_of = |uid| {
+                    if uid < crate::entity::FIRST_ENTITY_ID {
+                        self.level().player_view(uid)?.uuid
+                    } else {
+                        Some(self.level().entities_table().public_at(uid)?.uuid)
+                    }
+                };
                 let info = crate::game_event::vibration::VibrationInfo {
                     event,
                     distance: source.distance_to_sqr(listener_pos).sqrt() as f32,
@@ -472,10 +479,8 @@ impl World<'_> {
                     source_uuid: context
                         .source_entity
                         .or(context.source_player)
-                        .map(|uid| crate::archive::entity::entity_uuid(uid).to_be_bytes()),
-                    projectile_owner_uuid: context
-                        .projectile_owner
-                        .map(|uid| crate::archive::entity::entity_uuid(uid).to_be_bytes()),
+                        .and_then(uuid_of),
+                    projectile_owner_uuid: context.projectile_owner.and_then(uuid_of),
                 };
                 // `VibrationSystem.User.isValidVibration` 里的可听事件标签：监守者用
                 // `#vibrations`，悦灵用 `#allay_can_listen`。

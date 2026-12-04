@@ -149,7 +149,7 @@ pub fn replay_cushion_scene(name: &str) -> Result<Vec<CushionStep>, String> {
             }
             match &public.kind {
                 KindPublic::Cushion(cushion) => {
-                    passengers.get_or_insert(cushion.passengers.len());
+                    passengers.get_or_insert(public.passengers.len());
                     cushions.push([
                         public.position.x.to_bits() as i64,
                         public.position.y.to_bits() as i64,

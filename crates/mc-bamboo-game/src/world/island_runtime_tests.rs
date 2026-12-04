@@ -29,7 +29,7 @@ use mc_bamboo_world::director::{HOME_REGION, Owner, RegionId, TicketOp};
 
 use super::{
     island_split_tests::{
-        Scene, Y, at, fingerprint, furnish_scene, furnish_scene_with_sand, group_of, misplaced,
+        Scene, Y, at, fingerprint, furnish_groups_with_sand, furnish_scene, group_of, misplaced,
         print, region_at, rng, set_up, with_stack,
     },
     tests::{Client, Frame, Harness, frames_with_id},
@@ -260,7 +260,12 @@ pub(super) fn assert_no_draws(
 /// entities registered but never ticked, open menus, pending lectern slots,
 /// unconfirmed teleports), so leaving any class behind is visible; the
 /// break-it check relies on that.
-fn prepare_pair(multi: &mut Scene, control: &mut Scene, sand_delay: i32) {
+fn prepare_pair(
+    multi: &mut Scene,
+    control: &mut Scene,
+    sand_delay: i32,
+    order: impl FnOnce(&crate::island_partition::IslandPartition, &[ChunkPos]) -> Vec<usize>,
+) -> Vec<usize> {
     let world = &mut multi.server.world;
     let partition = world.master.host.partition_mut().expect("多岛开着");
     let ids = partition.island_ids();
@@ -272,8 +277,12 @@ fn prepare_pair(multi: &mut Scene, control: &mut Scene, sand_delay: i32) {
     assert_eq!(world.islands.len(), 1, "全部并成了一个岛");
     fix_island_randoms(multi);
     fix_island_randoms(control);
-    furnish_scene_with_sand(multi, sand_delay);
-    furnish_scene_with_sand(control, sand_delay);
+    let groups = order(
+        multi.server.world.master.host.partition_mut().unwrap(),
+        &multi.centers,
+    );
+    furnish_groups_with_sand(multi, sand_delay, groups.iter().copied());
+    furnish_groups_with_sand(control, sand_delay, groups.iter().copied());
     // 平时在 tick 边界上是空的两类（还没广播的光照和方块变化），和第 9 步的离线核对一样
     // 每组各放一条，两边放的相同，下一刻照常广播。
     // The two classes that are normally empty at a tick boundary (unsent light
@@ -318,6 +327,7 @@ fn prepare_pair(multi: &mut Scene, control: &mut Scene, sand_delay: i32) {
         "摆完马上拆回每组一个岛"
     );
     assert_in_place(multi, "摆完拆开");
+    groups
 }
 
 /// 让分区器当场做一次拆合（不等迟滞），再照做：有两个以上的岛时随机并两个，不然拆开
@@ -327,6 +337,16 @@ fn prepare_pair(multi: &mut Scene, control: &mut Scene, sand_delay: i32) {
 fn force_topology(scene: &mut Scene, next: &mut impl FnMut() -> u64) -> Option<bool> {
     let world = &mut scene.server.world;
     let partition = world.master.host.partition_mut().expect("多岛开着");
+    let merged = force_partition(partition, next);
+    world.master.host.take_partition_ops();
+    world.settle_islands();
+    merged
+}
+
+fn force_partition(
+    partition: &mut crate::island_partition::IslandPartition,
+    next: &mut impl FnMut() -> u64,
+) -> Option<bool> {
     let ids = partition.island_ids();
     let mut merged = None;
     if ids.len() >= 2 && next().is_multiple_of(2) {
@@ -345,8 +365,6 @@ fn force_topology(scene: &mut Scene, next: &mut impl FnMut() -> u64) -> Option<b
             merged = Some(true);
         }
     }
-    world.master.host.take_partition_ops();
-    world.settle_islands();
     merged
 }
 
@@ -386,7 +404,9 @@ fn run_against_control(seed: u64, ticks: u64, skip: Option<IslandPart>) -> (usiz
     // 拆分时就要漏搬（改坏确认），所以在摆场景之前设好。
     // Set before preparing: the preparation's split must already leave it behind.
     multi.server.world.master.split_skip = skip;
-    prepare_pair(&mut multi, &mut control, late_sand);
+    prepare_pair(&mut multi, &mut control, late_sand, |_, centers| {
+        (0..centers.len()).collect()
+    });
     let mut next = rng(seed ^ 0x7E57);
     let trips: BTreeSet<u64> = (0..6).map(|_| next() % ticks).collect();
     let (mut merges, mut splits) = (0, 0);
@@ -563,7 +583,6 @@ fn run_fresh_entities(
     // The same preparation as the byte-for-byte comparison ([`prepare_pair`]).
     // The sand keeps its original delay of 2, so fresh entities appear inside
     // the window.
-    prepare_pair(&mut multi, &mut control, 2);
     multi.server.world.master.split_break = break_kind;
     let mut next = rng(seed ^ 0x7E57);
     let mut trips: BTreeSet<u64> = (0..6).map(|_| next() % ticks).collect();
@@ -573,6 +592,21 @@ fn run_fresh_entities(
     // spawned on tick 1), so fresh entities really go through one and the
     // break-it check always has something to corrupt.
     trips.insert(FRESH_TRIP);
+    // 单岛按排沙子的顺序取种。让每个岛同刻要用的种子占一段连续区间，
+    // 否则不相邻两组并岛后，夹具重放种子会与另一岛重复，导致实体准入被拒。
+    // Schedule the control's sand in contiguous batches for the islands that will spawn it.
+    // Overlapping replay cursors would give two distinct falling blocks the same identity.
+    let mut preview = next.clone();
+    let groups = prepare_pair(&mut multi, &mut control, 2, |partition, centers| {
+        let mut partition = partition.clone();
+        partition.force_split(partition.island_ids()[0]);
+        for _ in trips.range(..=1) {
+            force_partition(&mut partition, &mut preview);
+        }
+        let mut groups: Vec<_> = (0..centers.len()).collect();
+        groups.sort_by_key(|&group| partition.island_of_chunk(centers[group]).unwrap());
+        groups
+    });
     let (mut merges, mut splits) = (0, 0);
     let mut seen_fresh = false;
     let mut last_peak = multi
@@ -591,6 +625,31 @@ fn run_fresh_entities(
                 Some(true) => merges += 1,
                 Some(false) => splits += 1,
                 None => {}
+            }
+        }
+        if tick == 1 {
+            let mut source = mc_bamboo_blocks::entity::JavaRandom::new(9123);
+            control
+                .server
+                .region()
+                .entities
+                .set_entity_seed_source(source);
+            let mut seen = BTreeSet::new();
+            for &group in &groups {
+                let center = multi.centers[group];
+                let island = multi.server.world.islands.island_of_chunk(center).unwrap();
+                if seen.insert(island) {
+                    multi
+                        .server
+                        .world
+                        .islands
+                        .get_mut(island)
+                        .unwrap()
+                        .region
+                        .entities
+                        .set_entity_seed_source(source);
+                }
+                source.next_long();
             }
         }
         let draws = (random_states(&multi), random_states(&control));
@@ -2332,6 +2391,11 @@ fn decode_map_packets(frames: &[Frame]) -> Vec<(i32, bool, u8)> {
 /// counter, and all maps plus `last_id.dat` survive save/reload.
 #[test]
 fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
+    use crate::container::{ContainerKind, entry_at};
+    use mc_bamboo_blocks::{
+        BlockState, TickPriority,
+        state::{FrontAndTop, ORIENTATION},
+    };
     use mc_bamboo_core::Hand;
     use mc_bamboo_data::items;
     use mc_bamboo_protocol::item::ItemStack;
@@ -2342,6 +2406,7 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
+        let mut crafted = Vec::new();
         let (id_a, id_b, center_a, center_b, colors_a, colors_b);
         {
             let mut scene = set_up(11, Harness::new_islands_with_save(2, &root, 2));
@@ -2407,7 +2472,7 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
             id_b = crate::map::stack_map_id(&stack_b).expect("Bob 拿到 map_id");
             assert_ne!(id_a, id_b, "两个岛创建的地图 ID 绝不能撞号");
             assert_eq!(
-                scene.server.world.master.global.maps().index.last_map_id,
+                scene.server.world.master.global.maps().index.last_map_id(),
                 1,
                 "全服 MapIndex 计到 1"
             );
@@ -2433,13 +2498,47 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
                 "地图 B 采到了非零地形颜色"
             );
 
+            let expected = [data_a.scaled().to_tag(), data_b.scaled().to_tag()];
+            let state = BlockState(blocks::CRAFTER).with(ORIENTATION, FrontAndTop::NorthUp);
+            let positions = [
+                at(scene.centers[0], 8, Y + 3, 8),
+                at(scene.centers[1], 8, Y + 3, 8),
+            ];
+            for ((client, id), pos) in [(&alice, id_a), (&bob, id_b)].into_iter().zip(positions) {
+                let region = scene.server.player_region(client);
+                let hopper = BlockPos::new(pos.x, pos.y, pos.z - 1);
+                assert!(region.chunks.set_block(pos, state.0));
+                assert!(region.chunks.set_block(hopper, blocks::HOPPER));
+                let slots = &mut entry_at(region, pos, ContainerKind::Crafter).slots;
+                slots.fill(ItemStack::new(items::PAPER, 1));
+                slots[4] = crate::map::make_filled_map(id);
+                region
+                    .block_ticks
+                    .schedule(pos, state.block_id(), 0, TickPriority::Normal);
+            }
+            scene.server.tick();
+            for ((client, pos), tag) in [&alice, &bob].into_iter().zip(positions).zip(expected) {
+                let region = scene.server.player_region(client);
+                let hopper = BlockPos::new(pos.x, pos.y, pos.z - 1);
+                let stack = &entry_at(region, hopper, ContainerKind::Hopper).slots[0];
+                let id = crate::map::stack_map_id(stack).expect("漏斗当刻收到了新地图");
+                assert!(id > id_a.max(id_b));
+                let store = scene.server.world.master.global.maps();
+                assert_eq!(store.get(id).expect("本刻已交回地图").to_tag(), tag);
+                crafted.push((id, tag));
+            }
+            assert_ne!(crafted[0].0, crafted[1].0);
+
             scene.server.shut_down();
         }
 
         // 重开同一个世界目录：last_id.dat 与两张地图的数据都要完整读回。
         let reopened = Harness::new_islands_with_save(2, &root, 2);
         let restored = reopened.world.master.global.maps();
-        assert_eq!(restored.index.last_map_id, 1);
+        assert_eq!(restored.index.last_map_id(), 3);
+        for (id, tag) in crafted {
+            assert_eq!(restored.get(id).expect("存档里的合成器地图").to_tag(), tag);
+        }
         let ra = restored.get(id_a).expect("存档读回地图 A");
         let rb = restored.get(id_b).expect("存档读回地图 B");
         assert_eq!((ra.center_x, ra.center_z), center_a);
@@ -2447,7 +2546,15 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
         assert_eq!(ra.colors, colors_a);
         assert_eq!(rb.colors, colors_b);
         assert_eq!(
-            reopened.world.islands.region.global.maps.index.last_map_id, 1,
+            reopened
+                .world
+                .islands
+                .region
+                .global
+                .maps
+                .index
+                .last_map_id(),
+            3,
             "重开后岛快照同步拿到全服地图表"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -2830,7 +2937,7 @@ fn multi_island_split_and_remerge_preserves_all_maps() {
         scene.server.tick();
 
         let maps = scene.server.world.master.global.maps();
-        assert_eq!(maps.index.last_map_id, 1);
+        assert_eq!(maps.index.last_map_id(), 1);
         assert_eq!(
             maps.get(0).expect("合岛后 map 0 仍在").colors,
             colors0_before_split,

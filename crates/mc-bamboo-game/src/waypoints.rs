@@ -239,7 +239,7 @@ impl Visibility {
             if id < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
                 players.push(id);
             } else if let Some(public) = entities.public_at(id) {
-                pending.extend_from_slice(crate::riding::passenger_ids(&public.kind));
+                pending.extend_from_slice(&public.passengers);
             }
         }
         if players.is_empty() {
@@ -1025,7 +1025,7 @@ fn mob_beacon(
             position: row.public.position,
             transmit_range: range.value,
             transmitting: range.value > 0.0,
-            visibility: Visibility::for_mob(entities, &mob.passengers),
+            visibility: Visibility::for_mob(entities, &row.public.passengers),
             ready: !row.state.first_tick,
             icon,
         },
@@ -2054,7 +2054,7 @@ mod tests {
         use mc_bamboo_blocks::entity::{Entity, EntityStore, mob::MobType};
         let mut entities = EntityStore::new();
         let mut carrier = Entity::by_mob_type(MobType::Cow, Vec3::default());
-        carrier.kind.mob_mut().unwrap().passengers.push(RECEIVER.0);
+        carrier.passengers.push(RECEIVER.0);
         let middle = entities.spawn(carrier);
         let hidden = Visibility::for_mob(&entities, &[middle]);
         assert_eq!(hidden, Visibility::Passengers(Arc::from([RECEIVER.0])));

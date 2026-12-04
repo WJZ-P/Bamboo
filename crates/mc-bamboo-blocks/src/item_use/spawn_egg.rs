@@ -1,118 +1,203 @@
 //! 刷怪蛋的 `useOn` 和 `use`：`EntityType.spawn` 走 [`crate::entity::mob::spawn`]。
+//!
+//! 生成什么由物品堆上的 `entity_data` 组件决定（官方 `SpawnEggItem.getType`），没有补丁时
+//! 取物品自己的缺省值。组件里除 `id` 以外的条目照 `TypedEntityData.loadInto` 合进新实体，
+//! 物品名字照 `applyComponentsFromItemStack` 套上。类型不是已建模的生物时按 `PASS` 放过。
+//!
+//! Spawn eggs' `useOn` and `use`; `EntityType.spawn` runs through
+//! [`crate::entity::mob::spawn`]. The stack's `entity_data` component decides what spawns
+//! (vanilla `SpawnEggItem.getType`), falling back to the item default. Its entries other
+//! than `id` are merged in as `TypedEntityData.loadInto` does, and the item name is applied
+//! as `applyComponentsFromItemStack` does. Types that are not modelled mobs `PASS`.
 
-use mc_bamboo_core::Hand;
-use mc_bamboo_data::{BlockAncestor, items};
+use mc_bamboo_core::{BlockPos, Hand, Vec3};
+use mc_bamboo_data::{BlockAncestor, registries::data_component_type as kinds};
+use mc_bamboo_nbt::Tag;
+use mc_bamboo_protocol::{
+    components::{ComponentValue, defaults},
+    item::ItemStack,
+};
 
 use crate::{
     behaviour::{machines::spawner::SpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity},
     context::{Actor, UseContext},
     entity::mob::{MobType, spawn},
+    game_event::{GameEvent, dispatch::EventContext},
     interact::InteractionResult,
     state::{TRIAL_SPAWNER_STATE, TrialSpawnerState},
     world::{ClipFluid, World},
 };
 
-/// 已建模的刷怪蛋会生成哪种生物（官方 `SpawnEggItem.getType` 的默认类型；物品上的
-/// `entity_data` 改类型还没接）。
+/// 一枚刷怪蛋要生成的东西：`SpawnEggItem.getType` 的实体类型、`entity_data` 去掉 `id`
+/// 以后的条目，以及物品的 `custom_name`。
 ///
-/// Which mob a modelled spawn egg spawns (the default type of official
-/// `SpawnEggItem.getType`; an `entity_data` override on the item is not wired yet).
-pub(crate) fn mob_of(item: i32) -> Option<MobType> {
-    Some(match item {
-        items::COW_SPAWN_EGG => MobType::Cow,
-        items::POLAR_BEAR_SPAWN_EGG => MobType::PolarBear,
-        items::MOOSHROOM_SPAWN_EGG => MobType::Mooshroom,
-        items::OCELOT_SPAWN_EGG => MobType::Ocelot,
-        items::CAT_SPAWN_EGG => MobType::Cat,
-        items::RABBIT_SPAWN_EGG => MobType::Rabbit,
-        items::FOX_SPAWN_EGG => MobType::Fox,
-        items::WOLF_SPAWN_EGG => MobType::Wolf,
-        items::HORSE_SPAWN_EGG => MobType::Horse,
-        items::DONKEY_SPAWN_EGG => MobType::Donkey,
-        items::MULE_SPAWN_EGG => MobType::Mule,
-        items::LLAMA_SPAWN_EGG => MobType::Llama,
-        items::ARMADILLO_SPAWN_EGG => MobType::Armadillo,
-        items::GOAT_SPAWN_EGG => MobType::Goat,
-        items::FROG_SPAWN_EGG => MobType::Frog,
-        items::TADPOLE_SPAWN_EGG => MobType::Tadpole,
-        items::BAT_SPAWN_EGG => MobType::Bat,
-        items::PHANTOM_SPAWN_EGG => MobType::Phantom,
-        items::PIG_SPAWN_EGG => MobType::Pig,
-        items::SHEEP_SPAWN_EGG => MobType::Sheep,
-        items::CHICKEN_SPAWN_EGG => MobType::Chicken,
-        items::SQUID_SPAWN_EGG => MobType::Squid,
-        items::GLOW_SQUID_SPAWN_EGG => MobType::GlowSquid,
-        items::COD_SPAWN_EGG => MobType::Cod,
-        items::SALMON_SPAWN_EGG => MobType::Salmon,
-        items::TROPICAL_FISH_SPAWN_EGG => MobType::TropicalFish,
-        items::PUFFERFISH_SPAWN_EGG => MobType::Pufferfish,
-        items::VILLAGER_SPAWN_EGG => MobType::Villager,
-        items::WANDERING_TRADER_SPAWN_EGG => MobType::WanderingTrader,
-        items::TRADER_LLAMA_SPAWN_EGG => MobType::TraderLlama,
-        items::ZOMBIE_SPAWN_EGG => MobType::Zombie,
-        items::SKELETON_SPAWN_EGG => MobType::Skeleton,
-        items::CREEPER_SPAWN_EGG => MobType::Creeper,
-        items::HUSK_SPAWN_EGG => MobType::Husk,
-        items::PARCHED_SPAWN_EGG => MobType::Parched,
-        items::CAMEL_HUSK_SPAWN_EGG => MobType::CamelHusk,
-        items::STRAY_SPAWN_EGG => MobType::Stray,
-        items::BOGGED_SPAWN_EGG => MobType::Bogged,
-        items::SLIME_SPAWN_EGG => MobType::Slime,
-        items::HOGLIN_SPAWN_EGG => MobType::Hoglin,
-        items::ZOGLIN_SPAWN_EGG => MobType::Zoglin,
-        items::MAGMA_CUBE_SPAWN_EGG => MobType::MagmaCube,
-        items::WITHER_SKELETON_SPAWN_EGG => MobType::WitherSkeleton,
-        items::ZOMBIFIED_PIGLIN_SPAWN_EGG => MobType::ZombifiedPiglin,
-        items::DROWNED_SPAWN_EGG => MobType::Drowned,
-        items::GUARDIAN_SPAWN_EGG => MobType::Guardian,
-        items::ELDER_GUARDIAN_SPAWN_EGG => MobType::ElderGuardian,
-        items::CREAKING_SPAWN_EGG => MobType::Creaking,
-        items::SULFUR_CUBE_SPAWN_EGG => MobType::SulfurCube,
-        items::NAUTILUS_SPAWN_EGG => MobType::Nautilus,
-        items::ZOMBIE_NAUTILUS_SPAWN_EGG => MobType::ZombieNautilus,
-        items::WITCH_SPAWN_EGG => MobType::Witch,
-        items::PILLAGER_SPAWN_EGG => MobType::Pillager,
-        items::VINDICATOR_SPAWN_EGG => MobType::Vindicator,
-        items::RAVAGER_SPAWN_EGG => MobType::Ravager,
-        items::SPIDER_SPAWN_EGG => MobType::Spider,
-        items::ENDERMAN_SPAWN_EGG => MobType::Enderman,
-        items::CAVE_SPIDER_SPAWN_EGG => MobType::CaveSpider,
-        items::STRIDER_SPAWN_EGG => MobType::Strider,
-        _ => return None,
-    })
+/// What one spawn egg spawns: the entity type of `SpawnEggItem.getType`, the
+/// `entity_data` entries without `id`, and the item's `custom_name`.
+pub(crate) struct Egg {
+    /// 实体类型的注册表 ID。
+    /// The entity type registry ID.
+    pub entity_type: i32,
+    /// `TypedEntityData` 的条目（不含 `id`）。缺省的刷怪蛋是空的。
+    /// The `TypedEntityData` entries (without `id`); empty for a default egg.
+    pub data: Vec<(String, Tag)>,
+    /// `custom_name` 组件。
+    /// The `custom_name` component.
+    pub custom_name: Option<Tag>,
 }
 
-/// 物品是已建模的刷怪蛋时的 `SpawnEggItem.useOn`。
-///
-/// `SpawnEggItem.useOn` for a modelled spawn egg.
-pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
-    match mob_of(ctx.item) {
-        Some(kind) => use_egg(world, ctx, kind),
-        None => InteractionResult::Pass,
+impl Egg {
+    /// 这个类型对应的已建模生物。
+    /// The modelled mob of this type.
+    pub(crate) fn mob(&self) -> Option<MobType> {
+        MobType::by_entity_type(self.entity_type)
+    }
+
+    /// `EntityType.canSpawn`：和平难度不让敌对生物生成。
+    /// `EntityType.canSpawn`: hostile mobs cannot spawn on peaceful.
+    fn can_spawn(kind: MobType, world: &World) -> bool {
+        kind.allowed_in_peaceful() || world.difficulty_id() != 0
+    }
+
+    /// `EntityType.spawn(level, stack, user, pos, SPAWN_ITEM_USE, ...)`：带上名字和实体数据。
+    /// 有实体数据时才做一次 `saveWithoutId` → 合并 → `load`（缺省的刷怪蛋没有条目）。
+    ///
+    /// `EntityType.spawn(level, stack, user, pos, SPAWN_ITEM_USE, ...)` with the name and
+    /// entity data. The save / merge / load round trip only runs when there are entries.
+    fn spawn(
+        &self,
+        world: &mut World,
+        kind: MobType,
+        pos: BlockPos,
+        should_offset_y: bool,
+        offset_more: bool,
+    ) {
+        spawn::spawn_item_use_egg(
+            world,
+            kind,
+            pos,
+            should_offset_y,
+            offset_more,
+            self.custom_name.clone(),
+            (!self.data.is_empty()).then_some(self.data.as_slice()),
+        );
     }
 }
 
+/// 物品是刷怪蛋（官方 `SpawnEggItem` 类）时，读出它要生成什么。`entity_data` 被补丁删掉时
+/// `entity_type` 为 `None`（官方 `getType` 返回 null）。
+///
+/// For a spawn egg (vanilla `SpawnEggItem`), what it spawns. `None` inside when the patch
+/// removed `entity_data` (vanilla `getType` returns null).
+pub(crate) fn egg_of(item: i32, stack: Option<&ItemStack>) -> Option<Option<Egg>> {
+    if !crate::dispense::is_spawn_egg(item) {
+        return None;
+    }
+    let patch = stack.map(ItemStack::patch).unwrap_or_default();
+    let Some(ComponentValue::EntityData(data)) =
+        defaults::resolve(item, &patch, kinds::ENTITY_DATA)
+    else {
+        return Some(None);
+    };
+    let custom_name = match defaults::resolve(item, &patch, kinds::CUSTOM_NAME) {
+        Some(ComponentValue::CustomName(name)) => Some(name.tag().clone()),
+        _ => None,
+    };
+    Some(Some(Egg {
+        entity_type: data.kind,
+        data: data.tag.clone(),
+        custom_name,
+    }))
+}
+
+/// `SpawnEggItem.useOn`。物品不是刷怪蛋时 `PASS`。
+///
+/// `SpawnEggItem.useOn`; `PASS` when the item is not a spawn egg.
+pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
+    match egg_of(ctx.item, ctx.stack) {
+        None => InteractionResult::Pass,
+        Some(egg) => use_egg(world, ctx, egg),
+    }
+}
+
+/// `spawnMob` 成功之后：`itemStack.consume(1, user)`（生存模式减一个），再
+/// `level.gameEvent(user, ENTITY_PLACE, pos)`。
+///
+/// After a successful `spawnMob`: `itemStack.consume(1, user)` (shrink in survival), then
+/// `level.gameEvent(user, ENTITY_PLACE, pos)`.
+fn spawned(world: &mut World, actor: &Actor, pos: BlockPos) -> InteractionResult {
+    world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
+    world.game_event(
+        GameEvent::EntityPlace,
+        Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ),
+        EventContext {
+            source_player: Some(actor.uid),
+            ..Default::default()
+        },
+    );
+    InteractionResult::Success
+}
+
+/// 刷怪笼改了实体之后：`level.gameEvent(player, BLOCK_CHANGE, pos)`，再
+/// `itemStack.shrink(1)`（生存模式减一个）。
+///
+/// After a spawner took the egg: `level.gameEvent(player, BLOCK_CHANGE, pos)`, then
+/// `itemStack.shrink(1)` (one fewer in survival).
+fn spawner_changed(world: &mut World, actor: &Actor, pos: BlockPos) -> InteractionResult {
+    world.game_event(
+        GameEvent::BlockChange,
+        Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ),
+        EventContext {
+            source_player: Some(actor.uid),
+            ..Default::default()
+        },
+    );
+    world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
+    InteractionResult::Success
+}
+
 /// 官方 `SpawnEggItem.use`：对着空气用时从眼睛看出去，只停在流体源头上。没碰到方块是
-/// `PASS`；碰到的不是流体方块也是 `PASS`；`level.mayInteract(player, pos)`（出生点保护和
-/// 世界边界）不过是 `FAIL`；否则在那一格按 `(false, false)` 生成（不往下找落脚处）。
-/// 物品不是已建模的刷怪蛋时返回 `None`。`mayUseItemAt` 和水桶一样按真处理。
+/// `PASS`；`getType` 为空或者 `canSpawn` 不过是 `FAIL`；碰到的不是流体方块是 `PASS`；
+/// `level.mayInteract(player, pos)`（出生点保护和世界边界）不过是 `FAIL`；否则在那一格按
+/// `(false, false)` 生成（不往下找落脚处）。物品不是刷怪蛋时返回 `None`。`mayUseItemAt`
+/// 和水桶一样按真处理。
 ///
 /// Official `SpawnEggItem.use`: used in the air it looks from the eyes and stops only on
-/// fluid sources. No block hit is `PASS`; a hit that is not a liquid block is `PASS`
-/// too; failing `level.mayInteract(player, pos)` (spawn protection and the world border)
-/// is `FAIL`; otherwise the mob spawns in that cell with `(false, false)` (no search
-/// for footing). `None` when the item is not a modelled spawn egg. `mayUseItemAt` is
-/// taken as true, as for buckets.
+/// fluid sources. No block hit is `PASS`; a null `getType` or a failed `canSpawn` is
+/// `FAIL`; a hit that is not a liquid block is `PASS`; failing
+/// `level.mayInteract(player, pos)` (spawn protection and the world border) is `FAIL`;
+/// otherwise the mob spawns in that cell with `(false, false)` (no search for footing).
+/// `None` when the item is not a spawn egg. `mayUseItemAt` is taken as true, as for
+/// buckets.
 pub(crate) fn use_in_air(
     world: &mut World,
     actor: &Actor,
     hand: Hand,
+    stack: Option<&ItemStack>,
 ) -> Option<InteractionResult> {
-    let kind = mob_of(actor.item_in(hand))?;
+    let egg = egg_of(actor.item_in(hand), stack)?;
     let (from, to) = actor.view_segment();
     let Some(hit) = world.clip(from, to, ClipFluid::SourceOnly, actor.main_hand) else {
         return Some(InteractionResult::Pass);
     };
+    let Some(egg) = egg else {
+        return Some(InteractionResult::Fail);
+    };
+    // 没建模的实体类型：当作这次没有生成，交给别的路径。
+    // An unmodelled entity type: treat it as not spawning and let other paths run.
+    let Some(kind) = egg.mob() else {
+        return Some(InteractionResult::Pass);
+    };
+    if !Egg::can_spawn(kind, world) {
+        return Some(InteractionResult::Fail);
+    }
     let pos = hit.pos;
     if !world.block_state(pos).is_a(BlockAncestor::LiquidBlock) {
         return Some(InteractionResult::Pass);
@@ -120,18 +205,26 @@ pub(crate) fn use_in_air(
     if !world.player_may_interact(actor.uid, pos) {
         return Some(InteractionResult::Fail);
     }
-    spawn::spawn_egg(world, kind, pos, false, false, None);
-    // `SpawnEggItem.spawnMob` 的 `itemStack.consume(1, null)`：生存模式减一个。
-    // `SpawnEggItem.spawnMob`'s `itemStack.consume(1, null)`: shrink in survival.
-    world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
-    Some(InteractionResult::Success)
+    egg.spawn(world, kind, pos, false, false);
+    Some(spawned(world, actor, pos))
 }
 
-/// 官方 `SpawnEggItem.useOn`：`mayUseItemAt` 通过之后调 `spawnMob`，成功时消耗一个物品。
+/// 官方 `SpawnEggItem.useOn`：`getType` 为空或者 `canSpawn` 不过是 `FAIL`；点到刷怪笼改它
+/// 的实体；否则 `spawnMob`，成功时消耗一个物品并发 `ENTITY_PLACE`。
 ///
-/// Vanilla's `SpawnEggItem.useOn` calls `spawnMob` after `mayUseItemAt` passes and
-/// consumes one item on success.
-pub(super) fn use_egg(world: &mut World, ctx: &UseContext, kind: MobType) -> InteractionResult {
+/// Vanilla's `SpawnEggItem.useOn`: a null `getType` or a failed `canSpawn` is `FAIL`; a
+/// spawner gets its entity rewritten; otherwise `spawnMob` consumes one item and posts
+/// `ENTITY_PLACE` on success.
+pub(super) fn use_egg(world: &mut World, ctx: &UseContext, egg: Option<Egg>) -> InteractionResult {
+    let Some(egg) = egg else {
+        return InteractionResult::Fail;
+    };
+    let Some(kind) = egg.mob() else {
+        return InteractionResult::Pass;
+    };
+    if !Egg::can_spawn(kind, world) {
+        return InteractionResult::Fail;
+    }
     let clicked = ctx.clicked_pos();
     let face = ctx.clicked_face();
     let state = world.block_state(clicked);
@@ -146,9 +239,7 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, kind: MobType) -> Int
         let _ = world.with_block_entity::<SpawnerBlockEntity, _>(clicked, |spawner, world| {
             spawner.set_entity_id(kind, world);
         });
-        // `SpawnEggItem.useOn` 的 `itemStack.shrink(1)`：生存模式减一个。
-        world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
-        return InteractionResult::Success;
+        return spawner_changed(world, ctx.actor, clicked);
     }
     // 试炼刷怪笼的方块实体也是 `Spawner`：`TrialSpawnerBlockEntity.setEntityId` 走
     // `overrideEntityToSpawn`，清掉这一轮、只刷这种生物，再 `setState(INACTIVE)`
@@ -167,8 +258,7 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, kind: MobType) -> Int
         });
         let inactive = state.with(TRIAL_SPAWNER_STATE, TrialSpawnerState::Inactive);
         world.set_block_and_update(clicked, inactive);
-        world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
-        return InteractionResult::Success;
+        return spawner_changed(world, ctx.actor, clicked);
     }
     // 官方 `SpawnEggItem.useOn` 不检查流体：`spawnEggItem.useOn` 只看被点格的
     // 碰撞形状（水方块为空），所以水方块上照样生成。
@@ -195,17 +285,15 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, kind: MobType) -> Int
         clicked.relative(face)
     };
     let offset_more = spawn_pos != clicked && face == mc_bamboo_core::Direction::Up;
-    spawn::spawn_egg(world, kind, spawn_pos, true, offset_more, None);
-    // `SpawnEggItem.spawnMob` 的 `itemStack.consume(1, null)`：生存模式减一个。
-    // `SpawnEggItem.spawnMob`'s `itemStack.consume(1, null)`: shrink in survival.
-    world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
-    InteractionResult::Success
+    egg.spawn(world, kind, spawn_pos, true, offset_more);
+    spawned(world, ctx.actor, spawn_pos)
 }
 
 #[cfg(test)]
 mod tests {
     use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
     use mc_bamboo_data::{blocks, items};
+    use mc_bamboo_protocol::item::ItemStack;
 
     use super::*;
     use crate::{
@@ -213,6 +301,10 @@ mod tests {
         context::BlockHit,
         testing::{TestLevel, actor_holding, top_hit},
     };
+
+    fn cow_egg() -> Option<Egg> {
+        egg_of(items::COW_SPAWN_EGG, None).expect("牛的刷怪蛋")
+    }
 
     /// 点中 `pos` 的某一面，返回新生成实体的位置。
     fn spawn_at(
@@ -241,7 +333,7 @@ mod tests {
                 inside: false,
             };
             let ctx = UseContext::new(&actor, Hand::Main, hit);
-            let result = use_egg(&mut world, &ctx, MobType::Cow);
+            let result = use_egg(&mut world, &ctx, cow_egg());
             assert_eq!(result, InteractionResult::Success);
             let _ = world.into_effects();
             result
@@ -278,7 +370,7 @@ mod tests {
             world.set_block_entity(Box::new(TrialSpawnerBlockEntity::new(pos, trial)));
             let ctx = UseContext::new(&actor, Hand::Main, top_hit(pos));
             assert_eq!(
-                use_egg(&mut world, &ctx, MobType::Cow),
+                use_egg(&mut world, &ctx, cow_egg()),
                 InteractionResult::Success
             );
             let trial = world
@@ -367,7 +459,7 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         let ctx = UseContext::new(&actor, Hand::Main, top_hit(pos));
         assert_eq!(
-            use_egg(&mut world, &ctx, MobType::Cow),
+            use_egg(&mut world, &ctx, cow_egg()),
             InteractionResult::Success
         );
         let ids = level.entities().ids();
@@ -375,6 +467,206 @@ mod tests {
         assert_eq!(
             level.entities().public_at(ids[0]).unwrap().position,
             Vec3::new(0.5, 64.0, 0.5)
+        );
+    }
+
+    /// 物品堆补上 `entity_data` / `custom_name` 后的刷怪蛋。
+    fn egg_stack(
+        item: i32,
+        data: Option<(i32, Vec<(String, mc_bamboo_nbt::Tag)>)>,
+        name: Option<&str>,
+    ) -> ItemStack {
+        use mc_bamboo_protocol::components::{ComponentPatch, PatchEntry, TypedEntityData};
+        let mut patch = ComponentPatch::new();
+        match data {
+            Some((kind, tag)) => patch.put(
+                kinds::ENTITY_DATA,
+                PatchEntry::Set(ComponentValue::EntityData(TypedEntityData { kind, tag })),
+            ),
+            None => patch.put(kinds::ENTITY_DATA, PatchEntry::Removed),
+        }
+        if let Some(name) = name {
+            patch.put(
+                kinds::CUSTOM_NAME,
+                PatchEntry::Set(ComponentValue::CustomName(
+                    mc_bamboo_protocol::text::Component::text(name),
+                )),
+            );
+        }
+        let mut stack = ItemStack::new(item, 3);
+        let (added, removed) = patch.to_opaque();
+        stack.added = added;
+        stack.removed = removed;
+        stack
+    }
+
+    /// 点石头顶面用一枚刷怪蛋，返回结果、生成的实体、感测体收到的事件和用掉的世界随机数。
+    fn use_stack_on_stone(
+        stack: &ItemStack,
+    ) -> (
+        InteractionResult,
+        Vec<crate::entity::Entity>,
+        Option<(crate::game_event::GameEvent, Vec3)>,
+        bool,
+    ) {
+        let stone = BlockPos::new(0, 63, 0);
+        let sensor = BlockPos::new(0, 64, 3);
+        let mut level = TestLevel::new();
+        level.set(stone, BlockState(blocks::STONE));
+        level.set(sensor, BlockState(blocks::SCULK_SENSOR).default_state());
+        let actor = actor_holding(stack.item);
+        let mut ticks = BlockTicks::default();
+        let (result, event, one_draw) = {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.set_block_entity(crate::behaviour::misc::sculk_entity::create_block_entity(
+                sensor, false,
+            ));
+            world.tick_block_entities();
+            // 只取朝向那一次 `nextFloat`：和单独取一次的副本对得上。
+            // Only the yaw `nextFloat` is drawn: matches a copy that draws once.
+            let expected = world.random().clone();
+            let _ = expected.next_float();
+            let mut ctx = UseContext::new(&actor, Hand::Main, top_hit(stone));
+            ctx.stack = Some(stack);
+            let result = use_on(&mut world, &ctx);
+            let one_draw = world.random().next_long() == expected.next_long();
+            let event = world
+                .with_block_entity::<crate::behaviour::misc::sculk_entity::SculkSensorEntity, _>(
+                    sensor,
+                    |entity, _| entity.candidate(),
+                )
+                .flatten()
+                .map(|(kind, position, _)| (kind, position));
+            let _ = world.into_effects();
+            (result, event, one_draw)
+        };
+        let entities = level.entities().iter().collect();
+        (result, entities, event, one_draw)
+    }
+
+    /// 猪刷怪蛋的 `entity_data` 改成盔甲架：照组件生成盔甲架，载入组件里的 `Small`，
+    /// 套上物品名字。盔甲架不是 `Mob`，不跑 `finalizeSpawn`，只取朝向那一次世界随机数；
+    /// 成功后在落点发 `ENTITY_PLACE`。
+    ///
+    /// A pig egg whose `entity_data` names an armour stand spawns that stand, loads `Small`
+    /// and takes the item name. Armour stands are not `Mob`s: no `finalizeSpawn`, only the
+    /// yaw draw from the level random; `ENTITY_PLACE` fires at the spawn cell.
+    #[test]
+    fn an_egg_spawns_the_type_in_its_entity_data() {
+        let stack = egg_stack(
+            items::PIG_SPAWN_EGG,
+            Some((
+                mc_bamboo_data::registries::entity_type::ARMOR_STAND,
+                vec![("Small".to_owned(), mc_bamboo_nbt::Tag::Byte(1))],
+            )),
+            Some("Statue"),
+        );
+        let (result, entities, event, one_draw) = use_stack_on_stone(&stack);
+        assert_eq!(result, InteractionResult::Success);
+        assert_eq!(entities.len(), 1, "只生成一个盔甲架");
+        let mob = entities[0].kind.mob().expect("盔甲架");
+        assert_eq!(mob.mob_type, MobType::ArmorStand);
+        assert!(mob.armor_stand.is_small(), "Small 被载入");
+        assert!(mob.custom_name.is_some(), "物品名字套上");
+        assert_eq!(entities[0].position, Vec3::new(0.5, 64.0, 0.5));
+        assert!(one_draw, "盔甲架不跑 finalizeSpawn");
+        assert_eq!(
+            event,
+            Some((
+                crate::game_event::GameEvent::EntityPlace,
+                Vec3::new(0.5, 64.5, 0.5)
+            ))
+        );
+    }
+
+    /// `entity_data` 被补丁删掉时 `getType` 为空，`useOn` 直接 `FAIL`，什么都不生成。
+    ///
+    /// With `entity_data` removed by the patch `getType` is null: `useOn` fails outright.
+    #[test]
+    fn an_egg_without_entity_data_fails() {
+        let stack = egg_stack(items::COW_SPAWN_EGG, None, None);
+        let (result, entities, event, _) = use_stack_on_stone(&stack);
+        assert_eq!(result, InteractionResult::Fail);
+        assert!(entities.is_empty());
+        assert_eq!(event, None);
+    }
+
+    /// 不在旧白名单里的海豚刷怪蛋：对着水面用，按缺省的 `entity_data` 在水里生成海豚。
+    ///
+    /// The dolphin egg, missing from the old whitelist, spawns a dolphin in water through
+    /// its default `entity_data`.
+    #[test]
+    fn a_dolphin_egg_spawns_at_the_water_surface() {
+        let mut level = TestLevel::new();
+        for y in 60..=64 {
+            level.set(
+                BlockPos::new(0, y, 0),
+                BlockState(blocks::WATER).default_state(),
+            );
+        }
+        let mut actor = actor_holding(items::DOLPHIN_SPAWN_EGG);
+        actor.position = Vec3::new(0.5, 65.0, 0.5);
+        actor.pitch = 90.0;
+        let stack = ItemStack::new(items::DOLPHIN_SPAWN_EGG, 1);
+        let mut ticks = BlockTicks::default();
+        let outcome =
+            crate::use_item_with_stack(&mut level, &mut ticks, &actor, Hand::Main, &stack);
+        assert_eq!(outcome.result, InteractionResult::Success);
+        let entities: Vec<_> = level.entities().iter().collect();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(
+            entities[0].kind.mob().map(|mob| mob.mob_type),
+            Some(MobType::Dolphin)
+        );
+        assert_eq!(entities[0].position, Vec3::new(0.5, 64.0, 0.5));
+    }
+
+    /// 铜傀儡刷怪蛋：`CopperGolem.finalizeSpawn` 先在实体位置报一声
+    /// `entity.copper_golem.spawn`（中性、音量音高 1），只报这一次。
+    ///
+    /// A copper golem egg: `CopperGolem.finalizeSpawn` plays `entity.copper_golem.spawn`
+    /// once at the entity position (neutral, volume and pitch 1).
+    #[test]
+    fn a_copper_golem_egg_announces_the_golem() {
+        use mc_bamboo_data::sounds::{self, sound_event};
+
+        use crate::level::Effect;
+        let stone = BlockPos::new(0, 63, 0);
+        let mut level = TestLevel::new();
+        level.set(stone, BlockState(blocks::STONE));
+        let actor = actor_holding(items::COPPER_GOLEM_SPAWN_EGG);
+        let stack = ItemStack::new(items::COPPER_GOLEM_SPAWN_EGG, 1);
+        let mut ticks = BlockTicks::default();
+        let effects = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ctx = UseContext::new(&actor, Hand::Main, top_hit(stone));
+            ctx.stack = Some(&stack);
+            assert_eq!(use_on(&mut world, &ctx), InteractionResult::Success);
+            world.into_effects()
+        };
+        let spawn = i32::from(sound_event("minecraft:entity.copper_golem.spawn"));
+        let played: Vec<_> = effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Sound { sound, .. } if *sound == spawn))
+            .collect();
+        assert_eq!(
+            played,
+            [&Effect::Sound {
+                sound: spawn,
+                source: sounds::NEUTRAL,
+                x: 0.5,
+                y: 64.0,
+                z: 0.5,
+                volume: 1.0,
+                pitch: 1.0,
+                except_initiator: false,
+                seed: None,
+            }]
+        );
+        let entities: Vec<_> = level.entities().iter().collect();
+        assert_eq!(
+            entities[0].kind.mob().map(|mob| mob.mob_type),
+            Some(MobType::CopperGolem)
         );
     }
 

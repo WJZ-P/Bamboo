@@ -181,8 +181,20 @@ fn update_intervals_come_from_the_entity_type() {
 
 #[test]
 fn entity_uuids_are_unique() {
-    assert_ne!(entity_uuid(1), entity_uuid(2));
-    assert_eq!(entity_uuid(1), entity_uuid(1));
+    let mut store = mc_bamboo_blocks::EntityStore::new();
+    store.set_entity_seeds(0);
+    let mut add = || {
+        let entity = mc_bamboo_blocks::entity::Entity::experience_orb(Vec3::default(), 1);
+        let uid = store.spawn(entity);
+        let row = store.public_at(uid).unwrap();
+        *Snapshot::of(row).uuid
+    };
+    let first = add();
+    assert_eq!(
+        first,
+        0x42ac53f1_1841_413f_8b0d_96f82f7815fa_u128.to_be_bytes()
+    );
+    assert_ne!(add(), first);
 }
 
 #[derive(Default)]
@@ -253,11 +265,16 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             KindPublic::Tnt {
                 fuse: (kind % 90) as i32,
             },
-            KindState::Tnt,
+            KindState::Tnt {
+                owner: None,
+                owner_uuid: None,
+            },
         ),
     };
     EntityRow {
         public: EntityPublic {
+            passengers: Default::default(),
+            uuid: [0; 16],
             uid: 0,
             kind,
             position: pos,
@@ -736,14 +753,12 @@ fn mob_sync_matches_the_snapshot_reference_byte_for_byte() {
                     6 if other != uid => {
                         // 骑上：载具的名单和乘客的 `vehicle` 一起改（两边各改各的那一半）。
                         // Mount: the vehicle's list and the rider's `vehicle` change together.
-                        entity.with_mob(|_, mob| {
-                            if !mob.passengers.contains(&other) {
-                                mob.passengers.push(other);
-                            }
-                        });
+                        if !entity.passengers.contains(&other) {
+                            entity.passengers.push(other);
+                        }
                     }
                     7 => {
-                        entity.with_mob(|_, mob| mob.passengers.clear());
+                        entity.passengers.clear();
                         entity.vehicle = None;
                     }
                     _ => entity.position.y += step,
@@ -1428,9 +1443,7 @@ fn a_jockey_pairs_with_set_passengers_in_both_directions() {
     let mut zombie = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.5, 64.0, 0.5));
     zombie.id = rider_id;
     zombie.vehicle = Some(vehicle_id);
-    if let Some(mob) = chicken.kind.mob_mut() {
-        mob.passengers.push(rider_id);
-    }
+    chicken.passengers.push(rider_id);
     let chicken = chicken.split();
     let zombie = zombie.split();
     let snapshots = vec![Snapshot::of(&chicken.public), Snapshot::of(&zombie.public)];
@@ -1555,10 +1568,8 @@ fn passenger_list_changes_send_exactly_one_set_passengers() {
     let mob = FIRST_ENTITY_ID + 1;
     let mut horse = Entity::by_mob_type(MobType::Horse, Vec3::new(8.5, 64.0, 8.5));
     horse.id = vehicle;
-    horse.with_mob(|_, m| {
-        m.passengers.push(player);
-        m.passengers.push(mob);
-    });
+    horse.passengers.push(player);
+    horse.passengers.push(mob);
     let public = horse.split().public;
     let mut links = Links::default();
     let sink = Sink::default();
@@ -1661,7 +1672,7 @@ fn hanging_entities_sync_add_packet_and_metadata_deltas() {
     let p_pairing = p_tracked.pairing_packets(&p_snap);
     let expected_add = mc_bamboo_protocol::frame::packet_body(&AddEntity {
         entity_id: 77,
-        uuid: Uuid::from_bytes(p_snap.data.stable_uuid().expect("painting uuid")),
+        uuid: Uuid::from_bytes(*p_snap.uuid),
         entity_type: mc_bamboo_data::registries::entity_type::PAINTING,
         position: pos.corner(),
         movement: Vec3::default(),

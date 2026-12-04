@@ -15,10 +15,7 @@ pub(crate) fn run(mut java: Command, options: &[&str]) -> Result<(), String> {
         std::fs::create_dir(&root).map_err(|e| e.to_string())?;
         // 同一只掉落物在两个世界里使用相同的运行时 UUID。
         // Give the dropped item the same live UUID in both worlds.
-        let uuid = mc_bamboo_blocks::archive::entity::entity_uuid_tag(
-            mc_bamboo_blocks::entity::FIRST_ENTITY_ID,
-        )
-        .to_snbt();
+        let uuid = "[I;47787,0,0,16777216]";
         let entity = format!(
             concat!(
                 r#"{{id:"minecraft:item",Pos:[15.25d,64.5d,3.75d],Motion:[0.0d,0.0d,0.0d],"#,

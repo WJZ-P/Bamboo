@@ -514,10 +514,7 @@ impl TrackedEntity {
     ) {
         out.put(&AddEntity {
             entity_id: snapshot.id,
-            uuid: snapshot
-                .data
-                .stable_uuid()
-                .map_or_else(|| entity_uuid(snapshot.id), Uuid::from_bytes),
+            uuid: Uuid::from_bytes(*snapshot.uuid),
             entity_type: snapshot.entity_type,
             position: snapshot.data.add_entity_position().unwrap_or(self.base),
             movement: self.pairing_movement,
@@ -1079,6 +1076,7 @@ impl TrackedEntity {
 /// data. The oracle feeds the same snapshot to [`TrackedEntity::step`].
 #[derive(Debug, Clone)]
 pub struct Snapshot<'a> {
+    uuid: &'a [u8; 16],
     id: i32,
     entity_type: i32,
     position: Vec3,
@@ -1255,6 +1253,7 @@ impl<'a> Snapshot<'a> {
     pub fn of(public: &'a EntityPublic) -> Self {
         Self {
             id: public.uid,
+            uuid: &public.uuid,
             entity_type: public.kind.entity_type(),
             position: public.position,
             delta: public.delta,
@@ -1295,7 +1294,7 @@ impl<'a> Snapshot<'a> {
             },
             sync_position: public.sync_position,
             fall_flying: false,
-            passengers: passengers_of(&public.kind),
+            passengers: &public.passengers[..],
             vehicle: public.vehicle,
         }
     }
@@ -1339,19 +1338,6 @@ impl<'a> Snapshot<'a> {
 
     fn track_deltas(&self) -> bool {
         entity_types::FACTS[self.entity_type as usize].track_deltas
-    }
-}
-
-/// 载具的乘客名单（官方 `Entity.getPassengers()`），不是载具的是空表。
-///
-/// A vehicle's passenger list (vanilla `Entity.getPassengers()`); empty for others.
-fn passengers_of(kind: &KindPublic) -> &[i32] {
-    match kind {
-        KindPublic::Mob(mob) => &mob.passengers,
-        KindPublic::Minecart(cart) => &cart.passengers,
-        KindPublic::Boat(boat) => &boat.passengers,
-        KindPublic::Cushion(cushion) => &cushion.passengers,
-        _ => &[],
     }
 }
 
@@ -1424,33 +1410,6 @@ impl<'a> KindData<'a> {
                 | Self::ShulkerBullet(_)
                 | Self::FireworkRocket(_)
         )
-    }
-
-    /// 生物自己的 UUID；其它三类按网络 ID 派生。
-    fn stable_uuid(&self) -> Option<[u8; 16]> {
-        match self {
-            Self::Mob(mob) => Some(mob.uuid),
-            Self::Boat(boat) => boat.saved_uuid,
-            Self::Arrow(arrow) => Some(arrow.uuid),
-            Self::LlamaSpit(spit) => Some(spit.uuid),
-            Self::Egg(egg) => Some(egg.uuid),
-            Self::SplashPotion(potion) => Some(potion.uuid),
-            Self::AreaEffectCloud(cloud) => Some(cloud.uuid),
-            Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => Some(fireball.uuid),
-            Self::WindCharge(charge) => Some(charge.uuid),
-            Self::WitherSkull(skull) => Some(skull.uuid),
-            Self::DragonFireball(fireball) => Some(fireball.uuid),
-            Self::ShulkerBullet(bullet) => Some(bullet.uuid),
-            Self::FireworkRocket(firework) => Some(firework.uuid),
-            Self::FishingHook(hook) => Some(hook.uuid),
-            Self::EyeOfEnder(eye) => Some(eye.uuid),
-            Self::EndCrystal(crystal) => Some(crystal.uuid),
-            Self::Painting(painting) => Some(painting.uuid),
-            Self::ItemFrame(frame) => Some(frame.uuid),
-            Self::Decor(data) => Some(data.base.uuid),
-            Self::Cushion(cushion) => Some(cushion.base.uuid),
-            _ => None,
-        }
     }
 
     /// `getXRot()`。只有生物有俯仰角。
@@ -4110,9 +4069,12 @@ fn remove_missing(region: &mut Region) {
         }
     }
     for id in stale {
-        let Some(tracked) = region.entity_tracking.tracked.remove(&id) else {
-            continue;
-        };
+        remove_tracked(region, id);
+    }
+}
+
+pub(crate) fn remove_tracked(region: &mut Region, id: i32) {
+    if let Some(tracked) = region.entity_tracking.tracked.remove(&id) {
         let frames = encode_frames(&RemoveEntities { entity_ids: &[id] });
         for viewer in tracked.seen_by {
             region.links.send_frames(viewer, &frames);
@@ -4212,7 +4174,7 @@ fn update_pairings(
         let vehicle = snapshot.vehicle.and_then(|vehicle| {
             entities
                 .public_at(vehicle)
-                .map(|public| (vehicle, passengers_of(&public.kind)))
+                .map(|public| (vehicle, &public.passengers[..]))
         });
         let frames = pairing_frames(snapshot, tracked, vehicle);
         for viewer in gained {
@@ -4437,7 +4399,7 @@ fn passenger_tracking_range(
         }
         if let Some(public) = entities.public_at(id) {
             range = range.max(entity_tracking_range(public.kind.entity_type()));
-            let children = passengers_of(&public.kind);
+            let children = &public.passengers[..];
             if !children.is_empty() && seen.insert(id) {
                 nested.extend_from_slice(children);
             }
@@ -4474,12 +4436,6 @@ fn frame_from_body(body: &[u8]) -> Vec<u8> {
     frames.extend_from_slice(&header.0[..header.1]);
     frames.extend_from_slice(body);
     frames
-}
-
-/// 官方实体的 UUID 是随机的；这里由实体 ID 推出来，同一个实体每次重启都一样，
-/// 测试才比得了。客户端只要求它唯一。存档里的 `UUID` 用同一份推导。
-fn entity_uuid(id: i32) -> Uuid {
-    Uuid::from_u128(mc_bamboo_blocks::archive::entity_uuid(id))
 }
 
 /// 每 tick 调用一次。对应 `ServerEntity.sendChanges`：核心逻辑全在
@@ -4621,7 +4577,7 @@ mod armour_stand_tests {
             mob.armor_stand.set_small(true);
             mob.armor_stand.head_pose = armor_stand::Rotations::new(1.0, 2.0, 3.0);
         });
-        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false);
+        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false, &entity.passengers);
         let data = mob_non_default_data(&public);
         assert!(data.contains(&EntityData::ArmorStandFlags(1)));
         assert!(data.contains(&EntityData::ArmorStandHeadPose([1.0, 2.0, 3.0])));
@@ -4645,7 +4601,7 @@ mod armour_stand_tests {
     fn an_invisible_stand_syncs_the_shared_invisible_flag() {
         let mut entity = Entity::by_mob_type(MobType::ArmorStand, Vec3::default());
         entity.with_mob(|_, mob| mob.armor_stand.invisible = true);
-        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false);
+        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false, &entity.passengers);
         assert!(public.invisible);
         let data = mob_non_default_data(&public);
         assert!(data.contains(&EntityData::SharedFlags(

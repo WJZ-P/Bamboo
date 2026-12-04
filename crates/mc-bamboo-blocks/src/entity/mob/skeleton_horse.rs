@@ -204,9 +204,7 @@ pub fn spawn_trap(world: &mut World, vehicle: &mut Entity, facts: TrapSpawn) {
     let rider = trap_rider(world, facts.position, special, first_seed);
     let first = world.add_prepared_entity(rider);
     world.with_entity_mut(first, &mut |entity| entity.vehicle = Some(vehicle.id));
-    vehicle.with_mob(|_, mob| {
-        crate::entity::riding::add_passenger(&mut mob.passengers, first, false);
-    });
+    crate::entity::riding::add_passenger(&mut vehicle.passengers, first, false);
     for (index, (dx, dz)) in facts.pushes.iter().enumerate() {
         let seed = facts.rider_seeds.get(index + 1).copied();
         let mut horse = Entity::by_mob_type(MobType::SkeletonHorse, facts.position);
@@ -277,7 +275,7 @@ mod tests {
                 rider_seeds: Vec::new(),
             },
         );
-        let passengers = trap.kind.mob().expect("a horse").passengers.clone();
+        let passengers = trap.passengers.to_vec();
         assert_eq!(passengers.len(), 1);
         let stored = world.live_entities();
         let first = stored
@@ -298,7 +296,7 @@ mod tests {
         assert_eq!(horses.len(), 4, "the trap horse and three new ones");
         let mut riders = 0;
         for horse in horses {
-            for &rider in &horse.kind.mob().expect("a horse").passengers {
+            for &rider in horse.passengers.iter() {
                 let entity = stored
                     .iter()
                     .find(|entity| entity.id == rider)

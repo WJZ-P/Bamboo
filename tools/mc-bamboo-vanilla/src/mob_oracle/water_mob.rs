@@ -414,6 +414,218 @@ impl Report {
     }
 }
 
+/// 海豚恩惠逐刻场景：开着 AI 的海豚和 4 格外泡在水里的玩家（玩家不动）。
+///
+/// Dolphin's Grace per tick: a dolphin with AI and a still player in the water four
+/// blocks away.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DolphinGraceCase {
+    name: String,
+    first_id: i32,
+    blocks: Vec<[i32; 4]>,
+    swimming: bool,
+    frames: Vec<GraceFrame>,
+}
+
+/// 一刻里海豚给玩家的恩惠（时长、等级）、陪游目标是否在跑、两个随机源和海豚的运动。
+///
+/// One tick: the graces the dolphin granted (duration, amplifier), whether the swim-with-
+/// player goal runs, both randoms and the dolphin's motion.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraceFrame {
+    grants: Vec<[i32; 2]>,
+    /// 这一刻发出的游戏事件（`名字@x,y,z`），海豚游动的 `SWIM` 在这里。
+    ///
+    /// Game events emitted this tick (`name@x,y,z`); the dolphin's `SWIM` shows up here.
+    events: Vec<String>,
+    running: bool,
+    seed: i64,
+    level_seed: i64,
+    motion: [i64; 8],
+}
+
+/// 恩惠场景里玩家的实体号和位置（和官方一侧一致）。
+///
+/// The player's id and position in the grace scenes (as on the official side).
+const GRACE_PLAYER: Vec3 = Vec3::new(4.5, 63.0, 0.5);
+
+impl DolphinGraceCase {
+    fn level(&self) -> MobLevel {
+        let water = WaterMobCase {
+            name: self.name.clone(),
+            first_id: self.first_id,
+            blocks: self.blocks.clone(),
+            start: [0.5, 63.0, 0.5],
+            dolphin: true,
+            baby: false,
+            variant: 0,
+            registered: Vec::new(),
+            brain: None,
+            frames: Vec::new(),
+        };
+        let mut level = water.level();
+        level.players.push(PlayerView {
+            main_arm_right: true,
+            fall_flying: false,
+            uid: self.first_id + 1,
+            uuid: Some((4_u128 << 64 | 3).to_be_bytes()),
+            position: GRACE_PLAYER,
+            delta: Vec3::default(),
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+            health: 20.0,
+            look_direction: Vec3::view_vector(0.0, 0.0),
+            gaze_disguise: false,
+            piglin_safe_armor: false,
+            alive: true,
+            spectator: false,
+            creative: false,
+            game_mode: 0,
+            mining_fatigue: None,
+            sneaking: false,
+            sprinting: false,
+            swimming: self.swimming,
+            flying: false,
+            invisible: false,
+            explosion_knockback_resistance: 0.0,
+            armor_cover: 0.0,
+            main_hand: 0,
+            off_hand: 0,
+            team: None,
+            yaw: 0.0,
+            pitch: 0.0,
+            combat: Default::default(),
+            effects: Default::default(),
+            shoulder_left: None,
+            shoulder_right: None,
+        });
+        level
+    }
+}
+
+impl Report {
+    pub(super) fn replay_dolphin_grace(&mut self, case: &DolphinGraceCase) {
+        self.cases += 1;
+        let mut level = case.level();
+        level.game_event_listeners.observed = Some(Vec::new());
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        let id = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let start = Vec3::new(0.5, 63.0, 0.5);
+            let id = world.spawn_entity(Entity::by_mob_type(MobType::Dolphin, start));
+            world.with_entity_mut(id, &mut |entity| {
+                entity.random = JavaRandom::new(SCENE_SEED);
+                entity.y_rot = 0.0;
+                entity.old_position = start;
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.uuid = (2_u128 << 64 | 1).to_be_bytes();
+                    mob.x_rot = 0.0;
+                    mob.y_rot_o = 0.0;
+                    mob.x_rot_o = 0.0;
+                    mob.y_head_rot = 0.0;
+                    mob.y_body_rot = 0.0;
+                }
+            });
+            id
+        };
+        for (tick, expected) in case.frames.iter().enumerate() {
+            let mut grants = Vec::new();
+            if tick != 0 {
+                ticks.set_time(1000 + tick as i64);
+                let mut world = World::new(&mut level, &mut ticks);
+                world.tick_entities();
+                for effect in world.into_effects() {
+                    if let mc_bamboo_blocks::Effect::PlayerEffect {
+                        target,
+                        effect,
+                        duration,
+                        amplifier,
+                        ..
+                    } = effect
+                        && effect == mc_bamboo_data::registries::mob_effect::DOLPHINS_GRACE
+                        && target == case.first_id + 1
+                    {
+                        grants.push([duration, amplifier]);
+                    }
+                }
+            }
+            let label = format!("{} tick {tick}", case.name);
+            let events: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .replace(Vec::new())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(event, at, _)| {
+                    format!(
+                        "{}@{},{},{}",
+                        event.full_name(),
+                        egg::SpawnEggDataCase::java_double(at.x),
+                        egg::SpawnEggDataCase::java_double(at.y),
+                        egg::SpawnEggDataCase::java_double(at.z)
+                    )
+                })
+                .collect();
+            if events != expected.events {
+                self.mismatch(format!(
+                    "{label} events: official {:?}, bamboo {events:?}",
+                    expected.events
+                ));
+            }
+            if grants != expected.grants {
+                self.mismatch(format!(
+                    "{label} grants: official {:?}, bamboo {grants:?}",
+                    expected.grants
+                ));
+            }
+            let Some(entity) = level.entities.get(id) else {
+                self.mismatch(format!("{label}: the dolphin is gone"));
+                return;
+            };
+            let mob = entity.kind.mob().expect("a dolphin is a mob");
+            let running = mob.goals.goals.iter().any(|wrapped| {
+                wrapped.running && wrapped.goal.name() == "DolphinSwimWithPlayerGoal"
+            });
+            if running != expected.running {
+                self.mismatch(format!(
+                    "{label} running: official {}, bamboo {running}",
+                    expected.running
+                ));
+            }
+            if entity.random.state() != expected.seed {
+                self.mismatch(format!(
+                    "{label} dolphin random: official {}, bamboo {}",
+                    expected.seed,
+                    entity.random.state()
+                ));
+            }
+            let level_seed = level.random.source().seed();
+            if level_seed != expected.level_seed {
+                self.mismatch(format!(
+                    "{label} level random: official {}, bamboo {level_seed}",
+                    expected.level_seed
+                ));
+            }
+            let motion = water_mob_state(&entity, true).motion;
+            if motion != expected.motion {
+                self.mismatch(format!(
+                    "{label} motion: official {:?}, bamboo {motion:?}",
+                    expected.motion
+                ));
+            }
+            self.steps += 1;
+            if self.mismatches.len() >= self.show {
+                return;
+            }
+        }
+        println!("{}: {} ticks", case.name, case.frames.len());
+    }
+}
+
 /// 一题美西螈繁殖：官方 `Axolotl.getBreedOffspring` 给出的花色，以及取数之后父亲随机源
 /// 的状态（两条分支都恰好两次取数）。
 ///

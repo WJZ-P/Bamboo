@@ -499,6 +499,7 @@ impl Region {
                 .unwrap_or_else(|_| unreachable!("前提已经检查过"))
         } else {
             let mut empty = Entities::with_ids(self.entities.ids_handle().clone());
+            empty.set_dimension(self.dim);
             empty.set_entity_seeds(random.entity_seeds);
             empty
         };
@@ -635,6 +636,8 @@ impl Region {
             chunk_observers,
             links,
             pending_triggers: Vec::new(),
+            pending_global_sounds: Vec::new(),
+            crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
             remote_advancements: Vec::new(),
             dimension_requests: Vec::new(),
@@ -934,6 +937,8 @@ impl Region {
             cat_spawner: _,
             village_siege: _,
             pending_triggers,
+            pending_global_sounds,
+            crafted_maps,
             riding_global_effects,
             remote_advancements,
             dimension_requests,
@@ -970,6 +975,8 @@ impl Region {
         self.block_change_stamp
             .set(self.block_change_stamp.get().wrapping_add(1));
         self.pending_triggers.extend(pending_triggers);
+        self.pending_global_sounds.extend(pending_global_sounds);
+        self.crafted_maps.extend(crafted_maps);
         self.riding_global_effects.extend(riding_global_effects);
         self.remote_advancements.extend(remote_advancements);
         self.dimension_requests.extend(dimension_requests);

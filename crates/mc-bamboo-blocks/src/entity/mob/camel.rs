@@ -230,7 +230,7 @@ pub(super) fn before_move_control(me: &mut Entity, mob: &mut Mob, time: i64) {
 pub(super) fn tick_after(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.camel.dashing
         && mob.camel.dash_cooldown < 50
-        && (me.on_ground || me.in_water || !mob.passengers.is_empty())
+        && (me.on_ground || me.in_water || !me.passengers.is_empty())
     {
         mob.camel.dashing = false;
     }
@@ -305,7 +305,9 @@ impl Behavior {
             && pose_time(mob, cx.time) >= RANDOM_SITTING_MINIMAL_POSE_TICKS
             && !super::leash::is_leashed(mob)
             && cx.me.on_ground
-            && mob.controlling_passenger().is_none()
+            && mob
+                .controlling_passenger(cx.me.passengers.first().copied())
+                .is_none()
             && can_camel_change_pose(mob)
     }
 

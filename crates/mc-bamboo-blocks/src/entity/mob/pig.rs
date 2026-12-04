@@ -266,14 +266,14 @@ pub(super) fn interact_not_food(
     // `Entity.interact` tries shearing removable equipment before `mobInteract`;
     // a rider, sneaking or no shearable slot makes it a no-op.
     if req.held.item == items::SHEARS
-        && !mob.is_vehicle()
+        && me.passengers.is_empty()
         && !req.sneaking
         && let Some(outcome) = equine::interact::attempt_to_shear_equipment(me, mob, req)
     {
         return outcome;
     }
     let saddled = is_saddled(mob);
-    if saddled && mob.passengers.is_empty() && !req.sneaking {
+    if saddled && me.passengers.is_empty() && !req.sneaking {
         return MobInteraction {
             result: InteractionResult::Success,
             ride: true,

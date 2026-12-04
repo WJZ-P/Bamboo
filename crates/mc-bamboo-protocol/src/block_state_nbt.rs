@@ -64,22 +64,46 @@ pub fn encode(state: u32) -> Option<Tag> {
 /// `properties` counts as absent, and a name without a namespace gets `minecraft:`.
 /// Unknown blocks and wrong shapes are errors.
 pub fn decode(tag: &Tag) -> Result<u32, String> {
+    decode_checked(tag).map_err(|error| error.to_string())
+}
+
+/// 区分无法解析的标签和引用了缺失键的调色板。
+/// Distinguish a malformed tag from a reference to a missing block.
+#[derive(Debug, thiserror::Error)]
+pub enum BlockStateReadError {
+    /// 标签形状不符合状态编码。
+    /// The tag has the wrong shape.
+    #[error("{0}")]
+    Malformed(&'static str),
+    /// 方块键在当前注册表里找不到。
+    /// The block key is absent from the registry.
+    #[error("unknown block {0}")]
+    Unknown(String),
+}
+
+/// 读磁盘状态并保留查找失败的键。
+/// Decode a saved state and retain the key if lookup fails.
+pub fn decode_checked(tag: &Tag) -> Result<u32, BlockStateReadError> {
     let (name, properties) = match tag {
         Tag::String(name) => (name.as_str(), None),
         Tag::Compound(_) => match (field(tag, ID_TAG), field(tag, LEGACY_ID_TAG)) {
             (Some(Tag::String(name)), _) => (name.as_str(), field(tag, PROPERTIES_TAG)),
             (None, Some(Tag::String(name))) => (name.as_str(), field(tag, LEGACY_PROPERTIES_TAG)),
-            _ => return Err("block state has no id".to_owned()),
+            _ => return Err(BlockStateReadError::Malformed("block state has no id")),
         },
-        _ => return Err("block state must be a string or a compound".to_owned()),
+        _ => {
+            return Err(BlockStateReadError::Malformed(
+                "block state must be a string or a compound",
+            ));
+        }
     };
     let block = block_by_name(name)
         .or_else(|| {
-            (!name.contains(':'))
-                .then(|| block_by_name(&format!("minecraft:{name}")))
-                .flatten()
+            crate::components::cursor::parse_identifier(name)
+                .ok()
+                .and_then(|key| block_by_name(&key))
         })
-        .ok_or_else(|| format!("unknown block {name}"))?;
+        .ok_or_else(|| BlockStateReadError::Unknown(name.to_owned()))?;
     Ok(with_properties(block, properties))
 }
 
