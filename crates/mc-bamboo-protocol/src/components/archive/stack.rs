@@ -91,7 +91,7 @@ pub(super) fn encode_template(template: &ItemStackTemplate, depth: u32) -> Resul
 /// 官方 `ItemStackTemplate.CODEC`，给 `show_item` 这类嵌在文本里的物品用。
 ///
 /// `ItemStackTemplate.CODEC`, for an item nested in text such as `show_item`.
-pub(crate) fn decode_template_tag(tag: &Tag) -> Result<ItemStackTemplate> {
+pub fn decode_template_tag(tag: &Tag) -> Result<ItemStackTemplate> {
     decode_template(tag, 0)
 }
 

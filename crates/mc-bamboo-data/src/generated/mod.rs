@@ -22,6 +22,7 @@ pub mod jukebox_songs;
 pub mod light;
 pub mod loot;
 pub mod mob_spawns;
+pub mod pack_files;
 pub mod packets;
 pub mod poi;
 pub mod potions;

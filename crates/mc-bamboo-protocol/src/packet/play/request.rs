@@ -409,6 +409,8 @@ pub enum PlayRequest {
     },
     /// 服务端不解码的包，内容是包 ID。
     Other(i32),
+    /// 对话框发来的自定义点击动作。 Custom dialog click action.
+    CustomClickAction(crate::packet::dialog::CustomClickAction),
 }
 
 impl PlayRequest {
@@ -640,6 +642,9 @@ impl PlayRequest {
                     serverbound::SEEN_ADVANCEMENTS,
                 );
             }
+            serverbound::CUSTOM_CLICK_ACTION => Self::CustomClickAction(
+                crate::packet::dialog::CustomClickAction::read(&mut reader)?,
+            ),
             other => return Ok(Self::Other(other)),
         };
         reader.finish()?;

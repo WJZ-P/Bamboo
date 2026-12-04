@@ -76,9 +76,8 @@ fn harness(sources: &[(&str, &str)], tags: &[(&str, &[&str])]) -> Harness {
     let mut global = Global::default();
     global.packs.data = Arc::new(DataGeneration {
         id: 2,
-        tags: None,
-        tables: Default::default(),
         functions: FunctionLibrary::from_sources(sources, tags),
+        ..Default::default()
     });
     let mut harness = Harness {
         global,
@@ -446,7 +445,7 @@ fn packs_load_from_disk_and_reload_swaps_at_the_next_tick() {
     );
     packs.write("one/data/a/function/broken.mcfunction", "nosuchcommand\n");
     let mut world = harness(&[], &[]);
-    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
     // The library lives in the island snapshot: publish once after replacing the
     // authoritative copy (the world loop publishes every tick).
@@ -496,6 +495,38 @@ fn packs_load_from_disk_and_reload_swaps_at_the_next_tick() {
 }
 
 #[test]
+fn a_failed_reload_keeps_the_whole_generation_and_reports_to_the_caller() {
+    let packs = Packs::new("rollback");
+    packs.pack("one");
+    packs.write(
+        "one/data/a/function/set.mcfunction",
+        "scoreboard players set #v x 1",
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let committed = Arc::clone(&world.global.packs.data);
+    let selection = world.global.packs.config();
+    packs.write(
+        "one/data/a/function/set.mcfunction",
+        "scoreboard players set #v x 2",
+    );
+    packs.write("broken.zip", "incomplete");
+    world.run("reload");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while world.global.packs.pending.is_some() {
+        assert!(std::time::Instant::now() < deadline, "reload timed out");
+        super::tick(&mut world.global, &mut world.region);
+        std::thread::yield_now();
+    }
+    assert!(Arc::ptr_eq(&committed, &world.global.packs.data));
+    assert_eq!(world.global.packs.config(), selection);
+    assert_eq!(world.count("commands.reload.failure"), 1);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1));
+}
+
+#[test]
 fn datapack_enable_and_disable_change_the_selection_and_priority() {
     let packs = Packs::new("enable");
     for (name, value) in [("low", 1), ("high", 2)] {
@@ -514,7 +545,7 @@ fn datapack_enable_and_disable_change_the_selection_and_priority() {
         ],
         disabled: Vec::new(),
     };
-    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2).unwrap();
     // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
     // The library lives in the island snapshot: publish once after replacing the
     // authoritative copy (the world loop publishes every tick).
@@ -582,7 +613,7 @@ fn consecutive_datapack_commands_build_on_the_pending_selection() {
         enabled: vec!["vanilla".to_owned(), "file/a".to_owned()],
         disabled: vec!["file/b".to_owned(), "file/c".to_owned()],
     };
-    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2).unwrap();
     // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
     // The library lives in the island snapshot: publish once after replacing the
     // authoritative copy (the world loop publishes every tick).
@@ -630,12 +661,11 @@ fn suggestion_snapshot_reads_the_current_generation() {
     let mut global = Global::default();
     global.packs.data = Arc::new(DataGeneration {
         id: 3,
-        tags: None,
-        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[("minecraft:foo", "say hi")],
             &[("minecraft:load", &["minecraft:foo"])],
         ),
+        ..Default::default()
     });
     global.packs.schedule.schedule(
         "minecraft:foo",
@@ -731,12 +761,11 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     // A tick whose functions write no global state publishes nothing.
     world.global.packs.data = Arc::new(DataGeneration {
         id: 3,
-        tags: None,
-        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[("a:idle", "execute if score #a x matches 7 run return 1")],
             &[("minecraft:tick", &["a:idle"])],
         ),
+        ..Default::default()
     });
     world.global.publish(&mut world.region);
     let before = crate::global::full_publishes();
@@ -748,8 +777,6 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     // at the end of the batch.
     world.global.packs.data = Arc::new(DataGeneration {
         id: 4,
-        tags: None,
-        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[
                 ("a:one", "scoreboard players set #a x 2"),
@@ -757,6 +784,7 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
             ],
             &[("minecraft:tick", &["a:one", "a:rule"])],
         ),
+        ..Default::default()
     });
     world.global.publish(&mut world.region);
     let before = crate::global::full_publishes();
@@ -838,7 +866,7 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
         ],
         disabled: Vec::new(),
     };
-    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2).unwrap();
     world.global.publish(&mut world.region);
 
     let set = active_tags();
@@ -955,7 +983,7 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
         r#"{"type": "minecraft:block", "pools": []}"#,
     );
     let mut world = harness(&[], &[]);
-    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     world.global.publish(&mut world.region);
 
     // 新表解析得出来，说明它引用的谓词也是从数据包里找到的。
@@ -1034,7 +1062,7 @@ fn functions_compile_against_the_tags_of_their_own_generation() {
         ),
     );
     let mut world = harness(&[], &[]);
-    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     world.global.publish(&mut world.region);
     world.run(&format!("setblock 8 {y} 8 minecraft:glass"));
     world.run("function test:probe");
@@ -1291,4 +1319,298 @@ fn data_modify_storage_from_an_entity_writes_the_storage() {
             )
             .expect("解析得了")
     ));
+}
+
+#[test]
+fn item_tags_rebind_only_when_there_are_named_results() {
+    use mc_bamboo_data::tag_snapshot::TagSnapshot;
+    use mc_bamboo_datapack::{Repository, ResourceManager};
+
+    let packs = Packs::new("named-item-tags");
+    let bind = |with_pack, previous: Option<&TagSnapshot>| {
+        let mut repo = Repository::new(Some(packs.0.clone()));
+        let sources = repo.reload();
+        let mut selection = vec!["vanilla".to_owned()];
+        if with_pack {
+            selection.push("file/probe".to_owned());
+        }
+        repo.set_selected(&selection);
+        let resources =
+            ResourceManager::new(repo.selected_packs(), &sources, mc_bamboo_data::PACK_FILES)
+                .unwrap();
+        super::tag_overrides::build(&resources, previous).unwrap()
+    };
+    let filter = |path| {
+        let meta = serde_json::json!({"pack":{"description":"probe","min_format":121,"max_format":121},
+            "filter":{"block":[{"path":path}]}});
+        packs.write("probe/pack.mcmeta", &meta.to_string());
+    };
+    let registry = "minecraft:item";
+    let planks = "minecraft:planks";
+    let food = "minecraft:armadillo_food";
+    let vanilla = bind(false, None);
+    assert_eq!(vanilla.group(registry).len(), 236);
+    assert_eq!(vanilla.find(registry, planks).unwrap().len(), 13);
+    filter("^tags/item/");
+    let cold = bind(true, None);
+    assert_eq!(cold.group(registry).len(), 16);
+    assert!(cold.find(registry, planks).is_none());
+    let unchanged = bind(true, Some(&vanilla));
+    assert_eq!(vanilla, unchanged);
+    filter("^tags/item/armadillo_food[.]json$");
+    let deleted = bind(true, Some(&unchanged));
+    assert_eq!(deleted.group(registry).len(), 235);
+    assert_eq!(deleted.find(registry, food), None);
+    assert_eq!(deleted.find(registry, planks).unwrap().len(), 13);
+    filter("^tags/item/");
+    packs.write(
+        "probe/data/example/tags/item/empty.json",
+        r#"{"values":[]}"#,
+    );
+    let one = bind(true, Some(&deleted));
+    assert_eq!(one.group(registry).len(), 1);
+    assert_eq!(one.find(registry, "example:empty"), Some(&[][..]));
+    assert_eq!(one.find(registry, planks), None);
+    std::fs::remove_file(packs.0.join("probe/data/example/tags/item/empty.json")).unwrap();
+    assert_eq!(bind(true, Some(&one)), one);
+    assert_eq!(bind(false, Some(&one)), vanilla);
+}
+
+#[test]
+fn named_item_bindings_and_recipe_candidates_commit_together() {
+    let _lock = mc_bamboo_data::tag_set::tag_test_lock();
+    let packs = Packs::new("transaction-item-tags");
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let registry = "minecraft:item";
+    let food = "minecraft:armadillo_food";
+    let planks = "minecraft:planks";
+    let filter = |path| {
+        let meta = serde_json::json!({"pack":{"description":"probe","min_format":121,"max_format":121},"filter":{"block":[{"path":path}]}});
+        packs.write("probe/pack.mcmeta", &meta.to_string());
+    };
+    let reload = |world: &mut Harness| {
+        let sender = super::exec::Bound::current(&world.region, world.id);
+        world
+            .global
+            .packs
+            .request_reload(super::Selection::Discover, sender);
+        world.global.packs.wait_for_reload();
+    };
+    assert_eq!(
+        world.global.packs.data.tag_snapshot.group(registry).len(),
+        236
+    );
+    filter("^tags/item/");
+    reload(&mut world);
+    let data = &world.global.packs.data;
+    assert_eq!(data.id, 2);
+    assert_eq!(data.tag_snapshot.group(registry).len(), 236);
+    assert_eq!(data.tag_snapshot.find(registry, planks).unwrap().len(), 13);
+    filter("^tags/item/armadillo_food[.]json$");
+    reload(&mut world);
+    let last = Arc::clone(&world.global.packs.data);
+    assert_eq!(last.id, 3);
+    assert_eq!(last.tag_snapshot.group(registry).len(), 235);
+    assert!(last.tag_snapshot.find(registry, food).is_none());
+    assert!(last.recipes.is_none());
+    filter("^tags/item/");
+    packs.write(
+        "probe/data/example/tags/item/empty.json",
+        r#"{"values":[]}"#,
+    );
+    reload(&mut world);
+    assert!(Arc::ptr_eq(&world.global.packs.data, &last));
+    assert_eq!(
+        world
+            .global
+            .packs
+            .data
+            .tag_snapshot
+            .find(registry, planks)
+            .unwrap()
+            .len(),
+        13
+    );
+    mc_bamboo_data::reset_tags();
+}
+
+#[test]
+fn a_recipe_override_changes_the_match_and_result_in_the_candidate_manager() {
+    use mc_bamboo_data::{RecipeType, items};
+    use mc_bamboo_protocol::item::ItemStack;
+    use mc_bamboo_recipes::{CraftingInput, RecipeManager, assemble};
+    let packs = Packs::new("replace-stick");
+    packs.pack("probe");
+    packs.write("probe/data/minecraft/recipe/stick.json",r##"{"type":"minecraft:crafting_shaped","key":{"#":"#minecraft:planks"},"pattern":["#","#"],"result":{"id":"minecraft:diamond","count":1}}"##);
+    let packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let manager = packs.data.recipes.as_ref().unwrap().registry.manager();
+    let slots = [
+        ItemStack::new(items::OAK_PLANKS, 3),
+        ItemStack::new(items::OAK_PLANKS, 3),
+    ];
+    let input = CraftingInput::of(1, 2, &slots);
+    let run = |manager: &RecipeManager<'_>| {
+        let recipe = manager
+            .get_recipe_for(RecipeType::Crafting, &input, None)
+            .unwrap();
+        assert_eq!(recipe.id, "minecraft:stick");
+        assemble(recipe, &slots).unwrap()
+    };
+    assert_eq!(
+        run(RecipeManager::global()),
+        ItemStack::new(items::STICK, 4)
+    );
+    assert_eq!(run(manager), ItemStack::new(items::DIAMOND, 1));
+    assert_eq!(manager.all().len(), 2042);
+}
+
+#[test]
+fn reload_migrates_surviving_criteria_and_recipe_rewards_with_their_generation() {
+    let packs = Packs::new("advancement-generation");
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let path = "probe/data/probe/advancement/craft.json";
+    packs.pack("probe");
+    packs.write("probe/data/probe/recipe/gift.json",r#"{"type":"minecraft:crafting_shapeless","ingredients":["diamond_block"],"result":{"id":"minecraft:stick"}}"#);
+    packs.write(
+        "probe/data/probe/tags/recipe/inputs.json",
+        r#"{"values":["minecraft:stick"]}"#,
+    );
+    let mut definition = serde_json::json!({"criteria":{"craft":{"trigger":"recipe_crafted","conditions":{"recipes":"#probe:inputs"}}},"rewards":{"recipes":["probe:gift"],"experience":5}});
+    packs.write(path, &definition.to_string());
+    fn reload(world: &mut Harness) {
+        let sender = super::exec::Bound::current(&world.region, world.id);
+        world
+            .global
+            .packs
+            .request_reload(super::Selection::Discover, sender);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while world.global.packs.pending.is_some() {
+            super::tick(&mut world.global, &mut world.region);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    }
+    reload(&mut world);
+    let id = world.id;
+    let index = world
+        .global
+        .packs
+        .data
+        .advancements
+        .tree()
+        .index("probe:craft")
+        .unwrap();
+    crate::advancement_triggers::fire(
+        &mut world.region,
+        id,
+        "minecraft:recipe_crafted",
+        &serde_json::json!({"recipe_id":"minecraft:stick","ingredients":[]}),
+    );
+    let player = &world.region.players[&id];
+    assert_eq!(player.experience.total, 5);
+    assert!(player.recipe_book.contains("probe:gift"));
+    let time = player.advancements.progress[&index].criteria["craft"];
+    assert!(time.is_some());
+
+    definition["criteria"]["extra"] = serde_json::json!({"trigger":"impossible"});
+    packs.write(path, &definition.to_string());
+    reload(&mut world);
+    let index = world
+        .global
+        .packs
+        .data
+        .advancements
+        .tree()
+        .index("probe:craft")
+        .unwrap();
+    let player = &world.region.players[&id];
+    assert_eq!(player.advancements.progress[&index].criteria["craft"], time);
+    assert!(!player.advancements.progress[&index].is_done());
+    assert_eq!(player.experience.total, 5);
+    let previous = Arc::clone(&world.global.packs.data);
+    definition["criteria"]["extra"] = serde_json::json!({"trigger":"probe:unknown"});
+    packs.write(path, &definition.to_string());
+    reload(&mut world);
+    assert!(Arc::ptr_eq(&previous, &world.global.packs.data));
+    world.run("advancement grant @s only probe:craft extra");
+    assert!(world.region.players[&id].advancements.progress[&index].is_done());
+    assert_eq!(world.region.players[&id].experience.total, 10);
+    std::fs::remove_dir_all(packs.0.join("probe")).unwrap();
+    reload(&mut world);
+    assert!(
+        world
+            .global
+            .packs
+            .data
+            .advancements
+            .tree()
+            .node("probe:craft")
+            .is_none()
+    );
+    assert!(!crate::advancements::encode_save(&world.region.players[&id]).contains("probe:craft"));
+}
+
+#[test]
+fn player_reward_uses_three_player_roster_and_outer_function_order() {
+    let packs = Packs::new("advancement-reward-roster");
+    packs.pack("probe");
+    packs.write(
+        "probe/data/probe/advancement/award.json",
+        r#"{"criteria":{"once":{"trigger":"impossible"}},"rewards":{"function":"probe:reward"}}"#,
+    );
+    packs.write(
+        "probe/data/probe/function/reward.mcfunction",
+        "function probe:nested",
+    );
+    packs.write(
+        "probe/data/probe/function/nested.mcfunction",
+        "execute store result score #seen x if entity @a\nscoreboard players add @s x 1",
+    );
+    packs.write("probe/data/probe/function/outer.mcfunction", "advancement grant Second only probe:award\nscoreboard players operation #after x = Second x");
+
+    let mut world = harness(&[], &[]);
+    for (index, name) in [(2, "Second"), (3, "Third")] {
+        let id = PlayerId(index);
+        let player = Player::new(
+            id,
+            Uuid::from_u128(index as u128),
+            name.into(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            Vec3::default(),
+        );
+        world.region.insert_player(player);
+    }
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    crate::advancements::reload(&mut world.region);
+    world.run("function probe:outer");
+    assert_eq!(world.score("#seen"), Some(3));
+    assert_eq!(world.score("Second"), Some(1));
+    assert_eq!(world.score("#after"), Some(1));
+    world.run("advancement grant Second only probe:award");
+    assert_eq!(world.score("Second"), Some(1));
+    assert_eq!(world.region.players[&PlayerId(2)].permission_level, 0);
+}
+
+#[test]
+fn a_top_level_recipe_command_finishes_its_triggered_reward_before_returning() {
+    let packs = Packs::new("recipe-command-reward");
+    packs.pack("probe");
+    packs.write("probe/data/probe/advancement/award.json",
+        r#"{"criteria":{"known":{"trigger":"recipe_unlocked","conditions":{"recipes":"minecraft:stick"}}},"rewards":{"function":"probe:award"}}"#);
+    packs.write(
+        "probe/data/probe/function/award.mcfunction",
+        "scoreboard players add #count x 1",
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    crate::advancements::reload(&mut world.region);
+    world.run("recipe give @s minecraft:stick");
+    assert_eq!(world.score("#count"), Some(1));
+    assert!(world.region.remote_advancements.is_empty());
 }

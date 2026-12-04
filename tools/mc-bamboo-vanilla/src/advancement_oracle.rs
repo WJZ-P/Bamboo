@@ -621,7 +621,7 @@ fn single_update_packet(tree: &AdvancementTree, index: usize, x: f32, y: f32) ->
     let mut out = Vec::new();
     write_bool(&mut out, true); // reset
     write_varint(&mut out, 1); // added
-    write_string(&mut out, tree.nodes[index].id);
+    write_string(&mut out, &tree.nodes[index].id);
     tree.nodes[index].advancement.write_network(&mut out);
     write_f32(&mut out, x);
     write_f32(&mut out, y);

@@ -770,6 +770,7 @@ fn function_condition(
             id: context.source,
             source: base_source(region, context),
             silent: true,
+            permission: source::bound_permission(context.source),
         };
         let (callback, slot) = exec::slot();
         exec::run_in_place(port, region, Some(callback), |_, _| {

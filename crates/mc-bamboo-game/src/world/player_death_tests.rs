@@ -264,25 +264,28 @@ fn perform_respawn_sends_the_official_sequence_in_order() {
         .iter()
         .position(|id| *id == clientbound::RESPAWN)
         .expect("重生包");
-    let rest = &ids[first..];
-    assert_eq!(rest[0], clientbound::RESPAWN);
-    assert_eq!(rest[1], clientbound::PLAYER_POSITION);
-    assert_eq!(rest[2], clientbound::SET_DEFAULT_SPAWN_POSITION);
-    assert_eq!(rest[3], clientbound::CHANGE_DIFFICULTY);
-    assert_eq!(rest[4], clientbound::SET_EXPERIENCE);
-    assert_eq!(rest[5], clientbound::INITIALIZE_BORDER);
-    assert_eq!(rest[6], clientbound::SET_TIME);
-    assert_eq!(rest[7], clientbound::SET_DEFAULT_SPAWN_POSITION);
-    assert_eq!(rest[8], clientbound::GAME_EVENT);
-    assert_eq!(rest[9], clientbound::TICKING_STATE);
-    assert_eq!(rest[10], clientbound::TICKING_STEP);
-    assert_eq!(rest[11], clientbound::ENTITY_EVENT);
-    assert_eq!(rest[12], clientbound::COMMANDS);
-    assert_eq!(rest[13], clientbound::SET_ENTITY_DATA);
-    assert_eq!(rest[14], clientbound::SET_EQUIPMENT);
-    assert_eq!(rest[15], clientbound::CONTAINER_SET_CONTENT);
-    assert_eq!(rest[16], clientbound::SET_HELD_SLOT);
-    assert_eq!(rest[17], clientbound::PLAYER_ABILITIES);
+    let expected = [
+        clientbound::RESPAWN,
+        clientbound::PLAYER_POSITION,
+        clientbound::SET_DEFAULT_SPAWN_POSITION,
+        clientbound::CHANGE_DIFFICULTY,
+        clientbound::SET_EXPERIENCE,
+        clientbound::POST_EFFECTS,
+        clientbound::INITIALIZE_BORDER,
+        clientbound::SET_TIME,
+        clientbound::SET_DEFAULT_SPAWN_POSITION,
+        clientbound::GAME_EVENT,
+        clientbound::TICKING_STATE,
+        clientbound::TICKING_STEP,
+        clientbound::ENTITY_EVENT,
+        clientbound::COMMANDS,
+        clientbound::SET_ENTITY_DATA,
+        clientbound::SET_EQUIPMENT,
+        clientbound::CONTAINER_SET_CONTENT,
+        clientbound::SET_HELD_SLOT,
+        clientbound::PLAYER_ABILITIES,
+    ];
+    assert_eq!(&ids[first..first + expected.len()], &expected);
     let region = server.region();
     let player = &region.players[&client.id];
     assert!(!player.dead);

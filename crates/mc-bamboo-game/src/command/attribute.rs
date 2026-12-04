@@ -97,7 +97,7 @@ fn supplier_of(region: &Region, target: Target) -> Option<Attributes> {
 ///
 /// Write a changed attribute table back to the target. A player also clamps health and
 /// absorption like official `refreshDirtyAttributes` (mobs clamp on their own tick).
-fn store(region: &mut Region, target: Target, attributes: Attributes) {
+fn store(region: &mut Region, target: Target, attribute: i32, attributes: Attributes) {
     match target {
         Target::Player(id) => {
             if let Some(player) = region.players.get_mut(&id) {
@@ -106,6 +106,10 @@ fn store(region: &mut Region, target: Target, attributes: Attributes) {
             crate::player_effects::refresh_limits(region, id);
         }
         Target::World(uid) => {
+            if attribute == attribute::WAYPOINT_TRANSMIT_RANGE && attributes.value(attribute) > 0.0
+            {
+                crate::waypoints::observe_mob_range(region, uid);
+            }
             region.entities.with_mut(uid, |entity| {
                 if let Some(mob) = entity.kind.mob_mut() {
                     mob.attributes.replace(attributes);
@@ -236,7 +240,7 @@ fn run_on(
                 instance.base = value;
                 instance.touch_sync();
             }
-            store(region, target, attributes);
+            store(region, target, attribute, attributes);
             (
                 Component::translate(
                     "commands.attribute.base_value.set.success",
@@ -268,7 +272,7 @@ fn run_on(
                 attributes.touch();
             }
             let value = attributes.base(attribute);
-            store(region, target, attributes);
+            store(region, target, attribute, attributes);
             (
                 Component::translate(
                     "commands.attribute.base_value.reset.success",
@@ -307,7 +311,7 @@ fn run_on(
                 permanent: true,
             });
             instance.touch_sync();
-            store(region, target, attributes);
+            store(region, target, attribute, attributes);
             (
                 Component::translate(
                     "commands.attribute.modifier.add.success",
@@ -329,7 +333,7 @@ fn run_on(
                 return Err(no_modifier(region, &name));
             }
             instance.touch_sync();
-            store(region, target, attributes);
+            store(region, target, attribute, attributes);
             (
                 Component::translate(
                     "commands.attribute.modifier.remove.success",

@@ -49,6 +49,7 @@ pub(crate) struct Bound {
     pub id: PlayerId,
     pub source: Source,
     pub silent: bool,
+    pub permission: Option<u8>,
 }
 
 impl Bound {
@@ -60,6 +61,7 @@ impl Bound {
             id,
             source: source::of(region, id),
             silent: feedback::is_silent(),
+            permission: source::bound_permission(id),
         }
     }
 
@@ -78,7 +80,9 @@ impl Bound {
     /// Run some code as this source.
     pub(crate) fn enter<T>(self, f: impl FnOnce() -> T) -> T {
         source::with_override(self.id, self.source, || {
-            feedback::with_silence(self.silent, f)
+            source::with_permission(self.id, self.permission, || {
+                feedback::with_silence(self.silent, f)
+            })
         })
     }
 }
@@ -177,6 +181,7 @@ impl Task {
 
 struct Context {
     active: bool,
+    direct: bool,
     /// 队首在尾部。
     ///
     /// The front of the queue is the end of the vector.
@@ -213,6 +218,7 @@ impl Context {
     const fn new() -> Self {
         Self {
             active: false,
+            direct: false,
             stack: Vec::new(),
             pending: Vec::new(),
             nodes: Vec::new(),
@@ -395,6 +401,16 @@ pub(crate) fn share(parsed: &ParsedCommand) -> SharedCommand {
     found.unwrap_or_else(|| SharedCommand::Tail(Arc::new(parsed.clone())))
 }
 
+/// 当前线程是否已经在执行外层命令队列。
+/// Whether an outer command queue is already executing.
+pub(crate) fn active() -> bool {
+    context(|ctx| ctx.active)
+}
+
+pub(crate) fn direct() -> bool {
+    context(|ctx| ctx.active && ctx.direct)
+}
+
 fn context<T>(f: impl FnOnce(&mut Context) -> T) -> T {
     CONTEXT.with(|cell| f(&mut cell.borrow_mut()))
 }
@@ -516,6 +532,7 @@ pub(crate) fn in_context<T>(
             return false;
         }
         context.active = true;
+        context.direct = matches!(port, GlobalPort::Direct(_));
         context.quota = limit;
         context.limit = limit;
         true

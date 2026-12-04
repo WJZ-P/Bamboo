@@ -980,6 +980,10 @@ fn check_player_fields(report: &mut Report, name: &str, data: &PlayerData, field
             expected_effects
         ),
     );
+    report.check(
+        get("post_effects") == json!(data.post_effects),
+        format!("{name}: ordered post effects"),
+    );
     // `ender_pearls`：官方 `childrenListOrEmpty` 的条数和列表的规范 JSON
     // 都要和 Bamboo 写出的那一份一致。
     let expected_pearls = if data.ender_pearls.is_empty() {
@@ -1289,6 +1293,11 @@ fn player_cases() -> Vec<(String, PlayerData)> {
         };
         cases.push((format!("player {name}"), data));
     }
+    let mut ordered = cases[0].1.clone();
+    ordered.post_effects = ["example:b", "minecraft:blur", "example:b"]
+        .map(str::to_owned)
+        .into();
+    cases.push(("ordered and repeated post effects".into(), ordered));
     let mut empty = cases[0].1.clone();
     empty.inventory = Vec::new();
     empty.ender_items = Vec::new();
@@ -1898,6 +1907,7 @@ fn player_spec(data: &PlayerData) -> Value {
         spec["last_death_y"] = json!(pos[1]);
         spec["last_death_z"] = json!(pos[2]);
     }
+    spec["post_effects"] = json!(data.post_effects);
     if !data.ender_pearls.is_empty() {
         // 每项是 Bamboo 写出的「带空名字的复合标签」字节，Java 侧用官方
         // `NbtIo.read` 解回来再装进 `ender_pearls` 列表。

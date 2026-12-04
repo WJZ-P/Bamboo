@@ -616,7 +616,7 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner_uid: Option<Enti
 }
 
 /// `FishingHook.checkCollision()`：`ProjectileUtil.getHitResultOnMoveVector` + `hitTargetOrDeflectSelf`。
-fn check_collision(me: &mut Entity, ctx: &dyn EntityCtx, owner_uid: Option<EntityUid>) {
+fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<EntityUid>) {
     let left_owner = matches!(&me.kind, EntityKind::FishingHook(hook) if hook.left_owner);
     let blocks = ctx.blocks();
     let from = me.position;
@@ -640,14 +640,14 @@ fn check_collision(me: &mut Entity, ctx: &dyn EntityCtx, owner_uid: Option<Entit
         .inflated(1.0);
     let margin = f64::from(((me.tick_count - 2) as f32 / 20.0).clamp(0.0, 0.3));
 
-    let mut best_entity: Option<(f64, EntityUid)> = None;
-    let mut consider = |uid: EntityUid, bb: Aabb| {
+    let mut best_entity: Option<(f64, EntityUid, bool)> = None;
+    let mut consider = |uid: EntityUid, bb: Aabb, redirectable: bool| {
         let Some(location) = clip_entity(bb.inflated(margin), from, end) else {
             return;
         };
         let dist = from.distance_to_sqr(location);
-        if best_entity.is_none_or(|(nearest, _)| dist < nearest) {
-            best_entity = Some((dist, uid));
+        if best_entity.is_none_or(|(nearest, _, _)| dist < nearest) {
+            best_entity = Some((dist, uid, redirectable));
         }
     };
 
@@ -658,10 +658,14 @@ fn check_collision(me: &mut Entity, ctx: &dyn EntityCtx, owner_uid: Option<Entit
         let can_hit = match &other.kind {
             KindPublic::Mob(mob) => mob.health > 0.0,
             KindPublic::Item { .. } => true,
-            _ => false,
+            _ => other.is_redirectable_projectile(),
         };
         if can_hit {
-            consider(other.uid, other.bounding_box());
+            consider(
+                other.uid,
+                other.bounding_box(),
+                other.is_redirectable_projectile(),
+            );
         }
     });
     blocks.for_each_player(&mut |player: &PlayerView| {
@@ -673,11 +677,14 @@ fn check_collision(me: &mut Entity, ctx: &dyn EntityCtx, owner_uid: Option<Entit
         }
         let bb = player_box(player);
         if bb.intersects(area) {
-            consider(player.uid, bb);
+            consider(player.uid, bb, false);
         }
     });
 
-    if let Some((_, target_uid)) = best_entity {
+    if let Some((_, target_uid, redirectable)) = best_entity {
+        if redirectable {
+            ctx.emit(Command::RedirectProjectile(target_uid), me);
+        }
         // `onHitEntity`：`setHookedEntity(entity)`。
         if let EntityKind::FishingHook(hook) = &mut me.kind {
             hook.hooked_in = Some(target_uid);

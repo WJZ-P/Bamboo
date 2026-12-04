@@ -479,6 +479,7 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::KeepAlive(_)
         | PlayRequest::PingRequest(_)
         | PlayRequest::ResourcePack { .. }
+        | PlayRequest::CustomClickAction(_)
         | PlayRequest::Other(_) => {}
     }
 }

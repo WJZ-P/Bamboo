@@ -741,6 +741,33 @@ impl ReplayPlayers {
         );
     }
 
+    /// 主人聊天包对拍的规则和攻击者主手装备。
+    /// Install the death-message rule and the attacker's held weapon for packet replay.
+    pub fn setup_pet_death(&mut self, attacker: EntityUid, held: ItemStack, show: bool) {
+        std::sync::Arc::make_mut(&mut self.region.global.rules).assign(
+            mc_bamboo_data::gamerules::SHOW_DEATH_MESSAGES,
+            if show { "true" } else { "false" },
+        );
+        if let Some(player) = self.region.players.get_mut(&PlayerId(attacker)) {
+            let slot = player.inventory.hand_slot(Hand::Main);
+            player.inventory.slots[slot] = held;
+        }
+    }
+
+    /// 通过正式的生物事件分发路径给玩家发包。
+    /// Dispatch through the production mob event and owner messaging paths.
+    pub fn send_mob_events(
+        &mut self,
+        entities: &mut mc_bamboo_blocks::entity::Entities,
+        events: &[(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>)],
+    ) {
+        let mut global = crate::global::Global::default();
+        let mut port = crate::global_port::GlobalPort::Direct(&mut global);
+        std::mem::swap(&mut self.region.entities, entities);
+        crate::entity_tracking::send_mob_events(&mut port, &mut self.region, events);
+        std::mem::swap(&mut self.region.entities, entities);
+    }
+
     /// 取走这名玩家这一刻收到的全部包，每项是「包 ID + 包体」。
     pub fn take_packets(&mut self, target: EntityUid) -> Vec<Vec<u8>> {
         self.region.links.flush();

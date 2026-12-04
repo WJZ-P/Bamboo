@@ -158,6 +158,9 @@ pub struct Minecart {
     pub passengers: Vec<EntityUid>,
     /// `DATA_ID_HURT`，默认 0。
     pub hurt_time: i32,
+    /// 永久无敌的载具仍可被创造模式的攻击者摧毁。
+    /// A creative attacker can still damage a permanently invulnerable vehicle.
+    pub invulnerable: bool,
     /// `DATA_ID_HURTDIR`，默认 1。
     pub hurt_dir: i32,
     /// `DATA_ID_DAMAGE`，默认 0。
@@ -215,6 +218,7 @@ impl Minecart {
             pitch: 0.0,
             passengers: Vec::new(),
             hurt_time: 0,
+            invulnerable: false,
             hurt_dir: 1,
             damage: 0.0,
             custom_display_block: None,

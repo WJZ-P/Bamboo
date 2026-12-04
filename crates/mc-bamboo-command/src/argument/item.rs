@@ -2,7 +2,7 @@
 //!
 //! Item and item predicate arguments.
 
-use mc_bamboo_data::{item_by_name, items::ITEMS, tags};
+use mc_bamboo_data::{item_by_name, items::ITEMS};
 use mc_bamboo_protocol::{
     components::{
         ComponentPatch, PatchEntry,
@@ -144,12 +144,13 @@ fn parse_item_predicate_inner(reader: &mut StringReader) -> Result<ItemPredicate
         ItemPredicateInput::Any
     } else if take(reader, SYNTAX_START_TAG) {
         let name = Identifier::read_non_empty(reader)?.to_registry_name();
-        let ids = item_tag(&name).ok_or_else(|| {
-            ParseError::text("arguments.item.tag.unknown", &name).at(reader.cursor())
-        })?;
+        let ids = mc_bamboo_data::tag_snapshot::parser_tag("minecraft:item", &name, |ids| {
+            ids.map(<[i32]>::to_vec)
+        })
+        .ok_or_else(|| ParseError::text("arguments.item.tag.unknown", &name).at(reader.cursor()))?;
         ItemPredicateInput::Tag {
             tag: name,
-            item_ids: ids.to_vec(),
+            item_ids: ids,
         }
     } else {
         let name = Identifier::read_non_empty(reader)?.to_registry_name();
@@ -336,15 +337,6 @@ fn read_test(reader: &mut StringReader) -> Result<ItemTest, ParseError> {
     decode_value(kind, &tag, 0)
         .map(|value| ItemTest::Exact(kind, Box::new(value)))
         .map_err(|e| malformed(e.to_string()))
-}
-
-/// 官方物品标签的条目 ID。`name` 要带命名空间。
-fn item_tag(name: &str) -> Option<&'static [i32]> {
-    let group = mc_bamboo_data::tag_set::parse_tags()
-        .groups
-        .get(tags::item_tags::GROUP)?;
-    let tag = group.tags.iter().find(|tag| tag.name == name)?;
-    Some(tag.ids)
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@
 //! `LootContextParamSets.COMMAND` context: `ORIGIN` is the source position, `THIS_ENTITY`
 //! the optional source entity, and the random source is the level's.
 
-use mc_bamboo_advancements::AdvancementTree;
 use mc_bamboo_blocks::{
     BlockState, CollisionContext, PistonMoving, ShulkerBoxEntity,
     entity::{FIRST_ENTITY_ID, KindPublic, KindState},
@@ -805,7 +804,7 @@ impl LevelView for CommandLevel<'_> {
             .players
             .values()
             .find(|candidate| candidate.name == player)?;
-        let tree = AdvancementTree::global();
+        let tree = self.region.global.data.advancements.tree();
         let Some(index) = tree.index(id) else {
             return Some(None);
         };

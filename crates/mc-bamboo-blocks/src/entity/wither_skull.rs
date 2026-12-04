@@ -315,15 +315,12 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
         }
     };
     ctx.for_each_other_in(area, &mut |other| {
-        if other.removed
-            || matches!(
-                other.kind,
-                KindPublic::WitherSkull(_) | KindPublic::WindCharge(_)
-            )
-        {
+        if other.removed || matches!(other.kind, KindPublic::WitherSkull(_)) {
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0) {
+        if other.is_redirectable_projectile()
+            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        {
             consider(other.uid, other.bounding_box(), false);
         }
     });
@@ -361,6 +358,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
     let dangerous = skull.dangerous;
     let owner = skull.owner;
     if let Some((target, player)) = hit.target {
+        super::throwable_hit::redirect(me, world, target);
         // `onHitEntity`：owner 是 LivingEntity 时 8 点 `wither_skull`，无 owner 时
         // 5 点 `magic()`。
         // `onHitEntity`: 8 `wither_skull` damage when the owner is a

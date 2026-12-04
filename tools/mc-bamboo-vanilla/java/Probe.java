@@ -452,7 +452,10 @@ public final class Probe {
 
     /** M2 会发的全部包。收到别的说明服务端走了规格之外的路径。 */
     private static final Set<String> M2_PACKETS = Set.of(
+        "handlePostEffects",
             "handleRespawn",
+            "handleShowDialog",
+            "handleClearDialog",
             "handleWaypoint",
             "handleServerData",
             "handleTagQueryPacket",
@@ -994,6 +997,7 @@ public final class Probe {
             // 放在离开之后：远处传送会让对方先删一次实体，离开那一段按事件第一次出现的位置比先后。
             // After leaving: a far teleport makes the other side drop the entity once, and the
             // leaving section compares the first occurrence of each event.
+            section("dialogs", () -> dialogs(kitten));
             section("locator bar", () -> locatorBar(kitten, late));
             section("world border", () -> worldBorder(kitten, late));
             section("dimension change", () -> dimensionChange(kitten, late));
@@ -3584,6 +3588,24 @@ public final class Probe {
          * and sends nether chunks while the other player stops seeing it; going back with
          * `/execute in minecraft:overworld run tp` brings the overworld respawn and chunks.
          */
+        private void dialogs(Join actor) throws IOException {
+            if ("1".equals(System.getenv("BAMBOO_PROBE_REQUIRED_PACK"))) {
+                check("dialogs: the configuration supplies the bug report link", actor.bugReportLink);
+            }
+            actor.send(new ServerboundChatCommandPacket("dialog show @s server_links"));
+            await("dialogs: the server links button resolves to the built-in dialog", () ->
+                    actor.dialog != null && actor.dialog.is(net.minecraft.server.dialog.Dialogs.SERVER_LINKS)
+                            && actor.dialog.value() instanceof net.minecraft.server.dialog.ServerLinksDialog);
+            actor.send(new ServerboundChatCommandPacket("dialog show @s {type:'notice',title:'Hello'}"));
+            await("dialogs: the client decodes the inline notice", () ->
+                    actor.dialog != null && actor.dialog.unwrapKey().isEmpty()
+                            && actor.dialog.value().common().title().getString().equals("Hello"));
+            actor.send(new net.minecraft.network.protocol.common.ServerboundCustomClickActionPacket(
+                    Identifier.parse("probe:clicked"), java.util.Optional.of(net.minecraft.nbt.IntTag.valueOf(7))));
+            actor.send(new ServerboundChatCommandPacket("dialog clear @s"));
+            await("dialogs: clear closes the open notice", () -> actor.dialog == null);
+        }
+
         /**
          * 定位栏（官方 `ServerWaypointManager`）：两人互相连着；走一步对方收到 UPDATE（方块坐标）；
          * 潜行对方收到 UNTRACK、松开收到 TRACK；传送到 600 格外收到方位角，100 格外收到区块；
@@ -4496,6 +4518,8 @@ public final class Probe {
          * <p>Locator bar waypoint packets: decoded by the official decoder, then encoded again by the
          * official encoder and read back (the waypoint classes are package-private).
          */
+        boolean bugReportLink;
+        net.minecraft.core.Holder<net.minecraft.server.dialog.Dialog> dialog;
         final List<Waypoint> waypoints = new ArrayList<>();
         final List<ClientboundSetBorderWarningDelayPacket> borderWarningDelays = new ArrayList<>();
         final List<ClientboundSetBorderWarningDistancePacket> borderWarningDistances = new ArrayList<>();
@@ -4865,6 +4889,11 @@ public final class Probe {
 
             connection.setupInboundProtocol(ConfigurationProtocols.CLIENTBOUND, listener(
                     ClientConfigurationPacketListener.class, Map.of(
+                            "handleServerLinks", value -> bugReportLink =
+                                    ((net.minecraft.network.protocol.common.ClientboundServerLinksPacket) value)
+                                            .links().stream().anyMatch(link -> link.type().left().orElse(null)
+                                                    == net.minecraft.server.ServerLinks.KnownLinkType.BUG_REPORT
+                                                    && link.link().equals("https://example.invalid/bugs")),
                             "handleResourcePackPush", value -> {
                                 var pack = (ClientboundResourcePackPushPacket) value;
                                 if (DECLINING_PLAYER.equals(player)) {
@@ -4904,6 +4933,8 @@ public final class Probe {
 
         private void onSelectKnownPacks(ClientboundSelectKnownPacks packet) {
             check("configuration: core pack is offered", !packet.knownPacks().isEmpty());
+            connection.send(new net.minecraft.network.protocol.common.ServerboundCustomClickActionPacket(
+                    Identifier.parse("probe:configured"), java.util.Optional.empty()));
             connection.send(new ServerboundSelectKnownPacks(packet.knownPacks()));
         }
 
@@ -5000,6 +5031,9 @@ public final class Probe {
                     value -> borderSizes.add((ClientboundSetBorderSizePacket) value));
             handlers.put("handleSetBorderLerpSize",
                     value -> borderLerpSizes.add((ClientboundSetBorderLerpSizePacket) value));
+            handlers.put("handleShowDialog", value -> dialog =
+                    ((net.minecraft.network.protocol.common.ClientboundShowDialogPacket) value).dialog());
+            handlers.put("handleClearDialog", value -> dialog = null);
             handlers.put("handleWaypoint",
                     value -> waypoints.add(Waypoint.of((ClientboundTrackedWaypointPacket) value)));
             handlers.put("handleSetBorderWarningDelay",
