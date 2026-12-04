@@ -109,10 +109,114 @@ pub fn generate_light_from_layers_in(
     height: LevelHeight,
     has_skylight: bool,
 ) -> Result<GeneratedLight, String> {
+    let convert_scope = mc_bamboo_core::scope_profile::scope("light.for_light");
     let mut chunks = BTreeMap::new();
     for &(pos, layers) in columns {
         chunks.insert(pos, Chunk::for_light(height, layers)?);
     }
+    drop(convert_scope);
+    Ok(light_of(center, chunks, height, has_skylight))
+}
+
+/// 生成期光照的一块输入：方块段、段计数和天空光源表，也就是光引擎会读的全部。
+///
+/// 同一块地形会出现在 9 个相邻区块的光照视图里，每个视图只在它上面叠不同的一小批
+/// 地物写。把地形转成段是整块扫描（每块约 10 万格），所以转一次留着，各视图克隆它
+/// （段是压缩的，几十 KB）再用 [`with_writes`](Self::with_writes) 叠上自己的写。
+/// 叠完的结果和「先把写叠到逐层方块上、再整块转」读出来的每一格、每段计数、
+/// 天空光源表都相同，所以光照结果也逐位相同。
+///
+/// One chunk of generation-light input: section blocks, section counts and the
+/// sky-light sources, which is everything the light engine reads. A terrain chunk
+/// appears in the light views of nine neighbouring chunks, each stacking a
+/// different small batch of feature writes on it. Converting terrain to sections
+/// scans the whole chunk (about 100k cells), so it is done once and kept; each
+/// view clones it (sections are packed, a few dozen KB) and stacks its writes
+/// with [`with_writes`](Self::with_writes). Every cell, section count and
+/// sky-light source then reads the same as "fold the writes into the block
+/// layers, convert the whole chunk", so the light is bit-identical too.
+#[derive(Debug, Clone)]
+pub struct LightChunk {
+    chunk: Chunk,
+}
+
+impl LightChunk {
+    /// 从世界生成的逐层方块建一块（布局同 [`generate_light_from_layers_in`]）。
+    ///
+    /// Build one from worldgen block layers (layout as in
+    /// [`generate_light_from_layers_in`]).
+    pub fn from_layers(height: LevelHeight, layers: &[Vec<u32>]) -> Result<Self, String> {
+        Ok(Self {
+            chunk: Chunk::for_light(height, layers)?,
+        })
+    }
+
+    /// 克隆这一块，再按顺序叠上几组方块写：每条是世界坐标 `(x, y, z, 状态 ID)`，`x` / `z`
+    /// 只取区块内的低 4 位，世界高度之外的 `y` 忽略；同一格后写的覆盖先写的。
+    ///
+    /// Clone this chunk and stack groups of block writes in order. Each write is
+    /// `(x, y, z, state id)` in world coordinates; only the low 4 bits of `x` and
+    /// `z` are used, a `y` outside the world is ignored and a later write to a
+    /// cell replaces an earlier one.
+    #[must_use]
+    pub fn with_writes<'a>(
+        &self,
+        groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
+    ) -> Self {
+        let clone_scope = mc_bamboo_core::scope_profile::scope("light.clone_base");
+        let mut chunk = self.chunk.clone();
+        drop(clone_scope);
+        let height = chunk.height();
+        let mut changed = false;
+        let edit_scope = mc_bamboo_core::scope_profile::scope("light.edits");
+        for group in groups {
+            for &(x, y, z, state) in group {
+                if height.contains(y) {
+                    chunk.set_block_for_light((x & 15) as usize, y, (z & 15) as usize, state);
+                    changed = true;
+                }
+            }
+        }
+        drop(edit_scope);
+        if changed {
+            // 天空光源表只由方块决定：整张重算，和整块转换时算的一样。
+            // Sky-light sources depend on the blocks alone: recompute the table,
+            // exactly as a whole-chunk conversion does.
+            let _scope = mc_bamboo_core::scope_profile::scope("light.sky_sources");
+            chunk.initialize_light_sources();
+        }
+        Self { chunk }
+    }
+
+    /// 这一块里的一个方块，测试和对拍核对用。
+    ///
+    /// One block of this chunk, for tests and audits.
+    pub fn block(&self, x: usize, y: i32, z: usize) -> u32 {
+        self.chunk.block(x, y, z)
+    }
+}
+
+/// 和 [`generate_light_from_layers_in`] 相同，但输入是已经转好的 [`LightChunk`]。
+/// 每一块的高度都必须是 `height`。
+///
+/// Like [`generate_light_from_layers_in`] for chunks already converted to
+/// [`LightChunk`]. Every chunk must have the height `height`.
+pub fn generate_light_from_light_chunks(
+    center: ChunkPos,
+    columns: Vec<(ChunkPos, LightChunk)>,
+    height: LevelHeight,
+    has_skylight: bool,
+) -> Result<GeneratedLight, String> {
+    if columns
+        .iter()
+        .any(|(_, light)| light.chunk.height() != height)
+    {
+        return Err("a chunk has a different world height".to_owned());
+    }
+    let chunks = columns
+        .into_iter()
+        .map(|(pos, light)| (pos, light.chunk))
+        .collect();
     Ok(light_of(center, chunks, height, has_skylight))
 }
 
@@ -144,18 +248,27 @@ fn light_of(
 
     // `ChunkStatusTasks.initializeLight`：登记每个区块里非空段的状态。
     // Register every non-empty section's state, like `initializeLight`.
+    let init_scope = mc_bamboo_core::scope_profile::scope("light.initialize");
     for (pos, chunk) in &edited {
         engines.initialize_chunk(chunk, *pos);
     }
+    drop(init_scope);
+    let run_scope = mc_bamboo_core::scope_profile::scope("light.initialize_run");
     engines.run_light_updates(view);
+    drop(run_scope);
 
     // `ChunkStatusTasks.light`：逐个点亮光源（先方块光后天空光），再跑到底。
     // `light`: propagate sources (block then sky), then drain the queue.
     let positions: Vec<ChunkPos> = edited.keys().copied().collect();
+    let sources_scope = mc_bamboo_core::scope_profile::scope("light.sources");
     for pos in positions {
         engines.propagate_light_sources(view, pos);
     }
+    drop(sources_scope);
+    let run_scope = mc_bamboo_core::scope_profile::scope("light.run");
     engines.run_light_updates(view);
+    drop(run_scope);
+    let _scope = mc_bamboo_core::scope_profile::scope("light.extract");
 
     let sky = match &engines.sky {
         Some(sky) => sky.storage.column_at(center).lit().into_layers(height),
@@ -224,6 +337,143 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 一个很小的确定性随机数，免得测试依赖外部 crate。
+    /// A tiny deterministic generator so the test needs no external crate.
+    fn next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state >> 33
+    }
+
+    /// 「转一次地形、克隆后叠写」和「先把写叠到逐层方块上再整块转」逐格、逐段计数、
+    /// 天空光源表都相同，算出来的中心光照也逐段相同。写里有挡光的、发光的、空气
+    /// （挖掉地形、把一整段挖空）、同一格写两次的，也有世界高度之外的。
+    ///
+    /// "Convert the terrain once, clone and stack writes" equals "fold the writes
+    /// into the block layers, then convert" cell by cell, in every section count
+    /// and in the sky-light sources, and the center light matches section by
+    /// section. The writes include opaque blocks, emitters, air (digging terrain
+    /// and emptying a whole section), repeated cells and positions outside the
+    /// world.
+    #[test]
+    fn stacked_writes_match_a_whole_chunk_conversion() {
+        let height = LevelHeight::OVERWORLD;
+        let layers_of = |chunk: &Chunk| -> Vec<Vec<u32>> {
+            (height.min_y()..height.top_y())
+                .map(|y| {
+                    let mut layer = vec![0; 256];
+                    for x in 0..16 {
+                        for z in 0..16 {
+                            layer[x * 16 + z] = chunk.block(x, y, z);
+                        }
+                    }
+                    layer
+                })
+                .collect()
+        };
+        let terrain = layers_of(&flat::generate_chunk());
+        let states = [
+            mc_bamboo_data::blocks::AIR,
+            mc_bamboo_data::blocks::STONE,
+            mc_bamboo_data::blocks::GLASS,
+            mc_bamboo_data::blocks::GLOWSTONE,
+            mc_bamboo_data::blocks::OAK_LEAVES,
+            mc_bamboo_data::blocks::WATER,
+        ];
+        let mut seed = 20_261_204_u64;
+        let mut positions = Vec::new();
+        let mut folded = Vec::new();
+        let mut stacked = Vec::new();
+        for x in -1..=1 {
+            for z in -1..=1 {
+                // 三组写：前两组随机，第三组把最底下一段整段挖空，再往世界外写两条。
+                // Three groups: two random ones, then one emptying the bottom
+                // section and writing twice outside the world.
+                let mut groups: Vec<Vec<(i32, i32, i32, u32)>> = Vec::new();
+                for _ in 0..2 {
+                    let mut group = Vec::new();
+                    for _ in 0..400 {
+                        let wx = x * 16 + (next(&mut seed) % 16) as i32;
+                        let wz = z * 16 + (next(&mut seed) % 16) as i32;
+                        let wy = MIN_Y + (next(&mut seed) % 40) as i32;
+                        let state = states[(next(&mut seed) % states.len() as u64) as usize];
+                        group.push((wx, wy, wz, state));
+                    }
+                    groups.push(group);
+                }
+                let mut dig = Vec::new();
+                if (x + z) % 2 == 0 {
+                    for y in MIN_Y..MIN_Y + 16 {
+                        for dx in 0..16 {
+                            for dz in 0..16 {
+                                dig.push((x * 16 + dx, y, z * 16 + dz, states[0]));
+                            }
+                        }
+                    }
+                }
+                dig.push((x * 16, height.top_y(), z * 16, states[1]));
+                dig.push((x * 16, MIN_Y - 1, z * 16, states[3]));
+                groups.push(dig);
+
+                let mut layers = terrain.clone();
+                for group in &groups {
+                    for &(wx, wy, wz, state) in group {
+                        if let Some(layer) = usize::try_from(wy - MIN_Y)
+                            .ok()
+                            .and_then(|index| layers.get_mut(index))
+                        {
+                            layer[(wx & 15) as usize * 16 + (wz & 15) as usize] = state;
+                        }
+                    }
+                }
+                let base = LightChunk::from_layers(height, &terrain).unwrap();
+                let light = base.with_writes(groups.iter().map(Vec::as_slice));
+                let whole = Chunk::for_light(height, &layers).unwrap();
+                for y in height.min_y()..height.top_y() {
+                    for dx in 0..16 {
+                        for dz in 0..16 {
+                            assert_eq!(light.block(dx, y, dz), whole.block(dx, y, dz));
+                        }
+                    }
+                }
+                for (a, b) in light.chunk.sections().iter().zip(whole.sections()) {
+                    assert_eq!(a.is_empty(), b.is_empty());
+                }
+                assert_eq!(light.chunk.sky_light_sources(), whole.sky_light_sources());
+                // 没叠写的那一份没被改动。
+                // The base the writes were stacked on is unchanged.
+                assert_eq!(base.block(0, MIN_Y, 0), terrain[0][0]);
+                positions.push(ChunkPos::new(x, z));
+                folded.push(layers);
+                stacked.push(light);
+            }
+        }
+        let columns: Vec<(ChunkPos, &[Vec<u32>])> = positions
+            .iter()
+            .copied()
+            .zip(folded.iter().map(Vec::as_slice))
+            .collect();
+        let expected = generate_light_from_layers(ChunkPos::new(0, 0), &columns).unwrap();
+        let actual = generate_light_from_light_chunks(
+            ChunkPos::new(0, 0),
+            positions.into_iter().zip(stacked).collect(),
+            height,
+            true,
+        )
+        .unwrap();
+        assert_eq!(actual.sky, expected.sky);
+        assert_eq!(actual.block, expected.block);
+        assert!(
+            expected
+                .block
+                .iter()
+                .flatten()
+                .any(|layer| *layer != DataLayer::Filled(0)),
+            "the sample must contain block light"
+        );
     }
 
     /// 结果是纯函数：同一输入连跑两遍逐段相同。

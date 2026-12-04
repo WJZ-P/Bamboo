@@ -7,8 +7,9 @@
 //! 溢出写进来的格子（`ChunkPyramid.<clinit>`、`ChunkStatusTasks.initializeLight`
 //! / `light`、`LevelLightEngine.propagateLightSources`）。
 //!
-//! 这里仅折 3×3 内来源中心的地物写，避免为光照额外生成外圈。相同快照及非空来源
-//! 集合共享方块层；光引擎、交付方块和完工合并规则不变。
+//! 这里仅折 3×3 内来源中心的地物写，避免为光照额外生成外圈。每块地形转成光照段
+//! 只做一次（按地形快照共享），各视图克隆后叠上自己的地物写；光引擎、交付方块和
+//! 完工合并规则不变。
 //!
 //! Wire `ChunkStatus.LIGHT` into the pipeline. In vanilla's `GENERATION_PYRAMID`,
 //! `LIGHT` requires radius-1 `INITIALIZE_LIGHT` and each chunk reaches
@@ -16,26 +17,31 @@
 //! completed their own features when light runs. The engine reads those very
 //! blocks through `LightChunkGetter`, including the cells a neighbor's features
 //! spilled into. Here we fold only sources within the 3×3 to avoid generating
-//! an outer ring for light. Identical snapshots and nonempty source sets share
-//! block layers; the light engine, delivered blocks and assembly rules are unchanged.
+//! an outer ring for light. Each terrain is converted to light sections once
+//! (shared per terrain snapshot) and every view clones it and stacks its own
+//! feature writes; the light engine, delivered blocks and assembly rules are
+//! unchanged.
 
 use std::sync::Arc;
 
 use mc_bamboo_core::ChunkPos;
-use mc_bamboo_world::light::generate::{GeneratedLight, generate_light_from_layers_in};
+use mc_bamboo_world::light::generate::{
+    GeneratedLight, LightChunk, generate_light_from_layers_in, generate_light_from_light_chunks,
+};
 
 use crate::{
     world_options::WorldGenConfig,
     worldgen::GeneratedChunk,
     worldgen_features::{
         LightFeatureRuns, SnapshotView, cached_generate_chunk_with_structures as terrain_cell,
+        light_write_order,
     },
     worldgen_profile::{LIGHT_CALLS, LIGHT_NS},
 };
 
-mod final_blocks;
+mod light_base;
 
-pub(crate) use final_blocks::clear as clear_final_blocks_cache;
+pub(crate) use light_base::clear as clear_light_base_cache;
 
 /// 整块光照对拍用的输入：默认（和游戏里一样）只折 3×3 内来源的 FEATURES 写；
 /// `Carvers` 故意退回旧行为，证明比较器会抓住树冠 / 光源附近的差异。
@@ -100,24 +106,73 @@ fn resolve_shared_view(
     Ok(slots.map(Option::unwrap))
 }
 
-/// 只折来源中心和写入格都在光照目标 3×3 内的地物写。
+/// 只折来源中心和写入格都在光照目标 3×3 内的地物写：每个视图格取它那块地形的
+/// 光照段（按地形快照共享），克隆后按 [`light_write_order`] 的先后叠上交集内的写。
 ///
 /// Fold feature writes only when the source center and destination both lie
-/// inside the light target's 3×3.
+/// inside the light target's 3×3: each view cell takes its terrain's light
+/// sections (shared per terrain snapshot), clones them and stacks the writes
+/// from the intersection in [`light_write_order`].
 fn post_features_view(
     config: &WorldGenConfig,
     cx: i32,
     cz: i32,
     terrain: &[Arc<GeneratedChunk>; 9],
-) -> Result<Vec<final_blocks::Layers>, String> {
+) -> Result<Vec<(ChunkPos, LightChunk)>, String> {
     let runs = LightFeatureRuns::load(config, cx, cz)?;
-    Ok(view_positions(cx, cz)
+    view_positions(cx, cz)
         .zip(terrain)
         .enumerate()
         .map(|(slot, (pos, cell))| {
-            final_blocks::get(config, pos.x, pos.z, cell, runs.sources(slot))
+            let base = light_base::get(config, pos.x, pos.z, cell)?;
+            let _scope = mc_bamboo_core::scope_profile::scope("light.stack_writes");
+            Ok((pos, base.with_writes(light_write_order(runs.sources(slot)))))
+        })
+        .collect()
+}
+
+/// [`post_features_view`] 的参照实现：把同一批写叠到逐层方块上。测试拿它核对
+/// 光照段里读出来的每一格。
+///
+/// Reference for [`post_features_view`]: the same writes folded into block
+/// layers. Tests check every cell read from the light sections against it.
+#[cfg(test)]
+fn post_features_layers(
+    config: &WorldGenConfig,
+    cx: i32,
+    cz: i32,
+    terrain: &[Arc<GeneratedChunk>; 9],
+) -> Result<Vec<Vec<Vec<u32>>>, String> {
+    let runs = LightFeatureRuns::load(config, cx, cz)?;
+    Ok(terrain
+        .iter()
+        .enumerate()
+        .map(|(slot, cell)| {
+            crate::worldgen_features::fold_light_blocks(
+                &cell.blocks,
+                cell.level_height().min_y(),
+                runs.sources(slot),
+            )
         })
         .collect())
+}
+
+/// 把光照段读回逐层方块（`GeneratedChunk.blocks` 的布局）。
+///
+/// Read light sections back as block layers (the `GeneratedChunk.blocks` layout).
+#[cfg(any(test, feature = "oracle-samples"))]
+fn layers_of(light: &LightChunk, height: mc_bamboo_world::LevelHeight) -> Vec<Vec<u32>> {
+    (height.min_y()..height.top_y())
+        .map(|y| {
+            let mut layer = vec![0; 256];
+            for x in 0..16 {
+                for z in 0..16 {
+                    layer[x * 16 + z] = light.block(x, y, z);
+                }
+            }
+            layer
+        })
+        .collect()
 }
 
 fn view_positions(cx: i32, cz: i32) -> impl Iterator<Item = ChunkPos> {
@@ -148,32 +203,32 @@ pub fn generate_light_stage_with_input(
     neighbors: SnapshotView<'_>,
     input: LightInput,
 ) -> Result<GeneratedLight, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("light.stage");
     let _profile_timer = crate::worldgen_profile::timer(&LIGHT_NS);
     crate::worldgen_profile::count(&LIGHT_CALLS);
     let view = resolve_shared_view(config, cx, cz, center, neighbors)?;
-    let folded = if input == LightInput::PostFeatures {
-        Some(post_features_view(config, cx, cz, &view)?)
-    } else {
-        None
-    };
-    let columns: Vec<(ChunkPos, &[Vec<u32>])> = view_positions(cx, cz)
-        .enumerate()
-        .map(|(index, pos)| {
-            let layers: &[Vec<u32>] = match &folded {
-                Some(blocks) => &blocks[index],
-                None => &view[index].blocks,
-            };
-            (pos, layers)
-        })
-        .collect();
     // 下界没有天空光引擎（`DimensionType.hasSkyLight`），天空光整层不建。
     // The nether has no sky light engine (`DimensionType.hasSkyLight`): no sky layer.
-    generate_light_from_layers_in(
-        ChunkPos::new(cx, cz),
-        &columns,
-        config.level_height(),
-        config.facts().has_skylight,
-    )
+    let (height, has_skylight) = (config.level_height(), config.facts().has_skylight);
+    if input == LightInput::PostFeatures {
+        let columns = {
+            let _scope = mc_bamboo_core::scope_profile::scope("light.fold_view");
+            post_features_view(config, cx, cz, &view)?
+        };
+        let _scope = mc_bamboo_core::scope_profile::scope("light.engine");
+        return generate_light_from_light_chunks(
+            ChunkPos::new(cx, cz),
+            columns,
+            height,
+            has_skylight,
+        );
+    }
+    let columns: Vec<(ChunkPos, &[Vec<u32>])> = view_positions(cx, cz)
+        .zip(&view)
+        .map(|(pos, cell)| (pos, cell.blocks.as_slice()))
+        .collect();
+    let _scope = mc_bamboo_core::scope_profile::scope("light.engine");
+    generate_light_from_layers_in(ChunkPos::new(cx, cz), &columns, height, has_skylight)
 }
 
 /// 整块光照对拍用：取出 `LIGHT` 阶段实际喂给光引擎的 3×3 方块。
@@ -191,9 +246,12 @@ pub fn post_features_blocks(
     neighbors: SnapshotView<'_>,
 ) -> Result<Vec<Vec<Vec<u32>>>, String> {
     let view = resolve_shared_view(config, cx, cz, center, neighbors)?;
+    // 从喂给光引擎的那份光照段里读回来，对拍看到的就是引擎看到的。
+    // Read back from the very light sections handed to the engine, so the oracle
+    // sees what the engine sees.
     Ok(post_features_view(config, cx, cz, &view)?
-        .into_iter()
-        .map(Arc::unwrap_or_clone)
+        .iter()
+        .map(|(_, light)| layers_of(light, config.level_height()))
         .collect())
 }
 
@@ -266,7 +324,14 @@ mod tests {
                     let terrain = resolve_shared_view(&config, x, z, None, &[]).unwrap();
                     let baseline = full_post_features_blocks(&config, x, z).unwrap();
                     let shared = post_features_view(&config, x, z, &terrain).unwrap();
-                    assert!(baseline[4] == *shared[4], "center blocks: {seed} {x},{z}");
+                    let folded = post_features_layers(&config, x, z, &terrain).unwrap();
+                    for ((_, light), layers) in shared.iter().zip(&folded) {
+                        assert!(
+                            layers_of(light, config.level_height()) == *layers,
+                            "light sections differ from folded layers: {seed} {x},{z}"
+                        );
+                    }
+                    assert!(baseline[4] == folded[4], "center blocks: {seed} {x},{z}");
                     let columns: Vec<_> = view_positions(x, z)
                         .zip(baseline.iter().map(Vec::as_slice))
                         .collect();
@@ -346,29 +411,31 @@ mod tests {
         let mut changed = (*original).clone();
         let top_layer = changed.blocks.last_mut().unwrap();
         top_layer[0] = mc_bamboo_data::blocks::STONE;
-        let original_layers = final_blocks::get(&config, 0, 0, &original, [&[]; 9]);
-        let changed_layers = final_blocks::get(&config, 0, 0, &Arc::new(changed), [&[]; 9]);
-        assert_eq!(
-            original_layers.last().unwrap()[0],
-            mc_bamboo_data::blocks::AIR
-        );
-        assert_eq!(
-            changed_layers.last().unwrap()[0],
-            mc_bamboo_data::blocks::STONE
-        );
+        let original_base = light_base::get(&config, 0, 0, &original).unwrap();
+        let changed_base = light_base::get(&config, 0, 0, &Arc::new(changed)).unwrap();
+        let top = config.level_height().top_y() - 1;
+        assert_eq!(original_base.block(0, top, 0), mc_bamboo_data::blocks::AIR);
+        assert_eq!(changed_base.block(0, top, 0), mc_bamboo_data::blocks::STONE);
     }
 
+    /// 一个视图叠上去的写不会漏进共享的那份光照段：别的视图再取，还是没叠写的地形。
+    ///
+    /// Writes one view stacks never leak into the shared light sections: another
+    /// view asking again still receives the bare terrain.
     #[test]
-    fn light_layer_cache_does_not_alias_distinct_source_masks() {
+    fn stacked_writes_do_not_leak_into_the_shared_light_sections() {
         let config = WorldGenConfig::flat_template();
         let terrain = terrain_cell(&config, 41, 12).unwrap();
-        let omitted = final_blocks::get(&config, 41, 12, &terrain, [&[]; 9]);
+        let base = light_base::get(&config, 41, 12, &terrain).unwrap();
         let y = mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT - 1;
         let delta = [(41 * 16, y, 12 * 16, mc_bamboo_data::blocks::STONE)];
         let mut sources: [&[_]; 9] = [&[]; 9];
         sources[4] = &delta;
-        let included = final_blocks::get(&config, 41, 12, &terrain, sources);
-        assert_ne!(*omitted, *included);
+        let included = base.with_writes(light_write_order(sources));
+        assert_eq!(included.block(0, y, 0), mc_bamboo_data::blocks::STONE);
+        let again = light_base::get(&config, 41, 12, &terrain).unwrap();
+        assert!(Arc::ptr_eq(&base, &again));
+        assert_eq!(again.block(0, y, 0), mc_bamboo_data::blocks::AIR);
     }
 
     /// 同一输入连跑两遍光照逐段相同（光引擎纯函数，随机源不参与）。

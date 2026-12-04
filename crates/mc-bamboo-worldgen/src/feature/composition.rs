@@ -169,6 +169,8 @@ pub fn place_placed<'a>(
     random: &WorldgenRandom,
     origin: Pos,
 ) -> PlaceOutcome {
+    let _scope = mc_bamboo_core::scope_profile::scope("placement.modifiers");
+    let parse_scope = mc_bamboo_core::scope_profile::scope("placement.parse");
     let Some((kind, config)) = resolve_feature(registry, feature_value) else {
         return PlaceOutcome::unsupported();
     };
@@ -183,16 +185,28 @@ pub fn place_placed<'a>(
     if modifiers.iter().any(|m| !m.is_supported()) {
         return PlaceOutcome::unsupported();
     }
+    drop(parse_scope);
     let kind = kind.as_str();
+    // 叶子地物的配置只由 `(kind, config, 注册表, 是不是实时模式)` 决定，这一次放置里
+    // 每个候选位置用的都是同一份：第一次用到时解析，后面的候选位置直接复用。
+    // A leaf's parsed config depends only on `(kind, config, registry, live mode)`
+    // and every candidate of this placement uses the same one: parse it on first
+    // use and reuse it for the remaining candidates.
+    let leaf = std::cell::OnceCell::new();
     let mut place = |world: &mut FeatureWorld<'_>, env: &mut PlacementEnv<'_>, pos: Pos| {
-        place_feature(kind, config, registry, world, env, random, pos)
+        let _scope = mc_bamboo_core::scope_profile::scope_with_prefix("feature:", kind);
+        place_feature(kind, config, registry, world, env, random, pos, &leaf)
     };
     place_candidates(&modifiers, world, env, random, origin, &mut place)
 }
 
 /// 一个候选位置上的 `Feature.place`：先试叶子，再试组合类，都没有则不支持。
+/// `leaf` 是调用方为这个 `(kind, config)` 留的解析结果，同一次放置的各个候选位置共用。
 ///
 /// `Feature.place` at one candidate: try a leaf, then a composition, else unsupported.
+/// `leaf` is the caller's parsed result for this `(kind, config)`, shared by the
+/// candidates of one placement.
+#[allow(clippy::too_many_arguments)]
 fn place_feature<'a>(
     kind: &str,
     config: &'a Value,
@@ -201,6 +215,7 @@ fn place_feature<'a>(
     env: &mut PlacementEnv<'_>,
     random: &WorldgenRandom,
     pos: Pos,
+    leaf: &std::cell::OnceCell<Option<super::dispatch::Leaf>>,
 ) -> PlaceOutcome {
     // `freeze_top_layer` 要逐点群系解析，只有主循环能提供 `BiomeManager` 回调，
     // 所以它不走 [`place_leaf`]，在这里直接接。
@@ -213,12 +228,15 @@ fn place_feature<'a>(
             placed,
         };
     }
-    let lookup = |name: &str| registry.state_provider(name);
-    let leaf = if world.is_live() {
-        parse_live_leaf(kind, config, &lookup)
-    } else {
-        parse_leaf(kind, config, &lookup)
-    };
+    let leaf = leaf.get_or_init(|| {
+        let _scope = mc_bamboo_core::scope_profile::scope("feature.parse_leaf");
+        let lookup = |name: &str| registry.state_provider(name);
+        if world.is_live() {
+            parse_live_leaf(kind, config, &lookup)
+        } else {
+            parse_leaf(kind, config, &lookup)
+        }
+    });
     if let Some(leaf) = leaf {
         let recursion = Recursion {
             registry,
@@ -226,7 +244,7 @@ fn place_feature<'a>(
             generation: world.generation(),
         };
         return place_leaf(
-            &leaf,
+            leaf,
             world,
             random,
             env.region_random,
@@ -323,9 +341,11 @@ fn place_feature<'a>(
             placed: true,
         };
     }
+    let parse_scope = mc_bamboo_core::scope_profile::scope("feature.parse_composition");
     let Some(comp) = Composition::parse(kind, config) else {
         return PlaceOutcome::unsupported();
     };
+    drop(parse_scope);
     place_composition(&comp, registry, world, env, random, pos)
 }
 

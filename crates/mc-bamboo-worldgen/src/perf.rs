@@ -570,11 +570,18 @@ mod imp {
     #[inline]
     pub fn begin(_min_y: i32, _cut: i32, _phase: Phase) {}
 
+    // 没开 `perf` 时阶段切换只转给 `scope_profile`（它没开特性时也是空操作）。
+    // Without `perf` a phase change only forwards to `scope_profile`, itself a
+    // no-op without its feature.
     #[inline]
-    pub fn mark(_next: Phase) {}
+    pub fn mark(next: Phase) {
+        mc_bamboo_core::scope_profile::phase(Some(next.name()));
+    }
 
     #[inline]
-    pub fn pause() {}
+    pub fn pause() {
+        mc_bamboo_core::scope_profile::phase(None);
+    }
 
     #[inline]
     pub fn suspend() {}
