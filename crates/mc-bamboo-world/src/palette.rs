@@ -761,10 +761,15 @@ impl PalettedContainer {
             return self.palette[0];
         }
         let stored = read_packed(&self.data, self.bits, index);
-        if self.rules.is_global(self.bits) {
-            stored
-        } else {
-            self.palette[stored as usize]
+        // 全局形式的调色板是空的（切过去时清空），存的就是全局 ID；局部调色板里的下标都在表内
+        // （读盘时查过、扩表时才写新下标）。按「表里有没有」分开，不用再去规则里比位数。
+        // A global container has an empty palette and stores global IDs; local
+        // indices are always inside the palette. Telling them apart by the
+        // lookup avoids reading the rules to compare bit widths.
+        debug_assert_eq!(self.palette.is_empty(), self.rules.is_global(self.bits));
+        match self.palette.get(stored as usize) {
+            Some(&value) => value,
+            None => stored,
         }
     }
 
