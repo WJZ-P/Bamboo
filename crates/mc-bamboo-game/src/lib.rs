@@ -233,7 +233,7 @@ pub use datapack::network::NetworkTags;
 pub use director_host::MailBudget;
 pub use inbound::{
     InFlight, Inbound, InboundReceiver, InboundSender, JoinRequest, PlayerId, PlayerInbox,
-    PlayerSender, PlayerSink, Sequenced, channel as inbound_channel,
+    PlayerSender, PlayerSink, Sequenced, Waking, channel as inbound_channel,
 };
 pub use inventory::receive_like_player;
 pub use island::{

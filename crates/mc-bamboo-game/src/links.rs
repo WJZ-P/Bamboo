@@ -13,7 +13,7 @@ use mc_bamboo_protocol::{
 use tracing::warn;
 
 use crate::{
-    inbound::{PlayerId, PlayerSink},
+    inbound::{PlayerId, PlayerSink, Waking},
     outgoing::{Outgoing, SharedFrames},
 };
 
@@ -70,6 +70,23 @@ impl Link {
         }
         let bytes = self.buffer.len_bytes() as u64;
         if !self.sink.send(mem::take(&mut self.buffer)) {
+            self.close();
+            return 0;
+        }
+        bytes
+    }
+
+    /// 同 [`Self::flush`]，但要叫醒连接任务时把叫醒的办法放进 `wakes`（见
+    /// [`PlayerSink::send_deferred`]）。拒收时照样当场关闭。
+    ///
+    /// Like [`Self::flush`], but a due wake goes into `wakes` (see
+    /// [`PlayerSink::send_deferred`]). A refusal still closes on the spot.
+    fn flush_deferred(&mut self, wakes: &mut Vec<std::task::Waker>) -> u64 {
+        if self.buffer.is_empty() {
+            return 0;
+        }
+        let bytes = self.buffer.len_bytes() as u64;
+        if !self.sink.send_deferred(mem::take(&mut self.buffer), wakes) {
             self.close();
             return 0;
         }
@@ -164,6 +181,13 @@ pub(crate) struct Links {
     /// `depth` counts nesting; the mail is applied when it returns to 0.
     mail: Vec<FrameMail>,
     depth: usize,
+    /// 刻末叫醒连接任务的派送口（一组链路一个，即一个岛一个），从第一个给得出的出口要来。
+    /// 没有时刷出的线程当场叫醒。
+    ///
+    /// The end-of-tick outlet for waking connection tasks (one per set of
+    /// links, so one per island), taken from the first sink that offers one.
+    /// Without it the flushing thread wakes on the spot.
+    waking: Option<Box<dyn Waking>>,
 }
 
 impl Links {
@@ -291,6 +315,7 @@ impl Links {
                 out.links.insert(*id, link);
             }
         }
+        out.waking = out.links.values().find_map(|link| link.sink.waking());
         out
     }
 
@@ -304,6 +329,9 @@ impl Links {
             let previous = self.links.insert(id, link);
             debug_assert!(previous.is_none(), "玩家在两个岛上");
         }
+        if self.waking.is_none() {
+            self.waking = other.waking;
+        }
     }
 
     /// 有链路的玩家，按编号升序。测试核对拆合用。
@@ -313,6 +341,9 @@ impl Links {
     }
 
     pub(crate) fn add(&mut self, id: PlayerId, sink: Box<dyn PlayerSink>) {
+        if self.waking.is_none() {
+            self.waking = sink.waking();
+        }
         let link = Link {
             sink,
             buffer: Outgoing::default(),
@@ -544,13 +575,41 @@ impl Links {
 
     /// 把攒下的包交给连接层。连接层拒收时关闭这条链路。
     /// 返回这一刻所有玩家实际交出去的未压缩字节数，给剖析器记账。
+    ///
+    /// 有派送口时帧照样当场进各条连接的队列（记账、拒收、和关闭的先后都不变），只有叫醒
+    /// 连接任务攒到最后一次交给派送口：刷出的线程（岛的 tick 线程）不再对每条连接各付
+    /// 一次跨线程叫醒。
+    ///
+    /// Hand the buffered packets to the connection layer, closing a link whose
+    /// connection refuses them. Returns the uncompressed bytes handed over this
+    /// tick, for the profiler.
+    ///
+    /// With a waking outlet the frames still enter each connection's queue on
+    /// the spot (accounting, refusal and the order against closes unchanged);
+    /// only the wakes of the connection tasks are gathered and handed to the
+    /// outlet once, so the flushing thread (the island's tick thread) no longer
+    /// pays a cross-thread wake per connection.
     pub(crate) fn flush(&mut self) -> u64 {
         debug_assert!(!self.posting(), "出站信箱还开着就刷出");
-        self.links
+        let Some(waking) = &mut self.waking else {
+            return self
+                .links
+                .values_mut()
+                .filter(|link| link.open)
+                .map(|link| link.flush())
+                .sum();
+        };
+        let mut wakes = Vec::new();
+        let bytes = self
+            .links
             .values_mut()
             .filter(|link| link.open)
-            .map(|link| link.flush())
-            .sum()
+            .map(|link| link.flush_deferred(&mut wakes))
+            .sum();
+        if !wakes.is_empty() {
+            waking.wake_all(wakes);
+        }
+        bytes
     }
 }
 
@@ -952,6 +1011,124 @@ mod tests {
                 [frame(&first), frame(&second)].concat()
             );
         }
+    }
+
+    /// 数自己被叫醒了几次的叫醒办法。
+    struct CountWake(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for CountWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// 记下每一包叫醒办法的个数，再逐个叫醒。
+    struct RecordingWaking(Arc<Mutex<Vec<usize>>>);
+
+    impl Waking for RecordingWaking {
+        fn wake_all(&mut self, wakes: Vec<std::task::Waker>) {
+            self.0.lock().unwrap().push(wakes.len());
+            for waker in wakes {
+                waker.wake();
+            }
+        }
+    }
+
+    /// 支持延后叫醒的出口：延后放进来的照样记字节，交出一个数次数的叫醒办法；每要一次
+    /// 派送口记一次。
+    #[derive(Clone)]
+    struct DeferringSink {
+        inner: TestSink,
+        woken: Arc<CountWake>,
+        bundles: Arc<Mutex<Vec<usize>>>,
+        outlets: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl PlayerSink for DeferringSink {
+        fn send(&mut self, frames: Outgoing) -> bool {
+            self.inner.send(frames)
+        }
+
+        fn close(&mut self) {
+            self.inner.close();
+        }
+
+        fn send_deferred(&mut self, frames: Outgoing, wakes: &mut Vec<std::task::Waker>) -> bool {
+            if !self.inner.send(frames) {
+                return false;
+            }
+            wakes.push(std::task::Waker::from(Arc::clone(&self.woken)));
+            true
+        }
+
+        fn waking(&self) -> Option<Box<dyn Waking>> {
+            self.outlets
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(Box::new(RecordingWaking(Arc::clone(&self.bundles))))
+        }
+    }
+
+    #[test]
+    fn a_flush_hands_every_wake_to_the_outlet_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let bundles = Arc::new(Mutex::new(Vec::new()));
+        let outlets = Arc::new(AtomicUsize::new(0));
+        let sinks: Vec<DeferringSink> = (0..4)
+            .map(|_| DeferringSink {
+                inner: TestSink::default(),
+                woken: Arc::new(CountWake(AtomicUsize::new(0))),
+                bundles: Arc::clone(&bundles),
+                outlets: Arc::clone(&outlets),
+            })
+            .collect();
+        let plain = TestSink::default();
+        let mut links = Links::default();
+        for (id, sink) in (1..).map(PlayerId).zip(&sinks) {
+            links.add(id, Box::new(sink.clone()));
+        }
+        links.add(PlayerId(9), Box::new(plain.clone()));
+        assert_eq!(outlets.load(Relaxed), 1, "一组链路只要一个派送口");
+
+        let keep_alive = KeepAlive { id: 5 };
+        for id in [1, 2, 3, 4, 9] {
+            links.send(PlayerId(id), &keep_alive);
+        }
+        // 4 号刷出前拒收：当场关闭，不交叫醒。
+        sinks[3].inner.refuse();
+        let expected_bytes = 3 * frame(&keep_alive).len() as u64 + frame(&keep_alive).len() as u64;
+        assert_eq!(links.flush(), expected_bytes);
+        assert_eq!(*bundles.lock().unwrap(), [3], "一刻的叫醒一次交出去");
+        for sink in &sinks[..3] {
+            assert_eq!(sink.woken.0.load(Relaxed), 1);
+            assert_eq!(sink.inner.bytes(), frame(&keep_alive));
+        }
+        assert_eq!(sinks[3].inner.closes(), 1);
+        assert_eq!(sinks[3].woken.0.load(Relaxed), 0);
+        assert_eq!(plain.bytes(), frame(&keep_alive), "不支持延后的出口照常收");
+
+        // 没攒东西的一刻不交空包；踢人当场刷出、当场关闭，不走派送口。
+        assert_eq!(links.flush(), 0);
+        links.send(PlayerId(1), &keep_alive);
+        links.kick(PlayerId(1), &Component::text("bye"));
+        assert_eq!(*bundles.lock().unwrap(), [3]);
+        assert_eq!(sinks[0].inner.closes(), 1);
+        assert_eq!(sinks[0].inner.batches(), 2);
+
+        // 拆出去的一组另要一个派送口，并回来时留原来那个。
+        let mut away = links.split_off(&[PlayerId(2)].into_iter().collect());
+        assert_eq!(outlets.load(Relaxed), 2);
+        away.send(PlayerId(2), &keep_alive);
+        links.send(PlayerId(3), &keep_alive);
+        away.flush();
+        links.flush();
+        assert_eq!(*bundles.lock().unwrap(), [3, 1, 1]);
+        links.absorb(away);
+        links.send(PlayerId(2), &keep_alive);
+        links.send(PlayerId(3), &keep_alive);
+        links.flush();
+        assert_eq!(*bundles.lock().unwrap(), [3, 1, 1, 2]);
+        assert_eq!(outlets.load(Relaxed), 2);
     }
 
     /// 交替计时：`BENCH_PLAYERS` 名玩家（缺省 80）人人互见，每刻每人一批 40 字节的帧发给
