@@ -35,6 +35,10 @@ pub fn replay_pack_create(
 ) -> io::Result<Vec<CreationObservation>> {
     let mut global = Global::default();
     global.packs = PackState::open(Some(folder.to_path_buf()), config, 2)?;
+    // 不经 `World` 直接开的包：像世界线程那样把这一代的标签和启动表绑到当前线程。
+    // Packs opened without a `World`: bind this generation's tags and startup registries to
+    // the current thread the way the world thread does.
+    let _bound = global.packs.data.bind();
     let mut region = Region::new(2, 20, false);
     let id = PlayerId(1);
     let mut owner = Player::new(

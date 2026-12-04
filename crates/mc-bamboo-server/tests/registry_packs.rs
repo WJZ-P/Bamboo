@@ -507,26 +507,35 @@ async fn paintings_and_chat_types_follow_the_pack_and_saves_keep_their_keys() {
         "execute at Alice run summon minecraft:painting ~ ~21 ~ {variant:\"minecraft:kebab\",facing:2b}"
     ));
     assert_eq!(nearby_painting(&alice).await, 26);
-    // 服务端判定用的尺寸和物品组件都按本世界的表：新画排在 0，kebab 是 2×1。
+    // 服务端判定用的尺寸和物品组件都按本世界的表：新画排在 0，kebab 是 2×1。这条线程先绑上
+    // 这个世界才读得到。
     // Server-side sizes and item components use this world's table: the new painting is 0 and
-    // kebab is 2×1.
-    assert_eq!(mc_bamboo_data::painting::id_of("probe:aaa"), Some(0));
-    assert_eq!(mc_bamboo_data::painting::size(0), Some((3, 1)));
-    assert_eq!(mc_bamboo_data::painting::size(25), Some((2, 1)));
-    assert_eq!(
-        painting_item("minecraft:kebab"),
-        Some((25, "minecraft:kebab".to_owned()))
-    );
-    assert_eq!(
-        painting_item("probe:aaa"),
-        Some((0, "probe:aaa".to_owned()))
-    );
+    // kebab is 2×1. This thread reads them once it binds the world.
+    {
+        let _bound = server.handle.bind_world_data();
+        assert_eq!(mc_bamboo_data::painting::id_of("probe:aaa"), Some(0));
+        assert_eq!(mc_bamboo_data::painting::size(0), Some((3, 1)));
+        assert_eq!(mc_bamboo_data::painting::size(25), Some((2, 1)));
+        assert_eq!(
+            painting_item("minecraft:kebab"),
+            Some((25, "minecraft:kebab".to_owned()))
+        );
+        assert_eq!(
+            painting_item("probe:aaa"),
+            Some((0, "probe:aaa".to_owned()))
+        );
+    }
+    // 世界还开着，没绑它的线程读到的是核心表：表归世界，不对进程生效。
+    // With the world still open a thread that did not bind it reads the core tables: the
+    // tables belong to the world and are not in effect for the process.
+    assert_eq!(mc_bamboo_data::painting::id_of("probe:aaa"), None);
+    assert_eq!(mc_bamboo_data::painting::size(24), Some((1, 1)));
     drop(alice);
     drop(bob);
     server.shutdown_within(Duration::from_secs(60)).await;
-    // 世界关了以后进程回到核心表：同一份存档数据解析成核心 ID，包里的键不存在。
-    // With the world closed the process is back on the core tables: the same saved data resolves to
-    // core ids and the pack's key does not exist.
+    // 世界关了以后也一样：同一份存档数据解析成核心 ID，包里的键不存在。
+    // The same after the world closed: the same saved data resolves to core ids and the pack's
+    // key does not exist.
     assert_eq!(mc_bamboo_data::painting::size(24), Some((1, 1)));
     assert_eq!(
         painting_item("minecraft:kebab"),
@@ -544,12 +553,98 @@ async fn paintings_and_chat_types_follow_the_pack_and_saves_keep_their_keys() {
     let mut server = TestServer::start(scratch.config()).await;
     let alice = server.spawn_player("Alice", 2, Answers::default()).await;
     assert_eq!(nearby_painting(&alice).await, 27);
-    assert_eq!(
-        painting_item("minecraft:kebab"),
-        Some((26, "minecraft:kebab".to_owned()))
-    );
+    {
+        let _bound = server.handle.bind_world_data();
+        assert_eq!(
+            painting_item("minecraft:kebab"),
+            Some((26, "minecraft:kebab".to_owned()))
+        );
+    }
     drop(alice);
     server.shutdown_within(Duration::from_secs(60)).await;
+}
+
+/// 同一个进程里同时开两个启动表不同的世界：第二个不再被拒绝，两个各按自己的表编号、
+/// 发帧、解析存档里的键，互不影响。
+///
+/// Two worlds with different startup registries open at once in one process: the second is
+/// no longer refused, and each numbers, sends frames and resolves saved keys by its own
+/// tables without touching the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_worlds_with_different_startup_tables_open_side_by_side() {
+    let _serial = SERIAL.lock().await;
+    // 第一个世界：`probe:aaa` 排在最前，kebab 是 25。
+    // The first world: `probe:aaa` sorts first and kebab is 25.
+    let first = Scratch::new();
+    paint_pack(&first);
+    // 第二个世界：再多一幅排在 kebab 前面的画，kebab 是 26；聊天表也多一个排在最前的类型。
+    // The second world: one more painting ahead of kebab, which becomes 26, and one more chat
+    // type sorting first.
+    let second = Scratch::new();
+    paint_pack(&second);
+    second.write(
+        "paint/data/probe/painting_variant/aab.json",
+        r#"{"width":1,"height":1,"asset_id":"probe:second"}"#,
+    );
+    second.write(
+        "paint/data/probe/chat_type/aaa_first.json",
+        r#"{"chat":{"translation_key":"chat.type.text","parameters":["sender","content"]},"narration":{"translation_key":"chat.type.text.narrate","parameters":["sender","content"]}}"#,
+    );
+    let mut server_a = TestServer::start(first.config()).await;
+    let mut server_b = TestServer::start(second.config()).await;
+    let mut alice = server_a.spawn_player("Alice", 2, Answers::default()).await;
+    let mut bob = server_b.spawn_player("Bob", 2, Answers::default()).await;
+
+    // 聊天类型的编号各按各的表：第一个世界 `minecraft:chat` 是 0（线上加 1），第二个是 1。
+    // Chat type ids follow each world's table: `minecraft:chat` is 0 in the first world (plus
+    // one on the wire) and 1 in the second.
+    alice.skip_received();
+    bob.skip_received();
+    alice.send(&chat("hello")).await;
+    bob.send(&chat("hello")).await;
+    assert_eq!(alice.expect::<PlayerChat>(|_| true).await.chat_type, 1);
+    assert_eq!(bob.expect::<PlayerChat>(|_| true).await.chat_type, 2);
+
+    // 画：两个世界各挂一幅 kebab，发给客户端的编号各是 25、26（线上加 1）。
+    // Paintings: a kebab in each world goes out as 25 and 26 (plus one on the wire).
+    for server in [&server_a, &server_b] {
+        let name = if std::ptr::eq(server, &server_a) {
+            "Alice"
+        } else {
+            "Bob"
+        };
+        assert!(server.handle.console_command(&format!(
+            "execute at {name} run fill ~-2 ~20 ~1 ~2 ~23 ~1 minecraft:stone"
+        )));
+        assert!(server.handle.console_command(&format!(
+            "execute at {name} run summon minecraft:painting ~ ~21 ~ {{variant:\"minecraft:kebab\",facing:2b}}"
+        )));
+    }
+    assert_eq!(nearby_painting(&alice).await, 26);
+    assert_eq!(nearby_painting(&bob).await, 27);
+
+    // 这条线程轮流绑两个世界：编号、存档里的键各读各的；不绑读核心表。
+    // This thread binds the two worlds in turn: ids and saved keys follow the bound world, and
+    // unbound it reads the core tables.
+    for (server, kebab, added) in [(&server_a, 25, None), (&server_b, 26, Some(1))] {
+        let _bound = server.handle.bind_world_data();
+        assert_eq!(mc_bamboo_data::painting::id_of("probe:aaa"), Some(0));
+        assert_eq!(mc_bamboo_data::painting::id_of("probe:aab"), added);
+        assert_eq!(mc_bamboo_data::painting::size(kebab), Some((2, 1)));
+        assert_eq!(
+            painting_item("minecraft:kebab"),
+            Some((kebab, "minecraft:kebab".to_owned()))
+        );
+    }
+    assert_eq!(mc_bamboo_data::painting::id_of("probe:aaa"), None);
+    assert_eq!(
+        painting_item("minecraft:kebab"),
+        Some((24, "minecraft:kebab".to_owned()))
+    );
+    drop(alice);
+    drop(bob);
+    server_a.shutdown_within(Duration::from_secs(60)).await;
+    server_b.shutdown_within(Duration::from_secs(60)).await;
 }
 
 /// 给官方对拍程序留帧：`REGISTRY_CAPTURE_WORLD` 是已经放好 `datapacks` 的世界目录，

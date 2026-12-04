@@ -99,6 +99,9 @@ fn main() {
                 let go = Arc::clone(&go);
                 let side = options.side;
                 scope.spawn(move || {
+                    // 世界生成读内置标签。
+                    // World generation reads the built-in tags.
+                    let _bound = mc_bamboo_data::world_data::bind_built_in();
                     let _ = black_box(
                         game_features(
                             &config,

@@ -544,6 +544,19 @@ impl ServerHandle {
     pub fn console_command(&self, line: &str) -> bool {
         crate::console::handle_line(&self.shared.inbox, line)
     }
+
+    /// 把这个服务端的世界现在这一代的标签和启动表（画、聊天类型的编号）绑到当前线程，直到
+    /// 守卫析构。嵌入方在自己的线程上编解码这个世界的物品、实体数据之前先绑；不绑读到的
+    /// 是内置表。守卫不能留过 `.await`。世界还没开完档时绑到的是内置表。
+    ///
+    /// Bind the current generation of this server's world (tags and startup registries: the
+    /// ids of paintings and chat types) to the current thread until the guard is dropped. An
+    /// embedder binds before it encodes or decodes this world's items or entity data on its
+    /// own thread; unbound code reads the built-in tables. The guard must not be held across
+    /// an `.await`. Before the world finished opening this binds the built-in tables.
+    pub fn bind_world_data(&self) -> mc_bamboo_data::world_data::Bound {
+        self.shared.inbox.bind_world_data()
+    }
 }
 
 /// 绑定好端口、等待运行的服务端。

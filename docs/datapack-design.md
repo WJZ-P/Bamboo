@@ -414,20 +414,22 @@ advance_world_clock:             ├ #minecraft:tick                          �
 ## 10.3 标签覆盖（已实现）
 
 ```text
-生成器                     后台加载线程                              主控（换代）
-tags.rs        展开好的表   tag_overrides::build:                      PackState::apply_tags:
-tag_sources.rs 原文 ───────▶ 没有包动标签 → None                        和现在生效的相同 → 不动
-                            否则：原文那一层 + 各包的文件               否则 install_tags（预编译位集，
-                            （tags::load_onto，replace 清掉下面的）       原子换指针）或 reset_tags
-                            → tags::build 照 TagLoader 展开            → tags_changed → World 重发
-                            → TagTable（内置标签保持下标）               update_tags
+生成器                     加载线程（开服同步、重载在后台）            主控（换代）
+tags.rs        展开好的表   tag_overrides::build:                      PackState::install:
+tag_sources.rs 原文 ───────▶ 没有包动标签 → 内置的 TagSet               换进新的一代，自己的线程绑定就地
+                            否则：原文那一层 + 各包的文件               换成新的（world_data::rebind），
+                            （tags::load_onto，replace 清掉下面的）       发布给后台线程和连接任务
+                            → tags::build 照 TagLoader 展开            → 标签变了：tags_changed → World
+                            → TagTable（内置标签保持下标）               重发 update_tags
+                            → TagSet::from_table（预编译位集，
+                              归这一代；和上一代相同就沿用）
 ```
 
-- `mc_bamboo_data::tag_set`：`TagSet { groups, bits, names, generation }`；`active_tags()` 读一个原子下标再读
-  一个 `OnceLock`，不加锁；换下来的不释放。`install_tags` 先核对内置标签都在原来的下标上，不对就拒绝。
+- `mc_bamboo_data::tag_set`：`TagSet { groups, bits, names, id }` 自己拥有内容，归这一代所有；
+  `from_table` 先核对内置标签都在原来的下标上，不对就拒绝。读者经线程绑定拿到当前世界的那一份（10.5）。
 - 读的一侧：`BlockState::is_tagged`、`item_is_tagged`、`fluid_type_is_tagged`、`in_tag`、`block_tag` /
   `item_tag` / `entity_type_tag`，以及原来直接扫 `TAG_GROUPS` 的二十来处（改成 `active_tags().groups`，
-  形状相同）。世界生成仍读内置的 `TAG_GROUPS`。
+  形状相同）。世界生成读内置的标签（10.5「世界生成读的标签另算」）。
 - 限制见 README「数据包和函数」的已知限制。
 
 ## 10.4 战利品族按代所有（已实现）
@@ -492,89 +494,99 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 - `minecraft:loot_table` 条目的 `#标签` 在求值时经 `LevelView::loot_table_tag` 查，不在解析期展开。
 - 交易集、`villager_trade` 是世界注册表（第三期），这里只让它们解析时看这一代的标签。
 
-## 10.5 数字标签的读者按世界绑定（已定方案，另开任务做）
+## 10.5 数字标签的读者按世界绑定（已实现）
 
-**决定（2026-12-04）。** 用线程绑定。不在第二期的分支里做，另开一个任务，和第三期的进程级绑定
-（`mc_bamboo_data::world_registries::Binding`，启动注册表的画和聊天类型两张表）一起收拢成同一套
-「线程入口绑定当前世界」的机制。这一节是给接手的人用的：现状、接口设想、要绑的线程入口清单、要换的接口和
-验收办法。
+**决定（2026-12-04）。** 用线程绑定，和第三期的进程级绑定（`mc_bamboo_data::world_registries::Binding`，
+启动注册表的画和聊天类型两张表）一起收拢成同一套「线程入口绑定当前世界」的机制。同一天做完，下面先记
+改之前的样子和选型，再记做成的样子。
 
-**现状。** `BlockState::is_tagged`（324 处）、`item_is_tagged`（81 处）、`in_tag`（59 处）、`block_tag` /
+**改之前。** `BlockState::is_tagged`（324 处）、`item_is_tagged`（81 处）、`in_tag`（59 处）、`block_tag` /
 `item_tag` / `entity_type_tag`（约 70 处，返回 `&'static [i32]`）、直接拿 `active_tags()` 的约 30 处和附魔菜单的
 `TagCache` 都读 10.3 的进程级指针。后果有两条：同一个进程里的几个世界共用最后装上的那一份；换下来的不释放
-（现在按内容复用，占的份数是出现过的不同内容数，来回启用停用同一组包不涨；每次重载都换一份新内容才会涨到
-4096 份的上限）。按名字的读者（命令、配方、进度、发包、战利品族）已经读各自那一代的 `TagSnapshot`，不受影响。
-第三期的 `world_registries` 是同一类过渡安装点：进程里一个 `ACTIVE` 指针加持有者计数，第二个内容不同的世界
-直接拒绝打开。
+（按内容复用，上限 4096 份）。按名字的读者（命令、配方、进度、发包、战利品族）已经读各自那一代的
+`TagSnapshot`，不受影响。第三期的 `world_registries` 是同一类过渡安装点：进程里一个 `ACTIVE` 指针加持有者
+计数，第二个内容不同的世界直接拒绝打开。
 
 **为什么是线程绑定。** 调用点近 600 处，不用改签名。独立小基准（`rustc -O`，和 `TagSet::contains` 一样的两层
 下标加位测试，8 个标签 × 1200 个条目，每组取 15 轮里最快的一轮，五组结果相差不到 2%）每次查询：
 
 | 读法 | 每次查询 |
 |---|---:|
-| 现在的进程级指针（原子读 + `LazyLock`） | 0.79 ns |
+| 原来的进程级指针（原子读 + `LazyLock`） | 0.79 ns |
 | 线程局部指针，已绑定 | 0.41 ns |
 | 线程局部指针，没绑定、回落到内置 | 0.88 ns |
 | 把 `&TagSet` 当参数传 | 0.38–0.40 ns |
 
-所以绑定以后无包的热路径不会变慢（内置的那一份也绑上，不走回落）。
+所以绑定以后无包的热路径不会变慢（内置的那一份也绑上，不走回落）。做完以后三条热循环的改前改后对照见
+README「数据包和函数」的验证记录。
 
-**接口设想。**
+**做成的样子。**
 
-1. 所有权：`TagSet` 归 `DataGeneration`（`Arc<TagSet>`，无包时是共用的内置那一份），随这一代一起释放；
-   `INSTALLED` 泄漏表、`install_tags` 的按内容复用和 4096 份上限都删掉。第三期的 `WorldRegistries` 同样归世界
-   （`PackState` 或 `DataGeneration.world`），`HOLDERS` 计数和「内容不同就拒绝」删掉。
-2. 绑定：`mc_bamboo_data` 里一个线程局部的「当前世界数据」，里面是两个裸指针（标签集、启动表），外加一个
-   守卫类型。入口写 `let _bound = world_data::bind(&generation);`，守卫析构时恢复进来之前的值（允许嵌套：
-   一条线程先后给两个世界干活、或者测试里套着绑）。守卫借着 `Arc`，保证指针在绑定期间有效；守卫不是
-   `Send`。
-3. 读：`active_tags()` 和 `world_registries::active()` 改成读线程局部。**调试构建里没绑定就查询要直接报错**
-   （`debug_assert!` 或者 panic，带上线程名），靠测试把漏绑的线程抓出来；发布构建里没绑定回落到内置表，
-   不崩。客户端发来的数据走到的解码路径也在连接线程上绑定，所以这条断言不会被客户端触发；没有世界的阶段
-   （握手、状态查询、登录）不读这两类表，读到了就是要修的漏绑。
-4. 测试：直接调 `is_tagged` 之类的单元测试很多，给测试用的入口一个「绑内置表」的办法（比如测试线程第一次查询
-   时自动绑内置，只在 `cfg(test)` 下），不要让几百个测试各写一行；但要保留至少一个测试专门验证「没绑定的普通
-   线程在调试构建里会报错」。
-5. `&'static` 的接口换成借用或闭包：`block_tag` / `item_tag` / `entity_type_tag`、`TagSet::find` / `group` /
-   `groups`、`TagCache`（附魔菜单的定义表、`lock.rs` 的 `item_tag`，改成归这一代）。约 100 个调用点要逐个看
-   有没有把切片留到这次调用之后；留着的改成存标签下标，用的时候再查。
+1. 所有权：`TagSet` 自己拥有内容，归 `DataGeneration`（`bound.tags: Arc<TagSet>`）：没有包动标签时是进程共用
+   的内置那一份（`TagSet::built_in()`），标签和上一代相同时沿用上一代的，否则这一代自己用
+   `TagSet::from_table` 编译一份（先核对内置标签都在原来的下标上）。随这一代一起释放。`INSTALLED` 泄漏表、
+   `install_tags` / `reset_tags`、按内容复用和 4096 份上限、`tag_test_lock` 都删了。启动表的视图
+   （`WorldRegistries`，画和聊天类型）开世界时冻结一次，各代共享（`bound.registries`）；`ACTIVE` / `HOLDERS` /
+   `Binding` 和「内容不同就拒绝」都删了，同一个进程里第二个启动表不同的世界照常打开。
+2. 绑定：`mc_bamboo_data::world_data`。`WorldData { tags, registries }` 是一代里随线程走的那部分；线程局部
+   存两个裸指针（热路径只读它们）和一个拥有 `Arc` 的所有者槽。`data.bind()` 返回守卫，析构时恢复进来之前的
+   绑定，可以嵌套；守卫不是 `Send`，不能留过 `.await`。另外三个入口：`rebind()` 就地换（主控刻中途换代，
+   外层守卫照样恢复）、`ensure()`（已经绑着同一份就不再套一层，世界的各个入口用）、`carry()`（把当前线程的
+   绑定带到它起的线程）。`world_data::Shared` 是一个世界「现在这一代」的单元格：世界换代时发布，后台线程和
+   连接任务每干一件活绑一次、干完就放，所以空着等活的线程不拿着哪一代。
+3. 读：`mc_bamboo_data::tagged(group, tag, id)` 是热路径（一次线程局部读、两次下标、一次位测试），
+   `BlockState::is_tagged` 等都走它。`active_tags()`、`world_registries::active()` 返回读句柄
+   （`ActiveTags` / `ActiveRegistries`，解引用成表），`block_tag` / `item_tag` / `entity_type_tag` 返回
+   `Option<TagIds>`（解引用成 `[i32]`）。句柄不该留过绑定变化：调试构建在换绑定时断言没有活着的句柄；发布
+   构建里真发生了，换下来的那份留到句柄都放掉才释放，不会悬空。
+4. 没绑定就读：调试构建 panic，带上线程名；发布构建绑上内置表接着跑。只有两种线程放行（第一次读时自动绑
+   内置表）：进程的主线程，和 libtest 给用例起的线程（线程名是用例路径，只有标识符和 `::`）。项目自己起的
+   线程要么没名字、要么名字里带 `-`，都得绑；新起的线程照这个规矩起名。`world_data` 的单元测试
+   `an_unbound_thread_is_caught_in_debug_builds` 守着这条。
+5. 按标签算好的缓存归标签集：`TagSet::derived(槽, 构造)` 每份标签集第一次用到时算一次（现在只有附魔台和
+   铁砧的附魔定义表一个槽），随标签集释放，取代 `TagCache`。附魔台选附魔整次只取一次表。
+6. 跟着改了返回类型的接口：`painting::name`、组件存档的 `id_name` 返回 `Cow<'static, str>`（包加的条目名字
+   归这一代，不再泄漏成 `&'static`），`painting::placeable_ids` 返回 `Vec<i32>`，协议里的
+   `world_keys` 换成闭包 `with_world_keys`。
 
-**要绑的线程入口清单**（2026-12-04 在合了第三期的树上按 `thread::Builder` / `thread::spawn` / `thread::scope`
-数的：27 个文件里 46 处起线程，另有 `examples/` 下 2 处，外加主控刻）。每一处要么绑定、要么确认这条线程永远
-不读标签和启动表（确认过的在入口写一句注释）。「说明」一栏里的「确认后可不绑」是猜测，以实际读代码为准：
+**线程入口**（2026-12-04 在合了第三期的树上按 `thread::Builder` / `thread::spawn` / `thread::scope` 数的清单，
+逐处的处理）：
 
-| crate | 文件（起线程的处数） | 说明 |
+| crate | 入口 | 处理 |
 |---|---|---|
-| game | 主控的刻（`world` 的 tick 入口） | 每刻开头绑当前这一代；换代就是这里换 |
-| game | `island_pool.rs`（1） | 岛线程；岛交回主控时换绑定，见下面「换代」 |
-| game | `director_thread.rs`（2）、`world/watchdog.rs`（2） | Director 线程；看门狗只读状态，确认后可不绑 |
-| game | `compute_pool.rs`（1）、`chunk_tracking.rs`（1）、`outgoing.rs`（1） | 计算池、区块跟踪、发包编码（物品组件编码读标签） |
-| game | `worldgen.rs`（4）、`worldgen_structures.rs`（3）、`worldgen_features.rs`（1）、`structure_template.rs`（1） | 世界生成和结构的工作线程 |
-| game | `exploration_map/trade.rs`（1）、`exploration_map/chest.rs`（1） | 探险家地图的搜索线程 |
-| game | `datapack.rs`（2） | 数据包加载线程：建新一代期间读哪一份要定下来（现在读进程里装着的那一份） |
-| game | `advancements.rs`（1）、`secure_chat/mod.rs`（1） | 进度树预热、安全聊天；确认后可不绑 |
-| game | `command/parse_fuzz.rs`（1） | 只在模糊测试里 |
-| blocks | `entity/parallel.rs`（2）、`entity/store.rs`（2） | 岛线程自己的实体并行池，从发起的岛线程把绑定带过去 |
-| protocol | `stack_hop.rs`（4）、`deep_stack.rs`（1） | 换栈执行：新栈在另一条线程上，绑定要跟着带过去 |
-| server | `server.rs`（3） | 连接线程；读标签的解码在 protocol 的 `components/dialog.rs`、`cursor.rs`、`archive/read.rs` |
-| server | `logging.rs`（3）、`console.rs`（1） | 日志不读；控制台命令转给主控，确认后可不绑 |
-| world | `light/storage.rs`（2） | 光照；确认读不读方块标签 |
-| storage | `chunk_io.rs`（2）、`world_dir.rs`（1） | 区块读写；解码方块实体和物品时读标签 |
-| worldgen | `climate.rs`（1） | 气候采样；确认后可不绑 |
+| game | 主控：`World::build`、`World::run`、`World::tick`、不经刻的 `*_unpaced` / `lend_director` / `recall_director` | `bind_data()`（`ensure`）；换代时 `PackState::install` 就地 `rebind`，并发布到 `Shared` |
+| game | `island_pool.rs` 的 `run_worker` | 每个岛的一刻绑它带来的那一代（`region.global.data`），跑完就放 |
+| game | `compute_pool.rs` 的工作线程 | 每个任务绑一次 `Shared`；`ChunkJob` 的生成任务里再套一层内置表（见下） |
+| game | `director_thread.rs` 的 Director 线程 | 每推进一小批绑一次宿主带的 `Shared` |
+| game | `chunk_tracking.rs` 的临时编码线程 | `carry()` |
+| game | `structure_template.rs`、`exploration_map/trade.rs`、`exploration_map/chest.rs` 的后台线程 | 每份活带着提交方的 `carry()`，干一件绑一次 |
+| game | `datapack.rs`：加载线程、析构旧代的线程 | 加载线程在 `load()` 里绑正在建的新一代；析构线程不读，入口有注释 |
+| game | `advancements.rs`、`worldgen_structures.rs` 的预热线程 | 预热进程共用的状态，绑内置表 |
+| game | `world/watchdog.rs`（2 处） | 不读，入口有注释 |
+| game | `outgoing.rs`、`worldgen.rs`、`worldgen_features.rs`、`secure_chat/mod.rs`、`command/parse_fuzz.rs`、`worldgen_structures.rs` 其余 3 处 | 只在测试模块里 |
+| blocks | `entity/parallel.rs`（常驻池和每刻起线程的执行器） | 一批任务带着派活线程的 `carry()`，后台线程跑这一批时绑；`entity/store.rs` 的两处只在测试里 |
+| protocol | `stack_hop.rs` 的换栈线程 | `carry()`；`deep_stack.rs` 只在测试里，绑内置表 |
+| server | 连接任务（tokio） | `play.rs` 每解码并处理一帧绑一次（`InboundSender::bind_world_data`）；握手、状态、登录、配置阶段不读这两类表 |
+| server | `server.rs` 的世界线程、名单写盘线程，`logging.rs`、`console.rs` | 世界线程由 `World::build` / `run` 自己绑；其余不读，入口有注释 |
+| world / storage / worldgen | `light/storage.rs`、`world_dir.rs`、`climate.rs` | 只在测试模块里 |
+| storage | `chunk_io.rs` 的 IO 线程和压缩线程 | 只读写编好的字节，不读，入口有注释 |
+| examples、tools | 两个世界生成基准、`mc-bamboo-vanilla` 的重放 / 对拍线程、`wg_perf`、`entity_churn` | 绑内置表；不经 `World` 直接开包的重放入口（`loot_world_samples`、`pack_replay`、`pack_create_replay`）绑自己开的那一代 |
 
-`examples/` 下的两个基准程序各起一处线程，跟着工作线程一起改。
+**换代的那一刻。** 主控线程在 `PackState::install` 里就地换成新的一代；后台线程和连接任务从下一件活起读新的；
+岛在下一次派出时带上新的一代，一刻之内每个岛从头到尾读同一代（改之前，已经派出去的岛线程会在一刻的中途
+看到新标签）。旧的一代在世界换走、主控换了绑定以后没人拿着，连同它自己编译的标签集一起释放
+（`repeated_swaps_free_old_generations_and_reuse_tag_sets`）。
 
-**换代的那一刻。** 现在换代是主控在刻首改进程级指针，已经派出去的岛线程在那一刻的中途就看到新标签。绑定
-以后改成：主控在刻首换自己的绑定，岛在交回主控、下一次派出时带上新一代；一刻之内每个岛从头到尾读同一代。
+**世界生成读的标签另算。** 地形、地物、结构起点的缓存（`TERRAIN_CACHE`、`FEATURE_CACHE`、`SHARED_STARTS`、
+`Worldgen::shared()`）是进程里各个世界共用的，键里没有世界和标签代，所以生成任务、预热线程一律绑内置表，
+解析期展开 `#标签` 用 `mc_bamboo_data::built_in_block_tag`。放置期的活查询（树干能不能替换、蘑菇、树叶）
+读当前线程绑定的那一份：世界生成线程上是内置表，运行时在岛线程上长树时是这个世界的。原来「第一次用到时
+冻住」的几个 `OnceLock` 改成了按标签下标的位测试。把世界生成改成跟着包的标签走，要先给这些缓存的键加上
+世界（或标签代），和第三期「世界生成用到的定义被包改了就拒绝开世界」一起放开。
 
-**世界生成读的标签另算。** `feature/block_predicate`、`simple_block`、`survival`、`tree/*`、`huge_mushroom`
-直接读内置表或者第一次用到时冻住，`structure/registry` 在启动时烘焙群系集合，`FEATURE_CACHE` 的键里没有世界
-和标签代。这些和启动注册表是一回事（第三期：世界生成用到的定义被包改了就拒绝开世界），绑定机制做好以后把
-它们改成读绑定的那一份，再放开那条拒绝。
-
-**验收。** 调试构建跑全套测试和探针，没绑定的查询会直接报错；发布构建用 `menu/hot_loops.rs` 的三个计时测试
-（方块标签查询、掉落、附魔选择）和基线交替对比；同一个进程开两个标签内容不同的世界，各读各的；
-`repeated_swaps_free_old_generations_and_reuse_tag_sets` 改成断言旧代的 `TagSet` 也释放。
+**验收。** `world/datapack_tests.rs` 的 `two_worlds_in_one_process_read_their_own_tags`：同一个进程两个世界各
+装各的包，岛线程、计算线程、Director 线程都开着，标签查询、掉落（正确工具判定）、附魔台各读各的，没开世界
+的线程读内置的。调试构建跑全套测试和探针时没绑定的读会直接 panic。
 
 **没选的两条路。** 显式把标签集传到每个调用点：最干净，没有漏绑线程的问题，但方块行为、生物 AI 的 trait 签名
 要改几百处。保持进程级指针、只做回收（按岛借还的边界找静默期释放）：解决不了多世界隔离，`&'static` 的接口
@@ -625,3 +637,6 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
   失败数全部目标），找不到判据和找不到进度各有自己的失败，完成公告里的进度名也用同一个组件。
   `advancement-command-oracle` 改成走真正的命令入口、比较整条反馈；`pack-commands` 加回三条置 0 命令和直接跑的
   进度命令。两处各做了改坏确认。没有调用方的 `tag_set::with_pending_tags` 已删。
+- （2026-12-04）数字标签和启动表的读者按世界绑定（10.5）：标签集和启动表的视图归每一代所有，干活的线程在
+  入口绑当前世界的那一代；进程级的标签指针、泄漏表和启动表的进程级绑定都删了，同一个进程里几个世界各读
+  各的，旧的一代连同它的标签集一起释放。世界生成仍读内置标签。

@@ -2569,6 +2569,9 @@ pub fn run(command: Command, options: &[&str]) -> Result<(), String> {
     std::thread::Builder::new()
         .stack_size(16 << 20)
         .spawn(move || {
+            // 对拍线程不替哪个世界干活：绑内置表。
+            // The oracle thread works for no world: bind the built-in tables.
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
             let options: Vec<&str> = options.iter().map(String::as_str).collect();
             run_with_options(command, &options)
         })
