@@ -466,7 +466,7 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 - 对拍：`pack-loot`（表、命名谓词 / 修饰器 / 提供器的求值和工作站数值）、`pack-registry-tags`、
   `pack-registry-elements`（49 个变体的接受 / 作废、名字和能编译的函数）、`pack-commands`（同一组命令在官方
   命令分派器和 Bamboo 里各跑一遍，比每条命令的反馈和写回的分数：按名字和内联写的谓词、战利品表，编译时绑定
-  名字的函数，以及进度的函数奖励）都是目录包和 zip 各跑一遍。
+  名字的函数、进度的函数奖励，以及直接跑的 `advancement grant|revoke` 的反馈）都是目录包和 zip 各跑一遍。
 - 内联参数解不出来时，翻译键和官方一样；后面的说明文字只对齐了两种：引用绑不上
   （`Failed to get element <名字> from registry <注册表>`）和按 `type` 分派的值缺 `type`
   （`No key type in MapLike[<值>]`）。别的解码失败的说明文字是 Bamboo 自己的。
