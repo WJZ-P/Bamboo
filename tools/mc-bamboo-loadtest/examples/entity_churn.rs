@@ -3,7 +3,9 @@
 
 use std::{collections::BTreeSet, hint::black_box, sync::Barrier, thread, time::Instant};
 
-use mc_bamboo_blocks::{EntityStore, entity::Entity};
+use mc_bamboo_blocks::{
+    EntityPublic, EntityRow, EntityState, EntityStore, KindPublic, entity::Entity,
+};
 use mc_bamboo_core::Vec3;
 use mc_bamboo_protocol::item::ItemStack;
 
@@ -70,6 +72,16 @@ fn main() {
             .collect::<Vec<_>>()
     });
     samples.sort_unstable();
+    // 行布局：表里每个槽是 `Option<EntityRow>`。 / Row layout; every table slot is an `Option<EntityRow>`.
+    println!(
+        "row_bytes={} slot_bytes={} public_bytes={} state_bytes={} kind_public_bytes={} entity_bytes={}",
+        std::mem::size_of::<EntityRow>(),
+        std::mem::size_of::<Option<EntityRow>>(),
+        std::mem::size_of::<EntityPublic>(),
+        std::mem::size_of::<EntityState>(),
+        std::mem::size_of::<KindPublic>(),
+        std::mem::size_of::<Entity>()
+    );
     println!(
         "islands={islands_wanted} ticks={ticks} pairs_per_island_tick={BATCH} p50_us={} p95_us={}",
         samples[samples.len() / 2] / 1000,
