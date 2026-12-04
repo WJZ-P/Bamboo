@@ -5177,8 +5177,8 @@ pub(crate) fn run_raids_and_chunk_source(region: &mut Region, port: &mut GlobalP
     crate::raid::tick(region);
     // 官方 `chunkSource.tick` 先刷怪再跑随机刻，位置照它。
     // Vanilla `chunkSource.tick` spawns before the random ticks; keep it that way.
-    crate::natural_spawn::tick(region);
-    interaction::run_random_ticks(region);
+    let spawning = crate::natural_spawn::tick(region);
+    interaction::run_random_ticks(region, spawning);
     // 官方 `tickChunks` 在自然刷怪和逐区块随机刻之后调 `tickCustomSpawners`；主世界的
     // 自定义刷怪器按 `MinecraftServer.createLevels` 里的顺序是 `PhantomSpawner`、
     // `PatrolSpawner`、`CatSpawner`、`VillageSiege`、`WanderingTraderSpawner`，

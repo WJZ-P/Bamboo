@@ -481,13 +481,72 @@ pub(crate) fn sync_after_mode_change(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// 上次发出的可同步属性和现在逐项逐位相同：属性 ID、base、脏代数，修饰符的个数、
+/// 先后和每一项的 ID、数值、运算都一样。直接借用两边比较，不抄快照、不分配。
+///
+/// 成立时 [`sync_dirty`] 的老路径找不出变了的属性（那边按值比，这里按位比，更严），
+/// 不发包，写回的快照也和原来逐位相同，所以整个跳过结果不变。`sent_attributes` 为空
+/// （还没同步过）时不成立，照旧走首次全量。
+///
+/// Whether the last-sent syncable attributes equal the current ones item by item
+/// and bit by bit: attribute id, base, dirty generation, and the modifiers' count,
+/// order and each one's id, amount and operation. Compares by borrowing, with no
+/// snapshot and no allocation. When it holds, the full path in [`sync_dirty`] finds
+/// nothing changed (it compares by value, this by bits, which is stricter), sends
+/// nothing and writes back a bit-identical snapshot, so skipping it changes nothing.
+/// It never holds while `sent_attributes` is empty (not synced yet), which keeps
+/// the first full sync.
+fn unchanged_since_sent(player: &Player) -> bool {
+    let sent = &player.sync.sent_attributes;
+    if sent.is_empty() {
+        return false;
+    }
+    let mut previous = sent.iter();
+    let same = player
+        .attributes
+        .entries
+        .iter()
+        .filter(|entry| is_client_syncable_attribute(entry.id))
+        .all(|entry| {
+            previous
+                .next()
+                .is_some_and(|(id, base, modifiers, version)| {
+                    *id == entry.id
+                        && base.to_bits() == entry.base.to_bits()
+                        && *version == entry.sync_version
+                        && modifiers.len() == entry.modifiers.len()
+                        && modifiers.iter().zip(&entry.modifiers).all(
+                            |((modifier_id, amount, operation), modifier)| {
+                                *modifier_id == modifier.id
+                                    && amount.to_bits() == modifier.amount.to_bits()
+                                    && *operation == operation_code(modifier.operation)
+                            },
+                        )
+                })
+        });
+    same && previous.next().is_none()
+}
+
 /// 每刻脏属性同步：和自己 + 观察者上次发出的状态比，变了就发 `UpdateAttributes`。
 /// `sent_attributes` 为空时（未走进服同步的测试构造）发非缺省 / 带修饰符项。
 ///
+/// 绝大多数刻绝大多数玩家的属性没变：先借用比较（[`unchanged_since_sent`]）挑出要处理的
+/// 玩家，其余的不建快照；没有要处理的玩家时整个调用不分配。
+///
 /// Per-tick dirty attribute sync. Compares with the last-sent state and sends
-/// changed attributes to the player and every observer.
+/// changed attributes to the player and every observer. Most players are unchanged
+/// on most ticks: a borrowed comparison picks the players to handle first and the
+/// rest build no snapshot, so a call with nobody to handle allocates nothing.
 pub(crate) fn sync_dirty(region: &mut Region) {
-    let ids: Vec<PlayerId> = region.players.keys().copied().collect();
+    // 处理一名玩家只改他自己的已发快照，不影响别人的比较，所以可以先挑再做。
+    // Handling a player only rewrites their own sent snapshot and cannot change
+    // anyone else's comparison, so picking first is the same as checking in turn.
+    let ids: Vec<PlayerId> = region
+        .players
+        .iter()
+        .filter(|(_, player)| !unchanged_since_sent(player))
+        .map(|(&id, _)| id)
+        .collect();
     for id in ids {
         let (frames, viewers, current) = {
             let Some(player) = region.players.get(&id) else {
@@ -538,6 +597,11 @@ pub(crate) fn sync_dirty(region: &mut Region) {
         }
     }
 }
+
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod sync_tests;
 
 #[cfg(test)]
 mod tests {
