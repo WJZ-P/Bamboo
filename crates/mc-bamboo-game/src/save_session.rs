@@ -202,6 +202,28 @@ impl SaveSession {
                 ));
             }
             let validated = validate(&dir, &loaded)?;
+            // 旧档的生成设置引用了本次解不开的键（多半是缺了当初的数据包）：报出文件和键，
+            // 不建目录、不写任何文件。官方个别情况会退回新的随机设置，这里有意不那样做。
+            // Saved generation settings referencing keys this run cannot resolve (usually a pack
+            // from back then is missing): report the file and keys without creating directories or
+            // writing anything. The official server falls back to fresh settings in some cases;
+            // this deliberately does not.
+            if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback) {
+                let path = dir.saved_data("minecraft:world_gen_settings");
+                let missing = read_saved_data_at(&path)
+                    .map(|data| crate::world_gen_settings::unresolved_references(&data))
+                    .unwrap_or_default();
+                if !missing.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "{}: unresolved registry references: {}; the world was not opened and the save is unchanged",
+                            path.display(),
+                            missing.join(", ")
+                        ),
+                    ));
+                }
+            }
             Ok((loaded, validated))
         })?;
         dir.create_layout()?;
@@ -1414,5 +1436,85 @@ mod missing_enabled_pack {
                 assert!(!dir.session_lock().exists());
             }
         }
+    }
+
+    /// 旧档的生成设置引用了本次没有的维度类型和群系：报出文件和每个键，存档原样留着。
+    /// 引用都解得开的同一份设置照常打开。
+    ///
+    /// Saved generation settings naming a dimension type and a biome this run lacks: the file and
+    /// every key are reported and the save stays as it was. The same settings with resolvable
+    /// references open normally.
+    #[test]
+    fn unresolved_generation_references_fail_before_the_world_writes() {
+        use mc_bamboo_nbt::Tag;
+        use mc_bamboo_storage::world_dir::write_saved_data;
+
+        fn replace(tag: &mut Tag, from: &str, to: &str) {
+            match tag {
+                Tag::String(value) if value == from => *value = to.to_owned(),
+                Tag::Compound(entries) => entries
+                    .iter_mut()
+                    .for_each(|(_, value)| replace(value, from, to)),
+                Tag::List(items) => items.iter_mut().for_each(|item| replace(item, from, to)),
+                _ => {}
+            }
+        }
+
+        let tmp = D6TempDir::new("unresolved-generation-references");
+        let dir = WorldDir::new(&tmp.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        save_level_data(&dir, &LevelData::default()).unwrap();
+        let healthy = crate::world_gen_settings::with_all_stems(crate::world_gen_settings::encode(
+            &crate::world_options::WorldGenConfig {
+                seed: 7,
+                level_type: crate::world_options::LevelType::Flat,
+                ..Default::default()
+            },
+        ));
+        assert!(crate::world_gen_settings::unresolved_references(&healthy).is_empty());
+        let mut lost = healthy.clone();
+        replace(&mut lost, "minecraft:plains", "probe:lost_biome");
+        replace(&mut lost, "minecraft:the_nether", "probe:lost_type");
+        write_saved_data(&dir, "minecraft:world_gen_settings", &lost).unwrap();
+        let file = dir.saved_data("minecraft:world_gen_settings");
+        let before = fs::read(&file).unwrap();
+        let level_before = fs::read(dir.level_dat()).unwrap();
+
+        let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
+            crate::datapack::PackState::open_world(dir, level, 2)
+        });
+        let error = outcome.err().unwrap().to_string();
+        assert!(error.contains(file.to_str().unwrap()), "{error}");
+        assert!(
+            error.contains(
+                "minecraft:worldgen/biome probe:lost_biome (dimension minecraft:overworld)"
+            ),
+            "{error}"
+        );
+        assert!(
+            error.contains(
+                "minecraft:dimension_type probe:lost_type (dimension minecraft:the_nether)"
+            ),
+            "{error}"
+        );
+        let (_sender, receiver) = inbound::channel();
+        World::new(
+            WorldConfig {
+                world_dir: Some(tmp.0.clone()),
+                ..Default::default()
+            },
+            receiver,
+        )
+        .run();
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert_eq!(fs::read(dir.level_dat()).unwrap(), level_before);
+        assert!(!dir.root().join("dimensions").exists());
+        assert!(!dir.session_lock().exists());
+
+        write_saved_data(&dir, "minecraft:world_gen_settings", &healthy).unwrap();
+        let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
+            crate::datapack::PackState::open_world(dir, level, 2)
+        });
+        assert!(opened.is_ok(), "{:?}", opened.err().map(|e| e.to_string()));
     }
 }

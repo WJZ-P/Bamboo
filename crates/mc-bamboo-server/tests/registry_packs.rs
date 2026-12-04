@@ -227,6 +227,92 @@ async fn a_painting_pack_renumbers_the_table_for_both_replies() {
     server.shutdown_within(Duration::from_secs(60)).await;
 }
 
+/// `/reload` 只换可重载的数据：运行中加进包里的画要到重开世界才注册，新连接拿到的注册表帧
+/// 和重载前逐字节相同；同一次重载里的物品标签当场生效。
+///
+/// `/reload` only swaps reloadable data: a painting added to the pack while running is registered
+/// when the world reopens, and new connections get registry frames byte-identical to those before
+/// the reload, while an item tag from the same reload applies at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_keeps_the_frozen_tables_until_the_world_reopens() {
+    let _serial = SERIAL.lock().await;
+    let scratch = Scratch::new();
+    paint_pack(&scratch);
+    let mut server = TestServer::start(scratch.config()).await;
+    let mut first = server.connect().await;
+    let (_, tags, before) = configure(&mut first, "Before", &empty_known_packs()).await;
+    let registries = |raw: &[u8], tags: &[u8]| raw[..raw.len() - frame(tags).len()].to_vec();
+    let before = registries(&before, &tags);
+    assert!(tag_members(&tags, "minecraft:item", "probe:marker").is_none());
+
+    scratch.write(
+        "paint/data/probe/painting_variant/zzz.json",
+        r#"{"width":1,"height":1,"asset_id":"probe:late"}"#,
+    );
+    scratch.write(
+        "paint/data/minecraft/tags/painting_variant/placeable.json",
+        r#"{"values":[{"id":"probe:zzz","required":false}]}"#,
+    );
+    scratch.write(
+        "paint/data/probe/tags/item/marker.json",
+        r#"{"values":["minecraft:stick"]}"#,
+    );
+    assert!(server.handle.console_command("reload"));
+    let core_placeable = mc_bamboo_data::tags::TAG_GROUPS
+        .iter()
+        .find(|group| group.registry == "minecraft:painting_variant")
+        .and_then(|group| {
+            group
+                .tags
+                .iter()
+                .find(|tag| tag.name == "minecraft:placeable")
+        })
+        .unwrap()
+        .ids;
+    let shifted: Vec<i32> = core_placeable.iter().map(|id| id + 1).collect();
+    let mut reloaded = false;
+    for attempt in 0..100 {
+        let mut client = server.connect().await;
+        let (tables, tags, raw) = configure(
+            &mut client,
+            &format!("After{attempt}"),
+            &empty_known_packs(),
+        )
+        .await;
+        assert_eq!(registries(&raw, &tags), before);
+        assert_eq!(tables.iter().map(|table| table.1.len()).sum::<usize>(), 433);
+        let placeable =
+            tag_members(&tags, "minecraft:painting_variant", "minecraft:placeable").unwrap();
+        assert_eq!(placeable, shifted);
+        if tag_members(&tags, "minecraft:item", "probe:marker").is_some() {
+            reloaded = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(reloaded, "the reload never reached new connections");
+    drop(first);
+    server.shutdown_within(Duration::from_secs(60)).await;
+
+    let mut server = TestServer::start(scratch.config()).await;
+    let mut client = server.connect().await;
+    let (tables, tags, _) = configure(&mut client, "Reopened", &official_known_packs()).await;
+    let paintings = &tables
+        .iter()
+        .find(|table| table.0 == "minecraft:painting_variant")
+        .unwrap()
+        .1;
+    assert_eq!(paintings.len(), 53);
+    assert_eq!(paintings[52], ("probe:zzz".to_owned(), true));
+    let placeable =
+        tag_members(&tags, "minecraft:painting_variant", "minecraft:placeable").unwrap();
+    let mut expected = shifted.clone();
+    expected.push(52);
+    assert_eq!(placeable, expected);
+    drop(client);
+    server.shutdown_within(Duration::from_secs(60)).await;
+}
+
 /// 世界线程打的聊天日志。订阅器整个进程只能装一次。
 /// Chat lines logged by world threads. The subscriber can be installed once per process.
 fn chat_log() -> &'static Mutex<Vec<String>> {

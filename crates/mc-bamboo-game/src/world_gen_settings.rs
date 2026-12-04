@@ -222,6 +222,100 @@ fn structure_overrides_tag(overrides: &[String]) -> Tag {
     Tag::List(overrides.iter().map(|name| string_tag(name)).collect())
 }
 
+/// 存档的生成设置里，本次冻结的启动表解不开的引用（官方在 `LevelStorageSource.
+/// getLevelDataAndDimensions` 里按本次的世界表解码 `WorldGenSettings`）。每一项写明注册表、
+/// 键和所在维度。标签引用和内联定义不在这里核对。
+///
+/// References in the saved generation settings that the startup registries frozen for this run
+/// cannot resolve (official `LevelStorageSource.getLevelDataAndDimensions` decodes
+/// `WorldGenSettings` against this run's world registries). Each item names the registry, the key
+/// and the dimension. Tag references and inline definitions are not checked here.
+pub fn unresolved_references(data: &Tag) -> Vec<String> {
+    use mc_bamboo_data::world_registries::CORE_TABLES;
+    let mut missing = Vec::new();
+    let Some(Tag::Compound(dimensions)) = field(data, "dimensions") else {
+        return missing;
+    };
+    for (dimension, stem) in dimensions {
+        let mut check = |registry: &str, key: Option<&Tag>| {
+            let Some(Tag::String(key)) = key else {
+                return;
+            };
+            if key.starts_with('#') {
+                return;
+            }
+            let name = if key.contains(':') {
+                key.clone()
+            } else {
+                format!("minecraft:{key}")
+            };
+            let known = CORE_TABLES
+                .iter()
+                .find(|table| table.name == registry)
+                .is_some_and(|table| table.keys.contains(&name.as_str()));
+            if !known {
+                missing.push(format!("{registry} {name} (dimension {dimension})"));
+            }
+        };
+        let mut check_set = |registry: &str, set: Option<&Tag>| match set {
+            Some(Tag::List(keys)) => keys.iter().for_each(|key| check(registry, Some(key))),
+            other => check(registry, other),
+        };
+        check_set("minecraft:dimension_type", field(stem, "type"));
+        let Some(generator) = field(stem, "generator") else {
+            continue;
+        };
+        match string(generator, "type") {
+            Some("minecraft:noise") => {
+                check_set(
+                    "minecraft:worldgen/noise_settings",
+                    field(generator, "settings"),
+                );
+                let Some(source) = field(generator, "biome_source") else {
+                    continue;
+                };
+                match string(source, "type") {
+                    Some("minecraft:multi_noise") => {
+                        check_set(
+                            "minecraft:worldgen/multi_noise_biome_source_parameter_list",
+                            field(source, "preset"),
+                        );
+                        if let Some(Tag::List(biomes)) = field(source, "biomes") {
+                            for entry in biomes {
+                                check_set("minecraft:worldgen/biome", field(entry, "biome"));
+                            }
+                        }
+                    }
+                    Some("minecraft:fixed") => {
+                        check_set("minecraft:worldgen/biome", field(source, "biome"));
+                    }
+                    Some("minecraft:checkerboard") => {
+                        check_set("minecraft:worldgen/biome", field(source, "biomes"));
+                    }
+                    Some("minecraft:the_end") | None => {}
+                    Some(other) => missing.push(format!(
+                        "minecraft:worldgen/biome_source {other} (dimension {dimension})"
+                    )),
+                }
+            }
+            Some("minecraft:flat") => {
+                if let Some(settings) = field(generator, "settings") {
+                    check_set("minecraft:worldgen/biome", field(settings, "biome"));
+                    check_set(
+                        "minecraft:worldgen/structure_set",
+                        field(settings, "structure_overrides"),
+                    );
+                }
+            }
+            Some("minecraft:debug") | None => {}
+            Some(other) => missing.push(format!(
+                "minecraft:worldgen/chunk_generator {other} (dimension {dimension})"
+            )),
+        }
+    }
+    missing
+}
+
 /// 从存档里的 `data` 复合标签恢复世界生成参数。文件缺失或坏字段时返回 `None`，
 /// 调用方回退到 `server.properties` 的配置。
 ///
