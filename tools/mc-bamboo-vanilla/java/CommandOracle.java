@@ -130,6 +130,7 @@ public final class CommandOracle {
             net.minecraft.server.commands.ClearInventoryCommands.register(dispatcher, context);
             net.minecraft.server.commands.SetBlockCommand.register(dispatcher, context);
             net.minecraft.server.commands.item.ItemCommands.register(dispatcher, context);
+            net.minecraft.server.commands.LootCommand.register(dispatcher, context);
             for (String input : args) {
                 var parsed = dispatcher.parse(input, source);
                 var exception = net.minecraft.commands.Commands.getParseException(parsed);

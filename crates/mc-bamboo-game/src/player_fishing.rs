@@ -365,7 +365,7 @@ fn evaluate_fishing_loot(
 
     let mut params = LootParams::new(luck).with_origin(origin);
     params.level = Some(&view);
-    params.tool = Some(item_stack_to_loot_stack(rod));
+    params.tool = Some(crate::loot_stacks::from_item(rod));
     params.this_entity = Some(hook_view);
 
     match table.get_random_items_with_seed(
@@ -380,15 +380,6 @@ fn evaluate_fishing_loot(
             Vec::new()
         }
     }
-}
-
-fn item_stack_to_loot_stack(stack: &ItemStack) -> LootStack {
-    let mut loot = LootStack::new(stack.item, stack.count);
-    let patch = stack.patch();
-    for (name, value) in crate::loot_stacks::component_json(&patch) {
-        loot.set_component(&name, value);
-    }
-    loot
 }
 
 fn describe_hooked_target(

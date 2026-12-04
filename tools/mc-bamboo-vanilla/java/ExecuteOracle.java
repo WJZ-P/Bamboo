@@ -1062,7 +1062,11 @@ public final class ExecuteOracle {
         // not leak into the next case.
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
-        boolean inventory = line.startsWith("give @s ");
+        // `/loot` 的给予题（含 `mine` / `fish` 的工具参数）也比背包 36 格。
+        // The `/loot` give cases (with the `mine` / `fish` tool argument) compare the 36
+        // inventory slots too.
+        boolean inventory = line.startsWith("give @s ") || line.startsWith("loot give @s ")
+                || line.contains(" mine ") || line.contains(" fish ");
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
                 inventory || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (line.contains("advancements=")) installAdvancements(official,scene);

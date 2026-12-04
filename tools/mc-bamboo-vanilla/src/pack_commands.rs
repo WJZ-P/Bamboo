@@ -91,6 +91,15 @@ const FILES: &[(&str, &str)] = &[
         "data/test/advancement/prize.json",
         r#"{"criteria":{"never":{"trigger":"minecraft:impossible"}},"rewards":{"function":"test:reward"}}"#,
     ),
+    // 包加的画变种：命令里的 `painting/variant` 组件是 `RegistryCodecs.holder`，名字要查这
+    // 一代的世界注册表才认。
+    // A painting variant from the pack: the `painting/variant` component in a command is a
+    // `RegistryCodecs.holder`, so its name only resolves against this generation's world
+    // registries.
+    (
+        "data/test/painting_variant/custom.json",
+        r#"{"width":3,"height":2,"asset_id":"test:custom"}"#,
+    ),
 ];
 
 fn commands() -> Vec<String> {
@@ -159,6 +168,23 @@ fn commands() -> Vec<String> {
         list.push(format!("{store} run {command}"));
     }
     list.push("scoreboard players get #reward result".to_owned());
+    // 包加的画变种按名字进组件：写进槽位、再用物品谓词按名字读回来，不认识的名字两边都报
+    // 同一条解析错误。
+    // The pack's painting variant by name as a component: written into a slot and read
+    // back by name with an item predicate; an unknown name fails the same way on both
+    // sides.
+    for command in [
+        r#"item replace entity @s weapon.mainhand with painting[painting/variant="test:custom"]"#,
+        r#"execute if items entity @s weapon.mainhand painting[painting/variant="test:custom"]"#,
+        r#"execute if items entity @s weapon.mainhand painting[painting/variant="minecraft:kebab"]"#,
+        r#"item replace entity @s weapon.offhand with painting[painting/variant="minecraft:kebab"]"#,
+        r#"execute if items entity @s weapon.offhand painting[painting/variant="minecraft:kebab"]"#,
+        r#"item replace entity @s weapon.mainhand with painting[painting/variant="test:absent"]"#,
+        r#"item replace entity @s weapon.mainhand with painting[painting/variant={width:1,height:1,asset_id:"test:inline"}]"#,
+        r#"execute if items entity @s weapon.mainhand painting[painting/variant="test:custom"]"#,
+    ] {
+        list.push(format!("{store} run {command}"));
+    }
     list
 }
 
