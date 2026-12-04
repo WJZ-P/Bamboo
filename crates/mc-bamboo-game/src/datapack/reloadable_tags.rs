@@ -67,6 +67,13 @@ impl ReloadableTags {
         &self.groups
     }
 
+    /// 一张表的全部标签：标签名 → 展开好的条目名。
+    ///
+    /// Every tag of one registry: tag name → the expanded element names.
+    pub(crate) fn group(&self, registry: &str) -> Option<&BTreeMap<String, Vec<String>>> {
+        self.groups.get(registry)
+    }
+
     pub(crate) fn get(&self, registry: &str, name: &str) -> Option<&[String]> {
         self.groups.get(registry)?.get(name).map(Vec::as_slice)
     }

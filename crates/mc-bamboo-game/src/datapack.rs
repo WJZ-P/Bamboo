@@ -254,7 +254,13 @@ fn load(
         .map(|r| mc_bamboo_recipes::RecipeSource::new(Arc::clone(&r.registry)))
         .unwrap_or_default()
         .with_tags(&tag_snapshot);
-    let loot = table_overrides::build(&resources, &tag_snapshot, previous.map(|p| &p.loot))?;
+    let server_tags = reloadable_tags::ReloadableTags::build(&resources)?;
+    let loot = table_overrides::build(
+        &resources,
+        &tag_snapshot,
+        &server_tags,
+        previous.map(|p| &p.loot),
+    )?;
     // 燃料数值跟着战利品族那一代走；战利品族没换时沿用上一代的求值，机器不用重新绑定。
     // Fuel numbers follow the generation of the loot family; when that did not change the
     // previous evaluation is kept, so machines need not rebind.
@@ -277,7 +283,7 @@ fn load(
         loot.scope(|| tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission)))?;
     Ok((
         DataGeneration {
-            server_tags: reloadable_tags::ReloadableTags::build(&resources)?,
+            server_tags,
             id,
             functions,
             tag_snapshot,

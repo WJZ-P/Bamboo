@@ -55,11 +55,18 @@ fn read(resources: &ResourceManager, kind: Kind, layers: &mut Layers) -> std::io
 pub(crate) fn build(
     resources: &ResourceManager,
     tags: &Arc<TagSnapshot>,
+    server_tags: &super::reloadable_tags::ReloadableTags,
     previous: Option<&Arc<LootData>>,
 ) -> std::io::Result<Arc<LootData>> {
     let mut layers = Layers::default();
     for kind in Kind::ALL {
         read(resources, kind, &mut layers)?;
+        // 这张表自己的标签（`tags/<表>`）：条目里的 `#标签` 在解析时按它展开。
+        // The registry's own tags (`tags/<registry>`): a `#tag` inside an element expands
+        // through them while parsing.
+        if let Some(group) = server_tags.group(kind.directory()) {
+            layers.set_tags(kind, group.clone());
+        }
     }
     if let Some(previous) = previous.filter(|data| data.same_inputs(tags, &layers)) {
         return Ok(Arc::clone(previous));

@@ -30,11 +30,12 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError},
 };
 
 use mc_bamboo_data::tag_snapshot::TagSnapshot;
+use mc_bamboo_nbt::Tag;
 use serde_json::Value;
 
 use crate::{
@@ -143,9 +144,21 @@ impl Layer {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Layers {
     layers: [Layer; 6],
+    /// 六张表各自的标签（`tags/<表>`）：标签名 → 展开好的条目名，顺序照官方。
+    ///
+    /// The tags of each registry (`tags/<registry>`): tag name → the expanded element
+    /// names in official order.
+    tags: [BTreeMap<String, Vec<String>>; 6],
 }
 
 impl Layers {
+    /// 一张表的标签。
+    ///
+    /// The tags of one registry.
+    pub fn set_tags(&mut self, kind: Kind, tags: BTreeMap<String, Vec<String>>) {
+        self.tags[kind.index()] = tags;
+    }
+
     pub fn layer_mut(&mut self, kind: Kind) -> &mut Layer {
         &mut self.layers[kind.index()]
     }
@@ -155,7 +168,7 @@ impl Layers {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers.iter().all(Layer::is_empty)
+        self.layers.iter().all(Layer::is_empty) && self.tags.iter().all(BTreeMap::is_empty)
     }
 }
 
@@ -293,6 +306,145 @@ pub fn current_names(kind: Kind) -> Vec<String> {
     current(|data| data.names(kind))
 }
 
+/// 命令里写的内联值（`ResourceOrIdArgument` 的 SNBT 那一半）按 `kind` 这张表的内联编解码
+/// 检查一遍，名字和 `#标签` 按当前线程解析时要看的那一份。官方在解析期就解码，解不出来
+/// 报 `argument.resource_or_id.failed_to_parse`。本实现还不支持的节点不算解码失败。
+///
+/// Check an inline value written in a command (the SNBT half of `ResourceOrIdArgument`)
+/// against the inline codec of the registry `kind`, with names and `#tags` resolved in
+/// the value the current thread parses against. Official decodes while parsing and
+/// reports `argument.resource_or_id.failed_to_parse` on failure. A node this
+/// implementation does not support yet is not a decoding failure.
+pub fn check_inline(kind: Kind, tag: &Tag) -> std::result::Result<(), String> {
+    let json = inline_to_json(tag, None);
+    let (checked, references) = recording(|| check_inline_json(kind, &json));
+    match checked {
+        Ok(()) | Err(LootError::Unsupported(_)) => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    // 内联值里按名字的引用在解析期就要绑得上（`RegistryOps` 的 holder 查找）。
+    // References by name inside the inline value must bind while parsing (the holder
+    // lookup of `RegistryOps`).
+    for reference in references {
+        if !current_contains(reference.kind, &reference.name) {
+            return Err(format!(
+                "Failed to get element minecraft:{} / {}",
+                reference.kind.directory(),
+                reference.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_inline_json(kind: Kind, json: &Value) -> Result<()> {
+    match kind {
+        Kind::Table => LootTable::parse(json).map(drop),
+        // `LootItemCondition.DIRECT_CODEC` 只收带 `type` 的对象。
+        // `LootItemCondition.DIRECT_CODEC` only takes an object with a `type`.
+        Kind::Predicate => root_condition(json).map(drop),
+        // `LootItemFunctions.DIRECT_CODEC`：带 `type` 的对象，或者内联的一列。
+        // `LootItemFunctions.DIRECT_CODEC`: an object with a `type`, or an inline list.
+        Kind::Modifier if json.is_string() => {
+            Err(LootError::Invalid(format!("Not a JSON object: {json}")))
+        }
+        Kind::Modifier => LootFunction::parse(json).map(drop),
+        Kind::IntProvider if json.is_string() => {
+            Err(LootError::Invalid(format!("Not a number provider: {json}")))
+        }
+        Kind::IntProvider => crate::number::parse_int_provider(json, "provider").map(drop),
+        Kind::FloatProvider if json.is_string() => {
+            Err(LootError::Invalid(format!("Not a number provider: {json}")))
+        }
+        Kind::FloatProvider => crate::number::parse_float_provider(json, "provider").map(drop),
+        Kind::SlotSource => crate::slot_source::check(json),
+    }
+}
+
+/// 把 SNBT 值转成条件解析器吃的 JSON。
+///
+/// 官方直接用 `NbtOps` 解码，这里借 JSON 这一层，所以有三处约定：字节 0 / 1 当布尔
+/// （SNBT 的 `true` / `false` 就是它们）；键叫 `nbt` 或 `minecraft:nbt` 的复合标签转回
+/// SNBT 字符串，保住数值类型（官方 `TagParser.LENIENT_CODEC` 两种写法等价）；`type`
+/// 的值没写命名空间时补 `minecraft:`。
+///
+/// Convert an SNBT value into the JSON the condition parser reads. Vanilla decodes with
+/// `NbtOps` directly; going through JSON needs three conventions: bytes 0 and 1 become
+/// booleans (that is what SNBT `true` and `false` are); a compound under the key `nbt`
+/// or `minecraft:nbt` goes back to an SNBT string so number types survive (both spellings
+/// are equivalent under `TagParser.LENIENT_CODEC`); and a `type` value without a
+/// namespace gets `minecraft:`.
+pub fn inline_to_json(tag: &Tag, key: Option<&str>) -> Value {
+    match tag {
+        Tag::Byte(value @ (0 | 1)) => Value::Bool(*value == 1),
+        Tag::Byte(value) => Value::from(*value),
+        Tag::Short(value) => Value::from(*value),
+        Tag::Int(value) => Value::from(*value),
+        Tag::Long(value) => Value::from(*value),
+        Tag::Float(value) => Value::from(*value),
+        Tag::Double(value) => Value::from(*value),
+        Tag::String(text) => match key {
+            Some("type") if !text.contains(':') => Value::String(format!("minecraft:{text}")),
+            _ => Value::String(text.clone()),
+        },
+        Tag::ByteArray(values) => values.iter().map(|value| Value::from(*value)).collect(),
+        Tag::IntArray(values) => values.iter().map(|value| Value::from(*value)).collect(),
+        Tag::LongArray(values) => values.iter().map(|value| Value::from(*value)).collect(),
+        Tag::List(values) => values
+            .iter()
+            .map(|value| inline_to_json(value, None))
+            .collect(),
+        Tag::Compound(_) if matches!(key, Some("nbt" | "minecraft:nbt")) => {
+            Value::String(tag.to_snbt())
+        }
+        Tag::Compound(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(name, value)| (name.clone(), inline_to_json(value, Some(name))))
+                .collect(),
+        ),
+    }
+}
+
+/// 当前线程解析时要看的那一份里一个条目标签（`#名字`）展开成的条目名；没有这个标签是
+/// `None`。
+///
+/// The element names an element tag (`#name`) expands to in the value the current thread
+/// parses against; `None` when there is no such tag.
+pub(crate) fn current_tag(kind: Kind, name: &str) -> Option<Vec<String>> {
+    current(|data| data.layers.tags[kind.index()].get(name).cloned())
+}
+
+/// 运行 `f`，同时收集它解析时记下的按名字的引用。
+///
+/// Run `f`, collecting the references by name it records while parsing.
+fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<Reference>) {
+    /// 展开时也要把这一层收走，别让后面的引用记到已经不在解析的条目上。
+    ///
+    /// Also drops the frame on unwind, so later references are not recorded against an
+    /// element that is no longer being parsed.
+    struct Frame(bool);
+    impl Frame {
+        fn take(&mut self) -> Vec<Reference> {
+            self.0 = false;
+            RECORDING.with_borrow_mut(|frames| frames.pop().unwrap_or_default())
+        }
+    }
+    impl Drop for Frame {
+        fn drop(&mut self) {
+            if self.0 {
+                RECORDING.with_borrow_mut(|frames| {
+                    frames.pop();
+                });
+            }
+        }
+    }
+    RECORDING.with_borrow_mut(|frames| frames.push(Vec::new()));
+    let mut frame = Frame(true);
+    let result = f();
+    (result, frame.take())
+}
+
 /// 记下正在解析的条目引用了哪个名字（没有在解析注册条目时什么都不做）。
 ///
 /// Record that the element being parsed refers to a name (a no-op outside registry
@@ -411,32 +563,9 @@ impl LootData {
         text: &str,
         parse: impl FnOnce(&Value) -> Result<T>,
     ) -> Result<Parsed<T>> {
-        /// 展开时也要把这一层收走，别让后面的引用记到已经不在解析的条目上。
-        ///
-        /// Also drops the frame on unwind, so later references are not recorded against
-        /// an element that is no longer being parsed.
-        struct Frame(bool);
-        impl Frame {
-            fn take(&mut self) -> Vec<Reference> {
-                self.0 = false;
-                RECORDING.with_borrow_mut(|frames| frames.pop().unwrap_or_default())
-            }
-        }
-        impl Drop for Frame {
-            fn drop(&mut self) {
-                if self.0 {
-                    RECORDING.with_borrow_mut(|frames| {
-                        frames.pop();
-                    });
-                }
-            }
-        }
         let value: Value = serde_json::from_str(text)
             .map_err(|error| LootError::Invalid(format!("{name}: {error}")))?;
-        RECORDING.with_borrow_mut(|frames| frames.push(Vec::new()));
-        let mut frame = Frame(true);
-        let parsed = self.scope(|| parse(&value));
-        let references = frame.take();
+        let (parsed, references) = recording(|| self.scope(|| parse(&value)));
         let value = parsed.map_err(|error| match error {
             LootError::Invalid(message) => LootError::Invalid(format!("{name}: {message}")),
             error => error,

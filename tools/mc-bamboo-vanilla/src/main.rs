@@ -241,6 +241,8 @@ mod oracle;
 #[cfg(feature = "oracle")]
 mod pack_create;
 #[cfg(feature = "oracle")]
+mod pack_elements;
+#[cfg(feature = "oracle")]
 mod pack_loot;
 #[cfg(feature = "oracle")]
 mod pack_menu;
@@ -495,6 +497,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla pack-create-files <java 路径>
       mc-bamboo-vanilla pack-loot <java 路径>
       mc-bamboo-vanilla pack-registry-tags <java 路径>
+      mc-bamboo-vanilla pack-registry-elements <java 路径>
       mc-bamboo-vanilla pack-menu <java 路径>
       mc-bamboo-vanilla pack-resources <java 路径> <datapacks 目录> <包 id>...
       mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -618,6 +621,8 @@ fn run() -> Result<(), String> {
         }
         #[cfg(feature = "oracle")]
         ["pack-registry-tags", java] => pack_registry::run(java),
+        #[cfg(feature = "oracle")]
+        ["pack-registry-elements", java] => pack_elements::run(java),
         #[cfg(feature = "oracle")]
         ["pack-loot", java] => pack_loot::run(java),
         #[cfg(feature = "oracle")]

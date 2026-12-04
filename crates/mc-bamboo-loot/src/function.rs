@@ -199,6 +199,13 @@ impl LootFunction {
                     body: FunctionBody::Sequence(functions),
                 })
             }
+            // 不是合法的名字就落到内联的那一半（`RegistryFileCodec`），`#标签` 是一列函数。
+            // What is not a valid name falls through to the inline half
+            // (`RegistryFileCodec`), where a `#tag` is a list of functions.
+            Value::String(tag) if tag.starts_with('#') => Ok(Self {
+                condition: None,
+                body: FunctionBody::Sequence(tagged_functions(tag)?),
+            }),
             Value::String(name) => {
                 let name = crate::entity_parts::namespaced(name);
                 crate::data::record(crate::data::Kind::Modifier, &name);
@@ -226,12 +233,20 @@ impl LootFunction {
             FunctionBody::Extended(extended)
         } else {
             match kind {
-                "minecraft:sequence" => FunctionBody::Sequence(
-                    array(required(map, "functions", kind)?, "functions")?
-                        .iter()
-                        .map(|value| Self::parse_at(value, depth + 1))
-                        .collect::<Result<Vec<_>>>()?,
-                ),
+                // `LootItemFunctions.LIST_CODEC`（holder set）：一列函数，或者一个 `#标签`。
+                // `LootItemFunctions.LIST_CODEC` (a holder set): a list of functions or
+                // one `#tag`.
+                "minecraft:sequence" => match required(map, "functions", kind)? {
+                    Value::String(tag) if tag.starts_with('#') => {
+                        FunctionBody::Sequence(tagged_functions(tag)?)
+                    }
+                    functions => FunctionBody::Sequence(
+                        array(functions, "functions")?
+                            .iter()
+                            .map(|value| Self::parse_at(value, depth + 1))
+                            .collect::<Result<Vec<_>>>()?,
+                    ),
+                },
                 "minecraft:set_count" => FunctionBody::SetCount {
                     count: parse_int_provider(required(map, "count", kind)?, "count")?,
                     add: opt_bool(map, "add", kind, false)?,
@@ -738,6 +753,27 @@ impl LootFunction {
             }
         }
     }
+}
+
+/// `item_modifier` 的一个标签（`#名字`）展开成按名字的引用，顺序照标签；没有这个标签是
+/// 解码失败。
+///
+/// One `item_modifier` tag (`#name`) expanded into references by name in tag order; a
+/// missing tag is a decoding failure.
+fn tagged_functions(tag: &str) -> Result<Vec<LootFunction>> {
+    let name = crate::entity_parts::namespaced(tag.trim_start_matches('#'));
+    let members = crate::data::current_tag(crate::data::Kind::Modifier, &name)
+        .ok_or_else(|| LootError::Invalid(format!("Unknown item modifier tag #{name}")))?;
+    Ok(members
+        .into_iter()
+        .map(|member| {
+            crate::data::record(crate::data::Kind::Modifier, &member);
+            LootFunction {
+                condition: None,
+                body: FunctionBody::Reference(member),
+            }
+        })
+        .collect())
 }
 
 /// 官方 `ExplorationMapFunction.run`。世界侧已经做完 `findNearestMapStructure`、

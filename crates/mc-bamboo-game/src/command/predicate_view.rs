@@ -184,49 +184,13 @@ fn child_views(view: &EntityView) -> impl Iterator<Item = &EntityView> {
         .chain(view.targeted_entity.as_deref())
 }
 
-/// 把 SNBT 值转成条件解析器吃的 JSON。
+/// 把命令里写的内联 SNBT 值转成战利品解析器读的 JSON（见
+/// [`mc_bamboo_loot::inline_to_json`]）。
 ///
-/// 官方直接用 `NbtOps` 解码，这里借 JSON 这一层，所以有三处约定：字节 0 / 1 当布尔
-/// （SNBT 的 `true` / `false` 就是它们）；键叫 `nbt` 或 `minecraft:nbt` 的复合标签转回
-/// SNBT 字符串，保住数值类型（官方 `TagParser.LENIENT_CODEC` 两种写法等价）；`type`
-/// 的值没写命名空间时补 `minecraft:`。
-///
-/// Convert an SNBT value into the JSON the condition parser reads. Vanilla decodes with
-/// `NbtOps` directly; going through JSON needs three conventions: bytes 0 and 1 become
-/// booleans (that is what SNBT `true` and `false` are); a compound under the key `nbt`
-/// or `minecraft:nbt` goes back to an SNBT string so number types survive (both spellings
-/// are equivalent under `TagParser.LENIENT_CODEC`); and a `type` value without a
-/// namespace gets `minecraft:`.
+/// Convert an inline SNBT value written in a command into the JSON the loot parsers read
+/// (see [`mc_bamboo_loot::inline_to_json`]).
 pub(crate) fn tag_to_json(tag: &Tag, key: Option<&str>) -> Json {
-    match tag {
-        Tag::Byte(value @ (0 | 1)) => Json::Bool(*value == 1),
-        Tag::Byte(value) => Json::from(*value),
-        Tag::Short(value) => Json::from(*value),
-        Tag::Int(value) => Json::from(*value),
-        Tag::Long(value) => Json::from(*value),
-        Tag::Float(value) => Json::from(*value),
-        Tag::Double(value) => Json::from(*value),
-        Tag::String(text) => match key {
-            Some("type") if !text.contains(':') => Json::String(format!("minecraft:{text}")),
-            _ => Json::String(text.clone()),
-        },
-        Tag::ByteArray(values) => values.iter().map(|value| Json::from(*value)).collect(),
-        Tag::IntArray(values) => values.iter().map(|value| Json::from(*value)).collect(),
-        Tag::LongArray(values) => values.iter().map(|value| Json::from(*value)).collect(),
-        Tag::List(values) => values
-            .iter()
-            .map(|value| tag_to_json(value, None))
-            .collect(),
-        Tag::Compound(_) if matches!(key, Some("nbt" | "minecraft:nbt")) => {
-            Json::String(tag.to_snbt())
-        }
-        Tag::Compound(entries) => Json::Object(
-            entries
-                .iter()
-                .map(|(name, value)| (name.clone(), tag_to_json(value, Some(name))))
-                .collect(),
-        ),
-    }
+    mc_bamboo_loot::inline_to_json(tag, key)
 }
 
 /// 一个命令目标在谓词眼里的样子。目标已经不在时返回 `None`（官方的 `THIS_ENTITY` 为空）。

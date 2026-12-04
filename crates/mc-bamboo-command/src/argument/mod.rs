@@ -825,7 +825,21 @@ fn parse_resource_or_inline(
         ));
     }
     reader.set_cursor(start);
-    parse_nbt_tag(reader)
+    let value = parse_nbt_tag(reader)?;
+    // 官方在解析期就用这张表的内联编解码解这个值（`ResourceOrIdArgument.parse`），所以
+    // 写坏的内联值让命令解析失败，函数里的这一行让整个函数加载不上。
+    // Official decodes the value with the registry's inline codec while parsing
+    // (`ResourceOrIdArgument.parse`), so a broken inline value fails the command at parse
+    // time and makes a function containing the line fail to load.
+    if let (Some(kind), Value::Nbt(tag)) = (loot_kind(registry), &value)
+        && let Err(message) = mc_bamboo_loot::data::check_inline(kind, tag)
+    {
+        return Err(ParseError::text(
+            "argument.resource_or_id.failed_to_parse",
+            message,
+        ));
+    }
+    Ok(value)
 }
 
 fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
@@ -1230,12 +1244,18 @@ mod tests {
         let error = ArgumentType::LootPredicate.parse(&mut reader).unwrap_err();
         assert_eq!(error.key, "argument.resource_or_id.no_such_element");
         assert_eq!(reader.cursor(), "minecraft:nope".len());
-        let mut reader = StringReader::new("{type:\"x\"} rest");
+        let inline = "{type:\"random_chance\",chance:0.5}";
+        let mut reader = StringReader::new(&format!("{inline} rest"));
         assert!(matches!(
             ArgumentType::LootPredicate.parse(&mut reader),
             Ok(Value::Nbt(_))
         ));
-        assert_eq!(reader.cursor(), "{type:\"x\"}".len());
+        assert_eq!(reader.cursor(), inline.len());
+        // 内联值在解析期就按这张表的编解码检查。
+        // An inline value is checked against the registry's codec while parsing.
+        let mut reader = StringReader::new("{chance:0.5} rest");
+        let error = ArgumentType::LootPredicate.parse(&mut reader).unwrap_err();
+        assert_eq!(error.key, "argument.resource_or_id.failed_to_parse");
         let mut reader = StringReader::new("minecraft:nope rest");
         let error = ArgumentType::LootModifier.parse(&mut reader).unwrap_err();
         assert_eq!(error.key, "argument.resource_or_id.no_such_element");
@@ -1243,12 +1263,13 @@ mod tests {
             error.args[1],
             ErrorArg::Text("minecraft:item_modifier".to_owned())
         );
-        let mut reader = StringReader::new("{type:\"x\"} rest");
+        let inline = "{type:\"set_count\",count:2}";
+        let mut reader = StringReader::new(&format!("{inline} rest"));
         assert!(matches!(
             ArgumentType::LootModifier.parse(&mut reader),
             Ok(Value::Nbt(_))
         ));
-        assert_eq!(reader.cursor(), "{type:\"x\"}".len());
+        assert_eq!(reader.cursor(), inline.len());
 
         let mut reader = StringReader::new("#demo:tag rest");
         assert_eq!(

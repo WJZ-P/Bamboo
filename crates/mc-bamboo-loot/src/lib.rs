@@ -39,7 +39,7 @@ pub use context::{
     EquipmentSlot, ExplorationMapRequest, ExplorationMapResult, InputView, LevelView,
     LightningView, LootContext, LootParams, PlayerView, Position, entity_enchantment_level,
 };
-pub use data::LootData;
+pub use data::{LootData, inline_to_json};
 pub use drops::{
     BlockDropParams, ChestParams, EntityDeathParams, EntityLootParams, block_drops, chest_loot,
     entity_death_drops, entity_loot_drops,

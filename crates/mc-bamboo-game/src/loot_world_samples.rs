@@ -83,6 +83,53 @@ pub fn server_tags(
         .collect())
 }
 
+/// 一个候选的结果：六张战利品族注册表和函数库里 `test` 命名空间的名字。
+///
+/// What a candidate holds: the names of the `test` namespace in the six loot family
+/// registries and in the function library.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CandidateNames {
+    /// 注册表目录名 → 排好序的名字。
+    ///
+    /// Registry directory name → sorted names.
+    pub elements: std::collections::BTreeMap<&'static str, Vec<String>>,
+    /// 编译成功的函数，排好序。
+    ///
+    /// The functions that compiled, sorted.
+    pub functions: Vec<String>,
+}
+
+/// 按选中的包建一个候选；作废时交回加载错误。
+///
+/// Build a candidate from the selected packs, or return the loading error that voided it.
+pub fn candidate_names(
+    folder: &std::path::Path,
+    config: &mc_bamboo_datapack::PackConfig,
+) -> std::io::Result<CandidateNames> {
+    use mc_bamboo_loot::data::Kind;
+    let state = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
+    let test = |name: &String| name.starts_with("test:");
+    let elements = Kind::ALL
+        .into_iter()
+        .map(|kind| {
+            let names = state.data.loot.names(kind).into_iter().filter(test);
+            (kind.directory(), names.collect())
+        })
+        .collect();
+    let mut functions: Vec<String> = state
+        .data
+        .functions
+        .function_names()
+        .map(str::to_owned)
+        .filter(test)
+        .collect();
+    functions.sort();
+    Ok(CandidateNames {
+        elements,
+        functions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Tag, with_world};
