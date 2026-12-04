@@ -45,10 +45,8 @@ pub(crate) fn holder_names(region: &Region, targets: &[Target]) -> Vec<String> {
 /// caller then shows the bare name.
 pub(crate) fn entity_display(region: &Region, holder: &str) -> Option<Component> {
     let uuid = Uuid::parse_str(holder).ok()?;
-    let public = region
-        .entities
-        .iter_public()
-        .find(|public| archive::entity::public_uuid(public) == *uuid.as_bytes())?;
+    let uid = region.entities.uid_by_uuid(uuid.as_bytes())?;
+    let public = region.entities.public_at(uid)?;
     if let KindPublic::Mob(mob) = &public.kind
         && let Some(tag) = &mob.custom_name
     {
