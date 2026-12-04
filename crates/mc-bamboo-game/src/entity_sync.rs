@@ -294,9 +294,7 @@ impl EntitySync {
 
     /// 把同一份字节发给每个观察者。
     pub(crate) fn send_to_viewers(&self, links: &mut Links, frames: &[u8]) {
-        for &viewer in &self.seen_by {
-            links.send_frames(viewer, frames);
-        }
+        links.send_frames_to_each(&self.seen_by, frames);
     }
 }
 

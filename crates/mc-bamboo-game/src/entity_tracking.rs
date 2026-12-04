@@ -468,9 +468,7 @@ impl TrackedEntity {
     }
 
     fn send_to_viewers(&self, links: &mut Links, frames: &[u8]) {
-        for &viewer in &self.seen_by {
-            links.send_frames(viewer, frames);
-        }
+        links.send_frames_to_each(&self.seen_by, frames);
     }
 
     /// 官方 `ServerEntity.sendPairingData` 的包序列，按 bundle 里的顺序。
