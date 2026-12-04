@@ -337,15 +337,31 @@ fn unbound() -> *const TagSet {
 
 #[inline]
 fn tags_pointer() -> *const TagSet {
+    // 进程里没有包编译出来的标签集时，每条线程读到的都是内置的那一份，不用读线程局部。
+    // 调试构建不走这条近路（没绑定的线程才抓得到），改成核对近路和绑定说的是同一份。
+    // While no set compiled from packs is alive in the process every thread reads the
+    // built-in one, without touching the thread-local. Debug builds skip the shortcut (so
+    // that an unbound thread is still caught) and check instead that the shortcut and the
+    // binding agree.
+    let everyone = crate::tag_set::everyone();
+    if cfg!(not(debug_assertions)) && !everyone.is_null() {
+        return everyone;
+    }
     let tags = SLOTS.with(|slots| slots.tags.get());
-    if tags.is_null() { unbound() } else { tags }
+    let tags = if tags.is_null() { unbound() } else { tags };
+    debug_assert!(
+        everyone.is_null() || everyone == tags,
+        "a thread is bound to a compiled tag set while lookups shortcut to the built-in one"
+    );
+    tags
 }
 
-/// 条目 `id` 在不在当前世界第 `group` 组的第 `tag` 个标签里。热路径：一次线程局部读、
-/// 两次下标、一次位测试。
+/// 条目 `id` 在不在当前世界第 `group` 组的第 `tag` 个标签里。热路径：一次原子读（进程里
+/// 有包编译出来的标签集时再加一次线程局部读）、两次下标、一次位测试。
 ///
 /// Whether entry `id` is in tag `tag` of group `group` in the bound world. The hot path:
-/// one thread-local load, two indexes and one bit test.
+/// one atomic load (plus one thread-local load while a set compiled from packs is alive in
+/// the process), two indexes and one bit test.
 #[inline]
 pub fn tagged(group: usize, tag: usize, id: usize) -> bool {
     // SAFETY: 指针指着当前线程的所有者槽拥有的那一份（或者进程共用的内置那一份），这个
@@ -620,6 +636,28 @@ mod tests {
         active_tags().find("minecraft:block", name).is_some()
     }
 
+    /// 有包编译出来的标签集活着时，查询不能抄近路读内置的那一份；近路指着的只能是内置
+    /// 的那一份。
+    ///
+    /// While a set compiled from packs is alive, lookups must not shortcut to the built-in
+    /// set; and the shortcut can only ever point at the built-in set.
+    #[test]
+    fn the_built_in_shortcut_is_off_while_a_compiled_set_is_alive() {
+        let built_in = Arc::as_ptr(TagSet::built_in());
+        let data = with_tag("test:shortcut", vec![1]);
+        assert!(crate::tag_set::everyone().is_null());
+        {
+            let _bound = data.bind();
+            assert!(has("test:shortcut"));
+            assert!(crate::in_tag("minecraft:block", "test:shortcut", 1));
+        }
+        drop(data);
+        // 别的用例可能也拿着编译出来的标签集，所以这里只能是空或者内置的那一份。
+        // Other tests may hold compiled sets too, so it is null or the built-in set here.
+        let everyone = crate::tag_set::everyone();
+        assert!(everyone.is_null() || everyone == built_in);
+    }
+
     /// 绑定可以嵌套，守卫析构时回到进来之前的那一份；就地换绑定以后外层守卫照样恢复。
     ///
     /// Bindings nest and a dropped guard restores what was bound before; after an in-place
@@ -780,7 +818,11 @@ mod tests {
             "minecraft:is_fall",
             fall
         ));
-        assert!(current().is_some_and(|data| data.same(&WorldData::built_in())));
+        // 发布构建在进程里没有包编译的标签集时抄近路直接读内置的那一份，不绑。
+        // Release builds shortcut to the built-in set while no compiled set is alive in the
+        // process, and bind nothing then.
+        assert!(current().is_none_or(|data| data.same(&WorldData::built_in())));
+        assert!(cfg!(not(debug_assertions)) || current().is_some());
         assert!(active_registries().is_none());
     }
 }

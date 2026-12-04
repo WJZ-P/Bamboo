@@ -3,7 +3,8 @@
 //! 标签查询遍布各个 crate，手里没有上下文可传。每一代数据拥有自己的一份 [`TagSet`]
 //! （`Arc`，没有包动标签时是进程共用的内置那一份），干活的线程在入口把当前世界的那一代
 //! 绑到线程上（见 [`crate::world_data`]），查询读线程局部的指针：一次线程局部读加两次
-//! 下标和一次位测试。一代数据不再有人拿着时，它的标签集随它一起释放。
+//! 下标和一次位测试；进程里没有包编译出来的标签集时连线程局部也不读（`EVERYONE`）。
+//! 一代数据不再有人拿着时，它的标签集随它一起释放。
 //!
 //! One set of tags: the built-in one (the generator's [`tags::TAG_GROUPS`]) or a set
 //! rebuilt after data packs override them.
@@ -12,19 +13,45 @@
 //! generation owns its [`TagSet`] (an `Arc`; the built-in one shared by the process when
 //! no pack touches a tag), and every working thread binds the generation of its world at
 //! its entry (see [`crate::world_data`]). A lookup reads the thread-local pointer: one
-//! thread-local read, two indexes and one bit test. A generation nobody holds any more
-//! frees its tag set with it.
+//! thread-local read, two indexes and one bit test; while no set compiled from packs is
+//! alive in the process it skips even the thread-local (`EVERYONE`). A generation nobody
+//! holds any more frees its tag set with it.
 
 use std::{
     any::Any,
     collections::HashMap,
+    ptr,
     sync::{
-        Arc, LazyLock, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicPtr, AtomicU64, Ordering},
     },
 };
 
 use crate::tags;
+
+/// 进程里没有任何一份包编译出来的标签集活着时指着内置的那一份，否则是空指针。没有那样的
+/// 标签集，每条线程绑着的就只可能是内置的那一份，查询不用再读线程局部：无包的服务器每次
+/// 查询只多一次读。只有 [`COMPILED_ALIVE`] 的锁里面改它。
+///
+/// Points at the built-in set while no set compiled from packs is alive in the process,
+/// and is null otherwise. Without such a set every thread can only be bound to the built-in
+/// one, so a lookup need not read the thread-local at all: a server without tag packs pays
+/// one load per lookup. Only written under the lock of [`COMPILED_ALIVE`].
+static EVERYONE: AtomicPtr<TagSet> = AtomicPtr::new(ptr::null_mut());
+
+/// 活着的、包编译出来的标签集有几份（内置的不算）。
+///
+/// How many sets compiled from packs are alive (the built-in one does not count).
+static COMPILED_ALIVE: Mutex<usize> = Mutex::new(0);
+
+/// 每条线程读到的都是它时返回内置的那一份，否则是空指针（要读线程自己的绑定）。
+///
+/// The built-in set when that is what every thread reads, null otherwise (the thread's own
+/// binding decides).
+#[inline]
+pub(crate) fn everyone() -> *const TagSet {
+    EVERYONE.load(Ordering::Acquire)
+}
 
 /// 一个标签文件的原文：名字和条目。条目里 `#` 开头是引用别的标签，末尾的 `?` 是
 /// `required: false`，名字都带命名空间。
@@ -107,6 +134,27 @@ pub struct TagSet {
     derived: [OnceLock<Box<dyn Any + Send + Sync>>; DERIVED_SLOTS],
 }
 
+impl Drop for TagSet {
+    fn drop(&mut self) {
+        if self.id == 0 {
+            return;
+        }
+        // 先取内置的那一份：它第一次初始化时自己要拿下面这把锁。
+        // The built-in set first: its first initialisation takes the lock below itself.
+        let built_in = Arc::as_ptr(Self::built_in()).cast_mut();
+        let mut alive = COMPILED_ALIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *alive -= 1;
+        if *alive == 0 {
+            // 最后一份包编译的标签集没了：没有线程还绑着它（绑着就拿着它的 `Arc`）。
+            // The last compiled set is gone, and no thread is still bound to one (a binding
+            // holds its `Arc`).
+            EVERYONE.store(built_in, Ordering::Release);
+        }
+    }
+}
+
 impl std::fmt::Debug for TagSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TagSet").field("id", &self.id).finish()
@@ -178,7 +226,15 @@ impl TagSet {
                         .collect(),
                 })
                 .collect();
-            Arc::new(TagSet::compile(groups, 0))
+            let built_in = Arc::new(TagSet::compile(groups, 0));
+            let alive = COMPILED_ALIVE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *alive == 0 {
+                EVERYONE.store(Arc::as_ptr(&built_in).cast_mut(), Ordering::Release);
+            }
+            drop(alive);
+            built_in
         });
         &BUILT_IN
     }
@@ -192,7 +248,17 @@ impl TagSet {
     pub fn from_table(table: TagTable) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let groups = ordered_groups(table)?;
-        Ok(Self::compile(groups, NEXT.fetch_add(1, Ordering::Relaxed)))
+        let set = Self::compile(groups, NEXT.fetch_add(1, Ordering::Relaxed));
+        // 从这一刻起可能有线程绑着内置以外的一份，查询改读线程自己的绑定。这一份还没交给
+        // 任何线程，所以先于每一次绑定。
+        // From here on a thread may be bound to something other than the built-in set, so
+        // lookups go by each thread's own binding. Nobody has this set yet, so the switch
+        // precedes every binding of it.
+        *COMPILED_ALIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        EVERYONE.store(ptr::null_mut(), Ordering::Release);
+        Ok(set)
     }
 
     /// 条目 `id` 在不在第 `group` 组的第 `tag` 个标签里。热路径：两次下标加一次位测试。
