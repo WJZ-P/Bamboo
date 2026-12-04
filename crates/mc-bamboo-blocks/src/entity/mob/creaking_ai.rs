@@ -236,7 +236,7 @@ fn set_walk_target_from_attack_target(cx: &mut Cx) -> bool {
     // 官方 `BehaviorUtils.isWithinAttackRange(mob, target, 1)` 对近战生物走
     // `Mob.isWithinMeleeAttackRange`（Aabb 膨胀到 `DEFAULT_ATTACK_REACH` 后相交），
     // 不是「中心距离 <= 1」。用同一套 `within_melee_range` 才会在同一刻收手。
-    let in_reach = goals::attack_candidate(cx.mob, &*cx.ctx, target)
+    let in_reach = goals::attack_candidate(cx.me, cx.mob, &*cx.ctx, target)
         .is_some_and(|combat| goals::within_melee_range(cx.me, cx.mob, combat, &*cx.ctx));
     let in_range = in_reach && sensor::visible_contains(cx, target);
     if in_range {
@@ -274,7 +274,7 @@ fn melee_attack(cx: &mut Cx) -> bool {
     let Some(target) = cx.memories.entity(AttackTarget) else {
         return false;
     };
-    let Some(combat) = goals::attack_candidate(cx.mob, &*cx.ctx, target) else {
+    let Some(combat) = goals::attack_candidate(cx.me, cx.mob, &*cx.ctx, target) else {
         return false;
     };
     if !goals::within_melee_range(cx.me, cx.mob, combat, &*cx.ctx) {

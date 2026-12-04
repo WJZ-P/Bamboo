@@ -496,7 +496,7 @@ pub(super) fn puffer_touch(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityC
     // `this.doTeamsAllowDamage(mob)` in `Pufferfish.touch`: a pufferfish in a team
     // without friendly fire does not sting same-team mobs; an unteamed one still
     // stings every target that passes the filter.
-    let fish_team = living::mob_team(mob, ctx.blocks());
+    let fish_team = living::mob_team(&me.uuid, mob, ctx.blocks());
     let area = me.bounding_box().inflate(0.3, 0.3, 0.3);
     let mut targets = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
@@ -519,7 +519,7 @@ pub(super) fn puffer_touch(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityC
             DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
         source.attacker = Some(me.id);
         source.direct = Some(me.id);
-        source.attacker_uuid = Some(mob.uuid);
+        source.attacker_uuid = Some(me.uuid);
         source.position = Some(me.position);
         let seconds = 60 * mob.fish.puff_state;
         ctx.emit(
@@ -551,7 +551,7 @@ pub fn puffer_player_hit(world: &mut World<'_>, fish: EntityUid, player: EntityU
     // `Pufferfish.playerTouch` 的 `this.doTeamsAllowDamage(player)`。
     //
     // `this.doTeamsAllowDamage(player)` in `Pufferfish.playerTouch`.
-    let fish_team = living::mob_team(mob, world);
+    let fish_team = living::mob_team(&entity.uuid, mob, world);
     let player_team = super::goals::player_by_uid(world, player).and_then(|p| p.team);
     if !world.teams_allow_damage(fish_team, player_team) {
         return None;
@@ -560,7 +560,7 @@ pub fn puffer_player_hit(world: &mut World<'_>, fish: EntityUid, player: EntityU
     let mut source = DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
     source.attacker = Some(fish);
     source.direct = Some(fish);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(entity.uuid);
     source.position = Some(entity.position);
     // 表里取出来的副本不带可靠的 ID，公开快照的 uid 以调用方给的为准。
     // A copy taken from the table carries no reliable id; the caller's uid is authoritative.

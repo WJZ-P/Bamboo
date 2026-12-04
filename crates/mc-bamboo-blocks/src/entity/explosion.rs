@@ -873,7 +873,7 @@ fn blast_source(source: &EntityPublic) -> DamageSource {
     damage.direct = Some(source.uid);
     damage.position = Some(source.position);
     if let KindPublic::Mob(mob) = &source.kind {
-        damage.attacker_uuid = Some(mob.uuid);
+        damage.attacker_uuid = Some(source.uuid);
         damage.charged_creeper =
             mob.mob_type == crate::entity::mob::MobType::Creeper && mob.creeper_powered;
     }
@@ -1114,7 +1114,7 @@ fn blast_entity(world: &mut World, blast: Blast, id: i32) -> Option<Vec3> {
                 .attributes
                 .value(mc_bamboo_data::registries::attribute::EXPLOSION_KNOCKBACK_RESISTANCE);
         if blast.damages_entities
-            && world.teams_allow_damage(blast.source_team, mob_team(mob, world))
+            && world.teams_allow_damage(blast.source_team, mob_team(&entity.uuid, mob, world))
         {
             world.hurt_mob(
                 id,

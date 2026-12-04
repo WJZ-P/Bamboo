@@ -222,7 +222,7 @@ impl WanderingTraderSpawner {
                 mob.wandering_trader.wander_target = Some(target);
                 mob.home = Some((target, 16));
             }
-            let uuid = entity.kind.mob().map(|mob| mob.uuid);
+            let uuid = entity.kind.mob().map(|_| entity.uuid);
             (world.add_prepared_entity(entity), uuid)
         };
         let (trader_uid, trader_uuid) = trader_uid;

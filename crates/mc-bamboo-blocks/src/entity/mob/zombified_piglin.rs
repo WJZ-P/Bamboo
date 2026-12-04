@@ -217,7 +217,7 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dy
         speed.remove_modifier(SPEED_MODIFIER_ATTACKING);
     }
     neutral::update(me, mob, ctx, true, anger_time);
-    if let Some(target) = goals::combat_target(mob, ctx) {
+    if let Some(target) = goals::combat_target(me, mob, ctx) {
         maybe_alert_others(me, mob, ctx, target);
     }
 }
@@ -344,7 +344,7 @@ fn alert_kin(
         if !matches || other.uid == me.id || other.removed || public.has_target {
             return;
         }
-        others.push((other.uid, public.uuid));
+        others.push((other.uid, other.uuid));
     });
     // `other.isAlliedTo(enemy)`：两边在同一个队伍里。
     // `other.isAlliedTo(enemy)`: both sides are on the same team.
@@ -368,10 +368,10 @@ fn enemy_team(ctx: &dyn EntityCtx, enemy: EntityUid) -> Option<u32> {
         return player.team;
     }
     let other = ctx.other(enemy)?;
-    let KindPublic::Mob(public) = &other.kind else {
+    let KindPublic::Mob(_) = &other.kind else {
         return None;
     };
-    ctx.blocks().entity_team(&public.uuid)
+    ctx.blocks().entity_team(&other.uuid)
 }
 
 /// 落地 [`Command::AlertZombies`]：每一个此刻 `getTarget()` 仍为空的同伴 `setTarget(enemy)`；

@@ -576,10 +576,10 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         let mut me = Entity::by_mob_type(MobType::Dolphin, mc_bamboo_core::Vec3::default());
         let held = ItemStack::new(items::COD, 3);
+        me.set_uuid(THROWER);
         me.with_mob(|me, mob| {
             let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
             let mut goal = super::super::dolphin_goals::DolphinGoal::PlayWithItems;
-            mob.uuid = THROWER;
             mob.equipment.set(EquipmentSlot::MainHand, held.clone());
             assert!(goal.can_use(me, mob, &mut ctx));
             goal.tick(me, mob, &mut ctx);

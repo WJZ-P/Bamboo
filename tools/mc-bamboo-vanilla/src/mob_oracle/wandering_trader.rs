@@ -359,8 +359,8 @@ impl SceneCase {
         world.with_entity_mut(trader_id, &mut |e| {
             e.random = JavaRandom::new(71);
             e.y_rot = 0.0;
+            e.set_uuid(1_u128.to_be_bytes());
             if let Some(mob) = e.kind.mob_mut() {
-                mob.uuid = 1_u128.to_be_bytes();
                 mob.wandering_trader.despawn_delay =
                     if self.name == "wt_despawn" { 40 } else { 48000 };
                 if self.name == "wt_wander" {
@@ -407,8 +407,8 @@ impl SceneCase {
             world.with_entity_mut(uid, &mut |e| {
                 e.random = JavaRandom::new(100 + i);
                 e.y_rot = 0.0;
+                e.set_uuid((2 + i as u128).to_be_bytes());
                 if let Some(mob) = e.kind.mob_mut() {
-                    mob.uuid = (2 + i as u128).to_be_bytes();
                     mob.no_ai = false;
                     mc_bamboo_blocks::entity::mob::leash::set_leashed_to(
                         mob,
@@ -469,8 +469,8 @@ impl Report {
                     world.with_entity_mut(uid, &mut |e| {
                         e.random = JavaRandom::new(200);
                         e.y_rot = 0.0;
+                        e.set_uuid(4_u128.to_be_bytes());
                         if let Some(mob) = e.kind.mob_mut() {
-                            mob.uuid = 4_u128.to_be_bytes();
                             mob.no_ai = true;
                         }
                     });

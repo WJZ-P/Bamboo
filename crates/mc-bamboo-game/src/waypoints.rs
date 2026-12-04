@@ -1010,7 +1010,7 @@ fn mob_beacon(
     if row.public.removed {
         return None;
     }
-    let uuid = Uuid::from_bytes(mob.uuid);
+    let uuid = Uuid::from_bytes(row.public.uuid);
     let mut icon = mob_icon(mob);
     if icon.color.is_none() && scoreboard.team_count() != 0 {
         icon.color = scoreboard.team_color_of(&uuid.to_string()).map(team_rgb);

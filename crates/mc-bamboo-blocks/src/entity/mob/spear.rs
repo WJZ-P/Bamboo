@@ -64,7 +64,7 @@ impl SpearUse {
     }
 
     pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
-        let Some(target) = goals::combat_target(mob, ctx) else {
+        let Some(target) = goals::combat_target(me, mob, ctx) else {
             return;
         };
         let distance_sq = me.position.distance_to_sqr(target.position);
@@ -461,7 +461,7 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
                     .with_non_player_cause(true);
             source.attacker = Some(me.id);
             source.direct = Some(me.id);
-            source.attacker_uuid = Some(mob.uuid);
+            source.attacker_uuid = Some(me.uuid);
             source.attacker_type = Some(mob.mob_type.entity_type());
             source.position = Some(me.position);
             if let Ok(weapon) = u16::try_from(held.item) {

@@ -77,7 +77,7 @@ fn raw_target(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<RawTarget> {
         return None;
     };
     Some(RawTarget {
-        uuid: Some(public.uuid),
+        uuid: Some(other.uuid),
         player: None,
         dead: !public.is_alive(),
     })
@@ -130,7 +130,7 @@ pub(super) fn update(
     }
     // `getTarget()`：打不了的目标读成 null。
     // `getTarget()`: a target that cannot be attacked reads as null.
-    let target = previous.filter(|_| goals::combat_target(mob, ctx).is_some());
+    let target = previous.filter(|_| goals::combat_target(me, mob, ctx).is_some());
     if let Some(target) = &target {
         let new_target = anger_target.is_none() || anger_target != target.uuid;
         if new_target {

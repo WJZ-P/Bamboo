@@ -261,7 +261,7 @@ fn place_villager_aged(
         entity.old_position = position;
         entity.random = JavaRandom::new(seed);
         entity.with_mob(|me, mob| {
-            mob.uuid = uuid(0, (1 + me.id - first_id) as u64);
+            me.set_uuid(uuid(0, (1 + me.id - first_id) as u64));
             mob.x_rot = 0.0;
             mob.y_rot_o = 0.0;
             mob.x_rot_o = 0.0;
@@ -296,8 +296,8 @@ fn plain_mob(
         entity.y_rot = 0.0;
         entity.old_position = position;
         entity.random = JavaRandom::new(seed);
-        entity.with_mob(|_, mob| {
-            mob.uuid = uuid(0, least);
+        entity.with_mob(|me, mob| {
+            me.set_uuid(uuid(0, least));
             mob.no_ai = no_ai;
             mob.x_rot = 0.0;
             mob.y_rot_o = 0.0;
@@ -785,7 +785,7 @@ impl Report {
                             born_seed += 1;
                         }
                         entity.with_mob(|me, mob| {
-                            mob.uuid = uuid(0, (1 + me.id - first_id) as u64);
+                            me.set_uuid(uuid(0, (1 + me.id - first_id) as u64));
                             if is_child && let Some(brain) = mob.brain.as_mut() {
                                 for sensor in &mut brain.sensors {
                                     sensor.time_to_tick = 1;

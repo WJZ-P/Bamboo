@@ -476,7 +476,7 @@ pub fn travel_in_water(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, 
     // Vanilla reads `getTarget()` (`asValidTarget()`): a creative/spectator/dead
     // player counts as "no target" and the guardian still sinks by 0.005. Use
     // `combat_target`, which applies the same filter, instead of the raw field.
-    if !mob.guardian.moving && super::goals::combat_target(mob, ctx).is_none() {
+    if !mob.guardian.moving && super::goals::combat_target(me, mob, ctx).is_none() {
         let delta = me.delta;
         me.delta = Vec3::new(delta.x, delta.y - 0.005, delta.z);
     }
@@ -533,7 +533,7 @@ pub fn is_fatigue_tick(tick_count: i32, id: i32) -> bool {
 /// for a home every tick.
 pub fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if is_fatigue_tick(me.tick_count, me.id) {
-        let allied_team = ctx.blocks().entity_team(&mob.uuid);
+        let allied_team = ctx.blocks().entity_team(&me.uuid);
         let mut affected = Vec::new();
         ctx.blocks().for_each_player(&mut |player| {
             if player_gets_fatigue(me.position, allied_team, player) {
@@ -644,7 +644,7 @@ pub fn hurt_server(
         let mut thorns = DamageSource::environment(DamageKind::Thorns);
         thorns.attacker = Some(me.id);
         thorns.direct = Some(me.id);
-        thorns.attacker_uuid = Some(mob.uuid);
+        thorns.attacker_uuid = Some(me.uuid);
         thorns.position = Some(me.position);
         thorns.scale_when_non_player = true;
         let is_player = {

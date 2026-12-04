@@ -224,7 +224,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // `Drowned.updateSwimming()` 在 `Entity.baseTick` 里，紧跟流体跟踪之后。
     // `Drowned.updateSwimming()` runs in `Entity.baseTick`, right after the fluid update.
     if mob.mob_type == super::MobType::Drowned {
-        let target_in_water = super::goals::current_target_in_water(mob, ctx);
+        let target_in_water = super::goals::current_target_in_water(me, mob, ctx);
         super::drowned::update_swimming(me, mob, target_in_water);
     }
     if !me.removed {
@@ -1772,7 +1772,7 @@ fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Thrott
         super::ravager::ai_step(me, mob, ctx);
     }
     if mob.mob_type == super::MobType::Bee {
-        let target_close = super::goals::combat_target(mob, ctx)
+        let target_close = super::goals::combat_target(me, mob, ctx)
             .is_some_and(|target| target.position.distance_to_sqr(me.position) < 4.0);
         let view = ctx.blocks();
         let hive_valid = super::bee_goals::hive_valid(mob, view, me);
@@ -2699,8 +2699,8 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         super::frog::move_control_tick(me, mob);
         look_control_tick_with(me, mob, !keep_x_rot);
     } else if mob.mob_type == super::MobType::Drowned {
-        let target = super::goals::current_combat_target(mob, ctx);
-        let target_in_water = super::goals::current_target_in_water(mob, ctx);
+        let target = super::goals::current_combat_target(me, mob, ctx);
+        let target_in_water = super::goals::current_target_in_water(me, mob, ctx);
         super::drowned::move_control_tick(me, mob, ctx.blocks(), target, target_in_water);
         look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::Axolotl {
@@ -3199,7 +3199,7 @@ fn travel(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mut input: Ve
         // The `Drowned.travelInWater` override only takes over with the eyes under water
         // while it wants to swim.
         let drowned_swims = if mob.mob_type == super::MobType::Drowned {
-            let target_in_water = super::goals::current_target_in_water(mob, ctx);
+            let target_in_water = super::goals::current_target_in_water(me, mob, ctx);
             super::drowned::travel_in_water(me, mob, ctx, input, target_in_water)
         } else {
             false
@@ -3569,8 +3569,8 @@ pub(crate) struct PushTeams {
 }
 
 impl PushTeams {
-    fn of(mob: &Mob, view: &dyn BlockView) -> Self {
-        Self::of_team(view, || mob_team(mob, view))
+    fn of(uuid: &[u8; 16], mob: &Mob, view: &dyn BlockView) -> Self {
+        Self::of_team(view, || mob_team(uuid, mob, view))
     }
 
     /// 推的一方的队伍由 `team` 现查（只有队伍限制了碰撞时才查）。船也用它。
@@ -3673,8 +3673,8 @@ mod collision_rule_tests {
 ///
 /// `Entity.getTeam()` by UUID; a tamed animal without a team of its own uses its
 /// owner's (`TamableAnimal.getTeam`).
-pub(crate) fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
-    view.entity_team(&mob.uuid).or_else(|| {
+pub(crate) fn mob_team(uuid: &[u8; 16], mob: &Mob, view: &dyn BlockView) -> Option<u32> {
+    view.entity_team(uuid).or_else(|| {
         mob.tame
             .is_tame()
             .then(|| super::tame::owner(mob, view))
@@ -3689,7 +3689,7 @@ pub(crate) fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
 /// from its entity id.
 pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
     match &other.kind {
-        KindPublic::Mob(public) => view.entity_team(&public.uuid).or_else(|| {
+        KindPublic::Mob(public) => view.entity_team(&other.uuid).or_else(|| {
             let owner = public
                 .owner
                 .filter(|_| public.tame_flags & super::tame::FLAG_TAME != 0)?;
@@ -3762,7 +3762,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     //
     // The team collision rules of official `EntitySelector.pushableBy(this)`. Most worlds
     // have no team restricting collisions, and then no team is looked up at all.
-    let teams = PushTeams::of(mob, ctx.blocks());
+    let teams = PushTeams::of(&me.uuid, mob, ctx.blocks());
     // 上限下推到查询里：够数就停止枚举，塔场景不必把几百个候选全排一遍。
     ctx.pushable_others(bounds, remaining, &mut |other| {
         if matches!(other.kind, KindPublic::Minecart(_))
@@ -4642,7 +4642,7 @@ pub(crate) fn do_hurt_target(
     .with_non_player_cause(true);
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(me.uuid);
     source.remember_melee_victim = true;
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
@@ -4924,7 +4924,7 @@ fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSo
     if let Some(owner) = mob.tame.owner
         && super::tame::is_tamable(mob.mob_type)
     {
-        let notice = super::tame::combat::death(mob, owner);
+        let notice = super::tame::combat::death(me.uuid, mob, owner);
         mob.events
             .push(MobEvent::OwnerDeathMessage(Box::new(notice)));
     }
@@ -4966,7 +4966,7 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
             credit,
             blow,
             victim: mob.mob_type.entity_type(),
-            victim_uuid: mob.uuid,
+            victim_uuid: me.uuid,
             killing_blow: killing_blow(source),
             victim_position: me.position,
             victim_head: (!head.is_empty()).then(|| head.clone()),

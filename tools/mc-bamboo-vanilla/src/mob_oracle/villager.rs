@@ -494,7 +494,7 @@ impl Report {
                 entity.old_position = Vec3::new(0.5, 64.0, 0.5);
                 entity.random = JavaRandom::new(case.mob_seed);
                 entity.with_mob(|me, mob| {
-                    mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+                    me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
                     mob.x_rot = 0.0;
                     mob.y_rot_o = 0.0;
                     mob.x_rot_o = 0.0;
@@ -520,8 +520,8 @@ impl Report {
                     zombie.y_rot = 0.0;
                     zombie.old_position = Vec3::new(4.5, 64.0, 0.5);
                     zombie.random = JavaRandom::new(101);
-                    zombie.with_mob(|_, mob| {
-                        mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+                    zombie.with_mob(|me, mob| {
+                        me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
                         mob.no_ai = true;
                         mob.x_rot = 0.0;
                         mob.y_rot_o = 0.0;
@@ -866,7 +866,7 @@ impl Report {
                 entity.old_position = Vec3::new(0.5, 64.0, 0.5);
                 entity.random = JavaRandom::new(case.mob_seed);
                 entity.with_mob(|me, mob| {
-                    mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+                    me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
                     mob.x_rot = 0.0;
                     mob.y_rot_o = 0.0;
                     mob.x_rot_o = 0.0;
@@ -1187,7 +1187,7 @@ impl Report {
                     entity.old_position = pos;
                     entity.random = JavaRandom::new(seed);
                     entity.with_mob(|me, mob| {
-                        mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 + idx];
+                        me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 + idx]);
                         mob.x_rot = 0.0;
                         mob.y_rot_o = 0.0;
                         mob.x_rot_o = 0.0;
@@ -1250,7 +1250,7 @@ impl Report {
                 entity.old_position = pos;
                 entity.random = JavaRandom::new(71);
                 entity.with_mob(|me, mob| {
-                    mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+                    me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
                     mob.x_rot = 0.0;
                     mob.y_rot_o = 0.0;
                     mob.x_rot_o = 0.0;
@@ -1741,7 +1741,7 @@ impl Report {
             entity.old_position = pos;
             entity.random = JavaRandom::new(71);
             entity.with_mob(|me, mob| {
-                mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+                me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
                 mob.x_rot = 0.0;
                 mob.y_rot_o = 0.0;
                 mob.x_rot_o = 0.0;

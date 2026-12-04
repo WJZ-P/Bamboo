@@ -282,7 +282,7 @@ mod tests {
                     if !public.removed
                         && mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::EnderDragon =>
                 {
-                    Some((public.uid, mob.uuid))
+                    Some((public.uid, public.uuid))
                 }
                 _ => None,
             })

@@ -167,14 +167,14 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     let now = view.game_time();
     let target = mob
         .target
-        .filter(|_| super::goals::combat_target(mob, ctx).is_some());
+        .filter(|_| super::goals::combat_target(me, mob, ctx).is_some());
     let angry = mob.enderman.angry_at;
     // 记着的目标已经死掉、而且是个生物：立刻消气。
     // The remembered target died and is a mob: stop being angry at once.
     let angry_mob_died = angry.is_some_and(|uuid| {
         target.is_some_and(|uid| {
             ctx.other(uid).is_some_and(|other| {
-                matches!(other.kind, KindPublic::Mob(mob) if !mob.is_alive() && mob.uuid == uuid)
+                matches!(other.kind, KindPublic::Mob(mob) if !mob.is_alive() && other.uuid == uuid)
             })
         })
     });
@@ -185,9 +185,9 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     if let Some(uid) = target {
         let uuid = player_by_uid(view, uid)
             .and_then(|player| player.uuid)
-            .or_else(|| match ctx.other(uid)?.kind {
-                KindPublic::Mob(mob) => Some(mob.uuid),
-                _ => None,
+            .or_else(|| {
+                let other = ctx.other(uid)?;
+                matches!(other.kind, KindPublic::Mob(_)).then_some(other.uuid)
             });
         if angry != uuid {
             mob.enderman.angry_at = uuid;
@@ -274,7 +274,7 @@ fn is_staring(me: &Entity, mob: &Mob, player: PlayerView, view: &dyn BlockView) 
 }
 
 pub(super) fn freeze_target(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<PlayerView> {
-    let player = super::goals::combat_target(mob, ctx)
+    let player = super::goals::combat_target(me, mob, ctx)
         .and_then(|target| player_by_uid(ctx.blocks(), target.uid))?;
     (player.position.distance_to_sqr(me.position) <= 256.0
         && is_staring(me, mob, player, ctx.blocks()))
@@ -350,7 +350,7 @@ impl GazeGoal {
     }
 
     pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
-        if super::goals::combat_target(mob, ctx).is_none() {
+        if super::goals::combat_target(me, mob, ctx).is_none() {
             self.active = None;
         }
         if self.pending.is_some() {

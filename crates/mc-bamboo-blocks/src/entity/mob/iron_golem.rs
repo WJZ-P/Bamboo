@@ -265,7 +265,7 @@ pub(super) fn do_hurt_target(
     let mut source = DamageSource::environment(DamageKind::MobAttack);
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(me.uuid);
     source.position = Some(me.position);
     let hit = if target.is_player {
         let attacker = me.clone().split().public;

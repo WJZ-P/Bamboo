@@ -296,11 +296,11 @@ impl FightLevel for RegionFightLevel<'_> {
             .entities
             .iter_public()
             .filter_map(|public| match &public.kind {
-                KindPublic::Mob(mob)
+                KindPublic::Mob(_)
                     if !public.removed
                         && public.kind.entity_type() == entity_type::ENDER_DRAGON =>
                 {
-                    Some(mob.uuid)
+                    Some(public.uuid)
                 }
                 _ => None,
             })

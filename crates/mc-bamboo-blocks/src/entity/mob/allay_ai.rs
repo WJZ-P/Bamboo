@@ -477,7 +477,7 @@ fn throw_item(cx: &mut Cx, at: Vec3) {
         },
     });
     cx.ctx.emit(
-        super::allay::throw_command(cx.mob.uuid, stack, origin, delta),
+        super::allay::throw_command(cx.me.uuid, stack, origin, delta),
         cx.me,
     );
     if let Some(award) = award {

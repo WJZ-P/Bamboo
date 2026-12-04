@@ -584,7 +584,7 @@ fn touch_hit(world: &World, uid: EntityUid, player: EntityUid) -> Option<TouchHi
     // `this.doTeamsAllowDamage(target)` in `AbstractCubeMob.dealDamage`: a slime in a
     // team without friendly fire cannot hurt a player on that team; an unteamed slime
     // still hurts anyone.
-    let slime_team = living::mob_team(mob, world);
+    let slime_team = living::mob_team(&entity.uuid, mob, world);
     if !world.teams_allow_damage(slime_team, player.team) {
         return None;
     }
@@ -606,7 +606,7 @@ fn touch_hit(world: &World, uid: EntityUid, player: EntityUid) -> Option<TouchHi
     let mut source = DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
     source.attacker = Some(uid);
     source.direct = Some(uid);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(entity.uuid);
     source.position = Some(entity.position);
     let amount = attack_damage(mob);
     // 表里取出来的副本不带可靠的 ID，公开快照的 uid 以调用方给的为准。

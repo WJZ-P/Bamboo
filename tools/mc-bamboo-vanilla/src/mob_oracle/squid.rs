@@ -135,7 +135,7 @@ pub(super) fn cow_attack(level: &MobLevel, cow: i32) -> DamageSource {
     let mut source = DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
     source.attacker = Some(cow);
     source.direct = Some(cow);
-    source.attacker_uuid = entity.kind.mob().map(|mob| mob.uuid);
+    source.attacker_uuid = entity.kind.mob().map(|_| entity.uuid);
     source.position = Some(entity.position);
     source
 }

@@ -157,7 +157,7 @@ impl WolfGoal {
                 mob.last_hurt_by_mob_timestamp != *timestamp
                     && mob
                         .last_hurt_by_mob
-                        .is_some_and(|uid| hurt_by_can_attack(mob, ctx, uid))
+                        .is_some_and(|uid| hurt_by_can_attack(me, mob, ctx, uid))
             }
             Self::Nearest { kind, found, .. } => {
                 if kind.wild_only() && mob.tame.is_tame() {
@@ -317,8 +317,8 @@ fn nearest_beg_player(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> Option
 /// 不看视线和隐身，不看距离。
 ///
 /// `canAttack(lastHurtByMob, HURT_BY_TARGETING)`: no sight, invisibility or range.
-fn hurt_by_can_attack(mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> bool {
-    goals::attack_candidate(mob, ctx, uid)
+fn hurt_by_can_attack(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> bool {
+    goals::attack_candidate(me, mob, ctx, uid)
         .is_some_and(|found| goals::within_home(mob, BlockPos::containing(found.position)))
 }
 
@@ -338,7 +338,7 @@ fn target_goal_continue(
     let Some(unseen) = unseen else {
         return true;
     };
-    let Some(target) = goals::combat_target(mob, ctx) else {
+    let Some(target) = goals::combat_target(me, mob, ctx) else {
         return false;
     };
     if living::has_line_of_sight(me, mob, ctx.blocks(), target.uid, target.eye_position()) {
@@ -394,7 +394,7 @@ fn nearest_angry_player(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> Opti
     let mut best = -1.0_f64;
     let mut found = None;
     for player in players {
-        if goals::attack_candidate(mob, ctx, player.uid).is_none()
+        if goals::attack_candidate(me, mob, ctx, player.uid).is_none()
             || !wolf::is_angry_at(mob, ctx, player.uid)
             || !goals::targeting_test(me, mob, view, &player, range, true, true)
         {

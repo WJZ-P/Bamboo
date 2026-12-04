@@ -167,8 +167,8 @@ impl LeashCase {
             e.random = JavaRandom::new(self.cow_seed);
             e.y_rot = 0.0;
             e.old_position = cow_pos;
+            e.set_uuid(1_u128.to_be_bytes());
             if let Some(mob) = e.kind.mob_mut() {
-                mob.uuid = 1_u128.to_be_bytes();
                 mob.x_rot = 0.0;
                 mob.y_rot_o = 0.0;
                 mob.x_rot_o = 0.0;

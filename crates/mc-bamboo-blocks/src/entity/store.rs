@@ -1910,7 +1910,6 @@ impl EntityStore {
         let old_uuid = entry.public.uuid;
         let (mut entity, mob_public) = entry.into_entity_reusing();
         let result = f(&mut entity);
-        entity.adopt_kind_uuid();
         self.follow_uuid_change(old_uuid, &mut entity);
         let new = entity.split_reusing(mob_public);
         let new_chunk = new.public.chunk_position();
@@ -1958,29 +1957,18 @@ impl EntityStore {
         let mut entity = self.pending[index].clone().into_entity();
         let old_uuid = entity.uuid;
         let result = f(&mut entity);
-        entity.adopt_kind_uuid();
         self.follow_uuid_change(old_uuid, &mut entity);
         self.pending[index] = entity.split();
         Some(result)
     }
 
-    /// 整行取出、由对拍夹具改过之后，放回前收回种类层身份并让登记表跟着换。
-    /// Before putting back a row an oracle fixture took out and edited, adopt its
-    /// kind-level identity and move the registry claim.
-    #[cfg(feature = "oracle-samples")]
-    pub(crate) fn follow_edited_uuid(&self, entity: &mut Entity) {
-        entity.adopt_kind_uuid();
-        if let Some(old) = self.taken.get(&entity.id).map(|slot| slot.uuid) {
-            self.follow_uuid_change(old, entity);
-        }
-    }
-
-    /// 回调改了已登记实体的 UUID 时让登记表跟着换；新值已被占用就换回原值。
-    /// 官方加入世界后不再改 UUID（`/data` 会换回去），这里只服务夹具和测试。
+    /// 整行修改或取放之间改了已登记实体的 UUID 时让登记表跟着换；新值已被占用就换回原值。
+    /// 官方加入世界后不再改 UUID（`/data` 会换回去），这里只服务夹具和测试；没改时只比一次。
     ///
-    /// Move the registry claim when a callback changed a registered entity's UUID, keeping
-    /// the old one if the new value is taken. Vanilla never changes a UUID after admission
-    /// (`/data` restores it), so this serves fixtures and tests.
+    /// Move the registry claim when a whole-row edit or a take/put cycle changed a
+    /// registered entity's UUID, keeping the old one if the new value is taken. Vanilla
+    /// never changes a UUID after admission (`/data` restores it), so this serves fixtures
+    /// and tests; an unchanged UUID costs one comparison.
     fn follow_uuid_change(&self, old: [u8; 16], entity: &mut Entity) {
         if entity.uuid == old || self.registered_uid(&old) != Some(entity.id) {
             return;
@@ -2415,8 +2403,13 @@ impl EntityStore {
     /// previous `Box<MobPublic>` in place and updating indices only on change.
     pub fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>) {
         debug_assert_eq!(rows.len(), entities.len());
-        for (&row, entity) in rows.iter().zip(entities) {
+        for (&row, mut entity) in rows.iter().zip(entities) {
             let old = self.slots[row].take();
+            if let Some(entry) = &old {
+                // 和 `put` 一样：算阶段换了身份时登记表跟着换。
+                // As in `put`: a changed identity moves the registry claim.
+                self.follow_uuid_change(entry.public.uuid, &mut entity);
+            }
             let old_indexed = old
                 .as_ref()
                 .map(|entry| entry.public.uid)
@@ -2541,7 +2534,6 @@ impl EntityStore {
         ));
         entity.random = JavaRandom::new(self.next_entity_seed());
         let drawn = super::mob::insecure_uuid(&mut entity.random);
-        entity.adopt_kind_uuid();
         entity.set_uuid(if entity.uuid_assigned {
             entity.uuid
         } else {
@@ -2570,13 +2562,8 @@ impl EntityStore {
     /// `addFreshEntity` 的另一半：把 [`Self::prepare`] 过的实体放进表。
     ///
     /// The other half of `addFreshEntity`: put a prepared entity in the table.
-    pub fn add(&mut self, mut entity: Entity) -> EntityUid {
+    pub fn add(&mut self, entity: Entity) -> EntityUid {
         let uid = entity.id;
-        if !entity.uuid_reserved {
-            // 夹具在构造和加入之间直接写种类层身份的情况。
-            // A fixture may write the kind-level identity between construction and admission.
-            entity.adopt_kind_uuid();
-        }
         if !entity.removed && (entity.uuid_reserved || self.claim_uuid(entity.uuid, uid)) {
             self.queue_spawn(entity.split());
         }
@@ -2676,15 +2663,11 @@ impl EntityStore {
     pub fn seed_loaded_row(&mut self, mut row: EntityRow) -> EntityRow {
         row.state.random = JavaRandom::new(self.next_entity_seed());
         let drawn = super::mob::insecure_uuid(&mut row.state.random);
-        if row.state.uuid_assigned {
-            return row;
+        if !row.state.uuid_assigned {
+            row.public.uuid = drawn;
+            row.state.uuid_assigned = true;
         }
-        let mut entity = row.into_entity();
-        entity.adopt_kind_uuid();
-        if !entity.uuid_assigned {
-            entity.set_uuid(drawn);
-        }
-        entity.split()
+        row
     }
 
     fn insert_row(&mut self, row: EntityRow) {
@@ -2939,19 +2922,18 @@ impl EntityStore {
     }
 
     /// 放回 tick 过的行，占回原来的槽位并原地刷新保留下来的公开数据缓冲。
-    pub fn put(&mut self, entity: Entity) {
+    pub fn put(&mut self, mut entity: Entity) {
         let uid = entity.id;
         let (row, mob_public) = match self.taken.remove(&uid) {
-            Some(slot) => (slot.row, slot.mob_public),
+            Some(slot) => {
+                // 取出期间（对拍夹具的整行修改）换了身份时，登记表跟着换。
+                // A changed identity while taken (an oracle fixture's whole-row edit)
+                // moves the registry claim.
+                self.follow_uuid_change(slot.uuid, &mut entity);
+                (slot.row, slot.mob_public)
+            }
             None => (self.allocate_slot(), None),
         };
-        // 实体刻里不许改种类层的身份：存档、登记表和行为会各读各的。
-        // An entity tick must not rewrite the kind-level identity; saves, the registry and
-        // behaviour would read different values.
-        debug_assert!(
-            entity.kind_uuid().is_none_or(|uuid| uuid == entity.uuid),
-            "kind-level UUID changed during a tick"
-        );
         let split = entity.split_reusing(mob_public);
         if let Some(before) = self.taken_snapshots.remove(&uid) {
             let after = Self::watch_facts(&split.public);
@@ -4467,23 +4449,22 @@ mod tests {
         assert!(!a.has_mob_uuid(&[0; 16]));
     }
 
-    /// 夹具直接写种类层的 UUID 时，公共字段、存档读的那份和登记表都跟着走；
+    /// 夹具整行修改或取放之间改了公共 UUID 时，存档读的那份和登记表都跟着走；
     /// 改成已被占用的值时换回原值。
     ///
-    /// A fixture writing the kind-level UUID moves the shared field and the registry with
-    /// it; switching to a taken value restores the old identity.
+    /// A fixture changing the common UUID in a whole-row edit or between take and put
+    /// moves the registry claim with it; switching to a taken value restores the old
+    /// identity.
     #[test]
-    fn kind_level_uuid_writes_are_adopted_and_reindexed() {
+    fn uuid_edits_move_the_registry_claim() {
         let mut store = EntityStore::new();
         let mut cow = Entity::cow(Vec3::new(0.5, 64.0, 0.5));
-        cow.kind.mob_mut().unwrap().uuid = [3; 16];
+        cow.set_uuid([3; 16]);
         let first = store.spawn(cow);
         assert_eq!(store.public_at(first).unwrap().uuid, [3; 16]);
         assert_eq!(store.uid_by_uuid(&[3; 16]), Some(first));
 
-        store.with_mut(first, |entity| {
-            entity.kind.mob_mut().unwrap().uuid = [4; 16];
-        });
+        store.with_mut(first, |entity| entity.set_uuid([4; 16]));
         assert_eq!(store.public_at(first).unwrap().uuid, [4; 16]);
         assert_eq!(store.uid_by_uuid(&[3; 16]), None);
         assert!(!store.has_mob_uuid(&[3; 16]));
@@ -4495,9 +4476,24 @@ mod tests {
         store.with_mut(first, |entity| entity.set_uuid([5; 16]));
         assert_eq!(store.uid_by_uuid(&[5; 16]), Some(second));
         assert_eq!(store.uid_by_uuid(&[4; 16]), Some(first));
-        let kept = store.get(first).unwrap();
-        assert_eq!(kept.uuid, [4; 16]);
-        assert_eq!(kept.kind.mob().unwrap().uuid, [4; 16]);
+        assert_eq!(store.get(first).unwrap().uuid, [4; 16]);
+
+        // 取出改身份再放回：登记表跟着换；撞到已有登记时换回原值。
+        // Take, change the identity and put back: the claim follows, or the old
+        // identity returns when the new one is taken.
+        store.begin_tick();
+        let mut taken = store.take(first).unwrap();
+        taken.set_uuid([8; 16]);
+        store.put(taken);
+        assert_eq!(store.public_at(first).unwrap().uuid, [8; 16]);
+        assert_eq!(store.registered_uid(&[8; 16]), Some(first));
+        assert_eq!(store.registered_uid(&[4; 16]), None);
+        let mut taken = store.take(first).unwrap();
+        taken.set_uuid([5; 16]);
+        store.put(taken);
+        assert_eq!(store.public_at(first).unwrap().uuid, [8; 16]);
+        assert_eq!(store.registered_uid(&[5; 16]), Some(second));
+        store.end_tick();
 
         store.begin_tick();
         let mut pending = Entity::cow(Vec3::new(4.5, 64.0, 0.5));

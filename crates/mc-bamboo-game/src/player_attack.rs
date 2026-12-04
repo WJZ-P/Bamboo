@@ -434,10 +434,11 @@ struct MaceTarget {
 /// falls back to the root owner's team when a tamed mob has none, mirrored here.
 fn mob_team_index(
     region: &Region,
+    uuid: &[u8; 16],
     mob: &mc_bamboo_blocks::entity::mob::MobPublic,
     tame: bool,
 ) -> Option<u32> {
-    if let Some(team) = region.global.scoreboard.entity_team_index(&mob.uuid) {
+    if let Some(team) = region.global.scoreboard.entity_team_index(uuid) {
         return Some(team);
     }
     if !tame {
@@ -502,7 +503,7 @@ fn collect_mace_targets(
             // `attacker.isAlliedTo(candidate)`: same team, or a pet the attacker owns
             // (`TamableAnimal.considersEntityAsAlly` treats its owner as an ally).
             // 队伍继承 `TamableAnimal.getTeam()`：候选自己没队时，驯服动物用主人的队。
-            let candidate_team = mob_team_index(region, mob, tame);
+            let candidate_team = mob_team_index(region, &public.uuid, mob, tame);
             let allied = (attacker_team.is_some() && candidate_team == attacker_team)
                 || (tame && mob.owner == attacker_uuid);
             // `isOwnedBy(target)`：候选是主目标驯服的宠物。
@@ -755,10 +756,7 @@ fn mob_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> TargetInfo {
         mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.health,
         _ => 0.0,
     };
-    let uuid = match &public.kind {
-        mc_bamboo_blocks::entity::KindPublic::Mob(mob) => Some(mob.uuid),
-        _ => None,
-    };
+    let uuid = is_living.then_some(public.uuid);
     TargetInfo {
         position: public.position,
         entity_type: public.kind.entity_type(),
@@ -4231,8 +4229,8 @@ mod tests {
             panic!("expected a mob");
         };
         // 自己没队、驯服 → 回退到主人（Kitten）的 0 队。
-        assert_eq!(mob_team_index(&region, mob, true), Some(0));
+        assert_eq!(mob_team_index(&region, &public.uuid, mob, true), Some(0));
         // 没驯服（tame 假）→ 不回退。
-        assert_eq!(mob_team_index(&region, mob, false), None);
+        assert_eq!(mob_team_index(&region, &public.uuid, mob, false), None);
     }
 }

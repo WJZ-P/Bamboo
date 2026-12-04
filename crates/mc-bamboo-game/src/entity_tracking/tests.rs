@@ -1198,8 +1198,8 @@ fn owned_wolf_death_delivers_the_private_chat_frame() {
             sink
         });
         let mut wolf = Entity::by_mob_type(MobType::Wolf, Vec3::new(0.5, -60.0, 0.5));
+        wolf.set_uuid(17_u128.to_be_bytes());
         let mob = wolf.kind.mob_mut().unwrap();
-        mob.uuid = 17_u128.to_be_bytes();
         if owned {
             tame::tame(mob, 1001_u128.to_be_bytes());
         }

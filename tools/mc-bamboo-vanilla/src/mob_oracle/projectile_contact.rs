@@ -31,7 +31,7 @@ impl Report {
             entity.y_rot = -60.0;
             entity.with_mob(|_, mob| mob.x_rot = 30.0);
         });
-        let uuid = world.entity(shooter).unwrap().kind.mob().unwrap().uuid;
+        let uuid = world.entity(shooter).unwrap().uuid;
         let z = if case.name.ends_with("_miss") {
             2.5
         } else {

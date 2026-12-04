@@ -458,7 +458,7 @@ pub(super) fn perform_ranged_attack(
         ctx.blocks().difficulty(),
         weapon,
         me.id,
-        mob.uuid,
+        me.uuid,
     );
     ctx.emit(Command::ShootTrident(shot), me);
     if !mob.silent {

@@ -501,15 +501,15 @@ impl RaiderGoal {
             Self::LongDistancePatrol { cooldown_until, .. } => {
                 let on_cooldown = ctx.blocks().game_time() < *cooldown_until;
                 mob.raider.patrolling
-                    && goals::current_combat_target(mob, ctx).is_none()
+                    && goals::current_combat_target(me, mob, ctx).is_none()
                     && mob
                         .controlling_passenger(me.passengers.first().copied())
                         .is_none()
                     && mob.raider.patrol_target.is_some()
                     && !on_cooldown
             }
-            Self::HoldGround { .. } => hold_ground_can_use(mob, ctx),
-            Self::Crossbow(_) => super::crossbow::CrossbowAttack::can_use(mob, ctx),
+            Self::HoldGround { .. } => hold_ground_can_use(me, mob, ctx),
+            Self::Crossbow(_) => super::crossbow::CrossbowAttack::can_use(me, mob, ctx),
             Self::LookAtMob {
                 look_distance,
                 probability,
@@ -600,7 +600,7 @@ impl RaiderGoal {
                     return false;
                 };
                 !mob.navigation.is_done()
-                    && goals::current_combat_target(mob, ctx).is_none()
+                    && goals::current_combat_target(me, mob, ctx).is_none()
                     && !goals::closer_to_center_than(
                         pos,
                         me.position,
@@ -684,7 +684,7 @@ impl RaiderGoal {
         match self {
             Self::LongDistancePatrol { .. } => {}
             Self::HoldGround { .. } => {
-                if goals::current_combat_target(mob, ctx).is_some() {
+                if goals::current_combat_target(me, mob, ctx).is_some() {
                     shout(me, mob, ctx, true);
                     mob.aggressive = true;
                 }
@@ -832,7 +832,7 @@ fn celebrate_sound(kind: super::MobType) -> &'static str {
 /// `RaiderCelebration.canUse`：活着、没有目标、袭击判负（村民输）。
 fn celebration_can_use(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     mob.health > 0.0
-        && goals::current_combat_target(mob, ctx).is_none()
+        && goals::current_combat_target(me, mob, ctx).is_none()
         && mob
             .raider
             .raid_view(ctx.blocks(), me.position)
@@ -969,7 +969,7 @@ fn obtain_banner_can_use(
 
 /// `PathfindToRaidGoal.canUse`：没有目标、没有骑手控制、活跃袭击、不在村庄里。
 fn pathfind_can_use(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
-    goals::current_combat_target(mob, ctx).is_none()
+    goals::current_combat_target(me, mob, ctx).is_none()
         && mob
             .controlling_passenger(me.passengers.first().copied())
             .is_none()
@@ -1046,7 +1046,7 @@ fn add_visited(mob: &mut Mob, pos: BlockPos) {
 /// `hasSuitablePoi`：半径 48 内随机挑一个没去过的 `home` POI，按官方洗牌顺序。
 fn move_through_poi(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> Option<BlockPos> {
     let raid = mob.raider.raid_view(ctx.blocks(), me.position)?;
-    if !raid.active || raid.is_over || goals::current_combat_target(mob, ctx).is_some() {
+    if !raid.active || raid.is_over || goals::current_combat_target(me, mob, ctx).is_some() {
         return None;
     }
     let mask = super::villager::poi_name_mask("home");
@@ -1072,9 +1072,9 @@ fn move_through_poi(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> 
 ///
 /// `HoldGroundAttackGoal.canUse`: no raid, patrolling, a target, not yet aggressive, and
 /// not last hurt by a player.
-fn hold_ground_can_use(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+fn hold_ground_can_use(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     mob.raider.patrolling
-        && goals::current_combat_target(mob, ctx).is_some()
+        && goals::current_combat_target(me, mob, ctx).is_some()
         && !mob.aggressive
         && mob
             .last_hurt_by_mob
@@ -1086,7 +1086,7 @@ fn hold_ground_can_use(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
 /// `HoldGroundAttackGoal.tick`: outside the hostile radius stare at the target and grunt
 /// one tick in fifty; inside it turn aggressive.
 fn hold_ground_tick(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx, radius_sqr: f32) {
-    let Some(target) = goals::current_combat_target(mob, ctx) else {
+    let Some(target) = goals::current_combat_target(me, mob, ctx) else {
         return;
     };
     if me.position.distance_to_sqr(target.position) > f64::from(radius_sqr) {

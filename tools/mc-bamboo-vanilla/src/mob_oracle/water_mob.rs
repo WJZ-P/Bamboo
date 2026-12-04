@@ -161,8 +161,8 @@ impl WaterMobCase {
             entity.random = JavaRandom::new(SCENE_SEED);
             entity.y_rot = 0.0;
             entity.old_position = Vec3::new(x, y, z);
+            entity.set_uuid((2_u128 << 64 | 1).to_be_bytes());
             if let Some(mob) = entity.kind.mob_mut() {
-                mob.uuid = (2_u128 << 64 | 1).to_be_bytes();
                 mob.x_rot = 0.0;
                 mob.y_rot_o = 0.0;
                 mob.x_rot_o = 0.0;
@@ -521,8 +521,8 @@ impl Report {
                 entity.random = JavaRandom::new(SCENE_SEED);
                 entity.y_rot = 0.0;
                 entity.old_position = start;
+                entity.set_uuid((2_u128 << 64 | 1).to_be_bytes());
                 if let Some(mob) = entity.kind.mob_mut() {
-                    mob.uuid = (2_u128 << 64 | 1).to_be_bytes();
                     mob.x_rot = 0.0;
                     mob.y_rot_o = 0.0;
                     mob.x_rot_o = 0.0;

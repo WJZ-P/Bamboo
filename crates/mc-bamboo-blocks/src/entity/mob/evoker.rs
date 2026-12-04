@@ -196,7 +196,7 @@ impl EvokerGoal {
     pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         match self {
             Self::Casting => {
-                if let Some(target) = goals::combat_target(mob, ctx) {
+                if let Some(target) = goals::combat_target(me, mob, ctx) {
                     mob.look.set_look_at(
                         target.position.x,
                         target.eye_y(),
@@ -218,7 +218,7 @@ impl EvokerGoal {
             Self::SummonSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
                 if spell.attack_warmup_delay == 0 {
-                    perform_summon(me, mob, ctx);
+                    perform_summon(me, ctx);
                     living::play_sound(me, mob, "minecraft:entity.evoker.cast_spell", 1.0, 1.0);
                 }
             }
@@ -350,20 +350,20 @@ fn perform_attack(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             let angle = yaw + (i as f32) * std::f32::consts::PI * 0.4;
             let x = me.position.x + f64::from(mth::cos(f64::from(angle))) * 1.5;
             let z = me.position.z + f64::from(mth::sin(f64::from(angle))) * 1.5;
-            spawn_fangs(me, mob, ctx, x, min_y, max_y, z, angle, 0);
+            spawn_fangs(me, ctx, x, min_y, max_y, z, angle, 0);
         }
         for i in 0..8 {
             let angle = yaw + (i as f32) * std::f32::consts::PI * 2.0 / 8.0 + 1.256_637_1;
             let x = me.position.x + f64::from(mth::cos(f64::from(angle))) * 2.5;
             let z = me.position.z + f64::from(mth::sin(f64::from(angle))) * 2.5;
-            spawn_fangs(me, mob, ctx, x, min_y, max_y, z, angle, 3);
+            spawn_fangs(me, ctx, x, min_y, max_y, z, angle, 3);
         }
     } else {
         for i in 0..16 {
             let step = 1.25 * f64::from(i as f32 + 1.0);
             let x = me.position.x + f64::from(mth::cos(f64::from(yaw))) * step;
             let z = me.position.z + f64::from(mth::sin(f64::from(yaw))) * step;
-            spawn_fangs(me, mob, ctx, x, min_y, max_y, z, yaw, i);
+            spawn_fangs(me, ctx, x, min_y, max_y, z, yaw, i);
         }
     }
 }
@@ -372,7 +372,6 @@ fn perform_attack(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 #[allow(clippy::too_many_arguments, reason = "照官方 createSpellEntity 的参数")]
 fn spawn_fangs(
     me: &mut Entity,
-    mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
     x: f64,
     min_y: f64,
@@ -418,14 +417,14 @@ fn spawn_fangs(
             y_rot: yaw,
             delay,
             owner: me.id,
-            owner_uuid: mob.uuid,
+            owner_uuid: me.uuid,
         },
         me,
     );
 }
 
 /// `EvokerSummonSpellGoal.performSpellCasting`：三只恼鬼，位置和寿命的随机数照官方顺序。
-fn perform_summon(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+fn perform_summon(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let base = me.block_position();
     // 改坏确认 `evoker_summon_count`：只召唤两只，新生成的恼鬼数量必须报不一致。
     // Break check `evoker_summon_count`: summon two, the spawned vexes must diverge.
@@ -448,7 +447,7 @@ fn perform_summon(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         Command::SummonVex {
             summons,
             owner: me.id,
-            owner_uuid: mob.uuid,
+            owner_uuid: me.uuid,
         },
         me,
     );

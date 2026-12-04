@@ -80,7 +80,7 @@ impl Scene {
             region
                 .entities
                 .get(uid)
-                .and_then(|entity| entity.kind.mob().map(|mob| mob.uuid))
+                .and_then(|entity| entity.kind.mob().map(|_| entity.uuid))
                 .unwrap_or_default()
         };
         let (cow, far) = (uuid_of(near), uuid_of(far));

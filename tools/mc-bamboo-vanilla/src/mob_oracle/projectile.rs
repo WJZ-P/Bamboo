@@ -527,8 +527,8 @@ impl ProjectileCase {
                 world.prepare_entity(Entity::by_mob_type(shooter_kind, Vec3::new(0.5, 64.0, 0.5)));
             skeleton.random = JavaRandom::new(42);
             skeleton.y_rot = 0.0;
+            skeleton.set_uuid(1_u128.to_be_bytes());
             let mob = skeleton.kind.mob_mut().unwrap();
-            mob.uuid = 1_u128.to_be_bytes();
             mob.y_head_rot = 0.0;
             mob.y_body_rot = 0.0;
             if !mutate {

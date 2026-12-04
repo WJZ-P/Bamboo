@@ -355,7 +355,7 @@ pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
     let Some(owner) = spit.owner.and_then(|uid| world.level().entity_public(uid)) else {
         return;
     };
-    let KindPublic::Mob(owner_mob) = &owner.kind else {
+    let KindPublic::Mob(_) = &owner.kind else {
         return;
     };
     let source = DamageSource {
@@ -363,7 +363,7 @@ pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
         direct: Some(me.id),
         position: Some(me.position),
         projectile_motion: Some(me.delta),
-        attacker_uuid: Some(owner_mob.uuid),
+        attacker_uuid: Some(owner.uuid),
         attacker_may_build: true,
         scale_when_non_player: true,
         ..DamageSource::environment(DamageKind::Spit)

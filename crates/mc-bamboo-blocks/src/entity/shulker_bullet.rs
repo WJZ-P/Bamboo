@@ -692,7 +692,7 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             && let KindPublic::Mob(owner_mob) = &owner.kind
         {
             source.attacker = Some(owner.uid);
-            source.attacker_uuid = Some(owner_mob.uuid);
+            source.attacker_uuid = Some(owner.uuid);
             source.attacker_type = Some(owner_mob.mob_type.entity_type());
         }
         if let Some(shooter) = bullet.owner.and_then(|uid| world.level().player_view(uid)) {

@@ -724,11 +724,11 @@ fn conduit_drowned(level: &mut MachineLevel, x: f64, y: f64, z: f64) -> i32 {
     let id = level.entities.spawn(entity);
     // Java 夹具显式给 UUID，Rust 侧用同一个值，便于逐刻比较 `Target`。
     level.entities.with_mut(id, |entity: &mut Entity| {
+        entity.set_uuid([
+            0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55,
+            0x55, 0x55,
+        ]);
         if let Some(mob) = entity.kind.mob_mut() {
-            mob.uuid = [
-                0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55,
-                0x55, 0x55,
-            ];
             mob.health = 20.0;
         }
     });

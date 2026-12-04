@@ -124,7 +124,8 @@ impl Report {
         // 官方夹具把实体随机源设成 `ENTITY_RANDOM_SEED` 后只重放构造时的取数。
         bee.random = mc_bamboo_blocks::entity::JavaRandom::new(ENTITY_RANDOM_SEED_AI);
         bee.with_mob(|me, mob| {
-            mob.uuid = mc_bamboo_blocks::entity::mob::insecure_uuid(&mut me.random);
+            let uuid = mc_bamboo_blocks::entity::mob::insecure_uuid(&mut me.random);
+            me.set_uuid(uuid);
             let _ = me.random.next_float();
             let _ = me.random.next_int_bounded(40);
             mob.bee.remaining_cooldown_before_locating_new_flower = 0;

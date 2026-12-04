@@ -320,7 +320,7 @@ impl CreakingHeartEntity {
             );
             let mut entity = world.prepare_entity(Entity::by_mob_type(MobType::Creaking, position));
             entity.with_mob(|_, mob| mob_creaking::bind(mob, self.pos));
-            let uuid = entity.kind.mob().map(|mob| mob.uuid).unwrap_or_default();
+            let uuid = entity.uuid;
             let id = world.add_prepared_entity(entity);
             return Some((id, position, uuid));
         }
