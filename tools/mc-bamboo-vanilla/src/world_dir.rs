@@ -79,10 +79,20 @@ fn ask(java: &str, dir: &Path) -> Result<Report, String> {
         .map_err(|error| format!("bad world-dir JSON {line}: {error}"))
 }
 
+/// 自检用的临时目录，名字带进程号：同一棵树上同时跑两次 `world-dir`（比如两个端口上的探针）
+/// 时各用各的，不会一边刚建好另一边就删掉。
+///
+/// A scratch directory for the negative checks, named after the process: two `world-dir` runs
+/// in one tree at the same time (probes on two ports, say) each get their own, so one cannot
+/// delete what the other has just built.
+fn scratch_dir(name: &str) -> std::path::PathBuf {
+    crate::workspace_root().join(format!("target/vanilla/{name}-{}", std::process::id()))
+}
+
 /// 造一个只有坏 `level.dat` 的最小世界目录，用来做「故意弄坏一处」的自检。
 /// Build a minimal world dir with a broken `level.dat` for the negative check.
 fn make_broken_dir() -> Result<std::path::PathBuf, String> {
-    let dir = crate::workspace_root().join("target/vanilla/world-dir-broken");
+    let dir = scratch_dir("world-dir-broken");
     let _ = fs::remove_dir_all(&dir);
     for sub in [
         "dimensions/minecraft/overworld/region",
@@ -107,7 +117,7 @@ fn make_broken_dir() -> Result<std::path::PathBuf, String> {
 /// looks into the nether's folder (all three dimensions always exist,
 /// dimension design section 14).
 fn make_broken_nether_dir() -> Result<std::path::PathBuf, String> {
-    let dir = crate::workspace_root().join("target/vanilla/world-dir-broken-nether");
+    let dir = scratch_dir("world-dir-broken-nether");
     let _ = fs::remove_dir_all(&dir);
     for sub in [
         "dimensions/minecraft/overworld/region",
