@@ -356,10 +356,15 @@ pub(crate) fn update_derived_state(region: &mut Region) {
 /// the target's chunk. No hysteresis; the range is the viewer's, so it is
 /// asymmetric. Only pairs whose inputs may have changed are judged.
 pub(crate) fn sync_entities(region: &mut Region) {
+    use crate::profiler::SubPhase;
+    region.profiler.start_sub(SubPhase::PlayerPairing);
     pairing::update_pairings(region);
+    region.profiler.end_sub();
+    region.profiler.start_sub(SubPhase::PlayerSync);
     for player in region.players.values_mut() {
         send_changes(player, &mut region.links);
     }
+    region.profiler.end_sub();
 }
 
 /// 一名玩家这一 tick 的观察者变化。
