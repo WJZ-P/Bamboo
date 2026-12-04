@@ -1890,7 +1890,7 @@ impl Level for RegionLevel<'_> {
         crate::container_loot::unpack_entity_container_with(
             crate::container_loot::EntityContainerUnpack {
                 entities: &mut *self.entities,
-                chunks: &*self.chunks,
+                chunks: &self.chunks,
                 sequences: self.loot_sequences,
                 random: self.random,
                 global: self.loot_global,
