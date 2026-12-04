@@ -559,6 +559,10 @@ public final class MobOracle {
                 playWaterMob(official, out, name);
                 cases++;
             }
+            if (only == null || "goat_teleport_head".startsWith(only)) {
+                playGoatTeleportHead(official, out);
+                cases++;
+            }
             for (String name : List.of("dolphin_grace_swimming", "dolphin_grace_walking")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playDolphinGrace(official, out, name);
@@ -2680,6 +2684,17 @@ public final class MobOracle {
             ledge.fill(3, 64, -3, 8, 66, 3, Scenes.STONE);
             ledge.mob(14, 0.5, 64.0, 0.5, 0.0F, 29L, 0);
             scenes.add(ledge);
+            // 同一个石台，山羊正前方贴着一只潜影贝：`LongJumpUtil` 的 `noCollision` 把它当硬碰撞
+            // 实体，朝石台正面起跳的弧线都被挡住。
+            // The same ledge with a shulker right in front of the goat: `LongJumpUtil`'s
+            // `noCollision` treats it as a hard collider, blocking the arcs straight at the
+            // ledge.
+            Scene blocked = new Scene("goat_long_jump_shulker").ticks(400);
+            Scenes.ground(blocked, 15);
+            blocked.fill(3, 64, -3, 8, 66, 3, Scenes.STONE);
+            blocked.mob(14, 0.5, 64.0, 0.5, 0.0F, 29L, 0);
+            blocked.mob(131, 1.5, 64.0, 0.5, 0.0F, 31L, 0);
+            scenes.add(blocked);
             // 冲撞一头牛：找起跑点、蓄力、冲过去、伤害加击退。
             // Ramming a cow: pick a run-up spot, lower the head, charge, hurt and knock back.
             Scene cow = new Scene("goat_ram_cow").ticks(400);
@@ -14434,6 +14449,39 @@ public final class MobOracle {
                 + ",\"registered\":" + registeredGoals(mob.getGoalSelector())
                 + (dolphin ? "" : ",\"brain\":" + brainTable(mob))
                 + ",\"frames\":" + frames + "]}\n");
+        out.flush();
+    }
+
+    /**
+     * 传送山羊时 `Entity.teleportSetPosition` 先 `setYRot(yRot)` 再 `setYHeadRot(yRot)`，
+     * `Goat.setYHeadRot` 把头相对身体夹在 ±`getMaxHeadYRot()` 里。按一张身体 / 目标朝向表
+     * 逐行比夹出来的头部朝向（含跨 ±180 的回绕）。
+     *
+     * Teleporting a goat runs `setYRot(yRot)` then `setYHeadRot(yRot)` in
+     * `Entity.teleportSetPosition`, and `Goat.setYHeadRot` clamps the head to
+     * ±`getMaxHeadYRot()` around the body. Compare the clamped head yaw row by row over a
+     * table of body / target yaws, wrap-around across ±180 included.
+     */
+    private static void playGoatTeleportHead(Official official, Writer out) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        float[][] table = {
+            {0.0F, 0.0F}, {0.0F, 10.0F}, {0.0F, 90.0F}, {0.0F, -90.0F}, {0.0F, 180.0F},
+            {170.0F, -170.0F}, {-170.0F, 170.0F}, {45.0F, 50.0F}, {45.0F, 200.0F},
+            {359.0F, 1.0F}, {-30.0F, 300.0F}, {720.0F, 15.5F},
+        };
+        var rows = new StringBuilder("[");
+        for (int i = 0; i < table.length; i++) {
+            var goat = EntityTypes.GOAT.create(level, EntitySpawnReason.COMMAND);
+            goat.setYBodyRot(table[i][0]);
+            goat.setYRot(table[i][1]);
+            goat.setYHeadRot(table[i][1]);
+            if (i > 0) rows.append(',');
+            rows.append('[').append(Float.floatToRawIntBits(table[i][0])).append(',')
+                    .append(Float.floatToRawIntBits(table[i][1])).append(',')
+                    .append(Float.floatToRawIntBits(goat.getYHeadRot())).append(']');
+        }
+        out.write("{\"type\":\"goatHead\",\"rows\":" + rows + "]}\n");
         out.flush();
     }
 
@@ -27501,6 +27549,9 @@ public final class MobOracle {
                 case 2 -> new Husk(EntityTypes.HUSK, level);
                 case 1 -> new Zombie(EntityTypes.ZOMBIE, level);
                 case 16 -> new PolarBear(EntityTypes.POLAR_BEAR, level);
+                // 131 潜影贝：山羊长跳场景里挡在起跳弧线上的硬碰撞实体。
+                // 131 shulker: the hard-collision entity on the goat's long-jump arc.
+                case 131 -> EntityTypes.SHULKER.create(level, EntitySpawnReason.COMMAND);
                 case 50 -> new net.minecraft.world.entity.monster.cubemob.Slime(EntityTypes.SLIME, level);
                 // 90 岩浆怪：和史莱姆同一套大小列和分裂记录。
                 // 90 magma cube: the same size column and split record as slimes.

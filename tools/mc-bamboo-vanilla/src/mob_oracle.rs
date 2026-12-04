@@ -280,6 +280,13 @@ enum Line {
     Phantom(Box<phantom::PhantomCase>),
     WaterMob(Box<water_mob::WaterMobCase>),
     DolphinGrace(Box<water_mob::DolphinGraceCase>),
+    /// 传送山羊时头部朝向相对身体的夹角：身体、目标朝向、官方夹出来的头部朝向（原始位）。
+    ///
+    /// The goat's head yaw clamp on teleport: body, target yaw and vanilla's clamped head
+    /// yaw (raw bits).
+    GoatHead {
+        rows: Vec<[i32; 3]>,
+    },
     Nautilus(Box<nautilus::NautilusCase>),
     AxolotlBreed(water_mob::AxolotlBreedCase),
     WindCharge(Box<wind_charge::WindChargeCase>),
@@ -2812,6 +2819,20 @@ impl Report {
                 }
                 Line::WaterMob(case) => self.replay_water_mob(&case),
                 Line::DolphinGrace(case) => self.replay_dolphin_grace(&case),
+                Line::GoatHead { rows } => {
+                    self.cases += 1;
+                    for [body, yaw, head] in rows {
+                        self.steps += 1;
+                        let (body, yaw) = (f32::from_bits(body as u32), f32::from_bits(yaw as u32));
+                        let ours = mc_bamboo_blocks::entity::mob::goat::clamped_head_rot(body, yaw);
+                        if ours.to_bits() as i32 != head {
+                            self.mismatch(format!(
+                                "goat_teleport_head body {body} yaw {yaw}: official {}, bamboo {ours}",
+                                f32::from_bits(head as u32)
+                            ));
+                        }
+                    }
+                }
                 Line::Nautilus(case) => self.replay_nautilus(&case),
                 Line::AxolotlBreed(case) => self.replay_axolotl_breed(&case),
                 Line::WindCharge(case) => self.replay_wind_charge(&case),
@@ -3563,6 +3584,9 @@ impl Report {
                     // 130 炽足兽（下界生物各占一段编号，避开 90 段）。
                     // 130 strider (each nether batch has its own range, clear of the 90s).
                     130 => mc_bamboo_blocks::entity::mob::MobType::Strider,
+                    // 131 潜影贝：山羊长跳场景里的硬碰撞实体。
+                    // 131 shulker: the hard collider in the goat long-jump scene.
+                    131 => mc_bamboo_blocks::entity::mob::MobType::Shulker,
                     _ => mc_bamboo_blocks::entity::mob::MobType::Cow,
                 };
                 // 幼年标志和破门是僵尸一系专属的起始状态。
