@@ -362,6 +362,33 @@ pub(crate) fn processor_lists() -> Result<&'static ProcessorLists, String> {
         .map_err(Clone::clone)
 }
 
+/// 每块地形刚到 CARVERS 时的高度图（地物视图的起点），按地形快照共享。
+static PRIMED_HEIGHTS: crate::worldgen_side_cache::TerrainSideCache<Heightmaps> =
+    crate::worldgen_side_cache::TerrainSideCache::new(256);
+
+/// 这块地形 prime 出来的六张高度图。一块地形会出现在周围 9 个中心的地物视图里，每个
+/// 视图都从同一份方块自顶向下扫一遍；这里扫一次留着（一份 6 KB），各视图拷走自己那份
+/// 再随地物的写去改。对拍的改坏开关（`perf` 特性的 `heightmap_break`）打开时不走缓存。
+///
+/// The six heightmaps primed from this terrain. A terrain appears in the feature
+/// views of nine centers and each view scans the same blocks top-down; scan once
+/// and keep it (6 KB each), and let every view copy its own to update as features
+/// write. The oracle's break switch (`heightmap_break` under `perf`) bypasses the
+/// cache.
+fn primed_heights(
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+    terrain: &Arc<GeneratedChunk>,
+) -> Result<Arc<Heightmaps>, String> {
+    let level = config.level_height();
+    let prime = || prime_heightmaps(&terrain.blocks, level.min_y(), level.height());
+    if mc_bamboo_worldgen::perf::heightmap_break().is_some() {
+        return Ok(Arc::new(prime()));
+    }
+    PRIMED_HEIGHTS.get_or_compute(config, x, z, terrain, || Ok(prime()))
+}
+
 /// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。
 ///
 /// [`run_features`] with a feature allow list; the game always passes `None`,
@@ -393,9 +420,11 @@ fn run_features_filtered(
         view.each_ref().map(|chunk| chunk.post_processing.clone());
     drop(clone_scope);
     let heights_scope = mc_bamboo_core::scope_profile::scope("features.prime_heightmaps");
-    let heights: [Heightmaps; 9] = blocks
-        .each_ref()
-        .map(|chunk| prime_heightmaps(chunk, level.min_y(), level.height()));
+    let mut heights = [Heightmaps::new(level.min_y()); 9];
+    for (index, chunk) in view.iter().enumerate() {
+        let (x, z) = (cx + index as i32 % 3 - 1, cz + index as i32 / 3 - 1);
+        heights[index] = *primed_heights(config, x, z, chunk)?;
+    }
     drop(heights_scope);
     let input = FeatureChunks {
         center_x: cx,
@@ -940,6 +969,14 @@ pub fn clear_feature_cache() {
         }
     }
     crate::worldgen_light::clear_light_base_cache();
+    clear_primed_heights();
+}
+
+/// 清掉按地形快照留着的高度图（冷启动计时、空闲释放）。
+///
+/// Drop the heightmaps kept per terrain snapshot (cold-start timing, idle release).
+pub(crate) fn clear_primed_heights() {
+    PRIMED_HEIGHTS.clear();
 }
 
 /// 以 `(cx, cz)` 为中心造 3×3 的 CARVERS 视图（纯函数，带全进程共享缓存）。
