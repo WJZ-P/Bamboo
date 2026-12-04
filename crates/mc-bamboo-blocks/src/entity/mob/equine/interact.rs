@@ -67,7 +67,7 @@ pub(in crate::entity::mob) fn interact(
     // `Mob.interact` 先走 `Entity.interact` 的剪刀卸装，再走 `mobInteract`。
     // `Mob.interact` runs `Entity.interact` equipment shearing before `mobInteract`.
     if req.held.item == items::SHEARS
-        && !mob.is_vehicle()
+        && me.passengers.is_empty()
         && !req.sneaking
         && let Some(outcome) = attempt_to_shear_equipment(me, mob, req)
     {
@@ -144,7 +144,7 @@ fn mob_interact(
     // `isHolding(GOLDEN_DANDELION)` 看两只手；请求里只有这一只手的物品。
     // `isHolding` checks both hands; the request only carries this hand's stack.
     let baby_dandelion = mob.is_baby() && req.held.item == items::GOLDEN_DANDELION;
-    if !mob.is_vehicle() && !open_inventory && !baby_dandelion && !req.held.is_empty() {
+    if me.passengers.is_empty() && !open_inventory && !baby_dandelion && !req.held.is_empty() {
         if is_food(mob.mob_type, &req.held) {
             return fed_food(me, mob, req);
         }
@@ -172,7 +172,7 @@ fn abstract_horse_interact(
     req: &MobInteractRequest,
     level_next_float: &mut dyn FnMut() -> f32,
 ) -> MobInteraction {
-    if mob.is_vehicle() {
+    if !me.passengers.is_empty() {
         return crate::entity::mob::interact::animal_interact(me, mob, req, level_next_float);
     }
     if mob.is_baby() {
@@ -182,7 +182,7 @@ fn abstract_horse_interact(
         // `openCustomInventoryScreen`：驯服了就开坐骑物品栏，由调用方去开菜单。
         // `openCustomInventoryScreen`: tamed mounts open their inventory; the caller opens the menu.
         return MobInteraction {
-            open_inventory: super::inventory::can_open(mob),
+            open_inventory: super::inventory::can_open(mob, me.passengers.is_empty()),
             ..success(false, req)
         };
     }
@@ -578,7 +578,7 @@ mod tests {
             .with_mob(|me, mob| {
                 let state = mob.equine.as_mut().expect("horse state");
                 state.tame = true;
-                mob.passengers.push(7);
+                me.passengers.push(7);
 
                 let sneak = interact(me, mob, &req(ItemStack::empty(), true), &mut || 0.0);
                 assert_eq!(sneak.result, InteractionResult::Pass);
@@ -706,7 +706,7 @@ mod tests {
                 // 被骑着时不能剪。
                 // A ridden horse cannot be sheared.
                 mob.equipment.set(EquipmentSlot::Saddle, saddle.clone());
-                mob.passengers.push(7);
+                me.passengers.push(7);
                 let ridden = interact(me, mob, &req(shears.clone(), false), &mut || 0.0);
                 assert_eq!(ridden.result, InteractionResult::Pass);
                 assert_eq!(mob.equipment.get(EquipmentSlot::Saddle), &saddle);

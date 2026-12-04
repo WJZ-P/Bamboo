@@ -331,8 +331,8 @@ pub(super) fn offspring_kind(a: MobType, b: MobType) -> Option<MobType> {
 /// `AbstractHorse.canParent`: `!isVehicle() && !isPassenger() && isTamed() && !isBaby()
 /// && full health && isInLove()`. Bamboo mobs never ride other mobs, so
 /// `isPassenger()` is always false.
-pub(super) fn can_parent(mob: &Mob) -> bool {
-    !mob.is_vehicle()
+pub(super) fn can_parent(mob: &Mob, empty: bool) -> bool {
+    empty
         && mob.equine.as_ref().is_some_and(|state| state.tame)
         && !mob.is_baby()
         && mob.health >= mob.attributes.value(attribute::MAX_HEALTH) as f32

@@ -23,7 +23,7 @@ use crate::{
 };
 
 use crate::command::CommandWorld;
-use mc_bamboo_data::registries::chat_type;
+use mc_bamboo_data::world_registries::{ChatKey, chat_type_id};
 
 const FLYING_SPEED: f32 = 0.05;
 const WALKING_SPEED: f32 = 0.1;
@@ -74,7 +74,7 @@ pub(crate) fn say(
         id,
         "message",
         &rendered,
-        chat_type::SAY_COMMAND,
+        chat_type_id(ChatKey::SayCommand),
         None,
     );
     Ok(())
@@ -94,7 +94,7 @@ pub(crate) fn me(
         id,
         "action",
         &rendered,
-        chat_type::EMOTE_COMMAND,
+        chat_type_id(ChatKey::EmoteCommand),
         None,
     );
     Ok(())
@@ -129,7 +129,7 @@ pub(crate) fn msg(
             &DirectChat {
                 rendered: &rendered,
                 unsigned: unsigned.as_ref(),
-                chat_type: chat_type::MSG_COMMAND_OUTGOING,
+                chat_type: chat_type_id(ChatKey::MsgCommandOutgoing),
                 name: &sender,
                 target: Some(&target_name),
             },
@@ -141,7 +141,7 @@ pub(crate) fn msg(
             &DirectChat {
                 rendered: &rendered,
                 unsigned: unsigned.as_ref(),
-                chat_type: chat_type::MSG_COMMAND_INCOMING,
+                chat_type: chat_type_id(ChatKey::MsgCommandIncoming),
                 name: &sender,
                 target: None,
             },
@@ -218,9 +218,9 @@ pub(crate) fn teammsg(
         });
         for &recipient in &recipients {
             let chat_type = if entity == select::Target::Player(recipient) {
-                chat_type::TEAM_MSG_COMMAND_OUTGOING
+                chat_type_id(ChatKey::TeamMsgCommandOutgoing)
             } else {
-                chat_type::TEAM_MSG_COMMAND_INCOMING
+                chat_type_id(ChatKey::TeamMsgCommandIncoming)
             };
             deliver_one(
                 region,

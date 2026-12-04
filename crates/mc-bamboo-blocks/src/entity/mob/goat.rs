@@ -40,7 +40,7 @@ use crate::{
     InteractionResult,
     entity::{
         Entity, EntityUid, JavaRandom, KindPublic,
-        ctx::{BlockView, Command},
+        ctx::{BlockView, Command, EntityCtx},
     },
 };
 
@@ -75,7 +75,7 @@ pub(super) fn pose_dimensions(baby: bool, long_jumping: bool) -> (f32, f32, f32)
 /// `Goat.setYHeadRot`: the head may turn at most 15 degrees from the body, stored as the
 /// body yaw plus the clamped difference. `Entity.load` calls it before setting the body
 /// yaw, so it clamps against the old body yaw.
-pub(super) fn clamped_head_rot(y_body_rot: f32, y_head_rot: f32) -> f32 {
+pub fn clamped_head_rot(y_body_rot: f32, y_head_rot: f32) -> f32 {
     let delta = mth::degrees_difference(y_body_rot, y_head_rot);
     y_body_rot + mth::clamp_f32(delta, -15.0, 15.0)
 }
@@ -969,7 +969,7 @@ fn clear_transition(cx: &Cx, (width, height): (f32, f32), from: Vec3, to: Vec3) 
         } else {
             point.add(unit.scale(smallest * f64::from(0.9_f32)))
         };
-        if !no_collision(cx, box_at(point, width, height)) {
+        if !no_collision(cx.me, cx.mob, cx.ctx, box_at(point, width, height)) {
             return false;
         }
     }
@@ -991,18 +991,22 @@ fn box_at(position: Vec3, width: f32, height: f32) -> Aabb {
     )
 }
 
-/// `level.noCollision(body, box)`：没有方块碰撞箱，也不越出世界边界。
-/// （硬碰撞实体——船、潜影贝——Bamboo 还没有。）
-///
-/// `level.noCollision(body, box)`: no block collision and no world-border collision.
-/// (Hard-colliding entities such as boats and shulkers do not exist in Bamboo yet.)
-fn no_collision(cx: &Cx, area: Aabb) -> bool {
-    let view = cx.ctx.blocks();
-    view.block_collisions(area, cx.me.mob_collision_context(cx.mob))
+/// 方块、硬碰撞实体和边界都允许这段长跳。
+/// Blocks, hard-colliding entities and the border must all allow this jump segment.
+fn no_collision(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, area: Aabb) -> bool {
+    let view = ctx.blocks();
+    if !view
+        .block_collisions(area, me.mob_collision_context(mob))
         .is_empty()
+    {
+        return false;
+    }
+    let mut clear = true;
+    super::shulker::hard_colliders_in(ctx, me.id, area.inflated(1.0e-7), &mut |_| clear = false);
+    clear
         && view
             .world_border()
-            .no_border_collision(cx.me.position.x, cx.me.position.z, area)
+            .no_border_collision(me.position.x, me.position.z, area)
 }
 
 // ---- PrepareRamNearestTarget / RamTarget ----
@@ -1624,6 +1628,33 @@ pub(super) fn voice(mob: &Mob, voice: Voice) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_jump_checks_hard_entities_along_the_arc() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        use mc_bamboo_data::registries::entity_type;
+
+        let point = Vec3::new(4.5, 65.0, 0.5);
+        let obstacles = [
+            (Entity::boat(entity_type::OAK_BOAT, point), false),
+            (Entity::by_mob_type(MobType::Shulker, point), false),
+            (Entity::cow(point), true),
+        ];
+        for (obstacle, clear) in obstacles {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = world.spawn_entity(obstacle);
+            let mut goat = Entity::by_mob_type(MobType::Goat, Vec3::new(0.5, 64.0, 0.5));
+            goat.id = uid + 1;
+            let ctx = PreciseCtx::new(&mut world, goat.id);
+            goat.with_mob(|me, mob| {
+                let (w, h, _) = pose_dimensions(false, true);
+                assert!(no_collision(me, mob, &ctx, box_at(me.position, w, h)));
+                assert_eq!(no_collision(me, mob, &ctx, box_at(point, w, h)), clear);
+            });
+        }
+    }
 
     /// 普通山羊角从 `regular_goat_horns` 里取，带 `instrument` 组件；同一个 UUID 总取同一个。
     ///

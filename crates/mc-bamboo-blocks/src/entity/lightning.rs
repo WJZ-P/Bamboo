@@ -290,7 +290,7 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
                 hits.push(public.clone());
             }
         });
-    let bolt_uuid = crate::archive::entity::entity_uuid(facts.bolt_id).to_be_bytes();
+    let bolt_uuid = me.uuid;
     for public in &hits {
         facts.hit.insert(public.uid);
         thunder_hit(world, public, bolt_uuid);

@@ -2,7 +2,7 @@
 //! `Entity.saveWithoutId` / `addAdditionalSaveData` / `readAdditionalSaveData`。
 //!
 //! 官方不存实体随机源、tick 计数、上一刻位置和碰撞标志；Bamboo 的这些字段读回时按
-//! 构造器的默认值重建。`UUID` 由实体 ID 确定性派生，和网络层用同一个推导。
+//! 构造器的默认值重建。`UUID` 从公共实体行写出。
 //! 不认识的实体 `id` 整条原样保留（第二段区块盒子里做）。
 
 use mc_bamboo_core::{BlockPos, Direction, Vec3};
@@ -27,20 +27,7 @@ use crate::{
     },
 };
 
-/// 官方实体的 UUID 是随机的；Bamboo 由实体 ID 推出来，网络层和存档共用这一份。
-pub const ENTITY_UUID_PREFIX: u64 = 0x0000_BAAB_0000_0000;
-
-/// 和网络层的 `AddEntity.uuid` 完全一致的 128 位 UUID。
-/// 高位 64 位是 `0x0000_BAAB_0000_0000`，低位 64 位是实体 ID。
-pub fn entity_uuid(id: i32) -> u128 {
-    (u128::from(ENTITY_UUID_PREFIX) << 64) | u128::from(id as u32 as u64)
-}
-
-/// 一行公开数据里的实体 UUID：`read_mob` 把存档的 `UUID` 读进 `MobPublic.uuid`，
-/// 读回玩家档的 `RootVehicle/Attach` 时按它找到要重新骑上的那只载具。
-///
-/// The UUID in a row's public data: `read_mob` loads the saved `UUID` into
-/// `MobPublic.uuid`, which `RootVehicle/Attach` matches on rejoin.
+/// 存档和重连使用的持久 UUID。 / Persistent identity used for saving and rejoining.
 pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
     public_uuid(&row.public)
 }
@@ -49,50 +36,7 @@ pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
 ///
 /// The UUID used by entity saves and score holders.
 pub fn public_uuid(public: &crate::entity::EntityPublic) -> [u8; 16] {
-    persistent_uuid(&public.kind).unwrap_or_else(|| entity_uuid(public.uid).to_be_bytes())
-}
-
-/// 公开视图中的持久 UUID。
-/// UUID retained by this entity model.
-pub fn persistent_uuid(kind: &crate::entity::KindPublic) -> Option<[u8; 16]> {
-    use crate::entity::KindPublic::*;
-    Some(match kind {
-        Boat(e) => return e.saved_uuid,
-        Mob(e) => e.uuid,
-        Arrow(e) => e.uuid,
-        LlamaSpit(e) => e.uuid,
-        ShulkerBullet(e) => e.uuid,
-        Egg(e) => e.uuid,
-        SplashPotion(e) => e.uuid,
-        AreaEffectCloud(e) => e.uuid,
-        SmallFireball(e) => e.uuid,
-        LargeFireball(e) => e.uuid,
-        WitherSkull(e) => e.uuid,
-        DragonFireball(e) => e.uuid,
-        EndCrystal(e) => e.uuid,
-        FireworkRocket(e) => e.uuid,
-        Painting(e) => e.uuid,
-        ItemFrame(e) => e.uuid,
-        EyeOfEnder(e) => e.uuid,
-        FishingHook(e) => e.uuid,
-        Decor(e) => e.base.uuid,
-        Cushion(e) => e.base.uuid,
-        _ => return None,
-    })
-}
-
-/// `UUIDUtil.CODEC` = `int[4]`（高位 32 位、低位 32 位、……）。
-pub fn entity_uuid_tag(id: i32) -> Tag {
-    let uuid = entity_uuid(id);
-    // UUIDUtil.leASTMostToIntArray(most, least) 的实参是 (most >> 32, most, least >> 32, least)。
-    let most = (uuid >> 64) as u64;
-    let least = uuid as u64;
-    Tag::IntArray(vec![
-        (most >> 32) as i32,
-        most as i32,
-        (least >> 32) as i32,
-        least as i32,
-    ])
+    public.uuid
 }
 
 /// 官方 `Entity.saveWithoutId` 写出的共通键。`EntityStore` 里的 uid 当作网络实体 ID。
@@ -268,6 +212,13 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 "block_state",
                 tag::encode_block_state(BlockState(blocks::TNT)),
             );
+            if let crate::entity::KindState::Tnt {
+                owner_uuid: Some(uuid),
+                ..
+            } = &state.kind
+            {
+                put(&mut out, "owner", uuid_tag(uuid));
+            }
         }
         crate::entity::KindPublic::Mob(_)
         | crate::entity::KindPublic::LightningBolt(_)
@@ -601,38 +552,6 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     Ok(Tag::Compound(out))
 }
 
-/// 一个实体的乘客名单（官方 `Entity.getPassengers()`）：生物、船和矿车各有一份，别的
-/// 实体没有乘客。名单里小于 [`crate::entity::FIRST_ENTITY_ID`] 的是玩家。
-///
-/// 存档决定「谁嵌在谁的 `Passengers` 里」「谁因此不单独成行」都必须用这一份，两边
-/// 看的名单不一样时同一个乘客会被写两次。
-///
-/// An entity's passenger list (vanilla `Entity.getPassengers()`): mobs, boats and
-/// minecarts have one, nothing else carries passengers. Ids below
-/// [`crate::entity::FIRST_ENTITY_ID`] are players.
-///
-/// Saving must use this one list both to nest passengers under `Passengers` and to
-/// skip them as rows of their own; two different views write a passenger twice.
-pub fn passenger_uids(kind: &crate::entity::KindPublic) -> &[EntityUid] {
-    match kind {
-        crate::entity::KindPublic::Mob(mob) => &mob.passengers,
-        crate::entity::KindPublic::Boat(boat) => &boat.passengers,
-        crate::entity::KindPublic::Minecart(cart) => &cart.passengers,
-        crate::entity::KindPublic::Cushion(cushion) => &cushion.passengers,
-        _ => &[],
-    }
-}
-
-pub(crate) fn passenger_uids_mut(kind: &mut EntityKind) -> Option<&mut Vec<EntityUid>> {
-    match kind {
-        EntityKind::Mob(m) => Some(&mut m.passengers),
-        EntityKind::Boat(b) => Some(&mut b.passengers),
-        EntityKind::Minecart(c) => Some(&mut c.passengers),
-        EntityKind::Cushion(c) => Some(&mut c.passengers),
-        _ => None,
-    }
-}
-
 /// `Passengers` 嵌套的最大深度。官方读档也递归，但盘上的坏数据不能把栈打穿。
 ///
 /// Maximum nesting depth of `Passengers`. Vanilla recurses too, but corrupt
@@ -663,7 +582,7 @@ fn write_tree(
     depth: usize,
 ) -> Result<Tag> {
     let mut tag = write_entity(row)?;
-    let passengers = passenger_uids(&row.public.kind);
+    let passengers = &row.public.passengers[..];
     if passengers.is_empty() {
         return Ok(tag);
     }
@@ -743,44 +662,20 @@ fn read_tree(tag: &Tag, next: &mut EntityUid, depth: usize) -> Result<Option<Vec
             let Some(mut sub) = read_tree(child_tag, next, depth + 1)? else {
                 continue;
             };
+            if !crate::entity::riding::accepts_passengers(entity.kind.entity_type()) {
+                continue;
+            }
             let child_id = sub[0].public.uid;
             // `loadPassengersRecursive` 是 `startRiding(vehicle, true, false)`：
             // 两边的关系直接建立，不看冷却和乘客数。
             sub[0].public.vehicle = Some(uid);
             sub[0].state.boarding_cooldown = 0;
-            if let Some(passengers) = passenger_uids_mut(&mut entity.kind) {
-                crate::entity::riding::add_passenger(passengers, child_id, false);
-            }
+            crate::entity::riding::add_passenger(&mut entity.passengers, child_id, false);
             out.extend(sub);
         }
     }
     out.insert(0, entity.split());
     Ok(Some(out))
-}
-
-pub(crate) fn persistent_uuid_mut(kind: &mut EntityKind) -> Option<&mut [u8; 16]> {
-    Some(match kind {
-        EntityKind::Boat(boat) => return boat.saved_uuid.as_mut(),
-        EntityKind::Mob(e) => &mut e.uuid,
-        EntityKind::Arrow(e) => &mut e.uuid,
-        EntityKind::LlamaSpit(e) => &mut e.uuid,
-        EntityKind::ShulkerBullet(e) => &mut e.uuid,
-        EntityKind::Egg(e) => &mut e.uuid,
-        EntityKind::SplashPotion(e) => &mut e.uuid,
-        EntityKind::AreaEffectCloud(e) => &mut e.uuid,
-        EntityKind::SmallFireball(e) => &mut e.uuid,
-        EntityKind::LargeFireball(e) => &mut e.core.uuid,
-        EntityKind::WitherSkull(e) => &mut e.uuid,
-        EntityKind::DragonFireball(e) => &mut e.uuid,
-        EntityKind::EndCrystal(e) => &mut e.uuid,
-        EntityKind::FireworkRocket(e) => &mut e.uuid,
-        EntityKind::Painting(e) => &mut e.uuid,
-        EntityKind::ItemFrame(e) => &mut e.uuid,
-        EntityKind::EyeOfEnder(e) => &mut e.uuid,
-        EntityKind::Decor(e) => &mut std::sync::Arc::make_mut(e).base.uuid,
-        EntityKind::Cushion(e) => &mut e.base.uuid,
-        _ => return None,
-    })
 }
 
 /// 命令在构造器之后回读数据，再用命令坐标定位。
@@ -831,20 +726,6 @@ pub(crate) fn prepare_nonmob(
         _ => {}
     }
     entity.old_position = entity.position;
-    match &mut entity.kind {
-        EntityKind::Boat(boat) => {
-            boat.saved_uuid = Some(crate::entity::mob::insecure_uuid(&mut entity.random))
-        }
-        EntityKind::WitherSkull(skull) => {
-            skull.uuid = crate::entity::mob::insecure_uuid(&mut entity.random)
-        }
-        _ => {}
-    }
-    if let Some(saved) = arrow::uuid_from(tag, "UUID")
-        && let Some(uuid) = persistent_uuid_mut(&mut entity.kind)
-    {
-        *uuid = saved;
-    }
     Ok(Some(entity))
 }
 
@@ -879,7 +760,7 @@ pub fn saved_position(tag: &Tag) -> Option<Vec3> {
 ///
 /// 不认识的 `id` 返回 [`Ok(None)`]，由调用方整条原样保留。`uid` 只是占位：放进岛的
 /// 实体表时重新取号，随机源也在那时从岛的种子源取种子
-/// （[`crate::entity::ChunkEntities::from_parts`]）。官方文件里的 `UUID` 不保留。
+/// （[`crate::entity::ChunkEntities::from_parts`]）。持久 UUID 沿实体行保留。
 pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
     let id = match tag::string_or(tag, "id") {
         Some(value) => value,
@@ -901,6 +782,10 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         kinds::by_name(id).filter(|&kind| crate::entity::boat::is_boat_entity_type(kind));
     let mut entity = Entity {
         id: uid,
+        uuid: [0; 16],
+        passengers: Default::default(),
+        uuid_assigned: false,
+        uuid_reserved: false,
         // `split` 不读尺寸，拼回来时按 `kind` 重算。
         dimensions: (0.0, 0.0),
         box_override: None,
@@ -1045,6 +930,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
             "minecraft:tnt" => EntityKind::Tnt(PrimedTnt {
                 fuse: i32::from(tag::short_or(tag, "fuse", 80)),
                 owner: None,
+                owner_uuid: arrow::uuid_from(tag, "owner"),
             }),
             "minecraft:item" => {
                 let stack = match tag::field(tag, "Item") {
@@ -1172,7 +1058,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 // 官方 `ItemFrame.readAdditionalSaveData` 缺省 `Direction.DOWN`（3D 值 0）。
                 let facing = Direction::from_id(i32::from(tag::byte_or(tag, "Facing", 0)));
                 let mut frame = crate::entity::hanging::ItemFrame::new(block_pos, facing, glowing);
-                frame.uuid = arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]);
                 frame.custom_name = tag::field(tag, "CustomName").cloned();
                 let mut item = match tag::field(tag, "Item") {
                     Some(value) => {
@@ -1297,6 +1182,9 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         }
         _ => {}
     }
+    if let Some(uuid) = arrow::uuid_from(tag, "UUID") {
+        entity.set_uuid(uuid);
+    }
     Ok(Some(entity.split()))
 }
 
@@ -1406,7 +1294,8 @@ fn vec3_value(tag: &Tag, key: &str, default: [f64; 3]) -> [f64; 3] {
     tag::vec3(tag, key, default)
 }
 
-fn uuid_tag(bytes: &[u8; 16]) -> Tag {
+/// 四个大端有符号字对应一个实体 UUID。 / Encode a UUID as four big-endian signed words.
+pub fn uuid_tag(bytes: &[u8; 16]) -> Tag {
     let mut words = [0i32; 4];
     for (index, word) in words.iter_mut().enumerate() {
         let mut value = 0u32;

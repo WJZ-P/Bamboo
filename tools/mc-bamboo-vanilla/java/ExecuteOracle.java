@@ -336,6 +336,8 @@ public final class ExecuteOracle {
         // positioned over / summon
         "execute positioned over world_surface run setblock 4 -60 6 stone",
         "execute positioned over motion_blocking run setblock 4 -60 6 stone",
+        "summon falling_block 4 -60 6 {Passengers:[{id:\"minecraft:tnt\",Passengers:[{id:\"minecraft:item\",Item:{id:\"minecraft:stone\",count:1},Passengers:[{id:\"minecraft:cow\"}]}]}]} ;; execute as @e[type=cow] on vehicle on vehicle on vehicle if entity @s[type=falling_block] run setblock 4 -60 6 stone",
+        "summon minecart 4 -60 6 {UUID:[I;324508639,0,0,1]} ;; execute as 13579bdf-0000-0000-0000-000000000001 if entity @s[type=minecart] run setblock 4 -60 6 stone",
         "execute summon minecraft:oak_boat if entity @s[type=oak_boat] run setblock 4 -60 6 stone",
         "execute summon minecraft:chest_minecart at @s run setblock 4 -60 6 stone",
         "execute summon minecraft:wither_skull if entity @s[type=wither_skull] run setblock 4 -60 6 stone",

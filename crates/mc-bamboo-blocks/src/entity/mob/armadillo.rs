@@ -430,7 +430,7 @@ fn can_stay_rolled_up(me: &Entity, mob: &Mob, panicking: bool) -> bool {
         && !living::is_in_liquid(me, mob)
         && !super::leash::is_leashed(mob)
         && me.vehicle.is_none()
-        && mob.passengers.is_empty()
+        && me.passengers.is_empty()
 }
 
 /// `rollUp`：停在原地、清掉求爱、`makeSound(ROLL)`、换成 `ROLLING`。

@@ -230,6 +230,7 @@ pub mod worldgen_structures;
 pub use bench::{BenchContainer, BenchHooks, BenchWorld};
 pub use command::test_commands;
 pub use datapack::network::NetworkTags;
+pub use datapack::world_registries::NetworkRegistries;
 pub use director_host::MailBudget;
 pub use inbound::{
     InFlight, Inbound, InboundReceiver, InboundSender, JoinRequest, PlayerId, PlayerInbox,
@@ -2291,16 +2292,9 @@ pub fn replay_player_life(
     // 攻击者牛：只作伤害来源的实体。Java 假世界里玩家占 FIRST_ID，攻击者牛是
     // FIRST_ID+1，正好是上面实体号的起点。
     let attacker_uid = if scene.death_attacker || scene.credit_hurt_tick >= 0 {
-        let uid = region
-            .entities
-            .spawn(Entity::cow(Vec3::new(2.5, 64.0, 0.5)));
-        region
-            .entities
-            .with_mut(uid, |entity: &mut mc_bamboo_blocks::entity::Entity| {
-                if let Some(mob) = entity.kind.mob_mut() {
-                    mob.uuid = 0x0DDB_1A5E_5BAD_5EED_0000_0000_0000_0002_u128.to_be_bytes();
-                }
-            });
+        let mut cow = Entity::cow(Vec3::new(2.5, 64.0, 0.5));
+        cow.set_uuid(0x0DDB_1A5E_5BAD_5EED_0000_0000_0000_0002_u128.to_be_bytes());
+        let uid = region.entities.spawn(cow);
         Some(uid)
     } else {
         None

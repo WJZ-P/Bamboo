@@ -16,7 +16,6 @@ use super::{
     Entity, EntityKind, EntityUid, JavaRandom, KindPublic,
     arrow::{clip_entity, clip_including_border, lerp_rotation, player_box, rotation},
     ctx::{BlockView, Command, EntityCtx, PlayerView},
-    mob::insecure_uuid,
 };
 use crate::{World, shape};
 
@@ -325,13 +324,6 @@ impl Entity {
             hook.pitch = pitch;
         }
     }
-
-    /// 供 `EntityStore::prepare` 初始化 UUID（`Entity.<init>` 的两次 `nextLong`）。
-    pub(crate) fn finish_fishing_hook_random(&mut self) {
-        if let EntityKind::FishingHook(hook) = &mut self.kind {
-            hook.uuid = insecure_uuid(&mut self.random);
-        }
-    }
 }
 
 impl World<'_> {
@@ -353,7 +345,7 @@ impl World<'_> {
         if let Some(mut entity) = self.take_entity_for_hanging(target) {
             let can_simulate = match &entity.kind {
                 EntityKind::Mob(mob) => mob
-                    .controlling_passenger()
+                    .controlling_passenger(entity.passengers.first().copied())
                     .is_none_or(|passenger| passenger >= super::FIRST_ENTITY_ID),
                 EntityKind::Item(_) => true,
                 _ => false,

@@ -64,6 +64,14 @@ pub fn checked_component(tag: &Tag) -> Option<crate::text::Component> {
     Some(crate::text::Component::from_tag(rewritten))
 }
 
+/// 标签过得了官方 `Style.Serializer.CODEC` 时，返回按 `Codec` 重写过的样式；空样式是空复合标签。
+///
+/// The style rewritten by official `Style.Serializer.CODEC` when the tag is accepted. An empty
+/// style is an empty compound.
+pub fn checked_style(tag: &Tag) -> Option<Tag> {
+    super::text_wire::canonical_style(tag).ok()
+}
+
 /// 读展示文字时一并返回是否需要世界上下文，供磁盘交付和召唤使用。
 ///
 /// Decode display text together with its need for world context at delivery or summon.

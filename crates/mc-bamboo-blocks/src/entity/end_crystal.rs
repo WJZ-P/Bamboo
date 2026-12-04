@@ -129,7 +129,6 @@ pub(crate) fn finish_spawn(entity: &mut Entity) {
     let EntityKind::EndCrystal(crystal) = &mut entity.kind else {
         return;
     };
-    crystal.uuid = super::mob::insecure_uuid(&mut entity.random);
     crystal.time = entity.random.next_int_bounded(100_000);
 }
 

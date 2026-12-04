@@ -144,6 +144,8 @@ pub struct Case {
     /// 场景里容器方块的内容。列表里没有的容器是空的。
     #[serde(default)]
     pub contents: Vec<ContainerStack>,
+    /// 本题提供的源地图编号及比例。 / Source map ID and scale for this case.
+    pub source_map: Option<(i32, i8)>,
     pub action: Action,
     pub outcome: Answer,
 }
@@ -221,7 +223,16 @@ pub struct SoundPlay(
 );
 /// 容器里一个非空的格子：坐标、槽位、物品 ID、数量。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ContainerStack(pub i32, pub i32, pub i32, pub u32, pub String, pub i32);
+pub struct ContainerStack(
+    pub i32,
+    pub i32,
+    pub i32,
+    pub u32,
+    pub String,
+    pub i32,
+    #[serde(default)] pub Option<i32>,
+    #[serde(default)] pub Option<i32>,
+);
 
 impl ContainerStack {
     pub const fn pos(&self) -> BlockPos {
@@ -432,7 +443,16 @@ mod tests {
         assert_eq!(case.scene, [Cell(1, 64, 2, 1)]);
         assert_eq!(
             case.contents,
-            [ContainerStack(1, 64, 2, 0, "minecraft:stone".to_owned(), 1)]
+            [ContainerStack(
+                1,
+                64,
+                2,
+                0,
+                "minecraft:stone".to_owned(),
+                1,
+                None,
+                None
+            )]
         );
         assert_eq!(case.action.kind, Kind::Place);
         assert_eq!(case.action.hand, Hand::Off);

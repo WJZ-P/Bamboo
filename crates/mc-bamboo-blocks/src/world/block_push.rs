@@ -440,10 +440,10 @@ fn takes_slime_velocity(entity: &Entity) -> bool {
     match &entity.kind {
         EntityKind::Mob(m) => {
             m.mob_type != mob::MobType::Shulker
-                && m.controlling_passenger()
+                && m.controlling_passenger(entity.passengers.first().copied())
                     .is_none_or(|uid| uid >= crate::entity::FIRST_ENTITY_ID)
         }
-        EntityKind::Boat(boat) => !crate::entity::boat::first_passenger_is_player(boat),
+        EntityKind::Boat(_) => !crate::entity::boat::first_passenger_is_player(entity),
         _ => true,
     }
 }

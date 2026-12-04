@@ -221,6 +221,9 @@ pub fn id_name(registry: Registry, id: i32) -> Result<&'static str> {
 
 /// 一个注册表的全部条目名，下标就是网络 ID。
 fn names(registry: Registry) -> Option<&'static [&'static str]> {
+    if let Some(keys) = registry.world_keys() {
+        return Some(keys);
+    }
     Some(match registry.name {
         "minecraft:attribute" => registry_names::ATTRIBUTE,
         "minecraft:banner_pattern" => registry_names::BANNER_PATTERN,

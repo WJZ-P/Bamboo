@@ -8,7 +8,7 @@ static LANGUAGE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     serde_json::from_str(mc_bamboo_data::SERVER_LANGUAGE).expect("内置语言表应为字符串映射")
 });
 
-pub(super) fn append(tag: &Tag, out: &mut String) {
+pub(crate) fn append(tag: &Tag, out: &mut String) {
     match tag {
         Tag::String(s) => out.push_str(s),
         Tag::Byte(v) => out.push_str(&v.to_string()),

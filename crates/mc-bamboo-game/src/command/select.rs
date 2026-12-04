@@ -529,11 +529,11 @@ fn player_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
 }
 
 pub(super) fn entity_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
-    let bytes = uuid.as_bytes();
-    region.entities.iter_public().find_map(|public| {
-        let archive = mc_bamboo_blocks::archive::entity::public_uuid(public);
-        (&archive == bytes).then_some(Target::World(public.uid))
-    })
+    let uid = region.entities.registered_uid(uuid.as_bytes())?;
+    region
+        .entities
+        .public_at(uid)
+        .map(|public| Target::World(public.uid))
 }
 
 /// 一个候选过不过全部选项。

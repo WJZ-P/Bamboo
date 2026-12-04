@@ -118,7 +118,8 @@ impl Report {
 
         let breeze_id = {
             let mut world = World::new(&mut level, &mut ticks);
-            let entity = Entity::by_mob_type(MobType::Breeze, Vec3::new(0.5, 64.0, 0.5));
+            let mut entity = Entity::by_mob_type(MobType::Breeze, Vec3::new(0.5, 64.0, 0.5));
+            entity.set_uuid(1_u128.to_be_bytes());
             let id = world.spawn_entity(entity);
             // 官方场景在生成后显式设随机源、传感器延迟和洗牌种子；这里照做。
             world.with_entity_mut(id, &mut |entity| {
@@ -127,7 +128,6 @@ impl Report {
                 entity.old_position = Vec3::new(0.5, 64.0, 0.5);
                 let yaw = entity.y_rot;
                 entity.with_mob(|me, mob| {
-                    mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
                     mob.x_rot = 0.0;
                     mob.y_rot_o = yaw;
                     mob.x_rot_o = 0.0;

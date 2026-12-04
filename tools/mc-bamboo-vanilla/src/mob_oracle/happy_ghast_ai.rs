@@ -265,8 +265,8 @@ impl Report {
                             level.players.first().map(|player| player.uid).unwrap_or(0);
                         World::new(&mut level, &mut ticks).with_entity_mut(id, &mut |entity| {
                             if let Some(mob) = entity.kind.mob_mut() {
-                                let was_vehicle = !mob.passengers.is_empty();
-                                mob.passengers.push(player_uid);
+                                let was_vehicle = !entity.passengers.is_empty();
+                                entity.passengers.push(player_uid);
                                 happy_ghast::after_add_passenger(
                                     entity.position,
                                     mob,
@@ -356,7 +356,7 @@ fn snapshot(level: &MobLevel, id: i32) -> Option<HappyGhastAiFrame> {
         has_home: mob.home.is_some(),
         stays_still: mob.happy_ghast.stays_still,
         still_timeout: mob.happy_ghast.still_timeout,
-        passengers: mob.passengers.len(),
+        passengers: entity.passengers.len(),
         seed: entity.random.state(),
         player_rot: [player.yaw.to_bits() as i32, player.pitch.to_bits() as i32],
     })

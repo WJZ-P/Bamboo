@@ -291,7 +291,7 @@ pub(crate) fn write(
                     // stay, and the saved `Passengers` is not read.
                     let vehicle = live.vehicle;
                     let cooldown = live.boarding_cooldown;
-                    let passengers = live.kind.passengers_mut().map(std::mem::take);
+                    let passengers = std::mem::take(&mut live.passengers);
                     if let mc_bamboo_blocks::entity::EntityKind::Decor(before) = &live.kind
                         && let Some(after) = rebuilt.decor_mut()
                     {
@@ -300,9 +300,7 @@ pub(crate) fn write(
                     *live = rebuilt;
                     live.vehicle = vehicle;
                     live.boarding_cooldown = cooldown;
-                    if let (Some(list), Some(slot)) = (passengers, live.kind.passengers_mut()) {
-                        *slot = list;
-                    }
+                    live.passengers = passengers;
                 });
                 // 展示实体：官方 `readAdditionalSaveData` 每次都强制把插值开始置脏。
                 // Displays: vanilla `readAdditionalSaveData` always forces the

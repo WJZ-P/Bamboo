@@ -520,7 +520,7 @@ fn is_tempted(cx: &Cx) -> bool {
 /// `Sniffer.canSniff`：没被诱惑、没恐慌、不在水里、没求爱、在地上、没骑也没拴。
 ///
 /// `Sniffer.canSniff`: not tempted, not panicking, not in water, not in love, on the
-/// ground, not a passenger and not leashed (leashing is not modelled, always false).
+/// ground, not a passenger and not leashed.
 fn can_sniff(cx: &Cx) -> bool {
     !is_tempted(cx)
         && !cx.mob.is_panicking()
@@ -528,6 +528,7 @@ fn can_sniff(cx: &Cx) -> bool {
         && cx.mob.in_love <= 0
         && cx.me.on_ground
         && cx.me.vehicle.is_none()
+        && !super::leash::is_leashed(cx.mob)
 }
 
 /// `Sniffer.canDig()`：成年的 `canSniff` 再要求脚下前方那格能挖。

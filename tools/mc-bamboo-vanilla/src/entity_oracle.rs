@@ -2232,14 +2232,14 @@ fn boat_snapshot(entity: &Entity) -> BoatSnapshot {
             result.out_of_control = boat.out_of_control_ticks.to_bits() as i32;
             result.paddle0 = boat.paddle_positions[0].to_bits() as i32;
             result.paddle1 = boat.paddle_positions[1].to_bits() as i32;
-            result.passengers = boat.passengers.clone();
+            result.passengers = entity.passengers.to_vec();
         }
         EntityKind::Mob(mob) => {
             result.hurt_time = mob.hurt_time;
         }
         EntityKind::Minecart(cart) => {
             result.entity_type = cart.entity_type;
-            result.passengers = cart.passengers.clone();
+            result.passengers = entity.passengers.to_vec();
             if cart.is_container() {
                 for (slot, stack) in cart.items.iter().enumerate() {
                     if !stack.is_empty() {

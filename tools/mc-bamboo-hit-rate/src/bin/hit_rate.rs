@@ -88,6 +88,7 @@ fn summarize(name: &str, ticks: i64, records: &[Record], rates: &HitRates) -> St
                 Uncacheable::Random => "random",
                 Uncacheable::Entities => "entities",
                 Uncacheable::Time => "time",
+                Uncacheable::MapData => "map_data",
             };
             *map.entry(key).or_default() += 1;
         }
@@ -95,13 +96,14 @@ fn summarize(name: &str, ticks: i64, records: &[Record], rates: &HitRates) -> St
     });
     let strict_uncacheable = records.iter().filter(|r| !r.cacheable(true)).count();
     out.push_str(&format!(
-        "- 不能缓存（严格）：{} / {}（{}）；按原因：随机数 {}，实体 {}，时间 {}。\n",
+        "- 不能缓存（严格）：{} / {}（{}）；按原因：随机数 {}，实体 {}，时间 {}，地图数据 {}。\n",
         strict_uncacheable,
         total,
         pct(strict_uncacheable, total),
         reasons.get("random").copied().unwrap_or(0),
         reasons.get("entities").copied().unwrap_or(0),
         reasons.get("time").copied().unwrap_or(0),
+        reasons.get("map_data").copied().unwrap_or(0),
     ));
     let cacheable_strict = total - strict_uncacheable;
     let cacheable_optimistic = records.iter().filter(|r| r.cacheable(false)).count();

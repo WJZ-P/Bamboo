@@ -918,7 +918,9 @@ pub fn increase_anger_at(
         .memories
         .entity(M::AttackTarget)
         .is_none_or(|t| t >= crate::entity::FIRST_ENTITY_ID);
-    let uuid = crate::archive::entity::entity_uuid(uid).to_be_bytes();
+    let Some(uuid) = cx.ctx.uuid_of(uid) else {
+        return;
+    };
     let is_player = uid < crate::entity::FIRST_ENTITY_ID;
     let anger = cx
         .mob
@@ -935,7 +937,7 @@ pub fn increase_anger_at(
 ///
 /// `Warden.doPush`: without a touch cooldown, start a 20-tick cooldown, add 35
 /// anger and set the disturbance location to the pushed entity's block position.
-pub fn do_push(me: &mut Entity, mob: &mut Mob, pushed: &[(EntityUid, Vec3)]) {
+pub fn do_push(me: &mut Entity, mob: &mut Mob, pushed: &[(EntityUid, Vec3)], ctx: &dyn EntityCtx) {
     for (uid, position) in pushed {
         if mob.no_ai
             || mob
@@ -946,7 +948,9 @@ pub fn do_push(me: &mut Entity, mob: &mut Mob, pushed: &[(EntityUid, Vec3)]) {
         {
             continue;
         }
-        let uuid = crate::archive::entity::entity_uuid(*uid).to_be_bytes();
+        let Some(uuid) = ctx.uuid_of(*uid) else {
+            continue;
+        };
         let is_player = *uid < crate::entity::FIRST_ENTITY_ID;
         if let Some(brain) = mob.brain.as_mut() {
             brain
@@ -1171,7 +1175,9 @@ impl WardenVibrationUser<'_> {
             .as_ref()
             .and_then(|brain| brain.memories.entity(M::AttackTarget))
             .is_none_or(|target| target >= crate::entity::FIRST_ENTITY_ID);
-        let uuid = crate::archive::entity::entity_uuid(uid).to_be_bytes();
+        let Some(uuid) = self.ctx.uuid_of(uid) else {
+            return;
+        };
         let is_player = uid < crate::entity::FIRST_ENTITY_ID;
         let anger = self
             .mob
