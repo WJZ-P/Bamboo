@@ -1140,7 +1140,22 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
     // 旧的一代没有别人拿着：世界换代以后只剩这里的一个引用。
     // Nothing else holds the old generation: once the world moved on, the reference here
     // is the only one left.
+    released(|| Arc::strong_count(&loot) == 1);
     assert_eq!(Arc::strong_count(&loot), 1);
+}
+
+/// 换下来的一代在另一条线程上释放（`bamboo-datapack-drop`），加载线程也要到交出结果以后
+/// 才放手，所以「已经没人拿着」要等一小会儿才成立。等到成立或者超时为止，断言留给调用方。
+///
+/// A replaced generation is dropped on another thread (`bamboo-datapack-drop`) and the
+/// loader thread lets go only after handing its result over, so "nobody holds it any more"
+/// becomes true a moment later. Wait until it holds or the time is up; the assertion stays
+/// with the caller.
+fn released(done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !done() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// 来回停用、启用同一个包（改标签、六张表、配方和函数）：每换一代，上一代在世界交出来
@@ -1213,6 +1228,7 @@ fn repeated_swaps_free_old_generations_and_reuse_tag_sets() {
             let old_loot = Arc::downgrade(&world.global.packs.data.loot);
             let with_pack = !Arc::ptr_eq(&world.global.packs.data.loot, LootData::built_in());
             swap(&mut world, line);
+            released(|| old.upgrade().is_none() && (!with_pack || old_loot.upgrade().is_none()));
             assert!(
                 old.upgrade().is_none(),
                 "round {round}: the generation before `{line}` is still held"
