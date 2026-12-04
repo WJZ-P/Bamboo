@@ -885,7 +885,12 @@ impl Harness {
         // Deliveries are capped per tick (the 3×3 footprint is exempt), so
         // loop until all are in. With several islands a far chunk goes to its
         // own island, not necessarily home, so any island counts.
-        for _ in 0..64 {
+        // 有计算线程时生成在后台跑，刻数不代表时间：64 刻以后每刻让一下，最多再等 30 秒。
+        // With compute threads generation runs in the background and ticks say nothing
+        // about time: past 64 ticks yield between ticks, for at most 30 more seconds.
+        let mut ticks = 0;
+        let mut deadline = None;
+        loop {
             if positions
                 .iter()
                 .all(|&pos| self.world.islands.island_of_chunk(pos).is_some())
@@ -893,6 +898,16 @@ impl Harness {
                 return;
             }
             self.tick();
+            ticks += 1;
+            if ticks >= 64 {
+                let deadline = *deadline.get_or_insert_with(|| {
+                    std::time::Instant::now() + std::time::Duration::from_secs(30)
+                });
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
         panic!("测试要求交付的区块没能加载：{positions:?}");
     }

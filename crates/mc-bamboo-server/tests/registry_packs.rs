@@ -1,11 +1,11 @@
 //! 数据包改动启动注册表时的配置握手：编号、两种回执和标签。
 //!
-//! 这个文件的测试会改进程里绑定的启动表，同一时刻只跑一个。
+//! 这个文件的测试各开各的世界，为了不抢机器，同一时刻只跑一个。
 //!
 //! The configuration handshake when data packs change startup registries: numbering, both replies
 //! and tags.
 //!
-//! Tests in this file change the startup tables bound to the process, so they run one at a time.
+//! Every test in this file opens worlds of its own; they run one at a time to keep the load down.
 
 mod common;
 
@@ -19,7 +19,7 @@ use std::{
 use common::{
     Client, TestServer, frame, handshake, hello, official_known_packs, packet_id,
     player::{Answers, Player},
-    wire::{AddEntity, DisguisedChat, Frame, PlayerChat, chat},
+    wire::{AddEntity, DisguisedChat, Frame, PlayerChat, chat, set_creative_mode_slot_raw},
 };
 use mc_bamboo_data::packets::{configuration, login, play};
 use mc_bamboo_protocol::{codec::Reader, components::cursor::Cursor};
@@ -645,6 +645,58 @@ async fn two_worlds_with_different_startup_tables_open_side_by_side() {
     drop(bob);
     server_a.shutdown_within(Duration::from_secs(60)).await;
     server_b.shutdown_within(Duration::from_secs(60)).await;
+}
+
+/// 客户端发来的物品在连接任务上解码，组件里的画编号照这个世界的表校验：包多加一幅画以后
+/// 多出来的那个编号收得下，再往后一个和平时一样被忽略（那一格不变）。
+///
+/// An item sent by a client is decoded on the connection task, and a painting id in its
+/// components is checked against the tables of this world: the one id the pack adds is
+/// accepted, and the next one is ignored as usual (its slot stays as it was).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_item_is_decoded_against_the_tables_of_its_world() {
+    let _serial = SERIAL.lock().await;
+    let scratch = Scratch::new();
+    paint_pack(&scratch);
+    let mut server = TestServer::start(scratch.config()).await;
+    let mut alice = server.spawn_player("Alice", 2, Answers::default()).await;
+    alice.skip_received();
+
+    // 不可信格式的一幅画：数量、物品、加 1 个组件、删 0 个，组件是类型、值的字节数、
+    // `Holder` 的编号加一。
+    // A painting in the untrusted format: count, item, one component added and none removed;
+    // the component is its type, the byte length of its value and the `Holder` id plus one.
+    let painting = |slot: i16, variant: i32| {
+        let mut stack = Vec::new();
+        for value in [
+            1,
+            mc_bamboo_data::items::PAINTING,
+            1,
+            0,
+            mc_bamboo_data::registries::data_component_type::PAINTING_VARIANT,
+            1,
+            variant + 1,
+        ] {
+            mc_bamboo_protocol::codec::write_varint(&mut stack, value);
+        }
+        set_creative_mode_slot_raw(slot, &stack)
+    };
+    // 核心表的条目数就是这个世界里最后一幅画的编号。
+    // The size of the core table is the id of the last painting in this world.
+    let last = mc_bamboo_data::component_registries::sizes::PAINTING_VARIANT as i32;
+    alice.send(&painting(36, last)).await;
+    alice.send(&painting(37, last + 1)).await;
+    // 聊天排在这两个包后面：收到回声时它们都处理过了。
+    // The chat message queues behind both packets: its echo means they were handled.
+    alice.send(&chat("done")).await;
+    alice.expect::<PlayerChat>(|_| true).await;
+    alice.skip_received();
+    assert!(server.handle.console_command(
+        "execute if items entity Alice hotbar.0 minecraft:painting unless items entity Alice hotbar.1 minecraft:painting run say checked"
+    ));
+    alice.expect::<DisguisedChat>(|_| true).await;
+    drop(alice);
+    server.shutdown_within(Duration::from_secs(60)).await;
 }
 
 /// 给官方对拍程序留帧：`REGISTRY_CAPTURE_WORLD` 是已经放好 `datapacks` 的世界目录，

@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use mc_bamboo_data::blocks;
+
 use crate::{inbound::Inbound, world::tests::Harness};
 
 /// 一个临时世界目录，带一个数据包：`#load` 建计分项，`#tick` 每刻加一。
@@ -556,6 +558,12 @@ fn tag_pack(dir: &WorldDir, shiny: &str, no_wooden_drops: &str, table: &str) {
         "datapacks/probe/data/minecraft/tags/block/incorrect_for_wooden_tool.json",
         &format!(r#"{{"values": ["{no_wooden_drops}"]}}"#),
     );
+    // 沙子把 `#fire` 里的方块当成可以落进去的（`FallingBlock.isFree`）。
+    // Sand treats a block in `#fire` as one it can fall into (`FallingBlock.isFree`).
+    dir.write(
+        "datapacks/probe/data/minecraft/tags/block/fire.json",
+        &format!(r#"{{"values": ["{shiny}"]}}"#),
+    );
     dir.write(
         "datapacks/probe/data/minecraft/tags/enchantment/in_enchanting_table.json",
         &format!(r#"{{"replace": true, "values": ["{table}"]}}"#),
@@ -597,6 +605,126 @@ fn table_offers() -> std::collections::BTreeSet<i32> {
 fn enchantment(name: &str) -> i32 {
     mc_bamboo_data::tag_set::registry_entry_ids("minecraft:enchantment").expect("附魔有名字表")
         [name]
+}
+
+/// 存盘时区块在计算线程上编码：箱子里那幅画的变种要照这个世界的表写成键。包加的
+/// `probe:aaa` 排在表的最前面，没绑这个世界的线程会把编号 0 写成核心表的第一幅画
+/// （调试构建里直接 panic，这一次存盘失败）。
+///
+/// A save encodes chunks on the compute threads, where the variant of a painting in a chest
+/// must be written as the key from this world's table. The pack's `probe:aaa` sorts first,
+/// so a thread not bound to this world would write id 0 as the first core painting (and
+/// panics in a debug build, failing that save).
+#[test]
+fn a_saved_painting_item_keeps_the_key_of_its_world() {
+    use std::time::{Duration, Instant};
+
+    use mc_bamboo_core::{ChunkPos, DimId};
+    use mc_bamboo_storage::anvil::{RegionCompression, RegionPos, open_region};
+
+    let dir = WorldDir::new("saved-painting-key");
+    dir.write(
+        "datapacks/paint/pack.mcmeta",
+        r#"{"pack": {"description": "paint", "min_format": 121, "max_format": 121}}"#,
+    );
+    dir.write(
+        "datapacks/paint/data/probe/painting_variant/aaa.json",
+        r#"{"width": 3, "height": 1, "asset_id": "probe:added"}"#,
+    );
+    let chunk = ChunkPos::new(0, 0);
+    let mut server = Harness::new_loaded_with_save_threads_and_drive(
+        2,
+        dir.root(),
+        2,
+        crate::island::IslandDrive::Lockstep,
+    );
+    server.ensure_loaded(&[chunk]);
+    console(&mut server, "setblock 3 -55 3 minecraft:chest");
+    console(
+        &mut server,
+        r#"data merge block 3 -55 3 {Items:[{Slot:0b,id:"minecraft:painting",count:1,components:{"minecraft:painting/variant":"probe:aaa"}}]}"#,
+    );
+    // 撤掉强加载票，区块卸载时交给计算线程编码、存盘。不用 `/save-all`，也不等关服：那两条路
+    // 是世界线程自己编码的，这里要的是计算线程编出来的那份。
+    // Drop the forced ticket: an unloading chunk is encoded by a compute thread and saved.
+    // Neither `/save-all` nor the shutdown will do, as there the world thread encodes
+    // itself, and this wants the bytes a compute thread produced.
+    server.apply_ticket_for_test(mc_bamboo_world::director::TicketOp::Forced {
+        pos: chunk,
+        forced: false,
+    });
+    let holds = |bytes: &[u8], key: &[u8]| bytes.windows(key.len()).any(|window| window == key);
+    let region_dir =
+        mc_bamboo_storage::world_dir::WorldDir::new(dir.root()).region_dir(DimId::Overworld);
+    let region = RegionPos::of(chunk);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let saved = loop {
+        // 文件正在写的时候可能读到半截，读不出来就下一轮再读。
+        // A read can catch the file mid-write; whatever fails is retried next round.
+        let saved = region_dir
+            .join(region.file_name())
+            .exists()
+            .then(|| open_region(&region_dir, region, RegionCompression::Zlib).ok())
+            .flatten()
+            .and_then(|mut file| file.read(chunk, 64 << 20).ok().flatten())
+            .filter(|bytes| holds(bytes, b"minecraft:painting/variant"));
+        if let Some(saved) = saved {
+            break saved;
+        }
+        assert!(Instant::now() < deadline, "计算线程没把装着画的箱子存下来");
+        server.tick();
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(holds(&saved, b"probe:aaa"), "变种写成了这个世界的键");
+
+    // 再加载回来：区块在计算线程上解码，键要照这个世界的表解析回编号，再存还是这个键。
+    // Load it back: the chunk is decoded on a compute thread, where the key must resolve
+    // through this world's table, and saving it again writes the same key.
+    while server.world.islands.island_of_chunk(chunk).is_some() {
+        assert!(Instant::now() < deadline, "区块没卸载掉");
+        server.tick();
+    }
+    server.ensure_loaded(&[chunk]);
+    let reloaded = server
+        .world
+        .chunk_nbt_unpaced(chunk)
+        .expect("区块加载回来了")
+        .expect("编得出来");
+    assert!(
+        format!("{reloaded:?}").contains("probe:aaa"),
+        "读回来还是这幅画"
+    );
+    server.shut_down();
+}
+
+/// 让一个玩家进服（模拟距离内的区块才跑方块刻），在玻璃上放一块沙子并排上它的计划刻，
+/// 跑一刻，返回沙子那一格现在的方块。
+///
+/// Join a player (only chunks within simulation distance run block ticks), put sand on
+/// glass with its scheduled tick, run one tick and return the block now at the sand's cell.
+fn sand_on_glass_after_a_tick(server: &mut Harness) -> u32 {
+    use mc_bamboo_core::BlockPos;
+
+    let client = server.join_and_settle("Kitten");
+    for _ in 0..20 {
+        server.tick();
+    }
+    client.take_frames();
+    let sand = BlockPos::new(3, -55, 3);
+    server.set_block(sand.below(), blocks::GLASS);
+    server.set_block(sand, blocks::SAND);
+    server.world.islands.region.block_ticks.schedule(
+        sand,
+        mc_bamboo_data::block_id_of_state(blocks::SAND).expect("沙子是方块"),
+        1,
+        mc_bamboo_blocks::ticks::TickPriority::Normal,
+    );
+    server.tick();
+    server
+        .world_region()
+        .chunks
+        .block(sand)
+        .expect("区块已加载")
 }
 
 /// 同一个进程里两个世界各装各的包：标签查询、附魔台、掉落各读各的，谁也看不到对方的；
@@ -662,6 +790,13 @@ fn two_worlds_in_one_process_read_their_own_tags() {
             "{threaded}"
         );
         assert_eq!(score(&b, "#shiny"), None, "{threaded}");
+        if threaded {
+            // 方块刻在岛线程上跑：玻璃上面的沙子，只在把玻璃放进 `#fire` 的那个世界里掉下去。
+            // Block ticks run on the island thread: sand resting on glass falls only in the
+            // world whose pack puts glass into `#fire`.
+            assert_eq!(sand_on_glass_after_a_tick(&mut a), blocks::AIR);
+            assert_eq!(sand_on_glass_after_a_tick(&mut b), blocks::SAND);
+        }
         // 在这条线程上轮流绑两个世界：数字标签查询、掉落和附魔台各读各的。
         // Bind the two worlds in turn on this thread: numeric tag queries, drops and the
         // enchanting table follow the bound world.
