@@ -2002,3 +2002,110 @@ impl<C: ChunkBundle> DebugState<'_, C> {
         self.director.tickets()
     }
 }
+
+/// 整堆重算优先级的固定工作量基准（改前 / 改后同一份数据，交替各两轮）。
+///
+/// ```sh
+/// cargo test --release -p mc-bamboo-world --lib reheap_cost -- --ignored --nocapture
+/// ```
+#[cfg(test)]
+mod reheap_bench {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::director::priority::PlayerDemand;
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    struct Fake(u64);
+
+    impl ChunkBundle for Fake {
+        fn is_pristine(&self) -> bool {
+            self.0 == 0
+        }
+    }
+
+    /// 改前的整堆重算：整堆弹空再压回，每个任务查两次 `pending`，两个缓冲区从零长大。
+    fn old_refresh(director: &mut Director<Fake>) {
+        let mut heap = std::mem::take(&mut director.pending_order);
+        let mut fresh = Vec::with_capacity(heap.len());
+        while let Some(Reverse((_, id))) = heap.pop() {
+            if director.pending.contains_key(&id) {
+                fresh.push(id);
+            }
+        }
+        for id in fresh {
+            let key = director.task_key(id);
+            director.pending_order.push(Reverse((key, id)));
+        }
+    }
+
+    /// `players` 名互相离得很远的玩家进服，在途上限 1：读任务几乎全留在待派队列里。
+    fn backlogged(players: u64) -> (Director<Fake>, Vec<PlayerDemand>) {
+        let mut director = Director::<Fake>::new(DirectorConfig {
+            max_in_flight: 1,
+            ..DirectorConfig::default()
+        });
+        director.set_template(|| Fake(0));
+        let mut demand = Vec::new();
+        for id in 1..=players {
+            let center = ChunkPos::new(id as i32 * 100, 0);
+            let _ = director.handle(Event::Tickets {
+                ops: vec![TicketOp::PlayerMoved {
+                    id,
+                    to: Some(center),
+                }],
+            });
+            demand.push(PlayerDemand {
+                id,
+                center,
+                direction: (1, 0),
+            });
+        }
+        director.set_player_demand(DemandSnapshot::new(demand.clone()));
+        (director, demand)
+    }
+
+    /// 每次换一份玩家快照（代数 +1），再量一次重算。
+    fn time(
+        director: &mut Director<Fake>,
+        demand: &[PlayerDemand],
+        rounds: usize,
+        mut refresh: impl FnMut(&mut Director<Fake>),
+    ) -> Duration {
+        let mut total = Duration::ZERO;
+        for round in 0..rounds {
+            let mut moved = demand.to_vec();
+            moved[0].center = ChunkPos::new(moved[0].center.x, round as i32 % 3);
+            director.set_player_demand(DemandSnapshot::new(moved));
+            let started = Instant::now();
+            refresh(director);
+            total += started.elapsed();
+        }
+        total
+    }
+
+    #[test]
+    #[ignore = "手工基准，不进常规测试"]
+    fn reheap_cost() {
+        for players in [1, 4, 20] {
+            let (mut director, demand) = backlogged(players);
+            let n = director.pending.len();
+            let rounds = 40;
+            let mut old = Duration::ZERO;
+            let mut new = Duration::ZERO;
+            for _ in 0..2 {
+                old += time(&mut director, &demand, rounds, old_refresh);
+                new += time(&mut director, &demand, rounds, |d| {
+                    d.refresh_heap_if_needed();
+                });
+            }
+            let per = |d: Duration| d.as_secs_f64() * 1e6 / (2.0 * rounds as f64);
+            println!(
+                "待派 {n:>6} 个任务（{players} 名玩家）：改前 {:>9.2} µs/次，改后 {:>9.2} µs/次，{:.2}×",
+                per(old),
+                per(new),
+                per(old) / per(new)
+            );
+        }
+    }
+}

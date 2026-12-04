@@ -1053,6 +1053,44 @@ mod tests {
         partition.reconcile(want, &BTreeSet::new())
     }
 
+    /// 固定工作量：常开自查 `local_invariants_hold` 在「飞行时那么多 section」上的单价。
+    ///
+    /// ```sh
+    /// cargo test --release -p mc-bamboo-game --lib island_invariant_cost -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "手工基准，不进常规测试"]
+    fn island_invariant_cost() {
+        for players in [1_usize, 20] {
+            // 每名玩家一块 25×25 的加载圈，彼此离得很远（和 fly-20 分散布局一样）。
+            let mut want = BTreeSet::new();
+            for player in 0..players {
+                let base = player as i32 * 200;
+                for x in 0..25 {
+                    for z in 0..25 {
+                        want.insert(c(base + x, z));
+                    }
+                }
+            }
+            let mut partition = IslandPartition::new();
+            let deltas = deltas_for(&partition, &want);
+            partition.tick(1, &deltas);
+            let sections = partition.owner.len();
+            let rounds = 200;
+            let started = std::time::Instant::now();
+            let mut held = 0usize;
+            for _ in 0..rounds {
+                held += usize::from(partition.local_invariants_hold());
+            }
+            let each = started.elapsed().as_secs_f64() * 1e6 / rounds as f64;
+            assert_eq!(held, rounds, "自查必须成立");
+            println!(
+                "{players} 名玩家 / {} 列 / {sections} 个 section：自查 {each:.2} µs/次",
+                want.len()
+            );
+        }
+    }
+
     /// 随机移动玩家 / 随机挂票，逐刻断言不变量、增量 == 全量。
     /// 玩家坐标来自真的 `TicketTable`，所以测试的输入和运行时的等级传播一致。
     #[test]
