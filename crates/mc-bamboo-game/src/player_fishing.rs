@@ -509,6 +509,14 @@ impl LevelView for FishingLevelView<'_> {
     /// `LocationPredicate` 读的是 `level.getBiome(pos)`（八角插值）。
     ///
     /// `LocationPredicate` reads `level.getBiome(pos)` (octant interpolated).
+    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
+        self.global
+            .data
+            .server_tags
+            .get("loot_table", name)
+            .map(<[String]>::to_vec)
+    }
+
     fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
         self.global.data.recipe_source.manager()
     }

@@ -600,6 +600,15 @@ impl LevelView for CommandLevel<'_> {
             .map(BlockState)
     }
 
+    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
+        self.region
+            .global
+            .data
+            .server_tags
+            .get("loot_table", name)
+            .map(<[String]>::to_vec)
+    }
+
     fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
         self.region.global.data.recipe_source.manager()
     }

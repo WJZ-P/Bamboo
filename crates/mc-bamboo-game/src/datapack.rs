@@ -15,6 +15,7 @@ pub(crate) mod exec;
 pub(crate) mod library;
 pub(crate) mod network;
 mod recipes;
+mod reloadable_tags;
 pub(crate) mod schedule;
 mod table_overrides;
 mod tag_overrides;
@@ -51,6 +52,7 @@ use self::{
 /// Everything one load produces. It never changes once built; swapping generations is
 /// swapping this `Arc`.
 pub(crate) struct DataGeneration {
+    pub(crate) server_tags: reloadable_tags::ReloadableTags,
     /// 每换一代加一。
     ///
     /// Incremented with every generation.
@@ -74,6 +76,7 @@ pub(crate) struct DataGeneration {
 impl Default for DataGeneration {
     fn default() -> Self {
         Self {
+            server_tags: Default::default(),
             id: 0,
             functions: FunctionLibrary::default(),
             tag_snapshot: Arc::default(),
@@ -249,6 +252,7 @@ fn load(
     let functions = tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission))?;
     Ok((
         DataGeneration {
+            server_tags: reloadable_tags::ReloadableTags::build(&resources)?,
             id,
             functions,
             tag_snapshot,

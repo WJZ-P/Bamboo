@@ -58,6 +58,27 @@ pub fn with_packs<T>(
     )))
 }
 
+/// 返回本代测试命名空间内的服务端标签，创建失败时交回加载错误。
+/// Return the fixture namespace's server tags or the actual candidate loading error.
+pub fn server_tags(
+    folder: &std::path::Path,
+    config: &mc_bamboo_datapack::PackConfig,
+) -> std::io::Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let state = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
+    Ok(state
+        .data
+        .server_tags
+        .groups()
+        .iter()
+        .flat_map(|(registry, groups)| {
+            groups
+                .iter()
+                .filter(|(key, _)| key.starts_with("test:"))
+                .map(move |(key, values)| (format!("{registry}/{key}"), values.clone()))
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Tag, with_world};
