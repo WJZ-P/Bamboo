@@ -713,10 +713,15 @@ pub trait LevelEntities {
         state: Vec<crate::entity::EntityState>,
     );
     /// 并行驱动原地发布完整实体，复用各槽位上一刻的 `Box<MobPublic>` 缓冲。
+    /// `entities` 逐个给出（行号，实体），每行最多一次；边取边发布，不另攒一份。
+    /// 实现必须把迭代器取完：调用方在取的同时收集丢弃的实体和有没有命令。
     ///
     /// Publish computed entities in place for the parallel driver, reusing each
-    /// slot's previous `Box<MobPublic>` buffer.
-    fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>);
+    /// slot's previous `Box<MobPublic>` buffer. `entities` yields (row, entity) pairs,
+    /// each row at most once, published as they come without another staging copy.
+    /// Implementations must drain the iterator: the caller collects discarded entities
+    /// and whether any commands exist while it is being drained.
+    fn publish_entities(&mut self, entities: &mut dyn Iterator<Item = (usize, Entity)>);
     /// 取走实体表攒下的位置事件，见 [`EntityStore::take_wake_events`]。
     fn take_entity_wake_events(&mut self) -> Vec<Aabb> {
         Vec::new()
@@ -910,17 +915,26 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         self.entities_table_mut().publish_rows(rows, public, state);
     }
 
-    fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>) {
-        // 并行驱动的发布等于一批取出再放回：新旧两个区块都标脏。
+    fn publish_entities(&mut self, entities: &mut dyn Iterator<Item = (usize, Entity)>) {
+        // 并行驱动的发布等于一批取出再放回：新旧两个区块都标脏。标脏只是往集合里加，
+        // 和每行发布交错进行、新旧同一区块只加一次，得到的集合都和先全标再全发布相同。
         // Publishing is a batch of take-and-put: mark both the old and the new chunk.
-        for (&row, entity) in rows.iter().zip(&entities) {
+        // Marking only adds to a set, so interleaving it with each row and adding a
+        // shared old/new chunk once leaves the same set as marking everything first.
+        for (row, entity) in entities {
+            let new_chunk = entity.block_position().chunk();
             if let Some(old) = self.entities_table().row_at(row) {
                 let old_chunk = old.public.chunk_position();
                 self.mark_chunk_dirty(old_chunk);
+                if old_chunk != new_chunk {
+                    self.mark_chunk_dirty(new_chunk);
+                }
+            } else {
+                self.mark_chunk_dirty(new_chunk);
             }
-            self.mark_chunk_dirty(entity.block_position().chunk());
+            self.entities_table_mut().publish_entity(row, entity);
         }
-        self.entities_table_mut().publish_entities(rows, entities);
+        self.entities_table().end_publish();
     }
 
     fn take_entity_wake_events(&mut self) -> Vec<Aabb> {

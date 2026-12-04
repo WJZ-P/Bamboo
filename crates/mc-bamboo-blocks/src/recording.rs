@@ -1978,9 +1978,9 @@ impl LevelEntities for Recording<'_> {
         self.level.publish_entity_rows(rows, public, state);
     }
 
-    fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>) {
+    fn publish_entities(&mut self, entities: &mut dyn Iterator<Item = (usize, Entity)>) {
         self.note_entities(14);
-        self.level.publish_entities(rows, entities);
+        self.level.publish_entities(entities);
     }
 
     fn with_entity_public(&self, uid: EntityUid, visit: &mut dyn FnMut(&EntityPublic)) -> bool {
