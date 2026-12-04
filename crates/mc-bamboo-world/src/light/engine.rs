@@ -158,7 +158,7 @@ impl LightEngine {
     /// 中间也没有别人改这一层的数据，所以和一口气做完的结果相同。全部做完以后丢掉不再存光照的段，返回 `true`。
     pub(crate) fn run_light_updates(
         &mut self,
-        chunks: Chunks<'_>,
+        chunks: &Chunks<'_>,
         work: &mut usize,
         budget: usize,
     ) -> bool {
@@ -190,14 +190,14 @@ impl LightEngine {
     }
 
     /// `propagateLightSources`：一个刚生成的区块第一次算光照。
-    pub(crate) fn propagate_light_sources(&mut self, chunks: Chunks<'_>, pos: ChunkPos) {
+    pub(crate) fn propagate_light_sources(&mut self, chunks: &Chunks<'_>, pos: ChunkPos) {
         match self.layer() {
             LightLayer::Sky => self.propagate_sky_light_sources(chunks, pos),
             LightLayer::Block => self.propagate_block_light_sources(chunks, pos),
         }
     }
 
-    fn check_node(&mut self, chunks: Chunks<'_>, node: BlockPos) {
+    fn check_node(&mut self, chunks: &Chunks<'_>, node: BlockPos) {
         match self.layer() {
             LightLayer::Sky => self.check_sky_node(chunks, node),
             LightLayer::Block => self.check_block_node(chunks, node),
@@ -212,7 +212,7 @@ impl LightEngine {
         self.increase.push_back((node, data));
     }
 
-    fn propagate_decrease(&mut self, chunks: Chunks<'_>, node: BlockPos, data: u64) {
+    fn propagate_decrease(&mut self, chunks: &Chunks<'_>, node: BlockPos, data: u64) {
         match self.layer() {
             LightLayer::Sky => self.propagate_sky_decrease(node, data),
             LightLayer::Block => self.propagate_block_decrease(chunks, node, data),
@@ -221,7 +221,7 @@ impl LightEngine {
 
     /// 一项增加只在这一格还是入队时的等级时才传播，后来变得更亮的话会有另一项。
     /// 光源的那一项例外：它先把这一格点亮到自己的等级。
-    fn propagate_increase(&mut self, chunks: Chunks<'_>, node: BlockPos, data: u64) {
+    fn propagate_increase(&mut self, chunks: &Chunks<'_>, node: BlockPos, data: u64) {
         let mut level = self.storage.stored_level(node);
         let target = entry::from_level(data);
         if entry::is_increase_from_emission(data) && level < target {

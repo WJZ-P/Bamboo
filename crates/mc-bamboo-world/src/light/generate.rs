@@ -254,7 +254,7 @@ fn light_of(
     }
     drop(init_scope);
     let run_scope = mc_bamboo_core::scope_profile::scope("light.initialize_run");
-    engines.run_light_updates(view);
+    engines.run_light_updates(&view);
     drop(run_scope);
 
     // `ChunkStatusTasks.light`：逐个点亮光源（先方块光后天空光），再跑到底。
@@ -262,11 +262,11 @@ fn light_of(
     let positions: Vec<ChunkPos> = edited.keys().copied().collect();
     let sources_scope = mc_bamboo_core::scope_profile::scope("light.sources");
     for pos in positions {
-        engines.propagate_light_sources(view, pos);
+        engines.propagate_light_sources(&view, pos);
     }
     drop(sources_scope);
     let run_scope = mc_bamboo_core::scope_profile::scope("light.run");
-    engines.run_light_updates(view);
+    engines.run_light_updates(&view);
     drop(run_scope);
     let _scope = mc_bamboo_core::scope_profile::scope("light.extract");
 

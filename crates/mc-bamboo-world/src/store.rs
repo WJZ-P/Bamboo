@@ -344,7 +344,7 @@ impl ChunkStore {
             light: engine,
             ..
         } = self;
-        engine.rebind_area(pos, Self::chunks_view(template, edited, loaded.as_ref()));
+        engine.rebind_area(pos, &Self::chunks_view(template, edited, loaded.as_ref()));
         Ok(())
     }
 
@@ -762,7 +762,10 @@ impl ChunkStore {
             light: engine,
             ..
         } = self;
-        engine.run_updates(Self::chunks_view(template, edited, loaded.as_ref()), budget)
+        engine.run_updates(
+            &Self::chunks_view(template, edited, loaded.as_ref()),
+            budget,
+        )
     }
 
     /// 光照引擎读方块时的视图，带已加载集合。
@@ -896,7 +899,7 @@ impl ChunkStore {
             light: engine,
             ..
         } = self;
-        engine.rebind_area(pos, Self::chunks_view(template, edited, loaded.as_ref()));
+        engine.rebind_area(pos, &Self::chunks_view(template, edited, loaded.as_ref()));
         self.edited.bump_revision(pos);
         let has_skylight = self.light.has_skylight();
         Ok(Box::new(ChunkColumn::new(
@@ -975,7 +978,7 @@ impl ChunkStore {
             light: engine,
             ..
         } = self;
-        engine.rebind_area(pos, Self::chunks_view(template, edited, loaded.as_ref()));
+        engine.rebind_area(pos, &Self::chunks_view(template, edited, loaded.as_ref()));
         // 放进来的全部动作（含 rebind_area 补建的数据层）都做完之后才记起点，
         // 否则一柱原样盒子刚放进来就会被自己的段状态重算判成「改过」。
         let revision = self.revision(pos);

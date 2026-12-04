@@ -19,6 +19,7 @@ pub(crate) mod sources;
 mod storage;
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashSet},
     sync::OnceLock,
 };
@@ -81,7 +82,16 @@ impl SectionPos {
 }
 
 /// 光照引擎读区块的地方，官方的 `LightChunkGetter`。超平坦世界里每个区块都在。
-#[derive(Debug, Clone, Copy)]
+///
+/// 记住上一次 [`chunk`](Self::chunk) 查到的区块：传播时连着读的格子大多在同一个区块里，
+/// 坐标相同就不再查已加载集合和区块表。视图只借着区块表，借用期间谁也改不了它，
+/// 所以记住的区块一直是对的；换一份视图（[`with_past`](Self::with_past)）就从头记。
+///
+/// Remembers the chunk of the previous [`chunk`](Self::chunk) lookup:
+/// propagation reads mostly stay in one chunk, so a repeated position skips
+/// the loaded set and the chunk table. The view only borrows the store, which
+/// nobody can change meanwhile; a new view starts with nothing remembered.
+#[derive(Debug, Clone)]
 pub(crate) struct Chunks<'a> {
     template: &'a Chunk,
     edited: &'a ChunkMap<Chunk>,
@@ -89,6 +99,8 @@ pub(crate) struct Chunks<'a> {
     loaded: Option<&'a HashSet<ChunkPos, ChunkHasherBuilder>>,
     /// 光照落后时，正在算的这一轮排好之后又改过的区块在那一刻的样子，先读它们。
     past: Option<&'a ChunkMap<Chunk>>,
+    /// 上一次查到的区块和它的坐标。
+    last: Cell<Option<(ChunkPos, &'a Chunk)>>,
 }
 
 impl<'a> Chunks<'a> {
@@ -98,22 +110,24 @@ impl<'a> Chunks<'a> {
             edited,
             loaded: None,
             past: None,
+            last: Cell::new(None),
         }
     }
 
     /// 已加载模式：只有 `loaded` 里的坐标有方块，别的位置读成空。
     pub(crate) fn with_loaded(mut self, loaded: &'a HashSet<ChunkPos, ChunkHasherBuilder>) -> Self {
         self.loaded = Some(loaded);
+        self.last.set(None);
         self
     }
 
     /// 这个位置的区块有没有加载。无限模式恒为真。
-    pub(crate) fn is_loaded(self, pos: ChunkPos) -> bool {
+    pub(crate) fn is_loaded(&self, pos: ChunkPos) -> bool {
         self.loaded.is_none_or(|set| set.contains(&pos))
     }
 
     /// 同一个世界，但 `past` 里有的区块读 `past` 里的。
-    fn with_past<'b>(self, past: &'b ChunkMap<Chunk>) -> Chunks<'b>
+    fn with_past<'b>(&self, past: &'b ChunkMap<Chunk>) -> Chunks<'b>
     where
         'a: 'b,
     {
@@ -122,10 +136,23 @@ impl<'a> Chunks<'a> {
             edited: self.edited,
             loaded: self.loaded,
             past: (!past.is_empty()).then_some(past),
+            last: Cell::new(None),
         }
     }
 
-    pub(crate) fn chunk(self, pos: ChunkPos) -> &'a Chunk {
+    #[inline]
+    pub(crate) fn chunk(&self, pos: ChunkPos) -> &'a Chunk {
+        if let Some((last, chunk)) = self.last.get()
+            && last == pos
+        {
+            return chunk;
+        }
+        let chunk = self.look_up(pos);
+        self.last.set(Some((pos, chunk)));
+        chunk
+    }
+
+    fn look_up(&self, pos: ChunkPos) -> &'a Chunk {
         if !self.is_loaded(pos) {
             // 没加载的位置没有方块。给光照引擎一个全空气区块，
             // 它的段都是空的，段状态和邻居计数按「没有方块」算。光照引擎对它只问
@@ -145,7 +172,7 @@ impl<'a> Chunks<'a> {
     }
 
     /// `getState`。世界外是空气。
-    pub(crate) fn state(self, pos: BlockPos) -> u32 {
+    pub(crate) fn state(&self, pos: BlockPos) -> u32 {
         // 和 `ChunkStore::block` 一样先按世界高度算好层数，查区块和查界互不依赖。
         // 视图里的区块（含没加载时的全空气区块）都不比模板矮。
         let height = self.template.height();
@@ -161,7 +188,7 @@ impl<'a> Chunks<'a> {
     }
 
     /// `SkyLightEngine.getLowestSourceY`，世界坐标。
-    pub(crate) fn lowest_source_y(self, x: i32, z: i32) -> i32 {
+    pub(crate) fn lowest_source_y(&self, x: i32, z: i32) -> i32 {
         self.chunk(ChunkPos::new(x >> 4, z >> 4))
             .sky_light_sources()
             .lowest_source_y((x & 15) as usize, (z & 15) as usize)
@@ -231,11 +258,11 @@ impl LevelLight {
         for &pos in &grid {
             engines.initialize_chunk(template, pos);
         }
-        engines.run_light_updates(chunks);
+        engines.run_light_updates(&chunks);
         for &pos in &grid {
-            engines.propagate_light_sources(chunks, pos);
+            engines.propagate_light_sources(&chunks, pos);
         }
-        engines.run_light_updates(chunks);
+        engines.run_light_updates(&chunks);
 
         let origin = ChunkPos::new(0, 0);
         let lit = |engine: &LightEngine, layer| {
@@ -281,7 +308,7 @@ impl LevelLight {
     ///
     /// 工作量是任务数加上传播的步数，到了 `budget` 就停，哪怕一轮算到一半，下次接着算。
     /// 按工作量而不是按时间停，同样的改动在哪台机器上都在同一个 tick 算完。返回这次的工作量。
-    pub(crate) fn run_updates(&mut self, chunks: Chunks<'_>, budget: usize) -> usize {
+    pub(crate) fn run_updates(&mut self, chunks: &Chunks<'_>, budget: usize) -> usize {
         self.queue.schedule();
         // 至少做一点，不然给 0 的时候永远停在原地。
         let budget = budget.max(1);
@@ -294,7 +321,7 @@ impl LevelLight {
                 work += self.engines.start_round(tasks);
             }
             let view = self.queue.view(chunks);
-            if self.engines.continue_round(view, &mut work, budget) {
+            if self.engines.continue_round(&view, &mut work, budget) {
                 self.engines.publish(&mut self.visible);
                 self.queue.finish_round();
             }
@@ -391,7 +418,7 @@ impl LevelLight {
     /// 邻居柱里补建的段记进 [`take_changes`](Self::take_changes)。
     ///
     /// 只在光照全部算完时调用；两层和「正在算 / 给别人读」两份都要更新，补建的内容相同。
-    pub(crate) fn rebind_area(&mut self, pos: ChunkPos, chunks: Chunks<'_>) {
+    pub(crate) fn rebind_area(&mut self, pos: ChunkPos, chunks: &Chunks<'_>) {
         debug_assert!(self.ready_to_move_columns(), "搬区块束之前要先把光照跑完");
         // 段状态只由方块决定，四份存储写进去的是同一份，只算一次。
         let area = SectionStatesAround::compute(pos, chunks, self.height());

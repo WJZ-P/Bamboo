@@ -43,7 +43,7 @@ impl SectionStatesAround {
     ///
     /// 每个区块柱先压成一个掩码（第 n 位 = 第 n 个光照段有方块），邻居计数就是
     /// 在 3×3 个掩码上数上下各一段的窗口里有几位。区块只查 25 次。
-    pub(crate) fn compute(pos: ChunkPos, chunks: super::Chunks<'_>, height: LevelHeight) -> Self {
+    pub(crate) fn compute(pos: ChunkPos, chunks: &super::Chunks<'_>, height: LevelHeight) -> Self {
         // 方块段在光照柱数组里从这一位开始：主世界是 1（下面还有一段光照段），
         // 0..256 的维度是 5（见 [`LightColumn`] 的段号框）。
         let first_block_slot = frame_slot(height.min_section_y()).expect("世界在段号框里");
