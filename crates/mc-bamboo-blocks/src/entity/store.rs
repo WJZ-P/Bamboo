@@ -1964,6 +1964,17 @@ impl EntityStore {
         Some(result)
     }
 
+    /// 整行取出、由对拍夹具改过之后，放回前收回种类层身份并让登记表跟着换。
+    /// Before putting back a row an oracle fixture took out and edited, adopt its
+    /// kind-level identity and move the registry claim.
+    #[cfg(feature = "oracle-samples")]
+    pub(crate) fn follow_edited_uuid(&self, entity: &mut Entity) {
+        entity.adopt_kind_uuid();
+        if let Some(old) = self.taken.get(&entity.id).map(|slot| slot.uuid) {
+            self.follow_uuid_change(old, entity);
+        }
+    }
+
     /// 回调改了已登记实体的 UUID 时让登记表跟着换；新值已被占用就换回原值。
     /// 官方加入世界后不再改 UUID（`/data` 会换回去），这里只服务夹具和测试。
     ///
@@ -2559,8 +2570,13 @@ impl EntityStore {
     /// `addFreshEntity` 的另一半：把 [`Self::prepare`] 过的实体放进表。
     ///
     /// The other half of `addFreshEntity`: put a prepared entity in the table.
-    pub fn add(&mut self, entity: Entity) -> EntityUid {
+    pub fn add(&mut self, mut entity: Entity) -> EntityUid {
         let uid = entity.id;
+        if !entity.uuid_reserved {
+            // 夹具在构造和加入之间直接写种类层身份的情况。
+            // A fixture may write the kind-level identity between construction and admission.
+            entity.adopt_kind_uuid();
+        }
         if !entity.removed && (entity.uuid_reserved || self.claim_uuid(entity.uuid, uid)) {
             self.queue_spawn(entity.split());
         }
@@ -2753,15 +2769,34 @@ impl EntityStore {
     }
 
     pub fn remove(&mut self, uid: EntityUid) {
-        let Some(row) = self.take_row_leaving_dimension(uid) else {
+        let Some(row) = self.index.remove(&uid) else {
             return;
         };
-        let vehicle = row.public.vehicle;
-        let passengers = row.public.passengers;
-        let caravan = match &row.public.kind {
+        self.unindex_sub(uid, row);
+        self.taken.remove(&uid);
+        self.taken_snapshots.remove(&uid);
+        // 就地读出要用的几个字段、就地析构：整行有五百多字节，大量掉落物和经验球
+        // 被移除时，把行搬出来再层层返回比登记表本身贵得多。
+        // Read the few needed fields and drop the row where it lies: a row is over five
+        // hundred bytes, and moving it out through several returns costs far more than
+        // the registry itself when items and orbs are removed in bulk.
+        let Some(entry) = self.slots[row].as_mut() else {
+            return;
+        };
+        let uuid = entry.public.uuid;
+        let vehicle = entry.public.vehicle;
+        let passengers = std::mem::take(&mut entry.public.passengers);
+        let caravan = match &entry.public.kind {
             KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
             _ => None,
         };
+        let chunk = entry.public.chunk_position();
+        let sections = section_range(&entry.public.bounding_box());
+        self.slots[row] = None;
+        self.chunk_index_remove(uid, chunk);
+        self.grid_remove_range(row, sections);
+        self.free.push(row);
+        self.release_uuid(uuid, uid);
         if let Some(links) = caravan {
             for (other, is_head) in [(links.head, true), (links.tail, false)] {
                 if let Some(other) = other {

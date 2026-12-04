@@ -2962,8 +2962,16 @@ impl AlertTarget {
                 return Self::read(world, player.uid);
             }
         }
-        let uid = world.level().entities_table().uid_by_uuid(&uuid)?;
-        Self::read(world, uid)
+        if let Some(uid) = world.level().entities_table().uid_by_uuid(&uuid) {
+            return Self::read(world, uid);
+        }
+        // 正在 tick 的攻击者已经从表里取出，登记表找得到编号、表里读不到行。
+        // The ticking attacker is out of the table: the registry knows its ID but the
+        // row cannot be read.
+        TICKING_ATTACKER
+            .with(std::cell::Cell::get)
+            .filter(|info| info.uuid == Some(uuid))
+            .map(Self::from_info)
     }
 }
 

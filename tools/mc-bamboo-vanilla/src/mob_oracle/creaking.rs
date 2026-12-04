@@ -210,7 +210,7 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
             }
         });
         heart.set_creaking_info([0, 0, 0, 1], false);
-        level.entities.insert_row_preserving(entity.split());
+        assert!(level.entities.admit_row(entity.split()));
         let _ = level.entities.take_spawn_snapshots();
     }
     level.block_entities.insert(Box::new(heart));

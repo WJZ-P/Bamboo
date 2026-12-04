@@ -15831,9 +15831,7 @@ public final class MobOracle {
         var projectile = item.asProjectile(level, config.positionFunction().getDispensePosition(source, facing), stack,
                 facing);
         setRandom(projectile, level.entitySeeds.nextLong());
-        if (!(projectile instanceof net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge)) {
-            projectile.setUUID(Mth.createInsecureUUID(projectile.getRandom()));
-        }
+        projectile.setUUID(Mth.createInsecureUUID(projectile.getRandom()));
         net.minecraft.world.entity.projectile.Projectile.spawnProjectileUsingShoot(projectile, level, stack,
                 facing.getStepX(), facing.getStepY(), facing.getStepZ(), config.power(), config.uncertainty());
         stack.shrink(1);

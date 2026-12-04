@@ -7,18 +7,28 @@ use mc_bamboo_blocks::{EntityStore, entity::Entity};
 use mc_bamboo_core::Vec3;
 use mc_bamboo_protocol::item::ItemStack;
 
-const ISLANDS: usize = 4;
 const BATCH: usize = 256;
-const TICKS: usize = 1000;
 
 fn main() {
+    // 岛数缺省 4；设成 1 可以量不带跨线程争用的单岛开销。
+    // Four islands by default; one island measures the cost without cross-thread contention.
+    let islands_wanted = std::env::var("CHURN_ISLANDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|&count: &usize| count >= 1)
+        .unwrap_or(4);
+    // 采样剖析时把刻数调大。 / Raise the tick count when sampling a profile.
+    let ticks = std::env::var("CHURN_TICKS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1000_usize);
     let mut home = EntityStore::new();
     let mut islands = Vec::new();
-    for island in 1..ISLANDS {
+    for island in 1..islands_wanted {
         islands.push(home.split_off(&BTreeSet::new(), island as i64).unwrap());
     }
     islands.push(home);
-    let start = Barrier::new(ISLANDS);
+    let start = Barrier::new(islands_wanted);
     let mut samples = thread::scope(|scope| {
         let jobs: Vec<_> = islands
             .into_iter()
@@ -27,9 +37,9 @@ fn main() {
                 let start = &start;
                 scope.spawn(move || {
                     let mut ids = Vec::with_capacity(BATCH);
-                    let mut samples = Vec::with_capacity(TICKS);
+                    let mut samples = Vec::with_capacity(ticks);
                     start.wait();
-                    for tick in 0..TICKS + 50 {
+                    for tick in 0..ticks + 50 {
                         let before = Instant::now();
                         store.begin_tick();
                         for n in 0..BATCH {
@@ -61,7 +71,7 @@ fn main() {
     });
     samples.sort_unstable();
     println!(
-        "islands={ISLANDS} ticks={TICKS} pairs_per_island_tick={BATCH} p50_us={} p95_us={}",
+        "islands={islands_wanted} ticks={ticks} pairs_per_island_tick={BATCH} p50_us={} p95_us={}",
         samples[samples.len() / 2] / 1000,
         samples[samples.len() * 95 / 100] / 1000
     );

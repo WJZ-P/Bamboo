@@ -5330,7 +5330,8 @@ impl<'a> World<'a> {
     ///
     /// Puts an entity taken by [`Self::take_entity_for_oracle`] back.
     #[cfg(feature = "oracle-samples")]
-    pub fn put_entity_for_oracle(&mut self, entity: crate::entity::Entity) {
+    pub fn put_entity_for_oracle(&mut self, mut entity: crate::entity::Entity) {
+        self.level.entities_table().follow_edited_uuid(&mut entity);
         self.level.put_entity(entity);
     }
 
