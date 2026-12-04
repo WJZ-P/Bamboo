@@ -1965,17 +1965,18 @@ fn disk_display_waits_for_remote_data_and_pairs_with_the_same_bytes_as_one_islan
     crate::world::with_stack(move || assert_eq!(run(false), run(true)));
 }
 
-/// 手工跑的微基准，照 islands-8 的一个岛：10 名玩家在 (8.5, 8.5) 半径 8 格里游走（每刻
-/// 0.215 格），256 个掉落物 16×16、间距 2 格摆在约 60–100 格外，`BENCH_MOBS`（缺省 90）只
-/// 牛和僵尸散在 100 格内、每刻都挪一点。每刻照正式顺序推进区块视图和发区块（不计时），
+/// 手工跑的微基准，照 islands-8 的一个岛：`BENCH_PLAYERS`（缺省 10）名玩家在 (8.5, 8.5) 半径
+/// 8 格里游走（每刻 0.215 格），`BENCH_DROPS`（缺省 256）个掉落物每行 16 个、间距 2 格摆在约
+/// 60–100 格外，`BENCH_MOBS`（缺省 90）只牛和僵尸散在 100 格内、每刻都挪一点。每刻照正式顺序推进区块视图和发区块（不计时），
 /// 再计一次 `sync` 加刷出。`BENCH_ROUNDS` 轮（缺省 4）× `BENCH_TICKS` 刻（缺省 400）。
 /// 用法：`cargo test -p mc-bamboo-game --release --lib
 /// entity_tracking::tests::island_tracking_bench -- --ignored --nocapture`。
 ///
-/// Manual microbenchmark shaped like one islands-8 island: 10 players
-/// wandering within 8 blocks of (8.5, 8.5) at 0.215 blocks a tick, 256 drops
-/// in a 16×16 grid 2 blocks apart some 60-100 blocks away, and `BENCH_MOBS`
-/// (90) cows and zombies within 100 blocks that all move a little every tick.
+/// Manual microbenchmark shaped like one islands-8 island: `BENCH_PLAYERS`
+/// (10) players wandering within 8 blocks of (8.5, 8.5) at 0.215 blocks a
+/// tick, `BENCH_DROPS` (256) drops 16 a row 2 blocks apart some 60-100 blocks
+/// away, and `BENCH_MOBS` (90) cows and zombies within 100 blocks that all
+/// move a little every tick.
 /// Each tick advances chunk views and chunk sending as the server does
 /// (untimed), then times one `sync` plus flush.
 #[test]
@@ -1992,21 +1993,27 @@ fn island_tracking_bench() {
             .unwrap_or(default)
     };
     let mobs = number("BENCH_MOBS", 90);
+    let count = i32::try_from(number("BENCH_PLAYERS", 10)).expect("人数不大");
+    let drops = i32::try_from(number("BENCH_DROPS", 256)).expect("掉落物不多");
     let rounds = number("BENCH_ROUNDS", 4);
     let ticks = number("BENCH_TICKS", 400);
     let mut rng = Rng(20_261_204);
     let center = (8.5, 8.5);
-    let players: Vec<(i32, f64, f64, i8)> = (0..10)
+    // 起点排成方阵：人少时每行 4 个，人多时每行 9 个，都在游走半径以内。
+    // Start in a grid: 4 a row for few players, 9 for many, inside the wander radius.
+    let columns = if count <= 12 { 4 } else { 9 };
+    let rows = (count + columns - 1) / columns;
+    let players: Vec<(i32, f64, f64, i8)> = (0..count)
         .map(|bot| {
-            let x = center.0 + f64::from(bot % 4) - 1.5;
-            let z = center.1 + f64::from(bot / 4) - 1.0;
+            let x = center.0 + f64::from(bot % columns) - f64::from(columns - 1) / 2.0;
+            let z = center.1 + f64::from(bot / columns) - f64::from(rows - 1) / 2.0;
             (1 + bot, x, z, 8)
         })
         .collect();
     let mut positions: Vec<(f64, f64)> = players.iter().map(|&(_, x, z, _)| (x, z)).collect();
     let mut pair = Pair::new(8, &players);
     pair.settle_chunks();
-    for index in 0..256 {
+    for index in 0..drops {
         let x = 64.0 + 2.0 * f64::from(index % 16) + 0.5;
         let z = -16.0 + 2.0 * f64::from(index / 16) + 0.5;
         pair.spawn(0, x, z);
@@ -2077,8 +2084,9 @@ fn island_tracking_bench() {
             }
         }
         println!(
-            "ISLAND-TRACKING-BENCH round={round} entities={} mobs={mobs} sync={:.3}us",
-            256 + mobs,
+            "ISLAND-TRACKING-BENCH round={round} players={count} entities={} mobs={mobs} \
+             sync={:.3}us",
+            u64::try_from(drops).expect("不是负数") + mobs,
             spent.as_secs_f64() * 1e6 / ticks as f64
         );
     }
