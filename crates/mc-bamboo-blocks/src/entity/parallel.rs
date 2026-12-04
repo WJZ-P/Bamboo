@@ -608,6 +608,16 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.block_change_stamp()
     }
 
+    fn section_is_safe_path_neighbor(
+        &self,
+        section_x: i32,
+        section_y: i32,
+        section_z: i32,
+    ) -> bool {
+        self.inner
+            .section_is_safe_path_neighbor(section_x, section_y, section_z)
+    }
+
     fn moving_piston_shape(&self, pos: BlockPos) -> Option<Vec<Aabb>> {
         self.inner.moving_piston_shape(pos)
     }

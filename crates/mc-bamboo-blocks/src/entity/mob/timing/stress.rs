@@ -536,6 +536,13 @@ struct StressSource {
         crate::entity::mob::brain::Activity,
         crate::entity::mob::brain::Activity,
     )>,
+    /// 有寻路危险邻居方块的段；没登记的格子按 `default` 算，`default` 危险时一段都不安全。
+    /// 并行视图的地形在构造后不再变，开头算一次就够。
+    ///
+    /// Sections holding a dangerous pathfinding neighbour. The view's terrain never
+    /// changes after construction, so this is computed once.
+    dangerous_sections: std::collections::HashSet<(i32, i32, i32)>,
+    default_safe: bool,
 }
 
 impl StressSource {
@@ -559,11 +566,24 @@ impl StressSource {
                 )
             })
             .collect();
+        let dangerous = |state: u32| {
+            mc_bamboo_data::neighbor_path_type_of_state(state)
+                != Some(mc_bamboo_data::PathType::Open)
+        };
+        let dangerous_sections = terrain
+            .cells
+            .iter()
+            .filter(|&(_, &state)| dangerous(state))
+            .map(|(pos, _)| (pos.x >> 4, pos.y >> 4, pos.z >> 4))
+            .collect();
+        let default_safe = !dangerous(terrain.default);
         Self {
             terrain,
             clock: std::sync::atomic::AtomicI64::new(0),
             template,
             activities,
+            dangerous_sections,
+            default_safe,
         }
     }
 }
@@ -574,6 +594,21 @@ impl BlockSource for StressSource {
             return BlockState(blocks::VOID_AIR);
         }
         BlockState(self.terrain.state_at(pos))
+    }
+
+    fn section_is_safe_path_neighbor(
+        &self,
+        section_x: i32,
+        section_y: i32,
+        section_z: i32,
+    ) -> bool {
+        // 和 `block_state` 一样：世界高度 -64..=319 以外是虚空空气，那几段按不安全回答。
+        // Like `block_state`: outside -64..=319 is void air, and those sections answer false.
+        (-4..=19).contains(&section_y)
+            && self.default_safe
+            && !self
+                .dangerous_sections
+                .contains(&(section_x, section_y, section_z))
     }
 
     fn facts(&self) -> ViewFacts {

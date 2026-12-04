@@ -193,6 +193,23 @@ pub trait BlockSource: Sync {
         true
     }
 
+    /// 这一整段 16³ 里没有寻路的危险邻居方块（`checkNeighbourBlocks` 会因它改类型的
+    /// 方块）。一格 3×3×3 邻域覆盖到的段都安全时，寻路不用逐格扫那 24 个邻居。
+    /// 默认按「不安全」回答，带区块表的视图覆盖它。
+    ///
+    /// Whether a whole 16³ section holds no dangerous pathfinding neighbour (a block
+    /// that makes `checkNeighbourBlocks` change the type). When every section covering a
+    /// cell's 3×3×3 neighbourhood is safe, pathfinding skips the 24-neighbour scan.
+    /// Defaults to false; views with a chunk store override it.
+    fn section_is_safe_path_neighbor(
+        &self,
+        _section_x: i32,
+        _section_y: i32,
+        _section_z: i32,
+    ) -> bool {
+        false
+    }
+
     /// 官方 `PoiManager.getInRange(#bee_home, ...)` 的全部位置，供
     /// `BeeLocateHiveGoal` 用；有 POI 表的视图覆盖它，没有 POI 数据的默认返回空。
     /// 并行视图没有方块实体表，`beehive_full` 按未满处理。
@@ -450,6 +467,16 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn block_change_stamp(&self) -> u64 {
         self.0.block_change_stamp()
+    }
+
+    fn section_is_safe_path_neighbor(
+        &self,
+        section_x: i32,
+        section_y: i32,
+        section_z: i32,
+    ) -> bool {
+        self.0
+            .section_is_safe_path_neighbor(section_x, section_y, section_z)
     }
 
     fn moving_piston_shape(&self, pos: BlockPos) -> Option<Vec<Aabb>> {
