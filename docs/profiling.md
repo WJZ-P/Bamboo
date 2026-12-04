@@ -2932,13 +2932,13 @@ bamboo-loadtest --addr 127.0.0.1:35001 --bots 80 --pattern wander --layout clust
 少 1000 万条），周期数均值 46.40 → 43.85 G。第一组负载低一些，但阶段耗时同样跟着负载漂移，
 A/B 之间的差别落在噪声里。
 
-## 待编号. 生物热路径的测量（2026-12-04，分支 `perf-mobs`）
+## 24. 生物热路径的测量（2026-12-04，分支 `perf-mobs`）
 
-改动和一致性证据见 [performance-optimizations.md 第 待编号 节](performance-optimizations.md)。
+改动和一致性证据见 [performance-optimizations.md 第 47 节](performance-optimizations.md)。
 这一节只记命令和原始数字。同机另有 5 个代理在编译和测试，1 分钟负载 20–115；所有对照都是
 同一时间段里交替跑的，跨行、跨小节不要相减。
 
-### 待编号.1 命令
+### 24.1 命令
 
 每个版本先编一个 release 测试二进制、拷进工作树的 `target/agent-tmp/base/`，再交替运行：
 
@@ -2961,7 +2961,7 @@ STRESS_TICKS=50 STRESS_THREADS=1,8 \
 版本：`blocks-fix` = 夹具修正 `1985d0e57`（原实现），`blocks-step1` = 寻路 `f12a6a8d0`，
 `blocks-push2` = 加范围查询、发布迭代器、合并借读，`blocks-push3` = 再加 `RowBox` 和旧行原地处理。
 
-### 待编号.2 寻路
+### 24.2 寻路
 
 夹具修正前后（`blocks-base` 原夹具 → `blocks-fix`，同一份寻路代码，`chase-obstacles`，负载约 70）：
 寻路累计 8.835 / 10.112 → 1.908 / 1.839 ms / 刻，请求 5.9 / 刻、展开 533.3 / 刻、成功 5.9 / 刻两边相同。
@@ -2989,7 +2989,7 @@ STRESS_TICKS=50 STRESS_THREADS=1,8 \
 
 两边每次都是 mixed 展开 37297、摘要 `e8333b08a282cdcb`，chase 展开 12792、摘要 `717014beab870eb9`。
 
-### 待编号.3 推挤（`tower-1x1`）
+### 24.3 推挤（`tower-1x1`）
 
 350 只牛，7 线程，`MOB_STRESS_WARM=50 MOB_STRESS_MEASURE=100`，3 轮交替；「推挤」是各线程推挤
 耗时之和，「算」是框架的 compute 墙钟（ms / 刻）。每次推挤命令都是 2800.0 / 刻，寻路请求 1.4 / 刻。
@@ -3020,7 +3020,7 @@ STRESS_TICKS=50 STRESS_THREADS=1,8 \
 够数以后仍把剩下的候选整表排了序。修掉、再加 `RowBox` 之后是第二、三组。第三组负载过百，
 p95 / p99 主要是同机调度抖动。
 
-### 待编号.4 发布阶段（`stress_reports_compute_apply_and_clone_costs`）
+### 24.4 发布阶段（`stress_reports_compute_apply_and_clone_costs`）
 
 3000 掉落物 + 300 下落方块，`STRESS_TICKS=50`，每格是 50 刻累计（ms），「发布」= 发布 + 寻路阶段 +
 `begin_entity_tick`。
@@ -3067,7 +3067,7 @@ p95 / p99 主要是同机调度抖动。
 单线程那一行最稳：每刻 0.49 → 0.27 ms（−45%）。8 线程时发布这一段里还有唤醒线程池、
 `begin_entity_tick` 等开销，跟着同机负载大幅起伏，只看方向。
 
-### 待编号.5 掉落物合并（`item_merge_density_stress`）
+### 24.5 掉落物合并（`item_merge_density_stress`）
 
 500 个单件物品，7 线程 80 刻，每个版本一次跑两轮（`round` 0 / 1）× 两种间距。实体刻 p50 / p99（µs）、
 80 刻累计的算 / 发布（ms）；两边 80 刻后存活实体都是间距 0.1 剩 15 个、间距 8 剩 500 个。
@@ -3084,7 +3084,7 @@ A `blocks-step1`、B `blocks-push3`，负载 113–115：
 
 间距 8 时物品互相够不着、不合并，这里的变化主要来自发布阶段；间距 0.1 时算阶段里含合并寻邻。
 
-### 待编号.6 行为统计
+### 24.6 行为统计
 
 全部 19 个 `mob_stress` 场景（`MOB_STRESS_SCENE` 不设，7 线程，`MOB_STRESS_WARM=50 MOB_STRESS_MEASURE=100`，
 碰撞上限 8、降频开、独立寻路阶段缺省预算），改前 `blocks-fix` 和最终 `blocks-push3` 各跑一遍，
