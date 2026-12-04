@@ -992,6 +992,70 @@ fn public_snapshots_match_the_full_table_in_uid_order() {
     }
 }
 
+/// 就地比较（`pairing_values_unchanged`）对它认的几类和「算出来再比」逐个相同：空的和
+/// 不空的物品堆、数量和组件不同的物品堆、经验值、下落方块的起点、默认和缩短过的 TNT 引信，
+/// 每一种都和各种上一刻的值（空的、自己的、别人的、同类不同值、多一项）比。别的类型一律
+/// 不认，照常重算。
+///
+/// The in-place comparison agrees exactly with computing and comparing for
+/// the kinds it handles: empty and non-empty stacks, stacks differing in
+/// count or components, experience values, falling block starts, default and
+/// shortened TNT fuses, each against many previous values (empty, its own,
+/// another kind's, same kind with another value, one item too many). Other
+/// kinds are never handled.
+#[test]
+fn in_place_pairing_comparison_agrees_with_recomputing() {
+    let mut tagged = ItemStack::new(mc_bamboo_data::items::STONE, 1);
+    tagged.added.push((1, vec![0]));
+    let stacks = [
+        ItemStack::empty(),
+        ItemStack::new(mc_bamboo_data::items::STONE, 1),
+        ItemStack::new(mc_bamboo_data::items::STONE, 2),
+        ItemStack::new(mc_bamboo_data::items::DIRT, 1),
+        tagged,
+    ];
+    let mut kinds: Vec<KindData<'_>> = stacks.iter().map(KindData::Item).collect();
+    for value in [0, 1, 7] {
+        kinds.push(KindData::ExperienceOrb { value });
+    }
+    for start in [BlockPos::new(0, 64, 0), BlockPos::new(3, -5, 9)] {
+        kinds.push(KindData::FallingBlock {
+            state: BlockState(blocks::SAND),
+            start,
+        });
+    }
+    for fuse in [PrimedTnt::DEFAULT_FUSE, 10, 0] {
+        kinds.push(KindData::Tnt { fuse });
+    }
+    let mut lasts: Vec<Vec<EntityData>> = vec![
+        Vec::new(),
+        vec![EntityData::SharedFlags(0)],
+        vec![EntityData::ExperienceValue(3)],
+        vec![EntityData::TntFuse(PrimedTnt::DEFAULT_FUSE)],
+        vec![EntityData::FallingBlockStart(BlockPos::new(1, 1, 1))],
+    ];
+    lasts.extend(kinds.iter().map(KindData::pairing_values));
+    lasts.extend(kinds.iter().map(|kind| {
+        let mut values = kind.pairing_values();
+        values.push(EntityData::NoGravity(true));
+        values
+    }));
+    let mut equal = 0;
+    for kind in &kinds {
+        for last in &lasts {
+            let recomputed = kind.pairing_values() == *last;
+            equal += usize::from(recomputed);
+            assert_eq!(
+                kind.pairing_values_unchanged(last),
+                recomputed,
+                "{kind:?} against {last:?}"
+            );
+        }
+    }
+    assert!(equal > kinds.len(), "每一种都要和自己相同过");
+    assert!(!KindData::LightningBolt.pairing_values_unchanged(&[]));
+}
+
 /// 没动的实体只和「硬变」的玩家、锚点落在可见边界附近的「小挪」玩家重判。一圈静止的
 /// 掉落物摆在 60–102 格（物品的追踪距离和视距取小，正好跨过 64 / 96 两条边），三名玩家在
 /// 原点附近小步来回挪、偶尔跳一大段（离开锚点）、偶尔改视距，每刻照正式顺序推进区块视图和

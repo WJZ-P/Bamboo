@@ -657,6 +657,12 @@ impl TrackedEntity {
         // holograms close to free.
         let (recompute_data, pushed) = self.decor_changes(snapshot);
         let needs_sync = needs_sync || pushed;
+        // 掉落物这类至多一项的先就地和上一刻比，相同就不重算：等于算出来、比完再丢掉。
+        // Drops and the like (at most one item) compare in place first; when
+        // equal nothing is recomputed, the same as computing, comparing and
+        // dropping it.
+        let recompute_data =
+            recompute_data && !snapshot.data.pairing_values_unchanged(&self.last_data);
         let data = recompute_data.then(|| snapshot.data.pairing_values());
         let changed = data.as_ref().is_some_and(|data| *data != self.last_data);
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 每 10 刻（含第 0 刻）先发一次
@@ -1474,6 +1480,36 @@ impl<'a> KindData<'a> {
         match self {
             Self::Mob(mob) => Some(mob.y_head_rot),
             _ => None,
+        }
+    }
+
+    /// 不分配、不抄物品堆就能看出 [`Self::pairing_values`] 等于 `last` 时返回真：只认掉落物、
+    /// 经验球、下落的方块和 TNT 这几类至多一项的，对它们和「算出来再比」完全相同；别的类型
+    /// 一律返回假，调用方照常重算。
+    ///
+    /// True when [`Self::pairing_values`] is seen to equal `last` without
+    /// allocating or copying an item stack: only for drops, experience orbs,
+    /// falling blocks and TNT (at most one item each), where it agrees exactly
+    /// with computing and comparing; false for every other kind, which the
+    /// caller recomputes as usual.
+    fn pairing_values_unchanged(&self, last: &[EntityData]) -> bool {
+        match (self, last) {
+            (Self::Item(stack), []) => stack.is_empty(),
+            (Self::Item(stack), [EntityData::Item(before)]) => {
+                !stack.is_empty() && before == *stack
+            }
+            (Self::ExperienceOrb { value }, []) => *value == 0,
+            (Self::ExperienceOrb { value }, [EntityData::ExperienceValue(before)]) => {
+                *value != 0 && before == value
+            }
+            (Self::FallingBlock { start, .. }, [EntityData::FallingBlockStart(before)]) => {
+                before == start
+            }
+            (Self::Tnt { fuse }, []) => *fuse == PrimedTnt::DEFAULT_FUSE,
+            (Self::Tnt { fuse }, [EntityData::TntFuse(before)]) => {
+                *fuse != PrimedTnt::DEFAULT_FUSE && before == fuse
+            }
+            _ => false,
         }
     }
 
