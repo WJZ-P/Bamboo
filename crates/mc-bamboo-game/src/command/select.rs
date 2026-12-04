@@ -1052,12 +1052,21 @@ mod predicate_tests {
     fn selector_options_short_circuit_before_consuming_the_world_random() {
         use mc_bamboo_command::{StringReader, argument::entity::parse_entity};
         let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
-        let mut generation = crate::datapack::DataGeneration::default();
-        generation.tables.predicates.insert(
-            "test:roll".into(),
-            r#"{"type":"random_chance","chance":1.0}"#.into(),
+        let mut layers = mc_bamboo_loot::data::Layers::default();
+        layers
+            .layer_mut(mc_bamboo_loot::data::Kind::Predicate)
+            .insert(
+                "test:roll".into(),
+                r#"{"type":"random_chance","chance":1.0}"#,
+            );
+        let loot = mc_bamboo_loot::LootData::new(
+            std::sync::Arc::clone(&region.global.data.tag_snapshot),
+            layers,
         );
-        region.global.data = std::sync::Arc::new(generation);
+        region.global.data = std::sync::Arc::new(crate::datapack::DataGeneration {
+            loot: std::sync::Arc::new(loot),
+            ..Default::default()
+        });
         let source = source::of(&region, id);
         let parse = |text| parse_entity(&mut StringReader::new(text), false, false).unwrap();
         let before = region.random.source().seed();

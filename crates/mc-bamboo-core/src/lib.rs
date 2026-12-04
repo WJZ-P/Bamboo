@@ -6,6 +6,7 @@ pub mod dimension;
 pub mod jmath;
 pub mod mth;
 pub mod profile;
+pub mod scope_profile;
 pub mod section_hash;
 pub mod sign;
 

@@ -229,11 +229,7 @@ impl StandAlone {
 /// 解析一个「新做」的函数。返回 `None` 表示这个 `type` 由 `function.rs` 自己处理。
 ///
 /// Parses a newly implemented function. `None` means `function.rs` handles this `type`.
-pub fn parse(
-    kind: &str,
-    map: &Map<String, Value>,
-    has_table: &dyn Fn(&str) -> bool,
-) -> Result<Option<Extended>> {
+pub fn parse(kind: &str, map: &Map<String, Value>) -> Result<Option<Extended>> {
     let extended = match kind {
         "minecraft:set_custom_data" => {
             let tag = required(map, "tag", kind)?;
@@ -255,12 +251,12 @@ pub fn parse(
         }
         "minecraft:set_contents" => Extended::SetContents {
             component: parse_container_component(required(map, "component", kind)?)?,
-            entries: parse_entries(required(map, "entries", kind)?, has_table)?,
+            entries: parse_entries(required(map, "entries", kind)?)?,
         },
         "minecraft:modify_contents" => Extended::ModifyContents {
             component: string(required(map, "component", kind)?, "component")?.to_owned(),
             modifier: Box::new(
-                parse_modifier(Some(required(map, "modifier", kind)?), has_table)?
+                parse_modifier(Some(required(map, "modifier", kind)?))?
                     .ok_or_else(|| invalid("modify_contents has no modifier"))?,
             ),
         },
@@ -672,10 +668,10 @@ fn parse_attribute_modifiers(map: &Map<String, Value>) -> Result<Vec<AttributeMo
     Ok(result)
 }
 
-fn parse_entries(value: &Value, has_table: &dyn Fn(&str) -> bool) -> Result<Vec<LootEntry>> {
+fn parse_entries(value: &Value) -> Result<Vec<LootEntry>> {
     array(value, "set_contents entries")?
         .iter()
-        .map(|entry| LootEntry::parse(entry, has_table))
+        .map(LootEntry::parse)
         .collect()
 }
 

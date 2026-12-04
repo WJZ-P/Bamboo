@@ -122,8 +122,109 @@ pub(crate) fn starts_generated_on_this_thread() -> u64 {
 
 const STARTS_CACHE_CAP: usize = 1024;
 
+/// 全进程共享的起点表的键：`(种子, 设置, flat, 是否生成结构, x, z)`。
+///
+/// Key of the process-wide starts table: `(seed, settings, flat, structures, x, z)`.
+type SharedStartsKey = (ThreadKey, i32, i32);
+/// 一个区块生成出来的起点，或正在算它的线程占位。
+///
+/// A chunk's generated starts, or the placeholder of the thread computing them.
+type SharedStartsSlot = Arc<OnceLock<Result<Arc<WorldStructureStarts>, String>>>;
+
+/// 全进程共享的起点表的一片：按插入顺序封顶。淘汰只影响速度，结果是纯函数。
+///
+/// One shard of the process-wide starts table, capped in insertion order.
+/// Eviction only costs time; the result is a pure function of the key.
+#[derive(Default)]
+struct SharedStartsShard {
+    slots: HashMap<SharedStartsKey, SharedStartsSlot>,
+    order: std::collections::VecDeque<SharedStartsKey>,
+}
+
+const SHARED_STARTS_SHARDS: usize = 16;
+/// 每片最多留多少个区块；16 片合起来约 181×181 个区块。绝大多数区块没有起点，
+/// 一条只有几十字节。
+///
+/// Chunks kept per shard; the 16 shards together cover about 181×181 chunks. Most
+/// chunks have no start and cost a few dozen bytes each.
+const SHARED_STARTS_SHARD_CAP: usize = 2048;
+static SHARED_STARTS: OnceLock<Vec<Mutex<SharedStartsShard>>> = OnceLock::new();
+
+fn shared_starts_shard(key: &SharedStartsKey) -> &'static Mutex<SharedStartsShard> {
+    use std::hash::{Hash, Hasher};
+    let shards = SHARED_STARTS.get_or_init(|| {
+        (0..SHARED_STARTS_SHARDS)
+            .map(|_| Mutex::new(SharedStartsShard::default()))
+            .collect()
+    });
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    &shards[(hasher.finish() as usize) % SHARED_STARTS_SHARDS]
+}
+
+/// 取这个键的占位（没有就新建）。锁内只查表，起点在锁外算。
+///
+/// The key's placeholder, created on first use. The lock covers only the lookup;
+/// starts are generated outside it.
+fn shared_starts_slot(key: &SharedStartsKey) -> SharedStartsSlot {
+    let Ok(mut shard) = shared_starts_shard(key).lock() else {
+        // 锁被毒化时不影响正确性：给一个不进表的占位，这次自己算。
+        // A poisoned lock must not change results: an unshared placeholder makes
+        // this call compute on its own.
+        return Arc::new(OnceLock::new());
+    };
+    if let Some(slot) = shard.slots.get(key) {
+        return Arc::clone(slot);
+    }
+    while shard.slots.len() >= SHARED_STARTS_SHARD_CAP {
+        let Some(oldest) = shard.order.pop_front() else {
+            break;
+        };
+        shard.slots.remove(&oldest);
+    }
+    let slot: SharedStartsSlot = Arc::new(OnceLock::new());
+    shard.order.push_back(key.clone());
+    shard.slots.insert(key.clone(), Arc::clone(&slot));
+    slot
+}
+
+/// 移除一个失败的占位；只移除指向同一个 `Arc` 的那个，别误删后来者新建的。
+///
+/// Remove a failed placeholder, only if it is still this very `Arc`.
+fn forget_shared_starts(key: &SharedStartsKey, slot: &SharedStartsSlot) {
+    if let Ok(mut shard) = shared_starts_shard(key).lock()
+        && shard
+            .slots
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, slot))
+    {
+        shard.slots.remove(key);
+    }
+}
+
+/// 清空全进程共享的起点表（冷启动计时和测试用）。
+///
+/// Empty the process-wide starts table (cold-start timing and tests).
+fn clear_shared_starts() {
+    for shard in SHARED_STARTS.get().into_iter().flatten() {
+        if let Ok(mut shard) = shard.lock() {
+            shard.slots.clear();
+            shard.order.clear();
+        }
+    }
+}
+
 /// 全局 Beardifier 缓存的上限（所有计算线程共用一份）。
 const BEARDIFIER_CACHE_CAP: usize = 4096;
+
+/// 全局 Beardifier 缓存的键：`(种子, 设置, flat, 是否生成结构, x, z)`。
+///
+/// Key of the global Beardifier cache: `(seed, settings, flat, structures, x, z)`.
+type BeardifierKey = (ThreadKey, i32, i32);
+
+fn beardifier_key(config: &WorldGenConfig, x: i32, z: i32) -> BeardifierKey {
+    (thread_key(config), x, z)
+}
 
 /// 读盘覆盖表的键：`(seed, settings, x, z)`。
 ///
@@ -174,6 +275,7 @@ pub fn clear_structure_cache() {
             thread.references.clear();
         }
     });
+    clear_shared_starts();
     DISK_STRUCTURES.with(|map| map.borrow_mut().clear());
 }
 
@@ -1254,6 +1356,7 @@ pub fn structure_starts(
     x: i32,
     z: i32,
 ) -> Result<Arc<WorldStructureStarts>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.starts");
     let key = (x, z);
     let disk = DISK_STRUCTURES.with(|map| map.borrow().get(&(thread_key(config), x, z)).cloned());
     if disk.is_none() && !config.generate_structures {
@@ -1279,24 +1382,45 @@ pub fn structure_starts(
         if let Some(cached) = thread.starts.get(&key) {
             return Ok(Arc::clone(cached));
         }
-        let starts = if config.generate_structures {
-            let dims = structure_dimensions(config, thread);
-            let empty = WorldStructureStarts::default();
-            #[cfg(test)]
-            STARTS_GENERATED.with(|count| count.set(count.get() + 1));
-            create_structures(
-                &thread.state,
-                &thread.generator,
-                &mut thread.router,
-                &thread.preset,
-                dims,
-                (x, z),
-                &empty,
-            )?
+        let arc = if config.generate_structures {
+            // 生成的起点只由 `(种子, 设置, x, z)` 决定（上面每次都把线程状态清到同一
+            // 起点），全进程只算一次：别的线程正在算同一个区块时在它的 `OnceLock` 上等，
+            // 拿到同一个 `Arc`。读盘覆盖是线程本地的，走上面那条路，不进这张表。
+            // Generated starts depend only on `(seed, settings, x, z)` (the thread
+            // state was just reset to a fixed start), so they are computed once per
+            // process: a thread asking for a chunk another thread is computing waits
+            // on its `OnceLock` and receives the same `Arc`. Disk overrides are
+            // thread-local, take the branch above and never enter this table.
+            let shared_key = (thread_key(config), x, z);
+            let slot = shared_starts_slot(&shared_key);
+            let result = slot.get_or_init(|| {
+                let dims = structure_dimensions(config, thread);
+                let empty = WorldStructureStarts::default();
+                #[cfg(test)]
+                STARTS_GENERATED.with(|count| count.set(count.get() + 1));
+                create_structures(
+                    &thread.state,
+                    &thread.generator,
+                    &mut thread.router,
+                    &thread.preset,
+                    dims,
+                    (x, z),
+                    &empty,
+                )
+                .map(Arc::new)
+            });
+            match result {
+                Ok(arc) => Arc::clone(arc),
+                Err(error) => {
+                    // 失败的占位要移除，否则这个键以后一直拿旧的 Err。
+                    // Remove a failed placeholder or the key returns the stale Err forever.
+                    forget_shared_starts(&shared_key, &slot);
+                    return Err(error.clone());
+                }
+            }
         } else {
-            WorldStructureStarts::default()
+            Arc::new(WorldStructureStarts::default())
         };
-        let arc = Arc::new(starts);
         if thread.starts.len() >= STARTS_CACHE_CAP {
             thread.starts.clear();
             thread.references.clear();
@@ -1402,6 +1526,7 @@ pub fn structure_references_stage(
     x: i32,
     z: i32,
 ) -> Result<References, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.references");
     if let Some(cached) = STRUCTURE_THREADS.with(|cache| {
         cache
             .borrow()
@@ -1435,22 +1560,25 @@ pub fn structure_references_stage(
     Ok(result)
 }
 
-/// 每区块的 Beardifier 由「种子 + 坐标」唯一决定，全局只算一次。terrain 阶段
+/// 每区块的 Beardifier 由「种子 + 设置 + 坐标」唯一决定，全局只算一次。terrain 阶段
 /// 只查这张表，不在计算池里重新跑 289 个邻域起点（那会让 1/4 线程的任务到达
-/// 顺序改变，暴露地物增量的合并先后竞态）。
+/// 顺序改变，暴露地物增量的合并先后竞态）。键里带设置：三个维度共用一个种子，
+/// 同一坐标的主世界区块和下界区块不能读到对方的那一份。
 ///
-/// A chunk's Beardifier depends only on seed and position; compute it once
-/// globally. The terrain stage only looks it up, so the compute pool's task
-/// schedule stays independent of structure work.
+/// A chunk's Beardifier depends only on seed, settings and position; compute it
+/// once globally. The terrain stage only looks it up, so the compute pool's task
+/// schedule stays independent of structure work. The key carries the settings:
+/// the three dimensions share one seed, and an overworld chunk must never read
+/// the entry of the nether chunk at the same position, or the reverse.
 pub fn beardifier_for(
     config: &WorldGenConfig,
     x: i32,
     z: i32,
 ) -> Result<Option<Beardifier>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.beardifier");
     use std::sync::{Mutex, OnceLock};
-    type Key = (i64, i32, i32);
-    static CACHE: OnceLock<Mutex<HashMap<Key, Option<Beardifier>>>> = OnceLock::new();
-    let key = (config.seed, x, z);
+    static CACHE: OnceLock<Mutex<HashMap<BeardifierKey, Option<Beardifier>>>> = OnceLock::new();
+    let key = beardifier_key(config, x, z);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(value) = cache.lock().ok().and_then(|map| map.get(&key).cloned()) {
         return Ok(value);
@@ -1491,6 +1619,7 @@ pub fn encode_structures(
     references: &References,
 ) -> Result<Tag, String> {
     let _ = config;
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.encode");
     let mut saves = BTreeMap::new();
     for (id, start) in &starts.by_structure {
         let children = match &start.pieces {
@@ -1693,6 +1822,7 @@ fn chunk_pos_unpack(packed: i64) -> (i32, i32) {
 mod tests {
     use super::*;
     use crate::world_options::LevelType;
+    use mc_bamboo_core::DimId;
 
     fn normal(seed: i64) -> WorldGenConfig {
         WorldGenConfig {
@@ -1981,6 +2111,9 @@ mod tests {
     /// the cache only affects speed.
     #[test]
     fn starts_are_independent_of_order_and_cache() {
+        let _guard = SHARED_STARTS_TESTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let config = normal(2026);
         let chunks = [(0, 0), (1, 0), (0, 1), (-1, 0)];
         let forward: Vec<_> = chunks
@@ -2000,6 +2133,7 @@ mod tests {
                 thread.references.clear();
             }
         });
+        clear_shared_starts();
         let mut reverse = chunks;
         reverse.reverse();
         let backward: Vec<_> = reverse
@@ -2017,6 +2151,69 @@ mod tests {
             .rev()
             .collect();
         assert_eq!(forward, backward);
+    }
+
+    /// 清共享起点表的用例和断言「没有重算」的用例互斥，免得正好清在两次查询之间。
+    /// Tests that clear the shared starts table exclude the one asserting "not
+    /// recomputed", so a clear never lands between its two lookups.
+    static SHARED_STARTS_TESTS: Mutex<()> = Mutex::new(());
+
+    /// 两条线程要同一个区块的起点：全进程只生成一次，第二条线程拿到同一个 `Arc`。
+    ///
+    /// Two threads asking for one chunk's starts: generated once per process, the
+    /// second thread receives the very same `Arc`.
+    #[test]
+    fn threads_share_generated_starts() {
+        let _guard = SHARED_STARTS_TESTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let config = normal(20_261_204);
+        let chunks = [(3, -2), (4, -2), (-7, 11)];
+        let here: Vec<_> = chunks
+            .iter()
+            .map(|&(x, z)| structure_starts(&config, x, z).unwrap())
+            .collect();
+        let (there, generated) = std::thread::spawn(move || {
+            let starts: Vec<_> = chunks
+                .iter()
+                .map(|&(x, z)| structure_starts(&config, x, z).unwrap())
+                .collect();
+            (starts, starts_generated_on_this_thread())
+        })
+        .join()
+        .unwrap();
+        for (mine, theirs) in here.iter().zip(&there) {
+            assert!(Arc::ptr_eq(mine, theirs));
+        }
+        assert_eq!(generated, 0, "the second thread generated starts again");
+    }
+
+    /// 共享表的键带设置和坐标：换维度、换地形类型、换坐标都是不同的条目。
+    ///
+    /// The shared tables key on settings and position: another dimension, level
+    /// type or position is a different entry.
+    #[test]
+    fn shared_cache_keys_separate_dimensions_and_positions() {
+        let overworld = normal(5);
+        let nether = WorldGenConfig {
+            dimension: DimId::Nether,
+            ..overworld.clone()
+        };
+        let end = WorldGenConfig {
+            dimension: DimId::End,
+            ..overworld.clone()
+        };
+        let large = WorldGenConfig {
+            level_type: LevelType::LargeBiomes,
+            ..overworld.clone()
+        };
+        let base = beardifier_key(&overworld, 1, 2);
+        for other in [&nether, &end, &large, &normal(6)] {
+            assert_ne!(base, beardifier_key(other, 1, 2));
+        }
+        assert_ne!(base, beardifier_key(&overworld, 2, 1));
+        assert_ne!(base, beardifier_key(&overworld, 1, 3));
+        assert_eq!(base, beardifier_key(&normal(5), 1, 2));
     }
 
     /// 同配置的两条线程必须共用同一份 `WorldStructureState` 和群系表（省掉每线程副本）。

@@ -3,7 +3,8 @@
 //!
 //! 标签查询遍布各个 crate，手里没有上下文可传，所以「现在生效的那一份」是进程里的一个
 //! 指针：读是一次原子读加下标和位测试，`/reload` 换代时整份换掉。换下来的那一份不释放
-//! （还有读者拿着 `&'static`），每次带标签改动的重载泄漏一份，大小在百 KB 量级。
+//! （还有读者拿着 `&'static`），大小在百 KB 量级；内容和以前装过的一样时重用那一份，所以
+//! 占的份数是出现过的不同内容数，不是重载次数。
 //!
 //! 世界生成不读这里：它直接读内置的 [`tags::TAG_GROUPS`]，同一个种子生成的世界不随数据包
 //! 变。
@@ -14,8 +15,9 @@
 //! Tag lookups are spread over every crate with no context to pass along, so "the set in
 //! effect" is one pointer in the process: a read is an atomic load plus an index and a bit
 //! test, and a `/reload` swaps the whole set. A replaced set is never freed (readers hold
-//! `&'static`), so every reload that changes tags leaks one set, on the order of a
-//! hundred kilobytes.
+//! `&'static`) and is on the order of a hundred kilobytes; a table whose content was
+//! installed before reuses that set, so the number of sets is the number of distinct
+//! contents seen, not the number of reloads.
 //!
 //! World generation does not read this: it reads the built-in [`tags::TAG_GROUPS`]
 //! directly, so a seed generates the same world whatever the data packs say.
@@ -185,10 +187,45 @@ static INSTALLED: [OnceLock<&'static TagSet>; MAX_GENERATIONS] =
 /// The generation in effect; 0 is the built-in set.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// 装的时候串行。
+/// 装的时候串行。里面是装过的每一份的内容指纹，第 `n` 代在 `n - 1`。
 ///
-/// Installs are serialized.
-static INSTALL: Mutex<usize> = Mutex::new(0);
+/// Installs are serialized. This holds the content fingerprint of every installed set,
+/// generation `n` at `n - 1`.
+static INSTALL: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// 一张表的内容指纹，和注册表在表里的先后无关。
+///
+/// The content fingerprint of a table, independent of the order of its registries.
+fn fingerprint(table: &TagTable) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    table.iter().fold(0_u64, |sum, group| {
+        let mut hasher = DefaultHasher::new();
+        group.hash(&mut hasher);
+        sum.wrapping_add(hasher.finish())
+    })
+}
+
+/// `set` 是不是就是 `table` 编译出来的那一份：注册表一样多、不重复，每个注册表的标签
+/// 逐个同名、同条目、同顺序。
+///
+/// Whether `set` is what `table` compiles to: as many registries, none twice, and every
+/// registry's tags equal one by one in name, entries and order.
+fn same_content(set: &TagSet, table: &TagTable) -> bool {
+    table.len() == set.groups.len()
+        && table.iter().enumerate().all(|(index, (registry, tags))| {
+            table[..index]
+                .iter()
+                .all(|(earlier, _)| earlier != registry)
+                && set.group(registry).is_some_and(|group| {
+                    group.tags.len() == tags.len()
+                        && group
+                            .tags
+                            .iter()
+                            .zip(tags)
+                            .all(|(tag, (name, ids))| tag.name == name && tag.ids == ids)
+                })
+        })
+}
 
 /// 内置的标签（没有数据包时生效的那一份）。
 ///
@@ -223,24 +260,52 @@ pub type TagTable = Vec<(String, Vec<(String, Vec<i32>)>)>;
 /// 装一份标签并让它生效，返回它。表会被泄漏成 `&'static`。内置的组里缺了的标签、顺序不对
 /// 的标签会让各处常量指错位置，所以这里先核对，不对就拒绝。
 ///
+/// 内容和以前装过的某一份一样时不再装新的，直接让那一份重新生效：来回启用、停用同一组
+/// 包只占用它们各自的一份，内存不随重载次数涨。
+///
 /// Install a set of tags and put it in effect, returning it. The table is leaked into
 /// `&'static`. A missing or reordered built-in tag would make constants everywhere point
 /// at the wrong tag, so this checks first and refuses a bad table.
+///
+/// A table whose content equals a set installed earlier installs nothing and puts that
+/// set back in effect: enabling and disabling the same packs over and over takes one set
+/// per distinct content, and memory does not grow with the number of reloads.
 pub fn install_tags(table: TagTable) -> Result<&'static TagSet, String> {
-    let ordered = ordered_groups(table)?;
-    let mut count = INSTALL.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(slot) = INSTALLED.get(*count) else {
+    let mut installed = INSTALL.lock().unwrap_or_else(|error| error.into_inner());
+    let print = fingerprint(&table);
+    let earlier = installed
+        .iter()
+        .enumerate()
+        .filter(|&(_, &candidate)| candidate == print)
+        .filter_map(|(index, _)| INSTALLED.get(index)?.get().copied())
+        .find(|set| same_content(set, &table));
+    if let Some(set) = earlier {
+        ACTIVE.store(set.generation as usize, Ordering::Release);
+        return Ok(set);
+    }
+    let Some(slot) = INSTALLED.get(installed.len()) else {
         return Err(format!(
             "more than {MAX_GENERATIONS} tag generations in one run; restart the server"
         ));
     };
-    let generation = *count + 1;
+    let ordered = ordered_groups(table)?;
+    let generation = installed.len() + 1;
     let set: &'static TagSet =
         Box::leak(Box::new(TagSet::compile(ordered.leak(), generation as u64)));
     let _ = slot.set(set);
-    *count = generation;
+    installed.push(print);
     ACTIVE.store(generation, Ordering::Release);
     Ok(set)
+}
+
+/// 这个进程装过多少份不同内容的标签。
+///
+/// How many sets of distinct content this process has installed.
+pub fn installed_tag_sets() -> usize {
+    INSTALL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .len()
 }
 
 /// 核对一张表（内置标签都在原下标上）并按内置的组序排好、泄漏成 `&'static`。
@@ -276,51 +341,6 @@ fn ordered_groups(table: TagTable) -> Result<Vec<TagGroup>, String> {
     }
     ordered.extend(rest.into_iter().map(leak_group));
     Ok(ordered)
-}
-
-thread_local! {
-    /// 加载线程编译新一代函数时，命令解析看的那一份标签（见 [`with_pending_tags`]）。
-    ///
-    /// The tags the command parser reads while the loader thread compiles the next
-    /// generation's functions (see [`with_pending_tags`]).
-    static PENDING: std::cell::Cell<Option<&'static TagSet>> = const { std::cell::Cell::new(None) };
-}
-
-/// 在这个线程上把 `table`（`None` 是内置的标签）当成命令解析看的标签跑 `f`。官方先装好
-/// 新一代标签再编译函数；Bamboo 的新一代在换代时才生效，所以加载线程编译函数时用这一份，
-/// 函数里按标签解析的参数（`#标签` 方块 / 物品谓词、资源或标签参数）拿到的是新一代的条目。
-/// 这份另外编译一次、泄漏掉，不占代数。
-///
-/// Run `f` on this thread with `table` (`None` for the built-in tags) as the tags the
-/// command parser reads. The official server loads the new tags before it compiles
-/// functions; in Bamboo the new generation takes effect only at the swap, so the loader
-/// thread compiles functions against this set and tag arguments (`#tag` block / item
-/// predicates, resource-or-tag arguments) get the new generation's entries. This set is
-/// compiled separately and leaked, and takes no generation.
-pub fn with_pending_tags<T>(table: Option<&TagTable>, f: impl FnOnce() -> T) -> T {
-    let pending = match table {
-        Some(table) => match ordered_groups(table.clone()) {
-            Ok(ordered) => Box::leak(Box::new(TagSet::compile(ordered.leak(), u64::MAX))),
-            Err(_) => active_tags(),
-        },
-        None => built_in_tags(),
-    };
-    let before = PENDING.with(|cell| cell.replace(Some(pending)));
-    let result = f();
-    PENDING.with(|cell| cell.set(before));
-    result
-}
-
-/// 命令解析看的标签：加载线程编译函数时是 [`with_pending_tags`] 给的那一份，别的时候就是
-/// [`active_tags`]。只有命令解析用它，游戏逻辑的热路径不多一次线程局部读。
-///
-/// The tags the command parser reads: the set from [`with_pending_tags`] while the loader
-/// thread compiles functions, [`active_tags`] otherwise. Only the command parser uses it,
-/// so hot game paths pay no thread-local read.
-pub fn parse_tags() -> &'static TagSet {
-    PENDING
-        .with(std::cell::Cell::get)
-        .unwrap_or_else(active_tags)
 }
 
 fn leak_group((registry, tags): (String, Vec<(String, Vec<i32>)>)) -> TagGroup {
@@ -508,6 +528,7 @@ mod tests {
     /// point at the wrong tag: refused.
     #[test]
     fn a_table_that_moves_built_in_tags_is_refused() {
+        let _lock = tag_test_lock();
         let mut table: TagTable = tags::TAG_GROUPS
             .iter()
             .map(|group| {
@@ -525,5 +546,40 @@ mod tests {
         table.remove(0);
         assert!(install_tags(table).is_err());
         assert_eq!(active_tags().generation, 0);
+    }
+
+    /// 来回装两份内容不同的表：每种内容只占一份，装回去的是原来那一份，内存不随换代的
+    /// 次数涨。
+    ///
+    /// Installing two tables of different content back and forth takes one set per
+    /// content and puts the earlier set back, so memory does not grow with the number of
+    /// swaps.
+    #[test]
+    fn reinstalling_the_same_content_reuses_the_installed_set() {
+        let _lock = tag_test_lock();
+        let mut first = built_in_table();
+        first[0].1.push(("test:reuse_a".to_owned(), vec![1, 2, 3]));
+        let mut second = built_in_table();
+        second[0].1.push(("test:reuse_b".to_owned(), vec![4]));
+        // 注册表的先后不算内容。
+        // The order of the registries is not content.
+        let mut reordered = first.clone();
+        reordered.reverse();
+
+        let a = install_tags(first.clone()).unwrap();
+        let b = install_tags(second.clone()).unwrap();
+        assert_ne!(a.generation, b.generation);
+        let sets = installed_tag_sets();
+        for _ in 0..200 {
+            let again = install_tags(first.clone()).unwrap();
+            assert!(std::ptr::eq(again, a));
+            assert!(std::ptr::eq(active_tags(), a));
+            assert!(std::ptr::eq(install_tags(second.clone()).unwrap(), b));
+            assert!(std::ptr::eq(install_tags(reordered.clone()).unwrap(), a));
+            reset_tags();
+            assert_eq!(active_tags().generation, 0);
+        }
+        assert_eq!(installed_tag_sets(), sets);
+        reset_tags();
     }
 }

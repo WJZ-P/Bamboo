@@ -73,12 +73,12 @@ fn grant_items(region: &mut Region, player: PlayerId, index: usize) -> Option<St
         // 官方 `AdvancementRewards.grant`：直接 `giveExperiencePoints`，不发包广播反馈。
         target.give_experience_points(rewards.experience);
     }
-    // 官方 `AdvancementRewards.grant` 的战利品表奖励：用现有的
-    // `LootTable::from_name` + `get_random_items_with_seed` 求值，产物走
+    // 官方 `AdvancementRewards.grant` 的战利品表奖励：按世界当前那一代的表
+    // + `get_random_items_with_seed` 求值，产物走
     // `inventory::give_or_drop`。内置 26.3 定义里没有 loot 奖励，这条路径
     // 由命令 / 自定义数据包触发。
     for name in &rewards.loot {
-        let Ok(table) = mc_bamboo_loot::LootTable::from_name(name) else {
+        let Ok(table) = region.global.data.loot.table(name) else {
             continue;
         };
         let origin = region.players.get(&player)?.position();
@@ -241,7 +241,7 @@ impl Reward {
                 }
             }
             let _restore = Restore(PINNED.replace(Some(Arc::clone(&generation))));
-            generation.tag_snapshot.with_parser(|| {
+            generation.with_parser(|| {
                 with_full_world(true, || self.run(&mut GlobalPort::Direct(global), world));
             });
         });

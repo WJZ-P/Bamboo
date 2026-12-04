@@ -216,7 +216,6 @@ fn pop_loot_stack(world: &mut World, pos: BlockPos, stack: LootStack) {
 /// 战利品条件读取的世界视图。
 /// World view for loot conditions.
 pub(crate) struct ChunkLevel<'a> {
-    pub(crate) tables: Option<mc_bamboo_loot::overlay::WorldTableLookup<'a>>,
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
@@ -235,9 +234,6 @@ impl<'a> ChunkLevel<'a> {
     ) -> Self {
         Self {
             chunks,
-            tables: Some(mc_bamboo_loot::overlay::WorldTableLookup::new(
-                &global.data.tables,
-            )),
             weather: global.block_weather,
             global: Some(global),
             explorer: None,
@@ -247,16 +243,6 @@ impl<'a> ChunkLevel<'a> {
 }
 
 impl LevelView for ChunkLevel<'_> {
-    fn loot_table(
-        &self,
-        name: &str,
-    ) -> mc_bamboo_loot::Result<std::sync::Arc<mc_bamboo_loot::LootTable>> {
-        match &self.tables {
-            Some(tables) => tables.get(name),
-            None => mc_bamboo_loot::LootTable::from_name(name),
-        }
-    }
-
     fn exploration_map(
         &self,
         request: &mc_bamboo_loot::ExplorationMapRequest<'_>,
@@ -279,6 +265,28 @@ impl LevelView for ChunkLevel<'_> {
 
     fn block_state(&self, x: i32, y: i32, z: i32) -> Option<BlockState> {
         self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
+    }
+
+    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
+        match self.global {
+            Some(global) => &global.data.loot,
+            None => mc_bamboo_loot::LootData::built_in(),
+        }
+    }
+
+    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
+        self.global?
+            .data
+            .server_tags
+            .get("loot_table", name)
+            .map(<[String]>::to_vec)
+    }
+
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        match self.global {
+            Some(global) => global.data.recipe_source.manager(),
+            None => mc_bamboo_recipes::RecipeManager::global(),
+        }
     }
 
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {

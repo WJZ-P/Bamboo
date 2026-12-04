@@ -27,14 +27,15 @@ pub use input::{
 };
 pub use manager::RecipeManager;
 pub use placement::{Placement, grid_walk, placement};
-pub use source::{RecipeHandle, RecipeProperty, RecipeSource};
+pub use source::{FuelNumbers, FuelStation, RecipeHandle, RecipeProperty, RecipeSource};
 pub use stacked::StackedContents;
 pub use workstations::{
-    accepts_stonecutter_input, brewing_fuel, brewing_inputs, brewing_reagents, cooking_fuel,
-    crafting_remainder, equipment_slot, equipment_slot_for_item, is_brewing_fuel,
-    is_brewing_potion_input, is_brewing_reagent, is_cooking_fuel, is_cooking_input,
-    is_equippable_in_slot, is_smithing_addition, is_smithing_base, is_smithing_template,
-    item_tag_contains, max_stack_size, same_item_same_components, stonecutter_recipes,
+    accepts_stonecutter_input, brewing_fuel, brewing_inputs, brewing_reagents, built_in_fuel_float,
+    built_in_fuel_int, cooking_fuel, crafting_remainder, equipment_slot, equipment_slot_for_item,
+    is_brewing_fuel, is_brewing_potion_input, is_brewing_reagent, is_cooking_fuel,
+    is_cooking_input, is_equippable_in_slot, is_smithing_addition, is_smithing_base,
+    is_smithing_template, item_tag_contains, max_stack_size, same_item_same_components,
+    stonecutter_recipes,
 };
 
 /// 官方 `Recipe.isSpecial()`：动态合成（烟花、旗帜复制、修复……）和酿造不进配方书。

@@ -103,7 +103,8 @@ pub(crate) fn modify(
     let _ = port;
     let target = accessor(region, id, parsed, "target")?;
     let slots = slot_source(parsed, "slots")?;
-    let modifier = modifier(parsed)?.ok_or_else(|| fail("command.failed"))?;
+    let modifier =
+        modifier(&region.global.data.loot, parsed)?.ok_or_else(|| fail("command.failed"))?;
     let mut selected = 0;
     let mut tracker = Tracker::new();
     match &target {
@@ -200,7 +201,7 @@ fn set_command(
     }
     let source = accessor(region, id, parsed, "source")?;
     let source_slots = slot_source(parsed, "sourceSlots")?;
-    let modifier = modifier(parsed)?;
+    let modifier = modifier(&region.global.data.loot, parsed)?;
     let items = get_items(region, id, &source, source_slots, modifier.as_deref())?;
     set_items(region, id, &target, slots, distributor, &items, None)
 }
@@ -295,20 +296,25 @@ fn slot_source<'a>(
     }
 }
 
-/// 内联修饰器解码成战利品函数（`LootItemFunctions.DIRECT_CODEC`）。
+/// 修饰器参数：名字取 `data` 那一代注册的修饰器，内联值解码成战利品函数
+/// （`LootItemFunctions.DIRECT_CODEC`），里面按名字的引用和标签也看这一代。
 ///
-/// Decode the inline modifier into a loot function (`LootItemFunctions.DIRECT_CODEC`).
-fn modifier(parsed: &ParsedCommand) -> Result<Option<Arc<LootFunction>>, CommandFail> {
+/// The modifier argument: a name is the modifier registered in the generation of `data`;
+/// an inline value decodes into a loot function (`LootItemFunctions.DIRECT_CODEC`), with
+/// its references by name and tags resolved in the same generation.
+fn modifier(
+    data: &mc_bamboo_loot::LootData,
+    parsed: &ParsedCommand,
+) -> Result<Option<Arc<LootFunction>>, CommandFail> {
     match parsed.get("modifier") {
-        Some(Value::String(name)) => mc_bamboo_loot::overlay::item_modifier(name)
-            .map(Some)
-            .ok_or_else(|| {
-                fail_with(
-                    "argument.resource_or_id.no_such_element",
-                    [name.as_str().into(), "minecraft:item_modifier".into()],
-                )
-            }),
-        Some(Value::Nbt(tag)) => LootFunction::parse(&predicate_view::tag_to_json(tag, None))
+        Some(Value::String(name)) => data.item_modifier(name).map(Some).ok_or_else(|| {
+            fail_with(
+                "argument.resource_or_id.no_such_element",
+                [name.as_str().into(), "minecraft:item_modifier".into()],
+            )
+        }),
+        Some(Value::Nbt(tag)) => data
+            .scope(|| LootFunction::parse(&predicate_view::tag_to_json(tag, None)))
             .map(|modifier| Some(Arc::new(modifier)))
             .map_err(|_| fail("argument.resource_or_id.failed_to_parse")),
         _ => Ok(None),

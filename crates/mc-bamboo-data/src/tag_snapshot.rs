@@ -172,7 +172,7 @@ pub fn parser_group<T>(registry: &str, read: impl FnOnce(Group<'_>) -> T) -> T {
     PARSER.with_borrow(|snapshot| match snapshot {
         Some(snapshot) => read(snapshot.group(registry)),
         None => read(Group::Core(
-            crate::tag_set::parse_tags()
+            crate::tag_set::active_tags()
                 .group(registry)
                 .map_or(&[], |g| g.tags),
         )),
@@ -185,7 +185,7 @@ pub fn parser_tag<T>(registry: &str, name: &str, read: impl FnOnce(Option<&[i32]
     PARSER.with_borrow(|snapshot| {
         read(match snapshot {
             Some(snapshot) => snapshot.find(registry, name),
-            None => crate::tag_set::parse_tags()
+            None => crate::tag_set::active_tags()
                 .find(registry, name)
                 .map(|tag| tag.ids),
         })

@@ -422,7 +422,7 @@ impl ArgumentType {
             Self::Resource { registry } => parse_resource(reader, registry),
             Self::Dimension => parse_resource_location(reader),
             Self::IntRange => primitives::parse_int_range(reader),
-            Self::LootTable => parse_resource_location(reader),
+            Self::LootTable => parse_resource_or_inline(reader, "minecraft:loot_table"),
             Self::ItemSlot => primitives::parse_slot(reader),
             Self::Objective => scoreboard::parse_objective(reader),
             Self::Team => scoreboard::parse_team(reader),
@@ -471,16 +471,12 @@ impl ArgumentType {
             Self::FloatRange => entity::parse_double_range(reader),
             Self::Function => parse_function(reader),
             Self::NbtTag => parse_nbt_tag(reader),
-            Self::ContextIntProvider => parse_context_provider(
-                reader,
-                "minecraft:context_int_provider",
-                mc_bamboo_data::loot::context_int_provider,
-            ),
-            Self::ContextFloatProvider => parse_context_provider(
-                reader,
-                "minecraft:context_float_provider",
-                mc_bamboo_data::loot::context_float_provider,
-            ),
+            Self::ContextIntProvider => {
+                parse_resource_or_inline(reader, "minecraft:context_int_provider")
+            }
+            Self::ContextFloatProvider => {
+                parse_resource_or_inline(reader, "minecraft:context_float_provider")
+            }
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
             Self::ColumnPos => coordinates::parse_column_pos(reader),
             Self::SwingAnimation => {
@@ -538,6 +534,19 @@ impl ArgumentType {
                 for (name, _) in mc_bamboo_data::structure_map_tags::STRUCTURE_TAGS {
                     suggest_tag(name, lower, out);
                 }
+            }
+            // 官方 `ResourceOrIdArgument.listSuggestions` → `suggestRegistryElements`：可重载
+            // 注册表里这一代的全部名字。
+            // Official `ResourceOrIdArgument.listSuggestions` → `suggestRegistryElements`:
+            // every name of this generation's reloadable registry.
+            Self::LootTable => suggest_loot_elements("minecraft:loot_table", lower, out),
+            Self::LootPredicate => suggest_loot_elements("minecraft:predicate", lower, out),
+            Self::LootModifier => suggest_loot_elements("minecraft:item_modifier", lower, out),
+            Self::ContextIntProvider => {
+                suggest_loot_elements("minecraft:context_int_provider", lower, out);
+            }
+            Self::ContextFloatProvider => {
+                suggest_loot_elements("minecraft:context_float_provider", lower, out);
             }
             Self::TemplateRotation => suggest_all(TEMPLATE_ROTATIONS, lower, out),
             Self::TemplateMirror => suggest_all(TEMPLATE_MIRRORS, lower, out),
@@ -754,15 +763,52 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
 
 /// 官方 `ResourceOrIdArgument.lootPredicate`：先试标识符，不行再读一个内联 SNBT 值。
 ///
-/// Bamboo 没有数据包谓词注册表，原版数据包里也没有内置谓词，所以引用形式一律报
+/// 标识符要在这条命令所属世界那一代的 `predicate` 注册表里，否则报
 /// `argument.resource_or_id.no_such_element`；内联值存成 `Value::Nbt`，执行时再解码。
 ///
 /// Official `ResourceOrIdArgument.lootPredicate`: an identifier first, otherwise one inline
-/// SNBT value. Bamboo has no data-pack predicate registry and vanilla ships no built-in
-/// predicates, so a reference always fails with `argument.resource_or_id.no_such_element`.
-/// The inline value is kept as `Value::Nbt` and decoded when the command runs.
+/// SNBT value. An identifier must be in the `predicate` registry of the generation this
+/// command belongs to, or it fails with `argument.resource_or_id.no_such_element`. The
+/// inline value is kept as `Value::Nbt` and decoded when the command runs.
 fn parse_loot_predicate(reader: &mut StringReader) -> Result<Value, ParseError> {
     parse_resource_or_inline(reader, "minecraft:predicate")
+}
+
+/// 可重载的战利品族注册表名对应的那张表。
+///
+/// The loot family registry a reloadable registry name stands for.
+fn loot_kind(registry: &str) -> Option<mc_bamboo_loot::data::Kind> {
+    use mc_bamboo_loot::data::Kind;
+    Some(match registry {
+        "minecraft:loot_table" => Kind::Table,
+        "minecraft:predicate" => Kind::Predicate,
+        "minecraft:item_modifier" => Kind::Modifier,
+        "minecraft:context_int_provider" => Kind::IntProvider,
+        "minecraft:context_float_provider" => Kind::FloatProvider,
+        "minecraft:slot_source" => Kind::SlotSource,
+        _ => return None,
+    })
+}
+
+/// 这条命令所属世界那一代（见 `mc_bamboo_loot::LootData::scope`）里有没有这个名字。
+///
+/// Whether the generation this command belongs to (see `mc_bamboo_loot::LootData::scope`)
+/// has an element of this name.
+fn loot_element_exists(kind: mc_bamboo_loot::data::Kind, name: &str) -> bool {
+    mc_bamboo_loot::data::current_contains(kind, name)
+}
+
+/// 一张可重载的战利品族注册表在这次补全所属那一代里的全部名字。
+///
+/// Every name a reloadable loot family registry has in the generation this suggestion
+/// request belongs to.
+fn suggest_loot_elements(registry: &str, lower: &str, out: &mut Vec<String>) {
+    let Some(kind) = loot_kind(registry) else {
+        return;
+    };
+    for name in mc_bamboo_loot::data::current_names(kind) {
+        suggest_identifier(&name, lower, out);
+    }
 }
 
 /// 先查标识符，找不到的名字在标识符末尾报错；其余输入读作内联 SNBT。
@@ -779,9 +825,7 @@ fn parse_resource_or_inline(
         {
             return Ok(Value::String(name));
         }
-        if registry == "minecraft:item_modifier"
-            && mc_bamboo_loot::overlay::item_modifier(&name).is_some()
-        {
+        if loot_kind(registry).is_some_and(|kind| loot_element_exists(kind, &name)) {
             return Ok(Value::String(name));
         }
         // 错误位置在标识符后面（官方 `createWithContext(reader)`）。
@@ -792,35 +836,21 @@ fn parse_resource_or_inline(
         ));
     }
     reader.set_cursor(start);
-    parse_nbt_tag(reader)
-}
-
-/// 官方 `ResourceOrIdArgument` 的两种上下文数字提供器：先试标识符，注册表（官方内置的
-/// `context_int_provider` / `context_float_provider`）里有就留名字，没有报
-/// `no_such_element`；不是标识符时读一个内联的 SNBT 值。
-///
-/// The two context number providers of official `ResourceOrIdArgument`: an identifier
-/// first, kept as a name when the registry (vanilla's built-in `context_int_provider` /
-/// `context_float_provider`) has it and failing with `no_such_element` otherwise; anything
-/// else is one inline SNBT value.
-fn parse_context_provider(
-    reader: &mut StringReader,
-    registry: &'static str,
-    known: fn(&str) -> Option<&'static str>,
-) -> Result<Value, ParseError> {
-    let start = reader.cursor();
-    if let Ok(id) = Identifier::read_non_empty(reader) {
-        let name = id.to_registry_name();
-        if known(&name).is_some() {
-            return Ok(Value::String(name));
-        }
-        return Err(ParseError::with_args(
-            "argument.resource_or_id.no_such_element",
-            [ErrorArg::Text(name), ErrorArg::Text(registry.to_owned())],
+    let value = parse_nbt_tag(reader)?;
+    // 官方在解析期就用这张表的内联编解码解这个值（`ResourceOrIdArgument.parse`），所以
+    // 写坏的内联值让命令解析失败，函数里的这一行让整个函数加载不上。
+    // Official decodes the value with the registry's inline codec while parsing
+    // (`ResourceOrIdArgument.parse`), so a broken inline value fails the command at parse
+    // time and makes a function containing the line fail to load.
+    if let (Some(kind), Value::Nbt(tag)) = (loot_kind(registry), &value)
+        && let Err(message) = mc_bamboo_loot::data::check_inline(kind, tag)
+    {
+        return Err(ParseError::text(
+            "argument.resource_or_id.failed_to_parse",
+            message,
         ));
     }
-    reader.set_cursor(start);
-    parse_nbt_tag(reader)
+    Ok(value)
 }
 
 fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
@@ -842,13 +872,40 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
     }
     reader.set_cursor(start);
     if let Ok(id) = Identifier::read_non_empty(reader) {
-        return Err(ParseError::with_args(
-            "argument.resource_or_id.no_such_element",
-            [
-                ErrorArg::Text(id.to_registry_name()),
-                ErrorArg::Text("minecraft:slot_source".to_owned()),
-            ],
-        ));
+        // 注册表里的来源（`SlotSourceArgument.HolderResult`）：名字就是注册名，槽位按这条
+        // 命令所属那一代的定义展开。
+        // A source from the registry (`SlotSourceArgument.HolderResult`): its name is the
+        // registered name and the slots expand from the definition in the generation this
+        // command belongs to.
+        let name = id.to_registry_name();
+        let mut ids = Vec::new();
+        let mut filters = Vec::new();
+        return match mc_bamboo_loot::data::current_slot_source(&name) {
+            Some(source)
+                if collect_slot_ranges(
+                    &mc_bamboo_loot::json_to_tag(&source),
+                    &mut ids,
+                    &mut filters,
+                ) =>
+            {
+                Ok(Value::SlotSource(SlotSourceInput {
+                    ids,
+                    name: Some(name),
+                    filters,
+                }))
+            }
+            Some(_) => Err(ParseError::text(
+                "argument.resource_or_id.failed_to_parse",
+                "unsupported slot source",
+            )),
+            None => Err(ParseError::with_args(
+                "argument.resource_or_id.no_such_element",
+                [
+                    ErrorArg::Text(name),
+                    ErrorArg::Text("minecraft:slot_source".to_owned()),
+                ],
+            )),
+        };
     }
     reader.set_cursor(start);
     let Value::Nbt(tag) = parse_nbt_tag(reader)? else {
@@ -1238,12 +1295,18 @@ mod tests {
         let error = ArgumentType::LootPredicate.parse(&mut reader).unwrap_err();
         assert_eq!(error.key, "argument.resource_or_id.no_such_element");
         assert_eq!(reader.cursor(), "minecraft:nope".len());
-        let mut reader = StringReader::new("{type:\"x\"} rest");
+        let inline = "{type:\"random_chance\",chance:0.5}";
+        let mut reader = StringReader::new(&format!("{inline} rest"));
         assert!(matches!(
             ArgumentType::LootPredicate.parse(&mut reader),
             Ok(Value::Nbt(_))
         ));
-        assert_eq!(reader.cursor(), "{type:\"x\"}".len());
+        assert_eq!(reader.cursor(), inline.len());
+        // 内联值在解析期就按这张表的编解码检查。
+        // An inline value is checked against the registry's codec while parsing.
+        let mut reader = StringReader::new("{chance:0.5} rest");
+        let error = ArgumentType::LootPredicate.parse(&mut reader).unwrap_err();
+        assert_eq!(error.key, "argument.resource_or_id.failed_to_parse");
         let mut reader = StringReader::new("minecraft:nope rest");
         let error = ArgumentType::LootModifier.parse(&mut reader).unwrap_err();
         assert_eq!(error.key, "argument.resource_or_id.no_such_element");
@@ -1251,12 +1314,13 @@ mod tests {
             error.args[1],
             ErrorArg::Text("minecraft:item_modifier".to_owned())
         );
-        let mut reader = StringReader::new("{type:\"x\"} rest");
+        let inline = "{type:\"set_count\",count:2}";
+        let mut reader = StringReader::new(&format!("{inline} rest"));
         assert!(matches!(
             ArgumentType::LootModifier.parse(&mut reader),
             Ok(Value::Nbt(_))
         ));
-        assert_eq!(reader.cursor(), "{type:\"x\"}".len());
+        assert_eq!(reader.cursor(), inline.len());
 
         let mut reader = StringReader::new("#demo:tag rest");
         assert_eq!(

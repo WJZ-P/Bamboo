@@ -185,11 +185,15 @@ public final class LootOracle {
         String entityTable = null;
         boolean explorer = false;
         Path functions = null;
+        Path packs = null;
+        String selectedPack = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--cases" -> cases = Integer.parseInt(args[++i]);
                 case "--seed" -> seed = Long.parseLong(args[++i]);
                 case "--explorer" -> explorer = true;
+                case "--packs" -> packs = Path.of(args[++i]);
+                case "--selected" -> selectedPack = args[++i];
                 case "--functions" -> functions = Path.of(args[++i]);
                 case "--entity-table" -> entityTable = args[++i];
                 default -> throw new IllegalArgumentException(
@@ -199,9 +203,12 @@ public final class LootOracle {
 
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        PackRepository repository = ServerPacksSource.createVanillaTrustedRepository();
+        PackRepository repository = packs == null ? ServerPacksSource.createVanillaTrustedRepository()
+                : ServerPacksSource.createPackRepository(packs, new net.minecraft.world.level.validation.DirectoryValidator(path -> false));
         repository.reload();
-        repository.setSelected(List.of("vanilla"));
+        var selection = selectedPack == null ? List.of("vanilla") : List.of("vanilla", selectedPack);
+        repository.setSelected(selection);
+        if (!List.copyOf(repository.getSelectedIds()).equals(selection)) throw new AssertionError(selection);
         try (CloseableResourceManager resources =
                 new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
             World world = World.load(resources);
@@ -260,6 +267,44 @@ public final class LootOracle {
         for (JsonElement element : scenarios) {
             JsonObject scenario = element.getAsJsonObject();
             String name = scenario.get("name").getAsString();
+            if (scenario.has("int_provider") || scenario.has("float_provider")) {
+                // 熔炉 / 酿造台读燃料数值的那条路：`ResolvableInt` / `ResolvableFloat` 按名字查
+                // 可重载注册表，再带着方块的掉落上下文求值。
+                // The path furnaces and brewing stands read fuel numbers through:
+                // `ResolvableInt` / `ResolvableFloat` look the name up in the reloadable
+                // registries and evaluate it in the block's loot context.
+                var block = BuiltInRegistries.BLOCK.getValue(Identifier.parse(scenario.get("block").getAsString()));
+                var keys = new net.minecraft.util.context.ContextKeySet.Builder()
+                        .required(LootContextParams.BLOCK_STATE)
+                        .required(LootContextParams.ORIGIN)
+                        .build();
+                LootParams blockParams = new LootParams.Builder(world.level)
+                        .withParameter(LootContextParams.BLOCK_STATE, block.defaultBlockState())
+                        .withParameter(LootContextParams.ORIGIN, new Vec3(0.5, 0.5, 0.5))
+                        .create(keys);
+                LootContext context = new LootContext.Builder(blockParams).withOptionalRandomSeed(seed).create(Optional.empty());
+                JsonObject line = new JsonObject();
+                line.addProperty("kind", "number");
+                line.addProperty("scenario", name);
+                String value;
+                try {
+                    if (scenario.has("int_provider")) {
+                        value = Integer.toString(net.minecraft.world.level.storage.loot.providers.number.ints.ContextIntProviders.CODEC
+                                .parse(ops, scenario.get("int_provider")).getOrThrow().value().getInt(context));
+                    } else {
+                        value = Float.toString(net.minecraft.world.level.storage.loot.providers.number.floats.ContextFloatProviders.CODEC
+                                .parse(ops, scenario.get("float_provider")).getOrThrow().value().getFloat(context));
+                    }
+                } catch (IllegalStateException missing) {
+                    // 名字不在注册表里：`ResolvableInt.get` 用调用方的缺省值。
+                    // The name is not in the registry: `ResolvableInt.get` uses the caller's default.
+                    value = "missing";
+                }
+                line.addProperty("value", value);
+                OUT.println(line);
+                count++;
+                continue;
+            }
             LootParams params = new LootParams.Builder(world.level)
                     .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
                     .withParameter(LootContextParams.THIS_ENTITY, scenario.has("player") ? player : entity)

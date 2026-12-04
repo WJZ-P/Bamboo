@@ -80,9 +80,13 @@
   `AdvancementCommands.register` 的 dispatcher 解析，Rust 侧用 Bamboo 命令树解析并比较
   `ok` / `trailing:<光标>` / `error`。
   `advancement-command-oracle` 在官方假世界 / 假玩家（`ExecuteOracle.java advancements`，
-  不启动真实服务端、不接受 EULA）里执行整条 `/advancement`：12 组
-  grant/revoke × only/from/through/until/everything × 单判据 / 连带命令，比较反馈翻译键
-  和执行后的完成进度集合；`--break-self-test` 改坏一处。反馈键按 26.3
+  不启动真实服务端、不接受 EULA）里执行整条 `/advancement`：20 组
+  grant/revoke × only/from/through/until/everything × 单判据 / 连带命令，外加重复发放、
+  找不到判据、挑战边框和没有显示信息的进度；Bamboo 走真正的命令入口，比较整条反馈
+  （翻译键和每个参数：进度名、玩家名或人数、判据）和执行后的完成进度集合；
+  `--break-self-test` 改坏一处。官方假世界的玩家表是空的，`@a` 选不到人，多玩家的
+  `to.many` 只有单元测试。成功只数有改动的玩家、失败数全部目标（官方
+  `CommandResponseTracker` 的 `NON_ZERO` / `ANY`）。反馈键按 26.3
   `AdvancementCommands$Action` 拼出来的 24 个键选，形如
   `commands.advancement.<grant|revoke>.<criterion|one|many>.to.<one|many>.<success|failure>`：
   第一段是动作，第二段是**进度数**，第三段是**玩家数**。

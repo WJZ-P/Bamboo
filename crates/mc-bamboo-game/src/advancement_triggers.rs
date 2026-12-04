@@ -384,6 +384,15 @@ fn item_predicates_match(conditions: &Value, stacks: &[ItemStack]) -> bool {
 /// ([`player_condition_holds`]); the other conditions follow [`matches`] on the event.
 /// The event part goes first; the player's view is built only once something passes.
 pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &Value) {
+    // 判据原文里的 `#标签` 和按名字的引用在判定时才解析，按世界当前那一代。
+    // `#tags` and references by name in the criterion text are resolved while matching,
+    // in the world's current generation.
+    let data = region.global.data.clone();
+    data.loot
+        .scope(|| fire_in_generation(region, id, trigger, payload));
+}
+
+fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload: &Value) {
     let Some(listeners) = region
         .players
         .get(&id)

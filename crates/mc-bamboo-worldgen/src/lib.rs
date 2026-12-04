@@ -34,6 +34,7 @@
 pub mod aquifer;
 pub mod beardifier;
 pub mod biome;
+mod biome_cache;
 pub mod biome_manager;
 pub mod biome_region;
 pub mod biome_temperature;

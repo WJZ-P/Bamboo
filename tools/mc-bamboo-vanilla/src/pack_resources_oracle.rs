@@ -39,9 +39,18 @@ pub(crate) fn run(mut command: Command, folder: &str, selection: &[&str]) -> Res
     let stdout = std::str::from_utf8(&result.stdout).map_err(|err| err.to_string())?;
     let mut official = stdout.lines();
     let mut count = 0;
-    let winners = ["recipe", "advancement"]
-        .into_iter()
-        .flat_map(|dir| resources.list(dir, ".json"));
+    let winners = [
+        "recipe",
+        "advancement",
+        "loot_table",
+        "predicate",
+        "item_modifier",
+        "context_int_provider",
+        "context_float_provider",
+        "slot_source",
+    ]
+    .into_iter()
+    .flat_map(|dir| resources.list(dir, ".json"));
     let tags = resources.list_stacks("tags", ".json").into_iter().flatten();
     for resource in winners.chain(tags) {
         let line = official

@@ -4,6 +4,12 @@
 //! 组件值原样保存成 JSON，等组件编解码器做好后再转成真正的字节。
 //! 判断附魔等级时只读 `minecraft:enchantments` 这一个组件的结构，不涉及编码。
 
+use mc_bamboo_protocol::components::{
+    PatchEntry,
+    archive::{Dyn, components, read},
+    cursor::Registry as WireRegistry,
+};
+use mc_bamboo_protocol::item::ItemStack;
 use std::collections::BTreeMap;
 
 use mc_bamboo_data::{Item, items};
@@ -44,6 +50,39 @@ pub struct LootStack {
     pub components: Components,
 }
 
+/// 官方 `NbtOps.convertTo(JsonOps, tag)`：数值、布尔字节、列表和映射都按 JSON 表示。
+///
+/// Vanilla `NbtOps.convertTo(JsonOps, tag)`: numbers, boolean bytes, lists and maps
+/// in their JSON form.
+pub fn dyn_to_json(value: &Dyn) -> Value {
+    match value {
+        Dyn::Byte(value) => Value::from(*value),
+        Dyn::Short(value) => Value::from(*value),
+        Dyn::Int(value) => Value::from(*value),
+        Dyn::Long(value) => Value::from(*value),
+        Dyn::Float(value) => Value::from(*value),
+        Dyn::Double(value) => Value::from(*value),
+        Dyn::Bool(value) => Value::Bool(*value),
+        Dyn::String(value) => Value::String(value.clone()),
+        Dyn::List(values) => Value::Array(values.iter().map(dyn_to_json).collect()),
+        Dyn::Map(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(name, value)| (name.clone(), dyn_to_json(value)))
+                .collect::<serde_json::Map<String, Value>>(),
+        ),
+        Dyn::ByteArray(values) => {
+            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
+        }
+        Dyn::IntArray(values) => {
+            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
+        }
+        Dyn::LongArray(values) => {
+            Value::Array(values.iter().map(|value| Value::from(*value)).collect())
+        }
+    }
+}
+
 impl LootStack {
     pub fn new(item: i32, count: i32) -> Self {
         Self {
@@ -51,6 +90,25 @@ impl LootStack {
             count,
             components: Components::new(),
         }
+    }
+
+    /// 从已组装的物品保留数量和完整组件补丁。
+    /// Preserve the count and component patch of an assembled item.
+    pub fn from_item_stack(stack: &ItemStack) -> crate::Result<Self> {
+        let mut out = Self::new(stack.item, stack.count);
+        for (kind, entry) in stack.patch().entries() {
+            let name = read::id_name(WireRegistry::DATA_COMPONENT_TYPE, *kind)
+                .map_err(|error| crate::LootError::Invalid(error.to_string()))?;
+            match entry {
+                PatchEntry::Set(value) => {
+                    let encoded = components::encode_value(value, 0)
+                        .map_err(|error| crate::LootError::Invalid(error.to_string()))?;
+                    out.set_component(name, dyn_to_json(&encoded));
+                }
+                PatchEntry::Removed => out.set_component(&format!("!{name}"), Value::Null),
+            }
+        }
+        Ok(out)
     }
 
     pub fn empty() -> Self {

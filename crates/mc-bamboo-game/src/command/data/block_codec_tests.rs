@@ -256,7 +256,7 @@ fn placed_chests_resolve_named_loot_in_their_world_at_first_read() {
             Some("example:outer")
         );
 
-        let mut generation = crate::datapack::DataGeneration::default();
+        let mut layers = mc_bamboo_loot::data::Layers::default();
         for (name, entry) in [
             (
                 "example:outer",
@@ -267,12 +267,17 @@ fn placed_chests_resolve_named_loot_in_their_world_at_first_read() {
                 serde_json::json!({"type":"minecraft:item","name":format!("minecraft:{item}")}),
             ),
         ] {
-            generation.tables.tables.insert(
+            layers.layer_mut(mc_bamboo_loot::data::Kind::Table).insert(
                 name.into(),
                 serde_json::json!({"pools":[{"rolls":1,"entries":[entry]}]}).to_string(),
             );
         }
-        region.global.data = Arc::new(generation);
+        let loot =
+            mc_bamboo_loot::LootData::new(Arc::clone(&region.global.data.tag_snapshot), layers);
+        region.global.data = Arc::new(crate::datapack::DataGeneration {
+            loot: Arc::new(loot),
+            ..Default::default()
+        });
         crate::container_loot::unpack_at(&mut region, AT);
         let chest = region.containers.get(&AT).unwrap();
         assert!(chest.loot_table.is_none());

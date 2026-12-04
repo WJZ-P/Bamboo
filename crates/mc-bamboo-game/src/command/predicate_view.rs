@@ -44,9 +44,11 @@ use crate::{
 /// never forms a cycle.
 const MAX_VEHICLE_DEPTH: usize = 4;
 
-/// 对一个内联谓词求值。`tag` 是命令里写的 SNBT 值。
+/// 对一个内联谓词求值。`tag` 是命令里写的 SNBT 值；里面的标签和按名字的引用按世界
+/// 当前那一代解析。
 ///
-/// Evaluate one inline predicate. `tag` is the SNBT value written in the command.
+/// Evaluate one inline predicate. `tag` is the SNBT value written in the command; its tags
+/// and references by name resolve in the world's current generation.
 pub(crate) fn test(
     region: &Region,
     origin: Vec3,
@@ -54,48 +56,86 @@ pub(crate) fn test(
     tag: &Tag,
 ) -> Result<bool, CommandFail> {
     let json = tag_to_json(tag, None);
-    evaluate(region, origin, &json, || {
+    let data = region.global.data.clone();
+    let condition = data
+        .loot
+        .scope(|| LootCondition::parse(&json))
+        .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
+    let looking_at = json.to_string().contains("looking_at");
+    test_condition(region, origin, &condition, looking_at, || {
         entity.and_then(|target| entity_view(region, target, 0))
     })
 }
 
-/// 顶层引用取实体所在世界本代的数据包覆盖，然后查内置谓词。
-/// Resolve the top-level reference in the candidate world's current generation.
+/// 对世界当前那一代 `predicate` 注册表里的一个名字求值。
+///
+/// Evaluate one name of the `predicate` registry in the world's current generation.
+pub(crate) fn test_named(
+    region: &Region,
+    origin: Vec3,
+    entity: Option<Target>,
+    name: &str,
+) -> Result<bool, CommandFail> {
+    let data = region.global.data.clone();
+    let missing = || {
+        crate::command::feedback::fail_with(
+            "argument.resource_or_id.no_such_element",
+            [name.into(), "minecraft:predicate".into()],
+        )
+    };
+    let condition = data
+        .loot
+        .predicate(name)
+        .map_err(|_| fail("command.failed"))?
+        .ok_or_else(missing)?;
+    test_condition(
+        region,
+        origin,
+        &condition,
+        named_looks_at(&data.loot, name),
+        || entity.and_then(|target| entity_view(region, target, 0)),
+    )
+}
+
+/// 选择器的 `predicate=`：在候选实体所在世界这一代的注册表里查名字。官方
+/// `EntitySelectorOptions` 查不到时直接判未命中（取反也一样），这里返回 `None`。
+///
+/// The selector's `predicate=`: look the name up in the candidate world's generation.
+/// Vanilla `EntitySelectorOptions` fails the candidate when the name is missing, inverted
+/// or not; this returns `None` then.
 pub(super) fn named(
     region: &Region,
     origin: Vec3,
     name: &str,
     view: impl FnOnce() -> Option<EntityView>,
 ) -> Option<bool> {
-    let raw = region
-        .global
-        .data
-        .tables
-        .predicates
-        .get(name)
-        .map(String::as_str)
-        .or_else(|| mc_bamboo_data::loot::loot_predicate(name))?;
-    let json = serde_json::from_str(raw).ok()?;
-    evaluate(region, origin, &json, view).ok()
+    let loot = &region.global.data.loot;
+    let condition = loot.predicate(name).ok()??;
+    test_condition(region, origin, &condition, named_looks_at(loot, name), view).ok()
 }
 
-fn evaluate(
+/// 引用别的谓词时不往下追原文，直接当作可能用到 `looking_at`。
+/// A predicate that references another is not followed through its text; it is taken as
+/// possibly using `looking_at`.
+fn named_looks_at(loot: &mc_bamboo_loot::LootData, name: &str) -> bool {
+    loot.text(mc_bamboo_loot::data::Kind::Predicate, name)
+        .is_some_and(|text| text.contains("looking_at") || text.contains("reference"))
+}
+
+fn test_condition(
     region: &Region,
     origin: Vec3,
-    json: &Json,
+    condition: &LootCondition,
+    looking_at: bool,
     view: impl FnOnce() -> Option<EntityView>,
 ) -> Result<bool, CommandFail> {
-    let condition =
-        LootCondition::parse(json).map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
     let mut this_entity = view();
     // `looking_at` 要查询方块碰撞形状，只在谓词里真有它时才算：先建好视角树，
     // 再给树里出现的每名玩家（来源本身、载具、乘客、目标）各打一次射线。
     // `looking_at` casts a ray against block collision shapes, so it is computed only when
     // the predicate mentions it: build the view tree first, then cast one ray per player
     // in the tree (the source, vehicles, passengers, targets).
-    if json.to_string().contains("looking_at")
-        && let Some(view) = this_entity.as_mut()
-    {
+    if looking_at && let Some(view) = this_entity.as_mut() {
         let mut names = Vec::new();
         players_in(view, &mut names);
         let rays: Vec<(String, Option<Target>)> = names
@@ -168,49 +208,13 @@ fn child_views(view: &EntityView) -> impl Iterator<Item = &EntityView> {
         .chain(view.targeted_entity.as_deref())
 }
 
-/// 把 SNBT 值转成条件解析器吃的 JSON。
+/// 把命令里写的内联 SNBT 值转成战利品解析器读的 JSON（见
+/// [`mc_bamboo_loot::inline_to_json`]）。
 ///
-/// 官方直接用 `NbtOps` 解码，这里借 JSON 这一层，所以有三处约定：字节 0 / 1 当布尔
-/// （SNBT 的 `true` / `false` 就是它们）；键叫 `nbt` 或 `minecraft:nbt` 的复合标签转回
-/// SNBT 字符串，保住数值类型（官方 `TagParser.LENIENT_CODEC` 两种写法等价）；`type`
-/// 的值没写命名空间时补 `minecraft:`。
-///
-/// Convert an SNBT value into the JSON the condition parser reads. Vanilla decodes with
-/// `NbtOps` directly; going through JSON needs three conventions: bytes 0 and 1 become
-/// booleans (that is what SNBT `true` and `false` are); a compound under the key `nbt`
-/// or `minecraft:nbt` goes back to an SNBT string so number types survive (both spellings
-/// are equivalent under `TagParser.LENIENT_CODEC`); and a `type` value without a
-/// namespace gets `minecraft:`.
+/// Convert an inline SNBT value written in a command into the JSON the loot parsers read
+/// (see [`mc_bamboo_loot::inline_to_json`]).
 pub(crate) fn tag_to_json(tag: &Tag, key: Option<&str>) -> Json {
-    match tag {
-        Tag::Byte(value @ (0 | 1)) => Json::Bool(*value == 1),
-        Tag::Byte(value) => Json::from(*value),
-        Tag::Short(value) => Json::from(*value),
-        Tag::Int(value) => Json::from(*value),
-        Tag::Long(value) => Json::from(*value),
-        Tag::Float(value) => Json::from(*value),
-        Tag::Double(value) => Json::from(*value),
-        Tag::String(text) => match key {
-            Some("type") if !text.contains(':') => Json::String(format!("minecraft:{text}")),
-            _ => Json::String(text.clone()),
-        },
-        Tag::ByteArray(values) => values.iter().map(|value| Json::from(*value)).collect(),
-        Tag::IntArray(values) => values.iter().map(|value| Json::from(*value)).collect(),
-        Tag::LongArray(values) => values.iter().map(|value| Json::from(*value)).collect(),
-        Tag::List(values) => values
-            .iter()
-            .map(|value| tag_to_json(value, None))
-            .collect(),
-        Tag::Compound(_) if matches!(key, Some("nbt" | "minecraft:nbt")) => {
-            Json::String(tag.to_snbt())
-        }
-        Tag::Compound(entries) => Json::Object(
-            entries
-                .iter()
-                .map(|(name, value)| (name.clone(), tag_to_json(value, Some(name))))
-                .collect(),
-        ),
-    }
+    mc_bamboo_loot::inline_to_json(tag, key)
 }
 
 /// 一个命令目标在谓词眼里的样子。目标已经不在时返回 `None`（官方的 `THIS_ENTITY` 为空）。
@@ -621,6 +625,23 @@ impl LevelView for CommandLevel<'_> {
             .chunks
             .block(BlockPos::new(x, y, z))
             .map(BlockState)
+    }
+
+    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
+        &self.region.global.data.loot
+    }
+
+    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
+        self.region
+            .global
+            .data
+            .server_tags
+            .get("loot_table", name)
+            .map(<[String]>::to_vec)
+    }
+
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        self.region.global.data.recipe_source.manager()
     }
 
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {

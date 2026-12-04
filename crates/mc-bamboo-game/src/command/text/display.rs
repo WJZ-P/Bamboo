@@ -20,15 +20,6 @@ use std::sync::Arc;
 use super::{data_source, field, nbt_parts, resolve_block_pos, select, source, string_field};
 use crate::command::command_world::Dims;
 
-fn hover_text(tag: &Tag) -> Option<&Tag> {
-    let Tag::Compound(fields) = tag else {
-        return None;
-    };
-    matches!(field(fields, "action"), Some(Tag::String(s)) if s == "show_text")
-        .then(|| field(fields, "value"))
-        .flatten()
-}
-
 /// 当前展示实体用于同步和存盘的组件。
 /// The component used for synchronization and saving.
 pub(crate) fn text(row: &EntityRow) -> Option<&Tag> {
@@ -223,7 +214,7 @@ impl<D: Dims> Context<'_, D> {
         } else {
             let mut content = Vec::new();
             for (key, value) in fields {
-                if is_style(key) || key == "extra" {
+                if super::is_style(key) || key == "extra" {
                     continue;
                 }
                 let value = match (key.as_str(), value) {
@@ -246,21 +237,7 @@ impl<D: Dims> Context<'_, D> {
                 out = out.extra(self.component(item, child)?);
             }
         }
-        for (key, value) in fields.iter().filter(|(key, _)| is_style(key)) {
-            let mut value = value.clone();
-            if key == "hover_event"
-                && let Some(hover) = hover_text(&value)
-            {
-                let resolved = self.component(hover, child)?;
-                if let Tag::Compound(fields) = &mut value
-                    && let Some((_, slot)) = fields.iter_mut().find(|(key, _)| key == "value")
-                {
-                    *slot = resolved.tag().clone();
-                }
-            }
-            out = out.with_entry(key, value);
-        }
-        Some(out)
+        super::resolved_style(out, fields, |hover| self.component(hover, child))
     }
 
     fn separator(
@@ -324,21 +301,4 @@ impl<D: Dims> Context<'_, D> {
                 .unwrap_or_else(|| Component::text("")),
         )
     }
-}
-
-fn is_style(key: &str) -> bool {
-    matches!(
-        key,
-        "color"
-            | "shadow_color"
-            | "bold"
-            | "italic"
-            | "underlined"
-            | "strikethrough"
-            | "obfuscated"
-            | "click_event"
-            | "hover_event"
-            | "insertion"
-            | "font"
-    )
 }

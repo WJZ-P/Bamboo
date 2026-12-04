@@ -592,6 +592,20 @@ impl ChunkStore {
             .section_has_any_collision(section_y)
     }
 
+    /// 这个 16³ 段里没有寻路的危险邻居方块。`section_y` 是 `pos.y >> 4`；
+    /// 区块没加载、段在世界高度外时按「不安全」回答。
+    ///
+    /// Whether a 16³ section holds no dangerous pathfinding neighbour. `section_y` is
+    /// `pos.y >> 4`; unloaded chunks and sections outside the build height answer false.
+    pub fn section_is_safe_path_neighbor(&self, pos: ChunkPos, section_y: i32) -> bool {
+        self.is_loaded(pos)
+            && self
+                .edited
+                .get(&pos)
+                .unwrap_or(&self.template)
+                .section_is_safe_path_neighbor(section_y)
+    }
+
     /// 设置方块状态，返回方块是否真的变了。高度超出世界时什么也不做。
     ///
     /// 和官方的 `LevelChunk.setBlockState` 一样：区块段变空或者变满时登记一下，

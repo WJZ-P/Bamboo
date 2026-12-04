@@ -4,7 +4,16 @@
 //!     [--chunks N] [--threads T] [--seed S] [--no-structures] [--cold] [--label NAME]
 //!     [--idle-secs S] [--second] [--terrain-mb M] [--feature-mb M] [--cache-idle-secs S]
 //!     [--no-dependency-release] [--no-cold-tier] [--dump-blocks PATH] [--dump-light PATH]
-//!     [--full-only]`
+//!     [--full-only] [--scopes]`
+//!
+//! `--features pipeline-bench ... --scopes`（不和 `--s0` 一起用）在 CSV 之后再打印一张
+//! 按作用域拆开的表：各工序、各地物类型、各结构类型的独占墙钟、分配次数和字节数，
+//! 都除以交付柱数。分配由本例子自己的全局分配器按线程当前作用域计。
+//!
+//! `--features pipeline-bench ... --scopes` (not with `--s0`) prints a per-scope table
+//! after the CSV line: exclusive wall clock, allocation calls and bytes of each stage,
+//! feature type and structure type, per delivered column. Allocations are counted by
+//! this example's own global allocator under the thread's current scope.
 //!
 //! `--features pipeline-bench --example director_pipeline_bench -- --s0 reply|paced`
 //! 启用独占世界线程计时和计算池空闲积分；每个模式都另起一个世界。
@@ -98,10 +107,86 @@ struct Options {
     /// `director_mode = thread` (default `tick`): lend the host to the Director
     /// thread during the `--s0` wait windows.
     director_thread: bool,
+    /// 打印按作用域拆开的时间 / 分配表。
+    /// Print the per-scope time / allocation table.
+    #[cfg(feature = "pipeline-bench")]
+    scopes: bool,
     #[cfg(feature = "pipeline-bench")]
     s0: Option<pipeline_s0::Mode>,
     #[cfg(feature = "pipeline-bench")]
     paced_load_us: u64,
+}
+
+/// 把每次分配报给 `scope_profile`；没打开记录时只多一次原子读。
+///
+/// Reports every allocation to `scope_profile`; one atomic load when recording is off.
+#[cfg(feature = "pipeline-bench")]
+mod counting_alloc {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    use mc_bamboo_core::scope_profile::note_alloc;
+
+    pub struct Counting;
+
+    // SAFETY: 每个方法都原样转给 `System`，只在之前记一次数。
+    // SAFETY: every method forwards to `System` unchanged after counting.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            note_alloc(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            note_alloc(layout.size());
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            note_alloc(new_size);
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+}
+
+#[cfg(feature = "pipeline-bench")]
+#[global_allocator]
+static ALLOCATOR: counting_alloc::Counting = counting_alloc::Counting;
+
+/// 打印作用域表，按独占时间从大到小。
+///
+/// Print the scope table, largest exclusive time first.
+#[cfg(feature = "pipeline-bench")]
+fn print_scopes(label: &str, delivered: usize) {
+    let mut rows = mc_bamboo_core::scope_profile::snapshot();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.nanos));
+    let per = |value: u64| value as f64 / delivered.max(1) as f64;
+    let total_ns: u64 = rows.iter().map(|row| row.nanos).sum();
+    let total_allocs: u64 = rows.iter().map(|row| row.allocs).sum();
+    let total_bytes: u64 = rows.iter().map(|row| row.bytes).sum();
+    println!(
+        "scopes,{label},delivered={delivered},total_ms_per_delivered={:.3},\
+         total_allocs_per_delivered={:.0},total_kib_per_delivered={:.1}",
+        per(total_ns) / 1e6,
+        per(total_allocs),
+        per(total_bytes) / 1024.0,
+    );
+    println!("scope,calls/col,excl_ms/col,time%,allocs/col,alloc%,KiB/col");
+    for row in rows {
+        println!(
+            "{},{:.2},{:.4},{:.2},{:.1},{:.2},{:.1}",
+            row.name,
+            per(row.calls),
+            per(row.nanos) / 1e6,
+            row.nanos as f64 * 100.0 / total_ns.max(1) as f64,
+            per(row.allocs),
+            row.allocs as f64 * 100.0 / total_allocs.max(1) as f64,
+            per(row.bytes) / 1024.0,
+        );
+    }
 }
 
 impl Options {
@@ -122,6 +207,8 @@ impl Options {
             dump_entities: None,
             full_only: false,
             director_thread: false,
+            #[cfg(feature = "pipeline-bench")]
+            scopes: false,
             #[cfg(feature = "pipeline-bench")]
             s0: None,
             #[cfg(feature = "pipeline-bench")]
@@ -160,6 +247,8 @@ impl Options {
                 "--dump-entities" => options.dump_entities = Some(value().into()),
                 "--full-only" => options.full_only = true,
                 "--director-thread" => options.director_thread = true,
+                #[cfg(feature = "pipeline-bench")]
+                "--scopes" => options.scopes = true,
                 #[cfg(feature = "pipeline-bench")]
                 "--paced-load-us" => options.paced_load_us = value().parse().expect("microseconds"),
                 #[cfg(feature = "pipeline-bench")]
@@ -477,6 +566,10 @@ fn main() {
             continue;
         }
         let (warm_rss_mb, _) = process_memory_mb();
+        #[cfg(feature = "pipeline-bench")]
+        if options.scopes {
+            mc_bamboo_core::scope_profile::reset();
+        }
         request_chunks(&mut world, &positions, options.full_only);
 
         let wall_started = Instant::now();
@@ -488,6 +581,8 @@ fn main() {
         let world_cpu_ms = thread_cpu_ms() - world_cpu0;
         let p = worldgen_profile::stats();
         worldgen_profile::disable();
+        #[cfg(feature = "pipeline-bench")]
+        mc_bamboo_core::scope_profile::disable();
         let cache = terrain_cache_stats();
         let features = feature_cache_usage();
         let (rss_mb, _) = process_memory_mb();
@@ -598,6 +693,10 @@ fn main() {
             idle_feature_entries,
             idle_feature_bytes as f64 / (1024.0 * 1024.0),
         );
+        #[cfg(feature = "pipeline-bench")]
+        if options.scopes {
+            print_scopes(&options.label, delivered);
+        }
         black_box(world.is_chunk_loaded(positions[0]));
         dump_requested(&world, &positions, &options);
     }

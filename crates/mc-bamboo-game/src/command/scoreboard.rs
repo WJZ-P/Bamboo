@@ -733,8 +733,7 @@ fn write_score(
     let objective = writable(global, parsed, "objective")?;
     let holders = holders(global, region, id, parsed, "targets")?;
     let formatted = objective_name(global, &objective)?;
-    let count = holders.len() as i32;
-    let mut total_value: i32 = 0;
+    let mut response = Response::new();
     for name in &holders.names {
         let holder = holder_of(global, &holders, name);
         let value = if action.add {
@@ -747,18 +746,29 @@ fn write_score(
                 .set_score(&holder, &objective, action.delta, region);
             action.delta
         };
-        total_value = total_value.wrapping_add(value);
+        response.track(value);
     }
-    // 单目标时官方用 `totalValue`（这里就是那一个新分数），多目标时用数量。
+    // 官方 add / remove 用 `ElementType.ANY` 数元素，set 用缺省的 `NON_ZERO`：
+    // 只数 `track` 进来的值不是 0 的那些。所以置 0 时一个都不算，
+    // 反馈走 multiple，数量是 0。恰好一个元素时走 single，数字是 `totalValue`
+    // （这里就是那一个新分数）。
     //
-    // Official single-target feedback uses `totalValue` (here just the one new score),
-    // while multiple-target feedback uses the count.
-    let one = holders.len() == 1;
+    // Official add / remove count elements with `ElementType.ANY`, while set uses the
+    // default `NON_ZERO`: only the elements whose tracked value is not 0. Setting 0
+    // therefore counts nobody and reports the multiple message with a count of 0. With
+    // exactly one element the single message is used and its number is `totalValue`
+    // (here just the one new score).
+    let elements = if action.add {
+        response.count
+    } else {
+        response.nonzero
+    };
+    let one = elements == 1;
     let values = action.feedback(
         formatted,
         display_for(global, region, &holders, holders.first_name()),
-        total_value,
-        count,
+        response.total,
+        elements as i32,
         one,
     );
     ok(
@@ -770,7 +780,7 @@ fn write_score(
     );
     // 官方 `CommandResponseTracker.totalValue`：每个持有者写完以后的分数相加（溢出回绕）。
     // Official `CommandResponseTracker.totalValue`: the new scores of all holders added up (wrapping).
-    feedback::set_result(total_value);
+    feedback::set_result(response.total);
     Ok(())
 }
 
@@ -1634,6 +1644,45 @@ mod tests {
             server.global().scoreboard().score_value("Kitten", "kills"),
             Some(6)
         );
+
+        // set 只数值不是 0 的持有者：置 0 时一个都不算，走 multiple，
+        // 参数是 (目标, 0, 0)。add 数所有持有者，加 0 仍是 single。
+        //
+        // set only counts holders whose value is not 0: setting 0 counts nobody and
+        // reports the multiple message with (objective, 0, 0). add counts every holder,
+        // so adding 0 still reports the single message.
+        client.take_frames();
+        run(
+            &mut server,
+            &client,
+            "scoreboard players set Kitten kills 0",
+        );
+        let bodies = system_text(&client);
+        assert!(has_key(
+            &bodies,
+            "commands.scoreboard.players.set.success.multiple"
+        ));
+        let values = with_values(&bodies[0]);
+        assert_eq!(values.len(), 3);
+        assert!(matches!(values[0], Tag::Compound(_)), "目标在最前");
+        assert!(number_text(&values[1], 0), "没有值不是 0 的持有者");
+        assert!(number_text(&values[2], 0));
+        assert_eq!(
+            server.global().scoreboard().score_value("Kitten", "kills"),
+            Some(0)
+        );
+
+        client.take_frames();
+        run(
+            &mut server,
+            &client,
+            "scoreboard players add Kitten kills 0",
+        );
+        let bodies = system_text(&client);
+        assert!(has_key(
+            &bodies,
+            "commands.scoreboard.players.add.success.single"
+        ));
     }
 
     #[test]

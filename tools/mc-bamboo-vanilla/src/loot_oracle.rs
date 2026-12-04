@@ -140,6 +140,11 @@ struct Line {
     reason: Option<String>,
     #[serde(default)]
     cases: usize,
+    /// 燃料数值题的答案：整数、浮点数的十进制写法，或者 `missing`。
+    ///
+    /// The answer of a fuel number case: an int or a float in decimal, or `missing`.
+    #[serde(default)]
+    value: Option<String>,
     #[serde(default)]
     excluded: usize,
     /// 带 `BLOCK_ENTITY` 的方块掉落题：方块实体组件的 codec JSON。
@@ -233,15 +238,34 @@ struct EntityJson {
 #[derive(Debug, Deserialize)]
 struct FunctionScenario {
     name: String,
+    #[serde(default)]
     item: String,
     #[serde(default)]
     player: bool,
+    #[serde(default)]
     modifier: Value,
+    /// 燃料数值题：按名字求一个 `context_int_provider`，上下文是 `block` 的缺省状态。
+    ///
+    /// A fuel number case: a `context_int_provider` by name, in the context of the default
+    /// state of `block`.
+    #[serde(default)]
+    int_provider: Option<String>,
+    /// 同上，求 `context_float_provider`。
+    ///
+    /// The same for a `context_float_provider`.
+    #[serde(default)]
+    float_provider: Option<String>,
+    #[serde(default)]
+    block: Option<String>,
 }
 
 #[derive(Debug, Default)]
 struct Report {
     functions: Vec<FunctionScenario>,
+    /// 燃料数值题按哪一代求；无包时是内置的。
+    ///
+    /// The generation fuel number cases are evaluated in; the built-in one without packs.
+    recipes: mc_bamboo_recipes::RecipeSource,
     function: usize,
     break_function_rng: bool,
     block: usize,
@@ -259,8 +283,48 @@ struct Report {
 /// 启动官方进程，边读边比较。
 ///
 /// Starts the official process and compares each case as it arrives.
-pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
-    let options = Options::parse(args)?;
+pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
+    run_cases(
+        command,
+        Options::parse(args)?,
+        include_str!("../java/loot-functions.json"),
+        &FlatLevel(None),
+        &mc_bamboo_recipes::RecipeSource::CORE,
+    )
+}
+
+pub(super) fn pack_functions(
+    mut command: Command,
+    folder: &std::path::Path,
+    selected: &str,
+    fixture: &std::path::Path,
+    world: &dyn LevelView,
+    recipes: &mc_bamboo_recipes::RecipeSource,
+) -> Result<(), String> {
+    command
+        .arg("--packs")
+        .arg(folder)
+        .arg("--selected")
+        .arg(selected)
+        .arg("--functions")
+        .arg(fixture);
+    let cases = std::fs::read_to_string(fixture).map_err(|e| e.to_string())?;
+    run_cases(
+        command,
+        Options::parse(&["--cases", "4"])?,
+        &cases,
+        world,
+        recipes,
+    )
+}
+
+fn run_cases(
+    mut command: Command,
+    options: Options,
+    functions: &str,
+    world: &dyn LevelView,
+    recipes: &mc_bamboo_recipes::RecipeSource,
+) -> Result<(), String> {
     let mut child = command
         .args(&options.forwarded)
         .stdout(Stdio::piped())
@@ -272,12 +336,12 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
 
     let mut report = Report {
         show: options.show.unwrap_or(DEFAULT_SHOW),
-        functions: serde_json::from_str(include_str!("../java/loot-functions.json"))
-            .map_err(|error| error.to_string())?,
+        functions: serde_json::from_str(functions).map_err(|error| error.to_string())?,
+        recipes: recipes.clone(),
         break_function_rng: options.break_function_rng,
         ..Report::default()
     };
-    let read = report.read_lines(BufReader::new(stdout));
+    let read = report.read_lines(BufReader::new(stdout), world);
     if read.is_err() {
         let _ = child.kill();
     }
@@ -293,7 +357,11 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
 }
 
 impl Report {
-    fn read_lines(&mut self, source: BufReader<impl Read>) -> Result<(), String> {
+    fn read_lines(
+        &mut self,
+        source: BufReader<impl Read>,
+        world: &dyn LevelView,
+    ) -> Result<(), String> {
         for line in source.lines() {
             let line = line.map_err(|error| format!("cannot read from java: {error}"))?;
             if !line.starts_with('{') {
@@ -319,9 +387,15 @@ impl Report {
                         self.chest += 1;
                     }
                 }
+                "number" => {
+                    self.function += 1;
+                    if let Err(error) = self.check_number(&case) {
+                        self.mismatch(format!("{}: {error}", case.scenario));
+                    }
+                }
                 "function" => {
                     self.function += 1;
-                    if let Err(error) = self.check_function(&case) {
+                    if let Err(error) = self.check_function(&case, world) {
                         self.mismatch(format!("{} (seed {:?}): {error}", case.scenario, case.seed));
                     }
                 }
@@ -336,7 +410,7 @@ impl Report {
         Ok(())
     }
 
-    fn check_function(&self, case: &Line) -> Result<(), String> {
+    fn check_function(&self, case: &Line, world: &dyn LevelView) -> Result<(), String> {
         let scenario = self
             .functions
             .iter()
@@ -344,8 +418,13 @@ impl Report {
             .ok_or_else(|| format!("unknown scenario: {}", case.scenario))?;
         let item =
             item_id(&scenario.item).ok_or_else(|| format!("unknown item: {}", scenario.item))?;
-        let modifier =
-            LootFunction::parse(&scenario.modifier).map_err(|error| error.to_string())?;
+        // 场景里按名字引用的修饰器、谓词和 `#标签` 按这个世界那一代解析。
+        // Modifiers, predicates and `#tags` a scenario refers to by name resolve in the
+        // generation of this world.
+        let modifier = world
+            .loot_data()
+            .scope(|| LootFunction::parse(&scenario.modifier))
+            .map_err(|error| error.to_string())?;
         let random = LegacyRandom::new(parse_long(case.seed.as_deref(), "seed")?);
         let mut entity = EntityView::new(registries::entity_type::PIG);
         entity.components.insert(
@@ -371,7 +450,7 @@ impl Report {
         }
         let mut params = LootParams::new(0.0).with_origin(Position::new(0.0, 0.0, 0.0));
         params.this_entity = Some(entity);
-        params.level = Some(&FlatLevel(None));
+        params.level = Some(world);
         let context = LootContext::new(&params, &random);
         let output = modifier
             .apply(LootStack::new(item, 1), &context)
@@ -396,6 +475,56 @@ impl Report {
             ));
         }
         Ok(())
+    }
+
+    /// 燃料数值题：走熔炉 / 酿造台读数的那条路（这一代带着自己的求值就用它，否则是写死的
+    /// 内置数值），和官方按名字查注册表再求值的结果比。
+    ///
+    /// A fuel number case: the path furnaces and brewing stands read numbers through (the
+    /// generation's own evaluation when it carries one, the hard-coded built-in numbers
+    /// otherwise) against the official lookup by name and evaluation.
+    fn check_number(&self, case: &Line) -> Result<(), String> {
+        use mc_bamboo_recipes::{FuelStation, built_in_fuel_float, built_in_fuel_int};
+        let scenario = self
+            .functions
+            .iter()
+            .find(|scenario| scenario.name == case.scenario)
+            .ok_or_else(|| format!("unknown scenario: {}", case.scenario))?;
+        let station = match scenario.block.as_deref() {
+            Some("minecraft:furnace") => FuelStation::Furnace,
+            Some("minecraft:blast_furnace") => FuelStation::BlastFurnace,
+            Some("minecraft:smoker") => FuelStation::Smoker,
+            Some("minecraft:brewing_stand") => FuelStation::BrewingStand,
+            other => return Err(format!("unknown station block {other:?}")),
+        };
+        let expected = case.value.as_deref().ok_or("missing value")?;
+        let numbers = self.recipes.fuel_numbers();
+        let same = if let Some(key) = &scenario.int_provider {
+            let ours = match numbers {
+                Some(numbers) => numbers.int(key, station),
+                None => built_in_fuel_int(key, station),
+            };
+            match ours {
+                Some(ours) => expected.parse() == Ok(ours),
+                None => expected == "missing",
+            }
+        } else if let Some(key) = &scenario.float_provider {
+            let ours = match numbers {
+                Some(numbers) => numbers.float(key, station),
+                None => built_in_fuel_float(key, station),
+            };
+            match ours {
+                Some(ours) => expected.parse() == Ok(ours),
+                None => expected == "missing",
+            }
+        } else {
+            return Err("not a number scenario".to_owned());
+        };
+        if same {
+            Ok(())
+        } else {
+            Err(format!("official {expected}, ours differs"))
+        }
     }
 
     fn note_excluded(&mut self, case: &Line) {

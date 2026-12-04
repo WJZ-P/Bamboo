@@ -28,7 +28,7 @@ use mc_bamboo_data::{
     registries::{SYNCED_REGISTRIES, attribute, custom_stat, data_component_type, entity_type},
     sounds,
 };
-use mc_bamboo_loot::{EntityView, LevelView, LootParams, LootStack, LootTable, Position};
+use mc_bamboo_loot::{EntityView, LevelView, LootParams, LootStack, Position};
 use mc_bamboo_protocol::{
     components::{ComponentValue, defaults},
     item::ItemStack,
@@ -347,7 +347,7 @@ fn evaluate_fishing_loot(
     open_water: bool,
     luck: f32,
 ) -> Vec<LootStack> {
-    let Ok(table) = LootTable::from_name("minecraft:gameplay/fishing") else {
+    let Ok(table) = region.global.data.loot.table("minecraft:gameplay/fishing") else {
         return Vec::new();
     };
     #[cfg(test)]
@@ -504,6 +504,22 @@ impl LevelView for FishingLevelView<'_> {
 
     fn block_state(&self, x: i32, y: i32, z: i32) -> Option<BlockState> {
         self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
+    }
+
+    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
+        &self.global.data.loot
+    }
+
+    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
+        self.global
+            .data
+            .server_tags
+            .get("loot_table", name)
+            .map(<[String]>::to_vec)
+    }
+
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        self.global.data.recipe_source.manager()
     }
 
     /// `LocationPredicate` 读的是 `level.getBiome(pos)`（八角插值）。

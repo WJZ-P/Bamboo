@@ -251,7 +251,7 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
   群系取样跨到未交付邻列时暂不回退到生成器。
 - `/data` 的 `modify ... string|compute` 和 int/float provider 变体：命令树完整注册，
   执行时明确报 `command.exception`（官方没有「暂不支持」的统一翻译键）。
-- `if predicate` 只支持内联条件。选择器的 `predicate=` 支持当前世界的命名条件。嵌套引用仍使用进程级覆盖表，第二期改成当前世界的引用链。
+- `if predicate` 接受内联条件和世界当前这一代注册的命名谓词。选择器的 `predicate=` 在候选实体所在世界的这一代查名字，查不到时取反也不命中；条件里引用的其他谓词同样按这一代解析。
 - 选择器的 `nbt=` 可检查玩家的 `SelectedItem` 及载具的乘客树。`advancements=` 支持整条进度和逐判据的布尔值。
 - `if block` 的方块或方块标签可带 SNBT 后缀，比对完整方块实体存档，复合标签只要求指定字段匹配。
 - `if blocks` 仍不比较方块实体（官方比类型、组件和 `saveCustomOnly`）。

@@ -182,6 +182,7 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
     if let Some(light) = generated_light {
         #[cfg(feature = "pipeline-bench")]
         let _measure = enter(Phase::InstallLight);
+        let _scope = mc_bamboo_core::scope_profile::scope("assemble.install_light");
         column.set_generated_light(light);
     }
 
@@ -190,6 +191,7 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
     if runs_spawn {
         #[cfg(feature = "pipeline-bench")]
         let _measure = enter(Phase::Spawn);
+        let _scope = mc_bamboo_core::scope_profile::scope("assemble.spawn");
         crate::worldgen_mobs::spawn_original_mobs_with_rules(
             &world_gen_config,
             pos,

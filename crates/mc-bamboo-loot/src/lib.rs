@@ -9,6 +9,7 @@
 
 mod condition;
 mod context;
+pub mod data;
 mod drops;
 mod entity_parts;
 mod entry;
@@ -19,11 +20,9 @@ mod function;
 mod function_ext;
 mod item_parts;
 mod json;
-mod name_cache;
 mod names;
 use mc_bamboo_nbt::json as nbt_json;
 mod number;
-pub mod overlay;
 mod pool;
 mod predicate;
 mod random_sequence;
@@ -40,6 +39,7 @@ pub use context::{
     EquipmentSlot, ExplorationMapRequest, ExplorationMapResult, InputView, LevelView,
     LightningView, LootContext, LootParams, PlayerView, Position, entity_enchantment_level,
 };
+pub use data::{LootData, inline_to_json};
 pub use drops::{
     BlockDropParams, ChestParams, EntityDeathParams, EntityLootParams, block_drops, chest_loot,
     entity_death_drops, entity_loot_drops,
@@ -73,6 +73,6 @@ pub use predicate::{
 pub use random_sequence::{RandomSequence, RandomSequences};
 pub use stack::{
     Components, ENCHANTMENTS as ENCHANTMENTS_COMPONENT, EnchantmentLevels, LootStack,
-    NoEnchantments,
+    NoEnchantments, dyn_to_json,
 };
 pub use table::{LootContainer, LootTable, create_stack_splitter, shuffle_and_split_items};

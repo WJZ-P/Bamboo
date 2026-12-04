@@ -42,7 +42,7 @@ fn canonicalize(report: &mut Value) -> Result<(), String> {
     canonical_recipe_packet(&mut report["lifecycle"]["join"][1])
 }
 
-fn write_pack(root: &Path, name: &str, entries: &[(&str, &[u8])]) -> Result<(), String> {
+pub(super) fn write_pack(root: &Path, name: &str, entries: &[(&str, &[u8])]) -> Result<(), String> {
     let mut zip = ZipWriter::new(
         fs::File::create(root.join(format!("{name}.zip"))).map_err(|e| e.to_string())?,
     );

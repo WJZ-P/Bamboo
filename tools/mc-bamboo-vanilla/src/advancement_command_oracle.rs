@@ -1,6 +1,13 @@
 //! `/advancement` 整条命令的官方执行对拍：官方假世界 / 假玩家跑
-//! `ExecuteOracle.java advancements`，Bamboo 用同一组输入在纯数据层复放，
-//! 比较改动数、反馈键和执行后的完成进度集合。不启动真实服务端、不接受 EULA。
+//! `ExecuteOracle.java advancements`，Bamboo 用同一组输入走真正的命令入口，
+//! 比较完整的反馈（翻译键和每个参数）以及执行后的完成进度集合。不启动真实服务端、
+//! 不接受 EULA。
+//!
+//! Compares whole `/advancement` commands with the official implementation: the official
+//! fake world and player run `ExecuteOracle.java advancements`, Bamboo runs the same input
+//! through its real command entry, and the full feedback (translation key and every
+//! argument) and the advancements completed afterwards are compared. No real server is
+//! started and no EULA is accepted.
 
 use std::process::Command;
 
@@ -68,27 +75,23 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                 let input = text_field(&value, "input")?;
                 let feedback = text_field(&value, "feedback")?;
                 let done = text_field(&value, "done")?;
-                let (count, key, completed) = mc_bamboo_game::replay_advancement_command(&input);
-                // 官方反馈是「翻译键 + 参数」展开；只要键一致就对上，
-                // 具体参数由 `command::feedback` 的翻译组件负责。
-                let official_key = first_translation_key(&feedback);
-                let mut ours_key = key.clone();
-                let mut ours_done = completed.clone();
+                let (mut ours_feedback, mut ours_done) =
+                    mc_bamboo_game::command::replay_advancement_command(&input);
                 if options.break_self_test && cases == 0 {
-                    ours_key.push_str(".broken");
+                    ours_feedback.push_str("{broken}");
                     ours_done.push_str("broken");
                 }
                 cases += 1;
-                if !official_key.is_empty() && !ours_key.contains(official_key) {
+                // 反馈整条比：翻译键、参数的个数、顺序和内容都要一样。
+                // The feedback is compared whole: translation key and the number, order
+                // and content of its arguments.
+                if feedback != ours_feedback {
                     mismatches.push(format!(
-                        "{input}: feedback java {official_key}, rust {ours_key}"
+                        "{input}: feedback java {feedback}, rust {ours_feedback}"
                     ));
                 }
                 if done != ours_done {
                     mismatches.push(format!("{input}: done java {done}, rust {ours_done}"));
-                }
-                if count == 0 && !ours_key.contains("failure") && !ours_key.contains("NotFound") {
-                    mismatches.push(format!("{input}: zero changes without a failure key"));
                 }
             }
             Some("end") => {}
@@ -118,13 +121,4 @@ fn text_field(value: &Json, name: &str) -> Result<String, String> {
         .and_then(Json::as_str)
         .map(str::to_owned)
         .ok_or_else(|| format!("line missing {name}"))
-}
-
-/// `T[key]` 里的第一个翻译键，忽略后面的参数展开。
-fn first_translation_key(feedback: &str) -> &str {
-    feedback
-        .split("T[")
-        .nth(1)
-        .and_then(|rest| rest.split(']').next())
-        .unwrap_or("")
 }

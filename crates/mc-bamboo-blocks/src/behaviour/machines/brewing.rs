@@ -309,7 +309,7 @@ impl BrewingStandEntity {
         if self.fuel > 0 {
             return false;
         }
-        let Some((uses, speed)) = brewing_fuel(&self.items[SLOT_FUEL]) else {
+        let Some((uses, speed)) = brewing_fuel(&self.recipes, &self.items[SLOT_FUEL]) else {
             return false;
         };
         self.fuel = uses;
@@ -437,7 +437,7 @@ impl BrewingStandEntity {
             return None;
         }
         let fuel_will_be_consumed =
-            self.fuel <= 0 && brewing_fuel(&self.items[SLOT_FUEL]).is_some();
+            self.fuel <= 0 && mc_bamboo_recipes::is_brewing_fuel(&self.items[SLOT_FUEL]);
         if !brewable && !fuel_will_be_consumed {
             return Some(i64::MAX);
         }

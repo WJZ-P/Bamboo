@@ -51,7 +51,8 @@ pub use recipe::{
 pub mod tag_set;
 pub mod tag_snapshot;
 pub use tag_set::{
-    TagCache, active_generation, active_tags, built_in_tags, install_tags, reset_tags,
+    TagCache, active_generation, active_tags, built_in_tags, install_tags, installed_tag_sets,
+    reset_tags,
 };
 
 pub use generated::{
@@ -1175,8 +1176,25 @@ pub fn collision_shape_kind(state: u32) -> CollisionShapeKind {
 ///
 /// Looks up a block by registry name. The name includes the namespace, such as `minecraft:stone`.
 pub fn block_by_name(name: &str) -> Option<&'static Block> {
-    blocks::BLOCKS.iter().find(|block| block.name == name)
+    BLOCKS_BY_NAME.get(name).copied()
 }
+
+/// 注册名 → 方块的索引，首次用到时从 [`blocks::BLOCKS`] 构建。世界生成的结构件和地物按名字
+/// 找方块的次数很多（海底神殿每放一格都要比几次名字），逐个比名字的线性查找太慢。
+/// 同名时留表里靠前的那个，和原来的线性查找一致。
+///
+/// The registry name → block index, built once from [`blocks::BLOCKS`]. World
+/// generation looks blocks up by name very often (an ocean monument compares names
+/// several times per cell placed), too often for a linear scan. For a repeated
+/// name the earlier table entry wins, as the linear scan did.
+static BLOCKS_BY_NAME: LazyLock<HashMap<&'static str, &'static Block>> = LazyLock::new(|| {
+    let table: &'static [Block] = blocks::BLOCKS;
+    let mut index = HashMap::with_capacity(table.len());
+    for block in table {
+        index.entry(block.name).or_insert(block);
+    }
+    index
+});
 
 /// 按注册名找物品。名字要带命名空间，比如 `minecraft:stick`。
 ///
@@ -1211,6 +1229,38 @@ pub fn entity_type_tag(name: &str) -> Option<&'static [i32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 按名字查方块的索引和逐个比名字的线性查找对每个方块给出同一项（同名取靠前的），
+    /// 不认识的名字都是 `None`。
+    ///
+    /// The by-name index agrees with a linear scan for every block (the earlier
+    /// entry on a repeated name) and unknown names are `None`.
+    #[test]
+    fn block_by_name_matches_a_linear_scan() {
+        for block in blocks::BLOCKS {
+            let scanned = blocks::BLOCKS
+                .iter()
+                .position(|other| other.name == block.name)
+                .expect("the block is in its own table");
+            let found = block_by_name(block.name).expect("every block name resolves");
+            assert_eq!(found.name, block.name);
+            assert_eq!(
+                found.default_state,
+                blocks::BLOCKS[scanned].default_state,
+                "{}",
+                block.name
+            );
+        }
+        for name in [
+            "",
+            "stone",
+            "minecraft:",
+            "minecraft:no_such_block",
+            "Minecraft:stone",
+        ] {
+            assert!(block_by_name(name).is_none(), "{name}");
+        }
+    }
 
     /// `IntegerProperty.getValue` 用 `Integer.parseInt`：前导零和正负号都认，空白、小数、
     /// 超出范围不认；布尔和枚举只认原名。
