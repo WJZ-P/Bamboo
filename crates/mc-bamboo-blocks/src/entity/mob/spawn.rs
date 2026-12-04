@@ -470,6 +470,32 @@ pub fn spawn_egg(
     )
 }
 
+/// 玩家手里的刷怪蛋：和 [`spawn_egg`] 一样，另外套上物品名字；`entity_data` 有条目时
+/// 照 `TypedEntityData.loadInto` 合进去。
+///
+/// A spawn egg in a player's hand: as [`spawn_egg`], plus the item's name and, when the
+/// `entity_data` has entries, the `TypedEntityData.loadInto` round trip.
+pub fn spawn_item_use_egg(
+    world: &mut World,
+    kind: MobType,
+    pos: BlockPos,
+    should_offset_y: bool,
+    offset_more: bool,
+    custom_name: Option<Tag>,
+    entity_data: Option<&[(String, Tag)]>,
+) -> EntityUid {
+    spawn_egg_with(
+        world,
+        kind,
+        pos,
+        should_offset_y,
+        offset_more,
+        custom_name,
+        SpawnReason::SpawnItemUse,
+        entity_data,
+    )
+}
+
 /// `SpawnEggItemBehavior` 的发射器入口：和 [`spawn_egg`] 共用 `EntityType.spawn` 的
 /// 构造、落点、朝向和 `finalizeSpawn`，再补上 `DISPENSER` 原因与 `ENTITY_DATA`。
 ///
@@ -551,11 +577,18 @@ fn spawn_egg_with(
         yaw,
         0.0,
     );
-    entity.with_mob(|me, mob| {
-        mob.y_head_rot = me.y_rot;
-        mob.y_body_rot = me.y_rot;
-    });
-    finalize_spawn(world, kind, &mut entity, reason);
+    // `EntityType.create` 只对 `Mob` 设头和身体的朝向、跑 `finalizeSpawn`；盔甲架和
+    // 假人是 `LivingEntity`，都跳过。
+    // `EntityType.create` only sets the head / body yaw and runs `finalizeSpawn` for a
+    // `Mob`; armour stands and mannequins are plain `LivingEntity`s and skip both.
+    let is_mob = kind.is_mob_class();
+    if is_mob {
+        entity.with_mob(|me, mob| {
+            mob.y_head_rot = me.y_rot;
+            mob.y_body_rot = me.y_rot;
+        });
+        finalize_spawn(world, kind, &mut entity, reason);
+    }
     // `appendComponentsConfig`：刷怪蛋的 `custom_name` 套到实体上。
     if let Some(name) = custom_name {
         entity.with_mob(|_, mob| mob.custom_name = Some(name));
@@ -593,6 +626,9 @@ fn spawn_egg_with(
     entity.with_mob(|_, mob| living::clamp_health(mob));
     let uid = world.add_prepared_entity(entity);
     world.finish_jockeys(uid);
+    if !is_mob {
+        return uid;
+    }
     // `Mob.playAmbientSound`：放进世界之后叫一声，用生物自己的随机源取音高。
     if kind == MobType::Fox {
         // `Fox.playAmbientSound` 要看天色和 16 格内的玩家，先在世界里取好。
@@ -728,6 +764,12 @@ fn finalize_spawn_in_group(
     reason: SpawnReason,
     group: &mut Option<SpawnGroup>,
 ) {
+    // `finalizeSpawn` 是 `Mob` 的方法；盔甲架和假人没有这一步，也不取随机数。
+    // `finalizeSpawn` belongs to `Mob`; armour stands and mannequins skip it and draw
+    // nothing.
+    if !kind.is_mob_class() {
+        return;
+    }
     if kind.is_skeleton() {
         super::skeleton::finalize_spawn(world, entity);
         return;

@@ -225,6 +225,7 @@ enum Line {
     EggThrow(egg::EggThrowCase),
     EggDispense(egg::EggDispenseCase),
     DispenserSpawnEgg(egg::DispenserSpawnEggCase),
+    SpawnEggData(egg::SpawnEggDataCase),
     DispenserMob {
         name: String,
         result: Vec<i32>,
@@ -2743,6 +2744,18 @@ impl Report {
                     }
                 }
                 Line::DispenserSpawnEgg(case) => self.replay_dispenser_spawn_egg(&case),
+                Line::SpawnEggData(case) => {
+                    let break_test = self.break_test.clone();
+                    let before = self.mismatches.len();
+                    case.replay(self, break_test.as_deref());
+                    if let Some(break_test) = break_test.as_deref()
+                        && self.mismatches.len() > before
+                    {
+                        for message in &mut self.mismatches[before..] {
+                            *message = format!("{break_test}: {message}");
+                        }
+                    }
+                }
                 Line::EnderPearl(case) => self.replay_ender_pearl(&case),
                 Line::PearlThrow(case) => self.replay_pearl_throw(&case),
                 Line::Squid(case) => self.replay_squid(&case),

@@ -426,6 +426,12 @@ public final class MobOracle {
                 playDispenserSpawnEgg(official, out);
                 cases++;
             }
+            for (String name : List.of("spawn_egg_use_stand", "spawn_egg_use_pig", "spawn_egg_use_named",
+                    "spawn_egg_use_removed", "spawn_egg_dispense_stand")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playSpawnEggData(official, out, name);
+                cases++;
+            }
             for (String name : List.of("pearl_floor", "pearl_hit_cow", "pearl_endermite", "pearl_peaceful")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playEnderPearl(official, out, name);
@@ -12418,6 +12424,97 @@ public final class MobOracle {
                 + ",\"nameComponent\":" + jsonString(componentCodec.encodeStart(ops,
                         Component.literal("Sir Oinksalot")).getOrThrow().toString())
                 + ",\"nbt\":" + jsonString(saved.buildResult().toString()) + "}\n");
+        out.flush();
+    }
+
+    /**
+     * 刷怪蛋的 `entity_data` 决定生成什么：玩家点石头顶面（`SpawnEggItem.useOn`，没有玩家）
+     * 或发射器（`SpawnEggItemBehavior`）用一枚改过组件的刷怪蛋。比交互结果、生成实体的类型、
+     * 位置、朝向、血量、名字、整棵存档、剩余物品、世界随机源和游戏事件。
+     *
+     * <p>A spawn egg whose `entity_data` decides what spawns, used on the top of a stone
+     * block (`SpawnEggItem.useOn` with no player) or fired from a dispenser
+     * (`SpawnEggItemBehavior`). Compare the result, the spawned entity's type, position,
+     * facing, health, name and full save, the remaining stack, the level random and the
+     * game events.
+     */
+    private static void playSpawnEggData(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        level.getRandom().setSeed(1L);
+        Item item = name.equals("spawn_egg_use_named") ? Items.COW_SPAWN_EGG : Items.PIG_SPAWN_EGG;
+        ItemStack stack = new ItemStack(item, 3);
+        String data = switch (name) {
+            case "spawn_egg_use_stand", "spawn_egg_dispense_stand" -> "{id:\"minecraft:armor_stand\",Small:1b,ShowArms:1b}";
+            case "spawn_egg_use_pig" -> "{id:\"minecraft:pig\",Health:4.0f,NoAI:1b}";
+            default -> "";
+        };
+        String custom = switch (name) {
+            case "spawn_egg_use_stand" -> "Statue";
+            case "spawn_egg_use_named" -> "Bessie";
+            default -> "";
+        };
+        if (name.equals("spawn_egg_use_removed")) {
+            stack.remove(DataComponents.ENTITY_DATA);
+        } else if (!data.isEmpty()) {
+            var tag = net.minecraft.nbt.TagParser.parseCompoundFully(data);
+            var type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(tag.getStringOr("id", "")));
+            stack.set(DataComponents.ENTITY_DATA, net.minecraft.world.item.component.TypedEntityData.of(type, tag));
+        }
+        if (!custom.isEmpty()) {
+            stack.set(DataComponents.CUSTOM_NAME, Component.literal(custom));
+        }
+        String result;
+        ItemStack left;
+        if (name.startsWith("spawn_egg_dispense")) {
+            BlockPos pos = new BlockPos(0, 64, 0);
+            var state = Blocks.DISPENSER.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.DispenserBlock.FACING, Direction.EAST);
+            var source = new net.minecraft.core.dispenser.BlockSource(level, pos, state, null);
+            left = net.minecraft.core.dispenser.SpawnEggItemBehavior.INSTANCE.dispense(source, stack);
+            result = "dispense";
+        } else {
+            BlockPos stone = new BlockPos(0, 63, 0);
+            level.setBlock(stone, Blocks.STONE.defaultBlockState(), 3);
+            var hit = new net.minecraft.world.phys.BlockHitResult(new Vec3(0.5, 64.0, 0.5), Direction.UP, stone, false);
+            var context = new net.minecraft.world.item.context.UseOnContext(level, null, InteractionHand.MAIN_HAND, stack, hit) {};
+            result = item.useOn(context).getClass().getSimpleName();
+            left = stack;
+        }
+        Entity spawned = level.spawned.isEmpty() ? null : level.spawned.get(0);
+        StringBuilder line = new StringBuilder("{\"type\":\"spawnEggData\",\"name\":").append(jsonString(name))
+                .append(",\"result\":").append(jsonString(result))
+                .append(",\"spawned\":").append(level.spawned.size())
+                .append(",\"left\":").append(left.getCount())
+                .append(",\"levelSeed\":").append(randomSeed(level.getRandom()))
+                .append(",\"events\":[");
+        for (int i = 0; i < level.gameEventLog.size(); i++) {
+            if (i > 0) line.append(',');
+            line.append(jsonString(level.gameEventLog.get(i)));
+        }
+        line.append(']');
+        if (spawned != null) {
+            long seed = level.entitySeeds.nextLong();
+            setRandom(spawned, seed);
+            spawned.setUUID(Mth.createInsecureUUID(spawned.getRandom()));
+            spawned.getRandom().nextFloat();
+            var saved = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+            spawned.save(saved);
+            line.append(",\"entityType\":").append(BuiltInRegistries.ENTITY_TYPE.getId(spawned.getType()))
+                    .append(",\"x\":").append(Double.doubleToRawLongBits(spawned.getX()))
+                    .append(",\"y\":").append(Double.doubleToRawLongBits(spawned.getY()))
+                    .append(",\"z\":").append(Double.doubleToRawLongBits(spawned.getZ()))
+                    .append(",\"yaw\":").append(Float.floatToRawIntBits(spawned.getYRot()))
+                    .append(",\"health\":").append(spawned instanceof net.minecraft.world.entity.LivingEntity living
+                            ? Float.floatToRawIntBits(living.getHealth()) : 0)
+                    .append(",\"nbt\":").append(jsonString(saved.buildResult().toString()));
+        }
+        out.write(line.append("}\n").toString());
         out.flush();
     }
 
@@ -33672,8 +33769,14 @@ public final class MobOracle {
             }
         }
 
+        /** 刷怪蛋场景：记下每个游戏事件的名字和发生位置。 */
+        List<String> gameEventLog;
+
         @Override
         public void gameEvent(Holder<GameEvent> gameEvent, Vec3 position, GameEvent.Context context) {
+            if (gameEventLog != null) {
+                gameEventLog.add(gameEvent.getRegisteredName() + "@" + position.x + "," + position.y + "," + position.z);
+            }
             if (gameEventDispatcher != null) {
                 gameEventDispatcher.post(gameEvent, position, context);
             }

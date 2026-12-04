@@ -286,6 +286,253 @@ impl DispenserSpawnEggCase {
     }
 }
 
+/// 物品上的 `entity_data` 决定刷怪蛋生成什么：玩家点石头顶面或者发射器用一枚改过组件的
+/// 刷怪蛋。官方没有生成实体时，实体那几项为空。
+///
+/// A spawn egg whose `entity_data` decides what spawns, used on a stone top or fired from
+/// a dispenser. The entity fields are empty when vanilla spawned nothing.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SpawnEggDataCase {
+    name: String,
+    result: String,
+    spawned: usize,
+    left: i32,
+    level_seed: i64,
+    events: Vec<String>,
+    entity_type: Option<i32>,
+    x: Option<u64>,
+    y: Option<u64>,
+    z: Option<u64>,
+    yaw: Option<i64>,
+    health: Option<i64>,
+    nbt: Option<String>,
+}
+
+impl SpawnEggDataCase {
+    /// 和官方一样改过组件的那一堆刷怪蛋。
+    /// The egg stack with the same component edits as vanilla.
+    fn stack(&self) -> ItemStack {
+        use mc_bamboo_data::registries::{data_component_type as kinds, entity_type};
+        use mc_bamboo_nbt::Tag;
+        use mc_bamboo_protocol::components::{
+            ComponentPatch, ComponentValue, PatchEntry, TypedEntityData,
+        };
+        let item = if self.name == "spawn_egg_use_named" {
+            mc_bamboo_data::items::COW_SPAWN_EGG
+        } else {
+            mc_bamboo_data::items::PIG_SPAWN_EGG
+        };
+        let mut patch = ComponentPatch::new();
+        let data = match self.name.as_str() {
+            "spawn_egg_use_stand" | "spawn_egg_dispense_stand" => Some(TypedEntityData {
+                kind: entity_type::ARMOR_STAND,
+                tag: vec![
+                    ("Small".to_owned(), Tag::Byte(1)),
+                    ("ShowArms".to_owned(), Tag::Byte(1)),
+                ],
+            }),
+            "spawn_egg_use_pig" => Some(TypedEntityData {
+                kind: entity_type::PIG,
+                tag: vec![
+                    ("Health".to_owned(), Tag::Float(4.0)),
+                    ("NoAI".to_owned(), Tag::Byte(1)),
+                ],
+            }),
+            _ => None,
+        };
+        if let Some(data) = data {
+            patch.put(
+                kinds::ENTITY_DATA,
+                PatchEntry::Set(ComponentValue::EntityData(data)),
+            );
+        } else if self.name == "spawn_egg_use_removed" {
+            patch.put(kinds::ENTITY_DATA, PatchEntry::Removed);
+        }
+        let custom = match self.name.as_str() {
+            "spawn_egg_use_stand" => Some("Statue"),
+            "spawn_egg_use_named" => Some("Bessie"),
+            _ => None,
+        };
+        if let Some(custom) = custom {
+            patch.put(
+                kinds::CUSTOM_NAME,
+                PatchEntry::Set(ComponentValue::CustomName(
+                    mc_bamboo_protocol::text::Component::text(custom),
+                )),
+            );
+        }
+        let mut stack = ItemStack::new(item, 3);
+        let (added, removed) = patch.to_opaque();
+        stack.added = added;
+        stack.removed = removed;
+        stack
+    }
+
+    /// Java 的 `Double.toString`：整数值也带一位小数。
+    /// Java's `Double.toString`: whole numbers keep one decimal.
+    fn java_double(value: f64) -> String {
+        if value.fract() == 0.0 && value.abs() < 1.0e7 {
+            format!("{value:.1}")
+        } else {
+            format!("{value}")
+        }
+    }
+
+    /// 用生产代码重放一次，逐项比官方。
+    /// Replay once through production code and compare every field with vanilla.
+    pub(super) fn replay(&self, report: &mut Report, break_test: Option<&str>) {
+        use mc_bamboo_blocks::{Actor, BlockHit, InteractionResult};
+        report.cases += 1;
+        report.steps += 1;
+        let mut level = EggCase::empty_level(FIRST_ID);
+        level.game_event_listeners.observed = Some(Vec::new());
+        let stack = self.stack();
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        let (result, left) = if self.name.starts_with("spawn_egg_dispense") {
+            let mut world = World::new(&mut level, &mut ticks);
+            let left = mc_bamboo_blocks::dispense::execute_at(
+                &mut world,
+                BlockPos::new(0, 64, 0),
+                mc_bamboo_core::Direction::East,
+                stack,
+            );
+            ("dispense".to_owned(), left.count)
+        } else {
+            let stone = BlockPos::new(0, 63, 0);
+            level
+                .blocks
+                .insert(stone, BlockState(mc_bamboo_data::blocks::STONE));
+            let actor = Actor {
+                uid: 0,
+                uuid: [0; 16],
+                position: Vec3::new(0.5, 70.0, 0.5),
+                yaw: 0.0,
+                head_yaw: 0.0,
+                pitch: 0.0,
+                secondary_use: false,
+                main_hand: stack.item,
+                off_hand: mc_bamboo_data::items::AIR,
+                eye_height: 1.62,
+                block_interaction_range: 5.0,
+                may_build: true,
+                prevents_block_drops: false,
+                can_use_game_master_blocks: false,
+                respawn: None,
+            };
+            let hit = BlockHit {
+                pos: stone,
+                face: mc_bamboo_core::Direction::Up,
+                location: Vec3::new(0.5, 64.0, 0.5),
+                inside: false,
+            };
+            let outcome = mc_bamboo_blocks::use_item_on_checked_with_stack(
+                &mut level,
+                &mut ticks,
+                &actor,
+                mc_bamboo_core::Hand::Main,
+                &hit,
+                Some(&stack),
+                |_| true,
+            );
+            let result = match outcome.result {
+                InteractionResult::Success
+                | InteractionResult::SuccessServer
+                | InteractionResult::Consume => "Success",
+                InteractionResult::Fail => "Fail",
+                _ => "Pass",
+            };
+            let shrunk = matches!(
+                outcome.item_exchange,
+                Some(mc_bamboo_blocks::ItemExchange::Shrink)
+            );
+            (result.to_owned(), stack.count - i32::from(shrunk))
+        };
+        let events: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, _)| {
+                format!(
+                    "{}@{},{},{}",
+                    event.full_name(),
+                    Self::java_double(at.x),
+                    Self::java_double(at.y),
+                    Self::java_double(at.z)
+                )
+            })
+            .collect();
+        let entities: Vec<_> = level.entities.iter().collect();
+        let mut fields = vec![
+            ("result", self.result.clone(), result),
+            (
+                "spawned",
+                self.spawned.to_string(),
+                entities.len().to_string(),
+            ),
+            ("left", self.left.to_string(), left.to_string()),
+            (
+                "level seed",
+                self.level_seed.to_string(),
+                level.random.source().seed().to_string(),
+            ),
+            ("events", self.events.join(" "), events.join(" ")),
+        ];
+        if let (Some(entity), Some(official_type)) = (entities.first(), self.entity_type) {
+            let mob = entity.kind.mob();
+            let ours_type = if break_test == Some("spawn_egg_data_type") {
+                MobType::Pig.entity_type()
+            } else {
+                mob.map_or(-1, |mob| mob.mob_type.entity_type())
+            };
+            let bits = |value: Option<u64>| value.map_or(String::new(), |v| v.to_string());
+            let ints = |value: Option<i64>| value.map_or(String::new(), |v| v.to_string());
+            fields.extend([
+                (
+                    "entity type",
+                    official_type.to_string(),
+                    ours_type.to_string(),
+                ),
+                ("x", bits(self.x), entity.position.x.to_bits().to_string()),
+                ("y", bits(self.y), entity.position.y.to_bits().to_string()),
+                ("z", bits(self.z), entity.position.z.to_bits().to_string()),
+                (
+                    "yaw",
+                    ints(self.yaw),
+                    (entity.y_rot.to_bits() as i32 as i64).to_string(),
+                ),
+                (
+                    "health",
+                    ints(self.health),
+                    mob.map_or(0, |mob| mob.health.to_bits() as i32 as i64)
+                        .to_string(),
+                ),
+            ]);
+            let saved = mc_bamboo_blocks::archive::write_entity(&entity.clone().split())
+                .map(|tag| small_mob::canonical_tag(&tag).to_snbt())
+                .unwrap_or_default();
+            let official = self
+                .nbt
+                .as_deref()
+                .and_then(|raw| mc_bamboo_nbt::parse_snbt(raw).ok())
+                .map(|tag| small_mob::canonical_tag(&tag).to_snbt())
+                .unwrap_or_default();
+            fields.push(("save", official, saved));
+        }
+        for (field, official, ours) in fields {
+            if official != ours {
+                report.mismatch(format!(
+                    "{} {field}: official {official}, bamboo {ours}",
+                    self.name
+                ));
+            }
+        }
+    }
+}
+
 impl EggCase {
     fn level(&self) -> MobLevel {
         let mut level = Self::empty_level(self.first_id);

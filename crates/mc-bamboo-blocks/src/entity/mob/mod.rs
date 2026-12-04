@@ -1435,6 +1435,15 @@ impl MobType {
             )
     }
 
+    /// 官方类继承自 `Mob`。盔甲架和假人直接继承 `LivingEntity`：没有 `finalizeSpawn`，
+    /// 生成时也不叫。
+    ///
+    /// Whether the vanilla class extends `Mob`. Armour stands and mannequins extend
+    /// `LivingEntity` directly: no `finalizeSpawn` and no ambient sound on spawn.
+    pub const fn is_mob_class(self) -> bool {
+        !matches!(self, Self::ArmorStand | Self::Mannequin)
+    }
+
     /// `LivingEntity.isPushable()`：蝙蝠覆写成假，不推别人也不被推。
     ///
     /// `LivingEntity.isPushable()`, overridden to false by bats, which neither push nor
