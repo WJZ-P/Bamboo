@@ -226,6 +226,7 @@ enum Line {
     EggDispense(egg::EggDispenseCase),
     DispenserSpawnEgg(egg::DispenserSpawnEggCase),
     SpawnEggData(egg::SpawnEggDataCase),
+    SquidEgg(egg::SquidEggCase),
     DispenserMob {
         name: String,
         result: Vec<i32>,
@@ -2756,6 +2757,7 @@ impl Report {
                         }
                     }
                 }
+                Line::SquidEgg(case) => case.replay(self),
                 Line::EnderPearl(case) => self.replay_ender_pearl(&case),
                 Line::PearlThrow(case) => self.replay_pearl_throw(&case),
                 Line::Squid(case) => self.replay_squid(&case),

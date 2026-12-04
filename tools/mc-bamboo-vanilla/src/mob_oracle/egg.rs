@@ -533,6 +533,202 @@ impl SpawnEggDataCase {
     }
 }
 
+/// 刷怪蛋对着鱿鱼 / 发光鱿鱼：走 `World::interact_mob`（官方 `Mob.interact`），比结果、
+/// 剩下几枚、生成数、父母是否还拴着、游戏事件、世界随机源和幼崽。
+///
+/// A spawn egg on a squid or glow squid through `World::interact_mob` (vanilla
+/// `Mob.interact`): compares the result, eggs left, spawn count, whether the parent is
+/// still leashed, game events, the level random and the baby.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SquidEggCase {
+    name: String,
+    result: String,
+    spawned: usize,
+    left: i32,
+    leashed: bool,
+    level_seed: i64,
+    events: Vec<String>,
+    entity_type: Option<i32>,
+    x: Option<u64>,
+    y: Option<u64>,
+    z: Option<u64>,
+    yaw: Option<i64>,
+    age: Option<i32>,
+    nbt: Option<String>,
+}
+
+impl SquidEggCase {
+    /// 和官方一样的那一堆刷怪蛋。
+    /// The egg stack vanilla used.
+    fn stack(&self, glow: bool) -> ItemStack {
+        use mc_bamboo_data::{items, registries::data_component_type as kinds};
+        use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+        let item = match self.name.as_str() {
+            "squid_egg_other" => items::COW_SPAWN_EGG,
+            "squid_egg_glow" => items::GLOW_SQUID_SPAWN_EGG,
+            _ if glow => items::GLOW_SQUID_SPAWN_EGG,
+            _ => items::SQUID_SPAWN_EGG,
+        };
+        let mut stack = ItemStack::new(item, 3);
+        if self.name == "squid_egg_named" {
+            let mut patch = ComponentPatch::new();
+            patch.put(
+                kinds::CUSTOM_NAME,
+                PatchEntry::Set(ComponentValue::CustomName(
+                    mc_bamboo_protocol::text::Component::text("Inky"),
+                )),
+            );
+            patch.put(
+                kinds::CUSTOM_DATA,
+                PatchEntry::Set(ComponentValue::CustomData(vec![(
+                    "mark".to_owned(),
+                    mc_bamboo_nbt::Tag::Byte(1),
+                )])),
+            );
+            let (added, removed) = patch.to_opaque();
+            stack.added = added;
+            stack.removed = removed;
+        }
+        stack
+    }
+
+    /// 用生产代码重放一次，逐项比官方。
+    /// Replay once through production code and compare every field with vanilla.
+    pub(super) fn replay(&self, report: &mut Report) {
+        use mc_bamboo_blocks::entity::{Entity, mob::leash};
+        report.cases += 1;
+        report.steps += 1;
+        let glow = self.name.starts_with("glow_squid_egg");
+        let kind = if glow {
+            MobType::GlowSquid
+        } else {
+            MobType::Squid
+        };
+        let mut level = EggCase::empty_level(FIRST_ID);
+        level.game_event_listeners.observed = Some(Vec::new());
+        let stack = self.stack(glow);
+        let mut ticks = BlockTicks::default();
+        let player_uid = FIRST_ID + 100;
+        let player_uuid = [7; 16];
+        let (outcome, leashed) = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut parent =
+                world.prepare_entity(Entity::by_mob_type(kind, Vec3::new(0.5, 62.0, 0.5)));
+            if self.name == "squid_egg_leashed" {
+                parent.with_leashable(|_, mob| {
+                    leash::set_leashed_to(mob, player_uid, leash::LeashDelayed::Entity(player_uuid))
+                });
+            }
+            let parent = world.add_prepared_entity(parent);
+            let request = mc_bamboo_blocks::entity::mob::interact::MobInteractRequest {
+                player_uid,
+                player_uuid,
+                hand: mc_bamboo_core::Hand::Main,
+                held: stack.clone(),
+                creative: self.name == "squid_egg_creative",
+                position: Vec3::new(2.5, 62.0, 0.5),
+                player_height: 1.8,
+                sneaking: false,
+                difficulty: 2,
+                hit_pos: Some(Vec3::new(0.5, 62.0, 0.5)),
+                spectator: false,
+            };
+            let outcome = world.interact_mob(parent, &request);
+            let leashed = world
+                .entity(parent)
+                .and_then(|mut entity| entity.with_leashable(|_, mob| leash::is_leashed(mob)))
+                .unwrap_or(false);
+            (outcome, leashed)
+        };
+        let result = if outcome.result.consumes_action() {
+            "Success"
+        } else {
+            "Pass"
+        };
+        let left = stack.count - i32::from(outcome.shrink_held);
+        let events: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, _)| {
+                format!(
+                    "{}@{},{},{}",
+                    event.full_name(),
+                    SpawnEggDataCase::java_double(at.x),
+                    SpawnEggDataCase::java_double(at.y),
+                    SpawnEggDataCase::java_double(at.z)
+                )
+            })
+            .collect();
+        let babies: Vec<_> = level
+            .entities
+            .iter()
+            .filter(|entity| entity.id != FIRST_ID)
+            .collect();
+        let mut fields = vec![
+            ("result", self.result.clone(), result.to_owned()),
+            (
+                "spawned",
+                self.spawned.to_string(),
+                babies.len().to_string(),
+            ),
+            ("left", self.left.to_string(), left.to_string()),
+            ("leashed", self.leashed.to_string(), leashed.to_string()),
+            (
+                "level seed",
+                self.level_seed.to_string(),
+                level.random.source().seed().to_string(),
+            ),
+            ("events", self.events.join(" "), events.join(" ")),
+        ];
+        if let (Some(baby), Some(official_type)) = (babies.first(), self.entity_type) {
+            let mob = baby.kind.mob();
+            let bits = |value: Option<u64>| value.map_or(String::new(), |v| v.to_string());
+            fields.extend([
+                (
+                    "entity type",
+                    official_type.to_string(),
+                    mob.map_or(-1, |mob| mob.mob_type.entity_type()).to_string(),
+                ),
+                ("x", bits(self.x), baby.position.x.to_bits().to_string()),
+                ("y", bits(self.y), baby.position.y.to_bits().to_string()),
+                ("z", bits(self.z), baby.position.z.to_bits().to_string()),
+                (
+                    "yaw",
+                    self.yaw.map_or(String::new(), |v| v.to_string()),
+                    (baby.y_rot.to_bits() as i32 as i64).to_string(),
+                ),
+                (
+                    "age",
+                    self.age.map_or(String::new(), |v| v.to_string()),
+                    mob.map_or(0, |mob| mob.age).to_string(),
+                ),
+            ]);
+            let saved = mc_bamboo_blocks::archive::write_entity(&baby.clone().split())
+                .map(|tag| small_mob::canonical_tag(&tag).to_snbt())
+                .unwrap_or_default();
+            let official = self
+                .nbt
+                .as_deref()
+                .and_then(|raw| mc_bamboo_nbt::parse_snbt(raw).ok())
+                .map(|tag| small_mob::canonical_tag(&tag).to_snbt())
+                .unwrap_or_default();
+            fields.push(("save", official, saved));
+        }
+        for (field, official, ours) in fields {
+            if official != ours {
+                report.mismatch(format!(
+                    "{} {field}: official {official}, bamboo {ours}",
+                    self.name
+                ));
+            }
+        }
+    }
+}
+
 impl EggCase {
     fn level(&self) -> MobLevel {
         let mut level = Self::empty_level(self.first_id);

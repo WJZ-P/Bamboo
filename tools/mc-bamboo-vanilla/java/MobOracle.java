@@ -432,6 +432,12 @@ public final class MobOracle {
                 playSpawnEggData(official, out, name);
                 cases++;
             }
+            for (String name : List.of("squid_egg_baby", "glow_squid_egg_baby", "squid_egg_other", "squid_egg_glow",
+                    "squid_egg_named", "squid_egg_creative", "squid_egg_leashed")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playSquidEgg(official, out, name);
+                cases++;
+            }
             for (String name : List.of("pearl_floor", "pearl_hit_cow", "pearl_endermite", "pearl_peaceful")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playEnderPearl(official, out, name);
@@ -12512,6 +12518,78 @@ public final class MobOracle {
                     .append(",\"yaw\":").append(Float.floatToRawIntBits(spawned.getYRot()))
                     .append(",\"health\":").append(spawned instanceof net.minecraft.world.entity.LivingEntity living
                             ? Float.floatToRawIntBits(living.getHealth()) : 0)
+                    .append(",\"nbt\":").append(jsonString(saved.buildResult().toString()));
+        }
+        out.write(line.append("}\n").toString());
+        out.flush();
+    }
+
+    /**
+     * 刷怪蛋对着鱿鱼 / 发光鱿鱼：走官方 `Mob.interact`（`checkAndHandleImportantInteractions` 的
+     * `spawnOffspringFromSpawnEgg` 在拴绳分支之前），比结果、剩下几枚、生成数、游戏事件、
+     * 世界随机源、父母是否还拴着，以及幼崽的位置、朝向、年龄和存档。
+     *
+     * A spawn egg on a squid or glow squid through vanilla `Mob.interact`
+     * (`spawnOffspringFromSpawnEgg` in `checkAndHandleImportantInteractions`, ahead of the
+     * leash branch): compares the result, eggs left, spawn count, game events, level random,
+     * whether the parent is still leashed, and the baby's position, yaw, age and save.
+     */
+    private static void playSquidEgg(Official official, Writer out, String name) throws Exception {
+        boolean glow = name.startsWith("glow_squid_egg");
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        level.getRandom().setSeed(1L);
+        var parent = (glow ? EntityTypes.GLOW_SQUID : EntityTypes.SQUID).create(level, EntitySpawnReason.COMMAND);
+        setRandom(parent, level.entitySeeds.nextLong());
+        parent.setUUID(Mth.createInsecureUUID(parent.getRandom()));
+        parent.setPos(0.5, 62.0, 0.5);
+        ServerPlayer player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "SquidEggOracle"), ClientInformation.createDefault());
+        player.setPos(2.5, 62.0, 0.5);
+        Item item = switch (name) {
+            case "squid_egg_other" -> Items.COW_SPAWN_EGG;
+            case "squid_egg_glow" -> Items.GLOW_SQUID_SPAWN_EGG;
+            default -> glow ? Items.GLOW_SQUID_SPAWN_EGG : Items.SQUID_SPAWN_EGG;
+        };
+        ItemStack stack = new ItemStack(item, 3);
+        if (name.equals("squid_egg_named")) {
+            stack.set(DataComponents.CUSTOM_NAME, Component.literal("Inky"));
+            stack.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(
+                    net.minecraft.nbt.TagParser.parseCompoundFully("{mark:1b}")));
+        }
+        if (name.equals("squid_egg_creative")) player.getAbilities().instabuild = true;
+        if (name.equals("squid_egg_leashed")) parent.setLeashedTo(player, true);
+        player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+        String result = parent.interact(player, InteractionHand.MAIN_HAND, parent.position()).getClass().getSimpleName();
+        Entity baby = level.spawned.isEmpty() ? null : level.spawned.get(0);
+        StringBuilder line = new StringBuilder("{\"type\":\"squidEgg\",\"name\":").append(jsonString(name))
+                .append(",\"result\":").append(jsonString(result))
+                .append(",\"spawned\":").append(level.spawned.size())
+                .append(",\"left\":").append(player.getMainHandItem().getCount())
+                .append(",\"leashed\":").append(parent.isLeashed())
+                .append(",\"levelSeed\":").append(randomSeed(level.getRandom()))
+                .append(",\"events\":[");
+        for (int i = 0; i < level.gameEventLog.size(); i++) {
+            if (i > 0) line.append(',');
+            line.append(jsonString(level.gameEventLog.get(i)));
+        }
+        line.append(']');
+        if (baby instanceof net.minecraft.world.entity.animal.squid.Squid squid) {
+            setRandom(squid, level.entitySeeds.nextLong());
+            squid.setUUID(Mth.createInsecureUUID(squid.getRandom()));
+            var saved = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+            squid.save(saved);
+            line.append(",\"entityType\":").append(BuiltInRegistries.ENTITY_TYPE.getId(squid.getType()))
+                    .append(",\"x\":").append(Double.doubleToRawLongBits(squid.getX()))
+                    .append(",\"y\":").append(Double.doubleToRawLongBits(squid.getY()))
+                    .append(",\"z\":").append(Double.doubleToRawLongBits(squid.getZ()))
+                    .append(",\"yaw\":").append(Float.floatToRawIntBits(squid.getYRot()))
+                    .append(",\"age\":").append(squid.getAge())
                     .append(",\"nbt\":").append(jsonString(saved.buildResult().toString()));
         }
         out.write(line.append("}\n").toString());
