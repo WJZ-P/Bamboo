@@ -78,7 +78,29 @@ pub enum SortOrder {
     Random,
 }
 
-/// 解析后的实体选择器。Bamboo 目前只有玩家，解析逻辑仍然按官方的选择器结构保存。
+/// 进度完成状态或逐个判据的要求。Advancement completion or individual criteria.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AdvancementTest {
+    Done(bool),
+    Criteria(std::collections::BTreeMap<String, bool>),
+}
+
+/// 按选项出现顺序求值的实体条件。Entity conditions in command order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SelectorFilter {
+    Name(String, bool),
+    Type(String, bool),
+    TypeTag(String, bool),
+    GameMode(GameMode, bool),
+    Team(String, bool),
+    Tag(String, bool),
+    Scores(Vec<(String, NumberBounds<i32>)>),
+    Nbt(Tag, bool),
+    Advancements(std::collections::BTreeMap<String, AdvancementTest>),
+    Predicate(String, bool),
+}
+
+/// 解析后的实体选择器。Parsed entity selector.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntitySelector {
     pub max_results: i32,
@@ -100,17 +122,8 @@ pub struct EntitySelector {
     pub uuid: Option<Uuid>,
     /// 选择器类型通过 `limitToType` 记住的实体类型，只影响官方内部的候选范围。
     pub type_name: Option<String>,
-    /// 名字过滤。第二个字段是官方的 `!` 取反。
-    pub name_filters: Vec<(String, bool)>,
-    pub type_filters: Vec<(String, bool)>,
-    pub type_tag_filters: Vec<(String, bool)>,
-    pub game_mode_filters: Vec<(GameMode, bool)>,
-    pub team_filters: Vec<(String, bool)>,
-    pub tag_filters: Vec<(String, bool)>,
-    /// `scores={目标=范围}`。同一个目标写两次时，后面的覆盖前面的。
-    ///
-    /// `scores={objective=range}`. A later entry for the same objective replaces the earlier one.
-    pub score_filters: Vec<(String, NumberBounds<i32>)>,
+    /// 与官方的 contextFreePredicates 顺序一致。In contextFreePredicates order.
+    pub filters: Vec<SelectorFilter>,
     pub uses_selectors: bool,
 }
 
@@ -300,15 +313,17 @@ impl Rotation {
 }
 
 /// 官方 `blocks.BlockStateParser.parseForBlock` 的结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BlockStateInput {
     pub state: BlockState,
     /// 命令里明确写出来的属性，顺序就是解析顺序。谓词只看这些属性。
     pub properties: Vec<(String, String)>,
+    /// 可选的方块实体数据。Optional block entity data.
+    pub nbt: Option<std::sync::Arc<mc_bamboo_nbt::Tag>>,
 }
 
 /// 官方 `BlockPredicateArgument` 的两种结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BlockPredicateInput {
     /// 指定方块和写出来的属性。
     State(BlockStateInput),
@@ -317,12 +332,35 @@ pub enum BlockPredicateInput {
         tag: String,
         block_ids: Vec<i32>,
         properties: Vec<(String, String)>,
+        nbt: Option<std::sync::Arc<mc_bamboo_nbt::Tag>>,
     },
 }
 
 impl BlockPredicateInput {
-    /// 一个状态是否满足谓词。官方 `BlockPredicate.test`，不带 NBT。
-    pub fn test(&self, state: BlockState) -> bool {
+    /// 此谓词要求的方块实体数据。Block entity data required by the predicate.
+    pub fn nbt(&self) -> Option<&mc_bamboo_nbt::Tag> {
+        match self {
+            Self::State(input) => input.nbt.as_deref(),
+            Self::Tag { nbt, .. } => nbt.as_deref(),
+        }
+    }
+
+    /// 先比状态和属性，仅在有后缀且状态满足时读取完整方块实体。
+    ///
+    /// Read the full block entity only when the state matches and a suffix requires it.
+    pub fn matches(
+        &self,
+        state: BlockState,
+        read: impl FnOnce() -> Option<mc_bamboo_nbt::Tag>,
+    ) -> bool {
+        self.matches_state(state)
+            && self.nbt().is_none_or(|expected| {
+                read().is_some_and(|found| mc_bamboo_loot::compare_nbt(expected, &found))
+            })
+    }
+
+    /// 比较方块种类与显式属性。Compare the block type and explicit properties.
+    pub fn matches_state(&self, state: BlockState) -> bool {
         match self {
             Self::State(input) => {
                 if !state.is_same_block(input.state) {
@@ -349,10 +387,30 @@ impl BlockPredicateInput {
     }
 }
 
-/// 官方 `ItemParser` 的结果。Bamboo 不支持物品组件，所以只有物品本身。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 物品参数及已按存档格式解码的组件补丁。
+///
+/// An item argument and its decoded component patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemInput {
     pub item: &'static Item,
+    pub(crate) id: i32,
+    pub(crate) template: Option<std::sync::Arc<mc_bamboo_protocol::item::ItemStack>>,
+}
+
+impl ItemInput {
+    /// 用已解析的组件构造指定数量的物品堆。
+    ///
+    /// Create a stack with the parsed components and requested count.
+    pub fn stack(&self, count: i32) -> mc_bamboo_protocol::item::ItemStack {
+        match &self.template {
+            None => mc_bamboo_protocol::item::ItemStack::new(self.id, count),
+            Some(template) => {
+                let mut stack = template.as_ref().clone();
+                stack.count = count;
+                stack
+            }
+        }
+    }
 }
 
 /// 官方 `SlotSourceArgument.Result`：展开后的槽位编号（按顺序、保留重复）和名字。字面量
@@ -361,34 +419,98 @@ pub struct ItemInput {
 /// Official `SlotSourceArgument.Result`: the expanded slot ids (in order, duplicates kept)
 /// and the name. A literal range is named after the range, an inline source has no
 /// name; `/item`'s "no such slot" errors use it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SlotSourceInput {
     pub ids: Vec<i32>,
     pub name: Option<String>,
+    pub(crate) filters: Vec<SlotFilter>,
 }
 
-/// 官方 `ItemPredicateArgument` 的结果，Bamboo 只支持物品和物品标签。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+pub(crate) struct SlotFilter {
+    pub range: std::ops::Range<usize>,
+    pub tag: Tag,
+    pub predicate: std::sync::Arc<mc_bamboo_loot::ItemPredicate>,
+}
+
+impl PartialEq for SlotFilter {
+    fn eq(&self, other: &Self) -> bool {
+        self.range == other.range && self.tag == other.tag
+    }
+}
+
+impl SlotSourceInput {
+    /// 过滤后的编号仍保留原始顺序与重复项。
+    ///
+    /// Keep the original order and duplicates after applying runtime filters.
+    pub fn matching_ids(
+        &self,
+        stacks: &std::collections::BTreeMap<i32, mc_bamboo_protocol::item::ItemStack>,
+    ) -> std::borrow::Cow<'_, [i32]> {
+        if self.filters.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.ids);
+        }
+        std::borrow::Cow::Owned(
+            self.ids
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &id)| {
+                    let stack = stacks.get(&id)?;
+                    let patch = stack.patch();
+                    let source = mc_bamboo_loot::PatchSource {
+                        item: stack.item,
+                        patch: &patch,
+                    };
+                    self.filters
+                        .iter()
+                        .filter(|filter| filter.range.contains(&index))
+                        .all(|filter| {
+                            filter
+                                .predicate
+                                .matches_source(stack.item, stack.count, &source)
+                                .unwrap_or(false)
+                        })
+                        .then_some(id)
+                })
+                .collect(),
+        )
+    }
+
+    /// 槽位计数时是否也要读取物品。
+    ///
+    /// Whether counting slots requires reading their items.
+    pub fn is_filtered(&self) -> bool {
+        !self.filters.is_empty()
+    }
+}
+
+/// 物品种类、标签或通配符，以及可选的组件条件。
+///
+/// Item type, tag or wildcard with optional component tests.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ItemPredicateInput {
     Any,
     Item(&'static Item),
-    Tag { tag: String, item_ids: Vec<i32> },
+    Tag {
+        tag: String,
+        item_ids: Vec<i32>,
+    },
+    Components(
+        Box<Self>,
+        std::sync::Arc<crate::argument::item::ItemConditions>,
+    ),
 }
 
 impl ItemPredicateInput {
-    pub fn test(&self, item: &'static Item) -> bool {
+    /// 对槽位里的完整物品堆求值。
+    ///
+    /// Match the full stack from the slot.
+    pub fn test(&self, stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
         match self {
             Self::Any => true,
-            // `ITEMS` 是 `const` 切片，每次使用地址都可能不同，不能比指针。
-            //
-            // `ITEMS` is a `const` slice, so its address can differ on each use. Compare names.
-            Self::Item(expected) => expected.name == item.name,
-            Self::Tag { item_ids, .. } => {
-                let id = mc_bamboo_data::items::ITEMS
-                    .iter()
-                    .position(|candidate| candidate.name == item.name);
-                id.is_some_and(|id| item_ids.contains(&(id as i32)))
-            }
+            Self::Item(expected) => mc_bamboo_loot::item_name(stack.item) == Some(expected.name),
+            Self::Tag { item_ids, .. } => item_ids.contains(&stack.item),
+            Self::Components(base, conditions) => base.test(stack) && conditions.matches(stack),
         }
     }
 }
@@ -701,9 +823,9 @@ impl Value {
         }
     }
 
-    pub fn as_item(&self) -> Option<ItemInput> {
+    pub fn as_item(&self) -> Option<&ItemInput> {
         match self {
-            Self::Item(value) => Some(*value),
+            Self::Item(value) => Some(value),
             _ => None,
         }
     }

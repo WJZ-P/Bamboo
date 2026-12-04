@@ -2,7 +2,8 @@
 //!
 //! 方块状态写成 `stone`、`minecraft:oak_stairs[facing=east,half=top]`，
 //! 方块谓词额外允许 `#minecraft:logs[axis=y]` 这种标签形式。
-//! Bamboo 没有 NBT，遇到 `{...}` 时会明确报不支持。
+//! 两种参数都可紧接方块实体的 SNBT 复合标签。
+//! Both arguments accept a trailing block entity compound.
 
 use mc_bamboo_blocks::BlockState;
 use mc_bamboo_data::block_by_name;
@@ -41,6 +42,7 @@ pub fn parse_block_predicate(reader: &mut StringReader) -> Result<Value, ParseEr
             tag,
             block_ids,
             properties: result.input.properties,
+            nbt: result.input.nbt,
         })),
         None => Ok(Value::BlockPredicate(BlockPredicateInput::State(
             result.input,
@@ -81,21 +83,25 @@ fn parse_block(reader: &mut StringReader, for_testing: bool) -> Result<BlockResu
     finish(reader, state, properties, None)
 }
 
-/// 检查 NBT 后缀并组装结果。官方允许 NBT，Bamboo 没有 SNBT，只能明确拒绝。
+/// 已读完方块及属性，紧接的复合标签属于同一个参数。
+/// An immediately following compound belongs to the same argument.
 fn finish(
     reader: &mut StringReader,
     state: BlockState,
     properties: Vec<(String, String)>,
     tag: Option<(String, Vec<i32>)>,
 ) -> Result<BlockResult, ParseError> {
-    if reader.can_read() && reader.peek() == SYNTAX_START_NBT {
-        return Err(ParseError::text(
-            "command.exception",
-            "block entity data (SNBT) is not supported by Bamboo",
-        ));
-    }
+    let nbt = if reader.can_read() && reader.peek() == SYNTAX_START_NBT {
+        Some(std::sync::Arc::new(super::read_snbt(reader)?))
+    } else {
+        None
+    };
     Ok(BlockResult {
-        input: BlockStateInput { state, properties },
+        input: BlockStateInput {
+            state,
+            properties,
+            nbt,
+        },
         tag,
     })
 }
@@ -387,6 +393,7 @@ mod tests {
             tag,
             block_ids,
             properties,
+            ..
         } = predicate
         else {
             panic!("不是标签谓词");
@@ -412,14 +419,19 @@ mod tests {
         let predicate = predicate("oak_stairs[facing=east]");
         let east = state("oak_stairs[facing=east,half=top]").state;
         let west = state("oak_stairs[facing=west]").state;
-        assert!(predicate.test(east));
-        assert!(!predicate.test(west));
+        assert!(predicate.matches(east, || None));
+        assert!(!predicate.matches(west, || None));
     }
 
     #[test]
-    fn nbt_suffixes_fail_transparently() {
-        let error = block_error("stone{foo:1}");
-        assert_eq!(error.key, "command.exception");
-        assert!(matches!(&error.args[0], ErrorArg::Text(text) if text.contains("SNBT")));
+    fn nbt_suffixes_parse_and_require_a_block_entity() {
+        let input = state("chest{pair:[{a:1}]}");
+        let filter = predicate("chest{pair:[{a:1}]}");
+        assert!(!filter.matches(input.state, || None));
+        assert!(filter.matches(input.state, || Some(
+            mc_bamboo_nbt::parse_snbt("{pair:[{a:1,b:2}]}").unwrap()
+        )));
+        assert_eq!(filter.nbt(), input.nbt.as_deref());
+        assert!(block_error("chest{a:}").context_cursor(0) == Some(8));
     }
 }

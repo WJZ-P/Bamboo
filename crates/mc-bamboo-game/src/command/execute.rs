@@ -1339,9 +1339,17 @@ fn slots_condition(
         None
     };
     let source = value("source").ok_or_else(|| fail("command.failed"))?;
-    let count = |view: &_| match predicate {
-        Some(predicate) => crate::command::slots::count_items(view, ids, predicate),
-        None => crate::command::slots::count_slots(view, ids),
+    let count = |view: &std::collections::BTreeMap<i32, mc_bamboo_protocol::item::ItemStack>| {
+        slots
+            .matching_ids(view)
+            .iter()
+            .filter_map(|id| view.get(id))
+            .map(|stack| match predicate {
+                None => 1,
+                Some(predicate) if predicate.test(stack) => stack.count,
+                _ => 0,
+            })
+            .fold(0i32, i32::wrapping_add)
     };
     let mut total: i32 = 0;
     if let Some(selector) = Value::as_entity(source) {
@@ -1352,16 +1360,17 @@ fn slots_condition(
             return Err(fail("argument.entity.notfound.entity"));
         }
         for target in targets {
-            let view = crate::command::slots::entity_slots(region, target);
+            let view = crate::command::slots::entity_items(region.holder(target), target);
             total = total.wrapping_add(count(&view));
         }
     } else if Value::as_block_pos(source).is_some() {
         let pos = super::blocks::loaded_block(region, block(region, Some(source), context)?)?;
-        total = count(&crate::command::slots::block_slots(
+        total = count(&crate::command::slots::block_items(
             region,
             pos,
             ids,
-            predicate.is_some(),
+            predicate.is_some() || slots.is_filtered(),
+            super::slots::BlockRole::Source,
         )?);
     } else {
         return Err(fail("command.failed"));
@@ -1390,7 +1399,9 @@ fn evaluate(
                 .block(pos)
                 .map(mc_bamboo_blocks::BlockState)
                 .unwrap_or(mc_bamboo_blocks::BlockState(0));
-            predicate.test(state)
+            predicate.matches(state, || {
+                crate::region::block_entity_cell::read(region, pos).ok()
+            })
         } else {
             region.chunks.block(pos).is_some()
         }

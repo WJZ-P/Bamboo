@@ -22,10 +22,11 @@ pub use graph::{CommandGraph, Node, NodeKind};
 pub use identifier::Identifier;
 pub use reader::StringReader;
 pub use value::{
-    BlockPredicateInput, BlockStateInput, Coordinates, DisplaySlot, EntityAnchor, EntitySelector,
-    GameMode, GameProfileInput, ItemInput, ItemPredicateInput, Message, MessagePart, NumberBounds,
-    ObjectiveCriteria, ParticleInput, Rotation, ScoreHolderSpec, ScoreOperation, SlotSourceInput,
-    SortOrder, TeamColorId, Value, WorldCoordinate, short_name, wrap_degrees,
+    AdvancementTest, BlockPredicateInput, BlockStateInput, Coordinates, DisplaySlot, EntityAnchor,
+    EntitySelector, GameMode, GameProfileInput, ItemInput, ItemPredicateInput, Message,
+    MessagePart, NumberBounds, ObjectiveCriteria, ParticleInput, Rotation, ScoreHolderSpec,
+    ScoreOperation, SelectorFilter, SlotSourceInput, SortOrder, TeamColorId, Value,
+    WorldCoordinate, short_name, wrap_degrees,
 };
 
 /// 官方权限等级：所有玩家、管理员、游戏管理员、管理员、服主。

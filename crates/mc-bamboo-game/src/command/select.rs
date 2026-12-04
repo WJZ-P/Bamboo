@@ -212,10 +212,17 @@ pub(crate) fn candidates(
         let Some(entity) = source.entity else {
             return Vec::new();
         };
-        return matches(region, entity, selector, origin, volume, None)
-            .then_some(entity)
-            .into_iter()
-            .collect();
+        return matches::<true>(
+            region,
+            entity,
+            selector,
+            origin,
+            volume,
+            Some(&region.global.scoreboard),
+        )
+        .then_some(entity)
+        .into_iter()
+        .collect();
     }
     let mut found = Vec::new();
     let limited_type = positive_type(selector);
@@ -225,13 +232,13 @@ pub(crate) fn candidates(
         !selector.includes_entities || limited_type.is_some_and(|id| id == entity_type::PLAYER);
     if !skip_players {
         for player in region.players.keys() {
-            if matches(
+            if matches::<true>(
                 region,
                 Target::Player(*player),
                 selector,
                 origin,
                 volume,
-                None,
+                Some(&region.global.scoreboard),
             ) {
                 found.push(Target::Player(*player));
             }
@@ -243,7 +250,14 @@ pub(crate) fn candidates(
                 continue;
             }
             let target = Target::World(public.uid);
-            if matches(region, target, selector, origin, volume, None) {
+            if matches::<true>(
+                region,
+                target,
+                selector,
+                origin,
+                volume,
+                Some(&region.global.scoreboard),
+            ) {
                 found.push(target);
             }
         }
@@ -318,7 +332,7 @@ fn find_with_source(
             // then reports notfound.
             return Ok(Vec::new());
         };
-        return Ok(matches(
+        return Ok(matches::<false>(
             world.holder(entity),
             entity,
             selector,
@@ -377,7 +391,7 @@ fn find_with_source(
             }
             for (player, region) in players {
                 let target = Target::Player(player);
-                if matches(region, target, selector, origin, volume, board) {
+                if matches::<false>(region, target, selector, origin, volume, board) {
                     found.push(target);
                     if found.len() >= limit {
                         return Ok(found);
@@ -416,7 +430,7 @@ fn find_with_source(
                     continue;
                 }
                 let target = Target::Player(*player);
-                if matches(region, target, selector, origin, volume, board) {
+                if matches::<false>(region, target, selector, origin, volume, board) {
                     found.push(target);
                     if found.len() >= limit {
                         continue 'dims;
@@ -430,7 +444,7 @@ fn find_with_source(
                     continue;
                 }
                 let target = Target::World(public.uid);
-                if matches(region, target, selector, origin, volume, board) {
+                if matches::<false>(region, target, selector, origin, volume, board) {
                     found.push(target);
                     if found.len() >= limit {
                         continue 'dims;
@@ -523,7 +537,7 @@ pub(super) fn entity_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Tar
 }
 
 /// 一个候选过不过全部选项。
-fn matches(
+fn matches<const PLANNING: bool>(
     region: &Region,
     target: Target,
     selector: &EntitySelector,
@@ -545,17 +559,63 @@ fn matches(
     let Some(facts) = Facts::of(player, public, row) else {
         return false;
     };
-    matches_facts(facts, selector, origin, volume, board)
+    let board = board.unwrap_or(&region.global.scoreboard);
+    matches_facts(facts, selector, origin, volume, board, |filter| {
+        use mc_bamboo_command::SelectorFilter;
+        match filter {
+            SelectorFilter::Nbt(_, _) if PLANNING => true,
+            SelectorFilter::Nbt(tag, inverted) => {
+                let found = match target {
+                    Target::Player(_) => player.map(crate::player_save::entity_tag),
+                    Target::World(_) => {
+                        row.and_then(|row| super::data_source::selector_entity_tag(region, row))
+                    }
+                };
+                found.is_some_and(|found| mc_bamboo_loot::compare_nbt(tag, &found)) != *inverted
+            }
+            SelectorFilter::Predicate(name, inverted) => {
+                PLANNING
+                    || super::predicate_view::named(
+                        region,
+                        player
+                            .map(Player::position)
+                            .or_else(|| public.map(|p| p.position))
+                            .unwrap_or(origin),
+                        name,
+                        || super::predicate_view::entity_view(region, target, 0),
+                    )
+                    .is_some_and(|pass| pass != *inverted)
+            }
+            SelectorFilter::Advancements(tests) => player.is_some_and(|player| {
+                use mc_bamboo_loot::LevelView;
+                let level = super::predicate_view::CommandLevel { region };
+                tests.iter().all(|(name, test)| {
+                    level
+                        .player_advancement(&player.name, name)
+                        .flatten()
+                        .is_some_and(|progress| match test {
+                            mc_bamboo_command::AdvancementTest::Done(done) => {
+                                progress.done == *done
+                            }
+                            mc_bamboo_command::AdvancementTest::Criteria(required) => required
+                                .iter()
+                                .all(|(name, done)| progress.criteria.get(name) == Some(done)),
+                        })
+                })
+            }),
+            _ => false,
+        }
+    })
 }
 
-/// 实体刚读入、还没入表时，带条件的 @s 也要用同一套筛选。
-///
-/// Filter a detached command source with the same predicates as a live entity.
+/// 实体尚未入表时，从这行直接读 NBT 或构造谓词视角。
+/// Read NBT and predicate data from the detached source before it enters the entity table.
 pub(super) fn matches_self(
+    region: &Region,
     row: &mc_bamboo_blocks::entity::EntityRow,
     selector: &EntitySelector,
-    board: &crate::scoreboard::Scoreboard,
 ) -> bool {
+    use mc_bamboo_command::SelectorFilter;
     let origin = selector.position(row.public.position);
     Facts::of(None, Some(&row.public), Some(row)).is_some_and(|facts| {
         matches_facts(
@@ -563,7 +623,21 @@ pub(super) fn matches_self(
             selector,
             origin,
             volume_box(origin, selector),
-            Some(board),
+            &region.global.scoreboard,
+            |filter| match filter {
+                SelectorFilter::Nbt(tag, inverted) => {
+                    super::data_source::selector_entity_tag(region, row)
+                        .is_some_and(|found| mc_bamboo_loot::compare_nbt(tag, &found))
+                        != *inverted
+                }
+                SelectorFilter::Predicate(name, inverted) => {
+                    super::predicate_view::named(region, row.public.position, name, || {
+                        Some(super::predicate_view::row_view(region, row, 0))
+                    })
+                    .is_some_and(|pass| pass != *inverted)
+                }
+                _ => false,
+            },
         )
     })
 }
@@ -573,49 +647,50 @@ fn matches_facts(
     selector: &EntitySelector,
     origin: Vec3,
     volume: Option<Aabb>,
-    board: Option<&crate::scoreboard::Scoreboard>,
+    board: &crate::scoreboard::Scoreboard,
+    dynamic: impl Fn(&mc_bamboo_command::SelectorFilter) -> bool,
 ) -> bool {
-    for (name, inverted) in &selector.name_filters {
-        if (facts.plain_name.as_str() == name.as_str()) == *inverted {
-            return false;
-        }
-    }
-    for (type_name, inverted) in &selector.type_filters {
-        if is_same_type(type_name, facts.entity_type) == *inverted {
-            return false;
-        }
-    }
-    for (tag, inverted) in &selector.type_tag_filters {
-        if entity_tag_has(tag, facts.entity_type) == *inverted {
-            return false;
-        }
-    }
-    for (mode, inverted) in &selector.game_mode_filters {
-        if facts.game_mode.is_some_and(|mode_| same_mode(mode_, *mode)) == *inverted {
-            return false;
-        }
-    }
-    for (team, inverted) in &selector.team_filters {
-        let holder = facts.entity.map(crate::scoreboard::entity_holder);
-        let in_team = board
-            .and_then(|board| board.team_of(holder.as_deref().unwrap_or(facts.score_name)))
-            .unwrap_or("")
-            == team;
-        if in_team == *inverted {
-            return false;
-        }
-    }
-    for (tag, inverted) in &selector.tag_filters {
-        // 官方 `EntitySelectorOptions` 的 `tag`：空字符串在标签集合为空时成立（`tag=!` 反过来），
-        // 否则查集合里有没有它。
-        // Official `EntitySelectorOptions` `tag`: the empty string holds when the tag set
-        // is empty (`tag=!` the reverse); any other value is looked up in the set.
-        let has = if tag.is_empty() {
-            facts.tags.is_empty()
-        } else {
-            facts.tags.iter().any(|entry| entry == tag)
+    use mc_bamboo_command::SelectorFilter;
+    for filter in &selector.filters {
+        let passed = match filter {
+            SelectorFilter::Name(name, inverted) => (&facts.plain_name == name) != *inverted,
+            SelectorFilter::Type(name, inverted) => {
+                is_same_type(name, facts.entity_type) != *inverted
+            }
+            SelectorFilter::TypeTag(tag, inverted) => {
+                entity_tag_has(tag, facts.entity_type) != *inverted
+            }
+            SelectorFilter::GameMode(mode, inverted) => facts
+                .game_mode
+                .is_some_and(|value| same_mode(value, *mode) != *inverted),
+            SelectorFilter::Tag(tag, inverted) => {
+                (if tag.is_empty() {
+                    facts.tags.is_empty()
+                } else {
+                    facts.tags.contains(tag)
+                }) != *inverted
+            }
+            SelectorFilter::Team(team, inverted) => {
+                let holder = facts.entity.map(crate::scoreboard::entity_holder);
+                (board
+                    .team_of(holder.as_deref().unwrap_or(facts.score_name))
+                    .unwrap_or("")
+                    == team)
+                    != *inverted
+            }
+            SelectorFilter::Scores(scores) => {
+                let holder = facts.entity.map(crate::scoreboard::entity_holder);
+                scores.iter().all(|(objective, bounds)| {
+                    board.score_in(
+                        holder.as_deref().unwrap_or(facts.score_name),
+                        objective,
+                        |value| bounds.contains(value),
+                    )
+                })
+            }
+            other => dynamic(other),
         };
-        if has == *inverted {
+        if !passed {
             return false;
         }
     }
@@ -654,24 +729,7 @@ fn matches_facts(
     {
         return false;
     }
-    if selector.score_filters.is_empty() {
-        return true;
-    }
-    let Some(board) = board else {
-        return false;
-    };
-    // 官方 `ScoreHolder.getScoreboardName()`：玩家是名字，别的实体是带连字符的 UUID。
-    // 只在真有 `scores=` 时才算 UUID 字符串。
-    // Official `ScoreHolder.getScoreboardName()`: a player's name, or the hyphenated UUID
-    // of any other entity. The UUID string is only built when `scores=` is present.
-    let name = match facts.entity {
-        Some(public) => std::borrow::Cow::Owned(crate::scoreboard::entity_holder(public)),
-        None => std::borrow::Cow::Borrowed(facts.score_name),
-    };
-    selector
-        .score_filters
-        .iter()
-        .all(|(objective, bounds)| board.score_in(&name, objective, |value| bounds.contains(value)))
+    true
 }
 
 /// 一个候选在过滤时要读的字段。
@@ -984,4 +1042,59 @@ fn shuffle(ids: &mut [Target]) {
 #[cfg(test)]
 pub(crate) fn reset_shuffle_random() {
     SHUFFLE_RANDOM.with(|random| *random.borrow_mut() = JavaRandom::new(SHUFFLE_SEED));
+}
+
+#[cfg(test)]
+mod predicate_tests {
+    use super::*;
+
+    #[test]
+    fn selector_options_short_circuit_before_consuming_the_world_random() {
+        use mc_bamboo_command::{StringReader, argument::entity::parse_entity};
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        let mut layers = mc_bamboo_loot::data::Layers::default();
+        layers
+            .layer_mut(mc_bamboo_loot::data::Kind::Predicate)
+            .insert(
+                "test:roll".into(),
+                r#"{"type":"random_chance","chance":1.0}"#,
+            );
+        let loot = mc_bamboo_loot::LootData::new(
+            std::sync::Arc::clone(&region.global.data.tag_snapshot),
+            layers,
+        );
+        region.global.data = std::sync::Arc::new(crate::datapack::DataGeneration {
+            loot: std::sync::Arc::new(loot),
+            ..Default::default()
+        });
+        let source = source::of(&region, id);
+        let parse = |text| parse_entity(&mut StringReader::new(text), false, false).unwrap();
+        let before = region.random.source().seed();
+        for text in [
+            "@s[nbt={missing:1},predicate=test:roll]",
+            "@s[tag=absent,predicate=test:roll]",
+        ] {
+            assert!(
+                targets_with(&region, source, 2, parse(text).as_entity().unwrap())
+                    .is_ok_and(|found| found.is_empty())
+            );
+            assert_eq!(region.random.source().seed(), before);
+        }
+        let after_roll = parse("@s[predicate=test:roll,nbt={missing:1}]");
+        let selector = after_roll.as_entity().unwrap();
+        let _ = candidates(&region, source, selector, source.position);
+        assert_eq!(region.random.source().seed(), before);
+        assert!(targets_with(&region, source, 2, selector).is_ok_and(|found| found.is_empty()));
+        assert_ne!(region.random.source().seed(), before);
+        region.global.data = Default::default();
+        assert!(
+            targets_with(
+                &region,
+                source,
+                2,
+                parse("@s[predicate=!test:roll]").as_entity().unwrap()
+            )
+            .is_ok_and(|found| found.is_empty())
+        );
+    }
 }

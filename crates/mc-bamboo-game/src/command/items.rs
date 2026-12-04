@@ -3,7 +3,6 @@
 //! `/give` and `/clear`. Inventory changes go through the existing `inventory` helpers.
 
 use mc_bamboo_command::{ItemPredicateInput, ParsedCommand};
-use mc_bamboo_data::items::ITEMS;
 use mc_bamboo_protocol::{
     item::ItemStack,
     text::{Component, TranslateArg},
@@ -38,19 +37,15 @@ pub(crate) fn give(
         .get("count")
         .and_then(|value| value.as_integer())
         .unwrap_or(1);
-    let max_count = item.item.max_stack_size.saturating_mul(100);
+    let (template, stack_limit) = super::item::create_item_stack(item, 1)?;
+    let max_count = stack_limit * 100;
+    let display = super::item::stack_display_name(&template);
     if count > max_count {
         return Err(fail_with(
             "commands.give.failed.toomanyitems",
-            [
-                TranslateArg::from(max_count),
-                Component::translate(description_id(item.item), []).into(),
-            ],
+            [TranslateArg::from(max_count), display.into()],
         ));
     }
-    let item_id = registry_id(item.item);
-    let stack_limit = item.item.max_stack_size.max(1);
-    let display = Component::translate(description_id(item.item), []);
     let mut names = Vec::new();
     for target in &targets {
         let creative = region.players.get(target).is_some_and(|player| {
@@ -67,9 +62,9 @@ pub(crate) fn give(
             //
             // Creative leftovers are discarded as vanilla does. `Inventory.add` spawns no
             // item entity and does not touch `level.random`.
-            let _ = player
-                .inventory
-                .add(ItemStack::new(item_id, size), creative);
+            let mut stack = template.clone();
+            stack.count = size;
+            let _ = player.inventory.add(stack, creative);
         }
         names.push(player.name.clone());
     }
@@ -168,9 +163,7 @@ fn matches_item(predicate: Option<&ItemPredicateInput>, stack: &ItemStack) -> bo
     let Some(predicate) = predicate else {
         return true;
     };
-    ITEMS
-        .get(stack.item as usize)
-        .is_some_and(|item| predicate.test(item))
+    predicate.test(stack)
 }
 
 fn clear_failure(region: &Region, only: Option<PlayerId>, count: i32) -> CommandFail {
@@ -206,28 +199,6 @@ fn clear_success(
     } else {
         Component::translate(key, [TranslateArg::from(total), players.into()])
     }
-}
-
-/// 方块物品用 `block.minecraft.*`，其他物品用 `item.minecraft.*`。
-///
-/// Block items use `block.minecraft.*`. Other items use `item.minecraft.*`.
-fn description_id(item: &mc_bamboo_data::Item) -> String {
-    let kind = if item.block.is_some() {
-        "block"
-    } else {
-        "item"
-    };
-    format!("{kind}.{}", item.name.replace(':', "."))
-}
-
-fn registry_id(item: &mc_bamboo_data::Item) -> i32 {
-    // `ITEMS` 是 `const` 切片，指针不稳定，按名字找注册表下标。
-    //
-    // `ITEMS` is a `const` slice, so pointers are not stable. Look the id up by name.
-    ITEMS
-        .iter()
-        .position(|candidate| candidate.name == item.name)
-        .unwrap_or(0) as i32
 }
 
 fn required_entity<'a>(

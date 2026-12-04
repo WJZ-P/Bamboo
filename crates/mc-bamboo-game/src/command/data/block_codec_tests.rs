@@ -238,6 +238,60 @@ fn banner_patterns_reach_the_client_update_tag() {
 }
 
 #[test]
+fn placed_chests_resolve_named_loot_in_their_world_at_first_read() {
+    for (item, expected) in [
+        ("diamond", mc_bamboo_data::items::DIAMOND),
+        ("stick", mc_bamboo_data::items::STICK),
+    ] {
+        let (mut global, mut region, id) = chest();
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "setblock 4 -60 6 chest{LootTable:'example:outer',LootTableSeed:42L} strict",
+            None,
+        );
+        assert_eq!(
+            region.containers.get(&AT).unwrap().loot_table.as_deref(),
+            Some("example:outer")
+        );
+
+        let mut layers = mc_bamboo_loot::data::Layers::default();
+        for (name, entry) in [
+            (
+                "example:outer",
+                serde_json::json!({"type":"minecraft:loot_table","value":"scoped_world_inner"}),
+            ),
+            (
+                "minecraft:scoped_world_inner",
+                serde_json::json!({"type":"minecraft:item","name":format!("minecraft:{item}")}),
+            ),
+        ] {
+            layers.layer_mut(mc_bamboo_loot::data::Kind::Table).insert(
+                name.into(),
+                serde_json::json!({"pools":[{"rolls":1,"entries":[entry]}]}).to_string(),
+            );
+        }
+        let loot =
+            mc_bamboo_loot::LootData::new(Arc::clone(&region.global.data.tag_snapshot), layers);
+        region.global.data = Arc::new(crate::datapack::DataGeneration {
+            loot: Arc::new(loot),
+            ..Default::default()
+        });
+        crate::container_loot::unpack_at(&mut region, AT);
+        let chest = region.containers.get(&AT).unwrap();
+        assert!(chest.loot_table.is_none());
+        let contents: Vec<_> = chest
+            .slots
+            .iter()
+            .filter(|item| !item.is_empty())
+            .map(|item| (item.item, item.count))
+            .collect();
+        assert_eq!(contents, [(expected, 1)]);
+    }
+}
+
+#[test]
 fn a_write_marks_the_chunk_for_saving() {
     let (mut global, mut region, id) = chest();
     let _ = region.dirty.take();

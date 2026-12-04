@@ -299,3 +299,25 @@ fn function_schedule_and_datapack_arguments_ask_the_server() {
         vec!["existing", "existing", "name", "name"]
     );
 }
+
+/// 组件、方块实体和选择器后缀由客户端参数解析器补全。
+/// The client argument parsers provide component, block data, and selector completions.
+#[test]
+fn suffix_argument_nodes_keep_client_suggestions() {
+    let (graph, _) = mc_bamboo_game::test_commands();
+    for node in graph.nodes() {
+        if let NodeKind::Argument { kind, .. } = &node.kind
+            && matches!(
+                kind.parser_name(),
+                "minecraft:block_state"
+                    | "minecraft:block_predicate"
+                    | "minecraft:item_stack"
+                    | "minecraft:item_predicate"
+                    | "minecraft:entity"
+                    | "minecraft:slot_source"
+            )
+        {
+            assert_eq!(node.suggestion, None, "{kind:?}");
+        }
+    }
+}

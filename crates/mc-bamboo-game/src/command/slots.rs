@@ -21,7 +21,6 @@ use mc_bamboo_blocks::entity::{
     mob::pillager::Pillager,
     mob::{Mob, MobType, villager::VillagerInventory},
 };
-use mc_bamboo_command::ItemPredicateInput;
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_loot::LootStack;
 use mc_bamboo_protocol::item::ItemStack;
@@ -60,44 +59,6 @@ fn slot_id(slot: WireSlot) -> i32 {
     }
 }
 
-/// `countSlots`：`getSlotsFromRange` 之后 `SlotCollection.size()`，即范围内存在的槽数。
-///
-/// `countSlots`: `SlotCollection.size()` after `getSlotsFromRange`, i.e. the number
-/// of existing slots in the range.
-pub fn count_slots(slots: &BTreeMap<i32, LootStack>, ids: &[i32]) -> i32 {
-    ids.iter().filter(|id| slots.contains_key(id)).count() as i32
-}
-
-/// `countItems`：范围内存在的槽里，命中 `ItemPredicateArgument` 的物品数量之和。
-///
-/// `countItems`: sum of `ItemStack.getCount()` over the existing slots in the range
-/// whose stack matches the `ItemPredicateArgument`.
-pub fn count_items(
-    slots: &BTreeMap<i32, LootStack>,
-    ids: &[i32],
-    predicate: &ItemPredicateInput,
-) -> i32 {
-    ids.iter()
-        .filter_map(|id| slots.get(id))
-        .filter(|stack| item_matches(predicate, stack))
-        .map(|stack| stack.count)
-        .fold(0, i32::wrapping_add)
-}
-
-/// `ItemPredicateArgument` 的基本类型检查：通配符、物品或物品标签。
-///
-/// Basic `ItemPredicateArgument` type check: wildcard, item or item tag.
-fn item_matches(predicate: &ItemPredicateInput, stack: &LootStack) -> bool {
-    match predicate {
-        ItemPredicateInput::Any => true,
-        ItemPredicateInput::Item(expected) => mc_bamboo_data::items::ITEMS
-            .iter()
-            .position(|item| item.name == expected.name)
-            .is_some_and(|id| id as i32 == stack.item),
-        ItemPredicateInput::Tag { item_ids, .. } => item_ids.contains(&stack.item),
-    }
-}
-
 /// 一个命令目标的 `SlotProvider` 视图（战利品形式，给谓词和 `/execute if items`）。
 ///
 /// The `SlotProvider` view of one command target, as loot stacks (for predicates and
@@ -120,37 +81,16 @@ pub(crate) fn entity_items(region: &Region, target: Target) -> BTreeMap<i32, Ite
     }
 }
 
-/// `BlockItemAccessor.getContainer` 只读指定方块实体；双箱不合并。
-///
-/// `BlockItemAccessor.getContainer` reads only the addressed block entity, not a merged chest.
-pub(super) fn block_slots(
-    region: &mut Region,
-    pos: BlockPos,
-    ids: &[i32],
-    read_items: bool,
-) -> Result<BTreeMap<i32, LootStack>, CommandFail> {
-    Ok(
-        block_items(region, pos, ids, read_items, BlockRole::Source)?
-            .iter()
-            .map(|(id, stack)| (*id, game_stack_to_loot(stack)))
-            .collect(),
-    )
-}
-
-/// 方块在 `/item` 里是来源还是目标：认不出容器时报的键不同。
-///
-/// Whether a block is the source or the target in `/item`: the "not a container" key
-/// differs.
 #[derive(Clone, Copy)]
 pub(crate) enum BlockRole {
     Source,
     Target,
 }
 
-/// [`block_slots`] 的物品原样版：`ids` 里存在的槽（不去重）和物品。`read_items` 为假时不碰
+/// 方块容器的槽位：`ids` 里存在的槽（不去重）和物品。`read_items` 为假时不碰
 /// 物品，也就不解包战利品表（`countSlots` 只数槽）。
 ///
-/// The as-is item version of [`block_slots`]: the existing slots of `ids` (duplicates
+/// Block container slots: the existing slots of `ids` (duplicates
 /// kept) and their items. With `read_items` false the items are not touched, so the loot
 /// table stays packed (`countSlots` only counts slots).
 pub(crate) fn block_items(
@@ -251,6 +191,10 @@ fn world_items(region: &Region, uid: i32) -> BTreeMap<i32, ItemStack> {
     else {
         return BTreeMap::new();
     };
+    row_items(row)
+}
+
+pub(super) fn row_items(row: &mc_bamboo_blocks::entity::EntityRow) -> BTreeMap<i32, ItemStack> {
     match (&row.public.kind, &row.state.kind) {
         (KindPublic::Mob(public), KindState::Mob(mob)) => {
             let mut out = EQUIPMENT_IDS

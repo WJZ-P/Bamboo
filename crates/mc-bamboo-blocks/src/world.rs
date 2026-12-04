@@ -6269,7 +6269,7 @@ pub(crate) fn miss(from: Vec3, to: Vec3) -> BlockHit {
 }
 
 /// `BlockGetter.traverseBlocks`：沿着线段依次访问经过的方块，`visit` 返回结果时停下。
-pub(crate) fn traverse_blocks<T>(
+pub fn traverse_blocks<T>(
     from: Vec3,
     to: Vec3,
     mut visit: impl FnMut(BlockPos) -> Option<T>,
