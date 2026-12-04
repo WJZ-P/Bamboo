@@ -5,7 +5,6 @@
 
 use mc_bamboo_data::registries::KNOWN_PACKS;
 use mc_bamboo_protocol::{
-    GAME_VERSION,
     frame::append_frame,
     packet::{
         configuration::{
@@ -100,20 +99,24 @@ pub(super) async fn serve(
                 return Err(ConnectionError::UnexpectedPacket);
             }
             ConfigurationRequest::SelectKnownPacks(packs) => {
-                // 我们只发送条目名，内容要靠客户端本地的官方数据。
-                if !knows_official_packs(&packs) {
-                    refuse(connection).await?;
-                    return Err(ConnectionError::UnknownDataPacks);
-                }
-                // 配了资源包时这一批以资源包推送结尾，否则以结束配置结尾。
-                // With a pack configured this batch ends in the push, otherwise in the
-                // finish notice.
-                connection
-                    .write(&shared.responses.configuration_data)
-                    .await?;
+                // 注册表在打开世界时才冻结：等世界宣布就绪，再取它的帧。
+                // Registries freeze when the world opens: wait for the world before taking its frames.
                 if let Some(ready) = shared.configuration_ready.get() {
                     ready.cancelled().await;
                 }
+                let confirmed = knows_official_packs(&packs);
+                let registries = match shared.inbox.configuration_registries() {
+                    Some(world) => match connection.compression {
+                        Some(threshold) => world.compressed(confirmed, |frames| {
+                            mc_bamboo_protocol::compression::encode_frames(frames, threshold)
+                        })?,
+                        None => world.frames(confirmed),
+                    },
+                    None => shared
+                        .responses
+                        .core_registry_reply(confirmed, connection.compression)?,
+                };
+                connection.write_wire(registries).await?;
                 let tags = shared.inbox.configuration_tags();
                 connection.write(tags.configuration()).await?;
                 connection.configuration_tags = Some(tags);
@@ -198,21 +201,17 @@ fn knows_official_packs(packs: &[(&str, &str, &str)]) -> bool {
         })
 }
 
-async fn refuse(connection: &mut Connection) -> Result<(), ConnectionError> {
-    let reason = Component::text(format!("客户端缺少 Minecraft {GAME_VERSION} 的官方数据"));
-    let mut frame = Vec::new();
-    append_frame(&mut frame, &ConfigurationDisconnect { reason: &reason })?;
-    connection.write(&frame).await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn accepts_exactly_the_official_packs() {
-        assert!(knows_official_packs(&[("minecraft", "core", GAME_VERSION)]));
+        assert!(knows_official_packs(&[(
+            "minecraft",
+            "core",
+            mc_bamboo_protocol::GAME_VERSION
+        )]));
 
         assert!(!knows_official_packs(&[]));
         assert!(!knows_official_packs(&[("minecraft", "core", "1.0")]));
