@@ -105,15 +105,15 @@ impl LootCondition {
         }
         let map = object(value, what)?;
         let kind = type_name(map, what)?;
-        match kind {
-            "minecraft:all_of" => Ok(Self::AllOf(parse_terms(map, what, depth)?)),
-            "minecraft:any_of" => Ok(Self::AnyOf(parse_terms(map, what, depth)?)),
-            "minecraft:inverted" => Ok(Self::Inverted(Box::new(Self::parse_at(
+        match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+            "all_of" => Ok(Self::AllOf(parse_terms(map, what, depth)?)),
+            "any_of" => Ok(Self::AnyOf(parse_terms(map, what, depth)?)),
+            "inverted" => Ok(Self::Inverted(Box::new(Self::parse_at(
                 required(map, "term", what)?,
                 "term",
                 depth + 1,
             )?))),
-            "minecraft:table_bonus" => Ok(Self::BonusLevelTable {
+            "table_bonus" => Ok(Self::BonusLevelTable {
                 enchantment: names::single_registry_id(
                     required(map, "enchantment", what)?,
                     Registry::Enchantment,
@@ -121,18 +121,18 @@ impl LootCondition {
                 )?,
                 chances: parse_chances(required(map, "chances", what)?, what)?,
             }),
-            "minecraft:damage_source_properties" => Ok(Self::DamageSource(
+            "damage_source_properties" => Ok(Self::DamageSource(
                 field(map, "predicate")
                     .map(|value| DamageSourcePredicate::parse(value, what).map(Box::new))
                     .transpose()?,
             )),
-            "minecraft:enchantment_active_check" => {
+            "enchantment_active_check" => {
                 let active = required(map, "active", what)?
                     .as_bool()
                     .ok_or_else(|| LootError::Invalid(format!("{what} active must be a bool")))?;
                 Ok(Self::EnchantmentActive { active })
             }
-            "minecraft:entity_scores" => {
+            "entity_scores" => {
                 let scores = object(required(map, "scores", what)?, "scores")?
                     .iter()
                     .map(|(name, value)| {
@@ -142,18 +142,18 @@ impl LootCondition {
                 let target = parse_entity_target(map, what)?;
                 Ok(Self::EntityScores { scores, target })
             }
-            "minecraft:entity_properties" => Ok(Self::EntityProperties {
+            "entity_properties" => Ok(Self::EntityProperties {
                 predicate: field(map, "predicate")
                     .map(|value| EntityPredicate::parse(value, what).map(Box::new))
                     .transpose()?,
                 target: parse_entity_target(map, what)?,
             }),
-            "minecraft:killed_by_player" => Ok(Self::KilledByPlayer),
-            "minecraft:random_chance" => Ok(Self::RandomChance(parse_float_provider(
+            "killed_by_player" => Ok(Self::KilledByPlayer),
+            "random_chance" => Ok(Self::RandomChance(parse_float_provider(
                 required(map, "chance", what)?,
                 "chance",
             )?)),
-            "minecraft:random_chance_with_enchanted_bonus" => {
+            "random_chance_with_enchanted_bonus" => {
                 let unenchanted_chance = f32_value(
                     required(map, "unenchanted_chance", what)?,
                     "unenchanted_chance",
@@ -174,8 +174,8 @@ impl LootCondition {
                     enchantment,
                 })
             }
-            "minecraft:survives_explosion" => Ok(Self::Explosion),
-            "minecraft:location_check" => {
+            "survives_explosion" => Ok(Self::Explosion),
+            "location_check" => {
                 let offset = (
                     off_i32(map, "offsetX", what)?,
                     off_i32(map, "offsetY", what)?,
@@ -190,15 +190,15 @@ impl LootCondition {
                     offset,
                 })
             }
-            "minecraft:match_block" => Ok(Self::MatchBlock(Box::new(BlockPredicate::parse(
+            "match_block" => Ok(Self::MatchBlock(Box::new(BlockPredicate::parse(
                 value, what,
             )?))),
-            "minecraft:match_tool" => Ok(Self::MatchTool(
+            "match_tool" => Ok(Self::MatchTool(
                 field(map, "predicate")
                     .map(|value| ItemPredicate::parse(value, what))
                     .transpose()?,
             )),
-            "minecraft:time_check" => {
+            "time_check" => {
                 let clock = string(required(map, "clock", what)?, "clock")?.to_owned();
                 let period = field(map, "period")
                     .map(|value| {
@@ -213,15 +213,15 @@ impl LootCondition {
                     value: IntRangePredicate::parse(required(map, "value", what)?, "time value")?,
                 })
             }
-            "minecraft:int_value_check" => Ok(Self::IntValueCheck {
+            "int_value_check" => Ok(Self::IntValueCheck {
                 value: parse_int_provider(required(map, "value", what)?, "value")?,
                 range: IntRangePredicate::parse(required(map, "test", what)?, "test")?,
             }),
-            "minecraft:float_value_check" => Ok(Self::FloatValueCheck {
+            "float_value_check" => Ok(Self::FloatValueCheck {
                 value: parse_float_provider(required(map, "value", what)?, "value")?,
                 range: FloatRangePredicate::parse(required(map, "test", what)?, "test")?,
             }),
-            "minecraft:weather_check" => Ok(Self::WeatherCheck {
+            "weather_check" => Ok(Self::WeatherCheck {
                 raining: optional_bool_field(map, "raining", what)?,
                 thundering: optional_bool_field(map, "thundering", what)?,
             }),
@@ -229,7 +229,7 @@ impl LootCondition {
             // 的值 codec。这里把值原样留成 JSON，求值时和世界侧给的 codec 值比较。
             // `EnvironmentAttributeCheck.MAP_CODEC` dispatches on `attribute`; `value` uses
             // that attribute's value codec. Keep the value as raw JSON and compare it.
-            "minecraft:environment_attribute_check" => Ok(Self::EnvironmentAttributeCheck {
+            "environment_attribute_check" => Ok(Self::EnvironmentAttributeCheck {
                 attribute: string(required(map, "attribute", what)?, "attribute")?.to_owned(),
                 value: required(map, "value", what)?.clone(),
             }),

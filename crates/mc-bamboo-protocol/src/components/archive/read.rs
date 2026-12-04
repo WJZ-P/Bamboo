@@ -87,7 +87,7 @@ pub fn enum_id(names: &[&str], tag: &Tag) -> Result<i32> {
         .iter()
         .position(|entry| *entry == name)
         .map(|index| index as i32)
-        .ok_or_else(|| Error::new(format!("{name} is not a known enum name")))
+        .ok_or_else(|| Error::new(format!("Unknown element name:{name}")))
 }
 
 /// 官方 `Codec.BYTE`。
@@ -114,7 +114,7 @@ pub fn long(tag: &Tag) -> Result<i64> {
         Tag::Long(value) => Ok(*value),
         Tag::Float(value) => Ok(*value as i64),
         Tag::Double(value) => Ok(*value as i64),
-        _ => Err(Error::new("expected a number")),
+        _ => Err(Error::new("Not a number")),
     }
 }
 
@@ -137,7 +137,7 @@ pub fn number(tag: &Tag) -> Result<f64> {
         Tag::Long(value) => Ok(*value as f64),
         Tag::Float(value) => Ok(f64::from(*value)),
         Tag::Double(value) => Ok(*value),
-        _ => Err(Error::new("expected a number")),
+        _ => Err(Error::new("Not a number")),
     }
 }
 
@@ -150,7 +150,7 @@ pub fn java_i32(tag: &Tag) -> Result<i32> {
         Tag::Long(value) => Ok(*value as i32),
         Tag::Float(value) => Ok(*value as i32),
         Tag::Double(value) => Ok(*value as i32),
-        _ => Err(Error::new("expected a number")),
+        _ => Err(Error::new("Not a number")),
     }
 }
 
@@ -163,7 +163,7 @@ pub fn list(tag: &Tag) -> Result<Vec<Tag>> {
         Tag::ByteArray(values) => Ok(values.iter().map(|value| Tag::Byte(*value)).collect()),
         Tag::IntArray(values) => Ok(values.iter().map(|value| Tag::Int(*value)).collect()),
         Tag::LongArray(values) => Ok(values.iter().map(|value| Tag::Long(*value)).collect()),
-        _ => Err(Error::new("expected a list")),
+        _ => Err(Error::new(format!("Not a list: {}", tag.to_snbt()))),
     }
 }
 

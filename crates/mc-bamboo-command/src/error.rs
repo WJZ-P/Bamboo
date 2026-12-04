@@ -70,13 +70,45 @@ impl From<bool> for ErrorArg {
 pub struct ParseError {
     pub key: &'static str,
     pub args: Vec<ErrorArg>,
+    location: ErrorLocation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ErrorLocation {
+    Reader,
+    At(usize),
+    WithoutContext,
 }
 
 impl ParseError {
+    pub(crate) fn at(mut self, cursor: usize) -> Self {
+        if self.location == ErrorLocation::Reader {
+            self.location = ErrorLocation::At(cursor);
+        }
+        self
+    }
+
+    pub(crate) fn without_context(mut self) -> Self {
+        self.location = ErrorLocation::WithoutContext;
+        self
+    }
+
+    /// 异常创建时的光标，或者无上下文异常的空位置。
+    ///
+    /// The cursor when the exception was created, or none for a context-free error.
+    pub fn context_cursor(&self, reader: usize) -> Option<usize> {
+        match self.location {
+            ErrorLocation::Reader => Some(reader),
+            ErrorLocation::At(cursor) => Some(cursor),
+            ErrorLocation::WithoutContext => None,
+        }
+    }
+
     /// 没有参数的错误，比如 `command.unknown.command`。
     pub fn new(key: &'static str) -> Self {
         Self {
             key,
+            location: ErrorLocation::Reader,
             args: Vec::new(),
         }
     }
@@ -85,6 +117,7 @@ impl ParseError {
     pub fn text(key: &'static str, text: impl Into<String>) -> Self {
         Self {
             key,
+            location: ErrorLocation::Reader,
             args: vec![ErrorArg::Text(text.into())],
         }
     }
@@ -93,6 +126,7 @@ impl ParseError {
     pub fn with_args<const N: usize>(key: &'static str, args: [ErrorArg; N]) -> Self {
         Self {
             key,
+            location: ErrorLocation::Reader,
             args: args.into(),
         }
     }

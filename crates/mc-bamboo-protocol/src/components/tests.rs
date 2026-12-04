@@ -521,7 +521,7 @@ fn damageable_and_stackable_at_once_is_rejected() {
     assert_eq!(
         validate_stack(&stack),
         Err(DecodeError::InvalidComponentValue(
-            "item cannot be both damageable and stackable"
+            "Item cannot be both damageable and stackable"
         ))
     );
 

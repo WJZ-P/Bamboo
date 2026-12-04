@@ -13,6 +13,49 @@ use std::process::Command;
 use mc_bamboo_command::{StringReader, Value, argument::entity::parse_entity, permission};
 use serde_json::Value as Json;
 
+const ARGUMENT_CASES: &[&str] = &[
+    "give @s diamond_sword[enchantments={sharpness:5}]",
+    "give @s diamond_sword[damage=5,!max_damage]",
+    "give @s stick[nope=1]",
+    "give @s stick[damage]",
+    "give @s stick[damage=one]",
+    "give @s stick[max_stack_size=0]",
+    "give @s stick[damage=-1]",
+    "give @s stick[max_damage=0]",
+    "give @s stick[!damage,damage=1]",
+    "give @s stick[damage=1,",
+    "clear @s *[count={min:1}]",
+    "clear @s #minecraft:swords[damage~{durability:{min:10}}|!enchantments]",
+    "clear @s *[custom_data~{a:1b},count~{max:4}]",
+    "clear @s *[foo~{}]",
+    "clear @s *[damage=abc]",
+    "clear @s *[damage,]",
+    "clear @s *[damage~1]",
+    "clear @s *[damage | ]",
+    "setblock ~ ~ ~ chest{LootTable:'minecraft:chests/simple_dungeon'}",
+    "setblock ~ ~ ~ chest[facing=west]{Items:[]} strict",
+    "setblock ~ ~ ~ chest{a:}",
+    "setblock ~ ~ ~ chest{a=1}",
+    "give @s[nbt=!{SelectedItem:{id:'minecraft:stick'}}] stick",
+    "give @s[nbt={a:}] stick",
+    "give @s[advancements={story/root={crafting_table=true}}] stick",
+    "give @s[advancements={story/root=maybe}] stick",
+    "give @s[advancements={},advancements={}] stick",
+    "give @s[predicate=!does_not_exist] stick",
+    "give @s[predicate=bad:Bad] stick",
+    "give @s stick[equippable={slot:no_such_slot}]",
+    "give @s stick[lore=12]",
+    "give @s stick[custom_data=1]",
+    "give @s stick[custom_data=\"oops\"]",
+    "give @s stick[custom_data={]",
+    "give @s stick[custom_data={a:1 b:2}]",
+    "give @s stick[enchantments={smite:257,looting:-1,sharpness:0}]",
+    "give @s stick[enchantments={oops:0}]",
+    "item replace entity @s hotbar.0 from entity @s {type:filtered,slot_source:{type:slot_range,slots:'hotbar.*'},item_filter:{items:stick}}",
+    "item replace entity @s hotbar.0 from entity @s {type:filtered,slot_source:{type:slot_range,slots:'hotbar.*'},item_filter:{items:}}",
+    "give @s stick[!creative_slot_lock]",
+];
+
 const USAGE: &str = "usage: command-oracle <java> [--show N] [--break-self-test]";
 
 #[derive(Debug)]
@@ -132,6 +175,57 @@ const TICK_COMMANDS: &[&str] = &[
 ];
 
 const ITEM_AND_DATA: &[&str] = &[
+    "give @s diamond_sword[enchantments={sharpness:5},!damage]",
+    "give @s stick[max_stack_size=2,custom_data={a:1}] 5",
+    "give @s chest[container_loot={loot_table:\"minecraft:chests/simple_dungeon\"}]",
+    "give @s stick[max_stack_size=2] 201",
+    "give @s diamond_sword[damage=2,enchantments={sharpness:5}] ;; execute store result score #total result run clear @s *[damage~{damage:2},enchantments~[{enchantments:'minecraft:sharpness',levels:5}]]",
+    "give @s enchanted_book[stored_enchantments={sharpness:3}] ;; execute store result score #total result run clear @s *[stored_enchantments~[{levels:3}]]",
+    "give @s potion[potion_contents={potion:'minecraft:healing'}] ;; execute store result score #total result run clear @s *[potion_contents~{potions:'minecraft:healing'}]",
+    "give @s chest[container=[{slot:0,item:{id:'minecraft:stick'}}]] ;; execute store result score #total result run clear @s *[container~{items:{contains:[{items:'minecraft:stick'}]}}]",
+    "give @s bundle[bundle_contents=[{id:'minecraft:stick'}]] ;; execute store result score #total result run clear @s *[bundle_contents~{items:{size:1}}]",
+    "give @s firework_star[firework_explosion={shape:'small_ball',colors:[I;1]}] ;; execute store result score #total result run clear @s *[firework_explosion~{shape:'small_ball'}]",
+    "give @s firework_rocket[fireworks={flight_duration:2,explosions:[]}] ;; execute store result score #total result run clear @s *[fireworks~{flight_duration:2}]",
+    "give @s writable_book[writable_book_content={pages:['hello']}] ;; execute store result score #total result run clear @s *[writable_book_content~{pages:{contains:['hello']}}]",
+    "give @s written_book[written_book_content={title:'Notes',author:'Kitten',pages:['hello']}] ;; execute store result score #total result run clear @s *[written_book_content~{author:'Kitten'}]",
+    "give @s diamond_sword ;; execute store result score #total result run clear @s *[attribute_modifiers~{modifiers:{size:{min:1}}}]",
+    "give @s iron_chestplate[trim={material:'minecraft:gold',pattern:'minecraft:coast'}] ;; execute store result score #total result run clear @s *[trim~{material:'minecraft:gold'}]",
+    "give @s music_disc_cat ;; execute store result score #total result run clear @s *[jukebox_playable~{song:'minecraft:cat'}]",
+    "give @s villager_spawn_egg[villager/variant='minecraft:desert'] ;; execute store result score #total result run clear @s *[villager/variant~'minecraft:desert']",
+    "give @s stick[custom_data={a:1b,b:2}] 3 ;; clear @s *[custom_data~{a:1b},count~{min:2}] 2",
+    "give @s stick[custom_data={a:1b}] ;; clear @s *[custom_data~{a:1}]",
+    "give @s stick 3 ;; execute store result score #total result run clear @s *[count=3]",
+    "give @s stick 3 ;; execute store result score #total result run clear @s *[count={max:2}]",
+    "give @s stick 3 ;; execute store result score #total result run clear @s *[!count={min:4}]",
+    "give @s diamond_sword[enchantments={sharpness:5}] ;; clear @s #minecraft:swords[enchantments~[{enchantments:sharpness,levels:5}]]",
+    "item replace entity @s hotbar.2 with diamond 4 ;; item replace entity @s hotbar.4 from entity @s {type:filtered,slot_source:{type:slot_range,slots:'hotbar.*'},item_filter:{items:diamond,count:{min:3}}}",
+    "item replace entity @s hotbar.2 with diamond 4 ;; item replace entity @s hotbar.4 from entity @s {type:filtered,slot_source:{type:slot_range,slots:'hotbar.*'},item_filter:{items:diamond,count:{min:5}}}",
+    "setblock 2 -60 2 chest{LootTable:'chests/simple_dungeon',LootTableSeed:-1.25d} strict",
+    "setblock 2 -60 2 chest{LootTable:'chests/simple_dungeon',LootTableSeed:-1.25f} strict",
+    "setblock 2 -60 2 chest{LootTable:'Bad key',Items:[{Slot:0b,id:'minecraft:stick',count:1}]} strict",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} strict",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; setblock 2 -60 2 chest{} strict",
+    "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; fill 2 -60 2 2 -60 2 barrel{Items:[]} replace chest{Items:[{id:'minecraft:diamond'}]}",
+    "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; clone 2 -60 2 2 -60 2 4 -60 6 filtered chest{Items:[{count:2}]}",
+    "setblock 2 -60 2 chest{Items:[{Slot:3b,id:'minecraft:diamond',count:3}]} strict ;; clone 2 -60 2 2 -60 2 4 -60 6 filtered chest{Items:[{count:3}]}",
+    "tag @e[type=cow,nbt={OnGround:0b}] add cmd_selected",
+    "tag @e[type=cow,nbt=!{OnGround:0b}] add cmd_selected",
+    "data merge entity @n[type=cow] {OnGround:1b} ;; tag @e[type=cow,nbt={OnGround:1b}] add cmd_selected",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; execute if block 2 -60 2 #minecraft:mineable/axe{LootTable:'minecraft:chests/simple_dungeon'}",
+    "tag @e[type=cow,nbt={id:'minecraft:cow'}] add cmd_selected",
+    "tag @e[type=cow,nbt={Pos:[2.5d]}] add cmd_selected",
+    "item replace entity @s weapon.mainhand with stick[custom_data={n:1b}] ;; tag @s[nbt={SelectedItem:{id:'minecraft:stick',components:{'minecraft:custom_data':{n:1b}}}}] add cmd_selected",
+    "tag @s[advancements={story/root=false}] add cmd_selected",
+    "advancement grant @s only story/root ;; tag @s[advancements={story/root={crafting_table=true}}] add cmd_selected",
+    "tag @s[advancements={story/root={missing=false}}] add cmd_selected",
+    "tag @s[advancements={test:absent=false}] add cmd_selected",
+    "tag @e[type=cow,predicate=tool/can_shear] add cmd_selected",
+    "tag @e[type=cow,predicate=!tool/can_shear,nbt={Pos:[2.5d]}] add cmd_selected",
+    "tag @e[type=cow,predicate=!test:missing] add cmd_selected",
+    "tag @e[type=cow,predicate=test:missing] add cmd_selected",
+    "give @s stick[max_damage=3]",
+    "item replace entity @s weapon.mainhand with stick[max_stack_size=2] 3",
     "summon minecart 4 -60 6 {UUID:[I;324508639,0,0,1]} ;; execute as 13579bdf-0000-0000-0000-000000000001 if entity @s[type=minecart] run setblock 4 -60 6 stone",
     "summon minecart 4 -60 6 {UUID:[I;324508639,0,0,1]} ;; summon cow 6 -60 6 {UUID:[I;324508639,0,0,1]}",
     "summon item 4 -60 6 {UUID:[I;324508639,0,0,1],Item:{id:'minecraft:stone',count:1}} ;; execute as 13579bdf-0000-0000-0000-000000000001 if entity @s[type=item] run setblock 4 -60 6 stone",
@@ -231,6 +325,7 @@ pub fn run(
 ) -> Result<(), String> {
     let options = Options::parse(args)?;
     let output = command
+        .args(ARGUMENT_CASES)
         .output()
         .map_err(|error| format!("cannot run java: {error}"))?;
     if !output.status.success() {
@@ -243,6 +338,7 @@ pub fn run(
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut stats = Stats::default();
+    let mut seen_arguments = Vec::new();
     let mut seen_selectors = Vec::new();
     let mut seen_advancements = Vec::new();
     let (graph, _) = mc_bamboo_game::command::test_commands();
@@ -289,10 +385,44 @@ pub fn run(
                         .push(format!("advancement {input}: java {expected}, rust {ours}"));
                 }
             }
+            Some("argument") => {
+                let input = line_string(&value, "input")?;
+                let expected = line_string(&value, "result")?;
+                let ours = match graph.parse(&input, permission::GAMEMASTERS) {
+                    Ok(_) => "ok".to_owned(),
+                    Err(failure) => {
+                        let cursor = failure
+                            .error
+                            .context_cursor(failure.cursor)
+                            .map_or(-1, |v| v as i32);
+                        let mut message = format!("{cursor}|{}", failure.error.key);
+                        for arg in failure.error.args {
+                            use mc_bamboo_command::ErrorArg;
+                            message.push('|');
+                            message.push_str(&match arg {
+                                ErrorArg::Text(text) => text,
+                                ErrorArg::Int(value) => value.to_string(),
+                                ErrorArg::Float(value) => value.to_string(),
+                                ErrorArg::Bool(value) => value.to_string(),
+                            });
+                        }
+                        message
+                    }
+                };
+                if ours != expected {
+                    stats
+                        .mismatches
+                        .push(format!("{input}: java {expected}, rust {ours}"));
+                }
+                seen_arguments.push(input);
+            }
             Some("command") => return Err("unexpected oracle command line".to_owned()),
             Some("end") => {}
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
+    }
+    if seen_arguments != ARGUMENT_CASES {
+        return Err("missing or unexpected argument cases".into());
     }
     for selector in SELECTORS {
         if !seen_selectors.iter().any(|seen| seen == selector) {
@@ -325,7 +455,42 @@ pub fn run(
         if value["type"] == "case" {
             let input = line_string(&value, "input")?;
             let expected = crate::execute_oracle::effects(&value)?;
-            let ours = crate::execute_oracle::replay_on_large_stack(&input)?;
+            use mc_bamboo_game::ExecuteSnapshot;
+            let snapshots = [
+                ("inventory", ExecuteSnapshot::Inventory),
+                ("block_entities", ExecuteSnapshot::BlockEntities),
+                ("selected", ExecuteSnapshot::Selected),
+            ];
+            let ours = if let Some((field, kind)) = snapshots
+                .iter()
+                .copied()
+                .find(|(field, _)| value.get(*field).is_some())
+            {
+                let command = input.clone();
+                let (result, snapshot) = std::thread::Builder::new()
+                    .stack_size(64 << 20)
+                    .spawn(move || {
+                        let mut out = Vec::new();
+                        let result = mc_bamboo_game::replay_execute_with_snapshot(
+                            &command,
+                            Some((kind, &mut out)),
+                        );
+                        (result, out)
+                    })
+                    .map_err(|e| e.to_string())?
+                    .join()
+                    .map_err(|_| "snapshot replay panicked")?;
+                let expected: Vec<String> =
+                    serde_json::from_value(value[field].clone()).map_err(|e| e.to_string())?;
+                if snapshot != expected {
+                    stats.mismatches.push(format!(
+                        "{input}: java {field} {expected:?}, rust {snapshot:?}"
+                    ));
+                }
+                result
+            } else {
+                crate::execute_oracle::replay_on_large_stack(&input)?
+            };
             if expected != ours {
                 stats
                     .mismatches
@@ -342,7 +507,8 @@ pub fn run(
     }
     if stats.mismatches.is_empty() {
         println!(
-            "command-oracle: {} selectors, {} advancement commands, {} tick commands, {} world ticks, {} item and data commands, all matched",
+            "command-oracle: {} argument cases, {} selectors, {} advancement commands, {} tick commands, {} world ticks, {} item and data commands, all matched",
+            seen_arguments.len(),
             stats.selectors,
             stats.advancement_commands,
             tick_commands,
@@ -448,43 +614,17 @@ fn candidates(selector: &mc_bamboo_command::EntitySelector) -> Vec<(&'static str
     let origin = selector.position(mc_bamboo_core::Vec3::new(SPAWN.0, SPAWN.1, SPAWN.2));
     let mut found = Vec::new();
     for (name, id, x, y, z, kind) in all {
-        if selector
-            .name_filters
-            .iter()
-            .any(|(text, inverted)| (name == text) == *inverted)
+        use mc_bamboo_command::SelectorFilter;
+        if selector.level.is_some()
+            || !selector.filters.iter().all(|test| match test {
+                SelectorFilter::Name(text, inverted) => (name == text) != *inverted,
+                SelectorFilter::Type(text, inverted) => (short(text) == short(kind)) != *inverted,
+                SelectorFilter::TypeTag(tag, inverted) => entity_tag_has(tag, kind) != *inverted,
+                SelectorFilter::Tag(tag, inverted) => tag.is_empty() != *inverted,
+                SelectorFilter::GameMode(..) => false,
+                _ => true,
+            })
         {
-            continue;
-        }
-        if selector.type_filters.iter().any(|(type_name, inverted)| {
-            let matches = short(type_name) == short(kind);
-            matches == *inverted
-        }) {
-            continue;
-        }
-        if selector.type_tag_filters.iter().any(|(tag, inverted)| {
-            let in_tag = entity_tag_has(tag, kind);
-            in_tag == *inverted
-        }) {
-            continue;
-        }
-        let mut skip_candidate = false;
-        for (tag, inverted) in &selector.tag_filters {
-            // 官方 `Entity.entityTags()`：空字符串判断标签集合是否为空。
-            // Official `Entity.entityTags()`: an empty string tests whether the set is empty.
-            let matched = tag.is_empty();
-            if matched == *inverted {
-                skip_candidate = true;
-                break;
-            }
-        }
-        if skip_candidate {
-            continue;
-        }
-        // 官方 `gamemode=` 只对 `ServerPlayer` 生效，`level=` 读 `ServerPlayer.experienceLevel`；
-        // 场景里没有真正的 ServerPlayer，所以这两组选择器都选不出任何实体。
-        // Official `gamemode=` only tests `ServerPlayer` and `level=` reads
-        // `ServerPlayer.experienceLevel`; this scene has no real ServerPlayer.
-        if !selector.game_mode_filters.is_empty() || selector.level.is_some() {
             continue;
         }
         if selector

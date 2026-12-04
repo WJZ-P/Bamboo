@@ -3,12 +3,14 @@
 //! 游标按字符计数。官方按 UTF-16 代码单元计数，命令里的非 BMP 字符会差一位，
 //! 这是目前已知的差异，命令参数本身几乎不会用到。
 
+use std::sync::Arc;
+
 use crate::ParseError;
 
 /// 从字符串里按官方规则读取参数。
 #[derive(Debug, Clone)]
 pub struct StringReader {
-    input: Vec<char>,
+    input: Arc<[char]>,
     cursor: usize,
 }
 
@@ -145,6 +147,7 @@ impl StringReader {
     }
 
     pub fn read_boolean(&mut self) -> Result<bool, ParseError> {
+        let start = self.cursor;
         let value = self.read_string()?;
         if value.is_empty() {
             return Err(ParseError::new("parsing.bool.expected"));
@@ -152,7 +155,10 @@ impl StringReader {
         match value.as_str() {
             "true" => Ok(true),
             "false" => Ok(false),
-            _ => Err(ParseError::text("parsing.bool.invalid", value)),
+            _ => {
+                self.cursor = start;
+                Err(ParseError::text("parsing.bool.invalid", value))
+            }
         }
     }
 

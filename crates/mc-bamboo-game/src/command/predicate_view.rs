@@ -29,7 +29,7 @@ use serde_json::Value as Json;
 
 use crate::{
     command::{
-        data_source::{self, Kind, Source},
+        data_source,
         feedback::{CommandFail, fail},
         select::Target,
     },
@@ -50,7 +50,7 @@ const MAX_VEHICLE_DEPTH: usize = 4;
 /// Evaluate one inline predicate. `tag` is the SNBT value written in the command; its tags
 /// and references by name resolve in the world's current generation.
 pub(crate) fn test(
-    region: &mut Region,
+    region: &Region,
     origin: Vec3,
     entity: Option<Target>,
     tag: &Tag,
@@ -62,19 +62,20 @@ pub(crate) fn test(
         .scope(|| LootCondition::parse(&json))
         .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
     let looking_at = json.to_string().contains("looking_at");
-    test_condition(region, origin, entity, &condition, looking_at)
+    test_condition(region, origin, &condition, looking_at, || {
+        entity.and_then(|target| entity_view(region, target, 0))
+    })
 }
 
 /// 对世界当前那一代 `predicate` 注册表里的一个名字求值。
 ///
 /// Evaluate one name of the `predicate` registry in the world's current generation.
 pub(crate) fn test_named(
-    region: &mut Region,
+    region: &Region,
     origin: Vec3,
     entity: Option<Target>,
     name: &str,
 ) -> Result<bool, CommandFail> {
-    use mc_bamboo_loot::data::Kind;
     let data = region.global.data.clone();
     let missing = || {
         crate::command::feedback::fail_with(
@@ -87,27 +88,51 @@ pub(crate) fn test_named(
         .predicate(name)
         .map_err(|_| fail("command.failed"))?
         .ok_or_else(missing)?;
-    // 引用别的谓词时不往下追原文，直接当作可能用到 `looking_at`。
-    // A predicate that references another is not followed through its text; it is taken
-    // as possibly using `looking_at`.
-    let looking_at = data
-        .loot
-        .text(Kind::Predicate, name)
-        .is_some_and(|text| text.contains("looking_at") || text.contains("reference"));
-    test_condition(region, origin, entity, &condition, looking_at)
+    test_condition(
+        region,
+        origin,
+        &condition,
+        named_looks_at(&data.loot, name),
+        || entity.and_then(|target| entity_view(region, target, 0)),
+    )
+}
+
+/// 选择器的 `predicate=`：在候选实体所在世界这一代的注册表里查名字。官方
+/// `EntitySelectorOptions` 查不到时直接判未命中（取反也一样），这里返回 `None`。
+///
+/// The selector's `predicate=`: look the name up in the candidate world's generation.
+/// Vanilla `EntitySelectorOptions` fails the candidate when the name is missing, inverted
+/// or not; this returns `None` then.
+pub(super) fn named(
+    region: &Region,
+    origin: Vec3,
+    name: &str,
+    view: impl FnOnce() -> Option<EntityView>,
+) -> Option<bool> {
+    let loot = &region.global.data.loot;
+    let condition = loot.predicate(name).ok()??;
+    test_condition(region, origin, &condition, named_looks_at(loot, name), view).ok()
+}
+
+/// 引用别的谓词时不往下追原文，直接当作可能用到 `looking_at`。
+/// A predicate that references another is not followed through its text; it is taken as
+/// possibly using `looking_at`.
+fn named_looks_at(loot: &mc_bamboo_loot::LootData, name: &str) -> bool {
+    loot.text(mc_bamboo_loot::data::Kind::Predicate, name)
+        .is_some_and(|text| text.contains("looking_at") || text.contains("reference"))
 }
 
 fn test_condition(
-    region: &mut Region,
+    region: &Region,
     origin: Vec3,
-    entity: Option<Target>,
     condition: &LootCondition,
     looking_at: bool,
+    view: impl FnOnce() -> Option<EntityView>,
 ) -> Result<bool, CommandFail> {
-    let mut this_entity = entity.and_then(|target| entity_view(region, target, 0));
-    // `looking_at` 要打射线、借可变的方块视图，只在谓词里真有它时才算：先建好视角树，
+    let mut this_entity = view();
+    // `looking_at` 要查询方块碰撞形状，只在谓词里真有它时才算：先建好视角树，
     // 再给树里出现的每名玩家（来源本身、载具、乘客、目标）各打一次射线。
-    // `looking_at` casts a ray through the mutable block view, so it is computed only when
+    // `looking_at` casts a ray against block collision shapes, so it is computed only when
     // the predicate mentions it: build the view tree first, then cast one ray per player
     // in the tree (the source, vehicles, passengers, targets).
     if looking_at && let Some(view) = this_entity.as_mut() {
@@ -122,7 +147,6 @@ fn test_condition(
             .collect();
         fill_looking_at(region, &rays, view);
     }
-    let region: &Region = region;
     let level = CommandLevel { region };
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
@@ -356,7 +380,6 @@ pub(crate) fn advancement_player_view(
     } else {
         None
     };
-    let region: &Region = region;
     let player = region.players.get(&id)?;
     let mut view = player_entity_view_without_nbt(player);
     player_world_fields(&region.chunks, &region.block_entities, player, &mut view);
@@ -501,7 +524,17 @@ fn loot_slot(slot: WireSlot) -> EquipmentSlot {
 }
 
 fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityView> {
-    let public = region.entities.public_at(uid)?;
+    let row = region.entities.row_at(region.entities.row_of(uid)?)?;
+    Some(row_view(region, row, depth))
+}
+
+pub(super) fn row_view(
+    region: &Region,
+    row: &mc_bamboo_blocks::entity::EntityRow,
+    depth: usize,
+) -> EntityView {
+    let public = &row.public;
+    let uid = public.uid;
     let mut view = EntityView::new(public.kind.entity_type());
     view.position = Some(Position::new(
         public.position.x,
@@ -524,61 +557,45 @@ fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityVi
             view.equipment[loot_slot(*slot).index()] = Some(game_stack_to_loot(stack));
         }
     }
-    let row = region
-        .entities
-        .row_of(uid)
-        .and_then(|row| region.entities.row_at(row));
-    if let Some(row) = row {
-        // 官方 `Entity.getScoreboardName()`：非玩家实体用带连字符的 UUID 字符串。
-        // 生物从 `KindPublic::Mob.uuid` 取，其余实体由实体 ID 确定性派生；这样
-        // `entity_scores` 对非生物会去查计分板并判假，而不是报「不支持」。
-        // Official `Entity.getScoreboardName()`: the hyphenated UUID string for a
-        // non-player entity. Mobs read `KindPublic::Mob.uuid`, others derive it from
-        // the entity id, so `entity_scores` on a non-living entity queries the
-        // scoreboard and tests false instead of reporting unsupported.
-        let name = uuid::Uuid::from_bytes(mc_bamboo_blocks::archive::entity::entity_uuid_of(row))
-            .to_string();
-        view.team = region.global.scoreboard.team_of(&name).map(str::to_owned);
-        view.scoreboard_name = Some(name);
-        if let KindState::Mob(mob) = &row.state.kind {
-            view.scoreboard_tags = mob.tags.clone();
-            // 官方 `targeted_entity`：`Mob.getTarget()`；玩家目标的 uid 落在玩家 ID 段。
-            // Vanilla `targeted_entity` is `Mob.getTarget()`; a player target's uid is
-            // in the player id range.
-            if depth < MAX_VEHICLE_DEPTH
-                && let Some(target) = mob.target
-            {
-                let target = if target < FIRST_ENTITY_ID {
-                    Target::Player(crate::inbound::PlayerId(target))
-                } else {
-                    Target::World(target)
-                };
-                view.targeted_entity = entity_view(region, target, depth + 1).map(Box::new);
-            }
+    // 官方 `Entity.getScoreboardName()`：非玩家实体用带连字符的 UUID 字符串。
+    // 生物从 `KindPublic::Mob.uuid` 取，其余实体由实体 ID 确定性派生；这样
+    // `entity_scores` 对非生物会去查计分板并判假，而不是报「不支持」。
+    // Official `Entity.getScoreboardName()`: the hyphenated UUID string for a
+    // non-player entity. Mobs read `KindPublic::Mob.uuid`, others derive it from
+    // the entity id, so `entity_scores` on a non-living entity queries the
+    // scoreboard and tests false instead of reporting unsupported.
+    let name =
+        uuid::Uuid::from_bytes(mc_bamboo_blocks::archive::entity::entity_uuid_of(row)).to_string();
+    view.team = region.global.scoreboard.team_of(&name).map(str::to_owned);
+    view.scoreboard_name = Some(name);
+    if let KindState::Mob(mob) = &row.state.kind {
+        view.scoreboard_tags = mob.tags.clone();
+        // 官方 `targeted_entity`：`Mob.getTarget()`；玩家目标的 uid 落在玩家 ID 段。
+        // Vanilla `targeted_entity` is `Mob.getTarget()`; a player target's uid is
+        // in the player id range.
+        if depth < MAX_VEHICLE_DEPTH
+            && let Some(target) = mob.target
+        {
+            let target = if target < FIRST_ENTITY_ID {
+                Target::Player(crate::inbound::PlayerId(target))
+            } else {
+                Target::World(target)
+            };
+            view.targeted_entity = entity_view(region, target, depth + 1).map(Box::new);
         }
     }
-    view.nbt = data_source::read_view(
-        &region.global,
-        region,
-        &Source {
-            kind: Kind::Entity,
-            block: None,
-            entity: Some(Target::World(uid)),
-            storage: None,
-        },
-    )
-    .ok();
-    // 载具链里的每一层也带上自己的槽位视图（`vehicle` 里嵌 `slots` 时要用）。
-    // Each vehicle link carries its own slot view too (for a `slots` nested in
-    // a `vehicle` predicate).
-    view.slots = crate::command::slots::entity_slots(region, Target::World(uid));
+    view.nbt = data_source::selector_entity_tag(region, row);
+    view.slots = super::slots::row_items(row)
+        .iter()
+        .map(|(&id, stack)| (id, game_stack_to_loot(stack)))
+        .collect();
     if depth < MAX_VEHICLE_DEPTH
         && let Some(vehicle) = public.vehicle
     {
         view.vehicle = world_entity_view(region, vehicle, depth + 1).map(Box::new);
     }
     view.passengers = passenger_views(region, uid, depth);
-    Some(view)
+    view
 }
 
 /// 命令谓词要问的世界：方块、群系、流体、天空可见、亮度和结构走区块表与世界生成数据，
@@ -966,7 +983,7 @@ mod tests {
         // 看不到猪：判假，而不是报「不支持」。
         // No pig in sight: false, not unsupported.
         assert!(matches!(
-            test(&mut region, origin, Some(Target::World(cow)), &tag),
+            test(&region, origin, Some(Target::World(cow)), &tag),
             Ok(false)
         ));
     }

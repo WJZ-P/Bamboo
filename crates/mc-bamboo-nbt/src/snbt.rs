@@ -640,7 +640,9 @@ impl<'a> Parser<'a> {
                 self.expect_char(quote)?;
                 Ok(contents)
             }
-            _ => self.read_unquoted(),
+            _ => self
+                .read_unquoted()
+                .map_err(|_| self.error("expected a compound key")),
         }
     }
 

@@ -2072,7 +2072,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   读已交付区块的引用和结构起点，逐个检查结构件包围盒，不重新生成）。
   已知差异：`in` 可切换三个内置维度；关系只读当前命令上下文可见的已建模数据，
   玩家攻击者等关系仍未接。`/summon` 与 `/execute summon` 共用已建模实体的构造和 NBT 回读入口。所有允许载客的实体共用有序乘客表，包括掉落物、经验球、点燃的 TNT 和下落方块。命令按 NBT 次序加载、定位各层乘客，再整树检查已有持久 UUID 冲突。同一份新树内重复 UUID 时，命令仍成功，只登记首次出现的成员；当前乘客表只能引用已登记的实体。区块和玩家存档保留各层关系，重连时以直接载具的 UUID 复位。所有已建模实体都从实体随机源生成 UUID，命令或存档中的 `UUID` 会保留，跨岛移交和重连沿用同一身份。每个维度分别查重。精确模式按加入顺序保留首个实体；并行模式中，两个岛同时加入相同 UUID 时由调度决定谁先登记。玩家登录或跨维度时优先取得自己的 UUID。若已有同 UUID 的非玩家实体，服务端记录警告，解除骑乘、原地留下乘客并丢弃旧实体及其物品。官方 26.3 在此处会因类型转换失败而异常。
-  具名 `SlotSource`、内联的过滤/变换/嵌套容器/非容器来源、物品参数的组件筛选、熔炉/酿造台等
+  内联的 `contents`、`limit_slots` 和非容器上下文来源、熔炉/酿造台等
   不在通用容器表内的方块实体，以及部分实体专有槽位仍未支持。结构标签（`#minecraft:...`）未导出，
   引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时也不做生成器回退。
   营火烟雾、会话内已记录的全部统计（清单见计分板一节）和已知配方已接；未接统计见计分板一节。
@@ -2084,7 +2084,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `if|unless function` 对每个来源把函数就地跑完，按返回值留下或丢掉这个来源（见下面「数据包和函数」）；
   函数不存在或标签为空时这条链到此为止（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源）。
   `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用恒报
-  `argument.resource_or_id.no_such_element`（没有数据包谓词注册表），内联条件解码失败在执行时报
+  `argument.resource_or_id.no_such_element`（这个命令入口尚未接世界的命名谓词），内联条件解码失败在执行时报
   `argument.resource_or_id.failed_to_parse`（官方在解析期报并带原因）；内联 SNBT 先转成 JSON 再解析，
   字节 0 / 1 当布尔（`1b` 写在整数字段上会被拒绝）；`if blocks` 不比较方块实体；
   `anchored eyes` / `facing` 用的眼高：生物按自己的 `eyeHeight`，其余实体按生成器从官方
@@ -2116,10 +2116,19 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `LivingEntity.kill` → 掉落、经验球、死亡动画，其它非玩家实体直接 `remove(KILLED)`。玩家目标走
   `hurt_player` 的 `genericKill` 伤害 → `player_death` 的完整死亡流程（死亡界面包、掉落物、经验球、
   死亡消息、`last_death_location`），再等客户端 `PERFORM_RESPAWN` 由 `player_respawn` 重生。
+  `/clear` 和 `/execute if items` 可按物品、标签、组件值或组件子谓词匹配，逗号表示同时满足，竖线表示任一满足，感叹号取反。
+  `/item … from` 的内联 `filtered` 来源能按 `item_filter` 筛选已有槽位范围和分组，并保留原顺序；注册表里的具名来源按这一代的定义展开，同样支持其中的 `filtered`。已知限制是 `contents` 和 `limit_slots` 还未实现。
+  复杂组件和 SNBT 的失败诊断还有两类差异。以下光标从命令首字母按 0 起计，不含斜线。
+
+  - `give @s stick[food={nutrition:"bad",saturation:"bad"}]` 两端均在 19 报 `arguments.item.component.malformed`，首个参数均为 `minecraft:food`。官方的详情为 `Not a number; Not a number`，Bamboo 为 `Not a number`，存档解码在第一个坏字段返回。
+  - `give @s stick[damage=2147483648]` 在官方为光标 31、`argument.literal.incorrect`、参数 `.`，Bamboo 为光标 21、`argument.nbt.invalid`、参数 `could not parse number`。超出整型范围后，官方还尝试浮点分支并报告最远失败位置。
+  - 输入 `give @s stick[custom_data={a:1` 后再加一个空格并结束，两端光标均为 31。官方报 `argument.literal.incorrect`、参数 `.`，Bamboo 报 `argument.nbt.invalid`、参数 `expected '}'`。
+
   实体选择器 `@e` / `@n` / `@s` 现在同时
   遍历玩家和非玩家实体，按官方 `EntitySelector` 的 `type`（含 `!` 与 `#` 标签）、`distance`、
   `x/y/z/dx/dy/dz`、`sort`、`limit`、`name`、`tag`、`gamemode`、`team`、`scores` 过滤和排序；
-  `nbt`、`advancements`、`predicate` 在解析时明确报错。`tools/mc-bamboo-vanilla command-oracle` 把
+  `nbt=` 按完整存档标签部分匹配，玩家含当前选中的非空物品。`advancements=` 可查整条进度或指定判据，
+  `predicate=` 在候选实体所在世界查命名战利品谓词。选项依书写顺序短路，未知谓词即使取反也无法命中。`tools/mc-bamboo-vanilla command-oracle` 把
   24 个选择器交给官方 26.3 的 `EntitySelectorParser` 逐项对拍，`--break-self-test` 故意改坏一处。
   已知差异：`name=` 取组件的纯文本或英文实体类名（官方按客户端语言解析 `typeName()` 翻译键）；
   `/tp` 到非玩家实体只改实体表并在下一刻同步（官方 `Entity.teleportTo` 还处理跨维度、载具和即时位置包）；
@@ -2152,7 +2161,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   容量不缩，删到 12 个以下再加时极少数情况下顺序不同。
 - `/item replace|fill|override` 可以把指定物品或来源槽的内容写入方块、玩家及生物的槽位，`/item modify` 对已有物品应用修饰器。支持盔甲架装备、玩家的 2×2 合成格和身体与鞍槽、掠夺者的五格背包、物品展示实体与大小火球的内容槽。`/item` 和 `/loot replace block` 写入雕纹书架、唱片机、饰纹陶罐和架子时走方块实体自己的写入逻辑。命令换装备会按穿戴者、槽位和物品组件播放装备声并发游戏事件。
 - `/data modify … string` 支持从实体、方块或命令存储取文本，按 UTF-16 下标切片，负下标从末尾算起。`compute` 来源支持整数和浮点数提供器。
-- 战利品表（`mc-bamboo-loot`）按官方 `LootTable` 算出方块掉落、实体死亡和箱子填充，随机源的取数次数和顺序跟官方对齐。生存和冒险挖方块、TNT 爆炸、`/loot` 和实体死亡（生物 `die` 走 `Command::DropMobLoot` → `Level::mob_loot_drops`）都已经调用。容器上的 `LootTable` / `LootTableSeed`（或物品上的 `container_loot` 组件放下后的方块实体）在官方 `unpackLootTable` 的调用点解包：玩家打开菜单、漏斗和投掷器读写、发射器取槽、饰纹陶罐读写、比较器读信号、破坏掉内容之前。填完就清表，旁观者打开不解包。随机源按 `LootContext.Builder.create` 选：种子非 0 用 `LegacyRandomSource(seed)`，种子为 0 且表有 `random_sequence` 用世界共用的序列缓存，都没有才用 `level.random`；结构模板放置带表容器时用结构随机源生成 `LootTableSeed`。未解包的表会原样写回中键物品的 `container_loot`。`/setblock` 的方块 NBT 后缀和 `/give` 的物品组件后缀目前会明确报不支持，所以暂时不能用命令造出带战利品表的箱子；方块实体数据里的 `LootTable` / `LootTableSeed` 和 `container_loot` 组件能直接由物品或 `/clone` 带进游戏。解包不走 `THIS_ENTITY` 参数，玩家幸运值按默认的 0；依赖 `this_entity` 的自定义表会报不支持并清表。`loot-oracle` 的箱子题逐项比较 `fill`，另加了一道带 `BLOCK_ENTITY` 的潜影盒掉落题逐项比组件；`menu` oracle 加了一道「打开带战利品表的箱子」。序列缓存在世界里，种子是平坦世界的 0，不存档。
+- 战利品表（`mc-bamboo-loot`）按官方 `LootTable` 算出方块掉落、实体死亡和箱子填充，随机源的取数次数和顺序跟官方对齐。生存和冒险挖方块、TNT 爆炸、`/loot` 和实体死亡（生物 `die` 走 `Command::DropMobLoot` → `Level::mob_loot_drops`）都已经调用。容器上的 `LootTable` / `LootTableSeed`（或物品上的 `container_loot` 组件放下后的方块实体）在官方 `unpackLootTable` 的调用点解包：玩家打开菜单、漏斗和投掷器读写、发射器取槽、饰纹陶罐读写、比较器读信号、破坏掉内容之前。填完就清表，旁观者打开不解包。随机源按 `LootContext.Builder.create` 选：种子非 0 用 `LegacyRandomSource(seed)`，种子为 0 且表有 `random_sequence` 用世界共用的序列缓存，都没有才用 `level.random`；结构模板放置带表容器时用结构随机源生成 `LootTableSeed`。未解包的表会原样写回中键物品的 `container_loot`。`/give @s chest[container_loot={loot_table:"minecraft:chests/simple_dungeon"}]` 可以给玩家带战利品表的箱子，放下时会带入方块实体。`/clone` 会复制已有箱子的 `LootTable` / `LootTableSeed`。也可以用 `/setblock ~ ~ ~ chest{LootTable:"minecraft:chests/simple_dungeon"}` 直接放置。首次读取容器时，战利品表及其引用的表从当前世界的数据包快照解析。再次对同一方块指定后缀会从整条数据重新加载方块实体。当前后缀继承区块存档保留未知字段的行为。例如把同格的 `chest{}` 改为 `chest{bamboo_unknown:1b}`，Bamboo 报方块已修改，后续方块谓词也能匹配这个键；官方丢弃该键，二次放置和匹配都失败。`/fill … replace`、`/clone … filtered` 和 `/execute if block` 可用 NBT 部分匹配筛选。玩家开箱会带入 `THIS_ENTITY` 和幸运属性；漏斗等非玩家读取以空开箱者和幸运值 0 解包。`loot-oracle` 的箱子题逐项比较 `fill`，另加了一道带 `BLOCK_ENTITY` 的潜影盒掉落题逐项比组件；`menu` oracle 加了一道「打开带战利品表的箱子」。序列缓存在世界里，种子是平坦世界的 0，不存档。
 - 计分板、队伍和 Boss 栏按官方 26.3 的命令树和权限等级 2 实现，全服一份，放在世界线程的全局状态里，**不写存档**：重启后目标、分数、队伍和 Boss 栏全部回到空。
   `/scoreboard objectives` 支持 `list|add|remove|setdisplay|modify`（`displayname`、`rendertype`、`displayautoupdate`、`numberformat` 的 `blank`/`styled`/`fixed`）；
   `players` 支持 `list|get|set|add|remove|reset|enable|operation|display`（`name` 和 `numberformat`）。

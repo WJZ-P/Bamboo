@@ -1,10 +1,7 @@
 //! 实体选择器参数。官方语法是 `玩家名`、UUID、`@p`、`@a[...]` 这些。
 //!
-//! Bamboo 目前只有玩家，解析阶段仍然按官方的选择器结构保存，执行时再看服务端有哪些玩家。
-//! `scores` 和 `team` 会留下来，执行时再查计分板。NBT、进度和战利品表的选项仍报不支持。
-//!
-//! `scores` and `team` are kept and checked against the scoreboard at execution.
-//! NBT, advancement, and loot-predicate options still report that they are unsupported.
+//! 选项按输入顺序保存，执行时读取实体所在世界的状态。
+//! Options keep their input order and read the candidate's world at execution.
 
 use uuid::Uuid;
 
@@ -12,7 +9,7 @@ use crate::{
     ParseError, Value,
     identifier::Identifier,
     reader::{StringReader, parse_java_double},
-    value::{EntitySelector, GameMode, NumberBounds, SortOrder},
+    value::{AdvancementTest, EntitySelector, GameMode, NumberBounds, SelectorFilter, SortOrder},
 };
 
 const OPTIONS_START: char = '[';
@@ -72,13 +69,8 @@ struct EntityParser<'a> {
     player_name: Option<String>,
     uuid: Option<Uuid>,
     type_name: Option<String>,
-    name_filters: Vec<(String, bool)>,
-    type_filters: Vec<(String, bool)>,
-    type_tag_filters: Vec<(String, bool)>,
-    game_mode_filters: Vec<(GameMode, bool)>,
-    team_filters: Vec<(String, bool)>,
-    tag_filters: Vec<(String, bool)>,
-    score_filters: Vec<(String, NumberBounds<i32>)>,
+    filters: Vec<SelectorFilter>,
+    advancements_parsed: bool,
     scores_parsed: bool,
     name_limit: Limitation,
     game_mode_limit: Limitation,
@@ -112,13 +104,8 @@ impl<'a> EntityParser<'a> {
             player_name: None,
             uuid: None,
             type_name: None,
-            name_filters: Vec::new(),
-            type_filters: Vec::new(),
-            type_tag_filters: Vec::new(),
-            game_mode_filters: Vec::new(),
-            team_filters: Vec::new(),
-            tag_filters: Vec::new(),
-            score_filters: Vec::new(),
+            filters: Vec::new(),
+            advancements_parsed: false,
             scores_parsed: false,
             name_limit: Limitation::None,
             game_mode_limit: Limitation::None,
@@ -273,7 +260,8 @@ impl<'a> EntityParser<'a> {
             "team" => true,
             "tag" => true,
             "scores" => !self.scores_parsed,
-            "nbt" | "advancements" | "predicate" => true,
+            "nbt" | "predicate" => true,
+            "advancements" => !self.advancements_parsed,
             _ => {
                 return Err(self.rollback(
                     start,
@@ -327,13 +315,22 @@ impl<'a> EntityParser<'a> {
             "team" => self.apply_team(start),
             "tag" => self.apply_tag(),
             "scores" => self.apply_scores(),
-            "nbt" | "advancements" | "predicate" => Err(self.rollback(
-                start,
-                ParseError::text(
-                    "command.exception",
-                    format!("entity selector option '{key}' is not supported by Bamboo"),
-                ),
-            )),
+            "nbt" => {
+                let inverted = self.should_invert_value();
+                let tag = super::read_snbt(self.reader)?;
+                if !matches!(tag, mc_bamboo_nbt::Tag::Compound(_)) {
+                    return Err(ParseError::new("argument.nbt.expected.compound"));
+                }
+                self.filters.push(SelectorFilter::Nbt(tag, inverted));
+                Ok(())
+            }
+            "predicate" => {
+                let inverted = self.should_invert_value();
+                let name = Identifier::read(self.reader)?.to_registry_name();
+                self.filters.push(SelectorFilter::Predicate(name, inverted));
+                Ok(())
+            }
+            "advancements" => self.apply_advancements(),
             _ => unreachable!("check_applicable 已经拦下未知选项"),
         }
     }
@@ -348,7 +345,7 @@ impl<'a> EntityParser<'a> {
             return Err(self.inapplicable(start, "name"));
         }
         self.name_limit = self.name_limit.mark(inverted);
-        self.name_filters.push((name, inverted));
+        self.filters.push(SelectorFilter::Name(name, inverted));
         Ok(())
     }
 
@@ -440,7 +437,7 @@ impl<'a> EntityParser<'a> {
         };
         self.includes_entities = false;
         self.game_mode_limit = self.game_mode_limit.mark(inverted);
-        self.game_mode_filters.push((mode, inverted));
+        self.filters.push(SelectorFilter::GameMode(mode, inverted));
         Ok(())
     }
 
@@ -457,7 +454,7 @@ impl<'a> EntityParser<'a> {
             }
             self.type_limit = Limitation::Multiple;
             self.type_tags.push(name.clone());
-            self.type_tag_filters.push((name, inverted));
+            self.filters.push(SelectorFilter::TypeTag(name, inverted));
         } else {
             if !self.type_limit.can_parse_positive() && !inverted {
                 return Err(self.inapplicable(start, "type"));
@@ -474,7 +471,7 @@ impl<'a> EntityParser<'a> {
             if !inverted {
                 self.type_name = Some(name.clone());
             }
-            self.type_filters.push((name, inverted));
+            self.filters.push(SelectorFilter::Type(name, inverted));
         }
         Ok(())
     }
@@ -489,14 +486,14 @@ impl<'a> EntityParser<'a> {
             return Err(self.inapplicable(start, "team"));
         }
         self.team_limit = self.team_limit.mark(inverted);
-        self.team_filters.push((team, inverted));
+        self.filters.push(SelectorFilter::Team(team, inverted));
         Ok(())
     }
 
     fn apply_tag(&mut self) -> Result<(), ParseError> {
         let inverted = self.should_invert_value();
         let tag = self.reader.read_unquoted_string();
-        self.tag_filters.push((tag, inverted));
+        self.filters.push(SelectorFilter::Tag(tag, inverted));
         Ok(())
     }
 
@@ -526,8 +523,38 @@ impl<'a> EntityParser<'a> {
             }
         }
         self.reader.expect('}')?;
-        self.score_filters = filters;
+        if !filters.is_empty() {
+            self.filters.push(SelectorFilter::Scores(filters));
+        }
         self.scores_parsed = true;
+        Ok(())
+    }
+
+    fn apply_advancements(&mut self) -> Result<(), ParseError> {
+        let requirements = read_map(self.reader, |reader| {
+            let id = Identifier::read(reader)?.to_registry_name();
+            reader.skip_whitespace();
+            reader.expect('=')?;
+            reader.skip_whitespace();
+            let test = if reader.can_read() && reader.peek() == '{' {
+                AdvancementTest::Criteria(read_map(reader, |reader| {
+                    let name = reader.read_unquoted_string();
+                    reader.skip_whitespace();
+                    reader.expect('=')?;
+                    reader.skip_whitespace();
+                    Ok((name, reader.read_boolean()?))
+                })?)
+            } else {
+                AdvancementTest::Done(reader.read_boolean()?)
+            };
+            Ok((id, test))
+        })?;
+        self.advancements_parsed = true;
+        if !requirements.is_empty() {
+            self.includes_entities = false;
+            self.filters
+                .push(SelectorFilter::Advancements(requirements));
+        }
         Ok(())
     }
 
@@ -585,16 +612,31 @@ impl<'a> EntityParser<'a> {
             player_name: self.player_name,
             uuid: self.uuid,
             type_name: self.type_name,
-            name_filters: self.name_filters,
-            type_filters: self.type_filters,
-            type_tag_filters: self.type_tag_filters,
-            game_mode_filters: self.game_mode_filters,
-            team_filters: self.team_filters,
-            tag_filters: self.tag_filters,
-            score_filters: self.score_filters,
+            filters: self.filters,
             uses_selectors: self.uses_selectors,
         }
     }
+}
+
+fn read_map<T>(
+    reader: &mut StringReader,
+    mut entry: impl FnMut(&mut StringReader) -> Result<(String, T), ParseError>,
+) -> Result<std::collections::BTreeMap<String, T>, ParseError> {
+    let mut map = std::collections::BTreeMap::new();
+    reader.skip_whitespace();
+    reader.expect('{')?;
+    reader.skip_whitespace();
+    while reader.can_read() && reader.peek() != '}' {
+        reader.skip_whitespace();
+        let (key, value) = entry(reader)?;
+        map.insert(key, value);
+        reader.skip_whitespace();
+        if reader.can_read() && reader.peek() == ',' {
+            reader.skip();
+        }
+    }
+    reader.expect('}')?;
+    Ok(map)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -719,7 +761,6 @@ fn parse_double(raw: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ErrorArg;
 
     fn entity(input: &str) -> EntitySelector {
         entity_with(input, false, false)
@@ -792,7 +833,7 @@ mod tests {
         let selector = entity(
             "@e[name=!Alex,distance=..10,level=1..5,gamemode=creative,limit=3,sort=furthest,team=red,tag=foo,type=!zombie,x=1,y=2,z=3,dx=4,dy=5,dz=6,x_rotation=10..20,y_rotation=-5..5]",
         );
-        assert_eq!(selector.name_filters, [("Alex".to_owned(), true)]);
+
         assert_eq!(
             selector.distance,
             Some(NumberBounds {
@@ -807,14 +848,17 @@ mod tests {
                 max: Some(5)
             })
         );
-        assert_eq!(selector.game_mode_filters, [(GameMode::Creative, false)]);
         assert_eq!(selector.max_results, 3);
         assert_eq!(selector.order, SortOrder::Furthest);
-        assert_eq!(selector.team_filters, [("red".to_owned(), false)]);
-        assert_eq!(selector.tag_filters, [("foo".to_owned(), false)]);
         assert_eq!(
-            selector.type_filters,
-            [("minecraft:zombie".to_owned(), true)]
+            selector.filters,
+            [
+                SelectorFilter::Name("Alex".into(), true),
+                SelectorFilter::GameMode(GameMode::Creative, false),
+                SelectorFilter::Team("red".into(), false),
+                SelectorFilter::Tag("foo".into(), false),
+                SelectorFilter::Type("minecraft:zombie".into(), true)
+            ]
         );
         assert_eq!(
             (selector.x, selector.y, selector.z),
@@ -904,9 +948,23 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_options_fail_transparently() {
-        let error = error("@e[nbt={a:1}]");
-        assert_eq!(error.key, "command.exception");
-        assert!(matches!(&error.args[0], ErrorArg::Text(text) if text.contains("nbt")));
+    fn nbt_advancement_and_named_predicate_filters_keep_input_order() {
+        let selector = entity(
+            "@e[predicate=!missing,advancements={story/root={stone=true}},nbt=!{OnGround:1b}]",
+        );
+        assert!(matches!(
+            &selector.filters[..],
+            [
+                SelectorFilter::Predicate(_, true),
+                SelectorFilter::Advancements(_),
+                SelectorFilter::Nbt(_, true)
+            ]
+        ));
+        assert!(!selector.includes_entities);
+        assert!(entity("@e[advancements={}]").includes_entities);
+        assert_eq!(
+            error("@e[advancements={},advancements={}]").key,
+            "argument.entity.options.inapplicable"
+        );
     }
 }

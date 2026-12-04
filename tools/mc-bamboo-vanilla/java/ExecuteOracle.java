@@ -304,6 +304,13 @@ public final class ExecuteOracle {
         "execute if predicate {type:\"location_check\",predicate:{biomes:\"#minecraft:is_nether\"}} run setblock 4 -60 6 stone",
         "setblock 2 -60 2 stone ;; execute positioned 2 -59 2 if predicate {type:\"location_check\",offsetY:-1,predicate:{block:{blocks:\"minecraft:stone\"}}} run setblock 4 -60 6 stone",
         // if|unless items|slots（字面量槽位范围、实体访问器、链尾数值条件）
+        "item replace entity @e[type=cow] weapon.mainhand with stone[custom_data={a:1b,b:2}] 4 ;; execute if items entity @e[type=cow] weapon.* *[custom_data~{a:1b},count={min:3}]",
+        "item replace entity @e[type=cow] weapon.mainhand with stone[custom_data={a:1b}] ;; execute if items entity @e[type=cow] weapon.* *[custom_data={a:1}|damage]",
+        "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; execute if block 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'}",
+        "setblock 2 -60 2 chest{Items:[]} strict ;; execute if block 2 -60 2 chest{Items:[{id:'minecraft:stone'}]}",
+        "execute if entity @e[type=cow,nbt={OnGround:0b},predicate=!tool/can_shear]",
+        "execute if entity @s[advancements={story/root={crafting_table=false}}]",
+        "execute if entity @s[predicate=!test:missing]",
         "execute if items entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand minecraft:stone run setblock 4 -60 6 stone",
         "execute unless items entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand minecraft:stone run setblock 4 -60 6 stone",
         "execute if slots entity @e[type=cow,limit=1,sort=nearest] weapon.mainhand run setblock 4 -60 6 stone",
@@ -711,14 +718,11 @@ public final class ExecuteOracle {
         }
     }
 
-    /** 官方 `AdvancementCommands` 在假玩家上跑整条命令，输出返回值、反馈和判据状态。 */
-    private static void emitAdvancement(Writer out, Official official, String line)
-            throws Exception {
-        Scene scene = new Scene(official, true);
+    private static net.minecraft.server.PlayerAdvancements installAdvancements(Official official, Scene scene) throws Exception {
         var playerAdvancements = official.server.getAdvancements();
         // 每条题从一份干净的 `PlayerAdvancements` 开始；用 Unsafe 造一个并只填
         // `award` / `revoke` 会读写的字段，不读存档、不发包。
-        var state = UNSAFE.allocateInstance(net.minecraft.server.PlayerAdvancements.class);
+        var state = allocate(net.minecraft.server.PlayerAdvancements.class);
         set(net.minecraft.server.PlayerAdvancements.class, state, "progress",
                 new java.util.LinkedHashMap<>());
         set(net.minecraft.server.PlayerAdvancements.class, state, "visible",
@@ -739,6 +743,14 @@ public final class ExecuteOracle {
         ((net.minecraft.world.level.gamerules.GameRuleMap) ruleMap).set(
                 net.minecraft.world.level.gamerules.GameRules.SHOW_ADVANCEMENT_MESSAGES, false);
         set(net.minecraft.server.level.ServerPlayer.class, scene.player, "advancements", state);
+        return state;
+    }
+
+    /** 官方 `AdvancementCommands` 在假玩家上跑整条命令，输出返回值、反馈和判据状态。 */
+    private static void emitAdvancement(Writer out, Official official, String line)
+            throws Exception {
+        Scene scene = new Scene(official, true);
+        var state = installAdvancements(official,scene);
         String setup = null;
         String command = line;
         int split = line.indexOf(" ;; ");
@@ -1050,9 +1062,11 @@ public final class ExecuteOracle {
         // not leak into the next case.
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
+        boolean inventory = line.startsWith("give @s ");
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
-                line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
-        if (line.contains("item replace") || line.contains("item modify")) {
+                inventory || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
+        if (line.contains("advancements=")) installAdvancements(official,scene);
+        if (inventory || line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
             var menu = new net.minecraft.world.inventory.InventoryMenu(player.getInventory(), true, player);
             set(net.minecraft.world.entity.player.Player.class, player, "inventoryMenu", menu);
@@ -1120,8 +1134,39 @@ public final class ExecuteOracle {
                 + ",\"score\":" + score
                 + ",\"ran\":" + ran
                 + ",\"feedback\":" + hash(feedback)
+                + (line.endsWith(" add cmd_selected") ? ",\"selected\":" + selected(scene) : "")
+                + (inventory ? ",\"inventory\":" + inventory(scene) : "")
+                + (line.startsWith("setblock 2 -60 2 chest{") ? ",\"block_entities\":" + blockEntities(scene) : "")
                 + ",\"effects\":" + effectState(scene)
                 + "}\n");
+    }
+
+    private static String selected(Scene scene) {
+        var selected = new ArrayList<String>();
+        for (int i = 0; i < 3; i++) {
+            if (scene.tracked.get(i).entityTags().contains("cmd_selected")) selected.add(quote(Integer.toString(i)));
+        }
+        return "[" + String.join(",", selected) + "]";
+    }
+
+    private static String blockEntities(Scene scene) {
+        var result = new ArrayList<String>();
+        for (BlockPos pos : List.of(new BlockPos(2, -60, 2), TEST_POS)) {
+            var entity = scene.level.getBlockEntity(pos);
+            result.add(quote(entity == null ? "" : entity.saveWithFullMetadata(scene.level.registryAccess()).toString()));
+        }
+        return "[" + String.join(",", result) + "]";
+    }
+
+    private static String inventory(Scene scene) {
+        var stacks = new ArrayList<String>();
+        var ops = scene.level.registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+        for (int slot = 0; slot < 36; slot++) {
+            var stack = scene.player.getInventory().getItem(slot);
+            stacks.add(quote(stack.isEmpty() ? "" : net.minecraft.world.item.ItemStack.CODEC
+                    .encodeStart(ops, stack).getOrThrow().toString()));
+        }
+        return "[" + String.join(",", stacks) + "]";
     }
 
     /** 玩家 + 两头牛的 `activeEffects`：按实体 ID 和效果 ID 排序后逐字段哈希。 */
@@ -1342,6 +1387,8 @@ public final class ExecuteOracle {
             var chunkMap = allocate(net.minecraft.server.level.ChunkMap.class);
             set(net.minecraft.server.level.ChunkMap.class, chunkMap, "entityMap",
                     new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
+            set(net.minecraft.server.level.ChunkMap.class, chunkMap, "visibleChunkMap",
+                    new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>());
             chunkCache.owner = fake;
             fake.chunkSource = chunkCache;
             set(net.minecraft.server.level.ServerChunkCache.class, fake.chunkSource, "chunkMap", chunkMap);
@@ -1407,10 +1454,12 @@ public final class ExecuteOracle {
             // 物品栏和 `LivingEntity.equipment` 共用一份装备（`/enchant` 读主手）。
             // The inventory and `LivingEntity.equipment` share one equipment (`/enchant`
             // reads the main hand).
-            var equipment = new net.minecraft.world.entity.EntityEquipment();
-            set(LivingEntity.class, player, "equipment", equipment);
-            set(net.minecraft.world.entity.player.Player.class, player, "inventory",
-                    new net.minecraft.world.entity.player.Inventory(player, equipment));
+            if (!itemCommands) {
+                var equipment = new net.minecraft.world.entity.EntityEquipment();
+                set(LivingEntity.class, player, "equipment", equipment);
+                set(net.minecraft.world.entity.player.Player.class, player, "inventory",
+                        new net.minecraft.world.entity.player.Inventory(player, equipment));
+            }
             var inventoryMenu = UNSAFE.allocateInstance(
                     net.minecraft.world.inventory.InventoryMenu.class);
             set(net.minecraft.world.entity.player.Player.class, player, "inventoryMenu",

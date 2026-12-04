@@ -468,6 +468,48 @@ pub struct ItemPredicate {
 }
 
 impl ItemPredicate {
+    /// 从物品过滤器的存档值解码，保留自定义数据中的数值标签类型。
+    ///
+    /// Decode a stored item filter, preserving numeric tag types in custom data.
+    pub fn parse_tag(tag: &mc_bamboo_nbt::Tag) -> Result<Self> {
+        use mc_bamboo_nbt::Tag;
+        use mc_bamboo_protocol::components::archive::components::decode_value;
+        let Tag::Compound(entries) = tag else {
+            return Err(invalid("expected an item filter compound"));
+        };
+        let member = |name: &str| {
+            entries
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value)
+        };
+        let mut json = crate::tag_to_json(tag);
+        if let Some(Tag::Compound(partials)) = member("predicates") {
+            for (name, value) in partials {
+                if namespaced(name) == "minecraft:custom_data" && matches!(value, Tag::Compound(_))
+                {
+                    json["predicates"][name] = Value::String(value.to_snbt());
+                }
+            }
+        }
+        let mut predicate = Self::parse(&json, "item_filter")?;
+        if let Some(Tag::Compound(exact)) = member("components") {
+            for entry in &mut predicate.components.exact {
+                let kind = item_parts::component_kind(&entry.name)
+                    .ok_or_else(|| invalid(format!("unknown component {}", entry.name)))?;
+                let value = exact
+                    .iter()
+                    .find(|(key, _)| namespaced(key) == entry.name)
+                    .ok_or_else(|| invalid("missing component"))?;
+                entry.typed = Some((
+                    kind,
+                    decode_value(kind, &value.1, 0).map_err(|e| invalid(e.to_string()))?,
+                ));
+            }
+        }
+        Ok(predicate)
+    }
+
     pub fn parse(value: &Value, what: &str) -> Result<Self> {
         let map = object(value, what)?;
         Ok(Self {

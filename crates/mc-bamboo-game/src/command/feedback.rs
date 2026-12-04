@@ -105,7 +105,7 @@ pub(crate) fn fail_parse(input: &str, error: &ParseError, cursor: usize) -> Comm
     let _ = input;
     CommandFail {
         message: Component::translate(error.key, error.args.iter().map(arg_to_translate)),
-        cursor: Some(cursor),
+        cursor: error.context_cursor(cursor),
     }
 }
 
