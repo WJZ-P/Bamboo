@@ -4189,6 +4189,28 @@ impl Report {
                     case.name.ends_with("_on"),
                 );
                 level.players = game.views();
+                // 和官方那边的断言同一条：只有盒内、记着死者、规则开着的第一只狼消气。
+                // The same check as the reference side: only the first wolf, inside the
+                // box, remembering the deceased, with the rule on, forgets.
+                for (i, &uid) in ids.iter().enumerate() {
+                    let remembers = level
+                        .entities
+                        .row_of(uid)
+                        .and_then(|row| level.entities.row_at(row))
+                        .and_then(|row| match &row.state.kind {
+                            mc_bamboo_blocks::entity::KindState::Mob(mob) => {
+                                Some(mob.wolf.angry_at.is_some())
+                            }
+                            _ => None,
+                        });
+                    let forgiven = i == 0 && case.name.ends_with("_on");
+                    if remembers != Some(!forgiven) {
+                        self.mismatches.push(format!(
+                            "{} wolf {i} still remembers after the death: {remembers:?}",
+                            case.name
+                        ));
+                    }
+                }
             }
             if let Some(game) = level.game.as_mut() {
                 game.tick_cooldowns();
