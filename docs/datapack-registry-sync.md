@@ -30,6 +30,12 @@
 
 其余字节原样比较，包括帧长、包号、表序、条目序、键、内容有无、NBT 的数值类型和位模式、空列表的元素类型、所有列表和标签成员的顺序。任一规范化帧有差异，对拍即失败。生产编码沿原有顺序写入；排序和副本分配都在对拍程序内。
 
+## 生成器导出的核心帧
+
+`registry_full.bin` 和 `registry_confirmed.bin` 由 `RegistryConfigurationOracle export-core` 从官方 `SynchronizeRegistriesTask` 取得。空回执那一份里，以环境属性为键的映射每次运行顺序不同：生物群系和维度类型的 `attributes`、时间线的 `tracks`。两者的网络 codec 都先用 `Map.copyOf` 复制映射（`EnvironmentAttributeMap.filterSyncable`、`Timeline.filterSyncableTracks`）。复制出的表遍历顺序取决于每个 JVM 的随机 SALT 和 `EnvironmentAttribute` 的身份哈希。`DispatchedMapCodec` 按这个顺序把条目放进新的 `CompoundTag`，写出时走 `HashMap` 桶序，所以只有落在同一个桶里的键会换位，帧长不变。
+
+导出时，键全是环境属性 ID 的复合标签按键排序，再依次放进新的 `CompoundTag`。写出仍按桶序，同桶的键按键的顺序排列。其余复合标签都是记录 codec 按字段声明顺序放入的，本身确定，导出保持官方原样。客户端把复合标签读进 `HashMap` 再按键解码，条目顺序不影响结果；官方服务端每次启动本来也会发出不同的顺序。本端以后编码这三张表时，把这些映射的键排好序再用 `java_hash::iteration_order`，就和核心帧逐字节相同。`core_attribute_maps_follow_sorted_put_order` 核对核心帧符合这个顺序。
+
 ## 通过实际连接核对核心包
 
 在只启用 vanilla 的存档上，分别发送完整回执和空回执。捕获实际连接收到的帧，在独立进程中以相同的包选择重新编码并回读。下列原始差异是同一轮实测。
