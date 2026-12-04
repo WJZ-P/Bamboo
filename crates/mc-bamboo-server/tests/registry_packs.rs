@@ -9,9 +9,18 @@
 
 mod common;
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    fmt,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
-use common::{Client, TestServer, frame, handshake, hello, official_known_packs, packet_id};
+use common::{
+    Client, TestServer, frame, handshake, hello, official_known_packs, packet_id,
+    player::{Answers, Player},
+    wire::{AddEntity, DisguisedChat, Frame, PlayerChat, chat},
+};
 use mc_bamboo_data::packets::{configuration, login, play};
 use mc_bamboo_protocol::{codec::Reader, components::cursor::Cursor};
 use mc_bamboo_server::ServerConfig;
@@ -215,6 +224,245 @@ async fn a_painting_pack_renumbers_the_table_for_both_replies() {
     }
     drop(client);
     drop(other);
+    server.shutdown_within(Duration::from_secs(60)).await;
+}
+
+/// 世界线程打的聊天日志。订阅器整个进程只能装一次。
+/// Chat lines logged by world threads. The subscriber can be installed once per process.
+fn chat_log() -> &'static Mutex<Vec<String>> {
+    struct Console;
+
+    struct Line(String);
+
+    impl tracing::field::Visit for Line {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl tracing::Subscriber for Console {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target() == "mc_bamboo_game::chat"
+        }
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut line = Line(String::new());
+            event.record(&mut line);
+            chat_log().lock().unwrap().push(line.0);
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    static LINES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    LINES.get_or_init(|| {
+        tracing::subscriber::set_global_default(Console).unwrap();
+        Mutex::new(Vec::new())
+    })
+}
+
+/// 画的 `set_entity_data`：index 8 是朝向（序列化器 12），index 9 是变种（序列化器 34，
+/// 线上是注册表 ID 加一）。返回实体 ID 和变种的线上值。
+///
+/// A painting's `set_entity_data`: index 8 is the direction (serializer 12) and index 9 the variant
+/// (serializer 34, registry id plus one on the wire). Returns the entity id and the variant's wire
+/// value.
+fn painting_variant(frame: &Frame) -> Option<(i32, i32)> {
+    if frame.id != play::clientbound::SET_ENTITY_DATA {
+        return None;
+    }
+    let mut reader = Reader::new(&frame.body);
+    let entity = reader.varint().ok()?;
+    loop {
+        let index = reader.u8().ok()?;
+        if index == 0xff {
+            return None;
+        }
+        let serializer = reader.varint().ok()?;
+        match (index, serializer) {
+            (8, 12) => {
+                reader.varint().ok()?;
+            }
+            (9, 34) => return Some((entity, reader.varint().ok()?)),
+            _ => return None,
+        }
+    }
+}
+
+/// 等到附近那幅画的变种到达，返回线上值。
+/// Wait for the variant of the painting nearby and return its wire value.
+async fn nearby_painting(player: &Player) -> i32 {
+    let painting = |frames: &[Frame]| {
+        let entity = frames
+            .iter()
+            .filter(|frame| frame.is::<AddEntity>())
+            .map(Frame::decode::<AddEntity>)
+            .find(|added| added.kind == mc_bamboo_data::registries::entity_type::PAINTING)?
+            .id;
+        frames
+            .iter()
+            .filter_map(painting_variant)
+            .find(|(id, _)| *id == entity)
+            .map(|(_, variant)| variant)
+    };
+    player
+        .wait_until("the painting and its variant", |frames| {
+            painting(frames).is_some()
+        })
+        .await;
+    painting(&player.frames()).unwrap()
+}
+
+/// 物品上的 `painting/variant`：存档里的键在当前世界解析成的 ID，以及再存回去的键。
+/// The `painting/variant` of an item: the id its saved key resolves to in the open world, and the key
+/// written back.
+fn painting_item(variant: &str) -> Option<(i32, String)> {
+    use mc_bamboo_protocol::components::{
+        ComponentValue,
+        archive::stack::{decode_stack, encode_stack},
+        cursor::Holder,
+    };
+    let saved = mc_bamboo_nbt::parse_snbt(&format!(
+        r#"{{id:"minecraft:painting",count:1,components:{{"minecraft:painting/variant":"{variant}"}}}}"#
+    ))
+    .unwrap();
+    let (item, count, patch) = decode_stack(&saved).ok()?;
+    let kind = mc_bamboo_data::registries::data_component_type::PAINTING_VARIANT;
+    let Some(ComponentValue::PaintingVariant(Holder::Id(id))) = patch.get(kind) else {
+        panic!("the painting keeps its variant component");
+    };
+    let written = encode_stack(item, count, &patch).unwrap().to_tag();
+    let mc_bamboo_nbt::Tag::Compound(fields) = &written else {
+        panic!("a stack is a compound");
+    };
+    let components = fields.iter().find(|(key, _)| key == "components")?;
+    let mc_bamboo_nbt::Tag::Compound(components) = &components.1 else {
+        panic!("components are a compound");
+    };
+    match &components.first()?.1 {
+        mc_bamboo_nbt::Tag::String(key) => Some((*id, key.clone())),
+        other => panic!("the variant is saved by key, not {other:?}"),
+    }
+}
+
+/// 两个消费者走一遍：画的编号、尺寸和存档往返，聊天类型的编号和日志里的装饰。
+/// 重开时再插一幅排在前面的画，存档里的画仍然按键找回原来那一幅。
+///
+/// Both consumers end to end: painting numbering, size and save round trip, and chat type numbering
+/// with the decoration in the log. A reopen inserts one more painting ahead, and the saved painting
+/// still resolves to the same variant by key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paintings_and_chat_types_follow_the_pack_and_saves_keep_their_keys() {
+    let _serial = SERIAL.lock().await;
+    let log = chat_log();
+    let scratch = Scratch::new();
+    paint_pack(&scratch);
+    scratch.write(
+        "paint/data/probe/chat_type/aaa_first.json",
+        r#"{"chat":{"translation_key":"chat.type.text","parameters":["sender","content"]},"narration":{"translation_key":"chat.type.text.narrate","parameters":["sender","content"]}}"#,
+    );
+    scratch.write(
+        "paint/data/minecraft/chat_type/chat.json",
+        r#"{"chat":{"translation_key":"[pack] %2$s: %1$s","parameters":["content","sender"],"style":{"color":"gold"}},"narration":{"translation_key":"chat.type.text.narrate","parameters":["sender","content"]}}"#,
+    );
+    let mut server = TestServer::start(scratch.config()).await;
+    let mut alice = server.spawn_player("Alice", 2, Answers::default()).await;
+    let mut bob = server.spawn_player("Bob", 2, Answers::default()).await;
+
+    // 聊天类型：`probe:aaa_first` 排到 0，`minecraft:chat` 是 1，`minecraft:say_command` 是 5。
+    // Chat types: `probe:aaa_first` takes 0, `minecraft:chat` is 1 and `minecraft:say_command` 5.
+    alice.skip_received();
+    bob.skip_received();
+    alice.send(&chat("hello")).await;
+    for viewer in [&mut alice, &mut bob] {
+        let message = viewer.expect::<PlayerChat>(|_| true).await;
+        assert_eq!(message.content, "hello");
+        assert_eq!(message.chat_type, 2);
+    }
+    assert!(server.handle.console_command("say from the console"));
+    let said = bob.expect::<DisguisedChat>(|_| true).await;
+    assert_eq!(said.chat_type, 6);
+    {
+        let lines = log.lock().unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "[Not Secure] [pack] Alice: hello"),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with("[Server] from the console")),
+            "{lines:?}"
+        );
+    }
+
+    // 画：背后砌一面墙，挂一幅被包改成 2×1 的 kebab。本世界里它的 ID 是 25。
+    // Paintings: build a wall and hang a kebab the pack resized to 2×1. Its id in this world is 25.
+    assert!(
+        server
+            .handle
+            .console_command("execute at Alice run fill ~-2 ~20 ~1 ~2 ~23 ~1 minecraft:stone")
+    );
+    assert!(server.handle.console_command(
+        "execute at Alice run summon minecraft:painting ~ ~21 ~ {variant:\"minecraft:kebab\",facing:2b}"
+    ));
+    assert_eq!(nearby_painting(&alice).await, 26);
+    // 服务端判定用的尺寸和物品组件都按本世界的表：新画排在 0，kebab 是 2×1。
+    // Server-side sizes and item components use this world's table: the new painting is 0 and
+    // kebab is 2×1.
+    assert_eq!(mc_bamboo_data::painting::id_of("probe:aaa"), Some(0));
+    assert_eq!(mc_bamboo_data::painting::size(0), Some((3, 1)));
+    assert_eq!(mc_bamboo_data::painting::size(25), Some((2, 1)));
+    assert_eq!(
+        painting_item("minecraft:kebab"),
+        Some((25, "minecraft:kebab".to_owned()))
+    );
+    assert_eq!(
+        painting_item("probe:aaa"),
+        Some((0, "probe:aaa".to_owned()))
+    );
+    drop(alice);
+    drop(bob);
+    server.shutdown_within(Duration::from_secs(60)).await;
+    // 世界关了以后进程回到核心表：同一份存档数据解析成核心 ID，包里的键不存在。
+    // With the world closed the process is back on the core tables: the same saved data resolves to
+    // core ids and the pack's key does not exist.
+    assert_eq!(mc_bamboo_data::painting::size(24), Some((1, 1)));
+    assert_eq!(
+        painting_item("minecraft:kebab"),
+        Some((24, "minecraft:kebab".to_owned()))
+    );
+    assert_eq!(painting_item("probe:aaa"), None);
+
+    // 重开前再加一幅排在 kebab 之前的画：kebab 的 ID 变成 26，存档里的画跟着键走。
+    // One more painting ahead of kebab before the reopen: kebab becomes 26 and the saved painting
+    // follows its key.
+    scratch.write(
+        "paint/data/probe/painting_variant/aab.json",
+        r#"{"width":1,"height":1,"asset_id":"probe:second"}"#,
+    );
+    let mut server = TestServer::start(scratch.config()).await;
+    let alice = server.spawn_player("Alice", 2, Answers::default()).await;
+    assert_eq!(nearby_painting(&alice).await, 27);
+    assert_eq!(
+        painting_item("minecraft:kebab"),
+        Some((26, "minecraft:kebab".to_owned()))
+    );
+    drop(alice);
     server.shutdown_within(Duration::from_secs(60)).await;
 }
 
