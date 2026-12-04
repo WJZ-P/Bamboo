@@ -28,7 +28,7 @@ const fn section_bottom(section_y: i32) -> i32 {
 
 impl LightEngine {
     /// `SkyLightEngine.checkNode`：先让这一列的光源跟上新的最低光源，再看这一格自己是不是光源。
-    pub(super) fn check_sky_node(&mut self, chunks: Chunks<'_>, node: BlockPos) {
+    pub(super) fn check_sky_node(&mut self, chunks: &Chunks<'_>, node: BlockPos) {
         let section = SectionPos::of(node);
         let lowest = if self.storage.light_on(node.chunk()) {
             chunks.lowest_source_y(node.x, node.z)
@@ -56,7 +56,7 @@ impl LightEngine {
     }
 
     /// `updateSourcesInColumn`。
-    fn update_sources_in_column(&mut self, chunks: Chunks<'_>, x: i32, z: i32, lowest: i32) {
+    fn update_sources_in_column(&mut self, chunks: &Chunks<'_>, x: i32, z: i32, lowest: i32) {
         let world_bottom = section_bottom(self.storage.lowest_section());
         self.remove_sources_below(x, z, lowest, world_bottom);
         self.add_sources_above(chunks, x, z, lowest, world_bottom);
@@ -94,7 +94,7 @@ impl LightEngine {
     /// 比四个邻居列的最低光源低的格子才需要往旁边照。
     fn add_sources_above(
         &mut self,
-        chunks: Chunks<'_>,
+        chunks: &Chunks<'_>,
         x: i32,
         z: i32,
         lowest: i32,
@@ -131,7 +131,7 @@ impl LightEngine {
     /// `SkyLightEngine.propagateIncrease`。
     pub(super) fn propagate_sky_increase(
         &mut self,
-        chunks: Chunks<'_>,
+        chunks: &Chunks<'_>,
         from: BlockPos,
         data: u64,
         level: u8,
@@ -250,7 +250,7 @@ impl LightEngine {
 
     /// `SkyLightEngine.propagateLightSources`：打开光照，从最高的存光照的段往下把光源点成 15，
     /// 光源下沿和比邻居列低的光源往外照。一段里没有更低的光源时就停。
-    pub(super) fn propagate_sky_light_sources(&mut self, chunks: Chunks<'_>, pos: ChunkPos) {
+    pub(super) fn propagate_sky_light_sources(&mut self, chunks: &Chunks<'_>, pos: ChunkPos) {
         self.storage.set_light_enabled(pos, true);
         let sources = Neighborhood::of(chunks, pos);
         let top = self.storage.top_section_y(pos);
@@ -333,7 +333,7 @@ struct Neighborhood<'a> {
 }
 
 impl<'a> Neighborhood<'a> {
-    fn of(chunks: Chunks<'a>, pos: ChunkPos) -> Self {
+    fn of(chunks: &Chunks<'a>, pos: ChunkPos) -> Self {
         let sources = |x, z| chunks.chunk(ChunkPos::new(x, z)).sky_light_sources();
         Self {
             center: sources(pos.x, pos.z),

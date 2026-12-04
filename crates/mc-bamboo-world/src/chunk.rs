@@ -414,6 +414,7 @@ impl Section {
         (y << 8) | (z << 4) | x
     }
 
+    #[inline]
     fn block(&self, x: usize, y: usize, z: usize) -> u32 {
         self.blocks.get(Self::block_index(x, y, z))
     }

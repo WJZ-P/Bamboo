@@ -114,7 +114,7 @@ impl TaskQueue {
     }
 
     /// 正在算的这一轮该读的世界。
-    pub(super) fn view<'a>(&'a self, chunks: Chunks<'a>) -> Chunks<'a> {
+    pub(super) fn view<'a: 'b, 'b>(&'b self, chunks: &Chunks<'a>) -> Chunks<'b> {
         chunks.with_past(&self.past)
     }
 
@@ -286,7 +286,7 @@ mod tests {
         });
         let mut seen = Vec::new();
         while queue.start_round().is_some() {
-            seen.push(queue.view(Chunks::new(&template, &edited)).state(POS));
+            seen.push(queue.view(&Chunks::new(&template, &edited)).state(POS));
             queue.finish_round();
         }
         assert_eq!(seen, [blocks::AIR, blocks::STONE]);

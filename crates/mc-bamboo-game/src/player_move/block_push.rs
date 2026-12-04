@@ -86,7 +86,7 @@ impl PushPlayers for RegionLevel<'_> {
                     .limit(now, delta);
             }
             if delta != Vec3::default() {
-                let blocks = PlayerBlocks::new(self.chunks, self.block_entities);
+                let blocks = PlayerBlocks::new(&self.chunks, self.block_entities);
                 let simulated = simulate_movement::<true>(
                     player,
                     delta,
@@ -108,7 +108,7 @@ impl PushPlayers for RegionLevel<'_> {
         }
         if piston {
             inside_cells(
-                self.chunks,
+                &self.chunks,
                 player,
                 &[TravelSegment {
                     from: start,

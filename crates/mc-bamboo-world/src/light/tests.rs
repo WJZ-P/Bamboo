@@ -346,3 +346,43 @@ fn a_late_round_reads_the_blocks_from_when_it_was_formed() {
     assert_eq!(block(&late, 8, GROUND + 4, 8), 14);
     assert_eq!(block(&late, 8, GROUND + 4, 10), 0);
 }
+
+/// 光照视图记住上一次查到的区块：同一份视图里结果和不记时一样，换成带 `past` 的新视图
+/// 不会沿用旧视图记住的区块；没加载的位置读成空气。
+/// The light view remembers its last chunk: answers match a fresh lookup, a view
+/// with `past` does not reuse the parent's memory, and unloaded positions read air.
+#[test]
+fn the_light_view_remembers_its_last_chunk_per_view() {
+    use std::collections::HashSet;
+
+    use super::{Chunks, write_block};
+    use crate::{chunk::Chunk, flat, store::ChunkMap};
+
+    let template = flat::generate_chunk();
+    let at = BlockPos::new(3, GROUND, 4);
+    let mut edited: ChunkMap<Chunk> = ChunkMap::default();
+    edited.insert(at.chunk(), {
+        let mut chunk = template.clone();
+        write_block(&mut chunk, at, blocks::STONE);
+        chunk
+    });
+    let mut past: ChunkMap<Chunk> = ChunkMap::default();
+    past.insert(at.chunk(), {
+        let mut chunk = template.clone();
+        write_block(&mut chunk, at, blocks::GLOWSTONE);
+        chunk
+    });
+    let loaded: HashSet<ChunkPos, _> = [at.chunk()].into_iter().collect();
+    let view = Chunks::new(&template, &edited).with_loaded(&loaded);
+    assert_eq!(view.state(at), blocks::STONE);
+    assert_eq!(view.state(at), blocks::STONE);
+    let with_past = view.with_past(&past);
+    assert_eq!(with_past.state(at), blocks::GLOWSTONE);
+    assert_eq!(view.state(at), blocks::STONE);
+    // 没加载的邻居读成空气，回到已加载的区块又读到它自己的方块。
+    let next_door = BlockPos::new(19, GROUND, 4);
+    assert_eq!(view.state(next_door), blocks::AIR);
+    assert_eq!(with_past.state(next_door), blocks::AIR);
+    assert_eq!(view.state(at), blocks::STONE);
+    assert_eq!(with_past.state(at), blocks::GLOWSTONE);
+}

@@ -22,7 +22,7 @@ impl LightEngine {
     }
 
     /// `BlockLightEngine.checkNode`。
-    pub(super) fn check_block_node(&mut self, chunks: Chunks<'_>, node: BlockPos) {
+    pub(super) fn check_block_node(&mut self, chunks: &Chunks<'_>, node: BlockPos) {
         let Some(old) = self.storage.stored_level_if_storing(node) else {
             return;
         };
@@ -43,7 +43,7 @@ impl LightEngine {
     /// `BlockLightEngine.propagateIncrease`。
     pub(super) fn propagate_block_increase(
         &mut self,
-        chunks: Chunks<'_>,
+        chunks: &Chunks<'_>,
         from: BlockPos,
         data: u64,
         level: u8,
@@ -78,7 +78,7 @@ impl LightEngine {
     /// 官方先用 `level - 1` 粗筛一遍，过了才读方块。
     pub(super) fn brighter_level(
         &self,
-        chunks: Chunks<'_>,
+        chunks: &Chunks<'_>,
         to: BlockPos,
         level: u8,
     ) -> Option<(u8, u32)> {
@@ -94,7 +94,7 @@ impl LightEngine {
     /// `BlockLightEngine.propagateDecrease`。
     pub(super) fn propagate_block_decrease(
         &mut self,
-        chunks: Chunks<'_>,
+        chunks: &Chunks<'_>,
         from: BlockPos,
         data: u64,
     ) {
@@ -131,7 +131,7 @@ impl LightEngine {
 
     /// `BlockLightEngine.propagateLightSources`：打开光照，从区块里每个发光的方块往外照。
     /// 区块段从下往上，段里 y、z、x 都是升序，和官方扫描的顺序一样。
-    pub(super) fn propagate_block_light_sources(&mut self, chunks: Chunks<'_>, pos: ChunkPos) {
+    pub(super) fn propagate_block_light_sources(&mut self, chunks: &Chunks<'_>, pos: ChunkPos) {
         self.storage.set_light_enabled(pos, true);
         let chunk = chunks.chunk(pos);
         for (index, section) in chunk.sections().iter().enumerate() {
@@ -162,7 +162,7 @@ impl LightEngine {
 }
 
 /// 传播起点的方块。入队时标了“空形状”的话按空气算，省一次读取，结果相同。
-pub(super) fn propagating_state(chunks: Chunks<'_>, from: BlockPos, data: u64) -> u32 {
+pub(super) fn propagating_state(chunks: &Chunks<'_>, from: BlockPos, data: u64) -> u32 {
     if entry::is_from_empty_shape(data) {
         blocks::AIR
     } else {
