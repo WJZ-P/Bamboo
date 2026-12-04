@@ -621,6 +621,55 @@ mod tests {
         assert_eq!(entities[0].position, Vec3::new(0.5, 64.0, 0.5));
     }
 
+    /// 铜傀儡刷怪蛋：`CopperGolem.finalizeSpawn` 先在实体位置报一声
+    /// `entity.copper_golem.spawn`（中性、音量音高 1），只报这一次。
+    ///
+    /// A copper golem egg: `CopperGolem.finalizeSpawn` plays `entity.copper_golem.spawn`
+    /// once at the entity position (neutral, volume and pitch 1).
+    #[test]
+    fn a_copper_golem_egg_announces_the_golem() {
+        use mc_bamboo_data::sounds::{self, sound_event};
+
+        use crate::level::Effect;
+        let stone = BlockPos::new(0, 63, 0);
+        let mut level = TestLevel::new();
+        level.set(stone, BlockState(blocks::STONE));
+        let actor = actor_holding(items::COPPER_GOLEM_SPAWN_EGG);
+        let stack = ItemStack::new(items::COPPER_GOLEM_SPAWN_EGG, 1);
+        let mut ticks = BlockTicks::default();
+        let effects = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ctx = UseContext::new(&actor, Hand::Main, top_hit(stone));
+            ctx.stack = Some(&stack);
+            assert_eq!(use_on(&mut world, &ctx), InteractionResult::Success);
+            world.into_effects()
+        };
+        let spawn = i32::from(sound_event("minecraft:entity.copper_golem.spawn"));
+        let played: Vec<_> = effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Sound { sound, .. } if *sound == spawn))
+            .collect();
+        assert_eq!(
+            played,
+            [&Effect::Sound {
+                sound: spawn,
+                source: sounds::NEUTRAL,
+                x: 0.5,
+                y: 64.0,
+                z: 0.5,
+                volume: 1.0,
+                pitch: 1.0,
+                except_initiator: false,
+                seed: None,
+            }]
+        );
+        let entities: Vec<_> = level.entities().iter().collect();
+        assert_eq!(
+            entities[0].kind.mob().map(|mob| mob.mob_type),
+            Some(MobType::CopperGolem)
+        );
+    }
+
     /// `SpawnEggItem.use` 对着水面用 `(false, false)`：不做下落扫描，实体直接落在
     /// 射线命中那一格的格底（入口是 [`use_in_air`]），这里验证 `spawn_egg` 的两个标志位
     /// 不会被混淆。

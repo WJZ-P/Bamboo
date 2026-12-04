@@ -819,6 +819,60 @@ fn finalize_spawn_in_group(
         entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
         return;
     }
+    // `CopperGolem.finalizeSpawn`：先 `playSpawnSound`（`Entity.playSound`，不静音才响，
+    // 中性、音量音高 1），再 `Mob.finalizeSpawn`。
+    // `CopperGolem.finalizeSpawn`: `playSpawnSound` first (`Entity.playSound`, only when
+    // not silent, neutral at volume and pitch 1), then `Mob.finalizeSpawn`.
+    if kind == MobType::CopperGolem {
+        if entity.with_mob(|_, mob| !mob.silent).unwrap_or(false) {
+            world.play_sound(
+                entity.position,
+                mc_bamboo_data::sounds::sound_event("minecraft:entity.copper_golem.spawn"),
+                mc_bamboo_data::sounds::NEUTRAL,
+                1.0,
+                1.0,
+                false,
+            );
+        }
+        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        return;
+    }
+    // 悦灵、旋风人、末影龙、凋灵没有自己的 `finalizeSpawn`，只有 `Mob` 那层。
+    // Allays, breezes, the ender dragon and the wither have no `finalizeSpawn` of their
+    // own: only the `Mob` layer.
+    if matches!(
+        kind,
+        MobType::Allay | MobType::Breeze | MobType::EnderDragon | MobType::Wither
+    ) {
+        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        return;
+    }
+    // 蜜蜂、嗅探兽、快乐恶魂没有自己的 `finalizeSpawn`，直接是 `AgeableMob` 那层
+    // （没有品种和叫声那几次取数）。
+    // Bees, sniffers and happy ghasts have no `finalizeSpawn` of their own and go straight
+    // to `AgeableMob` (none of the variant or sound draws).
+    if matches!(kind, MobType::Bee | MobType::Sniffer | MobType::HappyGhast) {
+        finalize_ageable(entity, world.random(), group, 0.05);
+        return;
+    }
+    // `Warden.finalizeSpawn`：DIG_COOLDOWN 1200 刻；TRIGGERED 的出土姿态和叫声由
+    // `warden_spawn` 自己处理，再 `Mob.finalizeSpawn`。
+    // `Warden.finalizeSpawn`: DIG_COOLDOWN for 1200 ticks (`warden_spawn` handles the
+    // TRIGGERED emerging pose and sound itself), then `Mob.finalizeSpawn`.
+    if kind == MobType::Warden {
+        entity.with_mob(|_, mob| {
+            if let Some(brain) = mob.brain.as_mut() {
+                use crate::entity::mob::brain::memory::{MemoryType, MemoryValue};
+                brain.memories.set_with_ttl(
+                    MemoryType::DigCooldown,
+                    MemoryValue::Unit,
+                    i64::from(super::warden_ai::DIGGING_COOLDOWN),
+                );
+            }
+            finalize_mob(world.random(), mob);
+        });
+        return;
+    }
     // `Shulker.finalizeSpawn`：朝向清零、头跟着，再走 `Mob.finalizeSpawn`。
     // `Shulker.finalizeSpawn`: zero the facing and head, then `Mob.finalizeSpawn`.
     if kind == MobType::Shulker {
