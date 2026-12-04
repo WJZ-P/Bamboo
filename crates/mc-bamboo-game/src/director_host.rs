@@ -3302,7 +3302,10 @@ impl DirectorHost {
                 crate::worldgen_cache::chunk_finished(&self.world_gen_config, pos);
                 TaskResult::Assembled { column }
             }
-            Task::Save { seq, column, .. } => {
+            Task::Save {
+                seq, mut column, ..
+            } => {
+                column.unload_entities();
                 if self.io.is_some() {
                     if self.pool.is_some() {
                         self.queue_compute(id, pos, generation, ChunkWork::Save { seq, column });

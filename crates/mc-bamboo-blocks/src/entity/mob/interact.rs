@@ -223,7 +223,7 @@ pub fn interact(
     if mob.mob_type == MobType::Wolf
         && req.held.item == items::SHEARS
         && living::is_alive(me, mob)
-        && !mob.is_vehicle()
+        && me.passengers.is_empty()
         && !req.sneaking
         && mob.tame.is_owned_by(Some(req.player_uuid))
         && let Some(outcome) = super::equine::interact::attempt_to_shear_equipment(me, mob, req)
@@ -412,11 +412,11 @@ pub fn leash_interact(
     if req.sneaking
         && mob
             .mob()
-            .is_none_or(|m| super::leash::can_be_leashed(m, now))
+            .is_none_or(|m| super::leash::can_be_leashed(m, &me.passengers, now))
         && alive
         && mob.mob().is_none_or(|m| !m.is_baby())
     {
-        let own_uuid = mob.holder_uuid(me.id);
+        let own_uuid = me.uuid;
         let transfers = leashed_to_player_in_area(world, me.position, req.player_uid);
         let mut tied = false;
         for uid in transfers {
@@ -424,9 +424,10 @@ pub fn leash_interact(
             world.with_entity_mut(uid, &mut |other| {
                 let position = other.position;
                 let height = other.dimensions.1;
-                other.with_leashable(|_, other_mob| {
+                other.with_leashable(|entity, other_mob| {
                     let can = super::leash::can_have_a_leash_attached_to(
                         other_mob,
+                        &entity.passengers,
                         position,
                         height,
                         me.position,
@@ -507,6 +508,7 @@ pub fn leash_interact(
     if req.held.item == items::LEAD && !leash_holder_is_player(world, mob) {
         if !super::leash::can_have_a_leash_attached_to(
             mob,
+            &me.passengers,
             me.position,
             me.dimensions.1,
             req.position,

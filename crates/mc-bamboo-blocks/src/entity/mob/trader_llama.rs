@@ -88,8 +88,8 @@ pub(in crate::entity::mob) fn targets() -> GoalSelector {
 /// `TraderLlama.canDespawn()`: no despawn while age-locked, persistence-required
 /// or ridden. Vanilla also blocks being leashed to something other than the trader
 /// and being tamed; neither path is modelled here (only the spawner leashes them).
-fn can_despawn(mob: &Mob) -> bool {
-    !mob.persistence_required && !mob.age_locked && mob.passengers.is_empty()
+fn can_despawn(mob: &Mob, empty: bool) -> bool {
+    !mob.persistence_required && !mob.age_locked && empty
 }
 
 /// `TraderLlama.maybeDespawn()`：`aiStep()` 末尾每刻跑一次。
@@ -100,7 +100,7 @@ fn can_despawn(mob: &Mob) -> bool {
 /// While leashed to a wandering trader it follows the holder's
 /// `getDespawnDelay() - 1`; otherwise it ticks down its own counter.
 pub fn maybe_despawn(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
-    if !can_despawn(mob) {
+    if !can_despawn(mob, me.passengers.is_empty()) {
         return;
     }
     let holder_delay = leash::leash_holder(mob).and_then(|uid| {
@@ -172,6 +172,6 @@ mod tests {
     fn persistence_required_blocks_despawn() {
         let mut mob = llama();
         mob.persistence_required = true;
-        assert!(!can_despawn(&mob));
+        assert!(!can_despawn(&mob, true));
     }
 }

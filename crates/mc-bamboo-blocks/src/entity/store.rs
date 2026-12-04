@@ -11,12 +11,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
-        Arc,
-        atomic::{AtomicI32, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicI32, AtomicI64, Ordering},
     },
 };
 
-use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
 use mc_bamboo_data::entity_types;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
@@ -46,7 +46,16 @@ pub type EntityUid = i32;
 /// the same counter. With a single store allocating, the sequence is exactly
 /// the old per-store counter: from [`FIRST_ENTITY_ID`], one at a time.
 #[derive(Debug, Clone)]
-pub struct EntityIds(Arc<AtomicI32>);
+pub struct EntityIds {
+    counter: Arc<EntityCounters>,
+    dimensions: Arc<[OnceLock<Box<super::identity::UuidIndex>>; DimId::COUNT]>,
+}
+
+#[derive(Debug)]
+struct EntityCounters {
+    uid: AtomicI32,
+    store_seed: AtomicI64,
+}
 
 impl Default for EntityIds {
     fn default() -> Self {
@@ -55,6 +64,21 @@ impl Default for EntityIds {
 }
 
 impl EntityIds {
+    fn identities(&self, dim: DimId) -> &super::identity::UuidIndex {
+        self.dimensions[dim.index()].get_or_init(Default::default)
+    }
+
+    /// 为进维度的玩家占用身份；返回须先在其归属岛移除的非玩家实体。
+    /// Reserve an arriving player's identity, or return the non-player to discard on its island first.
+    pub fn claim_player(
+        &self,
+        dimension: DimId,
+        uuid: [u8; 16],
+        uid: EntityUid,
+    ) -> Result<(), EntityUid> {
+        self.identities(dimension).claim_player(uuid, uid)
+    }
+
     /// 从 [`FIRST_ENTITY_ID`] 开始的新计数器。
     pub fn new() -> Self {
         Self::default()
@@ -65,14 +89,20 @@ impl EntityIds {
     /// A fresh counter starting at `next`; oracle worlds use it to line up with
     /// the official `getNextEntityId`.
     pub fn starting_at(next: EntityUid) -> Self {
-        Self(Arc::new(AtomicI32::new(next)))
+        Self {
+            counter: Arc::new(EntityCounters {
+                uid: AtomicI32::new(next),
+                store_seed: AtomicI64::new(ENTITY_RANDOM_SEED),
+            }),
+            dimensions: Default::default(),
+        }
     }
 
     /// 取一个号。分配的先后由调用方的顺序决定（现在都在串行路径上）。
     ///
     /// Take one id. The order is the callers' order (all serial today).
     pub fn allocate(&self) -> EntityUid {
-        self.0.fetch_add(1, Ordering::Relaxed)
+        self.counter.uid.fetch_add(1, Ordering::Relaxed)
     }
 
     /// 连取 `count` 个号，返回第一个。末影龙连自己带八个分体占 9 个（分体的 `Entity`
@@ -82,21 +112,21 @@ impl EntityIds {
     /// nine: one for itself and one per part, which the client numbers
     /// `id + i + 1`.
     pub fn allocate_many(&self, count: i32) -> EntityUid {
-        self.0.fetch_add(count, Ordering::Relaxed)
+        self.counter.uid.fetch_add(count, Ordering::Relaxed)
     }
 
     /// 下一个会分配出去的号，不消耗。
     ///
     /// The id the next allocation will return, without taking it.
     pub fn peek(&self) -> EntityUid {
-        self.0.load(Ordering::Relaxed)
+        self.counter.uid.load(Ordering::Relaxed)
     }
 
     /// 两个句柄是不是同一个计数器。
     ///
     /// Whether two handles share one counter.
     pub fn same_counter(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.counter, &other.counter)
     }
 }
 
@@ -117,6 +147,10 @@ const SECTION_SIZE: i32 = 16;
 /// 别人能读到的部分：别的实体的逻辑、方块逻辑、追踪同步会读的字段。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityPublic {
+    /// 实体的持久身份。 / Persistent entity identity.
+    pub uuid: [u8; 16],
+    /// 载具的有序乘客。 / The riders in boarding order.
+    pub passengers: crate::entity::riding::Passengers,
     pub uid: EntityUid,
     pub kind: KindPublic,
     pub position: Vec3,
@@ -359,12 +393,23 @@ pub fn is_hard_colliding(public: &EntityPublic) -> bool {
     }
 }
 
-/// 只有自己读写、种类特有的部分。
-#[derive(Debug, Clone, PartialEq, Default)]
+impl Default for KindState {
+    fn default() -> Self {
+        Self::Tnt {
+            owner: None,
+            owner_uuid: None,
+        }
+    }
+}
+
+/// 实体种类的私有状态。 / Private per-kind entity state.
+#[derive(Debug, Clone, PartialEq)]
 pub enum KindState {
     FallingBlock(FallingBlockState),
-    #[default]
-    Tnt,
+    Tnt {
+        owner: Option<EntityUid>,
+        owner_uuid: Option<[u8; 16]>,
+    },
     Item(ItemState),
     /// 经验球自己的字段（年龄、健康、数量、跟随的玩家）。
     ExperienceOrb(super::ExperienceOrb),
@@ -463,6 +508,9 @@ pub struct ItemState {
 /// 只有自己读写的部分。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EntityState {
+    /// 旧档缺少 UUID 时，在接收岛取得实体随机源后补齐。
+    /// A legacy row missing its UUID draws it on the receiving island.
+    pub uuid_assigned: bool,
     pub kind: KindState,
     pub old_position: Vec3,
     /// 上一次基础 tick 的位置。 / Position at the previous base tick.
@@ -646,8 +694,12 @@ impl EntityRow {
                     block_data: private.block_data,
                 })
             }
-            (KindPublic::Tnt { fuse }, KindState::Tnt) => {
-                EntityKind::Tnt(PrimedTnt { fuse, owner: None })
+            (KindPublic::Tnt { fuse }, KindState::Tnt { owner, owner_uuid }) => {
+                EntityKind::Tnt(PrimedTnt {
+                    fuse,
+                    owner,
+                    owner_uuid,
+                })
             }
             (
                 KindPublic::Item {
@@ -743,6 +795,10 @@ impl EntityRow {
         let box_override = kind.box_override();
         let entity = Entity {
             id: public.uid,
+            uuid: public.uuid,
+            passengers: public.passengers,
+            uuid_assigned: state.uuid_assigned,
+            uuid_reserved: false,
             kind,
             dimensions,
             box_override,
@@ -803,10 +859,13 @@ impl Entity {
                     block_data: private.block_data,
                 })
             }
-            (KindPublic::Tnt { fuse }, KindState::Tnt) => EntityKind::Tnt(PrimedTnt {
-                fuse: *fuse,
-                owner: None,
-            }),
+            (KindPublic::Tnt { fuse }, KindState::Tnt { owner, owner_uuid }) => {
+                EntityKind::Tnt(PrimedTnt {
+                    fuse: *fuse,
+                    owner,
+                    owner_uuid,
+                })
+            }
             (
                 KindPublic::Item {
                     stack,
@@ -897,6 +956,10 @@ impl Entity {
         let box_override = kind.box_override();
         Entity {
             id: public.uid,
+            uuid: public.uuid,
+            passengers: public.passengers.clone(),
+            uuid_assigned: state.uuid_assigned,
+            uuid_reserved: false,
             kind,
             dimensions,
             box_override,
@@ -961,7 +1024,13 @@ impl Entity {
                     block_data: data.block_data,
                 }),
             ),
-            EntityKind::Tnt(data) => (KindPublic::Tnt { fuse: data.fuse }, KindState::Tnt),
+            EntityKind::Tnt(data) => (
+                KindPublic::Tnt { fuse: data.fuse },
+                KindState::Tnt {
+                    owner: data.owner,
+                    owner_uuid: data.owner_uuid,
+                },
+            ),
             EntityKind::Item(data) => (
                 KindPublic::Item {
                     in_water: self.in_water,
@@ -1068,10 +1137,14 @@ impl Entity {
             EntityKind::Mob(mob) => {
                 let mut public = match prev_mob {
                     Some(mut reused) => {
-                        reused.refresh_from(&mob, self.in_water);
+                        reused.refresh_from(&mob, self.in_water, &self.passengers);
                         reused
                     }
-                    None => Box::new(super::mob::MobPublic::of(&mob, self.in_water)),
+                    None => Box::new(super::mob::MobPublic::of(
+                        &mob,
+                        self.in_water,
+                        &self.passengers,
+                    )),
                 };
                 // `isInLava()` 在第一刻恒假。
                 // `isInLava()` is always false on the first tick.
@@ -1103,6 +1176,8 @@ impl Entity {
         EntityRow {
             public: EntityPublic {
                 uid: self.id,
+                uuid: self.uuid,
+                passengers: self.passengers,
                 kind: public_kind,
                 position: self.position,
                 delta: self.delta,
@@ -1116,6 +1191,7 @@ impl Entity {
             },
             state: EntityState {
                 kind: state_kind,
+                uuid_assigned: self.uuid_assigned,
                 old_position: self.old_position,
                 last_known_position: self.last_known_position,
                 tick_count: self.tick_count,
@@ -1145,8 +1221,9 @@ impl Entity {
 }
 
 /// 一个区块里的全部实体，按 uid 排序。字段不公开，只能整体搬走和放回。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct ChunkEntities {
+    registration: Option<(EntityIds, DimId)>,
     rows: Vec<EntityRow>,
     /// 读盘时不认识的实体类型（官方世界里的生物等），整条原样保留、写回。
     /// 它们不进 `EntityStore`，不参与逻辑，也不发给客户端。
@@ -1158,6 +1235,38 @@ pub struct ChunkEntities {
     /// unseeded. Inserting takes new ids and seeds in row order. Boxes moved live
     /// between islands lack the flag and go back unchanged.
     from_disk: bool,
+}
+
+impl Clone for ChunkEntities {
+    fn clone(&self) -> Self {
+        Self {
+            rows: self.rows.clone(),
+            preserved: self.preserved.clone(),
+            from_disk: self.from_disk,
+            registration: None,
+        }
+    }
+}
+
+impl Drop for ChunkEntities {
+    fn drop(&mut self) {
+        // 活盒重新交付时转交登记；盒子最终卸载才释放。
+        // A live transfer carries its claims until redelivery or final unload.
+        self.release_on_unload();
+    }
+}
+
+impl ChunkEntities {
+    /// 卸载结束维度占用；同维度活盒移交保留它。
+    /// Release the dimension claims on unload. A live same-dimension handoff retains them.
+    pub fn release_on_unload(&mut self) {
+        if let Some((ids, dim)) = self.registration.take() {
+            let index = ids.identities(dim);
+            for row in &self.rows {
+                index.release(row.public.uuid, row.public.uid);
+            }
+        }
+    }
 }
 
 impl ChunkEntities {
@@ -1192,6 +1301,7 @@ impl ChunkEntities {
             rows,
             preserved,
             from_disk: true,
+            registration: None,
         }
     }
 }
@@ -1203,6 +1313,7 @@ impl ChunkEntities {
 #[derive(Debug, Clone)]
 struct TakenSlot {
     row: usize,
+    uuid: [u8; 16],
     mob_public: Option<Box<super::mob::MobPublic>>,
 }
 
@@ -1420,7 +1531,7 @@ impl<T: Copy, const N: usize> SmallBuf<T, N> {
 ///
 /// 行槽的下标稳定，`take` / `put` O(1)；`index` 是 uid 到行号的映射，`grid` 是 16³ 段的行号索引。
 /// tick 期间新生成的实体进 `pending`，下一 tick 才开始 tick，和官方的 `EntityTickList` 一样。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct EntityStore {
     slots: Vec<Option<EntityRow>>,
     index: BTreeMap<EntityUid, usize>,
@@ -1442,6 +1553,7 @@ pub struct EntityStore {
     /// 共享的 ID 分配器句柄；表里不再有自己的计数器。
     /// Handle to the shared id allocator; the store has no counter of its own.
     ids: EntityIds,
+    dimension: DimId,
     /// 这个岛的实体种子源：每个实体生成（或读盘放进来）时从这里取一个 `nextLong` 当
     /// 自己随机源的种子，见 [`Self::next_entity_seed`]。官方实体的随机源不带种子，
     /// 所以种子从哪来不影响和官方一致；放在实体表上，拆合时跟着表走，取过的种子
@@ -1469,7 +1581,7 @@ pub struct EntityStore {
     ///
     /// Public data for entities that just joined the world, so the sync layer
     /// can create its tracking state at vanilla `ChunkMap.addEntity` timing.
-    spawn_snapshots: BTreeMap<EntityUid, EntityPublic>,
+    spawn_snapshots: Vec<EntityPublic>,
     /// 这一刻被丢弃的生物身上还没发出去的事件（例如死亡动画结束的 `Poof`）。
     /// 实体行已经离表，`take_mob_events` 从这里补上，顺序按 uid。每条记着生物离场时
     /// 所在的区块：行已经不在了，岛拆分时只能靠它知道这条事件该跟哪一边走。
@@ -1496,34 +1608,46 @@ pub struct EntityStore {
     pathfinding: super::mob::pathfinding::PhaseState,
 }
 
+impl Clone for EntityStore {
+    fn clone(&self) -> Self {
+        // 整表克隆是独立的模拟快照，只有拆岛时才共享身份登记。
+        // A cloned simulation owns its claims. Island splits explicitly share them.
+        let ids = EntityIds {
+            counter: self.ids.counter.clone(),
+            dimensions: Arc::new(std::array::from_fn(|index| {
+                self.ids.dimensions[index].clone()
+            })),
+        };
+        Self {
+            slots: self.slots.clone(),
+            index: self.index.clone(),
+            taken: self.taken.clone(),
+            free: self.free.clone(),
+            grid: self.grid.clone(),
+            by_chunk: self.by_chunk.clone(),
+            by_type: self.by_type.clone(),
+            hard_colliding: self.hard_colliding.clone(),
+            ids,
+            dimension: self.dimension,
+            seeds: self.seeds,
+            pending: self.pending.clone(),
+            ticking: self.ticking,
+            preserved: self.preserved.clone(),
+            watched_sections: self.watched_sections.clone(),
+            taken_snapshots: self.taken_snapshots.clone(),
+            wake_events: self.wake_events.clone(),
+            spawn_snapshots: self.spawn_snapshots.clone(),
+            departed_mob_events: self.departed_mob_events.clone(),
+            ejected_player_passengers: self.ejected_player_passengers.clone(),
+            wake_tokens: self.wake_tokens,
+            pathfinding: self.pathfinding.clone(),
+        }
+    }
+}
+
 impl Default for EntityStore {
     fn default() -> Self {
-        Self {
-            slots: Vec::new(),
-            index: BTreeMap::new(),
-            taken: BTreeMap::new(),
-            free: Vec::new(),
-            grid: HashMap::with_hasher(SectionHasherBuilder),
-            by_chunk: HashMap::new(),
-            by_type: BTreeMap::new(),
-            hard_colliding: BTreeSet::new(),
-            ids: EntityIds::default(),
-            seeds: JavaRandom::new(ENTITY_RANDOM_SEED),
-            pending: Vec::new(),
-            ticking: false,
-            preserved: Vec::new(),
-            watched_sections: HashSet::new(),
-            taken_snapshots: BTreeMap::new(),
-            wake_events: Vec::new(),
-            spawn_snapshots: BTreeMap::new(),
-            departed_mob_events: BTreeMap::new(),
-            ejected_player_passengers: BTreeSet::new(),
-            wake_tokens: super::mob::throttle::WakeTokens::full(
-                0,
-                super::mob::throttle::Config::OFF,
-            ),
-            pathfinding: super::mob::pathfinding::PhaseState::default(),
-        }
+        Self::with_ids(EntityIds::default())
     }
 }
 
@@ -1651,9 +1775,36 @@ impl EntityStore {
     ///
     /// An empty store drawing ids from the world's shared allocator.
     pub fn with_ids(ids: EntityIds) -> Self {
+        let seed = ids
+            .counter
+            .store_seed
+            .fetch_add(0x61c8_8646_80b5_83eb, Ordering::Relaxed);
         Self {
+            slots: Vec::new(),
+            index: BTreeMap::new(),
+            taken: BTreeMap::new(),
+            free: Vec::new(),
+            grid: HashMap::with_hasher(SectionHasherBuilder),
+            by_chunk: HashMap::new(),
+            by_type: BTreeMap::new(),
+            hard_colliding: BTreeSet::new(),
             ids,
-            ..Self::default()
+            dimension: DimId::Overworld,
+            seeds: JavaRandom::new(seed),
+            pending: Vec::new(),
+            ticking: false,
+            preserved: Vec::new(),
+            watched_sections: HashSet::new(),
+            taken_snapshots: BTreeMap::new(),
+            wake_events: Vec::new(),
+            spawn_snapshots: Vec::new(),
+            departed_mob_events: BTreeMap::new(),
+            ejected_player_passengers: BTreeSet::new(),
+            wake_tokens: super::mob::throttle::WakeTokens::full(
+                0,
+                super::mob::throttle::Config::OFF,
+            ),
+            pathfinding: super::mob::pathfinding::PhaseState::default(),
         }
     }
 
@@ -1694,6 +1845,12 @@ impl EntityStore {
     pub fn public_at(&self, uid: EntityUid) -> Option<&EntityPublic> {
         let row = *self.index.get(&uid)?;
         Some(&self.slots[row].as_ref()?.public)
+    }
+
+    pub(crate) fn spawn_was_accepted(&self, uid: EntityUid) -> bool {
+        self.spawn_snapshots
+            .binary_search_by_key(&uid, |snapshot| snapshot.uid)
+            .is_ok()
     }
 
     /// 零克隆查询实体游戏事件监听者所在区段，给 `sync_entity_listeners` 用。
@@ -1750,8 +1907,11 @@ impl EntityStore {
         let old_sections = section_range(&entry.public.bounding_box());
         let old_watch =
             (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
+        let old_uuid = entry.public.uuid;
         let (mut entity, mob_public) = entry.into_entity_reusing();
         let result = f(&mut entity);
+        entity.adopt_kind_uuid();
+        self.follow_uuid_change(old_uuid, &mut entity);
         let new = entity.split_reusing(mob_public);
         let new_chunk = new.public.chunk_position();
         if old_chunk != new_chunk {
@@ -1794,11 +1954,42 @@ impl EntityStore {
         if self.index.contains_key(&uid) {
             return self.with_mut(uid, f);
         }
-        let row = self.pending.iter_mut().find(|row| row.public.uid == uid)?;
-        let mut entity = row.clone().into_entity();
+        let index = self.pending.iter().position(|row| row.public.uid == uid)?;
+        let mut entity = self.pending[index].clone().into_entity();
+        let old_uuid = entity.uuid;
         let result = f(&mut entity);
-        *row = entity.split();
+        entity.adopt_kind_uuid();
+        self.follow_uuid_change(old_uuid, &mut entity);
+        self.pending[index] = entity.split();
         Some(result)
+    }
+
+    /// 整行取出、由对拍夹具改过之后，放回前收回种类层身份并让登记表跟着换。
+    /// Before putting back a row an oracle fixture took out and edited, adopt its
+    /// kind-level identity and move the registry claim.
+    #[cfg(feature = "oracle-samples")]
+    pub(crate) fn follow_edited_uuid(&self, entity: &mut Entity) {
+        entity.adopt_kind_uuid();
+        if let Some(old) = self.taken.get(&entity.id).map(|slot| slot.uuid) {
+            self.follow_uuid_change(old, entity);
+        }
+    }
+
+    /// 回调改了已登记实体的 UUID 时让登记表跟着换；新值已被占用就换回原值。
+    /// 官方加入世界后不再改 UUID（`/data` 会换回去），这里只服务夹具和测试。
+    ///
+    /// Move the registry claim when a callback changed a registered entity's UUID, keeping
+    /// the old one if the new value is taken. Vanilla never changes a UUID after admission
+    /// (`/data` restores it), so this serves fixtures and tests.
+    fn follow_uuid_change(&self, old: [u8; 16], entity: &mut Entity) {
+        if entity.uuid == old || self.registered_uid(&old) != Some(entity.id) {
+            return;
+        }
+        self.release_uuid(old, entity.id);
+        if !self.claim_uuid(entity.uuid, entity.id) {
+            entity.set_uuid(old);
+            self.claim_uuid(old, entity.id);
+        }
     }
 
     /// 同 [`EntityStore::with_mut`]，但回调是 `dyn`，给 `&mut dyn Level` 用。
@@ -2349,6 +2540,13 @@ impl EntityStore {
             matches!(&entity.kind, super::EntityKind::Mob(mob) if mob.mob_type == super::mob::MobType::EnderDragon),
         ));
         entity.random = JavaRandom::new(self.next_entity_seed());
+        let drawn = super::mob::insecure_uuid(&mut entity.random);
+        entity.adopt_kind_uuid();
+        entity.set_uuid(if entity.uuid_assigned {
+            entity.uuid
+        } else {
+            drawn
+        });
         // 物品的朝向和初速度用刚设好的实体随机源，不能用 `level.random`。
         entity.finish_item_random();
         super::orb::finish_spawn(&mut entity, Vec3::default());
@@ -2362,67 +2560,6 @@ impl EntityStore {
             // `Mth.createInsecureUUID(random)`, after the Entity draws.
             mob.wither.boss_uuid = super::mob::insecure_uuid(&mut entity.random);
         }
-        if let EntityKind::Arrow(arrow) = &mut entity.kind {
-            arrow.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::LlamaSpit(spit) = &mut entity.kind {
-            spit.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        // `Entity.<init>` 用实体自己的随机源取 UUID，排在 `ShulkerBullet` 构造里的
-        // `selectNextMoveDirection` 之前。
-        // `Entity.<init>` draws the UUID from the entity's own random, ahead of the
-        // `selectNextMoveDirection` in the `ShulkerBullet` constructor.
-        if let EntityKind::ShulkerBullet(bullet) = &mut entity.kind {
-            bullet.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::Egg(egg) = &mut entity.kind {
-            egg.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::SplashPotion(potion) = &mut entity.kind {
-            potion.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::AreaEffectCloud(cloud) = &mut entity.kind {
-            cloud.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::SmallFireball(fireball) = &mut entity.kind {
-            fireball.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::LargeFireball(fireball) = &mut entity.kind {
-            fireball.core.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::FireworkRocket(firework) = &mut entity.kind {
-            firework.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::DragonFireball(fireball) = &mut entity.kind {
-            fireball.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        entity.finish_fishing_hook_random();
-        if let EntityKind::Painting(painting) = &mut entity.kind {
-            painting.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::ItemFrame(frame) = &mut entity.kind {
-            frame.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        if let EntityKind::EyeOfEnder(eye) = &mut entity.kind {
-            eye.uuid = super::mob::insecure_uuid(&mut entity.random);
-        }
-        // `Entity.<init>` 的 UUID；读档 / `/summon` 带了 `UUID` 的，官方随后 `load` 时盖掉，
-        // 这里读出来的不是全零就保留。
-        // The `Entity.<init>` UUID; a saved / summoned `UUID` overrides it in
-        // vanilla's later `load`, so a non-zero loaded one is kept here.
-        let drawn = matches!(entity.kind, EntityKind::Decor(_) | EntityKind::Cushion(_))
-            .then(|| super::mob::insecure_uuid(&mut entity.random));
-        if let Some(drawn) = drawn {
-            match &mut entity.kind {
-                EntityKind::Decor(decor) if decor.base.uuid == [0; 16] => {
-                    Arc::make_mut(decor).base.uuid = drawn;
-                }
-                EntityKind::Cushion(cushion) if cushion.base.uuid == [0; 16] => {
-                    cushion.base.uuid = drawn;
-                }
-                _ => {}
-            }
-        }
         super::end_crystal::finish_spawn(&mut entity);
         if matches!(entity.kind, super::EntityKind::LightningBolt(_)) {
             super::lightning::finish_spawn(&mut entity);
@@ -2433,35 +2570,91 @@ impl EntityStore {
     /// `addFreshEntity` 的另一半：把 [`Self::prepare`] 过的实体放进表。
     ///
     /// The other half of `addFreshEntity`: put a prepared entity in the table.
-    pub fn add(&mut self, entity: Entity) -> EntityUid {
+    pub fn add(&mut self, mut entity: Entity) -> EntityUid {
         let uid = entity.id;
-        let row = entity.split();
-        self.spawn_snapshots.insert(uid, row.public.clone());
+        if !entity.uuid_reserved {
+            // 夹具在构造和加入之间直接写种类层身份的情况。
+            // A fixture may write the kind-level identity between construction and admission.
+            entity.adopt_kind_uuid();
+        }
+        if !entity.removed && (entity.uuid_reserved || self.claim_uuid(entity.uuid, uid)) {
+            self.queue_spawn(entity.split());
+        }
+        uid
+    }
+
+    fn queue_spawn(&mut self, row: EntityRow) {
+        let uid = row.public.uid;
+        // 正常生成顺序即编号顺序，同步阶段可直接接走整段快照。
+        // Ordinary spawns arrive in ID order so tracking can take the entire buffer.
+        let snapshot = row.public.clone();
+        if self
+            .spawn_snapshots
+            .last()
+            .is_none_or(|last| last.uid < uid)
+        {
+            self.spawn_snapshots.push(snapshot);
+        } else {
+            match self
+                .spawn_snapshots
+                .binary_search_by_key(&uid, |entry| entry.uid)
+            {
+                Ok(index) => self.spawn_snapshots[index] = snapshot,
+                Err(index) => self.spawn_snapshots.insert(index, snapshot),
+            }
+        }
         if self.ticking {
             self.pending.push(row);
         } else {
             self.insert_row(row);
         }
-        uid
     }
 
-    /// 表里（含这一拍刚生成的）有没有这个 UUID 的生物，`tryAddFreshEntityWithPassengers` 用。
-    ///
-    /// Whether a mob with this UUID is in the table, pending ones included.
+    /// 本岛已发布、可见的非玩家实体。待发布或本刻已取出的行仍占用身份。
+    /// A published visible non-player entity on this island. Pending and taken rows retain their claims.
+    pub fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
+        let uid = self.registered_uid(uuid)?;
+        self.public_at(uid).filter(|e| !e.removed).map(|e| e.uid)
+    }
+
+    /// 此维度占用身份的编号，包含玩家、待发布和移交中的实体。调用方须检查本岛可见性。
+    /// Dimension claim, including players, pending entities and live transfers. Check local visibility before use.
+    pub fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
+        self.ids.identities(self.dimension).get(uuid)
+    }
+
+    /// 为加入此维度的实体登记 UUID。
+    /// Claim a UUID for an entity entering this dimension.
+    pub fn claim_uuid(&self, uuid: [u8; 16], uid: EntityUid) -> bool {
+        self.ids.identities(self.dimension).claim(uuid, uid)
+    }
+
+    /// 实体离开维度时释放自己的 UUID。
+    /// Release the matching claim when an entity leaves the dimension.
+    pub fn release_uuid(&self, uuid: [u8; 16], uid: EntityUid) {
+        self.ids.identities(self.dimension).release(uuid, uid);
+    }
+
+    pub(crate) fn claim_tree(&self, members: Vec<([u8; 16], Option<EntityUid>)>) -> bool {
+        self.ids.identities(self.dimension).claim_tree(members)
+    }
+
+    /// 空岛换维度后使用目标维度的登记表。
+    /// Select the target dimension's registry when relabelling an empty island.
+    pub fn set_dimension(&mut self, dimension: DimId) {
+        self.dimension = dimension;
+    }
+
+    /// 包含待发布行的 UUID 占用检查。
+    /// Test for an occupied UUID, including pending rows.
     pub fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool {
-        let matches =
-            |row: &EntityRow| matches!(&row.public.kind, KindPublic::Mob(mob) if &mob.uuid == uuid);
-        self.slots.iter().flatten().any(matches) || self.pending.iter().any(matches)
+        self.ids.identities(self.dimension).get(uuid).is_some()
     }
 
-    /// 已发布或待加入的实体是否占用召唤树中的持久 UUID。
-    /// Whether a published or pending entity owns a persistent UUID in the summon tree.
-    pub fn contains_summoned_uuid(&self, uuids: &std::collections::HashSet<[u8; 16]>) -> bool {
-        self.slots.iter().flatten().chain(&self.pending).any(|row| {
-            !row.public.removed
-                && crate::archive::entity::persistent_uuid(&row.public.kind)
-                    .is_some_and(|uuid| uuids.contains(&uuid))
-        })
+    /// 命令借岛时判断本岛是否持有召唤树中已登记的成员。
+    /// Whether this island holds a registered member of the summon tree for command borrowing.
+    pub fn contains_summoned_uuid(&self, uuids: &HashSet<[u8; 16]>) -> bool {
+        uuids.iter().any(|uuid| self.uid_by_uuid(uuid).is_some())
     }
 
     /// 从 [`EntityRow`] 直接生成，给命令落地时串行分配 ID 用。
@@ -2470,15 +2663,28 @@ impl EntityStore {
             .ids
             .allocate_many(network_ids(row.public.is_ender_dragon()));
         row.public.uid = uid;
-        row.state.random = JavaRandom::new(self.next_entity_seed());
+        let mut row = self.seed_loaded_row(row);
         row.public.removed = false;
-        self.spawn_snapshots.insert(uid, row.public.clone());
-        if self.ticking {
-            self.pending.push(row);
-        } else {
-            self.insert_row(row);
+        if self.claim_uuid(row.public.uuid, uid) {
+            self.queue_spawn(row);
         }
         uid
+    }
+
+    /// 回读后恢复实体的随机源，缺少 UUID 时沿用构造器抽到的值。
+    /// Restore the entity random source after decoding and retain the constructor UUID when absent.
+    pub fn seed_loaded_row(&mut self, mut row: EntityRow) -> EntityRow {
+        row.state.random = JavaRandom::new(self.next_entity_seed());
+        let drawn = super::mob::insecure_uuid(&mut row.state.random);
+        if row.state.uuid_assigned {
+            return row;
+        }
+        let mut entity = row.into_entity();
+        entity.adopt_kind_uuid();
+        if !entity.uuid_assigned {
+            entity.set_uuid(drawn);
+        }
+        entity.split()
     }
 
     fn insert_row(&mut self, row: EntityRow) {
@@ -2563,34 +2769,34 @@ impl EntityStore {
     }
 
     pub fn remove(&mut self, uid: EntityUid) {
-        if !self.index.contains_key(&uid) {
+        let Some(row) = self.index.remove(&uid) else {
             return;
-        }
-        // 直接读公开快照，不把私有状态移出来再拼回去：发布阶段可能已经把两半
-        // 分别换过（并行驱动），`with_mut` 会把它们重新拆错。
-        let (vehicle, passengers, caravan) = self
-            .public_at(uid)
-            .map(|public| {
-                let passengers = match &public.kind {
-                    KindPublic::Mob(mob) => mob.passengers.clone(),
-                    _ => Vec::new(),
-                };
-                let caravan = match &public.kind {
-                    KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
-                    _ => None,
-                };
-                (public.vehicle, passengers, caravan)
-            })
-            .unwrap_or_default();
-        self.unindex_sub(uid);
-        let row = self.index.remove(&uid).expect("刚查过 uid");
+        };
+        self.unindex_sub(uid, row);
         self.taken.remove(&uid);
         self.taken_snapshots.remove(&uid);
-        if let Some(entry) = self.slots[row].take() {
-            self.chunk_index_remove(uid, entry.public.chunk_position());
-            self.grid_remove(row, &entry.public);
-        }
+        // 就地读出要用的几个字段、就地析构：整行有五百多字节，大量掉落物和经验球
+        // 被移除时，把行搬出来再层层返回比登记表本身贵得多。
+        // Read the few needed fields and drop the row where it lies: a row is over five
+        // hundred bytes, and moving it out through several returns costs far more than
+        // the registry itself when items and orbs are removed in bulk.
+        let Some(entry) = self.slots[row].as_mut() else {
+            return;
+        };
+        let uuid = entry.public.uuid;
+        let vehicle = entry.public.vehicle;
+        let passengers = std::mem::take(&mut entry.public.passengers);
+        let caravan = match &entry.public.kind {
+            KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
+            _ => None,
+        };
+        let chunk = entry.public.chunk_position();
+        let sections = section_range(&entry.public.bounding_box());
+        self.slots[row] = None;
+        self.chunk_index_remove(uid, chunk);
+        self.grid_remove_range(row, sections);
         self.free.push(row);
+        self.release_uuid(uuid, uid);
         if let Some(links) = caravan {
             for (other, is_head) in [(links.head, true), (links.tail, false)] {
                 if let Some(other) = other {
@@ -2618,7 +2824,7 @@ impl EntityStore {
         if let Some(vehicle) = vehicle {
             self.detach_passenger(vehicle, uid);
         }
-        for passenger in passengers {
+        for &passenger in passengers.iter() {
             if passenger < FIRST_ENTITY_ID {
                 // `Avatar.removeVehicle` 的一半由游戏层做；这里只记下是谁要下车。
                 self.enqueue_ejected_player(passenger);
@@ -2664,7 +2870,7 @@ impl EntityStore {
     /// touch any riding links, since the whole tree is inserted together.
     pub fn take_row(&mut self, uid: EntityUid) -> Option<super::EntityRow> {
         let row = self.index.remove(&uid)?;
-        self.unindex_sub(uid);
+        self.unindex_sub(uid, row);
         self.taken.remove(&uid);
         self.taken_snapshots.remove(&uid);
         let entry = self.slots[row].take()?;
@@ -2679,7 +2885,24 @@ impl EntityStore {
         self.insert_row_quietly(row);
     }
 
-    /// 从载具的乘客名单里摘掉一个 uid（公开与私有两份都要改）。
+    /// 离开维度时取出实体并释放身份。 / Remove an entity and release its dimension claim.
+    pub fn take_row_leaving_dimension(&mut self, uid: EntityUid) -> Option<EntityRow> {
+        let row = self.take_row(uid)?;
+        self.release_uuid(row.public.uuid, uid);
+        Some(row)
+    }
+
+    /// 移入另一维度时登记现有身份和编号。 / Admit an existing identity into another dimension.
+    pub fn admit_row(&mut self, row: EntityRow) -> bool {
+        if self.claim_uuid(row.public.uuid, row.public.uid) {
+            self.insert_row_preserving(row);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 从载具的乘客名单里摘掉一个编号。 / Detach a rider from the vehicle.
     fn detach_passenger(&mut self, vehicle: EntityUid, passenger: EntityUid) {
         let Some(row) = self.index.get(&vehicle).copied() else {
             return;
@@ -2687,19 +2910,14 @@ impl EntityStore {
         let Some(entry) = self.slots.get_mut(row).and_then(Option::as_mut) else {
             return;
         };
-        if let KindPublic::Mob(mob) = &mut entry.public.kind {
-            mob.passengers.retain(|&uid| uid != passenger);
-        }
-        if let KindState::Mob(mob) = &mut entry.state.kind {
-            mob.passengers.retain(|&uid| uid != passenger);
-        }
+        entry.public.passengers.remove_uid(passenger);
     }
 
     /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致；
     /// 生物的 `Box<MobPublic>` 留在 `taken` 里，等 `put` 时原地刷新复用。
     pub fn take(&mut self, uid: EntityUid) -> Option<Entity> {
-        self.unindex_sub(uid);
         let row = self.index.remove(&uid)?;
+        self.unindex_sub(uid, row);
         let entry = self.slots[row].take()?;
         self.chunk_index_remove(uid, entry.public.chunk_position());
         self.grid_remove(row, &entry.public);
@@ -2709,7 +2927,14 @@ impl EntityStore {
                 .insert(uid, Self::watch_facts(&entry.public));
         }
         let (entity, mob_public) = entry.into_entity_reusing();
-        self.taken.insert(uid, TakenSlot { row, mob_public });
+        self.taken.insert(
+            uid,
+            TakenSlot {
+                row,
+                uuid: entity.uuid,
+                mob_public,
+            },
+        );
         Some(entity)
     }
 
@@ -2720,6 +2945,13 @@ impl EntityStore {
             Some(slot) => (slot.row, slot.mob_public),
             None => (self.allocate_slot(), None),
         };
+        // 实体刻里不许改种类层的身份：存档、登记表和行为会各读各的。
+        // An entity tick must not rewrite the kind-level identity; saves, the registry and
+        // behaviour would read different values.
+        debug_assert!(
+            entity.kind_uuid().is_none_or(|uuid| uuid == entity.uuid),
+            "kind-level UUID changed during a tick"
+        );
         let split = entity.split_reusing(mob_public);
         if let Some(before) = self.taken_snapshots.remove(&uid) {
             let after = Self::watch_facts(&split.public);
@@ -2798,12 +3030,8 @@ impl EntityStore {
         }
     }
 
-    fn unindex_sub(&mut self, uid: EntityUid) {
-        if let Some(entry) = self
-            .index
-            .get(&uid)
-            .and_then(|&row| self.slots[row].as_ref())
-        {
+    fn unindex_sub(&mut self, uid: EntityUid, row: usize) {
+        if let Some(entry) = &self.slots[row] {
             let key = entry.public.kind.type_index();
             if let Some(uids) = self.by_type.get_mut(&key) {
                 uids.remove(&uid);
@@ -2841,13 +3069,22 @@ impl EntityStore {
         self.watched_sections = sections;
     }
 
+    /// 实体在配对前被玩家身份替换时，取消待发送的首次快照。
+    /// Cancel pending pairing when a player replaces an entity before its first tracking update.
+    pub fn cancel_spawn_snapshot(&mut self, uid: EntityUid) {
+        if let Ok(index) = self
+            .spawn_snapshots
+            .binary_search_by_key(&uid, |entry| entry.uid)
+        {
+            self.spawn_snapshots.remove(index);
+        }
+    }
+
     /// 取走这一刻刚进世界的实体快照（uid 升序），同步层用它建跟踪状态。
     ///
     /// Take this tick's spawn snapshots in uid order for the sync layer.
     pub fn take_spawn_snapshots(&mut self) -> Vec<EntityPublic> {
         std::mem::take(&mut self.spawn_snapshots)
-            .into_values()
-            .collect()
     }
 
     /// 取走这一刻攒下的实体位置事件，按生成顺序。
@@ -3084,13 +3321,15 @@ impl EntityStore {
         self.ticking = false;
         // 这一拍被 `discard` 的实体不会 `put` 回来，旧位置快照在这里统一丢掉。
         self.taken_snapshots.clear();
-        for (_, slot) in std::mem::take(&mut self.taken) {
+        for (uid, slot) in std::mem::take(&mut self.taken) {
+            self.release_uuid(slot.uuid, uid);
             self.free.push(slot.row);
         }
-        let pending = std::mem::take(&mut self.pending);
-        for row in pending {
+        let mut pending = std::mem::take(&mut self.pending);
+        for row in pending.drain(..) {
             self.insert_row(row);
         }
+        self.pending = pending;
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
     }
 
@@ -3193,8 +3432,8 @@ impl EntityStore {
         let taken = self.uids_in_chunk(chunk);
         let mut rows = Vec::with_capacity(taken.len());
         for uid in taken {
-            self.unindex_sub(uid);
             let row = self.index.remove(&uid).expect("just indexed");
+            self.unindex_sub(uid, row);
             self.taken.remove(&uid);
             let entry = self.slots[row].take().expect("indexed row is live");
             self.chunk_index_remove(uid, chunk);
@@ -3207,6 +3446,7 @@ impl EntityStore {
             rows,
             preserved: self.take_preserved(chunk),
             from_disk: false,
+            registration: Some((self.ids.clone(), self.dimension)),
         })
     }
 
@@ -3235,6 +3475,7 @@ impl EntityStore {
             rows,
             preserved,
             from_disk: false,
+            registration: None,
         })
     }
 
@@ -3287,8 +3528,8 @@ impl EntityStore {
                 if let Some(vehicle) = entry.public.vehicle {
                     link(vehicle, uid);
                 }
-                if let KindPublic::Mob(mob) = &entry.public.kind {
-                    for &passenger in &mob.passengers {
+                {
+                    for &passenger in entry.public.passengers.iter() {
                         if passenger >= FIRST_ENTITY_ID {
                             link(uid, passenger);
                         }
@@ -3318,6 +3559,7 @@ impl EntityStore {
         let seeds = JavaRandom::new(seeds);
         let mut out = Self {
             ids: self.ids.clone(),
+            dimension: self.dimension,
             seeds,
             watched_sections: self.watched_sections.clone(),
             // 拆岛时两边都从满桶开始：令牌数只由刻号和类别决定，和生物数无关。
@@ -3329,26 +3571,14 @@ impl EntityStore {
         // Spawn snapshots not yet handed to the sync layer follow their entity,
         // whose island builds the tracking state from them; snapshots of
         // entities no longer in the table split by their own position.
-        // 只扫键、挑出要走的再逐个取出，不重建整张表（这张表只有这一刻新生成的实体，
-        // 和岛的大小无关）。
-        // Scan keys only and take out the moving ones instead of rebuilding the
-        // table (it holds only this tick's new entities, independent of size).
-        let going: Vec<EntityUid> = self
-            .spawn_snapshots
-            .iter()
-            .filter(|(uid, public)| {
-                if self.index.contains_key(uid) {
-                    moved.binary_search(uid).is_ok()
+        out.spawn_snapshots
+            .extend(self.spawn_snapshots.extract_if(.., |public| {
+                if self.index.contains_key(&public.uid) {
+                    moved.binary_search(&public.uid).is_ok()
                 } else {
                     chunks.contains(&public.chunk_position())
                 }
-            })
-            .map(|(&uid, _)| uid)
-            .collect();
-        for uid in going {
-            let public = self.spawn_snapshots.remove(&uid).expect("刚看过");
-            out.spawn_snapshots.insert(uid, public);
-        }
+            }));
         // 被丢弃生物留下的事件按生物离场时所在的区块分：它的行已经离表，`moved` 里
         // 不会有它的 uid（原来按 uid 分，结果是永远留在原岛）。看着它的玩家和那个区块在
         // 同一边（视野不跨岛），同步层在那一边把事件发给他们。
@@ -3368,8 +3598,8 @@ impl EntityStore {
             out.departed_mob_events.insert(uid, entry);
         }
         for &uid in &moved {
-            self.unindex_sub(uid);
             let row = self.index.remove(&uid).expect("just indexed");
+            self.unindex_sub(uid, row);
             let entry = self.slots[row].take().expect("indexed row is live");
             self.chunk_index_remove(uid, entry.public.chunk_position());
             self.grid_remove(row, &entry.public);
@@ -3421,8 +3651,8 @@ impl EntityStore {
                     "rider {uid} and its vehicle {vehicle} ended up on different islands"
                 );
             }
-            if let KindPublic::Mob(mob) = &entry.public.kind {
-                for &passenger in &mob.passengers {
+            {
+                for &passenger in entry.public.passengers.iter() {
                     if passenger >= FIRST_ENTITY_ID {
                         debug_assert!(
                             !other.index.contains_key(&passenger),
@@ -3462,10 +3692,7 @@ impl EntityStore {
             let previous = self.departed_mob_events.insert(uid, entry);
             debug_assert!(previous.is_none(), "离场生物事件的实体 ID 重复");
         }
-        for (uid, public) in std::mem::take(&mut other.spawn_snapshots) {
-            let previous = self.spawn_snapshots.insert(uid, public);
-            debug_assert!(previous.is_none(), "生成快照的实体 ID 重复");
-        }
+        self.append_spawn_snapshots(&mut other.spawn_snapshots);
         self.ejected_player_passengers
             .extend(std::mem::take(&mut other.ejected_player_passengers));
     }
@@ -3477,7 +3704,7 @@ impl EntityStore {
     pub fn spawn_snapshot_positions(&self) -> impl Iterator<Item = (EntityUid, ChunkPos)> + '_ {
         self.spawn_snapshots
             .iter()
-            .map(|(&uid, public)| (uid, public.chunk_position()))
+            .map(|public| (public.uid, public.chunk_position()))
     }
 
     /// 离场生物留下、还没交给同步层的事件：实体 ID 和生物离场时所在的区块，uid 升序。
@@ -3524,8 +3751,72 @@ impl EntityStore {
     /// simulating a split that leaves this class behind.
     #[doc(hidden)]
     pub fn reclaim_spawn_snapshots(&mut self, other: &mut Self) {
-        self.spawn_snapshots
-            .append(&mut std::mem::take(&mut other.spawn_snapshots));
+        self.append_spawn_snapshots(&mut other.spawn_snapshots);
+    }
+
+    fn append_spawn_snapshots(&mut self, other: &mut Vec<EntityPublic>) {
+        if other.is_empty() {
+            return;
+        }
+        if self.spawn_snapshots.is_empty() {
+            std::mem::swap(&mut self.spawn_snapshots, other);
+            return;
+        }
+        let ordered = self.spawn_snapshots.last().unwrap().uid < other[0].uid;
+        self.spawn_snapshots.append(other);
+        if !ordered {
+            self.spawn_snapshots.sort_by_key(|entry| entry.uid);
+            self.spawn_snapshots.dedup_by(|later, earlier| {
+                if later.uid == earlier.uid {
+                    std::mem::swap(later, earlier);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }
+
+    /// 恢复玩家的载具树，返回此次成功加入的成员。
+    /// Restore a player's saved riding tree and return the members actually admitted.
+    pub fn spawn_saved_tree(&mut self, rows: Vec<EntityRow>) -> Vec<EntityUid> {
+        self.load_rows(rows, true)
+            .into_iter()
+            .map(|row| {
+                let uid = row.public.uid;
+                self.queue_spawn(row);
+                uid
+            })
+            .collect()
+    }
+
+    fn load_rows(&mut self, rows: Vec<EntityRow>, require_parent: bool) -> Vec<EntityRow> {
+        let mut fresh = BTreeMap::new();
+        let mut accepted = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            if require_parent
+                && row
+                    .public
+                    .vehicle
+                    .is_some_and(|parent| !fresh.contains_key(&parent))
+            {
+                continue;
+            }
+            let uid = self
+                .ids
+                .allocate_many(network_ids(row.public.is_ender_dragon()));
+            let old = row.public.uid;
+            row.public.uid = uid;
+            let row = self.seed_loaded_row(row);
+            if self.claim_uuid(row.public.uuid, uid) {
+                fresh.insert(old, uid);
+                accepted.push(row);
+            }
+        }
+        for row in &mut accepted {
+            relink_riding(row, &fresh);
+        }
+        accepted
     }
 
     /// 把盒子里的实体放回表里。调用方保证表里已经没有这个区块的实体。
@@ -3543,35 +3834,30 @@ impl EntityStore {
     /// caller can enter them in their raids again like vanilla
     /// `Raider.readAdditionalSaveData`. A live box moved between islands returns
     /// none (the rosters' ids are unchanged).
-    pub fn insert_chunk(&mut self, entities: ChunkEntities) -> Vec<LoadedRaider> {
+    pub fn insert_chunk(&mut self, mut entities: ChunkEntities) -> Vec<LoadedRaider> {
         let mut raiders = Vec::new();
-        let mut rows = entities.rows;
+        let transfer = entities.registration.take();
+        let same_dimension = transfer.as_ref().is_some_and(|(ids, dim)| {
+            Arc::ptr_eq(&ids.dimensions, &self.ids.dimensions) && *dim == self.dimension
+        });
+        let mut rows = std::mem::take(&mut entities.rows);
         if entities.from_disk {
-            // 占位号 → 新号。骑乘树里的 `vehicle` 和乘客名单存的是占位号，
-            // 全部取完号以后照这张表换掉，否则乘客会指向别的实体或者谁也不指。
-            // Placeholder id → fresh id. A riding tree's `vehicle` and passenger
-            // lists hold placeholders; once every row has its id they are
-            // rewritten through this map, or riders would point at strangers.
-            let mut fresh = BTreeMap::new();
-            for row in &mut rows {
-                let uid = self
-                    .ids
-                    .allocate_many(network_ids(row.public.is_ender_dragon()));
-                fresh.insert(row.public.uid, uid);
-                row.public.uid = uid;
-                row.state.random = JavaRandom::new(self.next_entity_seed());
-            }
-            for row in &mut rows {
-                relink_riding(row, &fresh);
-                if let Some(raider) = LoadedRaider::of(row) {
-                    raiders.push(raider);
-                }
-            }
+            rows = self.load_rows(rows, false);
+            raiders.extend(rows.iter().filter_map(LoadedRaider::of));
         }
         for row in rows {
+            if !entities.from_disk && !same_dimension {
+                if let Some((ids, dim)) = &transfer {
+                    ids.identities(*dim)
+                        .release(row.public.uuid, row.public.uid);
+                }
+                if !self.claim_uuid(row.public.uuid, row.public.uid) {
+                    continue;
+                }
+            }
             self.insert_row(row);
         }
-        self.preserved.extend(entities.preserved);
+        self.preserved.append(&mut entities.preserved);
         raiders
     }
 
@@ -3616,33 +3902,22 @@ impl LoadedRaider {
     }
 }
 
-/// 读盘的行重新取号以后，把它的 `vehicle` 和乘客名单（公开和私有两份）从占位号
+/// 读盘的行重新取号以后，把它的 `vehicle` 和有序乘客名单从占位号
 /// 换成新号。表里查不到的号指向这个盒子以外，按没有处理。
 ///
 /// After rows read from disk take fresh ids, rewrite a row's `vehicle` and its
-/// passenger lists (public and private copies) from placeholders to the fresh
+/// passenger list from placeholders to the fresh
 /// ids. An id missing from the map points outside this box and is dropped.
 fn relink_riding(row: &mut EntityRow, fresh: &BTreeMap<EntityUid, EntityUid>) {
-    let renumber = |passengers: &mut Vec<EntityUid>| {
-        *passengers = passengers
+    row.public.vehicle = row.public.vehicle.and_then(|uid| fresh.get(&uid).copied());
+    if !row.public.passengers.is_empty() {
+        let ids: Vec<_> = row
+            .public
+            .passengers
             .iter()
-            .filter_map(|old| fresh.get(old).copied())
+            .filter_map(|p| fresh.get(p).copied())
             .collect();
-    };
-    row.public.vehicle = row.public.vehicle.and_then(|old| fresh.get(&old).copied());
-    match &mut row.public.kind {
-        KindPublic::Mob(mob) => renumber(&mut mob.passengers),
-        KindPublic::Boat(boat) => renumber(&mut boat.passengers),
-        KindPublic::Minecart(cart) => renumber(&mut cart.passengers),
-        KindPublic::Cushion(cushion) => renumber(&mut cushion.passengers),
-        _ => {}
-    }
-    match &mut row.state.kind {
-        KindState::Mob(mob) => renumber(&mut mob.passengers),
-        KindState::Boat(boat) => renumber(&mut boat.passengers),
-        KindState::Minecart(cart) => renumber(&mut cart.passengers),
-        KindState::Cushion(cushion) => renumber(&mut cushion.passengers),
-        _ => {}
+        row.public.passengers = ids.into();
     }
 }
 
@@ -4137,7 +4412,7 @@ mod tests {
                 Vec3::new(40.5, 64.0, 0.5),
             ));
             store.with_mut(chicken, |entity| {
-                entity.with_mob(|_, mob| mob.passengers.push(zombie));
+                entity.passengers.push(zombie);
             });
             store.with_mut(zombie, |entity| entity.vehicle = Some(chicken));
             let island = store
@@ -4154,11 +4429,95 @@ mod tests {
         }
     }
 
+    #[test]
+    fn uuid_admission_covers_pending_transfers_unload_and_disk_duplicates() {
+        let mut a = EntityStore::new();
+        let mut b = a.split_off(&BTreeSet::new(), 17).unwrap();
+        let mut entity = block_at(1.0);
+        entity.set_uuid([0; 16]);
+        a.begin_tick();
+        let uid = a.spawn(entity.clone());
+        assert_eq!(a.uid_by_uuid(&entity.uuid), None);
+        b.spawn(entity.clone());
+        assert!(b.is_empty());
+        a.end_tick();
+        assert_eq!(a.uid_by_uuid(&entity.uuid), Some(uid));
+        let chunk = ChunkPos::new(0, 0);
+        let live = a.take_chunk(chunk).unwrap();
+        b.insert_chunk(ChunkEntities::from_parts(
+            vec![entity.clone().split()],
+            vec![],
+        ));
+        assert!(b.is_empty());
+        b.insert_chunk(live);
+        assert_eq!(b.uid_by_uuid(&entity.uuid), Some(uid));
+        drop(b.take_chunk(chunk).unwrap());
+        a.insert_chunk(ChunkEntities::from_parts(
+            vec![entity.clone().split(), entity.split()],
+            vec![],
+        ));
+        let new_uid = a.uid_by_uuid(&[0; 16]).unwrap();
+        assert_ne!(new_uid, uid);
+        assert_eq!(a.len(), 1);
+        a.begin_tick();
+        let _discarded = a.take(new_uid).unwrap();
+        assert_eq!(a.uid_by_uuid(&[0; 16]), None);
+        assert!(a.has_mob_uuid(&[0; 16]));
+        a.end_tick();
+        assert!(!a.has_mob_uuid(&[0; 16]));
+    }
+
+    /// 夹具直接写种类层的 UUID 时，公共字段、存档读的那份和登记表都跟着走；
+    /// 改成已被占用的值时换回原值。
+    ///
+    /// A fixture writing the kind-level UUID moves the shared field and the registry with
+    /// it; switching to a taken value restores the old identity.
+    #[test]
+    fn kind_level_uuid_writes_are_adopted_and_reindexed() {
+        let mut store = EntityStore::new();
+        let mut cow = Entity::cow(Vec3::new(0.5, 64.0, 0.5));
+        cow.kind.mob_mut().unwrap().uuid = [3; 16];
+        let first = store.spawn(cow);
+        assert_eq!(store.public_at(first).unwrap().uuid, [3; 16]);
+        assert_eq!(store.uid_by_uuid(&[3; 16]), Some(first));
+
+        store.with_mut(first, |entity| {
+            entity.kind.mob_mut().unwrap().uuid = [4; 16];
+        });
+        assert_eq!(store.public_at(first).unwrap().uuid, [4; 16]);
+        assert_eq!(store.uid_by_uuid(&[3; 16]), None);
+        assert!(!store.has_mob_uuid(&[3; 16]));
+        assert_eq!(store.uid_by_uuid(&[4; 16]), Some(first));
+
+        let mut other = Entity::cow(Vec3::new(2.5, 64.0, 0.5));
+        other.set_uuid([5; 16]);
+        let second = store.spawn(other);
+        store.with_mut(first, |entity| entity.set_uuid([5; 16]));
+        assert_eq!(store.uid_by_uuid(&[5; 16]), Some(second));
+        assert_eq!(store.uid_by_uuid(&[4; 16]), Some(first));
+        let kept = store.get(first).unwrap();
+        assert_eq!(kept.uuid, [4; 16]);
+        assert_eq!(kept.kind.mob().unwrap().uuid, [4; 16]);
+
+        store.begin_tick();
+        let mut pending = Entity::cow(Vec3::new(4.5, 64.0, 0.5));
+        pending.set_uuid([6; 16]);
+        let third = store.spawn(pending);
+        assert!(
+            store
+                .with_mut_including_pending(third, |entity| entity.set_uuid([7; 16]))
+                .is_some()
+        );
+        store.end_tick();
+        assert_eq!(store.uid_by_uuid(&[7; 16]), Some(third));
+        assert!(!store.has_mob_uuid(&[6; 16]));
+    }
+
     fn item_at(x: f64) -> Entity {
         Entity::ground_item(Vec3::new(x, 64.0, 0.5), ItemStack::new(1, 1))
     }
 
-    /// 生成时不取随机数的实体，测种子用。
+    /// 下落方块构造只抽取通用 UUID。 / Falling blocks only draw the base UUID during construction.
     fn block_at(x: f64) -> Entity {
         let mut entity = Entity::falling_block(BlockPos::new(0, 64, 0), BlockState(blocks::SAND));
         entity.position = Vec3::new(x, 64.0, 0.5);
@@ -4188,9 +4547,7 @@ mod tests {
             Entity::by_mob_type(crate::entity::mob::MobType::Cow, Vec3::new(20.5, 64.0, 0.5));
         cow.id = FIRST_ENTITY_ID + 1;
         cow.vehicle = Some(boat.id);
-        if let EntityKind::Boat(state) = &mut boat.kind {
-            crate::entity::riding::add_passenger(&mut state.passengers, cow.id, false);
-        }
+        crate::entity::riding::add_passenger(&mut boat.passengers, cow.id, false);
         let before: Vec<EntityUid> = store.ids();
         store.insert_chunk(ChunkEntities::from_parts(
             vec![boat.split(), cow.split()],
@@ -4210,10 +4567,14 @@ mod tests {
             "the rider follows its vehicle"
         );
         let vehicle = store.get(boat_uid).unwrap();
-        let EntityKind::Boat(state) = &vehicle.kind else {
+        let EntityKind::Boat(_) = &vehicle.kind else {
             panic!("the root is a boat");
         };
-        assert_eq!(state.passengers, vec![cow_uid], "the boat lists its rider");
+        assert_eq!(
+            vehicle.passengers.as_slice(),
+            [cow_uid],
+            "the boat lists its rider"
+        );
     }
 
     /// 一张表单独分配时，号的序列和原来表内自带的计数器逐个相同：从
@@ -4351,6 +4712,7 @@ mod tests {
         let left_ids: BTreeSet<EntityUid> = left.ids().into_iter().collect();
         let right_ids: BTreeSet<EntityUid> = right.ids().into_iter().collect();
         assert!(left_ids.is_disjoint(&right_ids));
+        assert_eq!(left_ids.len() + right_ids.len(), all.len());
         assert!(!left_ids.is_empty() && !right_ids.is_empty());
         let expected: Vec<EntityUid> = (0..400).map(|n| FIRST_ENTITY_ID + n).collect();
         assert_eq!(all, expected);
@@ -4397,7 +4759,9 @@ mod tests {
         // 第 k 个实体的种子就是种子源的第 k 个 `nextLong`。
         let mut source = JavaRandom::new(ENTITY_RANDOM_SEED);
         for (_, random) in &alone {
-            assert_eq!(*random, JavaRandom::new(source.next_long()));
+            let mut expected = JavaRandom::new(source.next_long());
+            super::super::mob::insecure_uuid(&mut expected);
+            assert_eq!(*random, expected);
         }
     }
 
@@ -4427,10 +4791,11 @@ mod tests {
         assert_eq!(store.ids(), [first, first + 1, first + 2]);
         let mut source = JavaRandom::new(ENTITY_RANDOM_SEED);
         for uid in store.ids() {
-            assert_eq!(
-                store.get(uid).unwrap().random,
-                JavaRandom::new(source.next_long())
-            );
+            let mut expected = JavaRandom::new(source.next_long());
+            let uuid = super::super::mob::insecure_uuid(&mut expected);
+            let entity = store.get(uid).unwrap();
+            assert_eq!(entity.uuid, uuid);
+            assert_eq!(entity.random, expected);
         }
         let before: Vec<Entity> = store.iter().collect();
         let state = store.entity_seed_state();
@@ -4455,9 +4820,7 @@ mod riding_remove_tests {
             entity.vehicle = Some(vehicle);
         });
         store.with_mut_including_pending_dyn(vehicle, &mut |entity| {
-            if let Some(mob) = entity.kind.mob_mut() {
-                mob.passengers.push(passenger);
-            }
+            entity.passengers.push(passenger);
         });
         (store, vehicle, passenger)
     }
@@ -4466,16 +4829,16 @@ mod riding_remove_tests {
     fn removing_a_passenger_clears_the_vehicle_list_at_once() {
         let (mut store, vehicle, passenger) = pair();
         assert_eq!(
-            store.get(vehicle).unwrap().kind.mob().unwrap().passengers,
+            store.get(vehicle).unwrap().passengers.as_slice(),
             [passenger]
         );
         store.remove(passenger);
         // `Entity.setRemoved` 当场 `this.stopRiding()`：不能留一个悬空的乘客 uid
         // 等下一次 `tickPassenger` 去摘。
         let vehicle_entity = store.get(vehicle).expect("vehicle stays");
-        assert!(vehicle_entity.kind.mob().unwrap().passengers.is_empty());
+        assert!(vehicle_entity.passengers.is_empty());
         assert!(match &store.public_at(vehicle).unwrap().kind {
-            KindPublic::Mob(mob) => mob.passengers.is_empty(),
+            KindPublic::Mob(_) => store.public_at(vehicle).unwrap().passengers.is_empty(),
             _ => true,
         });
     }
@@ -4496,9 +4859,9 @@ mod riding_remove_tests {
         let (mut store, vehicle, rider) = pair();
         let player = 7;
         store.with_mut(vehicle, |entity| {
-            entity.with_mob(|_, mob| {
+            entity.with_mob(|me, _| {
                 assert!(super::super::riding::add_passenger(
-                    &mut mob.passengers,
+                    &mut me.passengers,
                     player,
                     true
                 ));
@@ -4506,7 +4869,7 @@ mod riding_remove_tests {
         });
         assert_eq!(
             match &store.public_at(vehicle).unwrap().kind {
-                KindPublic::Mob(mob) => mob.passengers.clone(),
+                KindPublic::Mob(_) => store.public_at(vehicle).unwrap().passengers.to_vec(),
                 _ => Vec::new(),
             },
             [player, rider]

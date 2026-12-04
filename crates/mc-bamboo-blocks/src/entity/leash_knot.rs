@@ -105,9 +105,10 @@ pub fn bind_player_mobs(world: &mut World, player: EntityUid, pos: BlockPos) -> 
         world.with_entity_mut(uid, &mut |entity| {
             let position = entity.position;
             let height = entity.dimensions.1;
-            entity.with_leashable(|_, mob| {
+            entity.with_leashable(|me, mob| {
                 if leash::can_have_a_leash_attached_to(
                     mob,
+                    &me.passengers,
                     position,
                     height,
                     knot_position(pos),
@@ -164,6 +165,7 @@ pub fn interact(
         let height = entity.dimensions.1;
         let can = leash::can_have_a_leash_attached_to(
             mob,
+            &entity.passengers,
             position,
             height,
             knot_position(pos),

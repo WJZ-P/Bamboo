@@ -1,14 +1,14 @@
 //! 实体骑实体：官方 `Entity.startRiding` / `stopRiding` / `rideTick` / `positionRider`。
 //!
 //! 玩家不在实体表里，玩家上下载具仍由游戏层的 `riding` 模块管；这里只管实体表里的
-//! 乘客。载具的乘客名单是 `Mob.passengers`（按上车顺序，玩家 ID 和生物 ID 混在一起），
+//! 乘客。载具的乘客名单是 `Entity.passengers`（按上车顺序，玩家 ID 和生物 ID 混在一起），
 //! 乘客自己的 `Entity.vehicle` 记着它的载具。`ServerLevel.tickNonPassenger` 按根实体
 //! 递归 tick 乘客，具体驱动在 [`crate::world::World::tick_entities`]。
 //!
 //! Entity-on-entity riding: vanilla `Entity.startRiding` / `stopRiding` / `rideTick`
 //! / `positionRider`. Players are not in the entity table and keep their own
 //! mounting code in the game layer. A vehicle's passenger list lives on
-//! `Mob.passengers` (players and entity ids in boarding order), while each entity
+//! `Entity.passengers` (players and entity ids in boarding order), while each entity
 //! passenger remembers `Entity.vehicle`. `ServerLevel.tickNonPassenger` ticks
 //! passengers recursively from their root; the drivers live in `World::tick_entities`.
 
@@ -21,6 +21,80 @@ use crate::entity::mob::living::nav_mob_own;
 use crate::entity::mob::navigation::Navigation;
 use crate::entity::mob::{Mob, MobType};
 use crate::entity::{Entity, EntityPublic, EntityUid, KindPublic};
+
+/// 按上车顺序排列的实体编号。空表无需分配，跟踪和刻快照共享非空名单。
+/// Entity IDs in boarding order. Empty lists allocate nothing; snapshots share occupied lists.
+#[derive(Clone, Debug, Default)]
+pub struct Passengers(Option<std::sync::Arc<Vec<EntityUid>>>);
+
+impl PartialEq for Passengers {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for Passengers {}
+
+impl From<Vec<EntityUid>> for Passengers {
+    fn from(ids: Vec<EntityUid>) -> Self {
+        Self((!ids.is_empty()).then(|| std::sync::Arc::new(ids)))
+    }
+}
+
+impl std::ops::Deref for Passengers {
+    type Target = Vec<EntityUid>;
+    fn deref(&self) -> &Self::Target {
+        static EMPTY: Vec<EntityUid> = Vec::new();
+        self.0.as_deref().unwrap_or(&EMPTY)
+    }
+}
+
+impl std::ops::DerefMut for Passengers {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        std::sync::Arc::make_mut(self.0.get_or_insert_with(Default::default))
+    }
+}
+
+impl Passengers {
+    /// 清空名单并释放其快照引用。 / Release the reference to the current rider list.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// 交付已弹出的乘客名单。 / Hand off an ejected list of riders.
+    pub fn into_vec(self) -> Vec<EntityUid> {
+        self.0
+            .map(std::sync::Arc::unwrap_or_clone)
+            .unwrap_or_default()
+    }
+
+    /// 按编号摘乘客。仅在确有匹配时复制共享快照。
+    /// Remove a matching rider, copying shared storage only on a change.
+    pub fn remove_uid(&mut self, uid: EntityUid) {
+        if let Some(index) = self.iter().position(|id| *id == uid) {
+            if self.len() == 1 {
+                self.0 = None
+            } else {
+                self.remove(index);
+            }
+        }
+    }
+}
+
+/// 服务端骑乘要求载具可存档；标记与不祥物品生成器还会拒绝乘客。
+/// Server-side vehicles must be serializable. Markers and ominous item spawners also reject riders.
+pub fn accepts_passengers(kind: i32) -> bool {
+    use mc_bamboo_data::registries::entity_type as ty;
+    !matches!(
+        kind,
+        ty::PLAYER
+            | ty::FISHING_BOBBER
+            | ty::LEASH_KNOT
+            | ty::LIGHTNING_BOLT
+            | ty::MARKER
+            | ty::OMINOUS_ITEM_SPAWNER
+    )
+}
 
 /// 官方 `Entity.addPassenger`：调用方负责保证 `passenger.vehicle` 已经先设成
 /// `Some(vehicle)`（官方的前提），这里只把它挂进载具的乘客名单。服务端上「新乘客是
@@ -117,7 +191,7 @@ fn rotate(offset: Vec3, yaw: f32) -> Vec3 {
 /// are listed.
 fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
     let KindPublic::Mob(mob) = &vehicle.kind else {
-        // 非生物载具（船、矿车）不在建模范围里；回退按尺寸算。
+        // 默认附着点在载具顶部。 / The default attachment is at the top of the vehicle.
         let (_, height) = vehicle.kind.dimensions();
         return Vec3::new(0.0, f64::from(height), 0.0);
     };
@@ -138,7 +212,7 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         // 乘 `partialTick=1.0F` 后才转成双精度，所以 -0.7 要用 f32 的位。
         // `f6` is f32: `0.5F` or `-0.7F` (plus `0.2F` for an `Animal`),
         // multiplied by `partialTick=1.0F` before widening; keep the f32 bits.
-        let z = f64::from(if mob.passengers.len() <= 1 || first {
+        let z = f64::from(if vehicle.passengers.len() <= 1 || first {
             0.5_f32
         } else {
             -0.7_f32
@@ -296,7 +370,7 @@ pub fn rider_position(vehicle: &EntityPublic, passenger: &EntityPublic, index: u
             boat.entity_type,
             vehicle.yaw,
             index,
-            boat.passengers.len(),
+            vehicle.passengers.len(),
             animal,
         );
         return vehicle
@@ -499,8 +573,13 @@ pub fn stop_riding_at(
 /// Vanilla `Mob.getControllingPassenger()`: the vehicle is not NoAI, its first
 /// passenger is this rider, and the rider can control vehicles. When true the
 /// rider's goals and brain address the vehicle's navigation (and move control).
-pub(crate) fn controls_vehicle(vehicle_mob: &Mob, rider_uid: EntityUid, rider_mob: &Mob) -> bool {
-    if vehicle_mob.no_ai || vehicle_mob.first_passenger() != Some(rider_uid) {
+pub(crate) fn controls_vehicle(
+    first: Option<EntityUid>,
+    vehicle_mob: &Mob,
+    rider_uid: EntityUid,
+    rider_mob: &Mob,
+) -> bool {
+    if vehicle_mob.no_ai || first != Some(rider_uid) {
         return false;
     }
     rider_mob.mob_type.can_control_vehicle()
@@ -517,7 +596,12 @@ pub(crate) fn begin_nav_borrow(rider: &mut Entity, vehicle: &Entity, view: &dyn 
     let (Some(rider_mob), Some(vehicle_mob)) = (rider.kind.mob_mut(), vehicle.kind.mob()) else {
         return false;
     };
-    if !controls_vehicle(vehicle_mob, rider.id, rider_mob) {
+    if !controls_vehicle(
+        vehicle.passengers.first().copied(),
+        vehicle_mob,
+        rider.id,
+        rider_mob,
+    ) {
         return false;
     }
     let snapshot = nav_mob_own(vehicle, vehicle_mob, view);
@@ -609,7 +693,12 @@ pub(crate) fn sync_rider_body_rotation(rider: &mut Entity, vehicle: &Entity) {
     if super::mob::piglin::is_piglin(rider_mob.mob_type) {
         return;
     }
-    if controls_vehicle(vehicle_mob, rider.id, rider_mob) {
+    if controls_vehicle(
+        vehicle.passengers.first().copied(),
+        vehicle_mob,
+        rider.id,
+        rider_mob,
+    ) {
         rider_mob.y_body_rot = vehicle_mob.y_body_rot;
     }
 }

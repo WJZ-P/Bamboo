@@ -388,9 +388,9 @@ impl Report {
                     } else if tick == 3 {
                         let mut was_vehicle = false;
                         world.with_entity_mut(ghast_id, &mut |entity| {
-                            if let Some(mob) = entity.kind.mob_mut() {
-                                was_vehicle = !mob.passengers.is_empty();
-                                mob.passengers.push(case.first_id - 1024);
+                            if entity.kind.mob().is_some() {
+                                was_vehicle = !entity.passengers.is_empty();
+                                entity.passengers.push(case.first_id - 1024);
                             }
                         });
                         // `HappyGhast.addPassenger`：新乘客上车时清掉悬停超时，
@@ -584,7 +584,7 @@ fn snapshot(
             mob.eye_height.to_bits() as i32,
         ],
         body: if body.is_empty() { 0 } else { body.item },
-        passengers: mob.passengers.len(),
+        passengers: entity.passengers.len(),
         stays_still: mob.happy_ghast.stays_still,
         is_leash_holder: mob.happy_ghast.is_leash_holder,
         still_timeout: mob.happy_ghast.still_timeout,

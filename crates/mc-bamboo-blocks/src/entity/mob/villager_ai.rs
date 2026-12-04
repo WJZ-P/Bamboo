@@ -1371,7 +1371,7 @@ impl Behavior {
             Self::SetEntityLookTarget { filter, max_dist } => {
                 let max_sqr = f64::from(*max_dist * *max_dist);
                 let self_pos = cx.me.position;
-                let passengers = cx.mob.passengers.clone();
+                let passengers = cx.me.passengers.clone();
                 let target = sensor::find_closest_visible(cx, &mut |view| {
                     filter.matches(view)
                         && view.position.distance_to_sqr(self_pos) <= max_sqr

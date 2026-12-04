@@ -499,6 +499,7 @@ impl Region {
                 .unwrap_or_else(|_| unreachable!("前提已经检查过"))
         } else {
             let mut empty = Entities::with_ids(self.entities.ids_handle().clone());
+            empty.set_dimension(self.dim);
             empty.set_entity_seeds(random.entity_seeds);
             empty
         };

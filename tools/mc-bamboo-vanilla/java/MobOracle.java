@@ -15831,9 +15831,7 @@ public final class MobOracle {
         var projectile = item.asProjectile(level, config.positionFunction().getDispensePosition(source, facing), stack,
                 facing);
         setRandom(projectile, level.entitySeeds.nextLong());
-        if (!(projectile instanceof net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge)) {
-            projectile.setUUID(Mth.createInsecureUUID(projectile.getRandom()));
-        }
+        projectile.setUUID(Mth.createInsecureUUID(projectile.getRandom()));
         net.minecraft.world.entity.projectile.Projectile.spawnProjectileUsingShoot(projectile, level, stack,
                 facing.getStepX(), facing.getStepY(), facing.getStepZ(), config.power(), config.uncertainty());
         stack.shrink(1);
@@ -33029,6 +33027,7 @@ public final class MobOracle {
                         .orElse(null);
                 if (target != null) {
                     setRandom(charge, entitySeeds.nextLong());
+                    charge.setUUID(Mth.createInsecureUUID(charge.getRandom()));
                     double dx = target.getX() - breeze.getX();
                     double dy = target.getY(target.isPassenger() ? 0.8 : 0.3)
                             - breeze.getFiringYPosition();
@@ -33105,6 +33104,7 @@ public final class MobOracle {
             }
             if (enderEyeScene && entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
                 setRandom(item, entitySeeds.nextLong());
+                    item.setUUID(Mth.createInsecureUUID(item.getRandom()));
                 RandomSource r = item.getRandom();
                 r.nextFloat(); // bobOffs
                 item.setYRot(r.nextFloat() * 360.0F);
@@ -33124,6 +33124,7 @@ public final class MobOracle {
                     entity.setUUID(Mth.createInsecureUUID(entity.getRandom()));
                 } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
                     setRandom(orb, entitySeeds.nextLong());
+                    orb.setUUID(Mth.createInsecureUUID(orb.getRandom()));
                     RandomSource random = orb.getRandom();
                     orb.setYRot(random.nextFloat() * 360.0F);
                     orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
@@ -33138,12 +33139,14 @@ public final class MobOracle {
                     entity.setUUID(Mth.createInsecureUUID(entity.getRandom()));
                 } else if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
                     setRandom(item, entitySeeds.nextLong());
+                    item.setUUID(Mth.createInsecureUUID(item.getRandom()));
                     RandomSource r = item.getRandom();
                     r.nextFloat();
                     item.setYRot(r.nextFloat() * 360.0F);
                     item.setDeltaMovement(r.nextDouble() * 0.2 - 0.1, 0.2, r.nextDouble() * 0.2 - 0.1);
                 } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
                     setRandom(orb, entitySeeds.nextLong());
+                    orb.setUUID(Mth.createInsecureUUID(orb.getRandom()));
                     RandomSource random = orb.getRandom();
                     orb.setYRot(random.nextFloat() * 360.0F);
                     orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
@@ -33218,12 +33221,14 @@ public final class MobOracle {
                     shulker.yHeadRotO = yRot;
                 } else if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
                     setRandom(item, entitySeeds.nextLong());
+                    item.setUUID(Mth.createInsecureUUID(item.getRandom()));
                     RandomSource r = item.getRandom();
                     r.nextFloat();
                     item.setYRot(r.nextFloat() * 360.0F);
                     item.setDeltaMovement(r.nextDouble() * 0.2 - 0.1, 0.2, r.nextDouble() * 0.2 - 0.1);
                 } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
                     setRandom(orb, entitySeeds.nextLong());
+                    orb.setUUID(Mth.createInsecureUUID(orb.getRandom()));
                     RandomSource random = orb.getRandom();
                     orb.setYRot(random.nextFloat() * 360.0F);
                     orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
@@ -33341,11 +33346,11 @@ public final class MobOracle {
             }
             if (entity instanceof net.minecraft.world.entity.item.ItemEntity
                     || entity instanceof net.minecraft.world.entity.ExperienceOrb) {
-                entity.setUUID(new UUID(0x0000BAAB00000000L, entity.getId()));
                 long seed = entitySeeds.nextLong();
                 BORN_SEEDS.put(entity.getId(), seed);
                 setRandom(entity, seed);
                 RandomSource random = entity.getRandom();
+                entity.setUUID(Mth.createInsecureUUID(random));
                 if (entity instanceof net.minecraft.world.entity.item.ItemEntity) {
                     random.nextFloat();
                     entity.setYRot(random.nextFloat() * 360.0F);

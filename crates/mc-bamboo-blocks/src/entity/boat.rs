@@ -108,8 +108,6 @@ pub struct Boat {
     pub custom_name: Option<Tag>,
     /// 是否显示自定义名。 / Whether the name is visible.
     pub custom_name_visible: bool,
-    /// 乘客名单（玩家 ID 和生物 ID 混在一起，按上车顺序）。
-    pub passengers: Vec<EntityUid>,
     /// `VehicleEntity.DATA_ID_HURT`。
     pub hurt_time: i32,
     /// 永久无敌的载具仍可被创造模式的攻击者摧毁。
@@ -175,7 +173,6 @@ impl Boat {
             events: Vec::new(),
             custom_name: None,
             custom_name_visible: false,
-            passengers: Vec::new(),
             hurt_time: 0,
             invulnerable: false,
             hurt_dir: 1,
@@ -240,7 +237,6 @@ pub struct BoatPublic {
     pub custom_name: Option<Tag>,
     /// 是否显示自定义名。 / Whether the name is visible.
     pub custom_name_visible: bool,
-    pub passengers: Vec<EntityUid>,
     pub hurt_time: i32,
     pub hurt_dir: i32,
     pub damage: f32,
@@ -258,7 +254,6 @@ impl BoatPublic {
             entity_type: boat.entity_type,
             custom_name: boat.custom_name.clone(),
             custom_name_visible: boat.custom_name_visible,
-            passengers: boat.passengers.clone(),
             hurt_time: boat.hurt_time,
             hurt_dir: boat.hurt_dir,
             damage: boat.damage,
@@ -590,7 +585,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 
     // 服务端 `isLocalInstanceAuthoritative()` = `!isClientAuthoritative()`，后者
     // 只在控制者是玩家时为真。无人 / 动物控制的船由服务端跑 `floatBoat` + `move`。
-    if !first_passenger_is_player(&boat) {
+    if !first_passenger_is_player(me) {
         boat.paddle_left = false;
         boat.paddle_right = false;
         float_boat(&mut boat, me, view, had_status);
@@ -639,10 +634,10 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // （`!isVehicle()`）也被反推。
     let my_box = me.bounding_box();
     let push_box = my_box.inflate(0.2, -0.01, 0.2);
-    let self_pushable = boat.passengers.is_empty();
+    let self_pushable = me.passengers.is_empty();
     let max_passengers = if boat.is_chest() { 1 } else { 2 };
     // 服务端且控制者不是玩家时才拉动物上船（`getControllingPassenger()`）。
-    let can_board = !first_passenger_is_player(&boat);
+    let can_board = !first_passenger_is_player(me);
     let mut push_targets = Vec::new();
     let mut board_targets = Vec::new();
     // `EntitySelector.pushableBy(this)` 的队伍一半：船自己的队伍（按实体号导出的 UUID）
@@ -651,13 +646,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // UUID derived from its entity id) against the other's collision rule. Boarding and
     // pushing share that list, so both pass this gate first.
     let view = ctx.blocks();
-    let teams = super::mob::living::PushTeams::of_team(view, || {
-        view.entity_team(
-            &boat
-                .saved_uuid
-                .unwrap_or_else(|| crate::archive::entity_uuid(me.id).to_be_bytes()),
-        )
-    });
+    let teams = super::mob::living::PushTeams::of_team(view, || view.entity_team(&me.uuid));
     ctx.for_each_other_in(push_box, &mut |public| {
         let pushable = match &public.kind {
             KindPublic::Boat(_) | KindPublic::Minecart(_) => true,
@@ -666,7 +655,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         };
         if !pushable
             || public.removed
-            || boat.passengers.contains(&public.uid)
+            || me.passengers.contains(&public.uid)
             || !teams.allows_entity(public, view)
         {
             return;
@@ -676,7 +665,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         // && hasEnoughSpaceFor(entity) && entity instanceof LivingEntity
         // && !entity.is(CANNOT_BE_PUSHED_ONTO_BOATS)`。
         if can_board
-            && boat.passengers.len() + board_targets.len() < max_passengers
+            && me.passengers.len() + board_targets.len() < max_passengers
             && !boat.eye_in_water
             && public.vehicle.is_none()
             && let KindPublic::Mob(mob) = &public.kind
@@ -702,7 +691,7 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let from = me.position;
     for uid in board_targets {
         // `addPassenger`：生物乘客追加到名单末尾，名单随本地状态写回实体。
-        super::riding::add_passenger(&mut boat.passengers, uid, false);
+        super::riding::add_passenger(&mut me.passengers, uid, false);
         ctx.emit(
             Command::BoardBoat {
                 passenger: uid,
@@ -957,7 +946,7 @@ fn float_boat(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView, had_status
         }
         Status::OnLand => {
             drag = boat.land_friction;
-            if first_passenger_is_player(boat) {
+            if first_passenger_is_player(me) {
                 boat.land_friction /= 2.0;
             }
         }
@@ -1009,7 +998,7 @@ fn tick_bubble_column(boat: &mut Boat, me: &mut Entity, ctx: &mut dyn EntityCtx)
             let down = boat.bubble_column_direction_is_down;
             if down {
                 // `ejectPassengers()`：清乘客名单，把被甩的乘客交给游戏层。
-                let ejected = std::mem::take(&mut boat.passengers);
+                let ejected = std::mem::take(&mut me.passengers).into_vec();
                 ctx.emit(Command::BoatBubbleEvent { event: 71, ejected }, me);
             } else {
                 ctx.emit(
@@ -1157,7 +1146,7 @@ pub fn clamp_passenger_rotation(passenger: &mut Entity, vehicle: &EntityPublic) 
         .kind
         .mob()
         .is_some_and(|mob| mob.mob_type.is_animal());
-    let body_y_rot = if animal && boat.passengers.len() == max {
+    let body_y_rot = if animal && vehicle.passengers.len() == max {
         let offset = if passenger.id.rem_euclid(2) == 0 {
             90.0
         } else {
@@ -1188,8 +1177,8 @@ pub fn clamp_passenger_rotation(passenger: &mut Entity, vehicle: &EntityPublic) 
 }
 
 /// 第一乘客是不是玩家：玩家 ID 从 1 起，实体 ID 从 `FIRST_ENTITY_ID` 起。
-pub(crate) fn first_passenger_is_player(boat: &Boat) -> bool {
-    boat.passengers
+pub(crate) fn first_passenger_is_player(me: &Entity) -> bool {
+    me.passengers
         .first()
         .is_some_and(|&uid| uid < super::FIRST_ENTITY_ID)
 }
@@ -1450,7 +1439,7 @@ mod tests {
         let cow = world.spawn_entity(Entity::cow(Vec3::new(0.5, 64.0, 0.5)));
         world.tick_entities_kept();
         let passengers = world.entity(boat).and_then(|entity| match &entity.kind {
-            EntityKind::Boat(boat) => Some(boat.passengers.clone()),
+            EntityKind::Boat(_) => Some(entity.passengers.to_vec()),
             _ => None,
         });
         assert_eq!(passengers, Some(vec![cow]));

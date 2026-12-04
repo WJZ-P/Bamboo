@@ -315,6 +315,8 @@ const SCENARIOS: &[&str] = &[
     "execute as @e[type=cow,limit=1,sort=nearest] on leasher run setblock 4 -60 6 stone",
     "execute as @e[type=cow,limit=1,sort=nearest] on controller run setblock 4 -60 6 stone",
     "execute as @e[type=cow,limit=1,sort=nearest] on origin run setblock 4 -60 6 stone",
+    "summon falling_block 4 -60 6 {Passengers:[{id:\"minecraft:tnt\",Passengers:[{id:\"minecraft:item\",Item:{id:\"minecraft:stone\",count:1},Passengers:[{id:\"minecraft:cow\"}]}]}]} ;; execute as @e[type=cow] on vehicle on vehicle on vehicle if entity @s[type=falling_block] run setblock 4 -60 6 stone",
+    "summon minecart 4 -60 6 {UUID:[I;324508639,0,0,1]} ;; execute as 13579bdf-0000-0000-0000-000000000001 if entity @s[type=minecart] run setblock 4 -60 6 stone",
     // positioned over / summon
     "execute positioned over world_surface run setblock 4 -60 6 stone",
     "execute positioned over motion_blocking run setblock 4 -60 6 stone",

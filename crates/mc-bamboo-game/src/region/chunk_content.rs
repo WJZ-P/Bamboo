@@ -13,7 +13,7 @@ use mc_bamboo_blocks::{
     archive::{
         block_entity::{create_block_entity, items_tag},
         default_additional,
-        entity::{passenger_uids, read_entity_tree, write_entity_tree},
+        entity::{read_entity_tree, write_entity_tree},
         redstone::{RedstoneFacts, read_redstone, write_redstone},
         ticks::{decode_chunk_ticks, encode_chunk_ticks},
     },
@@ -264,7 +264,7 @@ pub(crate) fn encode_entity_file(
         row.public.vehicle.is_some_and(|vehicle| {
             by_uid
                 .get(&vehicle)
-                .is_some_and(|parent| passenger_uids(&parent.public.kind).contains(&row.public.uid))
+                .is_some_and(|parent| parent.public.passengers.contains(&row.public.uid))
         })
     };
     for row in rows {
@@ -405,7 +405,8 @@ fn players_in_tree(
     ///
     /// The nesting limit of `write_entity_tree`, so a corrupt cycle still ends.
     const MAX_DEPTH: usize = 64;
-    passenger_uids(&row.public.kind)
+    row.public
+        .passengers
         .iter()
         .map(|&uid| {
             if uid < FIRST_ENTITY_ID {

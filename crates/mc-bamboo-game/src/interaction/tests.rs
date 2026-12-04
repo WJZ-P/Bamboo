@@ -3628,7 +3628,7 @@ fn riding_a_minecart_is_server_authoritative_and_applies_player_input() {
     let EntityKind::Minecart(data) = &cart.kind else {
         panic!("expected a minecart");
     };
-    assert!(data.passengers.is_empty());
+    assert!(cart.passengers.is_empty());
     assert_eq!(data.rider_intent, Vec3::default());
 }
 

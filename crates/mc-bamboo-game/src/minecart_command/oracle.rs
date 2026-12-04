@@ -72,7 +72,11 @@ pub fn replay_command_minecart(command: &str) -> Result<Vec<CommandMinecartSampl
         region.chunks.set_block(at.below(), blocks::STONE);
     }
     let position = Vec3::new(0.5, 64.0625, 0.5);
-    let mut cart = Entity::minecart(MinecartKind::CommandBlock, position);
+    let mut cart = region
+        .entities
+        .prepare(Entity::minecart(MinecartKind::CommandBlock, position));
+    let uid = cart.id;
+    let random = cart.random;
     cart.delta.z = 0.3;
     if let EntityKind::Minecart(minecart) = &mut cart.kind {
         minecart.pitch = 490.0;
@@ -81,10 +85,12 @@ pub fn replay_command_minecart(command: &str) -> Result<Vec<CommandMinecartSampl
     if let Tag::Compound(fields) = &mut initial {
         fields.push(("LastOutput".to_owned(), Tag::String("previous".to_owned())));
     }
-    let row = read_entity(&initial, 0)
+    let row = read_entity(&initial, uid)
         .map_err(|error| error.to_string())?
         .ok_or("command cart archive did not load")?;
-    let uid = region.entities.spawn(row.into_entity());
+    let mut cart = row.into_entity();
+    cart.random = random;
+    region.entities.add(cart);
     super::on_set(&mut region, id, uid, command.to_owned(), true);
     region.links.flush();
     capture.take();
