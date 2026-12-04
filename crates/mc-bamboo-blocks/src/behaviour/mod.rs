@@ -311,6 +311,16 @@ pub trait Behaviour: Sync {
     ) -> i32 {
         common::drain_waterlogged(state, world, pos)
     }
+
+    /// 只给测试用：具体行为类型的名字。行为大多是零大小的类型，不同类型的静态值可能落在
+    /// 同一个地址上，光比地址分不出来。
+    ///
+    /// Test only: the concrete behaviour type's name. Most behaviours are
+    /// zero-sized, so statics of different types may share an address.
+    #[cfg(test)]
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
 }
 
 /// `BlockBehaviour` 本身，全部用默认实现。`super.xxx` 走到底时调用它。
@@ -889,16 +899,15 @@ mod tests {
         }
     }
 
-    /// 按方块 ID 的表和按类分派的结果是同一个行为对象。
+    /// 按方块 ID 的表和按类分派的结果是同一个行为对象：类型相同（零大小的类型只能这样分），
+    /// 地址也相同（带字段的行为是不同的静态值）。
     #[test]
     fn the_block_table_matches_class_dispatch() {
         for (block_id, block) in blocks::BLOCKS.iter().enumerate() {
             let state = BlockState(block.default_state);
-            assert!(
-                std::ptr::addr_eq(state.behaviour(), behaviour_of(block.class)),
-                "{}",
-                block.name
-            );
+            let (table, dispatch) = (state.behaviour(), behaviour_of(block.class));
+            assert_eq!(table.type_name(), dispatch.type_name(), "{}", block.name);
+            assert!(std::ptr::addr_eq(table, dispatch), "{}", block.name);
             assert_eq!(state.block_id(), block_id);
         }
     }
