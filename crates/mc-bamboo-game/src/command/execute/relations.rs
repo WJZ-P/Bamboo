@@ -8,12 +8,7 @@ use mc_bamboo_blocks::entity::{
 };
 use mc_bamboo_core::Hand;
 
-use crate::{
-    command::select::{Target, entity_by_uuid},
-    inbound::PlayerId,
-    region::Region,
-    riding,
-};
+use crate::{command::select::Target, inbound::PlayerId, region::Region, riding};
 
 pub(super) fn targets(region: &Region, entity: Target, relation: &str) -> Vec<Target> {
     match (entity, relation) {
@@ -88,7 +83,7 @@ fn world_relation(region: &Region, uid: i32, relation: &str) -> Option<Target> {
             });
         }
         (KindPublic::Mob(mob), "owner") => {
-            return entity_by_uuid(region, uuid::Uuid::from_bytes(mob.owner?));
+            return by_uuid(region, mob.owner?);
         }
         _ => return None,
     };
@@ -134,6 +129,7 @@ fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
         EntityKind::Item(item) => (None, item.thrower),
         EntityKind::Tnt(tnt) => (tnt.owner, tnt.owner_uuid),
         EntityKind::Arrow(entity) => (entity.owner, entity.owner_uuid),
+        EntityKind::DragonFireball(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::LlamaSpit(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::Egg(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::SplashPotion(entity) => (entity.owner, entity.owner_uuid),
@@ -150,7 +146,18 @@ fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
         _ => return None,
     };
     id.and_then(|id| by_id(region, id))
-        .or_else(|| entity_by_uuid(region, uuid::Uuid::from_bytes(uuid?)))
+        .or_else(|| by_uuid(region, uuid?))
+}
+
+fn by_uuid(region: &Region, uuid: [u8; 16]) -> Option<Target> {
+    if let Some(uid) = region.entities.registered_uid(&uuid) {
+        return by_id(region, uid);
+    }
+    region
+        .players
+        .iter()
+        .find(|(_, p)| p.uuid.as_bytes() == &uuid)
+        .map(|(id, _)| Target::Player(*id))
 }
 
 fn by_id(region: &Region, uid: i32) -> Option<Target> {

@@ -2990,8 +2990,8 @@ impl Report {
                 entity.random = JavaRandom::new(77001 + index as i64);
                 entity.y_rot = 0.0;
                 entity.old_position = player_pos;
+                entity.set_uuid((100_u128 + index as u128).to_be_bytes());
                 if let Some(mob) = entity.kind.mob_mut() {
-                    mob.uuid = (100_u128 + index as u128).to_be_bytes();
                     mob.parrot.variant = variant;
                     mob.tame.owner = Some(player_uuid.to_be_bytes());
                     mob.tame.flags |= mc_bamboo_blocks::entity::mob::tame::FLAG_TAME;
@@ -3533,7 +3533,9 @@ impl Report {
                         | mc_bamboo_blocks::entity::mob::MobType::Husk
                         | mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin
                 );
-                let id = world.spawn_entity(Entity::by_mob_type(kind, position));
+                let mut mob = Entity::by_mob_type(kind, position);
+                mob.set_uuid((index as u128 + 1).to_be_bytes());
+                let id = world.spawn_entity(mob);
                 world.with_entity_mut(id, &mut |entity| {
                     entity.random = JavaRandom::new(cow.seed);
                     entity.y_rot = yaw;
@@ -3562,8 +3564,6 @@ impl Report {
                         }
                     }
                     if let Some(mob) = entity.kind.mob_mut() {
-                        // 和官方一侧一样，场景里的牛 UUID 是 (0, 下标 + 1)。
-                        mob.uuid = (index as u128 + 1).to_be_bytes();
                         mob.x_rot = 0.0;
                         mob.y_rot_o = yaw;
                         mob.x_rot_o = 0.0;

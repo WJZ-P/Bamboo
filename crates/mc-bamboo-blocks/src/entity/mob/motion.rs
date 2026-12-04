@@ -1341,7 +1341,7 @@ mod tests {
             None
         }
 
-        fn uid_by_uuid(&self, _: &[u8; 16]) -> Option<crate::entity::EntityUid> {
+        fn registered_uid(&self, _: &[u8; 16]) -> Option<crate::entity::EntityUid> {
             None
         }
 

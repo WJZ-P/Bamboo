@@ -1331,10 +1331,6 @@ impl<'a> Snapshot<'a> {
     }
 }
 
-/// 载具的乘客名单（官方 `Entity.getPassengers()`），不是载具的是空表。
-///
-/// A vehicle's passenger list (vanilla `Entity.getPassengers()`); empty for others.
-
 impl<'a> KindData<'a> {
     fn of(kind: &'a KindPublic) -> Self {
         match kind {

@@ -154,8 +154,8 @@ impl ShulkerCase {
             entity.position = position;
             entity.old_position = position;
             entity.y_rot = 0.0;
+            entity.set_uuid((1_u128 + index as u128).to_be_bytes());
             if let Some(mob) = entity.kind.mob_mut() {
-                mob.uuid = (1_u128 + index as u128).to_be_bytes();
                 mob.x_rot = 0.0;
                 mob.y_rot_o = 0.0;
                 mob.x_rot_o = 0.0;

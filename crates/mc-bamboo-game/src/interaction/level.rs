@@ -586,20 +586,14 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_mob_untracked(&self, uuid: [u8; 16], pos: BlockPos) -> bool {
-        use mc_bamboo_blocks::entity::KindPublic;
         let Some(public) = self
             .entities
-            .iter_public()
-            .find(|public| match &public.kind {
-                KindPublic::Mob(mob) => mob.uuid == uuid,
-                _ => false,
-            })
+            .uid_by_uuid(&uuid)
+            .and_then(|uid| self.entities.public_at(uid))
+            .filter(|public| matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_)))
         else {
             return true;
         };
-        if public.removed {
-            return true;
-        }
         // `blockPosition().distSqr(pos) > MAX_MOB_TRACKING_DISTANCE_SQR`（47²）。
         let mob = public.block_position();
         let dx = i64::from(mob.x - pos.x);
@@ -609,15 +603,14 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_discard_mobs(&mut self, mobs: &[[u8; 16]]) {
-        use mc_bamboo_blocks::entity::KindPublic;
-        let doomed: Vec<mc_bamboo_blocks::entity::EntityUid> = self
-            .entities
-            .iter_public()
-            .filter(|public| match &public.kind {
-                KindPublic::Mob(mob) => mobs.contains(&mob.uuid),
-                _ => false,
+        let doomed: std::collections::BTreeSet<_> = mobs
+            .iter()
+            .filter_map(|uuid| self.entities.uid_by_uuid(uuid))
+            .filter(|&uid| {
+                self.entities.public_at(uid).is_some_and(|public| {
+                    matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
+                })
             })
-            .map(|public| public.uid)
             .collect();
         for uid in doomed {
             let _ = mc_bamboo_blocks::level::LevelEntities::discard_entity(self, uid);

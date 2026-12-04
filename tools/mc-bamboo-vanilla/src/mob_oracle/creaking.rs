@@ -192,10 +192,10 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
         entity.id = case.first_id;
         entity.random = JavaRandom::new(0x5EED_5EED);
         entity.y_rot = 0.0;
+        entity.set_uuid(1_u128.to_be_bytes());
         entity.with_mob(|me, mob| {
             mob.y_head_rot = 0.0;
             mob.y_body_rot = 0.0;
-            mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
             mc_bamboo_blocks::entity::mob::creaking::bind(mob, home);
             // `Brain.Provider.makeBrain` 的两个 20 刻传感器各取一次 `nextInt(20)`；
             // 夹具把实体随机源覆写成场景种子后重放这两次取数、把延迟定成 1、并按

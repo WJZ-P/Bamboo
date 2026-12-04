@@ -269,12 +269,6 @@ fn nautilus_is_aggravated(mob: &Mob) -> bool {
     })
 }
 
-/// `Entity.isMobControlled()`：第一名乘客是生物。复用船侧按 uid 判断的实现
-/// （玩家 uid 小于 `FIRST_ENTITY_ID`，生物 uid 不小于它）。
-///
-/// `Entity.isMobControlled()`: the first passenger is a mob, sharing the boat-side
-/// uid test (player uids are below `FIRST_ENTITY_ID`, mob uids are not).
-
 /// `canHaveALeashAttachedTo(holder)`：距离在断裂距离内且能拴。
 pub fn can_have_a_leash_attached_to(
     mob: &(impl Leashable + ?Sized),

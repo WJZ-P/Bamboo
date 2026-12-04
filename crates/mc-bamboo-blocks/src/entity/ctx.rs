@@ -1180,7 +1180,15 @@ pub trait EntityCtx {
     }
 
     /// 按持久身份解析本岛可见实体。 / Resolve a visible island entity by UUID.
-    fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid>;
+    fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
+        let uid = self.registered_uid(uuid)?;
+        let mut visible = false;
+        self.with_other(uid, &mut |entity| visible = !entity.removed);
+        visible.then_some(uid)
+    }
+
+    /// 当前维度已登记的编号。 / Runtime ID claimed in this dimension.
+    fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid>;
 
     /// 从本岛玩家或实体读取持久身份。 / Read the UUID of a local player or entity.
     fn uuid_of(&self, uid: EntityUid) -> Option<[u8; 16]> {
@@ -3925,12 +3933,8 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         self.world.level().with_entity_public(uid, visit)
     }
 
-    fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
-        self.world
-            .level()
-            .entities_table()
-            .uid_by_uuid(uuid)
-            .filter(|uid| *uid != self.uid())
+    fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
+        self.world.level().entities_table().registered_uid(uuid)
     }
 
     fn entity_uids(&self) -> Vec<EntityUid> {

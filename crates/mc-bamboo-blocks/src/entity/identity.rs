@@ -2,23 +2,25 @@
 
 use std::{
     collections::{HashMap, hash_map::Entry},
-    hash::{BuildHasher, RandomState},
-    sync::{Mutex, MutexGuard},
+    hash::BuildHasher,
 };
+
+use foldhash::fast::RandomState;
+use parking_lot::{Mutex, MutexGuard};
 
 use super::EntityUid;
 
 type Uuid = [u8; 16];
-type Entries = HashMap<Uuid, EntityUid>;
-const SHARDS: usize = 64;
+type Entries = HashMap<Uuid, EntityUid, RandomState>;
+const SHARDS: usize = 256;
 
 #[derive(Debug, Default)]
-#[repr(align(64))]
+#[repr(align(128))]
 struct Shard(Mutex<Entries>);
 
 impl Shard {
     fn lock(&self) -> MutexGuard<'_, Entries> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.lock()
     }
 }
 
@@ -42,7 +44,7 @@ impl Clone for UuidIndex {
 impl Default for UuidIndex {
     fn default() -> Self {
         Self {
-            hash: RandomState::new(),
+            hash: RandomState::default(),
             shards: std::array::from_fn(|_| Shard::default()),
         }
     }

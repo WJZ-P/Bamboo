@@ -16,6 +16,8 @@ default = []
 oracle-samples = []
 
 [dependencies]
+foldhash = "0.2"
+parking_lot = "0.12"
 mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true
 # 调试棒的 `debug_stick_state` 组件是一个 NBT compound。

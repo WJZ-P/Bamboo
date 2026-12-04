@@ -1570,7 +1570,7 @@ pub struct EntityStore {
     ///
     /// Public data for entities that just joined the world, so the sync layer
     /// can create its tracking state at vanilla `ChunkMap.addEntity` timing.
-    spawn_snapshots: BTreeMap<EntityUid, EntityPublic>,
+    spawn_snapshots: Vec<EntityPublic>,
     /// 这一刻被丢弃的生物身上还没发出去的事件（例如死亡动画结束的 `Poof`）。
     /// 实体行已经离表，`take_mob_events` 从这里补上，顺序按 uid。每条记着生物离场时
     /// 所在的区块：行已经不在了，岛拆分时只能靠它知道这条事件该跟哪一边走。
@@ -1786,7 +1786,7 @@ impl EntityStore {
             watched_sections: HashSet::new(),
             taken_snapshots: BTreeMap::new(),
             wake_events: Vec::new(),
-            spawn_snapshots: BTreeMap::new(),
+            spawn_snapshots: Vec::new(),
             departed_mob_events: BTreeMap::new(),
             ejected_player_passengers: BTreeSet::new(),
             wake_tokens: super::mob::throttle::WakeTokens::full(
@@ -1837,7 +1837,9 @@ impl EntityStore {
     }
 
     pub(crate) fn spawn_was_accepted(&self, uid: EntityUid) -> bool {
-        self.spawn_snapshots.contains_key(&uid)
+        self.spawn_snapshots
+            .binary_search_by_key(&uid, |snapshot| snapshot.uid)
+            .is_ok()
     }
 
     /// 零克隆查询实体游戏事件监听者所在区段，给 `sync_entity_listeners` 用。
@@ -2532,7 +2534,24 @@ impl EntityStore {
 
     fn queue_spawn(&mut self, row: EntityRow) {
         let uid = row.public.uid;
-        self.spawn_snapshots.insert(uid, row.public.clone());
+        // 正常生成顺序即编号顺序，同步阶段可直接接走整段快照。
+        // Ordinary spawns arrive in ID order so tracking can take the entire buffer.
+        let snapshot = row.public.clone();
+        if self
+            .spawn_snapshots
+            .last()
+            .is_none_or(|last| last.uid < uid)
+        {
+            self.spawn_snapshots.push(snapshot);
+        } else {
+            match self
+                .spawn_snapshots
+                .binary_search_by_key(&uid, |entry| entry.uid)
+            {
+                Ok(index) => self.spawn_snapshots[index] = snapshot,
+                Err(index) => self.spawn_snapshots.insert(index, snapshot),
+            }
+        }
         if self.ticking {
             self.pending.push(row);
         } else {
@@ -2543,8 +2562,14 @@ impl EntityStore {
     /// 本岛已发布、可见的非玩家实体。待发布或本刻已取出的行仍占用身份。
     /// A published visible non-player entity on this island. Pending and taken rows retain their claims.
     pub fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
-        let uid = self.ids.identities(self.dimension).get(uuid)?;
+        let uid = self.registered_uid(uuid)?;
         self.public_at(uid).filter(|e| !e.removed).map(|e| e.uid)
+    }
+
+    /// 此维度占用身份的编号，包含玩家、待发布和移交中的实体。调用方须检查本岛可见性。
+    /// Dimension claim, including players, pending entities and live transfers. Check local visibility before use.
+    pub fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
+        self.ids.identities(self.dimension).get(uuid)
     }
 
     /// 为加入此维度的实体登记 UUID。
@@ -2967,7 +2992,12 @@ impl EntityStore {
     /// 实体在配对前被玩家身份替换时，取消待发送的首次快照。
     /// Cancel pending pairing when a player replaces an entity before its first tracking update.
     pub fn cancel_spawn_snapshot(&mut self, uid: EntityUid) {
-        self.spawn_snapshots.remove(&uid);
+        if let Ok(index) = self
+            .spawn_snapshots
+            .binary_search_by_key(&uid, |entry| entry.uid)
+        {
+            self.spawn_snapshots.remove(index);
+        }
     }
 
     /// 取走这一刻刚进世界的实体快照（uid 升序），同步层用它建跟踪状态。
@@ -2975,8 +3005,6 @@ impl EntityStore {
     /// Take this tick's spawn snapshots in uid order for the sync layer.
     pub fn take_spawn_snapshots(&mut self) -> Vec<EntityPublic> {
         std::mem::take(&mut self.spawn_snapshots)
-            .into_values()
-            .collect()
     }
 
     /// 取走这一刻攒下的实体位置事件，按生成顺序。
@@ -3463,26 +3491,14 @@ impl EntityStore {
         // Spawn snapshots not yet handed to the sync layer follow their entity,
         // whose island builds the tracking state from them; snapshots of
         // entities no longer in the table split by their own position.
-        // 只扫键、挑出要走的再逐个取出，不重建整张表（这张表只有这一刻新生成的实体，
-        // 和岛的大小无关）。
-        // Scan keys only and take out the moving ones instead of rebuilding the
-        // table (it holds only this tick's new entities, independent of size).
-        let going: Vec<EntityUid> = self
-            .spawn_snapshots
-            .iter()
-            .filter(|(uid, public)| {
-                if self.index.contains_key(uid) {
-                    moved.binary_search(uid).is_ok()
+        out.spawn_snapshots
+            .extend(self.spawn_snapshots.extract_if(.., |public| {
+                if self.index.contains_key(&public.uid) {
+                    moved.binary_search(&public.uid).is_ok()
                 } else {
                     chunks.contains(&public.chunk_position())
                 }
-            })
-            .map(|(&uid, _)| uid)
-            .collect();
-        for uid in going {
-            let public = self.spawn_snapshots.remove(&uid).expect("刚看过");
-            out.spawn_snapshots.insert(uid, public);
-        }
+            }));
         // 被丢弃生物留下的事件按生物离场时所在的区块分：它的行已经离表，`moved` 里
         // 不会有它的 uid（原来按 uid 分，结果是永远留在原岛）。看着它的玩家和那个区块在
         // 同一边（视野不跨岛），同步层在那一边把事件发给他们。
@@ -3596,10 +3612,7 @@ impl EntityStore {
             let previous = self.departed_mob_events.insert(uid, entry);
             debug_assert!(previous.is_none(), "离场生物事件的实体 ID 重复");
         }
-        for (uid, public) in std::mem::take(&mut other.spawn_snapshots) {
-            let previous = self.spawn_snapshots.insert(uid, public);
-            debug_assert!(previous.is_none(), "生成快照的实体 ID 重复");
-        }
+        self.append_spawn_snapshots(&mut other.spawn_snapshots);
         self.ejected_player_passengers
             .extend(std::mem::take(&mut other.ejected_player_passengers));
     }
@@ -3611,7 +3624,7 @@ impl EntityStore {
     pub fn spawn_snapshot_positions(&self) -> impl Iterator<Item = (EntityUid, ChunkPos)> + '_ {
         self.spawn_snapshots
             .iter()
-            .map(|(&uid, public)| (uid, public.chunk_position()))
+            .map(|public| (public.uid, public.chunk_position()))
     }
 
     /// 离场生物留下、还没交给同步层的事件：实体 ID 和生物离场时所在的区块，uid 升序。
@@ -3658,8 +3671,30 @@ impl EntityStore {
     /// simulating a split that leaves this class behind.
     #[doc(hidden)]
     pub fn reclaim_spawn_snapshots(&mut self, other: &mut Self) {
-        self.spawn_snapshots
-            .append(&mut std::mem::take(&mut other.spawn_snapshots));
+        self.append_spawn_snapshots(&mut other.spawn_snapshots);
+    }
+
+    fn append_spawn_snapshots(&mut self, other: &mut Vec<EntityPublic>) {
+        if other.is_empty() {
+            return;
+        }
+        if self.spawn_snapshots.is_empty() {
+            std::mem::swap(&mut self.spawn_snapshots, other);
+            return;
+        }
+        let ordered = self.spawn_snapshots.last().unwrap().uid < other[0].uid;
+        self.spawn_snapshots.append(other);
+        if !ordered {
+            self.spawn_snapshots.sort_by_key(|entry| entry.uid);
+            self.spawn_snapshots.dedup_by(|later, earlier| {
+                if later.uid == earlier.uid {
+                    std::mem::swap(later, earlier);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
     }
 
     /// 恢复玩家的载具树，返回此次成功加入的成员。

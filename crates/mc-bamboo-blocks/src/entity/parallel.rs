@@ -984,11 +984,8 @@ impl EntityCtx for ParallelCtx<'_> {
         }
     }
 
-    fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
-        self.shared
-            .entities
-            .uid_by_uuid(uuid)
-            .filter(|uid| *uid != self.uid())
+    fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
+        self.shared.entities.registered_uid(uuid)
     }
 
     fn entity_uids(&self) -> Vec<EntityUid> {
