@@ -155,6 +155,29 @@ pub fn encode_frames(frames: &[u8], threshold: i32) -> Result<Vec<u8>, Compressi
         };
         let payload = &rest[bounds.header_len..bounds.header_len + bounds.payload_len];
 
+        // 不够阈值的包最常见（移动、转头、定位栏……）：负载前加一个 0，帧长就是负载长加一，
+        // 直接写帧头，不用先占位再把整段挪回来。写出的字节和下面的通用路径相同。
+        // Packets below the threshold are the common case (movement, head turns,
+        // the locator bar...): the payload gets a leading 0, so the frame length
+        // is the payload length plus one and the header is written up front
+        // instead of reserving room and moving the body back. Same bytes as the
+        // general path below.
+        if (payload.len() as i32) < threshold && payload.len() <= MAX_UNCOMPRESSED_LEN {
+            let body_len = payload.len() + 1;
+            if body_len > MAX_FRAME_LEN {
+                return Err(FrameError::TooLong {
+                    len: body_len,
+                    max: MAX_FRAME_LEN,
+                }
+                .into());
+            }
+            write_varint(&mut out, body_len as i32);
+            out.push(0);
+            out.extend_from_slice(payload);
+            rest = &rest[bounds.header_len + bounds.payload_len..];
+            continue;
+        }
+
         let header_start = out.len();
         out.extend_from_slice(&[0; MAX_VARINT_LEN]);
         let body_start = out.len();
@@ -509,5 +532,122 @@ mod tests {
             encode_frames(&batch, 256),
             Err(CompressionError::IncompleteFrame)
         ));
+    }
+
+    /// 加快速路径之前的 [`encode_frames`]，原样留给测试对照。
+    ///
+    /// [`encode_frames`] before the fast path, kept verbatim for comparison.
+    fn encode_frames_reference(frames: &[u8], threshold: i32) -> Result<Vec<u8>, CompressionError> {
+        let mut out = Vec::with_capacity(frames.len());
+        let mut rest = frames;
+        while !rest.is_empty() {
+            let Some(bounds) = find_packet_frame(rest)? else {
+                return Err(CompressionError::IncompleteFrame);
+            };
+            let payload = &rest[bounds.header_len..bounds.header_len + bounds.payload_len];
+            let header_start = out.len();
+            out.extend_from_slice(&[0; MAX_VARINT_LEN]);
+            let body_start = out.len();
+            encode(&mut out, payload, threshold)?;
+            let body_len = out.len() - body_start;
+            if body_len > MAX_FRAME_LEN {
+                return Err(FrameError::TooLong {
+                    len: body_len,
+                    max: MAX_FRAME_LEN,
+                }
+                .into());
+            }
+            let (header, header_len) = encode_varint(body_len as i32);
+            out[header_start..header_start + header_len].copy_from_slice(&header[..header_len]);
+            out.copy_within(body_start.., header_start + header_len);
+            out.truncate(header_start + header_len + body_len);
+            rest = &rest[bounds.header_len + bounds.payload_len..];
+        }
+        Ok(out)
+    }
+
+    /// 一批随机长度的帧（1 字节到阈值两边、跨帧头一字节和两字节的分界 127 / 128），几种阈值下
+    /// 和原来的写法逐字节相同。
+    ///
+    /// Batches of random frame lengths (around the threshold and across the
+    /// one/two byte header boundary at 127/128) match the old code byte for
+    /// byte under several thresholds.
+    #[test]
+    fn fast_path_matches_the_general_path() {
+        let mut seed = 7_u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for threshold in [0, 1, 2, 64, 127, 128, 129, 256, 1024] {
+            for _ in 0..40 {
+                let mut batch = Vec::new();
+                for _ in 0..next(60) + 1 {
+                    let len = match next(4) {
+                        0 => next(8) as usize + 1,
+                        1 => (threshold.max(1) as usize + next(5) as usize)
+                            .saturating_sub(2)
+                            .max(1),
+                        2 => 125 + next(6) as usize,
+                        _ => next(600) as usize + 1,
+                    };
+                    let payload: Vec<u8> = (0..len).map(|i| (i * 31 + len) as u8).collect();
+                    batch.extend(frame(&payload));
+                }
+                assert_eq!(
+                    encode_frames(&batch, threshold).unwrap(),
+                    encode_frames_reference(&batch, threshold).unwrap(),
+                    "threshold {threshold}"
+                );
+            }
+        }
+    }
+
+    /// 交替计时：一批 150 个 20–60 字节的小包（聚集时每人每刻收到的那种），阈值 256，
+    /// 原来的写法和现在的各编 `BENCH_CALLS` 次（缺省 20000）。
+    ///
+    /// Alternating timing: a batch of 150 small packets of 20-60 bytes, the
+    /// kind each player gets per tick in a crowd, at threshold 256.
+    #[test]
+    #[ignore = "基准，用 release 手动跑"]
+    fn small_frames_bench() {
+        let calls: usize = std::env::var("BENCH_CALLS")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(20_000);
+        let mut batch = Vec::new();
+        for i in 0..150_usize {
+            let payload: Vec<u8> = (0..20 + i % 41).map(|j| (i + j) as u8).collect();
+            batch.extend(frame(&payload));
+        }
+        assert_eq!(
+            encode_frames(&batch, 256).unwrap(),
+            encode_frames_reference(&batch, 256).unwrap()
+        );
+        for round in 0..4 {
+            let (mut old, mut new) = (0_u128, 0_u128);
+            for call in 0..calls {
+                let time = |f: fn(&[u8], i32) -> Result<Vec<u8>, CompressionError>| {
+                    let start = std::time::Instant::now();
+                    std::hint::black_box(f(std::hint::black_box(&batch), 256).unwrap());
+                    start.elapsed().as_nanos()
+                };
+                if call % 2 == 0 {
+                    old += time(encode_frames_reference);
+                    new += time(encode_frames);
+                } else {
+                    new += time(encode_frames);
+                    old += time(encode_frames_reference);
+                }
+            }
+            println!(
+                "SMALL-FRAMES-BENCH round={round} bytes={} old={:.3}us new={:.3}us",
+                batch.len(),
+                old as f64 / calls as f64 / 1000.0,
+                new as f64 / calls as f64 / 1000.0,
+            );
+        }
     }
 }
