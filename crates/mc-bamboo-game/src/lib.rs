@@ -224,6 +224,7 @@ pub mod worldgen_light;
 mod worldgen_mobs;
 #[doc(hidden)]
 pub mod worldgen_profile;
+mod worldgen_side_cache;
 mod worldgen_spawn;
 pub mod worldgen_structures;
 

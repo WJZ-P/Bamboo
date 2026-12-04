@@ -79,6 +79,15 @@ pub struct Generator<'a> {
     worldgen: &'a Worldgen,
     settings: &'a Settings,
     biomes: BiomeSource<'a>,
+    /// 算过的区块群系格（只给多噪声群系源用），见 [`crate::biome_cache`]。
+    /// Computed chunk biome cells (multi-noise sources only), see [`crate::biome_cache`].
+    biome_cache: crate::biome_cache::BiomeCache,
+    /// 多噪声参数表每个条目的群系注册表 ID，第一次用到时建；名字不在注册表里的记成
+    /// `None`，查到它时再报错。
+    ///
+    /// The biome registry id of every multi-noise parameter entry, built on first
+    /// use; names missing from the registry are `None` and only fail when hit.
+    biome_leaf_ids: std::sync::OnceLock<Vec<Option<u32>>>,
     /// 区块（`ProtoChunk`）的最低方块和高度，来自 `DimensionType`。主世界和噪声设置
     /// 一样；下界、末地的噪声只有 128 格，区块却有 256 格。
     ///
@@ -286,6 +295,8 @@ impl<'a> Generator<'a> {
             worldgen,
             settings,
             biomes,
+            biome_cache: crate::biome_cache::BiomeCache::default(),
+            biome_leaf_ids: std::sync::OnceLock::new(),
             level_min_y,
             level_height,
             feature_dimension,
@@ -392,23 +403,49 @@ impl<'a> Generator<'a> {
     /// `ChunkStatus.BIOMES`：`ChunkGenerator.doCreateBiomes` 加 `fillBiomesFromNoise`。
     ///
     /// 返回每个 section 的 64 个 quart 格（下标 `y*16 + z*4 + x`）的群系注册表 ID。
+    /// 多噪声群系源算过的区块留在 [`crate::biome_cache`] 里：结果和查完之后 R 树的
+    /// 「上一次命中」都和每次从头算相同。
+    ///
+    /// Returns the biome registry ids of each section's 64 quart cells. Chunks a
+    /// multi-noise source has computed stay in [`crate::biome_cache`]: both the
+    /// result and the R-tree's last hit afterwards equal a from-scratch run.
     pub fn biomes(&self, chunk_x: i32, chunk_z: i32) -> Result<Vec<Vec<u32>>, String> {
         crate::perf::mark(crate::perf::Phase::Biomes);
         // 群系格填满整个区块（`DimensionType` 的高度），不是噪声设置那一截。
         // Biome cells cover the whole chunk (`DimensionType` height), not just the noise.
+        let sections = (self.level_height / 16) as usize;
+        let quart_y = java_floor_div(self.level_min_y, 4);
+        let result = match self.biomes {
+            BiomeSource::MultiNoise(source) => {
+                self.biome_cache
+                    .get_or_compute(source.parameters(), chunk_x, chunk_z, || {
+                        self.multi_noise_biomes(source, chunk_x, chunk_z)
+                    })
+            }
+            BiomeSource::TheEnd(end) => self.end_biomes(end, chunk_x, chunk_z, quart_y, sections),
+        };
+        crate::perf::pause();
+        result
+    }
+
+    /// 多噪声群系源的 `ChunkStatus.BIOMES`，每次都从头算：成批采六条气候函数，再逐格查
+    /// 参数表。连同第一格的目标点和它命中的叶子一起交回，供缓存按它们存。
+    ///
+    /// `ChunkStatus.BIOMES` for a multi-noise source, always from scratch: sample
+    /// the six climate functions in one batch, then look every cell up in the
+    /// parameter list. Also returns the first cell's target and the leaf it hit,
+    /// which key the cache.
+    fn multi_noise_biomes(
+        &self,
+        source: &crate::biome::MultiNoiseBiomeSource,
+        chunk_x: i32,
+        chunk_z: i32,
+    ) -> Result<crate::biome_cache::Computed, String> {
         let min_y = self.level_min_y;
         let height = self.level_height;
         let sections = (height / 16) as usize;
         let quart_y = java_floor_div(min_y, 4);
         let quart_height = height / 4;
-        let source = match self.biomes {
-            BiomeSource::MultiNoise(source) => source,
-            BiomeSource::TheEnd(end) => {
-                let result = self.end_biomes(end, chunk_x, chunk_z, quart_y, sections);
-                crate::perf::pause();
-                return result;
-            }
-        };
         // 官方 `createResolverForChunk` 用 (4, height/4, 4)、步长都是 4 的一块体积。
         let volume = Volume::new(
             (4, quart_height, 4),
@@ -434,6 +471,17 @@ impl<'a> Generator<'a> {
             columns.push(buffer);
         }
 
+        let parameters = source.parameters();
+        // 逐格按名字查注册表要做上万次字符串哈希；条目是固定的，先按条目下标排好。
+        // Looking every cell's name up costs tens of thousands of string hashes;
+        // the entries are fixed, so index the ids by entry once.
+        let ids = self.biome_leaf_ids.get_or_init(|| {
+            parameters
+                .entries()
+                .map(|(_, name)| biome_id(name).ok())
+                .collect()
+        });
+        let mut first = None;
         let mut result = Vec::with_capacity(sections);
         for section_y in 0..sections {
             // section 从下到上；x 外、y 中、z 内，和 `LevelChunkSection.fillBiomesFromNoise` 一样。
@@ -451,7 +499,12 @@ impl<'a> Generator<'a> {
                             columns[4][index],
                             columns[5][index],
                         ]);
-                        cells.push(biome_id(source.biome(target))?);
+                        let leaf = parameters.find_leaf(target);
+                        first.get_or_insert((target, leaf));
+                        cells.push(match ids[leaf] {
+                            Some(id) => id,
+                            None => biome_id(parameters.value_of(leaf))?,
+                        });
                     }
                 }
             }
@@ -460,8 +513,13 @@ impl<'a> Generator<'a> {
         for column in columns {
             context.release(column);
         }
-        crate::perf::pause();
-        Ok(result)
+        let (first_target, first_leaf) =
+            first.ok_or_else(|| "the chunk has no biome cells".to_owned())?;
+        Ok(crate::biome_cache::Computed {
+            first_target,
+            first_leaf,
+            sections: result,
+        })
     }
 
     /// 末地的 `ChunkStatus.BIOMES`：`TheEndBiomeSource` 没覆写 `createResolverForChunk`，
@@ -1488,6 +1546,51 @@ mod tests {
         for section in sections {
             assert_eq!(section.len(), 64);
             assert!(section.iter().all(|id| (*id as usize) < 67));
+        }
+    }
+
+    /// 真实的主世界数据上，按 `biome_region` 的顺序连着查几个相邻中心的 3×3：带缓存的
+    /// `biomes` 每一步交回的群系格和留下的「上一次命中」都和从头算相同。相邻中心的 3×3
+    /// 互相重叠，后面的中心大多走缓存。
+    ///
+    /// On the real overworld data, walk the 3×3 of several adjacent centres in
+    /// `biome_region` order: at every step the cached `biomes` returns the same
+    /// cells and leaves the same last hit as a from-scratch run. Adjacent 3×3s
+    /// overlap, so later centres are mostly served from the cache.
+    #[test]
+    fn cached_biomes_match_a_fresh_computation_along_region_chains() {
+        let worldgen = Worldgen::load().expect("能读数据");
+        let generator = Generator::new(&worldgen, 20_261_116).expect("能建生成器");
+        let source = generator
+            .biomes
+            .multi_noise()
+            .expect("主世界是多噪声群系源");
+        let parameters = source.parameters();
+        for (center_x, center_z) in [(5, -3), (6, -3), (5, -2), (6, -2), (40, 17)] {
+            let mut order = vec![(0, 0)];
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    if (dx, dz) != (0, 0) {
+                        order.push((dx, dz));
+                    }
+                }
+            }
+            // 每个中心开头照 `with_generator` 清一次。
+            // Each centre starts from a cleared state, like `with_generator`.
+            let mut entering = None;
+            for (dx, dz) in order {
+                let (x, z) = (center_x + dx, center_z + dz);
+                parameters.set_last_leaf(entering);
+                let expected = generator
+                    .multi_noise_biomes(source, x, z)
+                    .expect("能从头算群系");
+                let expected_last = parameters.last_leaf();
+                parameters.set_last_leaf(entering);
+                let cached = generator.biomes(x, z).expect("能生成群系");
+                assert!(cached == expected.sections, "区块 {x},{z} 的群系格不同");
+                assert_eq!(parameters.last_leaf(), expected_last, "区块 {x},{z}");
+                entering = expected_last;
+            }
         }
     }
 

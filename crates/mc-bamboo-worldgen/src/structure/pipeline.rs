@@ -801,6 +801,7 @@ pub fn create_structures(
     chunk: (i32, i32),
     existing: &WorldStructureStarts,
 ) -> Result<WorldStructureStarts, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.create");
     let mut out = existing.clone();
     let context = StartContext {
         generator,
@@ -838,6 +839,7 @@ pub fn create_structures(
         let attempts =
             crate::structure::selection_sequence(&set.structures, state.seed, chunk.0, chunk.1);
         for structure_id in attempts {
+            let _scope = mc_bamboo_core::scope_profile::scope_with_prefix("start:", &structure_id);
             if let Some(generated) = context.generate_start(&mut resolver, &structure_id, chunk)? {
                 let def = state
                     .structures

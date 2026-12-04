@@ -215,6 +215,33 @@ pub struct ChunkColumn {
     has_skylight: bool,
 }
 
+/// 按这一柱的方块段和给定的两层光照数据建两根光照柱（段数调用方校验过）。
+///
+/// Build the two light columns from this chunk's block sections and the given
+/// light layers (the caller has validated the section counts).
+fn light_columns(
+    chunk: &Chunk,
+    light: [Vec<Option<DataLayer>>; 2],
+    light_on: bool,
+) -> [LightColumn; 2] {
+    // 光照柱的数组按共用的段号框排（见 `LightColumn`），这个世界的光照段从
+    // `first_light` 开始，方块段再往上一格。
+    let first_light =
+        frame_slot(chunk.height().min_light_section()).expect("世界高度在光照柱的段号框里");
+    let mut has_blocks = [false; MAX_LIGHT_SECTION_COUNT];
+    for (index, section) in chunk.sections().iter().enumerate() {
+        has_blocks[first_light + 1 + index] = !section.is_empty();
+    }
+    light.map(|layers| {
+        let mut array: [Option<DataLayer>; MAX_LIGHT_SECTION_COUNT] =
+            [const { None }; MAX_LIGHT_SECTION_COUNT];
+        for (slot, layer) in array[first_light..].iter_mut().zip(layers) {
+            *slot = layer;
+        }
+        LightColumn::from_layers(array, &has_blocks, light_on)
+    })
+}
+
 impl ChunkColumn {
     /// 从磁盘数据构造一个能被 [`ChunkStore::insert_column`](super::store::ChunkStore::insert_column)
     /// 接受的区块束。
@@ -273,23 +300,7 @@ impl ChunkColumn {
             chunk.put_preserved_block_entity(x, y, z, kind, tag)?;
         }
         chunk.set_archive(parts.archive);
-        // 光照柱的数组按共用的段号框排（见 `LightColumn`），这个世界的光照段从
-        // `first_light` 开始，方块段再往上一格。
-        let first_light =
-            frame_slot(height.min_light_section()).expect("世界高度在光照柱的段号框里");
-        let mut has_blocks = [false; MAX_LIGHT_SECTION_COUNT];
-        for (index, section) in chunk.sections().iter().enumerate() {
-            has_blocks[first_light + 1 + index] = !section.is_empty();
-        }
-        let columns = parts.light.map(|layers| {
-            let mut array: [Option<DataLayer>; MAX_LIGHT_SECTION_COUNT] =
-                [const { None }; MAX_LIGHT_SECTION_COUNT];
-            for (slot, layer) in array[first_light..].iter_mut().zip(layers) {
-                *slot = layer;
-            }
-            LightColumn::from_layers(array, &has_blocks, parts.light_on)
-        });
-        let [sky, block] = columns;
+        let [sky, block] = light_columns(&chunk, parts.light, parts.light_on);
         Ok(Self {
             chunk,
             sky,
@@ -298,6 +309,48 @@ impl ChunkColumn {
             untouched: false,
             has_skylight: parts.has_skylight,
         })
+    }
+
+    /// 把这一柱的两层光照整个换成 `light`（天空光、方块光，各
+    /// [`LevelHeight::light_section_count`] 段），方块不动。
+    ///
+    /// 结果和「[`ChunkColumnParts::read_from`] 拆开、换掉光照、[`from_parts`](Self::from_parts)
+    /// 重新组装」相同，但不重建方块段（重建要重扫每一格、重算段哈希和高度图）。生成期
+    /// 完工组装装光照时用。段数不对、或没有天空光的维度里给了天空光时原样返回错误，
+    /// 这一柱不变。
+    ///
+    /// Replace both light layers of this column with `light` (sky, block; each
+    /// `light_section_count` sections) without touching the blocks. The result
+    /// equals "take the column apart with [`ChunkColumnParts::read_from`], swap
+    /// the light, reassemble with [`from_parts`](Self::from_parts)", minus the
+    /// rebuild of the block sections (which rescans every cell and recomputes
+    /// section hashes and heightmaps). Used when final assembly installs
+    /// generation light. A wrong section count, or sky light in a dimension
+    /// without it, returns the error and leaves the column unchanged.
+    pub fn set_light_layers(
+        &mut self,
+        light: [Vec<Option<DataLayer>>; 2],
+        light_on: bool,
+    ) -> Result<(), ColumnPartsError> {
+        let height = self.chunk.height();
+        for layer in &light {
+            if layer.len() != height.light_section_count() {
+                return Err(ColumnPartsError::WrongLightSectionCount {
+                    expected: height.light_section_count(),
+                    actual: layer.len(),
+                });
+            }
+        }
+        if !self.has_skylight && light[0].iter().any(Option::is_some) {
+            return Err(ColumnPartsError::UnexpectedSkyLight);
+        }
+        let [sky, block] = light_columns(&self.chunk, light, light_on);
+        self.sky = sky;
+        self.block = block;
+        // 和 `from_parts` 一样：换过光照的盒子不再算生成器原样。
+        // As in `from_parts`: a box with replaced light is no longer pristine.
+        self.untouched = false;
+        Ok(())
     }
 
     pub(super) fn new(
@@ -1300,6 +1353,94 @@ mod tests {
         let mut wrong = good.clone();
         wrong.signs.push((99, -60, 0, SignContent::BLANK));
         assert!(ChunkColumn::from_parts(wrong).is_err());
+    }
+
+    /// 直接换光照层和「拆开、换光照、重新组装」得到同一个盒子：方块段、计数、哈希、
+    /// 高度图、告示牌、光照柱的状态和「生成器原样」标记每一项都一样。
+    ///
+    /// Swapping the light layers in place gives the same box as taking the
+    /// column apart, swapping the light and reassembling: sections, counts,
+    /// hashes, heightmaps, signs, light-column states and the pristine flag.
+    #[test]
+    fn set_light_layers_matches_a_rebuild() {
+        let mut store = edited(true);
+        // 先过一遍磁盘形式，调色板和生成器刚组装出来的盒子一样是磁盘形式。
+        // Round-trip through the disk form first so palettes are in disk form,
+        // like a box the generator has just assembled.
+        let source =
+            ChunkColumn::from_parts(ChunkColumnParts::read_from(&take(&mut store, CENTER)))
+                .unwrap();
+        let mut data = DataLayer::EMPTY;
+        data.set(3, 4, 5, 11);
+        for light_on in [true, false] {
+            let mut sky = vec![None; LIGHT_SECTION_COUNT];
+            let mut block = vec![None; LIGHT_SECTION_COUNT];
+            sky[0] = Some(DataLayer::Filled(15));
+            sky[2] = Some(data.clone());
+            sky[LIGHT_SECTION_COUNT - 1] = Some(DataLayer::Filled(15));
+            block[1] = Some(data.clone());
+            block[7] = Some(DataLayer::EMPTY);
+
+            let mut parts = ChunkColumnParts::read_from(&source);
+            parts.light = [sky.clone(), block.clone()];
+            parts.light_on = light_on;
+            let rebuilt = ChunkColumn::from_parts(parts).unwrap();
+
+            let mut swapped = source.clone();
+            swapped.set_light_layers([sky, block], light_on).unwrap();
+
+            assert!(
+                format!("{swapped:?}") == format!("{rebuilt:?}"),
+                "换光照层和重新组装的盒子不同（light_on={light_on}）"
+            );
+            assert_eq!(swapped.light_on(), light_on);
+            assert_eq!(
+                swapped.section(
+                    LightLayer::Sky,
+                    SectionPos::new(0, MIN_LIGHT_SECTION + 2, 0)
+                ),
+                Some(&data)
+            );
+        }
+    }
+
+    /// 段数不对、没有天空光的维度里给天空光都报错，盒子原样不变。
+    ///
+    /// A wrong section count, or sky light where the dimension has none, is an
+    /// error and leaves the box unchanged.
+    #[test]
+    fn set_light_layers_rejects_bad_layers_and_keeps_the_column() {
+        let mut store = edited(true);
+        let mut column = take(&mut store, CENTER);
+        let before = format!("{column:?}");
+        assert!(matches!(
+            column.set_light_layers(
+                [
+                    vec![None; LIGHT_SECTION_COUNT - 1],
+                    vec![None; LIGHT_SECTION_COUNT]
+                ],
+                true
+            ),
+            Err(ColumnPartsError::WrongLightSectionCount { .. })
+        ));
+        assert!(format!("{column:?}") == before);
+
+        let mut parts = ChunkColumnParts::read_from(&column);
+        parts.has_skylight = false;
+        parts.light[0] = vec![None; LIGHT_SECTION_COUNT];
+        let mut dark = ChunkColumn::from_parts(parts).unwrap();
+        let before = format!("{dark:?}");
+        assert!(matches!(
+            dark.set_light_layers(
+                [
+                    vec![Some(DataLayer::Filled(15)); LIGHT_SECTION_COUNT],
+                    vec![None; LIGHT_SECTION_COUNT]
+                ],
+                true
+            ),
+            Err(ColumnPartsError::UnexpectedSkyLight)
+        ));
+        assert!(format!("{dark:?}") == before);
     }
 
     /// 模糊：随机的调色板和 long 数组不能让构造过程 panic。

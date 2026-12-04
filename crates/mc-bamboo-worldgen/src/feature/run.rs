@@ -57,6 +57,7 @@ pub struct FeatureContext<'a> {
 
 /// `ChunkGenerator.applyBiomeDecoration`，纯函数。
 pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<FeatureResult, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("features.loop");
     let mut unsupported = false;
 
     // 字节码 132-177：ChunkPos.rangeClosed(center,1) 九个区块，把每个 section 的
@@ -88,7 +89,10 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
         },
         |flat| flat.generation(input),
     );
-    let mut world = FeatureWorld::new(input, generation.sea_level, ctx.seed)?;
+    let mut world = {
+        let _scope = mc_bamboo_core::scope_profile::scope("features.world_new");
+        FeatureWorld::new(input, generation.sea_level, ctx.seed)?
+    };
     world.set_has_skylight(ctx.dimension.dimension_type().has_skylight);
     world.set_generation(generation);
     let origin = (input.center_x * 16, input.min_y, input.center_z * 16);
@@ -150,6 +154,7 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
                 region_random: ctx.region_random,
                 feature_chunks: input,
             };
+            let _scope = mc_bamboo_core::scope_profile::scope("features.structures");
             placement.place(&mut world, input, step, Some(&feature_ctx))?;
         }
         let flat_features;
@@ -277,6 +282,7 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
         }
     }
 
+    let _scope = mc_bamboo_core::scope_profile::scope("features.finish");
     Ok(world.finish(unsupported))
 }
 

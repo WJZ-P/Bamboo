@@ -8,3 +8,11 @@ repository.workspace = true
 description = "Basic types shared across the Bamboo Minecraft server."
 keywords = ["minecraft"]
 categories = ["games"]
+
+[features]
+default = []
+# 只给生成流水线基准用的按作用域计时 / 计分配钩子。默认构建里全是空操作（见
+# `src/scope_profile.rs`）。
+# Per-scope time and allocation hooks only for the generation pipeline benchmark;
+# no-ops in default builds (see `src/scope_profile.rs`).
+scope-profile = []

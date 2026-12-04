@@ -1152,6 +1152,7 @@ fn cached_terrain(
     z: i32,
     beardifier: Option<&mc_bamboo_worldgen::beardifier::Beardifier>,
 ) -> Result<Arc<GeneratedChunk>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("terrain.cache");
     crate::worldgen_cache::touch();
     let key = terrain_cache_key(config, x, z, beardifier.is_some());
     let shards = terrain_shards();
@@ -1160,6 +1161,7 @@ fn cached_terrain(
     // 其他线程在同一个 OnceLock 上等它，不再各算一遍。
     // Hold the lock only for lookup / placeholder insertion; generation runs
     // outside the lock. Only one thread computes a key; the rest wait on it.
+    let mut waiting = false;
     let (slot, mut thawed) = {
         let Ok(mut shard) = shards[index].lock() else {
             // 锁被毒化时不影响正确性：绕开缓存直接算一次。
@@ -1178,6 +1180,7 @@ fn cached_terrain(
             let existing = Arc::clone(existing);
             shard.hits += 1;
             LOOKUP_HITS.fetch_add(1, Ordering::Relaxed);
+            waiting = true;
             (existing, None)
         } else {
             let slot = Arc::new(OnceLock::new());
@@ -1257,6 +1260,7 @@ fn cached_terrain(
         armed: true,
     };
     COMPUTED_FLAG.with(|flag| flag.set(false));
+    let wait_scope = waiting.then(|| mc_bamboo_core::scope_profile::scope("terrain.wait_inflight"));
     let result = slot.get_or_init(|| {
         COMPUTED_FLAG.with(|flag| flag.set(true));
         // 冷层拿出来的那份：解码就是原来的地形，不用重新生成。别的线程抢先跑了
@@ -1265,6 +1269,7 @@ fn cached_terrain(
         // regeneration needed. If another thread ran this closure first it has
         // no compacted copy and simply generates the same result.
         if let Some(compact) = thawed.take() {
+            let _scope = mc_bamboo_core::scope_profile::scope("terrain.thaw");
             return Ok(Arc::new(compact.decode()));
         }
         #[cfg(test)]
@@ -1279,8 +1284,10 @@ fn cached_terrain(
         if test_switches_apply(config.seed) && TEST_COMPUTE_ERROR.swap(false, Ordering::Relaxed) {
             return Err("test-only terrain generation error".to_owned());
         }
+        let _scope = mc_bamboo_core::scope_profile::scope("terrain.compute_other");
         generate_chunk_with_beardifier(config, x, z, beardifier).map(Arc::new)
     });
+    drop(wait_scope);
     cleanup.armed = false;
     let chunk = match result {
         Ok(chunk) => Arc::clone(chunk),
@@ -1396,7 +1403,10 @@ pub fn generate_chunk_with_beardifier(
         return Ok(flat_chunk(config));
     }
     with_generator(config, |generator| {
-        let region = generator.biome_region(x, z)?;
+        let region = {
+            let _scope = mc_bamboo_core::scope_profile::scope("terrain.biome_region");
+            generator.biome_region(x, z)?
+        };
         let terrain = generator.terrain_with_region_and_post_processing(
             x,
             z,
@@ -1405,6 +1415,7 @@ pub fn generate_chunk_with_beardifier(
             &region,
         )?;
         let biomes = region.center().sections().to_vec();
+        let _scope = mc_bamboo_core::scope_profile::scope("terrain.heightmaps");
         let heightmaps = compute_heightmaps(&terrain.blocks, generator.level_min_y());
         Ok(GeneratedChunk {
             dimension: config.dimension,
@@ -1458,6 +1469,7 @@ pub fn generate_biomes(config: &WorldGenConfig, x: i32, z: i32) -> Result<Genera
 /// settled by the runtime light engine after delivery (design 5.6, see README
 /// known limitations).
 pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("column.build");
     let height = chunk.level_height();
     let section_count = height.section_count();
     if chunk.blocks.len() != height.height() as usize || chunk.biomes.len() != section_count {
