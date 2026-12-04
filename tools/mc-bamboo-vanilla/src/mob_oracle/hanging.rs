@@ -227,7 +227,13 @@ impl Report {
                         Vec3::new(0.75, 64.125, 1.875),
                         Some(&tag),
                     ) {
-                        Ok(tree) => main_uid = Some(tree.add_to_world(&mut world)),
+                        Ok(tree) => match tree.add_to_world(&mut world) {
+                            Ok(uid) => main_uid = Some(uid),
+                            Err(err) => {
+                                self.mismatch(format!("{} summon failed: {err:?}", case.name));
+                                return;
+                            }
+                        },
                         Err(err) => {
                             self.mismatch(format!("{} summon failed: {err:?}", case.name));
                             return;
