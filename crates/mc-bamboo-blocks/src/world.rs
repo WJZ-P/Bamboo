@@ -4482,8 +4482,12 @@ impl<'a> World<'a> {
         self.level.prepare_entity(entity)
     }
 
-    /// 生成时读取实体数据，在它首次加入世界前恢复仇恨目标。
-    /// Restore anger while loading entity data, before its first insertion.
+    /// 生成时读取实体数据，在它首次加入世界前恢复仇恨目标。只查这个世界能看到的岛，
+    /// 不像读盘交付那样跨岛、跨维度（见 README 已知限制）。
+    ///
+    /// Restore anger while loading entity data, before its first insertion. Only the
+    /// islands this world can see are searched, unlike disk delivery, which crosses
+    /// islands and dimensions (see the README limits).
     pub fn restore_loaded_anger(&self, entity: &mut Entity) {
         if !entity
             .kind
