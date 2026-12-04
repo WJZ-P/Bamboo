@@ -853,6 +853,18 @@ impl Chunk {
         })
     }
 
+    /// 这个 16³ 段里没有寻路的危险邻居方块（见 [`Section::is_safe_path_neighbor`]）。
+    /// 世界高度外的段按「不安全」回答。
+    ///
+    /// Whether a 16³ section holds no dangerous pathfinding neighbour (see
+    /// [`Section::is_safe_path_neighbor`]). Sections outside the build height answer false.
+    pub fn section_is_safe_path_neighbor(&self, section_y: i32) -> bool {
+        self.height
+            .section_index(section_y)
+            .and_then(|index| self.sections.get(index))
+            .is_some_and(Section::is_safe_path_neighbor)
+    }
+
     /// `section_y` 是 `pos.y >> 4` 的整段方块状态哈希，红石缓存的段哈希键读它。
     /// 不在世界高度内时返回 `None`；只在内存里，不进存档。
     pub fn section_hash(&self, section_y: i32) -> Option<u128> {

@@ -391,15 +391,28 @@ impl Entity {
         }
         let area = me.bounding_box().inflate(0.5, 0.0, 0.5);
         let mut others = Vec::new();
-        ctx.for_each_other_uid_in(area, &mut |uid| {
-            if uid != me.id
-                && ctx.other(uid).is_some_and(|other| {
-                    !other.removed && matches!(other.kind, crate::entity::KindPublic::Item { .. })
-                })
-            {
-                others.push(uid);
-            }
-        });
+        // 只枚举掉落物；判定借 `with_other` 读同一行，不再整份克隆公开数据。
+        // 候选集合、顺序（uid 升序）和按 uid 回查的口径都和以前逐个相同。
+        // Enumerate items only and judge them on the borrowed row through `with_other`
+        // instead of cloning the public data. Same candidates, same ascending uid order
+        // and the same look-up-by-uid rule as before.
+        ctx.for_each_other_of_types_in(
+            area,
+            &[mc_bamboo_data::registries::entity_type::ITEM],
+            &mut |other| {
+                let uid = other.uid;
+                let mut mergeable = false;
+                if uid != me.id {
+                    ctx.with_other(uid, &mut |other| {
+                        mergeable = !other.removed
+                            && matches!(other.kind, crate::entity::KindPublic::Item { .. });
+                    });
+                }
+                if mergeable {
+                    others.push(uid);
+                }
+            },
+        );
         if !others.is_empty() {
             ctx.emit(Command::MergeWithNeighbours { others }, me);
         }
