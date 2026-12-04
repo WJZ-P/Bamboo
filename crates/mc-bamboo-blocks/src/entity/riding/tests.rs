@@ -104,6 +104,25 @@ fn a_mob_passenger_appends_in_boarding_order() {
 }
 
 #[test]
+fn later_passengers_append_behind_the_first() {
+    // 多座载具上后来的实体乘客排在后面，排第一的才是操控者；同一个乘客不重复加入。
+    // Later passengers of a multi-seat vehicle go to the back, so the first one
+    // stays the controller; the same passenger is not added twice.
+    let first = 1 << 24;
+    let mut list = vec![first];
+    assert!(add_passenger(&mut list, first + 1, false));
+    assert!(add_passenger(&mut list, first + 2, false));
+    assert_eq!(list, vec![first, first + 1, first + 2]);
+    assert!(!add_passenger(&mut list, first + 1, false));
+    assert_eq!(list, vec![first, first + 1, first + 2]);
+    // 第一个已经是玩家时，后来的玩家也排在后面。
+    // A later player also appends once the first passenger is a player.
+    let mut players = vec![7];
+    assert!(add_passenger(&mut players, 8, true));
+    assert_eq!(players, vec![7, 8]);
+}
+
+#[test]
 fn starting_a_ride_refuses_cycles_and_the_dismount_cooldown() {
     assert!(!can_start_riding(1, None, 0, false, 1, &[1], &[]));
     assert!(!can_start_riding(1, None, 60, false, 2, &[2], &[]));
