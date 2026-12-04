@@ -22,7 +22,7 @@ use std::{
     time::Instant,
 };
 
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{ChunkPos, scope_profile::scope};
 
 /// section 的边长（区块）。三个迟滞数都是 `[判断]`，第 11 步按长时间压测复核过
 /// （`docs/profiling.md` 第 17 节）。
@@ -35,6 +35,9 @@ pub(crate) const SPLIT_DISTANCE: i32 = 4;
 pub(crate) const SPLIT_DELAY_TICKS: u64 = 200;
 /// 每 20 刻检查一次最近有 section 变空的岛。
 pub(crate) const CONNECTIVITY_INTERVAL_TICKS: u64 = 20;
+/// release 下每隔多少刻做一次全部 section 的自查（`local_invariants_hold`）。
+/// 它的结果只进统计计数，没有玩家可见的行为；带 debug 断言的构建仍每刻查。
+pub(crate) const INVARIANT_CHECK_INTERVAL_TICKS: u64 = 100;
 /// 调参对比用的环境变量：盖过合并距离、拆分距离和拆分迟滞（刻）。不进 `bamboo.toml`，
 /// 正式运行不设；设了不合法的值（合并距离 < 1、拆分距离 ≤ 合并距离）就忽略并警告。
 ///
@@ -516,14 +519,27 @@ impl IslandPartition {
         let start = Instant::now();
         self.now = now;
         let mut result = std::mem::take(&mut self.carried);
+        let deltas_scope = scope("partition.apply_deltas");
         self.apply_deltas(deltas, &mut result);
+        drop(deltas_scope);
+        let finish = scope("partition.finish");
         self.finish_tick(now, &mut result);
+        drop(finish);
         result.nanos = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         result.island_count = self.islands.len();
-        // 常开的不变量检查只看每个非空 section 的 ≤2 邻居，和增量更新
-        // 同一批局部数据，不扫全表；失败只记数，不在世界线程上 panic。
-        if !self.local_invariants_hold() {
-            result.invariant_failures = 1;
+        // 自查每个非空 section 的 ≤2 邻居。一遍是全部 section（飞行时上千个，
+        // 每个 24 次查表），而它在 release 里只喂一个统计计数，所以按刻号抽查；
+        // 带 debug 断言的构建（测试、开发）照旧每刻查。失败只记数，不在世界线程上 panic。
+        //
+        // The self-check walks every non-empty section (thousands while flying,
+        // 24 lookups each) and in release only feeds a stats counter, so it runs
+        // on a fixed tick stride; builds with debug assertions (tests, dev) keep
+        // checking every tick. A failure is counted, never a panic on the world thread.
+        if cfg!(debug_assertions) || now.is_multiple_of(INVARIANT_CHECK_INTERVAL_TICKS) {
+            let _scope = scope("partition.invariants");
+            if !self.local_invariants_hold() {
+                result.invariant_failures = 1;
+            }
         }
         if self.verify {
             let verify_start = Instant::now();
@@ -559,11 +575,21 @@ impl IslandPartition {
             {
                 return false;
             }
-            for other in section_neighbours(section, self.params.merge_distance) {
-                if let Some(&other_id) = self.owner.get(&other)
-                    && other_id != id
-                {
-                    return false;
+            // 邻居就地遍历：每个 section 一个 Vec 的话，一刻就是上千次分配。
+            // Neighbours in place: a Vec each would be thousands of allocations a tick.
+            let radius = self.params.merge_distance;
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    let other =
+                        SectionPos::new(section.x.saturating_add(dx), section.z.saturating_add(dz));
+                    if let Some(&other_id) = self.owner.get(&other)
+                        && other_id != id
+                    {
+                        return false;
+                    }
                 }
             }
         }
