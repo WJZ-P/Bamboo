@@ -151,6 +151,7 @@ pub fn merge_feature_writes(
     chunk: &mut GeneratedChunk,
     groups: impl IntoIterator<Item = FeatureWrites>,
 ) {
+    let _scope = mc_bamboo_core::scope_profile::scope("assemble.merge_writes");
     // 先按来源收敛：同一来源对同一格的多次写留下最后一条，作为该中心的最终状态。
     // First collapse each source: its last write to a cell is its final state.
     let mut per_slot: std::collections::BTreeMap<
@@ -361,6 +362,33 @@ pub(crate) fn processor_lists() -> Result<&'static ProcessorLists, String> {
         .map_err(Clone::clone)
 }
 
+/// 每块地形刚到 CARVERS 时的高度图（地物视图的起点），按地形快照共享。
+static PRIMED_HEIGHTS: crate::worldgen_side_cache::TerrainSideCache<Heightmaps> =
+    crate::worldgen_side_cache::TerrainSideCache::new(256);
+
+/// 这块地形 prime 出来的六张高度图。一块地形会出现在周围 9 个中心的地物视图里，每个
+/// 视图都从同一份方块自顶向下扫一遍；这里扫一次留着（一份 6 KB），各视图拷走自己那份
+/// 再随地物的写去改。对拍的改坏开关（`perf` 特性的 `heightmap_break`）打开时不走缓存。
+///
+/// The six heightmaps primed from this terrain. A terrain appears in the feature
+/// views of nine centers and each view scans the same blocks top-down; scan once
+/// and keep it (6 KB each), and let every view copy its own to update as features
+/// write. The oracle's break switch (`heightmap_break` under `perf`) bypasses the
+/// cache.
+fn primed_heights(
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+    terrain: &Arc<GeneratedChunk>,
+) -> Result<Arc<Heightmaps>, String> {
+    let level = config.level_height();
+    let prime = || prime_heightmaps(&terrain.blocks, level.min_y(), level.height());
+    if mc_bamboo_worldgen::perf::heightmap_break().is_some() {
+        return Ok(Arc::new(prime()));
+    }
+    PRIMED_HEIGHTS.get_or_compute(config, x, z, terrain, || Ok(prime()))
+}
+
 /// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。
 ///
 /// [`run_features`] with a feature allow list; the game always passes `None`,
@@ -380,17 +408,24 @@ fn run_features_filtered(
     ),
     String,
 > {
+    let _scope = mc_bamboo_core::scope_profile::scope("features.setup");
     if !config.is_flat() {
         crate::worldgen_structures::reset_generator_biome_state(config)?;
     }
     let level = config.level_height();
+    let clone_scope = mc_bamboo_core::scope_profile::scope("features.clone_view");
     let blocks: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.blocks.clone());
     let biomes: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.biomes.clone());
     let post_processing: [Vec<(i32, i32, i32)>; 9] =
         view.each_ref().map(|chunk| chunk.post_processing.clone());
-    let heights: [Heightmaps; 9] = blocks
-        .each_ref()
-        .map(|chunk| prime_heightmaps(chunk, level.min_y(), level.height()));
+    drop(clone_scope);
+    let heights_scope = mc_bamboo_core::scope_profile::scope("features.prime_heightmaps");
+    let mut heights = [Heightmaps::new(level.min_y()); 9];
+    for (index, chunk) in view.iter().enumerate() {
+        let (x, z) = (cx + index as i32 % 3 - 1, cz + index as i32 / 3 - 1);
+        heights[index] = *primed_heights(config, x, z, chunk)?;
+    }
+    drop(heights_scope);
     let input = FeatureChunks {
         center_x: cx,
         center_z: cz,
@@ -465,7 +500,10 @@ fn run_features_filtered(
             starts: group.as_slice(),
         })
         .collect();
-    let mut placement = StructurePlacement::new(groups, processor_lists()?.clone(), config.seed);
+    let lists_scope = mc_bamboo_core::scope_profile::scope("features.processor_lists_clone");
+    let lists = processor_lists()?.clone();
+    drop(lists_scope);
+    let mut placement = StructurePlacement::new(groups, lists, config.seed);
     // 对拍改坏确认：跳过某个结构类型的结构件放置（`None` 是正常路径）。
     // Oracle break confirmation: drop one structure type's pieces.
     if let Some(skip) = skip_structure {
@@ -930,7 +968,15 @@ pub fn clear_feature_cache() {
             *shard = FeatureShard::default();
         }
     }
-    crate::worldgen_light::clear_final_blocks_cache();
+    crate::worldgen_light::clear_light_base_cache();
+    clear_primed_heights();
+}
+
+/// 清掉按地形快照留着的高度图（冷启动计时、空闲释放）。
+///
+/// Drop the heightmaps kept per terrain snapshot (cold-start timing, idle release).
+pub(crate) fn clear_primed_heights() {
+    PRIMED_HEIGHTS.clear();
 }
 
 /// 以 `(cx, cz)` 为中心造 3×3 的 CARVERS 视图（纯函数，带全进程共享缓存）。
@@ -940,6 +986,7 @@ fn build_view(
     cx: i32,
     cz: i32,
 ) -> Result<[Arc<GeneratedChunk>; 9], String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("features.build_view");
     let _profile_timer = crate::worldgen_profile::timer(&BUILD_VIEW_NS);
     crate::worldgen_profile::count(&BUILD_VIEW_CALLS);
     crate::worldgen_profile::count_by(&BUILD_VIEW_CELLS, 9);
@@ -1005,6 +1052,7 @@ fn cached_feature_run(
     cx: i32,
     cz: i32,
 ) -> Result<Arc<FeatureRun>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("features.cache");
     crate::worldgen_profile::count(&FEATURE_RUN_CALLS);
     crate::worldgen_profile::record_feature_center(config.seed, cx, cz);
     crate::worldgen_cache::touch();
@@ -1015,6 +1063,7 @@ fn cached_feature_run(
     // 其它线程在同一个 OnceLock 上等，拿到的是同一个 Arc。
     // Hold the lock only for lookup / placeholder insertion; features run
     // outside it. Only one thread computes a center; the rest wait on it.
+    let mut waiting = false;
     let slot = {
         let Ok(mut shard) = shards[index].lock() else {
             return compute_feature_run(config, cx, cz);
@@ -1025,6 +1074,7 @@ fn cached_feature_run(
         }
         if let Some(existing) = shard.inflight.get(&key) {
             crate::worldgen_profile::count(&FEATURE_RUN_HITS);
+            waiting = true;
             Arc::clone(existing)
         } else {
             crate::worldgen_profile::count(&FEATURE_RUN_MISSES);
@@ -1033,7 +1083,10 @@ fn cached_feature_run(
             slot
         }
     };
+    let wait_scope =
+        waiting.then(|| mc_bamboo_core::scope_profile::scope("features.wait_inflight"));
     let result = slot.get_or_init(|| compute_feature_run(config, cx, cz));
+    drop(wait_scope);
     let run = match result {
         Ok(run) => Arc::clone(run),
         Err(error) => {
@@ -1096,20 +1149,34 @@ impl LightFeatureRuns {
     }
 }
 
-/// 来源逆序、来源内正序：最高优先级的来源最后覆盖，组内最后一写仍然赢。
+/// 光照输入叠地物写的先后：来源逆序、来源内正序，最高优先级的来源最后覆盖，
+/// 组内最后一写仍然赢。返回按这个先后排好的 9 组写。
 ///
-/// Reverse source priority, not each source's writes: the best source
-/// overwrites last, and its last write to each cell still wins.
+/// The order light input stacks feature writes in: reverse source priority, not
+/// each source's writes, so the best source overwrites last and its last write
+/// to each cell still wins. Returns the nine groups in that order.
+pub(crate) fn light_write_order(sources: [&[BlockDelta]; 9]) -> [&[BlockDelta]; 9] {
+    let mut slots: [u8; 9] = std::array::from_fn(|slot| slot as u8);
+    slots.sort_unstable_by_key(|&slot| feature_source_order(slot));
+    slots.reverse();
+    slots.map(|slot| sources[usize::from(slot)])
+}
+
+/// 按 [`light_write_order`] 把写叠到逐层方块上。游戏里光照直接在光照段上叠
+/// （`worldgen_light`），这里是测试用的参照实现。
+///
+/// Fold the writes into block layers in [`light_write_order`]. The game stacks
+/// them on light sections directly (`worldgen_light`); this is the reference
+/// implementation tests compare against.
+#[cfg(test)]
 pub(crate) fn fold_light_blocks(
     terrain: &[Vec<u32>],
     min_y: i32,
     sources: [&[BlockDelta]; 9],
 ) -> Vec<Vec<u32>> {
-    let mut slots: [u8; 9] = std::array::from_fn(|slot| slot as u8);
-    slots.sort_unstable_by_key(|&slot| feature_source_order(slot));
     let mut blocks = terrain.to_vec();
-    for slot in slots.into_iter().rev() {
-        apply_block_deltas(&mut blocks, min_y, sources[usize::from(slot)]);
+    for group in light_write_order(sources) {
+        apply_block_deltas(&mut blocks, min_y, group);
     }
     blocks
 }
@@ -1174,11 +1241,15 @@ fn compute_feature_run(
     cx: i32,
     cz: i32,
 ) -> Result<Arc<FeatureRun>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("features.compute_other");
     let view = build_view(config, cx, cz)?;
     let terrain = Arc::clone(&view[CENTER]);
     let input_marks: usize = view.iter().map(|chunk| chunk.post_processing.len()).sum();
     let result = run_features(config, cx, cz, view)?;
-    let own = center_writes(cx, cz, &terrain, &result);
+    let own = {
+        let _scope = mc_bamboo_core::scope_profile::scope("features.center_writes");
+        center_writes(cx, cz, &terrain, &result)
+    };
     let mut deltas = result.deltas;
     deltas[CENTER] = own;
     let marks = split_new_marks(cx, cz, &result.post_processing, input_marks);
@@ -1302,6 +1373,7 @@ pub fn feature_writes_into(
     cx: i32,
     cz: i32,
 ) -> Result<Vec<FeatureWrites>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("features.collect_writes");
     let own = cached_feature_run(config, cx, cz)?;
     let mut out = vec![FeatureWrites {
         slot: CENTER as u8,
@@ -1396,6 +1468,7 @@ pub(crate) fn generate_features_stage(
     // the clean 3×3 view from the process-wide cache.
     _neighbors: SnapshotView<'_>,
 ) -> Result<GenerateOutput, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("features.stage");
     let _profile_timer = crate::worldgen_profile::timer(&FEATURES_NS);
     crate::worldgen_profile::count(&FEATURES_CALLS);
     // 中心快照就是 terrain 阶段交回的那份（同一个缓存入口）；没有就现算同一份。
@@ -1591,6 +1664,7 @@ pub(crate) fn generate_terrain_stage(
     cx: i32,
     cz: i32,
 ) -> Result<GenerateOutput, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("terrain.stage");
     let _profile_timer = crate::worldgen_profile::timer(&TERRAIN_NS);
     crate::worldgen_profile::count(&TERRAIN_CALLS);
     // 官方 `createNoiseChunk` 把 `Beardifier.forStructuresInChunk` 注进
@@ -1679,7 +1753,9 @@ pub(crate) fn assemble_feature_column(
     terrain: &GeneratedChunk,
     groups: &mut Vec<FeatureWrites>,
 ) -> Result<Box<RegionColumn>, String> {
+    let clone_scope = mc_bamboo_core::scope_profile::scope("assemble.clone_terrain");
     let mut chunk = terrain.clone();
+    drop(clone_scope);
     merge_feature_writes(&mut chunk, groups.drain(..));
     build_region_column(&chunk)
 }

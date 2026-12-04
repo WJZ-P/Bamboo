@@ -102,6 +102,12 @@ pub struct Extracted {
     ///
     /// Raw JSON of `predicate` registry entries.
     pub loot_predicates: BTreeMap<String, String>,
+    /// 核心包的物品修饰器定义。
+    /// Item modifiers in the core pack.
+    pub item_modifiers: BTreeMap<String, String>,
+    /// 核心包的槽位来源定义。
+    /// Slot sources in the core pack.
+    pub slot_sources: BTreeMap<String, String>,
     /// `context_int_provider` 注册表条目的原文。
     ///
     /// Raw JSON of `context_int_provider` registry entries.
@@ -1757,6 +1763,12 @@ pub struct VersionData {
     /// Loot table JSON, keyed by namespaced id.
     pub loot_tables: BTreeMap<String, String>,
     pub loot_predicates: BTreeMap<String, String>,
+    /// 核心包的物品修饰器定义。
+    /// Item modifiers in the core pack.
+    pub item_modifiers: BTreeMap<String, String>,
+    /// 核心包的槽位来源定义。
+    /// Slot sources in the core pack.
+    pub slot_sources: BTreeMap<String, String>,
     pub context_int_providers: BTreeMap<String, String>,
     pub context_float_providers: BTreeMap<String, String>,
     /// 附魔定义原文：带命名空间的名字 → JSON。
@@ -1906,6 +1918,8 @@ fn read_version_data(
         recipe_sources: extracted.recipe_sources,
         loot_tables: extracted.loot_tables,
         loot_predicates: extracted.loot_predicates,
+        item_modifiers: extracted.item_modifiers,
+        slot_sources: extracted.slot_sources,
         context_int_providers: extracted.context_int_providers,
         context_float_providers: extracted.context_float_providers,
         enchantments: extracted.enchantments,

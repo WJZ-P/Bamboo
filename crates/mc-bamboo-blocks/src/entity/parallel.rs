@@ -23,7 +23,7 @@ use crate::{
         Entity, EntityPublic, EntityState, EntityStore, EntityUid,
         ctx::{self, BlockView, Command, CommandBuffer, EntityCtx, PlayerView, ThrottlePlan},
         mob::{living, throttle},
-        store::{KindState, SmallBuf, section_range},
+        store::{KindState, section_range, visit_in_uid_order, with_query_scratch},
     },
     game_event::{GameEvent, dispatch::EventContext},
     random::LegacyRandom,
@@ -493,55 +493,46 @@ impl Shared<'_> {
         if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
             return;
         }
-        let mut ordered: SmallBuf<(EntityUid, usize), 16> = SmallBuf::new((0, 0));
-        if first == last {
-            if let Some(rows) = self.entities.grid_section(first) {
-                for &row in rows {
-                    if let Some(entry) = self.entities.row_at(row)
-                        && entry.public.uid != exclude
-                        && entry.public.bounding_box().intersects(area)
-                        && types
-                            .is_none_or(|types| types.contains(&entry.public.kind.entity_type()))
-                    {
-                        ordered.push((entry.public.uid, row));
+        with_query_scratch(|scratch| {
+            // 只按表里记着的碰撞箱、uid 和类型筛，不碰那一大行；行在不在到访问时再看
+            // （见 `EntityStore::visit_matching_in`）。
+            // Filter on the table's recorded box, uid and type alone without touching the
+            // large row; presence is checked when visiting (see
+            // `EntityStore::visit_matching_in`).
+            let consider = |row: usize, found: &mut Vec<(EntityUid, usize)>| {
+                let recorded = self.entities.row_box(row);
+                if recorded.uid != exclude && recorded.passes(area, types) {
+                    found.push((recorded.uid, row));
+                }
+            };
+            if first == last {
+                if let Some(rows) = self.entities.grid_section(first) {
+                    for &row in rows {
+                        consider(row, &mut scratch.found);
                     }
                 }
-            }
-        } else {
-            let mut found: SmallBuf<usize, 32> = SmallBuf::new(0);
-            for x in first.0..=last.0 {
-                for y in first.1..=last.1 {
-                    for z in first.2..=last.2 {
-                        if let Some(rows) = self.entities.grid_section((x, y, z)) {
-                            found.extend_from_slice(rows);
+            } else {
+                for x in first.0..=last.0 {
+                    for y in first.1..=last.1 {
+                        for z in first.2..=last.2 {
+                            if let Some(rows) = self.entities.grid_section((x, y, z)) {
+                                scratch.rows.extend_from_slice(rows);
+                            }
                         }
                     }
                 }
-            }
-            found.as_mut_slice().sort_unstable();
-            found.dedup_sorted();
-            for &row in found.as_slice() {
-                if let Some(entry) = self.entities.row_at(row)
-                    && entry.public.uid != exclude
-                    && entry.public.bounding_box().intersects(area)
-                    && types.is_none_or(|types| types.contains(&entry.public.kind.entity_type()))
-                {
-                    ordered.push((entry.public.uid, row));
+                scratch.rows.sort_unstable();
+                scratch.rows.dedup();
+                for &row in &scratch.rows {
+                    consider(row, &mut scratch.found);
                 }
             }
-        }
-        ordered.as_mut_slice().sort_unstable_by_key(|(uid, _)| *uid);
-        let mut taken = 0;
-        for &(_, row) in ordered.as_slice() {
-            if taken >= limit {
-                break;
-            }
-            if let Some(entry) = self.entities.row_at(row)
-                && visit(&entry.public)
-            {
-                taken += 1;
-            }
-        }
+            visit_in_uid_order(&mut scratch.found, limit, |row| {
+                self.entities
+                    .row_at(row)
+                    .is_some_and(|entry| visit(&entry.public))
+            });
+        });
     }
 }
 
@@ -606,6 +597,16 @@ impl BlockView for ParallelBlockView<'_> {
 
     fn block_change_stamp(&self) -> u64 {
         self.inner.block_change_stamp()
+    }
+
+    fn section_is_safe_path_neighbor(
+        &self,
+        section_x: i32,
+        section_y: i32,
+        section_z: i32,
+    ) -> bool {
+        self.inner
+            .section_is_safe_path_neighbor(section_x, section_y, section_z)
     }
 
     fn moving_piston_shape(&self, pos: BlockPos) -> Option<Vec<Aabb>> {
@@ -1921,34 +1922,36 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
     let publish_start = Instant::now();
     // 算阶段就 `discard` 的实体不发布进表里，和精确模式「tick 过就不 put 回去」一致。
     // 但它这一刻发出的命令仍要落地（闪电最后一刻的引火 / `thunderHit`、命中的鸡蛋等）。
-    let mut publish_rows = Vec::with_capacity(rows.len());
-    let mut publish_entities = Vec::with_capacity(rows.len());
-    let mut removed_entities: Vec<Option<Entity>> = (0..rows.len()).map(|_| None).collect();
-    for (index, (&row, result)) in rows.iter().zip(results.iter_mut()).enumerate() {
-        let entity = result.entity.take().expect("compute wrote every row");
-        if result.removed {
-            removed_entities[index] = Some(entity);
-            continue;
-        }
-        publish_rows.push(row);
-        publish_entities.push(entity);
+    // 这种实体很少，按（下标，实体）升序单独收着；其余的边取边发布，不再攒一份。
+    // Entities discarded during compute are rare: keep them as ascending (index, entity)
+    // pairs; publish the rest as they are taken, without another staging copy.
+    let mut removed_entities: Vec<(usize, Option<Entity>)> = Vec::new();
+    let mut any_commands = false;
+    {
+        let removed = &mut removed_entities;
+        let any = &mut any_commands;
+        let mut publish = rows.iter().zip(results.iter_mut()).enumerate().filter_map(
+            |(index, (&row, result))| {
+                *any |= !result.commands.commands.is_empty();
+                let entity = result.entity.take().expect("compute wrote every row");
+                if result.removed {
+                    removed.push((index, Some(entity)));
+                    None
+                } else {
+                    Some((row, entity))
+                }
+            },
+        );
+        world.entities_mut().publish_entities(&mut publish);
     }
-    world
-        .entities_mut()
-        .publish_entities(&publish_rows, publish_entities);
     world.mark_idle_decor_chunks();
-    // 上面是「发布」，还差算阶段自己 `discard` 的那几行：按标记逐个拿掉。
-    for (index, result) in results.iter().enumerate() {
-        if result.removed {
-            world.entities_mut().remove_entity(uids[index]);
-        }
+    // 上面是「发布」，还差算阶段自己 `discard` 的那几行：按下标升序逐个拿掉。
+    for &(index, _) in &removed_entities {
+        world.entities_mut().remove_entity(uids[index]);
     }
     times.publish = publish_start.elapsed();
 
     let apply_start = Instant::now();
-    let any_commands = results
-        .iter()
-        .any(|result| !result.commands.commands.is_empty());
     if any_commands {
         let uid_lookup = UidLookup::build(&uids);
         let mut batch = TargetBatch::new(uids.len());
@@ -1963,7 +1966,10 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
             if result.removed {
                 batch.flush(world, executor);
                 flush_game_events(&mut pending_game_events, world);
-                if let Some(mut me) = removed_entities[source_dense].take() {
+                if let Ok(at) =
+                    removed_entities.binary_search_by_key(&source_dense, |&(index, _)| index)
+                    && let Some(mut me) = removed_entities[at].1.take()
+                {
                     for command in result.commands.commands.drain(..) {
                         ctx::apply(command, &mut me, world);
                     }

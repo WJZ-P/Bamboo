@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:smelting",
+  "ingredient": "#test:input",
+  "result": {"id":"minecraft:diamond","count":3,"components":{"minecraft:max_stack_size":5,"minecraft:custom_name":"Test"}},
+  "experience": 0,
+  "cookingtime": 10
+}

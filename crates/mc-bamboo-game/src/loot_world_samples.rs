@@ -40,6 +40,96 @@ pub fn with_world<T>(evaluate: impl FnOnce(&dyn LevelView) -> T) -> T {
     ))
 }
 
+/// 用已选择指定包的游戏世界运行同一组掉落条件和修饰器。第二个参数是这一代机器读燃料
+/// 数值用的配方源。
+///
+/// Evaluate loot conditions and modifiers with the packs selected in a game world. The
+/// second argument is the recipe source machines of this generation read fuel numbers
+/// through.
+pub fn with_packs<T>(
+    folder: &std::path::Path,
+    config: &mc_bamboo_datapack::PackConfig,
+    evaluate: impl FnOnce(&dyn LevelView, &mc_bamboo_recipes::RecipeSource) -> T,
+) -> std::io::Result<T> {
+    let mut global = crate::global::Global::default();
+    global.packs = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
+    let mut region = Region::new(2, 20, false);
+    global.publish(&mut region);
+    let recipes = region.global.data.recipe_source();
+    Ok(evaluate(
+        &ChunkLevel::new(&region.chunks, &region.global, region.facts),
+        &recipes,
+    ))
+}
+
+/// 返回本代测试命名空间内的服务端标签，创建失败时交回加载错误。
+/// Return the fixture namespace's server tags or the actual candidate loading error.
+pub fn server_tags(
+    folder: &std::path::Path,
+    config: &mc_bamboo_datapack::PackConfig,
+) -> std::io::Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let state = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
+    Ok(state
+        .data
+        .server_tags
+        .groups()
+        .iter()
+        .flat_map(|(registry, groups)| {
+            groups
+                .iter()
+                .filter(|(key, _)| key.starts_with("test:"))
+                .map(move |(key, values)| (format!("{registry}/{key}"), values.clone()))
+        })
+        .collect())
+}
+
+/// 一个候选的结果：六张战利品族注册表和函数库里 `test` 命名空间的名字。
+///
+/// What a candidate holds: the names of the `test` namespace in the six loot family
+/// registries and in the function library.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CandidateNames {
+    /// 注册表目录名 → 排好序的名字。
+    ///
+    /// Registry directory name → sorted names.
+    pub elements: std::collections::BTreeMap<&'static str, Vec<String>>,
+    /// 编译成功的函数，排好序。
+    ///
+    /// The functions that compiled, sorted.
+    pub functions: Vec<String>,
+}
+
+/// 按选中的包建一个候选；作废时交回加载错误。
+///
+/// Build a candidate from the selected packs, or return the loading error that voided it.
+pub fn candidate_names(
+    folder: &std::path::Path,
+    config: &mc_bamboo_datapack::PackConfig,
+) -> std::io::Result<CandidateNames> {
+    use mc_bamboo_loot::data::Kind;
+    let state = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
+    let test = |name: &String| name.starts_with("test:");
+    let elements = Kind::ALL
+        .into_iter()
+        .map(|kind| {
+            let names = state.data.loot.names(kind).into_iter().filter(test);
+            (kind.directory(), names.collect())
+        })
+        .collect();
+    let mut functions: Vec<String> = state
+        .data
+        .functions
+        .function_names()
+        .map(str::to_owned)
+        .filter(test)
+        .collect();
+    functions.sort();
+    Ok(CandidateNames {
+        elements,
+        functions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Tag, with_world};

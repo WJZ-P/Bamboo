@@ -11,7 +11,10 @@
 //! 基准自己搭，走的是生产代码的同一套实体 tick 和并行驱动；计时开关关掉时
 //! 正式二进制里这些探针全是空宏。
 
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Instant,
+};
 
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, Vec3, sign::SignContent};
 use mc_bamboo_data::{blocks, registries, spawning};
@@ -103,7 +106,13 @@ fn poi_occupancy(code: u8) -> Option<Occupancy> {
 #[derive(Clone)]
 struct Terrain {
     /// 每格一个状态；只存非默认（地面、墙、坑）的格子，其余按 `default` 给。
-    cells: BTreeMap<BlockPos, u32>,
+    /// 用哈希表而不是有序表：正式服读一格是区块表的数组下标（约 6–7 ns），
+    /// 几万格的有序表每次要 50 ns 以上，会把读方块多的路径（寻路、碰撞）放大好几倍。
+    ///
+    /// A hash map rather than an ordered map: a production block read is a chunk-table
+    /// index (about 6–7 ns), while an ordered map of tens of thousands of cells costs
+    /// over 50 ns per read and inflates block-heavy paths such as pathfinding.
+    cells: HashMap<BlockPos, u32, foldhash::fast::FixedState>,
     default: u32,
     /// 每根柱子的地面高度：`world_surface_y` = 最高非空气方块的上面一格。
     surface: BTreeMap<(i32, i32), i32>,
@@ -120,14 +129,20 @@ struct Terrain {
     /// 天色暗度（既有场景 4 让僵尸不烧；白天村庄 0、夜间村庄 4）。
     sky_darken: i32,
     /// 玩家表和并行只读视图共用一份；绕圈走时两边每一刻看到同一个位置。
-    players: std::sync::Arc<std::sync::Mutex<Vec<PlayerView>>>,
+    /// 读写锁：算阶段的线程只读，玩家只在两刻之间移动；以前的互斥锁让七条线程
+    /// 每只生物读一次玩家名单都要排队，正式服的只读视图是一份现成的数组。
+    ///
+    /// A read-write lock: compute threads only read and players move between ticks. The old
+    /// mutex queued seven threads on every per-mob player read, while the production view
+    /// holds a ready array.
+    players: std::sync::Arc<parking_lot::RwLock<Vec<PlayerView>>>,
     rules: BlockGameRules,
 }
 
 impl Terrain {
     fn new(floor_y: i32) -> Self {
         Self {
-            cells: BTreeMap::new(),
+            cells: HashMap::with_hasher(foldhash::fast::FixedState::default()),
             default: blocks::AIR,
             surface: BTreeMap::new(),
             biomes: BTreeMap::new(),
@@ -136,7 +151,7 @@ impl Terrain {
             sky_darken: 4,
             implicit_floor: true,
             floor_y,
-            players: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            players: std::sync::Arc::new(parking_lot::RwLock::new(Vec::new())),
             rules: BlockGameRules::vanilla(),
         }
     }
@@ -192,7 +207,7 @@ impl Terrain {
     }
 
     fn add_player(&mut self, uid: i32, position: Vec3) {
-        self.players.lock().expect("player mutex").push(PlayerView {
+        self.players.write().push(PlayerView {
             main_arm_right: true,
             fall_flying: false,
             shoulder_left: None,
@@ -331,7 +346,7 @@ impl Level for StressLevel {
         self.terrain.rules
     }
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
-        for player in self.terrain.players.lock().expect("player mutex").iter() {
+        for player in self.terrain.players.read().iter() {
             visit(player);
         }
     }
@@ -504,16 +519,71 @@ impl Level for StressLevel {
 /// `clock` 由压测每刻写入（原子），让 `SourceView::game_time()` 和精确驱动的
 /// `World::game_time()` 一致；否则 `MeleeAttackGoal.canUse` 的 20 刻调度只在
 /// 精确驱动里生效，两种线程数就量不到同一种寻路负载。
+///
+/// 只读事实按正式服的样子先算好一份（正式服的只读视图每刻拷一份现成的 `ViewFacts`），
+/// 每次只填和时钟有关的四个字段；作息按一个周期预先查好表。以前每次读都从
+/// `ViewFacts::default()` 现造，寻路每读一格要调两次，比读方块本身贵得多。
+///
+/// The read-only facts are prepared once, like the production view that copies a
+/// ready `ViewFacts` each tick; only the four clock fields are filled per call, and the
+/// schedules come from a table covering one period. They used to be rebuilt from
+/// `ViewFacts::default()` on every call, twice per block read in pathfinding.
 struct StressSource {
     terrain: Terrain,
     clock: std::sync::atomic::AtomicI64,
+    template: ViewFacts,
+    activities: Vec<(
+        crate::entity::mob::brain::Activity,
+        crate::entity::mob::brain::Activity,
+    )>,
+    /// 有寻路危险邻居方块的段；没登记的格子按 `default` 算，`default` 危险时一段都不安全。
+    /// 并行视图的地形在构造后不再变，开头算一次就够。
+    ///
+    /// Sections holding a dangerous pathfinding neighbour. The view's terrain never
+    /// changes after construction, so this is computed once.
+    dangerous_sections: std::collections::HashSet<(i32, i32, i32)>,
+    default_safe: bool,
 }
 
 impl StressSource {
     fn new(terrain: Terrain) -> Self {
+        let template = ViewFacts {
+            min_y: -64,
+            max_y: 319,
+            rules: terrain.rules,
+            sky_brightness: 0,
+            block_brightness: 0,
+            sky_darken: terrain.sky_darken,
+            monsters_burn: false,
+            ..ViewFacts::default()
+        };
+        let period = mc_bamboo_data::villager::VILLAGER_SCHEDULE_PERIOD_TICKS;
+        let activities = (0..period)
+            .map(|tick| {
+                (
+                    crate::sky::villager_activity(tick),
+                    crate::sky::baby_villager_activity(tick),
+                )
+            })
+            .collect();
+        let dangerous = |state: u32| {
+            mc_bamboo_data::neighbor_path_type_of_state(state)
+                != Some(mc_bamboo_data::PathType::Open)
+        };
+        let dangerous_sections = terrain
+            .cells
+            .iter()
+            .filter(|&(_, &state)| dangerous(state))
+            .map(|(pos, _)| (pos.x >> 4, pos.y >> 4, pos.z >> 4))
+            .collect();
+        let default_safe = !dangerous(terrain.default);
         Self {
             terrain,
             clock: std::sync::atomic::AtomicI64::new(0),
+            template,
+            activities,
+            dangerous_sections,
+            default_safe,
         }
     }
 }
@@ -526,22 +596,33 @@ impl BlockSource for StressSource {
         BlockState(self.terrain.state_at(pos))
     }
 
+    fn section_is_safe_path_neighbor(
+        &self,
+        section_x: i32,
+        section_y: i32,
+        section_z: i32,
+    ) -> bool {
+        // 和 `block_state` 一样：世界高度 -64..=319 以外是虚空空气，那几段按不安全回答。
+        // Like `block_state`: outside -64..=319 is void air, and those sections answer false.
+        (-4..=19).contains(&section_y)
+            && self.default_safe
+            && !self
+                .dangerous_sections
+                .contains(&(section_x, section_y, section_z))
+    }
+
     fn facts(&self) -> ViewFacts {
         let clock = self.clock.load(std::sync::atomic::Ordering::Relaxed);
         let world_clock = self.terrain.base_clock + clock;
+        let period = mc_bamboo_data::villager::VILLAGER_SCHEDULE_PERIOD_TICKS;
+        let (villager_activity, baby_villager_activity) =
+            self.activities[world_clock.rem_euclid(period) as usize];
         ViewFacts {
-            min_y: -64,
-            max_y: 319,
-            rules: self.terrain.rules,
-            sky_brightness: 0,
-            block_brightness: 0,
-            sky_darken: self.terrain.sky_darken,
-            monsters_burn: false,
             game_time: clock,
             clock_ticks: world_clock,
-            villager_activity: crate::sky::villager_activity(world_clock),
-            baby_villager_activity: crate::sky::baby_villager_activity(world_clock),
-            ..ViewFacts::default()
+            villager_activity,
+            baby_villager_activity,
+            ..self.template
         }
     }
 
@@ -620,7 +701,7 @@ impl BlockSource for StressSource {
     }
 
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
-        for player in self.terrain.players.lock().expect("player mutex").iter() {
+        for player in self.terrain.players.read().iter() {
             visit(player);
         }
     }
@@ -1422,7 +1503,7 @@ fn run_one(scene: Scene, threads: usize, natural: bool, seed: u64, scoped: bool)
     // `natural::spawn_for_chunk`，直到刷怪上限稳定。
     let spawn_chunks: Vec<ChunkPos> = if natural {
         let mut set = std::collections::BTreeSet::new();
-        for player in level.terrain.players.lock().expect("player mutex").iter() {
+        for player in level.terrain.players.read().iter() {
             let center = ChunkPos::containing(player.position.x, player.position.z);
             for dx in -8..=8 {
                 for dz in -8..=8 {
@@ -1526,7 +1607,7 @@ fn run_one(scene: Scene, threads: usize, natural: bool, seed: u64, scoped: bool)
     // 预热。玩家绕圈走，僵尸的目标跟着动；每 20 刻换一个位置。
     let move_players = |level: &mut StressLevel, i: usize| {
         let angle = (i as f64) * std::f64::consts::TAU / 120.0;
-        let mut players = level.terrain.players.lock().expect("player mutex");
+        let mut players = level.terrain.players.write();
         if scene == Scene::StructureSpawn {
             // 结构刷怪场景的玩家绕着女巫小屋走，始终在结构覆盖盒附近。
             // The structure-spawn player walks around the swamp hut, always nearby.

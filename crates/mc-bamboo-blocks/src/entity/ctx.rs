@@ -88,6 +88,20 @@ pub trait BlockView {
     fn block_change_stamp(&self) -> u64 {
         0
     }
+    /// 这一整段 16³ 里没有寻路的危险邻居方块，见
+    /// [`BlockSource::section_is_safe_path_neighbor`](super::view::BlockSource::section_is_safe_path_neighbor)。
+    /// 默认按「不安全」回答：寻路照常逐格扫邻居，结果不变。
+    ///
+    /// Whether a 16³ section holds no dangerous pathfinding neighbour. Defaults to
+    /// false, in which case pathfinding scans the neighbours cell by cell as before.
+    fn section_is_safe_path_neighbor(
+        &self,
+        _section_x: i32,
+        _section_y: i32,
+        _section_z: i32,
+    ) -> bool {
+        false
+    }
     fn is_face_sturdy(&self, pos: BlockPos, face: Direction, support: SupportType) -> bool;
     fn is_loaded(&self, pos: BlockPos) -> bool;
     fn is_in_world_bounds(&self, pos: BlockPos) -> bool;

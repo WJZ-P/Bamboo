@@ -9,8 +9,7 @@ use std::{
 
 use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_loot::{
-    ChestParams, ExplorationMapRequest, ExplorationMapResult, LootContainer, LootStack, LootTable,
-    chest_loot,
+    ChestParams, ExplorationMapRequest, ExplorationMapResult, LootContainer, LootStack, chest_loot,
 };
 
 use crate::{
@@ -149,7 +148,7 @@ fn next_query(region: &Region, request: &OpenChest, prepared: &ChestMaps) -> Opt
             .containers
             .get(pos)
             .filter(|entry| entry.loot_table.is_some())
-            && let Ok(table) = LootTable::from_name(&loot.table)
+            && let Ok(table) = region.global.data.loot.table(&loot.table)
         {
             tables.push((pos, loot, table, &entry.slots[..]));
         }

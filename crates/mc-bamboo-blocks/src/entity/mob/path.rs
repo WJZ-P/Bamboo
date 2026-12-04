@@ -12,10 +12,11 @@
 //! and `WalkNodeEvaluator`. The search reads a read-only [`BlockView`] and has no side
 //! effects; [`PathRequest`] and [`Path`] are the seam for moving it to its own phase later.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
+use foldhash::fast::FixedState;
 use mc_bamboo_core::{Aabb, BlockPos, Direction, Vec3, mth};
-use mc_bamboo_data::{PathType, blocks, tags::fluid_tags};
+use mc_bamboo_data::{BlockAncestor, PathType, blocks, tags::fluid_tags};
 
 use crate::{
     entity::ctx::BlockView,
@@ -365,19 +366,193 @@ struct Target {
     reached: bool,
 }
 
-/// 一次搜索的工作区：节点表、开放表、路径类型缓存。
+/// 一次搜索的工作区：节点表、开放表、按格缓存。
+///
+/// 节点表、开放表和缓存来自这条线程上一次搜索留下的 [`Workspace`]，搜索结束时还回去。
+///
+/// One search's workspace: node table, open list and per-cell caches, borrowed from the
+/// thread's previous search and handed back when the search ends.
 struct Search<'a> {
     view: &'a dyn BlockView,
     mob: PathMob,
     flags: EvaluatorFlags,
     nodes: Vec<Node>,
-    by_hash: HashMap<i32, usize>,
+    by_hash: HashMap<i32, usize, FixedState>,
     heap: Vec<usize>,
-    type_cache: HashMap<(i32, i32, i32), PathType>,
+    caches: Caches,
     entity_width: i32,
     entity_height: i32,
     entity_depth: i32,
     min_y: i32,
+    max_y: i32,
+}
+
+/// 方块状态缓存的位数（`2^13` 格）。
+const STATE_CACHE_BITS: u32 = 13;
+/// 两张路径类型缓存的位数（各 `2^12` 格）。
+const TYPE_CACHE_BITS: u32 = 12;
+
+/// 格子的紧凑坐标：x、z 各 26 位，y 12 位，和 `BlockPos.asLong` 一样的布局。
+/// 装不下的格子返回 `None`，调用方就不缓存。
+///
+/// A cell's packed coordinates in the `BlockPos.asLong` layout; `None` when they do not
+/// fit, in which case the caller skips the cache.
+#[inline]
+fn cell_key(pos: BlockPos) -> Option<u64> {
+    let x = pos.x.wrapping_add(1 << 25) as u32;
+    let z = pos.z.wrapping_add(1 << 25) as u32;
+    let y = pos.y.wrapping_add(1 << 11) as u32;
+    if (x | z) >= 1 << 26 || y >= 1 << 12 {
+        return None;
+    }
+    Some(u64::from(x) << 38 | u64::from(z) << 12 | u64::from(y))
+}
+
+/// 缓存里的一项：格子的紧凑坐标、写入时的搜索代号和值。
+#[derive(Clone, Copy)]
+struct CellEntry<V> {
+    key: u64,
+    stamp: u32,
+    value: V,
+}
+
+/// 一次搜索里按格子缓存纯函数结果的直接映射表：撞位就覆盖，换一次搜索就换代号，
+/// 旧代号的项一律不认。
+///
+/// 一次搜索只读一份不变的视图，方块状态、单格路径类型、生物路径类型在搜索里都是
+/// 坐标的纯函数，所以命中的值和重新算一遍逐位相同；被挤掉的项下次重新算，结果也一样。
+///
+/// A direct-mapped per-cell cache of pure functions within one search. Collisions
+/// overwrite, and a new search bumps the stamp so older entries never match. A search
+/// reads one unchanging view, so every cached value equals a recomputation bit for bit.
+struct CellCache<V: Copy> {
+    entries: Box<[Cell<CellEntry<V>>]>,
+    stamp: u32,
+    bits: u32,
+}
+
+impl<V: Copy> Default for CellCache<V> {
+    fn default() -> Self {
+        Self {
+            entries: Box::default(),
+            stamp: 0,
+            bits: 0,
+        }
+    }
+}
+
+impl<V: Copy> CellCache<V> {
+    /// 开始一次新的搜索：第一次用时才分配，之后只换代号。
+    fn begin(&mut self, bits: u32, fill: V) {
+        if self.entries.is_empty() {
+            self.entries = (0..1_usize << bits)
+                .map(|_| {
+                    Cell::new(CellEntry {
+                        key: 0,
+                        stamp: 0,
+                        value: fill,
+                    })
+                })
+                .collect();
+            self.bits = bits;
+            self.stamp = 0;
+        }
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            // 代号绕回 0：把所有项的代号清掉，免得四十多亿次搜索之前的项被认出来。
+            // The stamp wrapped: clear every entry so ancient entries cannot match.
+            for entry in &*self.entries {
+                entry.set(CellEntry {
+                    stamp: 0,
+                    ..entry.get()
+                });
+            }
+            self.stamp = 1;
+        }
+    }
+
+    #[inline]
+    fn slot(&self, key: u64) -> &Cell<CellEntry<V>> {
+        let index = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - self.bits)) as usize;
+        &self.entries[index]
+    }
+
+    /// 命中就给缓存的值，否则算一遍记下来。
+    #[inline]
+    fn get_or(&self, pos: BlockPos, compute: impl FnOnce() -> V) -> V {
+        let Some(key) = cell_key(pos) else {
+            return compute();
+        };
+        let entry = self.slot(key).get();
+        if entry.key == key && entry.stamp == self.stamp {
+            return entry.value;
+        }
+        let value = compute();
+        self.slot(key).set(CellEntry {
+            key,
+            stamp: self.stamp,
+            value,
+        });
+        value
+    }
+}
+
+/// 一次搜索的按格缓存。
+#[derive(Default)]
+struct Caches {
+    /// `PathNavigationRegion.getBlockState`。
+    states: CellCache<BlockState>,
+    /// 单格的 `getPathType`（`getPathTypeStatic`，飞行求值器用自己那一版）。
+    cells: CellCache<PathType>,
+    /// `getPathTypeOfMob`，官方的 `pathTypesByPosCacheByMob`。
+    mobs: CellCache<PathType>,
+    /// 按段坐标：这一段 16³ 里没有寻路的危险邻居方块。
+    sections: CellCache<bool>,
+}
+
+/// 段安全缓存的位数（`2^8` 段）。
+const SECTION_CACHE_BITS: u32 = 8;
+
+impl Caches {
+    fn begin(&mut self) {
+        self.states.begin(STATE_CACHE_BITS, BlockState::AIR);
+        self.cells.begin(TYPE_CACHE_BITS, PathType::Blocked);
+        self.mobs.begin(TYPE_CACHE_BITS, PathType::Blocked);
+        self.sections.begin(SECTION_CACHE_BITS, false);
+    }
+}
+
+/// 一条线程上留着复用的搜索工作区。
+///
+/// The search workspace kept for reuse on one thread.
+#[derive(Default)]
+struct Workspace {
+    nodes: Vec<Node>,
+    by_hash: HashMap<i32, usize, FixedState>,
+    heap: Vec<usize>,
+    caches: Caches,
+}
+
+thread_local! {
+    /// 这条线程上一次搜索还回来的工作区；下一次搜索清空后接着用，省掉重新分配。
+    ///
+    /// The workspace the thread's previous search handed back; the next search clears
+    /// and reuses it instead of allocating again.
+    static WORKSPACE: Cell<Option<Workspace>> = const { Cell::new(None) };
+}
+
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        let workspace = Workspace {
+            nodes: std::mem::take(&mut self.nodes),
+            by_hash: std::mem::take(&mut self.by_hash),
+            heap: std::mem::take(&mut self.heap),
+            caches: std::mem::take(&mut self.caches),
+        };
+        // 线程正在退出时放不回去，直接丢掉。
+        // During thread teardown the slot is gone; just drop the workspace.
+        let _ = WORKSPACE.try_with(|slot| slot.set(Some(workspace)));
+    }
 }
 
 /// `PathFinder.findPath` 加上 `PathNavigation.createPath` 里那段 `findPath` 调用。
@@ -576,47 +751,73 @@ fn java_hashmap_order<T>(items: &mut Vec<T>, initial_cap: usize, hash: impl Fn(&
 
 impl<'a> Search<'a> {
     fn new(view: &'a dyn BlockView, mob: PathMob, flags: EvaluatorFlags) -> Self {
+        let mut workspace = WORKSPACE
+            .try_with(Cell::take)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        workspace.nodes.clear();
+        workspace.by_hash.clear();
+        workspace.heap.clear();
+        workspace.caches.begin();
         Self {
             view,
             mob,
             flags,
-            nodes: Vec::new(),
-            by_hash: HashMap::new(),
-            heap: Vec::new(),
-            type_cache: HashMap::new(),
+            nodes: workspace.nodes,
+            by_hash: workspace.by_hash,
+            heap: workspace.heap,
+            caches: workspace.caches,
             entity_width: mth::floor_f32(mob.width + 1.0),
             entity_height: mth::floor_f32(mob.height + 1.0),
             entity_depth: mth::floor_f32(mob.width + 1.0),
             min_y: view.min_y(),
+            max_y: view.max_y(),
         }
     }
 
     // ---- 区域读取：`PathNavigationRegion` 把没加载的区块当成虚空 ----
 
+    /// 世界高度外是空气，没加载的区块是虚空空气，其余读视图；按格缓存。
+    ///
+    /// Air outside the build height, void air in unloaded chunks, otherwise the view;
+    /// cached per cell.
     fn state(&self, pos: BlockPos) -> BlockState {
-        if pos.y < self.min_y || pos.y > self.view.max_y() {
+        if pos.y < self.min_y || pos.y > self.max_y {
             return BlockState::AIR;
         }
-        if !self.view.is_loaded(pos) {
-            return BlockState(blocks::VOID_AIR);
-        }
-        self.view.block_state(pos)
+        self.caches.states.get_or(pos, || {
+            if self.view.is_loaded(pos) {
+                self.view.block_state(pos)
+            } else {
+                BlockState(blocks::VOID_AIR)
+            }
+        })
     }
 
-    fn collision_shape_empty(&self, pos: BlockPos) -> Vec<Aabb> {
+    /// 空上下文的碰撞形状。潜影盒的形状只在这一格真是潜影盒时才去读：
+    /// `block_collision_boxes` 对别的方块不看那个参数。
+    ///
+    /// The empty-context collision shape. The shulker-box shape is only read when the
+    /// cell is a shulker box; `block_collision_boxes` ignores it otherwise.
+    fn collision_shape_empty(&self, pos: BlockPos) -> shape::Boxes {
         let state = self.state(pos);
         let piston = state
             .is(blocks::MOVING_PISTON)
             .then(|| self.view.moving_piston_shape(pos))
             .flatten();
+        let shulker = if state.is_a(BlockAncestor::ShulkerBoxBlock) {
+            self.view.shulker_box_shape(pos)
+        } else {
+            None
+        };
         shape::block_collision_boxes(
             state,
             pos,
             CollisionContext::Empty,
             piston.as_deref(),
-            self.view.shulker_box_shape(pos),
+            shulker,
         )
-        .into_owned()
     }
 
     // ---- 节点表 ----
@@ -1341,34 +1542,35 @@ impl<'a> Search<'a> {
             return f64::from(pos.y) + 0.5;
         }
         let below = pos.below();
-        let shape = self.collision_shape_empty(below);
-        f64::from(below.y) + max_y(&shape)
+        f64::from(below.y) + max_y(&self.collision_shape_empty(below))
     }
 
-    fn cached_path_type(&mut self, x: i32, y: i32, z: i32) -> PathType {
-        if let Some(&found) = self.type_cache.get(&(x, y, z)) {
-            return found;
-        }
-        let found = self.path_type_of_mob(x, y, z);
-        self.type_cache.insert((x, y, z), found);
-        found
+    fn cached_path_type(&self, x: i32, y: i32, z: i32) -> PathType {
+        self.caches
+            .mobs
+            .get_or(BlockPos::new(x, y, z), || self.path_type_of_mob(x, y, z))
+    }
+
+    /// `getPathTypeWithinMobBB` 里的每一次 `getPathType` 都是虚分派：飞行的求值器
+    /// 用自己那一版，其余仍是 `getPathTypeStatic`。按格缓存。
+    ///
+    /// Every `getPathType` in `getPathTypeWithinMobBB` is virtual: the flying evaluator
+    /// uses its own version, the rest keep `getPathTypeStatic`. Cached per cell.
+    fn cell_type(&self, pos: BlockPos) -> PathType {
+        self.caches.cells.get_or(pos, || {
+            if self.flags.fly {
+                self.fly_path_type(pos)
+            } else {
+                self.path_type_static(pos)
+            }
+        })
     }
 
     /// `getPathTypeOfMob`。
     fn path_type_of_mob(&self, x: i32, y: i32, z: i32) -> PathType {
         let mut types = [false; 27];
         let mut count = 0;
-        // `getPathTypeWithinMobBB` 里的每一次 `getPathType` 都是虚分派：飞行的求值器
-        // 用自己那一版，其余仍是 `getPathTypeStatic`。
-        // Every `getPathType` in `getPathTypeWithinMobBB` is virtual: the flying evaluator
-        // uses its own version, the rest keep `getPathTypeStatic`.
-        let cell_type = |pos: BlockPos| {
-            if self.flags.fly {
-                self.fly_path_type(pos)
-            } else {
-                self.path_type_static(pos)
-            }
-        };
+        let cell_type = |pos: BlockPos| self.cell_type(pos);
         for i in 0..self.entity_width {
             for j in 0..self.entity_height {
                 for k in 0..self.entity_depth {
@@ -1462,7 +1664,41 @@ impl<'a> Search<'a> {
     }
 
     fn path_type_static(&self, pos: BlockPos) -> PathType {
-        path_type_static_with(&|pos| self.state(pos), self.min_y, pos)
+        path_type_static_with(
+            &|pos| self.state(pos),
+            &|pos| self.neighbours_safe(pos),
+            self.min_y,
+            pos,
+        )
+    }
+
+    /// 这一格 3×3×3 邻域覆盖到的段都没有寻路的危险邻居方块：`checkNeighbourBlocks`
+    /// 读到的每一格都只会是这些段里的状态，一个危险的都没有，结果一定是传入的类型。
+    ///
+    /// Every section covering this cell's 3×3×3 neighbourhood is free of dangerous
+    /// pathfinding neighbours, so every cell `checkNeighbourBlocks` reads is a state of
+    /// those sections and the result is the type passed in.
+    fn neighbours_safe(&self, pos: BlockPos) -> bool {
+        let (low_x, high_x) = (pos.x.wrapping_sub(1) >> 4, pos.x.wrapping_add(1) >> 4);
+        let (low_y, high_y) = (pos.y.wrapping_sub(1) >> 4, pos.y.wrapping_add(1) >> 4);
+        let (low_z, high_z) = (pos.z.wrapping_sub(1) >> 4, pos.z.wrapping_add(1) >> 4);
+        for section_x in low_x..=high_x {
+            for section_y in low_y..=high_y {
+                for section_z in low_z..=high_z {
+                    let safe = self.caches.sections.get_or(
+                        BlockPos::new(section_x, section_y, section_z),
+                        || {
+                            self.view
+                                .section_is_safe_path_neighbor(section_x, section_y, section_z)
+                        },
+                    );
+                    if !safe {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// `FlyNodeEvaluator.getPathType`：`OPEN` 格只被下方改成 `FIRE` / `DAMAGING` /
@@ -1492,7 +1728,7 @@ impl<'a> Search<'a> {
                 _ => PathType::Open,
             };
         }
-        if matches!(path_type, PathType::Walkable | PathType::Open) {
+        if matches!(path_type, PathType::Walkable | PathType::Open) && !self.neighbours_safe(pos) {
             path_type = check_neighbour_blocks_or(&state_at, pos, path_type);
         }
         path_type
@@ -1501,12 +1737,19 @@ impl<'a> Search<'a> {
 
 /// `WalkNodeEvaluator.getPathTypeStatic(mob, pos)`：直接读世界，不经寻路区域。
 pub fn static_path_type(view: &dyn BlockView, pos: BlockPos) -> PathType {
-    path_type_static_with(&|pos| view.block_state(pos), view.min_y(), pos)
+    path_type_static_with(&|pos| view.block_state(pos), &|_| false, view.min_y(), pos)
 }
 
 /// `getPathTypeStatic`。
+///
+/// `neighbours_safe(pos)` 为真时这一格的邻居里没有危险方块，省掉逐格扫描；
+/// 给假就照常扫。
+///
+/// When `neighbours_safe(pos)` holds, no neighbour is dangerous and the scan is skipped;
+/// false scans as usual.
 fn path_type_static_with(
-    state_at: &dyn Fn(BlockPos) -> BlockState,
+    state_at: &impl Fn(BlockPos) -> BlockState,
+    neighbours_safe: &impl Fn(BlockPos) -> bool,
     min_y: i32,
     pos: BlockPos,
 ) -> PathType {
@@ -1522,18 +1765,19 @@ fn path_type_static_with(
         PathType::PowderSnow => PathType::OnTopOfPowderSnow,
         PathType::DamageCautious => PathType::DamageCautious,
         PathType::Trapdoor => PathType::OnTopOfTrapdoor,
+        _ if neighbours_safe(pos) => PathType::Walkable,
         _ => check_neighbour_blocks(state_at, pos),
     }
 }
 
 /// `checkNeighbourBlocks(ctx, x, y, z, WALKABLE)`：按 x、y、z 的顺序，第一个危险的邻居说了算。
-fn check_neighbour_blocks(state_at: &dyn Fn(BlockPos) -> BlockState, pos: BlockPos) -> PathType {
+fn check_neighbour_blocks(state_at: &impl Fn(BlockPos) -> BlockState, pos: BlockPos) -> PathType {
     check_neighbour_blocks_or(state_at, pos, PathType::Walkable)
 }
 
 /// `checkNeighbourBlocks(..., blockPathType)`：没有危险邻居时返回传入的类型。
 fn check_neighbour_blocks_or(
-    state_at: &dyn Fn(BlockPos) -> BlockState,
+    state_at: &impl Fn(BlockPos) -> BlockState,
     pos: BlockPos,
     unchanged: PathType,
 ) -> PathType {
@@ -1780,13 +2024,10 @@ impl Search<'_> {
         Some(index)
     }
 
-    fn swim_cached_path_type(&mut self, x: i32, y: i32, z: i32) -> PathType {
-        if let Some(&found) = self.type_cache.get(&(x, y, z)) {
-            return found;
-        }
-        let found = self.swim_path_type(x, y, z);
-        self.type_cache.insert((x, y, z), found);
-        found
+    fn swim_cached_path_type(&self, x: i32, y: i32, z: i32) -> PathType {
+        self.caches
+            .mobs
+            .get_or(BlockPos::new(x, y, z), || self.swim_path_type(x, y, z))
     }
 
     /// `SwimNodeEvaluator.getPathTypeOfMob`：实体占的每一格都要是水（或可以跃出的空气），
@@ -2037,3 +2278,6 @@ impl Search<'_> {
         Some(index)
     }
 }
+
+#[cfg(test)]
+mod tests;

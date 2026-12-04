@@ -5,7 +5,7 @@
 
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_data::registries::data_component_type as kinds;
-use mc_bamboo_loot::{enchantment_defs_all, enchantment_id};
+use mc_bamboo_loot::enchantment_id;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, PatchEntry},
     packet::play::SetPlayerInventory,
@@ -43,7 +43,8 @@ pub(crate) fn enchant(
     let Some(id_in_registry) = enchantment_id(name) else {
         return Err(fail("argument.resource.not_found"));
     };
-    let Some(def) = enchantment_defs_all().iter().find(|def| def.name == name) else {
+    let data = region.global.data.clone();
+    let Some(def) = data.loot.enchantment_def(id_in_registry) else {
         return Err(fail("argument.resource.not_found"));
     };
     if level > def.max_level {

@@ -2171,6 +2171,7 @@ dependencies = [
  "mc-bamboo-data",
  "mc-bamboo-nbt",
  "mc-bamboo-protocol",
+ "mc-bamboo-recipes",
  "md-5",
  "serde_json",
  "thiserror 2.0.21",

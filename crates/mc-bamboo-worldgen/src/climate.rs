@@ -252,8 +252,19 @@ impl<T> ParameterList<T> {
     /// `Climate.ParameterList.findValue(target)`，走 R 树。
     #[inline]
     pub fn find_value(&self, target: TargetPoint) -> &T {
+        &self.values[self.find_leaf(target)]
+    }
+
+    /// [`find_value`](Self::find_value) 命中的那片叶子的下标（条目在表里的序号），同样
+    /// 把它记成当前线程的「上一次命中」。
+    ///
+    /// The index (entry position in the list) of the leaf
+    /// [`find_value`](Self::find_value) hits; likewise recorded as this thread's
+    /// last hit.
+    #[inline]
+    pub fn find_leaf(&self, target: TargetPoint) -> usize {
         let array = target.to_array();
-        let leaf = LAST_RESULTS.with(|slots| {
+        LAST_RESULTS.with(|slots| {
             let mut slots = slots.borrow_mut();
             if slots.len() <= self.id {
                 slots.resize(self.id + 1, None);
@@ -261,8 +272,39 @@ impl<T> ParameterList<T> {
             let leaf = search(&self.root, &array, slots[self.id], &self.points);
             slots[self.id] = Some(leaf);
             leaf
-        });
+        })
+    }
+
+    /// 下标为 `leaf` 的条目的值。
+    /// The value of the entry at index `leaf`.
+    pub fn value_of(&self, leaf: usize) -> &T {
         &self.values[leaf]
+    }
+
+    /// 当前线程上这张表「上一次命中的叶子」，没查过或清掉以后是 `None`。
+    ///
+    /// This table's last hit leaf on the current thread; `None` before any
+    /// lookup or after a reset.
+    pub fn last_leaf(&self) -> Option<usize> {
+        LAST_RESULTS.with(|slots| slots.borrow().get(self.id).copied().flatten())
+    }
+
+    /// 把当前线程上这张表的「上一次命中」拨成 `leaf`（必须是表里条目的下标）。重放一串
+    /// 已经知道结果的查询时用：拨到那一串最后命中的叶子，状态就和真查了一遍一样。
+    ///
+    /// Move this table's last hit on the current thread to `leaf` (which must be
+    /// an entry index). Used to replay a sequence of lookups whose results are
+    /// known: moving to the sequence's final leaf leaves the same state as
+    /// really running it.
+    pub fn set_last_leaf(&self, leaf: Option<usize>) {
+        debug_assert!(leaf.is_none_or(|leaf| leaf < self.points.len()));
+        LAST_RESULTS.with(|slots| {
+            let mut slots = slots.borrow_mut();
+            if slots.len() <= self.id {
+                slots.resize(self.id + 1, None);
+            }
+            slots[self.id] = leaf;
+        });
     }
 
     /// `Climate.ParameterList.findValueBruteForce(target)`，用来校验 R 树。
@@ -283,13 +325,7 @@ impl<T> ParameterList<T> {
     ///
     /// Clear this table's previous result on the current thread to start from a fixed state.
     pub fn reset(&self) {
-        LAST_RESULTS.with(|slots| {
-            let mut slots = slots.borrow_mut();
-            if slots.len() <= self.id {
-                slots.resize(self.id + 1, None);
-            }
-            slots[self.id] = None;
-        });
+        self.set_last_leaf(None);
     }
 }
 

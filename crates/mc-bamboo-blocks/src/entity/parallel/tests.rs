@@ -277,16 +277,31 @@ fn merging_items_are_the_only_observable_difference_class() {
     assert_eq!(format!("{two:?}"), format!("{eight:?}"));
 }
 
+/// 压测用的环境变量：逗号分隔的数列，没有时用缺省值。
+fn env_list(name: &str, default: &[usize]) -> Vec<usize> {
+    std::env::var(name)
+        .ok()
+        .map(|text| {
+            text.split(',')
+                .filter_map(|part| part.trim().parse().ok())
+                .collect::<Vec<usize>>()
+        })
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| default.to_vec())
+}
+
 /// 压力基准：几千个掉落物 + 几百个下落方块，量「算」「落地」「快照复制」和线程曲线。
 ///
 /// 手工跑：`cargo test -p mc-bamboo-blocks --release --lib entity::parallel::tests::stress -- --ignored --nocapture`。
+/// `STRESS_TICKS`（缺省 10）、`STRESS_THREADS`（缺省 `1,2,4,8`）调刻数和线程档。
 #[test]
 #[ignore = "压力基准，手工跑"]
 fn stress_reports_compute_apply_and_clone_costs() {
     use std::time::Instant;
 
     let blocks = flat_blocks();
-    for threads in [1, 2, 4, 8] {
+    let rounds = env_list("STRESS_TICKS", &[10])[0].max(1);
+    for threads in env_list("STRESS_THREADS", &[1, 2, 4, 8]) {
         let mut level = TestLevel::new();
         let mut ticks = BlockTicks::new();
         {
@@ -311,7 +326,7 @@ fn stress_reports_compute_apply_and_clone_costs() {
         let executor = WorkerPool::new("mob-stress", threads).expect("起实体线程池");
         let mut totals = crate::entity::parallel::PhaseTimes::default();
         let start = Instant::now();
-        for _ in 0..10 {
+        for _ in 0..rounds {
             let mut world = World::new(&mut level, &mut ticks);
             let times = crate::entity::parallel::tick_entities_parallel_timed(
                 &blocks, &mut world, &executor,
@@ -329,6 +344,79 @@ fn stress_reports_compute_apply_and_clone_costs() {
             totals.publish,
             totals.apply
         );
+    }
+}
+
+/// 压力基准：密集掉落物合并。同一块平地每轮新放 `MERGE_COUNT`（缺省 500）个同类单件
+/// 物品，按 `MERGE_SPACING`（缺省 `0.1,8` 两档交替）的间距铺成方阵，7 宽度并行驱动跑
+/// `MERGE_TICKS`（缺省 80）刻，`MERGE_ROUNDS`（缺省 2）轮。报每刻墙上时间的
+/// p50 / p99、四段累计和最后剩下的实体数。
+///
+/// Stress benchmark for dense item merging: `MERGE_COUNT` single items of one kind laid
+/// out on a grid at `MERGE_SPACING` blocks, ticked by the 7-wide parallel driver.
+#[test]
+#[ignore = "压力基准，手工跑"]
+fn item_merge_density_stress() {
+    use std::time::{Duration, Instant};
+
+    let blocks = flat_blocks();
+    let count = env_list("MERGE_COUNT", &[500])[0];
+    let ticks_per_round = env_list("MERGE_TICKS", &[80])[0].max(1);
+    let rounds = env_list("MERGE_ROUNDS", &[2])[0].max(1);
+    let threads = env_list("MERGE_THREADS", &[7])[0].max(1);
+    let spacings: Vec<f64> = std::env::var("MERGE_SPACING")
+        .ok()
+        .map(|text| {
+            text.split(',')
+                .filter_map(|part| part.trim().parse().ok())
+                .collect::<Vec<f64>>()
+        })
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| vec![0.1, 8.0]);
+    let executor = WorkerPool::new("merge-stress", threads).expect("起实体线程池");
+    let side = (count as f64).sqrt().ceil() as usize;
+    for round in 0..rounds {
+        for &spacing in &spacings {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                for index in 0..count {
+                    let x = 0.5 + (index % side) as f64 * spacing;
+                    let z = 0.5 + (index / side) as f64 * spacing;
+                    world.spawn_entity(Entity::ground_item(
+                        Vec3::new(x, 65.0, z),
+                        ItemStack::new(1, 1),
+                    ));
+                }
+            }
+            let mut totals = crate::entity::parallel::PhaseTimes::default();
+            let mut walls: Vec<Duration> = Vec::with_capacity(ticks_per_round);
+            for _ in 0..ticks_per_round {
+                let mut world = World::new(&mut level, &mut ticks);
+                let start = Instant::now();
+                let times = crate::entity::parallel::tick_entities_parallel_timed(
+                    &blocks, &mut world, &executor,
+                );
+                walls.push(start.elapsed());
+                totals.clone += times.clone;
+                totals.compute += times.compute;
+                totals.publish += times.publish;
+                totals.apply += times.apply;
+            }
+            let alive = World::new(&mut level, &mut ticks).live_entities().len();
+            walls.sort_unstable();
+            let pick = |p: f64| walls[((walls.len() - 1) as f64 * p).round() as usize];
+            println!(
+                "round={round} spacing={spacing} threads={threads} alive={alive} \
+                 tick-us p50={} p99={} compute={:?} publish={:?} apply={:?}",
+                pick(0.5).as_micros(),
+                pick(0.99).as_micros(),
+                totals.compute,
+                totals.publish,
+                totals.apply
+            );
+        }
     }
 }
 

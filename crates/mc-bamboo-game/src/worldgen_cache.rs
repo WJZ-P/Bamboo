@@ -196,7 +196,8 @@ pub fn release_if_idle() -> bool {
     }
     crate::worldgen::release_terrain_cache();
     crate::worldgen_features::release_feature_cache();
-    crate::worldgen_light::clear_final_blocks_cache();
+    crate::worldgen_light::clear_light_base_cache();
+    crate::worldgen_features::clear_primed_heights();
     IDLE_RELEASES.fetch_add(1, Ordering::Relaxed);
     true
 }

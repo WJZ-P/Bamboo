@@ -4,8 +4,8 @@
 //! 堆叠数的栈拆开。箱子填充还要再按 `fill` 的规则洗牌和拆分，随机数的取数
 //! 次数和官方一致。
 //!
-//! 数据包里的表以 JSON 原样放在 `mc-bamboo-data`，第一次用到时解析并缓存。
-//! 缓存是进程级的，表只依赖静态数据，和世界种子无关。
+//! 表的原文（内置的在 `mc-bamboo-data`，数据包的在各代的 [`crate::LootData`] 里）第一次
+//! 用到时解析，结果缓存在那一代的 `LootData` 里。
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +18,6 @@ use crate::context::{LootContext, LootParams};
 use crate::entry::ItemSink;
 use crate::function::{LootFunction, parse_modifier};
 use crate::json::{object, opt_array, opt_string};
-use crate::name_cache::NameCache;
 use crate::pool::LootPool;
 use crate::random_sequence::RandomSequences;
 use crate::stack::LootStack;
@@ -67,24 +66,13 @@ impl LootTable {
         })
     }
 
-    /// 按注册表名字取表，解析结果按名字缓存。
+    /// 按注册表名字取**内置**的表（没有数据包、内置标签下的那一份）。游戏里要按世界的
+    /// 那一代取，用 [`crate::LootData::table`]。
+    ///
+    /// A **built-in** table by registry name (no data packs, built-in tags). The game
+    /// reads its world's generation through [`crate::LootData::table`].
     pub fn from_name(name: &str) -> Result<Arc<Self>> {
-        if let Some(table) = TABLES.get(name) {
-            return Ok(table);
-        }
-        let generation = mc_bamboo_data::active_generation();
-        // 数据包的覆盖层优先，没有才是内置的表。
-        // The data pack overlay first, the built-in table otherwise.
-        let raw =
-            crate::overlay::table(name).ok_or_else(|| LootError::UnknownTable(name.to_owned()))?;
-        let value: Value = serde_json::from_str(&raw)
-            .map_err(|error| LootError::Invalid(format!("{name}: {error}")))?;
-        let table = Arc::new(Self::parse(&value).map_err(|error| match error {
-            LootError::Invalid(message) => LootError::Invalid(format!("{name}: {message}")),
-            error => error,
-        })?);
-        TABLES.insert(generation, name, Arc::clone(&table));
-        Ok(table)
+        crate::LootData::built_in().table(name)
     }
 
     pub fn param_set(&self) -> Option<&str> {
@@ -250,19 +238,6 @@ impl LootTable {
         Ok(fallback)
     }
 }
-
-/// 覆盖层换代时清掉按名字缓存的解析结果（见 [`crate::overlay::install`]）。
-///
-/// Clear the tables cached by name when the overlay changes (see
-/// [`crate::overlay::install`]).
-pub(crate) fn clear_cache() {
-    TABLES.clear();
-}
-
-/// 按名字缓存的表；标签换代时自己作废（见 [`NameCache`]）。
-///
-/// Tables cached by name; void once the tags change (see [`NameCache`]).
-static TABLES: NameCache<Arc<LootTable>> = NameCache::new();
 
 /// `LootTable.createStackSplitter`：数量小于最大堆叠数就原样输出，
 /// 否则按最大堆叠数切开，直到数量为 0。

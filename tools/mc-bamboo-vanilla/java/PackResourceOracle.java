@@ -35,7 +35,8 @@ class PackResourceOracle {
             throw new IllegalStateException("selection: " + repository.getSelectedIds());
         }
         try (var manager = new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
-            for (String directory : List.of("recipe", "advancement")) {
+            for (String directory : List.of("recipe", "advancement", "loot_table", "predicate",
+                    "item_modifier", "context_int_provider", "context_float_provider", "slot_source")) {
                 var winners = manager.listResources(directory, id -> id.getPath().endsWith(".json"));
                 for (var entry : new TreeMap<>(winners).entrySet()) {
                     emit(entry.getKey(), entry.getValue());

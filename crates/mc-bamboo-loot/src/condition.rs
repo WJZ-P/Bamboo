@@ -233,8 +233,11 @@ impl LootCondition {
                 attribute: string(required(map, "attribute", what)?, "attribute")?.to_owned(),
                 value: required(map, "value", what)?.clone(),
             }),
-            other => Err(LootError::Unsupported(format!(
-                "loot condition `{other}` in {what}"
+            // 官方 `loot_condition_type` 注册表的 20 种都在上面，别的名字是解码失败。
+            // All 20 types of the official `loot_condition_type` registry are above; any
+            // other name is a decoding failure.
+            other => Err(LootError::Invalid(format!(
+                "unknown loot condition type `{other}` in {what}"
             ))),
         }
     }
@@ -545,9 +548,18 @@ fn parse_terms(
             .iter()
             .map(|value| LootCondition::parse_at(value, "term", depth + 1))
             .collect(),
-        Value::String(name) if name.starts_with('#') => Err(LootError::Unsupported(format!(
-            "condition tag `{name}` in {what}"
-        ))),
+        // `LootItemCondition.LIST_CODEC`（holder set）的 `#标签`：展开成这张表里的那些
+        // 谓词，顺序照标签；没有这个标签是解码失败。
+        // A `#tag` of `LootItemCondition.LIST_CODEC` (a holder set): the predicates the
+        // tag holds, in tag order; a missing tag is a decoding failure.
+        Value::String(tag) if tag.starts_with('#') => {
+            let name = crate::entity_parts::namespaced(tag.trim_start_matches('#'));
+            crate::data::current_tag(crate::data::Kind::Predicate, &name)
+                .ok_or_else(|| LootError::Invalid(format!("Unknown predicate tag #{name}")))?
+                .iter()
+                .map(|member| parse_reference(member, what, depth + 1))
+                .collect()
+        }
         _ => Err(LootError::Invalid(format!("{what} terms must be an array"))),
     }
 }
@@ -631,9 +643,12 @@ fn optional_bool_field(
 
 /// 按注册表名字展开条件引用。
 fn parse_reference(name: &str, what: &str, depth: usize) -> Result<LootCondition> {
-    // 数据包的覆盖层优先，没有才是内置的谓词。
-    // The data pack overlay first, the built-in predicate otherwise.
-    let raw = crate::overlay::predicate(name)
+    // 按正在解析的那一代查：数据包的那一层优先，没有才是内置的谓词。
+    // Looked up in the generation being parsed for: the data pack layer first, the
+    // built-in predicate otherwise.
+    let name = &crate::entity_parts::namespaced(name);
+    crate::data::record(crate::data::Kind::Predicate, name);
+    let raw = crate::data::current(|data| data.text(crate::data::Kind::Predicate, name))
         .ok_or_else(|| LootError::Invalid(format!("unknown loot condition `{name}` in {what}")))?;
     let value: Value = serde_json::from_str(&raw)
         .map_err(|error| LootError::Invalid(format!("{name}: {error}")))?;

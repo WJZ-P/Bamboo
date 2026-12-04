@@ -10,6 +10,49 @@ use std::{fmt, sync::Arc};
 pub struct RecipeSource {
     registry: Option<Arc<RecipeRegistry>>,
     brewing_tag: Option<Arc<[i32]>>,
+    fuel_numbers: Option<Arc<dyn FuelNumbers>>,
+}
+
+/// 用燃料的是哪种工作站：`cooking_fuel` / `brewing_fuel` 里按名字引用的数值在官方是带着
+/// 这个方块的掉落上下文求值的（`BaseContainerBlockEntity.getLootContext`）。
+///
+/// The workstation burning a fuel: official evaluates the numbers `cooking_fuel` /
+/// `brewing_fuel` refer to by name in a loot context of this block
+/// (`BaseContainerBlockEntity.getLootContext`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FuelStation {
+    Furnace,
+    BlastFurnace,
+    Smoker,
+    BrewingStand,
+}
+
+impl FuelStation {
+    /// 官方内置的 `minecraft:block/fast_cooking` 谓词：高炉和烟熏炉。
+    ///
+    /// The built-in `minecraft:block/fast_cooking` predicate: blast furnaces and smokers.
+    pub fn fast_cooking(self) -> bool {
+        matches!(self, Self::BlastFurnace | Self::Smoker)
+    }
+}
+
+/// 一代里 `context_int_provider` / `context_float_provider` 两张表的求值。只有数据包动过
+/// 战利品族或标签的那些代才带；没带时用 [`crate::workstations`] 里写死的内置数值。
+///
+/// Evaluation of the `context_int_provider` / `context_float_provider` registries of one
+/// generation. Only generations whose packs touch the loot family or the tags carry one;
+/// without it the built-in numbers hard-coded in [`crate::workstations`] apply.
+pub trait FuelNumbers: Send + Sync {
+    /// 按名字求一个整数；没有这个名字、或者求不出来是 `None`（调用方用缺省值）。
+    ///
+    /// An int by name; `None` when the name is missing or cannot be evaluated (the caller
+    /// falls back to its default).
+    fn int(&self, key: &str, station: FuelStation) -> Option<i32>;
+
+    /// 按名字求一个浮点数，约定同 [`FuelNumbers::int`]。
+    ///
+    /// A float by name, with the conventions of [`FuelNumbers::int`].
+    fn float(&self, key: &str, station: FuelStation) -> Option<f32>;
 }
 
 fn core_brewing_tag() -> &'static [i32] {
@@ -41,10 +84,25 @@ impl RecipeSource {
         self
     }
 
-    /// 无自定义配方或药水槽位标签。
-    /// Core recipe and brewing input bindings.
+    /// 这一代的燃料数值按 `numbers` 求值（见 [`FuelNumbers`]）。
+    ///
+    /// Evaluate fuel numbers of this generation through `numbers` (see [`FuelNumbers`]).
+    pub fn with_fuel_numbers(mut self, numbers: Option<Arc<dyn FuelNumbers>>) -> Self {
+        self.fuel_numbers = numbers;
+        self
+    }
+
+    /// 这一代自己的燃料数值求值；没有就是内置数值。
+    ///
+    /// This generation's own fuel number evaluation; the built-in numbers when absent.
+    pub fn fuel_numbers(&self) -> Option<&Arc<dyn FuelNumbers>> {
+        self.fuel_numbers.as_ref()
+    }
+
+    /// 无自定义配方、药水槽位标签或燃料数值。
+    /// Core recipe, brewing input and fuel number bindings.
     pub fn is_core(&self) -> bool {
-        self.registry.is_none() && self.brewing_tag.is_none()
+        self.registry.is_none() && self.brewing_tag.is_none() && self.fuel_numbers.is_none()
     }
 
     /// 内置配方和标签的固定句柄。
@@ -52,6 +110,7 @@ impl RecipeSource {
     pub const CORE: Self = Self {
         registry: None,
         brewing_tag: None,
+        fuel_numbers: None,
     };
 
     /// 本代的配方索引。
@@ -77,6 +136,11 @@ impl PartialEq for RecipeSource {
     fn eq(&self, other: &Self) -> bool {
         if self.brewing_tag != other.brewing_tag {
             return false;
+        }
+        match (&self.fuel_numbers, &other.fuel_numbers) {
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+            (None, None) => {}
+            _ => return false,
         }
         match (&self.registry, &other.registry) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),

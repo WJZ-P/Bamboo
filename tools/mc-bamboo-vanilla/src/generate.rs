@@ -987,24 +987,41 @@ fn expand_tag(
 /// Preserve criterion and ingredient member order in the core resource layer.
 fn write_pack_files(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     let mut files = BTreeMap::new();
-    for (dir, sources) in [
-        ("recipe", &data.recipe_sources),
-        ("advancement", &data.advancements),
-        ("tags", &data.tag_sources),
+    for (dir, sources, table) in [
+        ("recipe", &data.recipe_sources, None),
+        ("advancement", &data.advancements, None),
+        ("tags", &data.tag_sources, None),
+        ("slot_source", &data.slot_sources, None),
+        ("item_modifier", &data.item_modifiers, None),
+        ("loot_table", &data.loot_tables, Some("LOOT_TABLES")),
+        ("predicate", &data.loot_predicates, Some("LOOT_PREDICATES")),
+        (
+            "context_int_provider",
+            &data.context_int_providers,
+            Some("CONTEXT_INT_PROVIDERS"),
+        ),
+        (
+            "context_float_provider",
+            &data.context_float_providers,
+            Some("CONTEXT_FLOAT_PROVIDERS"),
+        ),
     ] {
-        for (id, text) in sources {
+        for (index, (id, text)) in sources.iter().enumerate() {
             let (ns, path) = id
                 .split_once(':')
                 .ok_or_else(|| format!("invalid resource key {id}"))?;
-            files.insert(format!("{ns}/{dir}/{path}.json"), text);
+            let value = match table {
+                Some(name) => format!("super::loot::{name}[{index}].1"),
+                None => format!("{:?}", text.lines().map(str::trim).collect::<String>()),
+            };
+            files.insert(format!("{ns}/{dir}/{path}.json"), value);
         }
     }
     let mut out = String::from(
-        "/// 核心包的配方、进度和标签原文。\n/// Raw recipes, advancements and tags in the core pack.\n#[rustfmt::skip]\npub static PACK_FILES: &[(&str, &str)] = &[\n",
+        "/// 核心包中八张可重载表和标签的原文。\n/// The eight reloadable registries and tag files in the core pack.\n#[rustfmt::skip]\npub static PACK_FILES: &[(&str, &str)] = &[\n",
     );
-    for (key, text) in files {
-        let raw: String = text.lines().map(str::trim).collect();
-        let _ = writeln!(out, "    ({key:?}, {raw:?}),");
+    for (key, value) in files {
+        let _ = writeln!(out, "    ({key:?}, {value}),");
     }
     out.push_str("];\n");
     fs::write(output_dir.join("pack_files.rs"), out).map_err(|err| err.to_string())

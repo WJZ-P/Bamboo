@@ -97,7 +97,12 @@ pub(super) fn enchant_equipment(
     special: f32,
     random: &dyn mc_bamboo_blocks::random::RandomSource,
 ) {
-    let levels = mob_spawn_enchantments(&LootStack::new(stack.item, stack.count), special, random);
+    let levels = mob_spawn_enchantments(
+        mc_bamboo_loot::LootData::built_in(),
+        &LootStack::new(stack.item, stack.count),
+        special,
+        random,
+    );
     if !levels.is_empty() {
         let mut patch = stack.patch();
         patch.put(

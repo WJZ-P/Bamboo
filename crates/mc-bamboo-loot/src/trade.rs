@@ -19,7 +19,6 @@ use crate::condition::LootCondition;
 use crate::context::{LevelView, LootContext, LootParams, Position};
 use crate::function::LootFunction;
 use crate::json::{field, i32_value, object, opt_bool, opt_string, required};
-use crate::name_cache::NameCache;
 use crate::names::{Registry, item_id, item_name};
 use crate::number::{FloatProvider, IntProvider, parse_float_provider, parse_int_provider};
 use crate::random_sequence::RandomSequences;
@@ -285,24 +284,13 @@ impl TradeSet {
     }
 }
 
-/// 按名字缓存的交易；标签换代时自己作废（见 [`NameCache`]）。
+/// 按名字取一条解析好的**内置标签下**的交易。游戏里按世界那一代取，见
+/// [`crate::LootData::trade`]。
 ///
-/// Trades cached by name; void once the tags change (see [`NameCache`]).
-static TRADES: NameCache<Arc<VillagerTrade>> = NameCache::new();
-
-/// 按名字取一条解析好的交易。解析结果按名字缓存，数据包原文仍是唯一来源。
+/// A parsed trade by name **under the built-in tags**. The game reads its world's
+/// generation through [`crate::LootData::trade`].
 pub fn trade(name: &str) -> Result<Arc<VillagerTrade>> {
-    if let Some(cached) = TRADES.get(name) {
-        return Ok(cached);
-    }
-    let generation = mc_bamboo_data::active_generation();
-    let raw = data::trade(name)
-        .ok_or_else(|| LootError::Invalid(format!("unknown villager trade `{name}`")))?;
-    let value: Value = serde_json::from_str(raw)
-        .map_err(|error| LootError::Invalid(format!("villager trade `{name}`: {error}")))?;
-    let parsed = Arc::new(VillagerTrade::parse(&value)?);
-    TRADES.insert(generation, name, Arc::clone(&parsed));
-    Ok(parsed)
+    crate::LootData::built_in().trade(name)
 }
 
 /// 一次交易生成的世界参数。`villager_type` 是官方 `villager/variant` 组件的值，
@@ -328,6 +316,23 @@ pub fn add_offers_from_trade_set(
     add_offers_from_trade_set_with_level(set, params, None, sequences, fallback, offers)
 }
 
+/// 同 [`add_offers_from_trade_set`]，交易里的标签和按名字的引用按 `data` 那一代解析。
+///
+/// Like [`add_offers_from_trade_set`], with tags and references by name in the trades
+/// resolved in the generation of `data`.
+pub fn add_offers_from_trade_set_in(
+    data: &crate::LootData,
+    set: &TradeSet,
+    params: &TradeParams,
+    sequences: Option<&RandomSequences>,
+    fallback: &dyn mc_bamboo_blocks::random::RandomSource,
+    offers: &mut Vec<GeneratedOffer>,
+) -> Result<()> {
+    let mut loot_params = trade_loot_params(params, None);
+    loot_params.data = Some(data);
+    add_offers(set, &loot_params, sequences, fallback, offers)
+}
+
 /// 带 `LevelView` 的版本：`exploration_map` 这类需要世界数据的 `given_item_modifier`
 /// 用得上。真实游戏侧目前传 `None`（结构定位 / 建图要世界线程的可变 `MapStore`），
 /// 对拍夹具传一个假视图注入固定的结构落点。
@@ -345,6 +350,16 @@ pub fn add_offers_from_trade_set_with_level(
     offers: &mut Vec<GeneratedOffer>,
 ) -> Result<()> {
     let loot_params = trade_loot_params(params, level);
+    add_offers(set, &loot_params, sequences, fallback, offers)
+}
+
+fn add_offers(
+    set: &TradeSet,
+    loot_params: &LootParams<'_>,
+    sequences: Option<&RandomSequences>,
+    fallback: &dyn mc_bamboo_blocks::random::RandomSource,
+    offers: &mut Vec<GeneratedOffer>,
+) -> Result<()> {
     let cached = set
         .random_sequence
         .as_deref()
@@ -353,7 +368,7 @@ pub fn add_offers_from_trade_set_with_level(
         Some(source) => source.as_ref(),
         None => fallback,
     };
-    let context = LootContext::new(&loot_params, source);
+    let context = LootContext::new(loot_params, source);
     let amount = set.amount(&context)?.max(0) as usize;
     let mut remaining: Vec<&str> = set.entries.iter().map(String::as_str).collect();
     let mut added = 0;
@@ -363,7 +378,7 @@ pub fn add_offers_from_trade_set_with_level(
             return Err(LootError::Invalid("trade index out of range".to_owned()));
         }
         let name = remaining[index as usize];
-        let offer = trade(name)?.get_offer(&context)?;
+        let offer = context.data().trade(name)?.get_offer(&context)?;
         if set.allow_duplicates {
             match offer {
                 Some(offer) => {

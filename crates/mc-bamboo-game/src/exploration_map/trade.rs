@@ -5,7 +5,10 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
 };
 
 use mc_bamboo_blocks::entity::{
@@ -93,6 +96,11 @@ pub(super) struct Search {
     reader: Option<StructureReader>,
     claims: Sender<Claim>,
     maps: RefCell<Vec<PreparedMap>>,
+    /// 交易里的标签和按名字的引用要看的那一代；只定位结构的搜索用内置的。
+    ///
+    /// The generation tags and references by name in trades resolve in; a search that
+    /// only locates structures uses the built-in one.
+    loot: Arc<mc_bamboo_loot::LootData>,
 }
 
 impl Search {
@@ -108,7 +116,16 @@ impl Search {
             reader,
             claims,
             maps: RefCell::new(Vec::new()),
+            loot: mc_bamboo_loot::LootData::built_in().clone(),
         }
+    }
+
+    /// 换成发起请求时世界的那一代。
+    ///
+    /// Use the generation the world had when the request was made.
+    fn in_generation(mut self, loot: Arc<mc_bamboo_loot::LootData>) -> Self {
+        self.loot = loot;
+        self
     }
 
     fn read(&self, pos: ChunkPos) -> Result<Option<Option<Cow<'_, Tag>>>, String> {
@@ -271,6 +288,10 @@ impl Search {
 }
 
 impl LevelView for Search {
+    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
+        &self.loot
+    }
+
     fn is_loaded(&self, x: i32, _: i32, z: i32) -> Option<bool> {
         Some(self.loaded.contains_key(&ChunkPos::new(x >> 4, z >> 4)))
     }
@@ -745,7 +766,7 @@ impl World {
         };
         let sets: Vec<_> = profession.trade_sets_by_level[first..last]
             .iter()
-            .filter_map(|name| TradeSet::parse(name).ok())
+            .filter_map(|name| region.global.data.loot.scope(|| TradeSet::parse(name)).ok())
             .collect();
         let sequences = region
             .loot_sequences
@@ -774,7 +795,8 @@ impl World {
                     .and_then(|host| host.io())
                     .map(|io| io.structure_reader()),
                 work.claims_sender(),
-            ),
+            )
+            .in_generation(region.global.data.loot.clone()),
             sets,
             params: TradeParams {
                 world_seed: region.loot_sequences.world_seed(),

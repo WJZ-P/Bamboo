@@ -443,6 +443,30 @@ impl Section {
         self.blocks.set(index, state);
     }
 
+    /// 生成期光照专用的写：只改方块和「非空气方块数」，也就是光引擎会读的两样。
+    /// 段哈希、随机刻、流体、危险邻居这几个计数都不维护（每格要查好几张状态表、算两次
+    /// 格哈希，而地物写一块有上万条），所以写过的段只能留在光照用的区块里。
+    ///
+    /// A write for generation-time light only: it maintains the blocks and the
+    /// non-air count, the two things the light engine reads. The section hash and
+    /// the random-tick, fluid and dangerous-neighbour counts are not maintained
+    /// (each costs state-table lookups or two cell hashes per write, and a chunk
+    /// receives tens of thousands of feature writes), so a section written this
+    /// way must stay inside a light-only chunk.
+    fn set_block_for_light(&mut self, x: usize, y: usize, z: usize, state: u32) {
+        let index = Self::block_index(x, y, z);
+        let previous = self.blocks.get(index);
+        if previous == state {
+            return;
+        }
+        match (is_air(previous), is_air(state)) {
+            (true, false) => self.non_air_blocks += 1,
+            (false, true) => self.non_air_blocks -= 1,
+            _ => {}
+        }
+        self.blocks.set(index, state);
+    }
+
     /// 整段方块状态的 128 位哈希，红石缓存的段哈希键读它。
     ///
     /// 调试构建里顺手整段重算一遍，确认增量更新没算错。
@@ -800,6 +824,26 @@ impl Chunk {
         Ok(chunk)
     }
 
+    /// 生成期光照专用：在 [`for_light`](Self::for_light) 建的区块上改一格，只维护光引擎
+    /// 要读的东西（段方块和段的非空气方块数）。高度图、方块实体表、随机刻掩码、段哈希
+    /// 和段里别的计数都不动，所以改过的区块只能交给光引擎；天空光源表
+    /// 也不动，改完一批以后由调用方调 [`initialize_light_sources`](Self::initialize_light_sources)
+    /// 整张重算。`y` 必须在世界里。
+    ///
+    /// For generation-time light only: change one cell of a chunk built by
+    /// [`for_light`](Self::for_light), maintaining just what the light engine reads
+    /// (section blocks and non-air counts). Heightmaps, block entities, the
+    /// random-tick mask, section hashes and the other section counts are untouched,
+    /// so the chunk may only go to the light engine afterwards; the sky-light
+    /// sources are untouched too: after a batch the
+    /// caller recomputes them with
+    /// [`initialize_light_sources`](Self::initialize_light_sources). `y` must be
+    /// inside the world.
+    pub(crate) fn set_block_for_light(&mut self, x: usize, y: i32, z: usize, state: u32) {
+        let (section, local_y) = self.locate(y);
+        self.sections[section].set_block_for_light(x, local_y, z, state);
+    }
+
     /// 写入一个告示牌，坐标由调用方校验过。
     pub(crate) fn put_sign(
         &mut self,
@@ -851,6 +895,18 @@ impl Chunk {
         section.maybe_has(|state| {
             mc_bamboo_data::collision_shape_kind(state) != mc_bamboo_data::CollisionShapeKind::Empty
         })
+    }
+
+    /// 这个 16³ 段里没有寻路的危险邻居方块（见 [`Section::is_safe_path_neighbor`]）。
+    /// 世界高度外的段按「不安全」回答。
+    ///
+    /// Whether a 16³ section holds no dangerous pathfinding neighbour (see
+    /// [`Section::is_safe_path_neighbor`]). Sections outside the build height answer false.
+    pub fn section_is_safe_path_neighbor(&self, section_y: i32) -> bool {
+        self.height
+            .section_index(section_y)
+            .and_then(|index| self.sections.get(index))
+            .is_some_and(Section::is_safe_path_neighbor)
     }
 
     /// `section_y` 是 `pos.y >> 4` 的整段方块状态哈希，红石缓存的段哈希键读它。

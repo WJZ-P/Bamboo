@@ -217,6 +217,16 @@ impl BlockSource for ReadOnlyWorld<'_> {
             .section_has_any_collision(ChunkPos::new(section_x, section_z), section_y)
     }
 
+    fn section_is_safe_path_neighbor(
+        &self,
+        section_x: i32,
+        section_y: i32,
+        section_z: i32,
+    ) -> bool {
+        self.chunks
+            .section_is_safe_path_neighbor(ChunkPos::new(section_x, section_z), section_y)
+    }
+
     /// 官方 `PoiManager.getInRange(#bee_home, center, radius, ANY)`。并行驱动
     /// 读的是**本刻开始时拷下来的 POI 快照**（`self.poi`），算阶段内 Bee 找巢
     /// 不会看到别的实体这一刻新放 / 挖掉的蜂巢；精确驱动读的是 `RegionLevel`

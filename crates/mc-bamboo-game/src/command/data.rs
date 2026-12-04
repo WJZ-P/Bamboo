@@ -544,8 +544,14 @@ fn compute(
     let random = here.random.source();
     let context = LootContext::new(&params, random);
     let failed = |_| fail("argument.resource_or_id.failed_to_parse");
+    // 按名字的提供器和内联值里的引用都看世界当前那一代。
+    // A provider by name and the references inside an inline value both resolve in the
+    // world's current generation.
+    let data = &here.global.data.loot;
     if float {
-        let provider = mc_bamboo_loot::parse_float_provider(&json, "provider").map_err(failed)?;
+        let provider = data
+            .scope(|| mc_bamboo_loot::parse_float_provider(&json, "provider"))
+            .map_err(failed)?;
         let value = if standalone {
             provider
                 .get_float_unsafe(&context)
@@ -555,7 +561,9 @@ fn compute(
         };
         Ok(Tag::Float(value))
     } else {
-        let provider = mc_bamboo_loot::parse_int_provider(&json, "provider").map_err(failed)?;
+        let provider = data
+            .scope(|| mc_bamboo_loot::parse_int_provider(&json, "provider"))
+            .map_err(failed)?;
         let value = if standalone {
             provider
                 .get_unsafe(&context)

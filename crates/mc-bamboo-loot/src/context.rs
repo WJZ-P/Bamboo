@@ -341,6 +341,21 @@ pub struct ExplorationMapResult {
 /// 返回 `None` 表示本实现拿不到这个信息，求值会以 `Unsupported` 结束。
 /// 不能拿默认值冒充：比如把生物群系当成 0，背鳍箱子的条件就会悄悄变错。
 pub trait LevelView {
+    /// 此世界当前数据代的配方，供掉落修饰器读取。
+    /// Recipes of this world's data generation, used by loot modifiers.
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        mc_bamboo_recipes::RecipeManager::global()
+    }
+
+    /// 此世界当前数据代的战利品族（表、谓词、修饰器、提供器、槽位来源）。缺省是内置的
+    /// 那一份。
+    ///
+    /// The loot family (tables, predicates, modifiers, providers, slot sources) of this
+    /// world's data generation. The default is the built-in one.
+    fn loot_data(&self) -> &crate::LootData {
+        crate::LootData::built_in()
+    }
+
     fn is_loaded(&self, x: i32, y: i32, z: i32) -> Option<bool>;
     fn block_state(&self, x: i32, y: i32, z: i32) -> Option<BlockState>;
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32>;
@@ -439,14 +454,14 @@ pub trait LevelView {
         None
     }
 
-    /// 已加载的物品修饰器；同一个注册项在一次求值中应返回同一个 Arc。缺省读数据包的
-    /// 覆盖层（官方没有内置的修饰器）。
+    /// 已加载的物品修饰器；同一个注册项在一次求值中应返回同一个 Arc。缺省读这个世界
+    /// 当前数据代的那一份（官方没有内置的修饰器）。
     ///
     /// A loaded item modifier; return the same Arc for a registry entry throughout
-    /// evaluation. The default reads the data pack overlay (the official data has no
-    /// built-in modifiers).
+    /// evaluation. The default reads this world's data generation (the official data has
+    /// no built-in modifiers).
     fn item_modifier(&self, name: &str) -> Option<std::sync::Arc<crate::LootFunction>> {
-        crate::overlay::item_modifier(name)
+        self.loot_data().item_modifier(name)
     }
 
     /// 返回命令存储中的 NBT；调用方没有提供存储服务时返回 None。
@@ -505,6 +520,12 @@ pub trait LevelView {
 #[derive(Default)]
 pub struct LootParams<'w> {
     pub level: Option<&'w dyn LevelView>,
+    /// 没有世界视图的求值（比如交易）按哪一代的战利品族解析名字；有世界视图时以视图的
+    /// 为准。
+    ///
+    /// The loot family names resolve in when there is no level view (trades, for one);
+    /// with a level view the view's data wins.
+    pub data: Option<&'w crate::LootData>,
     pub origin: Option<Position>,
     pub block_state: Option<BlockState>,
     pub block_entity: Option<BlockEntityView>,
@@ -585,6 +606,29 @@ impl<'p, 'w, 'r> LootContext<'p, 'w, 'r> {
 
     pub fn luck(&self) -> f32 {
         self.params.luck
+    }
+
+    /// 这次求值按哪一代的战利品族解析名字：世界视图的那一份，没有视图时是参数里给的，
+    /// 都没有就是内置的。
+    ///
+    /// The loot family names resolve in for this evaluation: the level view's, else the
+    /// one given in the parameters, else the built-in one.
+    pub fn data(&self) -> &'w crate::LootData {
+        match (self.params.level, self.params.data) {
+            (Some(level), _) => level.loot_data(),
+            (None, Some(data)) => data,
+            (None, None) => crate::LootData::built_in(),
+        }
+    }
+
+    /// 按名字取物品修饰器（见 [`LevelView::item_modifier`]）。
+    ///
+    /// An item modifier by name (see [`LevelView::item_modifier`]).
+    pub(crate) fn item_modifier(&self, name: &str) -> Option<std::sync::Arc<crate::LootFunction>> {
+        match self.params.level {
+            Some(level) => level.item_modifier(name),
+            None => self.data().item_modifier(name),
+        }
     }
 
     /// 世界视图，没提供时报不支持。
