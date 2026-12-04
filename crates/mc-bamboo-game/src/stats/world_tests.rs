@@ -124,7 +124,16 @@ fn the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk() {
     let tmp = D6TempDir::new("stats-io");
     let uuid = Uuid::from_u128(0xfeed);
     let uuid_text = mc_bamboo_storage::world_dir::player_uuid_string(uuid.as_bytes());
-    let mut server = Harness::new_loaded_with_save(2, &tmp.0);
+    // 齐步驱动：离开在同一刻里就存档，不用等岛的线程，这样按住 IO 线程的那段窗口
+    // 完全由测试控制。
+    // The lockstep drive saves a leave within the same tick, so the window with the
+    // IO thread held is entirely under the test's control.
+    let mut server = Harness::new_loaded_with_save_threads_and_drive(
+        2,
+        &tmp.0,
+        0,
+        crate::island::IslandDrive::Lockstep,
+    );
     let first = server.join_uuid("Kitten", uuid);
     server.tick();
     crate::item_use_stats::award_stat(server.region(), first.id, Stat::new(StatKind::Mined, 1), 7);
@@ -138,18 +147,24 @@ fn the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk() {
         .pause_for_test();
     ready.recv().unwrap();
     server.leave(&first);
-    // IO 线程停着的这几刻直接推世界，不走 `Harness::tick` 开头的 `flush_io`
-    // （那会一直等到超时）。
-    // While the IO thread is paused, tick the world directly: `Harness::tick`
-    // starts with a `flush_io` that would wait for its timeout.
-    assert!(server.world.tick().is_continue());
-    let held = server
-        .world
-        .master
-        .host
-        .pending_player_text(&uuid_text, PlayerTextFile::Stats)
-        .expect("还没落盘的统计留在世界线程手里")
-        .to_owned();
+    // IO 线程停着的这几刻不走 `Harness::tick` 开头的 `flush_io`（那会一直等到超时）。
+    // While the IO thread is paused, skip the `flush_io` that `Harness::tick` starts
+    // with: it would wait for its timeout.
+    // 离开要先经过岛那一趟才存档，推到世界线程把文本交给 IO 为止（IO 停着，交出去的
+    // 那份不会被回执清掉）。
+    // A leave is saved after the island's own pass, so tick until the world thread
+    // has handed the text over (the IO thread is paused, so no ack clears it).
+    let held = (0..40)
+        .find_map(|_| {
+            server.tick_without_waiting_for_io();
+            server
+                .world
+                .master
+                .host
+                .pending_player_text(&uuid_text, PlayerTextFile::Stats)
+                .map(str::to_owned)
+        })
+        .expect("还没落盘的统计留在世界线程手里");
     assert_eq!(
         StatsCounter::parse(&held).get(Stat::new(StatKind::Mined, 1)),
         7
@@ -169,7 +184,7 @@ fn the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk() {
     );
     // 这时重进：连接层读不到文件（盘上没有），走世界线程手里那份。
     let again = server.join_uuid("Kitten", uuid);
-    assert!(server.world.tick().is_continue());
+    server.tick_without_waiting_for_io();
     assert_eq!(
         stat_of(&mut server, &again, Stat::new(StatKind::Mined, 1)),
         7

@@ -1255,7 +1255,10 @@ impl DirectorHost {
         let Some(io) = &self.io else {
             return Some(text);
         };
-        let _seq = io.submit_player_text(uuid, file, Arc::clone(&text));
+        let seq = io.submit_player_text(uuid, file, Arc::clone(&text));
+        self.pending_player_texts
+            .entry(uuid.to_owned())
+            .or_default()[file.slot()] = Some((seq, text));
         None
     }
 
