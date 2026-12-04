@@ -103,12 +103,12 @@ BAMBOO_PROFILE=10 cargo run --release --bin bamboo
 | `director_ack` | 交付/收回的回执（含盒子判「原不原样」，`pristine_check` 单独再记一份） |
 | `pristine_check` | 收回的盒子判「原不原样」的独占耗时 |
 | `delivery_light_finish` | 交付/收回之前强行把光照算完 |
-| `deliver_storage` | 交付：把世界层（方块、光照、3×3 段状态）放进 `ChunkStore` |
+| `deliver_storage` | 交付：把世界层（方块、光照、3×3 段状态）放进 `ChunkStore`，并装入这一列的 POI 段（含村庄距离的更新） |
 | `deliver_tables` | 交付：容器、计划刻、方块实体、实体等各张表放进 region |
 | `reclaim_storage` | 收回：从 `ChunkStore` 取出区块柱（含 `unload` 的段状态重算） |
 | `reclaim_ticks` | 收回：从计划刻队列取出属于这批区块的刻 |
 | `reclaim_block_entities` | 收回：从方块实体表取出 |
-| `reclaim_tables` | 收回：容器等按方块位置索引的表、红石记忆、变化和区块包缓存 |
+| `reclaim_tables` | 收回：容器等按方块位置索引的表、红石记忆、POI 段（含村庄距离的更新）、变化和区块包缓存 |
 | `reclaim_entities` | 收回：从实体表取出 |
 | `levels_update` | 一批交付/收回/等级变化之后增量重算 `TickLevels` 的档位集合 |
 | `mail_sort` | 信箱里剩下的交付/收回按到玩家的距离排序 |
@@ -2795,3 +2795,44 @@ empty dimension overhead over 2000 ticks x 5 rounds: overworld alone p50 11.62 u
 2 ms，80 人后段两档分别升到 12.660381 和 7.855049 ms。估算里的固定主控耗时
 不足以描述更重的探索负载。过门这项的实测等待 404.080750 ms 落在设计稿的
 「几百毫秒」量级，等待期间其余玩家仍由主世界岛持续推进。
+
+## 22. 区块装卸的村庄 POI 距离：局部维护前后（fly-20，2026-12-04）
+
+性能复查（`.deps/reviews/perf-review-1203.md` 第二节）发现 fly-20 的 `deliver_storage` 和
+`reclaim_tables` 大部分花在 POI 表上：每交接一列都整表重数村庄源段、BFS 重算整张村庄距离表。
+改法和正确性证据见 [`performance-optimizations.md` 第 45 节](performance-optimizations.md)；
+这里只记整服的交替对照。
+
+改前 A（main `0e51c93b4`）和改后 B 两个 release 二进制交替跑，每轮新开同种子平坦世界（服务端
+纯内存），同一端口，先停上一个再起下一个；服务端 `BAMBOO_PROFILE=5`，客户端 20 名飞行假玩家
+（33 格/秒，分散）42 秒、3 秒爬坡。只取完全落在客户端第 [10, 41) 秒里的 5 秒报告；均值按样本数
+加权，p99 取各份报告 p99 的中位数；客户端区块包是同一窗口每秒收到的合计。
+
+```bash
+CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release -p mc-bamboo-loadtest   # 两个版本各拷一份
+BAMBOO_PROFILE=5 BAMBOO_PROFILE_ISLANDS=1 bamboo-loadtest-<A|B> serve --addr 127.0.0.1:34970 \
+    --view-distance 8 --max-players 500 --server-defaults --director-mode thread --chunk-worker-threads 8
+bamboo-loadtest-<A|B> --addr 127.0.0.1:34970 --bots 20 --pattern fly --layout spread --ramp 3 \
+    --duration 42 --json client.json
+```
+
+| 次序 | 整刻 mean / p99 | 主控 `master_busy` mean / p99 | 岛忙 mean / p99 | 安装柱 `deliver_storage` mean / p99 | 收柱各表 `reclaim_tables` mean / p99 | 交 / 收柱每刻 | 客户端收区块包/s | 1 分钟负载 |
+|---|---|---|---|---|---|---|---|---|
+| A1 | 25.98 / 130.02 | 22.79 / 125.83 | 2.13 / 8.65 | 9.98 / 83.89 | 3.59 / 0.08 | 5.99 / 4.81 | 55.5 | 85–122 |
+| B1 | 17.01 / 83.89 | 8.99 / 29.36 | 8.59 / 16.78 | 0.20 / 2.36 | 0.03 / 0.16 | 4.29 / 6.96 | 107.6 | 97–106 |
+| A2 | 35.29 / 184.55 | 31.91 / 184.55 | 2.24 / 9.44 | 14.52 / 54.53 | 8.85 / 67.11 | 6.96 / 7.49 | 96.6 | 85–97 |
+| B2 | 12.43 / 16.78 | 4.52 / 6.82 | 8.89 / 8.39 | 0.14 / 0.46 | 0.05 / 0.23 | 12.21 / 8.12 | 336.1 | 64–81 |
+
+单位 ms（区块数、包数除外）。四轮客户端都是 20 连 20、掉线 0，客户端和服务端都正常退出；每轮 5–6 份
+完整报告。机器同时有另外 5 个代理在编译和测试，1 分钟负载 64–122，所以只看同一时段里交替的相对值。
+
+- 两对的安装柱从 9.98 / 14.52 ms 降到 0.20 / 0.14 ms，收柱各表从 3.59 / 8.85 ms 降到
+  0.03 / 0.05 ms；主控少了 60.6% / 85.8%，整刻少了 34.5% / 64.8%。
+- 客户端收到区块包的速率是改前的 1.9 / 3.5 倍。改前主控卡在 POI 上，岛反而闲（2.1–2.2 ms）；
+  改后交付的区块多了，岛忙升到 8.6–8.9 ms，这是多干活，不是变慢。
+- 改后主控剩下的 4.5–9 ms 主要是 `ticket_update`（约 4.9 ms）和 `director_events`（约 2.5 ms），
+  和 POI 无关。
+- p99 是各份报告 p99 的中位数，尖峰集中在一两份报告里时会比均值还小（如 A1 的收柱各表）。
+
+世界里实时的占用源数没有单独记，降幅不能推广到每个存档；不依赖负载的证据是第 45.3 节的固定工作量
+探针。

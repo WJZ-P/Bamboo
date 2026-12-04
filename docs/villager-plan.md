@@ -850,7 +850,8 @@ IO 线程 ↔ 岛 / 计算池 ↔ 世界线程之间，不落盘（`disk_upper_b
 写失败由主控的 `retry_dirty` 重新标脏。卸载时 `take_column` 先把段装进盒子
 （存盘快照读它），再丢掉内存里的条目和脏标记。
 
-**村庄距离。** `DistanceTracker` 每次查询按当前已加载段重算最小不动点：
+**村庄距离。** `DistanceTracker` 是当前已加载段上的最小不动点（缓存成表，写操作末尾按
+切换了源状态的段增量维护，见 `performance-optimizations.md` 第 45 节）：
 源段 = 有 `#minecraft:village` 类型且 `IS_OCCUPIED` 的 POI（不是「有 meeting」，
 也不是「钟被登记过」——钟有 32 张票，没被扣过票时 `freeTickets == maxTickets`，
 不算被占用）。图的边是 3×3×3 的 26 邻段。
@@ -885,9 +886,9 @@ meeting + beehive + lightning_rod，跨 3 个高度段 / 多个区块，含拆�
 >    下（村民行为、`findLightningRod`、绝大多数查询）只走一个 `HashSet`，与官方
 >    逐项相同；`poi-oracle` 的 `take` 用单类型谓词，其余查询都带类型谓词。
 >    多类型谓词 + 同一段时的键序是**不可复现的官方行为**，不做逐位保证。
-> 2. `DistanceTracker` 用「每次查询重算不动点」代替官方的增量优先队列；
->    最小解唯一，结果逐段相同，但没有增量更新的性能特性（本期没有村民实体，
->    查询量可忽略；期 4 接入 `AcquirePoi` 前可按需换成增量版）。
+> 2. `DistanceTracker` 不用官方的增量优先队列，而是按闭式（到最近源段的切比雪夫距离，
+>    超过 5 记 7）在每个写操作末尾增量更新切换了源状态的段的影响范围；最小解唯一，
+>    结果逐段相同（2026-12-04 起，之前是整表重算，见 `performance-optimizations.md` 第 45 节）。
 > 3. `checkConsistencyWithBlocks` 在区块**交付**时跑，而不是官方的
 >    `ensureLoadedAndValid` 在每次查询前预取周边区块；Bamboo 的岛间隔 ≥128 格、
 >    POI 查询半径 ≤128，本岛内已加载的段就是查询能看到的全部。
