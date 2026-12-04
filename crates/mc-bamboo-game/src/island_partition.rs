@@ -1223,6 +1223,33 @@ mod tests {
         assert!(broken.is_err(), "漏合并时全量对照必须报出来");
     }
 
+    /// 改坏确认：不开全量对照时，每刻（正式构建里每 100 刻）的局部自查也必须报出
+    /// 漏掉的合并。上面那个测试靠的是全量对照，只在 `set_verify` 开着时跑；正式运行
+    /// 关着它，兜底的是这里的 `local_invariants_hold`，它的邻居遍历是就地写的。
+    ///
+    /// The local self-check must report a missed merge on its own: the test
+    /// above relies on the full recompute, which only runs under `set_verify`.
+    #[test]
+    fn a_missed_merge_is_reported_by_the_local_self_check() {
+        let mut partition = IslandPartition::new();
+        let a = c(0, 0);
+        let b = c(16, 0);
+        partition.tick(1, &deltas_for(&partition, &BTreeSet::from([a])));
+        let both = BTreeSet::from([a, b]);
+        partition.tick(2, &deltas_for(&partition, &both));
+        assert_eq!(partition.len(), 2);
+        // 桥接区块落在 section (2,0)：和两个岛的距离都是 2，必须合并。
+        // 刻号取自查的周期，正式构建的抽查也会落在这一刻上。
+        let bridge = c(2 * SECTION_SIZE, 0);
+        let with_bridge = BTreeSet::from([a, b, bridge]);
+        partition.skip_merge_once = true;
+        let result = partition.tick(
+            INVARIANT_CHECK_INTERVAL_TICKS,
+            &deltas_for(&partition, &with_bridge),
+        );
+        assert_eq!(result.invariant_failures, 1, "漏合并时局部自查必须报出来");
+    }
+
     /// 拆分迟滞：两块相距 ≥4 个 section 时，要持续 200 刻才真的拆；
     /// 中途重新连上会把登记取消。
     #[test]

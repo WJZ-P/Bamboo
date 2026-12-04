@@ -2003,13 +2003,14 @@ impl<C: ChunkBundle> DebugState<'_, C> {
     }
 }
 
-/// 整堆重算优先级的固定工作量基准（改前 / 改后同一份数据，交替各两轮）。
+/// 整堆重算优先级：不丢任务的测试，加上固定工作量基准（改前 / 改后同一份数据，
+/// 交替各两轮）。
 ///
 /// ```sh
 /// cargo test --release -p mc-bamboo-world --lib reheap_cost -- --ignored --nocapture
 /// ```
 #[cfg(test)]
-mod reheap_bench {
+mod reheap {
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -2082,6 +2083,39 @@ mod reheap_bench {
             total += started.elapsed();
         }
         total
+    }
+
+    /// 重算一遍以后，堆里的任务编号必须和 `pending` 的键一模一样，键也必须是当下的键。
+    ///
+    /// 丢掉一个任务不会立刻露出来：它还在 `pending` 里，下一次玩家跨格重算又会回到
+    /// 堆里，只是晚了几刻，整条流水线仍然会收敛。所以派单顺序的测试看不见它，这里
+    /// 直接盯住重算本身。
+    ///
+    /// After a rebuild the heap must hold exactly the ids `pending` holds, with
+    /// today's keys. Losing one is invisible from the outside: it stays in
+    /// `pending` and the next re-key puts it back, so only this assertion sees it.
+    #[test]
+    fn a_rebuild_keeps_every_pending_task_with_a_current_key() {
+        let (mut director, demand) = backlogged(4);
+        let before: BTreeSet<TaskId> = director.pending.keys().copied().collect();
+        assert!(
+            before.len() > 100,
+            "待派任务太少，丢一个也看不出来：{}",
+            before.len()
+        );
+        let mut moved = demand;
+        moved[0].center = ChunkPos::new(moved[0].center.x, 7);
+        director.set_player_demand(DemandSnapshot::new(moved));
+        director.refresh_heap_if_needed();
+        let after: BTreeSet<TaskId> = director
+            .pending_order
+            .iter()
+            .map(|Reverse((_, id))| *id)
+            .collect();
+        assert_eq!(after, before, "重算丢了任务或多出了任务");
+        for Reverse((key, id)) in director.pending_order.iter() {
+            assert_eq!(*key, director.task_key(*id), "任务 {id:?} 的键不是当下的");
+        }
     }
 
     #[test]

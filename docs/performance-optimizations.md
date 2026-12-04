@@ -7088,6 +7088,8 @@ self.pending_order = BinaryHeap::from(buf);                          // 线性�
   等价于「在堆里至少一份」；堆里多出来的过期编号本来出堆时查 `pending` 查不到就跳过，这里直接不进
   新堆，结果一样。
 - 每个任务只查一张表一次（`pending_key` 直接拿着 `&PendingTask`），缓冲区复用之后这一步**零分配**。
+- 这两条由 `a_rebuild_keeps_every_pending_task_with_a_current_key` 盯着：重算后堆里的编号集合
+  等于 `pending` 的键集合，每一项的键也必须是当下的键。
 
 带仪表口径的作用域表：fly-20 `dir.reheap` 1.604 → 0.343 ms/刻、分配 9.1 → 0 次/刻，
 genload-heavy 2.273 → 0.210 ms/刻（同一轮里 `ticket_update` 阶段 fly 2.407 → 0.871、
@@ -7106,7 +7108,9 @@ const fn discount(ahead: i64, denom: i64) -> i64 {
 ```
 
 `(距离 + 加权).max(0)` 不会小于 0，所以一旦取到 0 就可以不看后面的玩家（最多只会相等）。
-20 名玩家、整堆重算每项都要调一次，这两处都在 `dir.reheap` 的收益里。
+20 名玩家、整堆重算每项都要调一次，这两处都在 `dir.reheap` 的收益里。上限这一步是整个改动里
+唯一能算错的地方（早比一格就会多抵 1），由
+`the_direction_discount_rounds_down_before_the_cap` 盯着。
 
 ### 待编号.4 `drive` 里「被配额挡住的任务」的缓冲区留着重用
 
@@ -7129,7 +7133,9 @@ const fn discount(ahead: i64, denom: i64) -> i64 {
 - release 按刻号每 100 刻查一次（`INVARIANT_CHECK_INTERVAL_TICKS`），真坏了最多 5 秒内就记上；
 - 邻居改成就地两层循环，不再分配。
 
-没有加任何配置开关。玩家可见的行为（岛的拆合、归属、交付）完全不经过这个函数。
+没有加任何配置开关。玩家可见的行为（岛的拆合、归属、交付）完全不经过这个函数。就地遍历
+有没有写错，由 `a_missed_merge_is_reported_by_the_local_self_check` 盯着：故意漏掉一次相邻岛的
+合并，不开全量对照，这一刻的 `invariant_failures` 必须是 1。
 
 固定工作量（`cargo test --release -p mc-bamboo-game --lib island_invariant_cost -- --ignored
 --nocapture`，release，没有仪表）：
@@ -7254,9 +7260,26 @@ cargo run --release -q -p mc-bamboo-vanilla -- mob-oracle java --show 2000     #
 PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default .deps/hy4/probe.sh <工作树> 35460
 ```
 
-改坏确认（每次只破坏一处，确认测试会红）：
+结果：`fmt` 0；`clippy` 0 warning；三个 crate 的测试 2565 项全过（含三个文档测试目标），
+`BAMBOO_TEST_LOADED=1` 的 `mc-bamboo-game` 2306 项全过；十个对拍全 0 差异
+（`ticket-oracle` 400 场景 4364 步、`storage` 3975 项、`chunk-content` 674 项、
+`saved-data` 全部读到、`light` 0、`poi-oracle` 11127 项 0、`natural-spawn` 0、
+`resume-world` 两种 0），`mob-oracle` 维持 237；两份探针都是 948/948。
+
+改坏确认（每次只破坏一处，确认测试会红）。**第一轮三处都没红**：当时挑的三个点分别只
+改派单顺序的一个边界、只把任务推迟到下一次重算、以及把「正在交付」记成「正在收回」，
+而最后那一个在 `note_owner` 里只看 `owner_is_held`，交付和收回都是「握着」，根本不是行为
+差别。所以补了三个测试，各自盯住这次真正改过的那段代码，再破坏才红：
 
 1. `rank` 的方向加权上限早比一格（`>= MAX_DIRECTION_BONUS * denom - 1`）→
-   `cargo test -p mc-bamboo-world --lib director` 红。
-2. 整堆重算时丢掉一个待派任务（`buf.pop()`）→ 同上红。
-3. 世界线程上把「正在交付」记成「正在收回」→ `cargo test -p mc-bamboo-game --lib island` 红。
+   `cargo test -p mc-bamboo-world --lib director::priority` 红
+   （`the_direction_discount_rounds_down_before_the_cap`：斜着走时分母是 2，
+   投影 3 要抵 1 格而不是封顶的 2；原来的测试只走直线，分母 1 时这个差别被 `max(0)` 吃掉）。
+2. 整堆重算时丢掉一个待派任务（`buf.pop()`）→
+   `cargo test -p mc-bamboo-world --lib director::state` 红
+   （`a_rebuild_keeps_every_pending_task_with_a_current_key`：丢掉的任务还在 `pending` 里，
+   下一次跨格重算又回到堆里，流水线照样收敛，所以只有直接比堆和 `pending` 才看得见）。
+3. 局部自查遍历邻居时半径少一格（`merge_distance - 1`）→
+   `cargo test -p mc-bamboo-game --lib island_partition` 红
+   （`a_missed_merge_is_reported_by_the_local_self_check`：原来的漏合并测试靠 `set_verify`
+   的全量对照，正式运行关着它，兜底的是这段就地遍历）。

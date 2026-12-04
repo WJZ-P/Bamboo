@@ -206,6 +206,28 @@ mod tests {
         assert!(snapshot.rank(ChunkPos::new(5, 0)) > snapshot.rank(ChunkPos::new(2, 2)));
     }
 
+    /// 斜着走时分母是 2，抵扣先向下取整、到 2 格封顶；上限那一步不能提前一格。
+    ///
+    /// 直着走（分母 1）看不出这件事：投影 1 的那个区块抵 1 还是抵 2，`rank` 都被
+    /// `max(0)` 压成 0。
+    ///
+    /// Diagonal movement makes the denominator 2, where the discount rounds down
+    /// before the cap. Walking straight hides this: the only position that
+    /// differs is clamped to 0 anyway.
+    #[test]
+    fn the_direction_discount_rounds_down_before_the_cap() {
+        let snapshot = DemandSnapshot::new(vec![demand(0, 0, 1, 1)]);
+        // 投影 3、分母 2：抵 1 格，不是上限 2。
+        assert_eq!(snapshot.rank(ChunkPos::new(3, 0)), 2);
+        assert_eq!(snapshot.rank(ChunkPos::new(0, 3)), 2);
+        // 投影 4 起才到上限。
+        assert_eq!(snapshot.rank(ChunkPos::new(4, 0)), 2);
+        assert_eq!(snapshot.rank(ChunkPos::new(5, 5)), 3);
+        // 身后同样先向下取整再封顶。
+        assert_eq!(snapshot.rank(ChunkPos::new(-3, 0)), 4);
+        assert_eq!(snapshot.rank(ChunkPos::new(-5, -5)), 7);
+    }
+
     #[test]
     fn nearest_player_wins_and_owners_are_deterministic() {
         let snapshot = DemandSnapshot::new(vec![
