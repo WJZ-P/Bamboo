@@ -168,20 +168,22 @@ fn commands() -> Vec<String> {
         list.push(format!("{store} run {command}"));
     }
     list.push("scoreboard players get #reward result".to_owned());
-    // 包加的画变种按名字进组件：写进槽位、再用物品谓词按名字读回来，不认识的名字两边都报
-    // 同一条解析错误。
-    // The pack's painting variant by name as a component: written into a slot and read
-    // back by name with an item predicate; an unknown name fails the same way on both
-    // sides.
+    // 组件里按名字引用注册表：`painting/variant` 是 `RegistryFixedCodec`，名字查的是这一代的
+    // 世界注册表，所以包加的 `test:custom` 要认、原版的名字还要照旧认，不认识的名字和内联
+    // 写法两边报同一条解析错误。这里只用 `execute if items` 的写法：包世界的假场景跑不了
+    // `item replace entity`，也跑不了真动物品栏的 `clear`（官方侧抛异常，报 `command.failed`）。
+    // Registry references by name inside a component: `painting/variant` is a
+    // `RegistryFixedCodec` resolved against this generation's world registries, so the
+    // pack's `test:custom` has to resolve, a vanilla name still has to, and an unknown
+    // name or an inline value has to fail the same way on both sides. Only the item
+    // `execute if items` forms are used: the pack world's fake scene can run neither
+    // `item replace entity` nor a `clear` that really takes items (vanilla throws there
+    // and reports `command.failed`).
     for command in [
-        r#"item replace entity @s weapon.mainhand with painting[painting/variant="test:custom"]"#,
         r#"execute if items entity @s weapon.mainhand painting[painting/variant="test:custom"]"#,
         r#"execute if items entity @s weapon.mainhand painting[painting/variant="minecraft:kebab"]"#,
-        r#"item replace entity @s weapon.offhand with painting[painting/variant="minecraft:kebab"]"#,
-        r#"execute if items entity @s weapon.offhand painting[painting/variant="minecraft:kebab"]"#,
-        r#"item replace entity @s weapon.mainhand with painting[painting/variant="test:absent"]"#,
-        r#"item replace entity @s weapon.mainhand with painting[painting/variant={width:1,height:1,asset_id:"test:inline"}]"#,
-        r#"execute if items entity @s weapon.mainhand painting[painting/variant="test:custom"]"#,
+        r#"execute if items entity @s weapon.mainhand painting[painting/variant="test:absent"]"#,
+        r#"execute if items entity @s weapon.mainhand painting[painting/variant={width:1,height:1,asset_id:"test:inline"}]"#,
     ] {
         list.push(format!("{store} run {command}"));
     }

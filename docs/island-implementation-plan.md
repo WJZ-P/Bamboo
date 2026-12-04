@@ -194,10 +194,10 @@
 
 | 随机源 | 谁取 | 拆 / 合现在怎么做 |
 |---|---|---|
-| `Region.random`（官方 `Level.random`） | 随机刻和方块逻辑（经 `interaction/level.rs` 的 `World::random`）、方块掉落（`block_drops.rs:58`）、容器战利品的兜底（`container_loot.rs:165`）、不带序列的 `/random`（`command/random.rs:49`）、`/loot` 的兜底（`command/loot.rs:308`）、`/playsound` 的种子（`command/playsound.rs:76`）、`/weather` 的时长（`command/weather.rs:60`）、**天气推进**（`weather.rs:28`） | 新岛由调用方给；原岛接着用自己的；合并留吸收方的 |
+| `Region.random`（官方 `Level.random`） | 随机刻和方块逻辑（经 `interaction/level.rs` 的 `World::random`）、方块掉落（`block_drops.rs:55`）、容器战利品的兜底（`container_loot.rs:165`）、不带序列的 `/random`（`command/random.rs:49`）、`/loot` 的兜底（`command/loot.rs:380`）、`/playsound` 的种子（`command/playsound.rs:76`）、`/weather` 的时长（`command/weather.rs:60`）、**天气推进**（`weather.rs:28`） | 新岛由调用方给；原岛接着用自己的；合并留吸收方的 |
 | `sound_seed_generator` | 音效种子（`interaction.rs:532`） | 同上 |
 | `loot_sequences`（`RandomSequences::new(0)`） | 方块掉落、容器战利品、`interaction/level.rs` 的战利品 | 同上 |
-| `random_sequences`（按世界种子建的按名序列） | 带序列的 `/random`、`/loot`（`command/random.rs`、`command/loot.rs:309`） | **第 10 步挪到主控**（`Global.random_sequences`，全世界一份），不再随岛拆合 |
+| `random_sequences`（按世界种子建的按名序列） | 带序列的 `/random`、`/loot`（`command/random.rs`、`command/loot.rs:390`） | **第 10 步挪到主控**（`Global.random_sequences`，全世界一份），不再随岛拆合 |
 | 岛的实体种子源（`EntityStore.seeds`）和每个实体的 `JavaRandom` | 实体生成或读盘放进岛时取一个 `nextLong` 当种子；实体自己的逻辑用自己的随机源 | **第 10 步改**：新岛的种子源是 `IslandRandom` 的第四个源，和另外三个一起派生（见下「第 10 步定下的做法」），不再掺原岛种子源的状态；原岛不动，合并留吸收方的；取过的种子留在实体身上、跟着实体走 |
 | 每名玩家的随机源 | 掉落散布、砂轮等 | 跟着玩家走 |
 
