@@ -31,6 +31,10 @@ use uuid::Uuid;
 pub const STATUS_INTENT: i32 = 1;
 pub const LOGIN_INTENT: i32 = 2;
 pub const TEST_DEADLINE: Duration = Duration::from_secs(5);
+/// 等世界打开的上限：调试构建打开一个带数据包或者要找出生点的世界，机器很忙时要几十秒。
+/// The limit for a world to open: in a debug build a world with data packs or a spawn search
+/// takes tens of seconds on a very busy machine.
+const WORLD_OPEN_DEADLINE: Duration = Duration::from_secs(300);
 /// 客户端确认一批区块时要的发送速度：官方允许的上限。
 const FAST_CHUNKS_PER_TICK: f32 = 64.0;
 /// 不读数据的客户端用的接收缓冲。缓冲越小，服务端的写入越早卡住。
@@ -92,9 +96,21 @@ impl TestServer {
         let server = Server::new(listener, config).unwrap();
         let handle = server.handle();
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(server.run(async {
+        let mut task = tokio::spawn(server.run(async {
             let _ = stopped.await;
         }));
+        // 有存档目录的世界要读数据包、找出生点，机器忙时不止 [`TEST_DEADLINE`]；这段时间里
+        // 配置阶段一帧也不发，客户端等一帧的时限会先到。等世界打开了再让测试连进来。
+        // A world with a save directory reads data packs and finds its spawn, which on a busy
+        // machine takes longer than [`TEST_DEADLINE`]; meanwhile the configuration phase sends
+        // nothing and a client's per-frame deadline would expire first. Let the test connect
+        // once the world has opened.
+        tokio::select! {
+            opened = timeout(WORLD_OPEN_DEADLINE, handle.world_opened()) => {
+                opened.expect("the world did not open in time");
+            }
+            _ = &mut task => panic!("the server stopped before the world opened"),
+        }
         Self {
             address,
             handle,
