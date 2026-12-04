@@ -6572,3 +6572,28 @@ director_pipeline_bench --chunks 6 --threads 8 --seed 20261116 --s0 paced --dire
 `Arc`、一次都不生成）、`shared_cache_keys_separate_dimensions_and_positions`。改坏确认：共享键丢掉 x
 坐标，`starts_are_independent_of_order_and_cache` 和两个读盘往返用例失败；Beardifier 的键去掉设置，
 键的用例失败。
+
+### 待编号.3 按名字找方块改成查表
+
+对单线程基准采样时，栈顶第一名是 `mc_bamboo_data::block_by_name`：它在一千多个方块里逐个比名字。
+世界生成里按名字找方块的地方有九十多处，热的几处是每格都问的——结构件的 `is_block(state, "…")`
+（海底神殿的 `generateWaterBox` 每格比四个名字）、拼图件放置、地物配置解析里的方块状态。
+
+改成首次用到时建一张「注册名 → 方块」的哈希表，同名取表里靠前的那个（和线性查找一致）。所有调用方
+都不用改。
+
+10×10 请求（交付 196 根柱），单线程 `--scopes`，改前 A、改后 B 交替两轮，1 分钟负载 56–68：
+
+| 作用域（每柱独占 ms） | A1 | B1 | A2 | B2 |
+|---|---:|---:|---:|---:|
+| `feature.parse_leaf`（687 次/柱） | 1.963 | 0.578 | 2.189 | 0.637 |
+| `place:minecraft:jigsaw` | 1.524 | 0.712 | — | — |
+| `place:minecraft:mineshaft` | 0.084 | 0.046 | — | — |
+
+地物配置解析少 71%，拼图件放置少 53%。8 线程 `--s0 paced --director-thread`（10×10，三轮交替，
+负载 66–82）计算池每柱 CPU：A 39.96 / 41.36 / 43.80 ms，B 39.29 / 40.33 / 42.00 ms（少 1.7% / 2.5% /
+4.1%）；这个范围里没有海底神殿，有神殿的区块收益更大（采样里热身阶段的神殿放置占了 8 秒窗口里的
+0.55 秒，全在比名字）。
+
+一致性：纯查表，结果不变。用例 `block_by_name_matches_a_linear_scan` 对每个方块核对和线性查找
+同一项。
