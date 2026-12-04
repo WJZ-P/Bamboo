@@ -38,7 +38,14 @@ pub(crate) fn tick_tnt(me: &mut Entity, mut data: PrimedTnt, ctx: &mut dyn Entit
         // needs the TNT's display name (`entity.minecraft.tnt` + `show_entity`) in the death
         // message, but the entity has left the table by then.
         let source = Box::new(me.clone().split().public);
-        let owner = data.owner;
+        let owner = data.owner.or_else(|| {
+            let uid = super::arrow::resolve_owner(ctx, data.owner_uuid?)?;
+            (uid < super::FIRST_ENTITY_ID
+                || ctx
+                    .other(uid)
+                    .is_some_and(|entity| matches!(entity.kind, super::KindPublic::Mob(_))))
+            .then_some(uid)
+        });
         me.discard();
         // 爆炸点是 `getY(0.0625)`，不是实体原点。
         let center = Vec3::new(me.position.x, me.y_at(0.0625), me.position.z);

@@ -82,10 +82,7 @@ pub fn riding_groups(
 }
 
 fn passengers_of(entry: &EntityPublic) -> Option<&[EntityUid]> {
-    match &entry.kind {
-        crate::entity::KindPublic::Mob(mob) => Some(&mob.passengers),
-        _ => None,
-    }
+    (!entry.passengers.is_empty()).then_some(&entry.passengers)
 }
 
 /// 递归深度上限：存盘里的 `Passengers` 坏数据可以造出很深的链，超过就剩下的

@@ -292,6 +292,11 @@ pub struct SummonTree {
 }
 
 impl SummonTree {
+    /// 根实体的 UUID，丢弃的空物品同样有身份。 / Root UUID, including discarded empty items.
+    pub fn root_uuid(&self) -> [u8; 16] {
+        self.members[0].0.uuid
+    }
+
     /// 用各展示实体读档时的位置求值；解析后的文字随首次同步一起发出。
     /// Resolve at each display's load position before its initial tracker snapshot.
     pub fn resolve_displays(&mut self, mut resolve: impl FnMut(&mut crate::entity::EntityRow)) {
@@ -307,14 +312,24 @@ impl SummonTree {
 
     /// 按根优先的顺序把整棵树加入世界。
     /// Insert the tree into the world in root-first order.
-    pub fn add_to_world(self, world: &mut World) -> EntityUid {
-        for (entity, fresh) in self.members {
+    pub fn add_to_world(self, world: &mut World) -> Result<EntityUid, SummonError> {
+        let members = self
+            .members
+            .iter()
+            .filter(|(_, fresh)| *fresh)
+            .map(|(e, _)| (e.uuid, (!e.removed).then_some(e.id)))
+            .collect();
+        if !world.level().entities_table().claim_tree(members) {
+            return Err(SummonError::DuplicateUuid);
+        }
+        for (mut entity, fresh) in self.members {
             if fresh && !entity.removed {
+                entity.uuid_reserved = true;
                 world.add_prepared_entity(entity);
             }
         }
         world.finish_jockeys(self.root);
-        self.root
+        Ok(self.root)
     }
 }
 
@@ -326,10 +341,7 @@ pub fn prepare_summon(
     pos: Vec3,
     nbt: Option<&Tag>,
 ) -> Result<SummonTree, SummonError> {
-    use crate::archive::{
-        entity::{passenger_uids_mut, prepare_nonmob},
-        tag,
-    };
+    use crate::archive::{entity::prepare_nonmob, tag};
     if !is_in_spawnable_bounds(BlockPos::containing(pos)) {
         return Err(SummonError::InvalidPosition);
     }
@@ -339,11 +351,11 @@ pub fn prepare_summon(
         return Err(SummonError::Peaceful);
     }
     let empty = Tag::Compound(Vec::new());
-    let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty))];
+    let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty), true)];
     let mut built: Vec<(Entity, bool)> = Vec::new();
     let mut displays = Vec::new();
     let mut identities = std::collections::HashSet::new();
-    while let Some((parent, name, input)) = pending.pop() {
+    while let Some((parent, name, input, attached)) = pending.pop() {
         let name = if name.contains(':') {
             std::borrow::Cow::Borrowed(name)
         } else {
@@ -376,24 +388,22 @@ pub fn prepare_summon(
         {
             finalize_spawn(world, kind, &mut entity, SpawnReason::Command);
         }
-        let fresh = crate::archive::entity::persistent_uuid_mut(&mut entity.kind)
-            .is_none_or(|uuid| identities.insert(*uuid));
+        let fresh = attached && identities.insert(entity.uuid);
         if let Some(parent) = parent {
             let (vehicle, present) = &mut built[parent];
-            if fresh
-                && *present
-                && let Some(ids) = passenger_uids_mut(&mut vehicle.kind)
-            {
-                ids.push(entity.id);
+            if fresh && *present {
+                vehicle.passengers.push(entity.id);
                 entity.vehicle = Some(vehicle.id);
             }
         }
-        if passenger_uids_mut(&mut entity.kind).is_some()
-            && let Some(Tag::List(children)) = tag::field(input, "Passengers")
-        {
+        if let Some(Tag::List(children)) = tag::field(input, "Passengers") {
+            // 子树先构造，再由 startRiding 判断能否挂到父实体。
+            // Construct each subtree before startRiding determines whether it remains attached.
+            let mountable =
+                attached && crate::entity::riding::accepts_passengers(entity.kind.entity_type());
             for child in children.iter().rev() {
                 if let Some(id) = tag::string_or(child, "id") {
-                    pending.push((Some(built.len()), id, child));
+                    pending.push((Some(built.len()), id, child, mountable));
                 }
             }
         }
@@ -570,7 +580,7 @@ fn spawn_egg_with(
     // `TypedEntityData.loadInto`: save, merge `ENTITY_DATA`, load. `Health` is
     // clamped to the post-`finalizeSpawn` maximum (random for equines).
     if let Some(data) = entity_data {
-        let uuid = entity.kind.mob().map(|mob| mob.uuid);
+        let uuid = entity.uuid;
         let mut entries = match nbt::write_mob(&entity.clone().split()) {
             Ok(Tag::Compound(entries)) => entries,
             _ => Vec::new(),
@@ -584,9 +594,7 @@ fn spawn_egg_with(
         }
         let _ = nbt::load_into(&mut entity, &Tag::Compound(entries));
         world.restore_loaded_anger(&mut entity);
-        if let Some(uuid) = uuid {
-            entity.with_mob(|_, mob| mob.uuid = uuid);
-        }
+        entity.set_uuid(uuid);
     }
     // 手里的刷怪蛋也带着缺省的 `entity_data`（只有 `id`），官方同样走一遍 `loadInto`，
     // `setHealth` 把血量夹到 `finalizeSpawn` 之后的最大血量。两条路径都要夹。

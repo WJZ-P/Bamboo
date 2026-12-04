@@ -36,14 +36,17 @@ pub enum Flag {
 /// Vanilla `Entity.hasControllingPassenger()`: the first passenger is a mob that
 /// can control the vehicle (or a player on a saddled vehicle). Official
 /// `RandomStrollGoal.canUse` short-circuits on it before drawing any random.
-pub(super) fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+pub(super) fn has_controlling_passenger(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     if mob.no_ai {
         return false;
     }
-    let Some(&first) = mob.passengers.first() else {
+    let Some(&first) = me.passengers.first() else {
         return false;
     };
-    if mob.controlling_passenger().is_some() {
+    if mob
+        .controlling_passenger(me.passengers.first().copied())
+        .is_some()
+    {
         return true;
     }
     ctx.other(first).is_some_and(|public| match &public.kind {
@@ -2123,7 +2126,7 @@ fn wither_flying_can_use(
     wanted: &mut Vec3,
     force_trigger: &mut bool,
 ) -> bool {
-    if has_controlling_passenger(mob, ctx) {
+    if has_controlling_passenger(me, mob, ctx) {
         return false;
     }
     if !*force_trigger {
@@ -2467,7 +2470,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             }
             // `RandomStrollGoal.canUse` 的第一句：有控制乘客就当场返回，不抽随机数。
             // `RandomStrollGoal.canUse`: a controlling passenger returns early, no draw.
-            if has_controlling_passenger(mob, ctx) {
+            if has_controlling_passenger(me, mob, ctx) {
                 return false;
             }
             // `Turtle.TurtleRandomStrollGoal.canUse`：水里、回家途中、身上有蛋都不逛。
@@ -3517,7 +3520,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::SpearUse(g) => g.can_continue(mob),
         Goal::MoveThroughVillage(g) => g.can_continue(me, mob),
         Goal::LlamaCaravan(goal) => goal.can_continue(me, mob, ctx),
-        Goal::RunAroundLikeCrazy { .. } => super::equine::tame::can_continue(mob),
+        Goal::RunAroundLikeCrazy { .. } => super::equine::tame::can_continue(me, mob),
         Goal::MeleeAttack {
             track_target,
             class,
@@ -5531,7 +5534,7 @@ fn nearest_look_target(
     for player in players {
         // `notRiding(mob)`：忽略骑在自己身上的玩家。
         // `notRiding(mob)`: ignore players riding this mob.
-        if mob.passengers.contains(&player.uid)
+        if me.passengers.contains(&player.uid)
             || !targeting_test(me, mob, view, &player, range, true, false)
         {
             continue;
@@ -5879,7 +5882,7 @@ pub(super) fn nearest_happy_ghast_tempting_player(
 /// 8 blocks. Equines use `canMate`, where both must `canParent` and horses pair
 /// with donkeys.
 fn free_partner(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<EntityUid> {
-    if mob.mob_type.is_equine() && !super::equine::can_parent(mob) {
+    if mob.mob_type.is_equine() && !super::equine::can_parent(mob, me.passengers.is_empty()) {
         return None;
     }
     let area = me.bounding_box().inflate(8.0, 8.0, 8.0);
@@ -7668,14 +7671,30 @@ mod tests {
 
         let mut baby = Mob::new(MobType::Turtle);
         baby.age = -24000;
-        assert!(super::baby_turtle_on_land(&MobPublic::of(&baby, false)));
+        assert!(super::baby_turtle_on_land(&MobPublic::of(
+            &baby,
+            false,
+            &[]
+        )));
         // 水里不选。/ In water: not selected.
-        assert!(!super::baby_turtle_on_land(&MobPublic::of(&baby, true)));
+        assert!(!super::baby_turtle_on_land(&MobPublic::of(
+            &baby,
+            true,
+            &[]
+        )));
 
         let adult = Mob::new(MobType::Turtle);
-        assert!(!super::baby_turtle_on_land(&MobPublic::of(&adult, false)));
+        assert!(!super::baby_turtle_on_land(&MobPublic::of(
+            &adult,
+            false,
+            &[]
+        )));
 
         let other = Mob::new(MobType::Cod);
-        assert!(!super::baby_turtle_on_land(&MobPublic::of(&other, false)));
+        assert!(!super::baby_turtle_on_land(&MobPublic::of(
+            &other,
+            false,
+            &[]
+        )));
     }
 }

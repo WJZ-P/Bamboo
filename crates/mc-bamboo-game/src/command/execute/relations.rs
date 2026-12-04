@@ -8,12 +8,7 @@ use mc_bamboo_blocks::entity::{
 };
 use mc_bamboo_core::Hand;
 
-use crate::{
-    command::select::{Target, entity_by_uuid},
-    inbound::PlayerId,
-    region::Region,
-    riding,
-};
+use crate::{command::select::Target, inbound::PlayerId, region::Region, riding};
 
 pub(super) fn targets(region: &Region, entity: Target, relation: &str) -> Vec<Target> {
     match (entity, relation) {
@@ -41,8 +36,8 @@ fn world_relation(region: &Region, uid: i32, relation: &str) -> Option<Target> {
     }
     let related = match (&public.kind, relation) {
         (_, "vehicle") => public.vehicle?,
-        (KindPublic::Boat(boat), "controller") => {
-            return by_id(region, *boat.passengers.first()?)
+        (KindPublic::Boat(_), "controller") => {
+            return by_id(region, *public.passengers.first()?)
                 .filter(|target| matches!(target, Target::Player(_)));
         }
         (KindPublic::Mob(_), "controller") => mob_controller(region, uid)?,
@@ -88,7 +83,7 @@ fn world_relation(region: &Region, uid: i32, relation: &str) -> Option<Target> {
             });
         }
         (KindPublic::Mob(mob), "owner") => {
-            return entity_by_uuid(region, uuid::Uuid::from_bytes(mob.owner?));
+            return by_uuid(region, mob.owner?);
         }
         _ => return None,
     };
@@ -98,9 +93,9 @@ fn world_relation(region: &Region, uid: i32, relation: &str) -> Option<Target> {
 fn mob_controller(region: &Region, uid: i32) -> Option<i32> {
     let entity = region.entities.get(uid)?;
     let mob = entity.kind.mob()?;
-    let passenger = mob.first_passenger()?;
+    let passenger = *entity.passengers.first()?;
     if let Some(player) = region.players.get(&PlayerId(passenger)) {
-        if mob.controlling_passenger() != Some(passenger) {
+        if mob.controlling_passenger(Some(passenger)) != Some(passenger) {
             return None;
         }
         // 猪要胡萝卜钓竿，炽足兽要诡异菌钓竿（各自的 `getControllingPassenger`）。
@@ -131,8 +126,10 @@ fn mob_controller(region: &Region, uid: i32) -> Option<i32> {
 /// `TraceableEntity.getOwner` uses the type's owner reference, not an item's pickup restriction.
 fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
     let (id, uuid) = match kind {
-        EntityKind::Tnt(tnt) => (tnt.owner, None),
+        EntityKind::Item(item) => (None, item.thrower),
+        EntityKind::Tnt(tnt) => (tnt.owner, tnt.owner_uuid),
         EntityKind::Arrow(entity) => (entity.owner, entity.owner_uuid),
+        EntityKind::DragonFireball(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::LlamaSpit(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::Egg(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::SplashPotion(entity) => (entity.owner, entity.owner_uuid),
@@ -149,7 +146,18 @@ fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
         _ => return None,
     };
     id.and_then(|id| by_id(region, id))
-        .or_else(|| entity_by_uuid(region, uuid::Uuid::from_bytes(uuid?)))
+        .or_else(|| by_uuid(region, uuid?))
+}
+
+fn by_uuid(region: &Region, uuid: [u8; 16]) -> Option<Target> {
+    if let Some(uid) = region.entities.registered_uid(&uuid) {
+        return by_id(region, uid);
+    }
+    region
+        .players
+        .iter()
+        .find(|(_, p)| p.uuid.as_bytes() == &uuid)
+        .map(|(id, _)| Target::Player(*id))
 }
 
 fn by_id(region: &Region, uid: i32) -> Option<Target> {
@@ -179,10 +187,7 @@ mod tests {
             mc_bamboo_data::registries::entity_type::OAK_BOAT,
             Vec3::default(),
         );
-        let EntityKind::Boat(state) = &mut boat.kind else {
-            unreachable!()
-        };
-        state.passengers.push(id.0);
+        boat.passengers.push(id.0);
         let boat = region.entities.spawn(boat);
         region.players.get_mut(&id).unwrap().riding.vehicle = Some(boat);
         assert_eq!(

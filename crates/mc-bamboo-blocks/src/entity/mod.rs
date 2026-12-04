@@ -22,6 +22,7 @@ pub mod eye_of_ender;
 pub mod firework_rocket;
 pub mod fishing_hook;
 pub mod hanging;
+mod identity;
 pub mod landing;
 pub mod large_fireball;
 pub mod leash_knot;
@@ -163,14 +164,10 @@ pub struct LeashKnot {
 pub struct PrimedTnt {
     /// `fuse`，默认 80 tick。
     pub fuse: i32,
-    /// `owner`：点燃它的活体的实体 ID，官方 `PrimedTnt.owner`。
-    /// 只有玩家用打火石 / 火焰弹点着时才记；红石、发射器、火焰和爆炸点燃的都是 `None`。
-    /// 不存档。
-    ///
-    /// `owner`: the id of the living entity that lit this TNT, vanilla
-    /// `PrimedTnt.owner`. Set only for a player using flint and steel or a fire
-    /// charge; redstone, dispensers, fire and explosions leave it `None`. Not saved.
+    /// 点燃者在当前维度的编号缓存。 / Cached runtime ID of the igniter.
     pub owner: Option<EntityUid>,
+    /// 存档的点燃者身份。 / Persistent reference to the igniter.
+    pub owner_uuid: Option<[u8; 16]>,
 }
 
 impl PrimedTnt {
@@ -180,6 +177,7 @@ impl PrimedTnt {
         Self {
             fuse: Self::DEFAULT_FUSE,
             owner: None,
+            owner_uuid: None,
         }
     }
 }
@@ -386,20 +384,6 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
-    /// 这个实体的乘客名单（官方 `Entity.passengers`）：生物、船、矿车和坐垫有，别的没有。
-    ///
-    /// The passenger list (vanilla `Entity.passengers`): mobs, boats, minecarts
-    /// and cushions carry one, nothing else does.
-    pub fn passengers_mut(&mut self) -> Option<&mut Vec<EntityUid>> {
-        match self {
-            Self::Mob(mob) => Some(&mut mob.passengers),
-            Self::Boat(boat) => Some(&mut boat.passengers),
-            Self::Minecart(cart) => Some(&mut cart.passengers),
-            Self::Cushion(cushion) => Some(&mut cushion.passengers),
-            _ => None,
-        }
-    }
-
     /// 已接入对应传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
     /// `canUsePortal` 恒假的（鱼钩）是 `None`（碰到门不计时）。
     ///
@@ -548,6 +532,12 @@ pub struct Movement {
 /// 官方 `Entity` 里和这两种实体有关的字段都在这里。方向、乘客、载具、火这些没有。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entity {
+    /// 实体的持久身份。 / Persistent entity identity.
+    pub uuid: [u8; 16],
+    /// 载具的有序乘客。 / The riders in boarding order.
+    pub passengers: crate::entity::riding::Passengers,
+    pub(crate) uuid_assigned: bool,
+    pub(crate) uuid_reserved: bool,
     pub id: i32,
     pub kind: EntityKind,
     /// `Entity.dimensions` 的（宽，高）。生物长大时会变，所以存在实体上，不从 `kind` 推。
@@ -647,6 +637,10 @@ impl Entity {
         let box_override = kind.box_override();
         Self {
             id: 0,
+            uuid: [0; 16],
+            passengers: Default::default(),
+            uuid_assigned: false,
+            uuid_reserved: false,
             kind,
             dimensions,
             box_override,
@@ -683,6 +677,78 @@ impl Entity {
             portal_cooldown: 0,
             portal_process: None,
         }
+    }
+
+    /// 设置构造或读档取得的 UUID，同时更新种类代码读取的身份。
+    /// Install a constructed or loaded UUID in the entity and its kind-specific views.
+    pub fn set_uuid(&mut self, uuid: [u8; 16]) {
+        self.uuid = uuid;
+        self.uuid_assigned = true;
+        match &mut self.kind {
+            EntityKind::Boat(boat) => boat.saved_uuid = Some(uuid),
+            EntityKind::Mob(e) => e.uuid = uuid,
+            EntityKind::Arrow(e) => e.uuid = uuid,
+            EntityKind::LlamaSpit(e) => e.uuid = uuid,
+            EntityKind::ShulkerBullet(e) => e.uuid = uuid,
+            EntityKind::Egg(e) => e.uuid = uuid,
+            EntityKind::SplashPotion(e) => e.uuid = uuid,
+            EntityKind::AreaEffectCloud(e) => e.uuid = uuid,
+            EntityKind::SmallFireball(e) => e.uuid = uuid,
+            EntityKind::LargeFireball(e) => e.core.uuid = uuid,
+            EntityKind::WitherSkull(e) => e.uuid = uuid,
+            EntityKind::DragonFireball(e) => e.uuid = uuid,
+            EntityKind::EndCrystal(e) => e.uuid = uuid,
+            EntityKind::FireworkRocket(e) => e.uuid = uuid,
+            EntityKind::Painting(e) => e.uuid = uuid,
+            EntityKind::EyeOfEnder(e) => e.uuid = uuid,
+            EntityKind::Decor(e) => std::sync::Arc::make_mut(e).base.uuid = uuid,
+            EntityKind::Cushion(e) => e.base.uuid = uuid,
+            EntityKind::WindCharge(e) => e.uuid = uuid,
+            EntityKind::FishingHook(e) => e.uuid = uuid,
+            _ => {}
+        }
+    }
+
+    /// 夹具和旧写法直接改了种类层的身份时，把它收回公共字段。只在生成和整行修改这类
+    /// 冷路径边界调用；每刻取放不调用，那里两份必须本来就一致。
+    ///
+    /// Adopt an identity that a fixture or older code wrote straight into the kind. Called
+    /// only at cold boundaries (spawning, whole-row edits); the per-tick take and put path
+    /// requires both copies to agree already.
+    pub(crate) fn adopt_kind_uuid(&mut self) {
+        if let Some(uuid) = self.kind_uuid()
+            && uuid != self.uuid
+        {
+            self.set_uuid(uuid);
+        }
+    }
+
+    /// 种类代码读取的那份身份，必须与 [`Self::uuid`] 相同。
+    /// The identity read by kind-specific code; it must equal [`Self::uuid`].
+    pub(crate) fn kind_uuid(&self) -> Option<[u8; 16]> {
+        Some(match &self.kind {
+            EntityKind::Boat(boat) => return boat.saved_uuid,
+            EntityKind::Mob(e) => e.uuid,
+            EntityKind::Arrow(e) => e.uuid,
+            EntityKind::LlamaSpit(e) => e.uuid,
+            EntityKind::ShulkerBullet(e) => e.uuid,
+            EntityKind::Egg(e) => e.uuid,
+            EntityKind::SplashPotion(e) => e.uuid,
+            EntityKind::AreaEffectCloud(e) => e.uuid,
+            EntityKind::SmallFireball(e) => e.uuid,
+            EntityKind::LargeFireball(e) => e.core.uuid,
+            EntityKind::WitherSkull(e) => e.uuid,
+            EntityKind::DragonFireball(e) => e.uuid,
+            EntityKind::EndCrystal(e) => e.uuid,
+            EntityKind::FireworkRocket(e) => e.uuid,
+            EntityKind::Painting(e) => e.uuid,
+            EntityKind::EyeOfEnder(e) => e.uuid,
+            EntityKind::Decor(e) => e.base.uuid,
+            EntityKind::Cushion(e) => e.base.uuid,
+            EntityKind::WindCharge(e) => e.uuid,
+            EntityKind::FishingHook(e) => e.uuid,
+            _ => return None,
+        })
     }
 
     /// `Entity.entityTags()`：生物读 [`mob::Mob::tags`]，别的实体读自己的一份。
@@ -996,7 +1062,6 @@ impl Entity {
         let EntityKind::Mob(mob) = &mut self.kind else {
             return;
         };
-        mob.uuid = mob::insecure_uuid(&mut self.random);
         self.y_rot = self.random.next_float() * 6.283_185_5;
         mob.y_head_rot = self.y_rot;
         if mob.mob_type == mob::MobType::ZombieVillager {
@@ -1096,7 +1161,7 @@ impl Entity {
             &mut self.kind,
             EntityKind::Tnt(PrimedTnt {
                 fuse: 0,
-                owner: None,
+                ..PrimedTnt::new()
             }),
         );
         let result = match &mut kind {
@@ -1163,9 +1228,10 @@ impl Entity {
     }
 
     /// `PrimedTnt.setOwner`：记下点燃它的活体（玩家）。
-    pub fn set_tnt_owner(&mut self, owner: EntityUid) {
+    pub fn set_tnt_owner(&mut self, owner: EntityUid, uuid: Option<[u8; 16]>) {
         if let EntityKind::Tnt(data) = &mut self.kind {
             data.owner = Some(owner);
+            data.owner_uuid = uuid;
         }
     }
 

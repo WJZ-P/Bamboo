@@ -121,6 +121,8 @@ fn tnt_dirt(decay: bool) -> i32 {
             center,
             4.0,
             Box::new(EntityPublic {
+                passengers: Default::default(),
+                uuid: [0; 16],
                 uid: 99,
                 kind: KindPublic::Tnt { fuse: 0 },
                 position: center,

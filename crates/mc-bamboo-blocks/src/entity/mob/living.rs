@@ -60,7 +60,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx, plan: ThrottlePlan)
         &mut me.kind,
         EntityKind::Tnt(PrimedTnt {
             fuse: 0,
-            owner: None,
+            ..PrimedTnt::new()
         }),
     );
     if let EntityKind::Mob(mob) = &mut kind {
@@ -95,7 +95,7 @@ pub(crate) fn with_mob<R>(
         &mut me.kind,
         EntityKind::Tnt(PrimedTnt {
             fuse: 0,
-            owner: None,
+            ..PrimedTnt::new()
         }),
     );
     let result = match &mut kind {
@@ -297,7 +297,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // do not).
     if me.tick_count % 5 == 0 {
         let mob_rider = !mob.no_ai
-            && mob.first_passenger().is_some_and(|uid| {
+            && me.passengers.first().copied().is_some_and(|uid| {
                 ctx.other(uid).is_some_and(|public| match &public.kind {
                     crate::entity::KindPublic::Mob(rider) => {
                         if mob.mob_type == super::MobType::Ravager {
@@ -400,7 +400,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
         let mut player_above = false;
         ctx.blocks().for_each_player(&mut |view| {
             if !view.spectator
-                && !mob.passengers.contains(&view.uid)
+                && !me.passengers.contains(&view.uid)
                 && super::happy_ghast::is_above(view.position, min, max)
             {
                 player_above = true;
@@ -773,9 +773,9 @@ fn spawn_sprint_particle(me: &mut Entity, view: &dyn BlockView) {
 ///
 /// A mob's `getDimensionChangingDelay`: the player's when the first
 /// passenger is a player.
-pub(crate) fn portal_delay(mob: &Mob) -> crate::portal_travel::DelayKind {
+pub(crate) fn portal_delay(me: &Entity) -> crate::portal_travel::DelayKind {
     crate::portal_travel::DelayKind::Other {
-        first_passenger_is_player: mob
+        first_passenger_is_player: me
             .passengers
             .first()
             .is_some_and(|&uid| uid < crate::entity::FIRST_ENTITY_ID),
@@ -812,7 +812,7 @@ pub(crate) fn enter_portal(
     if !can_use_portal(me, mob) {
         return;
     }
-    let delay = portal_delay(mob);
+    let delay = portal_delay(me);
     if kind != PortalKind::EndGateway || ctx.enter_end_gateway(pos, delay) {
         crate::portal_travel::PortalState::run(
             &mut mob.portal_cooldown,
@@ -831,7 +831,7 @@ fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
         return false;
     }
     let can_use = can_use_portal(me, mob);
-    let delay = portal_delay(mob);
+    let delay = portal_delay(me);
     let entry = crate::portal_travel::PortalState::run(
         &mut mob.portal_cooldown,
         &mut me.portal_process,
@@ -1038,7 +1038,7 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
         mob.ambient_sound_time += 1;
         if roll < time {
             mob.ambient_sound_time = -if mob.mob_type == super::MobType::HappyGhast {
-                super::happy_ghast::ambient_sound_interval(mob)
+                super::happy_ghast::ambient_sound_interval(me.passengers.is_empty())
             } else {
                 mob.mob_type.ambient_sound_interval()
             };
@@ -1870,15 +1870,19 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     let immobile = if let Some(mannequin) = &mob.mannequin {
         mannequin.immovable || mob.health <= 0.0
     } else if mob.mob_type == super::MobType::Ravager {
-        super::ravager::is_immobile(mob)
+        super::ravager::is_immobile(me, mob)
     } else {
-        super::equine::is_immobile(mob)
+        super::equine::is_immobile(me, mob)
     };
     if immobile {
         mob.jumping = false;
         mob.xxa = 0.0;
         mob.zza = 0.0;
-    } else if !mob.no_ai && mob.controlling_passenger().is_none() {
+    } else if !mob.no_ai
+        && mob
+            .controlling_passenger(me.passengers.first().copied())
+            .is_none()
+    {
         // 官方 `Mob.isEffectiveAi()` 在服务端等于「没有玩家在控制」：有人骑着上鞍的载具时
         // AI 停摆，位置完全由客户端决定。
         //
@@ -1946,10 +1950,12 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // Vanilla `LivingEntity.aiStep`: with a living player controlling passenger it
     // always goes through `travelRidden`, even for a NoAI vehicle; the other `travel`
     // branches are the ones gated on `canSimulateMovement()` / `isEffectiveAi()`.
-    let ridden = mob.controlling_passenger().and_then(|rider| {
-        let view = ctx.player(rider)?;
-        Some((view.yaw, view.pitch))
-    });
+    let ridden = mob
+        .controlling_passenger(me.passengers.first().copied())
+        .and_then(|rider| {
+            let view = ctx.player(rider)?;
+            Some((view.yaw, view.pitch))
+        });
     if let Some((yaw, pitch)) = ridden {
         timing::span!(Travel);
         // `travelRidden` 的服务端只跑 `tickRidden` 再清零速度；位置由客户端的
@@ -3075,7 +3081,7 @@ fn body_rotation_tick(me: &Entity, mob: &mut Mob, time: i64) {
     // `notCarryingMobPassengers`：第一位乘客是生物（不是玩家）时身体和头都不跟着调。
     // `notCarryingMobPassengers`: with a mob (not a player) as the first passenger,
     // neither the body nor the head is adjusted.
-    if mob
+    if me
         .passengers
         .first()
         .is_some_and(|&uid| uid >= crate::entity::FIRST_ENTITY_ID)
@@ -3695,7 +3701,7 @@ pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> 
             });
             team
         }),
-        _ => view.entity_team(&crate::archive::entity_uuid(other.uid).to_be_bytes()),
+        _ => view.entity_team(&other.uuid),
     }
 }
 
@@ -3777,7 +3783,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     ctx.blocks().for_each_player(&mut |player| {
         if player.alive
             && !player.spectator
-            && !mob.passengers.contains(&player.uid)
+            && !me.passengers.contains(&player.uid)
             && ejected != Some(player.uid)
             && super::avoid::player_box(player).intersects(bounds)
             && teams.allows(player.team, ctx.blocks())
@@ -3830,7 +3836,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.mob_type == super::MobType::Warden {
         let mut pushed: Vec<_> = others.iter().map(|(uid, pos)| (*uid, *pos)).collect();
         pushed.extend_from_slice(&pushed_players);
-        super::warden_ai::do_push(me, mob, &pushed);
+        super::warden_ai::do_push(me, mob, &pushed, ctx);
     }
     // `Entity.push(Entity)` 只有 `!entity.isVehicle()` 才推得动自己这一半；载具和它的
     // 乘客共享 root vehicle，整对被 `isPassengerOfSameVehicle` 跳过，所以这里也不推。
@@ -3839,7 +3845,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // `isPassengerOfSameVehicle`, so a ridden mob stays put.
     let pushable_self = is_alive(me, mob)
         && !on_climbable(me, mob, ctx.blocks())
-        && !mob.is_vehicle()
+        && me.passengers.is_empty()
         && !(mob.mob_type == super::MobType::Villager && mob.villager.sleeping);
     // 玩家排在生物后面（官方先实体后玩家）；上限只保留前面的名额。
     let mut handled = 0;
@@ -4340,7 +4346,7 @@ fn hurt_living(
     } else if full_hit {
         // `Mob.playHurtSound`：先重置叫声计时，再取音高；狼铠吸收时换成铠甲受伤声。
         mob.ambient_sound_time = -if mob.mob_type == super::MobType::HappyGhast {
-            super::happy_ghast::ambient_sound_interval(mob)
+            super::happy_ghast::ambient_sound_interval(me.passengers.is_empty())
         } else {
             mob.mob_type.ambient_sound_interval()
         };
@@ -5736,7 +5742,7 @@ pub(crate) fn apply_push(
             EntityKind::Mob(mob) => mob.health > 0.0 && mob.mob_type != super::MobType::Shulker,
             // `AbstractBoat.isPushable()` 为真；`Entity.push` 里 `!other.isVehicle()`，
             // 所以有乘客的船不被推，空船会被推开。
-            EntityKind::Boat(boat) => boat.passengers.is_empty(),
+            EntityKind::Boat(_) => me.passengers.is_empty(),
             _ => false,
         };
     if other_pushable {

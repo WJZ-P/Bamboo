@@ -181,8 +181,8 @@ impl NetherMobCase {
             entity.old_position = position;
             entity.y_rot = 0.0;
             entity.delta = Vec3::new(spawn[4], spawn[5], spawn[6]);
+            entity.set_uuid((1_u128 + index as u128).to_be_bytes());
             if let Some(mob) = entity.kind.mob_mut() {
-                mob.uuid = (1_u128 + index as u128).to_be_bytes();
                 mob.x_rot = 0.0;
                 mob.y_rot_o = 0.0;
                 mob.x_rot_o = 0.0;

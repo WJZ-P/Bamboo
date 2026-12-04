@@ -23,7 +23,8 @@ pub(crate) struct Parking {
 #[allow(dead_code)]
 impl Parking {
     /// 停放一个盒子。同一坐标后来的覆盖先来的（设计稿 5.5：丢旧快照）。
-    pub(crate) fn park(&mut self, pos: ChunkPos, column: Box<RegionColumn>) {
+    pub(crate) fn park(&mut self, pos: ChunkPos, mut column: Box<RegionColumn>) {
+        column.unload_entities();
         self.columns.insert(pos, column);
     }
 

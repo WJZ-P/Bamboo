@@ -1118,6 +1118,8 @@ pub fn replay(
             );
             let mut world = mc_bamboo_blocks::World::new(&mut level, &mut ticks);
             let source = Box::new(mc_bamboo_blocks::entity::EntityPublic {
+                passengers: Default::default(),
+                uuid: [0; 16],
                 uid: 0,
                 kind: mc_bamboo_blocks::entity::KindPublic::Tnt { fuse: 0 },
                 position: centre,

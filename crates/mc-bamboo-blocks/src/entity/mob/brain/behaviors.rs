@@ -597,7 +597,12 @@ impl Kind {
             Self::AnimalPanic { environmental, .. } => {
                 // `CamelPanic.checkExtraStartConditions`：还要求 `!isMobControlled()`。
                 // `CamelPanic.checkExtraStartConditions`: also requires `!isMobControlled()`.
-                if cx.mob.mob_type.is_camel() && cx.mob.controlling_passenger().is_some() {
+                if cx.mob.mob_type.is_camel()
+                    && cx
+                        .mob
+                        .controlling_passenger(cx.me.passengers.first().copied())
+                        .is_some()
+                {
                     return false;
                 }
                 let tag = if *environmental {

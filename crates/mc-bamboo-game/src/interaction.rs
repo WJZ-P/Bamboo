@@ -242,7 +242,7 @@ fn sync_minecart_rider_intents(region: &mut Region) {
     for (player_uid, vehicle, intent) in riders {
         region.entities.with_mut(vehicle, |entity| {
             if let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind {
-                cart.rider_intent = if cart.passengers.first() == Some(&player_uid) {
+                cart.rider_intent = if entity.passengers.first() == Some(&player_uid) {
                     intent
                 } else {
                     Vec3::default()
@@ -2514,7 +2514,10 @@ pub(crate) fn on_use_item_with_maps(
                 .entities
                 .with_mut(vehicle, |entity| {
                     entity.with_mob(|me, mob| {
-                        if mob.mob_type != steered || mob.controlling_passenger() != Some(id.0) {
+                        if mob.mob_type != steered
+                            || mob.controlling_passenger(me.passengers.first().copied())
+                                != Some(id.0)
+                        {
                             return false;
                         }
                         let random = mc_bamboo_blocks::entity::EntityRandom(

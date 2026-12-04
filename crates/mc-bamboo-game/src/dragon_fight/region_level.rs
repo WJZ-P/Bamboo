@@ -89,19 +89,9 @@ impl RegionFightLevel<'_> {
 
     /// UUID 是 `uuid` 的末影龙的实体编号。
     fn dragon_uid(&self, uuid: [u8; 16]) -> Option<i32> {
-        self.region
-            .entities
-            .iter_public()
-            .find_map(|public| match &public.kind {
-                KindPublic::Mob(mob)
-                    if !public.removed
-                        && public.kind.entity_type() == entity_type::ENDER_DRAGON
-                        && mob.uuid == uuid =>
-                {
-                    Some(public.uid)
-                }
-                _ => None,
-            })
+        let uid = self.region.entities.uid_by_uuid(&uuid)?;
+        let public = self.region.entities.public_at(uid)?;
+        (public.kind.entity_type() == entity_type::ENDER_DRAGON).then_some(uid)
     }
 }
 

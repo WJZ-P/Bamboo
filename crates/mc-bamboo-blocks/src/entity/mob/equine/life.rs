@@ -29,14 +29,14 @@ pub(in crate::entity::mob) fn is_saddled(mob: &Mob) -> bool {
 ///
 /// `AbstractHorse.isImmobile`: `(isDeadOrDying && isVehicle && isSaddled) || isEating
 /// || isStanding`. The llama overrides it with `isDeadOrDying || isEating`.
-pub(in crate::entity::mob) fn is_immobile(mob: &Mob) -> bool {
+pub(in crate::entity::mob) fn is_immobile(me: &Entity, mob: &Mob) -> bool {
     let Some(state) = &mob.equine else {
         return mob.is_dead_or_dying();
     };
     if mob.mob_type.is_llama() {
         return mob.is_dead_or_dying() || state.eating;
     }
-    (mob.is_dead_or_dying() && mob.is_vehicle() && is_saddled(mob))
+    (mob.is_dead_or_dying() && !me.passengers.is_empty() && is_saddled(mob))
         || state.eating
         || state.standing
 }
@@ -113,7 +113,7 @@ pub(in crate::entity::mob) fn play_step_sound(
     //
     // `canGallop` is true for horses only; donkeys and mules come from
     // `AbstractChestedHorse`, which turns it off.
-    if mob.is_vehicle() && mob.mob_type == MobType::Horse {
+    if !me.passengers.is_empty() && mob.mob_type == MobType::Horse {
         let counter = &mut state(mob).gallop_sound_counter;
         *counter = counter.wrapping_add(1);
         if *counter > 5 && *counter % 3 == 0 {
@@ -209,7 +209,7 @@ fn graze(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let below = BlockPos::containing(me.position).below();
     let eating = state(mob).eating;
     if !eating
-        && !mob.is_vehicle()
+        && me.passengers.is_empty()
         && me.random.next_int_bounded(300) == 0
         && ctx.blocks().block_state(below).is(blocks::GRASS_BLOCK)
     {
@@ -628,7 +628,7 @@ mod tests {
                     mob.age = -24000;
                 }
                 if ridden {
-                    mob.passengers.push(7);
+                    me.passengers.push(7);
                 }
                 for _ in 0..steps {
                     play_step_sound(me, mob, &world, pos, ground);

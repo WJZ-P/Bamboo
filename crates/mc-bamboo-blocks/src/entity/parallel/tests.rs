@@ -900,10 +900,10 @@ fn a_riding_tree_is_identical_in_precise_and_parallel_modes() {
             mob.no_ai = true;
             mob.no_gravity = true;
         });
-        vehicle.with_mob(|_, mob| {
+        vehicle.with_mob(|me, mob| {
             mob.no_ai = true;
             mob.no_gravity = true;
-            mob.passengers.push(rider.id);
+            me.passengers.push(rider.id);
         });
         world.add_prepared_entity(vehicle);
         world.add_prepared_entity(rider);
@@ -975,10 +975,10 @@ fn a_frozen_vehicle_keeps_its_passengers_still_in_both_drivers() {
                 mob.no_ai = true;
                 mob.no_gravity = true;
             });
+            vehicle.passengers.push(rider.id);
             vehicle.with_mob(|_, mob| {
                 mob.no_ai = true;
                 mob.no_gravity = true;
-                mob.passengers.push(rider.id);
             });
             world.add_prepared_entity(vehicle);
             world.add_prepared_entity(rider);
@@ -1117,7 +1117,7 @@ fn listed_but_frozen_chunks_still_despawn_far_monsters_in_both_drivers() {
             Vec3::new(155.5, 64.0, 0.5),
         ));
         rider.vehicle = Some(vehicle.id);
-        vehicle.with_mob(|_, mob| mob.passengers.push(rider.id));
+        vehicle.passengers.push(rider.id);
         world.add_prepared_entity(vehicle);
         world.add_prepared_entity(rider);
     }

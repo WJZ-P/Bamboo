@@ -3013,8 +3013,8 @@ impl Report {
                 entity.random = JavaRandom::new(77001 + index as i64);
                 entity.y_rot = 0.0;
                 entity.old_position = player_pos;
+                entity.set_uuid((100_u128 + index as u128).to_be_bytes());
                 if let Some(mob) = entity.kind.mob_mut() {
-                    mob.uuid = (100_u128 + index as u128).to_be_bytes();
                     mob.parrot.variant = variant;
                     mob.tame.owner = Some(player_uuid.to_be_bytes());
                     mob.tame.flags |= mc_bamboo_blocks::entity::mob::tame::FLAG_TAME;
@@ -3557,7 +3557,9 @@ impl Report {
                         | mc_bamboo_blocks::entity::mob::MobType::Husk
                         | mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin
                 );
-                let id = world.spawn_entity(Entity::by_mob_type(kind, position));
+                let mut mob = Entity::by_mob_type(kind, position);
+                mob.set_uuid((index as u128 + 1).to_be_bytes());
+                let id = world.spawn_entity(mob);
                 world.with_entity_mut(id, &mut |entity| {
                     entity.random = JavaRandom::new(cow.seed);
                     entity.y_rot = yaw;
@@ -3586,8 +3588,6 @@ impl Report {
                         }
                     }
                     if let Some(mob) = entity.kind.mob_mut() {
-                        // 和官方一侧一样，场景里的牛 UUID 是 (0, 下标 + 1)。
-                        mob.uuid = (index as u128 + 1).to_be_bytes();
                         mob.x_rot = 0.0;
                         mob.y_rot_o = yaw;
                         mob.x_rot_o = 0.0;
@@ -3969,9 +3969,7 @@ impl Report {
             {
                 let rider = player.id;
                 world.with_entity_mut(ridden, &mut |entity| {
-                    if let Some(mob) = entity.kind.mob_mut() {
-                        mob.passengers.push(rider);
-                    }
+                    entity.passengers.push(rider);
                 });
             }
             // 骑乘场景：官方 `startRiding(vehicle, false, false)`。
@@ -4468,7 +4466,7 @@ impl Report {
                     // 按 `getDismountLocationForPassenger` 重新落位。
                     let vehicle_public = world.entity(vehicle).expect("vehicle").split().public;
                     world.with_entity_mut(vehicle, &mut |entity| {
-                        entity.with_mob(|_, mob| mob.passengers.retain(|&uid| uid != rider));
+                        entity.passengers.remove_uid(rider);
                     });
                     world.with_entity_mut(rider, &mut |entity| {
                         mc_bamboo_blocks::entity::riding::stop_riding(
@@ -7045,7 +7043,7 @@ fn shown_path(level: &MobLevel, entity: &Entity, mob: &Mob) -> Option<Vec<i32>> 
     // not borrow the vehicle navigation, so its path must not delegate either;
     // keep this in step with riding::controls_vehicle.
     if vm.no_ai
-        || vm.passengers.first().copied() != Some(entity.id)
+        || vehicle.passengers.first().copied() != Some(entity.id)
         || matches!(
             mob.mob_type,
             mc_bamboo_blocks::entity::mob::MobType::Slime
@@ -7446,7 +7444,7 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         // 官方只对马科打印 `rider_count`，其它生物缺省是 0。
         // Vanilla prints `rider_count` only for equines; other mobs default to 0.
         rider_count: if mob.mob_type.is_equine() {
-            mob.passengers.len()
+            entity.passengers.len()
         } else {
             0
         },

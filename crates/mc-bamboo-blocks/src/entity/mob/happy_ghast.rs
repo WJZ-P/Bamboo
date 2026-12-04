@@ -558,7 +558,7 @@ pub(in crate::entity::mob) fn custom_server_ai_step(
 /// `HappyGhast.checkRestriction()`: leashed or ridden mobs keep their home; otherwise
 /// the home is set to the current block with radius 64 for an unharnessed adult, 32 else.
 fn check_restriction(me: &Entity, mob: &mut Mob) {
-    if super::leash::is_leashed(mob) || !mob.passengers.is_empty() {
+    if super::leash::is_leashed(mob) || !me.passengers.is_empty() {
         return;
     }
     let radius = restriction_radius(mob);
@@ -755,13 +755,9 @@ pub fn sound_volume(mob: &Mob) -> f32 {
 /// `HappyGhast.getAmbientSoundInterval()`：有人在骑时是 `Animal` 的六倍。
 ///
 /// `HappyGhast.getAmbientSoundInterval()`: six times the animal interval while ridden.
-pub fn ambient_sound_interval(mob: &Mob) -> i32 {
+pub fn ambient_sound_interval(empty: bool) -> i32 {
     let base = MobType::HappyGhast.ambient_sound_interval();
-    if mob.passengers.is_empty() {
-        base
-    } else {
-        base * 6
-    }
+    if empty { base } else { base * 6 }
 }
 
 /// `HappyGhast.getVoicePitch()`：恒 1.0，不取随机数。
@@ -824,9 +820,9 @@ pub fn after_add_passenger(position: Vec3, mob: &mut Mob, was_vehicle: bool, pla
 ///
 /// `HappyGhast.removePassenger`: ten ticks of hover, and when empty clear the home
 /// and play the goggle-up sound.
-pub fn after_remove_passenger(position: Vec3, mob: &mut Mob) {
+pub fn after_remove_passenger(position: Vec3, mob: &mut Mob, empty: bool) {
     mob.happy_ghast.set_still_timeout(MAX_STILL_TIMEOUT);
-    if mob.passengers.is_empty() {
+    if empty {
         mob.home = None;
         mob.events.push(MobEvent::Sound {
             sound: voice(Voice::GogglesUp, false),

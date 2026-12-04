@@ -999,7 +999,7 @@ fn trigger_stop_being_angry(cx: &mut Cx) -> bool {
     let Some(uuid) = cx.memories.uuid(AngryAt) else {
         return false;
     };
-    let Some(uid) = living_by_uuid(&*cx.ctx, cx.me, uuid) else {
+    let Some(uid) = living_by_uuid(&*cx.ctx, uuid) else {
         return true;
     };
     let Some(info) = target_info(&*cx.ctx, uid) else {
@@ -1017,7 +1017,7 @@ fn trigger_stop_being_angry(cx: &mut Cx) -> bool {
 fn trigger_look_at(filter: LookFilter, max_dist: f32, cx: &mut Cx) -> bool {
     let max_sqr = f64::from(max_dist * max_dist);
     let self_pos = cx.me.position;
-    let passengers = cx.mob.passengers.clone();
+    let passengers = cx.me.passengers.clone();
     let players = player_flags(&*cx.ctx);
     let target = sensor::find_closest_visible(cx, &mut |view| {
         let passes = match filter {
@@ -1456,9 +1456,7 @@ fn top_passenger(ctx: &dyn EntityCtx, vehicle: EntityUid, depth: i32) -> EntityU
     }
     let mut first = None;
     ctx.with_other(vehicle, &mut |public| {
-        if let KindPublic::Mob(mob) = &public.kind {
-            first = mob.passengers.first().copied();
-        }
+        first = public.passengers.first().copied();
     });
     first.map_or(vehicle, |first| top_passenger(ctx, first, depth - 1))
 }
@@ -2038,31 +2036,10 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
     })
 }
 
-/// `Level.getEntity(uuid)` 里活物的那一部分：先找玩家，再在自己周围 128 格里找生物。
-///
-/// The living part of `Level.getEntity(uuid)`: players first, then mobs within 128
-/// blocks of this mob.
-fn living_by_uuid(ctx: &dyn EntityCtx, me: &Entity, uuid: [u8; 16]) -> Option<EntityUid> {
-    let mut found = None;
-    ctx.blocks().for_each_player(&mut |player| {
-        if found.is_none() && player.uuid == Some(uuid) {
-            found = Some(player.uid);
-        }
-    });
-    if found.is_some() {
-        return found;
-    }
-    let area = me.bounding_box().inflate(128.0, 128.0, 128.0);
-    ctx.for_each_other_in(area, &mut |public| {
-        if found.is_none()
-            && !public.removed
-            && let KindPublic::Mob(mob) = &public.kind
-            && mob.uuid == uuid
-        {
-            found = Some(public.uid);
-        }
-    });
-    found
+/// 按维度 UUID 解析岛内可见活物。 / Resolve a locally visible living entity by its dimension UUID.
+fn living_by_uuid(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<EntityUid> {
+    let uid = crate::entity::arrow::resolve_owner(ctx, uuid)?;
+    (ctx.player(uid).is_some() || matches!(ctx.other(uid)?.kind, KindPublic::Mob(_))).then_some(uid)
 }
 
 /// `Mob.canAttack(target)`：和平难度不打玩家；`canBeSeenAsEnemy`：不无敌、活着、不是旁观
@@ -2136,7 +2113,7 @@ fn nearest_valid_attack_target(
         return None;
     }
     if let Some(uuid) = memories.uuid(AngryAt)
-        && let Some(uid) = living_by_uuid(ctx, me, uuid)
+        && let Some(uid) = living_by_uuid(ctx, uuid)
         && is_entity_attackable(me, mob, memories, ctx, uid, false)
     {
         return Some(uid);
@@ -2165,7 +2142,7 @@ fn brute_nearest_valid_attack_target(
     ctx: &dyn EntityCtx,
 ) -> Option<EntityUid> {
     if let Some(uuid) = memories.uuid(AngryAt)
-        && let Some(uid) = living_by_uuid(ctx, me, uuid)
+        && let Some(uid) = living_by_uuid(ctx, uuid)
         && is_entity_attackable(me, mob, memories, ctx, uid, false)
     {
         return Some(uid);
@@ -2985,15 +2962,12 @@ impl AlertTarget {
                 return Self::read(world, player.uid);
             }
         }
-        for id in world.entity_ids() {
-            if let Some(entity) = world.entity(id)
-                && let Some(mob) = entity.kind.mob()
-                && mob.uuid == uuid
-                && !entity.removed
-            {
-                return Self::read(world, id);
-            }
+        if let Some(uid) = world.level().entities_table().uid_by_uuid(&uuid) {
+            return Self::read(world, uid);
         }
+        // 正在 tick 的攻击者已经从表里取出，登记表找得到编号、表里读不到行。
+        // The ticking attacker is out of the table: the registry knows its ID but the
+        // row cannot be read.
         TICKING_ATTACKER
             .with(std::cell::Cell::get)
             .filter(|info| info.uuid == Some(uuid))

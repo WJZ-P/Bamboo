@@ -656,6 +656,10 @@ impl RegionColumn {
         self.entities_changed = true;
     }
 
+    pub(crate) fn unload_entities(&mut self) {
+        self.entities.release_on_unload();
+    }
+
     /// 盒子里的实体。
     ///
     /// The box's entities.

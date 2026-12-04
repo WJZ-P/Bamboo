@@ -4042,13 +4042,6 @@ pub struct Mob {
     pub hurt_marked: bool,
     /// 这一刻 `BreedGoal` 决定生小牛；`living::tick` 在把 `kind` 放回实体之后落地。
     pub pending_breed: Option<EntityUid>,
-    /// 骑在它身上的玩家，按上下车顺序。玩家不在实体表里，ID 就是玩家自己的实体 ID；
-    /// 官方 `Entity.passengers` 在这里也只会有玩家，因为 Bamboo 还没有生物骑生物。
-    ///
-    /// The players riding this mob, in boarding order. Players are not in the entity
-    /// table, so the id is the player's own entity id. Vanilla `Entity.passengers`
-    /// only ever holds players here: Bamboo has no mobs riding mobs yet.
-    pub passengers: Vec<EntityUid>,
     /// 这一刻刚被 `ejectPassengers` 甩下来的乘客，供同一刻的 `push_entities` 跳过
     /// （官方甩人时同步把骑手挪到载具旁边，Bamboo 的 `riding::tick` 在实体阶段后才挪）。
     ///
@@ -4949,7 +4942,6 @@ impl Mob {
             entity_listener: None,
             discard_friction: false,
             leash: None,
-            passengers: Vec::new(),
             ejected_passenger: None,
             push_count: (i64::MIN, 0),
             throttle: throttle::MobThrottle::NEW,
@@ -5246,20 +5238,6 @@ impl Mob {
         self.health <= 0.0 || self.dead
     }
 
-    /// `Entity.isVehicle()`：有人骑着。
-    ///
-    /// `Entity.isVehicle()`: someone is riding.
-    pub fn is_vehicle(&self) -> bool {
-        !self.passengers.is_empty()
-    }
-
-    /// `Entity.getFirstPassenger()`：最先上车的那个。
-    ///
-    /// `Entity.getFirstPassenger()`: whoever boarded first.
-    pub fn first_passenger(&self) -> Option<EntityUid> {
-        self.passengers.first().copied()
-    }
-
     // ---- 借载具导航（官方 `Mob.getNavigation` / `getMoveControl` 的转交）----
 
     /// 骑手控制载具时，在它 tick AI 之前把载具的 `Navigation` / `MoveControl` /
@@ -5347,14 +5325,14 @@ impl Mob {
     /// `Entity.getControllingPassenger()`: a saddled vehicle is controlled by its
     /// first passenger. Vanilla horses, pigs and camels follow this rule; llamas
     /// have no saddle slot, so a player never controls one.
-    pub fn controlling_passenger(&self) -> Option<EntityUid> {
+    pub fn controlling_passenger(&self, first: Option<EntityUid>) -> Option<EntityUid> {
         if self.mob_type == MobType::HappyGhast {
             // `HappyGhast.getControllingPassenger`：穿了挽具、不在悬停超时、
             // 第一位乘客是玩家；否则走 `Animal` 的空实现。
             // `HappyGhast.getControllingPassenger`: harnessed, out of the hover
             // timeout and with a player as first passenger; otherwise `Animal`'s
             // empty implementation.
-            let first = self.first_passenger()?;
+            let first = first?;
             return happy_ghast::controls(self, Some(first)).then_some(first);
         }
         if self
@@ -5364,7 +5342,7 @@ impl Mob {
         {
             return None;
         }
-        self.first_passenger()
+        first
     }
 
     fn invulnerable_to_piercing(&self) -> bool {
@@ -5733,10 +5711,6 @@ pub struct MobPublic {
         mc_bamboo_protocol::packet::play::EquipmentSlot,
         mc_bamboo_protocol::item::ItemStack,
     )>,
-    /// 骑在上面的玩家，同步阶段按它决定要不要发 `set_passengers`。
-    ///
-    /// The players riding this mob; the sync layer sends `set_passengers` from it.
-    pub passengers: Vec<EntityUid>,
     /// 首位乘客能否控制坐骑。 / Whether the first passenger controls this mount.
     pub first_passenger_controls: bool,
     /// 拴绳牵引者；配对时发 `set_entity_link`。
@@ -5856,7 +5830,7 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
 }
 
 impl MobPublic {
-    pub fn of(mob: &Mob, in_water: bool) -> Self {
+    pub fn of(mob: &Mob, in_water: bool, passengers: &[EntityUid]) -> Self {
         Self {
             look_wanted: Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z),
             eye_height: mob.eye_height,
@@ -5878,7 +5852,7 @@ impl MobPublic {
             y_head_rot: mob.y_head_rot,
             y_body_rot: mob.y_body_rot,
             in_love: mob.in_love,
-            can_parent_equine: equine::can_parent(mob),
+            can_parent_equine: equine::can_parent(mob, passengers.is_empty()),
             equine: mob.equine.as_deref().map(equine::EquinePublic::of),
             age: mob.age,
             panicking: mob.is_panicking(),
@@ -6013,8 +5987,9 @@ impl MobPublic {
                 .filter(|(_, stack)| !stack.is_empty())
                 .map(|(slot, stack)| (slot, stack.clone()))
                 .collect(),
-            passengers: mob.passengers.clone(),
-            first_passenger_controls: mob.controlling_passenger().is_some(),
+            first_passenger_controls: mob
+                .controlling_passenger(passengers.first().copied())
+                .is_some(),
             leash_holder: leash::leash_holder(mob),
             trader_despawn_delay: mob.wandering_trader.despawn_delay,
             armor_stand: mob.armor_stand,
@@ -6047,7 +6022,7 @@ impl MobPublic {
     /// Refresh public data in place: assign scalars directly, reuse heap buffers
     /// on owned fields, and skip attributes, status effects and equipment when
     /// their generation counters have not changed.
-    pub fn refresh_from(&mut self, mob: &Mob, in_water: bool) {
+    pub fn refresh_from(&mut self, mob: &Mob, in_water: bool, passengers: &[EntityUid]) {
         self.look_wanted = Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z);
         self.eye_height = mob.eye_height;
         self.allay_dancing = mob.allay.dancing;
@@ -6087,7 +6062,7 @@ impl MobPublic {
         self.y_head_rot = mob.y_head_rot;
         self.y_body_rot = mob.y_body_rot;
         self.in_love = mob.in_love;
-        self.can_parent_equine = equine::can_parent(mob);
+        self.can_parent_equine = equine::can_parent(mob, passengers.is_empty());
         self.equine = mob.equine.as_deref().map(equine::EquinePublic::of);
         self.age = mob.age;
         self.panicking = mob.is_panicking();
@@ -6240,9 +6215,9 @@ impl MobPublic {
                 "equipment mutated without bumping generation"
             );
         }
-        self.passengers.clone_from(&mob.passengers);
-        self.first_passenger_controls =
-            !mob.passengers.is_empty() && mob.controlling_passenger().is_some();
+        self.first_passenger_controls = mob
+            .controlling_passenger(passengers.first().copied())
+            .is_some();
         self.leash_holder = leash::leash_holder(mob);
         self.trader_despawn_delay = mob.wandering_trader.despawn_delay;
         self.armor_stand = mob.armor_stand;
@@ -6548,7 +6523,7 @@ mod tests {
         assert!(!cow.is_baby());
         cow.age = -24000;
         assert!(cow.is_baby());
-        assert!(MobPublic::of(&cow, false).baby);
+        assert!(MobPublic::of(&cow, false, &[]).baby);
     }
 
     /// 存档往返保留僵尸的 `IsBaby` / `CanBreakDoors`，牛的键不串类型。
@@ -6678,7 +6653,8 @@ mod tests {
         use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
         let mut zombie = Mob::new(MobType::Zombie);
-        let mut public = MobPublic::of(&zombie, false);
+        let mut vehicle = crate::entity::Entity::cow(mc_bamboo_core::Vec3::default());
+        let mut public = MobPublic::of(&zombie, false, &vehicle.passengers);
         let attr_ptr = public.attributes.entries.as_ptr();
 
         // 标量变化：不触发属性表重建，保留原有缓冲指针。
@@ -6692,8 +6668,8 @@ mod tests {
         zombie
             .attributes
             .remove_modifier(attribute::MOVEMENT_SPEED, "minecraft:nonexistent");
-        public.refresh_from(&zombie, true);
-        assert_eq!(public, MobPublic::of(&zombie, true));
+        public.refresh_from(&zombie, true, &vehicle.passengers);
+        assert_eq!(public, MobPublic::of(&zombie, true, &vehicle.passengers));
         assert_eq!(public.attributes.entries.as_ptr(), attr_ptr);
 
         // 改属性、效果、装备、名字、乘客：代数推进并刷新到位。
@@ -6706,28 +6682,32 @@ mod tests {
             .equipment
             .set(EquipmentSlot::MainHand, ItemStack::new(1, 1));
         zombie.custom_name = Some(mc_bamboo_nbt::Tag::String("TestZombie".to_owned()));
-        zombie.passengers.push(99);
-        public.refresh_from(&zombie, false);
-        assert_eq!(public, MobPublic::of(&zombie, false));
+        vehicle.passengers.push(99);
+        public.refresh_from(&zombie, false, &vehicle.passengers);
+        assert_eq!(public, MobPublic::of(&zombie, false, &vehicle.passengers));
         assert_eq!(public.attributes.entries.as_ptr(), attr_ptr);
 
         let equip_ptr = public.equipment.as_ptr();
-        let pass_ptr = public.passengers.as_ptr();
+        let pass_ptr = vehicle.passengers.as_ptr();
+        let (entity, cached) = vehicle.split().into_entity_reusing();
+        let row = entity.split_reusing(cached);
+        assert_eq!(row.public.passengers.as_ptr(), pass_ptr);
+        let vehicle = row.into_entity();
         // 再次只改标量：装备与乘客缓冲不重新分配。
         zombie.health = 5.0;
-        public.refresh_from(&zombie, false);
-        assert_eq!(public, MobPublic::of(&zombie, false));
+        public.refresh_from(&zombie, false, &vehicle.passengers);
+        assert_eq!(public, MobPublic::of(&zombie, false, &vehicle.passengers));
         assert_eq!(public.equipment.as_ptr(), equip_ptr);
-        assert_eq!(public.passengers.as_ptr(), pass_ptr);
+        assert_eq!(vehicle.passengers.as_ptr(), pass_ptr);
 
         // 村民 Box 复用。
         let mut villager = Mob::new(MobType::Villager);
-        let mut vpublic = MobPublic::of(&villager, false);
+        let mut vpublic = MobPublic::of(&villager, false, &[]);
         let vptr = vpublic.villager.as_deref().unwrap() as *const villager::VillagerPublic;
         villager.villager.xp = 42;
         villager.villager.sleeping = true;
-        vpublic.refresh_from(&villager, false);
-        assert_eq!(vpublic, MobPublic::of(&villager, false));
+        vpublic.refresh_from(&villager, false, &[]);
+        assert_eq!(vpublic, MobPublic::of(&villager, false, &[]));
         assert_eq!(
             vpublic.villager.as_deref().unwrap() as *const villager::VillagerPublic,
             vptr

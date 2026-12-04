@@ -1198,6 +1198,8 @@ mod tests {
         let players = BTreeMap::new();
         let entities = mc_bamboo_blocks::entity::Entities::new();
         let tnt = EntityPublic {
+            passengers: Default::default(),
+            uuid: [0; 16],
             uid: 7,
             kind: KindPublic::Tnt { fuse: 0 },
             position: mc_bamboo_core::Vec3::default(),
