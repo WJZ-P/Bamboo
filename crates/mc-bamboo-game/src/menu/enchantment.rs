@@ -98,15 +98,19 @@ pub(super) fn bookshelf_count(block_at: impl Fn(BlockPos) -> Option<u32>, pos: B
 }
 
 /// `EnchantmentHelper.getAvailableEnchantmentResults`。
-pub(super) fn available(level: i32, stack: &ItemStack) -> Vec<Instance> {
+pub(super) fn available(
+    table: &enchantments::Table,
+    level: i32,
+    stack: &ItemStack,
+) -> Vec<Instance> {
     let item = stack.item;
     let book = item == items::BOOK;
     let mut result = Vec::new();
-    for &id in enchantments::in_table() {
-        if !enchantments::is_primary(id, item) && !book {
+    for &id in table.in_table() {
+        if !table.is_primary(id, item) && !book {
             continue;
         }
-        let definition = enchantments::get(id);
+        let definition = table.get(id);
         let mut at = definition.max_level;
         while at >= 1 {
             if level >= definition.min_at(at) && level <= definition.max_at(at) {
@@ -120,17 +124,18 @@ pub(super) fn available(level: i32, stack: &ItemStack) -> Vec<Instance> {
 }
 
 /// `WeightedRandom.getRandomItem(random, list, EnchantmentInstance::weight)`。
-fn weighted(random: &LegacyRandom, list: &[Instance]) -> Option<Instance> {
-    let total: i32 = list
-        .iter()
-        .map(|entry| enchantments::get(entry.id).weight)
-        .sum();
+fn weighted(
+    table: &enchantments::Table,
+    random: &LegacyRandom,
+    list: &[Instance],
+) -> Option<Instance> {
+    let total: i32 = list.iter().map(|entry| table.get(entry.id).weight).sum();
     if total <= 0 {
         return None;
     }
     let mut roll = random.next_int(total);
     for &entry in list {
-        roll -= enchantments::get(entry.id).weight;
+        roll -= table.get(entry.id).weight;
         if roll < 0 {
             return Some(entry);
         }
@@ -151,30 +156,34 @@ pub(super) fn select(
     let mut level = level + 1 + random.next_int(value / 4 + 1) + random.next_int(value / 4 + 1);
     let delta = (random.next_float() + random.next_float() - 1.0) * 0.15;
     level = java_round(level as f32 * (1.0 + delta)).clamp(1, i32::MAX);
-    let mut pool = available(level, stack);
-    let mut selected = Vec::new();
-    // 官方先在循环外抽一次，之后每轮 `nextInt(50)`、过滤、再抽一次。
-    if let Some(first) = weighted(random, &pool) {
-        selected.push(first);
-        while random.next_int(50) <= level {
-            let Some(last) = selected.last().copied() else {
-                break;
-            };
-            pool.retain(|entry| enchantments::compatible(entry.id, last.id));
-            if pool.is_empty() {
-                break;
+    // 整次选择只取一次这个世界的定义表。
+    // The whole selection fetches this world's definitions once.
+    enchantments::with(|table| {
+        let mut pool = available(table, level, stack);
+        let mut selected = Vec::new();
+        // 官方先在循环外抽一次，之后每轮 `nextInt(50)`、过滤、再抽一次。
+        if let Some(first) = weighted(table, random, &pool) {
+            selected.push(first);
+            while random.next_int(50) <= level {
+                let Some(last) = selected.last().copied() else {
+                    break;
+                };
+                pool.retain(|entry| table.compatible(entry.id, last.id));
+                if pool.is_empty() {
+                    break;
+                }
+                let Some(next) = weighted(table, random, &pool) else {
+                    break;
+                };
+                selected.push(next);
+                level /= 2;
             }
-            let Some(next) = weighted(random, &pool) else {
-                break;
-            };
-            selected.push(next);
-            level /= 2;
         }
-    }
-    if stack.item == items::BOOK && selected.len() > 1 {
-        selected.remove(random.next_int(selected.len() as i32) as usize);
-    }
-    selected
+        if stack.item == items::BOOK && selected.len() > 1 {
+            selected.remove(random.next_int(selected.len() as i32) as usize);
+        }
+        selected
+    })
 }
 
 /// Java `Math.round(float)`：floor(x + 0.5)，负数也照这个方向。

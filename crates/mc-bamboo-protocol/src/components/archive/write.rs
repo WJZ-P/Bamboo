@@ -132,7 +132,9 @@ pub fn holder<T>(
 
 /// 一个注册表 ID 对应的完整名字。
 pub fn holder_name(registry: Registry, id: i32) -> Result<Dyn> {
-    Ok(Dyn::String(super::read::id_name(registry, id)?.to_owned()))
+    Ok(Dyn::String(
+        super::read::id_name(registry, id)?.into_owned(),
+    ))
 }
 
 /// 官方 `HolderSetCodec.encode`：标签写成 `#名字`，直接列出的条目写成紧凑列表。

@@ -184,8 +184,17 @@ pub(crate) struct ComputePool<J: PoolJob> {
 }
 
 impl<J: PoolJob> ComputePool<J> {
-    /// 起 `threads` 条线程（至少 1 条），线程名是 `{name}-{序号}`。
-    pub(crate) fn new(name: &str, threads: usize) -> std::io::Result<Self> {
+    /// 起 `threads` 条线程（至少 1 条），线程名是 `{name}-{序号}`。每条线程跑每个任务之前
+    /// 把 `world` 里现在这一代的标签和启动表绑到自己身上，跑完就放。
+    ///
+    /// Start `threads` threads (at least one) named `{name}-{index}`. Before each job a
+    /// thread binds the current generation in `world` (tags and startup registries) and lets
+    /// go of it afterwards.
+    pub(crate) fn new(
+        name: &str,
+        threads: usize,
+        world: Arc<mc_bamboo_data::world_data::Shared>,
+    ) -> std::io::Result<Self> {
         let threads = threads.max(1);
         let shared: Arc<Shared<J>> = Arc::new(Shared {
             queue: Mutex::new(Queue {
@@ -209,10 +218,11 @@ impl<J: PoolJob> ComputePool<J> {
         };
         for index in 0..threads {
             let shared = Arc::clone(&core.shared);
+            let world = Arc::clone(&world);
             core.shared.alive.fetch_add(1, Ordering::SeqCst);
             let spawned = thread::Builder::new()
                 .name(format!("{name}-{index}"))
-                .spawn(move || worker(&shared));
+                .spawn(move || worker(&shared, &world));
             match spawned {
                 Ok(handle) => core.workers.push(handle),
                 Err(error) => {
@@ -393,7 +403,7 @@ impl<J: PoolJob> Drop for ComputePool<J> {
 }
 
 /// 工作线程的主循环：取一个任务，跑完把回执寄给它的提交方；收到停止信号就退出。
-fn worker<J: PoolJob>(shared: &Shared<J>) {
+fn worker<J: PoolJob>(shared: &Shared<J>, world: &mc_bamboo_data::world_data::Shared) {
     loop {
         let (id, job, cancelled, client) = {
             let mut queue = shared.lock();
@@ -439,6 +449,12 @@ fn worker<J: PoolJob>(shared: &Shared<J>) {
             if !delay.is_zero() {
                 std::thread::sleep(delay);
             }
+            // 每个任务绑一次这个世界现在这一代，跑完（连同 `finish`）就放：空着等活的线程
+            // 不拿着哪一代，换代以后旧的一代能释放。
+            // Bind the world's current generation once per job and let go after it (and its
+            // `finish`): an idle thread holds no generation, so an old one can be freed after
+            // a swap.
+            let _bound = world.bind();
             let output = catch_unwind(AssertUnwindSafe(|| job.run())).map_err(panic_message);
             job.finish(output)
         };
@@ -579,7 +595,7 @@ mod tests {
 
     #[test]
     fn every_job_replies_exactly_once() {
-        let mut pool = ComputePool::new("test-pool", 4).unwrap();
+        let mut pool = ComputePool::new("test-pool", 4, Arc::default()).unwrap();
         for id in 0..100 {
             pool.submit(id, id % 7, square(id));
         }
@@ -594,7 +610,7 @@ mod tests {
 
     #[test]
     fn a_panicking_job_becomes_a_failure_and_the_worker_survives() {
-        let mut pool = ComputePool::new("test-pool", 1).unwrap();
+        let mut pool = ComputePool::new("test-pool", 1, Arc::default()).unwrap();
         pool.submit(
             1,
             0,
@@ -613,7 +629,7 @@ mod tests {
 
     #[test]
     fn queued_jobs_run_by_priority_and_can_be_cancelled() {
-        let mut pool = ComputePool::new("test-pool", 1).unwrap();
+        let mut pool = ComputePool::new("test-pool", 1, Arc::default()).unwrap();
         // 先用一个卡在栅栏上的任务占住唯一的线程，后面的都留在队列里。
         let gate = Arc::new(Barrier::new(2));
         pool.submit(
@@ -663,7 +679,7 @@ mod tests {
     /// others running.
     #[test]
     fn shared_submitters_get_their_own_replies_in_one_priority_order() {
-        let mut overworld = ComputePool::new("test-pool", 1).unwrap();
+        let mut overworld = ComputePool::new("test-pool", 1, Arc::default()).unwrap();
         let mut nether = overworld.share();
         let gate = Arc::new(Barrier::new(2));
         overworld.submit(
@@ -727,7 +743,7 @@ mod tests {
     /// for a mailbox nobody reads.
     #[test]
     fn a_dropped_submitter_leaves_no_queued_jobs() {
-        let mut overworld = ComputePool::new("test-pool", 1).unwrap();
+        let mut overworld = ComputePool::new("test-pool", 1, Arc::default()).unwrap();
         let mut end = overworld.share();
         let gate = Arc::new(Barrier::new(2));
         overworld.submit(
@@ -766,7 +782,7 @@ mod tests {
 
     #[test]
     fn dropping_the_pool_joins_its_threads() {
-        let mut pool = ComputePool::new("test-pool", 3).unwrap();
+        let mut pool = ComputePool::new("test-pool", 3, Arc::default()).unwrap();
         for id in 0..10 {
             pool.submit(id, 0, square(id));
         }

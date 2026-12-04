@@ -78,7 +78,15 @@ pub(crate) struct DataGeneration {
     pub(crate) advancements: advancements::AdvancementSource,
     pub(crate) recipe_source: mc_bamboo_recipes::RecipeSource,
     pub(super) recipes: Option<Arc<recipes::LoadedRecipes>>,
-    pub(crate) tags: Option<mc_bamboo_data::tag_set::TagTable>,
+    /// 这一代随线程绑定的那部分：数字标签集，和开世界时冻结的启动表视图（各代共享同一份）。
+    /// 给这个世界干活的线程在入口绑它（[`DataGeneration::bind`]），这一代不再有人拿着、
+    /// 也没有线程绑着时随它一起释放。
+    ///
+    /// The part of this generation bound to threads: the numeric tag set and the view of the
+    /// startup registries frozen when the world opened (shared by every generation). A thread
+    /// working for this world binds it at its entry ([`DataGeneration::bind`]), and it is freed
+    /// with the generation once nobody holds it and no thread binds it.
+    pub(crate) bound: mc_bamboo_data::WorldData,
     /// 这一代的战利品族：战利品表、谓词、物品修饰器、上下文数字提供器、槽位来源，连同按
     /// 这一代标签解析出来的缓存。没有包动它们、标签也是内置的时，是进程共用的那一份。
     ///
@@ -98,6 +106,21 @@ impl DataGeneration {
     pub(crate) fn with_parser<T>(&self, f: impl FnOnce() -> T) -> T {
         self.loot.scope(|| self.tag_snapshot.with_parser(f))
     }
+
+    /// 把这一代的标签和启动表绑到当前线程，直到守卫析构。
+    ///
+    /// Bind this generation's tags and startup registries to the current thread until the
+    /// guard is dropped.
+    pub(crate) fn bind(&self) -> mc_bamboo_data::world_data::Bound {
+        self.bound.bind()
+    }
+
+    /// 这一代有没有数据包动过数字标签。
+    ///
+    /// Whether a data pack changed the numeric tags of this generation.
+    pub(crate) fn tags_overridden(&self) -> bool {
+        !Arc::ptr_eq(&self.bound.tags, mc_bamboo_data::TagSet::built_in())
+    }
 }
 
 impl Default for DataGeneration {
@@ -113,7 +136,7 @@ impl Default for DataGeneration {
             advancements: Default::default(),
             recipe_source: Default::default(),
             recipes: None,
-            tags: None,
+            bound: mc_bamboo_data::WorldData::built_in(),
             loot: Arc::clone(mc_bamboo_loot::LootData::built_in()),
         }
     }
@@ -172,10 +195,11 @@ pub(crate) struct PackState {
     pub post_reload: bool,
     pub function_permission: u8,
     pub schedule: schedule::TimerQueue,
-    /// 现在生效的那张数据包标签表（`None` 是内置的）。
+    /// 这个世界「现在这一代」的单元格：换代时发布，后台线程和连接任务每干一件活绑一次。
     ///
-    /// The data pack tag table in effect (`None` is the built-in one).
-    tags: Option<mc_bamboo_data::tag_set::TagTable>,
+    /// The cell of this world's "current generation": published on every swap, bound once
+    /// per piece of work by background threads and connection tasks.
+    pub(crate) shared: Arc<mc_bamboo_data::world_data::Shared>,
     /// 换代改了标签：`World` 要给所有在线玩家重发 `update_tags`（官方
     /// `PlayerList.reloadResources`），发完清掉。
     ///
@@ -183,9 +207,6 @@ pub(crate) struct PackState {
     /// (official `PlayerList.reloadResources`) and then clears this.
     pub tags_changed: bool,
     pub(crate) connections: Option<crate::inbound::ConfigurationTags>,
-    /// 本世界的启动表对进程的绑定，随世界关闭释放。
-    /// This world's hold on the process binding of its startup registries, released with the world.
-    _registries: Option<mc_bamboo_data::world_registries::Binding>,
     pending: Option<Pending>,
     /// `/datapack enable|disable` 要求的、还没换进来的选中表。连着敲两条时第二条要在
     /// 第一条的结果上改（官方是同步的，天然如此）。
@@ -229,10 +250,9 @@ impl Default for PackState {
             post_reload: true,
             function_permission: DEFAULT_FUNCTION_PERMISSION,
             schedule: schedule::TimerQueue::default(),
-            tags: None,
+            shared: Arc::default(),
             tags_changed: false,
             connections: None,
-            _registries: None,
             pending: None,
             target: None,
             queued: None,
@@ -269,7 +289,37 @@ fn load(
         previous.map(|p| p.tag_snapshot.as_ref()),
         world.as_deref().map(|world| &world.tables),
     )?);
-    let tags = tag_snapshot.numeric_slots();
+    // 数字标签集归这一代：和上一代内容相同就沿用同一份，没有包动标签就是进程共用的内置
+    // 那一份。启动表的视图开世界时冻结一次，各代共享。
+    // The numeric tag set belongs to this generation: the previous one's when the content is
+    // the same, the built-in one shared by the process when no pack touches a tag. The view of
+    // the startup registries is frozen once when the world opens and shared by every generation.
+    let tags = match previous.filter(|last| last.tag_snapshot == tag_snapshot) {
+        Some(last) => Arc::clone(&last.bound.tags),
+        None => match tag_snapshot.numeric_slots() {
+            Some(table) => {
+                Arc::new(mc_bamboo_data::TagSet::from_table(table).map_err(std::io::Error::other)?)
+            }
+            None => Arc::clone(mc_bamboo_data::TagSet::built_in()),
+        },
+    };
+    let registries = match previous {
+        Some(last) => last.bound.registries.clone(),
+        None => world
+            .as_deref()
+            .map(|world| mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables))
+            .transpose()
+            .map_err(std::io::Error::other)?
+            .flatten()
+            .map(Arc::new),
+    };
+    let bound = mc_bamboo_data::WorldData { tags, registries };
+    // 官方先装好标签和世界表再建其余的可重载资源：这条线程从这里起读新的这一代，建完
+    // 恢复原来的绑定。
+    // The official server installs the tags and world registries before it builds the other
+    // reloadable resources: from here this thread reads the new generation, and the previous
+    // binding returns once the build is done.
+    let _bound = bound.bind();
     let tag_frames = if let Some(last) = previous.filter(|last| last.tag_snapshot == tag_snapshot) {
         Arc::clone(&last.tag_frames)
     } else if *tag_snapshot == TagSnapshot::default() {
@@ -322,34 +372,11 @@ fn load(
             recipe_source,
             advancements,
             recipes,
-            tags,
+            bound,
             loot,
         },
         crate::structure_template::Index::scan(generated, &resources)?,
     ))
-}
-
-/// 让一代数据的标签生效（见 `mc_bamboo_data::tag_set`）。和现在生效的那一份相同时什么
-/// 都不做，返回假；变了返回真，调用方要给在线的玩家重发 `update_tags`。
-///
-/// Put one generation's tags in effect (see `mc_bamboo_data::tag_set`). Does nothing and
-/// returns false when they equal the ones in effect; returns true when they changed, and
-/// the caller must resend `update_tags` to the players online.
-fn apply_tags(
-    current: &mut Option<mc_bamboo_data::tag_set::TagTable>,
-    new: &Option<mc_bamboo_data::tag_set::TagTable>,
-) -> std::io::Result<bool> {
-    if current == new {
-        return Ok(false);
-    }
-    match new {
-        Some(table) => {
-            mc_bamboo_data::install_tags(table.clone()).map_err(std::io::Error::other)?;
-        }
-        None => mc_bamboo_data::reset_tags(),
-    }
-    current.clone_from(new);
-    Ok(true)
 }
 
 fn check_enabled_packs(repository: &Repository, config: &PackConfig) -> std::io::Result<()> {
@@ -502,36 +529,31 @@ impl PackState {
         info!(
             packs = %repository.display_selected(),
             functions = data.functions.function_count(),
-            tags_overridden = data.tags.is_some(),
+            tags_overridden = data.tags_overridden(),
             "loaded data packs"
         );
-        // 开服时还没有玩家：标签直接生效，进服的人在配置阶段拿到的就是这一份。
-        // Nobody is online at startup: the tags take effect at once and joining players
-        // get this set in the configuration phase.
-        // 启动表和标签一样在这里对进程生效：存档里的名字从这一刻起按本世界的 ID 解析。
-        // Like the tags, the startup registries take effect for the process here: names in the save
-        // resolve to this world's ids from now on.
-        let registries = match &data.world {
-            Some(world) => mc_bamboo_data::world_registries::bind(&world.tables)
-                .map_err(std::io::Error::other)?,
-            None => None,
-        };
-        let mut tags = None;
-        apply_tags(&mut tags, &data.tags)?;
+        // 开服时还没有玩家：进服的人在配置阶段拿到的就是这一份标签。标签和启动表不对进程
+        // 生效：给这个世界干活的线程各自绑这一代（世界线程在 `World::build` 和每刻开头，
+        // 后台线程经 `shared`）。
+        // Nobody is online at startup: joining players get these tags in the configuration
+        // phase. Tags and startup registries do not take effect for the process: each thread
+        // working for this world binds this generation (the world thread in `World::build` and
+        // at the start of every tick, background threads through `shared`).
+        let data = Arc::new(data);
+        let shared = mc_bamboo_data::world_data::Shared::new(data.bound.clone());
         Ok(Self {
             committed_config: configured,
             repository,
             templates: Arc::new(crate::structure_template::Templates::new(
                 generated, templates,
             )),
-            data: Arc::new(data),
+            data,
             post_reload: true,
             function_permission: permission,
             schedule: schedule::TimerQueue::default(),
-            tags,
+            shared,
             tags_changed: false,
             connections: None,
-            _registries: registries,
             pending: None,
             target: None,
             queued: None,
@@ -628,6 +650,17 @@ impl PackState {
         self.pending = Some(Pending { receiver, source });
     }
 
+    /// 改用世界给的「现在这一代」单元格（入站通道两端共用的那个），并把当前这一代发布
+    /// 进去。`World::build` 开完档、起任何线程之前调一次。
+    ///
+    /// Switch to the cell of the "current generation" the world provides (the one both ends
+    /// of the inbound channel share) and publish the current generation into it.
+    /// `World::build` calls this once after opening the save and before any thread starts.
+    pub(crate) fn adopt_shared(&mut self, cell: &Arc<mc_bamboo_data::world_data::Shared>) {
+        cell.publish(&self.data.bound);
+        self.shared = Arc::clone(cell);
+    }
+
     /// 测试用：等后台加载交回结果。
     ///
     /// For tests: wait for the background load to hand its result back.
@@ -669,7 +702,6 @@ impl PackState {
     }
 
     fn install(&mut self, mut loaded: Loaded) -> std::io::Result<()> {
-        apply_tags(&mut self.tags, &loaded.data.tags)?;
         self.tags_changed = !Arc::ptr_eq(&self.data.tag_frames, &loaded.data.tag_frames);
         if self.tags_changed
             && let Some(connections) = &self.connections
@@ -683,6 +715,18 @@ impl PackState {
         self.repository
             .accept_scan(loaded.repository, loaded.creation_count);
         let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
+        // 主控线程从这一刻起读新的一代；后台线程和连接任务下一件活起读新的；岛在下一次
+        // 派出时带上新的一代，一刻之内从头到尾读同一代。
+        // The master thread reads the new generation from this moment; background threads and
+        // connection tasks from their next piece of work; an island takes the new generation
+        // with its next dispatch and reads one generation for the whole of a tick.
+        if old.bound.is_current() {
+            self.data.bound.rebind();
+        }
+        self.shared.publish(&self.data.bound);
+        // 这条线程只析构旧的一代，不读标签也不读启动表，所以不绑定。
+        // This thread only drops the old generation and reads neither tags nor startup
+        // registries, so it binds nothing.
         let _ = std::thread::Builder::new()
             .name("bamboo-datapack-drop".to_owned())
             .spawn(move || drop(old));

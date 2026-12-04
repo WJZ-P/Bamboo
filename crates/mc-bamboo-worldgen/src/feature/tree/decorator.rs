@@ -19,7 +19,7 @@ use std::{collections::HashSet, sync::OnceLock};
 
 use serde_json::Value;
 
-use mc_bamboo_data::{block_by_name, block_id_of_state, block_tag, facts, state_facts};
+use mc_bamboo_data::{block_by_name, block_id_of_state, facts, state_facts};
 
 use crate::{
     feature::{
@@ -366,11 +366,6 @@ fn direction_step(name: &str) -> Option<Pos> {
     })
 }
 
-fn tagged(cell: &'static OnceLock<&'static [i32]>, name: &str, state: u32) -> bool {
-    let ids = cell.get_or_init(|| block_tag(name).unwrap_or(&[]));
-    block_id_of_state(state).is_some_and(|id| ids.contains(&(id as i32)))
-}
-
 /// `Util.shuffle`：从后往前，每步 `nextInt(i)` 后交换。
 ///
 /// `Util.shuffle`: walks backwards, swapping after each `nextInt(i)`.
@@ -608,14 +603,12 @@ impl<'r, 'a, 'w> Context<'r, 'a, 'w> {
 
     /// `AlterGroundDecorator.placeBlockAt`。
     fn ground_block(&mut self, provider: &GroundProvider, pos: Pos) {
-        static REPLACEABLE: OnceLock<&'static [i32]> = OnceLock::new();
         for dy in (-3..=2).rev() {
             let cursor = (pos.0, pos.1 + dy, pos.2);
             let GroundProvider::PodzolBeneathTree { podzol } = provider;
-            let replaceable = tagged(
-                &REPLACEABLE,
-                "minecraft:beneath_tree_podzol_replaceable",
+            let replaceable = super::block_tagged(
                 self.block(cursor),
+                mc_bamboo_data::tags::block_tags::BENEATH_TREE_PODZOL_REPLACEABLE,
             );
             if replaceable {
                 self.set(cursor, *podzol);

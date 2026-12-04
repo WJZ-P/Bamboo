@@ -48,25 +48,23 @@ impl Registry {
         }
     }
 
-    /// 当前世界里这张表的键；沿用核心表时返回 `None`。
-    /// The keys of this table in the open world, or `None` when it is the core table.
+    /// 读当前世界里这张表的键；沿用核心表时返回 `None`。
+    /// Read the keys of this table in the bound world, or `None` when it is the core table.
     #[inline]
-    pub fn world_keys(self) -> Option<&'static [&'static str]> {
-        if self.world {
-            mc_bamboo_data::world_registries::active().and_then(|world| world.keys(self.name))
-        } else {
-            None
+    pub fn with_world_keys<R>(self, read: impl FnOnce(&[String]) -> R) -> Option<R> {
+        if !self.world {
+            return None;
         }
+        let world = mc_bamboo_data::world_registries::active()?;
+        world.keys(self.name).map(read)
     }
 
     /// 当前世界里的条目数。
-    /// The number of entries in the open world.
+    /// The number of entries in the bound world.
     #[inline]
     pub fn entry_count(self) -> u32 {
-        match self.world_keys() {
-            Some(keys) => keys.len() as u32,
-            None => self.size,
-        }
+        self.with_world_keys(|keys| keys.len() as u32)
+            .unwrap_or(self.size)
     }
 
     pub const ATTRIBUTE: Self = Self::new(

@@ -390,12 +390,32 @@ impl RequestReader<'_> {
                     let Some(payload) = frame? else {
                         return Ok(());
                     };
-                    let request = PlayRequest::decode(&payload)?;
-                    if let Some(rate) = &self.rate { rate.received(); }
-                    self.handle(request, &mut keep_alive, &in_flight, outbound)?;
+                    self.receive(&payload, &mut keep_alive, &in_flight, outbound)?;
                 }
             }
         }
+    }
+
+    /// 解码一帧并处理。同步的一段：解码物品、组件要读这个世界的启动表和标签（数据包
+    /// 加的条目也是合法编号），所以这一段绑着世界现在这一代；守卫不留过 `.await`。
+    ///
+    /// Decode one frame and handle it. One synchronous piece: decoding items and components
+    /// reads this world's startup registries and tags (entries added by data packs are valid
+    /// ids too), so the world's current generation is bound for it; the guard is never held
+    /// across an `.await`.
+    fn receive(
+        &self,
+        payload: &[u8],
+        keep_alive: &mut KeepAliveState,
+        in_flight: &Arc<AtomicUsize>,
+        outbound: &Outbound,
+    ) -> Result<(), ConnectionError> {
+        let _bound = self.shared.inbox.bind_world_data();
+        let request = PlayRequest::decode(payload)?;
+        if let Some(rate) = &self.rate {
+            rate.received();
+        }
+        self.handle(request, keep_alive, in_flight, outbound)
     }
 
     fn handle(

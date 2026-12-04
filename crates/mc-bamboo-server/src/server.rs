@@ -961,6 +961,9 @@ fn world_config(config: &ServerConfig, server_icon: Option<Arc<[u8]>>) -> WorldC
 /// 消费世界线程发布的名单变更：先在专门的线程上写盘，再更新登录用的快照。
 /// `/whitelist reload` 在这里读盘，结果用 `Inbound` 送回世界线程。
 fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inbox: InboundSender) {
+    // 这条线程只读写名单文件和 `server.properties`，不读标签也不读启动表，所以不绑定。
+    // This thread only reads and writes the list files and `server.properties`; it reads
+    // neither tags nor startup registries and binds nothing.
     thread::Builder::new()
         .name("bamboo-admin-lists".to_owned())
         .spawn(move || {
@@ -1006,6 +1009,10 @@ fn spawn_world(
     inbox: InboundReceiver,
     stopped: CancellationToken,
 ) -> io::Result<()> {
+    // 世界线程自己绑：`World::build` 开完档就绑上这个世界的标签和启动表，`World::run`
+    // 一直绑到关服。
+    // The world thread binds for itself: `World::build` binds this world's tags and startup
+    // registries once the save is open, and `World::run` keeps them bound until shutdown.
     thread::Builder::new()
         .name(WORLD_THREAD_NAME.to_owned())
         .spawn(move || {

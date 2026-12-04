@@ -877,6 +877,11 @@ fn parallel_encode_scoped(store: &ChunkStore, positions: &[ChunkPos]) -> Vec<(Ch
         .min(positions.len());
     let chunk_size = positions.len().div_ceil(workers);
     let mut results: Vec<Option<Vec<u8>>> = vec![None; positions.len()];
+    // 临时线程替同一个世界编码：带上当前线程的标签和启动表绑定。
+    // The scoped threads encode for the same world: carry this thread's binding of tags and
+    // startup registries.
+    let world = mc_bamboo_data::world_data::carry();
+    let world = &world;
     std::thread::scope(|scope| {
         let mut iter = positions
             .chunks(chunk_size)
@@ -884,6 +889,7 @@ fn parallel_encode_scoped(store: &ChunkStore, positions: &[ChunkPos]) -> Vec<(Ch
         let first = iter.next();
         for (pos_slice, out_slice) in iter {
             scope.spawn(move || {
+                let _bound = world.bind();
                 for (&pos, slot) in pos_slice.iter().zip(out_slice.iter_mut()) {
                     *slot = Some(encode_chunk(store, pos));
                 }

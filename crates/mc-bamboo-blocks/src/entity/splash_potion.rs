@@ -515,9 +515,7 @@ fn base_potion(stack: &ItemStack) -> Option<i32> {
 ///
 /// `PotionContents.is(tag)`: a base potion that is in this potion tag.
 fn potion_in_tag(potion: Option<i32>, tag: &str) -> bool {
-    potion.is_some_and(|id| {
-        mc_bamboo_data::tag_set::active_tags().in_tag("minecraft:potion", tag, id)
-    })
+    potion.is_some_and(|id| mc_bamboo_data::in_tag("minecraft:potion", tag, id))
 }
 
 /// `AbstractThrownPotion.douseFire`：火方块直接破坏（不掉落，药水是破坏者）；点着的蜡烛 /

@@ -57,12 +57,10 @@ pub(super) fn is_pattern_item(stack: &ItemStack) -> bool {
 /// Vanilla `getSelectablePatterns`. A missing tag is an empty list.
 pub(super) fn selectable(pattern_item: &ItemStack) -> Vec<i32> {
     if pattern_item.is_empty() {
-        return banner_tag(NO_ITEM_REQUIRED).to_vec();
+        return banner_tag(NO_ITEM_REQUIRED);
     }
     match resolved(pattern_item, kinds::PROVIDES_BANNER_PATTERNS) {
-        Some(ComponentValue::ProvidesBannerPatterns(HolderSet::Tag(name))) => {
-            banner_tag(&name).to_vec()
-        }
+        Some(ComponentValue::ProvidesBannerPatterns(HolderSet::Tag(name))) => banner_tag(&name),
         Some(ComponentValue::ProvidesBannerPatterns(HolderSet::Ids(ids))) => ids,
         _ => Vec::new(),
     }
@@ -118,14 +116,10 @@ fn tagged(item: i32, name: &str) -> bool {
     item_tag(name).is_some_and(|ids| ids.contains(&item))
 }
 
-fn banner_tag(name: &str) -> &'static [i32] {
+fn banner_tag(name: &str) -> Vec<i32> {
     mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .find(|group| group.registry == BANNER_PATTERN_REGISTRY)
-        .and_then(|group| group.tags.iter().find(|tag| tag.name == name))
-        .map(|tag| tag.ids)
-        .unwrap_or(&[])
+        .ids(BANNER_PATTERN_REGISTRY, name)
+        .to_vec()
 }
 
 #[cfg(test)]

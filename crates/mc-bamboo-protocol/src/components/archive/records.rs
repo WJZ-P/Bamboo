@@ -239,7 +239,7 @@ pub(super) fn encode_lore(lines: &[Component], depth: u32) -> Result<Dyn> {
 pub(super) fn encode_enchantments(entries: &[(i32, i32)]) -> Result<Dyn> {
     let mut out = Vec::new();
     for (id, level) in entries {
-        let name = read::id_name(Registry::ENCHANTMENT, *id)?.to_owned();
+        let name = read::id_name(Registry::ENCHANTMENT, *id)?.into_owned();
         let level = Dyn::Int(write::range_i32(*level, 1, 255)?);
         if let Some((_, existing)) = out.iter_mut().find(|(key, _)| key == &name) {
             *existing = level;
@@ -1228,7 +1228,7 @@ fn encode_consume(effect: &ConsumeEffect, depth: u32) -> Result<Dyn> {
     };
     let _ = depth;
     Ok(with_type(
-        read::id_name(Registry::CONSUME_EFFECT_TYPE, id)?,
+        &read::id_name(Registry::CONSUME_EFFECT_TYPE, id)?,
         body,
     ))
 }
@@ -1560,7 +1560,7 @@ pub(crate) fn encode_exact(components: &[TypedComponent], depth: u32) -> Result<
         if stack::is_transient(component.kind) {
             continue;
         }
-        let name = read::id_name(Registry::DATA_COMPONENT_TYPE, component.kind)?.to_owned();
+        let name = read::id_name(Registry::DATA_COMPONENT_TYPE, component.kind)?.into_owned();
         let value = components::encode_value(&component.value, depth)?;
         if let Some((_, existing)) = entries.iter_mut().find(|(key, _)| key == &name) {
             *existing = value;
@@ -1582,7 +1582,7 @@ fn encode_partial(partial: &[PartialPredicate], depth: u32) -> Result<Dyn> {
             ),
             PredicateType::AnyValue(id) => (Registry::DATA_COMPONENT_TYPE, id, Dyn::empty_map()),
         };
-        entries.push((read::id_name(registry, id)?.to_owned(), value));
+        entries.push((read::id_name(registry, id)?.into_owned(), value));
     }
     Ok(Dyn::Map(entries))
 }

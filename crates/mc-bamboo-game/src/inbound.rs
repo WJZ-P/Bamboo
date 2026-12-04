@@ -188,9 +188,11 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
     let (sender, receiver) = mpsc::channel();
     let tags = ConfigurationTags(Arc::new(RwLock::new(crate::NetworkTags::core())));
     let registries = Arc::new(std::sync::OnceLock::new());
+    let world_data = Arc::<mc_bamboo_data::world_data::Shared>::default();
     let sender = InboundSender {
         tags: tags.clone(),
         registries: Arc::clone(&registries),
+        world_data: Arc::clone(&world_data),
         stamp: Stamp(Arc::new(AtomicU64::new(0))),
         sender,
     };
@@ -200,6 +202,7 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
             receiver,
             tags,
             registries,
+            world_data,
             tags_ready: None,
         },
     )
@@ -235,6 +238,7 @@ impl Stamp {
 pub struct InboundSender {
     tags: ConfigurationTags,
     registries: Arc<std::sync::OnceLock<Arc<crate::NetworkRegistries>>>,
+    world_data: Arc<mc_bamboo_data::world_data::Shared>,
     stamp: Stamp,
     sender: Sender<Sequenced>,
 }
@@ -254,6 +258,29 @@ impl InboundSender {
     /// configuration is ready.
     pub fn configuration_registries(&self) -> Option<&Arc<crate::NetworkRegistries>> {
         self.registries.get()
+    }
+
+    /// 把本世界现在这一代的标签和启动表绑到当前线程，直到守卫析构。连接任务、控制台这些
+    /// 不在世界线程上的代码，凡是要编解码物品、聊天类型、画这类跟着世界走的数据，都先绑
+    /// 一次。守卫不是 `Send`，不能留过 `.await`：每段同步的活绑一次。世界还没开完档时
+    /// 绑到的是内置表。
+    ///
+    /// Bind this world's current tags and startup registries to the current thread until the
+    /// guard is dropped. Code off the world thread (connection tasks, the console) binds
+    /// once before it encodes or decodes anything that follows the world: items, chat types,
+    /// paintings. The guard is not `Send` and cannot be held across an `.await`: bind once
+    /// per synchronous piece of work. Before the world finished opening this binds the
+    /// built-in tables.
+    pub fn bind_world_data(&self) -> mc_bamboo_data::world_data::Bound {
+        self.world_data.bind()
+    }
+
+    /// 本世界「现在这一代」的单元格，给自己起线程的调用方带过去。
+    ///
+    /// The cell of this world's current generation, for callers that start their own
+    /// threads.
+    pub fn world_data(&self) -> &Arc<mc_bamboo_data::world_data::Shared> {
+        &self.world_data
     }
 
     /// 盖上序号发出。世界线程已经结束时失败。
@@ -286,6 +313,7 @@ pub struct InboundReceiver {
     receiver: Receiver<Sequenced>,
     tags: ConfigurationTags,
     registries: Arc<std::sync::OnceLock<Arc<crate::NetworkRegistries>>>,
+    world_data: Arc<mc_bamboo_data::world_data::Shared>,
     tags_ready: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -316,6 +344,14 @@ impl InboundReceiver {
     /// Notify once when the world's initial tags are available for configuration.
     pub fn on_initial_tags(&mut self, ready: impl FnOnce() + Send + 'static) {
         self.tags_ready = Some(Box::new(ready));
+    }
+
+    /// 本世界「现在这一代」的单元格：世界开档后发布第一代，以后每次换代再发布。
+    ///
+    /// The cell of this world's current generation: the world publishes the first one after
+    /// opening the save and again on every swap.
+    pub(crate) fn world_data(&self) -> &Arc<mc_bamboo_data::world_data::Shared> {
+        &self.world_data
     }
 
     /// 发布本世界冻结的注册表帧，要在 [`publish_initial_tags`](Self::publish_initial_tags) 之前。

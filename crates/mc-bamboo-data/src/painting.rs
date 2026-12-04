@@ -73,22 +73,25 @@ pub const SIZES: &[(i32, i32)] = &[
 /// Default painting variant id (`VariantUtils.getAny`: registry entry 0, `minecraft:alban`).
 pub const DEFAULT_VARIANT: i32 = 0;
 
-/// 注册表里全部画变体的名称列表。
+/// 当前世界注册表里画变体的个数。
 ///
-/// Names of all painting variants in registry order.
-pub fn entries() -> &'static [&'static str] {
-    crate::world_registries::keys(REGISTRY_NAME).unwrap_or(&[])
+/// The number of painting variants in the bound world's registry.
+pub fn count() -> usize {
+    crate::world_registries::entry_count(REGISTRY_NAME).unwrap_or(0)
 }
 
 /// 按注册表 ID 取 `(宽, 高)`；越界返回 `None`。
 ///
 /// Return `(width, height)` for a registry id, or `None` if out of range.
 pub fn size(id: i32) -> Option<(i32, i32)> {
-    let sizes = match crate::world_registries::active().and_then(|world| world.paintings.as_ref()) {
-        Some(table) => table.sizes,
-        None => SIZES,
-    };
-    usize::try_from(id).ok().and_then(|i| sizes.get(i).copied())
+    let index = usize::try_from(id).ok()?;
+    match crate::world_registries::active()
+        .as_deref()
+        .and_then(|world| world.paintings.as_ref())
+    {
+        Some(table) => table.sizes.get(index).copied(),
+        None => SIZES.get(index).copied(),
+    }
 }
 
 /// 变体的面积（`width * height`）；越界返回 1。
@@ -101,40 +104,29 @@ pub fn area(id: i32) -> i32 {
 /// 按注册表 ID 取命名空间名称（如 `"minecraft:kebab"`）。
 ///
 /// Registry name for `id` (e.g. `"minecraft:kebab"`).
-pub fn name(id: i32) -> Option<&'static str> {
-    usize::try_from(id)
-        .ok()
-        .and_then(|i| entries().get(i).copied())
+pub fn name(id: i32) -> Option<std::borrow::Cow<'static, str>> {
+    crate::world_registries::key(REGISTRY_NAME, usize::try_from(id).ok()?)
 }
 
 /// 按名字查注册表 ID；支持省略默认命名空间 `minecraft:`。
 ///
 /// Look up a registry id by name; accepts both `"minecraft:kebab"` and `"kebab"`.
 pub fn id_of(name: &str) -> Option<i32> {
-    let entries = entries();
-    if let Some(index) = entries.iter().position(|&entry| entry == name) {
-        return Some(index as i32);
-    }
-    if !name.contains(':') {
-        let qualified = format!("minecraft:{name}");
-        return entries
-            .iter()
-            .position(|&entry| entry == qualified)
-            .map(|index| index as i32);
-    }
-    None
+    let found = crate::world_registries::id_of(REGISTRY_NAME, name).or_else(|| {
+        (!name.contains(':'))
+            .then(|| crate::world_registries::id_of(REGISTRY_NAME, &format!("minecraft:{name}")))
+            .flatten()
+    });
+    found.map(|index| index as i32)
 }
 
 /// `#minecraft:painting_variant/placeable` 标签里的变体 ID，保持官方声明顺序。
 ///
 /// Variant ids in `#minecraft:painting_variant/placeable`, in official declaration order.
-pub fn placeable_ids() -> &'static [i32] {
+pub fn placeable_ids() -> Vec<i32> {
     crate::active_tags()
-        .groups
-        .iter()
-        .find(|group| group.registry == REGISTRY_NAME)
-        .and_then(|group| group.tags.iter().find(|tag| tag.name == PLACEABLE_TAG))
-        .map_or(&[], |tag| tag.ids)
+        .ids(REGISTRY_NAME, PLACEABLE_TAG)
+        .to_vec()
 }
 
 #[cfg(test)]
@@ -143,10 +135,9 @@ mod tests {
 
     #[test]
     fn sizes_align_with_synced_registry() {
-        let names = entries();
-        assert_eq!(names.len(), SIZES.len());
-        assert_eq!(names.len(), 51);
-        assert_eq!(name(0), Some("minecraft:alban"));
+        assert_eq!(count(), SIZES.len());
+        assert_eq!(count(), 51);
+        assert_eq!(name(0).as_deref(), Some("minecraft:alban"));
         assert_eq!(id_of("minecraft:kebab"), Some(24));
         assert_eq!(id_of("kebab"), Some(24));
         assert_eq!(size(24), Some((1, 1)));

@@ -228,7 +228,7 @@ fn block_tag_list(value: &Value) -> Result<Vec<i32>, String> {
     for entry in entries {
         match entry.strip_prefix('#') {
             Some(tag) => {
-                let ids_in_tag = mc_bamboo_data::block_tag(tag)
+                let ids_in_tag = mc_bamboo_data::built_in_block_tag(tag)
                     .ok_or_else(|| format!("unknown block tag {tag}"))?;
                 ids.extend_from_slice(ids_in_tag);
             }

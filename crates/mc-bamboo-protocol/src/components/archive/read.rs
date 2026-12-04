@@ -205,6 +205,11 @@ pub fn registry_id(registry: Registry, tag: &Tag) -> Result<i32> {
 
 /// 一个注册表条目名查 ID。
 pub fn name_id(registry: Registry, name: &str) -> Option<i32> {
+    if let Some(found) =
+        registry.with_world_keys(|keys| keys.iter().position(|entry| entry == name))
+    {
+        return found.map(|id| id as i32);
+    }
     names(registry)?
         .iter()
         .position(|entry| *entry == name)
@@ -212,18 +217,20 @@ pub fn name_id(registry: Registry, name: &str) -> Option<i32> {
 }
 
 /// ID 反查注册表条目名。
-pub fn id_name(registry: Registry, id: i32) -> Result<&'static str> {
-    usize::try_from(id)
-        .ok()
-        .and_then(|index| names(registry).and_then(|entries| entries.get(index).copied()))
-        .ok_or_else(|| Error::new(format!("{id} is not in {}", registry.name)))
+pub fn id_name(registry: Registry, id: i32) -> Result<std::borrow::Cow<'static, str>> {
+    let index = usize::try_from(id).ok();
+    let world = registry.with_world_keys(|keys| index.and_then(|index| keys.get(index).cloned()));
+    match world {
+        Some(name) => name.map(Into::into),
+        None => index
+            .and_then(|index| names(registry).and_then(|entries| entries.get(index).copied()))
+            .map(Into::into),
+    }
+    .ok_or_else(|| Error::new(format!("{id} is not in {}", registry.name)))
 }
 
 /// 一个注册表的全部条目名，下标就是网络 ID。
 fn names(registry: Registry) -> Option<&'static [&'static str]> {
-    if let Some(keys) = registry.world_keys() {
-        return Some(keys);
-    }
     Some(match registry.name {
         "minecraft:attribute" => registry_names::ATTRIBUTE,
         "minecraft:banner_pattern" => registry_names::BANNER_PATTERN,

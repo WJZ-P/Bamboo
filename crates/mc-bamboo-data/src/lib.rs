@@ -50,10 +50,9 @@ pub use recipe::{
 
 pub mod tag_set;
 pub mod tag_snapshot;
-pub use tag_set::{
-    TagCache, active_generation, active_tags, built_in_tags, install_tags, installed_tag_sets,
-    reset_tags,
-};
+pub mod world_data;
+pub use tag_set::{DerivedSlot, TagSet, built_in_tags};
+pub use world_data::{TagIds, WorldData, active_tags, tagged};
 
 pub use generated::{
     biomes::{BIOME_CLIMATES, BiomeClimate},
@@ -81,12 +80,11 @@ const ENTITY_TYPE_TAG_REGISTRY: &str = "minecraft:entity_type";
 /// Whether a biome is in `#minecraft:water_on_map_outlines`, used by
 /// `renderBiomePreviewMap`.
 pub fn biome_is_water_on_map_outlines(id: i32) -> bool {
-    active_tags()
-        .find(
-            "minecraft:worldgen/biome",
-            "minecraft:water_on_map_outlines",
-        )
-        .is_some_and(|tag| tag.ids.contains(&id))
+    in_tag(
+        "minecraft:worldgen/biome",
+        "minecraft:water_on_map_outlines",
+        id,
+    )
 }
 
 /// 把结构名或标签展开为按标签成员顺序去重的名字列表。
@@ -1206,15 +1204,32 @@ pub fn item_by_name(name: &str) -> Option<&'static Item> {
 /// 一个方块标签包含的方块注册表 ID，标签不存在时返回 `None`。
 ///
 /// `name` 要带命名空间，比如 `minecraft:replaceable`。
-pub fn block_tag(name: &str) -> Option<&'static [i32]> {
-    Some(active_tags().find(BLOCK_TAG_REGISTRY, name)?.ids)
+///
+/// 切片借着当前线程绑定的那个世界，不要留过这一段代码。
+///
+/// The block registry ids of a block tag in the bound world, or `None` if absent. The slice
+/// borrows from the world bound to this thread; do not keep it beyond the code at hand.
+pub fn block_tag(name: &str) -> Option<TagIds> {
+    TagIds::find(BLOCK_TAG_REGISTRY, name)
+}
+
+/// 内置的一个方块标签包含的方块注册表 ID，不看当前线程绑定的世界。世界生成解析配置时
+/// 用它展开 `#标签`：解析结果整个进程共用，不能随哪个世界先用到而变。
+///
+/// The block registry ids of a built-in block tag, whatever world this thread is bound to.
+/// World generation expands `#tags` with it while parsing its configuration: the parsed
+/// result is shared by the whole process and must not depend on which world used it first.
+pub fn built_in_block_tag(name: &str) -> Option<&'static [i32]> {
+    built_in_tags()
+        .find(BLOCK_TAG_REGISTRY, name)
+        .map(|tag| &tag.ids[..])
 }
 
 /// 一个物品标签包含的物品注册表 ID，标签不存在时返回 `None`。
 ///
 /// `name` 要带命名空间，比如 `minecraft:swords`。
-pub fn item_tag(name: &str) -> Option<&'static [i32]> {
-    Some(active_tags().find(ITEM_TAG_REGISTRY, name)?.ids)
+pub fn item_tag(name: &str) -> Option<TagIds> {
+    TagIds::find(ITEM_TAG_REGISTRY, name)
 }
 
 /// 一个实体类型标签包含的实体类型注册表 ID，标签不存在时返回 `None`。
@@ -1222,8 +1237,8 @@ pub fn item_tag(name: &str) -> Option<&'static [i32]> {
 /// `name` 要带命名空间，比如 `minecraft:followable_friendly_mobs`。
 ///
 /// The entity-type registry IDs of an entity type tag, or `None` if absent.
-pub fn entity_type_tag(name: &str) -> Option<&'static [i32]> {
-    Some(active_tags().find(ENTITY_TYPE_TAG_REGISTRY, name)?.ids)
+pub fn entity_type_tag(name: &str) -> Option<TagIds> {
+    TagIds::find(ENTITY_TYPE_TAG_REGISTRY, name)
 }
 
 #[cfg(test)]
@@ -2059,7 +2074,10 @@ mod tests {
         assert_eq!(group.registry, "minecraft:block");
         let tag = tags::block_tags::REPLACEABLE;
         assert_eq!(group.tags[tag.index].name, tag.name);
-        assert_eq!(block_tag(tag.name), Some(group.tags[tag.index].ids));
+        assert_eq!(
+            block_tag(tag.name).as_deref(),
+            Some(group.tags[tag.index].ids)
+        );
 
         let items = &tags::TAG_GROUPS[tags::item_tags::GROUP];
         assert_eq!(
@@ -2079,7 +2097,7 @@ mod tests {
         let swords = item_tag("minecraft:swords").expect("swords 是物品标签");
         assert!(!swords.is_empty());
         assert_eq!(
-            swords,
+            &swords[..],
             tags::TAG_GROUPS[tags::item_tags::GROUP]
                 .tags
                 .iter()

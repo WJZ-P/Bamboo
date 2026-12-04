@@ -164,6 +164,14 @@ impl PoolJob for ChunkJob {
                 generator,
             } => {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.generate_other");
+                // 世界生成读内置标签，不读这个世界的包改过的那一份：地形、地物、结构起点的
+                // 缓存是进程里各个世界共用的，键里没有世界也没有标签的代，读各自的标签会让
+                // 两个世界互相拿到对方的结果。
+                // World generation reads the built-in tags, not the ones this world's packs
+                // changed: the terrain, feature and structure-start caches are shared by
+                // every world of the process and keyed by neither world nor tag generation,
+                // so reading per-world tags would hand one world the results of another.
+                let _built_in = mc_bamboo_data::world_data::bind_built_in();
                 let view: Vec<(ChunkPos, Option<Arc<GeneratedChunk>>)> = neighbors
                     .iter()
                     .map(|(pos, snapshot)| (*pos, snapshot.clone()))
@@ -431,7 +439,7 @@ mod bench_tests {
                 .collect()
         };
 
-        let mut pool = ComputePool::new("bench-chunk-worker", 4).expect("能起线程");
+        let mut pool = ComputePool::new("bench-chunk-worker", 4, Arc::default()).expect("能起线程");
         for (name, kind) in [("序列化", 0), ("解析", 1)] {
             let build = || {
                 if kind == 0 {

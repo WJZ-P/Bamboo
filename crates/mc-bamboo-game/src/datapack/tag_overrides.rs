@@ -5,7 +5,7 @@
 //! 直接用，零解析）和没展开的原文（`TAG_SOURCES`，条目里留着 `#` 引用）。有数据包动了
 //! 某个注册表的标签时，把包里的文件叠在原文那一层上，照官方 `TagLoader` 重新展开全部
 //! 标签——这样往 `#oak_logs` 里加一个方块，引用它的 `#logs`、`#logs_that_burn` 也跟着变，
-//! 和官方一样。结果交给 `mc_bamboo_data::install_tags` 预编译成位集并生效。
+//! 和官方一样。结果由这一代用 `mc_bamboo_data::TagSet::from_table` 预编译成位集，归这一代所有。
 //!
 //! Data pack overrides of tags (user decision 2026-11-28, item 2: every tag can be
 //! changed, precompiled into bitsets at `/reload`).
@@ -16,8 +16,8 @@
 //! pack touches the tags of a registry, its files stack on the raw layer and every tag is
 //! resolved again as official `TagLoader` does — so adding a block to `#oak_logs` also
 //! changes `#logs` and `#logs_that_burn`, which reference it, as on the official server.
-//! The result goes to `mc_bamboo_data::install_tags`, which precompiles the bitsets and
-//! puts them in effect.
+//! The generation precompiles the result into bitsets with
+//! `mc_bamboo_data::TagSet::from_table` and owns them.
 
 #[cfg(test)]
 use std::collections::HashMap;

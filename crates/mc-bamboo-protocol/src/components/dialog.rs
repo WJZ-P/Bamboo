@@ -493,7 +493,7 @@ fn holder_set(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
 fn holder_name(name: &str) -> Result<String, DecodeError> {
     if let Some(tag) = name.strip_prefix('#') {
         let tag = parse_identifier(tag).map_err(|_| bad("dialog tag is invalid"))?;
-        if dialog_tags().contains(&tag.as_str()) {
+        if has_dialog_tag(&tag) {
             return Ok(format!("#{tag}"));
         }
         return Err(bad("unknown dialog tag"));
@@ -514,13 +514,10 @@ pub(crate) fn dialog_names() -> &'static [&'static str] {
         .unwrap_or(&[])
 }
 
-fn dialog_tags() -> Vec<&'static str> {
+fn has_dialog_tag(name: &str) -> bool {
     mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .find(|group| group.registry == "minecraft:dialog")
-        .map(|group| group.tags.iter().map(|tag| tag.name).collect())
-        .unwrap_or_default()
+        .find("minecraft:dialog", name)
+        .is_some()
 }
 
 fn action_name(tag: &Tag) -> Result<&'static str, DecodeError> {

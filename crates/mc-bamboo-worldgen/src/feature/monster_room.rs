@@ -186,8 +186,8 @@ pub fn place(
     random: &WorldgenRandom,
     origin: (i32, i32, i32),
 ) -> bool {
-    let cannot_replace: &[i32] =
-        mc_bamboo_data::block_tag(tags::block_tags::FEATURES_CANNOT_REPLACE.name).unwrap_or(&[]);
+    let cannot_replace = mc_bamboo_data::block_tag(tags::block_tags::FEATURES_CANNOT_REPLACE.name);
+    let cannot_replace: &[i32] = cannot_replace.as_deref().unwrap_or(&[]);
     let (ox, oy, oz) = origin;
     let xr = random.next_int(2) + 2;
     let min_x = -xr - 1;

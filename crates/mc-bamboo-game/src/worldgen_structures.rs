@@ -519,6 +519,10 @@ pub fn warm_up_in_background(config: &WorldGenConfig) {
             if warm_up_gate::pass() {
                 return;
             }
+            // 预热的是进程里各个世界共用的世界生成状态，和生成任务一样读内置标签。
+            // This warms world generation state shared by every world of the process and
+            // reads the built-in tags like the generation jobs.
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
             let started = std::time::Instant::now();
             match warm_up(&config) {
                 Ok(()) => tracing::debug!(

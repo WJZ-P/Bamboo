@@ -68,6 +68,11 @@ type BatchSlot<'a> = std::cell::UnsafeCell<Option<BatchJob<'a>>>;
 struct SharedBatch<'a> {
     jobs: Vec<BatchSlot<'a>>,
     next: std::sync::atomic::AtomicUsize,
+    /// 派活线程绑着的那个世界的标签和启动表：参与的后台线程跑这一批时绑同一份。
+    ///
+    /// The tags and startup registries of the world the dispatching thread is bound to:
+    /// the background threads taking part bind the same for this batch.
+    world: mc_bamboo_data::world_data::Carried,
 }
 
 // SAFETY: 每个槽位只会被 `next.fetch_add(1)` 分配给唯一一条线程，随后该线程独占
@@ -90,6 +95,7 @@ impl<'a> SharedBatch<'a> {
                 .map(|job| std::cell::UnsafeCell::new(Some(job)))
                 .collect(),
             next: std::sync::atomic::AtomicUsize::new(initial_next),
+            world: mc_bamboo_data::world_data::carry(),
         }
     }
 
@@ -108,6 +114,11 @@ impl<'a> SharedBatch<'a> {
     ) -> Option<Box<dyn std::any::Any + Send + 'static>> {
         let len = self.jobs.len();
         let mut first_panic = None;
+        // 带首块的是后台线程：这一批期间绑上派活线程的那个世界，跑完就放。派活线程自己
+        // （`seed` 为空）本来就绑着。
+        // A seeded caller is a background thread: bind the dispatcher's world for this batch
+        // and let go afterwards. The dispatching thread itself (no seed) is bound already.
+        let _bound = seed.is_some().then(|| self.world.bind());
         if let Some(index) = seed
             && index < len
             && let Some(payload) = self.run_slot(index)

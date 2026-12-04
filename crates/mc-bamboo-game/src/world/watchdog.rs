@@ -25,6 +25,10 @@ impl Watchdog {
         }
         let deadline = Arc::new(AtomicU64::new(nanos(interval)));
         let shared = deadline.clone();
+        // 看门狗线程（和它的 `watchdog-exit`）只看时间、写诊断，不读标签也不读启动表，
+        // 所以不绑定。
+        // The watchdog thread (and its `watchdog-exit`) only watches the clock and writes
+        // diagnostics; it reads neither tags nor startup registries and binds nothing.
         let worker = thread::Builder::new()
             .name("server-watchdog".into())
             .spawn(move || {
