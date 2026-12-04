@@ -523,11 +523,37 @@ fn send_entity_effects(
 /// 官方 `ServerChunkCache.tickChunks` 的 `tickSpawningChunk`（里面是 `ServerLevel.tickThunder`）
 /// 和 `forEachBlockTickingChunk`（里面是 `tickChunk`）是两个独立的循环。Bamboo 按坐标顺序
 /// 遍历，官方按哈希顺序并打乱前者，这是已有的差异。
-pub(crate) fn run_random_ticks(region: &mut Region) {
+///
+/// `spawning` 是同一刻自然刷怪阶段收集的刷怪区块（[`crate::natural_spawn::tick`] 的返回值），
+/// 有就直接拿来累加居住时间，没有才在这里收集。
+///
+/// `spawning` is the spawning-chunk list the natural-spawn stage collected this tick
+/// (what [`crate::natural_spawn::tick`] returns); the inhabited time is incremented
+/// from it when present and collected here otherwise.
+pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPos>>) {
     // `tickSpawningChunk` 第一句是 `incrementInhabitedTime`，在 `tickThunder` 之前。
     // 官方只在 `TickRateManager.runsNormally()` 时走到这里。
     // 累加只写 ChunkStore 的单独一张表，不换区块版本、不进存盘集合。
-    for chunk in crate::natural_spawn::inhabited_time_chunks(region) {
+    let inhabited = match spawning {
+        Some(chunks) => {
+            // 复用的前提是刷怪没改加载、等级、玩家和规则：debug 构建逐刻核对。
+            // Reuse assumes spawning changed no loading, levels, players or rules;
+            // debug builds check it every tick.
+            #[cfg(debug_assertions)]
+            {
+                let mut sorted = chunks.clone();
+                sorted.sort_unstable();
+                assert_eq!(
+                    sorted,
+                    crate::natural_spawn::inhabited_time_chunks(region),
+                    "刷怪阶段交来的列表和重新收集的不同"
+                );
+            }
+            chunks
+        }
+        None => crate::natural_spawn::inhabited_time_chunks(region),
+    };
+    for chunk in inhabited {
         region.chunks.increment_inhabited_time(chunk);
     }
     let chunks = random_ticking_chunks(region);
