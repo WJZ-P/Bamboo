@@ -143,6 +143,22 @@ fn main() {
         );
     });
 
+    // 区块那一份压缩后的总大小（换压缩实现时对照压缩率）。
+    // Total compressed size of the chunk files (to compare compressors).
+    let compressed: usize = encoded
+        .iter()
+        .map(|again| {
+            RegionCompression::Zlib
+                .compress(again.chunk.as_deref().expect("区块"))
+                .expect("压缩")
+                .len()
+        })
+        .sum();
+    println!(
+        "compressed chunk NBT {:.2} MiB (on disk {:.2} MiB)",
+        compressed as f64 / 1048576.0,
+        chunks.iter().map(|c| c.compressed.len()).sum::<usize>() as f64 / 1048576.0
+    );
     // 往返：读进来再写出去，三份字节都不变。
     let mut changed = [0usize; 3];
     for (chunk, again) in chunks.iter_mut().zip(&encoded) {
