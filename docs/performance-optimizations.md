@@ -6828,3 +6828,7 @@ UUID 不同，改前的二进制上完全一样（世界生成写出的键序、
 失败；直方图不查越界，`disk_index_check_reports_the_first_bad_index` 失败；不查被同一 `Y` 盖掉的段，
 `out_of_range_indices_fail_the_chunk_even_in_a_replaced_section` 失败；写区块载荷前不置 `dirty`，
 `only_modified_region_files_need_a_sync` 失败。
+
+合并 main（62 个提交，含数据包第三期和实体持久身份）以后复验：fmt、clippy 0 警告；world、storage、nbt、data、
+protocol、datapack、game 合计 3247 通过 / 0 失败 / 35 忽略，server 389 通过 / 3 忽略；上面六项对拍结果完全相同
+（`mob-oracle` 仍是 237）；两种配置的探针都是 948/948、`world-dir` 通过。
