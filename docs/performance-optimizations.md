@@ -6762,4 +6762,7 @@ base、脏代数、修饰符个数和先后、每个修饰符的 ID、数值和�
 
 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets` 0 警告。对拍：`entity-oracle`
 163 例 3513 步、`move-oracle` 116 例、`waypoint-oracle` 287 例（283 项包字节）0 不一致，`player-data`
-535 例 3901 项全过，`mob-oracle java --show 2000` 237 处（和改前相同）。
+535 例 3901 项全过，`mob-oracle java --show 2000` 237 处（和改前相同）。`cargo test -p mc-bamboo-game
+-p mc-bamboo-protocol -p mc-bamboo-server` 全过（游戏 2281 项，32 项是忽略的基准等）。协议探针两种
+口径（`tools/probe.sh . 35100`；`PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default`，35110）都是
+948/948，存档目录检查通过。
