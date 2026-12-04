@@ -1003,7 +1003,10 @@ Bamboo 真的有对应状态；「读入值」指官方开服后不再改、照�
 有 ticking 区块、有非旁观玩家离区块中心水平距离平方小于 16384
 （`ChunkMap.playerIsCloseEnoughForSpawning`）。Bamboo 没有暂停 / 冻结刻，
 `TickRateManager.runsNormally()` 恒为真。这套候选集合做成
-`mc-bamboo-game::spawning_chunk_candidates`，游戏和对拍共用。
+`mc-bamboo-game::spawning_chunk_candidates`，游戏和对拍共用。正式运行（已加载模式）下
+官方 `tickChunks` 只收集一次、刷怪和累加共用同一份；Bamboo 的累加在随机刻阶段，直接拿刷怪
+阶段收集好的那一份（`natural_spawn::tick` 的返回值），不再收集第二遍，debug 构建逐刻核对
+它和重新收集的相同。收集按列区间合并，见性能文档第 45 节。
 
 累加不写 `Chunk` 本体：`ChunkStore::inhabited: ChunkMap<i64>` 单独记，不换版本号
 （区块包缓存不失效）、不进 `changed` 集合（不触发匀速存档）、不把模板区块物化。
