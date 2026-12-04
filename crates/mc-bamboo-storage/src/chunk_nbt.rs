@@ -19,8 +19,8 @@ use mc_bamboo_world::{
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
     light::{DataLayer, LAYER_BYTES},
     palette::{
-        BIOMES_PER_SECTION, BLOCKS_PER_SECTION, disk_bits, disk_data_len, packed_capacity,
-        read_disk_index,
+        BIOMES_PER_SECTION, BLOCKS_PER_SECTION, disk_bits, disk_data_len, first_index_out_of_range,
+        packed_capacity,
     },
     ticket::ChunkStatus,
 };
@@ -423,17 +423,18 @@ fn read_container(tag: &Tag, biomes: bool) -> Result<(Vec<u32>, Vec<u64>), Chunk
     }
     // 官方 `SimpleBitStorage` 用 long 数组长度算容量，下标超界时读出来的值不能
     // 落到调色板之外；这里提前查一遍，坏文件在进 `from_parts` 之前就报错。
-    if bits != 0 {
-        let capacity = packed_capacity(data.len(), bits);
-        for index in 0..entries.min(capacity) {
-            let stored = read_disk_index(&data, bits, index);
-            if stored as usize >= values.len() {
-                return Err(ChunkNbtError::Malformed(format!(
-                    "paletted container index {stored} is outside a palette of {}",
-                    values.len()
-                )));
-            }
-        }
+    if bits != 0
+        && let Some(stored) = first_index_out_of_range(
+            &data,
+            bits,
+            entries.min(packed_capacity(data.len(), bits)),
+            values.len(),
+        )
+    {
+        return Err(ChunkNbtError::Malformed(format!(
+            "paletted container index {stored} is outside a palette of {}",
+            values.len()
+        )));
     }
     Ok((values, data))
 }
