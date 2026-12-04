@@ -77,7 +77,7 @@ mod players;
 mod playsound;
 pub(crate) mod predicate_view;
 mod random;
-mod rcon_text;
+pub(crate) mod rcon_text;
 mod recipe;
 mod response;
 mod ride;

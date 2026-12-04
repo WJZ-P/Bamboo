@@ -178,7 +178,54 @@ impl SaveSession {
     /// 建目录、拿独占锁、读关卡数据、写出默认的 `data/` 文件。
     /// 拿不到锁时返回错误，调用方应拒绝启动。
     pub fn open(root: &std::path::Path) -> io::Result<(Self, LevelSource)> {
+        Self::open_with(root, |_, loaded| Ok(loaded.source))
+    }
+
+    pub(crate) fn open_with<T>(
+        root: &std::path::Path,
+        mut validate: impl FnMut(&WorldDir, &mc_bamboo_storage::world_dir::LoadedLevel) -> io::Result<T>,
+    ) -> io::Result<(Self, T)> {
         let dir = WorldDir::new(root);
+        let (lock, (loaded, validated)) = SessionLock::acquire_validated(&dir, || {
+            let loaded = load_level_data(&dir);
+            let expected = mc_bamboo_data::version::DATA_VERSION;
+            if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
+                && loaded.data.data_version != expected
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "the world was saved with DataVersion {}, but only {expected} is supported; \
+                     opening it would regenerate and overwrite its chunks",
+                        loaded.data.data_version
+                    ),
+                ));
+            }
+            let validated = validate(&dir, &loaded)?;
+            // 旧档的生成设置引用了本次解不开的键（多半是缺了当初的数据包）：报出文件和键，
+            // 不建目录、不写任何文件。官方个别情况会退回新的随机设置，这里有意不那样做。
+            // Saved generation settings referencing keys this run cannot resolve (usually a pack
+            // from back then is missing): report the file and keys without creating directories or
+            // writing anything. The official server falls back to fresh settings in some cases;
+            // this deliberately does not.
+            if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback) {
+                let path = dir.saved_data("minecraft:world_gen_settings");
+                let missing = read_saved_data_at(&path)
+                    .map(|data| crate::world_gen_settings::unresolved_references(&data))
+                    .unwrap_or_default();
+                if !missing.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "{}: unresolved registry references: {}; the world was not opened and the save is unchanged",
+                            path.display(),
+                            missing.join(", ")
+                        ),
+                    ));
+                }
+            }
+            Ok((loaded, validated))
+        })?;
         dir.create_layout()?;
         // 三个维度一直存在（多维度设计稿第 14 节）：官方每个 `ServerLevel` 开服就建自己的
         // 维度目录和 `data/`，下界和末地也一样。
@@ -187,29 +234,6 @@ impl SaveSession {
         // start-up, the nether's and end's too.
         for dim in [DimId::Nether, DimId::End] {
             dir.create_dimension_layout(dim)?;
-        }
-        let lock = SessionLock::acquire(&dir)?;
-        let loaded = load_level_data(&dir);
-        // 只支持一个版本：区块解码只认当前的 `DataVersion`。别的版本存的世界硬开，
-        // 每个区块都会被当成读坏、从种子重新生成，下一次存盘就盖掉原来的内容。
-        // 所以在这里拒绝启动（返回时锁随之释放），不碰世界目录里的任何文件。
-        // One version only: the chunk decoder accepts the current `DataVersion`
-        // alone. Opening a world from another version would treat every chunk as
-        // unreadable, regenerate it from the seed and overwrite it on the next
-        // save. Refuse to start instead (the lock is released on return) and
-        // leave every file in the world directory alone.
-        let expected = mc_bamboo_data::version::DATA_VERSION;
-        if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
-            && loaded.data.data_version != expected
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the world was saved with DataVersion {}, but only {expected} is supported; \
-                     opening it would regenerate and overwrite its chunks",
-                    loaded.data.data_version
-                ),
-            ));
         }
         match loaded.source {
             LevelSource::Legacy => warn!(
@@ -314,7 +338,7 @@ impl SaveSession {
                 elsewhere_raids,
                 dragon_fight,
             },
-            loaded.source,
+            validated,
         ))
     }
 
@@ -1342,5 +1366,329 @@ mod tests {
         let r1 = restored_global.maps().get(1).expect("map 1 loaded");
         assert!(r1.locked);
         assert_eq!(r1.colors, data1.colors);
+    }
+}
+
+#[cfg(test)]
+mod missing_enabled_pack {
+    use crate::{World, WorldConfig, inbound, world::tests::D6TempDir};
+    use mc_bamboo_storage::{
+        level_dat::{DataPacks, LevelData},
+        world_dir::{WorldDir, save_level_data},
+    };
+    use std::fs;
+
+    #[test]
+    fn saved_pack_selection_fails_before_the_world_writes() {
+        let tmp = D6TempDir::new("missing-enabled-pack");
+        let dir = WorldDir::new(&tmp.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        save_level_data(
+            &dir,
+            &LevelData {
+                data_packs: Some(DataPacks {
+                    enabled: vec![
+                        "vanilla".into(),
+                        "file/lost".into(),
+                        "retired_builtin".into(),
+                    ],
+                    disabled: Vec::new(),
+                }),
+                ..LevelData::default()
+            },
+        )
+        .unwrap();
+        let before = fs::read(dir.level_dat()).unwrap();
+        for backup in [false, true] {
+            if backup {
+                fs::rename(dir.level_dat(), dir.level_dat_old()).unwrap();
+                fs::write(dir.session_lock(), b"old marker").unwrap();
+            }
+            let file = if backup {
+                dir.level_dat_old()
+            } else {
+                dir.level_dat()
+            };
+            let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
+                crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
+            });
+            let error = outcome.err().unwrap().to_string();
+            assert!(error.contains(file.to_str().unwrap()), "{error}");
+            assert!(error.contains("file/lost"), "{error}");
+            assert!(error.contains("retired_builtin"), "{error}");
+            let (_sender, receiver) = inbound::channel();
+            World::new(
+                WorldConfig {
+                    world_dir: Some(tmp.0.clone()),
+                    ..Default::default()
+                },
+                receiver,
+            )
+            .run();
+            assert_eq!(fs::read(&file).unwrap(), before);
+            assert!(!dir.root().join("datapacks").exists());
+            assert!(!dir.root().join("dimensions").exists());
+            assert!(!dir.root().join("data").exists());
+            if backup {
+                assert!(!dir.level_dat().exists());
+                assert_eq!(fs::read(dir.session_lock()).unwrap(), b"old marker");
+            } else {
+                assert!(!dir.session_lock().exists());
+            }
+        }
+    }
+
+    /// 旧档的生成设置引用了本次没有的维度类型和群系：报出文件和每个键，存档原样留着。
+    /// 引用都解得开的同一份设置照常打开。
+    ///
+    /// Saved generation settings naming a dimension type and a biome this run lacks: the file and
+    /// every key are reported and the save stays as it was. The same settings with resolvable
+    /// references open normally.
+    #[test]
+    fn unresolved_generation_references_fail_before_the_world_writes() {
+        use mc_bamboo_nbt::Tag;
+        use mc_bamboo_storage::world_dir::write_saved_data;
+
+        fn replace(tag: &mut Tag, from: &str, to: &str) {
+            match tag {
+                Tag::String(value) if value == from => *value = to.to_owned(),
+                Tag::Compound(entries) => entries
+                    .iter_mut()
+                    .for_each(|(_, value)| replace(value, from, to)),
+                Tag::List(items) => items.iter_mut().for_each(|item| replace(item, from, to)),
+                _ => {}
+            }
+        }
+
+        let tmp = D6TempDir::new("unresolved-generation-references");
+        let dir = WorldDir::new(&tmp.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        save_level_data(&dir, &LevelData::default()).unwrap();
+        let healthy = crate::world_gen_settings::with_all_stems(crate::world_gen_settings::encode(
+            &crate::world_options::WorldGenConfig {
+                seed: 7,
+                level_type: crate::world_options::LevelType::Flat,
+                ..Default::default()
+            },
+        ));
+        assert!(crate::world_gen_settings::unresolved_references(&healthy).is_empty());
+        let mut lost = healthy.clone();
+        replace(&mut lost, "minecraft:plains", "probe:lost_biome");
+        replace(&mut lost, "minecraft:the_nether", "probe:lost_type");
+        write_saved_data(&dir, "minecraft:world_gen_settings", &lost).unwrap();
+        let file = dir.saved_data("minecraft:world_gen_settings");
+        let before = fs::read(&file).unwrap();
+        let level_before = fs::read(dir.level_dat()).unwrap();
+
+        let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
+            crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
+        });
+        let error = outcome.err().unwrap().to_string();
+        assert!(error.contains(file.to_str().unwrap()), "{error}");
+        assert!(
+            error.contains(
+                "minecraft:worldgen/biome probe:lost_biome (dimension minecraft:overworld)"
+            ),
+            "{error}"
+        );
+        assert!(
+            error.contains(
+                "minecraft:dimension_type probe:lost_type (dimension minecraft:the_nether)"
+            ),
+            "{error}"
+        );
+        let (_sender, receiver) = inbound::channel();
+        World::new(
+            WorldConfig {
+                world_dir: Some(tmp.0.clone()),
+                ..Default::default()
+            },
+            receiver,
+        )
+        .run();
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert_eq!(fs::read(dir.level_dat()).unwrap(), level_before);
+        assert!(!dir.root().join("dimensions").exists());
+        assert!(!dir.session_lock().exists());
+
+        write_saved_data(&dir, "minecraft:world_gen_settings", &healthy).unwrap();
+        let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
+            crate::datapack::PackState::open_world(dir, level, 2, &Default::default())
+        });
+        assert!(opened.is_ok(), "{:?}", opened.err().map(|e| e.to_string()));
+    }
+
+    /// 世界目录下每个文件的相对路径和字节。
+    /// The relative path and bytes of every file under the world directory.
+    fn snapshot(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        fn walk(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            out: &mut Vec<(std::path::PathBuf, Vec<u8>)>,
+        ) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    let relative = path.strip_prefix(root).unwrap().to_owned();
+                    out.push((relative, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, root, &mut out);
+        out.sort();
+        out
+    }
+
+    fn core_definition(path: &str) -> &'static str {
+        mc_bamboo_data::world_registries::CORE_FILES
+            .iter()
+            .find(|(key, _)| *key == path)
+            .unwrap()
+            .1
+    }
+
+    fn write_pack(dir: &WorldDir, name: &str, files: &[(&str, &str)]) {
+        let pack = dir.root().join("datapacks").join(name);
+        let _ = fs::remove_dir_all(&pack);
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        )
+        .unwrap();
+        for (relative, text) in files {
+            let path = pack.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    /// 启用的包把主世界噪声设置的海平面从 63 改成 91：官方会照 91 生成，这里的生成器还读不到，
+    /// 所以拒开，报出包、注册表、键和维度，世界目录里每个文件的字节都不变。同一个包只改没有
+    /// 维度用到的生成定义和别的未接入表时，只告警、照常打开。没有存档的新世界同样在建任何
+    /// 文件之前拒开。
+    ///
+    /// An enabled pack raises the overworld noise settings' sea level from 63 to 91. The official
+    /// server would generate with 91 and the generators here cannot read it yet, so the world is
+    /// refused, naming the pack, registry, key and dimension, with every file under the world
+    /// directory byte-identical. When the same pack only changes a generation definition no
+    /// dimension uses and another table without a consumer, the world opens with a warning. A new
+    /// world without a save is refused the same way before any file is created.
+    #[test]
+    fn packs_changing_generation_in_use_fail_before_the_world_writes() {
+        use mc_bamboo_storage::world_dir::write_saved_data;
+
+        let overworld = "minecraft/worldgen/noise_settings/overworld.json";
+        let core = core_definition(overworld);
+        assert_eq!(core.matches("\"sea_level\":63").count(), 1);
+        let raised = core.replace("\"sea_level\":63", "\"sea_level\":91");
+        let expected = "file/sea replaces minecraft:worldgen/noise_settings minecraft:overworld \
+                        (used by dimension minecraft:overworld)";
+        let normal = crate::world_options::WorldGenConfig {
+            seed: 1234,
+            level_type: crate::world_options::LevelType::Normal,
+            ..Default::default()
+        };
+        let open = |dir: &WorldDir| {
+            super::SaveSession::open_with(dir.root(), |dir, level| {
+                crate::datapack::PackState::open_world(dir, level, 2, &normal)
+            })
+        };
+        let run = |root: &std::path::Path| {
+            let (_sender, receiver) = inbound::channel();
+            World::new(
+                WorldConfig {
+                    world_dir: Some(root.to_owned()),
+                    world_gen: normal.clone(),
+                    ..Default::default()
+                },
+                receiver,
+            )
+            .run();
+        };
+
+        // 已有存档。
+        // An existing save.
+        let tmp = D6TempDir::new("generation-pack-in-use");
+        let dir = WorldDir::new(&tmp.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        save_level_data(
+            &dir,
+            &LevelData {
+                data_packs: Some(DataPacks {
+                    enabled: vec!["vanilla".into(), "file/sea".into()],
+                    disabled: Vec::new(),
+                }),
+                ..LevelData::default()
+            },
+        )
+        .unwrap();
+        let settings =
+            crate::world_gen_settings::with_all_stems(crate::world_gen_settings::encode(&normal));
+        write_saved_data(&dir, "minecraft:world_gen_settings", &settings).unwrap();
+        write_pack(
+            &dir,
+            "sea",
+            &[(
+                "data/minecraft/worldgen/noise_settings/overworld.json",
+                &raised,
+            )],
+        );
+        let before = snapshot(dir.root());
+        let error = open(&dir).err().unwrap().to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(
+            error.contains(dir.root().join("datapacks").to_str().unwrap()),
+            "{error}"
+        );
+        assert!(
+            error.contains("the world was not opened and the save is unchanged"),
+            "{error}"
+        );
+        run(dir.root());
+        assert_eq!(snapshot(dir.root()), before);
+
+        // 同一个包改成只动没有维度用到的噪声设置和一张别的未接入表：照常打开。
+        // The same pack now only touches noise settings no dimension uses and another table without
+        // a consumer: the world opens.
+        write_pack(
+            &dir,
+            "sea",
+            &[
+                (
+                    "data/minecraft/worldgen/noise_settings/caves.json",
+                    &core_definition("minecraft/worldgen/noise_settings/caves.json")
+                        .replace("\"sea_level\":32", "\"sea_level\":40"),
+                ),
+                (
+                    "data/probe/wolf_variant/blue.json",
+                    r#"{"assets":{"angry":"a","tame":"b","wild":"c"},"spawn_conditions":[]}"#,
+                ),
+            ],
+        );
+        let opened = open(&dir);
+        assert!(opened.is_ok(), "{:?}", opened.err().map(|e| e.to_string()));
+        drop(opened);
+
+        // 新世界：只有 `datapacks`，新发现的包默认启用。
+        // A new world: only `datapacks`, and a newly found pack is enabled by default.
+        let tmp = D6TempDir::new("generation-pack-new-world");
+        let dir = WorldDir::new(&tmp.0);
+        write_pack(
+            &dir,
+            "sea",
+            &[(
+                "data/minecraft/worldgen/noise_settings/overworld.json",
+                &raised,
+            )],
+        );
+        let before = snapshot(dir.root());
+        let error = open(&dir).err().unwrap().to_string();
+        assert!(error.contains(expected), "{error}");
+        run(dir.root());
+        assert_eq!(snapshot(dir.root()), before);
     }
 }

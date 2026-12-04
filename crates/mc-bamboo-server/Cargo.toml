@@ -36,3 +36,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+mc-bamboo-nbt.workspace = true

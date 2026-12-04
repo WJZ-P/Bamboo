@@ -359,6 +359,7 @@ pub(crate) struct DirectorHost {
     /// 已经交给池子、又被 Director 取消的任务。它们的解析结果直接丢掉：
     /// 字节来自盘上，盘上还有，不必停放。
     cancelled_compute: HashSet<TaskId>,
+    protected_chunks: HashSet<ChunkPos>,
     /// 测试用：交给池子的 (解析, 生成, 序列化) 任务数。
     #[cfg(test)]
     pub(crate) pooled_kinds: [usize; 3],
@@ -586,6 +587,7 @@ impl DirectorHost {
             backlog_centers: Vec::new(),
             early_replies: Vec::new(),
             cancelled_compute: HashSet::new(),
+            protected_chunks: HashSet::new(),
             #[cfg(test)]
             pooled_kinds: [0; 3],
             #[cfg(test)]
@@ -1074,6 +1076,40 @@ impl DirectorHost {
     pub(crate) fn io_failed(&self) -> bool {
         self.assert_real_host();
         self.io.as_ref().is_some_and(|io| io.worker_stopped())
+    }
+
+    /// 发现盘上缺少定义的区块后，世界走正常关服流程。
+    /// Shut down normally after a saved chunk reports a missing definition.
+    pub(crate) fn has_protected_chunks(&self) -> bool {
+        self.assert_real_host();
+        !self.protected_chunks.is_empty()
+    }
+
+    #[cold]
+    fn decode_failure(
+        &mut self,
+        pos: ChunkPos,
+        error: crate::region::chunk_content::Error,
+        cancelled: bool,
+    ) -> TaskResult<Box<RegionColumn>> {
+        if let crate::region::chunk_content::Error::Column(
+            mc_bamboo_storage::chunk_nbt::ChunkNbtError::MissingKey { registry, key },
+        ) = error
+        {
+            if self.protected_chunks.insert(pos)
+                && let Some(io) = &self.io
+            {
+                let path = io.protect_chunk(pos);
+                tracing::error!(region = %path.display(), x = pos.x, z = pos.z, registry, key, "missing registry key in saved chunk; protecting it and shutting down");
+            }
+            TaskResult::Cancelled
+        } else if cancelled {
+            TaskResult::Cancelled
+        } else {
+            TaskResult::DecodeFailed {
+                error: error.to_string(),
+            }
+        }
     }
 
     /// 本次运行累计的写盘失败次数，关服时记进日志。
@@ -3094,6 +3130,14 @@ impl DirectorHost {
         task: Task<Box<RegionColumn>>,
     ) -> Option<Event<Box<RegionColumn>>> {
         let pos = task.pos();
+        if self.protected_chunks.contains(&pos) {
+            return Some(Event::TaskDone {
+                id,
+                pos,
+                generation,
+                result: TaskResult::Cancelled,
+            });
+        }
         let result = match task {
             // 写盘途中缓冲（Parking）里是整个盒子的最新快照。命中就直接交还，
             // 保证「写盘途中又被请求回来」拿到最新内容而不是从盘上读旧的。
@@ -3164,7 +3208,7 @@ impl DirectorHost {
                                 status,
                             }
                         }
-                        Err(error) => TaskResult::DecodeFailed { error },
+                        Err(error) => self.decode_failure(pos, error, false),
                     }
                 } else {
                     TaskResult::Decoded {
@@ -3665,7 +3709,8 @@ impl DirectorHost {
         let cancelled = self.cancelled_compute.remove(&id);
         let result = match outcome {
             // 取消之前已经开始跑的解析：结果没人要了，盘上的字节还在。
-            ChunkOutcome::Decoded(_) if cancelled => TaskResult::Cancelled,
+            ChunkOutcome::Decoded(Err(error)) => self.decode_failure(pos, error, cancelled),
+            ChunkOutcome::Decoded(Ok(_)) if cancelled => TaskResult::Cancelled,
             ChunkOutcome::Decoded(Ok((decoded, bytes))) => {
                 let status = decoded.persisted_status;
                 self.restore_decoded_stage(pos, status, &decoded.column, Some(&bytes));
@@ -3674,7 +3719,6 @@ impl DirectorHost {
                     status,
                 }
             }
-            ChunkOutcome::Decoded(Err(error)) => TaskResult::DecodeFailed { error },
             ChunkOutcome::Generated { stage, output } => {
                 // 取消时已经在跑的生成：Director 不再认它，`Forgot` 也可能已经清过
                 // 这个位置，合并进来就再没人清。不合并；重派时纯函数给出同样结果。
@@ -3864,6 +3908,17 @@ impl DirectorHost {
                         generation,
                         result: TaskResult::Read { bytes },
                     });
+                }
+                Reply::Protected { pos, seq } => {
+                    known_updates.push((pos, None, seq));
+                    self.acked_revisions.remove(&seq);
+                    self.entity_only_seqs.remove(&seq);
+                    if self.pending_writes.get(&pos) == Some(&seq) {
+                        self.pending_writes.remove(&pos);
+                    }
+                    for (_, remaining) in &mut self.save_all_requests {
+                        remaining.remove(&seq);
+                    }
                 }
                 Reply::Written { pos, seq, present } => {
                     // 写成功之后才把 `known` 置成盘上真实状态（F1）。

@@ -2233,6 +2233,7 @@ dependencies = [
  "mc-bamboo-data",
  "mc-bamboo-game",
  "mc-bamboo-loot",
+ "mc-bamboo-nbt",
  "mc-bamboo-protocol",
  "md-5",
  "rand",

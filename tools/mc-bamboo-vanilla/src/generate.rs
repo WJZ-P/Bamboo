@@ -1468,6 +1468,7 @@ pub mod tag_sources;
 pub mod tags;
 pub mod version;
 pub mod villager;
+pub mod world_registry_files;
 pub mod worldgen;
 "
     .to_owned()
