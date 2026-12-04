@@ -295,6 +295,7 @@ pub fn first_index_out_of_range(
     None
 }
 
+#[inline]
 fn read_packed(data: &[u64], bits: u8, index: usize) -> u32 {
     let per_word = values_per_word(bits);
     let shift = (index % per_word) * bits as usize;
@@ -754,6 +755,7 @@ impl PalettedContainer {
         }
     }
 
+    #[inline]
     pub fn get(&self, index: usize) -> u32 {
         if self.bits == 0 {
             return self.palette[0];
