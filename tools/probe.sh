@@ -88,7 +88,7 @@ else
     JAVA=java
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
-export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}" CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-line-tables-only}"
 # Probe.java 收尾时执行 /stop；崩溃测试不设这个变量，要留一个还在跑的服务端给 kill -9。
 # Probe.java runs /stop at wrap-up; the crash test leaves this unset so kill -9
 # still hits a running server.
@@ -200,7 +200,20 @@ start_server() {
     (cd "$TMP" && exec "$TREE/target/debug/bamboo" "127.0.0.1:$port") \
         < /dev/null > "$TMP/server-$name.log" 2>&1 &
     SERVER_PID=$!
-    sleep 3
+    # 等服务端说它在监听了再连，不睡固定的几秒：机器很忙时进程起得慢。最多等 60 秒，
+    # 到时还没监听（或者进程已经没了）就照常往下走，探针连不上会报出来。
+    # Wait until the server says it is listening instead of sleeping a fixed time: on a
+    # busy machine the process starts slowly. Up to 60 seconds; if it still is not
+    # listening (or the process is gone), carry on and let the probe report it.
+    local i
+    for i in $(seq 1 600); do
+        if grep -q "Bamboo is listening" "$TMP/server-$name.log" 2>/dev/null; then
+            return 0
+        fi
+        kill -0 "$SERVER_PID" >/dev/null 2>&1 || break
+        sleep 0.1
+    done
+    echo "server $name is not listening yet; see $TMP/server-$name.log" >&2
 }
 
 # 等进程自己退出，返回 0 = 已退出，1 = 到时还在跑。
@@ -274,6 +287,14 @@ probe_once() {
     local status=$?
     echo "== probe $name =="
     grep "PROBE FAIL" "$TMP/probe-$name.log" | head -20
+    # 有失败时把探针打的现场（scene / note / stopped 等行）一起打出来：临时目录随后就删，
+    # 只留 FAIL 行的话偶发失败没法查。
+    # With a failure also print the scene lines of the probe (scene, note, stopped and so
+    # on): the temporary directory is removed right after, and FAIL lines alone leave an
+    # occasional failure impossible to look into.
+    if grep -q "PROBE FAIL" "$TMP/probe-$name.log"; then
+        grep "PROBE " "$TMP/probe-$name.log" | grep -vE "PROBE (ok|FAIL|RESULT)" | head -40
+    fi
     grep "PROBE RESULT" "$TMP/probe-$name.log" || {
         echo "probe 没有给出结果，日志尾部：";
         tail -20 "$TMP/probe-$name.log";

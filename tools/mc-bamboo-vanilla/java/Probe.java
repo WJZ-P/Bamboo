@@ -53,6 +53,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.ParseResults;
 import com.mojang.brigadier.arguments.ArgumentType;
@@ -436,6 +437,8 @@ public final class Probe {
     private static final byte FLAG_SPRINTING = 0x08;
     private static final byte FLAG_FALL_FLYING = (byte) 0x80;
     private static final int LEVEL_EVENT_BREAK = 2001;
+    /** `EntityEvent.DEATH`。 */
+    private static final byte ENTITY_EVENT_DEATH = 3;
     private static final int HOTBAR_START = 36;
     private static final int OFF_HAND_SLOT = 45;
     private static final int STACK = 64;
@@ -564,6 +567,27 @@ public final class Probe {
 
     private static void check(String name, boolean passed) {
         CHECKS.merge(name, passed, Boolean::logicalAnd);
+    }
+
+    /** 所有客户端一共见过多少次经验球的生成包、多少次生物死亡事件。 */
+    /** Experience orb spawns and mob death events seen by all clients together. */
+    private static int experienceOrbsSeen;
+    private static int mobDeathsSeen;
+
+    /** 正在跑的那一段脚本的名字，失败时写进现场。 / The running section, for failure notes. */
+    private static volatile String currentSection = "start";
+
+    /**
+     * 检查不过时把现场打出来：偶发的失败没有现场就查不了。`tools/probe.sh` 在有失败时会把这些行一起打印。
+     *
+     * Check and print the scene when it fails: an occasional failure cannot be looked into
+     * without it. `tools/probe.sh` prints these lines whenever a check fails.
+     */
+    private static void check(String name, boolean passed, Supplier<String> scene) {
+        if (!passed) {
+            System.out.println("PROBE scene of \"" + name + "\" in section \"" + currentSection + "\": " + scene.get());
+        }
+        check(name, passed);
     }
 
     public static void main(String[] args) throws Exception {
@@ -1051,6 +1075,9 @@ public final class Probe {
             for (Join client : clients) {
                 client.finishChecks();
             }
+            check("entity: experience orbs only appear when a client saw a mob die",
+                    experienceOrbsSeen == 0 || mobDeathsSeen > 0,
+                    () -> experienceOrbsSeen + " orb spawns, " + mobDeathsSeen + " mob deaths");
             // 收尾：让管理员 Kitten 执行 /stop，照官方 StopCommand 发
             // commands.stop.stopping，服务端走关服流程并存盘；tools/probe.sh 随后
             // 等进程自己退出，再检查世界目录。只有 BAMBOO_PROBE_STOP=1 才做：
@@ -1104,6 +1131,7 @@ public final class Probe {
 
         /** 一段脚本。超时的步骤已经记成失败，这里只说明后面的步骤跳过了。 */
         private void section(String name, Steps steps) throws IOException {
+            currentSection = name;
             try {
                 steps.run();
             } catch (StepFailed failed) {
@@ -1691,17 +1719,27 @@ public final class Probe {
                     actor.eventIndex("block " + broken.toShortString() + " " + Block.getId(air))
                             < actor.eventIndex("ack " + sequence));
             await("blocks: " + observer.player + " sees the block go", () -> air.equals(observer.blocks.get(broken)));
-            check("blocks: the observer gets the break event", observer.levelEvents.size() == otherEvents + 1);
-            ClientboundLevelEventPacket event = observer.levelEvents.getLast();
-            check("blocks: the break event is 2001", event.getType() == LEVEL_EVENT_BREAK);
-            check("blocks: the break event names the position", event.getPos().equals(broken));
-            check("blocks: the break event names the old state", event.getData() == Block.getId(grass));
-            check("blocks: the break event is local", !event.isGlobalEvent());
+            // 只数这一格上的事件：世界自己也会发关卡事件（羊吃草就是一条 2001），和这次破坏无关。
+            // Count the events of this cell only: the world sends level events of its own (a sheep
+            // eating grass is a 2001 too) that have nothing to do with this break.
+            List<ClientboundLevelEventPacket> seen = eventsAt(observer, otherEvents, broken);
+            check("blocks: the observer gets the break event", seen.size() == 1,
+                    () -> "observer " + describeEvents(observer.levelEvents.subList(otherEvents, observer.levelEvents.size()))
+                            + ", broken " + broken);
+            if (!seen.isEmpty()) {
+                ClientboundLevelEventPacket event = seen.getLast();
+                check("blocks: the break event is 2001", event.getType() == LEVEL_EVENT_BREAK);
+                check("blocks: the break event names the position", event.getPos().equals(broken));
+                check("blocks: the break event names the old state", event.getData() == Block.getId(grass));
+                check("blocks: the break event is local", !event.isGlobalEvent());
+            }
             check("blocks: the event comes before the update",
                     observer.eventIndex("event " + broken.toShortString())
                             < observer.eventIndex("block " + broken.toShortString() + " " + Block.getId(air)));
             pumpFor(SETTLE_MILLIS);
-            check("blocks: the breaker gets no break event", actor.levelEvents.size() == ownEvents);
+            check("blocks: the breaker gets no break event", eventsAt(actor, ownEvents, broken).isEmpty(),
+                    () -> "breaker " + describeEvents(actor.levelEvents.subList(ownEvents, actor.levelEvents.size()))
+                            + ", broken " + broken);
 
             Remote remote = observer.remote(actor);
             int swings = remote.swings.size();
@@ -1761,6 +1799,17 @@ public final class Probe {
                     .toList().toString();
         }
 
+        /**
+         * `from` 之后收到的、位置在这几格上的关卡事件。
+         *
+         * The level events received since `from` whose position is one of these cells.
+         */
+        private static List<ClientboundLevelEventPacket> eventsAt(Join client, int from, BlockPos... cells) {
+            List<BlockPos> wanted = List.of(cells);
+            return client.levelEvents.subList(from, client.levelEvents.size()).stream()
+                    .filter(event -> wanted.contains(event.getPos())).toList();
+        }
+
         /** 放下的方块要和官方算出来的状态一样，失去支撑的方块要和支撑一起消失。 */
         private void placement(Join actor, Join observer) throws IOException {
             BlockPos stone = BlockPos.containing(actor.position).offset(-2, 0, 0);
@@ -1789,19 +1838,31 @@ public final class Probe {
                     ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, log, Direction.UP, breaking));
             await("placement: the torch goes with the log", () -> air.equals(observer.blocks.get(torch)));
             pumpFor(SETTLE_MILLIS);
-            // 数目不对时把收到的事件打出来：机器忙时偶尔失败，没有现场就查不了。
-            // Print the events when the counts are off: this fails now and then on a busy
-            // machine and cannot be looked into without them.
-            if (observer.levelEvents.size() != otherEvents + 2 || actor.levelEvents.size() != ownEvents + 1) {
-                System.out.println("PROBE placement break events of " + actor.player + ": observer "
-                        + describeEvents(observer.levelEvents.subList(otherEvents, observer.levelEvents.size()))
-                        + ", breaker " + describeEvents(actor.levelEvents.subList(ownEvents, actor.levelEvents.size()))
-                        + ", log " + log + ", torch " + torch + ", game time " + observer.gameTime);
-            }
-            check("placement: the observer gets both break events", observer.levelEvents.size() == otherEvents + 2);
+            // 只数原木和火把这两格上的事件：世界自己也会发关卡事件（羊吃草就是一条 2001），机器忙、
+            // 这一段拖得久时正好落进来一条，两项就一起不过。对不上时把这段时间收到的事件全打出来。
+            // Count the events of the log and the torch only: the world sends level events of its
+            // own (a sheep eating grass is a 2001 too), and on a busy machine one of them lands in
+            // this window and fails both checks together. Print everything received when they are off.
+            List<ClientboundLevelEventPacket> seenByObserver = eventsAt(observer, otherEvents, log, torch);
+            List<ClientboundLevelEventPacket> seenByBreaker = eventsAt(actor, ownEvents, log, torch);
+            Supplier<String> scene = () -> "observer "
+                    + describeEvents(observer.levelEvents.subList(otherEvents, observer.levelEvents.size()))
+                    + ", breaker " + describeEvents(actor.levelEvents.subList(ownEvents, actor.levelEvents.size()))
+                    + ", log " + log + ", torch " + torch + ", game time " + observer.gameTime;
+            check("placement: the observer gets both break events",
+                    seenByObserver.size() == 2
+                            && seenByObserver.stream().allMatch(event -> event.getType() == LEVEL_EVENT_BREAK)
+                            && seenByObserver.stream().anyMatch(event -> event.getPos().equals(log)
+                                    && event.getData() == Block.getId(sideways))
+                            && seenByObserver.stream().anyMatch(event -> event.getPos().equals(torch)
+                                    && event.getData() == Block.getId(standing)),
+                    scene);
             check("placement: the breaker only gets the event of the torch",
-                    actor.levelEvents.size() == ownEvents + 1
-                            && actor.levelEvents.getLast().getData() == Block.getId(standing));
+                    seenByBreaker.size() == 1
+                            && seenByBreaker.getLast().getType() == LEVEL_EVENT_BREAK
+                            && seenByBreaker.getLast().getPos().equals(torch)
+                            && seenByBreaker.getLast().getData() == Block.getId(standing),
+                    scene);
 
             // 原木和火把在同一段里、同一 tick 没了，官方把两格放进一个 section_blocks_update。
             List<BlockPos> together = officialOrder(log, torch);
@@ -3251,9 +3312,14 @@ public final class Probe {
             //
             // Natural spawning may already have added cows before this scene, so count
             // "this summon added one" instead of "there is exactly one cow in total".
+            // 召唤出来的那头按位置认：别的牛这时走进视野也会多一个生成包。
+            // The summoned cow is told apart by where it stands: another cow walking into view at
+            // this moment adds a spawn packet too.
             int cowsBeforeSummon = actor.cowAdds;
+            actor.summonSpot = actor.position.add(1.0, 0.0, 0.0);
             actor.send(new ServerboundChatCommandPacket("summon minecraft:cow ~1 ~ ~"));
-            await("cow: /summon sends an add_entity", () -> actor.cowAdds == cowsBeforeSummon + 1);
+            await("cow: /summon sends an add_entity",
+                    () -> actor.summonSpot == null && actor.cowAdds > cowsBeforeSummon);
             await("cow: the pairing bundle carries metadata", () -> actor.cowData >= 1);
             await("cow: the pairing bundle carries attributes", () -> actor.cowAttributes >= 1);
             check("cow: the client knows the new entity", actor.remotes.containsKey(actor.lastCowId));
@@ -4481,6 +4547,12 @@ public final class Probe {
         /** 最近一个时间包里的游戏刻数，服务端每 20 刻同步一次；还没收到时是 -1。 */
         long gameTime = -1;
         int lastCowId = -1;
+        /** 这个客户端发了 `/summon` 之后牛该出现的位置；认出那头牛以后清掉。 */
+        Vec3 summonSpot;
+        /** 召唤出来的牛离开视野以后又被看到过。 */
+        boolean cowSeenAgain;
+        /** 这个客户端最近一次看到的生物死亡，写进经验球的说明里。 */
+        String lastMobDeath = "none";
         /** 最近一次出现的文字展示实体和交互实体，以及各自收到过几次 `add_entity`。 */
         int lastTextDisplayId = -1;
         int textDisplayAdds;
@@ -4773,6 +4845,12 @@ public final class Probe {
             check("compression: " + player + " never compressed below the threshold",
                     bridge.belowThresholdFrames == 0);
             playPackets.keySet().forEach(name -> check("play: M2 sends " + name, M2_PACKETS.contains(name)));
+            if (lastCowId != -1) {
+                // 定位栏一段把人传到 600 格外再回来，牛一定会重新配对一次。
+                // The locator bar section sends the player 600 blocks away and back, so the cow
+                // is paired once more.
+                check("cow: the summoner sees its cow again after going far away", cowSeenAgain);
+            }
             if (walks) {
                 check("walk: center moved first", walkCenterArrived && !forgetBeforeCenter);
                 check("walk: forgotten chunks match the official difference", walkForgotten.equals(expectedForgotten));
@@ -5181,6 +5259,13 @@ public final class Probe {
             int entity = privateInt(packet, ClientboundEntityEventPacket.class, "entityId");
             entityEvents.add(packet.getEventId());
             entityEventSources.add(entity);
+            if (packet.getEventId() == ENTITY_EVENT_DEATH && mobIds.contains(entity)) {
+                Remote dead = remotes.get(entity);
+                mobDeathsSeen += 1;
+                lastMobDeath = (dead == null ? "a mob no longer tracked"
+                        : BuiltInRegistries.ENTITY_TYPE.getKey(dead.type) + " at " + dead.position)
+                        + " id " + entity + ", game time " + gameTime;
+            }
             if (permissionEventChecked) {
                 return;
             }
@@ -5687,6 +5772,22 @@ public final class Probe {
                 markerAdds += 1;
             }
             boolean potion = packet.getType() == EntityTypes.SPLASH_POTION;
+            // 经验球：玩家点燃的 TNT 炸死走到旁边的生物，官方把这次伤害算在玩家头上
+            // （`Explosion.getDefaultDamageSource` 取 TNT 的主人，`LivingEntity.dropExperience`
+            // 看 `lastHurtByPlayerMemoryTime`），生物掉经验。自然生成的动物和史莱姆走到哪里不固定，
+            // 所以不是每次都有。收尾时另有一项：有经验球就一定有客户端见过生物死亡。
+            // Experience orbs: when the TNT a player lit kills a mob that walked up to it, vanilla
+            // blames the player (`Explosion.getDefaultDamageSource` takes the owner of the TNT,
+            // `LivingEntity.dropExperience` reads `lastHurtByPlayerMemoryTime`) and the mob drops
+            // experience. Where spawned animals and slimes walk is not fixed, so this happens in
+            // some runs only. A wrap-up check requires a mob death seen by a client whenever an
+            // orb was seen.
+            boolean orb = packet.getType() == EntityTypes.EXPERIENCE_ORB;
+            if (orb) {
+                experienceOrbsSeen += 1;
+                System.out.println("PROBE note experience orb in section \"" + currentSection + "\": "
+                        + describeAdd(packet) + ", last mob death this client saw: " + lastMobDeath);
+            }
             // 末地：柱子顶上的末影水晶，龙的龙息弹和龙息云。
             // The end: crystals on the spikes, the dragon's fireballs and breath clouds.
             boolean end = packet.getType() == EntityTypes.END_CRYSTAL
@@ -5698,8 +5799,9 @@ public final class Probe {
             if (mob) {
                 mobIds.add(packet.getId());
             }
-            check("entity: only players, falling blocks, primed tnt, items, mobs, fireworks, splash potions, end entities and displays are added",
-                    player || falling || tnt || item || mob || firework || potion || end || decor);
+            check("entity: only players, falling blocks, primed tnt, items, mobs, experience orbs, fireworks, splash potions, end entities and displays are added",
+                    player || falling || tnt || item || mob || orb || firework || potion || end || decor,
+                    () -> describeAdd(packet));
             if (firework) {
                 lastFireworkId = packet.getId();
             }
@@ -5708,10 +5810,33 @@ public final class Probe {
                 lastPotionOwner = packet.getData();
             }
             if (cow) {
-                lastCowId = packet.getId();
                 cowAdds += 1;
                 check("cow: add_entity has no payload data", packet.getData() == 0);
-                check("cow: add_entity starts with no movement", packet.getMovement().equals(Vec3.ZERO));
+                // 生成包里的速度是 `ServerEntity.lastSentMovement`：实体进世界时记下当时的速度，
+                // `sendChanges` 每发一次 `set_entity_motion` 就换成发出去的值。所以只有刚召唤出来、
+                // 当场配对的那一次是零；站着的牛每刻有 -0.0784 的下落速度，第一个同步周期就发过了，
+                // 之后再看到它（走远了回来、换维度回来），生成包带的是最近发过的速度，不会是零。
+                // 自然生成、区块里读出来的牛什么时候进视野不固定，不查速度。
+                // The spawn packet carries `ServerEntity.lastSentMovement`: the velocity when the
+                // entity joined the world, replaced by whatever each `set_entity_motion` of
+                // `sendChanges` carried. Only the pairing right at the summon is zero; a standing
+                // cow falls at -0.0784 every tick, which the first sync cycle sends, so seeing it
+                // again later (walking back, returning from another dimension) carries the
+                // velocity last sent and never zero. Cows that spawned on their own or came with a
+                // chunk enter the view at no fixed time; their velocity is not checked.
+                Vec3 at = new Vec3(packet.getX(), packet.getY(), packet.getZ());
+                Supplier<String> scene = () -> describeAdd(packet) + ", cow adds so far " + cowAdds;
+                if (summonSpot != null && at.distanceToSqr(summonSpot) < 1.0E-6) {
+                    summonSpot = null;
+                    lastCowId = packet.getId();
+                    cowData = 0;
+                    cowAttributes = 0;
+                    check("cow: add_entity starts with no movement", packet.getMovement().equals(Vec3.ZERO), scene);
+                } else if (packet.getId() == lastCowId) {
+                    cowSeenAgain = true;
+                    check("cow: seen again, the summoned cow carries the velocity last sent",
+                            !packet.getMovement().equals(Vec3.ZERO), scene);
+                }
             }
             if (item) {
                 itemIds.add(packet.getId());
@@ -5723,6 +5848,13 @@ public final class Probe {
             }
             remotes.put(packet.getId(), new Remote(packet));
             events.add("add " + packet.getId());
+        }
+
+        private String describeAdd(ClientboundAddEntityPacket packet) {
+            return player + " got " + BuiltInRegistries.ENTITY_TYPE.getKey(packet.getType()) + " id " + packet.getId()
+                    + " uuid " + packet.getUUID() + " at " + packet.getX() + " " + packet.getY() + " " + packet.getZ()
+                    + " movement " + packet.getMovement() + " data " + packet.getData()
+                    + ", own position " + position + ", game time " + gameTime;
         }
 
         private void onTakeItem(ClientboundTakeItemEntityPacket packet) {
