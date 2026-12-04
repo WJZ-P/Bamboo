@@ -111,6 +111,13 @@ pub(super) async fn serve(
                 connection
                     .write(&shared.responses.configuration_data)
                     .await?;
+                if let Some(ready) = shared.configuration_ready.get() {
+                    ready.cancelled().await;
+                }
+                let tags = shared.inbox.configuration_tags();
+                connection.write(tags.configuration()).await?;
+                connection.configuration_tags = Some(tags);
+                connection.write(&shared.responses.after_tags).await?;
                 if shared.config.resource_pack.is_some() {
                     stage = Stage::ResourcePack;
                     clock.pause();
@@ -165,6 +172,7 @@ pub(super) async fn serve(
             }
             // 自定义通道之类的包，现在都用不上。
             ConfigurationRequest::Other(_) => {}
+            ConfigurationRequest::CustomClickAction(action) => super::custom_click_action(action),
         }
     }
 }

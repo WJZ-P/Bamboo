@@ -212,6 +212,11 @@ pub(super) fn set(
                 .flatten();
             if let Some(change) = result {
                 emit(region, change);
+                // 父类的装备事件在先，相同物品覆写也要通知生物。
+                // Base equipment events come first. Equal stacks still trigger the mob hook.
+                let (mut level, ticks) = region.entity_level();
+                World::new(&mut level, ticks)
+                    .run_on_mob(uid, |me, mob, ctx| mob.on_item_slot_set(me, ctx));
                 true
             } else {
                 false

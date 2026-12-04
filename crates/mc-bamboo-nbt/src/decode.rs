@@ -56,10 +56,17 @@ pub struct Accounter {
 impl Accounter {
     /// 官方 `NbtAccounter.create`。
     pub const fn new(quota: u64) -> Self {
+        Self::with_depth(quota, MAX_DEPTH)
+    }
+
+    /// 分别限制 NBT 占用的堆空间和容器嵌套深度。
+    ///
+    /// Limit accounted heap bytes and container nesting independently.
+    pub const fn with_depth(quota: u64, max_depth: u32) -> Self {
         Self {
             quota,
             usage: 0,
-            max_depth: MAX_DEPTH,
+            max_depth,
             depth: 0,
         }
     }

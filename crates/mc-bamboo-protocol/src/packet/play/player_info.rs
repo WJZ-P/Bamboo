@@ -120,6 +120,21 @@ impl ClientboundPacket for PlayerInfoRemove<'_> {
     }
 }
 
+/// 玩家后处理效果的有序列表。 / Ordered list of player post-processing effects.
+#[derive(Debug)]
+pub struct PostEffects<'a>(pub &'a [String]);
+
+impl crate::packet::ClientboundPacket for PostEffects<'_> {
+    const ID: i32 = mc_bamboo_data::packets::play::clientbound::POST_EFFECTS;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        crate::codec::write_varint(out, self.0.len() as i32);
+        for effect in self.0 {
+            crate::codec::write_string(out, effect);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

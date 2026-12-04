@@ -412,6 +412,20 @@ impl Default for MobEquipment {
 }
 
 impl MobEquipment {
+    /// 弓和弩的手持箭弹药，优先取副手。 Held arrow ammunition, off hand first.
+    pub(super) fn held_arrow_slot(&self) -> Option<EquipmentSlot> {
+        [EquipmentSlot::OffHand, EquipmentSlot::MainHand]
+            .into_iter()
+            .find(|&slot| {
+                let stack = self.get(slot);
+                !stack.is_empty()
+                    && crate::state::item_is_tagged(
+                        stack.item,
+                        mc_bamboo_data::tags::item_tags::ARROWS,
+                    )
+            })
+    }
+
     pub(crate) fn generation(&self) -> u64 {
         self.generation.0
     }
@@ -713,7 +727,7 @@ fn enchantment_count(stack: &ItemStack) -> usize {
 }
 
 /// `ItemStack.has(CUSTOM_NAME)`。
-fn has_custom_name(stack: &ItemStack) -> bool {
+pub fn has_custom_name(stack: &ItemStack) -> bool {
     let Ok(patch) = ComponentPatch::from_opaque(stack) else {
         return false;
     };
@@ -878,6 +892,21 @@ fn mob_can_replace_current_item(
 }
 
 impl Mob {
+    /// 真实装备槽写入后立即通知 AI，包括用相同的物品覆盖原槽。原地修改耐久时跳过。
+    /// Notify the AI after every equipment slot assignment, including equal stacks.
+    /// In-place durability changes do not assign a slot.
+    pub fn on_item_slot_set(
+        &mut self,
+        me: &mut crate::entity::Entity,
+        ctx: &mut dyn crate::entity::ctx::EntityCtx,
+    ) {
+        if self.mob_type.is_skeleton() {
+            let mut goals = std::mem::take(&mut self.goals);
+            goals.reset_skeleton_weapon(me, self, ctx);
+            self.goals = goals;
+        }
+    }
+
     /// `Mob.equipItemIfPossible(level, stack)`：把一件物品套进合适的装备槽。
     ///
     /// 槽里已有装备且换上更差时（护甲 / 武器比较、绑定诅咒）套不上，返回空堆；

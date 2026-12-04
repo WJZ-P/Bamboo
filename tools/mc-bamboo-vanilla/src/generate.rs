@@ -108,6 +108,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     write_file(output_dir, "heightmaps.rs", &heightmaps)?;
     write_file(output_dir, "slot_ranges.rs", &slot_ranges)?;
     write_file(output_dir, "sounds.rs", &sounds)?;
+    write_pack_files(data, output_dir)?;
     let path = output_dir.join("advancements.json");
     fs::write(&path, advancements)
         .map_err(|error| format!("无法写入 {}：{error}", path.display()))?;
@@ -982,6 +983,33 @@ fn expand_tag(
     Ok(())
 }
 
+/// 核心包覆盖前的文件，保留判据和原料的对象键序。
+/// Preserve criterion and ingredient member order in the core resource layer.
+fn write_pack_files(data: &VersionData, output_dir: &Path) -> Result<(), String> {
+    let mut files = BTreeMap::new();
+    for (dir, sources) in [
+        ("recipe", &data.recipe_sources),
+        ("advancement", &data.advancements),
+        ("tags", &data.tag_sources),
+    ] {
+        for (id, text) in sources {
+            let (ns, path) = id
+                .split_once(':')
+                .ok_or_else(|| format!("invalid resource key {id}"))?;
+            files.insert(format!("{ns}/{dir}/{path}.json"), text);
+        }
+    }
+    let mut out = String::from(
+        "/// 核心包的配方、进度和标签原文。\n/// Raw recipes, advancements and tags in the core pack.\n#[rustfmt::skip]\npub static PACK_FILES: &[(&str, &str)] = &[\n",
+    );
+    for (key, text) in files {
+        let raw: String = text.lines().map(str::trim).collect();
+        let _ = writeln!(out, "    ({key:?}, {raw:?}),");
+    }
+    out.push_str("];\n");
+    fs::write(output_dir.join("pack_files.rs"), out).map_err(|err| err.to_string())
+}
+
 fn write_file(output_dir: &Path, name: &str, content: &str) -> Result<(), String> {
     let path = output_dir.join(name);
     fs::write(&path, format!("{HEADER}{content}"))
@@ -1406,6 +1434,7 @@ pub mod jukebox_songs;
 pub mod light;
 pub mod loot;
 pub mod mob_spawns;
+pub mod pack_files;
 pub mod packets;
 pub mod poi;
 pub mod potions;
@@ -4130,7 +4159,7 @@ impl<'a> RecipeWriter<'a> {
     ) -> Result<String, String> {
         let item = self.ingredient(&ingredient.item)?;
         let potions = match &ingredient.potions {
-            None => "None".to_owned(),
+            None => "crate::recipe::PotionFilter::Any".to_owned(),
             Some(potions) => {
                 // 官方只当集合用，排序去重后可以直接二分。
                 let mut sorted = potions.clone();
@@ -4141,7 +4170,7 @@ impl<'a> RecipeWriter<'a> {
                         return Err(format!("酿造原料引用了不存在的药水 ID {potion}"));
                     }
                 }
-                format!("Some(&{sorted:?})")
+                format!("crate::recipe::PotionFilter::Potions(&{sorted:?})")
             }
         };
         Ok(format!(
@@ -5528,6 +5557,24 @@ fn tag_sources_file(data: &VersionData) -> Result<String, String> {
             );
         }
         let _ = writeln!(out, "    ] }},");
+    }
+    out.push_str("];\n");
+    out.push('\n');
+    out.push_str("/// 初次加载前已绑定的标签。\n/// Tags bound before the first pack load.\n#[rustfmt::skip]\npub const BOOTSTRAP_TAGS: &[crate::TagGroup] = &[\n");
+    for group in &data.bootstrap_tags {
+        let _ = writeln!(
+            out,
+            "    crate::TagGroup {{ registry: {:?}, tags: &[",
+            group.registry
+        );
+        for tag in &group.tags {
+            let _ = writeln!(
+                out,
+                "        crate::Tag {{ name: {:?}, ids: &{:?} }},",
+                tag.name, tag.ids
+            );
+        }
+        out.push_str("    ] },\n");
     }
     out.push_str("];\n");
     Ok(out)

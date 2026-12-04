@@ -1218,6 +1218,16 @@ fn islands_run_apart_then_merged_equal_never_splitting() {
 /// 平移和不平移的对照：合并时两边时钟差 d，结果等于两边时钟本来就相同。改坏确认：
 /// 漏平移任何一类（岛的时钟、计划刻、红石火把记录、方块实体、容器重查、讲台待发、
 /// 玩家传送）都要被抓到——要么合并时的时钟断言、要么之后某一刻的指纹对不上。
+///
+/// 只在 `debug_assertions` 下编译运行：漏平移岛时钟那一类只能由合岛时的时钟断言
+/// （`merge_rebased` 里的 `debug_assert_eq!`）抓到，release 构建里这条断言不存在。
+/// 不为测试把它改成 `assert!`，合岛路径不该多付这份检查。
+///
+/// Compiled and run under `debug_assertions` only: leaving the island clock
+/// unshifted is caught only by the clock assertion at merge time (the
+/// `debug_assert_eq!` in `merge_rebased`), which release builds do not have. It
+/// is not turned into `assert!` for a test; the merge path should not pay for it.
+#[cfg(debug_assertions)]
 #[test]
 fn merging_islands_whose_clocks_differ_equals_equal_clocks() {
     with_stack(|| {

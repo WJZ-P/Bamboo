@@ -1079,7 +1079,12 @@ fn blast_entity(world: &mut World, blast: Blast, id: i32) -> Option<Vec3> {
         && !blast.damages_entities
         && blast.damage.kind == DamageKind::Explosion
         && world.block_game_rules().mob_griefing;
-    if !wind_burst_seat && !matches!(entity.kind, EntityKind::Mob(_) | EntityKind::Decor(_)) {
+    if !wind_burst_seat
+        && !matches!(
+            entity.kind,
+            EntityKind::Mob(_) | EntityKind::Decor(_) | EntityKind::ShulkerBullet(_)
+        )
+    {
         return None;
     }
     let bounds = entity.bounding_box();
@@ -1097,6 +1102,12 @@ fn blast_entity(world: &mut World, blast: Blast, id: i32) -> Option<Vec3> {
         entity.collision_context(),
     );
     let mut power = (1.0 - dist) * f64::from(exposure) * f64::from(blast.knockback_multiplier);
+    if let EntityKind::ShulkerBullet(bullet) = &entity.kind
+        && blast.damages_entities
+        && world.teams_allow_damage(blast.source_team, world.entity_team(&bullet.uuid))
+    {
+        super::shulker_bullet::hurt(world, id);
+    }
     if let EntityKind::Mob(mob) = &entity.kind {
         power *= 1.0
             - mob

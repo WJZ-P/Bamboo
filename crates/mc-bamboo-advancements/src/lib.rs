@@ -13,9 +13,12 @@ pub mod progress_file;
 #[cfg(test)]
 mod layout_regression;
 
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, OnceLock},
+};
 
-use mc_bamboo_protocol::{item::ItemStack, text::Component};
+use mc_bamboo_protocol::{components::stack::ItemStackTemplate, item::ItemStack, text::Component};
 use serde_json::Value;
 
 /// 显示边框，官方 `AdvancementType` 的注册表顺序。
@@ -60,10 +63,9 @@ impl Frame {
 /// 一个显示节点，官方 `DisplayInfo`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Display {
-    /// 图标的物品注册表 ID。
-    pub icon: i32,
-    /// 图标上的组件补丁，线上按 `ItemStackTemplate` 写。
-    pub icon_components: Vec<(i32, Vec<u8>)>,
+    /// 完整图标，含数量和组件补丁。
+    /// The full icon including its count and component patch.
+    pub icon: ItemStackTemplate,
     pub title: Component,
     pub description: Component,
     /// 根进度的背景贴图，官方只在根上给。
@@ -88,14 +90,7 @@ impl Display {
         self.title.write(out);
         self.description.write(out);
         // `ItemStackTemplate.STREAM_CODEC`：物品 ID、数量、组件补丁。
-        write_varint(out, self.icon);
-        write_varint(out, 1);
-        write_varint(out, self.icon_components.len() as i32);
-        write_varint(out, 0);
-        for (kind, value) in &self.icon_components {
-            write_varint(out, *kind);
-            out.extend_from_slice(value);
-        }
+        ItemStackTemplate::write(out, &self.icon);
         // `AdvancementType.STREAM_CODEC` 是 VarInt 的枚举序号。
         write_varint(
             out,
@@ -113,8 +108,8 @@ impl Display {
 
     /// 图标按官方 `ItemStackTemplate` 的写法（供对拍和奖励图标用）。
     pub fn icon_stack(&self) -> ItemStack {
-        let mut stack = ItemStack::new(self.icon, 1);
-        stack.added = self.icon_components.clone();
+        let mut stack = ItemStack::new(self.icon.item, self.icon.count);
+        (stack.added, stack.removed) = self.icon.components.to_opaque();
         stack
     }
 }
@@ -200,7 +195,12 @@ impl Advancement {
 /// 树上的一个节点，官方 `AdvancementNode`。
 #[derive(Debug, Clone)]
 pub struct Node {
-    pub id: &'static str,
+    /// 注册表中的完整进度键。
+    /// The full advancement registry key.
+    pub id: Arc<str>,
+    /// 有完整父链的定义进入显示树；其余定义仍在注册表并可获奖。
+    /// Only definitions with a complete parent chain enter the display tree.
+    pub mounted: bool,
     pub advancement: Advancement,
     pub parent: Option<usize>,
     /// 子节点的下标，顺序由 [`TreeOrder`] 决定。
@@ -225,7 +225,7 @@ pub enum TreeOrder {
 pub struct AdvancementTree {
     pub triggers: Vec<&'static str>,
     pub nodes: Vec<Node>,
-    by_id: BTreeMap<&'static str, usize>,
+    by_id: BTreeMap<Arc<str>, usize>,
     /// 有显示的根，按 [`TreeOrder`] 排好。
     pub roots: Vec<usize>,
     /// 所有带显示的节点，按 id 排序，发包时按这个顺序取。
@@ -293,49 +293,6 @@ fn string_list(value: &Value, what: &str) -> Result<Vec<String>, TreeError> {
         .collect()
 }
 
-/// 把 JSON 的图标组件补丁编码成线上字节。
-///
-/// 官方 `ItemStackTemplate.STREAM_CODEC` 里的 `DataComponentPatch` 用每个组件自己的
-/// `Codec` 编码，不能直接把数据包 JSON 当 NBT 写。这里先按组件的存档 codec
-///（`mc_bamboo_protocol::components::archive::components::decode_value`）把 JSON 转成
-/// 类型化的 `ComponentValue`，再走 `ComponentPatch::write` 写线上格式。
-fn icon_components(
-    object: &serde_json::Map<String, Value>,
-    id: &str,
-) -> Result<Vec<(i32, Vec<u8>)>, TreeError> {
-    use mc_bamboo_data::registries::data_component_type as kinds;
-    use mc_bamboo_protocol::components::{ComponentValue, PatchEntry, archive::components};
-    let mut result = Vec::new();
-    for (name, value) in object {
-        let kind = match name.as_str() {
-            "minecraft:pot_decorations" => kinds::POT_DECORATIONS,
-            "minecraft:banner_patterns" => kinds::BANNER_PATTERNS,
-            "minecraft:item_name" => kinds::ITEM_NAME,
-            "minecraft:rarity" => kinds::RARITY,
-            "minecraft:tooltip_display" => kinds::TOOLTIP_DISPLAY,
-            other => return Err(bad(format!("进度 {id} 的图标有不支持的组件 {other}"))),
-        };
-        let tag = component_json_tag(value, name)?;
-        let typed: ComponentValue = components::decode_value(kind, &tag, 0)
-            .map_err(|error| bad(format!("进度 {id} 的图标组件 {name}: {error}")))?;
-        let mut patch = mc_bamboo_protocol::components::ComponentPatch::new();
-        patch.put(kind, PatchEntry::Set(typed));
-        // `ComponentPatch::write` 前面带 added/removed 两个计数；这里只要这一项的值。
-        let mut full = Vec::new();
-        patch.write(&mut full);
-        let mut cursor = mc_bamboo_protocol::components::cursor::Cursor::new(&full);
-        let decoded = mc_bamboo_protocol::components::ComponentPatch::read(&mut cursor)
-            .map_err(|error| bad(format!("进度 {id} 的图标组件 {name}: {error}")))?;
-        let (added, _) = decoded.to_opaque();
-        let bytes = added
-            .first()
-            .map(|(_, bytes)| bytes.clone())
-            .ok_or_else(|| bad(format!("进度 {id} 的图标组件 {name} 没有值")))?;
-        result.push((kind, bytes));
-    }
-    Ok(result)
-}
-
 /// 数据包里的组件值转成官方存档 `Codec` 认的 NBT 标签。
 fn component_json_tag(value: &Value, name: &str) -> Result<mc_bamboo_nbt::Tag, TreeError> {
     use mc_bamboo_nbt::Tag;
@@ -385,84 +342,87 @@ impl AdvancementTree {
                     .ok_or_else(|| bad(format!("触发器 {name} 不在内嵌数据里")))?,
             );
         }
-        // 定义从静态字符串里切出来，节点可以只存 &'static str。
-        let static_json: &'static str = mc_bamboo_data::ADVANCEMENTS_JSON;
         let definitions = field(table, "advancements")
             .and_then(Value::as_object)
             .ok_or_else(|| bad("缺少进度定义"))?;
+        Self::build(
+            definitions.iter().map(|(id, v)| (id.as_str(), v)),
+            triggers,
+            order,
+            child_order,
+        )
+    }
 
-        let mut ids: Vec<&'static str> = Vec::with_capacity(definitions.len());
-        let mut parsed = Vec::with_capacity(definitions.len());
+    /// 从一代实际选中的定义建树。
+    /// Build a tree from the selected definitions in one generation.
+    pub fn from_definitions(definitions: &BTreeMap<String, Value>) -> Result<Self, TreeError> {
+        Self::build(
+            definitions.iter().map(|(id, v)| (id.as_str(), v)),
+            Self::global().triggers.clone(),
+            TreeOrder::ById,
+            None,
+        )
+    }
+
+    fn build<'a>(
+        definitions: impl Iterator<Item = (&'a str, &'a Value)>,
+        triggers: Vec<&'static str>,
+        order: TreeOrder,
+        child_order: Option<&[Vec<String>]>,
+    ) -> Result<Self, TreeError> {
+        let mut nodes = Vec::new();
+        let mut by_id = BTreeMap::new();
         for (id, value) in definitions {
             let value = value
                 .as_object()
                 .ok_or_else(|| bad(format!("进度 {id} 不是对象")))?;
-            // `static_json` 与 `json` 在正常调用下是同一份；不同时退化为静态表里的同名字串。
-            let static_id = find_static_id(static_json, id)
-                .ok_or_else(|| bad(format!("进度 {id} 不在内嵌数据里")))?;
-            ids.push(static_id);
-            parsed.push(parse_advancement(static_id, value)?);
-        }
-        let by_id: BTreeMap<&'static str, usize> = ids
-            .iter()
-            .enumerate()
-            .map(|(index, &id)| (id, index))
-            .collect();
-
-        let mut nodes: Vec<Node> = parsed
-            .into_iter()
-            .enumerate()
-            .map(|(index, advancement)| Node {
-                id: ids[index],
+            let advancement = parse_advancement(id, value)?;
+            let names: BTreeSet<_> = advancement.criteria.iter().map(|(name, _)| name).collect();
+            let required: BTreeSet<_> = advancement.requirements.iter().flatten().collect();
+            if names.is_empty() || names != required {
+                return Err(bad(format!("进度 {id} 的判据与 requirements 不符")));
+            }
+            for (_, criterion) in &advancement.criteria {
+                if !triggers.contains(&criterion.trigger.as_str()) {
+                    return Err(bad(format!("进度 {id} 有未知触发器 {}", criterion.trigger)));
+                }
+            }
+            if let Some(display) = &advancement.display
+                && display.background.is_some() != advancement.parent.is_none()
+            {
+                return Err(bad(format!("进度 {id} 的背景不符合父节点要求")));
+            }
+            let key: Arc<str> = id.into();
+            by_id.insert(key.clone(), nodes.len());
+            nodes.push(Node {
+                id: key,
                 advancement,
+                mounted: false,
                 parent: None,
                 children: Vec::new(),
                 x: 0.0,
                 y: 0.0,
-            })
-            .collect();
-        // `AdvancementTree.addAll`：父节点必须先出现，这里按 id 顺序反复插入。
-        // 按 id 顺序插入：`addAll` 反复尝试，直到父节点已经登记。
-        let mut pending: Vec<usize> = (0..nodes.len()).collect();
-        let mut registered = vec![false; nodes.len()];
-        loop {
-            let mut next = Vec::new();
-            let mut inserted = false;
-            pending.sort_unstable_by(|&a, &b| {
-                let depth_a = parent_depth(&nodes, &by_id, a);
-                let depth_b = parent_depth(&nodes, &by_id, b);
-                depth_a.cmp(&depth_b).then(nodes[a].id.cmp(nodes[b].id))
             });
-            for &index in &pending {
-                let parent_id = nodes[index].advancement.parent.clone();
-                let parent = match parent_id.as_deref() {
-                    Some(id) => match by_id.get(id) {
-                        Some(&parent) if registered[parent] => Some(parent),
-                        Some(_) => {
-                            next.push(index);
-                            continue;
-                        }
-                        None => {
-                            // 父引用不存在：官方 addAll 会把它留在未加载表里，这里同样跳过。
-                            continue;
-                        }
-                    },
-                    None => None,
-                };
-                if let Some(parent) = parent {
-                    nodes[parent].children.push(index);
+        }
+        let mut waiting = vec![Vec::new(); nodes.len()];
+        let mut ready = VecDeque::new();
+        for (index, node) in nodes.iter().enumerate() {
+            if let Some(name) = node.advancement.parent.as_deref() {
+                if let Some(&parent) = by_id.get(name) {
+                    waiting[parent].push(index);
                 }
-                nodes[index].parent = parent;
-                registered[index] = true;
-                inserted = true;
+            } else {
+                ready.push_back(index);
             }
-            if next.is_empty() {
-                break;
+        }
+        while let Some(index) = ready.pop_front() {
+            nodes[index].mounted = true;
+            let children = std::mem::take(&mut waiting[index]);
+            for &child in &children {
+                nodes[child].parent = Some(index);
+                ready.push_back(child);
             }
-            if !inserted {
-                return Err(bad("进度树里有环"));
-            }
-            pending = next;
+            nodes[index].children = children;
         }
         let mut tree = Self {
             triggers,
@@ -510,9 +470,12 @@ impl AdvancementTree {
     ) -> Result<(), TreeError> {
         match (order, child_order) {
             (TreeOrder::ById, _) => {
-                let ids: Vec<&'static str> = self.nodes.iter().map(|node| node.id).collect();
+                let mut rank = vec![0; self.nodes.len()];
+                for (order, &index) in self.by_id.values().enumerate() {
+                    rank[index] = order;
+                }
                 for node in &mut self.nodes {
-                    node.children.sort_unstable_by_key(|&index| ids[index]);
+                    node.children.sort_unstable_by_key(|&index| rank[index]);
                 }
             }
             (TreeOrder::External, Some(child_order)) => {
@@ -538,12 +501,14 @@ impl AdvancementTree {
             .filter(|&index| self.nodes[index].advancement.is_root())
             .collect();
         self.roots
-            .sort_unstable_by(|&a, &b| self.nodes[a].id.cmp(self.nodes[b].id));
+            .sort_unstable_by(|&a, &b| self.nodes[a].id.cmp(&self.nodes[b].id));
         self.displayed = (0..self.nodes.len())
-            .filter(|&index| self.nodes[index].advancement.display.is_some())
+            .filter(|&index| {
+                self.nodes[index].mounted && self.nodes[index].advancement.display.is_some()
+            })
             .collect();
         self.displayed
-            .sort_unstable_by(|&a, &b| self.nodes[a].id.cmp(self.nodes[b].id));
+            .sort_unstable_by(|&a, &b| self.nodes[a].id.cmp(&self.nodes[b].id));
         // 只排有显示的根，和 `AdvancementTree.repositionNodes` 一致。
         for &root in &self.roots {
             let positions = layout::position(self, root);
@@ -556,29 +521,9 @@ impl AdvancementTree {
     }
 
     /// 所有节点（含没显示的），按 id 排序。
-    pub fn all_ids(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.by_id.keys().copied()
+    pub fn all_ids(&self) -> impl Iterator<Item = &str> + '_ {
+        self.by_id.keys().map(AsRef::as_ref)
     }
-}
-
-/// 内嵌 JSON 里定义的 id 是静态字符串，切出来给节点存借用。
-/// 从内嵌 JSON 的原文里切出一段静态字符串。定义 id 后面跟 `:`，触发器是数组里的字符串。
-/// 父链的深度，用来让插入顺序稳定（导出的定义按名字排，父不一定在子前面）。
-fn parent_depth(nodes: &[Node], by_id: &BTreeMap<&'static str, usize>, index: usize) -> usize {
-    let mut depth = 0;
-    let mut current = index;
-    let mut seen = std::collections::BTreeSet::new();
-    while let Some(parent) = nodes[current].advancement.parent.as_deref() {
-        if !seen.insert(current) {
-            break;
-        }
-        let Some(&parent) = by_id.get(parent) else {
-            break;
-        };
-        current = parent;
-        depth += 1;
-    }
-    depth
 }
 
 fn find_static_name(static_json: &'static str, name: &str) -> Option<&'static str> {
@@ -588,14 +533,14 @@ fn find_static_name(static_json: &'static str, name: &str) -> Option<&'static st
     None
 }
 
-fn find_static_id(static_json: &'static str, id: &str) -> Option<&'static str> {
-    find_static_name(static_json, id)
-}
-
 fn parse_advancement(
     id: &str,
     object: &serde_json::Map<String, Value>,
 ) -> Result<Advancement, TreeError> {
+    let identifier = |name: &str| {
+        mc_bamboo_protocol::components::cursor::parse_identifier(name)
+            .map_err(|e| bad(format!("进度 {id}: {e}")))
+    };
     let parent = field(object, "parent")
         .map(|value| {
             value
@@ -603,6 +548,8 @@ fn parse_advancement(
                 .map(str::to_owned)
                 .ok_or_else(|| bad(format!("进度 {id} 的 parent 不是字符串")))
         })
+        .transpose()?
+        .map(|name| identifier(&name))
         .transpose()?;
     let display = match object_field(object, "display", id)? {
         Some(display) => Some(parse_display(id, display)?),
@@ -621,11 +568,19 @@ fn parse_advancement(
             let criterion = value
                 .as_object()
                 .ok_or_else(|| bad(format!("进度 {id} 的判据 {name} 不是对象")))?;
-            let trigger =
-                str_field(criterion, "trigger", &format!("进度 {id} 的判据 {name}"))?.to_owned();
+            let trigger = identifier(str_field(
+                criterion,
+                "trigger",
+                &format!("进度 {id} 的判据 {name}"),
+            )?)?;
             let conditions = field(criterion, "conditions")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+            if !conditions.is_object() {
+                return Err(bad(format!(
+                    "进度 {id} 的判据 {name} 的 conditions 不是对象"
+                )));
+            }
             criteria.push((
                 name.clone(),
                 Criterion {
@@ -652,7 +607,11 @@ fn parse_advancement(
             .collect(),
     };
     let sends_telemetry_event = field(object, "sends_telemetry_event")
-        .and_then(Value::as_bool)
+        .map(|v| {
+            v.as_bool()
+                .ok_or_else(|| bad(format!("进度 {id} 的 sends_telemetry_event 不是布尔值")))
+        })
+        .transpose()?
         .unwrap_or(false);
     Ok(Advancement {
         parent,
@@ -665,18 +624,11 @@ fn parse_advancement(
 }
 
 fn parse_display(id: &str, object: &serde_json::Map<String, Value>) -> Result<Display, TreeError> {
-    let icon =
-        object_field(object, "icon", id)?.ok_or_else(|| bad(format!("进度 {id} 的显示缺 icon")))?;
-    let icon_name = str_field(icon, "id", &format!("进度 {id} 的图标"))?;
-    let icon_id = mc_bamboo_data::items::ITEMS
-        .iter()
-        .position(|item| item.name == icon_name)
-        .ok_or_else(|| bad(format!("进度 {id} 的图标 {icon_name} 未注册")))?
-        as i32;
-    let icon_components = match object_field(icon, "components", id)? {
-        Some(components) => icon_components(components, id)?,
-        None => Vec::new(),
-    };
+    let icon = field(object, "icon").ok_or_else(|| bad(format!("进度 {id} 的显示缺 icon")))?;
+    let icon = mc_bamboo_protocol::components::archive::stack::decode_template_tag(
+        &mc_bamboo_nbt::json::json_to_tag(icon),
+    )
+    .map_err(|e| bad(format!("进度 {id} 的图标: {e}")))?;
     let title = component_json_tag(
         field(object, "title").ok_or_else(|| bad(format!("进度 {id} 的显示缺 title")))?,
         "title",
@@ -714,8 +666,7 @@ fn parse_display(id: &str, object: &serde_json::Map<String, Value>) -> Result<Di
             .map(|value| value.unwrap_or(default))
     };
     Ok(Display {
-        icon: icon_id,
-        icon_components,
+        icon,
         title: Component::trusted(title),
         description: Component::trusted(description),
         background,
@@ -761,6 +712,65 @@ fn parse_rewards(id: &str, object: &serde_json::Map<String, Value>) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_definitions_include_unmounted_children_and_keep_full_icons() {
+        let mut definitions = BTreeMap::new();
+        for (id, parent) in [
+            ("pack:root", None),
+            ("pack:child", Some("pack:root")),
+            ("pack:orphan", Some("pack:missing")),
+            ("pack:cycle", Some("pack:cycle")),
+        ] {
+            let mut definition = serde_json::json!({"criteria":{"ok":{"trigger":"impossible"}}});
+            if let Some(parent) = parent {
+                definition["parent"] = parent.into();
+            }
+            definitions.insert(id.to_owned(), definition);
+        }
+        definitions.get_mut("pack:root").unwrap()["display"] = serde_json::json!({
+            "icon":{"id":"diamond","count":2,"components":{"!minecraft:lore":{}}},
+            "title":"Root","description":"Desc","background":"pack:background"
+        });
+        let tree = AdvancementTree::from_definitions(&definitions).unwrap();
+        assert_eq!(tree.nodes.len(), 4);
+        let root = tree.node("pack:root").unwrap();
+        assert_eq!(root.children, [tree.index("pack:child").unwrap()]);
+        let icon = root.advancement.display.as_ref().unwrap().icon_stack();
+        assert_eq!(icon.count, 2);
+        assert_eq!(
+            icon.removed,
+            [mc_bamboo_data::registries::data_component_type::LORE]
+        );
+        for key in ["pack:orphan", "pack:cycle"] {
+            assert!(!tree.node(key).unwrap().mounted);
+        }
+        assert_eq!(tree.displayed, [tree.index("pack:root").unwrap()]);
+        definitions.get_mut("pack:root").unwrap()["requirements"] =
+            serde_json::json!([["missing"]]);
+        assert!(AdvancementTree::from_definitions(&definitions).is_err());
+    }
+
+    #[test]
+    fn deep_display_chain_keeps_all_positions() {
+        let mut definitions = BTreeMap::new();
+        for depth in 0..4096 {
+            let mut definition = serde_json::json!({
+                "criteria": { "ok": { "trigger": "impossible" } },
+                "display": { "title": "Step", "description": "Step", "icon": { "id": "stone" } }
+            });
+            if depth == 0 {
+                definition["display"]["background"] = "pack:background".into();
+            } else {
+                definition["parent"] = format!("pack:step_{}", depth - 1).into();
+            }
+            definitions.insert(format!("pack:step_{depth}"), definition);
+        }
+        let tree = AdvancementTree::from_definitions(&definitions).unwrap();
+        let leaf = tree.node("pack:step_4095").unwrap();
+        assert_eq!(tree.displayed.len(), 4096);
+        assert_eq!((leaf.x, leaf.y), (4095.0, 0.0));
+    }
 
     #[test]
     fn built_in_tree_matches_the_exported_counts() {
@@ -844,7 +854,7 @@ mod tests {
                     let mut names: Vec<String> = a.nodes[index]
                         .children
                         .iter()
-                        .map(|&child| a.nodes[child].id.to_owned())
+                        .map(|&child| a.nodes[child].id.to_string())
                         .collect();
                     if index == root {
                         names.reverse();

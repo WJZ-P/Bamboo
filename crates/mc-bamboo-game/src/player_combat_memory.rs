@@ -57,8 +57,35 @@ impl CombatMemory {
     ///
     /// `setLastHurtMob(target)` after `Player.attack` lands.
     pub(crate) fn record_attack(&mut self, target: EntityUid, now: i32) {
-        self.last_hurt_mob = Some(target);
+        self.set_last_hurt_mob(Some(target), now);
+    }
+
+    /// 箭的命中先于受伤判定，命中非生物时也更新攻击时间。
+    /// Arrow hits precede damage acceptance and update the timestamp even for nonliving targets.
+    pub(crate) fn set_last_hurt_mob(&mut self, target: Option<EntityUid>, now: i32) {
+        self.last_hurt_mob = target;
         self.last_hurt_mob_timestamp = now;
+    }
+
+    /// 上次攻击的活物是否已经死亡。另一个岛上的活物仍可回来。
+    /// Is the last victim known dead? A live entity on another island can return.
+    pub(crate) fn victim_died(&self, region: &crate::region::Region) -> bool {
+        use mc_bamboo_blocks::entity::KindPublic;
+        let Some(victim) = self.last_hurt_mob else {
+            return false;
+        };
+        if let Some(target) = region.players.get(&crate::inbound::PlayerId(victim)) {
+            return target.health.is_dead_or_dying();
+        }
+        region.entities.public_at(victim).is_some_and(|target| {
+            target.removed || !matches!(&target.kind, KindPublic::Mob(mob) if mob.is_alive())
+        })
+    }
+
+    /// baseTick 清空死亡受害者引用，保留上次攻击的时间戳。
+    /// Base tick clears a dead victim reference while preserving the last attack timestamp.
+    pub(crate) fn forget_victim(&mut self) {
+        self.last_hurt_mob = None;
     }
 
     /// 实体逻辑读到的那一份，按玩家现在的 tick 数过期。
@@ -100,6 +127,37 @@ mod tests {
         assert!(memory.view(110).retaliation_damage);
         assert_eq!(memory.view(111).last_hurt_by_mob, None);
         assert!(!memory.view(111).retaliation_damage);
+    }
+
+    #[test]
+    fn base_tick_forgets_a_dead_victim_without_changing_the_attack_time() {
+        use crate::{inbound::PlayerId, player::Player, region::Region};
+        let mut region = Region::new(2, 20, false);
+        let attacker = PlayerId(10);
+        let victim = PlayerId(11);
+        for id in [attacker, victim] {
+            region.insert_player(Player::new(
+                id,
+                uuid::Uuid::from_u128(id.0 as u128),
+                id.0.to_string(),
+                mc_bamboo_protocol::packet::play::GameMode::Survival,
+                Default::default(),
+                mc_bamboo_core::Vec3::new(0.5, 64.0, 0.5),
+            ));
+        }
+        region
+            .players
+            .get_mut(&attacker)
+            .unwrap()
+            .combat_memory
+            .record_attack(victim.0, 7);
+        for (health, expected) in [(20.0, Some(victim.0)), (0.0, None)] {
+            region.players.get_mut(&victim).unwrap().health.health = health;
+            crate::player_environment::tick_environment_players(&mut region, &[attacker]);
+            let memory = &region.players[&attacker].combat_memory;
+            assert_eq!(memory.last_hurt_mob, expected);
+            assert_eq!(memory.last_hurt_mob_timestamp, 7);
+        }
     }
 
     #[test]

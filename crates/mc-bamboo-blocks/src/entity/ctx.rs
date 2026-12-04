@@ -1374,6 +1374,15 @@ pub struct LandFacts {
 /// `Spawn`、`Remove`、`ScheduleTick`、`Depart`。这次不实现。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// 骑乘移动中本实体刚产生的事件。 / Events produced by this entity during mounted movement.
+    RidingEvents(Vec<super::mob::MobEvent>),
+    /// 乘客按自身的摔落规则结算。 / Apply each passenger's own fall rules.
+    PassengerFall {
+        target: EntityUid,
+        distance: f64,
+        multiplier: f32,
+        kind: super::mob::DamageKind,
+    },
     /// 同一刻矛接触的所有目标。 / All contacts from one spear use tick.
     SpearHits(Box<super::mob::spear::Hits>),
     /// `AbstractBoat.tickBubbleColumn` 的气泡柱冲量：广播实体事件（71/72），
@@ -1434,6 +1443,7 @@ pub enum Command {
         direction: Vec3,
         owner_uuid: [u8; 16],
         weapon: ItemStack,
+        ammo: ItemStack,
         difficulty: i32,
         /// `Stray.getArrow` / `Bogged.getArrow` 加的效果：（效果 ID，时长）。
         ///
@@ -1663,6 +1673,12 @@ pub enum Command {
     /// A shulker bullet hit this tick: the damage / levitation of `onHitEntity` or
     /// the particles and sound of `onHitBlock`.
     ShulkerBulletHit(super::shulker_bullet::BulletHit),
+    /// 命中旋风人时在其位置播反弹音效。
+    /// Play the deflection sound at the breeze.
+    BreezeDeflectSound(Vec3),
+    /// 浮漂挂住可转向投射物前命中它。
+    /// A fishing hook strikes a redirectable projectile before attaching.
+    RedirectProjectile(EntityUid),
     /// `Shulker.onPeekAmountChange`：张开的壳把这些实体按 `MoverType.SHULKER` 推开。
     ///
     /// `Shulker.onPeekAmountChange`: the opening lid moves these entities with
@@ -2773,6 +2789,17 @@ impl Command {
 /// 改发出者，没有任何回写补丁。
 pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
     match command {
+        Command::RidingEvents(events) => {
+            world.push_effect(crate::Effect::RidingEvents((me.id, events)))
+        }
+        Command::PassengerFall {
+            target,
+            distance,
+            multiplier,
+            kind,
+        } => {
+            world.cause_passenger_fall(target, distance, multiplier, kind);
+        }
         Command::BoatBubbleEvent { event, ejected } => {
             world.push_effect(crate::Effect::BoatBubbleEvent {
                 entity: me.id,
@@ -2842,6 +2869,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             direction,
             owner_uuid,
             weapon,
+            ammo,
             difficulty,
             effect,
             ignite,
@@ -2851,6 +2879,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 direction,
                 owner_uuid,
                 weapon,
+                ammo,
                 difficulty,
                 effect,
                 ignite,
@@ -2981,6 +3010,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::ShootShulkerBullet(shot) => {
             super::shulker_bullet::spawn(world, &shot);
         }
+        Command::RedirectProjectile(uid) => super::throwable_hit::redirect(me, world, uid),
+        Command::BreezeDeflectSound(at) => super::arrow::breeze_deflect_sound(world, at),
         Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
         Command::ShulkerPush { targets, movement } => {
             super::mob::shulker::push(world, &targets, movement);
@@ -3262,7 +3293,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             source,
             amount,
         } => {
-            super::mob::living::apply_hurt_player(world, me, target, source, amount);
+            if super::mob::living::apply_hurt_player(world, me, target, source, amount)
+                && source.remember_melee_victim
+            {
+                me.last_hurt_mob = Some((target, me.tick_count));
+            }
         }
         Command::SonicBoomPush {
             target,
@@ -3295,10 +3330,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             amount,
             on_hit,
         } => {
-            if world.hurt_mob(target, source, amount)
-                && let Some(effect) = on_hit
-            {
-                world.give_mob_effect(target, effect);
+            if world.hurt_mob(target, source, amount) {
+                if source.remember_melee_victim {
+                    me.last_hurt_mob = Some((target, me.tick_count));
+                }
+                if let Some(effect) = on_hit {
+                    world.give_mob_effect(target, effect);
+                }
             }
         }
         Command::AddPlayerEffect {
@@ -4054,11 +4092,16 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         target: EntityUid,
         source: crate::entity::mob::DamageSource,
         amount: f32,
-        _me: &mut Entity,
+        me: &mut Entity,
         attacker: &EntityPublic,
     ) -> (bool, Option<crate::level::ItemBlocked>) {
-        self.world
-            .hurt_player_blocked(target, source, amount, Some(attacker))
+        let hit = self
+            .world
+            .hurt_player_blocked(target, source, amount, Some(attacker));
+        if hit.0 && source.remember_melee_victim {
+            me.last_hurt_mob = Some((target, me.tick_count));
+        }
+        hit
     }
 }
 

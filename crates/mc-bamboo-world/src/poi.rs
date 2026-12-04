@@ -135,10 +135,11 @@ fn is_nether_portal(kind: PoiType) -> bool {
         .is_some_and(|poi| poi.name == "nether_portal")
 }
 
-/// 一段 POI 里是否含有下界传送门记录。
+/// 一段 POI 里是否含有下界传送门记录。只问有没有，不需要官方遍历序。
 fn section_has_portal(section: &PoiSection) -> bool {
     section
-        .records()
+        .records
+        .values()
         .any(|record| is_nether_portal(record.kind))
 }
 
@@ -476,15 +477,18 @@ pub struct PoiStore {
     loaded_chunks: HashSet<ChunkPos, ChunkHasherBuilder>,
     /// 每段里被占用的「村庄类 POI」计数。表里只留计数 > 0 的段，即当前
     /// `DistanceTracker` 的源集合；段是不是源只看计数是否为正。
-    /// 只有计数在 0 与正数间切换、或段装卸时，才重建距离表。
+    /// 只有某段在「是源 / 不是源」之间切换，距离表才更新，而且只更新那些段影响得到的范围。
     village_sources: HashMap<(i32, i32, i32), u32, ChunkHasherBuilder>,
-    /// 缓存的距离表，查询直接读它；源集合变化 / 段装卸时同步重建。
+    /// 缓存的距离表，查询直接读它；每个写操作末尾按这次切换了源状态的段增量更新。
     distance: DistanceTracker,
     /// `poi-oracle` 的「漏维护计数」改坏自检置位：关掉计数与距离表维护，
     /// 用来确认对拍能抓到这类漏维护。生产路径恒为 false。
     village_count_disabled: bool,
     /// 世界高度，决定一列有哪些段。缺省是主世界。
     height: LevelHeight,
+    /// 单测用：距离表刷新过几次（增量或整表），证明无关列的装卸不碰距离表、一批只刷一次。
+    #[cfg(test)]
+    distance_refreshes: usize,
     /// 下界传送门 POI 发生增删、换轴或装卸时的单调计数，供主控传送门链接缓存判失效。
     ///
     /// Monotonic counter bumped when `nether_portal` POIs are added, removed,
@@ -533,13 +537,19 @@ impl PoiStore {
 
     /// 标记一个区块已经处理过盘上的数据；`None` 表示盘上没有 / 读坏了。
     /// 先把这个位置原有的段全部清掉，再按 `column` 装新的（岛合并 / 放入盒子用）。
+    ///
+    /// 村庄距离只核对这一列的段（官方 `onSectionLoad` 也只通知装进来的段）：
+    /// 越出世界高度的旧档段照样按它的 `y` 核对，不再整表重扫。
     pub fn install_chunk(&mut self, pos: ChunkPos, column: Option<Vec<(i32, PoiSection)>>) {
+        let mut delta = SourceDelta::default();
         let mut portal_changed = false;
         for y in self.section_range() {
-            if let Some(Some(old)) = self.sections.remove(&(pos.x, y, pos.z))
-                && section_has_portal(&old)
-            {
-                portal_changed = true;
+            let key = (pos.x, y, pos.z);
+            if let Some(Some(old)) = self.sections.remove(&key) {
+                if section_has_portal(&old) {
+                    portal_changed = true;
+                }
+                self.forget_source(key, &mut delta);
             }
         }
         self.loaded_chunks.insert(pos);
@@ -549,7 +559,9 @@ impl PoiStore {
                     if section_has_portal(&section) {
                         portal_changed = true;
                     }
-                    self.sections.insert((pos.x, y, pos.z), Some(section));
+                    let key = (pos.x, y, pos.z);
+                    self.count_source(key, Some(&section), &mut delta);
+                    self.sections.insert(key, Some(section));
                 }
             }
             None => {
@@ -561,7 +573,7 @@ impl PoiStore {
         if portal_changed {
             self.portal_revision = self.portal_revision.wrapping_add(1);
         }
-        self.resync_village_all();
+        self.apply_source_delta(delta);
     }
 
     /// 把一个盒子里带回来的 POI 段整列装进去（不标脏：脏标记由写方块 / 票数变化管）。
@@ -571,16 +583,41 @@ impl PoiStore {
 
     /// 卸载：把这一列上所有已加载段取出来（存盘用），并从表里丢掉。
     pub fn take_column(&mut self, pos: ChunkPos) -> PoiColumn {
+        let mut delta = SourceDelta::default();
+        let out = self.take_column_deferred(pos, &mut delta);
+        self.apply_source_delta(delta);
+        out
+    }
+
+    /// 一批区块一起卸载，按给出的顺序返回各列；这批里离开的源段合成一次距离刷新。
+    ///
+    /// Unload a batch of columns, returned in the given order; all village
+    /// sources leaving with the batch are folded into one distance refresh.
+    pub fn take_columns(
+        &mut self,
+        positions: impl IntoIterator<Item = ChunkPos>,
+    ) -> Vec<(ChunkPos, PoiColumn)> {
+        let mut delta = SourceDelta::default();
+        let out = positions
+            .into_iter()
+            .map(|pos| (pos, self.take_column_deferred(pos, &mut delta)))
+            .collect();
+        self.apply_source_delta(delta);
+        out
+    }
+
+    /// [`Self::take_column`] 去掉距离刷新的部分：离开的源段记进 `delta`，由调用方统一刷新。
+    fn take_column_deferred(&mut self, pos: ChunkPos, delta: &mut SourceDelta) -> PoiColumn {
         let mut out = PoiColumn::default();
         let mut portal_changed = false;
         for y in self.section_range() {
-            if let Some(Some(section)) = self.sections.remove(&(pos.x, y, pos.z)) {
+            let key = (pos.x, y, pos.z);
+            if let Some(Some(section)) = self.sections.remove(&key) {
                 if section_has_portal(&section) {
                     portal_changed = true;
                 }
+                self.forget_source(key, delta);
                 out.sections.insert(y, section);
-            } else {
-                self.sections.remove(&(pos.x, y, pos.z));
             }
         }
         self.loaded_chunks.remove(&pos);
@@ -588,21 +625,25 @@ impl PoiStore {
         if portal_changed {
             self.portal_revision = self.portal_revision.wrapping_add(1);
         }
-        self.resync_village_all();
         out
     }
 
     /// 岛拆分 / 合岛：按区块整批搬段、脏标记和已装载登记。
     pub fn split_off(&mut self, chunks: &BTreeSet<ChunkPos>) -> Self {
         let mut out = Self::with_height(self.height);
+        let mut delta = SourceDelta::default();
         let mut portal_moved = false;
         for &pos in chunks {
             for y in self.section_range() {
-                if let Some(section) = self.sections.remove(&(pos.x, y, pos.z)) {
-                    if section.as_ref().is_some_and(section_has_portal) {
-                        portal_moved = true;
+                let key = (pos.x, y, pos.z);
+                if let Some(section) = self.sections.remove(&key) {
+                    if let Some(section) = &section {
+                        if section_has_portal(section) {
+                            portal_moved = true;
+                        }
+                        self.forget_source(key, &mut delta);
                     }
-                    out.sections.insert((pos.x, y, pos.z), section);
+                    out.sections.insert(key, section);
                 }
             }
             if self.dirty.remove(&pos) {
@@ -616,7 +657,8 @@ impl PoiStore {
             self.portal_revision = self.portal_revision.wrapping_add(1);
             out.portal_revision = 1;
         }
-        self.resync_village_all();
+        self.apply_source_delta(delta);
+        // 新表只有搬过去的段，按这些段建源集合和距离表。
         out.resync_village_all();
         out
     }
@@ -629,14 +671,18 @@ impl PoiStore {
                 .sections
                 .values()
                 .any(|section| section.as_ref().is_some_and(section_has_portal));
-        self.sections.extend(other.sections);
+        let mut delta = SourceDelta::default();
+        for (key, section) in other.sections {
+            self.count_source(key, section.as_ref(), &mut delta);
+            self.sections.insert(key, section);
+        }
         self.dirty.extend(other.dirty);
         self.loaded_chunks.extend(other.loaded_chunks);
         self.portal_revision = self.portal_revision.wrapping_add(other.portal_revision);
         if portal_moved {
             self.portal_revision = self.portal_revision.wrapping_add(1);
         }
-        self.resync_village_all();
+        self.apply_source_delta(delta);
     }
 
     /// 已加载段的只读快照，按 `(段坐标, 段内下标)` 排好，拆合前后逐项比。
@@ -1077,26 +1123,123 @@ impl PoiStore {
 /// 官方 `PoiManager.DistanceTracker`（`SectionTracker(7,16,256)`）的简化版：
 /// 源段 = 已加载段里有 `#minecraft:village` 类型且被占用过的 POI
 /// （`isVillageCenter` 用 `get()` 只看内存里的段，不触发读盘）。
-/// 图的边是 3×3×3 的 26 个邻段，每条边 +1，`levelCount = 7`，`setLevel` 把
-/// >6 的段从表里删掉：所以 `level` 就是到最近源段的切比雪夫距离，缺省 7。
+/// 图的边是 3×3×3 的 26 个邻段，每条边 +1，`levelCount = 7`，`setLevel` 把级别
+/// 大于 6 的段从表里删掉；从 5 级段不再扩散（见 [`Self::compute`]）。所以一段的
+/// 级别有闭式：到最近源段的切比雪夫距离 `d`，`d ≤ 5` 时就是 `d`，否则缺省 7。
 ///
-/// 官方用 `DynamicGraphMinFixedPoint` 增量维护并在 `sectionsToVillage` 前
-/// `runAllUpdates()`；这里每次查询按当前段重算一遍不动点，结果逐段相同
-/// （少了排队次序，但最小解唯一）。
+/// 官方用 `DynamicGraphMinFixedPoint` 增量维护：`setDirty` / `onSectionLoad` 只通知
+/// 改动的段，`sectionsToVillage` 前 `runAllUpdates()`。这里的查询是 `&self`（并行实体
+/// 驱动共用只读视图），没法查询前再推进，于是每个写操作末尾就按闭式增量更新：
+/// 新源把自己的 11³ 立方体逐格取小，离开的源把自己的立方体逐格按附近剩余的源重算。
+/// 最小解唯一，结果和整表重算逐段相同（见差分单测）。
 #[derive(Debug, Clone, Default)]
 pub struct DistanceTracker {
-    levels: BTreeMap<(i32, i32, i32), u8>,
+    levels: HashMap<(i32, i32, i32), u8, ChunkHasherBuilder>,
+}
+
+/// 一个源段能影响到的最远距离：5 级段不再扩散，6 级不会出现。
+const VILLAGE_REACH: i32 = NO_VILLAGE_LEVEL - 2;
+
+/// 两段之间的切比雪夫距离（按 `i32` 环绕相减，存档里的极端坐标也不会溢出）。
+fn section_chebyshev(a: (i32, i32, i32), b: (i32, i32, i32)) -> u32 {
+    a.0.wrapping_sub(b.0)
+        .unsigned_abs()
+        .max(a.1.wrapping_sub(b.1).unsigned_abs())
+        .max(a.2.wrapping_sub(b.2).unsigned_abs())
+}
+
+/// 以 `center` 为中心、半径 [`VILLAGE_REACH`] 的立方体里每一段，连同它相对中心的偏移。
+fn reach_cube(center: (i32, i32, i32)) -> impl Iterator<Item = ((i32, i32, i32), u8)> {
+    (-VILLAGE_REACH..=VILLAGE_REACH).flat_map(move |dx| {
+        (-VILLAGE_REACH..=VILLAGE_REACH).flat_map(move |dy| {
+            (-VILLAGE_REACH..=VILLAGE_REACH).map(move |dz| {
+                let key = (
+                    center.0.wrapping_add(dx),
+                    center.1.wrapping_add(dy),
+                    center.2.wrapping_add(dz),
+                );
+                // 偏移每一维都不超过 5，`u8` 放得下。
+                let level = dx
+                    .unsigned_abs()
+                    .max(dy.unsigned_abs())
+                    .max(dz.unsigned_abs()) as u8;
+                (key, level)
+            })
+        })
+    })
 }
 
 /// 一段里被占用的「村庄类 POI」条数，即 `PoiSection::is_village_center`
-/// 判定所用的计数形式（`#minecraft:village` 标签 + `IS_OCCUPIED`）。
+/// 判定所用的计数形式（`#minecraft:village` 标签 + `IS_OCCUPIED`）。不分配。
 fn village_occupied_count(section: &PoiSection) -> u32 {
-    section.find(is_village_type, Occupancy::IsOccupied).len() as u32
+    let mut count = 0u32;
+    for (&kind, keys) in &section.by_type {
+        if !is_village_type(kind) {
+            continue;
+        }
+        for key in keys {
+            if let Some(record) = section.records.get(key)
+                && Occupancy::IsOccupied.accepts(record.free_tickets, record.max_tickets())
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// 一次写操作里源状态切换了的段，攒齐后由 [`PoiStore::apply_source_delta`] 一次刷新。
+#[derive(Debug, Default)]
+struct SourceDelta {
+    /// 变成源的段。
+    added: Vec<(i32, i32, i32)>,
+    /// 不再是源的段（含随列离开的源段）。
+    removed: Vec<(i32, i32, i32)>,
 }
 
 impl DistanceTracker {
-    /// 从给定的源段集合重算不动点。最小解唯一，所以只要源集合一致，结果就和
-    /// 整表扫描 `update` 逐段相同（少了排队次序，但排队次序不影响最小级别）。
+    /// 新源：它影响得到的立方体里逐格取小。
+    fn add_source(&mut self, source: (i32, i32, i32)) {
+        self.lower_cube(source);
+    }
+
+    fn lower_cube(&mut self, source: (i32, i32, i32)) {
+        for (key, level) in reach_cube(source) {
+            self.levels
+                .entry(key)
+                .and_modify(|old| *old = (*old).min(level))
+                .or_insert(level);
+        }
+    }
+
+    /// 源 `removed` 已离开源集合：它影响得到的立方体里逐格按 `nearby` 重算。
+    /// `nearby` 必须含有剩余源里距 `removed` 不超过 2×5 的全部段：立方体里的段
+    /// 只可能从这些源拿到 ≤ 5 的级别，立方体外的段本来就和 `removed` 无关。
+    fn remove_source(&mut self, removed: (i32, i32, i32), nearby: &[(i32, i32, i32)]) {
+        for (key, _) in reach_cube(removed) {
+            let best = nearby
+                .iter()
+                .map(|&source| section_chebyshev(key, source))
+                .min()
+                .unwrap_or(u32::MAX);
+            if best <= VILLAGE_REACH as u32 {
+                self.levels.insert(key, best as u8);
+            } else {
+                self.levels.remove(&key);
+            }
+        }
+    }
+
+    /// 整表按源集合重建（闭式，逐源取小）。
+    fn rebuild(&mut self, sources: impl IntoIterator<Item = (i32, i32, i32)>) {
+        self.levels.clear();
+        for source in sources {
+            self.lower_cube(source);
+        }
+    }
+
+    /// 从给定的源段集合按 BFS 重算不动点（原来的完整算法，留作朴素参照）。
+    /// 最小解唯一，所以只要源集合一致，结果就和闭式、和增量维护逐段相同。
     fn compute<I: IntoIterator<Item = (i32, i32, i32)>>(&mut self, sources: I) {
         self.levels.clear();
         let mut queue = std::collections::VecDeque::new();
@@ -1151,10 +1294,13 @@ impl DistanceTracker {
 
     /// 全部算出的级别（≤6），按段坐标排好，对拍逐段比。
     pub fn levels(&self) -> Vec<((i32, i32, i32), i32)> {
-        self.levels
+        let mut levels: Vec<_> = self
+            .levels
             .iter()
             .map(|(&key, &level)| (key, i32::from(level)))
-            .collect()
+            .collect();
+        levels.sort_unstable();
+        levels
     }
 }
 
@@ -1164,13 +1310,14 @@ impl PoiStore {
         self.get(pos).is_some_and(PoiSection::is_village_center)
     }
 
-    /// `sectionsToVillage`：直接读缓存的距离表。缓存只在源集合变化 / 段装卸
-    /// 时重建，查询不再整表重算；逐段结果与朴素整表重算一致（见差分单测）。
+    /// `sectionsToVillage`：直接读缓存的距离表。每个写操作末尾已经把这次
+    /// 切换了源状态的段推进完（相当于官方查询前的 `runAllUpdates`），查询不再重算；
+    /// 逐段结果与朴素整表重算一致（见差分单测）。
     pub fn sections_to_village(&self, pos: SectionPos) -> i32 {
         self.distance.level(pos)
     }
 
-    /// 只重算一段的源计数；仅当计数在 0 与正数间切换（源出现 / 消失）时重建距离表。
+    /// 只重算一段的源计数（官方 `setDirty` 只通知这一段）；源状态切换了才更新距离表。
     fn sync_village_section(&mut self, key: (i32, i32, i32)) {
         if self.village_count_disabled {
             return;
@@ -1180,21 +1327,97 @@ impl PoiStore {
             .get(&key)
             .and_then(Option::as_ref)
             .map_or(0, village_occupied_count);
-        let was_source = self.village_sources.contains_key(&key);
-        if count > 0 {
-            self.village_sources.insert(key, count);
-        } else {
-            self.village_sources.remove(&key);
+        let mut delta = SourceDelta::default();
+        self.set_source_count(key, count, &mut delta);
+        self.apply_source_delta(delta);
+    }
+
+    /// 记下 `key` 这一段现在的占用计数；源状态切换了就记进 `delta`。
+    fn set_source_count(&mut self, key: (i32, i32, i32), count: u32, delta: &mut SourceDelta) {
+        if self.village_count_disabled {
+            return;
         }
-        if was_source != (count > 0) {
-            self.rebuild_village_distance();
+        if count > 0 {
+            if self.village_sources.insert(key, count).is_none() {
+                delta.added.push(key);
+            }
+        } else if !self.village_sources.is_empty() && self.village_sources.remove(&key).is_some() {
+            delta.removed.push(key);
         }
     }
 
-    /// 段装卸 / 岛拆合等批量操作后全量重算源计数并重建距离表。
+    /// 段 `key` 即将装进 `section`（`None` = 盘上没有）：按它重新核对源状态。
+    fn count_source(
+        &mut self,
+        key: (i32, i32, i32),
+        section: Option<&PoiSection>,
+        delta: &mut SourceDelta,
+    ) {
+        if self.village_count_disabled {
+            return;
+        }
+        let count = section.map_or(0, village_occupied_count);
+        self.set_source_count(key, count, delta);
+    }
+
+    /// 段 `key` 已经离开这张表：它要是源，就记成离开。
+    fn forget_source(&mut self, key: (i32, i32, i32), delta: &mut SourceDelta) {
+        self.set_source_count(key, 0, delta);
+    }
+
+    /// 把一次写操作攒下的源状态切换推进到距离表。
+    ///
+    /// 增量的代价约是「切换的源数 × 一个 11³ 立方体」，整表重建是「剩余源数 × 立方体」，
+    /// 哪个小走哪个；一批里多列改变源的也只在这里刷新一次。
+    fn apply_source_delta(&mut self, delta: SourceDelta) {
+        if self.village_count_disabled {
+            return;
+        }
+        let SourceDelta { added, removed } = delta;
+        // 同一批里先离开又回来（或反过来）的段，按批末的状态算。
+        let removed: Vec<_> = removed
+            .into_iter()
+            .filter(|key| !self.village_sources.contains_key(key))
+            .collect();
+        let added: Vec<_> = added
+            .into_iter()
+            .filter(|key| self.village_sources.contains_key(key))
+            .collect();
+        if removed.is_empty() && added.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.distance_refreshes += 1;
+        }
+        if removed.len() + added.len() >= self.village_sources.len() {
+            self.rebuild_village_distance();
+            return;
+        }
+        let reach = 2 * VILLAGE_REACH as u32;
+        for &gone in &removed {
+            let nearby: Vec<_> = self
+                .village_sources
+                .keys()
+                .copied()
+                .filter(|&source| section_chebyshev(source, gone) <= reach)
+                .collect();
+            self.distance.remove_source(gone, &nearby);
+        }
+        for &source in &added {
+            self.distance.add_source(source);
+        }
+    }
+
+    /// 全量重算源计数并重建距离表：新拆出来的表，以及调用方绕过
+    /// [`Self::section_mut`] 直接改了记录之后用。
     fn resync_village_all(&mut self) {
         if self.village_count_disabled {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.distance_refreshes += 1;
         }
         let sources: Vec<((i32, i32, i32), u32)> = self
             .sections
@@ -1212,13 +1435,12 @@ impl PoiStore {
         self.rebuild_village_distance();
     }
 
-    /// 从当前源集合重建距离表（BFS 从源段扩散到 5 级）。
+    /// 从当前源集合整表重建距离表。
     fn rebuild_village_distance(&mut self) {
         if self.village_count_disabled {
             return;
         }
-        let sources: Vec<(i32, i32, i32)> = self.village_sources.keys().copied().collect();
-        self.distance.compute(sources);
+        self.distance.rebuild(self.village_sources.keys().copied());
     }
 
     /// 通过 [`Self::section_mut`] 直接改动了影响村庄中心的记录后，调用方用它
@@ -1288,6 +1510,9 @@ fn chunk_range_closed(center: ChunkPos, radius: i32) -> Vec<ChunkPos> {
     }
     out
 }
+
+#[cfg(test)]
+mod village_tests;
 
 #[cfg(test)]
 mod tests {

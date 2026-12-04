@@ -24,7 +24,7 @@ use std::{
 
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::{blocks, packets::play::clientbound};
-use mc_bamboo_protocol::packet::play::{ClientCommandKind, GameMode, PlayRequest};
+use mc_bamboo_protocol::packet::play::{GameMode, PlayRequest};
 use mc_bamboo_world::director::{HOME_REGION, Owner, RegionId, TicketOp};
 
 use super::{
@@ -32,9 +32,16 @@ use super::{
         Scene, Y, at, fingerprint, furnish_scene, furnish_scene_with_sand, group_of, misplaced,
         print, region_at, rng, set_up, with_stack,
     },
-    tests::{Client, Frame, Harness, block_changes, frames_with_id},
+    tests::{Client, Frame, Harness, frames_with_id},
 };
-use crate::{island::IslandDrive, profiler::Metric, region::IslandPart, world_state::RespawnData};
+use crate::{island::IslandDrive, profiler::Metric, region::IslandPart};
+// 只有 debug 构建才编的死亡重生拆岛测试用到。
+// Used only by the death-and-respawn split test, which debug builds alone compile.
+#[cfg(debug_assertions)]
+use {
+    super::tests::block_changes, crate::world_state::RespawnData,
+    mc_bamboo_protocol::packet::play::ClientCommandKind,
+};
 
 /// 一个多岛世界按组拼起来的指纹（见模块说明），外加每个岛的时钟。别的岛上出现了某一组的
 /// 东西就 panic，报出是哪一类。
@@ -927,7 +934,7 @@ fn piglin_pickup_awards_a_thrower_on_another_island() {
             "{effects:?}"
         );
         crate::interaction::send_effects(region, None, &effects);
-        assert_eq!(region.remote_pickups.len(), 1);
+        assert_eq!(region.remote_advancements.len(), 1);
         world.hand_back_island(from);
         let region = &mut world.islands.get_mut(to).unwrap().region;
         let event = region
@@ -1594,6 +1601,16 @@ fn a_respawn_into_a_pending_split_keeps_the_view_on_one_island() {
 /// on the client skips the death screen but still sends PERFORM_RESPAWN and
 /// takes the same `respawn()`; run those too. Break-it checks as in the two
 /// tests above.
+///
+/// 只在 `debug_assertions` 下编译运行：按瞬时位置分人的改坏要靠每次拆合之后的岛不变量
+/// 核对（`assert_island_invariants`）报出来，release 构建只有 `BAMBOO_PROFILE_ISLANDS=2`
+/// 时才做这项核对，改坏就抓不到。不为测试把生产里的调试核对改成常开，那会给热路径加开销。
+///
+/// Compiled and run under `debug_assertions` only: the break-it run is caught by
+/// the island invariant check after each split or merge (`assert_island_invariants`),
+/// which release builds only run with `BAMBOO_PROFILE_ISLANDS=2`. The production
+/// debug checks are not made unconditional for a test; that would cost the hot path.
+#[cfg(debug_assertions)]
 #[test]
 fn a_real_death_and_respawn_into_a_pending_split_delivers_block_updates() {
     with_stack(|| {
@@ -1988,6 +2005,7 @@ fn run_split_window(break_view: bool, place: impl Fn(&mut Scene, &Client, Vec3))
 /// picks whether the spawn is on the split-off half (the player stays) or the
 /// other way round. `break_view` uses e0526f0c's break-it switch to split
 /// players by instantaneous position.
+#[cfg(debug_assertions)]
 fn run_death_respawn_split_window(break_view: bool, spawn_moves: bool, immediate: bool) {
     let mut scene = set_up(6, Harness::new_islands(2, 0));
     assert_eq!(scene.server.world.islands.len(), 3, "三组各成一个岛");

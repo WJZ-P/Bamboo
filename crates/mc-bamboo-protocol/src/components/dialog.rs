@@ -52,8 +52,7 @@ fn inline(entries: &[(String, Tag)], depth: u32) -> Result<Tag, DecodeError> {
     if !TYPES.contains(&kind.as_str()) {
         return Err(bad("unknown dialog type"));
     }
-    let mut fields = vec![("type".to_owned(), Tag::String(kind.clone()))];
-    fields.extend(common(entries, depth)?);
+    let mut fields = common(entries, depth)?;
     match kind.as_str() {
         "minecraft:notice" => {
             if let Some(action) = field(entries, "action") {
@@ -89,6 +88,7 @@ fn inline(entries: &[(String, Tag)], depth: u32) -> Result<Tag, DecodeError> {
         }
         _ => return Err(bad("unknown dialog type")),
     }
+    fields.push(("type".to_owned(), Tag::String(kind)));
     Ok(finish(fields))
 }
 
@@ -506,7 +506,7 @@ fn holder_name(name: &str) -> Result<String, DecodeError> {
     }
 }
 
-fn dialog_names() -> &'static [&'static str] {
+pub(crate) fn dialog_names() -> &'static [&'static str] {
     SYNCED_REGISTRIES
         .iter()
         .find(|registry| registry.name == "minecraft:dialog")

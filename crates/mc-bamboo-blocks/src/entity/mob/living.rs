@@ -989,6 +989,17 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
         mob.last_hurt_by_player = None;
         mob.last_hurt_by_player_ref = None;
     }
+    if let Some((victim, _)) = me.last_hurt_mob {
+        let mut alive = false;
+        if !ctx.with_other(victim, &mut |other| {
+            alive = !other.removed && matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive());
+        }) {
+            alive = ctx.player(victim).is_some_and(|player| player.alive);
+        }
+        if !alive {
+            me.last_hurt_mob = None;
+        }
+    }
     if mob.last_hurt_by_mob.is_some() || mob.last_hurt_by_mob_ref.is_some() {
         // `getLastHurtByMob()` 按引用找实体：玩家不在实体表里，从玩家表找；读盘后只剩
         // UUID 的引用找不到实体，当作没了。
@@ -1441,7 +1452,7 @@ pub(crate) fn play_sound(me: &Entity, mob: &mut Mob, sound: &'static str, volume
         volume,
         pitch,
         position: me.position,
-        hostile: mob.mob_type.sound_is_hostile(),
+        hostile: mob.mob_type.sound_is_hostile() || super::rabbit::is_evil(mob),
         seed: None,
     });
 }
@@ -1856,7 +1867,9 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     mob.zza *= 0.98;
     // `isImmobile()`：缺省是濒死，马科另有覆写，劫掠兽再加上三个计时器。
     // `isImmobile()`: dying by default; equines override it, ravagers add the timers.
-    let immobile = if mob.mob_type == super::MobType::Ravager {
+    let immobile = if let Some(mannequin) = &mob.mannequin {
+        mannequin.immovable || mob.health <= 0.0
+    } else if mob.mob_type == super::MobType::Ravager {
         super::ravager::is_immobile(mob)
     } else {
         super::equine::is_immobile(mob)
@@ -1958,7 +1971,10 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             super::happy_ghast::tick_ridden(me, mob, pitch, yaw);
         }
         me.delta = Vec3::default();
-    } else if !mob.no_ai || mob.mob_type == super::MobType::ArmorStand {
+    } else if !mob.no_ai
+        || mob.mob_type == super::MobType::ArmorStand
+        || mob.mannequin.as_ref().is_some_and(|m| !m.immovable)
+    {
         timing::span!(Travel);
         if mob.mob_type == super::MobType::ArmorStand {
             // `ArmorStand.travel`：标记或 `NoGravity` 时没有物理，直接返回；
@@ -2640,7 +2656,7 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
 /// `return` does not skip restoring a borrowed move control.
 fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.mob_type == super::MobType::Rabbit {
-        super::rabbit::custom_server_ai_step(me, mob);
+        super::rabbit::custom_server_ai_step(me, mob, ctx);
         super::rabbit::before_move_control(me, mob);
         move_control_tick(me, mob, ctx.blocks());
         look_control_tick(me, mob);
@@ -4507,6 +4523,9 @@ fn actually_hurt(
     mob.in_love = 0;
     let mut amount = amount;
     if !source.kind.bypasses_armor() {
+        if mob.mob_type == super::MobType::Wolf {
+            super::wolf::hurt_body_armor(mob, ctx.blocks(), source.kind, amount);
+        }
         let armor = mth::floor(mob.attributes.value(attribute::ARMOR)) as f32;
         let toughness = mob.attributes.value(attribute::ARMOR_TOUGHNESS) as f32;
         let factor = 2.0 + toughness / 4.0;
@@ -4560,6 +4579,9 @@ fn actually_hurt(
         return;
     }
     let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;
+    if mob.tame.owner.is_some() && super::tame::is_tamable(mob.mob_type) {
+        super::tame::combat::record(me, mob, ctx.blocks(), source, amount);
+    }
     mob.health = mth::clamp_f32(mob.health - amount, 0.0, max);
 }
 
@@ -4642,6 +4664,7 @@ pub(crate) fn do_hurt_target(
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
     source.attacker_uuid = Some(mob.uuid);
+    source.remember_melee_victim = true;
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
     if super::tame::is_tamable(mob.mob_type) && mob.tame.is_tame() {
@@ -4767,6 +4790,9 @@ pub(crate) fn do_hurt_target(
         }
         // `Mob.playAttackSound` 的熊猫版本：咬中才响。
         // The panda `Mob.playAttackSound`: only on a hit.
+        if hurt && super::rabbit::is_evil(mob) {
+            super::rabbit::play_attack_sound(me, mob);
+        }
         if bites && hurt {
             play_sound(me, mob, "minecraft:entity.panda.bite", 1.0, 1.0);
         }
@@ -4831,6 +4857,9 @@ pub(crate) fn do_hurt_target(
             me.delta.x *= 0.6;
             me.delta.z *= 0.6;
         }
+        if super::rabbit::is_evil(mob) {
+            super::rabbit::play_attack_sound(me, mob);
+        }
         if bites {
             play_sound(me, mob, "minecraft:entity.panda.bite", 1.0, 1.0);
         }
@@ -4865,9 +4894,9 @@ pub(crate) fn apply_hurt_player(
     target: crate::entity::EntityUid,
     source: DamageSource,
     amount: f32,
-) {
+) -> bool {
     let attacker = me.clone().split().public;
-    let _ = world.hurt_player_from_mob(target, source, amount, Some(&attacker));
+    world.hurt_player_from_mob(target, source, amount, Some(&attacker))
 }
 
 /// 落地 [`Command::EatBlock`]：重查目标方块仍在原位后再 `destroyBlock(pos, false)` 吃草，
@@ -4912,6 +4941,13 @@ pub(crate) fn apply_eat_block(world: &mut crate::world::World, pos: BlockPos, gr
 fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
     if me.removed || mob.dead {
         return;
+    }
+    if let Some(owner) = mob.tame.owner
+        && super::tame::is_tamable(mob.mob_type)
+    {
+        let notice = super::tame::combat::death(mob, owner);
+        mob.events
+            .push(MobEvent::OwnerDeathMessage(Box::new(notice)));
     }
     let killed_by_wither =
         source.attacker_type == Some(mc_bamboo_data::registries::entity_type::WITHER);
@@ -5090,6 +5126,16 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     }
     let adult = !mob.is_baby();
     let drops = ctx.blocks().block_game_rules().mob_drops;
+    if mob.mob_type == super::MobType::Mannequin {
+        mob.events.push(MobEvent::Death);
+        if drops {
+            ctx.emit(
+                Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
+                me,
+            );
+        }
+        return;
+    }
     // 村民不是 `Animal`：只有战利品表（官方的 `entities/villager` 是空表），
     // `xpReward` 是 0，没有 `Animal.getBaseExperienceReward` 那次抽数。
     //
@@ -5227,7 +5273,10 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         // items): `Mob.dropCustomDeathLoot` drops equipment by slot, then
         // `Mob.getBaseExperienceReward` adds experience per remaining item (drawn only when
         // experience is actually awarded).
-        if mob.mob_type.is_zombie() || super::piglin::is_piglin(mob.mob_type) {
+        if mob.mob_type == super::MobType::Giant
+            || mob.mob_type.is_zombie()
+            || super::piglin::is_piglin(mob.mob_type)
+        {
             super::skeleton_drops::drop_equipment(me, mob, ctx, source, by_player);
             // `Piglin.dropCustomDeathLoot`：装备之后背包逐件 `spawnAtLocation`。
             // `Piglin.dropCustomDeathLoot`: after the equipment, each inventory stack.
@@ -5524,6 +5573,7 @@ pub(crate) fn apply_breed(
             mc_bamboo_core::sign::DyeColor::from_id(i32::from(parent.wool & 15)),
             mc_bamboo_core::sign::DyeColor::from_id(i32::from(partner_wool & 15)),
             world.random(),
+            world.level().recipes(),
         )
     });
     // `finalizeSpawnChildFromBreeding` 只在 `MOB_DROPS` 开着时取经验值；它在
@@ -5571,7 +5621,9 @@ pub(crate) fn apply_breed(
     // 构造时的 `yHeadRot` 保留。
     calf.y_rot = 0.0;
     calf.with_mob(|me, mob| {
-        mob.rabbit.variant = rabbit_variant;
+        if kind == super::MobType::Rabbit {
+            super::rabbit::set_variant(mob, rabbit_variant);
+        }
         if let Some(fox) = fox.take() {
             mob.fox = fox;
         }

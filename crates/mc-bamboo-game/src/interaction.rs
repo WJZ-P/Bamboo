@@ -523,11 +523,37 @@ fn send_entity_effects(
 /// 官方 `ServerChunkCache.tickChunks` 的 `tickSpawningChunk`（里面是 `ServerLevel.tickThunder`）
 /// 和 `forEachBlockTickingChunk`（里面是 `tickChunk`）是两个独立的循环。Bamboo 按坐标顺序
 /// 遍历，官方按哈希顺序并打乱前者，这是已有的差异。
-pub(crate) fn run_random_ticks(region: &mut Region) {
+///
+/// `spawning` 是同一刻自然刷怪阶段收集的刷怪区块（[`crate::natural_spawn::tick`] 的返回值），
+/// 有就直接拿来累加居住时间，没有才在这里收集。
+///
+/// `spawning` is the spawning-chunk list the natural-spawn stage collected this tick
+/// (what [`crate::natural_spawn::tick`] returns); the inhabited time is incremented
+/// from it when present and collected here otherwise.
+pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPos>>) {
     // `tickSpawningChunk` 第一句是 `incrementInhabitedTime`，在 `tickThunder` 之前。
     // 官方只在 `TickRateManager.runsNormally()` 时走到这里。
     // 累加只写 ChunkStore 的单独一张表，不换区块版本、不进存盘集合。
-    for chunk in crate::natural_spawn::inhabited_time_chunks(region) {
+    let inhabited = match spawning {
+        Some(chunks) => {
+            // 复用的前提是刷怪没改加载、等级、玩家和规则：debug 构建逐刻核对。
+            // Reuse assumes spawning changed no loading, levels, players or rules;
+            // debug builds check it every tick.
+            #[cfg(debug_assertions)]
+            {
+                let mut sorted = chunks.clone();
+                sorted.sort_unstable();
+                assert_eq!(
+                    sorted,
+                    crate::natural_spawn::inhabited_time_chunks(region),
+                    "刷怪阶段交来的列表和重新收集的不同"
+                );
+            }
+            chunks
+        }
+        None => crate::natural_spawn::inhabited_time_chunks(region),
+    };
+    for chunk in inhabited {
         region.chunks.increment_inhabited_time(chunk);
     }
     let chunks = random_ticking_chunks(region);
@@ -997,8 +1023,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     "entity": crate::advancement_triggers::descriptor_of(region, uid, kind),
                 });
                 region
-                    .remote_pickups
-                    .push((uuid::Uuid::from_bytes(thrower), payload));
+                    .remote_advancements
+                    .push(crate::advancement_rewards::Remote::Pickup(
+                        uuid::Uuid::from_bytes(thrower),
+                        payload,
+                    ));
             }
             Effect::Advancement { player, ref event } => {
                 crate::advancement_triggers::record_block_event(region, player, event);
@@ -1192,6 +1221,29 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             Effect::EnderPearlTeleport { target, position } => {
                 crate::ender_pearl::teleport(region, target, position);
+            }
+            Effect::RidingEvents(ref events) => {
+                let mut pending = std::mem::take(&mut region.riding_global_effects);
+                crate::entity_tracking::send_mob_events(
+                    &mut crate::global_port::GlobalPort::Queued(&mut pending),
+                    region,
+                    std::slice::from_ref(events),
+                );
+                region.riding_global_effects = pending;
+            }
+            Effect::PassengerFall {
+                target,
+                distance,
+                multiplier,
+                kind,
+            } => {
+                crate::player_environment::cause_fall_damage(
+                    region,
+                    PlayerId(target),
+                    distance,
+                    multiplier,
+                    kind,
+                );
             }
             Effect::UpdateSleepingPlayerList => crate::sleep::update_sleeping_player_list(region),
             Effect::HurtPlayer {
@@ -1494,8 +1546,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     mc_bamboo_core::Vec3::new(x, y, z),
                 );
             }
-            Effect::CrafterCrafted { recipe, position } => {
+            Effect::CrafterCrafted {
+                ref recipe,
+                ref ingredients,
+                position,
+            } => {
                 // `CrafterBlock.dispenseFrom`：17x17x17 的盒子里每名玩家。
+                let trigger = "minecraft:crafter_recipe_crafted";
                 let ids: Vec<PlayerId> = region
                     .players
                     .iter()
@@ -1504,16 +1561,19 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         (p.x - position.x).abs() <= 8.5
                             && (p.y - position.y).abs() <= 8.5
                             && (p.z - position.z).abs() <= 8.5
+                            && crate::advancement_triggers::listens(player, trigger)
                     })
                     .map(|(id, _)| *id)
                     .collect();
-                for id in ids {
-                    crate::advancement_triggers::record(
-                        region,
-                        id,
-                        "minecraft:crafter_recipe_crafted",
-                        serde_json::json!({"recipes": recipe}),
-                    );
+                if !ids.is_empty() {
+                    let items: Vec<_> = ingredients
+                        .iter()
+                        .map(crate::advancement_triggers::item_stack_json)
+                        .collect();
+                    let event = serde_json::json!({"recipes": recipe, "ingredients": items});
+                    for id in ids {
+                        crate::advancement_triggers::fire(region, id, trigger, &event);
+                    }
                 }
             }
             Effect::ConstructBeacon { target, levels } => {
@@ -1625,7 +1685,23 @@ fn send_level_event(
 /// `playSeededSound` 的广播。范围是音效的固定范围，没有就是音量大于 1 时的 16 × 音量，否则 16。
 /// 内联的音效是 `createVariableRangeEvent`，没有固定范围。
 pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &Sound) {
-    send_sound_to(&region.players, &mut region.links, except, sound);
+    let range = sound_range(sound, None);
+    if range <= LEVEL_EVENT_RADIUS {
+        let nearby = region
+            .player_grid
+            .near(sound.x, sound.z, range)
+            .filter_map(|id| region.players.get(&id));
+        send_audible(nearby, &mut region.links, except, sound, None, range);
+    } else {
+        send_audible(
+            region.players.values(),
+            &mut region.links,
+            except,
+            sound,
+            None,
+            range,
+        );
+    }
 }
 
 /// [`send_sound`] 只用玩家表和连接的那一半。
@@ -1645,6 +1721,17 @@ pub(crate) fn send_ranged_sound(
     sound: &Sound,
     inline_range: Option<f32>,
 ) {
+    send_audible(
+        players.values(),
+        links,
+        except,
+        sound,
+        inline_range,
+        sound_range(sound, inline_range),
+    );
+}
+
+fn sound_range(sound: &Sound, inline_range: Option<f32>) -> f64 {
     let fixed_range = if sound.inline.is_some() {
         inline_range
     } else {
@@ -1652,18 +1739,25 @@ pub(crate) fn send_ranged_sound(
             .get(sound.sound as usize)
             .and_then(|event| event.fixed_range)
     };
-    let range = f64::from(fixed_range.unwrap_or(16.0 * sound.volume.max(1.0)));
-    let frames = encode_frames(&sound.at_range(inline_range));
-    for player in players.values() {
-        if Some(player.id) == except {
-            continue;
-        }
-        let Vec3 { x, y, z } = player.position();
-        let dx = sound.x - x;
-        let dy = sound.y - y;
-        let dz = sound.z - z;
-        if dx * dx + dy * dy + dz * dz < range * range {
-            links.send_frames(player.id, &frames);
+    f64::from(fixed_range.unwrap_or(16.0 * sound.volume.max(1.0)))
+}
+
+fn send_audible<'a>(
+    players: impl Iterator<Item = &'a Player>,
+    links: &mut crate::links::Links,
+    except: Option<PlayerId>,
+    sound: &Sound,
+    inline_range: Option<f32>,
+    range: f64,
+) {
+    let origin = Vec3::new(sound.x, sound.y, sound.z);
+    let mut frames = None;
+    for player in players {
+        if Some(player.id) != except && player.position().distance_to_sqr(origin) < range * range {
+            links.send_frames(
+                player.id,
+                frames.get_or_insert_with(|| encode_frames(&sound.at_range(inline_range))),
+            );
         }
     }
 }

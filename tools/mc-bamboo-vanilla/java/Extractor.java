@@ -273,6 +273,7 @@ public final class Extractor {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
 
+        JsonArray bootstrapTags = tags(RegistryLayer.createRegistryAccess());
         PackRepository repository = ServerPacksSource.createVanillaTrustedRepository();
         repository.reload();
         repository.setSelected(List.of("vanilla"));
@@ -286,6 +287,7 @@ public final class Extractor {
             root.add("knownPacks", knownPacks(resources));
             root.add("enabledFeatures", enabledFeatures());
             root.add("syncedRegistries", syncedRegistries(layers));
+            root.add("bootstrapTags", bootstrapTags);
             root.add("tags", tags(layers));
             root.add("blockStates", blockStates());
             root.add("poiTypes", poiTypes());
@@ -301,6 +303,7 @@ public final class Extractor {
             root.add("itemDamageEnchantments", itemDamageEnchantments(layers.compositeAccess()));
             root.add("damageEnchantments", damageEnchantments(layers.compositeAccess()));
             root.add("recipes", recipes(layers.compositeAccess()));
+            root.add("recipeSources", dataFiles(resources, "recipe"));
             root.add("heightmaps", heightmaps());
             root.add("slotRanges", slotRanges());
             root.add("soundTables", new SoundTables().build());

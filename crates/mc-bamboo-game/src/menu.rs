@@ -1572,17 +1572,15 @@ pub(crate) fn on_place_recipe(
         );
         return;
     }
-    let Some(entry) = mc_bamboo_recipes::RecipeDisplays::global().entry(display) else {
+    let source = region.global.data.recipe_source();
+    let Some(entry) = source.displays().entry(display) else {
         return;
     };
     let known = region
         .players
         .get(&id)
         .is_some_and(|player| player.recipe_book.known().contains(entry.recipe));
-    let Some(recipe) = mc_bamboo_recipes::RecipeManager::global()
-        .all()
-        .get(entry.recipe)
-    else {
+    let Some(recipe) = source.manager().all().get(entry.recipe) else {
         return;
     };
     if !known || mc_bamboo_recipes::placement(recipe).is_impossible_to_place() {

@@ -189,6 +189,14 @@ impl EntitySync {
         &self.seen_by
     }
 
+    /// 测试用：直接摆观察者，不走配对。
+    ///
+    /// Test only: set the observers directly, without pairing.
+    #[cfg(test)]
+    pub(crate) fn seen_by_mut(&mut self) -> &mut BTreeSet<PlayerId> {
+        &mut self.seen_by
+    }
+
     /// 玩家进入世界时调用，这时朝向是 0，人不在地上。
     ///
     /// 进服第 6 步把 `client` 里的皮肤外层和主手发给了玩家自己，所以这两项算已经发过。

@@ -143,6 +143,7 @@ pub(super) fn pick_up_items(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             ctx.emit(Command::DropAtLocation { pos, stack: old }, me);
         }
         on_equip_item(me, mob, ctx, slot, previous.get(slot), &taken);
+        mob.on_item_slot_set(me, ctx);
         if taken.is_empty() {
             continue;
         }
