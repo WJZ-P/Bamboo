@@ -45,7 +45,7 @@ use crate::{
     player_save::{
         game_mode_from_id, restore_experience_seed, restore_inventory, runtime_player_data,
     },
-    profiler::{ChunkPhase, Metric, Phase},
+    profiler::{ChunkPhase, Metric, Phase, SubPhase},
     region::{JoinSettings, Region},
     save_session::{SaveCommand, SaveSession},
     secure_chat::{self, ServiceProfileKeys},
@@ -5657,13 +5657,20 @@ fn run_island_players(
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
             _ => GlobalPort::Queued(&mut island.effects),
         };
+        island
+            .region
+            .profiler
+            .start_sub(SubPhase::EntityTrackingSync);
         entity_tracking::sync_with_port(&mut port, &mut island.region);
+        island.region.profiler.end_sub();
     }
     // 定位栏（官方 `ServerWaypointManager`）：位置、视图、属性这一刻都定了。
     //
     // The locator bar (official `ServerWaypointManager`): positions, views and
     // attributes are settled for this tick.
+    island.region.profiler.start_sub(SubPhase::Waypoints);
     crate::waypoints::tick(&mut island.region, &mut island.waypoints);
+    island.region.profiler.end_sub();
     let entity_threads = island.entity_threads;
     let region = &mut island.region;
     entity_sync::send_equipment_changes(region);

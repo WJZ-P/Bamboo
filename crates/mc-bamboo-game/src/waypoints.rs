@@ -1057,15 +1057,18 @@ pub(crate) fn modify(
         return false;
     }
     let level = world.dim;
-    let region = &mut **world;
-    for p in region.players.values_mut().filter(|p| p.dim == level) {
-        apply(
-            &mut p.waypoints.connections,
-            &mut region.links,
-            p.id,
-            uid,
-            Step::Untrack,
-        );
+    {
+        let region = &mut **world;
+        let mut out = Out::new(&mut region.links);
+        for p in region.players.values_mut().filter(|p| p.dim == level) {
+            apply(
+                &mut p.waypoints.connections,
+                &mut out,
+                p.id,
+                uid,
+                Step::Untrack,
+            );
+        }
     }
     let owner = world.region_of(target);
     let (beacon, color) = match target {
@@ -1149,11 +1152,12 @@ pub(crate) fn modify(
     }
     let region = &mut **world;
     if region.global.rules.bool(gamerules::LOCATOR_BAR) {
+        let mut out = Out::new(&mut region.links);
         for p in region.players.values_mut().filter(|p| p.dim == level) {
             let receiver = Receiver::of(p);
             evaluate(
                 &mut p.waypoints.connections,
-                &mut region.links,
+                &mut out,
                 &receiver,
                 uid,
                 Some(&beacon),
@@ -1163,9 +1167,152 @@ pub(crate) fn modify(
     true
 }
 
+/// 定位栏的发包出口。方块、区块两种连接的 TRACK / UPDATE 和 UNTRACK 只由发射方决定，
+/// 一刻里同一个发射方动了，许多接收方收到的是同一个包：第一次编码成完整的帧记下来，之后
+/// 原样照抄这些字节（投递规则和 [`Links::send`] 相同）。方位角的包每名接收方各不相同，
+/// 直接编码。只活一刻（或一条命令），不跨刻保留。
+///
+/// The locator bar's packet outlet. TRACK / UPDATE of block and chunk
+/// connections and UNTRACK depend only on the transmitter, so when one moves,
+/// many receivers get the same packet in the same tick: the first encoding is
+/// kept as a whole frame and later sends copy those bytes (with the delivery
+/// rules of [`Links::send`]). Azimuth packets differ per receiver and are
+/// encoded directly. Lives for one tick (or one command).
+pub(crate) struct Out<'a> {
+    links: &'a mut Links,
+    frames: Vec<u8>,
+    /// 按 UUID 升序。 / Sorted by UUID.
+    memo: Vec<Encoded>,
+    /// 攒着、还没交给链路的帧和它们的接收方。 / Gathered frames and their receiver.
+    pending: Vec<u8>,
+    pending_to: Option<PlayerId>,
+}
+
+/// 编码过的一个包：决定字节的全部内容，和它在 [`Out::frames`] 里的位置。
+///
+/// One encoded packet: everything its bytes depend on, and where it sits in
+/// [`Out::frames`].
+struct Encoded {
+    uuid: Uuid,
+    operation: WaypointOperation,
+    /// UNTRACK 是 `None`（缺省图标、空形状）。 / `None` for UNTRACK.
+    shape: Option<(Kind, Icon)>,
+    start: usize,
+    end: usize,
+}
+
+impl<'a> Out<'a> {
+    pub(crate) fn new(links: &'a mut Links) -> Self {
+        Self {
+            links,
+            frames: Vec::new(),
+            memo: Vec::new(),
+            pending: Vec::new(),
+            pending_to: None,
+        }
+    }
+
+    /// 把攒着的帧交给链路。 / Hand the gathered frames to the links.
+    fn flush(&mut self) {
+        if let Some(to) = self.pending_to.take()
+            && !self.pending.is_empty()
+        {
+            self.links.send_encoded(to, &self.pending);
+        }
+        self.pending.clear();
+    }
+
+    /// 接下来写给 `to`：换人时先交出前一名接收方的。 / Next frames go to `to`.
+    fn target(&mut self, to: PlayerId) {
+        if self.pending_to != Some(to) {
+            self.flush();
+            self.pending_to = Some(to);
+        }
+    }
+
+    /// 编码不出来的包照原路走（`Links::send` 踢掉这名玩家），在它之前攒着的先交出去。
+    ///
+    /// A packet that cannot be encoded takes the usual path (`Links::send`
+    /// kicks the player), after the frames gathered before it.
+    fn send_directly(&mut self, to: PlayerId, packet: &TrackedWaypoint<'_>) {
+        self.flush();
+        self.links.send(to, packet);
+    }
+
+    fn connection(&mut self, to: PlayerId, connection: &Connection, operation: WaypointOperation) {
+        if matches!(connection.kind, Kind::Azimuth(_)) {
+            self.target(to);
+            let packet = connection.packet(operation);
+            let start = self.pending.len();
+            if mc_bamboo_protocol::frame::append_frame(&mut self.pending, &packet).is_err() {
+                self.pending.truncate(start);
+                self.send_directly(to, &packet);
+            }
+            return;
+        }
+        let shape = (connection.kind, connection.icon.clone());
+        self.send(to, connection.uuid, operation, Some(shape), || {
+            connection.packet(operation)
+        });
+    }
+
+    fn untrack(&mut self, to: PlayerId, uuid: Uuid) {
+        self.send(to, uuid, WaypointOperation::Untrack, None, || {
+            TrackedWaypoint::untrack(uuid)
+        });
+    }
+
+    fn send<'p>(
+        &mut self,
+        to: PlayerId,
+        uuid: Uuid,
+        operation: WaypointOperation,
+        shape: Option<(Kind, Icon)>,
+        packet: impl FnOnce() -> TrackedWaypoint<'p>,
+    ) {
+        let at = self.memo.partition_point(|encoded| encoded.uuid < uuid);
+        let found = self.memo[at..]
+            .iter()
+            .take_while(|encoded| encoded.uuid == uuid)
+            .find(|encoded| encoded.operation == operation && encoded.shape == shape);
+        if let Some(encoded) = found {
+            let (start, end) = (encoded.start, encoded.end);
+            self.target(to);
+            self.pending.extend_from_slice(&self.frames[start..end]);
+            return;
+        }
+        let packet = packet();
+        let start = self.frames.len();
+        if mc_bamboo_protocol::frame::append_frame(&mut self.frames, &packet).is_err() {
+            self.frames.truncate(start);
+            self.send_directly(to, &packet);
+            return;
+        }
+        let end = self.frames.len();
+        self.memo.insert(
+            at,
+            Encoded {
+                uuid,
+                operation,
+                shape,
+                start,
+                end,
+            },
+        );
+        self.target(to);
+        self.pending.extend_from_slice(&self.frames[start..end]);
+    }
+}
+
+impl Drop for Out<'_> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 fn apply(
     connections: &mut BTreeMap<i32, Connection>,
-    links: &mut Links,
+    out: &mut Out<'_>,
     receiver: PlayerId,
     transmitter: i32,
     step: Step,
@@ -1173,16 +1320,16 @@ fn apply(
     match step {
         Step::Keep => {}
         Step::Track(connection) => {
-            links.send(receiver, &connection.packet(WaypointOperation::Track));
+            out.connection(receiver, &connection, WaypointOperation::Track);
             connections.insert(transmitter, connection);
         }
         Step::Update(connection) => {
-            links.send(receiver, &connection.packet(WaypointOperation::Update));
+            out.connection(receiver, &connection, WaypointOperation::Update);
             connections.insert(transmitter, connection);
         }
         Step::Untrack => {
             if let Some(connection) = connections.remove(&transmitter) {
-                links.send(receiver, &TrackedWaypoint::untrack(connection.uuid));
+                out.untrack(receiver, connection.uuid);
             }
         }
     }
@@ -1190,7 +1337,7 @@ fn apply(
 
 fn evaluate(
     connections: &mut BTreeMap<i32, Connection>,
-    links: &mut Links,
+    out: &mut Out<'_>,
     receiver: &Receiver,
     transmitter: i32,
     source: Option<&Beacon>,
@@ -1198,13 +1345,26 @@ fn evaluate(
     if transmitter == receiver.id.0 {
         return;
     }
-    let decided = step(connections.get(&transmitter), source, receiver);
-    apply(connections, links, receiver.id, transmitter, decided);
+    // 连着的那条就地更新，不再为 UPDATE 查第二遍。
+    // An existing connection is updated in place, without a second lookup.
+    if let Some(existing) = connections.get_mut(&transmitter) {
+        match step(Some(existing), source, receiver) {
+            Step::Keep => {}
+            Step::Update(connection) => {
+                out.connection(receiver.id, &connection, WaypointOperation::Update);
+                *existing = connection;
+            }
+            decided => apply(connections, out, receiver.id, transmitter, decided),
+        }
+        return;
+    }
+    let decided = step(None, source, receiver);
+    apply(connections, out, receiver.id, transmitter, decided);
 }
 
 fn reconnect(
     connections: &mut BTreeMap<i32, Connection>,
-    links: &mut Links,
+    out: &mut Out<'_>,
     receiver: &Receiver,
     id: i32,
     beacon: Option<&Beacon>,
@@ -1214,13 +1374,13 @@ fn reconnect(
             Step::Track(connection) => Step::Track(connection),
             _ => Step::Untrack,
         };
-        apply(connections, links, receiver.id, id, decided);
+        apply(connections, out, receiver.id, id, decided);
     }
 }
 
 fn evaluate_entry(
     connections: &mut BTreeMap<i32, Connection>,
-    links: &mut Links,
+    out: &mut Out<'_>,
     receiver: &Receiver,
     entry: &Entry,
     board: &WaypointBoard,
@@ -1241,27 +1401,15 @@ fn evaluate_entry(
                 .any(|(_, row)| row.matches_live_icon(beacon))
         {
             let decided = connection_step(Some(connection), Some(beacon), receiver, false);
-            apply(connections, links, receiver.id, entry.id, decided);
+            apply(connections, out, receiver.id, entry.id, decided);
             return;
         }
     }
     if refresh_receiver || entry.refreshed > seen {
-        reconnect(
-            connections,
-            links,
-            receiver,
-            entry.id,
-            entry.beacon.as_ref(),
-        );
+        reconnect(connections, out, receiver, entry.id, entry.beacon.as_ref());
         return;
     }
-    evaluate(
-        connections,
-        links,
-        receiver,
-        entry.id,
-        entry.beacon.as_ref(),
-    );
+    evaluate(connections, out, receiver, entry.id, entry.beacon.as_ref());
 }
 
 /// 岛每刻在玩家段跑一次：算本岛玩家的发射方状态、把变化记进 `reports`（交回时主控并进板），
@@ -1388,6 +1536,7 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
     };
     // 第二遍：每名接收方。
     // Second pass: every receiver.
+    let mut out = Out::new(links);
     for player in players.values_mut() {
         let receiver = Receiver::with_range(
             player,
@@ -1399,7 +1548,8 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
             // 官方 `breakAllConnections`：规则关掉的那一刻全部断开。
             // Vanilla `breakAllConnections`: everything disconnects when the rule goes off.
             if state.enabled {
-                state.disconnect_all(links, receiver.id);
+                out.flush();
+                state.disconnect_all(out.links, receiver.id);
                 state.enabled = false;
             }
             state.seen = board.stamp;
@@ -1407,7 +1557,8 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
         }
         let key = receiver.key();
         if std::mem::take(&mut state.respawned) {
-            state.disconnect_all(links, receiver.id);
+            out.flush();
+            state.disconnect_all(out.links, receiver.id);
             state.last = None;
         }
         // 规则刚打开（官方对每名玩家 `updatePlayer`）、刚重生（`addPlayer`）或者自己动了：
@@ -1421,7 +1572,7 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
         if full {
             full_pass(
                 &mut state.connections,
-                links,
+                &mut out,
                 &receiver,
                 board,
                 state.seen,
@@ -1432,7 +1583,7 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
                 if entry.version > state.seen {
                     evaluate_entry(
                         &mut state.connections,
-                        links,
+                        &mut out,
                         &receiver,
                         entry,
                         board,
@@ -1454,7 +1605,7 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
 /// disconnected too.
 fn full_pass(
     connections: &mut BTreeMap<i32, Connection>,
-    links: &mut Links,
+    out: &mut Out<'_>,
     receiver: &Receiver,
     board: &WaypointBoard,
     seen: u64,
@@ -1463,7 +1614,7 @@ fn full_pass(
     for entry in &board.entries {
         evaluate_entry(
             connections,
-            links,
+            out,
             receiver,
             entry,
             board,
@@ -1482,21 +1633,29 @@ fn full_pass(
                 beacon.dim = dim;
                 beacon.transmitting = true;
                 if refresh_receiver {
-                    reconnect(connections, links, receiver, id, Some(&beacon));
+                    reconnect(connections, out, receiver, id, Some(&beacon));
                     continue;
                 }
                 let decided = connection_step(connections.get(&id), Some(&beacon), receiver, false);
-                apply(connections, links, receiver.id, id, decided);
+                apply(connections, out, receiver.id, id, decided);
             }
         }
     }
-    let stale: Vec<i32> = connections
-        .keys()
-        .copied()
-        .filter(|id| board.find(*id).is_err() && board.foreign(receiver.dim, *id).is_none())
-        .collect();
+    // 连着、板上却没有的发射方：连接和板上的条目都按编号升序，并排走一遍，不逐个二分查找；
+    // 一个都没有时不分配。
+    // Connected transmitters no longer on the board: connections and entries
+    // are both sorted by id, so walk them side by side instead of a binary
+    // search each; nothing is allocated when there are none.
+    let mut stale = Vec::new();
+    let mut entries = board.entries.iter().map(|entry| entry.id).peekable();
+    for &id in connections.keys() {
+        while entries.next_if(|&entry| entry < id).is_some() {}
+        if entries.peek() != Some(&id) && board.foreign(receiver.dim, id).is_none() {
+            stale.push(id);
+        }
+    }
     for id in stale {
-        evaluate(connections, links, receiver, id, None);
+        evaluate(connections, out, receiver, id, None);
     }
 }
 
@@ -1539,6 +1698,177 @@ mod tests {
             Step::Track(connection) | Step::Update(connection) => connection,
             other => panic!("expected a connection, got {other:?}"),
         }
+    }
+
+    /// 记下每批字节的假连接。 / A fake connection recording every byte.
+    #[derive(Clone, Default)]
+    struct Recording(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl crate::inbound::PlayerSink for Recording {
+        fn send(&mut self, frames: crate::outgoing::Outgoing) -> bool {
+            self.0.lock().unwrap().extend(frames.to_raw_bytes());
+            true
+        }
+
+        fn close(&mut self) {}
+    }
+
+    /// [`Out`] 先编码再照抄，和每次直接 `Links::send` 逐字节相同：同一发射方的不同操作、
+    /// 不同形状、不同图标不会串用；方位角和 UNTRACK 也一样。
+    ///
+    /// [`Out`] encoding once and copying matches a direct `Links::send` every
+    /// time, byte for byte: different operations, shapes and icons of one
+    /// transmitter never share bytes; azimuths and UNTRACK too.
+    #[test]
+    fn memoized_frames_match_direct_encoding() {
+        let receivers: Vec<PlayerId> = (1..=4).map(PlayerId).collect();
+        let red = Icon {
+            style: Some(Arc::from("minecraft:bowtie")),
+            color: Some(0xff_0000),
+        };
+        let connection = |uuid: u128, icon: &Icon, kind: Kind| Connection {
+            uuid: Uuid::from_u128(uuid),
+            icon: icon.clone(),
+            kind,
+        };
+        let block = Kind::Block(BlockPos::new(3, 64, -9));
+        let other_block = Kind::Block(BlockPos::new(3, 65, -9));
+        let chunk = Kind::Chunk(ChunkPos::new(-2, 5));
+        let sends: Vec<(Option<Connection>, WaypointOperation, u128)> = vec![
+            (
+                Some(connection(7, &Icon::default(), block)),
+                WaypointOperation::Update,
+                7,
+            ),
+            (
+                Some(connection(7, &Icon::default(), block)),
+                WaypointOperation::Track,
+                7,
+            ),
+            (
+                Some(connection(7, &red, block)),
+                WaypointOperation::Update,
+                7,
+            ),
+            (
+                Some(connection(7, &Icon::default(), other_block)),
+                WaypointOperation::Update,
+                7,
+            ),
+            (
+                Some(connection(7, &Icon::default(), chunk)),
+                WaypointOperation::Update,
+                7,
+            ),
+            (
+                Some(connection(9, &Icon::default(), block)),
+                WaypointOperation::Update,
+                9,
+            ),
+            (
+                Some(connection(9, &red, Kind::Azimuth(1.25))),
+                WaypointOperation::Track,
+                9,
+            ),
+            (
+                Some(connection(9, &red, Kind::Azimuth(-0.5))),
+                WaypointOperation::Update,
+                9,
+            ),
+            (None, WaypointOperation::Untrack, 7),
+            (None, WaypointOperation::Untrack, 9),
+            (
+                Some(connection(1, &red, chunk)),
+                WaypointOperation::Track,
+                1,
+            ),
+        ];
+        let record = |memoized: bool| {
+            let mut links = Links::default();
+            let sinks: Vec<Recording> = receivers.iter().map(|_| Recording::default()).collect();
+            for (&id, sink) in receivers.iter().zip(&sinks) {
+                links.add(id, Box::new(sink.clone()));
+            }
+            {
+                let mut out = Out::new(&mut links);
+                for &to in &receivers {
+                    for (connection, operation, uuid) in &sends {
+                        match (connection, memoized) {
+                            (Some(connection), true) => out.connection(to, connection, *operation),
+                            (Some(connection), false) => {
+                                out.links.send(to, &connection.packet(*operation));
+                            }
+                            (None, true) => out.untrack(to, Uuid::from_u128(*uuid)),
+                            (None, false) => out
+                                .links
+                                .send(to, &TrackedWaypoint::untrack(Uuid::from_u128(*uuid))),
+                        }
+                    }
+                }
+                if memoized {
+                    // 九个不同的非方位角包，每个只编码一次。
+                    // Nine distinct non-azimuth packets, each encoded once.
+                    assert_eq!(out.memo.len(), 9);
+                }
+            }
+            links.flush();
+            sinks
+                .iter()
+                .map(|sink| sink.0.lock().unwrap().clone())
+                .collect::<Vec<_>>()
+        };
+        let direct = record(false);
+        assert!(direct.iter().all(|bytes| !bytes.is_empty()));
+        assert_eq!(record(true), direct);
+    }
+
+    /// 全量重算时，连着、板上却已经没有的发射方（墓碑已经清掉）按编号顺序各发一个 UNTRACK
+    /// 断开；板上还有的照常评估。
+    ///
+    /// A full pass drops, in id order with one UNTRACK each, connected
+    /// transmitters no longer on the board; those still on it are evaluated
+    /// as usual.
+    #[test]
+    fn a_full_pass_drops_connections_missing_from_the_board_in_order() {
+        let receiver = receiver_at(0.5, 0.5, 8);
+        let beacon_of = |id: i32| Beacon {
+            uuid: Uuid::from_u128(id as u128),
+            ..beacon(f64::from(id) + 0.5, 64.0, 0.5)
+        };
+        let mut board = WaypointBoard::default();
+        board.apply(
+            [4, 8]
+                .into_iter()
+                .map(|id| Report {
+                    id,
+                    beacon: Some(beacon_of(id)),
+                    loud: true,
+                    registration: None,
+                    label: None,
+                })
+                .collect(),
+            0,
+        );
+        let mut connections = BTreeMap::new();
+        for id in [3, 4, 6, 8, 9] {
+            connections.insert(id, connected(step(None, Some(&beacon_of(id)), &receiver)));
+        }
+        let sink = Recording::default();
+        let mut links = Links::default();
+        links.add(RECEIVER, Box::new(sink.clone()));
+        {
+            let mut out = Out::new(&mut links);
+            full_pass(&mut connections, &mut out, &receiver, &board, 0, false);
+        }
+        links.flush();
+        assert_eq!(connections.keys().copied().collect::<Vec<_>>(), [4, 8]);
+        let expected: Vec<u8> = [3, 6, 9]
+            .into_iter()
+            .flat_map(|id| {
+                crate::links::encode_frames(&TrackedWaypoint::untrack(Uuid::from_u128(id)))
+            })
+            .collect();
+        assert_eq!(*sink.0.lock().unwrap(), expected);
     }
 
     #[test]
@@ -1862,5 +2192,114 @@ mod tests {
             ])),
             Icon::default()
         );
+    }
+
+    /// 只数字节的假连接。 / A fake connection that only counts bytes.
+    struct Counting(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+    impl crate::inbound::PlayerSink for Counting {
+        fn send(&mut self, frames: crate::outgoing::Outgoing) -> bool {
+            self.0.fetch_add(
+                frames.to_raw_bytes().len() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            true
+        }
+
+        fn close(&mut self) {}
+    }
+
+    /// 定位栏的计时：`BENCH_PLAYERS` 名玩家（缺省 80）在 (8.5, 8.5) 半径 8 格里游走（和压测
+    /// wander 一样每刻 0.215 格、方向慢慢偏），每刻照正式顺序跑一次 `tick`，报告并进板、换上
+    /// 新的快照。`BENCH_ROUNDS` 轮（缺省 3）× `BENCH_TICKS` 刻（缺省 400），打印每刻 `tick` 的
+    /// 平均耗时和发出的字节（改前改后应当相同）。
+    ///
+    /// Locator bar timing: players wander like the load test's wander pattern;
+    /// each tick runs `tick` in the real order, folds the reports into the board
+    /// and swaps in the new snapshot. Prints the mean `tick` time and the bytes
+    /// sent (equal before and after a change).
+    #[test]
+    #[ignore = "基准，用 release 手动跑"]
+    fn waypoint_bench_wander() {
+        let number = |name: &str, default: usize| {
+            std::env::var(name)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .unwrap_or(default)
+        };
+        let players = number("BENCH_PLAYERS", 80);
+        let rounds = number("BENCH_ROUNDS", 3);
+        let ticks = number("BENCH_TICKS", 400);
+        let mut region = Region::new(8, 100, false);
+        let bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut angles = Vec::new();
+        for index in 0..players {
+            let id = PlayerId(index as i32 + 1);
+            region
+                .links
+                .add(id, Box::new(Counting(std::sync::Arc::clone(&bytes))));
+            let mut player = Player::new(
+                id,
+                Uuid::from_u128(index as u128 + 1),
+                format!("P{index}"),
+                GameMode::Creative,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                Vec3::new(8.5, -60.0, 8.5),
+            );
+            player.entity_ticks = 2;
+            region.insert_player(player);
+            angles.push(std::f64::consts::TAU * index as f64 / players as f64);
+        }
+        let mut board = WaypointBoard::default();
+        let mut seed = 99_u64;
+        let mut unit = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as f64 / (1_u64 << 31) as f64
+        };
+        let mut now = 0_u64;
+        for round in 0..=rounds {
+            let mut nanos = 0_u128;
+            let before = bytes.load(std::sync::atomic::Ordering::Relaxed);
+            for _ in 0..ticks {
+                now += 1;
+                let ids: Vec<PlayerId> = region.players.keys().copied().collect();
+                for (index, id) in ids.into_iter().enumerate() {
+                    let mut player = region.players.remove(&id).expect("玩家在场");
+                    let at = player.position();
+                    angles[index] += (unit() - 0.5) * 0.5;
+                    let (dx, dz) = (at.x - 8.5, at.z - 8.5);
+                    if (dx * dx + dz * dz).sqrt() > 8.0 {
+                        angles[index] = (-dz).atan2(-dx) + (unit() - 0.5) * 0.5;
+                    }
+                    let step = 4.3 / 20.0;
+                    let to = Vec3::new(
+                        at.x + angles[index].cos() * step,
+                        at.y,
+                        at.z + angles[index].sin() * step,
+                    );
+                    player.set_position(&mut region.player_grid, to);
+                    region.players.insert(id, player);
+                }
+                crate::chunk_tracking::update_views(&mut region);
+                region.global.waypoints = Arc::new(board.clone());
+                let mut reports = Vec::new();
+                let start = std::time::Instant::now();
+                tick(&mut region, &mut reports);
+                nanos += start.elapsed().as_nanos();
+                board.apply(reports, now);
+                region.links.flush();
+            }
+            // 第 0 轮是预热（连接都在这一轮建好）。 / Round 0 warms up.
+            if round > 0 {
+                let sent = bytes.load(std::sync::atomic::Ordering::Relaxed) - before;
+                println!(
+                    "WAYPOINT-BENCH round={round} players={players} ticks={ticks} tick={:.3}us bytes_per_tick={:.1}",
+                    nanos as f64 / ticks as f64 / 1000.0,
+                    sent as f64 / ticks as f64,
+                );
+            }
+        }
     }
 }

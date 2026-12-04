@@ -388,6 +388,10 @@ pub(crate) struct Region {
     ///
     /// Pairing between those entities and players.
     pub(crate) entity_tracking: EntityTracking,
+    /// 玩家之间配对的增量状态。
+    ///
+    /// The incremental state of player-to-player pairing.
+    pub(crate) player_pairing: crate::entity_sync::PlayerPairing,
     /// 凋灵的实体 Boss 血条（`ServerBossEvent`）：每根栏记住收到过 add 包的玩家、
     /// 上次的进度和栏的 UUID。
     ///
@@ -565,6 +569,10 @@ impl Region {
         if let Some(view) = player.chunks.view() {
             self.chunk_observers.add_view(player.id, view);
         }
+        // 刚进这个岛：他的配对下一刻整个重判（同一刻里先走又回来时，配对记录看不出来）。
+        // Just entered: judge all of this player's pairs next tick (leaving and
+        // coming back within one tick is invisible to the pairing records).
+        player.sync.invalidate_pairing();
         self.players.insert(player.id, player);
     }
 
@@ -694,6 +702,7 @@ impl Region {
             entities: Entities::default(),
             mob_waypoints: BTreeMap::new(),
             entity_tracking: EntityTracking::default(),
+            player_pairing: Default::default(),
             wither_boss_bars: Default::default(),
             dragon_fight: None,
             redstone: RedstoneMemory::default(),
