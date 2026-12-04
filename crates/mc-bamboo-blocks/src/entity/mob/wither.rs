@@ -486,7 +486,7 @@ fn perform_ranged_attack(
             direction: Vec3::new(tx - hx, ty - hy, tz - hz),
             dangerous,
             owner: Some(me.id),
-            owner_uuid: Some(mob.uuid),
+            owner_uuid: Some(me.uuid),
             owner_y_rot: me.y_rot,
             owner_x_rot: mob.x_rot,
         })),

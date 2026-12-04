@@ -59,7 +59,6 @@ pub const DANGEROUS_RESISTANCE_CAP: f32 = 0.8;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WitherSkull {
     pub acceleration_power: f64,
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     /// `DATA_DANGEROUS`：蓝色危险头。
@@ -85,7 +84,6 @@ impl WitherSkull {
 
     pub(crate) fn public(&self) -> WitherSkullPublic {
         WitherSkullPublic {
-            uuid: self.uuid,
             owner: self.owner,
             dangerous: self.dangerous,
             pitch: self.pitch,
@@ -100,7 +98,6 @@ impl WitherSkull {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WitherSkullPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub dangerous: bool,
     pub pitch: f32,

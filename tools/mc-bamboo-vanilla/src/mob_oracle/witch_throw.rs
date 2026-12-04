@@ -121,8 +121,8 @@ impl WitchThrowCase {
         ));
         witch.random = JavaRandom::new(self.seed);
         witch.y_rot = 0.0;
+        witch.set_uuid(1_u128.to_be_bytes());
         let mob = witch.kind.mob_mut().unwrap();
-        mob.uuid = 1_u128.to_be_bytes();
         mob.y_head_rot = 0.0;
         mob.y_body_rot = 0.0;
         world.add_prepared_entity(witch);
@@ -134,8 +134,8 @@ impl WitchThrowCase {
             ));
             cow.random = JavaRandom::new(77);
             cow.y_rot = 0.0;
+            cow.set_uuid(2_u128.to_be_bytes());
             let mob = cow.kind.mob_mut().unwrap();
-            mob.uuid = 2_u128.to_be_bytes();
             mob.y_head_rot = 0.0;
             mob.y_body_rot = 0.0;
             mob.no_ai = true;
@@ -147,8 +147,8 @@ impl WitchThrowCase {
             ));
             zombie.random = JavaRandom::new(88);
             zombie.y_rot = 0.0;
+            zombie.set_uuid(3_u128.to_be_bytes());
             let mob = zombie.kind.mob_mut().unwrap();
-            mob.uuid = 3_u128.to_be_bytes();
             mob.y_head_rot = 0.0;
             mob.y_body_rot = 0.0;
             mob.health = 10.0;

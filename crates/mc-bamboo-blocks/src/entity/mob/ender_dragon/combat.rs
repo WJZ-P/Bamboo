@@ -77,7 +77,7 @@ fn living_in(me: &Entity, ctx: &dyn EntityCtx, area: Aabb) -> Vec<Victim> {
             is_player: false,
             uid: other.uid,
             position: other.position,
-            team: view.entity_team(&public.uuid),
+            team: view.entity_team(&other.uuid),
             recently_hurt: public.last_hurt_by_mob_timestamp >= public.tick_count - 2,
         });
     });
@@ -113,16 +113,16 @@ fn mob_attack(me: &Entity, mob: &Mob) -> DamageSource {
     let mut source = DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(me.uuid);
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
     source
 }
 
 /// `doTeamsAllowDamage(target)`：龙没有队伍，或者两队不是同盟，或者同盟但允许友伤。
-fn teams_allow(ctx: &dyn EntityCtx, mob: &Mob, target_team: Option<u32>) -> bool {
+fn teams_allow(ctx: &dyn EntityCtx, me: &Entity, target_team: Option<u32>) -> bool {
     let view = ctx.blocks();
-    view.teams_allow_damage(view.entity_team(&mob.uuid), target_team)
+    view.teams_allow_damage(view.entity_team(&me.uuid), target_team)
 }
 
 /// 打一个活物：玩家走 `hurt_player`，生物发 [`Command::HurtMob`]。
@@ -166,7 +166,7 @@ pub(super) fn wing_knockback(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entit
         let area = mob.dragon.part_box(part).inflated(1.0);
         let victims = living_in(me, ctx, area);
         for victim in &victims {
-            if teams_allow(ctx, mob, victim.team) {
+            if teams_allow(ctx, me, victim.team) {
                 strike(me, mob, ctx, victim, 10.0);
             }
         }
@@ -195,7 +195,7 @@ fn knock_back(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, victims: &[Vi
         );
         if !phases::is_sitting(mob.dragon.phase)
             && !victim.recently_hurt
-            && teams_allow(ctx, mob, victim.team)
+            && teams_allow(ctx, me, victim.team)
         {
             strike(me, mob, ctx, victim, 5.0);
         }

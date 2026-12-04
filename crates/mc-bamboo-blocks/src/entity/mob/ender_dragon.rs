@@ -294,7 +294,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             me,
         );
     }
-    bind_fight(mob, ctx);
+    bind_fight(me.uuid, mob, ctx);
     mob.dragon.o_flap_time = mob.dragon.flap_time;
     if mob.is_dead_or_dying() {
         // 爆炸粒子的偏移：服务端不发粒子，但三次 `nextFloat` 照取。
@@ -481,10 +481,10 @@ fn horizontal_distance(v: Vec3) -> f64 {
 }
 
 /// `aiStep` 开头的绑定：还没绑、龙战的 `dragonUUID` 是自己时绑上；以后每刻刷新计数。
-fn bind_fight(mob: &mut Mob, ctx: &dyn EntityCtx) {
+fn bind_fight(uuid: [u8; 16], mob: &mut Mob, ctx: &dyn EntityCtx) {
     let view = ctx.blocks().dragon_fight();
     match (&mut mob.dragon.fight, view) {
-        (None, Some(view)) if view.dragon_uuid == Some(mob.uuid) => {
+        (None, Some(view)) if view.dragon_uuid == Some(uuid) => {
             mob.dragon.fight = Some(FightLink {
                 alive_crystals: view.alive_crystals,
                 previously_killed: view.previously_killed,
@@ -502,7 +502,7 @@ fn bind_fight(mob: &mut Mob, ctx: &dyn EntityCtx) {
 fn update_fight(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) {
     ctx.emit(
         Command::DragonFightUpdate {
-            uuid: mob.uuid,
+            uuid: me.uuid,
             progress: mob.health / max_health(mob),
             name: mob.custom_name.clone(),
             killed: false,
@@ -567,7 +567,7 @@ pub(super) fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
         if bound {
             ctx.emit(
                 Command::DragonFightUpdate {
-                    uuid: mob.uuid,
+                    uuid: me.uuid,
                     progress: mob.health / max_health(mob),
                     name: mob.custom_name.clone(),
                     killed: true,
@@ -690,7 +690,7 @@ pub fn spawn_for_fight(
         phases::set_phase_quiet(&mut mob.dragon, HOLDING_PATTERN);
         mob.y_head_rot = me.y_rot;
         mob.y_body_rot = me.y_rot;
-        mob.uuid
+        me.uuid
     })?;
     world.add_prepared_entity(entity);
     Some(uuid)
@@ -716,7 +716,7 @@ pub fn kill(world: &mut World<'_>, uid: EntityUid) {
     let EntityKind::Mob(mob) = &entity.kind else {
         return;
     };
-    let (uuid, position, name) = (mob.uuid, entity.position, mob.custom_name.clone());
+    let (uuid, position, name) = (entity.uuid, entity.position, mob.custom_name.clone());
     // `getHealth() / getMaxHealth()`。
     let progress = mob.health / max_health(mob);
     world.remove_entity(uid);

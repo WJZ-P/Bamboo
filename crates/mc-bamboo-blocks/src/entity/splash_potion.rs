@@ -78,7 +78,6 @@ impl PotionVariant {
 /// The thrown potion fields; like `ThrownEgg` plus the potion item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SplashPotion {
-    pub uuid: [u8; 16],
     /// 喷溅还是滞留。
     ///
     /// Splash or lingering.
@@ -100,7 +99,6 @@ impl SplashPotion {
     /// `ThrowableItemProjectile.setItem(stack)`; the variant follows the bottle.
     pub fn new(stack: &ItemStack) -> Self {
         Self {
-            uuid: [0; 16],
             variant: PotionVariant::of_item(stack.item),
             owner: None,
             owner_uuid: None,
@@ -116,7 +114,6 @@ impl SplashPotion {
 
     pub(crate) fn public(&self, remaining_fire_ticks: i32) -> SplashPotionPublic {
         SplashPotionPublic {
-            uuid: self.uuid,
             variant: self.variant,
             owner: self.owner,
             x_rot: self.x_rot,
@@ -134,7 +131,6 @@ impl SplashPotion {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SplashPotionPublic {
-    pub uuid: [u8; 16],
     pub variant: PotionVariant,
     pub owner: Option<EntityUid>,
     pub x_rot: f32,

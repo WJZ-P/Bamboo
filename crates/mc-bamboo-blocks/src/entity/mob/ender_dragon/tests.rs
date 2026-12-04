@@ -193,7 +193,7 @@ fn kill_removes_and_reports_to_the_fight() {
     let mut ticks = BlockTicks::default();
     let mut world = World::new(&mut level, &mut ticks);
     let uid = world.spawn_entity(dragon_at(Vec3::new(0.5, 90.0, 0.5)));
-    let uuid = mob_of(&world.entity(uid).expect("龙")).uuid;
+    let uuid = world.entity(uid).expect("龙").uuid;
     kill(&mut world, uid);
     assert!(world.entity(uid).is_none(), "移除了");
     let reports: Vec<Effect> = world
@@ -235,7 +235,7 @@ fn the_fight_spawns_a_holding_dragon() {
         .entities_table()
         .iter_public()
         .find_map(|public| match &public.kind {
-            crate::entity::KindPublic::Mob(mob) if mob.uuid == uuid => Some(public.clone()),
+            crate::entity::KindPublic::Mob(_) if public.uuid == uuid => Some(public.clone()),
             _ => None,
         })
         .expect("龙在表里");
@@ -303,7 +303,7 @@ fn a_respawned_dragon_drops_five_hundred_experience() {
             .find(|&id| {
                 world
                     .entity(id)
-                    .is_some_and(|entity| entity.kind.mob().is_some_and(|mob| mob.uuid == uuid))
+                    .is_some_and(|entity| entity.kind.mob().is_some() && entity.uuid == uuid)
             })
             .expect("龙在表里");
         world.with_entity_mut(uid, &mut |entity| {

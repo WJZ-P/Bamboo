@@ -920,10 +920,8 @@ fn uuid_of(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<[u8; 16]> {
     if let Some(player) = goals::player_by_uid(ctx.blocks(), uid) {
         return player.uuid;
     }
-    match ctx.other(uid)?.kind {
-        KindPublic::Mob(public) => Some(public.uuid),
-        _ => None,
-    }
+    let other = ctx.other(uid)?;
+    matches!(other.kind, KindPublic::Mob(_)).then_some(other.uuid)
 }
 
 /// `persistentAngerTarget.matches(entity)`。
@@ -954,7 +952,7 @@ fn update_persistent_anger(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) 
         stop_being_angry(me, mob);
         return;
     }
-    let target = goals::combat_target(mob, ctx);
+    let target = goals::combat_target(me, mob, ctx);
     if let Some(target) = target {
         let new_target = !anger_matches(mob, ctx, target.uid);
         if new_target {

@@ -920,7 +920,7 @@ fn eat_entity(cx: &mut Cx) {
     let mut source = DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
     source.attacker = Some(cx.me.id);
     source.direct = Some(cx.me.id);
-    source.attacker_uuid = Some(cx.mob.uuid);
+    source.attacker_uuid = Some(cx.me.uuid);
     source.position = Some(cx.me.position);
     source.attacker_type = Some(MobType::Frog.entity_type());
     source.attacker_frog_variant = Some(cx.mob.frog.variant);

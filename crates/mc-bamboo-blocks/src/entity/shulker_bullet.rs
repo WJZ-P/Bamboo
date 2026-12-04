@@ -55,7 +55,6 @@ pub const LEVITATION_TICKS: i32 = 200;
 /// The bullet's own state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShulkerBullet {
-    pub uuid: [u8; 16],
     /// 主人（射它的潜影贝）的实体 ID；读盘后为空，按 `owner_uuid` 再找。
     ///
     /// The owner's entity id; empty after loading until found by `owner_uuid`.
@@ -97,7 +96,6 @@ pub struct ShulkerBullet {
 impl ShulkerBullet {
     pub(crate) const fn public(&self) -> ShulkerBulletPublic {
         ShulkerBulletPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             needs_sync: self.needs_sync,
@@ -110,7 +108,6 @@ impl ShulkerBullet {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShulkerBulletPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub needs_sync: bool,
@@ -695,7 +692,7 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             && let KindPublic::Mob(owner_mob) = &owner.kind
         {
             source.attacker = Some(owner.uid);
-            source.attacker_uuid = Some(owner_mob.uuid);
+            source.attacker_uuid = Some(owner.uuid);
             source.attacker_type = Some(owner_mob.mob_type.entity_type());
         }
         if let Some(shooter) = bullet.owner.and_then(|uid| world.level().player_view(uid)) {

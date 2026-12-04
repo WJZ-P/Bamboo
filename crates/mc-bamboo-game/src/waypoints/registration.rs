@@ -19,7 +19,7 @@ impl Name {
         match target {
             Entity::Player(id) => Some(Self::Player(region.players.get(&id)?.name.clone())),
             Entity::World(uid) => {
-                let mob = mob_state(&region.entities, uid)?;
+                let (_, mob) = mob_state(&region.entities, uid)?;
                 Some(Self::Mob(mob.mob_type, mob.custom_name.clone()))
             }
         }
@@ -44,10 +44,11 @@ impl Name {
     }
 }
 
-fn mob_state(entities: &EntityStore, id: i32) -> Option<&Mob> {
+/// 生物的持久 UUID 和私有状态。 / A mob's persistent UUID and private state.
+fn mob_state(entities: &EntityStore, id: i32) -> Option<([u8; 16], &Mob)> {
     let row = entities.row_at(entities.row_of(id)?)?;
     match &row.state.kind {
-        KindState::Mob(mob) => Some(mob),
+        KindState::Mob(mob) => Some((row.public.uuid, mob)),
         _ => None,
     }
 }
@@ -167,8 +168,8 @@ impl WaypointBoard {
 
     pub(super) fn changed_mob_label(&self, entities: &EntityStore, id: i32) -> Option<Box<Label>> {
         let rows = self.foreign.as_deref()?;
-        let mob = mob_state(entities, id)?;
-        let uuid = Uuid::from_bytes(mob.uuid);
+        let (uuid, mob) = mob_state(entities, id)?;
+        let uuid = Uuid::from_bytes(uuid);
         let row = rows
             .range((id, DimId::Overworld)..=(id, DimId::End))
             .map(|(_, r)| r)
@@ -256,7 +257,7 @@ pub(crate) fn transmitters(
             list.push(Listing {
                 id,
                 position: row.position,
-                color: mob_state(&world.entities, id).and_then(|m| mob_icon(m).color),
+                color: mob_state(&world.entities, id).and_then(|(_, m)| mob_icon(m).color),
                 name: name.render(scoreboard, registered.beacon.uuid),
             });
         }
@@ -287,9 +288,9 @@ pub(crate) fn transmitters(
                     }
                     Name::Mob(..) => {
                         let owner = world.region_of(Entity::World(id));
-                        let mob = mob_state(&owner.entities, id)?;
+                        let (uuid, mob) = mob_state(&owner.entities, id)?;
                         let public = owner.entities.public_at(id)?;
-                        (mob.uuid == *beacon.uuid.as_bytes() && !public.removed).then(|| {
+                        (uuid == *beacon.uuid.as_bytes() && !public.removed).then(|| {
                             (
                                 Name::Mob(mob.mob_type, mob.custom_name.clone()),
                                 public.position,

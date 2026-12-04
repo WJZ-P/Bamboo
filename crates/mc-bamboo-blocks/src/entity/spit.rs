@@ -36,7 +36,6 @@ const AIR_DRAG: f32 = 0.99;
 /// The spit's own fields.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LlamaSpit {
-    pub uuid: [u8; 16],
     /// 主人（吐口水的羊驼）的实体 ID；读盘后为空，按 `owner_uuid` 再找。
     ///
     /// The owner's entity id; empty after loading until found by `owner_uuid`.
@@ -54,12 +53,11 @@ pub struct LlamaSpit {
     pub(crate) needs_sync: bool,
 }
 
-/// 口水给别人读的部分：同步要的 UUID、主人、俯仰角和 `needsSync`。
+/// 口水给别人读的部分：同步要的主人、俯仰角和 `needsSync`。
 ///
-/// The public half: UUID, owner, pitch and `needsSync` for the sync layer.
+/// The public half: owner, pitch and `needsSync` for the sync layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LlamaSpitPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub needs_sync: bool,
@@ -68,7 +66,6 @@ pub struct LlamaSpitPublic {
 impl LlamaSpit {
     pub(crate) const fn public(&self) -> LlamaSpitPublic {
         LlamaSpitPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             needs_sync: self.needs_sync,
@@ -358,7 +355,7 @@ pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
     let Some(owner) = spit.owner.and_then(|uid| world.level().entity_public(uid)) else {
         return;
     };
-    let KindPublic::Mob(owner_mob) = &owner.kind else {
+    let KindPublic::Mob(_) = &owner.kind else {
         return;
     };
     let source = DamageSource {
@@ -366,7 +363,7 @@ pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
         direct: Some(me.id),
         position: Some(me.position),
         projectile_motion: Some(me.delta),
-        attacker_uuid: Some(owner_mob.uuid),
+        attacker_uuid: Some(owner.uuid),
         attacker_may_build: true,
         scale_when_non_player: true,
         ..DamageSource::environment(DamageKind::Spit)

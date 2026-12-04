@@ -43,10 +43,6 @@ pub const EXPLOSION_POWER: f32 = 6.0;
 /// State owned by an `EndCrystal`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndCrystal {
-    /// `Entity.<init>` 从实体随机源抽出的 UUID（2 次 `nextLong`），读档时取存档里的。
-    ///
-    /// The UUID drawn by `Entity.<init>`; loaded entities keep the saved one.
-    pub uuid: [u8; 16],
     /// `time`：构造时 `random.nextInt(100000)`，每刻加一。不存档、不同步（客户端自己数）。
     ///
     /// `time`: `random.nextInt(100000)` at construction, plus one each tick.
@@ -77,7 +73,6 @@ impl EndCrystal {
     /// A fresh crystal; the UUID and `time` are drawn once the entity has its seed.
     pub const fn new() -> Self {
         Self {
-            uuid: [0; 16],
             time: 0,
             beam_target: None,
             show_bottom: true,
@@ -90,7 +85,6 @@ impl EndCrystal {
     /// The half others may read.
     pub const fn public(&self) -> EndCrystalPublic {
         EndCrystalPublic {
-            uuid: self.uuid,
             beam_target: self.beam_target,
             show_bottom: self.show_bottom,
             invulnerable: self.invulnerable,
@@ -103,7 +97,6 @@ impl EndCrystal {
 /// The public view: what tracking, saving and the dragon fight read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndCrystalPublic {
-    pub uuid: [u8; 16],
     pub beam_target: Option<BlockPos>,
     pub show_bottom: bool,
     pub invulnerable: bool,
@@ -217,7 +210,7 @@ pub fn hurt(world: &mut World<'_>, uid: EntityUid, source: &DamageSource) -> boo
         return false;
     }
     let position = entity.position;
-    let uuid = crystal.uuid;
+    let uuid = entity.uuid;
     let public = Box::new(entity.split().public);
     // `remove(KILLED)`。
     world.remove_entity(uid);
@@ -253,10 +246,10 @@ pub fn kill(world: &mut World<'_>, uid: EntityUid) {
     let Some(entity) = world.entity(uid) else {
         return;
     };
-    let EntityKind::EndCrystal(crystal) = &entity.kind else {
+    let EntityKind::EndCrystal(_) = &entity.kind else {
         return;
     };
-    let (uuid, position) = (crystal.uuid, entity.position);
+    let (uuid, position) = (entity.uuid, entity.position);
     destroyed(world, uid, uuid, position, None);
     world.remove_entity(uid);
 }

@@ -2290,17 +2290,12 @@ impl Level for MobLevel {
     fn trial_spawner_mob_untracked(&self, uuid: [u8; 16], pos: BlockPos) -> bool {
         let Some(public) = self
             .entities
-            .iter_public()
-            .find(|public| match &public.kind {
-                KindPublic::Mob(mob) => mob.uuid == uuid,
-                _ => false,
-            })
+            .uid_by_uuid(&uuid)
+            .and_then(|uid| self.entities.public_at(uid))
+            .filter(|public| matches!(public.kind, KindPublic::Mob(_)))
         else {
             return true;
         };
-        if public.removed {
-            return true;
-        }
         let block = BlockPos::containing(public.position);
         let dx = i64::from(block.x - pos.x);
         let dy = i64::from(block.y - pos.y);
@@ -2309,14 +2304,14 @@ impl Level for MobLevel {
     }
 
     fn trial_spawner_discard_mobs(&mut self, mobs: &[[u8; 16]]) {
-        let doomed: Vec<EntityUid> = self
-            .entities
-            .iter_public()
-            .filter(|public| match &public.kind {
-                KindPublic::Mob(mob) => mobs.contains(&mob.uuid),
-                _ => false,
+        let doomed: std::collections::BTreeSet<EntityUid> = mobs
+            .iter()
+            .filter_map(|uuid| self.entities.uid_by_uuid(uuid))
+            .filter(|&uid| {
+                self.entities
+                    .public_at(uid)
+                    .is_some_and(|public| matches!(public.kind, KindPublic::Mob(_)))
             })
-            .map(|public| public.uid)
             .collect();
         for uid in doomed {
             let _ = mc_bamboo_blocks::level::LevelEntities::discard_entity(self, uid);
@@ -4007,7 +4002,7 @@ impl Report {
                 } else {
                     ids[3]
                 };
-                let uuid = world.entity(holder).unwrap().kind.mob().unwrap().uuid;
+                let uuid = world.entity(holder).unwrap().uuid;
                 world.with_entity_mut(ids[0], &mut |e| {
                     set_leashed_to(
                         e.kind.mob_mut().unwrap(),
@@ -6810,11 +6805,14 @@ fn apply_born_setup(world: &mut World, uid: i32, setup: &Spawn) -> bool {
     let egg = setup.egg;
     let mut found = false;
     world.with_entity_mut(uid, &mut |entity| {
+        if entity.kind.mob().is_none() {
+            return;
+        }
+        found = true;
+        entity.set_uuid(uuid);
         let Some(mob) = entity.kind.mob_mut() else {
             return;
         };
-        found = true;
-        mob.uuid = uuid;
         if let Some(sleep) = setup.sleep {
             mc_bamboo_blocks::entity::mob::fox::set_sleep_countdown(mob, sleep);
         }
@@ -7415,7 +7413,7 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
             .to_bits() as i64,
         var: farm_variant(mob),
         snd: farm_sound(mob),
-        uuid: uuid_text(&mob.uuid),
+        uuid: uuid_text(&entity.uuid),
         lr,
         goals: mob.goals.running_names_of(mob).join(" "),
         path,

@@ -1290,7 +1290,7 @@ fn ram_entity(direction: Vec3, cx: &mut Cx, target: &LivingView) {
         DamageSource::environment(DamageKind::MobAttackNoAggro).with_non_player_cause(true);
     source.attacker = Some(cx.me.id);
     source.direct = Some(cx.me.id);
-    source.attacker_uuid = Some(cx.mob.uuid);
+    source.attacker_uuid = Some(cx.me.uuid);
     source.position = Some(cx.me.position);
     let level_of = |effect| {
         cx.mob
@@ -1417,7 +1417,7 @@ fn drop_horn(cx: &mut Cx) -> bool {
     } else {
         cx.mob.goat.right_horn = false;
     }
-    let stack = create_horn(cx.mob);
+    let stack = create_horn(&cx.me.uuid, cx.mob);
     let mut between = |min: f32, max: f32| f64::from(min + cx.me.random.next_float() * (max - min));
     let delta = Vec3::new(between(-0.2, 0.2), between(0.3, 0.7), between(-0.2, 0.2));
     cx.ctx
@@ -1430,9 +1430,9 @@ fn drop_horn(cx: &mut Cx) -> bool {
 ///
 /// `Goat.createHorn`: a random seeded with the UUID's `hashCode` picks an instrument from
 /// the regular or screaming goat-horn tag.
-pub(crate) fn create_horn(mob: &Mob) -> ItemStack {
-    let most = i64::from_be_bytes(mob.uuid[..8].try_into().expect("八个字节"));
-    let least = i64::from_be_bytes(mob.uuid[8..].try_into().expect("八个字节"));
+pub(crate) fn create_horn(uuid: &[u8; 16], mob: &Mob) -> ItemStack {
+    let most = i64::from_be_bytes(uuid[..8].try_into().expect("八个字节"));
+    let least = i64::from_be_bytes(uuid[8..].try_into().expect("八个字节"));
     let mixed = most ^ least;
     let hash = ((mixed >> 32) as i32) ^ (mixed as i32);
     let mut random = JavaRandom::new(i64::from(hash));
@@ -1663,13 +1663,13 @@ mod tests {
     #[test]
     fn horn_follows_the_uuid() {
         let mut mob = Mob::new(MobType::Goat);
-        mob.uuid = [7; 16];
-        let first = create_horn(&mob);
+        let uuid = [7; 16];
+        let first = create_horn(&uuid, &mob);
         assert_eq!(first.item, items::GOAT_HORN);
-        assert_eq!(first, create_horn(&mob));
+        assert_eq!(first, create_horn(&uuid, &mob));
         assert!(!first.added.is_empty());
         mob.goat.screaming = true;
-        assert!(!create_horn(&mob).added.is_empty());
+        assert!(!create_horn(&uuid, &mob).added.is_empty());
     }
 
     /// 长跳姿势下尺寸乘 0.7，幼年用自己的尺寸。

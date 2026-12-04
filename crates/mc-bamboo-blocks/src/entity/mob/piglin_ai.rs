@@ -1339,7 +1339,7 @@ fn trigger_melee(cx: &mut Cx) -> bool {
     if holding_usable_non_melee_weapon(cx.mob) {
         return false;
     }
-    let Some(combat) = goals::attack_candidate(cx.mob, &*cx.ctx, target)
+    let Some(combat) = goals::attack_candidate(cx.me, cx.mob, &*cx.ctx, target)
         .or_else(|| goals::target_view(&*cx.ctx, target).map(|(view, _)| view))
     else {
         return false;
@@ -1665,7 +1665,7 @@ fn is_within_attack_range(cx: &mut Cx, target: EntityUid, margin: i32) -> bool {
         let range = f64::from(8 - margin);
         return cx.me.position.distance_to_sqr(view.position) < range * range;
     }
-    goals::attack_candidate(cx.mob, &*cx.ctx, target)
+    goals::attack_candidate(cx.me, cx.mob, &*cx.ctx, target)
         .or_else(|| goals::target_view(&*cx.ctx, target).map(|(view, _)| view))
         .is_some_and(|combat| goals::within_melee_range(cx.me, cx.mob, combat, &*cx.ctx))
 }
@@ -1993,7 +1993,7 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
             let (_, _, eye) = mob.mob_type.dimensions(mob.baby);
             found = Some(TargetInfo {
                 uid,
-                uuid: Some(mob.uuid),
+                uuid: Some(public.uuid),
                 entity_type: mob.mob_type.entity_type(),
                 player: false,
                 position: public.position,
@@ -2555,7 +2555,7 @@ fn throw_command(me: &Entity, mob: &Mob, stack: ItemStack, aim: Vec3) -> Command
         .normalize()
         .multiply(speed, speed, speed);
     Command::ThrowItem {
-        thrower: mob.uuid,
+        thrower: me.uuid,
         stack,
         position: origin,
         delta,
@@ -2581,7 +2581,7 @@ fn throw_barter_items(
     let eye_y = me.position.y + f64::from(mob.eye_height);
     ctx.emit(
         Command::PiglinBarter {
-            thrower: mob.uuid,
+            thrower: me.uuid,
             request,
             position: me.position,
             eye_y,
@@ -2926,7 +2926,7 @@ impl AlertTarget {
         let mob = entity.kind.mob()?;
         Some(Self {
             uid,
-            uuid: Some(mob.uuid),
+            uuid: Some(entity.uuid),
             entity_type: mob.mob_type.entity_type(),
             player: false,
             position: entity.position,

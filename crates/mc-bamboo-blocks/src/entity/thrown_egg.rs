@@ -85,7 +85,6 @@ impl ThrowableKind {
 /// [`ThrowableKind::Egg`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThrownEgg {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     /// `DATA_ITEM_STACK`：`setItem` 存的是数量为 1 的拷贝。
@@ -114,7 +113,6 @@ impl ThrownEgg {
     /// 按投掷物子类构造；`EggShot::projectile` 决定是哪一种。
     pub fn with_kind(stack: &ItemStack, kind: ThrowableKind) -> Self {
         Self {
-            uuid: [0; 16],
             owner: None,
             owner_uuid: None,
             item: crate::container::copy_with_count(stack, 1),
@@ -138,7 +136,6 @@ impl ThrownEgg {
 
     pub(crate) fn public(&self, remaining_fire_ticks: i32) -> EggPublic {
         EggPublic {
-            uuid: self.uuid,
             owner: self.owner,
             x_rot: self.x_rot,
             item: self.item.clone(),
@@ -156,7 +153,6 @@ impl ThrownEgg {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EggPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub x_rot: f32,
     pub item: ItemStack,

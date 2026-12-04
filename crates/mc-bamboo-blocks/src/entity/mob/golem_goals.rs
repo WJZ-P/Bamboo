@@ -28,7 +28,7 @@ pub(super) fn move_towards_can_use(
     wanted: &mut Vec3,
     target: &mut Option<EntityUid>,
 ) -> bool {
-    let Some(found) = combat_target(mob, ctx) else {
+    let Some(found) = combat_target(me, mob, ctx) else {
         return false;
     };
     if found.position.distance_to_sqr(me.position) > f64::from(within * within) {
@@ -64,7 +64,7 @@ pub(super) fn move_towards_can_continue(
     let Some(uid) = target else {
         return false;
     };
-    let Some(found) = combat_target(mob, ctx) else {
+    let Some(found) = combat_target(me, mob, ctx) else {
         return false;
     };
     found.uid == uid

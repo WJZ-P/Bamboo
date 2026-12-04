@@ -186,7 +186,7 @@ impl IllusionerGoal {
     pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         match self {
             Self::Casting => {
-                if let Some(target) = goals::combat_target(mob, ctx) {
+                if let Some(target) = goals::combat_target(me, mob, ctx) {
                     mob.look.set_look_at(
                         target.position.x,
                         target.eye_y(),

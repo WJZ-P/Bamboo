@@ -87,7 +87,6 @@ impl WindChargeVariant {
 pub struct WindCharge {
     /// `AbstractHurtingProjectile.accelerationPower`。
     pub acceleration_power: f64,
-    pub uuid: [u8; 16],
     pub variant: WindChargeVariant,
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
@@ -118,7 +117,6 @@ impl WindCharge {
 
     pub(crate) fn public(&self, fire: i32) -> WindChargePublic {
         WindChargePublic {
-            uuid: self.uuid,
             variant: self.variant,
             owner: self.owner,
             pitch: self.pitch,
@@ -132,7 +130,6 @@ impl WindCharge {
 /// 同步层要读的那一半。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindChargePublic {
-    pub uuid: [u8; 16],
     pub variant: WindChargeVariant,
     pub owner: Option<EntityUid>,
     pub pitch: f32,

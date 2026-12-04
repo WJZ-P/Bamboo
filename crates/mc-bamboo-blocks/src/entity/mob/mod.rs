@@ -3625,7 +3625,6 @@ impl MobDeathLoot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mob {
     pub mob_type: MobType,
-    pub uuid: [u8; 16],
     // ---- Entity 里普通实体没有的部分 ----
     pub x_rot: f32,
     pub y_rot_o: f32,
@@ -4671,7 +4670,6 @@ impl Mob {
         let health = attributes.value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
         let mut mob = Self {
             mob_type,
-            uuid: [0; 16],
             x_rot: 0.0,
             y_rot_o: 0.0,
             x_rot_o: 0.0,
@@ -5407,7 +5405,6 @@ pub struct MobPublic {
     pub bee_flags_dirty: bool,
     pub bee_anger_end_time: i64,
     pub mob_type: MobType,
-    pub uuid: [u8; 16],
     /// 同步 `update_attributes` 用的属性表（只含已经实例化的条目）。
     ///
     /// The attribute table for `update_attributes` (instantiated entries only).
@@ -5850,7 +5847,6 @@ impl MobPublic {
             bee_flags_dirty: mob.bee.flags_dirty,
             bee_anger_end_time: mob.bee.anger_end_time,
             mob_type: mob.mob_type,
-            uuid: mob.uuid,
             attributes: mob.attributes.clone(),
             health: mob.health,
             status_effects: mob.effects.clone(),
@@ -6041,7 +6037,6 @@ impl MobPublic {
         self.bee_flags_dirty = mob.bee.flags_dirty;
         self.bee_anger_end_time = mob.bee.anger_end_time;
         self.mob_type = mob.mob_type;
-        self.uuid = mob.uuid;
         let attributes_gen = mob.attributes.generation();
         if self.attributes_gen.0 != attributes_gen {
             self.attributes.copy_from(&mob.attributes);

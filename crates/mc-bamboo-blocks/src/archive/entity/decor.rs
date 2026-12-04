@@ -35,7 +35,6 @@ fn component(value: &Tag) -> Option<Tag> {
 /// The common `Entity.load` keys these entities keep themselves.
 pub(super) fn read_base(input: &Tag) -> EntityBase {
     EntityBase {
-        uuid: uuid_from(input, "UUID").unwrap_or([0; 16]),
         custom_name: tag::field(input, "CustomName").and_then(component),
         custom_name_visible: tag::bool_or(input, "CustomNameVisible", false),
         silent: tag::bool_or(input, "Silent", false),

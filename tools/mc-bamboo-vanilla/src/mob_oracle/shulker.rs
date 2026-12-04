@@ -305,7 +305,7 @@ fn resolve(level: &MobLevel, uuid: [u8; 16]) -> Option<i32> {
     level
         .entities
         .iter()
-        .find(|entity| !entity.removed && entity.kind.mob().is_some_and(|mob| mob.uuid == uuid))
+        .find(|entity| !entity.removed && entity.kind.mob().is_some() && entity.uuid == uuid)
         .map(|entity| entity.id)
 }
 
@@ -372,7 +372,7 @@ impl Report {
                             let Some((uuid, axis)) = shooter
                                 .kind
                                 .mob()
-                                .map(|mob| (mob.uuid, mob.shulker.attach_face.axis()))
+                                .map(|mob| (shooter.uuid, mob.shulker.attach_face.axis()))
                             else {
                                 continue;
                             };

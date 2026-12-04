@@ -96,8 +96,6 @@ impl Default for ChestBoat {
 /// The full boat state used in the serial tick, mirroring the `Mob` pattern.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Boat {
-    /// 存档中已有的实体身份。 / Persistent identity of a loaded boat.
-    pub saved_uuid: Option<[u8; 16]>,
     /// 当前或等待读档重连的牵引者。 / Attached or pending leash holder.
     pub leash: Option<super::mob::leash::LeashData>,
     /// 待同步的拴绳和音效事件。 / Pending leash and sound events.
@@ -168,7 +166,6 @@ impl Boat {
     pub fn new(entity_type: i32) -> Self {
         Self {
             entity_type,
-            saved_uuid: None,
             leash: None,
             events: Vec::new(),
             custom_name: None,
@@ -228,8 +225,6 @@ impl Boat {
 /// The public snapshot other entities and the sync layer read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoatPublic {
-    /// 保存的身份，用于重连。 / Saved identity used to restore links.
-    pub saved_uuid: Option<[u8; 16]>,
     /// 同步给新观察者的牵引者。 / Holder sent to newly tracking players.
     pub leash_holder: Option<EntityUid>,
     pub entity_type: i32,
@@ -249,7 +244,6 @@ impl BoatPublic {
     /// 从完整状态取一份公开快照。
     pub fn of(boat: &Boat) -> Self {
         Self {
-            saved_uuid: boat.saved_uuid,
             leash_holder: boat.leash.as_ref().and_then(|data| data.holder),
             entity_type: boat.entity_type,
             custom_name: boat.custom_name.clone(),

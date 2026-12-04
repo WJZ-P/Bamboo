@@ -657,7 +657,7 @@ fn do_hurt_target(cx: &mut Cx, target: EntityUid) {
         super::DamageSource::environment(super::DamageKind::MobAttack).with_non_player_cause(true);
     source.attacker = Some(cx.me.id);
     source.direct = Some(cx.me.id);
-    source.attacker_uuid = Some(cx.mob.uuid);
+    source.attacker_uuid = Some(cx.me.uuid);
     source.attacker_type = Some(cx.mob.mob_type.entity_type());
     source.position = Some(cx.me.position);
     let knockback = cx.mob.attributes.value(attribute::ATTACK_KNOCKBACK);

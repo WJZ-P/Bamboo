@@ -134,9 +134,7 @@ pub fn replay_waypoints(lines: &[&str]) -> serde_json::Value {
         let uid = scene.region.entities.spawn(cow);
         scene.region.entities.with_mut(uid, |entity| {
             entity.first_tick = false;
-            if let Some(mob) = entity.kind.mob_mut() {
-                mob.uuid = *uuid::Uuid::from_u128(100 + i as u128).as_bytes();
-            }
+            entity.set_uuid(*uuid::Uuid::from_u128(100 + i as u128).as_bytes());
         });
     }
     let receiver = scene.id(1);

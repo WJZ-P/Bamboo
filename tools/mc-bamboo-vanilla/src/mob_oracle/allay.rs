@@ -221,8 +221,8 @@ fn spawn_allay(world: &mut mc_bamboo_blocks::World<'_>, case: &AllayCase) -> i32
     world.with_entity_mut(id, &mut |entity| {
         entity.random = JavaRandom::from_state(case.mob_seed);
         entity.y_rot = 0.0;
-        entity.with_mob(|_, mob| {
-            mob.uuid = 1_u128.to_be_bytes();
+        entity.with_mob(|me, mob| {
+            me.set_uuid(1_u128.to_be_bytes());
             mob.x_rot = 0.0;
             mob.y_head_rot = 0.0;
             mob.y_body_rot = 0.0;
@@ -287,8 +287,8 @@ impl Report {
                 entity.random = JavaRandom::new(7);
                 entity.y_rot = 0.0;
                 entity.old_position = pos;
-                entity.with_mob(|_, mob| {
-                    mob.uuid = 2_u128.to_be_bytes();
+                entity.with_mob(|me, mob| {
+                    me.set_uuid(2_u128.to_be_bytes());
                     mob.x_rot = 0.0;
                     mob.y_head_rot = 0.0;
                     mob.y_body_rot = 0.0;

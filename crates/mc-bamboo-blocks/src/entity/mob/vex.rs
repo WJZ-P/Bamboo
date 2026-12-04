@@ -253,7 +253,7 @@ fn melee_source(me: &Entity, mob: &Mob) -> super::DamageSource {
     let mut source = super::DamageSource::environment(super::DamageKind::MobAttack);
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(me.uuid);
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
     source

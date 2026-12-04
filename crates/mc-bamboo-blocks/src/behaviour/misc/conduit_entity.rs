@@ -21,7 +21,7 @@ use mc_bamboo_nbt::Tag;
 use crate::{
     archive::tag,
     block_entity::BlockEntity,
-    entity::{Entity, ctx::PlayerView},
+    entity::{Entity, EntityPublic, KindPublic, ctx::PlayerView},
     level::Effect,
     world::World,
 };
@@ -317,14 +317,11 @@ fn update_and_attack_target(
     } else if let Some(uuid) = *target {
         // 已有目标只在本岛按 UUID 解析和结算伤害，攻击半径为 8 格。
         // Resolve and damage the retained UUID on this island within the eight-block attack radius.
-        world
-            .live_entities()
-            .iter()
-            .find(|entity| mob_uuid(entity) == Some(uuid))
-            .filter(|entity| {
-                mob_alive(entity) && closer_than(pos, entity.block_position(), KILL_RANGE)
+        mob_by_uuid(world, &uuid)
+            .filter(|public| {
+                mob_alive(public) && closer_than(pos, public.block_position(), KILL_RANGE)
             })
-            .map(|entity| mob_uuid(entity).unwrap_or(uuid))
+            .map(|_| uuid)
     } else {
         let area = destroy_range_aabb(pos);
         let candidates: Vec<(i32, [u8; 16], Vec3)> = world
@@ -352,11 +349,8 @@ fn update_and_attack_target(
     };
 
     if let Some(uuid) = next
-        && let Some((id, position)) = world
-            .live_entities()
-            .iter()
-            .find(|entity| mob_uuid(entity) == Some(uuid))
-            .map(|entity| (entity.id, entity.position))
+        && let Some((id, position)) =
+            mob_by_uuid(world, &uuid).map(|public| (public.uid, public.position))
     {
         // `ServerLevel.playSound(null, target.getX(), getY(), getZ(), ...)`。
         world.play_sound(
@@ -394,15 +388,19 @@ pub fn destroy_range_aabb(pos: BlockPos) -> Aabb {
     )
 }
 
-fn mob_uuid(entity: &Entity) -> Option<[u8; 16]> {
-    entity.kind.mob().map(|mob| mob.uuid)
+/// `ServerLevel.getEntity(UUID)` 限定为生物：走维度登记表，只认本岛已发布、未移除的那一行。
+fn mob_by_uuid<'w>(world: &'w World, uuid: &[u8; 16]) -> Option<&'w EntityPublic> {
+    let entities = world.level().entities_table();
+    let public = entities.public_at(entities.uid_by_uuid(uuid)?)?;
+    matches!(public.kind, KindPublic::Mob(_)).then_some(public)
 }
 
-fn mob_alive(entity: &Entity) -> bool {
-    entity
-        .kind
-        .mob()
-        .is_some_and(|mob| !entity.removed && mob.health > 0.0)
+fn mob_alive(public: &EntityPublic) -> bool {
+    matches!(&public.kind, KindPublic::Mob(mob) if !public.removed && mob.health > 0.0)
+}
+
+fn mob_uuid(entity: &Entity) -> Option<[u8; 16]> {
+    entity.kind.mob().map(|_| entity.uuid)
 }
 
 /// `Entity.isInWaterOrRain()`：身体碰水，或脚下 / 碰撞盒顶上那格在下雨。
@@ -576,5 +574,60 @@ mod tests {
             e,
             Effect::Sound { sound, .. } if *sound == i32::from(sound_event(AMBIENT_SHORT))
         )));
+    }
+
+    /// 选中的目标按 UUID 找回来挨打；下一次刷新沿用同一个 UUID，目标没了就清掉。
+    ///
+    /// The chosen target is found again by UUID and hurt; the next refresh keeps the
+    /// same UUID, and a target that is gone is dropped.
+    #[test]
+    fn a_hunting_conduit_follows_its_target_by_uuid() {
+        let mut level = TestLevel::new();
+        water(&mut level, POS);
+        for (i, j, k) in frame_offsets() {
+            level.set(
+                POS.offset(i, j, k),
+                BlockState(mc_bamboo_data::blocks::SEA_LANTERN),
+            );
+        }
+        let mut ticks = BlockTicks::new();
+        let mut zombie = Entity::zombie(Vec3::new(2.5, 64.0, 0.5));
+        zombie.in_water = true;
+        zombie.set_uuid([9; 16]);
+        let mut world = World::new(&mut level, &mut ticks);
+        let id = world.spawn_entity(zombie);
+        let mut entity = ConduitBlockEntity::new(POS);
+        entity.server_tick(&mut world);
+        assert!(entity.is_hunting());
+        assert_eq!(entity.target, Some([9; 16]));
+        let attacks = |effects: &[Effect]| {
+            effects
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Effect::Sound { sound, .. } if *sound == i32::from(sound_event(ATTACK_TARGET))
+                ))
+                .count()
+        };
+        assert_eq!(attacks(&world.drain_effects()), 1);
+        let health = |world: &World| {
+            world
+                .entity(id)
+                .and_then(|e| e.kind.mob().map(|m| m.health))
+        };
+        assert_eq!(health(&world), Some(16.0));
+
+        ticks.set_time(BLOCK_REFRESH_RATE);
+        let mut world = World::new(&mut level, &mut ticks);
+        entity.server_tick(&mut world);
+        assert_eq!(entity.target, Some([9; 16]), "沿用原来的目标");
+        assert_eq!(attacks(&world.drain_effects()), 1);
+
+        world.remove_entity(id);
+        ticks.set_time(2 * BLOCK_REFRESH_RATE);
+        let mut world = World::new(&mut level, &mut ticks);
+        entity.server_tick(&mut world);
+        assert_eq!(entity.target, None, "目标不在了");
+        assert_eq!(attacks(&world.drain_effects()), 0);
     }
 }

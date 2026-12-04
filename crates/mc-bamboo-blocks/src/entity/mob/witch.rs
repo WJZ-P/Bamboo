@@ -232,7 +232,7 @@ fn choose_potion(me: &mut Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<i32>
     {
         return Some(potion::HEALING);
     }
-    let far_target = super::goals::current_combat_target(mob, ctx)
+    let far_target = super::goals::current_combat_target(me, mob, ctx)
         .is_some_and(|target| me.position.distance_to_sqr(target.position) > 121.0);
     if me.random.next_float() < 0.5 && far_target && !mob.effects.has(mob_effect::SPEED) {
         return Some(potion::SWIFTNESS);
@@ -309,7 +309,7 @@ pub(super) fn perform_ranged_attack(
     let stack = potion_stack(mc_bamboo_data::items::SPLASH_POTION, potion);
     let shot = crate::entity::splash_potion::SplashShot {
         owner: Some(me.id),
-        owner_uuid: Some(mob.uuid),
+        owner_uuid: Some(me.uuid),
         item: stack,
         direction: Vec3::new(xd, yd + dist * 0.2, zd),
         power: speed,

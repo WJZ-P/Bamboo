@@ -1118,7 +1118,7 @@ impl Report {
 
 fn chick_state(entity: &Entity, id: i32) -> ChickState {
     let mob = entity.kind.mob().unwrap();
-    let uuid = u128::from_be_bytes(mob.uuid);
+    let uuid = u128::from_be_bytes(entity.uuid);
     ChickState {
         id,
         motion: projectile_motion(entity, mob.x_rot),

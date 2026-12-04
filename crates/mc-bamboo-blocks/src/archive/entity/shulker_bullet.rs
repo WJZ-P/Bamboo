@@ -38,7 +38,6 @@ pub(super) fn write(bullet: &ShulkerBullet, out: &mut Vec<(String, Tag)>) {
 
 pub(super) fn read(input: &Tag, pitch: f32) -> ShulkerBullet {
     ShulkerBullet {
-        uuid: uuid_from(input, "UUID").unwrap_or([0; 16]),
         owner_uuid: uuid_from(input, "Owner"),
         left_owner: tag::bool_or(input, "LeftOwner", false),
         has_been_shot: tag::bool_or(input, "HasBeenShot", false),
