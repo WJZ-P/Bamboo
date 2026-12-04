@@ -520,6 +520,30 @@ public final class PortalOracle {
                     if (live == null) {
                         throw new IllegalStateException("entity disappeared at tick " + tick);
                     }
+                    if (live != current) {
+                        // 官方过门是在目标维度新建一个实体（`Entity.teleportCrossDimension` 里的
+                        // `EntityType.create`），新实体的随机数没有种子。猪过门以后每刻都跑一遍目标
+                        // 选择（这里直接调 `tick()`，`tickCount` 一直是 0），`RandomStrollGoal`
+                        // 每刻有 1/60 的机会触发，假世界没有光照引擎，一触发就空指针。把固定种子的
+                        // 那条随机数流接到新实体上：它还没有 tick 过，两侧比的仍是同一段过门运动。
+                        // Vanilla travel builds a new entity in the target dimension
+                        // (`EntityType.create` in `Entity.teleportCrossDimension`) and its
+                        // random source is unseeded. After the trip the pig runs goal selection
+                        // every tick (`tick()` is called directly, so `tickCount` stays 0), giving
+                        // `RandomStrollGoal` a 1 in 60 chance per tick, and the fake level has no
+                        // light engine to answer it. Hand the seeded stream over to the new entity:
+                        // it has not ticked yet, and both sides still compare the same trip.
+                        put(Entity.class, live, "random", get(Entity.class, current, "random"));
+                        current = live;
+                    }
+                    if (live instanceof Pig pig && !pig.getNavigation().isDone()) {
+                        // 种子是固定的，这 8 刻里猪不会自己走；哪天改了刻数或种子让它走起来，
+                        // 这里直接说明原因，而不是报一个对不上的坐标。
+                        // The seed is fixed and the pig does not walk on its own in these ticks.
+                        // If a change to the tick count or the seed ever makes it walk, say so
+                        // here instead of reporting a position that does not match.
+                        throw new IllegalStateException("the pig started walking on its own at tick " + tick);
+                    }
                     String dimName = live.level().dimension().equals(Level.OVERWORLD) ? "overworld" : "nether";
                     PortalProcessor proc = (PortalProcessor) get(Entity.class, live, "portalProcess");
                     Vec3 p = live.position();
