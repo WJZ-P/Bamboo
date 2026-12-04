@@ -23,6 +23,10 @@ use crate::{
     ticket::ChunkHasherBuilder,
 };
 
+mod borrowed;
+
+pub use borrowed::ChunkStoreMut;
+
 /// 世界里的全部区块。
 ///
 /// 改过的区块一直留在内存里，直到服务端关闭。现在没有存档，卸载就等于丢掉玩家的改动。

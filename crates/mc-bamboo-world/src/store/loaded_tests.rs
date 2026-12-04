@@ -715,3 +715,129 @@ fn inhabited_time_travels_with_its_chunk_without_touching_revisions() {
     merged.load(pos, column);
     assert_eq!(merged.inhabited_time(pos), 1, "读盘的值放回表里");
 }
+
+/// 手工基准：把读一格方块拆成「算区块坐标的哈希」「在区块表里探测」「调色板取值」三段，
+/// 再和整次读、经 [`ChunkStoreMut`](super::ChunkStoreMut) 记住上一个区块的读对比。
+///
+/// 访问模式照 spread-16 的实测：961 个已加载区块，九成五的读和上一次同一个区块、约一半
+/// 同一段；段一半是 4 位、一半是 7 位调色板（spread-16 里这两种占了九成）。
+/// `cargo test --release -p mc-bamboo-world --lib block_read_split -- --ignored --nocapture`
+///
+/// Manual benchmark splitting one block read into hashing the chunk position,
+/// probing the chunk table and the palette lookup, against a whole read and a
+/// read through [`ChunkStoreMut`](super::ChunkStoreMut). The access pattern
+/// follows spread-16: 95% of reads hit the previous chunk, about half the
+/// previous section, over 4-bit and 7-bit palettes.
+#[test]
+#[ignore = "手工基准，不进常规测试"]
+fn block_read_split() {
+    use std::{hash::BuildHasher, hint::black_box, time::Instant};
+
+    use crate::{chunk::Chunk, palette::pack_values, ticket::ChunkHasherBuilder};
+
+    const SIDE: i32 = 15;
+    const READS: usize = 2_000_000;
+    const ROUNDS: usize = 10;
+    // 段 0 用 16 种状态（4 位），段 1 用 100 种状态（7 位），格子里的值按位置散开。
+    let section = |count: u32, bits: u8, seed: u32| {
+        let palette: Vec<u32> = (0..count).map(|i| blocks::STONE + i).collect();
+        let values = (0..4096u32).map(move |i| (i.wrapping_mul(2_654_435_761) ^ seed) % count);
+        (palette, pack_values(values, bits))
+    };
+    let mut store = ChunkStore::loaded();
+    for x in -SIDE..=SIDE {
+        for z in -SIDE..=SIDE {
+            let mut parts = ChunkColumnParts::read_from(&ChunkColumn::from_template());
+            let seed = (x * 31 + z) as u32;
+            (
+                parts.sections[0].block_palette,
+                parts.sections[0].block_data,
+            ) = section(16, 4, seed);
+            (
+                parts.sections[1].block_palette,
+                parts.sections[1].block_data,
+            ) = section(100, 7, seed);
+            let column = ChunkColumn::from_parts(parts).expect("段合法");
+            store.load(ChunkPos::new(x, z), Box::new(column));
+        }
+    }
+    // 固定种子的线性同余数列，九成五留在上一个区块里。
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |bound: u32| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) as u32) % bound
+    };
+    let side = (2 * SIDE + 1) as u32;
+    let mut chunk = ChunkPos::new(0, 0);
+    let mut positions = Vec::with_capacity(READS);
+    for _ in 0..READS {
+        if next(100) >= 95 {
+            chunk = ChunkPos::new(next(side) as i32 - SIDE, next(side) as i32 - SIDE);
+        }
+        positions.push(BlockPos::new(
+            chunk.x * 16 + next(16) as i32,
+            -64 + next(32) as i32,
+            chunk.z * 16 + next(16) as i32,
+        ));
+    }
+    let resolved: Vec<&Chunk> = positions
+        .iter()
+        .map(|pos| store.loaded_chunk(pos.chunk()).expect("已加载"))
+        .collect();
+
+    let time = |name: &str, run: &mut dyn FnMut() -> u64| {
+        black_box(run());
+        let mut best = f64::MAX;
+        for _ in 0..ROUNDS {
+            let started = Instant::now();
+            black_box(run());
+            best = best.min(started.elapsed().as_secs_f64() * 1e9 / READS as f64);
+        }
+        eprintln!("BLOCK-READ-SPLIT {name:<10} {best:.2} ns/次");
+        best
+    };
+    let hasher = ChunkHasherBuilder::default();
+    let hash = time("hash", &mut || {
+        positions
+            .iter()
+            .fold(0u64, |sum, pos| sum ^ hasher.hash_one(pos.chunk()))
+    });
+    let probe = time("hash+probe", &mut || {
+        positions.iter().fold(0u64, |sum, pos| {
+            sum ^ store
+                .edited
+                .get(&pos.chunk())
+                .map_or(0, |chunk| std::ptr::from_ref(chunk) as u64)
+        })
+    });
+    let palette = time("palette", &mut || {
+        positions
+            .iter()
+            .zip(&resolved)
+            .fold(0u64, |sum, (pos, chunk)| {
+                let offset = (pos.y + 64) as u32;
+                sum ^ u64::from(chunk.block_at_offset(
+                    (pos.x & 15) as usize,
+                    offset,
+                    (pos.z & 15) as usize,
+                ))
+            })
+    });
+    let whole = time("whole", &mut || {
+        positions.iter().fold(0u64, |sum, &pos| {
+            sum ^ u64::from(store.block(pos).unwrap_or(0))
+        })
+    });
+    let borrowed = super::ChunkStoreMut::new(&mut store);
+    let cached = time("cached", &mut || {
+        positions.iter().fold(0u64, |sum, &pos| {
+            sum ^ u64::from(borrowed.block(pos).unwrap_or(0))
+        })
+    });
+    eprintln!(
+        "BLOCK-READ-SPLIT hash {hash:.2} + probe {:.2} + palette {palette:.2} ≈ whole {whole:.2}; cached {cached:.2} ns/次",
+        probe - hash
+    );
+}
