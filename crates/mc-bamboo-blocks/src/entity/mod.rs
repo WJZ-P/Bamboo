@@ -685,11 +685,7 @@ impl Entity {
         self.uuid = uuid;
         self.uuid_assigned = true;
         match &mut self.kind {
-            EntityKind::Boat(boat) => boat.saved_uuid = Some(uuid),
             EntityKind::Mob(e) => e.uuid = uuid,
-            EntityKind::Painting(e) => e.uuid = uuid,
-            EntityKind::Decor(e) => std::sync::Arc::make_mut(e).base.uuid = uuid,
-            EntityKind::Cushion(e) => e.base.uuid = uuid,
             _ => {}
         }
     }
@@ -712,11 +708,7 @@ impl Entity {
     /// The identity read by kind-specific code; it must equal [`Self::uuid`].
     pub(crate) fn kind_uuid(&self) -> Option<[u8; 16]> {
         Some(match &self.kind {
-            EntityKind::Boat(boat) => return boat.saved_uuid,
             EntityKind::Mob(e) => e.uuid,
-            EntityKind::Painting(e) => e.uuid,
-            EntityKind::Decor(e) => e.base.uuid,
-            EntityKind::Cushion(e) => e.base.uuid,
             _ => return None,
         })
     }

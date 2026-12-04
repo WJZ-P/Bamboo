@@ -39,11 +39,6 @@ pub const DEFAULT_AIR: i32 = 300;
 /// theirs in `Mob`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityBase {
-    /// `Entity.uuid`：构造时用实体随机源取，存档里有 `UUID` 就用存档的。
-    ///
-    /// `Entity.uuid`: drawn from the entity random in the constructor, replaced
-    /// by the saved `UUID` when there is one.
-    pub uuid: [u8; 16],
     /// `DATA_CUSTOM_NAME`（index 2），已按组件编解码规整过的 NBT。
     ///
     /// `DATA_CUSTOM_NAME` (index 2), as canonical component NBT.
@@ -78,7 +73,6 @@ pub struct EntityBase {
 impl Default for EntityBase {
     fn default() -> Self {
         Self {
-            uuid: [0; 16],
             custom_name: None,
             custom_name_visible: false,
             silent: false,

@@ -62,8 +62,6 @@ pub const ITEM_FRAME_TYPES: [i32; 2] = [entity_type::ITEM_FRAME, entity_type::GL
 /// Painting entity, vanilla `Painting`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Painting {
-    /// 实体 UUID，由构造时的实体随机源派生。
-    pub uuid: [u8; 16],
     /// `BlockAttachedEntity.pos`：贴附所在的空气格坐标。
     pub pos: BlockPos,
     /// `HangingEntity.DATA_DIRECTION`：始终为水平方向，缺省 `SOUTH`。
@@ -83,7 +81,6 @@ pub struct Painting {
 /// Public snapshot of a painting for bounds, coexistence, tracking and saving.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaintingPublic {
-    pub uuid: [u8; 16],
     pub pos: BlockPos,
     pub direction: Direction,
     pub variant: i32,
@@ -100,7 +97,6 @@ impl Painting {
             DEFAULT_DIRECTION
         };
         Self {
-            uuid: [0; 16],
             pos,
             direction,
             variant,
@@ -112,7 +108,6 @@ impl Painting {
 
     pub fn public(&self) -> PaintingPublic {
         PaintingPublic {
-            uuid: self.uuid,
             pos: self.pos,
             direction: self.direction,
             variant: self.variant,

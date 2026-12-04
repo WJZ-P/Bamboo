@@ -1042,7 +1042,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                     .unwrap_or(mc_bamboo_data::painting::DEFAULT_VARIANT);
                 let mut painting =
                     crate::entity::hanging::Painting::new(block_pos, facing, variant);
-                painting.uuid = arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]);
                 painting.custom_name = tag::field(tag, "CustomName").cloned();
                 EntityKind::Painting(Box::new(painting))
             }
@@ -1534,7 +1533,6 @@ fn write_boat_additional(
 /// `LootTableSeed`, or `Items` when no table is set.
 fn read_boat_additional(tag: &Tag, boat: &mut crate::entity::boat::Boat) {
     boat.leash = crate::entity::mob::nbt::read_leash(tag);
-    boat.saved_uuid = crate::entity::mob::nbt::uuid_field(tag, "UUID");
     boat.invulnerable = tag::bool_or(tag, "Invulnerable", false);
     (boat.custom_name, boat.custom_name_visible) = read_vehicle_name(tag);
     let Some(chest) = &mut boat.chest else {
