@@ -939,7 +939,7 @@ pub fn clear_feature_cache() {
             *shard = FeatureShard::default();
         }
     }
-    crate::worldgen_light::clear_final_blocks_cache();
+    crate::worldgen_light::clear_light_base_cache();
 }
 
 /// 以 `(cx, cz)` 为中心造 3×3 的 CARVERS 视图（纯函数，带全进程共享缓存）。
@@ -1112,20 +1112,34 @@ impl LightFeatureRuns {
     }
 }
 
-/// 来源逆序、来源内正序：最高优先级的来源最后覆盖，组内最后一写仍然赢。
+/// 光照输入叠地物写的先后：来源逆序、来源内正序，最高优先级的来源最后覆盖，
+/// 组内最后一写仍然赢。返回按这个先后排好的 9 组写。
 ///
-/// Reverse source priority, not each source's writes: the best source
-/// overwrites last, and its last write to each cell still wins.
+/// The order light input stacks feature writes in: reverse source priority, not
+/// each source's writes, so the best source overwrites last and its last write
+/// to each cell still wins. Returns the nine groups in that order.
+pub(crate) fn light_write_order(sources: [&[BlockDelta]; 9]) -> [&[BlockDelta]; 9] {
+    let mut slots: [u8; 9] = std::array::from_fn(|slot| slot as u8);
+    slots.sort_unstable_by_key(|&slot| feature_source_order(slot));
+    slots.reverse();
+    slots.map(|slot| sources[usize::from(slot)])
+}
+
+/// 按 [`light_write_order`] 把写叠到逐层方块上。游戏里光照直接在光照段上叠
+/// （`worldgen_light`），这里是测试用的参照实现。
+///
+/// Fold the writes into block layers in [`light_write_order`]. The game stacks
+/// them on light sections directly (`worldgen_light`); this is the reference
+/// implementation tests compare against.
+#[cfg(test)]
 pub(crate) fn fold_light_blocks(
     terrain: &[Vec<u32>],
     min_y: i32,
     sources: [&[BlockDelta]; 9],
 ) -> Vec<Vec<u32>> {
-    let mut slots: [u8; 9] = std::array::from_fn(|slot| slot as u8);
-    slots.sort_unstable_by_key(|&slot| feature_source_order(slot));
     let mut blocks = terrain.to_vec();
-    for slot in slots.into_iter().rev() {
-        apply_block_deltas(&mut blocks, min_y, sources[usize::from(slot)]);
+    for group in light_write_order(sources) {
+        apply_block_deltas(&mut blocks, min_y, group);
     }
     blocks
 }
