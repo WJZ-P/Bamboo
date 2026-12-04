@@ -709,6 +709,48 @@ impl Entity {
         }
     }
 
+    /// 夹具和旧写法直接改了种类层的身份时，把它收回公共字段。只在生成和整行修改这类
+    /// 冷路径边界调用；每刻取放不调用，那里两份必须本来就一致。
+    ///
+    /// Adopt an identity that a fixture or older code wrote straight into the kind. Called
+    /// only at cold boundaries (spawning, whole-row edits); the per-tick take and put path
+    /// requires both copies to agree already.
+    pub(crate) fn adopt_kind_uuid(&mut self) {
+        if let Some(uuid) = self.kind_uuid()
+            && uuid != self.uuid
+        {
+            self.set_uuid(uuid);
+        }
+    }
+
+    /// 种类代码读取的那份身份，必须与 [`Self::uuid`] 相同。
+    /// The identity read by kind-specific code; it must equal [`Self::uuid`].
+    pub(crate) fn kind_uuid(&self) -> Option<[u8; 16]> {
+        Some(match &self.kind {
+            EntityKind::Boat(boat) => return boat.saved_uuid,
+            EntityKind::Mob(e) => e.uuid,
+            EntityKind::Arrow(e) => e.uuid,
+            EntityKind::LlamaSpit(e) => e.uuid,
+            EntityKind::ShulkerBullet(e) => e.uuid,
+            EntityKind::Egg(e) => e.uuid,
+            EntityKind::SplashPotion(e) => e.uuid,
+            EntityKind::AreaEffectCloud(e) => e.uuid,
+            EntityKind::SmallFireball(e) => e.uuid,
+            EntityKind::LargeFireball(e) => e.core.uuid,
+            EntityKind::WitherSkull(e) => e.uuid,
+            EntityKind::DragonFireball(e) => e.uuid,
+            EntityKind::EndCrystal(e) => e.uuid,
+            EntityKind::FireworkRocket(e) => e.uuid,
+            EntityKind::Painting(e) => e.uuid,
+            EntityKind::EyeOfEnder(e) => e.uuid,
+            EntityKind::Decor(e) => e.base.uuid,
+            EntityKind::Cushion(e) => e.base.uuid,
+            EntityKind::WindCharge(e) => e.uuid,
+            EntityKind::FishingHook(e) => e.uuid,
+            _ => return None,
+        })
+    }
+
     /// `Entity.entityTags()`：生物读 [`mob::Mob::tags`]，别的实体读自己的一份。
     ///
     /// `Entity.entityTags()`: a mob reads [`mob::Mob::tags`]; other entities their own copy.

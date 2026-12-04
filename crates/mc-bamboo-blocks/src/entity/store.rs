@@ -1907,8 +1907,11 @@ impl EntityStore {
         let old_sections = section_range(&entry.public.bounding_box());
         let old_watch =
             (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
+        let old_uuid = entry.public.uuid;
         let (mut entity, mob_public) = entry.into_entity_reusing();
         let result = f(&mut entity);
+        entity.adopt_kind_uuid();
+        self.follow_uuid_change(old_uuid, &mut entity);
         let new = entity.split_reusing(mob_public);
         let new_chunk = new.public.chunk_position();
         if old_chunk != new_chunk {
@@ -1951,11 +1954,31 @@ impl EntityStore {
         if self.index.contains_key(&uid) {
             return self.with_mut(uid, f);
         }
-        let row = self.pending.iter_mut().find(|row| row.public.uid == uid)?;
-        let mut entity = row.clone().into_entity();
+        let index = self.pending.iter().position(|row| row.public.uid == uid)?;
+        let mut entity = self.pending[index].clone().into_entity();
+        let old_uuid = entity.uuid;
         let result = f(&mut entity);
-        *row = entity.split();
+        entity.adopt_kind_uuid();
+        self.follow_uuid_change(old_uuid, &mut entity);
+        self.pending[index] = entity.split();
         Some(result)
+    }
+
+    /// 回调改了已登记实体的 UUID 时让登记表跟着换；新值已被占用就换回原值。
+    /// 官方加入世界后不再改 UUID（`/data` 会换回去），这里只服务夹具和测试。
+    ///
+    /// Move the registry claim when a callback changed a registered entity's UUID, keeping
+    /// the old one if the new value is taken. Vanilla never changes a UUID after admission
+    /// (`/data` restores it), so this serves fixtures and tests.
+    fn follow_uuid_change(&self, old: [u8; 16], entity: &mut Entity) {
+        if entity.uuid == old || self.registered_uid(&old) != Some(entity.id) {
+            return;
+        }
+        self.release_uuid(old, entity.id);
+        if !self.claim_uuid(entity.uuid, entity.id) {
+            entity.set_uuid(old);
+            self.claim_uuid(old, entity.id);
+        }
     }
 
     /// 同 [`EntityStore::with_mut`]，但回调是 `dyn`，给 `&mut dyn Level` 用。
@@ -2507,6 +2530,7 @@ impl EntityStore {
         ));
         entity.random = JavaRandom::new(self.next_entity_seed());
         let drawn = super::mob::insecure_uuid(&mut entity.random);
+        entity.adopt_kind_uuid();
         entity.set_uuid(if entity.uuid_assigned {
             entity.uuid
         } else {
@@ -2640,7 +2664,10 @@ impl EntityStore {
             return row;
         }
         let mut entity = row.into_entity();
-        entity.set_uuid(drawn);
+        entity.adopt_kind_uuid();
+        if !entity.uuid_assigned {
+            entity.set_uuid(drawn);
+        }
         entity.split()
     }
 
@@ -2883,6 +2910,13 @@ impl EntityStore {
             Some(slot) => (slot.row, slot.mob_public),
             None => (self.allocate_slot(), None),
         };
+        // 实体刻里不许改种类层的身份：存档、登记表和行为会各读各的。
+        // An entity tick must not rewrite the kind-level identity; saves, the registry and
+        // behaviour would read different values.
+        debug_assert!(
+            entity.kind_uuid().is_none_or(|uuid| uuid == entity.uuid),
+            "kind-level UUID changed during a tick"
+        );
         let split = entity.split_reusing(mob_public);
         if let Some(before) = self.taken_snapshots.remove(&uid) {
             let after = Self::watch_facts(&split.public);
@@ -4396,6 +4430,52 @@ mod tests {
         assert!(a.has_mob_uuid(&[0; 16]));
         a.end_tick();
         assert!(!a.has_mob_uuid(&[0; 16]));
+    }
+
+    /// 夹具直接写种类层的 UUID 时，公共字段、存档读的那份和登记表都跟着走；
+    /// 改成已被占用的值时换回原值。
+    ///
+    /// A fixture writing the kind-level UUID moves the shared field and the registry with
+    /// it; switching to a taken value restores the old identity.
+    #[test]
+    fn kind_level_uuid_writes_are_adopted_and_reindexed() {
+        let mut store = EntityStore::new();
+        let mut cow = Entity::cow(Vec3::new(0.5, 64.0, 0.5));
+        cow.kind.mob_mut().unwrap().uuid = [3; 16];
+        let first = store.spawn(cow);
+        assert_eq!(store.public_at(first).unwrap().uuid, [3; 16]);
+        assert_eq!(store.uid_by_uuid(&[3; 16]), Some(first));
+
+        store.with_mut(first, |entity| {
+            entity.kind.mob_mut().unwrap().uuid = [4; 16];
+        });
+        assert_eq!(store.public_at(first).unwrap().uuid, [4; 16]);
+        assert_eq!(store.uid_by_uuid(&[3; 16]), None);
+        assert!(!store.has_mob_uuid(&[3; 16]));
+        assert_eq!(store.uid_by_uuid(&[4; 16]), Some(first));
+
+        let mut other = Entity::cow(Vec3::new(2.5, 64.0, 0.5));
+        other.set_uuid([5; 16]);
+        let second = store.spawn(other);
+        store.with_mut(first, |entity| entity.set_uuid([5; 16]));
+        assert_eq!(store.uid_by_uuid(&[5; 16]), Some(second));
+        assert_eq!(store.uid_by_uuid(&[4; 16]), Some(first));
+        let kept = store.get(first).unwrap();
+        assert_eq!(kept.uuid, [4; 16]);
+        assert_eq!(kept.kind.mob().unwrap().uuid, [4; 16]);
+
+        store.begin_tick();
+        let mut pending = Entity::cow(Vec3::new(4.5, 64.0, 0.5));
+        pending.set_uuid([6; 16]);
+        let third = store.spawn(pending);
+        assert!(
+            store
+                .with_mut_including_pending(third, |entity| entity.set_uuid([7; 16]))
+                .is_some()
+        );
+        store.end_tick();
+        assert_eq!(store.uid_by_uuid(&[7; 16]), Some(third));
+        assert!(!store.has_mob_uuid(&[6; 16]));
     }
 
     fn item_at(x: f64) -> Entity {
