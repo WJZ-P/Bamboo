@@ -12,7 +12,7 @@ use mc_bamboo_data::{blocks, registries::attribute, villager as villager_data};
 use mc_bamboo_protocol::components::value::GlobalPos;
 
 use super::{
-    super::{MobPublic as KindPublicMob, MobType, camel, goals, living},
+    super::{MobPublic as KindPublicMob, MobType, goals, living},
     behavior::Cx,
     memory::{MemoryType, MemoryValue, NearestVisible},
 };
@@ -460,16 +460,14 @@ fn mob_view(
 ) -> LivingView {
     let (width, height) = mob.dimensions();
     let half = f64::from(width) / 2.0;
-    // 骆驼坐下时 `getEyeHeight()` 跟着姿势变（2.275 → 0.845），看它的幼崽的
-    // `LookControl` 读的就是这个动态眼高，不能用按种类算出来的静态值。
-    // A sitting camel's `getEyeHeight()` follows the pose (2.275 → 0.845); a
-    // watching baby's `LookControl` reads that live eye height, not a static
-    // per-species value.
-    let eye_height = if mob.mob_type.is_camel() {
-        camel::dimensions(mob.baby, mob.camel.pose == camel::Pose::Sitting).2
-    } else {
-        mob.mob_type.dimensions(mob.baby).2
-    };
+    // `getEyeHeight()` 跟着当前尺寸变：骆驼坐下（2.275 → 0.845）、潜影贝张开
+    // （0.5 × (1 + 张开量)）、史莱姆大小、山羊长跳姿势等。看它的生物的
+    // `LookControl` 读的是这个实时眼高，不能用按种类算出来的静态值。
+    // `getEyeHeight()` follows the current dimensions: a sitting camel
+    // (2.275 → 0.845), an open shulker (0.5 × (1 + peek)), slime sizes, a
+    // long-jumping goat. A watching mob's `LookControl` reads that live eye
+    // height, not a static per-species value.
+    let eye_height = mob.eye_height;
     LivingView {
         uid,
         player: false,

@@ -365,10 +365,10 @@ pub fn run(java: &str, args: &[&str]) -> Result<(), String> {
     let restored_idx_tag =
         read_saved_data_at(&out_idx_path).ok_or("official_last_id.dat missing or unreadable")?;
     let restored_idx = MapIndex::from_tag(&restored_idx_tag);
-    if restored_idx.last_map_id != 7 {
+    if restored_idx.last_map_id() != 7 {
         return Err(format!(
             "official -> Bamboo last_id.dat differs: expected 7, got {}",
-            restored_idx.last_map_id
+            restored_idx.last_map_id()
         ));
     }
 
@@ -911,7 +911,7 @@ fn run_map_extending_scenario(break_map_extend: bool) -> Vec<BambooMapExtendingC
         3,
         MapItemSavedData::create_fresh(0.0, 0.0, 0, true, false, "minecraft:overworld").locked(),
     );
-    store.index.last_map_id = 3;
+    store.index = MapIndex::new(3);
 
     let mut map0 = make_filled_map(0);
     {

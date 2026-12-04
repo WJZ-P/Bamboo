@@ -225,6 +225,8 @@ enum Line {
     EggThrow(egg::EggThrowCase),
     EggDispense(egg::EggDispenseCase),
     DispenserSpawnEgg(egg::DispenserSpawnEggCase),
+    SpawnEggData(egg::SpawnEggDataCase),
+    SquidEgg(egg::SquidEggCase),
     DispenserMob {
         name: String,
         result: Vec<i32>,
@@ -247,6 +249,7 @@ enum Line {
     BeeLocate(Box<bee_locate::BeeLocateCase>),
     BeeRelease(Box<bee_release::BeeReleaseCase>),
     Golem(Box<golem::GolemCase>),
+    GolemPattern(Box<golem::GolemPattern>),
     CopperGolem(Box<copper_golem::CopperGolemCase>),
     GolemAttackRoll(golem::GolemAttackRollCase),
     GolemSave(Box<golem::GolemSaveCase>),
@@ -276,6 +279,14 @@ enum Line {
     PhantomSpawn(Box<phantom::PhantomSpawnCase>),
     Phantom(Box<phantom::PhantomCase>),
     WaterMob(Box<water_mob::WaterMobCase>),
+    DolphinGrace(Box<water_mob::DolphinGraceCase>),
+    /// 传送山羊时头部朝向相对身体的夹角：身体、目标朝向、官方夹出来的头部朝向（原始位）。
+    ///
+    /// The goat's head yaw clamp on teleport: body, target yaw and vanilla's clamped head
+    /// yaw (raw bits).
+    GoatHead {
+        rows: Vec<[i32; 3]>,
+    },
     Nautilus(Box<nautilus::NautilusCase>),
     AxolotlBreed(water_mob::AxolotlBreedCase),
     WindCharge(Box<wind_charge::WindChargeCase>),
@@ -2744,6 +2755,19 @@ impl Report {
                     }
                 }
                 Line::DispenserSpawnEgg(case) => self.replay_dispenser_spawn_egg(&case),
+                Line::SpawnEggData(case) => {
+                    let break_test = self.break_test.clone();
+                    let before = self.mismatches.len();
+                    case.replay(self, break_test.as_deref());
+                    if let Some(break_test) = break_test.as_deref()
+                        && self.mismatches.len() > before
+                    {
+                        for message in &mut self.mismatches[before..] {
+                            *message = format!("{break_test}: {message}");
+                        }
+                    }
+                }
+                Line::SquidEgg(case) => case.replay(self),
                 Line::EnderPearl(case) => self.replay_ender_pearl(&case),
                 Line::PearlThrow(case) => self.replay_pearl_throw(&case),
                 Line::Squid(case) => self.replay_squid(&case),
@@ -2762,6 +2786,7 @@ impl Report {
                 Line::BeeLocate(case) => self.replay_bee_locate(&case),
                 Line::BeeRelease(case) => self.replay_bee_release(&case),
                 Line::Golem(case) => self.replay_golem(&case),
+                Line::GolemPattern(case) => self.replay_golem_pattern(&case),
                 Line::CopperGolem(case) => self.replay_copper_golem(&case),
                 Line::GolemAttackRoll(case) => self.replay_golem_attack_roll(&case),
                 Line::GolemSave(case) => self.replay_golem_save(&case),
@@ -2795,6 +2820,21 @@ impl Report {
                     self.label_break(before, &[("phantom_cat", "phantom_cat")], case.name());
                 }
                 Line::WaterMob(case) => self.replay_water_mob(&case),
+                Line::DolphinGrace(case) => self.replay_dolphin_grace(&case),
+                Line::GoatHead { rows } => {
+                    self.cases += 1;
+                    for [body, yaw, head] in rows {
+                        self.steps += 1;
+                        let (body, yaw) = (f32::from_bits(body as u32), f32::from_bits(yaw as u32));
+                        let ours = mc_bamboo_blocks::entity::mob::goat::clamped_head_rot(body, yaw);
+                        if ours.to_bits() as i32 != head {
+                            self.mismatch(format!(
+                                "goat_teleport_head body {body} yaw {yaw}: official {}, bamboo {ours}",
+                                f32::from_bits(head as u32)
+                            ));
+                        }
+                    }
+                }
                 Line::Nautilus(case) => self.replay_nautilus(&case),
                 Line::AxolotlBreed(case) => self.replay_axolotl_breed(&case),
                 Line::WindCharge(case) => self.replay_wind_charge(&case),
@@ -3547,6 +3587,9 @@ impl Report {
                     // 130 炽足兽（下界生物各占一段编号，避开 90 段）。
                     // 130 strider (each nether batch has its own range, clear of the 90s).
                     130 => mc_bamboo_blocks::entity::mob::MobType::Strider,
+                    // 131 潜影贝：山羊长跳场景里的硬碰撞实体。
+                    // 131 shulker: the hard collider in the goat long-jump scene.
+                    131 => mc_bamboo_blocks::entity::mob::MobType::Shulker,
                     _ => mc_bamboo_blocks::entity::mob::MobType::Cow,
                 };
                 // 幼年标志和破门是僵尸一系专属的起始状态。
@@ -3948,9 +3991,21 @@ impl Report {
                     );
                 });
             }
-            if case.name == "zombie_caravan_leashed" {
+            if case.name.starts_with("panda_sneeze_target_") {
+                world.with_entity_mut(ids[1], &mut |e| {
+                    let panda = &mut e.kind.mob_mut().unwrap().panda;
+                    panda.sneeze(true);
+                    panda.sneeze_counter = 19;
+                });
+            }
+            if case.name == "sniffer_leashed" || case.name == "zombie_caravan_leashed" {
                 use mc_bamboo_blocks::entity::mob::leash::{LeashDelayed, set_leashed_to};
-                let holder = ids[3];
+                let holder = if case.name == "sniffer_leashed" {
+                    world.with_entity_mut(ids[1], &mut |e| e.kind.mob_mut().unwrap().no_ai = true);
+                    ids[1]
+                } else {
+                    ids[3]
+                };
                 let uuid = world.entity(holder).unwrap().kind.mob().unwrap().uuid;
                 world.with_entity_mut(ids[0], &mut |e| {
                     set_leashed_to(

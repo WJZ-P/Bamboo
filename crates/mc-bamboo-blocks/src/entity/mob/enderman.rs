@@ -11,8 +11,9 @@ use mc_bamboo_data::{
 use mc_bamboo_nbt::Tag;
 
 use crate::archive::tag;
-use crate::entity::ctx::{BlockView, EntityCtx, PlayerView};
+use crate::entity::ctx::{BlockView, Command, EntityCtx, PlayerView};
 use crate::entity::{Entity, EntityUid, KindPublic};
+use crate::game_event::{GameEvent, dispatch::EventContext};
 use crate::shape::CollisionContext;
 use crate::state::BlockState;
 
@@ -231,7 +232,7 @@ pub(super) fn stop_being_angry(me: &mut Entity, mob: &mut Mob) {
     set_target(me, mob, None);
 }
 
-pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let view = ctx.blocks();
     if view.is_bright_outside() && me.tick_count >= mob.enderman.target_change_time + 600 {
         let eye = BlockPos::containing(me.position.add(Vec3::new(
@@ -348,7 +349,7 @@ impl GazeGoal {
         set_target(me, mob, None);
     }
 
-    pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+    pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if super::goals::combat_target(mob, ctx).is_none() {
             self.active = None;
         }
@@ -378,7 +379,7 @@ impl GazeGoal {
     }
 }
 
-fn teleport(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> bool {
+fn teleport(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     if !living::is_alive(me, mob) {
         return false;
     }
@@ -391,7 +392,7 @@ fn teleport(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> bool {
 fn teleport_towards(
     me: &mut Entity,
     mob: &mut Mob,
-    ctx: &dyn EntityCtx,
+    ctx: &mut dyn EntityCtx,
     player: PlayerView,
 ) -> bool {
     let direction = Vec3::new(me.position.x, me.y_at(0.5), me.position.z)
@@ -403,7 +404,10 @@ fn teleport_towards(
     try_teleport(me, mob, ctx, Vec3::new(x, y, z))
 }
 
-fn try_teleport(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx, wanted: Vec3) -> bool {
+fn try_teleport(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, wanted: Vec3) -> bool {
+    if me.vehicle.is_some() {
+        return false;
+    }
     let view = ctx.blocks();
     let clamped = view.world_border().clamp_vec3(wanted);
     let mut pos = BlockPos::containing(clamped);
@@ -421,6 +425,17 @@ fn try_teleport(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx, wanted: Vec
             {
                 return false;
             }
+            ctx.emit(
+                Command::GameEvent {
+                    event: GameEvent::Teleport,
+                    position: me.position,
+                    context: EventContext {
+                        source_entity: Some(me.id),
+                        ..Default::default()
+                    },
+                },
+                me,
+            );
             if !mob.silent {
                 mob.events.push(MobEvent::Sound {
                     sound: "minecraft:entity.enderman.teleport",
@@ -474,7 +489,7 @@ fn safe_destination(me: &Entity, ctx: &dyn EntityCtx, destination: Vec3) -> bool
     true
 }
 
-pub(super) fn dodge_projectile(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+pub(super) fn dodge_projectile(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     for _ in 0..64 {
         if teleport(me, mob, ctx) {
             break;
@@ -501,7 +516,7 @@ pub(super) fn hurt_if_wet(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
 pub(super) fn after_hurt(
     me: &mut Entity,
     mob: &mut Mob,
-    ctx: &dyn EntityCtx,
+    ctx: &mut dyn EntityCtx,
     source: DamageSource,
 ) {
     let from_living = source.attacker_is_player
@@ -672,6 +687,58 @@ mod tests {
     use super::*;
     use crate::{BlockTicks, World, testing::TestLevel};
     use mc_bamboo_data::blocks;
+
+    #[test]
+    fn only_a_successful_teleport_sends_a_vibration_from_the_origin() {
+        use crate::entity::ctx::PreciseCtx;
+        use crate::game_event::dispatch::{DeliveryMode, EntityListener};
+        for (floor, passenger, success) in [
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            if floor {
+                level.set(BlockPos::new(4, 63, 0), BlockState(blocks::STONE));
+            }
+            let mut world = World::new(&mut level, &mut ticks);
+            let origin = Vec3::new(0.5, 64.0, 0.5);
+            let destination = Vec3::new(4.5, 64.0, 0.5);
+            let mut listener = Entity::by_mob_type(MobType::Cow, Vec3::new(1.5, 64.0, 0.5));
+            listener.with_mob(|_, mob| {
+                mob.entity_listener = Some(EntityListener {
+                    radius: 16,
+                    delivery_mode: DeliveryMode::ByDistance,
+                    vibration: Default::default(),
+                })
+            });
+            let uid = world.spawn_entity(listener);
+            let mut me = Entity::by_mob_type(MobType::Enderman, origin);
+            me.id = uid + 1;
+            me.vehicle = passenger.then_some(uid);
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            assert_eq!(
+                me.with_mob(|me, mob| try_teleport(me, mob, &mut ctx, destination)),
+                Some(success)
+            );
+            let event = world
+                .entity(uid)
+                .unwrap()
+                .kind
+                .mob()
+                .unwrap()
+                .entity_listener
+                .unwrap()
+                .vibration
+                .selector
+                .codec_event();
+            assert_eq!(
+                event.map(|e| (e.event, e.pos, e.source_entity)),
+                success.then_some((GameEvent::Teleport, origin, Some(me.id)))
+            );
+        }
+    }
 
     #[test]
     fn carried_block_round_trips_with_properties_and_air_is_not_carried() {

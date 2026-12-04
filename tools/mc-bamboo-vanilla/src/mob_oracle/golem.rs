@@ -15,6 +15,88 @@ use mc_bamboo_protocol::item::ItemStack;
 use super::*;
 
 #[derive(Debug, Deserialize)]
+pub(super) struct GolemPattern {
+    name: String,
+    frames: Vec<Vec<i64>>,
+}
+
+impl Report {
+    pub(super) fn replay_golem_pattern(&mut self, case: &GolemPattern) {
+        use mc_bamboo_data::blocks;
+        let mut level = super::armor_stand::scene_level();
+        let mut ticks = BlockTicks::default();
+        let iron = case.name.contains("_iron");
+        let material = if iron {
+            blocks::IRON_BLOCK
+        } else {
+            blocks::SNOW_BLOCK
+        };
+        let cells = [
+            (0, 64, material),
+            (
+                0,
+                65,
+                if case.name.ends_with("_incomplete") {
+                    blocks::AIR
+                } else {
+                    material
+                },
+            ),
+            (-1, 65, if iron { material } else { blocks::AIR }),
+            (1, 65, if iron { material } else { blocks::AIR }),
+            (
+                -1,
+                64,
+                if case.name.ends_with("_obstructed") {
+                    blocks::STONE
+                } else {
+                    blocks::AIR
+                },
+            ),
+            (0, 66, blocks::CARVED_PUMPKIN),
+        ];
+        self.cases += 1;
+        for (tick, expected) in case.frames.iter().enumerate() {
+            ticks.set_time(1000 + tick as i64);
+            if let Some((x, y, state)) = tick.checked_sub(1).and_then(|i| cells.get(i)).copied() {
+                World::new(&mut level, &mut ticks).set_block(
+                    BlockPos::new(x, y, 0),
+                    BlockState(state),
+                    3,
+                );
+            }
+            let mut frame: Vec<i64> = cells
+                .iter()
+                .map(|(x, y, _)| i64::from(level.block_state(BlockPos::new(*x, *y, 0)).0))
+                .collect();
+            let ids = level.entities.ids();
+            frame.push(ids.len() as i64);
+            for uid in ids {
+                let entity = level.entities.get(uid).unwrap();
+                let mob = entity.kind.mob().unwrap();
+                frame.extend([
+                    i64::from(mob.mob_type.entity_type()),
+                    entity.position.x.to_bits() as i64,
+                    entity.position.y.to_bits() as i64,
+                    entity.position.z.to_bits() as i64,
+                    i64::from(
+                        mob.mob_type == MobType::IronGolem && mob.iron_golem.is_player_created(),
+                    ),
+                    i64::from(mob.mob_type == MobType::SnowGolem && mob.snow_golem.has_pumpkin()),
+                ]);
+            }
+            if &frame != expected {
+                self.mismatch(format!(
+                    "{} tick {tick}: official {expected:?}, bamboo {frame:?}",
+                    case.name
+                ));
+            }
+            self.steps += 1;
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GolemCase {
     name: String,

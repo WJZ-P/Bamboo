@@ -19,18 +19,19 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use mc_bamboo_auth::{
     ProfileKeySchedule, ServerKeyPair, Timeouts, fetch_profile_keys, public_keys_url,
 };
-use mc_bamboo_data::registries;
+use mc_bamboo_data::{registries, world_registries};
 use mc_bamboo_game::{
     Inbound, InboundReceiver, InboundSender, ServiceProfileKeys, World, WorldConfig,
     admin::{AdminInit, AdminMessage, AdminSnapshot, LoginRefusal, WhitelistReload},
 };
 use mc_bamboo_protocol::{
     GAME_VERSION, PROTOCOL_VERSION,
+    compression::{self, CompressionError},
     frame::{FrameError, append_frame},
     packet::{
         configuration::{
-            Brand, FinishConfiguration, RegistryData, ResourcePackPush, SelectKnownPacks,
-            ServerLink, ServerLinks, UpdateEnabledFeatures,
+            Brand, FinishConfiguration, ResourcePackPush, SelectKnownPacks, ServerLink,
+            ServerLinks, UpdateEnabledFeatures,
         },
         status::StatusResponse,
     },
@@ -75,9 +76,8 @@ const WORLD_STOP_TIMEOUT: Duration = Duration::from_millis(200);
 pub(crate) struct PreEncodedResponses {
     /// 配置阶段开头的几个包。
     pub(crate) configuration_start: Vec<u8>,
-    /// 配置标签之前的注册表帧。
-    /// Registry frames preceding the world's configuration tags.
-    pub(crate) configuration_data: Vec<u8>,
+    compressed_confirmed: OnceLock<Vec<u8>>,
+    compressed_full: OnceLock<Vec<u8>>,
     /// 世界标签之后发送的资源包推送或结束配置通知。
     /// Resource pack push or finish notice following the world's tags.
     pub(crate) after_tags: Vec<u8>,
@@ -126,10 +126,6 @@ impl PreEncodedResponses {
             },
         )?;
 
-        let mut configuration_data = Vec::new();
-        for registry in registries::SYNCED_REGISTRIES {
-            append_frame(&mut configuration_data, &RegistryData { registry })?;
-        }
         let mut finish_configuration = Vec::new();
         append_frame(&mut finish_configuration, &FinishConfiguration)?;
         let mut after_tags = Vec::new();
@@ -149,10 +145,33 @@ impl PreEncodedResponses {
 
         Ok(Self {
             configuration_start,
-            configuration_data,
+            compressed_confirmed: OnceLock::new(),
+            compressed_full: OnceLock::new(),
             after_tags,
             finish_configuration,
         })
+    }
+
+    /// 全服连接协商同一个压缩阈值。首次请求才压缩对应的注册表帧。
+    /// All connections negotiate the server threshold. Compress each registry reply on first use.
+    pub(crate) fn core_registry_reply(
+        &self,
+        confirmed: bool,
+        threshold: Option<i32>,
+    ) -> Result<&[u8], CompressionError> {
+        let (frames, cache) = if confirmed {
+            (world_registries::CORE_CONFIRMED, &self.compressed_confirmed)
+        } else {
+            (world_registries::CORE_FULL, &self.compressed_full)
+        };
+        let Some(threshold) = threshold else {
+            return Ok(frames);
+        };
+        if let Some(bytes) = cache.get() {
+            return Ok(bytes);
+        }
+        let bytes = compression::encode_frames(frames, threshold)?;
+        Ok(cache.get_or_init(|| bytes))
     }
 }
 

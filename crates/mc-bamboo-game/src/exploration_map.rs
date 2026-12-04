@@ -212,7 +212,7 @@ mod tests {
             panic!("seed 42 must locate a buried treasure near the origin");
         };
         assert_eq!(result.map_id, 0);
-        assert_eq!(maps.index.last_map_id, 0);
+        assert_eq!(maps.index.last_map_id(), 0);
         let data = maps.get_mut(0).expect("map 0 created");
         assert_eq!(data.scale, 1);
         assert_eq!(data.dimension, "minecraft:overworld");

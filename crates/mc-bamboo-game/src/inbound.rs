@@ -187,8 +187,10 @@ pub struct Sequenced {
 pub fn channel() -> (InboundSender, InboundReceiver) {
     let (sender, receiver) = mpsc::channel();
     let tags = ConfigurationTags(Arc::new(RwLock::new(crate::NetworkTags::core())));
+    let registries = Arc::new(std::sync::OnceLock::new());
     let sender = InboundSender {
         tags: tags.clone(),
+        registries: Arc::clone(&registries),
         stamp: Stamp(Arc::new(AtomicU64::new(0))),
         sender,
     };
@@ -197,6 +199,7 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
         InboundReceiver {
             receiver,
             tags,
+            registries,
             tags_ready: None,
         },
     )
@@ -231,6 +234,7 @@ impl Stamp {
 #[derive(Clone)]
 pub struct InboundSender {
     tags: ConfigurationTags,
+    registries: Arc<std::sync::OnceLock<Arc<crate::NetworkRegistries>>>,
     stamp: Stamp,
     sender: Sender<Sequenced>,
 }
@@ -240,6 +244,16 @@ impl InboundSender {
     /// The latest configuration tags committed by this world.
     pub fn configuration_tags(&self) -> Arc<crate::NetworkTags> {
         Arc::clone(&self.tags.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// 本世界冻结的注册表帧；沿用核心表的世界没有，连接用生成好的核心帧。
+    /// 只在世界宣布配置就绪之后读。
+    ///
+    /// The registry frames frozen for this world. A world on the core tables has none and
+    /// connections use the generated core frames. Read only after the world announced that
+    /// configuration is ready.
+    pub fn configuration_registries(&self) -> Option<&Arc<crate::NetworkRegistries>> {
+        self.registries.get()
     }
 
     /// 盖上序号发出。世界线程已经结束时失败。
@@ -271,6 +285,7 @@ impl InboundSender {
 pub struct InboundReceiver {
     receiver: Receiver<Sequenced>,
     tags: ConfigurationTags,
+    registries: Arc<std::sync::OnceLock<Arc<crate::NetworkRegistries>>>,
     tags_ready: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -301,6 +316,13 @@ impl InboundReceiver {
     /// Notify once when the world's initial tags are available for configuration.
     pub fn on_initial_tags(&mut self, ready: impl FnOnce() + Send + 'static) {
         self.tags_ready = Some(Box::new(ready));
+    }
+
+    /// 发布本世界冻结的注册表帧，要在 [`publish_initial_tags`](Self::publish_initial_tags) 之前。
+    /// Publish the registry frames frozen for this world, before
+    /// [`publish_initial_tags`](Self::publish_initial_tags).
+    pub(crate) fn publish_registries(&mut self, frames: &Arc<crate::NetworkRegistries>) {
+        let _ = self.registries.set(Arc::clone(frames));
     }
 
     pub(crate) fn publish_initial_tags(

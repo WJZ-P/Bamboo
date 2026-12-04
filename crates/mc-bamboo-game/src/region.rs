@@ -254,6 +254,12 @@ pub(crate) struct Region {
     pub(crate) team_kill_victims: Vec<([u8; 16], String)>,
     /// 等主控转给附近岛的玩家死亡通知。 / Player deaths to forward to nearby islands.
     pub(crate) neutral_deaths: Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
+    /// 合成器本刻产出的地图，交回主控前供本岛配方读取。
+    /// Maps crafted this tick, available to island recipes until hand-back.
+    pub(crate) crafted_maps: Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
+    /// 全服音效交回时投递给其余玩家。
+    /// Global sounds to deliver to remaining players at hand-back.
+    pub(crate) pending_global_sounds: Vec<crate::links::IslandTask>,
     /// 骑乘事件中需在实体同步时交给主控的效果。 / Global effects from riding events, handed off at entity sync.
     pub(crate) riding_global_effects: Vec<crate::global_port::GlobalEffect>,
     /// 拾取事件交给投掷者，跨岛奖励在全岛可借时交付。
@@ -647,6 +653,8 @@ impl Region {
             pending_triggers: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
+            pending_global_sounds: Vec::new(),
+            crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
             remote_advancements: Vec::new(),
             dimension_requests: Vec::new(),
@@ -980,6 +988,7 @@ impl Region {
             pending_triggers: &mut self.pending_triggers,
         });
         let level = RegionLevel {
+            crafted_maps: &mut self.crafted_maps,
             dragon_fight: self
                 .dragon_fight
                 .as_deref()

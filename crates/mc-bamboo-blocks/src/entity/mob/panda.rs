@@ -525,15 +525,23 @@ fn handle_roll(me: &mut Entity, mob: &mut Mob) {
 fn after_sneeze(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     living::play_sound(me, mob, "minecraft:entity.panda.sneeze", 1.0, 1.0);
     let mut others = Vec::new();
-    ctx.for_each_other_in(me.bounding_box().inflate(10.0, 10.0, 10.0), &mut |other| {
-        if let KindPublic::Mob(public) = &other.kind
-            && public.mob_type == MobType::Panda
-            && !public.baby
-            && other.on_ground
-        {
-            others.push(other.uid);
-        }
-    });
+    let thundering = ctx.blocks().is_thundering();
+    ctx.for_each_other_of_types_in(
+        me.bounding_box().inflate(10.0, 10.0, 10.0),
+        &[mc_bamboo_data::registries::entity_type::PANDA],
+        &mut |other| {
+            if let KindPublic::Mob(public) = &other.kind
+                && !public.baby
+                && other.on_ground
+                && !public.in_water
+                && public.panda.flags & (FLAG_ON_BACK | FLAG_SIT | FLAG_ROLL) == 0
+                && public.panda.eat_counter <= 0
+                && !(thundering && public.panda.main_gene == Gene::Worried.id() as u8)
+            {
+                others.push(other.uid);
+            }
+        },
+    );
     if !others.is_empty() {
         ctx.emit(crate::entity::ctx::Command::JumpMobs { others }, me);
     }
@@ -618,7 +626,7 @@ fn add_eating_particles(me: &mut Entity, mob: &mut Mob, held: &ItemStack) {
 ///
 /// `Panda.mobInteract`, ahead of the shared feeding branch.
 pub(super) fn interact(
-    _me: &mut Entity,
+    me: &mut Entity,
     mob: &mut Mob,
     req: &MobInteractRequest,
     scared: bool,
@@ -635,14 +643,14 @@ pub(super) fn interact(
     }
     let food = !req.held.is_empty() && is_food(req.held.item);
     if !food {
-        return None;
+        return super::interact::golden_dandelion(me, mob, req);
     }
     if mob.target.is_some() {
         mob.panda.got_bamboo = true;
     }
     if mob.is_baby() && !mob.age_locked {
         let seconds = (((-mob.age) / 20) as f32 * 0.1_f32) as i32;
-        super::interact::age_up(_me, mob, seconds, true);
+        super::interact::age_up(me, mob, seconds, true);
         return Some(MobInteraction {
             result: InteractionResult::Success,
             shrink_held: !req.creative,
@@ -662,10 +670,10 @@ pub(super) fn interact(
             ..MobInteraction::pass()
         });
     }
-    if mob.panda.is_sitting() || _me.in_water {
+    if mob.panda.is_sitting() || me.in_water {
         return Some(MobInteraction::pass());
     }
-    try_to_sit(_me, mob);
+    try_to_sit(me, mob);
     mob.panda.eat(true);
     let mut drop = None;
     mob.equipment.edit(

@@ -4952,7 +4952,43 @@ impl<'a> World<'a> {
         let now = self.game_time();
         let outcome = entity
             .with_leashable(|me, mob| {
-                // `Entity.interact` 的拴绳分支在 `mobInteract` 之前。
+                // `Mob.interact`：活着时先走 `checkAndHandleImportantInteractions` 的
+                // 刷怪蛋分支（`spawnOffspringFromSpawnEgg`），再到 `Entity.interact` 的
+                // 拴绳分支，最后 `mobInteract`。
+                // `Mob.interact`: while alive, the spawn-egg branch of
+                // `checkAndHandleImportantInteractions` (`spawnOffspringFromSpawnEgg`)
+                // runs first, then the leash branch of `Entity.interact`, then
+                // `mobInteract`.
+                if crate::dispense::is_spawn_egg(request.held.item)
+                    && let Some(mob) = mob.mob_mut()
+                    && crate::entity::mob::living::is_alive(me, mob)
+                {
+                    let kind = mob.mob_type;
+                    let offspring = if kind == crate::entity::mob::MobType::Fox {
+                        crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
+                    } else if crate::entity::mob::squid::is_squid(kind) {
+                        crate::entity::mob::squid::spawn_from_egg(self, me, kind, request)
+                    } else {
+                        None
+                    };
+                    if let Some(outcome) = offspring {
+                        // 消耗了动作：`gameEvent(ENTITY_INTERACT, player)`，在父母的位置。
+                        // The action was consumed: `gameEvent(ENTITY_INTERACT, player)` at
+                        // the parent.
+                        self.game_event(
+                            crate::game_event::GameEvent::EntityInteract,
+                            me.position,
+                            crate::game_event::dispatch::EventContext {
+                                sneaking: request.sneaking,
+                                spectator: request.spectator,
+                                source_player: Some(request.player_uid),
+                                source_entity: Some(request.player_uid),
+                                ..Default::default()
+                            },
+                        );
+                        return outcome;
+                    }
+                }
                 if let Some(outcome) =
                     crate::entity::mob::interact::leash_interact(self, me, mob, request)
                 {
@@ -4961,14 +4997,6 @@ impl<'a> World<'a> {
                 let Some(mob) = mob.mob_mut() else {
                     return crate::entity::mob::interact::MobInteraction::pass();
                 };
-                if mob.mob_type == crate::entity::mob::MobType::Fox
-                    && crate::dispense::is_spawn_egg(request.held.item)
-                    && crate::entity::mob::living::is_alive(me, mob)
-                    && let Some(outcome) =
-                        crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
-                {
-                    return outcome;
-                }
                 crate::entity::mob::interact::interact(
                     me,
                     mob,

@@ -989,10 +989,8 @@ fn is_valid_sit_target(view: &dyn BlockView, pos: BlockPos) -> bool {
     if !state.is_tagged(block_tags::CATS_CAN_SIT_ON) {
         return false;
     }
-    // 箱子打开人数（`ChestBlockEntity.getOpenCount`）暂未暴露在 `BlockView` 上，按关闭处理。
-    // `ChestBlockEntity.getOpenCount` is not exposed on `BlockView` yet; treat chests as closed.
     if state.is(blocks::CHEST) {
-        return true;
+        return view.container_open_count(pos) < 1;
     }
     if state.is(blocks::FURNACE) {
         return state.get(LIT);
@@ -1434,6 +1432,32 @@ pub(super) fn read_nbt(mob: &mut Mob, tag: &Tag) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cat_only_sits_on_a_chest_after_the_last_viewer_closes_it() {
+        use crate::BlockState;
+        use crate::entity::view::{BlockSource, SourceView, ViewFacts};
+        struct Chest(i32);
+        impl BlockSource for Chest {
+            fn block_state(&self, pos: BlockPos) -> BlockState {
+                if pos.y == 64 {
+                    BlockState(blocks::CHEST)
+                } else {
+                    BlockState::AIR
+                }
+            }
+            fn facts(&self) -> ViewFacts {
+                ViewFacts::default()
+            }
+            fn container_open_count(&self, _: BlockPos) -> i32 {
+                self.0
+            }
+        }
+        let pos = BlockPos::new(0, 64, 0);
+        for (open, can_sit) in [(0, true), (1, false), (2, false), (1, false), (0, true)] {
+            assert_eq!(is_valid_sit_target(&SourceView(Chest(open)), pos), can_sit);
+        }
+    }
 
     #[test]
     fn dimensions_attributes_and_defaults_match_vanilla() {

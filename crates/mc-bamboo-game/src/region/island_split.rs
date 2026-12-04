@@ -635,6 +635,8 @@ impl Region {
             pending_triggers: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
+            pending_global_sounds: Vec::new(),
+            crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
             remote_advancements: Vec::new(),
             dimension_requests: Vec::new(),
@@ -934,6 +936,8 @@ impl Region {
             pending_triggers,
             team_kill_victims,
             neutral_deaths,
+            pending_global_sounds,
+            crafted_maps,
             riding_global_effects,
             remote_advancements,
             dimension_requests,
@@ -972,6 +976,8 @@ impl Region {
         self.pending_triggers.extend(pending_triggers);
         self.team_kill_victims.extend(team_kill_victims);
         self.neutral_deaths.extend(neutral_deaths);
+        self.pending_global_sounds.extend(pending_global_sounds);
+        self.crafted_maps.extend(crafted_maps);
         self.riding_global_effects.extend(riding_global_effects);
         self.remote_advancements.extend(remote_advancements);
         self.dimension_requests.extend(dimension_requests);

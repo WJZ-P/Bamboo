@@ -26,7 +26,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
@@ -232,6 +232,9 @@ pub enum Reply {
         seq: u64,
         present: Option<bool>,
     },
+    /// 已保护的区块丢弃这次写入；其余区块继续存盘。
+    /// A write targeting a protected chunk was skipped.
+    Protected { pos: ChunkPos, seq: u64 },
     /// 一份玩家存档已经落盘（成功或失败），世界线程据此结束这次"待写"。
     /// A player save finished (ok or not); the world thread ends that pending write.
     PlayerWritten {
@@ -270,6 +273,7 @@ pub enum Reply {
 /// through the overworld's thread.
 #[derive(Debug)]
 pub struct ChunkIo {
+    protected: Arc<RwLock<HashSet<ChunkPos>>>,
     dir: WorldDir,
     /// 这条 IO 线程管的维度。
     dim: DimId,
@@ -376,6 +380,18 @@ impl ChunkIo {
         self.dim
     }
 
+    /// 在同一把锁下拦住区块、实体、POI、结构引用的写入。返回需报告的区域路径。
+    /// Exclude the chunk, entity, POI and structure writes under one lock and return the region path.
+    pub fn protect_chunk(&self, pos: ChunkPos) -> PathBuf {
+        self.protected
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pos);
+        self.dir
+            .region_dir(self.dim)
+            .join(RegionPos::of(pos).file_name())
+    }
+
     /// 起主世界的 IO 线程（[`Self::open_in`] 的主世界那一份）。
     ///
     /// Start the overworld's IO thread ([`Self::open_in`] for the overworld).
@@ -398,9 +414,23 @@ impl ChunkIo {
         let dead = Arc::new(AtomicBool::new(false));
         let worker_dead = Arc::clone(&dead);
         let in_flight = Arc::new(AtomicUsize::new(0));
-        let worker_in_flight = Arc::clone(&in_flight);
         let wake = Arc::new(OnceLock::new());
-        let worker_wake = Arc::clone(&wake);
+        let protected = Arc::default();
+        let state = Worker {
+            protected: Arc::clone(&protected),
+            dir: layout,
+            tx,
+            in_flight: Arc::clone(&in_flight),
+            wake: Arc::clone(&wake),
+            cache: Cache {
+                dim,
+                ..Cache::default()
+            },
+            latest: HashMap::new(),
+            failed_since_barrier: false,
+            reads: VecDeque::new(),
+            ops: VecDeque::new(),
+        };
         let worker = thread::Builder::new()
             .name(
                 match dim {
@@ -410,19 +440,10 @@ impl ChunkIo {
                 }
                 .to_owned(),
             )
-            .spawn(move || {
-                worker_loop(
-                    layout,
-                    dim,
-                    rx,
-                    tx,
-                    worker_dead,
-                    worker_in_flight,
-                    worker_wake,
-                )
-            })?;
+            .spawn(move || worker_loop(state, rx, worker_dead))?;
         Ok(Self {
             dir: dir.clone(),
+            protected,
             dim,
             known,
             inflight: Arc::default(),
@@ -1055,6 +1076,7 @@ enum Prepared {
 /// The IO thread's state: separate read and write queues with reads first;
 /// writes are compressed in parallel groups before they reach the disk.
 struct Worker {
+    protected: Arc<RwLock<HashSet<ChunkPos>>>,
     dir: WorldDir,
     tx: Sender<Reply>,
     in_flight: Arc<AtomicUsize>,
@@ -1266,14 +1288,23 @@ impl Worker {
             let mut outbox = Vec::new();
             if live.iter().any(|&live| live) {
                 let present = live[0].then(|| matches!(cells[0], Prepared::Data(_)));
+                let protected = self.protected.read().unwrap_or_else(|e| e.into_inner());
+                let skipped = protected.contains(&pos);
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    write_one(&mut self.cache, &self.dir, pos, &cells, timestamp)
+                    if skipped {
+                        Vec::new()
+                    } else {
+                        write_one(&mut self.cache, &self.dir, pos, &cells, timestamp)
+                    }
                 }));
+                drop(protected);
                 let failures = outcome.unwrap_or_else(|_| {
                     vec![("<io task>".to_owned(), "IO task panicked".to_owned())]
                 });
                 // 只有要写的几份都写成功才回 Written；失败绝不谎报成功。
-                if failures.is_empty() {
+                if skipped {
+                    outbox.push(Reply::Protected { pos, seq });
+                } else if failures.is_empty() {
                     outbox.push(Reply::Written { pos, seq, present });
                 } else if report_failures(&mut outbox, failures, Some(pos), Some(seq)) {
                     self.failed_since_barrier = true;
@@ -1326,13 +1357,19 @@ impl Worker {
                 pending,
                 done,
             } => {
-                let result = claim_saved_structure(
-                    &mut self.cache,
-                    &self.dir,
-                    pos,
-                    &name,
-                    initial.as_deref(),
-                );
+                let protected = self.protected.read().unwrap_or_else(|e| e.into_inner());
+                let result = if protected.contains(&pos) {
+                    Ok(false)
+                } else {
+                    claim_saved_structure(
+                        &mut self.cache,
+                        &self.dir,
+                        pos,
+                        &name,
+                        initial.as_deref(),
+                    )
+                };
+                drop(protected);
                 if matches!(result, Ok(true)) {
                     checkpoint
                         .lock()
@@ -1497,30 +1534,8 @@ fn compress_all(
 /// the same chunk queued earlier land before the read); writes are compressed
 /// in parallel groups and land in arrival order; barriers, standalone files
 /// and test seams keep strict arrival order.
-fn worker_loop(
-    dir: WorldDir,
-    dim: DimId,
-    rx: Receiver<Request>,
-    tx: Sender<Reply>,
-    dead: Arc<AtomicBool>,
-    in_flight: Arc<AtomicUsize>,
-    wake: Arc<OnceLock<Thread>>,
-) {
+fn worker_loop(mut worker: Worker, rx: Receiver<Request>, dead: Arc<AtomicBool>) {
     let _guard = DeathGuard(dead);
-    let mut worker = Worker {
-        dir,
-        tx,
-        in_flight,
-        wake,
-        cache: Cache {
-            dim,
-            ..Cache::default()
-        },
-        latest: HashMap::new(),
-        failed_since_barrier: false,
-        reads: VecDeque::new(),
-        ops: VecDeque::new(),
-    };
     let mut disconnected = false;
     loop {
         if worker.reads.is_empty() && worker.ops.is_empty() {
@@ -1796,6 +1811,48 @@ mod tests {
             out.push(reply);
         }
         out
+    }
+
+    #[test]
+    fn protected_cell_rejects_queued_and_shutdown_writes() {
+        let tmp = TempDir::new("protected-cell");
+        let dir = WorldDir::new(&tmp.0);
+        let io = ChunkIo::open(&dir).unwrap();
+        let pos = ChunkPos::new(32031, 32031);
+        let other = ChunkPos::new(0, 0);
+        let initial = Some(vec![1, 2, 3]);
+        io.submit_write_with_poi(pos, 1, initial.clone(), initial.clone(), initial.clone());
+        io.flush().unwrap();
+        let paths = [
+            dir.region_dir(DimId::Overworld),
+            dir.entities_dir(DimId::Overworld),
+            dir.poi_dir(DimId::Overworld),
+        ]
+        .map(|dir| dir.join(RegionPos::of(pos).file_name()));
+        let before = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let (ready, resume) = io.pause_for_test();
+        ready.recv().unwrap();
+        io.submit_write_with_poi(pos, 2, None, None, None);
+        assert_eq!(io.protect_chunk(pos), paths[0]);
+        resume.send(()).unwrap();
+        io.flush().unwrap();
+        assert!(collect(&io).contains(&Reply::Protected { pos, seq: 2 }));
+        assert!(
+            !io.claim_saved_structure(pos, "minecraft:trial_chambers".into())
+                .recv()
+                .unwrap()
+                .unwrap()
+        );
+        io.submit_write_with_poi(pos, 3, Some(vec![9]), Some(vec![9]), Some(vec![9]));
+        io.submit_write(other, 4, initial.clone(), None);
+        io.flush().unwrap();
+        io.submit_read(other, 5, 0);
+        io.flush().unwrap();
+        assert!(collect(&io).iter().any(
+            |r| matches!(r, Reply::Read { pos, chunk, .. } if *pos == other && *chunk == initial)
+        ));
+        drop(io);
+        assert_eq!(paths.map(|path| fs::read(path).unwrap()), before);
     }
 
     /// 外置大区块（`.mcc`）在启动扫描里必须被认出来：官方 `RegionFile.hasChunk`
