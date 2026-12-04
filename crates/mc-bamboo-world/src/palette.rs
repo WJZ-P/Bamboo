@@ -190,6 +190,36 @@ impl Packer {
     }
 }
 
+/// 从第 `start` 个值起顺序取出 `out.len()` 个打包值。按整字推进：每个字只做一次
+/// 除法，字内逐个移位，不像 [`PalettedContainer::get`] 每格两次除法。
+/// 调用方保证 `bits > 0`、数据长到放得下这一段；数据不够长时剩下的留原样。
+///
+/// Read `out.len()` packed values starting at value `start`. One division per
+/// word and a shift per value inside it, unlike [`PalettedContainer::get`] which
+/// divides twice per cell. Requires `bits > 0` and data long enough; a short
+/// array leaves the rest of `out` untouched.
+pub(crate) fn read_packed_range(data: &[u64], bits: u8, start: usize, out: &mut [u32]) {
+    debug_assert!(bits > 0, "位数为 0 的容器只有一个值，不该走打包读");
+    let per_word = values_per_word(bits);
+    let mask = (1u64 << bits) - 1;
+    let mut value = start;
+    let mut written = 0;
+    while written < out.len() {
+        let slot = value % per_word;
+        let Some(&word) = data.get(value / per_word) else {
+            break;
+        };
+        let take = (per_word - slot).min(out.len() - written);
+        let mut word = word >> (slot * bits as usize);
+        for slot in &mut out[written..written + take] {
+            *slot = (word & mask) as u32;
+            word >>= bits;
+        }
+        written += take;
+        value += take;
+    }
+}
+
 /// 按顺序取出打包数据里的前 `entries` 个值。按整字推进，不逐格做除法。
 /// 调用方保证 `bits > 0`；数据不够长时只走到数据末尾。
 ///

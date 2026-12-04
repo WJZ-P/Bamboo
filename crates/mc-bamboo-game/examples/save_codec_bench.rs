@@ -5,6 +5,7 @@
 //! ```text
 //! cargo run --release -p mc-bamboo-game --example save_codec_bench -- \
 //!     --world <世界目录> [--rounds 3] [--limit 0]
+//!     [--only decode|encode|names|sync|light]
 //! ```
 //!
 //! 每一段对全部区块各跑 `--rounds` 轮，报告每柱的均值和中位数（取各轮中位数里最小的
@@ -81,6 +82,25 @@ fn main() {
             names.len(),
             lookups.total * 1e6 / names.len().max(1) as f64,
             lookups.total
+        );
+        return;
+    }
+    if option("--only").as_deref() == Some("light") {
+        // 天空光源表：整柱解码里的一步，单独量一遍（读盘组装每柱算一次）。
+        // The sky-light source table, one step of a whole-column decode, timed on
+        // its own (a disk assembly computes it once per column).
+        let columns: Vec<_> = chunks
+            .iter()
+            .map(|chunk| codec.decode(chunk.pos, &chunk.packed).expect("解码").column)
+            .collect();
+        let light = stage_indexed(rounds, columns.len(), |index| {
+            black_box(mc_bamboo_world::light::SkyLightSources::fill_from(
+                columns[index].chunk_column().chunk(),
+            ));
+        });
+        println!(
+            "    light: mean {:.4} ms/col, median {:.4} ms/col, total {:.1} ms",
+            light.mean, light.median, light.total
         );
         return;
     }
