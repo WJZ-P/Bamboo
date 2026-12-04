@@ -48,9 +48,44 @@ impl fmt::Display for NotReady {
 impl std::error::Error for NotReady {}
 
 #[derive(Debug)]
-struct PendingDisplayText {
-    rows: Vec<usize>,
+struct PendingEntityReads {
+    text: Vec<usize>,
+    anger: Vec<usize>,
+    needs_world: bool,
     waiting: bool,
+}
+
+/// 先查当前维度，再查其余已加载维度；同批尚未发布的行查不到。
+/// Search the current dimension first, then other loaded dimensions, before publishing this batch.
+pub(crate) fn prepare_loaded_anger(
+    world: &impl crate::command::command_world::Dims,
+    row: &mut EntityRow,
+) {
+    use mc_bamboo_blocks::entity::{KindState, mob::neutral::LoadedTarget};
+    let KindState::Mob(mob) = &mut row.state.kind else {
+        return;
+    };
+    if !mob.needs_anger_read() {
+        return;
+    }
+    let here = world.here();
+    let found = mob.angry_at_to_resolve().and_then(|uuid| {
+        let lookup = |region: &Region| {
+            region
+                .players
+                .iter()
+                .find(|(_, p)| p.uuid.as_bytes() == &uuid)
+                .map(|(id, p)| LoadedTarget::player(p.view(*id)))
+                .or_else(|| region.entities.loaded_anger_target(&uuid))
+        };
+        lookup(here).or_else(|| {
+            world
+                .shares()
+                .filter(|r| r.dim != here.dim)
+                .find_map(lookup)
+        })
+    });
+    mob.prepare_loaded_anger(here.tick.game_time(), here.global.difficulty as i32, found);
 }
 
 /// 一个区块位置上这一层知道的全部内容。
@@ -104,7 +139,7 @@ pub struct RegionColumn {
     /// never pristine and its unload always writes, or the stale entities on
     /// disk would come back.
     entities_changed: bool,
-    pending_text: Option<Box<PendingDisplayText>>,
+    pending_reads: Option<Box<PendingEntityReads>>,
     /// 计算池预编码好的网络区块包体（仅缓存提示，不进存档也不影响原样判定）。
     /// 交付装表后若 `rebind_area` 未补建光照段，直接按当前版本号放进 `chunk_cache`。
     ///
@@ -149,7 +184,7 @@ impl Parts {
             poi_version_changed: self.poi_version_changed,
             legacy_block_states: false,
             entities_changed: false,
-            pending_text: None,
+            pending_reads: None,
             preencoded_body: None,
         })
     }
@@ -433,7 +468,7 @@ impl RegionColumn {
             poi_version_changed: false,
             legacy_block_states: false,
             entities_changed: false,
-            pending_text: None,
+            pending_reads: None,
             preencoded_body: None,
         }
     }
@@ -454,7 +489,7 @@ impl RegionColumn {
             poi_version_changed: parts.poi_version_changed,
             legacy_block_states: false,
             entities_changed: false,
-            pending_text: None,
+            pending_reads: None,
             preencoded_body: None,
         })
     }
@@ -510,7 +545,7 @@ impl RegionColumn {
             self.books = source.books;
         }
         self.entities = source.entities;
-        self.pending_text = source.pending_text;
+        self.pending_reads = source.pending_reads;
         // POI 是盘上的第三份数据；和 pendingBlockEntities 一样，续跑阶段换方块层时
         // 必须原样带回，否则读盘后村庄判定会丢掉所有已登记的 POI。
         self.poi = source.poi;
@@ -537,49 +572,56 @@ impl RegionColumn {
 
     /// 保存解码期记录的实体行号。
     /// Keep the affected row indices collected during decoding.
-    pub(super) fn mark_display_text(&mut self, rows: Vec<usize>) {
-        if !rows.is_empty() {
-            self.pending_text = Some(Box::new(PendingDisplayText {
-                rows,
+    pub(super) fn mark_entity_reads(&mut self, text: Vec<usize>, anger: Vec<usize>, lookup: bool) {
+        if !text.is_empty() || !anger.is_empty() {
+            self.pending_reads = Some(Box::new(PendingEntityReads {
+                needs_world: !text.is_empty() || lookup,
+                text,
+                anger,
                 waiting: false,
             }));
         }
     }
 
-    /// 本柱是否仍有文字需向世界查询。
+    /// 本柱的文字或仇恨目标是否需要借整个世界。
     /// Whether the column still needs world context.
-    pub(crate) fn has_pending_text(&self) -> bool {
-        self.pending_text.is_some()
+    pub(crate) fn has_pending_reads(&self) -> bool {
+        self.pending_reads
+            .as_ref()
+            .is_some_and(|read| read.needs_world)
     }
 
     /// 收回尚未交付的柱时放弃这一代的借岛请求。
     /// Release the borrow request for a reclaimed delivery.
-    pub(crate) fn cancel_text_borrow(&mut self) {
-        if let Some(pending) = &mut self.pending_text {
+    pub(crate) fn cancel_read_borrow(&mut self) {
+        if let Some(pending) = &mut self.pending_reads {
             pending.waiting = false;
         }
     }
 
     /// 同一次等待只向主控排一个请求。
     /// Request a master rendezvous once per wait.
-    pub(crate) fn request_text_borrow(&mut self) -> bool {
-        self.pending_text
+    pub(crate) fn request_read_borrow(&mut self) -> bool {
+        self.pending_reads
             .as_mut()
             .is_some_and(|pending| !std::mem::replace(&mut pending.waiting, true))
     }
 
     /// 在实体第一次入表之前，用本柱方块和借来的世界展开文字。
     /// Resolve against local column blocks and the borrowed world before publishing any rows.
-    pub(crate) fn resolve_display_text(
+    pub(crate) fn resolve_entity_reads(
         &mut self,
         world: &impl crate::command::command_world::Dims,
         pos: ChunkPos,
     ) {
-        let Some(pending) = self.pending_text.take() else {
+        let Some(pending) = self.pending_reads.take() else {
             return;
         };
         let mut entities = std::mem::take(&mut self.entities);
-        for index in pending.rows {
+        for index in pending.anger {
+            prepare_loaded_anger(world, &mut entities.rows_mut()[index]);
+        }
+        for index in pending.text {
             let row = &mut entities.rows_mut()[index];
             crate::command::text::display::resolve(
                 world,
@@ -966,7 +1008,7 @@ impl Region {
 
     /// 不检查前提地放入一个区块束，前提由调用方保证。
     fn insert_column_unchecked(&mut self, pos: ChunkPos, mut column: Box<RegionColumn>) {
-        column.resolve_display_text(self, pos);
+        column.resolve_entity_reads(self, pos);
         let now = self.block_ticks.now();
         let RegionColumn {
             column: world,
@@ -982,7 +1024,7 @@ impl Region {
             poi_version_changed,
             legacy_block_states,
             entities_changed,
-            pending_text: _,
+            pending_reads: _,
             preencoded_body,
         } = *column;
         #[cfg(feature = "pipeline-bench")]

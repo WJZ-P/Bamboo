@@ -791,6 +791,12 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         out.retain(|(existing, _)| existing != key);
         out.push((key.clone(), value.clone()));
     }
+    if let Some(remaining) = mob.anger_read.as_ref().and_then(|read| read.remaining) {
+        // 信箱里的柱可能在交付前退回磁盘，此时还没有读档当刻的世界时间。
+        // A mailbox column can return to disk before receiving the loading world's clock.
+        out.retain(|(key, _)| key != "anger_end_time");
+        put(&mut out, "AngerTime", Tag::Int(remaining));
+    }
     Ok(Tag::Compound(out))
 }
 
@@ -1321,6 +1327,7 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         if mob.mob_type == MobType::Enderman {
             super::enderman::read_nbt(mob, tag);
         }
+        super::neutral::begin_read(me, mob, tag);
         if mob.mob_type == MobType::ArmorStand {
             // `ArmorStand.readAdditionalSaveData`：读专属键，`NoAI` 恒真，并按标志恢复尺寸。
             // `ArmorStand.readAdditionalSaveData`: the keys, no AI, and the flag-driven size.
@@ -1636,11 +1643,7 @@ fn read_tame(mob: &mut super::Mob, tag: &Tag) {
     mob.tame.set_in_sitting_pose(sitting);
 }
 
-/// `Wolf.readAdditionalSaveData`。旧的 `AngerTime` 要用读盘时的游戏时刻换算，
-/// 这里拿不到，按没有仇恨处理；`angry_at` 只记 UUID，不当场设目标。
-///
-/// `Wolf.readAdditionalSaveData`. Legacy `AngerTime` needs the game time and is
-/// read as no anger; `angry_at` keeps the UUID without setting a target.
+/// 狼的专用存档字段。 / Wolf-specific save fields.
 fn read_wolf(mob: &mut super::Mob, tag: &Tag) {
     if let Some(variant) = tag::string_or(tag, "variant").and_then(super::wolf::variant_id) {
         mob.wolf.variant = variant;

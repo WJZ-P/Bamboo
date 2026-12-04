@@ -36,6 +36,13 @@ pub(crate) const MAX_VIEW_DISTANCE: i32 = 32;
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
+/// 已发状态日志最多记几个区块；一批最多发 [`MAX_CHUNKS_PER_TICK`] 个，再加上几个跳过后
+/// 放回的，平时记得下。视图变化的那一刻会超，那时配对本来就要整个重判。
+///
+/// How many chunks the sent-state log holds; a batch is at most
+/// [`MAX_CHUNKS_PER_TICK`] plus a few put back, so it normally fits. A view
+/// change overflows it, and pairing re-judges everything then anyway.
+const TRACKED_LOG_CAP: usize = 128;
 const START_CHUNKS_PER_TICK: f32 = 9.0;
 /// 收到第一次确认之后，最多有多少批在路上。在那之前只有一批。
 const MAX_UNACKNOWLEDGED_BATCHES: i32 = 10;
@@ -142,6 +149,16 @@ pub(crate) struct PlayerChunkSender {
     /// Bumped on every change to `pending`; entity pairing uses it to tell
     /// whether the sent chunks changed (see [`ChunkTracker::pairing_state`]).
     changes: u64,
+    /// 上次 [`ChunkTracker::drain_tracked_changes`] 以后进出过 `pending` 的区块，玩家之间的
+    /// 配对靠它只重判这些区块里的目标。记满 [`TRACKED_LOG_CAP`] 个或者整个清空过时不再记，
+    /// 只留 `tracked_log_full`。
+    ///
+    /// Chunks that entered or left `pending` since the last
+    /// [`ChunkTracker::drain_tracked_changes`]; player pairing re-judges only
+    /// the targets in them. Past [`TRACKED_LOG_CAP`] entries, or after a wholesale
+    /// clear, only `tracked_log_full` is kept.
+    tracked_log: Vec<ChunkPos>,
+    tracked_log_full: bool,
     now: Instant,
     desired_chunks_per_tick: f32,
     batch_quota: f32,
@@ -154,6 +171,8 @@ impl Default for PlayerChunkSender {
         Self {
             pending: BTreeMap::new(),
             changes: 0,
+            tracked_log: Vec::new(),
+            tracked_log_full: false,
             now: Instant::now(),
             desired_chunks_per_tick: START_CHUNKS_PER_TICK,
             batch_quota: 0.0,
@@ -171,12 +190,14 @@ impl PlayerChunkSender {
 
     fn mark_pending(&mut self, pos: ChunkPos) {
         self.changes += 1;
+        self.log_tracked(pos);
         self.pending.entry(pos).or_insert(self.now);
     }
 
     /// 这个区块离开了视图，返回客户端是否已经有它，有的话要发 `forget_level_chunk`。
     fn drop_chunk(&mut self, pos: ChunkPos) -> bool {
         self.changes += 1;
+        self.log_tracked(pos);
         self.pending.remove(&pos).is_none()
     }
 
@@ -185,7 +206,24 @@ impl PlayerChunkSender {
     /// Clear the pending chunks.
     fn clear_pending(&mut self) {
         self.changes += 1;
+        self.tracked_log_full = true;
+        self.tracked_log.clear();
         self.pending.clear();
+    }
+
+    /// 记下一个已发状态可能变了的区块。
+    ///
+    /// Note a chunk whose sent state may have changed.
+    fn log_tracked(&mut self, pos: ChunkPos) {
+        if self.tracked_log_full {
+            return;
+        }
+        if self.tracked_log.len() >= TRACKED_LOG_CAP {
+            self.tracked_log_full = true;
+            self.tracked_log.clear();
+            return;
+        }
+        self.tracked_log.push(pos);
     }
 
     fn is_pending(&self, pos: ChunkPos) -> bool {
@@ -210,6 +248,17 @@ impl PlayerChunkSender {
     pub(crate) fn fill_quota_for_test(&mut self) {
         self.on_batch_received(f32::MAX);
         self.batch_quota = 64.0;
+    }
+
+    /// 测试专用：假装客户端确认了一批、要每刻 `desired` 个区块（正式路径的
+    /// `chunk_batch_received`），这样一刻只发几个，`pending` 一点点变短。
+    ///
+    /// Test-only: pretend the client acknowledged a batch asking for `desired`
+    /// chunks per tick (the real `chunk_batch_received`), so only a few go out
+    /// each tick and `pending` shrinks bit by bit.
+    #[cfg(test)]
+    pub(crate) fn acknowledge_for_test(&mut self, desired: f32) {
+        self.on_batch_received(desired);
     }
 
     /// 在区块离开 `pending` 之前，把这一刻写进出站缓冲的墙上延迟记进剖析器。
@@ -288,8 +337,9 @@ impl PlayerChunkSender {
         nearest.sort_by_key(|&pos| distance_squared(center, pos));
         nearest.truncate(count);
         self.record_batch(&nearest, profiler);
-        for pos in &nearest {
-            self.pending.remove(pos);
+        for &pos in &nearest {
+            self.pending.remove(&pos);
+            self.log_tracked(pos);
         }
         self.changes += 1;
         nearest
@@ -558,6 +608,23 @@ impl ChunkTracker {
     /// every chunk is too.
     pub(crate) fn pairing_state(&self) -> (Option<ChunkView>, u64) {
         (self.view, self.sender.changes)
+    }
+
+    /// 取走上次取走以后 [`Self::is_chunk_tracked`] 可能变了的区块（视图不变时只有进出过
+    /// `pending` 的那些），逐个交给 `each`。记不全时返回 `false`：调用方要当成任何区块都
+    /// 可能变了。视图本身的变化不在这里，调用方另看 [`Self::view`]。
+    ///
+    /// Take the chunks whose [`Self::is_chunk_tracked`] may have changed since
+    /// the last call (with the view unchanged, the ones that entered or left
+    /// `pending`), handing each to `each`. Returns `false` when the log is
+    /// incomplete: the caller must assume any chunk may have changed. Changes
+    /// of the view itself are not logged; callers watch [`Self::view`].
+    pub(crate) fn drain_tracked_changes(&mut self, mut each: impl FnMut(ChunkPos)) -> bool {
+        let complete = !std::mem::take(&mut self.sender.tracked_log_full);
+        for pos in self.sender.tracked_log.drain(..) {
+            each(pos);
+        }
+        complete
     }
 
     /// 当前跟踪范围；还没有视图时是 `None`。

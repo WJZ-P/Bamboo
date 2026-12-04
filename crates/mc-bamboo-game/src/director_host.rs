@@ -1532,6 +1532,33 @@ impl DirectorHost {
             .and_then(|partition| partition.island_of_chunk(pos))
     }
 
+    /// 按附近区块的现有归属投递；一格余量涵盖中心在盒外的中立生物。
+    /// Route by existing chunk ownership, allowing for a neutral mob centered just outside the box.
+    pub(crate) fn post_neutral_death(
+        &mut self,
+        from: RegionId,
+        death: mc_bamboo_blocks::entity::mob::neutral::PlayerDeath,
+    ) {
+        self.assert_real_host();
+        let area = death.area().inflated(1.);
+        let mut recipients = BTreeSet::new();
+        for x in (area.min_x.floor() as i32 >> 4)..=(area.max_x.floor() as i32 >> 4) {
+            for z in (area.min_z.floor() as i32 >> 4)..=(area.max_z.floor() as i32 >> 4) {
+                if let Some(id) = self.island_of(ChunkPos::new(x, z))
+                    && id != from
+                {
+                    recipients.insert(id);
+                }
+            }
+        }
+        for id in recipients {
+            self.posts
+                .entry(id)
+                .or_default()
+                .push(Posted::NeutralDeath(death));
+        }
+    }
+
     /// 一个岛按（x，z）最小的 section；分区器里没有它时取 `fallback` 所在的 section。
     pub(crate) fn island_origin(&self, id: RegionId, fallback: ChunkPos) -> SectionPos {
         self.assert_real_host();
@@ -1615,6 +1642,18 @@ impl DirectorHost {
         let mut moving = Vec::new();
         for letter in self.posts.remove(&from).unwrap_or_default() {
             match letter {
+                Posted::NeutralDeath(death) => {
+                    if moved.iter().any(|pos| {
+                        let area = death.area().inflated(1.);
+                        pos.x >= (area.min_x.floor() as i32 >> 4)
+                            && pos.x <= (area.max_x.floor() as i32 >> 4)
+                            && pos.z >= (area.min_z.floor() as i32 >> 4)
+                            && pos.z <= (area.max_z.floor() as i32 >> 4)
+                    }) {
+                        moving.push(Posted::NeutralDeath(death));
+                    }
+                    kept.push(letter);
+                }
                 Posted::Deliver { pos, .. } if inside(&pos) => moving.push(letter),
                 Posted::Deliver { .. } => kept.push(letter),
                 Posted::Reclaim(positions) => {
@@ -1878,7 +1917,7 @@ impl DirectorHost {
             match letter {
                 Posted::Deliver { .. } => counts.0 += 1,
                 Posted::Reclaim(positions) => counts.1 += positions.len(),
-                Posted::Levels(_) => {}
+                Posted::Levels(_) | Posted::NeutralDeath(_) => {}
             }
         }
         counts
@@ -2670,7 +2709,7 @@ impl DirectorHost {
                         changes.retain(|change| !lost.contains(&change.pos));
                         (!changes.is_empty()).then_some(Posted::Levels(changes))
                     }
-                    deliver @ Posted::Deliver { .. } => Some(deliver),
+                    letter @ (Posted::Deliver { .. } | Posted::NeutralDeath(_)) => Some(letter),
                 })
                 .collect();
             *letters = kept;

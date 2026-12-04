@@ -1170,35 +1170,47 @@ pub fn collision_shape_kind(state: u32) -> CollisionShapeKind {
         .unwrap_or(CollisionShapeKind::Other)
 }
 
+/// 方块注册名 → [`blocks::BLOCKS`] 下标，首次用到时构建。读档时每个调色板项都要按名字找
+/// 方块，逐个比较一千多个名字太慢。重名时保留第一个，和逐个找的结果一致。
+///
+/// Block registry name -> index into [`blocks::BLOCKS`], built on first use. Every
+/// chunk palette entry is looked up by name on load; the first of any duplicate
+/// wins, as the linear search did.
+static BLOCK_INDEX: LazyLock<HashMap<&'static str, usize>> = LazyLock::new(|| {
+    let mut index = HashMap::with_capacity(blocks::BLOCKS.len());
+    for (position, block) in blocks::BLOCKS.iter().enumerate() {
+        index.entry(block.name).or_insert(position);
+    }
+    index
+});
+
+/// 物品注册名 → [`items::ITEMS`] 下标，同 [`BLOCK_INDEX`]。
+///
+/// Item registry name -> index into [`items::ITEMS`], like [`BLOCK_INDEX`].
+static ITEM_INDEX: LazyLock<HashMap<&'static str, usize>> = LazyLock::new(|| {
+    let mut index = HashMap::with_capacity(items::ITEMS.len());
+    for (position, item) in items::ITEMS.iter().enumerate() {
+        index.entry(item.name).or_insert(position);
+    }
+    index
+});
+
 /// 按注册名找方块。名字要带命名空间，比如 `minecraft:stone`。
 ///
 /// Looks up a block by registry name. The name includes the namespace, such as `minecraft:stone`.
 pub fn block_by_name(name: &str) -> Option<&'static Block> {
-    BLOCKS_BY_NAME.get(name).copied()
+    BLOCK_INDEX
+        .get(name)
+        .and_then(|&position| blocks::BLOCKS.get(position))
 }
-
-/// 注册名 → 方块的索引，首次用到时从 [`blocks::BLOCKS`] 构建。世界生成的结构件和地物按名字
-/// 找方块的次数很多（海底神殿每放一格都要比几次名字），逐个比名字的线性查找太慢。
-/// 同名时留表里靠前的那个，和原来的线性查找一致。
-///
-/// The registry name → block index, built once from [`blocks::BLOCKS`]. World
-/// generation looks blocks up by name very often (an ocean monument compares names
-/// several times per cell placed), too often for a linear scan. For a repeated
-/// name the earlier table entry wins, as the linear scan did.
-static BLOCKS_BY_NAME: LazyLock<HashMap<&'static str, &'static Block>> = LazyLock::new(|| {
-    let table: &'static [Block] = blocks::BLOCKS;
-    let mut index = HashMap::with_capacity(table.len());
-    for block in table {
-        index.entry(block.name).or_insert(block);
-    }
-    index
-});
 
 /// 按注册名找物品。名字要带命名空间，比如 `minecraft:stick`。
 ///
 /// Looks up an item by registry name. The name includes the namespace, such as `minecraft:stick`.
 pub fn item_by_name(name: &str) -> Option<&'static Item> {
-    items::ITEMS.iter().find(|item| item.name == name)
+    ITEM_INDEX
+        .get(name)
+        .and_then(|&position| items::ITEMS.get(position))
 }
 
 /// 一个方块标签包含的方块注册表 ID，标签不存在时返回 `None`。
@@ -1275,6 +1287,51 @@ mod tests {
         ] {
             assert!(block_by_name(name).is_none(), "{name}");
         }
+    }
+
+    /// 按名字的哈希索引和逐个比较的结果完全一样，不认识的名字仍是 `None`。
+    /// The name index agrees with a linear search; unknown names stay `None`.
+    #[test]
+    fn name_lookups_match_a_linear_search() {
+        // `BLOCKS` / `ITEMS` 是常量，各处取到的可能是不同副本，所以比内容不比地址。
+        // The tables are consts and may be separate copies, so compare contents.
+        for block in blocks::BLOCKS {
+            let expected = blocks::BLOCKS
+                .iter()
+                .find(|other| other.name == block.name)
+                .expect("方块");
+            let found = block_by_name(block.name).expect("方块");
+            assert_eq!(
+                (found.name, found.first_state, found.default_state),
+                (expected.name, expected.first_state, expected.default_state)
+            );
+        }
+        for item in items::ITEMS {
+            let expected = items::ITEMS
+                .iter()
+                .position(|other| other.name == item.name)
+                .expect("物品");
+            let found = item_by_name(item.name).expect("物品");
+            let position = items::ITEMS
+                .iter()
+                .position(|other| other.name == found.name)
+                .expect("物品");
+            assert_eq!(position, expected);
+        }
+        for unknown in [
+            "",
+            "stone",
+            "minecraft:",
+            "minecraft:no_such_block",
+            "minecraft:Stone",
+        ] {
+            assert!(block_by_name(unknown).is_none());
+            assert!(item_by_name(unknown).is_none());
+        }
+        assert_eq!(
+            block_by_name("minecraft:stone").map(|block| block.default_state),
+            Some(blocks::STONE)
+        );
     }
 
     /// `IntegerProperty.getValue` 用 `Integer.parseInt`：前导零和正负号都认，空白、小数、

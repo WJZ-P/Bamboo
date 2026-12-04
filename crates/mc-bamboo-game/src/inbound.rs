@@ -45,6 +45,45 @@ pub trait PlayerSink: Send {
     fn second_handle(&self) -> Option<Box<dyn PlayerSink>> {
         None
     }
+
+    /// 同 [`Self::send`]（同样的记账、同样的拒收，帧当场进连接的队列），只是不当场叫醒
+    /// 连接任务：要叫醒的话把叫醒的办法放进 `wakes`，调用方攒齐一刻的之后一次交给
+    /// [`Waking`]。岛刻末刷出时用，免得岛的线程对每条连接各叫醒一次。缺省就是 `send`。
+    ///
+    /// Like [`Self::send`] (same accounting, same refusal, the frames enter the
+    /// connection's queue right away) but without waking the connection task
+    /// here: a wake that is due goes into `wakes`, and the caller hands a
+    /// whole tick's worth to a [`Waking`] at once. Used by an island's
+    /// end-of-tick flush so its thread does not wake every connection itself.
+    /// Defaults to `send`.
+    fn send_deferred(&mut self, frames: Outgoing, wakes: &mut Vec<std::task::Waker>) -> bool {
+        let _ = wakes;
+        self.send(frames)
+    }
+
+    /// 给持有这个出口的一组链路（一个岛）开一个刻末叫醒连接任务的派送口。给不出时
+    /// `None`，那样刷出时在刷出的线程上当场叫醒。
+    ///
+    /// Open an end-of-tick waking outlet for the set of links (one island)
+    /// holding this sink. `None` when there is none; the flushing thread then
+    /// wakes on the spot.
+    fn waking(&self) -> Option<Box<dyn Waking>> {
+        None
+    }
+}
+
+/// 一个岛刻末叫醒连接任务的派送口，连接层实现：岛的线程把一刻攒下的叫醒办法一次交过来，
+/// 由连接层自己的线程去叫醒，岛的线程只付一次交接。不能阻塞。
+///
+/// An island's end-of-tick outlet for waking connection tasks, implemented
+/// by the connection layer: the island thread hands over a tick's worth of
+/// wakes at once and the connection layer's own threads do the waking, so the
+/// island thread pays for a single hand-over. Must not block.
+pub trait Waking: Send {
+    /// 叫醒这些连接任务（顺序无关，每个叫醒一次）。
+    ///
+    /// Wake these connection tasks (any order, each once).
+    fn wake_all(&mut self, wakes: Vec<std::task::Waker>);
 }
 
 /// 一名玩家进入世界需要的全部信息。

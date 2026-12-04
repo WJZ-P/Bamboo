@@ -28,6 +28,8 @@ use crate::{
 /// 官方 `EntitySpawnReason` 里牛用得到的几种。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnReason {
+    /// 受伤的僵尸呼叫的增援。 / Reinforcement called by an injured zombie.
+    Reinforcement,
     Command,
     SpawnItemUse,
     Breeding,
@@ -274,6 +276,7 @@ fn prepare_summoned_mob(
 ) -> Result<Entity, SummonError> {
     let mut entity = world.prepare_entity(Entity::by_mob_type(kind, Vec3::default()));
     nbt::load_into(&mut entity, tag).map_err(|error| SummonError::Failed(error.0))?;
+    world.restore_loaded_anger(&mut entity);
     let x_rot = entity.kind.mob().map_or(0.0, |mob| mob.x_rot);
     let y_rot = entity.y_rot;
     snap_to(&mut entity, pos, y_rot, x_rot);
@@ -623,6 +626,7 @@ fn spawn_egg_with(
             }
         }
         let _ = nbt::load_into(&mut entity, &Tag::Compound(entries));
+        world.restore_loaded_anger(&mut entity);
         entity.set_uuid(uuid);
     }
     // 手里的刷怪蛋也带着缺省的 `entity_data`（只有 `id`），官方同样走一遍 `loadInto`，

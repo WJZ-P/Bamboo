@@ -38,7 +38,6 @@ pub(crate) fn kill(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let _ = port;
     let level = source::level(region, id);
     let command_source = source::of(region, id);
     let targets = match parsed.get("targets").and_then(Value::as_entity) {
@@ -116,6 +115,7 @@ pub(crate) fn kill(
             world.into_effects()
         };
         interaction::send_effects(region, Some(id), &effects);
+        crate::scoreboard::flush_entity_scores(port, region);
     }
     // 生物在死亡动画结束前不能从实体表里消失：`tick_death` 每刻推进 `death_time`，
     // 20 刻后才 `discard()`，届时实体同步层发移除包和冒烟事件。

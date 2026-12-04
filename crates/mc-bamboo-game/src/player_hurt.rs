@@ -170,6 +170,8 @@ pub(crate) struct HurtParts<'a> {
     /// （官方 `ServerPlayer.doTick`）。生物打人时为真：效果包（例如尸壳给的饥饿）
     /// 必须排在 `set_health` 前面。
     pub defer_health: bool,
+    /// 等主控通知邻岛的死亡事件。 / Death notices for neighboring islands.
+    pub neutral_deaths: &'a mut Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
     /// 借用被拆开时把这一刻的触发器事件攒到 `Region::pending_triggers`。
     /// 精确驱动的实体循环没有这个借用，事件在落地阶段按效果补发。
     ///
@@ -205,6 +207,7 @@ impl Region {
             scoreboard: &self.global.scoreboard,
             attacker: None,
             defer_health: false,
+            neutral_deaths: &mut self.neutral_deaths,
             pending_triggers: Some(&mut self.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),

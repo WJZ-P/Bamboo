@@ -34,7 +34,9 @@ cap-std = "4.0.2"
 cap-fs-ext = "4.0.2"
 bytes = "1.12.1"
 cfb8 = "0.8"
-flate2 = "1.1.11"
+# zlib 用纯 Rust 的 zlib-rs 后端：区块压缩快一倍、解压快约三成，压出来大约大 2.5%（见
+# docs/performance-optimizations.md）。区域文件和网络压缩共用这一份。
+flate2 = { version = "1.1.11", features = ["zlib-rs"] }
 hmac = "0.12.1"
 # 只在类 Unix 平台上用来查线程的栈范围（见 mc-bamboo-protocol 的 stack_hop）。
 libc = "0.2"

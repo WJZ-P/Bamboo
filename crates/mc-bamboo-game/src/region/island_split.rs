@@ -519,6 +519,9 @@ impl Region {
         lap("Entities");
         let moved_entities: BTreeSet<i32> = entities.ids().into_iter().collect();
         let mob_waypoints = split_map(&mut self.mob_waypoints, |uid| moved_entities.contains(uid));
+        // 两边的玩家都变了：下一刻每一对都重判。
+        // Both sides' players changed: every pair is judged afresh next tick.
+        self.player_pairing.reset();
         let entity_tracking = if moves(IslandPart::EntityTracking) {
             self.entity_tracking.split_off(&moved_entities, players)
         } else {
@@ -633,6 +636,8 @@ impl Region {
             chunk_observers,
             links,
             pending_triggers: Vec::new(),
+            team_kill_victims: Vec::new(),
+            neutral_deaths: Vec::new(),
             pending_global_sounds: Vec::new(),
             crafted_maps: Vec::new(),
             riding_global_effects: Vec::new(),
@@ -681,6 +686,7 @@ impl Region {
             entities,
             mob_waypoints,
             entity_tracking,
+            player_pairing: Default::default(),
             wither_boss_bars,
             dragon_fight,
             redstone,
@@ -907,6 +913,7 @@ impl Region {
             entities,
             mob_waypoints,
             entity_tracking,
+            player_pairing: _,
             wither_boss_bars,
             dragon_fight,
             redstone,
@@ -932,6 +939,8 @@ impl Region {
             cat_spawner: _,
             village_siege: _,
             pending_triggers,
+            team_kill_victims,
+            neutral_deaths,
             pending_global_sounds,
             crafted_maps,
             riding_global_effects,
@@ -970,6 +979,8 @@ impl Region {
         self.block_change_stamp
             .set(self.block_change_stamp.get().wrapping_add(1));
         self.pending_triggers.extend(pending_triggers);
+        self.team_kill_victims.extend(team_kill_victims);
+        self.neutral_deaths.extend(neutral_deaths);
         self.pending_global_sounds.extend(pending_global_sounds);
         self.crafted_maps.extend(crafted_maps);
         self.riding_global_effects.extend(riding_global_effects);
@@ -1001,6 +1012,10 @@ impl Region {
         self.mob_waypoints.extend(mob_waypoints);
         lap("merge Entities");
         self.entity_tracking.absorb(entity_tracking);
+        // 并进来的玩家还没和这边的玩家判定过：下一刻每一对都重判。
+        // Absorbed players were never judged against this side's: judge every
+        // pair afresh next tick.
+        self.player_pairing.reset();
         self.wither_boss_bars.absorb(wither_boss_bars);
         if self.dragon_fight.is_none() {
             self.dragon_fight = dragon_fight;

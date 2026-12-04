@@ -301,10 +301,18 @@ pub(crate) enum SubPhase {
     StorageSnapshot,
     /// 存档：把快照编成 NBT 字节（世界线程上的编码）。
     StorageEncode,
+    /// 追踪同步：玩家之间的配对（`entity_sync::pairing`）。
+    PlayerPairing,
+    /// 追踪同步：每名玩家的位移、转头、元数据等发给观察者（`entity_sync::send_changes`）。
+    PlayerSync,
+    /// 追踪同步：非玩家实体的配对和同步（`entity_tracking::sync_with_port`）。
+    EntityTrackingSync,
+    /// 追踪同步：定位栏（`waypoints::tick`）。
+    Waypoints,
 }
 
 impl SubPhase {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 25] = [
         Self::TicketUpdate,
         Self::DirectorEvents,
         Self::DeliveryLightFinish,
@@ -326,6 +334,10 @@ impl SubPhase {
         Self::StorageDirty,
         Self::StorageSnapshot,
         Self::StorageEncode,
+        Self::PlayerPairing,
+        Self::PlayerSync,
+        Self::EntityTrackingSync,
+        Self::Waypoints,
     ];
 
     fn name(self) -> &'static str {
@@ -351,6 +363,10 @@ impl SubPhase {
             Self::StorageDirty => "storage_dirty",
             Self::StorageSnapshot => "storage_snapshot",
             Self::StorageEncode => "storage_encode",
+            Self::PlayerPairing => "player_pairing",
+            Self::PlayerSync => "player_sync",
+            Self::EntityTrackingSync => "entity_tracking_sync",
+            Self::Waypoints => "waypoints",
         }
     }
 }

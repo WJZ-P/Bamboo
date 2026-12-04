@@ -1266,6 +1266,18 @@ pub trait EntityCtx {
     /// `me` 是发出者的完整视图；落地函数可以直接改它，tick 函数在 `emit` 之后
     /// 看到的就是改完的自己。tick 函数不能根据 `emit` 之后自己的状态分支。
     fn emit(&mut self, command: Command, me: &mut Entity);
+    /// 精确驱动在本次伤害返回前生成；并行驱动在串行落地时访问世界。
+    /// Spawn before returning the hit in precise mode, or at serial commit in parallel mode.
+    fn reinforce_zombie(
+        &mut self,
+        me: &mut Entity,
+        _mob: &mut super::mob::Mob,
+        target: EntityUid,
+        valid: bool,
+    ) {
+        self.emit(Command::ReinforceZombie { target, valid }, me);
+    }
+
     /// 精确驱动直接施加伤害；并行驱动在命令落地时按实际结果发送反馈。
     /// The exact driver returns hit feedback immediately, the parallel driver emits it at commit.
     fn spear_hits(&mut self, hits: super::mob::spear::Hits, me: &mut Entity) -> bool {
@@ -1922,6 +1934,11 @@ pub enum Command {
         pos: BlockPos,
         place: bool,
     },
+    /// 受伤僵尸尝试呼援。 / An injured zombie attempts to summon help.
+    ReinforceZombie {
+        target: EntityUid,
+        valid: bool,
+    },
     /// 各同类用自己的随机源重新计时。 / Each neighbour resamples its own anger timer.
     RefreshUniversalAnger {
         others: Vec<EntityUid>,
@@ -2479,6 +2496,13 @@ pub enum Command {
         position: Vec3,
         delta: Vec3,
         thrower: [u8; 16],
+    },
+    /// 在伤害结算时给攻击玩家记统计。
+    /// Award the attacking player's statistic during damage calculation.
+    AwardCustomStat {
+        player: EntityUid,
+        stat: i32,
+        amount: i32,
     },
     /// 实体 AI 对一名玩家的进度触发器调用，落地时交给游戏层（[`crate::Effect::Advancement`]）。
     ///
@@ -3191,6 +3215,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::EndermanBlock { origin, pos, place } => {
             super::mob::enderman::apply_block_goal(me, world, origin, pos, place)
         }
+        Command::ReinforceZombie { target, valid } => {
+            me.with_mob(|me, mob| {
+                super::mob::zombie_spawn::reinforce(me, mob, world, target, valid)
+            });
+        }
         Command::RefreshUniversalAnger { others, now } => {
             for id in others {
                 world.with_entity_mut(id, &mut |entity| {
@@ -3505,6 +3534,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                     }
                 });
             }
+        }
+        Command::AwardCustomStat {
+            player,
+            stat,
+            amount,
+        } => {
+            world.push_effect(crate::Effect::AwardCustomStat {
+                player,
+                stat,
+                amount,
+            });
         }
         Command::Advancement { player, event } => {
             world.push_effect(crate::Effect::Advancement { player, event });
@@ -4035,6 +4075,16 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         Some(super::mob::equine::caravan::claim_tail(
             self.world, me.id, head,
         ))
+    }
+
+    fn reinforce_zombie(
+        &mut self,
+        me: &mut Entity,
+        mob: &mut super::mob::Mob,
+        target: EntityUid,
+        valid: bool,
+    ) {
+        super::mob::zombie_spawn::reinforce(me, mob, self.world, target, valid);
     }
 
     fn emit(&mut self, command: Command, me: &mut Entity) {

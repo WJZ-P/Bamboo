@@ -19,8 +19,8 @@ use mc_bamboo_world::{
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
     light::{DataLayer, LAYER_BYTES},
     palette::{
-        BIOMES_PER_SECTION, BLOCKS_PER_SECTION, disk_bits, disk_data_len, packed_capacity,
-        read_disk_index,
+        BIOMES_PER_SECTION, BLOCKS_PER_SECTION, disk_bits, disk_data_len, first_index_out_of_range,
+        packed_capacity,
     },
     ticket::ChunkStatus,
 };
@@ -277,9 +277,15 @@ fn as_string<'a>(tag: Option<&'a Tag>, key: &str) -> Result<&'a str, ChunkNbtErr
 }
 
 fn as_list(tag: Option<&Tag>, key: &str) -> Result<Vec<Tag>, ChunkNbtError> {
+    list_items(tag, key).map(<[Tag]>::to_vec)
+}
+
+/// 和 [`as_list`] 一样检查，但借着看，不拷贝整个列表。
+/// Like [`as_list`] but borrowed: no copy of the whole list.
+fn list_items<'a>(tag: Option<&'a Tag>, key: &str) -> Result<&'a [Tag], ChunkNbtError> {
     match tag {
-        Some(Tag::List(values)) => Ok(values.clone()),
-        None => Ok(Vec::new()),
+        Some(Tag::List(values)) => Ok(values),
+        None => Ok(&[]),
         _ => Err(ChunkNbtError::Malformed(format!("{key} must be a list"))),
     }
 }
@@ -293,9 +299,9 @@ fn as_long_array(tag: &Tag, key: &str) -> Result<Vec<u64>, ChunkNbtError> {
     }
 }
 
-fn as_byte_array(tag: &Tag, key: &str) -> Result<Vec<i8>, ChunkNbtError> {
+fn as_byte_array<'a>(tag: &'a Tag, key: &str) -> Result<&'a [i8], ChunkNbtError> {
     match tag {
-        Tag::ByteArray(values) => Ok(values.clone()),
+        Tag::ByteArray(values) => Ok(values),
         _ => Err(ChunkNbtError::Malformed(format!(
             "{key} must be a byte array"
         ))),
@@ -443,21 +449,49 @@ fn read_container(tag: &Tag, biomes: bool) -> Result<(Vec<u32>, Vec<u64>), Chunk
             data.len()
         )));
     }
-    // 官方 `SimpleBitStorage` 用 long 数组长度算容量，下标超界时读出来的值不能
-    // 落到调色板之外；这里提前查一遍，坏文件在进 `from_parts` 之前就报错。
-    if bits != 0 {
-        let capacity = packed_capacity(data.len(), bits);
-        for index in 0..entries.min(capacity) {
-            let stored = read_disk_index(&data, bits, index);
-            if stored as usize >= values.len() {
-                return Err(ChunkNbtError::Malformed(format!(
-                    "paletted container index {stored} is outside a palette of {}",
-                    values.len()
-                )));
-            }
+    // 下标越界（读出来的值落到调色板之外）由 `from_parts` 建容器时查，那一遍顺带
+    // 数好每个下标的个数，这里不再单独扫一遍。
+    // Out-of-range indices are rejected when `from_parts` builds the container,
+    // in the same pass that counts every index; no separate scan here.
+    Ok((values, data))
+}
+
+/// 被同一 `Y` 的后一段盖掉的段不会进 `from_parts`，单独查它的下标有没有越界：
+/// 官方 `SerializableChunkData.parse` 每一段都解析，坏段照样让整个区块读失败。
+///
+/// A section replaced by a later one with the same `Y` never reaches
+/// `from_parts`, so check its indices here: vanilla parses every section, and a
+/// bad one fails the whole chunk even if it is later replaced.
+fn check_replaced_section(section: &SectionParts) -> Result<(), ChunkNbtError> {
+    for (palette, data, entries, biomes) in [
+        (
+            section.block_palette.len(),
+            &section.block_data,
+            BLOCKS_PER_SECTION,
+            false,
+        ),
+        (
+            section.biome_palette.len(),
+            &section.biome_data,
+            BIOMES_PER_SECTION,
+            true,
+        ),
+    ] {
+        let bits = disk_bits(palette, biomes);
+        if bits != 0
+            && let Some(stored) = first_index_out_of_range(
+                data,
+                bits,
+                entries.min(packed_capacity(data.len(), bits)),
+                palette,
+            )
+        {
+            return Err(ChunkNbtError::Malformed(format!(
+                "paletted container index {stored} is outside a palette of {palette}"
+            )));
         }
     }
-    Ok((values, data))
+    Ok(())
 }
 
 /// 磁盘上的光照 byte array → Bamboo 的 `DataLayer`。
@@ -1012,9 +1046,10 @@ pub fn decode_in(
         light_on,
         ..ChunkColumnParts::empty_in(height, has_skylight)
     };
-    let section_list = as_list(field(root, "sections"), "sections")?;
+    let section_list = list_items(field(root, "sections"), "sections")?;
     let mut legacy_block_states = false;
-    for tag in &section_list {
+    let mut filled = vec![false; height.section_count()];
+    for tag in section_list {
         let y = match field(tag, "Y") {
             Some(Tag::Byte(value)) => i32::from(*value),
             _ => {
@@ -1029,6 +1064,9 @@ pub fn decode_in(
             })?;
         if (min_section..=max_section).contains(&y) {
             let index = (y - min_section) as usize;
+            if std::mem::replace(&mut filled[index], true) {
+                check_replaced_section(&parts.sections[index])?;
+            }
             let (palette, data) = match field(tag, "block_states") {
                 Some(tag) => {
                     legacy_block_states |= has_legacy_palette_entries(tag);
@@ -1176,22 +1214,12 @@ pub fn decode_in(
         &post_processing,
         &heightmaps_raw,
     );
-    let mut column =
+    // `from_parts` 把这份读盘带来的 LastUpdate / InhabitedTime / 原样保留键原样装到
+    // 这一柱上，不用再装第二遍。
+    // `from_parts` installs this on-disk metadata on the column as is; no
+    // second install is needed.
+    let column =
         ChunkColumn::from_parts(parts).map_err(|error| ChunkNbtError::Column(error.to_string()))?;
-    // 显式再装一次：`from_parts` 之后上层组装会替换方块层，把读盘带来的
-    // LastUpdate / InhabitedTime / 原样保留键固定在这一柱上。
-    // Re-install explicitly: the caller may rebuild the block layer afterwards,
-    // so pin the on-disk metadata to this column now.
-    let archive = parts_archive_meta(
-        last_update,
-        inhabited_time,
-        persisted_status,
-        &unknown,
-        &structures,
-        &post_processing,
-        &heightmaps_raw,
-    );
-    column.chunk_mut().set_archive(archive);
 
     Ok(DecodedChunk {
         column: Box::new(column),
@@ -2312,5 +2340,62 @@ mod tests {
         assert!(decode(&broken).is_err(), "long 数组缺了要报错");
         let _ = same_tag(&tag, &tag);
         let _ = DataLayer::EMPTY;
+    }
+
+    /// 方块下标越界的段让整个区块读失败；这一段被同一 `Y` 的后一段盖掉时也一样
+    /// （官方每一段都解析）。同一 `Y` 出现两次但都合法时照常读。
+    ///
+    /// An out-of-range block index fails the chunk, also when a later section with
+    /// the same `Y` replaces it (vanilla parses every section). A duplicate `Y`
+    /// with valid data still loads.
+    #[test]
+    fn out_of_range_indices_fail_the_chunk_even_in_a_replaced_section() {
+        fn sections(tag: &mut Tag) -> &mut Vec<Tag> {
+            let Tag::Compound(entries) = tag else {
+                unreachable!()
+            };
+            let Some((_, Tag::List(list))) = entries.iter_mut().find(|(key, _)| key == "sections")
+            else {
+                unreachable!()
+            };
+            list
+        }
+        let column = flat_column();
+        let tag = encode(&column, &extra(ChunkPos::new(0, 0))).expect("编码成功");
+        let mut clean = tag.clone();
+        let list = sections(&mut clean);
+        let at = list
+            .iter()
+            .position(|section| matches!(field(section, "Y"), Some(Tag::Byte(-4))))
+            .expect("最底下一段有地面");
+        let good = list[at].clone();
+        let mut bad = good.clone();
+        let Tag::Compound(values) = &mut bad else {
+            unreachable!()
+        };
+        let Some((_, Tag::Compound(states))) =
+            values.iter_mut().find(|(key, _)| key == "block_states")
+        else {
+            unreachable!()
+        };
+        let Some((_, Tag::LongArray(words))) = states.iter_mut().find(|(key, _)| key == "data")
+        else {
+            unreachable!()
+        };
+        // 4 位一格，全 1 就是下标 15，调色板只有几项。
+        words[0] = -1;
+
+        let mut broken = tag.clone();
+        sections(&mut broken)[at] = bad.clone();
+        assert!(decode(&broken).is_err(), "下标越界要报错");
+
+        let mut replaced = tag.clone();
+        sections(&mut replaced)[at] = bad;
+        sections(&mut replaced).push(good.clone());
+        assert!(decode(&replaced).is_err(), "被盖掉的坏段也要报错");
+
+        let mut twice = tag.clone();
+        sections(&mut twice).push(good);
+        assert!(decode(&twice).is_ok(), "同一 Y 两段都合法时照常读");
     }
 }

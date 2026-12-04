@@ -24,6 +24,7 @@ pub(super) struct LightningCase {
     /// 落点的 (x, y, z)。
     pub(super) start: [f64; 3],
     pub(super) visual: bool,
+    strikes: Vec<(usize, i32, f64, f64, f64)>,
     /// 场景方块（x, y, z, state）。
     pub(super) blocks: Vec<[i32; 4]>,
     /// 每刻：`[life, flashes, randomSeed, levelSeed, blockHash]`。
@@ -111,6 +112,8 @@ impl Report {
         self.cases += 1;
         let broken = self.break_test.as_deref() == Some("lightning");
         let mut level = case.level();
+        level.game_event_listeners.observed = Some(Vec::new());
+        let mut strikes = Vec::new();
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let uid = spawn_bolt(case, &mut World::new(&mut level, &mut ticks));
@@ -120,6 +123,23 @@ impl Report {
                 ticks.set_time(1000 + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
                 world.tick_entities();
+            }
+            for (event, pos, context) in level
+                .game_event_listeners
+                .observed
+                .as_mut()
+                .unwrap()
+                .drain(..)
+            {
+                if event == mc_bamboo_blocks::game_event::GameEvent::LightningStrike {
+                    strikes.push((
+                        tick,
+                        context.source_entity.unwrap_or(-1),
+                        pos.x,
+                        pos.y,
+                        pos.z,
+                    ));
+                }
             }
             let entity = level.entities.get(uid);
             let Some(EntityKind::LightningBolt(state)) = entity.as_ref().map(|entity| &entity.kind)
@@ -155,6 +175,12 @@ impl Report {
                     case.name
                 ));
             }
+        }
+        if strikes != case.strikes {
+            self.mismatch(format!(
+                "{} strikes: official {:?}, bamboo {strikes:?}",
+                case.name, case.strikes
+            ));
         }
         let world = World::new(&mut level, &mut ticks);
         let final_states: Vec<u32> = case

@@ -1352,12 +1352,16 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     crate::inbound::PlayerId(target),
                 );
             }
-            Effect::AwardCustomStat { player, stat } => {
+            Effect::AwardCustomStat {
+                player,
+                stat,
+                amount,
+            } => {
                 crate::item_use_stats::award_custom(
                     region,
                     crate::inbound::PlayerId(player),
                     stat,
-                    1,
+                    amount,
                 );
             }
             Effect::GuardianElderEffect { target, silent } => {

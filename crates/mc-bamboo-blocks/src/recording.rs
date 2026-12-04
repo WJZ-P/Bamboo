@@ -16,7 +16,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    hash::{Hash, Hasher},
+    hash::{BuildHasherDefault, Hash, Hasher},
     time::Instant,
 };
 
@@ -123,6 +123,14 @@ pub enum Uncacheable {
     Entities,
     Time,
 }
+
+/// 按区块段记的表：读写热路径上每次都查，用便宜的区块哈希，不用 SipHash。遍历顺序不影响
+/// 结果（取出来的段都排序后再用）。
+///
+/// Tables keyed by chunk section, looked up on every recorded read; they use
+/// the cheap chunk hash. Iteration order does not matter (results are sorted).
+type SectionMap<V> = HashMap<ChunkSection, V, BuildHasherDefault<crate::ticks::ChunkHasher>>;
+type SectionSet = HashSet<ChunkSection, BuildHasherDefault<crate::ticks::ChunkHasher>>;
 
 /// 一个 16³ 的区块段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -279,6 +287,12 @@ pub struct Recording<'a> {
     mode: Cell<crate::level::RecordMode>,
     /// `Count` 模式下的读写项数同样只是一次 `Cell` 加法。
     counted: Cell<u64>,
+    /// 越界统计开着没有，和 `World::new` 一样构造时问一次：每次转发读写只剩一次布尔判断，
+    /// 不再多一次虚调用。
+    ///
+    /// Whether the out-of-unit statistics are on, asked once like `World::new`,
+    /// so each forwarded read or write tests a bool instead of a virtual call.
+    partition_enabled: bool,
 }
 
 struct Inner {
@@ -293,7 +307,7 @@ struct Inner {
     /// 边界外的运行时读项里有没有守卫阶段无法重算的（比如 `next_ticker`）。
     pending_rejected: bool,
     /// 每段现在的内容哈希，写方块时增量更新（设计稿 9.3 的做法）。
-    section_hashes: HashMap<ChunkSection, u128>,
+    section_hashes: SectionMap<u128>,
     runtime: Vec<RuntimeRecord>,
     /// 两次触发边界之间发生过写，下一次触发的运行时记录作废。
     boundary_writes: bool,
@@ -305,7 +319,7 @@ struct Frame {
     runtime: RuntimeFrame,
     started: Instant,
     /// 触发开始时各段的哈希快照。
-    section_start: HashMap<ChunkSection, u128>,
+    section_start: SectionMap<u128>,
 }
 
 /// 一次触发的运行时录制，和实验的 `Record` 并行产出。
@@ -331,6 +345,7 @@ struct RuntimeFrame {
 impl<'a> Recording<'a> {
     /// 包住一个世界。`tick` 由驱动方在每个世界刻开头更新，只用来给记录标时刻。
     pub fn new(level: &'a mut dyn Level) -> Self {
+        let partition_enabled = level.observe_partition_enabled();
         Self {
             level,
             inner: RefCell::new(Inner {
@@ -341,13 +356,14 @@ impl<'a> Recording<'a> {
                 pending_uncacheable: Vec::new(),
                 pending_runtime_reads: Vec::new(),
                 pending_rejected: false,
-                section_hashes: HashMap::new(),
+                section_hashes: SectionMap::default(),
                 runtime: Vec::new(),
                 boundary_writes: false,
                 tick: 0,
             }),
             mode: Cell::new(crate::level::RecordMode::Full),
             counted: Cell::new(0),
+            partition_enabled,
         }
     }
 
@@ -468,7 +484,7 @@ impl<'a> Recording<'a> {
     /// 一次读进读集合。
     fn read(&self, pos: Option<BlockPos>, kind: u8, value: impl Hash) {
         if let Some(pos) = pos
-            && self.level.observe_partition_enabled()
+            && self.partition_enabled
         {
             self.level
                 .observe(Observation::ChunkAccess { pos, write: false });
@@ -538,7 +554,7 @@ impl<'a> Recording<'a> {
     /// 一次写进效果。
     fn write(&self, entry: Write) {
         if let Some(pos) = entry.pos()
-            && self.level.observe_partition_enabled()
+            && self.partition_enabled
         {
             self.level
                 .observe(Observation::ChunkAccess { pos, write: true });
@@ -562,7 +578,7 @@ impl<'a> Recording<'a> {
 
     fn redstone_write(&self, pos: Option<BlockPos>, kind: u8, value: impl Hash) {
         if let Some(pos) = pos
-            && self.level.observe_partition_enabled()
+            && self.partition_enabled
         {
             self.level
                 .observe(Observation::ChunkAccess { pos, write: true });
@@ -1031,9 +1047,14 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             amount.to_bits().hash(&mut hasher);
         }
-        Effect::AwardCustomStat { player, stat } => {
+        Effect::AwardCustomStat {
+            player,
+            stat,
+            amount,
+        } => {
             player.hash(&mut hasher);
             stat.hash(&mut hasher);
+            amount.hash(&mut hasher);
         }
         Effect::ExtinguishPlayer { target } => target.hash(&mut hasher),
         Effect::TargetBlockHit {
@@ -1890,6 +1911,16 @@ impl LevelEntities for Recording<'_> {
         uid
     }
 
+    fn loaded_anger_target(
+        &self,
+        uuid: &[u8; 16],
+    ) -> Option<crate::entity::mob::neutral::LoadedTarget> {
+        self.note_entities(0);
+        let value = self.level.loaded_anger_target(uuid);
+        self.read(None, K_ENTITIES, (uuid, value));
+        value
+    }
+
     fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool {
         self.note_entities(0);
         let value = self.level.has_mob_uuid(uuid);
@@ -2040,7 +2071,7 @@ impl Level for Recording<'_> {
     }
 
     fn observe_partition_enabled(&self) -> bool {
-        self.level.observe_partition_enabled()
+        self.partition_enabled
     }
 
     fn block_state(&self, pos: BlockPos) -> BlockState {
@@ -2630,7 +2661,7 @@ impl Level for Recording<'_> {
                     },
                     record,
                     started: Instant::now(),
-                    section_start: HashMap::new(),
+                    section_start: SectionMap::default(),
                 });
                 // 驱动循环在边界外读到的守卫项归到这一次触发（和实验的 pending_reads 一样）。
                 let pending = std::mem::take(&mut inner.pending_runtime_reads);
@@ -2643,27 +2674,26 @@ impl Level for Recording<'_> {
                 for section in sections {
                     self.ensure_section(section);
                 }
-                // 只读触发开始时的段内容，后面新读到别的段也不改快照。
-                let mut section_start = self.inner.borrow().section_hashes.clone();
-                let used: HashSet<ChunkSection> = self
-                    .inner
-                    .borrow()
-                    .current
-                    .as_ref()
-                    .expect("刚放进来的触发")
+                // 只读触发开始时的段内容，后面新读到别的段也不改快照。快照只要这次读到的段，
+                // 所以按读到的段逐个取，不用先复制整张表再筛（表里是录制以来碰过的所有段）。
+                // Snapshot only the sections this trigger read, looked up one by one
+                // instead of cloning the whole table (every section touched so far).
+                let mut inner = self.inner.borrow_mut();
+                let inner = &mut *inner;
+                let frame = inner.current.as_mut().expect("刚放进来的触发");
+                let mut section_start = SectionMap::default();
+                for section in frame
                     .record
                     .reads
                     .iter()
                     .filter_map(|read| read.pos)
                     .map(ChunkSection::of)
-                    .collect();
-                section_start.retain(|section, _| used.contains(section));
-                self.inner
-                    .borrow_mut()
-                    .current
-                    .as_mut()
-                    .expect("刚放进来的触发")
-                    .section_start = section_start;
+                {
+                    if let Some(&hash) = inner.section_hashes.get(&section) {
+                        section_start.insert(section, hash);
+                    }
+                }
+                frame.section_start = section_start;
             }
             Observation::TriggerEnd => {
                 let mut inner = self.inner.borrow_mut();
@@ -3478,7 +3508,7 @@ impl Level for Recording<'_> {
 fn finish_record(mut frame: Frame) -> (Record, RuntimeRecord) {
     let nanos = u64::try_from(frame.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
     frame.record.nanos = nanos;
-    let used: HashSet<ChunkSection> = frame
+    let used: SectionSet = frame
         .record
         .reads
         .iter()

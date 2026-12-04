@@ -28,8 +28,8 @@ pub(crate) struct EndermanState {
     pub creepy: bool,
     pub stared_at: bool,
     target_change_time: i32,
-    anger_end_time: i64,
-    angry_at: Option<[u8; 16]>,
+    pub(super) anger_end_time: i64,
+    pub(super) angry_at: Option<[u8; 16]>,
     pending_block: Option<(BlockPos, BlockPos, bool)>,
 }
 
@@ -224,7 +224,7 @@ pub(super) fn refresh_anger(me: &mut Entity, mob: &mut Mob, now: i64) {
     mob.enderman.anger_end_time = now + i64::from(400 + me.random.next_int_bounded(381));
 }
 
-fn stop_being_angry(me: &mut Entity, mob: &mut Mob) {
+pub(super) fn stop_being_angry(me: &mut Entity, mob: &mut Mob) {
     mob.enderman.angry_at = None;
     mob.enderman.anger_end_time = -1;
     mob.last_hurt_by_mob = None;

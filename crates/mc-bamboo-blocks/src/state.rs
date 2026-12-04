@@ -1,14 +1,22 @@
 //! 方块状态和属性，对应官方的 `BlockState`、`StateHolder`、`BlockStateProperties`。
 //!
 //! 状态 ID 是属性值的笛卡尔积，最后一个属性变化最快（生成器校验过），所以取值和改值都是算术。
-//! 方块放置不是热路径，属性按名字线性查找，不做缓存。
+//! 红石、方块更新每刻要读写成千上万次属性，所以每个方块的属性位置（名字散列、步长、取值个数）
+//! 在编译期展开成表，类型化的 [`Property`] 带着编译期算好的名字散列查表，不比较字符串；
+//! 整数和布尔属性按下标直接换算成值。
+//!
+//! State ids are the cartesian product of property values, so reads and writes
+//! are arithmetic. Redstone and neighbour updates read properties thousands of
+//! times per tick, so each block's property slots (name hash, stride, value
+//! count) are expanded into a table at compile time; a typed [`Property`]
+//! carries its name hash and finds its slot without comparing strings.
 
 use std::marker::PhantomData;
 
 use mc_bamboo_core::{Axis, Direction};
 use mc_bamboo_data::{
-    Block, BlockAncestor, BlockClass, BlockTag, FluidFacts, FluidTag, ItemTag, PropertyDef, blocks,
-    facts, items, registries, state_facts, state_fluid, tags,
+    Block, BlockAncestor, BlockClass, BlockTag, FluidFacts, FluidTag, ItemTag, PropertyDef,
+    PropertyKind, blocks, facts, items, registries, state_facts, state_fluid, tags,
 };
 
 /// `getLightDampeningInto` 里形状完全挡住光时的值，比最大的 15 还大。
@@ -75,8 +83,8 @@ impl BlockState {
 
     /// 取属性的值，方块没有这个属性时返回 `None`。
     pub fn try_get<T: PropertyValue>(self, property: Property<T>) -> Option<T> {
-        let slot = PropertySlot::find(self, property.name)?;
-        T::from_name(slot.def.values[slot.current_index(self)])
+        let slot = PropertySlot::of(self, property)?;
+        T::from_slot(slot.def, slot.current_index(self))
     }
 
     /// 方块有这个属性。
@@ -119,21 +127,17 @@ impl BlockState {
     /// 方块有这个属性和这个值时改值，否则返回 `None`。
     #[must_use]
     pub fn try_with<T: PropertyValue>(self, property: Property<T>, value: T) -> Option<Self> {
-        let slot = PropertySlot::find(self, property.name)?;
-        let target = slot
-            .def
-            .values
-            .iter()
-            .position(|&text| value.is_named(text))?;
+        let slot = PropertySlot::of(self, property)?;
+        let target = value.slot_index(slot.def)?;
         Some(slot.with_index(self, target))
     }
 
     /// 换成属性的下一个值，到头后回到第一个。官方的 `cycle`。
     #[must_use]
     pub fn cycle<T: PropertyValue>(self, property: Property<T>) -> Self {
-        let slot = PropertySlot::find(self, property.name)
+        let slot = PropertySlot::of(self, property)
             .unwrap_or_else(|| panic!("{} has no property {}", self.block().name, property.name));
-        let next = (slot.current_index(self) + 1) % slot.def.values.len();
+        let next = (slot.current_index(self) + 1) % slot.len as usize;
         slot.with_index(self, next)
     }
 
@@ -324,35 +328,173 @@ impl BlockState {
     }
 }
 
+/// 属性名的 64 位 FNV-1a 散列。[`Property`] 和 [`SLOT_ENTRIES`] 在编译期各算一遍，
+/// 数据里不同的属性名散列互不相同（单元测试校验），属性常量的名字不和数据里别的名字撞散列
+/// （编译期断言），所以散列相等就是名字相等。
+///
+/// 64-bit FNV-1a of a property name. Distinct names in the data hash apart
+/// (unit-tested) and no constant's name collides with a different data name
+/// (asserted at compile time), so equal hashes mean equal names.
+const fn name_key(name: &str) -> u64 {
+    let bytes = name.as_bytes();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut at = 0;
+    while at < bytes.len() {
+        hash ^= bytes[at] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        at += 1;
+    }
+    hash
+}
+
+/// 数据里和 `name` 散列相同的属性名都就是 `name`。给 `properties!` 的编译期断言用：
+/// 常量的名字不在数据里（比如流体才有的 `falling`）也没关系，只要不和数据里别的名字撞散列。
+const fn key_is_unambiguous(name: &str) -> bool {
+    let wanted = name.as_bytes();
+    let key = name_key(name);
+    let mut flat = 0;
+    let mut block = 0;
+    while block < blocks::BLOCKS.len() {
+        let properties = blocks::BLOCKS[block].properties;
+        let mut at = 0;
+        while at < properties.len() {
+            if SLOT_ENTRIES[flat].key == key {
+                let candidate = properties[at].name.as_bytes();
+                if candidate.len() != wanted.len() {
+                    return false;
+                }
+                let mut byte = 0;
+                while byte < wanted.len() {
+                    if candidate[byte] != wanted[byte] {
+                        return false;
+                    }
+                    byte += 1;
+                }
+            }
+            at += 1;
+            flat += 1;
+        }
+        block += 1;
+    }
+    true
+}
+
+/// 一个方块的一个属性在状态 ID 里的位置，和 `Block::properties` 同序。
+#[derive(Clone, Copy)]
+struct SlotEntry {
+    /// 名字的 [`name_key`]。
+    key: u64,
+    /// 这个属性的值加一，状态 ID 加多少。
+    stride: u32,
+    /// 取值个数。
+    len: u32,
+}
+
+/// 全部方块的属性个数之和。
+const SLOT_COUNT: usize = {
+    let mut count = 0;
+    let mut block = 0;
+    while block < blocks::BLOCKS.len() {
+        count += blocks::BLOCKS[block].properties.len();
+        block += 1;
+    }
+    count
+};
+
+/// 第 `b` 个方块的属性是 `SLOT_ENTRIES[SLOT_STARTS[b]..SLOT_STARTS[b + 1]]`。
+static SLOT_STARTS: [u16; blocks::BLOCKS.len() + 1] = {
+    assert!(SLOT_COUNT <= u16::MAX as usize);
+    let mut starts = [0u16; blocks::BLOCKS.len() + 1];
+    let mut block = 0;
+    while block < blocks::BLOCKS.len() {
+        starts[block + 1] = starts[block] + blocks::BLOCKS[block].properties.len() as u16;
+        block += 1;
+    }
+    starts
+};
+
+/// 每个方块每个属性的散列、步长和取值个数，编译期从 [`blocks::BLOCKS`] 展开。
+static SLOT_ENTRIES: [SlotEntry; SLOT_COUNT] = {
+    let mut entries = [SlotEntry {
+        key: 0,
+        stride: 0,
+        len: 0,
+    }; SLOT_COUNT];
+    let mut flat = 0;
+    let mut block = 0;
+    while block < blocks::BLOCKS.len() {
+        let properties = blocks::BLOCKS[block].properties;
+        // 最后一个属性变化最快：步长是后面所有属性取值个数的积。
+        let mut stride = 1u32;
+        let mut at = properties.len();
+        while at > 0 {
+            at -= 1;
+            let len = properties[at].values.len() as u32;
+            entries[flat + at] = SlotEntry {
+                key: name_key(properties[at].name),
+                stride,
+                len,
+            };
+            stride *= len;
+        }
+        flat += properties.len();
+        block += 1;
+    }
+    entries
+};
+
 /// 一个属性在方块状态里的位置。
 struct PropertySlot {
     def: &'static PropertyDef,
+    /// 方块第一个状态的 ID。
+    first_state: u32,
     /// 这个属性的值加一，状态 ID 加多少。
     stride: u32,
+    /// 取值个数。
+    len: u32,
 }
 
 impl PropertySlot {
-    fn find(state: BlockState, name: &str) -> Option<Self> {
-        let block = state.block();
-        let position = block
-            .properties
+    /// 按散列找属性。`confirm` 不为空时再核对名字（名字来自数据或命令，不一定在表里）。
+    #[inline]
+    fn lookup(state: BlockState, key: u64, confirm: Option<&str>) -> Option<Self> {
+        let block_id = state.block_id();
+        let start = usize::from(SLOT_STARTS[block_id]);
+        let end = usize::from(SLOT_STARTS[block_id + 1]);
+        let at = SLOT_ENTRIES[start..end]
             .iter()
-            .position(|property| property.name == name)?;
-        let stride = block.properties[position + 1..]
-            .iter()
-            .map(|property| property.values.len() as u32)
-            .product();
+            .position(|entry| entry.key == key)?;
+        let block = &blocks::BLOCKS[block_id];
+        let def = &block.properties[at];
+        if confirm.is_some_and(|name| name != def.name) {
+            return None;
+        }
+        let entry = SLOT_ENTRIES[start + at];
         Some(Self {
-            def: &block.properties[position],
-            stride,
+            def,
+            first_state: block.first_state,
+            stride: entry.stride,
+            len: entry.len,
         })
     }
 
-    fn current_index(&self, state: BlockState) -> usize {
-        let offset = state.0 - state.block().first_state;
-        (offset / self.stride) as usize % self.def.values.len()
+    /// 类型化属性的位置，按编译期算好的散列查。
+    #[inline]
+    fn of<T>(state: BlockState, property: Property<T>) -> Option<Self> {
+        Self::lookup(state, property.key, None)
     }
 
+    /// 按名字找属性的位置。
+    fn find(state: BlockState, name: &str) -> Option<Self> {
+        Self::lookup(state, name_key(name), Some(name))
+    }
+
+    #[inline]
+    fn current_index(&self, state: BlockState) -> usize {
+        ((state.0 - self.first_state) / self.stride % self.len) as usize
+    }
+
+    #[inline]
     fn with_index(&self, state: BlockState, index: usize) -> BlockState {
         let current = self.current_index(state) as u32;
         BlockState(state.0 - current * self.stride + index as u32 * self.stride)
@@ -365,13 +507,17 @@ impl PropertySlot {
 /// 这里靠类型区分，用错时 [`BlockState::try_get`] 解析不了，返回 `None`。
 pub struct Property<T> {
     pub name: &'static str,
+    /// 名字的 [`name_key`]，查属性位置用。
+    key: u64,
     value: PhantomData<fn() -> T>,
 }
 
 impl<T> Property<T> {
+    /// 名字的散列不能和数据里别的属性名相同；`properties!` 定义的常量在编译期检查过。
     pub const fn new(name: &'static str) -> Self {
         Self {
             name,
+            key: name_key(name),
             value: PhantomData,
         }
     }
@@ -391,6 +537,16 @@ pub trait PropertyValue: Copy {
     fn from_name(name: &str) -> Option<Self>;
     /// 这个值的官方序列化名是不是 `name`。
     fn is_named(self, name: &str) -> bool;
+
+    /// `def` 的第 `index` 个取值；默认按序列化名解析。
+    fn from_slot(def: &PropertyDef, index: usize) -> Option<Self> {
+        Self::from_name(def.values[index])
+    }
+
+    /// 这个值在 `def` 取值里的下标；默认逐个比较序列化名。
+    fn slot_index(self, def: &PropertyDef) -> Option<usize> {
+        def.values.iter().position(|&text| self.is_named(text))
+    }
 }
 
 impl PropertyValue for bool {
@@ -400,6 +556,23 @@ impl PropertyValue for bool {
 
     fn is_named(self, name: &str) -> bool {
         Self::from_name(name) == Some(self)
+    }
+
+    /// 布尔属性的取值固定是 `[true, false]`（单元测试校验）。
+    #[inline]
+    fn from_slot(def: &PropertyDef, index: usize) -> Option<Self> {
+        match def.kind {
+            PropertyKind::Boolean => Some(index == 0),
+            _ => Self::from_name(def.values[index]),
+        }
+    }
+
+    #[inline]
+    fn slot_index(self, def: &PropertyDef) -> Option<usize> {
+        match def.kind {
+            PropertyKind::Boolean => Some(usize::from(!self)),
+            _ => def.values.iter().position(|&text| self.is_named(text)),
+        }
     }
 }
 
@@ -411,13 +584,38 @@ impl PropertyValue for i32 {
     fn is_named(self, name: &str) -> bool {
         Self::from_name(name) == Some(self)
     }
+
+    /// 整数属性的取值固定是 `min..=max` 升序（单元测试校验）。
+    #[inline]
+    fn from_slot(def: &PropertyDef, index: usize) -> Option<Self> {
+        match def.kind {
+            PropertyKind::Integer { min, .. } => Some(min + index as i32),
+            _ => Self::from_name(def.values[index]),
+        }
+    }
+
+    #[inline]
+    fn slot_index(self, def: &PropertyDef) -> Option<usize> {
+        match def.kind {
+            PropertyKind::Integer { min, max } => {
+                (min..=max).contains(&self).then(|| (self - min) as usize)
+            }
+            _ => def.values.iter().position(|&text| self.is_named(text)),
+        }
+    }
 }
 
 impl PropertyValue for Direction {
     fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|direction| direction.name() == name)
+        match name {
+            "down" => Some(Self::Down),
+            "up" => Some(Self::Up),
+            "north" => Some(Self::North),
+            "south" => Some(Self::South),
+            "west" => Some(Self::West),
+            "east" => Some(Self::East),
+            _ => None,
+        }
     }
 
     fn is_named(self, name: &str) -> bool {
@@ -778,7 +976,10 @@ property_enum!(
 /// 定义属性常量。
 macro_rules! properties {
     ($kind:ty { $($constant:ident => $name:literal,)+ }) => {
-        $(pub const $constant: Property<$kind> = Property::new($name);)+
+        $(
+            pub const $constant: Property<$kind> = Property::new($name);
+            const _: () = assert!(key_is_unambiguous($name), "属性名的散列和数据里别的名字相同");
+        )+
     };
 }
 
@@ -1104,6 +1305,105 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn property_slot_table_matches_the_block_definitions() {
+        // 编译期展开的步长和取值个数要和按定义现算的一致。
+        for (block_id, block) in blocks::BLOCKS.iter().enumerate() {
+            let start = usize::from(SLOT_STARTS[block_id]);
+            assert_eq!(
+                usize::from(SLOT_STARTS[block_id + 1]) - start,
+                block.properties.len()
+            );
+            for (at, def) in block.properties.iter().enumerate() {
+                let stride: u32 = block.properties[at + 1..]
+                    .iter()
+                    .map(|later| later.values.len() as u32)
+                    .product();
+                let entry = SLOT_ENTRIES[start + at];
+                assert_eq!(entry.key, name_key(def.name), "{}", block.name);
+                assert_eq!(entry.stride, stride, "{} {}", block.name, def.name);
+                assert_eq!(entry.len as usize, def.values.len());
+            }
+        }
+    }
+
+    #[test]
+    fn property_name_hashes_are_unique() {
+        // 散列相等就当名字相等，所以数据里不同的名字散列不能相同。
+        let mut seen = std::collections::HashMap::new();
+        for block in blocks::BLOCKS {
+            for def in block.properties {
+                let previous = seen.insert(name_key(def.name), def.name);
+                assert!(
+                    previous.is_none_or(|name| name == def.name),
+                    "{} 和 {previous:?} 散列相同",
+                    def.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn integer_and_boolean_values_are_in_the_fixed_order() {
+        // `from_slot` 和 `slot_index` 按下标换算整数和布尔值，取值顺序必须是固定的。
+        for block in blocks::BLOCKS {
+            for def in block.properties {
+                match def.kind {
+                    PropertyKind::Integer { min, max } => {
+                        let expected: Vec<String> =
+                            (min..=max).map(|value| value.to_string()).collect();
+                        assert_eq!(def.values, expected, "{} {}", block.name, def.name);
+                    }
+                    PropertyKind::Boolean => {
+                        assert_eq!(def.values, ["true", "false"], "{}", block.name);
+                    }
+                    PropertyKind::Enum { .. } => {
+                        assert!(
+                            def.values
+                                .iter()
+                                .all(|value| bool::from_name(value).is_none())
+                        );
+                    }
+                }
+                for (index, &text) in def.values.iter().enumerate() {
+                    assert_eq!(i32::from_slot(def, index), i32::from_name(text));
+                    assert_eq!(bool::from_slot(def, index), bool::from_name(text));
+                    assert_eq!(Direction::from_slot(def, index), Direction::from_name(text));
+                    if let Some(value) = i32::from_name(text) {
+                        assert_eq!(value.slot_index(def), Some(index));
+                    }
+                    if let Some(value) = bool::from_name(text) {
+                        assert_eq!(value.slot_index(def), Some(index));
+                    }
+                }
+            }
+        }
+        // 范围外的整数没有下标。
+        let wire = BlockState(blocks::REDSTONE_WIRE);
+        assert_eq!(wire.try_with(POWER, 16), None);
+        assert_eq!(wire.try_with(POWER, -1), None);
+        assert_eq!(wire.with(POWER, 15).get(POWER), 15);
+    }
+
+    #[test]
+    fn typed_and_named_lookups_agree() {
+        // 类型化的查表和按名字查到的位置、取值都一样。
+        for state in all_states() {
+            for def in state.block().properties {
+                let by_name = PropertySlot::find(state, def.name).expect("属性来自这个方块");
+                let by_key = PropertySlot::lookup(state, name_key(def.name), None).unwrap();
+                assert!(std::ptr::eq(by_name.def, by_key.def));
+                assert_eq!(by_name.current_index(state), by_key.current_index(state));
+                assert_eq!(
+                    state.property_text(def.name),
+                    Some(def.values[by_key.current_index(state)])
+                );
+            }
+        }
+        assert!(PropertySlot::find(BlockState(blocks::STONE), "power").is_none());
+        assert!(PropertySlot::find(BlockState(blocks::REDSTONE_WIRE), "powe").is_none());
     }
 
     #[test]

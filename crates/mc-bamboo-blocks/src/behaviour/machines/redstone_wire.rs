@@ -96,23 +96,31 @@ fn connecting_side(
     direction: Direction,
     can_connect_up: bool,
 ) -> RedstoneSide {
+    // 和官方一样，旁边那一格只读一次，后面的支撑和面的判断都用它；上下两格只在要看时才读。
+    // Like vanilla, the side block is read once and reused; the blocks above and
+    // below it are read only when the check reaches them.
     let relative_pos = pos.relative(direction);
     let relative = world.block_state(relative_pos);
     if can_connect_up {
-        let placeable_above =
-            relative.is_a(BlockAncestor::TrapDoorBlock) || can_survive_on(world, relative_pos);
-        let above = world.block_state(relative_pos.above());
-        if placeable_above && should_connect_to(above, None) {
-            return if world.is_face_sturdy(relative_pos, direction.opposite(), SupportType::Full) {
+        let placeable_above = relative.is_a(BlockAncestor::TrapDoorBlock)
+            || survives_on(world, relative_pos, relative);
+        if placeable_above && should_connect_to(world.block_state(relative_pos.above()), None) {
+            let sturdy = world.is_state_face_sturdy(
+                relative,
+                relative_pos,
+                direction.opposite(),
+                SupportType::Full,
+            );
+            return if sturdy {
                 RedstoneSide::Up
             } else {
                 RedstoneSide::Side
             };
         }
     }
-    let below = world.block_state(relative_pos.below());
     if should_connect_to(relative, Some(direction))
-        || !relative.is_redstone_conductor() && should_connect_to(below, None)
+        || !relative.is_redstone_conductor()
+            && should_connect_to(world.block_state(relative_pos.below()), None)
     {
         RedstoneSide::Side
     } else {
@@ -170,26 +178,36 @@ fn connected_or_side(state: BlockState, direction: Direction) -> RedstoneSide {
     }
 }
 
-/// 同一层的线和隔着方块上下一格的线里最强的一根，减一。
+/// `getIncomingWireSignal`：同一层的线和隔着方块上下一格的线里最强的一根，减一。
+///
+/// 和官方一样每个邻居只读一次；头顶那一格只在邻居导电时才要看，中间不写世界，
+/// 所以读到一次就记住。
+///
+/// Like vanilla, each neighbour is read once; the block above is only needed
+/// when a neighbour conducts and nothing writes in between, so it is read at
+/// most once.
 fn incoming_wire_signal(world: &World, pos: BlockPos) -> i32 {
-    let wire_power = |at: BlockPos| {
-        let state = world.block_state(at);
+    let wire_power = |state: BlockState| {
         if state.is(blocks::REDSTONE_WIRE) {
             state.get(POWER)
         } else {
             0
         }
     };
-    let above_conducts = world.block_state(pos.above()).is_redstone_conductor();
+    let mut above_conducts = None;
     let mut strongest = 0;
     for direction in Direction::HORIZONTAL {
         let neighbor_pos = pos.relative(direction);
-        strongest = strongest.max(wire_power(neighbor_pos));
-        let conducts = world.block_state(neighbor_pos).is_redstone_conductor();
-        if conducts && !above_conducts {
-            strongest = strongest.max(wire_power(neighbor_pos.above()));
-        } else if !conducts {
-            strongest = strongest.max(wire_power(neighbor_pos.below()));
+        let neighbor = world.block_state(neighbor_pos);
+        strongest = strongest.max(wire_power(neighbor));
+        if neighbor.is_redstone_conductor() {
+            let above_conducts = *above_conducts
+                .get_or_insert_with(|| world.block_state(pos.above()).is_redstone_conductor());
+            if !above_conducts {
+                strongest = strongest.max(wire_power(world.block_state(neighbor_pos.above())));
+            }
+        } else {
+            strongest = strongest.max(wire_power(world.block_state(neighbor_pos.below())));
         }
     }
     (strongest - 1).max(0)

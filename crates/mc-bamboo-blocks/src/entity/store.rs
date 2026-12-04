@@ -1582,6 +1582,9 @@ pub struct EntityStore {
     index: BTreeMap<EntityUid, usize>,
     /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
     taken: BTreeMap<EntityUid, TakenSlot>,
+    track_score_removals: bool,
+    destroyed_holders: Vec<[u8; 16]>,
+    pending_forgiveness: Vec<(EntityUid, super::mob::neutral::PlayerDeath)>,
     free: Vec<usize>,
     grid: HashMap<(i32, i32, i32), SectionRows, SectionHasherBuilder>,
     /// 按所在区块（`EntityPublic::chunk_position`）的子索引：区块 → uid 升序的集合，和
@@ -1668,6 +1671,9 @@ impl Clone for EntityStore {
             boxes: self.boxes.clone(),
             index: self.index.clone(),
             taken: self.taken.clone(),
+            track_score_removals: self.track_score_removals,
+            destroyed_holders: self.destroyed_holders.clone(),
+            pending_forgiveness: self.pending_forgiveness.clone(),
             free: self.free.clone(),
             grid: self.grid.clone(),
             by_chunk: self.by_chunk.clone(),
@@ -1830,6 +1836,9 @@ impl EntityStore {
             boxes: Vec::new(),
             index: BTreeMap::new(),
             taken: BTreeMap::new(),
+            track_score_removals: false,
+            destroyed_holders: Vec::new(),
+            pending_forgiveness: Vec::new(),
             free: Vec::new(),
             grid: HashMap::with_hasher(SectionHasherBuilder),
             by_chunk: HashMap::new(),
@@ -2715,6 +2724,21 @@ impl EntityStore {
         self.dimension = dimension;
     }
 
+    /// 读档仇恨引用按 UUID 找实体的唯一入口：走维度登记表，可见范围同
+    /// [`Self::uid_by_uuid`]（本岛已发布、未移除），只认活物。玩家由调用方另查。
+    ///
+    /// The single UUID lookup for persistent anger references: through the dimension
+    /// registry with the visibility of [`Self::uid_by_uuid`] (published here, not removed),
+    /// living entities only. Callers look players up themselves.
+    pub fn loaded_anger_target(
+        &self,
+        uuid: &[u8; 16],
+    ) -> Option<super::mob::neutral::LoadedTarget> {
+        let uid = self.uid_by_uuid(uuid)?;
+        self.public_at(uid)
+            .and_then(super::mob::neutral::LoadedTarget::mob)
+    }
+
     /// 包含待发布行的 UUID 占用检查。
     /// Test for an occupied UUID, including pending rows.
     pub fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool {
@@ -2727,6 +2751,14 @@ impl EntityStore {
         uuids.iter().any(|uuid| self.uid_by_uuid(uuid).is_some())
     }
 
+    fn finish_read_anger(row: &mut EntityRow) {
+        if matches!(&row.state.kind, KindState::Mob(mob) if mob.anger_read.is_some()) {
+            let mut entity = row.clone().into_entity();
+            entity.with_mob(super::mob::neutral::finish_read);
+            *row = entity.split();
+        }
+    }
+
     /// 从 [`EntityRow`] 直接生成，给命令落地时串行分配 ID 用。
     pub fn spawn_row(&mut self, mut row: EntityRow) -> EntityUid {
         let uid = self
@@ -2734,6 +2766,7 @@ impl EntityStore {
             .allocate_many(network_ids(row.public.is_ender_dragon()));
         row.public.uid = uid;
         let mut row = self.seed_loaded_row(row);
+        Self::finish_read_anger(&mut row);
         row.public.removed = false;
         if self.claim_uuid(row.public.uuid, uid) {
             self.queue_spawn(row);
@@ -2859,7 +2892,28 @@ impl EntityStore {
         }
     }
 
+    /// 计分板有目标或队伍成员时记录销毁。 / Track destruction while the scoreboard has holders or objectives.
+    pub fn track_score_removals(&mut self, enabled: bool) {
+        self.track_score_removals = enabled;
+    }
+
+    /// 取出待清分和退队的持有者。 / Take destroyed score holders awaiting cleanup.
+    pub fn take_destroyed_holders(&mut self) -> Vec<[u8; 16]> {
+        std::mem::take(&mut self.destroyed_holders)
+    }
+
+    /// 实体被丢弃或杀死，通知计分板。 / Discard or kill an entity and notify the scoreboard.
     pub fn remove(&mut self, uid: EntityUid) {
+        if self.track_score_removals
+            && let Some(public) = self.public_at(uid)
+        {
+            self.destroyed_holders.push(public.uuid);
+        }
+        self.unload(uid);
+    }
+
+    /// 卸载保留计分板和队伍。 / Unloading preserves scores and team membership.
+    pub fn unload(&mut self, uid: EntityUid) {
         let Some(row) = self.index.remove(&uid) else {
             return;
         };
@@ -3034,9 +3088,30 @@ impl EntityStore {
         Some(entity)
     }
 
+    /// 为精确驱动正在 tick 的攻击者保留玩家死亡通知。
+    /// Retain a death notification for an attacker checked out by the precise driver.
+    pub fn notify_active_attacker(
+        &mut self,
+        uid: EntityUid,
+        death: super::mob::neutral::PlayerDeath,
+    ) {
+        if self.taken.contains_key(&uid) {
+            self.pending_forgiveness.push((uid, death));
+        }
+    }
+
     /// 放回 tick 过的行，占回原来的槽位并原地刷新保留下来的公开数据缓冲。
-    pub fn put(&mut self, entity: Entity) {
+    pub fn put(&mut self, mut entity: Entity) {
         let uid = entity.id;
+        if !self.pending_forgiveness.is_empty() {
+            self.pending_forgiveness.retain(|(attacker, death)| {
+                if *attacker != uid {
+                    return true;
+                }
+                entity.with_mob(|me, mob| death.forgive(me, mob));
+                false
+            });
+        }
         let (row, mob_public) = match self.taken.remove(&uid) {
             Some(slot) => (slot.row, slot.mob_public),
             None => (self.allocate_slot(), None),
@@ -3272,6 +3347,9 @@ impl EntityStore {
     ///
     /// Keep a discarded entity's pending events for the sync layer.
     pub fn keep_departed_events(&mut self, entity: &Entity) {
+        if self.track_score_removals && entity.removed {
+            self.destroyed_holders.push(entity.uuid);
+        }
         // 鸡蛋命中的那一刻就消失；`broadcastEntityEvent(this, 3)` 跟死亡事件走同一条路。
         // An egg vanishes on its impact tick; event 3 takes the same path as death events.
         if let EntityKind::Egg(egg) = &entity.kind
@@ -3657,6 +3735,7 @@ impl EntityStore {
         // without the old source's state; the old source is untouched.
         let seeds = JavaRandom::new(seeds);
         let mut out = Self {
+            track_score_removals: self.track_score_removals,
             ids: self.ids.clone(),
             dimension: self.dimension,
             seeds,
@@ -3781,6 +3860,7 @@ impl EntityStore {
             debug_assert!(!self.index.contains_key(&entry.public.uid), "实体 ID 重复");
             self.insert_row_quietly(entry);
         }
+        self.destroyed_holders.append(&mut other.destroyed_holders);
         self.preserved.append(&mut other.preserved);
         self.watched_sections.extend(other.watched_sections);
         // 合并：两个岛的刻号已经对齐，按类别取两份里剩余令牌较多的那份。
@@ -3913,6 +3993,7 @@ impl EntityStore {
             }
         }
         for row in &mut accepted {
+            Self::finish_read_anger(row);
             relink_riding(row, &fresh);
         }
         accepted

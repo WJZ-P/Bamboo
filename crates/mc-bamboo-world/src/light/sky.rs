@@ -173,10 +173,9 @@ impl LightEngine {
                 continue;
             }
             let to = from.relative(direction);
-            if !self.storage.storing_light_for_section(SectionPos::of(to)) {
+            let Some(level) = self.storage.stored_level_if_storing(to) else {
                 continue;
-            }
-            let level = self.storage.stored_level(to);
+            };
             if level == 0 {
                 continue;
             }

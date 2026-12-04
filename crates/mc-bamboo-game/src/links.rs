@@ -13,7 +13,7 @@ use mc_bamboo_protocol::{
 use tracing::warn;
 
 use crate::{
-    inbound::{PlayerId, PlayerSink},
+    inbound::{PlayerId, PlayerSink, Waking},
     outgoing::{Outgoing, SharedFrames},
 };
 
@@ -70,6 +70,23 @@ impl Link {
         }
         let bytes = self.buffer.len_bytes() as u64;
         if !self.sink.send(mem::take(&mut self.buffer)) {
+            self.close();
+            return 0;
+        }
+        bytes
+    }
+
+    /// 同 [`Self::flush`]，但要叫醒连接任务时把叫醒的办法放进 `wakes`（见
+    /// [`PlayerSink::send_deferred`]）。拒收时照样当场关闭。
+    ///
+    /// Like [`Self::flush`], but a due wake goes into `wakes` (see
+    /// [`PlayerSink::send_deferred`]). A refusal still closes on the spot.
+    fn flush_deferred(&mut self, wakes: &mut Vec<std::task::Waker>) -> u64 {
+        if self.buffer.is_empty() {
+            return 0;
+        }
+        let bytes = self.buffer.len_bytes() as u64;
+        if !self.sink.send_deferred(mem::take(&mut self.buffer), wakes) {
             self.close();
             return 0;
         }
@@ -164,6 +181,13 @@ pub(crate) struct Links {
     /// `depth` counts nesting; the mail is applied when it returns to 0.
     mail: Vec<FrameMail>,
     depth: usize,
+    /// 刻末叫醒连接任务的派送口（一组链路一个，即一个岛一个），从第一个给得出的出口要来。
+    /// 没有时刷出的线程当场叫醒。
+    ///
+    /// The end-of-tick outlet for waking connection tasks (one per set of
+    /// links, so one per island), taken from the first sink that offers one.
+    /// Without it the flushing thread wakes on the spot.
+    waking: Option<Box<dyn Waking>>,
 }
 
 impl Links {
@@ -291,6 +315,7 @@ impl Links {
                 out.links.insert(*id, link);
             }
         }
+        out.waking = out.links.values().find_map(|link| link.sink.waking());
         out
     }
 
@@ -304,6 +329,9 @@ impl Links {
             let previous = self.links.insert(id, link);
             debug_assert!(previous.is_none(), "玩家在两个岛上");
         }
+        if self.waking.is_none() {
+            self.waking = other.waking;
+        }
     }
 
     /// 有链路的玩家，按编号升序。测试核对拆合用。
@@ -313,6 +341,9 @@ impl Links {
     }
 
     pub(crate) fn add(&mut self, id: PlayerId, sink: Box<dyn PlayerSink>) {
+        if self.waking.is_none() {
+            self.waking = sink.waking();
+        }
         let link = Link {
             sink,
             buffer: Outgoing::default(),
@@ -379,6 +410,32 @@ impl Links {
         }
     }
 
+    /// 发一个已经编码好的完整帧，投递规则和 [`Links::send`] 逐条相同（主控执行时既没开着也
+    /// 不在场的玩家直接丢掉）。给同一刻要把同一个包发给许多人、只想编码一次的调用方用。
+    ///
+    /// Send one already encoded frame with exactly the delivery rules of
+    /// [`Links::send`] (while the master runs, a player neither open nor away is
+    /// dropped). For callers sending one packet to many in a tick that want to
+    /// encode it once.
+    pub(crate) fn send_encoded(&mut self, to: PlayerId, frame: &[u8]) {
+        if self.posting() {
+            if !self.is_open(to) && !self.is_absent(to) {
+                return;
+            }
+            self.mail.push(FrameMail::To(to, frame.to_vec()));
+            return;
+        }
+        if self.is_absent(to) {
+            if let Some(absent) = &mut self.absent {
+                absent.out.push(FanOut::To(to, frame.into()));
+            }
+            return;
+        }
+        if let Some(link) = self.open_link(to) {
+            link.buffer.push_raw(frame);
+        }
+    }
+
     /// 发已经编码好的帧。
     pub(crate) fn send_frames(&mut self, to: PlayerId, frames: &[u8]) {
         if self.posting() {
@@ -393,6 +450,45 @@ impl Links {
         }
         if let Some(link) = self.open_link(to) {
             link.buffer.push_raw(frames);
+        }
+    }
+
+    /// 同一批已经编码好的帧发给一组玩家（一名实体的全部观察者），结果和对每人调一次
+    /// [`Links::send_frames`] 逐字节相同。观察者占在线人数不小的一部分时，按编号并排走一遍
+    /// 链路表，不逐个查找；主控执行或有不在场的玩家时照逐个的路子走。空的帧不产生任何字节，
+    /// 直接跳过。
+    ///
+    /// Send one batch of encoded frames to a set of players (all observers of
+    /// an entity); byte for byte the same as one [`Links::send_frames`] each.
+    /// When the observers are a sizeable share of the links, walk the link table
+    /// alongside them by id instead of looking each up; while the master runs or
+    /// with players away, go one by one. Empty frames produce no bytes and are
+    /// skipped.
+    pub(crate) fn send_frames_to_each(
+        &mut self,
+        to: &std::collections::BTreeSet<PlayerId>,
+        frames: &[u8],
+    ) {
+        if frames.is_empty() || to.is_empty() {
+            return;
+        }
+        if self.posting() || self.absent.is_some() || to.len() * 4 < self.links.len() {
+            for &id in to {
+                self.send_frames(id, frames);
+            }
+            return;
+        }
+        let (Some(&first), Some(&last)) = (to.first(), to.last()) else {
+            return;
+        };
+        let mut links = self.links.range_mut(first..=last).peekable();
+        for &id in to {
+            while links.next_if(|(linked, _)| **linked < id).is_some() {}
+            if let Some((_, link)) = links.next_if(|(linked, _)| **linked == id)
+                && link.open
+            {
+                link.buffer.push_raw(frames);
+            }
         }
     }
 
@@ -479,13 +575,41 @@ impl Links {
 
     /// 把攒下的包交给连接层。连接层拒收时关闭这条链路。
     /// 返回这一刻所有玩家实际交出去的未压缩字节数，给剖析器记账。
+    ///
+    /// 有派送口时帧照样当场进各条连接的队列（记账、拒收、和关闭的先后都不变），只有叫醒
+    /// 连接任务攒到最后一次交给派送口：刷出的线程（岛的 tick 线程）不再对每条连接各付
+    /// 一次跨线程叫醒。
+    ///
+    /// Hand the buffered packets to the connection layer, closing a link whose
+    /// connection refuses them. Returns the uncompressed bytes handed over this
+    /// tick, for the profiler.
+    ///
+    /// With a waking outlet the frames still enter each connection's queue on
+    /// the spot (accounting, refusal and the order against closes unchanged);
+    /// only the wakes of the connection tasks are gathered and handed to the
+    /// outlet once, so the flushing thread (the island's tick thread) no longer
+    /// pays a cross-thread wake per connection.
     pub(crate) fn flush(&mut self) -> u64 {
         debug_assert!(!self.posting(), "出站信箱还开着就刷出");
-        self.links
+        let Some(waking) = &mut self.waking else {
+            return self
+                .links
+                .values_mut()
+                .filter(|link| link.open)
+                .map(|link| link.flush())
+                .sum();
+        };
+        let mut wakes = Vec::new();
+        let bytes = self
+            .links
             .values_mut()
             .filter(|link| link.open)
-            .map(|link| link.flush())
-            .sum()
+            .map(|link| link.flush_deferred(&mut wakes))
+            .sum();
+        if !wakes.is_empty() {
+            waking.wake_all(wakes);
+        }
+        bytes
     }
 }
 
@@ -794,6 +918,278 @@ mod tests {
         }
         assert!(!posted.is_open(ALICE));
         assert!(!posted.is_open(BOB), "编码失败照样踢掉");
+    }
+
+    /// 一组观察者一次发和逐个 `send_frames` 逐字节相同：观察者多（并排走）和少（逐个查）、
+    /// 有不在链路表里的编号、有已经关掉的链路、在主控信箱里写，几种都比。
+    ///
+    /// Sending to a set of observers at once matches one `send_frames` each,
+    /// byte for byte: many observers (walking alongside) and few (lookups), ids
+    /// with no link, a closed link, and writes through the master's mailbox.
+    #[test]
+    fn sending_to_each_matches_one_send_at_a_time() {
+        let ids: Vec<PlayerId> = (1..=12).map(PlayerId).collect();
+        let sets: Vec<std::collections::BTreeSet<PlayerId>> = vec![
+            (1..=12).map(PlayerId).collect(),
+            [2, 3, 5, 8, 13, 40].into_iter().map(PlayerId).collect(),
+            [0, 4, 6, 7].into_iter().map(PlayerId).collect(),
+            [0, 7].into_iter().map(PlayerId).collect(),
+            [12].into_iter().map(PlayerId).collect(),
+            std::collections::BTreeSet::new(),
+        ];
+        for posting in [false, true] {
+            let (mut single, single_sinks) = links_with(&ids);
+            let (mut batched, batched_sinks) = links_with(&ids);
+            for links in [&mut single, &mut batched] {
+                links.kick(PlayerId(5), &Component::text("bye"));
+                links.send_shared(PlayerId(3), Arc::new(SharedFrames::new(vec![9, 9])));
+                if posting {
+                    links.open_mailbox();
+                }
+            }
+            for (round, set) in sets.iter().enumerate() {
+                let frames = [round as u8, 1, 2];
+                for &id in set {
+                    single.send_frames(id, &frames);
+                }
+                batched.send_frames_to_each(set, &frames);
+                for &id in set {
+                    single.send_frames(id, &[]);
+                }
+                batched.send_frames_to_each(set, &[]);
+            }
+            for links in [&mut single, &mut batched] {
+                if posting {
+                    links.deliver_mailbox();
+                }
+                links.flush();
+            }
+            for (single, batched) in single_sinks.iter().zip(&batched_sinks) {
+                assert_eq!(single.bytes(), batched.bytes());
+                assert_eq!(single.batches(), batched.batches());
+            }
+            assert_eq!(batched_sinks[1].bytes(), [0, 1, 2, 1, 1, 2]);
+        }
+    }
+
+    /// 先编码好的帧走 `send_encoded`，和直接 `send` 同一个包逐字节相同：直接写、主控信箱里
+    /// 写（含已经踢掉、不再开着的玩家）两种。
+    ///
+    /// A frame encoded up front through `send_encoded` matches `send` of the
+    /// same packet byte for byte, written directly and through the master's
+    /// mailbox (including a kicked player whose link is no longer open).
+    #[test]
+    fn send_encoded_matches_send() {
+        let first = KeepAlive { id: 7 };
+        let second = ChunkBatchFinished { batch_size: 3 };
+        for posting in [false, true] {
+            let (mut plain, plain_sinks) = links_with(&[ALICE, BOB]);
+            let (mut encoded, encoded_sinks) = links_with(&[ALICE, BOB]);
+            for links in [&mut plain, &mut encoded] {
+                links.kick(BOB, &Component::text("bye"));
+                if posting {
+                    links.open_mailbox();
+                }
+            }
+            plain.send(ALICE, &first);
+            plain.send(BOB, &first);
+            plain.send(ALICE, &second);
+            encoded.send_encoded(ALICE, &frame(&first));
+            encoded.send_encoded(BOB, &frame(&first));
+            encoded.send_encoded(ALICE, &frame(&second));
+            for links in [&mut plain, &mut encoded] {
+                if posting {
+                    links.deliver_mailbox();
+                }
+                links.flush();
+            }
+            for (plain, encoded) in plain_sinks.iter().zip(&encoded_sinks) {
+                assert_eq!(plain.bytes(), encoded.bytes());
+            }
+            assert_eq!(
+                encoded_sinks[0].bytes(),
+                [frame(&first), frame(&second)].concat()
+            );
+        }
+    }
+
+    /// 数自己被叫醒了几次的叫醒办法。
+    struct CountWake(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for CountWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// 记下每一包叫醒办法的个数，再逐个叫醒。
+    struct RecordingWaking(Arc<Mutex<Vec<usize>>>);
+
+    impl Waking for RecordingWaking {
+        fn wake_all(&mut self, wakes: Vec<std::task::Waker>) {
+            self.0.lock().unwrap().push(wakes.len());
+            for waker in wakes {
+                waker.wake();
+            }
+        }
+    }
+
+    /// 支持延后叫醒的出口：延后放进来的照样记字节，交出一个数次数的叫醒办法；每要一次
+    /// 派送口记一次。
+    #[derive(Clone)]
+    struct DeferringSink {
+        inner: TestSink,
+        woken: Arc<CountWake>,
+        bundles: Arc<Mutex<Vec<usize>>>,
+        outlets: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl PlayerSink for DeferringSink {
+        fn send(&mut self, frames: Outgoing) -> bool {
+            self.inner.send(frames)
+        }
+
+        fn close(&mut self) {
+            self.inner.close();
+        }
+
+        fn send_deferred(&mut self, frames: Outgoing, wakes: &mut Vec<std::task::Waker>) -> bool {
+            if !self.inner.send(frames) {
+                return false;
+            }
+            wakes.push(std::task::Waker::from(Arc::clone(&self.woken)));
+            true
+        }
+
+        fn waking(&self) -> Option<Box<dyn Waking>> {
+            self.outlets
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(Box::new(RecordingWaking(Arc::clone(&self.bundles))))
+        }
+    }
+
+    #[test]
+    fn a_flush_hands_every_wake_to_the_outlet_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let bundles = Arc::new(Mutex::new(Vec::new()));
+        let outlets = Arc::new(AtomicUsize::new(0));
+        let sinks: Vec<DeferringSink> = (0..4)
+            .map(|_| DeferringSink {
+                inner: TestSink::default(),
+                woken: Arc::new(CountWake(AtomicUsize::new(0))),
+                bundles: Arc::clone(&bundles),
+                outlets: Arc::clone(&outlets),
+            })
+            .collect();
+        let plain = TestSink::default();
+        let mut links = Links::default();
+        for (id, sink) in (1..).map(PlayerId).zip(&sinks) {
+            links.add(id, Box::new(sink.clone()));
+        }
+        links.add(PlayerId(9), Box::new(plain.clone()));
+        assert_eq!(outlets.load(Relaxed), 1, "一组链路只要一个派送口");
+
+        let keep_alive = KeepAlive { id: 5 };
+        for id in [1, 2, 3, 4, 9] {
+            links.send(PlayerId(id), &keep_alive);
+        }
+        // 4 号刷出前拒收：当场关闭，不交叫醒。
+        sinks[3].inner.refuse();
+        let expected_bytes = 3 * frame(&keep_alive).len() as u64 + frame(&keep_alive).len() as u64;
+        assert_eq!(links.flush(), expected_bytes);
+        assert_eq!(*bundles.lock().unwrap(), [3], "一刻的叫醒一次交出去");
+        for sink in &sinks[..3] {
+            assert_eq!(sink.woken.0.load(Relaxed), 1);
+            assert_eq!(sink.inner.bytes(), frame(&keep_alive));
+        }
+        assert_eq!(sinks[3].inner.closes(), 1);
+        assert_eq!(sinks[3].woken.0.load(Relaxed), 0);
+        assert_eq!(plain.bytes(), frame(&keep_alive), "不支持延后的出口照常收");
+
+        // 没攒东西的一刻不交空包；踢人当场刷出、当场关闭，不走派送口。
+        assert_eq!(links.flush(), 0);
+        links.send(PlayerId(1), &keep_alive);
+        links.kick(PlayerId(1), &Component::text("bye"));
+        assert_eq!(*bundles.lock().unwrap(), [3]);
+        assert_eq!(sinks[0].inner.closes(), 1);
+        assert_eq!(sinks[0].inner.batches(), 2);
+
+        // 拆出去的一组另要一个派送口，并回来时留原来那个。
+        let mut away = links.split_off(&[PlayerId(2)].into_iter().collect());
+        assert_eq!(outlets.load(Relaxed), 2);
+        away.send(PlayerId(2), &keep_alive);
+        links.send(PlayerId(3), &keep_alive);
+        away.flush();
+        links.flush();
+        assert_eq!(*bundles.lock().unwrap(), [3, 1, 1]);
+        links.absorb(away);
+        links.send(PlayerId(2), &keep_alive);
+        links.send(PlayerId(3), &keep_alive);
+        links.flush();
+        assert_eq!(*bundles.lock().unwrap(), [3, 1, 1, 2]);
+        assert_eq!(outlets.load(Relaxed), 2);
+    }
+
+    /// 交替计时：`BENCH_PLAYERS` 名玩家（缺省 80）人人互见，每刻每人一批 40 字节的帧发给
+    /// 其余所有人，逐个 `send_frames` 和一次 `send_frames_to_each` 各跑一份，刷出后比字节。
+    ///
+    /// Alternating timing: everyone sees everyone; each tick every player sends
+    /// 40 bytes to all the others, one `send_frames` each against one
+    /// `send_frames_to_each`, and the flushed bytes are compared.
+    #[test]
+    #[ignore = "基准，用 release 手动跑"]
+    fn dispatch_bench() {
+        let players: i32 = std::env::var("BENCH_PLAYERS")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(80);
+        let ids: Vec<PlayerId> = (1..=players).map(PlayerId).collect();
+        let (mut single, single_sinks) = links_with(&ids);
+        let (mut batched, batched_sinks) = links_with(&ids);
+        let viewers: Vec<std::collections::BTreeSet<PlayerId>> = ids
+            .iter()
+            .map(|&me| ids.iter().copied().filter(|&id| id != me).collect())
+            .collect();
+        for round in 0..4 {
+            let (mut single_nanos, mut batched_nanos) = (0_u128, 0_u128);
+            for tick in 0..200_u32 {
+                let frames = [tick as u8; 40];
+                let mut time_single = || {
+                    let start = std::time::Instant::now();
+                    for set in &viewers {
+                        for &id in set {
+                            single.send_frames(id, &frames);
+                        }
+                    }
+                    single_nanos += start.elapsed().as_nanos();
+                };
+                let mut time_batched = || {
+                    let start = std::time::Instant::now();
+                    for set in &viewers {
+                        batched.send_frames_to_each(set, &frames);
+                    }
+                    batched_nanos += start.elapsed().as_nanos();
+                };
+                if tick % 2 == 0 {
+                    time_single();
+                    time_batched();
+                } else {
+                    time_batched();
+                    time_single();
+                }
+                single.flush();
+                batched.flush();
+            }
+            for (single, batched) in single_sinks.iter().zip(&batched_sinks) {
+                assert_eq!(single.bytes(), batched.bytes());
+            }
+            println!(
+                "DISPATCH-BENCH round={round} players={players} single={:.3}us batched={:.3}us",
+                single_nanos as f64 / 200_000.0,
+                batched_nanos as f64 / 200_000.0,
+            );
+        }
     }
 
     #[test]

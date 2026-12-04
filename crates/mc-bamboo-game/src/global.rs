@@ -844,6 +844,9 @@ impl Global {
     pub(crate) fn refresh_shared(&self, region: &mut Region) {
         let view = &mut region.global;
         if !Arc::ptr_eq(&view.scoreboard, &self.scoreboard) {
+            region
+                .entities
+                .track_score_removals(self.scoreboard.tracks_removals());
             view.scoreboard = Arc::clone(&self.scoreboard);
         }
         if !view.command_storage.shares(&self.command_storage) {
@@ -868,6 +871,9 @@ impl Global {
             *region.structure_spawn_index.borrow_mut() =
                 crate::structure_spawn::StructureSpawnIndex::default();
         }
+        region
+            .entities
+            .track_score_removals(view.scoreboard.tracks_removals());
         region.global = view;
     }
 

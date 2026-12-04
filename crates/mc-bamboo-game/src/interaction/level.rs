@@ -157,6 +157,7 @@ pub(crate) struct PlayerSide<'a> {
     pub(crate) sound_seeds: &'a LevelRandom,
     pub(crate) rules: &'a crate::gamerules::GameRuleSet,
     /// 精确驱动的实体循环把受伤产生的进度事件也攒回区域队列。
+    pub(crate) neutral_deaths: &'a mut Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
     pub(crate) pending_triggers: &'a mut Vec<crate::advancement_triggers::PendingEvent>,
 }
 
@@ -241,6 +242,7 @@ impl RegionLevel<'_> {
             scoreboard: self.scoreboard,
             attacker,
             defer_health,
+            neutral_deaths: side.neutral_deaths,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
@@ -1435,6 +1437,7 @@ impl Level for RegionLevel<'_> {
             scoreboard: self.scoreboard,
             attacker: None,
             defer_health: true,
+            neutral_deaths: side.neutral_deaths,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
@@ -1475,6 +1478,7 @@ impl Level for RegionLevel<'_> {
             scoreboard: self.scoreboard,
             attacker: None,
             defer_health: true,
+            neutral_deaths: side.neutral_deaths,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
@@ -1512,6 +1516,7 @@ impl Level for RegionLevel<'_> {
             scoreboard: self.scoreboard,
             attacker: None,
             defer_health: true,
+            neutral_deaths: side.neutral_deaths,
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),

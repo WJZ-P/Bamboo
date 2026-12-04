@@ -637,6 +637,19 @@ pub(crate) fn die_in(
     // 官方 `ServerPlayer.die` 不清经验；等级经验在下一刻 `PlayerList.respawn`
     // 的 `restoreFrom` 里丢掉（keepInventory 时原样留下）。Bamboo 原地重置，
     // 所以到重生那一刻才按 `reset_after_respawn` 清。
+    if parts.rules.bool(gamerules::FORGIVE_DEAD_PLAYERS) {
+        let death = mc_bamboo_blocks::entity::mob::neutral::PlayerDeath {
+            pos: BlockPos::containing(position),
+            uuid,
+        };
+        death.notify(parts.entities);
+        if let Some(attacker) = parts.attacker
+            && death.area().intersects(attacker.bounding_box())
+        {
+            parts.entities.notify_active_attacker(attacker.uid, death);
+        }
+        parts.neutral_deaths.push(death);
+    }
     award_death_scores(parts.players, id, killer.as_ref());
     let player = parts.players.get_mut(&id).expect("玩家刚才还在");
     player.dead = true;
@@ -812,13 +825,19 @@ pub(crate) fn award_mob_kill(
         // 生物的计分板名字是 UUID 字符串（`Entity.getScoreboardName`）。
         //
         // A mob's scoreboard name is its UUID string (`Entity.getScoreboardName`).
-        stats.score(
-            ScoreKey::Team {
-                prefix: "teamkill.",
-                of: uuid::Uuid::from_bytes(victim_uuid).to_string(),
-            },
-            one,
-        );
+        let board = &region.global.scoreboard;
+        if board.has_team_criterion("teamkill.") {
+            stats.score(
+                ScoreKey::Team {
+                    prefix: "teamkill.",
+                    of: uuid::Uuid::from_bytes(victim_uuid).to_string(),
+                },
+                one,
+            );
+        }
+        if let Some(criterion) = board.killed_by_team(&killer.name) {
+            region.team_kill_victims.push((victim_uuid, criterion));
+        }
     }
     if let Some(player) = blow.and_then(|uid| region.players.get_mut(&PlayerId(uid))) {
         // `Player.killedEntity`：`awardStat(Stats.ENTITY_KILLED.get(entity.getType()))`。

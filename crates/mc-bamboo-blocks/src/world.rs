@@ -4346,11 +4346,17 @@ impl<'a> World<'a> {
     /// `CollectingNeighborUpdater.runUpdates`。
     fn run_updates(&mut self) {
         while !self.updates.stack.is_empty() || !self.updates.added_this_layer.is_empty() {
-            let added = std::mem::take(&mut self.updates.added_this_layer);
-            self.updates.stack.extend(added.into_iter().rev());
+            let NeighborQueue {
+                stack,
+                added_this_layer,
+                ..
+            } = &mut self.updates;
+            stack.extend(added_this_layer.drain(..).rev());
             self.run_top_update();
         }
-        self.updates = NeighborQueue::default();
+        // 两张表这时都是空的，只清计数；容量留给这个 `World` 里的下一批更新。
+        // Both lists are empty here; reset the count and keep their capacity.
+        self.updates.count = 0;
     }
 
     /// 执行栈顶的更新，直到它做完，或者它引起了新的更新。
@@ -4480,6 +4486,33 @@ impl<'a> World<'a> {
     /// 构造一个实体但先不放进世界，见 [`crate::EntityStore::prepare`]。
     pub fn prepare_entity(&mut self, entity: Entity) -> Entity {
         self.level.prepare_entity(entity)
+    }
+
+    /// 生成时读取实体数据，在它首次加入世界前恢复仇恨目标。只查这个世界能看到的岛，
+    /// 不像读盘交付那样跨岛、跨维度（见 README 已知限制）。
+    ///
+    /// Restore anger while loading entity data, before its first insertion. Only the
+    /// islands this world can see are searched, unlike disk delivery, which crosses
+    /// islands and dimensions (see the README limits).
+    pub fn restore_loaded_anger(&self, entity: &mut Entity) {
+        if !entity
+            .kind
+            .mob()
+            .is_some_and(|mob| mob.anger_read.is_some())
+        {
+            return;
+        }
+        entity.with_mob(|me, mob| {
+            let found = mob.angry_at_to_resolve().and_then(|uuid| {
+                self.player_views()
+                    .into_iter()
+                    .find(|player| player.uuid == Some(uuid))
+                    .map(crate::entity::mob::neutral::LoadedTarget::player)
+                    .or_else(|| self.level.loaded_anger_target(&uuid))
+            });
+            mob.prepare_loaded_anger(self.game_time(), self.difficulty_id(), found);
+            crate::entity::mob::neutral::finish_read(me, mob);
+        });
     }
 
     /// 放进一个 [`Self::prepare_entity`] 过的实体。

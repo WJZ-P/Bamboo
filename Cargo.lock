@@ -2145,6 +2145,7 @@ dependencies = [
 name = "mc-bamboo-loadtest"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "mc-bamboo-blocks",
  "mc-bamboo-core",
  "mc-bamboo-data",
@@ -2257,6 +2258,7 @@ name = "mc-bamboo-storage"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "libc",
  "mc-bamboo-core",
  "mc-bamboo-data",
  "mc-bamboo-nbt",
