@@ -462,7 +462,24 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 - **服务端标签**（`tags/loot_table`、`tags/predicate` 等不发给客户端的标签）在 `ReloadableTags` 里按代保存，
   六张表自己的标签同时放进 `LootData` 供解析期展开。
 - 对拍：`pack-loot`（表、命名谓词 / 修饰器 / 提供器的求值和工作站数值）、`pack-registry-tags`、
-  `pack-registry-elements`（49 个变体的接受 / 作废、名字和能编译的函数）都是目录包和 zip 各跑一遍。
+  `pack-registry-elements`（49 个变体的接受 / 作废、名字和能编译的函数）、`pack-commands`（同一组命令在官方
+  命令分派器和 Bamboo 里各跑一遍，比每条命令的反馈和写回的分数：按名字和内联写的谓词、战利品表，编译时绑定
+  名字的函数，以及进度的函数奖励）都是目录包和 zip 各跑一遍。
+- 内联参数解不出来时，翻译键和官方一样；后面的说明文字只对齐了两种：引用绑不上
+  （`Failed to get element <名字> from registry <注册表>`）和按 `type` 分派的值缺 `type`
+  （`No key type in MapLike[<值>]`）。别的解码失败的说明文字是 Bamboo 自己的。
+
+2026-12-04 的记录（共享机器，一分钟负载 30–80）：
+
+- 无包热路径，改前（主线 `0e51c93b4`）和改后各编一份发布版，交替各跑 15 次 `menu/hot_loops.rs`，取每次里
+  最快一轮的中位数：方块标签查询 1.57 → 1.56 ns，方块掉落 212.32 → 210.67 ns，附魔台选附魔
+  281.65 → 274.58 ns，差别在噪声里。方块标签查询和附魔菜单这两条的代码这一期没有动。
+- 反复换代：`repeated_swaps_free_old_generations_and_reuse_tag_sets` 来回停用、启用一个动了标签、六张表和函数的
+  包 12 轮，每换一代上一代的 `DataGeneration` 和它的 `LootData` 都已释放，装过的数字标签集份数不变。
+- 改坏确认：去掉内联值的引用检查，`pack-commands` 每种包装 2 条命令不一致、`pack-registry-elements` 30 个候选的
+  函数表不一致；让未知条件类型不算解码失败，`pack-registry-elements` 有 2 个候选「Bamboo 接受、官方作废」；
+  关掉工作站数值的按代求值，`pack-loot` 58 项里 10 项不一致；让标签集不按内容复用，
+  `reinstalling_the_same_content_reuses_the_installed_set` 失败。
 
 已知和官方不一样的地方：
 
