@@ -2303,7 +2303,7 @@ fn disk_anger_resolves_an_entity_in_another_dimension_before_publication() {
     let mut nether = Region::new(2, 20, false);
     crate::island::relabel_dimension(&mut nether, DimId::Nether);
     let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(1000., 70., 1000.));
-    cow.with_mob(|_, m| m.uuid = 77u128.to_be_bytes());
+    cow.set_uuid(77u128.to_be_bytes());
     let cow_id = nether.entities.add(cow);
     let chunk = super::chunk_content::encode(&super::RegionColumn::from_template(), CHUNK)
         .unwrap()

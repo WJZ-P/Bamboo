@@ -4118,7 +4118,7 @@ pub(crate) fn hurt_server(
     if hurt
         && mob.mob_type.is_zombie()
         && ctx.blocks().difficulty() == 3
-        && let Some(target) = super::goals::combat_target(mob, ctx)
+        && let Some(target) = super::goals::combat_target(me, mob, ctx)
             .map(|t| t.uid)
             .or_else(|| source.living_attacker())
         && f64::from(me.random.next_float())
