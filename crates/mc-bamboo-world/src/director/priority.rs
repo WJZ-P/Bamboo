@@ -112,20 +112,38 @@ impl DemandSnapshot {
             // 投影落在 [-distance, distance]，只有朝前时才减 rank。用比较而不是
             // 归一化，避免除零和浮点；`vx*dx + vz*dz` 不会溢出 i64（坐标到 ±3e7）。
             let ahead = vx * dx + vz * dz;
-            let bonus = if ahead > 0 && (vx != 0 || vz != 0) {
-                // 方向向量只取符号，所以 |vx| + |vz| <= 2；投影除以它是保守的
-                // 前方距离，钳到上限再折成最多 2 个区块的加权。
-                let denom = vx.abs() + vz.abs();
-                -(ahead / denom.max(1)).min(MAX_DIRECTION_BONUS)
-            } else if ahead < 0 && (vx != 0 || vz != 0) {
-                let denom = vx.abs() + vz.abs();
-                (-ahead / denom.max(1)).min(MAX_DIRECTION_BONUS)
-            } else {
+            let denom = vx.abs() + vz.abs();
+            let bonus = if denom == 0 || ahead == 0 {
                 0
+            } else if ahead > 0 {
+                -Self::discount(ahead, denom)
+            } else {
+                Self::discount(-ahead, denom)
             };
             best = best.min((distance + bonus).max(0));
+            // 已经是最急的一档，再比也只会相等。
+            // Already the most urgent rank there is; the rest can only tie.
+            if best == 0 {
+                break;
+            }
         }
         if best == i64::MAX { 0 } else { best }
+    }
+
+    /// `min(ahead / denom, MAX_DIRECTION_BONUS)`，要求 `ahead > 0`、`denom > 0`。
+    ///
+    /// 方向向量只取符号，所以 `denom <= 2`，而投影在视距里通常远大于 `2 * denom`：
+    /// 先比一次上限就能在绝大多数位置上省掉整除（整堆重算时每名玩家一次）。
+    ///
+    /// Direction is a sign vector, so `denom <= 2` while the projection is
+    /// usually far beyond `2 * denom`: one comparison skips the division for
+    /// nearly every position (one per player on a full re-key).
+    const fn discount(ahead: i64, denom: i64) -> i64 {
+        if ahead >= MAX_DIRECTION_BONUS * denom {
+            MAX_DIRECTION_BONUS
+        } else {
+            ahead / denom
+        }
     }
 }
 
