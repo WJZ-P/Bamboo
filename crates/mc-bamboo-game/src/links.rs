@@ -379,6 +379,32 @@ impl Links {
         }
     }
 
+    /// 发一个已经编码好的完整帧，投递规则和 [`Links::send`] 逐条相同（主控执行时既没开着也
+    /// 不在场的玩家直接丢掉）。给同一刻要把同一个包发给许多人、只想编码一次的调用方用。
+    ///
+    /// Send one already encoded frame with exactly the delivery rules of
+    /// [`Links::send`] (while the master runs, a player neither open nor away is
+    /// dropped). For callers sending one packet to many in a tick that want to
+    /// encode it once.
+    pub(crate) fn send_encoded(&mut self, to: PlayerId, frame: &[u8]) {
+        if self.posting() {
+            if !self.is_open(to) && !self.is_absent(to) {
+                return;
+            }
+            self.mail.push(FrameMail::To(to, frame.to_vec()));
+            return;
+        }
+        if self.is_absent(to) {
+            if let Some(absent) = &mut self.absent {
+                absent.out.push(FanOut::To(to, frame.into()));
+            }
+            return;
+        }
+        if let Some(link) = self.open_link(to) {
+            link.buffer.push_raw(frame);
+        }
+    }
+
     /// 发已经编码好的帧。
     pub(crate) fn send_frames(&mut self, to: PlayerId, frames: &[u8]) {
         if self.posting() {
@@ -884,6 +910,47 @@ mod tests {
                 assert_eq!(single.batches(), batched.batches());
             }
             assert_eq!(batched_sinks[1].bytes(), [0, 1, 2, 1, 1, 2]);
+        }
+    }
+
+    /// 先编码好的帧走 `send_encoded`，和直接 `send` 同一个包逐字节相同：直接写、主控信箱里
+    /// 写（含已经踢掉、不再开着的玩家）两种。
+    ///
+    /// A frame encoded up front through `send_encoded` matches `send` of the
+    /// same packet byte for byte, written directly and through the master's
+    /// mailbox (including a kicked player whose link is no longer open).
+    #[test]
+    fn send_encoded_matches_send() {
+        let first = KeepAlive { id: 7 };
+        let second = ChunkBatchFinished { batch_size: 3 };
+        for posting in [false, true] {
+            let (mut plain, plain_sinks) = links_with(&[ALICE, BOB]);
+            let (mut encoded, encoded_sinks) = links_with(&[ALICE, BOB]);
+            for links in [&mut plain, &mut encoded] {
+                links.kick(BOB, &Component::text("bye"));
+                if posting {
+                    links.open_mailbox();
+                }
+            }
+            plain.send(ALICE, &first);
+            plain.send(BOB, &first);
+            plain.send(ALICE, &second);
+            encoded.send_encoded(ALICE, &frame(&first));
+            encoded.send_encoded(BOB, &frame(&first));
+            encoded.send_encoded(ALICE, &frame(&second));
+            for links in [&mut plain, &mut encoded] {
+                if posting {
+                    links.deliver_mailbox();
+                }
+                links.flush();
+            }
+            for (plain, encoded) in plain_sinks.iter().zip(&encoded_sinks) {
+                assert_eq!(plain.bytes(), encoded.bytes());
+            }
+            assert_eq!(
+                encoded_sinks[0].bytes(),
+                [frame(&first), frame(&second)].concat()
+            );
         }
     }
 
