@@ -318,23 +318,36 @@ pub fn current_names(kind: Kind) -> Vec<String> {
 pub fn check_inline(kind: Kind, tag: &Tag) -> std::result::Result<(), String> {
     let json = inline_to_json(tag, None);
     let (checked, references) = recording(|| check_inline_json(kind, &json));
-    match checked {
-        Ok(()) | Err(LootError::Unsupported(_)) => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    // 内联值里按名字的引用在解析期就要绑得上（`RegistryOps` 的 holder 查找）。
+    // 内联值里按名字的引用在解析期就要绑得上（`RegistryOps` 的 holder 查找），报错的
+    // 文字照官方那一句。
     // References by name inside the inline value must bind while parsing (the holder
-    // lookup of `RegistryOps`).
+    // lookup of `RegistryOps`); the message is the official sentence.
     for reference in references {
         if !current_contains(reference.kind, &reference.name) {
             return Err(format!(
-                "Failed to get element minecraft:{} / {}",
-                reference.kind.directory(),
-                reference.name
+                "Failed to get element {} from registry minecraft:{}",
+                reference.name,
+                reference.kind.directory()
             ));
         }
     }
-    Ok(())
+    match checked {
+        Ok(()) | Err(LootError::Unsupported(_)) => Ok(()),
+        // 按 `type` 分派的表，根上没有 `type` 时官方的报错是编解码库的这一句。别的解码
+        // 失败只有翻译键和官方一样，后面的说明文字是本实现自己的。
+        // For the registries dispatched by `type`, a root without one fails with this
+        // sentence of the codec library. Other decoding failures share only the
+        // translation key with official; the explanation after it is this
+        // implementation's own.
+        Err(_)
+            if kind != Kind::Table
+                && matches!(tag, Tag::Compound(entries)
+                    if entries.iter().all(|(key, _)| key != "type")) =>
+        {
+            Err(format!("No key type in MapLike[{}]", tag.to_snbt()))
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn check_inline_json(kind: Kind, json: &Value) -> Result<()> {

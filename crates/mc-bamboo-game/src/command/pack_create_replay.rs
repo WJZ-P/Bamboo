@@ -106,3 +106,17 @@ pub fn replay_pack_create(
     }
     Ok(observations)
 }
+
+/// 同一套回放给别的带包命令对拍用：在选中这些包的世界里逐条执行，每条命令报告反馈和
+/// 它写回的两个分数。
+///
+/// The same replay for other comparisons of commands with packs: run the commands one by
+/// one in a world with these packs selected and report each command's feedback and the
+/// two scores it stored.
+pub fn replay_pack_commands(
+    folder: &Path,
+    config: &PackConfig,
+    commands: &[String],
+) -> io::Result<Vec<CreationObservation>> {
+    replay_pack_create(folder, config, commands)
+}
