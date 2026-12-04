@@ -34,7 +34,10 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
     )];
     for (registry, value) in [
         ("predicate", json!({"type":"minecraft:all_of","terms":[]})),
-        ("item_modifier", json!([])),
+        (
+            "item_modifier",
+            json!({"type":"minecraft:set_count","count":1}),
+        ),
         ("context_int_provider", json!(7)),
         ("context_float_provider", json!(0.75)),
         ("slot_source", json!({"type":"minecraft:empty"})),
