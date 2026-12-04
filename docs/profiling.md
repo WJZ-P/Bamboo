@@ -2993,3 +2993,77 @@ bamboo-loadtest-<A|B> --addr 127.0.0.1:35070 --scenario genload-heavy --bots 20 
 - **峰值 RSS**：服务端跑的时候每 2 秒 `ps -o rss=` 一次取最大。吞吐上去以后同一时间加载着的区块
   也多（飞行时收回跟不上交付），峰值 RSS 要和 `loaded_chunks` 一起看。
 
+
+## 待编号. 主控线程按作用域拆开：装柱、收柱、票表、召回（2026-12-04，分支 `perf-master-install`）
+
+第 22 节修掉 POI 全表重算以后，主控剩下的时间几乎都在 `ticket_update` 和 `director_events` 两个
+阶段里，而这两个计时都「包住一大串调用」，看不出具体是哪一步。这一节记怎么把主控（和 Director
+线程）按函数级作用域拆开，以及拆出来的原始数字。改法和收益见
+[`performance-optimizations.md` 的「主控线程装柱 / 收柱」一节](performance-optimizations.md)。
+
+### 待编号.1 压测二进制上的作用域计时
+
+`mc-bamboo-core` 的 `scope_profile`（第 \[待编号\] 节、`director_pipeline_bench --scopes` 那节）本来
+只给流水线基准用。给 `mc-bamboo-loadtest` 加一个 `scopes` 特性，把同一套计时接到整服压测上：
+
+```bash
+cargo build --release -p mc-bamboo-loadtest --features scopes --target-dir target/scopes
+```
+
+- 特性只做两件事：打开 `mc-bamboo-core/scope-profile`，并在压测进程里装一个计数用的全局分配器。
+  不开特性时（正式构建、`cargo build --release -p mc-bamboo-loadtest`）守卫是零大小，调用点编译后
+  什么都不剩。
+- 服务端每 5 秒打一张累计表：`bench scopes (cumulative):` 后面每行
+  `scope <名字> calls=… nanos=… allocs=… bytes=…`。取窗口首尾两份相减再除以窗口内的主刻数，
+  就是每刻的次数、独占墙钟和分配。
+- 线程前缀由 `scope_profile::set_thread_prefix` 设：世界（主控）线程 `M:`、Director 线程 `D:`、
+  岛线程 `I:`，计算池和 IO 线程不设前缀。同一个函数在主控和 Director 线程上各走多少，一眼能分开。
+- `(no scope)` 是所有线程不在任何作用域里的时间之和（主要是空转和等待），不用看。
+
+读数的三个坑：
+
+- `M:tick.await_islands`、`M:tick.catch_up_wait`、`M:tick.recall_wait` 是**等**，不是干活；
+  `master_busy` 指标本来就把它们扣掉了。
+- 分母是剖析器报的主刻数，里面含「追赶」里补跑的刻，而 `M:tick` 作用域只进真正的刻入口，所以
+  `M:tick` 的 calls/tick 会略小于 1（飞行时约 0.83）。各行之间的相对大小不受影响。
+- `M:tick.partition_stats` 只在 `BAMBOO_PROFILE_ISLANDS=1` 时存在，是剖析自己的开销
+  （0.23–0.44 ms/刻），正式运行不付。
+
+### 待编号.2 改前的主控拆分（fly-20 / genload-heavy）
+
+服务端和客户端参数同第 22 节（视距 8、`--director-mode thread`、8 条区块线程；fly-20 是 20 名
+飞行假玩家 42 秒，genload-heavy 两端都带 `--scenario genload-heavy`、60 秒），另加
+`BAMBOO_PROFILE_ISLANDS=1`。窗口取客户端第 10 秒到结束前 1 秒。ms/刻是**独占**墙钟，可以直接相加。
+
+| `M:` 作用域（主控线程） | fly-20 ms/刻 | fly-20 次/刻 | fly-20 分配/刻 | heavy ms/刻 | heavy 次/刻 | heavy 分配/刻 |
+|---|---:|---:|---:|---:|---:|---:|
+| `dir.reheap` 玩家快照变了整堆重算键 | 1.604 | 51.46 | 9.1 | 2.273 | 18.71 | 9.4 |
+| `tick.partition` 分区器这一刻收尾 | 0.424 | 0.83 | 696.6 | 0.526 | 1.00 | 569.3 |
+| `pump.region_message` 效果发给 region | 0.268 | 25.29 | 77.9 | 0.266 | 9.05 | 38.7 |
+| `dir.run_updates` 票表等级传播 | 0.259 | 1.58 | 13.7 | 0.270 | 1.73 | 13.3 |
+| `dir.drive_submit` 按优先级派任务 | 0.241 | 51.46 | 182.6 | 0.163 | 18.71 | 65.7 |
+| `store.rebind` 装卸时重绑邻域 | 0.208 | 29.99 | 84.3 | 0.092 | 9.97 | 53.1 |
+| `dir.level_changes` 量化等级变化 | 0.173 | 1.58 | 17.3 | 0.207 | 1.73 | 16.6 |
+| `mail.receive` 信箱收信 | 0.116 | 0.85 | 17.7 | 0.029 | 1.26 | 9.7 |
+| `mail.light_finish` 交付前把光照算完 | 0.001 | 0.69 | 0.0 | 0.114 | 1.04 | 8.1 |
+| 装柱 11 段合计（`deliver.*`，次数按列） | 0.171 | 18.9 | 154.3 | 0.111 | 5.3 | 91.1 |
+| 收柱 11 段合计（`reclaim.*`，次数按列） | 0.096 | 0.37 | 24.8 | 0.045 | 0.47 | 15.2 |
+| `tick.partition_stats`（只在开剖析时） | 0.302 | 0.83 | 840.1 | 0.335 | 1.00 | 604.4 |
+
+装柱里最大的一段是 `deliver.store`（约 0.09 ms/刻、4.4 µs/列），其余十段合起来不到它的一倍；收柱
+在主控上只有 0.37–0.47 列/刻（其余在岛线程上），11 段合计 0.045–0.096 ms/刻。**一根柱的装卸本身已经不是
+主控的大头**（第 22 节的 POI 局部失效已经把它从 10–15 ms 降到 0.2 ms），剩下的大头是「每次派任务前
+整堆重算优先级」和「分区器每刻扫一遍全部 section 自查」。
+
+Director 线程（`D:`）同一轮 fly-20：`dir.task_done` 2.373 ms/刻（201 次/刻，11.8 µs/次）、
+`dir.drive_submit` 1.615 ms/刻（615 次分配/刻）、`pump.run_task` 0.174 ms/刻。它和主控并行，只在
+`recall_director` 那一下才让主控等（`director_recall_wait_us` 均值 171–195 µs/刻），所以先改主控。
+
+### 待编号.3 召回与票表的归属
+
+- `ticket_update` 这个阶段计时里，`dir.reheap` 占 fly-20 的 1.604/2.407 = 67%、heavy 的
+  2.273/2.845 = 80%：绝大部分不是等级传播算法，而是传播完以后重排待派队列。
+  `dir.run_updates`（真正的传播）只有 0.26–0.27 ms/刻。
+- `director_events` 里最大的是 `pump.region_message`（把 Deliver / Reclaim 交给 region）和装柱本身。
+- 召回 Director 的等待 0.17–0.20 ms/刻，不是瓶颈；Director 线程自己的 `task_done` 虽然有
+  2.4 ms/刻，但它在另一条线程上。

@@ -84,6 +84,9 @@ mod imp {
         /// The scope [`phase`] currently holds open.
         static PHASE: RefCell<Option<Scope>> = const { RefCell::new(None) };
         static NAME_BUFFER: RefCell<String> = const { RefCell::new(String::new()) };
+        /// [`set_thread_prefix`] 给这条线程定的名字前缀。
+        /// The name prefix [`set_thread_prefix`] gave this thread.
+        static THREAD_PREFIX: Cell<Option<&'static str>> = const { Cell::new(None) };
         static IDS: RefCell<HashMap<String, u16>> = RefCell::new(HashMap::new());
     }
 
@@ -164,7 +167,18 @@ mod imp {
         if !ENABLED.load(Ordering::Relaxed) {
             return OFF;
         }
+        if let Some(prefix) = THREAD_PREFIX.with(Cell::get) {
+            return scope_with_prefix(prefix, name);
+        }
         enter(id_of(name))
+    }
+
+    /// 给这条线程以后进入的 [`scope`] 名字都加上前缀（`None` 取消），同一段代码在
+    /// 不同线程上跑时分开记。
+    /// Prefix every later [`scope`] name on this thread (`None` clears it), so the
+    /// same code running on different threads is counted apart.
+    pub fn set_thread_prefix(prefix: Option<&'static str>) {
+        THREAD_PREFIX.with(|cell| cell.set(prefix));
     }
 
     /// 进入名为 `prefix` + `name` 的作用域；名字拼在线程本地的缓冲里，热了以后不分配。
@@ -321,6 +335,10 @@ mod imp {
 
     /// 空操作。 No-op.
     #[inline(always)]
+    pub fn set_thread_prefix(_prefix: Option<&'static str>) {}
+
+    /// 空操作。 No-op.
+    #[inline(always)]
     pub fn note_alloc(_size: usize) {}
 
     /// 空操作。 No-op.
@@ -335,7 +353,9 @@ mod imp {
     }
 }
 
-pub use imp::{Scope, disable, note_alloc, phase, reset, scope, scope_with_prefix, snapshot};
+pub use imp::{
+    Scope, disable, note_alloc, phase, reset, scope, scope_with_prefix, set_thread_prefix, snapshot,
+};
 
 #[cfg(all(test, feature = "scope-profile"))]
 mod tests {

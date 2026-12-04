@@ -214,6 +214,7 @@ impl Handoff {
 /// the host → back to `park`. Operations on `&mut DirectorHost` are wrapped in
 /// `catch_unwind` with the `Box` kept outside the closure.
 fn director_loop(handoff: Arc<Handoff>) {
+    mc_bamboo_core::scope_profile::set_thread_prefix(Some("D:"));
     loop {
         thread::park();
         if handoff.stop.load(Ordering::SeqCst) {

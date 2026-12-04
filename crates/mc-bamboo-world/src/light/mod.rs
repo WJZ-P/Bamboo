@@ -393,6 +393,7 @@ impl LevelLight {
     /// 只在光照全部算完时调用；两层和「正在算 / 给别人读」两份都要更新，补建的内容相同。
     pub(crate) fn rebind_area(&mut self, pos: ChunkPos, chunks: Chunks<'_>) {
         debug_assert!(self.ready_to_move_columns(), "搬区块束之前要先把光照跑完");
+        let _scope = mc_bamboo_core::scope_profile::scope("store.rebind");
         // 段状态只由方块决定，四份存储写进去的是同一份，只算一次。
         let area = SectionStatesAround::compute(pos, chunks, self.height());
         let engines = self.engines.rebind_area(pos, &area);

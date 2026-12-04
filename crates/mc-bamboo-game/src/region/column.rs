@@ -17,7 +17,7 @@ use mc_bamboo_blocks::{
     archive::block_entity::write_block_entity_additional,
     entity::{ChunkEntities, EntityRow},
 };
-use mc_bamboo_core::{BlockPos, ChunkPos};
+use mc_bamboo_core::{BlockPos, ChunkPos, scope_profile::scope};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_world::{
@@ -827,6 +827,7 @@ impl Region {
         // 前提全部检查完，从这里开始每一步都不会失败。
         let now = self.block_ticks.now();
         self.profiler.start_sub(SubPhase::ReclaimStorage);
+        let storage_scope = scope("reclaim.storage");
         let mut parts: BTreeMap<ChunkPos, Parts> = chunks
             .iter()
             .map(|&pos| {
@@ -843,10 +844,12 @@ impl Region {
                 )
             })
             .collect();
+        drop(storage_scope);
         self.profiler.end_sub();
 
         // 四张按位置的表：按 x 带扫，抽出的条目按区块分给各自的盒子。
         self.profiler.start_sub(SubPhase::ReclaimTables);
+        let tables_scope = scope("reclaim.position_tables");
         take_positions(&mut self.containers, chunks, |pos, mut entry| {
             let recheck_in = entry.recheck_at.take().map(|at| self.tick.remaining(at));
             let packed = PackedContainer { recheck_in, entry };
@@ -873,12 +876,14 @@ impl Region {
         take_positions(&mut self.lecterns.books, chunks, |pos, book| {
             parts.get_mut(&pos.chunk()).unwrap().books.insert(pos, book);
         });
+        drop(tables_scope);
 
         self.profiler.end_sub();
 
         // 计划刻、方块实体和红石记忆各自用下层的按区块接口。各张表互不依赖，
         // 分几次按坐标有序地走同样的位置集合，测量时才能把各表的耗时分开。
         self.profiler.start_sub(SubPhase::ReclaimTicks);
+        let ticks_scope = scope("reclaim.block_ticks");
         let mut tick_boxes = self
             .block_ticks
             .take_chunks(chunks)
@@ -886,8 +891,10 @@ impl Region {
         for (&pos, part) in &mut parts {
             part.ticks = tick_boxes.remove(&pos);
         }
+        drop(ticks_scope);
         self.profiler.end_sub();
         self.profiler.start_sub(SubPhase::ReclaimBlockEntities);
+        let block_entities_scope = scope("reclaim.block_entities");
         for (&pos, part) in &mut parts {
             part.block_entities = Some(
                 self.block_entities
@@ -895,13 +902,17 @@ impl Region {
                     .unwrap_or_else(|_| unreachable!("前提已经检查过")),
             );
         }
+        drop(block_entities_scope);
         self.profiler.end_sub();
         self.profiler.start_sub(SubPhase::ReclaimTables);
+        let redstone_scope = scope("reclaim.redstone");
         for (&pos, part) in &mut parts {
             part.redstone = Some(self.redstone.take_chunk(pos, now));
         }
+        drop(redstone_scope);
         self.profiler.end_sub();
         self.profiler.start_sub(SubPhase::ReclaimEntities);
+        let entities_scope = scope("reclaim.entities");
         for (&pos, part) in &mut parts {
             part.entities = Some(
                 self.entities
@@ -909,21 +920,25 @@ impl Region {
                     .unwrap_or_else(|_| unreachable!("前提已经检查过")),
             );
         }
+        drop(entities_scope);
         self.profiler.end_sub();
 
         // POI 段和方块同批搬；取走之后这些列的段不再属于本岛。整批离开的村庄源段
         // 只刷新一次距离表。
         self.profiler.start_sub(SubPhase::ReclaimTables);
+        let poi_scope = scope("reclaim.poi");
         let taken = self.poi.take_columns(parts.keys().copied());
         for ((&pos, part), (taken_pos, poi)) in parts.iter_mut().zip(taken) {
             debug_assert_eq!(pos, taken_pos, "POI 列按同一顺序取出");
             part.poi = poi;
             part.poi_version_changed = false;
         }
+        drop(poi_scope);
         self.profiler.end_sub();
 
         // 丢掉属于这些区块的、还没发出去的变化和区块包的缓存。
         self.profiler.start_sub(SubPhase::ReclaimTables);
+        let caches_scope = scope("reclaim.caches");
         for &pos in chunks {
             self.light_changes.remove(&pos);
         }
@@ -931,8 +946,10 @@ impl Region {
             .changed
             .retain(|pos| !chunks.contains(&pos.chunk()));
         self.chunk_cache.retain(|pos| !chunks.contains(&pos));
+        drop(caches_scope);
         self.profiler.end_sub();
 
+        let _scope = scope("reclaim.finish_boxes");
         Ok(parts
             .into_iter()
             .map(|(pos, part)| {
@@ -966,7 +983,9 @@ impl Region {
 
     /// 不检查前提地放入一个区块束，前提由调用方保证。
     fn insert_column_unchecked(&mut self, pos: ChunkPos, mut column: Box<RegionColumn>) {
+        let text_scope = scope("deliver.text");
         column.resolve_display_text(self, pos);
+        drop(text_scope);
         let now = self.block_ticks.now();
         let RegionColumn {
             column: world,
@@ -989,10 +1008,13 @@ impl Region {
         let storage_measure =
             crate::pipeline_bench::enter(crate::pipeline_bench::Phase::DeliverStorage);
         self.profiler.start_sub(SubPhase::DeliverStorage);
+        let store_scope = scope("deliver.store");
         let rebind_untouched = self
             .chunks
             .insert_column_with_rebind_check(pos, world)
             .unwrap_or_else(|_| unreachable!("前提已经检查过"));
+        drop(store_scope);
+        let poi_scope = scope("deliver.poi");
         self.poi.install_column(pos, poi);
         if poi_version_changed {
             self.poi.mark_dirty(pos);
@@ -1008,11 +1030,13 @@ impl Region {
         if entities_changed {
             self.dirty.mark_entities(pos);
         }
+        drop(poi_scope);
         self.profiler.end_sub();
 
         #[cfg(feature = "pipeline-bench")]
         drop(storage_measure);
         self.profiler.start_sub(SubPhase::DeliverTables);
+        let tables_scope = scope("deliver.position_tables");
         for (block_pos, mut packed) in containers {
             packed.entry.recheck_at = packed.recheck_in.map(|remaining| self.tick.plus(remaining));
             self.containers.insert(block_pos, packed.entry);
@@ -1020,11 +1044,19 @@ impl Region {
         self.block_items.extend(block_items);
         self.command_blocks.extend(command_blocks);
         self.lecterns.books.extend(books);
+        drop(tables_scope);
+        let ticks_scope = scope("deliver.block_ticks");
         if let Some(ticks) = ticks {
             self.block_ticks.insert_chunk(ticks);
         }
+        drop(ticks_scope);
+        let block_entities_scope = scope("deliver.block_entities");
         self.block_entities.insert_chunk(block_entities);
+        drop(block_entities_scope);
+        let redstone_scope = scope("deliver.redstone");
         self.redstone.insert_chunk(redstone, now);
+        drop(redstone_scope);
+        let entities_scope = scope("deliver.entities");
         // 读盘回来的袭击者按 `RaidId` 登记回自己的袭击（官方
         // `Raider.readAdditionalSaveData`）。
         // Raiders read from disk rejoin their raid by `RaidId` (vanilla
@@ -1032,7 +1064,9 @@ impl Region {
         for raider in self.entities.insert_chunk(entities) {
             crate::raid::rejoin_loaded_raider(&mut self.raids, raider);
         }
+        drop(entities_scope);
 
+        let _scope = scope("deliver.caches");
         self.light_changes.remove(&pos);
         self.block_changes
             .changed
@@ -1076,8 +1110,11 @@ impl Region {
         }
         // 先登记已加载，再插盒子：`insert_column` 里的 `rebind_area`
         // 按「这一柱已经在了」把 3×3 段状态一次算对，`mark_loaded` 不再重算第二遍。
+        let mark_scope = scope("deliver.mark_loaded");
         self.chunks.mark_loaded(pos);
+        drop(mark_scope);
         self.insert_column_unchecked(pos, column);
+        let _scope = scope("deliver.poi_check");
         let chunks = &self.chunks;
         self.poi.check_loaded_column(
             |y| chunks.section_may_have_poi(pos, y),
@@ -1093,8 +1130,11 @@ impl Region {
         chunks: &BTreeSet<ChunkPos>,
     ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
         let boxes = self.take_columns(chunks)?;
+        let editors_scope = scope("reclaim.editors");
         self.global.templates.editors.unload(self.dim, chunks);
+        drop(editors_scope);
         self.profiler.start_sub(SubPhase::ReclaimStorage);
+        let _scope = scope("reclaim.finish_unload");
         for &pos in chunks {
             let _ = self.chunks.finish_unload(pos);
         }

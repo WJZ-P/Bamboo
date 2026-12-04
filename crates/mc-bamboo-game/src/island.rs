@@ -30,7 +30,7 @@
 
 use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc};
 
-use mc_bamboo_core::{ChunkPos, DimId};
+use mc_bamboo_core::{ChunkPos, DimId, scope_profile::scope};
 use mc_bamboo_world::{
     director::{DemandSnapshot, Desired, Event, HOME_REGION, RegionId},
     store::ChunkRevision,
@@ -2608,6 +2608,7 @@ impl ChunkMailbox {
     /// `TickLevels` at once (they only touch delivered chunks) and to boxes still
     /// waiting here, so a later delivery does not enter with a stale tier.
     pub(crate) fn receive(&mut self, region: &mut Region, posted: &mut Vec<Posted>) {
+        let _scope = scope("mail.receive");
         for letter in posted.drain(..) {
             match letter {
                 Posted::Deliver {
@@ -2698,7 +2699,9 @@ impl ChunkMailbox {
         // region 再被取出来，更不能晚几刻变成一个没人管的孤儿。
         // 这一步不碰 region，不占交付/收回上限，也不需要等光照。
         region.profiler.start_sub(SubPhase::ReturnBoxes);
+        let return_scope = scope("mail.return_pending");
         self.return_pending_deliveries(&mut report.events);
+        drop(return_scope);
         region.profiler.end_sub();
         if self.deliveries.is_empty() && self.reclaims.is_empty() {
             return pending;
@@ -2707,8 +2710,11 @@ impl ChunkMailbox {
         // 无条件 `finish_light_updates` 会绕开「光照每刻有预算」的设计。
         // 交付/收回要求「没有算到一半的轮次」。
         region.profiler.start_sub(SubPhase::DeliveryLightFinish);
+        let light_scope = scope("mail.light_finish");
         region.chunks.finish_light_updates();
+        drop(light_scope);
         region.profiler.end_sub();
+        let sort_scope = scope("mail.sort_deliveries");
         let centers: Vec<ChunkPos> = region
             .players
             .values()
@@ -2723,6 +2729,7 @@ impl ChunkMailbox {
             let guaranteed = is_under_a_player(pos, &centers);
             (!guaranteed, order.rank(pos))
         });
+        drop(sort_scope);
         region.profiler.end_sub();
         let mut used = 0usize;
         // 一批交付只重算一次受影响的邻域，不逐块重算；每次成功都要把
@@ -2750,7 +2757,10 @@ impl ChunkMailbox {
                 self.deliveries.insert(pos, (generation, desired, column));
                 continue;
             }
-            match region.deliver_column(pos, column) {
+            let deliver_scope = scope("deliver.column");
+            let delivered = region.deliver_column(pos, column);
+            drop(deliver_scope);
+            match delivered {
                 Ok(()) => {
                     self.delivered += 1;
                     if !guaranteed {
@@ -2790,9 +2800,11 @@ impl ChunkMailbox {
             );
         }
         // 一批交付只重算一次受影响的邻域，不逐块重算。
+        let levels_scope = scope("deliver.levels");
         region.profiler.time_sub(SubPhase::LevelsUpdate, || {
             region.tick_levels.deliver(delivered_levels);
         });
+        drop(levels_scope);
         if limited_deliveries {
             self.budget_left.deliveries = delivery_left.saturating_sub(used);
         }
@@ -2809,6 +2821,7 @@ impl ChunkMailbox {
         let reclaimed_before = self.reclaimed;
         // 远的先收回：这些区块不急，玩家脚下的票也没了时先留着更保险。
         region.profiler.start_sub(SubPhase::MailSort);
+        let sort_scope = scope("reclaim.sort");
         let mut by_generation = BTreeMap::new();
         for (pos, generation) in std::mem::take(&mut self.reclaims) {
             by_generation.insert(pos, generation);
@@ -2820,6 +2833,7 @@ impl ChunkMailbox {
             let (far, x, z) = distance_to_players(*pos, &centers);
             (std::cmp::Reverse(far), x, z)
         });
+        drop(sort_scope);
         region.profiler.end_sub();
         // 这一刻要收回的总数 = 已经收的 + 还在信箱里的。收一个，前一项加一、
         // 后一项减一，总数不变；所以同一刻里不管收信几次，
@@ -2844,9 +2858,11 @@ impl ChunkMailbox {
         let positions = batch.iter().map(|&(pos, _)| pos).collect();
         match region.reclaim_columns(&positions) {
             Ok(mut boxes) => {
+                let levels_scope = scope("reclaim.levels");
                 region.profiler.time_sub(SubPhase::LevelsUpdate, || {
                     region.tick_levels.reclaim(positions.iter());
                 });
+                drop(levels_scope);
                 tracing::debug!(
                     island,
                     reclaimed = batch.len(),
