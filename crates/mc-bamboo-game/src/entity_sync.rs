@@ -179,6 +179,13 @@ pub(crate) struct EntitySync {
     pub(crate) sent_attributes: Vec<crate::player_attributes::AttributeState>,
     /// 看得见这名玩家的人。它们的客户端里有这个实体。
     seen_by: BTreeSet<PlayerId>,
+    /// 配对以外改过 `seen_by`（离开、换维度）或者进了岛的次数：变了的话这名玩家的配对下一刻
+    /// 整个重判（[`pairing`]）。
+    ///
+    /// How many times `seen_by` changed outside pairing (leaving, changing
+    /// dimension) or the player entered the region; a change makes the next
+    /// pairing judge all of this player's pairs ([`pairing`]).
+    pairing_epoch: u32,
 }
 
 impl EntitySync {
@@ -227,7 +234,16 @@ impl EntitySync {
             sent_equipment: [const { NO_EQUIPMENT }; EQUIPMENT_SLOTS.len()],
             sent_attributes: Vec::new(),
             seen_by: BTreeSet::new(),
+            pairing_epoch: 0,
         }
+    }
+
+    /// 这名玩家的配对下一刻要整个重判：配对以外改了 `seen_by`，或者刚进这个岛。
+    ///
+    /// Make the next pairing judge all of this player's pairs: `seen_by`
+    /// changed outside pairing, or the player just entered the region.
+    pub(crate) fn invalidate_pairing(&mut self) {
+        self.pairing_epoch = self.pairing_epoch.wrapping_add(1);
     }
 
     /// 蹲着：按着潜行键并且没在飞。创造模式飞行时按潜行键是下降，姿势不变。
@@ -327,8 +343,20 @@ pub(crate) fn update_derived_state(region: &mut Region) {
 
 /// tick 第 6 阶段：`visible` 配对和解除，然后每名玩家 `send_changes`。
 /// `entities.md` 第 4 到 7 节。
+///
+/// `viewer` 的客户端应该有 `target` 这个实体，当且仅当（[`pairing`] 的 `judge`）：不是同一人；
+/// 旁观照官方 `ServerPlayer.broadcastToPlayer`（旁观的观察者只看得见镜头在自己身上的玩家，
+/// 不旁观的观察者看不见旁观者）；水平距离不超过观察者的可见距离；观察者已经收到目标所在的
+/// 区块。没有滞后区间，条件一不成立就移除；范围看观察者的视距，所以不对称。配对只重判输入
+/// 可能变了的对，见 [`pairing`]。
+///
+/// `viewer` should have `target` exactly when (`judge` in [`pairing`]): they
+/// differ; spectators follow official `ServerPlayer.broadcastToPlayer`; the
+/// horizontal distance is within the viewer's range; and the viewer already has
+/// the target's chunk. No hysteresis; the range is the viewer's, so it is
+/// asymmetric. Only pairs whose inputs may have changed are judged.
 pub(crate) fn sync_entities(region: &mut Region) {
-    update_pairings(region);
+    pairing::update_pairings(region);
     for player in region.players.values_mut() {
         send_changes(player, &mut region.links);
     }
@@ -339,85 +367,6 @@ struct ViewerChanges {
     target: PlayerId,
     gained: Vec<PlayerId>,
     lost: Vec<PlayerId>,
-}
-
-fn update_pairings(region: &mut Region) {
-    let changes: Vec<ViewerChanges> = region
-        .players
-        .values()
-        .filter_map(|target| viewer_changes(region, target))
-        .collect();
-    for change in changes {
-        apply_viewer_changes(region, change);
-    }
-}
-
-fn viewer_changes(region: &Region, target: &Player) -> Option<ViewerChanges> {
-    let mut gained = Vec::new();
-    let mut lost = Vec::new();
-    // 解除配对只查当前已经在 `seen_by` 里的观察者（`BTreeSet` 本身按 `PlayerId` 升序）。
-    // Lost viewers can only come from `seen_by` (already sorted by `PlayerId`).
-    for &viewer_id in &target.sync.seen_by {
-        let visible = region
-            .players
-            .get(&viewer_id)
-            .is_some_and(|viewer| is_visible(viewer, target, region));
-        if !visible {
-            lost.push(viewer_id);
-        }
-    }
-    // 新增配对要求 `viewer.chunks.is_chunk_tracked(target.chunk_pos())`，所以候选用
-    // 「区块 → 观察者」索引直接取（已按 `PlayerId` 升序），避免全岛 O(P²) 扫描。
-    // Gained viewers require `is_chunk_tracked(target.chunk_pos())`, so look them
-    // up directly via `chunk_observers` (sorted by `PlayerId`), avoiding O(P²).
-    for &viewer_id in region.chunk_observers.viewers(target.chunk_pos()) {
-        if target.sync.seen_by.contains(&viewer_id) {
-            continue;
-        }
-        if let Some(viewer) = region.players.get(&viewer_id)
-            && is_visible(viewer, target, region)
-        {
-            gained.push(viewer_id);
-        }
-    }
-    (!gained.is_empty() || !lost.is_empty()).then_some(ViewerChanges {
-        target: target.id,
-        gained,
-        lost,
-    })
-}
-
-/// `viewer` 的客户端现在应该有 `target` 这个实体。没有滞后区间，条件一不成立就移除。
-/// 范围看观察者的视距，所以不对称：A 看得到 B 时 B 不一定看得到 A。
-///
-/// 旁观模式照官方 `ServerPlayer.broadcastToPlayer`：旁观的观察者只看得见镜头在自己身上的
-/// 玩家；不是旁观的观察者看不见旁观者。
-///
-/// Spectator mode follows official `ServerPlayer.broadcastToPlayer`: a spectating viewer
-/// sees only players whose camera is on themselves; a non-spectating viewer never sees a
-/// spectator.
-fn is_visible(viewer: &Player, target: &Player, region: &Region) -> bool {
-    if viewer.id == target.id {
-        return false;
-    }
-    if viewer.game_mode == GameMode::Spectator {
-        if target.camera.is_some() {
-            return false;
-        }
-    } else if target.game_mode == GameMode::Spectator {
-        return false;
-    }
-    let range = visible_range(
-        viewer.view_distance(region.view_distance),
-        region
-            .global
-            .properties
-            .scaled_tracking_range(MAX_TRACKING_RANGE),
-    );
-    let dx = viewer.position().x - target.position().x;
-    let dz = viewer.position().z - target.position().z;
-    // 区块还没发到时不配对：`add_entity` 到达时区块要已经加载了。
-    dx * dx + dz * dz <= range * range && viewer.chunks.is_chunk_tracked(target.chunk_pos())
 }
 
 /// 观察者看得见玩家的水平距离，单位是格。
@@ -728,11 +677,12 @@ fn send_equipment_change(player: &mut Player, links: &mut Links) {
 /// 离开第 3、4 步：给这名玩家的 `seen_by` 发 `remove_entities`，再把它从所有人的
 /// `seen_by` 里删掉。这时玩家还在 `region.players` 里。`coverage.md` 4.2，`entities.md` 第 6 节。
 pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
-    if let Some(player) = region.players.get(&id) {
+    if let Some(player) = region.players.get_mut(&id) {
         let frames = encode_frames(&RemoveEntities {
             entity_ids: &[id.0],
         });
         player.sync.send_to_viewers(&mut region.links, &frames);
+        player.sync.invalidate_pairing();
     }
     for player in region.players.values_mut() {
         player.sync.seen_by.remove(&id);
@@ -956,5 +906,10 @@ fn refuse_fall_flying(region: &mut Region, id: PlayerId) {
     player.sync.force_shared_flags = true;
 }
 
+mod pairing;
+#[cfg(test)]
+pub(crate) mod reference;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use pairing::PlayerPairing;

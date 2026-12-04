@@ -518,6 +518,9 @@ impl Region {
         lap("Entities");
         let moved_entities: BTreeSet<i32> = entities.ids().into_iter().collect();
         let mob_waypoints = split_map(&mut self.mob_waypoints, |uid| moved_entities.contains(uid));
+        // 两边的玩家都变了：下一刻每一对都重判。
+        // Both sides' players changed: every pair is judged afresh next tick.
+        self.player_pairing.reset();
         let entity_tracking = if moves(IslandPart::EntityTracking) {
             self.entity_tracking.split_off(&moved_entities, players)
         } else {
@@ -678,6 +681,7 @@ impl Region {
             entities,
             mob_waypoints,
             entity_tracking,
+            player_pairing: Default::default(),
             wither_boss_bars,
             dragon_fight,
             redstone,
@@ -904,6 +908,7 @@ impl Region {
             entities,
             mob_waypoints,
             entity_tracking,
+            player_pairing: _,
             wither_boss_bars,
             dragon_fight,
             redstone,
@@ -994,6 +999,10 @@ impl Region {
         self.mob_waypoints.extend(mob_waypoints);
         lap("merge Entities");
         self.entity_tracking.absorb(entity_tracking);
+        // 并进来的玩家还没和这边的玩家判定过：下一刻每一对都重判。
+        // Absorbed players were never judged against this side's: judge every
+        // pair afresh next tick.
+        self.player_pairing.reset();
         self.wither_boss_bars.absorb(wither_boss_bars);
         if self.dragon_fight.is_none() {
             self.dragon_fight = dragon_fight;
