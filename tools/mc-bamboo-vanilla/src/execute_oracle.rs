@@ -13,7 +13,7 @@ use std::process::Command;
 
 use serde_json::Value as Json;
 
-const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only]";
+const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only | --dialogs-only]";
 
 /// 一类改坏确认：名字、命中这类场景的判定、要改坏的字段下标。
 type BreakGroup = (&'static str, fn(&str) -> bool, usize);
@@ -88,6 +88,13 @@ const BREAK_GROUPS: &[BreakGroup] = &[
 
 /// Java 和 Rust 都按这个脚本跑；每条命令从同一份干净场景开始。
 const SCENARIOS: &[&str] = &[
+    "compute default integer minecraft:brewing/uses_default",
+    "compute default float minecraft:cooking/fast_speed_multiplier",
+    "compute default float {type:\"constant\",value:-1.25f}",
+    "execute store result score #total result run compute block 4 -60 6 float {type:\"constant\",value:1.5f} 4",
+    "compute entity @e[type=cow,limit=1] integer {type:\"constant\",value:7}",
+    "compute default integer {type:\"div\",left:5,right:0}",
+    "compute default integer minecraft:missing",
     "execute positioned 4 -60 6 run setblock 4 -60 6 stone",
     "execute if block 4 -60 6 stone run setblock 4 -60 6 stone",
     "execute unless block 4 -60 6 stone run setblock 4 -60 6 stone",
@@ -508,6 +515,7 @@ const SCENARIOS: &[&str] = &[
 /// `/execute in`, cross-dimension and world-limited selectors, `at` switching dimensions,
 /// cross-dimension `/clone`, `/forceload` in the nether and `/time`'s default clock.
 const DIMENSION_SCENARIOS: &[&str] = &[
+    "execute in minecraft:the_nether run waypoint modify @s color red ;; execute in minecraft:the_nether store result score #total result run waypoint list",
     "execute in minecraft:the_nether run setblock 4 64 6 stone",
     "execute in minecraft:the_end run setblock 4 64 6 stone",
     "execute in minecraft:the_nether run setblock 4 -60 6 stone",
@@ -558,6 +566,7 @@ struct Options {
     /// 只跑命令方块那一段（Java 侧 `commandblocks` 模式）。
     /// Only the command block part (the Java side's `commandblocks` mode).
     command_blocks_only: bool,
+    dialogs_only: bool,
 }
 
 impl Options {
@@ -567,6 +576,7 @@ impl Options {
             break_self_test: false,
             break_group: None,
             command_blocks_only: false,
+            dialogs_only: false,
         };
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
@@ -575,6 +585,7 @@ impl Options {
                     options.show = args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
                 }
                 "--break-self-test" => options.break_self_test = true,
+                "--dialogs-only" => options.dialogs_only = true,
                 "--command-blocks-only" => options.command_blocks_only = true,
                 "--break-group" => {
                     options.break_group = Some((*args.next().ok_or(USAGE)?).to_owned());
@@ -588,7 +599,12 @@ impl Options {
 
 pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let options = Options::parse(args)?;
-    if options.command_blocks_only {
+    if options.dialogs_only && options.command_blocks_only {
+        return Err(USAGE.to_owned());
+    }
+    if options.dialogs_only {
+        command.arg("dialogs");
+    } else if options.command_blocks_only {
         command.arg("commandblocks");
     }
     let output = command
@@ -610,6 +626,8 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut cases = 0usize;
+    let mut foreign_seen = false;
+    let mut dialog_cases = 0;
     let mut command_block_cases = Vec::new();
     let mut dimension_cases: Vec<String> = Vec::new();
     let mut mismatches = Vec::new();
@@ -626,6 +644,70 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                 {
                     return Err("oracle version does not match the generated data".to_owned());
                 }
+            }
+            Some("foreign_waypoint") => {
+                foreign_seen = true;
+                let ours = serde_json::json!(mc_bamboo_game::command::replay_foreign_waypoint());
+                if value["batches"] != ours {
+                    mismatches.push(format!(
+                        "foreign waypoint: java {}, rust {ours}",
+                        value["batches"]
+                    ));
+                }
+                println!(
+                    "foreign waypoint: {} packet batches",
+                    ours.as_array().map_or(0, Vec::len)
+                );
+            }
+            Some("waypoint") => {
+                let steps = value["steps"].as_array().ok_or("missing waypoint steps")?;
+                let lines: Vec<_> = steps
+                    .iter()
+                    .map(|v| v["line"].as_str().ok_or("missing command"))
+                    .collect::<Result<_, _>>()?;
+                if lines.len() != 34 {
+                    return Err("missing waypoint commands".to_owned());
+                }
+                let ours = mc_bamboo_game::command::replay_waypoints(&lines);
+                for (expected, ours) in steps
+                    .iter()
+                    .zip(ours["steps"].as_array().ok_or("missing replay steps")?)
+                {
+                    if expected != ours {
+                        mismatches.push(format!("waypoint: java {expected}, rust {ours}"));
+                    }
+                }
+                println!("waypoint commands and packet bytes: {} cases", steps.len());
+            }
+            Some("post_effects") => {
+                let steps = value["steps"]
+                    .as_array()
+                    .ok_or("missing post effect steps")?;
+                let lines: Vec<_> = steps
+                    .iter()
+                    .map(|v| v["line"].as_str().ok_or("missing command"))
+                    .collect::<Result<_, _>>()?;
+                if lines.len() != 10 {
+                    return Err("missing post effect commands".to_owned());
+                }
+                let ours = mc_bamboo_game::command::replay_post_effects(&lines);
+                if ours != value {
+                    mismatches.push(format!("post effects: java {value}, rust {ours}"));
+                }
+                println!(
+                    "post effect commands and packet bytes: {} cases",
+                    steps.len()
+                );
+            }
+            Some("dialog") => {
+                let input = value["line"]
+                    .as_str()
+                    .ok_or("dialog line missing command")?;
+                let ours = mc_bamboo_game::command::replay_dialog_command(input);
+                if ours != value {
+                    mismatches.push(format!("dialog: java {value}, rust {ours}"));
+                }
+                dialog_cases += 1;
             }
             Some("case") => {
                 let input = value
@@ -691,6 +773,12 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         }
     }
     if !options.command_blocks_only {
+        if dialog_cases != 8 {
+            return Err(format!("expected 8 dialog cases, got {dialog_cases}"));
+        }
+        println!("dialog commands and packet bytes: {dialog_cases} cases");
+    }
+    if !options.dialogs_only && !options.command_blocks_only {
         for scenario in SCENARIOS {
             if !text.contains(&format!("\"input\":{}", quoted(scenario))) {
                 return Err(format!("oracle did not emit scenario {scenario}"));
@@ -702,7 +790,13 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
         }
     }
-    for name in crate::command_block_oracle::CASES {
+    if !options.command_blocks_only && !options.dialogs_only && !foreign_seen {
+        return Err("missing foreign waypoint packet batches".to_owned());
+    }
+    for name in crate::command_block_oracle::CASES
+        .iter()
+        .filter(|_| !options.dialogs_only)
+    {
         if !command_block_cases.iter().any(|emitted| emitted == name) {
             return Err(format!("oracle did not emit command block case {name}"));
         }

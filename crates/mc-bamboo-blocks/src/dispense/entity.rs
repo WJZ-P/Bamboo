@@ -163,7 +163,7 @@ fn armor_stand(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemS
     Shot::plain(without_one(&stack))
 }
 
-pub(super) fn is_spawn_egg(item: i32) -> bool {
+pub(crate) fn is_spawn_egg(item: i32) -> bool {
     item_name(item).is_some_and(|name| name.ends_with("_spawn_egg"))
 }
 

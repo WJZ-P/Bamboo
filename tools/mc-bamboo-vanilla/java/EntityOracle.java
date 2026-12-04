@@ -579,6 +579,13 @@ public final class EntityOracle {
             "{response:0b,width:1.0f}"},
         {"interaction_default", "minecraft:interaction", "{UUID:[I;1,2,6,2]}", ""},
         {"marker", "minecraft:marker", "{UUID:[I;1,2,7,1],data:{foo:\"bar\",n:[1,2]},Tags:[\"m\"]}", ""},
+        {"mannequin_default", "minecraft:mannequin", "{UUID:[I;1,2,10,1]}", ""},
+        {"mannequin_hidden", "minecraft:mannequin",
+            "{UUID:[I;1,2,10,3],profile:{id:[I;4,3,2,1],name:'Test',properties:[{name:'textures',value:'abc'}]},hidden_layers:['cape','jacket','left_sleeve','right_sleeve','left_pants_leg','right_pants_leg','hat'],pose:'swimming',hide_description:true}", ""},
+        {"mannequin_profile", "minecraft:mannequin",
+            "{UUID:[I;1,2,10,2],profile:{name:'SkinOwner'},hidden_layers:['hat','cape'],main_hand:'left',pose:'crouching',description:{text:'Figurine',bold:true},immovable:true}",
+            "{profile:{},hidden_layers:[],main_hand:'right',pose:'standing',hide_description:true,immovable:false}"},
+        {"giant", "minecraft:giant", "{UUID:[I;1,2,9,1],Health:75f,Rotation:[90f,0f]}", ""},
         {"cushion_summoned", "minecraft:cushion",
             "{UUID:[I;1,2,8,1],color:\"red\",CustomName:\"Seat\",Rotation:[90.0f,0.0f]}", "{color:\"lime\"}"},
     };

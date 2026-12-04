@@ -247,6 +247,10 @@ fn shoot(
             direction,
             owner_uuid: mob.uuid,
             weapon: mob.equipment.get(slot).clone(),
+            ammo: mob.equipment.held_arrow_slot().map_or_else(
+                || ItemStack::new(items::ARROW, 1),
+                |hand| crate::container::copy_with_count(mob.equipment.get(hand), 1),
+            ),
             difficulty,
             effect: arrow_effect(mob.mob_type),
             ignite: mob.mob_type == MobType::WitherSkeleton,
@@ -330,6 +334,7 @@ pub(crate) struct MobArrowShot {
     pub direction: Vec3,
     pub owner_uuid: [u8; 16],
     pub weapon: ItemStack,
+    pub ammo: ItemStack,
     pub difficulty: i32,
     pub effect: Option<(i32, i32)>,
     /// `WitherSkeleton.getArrow` 的 `igniteForSeconds(100.0F)`：箭着火 2000 刻。
@@ -347,6 +352,7 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
         direction,
         owner_uuid,
         weapon,
+        ammo,
         difficulty,
         effect,
         ignite,
@@ -365,7 +371,11 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
         entity.remaining_fire_ticks = 2000;
     }
     arrow.weapon = Some(weapon);
-    if let Some((effect, duration)) = effect {
+    arrow.variant = crate::entity::arrow::ArrowVariant::of_ammo(&ammo);
+    arrow.pickup_item = ammo;
+    if arrow.variant == crate::entity::arrow::ArrowVariant::Normal
+        && let Some((effect, duration)) = effect
+    {
         add_arrow_effect(&mut arrow.pickup_item, effect, duration);
     }
     arrow.base_damage = 2.0

@@ -282,7 +282,7 @@ impl Attributes {
     /// `LivingEntity.createLivingAttributes()`: the 26 attributes, all at their
     /// registry defaults. [`Attributes::player`] starts here, overrides two and
     /// appends ten more.
-    fn living() -> Self {
+    pub(super) fn living() -> Self {
         use mc_bamboo_data::registries::attribute_defaults as d;
         let living = [
             (attribute::MAX_HEALTH, d::MAX_HEALTH),

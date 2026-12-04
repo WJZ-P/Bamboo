@@ -930,10 +930,12 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
             }
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        if other.is_redirectable_projectile()
+            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
             || matches!(
                 &other.kind,
-                KindPublic::Painting(_)
+                KindPublic::ShulkerBullet(_)
+                    | KindPublic::Painting(_)
                     | KindPublic::ItemFrame(_)
                     | KindPublic::EndCrystal(_)
                     | KindPublic::Cushion(_)
@@ -1204,14 +1206,7 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
     // `Breeze.PROJECTILE_DEFLECTION`：先放音再 `REVERSE`；音在目标实体身上（
     // `playSound(null, entity, ...)` → `entity.getX/Y/Z`），音源是目标的 HOSTILE。
     let position = target.map_or(me.position, |entity| entity.position);
-    world.play_sound(
-        position,
-        sounds::sound_event("minecraft:entity.breeze.deflect"),
-        sounds::HOSTILE,
-        1.0,
-        1.0,
-        false,
-    );
+    breeze_deflect_sound(world, position);
     me.delta = me.delta.multiply(-0.5, -0.5, -0.5);
     me.y_rot += 170.0 + me.random.next_float() * 20.0;
     match &mut me.kind {
@@ -1221,6 +1216,17 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
         _ => {}
     }
     true
+}
+
+pub(super) fn breeze_deflect_sound(world: &mut World<'_>, position: Vec3) {
+    world.play_sound(
+        position,
+        sounds::sound_event("minecraft:entity.breeze.deflect"),
+        sounds::HOSTILE,
+        1.0,
+        1.0,
+        false,
+    );
 }
 
 /// `hitTargetOrDeflectSelf`：目标会弹回时弹回（不算命中）；否则 `Projectile.onHit` 的实体分支，
@@ -1233,6 +1239,7 @@ fn hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bo
     if deflect_off_target(me, world, hit.uid) {
         return false;
     }
+    super::throwable_hit::redirect(me, world, hit.uid);
     let goes_on = on_hit_entity(me, world, hit);
     let owner = match &me.kind {
         EntityKind::Arrow(arrow) => arrow.owner,
@@ -1309,6 +1316,27 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         direct_type: Some(arrow.variant.entity_type()),
         ..DamageSource::environment(DamageKind::Arrow)
     };
+    if cause.is_some() {
+        let living = hit.player
+            || world
+                .level()
+                .entities_table()
+                .public_at(hit.uid)
+                .is_some_and(|target| matches!(target.kind, KindPublic::Mob(_)));
+        let victim = living.then_some(hit.uid);
+        if let Some(player) = owner_player {
+            world
+                .level_mut()
+                .set_player_last_hurt_mob(player.uid, victim);
+        } else if let Some(owner) = owner
+            .as_ref()
+            .filter(|owner| matches!(owner.kind, KindPublic::Mob(_)))
+        {
+            world.with_entity_mut(owner.uid, &mut |entity| {
+                entity.last_hurt_mob = victim.map(|uid| (uid, entity.tick_count));
+            });
+        }
+    }
     let is_hanging = !hit.player
         && world.entity(hit.uid).is_some_and(|e| {
             matches!(
@@ -1321,10 +1349,13 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
     // An end crystal explodes when hurt (`World::hurt_mob` forwards it); it is
     // no living entity, so knockback, effects and `KILLED_BY_ARROW` (inside
     // vanilla's `instanceof LivingEntity` branch) are skipped.
-    let is_crystal = !hit.player
-        && world
-            .entity(hit.uid)
-            .is_some_and(|e| matches!(e.kind, EntityKind::EndCrystal(_)));
+    let nonliving_projectile_hit = !hit.player
+        && world.entity(hit.uid).is_some_and(|e| {
+            matches!(
+                e.kind,
+                EntityKind::EndCrystal(_) | EntityKind::ShulkerBullet(_)
+            )
+        });
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage as f32, owner.as_ref())
     } else if is_hanging {
@@ -1339,7 +1370,7 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
     } else {
         hurt_mob(me, world, hit.uid, source, damage as f32)
     };
-    if accepted && is_crystal {
+    if accepted && nonliving_projectile_hit {
         play_hit_sound(me, world);
         if arrow_pierces(me) {
             return true;

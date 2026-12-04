@@ -331,6 +331,9 @@ fn find_hit(
             return;
         }
         match &other.kind {
+            _ if other.is_redirectable_projectile() => {
+                consider(other.uid, bb, SplashTarget::Other(other.uid))
+            }
             KindPublic::Mob(mob) if mob.health > 0.0 => {
                 consider(other.uid, bb, SplashTarget::Mob(other.uid));
             }
@@ -418,6 +421,9 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: SplashHit) {
         && super::arrow::deflect_off_target(me, world, uid)
     {
         return;
+    }
+    if let SplashTarget::Other(uid) = hit.target {
+        super::throwable_hit::redirect(me, world, uid);
     }
     let EntityKind::SplashPotion(potion) = &me.kind else {
         return;

@@ -36,7 +36,7 @@ pub enum Flag {
 /// Vanilla `Entity.hasControllingPassenger()`: the first passenger is a mob that
 /// can control the vehicle (or a player on a saddled vehicle). Official
 /// `RandomStrollGoal.canUse` short-circuits on it before drawing any random.
-fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+pub(super) fn has_controlling_passenger(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     if mob.no_ai {
         return false;
     }
@@ -737,6 +737,8 @@ pub enum TargetType {
     ///
     /// The llama's `LlamaAttackWolfGoal`: untamed wolves.
     Wolf,
+    /// 杀手兔搜索所有狼。 Killer bunnies target tamed and wild wolves.
+    AnyWolf,
     /// 行商羊驼的 `NearestAttackableTargetGoal<Zombie>`，选择器排除僵尸猪灵。
     ///
     /// The trader llama's `NearestAttackableTargetGoal<Zombie>`, whose selector
@@ -2914,6 +2916,9 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 TargetType::FoxPrey => {
                     nearest_mob_target(me, mob, ctx, super::fox_goals::is_small_prey)
                 }
+                TargetType::AnyWolf => {
+                    nearest_mob_target(me, mob, ctx, |kind| kind == super::MobType::Wolf)
+                }
                 TargetType::Wolf => nearest_wild_wolf_target(me, mob, ctx),
                 // 行商羊驼的僵尸目标，选择器排除僵尸猪灵。
                 // The trader llama's zombie target; the selector excludes zombified
@@ -3559,7 +3564,11 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             kind,
             must_see: true,
             ..
-        } if mob.mob_type == super::MobType::PolarBear => {
+        } if matches!(
+            mob.mob_type,
+            super::MobType::PolarBear | super::MobType::Rabbit
+        ) =>
+        {
             target_still_seen(me, mob, ctx, unseen_ticks, kind.follow_scale(), 60)
         }
         Goal::HurtByTarget { unseen_ticks, .. } if mob.mob_type == super::MobType::PolarBear => {
@@ -3577,7 +3586,12 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         // villager goal has `mustSee=false` and keeps no memory. The crossbow goal's
         // `stop()` clears the target and `TargetGoal.canContinueToUse` restores it from
         // `targetMob`.
-        Goal::HurtByTarget { unseen_ticks, .. } if mob.mob_type == super::MobType::Pillager => {
+        Goal::HurtByTarget { unseen_ticks, .. }
+            if matches!(
+                mob.mob_type,
+                super::MobType::Pillager | super::MobType::Rabbit
+            ) =>
+        {
             target_still_seen(me, mob, ctx, unseen_ticks, 1.0, 300)
         }
         Goal::NearestAttackableTarget {
@@ -4026,7 +4040,10 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             }
             // `Shulker` 的 `HurtByTargetGoal(...).setAlertOthers()`：叫附近的潜影贝。
             // The shulker's `HurtByTargetGoal(...).setAlertOthers()` calls nearby shulkers.
-            if mob.mob_type == super::MobType::Shulker {
+            if matches!(
+                mob.mob_type,
+                super::MobType::Shulker | super::MobType::Rabbit
+            ) {
                 super::raider::alert_same_kind(me, mob, ctx);
             }
         }
@@ -4853,7 +4870,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         // `TamableAnimalPanicGoal.tick` teleports to a distant owner first.
         Goal::Panic { .. } if super::tame::is_tamable(mob.mob_type) => {
             let view = ctx.blocks();
-            if !super::tame::unable_to_move_to_owner(mob, view)
+            if !super::tame::unable_to_move_to_owner(me, mob, view)
                 && super::tame::should_try_teleport_to_owner(me, mob, view)
             {
                 super::tame::try_to_teleport_to_owner(me, mob, view);

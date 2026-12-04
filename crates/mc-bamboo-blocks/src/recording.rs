@@ -815,6 +815,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
+        Effect::RidingEvents(_) => 66,
+        Effect::PassengerFall { .. } => 67,
         Effect::UpdateSleepingPlayerList => 63,
         Effect::StructureBlockPlaced { .. } => 64,
         Effect::StructureBlockSignal { .. } => 65,
@@ -865,6 +867,20 @@ fn hash_effect(effect: &Effect) -> u64 {
     };
     tag.hash(&mut hasher);
     match *effect {
+        Effect::RidingEvents(ref batch) => {
+            format!("{batch:?}").hash(&mut hasher);
+        }
+        Effect::PassengerFall {
+            target,
+            distance,
+            multiplier,
+            kind,
+        } => {
+            target.hash(&mut hasher);
+            distance.to_bits().hash(&mut hasher);
+            multiplier.to_bits().hash(&mut hasher);
+            kind.hash(&mut hasher);
+        }
         Effect::PlayerShoulder { player, ref tag } => {
             player.hash(&mut hasher);
             format!("{tag:?}").hash(&mut hasher);
@@ -3122,6 +3138,11 @@ impl Level for Recording<'_> {
         let value = self.level.is_halloween();
         self.time(18, value);
         value
+    }
+
+    fn set_player_last_hurt_mob(&mut self, uid: EntityUid, target: Option<EntityUid>) {
+        self.note_entities(46);
+        self.level.set_player_last_hurt_mob(uid, target);
     }
 
     fn player_mob_attack(&self, uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {

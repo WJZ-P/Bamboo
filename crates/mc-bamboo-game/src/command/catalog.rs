@@ -151,8 +151,20 @@ pub(crate) fn build() -> Commands {
     register_seed(&mut builder, root);
     register_spawns(&mut builder, root);
     register_clone(&mut builder, root);
+    let compute = builder.literal(root, "compute", permission::GAMEMASTERS);
+    add_compute_sources(&mut builder, compute, true);
     register_damage(&mut builder, root);
     register_effect(&mut builder, root);
+    let dialog = builder.literal(root, "dialog", permission::GAMEMASTERS);
+    let show = builder.literal(dialog, "show", 0);
+    let targets = builder.argument(show, "targets", players_argument(), 0);
+    let definition = builder.argument(targets, "dialog", ArgumentType::Dialog, 0);
+    builder.run_island(definition, super::dialog::run);
+    let clear = builder.literal(dialog, "clear", 0);
+    let targets = builder.argument(clear, "targets", players_argument(), 0);
+    builder.run_island(targets, super::dialog::run);
+    register_waypoint(&mut builder, root);
+    register_posteffect(&mut builder, root);
     register_stopsound(&mut builder, root);
     register_stopwatch(&mut builder, root);
     register_random(&mut builder, root);
@@ -758,6 +770,74 @@ fn register_particle(builder: &mut Builder, root: usize) {
         builder.run_island(branch, action);
         let viewers = builder.argument(branch, "viewers", players_argument(), 0);
         builder.run_island(viewers, action);
+    }
+}
+
+fn register_waypoint(builder: &mut Builder, root: usize) {
+    let cmd = builder.literal(root, "waypoint", permission::GAMEMASTERS);
+    let list = builder.literal(cmd, "list", 0);
+    builder.run(list, super::waypoint::list);
+    let modify = builder.literal(cmd, "modify", 0);
+    let target = builder.argument(modify, "waypoint", entity_argument(), 0);
+    let color = builder.literal(target, "color", 0);
+    let named = builder.argument(color, "color", ArgumentType::TeamColor, 0);
+    let hex = builder.literal(color, "hex", 0);
+    let rgb = builder.argument(hex, "color", ArgumentType::HexColor, 0);
+    let reset = builder.literal(color, "reset", 0);
+    for node in [named, rgb, reset] {
+        builder.run(node, |g, w, id, p| {
+            super::waypoint::modify(g, w, id, p, false)
+        });
+    }
+    let style = builder.literal(target, "style", 0);
+    let reset = builder.literal(style, "reset", 0);
+    let set = builder.literal(style, "set", 0);
+    let name = builder.argument(set, "style", ArgumentType::ResourceLocation, 0);
+    for node in [reset, name] {
+        builder.run(node, |g, w, id, p| {
+            super::waypoint::modify(g, w, id, p, true)
+        });
+    }
+}
+
+fn register_posteffect(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "posteffect", permission::GAMEMASTERS);
+    let actions: [(&str, IslandFn); 4] = [
+        ("add", |p, w, id, args| {
+            super::posteffect::run(p, w, id, args, "add")
+        }),
+        ("clear", |p, w, id, args| {
+            super::posteffect::run(p, w, id, args, "clear")
+        }),
+        ("list", |p, w, id, args| {
+            super::posteffect::run(p, w, id, args, "list")
+        }),
+        ("remove", |p, w, id, args| {
+            super::posteffect::run(p, w, id, args, "remove")
+        }),
+    ];
+    for (name, action) in actions {
+        let sub = builder.literal(command, name, 0);
+        let list = name == "list";
+        let target = builder.argument(
+            sub,
+            if list { "target" } else { "targets" },
+            ArgumentType::Entity {
+                single: list,
+                players_only: true,
+            },
+            0,
+        );
+        let node = if matches!(name, "add" | "remove") {
+            let effect = builder.argument(target, "posteffect", ArgumentType::ResourceLocation, 0);
+            builder
+                .graph
+                .suggest_with(effect, "minecraft:post_effects", |_, _, _| {});
+            effect
+        } else {
+            target
+        };
+        builder.run_island(node, action);
     }
 }
 
@@ -1864,6 +1944,7 @@ fn add_data_sources(builder: &mut Builder, parent: usize) {
     let from = builder.literal(parent, "from", 0);
     let string = builder.literal(parent, "string", 0);
     let compute = builder.literal(parent, "compute", 0);
+    add_compute_sources(builder, compute, false);
     for kind in ["block", "entity", "storage"] {
         let from_kind = builder.literal(from, kind, 0);
         let source = source_kind(builder, from_kind, kind, "source");
@@ -1880,46 +1961,41 @@ fn add_data_sources(builder: &mut Builder, parent: usize) {
         bind(builder, start);
         let end = builder.argument(start, "end", integer(), 0);
         bind(builder, end);
-
-        if kind == "storage" {
-            // 官方 `compute` 只有 block / default / entity 三种来源。
-            continue;
-        }
-        let compute_kind = builder.literal(compute, kind, 0);
-        let provider_parent = if kind == "block" {
-            builder.argument(compute_kind, "computePos", ArgumentType::BlockPos, 0)
-        } else {
-            builder.argument(compute_kind, "computeTarget", entity_argument(), 0)
-        };
-        for ty in ["float", "integer"] {
-            let branch = builder.literal(provider_parent, ty, 0);
-            let provider = builder.argument(
-                branch,
-                "provider",
-                if ty == "float" {
-                    ArgumentType::ContextFloatProvider
-                } else {
-                    ArgumentType::ContextIntProvider
-                },
-                0,
-            );
-            bind(builder, provider);
-        }
     }
-    let default = builder.literal(compute, "default", 0);
-    for ty in ["float", "integer"] {
-        let branch = builder.literal(default, ty, 0);
-        let provider = builder.argument(
-            branch,
-            "provider",
-            if ty == "float" {
-                ArgumentType::ContextFloatProvider
+}
+
+fn add_compute_sources(builder: &mut Builder, compute: usize, standalone: bool) {
+    for kind in ["default", "block", "entity"] {
+        let context = builder.literal(compute, kind, 0);
+        let parent = match kind {
+            "block" => builder.argument(context, "computePos", ArgumentType::BlockPos, 0),
+            "entity" => builder.argument(context, "computeTarget", entity_argument(), 0),
+            _ => context,
+        };
+        for (name, ty) in [
+            ("float", ArgumentType::ContextFloatProvider),
+            ("integer", ArgumentType::ContextIntProvider),
+        ] {
+            let branch = builder.literal(parent, name, 0);
+            let provider = builder.argument(branch, "provider", ty, 0);
+            if standalone {
+                builder.run(provider, data::compute_command);
+                if name == "float" {
+                    let scale = builder.argument(
+                        provider,
+                        "scale",
+                        ArgumentType::Float {
+                            min: -f32::MAX,
+                            max: f32::MAX,
+                        },
+                        0,
+                    );
+                    builder.run(scale, data::compute_command);
+                }
             } else {
-                ArgumentType::ContextIntProvider
-            },
-            0,
-        );
-        bind(builder, provider);
+                bind(builder, provider);
+            }
+        }
     }
 }
 

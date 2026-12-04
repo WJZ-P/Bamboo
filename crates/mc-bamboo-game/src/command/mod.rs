@@ -40,6 +40,15 @@ pub(crate) mod data;
 pub(crate) mod data_source;
 mod datapack;
 pub(crate) mod datapack_suggestions;
+mod dialog;
+mod posteffect;
+mod waypoint;
+#[cfg(feature = "oracle-samples")]
+pub use dialog::replay_dialog_command;
+#[cfg(feature = "oracle-samples")]
+pub use posteffect::replay_post_effects;
+#[cfg(feature = "oracle-samples")]
+pub use waypoint::{replay_foreign_waypoint, replay_waypoints};
 mod effect;
 mod effects;
 mod enchant;
@@ -52,6 +61,7 @@ pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
 mod item;
+pub(crate) use item::stack_display_name;
 mod items;
 mod kill;
 mod locate;
@@ -112,7 +122,7 @@ mod world_settings;
 
 #[cfg(test)]
 mod parse_fuzz;
-#[cfg(test)]
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) mod test_support;
 
 use std::sync::OnceLock;
@@ -995,6 +1005,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Operation
         | ArgumentType::DisplaySlot
         | ArgumentType::Style
+        | ArgumentType::HexColor
         | ArgumentType::TeamColor
         | ArgumentType::CompoundTag
         | ArgumentType::Swizzle
@@ -1002,6 +1013,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::Heightmap
         | ArgumentType::SlotSource
         | ArgumentType::LootPredicate
+        | ArgumentType::Dialog
         | ArgumentType::LootModifier
         | ArgumentType::FloatRange
         | ArgumentType::Function

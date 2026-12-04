@@ -225,7 +225,19 @@ pub(crate) fn hurt_player(
     amount: f32,
     random: &mut Option<JavaRandom>,
 ) -> bool {
+    hurt_player_with_health_sync(region, id, source, amount, random, false)
+}
+
+pub(crate) fn hurt_player_with_health_sync(
+    region: &mut Region,
+    id: PlayerId,
+    source: DamageSource,
+    amount: f32,
+    random: &mut Option<JavaRandom>,
+    defer_health: bool,
+) -> bool {
     hurt_in_region(region, id, source, amount, |parts, accepted| {
+        parts.defer_health |= defer_health;
         settle_hit(parts, id, source, amount, accepted, random)
     })
 }
@@ -1145,6 +1157,9 @@ pub(crate) fn hurt_minecart(region: &mut Region, id: PlayerId, entity_id: i32, a
         let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind else {
             return;
         };
+        if cart.invulnerable && !creative {
+            return;
+        }
         cart.hurt_dir = -cart.hurt_dir;
         cart.hurt_time = 10;
         cart.damage += amount * 10.0;
@@ -1213,6 +1228,9 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
     let mut chest_items: Vec<mc_bamboo_protocol::item::ItemStack> = Vec::new();
     region.entities.with_mut(entity_id, |entity| {
         if let mc_bamboo_blocks::entity::EntityKind::Boat(boat) = &mut entity.kind {
+            if boat.invulnerable && !creative {
+                return;
+            }
             boat.hurt_dir = -boat.hurt_dir;
             boat.hurt_time = 10;
             // `setDamage(getDamage() + amount*10)`。

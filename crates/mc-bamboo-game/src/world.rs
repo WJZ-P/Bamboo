@@ -3883,7 +3883,7 @@ impl World {
         // `set_default_spawn_position` carries the world spawn from `LevelData`, not
         // the saved player position. The player's position comes from
         // `JoinSettings.spawn` above (the save), and the chunk center from `player.chunk_pos()`.
-        region.start_loading_chunks(id);
+        region.send_level_info(id);
 
         // `XpSeed == 0`（没有存档或存档里写 0）时按官方从玩家随机源抽一次种子；
         // 保存过非 0 种子时不取随机数。两种情况的后续随机序列都和官方一致。
@@ -3901,6 +3901,8 @@ impl World {
             restore_inventory(player, data);
             crate::player_effects::send_active(region, id);
         }
+        crate::player_effects::send_post_effects(region, id);
+        region.start_loading_chunks(id);
         // `loadAndSpawnEnderPearls`：把存下来的飞行珍珠放回实体表并注册到玩家身上。
         if let Some(data) = &restored {
             crate::ender_pearl::load(region, id, data);
