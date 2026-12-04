@@ -332,20 +332,18 @@ impl<'a> Reader<'a> {
             11 => {
                 self.accounter.account(24)?;
                 let len = self.array_len(4)?;
-                let mut values = Vec::with_capacity(len);
-                for _ in 0..len {
-                    values.push(i32::from_be_bytes(self.array()?));
-                }
-                Ok(Step::Value(Tag::IntArray(values)))
+                let (words, _) = self.bytes(len * 4)?.as_chunks::<4>();
+                Ok(Step::Value(Tag::IntArray(
+                    words.iter().map(|&word| i32::from_be_bytes(word)).collect(),
+                )))
             }
             12 => {
                 self.accounter.account(24)?;
                 let len = self.array_len(8)?;
-                let mut values = Vec::with_capacity(len);
-                for _ in 0..len {
-                    values.push(i64::from_be_bytes(self.array()?));
-                }
-                Ok(Step::Value(Tag::LongArray(values)))
+                let (words, _) = self.bytes(len * 8)?.as_chunks::<8>();
+                Ok(Step::Value(Tag::LongArray(
+                    words.iter().map(|&word| i64::from_be_bytes(word)).collect(),
+                )))
             }
             other => Err(DecodeError::UnknownTagType(other)),
         }
@@ -458,20 +456,39 @@ impl<'a> Reader<'a> {
 
     /// 官方 `CompoundTag.readString`：先读字符串，再按它的长度记账。
     fn key(&mut self) -> Result<String, DecodeError> {
-        let key = self.modified_utf8()?;
+        let (key, units) = self.modified_utf8_counted()?;
         self.accounter.account(28)?;
-        self.accounter
-            .account_each(2, key.encode_utf16().count() as u64)?;
+        self.accounter.account_each(2, units)?;
         Ok(key)
     }
 
     /// 官方 `StringTag` 的 `readAccounted`：先记自身大小，再读字符串。
     fn string(&mut self) -> Result<String, DecodeError> {
         self.accounter.account(36)?;
-        let value = self.modified_utf8()?;
-        self.accounter
-            .account_each(2, value.encode_utf16().count() as u64)?;
+        let (value, units) = self.modified_utf8_counted()?;
+        self.accounter.account_each(2, units)?;
         Ok(value)
+    }
+
+    /// 读一个 Modified UTF-8 字符串，连同它的 UTF-16 单元数（官方按这个记账）。
+    /// 纯 ASCII（最常见）直接照抄字节，单元数就是字节数。
+    ///
+    /// Read a modified UTF-8 string with its UTF-16 unit count (what the
+    /// accounting charges). Plain ASCII, the common case, is copied as is and
+    /// its unit count is its length.
+    fn modified_utf8_counted(&mut self) -> Result<(String, u64), DecodeError> {
+        let start = self.read;
+        let len = usize::from(u16::from_be_bytes(self.array()?));
+        let bytes = self.bytes(len)?;
+        if bytes.is_ascii() {
+            // 0..=0x7f 的单字节在 Modified UTF-8 里都是它自己（含落单的 0），也是合法 UTF-8。
+            let text = std::str::from_utf8(bytes).map_err(|_| DecodeError::InvalidString)?;
+            return Ok((text.to_owned(), len as u64));
+        }
+        self.read = start;
+        let value = self.modified_utf8()?;
+        let units = value.encode_utf16().count() as u64;
+        Ok((value, units))
     }
 
     /// Java 的 `DataInput.readUTF`：两字节长度，内容是 Modified UTF-8。
@@ -481,6 +498,10 @@ impl<'a> Reader<'a> {
     fn modified_utf8(&mut self) -> Result<String, DecodeError> {
         let len = usize::from(u16::from_be_bytes(self.array()?));
         let bytes = self.bytes(len)?;
+        if bytes.is_ascii() {
+            let text = std::str::from_utf8(bytes).map_err(|_| DecodeError::InvalidString)?;
+            return Ok(text.to_owned());
+        }
 
         let mut units: Vec<u16> = Vec::with_capacity(len);
         let mut index = 0;
@@ -743,6 +764,51 @@ mod tests {
             reader.any_tag(),
             Err(DecodeError::QuotaExceeded { quota: 1024 })
         );
+    }
+
+    /// 字符串按 UTF-16 单元记账：纯 ASCII 的快速路径和多字节的老路径记的一样多，
+    /// 落单的 0 字节在两条路上都读成 `\0`。
+    /// Strings are charged per UTF-16 unit on both the ASCII fast path and the
+    /// multi-byte path; a bare 0 byte reads as `\0` either way.
+    #[test]
+    fn strings_are_charged_per_utf16_unit_on_every_path() {
+        // 字符串标签：36 字节自身 + 每个 UTF-16 单元 2 字节。
+        for (value, units) in [("abcde", 5u64), ("é漢", 2), ("a🎋", 3), ("", 0)] {
+            let mut bytes = vec![8];
+            write_modified_utf8_for_test(&mut bytes, value);
+            let need = 36 + 2 * units;
+            let mut reader = Reader::new(&bytes, Accounter::new(need));
+            assert_eq!(reader.any_tag(), Ok(Some(Tag::String(value.to_owned()))));
+            let mut reader = Reader::new(&bytes, Accounter::new(need - 1));
+            assert_eq!(
+                reader.any_tag(),
+                Err(DecodeError::QuotaExceeded { quota: need - 1 })
+            );
+        }
+        // 键也一样：复合标签 48 + 键 28 + 2×单元 + 字节标签 9 + 新键 36。
+        for (key, units) in [("ab", 2u64), ("é", 1)] {
+            let mut bytes = vec![10, 1];
+            write_modified_utf8_for_test(&mut bytes, key);
+            bytes.extend([7, 0]);
+            let need = 48 + 28 + 2 * units + 9 + 36;
+            assert!(Reader::new(&bytes, Accounter::new(need)).any_tag().is_ok());
+            assert!(
+                Reader::new(&bytes, Accounter::new(need - 1))
+                    .any_tag()
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            decode(&[8, 0, 2, b'a', 0]),
+            Ok(Some(Tag::String("a\0".to_owned())))
+        );
+    }
+
+    fn write_modified_utf8_for_test(out: &mut Vec<u8>, value: &str) {
+        let mut encoded = Vec::new();
+        Tag::String(value.to_owned()).write_network(&mut encoded);
+        // 网络写法是类型字节加载荷，这里只要载荷（长度 + 内容）。
+        out.extend_from_slice(&encoded[1..]);
     }
 
     #[test]
