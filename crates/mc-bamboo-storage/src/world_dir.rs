@@ -679,18 +679,74 @@ pub fn read_player_advancements(dir: &WorldDir, uuid: &str) -> Option<String> {
     fs::read_to_string(dir.player_advancements(uuid)).ok()
 }
 
-/// 存盘 / 退出时写进度档案。官方 `PlayerAdvancements.save` 用 UTF-8 的
-/// `Files.newBufferedWriter`，不做备份轮换；这里照它原子替换。
-pub fn write_player_advancements(dir: &WorldDir, uuid: &str, text: &str) -> io::Result<()> {
-    let path = dir.player_advancements(uuid);
+/// 玩家的两份 JSON 档案：统计（官方 `ServerStatsCounter.save`）和进度
+/// （`PlayerAdvancements.save`）。两者都是世界线程编好文本、IO 线程写盘。
+///
+/// A player's two JSON files: statistics (official `ServerStatsCounter.save`) and
+/// advancements (`PlayerAdvancements.save`). The world thread encodes the text and the
+/// IO thread writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlayerTextFile {
+    Stats,
+    Advancements,
+}
+
+impl PlayerTextFile {
+    /// 两份档案，顺序照官方 `PlayerList.save`：统计在进度前面。
+    ///
+    /// Both files in vanilla `PlayerList.save` order: statistics before advancements.
+    pub const ALL: [Self; 2] = [Self::Stats, Self::Advancements];
+
+    /// 这名玩家的这份档案在世界目录里的路径。
+    ///
+    /// Where this player's file lives in the world directory.
+    pub fn path(self, dir: &WorldDir, uuid: &str) -> PathBuf {
+        match self {
+            Self::Stats => dir.player_stats(uuid),
+            Self::Advancements => dir.player_advancements(uuid),
+        }
+    }
+
+    /// 在 [`Self::ALL`] 里的位置，按文件分槽的定长数组用它当下标。
+    ///
+    /// This file's position in [`Self::ALL`], the index of per-file fixed arrays.
+    pub const fn slot(self) -> usize {
+        match self {
+            Self::Stats => 0,
+            Self::Advancements => 1,
+        }
+    }
+
+    /// 日志里怎么称呼这份档案（官方 `Couldn't save stats to {}` /
+    /// `Couldn't save player advancements to {}`）。
+    ///
+    /// How a log line names this file.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Stats => "statistics",
+            Self::Advancements => "advancements",
+        }
+    }
+}
+
+/// 写一份玩家 JSON 档案。官方先 `FileUtil.createDirectoriesSafe` 建上级目录，再用 UTF-8 的
+/// `Files.newBufferedWriter` 直接覆盖，不刷盘；这里同样建目录、不刷盘，但先写
+/// `<名字>.json.tmp` 再改名盖上去：进服的连接线程会同时读这个文件，改名对它是原子的，
+/// 读不到写了一半的 JSON，中途关服也不会留下半个文件。
+///
+/// Write one player JSON file. Vanilla runs `FileUtil.createDirectoriesSafe` on the
+/// parent and overwrites through a UTF-8 `Files.newBufferedWriter` without syncing; this
+/// creates the parent and does not sync either, but writes `<name>.json.tmp` and renames
+/// it over the target: a joining connection thread may read the file at the same time,
+/// and the rename is atomic to it, so it never sees half a JSON, nor does a shutdown
+/// midway leave one behind.
+pub fn write_player_text(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    // 官方直接覆盖；tmp + rename 保证中途关服不会留下半个 JSON。
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text.as_bytes())?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
 }
 
 /// 连接层进服时读一份官方格式的统计档案（纯文本 JSON）。文件不存在、读失败或不是
@@ -700,24 +756,6 @@ pub fn write_player_advancements(dir: &WorldDir, uuid: &str, text: &str) -> io::
 /// file is missing, unreadable or not UTF-8; the player then starts without statistics.
 pub fn read_player_stats(dir: &WorldDir, uuid: &str) -> Option<String> {
     fs::read_to_string(dir.player_stats(uuid)).ok()
-}
-
-/// 存盘 / 退出时写统计档案。官方 `ServerStatsCounter.save` 先
-/// `createDirectoriesSafe` 再用 UTF-8 的 `Files.newBufferedWriter` 直接覆盖；这里先写
-/// 临时文件再改名，中途关服不会留下半个 JSON。
-///
-/// Write the statistics file on save / leave. Official `ServerStatsCounter.save` runs
-/// `createDirectoriesSafe` and overwrites through a UTF-8 `Files.newBufferedWriter`;
-/// this writes a temporary file and renames it so a shutdown midway leaves no half JSON.
-pub fn write_player_stats(dir: &WorldDir, uuid: &str, text: &str) -> io::Result<()> {
-    let path = dir.player_stats(uuid);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text.as_bytes())?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
 }
 
 #[cfg(test)]

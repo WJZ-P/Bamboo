@@ -751,6 +751,16 @@ impl Harness {
         assert!(self.world.tick().is_continue());
     }
 
+    /// 只推一刻世界，不做 [`Self::tick`] 开头的 IO 同步点。IO 线程被测试按住的时候
+    /// 只能这样推：那个同步点会一直等到超时。
+    ///
+    /// Tick the world without the IO sync point [`Self::tick`] starts with. A test
+    /// that holds the IO thread has to tick this way: that sync point would wait
+    /// for its timeout.
+    pub(crate) fn tick_without_waiting_for_io(&mut self) {
+        assert!(self.world.tick().is_continue());
+    }
+
     pub(crate) fn acknowledge_batch(&self, client: &Client, desired_chunks_per_tick: f32) {
         self.request(
             client,

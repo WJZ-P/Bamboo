@@ -38,7 +38,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
 
 use crate::{
     anvil::{RegionCompression, RegionFile, RegionPos, open_region, sync_batch},
-    world_dir::{WorldDir, player_paths, safe_replace},
+    world_dir::{PlayerTextFile, WorldDir, player_paths, safe_replace, write_player_text},
 };
 
 /// 一次区域文件读的配额上限，和 NBT 解压上限一致。
@@ -163,6 +163,23 @@ enum Request {
         bytes: Vec<u8>,
         player: Option<(String, u64)>,
     },
+    /// 写一名玩家的统计或进度 JSON（官方 `ServerStatsCounter.save` /
+    /// `PlayerAdvancements.save`）。排在同一条队列里，所以 `save-all flush` 的栅栏
+    /// 和关服的栅栏都在它落盘之后才过。写完回一条 `PlayerTextWritten`，世界线程据此
+    /// 丢掉内存里那份「已交给 IO 但还没落盘」的文本。
+    ///
+    /// Write one player's statistics or advancements JSON (vanilla
+    /// `ServerStatsCounter.save` / `PlayerAdvancements.save`). It shares the queue,
+    /// so both the `save-all flush` barrier and the shutdown barrier pass only after
+    /// it landed. The reply `PlayerTextWritten` lets the world thread drop its
+    /// in-flight in-memory copy.
+    WritePlayerText {
+        path: PathBuf,
+        uuid: String,
+        file: PlayerTextFile,
+        seq: u64,
+        text: Arc<str>,
+    },
     /// 栅栏：确认此前所有请求都处理完，并对所有打开的区域文件 `sync_all`。
     /// 回执带上刷盘结果，写失败不当成功。
     /// Barrier: wait for all earlier requests and `sync_all` open region files;
@@ -243,6 +260,22 @@ pub enum Reply {
         ok: bool,
         error: Option<String>,
     },
+    /// 一名玩家的统计或进度 JSON 写完了（成功或失败）。官方 `ServerStatsCounter.save` /
+    /// `PlayerAdvancements.save` 对写失败只记一条 `LOGGER.error`，不影响
+    /// `saveEverything` 的返回值，所以这里也不进 `WriteFailed`、不让 `save-all` 报失败、
+    /// 不参与存盘失败的退避。
+    ///
+    /// One player's statistics or advancements JSON finished (ok or not). Vanilla
+    /// only logs a failure (`LOGGER.error`) and `saveEverything`'s result does not
+    /// depend on it, so this never becomes a `WriteFailed`, never fails a `save-all`
+    /// and never counts towards the save-failure backoff.
+    PlayerTextWritten {
+        uuid: String,
+        file: PlayerTextFile,
+        seq: u64,
+        /// 写失败时的 `(路径, 原因)`。
+        failure: Option<(String, String)>,
+    },
     /// 一次写盘或刷盘失败。带路径和原因，世界线程据此 `error!` 记录、计数、
     /// 保留 `parking` 盒子，连续失败就停止接收新保存请求。区块写带上 `pos/seq`，
     /// 独立文件写为 `None`。`path` 是失败的文件路径文本。
@@ -299,6 +332,9 @@ pub struct ChunkIo {
     /// Sequence number for player saves; echoed by the IO thread so the world
     /// thread only drops the newest in-flight copy.
     next_player_seq: AtomicU64,
+    /// 玩家统计 / 进度 JSON 写的序号，用途同上，和玩家存档分开计数。
+    /// The same for the statistics / advancements JSON, counted separately.
+    next_player_text_seq: AtomicU64,
     /// 异步栅栏的序号，和玩家写分开计数；回执原样带回用来配对等待的消息。
     /// Sequence number for async barriers; echoed to pair with waiting messages.
     next_barrier_seq: AtomicU64,
@@ -452,6 +488,7 @@ impl ChunkIo {
             results,
             worker: Some(worker),
             next_player_seq: AtomicU64::new(1),
+            next_player_text_seq: AtomicU64::new(1),
             next_barrier_seq: AtomicU64::new(1),
             wake,
             dead,
@@ -739,6 +776,28 @@ impl ChunkIo {
             backup: Some(backup),
             bytes,
             player: Some((uuid.to_owned(), seq)),
+        });
+        seq
+    }
+
+    /// 写一名玩家的统计 `players/stats/<uuid>.json` 或进度
+    /// `players/advancements/<uuid>.json`。世界线程只把编好的文本交过来，落盘在这条
+    /// 线程上做；和区域文件、玩家存档共用同一条队列和同一道栅栏，所以
+    /// `save-all flush` 和关服都会等它写完。返回这次写的序号。
+    ///
+    /// Write one player's `players/stats/<uuid>.json` or
+    /// `players/advancements/<uuid>.json`. The world thread only hands over the
+    /// encoded text; the write happens on this thread, sharing the queue and the
+    /// barriers with region files and player saves, so `save-all flush` and the
+    /// shutdown both wait for it. Returns this write's seq.
+    pub fn submit_player_text(&self, uuid: &str, file: PlayerTextFile, text: Arc<str>) -> u64 {
+        let seq = self.next_player_text_seq.fetch_add(1, Ordering::Relaxed);
+        self.send_request(Request::WritePlayerText {
+            path: file.path(&self.dir, uuid),
+            uuid: uuid.to_owned(),
+            file,
+            seq,
+            text,
         });
         seq
     }
@@ -1043,6 +1102,18 @@ fn panic_replies(request: &Request) -> Vec<Reply> {
             }
             out
         }
+        Request::WritePlayerText {
+            path,
+            uuid,
+            file,
+            seq,
+            ..
+        } => vec![Reply::PlayerTextWritten {
+            uuid: uuid.clone(),
+            file: *file,
+            seq: *seq,
+            failure: Some((path.display().to_string(), message)),
+        }],
         Request::PanicTask {
             pos,
             task_id,
@@ -1449,6 +1520,28 @@ impl Worker {
                         error,
                     });
                 }
+            }
+            Request::WritePlayerText {
+                path,
+                uuid,
+                file,
+                seq,
+                text,
+            } => {
+                // 官方只在写失败时记一条日志、照常往下走；不进 `failed_since_barrier`，
+                // 所以 `save-all` 的成败和存盘退避都不看这两份 JSON。
+                // Vanilla only logs a failure and carries on; this stays out of
+                // `failed_since_barrier`, so neither `save-all`'s result nor the save
+                // backoff depends on these two JSON files.
+                let failure = write_player_text(&path, text.as_bytes())
+                    .err()
+                    .map(|error| (path.display().to_string(), error.to_string()));
+                outbox.push(Reply::PlayerTextWritten {
+                    uuid,
+                    file,
+                    seq,
+                    failure,
+                });
             }
             Request::Flush { done } => {
                 let failures = self.cache.sync_all(&self.dir);
@@ -2591,6 +2684,135 @@ mod tests {
         // 排在栅栏之前的独立文件写确实落了盘。
         assert_eq!(fs::read(&path).unwrap(), b"player");
         io.close();
+    }
+
+    /// 统计 / 进度 JSON 和区域文件共用队列和栅栏：栅栏回执到的时候两份文件都在盘上、
+    /// 内容是最后一次写的（同一个玩家的两次写不乱序），而且写失败不让 `save-all` 报失败。
+    /// 失败的那一份照旧回一条带路径和原因的回执，供世界线程记官方那条日志。
+    ///
+    /// The statistics / advancements JSON shares the queue and the barriers with the
+    /// region files: by the time the barrier is acknowledged both files are on disk
+    /// with the content of the last write (two writes for one player never reorder),
+    /// and a failed write never fails a `save-all`. The failure still comes back with
+    /// its path and reason for the world thread's vanilla log line.
+    #[test]
+    fn player_text_writes_land_before_a_barrier_and_never_fail_a_save() {
+        let tmp = TempDir::new("player-text");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let uuid = "00000000-0000-0000-0000-00000000002a";
+        for round in ["first", "second"] {
+            for file in PlayerTextFile::ALL {
+                io.submit_player_text(
+                    uuid,
+                    file,
+                    format!("{}: {round}", file.description()).into(),
+                );
+            }
+        }
+        // 这个玩家的统计档案位置上放一个普通文件：建目录必然失败，写也必然失败。
+        // A plain file where this player's statistics directory would go: creating
+        // the parent, and so the write, cannot succeed.
+        let broken = "00000000-0000-0000-0000-00000000002b";
+        fs::create_dir_all(dir.player_stats_dir()).unwrap();
+        fs::write(dir.player_stats(broken), b"not a directory").unwrap();
+        let blocked = dir.player_stats(broken).join("deeper.json");
+        io.send_request(Request::WritePlayerText {
+            path: blocked.clone(),
+            uuid: broken.to_owned(),
+            file: PlayerTextFile::Stats,
+            seq: 99,
+            text: "nowhere".into(),
+        });
+        let barrier = io.submit_barrier();
+        io.flush().unwrap();
+        let replies = collect(&io);
+        for file in PlayerTextFile::ALL {
+            assert_eq!(
+                fs::read_to_string(file.path(&dir, uuid)).unwrap(),
+                format!("{}: second", file.description()),
+                "栅栏之前两次写都落了盘，留下的是后写的那一份"
+            );
+            assert!(
+                !file.path(&dir, uuid).with_extension("json.tmp").exists(),
+                "临时文件改名以后不留下"
+            );
+        }
+        assert!(
+            replies
+                .iter()
+                .any(|r| matches!(r, Reply::Flushed { seq: got, ok: true } if *got == barrier)),
+            "两份 JSON 里有一份写失败，栅栏仍然报成功"
+        );
+        let failed: Vec<_> = replies
+            .iter()
+            .filter_map(|reply| match reply {
+                Reply::PlayerTextWritten {
+                    uuid,
+                    failure: Some((path, error)),
+                    ..
+                } => Some((uuid.clone(), path.clone(), error.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed.len(), 1, "只有那一次注定失败的写回了失败");
+        assert_eq!(failed[0].0, broken);
+        assert_eq!(failed[0].1, blocked.display().to_string());
+        assert!(!failed[0].2.is_empty(), "失败回执带着原因");
+        assert!(
+            !replies
+                .iter()
+                .any(|reply| matches!(reply, Reply::WriteFailed { .. })),
+            "这两份 JSON 的写失败不走 WriteFailed，不计入存盘失败"
+        );
+        let mut done: Vec<_> = replies
+            .iter()
+            .filter_map(|reply| match reply {
+                Reply::PlayerTextWritten {
+                    uuid: who,
+                    file,
+                    seq,
+                    failure: None,
+                } if who == uuid => Some((*seq, *file)),
+                _ => None,
+            })
+            .collect();
+        done.sort_by_key(|(seq, _)| *seq);
+        assert_eq!(
+            done,
+            vec![
+                (1, PlayerTextFile::Stats),
+                (2, PlayerTextFile::Advancements),
+                (3, PlayerTextFile::Stats),
+                (4, PlayerTextFile::Advancements),
+            ],
+            "回执按提交顺序带着自己的序号回来"
+        );
+        io.close();
+    }
+
+    /// 关服：排在队列里的统计 / 进度 JSON 在 `close` 返回之前写完。
+    ///
+    /// Shutdown: the queued statistics / advancements JSON is written before
+    /// `close` returns.
+    #[test]
+    fn closing_writes_the_queued_player_text() {
+        let tmp = TempDir::new("player-text-close");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let uuid = "00000000-0000-0000-0000-00000000003c";
+        for file in PlayerTextFile::ALL {
+            io.submit_player_text(uuid, file, format!("saved {}", file.description()).into());
+        }
+        io.close();
+        for file in PlayerTextFile::ALL {
+            assert_eq!(
+                fs::read_to_string(file.path(&dir, uuid)).unwrap(),
+                format!("saved {}", file.description())
+            );
+        }
     }
 
     /// 暂停接缝本身要真的挡住 worker：放行前写请求不能落盘。
