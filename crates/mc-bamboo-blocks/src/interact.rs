@@ -208,7 +208,7 @@ pub fn use_item(
     } else {
         match Bucket::of(held) {
             Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, None),
-            None => use_other_in_air(&mut world, actor, hand),
+            None => use_other_in_air(&mut world, actor, hand, None),
         }
     };
     outcome_with_source(world, result, false, awards)
@@ -234,7 +234,7 @@ pub fn use_item_with_stack(
     } else {
         match Bucket::of(held) {
             Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, Some(stack)),
-            None => use_other_in_air(&mut world, actor, hand),
+            None => use_other_in_air(&mut world, actor, hand, Some(stack)),
         }
     };
     outcome_with_source(world, result, false, awards)
@@ -246,9 +246,14 @@ pub fn use_item_with_stack(
 /// Items other than boats and buckets used in the air: the glass bottle
 /// (`BottleItem.use`), spawn eggs (`SpawnEggItem.use`), and otherwise
 /// `PlaceOnWaterBlockItem.use` such as the lily pad.
-fn use_other_in_air(world: &mut World, actor: &Actor, hand: Hand) -> InteractionResult {
+fn use_other_in_air(
+    world: &mut World,
+    actor: &Actor,
+    hand: Hand,
+    stack: Option<&ItemStack>,
+) -> InteractionResult {
     crate::item_use::bottle::use_in_air(world, actor, hand)
-        .or_else(|| crate::item_use::spawn_egg::use_in_air(world, actor, hand))
+        .or_else(|| crate::item_use::spawn_egg::use_in_air(world, actor, hand, stack))
         .unwrap_or_else(|| placement::use_in_air(world, actor, hand))
 }
 
@@ -264,7 +269,7 @@ fn awards_item_used_in_air(held: i32) -> bool {
     crate::entity::boat::entity_type_for_item(held).is_some()
         || Bucket::of(held).is_some()
         || held == mc_bamboo_data::items::GLASS_BOTTLE
-        || crate::item_use::spawn_egg::mob_of(held).is_some()
+        || crate::dispense::is_spawn_egg(held)
 }
 
 /// `state.attack(level, pos, player)`：生存模式开始挖时打的那一下。

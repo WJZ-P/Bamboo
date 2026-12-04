@@ -71,14 +71,13 @@ pub enum Rule {
     EntityTick,
     EntityRandomTick,
     EntityTrigger,
-    Dispensing,
     DaylightTimer,
     EntitySound,
     BlockEntityEvent,
 }
 
 impl Rule {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 18] = [
         Self::AnalogInput,
         Self::EntityRandom,
         Self::RandomLoop,
@@ -94,7 +93,6 @@ impl Rule {
         Self::EntityTick,
         Self::EntityRandomTick,
         Self::EntityTrigger,
-        Self::Dispensing,
         Self::DaylightTimer,
         Self::EntitySound,
         Self::BlockEntityEvent,
@@ -117,7 +115,6 @@ impl Rule {
             Self::EntityTick => "entity tick",
             Self::EntityRandomTick => "entity random tick",
             Self::EntityTrigger => "entity trigger",
-            Self::Dispensing => "dispensing",
             Self::DaylightTimer => "daylight timer",
             Self::EntitySound => "entity sound",
             Self::BlockEntityEvent => "block entity event",
@@ -170,10 +167,6 @@ impl Rule {
             Self::EntityTrigger => {
                 "scope: plates, detector rails, tripwires, targets, sculk sensors, lightning rods \
                  and primed TNT need entities, projectiles, vibrations or lightning"
-            }
-            Self::Dispensing => {
-                "scope: a spawn egg left the dispenser. Projectiles, armour stands, primed TNT, \
-                 other dispenser shots and crafters that crafted are all compared item by item"
             }
             Self::DaylightTimer => {
                 "scope: daylight detectors follow the sun in a block entity ticker that does not run"
@@ -726,9 +719,6 @@ impl Session {
             self.report.note_primed(exclusion);
         }
         if let Some(rule) = exclusion {
-            if rule == Rule::Dispensing {
-                self.report.note_dispensing(dispenser_dispenses(case));
-            }
             self.report.excluded(block, kind, rule);
             return Ok(());
         }
@@ -811,9 +801,6 @@ fn covered_by<T: PartialEq + Clone>(done: &[T], official: &[T]) -> bool {
 fn case_exclusion(case: &Case, block: &Block, names: &Names) -> Result<Option<Rule>, String> {
     if case.outcome.analog_content {
         return Ok(Some(Rule::AnalogInput));
-    }
-    if dispenser_dispenses(case) {
-        return Ok(Some(Rule::Dispensing));
     }
     if fires_a_vault_event(case) {
         return Ok(Some(Rule::BlockEntityEvent));
@@ -1013,11 +1000,12 @@ fn mob_bucket_entity<'a>(case: &Case, names: &'a Names) -> Option<&'a str> {
 
 /// 这题刚生成的生物：生物桶取物品上的 `type`，刷怪蛋取物品名去掉 `_spawn_egg`。
 /// `itemReached` 为假时方块吃掉了点击，官方没有生成生物，也就不放宽任何音高。
-/// 发射器发射刷怪蛋的题整题排除（`dispenser_dispenses`），不用管。
+/// 发射器打出的刷怪蛋也算（[`dispensed_egg_mob`]），和手里用的一样照常比较。
 ///
 /// The mob this case spawns: the bucket's `type` component, or the spawn-egg item name.
-/// With `itemReached` false the block consumed the click and nothing spawned. Dispenser
-/// spawn-egg cases are excluded wholesale, so they need no handling here.
+/// With `itemReached` false the block consumed the click and nothing spawned. A
+/// dispenser-fired spawn egg counts too ([`dispensed_egg_mob`]) and is compared like a
+/// held one.
 fn spawned_mob_entity(case: &Case, names: &Names) -> Option<String> {
     if let Some(entity) = mob_bucket_entity(case, names) {
         return Some(entity.to_owned());
@@ -1029,7 +1017,21 @@ fn spawned_mob_entity(case: &Case, names: &Names) -> Option<String> {
             .strip_suffix("_spawn_egg")
             .map(str::to_owned);
     }
-    None
+    dispensed_egg_mob(case)
+}
+
+/// 发射器打出的刷怪蛋生成的生物：离开发射器的那种刷怪蛋，物品名去掉 `_spawn_egg`。
+///
+/// The mob a dispenser-fired spawn egg spawned: the egg that left the dispenser, named
+/// by its item minus `_spawn_egg`.
+fn dispensed_egg_mob(case: &Case) -> Option<String> {
+    dispenser_positions(case).iter().find_map(|&pos| {
+        case.contents.iter().find_map(|stack| {
+            (stack.pos() == pos && dispenser_lost(case, pos, stack.item()))
+                .then(|| stack.item().strip_suffix("_spawn_egg").map(str::to_owned))
+                .flatten()
+        })
+    })
 }
 
 /// 有刚生成的生物时，那一声只放宽音高，其余声音照常逐条全比；两边条数也必须一样
@@ -1253,22 +1255,6 @@ fn plays_primed_tnt(case: &Case) -> bool {
         .sounds
         .iter()
         .any(|sound| sound_name(sound.0) == Some("minecraft:entity.tnt.primed"))
-}
-
-/// 刷怪蛋离开发射器的题仍排除；弹射物（箭、蛋、雪球、药水、附魔之瓶、烟花、火焰弹、风弹）、
-/// 盔甲架和点燃的 TNT 都已建模，照常比较。
-///
-/// Spawn eggs leaving a dispenser stay excluded; projectiles (arrows, eggs, snowballs,
-/// potions, bottles o' enchanting, fireworks, fire charges, wind charges), armour stands and
-/// primed TNT are modelled and compared.
-fn dispenser_dispenses(case: &Case) -> bool {
-    dispenser_positions(case).iter().any(|&pos| {
-        case.contents.iter().any(|stack| {
-            stack.pos() == pos
-                && stack.item().ends_with("_spawn_egg")
-                && dispenser_lost(case, pos, stack.item())
-        })
-    })
 }
 
 /// 这一格的发射器发过 1000、1001、1002 或非默认的发射事件，或者它的物品变少了。

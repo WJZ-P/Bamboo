@@ -10,10 +10,10 @@
 //! of 24000 ticks it turns into a frog.
 
 use mc_bamboo_core::Vec3;
-use mc_bamboo_data::{items, registries::attribute};
+use mc_bamboo_data::registries::attribute;
 
 use super::{
-    Mob, MobEvent, MobType,
+    Mob, MobType,
     attributes::Attributes,
     brain::{
         Activity, ActivityData, Brain,
@@ -247,37 +247,7 @@ pub(super) fn interact(
             ..MobInteraction::pass()
         });
     }
-    if item == items::GOLDEN_DANDELION
-        && mob.age_lock_particle_timer == 0
-        && !MobType::Tadpole.in_entity_tag("minecraft:cannot_be_age_locked")
-    {
-        // `AgeableMob.setAgeLocked` 加 `Tadpole.setAgeLockedData`。
-        mob.age_locked = !mob.age_locked;
-        mob.tadpole_age = 0;
-        mob.age_lock_particle_timer = 40;
-        if mob.age_locked {
-            mob.persistence_required = true;
-        }
-        let here = me.block_position();
-        mob.events.push(MobEvent::PlayerSound {
-            sound: if mob.age_locked {
-                "minecraft:item.golden_dandelion.use"
-            } else {
-                "minecraft:item.golden_dandelion.unuse"
-            },
-            position: Vec3::new(
-                f64::from(here.x) + 0.5,
-                f64::from(here.y) + 0.5,
-                f64::from(here.z) + 0.5,
-            ),
-        });
-        return Some(MobInteraction {
-            result: InteractionResult::Success,
-            shrink_held: !req.creative,
-            ..MobInteraction::pass()
-        });
-    }
-    None
+    super::interact::golden_dandelion(me, mob, req)
 }
 
 /// `AgeableMob.getSpeedUpSecondsWhenFeeding(getTicksLeftUntilAdult())` 换成刻数：

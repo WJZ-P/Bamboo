@@ -37,7 +37,13 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     world.set_item_exchange(ItemExchange::Shrink);
     world.level_event(1503, pos, 0);
     if let Some(corner) = find_portal_frame(world, pos) {
-        fill_portal(world, corner.offset(-3, 0, -3));
+        let start = corner.offset(-3, 0, -3);
+        fill_portal(world, start);
+        world.push_effect(crate::Effect::GlobalLevelEvent {
+            event: 1038,
+            pos: start.offset(1, 0, 1),
+            data: 0,
+        });
     }
     InteractionResult::Success
 }
@@ -182,8 +188,16 @@ mod tests {
         );
         assert_eq!(
             outcome.effects.len(),
-            2,
-            "the stone in the middle is destroyed"
+            3,
+            "the stone is destroyed before the portal opens"
+        );
+        assert_eq!(
+            outcome.effects.last(),
+            Some(&Effect::GlobalLevelEvent {
+                event: 1038,
+                pos: BlockPos::new(2, 64, 2),
+                data: 0,
+            })
         );
     }
 
@@ -196,6 +210,12 @@ mod tests {
         assert_eq!(outcome.result, InteractionResult::Success);
         assert_eq!(outcome.item_exchange, Some(ItemExchange::Shrink));
         assert!(level.get(BlockPos::new(2, 64, 2)).is_air());
+        assert!(
+            !outcome
+                .effects
+                .iter()
+                .any(|e| matches!(e, Effect::GlobalLevelEvent { .. }))
+        );
         assert_eq!(
             use_item(&mut level, &eye, top_hit(frames[0])).result,
             InteractionResult::Pass

@@ -109,9 +109,6 @@ pub struct Report {
     broken: Vec<String>,
     /// `case` 和 `skip` 行的数量，和 `end` 行对账。
     lines: (u64, u64),
-    /// `dispensing` 里发射器真的射出东西的题。
-    /// Dispenser cases inside `dispensing` where an item was actually fired.
-    dispenser_fired: u64,
     /// 刚生成的生物那一声被放宽音高的题数。声音本身仍然照比。
     /// Spawned-mob sounds whose pitch was relaxed. The sound itself is still compared.
     mob_sounds_dropped: u64,
@@ -136,7 +133,6 @@ impl Report {
             details: Vec::new(),
             broken: Vec::new(),
             lines: (0, 0),
-            dispenser_fired: 0,
             mob_sounds_dropped: 0,
             primed_compared: 0,
             primed_excluded: BTreeMap::new(),
@@ -151,12 +147,6 @@ impl Report {
             Some(rule) => *self.primed_excluded.entry(rule).or_default() += 1,
             None => self.primed_compared += 1,
         }
-    }
-
-    /// 记下一道 `dispensing` 排除是不是发射器真的射出东西。
-    /// Record whether a `dispensing` exclusion had an item actually fired.
-    pub fn note_dispensing(&mut self, fired: bool) {
-        self.dispenser_fired += u64::from(fired);
     }
 
     /// 这题有几声刚生成生物的叫声放宽了音高。
@@ -352,12 +342,6 @@ impl Report {
         for rule in Rule::ALL {
             let hits = self.rules.get(&rule).copied().unwrap_or(0);
             println!("  {hits:>7} {:<18} {}", rule.name(), rule.reason());
-            if rule == Rule::Dispensing {
-                println!(
-                    "          {:<18} dispenser fired {}",
-                    "", self.dispenser_fired
-                );
-            }
             if rule == Rule::EntitySound {
                 println!(
                     "          {:<18} spawned-mob sounds compared without pitch: {}",

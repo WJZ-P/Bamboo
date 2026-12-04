@@ -615,7 +615,7 @@ impl SaveSession {
         // and each map writes `data/minecraft/maps/<id>.dat`. Fresh worlds with
         // no maps omit `last_id.dat` (Item 10).
         let maps = global.maps();
-        if maps.index.last_map_id >= 0 || maps.index.dirty {
+        if maps.index.last_map_id() >= 0 || maps.index.is_dirty() {
             files.push(EncodedFile {
                 path: self.dir.saved_data("minecraft:maps/last_id"),
                 backup: None,
@@ -1355,8 +1355,8 @@ mod tests {
         session
             .startup()
             .apply(&mut restored_global, &mut region, session.level().time);
-        assert_eq!(restored_global.maps().index.last_map_id, 1);
-        assert_eq!(region.global.maps.index.last_map_id, 1);
+        assert_eq!(restored_global.maps().index.last_map_id(), 1);
+        assert_eq!(region.global.maps.index.last_map_id(), 1);
         let r0 = restored_global.maps().get(0).expect("map 0 loaded");
         assert_eq!(r0.center_x, data0.center_x);
         assert_eq!(r0.center_z, data0.center_z);

@@ -4879,6 +4879,23 @@ impl World {
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
     /// the frames of global changes fan out through every borrowed player.
     fn hand_back_island(&mut self, id: mc_bamboo_world::director::RegionId) {
+        if let Some(island) = self.islands.get_mut(id) {
+            let sounds = std::mem::take(&mut island.region.pending_global_sounds);
+            if !sounds.is_empty() {
+                for island in self.islands.parked_mut() {
+                    for send in &sounds {
+                        send(&mut island.region);
+                    }
+                }
+                let deliveries = sounds
+                    .into_iter()
+                    .map(crate::links::FanOut::Run)
+                    .collect::<Vec<_>>();
+                self.master.dim_transits.credits.apply_fan_out(&deliveries);
+                let away = self.islands.away_ids();
+                self.post_fan_out(&away, deliveries);
+            }
+        }
         self.route_remote_advancements(id);
         // 分离驱动下岛这一刻开头收信产生的回执交给 Director；齐步下回执当场就给了。
         // Under the detached drive, feed the acks from this tick's mail to the
