@@ -3749,3 +3749,181 @@ cargo test --release -p mc-bamboo-game --lib entity_tracking::tests::island_trac
 
 u-iE 的 `send_changes` 里 `pairing_values` 35 个，u-iG 里 `pairing_values` 和就地比较合起来 4 个（掉落物不再重算）。F 版自身样本按行号
 （`atos -i`）分：`seen_by` 查找约 29、找消失实体的并排走约 32、边界带判断约 15、其余零散，没有单独的大块。
+
+## 待编号. 读方块少查一次区块表的测量（2026-12-04，分支 `perf-block-read-cache`）
+
+改动和一致性的证据见 [performance-optimizations.md 待编号节](performance-optimizations.md)。这一节只记
+命令和原始数字。机器同前，同机另有 5 个左右的代理在编译和测试；所有对照都是同一时间段里交替跑的，
+跨小节不要相减。版本：`base` = `6c625f7e4`，`v1` = `af59cfe35`（内联），`v3` = `35b9e8cb0`（借用视图），
+`v4` = `e80273b22`（调色板空表），`v5` = `v4` 加每字个数表（没提交），`v6` = `4fdd03feb`（光照视图，最终版）。
+
+### 待编号.1 命令
+
+```bash
+# 逐刻固定工作量（第 27 节的工具），每个版本拷一份 release 二进制后交替跑
+RUST_LOG=warn bamboo-loadtest tick-bench --scenario spread-16 --warm 400 --ticks 6000 [--redstone-cache]
+# 读一次方块的拆分微基准
+cargo test --release -p mc-bamboo-world --lib block_read_split -- --ignored --nocapture
+# pasture-500 实体阶段（精确驱动）；套 /usr/bin/time -l 记整个测试进程的指令数
+BENCH_WARMUP=200 BENCH_TICKS=2000 /usr/bin/time -l <mc_bamboo_game 测试二进制> \
+  pasture_500_alloc_count --ignored --nocapture --test-threads 1
+```
+
+同柱比例是临时插桩量的（不提交）：在 `ChunkStore::block`、`ChunkStoreMut::block`、`light::Chunks::chunk`
+入口记「这次的区块 / 段和上一次是否相同」和调色板位宽，跑完打印合计。
+
+整服同第 27 节：`bamboo-loadtest serve --addr 127.0.0.1:<端口> --scenario spread-16 --max-players 500
+--view-distance 8`（`BAMBOO_PROFILE=5`，套 `/usr/bin/time -l`），打出 `bench scenario ready` 后连 1 名站立
+假玩家（`--bots 1 --pattern stand --layout cluster --duration 45 --ramp 1`），结束后给服务端发 SIGINT，
+取 `instructions retired` / `cycles elapsed`。
+
+### 待编号.2 拆分和比例
+
+```text
+# 改前（af59cfe35 之前）
+BLOCK-READ-SPLIT hash 0.63 + probe 1.58 + palette 2.97 ≈ whole 6.98; cached 3.85 ns/次
+# 最终版，另一个时间段
+BLOCK-READ-SPLIT hash 0.62 + probe 1.46 + palette 2.30 ≈ whole 5.03; cached 3.40 ns/次
+
+# spread-16 插桩，2000 刻
+store.block       每刻 41854 次  同柱 94.80%  同段 50.86%
+light Chunks      每刻  3620 次  同柱 74.64%
+调色板位宽（方块）0 位 3.08M  4 位 44.1M  5 位 2.93M  6 位 2.24M  7 位 39.1M
+# 借用视图上线后
+ChunkStoreMut     每刻 41516 次  写后清掉造成的未命中 0.22%  换区块 5.23%  可变借用每刻 88 次
+# pasture-500（精确驱动），300 刻
+borrowed.block    每刻 72108 次  同柱 91.72%  同段 75.96%
+```
+
+采样（`sample <pid> 12`，`tick_unpaced` 下的自身样本）：
+
+| 函数 | 改前（9515） | 改后（8315） |
+|---|---|---|
+| `PalettedContainer::get` | 1743 | 内联进下一行 |
+| `RegionLevel::block_state` | 1246 | 1685 |
+| 两项合计占比 | 31.4% | 20.3% |
+| `LightEngine::run_light_updates` | 971 | 1050 |
+| `light::Chunks::chunk` / `Chunks::state` | 183 | 148（`chunk` 内联进 `state`） |
+| `LightStorage::set_stored_level` | 369 | 433 |
+
+### 待编号.3 各步交替对照（spread-16，6000 刻）
+
+列同第 27.2 节：`insn` / `cyc` 是每刻的进程指令数 / 周期数，`cpu` 是世界线程 CPU ms / 刻，
+`sched` / `light` / `random` 是阶段 ms / 刻，`alloc` 是分配次数 / 刻，`load` 是开跑时的 1 分钟负载。
+
+```text
+# 内联（v1）
+base round=1 load=161.76 insn=14776940 cyc=3100979 cpu=0.9008 alloc=468.1
+v1   round=1 load=150.13 insn=14590377 cyc=2993580 cpu=0.8661 alloc=469.9
+base round=2 load=142.71 insn=14773382 cyc=3035330 cpu=0.8697 alloc=468.8
+v1   round=2 load=139.13 insn=14589254 cyc=3080838 cpu=0.8795 alloc=468.9
+base round=3 load=128.38 insn=14768697 cyc=2989561 cpu=0.8605 alloc=467.1
+v1   round=3 load=118.35 insn=14589048 cyc=3117011 cpu=0.8997 alloc=465.9
+
+# 借用视图（v3）
+v1 round=1 load=71.87 insn=14585288 cyc=2787234 cpu=0.7940 alloc=470.8
+v3 round=1 load=71.40 insn=12948870 cyc=2504723 cpu=0.7135 alloc=471.0
+v1 round=2 load=69.50 insn=14592464 cyc=2937219 cpu=0.8292 alloc=472.1
+v3 round=2 load=72.65 insn=12948922 cyc=2462721 cpu=0.6807 alloc=472.9
+v1 round=3 load=68.11 insn=14573098 cyc=2831881 cpu=0.7925 alloc=468.3
+v3 round=3 load=65.78 insn=12951815 cyc=2490180 cpu=0.6935 alloc=472.1
+
+# 调色板空表（v4）和每字个数表（v5，否决）
+v3 round=1 load=47.56 insn=12942991 cyc=2644824 cpu=0.7310 alloc=470.3
+v4 round=1 load=47.34 insn=12723702 cyc=2605088 cpu=0.7320 alloc=470.1
+v5 round=1 load=50.28 insn=12725874 cyc=2452771 cpu=0.6553 alloc=472.1
+v3 round=2 load=48.41 insn=12941132 cyc=2419404 cpu=0.6253 alloc=471.1
+v4 round=2 load=45.42 insn=12723930 cyc=2552478 cpu=0.6888 alloc=471.3
+v5 round=2 load=47.38 insn=12732167 cyc=2542381 cpu=0.6823 alloc=468.5
+v3 round=3 load=47.11 insn=12943788 cyc=2524314 cpu=0.6631 alloc=472.4
+v4 round=3 load=44.86 insn=12718548 cyc=2469710 cpu=0.6669 alloc=469.2
+v5 round=3 load=43.51 insn=12737823 cyc=2591989 cpu=0.7409 alloc=469.3
+
+# 光照视图（v6）
+v4 round=1 load=72.25 insn=12718068 cyc=2676050 cpu=0.7415 alloc=465.8
+v6 round=1 load=73.43 insn=12480897 cyc=2630794 cpu=0.7381 alloc=466.6
+v4 round=2 load=72.40 insn=12725313 cyc=2628762 cpu=0.7115 alloc=471.7
+v6 round=2 load=69.48 insn=12492900 cyc=2769094 cpu=0.7842 alloc=471.4
+v4 round=3 load=81.06 insn=12729308 cyc=2742031 cpu=0.7725 alloc=472.4
+v6 round=3 load=87.22 insn=12480266 cyc=2668173 cpu=0.7408 alloc=470.1
+
+# 改前对最终版
+base round=1 load=29.09 insn=14776757 cyc=2790584 cpu=0.7361 alloc=471.6 sched=0.4577 light=0.1999 random=0.0726
+v6   round=1 load=29.57 insn=12474950 cyc=2334168 cpu=0.6302 alloc=467.5 sched=0.4844 light=0.2624 random=0.0877
+base round=2 load=37.37 insn=14771365 cyc=2900668 cpu=0.7805 alloc=468.9 sched=0.4747 light=0.1996 random=0.0746
+v6   round=2 load=36.70 insn=12472275 cyc=2363210 cpu=0.6301 alloc=467.0 sched=0.3554 light=0.1826 random=0.0619
+base round=3 load=35.20 insn=14770800 cyc=3081037 cpu=0.8406 alloc=465.9 sched=0.5859 light=0.2394 random=0.1027
+v6   round=3 load=33.82 insn=12481499 cyc=2400319 cpu=0.6494 alloc=470.2 sched=0.5365 light=0.2684 random=0.0802
+# 同上，--redstone-cache
+v6   round=1 load=43.22 insn=13353786 cyc=2556321 cpu=0.6823 alloc=489.3
+base round=1 load=45.76 insn=15653468 cyc=3107216 cpu=0.8227 alloc=487.2
+v6   round=2 load=46.42 insn=13363532 cyc=2552350 cpu=0.6914 alloc=482.6
+base round=2 load=50.39 insn=15619535 cyc=3089537 cpu=0.8223 alloc=482.5
+```
+
+阶段毫秒数在 0.1 ms 量级、跟着负载漂，指令数几轮之间差 0.1% 以内。
+
+`pasture-500`（精确驱动），`base` / `v6` 是两份 `mc_bamboo_game` release 测试二进制；第一组只搭场景
+（预热 0、计时 1 刻），量搭场景本身的指令；`insn` / `cyc` 是整个测试进程的合计：
+
+```text
+gbase warm=0   ticks=1    load=84.36 insn=1388263738  cyc=354899561
+gv6   warm=0   ticks=1    load=84.36 insn=1354266162  cyc=348234487
+gbase warm=200 ticks=2000 load=80.01 insn=74387980093 cyc=17589524170 allocs/tick mean=10428.8 time p50=1.957ms
+gv6   warm=200 ticks=2000 load=75.68 insn=66328782842 cyc=16764050828 allocs/tick mean=10428.8 time p50=1.864ms
+gbase warm=200 ticks=2000 load=70.66 insn=74322519314 cyc=17426108094 allocs/tick mean=10428.8 time p50=1.989ms
+gv6   warm=200 ticks=2000 load=68.45 insn=66468587494 cyc=16145423198 allocs/tick mean=10428.8 time p50=1.830ms
+gv6   warm=200 ticks=2000 load=63.38 insn=66390792307 cyc=15999256231 allocs/tick mean=10428.8 time p50=1.810ms
+gbase warm=200 ticks=2000 load=63.27 insn=74505806821 cyc=17416815922 allocs/tick mean=10428.8 time p50=1.961ms
+```
+
+### 待编号.4 整服 spread-16
+
+每行一次运行，按运行先后排；`insn` / `cyc` 是整个服务端进程（含搭场景）的合计，阶段是场景搭好以后、
+去掉第一份 5 秒报告、按刻数加权的 ms / 刻。
+
+| 运行 | 负载（前→后） | 指令 | 周期 | 随机刻 | 计划刻 | 光照 | 实体 | 整刻 |
+|---|---|---|---|---|---|---|---|---|
+| base | 46.0→39.9 | 70.22G | 25.67G | 1.199 | 0.851 | 0.445 | 0.876 | 4.080 |
+| v6 | 39.9→41.0 | 67.01G | 24.27G | 1.031 | 0.591 | 0.355 | 0.740 | 3.675 |
+| v6 | 41.0→29.6 | 66.58G | 23.01G | 1.104 | 0.569 | 0.426 | 0.757 | 3.876 |
+| base | 29.6→52.0 | 69.69G | 24.41G | 1.413 | 1.042 | 0.550 | 1.104 | 5.275 |
+| v6 | 49.1→56.4 | 67.00G | 24.63G | 1.536 | 0.856 | 0.553 | 1.023 | 5.632 |
+| base | 60.1→41.0 | 70.04G | 24.32G | 1.341 | 0.903 | 0.549 | 0.976 | 5.138 |
+| base | 44.1→38.8 | 69.61G | 23.43G | 1.102 | 0.697 | 0.477 | 0.785 | 4.148 |
+| v6 | 36.4→27.4 | 67.54G | 22.04G | 0.801 | 0.454 | 0.253 | 0.566 | 2.665 |
+
+指令均值 69.89G → 67.03G（−4.1%）。阶段毫秒数同一版本两次能差一倍，只作旁证。
+
+### 待编号.5 实体并行驱动的线程本地缓存（否决）
+
+`ReadOnlyWorld` 换成「线程本地记上一个区块 + 每次借用独有的编号」的版本，同一个微基准里加一项：
+
+```text
+BLOCK-READ-SPLIT hash 0.62 + probe 1.46 + palette 2.30 ≈ whole 5.03; cached 3.40, shared 11.50 ns/次
+```
+
+`pasture-500` 4 条实体线程（`run_entity_ticks(4, …)`，200 + 2000 刻）整个测试进程的指令数，A = 不缓存、
+B = 线程本地缓存：A 64.02G / 64.07G / 64.08G，B 65.11G / 65.28G / 65.22G（+1.8%）。
+
+### 待编号.6 验收
+
+最终提交 `419fdb8a6`，对拍汇总（`mc-bamboo-vanilla` 和 `cache_diff` 都是这一提交的 release 二进制）：
+
+```text
+[oracle java --weather clear]                  total: 10436 cases, 10264 pass, 0 fail, 0 blocked, 172 excluded
+[oracle java --weather clear --redstone-cache] total: 10436 cases, 10264 pass, 0 fail, 0 blocked, 172 excluded
+[machine java]                     MACHINE RESULT: 0 mismatches
+[light java]                       LIGHT RESULT: 0 mismatches
+[entity-oracle java]               ENTITY ORACLE: 163 cases, 3513 steps, 0 mismatches
+[move-oracle java]                 MOVE ORACLE: 116 cases, 0 mismatches
+[gen-light java]                   gen-light: 0 mismatches
+[light-pipeline java]              light-pipeline: 0 mismatches
+[light-pipeline java --structures] light-pipeline: 0 mismatches
+[mob-oracle java --show 2000]      mob oracle: 237 mismatches（和改前相同）
+cache_diff 4000                    合计：0 刻不一致
+cache_diff 4000 immediate          合计：0 刻不一致
+```
+
+协议探针：`tools/probe.sh . 35600` 和 `PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default tools/probe.sh . 35610`
+都是 `PROBE RESULT 948/948 checks passed`，正常关服，`WORLD-DIR RESULT` 通过。
