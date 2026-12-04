@@ -492,19 +492,23 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 - `minecraft:loot_table` 条目的 `#标签` 在求值时经 `LevelView::loot_table_tag` 查，不在解析期展开。
 - 交易集、`villager_trade` 是世界注册表（第三期），这里只让它们解析时看这一代的标签。
 
-## 10.5 数字标签的读者按世界绑定（方案，没做，等拍板）
+## 10.5 数字标签的读者按世界绑定（已定方案，另开任务做）
+
+**决定（2026-12-04）。** 用线程绑定。不在第二期的分支里做，另开一个任务，和第三期的进程级绑定
+（`mc_bamboo_data::world_registries::Binding`，启动注册表的画和聊天类型两张表）一起收拢成同一套
+「线程入口绑定当前世界」的机制。这一节是给接手的人用的：现状、接口设想、要绑的线程入口清单、要换的接口和
+验收办法。
 
 **现状。** `BlockState::is_tagged`（324 处）、`item_is_tagged`（81 处）、`in_tag`（59 处）、`block_tag` /
 `item_tag` / `entity_type_tag`（约 70 处，返回 `&'static [i32]`）、直接拿 `active_tags()` 的约 30 处和附魔菜单的
 `TagCache` 都读 10.3 的进程级指针。后果有两条：同一个进程里的几个世界共用最后装上的那一份；换下来的不释放
 （现在按内容复用，占的份数是出现过的不同内容数，来回启用停用同一组包不涨；每次重载都换一份新内容才会涨到
 4096 份的上限）。按名字的读者（命令、配方、进度、发包、战利品族）已经读各自那一代的 `TagSnapshot`，不受影响。
+第三期的 `world_registries` 是同一类过渡安装点：进程里一个 `ACTIVE` 指针加持有者计数，第二个内容不同的世界
+直接拒绝打开。
 
-**倾向的做法：线程绑定。** `TagSet` 归 `DataGeneration`（`Arc`），每条干活的线程在入口把当前世界那一代绑到
-一个线程局部指针上，`active_tags()` 读它。调用点（近 600 处）不用改签名。
-
-独立小基准（`rustc -O`，和 `TagSet::contains` 一样的两层下标加位测试，8 个标签 × 1200 个条目，每组取 15 轮
-里最快的一轮，五组结果相差不到 2%）每次查询：
+**为什么是线程绑定。** 调用点近 600 处，不用改签名。独立小基准（`rustc -O`，和 `TagSet::contains` 一样的两层
+下标加位测试，8 个标签 × 1200 个条目，每组取 15 轮里最快的一轮，五组结果相差不到 2%）每次查询：
 
 | 读法 | 每次查询 |
 |---|---:|
@@ -515,24 +519,64 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 
 所以绑定以后无包的热路径不会变慢（内置的那一份也绑上，不走回落）。
 
-要动的地方和风险：
+**接口设想。**
 
-1. **线程入口要全**。漏掉一条线程，它就悄悄读内置的那一份。要绑的有：主控的刻、岛线程（`island_pool`）、岛
-   线程自己的实体并行池（`entity/parallel.rs`、`entity/store.rs`）、Director 线程、`compute_pool`、世界生成和
-   结构的工作线程（`worldgen.rs`、`worldgen_structures.rs`、`worldgen_features.rs`、`structure_template.rs`）、
-   探险家地图的搜索线程、`chunk_tracking`、`outgoing`、进度、数据包加载线程、协议层换栈执行的
-   `stack_hop` / `deep_stack`，以及连接线程（物品组件解码读标签：`components/dialog.rs`、`cursor.rs`、
-   `archive/read.rs`）。调试构建里对「没绑定就读」断言才能把漏的找出来，这又要求所有直接调这些函数的单元
-   测试先绑定。
-2. **`&'static` 的接口要换成借用**：`block_tag` 等三个函数、`TagSet::find` / `group` / `groups`、`TagCache`
-   （附魔菜单的定义表、`lock.rs` 的 `item_tag`）。约 100 个调用点要逐个看有没有把切片留到这次调用之后。
-3. **换代的那一刻**：岛不在主控手里时它自己的线程什么时候换绑定（现在是「那一刻的中途看到新标签」，绑定以后
-   可以改成岛交回时换，反而更干净）。
-4. **世界生成**读的标签另算：`feature/block_predicate`、`simple_block`、`survival`、`tree/*`、`huge_mushroom`
-   直接读内置表或者第一次用到时冻住，`structure/registry` 在启动时烘焙群系集合，`FEATURE_CACHE` 的键里没有世界
-   和标签代。这些牵涉启动注册表（第三期），要和它对齐以后一起改。
+1. 所有权：`TagSet` 归 `DataGeneration`（`Arc<TagSet>`，无包时是共用的内置那一份），随这一代一起释放；
+   `INSTALLED` 泄漏表、`install_tags` 的按内容复用和 4096 份上限都删掉。第三期的 `WorldRegistries` 同样归世界
+   （`PackState` 或 `DataGeneration.world`），`HOLDERS` 计数和「内容不同就拒绝」删掉。
+2. 绑定：`mc_bamboo_data` 里一个线程局部的「当前世界数据」，里面是两个裸指针（标签集、启动表），外加一个
+   守卫类型。入口写 `let _bound = world_data::bind(&generation);`，守卫析构时恢复进来之前的值（允许嵌套：
+   一条线程先后给两个世界干活、或者测试里套着绑）。守卫借着 `Arc`，保证指针在绑定期间有效；守卫不是
+   `Send`。
+3. 读：`active_tags()` 和 `world_registries::active()` 改成读线程局部。**调试构建里没绑定就查询要直接报错**
+   （`debug_assert!` 或者 panic，带上线程名），靠测试把漏绑的线程抓出来；发布构建里没绑定回落到内置表，
+   不崩。客户端发来的数据走到的解码路径也在连接线程上绑定，所以这条断言不会被客户端触发；没有世界的阶段
+   （握手、状态查询、登录）不读这两类表，读到了就是要修的漏绑。
+4. 测试：直接调 `is_tagged` 之类的单元测试很多，给测试用的入口一个「绑内置表」的办法（比如测试线程第一次查询
+   时自动绑内置，只在 `cfg(test)` 下），不要让几百个测试各写一行；但要保留至少一个测试专门验证「没绑定的普通
+   线程在调试构建里会报错」。
+5. `&'static` 的接口换成借用或闭包：`block_tag` / `item_tag` / `entity_type_tag`、`TagSet::find` / `group` /
+   `groups`、`TagCache`（附魔菜单的定义表、`lock.rs` 的 `item_tag`，改成归这一代）。约 100 个调用点要逐个看
+   有没有把切片留到这次调用之后；留着的改成存标签下标，用的时候再查。
 
-**另外两条路。** 显式把标签集传到每个调用点：最干净，没有漏绑线程的问题，但方块行为、生物 AI 的 trait 签名
+**要绑的线程入口清单**（2026-12-04 在合了第三期的树上按 `thread::Builder` / `thread::spawn` / `thread::scope`
+数的：27 个文件里 46 处起线程，另有 `examples/` 下 2 处，外加主控刻）。每一处要么绑定、要么确认这条线程永远
+不读标签和启动表（确认过的在入口写一句注释）。「说明」一栏里的「确认后可不绑」是猜测，以实际读代码为准：
+
+| crate | 文件（起线程的处数） | 说明 |
+|---|---|---|
+| game | 主控的刻（`world` 的 tick 入口） | 每刻开头绑当前这一代；换代就是这里换 |
+| game | `island_pool.rs`（1） | 岛线程；岛交回主控时换绑定，见下面「换代」 |
+| game | `director_thread.rs`（2）、`world/watchdog.rs`（2） | Director 线程；看门狗只读状态，确认后可不绑 |
+| game | `compute_pool.rs`（1）、`chunk_tracking.rs`（1）、`outgoing.rs`（1） | 计算池、区块跟踪、发包编码（物品组件编码读标签） |
+| game | `worldgen.rs`（4）、`worldgen_structures.rs`（3）、`worldgen_features.rs`（1）、`structure_template.rs`（1） | 世界生成和结构的工作线程 |
+| game | `exploration_map/trade.rs`（1）、`exploration_map/chest.rs`（1） | 探险家地图的搜索线程 |
+| game | `datapack.rs`（2） | 数据包加载线程：建新一代期间读哪一份要定下来（现在读进程里装着的那一份） |
+| game | `advancements.rs`（1）、`secure_chat/mod.rs`（1） | 进度树预热、安全聊天；确认后可不绑 |
+| game | `command/parse_fuzz.rs`（1） | 只在模糊测试里 |
+| blocks | `entity/parallel.rs`（2）、`entity/store.rs`（2） | 岛线程自己的实体并行池，从发起的岛线程把绑定带过去 |
+| protocol | `stack_hop.rs`（4）、`deep_stack.rs`（1） | 换栈执行：新栈在另一条线程上，绑定要跟着带过去 |
+| server | `server.rs`（3） | 连接线程；读标签的解码在 protocol 的 `components/dialog.rs`、`cursor.rs`、`archive/read.rs` |
+| server | `logging.rs`（3）、`console.rs`（1） | 日志不读；控制台命令转给主控，确认后可不绑 |
+| world | `light/storage.rs`（2） | 光照；确认读不读方块标签 |
+| storage | `chunk_io.rs`（2）、`world_dir.rs`（1） | 区块读写；解码方块实体和物品时读标签 |
+| worldgen | `climate.rs`（1） | 气候采样；确认后可不绑 |
+
+`examples/` 下的两个基准程序各起一处线程，跟着工作线程一起改。
+
+**换代的那一刻。** 现在换代是主控在刻首改进程级指针，已经派出去的岛线程在那一刻的中途就看到新标签。绑定
+以后改成：主控在刻首换自己的绑定，岛在交回主控、下一次派出时带上新一代；一刻之内每个岛从头到尾读同一代。
+
+**世界生成读的标签另算。** `feature/block_predicate`、`simple_block`、`survival`、`tree/*`、`huge_mushroom`
+直接读内置表或者第一次用到时冻住，`structure/registry` 在启动时烘焙群系集合，`FEATURE_CACHE` 的键里没有世界
+和标签代。这些和启动注册表是一回事（第三期：世界生成用到的定义被包改了就拒绝开世界），绑定机制做好以后把
+它们改成读绑定的那一份，再放开那条拒绝。
+
+**验收。** 调试构建跑全套测试和探针，没绑定的查询会直接报错；发布构建用 `menu/hot_loops.rs` 的三个计时测试
+（方块标签查询、掉落、附魔选择）和基线交替对比；同一个进程开两个标签内容不同的世界，各读各的；
+`repeated_swaps_free_old_generations_and_reuse_tag_sets` 改成断言旧代的 `TagSet` 也释放。
+
+**没选的两条路。** 显式把标签集传到每个调用点：最干净，没有漏绑线程的问题，但方块行为、生物 AI 的 trait 签名
 要改几百处。保持进程级指针、只做回收（按岛借还的边界找静默期释放）：解决不了多世界隔离，`&'static` 的接口
 照样要换。
 
@@ -573,4 +617,11 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 - （2026-12-04）第二期：`/datapack create`（同步写盘，见 10.1「建包命令的可见性与耗时」）；战利品族按代所有
   （10.4），`mc_bamboo_loot::overlay` 和按名字的进程级缓存已删；`execute if|unless predicate`、`item modify`、
   `loot` 的名字参数、内联参数和补全读当前这一代；熔炉 / 酿造台数值按代求值；服务端标签按代保存。数字标签的
-  读者还读进程级指针（10.5 的方案等拍板），只先做了按内容复用。
+  读者还读进程级指针，只先做了按内容复用；按世界读定了用线程绑定，另开任务和第三期的进程级绑定一起做
+  （10.5）。
+- （2026-12-04）合了第三期。顺手对齐两处命令反馈：`scoreboard players set` 只数值不是 0 的持有者
+  （官方 `CommandResponseTracker` 的 `NON_ZERO`），所以置 0 报 multiple、数量 0；`/advancement grant|revoke`
+  的反馈参数照官方填（进度名 `Advancement.name`、恰好一个玩家时的玩家名、否则玩家数；成功只数有改动的玩家，
+  失败数全部目标），找不到判据和找不到进度各有自己的失败，完成公告里的进度名也用同一个组件。
+  `advancement-command-oracle` 改成走真正的命令入口、比较整条反馈；`pack-commands` 加回三条置 0 命令和直接跑的
+  进度命令。两处各做了改坏确认。没有调用方的 `tag_set::with_pending_tags` 已删。
