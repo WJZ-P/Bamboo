@@ -69,6 +69,13 @@ const _: fn() = || {
     assert_send::<DirectorHost>();
 };
 
+/// 一名玩家那两份 JSON 各自「已交给 IO、还没落盘」的文本：`(写的序号, 文本)`，
+/// 下标是 [`PlayerTextFile::slot`]。
+///
+/// One player's in-flight text for each of the two JSON files: `(write seq, text)`,
+/// indexed by [`PlayerTextFile::slot`].
+type PendingPlayerTexts = [Option<(u64, Arc<str>)>; 2];
+
 /// 交付/收回每刻的个数上限。0 表示不限（只给剖析和回归对比用）。
 pub(crate) const DEFAULT_MAIL_BUDGET: usize = 64;
 /// Director 线程外发簿的背压常数（设计稿第 6 节第 3 层）：未收走的完工区块束上限
@@ -415,7 +422,7 @@ pub(crate) struct DirectorHost {
     /// confirmed written: `uuid -> [stats, advancements]`, each `(seq, text)`.
     /// Vanilla writes both synchronously, so it has no stale-on-disk window; here
     /// the write is async and a rejoin prefers this in-memory copy.
-    pending_player_texts: HashMap<String, [Option<(u64, Arc<str>)>; 2]>,
+    pending_player_texts: HashMap<String, PendingPlayerTexts>,
     /// 每个已加载区块上次「写盘成功」后的 `(版本号, 上层内容指纹)`（补 9）。
     /// 只在 `Written` 回执到达时记，失败写不记，下一次正常判脏会重试。
     /// `(revision, upper-content fingerprint)` at each chunk's last *successful*
