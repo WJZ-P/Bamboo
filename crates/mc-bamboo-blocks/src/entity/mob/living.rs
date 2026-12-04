@@ -4406,7 +4406,11 @@ fn play_secondary_hurt_sound(me: &Entity, mob: &mut Mob, source: &DamageSource) 
     mob.events.push(MobEvent::Sound {
         sound: "minecraft:enchant.thorns.hit",
         volume: 1.0,
-        pitch: 1.0,
+        pitch: if crate::entity::post_attack::oracle_break() == 4 {
+            0.5
+        } else {
+            1.0
+        },
         position: me.position,
         hostile: true,
         seed: None,

@@ -44,6 +44,34 @@ use super::{
 };
 use crate::{World, durability};
 
+thread_local! {
+    /// 对拍的改坏确认开关：0 正常，1 几率系数、2 伤害区间、3 耐久点数、4 荆棘音高。正式构建里
+    /// `set_oracle_break` 不会被调用，恒为 0。
+    static ORACLE_BREAK: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// 由 `mob-oracle` 按 `--break-self-test thorns_*` 设置，其他驱动不调用。为真时复刻改坏
+/// 后的行为，确认对拍能抓到。开关只在荆棘真的有效果要跑时读，没有附魔的热路径不碰它。
+///
+/// Set by `mob-oracle` from `--break-self-test thorns_*`; no other driver calls this. When
+/// set, the broken behaviour is reproduced so the comparison catches it. The switch is only
+/// read once an effect actually has to run, so the hot path without enchantments never
+/// touches it.
+pub fn set_oracle_break(name: &str) {
+    let value = match name {
+        "thorns_chance" => 1,
+        "thorns_damage" => 2,
+        "thorns_item_damage" => 3,
+        "thorns_sound" => 4,
+        _ => 0,
+    };
+    ORACLE_BREAK.with(|cell| cell.set(value));
+}
+
+pub(crate) fn oracle_break() -> u8 {
+    ORACLE_BREAK.with(|cell| cell.get())
+}
+
 /// 被打者装备上要跑的一条 `post_attack` 效果：所在的装备槽、附魔等级、效果表项。
 ///
 /// One `post_attack` effect to run from the victim's equipment: its slot, the enchantment
@@ -194,7 +222,10 @@ pub fn run(effects: &[VictimEffect], has_attacker: bool, site: &mut dyn Site) {
         match entry.effect.requirement {
             None => {}
             Some(PostAttackCondition::RandomChance(chance)) => {
-                let chance = durability::level_value(chance, entry.level);
+                let mut chance = durability::level_value(chance, entry.level);
+                if oracle_break() == 1 {
+                    chance *= 0.5;
+                }
                 if site.level_random_float() >= chance {
                     continue;
                 }
@@ -230,18 +261,21 @@ fn apply(effect: &EntityEffect, entry: &VictimEffect, site: &mut dyn Site) {
             ) else {
                 return;
             };
-            site.damage_attacker(
-                kind,
-                durability::level_value(min_damage, entry.level),
-                durability::level_value(max_damage, entry.level),
-            );
+            let mut min = durability::level_value(min_damage, entry.level);
+            let mut max = durability::level_value(max_damage, entry.level);
+            if oracle_break() == 2 {
+                min += 1.0;
+                max += 1.0;
+            }
+            site.damage_attacker(kind, min, max);
         }
         EntityEffect::ChangeItemDamage { amount } => {
             // `(int) amount.calculate(level)`。 / `(int) amount.calculate(level)`.
-            site.damage_victim_item(
-                entry.slot,
-                durability::level_value(amount, entry.level) as i32,
-            );
+            let mut amount = durability::level_value(amount, entry.level) as i32;
+            if oracle_break() == 3 {
+                amount += 1;
+            }
+            site.damage_victim_item(entry.slot, amount);
         }
         EntityEffect::Dedicated(_) => {}
     }

@@ -51,6 +51,21 @@ impl HealthSync {
         food: -99_999_999,
         saturation_zero: true,
     };
+
+    /// 只把食物和饱和那两项重设成现在的值，血量那一项照旧。玩家攻击自己不改血量
+    /// （饥饿走 pending，tick 末尾才 flush），但荆棘这类反伤会在攻击里就改掉血量，
+    /// 那一下必须留给玩家阶段照官方 `doTick` 补 `set_health`。
+    ///
+    /// Rebase only the food and saturation parts, keeping the health one. A player's own
+    /// attack does not change its health (the exhaustion is pending until the end of the
+    /// tick), but Thorns-like retaliation does, and that has to reach the player phase so
+    /// vanilla's `doTick` still sends `set_health`.
+    pub(crate) fn rebase_food(self, player: &Player) -> Self {
+        Self {
+            health: self.health,
+            ..Self::of(player)
+        }
+    }
 }
 
 /// `ServerPlayer.tick` / `doTick`：实体 tick 数递增、和平回血、三个倒计时的推进、
@@ -1041,9 +1056,13 @@ fn knockback(
     let push_x = dx / length * strength;
     let push_z = dz / length * strength;
     let delta = player.motion.delta;
-    // `Math.min(0.4, dy/2 + strength)` 只在着地时用。
+    // `Math.min(0.4, dy/2 + strength)` 只在着地时用，上限是字节码里的 double 0.4（不是
+    // 强度那个 float 0.4f），着地、没有击退抗性时官方的 y 速度正好是 0.4。
+    // The `Math.min(0.4, dy/2 + strength)` cap only applies on the ground, and the bytecode's
+    // constant is the double 0.4 (not the float 0.4f of the strength), so vanilla's y velocity
+    // on the ground without knockback resistance is exactly 0.4.
     let dy = if player.on_ground {
-        f64::from(0.4_f32).min(delta.y / 2.0 + strength)
+        0.4_f64.min(delta.y / 2.0 + strength)
     } else {
         delta.y
     };

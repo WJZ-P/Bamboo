@@ -67,6 +67,13 @@ pub(super) struct ProjectileCase {
     player_packets: Vec<Vec<String>>,
     shots: usize,
     embeds: usize,
+    /// 荆棘场景：玩家身上的盔甲（槽、物品、耐久损耗、耐久 / 保护 / 荆棘附魔），同
+    /// [`super::player_armor`]。
+    ///
+    /// Thorns scene: the player's armour (slot, item, damage, unbreaking / protection /
+    /// thorns), as in [`super::player_armor`].
+    #[serde(default)]
+    player_armor: Vec<[i32; 6]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,6 +125,11 @@ struct ProjectileFrame {
     ///
     /// All sounds this tick: id, source ordinal, raw x/y/z, volume, pitch.
     sounds: Option<Vec<[i64; 7]>>,
+    /// 荆棘场景：玩家四个盔甲槽的 (物品, 耐久损耗, 数量) 和护甲属性值的位。
+    ///
+    /// Thorns scene: the player's four armour slots (item, damage, count) and the armour
+    /// attribute bits.
+    player_armor: Option<[i64; 13]>,
     /// 忠诚返回逐刻状态：dealtDamage / noPhysics / 返回计数 / inGroundTime。
     /// 三叉戟已被丢弃时是 `null`。
     ///
@@ -351,6 +363,13 @@ impl ProjectileCase {
     /// channeling and the drowned ranged attack.
     fn trident(&self) -> bool {
         self.name.starts_with("trident_")
+    }
+
+    /// 骷髅射穿荆棘甲的玩家：荆棘打回骷髅。
+    ///
+    /// A skeleton shooting a player in Thorns armour: Thorns hits the skeleton back.
+    fn thorns(&self) -> bool {
+        self.name == "skeleton_bow_thorns"
     }
 
     /// 忠诚等级（忠诚 / 主人死亡 / 旁观场景）。
@@ -1017,6 +1036,13 @@ impl Report {
             return;
         }
         self.cases += 1;
+        // 改坏确认 `thorns_*`：见 `Report::replay`。报错行由函数末尾冠上改坏名。
+        // Break self-tests `thorns_*`: see `Report::replay`. The mismatch lines get the
+        // break's name at the end of this function.
+        mc_bamboo_blocks::entity::post_attack::set_oracle_break(
+            self.break_test.as_deref().unwrap_or(""),
+        );
+        let before = self.mismatches.len();
         let mut level = case.level();
         // 改坏确认 `trident_sky_sample`：把「头顶被盖住」的坐标挪开一格，
         // `channeling_strike` 取的采样点就会看见天、错误地召出闪电，逐刻的
@@ -1069,6 +1095,15 @@ impl Report {
             game.face(case.player_id, 90.0);
             game.set_off_hand(case.player_id, mc_bamboo_data::items::SHIELD);
             game.raise_off_hand(case.player_id, 5);
+        }
+        // 荆棘场景：玩家穿上荆棘盔甲（同官方 `ArmorScenes.equip`）。
+        // Thorns scene: dress the player in Thorns armour (as the official `ArmorScenes.equip`).
+        for &piece in &case.player_armor {
+            level.game.as_mut().unwrap().equip(
+                case.player_id,
+                super::player_armor::SLOTS[piece[0] as usize],
+                super::player_armor::armor_piece(piece),
+            );
         }
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
@@ -1207,30 +1242,34 @@ impl Report {
                         ]
                     })
                 }));
-                sounds.extend(effects.iter().filter_map(|effect| {
-                    let mc_bamboo_blocks::Effect::Sound {
-                        sound,
-                        source,
-                        x,
-                        y,
-                        z,
-                        volume,
-                        pitch,
-                        ..
-                    } = effect
-                    else {
-                        return None;
-                    };
-                    Some([
-                        i64::from(*sound),
-                        i64::from(source.id()),
-                        x.to_bits() as i64,
-                        y.to_bits() as i64,
-                        z.to_bits() as i64,
-                        i64::from(volume.to_bits()),
-                        i64::from(pitch.to_bits()),
-                    ])
-                }));
+                if case.thorns() {
+                    sounds.extend(super::hurt_sounds(&[], &effects));
+                } else {
+                    sounds.extend(effects.iter().filter_map(|effect| {
+                        let mc_bamboo_blocks::Effect::Sound {
+                            sound,
+                            source,
+                            x,
+                            y,
+                            z,
+                            volume,
+                            pitch,
+                            ..
+                        } = effect
+                        else {
+                            return None;
+                        };
+                        Some([
+                            i64::from(*sound),
+                            i64::from(source.id()),
+                            x.to_bits() as i64,
+                            y.to_bits() as i64,
+                            z.to_bits() as i64,
+                            i64::from(volume.to_bits()),
+                            i64::from(pitch.to_bits()),
+                        ])
+                    }));
+                }
             }
             if let Some(thermal) = expected.player_thermal {
                 let actual = level
@@ -1297,9 +1336,17 @@ impl Report {
             // 箭自己的实体事件（药水褪色）在 tick 里广播，排在移除和配对包前面。
             // An arrow's own entity events (the potion puff) are broadcast during
             // its tick, ahead of removal and pairing packets.
-            let arrow_events: Vec<_> = level
-                .entities
-                .take_mob_events()
+            let mob_events = level.entities.take_mob_events();
+            if case.thorns() {
+                // 荆棘场景：音效只比受伤音、死亡音和荆棘音（同官方 `hurtSoundFilter`），
+                // 骷髅自己的声音是生物事件。按多重集比。
+                // Thorns scene: only hurt, death and thorns sounds (like the official
+                // `hurtSoundFilter`); the skeleton's own sounds are mob events. Compared as
+                // multisets.
+                sounds.extend(super::hurt_sounds(&mob_events, &[]));
+                sounds.sort_unstable();
+            }
+            let arrow_events: Vec<_> = mob_events
                 .into_iter()
                 .filter(|(uid, _)| {
                     level
@@ -1471,12 +1518,27 @@ impl Report {
                 // must report a mismatch.
                 first[0] = -1;
             }
-            if let Some(theirs) = &expected.sounds
+            let theirs_sounds = expected.sounds.as_ref().map(|theirs| {
+                let mut theirs = theirs.clone();
+                if case.thorns() {
+                    theirs.sort_unstable();
+                }
+                theirs
+            });
+            if let Some(theirs) = &theirs_sounds
                 && *theirs != sounds
             {
                 self.mismatch(format!(
                     "{label} sounds: official {theirs:?}, bamboo {sounds:?}"
                 ));
+            }
+            if let Some(theirs) = expected.player_armor {
+                let ours = level.game.as_ref().unwrap().armor_state(case.player_id);
+                if ours != theirs {
+                    self.mismatch(format!(
+                        "{label} player armour: official {theirs:?}, bamboo {ours:?}"
+                    ));
+                }
             }
             if let Some(theirs) = expected.trident {
                 let ours =
@@ -1659,6 +1721,18 @@ impl Report {
                 case.name, case.shots, case.embeds
             ));
         }
+        // 荆棘场景的改坏确认：报错行冠上改坏名，自检按它认。
+        // The thorns scene's break checks: label the mismatch lines for the self-test.
+        self.label_break(
+            before,
+            &[
+                ("thorns_chance", "skeleton_bow_thorns"),
+                ("thorns_damage", "skeleton_bow_thorns"),
+                ("thorns_item_damage", "skeleton_bow_thorns"),
+                ("thorns_sound", "skeleton_bow_thorns"),
+            ],
+            &case.name,
+        );
         let health = f32::from_bits(level.game.as_ref().unwrap().state(case.player_id)[0] as u32);
         println!(
             "{}: {} ticks, {shots} arrows, {embeds} embedded ticks, {packet_count} compared packets, final player health {health}",

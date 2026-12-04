@@ -2224,3 +2224,89 @@ fn guardian_perf_scenes_tick_cleanly_and_structure_index_is_wired() {
     }
     clear_disk_structures();
 }
+
+/// `melee_hit_bench`：一只僵尸反复近战打一头牛的单次开销（精确驱动），用来做命中路径改前
+/// 改后的交替对照。两种负载：光身的牛和空手的僵尸；牛穿四件不带附魔的铁甲、僵尸拿不带
+/// 附魔的铁剑（命中后附魔要把装备看一遍）。每轮打 `MELEE_BENCH_HITS` 下（缺省 200000），
+/// 每下之前把牛的血量、无敌时间、速度和位置复原，丢掉攒下的生物事件和世界效果。
+///
+/// `melee_hit_bench`: the cost of one zombie melee hit on a cow in the precise driver, for
+/// alternating before / after comparisons of the hit path. Two loads: a bare cow and an
+/// empty-handed zombie; a cow in four unenchanted iron pieces and a zombie with an
+/// unenchanted iron sword (the post-attack step has to look at the equipment). Each round
+/// lands `MELEE_BENCH_HITS` hits (200000 by default), restoring the cow's health,
+/// invulnerability, velocity and position before each and dropping queued mob events and
+/// world effects.
+///
+/// ```text
+/// cargo test -p mc-bamboo-blocks --release --lib melee_hit_bench -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "timing run, not a check"]
+fn melee_hit_bench() {
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+    let hits: usize = std::env::var("MELEE_BENCH_HITS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(200_000);
+    for armored in [false, true] {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(1.5, 64.0, 0.5);
+        let zombie = world.spawn_entity(Entity::by_mob_type(
+            MobType::Zombie,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, at));
+        if armored {
+            world.with_entity_mut(cow, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    for (slot, item) in [
+                        (EquipmentSlot::Feet, mc_bamboo_data::items::IRON_BOOTS),
+                        (EquipmentSlot::Legs, mc_bamboo_data::items::IRON_LEGGINGS),
+                        (EquipmentSlot::Chest, mc_bamboo_data::items::IRON_CHESTPLATE),
+                        (EquipmentSlot::Head, mc_bamboo_data::items::IRON_HELMET),
+                    ] {
+                        mob.equipment.set(slot, ItemStack::new(item, 1));
+                    }
+                });
+            });
+            world.with_entity_mut(zombie, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    mob.equipment.set(
+                        EquipmentSlot::MainHand,
+                        ItemStack::new(mc_bamboo_data::items::IRON_SWORD, 1),
+                    );
+                });
+            });
+        }
+        let mut rounds = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            for _ in 0..hits {
+                world.with_entity_mut(cow, &mut |entity| {
+                    entity.position = at;
+                    entity.delta = Vec3::new(0.0, 0.0, 0.0);
+                    entity.with_mob(|_, mob| {
+                        mob.health = 10.0;
+                        mob.invulnerable_time = 0;
+                        mob.hurt_time = 0;
+                        mob.events.clear();
+                    });
+                });
+                world.run_on_mob(zombie, |me, mob, ctx| {
+                    super::super::living::do_hurt_target(me, mob, ctx, cow);
+                    mob.events.clear();
+                });
+                world.drain_effects();
+            }
+            rounds.push(start.elapsed().as_nanos() as f64 / hits as f64);
+        }
+        rounds.sort_by(f64::total_cmp);
+        println!(
+            "melee-hit armored={armored} hits={hits} ns/hit median={:.1} min={:.1} max={:.1}",
+            rounds[2], rounds[0], rounds[4]
+        );
+    }
+}

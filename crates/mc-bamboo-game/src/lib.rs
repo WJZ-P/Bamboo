@@ -1747,16 +1747,21 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
             if chest == 0 {
                 continue;
             }
+            // 荆棘对拍：胸甲带荆棘附魔，相当于用命令给的装备。
+            // Thorns oracle: the chestplate carries Thorns, like equipment given by a command.
+            let thorns = scene.cow_chest_thorns.get(index).copied().unwrap_or(0);
+            let stack = if thorns > 0 {
+                enchanted_weapon(chest, &[("minecraft:thorns".to_owned(), thorns)])
+            } else {
+                mc_bamboo_protocol::item::ItemStack::new(chest, 1)
+            };
             if let Some(&uid) = real.get(index) {
                 region.entities.with_mut(uid, |entity| {
                     let Some(mob) = entity.kind.mob_mut() else {
                         return;
                     };
                     use mc_bamboo_protocol::packet::play::EquipmentSlot;
-                    mob.equipment.set(
-                        EquipmentSlot::Chest,
-                        mc_bamboo_protocol::item::ItemStack::new(chest, 1),
-                    );
+                    mob.equipment.set(EquipmentSlot::Chest, stack.clone());
                     mob.equipment.detect_updates(&mut mob.attributes);
                 });
             }
@@ -1954,6 +1959,13 @@ fn cow_states(region: &region::Region, cows: &[i32]) -> Vec<CowAttackState> {
                 hurt_time: entity.kind.mob().map_or(0, |mob| mob.hurt_time),
                 removed: entity.removed,
                 seed: entity.random.state(),
+                chest_damage: entity.kind.mob().map_or(0, |mob| {
+                    mc_bamboo_blocks::durability::damage_of(
+                        mob.equipment
+                            .get(mc_bamboo_protocol::packet::play::EquipmentSlot::Chest),
+                    )
+                    .unwrap_or(0)
+                }),
             },
             None => CowAttackState {
                 removed: true,
@@ -2484,6 +2496,11 @@ pub struct ReplayPlayerHurt {
     /// The chest armor item id of each scene mob (0 for none), aligned with
     /// [`Self::cow_seeds`].
     pub cow_chests: Vec<i32>,
+    /// 那件胸甲上的荆棘附魔等级（0 是没有），和 [`Self::cow_chests`] 对齐。
+    ///
+    /// The Thorns level on that chestplate (0 for none), aligned with
+    /// [`Self::cow_chests`].
+    pub cow_chest_thorns: Vec<i32>,
     /// 每名玩家的队伍编号（-1 不在队伍里），按下标对齐（0 攻击者 / 1 观察者）。
     ///
     /// Each player's team (-1 for none), indexed like the players (0 attacker / 1 observer).
@@ -2513,6 +2530,10 @@ pub struct CowAttackState {
     /// The victim's own random state: the two hurt-pitch draws and Bane of
     /// Arthropods' Slowness all read it.
     pub seed: i64,
+    /// 胸甲的耐久损耗（没穿是 0），荆棘每打回去一次扣 2。
+    ///
+    /// The chestplate's damage (0 when bare); every Thorns hit back spends 2.
+    pub chest_damage: i32,
 }
 
 #[cfg(feature = "oracle-samples")]

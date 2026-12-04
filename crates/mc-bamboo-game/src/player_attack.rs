@@ -40,7 +40,7 @@ use mc_bamboo_protocol::{
 
 use crate::{
     durability, entity_sync, inbound::PlayerId, interaction, item_use_stats, links::encode_frames,
-    player::Player, player_exhaustion, player_hurt, region::Region,
+    player::Player, player_exhaustion, region::Region,
 };
 
 /// `getAttackStrengthScale(0.5F)` 的容差，官方 `Player.attack` 里恒为 0.5。
@@ -1834,7 +1834,8 @@ fn finish_hit(
         player
             .combat_memory
             .set_last_hurt_mob(target.is_living.then_some(entity_id), now);
-        player.health_sync = player_hurt::HealthSync::of(player);
+        let sync = player.health_sync.rebase_food(player);
+        player.health_sync = sync;
     }
     // `MaceItem.hurtEnemy` 的下砸竖直速度和 `postHurtEnemy` 的摔落清零：
     // 命中之后把攻击者的竖直速度设成下砸冲量、摔落距离归零，并像官方那样给
@@ -2603,7 +2604,8 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
             player.combat_memory.record_attack(target.id, now);
-            player.health_sync = player_hurt::HealthSync::of(player);
+            let sync = player.health_sync.rebase_food(player);
+            player.health_sync = sync;
         }
         player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
     }
@@ -2899,7 +2901,8 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
             player.combat_memory.record_attack(target.id, now);
-            player.health_sync = player_hurt::HealthSync::of(player);
+            let sync = player.health_sync.rebase_food(player);
+            player.health_sync = sync;
         }
         player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
     }
