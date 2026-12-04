@@ -823,6 +823,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::StructureBlockPlaced { .. } => 64,
         Effect::StructureBlockSignal { .. } => 65,
         Effect::HurtPlayer { .. } => 20,
+        Effect::HurtPlayerBetween { .. } => 68,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
         Effect::PlayerEffect { .. } => 22,
@@ -1005,6 +1006,17 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             std::hash::Hash::hash(&source.kind, &mut hasher);
             amount.to_bits().hash(&mut hasher);
+        }
+        Effect::HurtPlayerBetween {
+            target,
+            source,
+            min,
+            max,
+        } => {
+            target.hash(&mut hasher);
+            std::hash::Hash::hash(&source.kind, &mut hasher);
+            min.to_bits().hash(&mut hasher);
+            max.to_bits().hash(&mut hasher);
         }
         Effect::IgnitePlayer { target, ticks } => {
             target.hash(&mut hasher);

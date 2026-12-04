@@ -3335,6 +3335,15 @@ pub struct DamageSource {
     /// command and absent from the entity table, so loot `direct_entity` conditions (the
     /// ghast's disc) and the ghast's reflected-fireball check read this.
     pub direct_type: Option<i32>,
+    /// 这一下是官方会在伤害成立后接着跑 `EnchantmentHelper.doPostAttackEffects` 的攻击
+    /// （近战、投射物命中）。打玩家的伤害延后到效果阶段落地时，落地那一方看它补跑被打者一侧
+    /// 的附魔效果（荆棘）和攻击者武器的效果；当场落地的路径自己跑，不看它。
+    ///
+    /// This is an attack after which vanilla runs `EnchantmentHelper.doPostAttackEffects` on a
+    /// successful hurt (melee, projectile hits). When a hit on a player is deferred to the
+    /// effect phase, whoever lands it reads this to run the victim-side enchantments (Thorns)
+    /// and the attacker's weapon effects; paths that land on the spot run it themselves.
+    pub post_attack: bool,
 }
 
 impl DamageSource {
@@ -3370,6 +3379,7 @@ impl DamageSource {
             remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
+            post_attack: false,
         }
     }
 
@@ -3515,6 +3525,7 @@ impl DamageSource {
             remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
+            post_attack: false,
         }
     }
 

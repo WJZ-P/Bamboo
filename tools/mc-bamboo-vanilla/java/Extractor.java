@@ -127,6 +127,8 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.enchantment.ConditionalEffect;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
+import net.minecraft.world.item.enchantment.TargetedConditionalEffect;
+import net.minecraft.world.item.enchantment.effects.EnchantmentEntityEffect;
 import net.minecraft.world.item.enchantment.effects.EnchantmentValueEffect;
 import net.minecraft.world.item.alchemy.Potion;
 import net.minecraft.world.item.ItemStackTemplate;
@@ -302,6 +304,7 @@ public final class Extractor {
             root.add("blockTransformers", blockTransformers(layers.compositeAccess()));
             root.add("itemDamageEnchantments", itemDamageEnchantments(layers.compositeAccess()));
             root.add("damageEnchantments", damageEnchantments(layers.compositeAccess()));
+            root.add("postAttackEnchantments", postAttackEnchantments(layers.compositeAccess()));
             root.add("recipes", recipes(layers.compositeAccess()));
             root.add("recipeSources", dataFiles(resources, "recipe"));
             root.add("heightmaps", heightmaps());
@@ -2635,6 +2638,40 @@ public final class Extractor {
             entry.add("slots", slots);
             entry.add("protection", protectionCodec.encodeStart(ops, protection).getOrThrow());
             entry.add("immunity", immunityCodec.encodeStart(ops, immunity).getOrThrow());
+            enchantments.add(entry);
+        }
+        return enchantments;
+    }
+
+    /**
+     * 带 {@code minecraft:post_attack} 效果的附魔，连同 {@code slots}。{@code EnchantmentHelper.doPostAttackEffects}
+     * 逐件装备、逐个附魔跑这些 {@code TargetedConditionalEffect}；效果用官方 codec 原样编出来。
+     *
+     * <p>Enchantments with {@code minecraft:post_attack} effects, plus their {@code slots}.
+     * {@code EnchantmentHelper.doPostAttackEffects} runs these {@code TargetedConditionalEffect}s per equipped
+     * item and enchantment; the effects are encoded with the official codec as-is.
+     */
+    private static JsonArray postAttackEnchantments(RegistryAccess registries) {
+        Registry<Enchantment> registry = registries.lookupOrThrow(Registries.ENCHANTMENT);
+        Codec<List<TargetedConditionalEffect<EnchantmentEntityEffect>>> codec =
+                TargetedConditionalEffect.codec(EnchantmentEntityEffect.CODEC).listOf();
+        RegistryOps<JsonElement> ops = registries.createSerializationContext(JsonOps.INSTANCE);
+        JsonArray enchantments = new JsonArray();
+        for (Identifier name : registry.keySet().stream().sorted().toList()) {
+            Enchantment enchantment = registry.getValue(name);
+            List<TargetedConditionalEffect<EnchantmentEntityEffect>> effects =
+                    enchantment.getEffects(EnchantmentEffectComponents.POST_ATTACK);
+            if (effects.isEmpty()) {
+                continue;
+            }
+            JsonObject entry = new JsonObject();
+            entry.addProperty("name", name.toString());
+            JsonArray slots = new JsonArray();
+            for (EquipmentSlotGroup group : enchantment.definition().slots()) {
+                slots.add(group.getSerializedName());
+            }
+            entry.add("slots", slots);
+            entry.add("effects", codec.encodeStart(ops, effects).getOrThrow());
             enchantments.add(entry);
         }
         return enchantments;

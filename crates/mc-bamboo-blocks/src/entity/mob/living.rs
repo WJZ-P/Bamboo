@@ -4335,6 +4335,7 @@ fn hurt_living(
                 let pitch = voice_pitch(me, mob);
                 let sound = voice_of(mob, Voice::Death, me.in_water);
                 play_sound(me, mob, sound, sound_volume(mob), pitch);
+                play_secondary_hurt_sound(me, mob, &source);
             }
             die(me, mob, ctx, source);
         }
@@ -4352,6 +4353,7 @@ fn hurt_living(
             voice_of(mob, Voice::Hurt, me.in_water)
         };
         play_sound(me, mob, sound, sound_volume(mob), pitch);
+        play_secondary_hurt_sound(me, mob, &source);
     }
     mob.last_damage_source = Some(source);
     mob.last_damage_stamp = ctx.blocks().game_time();
@@ -4388,6 +4390,27 @@ fn hurt_living(
         );
     }
     true
+}
+
+/// `LivingEntity.playSecondaryHurtSound`：荆棘伤害在受伤音 / 死亡音之后再放一声
+/// `enchant.thorns.hit`。走 `level.playSound(null, ...)`，不看 `isSilent`，非玩家用 HOSTILE，
+/// 音量音高都是 1。
+///
+/// `LivingEntity.playSecondaryHurtSound`: thorns damage plays `enchant.thorns.hit` after the
+/// hurt / death sound. It goes through `level.playSound(null, ...)`, ignores `isSilent`, uses
+/// HOSTILE for non-players, and has volume and pitch 1.
+fn play_secondary_hurt_sound(me: &Entity, mob: &mut Mob, source: &DamageSource) {
+    if source.kind != DamageKind::Thorns {
+        return;
+    }
+    mob.events.push(MobEvent::Sound {
+        sound: "minecraft:enchant.thorns.hit",
+        volume: 1.0,
+        pitch: 1.0,
+        position: me.position,
+        hostile: true,
+        seed: None,
+    });
 }
 
 /// `LivingEntity.checkTotemDeathProtection`：`#bypasses_invulnerability` 的伤害救不了；
@@ -4644,6 +4667,7 @@ pub(crate) fn do_hurt_target(
     source.direct = Some(me.id);
     source.attacker_uuid = Some(mob.uuid);
     source.remember_melee_victim = true;
+    source.post_attack = true;
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
     if super::tame::is_tamable(mob.mob_type) && mob.tame.is_tame() {
@@ -4708,6 +4732,22 @@ pub(crate) fn do_hurt_target(
             );
             me.delta.x *= 0.6;
             me.delta.z *= 0.6;
+        }
+        // `Mob.doHurtTarget` 在额外击退、`hurtEnemy` 之后跑 `doPostAttackEffects`：被打玩家的
+        // 荆棘、自己武器的火焰附加。子类（洞穴蜘蛛、凋灵骷髅、僵尸、尸壳）在父类返回之后才挂
+        // 效果，蜜蜂在蜇中之后、挂毒之前跑它。
+        // `Mob.doHurtTarget` runs `doPostAttackEffects` after the extra knockback and
+        // `hurtEnemy`: the hit player's Thorns, this mob's weapon Fire Aspect. Subclasses (cave
+        // spider, wither skeleton, zombie, husk) add their effects after the parent returns;
+        // the bee runs it after the sting lands and before the poison.
+        if hurt {
+            crate::entity::post_attack::after_held_hit(
+                me,
+                mob,
+                ctx,
+                crate::entity::post_attack::Victim::Player(target),
+                &source,
+            );
         }
         // `CaveSpider.doHurtTarget`：打中之后按难度给中毒；`WitherSkeleton.doHurtTarget`
         // 打中之后给 200 刻凋零。
@@ -4807,21 +4847,18 @@ pub(crate) fn do_hurt_target(
                 source = source.with_villager_conversion_roll(me.random.next_boolean());
             }
         }
-        ctx.emit(
-            Command::HurtMob {
-                target,
-                source,
-                amount,
-                on_hit: hit_effect(mob, ctx.blocks().difficulty()),
-            },
-            me,
-        );
-        // `Mob.doHurtTarget` 的 `causeExtraKnockback` 不看 `hurtServer` 的返回值：
-        // 只要 ATTACK_KNOCKBACK 为正就给受害者补一次击退，并压平攻击者自己。
-        // `Mob.doHurtTarget`'s `causeExtraKnockback` does not check the hurt result:
-        // a positive ATTACK_KNOCKBACK always pushes the victim and damps the attacker.
+        let on_hit = hit_effect(mob, ctx.blocks().difficulty());
+        // 精确驱动当场知道打没打中；并行驱动缓冲命令，按打中算（落地时补跑命中后效果）。
+        // The precise driver knows at once whether it landed; the parallel driver buffers
+        // the command and counts it as a hit (the commit runs the post-attack effects).
+        let hurt = ctx.hurt_mob_now(target, source, amount, on_hit, me);
+        let landed = hurt != Some(false);
+        // `Mob.doHurtTarget` 的 `causeExtraKnockback` 在 `hurtServer` 返回真的分支里：
+        // ATTACK_KNOCKBACK 为正时给受害者补一次击退，并压平攻击者自己。
+        // `Mob.doHurtTarget`'s `causeExtraKnockback` sits in the branch where `hurtServer`
+        // returned true: a positive ATTACK_KNOCKBACK pushes the victim and damps the attacker.
         let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
-        if knockback > 0.0 {
+        if landed && knockback > 0.0 {
             let angle = f64::from(me.y_rot * 0.017_453_292_f32);
             ctx.emit(
                 Command::ExtraKnockback {
@@ -4835,6 +4872,18 @@ pub(crate) fn do_hurt_target(
             );
             me.delta.x *= 0.6;
             me.delta.z *= 0.6;
+        }
+        if hurt == Some(true) {
+            crate::entity::post_attack::after_held_hit(
+                me,
+                mob,
+                ctx,
+                crate::entity::post_attack::Victim::Mob(target),
+                &source,
+            );
+        }
+        if !landed {
+            return;
         }
         if super::rabbit::is_evil(mob) {
             super::rabbit::play_attack_sound(me, mob);

@@ -244,10 +244,15 @@ pub(crate) fn hurt_player_with_health_sync(
 
 /// 并行驱动在效果落地时结算生物的攻击。
 /// Resolve a mob attack when the parallel driver lands its effects.
-pub(crate) fn land_mob_hit(region: &mut Region, id: PlayerId, source: DamageSource, amount: f32) {
+pub(crate) fn land_mob_hit(
+    region: &mut Region,
+    id: PlayerId,
+    source: DamageSource,
+    amount: f32,
+) -> bool {
     hurt_in_region(region, id, source, amount, |parts, accepted| {
         settle_mob_hit(parts, id, source, amount, accepted)
-    });
+    })
 }
 
 fn hurt_in_region(

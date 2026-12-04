@@ -2067,6 +2067,46 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
+    /// 精确驱动当场读一名玩家装备上被打者一侧的 `post_attack` 附魔效果（荆棘），按官方
+    /// `EquipmentSlot.VALUES` 的顺序。`None` 表示这一层读不到玩家，这时打他的伤害也一定是
+    /// 延后落地的，效果由落地那一方补跑。
+    ///
+    /// Reads the victim-side `post_attack` enchantment effects (Thorns) on a player's equipment
+    /// at once in the precise driver, in vanilla `EquipmentSlot.VALUES` order. `None` means this
+    /// level cannot reach the player; a hit on them is then deferred too, and whoever lands it
+    /// runs the effects.
+    fn player_victim_effects_now(
+        &self,
+        _target: EntityUid,
+    ) -> Option<Vec<crate::entity::post_attack::VictimEffect>> {
+        None
+    }
+
+    /// 精确驱动当场给玩家这个装备槽的物品跑一次 `hurtAndBreak(amount, level, player, onBreak)`
+    /// （`change_item_damage`）。`false` 表示这一层做不到。
+    ///
+    /// Runs `hurtAndBreak(amount, level, player, onBreak)` on the item in this slot of a player
+    /// at once in the precise driver (`change_item_damage`). `false` means this level cannot.
+    fn damage_player_item_now(
+        &mut self,
+        _target: EntityUid,
+        _slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        _amount: i32,
+    ) -> bool {
+        false
+    }
+
+    /// 精确驱动当场从玩家自己的随机源取一次 `nextFloat()`（`DamageEntity` 的
+    /// `Mth.randomBetween`）。`None` 表示这一层做不到，调用方改成延后的
+    /// [`Effect::HurtPlayerBetween`]。
+    ///
+    /// Draws one `nextFloat()` from the player's own random at once in the precise driver
+    /// (`DamageEntity`'s `Mth.randomBetween`). `None` means this level cannot, and the caller
+    /// defers an [`Effect::HurtPlayerBetween`].
+    fn player_random_float_now(&mut self, _target: EntityUid) -> Option<f32> {
+        None
+    }
+
     /// 精确驱动当场把玩家放到 `position`（末影珍珠的 `ServerPlayer.teleport` 落点）。
     /// `false` 表示这一层做不到，调用方改成延后的 [`Effect::EnderPearlTeleport`]。
     ///
@@ -3675,6 +3715,18 @@ pub enum Effect {
         target: EntityUid,
         source: DamageSource,
         amount: f32,
+    },
+    /// 荆棘一类 `DamageEntity` 落到玩家攻击者身上，这一层又取不到玩家：游戏层先从玩家自己的
+    /// 随机源取 `Mth.randomBetween(min, max)`，再按生物打人落地。
+    ///
+    /// A Thorns-like `DamageEntity` lands on a player attacker this level cannot reach: the
+    /// game layer draws `Mth.randomBetween(min, max)` from the player's own random, then lands
+    /// it like a mob hit.
+    HurtPlayerBetween {
+        target: EntityUid,
+        source: DamageSource,
+        min: f32,
+        max: f32,
     },
     /// `ServerLevel.destroyBlockProgress(breaker, pos, progress)`：32 格内、不是 `breaker`
     /// 自己的玩家收到裂纹包。生物破门用它；`progress` 为 -1 时清掉。

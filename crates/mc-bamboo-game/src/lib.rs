@@ -170,6 +170,7 @@ pub mod player_wind_charge;
 pub mod poi_query;
 mod portal_index;
 mod pos_map;
+mod post_attack;
 mod profiler;
 #[cfg(feature = "oracle-samples")]
 pub mod raid;

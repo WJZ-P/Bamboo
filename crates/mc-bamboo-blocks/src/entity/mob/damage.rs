@@ -208,7 +208,7 @@ pub fn magic_absorb(
 /// Whether slot group `group` covers equipment slot `slot` (both `EquipmentSlotGroup` ids).
 /// `any` covers everything; `armor` only the four armour slots and the body
 /// (`EquipmentSlot.isArmor`).
-fn group_applies(group: i32, slot: i32) -> bool {
+pub(crate) fn group_applies(group: i32, slot: i32) -> bool {
     match group {
         0 => true,                      // any
         3 => slot <= 2,                 // hand
@@ -220,7 +220,7 @@ fn group_applies(group: i32, slot: i32) -> bool {
 /// 装备槽对应的单槽 `EquipmentSlotGroup` ID（`mainhand` 1 …… `saddle` 10）。
 ///
 /// The single-slot `EquipmentSlotGroup` id of an equipment slot.
-const fn slot_group_id(slot: EquipmentSlot) -> i32 {
+pub(crate) const fn slot_group_id(slot: EquipmentSlot) -> i32 {
     match slot {
         EquipmentSlot::MainHand => 1,
         EquipmentSlot::OffHand => 2,
@@ -295,7 +295,7 @@ pub fn armor_values(equipment: &[&ItemStack; 6], kind: DamageKind) -> ArmorValue
 /// (official `ItemEnchantments.entrySet`). Without the component in the patch only the
 /// defaults are read, so the whole patch is not decoded; an undecodable component counts
 /// as no enchantments.
-fn for_each_enchantment(stack: &ItemStack, mut visit: impl FnMut(i32, i32)) {
+pub(crate) fn for_each_enchantment(stack: &ItemStack, mut visit: impl FnMut(i32, i32)) {
     if stack.is_empty() {
         return;
     }

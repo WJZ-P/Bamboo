@@ -1523,6 +1523,40 @@ impl Level for RegionLevel<'_> {
         true
     }
 
+    fn player_victim_effects_now(
+        &self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<Vec<mc_bamboo_blocks::entity::post_attack::VictimEffect>> {
+        self.player_side.as_ref()?;
+        let player = self.players.get(&PlayerId(target))?;
+        Some(mc_bamboo_blocks::entity::post_attack::victim_effects(
+            mc_bamboo_blocks::entity::mob::equipment::SLOTS
+                .into_iter()
+                .filter_map(|slot| Some((slot, player.inventory.equipment(slot)?))),
+        ))
+    }
+
+    fn damage_player_item_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        amount: i32,
+    ) -> bool {
+        self.with_hurt_parts(None, true, |parts| {
+            crate::player_armor::hurt_slot_by_effect(parts, PlayerId(target), slot, amount);
+        })
+        .is_some()
+    }
+
+    fn player_random_float_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<f32> {
+        self.player_side.as_ref()?;
+        let player = self.players.players_mut().get_mut(&PlayerId(target))?;
+        Some(player.random.next_float())
+    }
+
     fn ignite_player_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
