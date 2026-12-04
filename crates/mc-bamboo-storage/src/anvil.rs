@@ -61,7 +61,9 @@ impl RegionCompression {
         }
     }
 
-    fn decompress(self, input: &[u8], limit: usize) -> Result<Vec<u8>, AnvilError> {
+    /// 按这种方式解压一段字节，解出来超过 `limit` 字节就报错（`RegionFile.read` 的那一步）。
+    /// Decompress bytes this way, failing past `limit` bytes (the step inside `RegionFile.read`).
+    pub fn decompress(self, input: &[u8], limit: usize) -> Result<Vec<u8>, AnvilError> {
         let bounded = input.take((limit as u64).saturating_add(1));
         let decoder: Box<dyn Read> = match self {
             Self::Gzip => Box::new(GzDecoder::new(bounded)),
