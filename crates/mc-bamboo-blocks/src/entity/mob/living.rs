@@ -3687,11 +3687,15 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.mob_type == super::MobType::ArmorStand {
         if !mob.no_physics {
             let mut carts = Vec::new();
-            ctx.for_each_other_of_types_in(me.bounding_box(), &[mc_bamboo_data::registries::entity_type::MINECART], &mut |other| {
-                if !other.removed && me.position.distance_to_sqr(other.position) <= 0.2 {
-                    carts.push(other.uid);
-                }
-            });
+            ctx.for_each_other_of_types_in(
+                me.bounding_box(),
+                &[mc_bamboo_data::registries::entity_type::MINECART],
+                &mut |other| {
+                    if !other.removed && me.position.distance_to_sqr(other.position) <= 0.2 {
+                        carts.push(other.uid);
+                    }
+                },
+            );
             for other in carts {
                 ctx.emit(Command::PushMinecart { other }, me);
             }
