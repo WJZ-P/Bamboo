@@ -2963,3 +2963,33 @@ light.run,1.00,4.5303,5.93,97.9,0.08,238.8
 加作用域：`let _scope = mc_bamboo_core::scope_profile::scope("名字");`，名字带变量时用
 `scope_with_prefix`。没开 `scope-profile` 特性（只有 `pipeline-bench` 会开）时守卫是零大小、调用点
 编译后什么都不剩，不影响正式构建。最多 512 个不同的名字、嵌套 64 层。
+
+### 待编号.1 生成吞吐的端到端对照（fly-20 / genload-heavy）
+
+基准只量流水线本身；整服要看假玩家真的收到多少区块。改前、改后各编一个 `bamboo-loadtest`
+（改前的源码用 `git archive <提交>` 导到工作树的 `target/agent-tmp/` 下面单独编，编完删掉），同一个
+端口交替跑，先停上一个再起下一个：
+
+```bash
+cargo build --release -p mc-bamboo-loadtest      # 两个版本各拷一份
+# fly-20：缺省世界是超平坦，量的是流水线的固定开销和主线程
+BAMBOO_PROFILE=5 BAMBOO_PROFILE_ISLANDS=1 bamboo-loadtest-<A|B> serve --addr 127.0.0.1:35070 \
+    --view-distance 8 --max-players 500 --server-defaults --director-mode thread --chunk-worker-threads 8
+bamboo-loadtest-<A|B> --addr 127.0.0.1:35070 --bots 20 --pattern fly --layout spread --ramp 3 \
+    --duration 42 --json client.json
+# genload-heavy：真实地形（种子 20261116）+ 700 生物和机器 + 20 名飞行玩家，两端都带 --scenario
+... serve ... --scenario genload-heavy
+bamboo-loadtest-<A|B> --addr 127.0.0.1:35070 --scenario genload-heavy --bots 20 --pattern fly \
+    --layout spread --ramp 3 --duration 60 --json client.json
+```
+
+读数（都只取客户端第 10 秒到结束前 1 秒）：
+
+- **客户端收区块包/s**：`client.json` 里 `seconds[].chunks_in` 在窗口内的均值（20 人合计）。
+- **待发至写缓冲**：服务端 5 秒报告里的 `chunk_latency_us`（区块进待发集合到写进连接出站缓冲），
+  均值按样本数加权，p95 取各份报告 p95 的中位数。直方图按对数分桶，5 秒附近一档约 0.26 s；积压
+  严重时发得出去的区块大多等了 5 秒上下，p95 就停在 4.7–5.2 s 这几档上，这时看均值和区块包数更准。
+- **交付 / 加载**：`chunks_delivered`（每刻交付的柱）、`loaded_chunks`。
+- **峰值 RSS**：服务端跑的时候每 2 秒 `ps -o rss=` 一次取最大。吞吐上去以后同一时间加载着的区块
+  也多（飞行时收回跟不上交付），峰值 RSS 要和 `loaded_chunks` 一起看。
+
