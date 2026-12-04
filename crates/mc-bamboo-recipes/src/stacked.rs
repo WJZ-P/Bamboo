@@ -125,7 +125,7 @@ impl StackedContents {
 /// Official `StackedContents.RecipePicker`, its bit set split into plain boolean tables.
 struct Picker<'a> {
     contents: &'a mut StackedContents,
-    ingredients: &'a [Ingredient],
+    ingredients: &'a [Ingredient<'a>],
     /// 至少有一个、并且有原料要的物品，按记账先后。
     ///
     /// Items with a positive amount that some ingredient wants, in accounting order.
@@ -140,7 +140,7 @@ struct Picker<'a> {
 }
 
 impl<'a> Picker<'a> {
-    fn new(contents: &'a mut StackedContents, ingredients: &'a [Ingredient]) -> Self {
+    fn new(contents: &'a mut StackedContents, ingredients: &'a [Ingredient<'a>]) -> Self {
         let items: Vec<i32> = contents
             .amounts
             .iter()

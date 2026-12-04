@@ -548,16 +548,16 @@ fn riders_are_saved_inside_their_vehicle() {
 
 #[test]
 fn unknown_entity_ids_are_left_to_the_caller() {
-    // 官方注册表里存在但 Bamboo 没有建模的类型。
-    // A real registry id for an entity Bamboo does not model.
+    // 玩家由单独的玩家存档载入。
+    // Players load from their own save files.
     let tag = Tag::Compound(vec![(
         "id".to_owned(),
-        Tag::String("minecraft:giant".to_owned()),
+        Tag::String("minecraft:player".to_owned()),
     )]);
     assert!(read_entity(&tag, 1).unwrap().is_none());
     assert_eq!(
         field(&tag, "id"),
-        Some(&Tag::String("minecraft:giant".to_owned()))
+        Some(&Tag::String("minecraft:player".to_owned()))
     );
 }
 

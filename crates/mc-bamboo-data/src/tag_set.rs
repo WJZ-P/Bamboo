@@ -416,7 +416,7 @@ pub fn reset_tags() {
     ACTIVE.store(0, Ordering::Release);
 }
 
-pub use crate::generated::tag_sources::TAG_SOURCES;
+pub use crate::generated::tag_sources::{BOOTSTRAP_TAGS, TAG_SOURCES};
 
 /// 一个注册表的条目名（带命名空间）到注册表 ID。只认有内置标签的那些注册表
 /// （[`TAG_SOURCES`] 里的），别的返回 `None`。数据包的标签文件按它把条目名解析成 ID。

@@ -10,12 +10,12 @@ use mc_bamboo_data::{Ingredient, Recipe, RecipeKind};
 /// Official `PlacementInfo`: the ingredients to place and, per grid cell, which ingredient
 /// goes there (-1 is an empty cell).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Placement {
-    pub ingredients: Vec<Ingredient>,
+pub struct Placement<'a> {
+    pub ingredients: Vec<Ingredient<'a>>,
     pub slots: Vec<i32>,
 }
 
-impl Placement {
+impl<'a> Placement<'a> {
     /// 官方 `PlacementInfo.NOT_PLACEABLE`。
     const NOT_PLACEABLE: Self = Self {
         ingredients: Vec::new(),
@@ -26,7 +26,7 @@ impl Placement {
     ///
     /// Official `PlacementInfo.create(List<Ingredient>)`: one empty ingredient makes it
     /// impossible to place.
-    fn create(ingredients: Vec<Ingredient>) -> Self {
+    fn create(ingredients: Vec<Ingredient<'a>>) -> Self {
         if ingredients.iter().any(Ingredient::is_empty) {
             return Self::NOT_PLACEABLE;
         }
@@ -38,7 +38,7 @@ impl Placement {
     ///
     /// Official `PlacementInfo.createFromOptionals`: empty cells are -1 and take no
     /// ingredient index.
-    fn from_optionals(cells: &[Option<Ingredient>]) -> Self {
+    fn from_optionals(cells: &[Option<Ingredient<'a>>]) -> Self {
         let mut ingredients = Vec::with_capacity(cells.len());
         let mut slots = Vec::with_capacity(cells.len());
         for cell in cells {
@@ -64,7 +64,7 @@ impl Placement {
 ///
 /// Each recipe's official `placementInfo()`. Special recipes and brewing are
 /// `NOT_PLACEABLE`.
-pub fn placement(recipe: &Recipe) -> Placement {
+pub fn placement<'a>(recipe: &Recipe<'a>) -> Placement<'a> {
     match recipe.kind {
         RecipeKind::Shaped { pattern, .. } => Placement::from_optionals(pattern),
         RecipeKind::Shapeless { ingredients, .. } => Placement::create(ingredients.to_vec()),
@@ -176,7 +176,7 @@ mod tests {
     use super::*;
     use crate::RecipeManager;
 
-    fn recipe(id: &str) -> &'static Recipe {
+    fn recipe(id: &str) -> &'static Recipe<'static> {
         RecipeManager::global().recipe(id).expect(id)
     }
 

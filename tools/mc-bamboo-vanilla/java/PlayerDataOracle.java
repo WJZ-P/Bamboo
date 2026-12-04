@@ -533,6 +533,10 @@ public final class PlayerDataOracle {
             fields.add("attributes", canonical(tagList(input.listOrEmpty("attributes",
                     AttributeInstance.Packed.CODEC).stream()
                     .map(one -> AttributeInstance.Packed.CODEC.encodeStart(ops(), one).getOrThrow()))));
+            JsonArray postEffects = new JsonArray();
+            input.read("post_effects", net.minecraft.resources.Identifier.CODEC.listOf()).orElse(List.of())
+                    .forEach(effect -> postEffects.add(effect.toString()));
+            fields.add("post_effects", postEffects);
             fields.add("active_effects", canonical(tagList(input.listOrEmpty("active_effects",
                     MobEffectInstance.CODEC).stream()
                     .map(one -> MobEffectInstance.CODEC.encodeStart(ops(), one).getOrThrow()))));
@@ -658,6 +662,8 @@ public final class PlayerDataOracle {
             input.read("attributes", AttributeInstance.Packed.LIST_CODEC)
                     .ifPresent(attrs -> putCodec(tag, "attributes", AttributeInstance.Packed.LIST_CODEC, attrs));
             // `LivingEntity.addAdditionalSaveData`：空表不写键。
+            var postEffects = net.minecraft.resources.Identifier.CODEC.listOf();
+            putCodec(tag, "post_effects", postEffects, input.read("post_effects", postEffects).orElse(List.of()));
             var effects = input.listOrEmpty("active_effects", MobEffectInstance.CODEC)
                     .stream().toList();
             if (!effects.isEmpty()) {
@@ -824,6 +830,11 @@ public final class PlayerDataOracle {
                 }
                 putCodec(tag, "attributes", AttributeInstance.Packed.LIST_CODEC, attrs);
             }
+            var postEffects = new ArrayList<net.minecraft.resources.Identifier>();
+            for (var effect : spec.getAsJsonArray("post_effects")) {
+                postEffects.add(net.minecraft.resources.Identifier.parse(effect.getAsString()));
+            }
+            putCodec(tag, "post_effects", net.minecraft.resources.Identifier.CODEC.listOf(), postEffects);
             if (spec.has("active_effects")) {
                 ListTag effects = new ListTag();
                 for (var element : spec.getAsJsonArray("active_effects")) {

@@ -396,6 +396,12 @@ impl TrackedEntity {
         // 总带着它，哪怕它是缺省值。
         // Every display load writes the interpolation start (index 8) with
         // `set(…, true)`, so the first `packDirty` always carries it, default or not.
+        if let KindData::Mob(mob) = &snapshot.data
+            && mob.mannequin.as_ref().is_some_and(|m| m.layers == 0)
+        {
+            pending_dirty.push(EntityData::ModelCustomisation(0));
+            pending_dirty.sort_by_key(EntityData::index);
+        }
         let last_decor = match snapshot.data {
             KindData::Decor(data) => {
                 if let Some(forced) = decor::forced_interpolation_start(data)
@@ -1802,6 +1808,26 @@ fn minecart_default_data(
 /// default. Only these cow indices can become non-default.
 fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType) -> EntityData {
     use mc_bamboo_data::entity_types as facts;
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Mannequin {
+        match index {
+            15 => {
+                return EntityData::MainHand(mc_bamboo_protocol::packet::play::HumanoidArm::Right);
+            }
+            16 => return EntityData::ModelCustomisation(0),
+            17 => {
+                return EntityData::MannequinProfile(Box::new(
+                    mc_bamboo_protocol::components::value::ResolvableProfile::empty(),
+                ));
+            }
+            18 => return EntityData::MannequinImmovable(false),
+            19 => {
+                return EntityData::MannequinDescription(Some(
+                    mc_bamboo_blocks::entity::mob::mannequin::Mannequin::label().clone(),
+                ));
+            }
+            _ => {}
+        }
+    }
     if kind == mc_bamboo_blocks::entity::mob::MobType::ArmorStand {
         use mc_bamboo_blocks::entity::mob::armor_stand as stand;
         let rot = |r: stand::Rotations| [r.x, r.y, r.z];
@@ -2568,6 +2594,10 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         out.push(EntityData::Pose(
             mc_bamboo_protocol::packet::play::Pose::Dying,
         ));
+    } else if let Some(mannequin) = &mob.mannequin {
+        if mannequin.pose != mc_bamboo_protocol::packet::play::Pose::Standing {
+            out.push(EntityData::Pose(mannequin.pose));
+        }
     } else if mob.sleeping_pos.is_some() {
         out.push(EntityData::Pose(
             mc_bamboo_protocol::packet::play::Pose::Sleeping,
@@ -2630,7 +2660,31 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
     }
     // 盔甲架不是 `Mob`：索引 15 起是客户端标志和姿势，没有 Mob 层的三个标志。
     // An armour stand is not a `Mob`: index 15 onward holds its flags and poses.
-    if mob.mob_type != mc_bamboo_blocks::entity::mob::MobType::ArmorStand {
+    if let Some(mannequin) = &mob.mannequin {
+        if mannequin.left_hand {
+            out.push(EntityData::MainHand(
+                mc_bamboo_protocol::packet::play::HumanoidArm::Left,
+            ));
+        }
+        if mannequin.layers != 0 {
+            out.push(EntityData::ModelCustomisation(mannequin.layers));
+        }
+        if mannequin.profile != mc_bamboo_protocol::components::value::ResolvableProfile::empty() {
+            out.push(EntityData::MannequinProfile(Box::new(
+                mannequin.profile.clone(),
+            )));
+        }
+        if mannequin.immovable {
+            out.push(EntityData::MannequinImmovable(true));
+        }
+        if mannequin.description.as_ref()
+            != Some(mc_bamboo_blocks::entity::mob::mannequin::Mannequin::label())
+        {
+            out.push(EntityData::MannequinDescription(
+                mannequin.description.clone(),
+            ));
+        }
+    } else if mob.mob_type != mc_bamboo_blocks::entity::mob::MobType::ArmorStand {
         let mut mob_flags = 0u8;
         if mob.no_ai {
             mob_flags |= 1;
@@ -3426,7 +3480,8 @@ fn event_packet(
             event: 18,
         })),
         // 驯服事件不是网络包；在 `send_mob_events` 里按 UUID 触发进度。
-        MobEvent::Tamed { .. }
+        MobEvent::OwnerDeathMessage(_)
+        | MobEvent::Tamed { .. }
         | MobEvent::CuredZombieVillager { .. }
         | MobEvent::MerchantOffersChanged { .. } => EventPacket::Nothing,
         MobEvent::EntityEvent { event } => EventPacket::Tracking(packet_body(&EntityEvent {
@@ -3554,12 +3609,38 @@ fn event_packet(
 /// (`interaction::send_sound`, the block-sound path). Events keep their order.
 /// They used to reach every player on the island, so distant players got them
 /// and, with several islands, the recipients depended on the partition.
-fn send_mob_events(
+pub(crate) fn send_mob_events(
+    port: &mut crate::global_port::GlobalPort<'_>,
     region: &mut Region,
     events: &[(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>)],
 ) {
     for (id, mob_events) in events {
         for event in mob_events {
+            if let mc_bamboo_blocks::entity::mob::MobEvent::OwnerDeathMessage(death) = event {
+                if region
+                    .global
+                    .rules
+                    .bool(mc_bamboo_data::gamerules::SHOW_DEATH_MESSAGES)
+                {
+                    let content = crate::player_death::owned_death_message(region, death);
+                    if let Some((&owner, _)) = region
+                        .players
+                        .iter()
+                        .find(|(_, player)| player.uuid.as_bytes() == &death.owner)
+                    {
+                        crate::chat::send_system_message(region, owner, &content, false);
+                    } else {
+                        port.submit(
+                            region,
+                            crate::global_port::GlobalEffect::OwnerDeathMessage {
+                                owner: uuid::Uuid::from_bytes(death.owner),
+                                content,
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
             if let mc_bamboo_blocks::entity::mob::MobEvent::CuredZombieVillager { player } = event {
                 let players: Vec<crate::inbound::PlayerId> = region
                     .players
@@ -3691,17 +3772,24 @@ fn send_particles(region: &mut Region, body: &[u8], position: mc_bamboo_core::Ve
     }
 }
 
+fn flush_mob_events(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
+    for effect in std::mem::take(&mut region.riding_global_effects) {
+        port.submit(region, effect);
+    }
+    let events = region.entities.take_mob_events();
+    send_mob_events(port, region, &events);
+}
+
 /// 每刻同步前的准备：生物事件、消失的实体、新实体的跟踪状态。做完以后每个在表里的实体
 /// 都有跟踪状态，主循环顺着实体表和跟踪表一起往下走，不再逐个查表。
 ///
 /// Pre-sync work: mob events, departed entities and spawn-time tracking state.
 /// Afterwards every entity in the table has tracking state, so the main loop
 /// walks the entity table and the tracking table side by side.
-fn prepare_sync(region: &mut Region) {
+fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     // 生物事件（受伤、死亡、音效）先发，再发这一刻的配对和同步包。
     // Mob events go out before this tick's pairing and sync packets.
-    let events = region.entities.take_mob_events();
-    send_mob_events(region, &events);
+    flush_mob_events(port, region);
     remove_missing(region);
     // 新实体的 `TrackedEntity` 用生成那一刻的样子建，配对包的速度才和官方一致。
     // New entities get their `TrackedEntity` from the spawn-time snapshot, so
@@ -3749,7 +3837,7 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
     // The outer loop still walks the whole table in uid order: every entity
     // advances its sync baseline and departed ones send removals. Snapshots
     // borrow the table's public data; pairing looks up `chunk_observers`.
-    prepare_sync(region);
+    prepare_sync(port, region);
     let changed = changed_viewers(region);
     let mut after = None;
     // 展示框地图的广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。
@@ -4111,7 +4199,6 @@ fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) 
 ///
 /// Port-free entry point for unit tests and oracle replays, running against a
 /// temporary `Global` backed by `region.global.maps`.
-#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn sync(region: &mut Region) {
     let mut global = crate::global::Global::default();
     global.set_maps((*region.global.maps).clone());

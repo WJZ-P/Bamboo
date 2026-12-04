@@ -18,7 +18,7 @@ const MAX_STRING_CHARS: usize = 32767;
 /// 客户端在 Configuration 状态发送的数据包。
 ///
 /// 这里只解码服务端关心的包。其他合法的包归入 `Other`，由调用方忽略。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ConfigurationRequest<'a> {
     /// 客户端确认了哪些内容包，内容是 (命名空间, ID, 版本)。
     SelectKnownPacks(Vec<(&'a str, &'a str, &'a str)>),
@@ -38,6 +38,8 @@ pub enum ConfigurationRequest<'a> {
     /// `ServerboundKeepAlivePacket` (configuration): a keep-alive answer.
     KeepAlive(i64),
     Other(i32),
+    /// 对话框发来的自定义点击动作。 Custom dialog click action.
+    CustomClickAction(crate::packet::dialog::CustomClickAction),
 }
 
 /// `ServerboundResourcePackPacket.Action`，按枚举序号编码。
@@ -123,6 +125,11 @@ impl<'a> ConfigurationRequest<'a> {
                 let id = reader.i64()?;
                 reader.finish()?;
                 Ok(Self::KeepAlive(id))
+            }
+            serverbound::CUSTOM_CLICK_ACTION => {
+                let action = super::dialog::CustomClickAction::read(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::CustomClickAction(action))
             }
             other => Ok(Self::Other(other)),
         }

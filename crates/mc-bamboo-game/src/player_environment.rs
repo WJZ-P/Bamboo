@@ -331,7 +331,7 @@ pub(crate) fn on_land(region: &mut Region, id: PlayerId, impact: Landing) {
     }
 }
 
-fn cause_fall_damage(
+pub(crate) fn cause_fall_damage(
     region: &mut Region,
     id: PlayerId,
     distance: f64,
@@ -354,11 +354,22 @@ fn cause_fall_damage(
     if amount == 0 {
         return false;
     }
-    let pos = landing::on_pos_legacy(player.position(), None, |_| BlockState(blocks::AIR));
+    let pos = landing::fall_sound_pos(player.position());
     let state = BlockState(region.chunks.block(pos).unwrap_or(blocks::VOID_AIR));
     play_player_fall_sound(region, id, amount > 4);
     play_block_fall_sound(region, id, state);
-    hurt(region, id, kind, amount as f32);
+    let defer_health = region
+        .players
+        .get(&id)
+        .is_some_and(|player| player.riding.is_passenger());
+    crate::player_hurt::hurt_player_with_health_sync(
+        region,
+        id,
+        DamageSource::environment(kind),
+        amount as f32,
+        &mut None,
+        defer_health,
+    );
     true
 }
 
@@ -499,6 +510,7 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     let bubble = eye_state.is(blocks::BUBBLE_COLUMN);
     let in_cactus = body.iter().any(|(state, _)| state.is(blocks::CACTUS));
     let in_powder = body.iter().any(|(state, _)| state.is(blocks::POWDER_SNOW));
+    let victim_died = player.combat_memory.victim_died(region);
     let on_magma = player.on_ground && below_state.is(blocks::MAGMA_BLOCK);
     // `LivingEntity.baseTick`：`isInWall()` 时扣 `inWall`，否则只有玩家才看世界边界。
     // `LivingEntity.baseTick`: `isInWall()` takes `inWall`; otherwise only players check
@@ -521,6 +533,9 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     // 的火焰 / 岩浆可能重新点燃，`gained` 由那时比较得出）。
     let fire_before_blocks = fire.saturating_sub(1).max(0);
     if let Some(player) = region.players.get_mut(&id) {
+        if victim_died {
+            player.combat_memory.forget_victim();
+        }
         player.environment.remaining_fire_ticks = fire_before_blocks;
     }
     // 虚空：`minY - 64`，Bamboo 的超平坦下界是 -64。

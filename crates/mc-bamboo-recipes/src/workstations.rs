@@ -362,7 +362,7 @@ pub fn accepts_stonecutter_input(item: i32) -> bool {
 }
 
 /// 一个输入物品在切石机里的全部配方，按注册表顺序。
-pub fn stonecutter_recipes(item: i32) -> impl Iterator<Item = &'static Recipe> {
+pub fn stonecutter_recipes(item: i32) -> impl Iterator<Item = &'static Recipe<'static>> {
     crate::RecipeManager::global()
         .recipes_of(RecipeType::Stonecutting)
         .filter(move |recipe| match &recipe.kind {

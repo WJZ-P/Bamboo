@@ -20,7 +20,7 @@ import net.minecraft.server.permissions.LevelBasedPermissionSet;
 
 /** 同一主控上连续执行，保留每次返回值与反馈。 / Consecutive commands on one server clock. */
 final class TickCommandCases {
-    private record Feedback(List<com.google.gson.JsonElement> messages) implements net.minecraft.commands.CommandSource {
+    record Feedback(List<com.google.gson.JsonElement> messages) implements net.minecraft.commands.CommandSource {
         public void sendSystemMessage(net.minecraft.network.chat.Component message) {
             var tag = net.minecraft.network.chat.ComponentSerialization.CODEC
                     .encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, message).getOrThrow();

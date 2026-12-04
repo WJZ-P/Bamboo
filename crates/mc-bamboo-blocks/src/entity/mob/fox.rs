@@ -266,7 +266,7 @@ pub(super) fn goals(navigation: &mut Navigation, sleep_countdown: i32) -> GoalSe
                 time_to_recalc_path: 0,
             },
         ),
-        wrap(9, Goal::Fox(FoxGoal::StrollThroughVillage)),
+        wrap(9, Goal::Fox(FoxGoal::StrollThroughVillage { wanted: None })),
         wrap(10, Goal::Fox(FoxGoal::eat_berries())),
         wrap(10, Goal::LeapAtTarget { yd: 0.4 }),
         wrap(
@@ -301,7 +301,13 @@ fn avoid(class: AvoidClass, max_dist: f32, filter: AvoidFilter) -> Goal {
 /// `Fox.registerGoals` 的 targetSelector：只有保护信任对象的那一个。
 pub(super) fn target_goals() -> GoalSelector {
     let mut selector = GoalSelector::default();
-    selector.goals = vec![wrap(3, Goal::Fox(FoxGoal::DefendTrusted { timestamp: 0 }))];
+    selector.goals = vec![wrap(
+        3,
+        Goal::Fox(FoxGoal::DefendTrusted {
+            timestamp: 0,
+            found: None,
+        }),
+    )];
     selector
 }
 
@@ -587,12 +593,12 @@ pub(super) fn can_hold(mob: &Mob, stack: &ItemStack) -> bool {
 /// `ItemStack.finishUsingItem` 在狐狸身上（`Consumable.onConsume`）：
 /// `emitParticlesAndSounds` 和 `FoodProperties.onConsume` 的随机数和声音，按组件顺序跑
 /// `on_consume_effects`（紫颂果的随机传送也在这里），发 `EAT` / `DRINK` 游戏事件，然后减一个。
-/// `use_remainder` 这一期不建模。
+/// 吃掉最后一个时把组件指定的剩余物留在嘴里。
 ///
 /// `ItemStack.finishUsingItem` on a fox (`Consumable.onConsume`): the draws and sounds of
 /// `emitParticlesAndSounds` and `FoodProperties.onConsume`, the `on_consume_effects` in
 /// component order (including the chorus fruit's random teleport), the `EAT` / `DRINK` game
-/// event, then one item is consumed. `use_remainder` is not modelled.
+/// event, then one item is consumed. The last serving leaves its use remainder.
 fn eat(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mouth: ItemStack) {
     use mc_bamboo_data::registries::data_component_type as kinds;
     use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, defaults};
@@ -660,7 +666,17 @@ fn eat(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mouth: ItemStack
     let mut rest = mouth;
     rest.count -= 1;
     if rest.count <= 0 {
-        rest = ItemStack::empty();
+        rest = match defaults::resolve(rest.item, &patch, kinds::USE_REMAINDER) {
+            Some(ComponentValue::UseRemainder(template)) => {
+                let (added, removed) = template.components.to_opaque();
+                ItemStack {
+                    added,
+                    removed,
+                    ..ItemStack::new(template.item, template.count)
+                }
+            }
+            _ => ItemStack::empty(),
+        };
     }
     mob.equipment.set(EquipmentSlot::MainHand, rest);
 }
@@ -943,6 +959,49 @@ pub(crate) fn offspring(
         fox.add_trusted(cause);
     }
     fox
+}
+
+/// 刷怪蛋生下的幼狐只信任使用者。
+/// An egg-born cub trusts the player who used the egg.
+pub(crate) fn spawn_from_egg(
+    world: &mut crate::world::World,
+    me: &mut Entity,
+    parent: &Mob,
+    request: &super::interact::MobInteractRequest,
+) -> Option<super::interact::MobInteraction> {
+    use mc_bamboo_data::registries::{data_component_type as kinds, entity_type};
+    use mc_bamboo_protocol::components::{ComponentValue, defaults};
+
+    let held = &request.held;
+    let patch = held.patch();
+    let resolve = |kind| defaults::resolve(held.item, &patch, kind);
+    if !matches!(resolve(kinds::ENTITY_DATA), Some(ComponentValue::EntityData(data)) if data.kind == entity_type::FOX)
+    {
+        return None;
+    }
+    let mut child = world.prepare_entity(Entity::by_mob_type(MobType::Fox, me.position));
+    child.with_mob(|baby, mob| {
+        mob.fox = offspring(me, parent.fox.variant, parent.fox.variant, [None, None]);
+        living::set_age(baby, mob, super::spawn::BABY_START_AGE);
+        if let Some(ComponentValue::FoxVariant(id)) = resolve(kinds::FOX_VARIANT) {
+            mob.fox.variant = Variant::from_id(*id);
+        }
+        if let Some(ComponentValue::CustomName(name)) = resolve(kinds::CUSTOM_NAME) {
+            mob.custom_name = Some(name.tag().clone());
+        }
+        if let Some(ComponentValue::CustomData(data)) = resolve(kinds::CUSTOM_DATA) {
+            mob.passthrough
+                .push(("data".into(), mc_bamboo_nbt::Tag::Compound(data.clone())));
+        }
+        mob.fox.add_trusted(request.player_uuid);
+    });
+    super::spawn::snap_to(&mut child, me.position, 0.0, 0.0);
+    world.add_prepared_entity(child);
+    Some(super::interact::MobInteraction {
+        result: crate::InteractionResult::SuccessServer,
+        shrink_held: !request.creative,
+        ..super::interact::MobInteraction::pass()
+    })
 }
 
 /// `SleepGoal` 字段初始化：`random.nextInt(WAIT_TIME_BEFORE_SLEEP)`，构造时取。

@@ -3,7 +3,7 @@
 //! 一刻的顺序照 `ShulkerBullet.tick`：先 `Projectile.tick`（`hasBeenShot`、
 //! `checkLeftOwner`、`Entity.baseTick`），再按 UUID 找目标：目标活着时目标速度乘 1.025
 //! 夹到 [-1, 1]，实际速度往它靠 20%；没目标时吃 0.04 重力。然后沿这一刻的速度找命中、
-//! 直接挪位置（`noPhysics`，不做方块碰撞），命中就落地并消失；最后朝速度方向转一半，
+//! 直接挪位置（`noPhysics`，不做方块碰撞），若未被弹开则命中后消失；最后朝速度方向转一半，
 //! 每隔 10–50 刻或者前面挡住时沿三条轴重选一次前进方向（`selectNextMoveDirection`）。
 //! 命中实体打 4 点 `mob_projectile` 并挂 200 刻漂浮；和平难度在 `checkDespawn` 里丢弃。
 //!
@@ -13,7 +13,7 @@
 //! target velocity grows by 1.025 clamped to [-1, 1] and the real velocity moves 20%
 //! towards it; without one, 0.04 gravity applies. Then a hit search along this tick's
 //! velocity, a raw position update (`noPhysics`, no block collision), landing and
-//! discarding on a hit; finally the rotation turns halfway towards the velocity and
+//! discarding on an undeflected hit; finally the rotation turns halfway towards the velocity and
 //! every 10-50 ticks, or when blocked ahead, a new axis-aligned heading is chosen
 //! (`selectNextMoveDirection`). An entity hit deals 4 `mob_projectile` damage plus 200
 //! ticks of levitation; peaceful discards it in `checkDespawn`.
@@ -77,6 +77,15 @@ pub struct ShulkerBullet {
     pub target_delta: Vec3,
     /// `xRot`。
     pub pitch: f32,
+    /// 上一次弹开本弹的实体。
+    /// The last entity to deflect this bullet.
+    pub last_deflected_by: Option<EntityUid>,
+    /// computeSpeed 在重力和转向前记录的位置、位移。
+    /// Position and displacement sampled before gravity and steering.
+    pub last_known_position: Option<Vec3>,
+    /// `Entity.getKnownSpeed` 返回的上一刻实际位移。
+    /// The previous tick’s measured displacement from `Entity.getKnownSpeed`.
+    pub known_speed: Vec3,
     pub left_owner: bool,
     pub has_been_shot: bool,
     /// `Entity.needsSync`：选了新方向就置真，到下一刻开头清掉。
@@ -129,7 +138,7 @@ pub struct BulletShot {
 pub struct BulletHit {
     pub location: Vec3,
     pub target: Option<(EntityUid, bool)>,
-    pub block: Option<(BlockPos, Direction)>,
+    pub block: Option<crate::BlockHit>,
 }
 
 /// `AABB.getCenter()`：`Mth.lerp(0.5, min, max)`。
@@ -344,6 +353,12 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let Some(mut bullet) = take(me) else {
         return;
     };
+    bullet.known_speed = me.position.subtract(
+        bullet
+            .last_known_position
+            .replace(me.position)
+            .unwrap_or(me.position),
+    );
     bullet.needs_sync = false;
     projectile_tick(me, &mut bullet, ctx);
     base_tick(me, ctx);
@@ -370,14 +385,17 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         _ => me.delta = me.delta.add(Vec3::new(0.0, -GRAVITY, 0.0)),
     }
     let movement = me.delta;
-    let hit = find_hit(me, &bullet, ctx, movement);
+    me.kind = EntityKind::ShulkerBullet(bullet);
+    let EntityKind::ShulkerBullet(bullet) = &me.kind else {
+        return;
+    };
+    let hit = find_hit(me, bullet, ctx, movement);
     me.position = me.position.add(movement);
     // `ShulkerBullet.tick`：`setPos` 之后 `applyEffectsFromBlocks()`，若本刻碰到传送门
     // 立刻 `handlePortal()`；先放回 `kind` 才能用潜影弹自己的碰撞箱和传送门冷却。
     // `ShulkerBullet.tick`: `applyEffectsFromBlocks()` after `setPos`, then `handlePortal()`
     // immediately if inside a portal this tick; restore `kind` first for the bullet's own box
     // and portal delay.
-    me.kind = EntityKind::ShulkerBullet(bullet);
     let triggers = me.apply_effects_along(ctx.blocks(), me.old_position);
     triggers.emit(me, ctx);
     let transiting = me
@@ -390,8 +408,24 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if let Some(hit) = hit
         && !me.removed
     {
-        ctx.emit(Command::ShulkerBulletHit(hit), me);
-        me.removed = true;
+        let deflector = hit.target.and_then(|(uid, player)| {
+            if player { return None; }
+            ctx.other(uid).filter(|other| matches!(&other.kind, KindPublic::Mob(mob) if mob.mob_type.deflects_projectiles()))
+        });
+        if let Some(other) = deflector {
+            if let EntityKind::ShulkerBullet(bullet) = &mut me.kind
+                && bullet.last_deflected_by != Some(other.uid)
+            {
+                bullet.last_deflected_by = Some(other.uid);
+                bullet.needs_sync = true;
+                me.delta = me.delta.scale(-0.5);
+                me.y_rot += 170.0 + me.random.next_float() * 20.0;
+                ctx.emit(Command::BreezeDeflectSound(other.position), me);
+            }
+        } else {
+            ctx.emit(Command::ShulkerBulletHit(hit), me);
+            me.removed = true;
+        }
     }
     let Some(mut bullet) = take(me) else {
         return;
@@ -574,7 +608,10 @@ fn find_hit(
         }
     };
     ctx.for_each_other_in(area, &mut |other| {
-        if !other.removed && matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive()) {
+        if other.is_pickable()
+            && !matches!(&other.kind, KindPublic::Mob(mob) if !mob.is_alive() || mob.no_physics)
+            && !matches!(other.kind, KindPublic::ShulkerBullet(_))
+        {
             consider(other.uid, other.bounding_box(), false);
         }
     });
@@ -593,7 +630,7 @@ fn find_hit(
         (None, Some(hit)) => Some(BulletHit {
             location: hit.location,
             target: None,
-            block: Some((hit.pos, hit.face)),
+            block: Some(hit),
         }),
         (None, None) => None,
     }
@@ -642,6 +679,7 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
         return;
     };
     if let Some((target, player)) = hit.target {
+        super::throwable_hit::redirect(me, world, target);
         let owner = bullet
             .owner
             .and_then(|uid| world.level().entity_public(uid))
@@ -660,10 +698,32 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             source.attacker_uuid = Some(owner_mob.uuid);
             source.attacker_type = Some(owner_mob.mob_type.entity_type());
         }
+        if let Some(shooter) = bullet.owner.and_then(|uid| world.level().player_view(uid)) {
+            source.attacker = Some(shooter.uid);
+            source.attacker_is_player = true;
+            source.creative_player = shooter.creative;
+            source.attacker_uuid = shooter.uuid;
+            source.attacker_type = Some(mc_bamboo_data::registries::entity_type::PLAYER);
+        }
         let hurt = if player {
             world.hurt_player_from_mob(target, source, DAMAGE, owner.as_ref())
         } else {
-            world.hurt_mob(target, source, DAMAGE)
+            match world.level().entity_public(target).map(|p| p.kind) {
+                Some(KindPublic::Boat(_) | KindPublic::Minecart(_)) => {
+                    hurt_vehicle(world, target, &source)
+                }
+                Some(
+                    KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::Cushion(_),
+                ) => world.hurt_hanging(
+                    target,
+                    super::hanging::HangingHurt::from_damage_kind(
+                        source.kind,
+                        source.creative_player,
+                        source.scale_when_non_player,
+                    ),
+                ),
+                _ => world.hurt_mob(target, source, DAMAGE),
+            }
         };
         if hurt {
             // `EnchantmentHelper.doPostAttackEffects` 只看目标身上的 `POST_ATTACK` 附魔，
@@ -690,16 +750,9 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
                 });
             }
         }
-        world.game_event(
-            GameEvent::ProjectileLand,
-            hit.location,
-            EventContext {
-                source_entity: Some(me.id),
-                ..Default::default()
-            },
-        );
-    } else if let Some((pos, face)) = hit.block {
-        let _ = face;
+        super::throwable_hit::land_on_entity(me, world, hit.location, bullet.owner);
+    } else if let Some(block) = hit.block {
+        super::throwable_hit::hit_block(me, world, block, bullet.owner);
         // `ShulkerBullet.onHitBlock`：`sendParticles(EXPLOSION, x, y, z, 2, 0.2, 0.2, 0.2, 0)`
         // 和 `SHULKER_BULLET_HIT`。
         // `ShulkerBullet.onHitBlock`: `sendParticles(EXPLOSION, x, y, z, 2, 0.2, 0.2, 0.2, 0)`
@@ -712,22 +765,93 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             count: 2,
         });
         play_sound(world, me.position, "minecraft:entity.shulker_bullet.hit");
-        let state = world.block_state(pos);
-        world.game_event(
-            GameEvent::ProjectileLand,
-            Vec3::new(
-                f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + 0.5,
-                f64::from(pos.z) + 0.5,
-            ),
-            EventContext {
-                source_entity: Some(me.id),
-                affected_state: Some(state),
-                ..Default::default()
-            },
-        );
+        super::throwable_hit::land_on_block(me, world, block, bullet.owner);
     }
     destroy_event(world, me.id, me.position);
+}
+
+/// 载具在累计伤害超过 40 时解体，正好 40 时只晃动。
+/// Vehicles shake at forty accumulated damage and break above it.
+fn hurt_vehicle(world: &mut World<'_>, uid: EntityUid, source: &DamageSource) -> bool {
+    let mut destroy = false;
+    let mut position = None;
+    world.with_entity_mut(uid, &mut |entity| {
+        let (dir, time, damage) = match &mut entity.kind {
+            EntityKind::Boat(boat) if !boat.invulnerable || source.creative_player => {
+                (&mut boat.hurt_dir, &mut boat.hurt_time, &mut boat.damage)
+            }
+            EntityKind::Minecart(cart) if !cart.invulnerable || source.creative_player => {
+                (&mut cart.hurt_dir, &mut cart.hurt_time, &mut cart.damage)
+            }
+            _ => return,
+        };
+        position = Some(entity.position);
+        *dir = -*dir;
+        *time = 10;
+        *damage += DAMAGE * 10.0;
+        destroy = source.creative_player || *damage > 40.0;
+    });
+    let Some(position) = position else {
+        return false;
+    };
+    world.game_event(
+        GameEvent::EntityDamage,
+        position,
+        EventContext {
+            source_entity: source.attacker,
+            ..Default::default()
+        },
+    );
+    if !destroy {
+        return true;
+    }
+    world.unpack_entity_container_loot_table(uid);
+    let mut drops = Vec::new();
+    let mut leash = None;
+    let drop_item = world.block_game_rules().entity_drops && !source.creative_player;
+    world.with_entity_mut(uid, &mut |entity| {
+        match &entity.kind {
+            EntityKind::Boat(boat) => {
+                if drop_item {
+                    drops.push(boat.drop_stack());
+                }
+                if let Some(chest) = &boat.chest {
+                    drops.extend(chest.items.iter().filter(|s| !s.is_empty()).cloned());
+                }
+            }
+            EntityKind::Minecart(cart) => {
+                if !source.creative_player
+                    && cart.kind() == super::minecart::MinecartKind::Tnt
+                    && (entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z)
+                        >= f64::from(0.01_f32)
+                {
+                    if let EntityKind::Minecart(cart) = &mut entity.kind
+                        && cart.fuse < 0
+                    {
+                        cart.fuse =
+                            entity.random.next_int_bounded(20) + entity.random.next_int_bounded(20);
+                    }
+                    return;
+                }
+                if drop_item {
+                    drops.push(cart.drop_stack());
+                }
+                drops.extend(cart.items.iter().filter(|s| !s.is_empty()).cloned());
+            }
+            _ => return,
+        }
+        leash = entity
+            .with_leashable(|me, data| super::mob::leash::begin_drop_leash(me, data))
+            .flatten();
+        entity.discard();
+    });
+    for stack in drops {
+        world.spawn_at_location(position, stack);
+    }
+    if let Some(leash) = leash {
+        super::mob::leash::finish_drop_leash(world, leash);
+    }
+    true
 }
 
 /// `destroy()` 的游戏事件：`ENTITY_DAMAGE` 发在当前位置。

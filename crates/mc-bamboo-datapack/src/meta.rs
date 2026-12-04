@@ -2,11 +2,10 @@
 //!
 //! `pack.mcmeta`: the `pack`, `features`, `overlays` and `filter` sections.
 
-use std::path::Path;
-
-use regex::Regex;
+use regex::bytes::{Regex, RegexBuilder};
+use regex_syntax::ast::{self, Ast, Visitor};
 use serde_json::{Map, Value};
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::format::{Compatibility, DATA_PACK_FORMAT, Intermediary, LAST_PRE_MINOR, PackFormat};
 
@@ -30,6 +29,77 @@ pub struct Filter {
     blocks: Vec<(Option<Regex>, Option<Regex>)>,
 }
 
+/// 拒绝两种方言都能编译、含义却不同的写法。
+/// Reject constructs that compile with different meanings in the two dialects.
+#[derive(Default)]
+struct FilterDialect {
+    ascii_case: bool,
+}
+
+impl Visitor for FilterDialect {
+    type Output = bool;
+    type Err = &'static str;
+
+    fn finish(self) -> Result<bool, Self::Err> {
+        Ok(self.ascii_case)
+    }
+
+    fn visit_pre(&mut self, node: &Ast) -> Result<(), Self::Err> {
+        if let Ast::Repetition(rep) = node
+            && matches!(*rep.ast, Ast::Repetition(_))
+        {
+            return Err("possessive quantifiers are unsupported");
+        }
+        let flags = match node {
+            Ast::Group(group) => group.flags(),
+            Ast::Flags(set) => Some(&set.flags),
+            _ => None,
+        };
+        self.ascii_case |=
+            flags.is_some_and(|flags| flags.flag_state(ast::Flag::CaseInsensitive) == Some(true));
+        if flags.is_some_and(|flags| {
+            flags.items.iter().any(|item| {
+                matches!(
+                    item.kind,
+                    ast::FlagsItemKind::Flag(ast::Flag::Unicode | ast::Flag::SwapGreed)
+                )
+            })
+        }) {
+            return Err("Unicode mode flags are unsupported");
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_item_pre(&mut self, item: &ast::ClassSetItem) -> Result<(), Self::Err> {
+        if matches!(item, ast::ClassSetItem::Ascii(_)) {
+            return Err("POSIX bracket classes have different meanings");
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_binary_op_pre(
+        &mut self,
+        op: &ast::ClassSetBinaryOp,
+    ) -> Result<(), Self::Err> {
+        if op.kind != ast::ClassSetBinaryOpKind::Intersection {
+            return Err("unsupported character class operator");
+        }
+        Ok(())
+    }
+}
+
+fn compile_pattern(text: &str) -> Result<Regex, String> {
+    let ast = ast::parse::Parser::new()
+        .parse(text)
+        .map_err(|error| error.to_string())?;
+    let ascii_case =
+        ast::visit(&ast, FilterDialect::default()).map_err(|error| format!("'{text}': {error}"))?;
+    RegexBuilder::new(text)
+        .unicode(!ascii_case)
+        .build()
+        .map_err(|error| error.to_string())
+}
+
 impl Filter {
     /// 官方 `isNamespaceFiltered`：任何一条的命名空间正则命中（没写算命中）。
     ///
@@ -39,7 +109,7 @@ impl Filter {
         self.blocks.iter().any(|(pattern, _)| {
             pattern
                 .as_ref()
-                .is_none_or(|regex| regex.is_match(namespace))
+                .is_none_or(|regex| regex.is_match(namespace.as_bytes()))
         })
     }
 
@@ -49,9 +119,11 @@ impl Filter {
     /// Official `isPathFiltered`: any entry's path pattern matches. It is checked
     /// independently of the namespace check, not per entry.
     pub fn path_filtered(&self, path: &str) -> bool {
-        self.blocks
-            .iter()
-            .any(|(_, pattern)| pattern.as_ref().is_none_or(|regex| regex.is_match(path)))
+        self.blocks.iter().any(|(_, pattern)| {
+            pattern
+                .as_ref()
+                .is_none_or(|regex| regex.is_match(path.as_bytes()))
+        })
     }
 
     fn read(section: &Value) -> Result<Self, String> {
@@ -61,14 +133,19 @@ impl Filter {
             .ok_or("No key block")?;
         let pattern = |entry: &Value, key: &str| match entry.get(key) {
             None => Ok(None),
-            Some(Value::String(text)) => Regex::new(text)
+            Some(Value::String(text)) => compile_pattern(text)
                 .map(Some)
                 .map_err(|error| format!("Invalid regex pattern '{text}': {error}")),
             Some(other) => Err(format!("Not a string: {other}")),
         };
         let blocks = entries
             .iter()
-            .map(|entry| Ok((pattern(entry, "namespace")?, pattern(entry, "path")?)))
+            .map(|entry| {
+                if !entry.is_object() {
+                    return Err(format!("filter entry is not an object: {entry}"));
+                }
+                Ok((pattern(entry, "namespace")?, pattern(entry, "path")?))
+            })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Self { blocks })
     }
@@ -93,23 +170,7 @@ pub struct PackMeta {
     /// Overlay directories that apply to this version, in file order; later ones win.
     pub overlays: Vec<String>,
     pub filter: Option<Filter>,
-}
-
-/// 读一个目录包的 `pack.mcmeta`。读不了、不是 JSON 对象、没有 `pack` 段时返回 `None`
-/// 并记一条警告（官方 `Pack.readPackMetadata`）。
-///
-/// Read a directory pack's `pack.mcmeta`. Returns `None` with a warning when it cannot
-/// be read, is not a JSON object or has no `pack` section (official
-/// `Pack.readPackMetadata`).
-pub fn read(root: &Path, id: &str) -> Option<PackMeta> {
-    let text = match std::fs::read(root.join(FILE_NAME)) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(error) => {
-            warn!("Failed to read pack {id} metadata: {error}");
-            return None;
-        }
-    };
-    parse(&text, id)
+    pub(crate) filter_error: Option<String>,
 }
 
 /// 解析 `pack.mcmeta` 的文本。
@@ -127,7 +188,7 @@ pub fn parse(text: &str, id: &str) -> Option<PackMeta> {
         warn!("Missing metadata in pack {id}");
         return None;
     };
-    match sections(&root, pack, id) {
+    match sections(&root, pack) {
         Ok(meta) => Some(meta),
         Err(error) => {
             warn!("Failed to read pack {id} metadata: {error}");
@@ -136,7 +197,7 @@ pub fn parse(text: &str, id: &str) -> Option<PackMeta> {
     }
 }
 
-fn sections(root: &Map<String, Value>, pack: &Value, id: &str) -> Result<PackMeta, String> {
+fn sections(root: &Map<String, Value>, pack: &Value) -> Result<PackMeta, String> {
     let fields = pack.as_object().ok_or("Not a JSON object: pack")?;
     let description = description(fields)?;
     // 格式校验不过时官方换成只读 `description` 的回退编解码器，范围是 `Integer.MAX_VALUE`，
@@ -152,20 +213,17 @@ fn sections(root: &Map<String, Value>, pack: &Value, id: &str) -> Result<PackMet
     };
     let features = root.get("features").map(features).transpose()?;
     let overlays = root.get("overlays").map(overlays).transpose()?;
-    // 过滤器在建资源管理器时才读，坏了只记一条错误（`getPackFilterSection`）。
-    // The filter is read when the resource manager is built; a broken one is only logged
-    // (`getPackFilterSection`).
-    let filter = root.get("filter").and_then(|section| {
-        Filter::read(section)
-            .inspect_err(|_| error!("Failed to get filter section from pack {id}"))
-            .ok()
-    });
+    let (filter, filter_error) = match root.get("filter").map(Filter::read).transpose() {
+        Ok(filter) => (filter, None),
+        Err(error) => (None, Some(error)),
+    };
     Ok(PackMeta {
         description,
         compatibility,
         features: features.unwrap_or_default(),
         overlays: overlays.unwrap_or_default(),
         filter,
+        filter_error,
     })
 }
 
@@ -252,7 +310,7 @@ fn in_range(range: (PackFormat, PackFormat), value: PackFormat) -> bool {
 ///
 /// Official `OverlayMetadataSection.DIR_VALIDATOR`: `[-_a-zA-Z0-9.]+`.
 fn valid_overlay_directory(name: &str) -> bool {
-    !name.is_empty()
+    !matches!(name, "" | "." | "..")
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
@@ -338,11 +396,33 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_filter_is_dropped_without_losing_the_pack() {
+    fn filters_reject_different_dialects_before_matching_identifiers() {
+        assert!(!compile_pattern(r"(?i:\u212a)").unwrap().is_match(b"k"));
+        for text in [
+            "(?=foo)",
+            r"(foo)\1",
+            "a++a",
+            "[a~~c]",
+            "[[:alpha:]]",
+            "(?U)foo",
+        ] {
+            assert!(compile_pattern(text).is_err(), "{text}");
+        }
+        assert!(
+            compile_pattern("^(recipe|advancement)/[a-z0-9_.-]+$")
+                .unwrap()
+                .is_match(b"recipe/stick")
+        );
+    }
+
+    #[test]
+    fn a_broken_filter_keeps_its_diagnostic_until_the_pack_is_opened() {
         let text = r#"{
             "pack": {"description": "x", "min_format": 121, "max_format": 121},
             "filter": {"block": [{"namespace": "("}]}
         }"#;
-        assert!(parse(text, "file/a").expect("包还在").filter.is_none());
+        let meta = parse(text, "file/a").expect("包还在");
+        assert!(meta.filter.is_none());
+        assert!(meta.filter_error.is_some());
     }
 }

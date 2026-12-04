@@ -35,7 +35,10 @@ pub(crate) struct Index {
 }
 
 impl Index {
-    pub(crate) fn scan(generated: Option<&Path>, resources: &ResourceManager) -> Self {
+    pub(crate) fn scan(
+        generated: Option<&Path>,
+        resources: &ResourceManager,
+    ) -> std::io::Result<Self> {
         let mut index = Self::default();
         for &(id, _, _) in ENTRIES {
             if let Some((ns, path)) = id.split_once(':')
@@ -46,7 +49,14 @@ impl Index {
         }
         for resource in resources.list(DIRECTORY, EXTENSION) {
             let id = resource.id(DIRECTORY, EXTENSION);
-            index.resources.insert(id, read_file(&resource.file));
+            let template = match StructureTemplate::parse(&resource.read()?) {
+                Ok(template) => Some(Arc::new(template)),
+                Err(error) => {
+                    tracing::warn!(pack=%resource.pack, path=%resource.path, %error,"cannot decode structure template");
+                    None
+                }
+            };
+            index.resources.insert(id, template);
         }
         if let Some(root) = generated
             && let Ok(namespaces) = std::fs::read_dir(root)
@@ -77,7 +87,7 @@ impl Index {
                 }
             }
         }
-        index
+        Ok(index)
     }
 }
 
@@ -757,7 +767,7 @@ mod tests {
             let manager = Templates::new(Some(generated.clone()), Index::default());
             assert!(manager.save(id, captured, "Builder".into(), Some(scene.id(0))));
         }
-        let index = Index::scan(Some(&generated), &ResourceManager::default());
+        let index = Index::scan(Some(&generated), &ResourceManager::default()).unwrap();
         std::fs::remove_dir_all(&generated).unwrap();
         let manager = Templates::new(Some(generated), index);
         assert_eq!(manager.get(id).unwrap().author(), "?");

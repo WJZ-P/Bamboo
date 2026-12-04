@@ -20,8 +20,10 @@ use crate::json::{
 use crate::{LootError, Result};
 
 /// 算术错误，对应官方的 `ArithmeticException`。
-enum NumberError {
-    Arithmetic,
+#[derive(Debug)]
+pub enum NumberError {
+    /// 算术异常携带可显示的原因。 Arithmetic failure reported by the provider.
+    Arithmetic(String),
     Loot(LootError),
 }
 
@@ -34,7 +36,7 @@ impl From<LootError> for NumberError {
 type NumResult<T> = std::result::Result<T, NumberError>;
 
 fn arithmetic() -> NumberError {
-    NumberError::Arithmetic
+    NumberError::Arithmetic("integer overflow".into())
 }
 
 /// 整数提供器。
@@ -206,12 +208,13 @@ impl IntProvider {
     pub fn get(&self, context: &LootContext<'_, '_, '_>) -> Result<i32> {
         match self.get_unsafe(context) {
             Ok(value) => Ok(value),
-            Err(NumberError::Arithmetic) => Ok(0),
+            Err(NumberError::Arithmetic(_)) => Ok(0),
             Err(NumberError::Loot(error)) => Err(error),
         }
     }
 
-    fn get_unsafe(&self, context: &LootContext<'_, '_, '_>) -> NumResult<i32> {
+    /// 求原始整数，保留算术错误。 Evaluate an integer without replacing arithmetic failures.
+    pub fn get_unsafe(&self, context: &LootContext<'_, '_, '_>) -> NumResult<i32> {
         match self {
             Self::Constant(value) => Ok(*value),
             Self::Uniform(min, max) => {
@@ -278,7 +281,7 @@ impl IntProvider {
                 let result = match op {
                     AggregateOp::Average => {
                         if count == 0 {
-                            return Err(arithmetic());
+                            return Err(NumberError::Arithmetic("/ by zero".into()));
                         }
                         value / count
                     }
@@ -289,7 +292,11 @@ impl IntProvider {
             Self::Unary(op, input) => {
                 let value = input.get_unsafe(context)?;
                 match op {
-                    UnaryOp::Abs => value.checked_abs().ok_or_else(arithmetic),
+                    UnaryOp::Abs => value.checked_abs().ok_or_else(|| {
+                        NumberError::Arithmetic(
+                            "Overflow to represent absolute value of Integer.MIN_VALUE".into(),
+                        )
+                    }),
                     UnaryOp::Negate => value.checked_neg().ok_or_else(arithmetic),
                     // 取整和三角函数只在浮点提供器里出现。
                     _ => Err(arithmetic()),
@@ -304,7 +311,9 @@ impl IntProvider {
                 let base = base.get_unsafe(context)?;
                 let exponent = exponent.get_unsafe(context)?;
                 if base == 0 && exponent == 0 {
-                    return Err(arithmetic());
+                    return Err(NumberError::Arithmetic(
+                        "Result of 0 to the power of 0 is undefined".into(),
+                    ));
                 }
                 pow_exact(base, exponent)
             }
@@ -424,7 +433,7 @@ impl FloatProvider {
     pub fn get(&self, context: &LootContext<'_, '_, '_>) -> Result<f32> {
         match self.get_float_unsafe(context) {
             Ok(value) if value.is_finite() => Ok(value),
-            Ok(_) | Err(NumberError::Arithmetic) => Ok(0.0),
+            Ok(_) | Err(NumberError::Arithmetic(_)) => Ok(0.0),
             Err(NumberError::Loot(error)) => Err(error),
         }
     }
@@ -435,11 +444,15 @@ impl FloatProvider {
         if value.is_finite() {
             Ok(value)
         } else {
-            Err(arithmetic())
+            Err(NumberError::Arithmetic(format!(
+                "Invalid value: {}",
+                mc_bamboo_nbt::snbt::java_float_to_string(value)
+            )))
         }
     }
 
-    fn get_float_unsafe(&self, context: &LootContext<'_, '_, '_>) -> NumResult<f32> {
+    /// 求原始浮点值，保留非有限值和算术错误。 Preserve non-finite results and arithmetic errors.
+    pub fn get_float_unsafe(&self, context: &LootContext<'_, '_, '_>) -> NumResult<f32> {
         match self {
             Self::Constant(value) => Ok(*value),
             Self::Uniform(min, max) => {
@@ -629,12 +642,17 @@ fn pick_weighted(context: &LootContext<'_, '_, '_>, weights: Vec<i32>) -> NumRes
 }
 
 fn long_to_int(value: i64) -> NumResult<i32> {
-    i32::try_from(value).map_err(|_| arithmetic())
+    i32::try_from(value).map_err(|_| {
+        NumberError::Arithmetic(format!("Value {value} can't be safely converted to int"))
+    })
 }
 
 fn float_to_int(value: f32) -> NumResult<i32> {
     if !value.is_finite() {
-        return Err(arithmetic());
+        return Err(NumberError::Arithmetic(format!(
+            "Value {} can't be safely converted to int",
+            mc_bamboo_nbt::snbt::java_float_to_string(value)
+        )));
     }
     long_to_int(value as i64)
 }
@@ -642,23 +660,33 @@ fn float_to_int(value: f32) -> NumResult<i32> {
 /// `Math.floorMod`：除数为 0 抛异常，`MIN / -1` 得到 0。
 fn floor_mod(left: i32, right: i32) -> NumResult<i32> {
     if right == 0 {
-        return Err(arithmetic());
+        return Err(NumberError::Arithmetic("/ by zero".into()));
     }
     if right == -1 {
         return Ok(0);
     }
-    Ok(left.rem_euclid(right))
+    let rem = left % right;
+    Ok(if rem != 0 && (left ^ right) < 0 {
+        rem + right
+    } else {
+        rem
+    })
 }
 
 /// `Math.floorDivExact`：除数为 0 或 `MIN / -1` 抛异常。
 fn floor_div(left: i32, right: i32) -> NumResult<i32> {
     if right == 0 {
-        return Err(arithmetic());
+        return Err(NumberError::Arithmetic("/ by zero".into()));
     }
     if left == i32::MIN && right == -1 {
         return Err(arithmetic());
     }
-    Ok(left.div_euclid(right))
+    let quotient = left / right;
+    Ok(if left % right != 0 && (left ^ right) < 0 {
+        quotient - 1
+    } else {
+        quotient
+    })
 }
 
 fn binary_int(op: BinaryOp, left: i32, right: i32) -> NumResult<i32> {
@@ -666,15 +694,15 @@ fn binary_int(op: BinaryOp, left: i32, right: i32) -> NumResult<i32> {
         BinaryOp::Sub => left.checked_sub(right).ok_or_else(arithmetic),
         BinaryOp::Mul => left.checked_mul(right).ok_or_else(arithmetic),
         BinaryOp::Div => {
-            if right == 0 || (left == i32::MIN && right == -1) {
-                Err(arithmetic())
+            if right == 0 {
+                Err(NumberError::Arithmetic("/ by zero".into()))
             } else {
-                Ok(left / right)
+                Ok(left.wrapping_div(right))
             }
         }
         BinaryOp::Mod => {
             if right == 0 {
-                Err(arithmetic())
+                Err(NumberError::Arithmetic("/ by zero".into()))
             } else {
                 Ok(left.wrapping_rem(right))
             }
@@ -688,7 +716,7 @@ fn binary_int(op: BinaryOp, left: i32, right: i32) -> NumResult<i32> {
 /// 最后一次乘法才检查溢出。
 fn pow_exact(value: i32, exponent: i32) -> NumResult<i32> {
     if exponent < 0 {
-        return Err(arithmetic());
+        return Err(NumberError::Arithmetic("negative exponent".into()));
     }
     if exponent == 0 {
         return Ok(1);

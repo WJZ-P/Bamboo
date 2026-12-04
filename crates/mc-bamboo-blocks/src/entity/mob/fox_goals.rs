@@ -44,7 +44,7 @@ pub enum FoxGoal {
     /// `SleepGoal`。
     Sleep { countdown: i32 },
     /// `FoxStrollThroughVillageGoal`（间隔 200）。
-    StrollThroughVillage,
+    StrollThroughVillage { wanted: Option<BlockPos> },
     /// `FoxEatBerriesGoal`（`MoveToBlockGoal`，速度 1.2F，水平 12、竖直 1）。
     EatBerries(EatBerries),
     /// `FoxSearchForItemsGoal`。
@@ -52,7 +52,10 @@ pub enum FoxGoal {
     /// `PerchAndSearchGoal`。
     Perch(Perch),
     /// `DefendTrustedTargetGoal`。
-    DefendTrusted { timestamp: i32 },
+    DefendTrusted {
+        timestamp: i32,
+        found: Option<(EntityUid, i32)>,
+    },
 }
 
 /// `MoveToBlockGoal` 的字段加 `ticksWaited`。
@@ -109,7 +112,7 @@ impl FoxGoal {
             Self::Faceplant { .. } | Self::Sleep { .. } => &[Flag::Move, Flag::Look, Flag::Jump],
             Self::StalkPrey | Self::Perch(_) => &[Flag::Move, Flag::Look],
             Self::Pounce | Self::EatBerries(_) => &[Flag::Move, Flag::Jump],
-            Self::SeekShelter { .. } | Self::StrollThroughVillage | Self::SearchForItems => {
+            Self::SeekShelter { .. } | Self::StrollThroughVillage { .. } | Self::SearchForItems => {
                 &[Flag::Move]
             }
             Self::DefendTrusted { .. } => &[Flag::Target],
@@ -124,7 +127,7 @@ impl FoxGoal {
             Self::Pounce => "FoxPounceGoal",
             Self::SeekShelter { .. } => "SeekShelterGoal",
             Self::Sleep { .. } => "SleepGoal",
-            Self::StrollThroughVillage => "FoxStrollThroughVillageGoal",
+            Self::StrollThroughVillage { .. } => "FoxStrollThroughVillageGoal",
             Self::EatBerries(_) => "FoxEatBerriesGoal",
             Self::SearchForItems => "FoxSearchForItemsGoal",
             Self::Perch(_) => "PerchAndSearchGoal",
@@ -162,29 +165,32 @@ impl FoxGoal {
                     && mob.zza == 0.0
                     && (can_sleep(me, mob, ctx, countdown) || mob.fox.is_sleeping())
             }
-            Self::StrollThroughVillage => {
-                // `StrollThroughVillageGoal.canUse`：白天直接拒绝；夜里取一次
-                // `nextInt(interval)`，Bamboo 没有村庄 POI，`isCloseToVillage` 恒假。
-                // Bamboo has no village POIs, so `isCloseToVillage` is always false.
-                if ctx.blocks().is_bright_outside() {
+            Self::StrollThroughVillage { wanted } => {
+                let view = ctx.blocks();
+                if goals::has_controlling_passenger(me, mob, ctx)
+                    || view.is_bright_outside()
+                    || me.random.next_int_bounded(reduced_tick_delay(200)) != 0
+                    || !view.poi_is_close_to_village(me.block_position(), 6)
+                {
                     return false;
                 }
-                let _ = me.random.next_int_bounded(reduced_tick_delay(200));
-                false
+                *wanted = goals::land_random_pos_weighted(me, mob, view, 15, 7, |pos| {
+                    -f64::from(view.poi_sections_to_village(pos))
+                })
+                .map(BlockPos::containing);
+                wanted.is_some() && can_stroll(mob)
             }
             Self::EatBerries(berries) => {
                 !mob.fox.is_sleeping() && berries.can_use(me, mob, ctx.blocks())
             }
             Self::SearchForItems => search_can_use(me, mob, ctx),
             Self::Perch(_) => perch_can_use(me, mob, ctx),
-            Self::DefendTrusted { .. } => {
-                // `DefendTrustedTargetGoal.canUse`：先取 `nextInt(randomInterval)`。
-                // 信任对象的 `getLastHurtByMob` 这一期拿不到（玩家视图里没有），
-                // 所以找到信任对象也不会触发保护。
-                // The trusted entity's `getLastHurtByMob` is not exposed yet, so
-                // a found trusted entity never triggers the defence.
-                let _ = me.random.next_int_bounded(reduced_tick_delay(10));
-                false
+            Self::DefendTrusted { timestamp, found } => {
+                if me.random.next_int_bounded(reduced_tick_delay(10)) != 0 {
+                    return false;
+                }
+                *found = trusted_attacker(me, mob, ctx, *timestamp);
+                found.is_some()
             }
         }
     }
@@ -196,14 +202,18 @@ impl FoxGoal {
         ctx: &mut dyn EntityCtx,
     ) -> bool {
         match self {
-            Self::Float | Self::SearchForItems | Self::StalkPrey | Self::DefendTrusted { .. } => {
-                self.can_use(me, mob, ctx)
-            }
+            Self::DefendTrusted { .. } => goals::target_goal_can_continue(me, mob, ctx),
+            Self::Float | Self::SearchForItems | Self::StalkPrey => self.can_use(me, mob, ctx),
             Self::Faceplant { countdown } => mob.fox.has(FLAG_FACEPLANTED) && *countdown > 0,
             Self::Pounce => pounce_can_continue(me, mob, ctx),
             Self::SeekShelter { .. } => !mob.navigation.is_done(),
             Self::Sleep { countdown } => can_sleep(me, mob, ctx, countdown),
-            Self::StrollThroughVillage => false,
+            Self::StrollThroughVillage { wanted } => {
+                wanted.is_some()
+                    && !mob.navigation.is_done()
+                    && mob.navigation.target_pos == *wanted
+                    && can_stroll(mob)
+            }
             Self::EatBerries(berries) => berries.can_continue(ctx.blocks()),
             Self::Perch(perch) => perch.looks_remaining > 0,
         }
@@ -233,7 +243,16 @@ impl FoxGoal {
                 mob.mover
                     .set_wanted_position(me.position.x, me.position.y, me.position.z, 0.0);
             }
-            Self::StrollThroughVillage | Self::DefendTrusted { .. } => {}
+            Self::StrollThroughVillage { .. } => mob.fox.clear_states(),
+            Self::DefendTrusted { timestamp, found } => {
+                if let Some((target, stamp)) = *found {
+                    mob.target = Some(target);
+                    *timestamp = stamp;
+                    living::play_sound(me, mob, "minecraft:entity.fox.aggro", 1.0, 1.0);
+                    mob.fox.set(super::fox::FLAG_DEFENDING, true);
+                    mob.fox.set(FLAG_SLEEPING, false);
+                }
+            }
             Self::EatBerries(berries) => {
                 berries.ticks_waited = 0;
                 mob.fox.set(FLAG_SITTING, false);
@@ -267,7 +286,7 @@ impl FoxGoal {
             Self::DefendTrusted { .. } => mob.target = None,
             Self::Float
             | Self::SeekShelter { .. }
-            | Self::StrollThroughVillage
+            | Self::StrollThroughVillage { .. }
             | Self::EatBerries(_)
             | Self::SearchForItems => {}
         }
@@ -317,10 +336,12 @@ impl FoxGoal {
                     super::control::MAX_HEAD_X_ROT as f32,
                 );
             }
-            Self::SeekShelter { .. }
-            | Self::Sleep { .. }
-            | Self::StrollThroughVillage
-            | Self::DefendTrusted { .. } => {}
+            Self::StrollThroughVillage { wanted } => {
+                if let Some(pos) = wanted {
+                    stroll_tick(me, mob, ctx.blocks(), *pos);
+                }
+            }
+            Self::SeekShelter { .. } | Self::Sleep { .. } | Self::DefendTrusted { .. } => {}
         }
     }
 }
@@ -525,6 +546,55 @@ fn java_signum(value: f64) -> f64 {
     }
 }
 
+fn can_stroll(mob: &Mob) -> bool {
+    !mob.fox.is_sleeping()
+        && !mob.fox.has(FLAG_SITTING)
+        && !mob.fox.is_defending()
+        && mob.target.is_none()
+}
+
+fn stroll_tick(me: &mut Entity, mob: &mut Mob, view: &dyn BlockView, pos: BlockPos) {
+    let bottom = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y),
+        f64::from(pos.z) + 0.5,
+    );
+    if !mob.navigation.is_done()
+        || me
+            .position
+            .distance_to_sqr(bottom.add(Vec3::new(0.0, 0.5, 0.0)))
+            < 100.0
+    {
+        return;
+    }
+    let midpoint = me.position.subtract(bottom).scale(0.4).add(bottom);
+    let step = midpoint
+        .subtract(me.position)
+        .normalize()
+        .scale(10.0)
+        .add(me.position);
+    let nav = living::nav_mob(me, mob, view);
+    let at_surface = |p: BlockPos| {
+        Vec3::new(
+            f64::from(p.x),
+            f64::from(view.motion_blocking_no_leaves_y(p)),
+            f64::from(p.z),
+        )
+    };
+    if !mob
+        .navigation
+        .move_to(view, &nav, at_surface(BlockPos::containing(step)), 1.0)
+    {
+        let fallback = me.block_position().offset(
+            me.random.next_int_bounded(16) - 8,
+            0,
+            me.random.next_int_bounded(16) - 8,
+        );
+        mob.navigation
+            .move_to(view, &nav, at_surface(fallback), 1.0);
+    }
+}
+
 // ---- 找掩护和睡觉 ----
 
 /// `FoxBehaviorGoal.hasShelter`。
@@ -543,7 +613,11 @@ fn alertable(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
         if found || player.spectator || player.creative || !player.alive {
             return;
         }
-        if view.difficulty() == 0 || mob.fox.trusts(player.uuid) || player.sneaking {
+        if view.difficulty() == 0
+            || mob.fox.trusts(player.uuid)
+            || player.sneaking
+            || view.player_sleep(player.uid).sleeping
+        {
             return;
         }
         if !super::avoid::player_box(player).intersects(area) {
@@ -572,18 +646,91 @@ fn alertable(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     found
 }
 
-/// `FoxAlertableEntitiesSelector.test` 的非玩家分支；当前其余生物没有睡眠或潜行状态。
-///
-/// The non-player branch of `FoxAlertableEntitiesSelector.test`; the remaining
-/// mobs have no sleeping or discrete state.
+/// 官方先判断物种，再对其余生物检查信任、睡眠和潜行标志。猫科的蹲姿独立于潜行标志。
+/// Species checks precede trust, sleep and the shift-key flag. A feline crouching pose is separate.
 fn alertable_mob(fox: &super::fox::Fox, target: &super::MobPublic) -> bool {
     match target.mob_type {
         MobType::Fox => false,
         kind if is_small_prey(kind) => true,
-        kind if kind.is_monster() => true,
+        kind if kind.is_monster_class() => true,
         kind if super::tame::is_tamable(kind) => target.tame_flags & super::tame::FLAG_TAME == 0,
-        _ => !fox.trusts(Some(target.uuid)),
+        _ => {
+            !fox.trusts(Some(target.uuid))
+                && target.sleeping_pos.is_none()
+                && !target.shift_key_down
+        }
     }
+}
+
+/// 首个在线信任者决定是否防卫，包括它没有新受伤记录的情况。
+/// The first resolved trusted player decides the result even without a new hit.
+fn trusted_attacker(
+    me: &Entity,
+    mob: &mut Mob,
+    ctx: &dyn EntityCtx,
+    timestamp: i32,
+) -> Option<(EntityUid, i32)> {
+    let trusted = mob.fox.trusted.into_iter().flatten().find_map(|uuid| {
+        let mut found = None;
+        ctx.blocks().for_each_player(&mut |player| {
+            if player.uuid == Some(uuid) {
+                found = Some(player.combat);
+            }
+        });
+        found
+    })?;
+    let uid = trusted.last_hurt_by_mob?;
+    let stamp = trusted.last_hurt_by_mob_timestamp;
+    if stamp == timestamp || uid == me.id {
+        return None;
+    }
+    let target = goals::attack_candidate(mob, ctx, uid)?;
+    if !within_home(mob, BlockPos::containing(target.position)) {
+        return None;
+    }
+    let range = mob
+        .attributes
+        .value(mc_bamboo_data::registries::attribute::FOLLOW_RANGE);
+    let eligible = if let Some(player) = ctx.player(uid) {
+        player.combat.last_hurt_mob.is_some()
+            && player.combat.last_hurt_mob_timestamp < player.combat.tick_count.wrapping_add(600)
+            && !mob.fox.trusts(player.uuid)
+            && goals::targeting_test(me, mob, ctx.blocks(), &player, range, true, true)
+    } else {
+        let other = ctx.other(uid)?;
+        let KindPublic::Mob(attacker) = &other.kind else {
+            return None;
+        };
+        let (_, last_hit) = attacker.last_hurt_mob?;
+        let view = ctx.blocks();
+        let allied = view
+            .entity_team(&mob.uuid)
+            .is_some_and(|team| view.entity_team(&attacker.uuid) == Some(team));
+        let mut visibility = if attacker.shift_key_down { 0.8 } else { 1.0 };
+        if attacker.invisible {
+            let worn = attacker
+                .equipment
+                .iter()
+                .filter(|(slot, _)| {
+                    matches!(
+                        slot,
+                        EquipmentSlot::Head
+                            | EquipmentSlot::Chest
+                            | EquipmentSlot::Legs
+                            | EquipmentSlot::Feet
+                    )
+                })
+                .count();
+            visibility *= 0.7 * f64::from((worn as f32 / 4.0).max(0.1));
+        }
+        let limit = (range * visibility).max(2.0);
+        last_hit < attacker.tick_count.wrapping_add(600)
+            && !allied
+            && !mob.fox.trusts(Some(attacker.uuid))
+            && me.position.distance_to_sqr(target.position) <= limit * limit
+            && living::has_line_of_sight(me, mob, view, uid, target.eye_position())
+    };
+    eligible.then_some((uid, stamp))
 }
 
 /// `SleepGoal.canSleep`：倒计时没到就减一。
@@ -618,10 +765,9 @@ fn shelter_can_use(
         return false;
     }
     *interval = 100;
-    // `ServerLevel.isVillage(pos)`：没有村庄 POI，恒假。
-    // `ServerLevel.isVillage(pos)` is always false without village POIs.
     view.is_bright_outside()
         && view.can_see_sky(me.block_position())
+        && !view.poi_is_close_to_village(me.block_position(), 1)
         && set_wanted_pos(me, mob, view, wanted)
 }
 

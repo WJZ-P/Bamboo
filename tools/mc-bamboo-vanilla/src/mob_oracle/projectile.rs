@@ -76,6 +76,7 @@ struct ProjectileFrame {
     packets: Vec<String>,
     shooter: Option<[i64; 8]>,
     shooter_seed: Option<i64>,
+    last_victim: Option<i32>,
     aggressive: Option<bool>,
     drawing: Option<bool>,
     player_thermal: Option<[i32; 2]>,
@@ -534,6 +535,33 @@ impl ProjectileCase {
                 mob.equipment
                     .set(EquipmentSlot::MainHand, self.shooter_weapon());
             }
+            if self.name.starts_with("skeleton_offhand_") {
+                use mc_bamboo_data::{
+                    items,
+                    registries::{data_component_type, potion},
+                };
+                use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+                let item = match self.name.as_str() {
+                    "skeleton_offhand_tipped" => items::TIPPED_ARROW,
+                    "skeleton_offhand_spectral" => items::SPECTRAL_ARROW,
+                    _ => items::STICK,
+                };
+                let mut ammo = ItemStack::new(item, 3);
+                if item == items::TIPPED_ARROW {
+                    let mut patch = ComponentPatch::new();
+                    patch.put(
+                        data_component_type::POTION_CONTENTS,
+                        PatchEntry::Set(ComponentValue::PotionContents {
+                            potion: Some(potion::POISON),
+                            custom_color: None,
+                            custom_effects: Vec::new(),
+                            custom_name: None,
+                        }),
+                    );
+                    (ammo.added, ammo.removed) = patch.to_opaque();
+                }
+                mob.equipment.set(EquipmentSlot::OffHand, ammo);
+            }
             world.add_prepared_entity(skeleton);
         } else if self.drowned() {
             // 溺尸远程投掷：用生产 `perform_ranged_attack` 共用的 `aimed_trident_shot`
@@ -703,6 +731,10 @@ impl ProjectileCase {
             let mut arrow = world.prepare_entity(Entity::arrow(Vec3::new(0.5, y, 0.5)));
             if let EntityKind::Arrow(data) = &mut arrow.kind {
                 data.no_gravity = self.starts_without_gravity();
+                if self.name.starts_with("arrow_memory_") {
+                    data.owner = Some(self.player_id);
+                    data.owner_uuid = Some(((1u128 << 64) | 2).to_be_bytes());
+                }
                 self.configure_effect_arrow(data);
                 if self.power_punch() {
                     use mc_bamboo_protocol::components::{
@@ -758,9 +790,17 @@ impl ProjectileCase {
                 );
             }
             world.add_prepared_entity(arrow);
-            if self.effect().is_some() {
-                let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(6.5, 64.0, 0.5));
-                target.with_mob(|_, mob| mob.no_ai = true);
+            if self.effect().is_some() || self.name.starts_with("arrow_memory_") {
+                let z = if self.name == "arrow_memory_miss" {
+                    4.5
+                } else {
+                    0.5
+                };
+                let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(6.5, 64.0, z));
+                target.with_mob(|_, mob| {
+                    mob.no_ai = true;
+                    mob.invulnerable = self.name == "arrow_memory_blocked";
+                });
                 world.spawn_entity(target);
             }
             if self.piercing() {
@@ -1097,6 +1137,25 @@ impl Report {
                 }
                 ticks.set_time(1000 + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
+                if tick == 19 && case.name.starts_with("skeleton_reequip_") {
+                    world.run_on_mob(case.first_id, |me, mob, ctx| {
+                        let slot = match case.name.as_str() {
+                            "skeleton_reequip_bow" => EquipmentSlot::MainHand,
+                            "skeleton_reequip_head" => EquipmentSlot::Head,
+                            _ => {
+                                mob.equipment.edit(EquipmentSlot::MainHand, |bow| {
+                                    mc_bamboo_blocks::durability::set_damage_value(bow, 1);
+                                });
+                                return;
+                            }
+                        };
+                        let stack = mob.equipment.get(slot).clone();
+                        mob.equipment.set(slot, stack);
+                        if self.break_test.as_deref() != Some("skeleton_reequip") {
+                            mob.on_item_slot_set(me, ctx);
+                        }
+                    });
+                }
                 if case.shears() && (tick == 3 || tick == 6) {
                     let ours = shear_shooter(&mut world, case);
                     self.check_shearing(&case.name, tick, expected.shearing.as_ref(), &ours);
@@ -1359,8 +1418,25 @@ impl Report {
                 })
                 .collect();
             embeds += arrows.iter().filter(|arrow| arrow.ground).count();
-            let label = format!("{} tick {tick}", case.name);
+            let label = if self.break_test.as_deref() == Some("skeleton_reequip")
+                && case.name.starts_with("skeleton_reequip_")
+            {
+                format!("skeleton_reequip: {} tick {tick}", case.name)
+            } else {
+                format!("{} tick {tick}", case.name)
+            };
             self.check_arrow_frames(&label, &expected.arrows, &arrows);
+            if let Some(victim) = expected.last_victim {
+                let ours = level.game.as_ref().unwrap().views()[0]
+                    .combat
+                    .last_hurt_mob
+                    .unwrap_or(-1);
+                if ours != victim {
+                    self.mismatch(format!(
+                        "{label} last victim: official {victim}, bamboo {ours}"
+                    ));
+                }
+            }
             if let Some(expected_effects) = &expected.extinguished
                 && *expected_effects != extinguished
             {

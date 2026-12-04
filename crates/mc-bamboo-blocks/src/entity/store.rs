@@ -516,6 +516,9 @@ pub struct EntityState {
     /// 上一次基础 tick 的位置。 / Position at the previous base tick.
     pub last_known_position: Vec3,
     pub tick_count: i32,
+    /// 最近一次攻击的活体目标和攻击者自己的刻数。
+    /// The last living victim and the attacker's tick count at impact.
+    pub last_hurt_mob: Option<(EntityUid, i32)>,
     pub fall_distance: f64,
     pub horizontal_collision: bool,
     pub vertical_collision: bool,
@@ -615,18 +618,17 @@ impl EntityPublic {
         matches!(&self.kind, KindPublic::Mob(mob) if mob.mob_type == super::mob::MobType::EnderDragon)
     }
 
-    /// 官方 `Entity.isPickable()`：`EntitySelector.CAN_BE_PICKED` 按它过滤实体。
-    /// 基类默认返回假，只有活着的生物、船、矿车、TNT、下落方块和挂在方块上的
-    /// 实体（拴绳结、画、展示框）覆写为真；投掷物、掉落物、经验球、闪电、
-    /// 唤魔者尖牙、烟花、风弹等继承默认，不可被选取。`getEntities` 也不会收进
-    /// 已移除的实体，所以这里一并判假。
-    ///
-    /// Vanilla `Entity.isPickable()`: `EntitySelector.CAN_BE_PICKED` filters on it.
-    /// The base class returns false; living entities, boats, minecarts, TNT,
-    /// falling blocks and block-attached entities (leash knots, paintings, item
-    /// frames) override it to true. Projectiles, items, XP orbs, lightning, evoker
-    /// fangs, rockets and wind charges stay unpickable. A removed entity is never
-    /// returned by vanilla `getEntities`, so it is false here too.
+    /// 投射物可将该目标改向，对应 `#redirectable_projectile`。
+    /// Whether a projectile hit can redirect this target.
+    pub fn is_redirectable_projectile(&self) -> bool {
+        matches!(
+            self.kind,
+            KindPublic::LargeFireball(_) | KindPublic::WindCharge(_)
+        )
+    }
+
+    /// 实体仍在世界中，且覆写了官方的 `isPickable`。
+    /// Whether this entity is still present and implements the vanilla pickable override.
     pub fn is_pickable(&self) -> bool {
         if self.removed {
             return false;
@@ -636,10 +638,15 @@ impl EntityPublic {
             KindPublic::FallingBlock { .. }
                 | KindPublic::Tnt { .. }
                 | KindPublic::LeashKnot { .. }
+                | KindPublic::Painting(_)
+                | KindPublic::ItemFrame(_)
+                | KindPublic::ShulkerBullet(_)
+                | KindPublic::Minecart(_)
                 | KindPublic::Boat(_)
                 | KindPublic::EndCrystal(_)
                 | KindPublic::Cushion(_)
-        ) || matches!(&self.kind, KindPublic::Decor(decor) if decor.is_pickable())
+        ) || self.is_redirectable_projectile()
+            || matches!(&self.kind, KindPublic::Decor(decor) if decor.is_pickable())
             || matches!(
                 // `EnderDragon.isPickable()` 假：打中的是分体（第 2 期）。
                 // `EnderDragon.isPickable()` is false: its parts are hit (phase 2).
@@ -806,6 +813,7 @@ impl EntityRow {
             vertical_collision_below: state.vertical_collision_below,
             fall_distance: state.fall_distance,
             tick_count: state.tick_count,
+            last_hurt_mob: state.last_hurt_mob,
             main_supporting_block: state.main_supporting_block,
             item_no_physics: state.item_no_physics,
             piston_deltas: state.piston_deltas,
@@ -966,6 +974,7 @@ impl Entity {
             vertical_collision_below: state.vertical_collision_below,
             fall_distance: state.fall_distance,
             tick_count: state.tick_count,
+            last_hurt_mob: state.last_hurt_mob,
             main_supporting_block: state.main_supporting_block,
             item_no_physics: state.item_no_physics,
             piston_deltas: state.piston_deltas,
@@ -1141,6 +1150,7 @@ impl Entity {
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
                 public.tick_count = self.tick_count;
+                public.last_hurt_mob = self.last_hurt_mob;
                 (KindPublic::Mob(public), KindState::Mob(mob))
             }
             EntityKind::Minecart(cart) => (
@@ -1185,6 +1195,7 @@ impl Entity {
                 old_position: self.old_position,
                 last_known_position: self.last_known_position,
                 tick_count: self.tick_count,
+                last_hurt_mob: self.last_hurt_mob,
                 fall_distance: self.fall_distance,
                 horizontal_collision: self.horizontal_collision,
                 vertical_collision: self.vertical_collision,

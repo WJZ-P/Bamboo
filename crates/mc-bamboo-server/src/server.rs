@@ -8,7 +8,7 @@ use std::{
     net::SocketAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
         mpsc::{self, Receiver},
     },
     thread,
@@ -30,7 +30,7 @@ use mc_bamboo_protocol::{
     packet::{
         configuration::{
             Brand, FinishConfiguration, RegistryData, ResourcePackPush, SelectKnownPacks,
-            ServerLink, ServerLinks, UpdateEnabledFeatures, UpdateTags,
+            ServerLink, ServerLinks, UpdateEnabledFeatures,
         },
         status::StatusResponse,
     },
@@ -75,13 +75,12 @@ const WORLD_STOP_TIMEOUT: Duration = Duration::from_millis(200);
 pub(crate) struct PreEncodedResponses {
     /// 配置阶段开头的几个包。
     pub(crate) configuration_start: Vec<u8>,
-    /// 注册表、标签，然后是结束配置的通知；配了服务器资源包时换成资源包推送，结束配置的
-    /// 通知等客户端回应完再发（[`Self::finish_configuration`]）。
-    ///
-    /// Registries and tags, then the finish notice; with a server resource pack the
-    /// push takes its place and the finish notice waits for the client's answer
-    /// ([`Self::finish_configuration`]).
+    /// 配置标签之前的注册表帧。
+    /// Registry frames preceding the world's configuration tags.
     pub(crate) configuration_data: Vec<u8>,
+    /// 世界标签之后发送的资源包推送或结束配置通知。
+    /// Resource pack push or finish notice following the world's tags.
+    pub(crate) after_tags: Vec<u8>,
     /// 单独的结束配置通知，资源包回应之后发。
     ///
     /// The finish notice on its own, sent after the resource pack answer.
@@ -131,17 +130,12 @@ impl PreEncodedResponses {
         for registry in registries::SYNCED_REGISTRIES {
             append_frame(&mut configuration_data, &RegistryData { registry })?;
         }
-        append_frame(
-            &mut configuration_data,
-            &UpdateTags {
-                groups: mc_bamboo_data::active_tags().groups,
-            },
-        )?;
         let mut finish_configuration = Vec::new();
         append_frame(&mut finish_configuration, &FinishConfiguration)?;
+        let mut after_tags = Vec::new();
         match &config.resource_pack {
             Some(pack) => append_frame(
-                &mut configuration_data,
+                &mut after_tags,
                 &ResourcePackPush {
                     id: pack.id,
                     url: &pack.url,
@@ -150,12 +144,13 @@ impl PreEncodedResponses {
                     prompt: pack.prompt.as_ref(),
                 },
             )?,
-            None => configuration_data.extend_from_slice(&finish_configuration),
+            None => after_tags.extend_from_slice(&finish_configuration),
         }
 
         Ok(Self {
             configuration_start,
             configuration_data,
+            after_tags,
             finish_configuration,
         })
     }
@@ -323,6 +318,7 @@ fn encode_status(
 
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
+    pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) config: ServerConfig,
     pub(crate) responses: PreEncodedResponses,
@@ -570,6 +566,7 @@ impl Server {
             .then(|| crate::rate::Samples::new(config.rate_limit))
             .unzip();
         let shared = Arc::new(Shared {
+            configuration_ready: OnceLock::new(),
             rate_registrations,
             config,
             responses,
@@ -643,9 +640,20 @@ impl Server {
         if self.shared.config.console_enabled {
             crate::console::spawn(self.inbox_sender.clone());
         }
+        // 无存档的世界启动时只可能使用内置标签。
+        // An in-memory world always starts with the core tags.
+        let ready = config.world_dir.as_ref().map(|_| {
+            self.shared
+                .configuration_ready
+                .get_or_init(CancellationToken::new)
+                .clone()
+        });
         let samples = self.rate_samples.take();
         self.run_with_world(
-            move |inbox| {
+            move |mut inbox| {
+                if let Some(ready) = ready {
+                    inbox.on_initial_tags(move || ready.cancel());
+                }
                 let world = World::with_admin(config, inbox, keys, admin);
                 if let Some(mut samples) = samples {
                     world.run_with_tick_hook(move || samples.tick());

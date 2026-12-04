@@ -57,6 +57,7 @@ struct Candidate {
 /// 一次规划的可变状态。
 struct Planner<'a> {
     islands: &'a Islands,
+    home_dim: mc_bamboo_core::DimId,
     /// 来源的权限等级。
     level: u8,
     /// 借进来的岛（恒含发起人的岛）。
@@ -112,6 +113,7 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     }
     let mut planner = Planner {
         islands,
+        home_dim: home.region.dim,
         level,
         set: BTreeSet::from([into]),
         fallback: false,
@@ -176,7 +178,22 @@ impl Planner<'_> {
             "enchant" => self.enchant(parsed, source),
             "gamemode" => self.gamemode(parsed, source),
             "defaultgamemode" => {}
-            "data" => self.data(parsed, source),
+            "waypoint" => {
+                self.selectors_in(parsed.arguments.iter().map(|(_, v)| v), source);
+                let dim = source.dim.unwrap_or(self.home_dim);
+                let list = parsed.get("waypoint").is_none();
+                for island in self.islands.iter() {
+                    let region = &island.region;
+                    if (region.dim == dim
+                        && (!region.players.is_empty()
+                            || (list && !region.mob_waypoints.is_empty())))
+                        || (list && region.global.waypoints.has_listed_mob(dim, region))
+                    {
+                        self.set.insert(island.id);
+                    }
+                }
+            }
+            "compute" | "data" => self.data(parsed, source),
             "execute" => self.execute(parsed, source, depth),
             _ => self.fallback = true,
         }
@@ -582,7 +599,7 @@ impl Planner<'_> {
     }
 
     fn data(&mut self, parsed: &ParsedCommand, source: source::Source) {
-        for name in ["target", "source"] {
+        for name in ["target", "source", "computePos"] {
             if let Some(value) = parsed.get(name)
                 && let Some(pos) = self.block_at(value, source)
             {

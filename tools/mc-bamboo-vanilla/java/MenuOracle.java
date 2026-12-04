@@ -1,6 +1,7 @@
 import com.google.common.hash.HashCode;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonElement;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFutureListener;
 import java.io.BufferedWriter;
@@ -196,6 +197,269 @@ public final class MenuOracle {
     private static FakeServer SERVER;
     private static final Map<RecipeType<?>, List<RecipeHolder<?>>> BY_TYPE = new HashMap<>();
 
+    private static LayeredRegistryAccess<RegistryLayer> frozen;
+    private static net.minecraft.server.ServerAdvancementManager advancementTree;
+    private static PlayerAdvancements reloadedPlayer;
+    private static List<String> reloadPackets;
+    private static JsonArray reloadPayloads;
+
+    private static JsonArray itemAndCount(ItemStack stack) {
+        JsonArray value = new JsonArray();
+        value.add(BuiltInRegistries.ITEM.getId(stack.getItem()));
+        value.add(stack.getCount());
+        return value;
+    }
+
+    private static JsonObject reloadMenu(java.nio.file.Path folder, String pack) throws Exception {
+        FakePlayer player = FakePlayer.create(7, false);
+        set(ServerPlayer.class, player, "recipeBook", new net.minecraft.stats.ServerRecipeBook((key, output) -> {}));
+        CraftingMenu menu = new CraftingMenu(1, player.getInventory(), ContainerLevelAccess.create(player.level(), BlockPos.ZERO));
+        player.containerMenu = menu;
+        for (int slot : new int[]{1, 4}) {
+            menu.getSlot(slot).set(new ItemStack(Items.OAK_PLANKS, 3));
+        }
+        var access = ContainerLevelAccess.create(player.level(), BlockPos.ZERO);
+        var smith = new SmithingMenu(2, player.getInventory(), access);
+        var stone = new StonecutterMenu(3, player.getInventory(), access);
+        stone.getSlot(0).set(new ItemStack(Items.STONE, 4));
+        boolean choseBricks = false;
+        for (int i = 0; i < stone.getNumberOfVisibleRecipes(); i++) {
+            stone.clickMenuButton(player, i);
+            if (stone.getSlot(1).getItem().is(Items.STONE_BRICKS)) {
+                choseBricks = true;
+                break;
+            }
+        }
+        if (!choseBricks) {
+            throw new IllegalStateException("missing stone bricks");
+        }
+        JsonObject result = new JsonObject();
+        result.add("smithBefore", smithInputs(smith));
+        result.add("initial", itemAndCount(menu.getSlot(0).getItem()));
+        var repository = ServerPacksSource.createPackRepository(folder, new net.minecraft.world.level.validation.DirectoryValidator(path -> false));
+        repository.reload();
+        repository.setSelected(List.of("vanilla", pack));
+        try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
+            var pending = TagLoader.loadTagsForExistingRegistries(resources, frozen.compositeAccess());
+            var managers = ReloadableServerResources.loadResources(resources, frozen, pending, FeatureFlags.DEFAULT_FLAGS,
+                    Commands.CommandSelection.DEDICATED, LevelBasedPermissionSet.GAMEMASTER, ForkJoinPool.commonPool(), Runnable::run).get();
+            managers.updateComponentsAndStaticRegistryTags();
+            managers.getRecipeManager().finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
+            RECIPES = managers.getRecipeManager();
+            SERVER.recipes = RECIPES;
+            var roster = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            var base = net.minecraft.server.players.PlayerList.class;
+            set(base, roster, "server", SERVER);
+            set(base, roster, "players", List.of(player));
+            set(base, roster, "registries", frozen);
+            reloadedPlayer = new PlayerAdvancements(net.minecraft.util.datafix.DataFixers.getDataFixer(), roster, advancementTree, folder.resolve(java.util.UUID.randomUUID() + "-player.json"), player);
+            set(base, roster, "advancements", Map.of(player.getGameProfile().id(), reloadedPlayer));
+            advancementTree = managers.getAdvancements();
+            reloadPackets = new ArrayList<>();
+            reloadPayloads = new JsonArray();
+            roster.reloadResources();
+            result.add("afterReload", itemAndCount(menu.getSlot(0).getItem()));
+            menu.broadcastChanges();
+            result.add("afterBroadcast", itemAndCount(menu.getSlot(0).getItem()));
+            JsonArray packets = new JsonArray();
+            reloadPackets.forEach(packets::add);
+            result.add("packets", packets);
+            reloadPackets = null;
+            result.add("reloadPayloads", reloadPayloads);
+            reloadPayloads = null;
+            menu.clicked(0, 0, ContainerInput.PICKUP, player);
+            result.add("take", itemAndCount(menu.getCarried()));
+            result.add("next", itemAndCount(menu.getSlot(0).getItem()));
+            JsonArray inputs = new JsonArray();
+            inputs.add(menu.getSlot(1).getItem().getCount());
+            inputs.add(menu.getSlot(4).getItem().getCount());
+            result.add("inputs", inputs);
+            result.add("smithAfter", smithInputs(smith));
+            result.add("smithReopened", smithInputs(new SmithingMenu(4, player.getInventory(), access)));
+            JsonArray stoneFacts = new JsonArray();
+            stoneFacts.add(itemAndCount(stone.getSlot(1).getItem()));
+            stone.clicked(1, 0, ContainerInput.PICKUP, player);
+            stoneFacts.add(itemAndCount(stone.getCarried()));
+            stoneFacts.add(itemAndCount(stone.getSlot(1).getItem()));
+            stone.setCarried(ItemStack.EMPTY);
+            stone.clicked(1, 0, ContainerInput.PICKUP, player);
+            stoneFacts.add(itemAndCount(stone.getCarried()));
+            stoneFacts.add(itemAndCount(stone.getSlot(1).getItem()));
+            stone.getSlot(0).set(ItemStack.EMPTY);
+            stone.getSlot(0).set(new ItemStack(Items.STONE, 2));
+            boolean foundDiamond = false;
+            for (int i = 0; i < stone.getNumberOfVisibleRecipes(); i++) {
+                stone.clickMenuButton(player, i);
+                if (stone.getSlot(1).getItem().is(Items.DIAMOND)) {
+                    foundDiamond = true;
+                    break;
+                }
+            }
+            stoneFacts.add(foundDiamond);
+            result.add("stone", stoneFacts);
+            result.add("rewardRecipients", rewardRecipients(player, roster, managers, result));
+            result.add("lifecycle", lifecycle(repository, pack, player, roster));
+        }
+        return result;
+    }
+
+    private static JsonArray rewardRecipients(FakePlayer owner, net.minecraft.server.players.PlayerList roster,
+                                              ReloadableServerResources managers, JsonObject report) throws Exception {
+        var players = List.of(owner, FakePlayer.create(8, false), FakePlayer.create(9, false));
+        for (int index = 0; index < players.size(); index++) {
+            FakePlayer player = players.get(index);
+            var uuid = new java.util.UUID(0, index + 1);
+            set(Entity.class, player, "uuid", uuid);
+            set(ServerPlayer.class, player, "server", SERVER);
+            set(ServerPlayer.class, player, "recipeBook", new net.minecraft.stats.ServerRecipeBook((key, output) -> SERVER.recipes.listDisplaysForRecipe(key, output)));
+            set(ServerPlayer.class, player, "commandSource", net.minecraft.commands.CommandSource.NULL);
+            set(Player.class, player, "gameProfile", new com.mojang.authlib.GameProfile(uuid, "Member" + index));
+            ((SilentListener) player.connection).rewardPackets = new JsonArray();
+        }
+        set(net.minecraft.server.players.PlayerList.class, roster, "players", players);
+        SERVER.setPlayerList(roster);
+        SERVER.commands = managers.getCommands();
+        set(net.minecraft.server.MinecraftServer.class, SERVER, "functionManager",
+                new net.minecraft.server.ServerFunctionManager(SERVER, managers.getFunctionLibrary()));
+        var holder = managers.getAdvancements().get(net.minecraft.resources.Identifier.parse("probe:roster"));
+        holder.value().rewards().grant(owner);
+        JsonArray result = new JsonArray();
+        for (FakePlayer player : players) {
+            result.add(((SilentListener) player.connection).rewardPackets.deepCopy());
+        }
+        if (result.get(0).getAsJsonArray().size() != 2 || result.get(1).getAsJsonArray().size() != 1
+                || result.get(2).getAsJsonArray().size() != 1) {
+            throw new IllegalStateException("unexpected reward recipients " + result);
+        }
+        for (FakePlayer player : players) {
+            ((SilentListener) player.connection).chain = new JsonArray();
+        }
+        var book = new net.minecraft.stats.ServerRecipeBook((key, output) -> SERVER.recipes.listDisplaysForRecipe(key, output));
+        set(ServerPlayer.class, owner, "recipeBook", book);
+        owner.realCraft = true;
+        reloadedPlayer.flushDirty(owner, true);
+        ((SilentListener) owner.connection).chain = new JsonArray();
+        var bench = new CraftingMenu(5, owner.getInventory(), ContainerLevelAccess.create(owner.level(), BlockPos.ZERO));
+        owner.containerMenu = bench;
+        bench.getSlot(1).set(new ItemStack(Items.DIRT));
+        var chain = new JsonObject();
+        chain.add("result", itemAndCount(bench.getSlot(0).getItem()));
+        bench.clicked(0, 0, ContainerInput.PICKUP, owner);
+        var key = net.minecraft.resources.Identifier.parse("probe:craft");
+        var advancement = reloadedPlayer.getOrStartProgress(managers.getAdvancements().get(key));
+        chain.addProperty("done", advancement.isDone());
+        if (!advancement.isDone()) throw new IllegalStateException("craft did not award " + key);
+        set(net.minecraft.advancements.CriterionProgress.class, advancement.getCriterion("made"), "obtained", java.time.Instant.ofEpochSecond(1700000000));
+        reloadedPlayer.flushDirty(owner, true);
+        var messages = new JsonArray();
+        for (FakePlayer player : players) messages.add(((SilentListener) player.connection).chain.deepCopy());
+        chain.add("packets", messages);
+        chain.add("take", itemAndCount(bench.getCarried()));
+        report.add("craft", chain);
+        return result;
+    }
+
+    private static ReloadableServerResources candidate(net.minecraft.server.packs.repository.PackRepository repository,
+                                                       List<String> enabled) throws Exception {
+        repository.setSelected(enabled);
+        try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
+            var pending = TagLoader.loadTagsForExistingRegistries(resources, frozen.compositeAccess());
+            return ReloadableServerResources.loadResources(resources, frozen, pending, FeatureFlags.DEFAULT_FLAGS,
+                    Commands.CommandSelection.DEDICATED, LevelBasedPermissionSet.GAMEMASTER,
+                    ForkJoinPool.commonPool(), Runnable::run).get();
+        }
+    }
+
+    private static JsonElement earth(net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket packet) {
+        var values = packet.tags().get(Registries.ITEM).tags().get(net.minecraft.resources.Identifier.parse("probe:earth"));
+        if (values == null) return com.google.gson.JsonNull.INSTANCE;
+        var array = new JsonArray();
+        for (int value : values) array.add(value);
+        return array;
+    }
+
+    private static JsonObject lifecycle(net.minecraft.server.packs.repository.PackRepository repository, String pack,
+            FakePlayer owner, net.minecraft.server.players.PlayerList roster) throws Exception {
+        var report = new JsonObject();
+        var rows = new JsonArray();
+        var listener = (SilentListener) owner.connection;
+        var id = net.minecraft.resources.Identifier.parse("probe:craft");
+        var recipe = ResourceKey.create(Registries.RECIPE, net.minecraft.resources.Identifier.parse("probe:prize"));
+        var task = new net.minecraft.server.network.config.SynchronizeRegistriesTask(List.of(), frozen);
+        for (boolean install : new boolean[]{false, true}) {
+            if (install) task.start(packet -> {});
+            var managers = candidate(repository, install ? List.of("vanilla", pack) : List.of("vanilla"));
+            managers.updateComponentsAndStaticRegistryTags();
+            RECIPES = managers.getRecipeManager();
+            RECIPES.finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
+            SERVER.recipes = RECIPES;
+            advancementTree = managers.getAdvancements();
+            SERVER.commands = managers.getCommands();
+            set(net.minecraft.server.MinecraftServer.class, SERVER, "functionManager",
+                    new net.minecraft.server.ServerFunctionManager(SERVER, managers.getFunctionLibrary()));
+            reloadedPlayer.save();
+            listener.sync = new JsonArray();
+            roster.reloadResources();
+            var row = new JsonObject();
+            row.add("sync", listener.sync);
+            listener.sync = null;
+            var holder = advancementTree.get(id);
+            row.addProperty("definition", holder != null);
+            row.addProperty("done", holder != null && reloadedPlayer.getOrStartProgress(holder).isDone());
+            row.addProperty("known", RECIPES.byKey(recipe).isPresent() && owner.getRecipeBook().contains(recipe));
+            rows.add(row);
+        }
+        report.add("switches", rows);
+        var joining = FakePlayer.create(false);
+        var joinPackets = new JsonArray();
+        task.handleResponse(List.of(), packet -> {
+            if (packet instanceof net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket tags) joinPackets.add(earth(tags));
+        });
+        var joinListener = (SilentListener) joining.connection;
+        joinListener.sync = joinPackets;
+        joining.connection.send(new net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket(RECIPES.getSynchronizedItemProperties(), RECIPES.getSynchronizedStonecutterRecipes()));
+        new net.minecraft.stats.ServerRecipeBook(RECIPES::listDisplaysForRecipe).sendInitialRecipeBook(joining);
+        report.add("join", joinPackets);
+
+        var oldRecipes = SERVER.recipes;
+        var oldTree = advancementTree;
+        var oldFunction = SERVER.getFunctions();
+        var failures = new JsonArray();
+        for (var player : roster.getPlayers()) {
+            var listenerForPlayer = (SilentListener) player.connection;
+            listenerForPlayer.failures = new JsonArray();
+            failures.add(listenerForPlayer.failures);
+        }
+        var source = owner.createCommandSourceStack().withSource(new net.minecraft.commands.CommandSource() {
+            public void sendSystemMessage(net.minecraft.network.chat.Component message) {
+                owner.connection.send(new net.minecraft.network.protocol.game.ClientboundSystemChatPacket(message, false));
+            }
+            public boolean acceptsSuccess() { return true; }
+            public boolean acceptsFailure() { return true; }
+            public boolean shouldInformAdmins() { return false; }
+        });
+        try {
+            candidate(repository, List.of("vanilla", pack, pack.endsWith(".zip") ? "file/broken.zip" : "file/broken"));
+            throw new IllegalStateException("broken pack loaded");
+        } catch (java.util.concurrent.ExecutionException invalid) {
+            SERVER.reloadResult = java.util.concurrent.CompletableFuture.failedFuture(invalid.getCause());
+            net.minecraft.server.commands.ReloadCommand.reloadPacks(List.of(), source);
+            SERVER.reloadResult = null;
+        }
+        if (failures.get(0).getAsJsonArray().size() != 1 || !failures.get(1).getAsJsonArray().isEmpty() ||
+                !failures.get(2).getAsJsonArray().isEmpty()) throw new IllegalStateException("unexpected failure recipients " + failures);
+        report.add("failures", failures);
+        report.addProperty("retained", oldRecipes == SERVER.recipes && oldTree == advancementTree && oldFunction == SERVER.getFunctions() && RECIPES.byKey(recipe).isPresent());
+        return report;
+    }
+
+    private static JsonArray smithInputs(SmithingMenu menu) {
+        JsonArray slots = new JsonArray();
+        for (int i = 0; i < 3; i++) {
+            slots.add(menu.getSlot(i).mayPlace(new ItemStack(Items.DIRT)));
+        }
+        return slots;
+    }
     private MenuOracle() {
     }
 
@@ -214,13 +478,16 @@ public final class MenuOracle {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         // 官方日志默认写 stdout。日志框架初始化时记下 System.out，要抢在这之前换掉。
         System.setOut(log);
-        Options options = Options.parse(args);
 
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         loadItemComponents();
         try (Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), OUTPUT_BUFFER)) {
-            new Oracle(options, out).run();
+            if (args.length == 3 && args[0].equals("--pack-reload")) {
+                out.write(reloadMenu(java.nio.file.Path.of(args[1]), args[2]).toString());
+            } else {
+                new Oracle(Options.parse(args), out).run();
+            }
         }
     }
 
@@ -251,6 +518,8 @@ public final class MenuOracle {
             managers.updateComponentsAndStaticRegistryTags();
             managers.getRecipeManager().finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
             RECIPES = managers.getRecipeManager();
+            frozen = layers;
+            advancementTree = managers.getAdvancements();
             REGISTRIES = layers.compositeAccess();
             LOOT_TABLES = managers.fullRegistries();
         }
@@ -2263,8 +2532,30 @@ public final class MenuOracle {
 
     /** 只有 getRecipeManager 和 getGameRules 会被菜单用到。 */
     private static final class FakeServer extends DedicatedServer {
+        private java.util.concurrent.CompletableFuture<Void> reloadResult;
+
+        @Override
+        public java.util.concurrent.CompletableFuture<Void> reloadResources(Collection<String> selection) {
+            return reloadResult;
+        }
+
+        @Override
+        public net.minecraft.server.ServerAdvancementManager getAdvancements() {
+            return advancementTree;
+        }
+
         private RecipeManager recipes;
         private GameRules rules;
+        private Commands commands;
+
+        @Override
+        public Commands getCommands() { return commands; }
+
+        @Override
+        public LevelBasedPermissionSet getProfilePermissions(net.minecraft.server.players.NameAndId profile) {
+            return LevelBasedPermissionSet.ALL;
+        }
+
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
@@ -2295,6 +2586,29 @@ public final class MenuOracle {
 
     /** 合成结果直接往 connection 发一个槽包。这里把包丢掉，state id 已经加过了。 */
     private static final class SilentListener extends ServerGamePacketListenerImpl {
+        private JsonArray rewardPackets;
+        private JsonArray chain;
+        private JsonArray sync;
+        private JsonArray failures;
+
+        private static String encoded(Packet<?> packet) {
+            // 初始配方书遍历已知配方的身份哈希集合；照配方同步对拍按显示 ID 固定这次遍历。
+            // The initial book iterates an identity hash set. Use display ID order as in the recipe sync oracle.
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundRecipeBookAddPacket book && book.replace()) {
+                var entries = new ArrayList<>(book.entries());
+                entries.sort(java.util.Comparator.comparingInt(entry -> entry.contents().id().index()));
+                packet = new net.minecraft.network.protocol.game.ClientboundRecipeBookAddPacket(entries, true);
+            }
+            var protocol = net.minecraft.network.protocol.game.GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(REGISTRIES));
+            var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), REGISTRIES);
+            try {
+                protocol.codec().encode(buffer, (Packet)packet);
+                return io.netty.buffer.ByteBufUtil.hexDump(buffer);
+            } finally {
+                buffer.release();
+            }
+        }
+
         private SilentListener() {
             super(null, null, null, null);
         }
@@ -2304,7 +2618,42 @@ public final class MenuOracle {
         }
 
         @Override
-        public void send(Packet<?> packet) {}
+        public void send(Packet<?> packet) {
+            if (failures != null && packet instanceof net.minecraft.network.protocol.game.ClientboundSystemChatPacket) {
+                failures.add(encoded(packet));
+            }
+            if (sync != null) {
+                if (packet instanceof net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket tags) sync.add(earth(tags));
+                if (packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket ||
+                        packet instanceof net.minecraft.network.protocol.game.ClientboundRecipeBookSettingsPacket ||
+                        packet instanceof net.minecraft.network.protocol.game.ClientboundRecipeBookAddPacket) sync.add(encoded(packet));
+            }
+            if (reloadPayloads != null && (packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket ||
+                    packet instanceof net.minecraft.network.protocol.game.ClientboundRecipeBookAddPacket ||
+                    packet instanceof net.minecraft.network.protocol.game.ClientboundRecipeBookSettingsPacket)) reloadPayloads.add(encoded(packet));
+            if (chain != null && (packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateAdvancementsPacket ||
+                    packet instanceof net.minecraft.network.protocol.game.ClientboundRecipeBookAddPacket ||
+                    packet instanceof net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket)) chain.add(encoded(packet));
+            if (rewardPackets != null && packet instanceof net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket animation) {
+                var protocol = net.minecraft.network.protocol.game.GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(REGISTRIES));
+                var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), REGISTRIES);
+                try {
+                    protocol.codec().encode(buffer, animation);
+                    rewardPackets.add(io.netty.buffer.ByteBufUtil.hexDump(buffer));
+                } finally {
+                    buffer.release();
+                }
+            }
+            if (reloadPackets != null) {
+                reloadPackets.add(switch (packet.getClass().getSimpleName()) {
+                    case "ClientboundUpdateTagsPacket" -> "tags";
+                    case "ClientboundUpdateRecipesPacket" -> "recipes";
+                    case "ClientboundRecipeBookSettingsPacket" -> "settings";
+                    case "ClientboundRecipeBookAddPacket" -> "book";
+                    default -> packet.getClass().getSimpleName();
+                });
+            }
+        }
 
         @Override
         public void send(Packet<?> packet, ChannelFutureListener listener) {}
@@ -2380,6 +2729,7 @@ public final class MenuOracle {
     private static final class FakePlayer extends ServerPlayer {
         /** 配方书摆料题记下丢在地上的东西；别的题是 {@code null}，不记。 */
         List<ItemStack> dropped;
+        boolean realCraft;
 
         private FakePlayer() {
             super(null, null, null, null);
@@ -2449,18 +2799,20 @@ public final class MenuOracle {
 
         @Override
         public int awardRecipes(Collection<RecipeHolder<?>> recipes) {
-            return 0;
+            return realCraft ? super.awardRecipes(recipes) : 0;
         }
 
         @Override
-        public void triggerRecipeCrafted(RecipeHolder<?> recipe, List<ItemStack> itemStacks) {}
+        public void triggerRecipeCrafted(RecipeHolder<?> recipe, List<ItemStack> itemStacks) {
+            if (realCraft) super.triggerRecipeCrafted(recipe, itemStacks);
+        }
 
         @Override
         public void onEquipItem(EquipmentSlot slot, ItemStack oldStack, ItemStack stack) {}
 
         @Override
         public PlayerAdvancements getAdvancements() {
-            return EmptyAdvancements.INSTANCE;
+            return reloadedPlayer == null ? EmptyAdvancements.INSTANCE : reloadedPlayer;
         }
 
         /** 铁砧取结果时会异步过滤名字，假玩家没有聊天过滤器。 */

@@ -627,6 +627,9 @@ pub(crate) fn tellraw(
 
 /// 供其他命令读取目标的权限等级。
 pub(crate) fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
+    if let Some(level) = crate::command::source::bound_permission(id) {
+        return level;
+    }
     region
         .holder(crate::command::select::Target::Player(id))
         .players

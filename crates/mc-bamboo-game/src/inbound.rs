@@ -1,7 +1,7 @@
 //! 世界线程和连接任务之间的约定。
 
 use std::sync::{
-    Arc, Mutex, PoisonError,
+    Arc, Mutex, PoisonError, RwLock,
     atomic::{AtomicU64, AtomicUsize, Ordering},
     mpsc::{self, Receiver, Sender, TryRecvError},
 };
@@ -56,6 +56,9 @@ pub struct JoinRequest {
     pub properties: Vec<ProfileProperty>,
     /// Configuration 阶段收到的客户端设置，没收到时是默认值。
     pub client: ClientInformation,
+    /// 配置时已经发给此连接的标签。
+    /// The tag frames sent during this connection’s configuration.
+    pub configuration_tags: Option<Arc<crate::NetworkTags>>,
     /// 转移登录时跳过服务器状态包。
     ///
     /// Skip the server status packet on a transfer login.
@@ -183,11 +186,20 @@ pub struct Sequenced {
 /// player ([`InboundSender::player_channel`]); all of them share one counter.
 pub fn channel() -> (InboundSender, InboundReceiver) {
     let (sender, receiver) = mpsc::channel();
+    let tags = ConfigurationTags(Arc::new(RwLock::new(crate::NetworkTags::core())));
     let sender = InboundSender {
+        tags: tags.clone(),
         stamp: Stamp(Arc::new(AtomicU64::new(0))),
         sender,
     };
-    (sender, InboundReceiver(receiver))
+    (
+        sender,
+        InboundReceiver {
+            receiver,
+            tags,
+            tags_ready: None,
+        },
+    )
 }
 
 /// 收端已经不在了（世界线程结束，或者世界已经不收这名玩家的消息）。
@@ -218,11 +230,18 @@ impl Stamp {
 /// places without a player queue); the world handles them by number all the same.
 #[derive(Clone)]
 pub struct InboundSender {
+    tags: ConfigurationTags,
     stamp: Stamp,
     sender: Sender<Sequenced>,
 }
 
 impl InboundSender {
+    /// 本世界最近一次提交的配置标签。
+    /// The latest configuration tags committed by this world.
+    pub fn configuration_tags(&self) -> Arc<crate::NetworkTags> {
+        Arc::clone(&self.tags.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// 盖上序号发出。世界线程已经结束时失败。
     pub fn send(&self, message: Inbound) -> Result<(), Closed> {
         self.sender
@@ -249,7 +268,20 @@ impl InboundSender {
 /// 主控队列的收端，世界线程持有。
 ///
 /// The master queue's receiver, held by the world thread.
-pub struct InboundReceiver(Receiver<Sequenced>);
+pub struct InboundReceiver {
+    receiver: Receiver<Sequenced>,
+    tags: ConfigurationTags,
+    tags_ready: Option<Box<dyn FnOnce() + Send>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ConfigurationTags(Arc<RwLock<Arc<crate::NetworkTags>>>);
+
+impl ConfigurationTags {
+    pub(crate) fn publish(&self, snapshot: &Arc<crate::NetworkTags>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::clone(snapshot);
+    }
+}
 
 /// 按序号阻塞地逐条取，所有发端都没了时结束。给替换世界线程的测试用。
 ///
@@ -260,25 +292,42 @@ impl IntoIterator for InboundReceiver {
     type IntoIter = std::iter::Map<mpsc::IntoIter<Sequenced>, fn(Sequenced) -> Inbound>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter().map(|sealed| sealed.message)
+        self.receiver.into_iter().map(|sealed| sealed.message)
     }
 }
 
 impl InboundReceiver {
+    /// 存档里的标签可以用于连接配置时通知一次。
+    /// Notify once when the world's initial tags are available for configuration.
+    pub fn on_initial_tags(&mut self, ready: impl FnOnce() + Send + 'static) {
+        self.tags_ready = Some(Box::new(ready));
+    }
+
+    pub(crate) fn publish_initial_tags(
+        &mut self,
+        tags: &Arc<crate::NetworkTags>,
+    ) -> ConfigurationTags {
+        self.tags.publish(tags);
+        if let Some(ready) = self.tags_ready.take() {
+            ready();
+        }
+        self.tags.clone()
+    }
+
     /// 阻塞等下一条。所有发端都没了时返回 `None`。
     pub fn recv(&self) -> Option<Sequenced> {
-        self.0.recv().ok()
+        self.receiver.recv().ok()
     }
 
     /// 不等待地取一条，没有就返回 `None`。
     pub fn try_recv(&self) -> Option<Sequenced> {
-        self.0.try_recv().ok()
+        self.receiver.try_recv().ok()
     }
 
     /// 取出已经到达的全部消息，追加到 `out`。返回发端是不是已经全没了。
     pub(crate) fn drain_into(&self, out: &mut Vec<Sequenced>) -> bool {
         loop {
-            match self.0.try_recv() {
+            match self.receiver.try_recv() {
                 Ok(message) => out.push(message),
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => return true,

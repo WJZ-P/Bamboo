@@ -590,20 +590,7 @@ pub fn hurt_equipment_on_damage(
     random: &LegacyRandom,
     infinite_materials: bool,
 ) -> Option<EquipmentDamage> {
-    if stack.is_empty() {
-        return None;
-    }
-    let patch = ComponentPatch::from_opaque(stack).ok()?;
-    let damage_on_hurt = matches!(
-        defaults::resolve(stack.item, &patch, kinds::EQUIPPABLE),
-        Some(ComponentValue::Equippable(equippable)) if equippable.damage_on_hurt
-    );
-    if !damage_on_hurt
-        || !is_damageable(stack.item, &patch)
-        || !crate::entity::item::can_be_hurt_by_type(stack, kind.name())
-    {
-        return None;
-    }
+    let patch = damageable_equipment(stack, kind)?;
     let spent = durability_change(stack.item, &patch, damage, random, infinite_materials);
     if spent == 0 {
         return None;
@@ -619,6 +606,28 @@ pub fn hurt_equipment_on_damage(
         after,
         broke,
     })
+}
+
+/// 装备能否被这类伤害损耗。 Resolve the component checks of doHurtEquipment.
+pub(crate) fn damageable_equipment(
+    stack: &ItemStack,
+    kind: crate::entity::mob::DamageKind,
+) -> Option<ComponentPatch> {
+    if stack.is_empty() {
+        return None;
+    }
+    let patch = ComponentPatch::from_opaque(stack).ok()?;
+    let damage_on_hurt = matches!(
+        defaults::resolve(stack.item, &patch, kinds::EQUIPPABLE),
+        Some(ComponentValue::Equippable(equippable)) if equippable.damage_on_hurt
+    );
+    if !damage_on_hurt
+        || !is_damageable(stack.item, &patch)
+        || !crate::entity::item::can_be_hurt_by_type(stack, kind.name())
+    {
+        return None;
+    }
+    Some(patch)
 }
 
 /// `getDamageValue`。

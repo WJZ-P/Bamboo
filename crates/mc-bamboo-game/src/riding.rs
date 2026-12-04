@@ -16,10 +16,11 @@
 use std::collections::BTreeMap;
 
 use mc_bamboo_blocks::entity::{
-    EntityKind, EntityUid, FIRST_ENTITY_ID, KindPublic, no_block_collision, sweep_movement,
+    EntityKind, EntityUid, FIRST_ENTITY_ID, KindPublic, enclosed_in_air, no_block_collision,
+    overlaps_new_blocks,
 };
 use mc_bamboo_blocks::{CollisionContext, EntityContext, world::CollisionBlocks};
-use mc_bamboo_core::{BlockPos, Hand, Vec3, mth};
+use mc_bamboo_core::{Hand, Vec3, mth};
 use mc_bamboo_data::registries::attribute;
 use mc_bamboo_protocol::packet::play::MoveVehicle;
 
@@ -46,6 +47,8 @@ pub(crate) struct Riding {
     /// Vanilla `vehicleFirstGood*`: the vehicle position at the end of the last
     /// tick, for the "moved too quickly" test.
     pub(crate) first_good: Vec3,
+    pub(super) client_vehicle_floating: bool,
+    pub(super) floating_ticks: i32,
     /// 官方 `vehicleLastGood*`：上一次接受的载具位置。
     ///
     /// Vanilla `vehicleLastGood*`: the last accepted vehicle position.
@@ -962,12 +965,9 @@ pub(crate) fn open_vehicle_inventory(region: &mut Region, id: PlayerId) {
     crate::menu::station::open_mount(region, id, vehicle);
 }
 
-/// 载具上骑手该站的位置：官方 `AbstractHorse.getPassengerAttachmentPoint`（默认附着点加
-/// 扬蹄偏移）减去骑手的 `VEHICLE` 附着点（玩家在脚底，是 0）。羊驼覆写时不加扬蹄偏移。
+/// 坐骑的乘客附着点。马科扬蹄时调整偏移，羊驼保持默认值。
 ///
-/// Where the rider sits on the vehicle: vanilla `AbstractHorse.getPassengerAttachmentPoint`
-/// (the default point plus the rearing offset) minus the rider's own `VEHICLE`
-/// attachment point (the feet, zero for a player). Llamas override it without rearing.
+/// The mount's passenger attachment point. Rearing changes the offset for equines except llamas.
 fn passenger_offset(
     mob: &mc_bamboo_blocks::entity::mob::MobPublic,
     yaw: f32,
@@ -1009,6 +1009,10 @@ pub(crate) fn tick(region: &mut Region) {
     // riding or not.
     for player in region.players.values_mut() {
         player.riding.boarding_cooldown = player.riding.boarding_cooldown.saturating_sub(1);
+        if player.riding.vehicle.is_none() {
+            player.riding.client_vehicle_floating = false;
+            player.riding.floating_ticks = 0;
+        }
     }
     // 载具在实体阶段死亡 / 被移除 / `ejectPassengers`：方块层只记下被甩的玩家，
     // 官方的 `Avatar.removeVehicle` 落位在这里和玩家自己的阶段一起做。
@@ -1032,7 +1036,10 @@ pub(crate) fn tick(region: &mut Region) {
             stop_riding(region, id);
             continue;
         }
-        let vehicle = player.riding.vehicle.expect("刚刚筛过");
+        let Some(vehicle) = player.riding.vehicle else {
+            continue;
+        };
+        let scale = player.attributes.value(attribute::SCALE) as f32;
         let (is_passenger, position, offset, distance_stat) = {
             let Some(public) = region.entities.public_at(vehicle) else {
                 stop_riding(region, id);
@@ -1081,7 +1088,11 @@ pub(crate) fn tick(region: &mut Region) {
             stop_riding(region, id);
             continue;
         }
-        let target = position.add(offset);
+        // 玩家在载具上的挂点是 Avatar.DEFAULT_VEHICLE_ATTACHMENT。
+        // Subtract the rider's scaled vehicle attachment from the mount's passenger point.
+        let target = position
+            .add(offset)
+            .subtract(Vec3::new(0.0, 0.6 * f64::from(scale), 0.0));
         // 官方 `ServerGamePacketListenerImpl.tickPlayer` 只在载具的
         // `getControllingPassenger()` 是这名玩家时才记 `lastVehicle`，而
         // `AbstractHorse.getControllingPassenger` 要求上了鞍。没上鞍的载具能骑，
@@ -1098,6 +1109,30 @@ pub(crate) fn tick(region: &mut Region) {
             player.riding.first_good = position;
             player.riding.last_good = position;
             player.riding.last_vehicle = saddled.then_some(vehicle);
+            if saddled && player.riding.client_vehicle_floating {
+                player.riding.floating_ticks = player.riding.floating_ticks.saturating_add(1);
+                let gravity = region
+                    .entities
+                    .public_at(vehicle)
+                    .map_or(0.0, |e| match &e.kind {
+                        KindPublic::Mob(mob) => mob.attributes.value(attribute::GRAVITY),
+                        KindPublic::Boat(_) => mc_bamboo_blocks::entity::boat::DEFAULT_GRAVITY,
+                        _ => 0.0,
+                    });
+                if player.riding.floating_ticks > crate::player_move::flying_tick_limit(gravity) {
+                    region.links.kick(
+                        id,
+                        &mc_bamboo_protocol::text::Component::translate(
+                            "multiplayer.disconnect.flying",
+                            [],
+                        ),
+                    );
+                    continue;
+                }
+            } else {
+                player.riding.client_vehicle_floating = false;
+                player.riding.floating_ticks = 0;
+            }
             // 官方 `ServerPlayer.rideTick`：`super.rideTick()` 前后的位置差交给
             // `checkRidingStatistics`，按载具类型记距离。
             //
@@ -1227,7 +1262,7 @@ pub(crate) fn on_move_vehicle(
     on_ground: bool,
 ) {
     let now = region.tick.game_time();
-    let Some(player) = region.players.get_mut(&id) else {
+    let Some(player) = region.players.get(&id) else {
         return;
     };
     if contains_invalid_values(position, yaw, pitch) {
@@ -1240,7 +1275,30 @@ pub(crate) fn on_move_vehicle(
         );
         return;
     }
+    if !player.motion.client_loaded() {
+        return;
+    }
+    if let Some(awaiting) = player.teleport.awaiting_position {
+        if region.tick.since(player.teleport.sent_at) > crate::movement::TELEPORT_RESEND_TICKS
+            && let Some(player) = region.players.get_mut(&id)
+        {
+            crate::movement::teleport(
+                player,
+                &mut region.links,
+                &mut region.player_grid,
+                region.tick,
+                awaiting,
+            );
+        }
+        return;
+    }
     let Some(vehicle) = player.riding.vehicle else {
+        return;
+    };
+    let vehicle = root_vehicle(region, vehicle);
+    let controls =
+        player.riding.last_vehicle == Some(vehicle) && controls_vehicle(region, id, vehicle);
+    let Some(player) = region.players.get_mut(&id) else {
         return;
     };
     // 只有「上一刻由这名玩家控制的那只」才收位置；其余的按官方那样把载具位置发回去。
@@ -1249,7 +1307,7 @@ pub(crate) fn on_move_vehicle(
     // Only the vehicle this player controlled last tick is accepted; otherwise the
     // vehicle position is sent back, as vanilla does. Vanilla resets after 20 ticks
     // or as soon as the packet position is more than one block from the vehicle.
-    if player.riding.last_vehicle != Some(vehicle) {
+    if !controls {
         let snap = region.entities.public_at(vehicle).map(|public| {
             let pitch = match &public.kind {
                 KindPublic::Mob(mob) => mob.x_rot,
@@ -1284,13 +1342,13 @@ pub(crate) fn on_move_vehicle(
     let Some(public) = region.entities.public_at(vehicle) else {
         return;
     };
-    let (step, vehicle_pitch): (f32, f32) = match &public.kind {
+    let (vehicle_pitch, exempt, boat) = match &public.kind {
         KindPublic::Mob(mob) => (
-            mob.attributes.value(attribute::STEP_HEIGHT) as f32,
             mob.x_rot,
+            mob.no_gravity || mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast,
+            false,
         ),
-        // 船和矿车没有俯仰角，`maxUpStep` 为 0，不上台阶。
-        KindPublic::Boat(_) | KindPublic::Minecart(_) => (0.0, 0.0),
+        KindPublic::Boat(_) => (0.0, false, true),
         _ => return,
     };
     // 「移动太快」：和上一刻末的位置差太多就拉回去，官方阈值是 100 个平方格。
@@ -1329,68 +1387,154 @@ pub(crate) fn on_move_vehicle(
         &public.kind,
         KindPublic::Mob(mob) if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Strider
     );
-    let context = vehicle_context(start, stands_on_lava);
+    let requested = target.subtract(player.riding.last_good);
+    let area = old_box
+        .expanded_towards(requested.x, requested.y, requested.z)
+        .expanded_towards(
+            target.x - start.x - requested.x,
+            target.y - start.y - requested.y,
+            target.z - start.z - requested.z,
+        )
+        .inflated(1.0e-7);
+    let colliders = vehicle_colliders(region, vehicle, boat, area);
+    let (mut level, ticks) = region.entity_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let Some((swept, stood, distance)) = world.run_on_entity(vehicle, |entity, ctx| {
+        let stood = entity.vertical_collision_below;
+        entity.move_client_vehicle(ctx, requested, &colliders);
+        (entity.position, stood, entity.fall_distance)
+    }) else {
+        return;
+    };
+    let effects = world.into_effects();
+    crate::interaction::send_effects(region, None, &effects);
+
     let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
-    let border = region.global.world_border.clone();
-    let swept = start.add(sweep_movement(
-        target.subtract(player.riding.last_good),
-        old_box,
-        step,
-        public.on_ground,
-        context,
-        CollisionBlocks {
-            block_at: |pos| blocks.state(pos),
-            piston_at: |pos| blocks.piston(pos),
-            shulker_at: |pos| blocks.shulker(pos),
-        },
-        &border,
-    ));
-    let x_error = target.x - swept.x;
-    let mut y_error = target.y - swept.y;
-    // 官方这个条件恒为真，竖直误差不计入 moved wrongly。
-    //
-    // This condition is always true in vanilla, so vertical error never counts as moved wrongly.
-    if y_error > -0.5 || y_error < 0.5 {
-        y_error = 0.0;
-    }
-    let z_error = target.z - swept.z;
-    let moved_wrongly = x_error * x_error + y_error * y_error + z_error * z_error;
-    // 官方 `level.noCollision(vehicle, oldAABB)` 是方块和边界都不碰。实体之间的碰撞
-    // （`isEntityCollidingWithAnythingNew`）Bamboo 没有建模，见 README 的已知限制。
-    //
-    // Vanilla `level.noCollision(vehicle, oldAABB)` means no block or border collision.
-    // Entity-entity collisions (`isEntityCollidingWithAnythingNew`) are not modelled in
-    // Bamboo; see the known limitations in the README.
-    let old_clear = no_block_collision(
-        old_box,
-        context,
-        CollisionBlocks {
-            block_at: |pos: BlockPos| blocks.state(pos),
-            piston_at: |pos| blocks.piston(pos),
-            shulker_at: |pos| blocks.shulker(pos),
-        },
-    ) && border.no_border_collision(start.x, start.z, old_box);
-    if moved_wrongly > 0.0625 && old_clear {
-        // 官方把位置拉回移动前，朝向仍用包里的，再把载具位置发回客户端。
-        //
-        // Vanilla snaps the position back to where it was before the move, keeps
-        // the packet's rotation and sends the vehicle position back.
-        let back = MoveVehicle {
-            position: start,
-            yaw: target_yaw,
-            pitch: target_pitch,
-        };
-        region.links.send(id, &back);
+    let error = target.subtract(swept);
+    let moved_wrongly = error.x * error.x + error.z * error.z > 0.0625;
+    let collision_blocks = || CollisionBlocks {
+        block_at: |p| blocks.state(p),
+        piston_at: |p| blocks.piston(p),
+        shulker_at: |p| blocks.shulker(p),
+    };
+    let pre_move = vehicle_context(start, stands_on_lava, distance, true);
+    let new_box = old_box.moved(target.x - start.x, target.y - start.y, target.z - start.z);
+    let shrink = f64::from(1.0e-5_f32);
+    let old_deflated = old_box.deflated(shrink);
+    let new_deflated = new_box.deflated(shrink);
+    let reject = moved_wrongly
+        && no_block_collision(
+            old_box,
+            vehicle_context(swept, stands_on_lava, distance, false),
+            collision_blocks(),
+        )
+        && !colliders.iter().any(|other| old_box.intersects(*other))
+        && region
+            .global
+            .world_border
+            .no_border_collision(swept.x, swept.z, old_box)
+        || overlaps_new_blocks(
+            old_box,
+            old_box,
+            start,
+            target,
+            pre_move,
+            collision_blocks(),
+        )
+        || colliders
+            .iter()
+            .any(|other| new_deflated.intersects(*other) && !old_deflated.intersects(*other));
+    if reject {
         region.entities.with_mut(vehicle, |entity| {
-            set_pose(entity, start, target_yaw, target_pitch)
+            set_pose(entity, start, target_yaw, target_pitch);
+            entity.remove_latest_movement_recording();
         });
+        region.links.send(
+            id,
+            &MoveVehicle {
+                position: start,
+                yaw: target_yaw,
+                pitch: target_pitch,
+            },
+        );
         return;
     }
-    player.riding.last_good = target;
-    region.entities.with_mut(vehicle, |entity| {
+    let floating = requested.y >= -0.03125
+        && !stood
+        && !exempt
+        && !region.global.properties.allow_flight
+        && enclosed_in_air(new_box, |pos| blocks.state(pos));
+    let movement = target.subtract(start);
+    if let Some(player) = region.players.get_mut(&id) {
+        player.motion.known_movement = movement;
+        player.riding.last_good = target;
+        player.riding.client_vehicle_floating = floating;
+    }
+    let (mut level, ticks) = region.entity_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    world.run_on_entity(vehicle, |entity, ctx| {
         set_pose(entity, target, target_yaw, target_pitch);
-        entity.on_ground = on_ground;
+        entity.check_client_vehicle_fall(ctx, movement, on_ground);
     });
+    let effects = world.into_effects();
+    crate::interaction::send_effects(region, None, &effects);
+}
+
+fn vehicle_colliders(
+    region: &Region,
+    vehicle: EntityUid,
+    boat: bool,
+    area: mc_bamboo_blocks::Aabb,
+) -> Vec<mc_bamboo_blocks::Aabb> {
+    let mut result = Vec::new();
+    if boat || region.entities.has_hard_colliders() {
+        region.entities.for_each_in(area, &mut |other| {
+            if other.uid == vehicle || other.removed {
+                return;
+            }
+            let pushable = boat
+                && match &other.kind {
+                    KindPublic::Mob(mob) => mob.mob_type.is_pushable() && mob.is_alive(),
+                    KindPublic::Minecart(_) => true,
+                    _ => false,
+                };
+            if (pushable || mc_bamboo_blocks::entity::store::is_hard_colliding(other))
+                && root_vehicle(region, other.uid) != vehicle
+            {
+                result.push(other.bounding_box());
+            }
+        });
+    }
+    if boat {
+        let x = (area.min_x + area.max_x) * 0.5;
+        let z = (area.min_z + area.max_z) * 0.5;
+        let radius = (area.max_x - area.min_x).max(area.max_z - area.min_z) * 0.5 + 1.0;
+        for id in region.player_grid.near(x, z, radius) {
+            if let Some(player) = region.players.get(&id)
+                && !player.dead
+                && player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+                && player
+                    .riding
+                    .vehicle
+                    .is_none_or(|v| root_vehicle(region, v) != vehicle)
+            {
+                let at = player.position();
+                let half = f64::from(0.3_f32);
+                let bounds = mc_bamboo_blocks::Aabb::new(
+                    at.x - half,
+                    at.y,
+                    at.z - half,
+                    at.x + half,
+                    at.y + f64::from(player.height()),
+                    at.z + half,
+                );
+                if area.intersects(bounds) {
+                    result.push(bounds);
+                }
+            }
+        }
+    }
+    result
 }
 
 /// 官方的 `absSnapTo(x, y, z, yRot, xRot)`：位置、朝向、头身朝向一起设，不改落地标记。
@@ -1412,13 +1556,18 @@ fn set_pose(entity: &mut mc_bamboo_blocks::entity::Entity, position: Vec3, yaw: 
 ///
 /// The vehicle's collision context, vanilla `CollisionContext.of(vehicle)`. Equines
 /// never sneak, so `isDescending()` is false, and they are not powder-snow walkable.
-fn vehicle_context(position: Vec3, stands_on_lava: bool) -> CollisionContext {
+fn vehicle_context(
+    position: Vec3,
+    stands_on_lava: bool,
+    fall_distance: f64,
+    placement: bool,
+) -> CollisionContext {
     CollisionContext::Entity(EntityContext {
-        fall_distance: 0.0,
+        fall_distance,
         bottom: position.y,
         falling_block: false,
         descending: false,
-        placement: false,
+        placement,
         powder_snow_walkable: false,
         stands_on_lava,
     })

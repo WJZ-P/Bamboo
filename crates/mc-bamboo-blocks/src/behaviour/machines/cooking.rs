@@ -15,7 +15,7 @@ use mc_bamboo_data::{BlockClass, CookingKind, Recipe, RecipeKind, RecipeType, it
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_recipes::{
-    RecipeManager, assemble, cooking_fuel, crafting_remainder, max_stack_size,
+    RecipeHandle, RecipeSource, assemble, cooking_fuel, crafting_remainder, max_stack_size,
     same_item_same_components,
 };
 
@@ -56,9 +56,10 @@ pub struct FurnaceEntity {
     cooking_total_time: i32,
     speed_multiplier: f32,
     /// 官方 `recipesUsed`：配方 ID 和做过的次数。
-    recipes_used: Vec<(&'static str, i32)>,
+    recipes_used: Vec<(std::borrow::Cow<'static, str>, i32)>,
     /// 官方 `quickCheck` 缓存的上一份配方。
-    last_recipe: Option<&'static Recipe>,
+    recipes: RecipeSource,
+    last_recipe: Option<RecipeHandle>,
     /// 一段没有可见事件的安静刻：`since` 之后每刻只按 `lit_step` / `cook_step`
     /// 线性推进两个数值，直到 `wake_at` 那一刻必须真跑 `server_tick`。
     sleep: Option<Sleep>,
@@ -88,6 +89,7 @@ impl FurnaceEntity {
             cooking_total_time: 0,
             speed_multiplier: 1.0,
             recipes_used: Vec::new(),
+            recipes: Default::default(),
             last_recipe: None,
             sleep: None,
         }
@@ -174,18 +176,28 @@ impl FurnaceEntity {
     }
 
     /// 录制层要看到的、数据槽之外的内部状态：配方缓存和配方统计。
-    pub fn recipe_facts(&self) -> (Option<&'static str>, Vec<(&'static str, i32)>) {
+    pub fn recipe_facts(&self) -> (Option<&str>, Vec<(&str, i32)>) {
         (
-            self.last_recipe.map(|recipe| recipe.id),
-            self.recipes_used.clone(),
+            self.last_recipe.as_ref().map(|recipe| recipe.get().id),
+            self.recipes_used
+                .iter()
+                .map(|(k, v)| (k.as_ref(), *v))
+                .collect(),
         )
     }
 
     /// 存档读回时直接写官方的五个数值槽，不重算配方缓存。
-    pub fn set_archive_values(&mut self, speed: f32, recipes_used: Vec<(&'static str, i32)>) {
+    pub fn set_archive_values<S: Into<std::borrow::Cow<'static, str>>>(
+        &mut self,
+        speed: f32,
+        recipes_used: Vec<(S, i32)>,
+    ) {
         self.materialize(block_entity_clock().saturating_sub(1));
         self.speed_multiplier = speed;
-        self.recipes_used = recipes_used;
+        self.recipes_used = recipes_used
+            .into_iter()
+            .map(|(k, v)| (k.into(), v))
+            .collect();
         self.last_recipe = None;
     }
 
@@ -272,11 +284,12 @@ impl FurnaceEntity {
     }
 
     /// 官方 `RecipeManager.CachedCheck.getRecipeFor`：先试上一份配方，再按注册表顺序找。
-    fn recipe_for(&mut self, stack: &ItemStack) -> Option<&'static Recipe> {
-        let recipe =
-            RecipeManager::global().get_recipe_for(self.recipe_type(), stack, self.last_recipe);
-        if let Some(recipe) = recipe {
-            self.last_recipe = Some(recipe);
+    fn recipe_for(&mut self, stack: &ItemStack) -> Option<RecipeHandle> {
+        let recipe = self
+            .recipes
+            .find(self.recipe_type(), stack, self.last_recipe.as_ref());
+        if let Some(recipe) = &recipe {
+            self.last_recipe = Some(recipe.clone());
         }
         recipe
     }
@@ -315,7 +328,7 @@ impl FurnaceEntity {
     fn total_cook_time(&mut self) -> i32 {
         let input = self.items[SLOT_INPUT].clone();
         self.recipe_for(&input)
-            .map_or(BURN_TIME_STANDARD, |recipe| self.cook_time_of(recipe))
+            .map_or(BURN_TIME_STANDARD, |recipe| self.cook_time_of(recipe.get()))
     }
 
     /// 官方 `canBurn`。
@@ -369,15 +382,15 @@ impl FurnaceEntity {
     }
 
     /// 官方 `setRecipeUsed`：记一次配方统计。
-    fn set_recipe_used(&mut self, recipe: &'static Recipe) {
+    fn set_recipe_used(&mut self, recipe: &RecipeHandle) {
         if let Some((_, count)) = self
             .recipes_used
             .iter_mut()
-            .find(|(id, _)| *id == recipe.id)
+            .find(|(id, _)| *id == recipe.get().id)
         {
             *count += 1;
         } else {
-            self.recipes_used.push((recipe.id, 1));
+            self.recipes_used.push((recipe.key(), 1));
         }
     }
 
@@ -392,18 +405,22 @@ impl FurnaceEntity {
     /// at the end of `awardUsedRecipesAndPopExperience` on a take; on a break the block
     /// entity is gone anyway). `position` is where vanilla spawns the orbs: the player's
     /// position when taking the result, the block centre when the furnace breaks.
-    pub fn award_experience(&mut self, world: &mut World, position: Vec3) -> Vec<&'static str> {
+    pub fn award_experience(
+        &mut self,
+        world: &mut World,
+        position: Vec3,
+    ) -> Vec<std::borrow::Cow<'static, str>> {
         self.materialize(block_entity_clock().saturating_sub(1));
         let used = std::mem::take(&mut self.recipes_used);
         let mut awarded = Vec::with_capacity(used.len());
         for (id, count) in used {
-            let Some(recipe) = RecipeManager::global().recipe(id) else {
+            let Some(recipe) = self.recipes.manager().recipe(&id) else {
                 continue;
             };
             let RecipeKind::Cooking { experience, .. } = recipe.kind else {
                 continue;
             };
-            awarded.push(recipe.id);
+            awarded.push(id);
             create_experience(world, position, count, experience);
         }
         awarded
@@ -437,7 +454,7 @@ impl FurnaceEntity {
             if has_ingredient {
                 let recipe = self.recipe_for(&ingredient);
                 if let Some(recipe) = recipe {
-                    let burn_result = assemble(recipe, std::slice::from_ref(&ingredient))
+                    let burn_result = assemble(recipe.get(), std::slice::from_ref(&ingredient))
                         .filter(|stack| !stack.is_empty());
                     if let Some(burn_result) = burn_result
                         && self.can_burn(&burn_result)
@@ -453,7 +470,7 @@ impl FurnaceEntity {
                             {
                                 let ratio =
                                     self.cooking_timer as f32 / self.cooking_total_time as f32;
-                                self.cooking_total_time = self.cook_time_of(recipe);
+                                self.cooking_total_time = self.cook_time_of(recipe.get());
                                 self.cooking_timer =
                                     (ratio * self.cooking_total_time as f32).ceil() as i32;
                             }
@@ -468,9 +485,9 @@ impl FurnaceEntity {
                             self.cooking_timer += 1;
                             if self.cooking_timer >= self.cooking_total_time {
                                 self.cooking_timer = 0;
-                                self.cooking_total_time = self.cook_time_of(recipe);
+                                self.cooking_total_time = self.cook_time_of(recipe.get());
                                 self.burn(&burn_result);
-                                self.set_recipe_used(recipe);
+                                self.set_recipe_used(&recipe);
                                 changed = true;
                             }
                         } else {
@@ -532,15 +549,15 @@ impl FurnaceEntity {
 
         if is_lit && has_input {
             // 查配方和结果格都不读世界，只用静态配方表和三格物品。
-            let recipe = RecipeManager::global().get_recipe_for(
+            let recipe = self.recipes.find(
                 self.recipe_type(),
                 &self.items[SLOT_INPUT],
-                self.last_recipe,
+                self.last_recipe.as_ref(),
             );
             let Some(recipe) = recipe else {
                 return;
             };
-            let burn_result = assemble(recipe, std::slice::from_ref(&self.items[SLOT_INPUT]))
+            let burn_result = assemble(recipe.get(), std::slice::from_ref(&self.items[SLOT_INPUT]))
                 .filter(|stack| !stack.is_empty());
             if !burn_result.is_some_and(|result| self.can_burn(&result)) {
                 return;
@@ -610,6 +627,18 @@ fn create_experience(world: &mut World, position: Vec3, amount: i32, value: f32)
 }
 
 impl BlockEntity for FurnaceEntity {
+    fn bind_recipes(&mut self, recipes: &RecipeSource) -> bool {
+        if &self.recipes == recipes {
+            return false;
+        }
+        self.recipes = recipes.clone();
+        self.last_recipe = self
+            .last_recipe
+            .as_ref()
+            .and_then(|r| recipes.by_key(r.get().id));
+        true
+    }
+
     fn pos(&self) -> BlockPos {
         self.pos
     }

@@ -11,7 +11,7 @@
 //! A separate module so later crossbow users (piglins) can reuse it.
 
 use mc_bamboo_core::{Vec3, mth};
-use mc_bamboo_data::{items, registries::data_component_type as kinds, tags::item_tags};
+use mc_bamboo_data::{items, registries::data_component_type as kinds};
 use mc_bamboo_protocol::{
     components::{ComponentValue, defaults, stack::ItemStackTemplate},
     item::ItemStack,
@@ -267,12 +267,7 @@ fn loading_sound(me: &Entity, mob: &mut Mob, sound: &'static str) {
 /// `intangible_projectile`. An off-hand firework rocket is not modelled.
 fn load_projectiles(mob: &mut Mob, hand: EquipmentSlot) -> bool {
     let weapon = mob.equipment.get(hand).clone();
-    let held = [EquipmentSlot::OffHand, EquipmentSlot::MainHand]
-        .into_iter()
-        .find(|&slot| {
-            let stack = mob.equipment.get(slot);
-            !stack.is_empty() && crate::state::item_is_tagged(stack.item, item_tags::ARROWS)
-        });
+    let held = mob.equipment.held_arrow_slot();
     let projectile = held.map_or_else(
         || ItemStack::new(items::ARROW, 1),
         |slot| mob.equipment.get(slot).clone(),

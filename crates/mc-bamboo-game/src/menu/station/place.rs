@@ -139,11 +139,7 @@ impl Station {
     /// Official `RecipeBookMenu.handlePlacement`. The crafting table holds back result
     /// recomputes while placing and computes once with the recipe hint afterwards
     /// (`beginPlacingRecipe` / `finishPlacingRecipe`, placed or not).
-    pub(crate) fn place_recipe(
-        &mut self,
-        recipe: &'static Recipe,
-        use_max_items: bool,
-    ) -> PostPlace {
+    pub(crate) fn place_recipe(&mut self, recipe: &Recipe, use_max_items: bool) -> PostPlace {
         let Some(grid) = self.kind.recipe_grid() else {
             return PostPlace::Nothing;
         };
@@ -167,7 +163,7 @@ impl Station {
         let action = self.place_in_grid(grid, recipe, use_max_items);
         if crafting {
             self.placing_recipe = false;
-            self.refresh_craft_hinted(Some(recipe));
+            self.refresh_craft_hinted(self.recipes.by_key(recipe.id).as_ref());
         }
         action
     }
@@ -177,12 +173,7 @@ impl Station {
     ///
     /// Official `ServerPlaceRecipe.placeRecipe` and `tryPlaceRecipe`. Creative skips the
     /// clear-grid test (`allowDroppingItemsToClear`).
-    fn place_in_grid(
-        &mut self,
-        grid: Grid,
-        recipe: &'static Recipe,
-        use_max_items: bool,
-    ) -> PostPlace {
+    fn place_in_grid(&mut self, grid: Grid, recipe: &Recipe, use_max_items: bool) -> PostPlace {
         if !self.creative && !self.test_clear_grid(grid) {
             return PostPlace::Nothing;
         }
@@ -227,7 +218,7 @@ impl Station {
     fn place_sets(
         &mut self,
         grid: Grid,
-        recipe: &'static Recipe,
+        recipe: &Recipe,
         placement: &Placement,
         stacked: &mut StackedContents,
         use_max_items: bool,
@@ -598,7 +589,7 @@ fn send_placed(
 pub(crate) fn place_in_inventory(
     region: &mut Region,
     id: PlayerId,
-    recipe: &'static Recipe,
+    recipe: &Recipe,
     display: &[u8],
     use_max_items: bool,
 ) {
@@ -634,7 +625,7 @@ pub(crate) fn place_in_inventory(
 pub(crate) fn place_in_menu(
     region: &mut Region,
     id: PlayerId,
-    recipe: &'static Recipe,
+    recipe: &Recipe,
     display: &[u8],
     use_max_items: bool,
 ) {
@@ -668,7 +659,7 @@ fn place_on_station(
     id: PlayerId,
     station: &mut Station,
     limited: Option<&RecipeSet>,
-    recipe: &'static Recipe,
+    recipe: &Recipe,
     use_max_items: bool,
 ) -> ((Vec<Outgoing>, PostPlace, Vec<Outgoing>), Vec<ItemStack>) {
     if let Some(player) = region.players.get(&id) {
@@ -710,7 +701,7 @@ mod tests {
         ItemStack::new(item, count)
     }
 
-    fn recipe(id: &str) -> &'static Recipe {
+    fn recipe(id: &str) -> &'static Recipe<'static> {
         RecipeManager::global().recipe(id).expect(id)
     }
 

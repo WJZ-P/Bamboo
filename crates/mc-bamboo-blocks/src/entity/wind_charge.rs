@@ -313,7 +313,8 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
         // 末影水晶也能打中：`hurt_mob` 把它转给 `end_crystal::hurt`，先炸水晶再起风爆。
         // End crystals are hit too: `hurt_mob` hands them to `end_crystal::hurt`,
         // so the crystal explodes before the wind burst.
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        if other.is_redirectable_projectile()
+            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
             || matches!(other.kind, KindPublic::EndCrystal(_))
         {
             consider(other.uid, other.bounding_box(), false);
@@ -350,6 +351,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
     let variant = charge.variant;
     let owner = charge.owner;
     if let Some((target, player)) = hit.target {
+        super::throwable_hit::redirect(me, world, target);
         let mut damage = super::mob::DamageSource::environment(super::mob::DamageKind::WindCharge);
         damage.direct = Some(me.id);
         damage.attacker = owner;

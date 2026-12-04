@@ -137,13 +137,14 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         Tag::Short(base.map_or(300, |base| base.air) as i16),
     );
     put(&mut out, "OnGround", Tag::Byte(i8::from(public.on_ground)));
-    // `Invulnerable` 是 `permanentlyInvulnerable`；非生物实体里只有末影水晶建模了它。
-    // `Invulnerable` is `permanentlyInvulnerable`; only end crystals model it
-    // among the non-mob entities.
-    let invulnerable = matches!(
-        &public.kind,
-        crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable
-    ) || base.is_some_and(|base| base.invulnerable);
+    let invulnerable = match &state.kind {
+        crate::entity::KindState::Boat(boat) => boat.invulnerable,
+        crate::entity::KindState::Minecart(cart) => cart.invulnerable,
+        _ => {
+            matches!(&public.kind, crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable)
+                || base.is_some_and(|base| base.invulnerable)
+        }
+    };
     put(&mut out, "Invulnerable", Tag::Byte(i8::from(invulnerable)));
     put(&mut out, "PortalCooldown", Tag::Int(state.portal_cooldown));
     // `invulnerable_time` 只在大于 0 时写；非生物实体里只有地上的物品记了它。
@@ -1128,6 +1129,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         vertical_collision_below: false,
         fall_distance: tag::double_or(tag, "fall_distance", 0.0),
         tick_count: 0,
+        last_hurt_mob: None,
         main_supporting_block: None,
         item_no_physics: false,
         piston_deltas: None,
@@ -1464,6 +1466,7 @@ fn write_minecart_additional(
 fn read_minecart_additional(tag: &Tag, cart: &mut crate::entity::minecart::Minecart) {
     use crate::entity::minecart::MinecartKind;
     let kind = cart.kind();
+    cart.invulnerable = tag::bool_or(tag, "Invulnerable", false);
     (cart.custom_name, cart.custom_name_visible) = read_vehicle_name(tag);
     cart.custom_display_block =
         tag::field(tag, "DisplayState").and_then(|value| tag::decode_block_state(value).ok());
@@ -1539,6 +1542,7 @@ fn write_boat_additional(
 fn read_boat_additional(tag: &Tag, boat: &mut crate::entity::boat::Boat) {
     boat.leash = crate::entity::mob::nbt::read_leash(tag);
     boat.saved_uuid = crate::entity::mob::nbt::uuid_field(tag, "UUID");
+    boat.invulnerable = tag::bool_or(tag, "Invulnerable", false);
     (boat.custom_name, boat.custom_name_visible) = read_vehicle_name(tag);
     let Some(chest) = &mut boat.chest else {
         return;

@@ -295,17 +295,17 @@ fn read_items_into(tag: &Tag, size: usize, mut emit: impl FnMut(usize, ItemStack
     Ok(())
 }
 
-/// `RecipesUsed` 是 `unboundedMap(Recipe.KEY_CODEC, Codec.INT)`，值只收配方表里的 ID。
-fn read_recipes_used(tag: &Tag) -> Result<Vec<(&'static str, i32)>> {
+/// `RecipesUsed` 是 `unboundedMap(Recipe.KEY_CODEC, Codec.INT)`，键是配方标识符。
+fn read_recipes_used(tag: &Tag) -> Result<Vec<(String, i32)>> {
     let Some(Tag::Compound(values)) = tag::field(tag, "RecipesUsed") else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for (name, value) in values {
-        let Some(recipe) = mc_bamboo_recipes::RecipeManager::global().recipe(name) else {
+        let Ok(key) = mc_bamboo_protocol::components::cursor::parse_identifier(name) else {
             continue;
         };
-        out.push((recipe.id, tag::java_i32(value)?));
+        out.push((key, tag::java_i32(value)?));
     }
     Ok(out)
 }

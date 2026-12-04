@@ -573,6 +573,9 @@ fn staged_horse_with_saddle(
     server.tick();
     let _ = client.take_frames();
     let at = server.region().players[&client.id].position();
+    let rider = server.region().players.get_mut(&client.id).unwrap();
+    rider.motion.mark_loaded();
+    rider.teleport.awaiting_position = None;
     let mut horse = Entity::by_mob_type(MobType::Horse, at);
     horse.with_mob(|_, mob| {
         if saddle {
@@ -587,12 +590,9 @@ fn staged_horse_with_saddle(
     (server, client, uid)
 }
 
-/// 载具已经卡在方块里时，撞墙的位移也不拉回：官方 `fail && level.noCollision(vehicle, oldAABB)`
-/// 的前一半是「旧位置没卡住」，卡住时放行，否则永远出不来。
+/// 已与方块重叠的载具可以离开，但不能借此进入另一面墙。
 ///
-/// A vehicle already stuck inside blocks is not snapped back on a blocked move: the
-/// first half of vanilla `fail && level.noCollision(vehicle, oldAABB)` is "the old
-/// spot is clear", and letting a stuck vehicle through is how it escapes.
+/// An embedded vehicle can leave its existing collision but cannot enter a new wall.
 #[test]
 fn a_vehicle_stuck_in_blocks_may_move_out() {
     use mc_bamboo_core::BlockPos;
@@ -617,7 +617,13 @@ fn a_vehicle_stuck_in_blocks_may_move_out() {
     let target = Vec3::new(at.x + 1.5, at.y, at.z);
     super::on_move_vehicle(server.region(), client.id, target, 0.0, 0.0, true);
     let public = server.region().entities.public_at(uid).expect("horse");
-    assert_eq!(public.position, target);
+    assert_eq!(public.position, at);
+    let escape = Vec3::new(at.x - 1.5, at.y, at.z);
+    super::on_move_vehicle(server.region(), client.id, escape, 0.0, 0.0, true);
+    assert_eq!(
+        server.region().entities.public_at(uid).unwrap().position,
+        escape
+    );
 }
 
 /// 没上鞍的马也能骑，但客户端不控制它：官方 `getControllingPassenger` 要求有鞍，

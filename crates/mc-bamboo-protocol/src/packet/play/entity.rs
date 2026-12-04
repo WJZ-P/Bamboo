@@ -307,6 +307,12 @@ pub enum EntityData {
     MainHand(HumanoidArm),
     /// index 16，BYTE。皮肤外层的掩码。
     ModelCustomisation(u8),
+    /// 人偶外观档案。 / Mannequin appearance profile.
+    MannequinProfile(Box<crate::components::value::ResolvableProfile>),
+    /// 人偶的固定姿态开关。 / Mannequin immovability.
+    MannequinImmovable(bool),
+    /// 名字下方的第二行标签。 / Second line below the mannequin name.
+    MannequinDescription(Option<crate::text::Component>),
     /// index 1，INT。`DATA_AIR_SUPPLY_ID`。
     AirSupply(i32),
     /// index 2，OPTIONAL_COMPONENT。`DATA_CUSTOM_NAME`。
@@ -846,6 +852,9 @@ impl EntityData {
     /// The metadata index; used to compare entries and to keep pairing order.
     pub const fn index(&self) -> u8 {
         match self {
+            Self::MannequinProfile(_) => 17,
+            Self::MannequinImmovable(_) => 18,
+            Self::MannequinDescription(_) => 19,
             Self::PiglinFlag { index, .. } => *index,
             Self::IndexedByte { index, .. }
             | Self::IndexedInt { index, .. }
@@ -908,13 +917,12 @@ impl EntityData {
             | Self::ItemFrameRotation(_) => 10,
             Self::EffectAmbience(_) => 11,
             Self::SleepingPos(_) => 14,
-            Self::MobFlags(_) => 15,
-            Self::MainHand(_)
+            Self::MobFlags(_) | Self::MainHand(_) => 15,
+            Self::ModelCustomisation(_)
             | Self::Baby(_)
             | Self::ClientAngerLevel(_)
             | Self::AllayDancing(_) => 16,
-            Self::ModelCustomisation(_)
-            | Self::AgeLocked(_)
+            Self::AgeLocked(_)
             | Self::AllayCanDuplicate(_)
             | Self::SpecialType(_)
             | Self::WitchUsingItem(_) => 17,
@@ -1263,6 +1271,21 @@ impl EntityData {
                 write_bool(out, pos.is_some());
                 if let Some(pos) = pos {
                     write_block_pos(out, *pos);
+                }
+            }
+            Self::MannequinProfile(profile) => {
+                write_data_header(out, 17, 41);
+                profile.write(out);
+            }
+            Self::MannequinImmovable(value) => {
+                write_data_header(out, 18, SERIALIZER_BOOLEAN);
+                write_bool(out, *value);
+            }
+            Self::MannequinDescription(value) => {
+                write_data_header(out, 19, SERIALIZER_OPTIONAL_COMPONENT);
+                write_bool(out, value.is_some());
+                if let Some(component) = value {
+                    component.write(out);
                 }
             }
             Self::MainHand(arm) => {
