@@ -1,7 +1,7 @@
 //! 区块：16 格宽的方块柱，按世界高度（[`LevelHeight`]）分成若干 16³ 区块段。
 //! 主世界是 16×384×16、24 段；下界和末地是 16×256×16、16 段。
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use mc_bamboo_core::{
     BlockPos,
@@ -233,7 +233,18 @@ pub struct Section {
     /// 邻居类型不是 OPEN 的方块数；计数为 0 时寻路不用扫 26 个邻居。
     dangerous_path_neighbors: u16,
     /// 整段方块状态的 128 位哈希，红石缓存的段哈希键用它。只在内存里，不进存档。
-    block_hash: u128,
+    ///
+    /// 第一次有人问的时候才整段算（读盘、生成组装的段先不算）；算过以后
+    /// `set_block` 按格增量维护，没算过的段写方块时什么也不做。红石缓存缺省关，
+    /// 读盘每段 4096 格的哈希在那时纯属白做。
+    ///
+    /// The 128-bit hash of every block state in the section, read by the redstone
+    /// cache's section key. Memory only, never saved. Computed on first request
+    /// (sections assembled from disk or worldgen start without it); once known,
+    /// `set_block` keeps it up to date cell by cell, and writes to a section whose
+    /// hash was never asked for do nothing. The redstone cache is off by default,
+    /// so hashing 4096 cells per section on every load was pure waste.
+    block_hash: OnceLock<u128>,
 }
 
 /// 逐段数出来的位图：第 i 位表示 `sections[i]` 里有会随机刻的方块。
@@ -267,7 +278,7 @@ impl Section {
             random_tickers: 0,
             fluids: 0,
             dangerous_path_neighbors: 0,
-            block_hash: empty_section_hash(),
+            block_hash: OnceLock::from(empty_section_hash()),
         }
     }
 
@@ -280,10 +291,9 @@ impl Section {
             random_tickers: 0,
             fluids: 0,
             dangerous_path_neighbors: 0,
-            block_hash: 0,
+            block_hash: OnceLock::new(),
         };
         section.recount();
-        section.rehash();
         section
     }
 
@@ -362,14 +372,11 @@ impl Section {
 
     /// 生成期光照专用的段构造：扫描时已经数好了每种状态的三种计数，不用再扫打包数据。
     ///
-    /// `light_only` 时略过 128 位段哈希：红石缓存只在运行时读写方块时用段哈希，
-    /// 生成期的段不进世界、也不参与缓存。除此之外和 [`from_disk`](Self::from_disk)
-    /// 的方块、计数完全一致。
+    /// 和 [`from_disk`](Self::from_disk) 的方块、计数完全一致；段哈希同样等到有人问才算。
     ///
-    /// A light-only section whose per-state counts came from the same scan. The
-    /// 128-bit block hash is skipped: it only exists for the runtime redstone
-    /// cache, and these sections never enter the world. Everything else matches
-    /// [`from_disk`](Self::from_disk) exactly.
+    /// A light-only section whose per-state counts came from the same scan. Blocks
+    /// and counts match [`from_disk`](Self::from_disk) exactly; the block hash is
+    /// likewise computed only when asked for.
     pub(crate) fn for_light(blocks: PalettedContainer, counts: &[(u16, u16, u16)]) -> Self {
         let mut section = Self {
             blocks,
@@ -378,7 +385,7 @@ impl Section {
             random_tickers: 0,
             fluids: 0,
             dangerous_path_neighbors: 0,
-            block_hash: 0,
+            block_hash: OnceLock::new(),
         };
         // 三种计数在扫描时按状态属性算好了；这里只求和。全局 ID 形式时 counts 为空，
         // 退回逐格统计（生成期的段几乎不会走到这里）。
@@ -395,14 +402,6 @@ impl Section {
             }
             section.recount_dangerous_path_neighbors();
         }
-        // 调试构建里 `block_hash()` 会重算一遍做断言，所以那里仍存真值；release 里
-        // 生成期光照从不问段哈希，留 0 省掉 4096 次哈希。
-        // Debug builds still store the real hash because `block_hash()` asserts;
-        // release builds never query it for these sections.
-        #[cfg(debug_assertions)]
-        {
-            section.rehash();
-        }
         section
     }
 
@@ -415,16 +414,18 @@ impl Section {
         self.blocks.get(Self::block_index(x, y, z))
     }
 
-    /// 整段重算一遍哈希，读盘组装时用。
-    fn rehash(&mut self) {
-        self.block_hash = section_hash(|x, y, z| self.block(x, y, z));
+    /// 整段重算一遍哈希。
+    fn full_hash(&self) -> u128 {
+        section_hash(|x, y, z| self.block(x, y, z))
     }
 
     fn set_block(&mut self, x: usize, y: usize, z: usize, state: u32) {
         let index = Self::block_index(x, y, z);
         let previous = self.blocks.get(index);
-        if previous != state {
-            self.block_hash ^= cell_hash(x, y, z, previous) ^ cell_hash(x, y, z, state);
+        if previous != state
+            && let Some(hash) = self.block_hash.get_mut()
+        {
+            *hash ^= cell_hash(x, y, z, previous) ^ cell_hash(x, y, z, state);
         }
         match (is_air(previous), is_air(state)) {
             (true, false) => self.non_air_blocks += 1,
@@ -443,16 +444,16 @@ impl Section {
         self.blocks.set(index, state);
     }
 
-    /// 整段方块状态的 128 位哈希，红石缓存的段哈希键读它。
+    /// 整段方块状态的 128 位哈希，红石缓存的段哈希键读它。第一次问时整段算一遍并记下。
     ///
     /// 调试构建里顺手整段重算一遍，确认增量更新没算错。
+    ///
+    /// The 128-bit hash of the section's block states. The first call scans the
+    /// section and remembers the result; debug builds re-check it every time.
     pub fn block_hash(&self) -> u128 {
-        debug_assert_eq!(
-            self.block_hash,
-            section_hash(|x, y, z| self.block(x, y, z)),
-            "段哈希和整段方块状态不一致"
-        );
-        self.block_hash
+        let hash = *self.block_hash.get_or_init(|| self.full_hash());
+        debug_assert_eq!(hash, self.full_hash(), "段哈希和整段方块状态不一致");
+        hash
     }
 
     /// `LevelChunkSection.isRandomlyTicking`：里面有会随机刻的方块或者流体。
@@ -1627,5 +1628,45 @@ mod tests {
                 "段 {index} 的哈希在读盘组装后变了"
             );
         }
+    }
+
+    /// 读盘组装的段先不算哈希：没问过时写方块、问过后再写，读出来都等于整段重算。
+    /// Disk sections hash lazily: writes before and after the first request both
+    /// leave a hash equal to a full rescan.
+    #[test]
+    fn lazily_hashed_sections_follow_writes_before_and_after_the_first_request() {
+        let mut source = Chunk::empty(0);
+        source.set_block(3, MIN_Y + 2, 4, blocks::STONE);
+        let disk_sections = source
+            .sections()
+            .iter()
+            .map(|section| Section::from_disk(section.blocks.clone(), section.biomes.clone()))
+            .collect();
+        let mut rebuilt = Chunk::from_sections(
+            LevelHeight::OVERWORLD,
+            disk_sections,
+            &[None, None, None, None],
+        )
+        .expect("读盘组装");
+        assert!(rebuilt.sections()[0].block_hash.get().is_none());
+        let full =
+            |chunk: &Chunk| section_hash(|cx, cy, cz| chunk.block(cx, MIN_Y + cy as i32, cz));
+        // 没问过哈希时写方块：不维护，第一次问时整段算。
+        rebuilt.set_block(5, MIN_Y + 7, 9, blocks::DIRT);
+        assert!(rebuilt.sections()[0].block_hash.get().is_none());
+        assert_eq!(rebuilt.section_hash(MIN_Y >> 4), Some(full(&rebuilt)));
+        // 问过以后写方块：按格增量维护。
+        rebuilt.set_block(5, MIN_Y + 7, 9, blocks::GLASS);
+        rebuilt.set_block(0, MIN_Y, 0, blocks::STONE);
+        assert_eq!(
+            *rebuilt.sections()[0].block_hash.get().expect("已经算过"),
+            full(&rebuilt)
+        );
+        // 克隆带着算好的值。
+        let cloned = rebuilt.clone();
+        assert_eq!(
+            cloned.sections()[0].block_hash.get(),
+            rebuilt.sections()[0].block_hash.get()
+        );
     }
 }
