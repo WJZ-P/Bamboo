@@ -14,6 +14,8 @@
 //!     `ServerConfig::default()`（生物和实体按官方逐位一致的精确配置）；加
 //!     `--server-defaults` 换成 `bamboo.toml` 的缺省（性能优先：实体线程自动、推挤上限、
 //!     降频 / 休眠、寻路阶段、村民降频），用来量新旧缺省的差别
+//! bamboo-loadtest tick-bench --scenario spread-16 [--warm 400] [--ticks 2400] [--redstone-cache]
+//!     不连网、不睡节拍，在本进程里把场景推进固定刻数，报每刻墙钟、各阶段耗时和分配次数
 //! ```
 //!
 //! `serve` 和假玩家是脚本里两个独立的进程，不共用一个 tokio 运行时。
@@ -24,6 +26,7 @@ mod dimensions;
 mod motion;
 mod scenario;
 mod stats;
+mod tick_bench;
 mod wire;
 
 use std::{
@@ -42,6 +45,13 @@ use tokio::task::JoinSet;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+/// 只在 `tick-bench` 的计时窗口里数分配，别的子命令只多一次原子读。
+///
+/// Counts allocations only inside the `tick-bench` timed window; other
+/// subcommands pay one atomic load per allocation.
+#[global_allocator]
+static ALLOCATOR: tick_bench::Counting = tick_bench::Counting;
+
 const DEFAULT_ADDR: &str = "127.0.0.1:25565";
 const DEFAULT_MAX_PLAYERS: u32 = 500;
 /// 玩家名不超过 16 个可见 ASCII 字符，前缀留 4 位给编号。
@@ -55,6 +65,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if args.first().is_some_and(|first| first == "describe") {
         return describe(&args[1..]);
+    }
+    if args.first().is_some_and(|first| first == "tick-bench") {
+        return tick_bench::run(&args[1..]);
     }
     loadtest(&args)
 }

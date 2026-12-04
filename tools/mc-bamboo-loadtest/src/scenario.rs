@@ -519,6 +519,17 @@ struct Plan {
 /// 一个 `serve` 进程只跑一个场景；`setup` / `tick` 是普通函数指针，状态放这里。
 static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
 
+/// 场景已经摆好（`setup` 返回过 `true`）。`tick-bench` 等它再开始计时。
+///
+/// Whether the scene is in place (`setup` returned `true`); `tick-bench`
+/// waits for it before timing.
+pub fn installed() -> bool {
+    PLAN.lock()
+        .expect("scenario plan lock")
+        .as_ref()
+        .is_some_and(|plan| plan.installed)
+}
+
 /// 给 `serve` 用的钩子。所有场景都用同一个 `setup`：先把固定区域强制加载好，
 /// 再（有机器时）摆方块；真实地形场景只做前一步。
 pub fn configure(kind: ScenarioKind) -> BenchHooks {
