@@ -910,10 +910,13 @@ impl Region {
         }
         self.profiler.end_sub();
 
-        // POI 段和方块同批搬；`take_column` 之后这一列的段不再属于本岛。
+        // POI 段和方块同批搬；取走之后这些列的段不再属于本岛。整批离开的村庄源段
+        // 只刷新一次距离表。
         self.profiler.start_sub(SubPhase::ReclaimTables);
-        for (&pos, part) in &mut parts {
-            part.poi = self.poi.take_column(pos);
+        let taken = self.poi.take_columns(parts.keys().copied());
+        for ((&pos, part), (taken_pos, poi)) in parts.iter_mut().zip(taken) {
+            debug_assert_eq!(pos, taken_pos, "POI 列按同一顺序取出");
+            part.poi = poi;
             part.poi_version_changed = false;
         }
         self.profiler.end_sub();
