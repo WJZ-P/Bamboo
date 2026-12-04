@@ -584,7 +584,7 @@ public final class Probe {
      * without it. `tools/probe.sh` prints these lines whenever a check fails.
      */
     private static void check(String name, boolean passed, Supplier<String> scene) {
-        if (!passed) {
+        if (!passed && scene != null) {
             System.out.println("PROBE scene of \"" + name + "\" in section \"" + currentSection + "\": " + scene.get());
         }
         check(name, passed);
@@ -1194,10 +1194,20 @@ public final class Probe {
          * server has also run as many ticks is it a failure, which skips the rest of the section.
          */
         private void await(String what, long timeoutMillis, BooleanSupplier condition) throws IOException {
+            await(what, timeoutMillis, condition, null);
+        }
+
+        /**
+         * 同上，到时还不成立时把 {@code scene} 描述的现场打出来。
+         *
+         * The same, printing the scene described by {@code scene} when the wait runs out.
+         */
+        private void await(String what, long timeoutMillis, BooleanSupplier condition, Supplier<String> scene)
+                throws IOException {
             TickWait wait = new TickWait(timeoutMillis);
             while (!condition.getAsBoolean()) {
                 if (wait.expired()) {
-                    check(what, false);
+                    check(what, false, scene);
                     throw new StepFailed(what);
                 }
                 pumpAll();
@@ -4118,7 +4128,19 @@ public final class Probe {
             actor.send(new ServerboundSetStructureBlockPacket(editor, UpdateType.SAVE_AREA, StructureMode.SAVE,
                     name, new BlockPos(1, 0, 0), new Vec3i(1, 1, 1), Mirror.NONE, Rotation.NONE,
                     "", true, false, true, true, 1.0f, 17L));
-            await("structure: the save completes", () -> actor.sawTranslation("structure_block.save_success"));
+            // 存模板是写盘线程上的一次落盘（写临时文件、整盘刷新、改名），回执要等它做完才发，
+            // 不跟着 tick 走：盘很忙时一次整盘刷新就能超过一步的时限。所以这一步按「等一件
+            // 不由 tick 决定的事」的时限等，到时还没有就把收到的结构方块消息打出来（区分回执
+            // 来晚了、来的是失败、还是根本没来）。
+            // Saving a template is one durable write on the writer thread (temporary file, full
+            // flush, rename) and the reply follows it, not the tick: on a busy disk one full flush
+            // alone can outlast a step's limit. So this step waits like the other things ticks do
+            // not decide, and prints the structure block messages received when it runs out (to
+            // tell a late reply from a failure from none at all).
+            await("structure: the save completes", JOIN_TIMEOUT_MILLIS,
+                    () -> actor.sawTranslation("structure_block.save_success"),
+                    () -> "structure block messages of " + actor.player + ": "
+                            + actor.translationsStartingWith("structure_block."));
             actor.send(new ServerboundSetStructureBlockPacket(editor, UpdateType.LOAD_AREA, StructureMode.LOAD,
                     name, new BlockPos(4, 0, 0), Vec3i.ZERO, Mirror.NONE, Rotation.NONE,
                     "", true, false, true, true, 1.0f, 17L));
@@ -6113,6 +6135,19 @@ public final class Probe {
 
         int verifiedCount() {
             return signedLines.size();
+        }
+
+        /** 收到过的、键以 {@code prefix} 开头的系统消息。 / The system messages received whose key starts with {@code prefix}. */
+        List<String> translationsStartingWith(String prefix) {
+            List<String> keys = new ArrayList<>();
+            for (ClientboundSystemChatPacket message : systemMessages) {
+                if (message.content().getContents()
+                        instanceof net.minecraft.network.chat.contents.TranslatableContents contents
+                        && contents.getKey().startsWith(prefix)) {
+                    keys.add(contents.getKey());
+                }
+            }
+            return keys;
         }
 
         boolean sawTranslation(String key) {
