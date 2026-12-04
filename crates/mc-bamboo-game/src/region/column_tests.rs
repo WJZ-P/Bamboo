@@ -630,6 +630,7 @@ fn a_column_moves_between_regions_with_different_clocks() {
     // 继续跑相同的刻数，方块和容器内容一致（时钟不同导致随机刻的取数不同，
     // 所以这里只比较不受随机源影响的那些表）。
     run(&mut target, 5);
+    run(&mut direct, 5);
     assert_eq!(
         containers(
             target
@@ -2274,6 +2275,7 @@ fn loaded_raiders_rejoin_their_raid() {
     let packed = InlineCodec
         .encode(CHUNK, boxes.get(&CHUNK).expect("盒子存在"))
         .expect("编码成功");
+    drop(boxes);
     let decoded = InlineCodec.decode(CHUNK, &packed).expect("解码成功");
     region
         .insert_column(CHUNK, decoded.column)

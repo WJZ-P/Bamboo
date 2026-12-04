@@ -219,6 +219,7 @@ fn save_round_trip() {
         Vec3::new(1.5, 70.0, -2.5),
     );
     entity.id = 5;
+    entity.set_uuid(crystal.uuid);
     let tag = crate::archive::entity::write_entity(&entity.split()).expect("写得出来");
     let field = |key: &str| match &tag {
         mc_bamboo_nbt::Tag::Compound(entries) => entries

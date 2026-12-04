@@ -869,3 +869,110 @@ fn frozen_dimension_hosts_only_age_simulation_tickets_during_steps() {
         initial.iter().map(|left| left - 2).collect::<Vec<_>>()
     );
 }
+
+fn impostor_and_rider(region: &mut Region, uuid: uuid::Uuid, at: Vec3) -> (i32, i32) {
+    use mc_bamboo_blocks::entity::{EntityKind, end_crystal::EndCrystal, minecart::MinecartKind};
+    let mut cart = Entity::minecart(MinecartKind::Chest, at);
+    if let EntityKind::Minecart(data) = &mut cart.kind {
+        data.items[0] =
+            mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIAMOND, 17);
+    }
+    cart.set_uuid(*uuid.as_bytes());
+    let vehicle = region.entities.spawn(cart);
+    let mut crystal = Entity::new(EntityKind::EndCrystal(Box::new(EndCrystal::new())), at);
+    crystal.vehicle = Some(vehicle);
+    let rider = region.entities.spawn(crystal);
+    region
+        .entities
+        .with_mut(vehicle, |e| e.passengers.push(rider));
+    (vehicle, rider)
+}
+
+fn assert_player_replaced_cart(region: &Region, client: &Client, ids: (i32, i32), at: Vec3) {
+    assert_eq!(region.players[&client.id].uuid, client.uuid);
+    assert!(region.entities.public_at(ids.0).is_none());
+    let rider = region.entities.public_at(ids.1).expect("乘客仍在原地");
+    assert_eq!(rider.position, at);
+    assert_eq!(rider.vehicle, None);
+    assert!(
+        region
+            .entities
+            .uid_by_uuid(client.uuid.as_bytes())
+            .is_none()
+    );
+    assert!(region.entities.has_mob_uuid(client.uuid.as_bytes()));
+    assert_eq!(
+        region
+            .entities
+            .uids_of_type(mc_bamboo_data::registries::entity_type::ITEM)
+            .count(),
+        0
+    );
+    assert!(
+        region
+            .entity_tracking
+            .pairs()
+            .iter()
+            .all(|(uid, _)| *uid != ids.0)
+    );
+}
+
+#[test]
+fn arriving_player_replaces_a_nonplayer_uuid_at_login() {
+    for drive in [IslandDrive::Lockstep, IslandDrive::Detached] {
+        let mut server = Harness::new_loaded_with_drive(2, drive);
+        let uuid = uuid::Uuid::from_u128(701);
+        let at = Vec3::new(0.5, SPAWN_Y, 0.5);
+        let ids = impostor_and_rider(server.region(), uuid, at);
+        let client = server.join_uuid("Traveler", uuid);
+        server.tick();
+        assert_player_replaced_cart(server.region(), &client, ids, at);
+    }
+}
+
+#[test]
+fn arriving_player_replaces_a_nonplayer_uuid_in_another_dimension() {
+    for drive in [IslandDrive::Lockstep, IslandDrive::Detached] {
+        let mut server = Harness::new_loaded_with_drive(2, drive);
+        let client = server.join_uuid("Traveler", uuid::Uuid::from_u128(702));
+        server.tick();
+        assert!(server.world.ensure_host(DimId::Nether));
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let chunk = ChunkPos::new(0, 0);
+        let region = &mut server
+            .world
+            .islands
+            .ensure(nether(), crate::island_partition::SectionPos::of(chunk))
+            .region;
+        let ids = impostor_and_rider(region, client.uuid, at);
+        let from = server
+            .world
+            .islands
+            .island_of_player(client.id)
+            .expect("玩家已登录");
+        assert!(matches!(
+            server
+                .world
+                .move_player_to(from, client.id, DimId::Nether, at, 0.0, 0.0),
+            super::transits::Landing::Done
+        ));
+        let to = server
+            .world
+            .islands
+            .island_of_player(client.id)
+            .expect("玩家已到达");
+        assert_eq!(crate::island::dim_of(to), DimId::Nether);
+        assert_player_replaced_cart(
+            &server.world.islands.get(to).unwrap().region,
+            &client,
+            ids,
+            at,
+        );
+        assert!(
+            !server
+                .region()
+                .entities
+                .has_mob_uuid(client.uuid.as_bytes())
+        );
+    }
+}

@@ -190,20 +190,20 @@ impl CombatCase {
             entity.id = self.first_id + index as i32;
             entity.random = JavaRandom::new(self.seed + index as i64);
             entity.y_rot = 0.0;
+            let mut uuid = [0_u8; 16];
+            uuid[..8].copy_from_slice(&1_u64.to_be_bytes());
+            uuid[8..].copy_from_slice(&(2 + index as u64).to_be_bytes());
+            entity.set_uuid(uuid);
             entity.with_mob(|_, mob| {
                 mob.y_head_rot = 0.0;
                 mob.y_body_rot = 0.0;
-                let mut uuid = [0_u8; 16];
-                uuid[..8].copy_from_slice(&1_u64.to_be_bytes());
-                uuid[8..].copy_from_slice(&(2 + index as u64).to_be_bytes());
-                mob.uuid = uuid;
                 mob.no_ai = kind != MobType::Fox;
             });
             if index == 0 {
                 self.dress(&mut entity, break_test);
             }
             ids.push(entity.id);
-            level.entities.insert_row_preserving(entity.split());
+            assert!(level.entities.admit_row(entity.split()));
         }
         let _ = level.entities.take_spawn_snapshots();
         ids

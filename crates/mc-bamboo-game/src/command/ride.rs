@@ -205,7 +205,11 @@ fn would_loop(region: &Region, target: Target, vehicle: EntityUid) -> bool {
 /// `startRiding(vehicle, force=true, emitEvent=true)`：跳过 `canRide` /
 /// `canAddPassenger`，但两边关系仍从唯一一份 `passengers` 名单建立。
 fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool {
-    if region.entities.public_at(vehicle).is_none() {
+    if region
+        .entities
+        .public_at(vehicle)
+        .is_none_or(|v| !mc_bamboo_blocks::entity::riding::accepts_passengers(v.kind.entity_type()))
+    {
         return false;
     }
     match target {
@@ -228,9 +232,7 @@ fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool 
             }
             let uid = id.0;
             region.entities.with_mut(vehicle, |entity| {
-                entity.with_mob(|_, mob| {
-                    mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, uid, true);
-                })
+                mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, true)
             });
         }
         Target::World(uid) => {
@@ -248,13 +250,7 @@ fn force_mount(region: &mut Region, target: Target, vehicle: EntityUid) -> bool 
                 entity.vehicle = Some(vehicle);
             });
             region.entities.with_mut(vehicle, |entity| {
-                entity.with_mob(|_, mob| {
-                    mc_bamboo_blocks::entity::riding::add_passenger(
-                        &mut mob.passengers,
-                        uid,
-                        false,
-                    );
-                })
+                mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, false)
             });
         }
     }
@@ -268,7 +264,7 @@ fn force_dismount(region: &mut Region, target: Target, vehicle: EntityUid) {
         Target::World(uid) => {
             crate::riding::entity_stop(region, uid, vehicle);
             region.entities.with_mut(vehicle, |entity| {
-                entity.with_mob(|_, mob| mob.passengers.retain(|&p| p != uid));
+                entity.passengers.remove_uid(uid);
             });
         }
     }
@@ -324,9 +320,7 @@ mod tests {
     fn ride_dismount_drops_a_mob_passenger_without_moving_it() {
         let (mut global, mut region, id, horse, cow) = scene();
         region.entities.with_mut(horse, |entity| {
-            entity.with_mob(|_, mob| {
-                mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, cow, false);
-            })
+            mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, cow, false)
         });
         region.entities.with_mut(cow, |entity| {
             entity.vehicle = Some(horse);

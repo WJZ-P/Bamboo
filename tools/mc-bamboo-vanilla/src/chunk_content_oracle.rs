@@ -17,7 +17,7 @@ use std::{
 use mc_bamboo_blocks::{
     BlockState, ChunkTicks,
     archive::{
-        entity::{entity_uuid_tag, read_entity, read_entity_tree, write_entity, write_entity_tree},
+        entity::{read_entity, read_entity_tree, write_entity, write_entity_tree},
         ticks::{decode_chunk_ticks, encode_chunk_ticks},
     },
     entity::{Entity, EntityKind, FallingBlock, GroundItem, PrimedTnt, arrow::Pickup},
@@ -605,7 +605,9 @@ fn run_cases(
                     .expect("jockey root is modelled");
                 let root_uid = tree[0].public.uid;
                 let passengers = match &tree[0].public.kind {
-                    mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.passengers.clone(),
+                    mc_bamboo_blocks::entity::KindPublic::Mob(_) => {
+                        tree[0].public.passengers.to_vec()
+                    }
                     _ => unreachable!("a jockey's vehicle is a mob"),
                 };
                 // 一名（鸡骑士）或两名（尸壳骆驼）乘客都要逐位对上。
@@ -1818,7 +1820,10 @@ fn entity_cases() -> Vec<Tag> {
     for fuse in [0, 80, i16::MAX as i32] {
         out.push(
             write_entity(&base(
-                EntityKind::Tnt(PrimedTnt { fuse, owner: None }),
+                EntityKind::Tnt(PrimedTnt {
+                    fuse,
+                    ..PrimedTnt::new()
+                }),
                 22,
                 pos,
             ))
@@ -1826,7 +1831,7 @@ fn entity_cases() -> Vec<Tag> {
         );
     }
     // 官方 UUIDUtil.CODEC 会不会把我们的 UUID 原样带回。
-    let uuid = entity_uuid_tag(23);
+    let uuid = Tag::IntArray(vec![17, 18, 19, 23]);
     let mut with_uuid = match &out[0] {
         Tag::Compound(values) => values.clone(),
         _ => unreachable!("write_entity returns a compound"),
@@ -2003,7 +2008,7 @@ fn parched_jockey_archive_cases() -> Vec<Tag> {
         });
     }
     store.with_mut(camel, |entity| {
-        entity.with_mob(|_, mob| mob.passengers.extend([husk, parched]));
+        entity.passengers.extend([husk, parched]);
     });
     for rider in [husk, parched] {
         store.with_mut(rider, |entity| {
@@ -2178,7 +2183,7 @@ fn jockey_archive_cases() -> Vec<Tag> {
         Vec3::new(1.5, 64.0, -1.5),
     ));
     store.with_mut(chicken, |entity| {
-        entity.with_mob(|_, mob| mob.passengers.push(zombie));
+        entity.passengers.push(zombie);
     });
     store.with_mut(zombie, |entity| {
         entity.vehicle = Some(chicken);
@@ -2705,7 +2710,7 @@ fn cow_resave_cases() -> Vec<(String, Tag)> {
         compound(vec![
             ("id", Tag::String("minecraft:cow".to_owned())),
             ("Pos", doubles([3.5, 64.0, -7.25])),
-            ("UUID", mc_bamboo_blocks::archive::entity_uuid_tag(99)),
+            ("UUID", Tag::IntArray(vec![37, 38, 39, 99])),
             ("leash", leash),
         ])
     };
@@ -2748,8 +2753,8 @@ fn cow_resave_cases() -> Vec<(String, Tag)> {
     let row = store.get(uid).expect("刚生成").split();
     out.push(("spawned".to_owned(), write_entity(&row).expect("牛能写出")));
     // 经验球的重存：裸条目、带富字段、Bamboo 刚生成又写出。
-    // 非生物实体的 UUID 由网络 ID 派生（存档和网络层共用），所以题里用同一个推导。
-    let orb_uuid = mc_bamboo_blocks::archive::entity_uuid_tag(99);
+    // 使用固定的存档 UUID 核对往返。 / Use a fixed saved UUID for the round trip.
+    let orb_uuid = Tag::IntArray(vec![37, 38, 39, 99]);
     out.push((
         "orb_bare".to_owned(),
         compound(vec![

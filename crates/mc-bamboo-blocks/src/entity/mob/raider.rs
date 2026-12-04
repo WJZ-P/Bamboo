@@ -502,7 +502,9 @@ impl RaiderGoal {
                 let on_cooldown = ctx.blocks().game_time() < *cooldown_until;
                 mob.raider.patrolling
                     && goals::current_combat_target(mob, ctx).is_none()
-                    && mob.controlling_passenger().is_none()
+                    && mob
+                        .controlling_passenger(me.passengers.first().copied())
+                        .is_none()
                     && mob.raider.patrol_target.is_some()
                     && !on_cooldown
             }
@@ -968,7 +970,9 @@ fn obtain_banner_can_use(
 /// `PathfindToRaidGoal.canUse`：没有目标、没有骑手控制、活跃袭击、不在村庄里。
 fn pathfind_can_use(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     goals::current_combat_target(mob, ctx).is_none()
-        && mob.controlling_passenger().is_none()
+        && mob
+            .controlling_passenger(me.passengers.first().copied())
+            .is_none()
         && mob
             .raider
             .raid_view(ctx.blocks(), me.position)

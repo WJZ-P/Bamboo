@@ -270,7 +270,7 @@ pub(crate) fn arrive_entities_keeping_motion(
 ) {
     let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
     for row in rows {
-        region.entities.insert_row_preserving(row);
+        region.entities.admit_row(row);
     }
     for (index, uid) in uids.into_iter().enumerate() {
         region.entities.with_mut(uid, |entity| {
@@ -299,7 +299,7 @@ pub(crate) fn arrive_entities_keeping_motion(
 ///
 /// `ServerPlayer.findRespawnAndUseSpawnBlock(level, config, false)` on this
 /// island, spending no anchor charge. An unloaded chunk counts as not found.
-fn find_respawn_keeping_charge(
+pub(super) fn find_respawn_keeping_charge(
     region: &mut Region,
     spawn: RespawnData,
     forced: bool,
@@ -773,8 +773,8 @@ impl World {
             .players
             .get(&id)
             .and_then(|entry| entry.carrier.region.players.get(&id))
-            .map(|player| (player.respawn, player.respawn_forced));
-        let Some((personal, forced)) = point else {
+            .map(|player| (player.respawn, player.respawn_forced, player.uuid));
+        let Some((personal, forced, uuid)) = point else {
             self.master.dim_transits.credits.players.remove(&id);
             return;
         };
@@ -790,6 +790,9 @@ impl World {
             }
             return;
         };
+        if !self.reserve_player_uuid(dim, id, uuid) {
+            return;
+        }
         let chunk = spot.map_or_else(
             || self.master.global.state().spawn.pos.chunk(),
             |spot| ChunkPos::containing(spot.position.x, spot.position.z),
@@ -870,6 +873,7 @@ impl World {
         let changes = player.item_use_stats.take_scores();
         let name = player.name.clone();
         let spawn = self.master.global.state().spawn;
+        region.entities.release_uuid(*player.uuid.as_bytes(), id.0);
         self.save_credits_player(player, spawn);
         let island = self.islands.template().unwrap_or(HOME_REGION);
         self.with_players(island, Borrow::All, |port, region| {

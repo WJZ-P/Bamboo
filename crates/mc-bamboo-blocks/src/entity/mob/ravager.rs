@@ -170,8 +170,8 @@ pub(super) fn load(tag: &Tag) -> RavagerState {
 /// `Ravager.isImmobile`：`super.isImmobile()` 或三个计时器里还有正数。
 ///
 /// `Ravager.isImmobile`: the superclass check, or any of the three timers active.
-pub(super) fn is_immobile(mob: &Mob) -> bool {
-    super::equine::is_immobile(mob)
+pub(super) fn is_immobile(me: &Entity, mob: &Mob) -> bool {
+    super::equine::is_immobile(me, mob)
         || mob.ravager.attack_tick > 0
         || mob.ravager.stunned_tick > 0
         || mob.ravager.roar_tick > 0
@@ -189,7 +189,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if !living::is_alive(me, mob) {
         return;
     }
-    if is_immobile(mob) {
+    if is_immobile(me, mob) {
         mob.attributes.set_base(attribute::MOVEMENT_SPEED, 0.0);
     } else {
         let target = if mob.target.is_some() { 0.35 } else { 0.3 };
@@ -372,7 +372,7 @@ pub(super) fn blocked_by_item(
                 },
                 me,
             );
-            if !mob.is_vehicle() && living::is_alive(me, mob) {
+            if me.passengers.is_empty() && living::is_alive(me, mob) {
                 me.delta = me.delta.add(Vec3::new(dx, 0.0, dz));
                 mob.needs_sync = true;
             }

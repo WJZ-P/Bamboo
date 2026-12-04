@@ -17,16 +17,16 @@ use crate::entity::{Entity, mob::equipment::GUARANTEED_DROP_CHANCE};
 ///
 /// The ground branch of `openCustomInventoryScreen`: not ridden and tamed.
 /// Opening while riding checks `hasPassenger(player) && isTamed()` in the game layer.
-pub fn can_open(mob: &Mob) -> bool {
+pub fn can_open(mob: &Mob, empty: bool) -> bool {
     if crate::entity::mob::nautilus::is_nautilus(mob.mob_type) {
         // `AbstractNautilus.openCustomInventoryScreen`：没被别的生物骑、已驯服，
         // 且（有人骑时）骑手就是这名玩家。
         //
         // `AbstractNautilus.openCustomInventoryScreen`: not ridden by another mob,
         // tame, and (if ridden) ridden by this player.
-        return !mob.is_vehicle() || mob.tame.is_tame();
+        return empty || mob.tame.is_tame();
     }
-    !mob.is_vehicle() && mob.equine.as_ref().is_some_and(|state| state.tame)
+    empty && mob.equine.as_ref().is_some_and(|state| state.tame)
 }
 
 /// `getInventoryColumns`：马 0；驴、骡有箱子时 5；羊驼有箱子时等于力量。
@@ -140,13 +140,13 @@ mod tests {
     #[test]
     fn opening_columns_and_slot_rules_follow_vanilla() {
         let mut donkey = Mob::new(MobType::Donkey);
-        assert!(!can_open(&donkey));
+        assert!(!can_open(&donkey, true));
         assert!(!saddle_usable(&donkey));
         assert_eq!(columns(&donkey), 0);
         let state = donkey.equine.as_mut().expect("donkey state");
         state.tame = true;
         state.chested = true;
-        assert!(can_open(&donkey));
+        assert!(can_open(&donkey, true));
         assert!(saddle_usable(&donkey));
         assert_eq!(columns(&donkey), 5);
         let mut llama = Mob::new(MobType::Llama);

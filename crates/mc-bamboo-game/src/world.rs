@@ -512,6 +512,7 @@ impl Drop for World {
 /// the parked island), so master and island share one schedule and catch up
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
+    entity_ids: mc_bamboo_blocks::EntityIds,
     editor_tickets: structure_editors::EditorTickets,
     watchdog: Option<watchdog::Watchdog>,
     pub(crate) global: Global,
@@ -867,7 +868,13 @@ impl World {
         // One entity-id allocator for the whole world (island plan step 2),
         // attached before any entity exists. With one island the handle lives
         // only in its store; later islands clone it from there.
-        region.use_entity_ids(mc_bamboo_blocks::EntityIds::new());
+        let entity_ids = mc_bamboo_blocks::EntityIds::new();
+        region.use_entity_ids(entity_ids.clone());
+        if config.world_dir.is_some() {
+            region
+                .entities
+                .set_entity_seeds(crate::region::unique_seed());
+        }
         // 控制台命令反馈的广播开关来自 `server.properties`，启动时带进世界线程。
         // The console-feedback broadcast flag comes from `server.properties` at startup.
         region.broadcast_console_to_ops = config.broadcast_console_to_ops;
@@ -1017,6 +1024,7 @@ impl World {
         };
         let mut world = Self {
             master: Master {
+                entity_ids,
                 editor_tickets: Default::default(),
                 watchdog: None,
                 global,
@@ -3706,6 +3714,60 @@ impl World {
         }))
     }
 
+    /// 官方将 UUID 的旧持有者强转为玩家。这里优先保留玩家，按丢弃路径清理非玩家实体。
+    /// Vanilla casts the previous UUID holder to a player. Discard an impersonating entity before admitting the player.
+    fn reserve_player_uuid(&mut self, dim: DimId, id: PlayerId, uuid: uuid::Uuid) -> bool {
+        while let Err(uid) = self
+            .master
+            .entity_ids
+            .claim_player(dim, *uuid.as_bytes(), id.0)
+        {
+            let Some(region) = self
+                .islands
+                .iter_mut()
+                .filter(|island| crate::island::dim_of(island.id) == dim)
+                .map(|island| &mut island.region)
+                .find(|region| {
+                    region
+                        .entities
+                        .public_at(uid)
+                        .is_some_and(|e| e.uuid == *uuid.as_bytes())
+                })
+            else {
+                return false;
+            };
+            let entity = region.entities.public_at(uid).expect("刚找到的实体");
+            let kind =
+                mc_bamboo_data::registries::entity_type::NAMES[entity.kind.entity_type() as usize];
+            warn!(entity_type = kind, position = ?entity.position, %uuid, "discarding an entity that owns an arriving player's UUID");
+            let chunk = entity.chunk_position();
+            let riders = crate::riding::passengers(region, uid);
+            crate::riding::entity_remove_vehicle(region, uid);
+            for rider in riders
+                .iter()
+                .copied()
+                .filter(|&r| r >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID)
+            {
+                crate::riding::entity_stop(region, rider, uid);
+            }
+            mc_bamboo_blocks::level::LevelEntities::remove_entity(
+                &mut region.entity_level().0,
+                uid,
+            );
+            region.game_event_listeners.remove_entity(uid);
+            region.dirty.mark_entities(chunk);
+            for rider in riders
+                .into_iter()
+                .filter(|&r| r < mc_bamboo_blocks::entity::FIRST_ENTITY_ID)
+            {
+                crate::riding::stop_riding(region, PlayerId(rider));
+            }
+            region.entities.cancel_spawn_snapshot(uid);
+            crate::entity_tracking::remove_tracked(region, uid);
+        }
+        true
+    }
+
     /// 进服的后一半：把进服的 10 步串起来，全部写进这名玩家的同一条出站缓冲
     /// （`coverage.md` 4.1）。目标岛不在主控手里、或者要新建却没有停放着的岛可以照抄时
     /// 原样退回，等它停放再做（混合驱动，计划 5.5.2）。
@@ -3741,7 +3803,9 @@ impl World {
         } else {
             return Err(pending);
         };
-        if !self.islands.can_ensure(target) {
+        if !self.islands.can_ensure(target)
+            || !self.reserve_player_uuid(dim, pending.request.id, pending.request.uuid)
+        {
             return Err(pending);
         }
         let island_hybrid::PendingJoin {
@@ -4314,7 +4378,9 @@ impl World {
                 }
             }
         }
-        region.remove_player(id);
+        if let Some(player) = region.remove_player(id) {
+            region.entities.release_uuid(*player.uuid.as_bytes(), id.0);
+        }
         self.apply_ticket_ops([TicketOp::PlayerMoved {
             id: u64::from(id.0 as u32),
             to: None,
