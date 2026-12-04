@@ -144,6 +144,7 @@ impl PoolJob for ChunkJob {
         let pos = self.pos;
         match &mut self.work {
             ChunkWork::Decode { bytes, facts } => {
+                let _scope = mc_bamboo_core::scope_profile::scope("job.decode");
                 ChunkOutput::Decoded(decode_packed(pos, bytes, facts).map(|mut decoded| {
                     // 已完工区块在计算池里顺手预编码网络包体，交付后直接进缓存。
                     // Pre-encode the network body on the compute pool for full
@@ -161,6 +162,7 @@ impl PoolJob for ChunkJob {
                 neighbors,
                 generator,
             } => {
+                let _scope = mc_bamboo_core::scope_profile::scope("job.generate_other");
                 let view: Vec<(ChunkPos, Option<Arc<GeneratedChunk>>)> = neighbors
                     .iter()
                     .map(|(pos, snapshot)| (*pos, snapshot.clone()))
@@ -173,15 +175,20 @@ impl PoolJob for ChunkJob {
                     &view,
                 ))
             }
-            ChunkWork::Save { column, .. } => ChunkOutput::Encoded(encode_column(pos, column)),
+            ChunkWork::Save { column, .. } => {
+                let _scope = mc_bamboo_core::scope_profile::scope("job.save");
+                ChunkOutput::Encoded(encode_column(pos, column))
+            }
             ChunkWork::Assemble { inputs } => {
                 // `run` 只在任务真正开始跑时被调用，此时输入必在；取走后
                 // `finish` 不再需要它（成功时柱子在 `ChunkOutput` 里）。
                 // `run` is called only when the job really starts, so the inputs
                 // are present; after taking them, `finish` does not need them
                 // (on success the column lives in `ChunkOutput`).
+                let _scope = mc_bamboo_core::scope_profile::scope("job.assemble_other");
                 let inputs = inputs.take().expect("assemble inputs present at run");
                 let mut column = assemble(inputs);
+                let _scope = mc_bamboo_core::scope_profile::scope("job.preencode");
                 // 组装完成在计算池里顺手预编码网络包体，避免岛线程发包尖峰。
                 // Pre-encode the network body on the compute pool right after
                 // assembly to avoid chunk-sending spikes on the island thread.

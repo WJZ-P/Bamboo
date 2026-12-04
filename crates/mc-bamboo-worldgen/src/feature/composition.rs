@@ -169,6 +169,8 @@ pub fn place_placed<'a>(
     random: &WorldgenRandom,
     origin: Pos,
 ) -> PlaceOutcome {
+    let _scope = mc_bamboo_core::scope_profile::scope("placement.modifiers");
+    let parse_scope = mc_bamboo_core::scope_profile::scope("placement.parse");
     let Some((kind, config)) = resolve_feature(registry, feature_value) else {
         return PlaceOutcome::unsupported();
     };
@@ -183,8 +185,10 @@ pub fn place_placed<'a>(
     if modifiers.iter().any(|m| !m.is_supported()) {
         return PlaceOutcome::unsupported();
     }
+    drop(parse_scope);
     let kind = kind.as_str();
     let mut place = |world: &mut FeatureWorld<'_>, env: &mut PlacementEnv<'_>, pos: Pos| {
+        let _scope = mc_bamboo_core::scope_profile::scope_with_prefix("feature:", kind);
         place_feature(kind, config, registry, world, env, random, pos)
     };
     place_candidates(&modifiers, world, env, random, origin, &mut place)
@@ -214,10 +218,13 @@ fn place_feature<'a>(
         };
     }
     let lookup = |name: &str| registry.state_provider(name);
-    let leaf = if world.is_live() {
-        parse_live_leaf(kind, config, &lookup)
-    } else {
-        parse_leaf(kind, config, &lookup)
+    let leaf = {
+        let _scope = mc_bamboo_core::scope_profile::scope("feature.parse_leaf");
+        if world.is_live() {
+            parse_live_leaf(kind, config, &lookup)
+        } else {
+            parse_leaf(kind, config, &lookup)
+        }
     };
     if let Some(leaf) = leaf {
         let recursion = Recursion {
@@ -323,9 +330,11 @@ fn place_feature<'a>(
             placed: true,
         };
     }
+    let parse_scope = mc_bamboo_core::scope_profile::scope("feature.parse_composition");
     let Some(comp) = Composition::parse(kind, config) else {
         return PlaceOutcome::unsupported();
     };
+    drop(parse_scope);
     place_composition(&comp, registry, world, env, random, pos)
 }
 

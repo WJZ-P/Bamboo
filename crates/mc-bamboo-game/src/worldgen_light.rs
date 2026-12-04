@@ -148,10 +148,12 @@ pub fn generate_light_stage_with_input(
     neighbors: SnapshotView<'_>,
     input: LightInput,
 ) -> Result<GeneratedLight, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("light.stage");
     let _profile_timer = crate::worldgen_profile::timer(&LIGHT_NS);
     crate::worldgen_profile::count(&LIGHT_CALLS);
     let view = resolve_shared_view(config, cx, cz, center, neighbors)?;
     let folded = if input == LightInput::PostFeatures {
+        let _scope = mc_bamboo_core::scope_profile::scope("light.fold_view");
         Some(post_features_view(config, cx, cz, &view)?)
     } else {
         None
@@ -168,6 +170,7 @@ pub fn generate_light_stage_with_input(
         .collect();
     // 下界没有天空光引擎（`DimensionType.hasSkyLight`），天空光整层不建。
     // The nether has no sky light engine (`DimensionType.hasSkyLight`): no sky layer.
+    let _scope = mc_bamboo_core::scope_profile::scope("light.engine");
     generate_light_from_layers_in(
         ChunkPos::new(cx, cz),
         &columns,

@@ -2836,3 +2836,35 @@ bamboo-loadtest-<A|B> --addr 127.0.0.1:34970 --bots 20 --pattern fly --layout sp
 
 世界里实时的占用源数没有单独记，降幅不能推广到每个存档；不依赖负载的证据是第 45.3 节的固定工作量
 探针。
+
+## 待编号. `director_pipeline_bench --scopes`：按作用域拆开一根柱的时间和分配
+
+流水线自带的计数只有 terrain / features / light 三段的总数。要看一段内部（等别的线程、各种地物、
+解析配置、克隆方块、光照引擎的几步）用 `--scopes`：
+
+```bash
+cargo build --release -p mc-bamboo-game --features pipeline-bench --example director_pipeline_bench
+target/release/examples/director_pipeline_bench --chunks 6 --threads 1 --seed 20261116 --scopes
+target/release/examples/director_pipeline_bench --chunks 6 --threads 8 --seed 20261116 --scopes
+```
+
+平常那行 CSV 之后多打一张表，按独占时间从大到小：
+
+```text
+scope,calls/col,excl_ms/col,time%,allocs/col,alloc%,KiB/col
+light.run,1.00,4.5303,5.93,97.9,0.08,238.8
+```
+
+- 每列都除以交付的柱数。`excl_ms` 是**独占墙钟**：进入子作用域时父作用域的表停掉，所以各行可以
+  直接相加；被别的进程抢走的时间也算在里面，机器忙时只看占比和交替对照的相对值。
+- `allocs` / `KiB` 来自基准自己的全局分配器（`alloc`、`alloc_zeroed`、`realloc` 各算一次，
+  `realloc` 记新大小），记到当时最内层的作用域。
+- `(no scope)` 是不在任何作用域里的时间，主要是空转的世界线程，不用看。
+- `--threads 1` 没有重复计算和互相等待，看的是单价；`--threads 8` 多出来的次数（比如同一个结构
+  起点算了几遍）和 `*.wait_inflight` 两行才是并行时的损失。不要和 `--s0` 一起用。
+- 名字：`feature:<种类>` 是一种地物的放置，`place:<结构类型>` 是结构件放置，`start:<结构>` 是生成
+  起点；地形内部的 `biomes` / `noise_density` / `surface` 等沿用 `wg-perf` 的阶段名。
+
+加作用域：`let _scope = mc_bamboo_core::scope_profile::scope("名字");`，名字带变量时用
+`scope_with_prefix`。没开 `scope-profile` 特性（只有 `pipeline-bench` 会开）时守卫是零大小、调用点
+编译后什么都不剩，不影响正式构建。最多 512 个不同的名字、嵌套 64 层。

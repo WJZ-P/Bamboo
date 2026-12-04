@@ -1254,6 +1254,7 @@ pub fn structure_starts(
     x: i32,
     z: i32,
 ) -> Result<Arc<WorldStructureStarts>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.starts");
     let key = (x, z);
     let disk = DISK_STRUCTURES.with(|map| map.borrow().get(&(thread_key(config), x, z)).cloned());
     if disk.is_none() && !config.generate_structures {
@@ -1402,6 +1403,7 @@ pub fn structure_references_stage(
     x: i32,
     z: i32,
 ) -> Result<References, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.references");
     if let Some(cached) = STRUCTURE_THREADS.with(|cache| {
         cache
             .borrow()
@@ -1447,6 +1449,7 @@ pub fn beardifier_for(
     x: i32,
     z: i32,
 ) -> Result<Option<Beardifier>, String> {
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.beardifier");
     use std::sync::{Mutex, OnceLock};
     type Key = (i64, i32, i32);
     static CACHE: OnceLock<Mutex<HashMap<Key, Option<Beardifier>>>> = OnceLock::new();
@@ -1491,6 +1494,7 @@ pub fn encode_structures(
     references: &References,
 ) -> Result<Tag, String> {
     let _ = config;
+    let _scope = mc_bamboo_core::scope_profile::scope("structures.encode");
     let mut saves = BTreeMap::new();
     for (id, start) in &starts.by_structure {
         let children = match &start.pieces {

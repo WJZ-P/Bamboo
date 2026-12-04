@@ -403,6 +403,7 @@ fn place_start(
     if options.skip_type == Some(start.type_id.as_str()) {
         return Ok(());
     }
+    let _scope = mc_bamboo_core::scope_profile::scope_with_prefix("place:", start.type_id.as_str());
     let mut chunk_bb = writable_area(input);
     if options.live_level {
         chunk_bb[1] -= 1;

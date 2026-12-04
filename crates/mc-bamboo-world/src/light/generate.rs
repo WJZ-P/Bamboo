@@ -109,10 +109,12 @@ pub fn generate_light_from_layers_in(
     height: LevelHeight,
     has_skylight: bool,
 ) -> Result<GeneratedLight, String> {
+    let convert_scope = mc_bamboo_core::scope_profile::scope("light.for_light");
     let mut chunks = BTreeMap::new();
     for &(pos, layers) in columns {
         chunks.insert(pos, Chunk::for_light(height, layers)?);
     }
+    drop(convert_scope);
     Ok(light_of(center, chunks, height, has_skylight))
 }
 
@@ -144,18 +146,27 @@ fn light_of(
 
     // `ChunkStatusTasks.initializeLight`：登记每个区块里非空段的状态。
     // Register every non-empty section's state, like `initializeLight`.
+    let init_scope = mc_bamboo_core::scope_profile::scope("light.initialize");
     for (pos, chunk) in &edited {
         engines.initialize_chunk(chunk, *pos);
     }
+    drop(init_scope);
+    let run_scope = mc_bamboo_core::scope_profile::scope("light.initialize_run");
     engines.run_light_updates(view);
+    drop(run_scope);
 
     // `ChunkStatusTasks.light`：逐个点亮光源（先方块光后天空光），再跑到底。
     // `light`: propagate sources (block then sky), then drain the queue.
     let positions: Vec<ChunkPos> = edited.keys().copied().collect();
+    let sources_scope = mc_bamboo_core::scope_profile::scope("light.sources");
     for pos in positions {
         engines.propagate_light_sources(view, pos);
     }
+    drop(sources_scope);
+    let run_scope = mc_bamboo_core::scope_profile::scope("light.run");
     engines.run_light_updates(view);
+    drop(run_scope);
+    let _scope = mc_bamboo_core::scope_profile::scope("light.extract");
 
     let sky = match &engines.sky {
         Some(sky) => sky.storage.column_at(center).lit().into_layers(height),

@@ -6469,3 +6469,68 @@ cargo build --release -p mc-bamboo-world --example poi_village_probe   # 改前�
 - 整表重建仍保留：一批里切换的源不少于剩下的源（例如整座村随岛拆走、合进空岛）、新拆出的表、
   调用方绕过 `section_mut` 改了记录后调 `resync_village_distance`。
 
+
+## 待编号. 新地图探索：生成流水线拆开计分和逐项优化（2026-12-04，分支 `perf-worldgen`）
+
+目标是玩家飞行、跑图时更快看到区块。口径：`director_pipeline_bench`（有结构，种子 20261116，6×6
+请求，实际交付 100 根柱）的交付柱每秒和计算池每柱 CPU；端到端看 fly-20 / genload-heavy。每一项
+都是先量、再改、改前改后交替对照，生成结果逐方块不变。
+
+### 待编号.1 拆开计分：一根柱的时间和分配都花在哪
+
+以前流水线只有 terrain / features / light 三个总数，地物那一段里「取地形、等别的线程、各种地物、
+解析配置、克隆方块」混在一起。这次加了按作用域记**独占**墙钟和分配次数 / 字节的钩子
+（`mc_bamboo_core::scope_profile`，特性 `scope-profile`；没开特性时全是空操作），基准用自己的
+全局分配器把每次分配记到当前最内层作用域。用法见 [`profiling.md`「`--scopes`」一节](profiling.md)。
+
+```bash
+cargo build --release -p mc-bamboo-game --features pipeline-bench --example director_pipeline_bench
+director_pipeline_bench --chunks 6 --threads 1 --seed 20261116 --scopes   # 单价，没有重复和等待
+director_pipeline_bench --chunks 6 --threads 8 --seed 20261116 --scopes   # 看重复计算和互相等待
+```
+
+改前（基点 `0206a2ce4`），每交付一根柱的独占毫秒（墙钟）；同机另有 5 个代理在编译和测试，1 分钟
+负载 44–66，8 线程一列的绝对值被抢占拉大，只看占比和次数：
+
+| 作用域 | 每柱次数 | 1 线程 ms | 8 线程 ms | 每柱分配次数 | 说明 |
+|---|---:|---:|---:|---:|---|
+| `features.wait_inflight` | 1.01 | 0 | 17.59 | 0 | 等别的线程算同一个地物中心（阻塞，不是 CPU） |
+| `terrain.wait_inflight` | 0.52 | 0 | 5.49 | 0 | 等别的线程算同一块地形 |
+| 光照引擎（3×3 从零算） | 1.00 | 7.78 | 13.35 | 1 860 | 见下面的细分 |
+| `start:minecraft:trial_chambers` | 0.01 → 0.07 | 0.46 | 10.30 | 11 581 → 81 064 | 8 线程每条线程各算一遍同一个起点 |
+| `start:minecraft:ancient_city` | 0.01 → 0.16 | 0.04 | 2.81 | 591 → 9 457 | 同上 |
+| `start:minecraft:mineshaft` | 0.07 → 0.66 | 0.10 | 1.47 | 231 → 2 200 | 同上 |
+| `surface`（地表规则） | 1.96 | 4.93 | 7.14 | 43 | 每柱 1.96 次地形（6×6 外面要多算两圈） |
+| `noise_density` | 1.96 | 3.39 | 6.17 | 237 | |
+| `carver_mask` | 1.96 | 2.23 | 3.23 | 577 | |
+| `substance`（含水层） | 1.96 | 1.50 | 2.49 | 1 018 | |
+| `biomes` | 17.64 | 3.52 | 6.90 | 1 076 | 每次地形把 3×3 共 9 份群系格重算一遍 |
+| `column.build` | 3.00 | 2.37 | 3.81 | 558 | 一根柱建 3 次盒子（terrain / features / 组装） |
+| `features.prime_heightmaps` | 1.44 | 2.29 | 4.60 | 0 | 每个地物视图把 9 块的高度图重算一遍 |
+| `feature.parse_leaf` | 749 | 1.58 | 3.06 | 5 551 | 每个候选位置重新解析一次 JSON 配置 |
+| `placement.modifiers` + `placement.parse` | 156 | 0.57 | 0.87 | 1 377 | 每次放置重新解析 modifiers |
+| `feature:minecraft:ore` | 347 | 1.15 | 1.81 | 327 | |
+| `feature:minecraft:tree` | 9.97 | 0.84 | 2.36 | 6 776 | |
+| `assemble.install_light` | 1.00 | 0.93 | 1.26 | 196 | |
+| `assemble.merge_writes` | 1.00 | 0.65 | 0.93 | 79 | |
+| `features.clone_view` + `features.world_new` | 1.44 | 0.58 | 1.32 | 10 316 | 9 块方块克隆两次，约 10 MiB / 柱 |
+| `light.fold_blocks` | 9.00 | 0.25 | 0.49 | 3 474 | 光照输入的 9 份方块，各视图之间没有共享 |
+
+作用域里（不算空转的世界线程）每柱分配 5.1 万次 / 30.9 MiB（1 线程）到 13.6 万次 / 42.2 MiB
+（8 线程）；8 线程里 59.5% 的分配次数是重复生成试炼密室起点。
+
+光照引擎内部（1 线程，每柱 ms）：把 9 块方块层转成光照用的段 `light.for_light` 3.09，登记段
+`light.initialize` 0.68，点亮光源 `light.sources` 0.26，传播到底 `light.run` 4.53。
+
+build_view 的命中（1 线程，交付 100 根柱）：查 1296 格，地形缓存命中 1106、冷算 190；地物中心查
+1800 次、算 144 个（每个中心最多被要 18 次）。8 线程时命中里有一部分是「在途」：`cached_terrain` /
+`cached_feature_run` 在别的线程的占位上等，就是上表的两行 `wait_inflight`。
+
+结论（按能省的量排）：
+
+1. 结构起点和引用的缓存是线程本地的：同一个区块的起点每条线程各算一遍，大型拼图结构一次约 115 万次
+   分配。改成全进程共享（第 待编号.2 节）。
+2. 光照：9 份方块转段和 3×3 从零传播是单线程最大的一项。
+3. 同一份数据被重复算：群系格（每次地形 9 份）、高度图（每个地物视图 9 份）、盒子（每柱 3 次）、
+   地物配置解析（每个候选位置一次）、方块克隆（两次）。
+4. 两行 `wait_inflight` 是线程闲等，不是 CPU；重复计算去掉后会跟着降。

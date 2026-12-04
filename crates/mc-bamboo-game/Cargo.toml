@@ -16,7 +16,7 @@ default = []
 oracle-samples = ["mc-bamboo-blocks/oracle-samples"]
 # 仅用于区块流水线基准；默认构建不含插桩。
 # Chunk pipeline benchmark only; absent from default builds.
-pipeline-bench = ["mc-bamboo-world/pipeline-bench"]
+pipeline-bench = ["mc-bamboo-world/pipeline-bench", "mc-bamboo-core/scope-profile"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

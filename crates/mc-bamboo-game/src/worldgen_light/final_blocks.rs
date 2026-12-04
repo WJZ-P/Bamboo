@@ -64,7 +64,10 @@ pub(super) fn get(
         mask,
     );
     let min_y = terrain.level_height().min_y();
-    let compute = || Arc::new(fold_light_blocks(&terrain.blocks, min_y, sources));
+    let compute = || {
+        let _scope = mc_bamboo_core::scope_profile::scope("light.fold_blocks");
+        Arc::new(fold_light_blocks(&terrain.blocks, min_y, sources))
+    };
     let Ok(mut cache) = CACHE.get_or_init(Mutex::default).lock() else {
         return compute();
     };
