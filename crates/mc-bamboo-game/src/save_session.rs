@@ -1084,7 +1084,8 @@ mod tests {
                     disabled: packs.disabled,
                 },
                 crate::datapack::DEFAULT_FUNCTION_PERMISSION,
-            );
+            )
+            .unwrap();
             let mut region = crate::region::Region::new(2, 20, false);
             crate::save_data::apply_level_data(global.state_mut(), session.level());
             session

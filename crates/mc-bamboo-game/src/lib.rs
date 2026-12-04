@@ -229,6 +229,7 @@ pub mod worldgen_structures;
 
 pub use bench::{BenchContainer, BenchHooks, BenchWorld};
 pub use command::test_commands;
+pub use datapack::network::NetworkTags;
 pub use director_host::MailBudget;
 pub use inbound::{
     InFlight, Inbound, InboundReceiver, InboundSender, JoinRequest, PlayerId, PlayerInbox,
@@ -246,7 +247,7 @@ pub use island_pool::MAX_ISLAND_THREADS;
 pub use lectern::{LecternReplay, LecternSnapshot};
 pub use loot_stacks::loot_stack;
 pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
-pub use menu::station::PlacePacket;
+pub use menu::station::{PlacePacket, replay_pack_menu};
 #[cfg(feature = "oracle-samples")]
 pub use natural_spawn::replay::{
     DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnedMob, replay_dimension_spawns,
@@ -254,9 +255,12 @@ pub use natural_spawn::replay::{
 };
 pub use natural_spawn::spawning_chunk_candidates;
 pub use outgoing::{Outgoing, Segment, SharedFrames};
+#[cfg(feature = "oracle-samples")]
+pub use player_attack::replay_bullet_attack;
 pub use player_move::{
     MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
-    replay_inside, replay_landing, replay_movement,
+    replay_inside, replay_landing, replay_mounted_fall, replay_movement, replay_steps,
+    replay_vehicle,
 };
 pub use recipe_book::{
     RecipeBookReplay, RecipeBookScene, replay_recipe_book,
@@ -2968,6 +2972,8 @@ pub fn replay_player_effects(
     };
     // 官方 `ServerPlayer.doTick` 进服第一刻补的 set_health 不进对拍：
     // Java 侧在 tick 0 之前把它丢掉了。
+    player_effects::send_post_effects(&mut region, id);
+    player_effects::send_post_effects(&mut region, observer);
     region.links.send(
         id,
         &SetHealth {
@@ -2977,7 +2983,9 @@ pub fn replay_player_effects(
         },
     );
     region.links.flush();
-    let _ = take(&capture);
+    let login_effects = take(&observer_capture);
+    assert_eq!(login_effects.len(), 1);
+    assert_eq!(take(&capture).first(), login_effects.first());
     if let Some(player) = region.players.get_mut(&id) {
         player.health_sync = player_hurt::HealthSync::of(player);
     }
@@ -3882,7 +3890,7 @@ pub fn replay_advancement_command(line: &str) -> (i32, String, String) {
         .progress
         .iter()
         .filter(|(_, progress)| progress.is_done())
-        .map(|(index, _)| tree.nodes[*index].id)
+        .map(|(index, _)| tree.nodes[*index].id.as_ref())
         .collect();
     done.sort_unstable();
     (count, key, done.join(","))

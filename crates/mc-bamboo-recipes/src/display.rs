@@ -121,6 +121,8 @@ pub struct RecipeDisplays {
     ///
     /// The body of `ClientboundUpdateRecipesPacket`.
     update_recipes: Vec<u8>,
+    pub(crate) properties: [Vec<i32>; 9],
+    pub(crate) stone_inputs: Vec<i32>,
 }
 
 impl RecipeDisplays {
@@ -132,7 +134,9 @@ impl RecipeDisplays {
         GLOBAL.get_or_init(|| Self::build(RecipeManager::global()))
     }
 
-    fn build(manager: &RecipeManager) -> Self {
+    /// 编译这张配方表的全部显示与工作站同步数据。
+    /// Compile all displays and workstation synchronization data for this manager.
+    pub fn build(manager: &RecipeManager) -> Self {
         let recipes = manager.all();
         let mut groups: BTreeMap<&str, i32> = BTreeMap::new();
         let mut entries = Vec::new();
@@ -168,11 +172,13 @@ impl RecipeDisplays {
             }
             by_recipe.push(start..entries.len() as u32);
         }
-        let update_recipes = update_recipes_body(manager);
+        let (update_recipes, properties, stone_inputs) = update_recipes_body(manager);
         Self {
             entries,
             by_recipe,
             update_recipes,
+            properties,
+            stone_inputs,
         }
     }
 
@@ -495,7 +501,7 @@ fn displays_of(recipe: &Recipe) -> Vec<Vec<u8>> {
 ///
 /// The ingredients each recipe contributes to the nine property sets in official
 /// `RecipeManager.finalizeRecipeLoading`.
-fn property_ingredients(recipe: &Recipe) -> [Option<Ingredient>; 9] {
+fn property_ingredients<'a>(recipe: &Recipe<'a>) -> [Option<Ingredient<'a>>; 9] {
     let mut sets: [Option<Ingredient>; 9] = [None; 9];
     match recipe.kind {
         RecipeKind::SmithingTransform {
@@ -544,7 +550,7 @@ fn property_ingredients(recipe: &Recipe) -> [Option<Ingredient>; 9] {
 /// `ClientboundUpdateRecipesPacket.STREAM_CODEC`: the property set map, then the
 /// stonecutter list (`SingleInputSet.noRecipeCodec`: ingredient plus result display).
 /// Official skips non-special recipes that cannot be placed.
-fn update_recipes_body(manager: &RecipeManager) -> Vec<u8> {
+fn update_recipes_body(manager: &RecipeManager) -> (Vec<u8>, [Vec<i32>; 9], Vec<i32>) {
     let mut sets: [Vec<i32>; 9] = Default::default();
     let mut stonecutter = Vec::new();
     for recipe in manager.all() {
@@ -562,21 +568,25 @@ fn update_recipes_body(manager: &RecipeManager) -> Vec<u8> {
     }
     let mut out = Vec::new();
     write_varint(&mut out, PROPERTY_SETS.len() as i32);
-    for (key, mut items) in PROPERTY_SETS.into_iter().zip(sets) {
+    for (key, items) in PROPERTY_SETS.into_iter().zip(&mut sets) {
         items.sort_unstable();
         items.dedup();
         write_string(&mut out, key);
         write_varint(&mut out, items.len() as i32);
-        for item in items {
+        for &item in items.iter() {
             write_varint(&mut out, item);
         }
     }
     write_varint(&mut out, stonecutter.len() as i32);
+    let mut stone_inputs = Vec::new();
     for (ingredient, result) in stonecutter {
+        stone_inputs.extend_from_slice(ingredient.items);
         write_holder_set(&mut out, &ingredient);
         result_slot(&mut out, result);
     }
-    out
+    stone_inputs.sort_unstable();
+    stone_inputs.dedup();
+    (out, sets, stone_inputs)
 }
 
 /// 一个配方 `display()` 的条数，官方 `listDisplaysForRecipe` 给出的条目数。

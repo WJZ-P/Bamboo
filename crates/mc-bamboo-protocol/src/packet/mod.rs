@@ -4,6 +4,7 @@
 
 pub mod chunk;
 pub mod configuration;
+pub mod dialog;
 pub mod handshake;
 pub mod login;
 pub mod play;

@@ -522,7 +522,9 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) -> Optio
         if other.removed || matches!(other.kind, KindPublic::FireworkRocket(_)) {
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0) {
+        if other.is_redirectable_projectile()
+            || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+        {
             consider(other.uid, other.bounding_box());
         }
     });
@@ -554,12 +556,14 @@ pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>)
     if me.removed {
         return;
     }
+    if let Some(uid) = hit.and_then(|hit| hit.target) {
+        super::throwable_hit::redirect(me, world, uid);
+    }
     let EntityKind::FireworkRocket(firework) = &mut me.kind else {
         return;
     };
     // `onHitBlock` 里命中方块还要先跑一遍 `entityInside`（营地火、炼药锅这些）。
     // 对拍场景只有石墙，方块实体为空，这里按无效果跳过。
-    let _ = hit;
     firework.exploded = true;
     deal_explosion_damage(me, world);
     me.discard();

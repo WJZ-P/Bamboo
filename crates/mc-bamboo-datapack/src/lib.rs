@@ -12,6 +12,8 @@
 //! representation. The rules follow official 26.3 `PackRepository`, `Pack`,
 //! `MultiPackResourceManager`, `CommandFunction.fromLines` and `TagLoader`.
 
+mod archive;
+mod directory;
 pub mod format;
 pub mod function;
 pub mod ident;
@@ -22,5 +24,5 @@ pub mod tags;
 
 pub use format::{Compatibility, DATA_PACK_FORMAT, PackFormat};
 pub use meta::PackMeta;
-pub use repository::{Pack, PackConfig, PackSource, Repository, VANILLA};
+pub use repository::{Pack, PackConfig, PackSource, Repository, Sources, VANILLA};
 pub use resources::{Resource, ResourceManager};

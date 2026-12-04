@@ -171,6 +171,54 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     selector
 }
 
+/// 设置品种；杀手兔的攻击加成不随存档保存，读档时由品种恢复。
+/// Apply the variant, restoring the killer bunny's transient attack modifier on load.
+pub fn set_variant(mob: &mut Mob, variant: Variant) {
+    const EVIL: &str = "minecraft:evil";
+    mob.rabbit.variant = variant;
+    if let Some(attack) = mob.attributes.instance(attribute::ATTACK_DAMAGE) {
+        attack.remove_modifier(EVIL);
+        if variant == Variant::Evil {
+            attack.modifiers.push(super::attributes::Modifier {
+                id: EVIL.to_owned(),
+                amount: 5.0,
+                operation: super::attributes::Operation::AddValue,
+                permanent: false,
+            });
+        }
+    }
+    if variant != Variant::Evil {
+        return;
+    }
+    mob.attributes.set_base(attribute::ARMOR, 8.0);
+    let wrap = |priority, goal| WrappedGoal {
+        priority,
+        goal,
+        running: false,
+    };
+    mob.goals.goals.push(wrap(
+        4,
+        super::goals::melee_attack(1.4, true, "MeleeAttackGoal"),
+    ));
+    mob.target_goals.goals.extend([
+        wrap(
+            1,
+            Goal::HurtByTarget {
+                timestamp: 0,
+                unseen_ticks: 0,
+            },
+        ),
+        wrap(2, Goal::nearest_target(super::goals::TargetType::Player)),
+        wrap(2, Goal::nearest_target(super::goals::TargetType::AnyWolf)),
+    ]);
+    mob.custom_name.get_or_insert_with(|| {
+        mc_bamboo_nbt::Tag::Compound(vec![(
+            "translate".into(),
+            mc_bamboo_nbt::Tag::String("entity.minecraft.killer_bunny".into()),
+        )])
+    });
+}
+
 /// `getVariant() == EVIL`。
 pub(super) fn is_evil(mob: &Mob) -> bool {
     mob.mob_type == MobType::Rabbit && mob.rabbit.variant == Variant::Evil
@@ -251,7 +299,7 @@ fn next_path_position(me: &Entity, mob: &Mob) -> Option<Vec3> {
         .map(|path| path.next_entity_pos(me.dimensions.0))
 }
 
-pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob) {
+pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     if mob.rabbit.jump_delay_ticks > 0 {
         mob.rabbit.jump_delay_ticks -= 1;
     }
@@ -268,19 +316,36 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob) {
                 3
             };
         }
+        if is_evil(mob)
+            && mob.rabbit.jump_delay_ticks == 0
+            && let Some(target) = super::goals::combat_target(mob, ctx)
+            && me.position.distance_to_sqr(target.position) < 16.0
+        {
+            face_point(me, target.position);
+            set_wanted(me, mob, target.position, mob.mover.speed_modifier);
+            start_jumping(me, mob);
+            mob.rabbit.was_on_ground = true;
+        }
         // 官方的 canJump 标记不参与 JumpControl.tick 的判定。
         // Vanilla's canJump marker is not consulted by JumpControl.tick.
         if !mob.jump.jump && mob.mover.has_wanted() && mob.rabbit.jump_delay_ticks == 0 {
             let at = next_path_position(me, mob).unwrap_or_else(|| wanted_position(mob));
-            // `facePoint`：`180.0F / (float) Math.PI` 是折好的 float 常量。
-            // `facePoint`: `180.0F / (float) Math.PI` is a folded float constant.
-            me.y_rot = (mth::atan2(at.z - me.position.z, at.x - me.position.x)
-                * 57.295_776_367_187_5) as f32
-                - 90.0;
+            face_point(me, at);
             start_jumping(me, mob);
         }
     }
     mob.rabbit.was_on_ground = me.on_ground;
+}
+
+fn face_point(me: &mut Entity, at: Vec3) {
+    me.y_rot = (mth::atan2(at.z - me.position.z, at.x - me.position.x) * 57.295_776_367_187_5)
+        as f32
+        - 90.0;
+}
+
+pub(super) fn play_attack_sound(me: &mut Entity, mob: &mut Mob) {
+    let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
+    living::play_sound(me, mob, "minecraft:entity.rabbit.attack", 1.0, pitch);
 }
 
 pub(super) fn before_move_control(me: &Entity, mob: &mut Mob) {
@@ -513,5 +578,40 @@ pub(crate) fn eat_carrots(world: &mut World, pos: BlockPos) {
             data: state.0 as i32,
             except_initiator: false,
         });
+    }
+}
+
+#[cfg(test)]
+mod killer_tests {
+    use super::*;
+    use mc_bamboo_nbt::Tag;
+
+    #[test]
+    fn setting_the_variant_restores_transient_damage_and_preserves_custom_names() {
+        let mut mob = Mob::new(MobType::Rabbit);
+        let base_damage = mob.attributes.value(attribute::ATTACK_DAMAGE);
+        set_variant(&mut mob, Variant::Evil);
+        assert_eq!(mob.attributes.value(attribute::ARMOR), 8.0);
+        assert_eq!(
+            mob.attributes.value(attribute::ATTACK_DAMAGE),
+            base_damage + 5.0
+        );
+        assert_eq!(
+            mob.custom_name,
+            Some(Tag::Compound(vec![(
+                "translate".into(),
+                Tag::String("entity.minecraft.killer_bunny".into())
+            )]))
+        );
+        let name = Tag::String("Hazel".into());
+        mob.custom_name = Some(name.clone());
+        set_variant(&mut mob, Variant::Brown);
+        assert_eq!(mob.attributes.value(attribute::ATTACK_DAMAGE), base_damage);
+        set_variant(&mut mob, Variant::Evil);
+        assert_eq!(
+            mob.attributes.value(attribute::ATTACK_DAMAGE),
+            base_damage + 5.0
+        );
+        assert_eq!(mob.custom_name, Some(name));
     }
 }

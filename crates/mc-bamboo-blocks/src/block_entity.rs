@@ -41,6 +41,12 @@ use watch::Watchers;
 ///
 /// `Send` 是因为世界线程以后要把整块 `Region` 交给线程池。
 pub trait BlockEntity: Any + Send {
+    /// 工作站采用本世界的配方；返回是否需要重新检查休眠条件。
+    /// Bind workstation recipes and report whether the sleep schedule needs rechecking.
+    fn bind_recipes(&mut self, _recipes: &mc_bamboo_recipes::RecipeSource) -> bool {
+        false
+    }
+
     /// `getBlockPos`。
     fn pos(&self) -> BlockPos;
 
@@ -204,6 +210,7 @@ const UNIT_SHIFT: u32 = 40;
 /// - tick 阶段里新登记的排到下一刻，官方放进 `pendingBlockEntityTickers`。
 /// - 被删掉的槽位不再运行，下一刻开头回收。
 pub struct BlockEntities {
+    recipes: mc_bamboo_recipes::RecipeSource,
     entities: HashMap<BlockPos, Stored>,
     /// 形状可能变过的次数（方块实体增删、取出 tick、放回、叫醒）。守卫者的激光视线
     /// 缓存拿它当岛级版本戳的一部分：移动活塞 / 潜影盒的碰撞形状必须即时失效。
@@ -271,6 +278,7 @@ pub struct BlockEntities {
 impl Default for BlockEntities {
     fn default() -> Self {
         Self {
+            recipes: Default::default(),
             entities: HashMap::new(),
             shape_stamp: std::cell::Cell::new(0),
             taken: HashMap::new(),
@@ -330,6 +338,30 @@ impl Ticker {
 }
 
 impl BlockEntities {
+    /// 此岛为工作站使用的配方。
+    /// The recipes used by this island's workstations.
+    pub fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
+        &self.recipes
+    }
+
+    /// 在刻边界重绑现有机器并唤醒使用旧配方计算休眠时间的机器。
+    /// Rebind existing machines at the tick boundary and wake machines sleeping on old recipes.
+    pub fn set_recipes(&mut self, recipes: mc_bamboo_recipes::RecipeSource) {
+        if self.recipes == recipes {
+            return;
+        }
+        self.recipes = recipes;
+        let mut changed = Vec::new();
+        for (&pos, stored) in &mut self.entities {
+            if stored.entity.bind_recipes(&self.recipes) {
+                changed.push(pos);
+            }
+        }
+        for pos in changed {
+            self.wake(pos);
+        }
+    }
+
     /// 形状版本戳，见 [`Self::shape_stamp`] 字段。
     ///
     /// The shape stamp, see the [`Self::shape_stamp`] field.
@@ -352,7 +384,8 @@ impl BlockEntities {
     /// `Level.setBlockEntity`：放进这一格并登记 ticker。
     ///
     /// 调用方要保证这一格的状态有方块实体，官方也只在这种情况下才放。
-    pub fn insert(&mut self, entity: Box<dyn BlockEntity>) {
+    pub fn insert(&mut self, mut entity: Box<dyn BlockEntity>) {
+        entity.bind_recipes(&self.recipes);
         self.bump_shape_stamp();
         let pos = entity.pos();
 
@@ -1028,6 +1061,7 @@ impl BlockEntities {
         // 按位置把内容、taken、positions、by_chunk 拆开；ordinal 等调度元数据
         // 按槽位里的 ticker 位置拆，原 ordinal 原样保留，所以合回来后运行顺序确定。
         let mut out = Self {
+            recipes: self.recipes.clone(),
             unit,
             now: self.now,
             cursor: self.cursor,
@@ -1167,6 +1201,7 @@ impl BlockEntities {
         );
         debug_assert!(self.index_covers_tables(), "方块实体的按区块索引漏了位置");
         let mut out = Self {
+            recipes: self.recipes.clone(),
             unit: self.unit,
             now: self.now,
             cursor: self.cursor,
@@ -1631,7 +1666,9 @@ impl BlockEntities {
             let outside = self
                 .border
                 .is_some_and(|border| !border.contains(entity.pos()));
+            let changed = entity.bind_recipes(&self.recipes);
             if let Some(remaining) = remaining
+                && !changed
                 && !outside
             {
                 // 相对延迟换算到目标时钟；下一次 tick 会重新算出真实日程。

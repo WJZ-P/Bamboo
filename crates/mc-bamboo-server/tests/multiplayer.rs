@@ -208,6 +208,7 @@ async fn second_player_gets_the_merged_join_sequence() {
             clientbound::GAME_EVENT,
             clientbound::TICKING_STATE,
             clientbound::TICKING_STEP,
+            clientbound::POST_EFFECTS,
             clientbound::SET_CHUNK_CACHE_CENTER,
         ]
     );

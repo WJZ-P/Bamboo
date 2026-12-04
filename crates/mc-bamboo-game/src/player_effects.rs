@@ -291,6 +291,21 @@ pub(crate) fn send_active(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// 同步玩家当前的后处理效果。 / Synchronize current post-processing effects.
+pub(crate) fn send_post_effects(region: &mut Region, id: PlayerId) {
+    if let Some(player) = region.players.get_mut(&id) {
+        sync_post_effects(&mut region.links, player);
+    }
+}
+
+fn sync_post_effects(links: &mut crate::links::Links, player: &mut crate::player::Player) {
+    player.post_effects_dirty = false;
+    links.send(
+        player.id,
+        &mc_bamboo_protocol::packet::play::PostEffects(&player.post_effects),
+    );
+}
+
 /// 每刻推进玩家的效果表：`LivingEntity.baseTick` 的 `tickEffects`。
 /// 官方在 `Player.tick` 里、受伤冷却递减之后调用；这里接在 `player_hurt::tick`
 /// 之后，治疗 / 伤害仍走同一个 `hurt_player` 入口。
@@ -300,9 +315,12 @@ pub(crate) fn send_active(region: &mut Region, id: PlayerId) {
 pub(crate) fn tick(region: &mut Region) {
     let ids: Vec<PlayerId> = region.players.keys().copied().collect();
     for id in ids {
-        let Some(player) = region.players.get(&id) else {
+        let Some(player) = region.players.get_mut(&id) else {
             continue;
         };
+        if player.post_effects_dirty {
+            sync_post_effects(&mut region.links, player);
+        }
         if player.dead || player.spawn_pending.is_some() {
             continue;
         }
@@ -310,9 +328,6 @@ pub(crate) fn tick(region: &mut Region) {
             health: player.health.health,
             max_health: max_health(player),
             absorption: player.health.absorption,
-        };
-        let Some(player) = region.players.get_mut(&id) else {
-            continue;
         };
         let events = player.effects.tick(player.entity_ticks, state);
         send_changes(region, id, &events.changes);

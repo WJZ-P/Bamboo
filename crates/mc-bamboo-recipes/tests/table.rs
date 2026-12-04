@@ -290,11 +290,18 @@ fn every_recipe_matches_its_own_ingredients() {
                 assert!(input.matches(recipe), "{} 不认自己的输入", recipe.id);
             }
             RecipeKind::Brewing { input, reagent, .. } => {
+                let first_potion = |filter: mc_bamboo_data::recipe::PotionFilter| match filter {
+                    mc_bamboo_data::recipe::PotionFilter::Any => None,
+                    mc_bamboo_data::recipe::PotionFilter::Potions(ids) => Some(ids[0]),
+                    mc_bamboo_data::recipe::PotionFilter::Contents(_) => {
+                        panic!("unexpected core potion predicate")
+                    }
+                };
                 let brewing = BrewingInput::new(
                     ItemStack::new(input.item.items[0], 1),
-                    input.potions.map(|potions| potions[0]),
+                    first_potion(input.potions),
                     ItemStack::new(reagent.item.items[0], 1),
-                    reagent.potions.map(|potions| potions[0]),
+                    first_potion(reagent.potions),
                 );
                 assert!(brewing.matches(recipe), "{} 不认自己的输入", recipe.id);
             }

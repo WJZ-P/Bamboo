@@ -42,6 +42,8 @@ pub struct InsideEntity {
     /// `instanceof AbstractArrow` (arrows, spectral arrows, tridents): wooden buttons only
     /// count these.
     pub arrow: bool,
+    /// 下落方块接触蛙卵时将其破坏。 A falling block crushes frogspawn on contact.
+    pub falling_block: bool,
     /// 压力板 `gameEvent(entity, ...)` 的 `GameEvent.Context.of(entity)`。
     pub context: EventContext,
 }
@@ -70,6 +72,7 @@ impl InsideEntity {
                 EntityKind::OminousItemSpawner(_) | EntityKind::Decor(_)
             ),
             arrow: matches!(me.kind, EntityKind::Arrow(_)),
+            falling_block: me.kind.is_falling_block(),
             context: EventContext {
                 source_entity: Some(me.id),
                 dampens_vibrations: dampens,
@@ -88,6 +91,7 @@ impl InsideEntity {
             living: true,
             ignores_triggers: mob_ignores_block_triggers(mob.mob_type, mob.armor_stand.is_marker()),
             arrow: false,
+            falling_block: false,
             context: EventContext {
                 source_entity: Some(me.id),
                 // `Warden.dampensVibrations()` 恒真。
@@ -221,6 +225,8 @@ pub fn entity_inside(world: &mut World, pos: BlockPos, state: BlockState, entity
         super::machines::tripwire::entity_inside(state, world, pos, entity);
     } else if state.is_a(BlockAncestor::ButtonBlock) {
         super::attached::button_entity_inside(state, world, pos, entity);
+    } else if entity.falling_block && state.is(mc_bamboo_data::blocks::FROGSPAWN) {
+        world.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
     }
 }
 
@@ -250,6 +256,7 @@ mod tests {
             living: true,
             ignores_triggers: false,
             arrow: false,
+            falling_block: false,
             context: EventContext::default(),
         };
         let mut world = World::new(&mut level, &mut ticks);

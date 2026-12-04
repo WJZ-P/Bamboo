@@ -92,6 +92,13 @@ public final class ExecuteOracle {
     /** 32 条整命令场景；`store bossbar`、`in`、`if score` 和 NBT 目标需要更完整的
      *  WorldData / 谓词管理器 / NBT 数据源，见 README 的已知差异。 */
     private static final String[] SCENARIOS = {
+        "compute default integer minecraft:brewing/uses_default",
+        "compute default float minecraft:cooking/fast_speed_multiplier",
+        "compute default float {type:\"constant\",value:-1.25f}",
+        "execute store result score #total result run compute block 4 -60 6 float {type:\"constant\",value:1.5f} 4",
+        "compute entity @e[type=cow,limit=1] integer {type:\"constant\",value:7}",
+        "compute default integer {type:\"div\",left:5,right:0}",
+        "compute default integer minecraft:missing",
         // 基础 run / 条件反馈
         "execute positioned 4 -60 6 run setblock 4 -60 6 stone",
         "execute if block 4 -60 6 stone run setblock 4 -60 6 stone",
@@ -618,9 +625,10 @@ public final class ExecuteOracle {
         boolean scoreboardMode = args.length == 1 && args[0].equals("scoreboard");
         boolean structureSave = args.length == 3 && args[0].equals("structure-save");
         boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
+        boolean dialogMode = args.length == 1 && args[0].equals("dialogs");
         boolean commandBlockMode = args.length == 1 && args[0].equals("commandblocks");
         if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode
-                && !commandBlockMode && !structureSave && !ticks && !itemMode) {
+                && !commandBlockMode && !structureSave && !ticks && !itemMode && !dialogMode) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -652,6 +660,8 @@ public final class ExecuteOracle {
                 WorldgenCommandCases.structureSave(out, official, resources, java.nio.file.Path.of(args[1]), args[2]);
             } else if (worldgenMode) {
                 WorldgenCommandCases.run(out, official, resources);
+            } else if (dialogMode) {
+                DialogCases.run(out, official);
             } else if (commandBlockMode) {
                 CommandBlockCases.run(out, official);
             } else if (scoreboardMode) {
@@ -670,6 +680,9 @@ public final class ExecuteOracle {
                 // The three-dimension cases (`DimensionCommandCases`), as `dimension_case`
                 // lines.
                 DimensionCommandCases.run(out, official);
+                WaypointCommandCases.run(out, official);
+                PostEffectCases.run(out, official);
+                DialogCases.run(out, official);
             }
             out.write("{\"type\":\"end\"}\n");
             out.flush();
@@ -1153,7 +1166,10 @@ public final class ExecuteOracle {
                     hasPlain = true;
                 }
             }
-            boolean mixed = hasComponent && hasPlain;
+            // 新命令保留混合列表中的数值类型。 / New command feedback preserves numeric types.
+            boolean mixed = hasComponent && hasPlain && !key.startsWith("command.compute.result.")
+                    && !key.equals("commands.team.join.success.multiple")
+                    && !key.equals("commands.waypoint.list.success");
             for (Object arg : args) {
                 out.append('{');
                 if (arg instanceof Component nested) {
@@ -1432,13 +1448,17 @@ public final class ExecuteOracle {
     }
 
     /** `/effect` 发包用的空连接：`send` 什么都不做。 */
-    private static final class SilentListener extends ServerGamePacketListenerImpl {
+    static final class SilentListener extends ServerGamePacketListenerImpl {
         private SilentListener() {
             super(null, null, null, null);
         }
 
         @Override
-        public void send(Packet<?> packet) {}
+        public void send(Packet<?> packet) {
+            if (capture != null) capture.add(packet);
+        }
+
+        List<Packet<?>> capture;
 
         @Override
         public void send(Packet<?> packet, io.netty.channel.ChannelFutureListener listener) {}

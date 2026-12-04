@@ -10,7 +10,7 @@
 //! The other direction is `NbtOps.convertTo(JsonOps, tag)`: every number is a JSON number
 //! and the three array tags, like lists, are JSON arrays.
 
-use mc_bamboo_nbt::Tag;
+use crate::Tag;
 use serde_json::{Map, Number, Value};
 
 /// `long` 能精确表示的浮点范围上界，2^63。

@@ -408,6 +408,7 @@ fn modify(
             parsed,
             has("float"),
             &words_kind(words),
+            false,
         )?]
     } else if has("from") || has("string") {
         let from = from_source(global, region, id, parsed, command_source(region, id))?;
@@ -489,6 +490,7 @@ fn compute(
     parsed: &ParsedCommand,
     float: bool,
     kind: &ComputeContext,
+    standalone: bool,
 ) -> Result<Tag, CommandFail> {
     use crate::command::command_world::Dims;
     use crate::command::predicate_view::{CommandLevel, entity_view, tag_to_json};
@@ -544,13 +546,97 @@ fn compute(
     let failed = |_| fail("argument.resource_or_id.failed_to_parse");
     if float {
         let provider = mc_bamboo_loot::parse_float_provider(&json, "provider").map_err(failed)?;
-        let value = provider.get(&context).map_err(|_| fail("command.failed"))?;
+        let value = if standalone {
+            provider
+                .get_float_unsafe(&context)
+                .map_err(|error| compute_error(parsed, error))?
+        } else {
+            provider.get(&context).map_err(|_| fail("command.failed"))?
+        };
         Ok(Tag::Float(value))
     } else {
         let provider = mc_bamboo_loot::parse_int_provider(&json, "provider").map_err(failed)?;
-        let value = provider.get(&context).map_err(|_| fail("command.failed"))?;
+        let value = if standalone {
+            provider
+                .get_unsafe(&context)
+                .map_err(|error| compute_error(parsed, error))?
+        } else {
+            provider.get(&context).map_err(|_| fail("command.failed"))?
+        };
         Ok(Tag::Int(value))
     }
+}
+
+fn compute_error(parsed: &ParsedCommand, error: mc_bamboo_loot::NumberError) -> CommandFail {
+    match error {
+        mc_bamboo_loot::NumberError::Arithmetic(reason) => invalid_value(parsed, reason),
+        mc_bamboo_loot::NumberError::Loot(_) => fail("command.failed"),
+    }
+}
+
+fn invalid_value(parsed: &ParsedCommand, reason: String) -> CommandFail {
+    if let Some(name) = parsed.get("provider").and_then(Value::as_str) {
+        fail_with(
+            "command.compute.result.named.invalid",
+            [Component::text(name).into(), reason.into()],
+        )
+    } else {
+        fail_with("command.compute.result.unnamed.invalid", [reason.into()])
+    }
+}
+
+pub(super) fn compute_command(
+    _global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<(), CommandFail> {
+    let words = literal_words(parsed);
+    let value = compute(
+        region,
+        id,
+        parsed,
+        words.iter().any(|word| word == "float"),
+        &words_kind(&words),
+        true,
+    )?;
+    let (result, rounded) = match value {
+        Tag::Int(n) => (n, None),
+        Tag::Float(n) if n.is_finite() => {
+            let scale = parsed.get("scale").and_then(Value::as_float).unwrap_or(1.0);
+            let result = mc_bamboo_core::mth::floor_f32(n * scale);
+            (result, (result as f32 != n).then_some(n))
+        }
+        Tag::Float(n) => {
+            return Err(invalid_value(
+                parsed,
+                mc_bamboo_nbt::snbt::java_float_to_string(n),
+            ));
+        }
+        _ => return Err(fail("command.failed")),
+    };
+    let mut args = Vec::<TranslateArg>::new();
+    let naming = if let Some(name) = parsed.get("provider").and_then(Value::as_str) {
+        args.push(Component::text(name).into());
+        "named"
+    } else {
+        "unnamed"
+    };
+    let precision = if let Some(n) = rounded {
+        args.push(n.into());
+        "rounded"
+    } else {
+        "exact"
+    };
+    args.push(result.into());
+    feedback::success(
+        region,
+        id,
+        Component::translate_typed(format!("command.compute.result.{naming}.{precision}"), args),
+        false,
+    );
+    feedback::set_result(result);
+    Ok(())
 }
 
 /// `from` / `string` 的来源标签：有 `sourcePath` 时是路径找到的全部标签（一个都没有报

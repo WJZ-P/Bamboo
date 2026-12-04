@@ -52,6 +52,39 @@ impl World {
         borrow: Borrow,
         work: impl FnOnce(&mut Global, &mut CommandWorld<'_>) -> R,
     ) -> R {
+        if !self.islands.several()
+            || !self
+                .master
+                .global
+                .packs
+                .data
+                .advancements
+                .has_reward_functions()
+        {
+            return self.borrow_command_world(into, borrow, work);
+        }
+        let full = self.islands.all_parked() && matches!(borrow, Borrow::World(_));
+        let result = crate::advancement_rewards::with_full_world(full, || {
+            self.borrow_command_world(into, borrow, work)
+        });
+        let pending: Vec<_> = self
+            .islands
+            .parked()
+            .filter(|island| !island.region.remote_advancements.is_empty())
+            .map(|island| island.id)
+            .collect();
+        for id in pending {
+            self.route_remote_advancements(id);
+        }
+        result
+    }
+
+    fn borrow_command_world<R>(
+        &mut self,
+        into: RegionId,
+        borrow: Borrow,
+        work: impl FnOnce(&mut Global, &mut CommandWorld<'_>) -> R,
+    ) -> R {
         if !self.islands.several() {
             return self.on_master(into, borrow, |global, region| {
                 work(global, &mut CommandWorld::single(region))

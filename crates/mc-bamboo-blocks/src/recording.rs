@@ -817,6 +817,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
+        Effect::RidingEvents(_) => 66,
+        Effect::PassengerFall { .. } => 67,
         Effect::UpdateSleepingPlayerList => 63,
         Effect::StructureBlockPlaced { .. } => 64,
         Effect::StructureBlockSignal { .. } => 65,
@@ -867,6 +869,20 @@ fn hash_effect(effect: &Effect) -> u64 {
     };
     tag.hash(&mut hasher);
     match *effect {
+        Effect::RidingEvents(ref batch) => {
+            format!("{batch:?}").hash(&mut hasher);
+        }
+        Effect::PassengerFall {
+            target,
+            distance,
+            multiplier,
+            kind,
+        } => {
+            target.hash(&mut hasher);
+            distance.to_bits().hash(&mut hasher);
+            multiplier.to_bits().hash(&mut hasher);
+            kind.hash(&mut hasher);
+        }
         Effect::PlayerShoulder { player, ref tag } => {
             player.hash(&mut hasher);
             format!("{tag:?}").hash(&mut hasher);
@@ -1108,8 +1124,13 @@ fn hash_effect(effect: &Effect) -> u64 {
             position.z.to_bits().hash(&mut hasher);
             radius.to_bits().hash(&mut hasher);
         }
-        Effect::CrafterCrafted { recipe, position } => {
+        Effect::CrafterCrafted {
+            ref recipe,
+            ref ingredients,
+            position,
+        } => {
             recipe.hash(&mut hasher);
+            hash_slots(ingredients).hash(&mut hasher);
             position.x.to_bits().hash(&mut hasher);
             position.y.to_bits().hash(&mut hasher);
             position.z.to_bits().hash(&mut hasher);
@@ -1450,6 +1471,9 @@ pub fn entity_facts(entity: &dyn BlockEntity) -> u64 {
 }
 
 impl LevelSideState for Recording<'_> {
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
+        self.level.recipes()
+    }
     fn game_event_listeners(&self) -> Option<&crate::game_event::registry::GameEventListeners> {
         self.level.game_event_listeners()
     }
@@ -3126,6 +3150,11 @@ impl Level for Recording<'_> {
         let value = self.level.is_halloween();
         self.time(18, value);
         value
+    }
+
+    fn set_player_last_hurt_mob(&mut self, uid: EntityUid, target: Option<EntityUid>) {
+        self.note_entities(46);
+        self.level.set_player_last_hurt_mob(uid, target);
     }
 
     fn player_mob_attack(&self, uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {

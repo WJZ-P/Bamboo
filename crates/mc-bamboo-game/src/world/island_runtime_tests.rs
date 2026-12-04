@@ -927,7 +927,7 @@ fn piglin_pickup_awards_a_thrower_on_another_island() {
             "{effects:?}"
         );
         crate::interaction::send_effects(region, None, &effects);
-        assert_eq!(region.remote_pickups.len(), 1);
+        assert_eq!(region.remote_advancements.len(), 1);
         world.hand_back_island(from);
         let region = &mut world.islands.get_mut(to).unwrap().region;
         let event = region

@@ -126,6 +126,12 @@ pub(crate) enum GlobalEffect {
     ///
     /// A player left: broadcast "left the game".
     LeaveMessage { player: PlayerId },
+    /// 向另一个岛上的在线主人投递宠物死亡消息。
+    /// Deliver a pet's death message to its online owner on another island.
+    OwnerDeathMessage {
+        owner: uuid::Uuid,
+        content: mc_bamboo_protocol::text::Component,
+    },
     /// 玩家离开：从 Boss 栏和 Tab 名单里去掉。
     ///
     /// A player left: drop them from boss bars and the tab list.
@@ -549,6 +555,16 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             if !awards.is_empty() {
                 global.scoreboard_mut().award(&name, &awards, region);
                 global.publish(region);
+            }
+        }
+        GlobalEffect::OwnerDeathMessage { owner, content } => {
+            if let Some(id) = global.player_with_uuid(owner) {
+                crate::chat::send_system_message(region, id, &content, false);
+                region.links.fan_out(|| {
+                    std::sync::Arc::new(move |remote| {
+                        crate::chat::send_system_message(remote, id, &content, false);
+                    })
+                });
             }
         }
         GlobalEffect::LeaveMessage { player } => {

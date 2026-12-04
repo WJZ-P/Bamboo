@@ -1,6 +1,6 @@
 //! 物品和物品谓词参数。Bamboo 没有数据组件，`[...]` 后缀会明确报不支持。
 
-use mc_bamboo_data::{item_by_name, tags};
+use mc_bamboo_data::item_by_name;
 
 use crate::{
     ParseError, Value,
@@ -67,13 +67,15 @@ fn parse_item_predicate_inner(reader: &mut StringReader) -> Result<ItemPredicate
         reader.skip();
         let id = Identifier::read(reader)?;
         let name = id.to_registry_name();
-        let Some(ids) = item_tag(&name) else {
+        let Some(ids) = mc_bamboo_data::tag_snapshot::parser_tag("minecraft:item", &name, |ids| {
+            ids.map(<[i32]>::to_vec)
+        }) else {
             return Err(ParseError::text("arguments.item.tag.unknown", name));
         };
         reject_components(reader)?;
         return Ok(ItemPredicateInput::Tag {
             tag: name,
-            item_ids: ids.to_vec(),
+            item_ids: ids,
         });
     }
     let start = reader.cursor();
@@ -96,15 +98,6 @@ fn reject_components(reader: &mut StringReader) -> Result<(), ParseError> {
         ));
     }
     Ok(())
-}
-
-/// 官方物品标签的条目 ID。`name` 要带命名空间。
-fn item_tag(name: &str) -> Option<&'static [i32]> {
-    let group = mc_bamboo_data::tag_set::parse_tags()
-        .groups
-        .get(tags::item_tags::GROUP)?;
-    let tag = group.tags.iter().find(|tag| tag.name == name)?;
-    Some(tag.ids)
 }
 
 #[cfg(test)]

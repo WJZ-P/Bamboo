@@ -1052,6 +1052,9 @@ fn entity_arg<'a>(
 }
 
 fn level_of(region: &impl Dims, id: PlayerId) -> u8 {
+    if let Some(level) = crate::command::source::bound_permission(id) {
+        return level;
+    }
     region
         .holder(Target::Player(id))
         .players

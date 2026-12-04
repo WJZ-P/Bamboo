@@ -133,6 +133,9 @@ impl Scene {
         for (_, sink) in &self.players {
             sink.take_frames();
         }
+        #[cfg(not(test))]
+        crate::command::on_command_public(&mut self.global, &mut self.region, id, command);
+        #[cfg(test)]
         crate::command::on_command(&mut self.global, &mut self.region, id, command, None);
         let result = feedback::take_result();
         self.region.links.flush();
@@ -179,6 +182,7 @@ impl Scene {
     ///
     /// The `disguised_chat` packets player `index` received from the last command:
     /// (message, chat type, name, target name).
+    #[cfg(test)]
     pub(crate) fn disguised_chats(
         &self,
         index: usize,

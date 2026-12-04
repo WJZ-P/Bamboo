@@ -103,7 +103,7 @@ fn finalize_rabbit(
     };
     let baby = size > 0 && random.next_float() <= 1.0;
     entity.with_mob(|me, mob| {
-        mob.rabbit.variant = variant;
+        rabbit::set_variant(mob, variant);
         if baby {
             living::set_age(me, mob, spawn::BABY_START_AGE);
         }

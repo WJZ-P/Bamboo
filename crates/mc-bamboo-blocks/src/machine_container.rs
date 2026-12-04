@@ -29,9 +29,7 @@ use std::cell::Cell;
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{BlockAncestor, items, tags::item_tags};
 use mc_bamboo_protocol::item::ItemStack;
-use mc_bamboo_recipes::{
-    is_brewing_fuel, is_brewing_potion_input, is_brewing_reagent, is_cooking_fuel,
-};
+use mc_bamboo_recipes::{is_brewing_fuel, is_cooking_fuel};
 
 use crate::{
     behaviour::machines::{BrewingStandEntity, FurnaceEntity},
@@ -124,16 +122,24 @@ fn furnace_face(direction: Direction) -> &'static [usize] {
 /// 官方 `BrewingStandBlockEntity.canPlaceItem`。`level` 在这里总是有的。
 ///
 /// Vanilla `BrewingStandBlockEntity.canPlaceItem`. `level` is always present here.
-pub(crate) fn brewing_can_place(items: &[ItemStack], slot: usize, stack: &ItemStack) -> bool {
+pub(crate) fn brewing_can_place(
+    recipes: &mc_bamboo_recipes::RecipeSource,
+    items: &[ItemStack],
+    slot: usize,
+    stack: &ItemStack,
+) -> bool {
     if slot == 4 {
         return is_brewing_fuel(stack);
     }
     if slot == 3 {
-        return is_brewing_reagent(stack.item);
+        return recipes.accepts(
+            mc_bamboo_recipes::RecipeProperty::BrewingReagent,
+            stack.item,
+        );
     }
     items
         .get(slot)
-        .is_some_and(|current| is_brewing_potion_input(stack.item) && current.is_empty())
+        .is_some_and(|current| recipes.brewing_input(stack.item) && current.is_empty())
 }
 
 /// 官方 `canTakeItemThroughFace`：材料格只能取出玻璃瓶。
@@ -275,6 +281,7 @@ fn with_furnace_slots(
     let ok = world.with_slots(pos, FURNACE_SLOTS, &mut |slots| {
         ran = true;
         f(&mut SlotView {
+            recipes: &mc_bamboo_recipes::RecipeSource::CORE,
             kind: MachineKind::Furnace,
             slots,
             furnace_notify: Some(&notify),
@@ -296,8 +303,10 @@ fn with_brewing(world: &mut World, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Con
     if world.has_block_entity(pos) {
         return false;
     }
+    let recipes = world.level().recipes().clone();
     if with_slots(world, pos, BREWING_SLOTS, &mut |slots| {
         f(&mut SlotView {
+            recipes: &recipes,
             kind: MachineKind::Brewing,
             slots,
             furnace_notify: None,
@@ -501,7 +510,7 @@ impl Container for BrewingView<'_> {
     }
 
     fn can_place_item(&self, slot: usize, stack: &ItemStack) -> bool {
-        brewing_can_place(self.entity.items(), slot, stack)
+        self.entity.can_place_item(slot, stack)
     }
 
     fn slots_for_face(&self, direction: Direction) -> Option<&[usize]> {
@@ -528,6 +537,7 @@ impl Container for BrewingView<'_> {
 }
 
 struct SlotView<'a> {
+    recipes: &'a mc_bamboo_recipes::RecipeSource,
     kind: MachineKind,
     slots: &'a mut [ItemStack],
     /// 熔炉槽位表上的 `setChanged` 标记。酿造台走外层的“格子变了”。
@@ -578,7 +588,7 @@ impl Container for SlotView<'_> {
     fn can_place_item(&self, slot: usize, stack: &ItemStack) -> bool {
         match self.kind {
             MachineKind::Furnace => furnace_can_place(self.slots, slot, stack),
-            MachineKind::Brewing => brewing_can_place(self.slots, slot, stack),
+            MachineKind::Brewing => brewing_can_place(self.recipes, self.slots, slot, stack),
         }
     }
 

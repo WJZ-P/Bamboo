@@ -1444,6 +1444,8 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::Overlay { .. }
             | Effect::OpenCommandBlock { .. }
             // 生物对玩家的伤害意图不属于方块题，游戏层单独处理。
+            | Effect::RidingEvents(_)
+            | Effect::PassengerFall { .. }
             | Effect::UpdateSleepingPlayerList
             | Effect::ResolveThrownPickup { .. }
             | Effect::HurtPlayer { .. }
@@ -1611,6 +1613,8 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::CampfireChanged { .. }
             | Effect::Overlay { .. }
             | Effect::OpenCommandBlock { .. }
+            | Effect::RidingEvents(_)
+            | Effect::PassengerFall { .. }
             | Effect::UpdateSleepingPlayerList
             | Effect::ResolveThrownPickup { .. }
             | Effect::HurtPlayer { .. }

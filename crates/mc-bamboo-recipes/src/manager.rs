@@ -13,41 +13,49 @@ const TYPE_COUNT: usize = 8;
 /// 全部配方和按类型的索引。
 ///
 /// 条目顺序和官方注册表一致，查找时取第一条匹配的；`by_type` 只记下标，顺序不变。
-pub struct RecipeManager {
-    recipes: &'static [Recipe],
+pub struct RecipeManager<'data> {
+    recipes: &'data [Recipe<'data>],
     by_type: [Vec<usize>; TYPE_COUNT],
-    by_id: BTreeMap<&'static str, usize>,
+    by_id: BTreeMap<&'data str, usize>,
 }
 
-impl RecipeManager {
+impl RecipeManager<'static> {
     /// 用生成器导出的配方表建索引。
     pub fn new() -> Self {
+        Self::from_recipes(RECIPES)
+    }
+
+    /// 全进程共用的一份索引。
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<RecipeManager<'static>> = OnceLock::new();
+        GLOBAL.get_or_init(Self::new)
+    }
+}
+
+impl<'data> RecipeManager<'data> {
+    /// 按这代注册表顺序构建名字和类型索引。
+    /// Build name and type indices in the order of this generation.
+    pub fn from_recipes(recipes: &'data [Recipe<'data>]) -> Self {
         let mut by_type: [Vec<usize>; TYPE_COUNT] = std::array::from_fn(|_| Vec::new());
         let mut by_id = BTreeMap::new();
-        for (index, recipe) in RECIPES.iter().enumerate() {
+        for (index, recipe) in recipes.iter().enumerate() {
             by_type[type_index(recipe.recipe_type())].push(index);
             by_id.insert(recipe.id, index);
         }
         Self {
-            recipes: RECIPES,
+            recipes,
             by_type,
             by_id,
         }
     }
 
-    /// 全进程共用的一份索引。
-    pub fn global() -> &'static Self {
-        static GLOBAL: OnceLock<RecipeManager> = OnceLock::new();
-        GLOBAL.get_or_init(Self::new)
-    }
-
     /// 全部配方，按注册表顺序。
-    pub fn all(&self) -> &'static [Recipe] {
+    pub fn all(&self) -> &'data [Recipe<'data>] {
         self.recipes
     }
 
     /// 某个类型的全部配方，按注册表顺序。切石机同一个输入的多条结果就靠这个顺序。
-    pub fn recipes_of(&self, kind: RecipeType) -> impl Iterator<Item = &'static Recipe> + '_ {
+    pub fn recipes_of(&self, kind: RecipeType) -> impl Iterator<Item = &'data Recipe<'data>> + '_ {
         self.by_type[type_index(kind)]
             .iter()
             .map(|&index| &self.recipes[index])
@@ -76,7 +84,7 @@ impl RecipeManager {
     }
 
     /// 按配方 ID 找配方，比如 `minecraft:oak_planks`。
-    pub fn recipe(&self, id: &str) -> Option<&'static Recipe> {
+    pub fn recipe(&self, id: &str) -> Option<&'data Recipe<'data>> {
         self.by_id.get(id).map(|&index| &self.recipes[index])
     }
 
@@ -88,8 +96,8 @@ impl RecipeManager {
         &self,
         kind: RecipeType,
         input: &I,
-        hint: Option<&'static Recipe>,
-    ) -> Option<&'static Recipe> {
+        hint: Option<&'data Recipe<'data>>,
+    ) -> Option<&'data Recipe<'data>> {
         if let Some(hint) = hint
             && hint.recipe_type() == kind
             && input.matches(hint)
@@ -104,7 +112,7 @@ impl RecipeManager {
         &'a self,
         kind: RecipeType,
         input: &'a I,
-    ) -> impl Iterator<Item = &'static Recipe> + 'a {
+    ) -> impl Iterator<Item = &'data Recipe<'data>> + 'a {
         let empty = input.is_empty();
         self.by_type[type_index(kind)]
             .iter()
@@ -113,7 +121,7 @@ impl RecipeManager {
     }
 }
 
-impl Default for RecipeManager {
+impl Default for RecipeManager<'static> {
     fn default() -> Self {
         Self::new()
     }
