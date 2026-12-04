@@ -1786,6 +1786,46 @@ impl World {
             .sum()
     }
 
+    /// 测量脚手架用：停放着的岛各阶段累计的（样本数，纳秒和），按阶段名，岛之间相加。
+    /// 剖析器每刻都记阶段耗时，不需要打开报告。
+    ///
+    /// Benchmark-only: per-phase (sample count, nanosecond sum) over the parked
+    /// islands, summed across islands. The profiler records phase times every
+    /// tick even when reports are off.
+    #[doc(hidden)]
+    pub fn phase_totals_unpaced(&self) -> Vec<(&'static str, u64, u128)> {
+        let mut totals: Vec<(&'static str, u64, u128)> = Vec::new();
+        for island in self.islands.parked() {
+            for index in 0.. {
+                let Some(phase) = Phase::from_index(index) else {
+                    break;
+                };
+                let histogram = island
+                    .region
+                    .profiler
+                    .histogram(crate::profiler::Series::Phase(phase));
+                match totals.iter_mut().find(|(name, ..)| *name == phase.name()) {
+                    Some(entry) => {
+                        entry.1 += histogram.count();
+                        entry.2 += histogram.sum();
+                    }
+                    None => totals.push((phase.name(), histogram.count(), histogram.sum())),
+                }
+            }
+        }
+        totals
+    }
+
+    /// 测量脚手架用：清掉停放着的岛的剖析样本，配合 [`Self::phase_totals_unpaced`]。
+    ///
+    /// Benchmark-only: clear the parked islands' profiler samples.
+    #[doc(hidden)]
+    pub fn reset_phase_totals_unpaced(&mut self) {
+        for island in self.islands.parked_mut() {
+            island.region.profiler.reset_samples();
+        }
+    }
+
     #[cfg(feature = "pipeline-bench")]
     #[doc(hidden)]
     pub fn pipeline_bench_wait(&mut self, timeout: Duration) -> bool {

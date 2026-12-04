@@ -4346,11 +4346,17 @@ impl<'a> World<'a> {
     /// `CollectingNeighborUpdater.runUpdates`。
     fn run_updates(&mut self) {
         while !self.updates.stack.is_empty() || !self.updates.added_this_layer.is_empty() {
-            let added = std::mem::take(&mut self.updates.added_this_layer);
-            self.updates.stack.extend(added.into_iter().rev());
+            let NeighborQueue {
+                stack,
+                added_this_layer,
+                ..
+            } = &mut self.updates;
+            stack.extend(added_this_layer.drain(..).rev());
             self.run_top_update();
         }
-        self.updates = NeighborQueue::default();
+        // 两张表这时都是空的，只清计数；容量留给这个 `World` 里的下一批更新。
+        // Both lists are empty here; reset the count and keep their capacity.
+        self.updates.count = 0;
     }
 
     /// 执行栈顶的更新，直到它做完，或者它引起了新的更新。

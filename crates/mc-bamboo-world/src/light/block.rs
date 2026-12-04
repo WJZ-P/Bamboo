@@ -4,7 +4,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos, Direction};
 use mc_bamboo_data::blocks;
 
 use super::{
-    Chunks, SectionPos,
+    Chunks,
     engine::{LightEngine, PULL_LIGHT_IN_ENTRY, entry},
     properties::{emission, is_empty_shape, opacity, shape_occludes},
 };
@@ -23,12 +23,11 @@ impl LightEngine {
 
     /// `BlockLightEngine.checkNode`。
     pub(super) fn check_block_node(&mut self, chunks: Chunks<'_>, node: BlockPos) {
-        if !self.storage.storing_light_for_section(SectionPos::of(node)) {
+        let Some(old) = self.storage.stored_level_if_storing(node) else {
             return;
-        }
+        };
         let state = chunks.state(node);
         let emission = self.block_emission(node, state);
-        let old = self.storage.stored_level(node);
         if emission < old {
             self.storage.set_stored_level(node, 0);
             self.enqueue_decrease(node, entry::decrease_all_directions(old));
@@ -83,10 +82,7 @@ impl LightEngine {
         to: BlockPos,
         level: u8,
     ) -> Option<(u8, u32)> {
-        if !self.storage.storing_light_for_section(SectionPos::of(to)) {
-            return None;
-        }
-        let current = self.storage.stored_level(to);
+        let current = self.storage.stored_level_if_storing(to)?;
         if level.saturating_sub(1) <= current {
             return None;
         }
@@ -108,10 +104,9 @@ impl LightEngine {
                 continue;
             }
             let to = from.relative(direction);
-            if !self.storage.storing_light_for_section(SectionPos::of(to)) {
+            let Some(level) = self.storage.stored_level_if_storing(to) else {
                 continue;
-            }
-            let level = self.storage.stored_level(to);
+            };
             if level == 0 {
                 continue;
             }
