@@ -6894,3 +6894,14 @@ wander-80 和 islands-8 各几组，每次 42 秒（表见 `profiling.md`）。�
 E 1.071 / 1.222、F 0.989、G 1.106 ms，在噪声以内。每人收到的字节不变。岛线程采样里非玩家追踪的份额
 两次对照都降了：E 3.6% → F 3.1%，E 4.2% → G 3.3%。这一节的改善以微基准和采样份额为准，不承诺整刻降幅。
 
+### 6 验收
+
+合并 `origin/main`（实体身份、数据包三期、实体遗留）以后：`cargo fmt --all --check`、`cargo clippy
+--workspace --all-targets` 0 警告。对拍：`entity-oracle` 163 例 3513 步、`move-oracle` 116 例、
+`waypoint-oracle` 287 例（283 项包字节）0 不一致，`player-data` 535 例 3901 项全过，`mob-oracle java
+--show 2000` 237 处（和改前相同）。`cargo test -p mc-bamboo-game -p mc-bamboo-protocol -p mc-bamboo-server`：
+游戏 2304 项全过（33 项是忽略的基准等），协议 464 项全过；服务端的 `whitelist_on_refuses_a_player_not_on_the_list`
+满载时偶发（已知：偶尔先收到 LOGIN_FINISHED，登录断开不走出站队列），单独连跑 5 次都过，服务端整套用
+`--no-fail-fast` 重跑 393 项全过。`BAMBOO_TEST_LOADED=1 cargo test -p mc-bamboo-game` 2304 项全过。协议探针两种口径
+（`tools/probe.sh . 35100`；`PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default`，35110）都是 948/948，存档
+目录检查通过。
