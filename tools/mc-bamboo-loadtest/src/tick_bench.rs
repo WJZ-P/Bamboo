@@ -90,6 +90,34 @@ fn thread_cpu_ms() -> Option<f64> {
     None
 }
 
+/// 整个进程到现在退休的指令数和用掉的周期数。指令数不受机器忙闲和大小核的影响，
+/// 对照两个版本做了多少事最稳；读不到时是 `None`。
+///
+/// Instructions retired and cycles used by the whole process so far. The
+/// instruction count does not depend on machine load or core type, so it is
+/// the steadiest way to compare how much work two builds do.
+#[cfg(target_os = "macos")]
+fn process_counters() -> Option<(u64, u64)> {
+    // SAFETY: `rusage_info_v4` 全是整数，全零合法；内核只写这个结构。
+    // SAFETY: `rusage_info_v4` is all integers, so all-zero is valid; the kernel only writes it.
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // SAFETY: 指针指向上面这个活着的结构，大小和 `RUSAGE_INFO_V4` 对应。
+    // SAFETY: the pointer is to the live struct above, sized for `RUSAGE_INFO_V4`.
+    let status = unsafe {
+        libc::proc_pid_rusage(
+            std::process::id() as libc::c_int,
+            libc::RUSAGE_INFO_V4,
+            (&raw mut info).cast(),
+        )
+    };
+    (status == 0).then_some((info.ri_instructions, info.ri_cycles))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_counters() -> Option<(u64, u64)> {
+    None
+}
+
 /// 场景摆好以前最多推进这么多刻（平坦世界内联生成，一般几十刻就够）。
 const MAX_SETUP_TICKS: usize = 20_000;
 
@@ -135,6 +163,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     ALLOCATIONS.store(0, Ordering::Relaxed);
     COUNTING.store(true, Ordering::Relaxed);
     let cpu_started = thread_cpu_ms();
+    let counters_started = process_counters();
     let started = Instant::now();
     for _ in 0..ticks {
         let tick_started = Instant::now();
@@ -143,6 +172,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
     let wall = started.elapsed();
     let cpu = cpu_started.zip(thread_cpu_ms()).map(|(a, b)| b - a);
+    let counters = counters_started.zip(process_counters()).map(
+        |((instructions, cycles), (instructions_now, cycles_now))| {
+            (instructions_now - instructions, cycles_now - cycles)
+        },
+    );
     COUNTING.store(false, Ordering::Relaxed);
     let allocations = ALLOCATIONS.load(Ordering::Relaxed);
     per_tick.sort_unstable();
@@ -164,6 +198,13 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     );
     if let Some(cpu) = cpu {
         println!("world thread cpu ms per tick: {:.4}", cpu / ticks as f64);
+    }
+    if let Some((instructions, cycles)) = counters {
+        println!(
+            "process counters per tick: instructions={:.0} cycles={:.0}",
+            instructions as f64 / ticks as f64,
+            cycles as f64 / ticks as f64
+        );
     }
     println!(
         "allocations: total={allocations} per_tick={:.1}",
