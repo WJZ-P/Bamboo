@@ -171,6 +171,7 @@ impl Report {
                 .expect("a warden is summoned")
             } else {
                 let mut entity = Entity::by_mob_type(MobType::Warden, Vec3::new(0.5, 64.0, 0.5));
+                entity.set_uuid(1_u128.to_be_bytes());
                 entity.with_mob(|_, mob| {
                     if case.emerge {
                         mob.warden.pose = WardenPose::Emerging;
@@ -242,7 +243,6 @@ impl Report {
                 entity.random = JavaRandom::from_state(case.mob_seed);
                 let yaw = entity.y_rot;
                 entity.with_mob(|me, mob| {
-                    mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
                     mob.x_rot = 0.0;
                     mob.y_rot_o = yaw;
                     mob.x_rot_o = 0.0;
@@ -267,6 +267,7 @@ impl Report {
                 // `Entities::with_next_id(case.first_id)` 给监守者 `first_id`，
                 // 这只僵尸紧接着拿到 `first_id + 1`，和官方一侧一致。
                 let mut zombie = Entity::by_mob_type(MobType::Zombie, Vec3::new(2.5, 64.0, 0.5));
+                zombie.set_uuid(2_u128.to_be_bytes());
                 zombie.with_mob(|_, mob| {
                     mob.no_ai = true;
                     mob.no_gravity = true;

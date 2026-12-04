@@ -137,8 +137,6 @@ impl PaintingPublic {
 /// Item frame / glow item frame entity, vanilla `ItemFrame` / `GlowItemFrame`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemFrame {
-    /// 实体 UUID，由构造时的实体随机源派生。
-    pub uuid: [u8; 16],
     /// `BlockAttachedEntity.pos`：展示框占据的方块坐标。
     pub pos: BlockPos,
     /// `HangingEntity.DATA_DIRECTION`：支持全部六个方向。
@@ -170,7 +168,6 @@ pub struct ItemFrame {
 /// Public snapshot of an item frame for bounds, coexistence, comparators, tracking and saving.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemFramePublic {
-    pub uuid: [u8; 16],
     pub pos: BlockPos,
     pub direction: Direction,
     pub glowing: bool,
@@ -188,7 +185,6 @@ impl ItemFrame {
     pub fn new(pos: BlockPos, direction: Direction, glowing: bool) -> Self {
         let (_, x_rot) = item_frame_rotation(direction);
         Self {
-            uuid: [0; 16],
             pos,
             direction,
             glowing,
@@ -237,7 +233,6 @@ impl ItemFrame {
 
     pub fn public(&self) -> ItemFramePublic {
         ItemFramePublic {
-            uuid: self.uuid,
             pos: self.pos,
             direction: self.direction,
             glowing: self.glowing,

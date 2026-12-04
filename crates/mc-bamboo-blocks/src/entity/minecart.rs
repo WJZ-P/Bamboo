@@ -152,10 +152,6 @@ pub struct Minecart {
     /// 最近一次设定的俯仰，旧矿车行为会在一刻结束前归零。
     /// The current pitch, which the old behavior resets before the tick ends.
     pub pitch: f32,
-    /// 乘客列表，骑乘层读它。
-    ///
-    /// The passenger list, read by the riding layer.
-    pub passengers: Vec<EntityUid>,
     /// `DATA_ID_HURT`，默认 0。
     pub hurt_time: i32,
     /// 永久无敌的载具仍可被创造模式的攻击者摧毁。
@@ -216,7 +212,6 @@ impl Minecart {
             custom_name: None,
             custom_name_visible: false,
             pitch: 0.0,
-            passengers: Vec::new(),
             hurt_time: 0,
             invulnerable: false,
             hurt_dir: 1,
@@ -424,7 +419,6 @@ pub struct MinecartPublic {
     pub custom_name_visible: bool,
     /// 矿车的俯仰。 / The cart's pitch.
     pub pitch: f32,
-    pub passengers: Vec<EntityUid>,
     pub hurt_time: i32,
     pub hurt_dir: i32,
     pub damage: f32,
@@ -453,7 +447,6 @@ impl MinecartPublic {
             custom_name: cart.custom_name.clone(),
             custom_name_visible: cart.custom_name_visible,
             pitch: cart.pitch,
-            passengers: cart.passengers.clone(),
             hurt_time: cart.hurt_time,
             hurt_dir: cart.hurt_dir,
             damage: cart.damage,
@@ -666,7 +659,7 @@ fn apply_natural_slowdown(me: &Entity, cart: &mut Minecart, v: Vec3) -> Vec3 {
     } else {
         v
     };
-    let factor = if cart.passengers.is_empty() {
+    let factor = if me.passengers.is_empty() {
         0.96
     } else {
         0.997
@@ -811,7 +804,7 @@ fn move_along_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCt
     // `OldMinecartBehavior.moveAlongTrack`: when the first passenger is a player
     // with a non-zero move intent and horizontal speed² < 0.01, nudge the cart by
     // `intent * 0.001` and suppress the unpowered-rail brake.
-    if !cart.passengers.is_empty() && cart.rider_intent.length_sqr() > 0.0 {
+    if !me.passengers.is_empty() && cart.rider_intent.length_sqr() > 0.0 {
         let intent = cart.rider_intent;
         let normalized = intent.normalize();
         let speed_sqr = me.delta.x * me.delta.x + me.delta.z * me.delta.z;
@@ -848,11 +841,7 @@ fn move_along_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCt
     };
     me.position = Vec3::new(first_x + track_dx * t, rail_y, first_z + track_dz * t);
 
-    let factor = if cart.passengers.is_empty() {
-        1.0
-    } else {
-        0.75
-    };
+    let factor = if me.passengers.is_empty() { 1.0 } else { 0.75 };
     let max = max_speed(me, cart);
     let v = me.delta;
     let movement = Vec3::new(
@@ -860,7 +849,7 @@ fn move_along_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCt
         0.0,
         (factor * v.z).clamp(-max, max),
     );
-    move_minecart(me, cart, ctx, movement);
+    move_minecart(me, ctx, movement);
     let view = ctx.blocks();
 
     if first[1] != 0
@@ -926,13 +915,13 @@ fn come_off_track(me: &mut Entity, cart: &Minecart, ctx: &mut dyn EntityCtx) {
         me.delta = me.delta.scale(0.5);
     }
     let movement = me.delta;
-    move_minecart(me, cart, ctx, movement);
+    move_minecart(me, ctx, movement);
     if !me.on_ground {
         me.delta = me.delta.scale(0.95);
     }
 }
 
-fn move_minecart(me: &mut Entity, cart: &Minecart, ctx: &mut dyn EntityCtx, movement: Vec3) {
+fn move_minecart(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
     let view = ctx.blocks();
     let multiplier = me.stuck_speed_multiplier;
     let swept = if multiplier.length_sqr() > 1.0e-7 {
@@ -975,7 +964,7 @@ fn move_minecart(me: &mut Entity, cart: &Minecart, ctx: &mut dyn EntityCtx, move
         if player.alive
             && !player.spectator
             && bounds.intersects(bounds_player)
-            && !cart.passengers.contains(&player.uid)
+            && !me.passengers.contains(&player.uid)
         {
             colliders.push(bounds_player);
         }
@@ -1032,7 +1021,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         if state.is(blocks::ACTIVATOR_RAIL) {
             let powered = state.try_get(POWERED).unwrap_or(false);
             if powered && cart.kind().is_rideable() {
-                ejected = std::mem::take(&mut cart.passengers);
+                ejected = std::mem::take(&mut me.passengers).into_vec();
             }
             if powered
                 && let Some(command) = &mut cart.command_block
@@ -1125,9 +1114,7 @@ pub(super) fn push_and_pickup(me: &mut Entity, world: &mut World) {
     let bounds = me
         .bounding_box()
         .inflate(f64::from(0.2_f32), 0.0, f64::from(0.2_f32));
-    let team = world
-        .level()
-        .entity_team(&crate::archive::entity_uuid(me.id).to_be_bytes());
+    let team = world.level().entity_team(&me.uuid);
     let mut candidates = Vec::new();
     world
         .level()
@@ -1171,15 +1158,12 @@ fn collide_with_entity(
     root: EntityUid,
     world: &World,
 ) -> bool {
-    let EntityKind::Minecart(cart) = &mut me.kind else {
+    let EntityKind::Minecart(_) = &mut me.kind else {
         return false;
     };
     let other_cart = matches!(other.kind, EntityKind::Minecart(_));
     if fast {
-        let uuid = other.kind.mob().map_or_else(
-            || crate::archive::entity_uuid(other.id).to_be_bytes(),
-            |mob| mob.uuid,
-        );
+        let uuid = other.uuid;
         if !can_push_teams(team, world.level().entity_team(&uuid), world) {
             return false;
         }
@@ -1198,12 +1182,12 @@ fn collide_with_entity(
         }
         if !other_cart
             && !matches!(other.kind.mob(), Some(mob) if mob.mob_type == MobType::IronGolem)
-            && cart.passengers.is_empty()
+            && me.passengers.is_empty()
             && other.vehicle.is_none()
         {
             if other.boarding_cooldown <= 0 && other.id != root {
                 other.vehicle = Some(me.id);
-                super::riding::add_passenger(&mut cart.passengers, other.id, false);
+                super::riding::add_passenger(&mut me.passengers, other.id, false);
                 return true;
             }
             return false;
@@ -1213,17 +1197,17 @@ fn collide_with_entity(
         push_minecart(other, me);
     } else if root_vehicle(other, world) != root {
         let other_is_vehicle = match &other.kind {
-            EntityKind::Boat(boat) => {
+            EntityKind::Boat(_) => {
                 if me.position.y > other.position.y {
                     return false;
                 }
-                !boat.passengers.is_empty()
+                !other.passengers.is_empty()
             }
             EntityKind::Mob(mob) => {
                 if mob.no_physics || living::is_sleeping_for_push(mob) {
                     return false;
                 }
-                mob.is_vehicle()
+                !other.passengers.is_empty()
             }
             _ => return false,
         };
@@ -1233,7 +1217,7 @@ fn collide_with_entity(
                 other.delta = other.delta.add(push.scale(-1.0));
                 other.with_mob(|_, mob| mob.needs_sync = true);
             }
-            if cart.passengers.is_empty() {
+            if me.passengers.is_empty() {
                 me.delta = me.delta.add(push);
             }
         }
@@ -1268,7 +1252,7 @@ fn can_push_teams(team: Option<u32>, other: Option<u32>, world: &World) -> bool 
 }
 
 fn push_players(me: &mut Entity, bounds: Aabb, team: Option<u32>, world: &mut World) {
-    let EntityKind::Minecart(cart) = &me.kind else {
+    let EntityKind::Minecart(_) = &me.kind else {
         return;
     };
     let mut players = Vec::new();
@@ -1276,7 +1260,7 @@ fn push_players(me: &mut Entity, bounds: Aabb, team: Option<u32>, world: &mut Wo
         if player.alive
             && !player.spectator
             && player_bounds(player).intersects(bounds)
-            && !cart.passengers.contains(&player.uid)
+            && !me.passengers.contains(&player.uid)
             && can_push_teams(team, player.team, world)
         {
             players.push(*player);
@@ -1285,7 +1269,7 @@ fn push_players(me: &mut Entity, bounds: Aabb, team: Option<u32>, world: &mut Wo
     for player in players {
         if let Some((dx, dz)) = living::push_amount(player.position, me.position) {
             let push = Vec3::new(dx, 0.0, dz);
-            if cart.passengers.is_empty() {
+            if me.passengers.is_empty() {
                 me.delta = me.delta.add(push);
             }
             world.push_player(player.uid, push.scale(-1.0));
@@ -1300,7 +1284,7 @@ pub(super) fn push_minecart(cart: &mut Entity, other: &mut Entity) {
     let EntityKind::Minecart(state) = &cart.kind else {
         return;
     };
-    if state.passengers.contains(&other.id) || other.kind.mob().is_some_and(|mob| mob.no_physics) {
+    if cart.passengers.contains(&other.id) || other.kind.mob().is_some_and(|mob| mob.no_physics) {
         return;
     }
     let offset = Vec3::new(
@@ -1517,7 +1501,7 @@ mod tests {
         }
         let mut entity = Entity::minecart(MinecartKind::Rideable, Vec3::new(0.5, 64.0625, 0.5));
         if let EntityKind::Minecart(cart) = &mut entity.kind {
-            cart.passengers.push(1);
+            entity.passengers.push(1);
             cart.rider_intent = Vec3::new(0.0, 0.0, 1.0);
         }
         let id = {

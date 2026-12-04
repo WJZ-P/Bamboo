@@ -24,12 +24,7 @@ fn at() -> Vec3 {
 }
 
 fn passengers_mut(entity: &mut Entity) -> &mut Vec<i32> {
-    match &mut entity.kind {
-        EntityKind::Boat(boat) => &mut boat.passengers,
-        EntityKind::Minecart(cart) => &mut cart.passengers,
-        EntityKind::Mob(mob) => &mut mob.passengers,
-        _ => panic!("not a vehicle"),
-    }
+    &mut entity.passengers
 }
 
 /// 让 `rider` 骑上 `vehicle`，两边的关系都建好。

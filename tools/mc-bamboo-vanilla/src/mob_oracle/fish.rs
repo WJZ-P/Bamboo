@@ -21,6 +21,7 @@ pub(super) struct FishCase {
     puff_state: i32,
     /// 河豚蜇刺场景里的牛和它挨打的刻。
     cow: bool,
+    player: Option<[f64; 3]>,
     frames: Vec<FishFrame>,
 }
 
@@ -75,7 +76,11 @@ impl FishCase {
             darkness_ticks: 0,
             poi: mc_bamboo_world::poi::PoiStore::new(),
             entities: Entities::with_next_id(self.first_id),
-            players: Vec::new(),
+            players: self
+                .player
+                .into_iter()
+                .map(|pos| super::bat::player_view(1025, pos))
+                .collect(),
             game: None,
             inhabited: Default::default(),
             mob_teams: Default::default(),

@@ -23,8 +23,13 @@ use mc_bamboo_blocks::{
     tick_chunk, use_item, use_item_on, use_item_on_with_stack,
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, LightLayer, Vec3, sign::SignContent};
+use mc_bamboo_data::registries::data_component_type as kinds;
 use mc_bamboo_data::{BlockAncestor, blocks, items, registries::entity_type, tags::block_tags};
-use mc_bamboo_protocol::item::ItemStack;
+use mc_bamboo_game::map::{MapItemSavedData, MapStore, on_crafted_post_process, stack_map_id};
+use mc_bamboo_protocol::{
+    components::{ComponentPatch, ComponentValue, PatchEntry, defaults},
+    item::ItemStack,
+};
 
 use super::{
     Names,
@@ -96,6 +101,7 @@ pub struct Scheduled {
 
 /// 假世界：方块在表里，世界外是 `void_air`，实体只有场景里的玩家。随机源和官方用同一个种子。
 struct OracleLevel {
+    maps: Option<MapStore>,
     blocks: HashMap<BlockPos, BlockState>,
     /// 容器方块的槽位表，官方的 `Container` 方块实体。双箱两半各一张，引用时按
     /// `CompoundContainer` 拼起来。末影箱的槽位在玩家身上，不是容器，不在这里。
@@ -321,10 +327,41 @@ impl OracleLevel {
             if let Some(slots) = slots.get_mut(slot) {
                 let (item, _) = names.item(filled.item())?;
                 *slots = ItemStack::new(item, filled.count());
+                if filled.6.is_some() || filled.7.is_some() {
+                    let mut patch = ComponentPatch::default();
+                    if let Some(id) = filled.6 {
+                        patch.put(kinds::MAP_ID, PatchEntry::Set(ComponentValue::MapId(id)));
+                    }
+                    if let Some(kind) = filled.7 {
+                        patch.put(
+                            kinds::MAP_POST_PROCESSING,
+                            PatchEntry::Set(ComponentValue::MapPostProcessing(kind)),
+                        );
+                    }
+                    (slots.added, slots.removed) = patch.to_opaque();
+                }
             }
         }
 
         Ok(Self {
+            maps: case.source_map.map(|(source, scale)| {
+                let mut maps = MapStore {
+                    index: mc_bamboo_game::map::MapIndex::new(source),
+                    ..MapStore::default()
+                };
+                maps.insert(
+                    source,
+                    MapItemSavedData::create_fresh(
+                        -129.,
+                        383.,
+                        scale,
+                        true,
+                        false,
+                        "minecraft:overworld",
+                    ),
+                );
+                maps
+            }),
             blocks: cells.into_iter().collect(),
             containers,
             entities: entity_boxes(&case.action),
@@ -498,6 +535,13 @@ impl EntityTables for OracleLevel {
 }
 
 impl Level for OracleLevel {
+    fn map_scale(&self, id: i32) -> Option<i8> {
+        self.maps.as_ref()?.get(id).map(|map| map.scale)
+    }
+    fn process_crafted_map(&mut self, stack: &mut ItemStack) {
+        on_crafted_post_process(stack, self.maps.get_or_insert_with(MapStore::default));
+    }
+
     fn runs_block_entity_tick(&self, pos: BlockPos) -> bool {
         // 方块 oracle 不跑熔炉和酿造台。漏斗、移动活塞和潜影盒仍按原来的 ticker 跑。
         //
@@ -1118,6 +1162,8 @@ pub fn replay(
             );
             let mut world = mc_bamboo_blocks::World::new(&mut level, &mut ticks);
             let source = Box::new(mc_bamboo_blocks::entity::EntityPublic {
+                passengers: Default::default(),
+                uuid: [0; 16],
                 uid: 0,
                 kind: mc_bamboo_blocks::entity::KindPublic::Tnt { fuse: 0 },
                 position: centre,
@@ -1307,6 +1353,18 @@ fn contents_of(level: &OracleLevel) -> Vec<ContainerStack> {
                 slot,
                 items::ITEMS[item].name.to_owned(),
                 stack.count,
+                (stack.item == items::FILLED_MAP)
+                    .then(|| stack_map_id(stack))
+                    .flatten(),
+                (stack.item == items::FILLED_MAP)
+                    .then(|| {
+                        let patch = ComponentPatch::from_opaque(stack).ok()?;
+                        match defaults::resolve(stack.item, &patch, kinds::MAP_POST_PROCESSING) {
+                            Some(ComponentValue::MapPostProcessing(kind)) => Some(*kind),
+                            _ => None,
+                        }
+                    })
+                    .flatten(),
             ));
         }
     }
@@ -1653,6 +1711,7 @@ mod tests {
 
     fn level_with_player(player: Aabb) -> OracleLevel {
         OracleLevel {
+            maps: None,
             blocks: HashMap::new(),
             containers: BTreeMap::new(),
             entities: vec![player],

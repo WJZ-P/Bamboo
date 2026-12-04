@@ -19,7 +19,7 @@ use crate::{
     behaviour::machines::{PistonMoving, ShulkerBoxEntity, open_support_shape},
     block_entity::{self, BlockEntity, BlockEvent},
     context::BlockHit,
-    entity::{Entity, EntityPublic, EntityUid, KindPublic, PrimedTnt},
+    entity::{Entity, EntityPublic, EntityUid, PrimedTnt},
     fluid::Fluid,
     level::{Effect, LecternFacts, Level, Observation, Trigger},
     random::LegacyRandom,
@@ -2694,7 +2694,7 @@ impl<'a> World<'a> {
         self.level.for_each_entity_in(area, &mut |public| {
             if let super::entity::KindPublic::Mob(mob) = &public.kind
                 && mob.mob_type == super::entity::mob::MobType::Chicken
-                && mob.passengers.is_empty()
+                && public.passengers.is_empty()
                 && public.vehicle.is_none()
             {
                 found.push(public.uid);
@@ -2958,10 +2958,7 @@ impl<'a> World<'a> {
         let Some(public) = self.level.entity_public(vehicle) else {
             return false;
         };
-        let list = match &public.kind {
-            super::entity::KindPublic::Mob(mob) => mob.passengers.clone(),
-            _ => Vec::new(),
-        };
+        let list = public.passengers.clone();
         let Some(passenger_entity) = self.level.entity_public(passenger) else {
             return false;
         };
@@ -2997,10 +2994,7 @@ impl<'a> World<'a> {
         max_passengers: usize,
     ) -> bool {
         let list = match self.level.entity_public(vehicle) {
-            Some(public) => match &public.kind {
-                super::entity::KindPublic::Mob(mob) => mob.passengers.clone(),
-                _ => Vec::new(),
-            },
+            Some(public) => public.passengers.clone(),
             None => return false,
         };
         let Some(passenger_entity) = self.level.entity_public(passenger) else {
@@ -3052,20 +3046,17 @@ impl<'a> World<'a> {
             entity.vehicle = Some(vehicle);
         });
         self.level.with_just_spawned(vehicle, &mut |entity| {
-            entity.with_mob(|_, mob| {
-                super::entity::riding::add_passenger(&mut mob.passengers, passenger, false);
-            });
+            super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
         });
     }
 
     /// `LivingEntity.startRiding(vehicle)`（`force = false`）：骑手 `me` 正被驱动拿在手里。
-    /// 按 `Entity.startRiding` 的顺序：已经骑着它就算了；载具得是能存档的生物（玩家不行）；
+    /// 按 `Entity.startRiding` 的顺序：已经骑着它就算了；载具得能接受乘客；
     /// 不能成环；`canRide`（冷却已过，生物不潜行）；`canAddPassenger`（载具现在没有乘客）。
     /// 成功后挂上关系，在载具位置发 `ENTITY_MOUNT`。
     ///
     /// `LivingEntity.startRiding(vehicle)` with `force = false`, for a rider `me` held by the
-    /// driver. In `Entity.startRiding` order: already riding it fails; the vehicle must be a
-    /// serializable mob (not a player); no cycle; `canRide` (cooldown over, mobs never sneak);
+    /// driver. In `Entity.startRiding` order: already riding it fails; the vehicle must accept riders; no cycle; `canRide` (cooldown over, mobs never sneak);
     /// `canAddPassenger` (no passengers yet). On success link both sides and post
     /// `ENTITY_MOUNT` at the vehicle.
     pub(crate) fn mob_start_riding(&mut self, me: &mut crate::entity::Entity, vehicle: EntityUid) {
@@ -3075,9 +3066,9 @@ impl<'a> World<'a> {
         let Some(public) = self.level.entity_public(vehicle) else {
             return;
         };
-        let super::entity::KindPublic::Mob(mob) = &public.kind else {
+        if !crate::entity::riding::accepts_passengers(public.kind.entity_type()) {
             return;
-        };
+        }
         let mut at = public.vehicle;
         while let Some(uid) = at {
             if uid == me.id {
@@ -3088,7 +3079,7 @@ impl<'a> World<'a> {
                 .entity_public(uid)
                 .and_then(|public| public.vehicle);
         }
-        if me.boarding_cooldown > 0 || !mob.passengers.is_empty() {
+        if me.boarding_cooldown > 0 || !public.passengers.is_empty() {
             return;
         }
         if me.vehicle.is_some() {
@@ -3097,9 +3088,7 @@ impl<'a> World<'a> {
         me.vehicle = Some(vehicle);
         let passenger = me.id;
         self.level.with_just_spawned(vehicle, &mut |entity| {
-            entity.with_mob(|_, mob| {
-                super::entity::riding::add_passenger(&mut mob.passengers, passenger, false);
-            });
+            super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
         });
         self.game_event(
             crate::game_event::GameEvent::EntityMount,
@@ -4498,6 +4487,7 @@ impl<'a> World<'a> {
         let section = crate::game_event::dispatch::entity_listener_section(&entity);
         let uid = self.level.add_prepared_entity(entity);
         if let Some((chunk, y)) = section
+            && self.level.entities_table().spawn_was_accepted(uid)
             && let Some(table) = self.level.game_event_listeners_mut()
         {
             table.sync_entity(uid, chunk, y);
@@ -4696,7 +4686,12 @@ impl<'a> World<'a> {
         let angle = self.random().next_double();
         let mut entity = Entity::primed_tnt(position, angle);
         if let Some(owner) = owner {
-            entity.set_tnt_owner(owner);
+            let uuid = if owner < crate::entity::FIRST_ENTITY_ID {
+                self.level.player_view(owner).and_then(|player| player.uuid)
+            } else {
+                self.level.entity_public(owner).map(|entity| entity.uuid)
+            };
+            entity.set_tnt_owner(owner, uuid);
         }
         let id = self.spawn_entity(entity);
         // `TntBlock.prime` 在 `addFreshEntity` 之后，于实体脚底播放。被爆炸点燃的短引信不走这里。
@@ -4930,7 +4925,43 @@ impl<'a> World<'a> {
         let now = self.game_time();
         let outcome = entity
             .with_leashable(|me, mob| {
-                // `Entity.interact` 的拴绳分支在 `mobInteract` 之前。
+                // `Mob.interact`：活着时先走 `checkAndHandleImportantInteractions` 的
+                // 刷怪蛋分支（`spawnOffspringFromSpawnEgg`），再到 `Entity.interact` 的
+                // 拴绳分支，最后 `mobInteract`。
+                // `Mob.interact`: while alive, the spawn-egg branch of
+                // `checkAndHandleImportantInteractions` (`spawnOffspringFromSpawnEgg`)
+                // runs first, then the leash branch of `Entity.interact`, then
+                // `mobInteract`.
+                if crate::dispense::is_spawn_egg(request.held.item)
+                    && let Some(mob) = mob.mob_mut()
+                    && crate::entity::mob::living::is_alive(me, mob)
+                {
+                    let kind = mob.mob_type;
+                    let offspring = if kind == crate::entity::mob::MobType::Fox {
+                        crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
+                    } else if crate::entity::mob::squid::is_squid(kind) {
+                        crate::entity::mob::squid::spawn_from_egg(self, me, kind, request)
+                    } else {
+                        None
+                    };
+                    if let Some(outcome) = offspring {
+                        // 消耗了动作：`gameEvent(ENTITY_INTERACT, player)`，在父母的位置。
+                        // The action was consumed: `gameEvent(ENTITY_INTERACT, player)` at
+                        // the parent.
+                        self.game_event(
+                            crate::game_event::GameEvent::EntityInteract,
+                            me.position,
+                            crate::game_event::dispatch::EventContext {
+                                sneaking: request.sneaking,
+                                spectator: request.spectator,
+                                source_player: Some(request.player_uid),
+                                source_entity: Some(request.player_uid),
+                                ..Default::default()
+                            },
+                        );
+                        return outcome;
+                    }
+                }
                 if let Some(outcome) =
                     crate::entity::mob::interact::leash_interact(self, me, mob, request)
                 {
@@ -4939,14 +4970,6 @@ impl<'a> World<'a> {
                 let Some(mob) = mob.mob_mut() else {
                     return crate::entity::mob::interact::MobInteraction::pass();
                 };
-                if mob.mob_type == crate::entity::mob::MobType::Fox
-                    && crate::dispense::is_spawn_egg(request.held.item)
-                    && crate::entity::mob::living::is_alive(me, mob)
-                    && let Some(outcome) =
-                        crate::entity::mob::fox::spawn_from_egg(self, me, mob, request)
-                {
-                    return outcome;
-                }
                 crate::entity::mob::interact::interact(
                     me,
                     mob,
@@ -5335,7 +5358,8 @@ impl<'a> World<'a> {
     ///
     /// Puts an entity taken by [`Self::take_entity_for_oracle`] back.
     #[cfg(feature = "oracle-samples")]
-    pub fn put_entity_for_oracle(&mut self, entity: crate::entity::Entity) {
+    pub fn put_entity_for_oracle(&mut self, mut entity: crate::entity::Entity) {
+        self.level.entities_table().follow_edited_uuid(&mut entity);
         self.level.put_entity(entity);
     }
 
@@ -5791,14 +5815,9 @@ impl<'a> World<'a> {
     /// Drops a passenger from its vehicle's list; the passenger's own `vehicle`
     /// link is cleared by [`crate::entity::riding::dismount`].
     fn remove_passenger_from(&mut self, vehicle: EntityUid, passenger: EntityUid) {
-        self.level
-            .with_just_spawned(vehicle, &mut |entity| match &mut entity.kind {
-                crate::entity::EntityKind::Mob(mob) => mob.passengers.retain(|&id| id != passenger),
-                crate::entity::EntityKind::Minecart(cart) => {
-                    cart.passengers.retain(|&id| id != passenger)
-                }
-                _ => {}
-            });
+        self.level.with_just_spawned(vehicle, &mut |entity| {
+            entity.passengers.remove_uid(passenger)
+        });
     }
 
     /// `setRemoved` / `ejectPassengers`：载具离场时把仍在表里的实体乘客摘掉，
@@ -6297,11 +6316,7 @@ pub(crate) fn traverse_blocks<T>(
 ///
 /// The passenger list in a public snapshot (only mob vehicles can be ridden).
 fn vehicle_passengers(vehicle: &EntityPublic) -> Option<Vec<EntityUid>> {
-    match &vehicle.kind {
-        KindPublic::Mob(mob) => Some(mob.passengers.clone()),
-        KindPublic::Minecart(cart) => Some(cart.passengers.clone()),
-        _ => None,
-    }
+    (!vehicle.passengers.is_empty()).then(|| vehicle.passengers.to_vec())
 }
 
 /// 实体是否载着乘客（零分配检查，用于跳过 `ride_tick_passengers`）。
@@ -6309,23 +6324,14 @@ fn vehicle_passengers(vehicle: &EntityPublic) -> Option<Vec<EntityUid>> {
 /// Whether the entity currently carries any passengers (zero-allocation check
 /// to skip `ride_tick_passengers`).
 fn has_entity_passengers(vehicle: &Entity) -> bool {
-    match &vehicle.kind {
-        crate::entity::EntityKind::Mob(mob) => !mob.passengers.is_empty(),
-        crate::entity::EntityKind::Minecart(cart) => !cart.passengers.is_empty(),
-        _ => false,
-    }
+    !vehicle.passengers.is_empty()
 }
 
 /// 完整实体里的乘客名单，给载具离场时摘人用。
 ///
 /// The passenger list in a full entity, used when a vehicle leaves.
 fn entity_passengers(vehicle: &Entity) -> Option<Vec<EntityUid>> {
-    let passengers = match &vehicle.kind {
-        crate::entity::EntityKind::Mob(mob) => &mob.passengers,
-        crate::entity::EntityKind::Minecart(cart) => &cart.passengers,
-        _ => return None,
-    };
-    (!passengers.is_empty()).then(|| passengers.clone())
+    (!vehicle.passengers.is_empty()).then(|| vehicle.passengers.to_vec())
 }
 
 /// 按 uid 升序的降频计划里取根实体的那一份；乘客跟根实体用同一档。

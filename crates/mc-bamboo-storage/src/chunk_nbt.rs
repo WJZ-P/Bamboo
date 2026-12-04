@@ -38,6 +38,10 @@ pub enum ChunkNbtError {
     File(#[from] FileError),
     #[error("chunk tag is missing or has the wrong type: {0}")]
     Malformed(String),
+    /// 合法的磁盘键缺少注册定义。
+    /// A well-formed saved key has no registry definition.
+    #[error("unknown {registry} key {key}")]
+    MissingKey { registry: &'static str, key: String },
     #[error("unsupported DataVersion {0} (expected {expected})", expected = version::DATA_VERSION)]
     NewerDataVersion(i32),
     #[error("unsupported DataVersion {0} (expected {expected})", expected = version::DATA_VERSION)]
@@ -321,8 +325,20 @@ fn state_palette_entry(state: u32) -> Result<Tag, ChunkNbtError> {
 /// Bamboo saves wrote are accepted; missing or unknown property values take the default like
 /// vanilla does.
 fn parse_state_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
-    block_state_nbt::decode(tag)
-        .map_err(|error| ChunkNbtError::Malformed(format!("palette entry: {error}")))
+    block_state_nbt::decode_checked(tag).map_err(|error| match error {
+        block_state_nbt::BlockStateReadError::Unknown(name) => {
+            missing_palette_key("minecraft:block", &name)
+        }
+        _ => ChunkNbtError::Malformed(format!("palette entry: {error}")),
+    })
+}
+
+#[cold]
+fn missing_palette_key(registry: &'static str, name: &str) -> ChunkNbtError {
+    match mc_bamboo_protocol::components::cursor::parse_identifier(name) {
+        Ok(key) => ChunkNbtError::MissingKey { registry, key },
+        Err(_) => ChunkNbtError::Malformed(format!("invalid {registry} identifier {name:?}")),
+    }
 }
 
 fn biome_palette_entry(id: u32) -> Result<Tag, ChunkNbtError> {
@@ -340,8 +356,14 @@ fn parse_biome_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
             ));
         }
     };
-    let id = registries::biome::by_name(name)
-        .ok_or_else(|| ChunkNbtError::Malformed(format!("unknown biome {name}")))?;
+    let id = match registries::biome::by_name(name) {
+        Some(id) => id,
+        None => match missing_palette_key("minecraft:worldgen/biome", name) {
+            ChunkNbtError::MissingKey { registry, key } => registries::biome::by_name(&key)
+                .ok_or(ChunkNbtError::MissingKey { registry, key })?,
+            error => return Err(error),
+        },
+    };
     u32::try_from(id).map_err(|_| ChunkNbtError::Malformed(format!("bad biome id {id}")))
 }
 
@@ -1420,6 +1442,30 @@ mod tests {
 
     /// 官方 `SerializableChunkData.write()` 生成的 NBT 能被读回来。
     /// 这个文件由 `tools/mc-bamboo-vanilla` 的 storage oracle 生成，不启动服务端。
+    #[test]
+    fn disk_palette_distinguishes_missing_definitions_from_corruption() {
+        for (decode, registry) in [
+            (
+                super::parse_state_palette_entry as fn(&Tag) -> Result<u32, ChunkNbtError>,
+                "minecraft:block",
+            ),
+            (super::parse_biome_palette_entry, "minecraft:worldgen/biome"),
+        ] {
+            assert!(matches!(
+                decode(&Tag::String("probe:lost".into())),
+                Err(ChunkNbtError::MissingKey { registry: actual, key }) if actual == registry && key == "probe:lost"
+            ));
+            assert!(matches!(
+                decode(&Tag::Int(7)),
+                Err(ChunkNbtError::Malformed(_))
+            ));
+            assert!(matches!(
+                decode(&Tag::String("bad NAME".into())),
+                Err(ChunkNbtError::Malformed(_))
+            ));
+        }
+    }
+
     #[test]
     fn official_chunk_is_readable_when_present() {
         let Ok(bytes) = std::fs::read(concat!(

@@ -112,9 +112,7 @@ impl Report {
         let rider = if case.kind == "boat_rider" {
             let rider = world.spawn_entity(Entity::cow(start));
             world.with_entity_mut(id, &mut |boat| {
-                if let EntityKind::Boat(data) = &mut boat.kind {
-                    data.passengers.push(rider);
-                }
+                boat.passengers.push(rider);
             });
             world.with_entity_mut(rider, &mut |cow| cow.vehicle = Some(id));
             Some(rider)

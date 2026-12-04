@@ -657,10 +657,10 @@ fn block_has_property(block: i32, property: &str) -> bool {
 }
 
 fn map_decoration_registry() -> Registry {
-    Registry {
-        name: "minecraft:map_decoration_type",
-        size: mc_bamboo_data::component_registries::sizes::MAP_DECORATION_TYPE,
-    }
+    Registry::new(
+        "minecraft:map_decoration_type",
+        mc_bamboo_data::component_registries::sizes::MAP_DECORATION_TYPE,
+    )
 }
 
 fn parse_snbt_compound(text: &str) -> Result<Vec<(String, Tag)>, Error> {

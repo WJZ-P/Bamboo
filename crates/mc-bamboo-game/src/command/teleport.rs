@@ -697,11 +697,15 @@ fn move_entity(region: &mut Region, uid: i32, absolute: Vec3, plan: RotationPlan
         if let Some(yaw) = yaw {
             entity.y_rot = yaw;
         }
-        if let Some(pitch) = pitch
-            && let Some(mob) = entity.kind.mob_mut()
-        {
-            mob.x_rot = pitch;
-            mob.y_head_rot = yaw.unwrap_or(mob.y_head_rot);
+        if let Some(mob) = entity.kind.mob_mut() {
+            if let Some(pitch) = pitch {
+                mob.x_rot = pitch;
+            }
+            mob.y_head_rot = if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Goat {
+                mc_bamboo_blocks::entity::mob::goat::clamped_head_rot(mob.y_body_rot, entity.y_rot)
+            } else {
+                entity.y_rot
+            };
         }
     });
 }
@@ -1073,6 +1077,31 @@ mod tests {
         inbound::PlayerId,
         region::Region,
     };
+
+    #[test]
+    fn teleport_clamps_goat_head_yaw_around_its_body() {
+        let (mut global, mut region, player) = world_with("Goatherd", 4);
+        let uid = region.entities.spawn(Entity::by_mob_type(
+            MobType::Goat,
+            Vec3::new(8.5, -60.0, 8.5),
+        ));
+        region.entities.with_mut(uid, |entity| {
+            entity.kind.mob_mut().unwrap().y_body_rot = 170.0;
+        });
+        for (yaw, head) in [(-135, 185.0), (100, 155.0), (-179, 181.0)] {
+            on_command(
+                &mut global,
+                &mut region,
+                player,
+                &format!("tp @e[type=goat,limit=1] 8 -60 8 {yaw} 7"),
+                None,
+            );
+            let goat = region.entities.get(uid).unwrap();
+            let mob = goat.kind.mob().unwrap();
+            assert_eq!(mob.y_head_rot, head);
+            assert_eq!(mob.x_rot, 7.0);
+        }
+    }
 
     /// 一名 OP 骑在马上，旁边一头牛。
     fn riding() -> (crate::global::Global, Region, PlayerId, i32, i32) {

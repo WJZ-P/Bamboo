@@ -148,6 +148,7 @@ impl Report {
         entity.id = case.first_id;
         entity.random = JavaRandom::new(0x5EED_5EED);
         entity.y_rot = 0.0;
+        entity.set_uuid([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]);
         entity.with_mob(|me, mob| {
             mob.y_head_rot = 0.0;
             mob.y_body_rot = 0.0;
@@ -155,7 +156,6 @@ impl Report {
             // regular 原型的 GRAVITY 不受影响；夹具里没有属性修饰，重力是 0.08。
             mob.attributes
                 .set_base_for_oracle(mc_bamboo_data::registries::attribute::GRAVITY, 0.08);
-            mob.uuid = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2];
             sulfur_cube::set_size(me, mob, 2, true);
             let body = match case.name.as_str() {
                 "sulfur_cube_swallow" => Some(mc_bamboo_data::items::DIRT),
@@ -173,7 +173,7 @@ impl Report {
         // 官方夹具用不带种子的构造随机源，两边都直接把这一行放表里，
         // 不重放构造时的 UUID / yRot 取数。
         let id = entity.id;
-        level.entities.insert_row_preserving(entity.split());
+        assert!(level.entities.admit_row(entity.split()));
         let _ = level.entities.take_spawn_snapshots();
         let mut tracking = EntityTracking::default();
         let sound_source = mc_bamboo_blocks::LegacyRandom::new(12345);

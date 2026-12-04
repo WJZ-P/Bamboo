@@ -92,15 +92,15 @@ fn summon(
     } else {
         None
     };
-    let uid = create(region, id, entity, position, nbt)?;
+    let (uid, uuid) = create(region, id, entity, position, nbt)?;
     let display = region
         .entities
         .public_at(uid)
         .map(|p| crate::vehicle_display_name::summoned(&region.global.scoreboard, p))
         .unwrap_or_else(|| {
-            crate::vehicle_display_name::styled(
+            crate::vehicle_display_name::styled_with_uuid(
                 &region.global.scoreboard,
-                uid,
+                uuid::Uuid::from_bytes(uuid),
                 entity,
                 Component::translate("block.minecraft.air", []),
             )
@@ -120,7 +120,7 @@ fn create(
     entity: &str,
     position: Vec3,
     nbt: Option<&Tag>,
-) -> Result<i32, CommandFail> {
+) -> Result<(i32, [u8; 16]), CommandFail> {
     let (result, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -141,10 +141,13 @@ fn create(
     });
     let (mut level, ticks) = region.block_level();
     let mut world = World::new(&mut level, ticks);
-    let uid = tree.add_to_world(&mut world);
+    let uuid = tree.root_uuid();
+    let uid = tree
+        .add_to_world(&mut world)
+        .map_err(|_| fail("commands.summon.failed.uuid"))?;
     let effects = world.into_effects();
     interaction::send_effects(region, Some(id), &effects);
-    Ok(uid)
+    Ok((uid, uuid))
 }
 
 /// `SummonCommand.createEntity(..., true)`：生成并返回实体，不发命令成功反馈。
@@ -156,5 +159,5 @@ pub(crate) fn spawn_for_execute(
     entity_type: &str,
     position: Vec3,
 ) -> Result<i32, CommandFail> {
-    create(region, source, entity_type, position, None)
+    create(region, source, entity_type, position, None).map(|(uid, _)| uid)
 }

@@ -104,6 +104,25 @@ fn a_mob_passenger_appends_in_boarding_order() {
 }
 
 #[test]
+fn later_passengers_append_behind_the_first() {
+    // 多座载具上后来的实体乘客排在后面，排第一的才是操控者；同一个乘客不重复加入。
+    // Later passengers of a multi-seat vehicle go to the back, so the first one
+    // stays the controller; the same passenger is not added twice.
+    let first = 1 << 24;
+    let mut list = vec![first];
+    assert!(add_passenger(&mut list, first + 1, false));
+    assert!(add_passenger(&mut list, first + 2, false));
+    assert_eq!(list, vec![first, first + 1, first + 2]);
+    assert!(!add_passenger(&mut list, first + 1, false));
+    assert_eq!(list, vec![first, first + 1, first + 2]);
+    // 第一个已经是玩家时，后来的玩家也排在后面。
+    // A later player also appends once the first passenger is a player.
+    let mut players = vec![7];
+    assert!(add_passenger(&mut players, 8, true));
+    assert_eq!(players, vec![7, 8]);
+}
+
+#[test]
 fn starting_a_ride_refuses_cycles_and_the_dismount_cooldown() {
     assert!(!can_start_riding(1, None, 0, false, 1, &[1], &[]));
     assert!(!can_start_riding(1, None, 60, false, 2, &[2], &[]));
@@ -148,7 +167,7 @@ fn a_controlling_rider_borrows_the_vehicle_navigation_and_move_control() {
     let mut spider = entity(1, MobType::Spider, 0.5);
     let mut skeleton = entity(2, MobType::Skeleton, 10.0);
     skeleton.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers.push(2);
+    spider.passengers.push(2);
 
     // 载具和自己那份导航/移动控制各给一个可辨认的状态。
     spider.kind.mob_mut().unwrap().navigation.tick = 7;
@@ -211,29 +230,29 @@ fn non_controlling_passengers_do_not_borrow_the_vehicle_navigation() {
     let mut spider = entity(1, MobType::Spider, 0.5);
     let mut slime = entity(2, MobType::Slime, 10.0);
     slime.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers.push(2);
+    spider.passengers.push(2);
     assert!(!begin_nav_borrow(&mut slime, &spider, &view));
 
     let mut sulfur_cube = entity(4, MobType::SulfurCube, 10.0);
     sulfur_cube.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers = vec![4];
+    *spider.passengers = vec![4];
     assert!(!begin_nav_borrow(&mut sulfur_cube, &spider, &view));
 
     let mut magma_cube = entity(5, MobType::MagmaCube, 10.0);
     magma_cube.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers = vec![5];
+    *spider.passengers = vec![5];
     assert!(!begin_nav_borrow(&mut magma_cube, &spider, &view));
 
     // NoAI 载具不产生控制乘客。
     spider.kind.mob_mut().unwrap().no_ai = true;
     let mut skeleton = entity(3, MobType::Skeleton, 10.0);
     skeleton.vehicle = Some(1);
-    spider.kind.mob_mut().unwrap().passengers = vec![3];
+    *spider.passengers = vec![3];
     assert!(!begin_nav_borrow(&mut skeleton, &spider, &view));
 
     // 第二个乘客不是 getFirstPassenger。
     spider.kind.mob_mut().unwrap().no_ai = false;
-    spider.kind.mob_mut().unwrap().passengers = vec![2, 3];
+    *spider.passengers = vec![2, 3];
     assert!(!begin_nav_borrow(&mut skeleton, &spider, &view));
 }
 

@@ -218,7 +218,7 @@ pub(crate) fn check_fall_damage(
             speed: 0.15,
             count,
         });
-        flush_riding_events(me, mob, ctx, first, !mob.passengers.is_empty());
+        flush_riding_events(me, mob, ctx, first, !me.passengers.is_empty());
     }
     if !me.in_water && ya < 0.0 {
         me.fall_distance -= f64::from(ya as f32);
@@ -244,7 +244,7 @@ fn fall_on(
     distance: f64,
 ) {
     let first = mob.events.len();
-    let ordered = !mob.passengers.is_empty() || me.vehicle.is_some();
+    let ordered = !me.passengers.is_empty() || me.vehicle.is_some();
     if state.is(blocks::TURTLE_EGG) {
         if !mob.mob_type.is_zombie() {
             destroy_turtle_egg(me, mob.mob_type, ctx, pos, 3);
@@ -303,7 +303,7 @@ pub(crate) fn cause_fall_damage(
     kind: DamageKind,
 ) -> bool {
     use mc_bamboo_data::registries::attribute;
-    let ordered = !mob.passengers.is_empty() || me.vehicle.is_some();
+    let ordered = !me.passengers.is_empty() || me.vehicle.is_some();
     let first = mob.events.len();
     if mob.mob_type.is_equine() {
         super::equine::land_sound(me, mob, distance);
@@ -321,7 +321,7 @@ pub(crate) fn cause_fall_damage(
         return false;
     }
     if !mob.mob_type.is_equine() {
-        propagate_fall(me, mob, ctx, distance, multiplier, kind);
+        propagate_fall(me, ctx, distance, multiplier, kind);
     }
     let power = distance + 1.0e-6 - mob.attributes.value(attribute::SAFE_FALL_DISTANCE);
     let mut damage = mth::floor(
@@ -343,7 +343,7 @@ pub(crate) fn cause_fall_damage(
             if !mob.mob_type.is_llama() || distance >= 6.0 {
                 living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);
                 flush_riding_events(me, mob, ctx, first, ordered);
-                propagate_fall(me, mob, ctx, distance, multiplier, kind);
+                propagate_fall(me, ctx, distance, multiplier, kind);
             }
             play_block_fall_sound(me, mob, ctx.blocks().block_state(pos));
         } else {
@@ -373,13 +373,14 @@ fn flush_riding_events(
 
 fn propagate_fall(
     me: &mut Entity,
-    mob: &Mob,
     ctx: &mut dyn EntityCtx,
     distance: f64,
     multiplier: f32,
     kind: DamageKind,
 ) {
-    for &target in &mob.passengers {
+    // 共享名单只增加引用计数。 / Sharing the list only bumps a reference count.
+    let passengers = me.passengers.clone();
+    for &target in passengers.iter() {
         ctx.emit(
             Command::PassengerFall {
                 target,
@@ -502,7 +503,9 @@ fn movement_emission(
             // `waterSwimSound` → `playSwimSound`: the volume follows the speed and the
             // pitch draws two `nextFloat`s.
             if sounds {
-                let rider = mob.controlling_passenger().and_then(|id| ctx.player(id));
+                let rider = mob
+                    .controlling_passenger(me.passengers.first().copied())
+                    .and_then(|id| ctx.player(id));
                 let (delta, gain) = rider.map_or((me.delta, 0.35), |p| (p.delta, 0.4));
                 let weight = f64::from(0.2_f32);
                 let speed =
@@ -530,7 +533,7 @@ fn movement_emission(
         }
     }
 
-    flush_riding_events(me, mob, ctx, first, !mob.passengers.is_empty());
+    flush_riding_events(me, mob, ctx, first, !me.passengers.is_empty());
     if let Some((event, affected_state)) = event {
         ctx.emit(
             super::super::ctx::Command::GameEvent {
@@ -1437,6 +1440,10 @@ mod tests {
         }
 
         fn other(&self, _: crate::entity::EntityUid) -> Option<crate::entity::EntityPublic> {
+            None
+        }
+
+        fn registered_uid(&self, _: &[u8; 16]) -> Option<crate::entity::EntityUid> {
             None
         }
 

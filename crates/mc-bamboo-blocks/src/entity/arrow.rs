@@ -1036,25 +1036,19 @@ pub fn clip_including_border(
 }
 
 pub(crate) fn resolve_owner(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<EntityUid> {
+    if let Some(uid) = ctx.registered_uid(&uuid) {
+        let mut visible = false;
+        ctx.with_other(uid, &mut |entity| visible = !entity.removed);
+        return (visible || ctx.player(uid).is_some_and(|p| p.uuid == Some(uuid))).then_some(uid);
+    }
+    // 独立世界可以由视图提供玩家，未经过登录流程。 / Embedded worlds may supply players directly through their view.
     let mut player = None;
     ctx.blocks().for_each_player(&mut |view| {
         if view.uuid == Some(uuid) {
             player = Some(view.uid);
         }
     });
-    player.or_else(|| {
-        ctx.entity_uids().into_iter().find(|&uid| {
-            ctx.other(uid).is_some_and(|entity| match &entity.kind {
-                KindPublic::Mob(mob) => mob.uuid == uuid,
-                KindPublic::Boat(boat) => {
-                    boat.saved_uuid
-                        .unwrap_or_else(|| crate::archive::entity_uuid(uid).to_be_bytes())
-                        == uuid
-                }
-                _ => false,
-            })
-        })
-    })
+    player
 }
 
 pub(crate) fn player_box(player: &PlayerView) -> Aabb {

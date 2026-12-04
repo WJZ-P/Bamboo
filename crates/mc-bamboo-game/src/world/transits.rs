@@ -488,6 +488,9 @@ impl World {
             return Landing::Wait;
         };
         let from_dim = dim_of(from);
+        if !self.reserve_transit_uuid(from, id, to) {
+            return Landing::Wait;
+        }
         // 先在新维度挂票（内联执行器时区块当场交付，分区器可能因此给出别的岛），再撤旧维度的。
         // Ticket the new dimension first (an inline executor delivers at once
         // and the partitioner may name another island), then drop the old one.
@@ -525,6 +528,21 @@ impl World {
         let usable = self.islands.can_ensure(target)
             && (!self.islands.contains(target) || self.islands.acks_handed_back(target));
         usable.then_some(target)
+    }
+
+    fn reserve_transit_uuid(&mut self, from: RegionId, id: PlayerId, to: DimId) -> bool {
+        if dim_of(from) == to {
+            return true;
+        }
+        let Some(uuid) = self
+            .islands
+            .get(from)
+            .and_then(|island| island.region.players.get(&id))
+            .map(|player| player.uuid)
+        else {
+            return false;
+        };
+        self.reserve_player_uuid(to, id, uuid)
     }
 
     /// 把玩家从岛 `from` 原子地搬进（可能是别的维度的）岛 `to`：在源岛上离开，拆出只装他一个人
@@ -624,7 +642,13 @@ impl World {
                 return Landing::Wait;
             }
             let region = &mut self.islands.get_mut(target).expect("在表里").region;
-            if let Some(spot) = crate::player_respawn::resolve_personal(region, spawn, forced) {
+            if super::end_landing::find_respawn_keeping_charge(region, spawn, forced).is_some() {
+                if !self.reserve_transit_uuid(from, id, to) {
+                    return Landing::Wait;
+                }
+                let region = &mut self.islands.get_mut(target).expect("在表里").region;
+                let spot = crate::player_respawn::resolve_personal(region, spawn, forced)
+                    .expect("同一落点已核对");
                 let chunk = ChunkPos::containing(spot.position.x, spot.position.z);
                 let from_dim = dim_of(from);
                 self.drop_carried_items(from, id);
@@ -676,6 +700,9 @@ impl World {
         let Some(from) = self.islands.island_of_player(id) else {
             return Landing::Done;
         };
+        if !self.reserve_transit_uuid(from, id, to) {
+            return Landing::Wait;
+        }
         self.drop_carried_items(from, id);
         self.carry_player(from, target, id, chunk);
         let region = &mut self.islands.get_mut(target).expect("刚并进去").region;
@@ -974,7 +1001,7 @@ impl World {
                 } else {
                     let root = departure.rows.first().map(|row| row.public.uid);
                     for row in departure.rows {
-                        region.entities.insert_row_preserving(row);
+                        region.entities.admit_row(row);
                     }
                     if let Some(root) = root {
                         crate::end_gateway::teleport_riding_tree(region, root, pos);
@@ -1025,7 +1052,7 @@ impl World {
             "a departed entity waited too long and goes back"
         );
         for row in departure.rows {
-            island.region.entities.insert_row_preserving(row);
+            island.region.entities.admit_row(row);
         }
         for (id, vehicle) in departure.players {
             crate::riding::reattach_passenger(&mut island.region, id, vehicle);

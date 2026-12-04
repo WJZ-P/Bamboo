@@ -42,6 +42,7 @@ fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
 
 /// 一次方块操作借用的 [`Region`](crate::region::Region) 字段。
 pub(crate) struct RegionLevel<'a> {
+    pub(crate) crafted_maps: &'a mut Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
     /// 这个岛持有的龙战的快照（`ServerLevel.getDragonFight()`），没有时 `None`。
     ///
     /// The snapshot of the dragon fight this island holds.
@@ -306,7 +307,33 @@ mod player_table;
 
 pub(crate) use player_table::PlayerTable;
 
+impl RegionLevel<'_> {
+    fn saved_map(&self, id: i32) -> Option<&crate::map::MapItemSavedData> {
+        self.crafted_maps
+            .iter()
+            .rev()
+            .find(|(key, _)| *key == id)
+            .map(|(_, map)| map.as_ref())
+            .or_else(|| self.loot_global.maps.get(id))
+    }
+}
+
 impl Level for RegionLevel<'_> {
+    fn map_scale(&self, id: i32) -> Option<i8> {
+        self.saved_map(id).map(|map| map.scale)
+    }
+
+    fn process_crafted_map(&mut self, stack: &mut mc_bamboo_protocol::item::ItemStack) {
+        if let Some((id, mut data)) =
+            crate::map::prepare_crafted_map(stack, &self.loot_global.maps.index, |id| {
+                self.saved_map(id)
+            })
+        {
+            data.dirty = true;
+            self.crafted_maps.push((id, std::sync::Arc::new(data)));
+        }
+    }
+
     fn push_players(
         &mut self,
     ) -> Option<&mut dyn mc_bamboo_blocks::world::block_push::PushPlayers> {
@@ -586,20 +613,14 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_mob_untracked(&self, uuid: [u8; 16], pos: BlockPos) -> bool {
-        use mc_bamboo_blocks::entity::KindPublic;
         let Some(public) = self
             .entities
-            .iter_public()
-            .find(|public| match &public.kind {
-                KindPublic::Mob(mob) => mob.uuid == uuid,
-                _ => false,
-            })
+            .uid_by_uuid(&uuid)
+            .and_then(|uid| self.entities.public_at(uid))
+            .filter(|public| matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_)))
         else {
             return true;
         };
-        if public.removed {
-            return true;
-        }
         // `blockPosition().distSqr(pos) > MAX_MOB_TRACKING_DISTANCE_SQR`（47²）。
         let mob = public.block_position();
         let dx = i64::from(mob.x - pos.x);
@@ -609,15 +630,14 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_discard_mobs(&mut self, mobs: &[[u8; 16]]) {
-        use mc_bamboo_blocks::entity::KindPublic;
-        let doomed: Vec<mc_bamboo_blocks::entity::EntityUid> = self
-            .entities
-            .iter_public()
-            .filter(|public| match &public.kind {
-                KindPublic::Mob(mob) => mobs.contains(&mob.uuid),
-                _ => false,
+        let doomed: std::collections::BTreeSet<_> = mobs
+            .iter()
+            .filter_map(|uuid| self.entities.uid_by_uuid(uuid))
+            .filter(|&uid| {
+                self.entities.public_at(uid).is_some_and(|public| {
+                    matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
+                })
             })
-            .map(|public| public.uid)
             .collect();
         for uid in doomed {
             let _ = mc_bamboo_blocks::level::LevelEntities::discard_entity(self, uid);

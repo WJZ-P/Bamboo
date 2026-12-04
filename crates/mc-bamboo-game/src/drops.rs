@@ -570,18 +570,7 @@ fn record_thrown_pickup(region: &mut Region, picker: PlayerId, uuid: [u8; 16], s
         );
         player_descriptor(region, thrower)
     } else {
-        let Some(uid) = region
-            .entities
-            .iter_public()
-            .find_map(|row| match &row.kind {
-                mc_bamboo_blocks::entity::KindPublic::Mob(mob)
-                    if !row.removed && mob.uuid == uuid =>
-                {
-                    Some(row.uid)
-                }
-                _ => None,
-            })
-        else {
+        let Some(uid) = region.entities.uid_by_uuid(&uuid) else {
             return;
         };
         entity_descriptor(region, uid)
@@ -636,9 +625,9 @@ mod tests {
             mc_bamboo_blocks::entity::mob::MobType::Pufferfish,
             Vec3::new(0.9, 64.0, 0.5),
         );
+        fish.set_uuid([7; 16]);
         fish.with_mob(|_, mob| {
             mob.fish.puff_state = 2;
-            mob.uuid = [7; 16];
         })
         .expect("a pufferfish is a mob");
         region.entities.spawn(fish);

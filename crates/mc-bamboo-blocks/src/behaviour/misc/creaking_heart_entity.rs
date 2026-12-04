@@ -174,16 +174,11 @@ impl CreakingHeartEntity {
     /// `getCreakingProtector`：按存档 UUID 在实体表里找回这一只嘎枝。
     fn protector(&self, world: &World) -> Option<(i32, Vec3, [u8; 16])> {
         let uuid = uuid_bytes(self.creaking?);
-        for id in world.entity_ids() {
-            let entity = world.entity(id)?;
-            let Some(mob) = entity.kind.mob() else {
-                continue;
-            };
-            if mob.mob_type == MobType::Creaking && mob.uuid == uuid && !entity.removed {
-                return Some((id, entity.position, uuid));
-            }
-        }
-        None
+        let entities = world.level().entities_table();
+        let id = entities.uid_by_uuid(&uuid)?;
+        let public = entities.public_at(id)?;
+        matches!(&public.kind, crate::entity::KindPublic::Mob(mob) if mob.mob_type == MobType::Creaking)
+            .then_some((id, public.position, uuid))
     }
 
     /// `CreakingHeartBlockEntity.serverTick`。

@@ -590,6 +590,7 @@ pub(crate) struct Station {
     ///
     /// Temporarily swapped-in `Region.maps` during a live cartography click.
     world_maps: Option<crate::map::MapStore>,
+    crafter_maps: Option<std::sync::Arc<crate::map::MapStore>>,
     /// 官方 `CartographyTableMenu.lastSoundTime`：同一刻内多次取结果只播一次音效。
     ///
     /// Official `CartographyTableMenu.lastSoundTime`: play the take sound at most once per tick.
@@ -679,6 +680,7 @@ impl Station {
             map_scale: 0,
             map_locked: false,
             world_maps: None,
+            crafter_maps: None,
             last_cartography_sound_time: None,
             effects: Vec::new(),
             packets: Vec::new(),
@@ -1971,8 +1973,11 @@ impl Station {
         if self.kind != Kind::Crafter {
             return;
         }
-        self.slots[45] =
-            mc_bamboo_blocks::crafter::potential_result_with(&self.recipes, &self.slots[..9]);
+        self.slots[45] = mc_bamboo_blocks::crafter::potential_result_with(
+            &self.recipes,
+            &self.slots[..9],
+            |id| self.crafter_maps.as_ref()?.get(id).map(|map| map.scale),
+        );
     }
 
     fn find_craft_recipe(&self, input: &CraftingInput) -> Option<RecipeHandle> {
@@ -3247,6 +3252,7 @@ fn pull_crafter(region: &mut Region, station: &mut Station) {
         station.slots[index] = slots.get(index).cloned().unwrap_or_else(ItemStack::empty);
         station.data[index] = i32::from(disabled & (1 << index) != 0);
     }
+    station.crafter_maps = Some(std::sync::Arc::clone(&region.global.maps));
     station.data[9] = i32::from(triggered);
     station.refresh_crafter_result();
 }

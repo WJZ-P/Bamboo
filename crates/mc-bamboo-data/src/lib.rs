@@ -23,6 +23,7 @@ pub mod dimension;
 ///
 /// Painting variant dimensions, lookups and `#placeable` tag order.
 pub mod painting;
+pub mod world_registries;
 
 /// 村民的静态数据和按名字 / ID 的查询。
 ///

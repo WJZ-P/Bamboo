@@ -4,6 +4,7 @@
 //! mc-bamboo-vanilla generate <server.jar> [java 路径]
 //!     从官方服务端生成 mc-bamboo-data 的版本数据和丛林神殿指令表
 //! mc-bamboo-vanilla extract [java 路径]
+//! mc-bamboo-vanilla core-registries <java 路径>
 //!     不重跑官方数据生成器，用 target/vanilla 里上次的报告重新导出数据
 //! mc-bamboo-vanilla probe <地址> <端口> [java 路径]
 //!     用官方网络代码连接正在运行的 Bamboo，检查它发的每个包
@@ -321,6 +322,7 @@ mod world_block;
 mod world_border_oracle;
 #[cfg(feature = "oracle")]
 mod world_dir;
+mod world_registry;
 #[cfg(feature = "oracle")]
 mod worldgen;
 
@@ -476,7 +478,7 @@ const DRAGON_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DragonOracle.java";
 const END_PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/EndPortalOracle.java";
 #[cfg(feature = "oracle")]
 const PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PortalOracle.java";
-const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路径]\n      mc-bamboo-vanilla extract [java 路径]\n      mc-bamboo-vanilla gamerules <java 路径>\n      mc-bamboo-vanilla probe <地址> <端口> [java 路径]
+const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路径]\n      mc-bamboo-vanilla extract [java 路径]\n      mc-bamboo-vanilla core-registries <java 路径>\n      mc-bamboo-vanilla gamerules <java 路径>\n      mc-bamboo-vanilla probe <地址> <端口> [java 路径]
       mc-bamboo-vanilla oracle <java 路径> [--cases N] [--seed S] [--only <方块或类名>] [--pure] [--case I] [--show N] [--show-blocked] [--rule 名字=值] [--weather clear|rain|thunder]
       mc-bamboo-vanilla light <java 路径> [--scenes N] [--seed S] [--scene I] [--detail] [--show N]
       mc-bamboo-vanilla menu <java 路径> [--cases N] [--seed S] [--case I] [--show N]
@@ -575,6 +577,9 @@ fn run() -> Result<(), String> {
         ["generate", server_jar, java] => generate(server_jar, java),
         ["extract"] => extract("java"),
         ["extract", java] => extract(java),
+        ["core-registries", java] => {
+            export_core_registries(java, &workspace_root().join(OUTPUT_DIR))
+        }
         ["gamerules", java] => dump_gamerules(java),
         ["probe", host, port] => probe(host, port, "java"),
         ["probe", host, port, java] => probe(host, port, java),
@@ -734,6 +739,7 @@ fn generate(server_jar: &str, java: &str) -> Result<(), String> {
     let output_dir = root.join(OUTPUT_DIR);
     fs::create_dir_all(&output_dir).map_err(|error| format!("无法创建输出目录：{error}"))?;
     generate::write_all(&data, &output_dir)?;
+    export_core_registries(java, &output_dir)?;
     structure_templates::export(&work_dir, &output_dir)?;
     jungle_temple_ops::export(java, &work_dir, &root)?;
 
@@ -753,6 +759,7 @@ fn extract(java: &str) -> Result<(), String> {
     let output_dir = root.join(OUTPUT_DIR);
     fs::create_dir_all(&output_dir).map_err(|error| format!("无法创建输出目录：{error}"))?;
     generate::write_all(&data, &output_dir)?;
+    export_core_registries(java, &output_dir)?;
     structure_templates::export(&work_dir, &output_dir)?;
     jungle_temple_ops::export(java, &work_dir, &root)?;
 
@@ -1525,8 +1532,26 @@ fn end_gateway_oracle_cli(_java: &str, _options: &[&str]) -> Result<(), String> 
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 
+fn export_core_registries(java: &str, output_dir: &Path) -> Result<(), String> {
+    let status = official_program(
+        java,
+        "tools/mc-bamboo-vanilla/java/RegistryConfigurationOracle.java",
+    )?
+    .arg("export-core")
+    .arg(output_dir)
+    .status()
+    .map_err(|err| err.to_string())?;
+    if status.success() {
+        let report = workspace_root()
+            .join(WORK_DIR)
+            .join("world_registry_report.json");
+        world_registry::write(&report, output_dir)
+    } else {
+        Err(format!("core registry export failed: {status}"))
+    }
+}
+
 /// 用官方解压出来的 jar 当 classpath，运行一个单文件 Java 程序。
-#[cfg(feature = "oracle")]
 fn official_program(java: &str, source: &str) -> Result<Command, String> {
     let root = workspace_root();
     let work_dir = root.join(WORK_DIR);
