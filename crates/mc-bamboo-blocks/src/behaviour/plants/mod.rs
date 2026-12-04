@@ -57,7 +57,7 @@ use crate::{
 };
 
 /// 这个家族里类到行为的分派。新版本多出来、还没移植的类是 `None`。
-pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
+pub(super) const fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
     use BlockClass as C;
 
     match class {

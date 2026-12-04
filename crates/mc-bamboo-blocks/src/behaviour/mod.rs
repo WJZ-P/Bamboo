@@ -626,7 +626,7 @@ pub const fn family_of(class: BlockClass) -> Family {
 }
 
 /// 已经移植的类的行为，还没移植时是 `None`。
-fn ported_behaviour(class: BlockClass) -> Option<&'static dyn Behaviour> {
+const fn ported_behaviour(class: BlockClass) -> Option<&'static dyn Behaviour> {
     match family_of(class) {
         Family::Building => building::of(class),
         Family::Attached => attached::of(class),
@@ -637,9 +637,29 @@ fn ported_behaviour(class: BlockClass) -> Option<&'static dyn Behaviour> {
 }
 
 /// [`BlockClass`] 到行为的分派表。还没移植的类先走官方默认。
-pub fn behaviour_of(class: BlockClass) -> &'static dyn Behaviour {
-    ported_behaviour(class).unwrap_or(&Plain)
+pub const fn behaviour_of(class: BlockClass) -> &'static dyn Behaviour {
+    match ported_behaviour(class) {
+        Some(behaviour) => behaviour,
+        None => &Plain,
+    }
 }
+
+/// 每个方块（按注册表 ID）的行为，编译期从 [`behaviour_of`] 展开。状态上的分派每刻要做
+/// 成千上万次，查表比两层 `match` 少一次间接跳转。
+///
+/// Each block's behaviour by registry id, expanded from [`behaviour_of`] at
+/// compile time; per-state dispatch becomes one indexed load.
+static BLOCK_BEHAVIOURS: [&'static dyn Behaviour; mc_bamboo_data::blocks::BLOCKS.len()] = {
+    let blocks = mc_bamboo_data::blocks::BLOCKS;
+    let mut table: [&'static dyn Behaviour; mc_bamboo_data::blocks::BLOCKS.len()] =
+        [&Plain; mc_bamboo_data::blocks::BLOCKS.len()];
+    let mut block = 0;
+    while block < blocks.len() {
+        table[block] = behaviour_of(blocks[block].class);
+        block += 1;
+    }
+    table
+};
 
 /// 这个类已经移植了，或者官方本来就什么都不覆盖。
 pub fn is_ported(class: BlockClass) -> bool {
@@ -658,8 +678,9 @@ pub fn state_for_placement(
 /// 按状态的类分派，相当于官方在 `BlockState` 上调用同名方法。
 impl BlockState {
     /// 这个状态的行为。
+    #[inline]
     pub fn behaviour(self) -> &'static dyn Behaviour {
-        behaviour_of(self.class())
+        BLOCK_BEHAVIOURS[self.block_id()]
     }
 
     /// `canBeReplaced(context)`。
@@ -865,6 +886,20 @@ mod tests {
     fn every_block_has_a_behaviour() {
         for block in blocks::BLOCKS {
             let _ = behaviour_of(block.class);
+        }
+    }
+
+    /// 按方块 ID 的表和按类分派的结果是同一个行为对象。
+    #[test]
+    fn the_block_table_matches_class_dispatch() {
+        for (block_id, block) in blocks::BLOCKS.iter().enumerate() {
+            let state = BlockState(block.default_state);
+            assert!(
+                std::ptr::addr_eq(state.behaviour(), behaviour_of(block.class)),
+                "{}",
+                block.name
+            );
+            assert_eq!(state.block_id(), block_id);
         }
     }
 
