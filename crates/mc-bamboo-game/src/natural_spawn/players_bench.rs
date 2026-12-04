@@ -110,8 +110,8 @@ fn natural_spawn_against_players() {
         for tick in 0..ticks + 20 {
             region.tick = region.tick.plus(1);
             let started = Instant::now();
-            super::tick(&mut region);
-            let chunks = super::inhabited_time_chunks(&region);
+            let chunks =
+                super::tick(&mut region).unwrap_or_else(|| super::inhabited_time_chunks(&region));
             let elapsed = started.elapsed();
             std::hint::black_box(chunks);
             let fresh: Vec<_> = region

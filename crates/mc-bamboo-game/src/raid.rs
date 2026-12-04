@@ -1230,8 +1230,8 @@ mod tests {
     ///
     /// The parts of `chunkSource.tick`, in vanilla order.
     fn chunk_source(region: &mut Region) {
-        crate::natural_spawn::tick(region);
-        crate::interaction::run_random_ticks(region);
+        let spawning = crate::natural_spawn::tick(region);
+        crate::interaction::run_random_ticks(region, spawning);
         crate::phantom_spawn::tick(region);
         crate::patrol_spawn::tick(region);
         crate::village_spawn::tick(region);
