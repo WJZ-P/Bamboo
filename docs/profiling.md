@@ -2931,3 +2931,168 @@ bamboo-loadtest --addr 127.0.0.1:35001 --bots 80 --pattern wander --layout clust
 第二组的进程指令数四轮全低于改前四轮（均值 129.77 → 121.69 G，−6.2%；每次约 805 刻，约每刻
 少 1000 万条），周期数均值 46.40 → 43.85 G。第一组负载低一些，但阶段耗时同样跟着负载漂移，
 A/B 之间的差别落在噪声里。
+
+## 待编号. 红石计划刻和光照更新的逐刻固定工作量测量（2026-12-04，分支 `perf-redstone-light`）
+
+改动和一致性的证据见 [performance-optimizations.md 第待编号节](performance-optimizations.md)。
+这一节只记命令和原始数字。M4 Pro（14 核），同机另有 5 个代理在编译和测试；所有对照都是
+同一时间段里交替跑的，跨小节不要相减。
+
+### 待编号.1 命令
+
+```bash
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release -p mc-bamboo-loadtest
+# 每个版本拷一份二进制，然后交替跑：
+RUST_LOG=warn bamboo-loadtest tick-bench --scenario spread-16 --warm 400 --ticks 6000 [--redstone-cache]
+```
+
+输出里用到的行：
+
+- `process counters per tick: instructions=… cycles=…`：计时窗口前后各读一次 `proc_pid_rusage`
+  （`RUSAGE_INFO_V4`），整个进程退役的指令数和周期数除以刻数；非 macOS 不打印。
+- `world thread cpu ms per tick`：世界线程的 `CLOCK_THREAD_CPUTIME_ID`。
+- `allocations: … per_tick=`：计数分配器在计时窗口里的分配次数。
+- `phase scheduled_ticks ms_per_tick=` / `phase light_updates ms_per_tick=`：岛的阶段直方图在计时窗口
+  里的合计除以刻数。
+
+采样：`sample <pid> 12 -file …` 对 30000 刻的长跑采 12 秒，按调用树算包含时间和自身时间。
+
+整服：`bamboo-loadtest serve --scenario spread-16 --max-players 500 --view-distance 8`
+（`BAMBOO_PROFILE=5`，套 `/usr/bin/time -l`），打出 `bench scenario ready` 后连 1 名站立假玩家
+（`--bots 1 --pattern stand --layout cluster --duration 45 --ramp 1`），结束后给服务端发 SIGINT。
+阶段只取场景搭好以后、去掉第一份的 5 秒报告，按刻数加权平均。
+
+### 待编号.2 各步交替对照（spread-16，6000 刻；没注明的都是缓存关）
+
+每行一次运行，按运行先后排。`insn` / `cyc` 是每刻的进程指令数 / 周期数，`cpu` 是世界线程
+CPU ms / 刻，`sched` / `light` 是阶段 ms / 刻，`alloc` 是分配次数 / 刻；`load` 是开跑时的 1 分钟负载。
+
+```text
+# 属性槽表（p1）和行为表（p2），三个版本轮流
+base round=1 load=79.24 insn=21086550 cyc=4042158 cpu=1.1659 alloc=764.2 sched=0.7896 light=0.3911
+p1 round=1 load=82.62 insn=19749909 cyc=3782326 cpu=1.0825 alloc=768.3 sched=0.7102 light=0.3883
+p2 round=1 load=85.66 insn=18855790 cyc=3713187 cpu=1.0570 alloc=764.8 sched=0.8010 light=0.5176
+base round=2 load=85.03 insn=21091423 cyc=4120712 cpu=1.1890 alloc=767.6 sched=0.8258 light=0.3857
+p1 round=2 load=84.97 insn=19749678 cyc=3830337 cpu=1.0900 alloc=767.0 sched=0.7071 light=0.4001
+p2 round=2 load=78.85 insn=18857918 cyc=3462014 cpu=0.9692 alloc=765.5 sched=0.6293 light=0.3307
+base round=3 load=79.98 insn=21076427 cyc=3937083 cpu=1.1080 alloc=762.3 sched=0.7669 light=0.3587
+p1 round=3 load=80.15 insn=19748342 cyc=3591884 cpu=1.0026 alloc=766.6 sched=0.6665 light=0.3555
+p2 round=3 load=79.10 insn=18861324 cyc=3690535 cpu=1.0195 alloc=764.3 sched=0.7107 light=0.3953
+
+# 邻居队列（p3）和调色板乘法求商（p4，否决）
+p2 round=1 load=118.31 insn=18858809 cyc=3540594 cpu=1.0092 alloc=767.2 sched=1.1829 light=0.5559
+p3 round=1 load=121.80 insn=18659479 cyc=3605888 cpu=1.0479 alloc=469.1 sched=1.1151 light=0.6414
+p4 round=1 load=119.90 insn=19000381 cyc=3719710 cpu=1.0729 alloc=472.7 sched=1.1013 light=0.7395
+p2 round=2 load=123.04 insn=18868649 cyc=3670296 cpu=1.0701 alloc=766.0 sched=0.8052 light=0.4246
+p3 round=2 load=122.84 insn=18655111 cyc=3661418 cpu=1.0598 alloc=465.4 sched=0.8653 light=0.4960
+p4 round=2 load=124.96 insn=19006972 cyc=3646173 cpu=1.0362 alloc=471.3 sched=0.6803 light=0.3953
+p2 round=3 load=125.20 insn=18867062 cyc=3807109 cpu=1.0861 alloc=767.6 sched=0.9284 light=0.4682
+p3 round=3 load=118.57 insn=18673077 cyc=3599233 cpu=1.0010 alloc=471.9 sched=0.5996 light=0.3416
+p4 round=3 load=108.29 insn=18992601 cyc=3717079 cpu=1.0205 alloc=465.9 sched=0.7554 light=0.4508
+
+# 光照单格访问（p5）
+p3 round=1 load=80.05 insn=18669239 cyc=3391519 cpu=0.9258 alloc=471.5 sched=0.5874 light=0.3633
+p5 round=1 load=76.61 insn=16653719 cyc=3130388 cpu=0.8478 alloc=471.9 sched=0.6105 light=0.2386
+p3 round=2 load=70.51 insn=18661082 cyc=3344636 cpu=0.8997 alloc=472.0 sched=0.4898 light=0.2777
+p5 round=2 load=66.62 insn=16651339 cyc=3097074 cpu=0.8436 alloc=470.9 sched=0.5129 light=0.2160
+p3 round=3 load=63.45 insn=18664145 cyc=3342926 cpu=0.9035 alloc=465.2 sched=0.5637 light=0.3616
+p5 round=3 load=63.65 insn=16655777 cyc=3062338 cpu=0.8141 alloc=466.6 sched=0.5364 light=0.2302
+
+# 红石线每邻居读一次（p6）
+p5 round=1 load=39.83 insn=16651846 cyc=2985896 cpu=0.7652 alloc=468.1 sched=0.4468 light=0.1879
+p6 round=1 load=37.04 insn=15262211 cyc=3072507 cpu=0.8408 alloc=471.4 sched=0.5088 light=0.2448
+p5 round=2 load=37.92 insn=16651817 cyc=3404482 cpu=0.9551 alloc=468.6 sched=0.7514 light=0.2857
+p6 round=2 load=45.47 insn=15270833 cyc=3092407 cpu=0.8331 alloc=471.5 sched=0.4837 light=0.2415
+p5 round=3 load=44.31 insn=16654992 cyc=3303787 cpu=0.8856 alloc=472.6 sched=0.5454 light=0.2167
+p6 round=3 load=43.96 insn=15263200 cyc=3006876 cpu=0.7985 alloc=473.1 sched=0.4387 light=0.2069
+
+# 录制层散列和快照（p7）：先开缓存三轮，再关缓存两轮
+p6 round=1 load=102.44 insn=17407669 cyc=3385648 cpu=0.9063 alloc=488.1 sched=0.6224 light=0.2376
+p7 round=1 load=98.80 insn=16185991 cyc=3463890 cpu=0.9834 alloc=484.7 sched=0.8815 light=0.3685
+p6 round=2 load=95.77 insn=17356725 cyc=3493330 cpu=0.9575 alloc=483.2 sched=0.7849 light=0.2917
+p7 round=2 load=94.68 insn=16171020 cyc=3150174 cpu=0.8347 alloc=486.9 sched=0.5014 light=0.2201
+p6 round=3 load=94.14 insn=17392466 cyc=3423408 cpu=0.9264 alloc=488.0 sched=0.6818 light=0.2547
+p7 round=3 load=86.02 insn=16136887 cyc=3387090 cpu=0.9497 alloc=483.6 sched=0.8277 light=0.3471
+p6 round=1 load=90.18 insn=15257402 cyc=2860827 cpu=0.7398 alloc=470.5 sched=0.4072 light=0.1901
+p7 round=1 load=83.52 insn=15275765 cyc=2914204 cpu=0.7547 alloc=471.6 sched=0.4111 light=0.1928
+p6 round=2 load=77.95 insn=15254229 cyc=2925357 cpu=0.7584 alloc=469.6 sched=0.4074 light=0.1937
+p7 round=2 load=72.67 insn=15274224 cyc=2939973 cpu=0.7677 alloc=470.8 sched=0.4158 light=0.1952
+
+# 录制层缓存越界统计开关（p8），开缓存
+p7 round=1 load=148.26 insn=16188278 cyc=3143159 cpu=0.8678 alloc=486.7 sched=0.6048 light=0.2715
+p8 round=1 load=143.72 insn=16116871 cyc=3097480 cpu=0.8420 alloc=482.1 sched=0.6532 light=0.2899
+p7 round=2 load=138.86 insn=16165229 cyc=3143957 cpu=0.8700 alloc=488.1 sched=0.5645 light=0.2586
+p8 round=2 load=135.78 insn=16122604 cyc=3039136 cpu=0.8211 alloc=484.9 sched=0.5645 light=0.2379
+p7 round=3 load=140.60 insn=16209537 cyc=3102204 cpu=0.8485 alloc=486.9 sched=0.5716 light=0.2435
+p8 round=3 load=132.42 insn=16137919 cyc=3093345 cpu=0.8406 alloc=487.7 sched=0.5690 light=0.2374
+
+# 基点对最终（final 和 p8 是同一个二进制，cmp 相同）：关缓存四轮，开缓存三轮
+base round=1 load=61.10 insn=21081108 cyc=3995499 cpu=1.0738 alloc=764.4 sched=0.7956 light=0.4096
+final round=1 load=61.65 insn=15274148 cyc=3038927 cpu=0.8224 alloc=471.8 sched=0.6181 light=0.2881
+base round=2 load=60.32 insn=21076748 cyc=3808300 cpu=0.9897 alloc=766.8 sched=0.5633 light=0.2656
+final round=2 load=52.75 insn=15264778 cyc=3009774 cpu=0.7930 alloc=468.9 sched=0.4414 light=0.2054
+base round=3 load=49.80 insn=21076360 cyc=3850995 cpu=1.0049 alloc=767.4 sched=0.5647 light=0.2689
+final round=3 load=46.78 insn=15266733 cyc=3009092 cpu=0.7863 alloc=470.1 sched=0.4210 light=0.2070
+base round=4 load=44.07 insn=21077142 cyc=3913389 cpu=1.0330 alloc=764.6 sched=0.6495 light=0.3211
+final round=4 load=42.38 insn=15264605 cyc=3052106 cpu=0.8065 alloc=469.7 sched=0.4763 light=0.2406
+base round=1 load=43.39 insn=23872181 cyc=4265936 cpu=1.1121 alloc=784.9 sched=0.6894 light=0.2736
+final round=1 load=40.96 insn=16177899 cyc=3056214 cpu=0.7929 alloc=487.8 sched=0.4598 light=0.1937
+base round=2 load=38.48 insn=23898264 cyc=4316407 cpu=1.1378 alloc=783.9 sched=0.7682 light=0.3073
+final round=2 load=38.10 insn=16104029 cyc=3046386 cpu=0.7872 alloc=486.2 sched=0.4530 light=0.1923
+base round=3 load=35.53 insn=23821058 cyc=4201707 cpu=1.0911 alloc=783.3 sched=0.6701 light=0.2678
+final round=3 load=33.46 insn=16155490 cyc=3045363 cpu=0.7928 alloc=482.5 sched=0.4656 light=0.1962
+```
+
+### 待编号.3 光照重复计数（临时插桩，不提交）
+
+在方块光 / 天空光引擎的入队、传播、写格处加计数，spread-16 跑 6000 刻（12000 轮，每刻方块光、
+天空光各一轮）：
+
+```text
+LIGHTSTATS checks=34782 dec=8976597 inc=10301772 inc_prop=10285400 writes=20466404 distinct=17646632 rounds=12000 maxwork=213770 inc_enq=10301772 dec_enq=8976597
+```
+
+`inc_prop / inc` = 99.84%（增强入队里真的往外传播的比例），`writes / distinct` = 1.16（同一轮里每个
+被写的格平均写几次）。
+
+### 待编号.4 采样
+
+基点（11589 个样本）里 `run_block_ticks` 6466、`run_light_updates` 3116；计划刻自身时间的前几项：
+`RegionLevel::block_state` 1331、`PalettedContainer::get` 959、`PropertySlot::find` 641、
+`ported_behaviour` 515、`memcmp` 382 + 71、`from_name` 231、`add_and_run` 243；光照里
+`LightStorage::column` 1447。
+
+p6（属性、行为、队列、光照、红石线五项之后）`run_block_ticks` 2912 个样本的包含时间：
+
+```text
+   2868  98.5% Diode::tick
+   2143  73.6% RedstoneWire::neighbor_changed
+   1982  68.1% redstone_wire::update_power_strength
+    338  11.6% RedstoneWire::update_shape
+     32   1.1% Diode::neighbor_changed
+      9   0.3% Observer::tick
+      7   0.2% RedstoneLamp::neighbor_changed
+```
+
+### 待编号.5 整服 spread-16
+
+两组，每组 4 次，每次一个新服务端进程（1 名站立假玩家，45 秒）。第一组按 基点 / 最终 / 最终 / 基点，
+第二组反过来。阶段列是稳态 5 秒报告按刻数加权的均值（ms）；指令数、周期数是 `/usr/bin/time -l` 记的
+整个服务端进程（含开服搭场景，约 10 秒的区块生成）。负载是这次运行前后的 1 分钟负载。
+
+| 组 | 版本 | 负载 | 刻数 | 整刻 | 岛忙 | 计划刻 | 光照 | 随机刻 | 实体 | 进程指令（G） | 进程周期（G） |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 一 | 基点 | 23–20 | 805 | 3.807 | 3.045 | 0.742 | 0.476 | 0.910 | 0.711 | 157.87 | 44.30 |
+| 一 | 最终 | 20–47 | 806 | 4.337 | 3.572 | 0.792 | 0.473 | 1.189 | 0.880 | 151.71 | 47.59 |
+| 一 | 最终 | 47–51 | 806 | 5.260 | 4.111 | 0.936 | 0.481 | 1.370 | 1.050 | 153.07 | 47.44 |
+| 一 | 基点 | 51–38 | 804 | 3.971 | 3.260 | 0.975 | 0.603 | 0.988 | 0.485 | 154.94 | 45.00 |
+| 二 | 最终 | 28–38 | 805 | 4.001 | 3.320 | 0.677 | 0.454 | 1.134 | 0.818 | 152.56 | 45.58 |
+| 二 | 基点 | 38–59 | 804 | 5.657 | 4.563 | 1.105 | 0.811 | 1.318 | 1.025 | 158.01 | 46.48 |
+| 二 | 基点 | 59–77 | 803 | 4.584 | 3.611 | 0.820 | 0.652 | 1.072 | 0.841 | 158.27 | 48.09 |
+| 二 | 最终 | 77–126 | 804 | 5.639 | 4.485 | 0.975 | 0.596 | 1.535 | 1.110 | 152.03 | 48.84 |
+
+进程指令数四次最终全低于四次基点：均值 157.27 → 152.34 G（−3.1%），按每次约 805 刻折算每刻少约
+610 万条，和逐刻基准（每刻少 581 万条）对得上。阶段耗时跟着负载漂移，连按理只会变快的随机刻、实体两项
+在最终几次里也高 20% 以上（最终几次碰上的负载更高）；拿同一次运行里的随机刻作分母，计划刻 / 随机刻
+从 0.85 降到 0.65、光照 / 随机刻从 0.59 降到 0.38（四次平均），方向和逐刻基准一致，但不据此承诺
+整服毫秒数。
