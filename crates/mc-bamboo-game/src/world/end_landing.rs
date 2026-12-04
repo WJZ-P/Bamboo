@@ -959,19 +959,8 @@ impl World {
                 warn!(%error, player = %player.name, "could not encode player data");
             }
         }
-        if let Some(root) = &self.master.world_dir {
-            let stats = player.item_use_stats.counter.to_json();
-            if let Err(error) =
-                crate::save_session::save_player_stats(root, player.uuid.as_bytes(), &stats)
-            {
-                tracing::error!(%error, "could not save player statistics");
-            }
-            let text = crate::advancements::encode_save(player);
-            if let Err(error) =
-                crate::save_session::save_player_advancements(root, player.uuid.as_bytes(), &text)
-            {
-                warn!(%error, player = %player.name, "could not save player advancements");
-            }
+        if self.master.world_dir.is_some() {
+            self.submit_player_texts(*player.uuid.as_bytes(), super::player_texts_of(player));
         }
     }
 }

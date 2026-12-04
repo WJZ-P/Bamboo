@@ -3749,3 +3749,32 @@ cargo test --release -p mc-bamboo-game --lib entity_tracking::tests::island_trac
 
 u-iE 的 `send_changes` 里 `pairing_values` 35 个，u-iG 里 `pairing_values` 和就地比较合起来 4 个（掉落物不再重算）。F 版自身样本按行号
 （`atos -i`）分：`seen_by` 查找约 29、找消失实体的并排走约 32、边界带判断约 15、其余零散，没有单独的大块。
+
+## 待编号. 存档尾巴两项的测量（2026-12-04，分支 `perf-save-misc`）
+
+量两件事：整服 `save-all` 时世界线程卡多久（统计 / 进度 JSON 写盘那一步），以及读档时天空光源表
+那一步的耗时。两项都是改前、改后的两个二进制交替跑（A/B/A/B），每次记当时的负载——这台机器同时有
+五个别的代理在编译和跑测试，负载在 40–74 之间来回，绝对值只在同一时间窗里可比。
+
+### 待编号.1 整服 `save-all` 的世界线程分段计时
+
+**临时探针**（不提交）。`World::save_all` 和 `World::save_all_players` 里各加一条 `info!`：
+`save_all_ms`（世界线程这一次 `save-all` 从头到尾）、`snapshot_ms`（快照脏柱）、`players_ms`（存玩家
+那一步）、`players`（在线人数），以及 `players` 内部的 `encode_ms`（编玩家 `.dat` 和两份 JSON）和
+`files_ms`（把两份 JSON 交出去：改前是在世界线程上 `create_dir_all` + 写临时文件 + 改名，改后是
+`Arc` 克隆加入队）。补丁留在 `target/agent-tmp/probe-patch.diff`，量完撤掉。
+
+**场景**。先用 `bamboo-loadtest serve --world-gen ...` 生成一个 1864 柱的样本世界存到
+`target/agent-tmp/sample-world`，每轮开跑前整份复制一遍（`target/agent-tmp/scripts/save_ab.sh`），
+所以每轮的世界目录都一样。起服：
+
+```text
+bamboo-loadtest serve --addr 127.0.0.1:<端口> --view-distance 8 --max-players 500 \
+    --server-defaults --director-mode thread --chunk-worker-threads 8 \
+    --scenario normal-20-fly --world-dir <复制出来的世界>
+```
+
+假玩家：`bamboo-loadtest --bots N --pattern wander --layout cluster --speed 4.3 --duration 45
+--ramp 3`，N = 4 / 20 / 80（`--max-players 500` 才放得下 80 个）。起跑 20 秒后从控制台（stdin）发
+三次 `save-all flush`，每次隔 8 秒，再 `stop`。`target/agent-tmp/scripts/save_ab_all.sh` 把
+「4 / 20 / 80 人 × 改前 / 改后」跑两轮，端口从 35571 往后挪。

@@ -458,10 +458,10 @@ mod tests {
     /// 挡光和不挡光的，还有只有上半砖 / 下半砖这种只按形状挡光的边。
     ///
     /// The swept table equals the per-column walk cell by cell. The section shapes
-    /// covered: all air, one state throughout, every entry dampening, air plus
-    /// light-passing blocks (glass, bars, slabs, glow lichen), palettes mixing
-    /// dampening with non-dampening states, and edges occluded only by shape
-    /// (top and bottom slabs).
+    /// covered: all air, one state throughout, every entry dampening, over 256 states
+    /// in one section (global ids), air plus light-passing blocks (glass, bars, slabs,
+    /// glow lichen), palettes mixing dampening with non-dampening states, and edges
+    /// occluded only by shape (top and bottom slabs).
     #[test]
     fn sweeping_sections_matches_the_per_column_reference() {
         const BOTTOM_SLAB: u32 = blocks::OAK_SLAB;
@@ -530,15 +530,42 @@ mod tests {
                 "seed {seed} 的最高最低光源"
             );
         }
-        // 超平坦和全空区块也走一遍同一个对照。
-        for chunk in [flat::generate_chunk(), Chunk::empty(0)] {
+        // 另外两种只能特意构造的段：调色板里没有空气、每一项都挡光的一段（走整段
+        // 当场结束那条快路径），和一段里超过 256 种状态、容器换成全局 ID 形式的一段。
+        //
+        // Two section shapes that only appear if built on purpose: a palette without
+        // air whose every entry dampens light (the settle-the-whole-section path), and
+        // a section of over 256 states, where the container switches to global ids.
+        let mut built = Chunk::empty(0);
+        let dampening = [blocks::STONE, blocks::OAK_LEAVES, blocks::WATER];
+        for y in 0..SECTION_SIZE {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let pick = (x + z + y as usize) % dampening.len();
+                    built.set_block(x, y, z, dampening[pick]);
+                }
+            }
+        }
+        let mut state = 1u32;
+        for y in 32..32 + SECTION_SIZE {
+            for z in 0..16 {
+                for x in 0..16 {
+                    if state <= 300 {
+                        built.set_block(x, y, z, state);
+                        state += 1;
+                    }
+                }
+            }
+        }
+        // 超平坦、全空和特意构造的区块也走一遍同一个对照。
+        for chunk in [flat::generate_chunk(), Chunk::empty(0), built] {
             assert_eq!(
                 SkyLightSources::fill_from(&chunk),
                 reference_fill_from(&chunk)
             );
             checked += 256;
         }
-        assert_eq!(checked, 24 * 256 + 2 * 256);
+        assert_eq!(checked, 24 * 256 + 3 * 256);
     }
 
     #[test]
