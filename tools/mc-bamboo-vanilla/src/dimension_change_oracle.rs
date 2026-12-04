@@ -8,7 +8,6 @@
 //! 逐项比较。
 //!
 //! 已知、有意的差异在比较前按名字去掉（多维度设计稿第 5 节，玩家感觉不到）：
-//! - `post_effects`：Bamboo 进服也不发（`ticking_state` / `ticking_step` 已照 `sendLevelInfo` 发，参与比较）；
 //! - 官方的 `sendPlayerPermissionLevel` 在假世界里只记一个标记 `permission_level`，Bamboo 对应的
 //!   是 `entity_event` + `commands` 两包；
 //! - 旧维度的 forget / remove：官方假世界里没有区块和实体管理器，Bamboo 有意不发。
@@ -40,9 +39,6 @@ use crate::oracle::collect_log;
 
 const USAGE: &str = "usage: dimension-change <java> [--break-self-test] [--show N]";
 const DEFAULT_SHOW: usize = 8;
-
-/// 官方发、Bamboo 有意不发的包（见模块注释）。
-const OFFICIAL_ONLY: &[&str] = &["post_effects"];
 
 #[derive(Debug, Default)]
 struct Report {
@@ -268,13 +264,7 @@ fn compare_teleport(
         Some(Break::SwapPackets) if bamboo.len() > 4 => bamboo.swap(3, 4),
         _ => {}
     }
-    let official_packets: Vec<Value> = official["packets"]
-        .as_array()
-        .ok_or("no packets")?
-        .iter()
-        .filter(|packet| !OFFICIAL_ONLY.contains(&packet["type"].as_str().unwrap_or_default()))
-        .cloned()
-        .collect();
+    let official_packets: Vec<Value> = official["packets"].as_array().ok_or("no packets")?.to_vec();
     report.compare(
         &format!("{name}: packets"),
         &Value::Array(official_packets),
@@ -339,6 +329,7 @@ fn describe(frame: &[u8]) -> Result<Value, String> {
         clientbound::GAME_EVENT => "game_event",
         clientbound::TICKING_STATE => "ticking_state",
         clientbound::TICKING_STEP => "ticking_step",
+        clientbound::POST_EFFECTS => "post_effects",
         clientbound::CONTAINER_SET_CONTENT => "container_set_content",
         clientbound::SET_HELD_SLOT => "set_held_slot",
         clientbound::UPDATE_MOB_EFFECT => "update_mob_effect",

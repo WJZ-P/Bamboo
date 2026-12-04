@@ -249,6 +249,8 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 骑乘事件中需在实体同步时交给主控的效果。 / Global effects from riding events, handed off at entity sync.
+    pub(crate) riding_global_effects: Vec<crate::global_port::GlobalEffect>,
     /// 拾取事件交给投掷者，跨岛奖励在全岛可借时交付。
     /// Route pickups to the thrower and reward functions to the first full-world borrow.
     pub(crate) remote_advancements: Vec<crate::advancement_rewards::Remote>,
@@ -375,6 +377,7 @@ pub(crate) struct Region {
     ///
     /// Falling blocks and primed TNT. The world thread owns them; see `docs/folia.md`.
     pub(crate) entities: Entities,
+    pub(crate) mob_waypoints: BTreeMap<i32, crate::waypoints::MobRegistration>,
     /// 这些实体和玩家之间的配对。
     ///
     /// Pairing between those entities and players.
@@ -637,6 +640,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            riding_global_effects: Vec::new(),
             remote_advancements: Vec::new(),
             dimension_requests: Vec::new(),
             dimension_departures: Vec::new(),
@@ -680,6 +684,7 @@ impl Region {
             loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
             sound_seed_generator: LevelRandom::new(unique_seed()),
             entities: Entities::default(),
+            mob_waypoints: BTreeMap::new(),
             entity_tracking: EntityTracking::default(),
             wither_boss_bars: Default::default(),
             dragon_fight: None,
@@ -1190,21 +1195,10 @@ impl Region {
         crate::player_attributes::send_full_to_self(self, id);
     }
 
-    /// 官方 `PlayerList.sendLevelInfo`：`initialize_border` 开头，然后 `set_time`、
-    /// `set_default_spawn_position`、下雨时的三个 `game_event`，最后 `game_event` 13
-    /// 和 `set_chunk_cache_center`。`world_spawn` 是 `LevelData` 里的世界出生点，
-    /// 只用于 `set_default_spawn_position`；区块中心取 `player.chunk_pos()`（玩家位置）。
+    /// 玩家收到进服状态后，按当前位置初始化区块视野。
     ///
-    /// Official `PlayerList.sendLevelInfo`: `initialize_border` first, then `set_time`,
-    /// `set_default_spawn_position`, the three rain `game_event`s, and finally
-    /// `game_event` 13 and `set_chunk_cache_center`. `world_spawn` is the world spawn
-    /// from `LevelData`, used only for `set_default_spawn_position`; the chunk cache
-    /// center comes from `player.chunk_pos()` (the player position).
-    ///
-    /// 时间、时钟、出生点、天气和边界都读岛上的全局快照。
-    /// Time, clock, spawn, weather and the border come from the island's global snapshot.
+    /// Initialize the player's chunk view after synchronizing the join state.
     pub(crate) fn start_loading_chunks(&mut self, id: PlayerId) {
-        self.send_level_info(id);
         let now = self.profiler.now();
         if let Some(player) = self.players.get_mut(&id) {
             player.chunks.sender.set_now(now);

@@ -59,7 +59,8 @@ pub use names::{
 };
 pub use nbt_json::{json_to_tag, tag_to_json};
 pub use number::{
-    FloatProvider, IntProvider, LevelBasedValue, parse_float_provider, parse_int_provider,
+    FloatProvider, IntProvider, LevelBasedValue, NumberError, parse_float_provider,
+    parse_int_provider,
 };
 pub use pool::LootPool;
 pub use predicate::{

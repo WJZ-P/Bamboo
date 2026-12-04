@@ -300,7 +300,10 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<Hit> {
         }
     };
     ctx.for_each_other_in(area, &mut |other| {
-        if !other.removed && matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive()) {
+        if !other.removed
+            && (other.is_redirectable_projectile()
+                || matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive()))
+        {
             consider(other.uid, other.bounding_box(), false);
         }
     });
@@ -348,6 +351,7 @@ fn touches_non_air(blocks: &dyn super::ctx::BlockView, bb: Aabb) -> bool {
 /// Landing of [`Command::SpitHit`], `LlamaSpit.onHitEntity`: with a living
 /// owner, deal 1 damage from `damageSources().spit(this, owner)`; nothing otherwise.
 pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
+    super::throwable_hit::redirect(me, world, hit.target);
     let EntityKind::LlamaSpit(spit) = &me.kind else {
         return;
     };

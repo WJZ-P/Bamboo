@@ -188,6 +188,35 @@ pub fn parse_team_color(reader: &mut StringReader) -> Result<Value, ParseError> 
     }
 }
 
+pub(super) fn parse_hex_color(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let name = reader.read_unquoted_string();
+    let width = match name.len() {
+        3 => 1,
+        6 => 2,
+        _ => return Err(ParseError::text("argument.hexcolor.invalid", name)),
+    };
+    let mut rgb = -1_i32;
+    for start in (0..name.len()).step_by(width) {
+        let digits = &name[start..start + width];
+        let value = i32::from_str_radix(digits, 16).map_err(|_| {
+            let signed = digits.starts_with(['+', '-']);
+            let index = digits
+                .bytes()
+                .enumerate()
+                .find_map(|(i, byte)| {
+                    (!(signed && i == 0 || byte.is_ascii_hexdigit())).then_some(i)
+                })
+                .unwrap_or(0);
+            ParseError::text(
+                "command.exception",
+                format!("Error at index {index} in: \"{digits}\""),
+            )
+        })?;
+        rgb = (rgb << 8) | (if width == 1 { value * 17 } else { value } & 255);
+    }
+    Ok(Value::Integer(rgb))
+}
+
 /// 官方 `ScoreHolderArgument.parse`。`*`、`#名字`、UUID、玩家名和选择器都留到执行时再分辨。
 ///
 /// Official `ScoreHolderArgument.parse`. `*`, `#name`, UUIDs, player names, and selectors

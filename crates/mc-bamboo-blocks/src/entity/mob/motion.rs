@@ -36,6 +36,19 @@ fn nearly_equal(first: f64, second: f64) -> bool {
 
 /// `Entity.move(MoverType.SELF, movement)`。
 pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, movement: Vec3) {
+    move_living_with(me, mob, ctx, movement, None);
+}
+
+pub(crate) fn move_living_with(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    movement: Vec3,
+    client_colliders: Option<&[crate::Aabb]>,
+) {
+    if client_colliders.is_some() && living::on_climbable(me, mob, ctx.blocks()) {
+        me.reset_fall_distance();
+    }
     let mut delta = movement;
     // `Entity.noPhysics`（恼鬼）：直接挪位置、清碰撞标志，不做方块碰撞和摔落伤害。
     // `Entity.noPhysics` (the vex): move straight through and clear the collision flags.
@@ -63,7 +76,15 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
     }
     // 潜影贝是硬碰撞体：`Entity.collide` 把扫过范围里的潜影贝碰撞箱和方块一起算。
     // Shulkers are hard colliders: `Entity.collide` adds their boxes in the swept area.
-    let colliders = super::shulker::movement_colliders(ctx, me.id, me.bounding_box(), delta);
+    let server_colliders;
+    let colliders = match client_colliders {
+        Some(colliders) => colliders,
+        None => {
+            server_colliders =
+                super::shulker::movement_colliders(ctx, me.id, me.bounding_box(), delta);
+            &server_colliders
+        }
+    };
     let collided = {
         let view = ctx.blocks();
         sweep_movement_with_colliders(
@@ -77,7 +98,7 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
                 piston_at: |pos| view.moving_piston_shape(pos),
                 shulker_at: |pos| view.shulker_box_shape(pos),
             },
-            (&view.world_border(), &colliders),
+            (&view.world_border(), colliders),
         )
     };
     let length = collided.length_sqr();
@@ -114,19 +135,25 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
     let z_collision = !nearly_equal(delta.z, collided.z);
     me.horizontal_collision = x_collision || z_collision;
     let moved_vertically = delta.y.abs() > 0.0;
-    me.vertical_collision = delta.y != collided.y;
-    me.vertical_collision_below = me.vertical_collision && delta.y < 0.0;
-    me.on_ground = me.vertical_collision_below;
-    let on_ground = me.on_ground;
-    me.check_supporting_block(ctx.blocks(), on_ground, Some(collided));
+    if client_colliders.is_none() || moved_vertically {
+        me.vertical_collision = delta.y != collided.y;
+        me.vertical_collision_below = me.vertical_collision && delta.y < 0.0;
+        me.on_ground = me.vertical_collision_below;
+        let on_ground = me.on_ground;
+        me.check_supporting_block(ctx.blocks(), on_ground, Some(collided));
+    }
     mob.minor_horizontal_collision = false;
     let legacy_pos = me.on_pos(ctx.blocks(), 0.2);
     let legacy_state = ctx.blocks().block_state(legacy_pos);
-    check_fall_damage(me, mob, ctx, collided.y, legacy_state, legacy_pos);
+    if client_colliders.is_none() {
+        check_fall_damage(me, mob, ctx, collided.y, legacy_state, legacy_pos);
+    }
     if me.removed {
         return;
     }
-    if moved_vertically && me.vertical_collision || me.horizontal_collision {
+    if client_colliders.is_none()
+        && (moved_vertically && me.vertical_collision || me.horizontal_collision)
+    {
         restitute(
             me,
             mob,
@@ -148,7 +175,7 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
 }
 
 /// `LivingEntity.checkFallDamage` 加 `Entity.checkFallDamage`。
-fn check_fall_damage(
+pub(crate) fn check_fall_damage(
     me: &mut Entity,
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
@@ -182,6 +209,7 @@ fn check_fall_damage(
                     .value(mc_bamboo_data::registries::attribute::SAFE_FALL_DISTANCE),
         )
     {
+        let first = mob.events.len();
         mob.events.push(super::MobEvent::Particles {
             particle: mc_bamboo_data::registries::particle_type::BLOCK,
             item: Some(state.0 as i32),
@@ -190,6 +218,7 @@ fn check_fall_damage(
             speed: 0.15,
             count,
         });
+        flush_riding_events(me, mob, ctx, first, !mob.passengers.is_empty());
     }
     if !me.in_water && ya < 0.0 {
         me.fall_distance -= f64::from(ya as f32);
@@ -214,6 +243,8 @@ fn fall_on(
     state: BlockState,
     distance: f64,
 ) {
+    let first = mob.events.len();
+    let ordered = !mob.passengers.is_empty() || me.vehicle.is_some();
     if state.is(blocks::TURTLE_EGG) {
         if !mob.mob_type.is_zombie() {
             destroy_turtle_egg(me, mob.mob_type, ctx, pos, 3);
@@ -232,10 +263,13 @@ fn fall_on(
     } else if state.is_a(BlockAncestor::PowderSnowBlock) && distance >= 4.0 {
         play_fall_sound(me, mob, distance >= 7.0);
     }
+    flush_riding_events(me, mob, ctx, first, ordered);
     if let Some((distance, multiplier, kind)) = landing::fall_damage(state, distance, false) {
         let damage = cause_fall_damage(me, mob, ctx, distance, multiplier, kind);
         if damage && state.is(blocks::HONEY_BLOCK) {
+            let first = mob.events.len();
             play_block_fall_sound(me, mob, state);
+            flush_riding_events(me, mob, ctx, first, ordered);
         }
     }
 }
@@ -260,7 +294,7 @@ fn play_block_fall_sound(me: &Entity, mob: &mut Mob, state: BlockState) {
 }
 
 /// `LivingEntity.causeFallDamage`。
-fn cause_fall_damage(
+pub(crate) fn cause_fall_damage(
     me: &mut Entity,
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
@@ -269,9 +303,9 @@ fn cause_fall_damage(
     kind: DamageKind,
 ) -> bool {
     use mc_bamboo_data::registries::attribute;
+    let ordered = !mob.passengers.is_empty() || me.vehicle.is_some();
+    let first = mob.events.len();
     if mob.mob_type.is_equine() {
-        // 马科覆写的 `causeFallDamage` 先播落地声，伤害结算相同。
-        // The equine override plays its landing sound first; damage is unchanged.
         super::equine::land_sound(me, mob, distance);
     }
     // `Breeze.causeFallDamage`：摔落超过 3 格先放 `BREEZE_LAND`（固定音量 / 音高），
@@ -283,7 +317,11 @@ fn cause_fall_damage(
         living::play_sound(me, mob, "minecraft:entity.breeze.land", 1.0, 1.0);
     }
     if mob.mob_type.fall_damage_immune() {
+        flush_riding_events(me, mob, ctx, first, ordered);
         return false;
+    }
+    if !mob.mob_type.is_equine() {
+        propagate_fall(me, mob, ctx, distance, multiplier, kind);
     }
     let power = distance + 1.0e-6 - mob.attributes.value(attribute::SAFE_FALL_DISTANCE);
     let mut damage = mth::floor(
@@ -300,15 +338,58 @@ fn cause_fall_damage(
         damage -= 5;
     }
     if damage > 0 {
-        play_fall_sound(me, mob, damage > 4);
-        let pos = landing::on_pos_legacy(me.position, None, |_| BlockState(blocks::AIR));
-        play_block_fall_sound(me, mob, ctx.blocks().block_state(pos));
-        living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);
+        let pos = landing::fall_sound_pos(me.position);
+        if mob.mob_type.is_equine() {
+            if !mob.mob_type.is_llama() || distance >= 6.0 {
+                living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);
+                flush_riding_events(me, mob, ctx, first, ordered);
+                propagate_fall(me, mob, ctx, distance, multiplier, kind);
+            }
+            play_block_fall_sound(me, mob, ctx.blocks().block_state(pos));
+        } else {
+            play_fall_sound(me, mob, damage > 4);
+            play_block_fall_sound(me, mob, ctx.blocks().block_state(pos));
+            living::hurt_server(me, mob, ctx, DamageSource::environment(kind), damage as f32);
+        }
     }
+    flush_riding_events(me, mob, ctx, first, ordered);
     if mob.mob_type == super::MobType::Creeper {
         super::creeper::after_fall(mob, distance);
     }
     damage > 0
+}
+
+fn flush_riding_events(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    first: usize,
+    ordered: bool,
+) {
+    if ordered && mob.events.len() > first {
+        ctx.emit(Command::RidingEvents(mob.events.split_off(first)), me);
+    }
+}
+
+fn propagate_fall(
+    me: &mut Entity,
+    mob: &Mob,
+    ctx: &mut dyn EntityCtx,
+    distance: f64,
+    multiplier: f32,
+    kind: DamageKind,
+) {
+    for &target in &mob.passengers {
+        ctx.emit(
+            Command::PassengerFall {
+                target,
+                distance,
+                multiplier,
+                kind,
+            },
+            me,
+        );
+    }
 }
 
 /// `restituteMovementAfterCollisions`：生物拿方块的整份弹性，弹性属性默认是 0。
@@ -390,7 +471,8 @@ fn movement_emission(
     let climbing = on_state.is_tagged(block_tags::CLIMBABLE) || on_state.is(blocks::POWDER_SNOW);
     mob.move_dist += if climbing { length } else { horizontal };
     mob.fly_dist += length;
-    let mut step_event = None;
+    let first = mob.events.len();
+    let mut event = None;
     if mob.move_dist > mob.next_step && !on_state.is_air() {
         let same = on_pos == legacy_pos;
         // `MovementEmission.EVENTS`（鱿鱼）只发游戏事件：没有脚步声，也不取游泳声的随机数。
@@ -399,28 +481,34 @@ fn movement_emission(
         let sounds = mob.mob_type.emits_movement_sounds();
         let stepped = {
             let view = ctx.blocks();
-            let mut stepped =
+            let legacy_step =
                 step_effects(me, mob, view, legacy_pos, legacy_state, sounds, collided);
-            if !same {
-                stepped |= step_effects(me, mob, view, on_pos, on_state, false, collided);
+            let support_step = if same {
+                legacy_step
+            } else {
+                step_effects(me, mob, view, on_pos, on_state, false, collided)
+            };
+            if support_step {
+                event = Some((crate::game_event::GameEvent::Step, Some(on_state)));
             }
-            stepped
+            legacy_step || support_step
         };
-        if stepped {
-            step_event = Some((me.position, legacy_state));
-        }
         if stepped {
             mob.next_step = next_step_value(mob);
         } else if me.in_water {
             mob.next_step = next_step_value(mob);
+            event = Some((crate::game_event::GameEvent::Swim, None));
             // `waterSwimSound` → `playSwimSound`：音量按速度算，音高取两个 `nextFloat`。
             // `waterSwimSound` → `playSwimSound`: the volume follows the speed and the
             // pitch draws two `nextFloat`s.
             if sounds {
-                let delta = me.delta;
-                let speed = (delta.x * delta.x * 0.2 + delta.y * delta.y + delta.z * delta.z * 0.2)
-                    .sqrt() as f32
-                    * 0.35;
+                let rider = mob.controlling_passenger().and_then(|id| ctx.player(id));
+                let (delta, gain) = rider.map_or((me.delta, 0.35), |p| (p.delta, 0.4));
+                let weight = f64::from(0.2_f32);
+                let speed =
+                    (delta.x * delta.x * weight + delta.y * delta.y + delta.z * delta.z * weight)
+                        .sqrt() as f32
+                        * gain;
                 let mut volume = mth::java_min_f32(1.0, speed);
                 // `Turtle.playSwimSound`：音量乘 1.5。
                 // `Turtle.playSwimSound` scales the volume by 1.5.
@@ -442,13 +530,15 @@ fn movement_emission(
         }
     }
 
-    if let Some((position, affected_state)) = step_event {
+    flush_riding_events(me, mob, ctx, first, !mob.passengers.is_empty());
+    if let Some((event, affected_state)) = event {
         ctx.emit(
             super::super::ctx::Command::GameEvent {
-                event: crate::game_event::GameEvent::Step,
-                position,
+                event,
+                position: me.position,
                 context: crate::game_event::dispatch::EventContext {
-                    affected_state: Some(affected_state),
+                    affected_state,
+                    source_entity: Some(me.id),
                     ..Default::default()
                 },
             },
@@ -481,12 +571,13 @@ fn step_effects(
     play_sound: bool,
     collided: Vec3,
 ) -> bool {
-    let _ = collided;
-    if state.is_air() {
+    if state.is_air() || mob.swimming {
         return false;
     }
     let climbable = state.is_tagged(block_tags::CLIMBABLE) || state.is(blocks::POWDER_SNOW);
-    if !(me.on_ground || climbable) {
+    let crouching =
+        mob.cat.crouching || mob.ocelot.crouching || mob.fox.has(super::fox::FLAG_CROUCHING);
+    if !(me.on_ground || climbable || crouching && collided.y == 0.0) {
         return false;
     }
     if play_sound && mob.mob_type == super::MobType::CopperGolem {
@@ -550,7 +641,15 @@ fn step_effects(
         let elapsed = f64::from(me.tick_count - mob.last_crystal_sound_tick);
         mob.crystal_sound_intensity *= 0.997_f64.powf(elapsed) as f32;
         mob.crystal_sound_intensity = mth::java_min_f32(1.0, mob.crystal_sound_intensity + 0.07);
-        me.random.next_float();
+        let pitch = 0.5 + mob.crystal_sound_intensity * me.random.next_float() * 1.2;
+        let volume = 0.1 + mob.crystal_sound_intensity * 1.2;
+        super::living::play_sound(
+            me,
+            mob,
+            "minecraft:block.amethyst_block.chime",
+            volume,
+            pitch,
+        );
         mob.last_crystal_sound_tick = me.tick_count;
     }
     true

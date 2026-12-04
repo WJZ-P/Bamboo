@@ -468,6 +468,10 @@ impl RequestReader<'_> {
                     in_flight,
                 })
             }
+            PlayRequest::CustomClickAction(action) => {
+                super::custom_click_action(action);
+                Ok(())
+            }
             PlayRequest::Other(_) => Ok(()),
             request => {
                 let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)

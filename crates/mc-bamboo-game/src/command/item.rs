@@ -875,6 +875,53 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_skeletons_bow_with_the_same_bow_stops_its_draw_immediately() {
+        use mc_bamboo_blocks::{
+            World,
+            entity::{Entity, mob::goals::Goal},
+        };
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_protocol::packet::play::GameMode;
+
+        let mut scene = scene();
+        let player = scene.id(0);
+        scene.region.players.get_mut(&player).unwrap().game_mode = GameMode::Survival;
+        let position = Vec3::new(4.5, f64::from(surface() + 1), 8.5);
+        let bow = ItemStack::new(items::BOW, 1);
+        let mut skeleton = Entity::by_mob_type(MobType::Skeleton, position);
+        let mob = skeleton.kind.mob_mut().unwrap();
+        mob.equipment.set(EquipmentSlot::MainHand, bow.clone());
+        mob.target = Some(player.0);
+        let id = scene.region.entities.spawn_row(skeleton.split());
+        let state = |scene: &Scene| {
+            let entity = scene.region.entities.get(id).unwrap();
+            let mob = entity.kind.mob().unwrap();
+            assert_eq!(mob.equipment.get(EquipmentSlot::MainHand), &bow);
+            let goal = mob
+                .goals
+                .goals
+                .iter()
+                .find(|goal| matches!(goal.goal, Goal::Bow(_)))
+                .unwrap();
+            (goal.running, mob.aggressive, mob.using_item_flags)
+        };
+        {
+            let (mut level, ticks) = scene.region.entity_level();
+            let mut world = World::new(&mut level, ticks);
+            world.tick_entities();
+            world.tick_entities();
+        }
+        assert_eq!(state(&scene), (true, true, 1));
+        let (_, rejected) = scene.run("item replace entity @e[type=skeleton] armor.chest with bow");
+        assert_eq!(rejected, None);
+        assert_eq!(state(&scene), (true, true, 1));
+        let (_, result) =
+            scene.run("item replace entity @e[type=skeleton] weapon.mainhand with bow");
+        assert_eq!(result, Some(1));
+        assert_eq!(state(&scene), (false, false, 0));
+    }
+
+    #[test]
     fn mobs_and_armour_stands_take_equipment() {
         let mut scene = scene();
         let y = surface() + 1;

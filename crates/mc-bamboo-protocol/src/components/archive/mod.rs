@@ -32,6 +32,11 @@ pub use read::{Error, Result};
 /// 官方 `ResolvableProfile.CODEC`。文本里的玩家头和档案组件都走这一份。
 ///
 /// `ResolvableProfile.CODEC`, shared by player-head text and profile components.
-pub(crate) fn decode_profile_tag(tag: &Tag) -> Result<crate::components::value::ResolvableProfile> {
+pub fn decode_profile_tag(tag: &Tag) -> Result<crate::components::value::ResolvableProfile> {
     records::decode_profile(tag)
+}
+
+/// 将外观档案写成官方存档格式。 / Encode an appearance profile for storage.
+pub fn encode_profile_tag(profile: &crate::components::value::ResolvableProfile) -> Result<Tag> {
+    Ok(records::encode_profile(profile, 0)?.to_tag())
 }

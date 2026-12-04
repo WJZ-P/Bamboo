@@ -47,7 +47,7 @@ impl PlayerSink for Sink {
 /// 一份无限、全空气的别的维度。
 ///
 /// An infinite all-air share of another dimension.
-fn other_dimension(dim: DimId, like: &Region) -> Region {
+pub(super) fn other_dimension(dim: DimId, like: &Region) -> Region {
     let mut region = Region::new(2, 20, false);
     let facts = DimensionFacts::of(dim);
     region.dim = dim;
@@ -69,7 +69,7 @@ fn other_dimension(dim: DimId, like: &Region) -> Region {
 ///
 /// Run one command on the three dimensions (collecting and delivering other dimensions'
 /// deliveries as the master does).
-fn run(global: &mut Global, shares: &mut [Region; 3], id: PlayerId, command: &str) {
+pub(super) fn run(global: &mut Global, shares: &mut [Region; 3], id: PlayerId, command: &str) {
     {
         let [overworld, nether, end] = shares;
         let mut world = CommandWorld::lent([overworld, nether, end], DimId::Overworld);

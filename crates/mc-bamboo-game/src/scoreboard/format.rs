@@ -97,9 +97,7 @@ pub(crate) fn format_name(
     if let Some(color) = color {
         root = root.color(team_color(color));
     }
-    root.extra(prefix.clone())
-        .extra(name.clone())
-        .extra(suffix.clone())
+    root.with_children([prefix.clone(), name.clone(), suffix.clone()])
 }
 
 /// 官方 `ComponentUtils.formatList`。一项时不加分隔符，多项之间是灰色的 `", "`。
