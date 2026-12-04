@@ -343,7 +343,7 @@ impl ParrotGoal {
                 force_trigger,
                 ..
             } => {
-                if !mob.passengers.is_empty() {
+                if !me.passengers.is_empty() {
                     return false;
                 }
                 if !*force_trigger {
@@ -389,7 +389,7 @@ impl ParrotGoal {
                         .and_then(|id| ctx.other(id))
                         .is_some_and(|e| me.position.distance_to_sqr(e.position) > 9.0)
             }
-            Self::Wander { .. } => !mob.navigation.is_done() && mob.passengers.is_empty(),
+            Self::Wander { .. } => !mob.navigation.is_done() && me.passengers.is_empty(),
             Self::LandOnShoulder { .. } => true,
         }
     }
@@ -778,7 +778,7 @@ pub(super) fn before_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx
 ///
 /// `calculateFlapping` at the end of `Parrot.aiStep`.
 pub(super) fn after_ai_step(me: &mut Entity, mob: &mut Mob) {
-    let airborne = !me.on_ground && mob.passengers.is_empty();
+    let airborne = !me.on_ground && me.passengers.is_empty();
     let parrot = &mut mob.parrot;
     parrot.flap_speed += if airborne { 4.0 } else { -1.0 } * 0.3;
     parrot.flap_speed = mth::clamp_f32(parrot.flap_speed, 0.0, 1.0);

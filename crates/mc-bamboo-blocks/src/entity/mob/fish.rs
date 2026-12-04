@@ -168,12 +168,8 @@ pub(super) fn malus() -> super::path::Malus {
     malus
 }
 
-/// 目标选择器：0 惊慌、1 河豚鼓起来、4 随机游泳、5 跟群（成群的那几种）。
-/// `AvoidEntityGoal`（优先级 2）这一轮还没建模，见 README 的已知差异。
-///
-/// The goal selectors: panic at 0, the pufferfish puff at 1, random swimming at 4 and
-/// flock following at 5 for the schooling species. `AvoidEntityGoal` (priority 2) is
-/// not modelled yet; see the known differences in the README.
+/// 优先级按顺序为惊慌、河豚鼓起、躲玩家、随机游泳和跟群。
+/// In priority order: panic, puff, avoid players, swim randomly, follow the school.
 pub(super) fn goals(kind: MobType) -> GoalSelector {
     let mut selector = GoalSelector::default();
     let mut goals = vec![
@@ -195,21 +191,16 @@ pub(super) fn goals(kind: MobType) -> GoalSelector {
             },
         },
     ];
-    if kind == MobType::Tadpole {
-        // `AvoidEntityGoal(Player, 8.0F, 1.6, 1.4)`。别的鱼这一条还没建模，见 README。
-        // `AvoidEntityGoal(Player, 8.0F, 1.6, 1.4)`. Not modelled for the other fish yet;
-        // see the README.
-        goals.push(WrappedGoal {
-            priority: 2,
-            running: false,
-            goal: Goal::Avoid(super::avoid::AvoidEntity::new(
-                super::avoid::AvoidClass::Player,
-                8.0,
-                1.6,
-                1.4,
-            )),
-        });
-    }
+    goals.push(WrappedGoal {
+        priority: 2,
+        running: false,
+        goal: Goal::Avoid(super::avoid::AvoidEntity::new(
+            super::avoid::AvoidClass::Player,
+            8.0,
+            1.6,
+            1.4,
+        )),
+    });
     if kind == MobType::Pufferfish {
         goals.push(WrappedGoal {
             priority: 1,

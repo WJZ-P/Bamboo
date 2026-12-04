@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(copy_preview.count, 2);
         assert_eq!(stack_map_id(&copy_preview), Some(5));
         assert!(!has_post_processing(&copy_preview));
-        let last_id_before = region.global.maps.index.last_map_id;
+        let last_id_before = region.global.maps.index.last_map_id();
         click(&mut region, p_id, cid, 2, 0, ContainerInput::Pickup);
         let copied = region.menus[&p_id]
             .station
@@ -426,7 +426,7 @@ mod tests {
             .carried;
         assert_eq!(copied.count, 2);
         assert_eq!(stack_map_id(&copied), Some(5));
-        assert_eq!(region.global.maps.index.last_map_id, last_id_before);
+        assert_eq!(region.global.maps.index.last_map_id(), last_id_before);
         click(&mut region, p_id, cid, 6, 0, ContainerInput::Pickup); // 放下
 
         // 6. scale=4 地图不能再放大；创造模式中键克隆（safeClone）会跑后处理并分配新 ID。

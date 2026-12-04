@@ -23,11 +23,50 @@ pub const MAX_STRING: usize = 32767;
 pub struct Registry {
     pub name: &'static str,
     pub size: u32,
+    /// 数据包能在开世界时改动、已经接入的启动表：条目数和名字要问当前世界。
+    /// A wired startup table that packs may change when the world opens; its length and names come
+    /// from the open world.
+    world: bool,
 }
 
 impl Registry {
-    const fn new(name: &'static str, size: u32) -> Self {
-        Self { name, size }
+    /// 条目数固定的内置注册表。
+    /// A built-in registry with a fixed number of entries.
+    pub const fn new(name: &'static str, size: u32) -> Self {
+        Self {
+            name,
+            size,
+            world: false,
+        }
+    }
+
+    const fn world(name: &'static str, size: u32) -> Self {
+        Self {
+            name,
+            size,
+            world: true,
+        }
+    }
+
+    /// 当前世界里这张表的键；沿用核心表时返回 `None`。
+    /// The keys of this table in the open world, or `None` when it is the core table.
+    #[inline]
+    pub fn world_keys(self) -> Option<&'static [&'static str]> {
+        if self.world {
+            mc_bamboo_data::world_registries::active().and_then(|world| world.keys(self.name))
+        } else {
+            None
+        }
+    }
+
+    /// 当前世界里的条目数。
+    /// The number of entries in the open world.
+    #[inline]
+    pub fn entry_count(self) -> u32 {
+        match self.world_keys() {
+            Some(keys) => keys.len() as u32,
+            None => self.size,
+        }
     }
 
     pub const ATTRIBUTE: Self = Self::new(
@@ -73,7 +112,7 @@ impl Registry {
     pub const JUKEBOX_SONG: Self = Self::new("minecraft:jukebox_song", sizes::JUKEBOX_SONG);
     pub const MOB_EFFECT: Self = Self::new("minecraft:mob_effect", sizes::MOB_EFFECT);
     pub const PAINTING_VARIANT: Self =
-        Self::new("minecraft:painting_variant", sizes::PAINTING_VARIANT);
+        Self::world("minecraft:painting_variant", sizes::PAINTING_VARIANT);
     pub const PIG_SOUND_VARIANT: Self =
         Self::new("minecraft:pig_sound_variant", sizes::PIG_SOUND_VARIANT);
     pub const PIG_VARIANT: Self = Self::new("minecraft:pig_variant", sizes::PIG_VARIANT);
@@ -217,7 +256,7 @@ impl<'a> Cursor<'a> {
     /// 官方 `ByteBufCodecs.registry` 和 `holderRegistry`：一个数字 ID。
     pub fn registry_id(&mut self, registry: Registry) -> Result<i32, DecodeError> {
         let id = self.varint()?;
-        if !u32::try_from(id).is_ok_and(|id| id < registry.size) {
+        if !u32::try_from(id).is_ok_and(|id| id < registry.entry_count()) {
             return Err(DecodeError::UnknownRegistryId {
                 registry: registry.name,
                 id,
@@ -237,7 +276,7 @@ impl<'a> Cursor<'a> {
             return inline(self).map(Holder::Inline);
         }
         let id = tag - 1;
-        if !u32::try_from(id).is_ok_and(|id| id < registry.size) {
+        if !u32::try_from(id).is_ok_and(|id| id < registry.entry_count()) {
             return Err(DecodeError::UnknownRegistryId {
                 registry: registry.name,
                 id,

@@ -440,7 +440,7 @@ pub fn interact(
     }
     if mob.tame.is_tame() && req.sneaking {
         return MobInteraction {
-            open_inventory: super::equine::inventory::can_open(mob),
+            open_inventory: super::equine::inventory::can_open(mob, me.passengers.is_empty()),
             result: crate::InteractionResult::Success,
             ..MobInteraction::pass()
         };
@@ -497,7 +497,7 @@ pub fn interact(
 /// `AbstractNautilus.checkRestriction`: a tame, unridden, unleashed nautilus keeps
 /// a home at its current position: 32 blocks for unsaddled adults, 16 otherwise.
 pub fn check_restriction(me: &Entity, mob: &mut Mob) {
-    if super::leash::is_leashed(mob) || mob.is_vehicle() || !mob.tame.is_tame() {
+    if super::leash::is_leashed(mob) || !me.passengers.is_empty() || !mob.tame.is_tame() {
         return;
     }
     let saddled = !mob.equipment.get(EquipmentSlot::Saddle).is_empty();

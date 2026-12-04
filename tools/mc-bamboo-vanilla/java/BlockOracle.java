@@ -164,6 +164,9 @@ import net.minecraft.world.level.ExplosionDamageCalculator;
 import net.minecraft.world.level.ServerExplosion;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
+import net.minecraft.world.item.component.MapPostProcessing;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
@@ -1577,6 +1580,16 @@ public final class BlockOracle {
         private static final Method TICK_FLUID = method(ServerLevel.class, "tickFluid", BlockPos.class, Fluid.class);
 
         private Official official;
+        private Map<MapId, MapItemSavedData> maps;
+        private int nextMapId;
+
+        @Override public MapId getFreeMapId() { return new MapId(nextMapId++); }
+        @Override public MapItemSavedData getMapData(MapId id) { return maps == null ? null : maps.get(id); }
+        @Override public void setMapData(MapId id, MapItemSavedData data) {
+            if (maps == null) maps = new HashMap<>();
+            maps.put(id, data);
+        }
+
         private Long2ObjectOpenHashMap<BlockState> blocks;
         private Long2ObjectOpenHashMap<BlockEntity> blockEntities;
         private LinkedHashSet<BlockEventData> blockEvents;
@@ -2245,6 +2258,7 @@ public final class BlockOracle {
 
         @Override
         public void globalLevelEvent(int type, BlockPos pos, int data) {
+            levelEvents.add(new LevelPlay(type, pos.immutable(), data, false));
         }
 
         @Override
@@ -2806,7 +2820,11 @@ public final class BlockOracle {
     }
 
     /** 容器里一个非空的格子：坐标、槽位、物品 ID、数量。 */
-    private record ContainerStack(long pos, int slot, String item, int count) {
+    private record ContainerStack(long pos, int slot, String item, int count, MapId map, MapPostProcessing processing) {
+        ContainerStack(long pos, int slot, ItemStack stack) {
+            this(pos, slot, id(stack.getItem()), stack.getCount(), stack.get(DataComponents.MAP_ID),
+                    stack.get(DataComponents.MAP_POST_PROCESSING));
+        }
     }
 
     /** 官方给出的答案。 */
@@ -2861,7 +2879,7 @@ public final class BlockOracle {
                 for (int slot = 0; slot < container.getContainerSize(); slot++) {
                     ItemStack stack = container.getItem(slot);
                     if (!stack.isEmpty()) {
-                        contents.add(new ContainerStack(key, slot, id(stack.getItem()), stack.getCount()));
+                        contents.add(new ContainerStack(key, slot, stack));
                     }
                 }
             }
@@ -2933,6 +2951,8 @@ public final class BlockOracle {
         final Block subject;
         final Item item;
         final Height height;
+        int sourceMapId;
+        Integer sourceMapScale;
         final Long2ObjectOpenHashMap<BlockState> scene = new Long2ObjectOpenHashMap<>();
         /** 场景里容器方块的内容，键是坐标。没有条目的容器是空的。 */
         final Long2ObjectOpenHashMap<NonNullList<ItemStack>> contents = new Long2ObjectOpenHashMap<>();
@@ -3493,7 +3513,9 @@ public final class BlockOracle {
                         c.hit = new BlockHitResult(new Vec3(0.5, 65.0, 0.5), Direction.UP, cell, false);
                         c.actor = new Vec3(0.5, 64.0, -2.5);
                         c.yaw = 0.0F;
-                    }));
+                    }),
+                    new Scenario(Kind.USE, Blocks.END_PORTAL_FRAME, Items.ENDER_EYE, c -> portalRing(c, cell, true)),
+                    new Scenario(Kind.USE, Blocks.END_PORTAL_FRAME, Items.ENDER_EYE, c -> portalRing(c, cell, false)));
             List<Case> cases = new ArrayList<>();
             for (Scenario scenario : scenarios) {
                 Case c = new Case(base + cases.size(), scenario.kind(),
@@ -3932,6 +3954,19 @@ public final class BlockOracle {
                     .setValue(PistonHeadBlock.TYPE, type);
         }
 
+        private static void portalRing(Case c, BlockPos center, boolean lastEye) {
+            for (Direction outward : Direction.Plane.HORIZONTAL) {
+                for (int i = -1; i <= 1; i++) {
+                    BlockPos pos = center.relative(outward, 2).relative(outward.getClockWise(), i);
+                    boolean empty = i == 0 && (outward == Direction.NORTH || (!lastEye && outward == Direction.SOUTH));
+                    c.put(pos, Blocks.END_PORTAL_FRAME.defaultBlockState()
+                            .setValue(EndPortalFrameBlock.FACING, outward.getOpposite())
+                            .setValue(EndPortalFrameBlock.HAS_EYE, !empty));
+                }
+            }
+            placeOnTop(c, center.north(2), Items.ENDER_EYE);
+        }
+
         /** 站得够远，往 pos 的顶面放 item，方块落在 pos 上面那一格。 */
         private static void placeOnTop(Case c, BlockPos pos, Item item) {
             c.main = item;
@@ -4353,6 +4388,32 @@ public final class BlockOracle {
                         c.actor = new Vec3(4.5, 70.0, 4.5);
                     }
                     c.settle = settle;
+                    cases.add(c);
+                }
+            }
+            for (int fixture = 0; fixture < 4; fixture++) {
+                for (int tick = 0; tick <= 2; tick++) {
+                    Case c = new Case(base + cases.size(), Kind.TICK,
+                            new Subject(Blocks.CRAFTER, Items.FILLED_MAP), height);
+                    c.sourceMapId = fixture == 2 ? 1 : 0;
+                    c.sourceMapScale = fixture == 2 ? 4 : 1;
+                    crafterFacingNorth(c);
+                    ItemStack map = new ItemStack(Items.FILLED_MAP);
+                    map.set(DataComponents.MAP_ID, new MapId(fixture == 3 ? 99 : c.sourceMapId));
+                    if (fixture == 1) {
+                        map.set(DataComponents.MAP_POST_PROCESSING, MapPostProcessing.LOCK);
+                        c.putContents(CRAFTER_CELL, map, new ItemStack(Items.MAP));
+                    } else {
+                        ItemStack[] grid = new ItemStack[9];
+                        Arrays.setAll(grid, i -> i == 4 ? map : new ItemStack(Items.PAPER));
+                        c.putContents(CRAFTER_CELL, grid);
+                    }
+                    BlockPos hopper = CRAFTER_CELL.relative(Direction.NORTH);
+                    c.put(hopper, Blocks.HOPPER.defaultBlockState());
+                    c.put(hopper.below(), Blocks.CHEST.defaultBlockState());
+                    c.target = CRAFTER_CELL;
+                    c.actor = new Vec3(4.5, 70, 4.5);
+                    c.settle = tick;
                     cases.add(c);
                 }
             }
@@ -6186,6 +6247,11 @@ public final class BlockOracle {
             FakeLevel level = FakeLevel.create(official, levelRandom);
             level.liveExplosions = c.liveExplosions;
             level.seedPositions(new LegacyRandomSource(~caseSeed(c)).nextInt());
+            if (c.sourceMapScale != null) {
+                level.nextMapId = c.sourceMapId;
+                level.setMapData(level.getFreeMapId(), MapItemSavedData.createFresh(
+                        -129, 383, c.sourceMapScale.byteValue(), true, false, Level.OVERWORLD));
+            }
             level.load(c.scene, c.contents);
             FakePlayer actor = FakePlayer.create(level, official, entityRandom, 1, c.actor, c.yaw, c.pitch, c.sneak);
             actor.hold(c.main, c.off);
@@ -6338,6 +6404,8 @@ public final class BlockOracle {
             positions(c.scene);
             line.append(",\"contents\":");
             sceneContents(c.contents);
+            if (c.sourceMapScale != null) line.append(",\"source_map\":[").append(c.sourceMapId)
+                    .append(',').append(c.sourceMapScale).append(']');
             writeAction(c);
             writeOutcome(outcome);
             if (options.explain) {
@@ -6519,22 +6587,28 @@ public final class BlockOracle {
                 if (i > 0) {
                     line.append(',');
                 }
-                containerStack(true, stack.pos, stack.slot, stack.item, stack.count);
+                containerStack(true, stack);
             }
             line.append(']');
         }
 
         private boolean containerStack(boolean first, long pos, int slot, ItemStack stack) {
-            return containerStack(first, pos, slot, id(stack.getItem()), stack.getCount());
+            return containerStack(first, new ContainerStack(pos, slot, stack));
         }
 
-        private boolean containerStack(boolean first, long pos, int slot, String item, int count) {
+        private boolean containerStack(boolean first, ContainerStack stack) {
+            long pos = stack.pos;
             if (!first) {
                 line.append(',');
             }
             line.append('[').append(BlockPos.getX(pos)).append(',').append(BlockPos.getY(pos)).append(',');
-            line.append(BlockPos.getZ(pos)).append(',').append(slot).append(",\"").append(item).append("\",");
-            line.append(count).append(']');
+            line.append(BlockPos.getZ(pos)).append(',').append(stack.slot).append(",\"").append(stack.item).append("\",");
+            line.append(stack.count);
+            if (stack.map != null || stack.processing != null) {
+                line.append(',').append(stack.map == null ? null : stack.map.id());
+                line.append(',').append(stack.processing == null ? null : stack.processing.id());
+            }
+            line.append(']');
             return false;
         }
 

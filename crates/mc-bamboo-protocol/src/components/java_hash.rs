@@ -65,7 +65,7 @@ pub fn hash_set_order(values: Vec<String>) -> Vec<String> {
 /// Nested compounds are reordered the same way. Lists stay put because `ListTag`
 /// is an `ArrayList`. Nesting uses a heap stack: 512 levels are legal NBT and
 /// must not use the call stack.
-pub(crate) fn hash_order(tag: Tag) -> Tag {
+pub fn hash_order(tag: Tag) -> Tag {
     enum Job {
         Enter(Tag),
         FinishCompound(Vec<String>),

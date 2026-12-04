@@ -1929,10 +1929,8 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         region.use_entity_ids(mc_bamboo_blocks::EntityIds::starting_at(3));
         let mut vehicle = entity::Entity::by_mob_type(kind, Vec3::new(0.5, 80.0, 0.5));
         vehicle.main_supporting_block = sample.blocks.first().map(|(pos, _)| *pos);
-        vehicle.with_mob(|_, mob| {
-            mob.invulnerable = true;
-            mob.passengers.push(id.0);
-        });
+        vehicle.with_mob(|_, mob| mob.invulnerable = true);
+        vehicle.passengers.push(id.0);
         let vehicle = region.entities.spawn(vehicle);
         region.players.get_mut(&id).expect("rider").riding.vehicle = Some(vehicle);
         let (mut level, ticks) = region.entity_level();
@@ -1960,7 +1958,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
             mob.equipment
                 .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
         });
-        vehicle.kind.passengers_mut().expect("vehicle").push(id.0);
+        vehicle.passengers.push(id.0);
         let uid = region.entities.spawn(vehicle);
         region
             .entities

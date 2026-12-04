@@ -989,9 +989,7 @@ mod tests {
         region
             .entities
             .with_mut_including_pending_dyn(cow, &mut |entity| {
-                if let Some(mob) = entity.kind.mob_mut() {
-                    mob.passengers.push(rider);
-                }
+                entity.passengers.push(rider);
             });
         let uuid_before = mc_bamboo_blocks::archive::entity::entity_uuid_of(
             region
@@ -1024,7 +1022,7 @@ mod tests {
             "合并的 UUID 被换回去"
         );
         let mount = region.entities.get(cow).expect("牛还在");
-        assert_eq!(mount.kind.mob().expect("牛").passengers, vec![rider]);
+        assert_eq!(mount.passengers.to_vec(), vec![rider]);
         assert!(
             mount.kind.mob().unwrap().custom_name.is_some(),
             "合并本身生效"
@@ -1048,9 +1046,7 @@ mod tests {
         region
             .entities
             .with_mut_including_pending_dyn(cow, &mut |entity| {
-                if let Some(mob) = entity.kind.mob_mut() {
-                    mob.passengers.push(rider);
-                }
+                entity.passengers.push(rider);
             });
         let source = data_source::Source {
             kind: data_source::Kind::Entity,
@@ -1256,10 +1252,8 @@ mod tests {
         region
             .entities
             .with_mut_including_pending_dyn(cow, &mut |entity| {
-                if let Some(mob) = entity.kind.mob_mut() {
-                    mob.passengers.push(7); // 玩家 ID
-                    mob.passengers.push(rider);
-                }
+                entity.passengers.push(7); // 玩家 ID
+                entity.passengers.push(rider);
             });
         const { assert!(7 < FIRST_ENTITY_ID) };
         let source = data_source::Source {

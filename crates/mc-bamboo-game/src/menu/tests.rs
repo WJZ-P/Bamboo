@@ -1879,9 +1879,9 @@ fn chest_boat_menu_uses_the_boat_display_name_as_title() {
         let mut open = open_frame.reader();
         assert_eq!(open.varint(), Ok(container_id));
         assert_eq!(open.varint(), Ok(menu_types::GENERIC_9X3));
-        let expected = crate::vehicle_display_name::styled(
+        let expected = crate::vehicle_display_name::styled_with_uuid(
             &fixture.region.global.scoreboard,
-            boat,
+            uuid::Uuid::from_bytes(fixture.region.entities.public_at(boat).unwrap().uuid),
             ids::name_of(entity_type).unwrap(),
             Component::translate(key, []),
         );

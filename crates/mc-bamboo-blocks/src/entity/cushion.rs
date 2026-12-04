@@ -73,10 +73,6 @@ pub struct Cushion {
     pub pos: BlockPos,
     /// `DATA_COLOR`：`DyeColor` 的 ID，缺省白色 0。
     pub color: u8,
-    /// 坐着的玩家（官方 `getPassengers()`，ID 小于 [`super::FIRST_ENTITY_ID`]）。
-    ///
-    /// The seated players (vanilla `getPassengers()`).
-    pub passengers: Vec<EntityUid>,
     /// `BlockAttachedEntity.ticksSinceLastCheck`。
     pub ticks_since_last_check: i32,
     /// `Entity.needsSync`：`setPos` 置真。
@@ -91,7 +87,6 @@ pub struct CushionPublic {
     pub base: EntityBase,
     pub pos: BlockPos,
     pub color: u8,
-    pub passengers: Vec<EntityUid>,
     pub needs_sync: bool,
 }
 
@@ -101,7 +96,6 @@ impl Cushion {
             base: EntityBase::default(),
             pos,
             color: 0,
-            passengers: Vec::new(),
             ticks_since_last_check: 0,
             needs_sync: true,
         }
@@ -112,7 +106,6 @@ impl Cushion {
             base: self.base.clone(),
             pos: self.pos,
             color: self.color,
-            passengers: self.passengers.clone(),
             needs_sync: self.needs_sync,
         }
     }

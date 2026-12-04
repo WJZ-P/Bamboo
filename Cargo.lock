@@ -2029,6 +2029,7 @@ dependencies = [
 name = "mc-bamboo-blocks"
 version = "0.0.0"
 dependencies = [
+ "foldhash",
  "mc-bamboo-core",
  "mc-bamboo-data",
  "mc-bamboo-game",
@@ -2037,6 +2038,7 @@ dependencies = [
  "mc-bamboo-recipes",
  "mc-bamboo-world",
  "mc-bamboo-worldgen",
+ "parking_lot",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -2233,6 +2235,7 @@ dependencies = [
  "mc-bamboo-data",
  "mc-bamboo-game",
  "mc-bamboo-loot",
+ "mc-bamboo-nbt",
  "mc-bamboo-protocol",
  "md-5",
  "rand",

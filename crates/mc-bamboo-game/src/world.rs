@@ -512,6 +512,7 @@ impl Drop for World {
 /// the parked island), so master and island share one schedule and catch up
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
+    entity_ids: mc_bamboo_blocks::EntityIds,
     editor_tickets: structure_editors::EditorTickets,
     watchdog: Option<watchdog::Watchdog>,
     pub(crate) global: Global,
@@ -824,7 +825,7 @@ impl World {
 
     fn build(
         config: WorldConfig,
-        mut inbox: InboundReceiver,
+        inbox: InboundReceiver,
         keys: Arc<ServiceProfileKeys>,
         admin: Option<crate::admin::AdminInit>,
         infinite_flat: bool,
@@ -837,9 +838,20 @@ impl World {
         // 不让世界线程带着一个没锁住的世界目录继续跑。
         // Open the save synchronously at startup: create the layout, take the lock,
         // read level.dat. On failure, refuse to start instead of running unlocked.
-        let (mut save, mut startup_error) = match (&config.world_dir, infinite_flat) {
-            (Some(root), false) => match SaveSession::open(root) {
-                Ok((session, _source)) => (Some(session), None),
+        let mut global = Global::default();
+        let (mut save, startup_error) = match (&config.world_dir, infinite_flat) {
+            (Some(root), false) => match SaveSession::open_with(root, |dir, loaded| {
+                crate::datapack::PackState::open_world(
+                    dir,
+                    loaded,
+                    config.properties.function_permission_level,
+                    &config.world_gen,
+                )
+            }) {
+                Ok((session, packs)) => {
+                    global.packs = packs;
+                    (Some(session), None)
+                }
                 Err(error) => {
                     let message = format!("could not open the world directory: {error}");
                     error!(%message, "refusing to start");
@@ -848,7 +860,6 @@ impl World {
             },
             _ => (None, None),
         };
-        let mut global = Global::default();
         let authoritative_admin = admin.is_some();
         if let Some(init) = admin {
             global.admin = init.snapshot.into_state();
@@ -867,7 +878,13 @@ impl World {
         // One entity-id allocator for the whole world (island plan step 2),
         // attached before any entity exists. With one island the handle lives
         // only in its store; later islands clone it from there.
-        region.use_entity_ids(mc_bamboo_blocks::EntityIds::new());
+        let entity_ids = mc_bamboo_blocks::EntityIds::new();
+        region.use_entity_ids(entity_ids.clone());
+        if config.world_dir.is_some() {
+            region
+                .entities
+                .set_entity_seeds(crate::region::unique_seed());
+        }
         // 控制台命令反馈的广播开关来自 `server.properties`，启动时带进世界线程。
         // The console-feedback broadcast flag comes from `server.properties` at startup.
         region.broadcast_console_to_ops = config.broadcast_console_to_ops;
@@ -892,36 +909,9 @@ impl World {
                 global.time().0
             };
             save.startup().apply(&mut global, &mut region, game_time);
-            // 开服时同步加载数据包（官方也在开服前加载完）：世界目录下的 `datapacks`，启用
-            // 列表来自 `level.dat` 的 `DataPacks`。计划事件是上面刚读回来的，留着。
-            // Load data packs synchronously at startup (the official server also loads
-            // them before it starts): the world's `datapacks` folder, with the enabled
-            // list from `DataPacks` in `level.dat`. The scheduled events just restored
-            // above are kept.
-            let pack_config = save
-                .level()
-                .data_packs
-                .as_ref()
-                .filter(|_| save.has_loaded_level())
-                .map(|packs| mc_bamboo_datapack::PackConfig {
-                    enabled: packs.enabled.clone(),
-                    disabled: packs.disabled.clone(),
-                })
-                .unwrap_or_default();
-            let schedule = std::mem::take(&mut global.packs.schedule);
-            match crate::datapack::PackState::open(
-                Some(save.dir().root().join("datapacks")),
-                &pack_config,
-                config.properties.function_permission_level,
-            ) {
-                Ok(packs) => global.packs = packs,
-                Err(error) => startup_error = Some(format!("could not load data packs: {error}")),
-            }
-            global.packs.schedule = schedule;
         } else {
             global.packs.function_permission = config.properties.function_permission_level;
         }
-        global.packs.connections = Some(inbox.publish_initial_tags(&global.packs.data.tag_frames));
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
         // `difficulty` and `gamemode` from `server.properties` override the save on
         // every start, as in vanilla.
@@ -1017,6 +1007,7 @@ impl World {
         };
         let mut world = Self {
             master: Master {
+                entity_ids,
                 editor_tickets: Default::default(),
                 watchdog: None,
                 global,
@@ -1286,6 +1277,18 @@ impl World {
                     world.master.startup_error = Some(message);
                 }
             }
+        }
+        if world.master.startup_error.is_none() {
+            let packs = &mut world.master.global.packs;
+            if let Some(registries) = &packs.data.world {
+                world.master.inbox.publish_registries(&registries.frames);
+            }
+            packs.connections = Some(
+                world
+                    .master
+                    .inbox
+                    .publish_initial_tags(&packs.data.tag_frames),
+            );
         }
         world
     }
@@ -2667,6 +2670,14 @@ impl World {
         // can still be saved, never hang. `shut_down`'s synchronous writes do not
         // depend on the IO thread, and a disconnected channel makes flush return
         // immediately instead of blocking.
+        if self
+            .master
+            .host
+            .iter()
+            .any(DirectorHost::has_protected_chunks)
+        {
+            return self.shut_down();
+        }
         if self.master.host.iter().any(DirectorHost::io_failed) {
             error!("chunk IO thread stopped unexpectedly; shutting down to avoid silent data loss");
             return self.shut_down();
@@ -3746,6 +3757,60 @@ impl World {
         }))
     }
 
+    /// 官方将 UUID 的旧持有者强转为玩家。这里优先保留玩家，按丢弃路径清理非玩家实体。
+    /// Vanilla casts the previous UUID holder to a player. Discard an impersonating entity before admitting the player.
+    fn reserve_player_uuid(&mut self, dim: DimId, id: PlayerId, uuid: uuid::Uuid) -> bool {
+        while let Err(uid) = self
+            .master
+            .entity_ids
+            .claim_player(dim, *uuid.as_bytes(), id.0)
+        {
+            let Some(region) = self
+                .islands
+                .iter_mut()
+                .filter(|island| crate::island::dim_of(island.id) == dim)
+                .map(|island| &mut island.region)
+                .find(|region| {
+                    region
+                        .entities
+                        .public_at(uid)
+                        .is_some_and(|e| e.uuid == *uuid.as_bytes())
+                })
+            else {
+                return false;
+            };
+            let entity = region.entities.public_at(uid).expect("刚找到的实体");
+            let kind =
+                mc_bamboo_data::registries::entity_type::NAMES[entity.kind.entity_type() as usize];
+            warn!(entity_type = kind, position = ?entity.position, %uuid, "discarding an entity that owns an arriving player's UUID");
+            let chunk = entity.chunk_position();
+            let riders = crate::riding::passengers(region, uid);
+            crate::riding::entity_remove_vehicle(region, uid);
+            for rider in riders
+                .iter()
+                .copied()
+                .filter(|&r| r >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID)
+            {
+                crate::riding::entity_stop(region, rider, uid);
+            }
+            mc_bamboo_blocks::level::LevelEntities::remove_entity(
+                &mut region.entity_level().0,
+                uid,
+            );
+            region.game_event_listeners.remove_entity(uid);
+            region.dirty.mark_entities(chunk);
+            for rider in riders
+                .into_iter()
+                .filter(|&r| r < mc_bamboo_blocks::entity::FIRST_ENTITY_ID)
+            {
+                crate::riding::stop_riding(region, PlayerId(rider));
+            }
+            region.entities.cancel_spawn_snapshot(uid);
+            crate::entity_tracking::remove_tracked(region, uid);
+        }
+        true
+    }
+
     /// 进服的后一半：把进服的 10 步串起来，全部写进这名玩家的同一条出站缓冲
     /// （`coverage.md` 4.1）。目标岛不在主控手里、或者要新建却没有停放着的岛可以照抄时
     /// 原样退回，等它停放再做（混合驱动，计划 5.5.2）。
@@ -3781,7 +3846,9 @@ impl World {
         } else {
             return Err(pending);
         };
-        if !self.islands.can_ensure(target) {
+        if !self.islands.can_ensure(target)
+            || !self.reserve_player_uuid(dim, pending.request.id, pending.request.uuid)
+        {
             return Err(pending);
         }
         let island_hybrid::PendingJoin {
@@ -4354,7 +4421,9 @@ impl World {
                 }
             }
         }
-        region.remove_player(id);
+        if let Some(player) = region.remove_player(id) {
+            region.entities.release_uuid(*player.uuid.as_bytes(), id.0);
+        }
         self.apply_ticket_ops([TicketOp::PlayerMoved {
             id: u64::from(id.0 as u32),
             to: None,
@@ -4850,6 +4919,23 @@ impl World {
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
     /// the frames of global changes fan out through every borrowed player.
     fn hand_back_island(&mut self, id: mc_bamboo_world::director::RegionId) {
+        if let Some(island) = self.islands.get_mut(id) {
+            let sounds = std::mem::take(&mut island.region.pending_global_sounds);
+            if !sounds.is_empty() {
+                for island in self.islands.parked_mut() {
+                    for send in &sounds {
+                        send(&mut island.region);
+                    }
+                }
+                let deliveries = sounds
+                    .into_iter()
+                    .map(crate::links::FanOut::Run)
+                    .collect::<Vec<_>>();
+                self.master.dim_transits.credits.apply_fan_out(&deliveries);
+                let away = self.islands.away_ids();
+                self.post_fan_out(&away, deliveries);
+            }
+        }
         self.route_remote_advancements(id);
         // 分离驱动下岛这一刻开头收信产生的回执交给 Director；齐步下回执当场就给了。
         // Under the detached drive, feed the acks from this tick's mail to the
@@ -5900,6 +5986,8 @@ mod island_split_bench;
 #[cfg(test)]
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
+#[cfg(test)]
+mod registry_save_tests;
 #[cfg(test)]
 mod reward_tests;
 #[cfg(test)]

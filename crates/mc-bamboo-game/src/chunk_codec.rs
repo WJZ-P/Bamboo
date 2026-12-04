@@ -182,7 +182,7 @@ impl ChunkCodec for InlineCodec {
     }
 
     fn decode(&self, pos: ChunkPos, packed: &PackedChunk) -> Result<DecodedColumn, String> {
-        decode_packed(pos, packed, LevelHeight::OVERWORLD, true)
+        decode_packed(pos, packed, LevelHeight::OVERWORLD, true).map_err(|error| error.to_string())
     }
 }
 
@@ -192,6 +192,17 @@ impl ChunkCodec for DimensionCodec {
     }
 
     fn decode(&self, pos: ChunkPos, packed: &PackedChunk) -> Result<DecodedColumn, String> {
+        self.decode_for_load(pos, packed)
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl DimensionCodec {
+    pub(crate) fn decode_for_load(
+        &self,
+        pos: ChunkPos,
+        packed: &PackedChunk,
+    ) -> Result<DecodedColumn, chunk_content::Error> {
         decode_packed(pos, packed, LevelHeight::of(self.0), self.0.has_skylight)
     }
 }
@@ -202,16 +213,16 @@ fn decode_packed(
     packed: &PackedChunk,
     height: LevelHeight,
     has_skylight: bool,
-) -> Result<DecodedColumn, String> {
+) -> Result<DecodedColumn, chunk_content::Error> {
     let chunk_bytes = packed
         .chunk
         .as_deref()
-        .ok_or_else(|| "missing chunk NBT".to_owned())?;
+        .ok_or_else(|| chunk_content::Error::Decode("missing chunk NBT".to_owned()))?;
     // `chunk_content::decode` → `chunk_nbt::decode` 会检查 DataVersion；
     // 非 full 的 ProtoChunk 也按盘上的方块 / 群系 / 高度图 / 光照读回来，
     // `persisted_status` 交给 Director 决定从哪一步续跑。
     // Vanilla parses every non-full ProtoChunk and resumes from its status.
-    let chunk_tag = parse_named(chunk_bytes)?;
+    let chunk_tag = parse_named(chunk_bytes).map_err(chunk_content::Error::Decode)?;
     // 官方 `EntityStorage.loadEntities` 读坏了只报告、当成空，区块本体照常加载。
     // 实体 NBT 坏了不能让整个区块解码失败：那会从头生成、盖掉盘上的方块。
     // Official `EntityStorage.loadEntities` reports a bad read and loads
@@ -225,8 +236,7 @@ fn decode_packed(
             .ok()
     });
     let mut decoded =
-        chunk_content::decode_in(pos, &chunk_tag, entities_tag.as_ref(), height, has_skylight)
-            .map_err(|e| e.to_string())?;
+        chunk_content::decode_in(pos, &chunk_tag, entities_tag.as_ref(), height, has_skylight)?;
     for problem in &decoded.problems {
         warn!(chunk = ?pos, at = %problem.at, message = %problem.message, "chunk decode problem");
     }

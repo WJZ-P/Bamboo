@@ -68,6 +68,16 @@ pub(super) fn canonical_with_dynamic(
     })
 }
 
+/// 官方 `Style.Serializer.CODEC`：单独一份样式，解出来再写回去。
+///
+/// Official `Style.Serializer.CODEC`: decode a standalone style and write it back.
+pub(super) fn canonical_style(tag: &Tag) -> Result<Tag, DecodeError> {
+    let Tag::Compound(entries) = tag else {
+        return Err(bad("style must be a compound"));
+    };
+    Ok(finish(style(entries, 0, &mut false)?))
+}
+
 /// `show_item` 和对话框里的物品，按 `ItemStackTemplate.MAP_CODEC` 重写。
 ///
 /// An item inside `show_item` or a dialog, rewritten through `ItemStackTemplate.MAP_CODEC`.

@@ -8,7 +8,10 @@
 //! Command parsing and execution live in `command`. This module keeps chat and the
 //! spam counters shared by chat and commands.
 
-use mc_bamboo_data::registries::chat_type;
+use mc_bamboo_data::{
+    registries::chat_type,
+    world_registries::{ChatKey, ChatParameter, chat_type_id},
+};
 use mc_bamboo_protocol::{
     packet::play::{AwardStats, ChatVisibility, ClientCommandKind, LastSeenUpdate, SystemChat},
     text::{Color, Component, is_allowed_chat_character},
@@ -188,23 +191,66 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
     match secure_chat::accept_chat(region, id, &message, signature, time_millis, salt) {
         Ok(signed) => {
             let trusted = signed.is_trusted(region.now_millis());
-            log_player_broadcast(trusted, chat_type::CHAT, &name, &message);
+            log_player_broadcast(trusted, chat_type_id(ChatKey::Chat), &name, &message);
             let display = region.global.scoreboard.format_player_name(&name);
-            secure_chat::broadcast_signed(region, &signed, chat_type::CHAT, &display, None, None);
+            secure_chat::broadcast_signed(
+                region,
+                &signed,
+                chat_type_id(ChatKey::Chat),
+                &display,
+                None,
+                None,
+            );
             true
         }
         Err(()) => false,
     }
 }
 
-/// 官方 `PlayerList.logChatMessage`。不可信的消息前面加 `[Not Secure]`。
+/// 官方 `PlayerList.logChatMessage`：日志里是 `ChatType.Bound.decorate` 的纯文本。
+/// 不可信的消息前面加 `[Not Secure]`。
 ///
-/// Official `PlayerList.logChatMessage`. Untrusted messages are prefixed with `[Not Secure]`.
+/// Official `PlayerList.logChatMessage`: the log shows the plain text of
+/// `ChatType.Bound.decorate`. Untrusted messages are prefixed with `[Not Secure]`.
 pub(crate) fn log_player_broadcast(trusted: bool, chat_type_id: i32, name: &str, content: &str) {
-    let line = match chat_type_id {
-        chat_type::SAY_COMMAND => format!("[{name}] {content}"),
-        chat_type::EMOTE_COMMAND => format!("* {name} {content}"),
-        _ => format!("<{name}> {content}"),
+    let world = mc_bamboo_data::world_registries::active()
+        .and_then(|world| world.chat_types.as_ref())
+        .and_then(|table| table.decorations.get(usize::try_from(chat_type_id).ok()?));
+    let line = match world {
+        // 数据包改过聊天类型：按本世界的翻译键和参数顺序排，这三处广播都没有目标。
+        // A pack changed the chat types: use this world's translation key and parameter order. None
+        // of these broadcasts has a target.
+        Some(decoration) => {
+            let arguments = decoration
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    mc_bamboo_nbt::Tag::String(
+                        match parameter {
+                            ChatParameter::Sender => name,
+                            ChatParameter::Target => "",
+                            ChatParameter::Content => content,
+                        }
+                        .to_owned(),
+                    )
+                })
+                .collect();
+            let decorated = mc_bamboo_nbt::Tag::Compound(vec![
+                (
+                    "translate".to_owned(),
+                    mc_bamboo_nbt::Tag::String(decoration.translation_key.to_owned()),
+                ),
+                ("with".to_owned(), mc_bamboo_nbt::Tag::List(arguments)),
+            ]);
+            let mut line = String::new();
+            crate::command::rcon_text::append(&decorated, &mut line);
+            line
+        }
+        None => match chat_type_id {
+            chat_type::SAY_COMMAND => format!("[{name}] {content}"),
+            chat_type::EMOTE_COMMAND => format!("* {name} {content}"),
+            _ => format!("<{name}> {content}"),
+        },
     };
     if trusted {
         info!("{line}");
