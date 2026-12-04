@@ -107,6 +107,10 @@
 | 37 | 按接收方攒帧批量派送：派送微基准每刻（51） | 249.1–253.1 µs | 122.3–124.8 µs | 约 2× |
 | 37 | 出站唤醒按岛攒批：8 岛同时刷出的唤醒微基准（52） | 133.2–149.4 µs/刻 | 42.0–51.5 µs/刻 | 约 3× |
 | 37 | 静止实体只重判边界带玩家 + 元数据就地比较：islands 形状追踪微基准（52） | 45.2–46.7 µs/刻 | 29.5–30.4 µs/刻 | 少 34% |
+| 38 | Director 整堆重算改一遍线性建堆：2499 个待派任务每次（53） | 324.24 µs | 64.24 µs | 5.05× |
+| 38 | 分区器全表自查 release 每 100 刻抽查一次：主控每刻（53） | 0.42–0.53 ms | 约 3 µs | 约 100× |
+| 38 | 整服 `fly-20` 整刻均值 / 超 50 ms 的刻，各 4 轮交替（53） | 37.49 ms / 137.5 | 34.35 ms / 78 | 少 8.4% / 少 43% |
+| 38 | 整服 `genload-heavy` 整刻均值 / 票表阶段，各 4 轮交替（53） | 18.44 / 1.614 ms | 15.13 / 0.665 ms | 少 18% / 少 59% |
 
 第 4 项比较特别：它不是把一个慢的东西变快，而是加一个新功能时两次差点把热路径拖慢，
 两次都靠基准发现并换了做法。它值得记，是因为“没有变慢”背后的原则和其它几项是同一条。
@@ -7909,3 +7913,264 @@ E 1.071 / 1.222、F 0.989、G 1.106 ms，在噪声以内。每人收到的字节
 `--no-fail-fast` 重跑 393 项全过。`BAMBOO_TEST_LOADED=1 cargo test -p mc-bamboo-game` 2304 项全过。协议探针两种口径
 （`tools/probe.sh . 35100`；`PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default`，35110）都是 948/948，存档
 目录检查通过。
+
+
+## 53. 主控线程的装柱 / 收柱、票表和召回：先拆开计分，再按大小改（2026-12-04，分支 `perf-master-install`）
+
+（本节的小节号从 1 起，和第 48 节的小节不是同一串。）
+
+第 45 节（POI 局部失效）把 fly-20 的主控从 22–32 ms 降到 4.5–9 ms 之后，剩下的时间集中在
+`ticket_update`（约 4.9 ms）和 `director_events`（约 2.5 ms）两个阶段计时里，而这两个标签都「包住
+一大串调用」。这一节先把主控按函数级作用域拆开（口径和原始表见
+[`profiling.md` 的「主控线程按作用域拆开」一节](profiling.md)），再按大小逐项改。
+
+约束：不降交付上限、不推迟安装、不跳过玩家看得见的工作、不加配置开关；每一项改完都要和改前
+逐位一致（票表、存盘、区块内容、光照、POI、刷怪、重开世界的对拍 0 差异）。
+
+### 53.1 结论先行：主控的大头不在「一根柱」上
+
+| 主控每刻（fly-20 / genload-heavy，改前） | ms/刻 |
+|---|---|
+| Director 整堆重算待派任务的优先级 `dir.reheap` | 1.604 / 2.273 |
+| 分区器这一刻收尾 `tick.partition`（几乎全是全表自查） | 0.424 / 0.526 |
+| 把 Deliver / Reclaim 交给 region `pump.region_message` | 0.268 / 0.266 |
+| 票表等级传播 `dir.run_updates` | 0.259 / 0.270 |
+| 按优先级派任务 `dir.drive_submit` | 0.241 / 0.163 |
+| **装柱 11 段合计**（18.9 / 5.3 列每刻） | **0.171 / 0.111** |
+| **收柱 11 段合计**（0.37 / 0.47 列每刻） | **0.096 / 0.045** |
+
+这张表是**带仪表的口径**（压测二进制装了计数全局分配器），绝对毫秒比正式构建大，分配多的那几行
+放大得最厉害；只用它排序找大头，每一项的真实成本见下面的固定工作量基准和整服对照。
+
+一根柱的装卸（解析文本、塞 `ChunkStore`、POI、各张位置表、方块刻、方块实体、红石、实体、缓存、
+标已加载、POI 复查）在主控上合起来 0.17 ms/刻，单列 4–9 µs，其中最大的一段是 `deliver.store`
+（4.4 µs/列）。**装柱和收柱本身已经不值得再抠**；主控真正的大头是「每次派任务前把整个待派队列重排
+一遍」和「分区器每刻扫一遍全部 section 做自查」。下面按大小逐项说。
+
+### 53.2 整堆重算优先级：弹 n 次压 n 次改成一遍线性建堆
+
+待派任务放在一个小顶堆里，键是 `(离最近玩家的 rank, 阶段进度, TaskId)`。玩家跨一格、换方向，
+`DemandSnapshot` 就变，整堆的键都过期；原来的 `refresh_heap_if_needed` 是：
+
+```rust
+let mut heap = std::mem::take(&mut self.pending_order);
+let mut fresh = Vec::with_capacity(heap.len());
+while let Some(Reverse((_, id))) = heap.pop() { if self.pending.contains_key(&id) { fresh.push(id); } }
+for id in fresh { let key = self.task_key(id); self.pending_order.push(Reverse((key, id))); }
+```
+
+n 次 `pop`（每次 O(log n) 下滤）、n 次 `push`（每次 O(log n) 上滤），每个任务还要查两次 `pending`
+（一次 `contains_key`，一次 `task_key` 里的 `get`），加上两个 Vec / 堆缓冲区从零长大。飞行时
+n 是几百到两千，一次重算 2.3 ms（heavy，含被抢占）。
+
+改成按 `pending` 走一遍：
+
+```rust
+let mut buf = std::mem::take(&mut self.pending_order).into_vec();   // 复用堆自己的那块内存
+buf.clear();
+buf.reserve(self.pending.len());
+for (&id, pending) in &self.pending { buf.push(Reverse((self.pending_key(id, pending), id))); }
+self.pending_order = BinaryHeap::from(buf);                          // 线性建堆
+```
+
+- **顺序逐位一致**：键里带 `TaskId`，任意两项的键互不相等，所以出堆顺序只由键决定，和堆是怎么
+  建起来的无关。`pending` 是 `BTreeMap`，遍历顺序确定。
+- **集合一致**：`pending.insert` 之后紧跟 `schedule_task`（唯一的入堆口），所以「在 `pending` 里」
+  等价于「在堆里至少一份」；堆里多出来的过期编号本来出堆时查 `pending` 查不到就跳过，这里直接不进
+  新堆，结果一样。
+- 每个任务只查一张表一次（`pending_key` 直接拿着 `&PendingTask`），缓冲区复用之后这一步**零分配**。
+- 这两条由 `a_rebuild_keeps_every_pending_task_with_a_current_key` 盯着：重算后堆里的编号集合
+  等于 `pending` 的键集合，每一项的键也必须是当下的键。
+
+带仪表口径的作用域表：fly-20 `dir.reheap` 1.604 → 0.343 ms/刻、分配 9.1 → 0 次/刻，
+genload-heavy 2.273 → 0.210 ms/刻（同一轮里 `ticket_update` 阶段 fly 2.407 → 0.871、
+heavy 2.845 → 0.402 ms）。不带仪表的单价和整服数字见 53.7 / 53.8。
+
+### 53.3 `rank`：上限先比一次，省掉整除；命中最急档就收手
+
+`DemandSnapshot::rank` 对每名玩家算一次「切比雪夫距离 + 朝向加权」，加权是
+`min(投影 / (|vx| + |vz|), 2)`。方向向量只取符号，分母只会是 1 或 2，而投影在视距里几乎总是大于
+`2 * 分母`，所以先比一次上限就能跳过整除；真的落在上限以内时仍按原来的整除算，值完全一样：
+
+```rust
+const fn discount(ahead: i64, denom: i64) -> i64 {
+    if ahead >= MAX_DIRECTION_BONUS * denom { MAX_DIRECTION_BONUS } else { ahead / denom }
+}
+```
+
+`(距离 + 加权).max(0)` 不会小于 0，所以一旦取到 0 就可以不看后面的玩家（最多只会相等）。
+20 名玩家、整堆重算每项都要调一次，这两处都在 `dir.reheap` 的收益里。上限这一步是整个改动里
+唯一能算错的地方（早比一格就会多抵 1），由
+`the_direction_discount_rounds_down_before_the_cap` 盯着。
+
+### 53.4 `drive` 里「被配额挡住的任务」的缓冲区留着重用
+
+一次 `drive` 最多看 16 个被每玩家在途上限挡住的任务，攒在一个 `Vec` 里，收尾时原样放回堆。
+`drive` 一刻跑几十次（fly-20 主控 51 次、Director 线程 201 次），每次新建一个 `Vec` 就是几十到几百次
+分配。改成一个留在 Director 身上的缓冲区（`skipped_scratch`，出 `drive` 时恒为空，带
+`debug_assert`）。主控 `dir.drive_submit` 的分配 182.6 → 35.3 次/刻、Director 线程 615 → 更低；
+派单顺序一个字节都没动。
+
+### 53.5 分区器：全表自查按刻号抽查，邻居不再每次分配一个 Vec
+
+`IslandPartition::tick` 每刻都跑一遍 `local_invariants_hold`：遍历**全部**非空 section（fly-20 飞行时
+上千个），每个查自己的岛、再查周围 24 个邻居的归属，而且每个 section 都用
+`section_neighbours()` 新建一个 `Vec`。这就是 `tick.partition` 的 0.42–0.53 ms/刻和 570–700 次分配/刻。
+
+它的结果只写 `TickResult::invariant_failures`，而这个值只有两个去处：`debug_assert!`（release 里不
+存在）和 `BAMBOO_PROFILE_ISLANDS=1` 的统计行。所以：
+
+- 带 debug 断言的构建（测试、开发）照旧每刻查，一个断言都不少；
+- release 按刻号每 100 刻查一次（`INVARIANT_CHECK_INTERVAL_TICKS`），真坏了最多 5 秒内就记上；
+- 邻居改成就地两层循环，不再分配。
+
+没有加任何配置开关。玩家可见的行为（岛的拆合、归属、交付）完全不经过这个函数。就地遍历
+有没有写错，由 `a_missed_merge_is_reported_by_the_local_self_check` 盯着：故意漏掉一次相邻岛的
+合并，不开全量对照，这一刻的 `invariant_failures` 必须是 1。
+
+固定工作量（`cargo test --release -p mc-bamboo-game --lib island_invariant_cost -- --ignored
+--nocapture`，release，没有仪表）：
+
+| 加载的列 | section 数 | 自查一次 |
+|---:|---:|---:|
+| 625（1 名玩家） | 49 | 10.90 µs |
+| 12500（20 名玩家分散） | 980 | 280.78 µs |
+
+这是**已经去掉每 section 一个 Vec 之后**的单价。fly-20 飞行时 section 数就在 700–1000 这一档，
+也就是改前每刻在主控上付 0.2–0.3 ms 只为了喂一个统计计数；改后平均每刻 1/100，即约 3 µs。
+
+### 53.6 `ToRegion` 效果：世界线程上不再为每柱攒一个 `Vec`
+
+`Effect::ToRegion` 在世界线程上的分支是「`note_owner` + 当场执行」，但代码先把 `note_owner` 要用的
+`(位置, 归属)` 收集成一个 `Vec`，再马上遍历丢掉——每交付一柱一次分配。只有记进外发簿
+（Director 线程窗口）那条分支真的需要这个 `Vec`，把它挪进那条分支，世界线程直接按消息分派。
+顺序和原来一致（Deliver 一个位置，Reclaim 按 `positions` 原序）。
+
+### 53.7 固定工作量：整堆重算的单价
+
+改前的实现和改后的实现放在同一份数据上交替各两轮（`cargo test --release -p mc-bamboo-world --lib
+reheap_cost -- --ignored --nocapture`，代码在 `director/state.rs` 的 `reheap_bench`）。玩家互相离得
+很远、在途上限 1，读任务几乎全留在待派队列里；每次换一份玩家快照（代数 +1）再量一次重算。
+release 构建，没有任何仪表；同机另有 5 个代理在编译，1 分钟负载约 80。
+
+| 待派任务数 | 改前 µs/次 | 改后 µs/次 | 倍数 |
+|---:|---:|---:|---:|
+| 624（1 名玩家） | 104.32 | 21.17 | 4.93× |
+| 2499（4 名玩家） | 324.24 | 64.24 | 5.05× |
+| 12499（20 名玩家） | 2805.52 | 891.29 | 3.15× |
+
+每个任务的单价从 0.13–0.22 µs 降到 0.026–0.071 µs。整服里 `pending` 常在几百到两千，一刻重算
+0.5–1 次，所以这一项在正式构建里值 0.08–0.26 ms/刻，积压大的刻更多——而那正是长刻所在。
+
+### 53.8 整服交替对照
+
+口径、命令和八轮原始表见 [`profiling.md` 的「整服交替对照」小节](profiling.md)。两个二进制都不带
+仪表，每组按 A B B A 排（本机负载在一组里单调漂移）。
+
+| 场景 | 整刻 mean | 整刻 p99 | 主控 mean | 票表阶段 mean | 超 50 ms 的刻 | 交付柱/刻 | 客户端区块包/s | 已加载柱 | RSS 峰 |
+|---|---|---|---|---|---|---|---|---|---|
+| fly-20（各 4 轮） | 37.49 → 34.35（−8.4%） | 54.0 → 51.4（−4.9%） | 4.01 → 3.51（−12.4%） | 0.821 → 0.720（−12.3%） | 137.5 → 78（−43%） | 26.3 → 34.1（+29.6%） | 729 → 863（+18.3%） | 4565 → 7835 | 1481 → 1702 MiB |
+| genload-heavy（各 2 轮） | 18.44 → 15.13（−18.0%） | 41.94 → 35.65（−15.0%） | 3.86 → 2.44（−36.8%） | 1.614 → 0.665（−58.8%） | 21.5 → 7.5（−65%） | 5.74 → 6.23（+8.5%） | 98.9 → 108.5（+9.7%） | 3124 → 3202 | 1620 → 1680 MiB |
+
+- 整刻和 p99 两个场景都降，超 50 ms 的刻少了 43% / 65%；主控自己的时间降 12% / 37%。
+- 票表阶段不只是均值低，**离散也小**：heavy 两轮改前是 0.564 和 2.664 ms（单份报告最大 4.4），
+  改后是 0.483 和 0.846（单份最大 1.2）。按积压大小收费的那一步被去掉以后，尖峰跟着没了。
+- 交付更快以后同一时间加载着的区块更多（fly 4565 → 7835 柱），RSS 峰跟着上去 14.9%；
+  收回的节奏没有改（见下一节）。这是多交付，不是漏收。
+- 「待发至写缓冲」两边都被积压钉住（fly 四轮 A 的均值 0.04–1.03 s、B 0.26–0.93 s；heavy
+  3.07 → 3.28 s，p95 都停在同一档），没有可用信号；玩家看得到的是每刻发出的区块
+  （fly 40.2 → 43.4）和客户端实收的包（729 → 863 包/s），两个都变好。
+
+### 53.9 收回节奏对原版：速率一样，只差开头那 100 刻
+
+任务书要求「若卸载比原版慢，按字节码对齐」，所以把两边的节奏逐段对过一遍。依据
+`javap -c -p -cp target/vanilla/versions/26.3/server-26.3.jar net.minecraft.server.level.ChunkMap`：
+
+- 原版 `updateChunkScheduling`：新等级不是 `ChunkLevel.isLoaded`（> 44）就把坐标放进 `toDrop`，
+  等级回来就从 `toDrop` 里删掉。**没有逗留期。**
+- 原版 `processUnloads`：遍历 `toDrop`，把 holder 从 `updatingChunkMap` 挪到 `pendingUnloads` 并
+  `scheduleUnload`（接在存盘 future 后面，丢进 `unloadQueue`）；然后 `while (剩余额度 > 0 ||
+  hasMoreTime)` 从 `unloadQueue` 里取 Runnable 执行，额度是 `Math.max(0, unloadQueue.size() - 2000)`
+  ——积压超过 2000 的部分**不看时间也要做完**。最后 `saveChunksEagerly`（每刻最多 20 个、
+  活跃写入 128 封顶）。
+- 原版 `ServerChunkCache.tick(BooleanSupplier, boolean)`：先 `purgeStaleTickets` +
+  `runDistanceManagerUpdates`（等级传播，填 `toDrop`），再 `tickChunks`，最后 `chunkMap.tick(hasMoreTime)`
+  → `processUnloads`。**每刻都走一遍卸载**。
+- Bamboo：等级 > 44 时 `refresh_desired` 记下 `unloaded_at`，`expire_reclaim_delay` 要等
+  `reclaim_delay_ticks`（缺省 100 刻 = 5 秒）才发 `Reclaim`；真的收时，信箱每刻的额度是
+  `max(64, ceil(积压 / 20))`（`RECLAIM_DRAIN_TICKS`），积压再大也在 20 刻内收完，没有 2000 的悬崖。
+
+结论：**收回的速率不比原版慢**（原版按时间预算 + 2000 的硬阈值，Bamboo 按积压比例，积压 20 刻内
+清完）；差的只有开头那 100 刻的逗留。稳定态里它多占「每刻收回数 × 100」根柱：fly-20 约 7–8 柱/刻
+→ 700–800 柱（占已加载的 8–10%），genload-heavy 约 3 柱/刻 → 约 300 柱。
+
+这 100 刻是有用的：玩家回头、原地转身时柱子还在 region 里，不用重读 / 重生成、不用重装 POI 和
+方块实体。**要不要为了 8–10% 的已加载柱和 RSS 去掉它，是个取舍，本分支没动**，等拍板：
+保持 100 刻（现状）／按原版去掉（0 刻）／折中（如 20 刻 = 1 秒）。
+
+### 53.10 试过和没做的
+
+- **把阶段号缓存进 `PendingTask`**（整堆重算时省掉对 `chunks` 的那次 `BTreeMap` 查找）：按单价表
+  能再省 30–40%，也就是 0.03–0.1 ms/刻。但记录的阶段会在 `ensure_dependencies`、任务回来等五处
+  改，缓存一旦和记录不同步，派单顺序就和现在不一样（玩家可见的是区块先后）。收益小、失配的后果
+  不可见，没做。
+- **Director 线程自己的 `task_done`**（fly-20 2.37 ms/刻，11.8 µs/次，主要在 `ensure_dependencies`
+  逐阶段重走 3×3 邻域）：它在另一条线程上，主控只在召回那一下等 0.46–0.59 ms/刻，不是主控的瓶颈。
+  要改应该连 `advance_stage` 一起重新看，不在这个分支里。
+- **信箱交付排序**用 `sort_by_key`，键函数里每次都要算 rank 和「是否在玩家脚下」：实测
+  `mail.sort_deliveries` 只有 0.015 ms/刻，不值得换 `sort_by_cached_key`。
+- **`tick.partition_stats`**（0.23–0.44 ms/刻）只在 `BAMBOO_PROFILE_ISLANDS=1` 时存在，正式运行
+  不付这笔钱，没有改。
+- **把主控的活挪进计算池**：剩下的几项（票表、待派队列、分区器、信箱）都是对单一所有者状态的记账，
+  挪出去就要改所有权和确定性；一根柱的安装必须在拿着那根柱的线程上做。按拆分结果，主控上已经
+  没有「纯计算、可外送」的大块了，所以没动流水线约定。
+- **同一刻的柱子再攒批**：交付已经是一批一排序、一批算一次光照和等级；每柱各自的
+  `rebind_area`（`store.rebind`，fly-20 合计 0.21 ms/刻，单次 6 µs）理论上能按批合并，但它在
+  `ChunkStore::insert_column_with_rebind_check` 里和「这根柱是否被重绑」绑在一起，收益 0.1 ms 级，
+  改动面却横跨光照和存储，没做。
+
+### 53.11 验收
+
+```sh
+cargo fmt --all --check                      # 0
+cargo clippy --workspace --all-targets       # 0 warning
+cargo test -p mc-bamboo-world -p mc-bamboo-game -p mc-bamboo-core
+BAMBOO_TEST_LOADED=1 cargo test -p mc-bamboo-game
+# 对拍（都要 0 差异）
+cargo run --release -q -p mc-bamboo-vanilla -- ticket-oracle java
+cargo run --release -q -p mc-bamboo-vanilla -- storage java
+cargo run --release -q -p mc-bamboo-vanilla -- chunk-content java
+cargo run --release -q -p mc-bamboo-vanilla -- saved-data java
+cargo run --release -q -p mc-bamboo-vanilla -- light java
+cargo run --release -q -p mc-bamboo-vanilla -- poi-oracle java
+cargo run --release -q -p mc-bamboo-vanilla -- natural-spawn java
+cargo run --release -q -p mc-bamboo-vanilla -- resume-world java --seeds 1 --chunks 1 --salt 7
+cargo run --release -q -p mc-bamboo-vanilla -- resume-world java --seed 42 --chunk 17 7 --structures
+cargo run --release -q -p mc-bamboo-vanilla -- mob-oracle java --show 2000     # 237
+.deps/hy4/probe.sh <工作树> 35450
+PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default .deps/hy4/probe.sh <工作树> 35460
+```
+
+结果：`fmt` 0；`clippy` 0 warning；三个 crate 的测试 2565 项全过（含三个文档测试目标），
+`BAMBOO_TEST_LOADED=1` 的 `mc-bamboo-game` 2306 项全过；十个对拍全 0 差异
+（`ticket-oracle` 400 场景 4364 步、`storage` 3975 项、`chunk-content` 674 项、
+`saved-data` 全部读到、`light` 0、`poi-oracle` 11127 项 0、`natural-spawn` 0、
+`resume-world` 两种 0），`mob-oracle` 维持 237；两份探针都是 948/948。
+
+改坏确认（每次只破坏一处，确认测试会红）。**第一轮三处都没红**：当时挑的三个点分别只
+改派单顺序的一个边界、只把任务推迟到下一次重算、以及把「正在交付」记成「正在收回」，
+而最后那一个在 `note_owner` 里只看 `owner_is_held`，交付和收回都是「握着」，根本不是行为
+差别。所以补了三个测试，各自盯住这次真正改过的那段代码，再破坏才红：
+
+1. `rank` 的方向加权上限早比一格（`>= MAX_DIRECTION_BONUS * denom - 1`）→
+   `cargo test -p mc-bamboo-world --lib director::priority` 红
+   （`the_direction_discount_rounds_down_before_the_cap`：斜着走时分母是 2，
+   投影 3 要抵 1 格而不是封顶的 2；原来的测试只走直线，分母 1 时这个差别被 `max(0)` 吃掉）。
+2. 整堆重算时丢掉一个待派任务（`buf.pop()`）→
+   `cargo test -p mc-bamboo-world --lib director::state` 红
+   （`a_rebuild_keeps_every_pending_task_with_a_current_key`：丢掉的任务还在 `pending` 里，
+   下一次跨格重算又回到堆里，流水线照样收敛，所以只有直接比堆和 `pending` 才看得见）。
+3. 局部自查遍历邻居时半径少一格（`merge_distance - 1`）→
+   `cargo test -p mc-bamboo-game --lib island_partition` 红
+   （`a_missed_merge_is_reported_by_the_local_self_check`：原来的漏合并测试靠 `set_verify`
+   的全量对照，正式运行关着它，兜底的是这段就地遍历）。

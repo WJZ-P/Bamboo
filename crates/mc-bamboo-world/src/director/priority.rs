@@ -112,20 +112,38 @@ impl DemandSnapshot {
             // 投影落在 [-distance, distance]，只有朝前时才减 rank。用比较而不是
             // 归一化，避免除零和浮点；`vx*dx + vz*dz` 不会溢出 i64（坐标到 ±3e7）。
             let ahead = vx * dx + vz * dz;
-            let bonus = if ahead > 0 && (vx != 0 || vz != 0) {
-                // 方向向量只取符号，所以 |vx| + |vz| <= 2；投影除以它是保守的
-                // 前方距离，钳到上限再折成最多 2 个区块的加权。
-                let denom = vx.abs() + vz.abs();
-                -(ahead / denom.max(1)).min(MAX_DIRECTION_BONUS)
-            } else if ahead < 0 && (vx != 0 || vz != 0) {
-                let denom = vx.abs() + vz.abs();
-                (-ahead / denom.max(1)).min(MAX_DIRECTION_BONUS)
-            } else {
+            let denom = vx.abs() + vz.abs();
+            let bonus = if denom == 0 || ahead == 0 {
                 0
+            } else if ahead > 0 {
+                -Self::discount(ahead, denom)
+            } else {
+                Self::discount(-ahead, denom)
             };
             best = best.min((distance + bonus).max(0));
+            // 已经是最急的一档，再比也只会相等。
+            // Already the most urgent rank there is; the rest can only tie.
+            if best == 0 {
+                break;
+            }
         }
         if best == i64::MAX { 0 } else { best }
+    }
+
+    /// `min(ahead / denom, MAX_DIRECTION_BONUS)`，要求 `ahead > 0`、`denom > 0`。
+    ///
+    /// 方向向量只取符号，所以 `denom <= 2`，而投影在视距里通常远大于 `2 * denom`：
+    /// 先比一次上限就能在绝大多数位置上省掉整除（整堆重算时每名玩家一次）。
+    ///
+    /// Direction is a sign vector, so `denom <= 2` while the projection is
+    /// usually far beyond `2 * denom`: one comparison skips the division for
+    /// nearly every position (one per player on a full re-key).
+    const fn discount(ahead: i64, denom: i64) -> i64 {
+        if ahead >= MAX_DIRECTION_BONUS * denom {
+            MAX_DIRECTION_BONUS
+        } else {
+            ahead / denom
+        }
     }
 }
 
@@ -186,6 +204,28 @@ mod tests {
         assert_eq!(snapshot.rank(ChunkPos::new(0, 5)), 5);
         // 方向最多抵 2，永远不会让 5 格外的前方胜过 2 格外的侧面。
         assert!(snapshot.rank(ChunkPos::new(5, 0)) > snapshot.rank(ChunkPos::new(2, 2)));
+    }
+
+    /// 斜着走时分母是 2，抵扣先向下取整、到 2 格封顶；上限那一步不能提前一格。
+    ///
+    /// 直着走（分母 1）看不出这件事：投影 1 的那个区块抵 1 还是抵 2，`rank` 都被
+    /// `max(0)` 压成 0。
+    ///
+    /// Diagonal movement makes the denominator 2, where the discount rounds down
+    /// before the cap. Walking straight hides this: the only position that
+    /// differs is clamped to 0 anyway.
+    #[test]
+    fn the_direction_discount_rounds_down_before_the_cap() {
+        let snapshot = DemandSnapshot::new(vec![demand(0, 0, 1, 1)]);
+        // 投影 3、分母 2：抵 1 格，不是上限 2。
+        assert_eq!(snapshot.rank(ChunkPos::new(3, 0)), 2);
+        assert_eq!(snapshot.rank(ChunkPos::new(0, 3)), 2);
+        // 投影 4 起才到上限。
+        assert_eq!(snapshot.rank(ChunkPos::new(4, 0)), 2);
+        assert_eq!(snapshot.rank(ChunkPos::new(5, 5)), 3);
+        // 身后同样先向下取整再封顶。
+        assert_eq!(snapshot.rank(ChunkPos::new(-3, 0)), 4);
+        assert_eq!(snapshot.rank(ChunkPos::new(-5, -5)), 7);
     }
 
     #[test]

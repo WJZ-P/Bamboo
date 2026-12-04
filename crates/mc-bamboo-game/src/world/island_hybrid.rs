@@ -41,7 +41,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{ChunkPos, scope_profile::scope};
 use mc_bamboo_protocol::packet::play::PlayRequest;
 use mc_bamboo_storage::player_data::PlayerData;
 use mc_bamboo_world::director::{HOME_REGION, Owner, RegionId, TicketOp};
@@ -1182,7 +1182,9 @@ impl World {
         // The islands run on tick threads; only master state is touched
         // here and mail is only posted.
         let master_started = Instant::now();
+        let step = scope("tick.director_step");
         self.master.director_step(&mut IslandAccess::Away);
+        drop(step);
         let master_done = Instant::now();
         // W2 等岛：岛在 tick 线程上跑，主控这里只等交回 / 落座、不碰宿主，借给
         // Director 线程推进流水线。第 ③ 段落地（在 `finish_tick`）要用宿主，所以
@@ -1193,8 +1195,12 @@ impl World {
         // `await_islands` returns; part 4 `catch_up` does not lend (v1).
         self.lend_director();
         let deadline = self.master.hybrid.deadline;
+        let wait = scope("tick.await_islands");
         let flow = self.await_islands(deadline, false);
+        drop(wait);
+        let recall = scope("tick.recall_wait");
         self.recall_director();
+        drop(recall);
         let resumed = Instant::now();
         if flow.is_break() {
             return ControlFlow::Break(());
@@ -1247,7 +1253,9 @@ impl World {
             // 追赶时等岛的时间也不算主控干活（`master_busy`）。
             // Waiting for islands while catching up is not master work either.
             let waiting = Instant::now();
+            let catch_up_wait = scope("tick.catch_up_wait");
             let ids = self.await_islands(deadline, true)?;
+            drop(catch_up_wait);
             self.master.island_wait += waiting.elapsed();
             self.land_seated(ids);
         }
@@ -1262,6 +1270,7 @@ impl World {
     /// messages, move tickets, republish the snapshot. Handling messages may
     /// merge it into another island, in which case it is not dispatched.
     fn turn_around(&mut self, id: RegionId) {
+        let _scope = scope("tick.turn_around");
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };

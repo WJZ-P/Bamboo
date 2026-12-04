@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap},
 };
 
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{ChunkPos, scope_profile::scope};
 
 use crate::ticket::{
     ChunkStatus, LevelChange, TicketTable, TicketType, generation_status, is_block_ticking,
@@ -517,6 +517,9 @@ pub struct Director<C> {
     /// 全部待派任务的小顶堆（`Reverse` 包大顶堆）。只在
     /// 新任务加入、玩家快照变化或者有任务被挡住后重试时才碰它。
     pending_order: BinaryHeap<Reverse<QueueEntry>>,
+    /// `drive` 里被配额挡住、本轮结束要原样放回堆的那些任务。留着重用缓冲区：
+    /// 一刻里 `drive` 跑几十次，每次新建一个 Vec 就是几十次分配。出 `drive` 时恒为空。
+    skipped_scratch: Vec<Reverse<QueueEntry>>,
     /// 需求快照的代数；变了之后堆里的键整堆重算一次。
     demand_epoch: u64,
     /// 堆里当前键用的是哪一代需求。
@@ -579,6 +582,7 @@ impl<C: ChunkBundle> Director<C> {
             pending_forgot: BTreeSet::new(),
             queued_reads: BTreeSet::new(),
             pending_order: BinaryHeap::new(),
+            skipped_scratch: Vec::new(),
             demand_epoch: 0,
             heap_epoch: 0,
             reclaim_due: BinaryHeap::new(),
@@ -850,9 +854,11 @@ impl<C: ChunkBundle> Director<C> {
         out.clear();
         match event {
             Event::Tickets { ops } => {
+                let apply = scope("dir.apply_tickets");
                 for op in ops {
                     self.apply_ticket(op);
                 }
+                drop(apply);
                 self.consume_level_changes(&mut out);
             }
             Event::TaskDone {
@@ -861,26 +867,35 @@ impl<C: ChunkBundle> Director<C> {
                 generation,
                 result,
             } => {
+                let _scope = scope("dir.task_done");
                 self.on_task_done(&mut out, id, pos, generation, result);
             }
             Event::Returned {
                 pos,
                 generation,
                 column,
-            } => self.on_returned(&mut out, pos, generation, column),
+            } => {
+                let _scope = scope("dir.returned");
+                self.on_returned(&mut out, pos, generation, column);
+            }
             Event::Delivered {
                 region,
                 pos,
                 generation,
-            } => self.on_delivered(region, pos, generation),
+            } => {
+                let _scope = scope("dir.delivered");
+                self.on_delivered(region, pos, generation);
+            }
             Event::Lost { positions } => self.on_lost(&mut out, positions),
             Event::Tick { now_tick } | Event::FrozenTick { now_tick } => {
                 self.now_tick = now_tick;
                 self.begin_tick();
                 if matches!(event, Event::Tick { .. }) {
+                    let _scope = scope("dir.timeouts");
                     self.tick_timeouts();
                 }
                 self.consume_level_changes(&mut out);
+                let _scope = scope("dir.expire_reclaim");
                 self.expire_reclaim_delay(&mut out);
             }
             Event::Shutdown => {
@@ -929,6 +944,7 @@ impl<C: ChunkBundle> Director<C> {
         changes.clear();
         let mut classified = std::mem::take(&mut self.classified_changes);
         classified.clear();
+        let updates = scope("dir.run_updates");
         classified.extend(
             self.tickets
                 .run_updates()
@@ -938,6 +954,8 @@ impl<C: ChunkBundle> Director<C> {
                     class: classify(change),
                 }),
         );
+        drop(updates);
+        let _scope = scope("dir.level_changes");
         changes.extend(classified.iter().map(|entry| entry.change));
         for &ClassifiedLevelChange { change, class } in &classified {
             // 任一套等级跨了 tick 档，都要告诉 region：交付中的区块撤票时会从 31
@@ -1667,6 +1685,15 @@ impl<C: ChunkBundle> Director<C> {
         let Some(pending) = self.pending.get(&id) else {
             return (i64::MAX, u8::MAX, id);
         };
+        self.pending_key(id, pending)
+    }
+
+    /// 同 [`Self::task_key`]，但待派任务已经在手里，省掉一次 `pending` 查表。
+    /// 整堆重算时按 `pending` 遍历，每个任务只查一次表。
+    ///
+    /// Same as [`Self::task_key`] with the pending task already at hand, so a
+    /// full re-key walks `pending` once instead of looking every id up again.
+    fn pending_key(&self, id: TaskId, pending: &PendingTask<C>) -> QueueKey {
         // `Save` 排在最前面：它不占玩家配额，手里是一个还没写盘的盒子。按位置排的话，
         // 卸载的区块离玩家远，它会排在所有被每玩家上限挡住的加载 / 生成任务后面；一次
         // 派单只看 `MAX_SKIPS_PER_DRIVE` 个被挡住的任务，积压不清它就一直派不出去。
@@ -1687,21 +1714,30 @@ impl<C: ChunkBundle> Director<C> {
 
     /// 玩家快照变了才整堆重算键。堆里只有待派任务，且只在
     /// `set_player_demand` 标脏后的第一次派单做，不是每刻。
+    ///
+    /// 重算直接按 `pending` 遍历，复用堆自己的那块缓冲区，最后一次性建堆：
+    /// 一遍 O(n) 加一次 `BinaryHeap::from` 的线性建堆，不再弹 n 次、压 n 次，
+    /// 也不再为每个任务多查一次 `pending`。堆里的过期编号本来出堆就跳过
+    /// （`pending` 里查不到），这里顺手丢掉，不进新堆。
+    /// 键里带 TaskId，互不相等，所以出堆顺序只由键决定，和怎么建堆无关。
+    ///
+    /// A re-key walks `pending` once, reuses the heap's own buffer and heapifies
+    /// in one pass: O(n) instead of n pops plus n pushes, and one map lookup per
+    /// task instead of two. Stale ids (already skipped on pop) are dropped here.
+    /// Keys carry the TaskId and are therefore unique, so the pop order depends
+    /// only on the keys, not on how the heap was built.
     fn refresh_heap_if_needed(&mut self) {
         if self.heap_epoch == self.demand_epoch {
             return;
         }
-        let mut heap = std::mem::take(&mut self.pending_order);
-        let mut fresh = Vec::with_capacity(heap.len());
-        while let Some(Reverse((_, id))) = heap.pop() {
-            if self.pending.contains_key(&id) {
-                fresh.push(id);
-            }
+        let _scope = scope("dir.reheap");
+        let mut buf = std::mem::take(&mut self.pending_order).into_vec();
+        buf.clear();
+        buf.reserve(self.pending.len());
+        for (&id, pending) in &self.pending {
+            buf.push(Reverse((self.pending_key(id, pending), id)));
         }
-        for id in fresh {
-            let key = self.task_key(id);
-            self.pending_order.push(Reverse((key, id)));
-        }
+        self.pending_order = BinaryHeap::from(buf);
         self.heap_epoch = self.demand_epoch;
     }
 
@@ -1728,6 +1764,7 @@ impl<C: ChunkBundle> Director<C> {
         // 等级 34..44 的区块是依赖圈里的半成品，由 `ensure_dependencies`
         // 建记录，不进 region、不发区块包。
         // 只排这一批新记录，不扫整张记录表。`enqueue` 会把它从队列里摘掉。
+        let reads_scope = scope("dir.drive_reads");
         let mut reads = std::mem::take(&mut self.reads);
         reads.clear();
         // 新排的读任务先按玩家优先级排，TaskId 因此也是「急的先发」，
@@ -1750,6 +1787,7 @@ impl<C: ChunkBundle> Director<C> {
             self.enqueue(out, pos, generation, None, Task::Read { pos });
         }
         self.reads = reads;
+        drop(reads_scope);
 
         let can_submit = (self.config.max_submits_per_tick == 0
             || self.submitted_this_tick < self.config.max_submits_per_tick)
@@ -1761,6 +1799,7 @@ impl<C: ChunkBundle> Director<C> {
             return;
         }
         self.refresh_heap_if_needed();
+        let _scope = scope("dir.drive_submit");
 
         let cap = self.config.max_in_flight;
         // 被配额挡住的任务在本轮结束时原样放回堆；一次 drive 最多
@@ -1770,7 +1809,12 @@ impl<C: ChunkBundle> Director<C> {
         // drive; a drive checks at most MAX_SKIPS_PER_DRIVE of them and leaves the
         // rest for the next drive. The heap pops by priority, so the most urgent
         // task resumes as soon as a quota is released.
-        let mut skipped: Vec<Reverse<(QueueKey, TaskId)>> = Vec::new();
+        // 缓冲区在 Director 身上留着重用：一刻里 `drive` 跑几十次，
+        // 每次都新建一个 Vec 就是几十次分配。
+        // The buffer lives on the Director: `drive` runs dozens of times a tick
+        // and a fresh Vec each time is dozens of allocations.
+        let mut skipped = std::mem::take(&mut self.skipped_scratch);
+        debug_assert!(skipped.is_empty(), "上一轮收尾时已经排空");
         let mut skips = 0;
         loop {
             if (self.config.max_submits_per_tick > 0
@@ -1848,7 +1892,8 @@ impl<C: ChunkBundle> Director<C> {
             });
             let _ = pending.seq;
         }
-        self.pending_order.extend(skipped);
+        self.pending_order.extend(skipped.drain(..));
+        self.skipped_scratch = skipped;
         #[cfg(feature = "pipeline-bench")]
         self.record_drive();
         self.flush_notifications(out);
@@ -1955,5 +2000,146 @@ impl<C: ChunkBundle> DebugState<'_, C> {
 
     pub fn tickets(&self) -> &TicketTable {
         self.director.tickets()
+    }
+}
+
+/// 整堆重算优先级：不丢任务的测试，加上固定工作量基准（改前 / 改后同一份数据，
+/// 交替各两轮）。
+///
+/// ```sh
+/// cargo test --release -p mc-bamboo-world --lib reheap_cost -- --ignored --nocapture
+/// ```
+#[cfg(test)]
+mod reheap {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::director::priority::PlayerDemand;
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    struct Fake(u64);
+
+    impl ChunkBundle for Fake {
+        fn is_pristine(&self) -> bool {
+            self.0 == 0
+        }
+    }
+
+    /// 改前的整堆重算：整堆弹空再压回，每个任务查两次 `pending`，两个缓冲区从零长大。
+    fn old_refresh(director: &mut Director<Fake>) {
+        let mut heap = std::mem::take(&mut director.pending_order);
+        let mut fresh = Vec::with_capacity(heap.len());
+        while let Some(Reverse((_, id))) = heap.pop() {
+            if director.pending.contains_key(&id) {
+                fresh.push(id);
+            }
+        }
+        for id in fresh {
+            let key = director.task_key(id);
+            director.pending_order.push(Reverse((key, id)));
+        }
+    }
+
+    /// `players` 名互相离得很远的玩家进服，在途上限 1：读任务几乎全留在待派队列里。
+    fn backlogged(players: u64) -> (Director<Fake>, Vec<PlayerDemand>) {
+        let mut director = Director::<Fake>::new(DirectorConfig {
+            max_in_flight: 1,
+            ..DirectorConfig::default()
+        });
+        director.set_template(|| Fake(0));
+        let mut demand = Vec::new();
+        for id in 1..=players {
+            let center = ChunkPos::new(id as i32 * 100, 0);
+            let _ = director.handle(Event::Tickets {
+                ops: vec![TicketOp::PlayerMoved {
+                    id,
+                    to: Some(center),
+                }],
+            });
+            demand.push(PlayerDemand {
+                id,
+                center,
+                direction: (1, 0),
+            });
+        }
+        director.set_player_demand(DemandSnapshot::new(demand.clone()));
+        (director, demand)
+    }
+
+    /// 每次换一份玩家快照（代数 +1），再量一次重算。
+    fn time(
+        director: &mut Director<Fake>,
+        demand: &[PlayerDemand],
+        rounds: usize,
+        mut refresh: impl FnMut(&mut Director<Fake>),
+    ) -> Duration {
+        let mut total = Duration::ZERO;
+        for round in 0..rounds {
+            let mut moved = demand.to_vec();
+            moved[0].center = ChunkPos::new(moved[0].center.x, round as i32 % 3);
+            director.set_player_demand(DemandSnapshot::new(moved));
+            let started = Instant::now();
+            refresh(director);
+            total += started.elapsed();
+        }
+        total
+    }
+
+    /// 重算一遍以后，堆里的任务编号必须和 `pending` 的键一模一样，键也必须是当下的键。
+    ///
+    /// 丢掉一个任务不会立刻露出来：它还在 `pending` 里，下一次玩家跨格重算又会回到
+    /// 堆里，只是晚了几刻，整条流水线仍然会收敛。所以派单顺序的测试看不见它，这里
+    /// 直接盯住重算本身。
+    ///
+    /// After a rebuild the heap must hold exactly the ids `pending` holds, with
+    /// today's keys. Losing one is invisible from the outside: it stays in
+    /// `pending` and the next re-key puts it back, so only this assertion sees it.
+    #[test]
+    fn a_rebuild_keeps_every_pending_task_with_a_current_key() {
+        let (mut director, demand) = backlogged(4);
+        let before: BTreeSet<TaskId> = director.pending.keys().copied().collect();
+        assert!(
+            before.len() > 100,
+            "待派任务太少，丢一个也看不出来：{}",
+            before.len()
+        );
+        let mut moved = demand;
+        moved[0].center = ChunkPos::new(moved[0].center.x, 7);
+        director.set_player_demand(DemandSnapshot::new(moved));
+        director.refresh_heap_if_needed();
+        let after: BTreeSet<TaskId> = director
+            .pending_order
+            .iter()
+            .map(|Reverse((_, id))| *id)
+            .collect();
+        assert_eq!(after, before, "重算丢了任务或多出了任务");
+        for Reverse((key, id)) in director.pending_order.iter() {
+            assert_eq!(*key, director.task_key(*id), "任务 {id:?} 的键不是当下的");
+        }
+    }
+
+    #[test]
+    #[ignore = "手工基准，不进常规测试"]
+    fn reheap_cost() {
+        for players in [1, 4, 20] {
+            let (mut director, demand) = backlogged(players);
+            let n = director.pending.len();
+            let rounds = 40;
+            let mut old = Duration::ZERO;
+            let mut new = Duration::ZERO;
+            for _ in 0..2 {
+                old += time(&mut director, &demand, rounds, old_refresh);
+                new += time(&mut director, &demand, rounds, |d| {
+                    d.refresh_heap_if_needed();
+                });
+            }
+            let per = |d: Duration| d.as_secs_f64() * 1e6 / (2.0 * rounds as f64);
+            println!(
+                "待派 {n:>6} 个任务（{players} 名玩家）：改前 {:>9.2} µs/次，改后 {:>9.2} µs/次，{:.2}×",
+                per(old),
+                per(new),
+                per(old) / per(new)
+            );
+        }
     }
 }

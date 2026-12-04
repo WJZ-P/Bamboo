@@ -12,6 +12,11 @@ publish = false
 name = "bamboo-loadtest"
 path = "src/main.rs"
 
+[features]
+# 主线程区块工作按作用域拆开计时和计分配（`spawn_scope_logger`），只给测量用。
+# Per-scope time and allocations of the master's chunk work, for measurement only.
+scopes = ["mc-bamboo-core/scope-profile"]
+
 [dependencies]
 mc-bamboo-blocks.workspace = true
 mc-bamboo-core.workspace = true

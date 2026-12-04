@@ -154,9 +154,78 @@ fn spawn_rss_logger() {
 #[cfg(not(windows))]
 fn spawn_rss_logger() {}
 
+/// 把每次分配报给 `scope_profile`；没打开记录时只多一次原子读。
+///
+/// Reports every allocation to `scope_profile`; one atomic load when recording is off.
+#[cfg(feature = "scopes")]
+mod counting_alloc {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    use mc_bamboo_core::scope_profile::note_alloc;
+
+    pub struct Counting;
+
+    // SAFETY: 每个方法都原样转给 `System`，只在之前记一次数。
+    // SAFETY: every method forwards to `System` unchanged after counting.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            note_alloc(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            note_alloc(layout.size());
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            note_alloc(new_size);
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+}
+
+#[cfg(feature = "scopes")]
+#[global_allocator]
+static ALLOCATOR: counting_alloc::Counting = counting_alloc::Counting;
+
+/// 主线程区块工作拆分（特性 `scopes`）：打开作用域记录，每 5 秒把累计表打进日志，
+/// 离线按窗口首尾相减。没开特性时什么都不做。
+///
+/// Master chunk-work breakdown (feature `scopes`): turn scope recording on and
+/// log the cumulative table every 5 seconds; windows are diffed offline.
+/// Does nothing without the feature.
+fn spawn_scope_logger() {
+    #[cfg(feature = "scopes")]
+    {
+        mc_bamboo_core::scope_profile::reset();
+        std::thread::Builder::new()
+            .name("bamboo-scopes".to_owned())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    let mut text = String::from("bench scopes (cumulative):");
+                    for row in mc_bamboo_core::scope_profile::snapshot() {
+                        text.push_str(&format!(
+                            "\n  scope {} calls={} nanos={} allocs={} bytes={}",
+                            row.name, row.calls, row.nanos, row.allocs, row.bytes
+                        ));
+                    }
+                    info!("{text}");
+                }
+            })
+            .expect("scope logger thread");
+    }
+}
+
 #[tokio::main]
 async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
     spawn_rss_logger();
+    spawn_scope_logger();
     let addr = option(args, "--addr")?.unwrap_or_else(|| DEFAULT_ADDR.to_owned());
     let max_players = number_option(args, "--max-players")?
         .unwrap_or(DEFAULT_MAX_PLAYERS)

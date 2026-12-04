@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::{ChunkPos, DimId, PerDim};
+use mc_bamboo_core::{ChunkPos, DimId, PerDim, scope_profile::scope};
 use mc_bamboo_protocol::{
     packet::play::{ClientCommandKind, ClientInformation, GameMode, PlayRequest},
     text::Component,
@@ -1378,6 +1378,7 @@ impl World {
     /// dimension; with only the overworld populated this is byte for byte
     /// what it was.
     fn sync_player_tickets(&mut self) {
+        let _scope = scope("tick.sync_tickets");
         let mut moves: Vec<(DimId, TicketOp)> = Vec::new();
         let mut changed = false;
         // 所有岛上的玩家按编号排（只有一个岛时就是那个岛的玩家表的顺序）。
@@ -1581,6 +1582,7 @@ impl World {
 
     /// 分区器这一刻收尾，统计写进岛的剖析器（打报告的那份）。
     fn finish_partition_tick(&mut self) {
+        let _scope = scope("tick.partition");
         if self.master.host.islands_enabled() {
             let hybrid = self.hybrid();
             self.master.host.finish_island_tick(
@@ -1703,6 +1705,7 @@ impl World {
     /// 各维度推进后执行连接刻；空服暂停时仍然执行。
     /// Tick connections after the levels, including on paused master ticks.
     pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
+        mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
         if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
             self.stop_director();
@@ -2059,6 +2062,7 @@ impl World {
     /// forget 后面，每个区块的光照变化紧挨在它的方块变化前面，方块变化排在 ack 前面，
     /// 区块批次放在最后，这样发出去的内容是这一 tick 结束时的世界。
     fn tick(&mut self) -> ControlFlow<()> {
+        let _tick_scope = scope("tick");
         // 官方 `MinecraftServer.tickServer` 在 `tickChildren` 之前 `++tickCount`；
         // 周期时间同步按这个开服以来的刻数计相位，和存档里的 `gameTime` 无关。
         //
@@ -2464,6 +2468,7 @@ impl World {
         if hybrid {
             // 混合驱动第 ⓪ 段：收下已经交回的岛（计划 5.5.1）。
             // Hybrid part 0: take in the islands that are back (plan 5.5.1).
+            let _scope = scope("tick.land_returned");
             self.begin_hybrid_tick()?;
         }
         for host in self.master.host.iter_mut() {
@@ -2493,6 +2498,7 @@ impl World {
         self.run_dropped_home_ticks();
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
+            let _scope = scope("tick.start_islands");
             self.start_island_ticks();
         }
         self.inbound_phase()?;
@@ -2500,9 +2506,12 @@ impl World {
             self.advance_world_clock();
             self.profiler().lap(Phase::WeatherAndTime);
             self.run_hybrid_round()?;
+            let finish = scope("tick.finish");
             self.finish_tick()?;
+            drop(finish);
             // 第 ④ 段：还欠刻的岛在剩下的时间里追赶。
             // Part 4: islands that owe ticks catch up in the time left.
+            let _scope = scope("tick.catch_up");
             return self.catch_up();
         } else if detached {
             self.advance_world_clock();
@@ -2597,7 +2606,9 @@ impl World {
     /// handle this tick's inbound messages, bench hooks and save commands, and
     /// move tickets to the players' new positions.
     fn inbound_phase(&mut self) -> ControlFlow<()> {
+        let poll = scope("tick.poll_io");
         self.poll_world_io::<false>()?;
+        drop(poll);
         self.poll_structure_editors();
         for (player, name, ok) in self.master.global.packs.templates.take_replies() {
             self.run_or_hold(Box::new(move |world| {
@@ -2614,13 +2625,17 @@ impl World {
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
         // Publish this tick's global snapshot to the island (island plan, step 5a).
         self.publish_global();
+        let inbox = scope("tick.inbox");
         self.process_inbox()?;
+        drop(inbox);
         // 压测输入跑在收包阶段，等价于一名管理员在世界线程上翻拉杆 / 补物品；
         // 它的耗时记进 `inbox`，不进后面三个方块侧阶段。默认配置下这里是空操作。
         self.run_bench_hooks();
         self.consume_save_commands();
+        let tickets = scope("tick.player_tickets");
         self.consume_ticket_requests();
         self.sync_player_tickets();
+        drop(tickets);
         // 这一刻玩家票刚挂上；区块在下一段的 Director 步进里交付。
         // 已交付 / 新交付的候选区块就绪后，`Region::advance_tick` 与邮筒
         // 收信处完成落位（见那里）。
@@ -5067,6 +5082,7 @@ impl World {
     /// One parked island (created empty if missing) takes the letters posted
     /// to it; the acks wait for the hand-back.
     fn take_island_mail(&mut self, id: mc_bamboo_world::director::RegionId) {
+        let _scope = scope("mail");
         let mut posted = std::mem::take(&mut self.master.posted_scratch);
         let host = self.master.host.of(id);
         let order = host.mail_order();
@@ -5082,7 +5098,9 @@ impl World {
         // 挂着没落位的进服 / 重生，位置包排在客户端确认包之前。
         // Chunks just landed: like vanilla `PrepareSpawnTask.tick`, finish
         // pending landings so the position packet precedes the confirmation.
+        let landing = scope("mail.landing");
         crate::spawn_landing::finish_pending(&mut island.region);
+        drop(landing);
         island.replies = replies;
         self.master.posted_scratch = posted;
         if request {

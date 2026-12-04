@@ -22,7 +22,7 @@ use std::{
     time::Instant,
 };
 
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{ChunkPos, scope_profile::scope};
 
 /// section 的边长（区块）。三个迟滞数都是 `[判断]`，第 11 步按长时间压测复核过
 /// （`docs/profiling.md` 第 17 节）。
@@ -35,6 +35,9 @@ pub(crate) const SPLIT_DISTANCE: i32 = 4;
 pub(crate) const SPLIT_DELAY_TICKS: u64 = 200;
 /// 每 20 刻检查一次最近有 section 变空的岛。
 pub(crate) const CONNECTIVITY_INTERVAL_TICKS: u64 = 20;
+/// release 下每隔多少刻做一次全部 section 的自查（`local_invariants_hold`）。
+/// 它的结果只进统计计数，没有玩家可见的行为；带 debug 断言的构建仍每刻查。
+pub(crate) const INVARIANT_CHECK_INTERVAL_TICKS: u64 = 100;
 /// 调参对比用的环境变量：盖过合并距离、拆分距离和拆分迟滞（刻）。不进 `bamboo.toml`，
 /// 正式运行不设；设了不合法的值（合并距离 < 1、拆分距离 ≤ 合并距离）就忽略并警告。
 ///
@@ -516,14 +519,27 @@ impl IslandPartition {
         let start = Instant::now();
         self.now = now;
         let mut result = std::mem::take(&mut self.carried);
+        let deltas_scope = scope("partition.apply_deltas");
         self.apply_deltas(deltas, &mut result);
+        drop(deltas_scope);
+        let finish = scope("partition.finish");
         self.finish_tick(now, &mut result);
+        drop(finish);
         result.nanos = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         result.island_count = self.islands.len();
-        // 常开的不变量检查只看每个非空 section 的 ≤2 邻居，和增量更新
-        // 同一批局部数据，不扫全表；失败只记数，不在世界线程上 panic。
-        if !self.local_invariants_hold() {
-            result.invariant_failures = 1;
+        // 自查每个非空 section 的 ≤2 邻居。一遍是全部 section（飞行时上千个，
+        // 每个 24 次查表），而它在 release 里只喂一个统计计数，所以按刻号抽查；
+        // 带 debug 断言的构建（测试、开发）照旧每刻查。失败只记数，不在世界线程上 panic。
+        //
+        // The self-check walks every non-empty section (thousands while flying,
+        // 24 lookups each) and in release only feeds a stats counter, so it runs
+        // on a fixed tick stride; builds with debug assertions (tests, dev) keep
+        // checking every tick. A failure is counted, never a panic on the world thread.
+        if cfg!(debug_assertions) || now.is_multiple_of(INVARIANT_CHECK_INTERVAL_TICKS) {
+            let _scope = scope("partition.invariants");
+            if !self.local_invariants_hold() {
+                result.invariant_failures = 1;
+            }
         }
         if self.verify {
             let verify_start = Instant::now();
@@ -559,11 +575,21 @@ impl IslandPartition {
             {
                 return false;
             }
-            for other in section_neighbours(section, self.params.merge_distance) {
-                if let Some(&other_id) = self.owner.get(&other)
-                    && other_id != id
-                {
-                    return false;
+            // 邻居就地遍历：每个 section 一个 Vec 的话，一刻就是上千次分配。
+            // Neighbours in place: a Vec each would be thousands of allocations a tick.
+            let radius = self.params.merge_distance;
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    let other =
+                        SectionPos::new(section.x.saturating_add(dx), section.z.saturating_add(dz));
+                    if let Some(&other_id) = self.owner.get(&other)
+                        && other_id != id
+                    {
+                        return false;
+                    }
                 }
             }
         }
@@ -1027,6 +1053,44 @@ mod tests {
         partition.reconcile(want, &BTreeSet::new())
     }
 
+    /// 固定工作量：常开自查 `local_invariants_hold` 在「飞行时那么多 section」上的单价。
+    ///
+    /// ```sh
+    /// cargo test --release -p mc-bamboo-game --lib island_invariant_cost -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "手工基准，不进常规测试"]
+    fn island_invariant_cost() {
+        for players in [1_usize, 20] {
+            // 每名玩家一块 25×25 的加载圈，彼此离得很远（和 fly-20 分散布局一样）。
+            let mut want = BTreeSet::new();
+            for player in 0..players {
+                let base = player as i32 * 200;
+                for x in 0..25 {
+                    for z in 0..25 {
+                        want.insert(c(base + x, z));
+                    }
+                }
+            }
+            let mut partition = IslandPartition::new();
+            let deltas = deltas_for(&partition, &want);
+            partition.tick(1, &deltas);
+            let sections = partition.owner.len();
+            let rounds = 200;
+            let started = std::time::Instant::now();
+            let mut held = 0usize;
+            for _ in 0..rounds {
+                held += usize::from(partition.local_invariants_hold());
+            }
+            let each = started.elapsed().as_secs_f64() * 1e6 / rounds as f64;
+            assert_eq!(held, rounds, "自查必须成立");
+            println!(
+                "{players} 名玩家 / {} 列 / {sections} 个 section：自查 {each:.2} µs/次",
+                want.len()
+            );
+        }
+    }
+
     /// 随机移动玩家 / 随机挂票，逐刻断言不变量、增量 == 全量。
     /// 玩家坐标来自真的 `TicketTable`，所以测试的输入和运行时的等级传播一致。
     #[test]
@@ -1157,6 +1221,33 @@ mod tests {
             partition.tick(3, &deltas_for(&partition, &with_bridge));
         }));
         assert!(broken.is_err(), "漏合并时全量对照必须报出来");
+    }
+
+    /// 改坏确认：不开全量对照时，每刻（正式构建里每 100 刻）的局部自查也必须报出
+    /// 漏掉的合并。上面那个测试靠的是全量对照，只在 `set_verify` 开着时跑；正式运行
+    /// 关着它，兜底的是这里的 `local_invariants_hold`，它的邻居遍历是就地写的。
+    ///
+    /// The local self-check must report a missed merge on its own: the test
+    /// above relies on the full recompute, which only runs under `set_verify`.
+    #[test]
+    fn a_missed_merge_is_reported_by_the_local_self_check() {
+        let mut partition = IslandPartition::new();
+        let a = c(0, 0);
+        let b = c(16, 0);
+        partition.tick(1, &deltas_for(&partition, &BTreeSet::from([a])));
+        let both = BTreeSet::from([a, b]);
+        partition.tick(2, &deltas_for(&partition, &both));
+        assert_eq!(partition.len(), 2);
+        // 桥接区块落在 section (2,0)：和两个岛的距离都是 2，必须合并。
+        // 刻号取自查的周期，正式构建的抽查也会落在这一刻上。
+        let bridge = c(2 * SECTION_SIZE, 0);
+        let with_bridge = BTreeSet::from([a, b, bridge]);
+        partition.skip_merge_once = true;
+        let result = partition.tick(
+            INVARIANT_CHECK_INTERVAL_TICKS,
+            &deltas_for(&partition, &with_bridge),
+        );
+        assert_eq!(result.invariant_failures, 1, "漏合并时局部自查必须报出来");
     }
 
     /// 拆分迟滞：两块相距 ≥4 个 section 时，要持续 200 刻才真的拆；

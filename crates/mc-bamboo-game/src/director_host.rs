@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{ChunkPos, scope_profile::scope};
 use mc_bamboo_storage::chunk_io::{CellWrite, ChunkIo, Reply};
 use mc_bamboo_world::{
     director::{
@@ -1802,6 +1802,7 @@ impl DirectorHost {
         if let Some(stats) = report.island_stats_mut()
             && let Some(partition) = &self.islands
         {
+            let _scope = scope("tick.partition_stats");
             stats.record_tick(partition, result, bookkeeping);
         }
         // 分区器的合并 / 拆分事件只在剖析器开着时攒，避免长局无界增长。
@@ -2820,6 +2821,7 @@ impl DirectorHost {
     ) {
         #[cfg(feature = "pipeline-bench")]
         let _measure = crate::pipeline_bench::enter(crate::pipeline_bench::Phase::Dispatch);
+        let _pump_scope = scope("pump");
         // 第 8 步：分区器只在同一个 pump 里消费 Director 的等级变化和 owner
         // 事件，不碰交付 / 收回本身。开关关着时只有一次布尔判断。
         // Step 8: feed level changes and owner transitions to the island
@@ -2906,9 +2908,15 @@ impl DirectorHost {
                     _ => Vec::new(),
                 };
                 self.profiler.start_sub(sub);
+                let handle_scope = scope(match sub {
+                    SubPhase::TicketUpdate => "pump.handle_tickets",
+                    SubPhase::DirectorAck => "pump.handle_ack",
+                    _ => "pump.handle_other",
+                });
                 let mut effects = std::mem::take(&mut self.effect_scratch);
                 self.director
                     .handle_effects(event, |out| std::mem::swap(&mut effects, out));
+                drop(handle_scope);
                 self.profiler.end_sub();
                 if let Some((pos, portals)) = returned_portals
                     && self.director.owner_at(pos) != Some(Owner::Reclaiming)
@@ -2923,6 +2931,7 @@ impl DirectorHost {
                 // The partitioner / `island_deltas` belong to the world thread
                 // alone; the Director thread leaves them alone and the ledger
                 // replay applies owner/level changes in the original order.
+                let note_scope = scope("pump.note_owners");
                 if islands_on && !director_mode {
                     self.note_level_changes();
                     // 用事件处理完之后的真实 owner：过期回执不改变归属，
@@ -2936,6 +2945,7 @@ impl DirectorHost {
                         self.note_owner(pos, owned);
                     }
                 }
+                drop(note_scope);
                 for effect in effects.drain(..) {
                     match effect {
                         Effect::Submit {
@@ -2949,7 +2959,9 @@ impl DirectorHost {
                                 return;
                             }
                             self.profiler.start_sub(SubPhase::DirectorEvents);
+                            let task_scope = scope("pump.run_task");
                             let next = self.run_task(id, generation, task);
+                            drop(task_scope);
                             self.profiler.end_sub();
                             // 异步读盘任务这一刻不产生回执，结果在下一刻开头从信箱收回。
                             // An async disk read produces no ack this tick; its result
@@ -2967,23 +2979,7 @@ impl DirectorHost {
                             self.cancel_compute(id);
                         }
                         Effect::ToRegion(message) => {
-                            // 这条效果本来要做的 note_owner（分区器开着时才有）。
-                            // The note_owner calls this effect would have made
-                            // (only when the partitioner is on).
-                            let owners: Vec<(ChunkPos, Option<Owner>)> = if islands_on {
-                                match &message {
-                                    RegionMessage::Deliver { pos, .. } => {
-                                        vec![(*pos, Some(Owner::Delivering))]
-                                    }
-                                    RegionMessage::Reclaim { positions, .. } => positions
-                                        .iter()
-                                        .map(|&(pos, _)| (pos, Some(Owner::Reclaiming)))
-                                        .collect(),
-                                    _ => Vec::new(),
-                                }
-                            } else {
-                                Vec::new()
-                            };
+                            let _scope = scope("pump.region_message");
                             let record = director_mode
                                 && matches!(
                                     &message,
@@ -2992,6 +2988,23 @@ impl DirectorHost {
                                         | RegionMessage::LevelChanged { .. }
                                 );
                             if record {
+                                // 这条效果本来要做的 note_owner（分区器开着时才有）。
+                                // The note_owner calls this effect would have made
+                                // (only when the partitioner is on).
+                                let owners: Vec<(ChunkPos, Option<Owner>)> = if islands_on {
+                                    match &message {
+                                        RegionMessage::Deliver { pos, .. } => {
+                                            vec![(*pos, Some(Owner::Delivering))]
+                                        }
+                                        RegionMessage::Reclaim { positions, .. } => positions
+                                            .iter()
+                                            .map(|&(pos, _)| (pos, Some(Owner::Reclaiming)))
+                                            .collect(),
+                                        _ => Vec::new(),
+                                    }
+                                } else {
+                                    Vec::new()
+                                };
                                 // Director 线程窗口里：不执行，连同 note_owner
                                 // 按产生顺序记进外发簿，等世界线程重放。
                                 // In a Director-thread window: do not execute;
@@ -3008,10 +3021,26 @@ impl DirectorHost {
                                 // stay untouched mid-tick.
                                 self.bookkeeping_region_message(message);
                             } else {
-                                // 世界线程：note_owner + 照常当场执行。
-                                // World thread: note_owner + execute on the spot.
-                                for (pos, owner) in owners {
-                                    self.note_owner(pos, owner);
+                                // 世界线程：note_owner + 照常当场执行。顺序和上面
+                                // 记进外发簿的那份一样，只是不先攒成一个 Vec：
+                                // 每交付一柱就是一次分配。
+                                // World thread: note_owner + execute on the spot, in
+                                // the same order the ledger records, without
+                                // collecting a Vec first: that was one allocation
+                                // per delivered column.
+                                if islands_on {
+                                    match &message {
+                                        RegionMessage::Deliver { pos, .. } => {
+                                            let pos = *pos;
+                                            self.note_owner(pos, Some(Owner::Delivering));
+                                        }
+                                        RegionMessage::Reclaim { positions, .. } => {
+                                            for &(pos, _) in positions {
+                                                self.note_owner(pos, Some(Owner::Reclaiming));
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                 }
                                 self.region_message(message);
                             }
@@ -3039,11 +3068,14 @@ impl DirectorHost {
             // In a Director-thread window the island is always Away: no mail,
             // no reconcile.
             if !director_mode {
+                let _scope = scope("pump.flush_mail");
                 self.flush_mail(island, &mut events);
             }
             if events.is_empty() {
+                let submit_scope = scope("pump.submit");
                 self.submit_reads();
                 self.submit_compute();
+                drop(submit_scope);
                 // 每次收敛后一条：rounds 是这一次处理的 Director 事件数（区块交付、
                 // 回执、等级变化）。每刻都有好几次，所以放在 trace，不放 debug。
                 // One line per convergence: rounds counts the Director events
@@ -3055,6 +3087,7 @@ impl DirectorHost {
                 // Verify mode reconciles once at convergence; the Director
                 // thread never touches the partitioner.
                 if islands_on && !director_mode {
+                    let _scope = scope("pump.reconcile");
                     self.reconcile_islands();
                 }
                 self.pump_events = events;
