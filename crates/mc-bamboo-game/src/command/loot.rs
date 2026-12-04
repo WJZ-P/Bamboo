@@ -10,6 +10,8 @@
 //! sequences (`Global.random_sequences`), so `/loot` is a global command
 //! (island plan 3.3 item 2, 4.4) that runs on the master.
 
+use std::sync::Arc;
+
 use mc_bamboo_blocks::{
     BlockState, World,
     entity::{Entity, EntityKind},
@@ -375,11 +377,25 @@ fn evaluate(
     let level = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
     match request.source {
         Source::Loot => {
-            let name = parsed
-                .get("loot_table")
-                .and_then(Value::as_str)
-                .ok_or_else(|| fail("command.failed"))?;
-            let table = LootTable::from_name(name).map_err(|_| fail("command.failed"))?;
+            // `ResourceOrIdArgument.lootTable`：名字取世界当前那一代的表；内联值按
+            // `LootTable.DIRECT_CODEC` 解码，里面按名字的引用同样看这一代。
+            // `ResourceOrIdArgument.lootTable`: a name is the table of the world's current
+            // generation; an inline value decodes as `LootTable.DIRECT_CODEC`, with its
+            // references by name resolved in the same generation.
+            let data = &region.global.data.loot;
+            let table = match parsed.get("loot_table") {
+                Some(Value::String(name)) => {
+                    data.table(name).map_err(|_| fail("command.failed"))?
+                }
+                Some(Value::Nbt(tag)) => {
+                    let json = super::predicate_view::tag_to_json(tag, None);
+                    Arc::new(
+                        data.scope(|| LootTable::parse(&json))
+                            .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?,
+                    )
+                }
+                _ => return Err(fail("command.failed")),
+            };
             let mut params = LootParams::new(0.0).with_origin(Position::new(
                 f64::from(pos.x),
                 f64::from(pos.y),
@@ -405,7 +421,12 @@ fn evaluate(
                     [state.block().name.into()],
                 ));
             };
-            let table = LootTable::from_name(table_name).map_err(|_| fail("command.failed"))?;
+            let table = region
+                .global
+                .data
+                .loot
+                .table(table_name)
+                .map_err(|_| fail("command.failed"))?;
             let mut params = LootParams::new(0.0).with_origin(Position::new(
                 f64::from(pos.x) + 0.5,
                 f64::from(pos.y) + 0.5,

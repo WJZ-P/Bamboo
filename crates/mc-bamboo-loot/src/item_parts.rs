@@ -279,7 +279,7 @@ fn holder_set(value: &Value, registry: WireRegistry, what: &str) -> Result<Vec<i
             let found = names::tag_ids(registry.name, &namespaced(tag)).ok_or_else(|| {
                 invalid(format!("unknown {} tag `{raw}` in {what}", registry.name))
             })?;
-            ids.extend_from_slice(found);
+            ids.extend_from_slice(&found);
         } else {
             ids.push(
                 read::name_id(registry, &namespaced(raw)).ok_or_else(|| {

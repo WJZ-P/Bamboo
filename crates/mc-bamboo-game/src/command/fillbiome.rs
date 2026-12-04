@@ -87,9 +87,10 @@ fn fill_biomes(
         .and_then(mc_bamboo_loot::biome_id)
         .ok_or_else(|| fail("command.failed"))? as u32;
     let filter = parsed.get("filter").and_then(Value::as_str);
+    let data = region.global.data.clone();
     let tag = filter
         .and_then(|name| name.strip_prefix('#'))
-        .and_then(|tag| mc_bamboo_loot::tag_ids(BIOME_REGISTRY, tag));
+        .and_then(|tag| data.tag_snapshot.find(BIOME_REGISTRY, tag));
     let filter_id = filter.and_then(mc_bamboo_loot::biome_id);
 
     let mut chunks = Vec::new();

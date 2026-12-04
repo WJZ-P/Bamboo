@@ -18,7 +18,7 @@ use crate::json::{
     array, f32_value, field, i32_value, object, opt_bool, opt_i32, opt_string, required, string,
     type_name,
 };
-use crate::names::{self, Registry};
+use crate::names::{self, EnchantmentDef, Registry};
 use crate::number::{FloatProvider, IntProvider, parse_float_provider, parse_int_provider};
 use crate::predicate::ItemPredicate;
 use crate::stack::{
@@ -199,10 +199,14 @@ impl LootFunction {
                     body: FunctionBody::Sequence(functions),
                 })
             }
-            Value::String(name) => Ok(Self {
-                condition: None,
-                body: FunctionBody::Reference(name.clone()),
-            }),
+            Value::String(name) => {
+                let name = crate::entity_parts::namespaced(name);
+                crate::data::record(crate::data::Kind::Modifier, &name);
+                Ok(Self {
+                    condition: None,
+                    body: FunctionBody::Reference(name),
+                })
+            }
             Value::Object(map) => Self::parse_object(map, depth),
             _ => Err(LootError::Invalid(
                 "function must be an object, an array or a name".to_owned(),
@@ -519,8 +523,13 @@ impl LootFunction {
                 include_additional_cost,
             } => {
                 let cost = levels.get(context)?;
-                let mut result =
-                    enchant_with_levels(stack, cost, options.as_deref(), context.random());
+                let mut result = enchant_with_levels(
+                    stack,
+                    cost,
+                    options.as_deref(),
+                    context.data(),
+                    context.random(),
+                );
                 if *include_additional_cost
                     && context.params.additional_cost_component_allowed.is_some()
                     && !result.is_empty()
@@ -716,13 +725,9 @@ impl LootFunction {
             }
             FunctionBody::Extended(extended) => crate::function_ext::run(extended, stack, context),
             FunctionBody::Reference(name) => {
-                let modifier = context
-                    .params
-                    .level
-                    .and_then(|level| level.item_modifier(name))
-                    .ok_or_else(|| {
-                        LootError::Unsupported(format!("unresolved item modifier {name}"))
-                    })?;
+                let modifier = context.item_modifier(name).ok_or_else(|| {
+                    LootError::Unsupported(format!("unresolved item modifier {name}"))
+                })?;
                 let id = std::sync::Arc::as_ptr(&modifier).cast();
                 if !context.enter_element(id) {
                     return Ok(stack);
@@ -965,16 +970,20 @@ fn enchant_randomly(
 ) -> LootStack {
     let target_is_book = stack.item == items::BOOK;
     let should_check = !target_is_book && only_compatible;
+    let data = context.data();
     let candidates: Vec<i32> = match options {
         Some(options) => options
             .iter()
             .copied()
             .filter(|id| {
                 !should_check
-                    || names::enchantment_def(*id).is_some_and(|def| def.is_supported(stack.item))
+                    || data
+                        .enchantment_def(*id)
+                        .is_some_and(|def| def.is_supported(stack.item))
             })
             .collect(),
-        None => names::enchantment_defs_all()
+        None => data
+            .enchantment_defs()
             .iter()
             .enumerate()
             .filter(|(_, def)| !should_check || def.is_supported(stack.item))
@@ -986,7 +995,7 @@ fn enchant_randomly(
     }
     let index = context.random().next_int(candidates.len() as i32) as usize;
     let enchantment = candidates[index];
-    let Some(def) = names::enchantment_def(enchantment) else {
+    let Some(def) = data.enchantment_def(enchantment) else {
         return stack;
     };
     let level = context.random().mth_next_int(def.min_level, def.max_level);
@@ -1008,9 +1017,10 @@ fn enchant_with_levels(
     mut stack: LootStack,
     cost: i32,
     options: Option<&[i32]>,
+    data: &crate::LootData,
     random: &dyn RandomSource,
 ) -> LootStack {
-    let enchantments = select_enchantment(&stack, cost, options, random);
+    let enchantments = select_enchantment(&stack, cost, options, data.enchantment_defs(), random);
     if stack.item == items::BOOK {
         stack = stack.transmute_copy(items::ENCHANTED_BOOK);
     }
@@ -1020,17 +1030,22 @@ fn enchant_with_levels(
     stack
 }
 
-/// EnchantmentsByCostWithDifficulty：先取等级，再从刷怪装备标签中选附魔。
+/// EnchantmentsByCostWithDifficulty：先取等级，再从刷怪装备标签中选附魔。标签和附魔定义
+/// 按 `data` 那一代。
 ///
 /// EnchantmentsByCostWithDifficulty draws a cost, then selects from the mob-spawn tag.
+/// The tag and the enchantment definitions are those of the generation of `data`.
 pub fn mob_spawn_enchantments(
+    data: &crate::LootData,
     stack: &LootStack,
     special: f32,
     random: &dyn RandomSource,
 ) -> Vec<(i32, i32)> {
     let cost = 5 + random.next_int((special * 17.0) as i32 + 1);
-    let options = names::tag_ids("minecraft:enchantment", "minecraft:on_mob_spawn_equipment");
-    select_enchantment(stack, cost, options, random)
+    let options = data
+        .tags()
+        .find("minecraft:enchantment", "minecraft:on_mob_spawn_equipment");
+    select_enchantment(stack, cost, options, data.enchantment_defs(), random)
 }
 
 /// `EnchantmentHelper.selectEnchantment`。
@@ -1038,8 +1053,10 @@ fn select_enchantment(
     stack: &LootStack,
     mut cost: i32,
     options: Option<&[i32]>,
+    defs: &[EnchantmentDef],
     random: &dyn RandomSource,
 ) -> Vec<(i32, i32)> {
+    let def = |id: i32| usize::try_from(id).ok().and_then(|index| defs.get(index));
     let mut results = Vec::new();
     let Some(enchantable) = stack.item().enchantable else {
         return results;
@@ -1049,11 +1066,11 @@ fn select_enchantment(
     cost = (cost as f32 + cost as f32 * span)
         .round()
         .clamp(1.0, i32::MAX as f32) as i32;
-    let mut candidates = available_enchantments(cost, stack, options);
+    let mut candidates = available_enchantments(cost, stack, options, defs);
     if candidates.is_empty() {
         return results;
     }
-    if let Some(index) = weighted_random(&candidates, random) {
+    if let Some(index) = weighted_random(&candidates, defs, random) {
         results.push(candidates[index]);
     }
     while random.next_int(50) <= cost {
@@ -1061,15 +1078,14 @@ fn select_enchantment(
             // `filterCompatibleEnchantments` 把和最后一个结果不兼容的候选取掉。
             candidates.retain(|(enchantment, _)| {
                 *last != *enchantment
-                    && names::enchantment_def(*last).is_none_or(|def| !def.excludes(*enchantment))
-                    && names::enchantment_def(*enchantment)
-                        .is_none_or(|other| !other.excludes(*last))
+                    && def(*last).is_none_or(|def| !def.excludes(*enchantment))
+                    && def(*enchantment).is_none_or(|other| !other.excludes(*last))
             });
         }
         if candidates.is_empty() {
             break;
         }
-        if let Some(index) = weighted_random(&candidates, random) {
+        if let Some(index) = weighted_random(&candidates, defs, random) {
             results.push(candidates[index]);
         }
         cost /= 2;
@@ -1082,15 +1098,16 @@ fn available_enchantments(
     cost: i32,
     stack: &LootStack,
     options: Option<&[i32]>,
+    defs: &[EnchantmentDef],
 ) -> Vec<(i32, i32)> {
     let is_book = stack.item == items::BOOK;
     let mut results = Vec::new();
     let ids: Vec<i32> = match options {
         Some(options) => options.to_vec(),
-        None => (0..names::enchantment_defs_all().len() as i32).collect(),
+        None => (0..defs.len() as i32).collect(),
     };
     for id in ids {
-        let Some(def) = names::enchantment_def(id) else {
+        let Some(def) = usize::try_from(id).ok().and_then(|index| defs.get(index)) else {
             continue;
         };
         if !def.is_primary(stack.item) && !is_book {
@@ -1107,24 +1124,27 @@ fn available_enchantments(
 }
 
 /// `WeightedRandom.getRandomItem`：总权重为 0 时返回 `None`。
-fn weighted_random(items: &[(i32, i32)], random: &dyn RandomSource) -> Option<usize> {
+fn weighted_random(
+    items: &[(i32, i32)],
+    defs: &[EnchantmentDef],
+    random: &dyn RandomSource,
+) -> Option<usize> {
+    let weight_of = |enchantment: i32| {
+        usize::try_from(enchantment)
+            .ok()
+            .and_then(|index| defs.get(index))
+            .map_or(1, |def| def.weight)
+    };
     let total: i32 = items
         .iter()
-        .map(|(enchantment, _)| {
-            names::enchantment_def(*enchantment)
-                .map(|def| def.weight)
-                .unwrap_or(1)
-        })
+        .map(|(enchantment, _)| weight_of(*enchantment))
         .fold(0, i32::wrapping_add);
     if total == 0 {
         return None;
     }
     let mut selection = random.next_int(total);
     for (index, (enchantment, _)) in items.iter().enumerate() {
-        let weight = names::enchantment_def(*enchantment)
-            .map(|def| def.weight)
-            .unwrap_or(1);
-        selection = selection.wrapping_sub(weight);
+        selection = selection.wrapping_sub(weight_of(*enchantment));
         if selection < 0 {
             return Some(index);
         }

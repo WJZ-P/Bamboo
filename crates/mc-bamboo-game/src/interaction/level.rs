@@ -533,7 +533,7 @@ impl Level for RegionLevel<'_> {
                     .set_drop_chance(slot, chances.get(slot_name(slot)).copied().unwrap_or(0.0));
             }
         }
-        let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
             return Vec::new();
         };
         let level =
@@ -632,7 +632,7 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         loot_table: &str,
     ) -> Vec<(mc_bamboo_protocol::item::ItemStack, i32)> {
-        let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
             return Vec::new();
         };
         // `lowResolutionPosition(level, pos)`：坐标分别除以 30 / 20 / 30 后 floor，
@@ -666,7 +666,7 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool {
-        let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
             return false;
         };
         let level =
@@ -733,7 +733,7 @@ impl Level for RegionLevel<'_> {
         key: &ItemStack,
         loot_table: &str,
     ) -> Vec<ItemStack> {
-        let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
             return Vec::new();
         };
         // `resolveItemsToEject`：VAULT 参数集（ORIGIN / luck / THIS_ENTITY / TOOL），
@@ -774,7 +774,7 @@ impl Level for RegionLevel<'_> {
         player: i32,
         tool: &ItemStack,
     ) -> ItemStack {
-        let Ok(table) = mc_bamboo_loot::LootTable::from_name(table) else {
+        let Ok(table) = self.loot_global.data.loot.table(table) else {
             return ItemStack::empty();
         };
         let player = self.players.get(&PlayerId(player));
@@ -816,7 +816,7 @@ impl Level for RegionLevel<'_> {
     }
 
     fn vault_random_display_item(&mut self, loot_table: &str, pos: BlockPos) -> ItemStack {
-        let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
             return ItemStack::empty();
         };
         // `getRandomDisplayItemFromLootTable`：`LootParams(ORIGIN=atCenterOf(pos))`
@@ -1033,8 +1033,12 @@ impl Level for RegionLevel<'_> {
         random: &dyn mc_bamboo_blocks::random::RandomSource,
     ) {
         use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
-        let levels =
-            mc_bamboo_loot::mob_spawn_enchantments(&game_stack_to_loot(stack), special, random);
+        let levels = mc_bamboo_loot::mob_spawn_enchantments(
+            &self.loot_global.data.loot,
+            &game_stack_to_loot(stack),
+            special,
+            random,
+        );
         if !levels.is_empty() {
             let mut patch = stack.patch();
             patch.put(
@@ -2137,6 +2141,7 @@ impl Level for RegionLevel<'_> {
     ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
         Some(crate::merchant::generate_offers(
             request,
+            &self.loot_global.data.loot,
             self.loot_sequences,
         ))
     }

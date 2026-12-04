@@ -44,9 +44,11 @@ use crate::{
 /// never forms a cycle.
 const MAX_VEHICLE_DEPTH: usize = 4;
 
-/// 对一个内联谓词求值。`tag` 是命令里写的 SNBT 值。
+/// 对一个内联谓词求值。`tag` 是命令里写的 SNBT 值；里面的标签和按名字的引用按世界
+/// 当前那一代解析。
 ///
-/// Evaluate one inline predicate. `tag` is the SNBT value written in the command.
+/// Evaluate one inline predicate. `tag` is the SNBT value written in the command; its tags
+/// and references by name resolve in the world's current generation.
 pub(crate) fn test(
     region: &mut Region,
     origin: Vec3,
@@ -54,17 +56,61 @@ pub(crate) fn test(
     tag: &Tag,
 ) -> Result<bool, CommandFail> {
     let json = tag_to_json(tag, None);
-    let condition =
-        LootCondition::parse(&json).map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
+    let data = region.global.data.clone();
+    let condition = data
+        .loot
+        .scope(|| LootCondition::parse(&json))
+        .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
+    let looking_at = json.to_string().contains("looking_at");
+    test_condition(region, origin, entity, &condition, looking_at)
+}
+
+/// 对世界当前那一代 `predicate` 注册表里的一个名字求值。
+///
+/// Evaluate one name of the `predicate` registry in the world's current generation.
+pub(crate) fn test_named(
+    region: &mut Region,
+    origin: Vec3,
+    entity: Option<Target>,
+    name: &str,
+) -> Result<bool, CommandFail> {
+    use mc_bamboo_loot::data::Kind;
+    let data = region.global.data.clone();
+    let missing = || {
+        crate::command::feedback::fail_with(
+            "argument.resource_or_id.no_such_element",
+            [name.into(), "minecraft:predicate".into()],
+        )
+    };
+    let condition = data
+        .loot
+        .predicate(name)
+        .map_err(|_| fail("command.failed"))?
+        .ok_or_else(missing)?;
+    // 引用别的谓词时不往下追原文，直接当作可能用到 `looking_at`。
+    // A predicate that references another is not followed through its text; it is taken
+    // as possibly using `looking_at`.
+    let looking_at = data
+        .loot
+        .text(Kind::Predicate, name)
+        .is_some_and(|text| text.contains("looking_at") || text.contains("reference"));
+    test_condition(region, origin, entity, &condition, looking_at)
+}
+
+fn test_condition(
+    region: &mut Region,
+    origin: Vec3,
+    entity: Option<Target>,
+    condition: &LootCondition,
+    looking_at: bool,
+) -> Result<bool, CommandFail> {
     let mut this_entity = entity.and_then(|target| entity_view(region, target, 0));
     // `looking_at` 要打射线、借可变的方块视图，只在谓词里真有它时才算：先建好视角树，
     // 再给树里出现的每名玩家（来源本身、载具、乘客、目标）各打一次射线。
     // `looking_at` casts a ray through the mutable block view, so it is computed only when
     // the predicate mentions it: build the view tree first, then cast one ray per player
     // in the tree (the source, vehicles, passengers, targets).
-    if json.to_string().contains("looking_at")
-        && let Some(view) = this_entity.as_mut()
-    {
+    if looking_at && let Some(view) = this_entity.as_mut() {
         let mut names = Vec::new();
         players_in(view, &mut names);
         let rays: Vec<(String, Option<Target>)> = names
@@ -598,6 +644,10 @@ impl LevelView for CommandLevel<'_> {
             .chunks
             .block(BlockPos::new(x, y, z))
             .map(BlockState)
+    }
+
+    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
+        &self.region.global.data.loot
     }
 
     fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {

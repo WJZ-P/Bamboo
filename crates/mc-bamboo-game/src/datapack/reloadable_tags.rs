@@ -62,7 +62,7 @@ impl ReloadableTags {
         Ok(Self { groups })
     }
 
-    #[cfg(feature = "oracle-samples")]
+    #[cfg(any(test, feature = "oracle-samples"))]
     pub(crate) fn groups(&self) -> &BTreeMap<&'static str, BTreeMap<String, Vec<String>>> {
         &self.groups
     }

@@ -267,6 +267,13 @@ impl LevelView for ChunkLevel<'_> {
         self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
     }
 
+    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
+        match self.global {
+            Some(global) => &global.data.loot,
+            None => mc_bamboo_loot::LootData::built_in(),
+        }
+    }
+
     fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
         self.global?
             .data

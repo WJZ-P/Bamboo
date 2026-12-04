@@ -1188,7 +1188,11 @@ fn biome_matches(region: &Region, pos: BlockPos, wanted: &str) -> Result<bool, C
     let pos = super::blocks::loaded_block(region, pos)?;
     let biome = predicate_view::biome_at(region, pos).ok_or_else(|| fail("command.failed"))?;
     Ok(match wanted.strip_prefix('#') {
-        Some(tag) => mc_bamboo_loot::tag_ids("minecraft:worldgen/biome", tag)
+        Some(tag) => region
+            .global
+            .data
+            .tag_snapshot
+            .find("minecraft:worldgen/biome", tag)
             .is_some_and(|ids| ids.contains(&biome)),
         None => mc_bamboo_loot::biome_id(wanted) == Some(biome),
     })
@@ -1250,11 +1254,16 @@ fn named_condition(
         "dimension" => text("dimension")
             .and_then(|name| dimension_matches(name, context.dim))
             .map(Verdict::Bool),
-        "predicate" => value("predicate")
-            .and_then(Value::as_nbt)
-            .ok_or_else(|| fail("command.failed"))
-            .and_then(|tag| predicate_view::test(region, context.position, context.entity, tag))
-            .map(Verdict::Bool),
+        "predicate" => match value("predicate") {
+            Some(Value::Nbt(tag)) => {
+                predicate_view::test(region, context.position, context.entity, tag)
+            }
+            Some(Value::String(name)) => {
+                predicate_view::test_named(region, context.position, context.entity, name)
+            }
+            _ => Err(fail("command.failed")),
+        }
+        .map(Verdict::Bool),
         // 官方 `if|unless function <名字>` 没有 `executes`，写在链尾的命令解析就不通过
         // （`ContextChain.tryFlatten`），走不到这里；链中间的走 `function_condition`。
         // Official `if|unless function <name>` has no `executes`, so a command ending

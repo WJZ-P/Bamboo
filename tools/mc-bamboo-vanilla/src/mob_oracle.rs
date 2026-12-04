@@ -2083,6 +2083,7 @@ impl Level for MobLevel {
     ) -> Option<Vec<mc_bamboo_protocol::merchant::MerchantOffer>> {
         Some(mc_bamboo_game::merchant::generate_offers(
             request,
+            mc_bamboo_loot::LootData::built_in(),
             &self.loot_sequences,
         ))
     }

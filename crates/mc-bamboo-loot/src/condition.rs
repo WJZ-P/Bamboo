@@ -631,9 +631,12 @@ fn optional_bool_field(
 
 /// 按注册表名字展开条件引用。
 fn parse_reference(name: &str, what: &str, depth: usize) -> Result<LootCondition> {
-    // 数据包的覆盖层优先，没有才是内置的谓词。
-    // The data pack overlay first, the built-in predicate otherwise.
-    let raw = crate::overlay::predicate(name)
+    // 按正在解析的那一代查：数据包的那一层优先，没有才是内置的谓词。
+    // Looked up in the generation being parsed for: the data pack layer first, the
+    // built-in predicate otherwise.
+    let name = &crate::entity_parts::namespaced(name);
+    crate::data::record(crate::data::Kind::Predicate, name);
+    let raw = crate::data::current(|data| data.text(crate::data::Kind::Predicate, name))
         .ok_or_else(|| LootError::Invalid(format!("unknown loot condition `{name}` in {what}")))?;
     let value: Value = serde_json::from_str(&raw)
         .map_err(|error| LootError::Invalid(format!("{name}: {error}")))?;

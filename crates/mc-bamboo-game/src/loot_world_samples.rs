@@ -40,22 +40,26 @@ pub fn with_world<T>(evaluate: impl FnOnce(&dyn LevelView) -> T) -> T {
     ))
 }
 
-/// 用已选择指定包的游戏世界运行同一组掉落条件和修饰器。
-/// Evaluate loot conditions and modifiers with the packs selected in a game world.
+/// 用已选择指定包的游戏世界运行同一组掉落条件和修饰器。第二个参数是这一代机器读燃料
+/// 数值用的配方源。
+///
+/// Evaluate loot conditions and modifiers with the packs selected in a game world. The
+/// second argument is the recipe source machines of this generation read fuel numbers
+/// through.
 pub fn with_packs<T>(
     folder: &std::path::Path,
     config: &mc_bamboo_datapack::PackConfig,
-    evaluate: impl FnOnce(&dyn LevelView) -> T,
+    evaluate: impl FnOnce(&dyn LevelView, &mc_bamboo_recipes::RecipeSource) -> T,
 ) -> std::io::Result<T> {
     let mut global = crate::global::Global::default();
     global.packs = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
     let mut region = Region::new(2, 20, false);
     global.publish(&mut region);
-    Ok(evaluate(&ChunkLevel::new(
-        &region.chunks,
-        &region.global,
-        region.facts,
-    )))
+    let recipes = region.global.data.recipe_source();
+    Ok(evaluate(
+        &ChunkLevel::new(&region.chunks, &region.global, region.facts),
+        &recipes,
+    ))
 }
 
 /// 返回本代测试命名空间内的服务端标签，创建失败时交回加载错误。

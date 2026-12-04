@@ -286,7 +286,6 @@ pub(crate) fn on_player_command(
     match region
         .global
         .data
-        .tag_snapshot
         .with_parser(|| commands().graph.parse(command, level))
     {
         Ok(parsed) => {
@@ -600,7 +599,6 @@ pub(crate) fn run_prefixed(
     match region
         .global
         .data
-        .tag_snapshot
         .with_parser(|| commands().graph.parse(command, source::level(region, id)))
     {
         Ok(parsed) => run(port, region, id, command, parsed),
@@ -638,7 +636,6 @@ pub(crate) fn run_block_command(
     match region
         .global
         .data
-        .tag_snapshot
         .with_parser(|| commands().graph.parse(command, source::level(region, id)))
     {
         Ok(parsed) => {
@@ -854,7 +851,7 @@ pub(crate) fn on_suggestion(
             datapack_suggestions::while_suggesting(snapshot, || {
                 tag::while_suggesting(region, id, body, || {
                     attribute::while_suggesting(region, id, body, || {
-                        region.global.data.tag_snapshot.with_parser(|| {
+                        region.global.data.with_parser(|| {
                             commands().graph.suggestions(body, cursor, level, &names)
                         })
                     })

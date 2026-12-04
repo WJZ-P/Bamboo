@@ -980,29 +980,24 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
     mc_bamboo_data::reset_tags();
 }
 
-/// 阶段 5 的第一部分：数据包里的战利品表、谓词、物品修饰器。新名字的表查得到；同名的
-/// 文件盖掉内置的表；表里按名字引用的谓词和物品修饰器（26.3 的写法：条件 / 函数的位置
-/// 上直接写名字；修饰器文件可以是一个函数或者一个数组）都解析到数据包里的那一份。停用
-/// 以后回到内置的。
+/// 数据包里的战利品表、谓词、物品修饰器归加载它们的那一代：新名字的表查得到；同名的
+/// 文件盖掉内置的表；表里按名字引用的谓词和物品修饰器（26.3 的写法：`condition` /
+/// `modifier` 的位置上直接写名字）都解析到数据包里的那一份；命令里的名字参数在解析期按这一代查。别的
+/// 世界（这里用内置的那一份代表）看不到这些；停用以后回到内置的。
 ///
-/// 覆盖层是进程里的一份，所以这里只盖一张别的测试不读的表，结束时换回空的。
-///
-/// The first part of stage 5: loot tables, predicates and item modifiers from data packs.
-/// A table under a new name is found; a file of the same name replaces the built-in
-/// table; a predicate and an item modifier referenced by name (the 26.3 spelling: the
-/// bare name in place of a condition / function; a modifier file may be one function or
-/// an array) both resolve to the data pack's. Disabling the pack returns to the built-in
-/// data.
-///
-/// The overlay is one per process, so this only replaces a table no other test reads and
-/// restores the empty overlay at the end.
+/// Loot tables, predicates and item modifiers from data packs belong to the generation
+/// that loaded them. A table under a new name is found; a file of the same name replaces
+/// the built-in table; a predicate and an item modifier referenced by name (the 26.3
+/// spelling: the bare name in place of a `condition` / `modifier`) both resolve to the data
+/// pack's; a name argument of a command is looked up in this generation while parsing.
+/// Another world (the built-in data stands for it here) sees none of it, and disabling the
+/// pack returns to the built-in data.
 #[test]
 fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
-    use mc_bamboo_loot::{LootTable, overlay};
+    use mc_bamboo_loot::{LootData, data::Kind};
 
     const SLAB: &str = "minecraft:blocks/petrified_oak_slab";
-    let built_in = format!("{:?}", LootTable::from_name(SLAB).expect("内置的表"));
-    assert!(LootTable::from_name("test:gift").is_err());
+    let built_in = format!("{:?}", LootData::built_in().table(SLAB).expect("内置的表"));
 
     let packs = Packs::new("tables");
     packs.pack("t");
@@ -1010,53 +1005,69 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
         "t/data/test/loot_table/gift.json",
         r#"{"type": "minecraft:gift", "pools": [{"rolls": 1, "entries": [{
             "type": "minecraft:item", "name": "minecraft:stick",
-            "conditions": ["test:never"],
-            "functions": ["test:three"]
+            "condition": "test:always",
+            "modifier": "test:three"
         }]}]}"#,
     );
-
     packs.write(
         "t/data/test/predicate/never.json",
         r#"{"type": "minecraft:random_chance", "chance": 0.0}"#,
+    );
+    packs.write(
+        "t/data/test/predicate/always.json",
+        r#"{"type": "minecraft:inverted", "term": "test:never"}"#,
     );
     packs.write(
         "t/data/test/item_modifier/three.json",
         r#"{"type": "minecraft:set_count", "count": 3}"#,
     );
     packs.write(
-        "t/data/test/item_modifier/both.json",
-        r#"[{"type": "minecraft:set_count", "count": 3},
-            {"type": "minecraft:set_count", "count": 5}]"#,
+        "t/data/test/item_modifier/five.json",
+        r#"{"type": "minecraft:sequence", "functions": [
+            "test:three", {"type": "minecraft:set_count", "count": 5}]}"#,
     );
-    packs.write("t/data/test/item_modifier/broken.json", r#"{"type": 7}"#);
     packs.write(
         "t/data/minecraft/loot_table/blocks/petrified_oak_slab.json",
         r#"{"type": "minecraft:block", "pools": []}"#,
+    );
+    packs.write(
+        "t/data/test/function/gate.mcfunction",
+        "execute if predicate test:always run scoreboard players set #yes x 1\n\
+         execute if predicate test:never run scoreboard players set #no x 1\n\
+         execute unless predicate test:never run scoreboard players set #unless x 1\n",
     );
     let mut world = harness(&[], &[]);
     world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     world.global.publish(&mut world.region);
 
-    // 新表解析得出来，说明它引用的谓词也是从数据包里找到的。
-    // The new table parses, so the predicate it references was found in the pack too.
-    LootTable::from_name("test:gift").expect("数据包里的表");
-    // 按名字引用的谓词解析到数据包里的那一份；不存在的名字照旧报错。
-    // A predicate referenced by name resolves to the data pack's; a name that does not
-    // exist is still an error.
-    let reference = |name: &str| mc_bamboo_loot::LootCondition::parse(&serde_json::json!(name));
-    assert!(reference("test:never").is_ok());
-    assert!(reference("test:missing").is_err());
+    let loot = Arc::clone(&world.region.global.data.loot);
+    assert!(!Arc::ptr_eq(&loot, LootData::built_in()));
+    // 新表解析得出来，说明它引用的谓词和修饰器也是从这一代里找到的；内置的那一份没有它。
+    // The new table parses, so the predicate and the modifier it references were found in
+    // this generation too; the built-in data does not have it.
+    loot.table("test:gift").expect("数据包里的表");
+    assert!(LootData::built_in().table("test:gift").is_err());
+    assert!(loot.contains(Kind::Predicate, "test:never"));
+    assert!(!LootData::built_in().contains(Kind::Predicate, "test:never"));
+    assert!(
+        loot.predicate("test:missing")
+            .expect("没有不算错")
+            .is_none()
+    );
     assert_ne!(
-        format!("{:?}", LootTable::from_name(SLAB).expect("被盖掉的表")),
+        format!("{:?}", loot.table(SLAB).expect("被盖掉的表")),
         built_in
     );
-    assert!(overlay::item_modifier("test:three").is_some());
-    assert!(overlay::item_modifier("test:both").is_some());
-    assert!(overlay::item_modifier("test:broken").is_none());
-    assert!(overlay::item_modifier("test:missing").is_none());
+    assert_eq!(
+        format!("{:?}", LootData::built_in().table(SLAB).expect("内置的表")),
+        built_in
+    );
+    assert!(loot.item_modifier("test:three").is_some());
+    assert!(loot.item_modifier("test:five").is_some());
+    assert!(loot.item_modifier("test:missing").is_none());
 
     world.run("item replace entity @s hotbar.1 with stone");
-    world.run("item modify entity @s hotbar.1 test:both");
+    world.run("item modify entity @s hotbar.1 test:five");
     let slot = crate::inventory::menu_slot(1);
     assert_eq!(
         world.region.players[&world.id].inventory.slots[slot].count,
@@ -1067,6 +1078,46 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
         world.region.players[&world.id].inventory.slots[slot].count,
         3
     );
+    // 没有的名字在解析期报 `no_such_element`，命令不执行。
+    // A missing name fails to parse with `no_such_element`; the command does not run.
+    world.run("item modify entity @s hotbar.1 test:missing");
+    assert_eq!(world.count("argument.resource_or_id.no_such_element"), 1);
+    assert_eq!(
+        world.region.players[&world.id].inventory.slots[slot].count,
+        3
+    );
+
+    // 命令和编译好的函数里的名字谓词是同一个答案。
+    // A named predicate gives the same answer in a command and in a compiled function.
+    world.run("execute if predicate test:always run scoreboard players set #direct x 1");
+    world.run("execute if predicate test:never run scoreboard players set #never x 1");
+    world.run("function test:gate");
+    assert_eq!(world.score("#direct"), Some(1));
+    assert_eq!(world.score("#never"), None);
+    assert_eq!(world.score("#yes"), Some(1));
+    assert_eq!(world.score("#no"), None);
+    assert_eq!(world.score("#unless"), Some(1));
+
+    // `/loot` 的表参数：名字取这一代的表，内联的表里按名字的引用也看这一代。
+    // The table argument of `/loot`: a name is this generation's table, and references by
+    // name inside an inline table resolve in this generation too.
+    world.run("clear @s");
+    world.run("loot give @s loot test:gift");
+    let sticks = |world: &Harness| -> i32 {
+        world.region.players[&world.id]
+            .inventory
+            .slots
+            .iter()
+            .filter(|stack| stack.item == mc_bamboo_data::items::STICK)
+            .map(|stack| stack.count)
+            .sum()
+    };
+    assert_eq!(sticks(&world), 3);
+    world.run(
+        "loot give @s loot {pools:[{rolls:1,entries:[{type:\"minecraft:item\",\
+         name:\"minecraft:stick\",modifier:\"test:five\"}]}]}",
+    );
+    assert_eq!(sticks(&world), 8);
 
     world.run("datapack disable \"file/t\"");
     for _ in 0..20_000 {
@@ -1076,14 +1127,90 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    assert!(LootTable::from_name("test:gift").is_err());
-    assert!(reference("test:never").is_err());
-    assert_eq!(
-        format!("{:?}", LootTable::from_name(SLAB).expect("内置的表")),
-        built_in
-    );
-    assert!(overlay::item_modifier("test:three").is_none());
-    overlay::install(overlay::Overlay::default());
+    world.global.publish(&mut world.region);
+    // 没有包改这六张表时，这一代直接用内置的那一份，不另建。
+    // With no pack touching the six registries the generation uses the built-in value
+    // itself instead of building another.
+    assert!(Arc::ptr_eq(
+        &world.region.global.data.loot,
+        LootData::built_in()
+    ));
+    world.run("item modify entity @s hotbar.1 test:three");
+    assert_eq!(world.count("argument.resource_or_id.no_such_element"), 2);
+    // 旧的一代没有别人拿着：世界换代以后只剩这里的一个引用。
+    // Nothing else holds the old generation: once the world moved on, the reference here
+    // is the only one left.
+    assert_eq!(Arc::strong_count(&loot), 1);
+}
+
+/// 六张表里任何一个条目解不出来、引用绑不上或者绕回自己，整个候选作废，世界留在原来
+/// 那一代（官方 `ReloadableServerRegistries.reload`）。
+///
+/// One element of the six registries that fails to decode, a reference that does not bind
+/// or one that loops back voids the whole candidate and the world keeps its generation
+/// (official `ReloadableServerRegistries.reload`).
+#[test]
+fn a_bad_loot_element_voids_the_whole_candidate() {
+    let cases: [(&str, &str, &str); 5] = [
+        (
+            "item_modifier/broken.json",
+            r#"{"type": 7}"#,
+            "decode failure",
+        ),
+        (
+            "item_modifier/list.json",
+            r#"[{"type": "minecraft:set_count", "count": 3}]"#,
+            "the registry root is one typed function",
+        ),
+        (
+            "predicate/dangling.json",
+            r#"{"type": "minecraft:inverted", "term": "test:missing"}"#,
+            "unbound reference",
+        ),
+        (
+            "predicate/loop.json",
+            r#"{"type": "minecraft:inverted", "term": "test:loop"}"#,
+            "recursive reference",
+        ),
+        (
+            "loot_table/dangling.json",
+            r#"{"pools": [{"rolls": 1, "entries": [
+                {"type": "minecraft:loot_table", "value": "test:missing"}]}]}"#,
+            "unbound table",
+        ),
+    ];
+    for (file, text, why) in cases {
+        let packs = Packs::new("bad-loot");
+        packs.pack("good");
+        packs.write(
+            "good/data/test/item_modifier/three.json",
+            r#"{"type": "minecraft:set_count", "count": 3}"#,
+        );
+        let mut world = harness(&[], &[]);
+        world.global.packs =
+            PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+        world.global.publish(&mut world.region);
+        let committed = Arc::clone(&world.global.packs.data);
+        packs.write(&format!("good/data/test/{file}"), text);
+        packs.write(
+            "good/data/test/item_modifier/later.json",
+            r#"{"type": "minecraft:set_count", "count": 4}"#,
+        );
+        world.run("reload");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while world.global.packs.pending.is_some() {
+            assert!(std::time::Instant::now() < deadline, "reload timed out");
+            super::tick(&mut world.global, &mut world.region);
+            std::thread::yield_now();
+        }
+        assert!(
+            Arc::ptr_eq(&committed, &world.global.packs.data),
+            "{why}: the candidate was committed"
+        );
+        assert_eq!(world.count("commands.reload.failure"), 1, "{why}");
+        assert!(committed.loot.item_modifier("test:three").is_some());
+        assert!(committed.loot.item_modifier("test:later").is_none());
+    }
 }
 
 /// 函数按新一代的标签编译：包里新加的方块标签在第一次加载时就能写进函数的 `if block`

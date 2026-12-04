@@ -20,23 +20,65 @@ use mc_bamboo_protocol::{
     item::ItemStack,
 };
 
+use crate::source::{FuelStation, RecipeSource};
+
 /// 官方 `cooking/fast_burn_time_reduction_factor`：快速炉把燃烧时间除以它。
 const FAST_BURN_TIME_REDUCTION_FACTOR: i32 = 2;
 
 /// 官方 `ResolvableInt.get`：常量直接用，引用查注册表，查不到时用调用方给的默认值。
-fn resolve_int(value: &ResolvableInt, fast_cooking: bool, default: i32) -> i32 {
+///
+/// 这一代带着自己的求值（数据包动过战利品族或标签）就按它算，否则用内置的数值表。
+///
+/// Official `ResolvableInt.get`: a constant as is, a reference through the registry, the
+/// caller's default when it is missing. A generation carrying its own evaluation (its
+/// packs touch the loot family or the tags) goes through it; otherwise the built-in table.
+fn resolve_int(
+    value: &ResolvableInt,
+    recipes: &RecipeSource,
+    station: FuelStation,
+    default: i32,
+) -> i32 {
     match value {
         ResolvableInt::Constant(value) => *value,
-        ResolvableInt::Reference(key) => int_reference(key, fast_cooking).unwrap_or(default),
+        ResolvableInt::Reference(key) => match recipes.fuel_numbers() {
+            Some(numbers) => numbers.int(key, station),
+            None => int_reference(key, station.fast_cooking()),
+        }
+        .unwrap_or(default),
     }
 }
 
 /// 官方 `ResolvableFloat.get`，语义和 [`resolve_int`] 一样。
-fn resolve_float(value: &ResolvableFloat, fast_cooking: bool, default: f32) -> f32 {
+fn resolve_float(
+    value: &ResolvableFloat,
+    recipes: &RecipeSource,
+    station: FuelStation,
+    default: f32,
+) -> f32 {
     match value {
         ResolvableFloat::Constant(value) => *value,
-        ResolvableFloat::Reference(key) => float_reference(key, fast_cooking).unwrap_or(default),
+        ResolvableFloat::Reference(key) => match recipes.fuel_numbers() {
+            Some(numbers) => numbers.float(key, station),
+            None => float_reference(key, station.fast_cooking()),
+        }
+        .unwrap_or(default),
     }
+}
+
+/// 内置的 `context_int_provider` 按名字求出来的值（写死的那张表），给按注册表求值的实现
+/// 对照用。
+///
+/// The value of a built-in `context_int_provider` by name from the hard-coded table, for
+/// checking an implementation that evaluates the registry.
+pub fn built_in_fuel_int(key: &str, station: FuelStation) -> Option<i32> {
+    int_reference(key, station.fast_cooking())
+}
+
+/// 内置的 `context_float_provider` 按名字求出来的值，用途同 [`built_in_fuel_int`]。
+///
+/// The value of a built-in `context_float_provider` by name; see [`built_in_fuel_int`].
+pub fn built_in_fuel_float(key: &str, station: FuelStation) -> Option<f32> {
+    float_reference(key, station.fast_cooking())
 }
 
 /// 官方 `ContextIntProviders.bootstrap` 注册的数值。
@@ -106,15 +148,25 @@ fn float_reference(key: &str, fast_cooking: bool) -> Option<f32> {
 /// `getSpeedMultiplier` 一起取。
 ///
 /// 没有组件时返回 `None`，调用方按 `(0, 1.0)` 处理（官方 `getFromItem` 的默认值）。
-/// `fast_cooking` 是高炉和烟熏炉：燃料的 `cooking/time_*` 引用会除以 2。
-pub fn cooking_fuel(stack: &ItemStack, fast_cooking: bool) -> Option<(i32, f32)> {
+/// `station` 是哪种炉子：内置的 `cooking/time_*` 在高炉和烟熏炉上会除以 2。按名字引用的
+/// 数值按 `recipes` 那一代求。
+///
+/// `None` without the component; callers treat that as `(0, 1.0)` (the official
+/// `getFromItem` defaults). `station` is the kind of furnace: the built-in
+/// `cooking/time_*` halve on blast furnaces and smokers. Numbers referred to by name are
+/// evaluated in the generation of `recipes`.
+pub fn cooking_fuel(
+    recipes: &RecipeSource,
+    stack: &ItemStack,
+    station: FuelStation,
+) -> Option<(i32, f32)> {
     match crate::matching::resolved(stack, kinds::COOKING_FUEL)? {
         ComponentValue::CookingFuel {
             burn_time,
             speed_multiplier,
         } => Some((
-            resolve_int(&burn_time, fast_cooking, 0),
-            resolve_float(&speed_multiplier, fast_cooking, 1.0),
+            resolve_int(&burn_time, recipes, station, 0),
+            resolve_float(&speed_multiplier, recipes, station, 1.0),
         )),
         _ => None,
     }
@@ -122,15 +174,19 @@ pub fn cooking_fuel(stack: &ItemStack, fast_cooking: bool) -> Option<(i32, f32)>
 
 /// `brewing_fuel` 组件求值后的使用次数和速度乘数。
 ///
-/// 没有组件时返回 `None`，调用方按 `(0, 1.0)` 处理。
-pub fn brewing_fuel(stack: &ItemStack) -> Option<(i32, f32)> {
+/// 没有组件时返回 `None`，调用方按 `(0, 1.0)` 处理。按名字引用的数值按 `recipes`
+/// 那一代求。
+///
+/// `None` without the component; callers treat that as `(0, 1.0)`. Numbers referred to by
+/// name are evaluated in the generation of `recipes`.
+pub fn brewing_fuel(recipes: &RecipeSource, stack: &ItemStack) -> Option<(i32, f32)> {
     match crate::matching::resolved(stack, kinds::BREWING_FUEL)? {
         ComponentValue::BrewingFuel {
             uses,
             speed_multiplier,
         } => Some((
-            resolve_int(&uses, false, 0),
-            resolve_float(&speed_multiplier, false, 1.0),
+            resolve_int(&uses, recipes, FuelStation::BrewingStand, 0),
+            resolve_float(&speed_multiplier, recipes, FuelStation::BrewingStand, 1.0),
         )),
         _ => None,
     }

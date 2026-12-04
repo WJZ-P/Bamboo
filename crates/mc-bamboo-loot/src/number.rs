@@ -8,7 +8,6 @@
 //! 取随机数的顺序和官方一致：聚合按 `inputs` 顺序、离散按 `cases` 顺序。
 
 use mc_bamboo_core::mth::{cos as mth_cos, sin as mth_sin};
-use mc_bamboo_data::loot;
 use mc_bamboo_nbt::{Tag, path::NbtPath};
 use serde_json::{Map, Value};
 
@@ -851,10 +850,12 @@ fn parse_int_provider_at(value: &Value, what: &str, depth: usize) -> Result<IntP
             .map_err(|_| invalid(format!("{what} is out of int range")));
     }
     if let Some(name) = value.as_str() {
-        let raw = loot::context_int_provider(name)
+        let name = &crate::entity_parts::namespaced(name);
+        crate::data::record(crate::data::Kind::IntProvider, name);
+        let raw = crate::data::current(|data| data.text(crate::data::Kind::IntProvider, name))
             .ok_or_else(|| invalid(format!("unknown int provider `{name}` in {what}")))?;
         let parsed: Value =
-            serde_json::from_str(raw).map_err(|error| invalid(format!("{name}: {error}")))?;
+            serde_json::from_str(&raw).map_err(|error| invalid(format!("{name}: {error}")))?;
         return parse_int_provider_at(&parsed, what, depth + 1);
     }
     let object = object(value, what)?;
@@ -1089,10 +1090,12 @@ fn parse_float_provider_at(value: &Value, what: &str, depth: usize) -> Result<Fl
         return Ok(FloatProvider::Constant(f32_value(value, what)?));
     }
     if let Some(name) = value.as_str() {
-        let raw = loot::context_float_provider(name)
+        let name = &crate::entity_parts::namespaced(name);
+        crate::data::record(crate::data::Kind::FloatProvider, name);
+        let raw = crate::data::current(|data| data.text(crate::data::Kind::FloatProvider, name))
             .ok_or_else(|| invalid(format!("unknown float provider `{name}` in {what}")))?;
         let parsed: Value =
-            serde_json::from_str(raw).map_err(|error| invalid(format!("{name}: {error}")))?;
+            serde_json::from_str(&raw).map_err(|error| invalid(format!("{name}: {error}")))?;
         return parse_float_provider_at(&parsed, what, depth + 1);
     }
     let object = object(value, what)?;

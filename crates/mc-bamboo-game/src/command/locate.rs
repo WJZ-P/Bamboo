@@ -100,9 +100,10 @@ fn biome(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let wanted = argument(parsed, "biome")?;
+    let data = region.global.data.clone();
     let tag = wanted
         .strip_prefix('#')
-        .and_then(|tag| mc_bamboo_loot::tag_ids(BIOME_REGISTRY, tag));
+        .and_then(|tag| data.tag_snapshot.find(BIOME_REGISTRY, tag));
     let id = mc_bamboo_loot::biome_id(wanted);
     let matches = |biome| id == Some(biome) || tag.is_some_and(|ids| ids.contains(&biome));
     let origin = BlockPos::containing(source::of(region, source).position);
@@ -147,9 +148,10 @@ fn poi(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let wanted = argument(parsed, "poi")?;
+    let data = region.global.data.clone();
     let tag = wanted
         .strip_prefix('#')
-        .and_then(|tag| mc_bamboo_loot::tag_ids(POI_REGISTRY, tag));
+        .and_then(|tag| data.tag_snapshot.find(POI_REGISTRY, tag));
     let kind = mc_bamboo_data::poi::poi_type_id(wanted);
     let matches = |id| kind == Some(id) || tag.is_some_and(|ids| ids.contains(&i32::from(id)));
     let origin = BlockPos::containing(source::of(region, source).position);
