@@ -21,10 +21,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_world::{
-    column::{ChunkColumn, ChunkColumnParts},
-    director::ChunkBundle,
-    light::generate::GeneratedLight,
-    poi::PoiColumn,
+    column::ChunkColumn, director::ChunkBundle, light::generate::GeneratedLight, poi::PoiColumn,
 };
 
 use crate::{
@@ -667,21 +664,21 @@ impl RegionColumn {
 
     /// 把生成期算好的天空光 / 方块光装进这一柱，并标记 `isLightOn=true`。
     ///
-    /// 用 [`ChunkColumnParts::read_from`] 原样搬方块、高度图、告示牌等，只换掉两层
-    /// 光照，再用 [`ChunkColumn::from_parts`] 重建 —— 和读盘解码同一条路径，`None`
-    /// 段按官方规则处理。生成列总是合法的，正常不会重建失败；万一失败就保持原样。
+    /// 方块、高度图、告示牌等都不动，只用 [`ChunkColumn::set_light_layers`] 换掉两层
+    /// 光照；光照柱按和读盘解码相同的规则建，`None` 段按官方规则处理。生成列总是
+    /// 合法的，正常不会失败；万一失败就保持原样。
     ///
     /// Install generation-time sky/block light into this column and set
-    /// `isLightOn=true`. `ChunkColumnParts::read_from` copies blocks, heightmaps,
-    /// signs, etc.; only the two light layers are replaced before
-    /// `ChunkColumn::from_parts` rebuilds (same path as disk decode). Generated
-    /// columns are always valid; a failed rebuild keeps the original column.
+    /// `isLightOn=true`. Blocks, heightmaps, signs, etc. stay as they are; only
+    /// the two light layers are replaced through `ChunkColumn::set_light_layers`,
+    /// which builds the light columns by the same rules as disk decode.
+    /// Generated columns are always valid; on failure the column is unchanged.
     pub fn set_generated_light(&mut self, light: GeneratedLight) {
-        let mut parts = ChunkColumnParts::read_from(&self.column);
-        parts.light = [light.sky, light.block];
-        parts.light_on = true;
-        if let Ok(column) = ChunkColumn::from_parts(parts) {
-            *self.column = column;
+        if self
+            .column
+            .set_light_layers([light.sky, light.block], true)
+            .is_ok()
+        {
             self.preencoded_body = None;
         }
     }
