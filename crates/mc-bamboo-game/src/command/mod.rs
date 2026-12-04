@@ -26,6 +26,10 @@ pub(crate) fn may_use_root(line: &str, level: u8) -> bool {
 
 pub(crate) mod admin;
 pub(crate) mod advancement;
+#[cfg(feature = "oracle-samples")]
+mod advancement_replay;
+#[cfg(feature = "oracle-samples")]
+pub use advancement_replay::replay_advancement_command;
 mod attribute;
 mod blocks;
 pub(crate) mod borrow;

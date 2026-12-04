@@ -532,6 +532,19 @@ public final class ExecuteOracle {
         "advancement grant @s only minecraft:does_not_exist",
         "advancement revoke @s everything ;; advancement revoke @s everything",
         "advancement grant @s only minecraft:story/root ;; advancement revoke @s only minecraft:story/root",
+        // 失败反馈的参数：单个进度、单判据、多个进度。
+        // Arguments of the failure messages: one advancement, one criterion, several
+        // advancements.
+        "advancement grant @s only minecraft:story/root ;; advancement grant @s only minecraft:story/root",
+        "advancement grant @s only minecraft:story/root crafting_table ;; advancement grant @s only minecraft:story/root crafting_table",
+        "advancement revoke @s only minecraft:story/mine_stone",
+        "advancement revoke @s from minecraft:story/mine_stone",
+        // 挑战边框和没有显示信息的进度（配方进度）。
+        // A challenge frame and an advancement without display info (a recipe one).
+        "advancement grant @s only minecraft:nether/all_potions",
+        "advancement grant @s only minecraft:recipes/decorations/crafting_table",
+        "advancement revoke @s only minecraft:recipes/decorations/crafting_table",
+        "advancement grant @s only minecraft:recipes/decorations/crafting_table nope",
     };
 
     /**

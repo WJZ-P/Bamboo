@@ -19,6 +19,7 @@ use mc_bamboo_advancements::{
 use mc_bamboo_protocol::packet::play::{
     ProgressEntry, SeenAdvancements, SelectAdvancementsTab, UpdateAdvancements,
 };
+use mc_bamboo_protocol::text::{Color, Component};
 
 use crate::{chat, inbound::PlayerId, links::Links, player::Player, region::Region};
 
@@ -527,6 +528,41 @@ pub(crate) fn encode_save(player: &Player) -> String {
         .to_file(player.advancements.source.tree())
 }
 
+/// 官方 `Advancement.name(holder)`：聊天和命令反馈里指这个进度用的组件。有显示信息的是
+/// 方括号包着的标题，颜色照边框类型（挑战是深紫，其余是绿），悬停显示「标题、换行、描述」；
+/// 没有显示信息的是标识符的纯文本。
+///
+/// Official `Advancement.name(holder)`: the component that refers to this advancement in
+/// chat and command feedback. With display info it is the title in square brackets,
+/// coloured by frame type (dark purple for challenges, green otherwise), whose hover shows
+/// "title, line break, description"; without display info it is the identifier as plain
+/// text.
+pub(crate) fn name_component(tree: &AdvancementTree, index: usize) -> Component {
+    let node = &tree.nodes[index];
+    let Some(display) = &node.advancement.display else {
+        return Component::text(node.id.to_string());
+    };
+    let color = match display.frame {
+        Frame::Challenge => Color::DarkPurple,
+        Frame::Task | Frame::Goal => Color::Green,
+    };
+    // 官方 `ComponentUtils.mergeStyles`：标题自己已经有颜色时不盖掉它。
+    // Official `ComponentUtils.mergeStyles`: a colour the title already has is kept.
+    let has_color = matches!(
+        display.title.tag(),
+        mc_bamboo_nbt::Tag::Compound(entries) if entries.iter().any(|(key, _)| key == "color")
+    );
+    let mut hover = display.title.clone();
+    if !has_color {
+        hover = hover.color(color);
+    }
+    let hover = hover
+        .extra(Component::text("\n"))
+        .extra(display.description.clone());
+    let decorated = display.title.clone().hover_show_text(hover);
+    Component::translate("chat.square_brackets", [decorated.into()]).color(color)
+}
+
 /// 公告：官方 `AdvancementType.createAnnouncement` + `PlayerList.broadcastSystemMessage`。
 /// 规则 `minecraft:show_advancement_messages` 关掉时不发。
 pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
@@ -547,10 +583,12 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
         return;
     };
     let name = player.name.clone();
-    let title = display.title.clone();
-    let content = mc_bamboo_protocol::text::Component::translate(
+    // 官方公告的第二个参数是 `Advancement.name(holder)`：带方括号、颜色和悬停的标题。
+    // The second argument of the official announcement is `Advancement.name(holder)`:
+    // the title with its square brackets, colour and hover.
+    let content = Component::translate(
         display.frame.announcement_key(),
-        [name.into(), title.into()],
+        [name.into(), name_component(tree, index).into()],
     );
     let mut frames = Vec::new();
     mc_bamboo_protocol::frame::append_frame(

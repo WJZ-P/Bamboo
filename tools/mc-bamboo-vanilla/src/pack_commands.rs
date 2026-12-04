@@ -95,7 +95,14 @@ const FILES: &[(&str, &str)] = &[
 
 fn commands() -> Vec<String> {
     let store = "execute store success score #success result store result score #result result";
-    let mut list = Vec::new();
+    // 先把后面要读的三个分数置 0：置 0 的反馈走 multiple，数量是 0（官方只数值不是 0 的
+    // 持有者）。
+    // Zero the three scores read later first: setting 0 reports the multiple message with
+    // a count of 0 (the official command only counts holders whose value is not 0).
+    let mut list: Vec<String> = ["#fn", "#reward", "#reward_loot"]
+        .iter()
+        .map(|holder| format!("scoreboard players set {holder} result 0"))
+        .collect();
     for condition in [
         "if predicate test:yes",
         "if predicate test:no",
@@ -133,6 +140,24 @@ fn commands() -> Vec<String> {
     list.push("scoreboard players get #reward result".to_owned());
     list.push(format!("{store} run function test:revoke"));
     list.push(format!("{store} run function test:grant"));
+    list.push("scoreboard players get #reward result".to_owned());
+    // 直接跑的进度命令：反馈带进度名和玩家名，失败的那几条也一样。这个进度没有显示信息，
+    // 名字就是它的标识符。
+    // The advancement commands run directly: their feedback carries the advancement name
+    // and the player name, failures included. This advancement has no display info, so
+    // its name is its identifier.
+    for command in [
+        "advancement grant @s only test:prize",
+        "advancement revoke @s only test:prize",
+        "advancement revoke @s only test:prize",
+        "advancement grant @s only test:prize never",
+        "advancement grant @s only test:prize never",
+        "advancement grant @s only test:prize absent",
+        "advancement revoke @s from test:prize",
+        "advancement revoke @s from test:absent",
+    ] {
+        list.push(format!("{store} run {command}"));
+    }
     list.push("scoreboard players get #reward result".to_owned());
     list
 }
