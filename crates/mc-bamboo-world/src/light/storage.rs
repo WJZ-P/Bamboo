@@ -284,6 +284,13 @@ pub(crate) struct LightStorage {
     to_remove: BTreeSet<SectionPos>,
     /// `sectionsAffectedByLightUpdates`：这一轮写过的段和它们的邻居。
     affected: BTreeSet<SectionPos>,
+    /// 最近一次只登记了一个段（写的格子六个邻居都在同一段里）时登记的那一段，已经在
+    /// `affected` 里。同一段里接着写就不用再插一次。`affected` 被取走或拆开时清掉。
+    ///
+    /// The section last recorded by a write whose six neighbours share its
+    /// section; it is already in `affected`. Cleared whenever `affected` is taken
+    /// or split.
+    last_affected: Option<SectionPos>,
     /// `changedSections`：上次 [`publish`](Self::publish) 以后数据变过的段，写过、新建、丢掉的都算。
     changed: Vec<SectionPos>,
     has_inconsistencies: bool,
@@ -342,6 +349,7 @@ impl LightStorage {
             lowest_section,
             to_remove: BTreeSet::new(),
             affected: BTreeSet::new(),
+            last_affected: None,
             changed: Vec::new(),
             has_inconsistencies: false,
             last_revision: 0,
@@ -474,16 +482,35 @@ impl LightStorage {
 
     /// `getStoredLevel`。调用方先确认这一段存着光照，官方在这里不检查。
     pub(crate) fn stored_level(&self, pos: BlockPos) -> u8 {
-        let (x, y, z) = local(pos);
-        self.layer(SectionPos::of(pos))
+        self.stored_level_if_storing(pos)
             .expect("只读存着光照的区块段")
-            .get(x, y, z)
     }
 
-    /// `setStoredLevel`：写一格，记下受影响的段。
+    /// `storingLightForSection` 接着 `getStoredLevel`：这一格所在的段存着光照时是它的值，
+    /// 不存时是 `None`。传播时每一格都要先问再读，合在一起只查一次区块柱。
+    ///
+    /// `storingLightForSection` followed by `getStoredLevel`, with one column lookup.
+    #[inline]
+    pub(crate) fn stored_level_if_storing(&self, pos: BlockPos) -> Option<u8> {
+        let (x, y, z) = local(pos);
+        self.layer(SectionPos::of(pos))
+            .map(|layer| layer.get(x, y, z))
+    }
+
+    /// `setStoredLevel`：写一格，记下受影响的段。调用方先确认这一段存着光照（官方也是），
+    /// 所以这里不再像 [`layer_to_write`](Self::layer_to_write) 那样先查一遍。
+    ///
+    /// Callers check that the section stores light first, as vanilla does, so
+    /// this skips the repeated check in [`layer_to_write`](Self::layer_to_write).
     pub(crate) fn set_stored_level(&mut self, pos: BlockPos, level: u8) {
         let (x, y, z) = local(pos);
-        self.layer_to_write(SectionPos::of(pos))
+        let section = SectionPos::of(pos);
+        debug_assert!(
+            self.storing_light_for_section(section),
+            "只写存着光照的区块段"
+        );
+        self.slot_to_write(section)
+            .and_then(Option::as_mut)
             .expect("只写存着光照的区块段")
             .set(x, y, z, level);
         self.mark_affected_around(pos);
@@ -744,11 +771,22 @@ impl LightStorage {
 
     /// 这一轮写过的段，取走以后清空。
     pub(crate) fn take_affected(&mut self) -> BTreeSet<SectionPos> {
+        self.last_affected = None;
         mem::take(&mut self.affected)
     }
 
     /// `SectionPos.aroundAndAtBlockPos`：这一格和它 6 个邻居所在的段。
     fn mark_affected_around(&mut self, pos: BlockPos) {
+        // 六个邻居都在同一段里时只有这一段；和上次登记的一样就已经在集合里了。
+        let inside = |value: i32| (1..=14).contains(&(value & 15));
+        if inside(pos.x) && inside(pos.y) && inside(pos.z) {
+            let section = SectionPos::of(pos);
+            if self.last_affected != Some(section) {
+                self.affected.insert(section);
+                self.last_affected = Some(section);
+            }
+            return;
+        }
         let range = |value: i32| ((value - 1) >> 4)..=((value + 1) >> 4);
         for x in range(pos.x) {
             for y in range(pos.y) {
@@ -819,6 +857,7 @@ impl LightStorage {
             lowest_section: self.lowest_section,
             to_remove: BTreeSet::new(),
             affected: BTreeSet::new(),
+            last_affected: None,
             changed: Vec::new(),
             has_inconsistencies: self.has_inconsistencies,
             last_revision: self.last_revision,
@@ -846,6 +885,7 @@ impl LightStorage {
         (out.to_remove, self.to_remove) = (moved, kept);
         let (moved, kept) = mem::take(&mut self.affected).into_iter().partition(inside);
         (out.affected, self.affected) = (moved, kept);
+        self.last_affected = None;
         let (moved, kept) = mem::take(&mut self.changed).into_iter().partition(inside);
         (out.changed, self.changed) = (moved, kept);
         out
@@ -1129,5 +1169,44 @@ mod tests {
         storage.set_stored_level(BlockPos::new(15, -60, 7), 3);
         let affected: Vec<_> = storage.take_affected().into_iter().collect();
         assert_eq!(affected, [ORIGIN, SectionPos::new(1, -4, 0)]);
+    }
+
+    #[test]
+    fn repeated_writes_in_one_section_mark_the_same_sections() {
+        // 记住上次登记的段只省掉重复插入：一串段内、段边的写和照官方
+        // `aroundAndAtBlockPos`（上下左右前后各一格的方盒）逐格登记的结果相同，
+        // 取走以后再写同一段也要重新登记。
+        let mut storage = sky();
+        storage.update_section_status(ORIGIN, false);
+        storage.take_affected();
+        let reference = |cells: &[BlockPos]| {
+            let mut sections = BTreeSet::new();
+            for pos in cells {
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            sections.insert(SectionPos::of(pos.offset(dx, dy, dz)));
+                        }
+                    }
+                }
+            }
+            sections
+        };
+        let cells = [
+            BlockPos::new(5, -60, 5),
+            BlockPos::new(6, -60, 5),
+            BlockPos::new(0, -60, 5),
+            BlockPos::new(7, -64, 7),
+            BlockPos::new(7, -49, 15),
+            BlockPos::new(8, -55, 8),
+        ];
+        for round in 0..2 {
+            for &pos in &cells {
+                storage.set_stored_level(pos, 4 + round);
+            }
+            assert_eq!(storage.take_affected(), reference(&cells), "round {round}");
+        }
+        storage.set_stored_level(BlockPos::new(5, -60, 5), 1);
+        assert_eq!(storage.take_affected(), BTreeSet::from([ORIGIN]));
     }
 }
