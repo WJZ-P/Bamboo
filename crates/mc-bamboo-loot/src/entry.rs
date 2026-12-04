@@ -225,7 +225,7 @@ impl LootEntry {
                             for name in tag_members(context, name)? {
                                 output.push(Candidate {
                                     weight,
-                                    body: CandidateBody::TaggedTable(LootTable::from_name(&name)?),
+                                    body: CandidateBody::TaggedTable(context.data().table(&name)?),
                                     modifiers: outer.clone(),
                                 });
                             }
@@ -303,12 +303,12 @@ impl Candidate<'_> {
                 for table in *tables {
                     match table {
                         TableValue::Named(name) => {
-                            let table = LootTable::from_name(name)?;
+                            let table = context.data().table(name)?;
                             table.get_random_items_raw(context, depth + 1, &mut emit)?;
                         }
                         TableValue::Tagged(name) => {
                             for member in tag_members(context, name)? {
-                                LootTable::from_name(&member)?.get_random_items_raw(
+                                context.data().table(&member)?.get_random_items_raw(
                                     context,
                                     depth + 1,
                                     &mut emit,
@@ -369,9 +369,11 @@ fn parse_body(map: &Map<String, Value>, kind: &str) -> Result<EntryBody> {
         "minecraft:alternatives" => Ok(EntryBody::Alternatives(parse_children(map, kind)?)),
         "minecraft:sequence" => Ok(EntryBody::Sequence(parse_children(map, kind)?)),
         "minecraft:group" => Ok(EntryBody::Group(parse_children(map, kind)?)),
-        "minecraft:slots" => Ok(EntryBody::Slots(
-            required(map, "slot_source", kind)?.to_string(),
-        )),
+        "minecraft:slots" => {
+            let source = required(map, "slot_source", kind)?;
+            crate::slot_source::check_holder(source)?;
+            Ok(EntryBody::Slots(source.to_string()))
+        }
         other => Err(LootError::Invalid(format!(
             "unknown loot entry type `{other}`"
         ))),
@@ -419,10 +421,12 @@ fn parse_table(value: &Value) -> Result<Vec<TableValue>> {
             if let Some(tag) = name.strip_prefix('#') {
                 return Ok(vec![TableValue::Tagged(tag.to_owned())]);
             }
-            if !crate::overlay::has_table(name) {
-                return Err(LootError::UnknownTable(name.clone()));
+            let name = crate::entity_parts::namespaced(name);
+            crate::data::record(crate::data::Kind::Table, &name);
+            if !crate::data::current(|data| data.contains(crate::data::Kind::Table, &name)) {
+                return Err(LootError::UnknownTable(name));
             }
-            Ok(vec![TableValue::Named(name.clone())])
+            Ok(vec![TableValue::Named(name)])
         }
         Value::Object(_) => Ok(vec![TableValue::Inline(Box::new(LootTable::parse(value)?))]),
         _ => Err(LootError::Invalid(

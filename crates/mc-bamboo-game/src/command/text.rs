@@ -143,12 +143,71 @@ pub(crate) fn resolve(
                     ));
                 }
             }
-            out
+            resolved_style(out, entries, |hover| {
+                Some(resolve(
+                    scoreboard,
+                    region,
+                    source,
+                    target,
+                    target_uuid,
+                    hover,
+                    depth + 1,
+                ))
+            })
+            .unwrap_or_else(|| Component::text(""))
         }
         Tag::String(text) => Component::text(text.clone()),
         // 校验过的组件树不会走到这里。
         _ => Component::text(""),
     }
+}
+
+fn hover_text(tag: &Tag) -> Option<&Tag> {
+    let Tag::Compound(fields) = tag else {
+        return None;
+    };
+    matches!(field(fields, "action"), Some(Tag::String(s)) if s == "show_text")
+        .then(|| field(fields, "value"))
+        .flatten()
+}
+
+fn is_style(key: &str) -> bool {
+    matches!(
+        key,
+        "color"
+            | "shadow_color"
+            | "bold"
+            | "italic"
+            | "underlined"
+            | "strikethrough"
+            | "obfuscated"
+            | "click_event"
+            | "hover_event"
+            | "insertion"
+            | "font"
+    )
+}
+
+fn resolved_style(
+    mut out: Component,
+    fields: &[(String, Tag)],
+    mut resolve: impl FnMut(&Tag) -> Option<Component>,
+) -> Option<Component> {
+    for (key, value) in fields.iter().filter(|(key, _)| is_style(key)) {
+        let mut value = value.clone();
+        if key == "hover_event"
+            && let Some(hover) = hover_text(&value)
+        {
+            let resolved = resolve(hover)?;
+            if let Tag::Compound(fields) = &mut value
+                && let Some((_, slot)) = fields.iter_mut().find(|(key, _)| key == "value")
+            {
+                *slot = resolved.tag().clone();
+            }
+        }
+        out = out.with_entry(key, value);
+    }
+    Some(out)
 }
 
 fn resolve_content(
@@ -437,28 +496,19 @@ fn score_text(
     let holder = if name == "*" {
         scoreboard_name(region, target)
     } else {
-        // `ScoreContents.INNER_CODEC` 把 name 编成 `Either<选择器, 字符串>`：
-        // 所有非空名字都先当选择器编译（玩家名也是合法选择器），只有 `*` 走上面的分支。
         let mut reader = mc_bamboo_command::StringReader::new(&name);
-        let Ok(Value::Entity(selector)) = parse_entity(&mut reader, false, false) else {
-            return Component::text("");
+        let found = match parse_entity(&mut reader, false, false) {
+            Ok(Value::Entity(selector)) if !reader.can_read() => {
+                select::mention(region, source, level_of(region, source), &selector)
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
         };
-        if reader.can_read() {
-            return Component::text("");
+        match found.as_slice() {
+            [] => name,
+            [only] => scoreboard_name(region, *only),
+            _ => return Component::text(""),
         }
-        let found = select::mention(region, source, level_of(region, source), &selector)
-            .unwrap_or_default();
-        let [only] = found.as_slice() else {
-            // 官方 `findTargetName`：零个结果退回原文，多个结果报错（这里按空文本）。
-            return if found.is_empty() {
-                scoreboard
-                    .formatted_score(&name, &objective)
-                    .unwrap_or_else(|| Component::text(""))
-            } else {
-                Component::text("")
-            };
-        };
-        scoreboard_name(region, *only)
     };
     let _ = target_uuid;
     scoreboard

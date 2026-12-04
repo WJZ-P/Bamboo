@@ -26,6 +26,10 @@ pub(crate) fn may_use_root(line: &str, level: u8) -> bool {
 
 pub(crate) mod admin;
 pub(crate) mod advancement;
+#[cfg(feature = "oracle-samples")]
+mod advancement_replay;
+#[cfg(feature = "oracle-samples")]
+pub use advancement_replay::replay_advancement_command;
 mod attribute;
 mod blocks;
 pub(crate) mod borrow;
@@ -39,6 +43,10 @@ mod damage;
 pub(crate) mod data;
 pub(crate) mod data_source;
 mod datapack;
+#[cfg(feature = "oracle-samples")]
+mod pack_create_replay;
+#[cfg(feature = "oracle-samples")]
+pub use pack_create_replay::{CreationObservation, replay_pack_commands, replay_pack_create};
 pub(crate) mod datapack_suggestions;
 mod dialog;
 mod posteffect;
@@ -282,7 +290,6 @@ pub(crate) fn on_player_command(
     match region
         .global
         .data
-        .tag_snapshot
         .with_parser(|| commands().graph.parse(command, level))
     {
         Ok(parsed) => {
@@ -596,7 +603,6 @@ pub(crate) fn run_prefixed(
     match region
         .global
         .data
-        .tag_snapshot
         .with_parser(|| commands().graph.parse(command, source::level(region, id)))
     {
         Ok(parsed) => run(port, region, id, command, parsed),
@@ -634,7 +640,6 @@ pub(crate) fn run_block_command(
     match region
         .global
         .data
-        .tag_snapshot
         .with_parser(|| commands().graph.parse(command, source::level(region, id)))
     {
         Ok(parsed) => {
@@ -850,7 +855,7 @@ pub(crate) fn on_suggestion(
             datapack_suggestions::while_suggesting(snapshot, || {
                 tag::while_suggesting(region, id, body, || {
                     attribute::while_suggesting(region, id, body, || {
-                        region.global.data.tag_snapshot.with_parser(|| {
+                        region.global.data.with_parser(|| {
                             commands().graph.suggestions(body, cursor, level, &names)
                         })
                     })

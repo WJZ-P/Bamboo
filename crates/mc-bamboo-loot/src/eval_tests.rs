@@ -1170,7 +1170,11 @@ fn entry_kinds_follow_the_official_composition() {
     // `slots`: unsupported without a level view that resolves the slot source; with
     // one wired in it emits the slot items.
     let slots = LootTable::parse(&json!({
-        "pools": [{"rolls": 1, "entries": [{"type": "minecraft:slots", "slot_source": {"type": "minecraft:contents"}}]}]
+        "pools": [{"rolls": 1, "entries": [{"type": "minecraft:slots", "slot_source": {
+            "type": "minecraft:contents",
+            "component": "minecraft:container",
+            "slot_source": {"type": "minecraft:slot_range", "source": "this", "slots": "weapon"}
+        }}]}]
     }))
     .unwrap();
     let random = LegacyRandom::new(1);

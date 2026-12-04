@@ -11,7 +11,7 @@ use mc_bamboo_data::{blocks, items, loot, registries};
 use serde_json::Value;
 
 use crate::Result;
-use crate::json::{holder_name, invalid, object, opt_i32, required, string};
+use crate::json::{field, holder_name, invalid, object, opt_i32, required, string};
 
 /// 战利品表会引用到的注册表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,17 +199,14 @@ fn enchantment_map() -> &'static HashMap<&'static str, i32> {
     })
 }
 
-/// 一个标签组里某个标签的条目 ID，顺序和官方一样。
-pub fn tag_ids(registry: &str, name: &str) -> Option<&'static [i32]> {
-    let group = mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .find(|group| group.registry == registry)?;
-    group
-        .tags
-        .iter()
-        .find(|tag| tag.name == name)
-        .map(|tag| tag.ids)
+/// 一个标签组里某个标签的条目 ID，顺序和官方一样。按正在解析的那一代查（见
+/// [`crate::LootData::scope`]），不在任何作用域里时是内置的标签。
+///
+/// The entry ids of one tag of a tag group, in official order. Looked up in the
+/// generation being parsed for (see [`crate::LootData::scope`]); the built-in tags outside
+/// any scope.
+pub fn tag_ids(registry: &str, name: &str) -> Option<Vec<i32>> {
+    crate::data::current(|data| data.tags().find(registry, name).map(<[i32]>::to_vec))
 }
 
 /// 解析 `HolderSet`：单个名字、`#标签`、或者它们的数组。
@@ -230,7 +227,7 @@ pub fn holder_set(value: &Value, registry: Registry, what: &str) -> Result<Vec<i
                     registry.describe()
                 ))
             })?;
-            result.extend_from_slice(ids);
+            result.extend_from_slice(&ids);
         } else {
             let id = registry.id(name).ok_or_else(|| {
                 invalid(format!("unknown {} `{raw}` in {what}", registry.describe()))
@@ -314,22 +311,23 @@ impl EnchantmentDef {
     }
 }
 
-/// 附魔定义。`supported_items` / `primary_items` / `exclusive_set` 里的标签按现在这一代
-/// 标签展开，标签换代（`/reload`）后重算。
+/// 附魔定义。`supported_items` / `primary_items` / `exclusive_set` 里的标签按正在解析的
+/// 那一代展开；每一代的 [`crate::LootData`] 各算一份。标签里没有的名字当成空集合（数据包
+/// 可以删掉一个内置标签）。
 ///
 /// The enchantment definitions. Tags in `supported_items` / `primary_items` /
-/// `exclusive_set` expand against the tags in effect and are recomputed after the tags
-/// change (`/reload`).
-fn enchantment_defs() -> &'static Vec<EnchantmentDef> {
-    static DEFS: mc_bamboo_data::TagCache<Vec<EnchantmentDef>> = mc_bamboo_data::TagCache::new();
-    DEFS.get(|| {
-        loot::ENCHANTMENTS
-            .iter()
-            .map(|(name, raw)| {
-                parse_enchantment(name, raw).expect("生成器导出的附魔数据必须能解析")
-            })
-            .collect()
-    })
+/// `exclusive_set` expand in the generation being parsed for; every generation's
+/// [`crate::LootData`] computes its own. A tag name that is gone counts as empty (a data
+/// pack may remove a built-in tag).
+pub(crate) fn parse_enchantments() -> Vec<EnchantmentDef> {
+    loot::ENCHANTMENTS
+        .iter()
+        .map(|(name, raw)| parse_enchantment(name, raw).expect("生成器导出的附魔数据必须能解析"))
+        .collect()
+}
+
+fn enchantment_defs() -> &'static [EnchantmentDef] {
+    crate::LootData::built_in().enchantment_defs()
 }
 
 fn parse_enchantment(name: &'static str, raw: &str) -> Result<EnchantmentDef> {
@@ -352,25 +350,57 @@ fn parse_enchantment(name: &'static str, raw: &str) -> Result<EnchantmentDef> {
         max_level: opt_i32(map, "max_level", name, 1)?,
         min_cost: cost("min_cost")?,
         max_cost: cost("max_cost")?,
-        supported_items: holder_set(
+        supported_items: lenient_holder_set(
             required(map, "supported_items", name)?,
             Registry::Item,
-            "supported_items",
         )?,
-        primary_items: opt_holder_set(map, "primary_items", Registry::Item, name)?,
-        exclusive_set: opt_holder_set(map, "exclusive_set", Registry::Enchantment, name)?,
+        primary_items: field(map, "primary_items")
+            .map(|value| lenient_holder_set(value, Registry::Item))
+            .transpose()?,
+        exclusive_set: field(map, "exclusive_set")
+            .map(|value| lenient_holder_set(value, Registry::Enchantment))
+            .transpose()?,
         slots: super::json::string_list(required(map, "slots", name)?, "slots")?,
     })
 }
 
-/// 按注册表 ID 取附魔定义。
+/// 内置定义里的 `HolderSet`：标签在这一代被删掉时是空集合，别的照 [`holder_set`]。
+///
+/// A `HolderSet` of a built-in definition: a tag this generation removed is the empty
+/// set; everything else is [`holder_set`].
+fn lenient_holder_set(value: &Value, registry: Registry) -> Result<Vec<i32>> {
+    let mut result = Vec::new();
+    for raw in super::json::string_or_list(value, "holder set")? {
+        let (name, is_tag) = holder_name(raw);
+        let name = &crate::entity_parts::namespaced(name);
+        if is_tag {
+            result.extend(tag_ids(registry.tag_group(), name).unwrap_or_default());
+        } else {
+            result.push(
+                registry
+                    .id(name)
+                    .ok_or_else(|| invalid(format!("unknown {} `{raw}`", registry.describe())))?,
+            );
+        }
+    }
+    Ok(result)
+}
+
+/// 按注册表 ID 取**内置标签下**的附魔定义。和标签有关的字段（`supported_items` 等）在
+/// 游戏里要按世界那一代取，见 [`crate::LootData::enchantment_def`]。
+///
+/// An enchantment definition by registry id **under the built-in tags**. The game reads
+/// the tag-dependent fields (`supported_items` and friends) from its world's generation
+/// through [`crate::LootData::enchantment_def`].
 pub fn enchantment_def(id: i32) -> Option<&'static EnchantmentDef> {
     usize::try_from(id)
         .ok()
         .and_then(|index| enchantment_defs().get(index))
 }
 
-/// 所有附魔定义，顺序就是注册表顺序。
+/// 所有**内置标签下**的附魔定义，顺序就是注册表顺序。
+///
+/// Every enchantment definition **under the built-in tags**, in registry order.
 pub fn enchantment_defs_all() -> &'static [EnchantmentDef] {
     enchantment_defs()
 }

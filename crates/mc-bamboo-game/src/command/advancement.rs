@@ -9,8 +9,9 @@ use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
 use crate::{
+    advancements,
     command::{
-        feedback::{self, CommandFail, fail},
+        feedback::{self, CommandFail, fail, fail_with},
         players, select,
     },
     inbound::PlayerId,
@@ -217,9 +218,17 @@ fn apply_inner(
         Mode::Everything => None,
         _ => {
             let id = advancement_id(parsed)?;
-            let index = tree
-                .index(&id)
-                .ok_or_else(|| fail("commands.advancement.advancement_not_found"))?;
+            // 官方 `ResourceKeyArgument.getAdvancement`：参数是带命名空间的完整标识符。
+            // Official `ResourceKeyArgument.getAdvancement`: the argument is the full
+            // identifier with its namespace.
+            let index = tree.index(&id).ok_or_else(|| {
+                let full = if id.contains(':') {
+                    id.clone()
+                } else {
+                    format!("minecraft:{id}")
+                };
+                fail_with("advancement.advancementNotFound", [full.into()])
+            })?;
             Some(index)
         }
     };
@@ -227,8 +236,34 @@ fn apply_inner(
         Some(index) => selected(tree, mode, index),
         None => (0..tree.nodes.len()).collect(),
     };
-    let mut count = 0usize;
+    // 官方 `performCriterion` 先看这个进度有没有这个判据，没有就直接失败，谁都不动。
+    // Official `performCriterion` first checks that the advancement has this criterion and
+    // fails without touching anybody when it does not.
+    if let (Some(index), Some(criterion)) = (root, &criterion)
+        && !tree.nodes[index]
+            .advancement
+            .criteria
+            .iter()
+            .any(|(name, _)| name == criterion)
+    {
+        return Err(fail_with(
+            "commands.advancement.criterionNotFound",
+            [
+                advancements::name_component(tree, index).into(),
+                criterion.clone().into(),
+            ],
+        ));
+    }
+    // 官方 `CommandResponseTracker`：每个玩家记一个值（这个玩家身上变了的进度数，单判据时
+    // 是 0 或 1），`total` 是它们的和，`changed` 是值不是 0 的玩家。
+    //
+    // Official `CommandResponseTracker`: one value per player (the number of advancements
+    // that changed for that player, 0 or 1 for a single criterion); `total` is their sum
+    // and `changed` holds the players whose value is not 0.
+    let mut total = 0usize;
+    let mut changed_players: Vec<PlayerId> = Vec::new();
     for target in &targets {
+        let mut value = 0usize;
         for &index in &indices {
             let Some(player) = region.players.get_mut(target) else {
                 continue;
@@ -256,14 +291,17 @@ fn apply_inner(
                 }
             }
             if changed {
-                count += 1;
+                value += 1;
                 if grant && !was_done && state.progress.get(&index).is_some_and(|p| p.is_done()) {
                     crate::advancement_rewards::grant_in(port, region, *target, index);
                 }
             }
         }
+        total += value;
+        if value != 0 {
+            changed_players.push(*target);
+        }
     }
-    let one_player = targets.len() == 1;
     let amount = if criterion.is_some() {
         FeedbackAmount::Criterion
     } else if indices.len() == 1 {
@@ -271,22 +309,60 @@ fn apply_inner(
     } else {
         FeedbackAmount::Many
     };
-    if count == 0 {
-        return Err(fail(feedback_key(grant, one_player, amount, false)));
+    // 前面的参数照官方各个 `Action` 反馈的顺序：单判据是 (判据, 进度名)，单个进度是
+    // (进度名)，多个进度是 (选中的进度数)。
+    //
+    // The leading arguments follow the official `Action` messages: (criterion, advancement
+    // name) for a single criterion, (advancement name) for one advancement and (number of
+    // selected advancements) for several.
+    let leading = |tree: &AdvancementTree| -> Vec<TranslateArg> {
+        match (&criterion, amount) {
+            (Some(criterion), _) => vec![
+                criterion.clone().into(),
+                advancements::name_component(tree, indices[0]).into(),
+            ],
+            (None, FeedbackAmount::One) => {
+                vec![advancements::name_component(tree, indices[0]).into()]
+            }
+            (None, _) => vec![(indices.len() as i32).into()],
+        }
+    };
+    // 最后一个参数：恰好一个玩家时是这个玩家的名字，否则是玩家数。失败时数的是全部目标
+    // （官方 `ElementType.ANY`），成功时只数有改动的玩家（`NON_ZERO`）。
+    //
+    // The last argument: the player's name when there is exactly one, otherwise the
+    // number of players. A failure counts every target (official `ElementType.ANY`), a
+    // success only the players that changed (`NON_ZERO`).
+    let counted: &[PlayerId] = if total == 0 {
+        &targets
+    } else {
+        &changed_players
+    };
+    let one_player = counted.len() == 1;
+    let mut values = leading(tree);
+    values.push(if one_player {
+        Component::text(
+            region
+                .players
+                .get(&counted[0])
+                .map(|player| player.name.clone())
+                .unwrap_or_default(),
+        )
+        .into()
+    } else {
+        (counted.len() as i32).into()
+    });
+    if total == 0 {
+        return Err(fail_with(
+            feedback_key(grant, one_player, amount, false),
+            values,
+        ));
     }
-    let key = feedback_key(grant, one_player, amount, true);
-    let action = if grant { "grant" } else { "revoke" };
-    let message = Component::translate(
-        key,
-        [
-            TranslateArg::from(targets.len().to_string()),
-            TranslateArg::from(action.to_owned()),
-        ],
-    );
+    let message = Component::translate(feedback_key(grant, one_player, amount, true), values);
     feedback::success(region, source, message, true);
     // 官方 `perform` / `performCriterion` 返回上面数出来的 `totalValue`。
     // Official `perform` / `performCriterion` return the `totalValue` counted above.
-    feedback::set_count(count);
+    feedback::set_count(total);
     Ok(())
 }
 
@@ -298,4 +374,280 @@ pub(crate) fn revoke(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     apply_inner(port, region, source, parsed, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::packets::play::clientbound;
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_protocol::components::cursor::Cursor;
+
+    use crate::world::tests::{Client, Harness, frames_with_id};
+
+    fn run(server: &mut Harness, client: &Client, text: &str) {
+        server.request(
+            client,
+            mc_bamboo_protocol::packet::play::PlayRequest::ChatCommand {
+                command: text.to_owned(),
+                signed: None,
+            },
+        );
+        server.tick();
+    }
+
+    /// 把组件写成「键(参数, …)」，文本和数字原样，子组件接在后面。
+    ///
+    /// Render a component as "key(argument, …)", text and numbers as they are and
+    /// children appended.
+    fn show(tag: &Tag) -> String {
+        match tag {
+            Tag::String(text) => text.clone(),
+            Tag::Int(number) => number.to_string(),
+            Tag::Compound(entries) => {
+                let find = |name: &str| {
+                    entries
+                        .iter()
+                        .find(|(key, _)| key == name)
+                        .map(|(_, value)| value)
+                };
+                let mut out = match (find("translate"), find("text")) {
+                    (Some(Tag::String(key)), _) => {
+                        let arguments = match find("with") {
+                            Some(Tag::List(arguments)) => {
+                                arguments.iter().map(show).collect::<Vec<_>>().join(", ")
+                            }
+                            _ => String::new(),
+                        };
+                        format!("{key}({arguments})")
+                    }
+                    (None, Some(text)) => show(text),
+                    _ => "?".to_owned(),
+                };
+                if let Some(Tag::List(children)) = find("extra") {
+                    for child in children {
+                        out.push_str(&show(child));
+                    }
+                }
+                out
+            }
+            _ => "?".to_owned(),
+        }
+    }
+
+    /// 这个客户端收到的系统消息，每条一行。
+    ///
+    /// The system messages this client received, one per entry.
+    fn feedback(client: &Client) -> Vec<String> {
+        frames_with_id(&client.take_frames(), clientbound::SYSTEM_CHAT)
+            .into_iter()
+            .map(|frame| {
+                let tag = Cursor::new(&frame.body)
+                    .nbt_tag()
+                    .expect("系统消息是合法组件");
+                show(&tag)
+            })
+            .collect()
+    }
+
+    fn two_players() -> (Harness, Client, Client) {
+        let mut server = Harness::new(2);
+        let first = server.join_and_settle("Kitten");
+        let second = server.join_and_settle("Puppy");
+        server
+            .region()
+            .players
+            .get_mut(&first.id)
+            .expect("玩家应该在世界里")
+            .permission_level = 2;
+        // 关掉完成公告，系统消息里只剩命令反馈。
+        // Turn the completion announcement off so that only command feedback is left.
+        server.world.master.global.rules_mut().assign(
+            mc_bamboo_data::gamerules::SHOW_ADVANCEMENT_MESSAGES,
+            "false",
+        );
+        server.tick();
+        first.take_frames();
+        second.take_frames();
+        (server, first, second)
+    }
+
+    const TITLE: &str = "chat.square_brackets(advancements.story.root.title())";
+
+    /// 一个玩家：进度名和玩家名都报，失败也一样；找不到的判据和进度各有自己的失败。
+    ///
+    /// One player: the advancement name and the player name are both reported, failures
+    /// included; a missing criterion and a missing advancement have their own failures.
+    #[test]
+    fn one_player_feedback_names_the_advancement_and_the_player() {
+        let (mut server, first, _second) = two_players();
+        run(
+            &mut server,
+            &first,
+            "advancement grant @s only minecraft:story/root",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.grant.one.to.one.success({TITLE}, Kitten)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement grant @s only minecraft:story/root",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.grant.one.to.one.failure({TITLE}, Kitten)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement revoke @s only minecraft:story/root crafting_table",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.revoke.criterion.to.one.success(crafting_table, {TITLE}, Kitten)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement revoke @s only minecraft:story/root crafting_table",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.revoke.criterion.to.one.failure(crafting_table, {TITLE}, Kitten)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement grant @s only minecraft:story/root nope",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.criterionNotFound({TITLE}, nope)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement grant @s only minecraft:nope",
+        );
+        assert_eq!(
+            feedback(&first),
+            ["advancement.advancementNotFound(minecraft:nope)"]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement revoke @s until minecraft:story/mine_stone",
+        );
+        assert_eq!(
+            feedback(&first),
+            ["commands.advancement.revoke.many.to.one.failure(2, Kitten)"]
+        );
+    }
+
+    /// 两个玩家：成功时只数有改动的玩家，只有一个有改动就报这个玩家的名字；失败时数全部
+    /// 目标。
+    ///
+    /// Two players: a success counts only the players that changed and names the player
+    /// when there is just one; a failure counts every target.
+    #[test]
+    fn several_players_are_counted_by_who_changed() {
+        let (mut server, first, _second) = two_players();
+        run(
+            &mut server,
+            &first,
+            "advancement grant Puppy only minecraft:story/root",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.grant.one.to.one.success({TITLE}, Puppy)"
+            )]
+        );
+        // Puppy 已经有了，只有 Kitten 变。
+        // Puppy already has it, so only Kitten changes.
+        run(
+            &mut server,
+            &first,
+            "advancement grant @a only minecraft:story/root",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.grant.one.to.one.success({TITLE}, Kitten)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement grant @a only minecraft:story/root",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.grant.one.to.many.failure({TITLE}, 2)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement revoke @a only minecraft:story/root",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.revoke.one.to.many.success({TITLE}, 2)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement grant @a only minecraft:story/root crafting_table",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.grant.criterion.to.many.success(crafting_table, {TITLE}, 2)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement grant @a only minecraft:story/root crafting_table",
+        );
+        assert_eq!(
+            feedback(&first),
+            [format!(
+                "commands.advancement.grant.criterion.to.many.failure(crafting_table, {TITLE}, 2)"
+            )]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement revoke @a until minecraft:story/mine_stone",
+        );
+        assert_eq!(
+            feedback(&first),
+            ["commands.advancement.revoke.many.to.many.success(2, 2)"]
+        );
+        run(
+            &mut server,
+            &first,
+            "advancement revoke @a until minecraft:story/mine_stone",
+        );
+        assert_eq!(
+            feedback(&first),
+            ["commands.advancement.revoke.many.to.many.failure(2, 2)"]
+        );
+    }
 }

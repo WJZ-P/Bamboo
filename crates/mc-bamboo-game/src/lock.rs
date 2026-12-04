@@ -33,7 +33,14 @@ pub(crate) fn unlocks(region: &Region, pos: BlockPos, stack: &ItemStack) -> bool
     let Some(lock) = block_items::lock_tag(region, pos) else {
         return true;
     };
-    predicate_matches(&lock, stack)
+    // 锁里的子谓词在判定时才解析，`#标签` 按世界当前那一代。
+    // The lock's sub-predicates are parsed while matching; `#tags` resolve in the world's
+    // current generation.
+    region
+        .global
+        .data
+        .loot
+        .scope(|| predicate_matches(&lock, stack))
 }
 
 /// 官方 `ItemPredicate.test`。

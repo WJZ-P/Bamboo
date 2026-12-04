@@ -1,9 +1,10 @@
 //! 配方表的查找，对应官方的 `RecipeManager` 和 `RecipeMap`。
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 
-use mc_bamboo_data::{Recipe, RecipeType, recipes::RECIPES};
+use mc_bamboo_data::{CookingKind, Recipe, RecipeKind, RecipeType, items, recipes::RECIPES};
 
 use crate::input::RecipeInput;
 
@@ -16,6 +17,7 @@ const TYPE_COUNT: usize = 8;
 pub struct RecipeManager<'data> {
     recipes: &'data [Recipe<'data>],
     by_type: [Vec<usize>; TYPE_COUNT],
+    smelting: Box<[Option<NonZeroUsize>]>,
     by_id: BTreeMap<&'data str, usize>,
 }
 
@@ -38,13 +40,27 @@ impl<'data> RecipeManager<'data> {
     pub fn from_recipes(recipes: &'data [Recipe<'data>]) -> Self {
         let mut by_type: [Vec<usize>; TYPE_COUNT] = std::array::from_fn(|_| Vec::new());
         let mut by_id = BTreeMap::new();
+        let mut smelting = vec![None; items::ITEMS.len()].into_boxed_slice();
         for (index, recipe) in recipes.iter().enumerate() {
             by_type[type_index(recipe.recipe_type())].push(index);
             by_id.insert(recipe.id, index);
+            if let RecipeKind::Cooking {
+                kind: CookingKind::Smelting,
+                ingredient,
+                ..
+            } = &recipe.kind
+            {
+                for &item in ingredient.items {
+                    if let Some(slot @ None) = smelting.get_mut(item as usize) {
+                        *slot = NonZeroUsize::new(index + 1);
+                    }
+                }
+            }
         }
         Self {
             recipes,
             by_type,
+            smelting,
             by_id,
         }
     }
@@ -52,6 +68,13 @@ impl<'data> RecipeManager<'data> {
     /// 全部配方，按注册表顺序。
     pub fn all(&self) -> &'data [Recipe<'data>] {
         self.recipes
+    }
+
+    /// 此代中第一个匹配输入物品的普通熔炉配方。
+    /// First ordinary furnace recipe matching the input item in this generation.
+    pub fn smelting(&self, item: i32) -> Option<&'data Recipe<'data>> {
+        let slot = self.smelting.get(item as usize)?.as_ref()?;
+        self.recipes.get(slot.get() - 1)
     }
 
     /// 某个类型的全部配方，按注册表顺序。切石机同一个输入的多条结果就靠这个顺序。

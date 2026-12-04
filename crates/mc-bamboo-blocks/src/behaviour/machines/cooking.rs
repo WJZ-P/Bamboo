@@ -15,8 +15,8 @@ use mc_bamboo_data::{BlockClass, CookingKind, Recipe, RecipeKind, RecipeType, it
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_recipes::{
-    RecipeHandle, RecipeSource, assemble, cooking_fuel, crafting_remainder, max_stack_size,
-    same_item_same_components,
+    FuelStation, RecipeHandle, RecipeSource, assemble, cooking_fuel, crafting_remainder,
+    max_stack_size, same_item_same_components,
 };
 
 use crate::{
@@ -296,17 +296,25 @@ impl FurnaceEntity {
 
     /// 官方 `getBurnDuration`：燃料的燃烧时间，快速炉把引用除以 2。
     fn burn_duration(&self, fuel: &ItemStack) -> i32 {
-        cooking_fuel(fuel, self.fast_cooking()).map_or(0, |(time, _)| time)
+        cooking_fuel(&self.recipes, fuel, self.station()).map_or(0, |(time, _)| time)
     }
 
     /// 官方 `getSpeedMultiplier`。
     fn speed_of(&self, fuel: &ItemStack) -> f32 {
-        cooking_fuel(fuel, self.fast_cooking()).map_or(1.0, |(_, speed)| speed)
+        cooking_fuel(&self.recipes, fuel, self.station()).map_or(1.0, |(_, speed)| speed)
     }
 
-    /// 官方 `FAST_FURNACE` 谓词：高炉和烟熏炉。
-    fn fast_cooking(&self) -> bool {
-        matches!(self.kind, CookingKind::Blasting | CookingKind::Smoking)
+    /// 这台炉子是哪种方块；燃料数值按它的掉落上下文求（内置的 `FAST_FURNACE` 谓词对高炉
+    /// 和烟熏炉为真）。
+    ///
+    /// Which block this furnace is; fuel numbers are evaluated in its loot context (the
+    /// built-in `FAST_FURNACE` predicate holds for blast furnaces and smokers).
+    fn station(&self) -> FuelStation {
+        match self.kind {
+            CookingKind::Blasting => FuelStation::BlastFurnace,
+            CookingKind::Smoking => FuelStation::Smoker,
+            CookingKind::Smelting | CookingKind::Campfire => FuelStation::Furnace,
+        }
     }
 
     /// 官方 `getTotalCookTime(recipe, entity)`。

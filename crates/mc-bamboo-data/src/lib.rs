@@ -51,7 +51,8 @@ pub use recipe::{
 pub mod tag_set;
 pub mod tag_snapshot;
 pub use tag_set::{
-    TagCache, active_generation, active_tags, built_in_tags, install_tags, reset_tags,
+    TagCache, active_generation, active_tags, built_in_tags, install_tags, installed_tag_sets,
+    reset_tags,
 };
 
 pub use generated::{

@@ -2,6 +2,7 @@
 //! Resolve every component in a directory pack from an open parent.
 
 use std::{
+    ffi::OsStr,
     fs::File,
     io::{self, Read},
     path::Path,
@@ -17,7 +18,7 @@ use cap_std::{
 pub(crate) struct Directory(pub(crate) Dir);
 
 impl Directory {
-    pub(crate) fn packs_folder(path: &Path) -> io::Result<Self> {
+    fn parent(path: &Path) -> io::Result<(Dir, &OsStr)> {
         let name = path
             .file_name()
             .ok_or_else(|| io::Error::other("missing pack directory name"))?;
@@ -26,6 +27,16 @@ impl Directory {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let dir = Dir::open_ambient_dir(parent, ambient_authority())?;
+        Ok((dir, name))
+    }
+
+    pub(crate) fn existing_folder(path: &Path) -> io::Result<Self> {
+        let (dir, name) = Self::parent(path)?;
+        dir.open_dir_nofollow(name).map(Self)
+    }
+
+    pub(crate) fn packs_folder(path: &Path) -> io::Result<Self> {
+        let (dir, name) = Self::parent(path)?;
         match dir.create_dir(name) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}

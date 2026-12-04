@@ -267,6 +267,28 @@ impl LevelView for ChunkLevel<'_> {
         self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
     }
 
+    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
+        match self.global {
+            Some(global) => &global.data.loot,
+            None => mc_bamboo_loot::LootData::built_in(),
+        }
+    }
+
+    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
+        self.global?
+            .data
+            .server_tags
+            .get("loot_table", name)
+            .map(<[String]>::to_vec)
+    }
+
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        match self.global {
+            Some(global) => global.data.recipe_source.manager(),
+            None => mc_bamboo_recipes::RecipeManager::global(),
+        }
+    }
+
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
         let config = &self.global?.world_gen;
         let biomes = crate::biome_lookup::LevelBiomes::new(self.chunks, config);

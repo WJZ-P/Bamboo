@@ -13,7 +13,7 @@ use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{registries, villager as data};
 use mc_bamboo_loot::{
     Position, RandomSequences,
-    trade::{GeneratedOffer, TradeParams, TradeSet, add_offers_from_trade_set},
+    trade::{GeneratedOffer, TradeParams, TradeSet, add_offers_from_trade_set_in},
 };
 use mc_bamboo_protocol::{
     components::{
@@ -57,6 +57,7 @@ pub(crate) fn ensure_offers(
     villager: &mut mc_bamboo_blocks::entity::mob::villager::Villager,
     kind: MobType,
     position: Vec3,
+    data: &mc_bamboo_loot::LootData,
     sequences: &RandomSequences,
 ) {
     if villager.offers.is_none() {
@@ -67,7 +68,7 @@ pub(crate) fn ensure_offers(
             level: villager.level,
             position,
         };
-        villager.offers = Some(generate_offers(&request, sequences));
+        villager.offers = Some(generate_offers(&request, data, sequences));
     }
 }
 
@@ -79,8 +80,13 @@ pub(crate) fn ensure_offers(
 /// set (`VillagerProfession.getTrades(level)`, an empty list without one);
 /// `WanderingTrader.updateTrades` adds the buying, uncommon and common sets in turn. The
 /// random sources are the world's trade sequences, the same ones the screen uses.
+///
+/// 交易里的标签和按名字的引用按 `data` 那一代解析。
+///
+/// Tags and references by name in the trades resolve in the generation of `data`.
 pub fn generate_offers(
     request: &villager::MerchantOffersRequest,
+    data: &mc_bamboo_loot::LootData,
     sequences: &RandomSequences,
 ) -> Vec<MerchantOffer> {
     if request.mob_type == MobType::WanderingTrader {
@@ -91,12 +97,14 @@ pub fn generate_offers(
                 name,
                 request.villager_type,
                 request.position,
+                data,
                 sequences,
             );
         }
         return offers;
     }
     generate_level_offers(
+        data,
         sequences,
         request.profession,
         request.villager_type,
@@ -120,9 +128,10 @@ fn append_trade_set(
     name: &str,
     villager_type: i32,
     position: Vec3,
+    data: &mc_bamboo_loot::LootData,
     sequences: &RandomSequences,
 ) {
-    let Ok(set) = TradeSet::parse(name) else {
+    let Ok(set) = data.scope(|| TradeSet::parse(name)) else {
         return;
     };
     let params = TradeParams {
@@ -131,7 +140,7 @@ fn append_trade_set(
         villager_type: data::type_name(villager_type).unwrap_or(data::DEFAULT_TYPE),
     };
     let fallback = mc_bamboo_blocks::random::LegacyRandom::new(0);
-    for offer in evaluate_trade_set(&set, &params, sequences, &fallback) {
+    for offer in evaluate_trade_set(data, &set, &params, sequences, &fallback) {
         if let Some(offer) = generated_offer_to_merchant(&offer) {
             offers.push(offer);
         }
@@ -140,13 +149,14 @@ fn append_trade_set(
 
 /// 一个 `trade_set` 求值成网络包里的交易表。
 fn evaluate_trade_set(
+    data: &mc_bamboo_loot::LootData,
     set: &TradeSet,
     params: &TradeParams,
     sequences: &RandomSequences,
     fallback: &dyn mc_bamboo_blocks::random::RandomSource,
 ) -> Vec<GeneratedOffer> {
     let mut offers = Vec::new();
-    let _ = add_offers_from_trade_set(set, params, Some(sequences), fallback, &mut offers);
+    let _ = add_offers_from_trade_set_in(data, set, params, Some(sequences), fallback, &mut offers);
     offers
 }
 
@@ -282,7 +292,13 @@ pub(crate) fn interact(
         if !baby && let Some(level) = villager.pending_offer_level {
             queue_offer_tier(region, player, villager_id, level);
         }
-        ensure_offers(&mut villager, kind, position, &region.loot_sequences);
+        ensure_offers(
+            &mut villager,
+            kind,
+            position,
+            &region.global.data.loot,
+            &region.loot_sequences,
+        );
         let offers = villager.offers.clone().unwrap_or_default();
         (villager, offers, baby, kind)
     };
@@ -763,6 +779,7 @@ fn complete_trade(
                 return Vec::new();
             }
             generate_level_offers(
+                &region.global.data.loot,
                 &region.loot_sequences,
                 profession,
                 kind,
@@ -814,6 +831,7 @@ fn complete_trade(
 /// `Villager.updateTrades`: generate the `MerchantOffer`s to append for the new tier.
 /// Called only on a level-up so non-levelling trades do not advance loot RNG.
 fn generate_level_offers(
+    data: &mc_bamboo_loot::LootData,
     sequences: &RandomSequences,
     profession: i32,
     kind: i32,
@@ -829,7 +847,7 @@ fn generate_level_offers(
     if name.is_empty() {
         return Vec::new();
     }
-    let Ok(set) = TradeSet::parse(name) else {
+    let Ok(set) = data.scope(|| TradeSet::parse(name)) else {
         return Vec::new();
     };
     let params = TradeParams {
@@ -839,7 +857,14 @@ fn generate_level_offers(
     };
     let fallback = mc_bamboo_blocks::random::LegacyRandom::new(0);
     let mut generated = Vec::new();
-    let _ = add_offers_from_trade_set(&set, &params, Some(sequences), &fallback, &mut generated);
+    let _ = add_offers_from_trade_set_in(
+        data,
+        &set,
+        &params,
+        Some(sequences),
+        &fallback,
+        &mut generated,
+    );
     generated
         .iter()
         .filter_map(generated_offer_to_merchant)
