@@ -236,16 +236,16 @@ fn write_payload(tag: &Tag, out: &mut Vec<u8>) {
             Job::Payload(Tag::Double(value)) => out.extend_from_slice(&value.to_be_bytes()),
             Job::Payload(Tag::ByteArray(values)) => {
                 write_len(out, values.len());
-                out.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+                out.extend(values.iter().map(|&value| value as u8));
             }
             Job::Payload(Tag::String(value)) => write_modified_utf8(out, value),
             Job::Payload(Tag::IntArray(values)) => {
                 write_len(out, values.len());
-                out.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+                write_words(out, values, |value| value.to_be_bytes());
             }
             Job::Payload(Tag::LongArray(values)) => {
                 write_len(out, values.len());
-                out.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+                write_words(out, values, |value| value.to_be_bytes());
             }
             Job::Payload(Tag::List(values)) => {
                 let element_type = raw_element_type(values);
@@ -323,6 +323,22 @@ fn needs_wrapper(value: &Tag) -> bool {
     }
 }
 
+/// 定长数值数组按大端写出：先一次留够空间，再逐块填，不走逐字节的迭代器拼接。
+/// Write fixed-width numbers big-endian into space reserved up front, chunk by
+/// chunk, instead of extending byte by byte.
+fn write_words<T: Copy, const N: usize>(
+    out: &mut Vec<u8>,
+    values: &[T],
+    to_bytes: impl Fn(T) -> [u8; N],
+) {
+    let start = out.len();
+    out.resize(start + values.len() * N, 0);
+    let (chunks, _) = out[start..].as_chunks_mut::<N>();
+    for (chunk, &value) in chunks.iter_mut().zip(values) {
+        *chunk = to_bytes(value);
+    }
+}
+
 fn write_len(out: &mut Vec<u8>, len: usize) {
     out.extend_from_slice(&(len as i32).to_be_bytes());
 }
@@ -335,6 +351,15 @@ fn write_len(out: &mut Vec<u8>, len: usize) {
 /// 长度前缀放不下的字符不写。官方这时抛异常，这个包发不出去。这里没有错误路径，
 /// 而长度写错后后面的字节全部错位，客户端解码失败就断线了，所以宁可少写。
 fn write_modified_utf8(out: &mut Vec<u8>, value: &str) {
+    // 绝大多数键和值是不含 NUL 的 ASCII：Modified UTF-8 和 UTF-8 逐字节相同，整段照抄。
+    // Most keys and values are NUL-free ASCII, where modified UTF-8 equals the
+    // bytes themselves: copy them in one go.
+    let bytes = value.as_bytes();
+    if bytes.len() <= MAX_STRING_BYTES && bytes.iter().all(|&byte| byte != 0 && byte < 0x80) {
+        out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        out.extend_from_slice(bytes);
+        return;
+    }
     let length_at = out.len();
     out.extend_from_slice(&[0, 0]);
     let content_at = out.len();

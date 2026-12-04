@@ -37,7 +37,7 @@ use std::{
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
 
 use crate::{
-    anvil::{RegionCompression, RegionFile, RegionPos, open_region},
+    anvil::{RegionCompression, RegionFile, RegionPos, open_region, sync_batch},
     world_dir::{WorldDir, player_paths, safe_replace},
 };
 
@@ -923,9 +923,11 @@ impl Cache {
             if self.files.len() >= CACHE_LIMIT {
                 // 简化版 LRU：满了就整体关掉，下次按需重开。写已经各自落盘。
                 let mut old = std::mem::take(&mut self.files);
-                for region in old.values_mut() {
-                    let _ = region.sync();
-                }
+                let mut dirty: Vec<&mut RegionFile> = old
+                    .values_mut()
+                    .filter(|region| region.is_dirty())
+                    .collect();
+                let _ = sync_batch(&mut dirty);
             }
             let directory = kind_dir(dir, self.dim, kind);
             let region = open_region(&directory, key.1, WRITE_COMPRESSION)
@@ -938,18 +940,31 @@ impl Cache {
     /// 刷盘并返回失败的 `(路径, 原因)`；由 worker 送回世界线程记 `error!`。
     /// Sync every open region file; return `(path, reason)` for each failure so
     /// the worker can report it to the world thread.
+    ///
+    /// 只同步上次落盘以来改过的文件（没改过的没有新数据要落），并且一批一起做
+    /// （见 [`sync_batch`]）。
+    /// Only files changed since their last sync are synced (the rest hold
+    /// nothing new), together as one batch (see [`sync_batch`]).
     fn sync_all(&mut self, dir: &WorldDir) -> Vec<(String, String)> {
-        let mut failures = Vec::new();
-        for ((kind, region_pos), region) in &mut self.files {
-            if let Err(error) = region.sync() {
-                let directory = kind_dir(dir, self.dim, *kind);
-                failures.push((
-                    directory.join(region_pos.file_name()).display().to_string(),
-                    error.to_string(),
-                ));
+        let mut keys = Vec::new();
+        let mut dirty: Vec<&mut RegionFile> = Vec::new();
+        for (key, region) in &mut self.files {
+            if region.is_dirty() {
+                keys.push(*key);
+                dirty.push(region);
             }
         }
-        failures
+        sync_batch(&mut dirty)
+            .into_iter()
+            .map(|(index, error)| {
+                let (kind, region_pos) = keys[index];
+                let directory = kind_dir(dir, self.dim, kind);
+                (
+                    directory.join(region_pos.file_name()).display().to_string(),
+                    error.to_string(),
+                )
+            })
+            .collect()
     }
 }
 

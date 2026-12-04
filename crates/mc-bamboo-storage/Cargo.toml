@@ -18,3 +18,7 @@ mc-bamboo-protocol.workspace = true
 mc-bamboo-world.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+# 苹果系统上一批区域文件先逐个 `fsync`、再整盘 `F_FULLFSYNC` 一次，见 `anvil::sync_batch`。
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc.workspace = true
