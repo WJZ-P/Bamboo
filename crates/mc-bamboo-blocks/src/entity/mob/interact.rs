@@ -14,7 +14,7 @@ use mc_bamboo_data::{items, tags::item_tags};
 use mc_bamboo_protocol::item::ItemStack;
 
 use super::{Mob, MobEvent, MobType, chicken, living, mooshroom, pig, sheep};
-use crate::entity::{Entity, EntityUid};
+use crate::entity::Entity;
 use crate::world::World;
 use crate::{InteractionResult, state::item_is_tagged};
 
@@ -417,7 +417,13 @@ pub fn leash_interact(
         && mob.mob().is_none_or(|m| !m.is_baby())
     {
         let own_uuid = me.uuid;
-        let transfers = leashed_to_player_in_area(world, me.position, req.player_uid);
+        // `leashableInArea(this, l -> l.getLeashHolder() == player)`：以自己碰撞盒的中心为中心。
+        // Centred on the middle of this entity's box.
+        let transfers = super::leash::leashed_in_area(
+            world.level(),
+            me.bounding_box().center(),
+            req.player_uid,
+        );
         let mut tied = false;
         for uid in transfers {
             let mut attached = false;
@@ -541,20 +547,6 @@ pub fn leash_interact(
         });
     }
     None
-}
-
-/// `leashableLeashedTo(player)` 的 32 格区域版：玩家牵着、且在这头生物附近的 uid。
-fn leashed_to_player_in_area(world: &World, this_pos: Vec3, player: EntityUid) -> Vec<EntityUid> {
-    let mut out = Vec::new();
-    for entity in world.live_entities() {
-        if let Some(mob) = super::leash::of(&entity.kind)
-            && super::leash::leash_holder(mob) == Some(player)
-            && super::leash::in_leashable_area(entity.bounding_box(), this_pos)
-        {
-            out.push(entity.id);
-        }
-    }
-    out
 }
 
 /// 牵引者是不是玩家。

@@ -211,15 +211,91 @@ pub fn snap_distance_of(kind: MobType) -> f64 {
 /// `Leashable.leashableInArea` 的 32×32×32 区域判定：实体的碰撞盒和
 /// `AABB.ofSize(center, 32, 32, 32)` 相交。
 pub fn in_leashable_area(bounds: Aabb, center: Vec3) -> bool {
-    let area = Aabb::new(
+    bounds.intersects(leashable_area(center))
+}
+
+/// `AABB.ofSize(center, 32, 32, 32)`：`Leashable.leashableInArea` 扫的盒子。
+///
+/// `AABB.ofSize(center, 32, 32, 32)`: the box `Leashable.leashableInArea` scans.
+pub fn leashable_area(center: Vec3) -> Aabb {
+    Aabb::new(
         center.x - 16.0,
         center.y - 16.0,
         center.z - 16.0,
         center.x + 16.0,
         center.y + 16.0,
         center.z + 16.0,
-    );
-    bounds.intersects(area)
+    )
+}
+
+/// 公开数据里的牵引者：只有生物和船可拴，和 [`of`] 再 [`leash_holder`] 的结果一样。
+///
+/// The leash holder from public data: only mobs and boats are leashable; the same
+/// answer as [`of`] followed by [`leash_holder`].
+pub fn public_leash_holder(public: &crate::entity::EntityPublic) -> Option<EntityUid> {
+    match &public.kind {
+        crate::entity::KindPublic::Mob(mob) => mob.leash_holder,
+        crate::entity::KindPublic::Boat(boat) => boat.leash_holder,
+        _ => None,
+    }
+}
+
+/// `Leashable.leashableInArea(level, center, l -> l.getLeashHolder() == holder)`：
+/// `AABB.ofSize(center, 32, 32, 32)` 里拴在 `holder` 身上的可拴实体，按官方
+/// `getEntitiesOfClass` 的段顺序；只借读范围里的行，不克隆实体表。
+///
+/// `Leashable.leashableInArea(level, center, l -> l.getLeashHolder() == holder)`: the
+/// leashables tied to `holder` inside `AABB.ofSize(center, 32, 32, 32)`, in vanilla
+/// `getEntitiesOfClass` section order; borrows the rows in range only, never clones
+/// the entity table.
+pub fn leashed_in_area(
+    level: &dyn crate::level::Level,
+    center: Vec3,
+    holder: EntityUid,
+) -> Vec<EntityUid> {
+    let mut out = Vec::new();
+    level
+        .entities_table()
+        .for_each_row_by_home_section(leashable_area(center), None, &mut |row| {
+            if public_leash_holder(&row.public) == Some(holder) {
+                out.push(row.public.uid);
+            }
+        });
+    out
+}
+
+/// `Leashable.leashableLeashedTo(holder)`：以牵引者碰撞盒中心为中心的 [`leashed_in_area`]。
+/// 牵引者先按玩家找（uid 可能同时指向玩家和实体表里的某一行，和 `resolve_holder` 一样），
+/// 再找实体表；都找不到时没有结果（官方的牵引者总是一个在场的实体）。
+///
+/// `Leashable.leashableLeashedTo(holder)`: [`leashed_in_area`] around the centre of the
+/// holder's box. The holder is looked up as a player first (a uid may name both a
+/// player and a table row, as in `resolve_holder`), then in the entity table; with
+/// neither there is no result (vanilla's holder is always an entity in the level).
+pub fn leashed_to(level: &dyn crate::level::Level, holder: EntityUid) -> Vec<EntityUid> {
+    let center = if let Some(player) = level.player_view(holder) {
+        player_bounding_box(&player).center()
+    } else if let Some(public) = level.entities_table().public_at(holder) {
+        public.bounding_box().center()
+    } else {
+        return Vec::new();
+    };
+    leashed_in_area(level, center, holder)
+}
+
+/// `EntityDimensions.makeBoundingBox(position)`：玩家现在的碰撞盒。
+///
+/// `EntityDimensions.makeBoundingBox(position)`: the player's current box.
+pub fn player_bounding_box(player: &crate::entity::ctx::PlayerView) -> Aabb {
+    let half = f64::from(player.width / 2.0);
+    Aabb::new(
+        player.position.x - half,
+        player.position.y,
+        player.position.z - half,
+        player.position.x + half,
+        player.position.y + f64::from(player.height),
+        player.position.z + half,
+    )
 }
 
 /// `Mob.canBeLeashed()` 和各生物的覆盖。`now` 是岛时钟（狼的愤怒要看还剩多久）。
