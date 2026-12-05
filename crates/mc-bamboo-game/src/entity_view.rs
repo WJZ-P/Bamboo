@@ -7,6 +7,20 @@
 //! 方块实体表不是 `Sync`（里面是 `Box<dyn BlockEntity>`），所以算阶段只带
 //! 「哪些格子的潜影盒是开着的」和「移动中活塞的碰撞形状」这两份按位置拷出来的
 //! 只读事实，不借整张表。
+//!
+//! 读方块分两种视图，查询实现是同一份（[`WorldReads`]）：
+//!
+//! - 几条工作线程共享的 [`EntityBlockView`]，每次读都查区块表，是 `Sync`；
+//! - 每批任务自己的一份（[`BlockSource::with_batch_source`]），事实仍读共享的
+//!   [`ReadOnlyWorld`]，读方块经 [`ChunkStoreRef`] 记住上一次读到的区块。它带 `Cell`，不是
+//!   `Sync`，只在建它的那条线程、那一批任务里用。
+//!
+//! Block reads come in two views over one query implementation
+//! ([`WorldReads`]): the [`EntityBlockView`] shared by the workers, which
+//! looks the chunk up on every read and is `Sync`; and one view per batch of
+//! jobs, which reads the same shared facts but remembers the last chunk read
+//! through a [`ChunkStoreRef`]. That one holds a `Cell`, is not `Sync`, and
+//! is used only by the thread and batch that built it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +34,11 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 use mc_bamboo_data::{BlockAncestor, blocks};
-use mc_bamboo_world::{light::SectionPos, poi::PoiStore, store::ChunkStore};
+use mc_bamboo_world::{
+    light::SectionPos,
+    poi::PoiStore,
+    store::{ChunkStore, ChunkStoreRef},
+};
 
 use crate::tick_levels::TickLevels;
 
@@ -95,9 +113,90 @@ pub(crate) struct ReadOnlyWorld<'a> {
     pub(crate) dragon_fight: Option<mc_bamboo_blocks::entity::mob::ender_dragon::FightView>,
 }
 
-impl BlockSource for ReadOnlyWorld<'_> {
+/// 读一格方块的状态号的办法：共享视图每次查区块表，批视图记住上一次读到的区块。
+/// 两种给出的结果逐位相同（[`ChunkStoreRef::block`] 和 [`ChunkStore::block`] 等价）。
+///
+/// How a block state id is read: the shared view looks the chunk up every
+/// time, the batch view remembers the last chunk. Both give the same result.
+pub(crate) trait BlockReads {
+    fn block(&self, pos: BlockPos) -> Option<u32>;
+}
+
+impl BlockReads for &ChunkStore {
+    #[inline(always)]
+    fn block(&self, pos: BlockPos) -> Option<u32> {
+        ChunkStore::block(self, pos)
+    }
+}
+
+impl BlockReads for ChunkStoreRef<'_> {
+    #[inline(always)]
+    fn block(&self, pos: BlockPos) -> Option<u32> {
+        ChunkStoreRef::block(self, pos)
+    }
+}
+
+/// 算阶段的只读视图：事实全部读 `world`（经 [`Deref`](std::ops::Deref)），只有读方块走 `blocks`。
+///
+/// - `R = &ChunkStore`：几条线程共享的那一份（[`WorldReads::shared`]），`Sync`。
+/// - `R = ChunkStoreRef`：一批任务自己的一份，在 [`BlockSource::with_batch_source`] 里建在
+///   工作线程的栈上。它借的是 `world.chunks` 那同一个 `'a` 共享借用：算阶段没有人能拿到
+///   `&mut ChunkStore`（落地阶段要等算阶段的视图全放掉才借得到），记住的区块不会过期，
+///   所以没有失效这一步。
+///
+/// The compute-phase view: every fact is read from `world` (through
+/// `Deref`), only block reads go through `blocks`. With `R = &ChunkStore` it
+/// is the `Sync` view shared by the workers; with `R = ChunkStoreRef` it is
+/// one batch's own view, built on the worker's stack. That one holds the same
+/// `'a` shared borrow as `world.chunks`: nobody can obtain `&mut ChunkStore`
+/// during the compute phase, so the remembered chunk never goes stale and
+/// there is nothing to invalidate.
+pub(crate) struct WorldReads<'w, 'a, R> {
+    world: &'w ReadOnlyWorld<'a>,
+    blocks: R,
+}
+
+impl<'w, 'a> WorldReads<'w, 'a, &'a ChunkStore> {
+    /// 几条线程共享的视图：每次读方块都查区块表。
+    ///
+    /// The view shared by the workers: every block read looks the chunk up.
+    pub(crate) const fn shared(world: &'w ReadOnlyWorld<'a>) -> Self {
+        Self {
+            world,
+            blocks: world.chunks,
+        }
+    }
+}
+
+impl<'a, R> std::ops::Deref for WorldReads<'_, 'a, R> {
+    type Target = ReadOnlyWorld<'a>;
+
+    #[inline(always)]
+    fn deref(&self) -> &ReadOnlyWorld<'a> {
+        self.world
+    }
+}
+
+impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
+    #[inline]
     fn block_state(&self, pos: BlockPos) -> BlockState {
-        BlockState(self.chunks.block(pos).unwrap_or(blocks::VOID_AIR))
+        BlockState(self.blocks.block(pos).unwrap_or(blocks::VOID_AIR))
+    }
+
+    /// 给这一批任务建一份记住上一个区块的视图。它在这个栈帧里，`run` 返回就没了。
+    /// 从批视图再要批视图也一样，各建各的。
+    ///
+    /// Build this batch a view that remembers the last chunk. It lives in
+    /// this frame and is gone when `run` returns.
+    fn with_batch_source(
+        &self,
+        run: &mut dyn FnMut(&dyn mc_bamboo_blocks::entity::ctx::BlockView),
+    ) {
+        let batch = SourceView::new(WorldReads {
+            world: self.world,
+            blocks: ChunkStoreRef::new(self.world.chunks),
+        });
+        run(&batch);
     }
 
     fn facts(&self) -> ViewFacts {
@@ -277,8 +376,21 @@ impl BlockSource for ReadOnlyWorld<'_> {
             .collect()
     }
 
+    /// 这片格子里有没有漏斗。和精确模式一致地按方块表逐格判定：算阶段里方块不变，
+    /// 用不着每刻开头扫一遍全部已加载区块的调色板先记下漏斗在哪。
+    ///
+    /// Whether any hopper is in this box, checked cell by cell on the block
+    /// table like the precise driver. Blocks do not change during the compute
+    /// phase, so there is no need to scan every loaded palette for hoppers first.
     fn any_hopper_in(&self, min: BlockPos, max: BlockPos) -> bool {
-        ReadOnlyWorld::any_hopper_in(self, min, max)
+        (min.y..=max.y).any(|y| {
+            (min.z..=max.z).any(|z| {
+                (min.x..=max.x).any(|x| {
+                    self.block_state(BlockPos::new(x, y, z))
+                        .is_a(BlockAncestor::HopperBlock)
+                })
+            })
+        })
     }
 
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
@@ -386,33 +498,22 @@ pub(crate) fn precipitation_facts(
     }
 }
 
-impl ReadOnlyWorld<'_> {
-    /// 这片格子里有没有漏斗。和精确模式一致地按方块表逐格判定：算阶段里方块不变，
-    /// 用不着每刻开头扫一遍全部已加载区块的调色板先记下漏斗在哪。
-    ///
-    /// Whether any hopper is in this box, checked cell by cell on the block
-    /// table like the precise driver. Blocks do not change during the compute
-    /// phase, so there is no need to scan every loaded palette for hoppers first.
-    fn any_hopper_in(&self, min: BlockPos, max: BlockPos) -> bool {
-        (min.y..=max.y).any(|y| {
-            (min.z..=max.z).any(|z| {
-                (min.x..=max.x).any(|x| {
-                    self.block_state(BlockPos::new(x, y, z))
-                        .is_a(BlockAncestor::HopperBlock)
-                })
-            })
-        })
-    }
-}
-
-/// 给算阶段用的只读视图。
-pub(crate) type EntityBlockView<'a> = SourceView<ReadOnlyWorld<'a>>;
+/// 给算阶段用的只读视图：几条工作线程共享的那一份。
+///
+/// The compute-phase view shared by the workers.
+pub(crate) type EntityBlockView<'w, 'a> = SourceView<WorldReads<'w, 'a, &'a ChunkStore>>;
 
 /// 构造只读视图时借的字段和 `RegionLevel` 借的字段不相交，所以调用方按字段拆借即可。
-/// 这个断言钉住区块表是 `Sync` 的：算阶段的线程会共享同一个引用。
+/// 这个断言钉住区块表和共享视图是 `Sync` 的：算阶段的线程会共享同一个引用。
+/// 批视图不是 `Sync`（[`ChunkStoreRef`] 那边有编译期断言），也不需要是。
+///
+/// Pins that the chunk store and the shared view are `Sync`: the compute
+/// threads share one reference. The batch view is not `Sync` (asserted next
+/// to [`ChunkStoreRef`]) and does not need to be.
 const _: () = {
     const fn assert_sync<T: Sync>() {}
     assert_sync::<ChunkStore>();
+    assert_sync::<EntityBlockView<'static, 'static>>();
 };
 
 /// 算阶段开头从方块实体表里拷出的形状。表本身不是 `Sync`，算阶段借不到它。
@@ -457,6 +558,182 @@ mod tests {
 
     use super::*;
 
+    /// 借着 `region` 的只读世界：没有玩家、容器和方块实体形状，别的字段照算阶段开头那样填。
+    ///
+    /// A read-only world over `region` without players, containers or block
+    /// entity shapes; the other fields as at the start of the compute phase.
+    fn read_only_world(
+        region: &crate::region::Region,
+        facts: ViewFacts,
+        raids: Vec<mc_bamboo_blocks::entity::raid::RaidView>,
+    ) -> ReadOnlyWorld<'_> {
+        ReadOnlyWorld {
+            chunks: &region.chunks,
+            biomes: crate::biome_lookup::LevelBiomes::new(&region.chunks, &region.global.world_gen),
+            poi: &region.poi,
+            tick_levels: &region.tick_levels,
+            facts,
+            dimension: region.facts,
+            open_shulker_boxes: BTreeSet::new(),
+            moving_piston_shapes: BTreeMap::new(),
+            shulker_box_shapes: BTreeMap::new(),
+            container_snapshot: Vec::new(),
+            container_open_counts: Vec::new(),
+            world_border: region.global.world_border.clone(),
+            players: Vec::new(),
+            player_sleeps: Vec::new(),
+            block_change_stamp: 0,
+            scoreboard: &region.global.scoreboard,
+            pvp: true,
+            raids,
+            dragon_fight: None,
+        }
+    }
+
+    /// 每批任务自己的视图（记住上一个区块）和几条线程共享的视图逐项给同一份答案：一串来回
+    /// 穿过区块边界、踩到没加载的区块和世界外的读，方块、流体、碰撞、支撑面、漏斗、亮度
+    /// 都一样；事实（游戏时间、海平面、袭击）也是同一份。回调恰好调一次，每次要都是新的一份。
+    ///
+    /// A batch's own view (remembering the last chunk) answers exactly like
+    /// the view shared by the workers over a run of reads that crosses chunk
+    /// borders and touches unloaded chunks and out-of-world heights: blocks,
+    /// fluids, collisions, sturdy faces, hoppers and brightness all agree, and
+    /// so do the facts. The callback runs exactly once, with a fresh view each
+    /// time it is asked for.
+    #[test]
+    fn a_batch_view_answers_like_the_shared_view() {
+        use mc_bamboo_blocks::{
+            entity::ctx::BlockView, shape::CollisionContext, state::SupportType,
+        };
+        use mc_bamboo_core::Direction;
+
+        let keys = crate::secure_chat::empty_keys();
+        let mut region = crate::region::Region::with_keys(4, 20, false, false, keys);
+        // 四个加载着的区块，(1, 1) 和更远的没加载。同一个局部坐标上每个区块放不同的方块，
+        // 拿错区块一定读错。
+        // Four loaded chunks; (1, 1) and beyond are not. Every chunk gets a
+        // different block at the same local cells, so a wrong chunk shows.
+        let marks = [
+            (ChunkPos::new(0, 0), blocks::STONE),
+            (ChunkPos::new(1, 0), blocks::OAK_FENCE),
+            (ChunkPos::new(0, 1), blocks::HOPPER),
+            (ChunkPos::new(-1, 0), blocks::WATER),
+        ];
+        for (pos, _) in marks {
+            let column = Box::new(crate::region::RegionColumn::from_template());
+            if region.deliver_column(pos, column).is_err() {
+                panic!("a fresh region accepts deliveries");
+            }
+        }
+        for (pos, state) in marks {
+            for (x, y, z) in [(3, -60, 5), (15, -60, 15), (0, -59, 0), (8, 70, 8)] {
+                let at = BlockPos::new(pos.x * 16 + x, y, pos.z * 16 + z);
+                assert!(region.chunks.set_block(at, state), "{at:?}");
+            }
+        }
+        assert!(region.chunks.is_loaded_mode());
+
+        let facts = ViewFacts {
+            game_time: 4242,
+            sea_level: -63,
+            ..ViewFacts::default()
+        };
+        let world = read_only_world(&region, facts, Vec::new());
+        let shared = EntityBlockView::new(WorldReads::shared(&world));
+
+        // 来回穿过 x = 0 / 16、z = 0 / 16 的区块边界，夹着世界外的高度和没加载的 (1, 1)。
+        // Back and forth across the borders at x = 0 / 16 and z = 0 / 16, with
+        // out-of-world heights and the unloaded (1, 1) in between.
+        let mut path = Vec::new();
+        for step in -20..40 {
+            for y in [-61, -60, -59, 70, -65, 320] {
+                path.push(BlockPos::new(step, y, 5));
+                path.push(BlockPos::new(3, y, step));
+                path.push(BlockPos::new(15 - step, y, 15));
+                path.push(BlockPos::new(16 + (step & 1), y, 16 + step));
+            }
+        }
+        let context = CollisionContext::Empty;
+        let answers = |view: &dyn BlockView| {
+            let mut cells = Vec::with_capacity(path.len());
+            for &pos in &path {
+                cells.push((
+                    view.block_state(pos),
+                    view.fluid_state(pos),
+                    view.is_face_sturdy(pos, Direction::Up, SupportType::Full),
+                    view.brightness(LightLayer::Sky, pos),
+                ));
+            }
+            let boxes: Vec<_> = [(14.5, 15.5), (-1.5, 0.5), (15.5, 17.5), (2.5, 3.5)]
+                .into_iter()
+                .flat_map(|(min, max)| {
+                    [
+                        Aabb::new(min, -61.5, 4.5, max + 1.0, -58.5, 6.5),
+                        Aabb::new(2.5, -61.5, min, 4.5, -58.5, max + 1.0),
+                    ]
+                })
+                .map(|area| view.block_collisions(area, context))
+                .collect();
+            let hoppers: Vec<_> = [(0, 16), (16, 0), (-16, 0), (16, 16), (0, 0)]
+                .into_iter()
+                .map(|(x, z)| {
+                    view.any_hopper_in(
+                        BlockPos::new(x - 2, -61, z - 2),
+                        BlockPos::new(x + 17, -59, z + 17),
+                    )
+                })
+                .collect();
+            (
+                cells,
+                boxes,
+                hoppers,
+                view.game_time(),
+                view.sea_level(),
+                view.raid_at(BlockPos::new(3, -60, 5)),
+            )
+        };
+        let expected = answers(&shared);
+        // 确实读到了四种方块、没加载的区块（虚空空气）和漏斗。
+        // The four marks, the unloaded chunk (void air) and a hopper really show up.
+        for (_, state) in marks {
+            assert!(expected.0.iter().any(|cell| cell.0 == BlockState(state)));
+        }
+        assert!(
+            expected
+                .0
+                .iter()
+                .any(|cell| cell.0 == BlockState(blocks::VOID_AIR))
+        );
+        assert_eq!(expected.2, [true, false, true, true, true]);
+        assert!(expected.1.iter().any(|found| !found.is_empty()));
+        assert_eq!((expected.3, expected.4), (4242, -63));
+
+        for _ in 0..2 {
+            let mut calls = 0;
+            shared.with_batch_view(&mut |batch| {
+                calls += 1;
+                assert!(
+                    !std::ptr::addr_eq(std::ptr::from_ref(batch), std::ptr::from_ref(&shared)),
+                    "批视图是另外建的一份"
+                );
+                assert_eq!(answers(batch), expected);
+                // 同一份视图上再读一遍（这回每个区块都被记过又换掉过）仍然一样。
+                // Reading again on the same view, after every chunk has been
+                // remembered and replaced, still agrees.
+                assert_eq!(answers(batch), expected);
+                // 从批视图再要一份也行，各建各的。
+                // A batch view can be asked for another one; each is its own.
+                let mut nested = 0;
+                batch.with_batch_view(&mut |inner| {
+                    nested += 1;
+                    assert_eq!(answers(inner), expected);
+                });
+                assert_eq!(nested, 1);
+            });
+            assert_eq!(calls, 1);
+        }
+    }
+
     /// 算阶段的只读视图和精确驱动的 `RegionLevel` 读同一份群系：降水条件和雪傀儡融化
     /// 逐格一致，并且确实读到了沙漠（热、不降水）和雪原（下雪）。
     ///
@@ -483,33 +760,15 @@ mod tests {
             .flat_map(|y| (-1..33).flat_map(move |x| (-1..17).map(move |z| BlockPos::new(x, y, z))))
             .collect();
         let view: Vec<_> = {
-            let world = ReadOnlyWorld {
-                chunks: &region.chunks,
-                biomes: crate::biome_lookup::LevelBiomes::new(
-                    &region.chunks,
-                    &region.global.world_gen,
-                ),
-                poi: &region.poi,
-                tick_levels: &region.tick_levels,
-                facts: ViewFacts {
+            let world = read_only_world(
+                &region,
+                ViewFacts {
                     sea_level,
                     ..ViewFacts::default()
                 },
-                dimension: region.facts,
-                open_shulker_boxes: BTreeSet::new(),
-                moving_piston_shapes: BTreeMap::new(),
-                shulker_box_shapes: BTreeMap::new(),
-                container_snapshot: Vec::new(),
-                container_open_counts: Vec::new(),
-                world_border: region.global.world_border.clone(),
-                players: Vec::new(),
-                player_sleeps: Vec::new(),
-                block_change_stamp: 0,
-                scoreboard: &region.global.scoreboard,
-                pvp: true,
-                raids: Vec::new(),
-                dragon_fight: None,
-            };
+                Vec::new(),
+            );
+            let world = WorldReads::shared(&world);
             cells
                 .iter()
                 .map(|&pos| (world.precipitation_facts(pos), world.snow_golem_melts(pos)))
@@ -558,31 +817,8 @@ mod tests {
                     .public_at(uid)
                     .is_some_and(|public| !public.removed)
             });
-            let world = ReadOnlyWorld {
-                chunks: &region.chunks,
-                biomes: crate::biome_lookup::LevelBiomes::new(
-                    &region.chunks,
-                    &region.global.world_gen,
-                ),
-                poi: &region.poi,
-                tick_levels: &region.tick_levels,
-                dimension: region.facts,
-                facts: ViewFacts::default(),
-                open_shulker_boxes: BTreeSet::new(),
-                moving_piston_shapes: BTreeMap::new(),
-                shulker_box_shapes: BTreeMap::new(),
-                container_snapshot: Vec::new(),
-                container_open_counts: Vec::new(),
-                world_border: region.global.world_border.clone(),
-                players: Vec::new(),
-                player_sleeps: Vec::new(),
-                block_change_stamp: 0,
-                scoreboard: &region.global.scoreboard,
-                pvp: true,
-                raids,
-                dragon_fight: None,
-            };
-            let view = SourceView::new(world);
+            let world = read_only_world(&region, ViewFacts::default(), raids);
+            let view = SourceView::new(WorldReads::shared(&world));
             cells
                 .iter()
                 .map(|&pos| mc_bamboo_blocks::entity::ctx::BlockView::raid_at(&view, pos))

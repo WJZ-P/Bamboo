@@ -464,11 +464,37 @@ impl Computed {
 }
 
 /// 只读公开快照：算阶段共享实体表本身的 `public` 和空间索引，不复制一份。
+///
+/// 方块视图不放在这里：几条线程共享的那一份只在派活前后用，任务里读方块一律走
+/// [`with_batch_blocks`] 给这一批开的视图，免得任务里顺手拿到共享的那份。
+///
+/// The block view is deliberately not here: jobs read blocks through the view
+/// [`with_batch_blocks`] opens for their batch, never through the shared one.
 struct Shared<'a> {
     uids: &'a [EntityUid],
     rows: &'a [usize],
     entities: &'a EntityStore,
-    blocks: &'a (dyn BlockView + Sync),
+}
+
+/// 在这一批任务自己的读视图上跑 `run`：视图由 `shared` 在当前线程的栈上建
+/// （[`BlockView::with_batch_view`]），`run` 返回就没了，所以它不会被下一批、别的线程接着用。
+/// `shared` 不给视图（缺省）、或者没有调回调时，直接用共享的这一份，一批任务不会被漏掉。
+///
+/// Run `run` on this batch's own block view, built by `shared` on the current
+/// thread's stack ([`BlockView::with_batch_view`]) and gone when `run`
+/// returns, so no later batch and no other thread can reuse it. When `shared`
+/// offers no view (the default) or never calls back, the shared view is used
+/// and the batch still runs.
+fn with_batch_blocks(shared: &(dyn BlockView + Sync), run: impl FnOnce(&dyn BlockView)) {
+    let mut run = Some(run);
+    shared.with_batch_view(&mut |batch| {
+        if let Some(run) = run.take() {
+            run(batch);
+        }
+    });
+    if let Some(run) = run {
+        run(shared);
+    }
 }
 
 impl Shared<'_> {
@@ -563,14 +589,14 @@ pub(crate) fn parallel_random_bits(game_time: i64, uid: EntityUid, serial: u64) 
 /// deterministically from `(game_time, uid, serial)` so results are bit-identical
 /// across thread counts. The precise driver does not use this wrapper.
 struct ParallelBlockView<'a> {
-    inner: &'a (dyn BlockView + Sync),
+    inner: &'a dyn BlockView,
     game_time: i64,
     uid: EntityUid,
     serial: Cell<u64>,
 }
 
 impl<'a> ParallelBlockView<'a> {
-    fn new(inner: &'a (dyn BlockView + Sync), uid: EntityUid) -> Self {
+    fn new(inner: &'a dyn BlockView, uid: EntityUid) -> Self {
         Self {
             inner,
             game_time: inner.game_time(),
@@ -590,6 +616,14 @@ impl BlockView for ParallelBlockView<'_> {
     fn block_state(&self, pos: BlockPos) -> BlockState {
         self.inner.block_state(pos)
     }
+
+    /// 这个适配器本身就架在一批任务的视图上，不再往下要一份：`inner` 给的视图没有
+    /// 按实体派生的世界随机数，答案会和 `self` 不一样。不调 `run`，调用方就用 `self`。
+    ///
+    /// This adapter already sits on a batch's view and does not ask for
+    /// another: a view from `inner` lacks the per-entity level random and
+    /// would not answer like `self`. Not calling `run` makes callers use `self`.
+    fn with_batch_view(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
 
     fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {
         self.inner.best_own_or_neighbour_signal(pos)
@@ -1105,7 +1139,6 @@ fn compute_timed(
         uids: &uids,
         rows: &rows,
         entities,
-        blocks,
     };
     let count = uids.len();
     let compute_start = Instant::now();
@@ -1147,9 +1180,11 @@ fn compute_timed(
                 .zip(batch_outputs.iter_mut())
                 .map(|(mut batch, out)| {
                     Box::new(move || {
-                        for tree in &mut batch {
-                            run_tree(tree, shared_ref);
-                        }
+                        with_batch_blocks(blocks, |blocks| {
+                            for tree in &mut batch {
+                                run_tree(tree, shared_ref, blocks);
+                            }
+                        });
                         out.reserve(batch.iter().map(Vec::len).sum());
                         for tree in batch {
                             for row in tree {
@@ -1183,20 +1218,23 @@ fn compute_timed(
                 let base = start;
                 start += len;
                 jobs.push(Box::new(move || {
-                    for (offset, (state, result)) in
-                        states.into_iter().zip(result_chunk.iter_mut()).enumerate()
-                    {
-                        run_single_entity(
-                            base + offset,
-                            state,
-                            plans_ref
-                                .get(base + offset)
-                                .copied()
-                                .unwrap_or(ThrottlePlan::FULL),
-                            shared_ref,
-                            result,
-                        );
-                    }
+                    with_batch_blocks(blocks, |blocks| {
+                        for (offset, (state, result)) in
+                            states.into_iter().zip(result_chunk.iter_mut()).enumerate()
+                        {
+                            run_single_entity(
+                                base + offset,
+                                state,
+                                plans_ref
+                                    .get(base + offset)
+                                    .copied()
+                                    .unwrap_or(ThrottlePlan::FULL),
+                                shared_ref,
+                                blocks,
+                                result,
+                            );
+                        }
+                    });
                     #[cfg(test)]
                     crate::entity::mob::timing::imp::flush_counters();
                 }));
@@ -1228,6 +1266,7 @@ fn run_single_entity(
     state: EntityState,
     plan: ThrottlePlan,
     shared: &Shared<'_>,
+    blocks: &dyn BlockView,
     result: &mut RowResult,
 ) {
     let public = &shared
@@ -1238,9 +1277,9 @@ fn run_single_entity(
     let mut me = Entity::from_public_ref_and_state(public, state);
     let uid = shared.uids[index];
     let chunk = ChunkPos::containing(me.position.x, me.position.z);
-    if !me.removed && !shared.blocks.chunk_ticks_entities(chunk) {
-        if shared.blocks.chunk_has_entity_ticking_status(chunk) {
-            let parallel_blocks = ParallelBlockView::new(shared.blocks, uid);
+    if !me.removed && !blocks.chunk_ticks_entities(chunk) {
+        if blocks.chunk_has_entity_ticking_status(chunk) {
+            let parallel_blocks = ParallelBlockView::new(blocks, uid);
             let mut ctx = ParallelCtx {
                 uid,
                 shared,
@@ -1254,7 +1293,7 @@ fn run_single_entity(
         result.entity = Some(me);
         return;
     }
-    let parallel_blocks = ParallelBlockView::new(shared.blocks, uid);
+    let parallel_blocks = ParallelBlockView::new(blocks, uid);
     {
         let mut ctx = ParallelCtx {
             uid,
@@ -1263,7 +1302,7 @@ fn run_single_entity(
             commands: &mut result.commands,
             plan,
         };
-        if shared.blocks.chunk_ticks_entities(chunk) {
+        if blocks.chunk_ticks_entities(chunk) {
             me.tick(&mut ctx);
         }
     }
@@ -1399,11 +1438,13 @@ fn run_pathfinding_phase(
                 .map(|group| group[0].request)
                 .collect();
             jobs.push(Box::new(move || {
-                for (slot, request) in head.iter_mut().zip(selected) {
-                    *slot = Some(crate::entity::mob::path::find_path_with_nodes(
-                        blocks, &request,
-                    ));
-                }
+                with_batch_blocks(blocks, |blocks| {
+                    for (slot, request) in head.iter_mut().zip(selected) {
+                        *slot = Some(crate::entity::mob::path::find_path_with_nodes(
+                            blocks, &request,
+                        ));
+                    }
+                });
             }));
             start += size;
         }
@@ -1426,7 +1467,7 @@ fn run_pathfinding_phase(
 /// `commonTick + rideTick + positionRider` in boarding order. Passengers read
 /// the tick-start snapshot for other entities but are positioned against their
 /// just-ticked vehicle.
-fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>) {
+fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
     // 根实体不在实体 tick 范围（也没被丢掉）时，官方 `tickNonPassenger` 整个不跑，乘客
     // 跟着载具一起不动；和精确驱动同一个判断。
     // When the root is outside the entity-ticking range (and not discarded),
@@ -1447,21 +1488,17 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>) {
         let is_root = within == 0;
         if is_root {
             root_frozen = !me.removed
-                && !shared
-                    .blocks
-                    .chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z));
+                && !blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z));
         }
         if root_frozen {
             if !me.removed
-                && shared
-                    .blocks
-                    .chunk_has_entity_ticking_status(ChunkPos::containing(
-                        me.position.x,
-                        me.position.z,
-                    ))
+                && blocks.chunk_has_entity_ticking_status(ChunkPos::containing(
+                    me.position.x,
+                    me.position.z,
+                ))
             {
                 let uid = shared.uids[index];
-                let parallel_blocks = ParallelBlockView::new(shared.blocks, uid);
+                let parallel_blocks = ParallelBlockView::new(blocks, uid);
                 let result = &mut tree[within].result;
                 let mut ctx = ParallelCtx {
                     uid,
@@ -1485,12 +1522,12 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>) {
             && let Some(slot) = vehicle_slot
             && let Some(vehicle) = tree[slot].result.entity.as_ref()
         {
-            crate::entity::riding::begin_nav_borrow(&mut me, vehicle, shared.blocks)
+            crate::entity::riding::begin_nav_borrow(&mut me, vehicle, blocks)
         } else {
             false
         };
         let uid = shared.uids[index];
-        let parallel_blocks = ParallelBlockView::new(shared.blocks, uid);
+        let parallel_blocks = ParallelBlockView::new(blocks, uid);
         {
             let result = &mut tree[within].result;
             let mut ctx = ParallelCtx {
@@ -1500,10 +1537,7 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>) {
                 commands: &mut result.commands,
                 plan: tree[within].plan,
             };
-            if shared
-                .blocks
-                .chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z))
-            {
+            if blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z)) {
                 me.tick(&mut ctx);
             }
         }
@@ -2169,14 +2203,12 @@ pub(crate) fn shared_rows_in(
     uids: &[EntityUid],
     rows: &[usize],
     entities: &EntityStore,
-    blocks: &(dyn BlockView + Sync),
     area: Aabb,
 ) -> Vec<Vec<EntityUid>> {
     let shared = Shared {
         uids,
         rows,
         entities,
-        blocks,
     };
     uids.iter()
         .map(|&uid| {
