@@ -717,7 +717,9 @@ fn driver_scene(kind: DriverScene) -> (Scene, usize) {
 ///
 /// 环境变量：`BENCH_SCENE`（逗号分隔的 `pasture` / `chase` / `tower`，缺省三个都跑）、
 /// `BENCH_ENTITY_THREADS`（缺省是 `bamboo.toml` 自动落到的线程数；0 = 精确驱动）、
-/// `BENCH_WARMUP`（缺省 200 刻）、`BENCH_TICKS`（缺省 1000 刻）。
+/// `BENCH_WARMUP`（缺省 200 刻）、`BENCH_TICKS`（缺省 1000 刻）、
+/// `BENCH_SERVER_DEFAULTS=1`（生物那几项换成 `bamboo.toml` 的缺省：推挤上限 8、降频 32 / 休眠 64、
+/// 独立寻路阶段和失败冷却；不设时是官方逐位一致的那一套）。
 ///
 /// The parallel driver's block reads: the pasture, obstacle chase and mob tower
 /// scenes of `mob_stress` on the production chunk store (loaded mode); every
@@ -736,8 +738,21 @@ fn entity_driver_scenes() {
     );
     let warmup = number_from_env("BENCH_WARMUP", 200);
     let ticks = number_from_env("BENCH_TICKS", 1000).max(1);
+    let server_defaults = std::env::var_os("BENCH_SERVER_DEFAULTS").is_some();
     for kind in scenes {
         let (mut scene, mobs) = driver_scene(kind);
+        if server_defaults {
+            // `bamboo.toml` 缺省的生物性能项（`BambooConfig::default`），和正式服务端同一套。
+            // The mob performance keys of the `bamboo.toml` defaults, as on a real server.
+            let region = scene.server.region();
+            region.max_entity_collisions = 8;
+            region.mob_throttle_distance = 32;
+            region.mob_sleep_distance = 64;
+            region.mob_wakeups_scale = 1;
+            region.mob_pathfinding_phase = true;
+            region.mob_pathfinding_budget = 0;
+            region.mob_pathfinding_fail_cooldown = true;
+        }
         let id = scene.clients[0].id;
         let (cx, cz) = DRIVER_CENTER;
         let step = |scene: &mut Scene, tick: usize| -> (u64, u64, u64) {
@@ -807,7 +822,7 @@ fn entity_driver_scenes() {
         commit.sort_unstable();
         let (instructions, cycles) = counters.unwrap_or((0.0, 0.0));
         println!(
-            "DRIVER-READ scene={} threads={threads} mobs={mobs} alive={alive} spread={spread:.1} warm={warmup} ticks={ticks} \
+            "DRIVER-READ scene={} threads={threads} defaults={server_defaults} mobs={mobs} alive={alive} spread={spread:.1} warm={warmup} ticks={ticks} \
              insn/tick={instructions:.0} cyc/tick={cycles:.0} \
              entity p50={:.3}ms p95={:.3}ms compute p50={:.3}ms p95={:.3}ms commit p50={:.3}ms p95={:.3}ms",
             kind.name(),
