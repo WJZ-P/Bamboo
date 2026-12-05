@@ -74,11 +74,17 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     }
     // `getEntitiesOfClass(Cushion.class, aabb)`：那里已经有坐垫就放不下。
     // `getEntitiesOfClass(Cushion.class, aabb)`: an existing cushion blocks it.
-    let occupied = world.level().entities_table().iter_public().any(|public| {
-        !public.removed
-            && matches!(public.kind, crate::entity::KindPublic::Cushion(_))
-            && public.bounding_box().intersects(bounds)
-    });
+    let cushion_types = [mc_bamboo_data::registries::entity_type::CUSHION];
+    let mut occupied = false;
+    world.level().entities_table().for_each_row_by_home_section(
+        bounds,
+        Some(&cushion_types),
+        &mut |row| {
+            if !row.public.removed {
+                occupied = true;
+            }
+        },
+    );
     if occupied {
         return InteractionResult::Fail;
     }

@@ -3276,41 +3276,60 @@ pub fn anger_nearby_piglins(
         view.position.z + half,
     )
     .inflate(PLAYER_ANGER_RANGE, PLAYER_ANGER_RANGE, PLAYER_ANGER_RANGE);
-    let mut chosen = Vec::new();
-    for id in world.entity_ids() {
-        // 先借公开数据筛掉不是猪灵、不在范围里的，省得逐只整行克隆。
-        // Filter on the borrowed public row first so only nearby piglins are cloned.
-        let mut nearby_piglin = false;
-        world.level().with_entity_public(id, &mut |public| {
-            nearby_piglin = !public.removed
-                && matches!(&public.kind, KindPublic::Mob(mob) if mob.mob_type == MobType::Piglin)
-                && public.bounding_box().intersects(area);
-        });
-        if !nearby_piglin {
-            continue;
-        }
-        let Some(entity) = world.entity(id) else {
-            continue;
-        };
-        let Some(mob) = entity.kind.mob() else {
-            continue;
-        };
-        if mob.mob_type != MobType::Piglin
-            || entity.removed
-            || !entity.bounding_box().intersects(area)
-        {
-            continue;
-        }
-        let Some(brain) = mob.brain.as_ref() else {
-            continue;
-        };
-        if !brain.is_active(Activity::Idle) {
-            continue;
-        }
-        // `BehaviorUtils.canSee(piglin, player)`：玩家在它的 `NEAREST_VISIBLE_LIVING_ENTITIES`
-        // 里且视线测得到。
-        if require_line_of_sight && !brain_can_see(world, id, &entity, &view) {
-            continue;
+    // 官方 `player.level().getEntitiesOfClass(Piglin.class, player.getBoundingBox().inflate(16.0))`：
+    // 按所在段顺序只借读范围内猪灵的行，不扫全表；只在视线缓存未命中时才克隆去算视线。
+    //
+    // Official `getEntitiesOfClass(Piglin.class, box.inflate(16.0))`: borrow matching
+    // piglin rows in home-section order without scanning the table, only cloning when
+    // the lazy line-of-sight cache has a miss.
+    let piglin_types = [entity_type::PIGLIN];
+    let mut candidates: Vec<(EntityUid, bool)> = Vec::new();
+    world.level().entities_table().for_each_row_by_home_section(
+        area,
+        Some(&piglin_types),
+        &mut |row| {
+            if row.public.removed {
+                return;
+            }
+            let crate::entity::KindState::Mob(mob) = &row.state.kind else {
+                return;
+            };
+            let Some(brain) = mob.brain.as_ref() else {
+                return;
+            };
+            if !brain.is_active(Activity::Idle) {
+                return;
+            }
+            if !require_line_of_sight {
+                candidates.push((row.public.uid, false));
+                return;
+            }
+            // `BehaviorUtils.canSee(piglin, player)`：先查已缓存的视线结果，只有还没测过时才
+            // 退出借用去算并写回缓存。
+            let Some(MemoryValue::Visible(visible)) =
+                brain.memories.get(NearestVisibleLivingEntities)
+            else {
+                return;
+            };
+            let Some(index) = visible.entities.iter().position(|&other| other == view.uid) else {
+                return;
+            };
+            match visible.visible.get(index).copied().flatten() {
+                Some(true) => candidates.push((row.public.uid, false)),
+                Some(false) => {}
+                None => candidates.push((row.public.uid, true)),
+            }
+        },
+    );
+    let mut chosen = Vec::with_capacity(candidates.len());
+    for (id, needs_los) in candidates {
+        if needs_los {
+            let Some(entity) = world.entity(id) else {
+                continue;
+            };
+            if !brain_can_see(world, id, &entity, &view) {
+                continue;
+            }
         }
         chosen.push(id);
     }

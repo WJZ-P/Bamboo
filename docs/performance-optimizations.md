@@ -123,6 +123,11 @@
 | 42 | 实体并行驱动每批任务一份记住上一个区块的读视图：`entity_driver_scenes` pasture-500 进程指令 / 刻，7 线程，官方配置 / `bamboo.toml` 缺省，对合并时的 main（57） | 30.23M / 30.87M | 27.52M / 28.13M | 少 9.0% / 8.9% |
 | 42 | 同上：tower-3x3 / chase-obstacles 进程指令 / 刻，官方配置（57） | 57.96M / 24.60M | 55.35M / 23.16M | 少 4.5% / 5.8% |
 | 42 | 同上：pasture-500 算阶段 p50 / p95，官方配置，三轮中位（57） | 0.366 / 0.409 ms | 0.338 / 0.373 ms | 少 7.7% / 8.8% |
+| 43 | `entity_ids()` + 逐个克隆与整表 `iter_public()` 改范围/类型借读：完整爆炸，2000 / 8000 个实体（58） | 15.3–15.9 / 68.5–68.8 ms | 0.63–0.64 / 0.63–0.65 ms | 约 24× / 约 107× |
+| 43 | 同上：烟花爆炸 / 丢弃龙息云，2000 个实体（58） | 2.91–3.33 / 3.06–3.15 ms | 0.79–0.83 / 0.29–0.46 µs | 约 3500× / 约 9000× |
+| 43 | 同上：每刻凋灵血条 / 末影珍珠票，2000 / 8000 个实体（58） | 6.0 / 5.5 µs（37 / 22 µs） | 0.04 / 0.02 µs（0.04 / 0.02 µs） | 约 145–174× / 约 619–683×（指令） |
+| 43 | 同上：命令选择器 `@e[dx=8,dy=8,dz=8]` / `@e[type=minecraft:wither]`，2000 个实体（58） | 126–127 / 131–135 µs，2003 / 2004 次分配 | 0.125 / 0.167 µs，2 / 4 次分配 | 约 1000× / 约 800× |
+| 43 | 同上：`tick-bench` `islands-8` 平常刻进程指令 / 刻（58） | 91.52M / 91.51M | 91.39M / 91.40M | 约少 120k 条指令 / 刻 |
 
 第 4 项比较特别：它不是把一个慢的东西变快，而是加一个新功能时两次差点把热路径拖慢，
 两次都靠基准发现并换了做法。它值得记，是因为“没有变慢”背后的原则和其它几项是同一条。
@@ -8892,3 +8897,138 @@ chase 24.91M → 23.13M；4 条线程 pasture 31.35M → 27.90M、tower 59.24M �
 - 几条线程共享的视图换成记区块的那种（跨批、跨线程复用一份）→ 编译不过，E0277（`Cell` 不是 `Sync`，
   报在 `entity_view.rs` 的断言和 `interaction.rs` 调 `compute` 的地方）；
 - 视图留到一次 `set_block` 之后再读（缓存不失效）→ 编译不过，E0502。
+
+---
+
+## 58. `entity_ids()` 逐个克隆与整表 `iter_public()` 扫描改成范围 / 类型借读
+
+代码：`crates/mc-bamboo-blocks/src/entity/{store,explosion,item,hanging,end_crystal,firework_rocket,area_effect_cloud,scan_bench}.rs`、
+`crates/mc-bamboo-blocks/src/entity/mob/{piglin_ai,natural}.rs`、
+`crates/mc-bamboo-blocks/src/item_use/{armor_stand,cushion,end_crystal}.rs`、
+`crates/mc-bamboo-game/src/{wither_boss,ender_pearl,map,player_attack}.rs`、
+`crates/mc-bamboo-game/src/dragon_fight/region_level.rs`、
+`crates/mc-bamboo-game/src/command/{looking_at,select}.rs`、
+`crates/mc-bamboo-game/src/region/island_split.rs`、
+`crates/mc-bamboo-game/src/world/entity_scan_bench.rs`。
+提交 `79e67ebee` .. `e43f536a5`，2026-12-05。原数和原始日志见 `profiling.md` 第 35 节。
+
+### 58.1 原来慢在哪、先量再改
+
+上一轮去掉了 `live_entities()` 的整表克隆，但方块层与游戏层还留着另一类整表扫描：先 `entity_ids()` / `entities.ids()` 拷出一张全表编号向量，再逐个 `world.entity(id)` 克隆整行；或者每刻/每次触发时 `entities.iter_public()` 扫全表。
+
+先用临时插桩在 `tick-bench`（`islands-8`、`spread-16`）和 `mob_stress` 全部 19 个场景里数调用频次和耗时：
+
+- **平常的刻真在跑的**：
+  - `wither_boss::tick`：每岛每刻必调（`islands-8` 500 刻 500 次，4.32 µs/刻；2000 实体时 6.0 µs/刻、102k 指令）；
+  - `ender_pearl::live_pearls`：主控每刻对每个停放岛必调（`islands-8` 500 刻 500 次，3.73 µs/刻；2000 实体时 5.5 µs/刻、98k 指令）；
+  - `natural::SpawnState::create`：自然刷怪开启时每刻必调（`mixed-natural` 6.72 µs/刻、`monument-spawn` 2.17 µs/刻、`structure-spawn` 1.53 µs/刻；2000 实体时 80–90 µs/次）；
+  - `map::tick`：服里有地图时每岛每刻必调（2000 实体时 5.6 µs/刻、99k 指令）。
+- **触发时把全表克隆多遍的**：
+  - 一次完整爆炸连续经过 5 处全表 `entity_ids()` + 逐个 `world.entity(id)` 克隆（生物、龙分体、掉落物、悬挂物、末影水晶），2000 个实体单次爆炸克隆 10,000 行，耗时 15.3–15.9 ms、分配 85,285 次；8000 个实体涨到 68.5–68.8 ms、分配 335,397 次；
+  - 带烟花之星的烟花爆炸和末影龙丢弃龙息云各自扫全表克隆一遍，2000 个实体各约 3 ms、16,700 次分配；
+  - 玩家激怒猪灵（`PiglinAi.angerNearbyPiglins`）、放置盔甲架/坐垫/末影水晶、横扫/重锤/长矛攻击、末影龙战水晶扫描、视线查找 `looking_at`、命令选择器 `@e[dx=...,type=...]` 都在触发刻扫整表；其中命令选择器 `Facts::of` 还为每个候选无条件分配一份 `plain_name: String`，2000 个实体一次 `@e[dx=8,dy=8,dz=8]` 分配 2,003 次。
+- **核实后无需改的**：`dispenser.rs` 两处在 `#[cfg(test)]`，`dispense/equipment.rs` 已走 `dispenser_targets_in` 空间索引；`block_entity_sleep.rs` 为测试模块；`player_egg` / `player_potion` / `replay_players` / `decor_oracle` 等为对拍入口；`world.rs::tick_entities_kept` 只给对拍用；猪灵日常 AI 感知已在传感器里走空间索引。
+
+### 58.2 换成了什么
+
+先提交固定工作量基准（`79e67ebee`，方块层 8 项 + 游戏层 9 项），再分五步改：
+
+1. **爆炸 5 处**（`e9816f3be`、`e43f536a5`）：给 `EntityRow` 增加借读 `eye_height()` 和 `collision_context()`，并新增 `EntityStore::for_each_row_in(area, types, visit)`（空间索引按 uid 升序借读整行）。
+   - `explosion.rs::hurt_living_by_explosion_with_source` 改用 `for_each_row_in(area, None, ...)` 借读命中的行并跳过爆炸来源实体自身（`source_uid`）；
+   - `explosion.rs::blast_dragon_parts` 改用 `uids_of_type(ENDER_DRAGON)` + `row_at` 借读（无龙 0 迭代）；
+   - `item.rs::hurt_items_by_explosion`、`hanging.rs::hurt_hanging_by_explosion`、`end_crystal.rs::hurt_by_explosion` 改用 `for_each_row_by_home_section` 按类型借读，零整行克隆。
+2. **烟花、猪灵激怒、龙息云**（`52e5e5e41`）：
+   - `firework_rocket.rs::deal_explosion_damage` 改用 `for_each_row_by_home_section(area, None, ...)` 借读，同时去掉命中目标二次克隆和 `owner` 克隆；
+   - `piglin_ai.rs::anger_nearby_piglins` 改用 `for_each_row_by_home_section(area, Some(&[PIGLIN]), ...)` 借读，直接查大脑 `Activity::Idle` 和视线缓存，只在缓存未命中时才克隆去算视线；
+   - `area_effect_cloud.rs::discard_dragon_flame` 改用 `uids_of_type(AREA_EFFECT_CLOUD)` + `row_at` 借读。
+3. **自然刷怪建表与物品放置 3 处**（`71bd5e2f9`）：
+   - `natural.rs::SpawnState::create` 从 `entities.ids()` + 逐个 `public_at` 改为 `entities.iter_public()` 零分配顺序遍历；
+   - `item_use/{armor_stand,cushion,end_crystal}.rs` 改用 `for_each_row_by_home_section(bounds, ...)` 检查占位。
+4. **游戏层平常刻高频 3 处 + 龙战 + 拆岛**（`8dbbf4c79`）：
+   - `wither_boss::tick` 改用 `uids_of_type(WITHER)`；
+   - `ender_pearl::live_pearls` 改用 `uids_of_type(ENDER_PEARL)`；
+   - `map::tick` 改用 `uids_of_type(ITEM_FRAME)` 与 `uids_of_type(GLOW_ITEM_FRAME)`；
+   - `dragon_fight/region_level.rs` 的 3 处水晶范围查询改用 `for_each_row_by_home_section(area, Some(&[END_CRYSTAL]), ...)`，`dragons()` 改用 `uids_of_type(ENDER_DRAGON)`；
+   - `island_split.rs` 的 `moved_entities` 改为 `entities.iter_public().map(|p| p.uid).collect()` 省掉中间 `Vec`。
+5. **玩家攻击 3 处 + 视线查找 + 命令选择器**（`cb364db73`）：
+   - `player_attack.rs` 的重锤猛击击退、横扫攻击、长矛穿刺均改用 `for_each_row_by_home_section`；
+   - `command/looking_at.rs` 改用 `for_each_row_by_home_section(area, None, ...)` 且 `eye_of` 借读 `EntityRow` 免克隆；
+   - `command/select.rs` 的 `candidates` 与 `find_with_source` 优先按范围盒 `volume`（`for_each_of_types_in` / `for_each_in_limited`）、正值 `type=`（`uids_of_type`）或有限距离上界（`distance=..R`，保守盒 `+1` 格）缩窄候选集合，保持 uid 升序；同时把 `Facts::plain_name` 改为只在遇到 `name=` 过滤器时按需计算，消掉每候选一次 `String` 分配。
+
+### 58.3 和 26.3 字节码对出来的语义事实
+
+1. **爆炸排除来源实体**：官方 `ServerExplosion.hurtEntities` 调 `level.getEntities(this.source, area)`，`Level.getEntities` 的 `lambda$getEntities$0` 跳过 `candidate == source` 自身、末影龙分体也跳过 `part.parentMob == source`。原 Bamboo 未在 `hurt_living_by_explosion_with_source` 与 `blast_dragon_parts` 跳过 `source.uid`，本轮已补齐。
+2. **爆炸遍历顺序与 `MobOracle` 假世界的差异（保留 uid 升序并记录）**：官方真实 `ServerLevel.getEntities` 走 `EntitySectionStorage.forEachAccessibleNonEmptySection`（按段 x 升序，如 `x=-1` 在 `x=0` 之前）。但仓库 `MobOracle.java` 的测试假世界 `TrackedEntities` 用 `List<Entity>` 按加入顺序（等价 uid 升序）遍历，其 `wither_skeleton_creeper_skull` 场景把凋灵骷髅放在 `x=2.5`（段 0，先加）而普通骷髅放在 `x=-1.5`（段 -1，后加），且 Java 侧校验 `WitherSkeletonChecks` 依赖凋灵骷髅先死掉头颅。若 `hurt_living_by_explosion_with_source` 改成段顺序，该场景会在 `mob-oracle` 产生 1 处差异（237 → 238）。为保证对拍不回退，生物爆炸路径使用 `EntityStore::for_each_row_in` 保留 uid 升序；其余范围查询（烟花、猪灵激怒、物品/悬挂物/水晶爆炸、重锤/横扫/长矛、视线查找、龙战水晶）全部按官方所在段顺序 `for_each_row_by_home_section`。
+3. **盔甲架放置碰撞箱**：官方 `ArmorStandItem.useOn` 调 `level.getEntities(null, bounds).isEmpty()` 使用 `entity.getBoundingBox()`，原 Bamboo 手算 `dimensions()` 忽略了悬挂物与潜影贝盒覆盖；改为 `for_each_row_by_home_section` 后统一走真实 `bounding_box()`。
+
+### 58.4 对照
+
+**固定工作量基准（A/B/A/B，2000 个实体）**，改前二进制来自 `git archive 79e67ebee`，负载 18.2–19.4（超快项单独多轮摊平搭场景指令抖动，负载 7.55）：
+
+| 项目 | 改前 p50 | 改后 p50 | 改前指令 / 次 | 改后指令 / 次 | 改前分配 / 次 | 改后分配 / 次 |
+|---|---:|---:|---:|---:|---:|---:|
+| `explosion_blast`（完整爆炸 5 处） | 15.29 / 15.94 ms | 0.639 / 0.642 ms | 194.7M / 201.8M | 14.43M | 85,284.9 | 1,886.8 |
+| `firework_explode` | 2.91 / 3.33 ms | 0.83 / 0.83 µs | 36.5M / 37.9M | 23.6k | 16,730.2 | 5.6 |
+| `piglin_anger` | 51.9 / 52.2 µs | 15.3 / 16.1 µs | 877k / 952k | 260.6k | 257.1 | 173.0 |
+| `dragon_flame_discard` | 3.06 / 3.15 ms | 0.38 / 0.46 µs | 36.2M / 36.4M | 22.3k | 16,685.0 | 1.0 |
+| `natural_spawn_state` | 77.7 / 90.1 µs | 50.4 / 53.7 µs | 1.28M / 1.31M | 878.7k | 219.0 | 218.0 |
+| `place_armor_stand` | 19.4 / 19.5 µs | 4.00 / 4.04 µs | 544k / 603k | 240.8k | 18.2 | 18.1 |
+| `place_cushion` | 5.42 / 5.42 µs | 1.92 / 2.54 µs | 296k / 326k | 198.5k | 48.1 | 9.7 |
+| `place_end_crystal` | 19.2 / 19.6 µs | 0.42 / 0.46 µs | 243k / 491k | 149.0k | 2.1 | 2.1 |
+| `wither_boss_tick`（每刻） | 6.04 / 6.08 µs | 0.041 / 0.041 µs | 102.0k / 102.2k | 703 | 0.0 | 0.0 |
+| `ender_pearl_live`（每刻） | 5.54 / 5.58 µs | <0.02 µs | 97.6k / 98.0k | 562 | 0.0 | 0.0 |
+| `map_tick`（每刻） | 5.58 / 5.63 µs | 0.125 / 0.125 µs | 98.8k / 98.9k | 3.18k | 4.0 | 4.0 |
+| `attack_sweep` | 22.6 / 23.8 µs | 1.79 / 1.88 µs | 530k / 551k | 42.1k | 18.2 | 17.1 |
+| `attack_mace` | 23.0 / 24.0 µs | 2.00 / 2.00 µs | 556k / 588k | 46.4k | 45.8 | 21.7 |
+| `dragon_crystals` | 63.0 / 63.8 µs | 1.25 / 1.29 µs | 1.11M / 1.11M | 29.2k | 0.0 | 0.0 |
+| `command_looking_at` | 21.2 / 21.5 µs | 0.96 / 1.00 µs | 406k / 421k | 24.6k | 0.0 | 0.0 |
+| `command_select_box` | 126.0 / 127.4 µs | 0.125 / 0.125 µs | 2.18M / 2.18M | 3.38k | 2,003.0 | 2.0 |
+| `command_select_type` | 130.9 / 135.3 µs | 0.167 / 0.208 µs | 2.36M / 2.36M | 6.12k | 2,004.0 | 4.0 |
+
+**8000 个实体扩展性**（负载 17.6–18.6），改前全部随实体数线性放大 4×，改后除全表计数 `natural_spawn_state` 外基本恒定：
+
+| 项目 | 改前 p50 | 改后 p50 | 改前指令 / 次 | 改后指令 / 次 | 改前 → 改后分配 / 次 |
+|---|---:|---:|---:|---:|---:|
+| `explosion_blast` | 68.5 / 68.8 ms | 0.644 / 0.646 ms | 743.2M / 744.4M | 14.48M | 335,397 → 1,889 |
+| `firework_explode` | 12.9 / 13.5 ms | 1.04 / 1.08 µs | 145.9M / 146.6M | 22.8k | 66,852 → 9.0 |
+| `dragon_flame_discard` | 12.7 / 13.5 ms | 0.54 / 0.58 µs | 145.2M / 145.4M | 41.7k | 66,685 → 1.0 |
+| `piglin_anger` | 219 / 240 µs | 19.5 / 19.8 µs | 3.33M / 3.67M | 331.6k | 257.2 → 173.0 |
+| `natural_spawn_state` | 420 / 453 µs | 191 / 226 µs | 5.12M / 5.65M | 3.01M | 219.0 → 218.0 |
+| `wither_boss_tick` | 36.3 / 38.2 µs | 0.041 / 0.041 µs | 407.5k / 411.0k | 661 | 0.0 → 0.0 |
+| `ender_pearl_live` | 21.4 / 22.2 µs | <0.02 µs | 384.3k / 390.2k | 567 | 0.0 → 0.0 |
+| `command_select_box` | 739 / 758 µs | 0.500 / 0.500 µs | 9.29M / 9.30M | 12.3k | 8,005 → 4.0 |
+| `command_select_type` | 759 / 789 µs | 0.167 / 0.208 µs | 10.01M / 10.03M | 6.46k | 8,004 → 4.0 |
+
+**平常的刻（`tick-bench` A/B/A/B，各 1500 刻，负载 9.9–17.6）**：
+
+- `islands-8`：进程指令 **91.52M / 91.51M → 91.39M / 91.40M / 刻**（两轮稳定减少约 120k 条指令/刻，对应省掉每刻 `wither_boss::tick` + `ender_pearl::live_pearls` 扫表），世界线程 CPU 4.63 / 4.58 → 4.61 / 4.60 ms/刻，分配 7360.9 / 7354.3 → 7357.0 / 7357.3 次/刻；
+- `spread-16`（实体很少）：进程指令 12.76M / 12.76M → 12.79M / 12.79M，CPU 0.558 / 0.545 → 0.543 / 0.547 ms/刻，持平；
+- `mob_stress` 自然刷怪三场景（7 线程，实体数 70–93）：`mixed-natural`、`structure-spawn`、`monument-spawn` 整刻 p50 都在高负载波动范围内持平。
+
+### 58.5 一致性和验收
+
+在最终代码提交（`e43f536a5`）上：
+
+- `entity-oracle` 163 cases, 3513 steps, **0 mismatches**；
+- `move-oracle` 116 cases, **0 mismatches**；
+- `machine java`（18 runs 1070 ticks, 6 beacon 1150 ticks, 6 conduit 455 ticks, 2 brush 260 ticks）：**0 mismatches**；
+- `cache_diff 4000` 与 `cache_diff 4000 immediate`：均为 **0 刻不一致**；
+- `natural-spawn` 3173 cases, **0 mismatches**；
+- `trade-oracle` 1916 cases, **0 mismatches**；
+- `mob-oracle java --show 2000`：**237 mismatches**（与改前一致）；
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings` 0 警告；`cargo test -p mc-bamboo-blocks --lib` 1655 passed / 0 failed、`cargo test -p mc-bamboo-game --lib` 2323 passed / 0 failed；
+- 协议探针两种配置（端口 35900 与 `PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default` 端口 35910）均为 **951/951 checks passed**，正常关服，`WORLD-DIR RESULT` 通过。
+
+改坏确认（4 处，均编译通过、对应单测实打实失败，改回后重跑通过）：
+
+1. `explosion.rs` 去掉 `Some(uid) == source_uid` → `explosion_skips_its_own_source_entity` 失败；
+2. `end_crystal.rs` 把爆炸范围筛选类型 `END_CRYSTAL` 改成 `ITEM` → `entity::end_crystal::tests::explosion_damage_removes_without_exploding` 失败；
+3. `ender_pearl.rs` 把 `uids_of_type(ENDER_PEARL)` 改成 `SNOWBALL` → `ender_pearl::tests::a_far_pearl_ticket_keeps_its_chunk_loaded_until_it_lands` 失败；
+4. `command/looking_at.rs` 把 `for_each_row_by_home_section` 的范围盒改成零盒 → `command::looking_at::tests::the_ray_finds_a_visible_cow_and_stops_at_blocks` 失败。
+
+### 58.6 没做的
+
+- `explosion.rs::hurt_living_by_explosion_with_source` 保留了 uid 升序（受 `MobOracle` 的 `TrackedEntities` 列表顺序与 `wither_skeleton_creeper_skull` 场景约束，未改为真实 `EntitySectionStorage` 段顺序）。
+- `piglin_ai.rs` 中 `apply_direct_anger` / `AlertView::new` / `AlertView::draw` 仍对命中的那几只猪灵克隆实体（已是 O(命中数) 而非 O(全表)），未进一步借读改写。
+- `command/select.rs` 无范围、无类型限制的全服选择器（如裸 `@e`）和 `entity_tracking.rs` 的全表同步固有为 O(N)，未做索引化。
+- `command/borrow.rs`（跨岛 `/tp` 借岛收集）与 `world/island_runtime.rs`（越界实体检查）触发极少，未改。

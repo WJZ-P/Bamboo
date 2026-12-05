@@ -245,22 +245,27 @@ pub(crate) fn candidates(
         }
     }
     if !skip_entities {
-        for public in region.entities.iter_public() {
-            if public.removed {
-                continue;
-            }
-            let target = Target::World(public.uid);
-            if matches::<true>(
-                region,
-                target,
-                selector,
-                origin,
-                volume,
-                Some(&region.global.scoreboard),
-            ) {
-                found.push(target);
-            }
-        }
+        for_each_candidate_entity(
+            region,
+            volume,
+            selector.distance,
+            origin,
+            limited_type,
+            &mut |public| {
+                let target = Target::World(public.uid);
+                if matches::<true>(
+                    region,
+                    target,
+                    selector,
+                    origin,
+                    volume,
+                    Some(&region.global.scoreboard),
+                ) {
+                    found.push(target);
+                }
+                true
+            },
+        );
     }
     found
 }
@@ -438,22 +443,100 @@ fn find_with_source(
                 }
             }
         }
-        if !skip_entities {
-            for public in region.entities.iter_public() {
-                if public.removed {
-                    continue;
-                }
-                let target = Target::World(public.uid);
-                if matches::<false>(region, target, selector, origin, volume, board) {
-                    found.push(target);
-                    if found.len() >= limit {
-                        continue 'dims;
+        if !skip_entities && found.len() < limit {
+            for_each_candidate_entity(
+                region,
+                volume,
+                selector.distance,
+                origin,
+                limited_type,
+                &mut |public| {
+                    let target = Target::World(public.uid);
+                    if matches::<false>(region, target, selector, origin, volume, board) {
+                        found.push(target);
+                        return found.len() < limit;
                     }
-                }
-            }
+                    true
+                },
+            );
         }
     }
     Ok(sort_and_limit(world, found, selector, origin))
+}
+
+/// 按选择器的范围盒、距离上界和正值 `type=` 缩窄非玩家实体候选集合，保持 uid 升序。
+/// `visit` 返回 `false` 时提前停止（用于 `arbitrary` 达到 `limit` 时截断）。
+///
+/// Narrow non-player candidates using the selector's volume box, finite distance
+/// upper bound, or positive `type=` filter while keeping ascending uid order.
+/// Stops early when `visit` returns `false`.
+fn for_each_candidate_entity(
+    region: &Region,
+    volume: Option<Aabb>,
+    distance: Option<NumberBounds<f64>>,
+    origin: Vec3,
+    limited_type: Option<i32>,
+    visit: &mut dyn FnMut(&EntityPublic) -> bool,
+) {
+    if let Some(area) = volume {
+        if let Some(ty) = limited_type {
+            let types = [ty];
+            let mut stop = false;
+            region
+                .entities
+                .for_each_of_types_in(area, &types, &mut |public| {
+                    if !stop && !public.removed && !visit(public) {
+                        stop = true;
+                    }
+                });
+        } else {
+            region.entities.for_each_in_limited(area, 1, &mut |public| {
+                if public.removed {
+                    return false;
+                }
+                !visit(public)
+            });
+        }
+        return;
+    }
+    if let Some(ty) = limited_type {
+        for uid in region.entities.uids_of_type(ty) {
+            if let Some(public) = region.entities.public_at(uid)
+                && !public.removed
+                && !visit(public)
+            {
+                return;
+            }
+        }
+        return;
+    }
+    if let Some(max) = distance.and_then(|bounds| bounds.max)
+        && max.is_finite()
+        && (0.0..=1024.0).contains(&max)
+    {
+        // `distance` 按脚底距离算；加 1 格余量确保挂画/展示框等碰撞盒偏移不漏。
+        let r = max + 1.0;
+        let area = Aabb::new(
+            origin.x - r,
+            origin.y - r,
+            origin.z - r,
+            origin.x + r,
+            origin.y + r,
+            origin.z + r,
+        );
+        region.entities.for_each_in_limited(area, 1, &mut |public| {
+            if public.removed {
+                return false;
+            }
+            !visit(public)
+        });
+        return;
+    }
+    for public in region.entities.iter_public() {
+        if !public.removed && !visit(public) {
+            return;
+        }
+    }
 }
 
 /// 官方 `Entity.getPlainTextName()`：自定义名字取组件的纯文本，否则取类型翻译键。
@@ -653,7 +736,7 @@ fn matches_facts(
     use mc_bamboo_command::SelectorFilter;
     for filter in &selector.filters {
         let passed = match filter {
-            SelectorFilter::Name(name, inverted) => (&facts.plain_name == name) != *inverted,
+            SelectorFilter::Name(name, inverted) => (facts.plain_name_matches(name)) != *inverted,
             SelectorFilter::Type(name, inverted) => {
                 is_same_type(name, facts.entity_type) != *inverted
             }
@@ -734,7 +817,8 @@ fn matches_facts(
 
 /// 一个候选在过滤时要读的字段。
 struct Facts<'a> {
-    plain_name: String,
+    player_name: Option<&'a str>,
+    row: Option<&'a mc_bamboo_blocks::entity::EntityRow>,
     entity_type: i32,
     game_mode: Option<GameMode>,
     tags: &'a [String],
@@ -753,6 +837,14 @@ struct Facts<'a> {
 }
 
 impl<'a> Facts<'a> {
+    fn plain_name_matches(&self, target: &str) -> bool {
+        if let Some(name) = self.player_name {
+            return name == target;
+        }
+        self.entity
+            .is_some_and(|public| plain_name_of(public, self.row) == target)
+    }
+
     fn of(
         player: Option<&'a Player>,
         public: Option<&'a EntityPublic>,
@@ -760,7 +852,8 @@ impl<'a> Facts<'a> {
     ) -> Option<Self> {
         match (player, public, row) {
             (Some(player), _, _) => Some(Self {
-                plain_name: player.name.clone(),
+                player_name: Some(player.name.as_str()),
+                row: None,
                 entity_type: entity_type::PLAYER,
                 game_mode: Some(player.game_mode),
                 tags: &player.tags,
@@ -781,9 +874,8 @@ impl<'a> Facts<'a> {
                 // `Entity.entityTags()` lives in the archive half, not the public half.
                 let tags = row.map_or(&[][..], mc_bamboo_blocks::entity::EntityRow::tags);
                 Some(Self {
-                    // `Entity.getPlainTextName()`：没有自定义名字时用类型的翻译键。
-                    // `Entity.getPlainTextName()`: the type's translation key when unnamed.
-                    plain_name: plain_name_of(public, row),
+                    player_name: None,
+                    row,
                     entity_type: public.kind.entity_type(),
                     game_mode: None,
                     tags,

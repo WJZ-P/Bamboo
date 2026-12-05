@@ -517,7 +517,8 @@ impl Region {
             }
         }
         lap("Entities");
-        let moved_entities: BTreeSet<i32> = entities.ids().into_iter().collect();
+        let moved_entities: BTreeSet<i32> =
+            entities.iter_public().map(|public| public.uid).collect();
         let mob_waypoints = split_map(&mut self.mob_waypoints, |uid| moved_entities.contains(uid));
         // 两边的玩家都变了：下一刻每一对都重判。
         // Both sides' players changed: every pair is judged afresh next tick.

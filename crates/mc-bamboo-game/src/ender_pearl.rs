@@ -199,7 +199,13 @@ pub(crate) fn sync_tickets(
 /// 官方只在主人是 `ServerPlayer` 时挂票，所以没有玩家主人的珍珠不算。
 pub(crate) fn live_pearls(region: &Region) -> BTreeMap<i32, ChunkPos> {
     let mut out = BTreeMap::new();
-    for public in region.entities.iter_public() {
+    for uid in region
+        .entities
+        .uids_of_type(mc_bamboo_data::registries::entity_type::ENDER_PEARL)
+    {
+        let Some(public) = region.entities.public_at(uid) else {
+            continue;
+        };
         if public.removed {
             continue;
         }

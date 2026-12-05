@@ -305,25 +305,22 @@ pub(crate) fn hurt_by_explosion(
         f64::from(mc_bamboo_core::mth::floor(center.y + double_radius + 1.0)),
         f64::from(mc_bamboo_core::mth::floor(center.z + double_radius + 1.0)),
     );
+    let crystal_types = [mc_bamboo_data::registries::entity_type::END_CRYSTAL];
     let mut victims = Vec::new();
-    for id in world.entity_ids() {
-        if Some(id) == source {
-            continue;
-        }
-        let Some(entity) = world.entity(id) else {
-            continue;
-        };
-        if entity.removed || !matches!(entity.kind, EntityKind::EndCrystal(_)) {
-            continue;
-        }
-        if !entity.bounding_box().intersects(area) {
-            continue;
-        }
-        if entity.position.distance_to_sqr(center).sqrt() / double_radius > 1.0 {
-            continue;
-        }
-        victims.push(id);
-    }
+    world.level().entities_table().for_each_row_by_home_section(
+        area,
+        Some(&crystal_types),
+        &mut |row| {
+            let id = row.public.uid;
+            if Some(id) == source || row.public.removed {
+                return;
+            }
+            if row.public.position.distance_to_sqr(center).sqrt() / double_radius > 1.0 {
+                return;
+            }
+            victims.push(id);
+        },
+    );
     for uid in victims {
         hurt(world, uid, damage);
     }

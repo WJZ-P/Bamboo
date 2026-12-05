@@ -473,28 +473,20 @@ fn collect_mace_targets(
     let attacker_team =
         attacker_player.and_then(|player| region.global.scoreboard.team_index_of(&player.name));
     let attacker_uuid = attacker_player.map(|player| *player.uuid.as_bytes());
-    let mut out: Vec<MaceTarget> = region
+    let mut out: Vec<MaceTarget> = Vec::new();
+    region
         .entities
-        .iter_public()
-        .filter(|public| {
-            let bounds = public.bounding_box();
+        .for_each_row_by_home_section(area, None, &mut |row| {
+            let public = &row.public;
             let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
-                return false;
+                return;
             };
             if public.removed
                 || public.uid == main_target
                 || public.uid == attacker.0
-                || !area.intersects_coords(
-                    bounds.min_x,
-                    bounds.min_y,
-                    bounds.min_z,
-                    bounds.max_x,
-                    bounds.max_y,
-                    bounds.max_z,
-                )
                 || !within(public.position)
             {
-                return false;
+                return;
             }
             // `TamableAnimal.isTame()`：驯服位。
             let tame = mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0;
@@ -509,23 +501,17 @@ fn collect_mace_targets(
                 || (tame && mob.owner == attacker_uuid);
             // `isOwnedBy(target)`：候选是主目标驯服的宠物。
             let owned_by_target = tame && mob.owner == target.uuid;
-            !allied && !owned_by_target
-        })
-        .map(|public| {
-            let resistance = match &public.kind {
-                mc_bamboo_blocks::entity::KindPublic::Mob(mob) => {
-                    mob.attributes.value(attribute::KNOCKBACK_RESISTANCE)
-                }
-                _ => 0.0,
-            };
-            MaceTarget {
+            if allied || owned_by_target {
+                return;
+            }
+            let resistance = mob.attributes.value(attribute::KNOCKBACK_RESISTANCE);
+            out.push(MaceTarget {
                 id: public.uid,
                 position: public.position,
                 knockback_resistance: resistance,
                 is_player: false,
-            }
-        })
-        .collect();
+            });
+        });
     for player in region.players.values() {
         if player.id == attacker || player.id.0 == main_target {
             continue;
@@ -2053,31 +2039,24 @@ fn collect_sweep_targets(
             + (position.z - player_position.z).powi(2)
             < 9.0
     };
-    let mut out: Vec<SweepTarget> = region
+    let mut out: Vec<SweepTarget> = Vec::new();
+    region
         .entities
-        .iter_public()
-        .filter(|public| {
-            let bounds = public.bounding_box();
-            matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
+        .for_each_row_by_home_section(area, None, &mut |row| {
+            let public = &row.public;
+            if matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
                 && !public.removed
                 && public.uid != main_target
                 && public.uid != attacker.0
-                && area.intersects_coords(
-                    bounds.min_x,
-                    bounds.min_y,
-                    bounds.min_z,
-                    bounds.max_x,
-                    bounds.max_y,
-                    bounds.max_z,
-                )
                 && within_reach(public.position)
-        })
-        .map(|public| SweepTarget {
-            id: public.uid,
-            entity_type: public.kind.entity_type(),
-            is_player: false,
-        })
-        .collect();
+            {
+                out.push(SweepTarget {
+                    id: public.uid,
+                    entity_type: public.kind.entity_type(),
+                    is_player: false,
+                });
+            }
+        });
     // `getEntitiesOfClass(LivingEntity.class, ...)` 也包含玩家。官方没有队伍，
     // 所以除了攻击者本人没有别的排除。
     //
@@ -2470,18 +2449,24 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
         .inflated(1.0);
     // 候选收集（不借 `block_level`）。
     let mut candidates: Vec<(i32, Aabb, i32, bool, f32)> = Vec::new();
-    for public in region.entities.iter_public() {
-        let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
-            continue;
-        };
-        if public.removed || mob.health <= 0.0 {
-            continue;
-        }
-        let bb = public.bounding_box();
-        if bb.intersects(area) {
-            candidates.push((public.uid, bb, public.kind.entity_type(), false, mob.health));
-        }
-    }
+    region
+        .entities
+        .for_each_row_by_home_section(area, None, &mut |row| {
+            let public = &row.public;
+            let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
+                return;
+            };
+            if public.removed || mob.health <= 0.0 {
+                return;
+            }
+            candidates.push((
+                public.uid,
+                public.bounding_box(),
+                public.kind.entity_type(),
+                false,
+                mob.health,
+            ));
+        });
     // `PiercingWeapon.canHitEntity`：目标和刺的人都是玩家、而 `canHarmPlayer` 为假
     // （PVP 关着，或者同队且不许友军伤害）时，射线直接穿过，不算命中。
     // `PiercingWeapon.canHitEntity`: when both are players and `canHarmPlayer` is false

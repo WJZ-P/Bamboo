@@ -668,6 +668,38 @@ impl EntityRow {
         }
     }
 
+    /// 借读这一行的眼睛高度，和 [`Entity::eye_height`] 相同。
+    ///
+    /// Borrowed eye height matching [`Entity::eye_height`].
+    pub(crate) fn eye_height(&self) -> f32 {
+        if let KindState::Mob(mob) = &self.state.kind {
+            return mob.eye_height;
+        }
+        let dims = self.public.kind.dimensions();
+        let facts = usize::try_from(self.public.kind.entity_type())
+            .ok()
+            .and_then(|index| mc_bamboo_data::entity_types::FACTS.get(index));
+        match facts {
+            Some(facts) if (facts.width, facts.height) == dims => facts.eye_height,
+            _ => dims.1 * 0.85_f32,
+        }
+    }
+
+    /// 借读这一行的碰撞上下文，和 [`Entity::collision_context`] 相同。
+    ///
+    /// Borrowed collision context matching [`Entity::collision_context`].
+    pub(crate) fn collision_context(&self) -> crate::shape::CollisionContext {
+        crate::shape::CollisionContext::Entity(crate::shape::EntityContext {
+            fall_distance: self.state.fall_distance,
+            bottom: self.public.position.y,
+            falling_block: self.public.kind.is_falling_block(),
+            descending: false,
+            placement: false,
+            powder_snow_walkable: false,
+            stands_on_lava: false,
+        })
+    }
+
     /// 把一行拼成串行阶段用的完整快照。
     pub fn into_entity(self) -> Entity {
         self.into_entity_reusing().0
@@ -2443,6 +2475,54 @@ impl EntityStore {
                     visit(entry);
                 }
             }
+        });
+    }
+
+    /// 空间索引：和 `area` 相交、类型在 `types` 里（`None` 不限）的实体整行借读，按 uid 升序。
+    ///
+    /// Spatial query borrowing full rows that meet `area` and `types` (`None` for any),
+    /// in ascending uid order.
+    pub fn for_each_row_in(
+        &self,
+        area: Aabb,
+        types: Option<&[i32]>,
+        visit: &mut dyn FnMut(&EntityRow),
+    ) {
+        let (first, last) = section_range(&area);
+        if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
+            return;
+        }
+        with_query_scratch(|scratch| {
+            let consider = |row: usize, found: &mut Vec<(EntityUid, usize)>| {
+                let recorded = &self.boxes[row];
+                if recorded.passes(area, types) {
+                    found.push((recorded.uid, row));
+                }
+            };
+            if first == last {
+                if let Some(rows) = self.grid.get(&first) {
+                    let slice = rows.as_slice();
+                    note_grid_rows_read(slice.len());
+                    for &row in slice {
+                        consider(row, &mut scratch.found);
+                    }
+                }
+            } else {
+                self.for_each_grid_section_in(first, last, &mut |_, slice| {
+                    scratch.rows.extend_from_slice(slice);
+                });
+                scratch.rows.sort_unstable();
+                scratch.rows.dedup();
+                for &row in &scratch.rows {
+                    consider(row, &mut scratch.found);
+                }
+            }
+            visit_in_uid_order(&mut scratch.found, usize::MAX, |row| {
+                if let Some(entry) = self.slots.get(row).and_then(Option::as_ref) {
+                    visit(entry);
+                }
+                true
+            });
         });
     }
 

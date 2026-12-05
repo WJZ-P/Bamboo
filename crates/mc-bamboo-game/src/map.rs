@@ -2061,19 +2061,28 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
     let dimension = region.facts.key;
 
     // 1. 收集本岛仍装着地图的展示框，找出本岛已加载区块中已移除/已取出的展示框标记。
+    // 只查普通/荧光展示框的类型索引，没有展示框时不扫整张实体表。
     let mut framed_maps: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
-    for public in region.entities.iter_public() {
-        if public.removed {
-            continue;
-        }
-        let KindPublic::ItemFrame(frame) = &public.kind else {
-            continue;
-        };
-        if !is_map_item(frame.item.item) {
-            continue;
-        }
-        if let Some(map_id) = stack_map_id(&frame.item) {
-            framed_maps.entry(map_id).or_default().insert(public.uid);
+    for ty in [
+        mc_bamboo_data::registries::entity_type::ITEM_FRAME,
+        mc_bamboo_data::registries::entity_type::GLOW_ITEM_FRAME,
+    ] {
+        for uid in region.entities.uids_of_type(ty) {
+            let Some(public) = region.entities.public_at(uid) else {
+                continue;
+            };
+            if public.removed {
+                continue;
+            }
+            let KindPublic::ItemFrame(frame) = &public.kind else {
+                continue;
+            };
+            if !is_map_item(frame.item.item) {
+                continue;
+            }
+            if let Some(map_id) = stack_map_id(&frame.item) {
+                framed_maps.entry(map_id).or_default().insert(public.uid);
+            }
         }
     }
     let mut stale_frames: Vec<(i32, BlockPos, i32)> = Vec::new();

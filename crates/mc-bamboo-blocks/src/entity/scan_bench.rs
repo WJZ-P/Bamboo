@@ -455,3 +455,279 @@ fn live_entity_scans() {
         }
     }
 }
+
+/// 构造一枚带 1 颗烟花之星的烟花物品堆，用来触发 `FireworkRocketEntity.dealExplosionDamage`。
+fn star_firework_stack() -> ItemStack {
+    use mc_bamboo_data::{items, registries::data_component_type as kinds};
+    use mc_bamboo_protocol::components::{
+        ComponentPatch, ComponentValue, PatchEntry, value::FireworkExplosion,
+    };
+    let mut patch = ComponentPatch::default();
+    patch.put(
+        kinds::FIREWORKS,
+        PatchEntry::Set(ComponentValue::Fireworks {
+            flight_duration: 1,
+            explosions: vec![FireworkExplosion {
+                shape: 0,
+                colors: vec![0xFF0000],
+                fade_colors: Vec::new(),
+                has_trail: false,
+                has_twinkle: false,
+            }],
+        }),
+    );
+    let (added, removed) = patch.to_opaque();
+    ItemStack {
+        item: items::FIREWORK_ROCKET,
+        count: 1,
+        bundle_selected: None,
+        added,
+        removed,
+    }
+}
+
+/// 一次完整的爆炸（覆盖生物、龙分体、掉落物、悬挂物、末影水晶五处实体查询）。
+///
+/// One full explosion pass covering living entities, dragon parts, items,
+/// hanging entities and end crystals.
+fn explosion_blast(entities: usize, rounds: usize) {
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    background(&mut world, entities);
+    let center = Vec3::new(0.5, 96.0, 0.5);
+    let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.5, 96.0, 0.5)));
+    let mut samples = Samples::default();
+    for _ in 0..rounds {
+        samples.measure(|| world.explode_respawn_crystal(None, center));
+        let _ = world.drain_effects();
+        world.with_entity_mut(cow, &mut |entity| {
+            entity.position = Vec3::new(2.5, 96.0, 0.5);
+            entity.delta = Vec3::default();
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.health = 10.0;
+                mob.hurt_time = 0;
+                mob.invulnerable_time = 0;
+            }
+        });
+    }
+    samples.report("explosion_blast", entities);
+}
+
+/// 带烟花之星的烟花爆炸伤害扫描（`FireworkRocketEntity.dealExplosionDamage`）。
+///
+/// Star firework explosion damage scan (`FireworkRocketEntity.dealExplosionDamage`).
+fn firework_explode(entities: usize, rounds: usize) {
+    use super::firework_rocket::{self, FireworkShot};
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    background(&mut world, entities);
+    let center = Vec3::new(0.5, 96.0, 0.5);
+    let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.5, 96.0, 0.5)));
+    let stack = star_firework_stack();
+    let mut samples = Samples::default();
+    for _ in 0..rounds {
+        let mut rocket = Entity::firework_rocket(&FireworkShot {
+            position: center,
+            owner: None,
+            owner_uuid: None,
+            item: stack.clone(),
+            attached_to_target: None,
+            shot_at_angle: false,
+            shoot: None,
+        });
+        samples.measure(|| firework_rocket::explode(&mut rocket, &mut world, None));
+        let _ = world.drain_effects();
+        world.with_entity_mut(cow, &mut |entity| {
+            entity.position = Vec3::new(2.5, 96.0, 0.5);
+            entity.delta = Vec3::default();
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.health = 10.0;
+                mob.hurt_time = 0;
+                mob.invulnerable_time = 0;
+            }
+        });
+    }
+    samples.report("firework_explode", entities);
+}
+
+/// 玩家激怒附近猪灵（`PiglinAi.angerNearbyPiglins`）。
+///
+/// Angering nearby piglins (`PiglinAi.angerNearbyPiglins`).
+fn piglin_anger(entities: usize, rounds: usize) {
+    use super::mob::piglin_ai;
+
+    let mut level = TestLevel::new();
+    let mut player = super::mob::throttle::test_player(PLAYER, Vec3::new(-3.5, 64.0, 9.5));
+    player.uuid = Some(PLAYER_UUID);
+    level.players.push(player);
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    background(&mut world, entities);
+    let piglins: Vec<EntityUid> = [(-2.5, 9.5), (-4.5, 11.5), (-1.5, 8.5)]
+        .into_iter()
+        .map(|(x, z)| {
+            world.spawn_entity(Entity::by_mob_type(MobType::Piglin, Vec3::new(x, 64.0, z)))
+        })
+        .collect();
+    let mut samples = Samples::default();
+    for _ in 0..rounds {
+        samples.measure(|| piglin_ai::anger_nearby_piglins(&mut world, PLAYER, false));
+        for &uid in &piglins {
+            world.with_entity_mut(uid, &mut |entity| {
+                if let Some(mob) = entity.kind.mob_mut()
+                    && let Some(brain) = mob.brain.as_mut()
+                {
+                    brain
+                        .memories
+                        .erase(super::mob::brain::memory::MemoryType::AngryAt);
+                    brain
+                        .memories
+                        .erase(super::mob::brain::memory::MemoryType::AttackTarget);
+                }
+            });
+        }
+    }
+    samples.report("piglin_anger", entities);
+}
+
+/// 末影龙栖息吐息结束丢弃龙息云（`DragonSittingFlamingPhase.end`）。
+///
+/// Discarding the dragon's sitting flame cloud (`DragonSittingFlamingPhase.end`).
+fn dragon_flame_discard(entities: usize, rounds: usize) {
+    use super::area_effect_cloud;
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    background(&mut world, entities);
+    let dragon = 999_001;
+    let dragon_uuid = [9; 16];
+    let mut samples = Samples::default();
+    for _ in 0..rounds {
+        area_effect_cloud::spawn_dragon_flame(
+            &mut world,
+            dragon,
+            dragon_uuid,
+            Vec3::new(0.5, 96.0, 0.5),
+        );
+        samples.measure(|| area_effect_cloud::discard_dragon_flame(&mut world, dragon));
+    }
+    samples.report("dragon_flame_discard", entities);
+}
+
+/// 自然刷怪建表（`NaturalSpawner.createState`）。
+///
+/// Natural spawning state build (`NaturalSpawner.createState`).
+fn natural_spawn_state(entities: usize, rounds: usize) {
+    use super::mob::natural::SpawnState;
+
+    let mut level = TestLevel::new();
+    let mut player = super::mob::throttle::test_player(PLAYER, Vec3::new(0.5, 64.0, 0.5));
+    player.uuid = Some(PLAYER_UUID);
+    level.players.push(player);
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    background(&mut world, entities);
+    let mut samples = Samples::default();
+    for _ in 0..rounds {
+        let state = samples.measure(|| SpawnState::create(&world, 289));
+        std::hint::black_box(state);
+    }
+    samples.report("natural_spawn_state", entities);
+}
+
+/// 放盔甲架、坐垫、末影水晶时的碰撞箱占位检查（`item_use` 三处）。
+///
+/// Placement entity-overlap checks for armour stand, cushion and end crystal.
+fn item_use_place(entities: usize, rounds: usize, item: i32, support: u32, name: &str) {
+    use crate::context::BlockHit;
+
+    let mut level = TestLevel::new();
+    let base = BlockPos::new(0, 95, 0);
+    level.set(base, BlockState(support).default_state());
+    let mut ticks = BlockTicks::new();
+    {
+        let mut world = World::new(&mut level, &mut ticks);
+        background(&mut world, entities);
+    }
+    let mut actor = crate::testing::actor_holding(item);
+    actor.uid = PLAYER;
+    actor.position = Vec3::new(4.5, 96.0, 0.5);
+    let hit = BlockHit {
+        pos: base,
+        face: Direction::Up,
+        location: Vec3::new(0.5, 96.0, 0.5),
+        inside: false,
+    };
+    let mut samples = Samples::default();
+    for _ in 0..rounds {
+        let before = level.entities().ids().into_iter().last();
+        let outcome = samples.measure(|| {
+            crate::interact::use_item_on(&mut level, &mut ticks, &actor, Hand::Main, &hit)
+        });
+        assert!(outcome.result.consumes_action());
+        let after = level.entities().ids().into_iter().last();
+        if let Some(uid) = after
+            && Some(uid) != before
+        {
+            World::new(&mut level, &mut ticks).remove_entity(uid);
+        }
+    }
+    samples.report(name, entities);
+}
+
+fn place_armor_stand(entities: usize, rounds: usize) {
+    item_use_place(
+        entities,
+        rounds,
+        mc_bamboo_data::items::ARMOR_STAND,
+        blocks::STONE,
+        "place_armor_stand",
+    );
+}
+
+fn place_cushion(entities: usize, rounds: usize) {
+    item_use_place(
+        entities,
+        rounds,
+        mc_bamboo_data::items::RED_CUSHION,
+        blocks::STONE,
+        "place_cushion",
+    );
+}
+
+fn place_end_crystal(entities: usize, rounds: usize) {
+    item_use_place(
+        entities,
+        rounds,
+        mc_bamboo_data::items::END_CRYSTAL,
+        blocks::OBSIDIAN,
+        "place_end_crystal",
+    );
+}
+
+#[test]
+#[ignore = "基准，用 release 手动跑"]
+fn entity_id_scans() {
+    let entities = number_from_env("BENCH_SCAN_ENTITIES", 2000);
+    let rounds = number_from_env("BENCH_SCAN_ROUNDS", 200);
+    let only = std::env::var("BENCH_SCAN_ONLY").ok();
+    let items: [(&str, Item); 8] = [
+        ("explosion_blast", explosion_blast),
+        ("firework_explode", firework_explode),
+        ("piglin_anger", piglin_anger),
+        ("dragon_flame_discard", dragon_flame_discard),
+        ("natural_spawn_state", natural_spawn_state),
+        ("place_armor_stand", place_armor_stand),
+        ("place_cushion", place_cushion),
+        ("place_end_crystal", place_end_crystal),
+    ];
+    for (name, run) in items {
+        if only.as_deref().is_none_or(|only| name.contains(only)) {
+            run(entities, rounds);
+        }
+    }
+}

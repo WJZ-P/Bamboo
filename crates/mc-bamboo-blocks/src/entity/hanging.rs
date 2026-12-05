@@ -1255,45 +1255,47 @@ pub(crate) fn hurt_hanging_by_explosion(
         f64::from(mc_bamboo_core::mth::floor(center.y + double_radius + 1.0)),
         f64::from(mc_bamboo_core::mth::floor(center.z + double_radius + 1.0)),
     );
+    const BLAST_HANGING_TYPES: [i32; 4] = [
+        mc_bamboo_data::registries::entity_type::PAINTING,
+        mc_bamboo_data::registries::entity_type::ITEM_FRAME,
+        mc_bamboo_data::registries::entity_type::GLOW_ITEM_FRAME,
+        mc_bamboo_data::registries::entity_type::CUSHION,
+    ];
     let mut victims = Vec::new();
-    for id in world.entity_ids() {
-        let Some(entity) = world.entity(id) else {
-            continue;
-        };
-        if entity.removed
-            || !matches!(
-                entity.kind,
-                EntityKind::Painting(_) | EntityKind::ItemFrame(_) | EntityKind::Cushion(_)
-            )
-        {
-            continue;
-        }
-        let bounds = entity.bounding_box();
-        if !bounds.intersects(area) {
-            continue;
-        }
-        let dist = entity.position.distance_to_sqr(center).sqrt() / double_radius;
-        if dist > 1.0 {
-            continue;
-        }
-        // 无敌坐垫可以挡伤害，但 pushFromExplosion 仍会调用附着实体的 push。
-        // An invulnerable cushion resists damage, but still receives the attached entity's push.
-        let pushed = matches!(&entity.kind, EntityKind::Cushion(c) if c.base.invulnerable)
-            && dist < 1.0
-            && {
-                let eye = entity
-                    .position
-                    .add(Vec3::new(0.0, f64::from(entity.eye_height()), 0.0));
-                eye.subtract(center).normalize().length_sqr() > 0.0
-                    && super::item::seen_percent_of(
-                        world,
-                        center,
-                        bounds,
-                        entity.collision_context(),
-                    ) > 0.0
-            };
-        victims.push((id, pushed));
-    }
+    world.level().entities_table().for_each_row_by_home_section(
+        area,
+        Some(&BLAST_HANGING_TYPES),
+        &mut |row| {
+            if row.public.removed {
+                return;
+            }
+            let bounds = row.public.bounding_box();
+            let dist = row.public.position.distance_to_sqr(center).sqrt() / double_radius;
+            if dist > 1.0 {
+                return;
+            }
+            // 无敌坐垫可以挡伤害，但 pushFromExplosion 仍会调用附着实体的 push。
+            // An invulnerable cushion resists damage, but still receives the attached entity's push.
+            let pushed = matches!(
+                &row.state.kind,
+                super::KindState::Cushion(c) if c.base.invulnerable
+            ) && dist < 1.0
+                && {
+                    let eye =
+                        row.public
+                            .position
+                            .add(Vec3::new(0.0, f64::from(row.eye_height()), 0.0));
+                    eye.subtract(center).normalize().length_sqr() > 0.0
+                        && super::item::seen_percent_of(
+                            world,
+                            center,
+                            bounds,
+                            row.collision_context(),
+                        ) > 0.0
+                };
+            victims.push((row.public.uid, pushed));
+        },
+    );
     for (uid, pushed) in victims {
         if !hurt(world, uid, HangingHurt::explosion(attacker_is_mob)) && pushed {
             super::cushion::break_and_drop(world, uid, false);

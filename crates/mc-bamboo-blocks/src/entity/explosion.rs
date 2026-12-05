@@ -23,7 +23,7 @@ use mc_bamboo_protocol::item::ItemStack;
 use crate::{
     Effect, ExplosionStyle,
     entity::{
-        EntityKind, EntityPublic, EntityUid, KindPublic,
+        EntityPublic, EntityUid, KindPublic,
         ctx::{BlockView, PlayerView},
         mob::{
             DamageKind, DamageSource,
@@ -960,11 +960,67 @@ fn hurt_living_by_explosion_with_source(
         knockback_multiplier,
         source_team: blast_source_team(world, source),
     };
-    for id in world.entity_ids() {
-        let Some(knock) = blast_entity(world, blast, id) else {
+    let source_uid = source.map(|entity| entity.uid);
+    let mob_griefing = world.block_game_rules().mob_griefing;
+    // `ServerExplosion.hurtEntities` 调 `level.getEntities(source, area)`：用空间索引借读
+    // 范围内命中的行，跳过来源实体自身，不扫整张表、不克隆实体。
+    // 注：官方真实 `EntitySectionStorage` 按所在段顺序，`MobOracle` 的 `TrackedEntities`
+    // 按加入顺序（等价 uid 升序，且 `wither_skeleton_creeper_skull` 依赖它），此处保持
+    // uid 升序。
+    //
+    // `ServerExplosion.hurtEntities` calls `level.getEntities(source, area)`: borrow
+    // matching rows through the spatial index, skipping the source entity itself,
+    // without scanning the table or cloning rows. Keeps ascending uid order to match
+    // `MobOracle`'s `TrackedEntities` (vanilla `EntitySectionStorage` uses section order).
+    let mut candidates = Vec::new();
+    world
+        .level()
+        .entities_table()
+        .for_each_row_in(area, None, &mut |row| {
+            let uid = row.public.uid;
+            if Some(uid) == source_uid || row.public.removed {
+                return;
+            }
+            let kind = match &row.state.kind {
+                super::KindState::Cushion(_)
+                    if !blast.damages_entities
+                        && blast.damage.kind == DamageKind::Explosion
+                        && mob_griefing =>
+                {
+                    BlastTargetKind::WindBurstSeat
+                }
+                super::KindState::Mob(mob) => BlastTargetKind::Mob {
+                    resistance: mob.attributes.value(
+                        mc_bamboo_data::registries::attribute::EXPLOSION_KNOCKBACK_RESISTANCE,
+                    ),
+                    team: mob_team(&row.public.uuid, mob, world),
+                },
+                super::KindState::Decor(_) => BlastTargetKind::Decor,
+                super::KindState::ShulkerBullet(_) => BlastTargetKind::ShulkerBullet {
+                    team: world.entity_team(&row.public.uuid),
+                },
+                _ => return,
+            };
+            let dist =
+                row.public.position.distance_to_sqr(blast.center).sqrt() / blast.double_radius;
+            if dist > 1.0 {
+                return;
+            }
+            candidates.push(BlastCandidate {
+                uid,
+                position: row.public.position,
+                bounds: row.public.bounding_box(),
+                eye_height: row.eye_height(),
+                context: row.collision_context(),
+                dist,
+                kind,
+            });
+        });
+    for candidate in candidates {
+        let Some(knock) = blast_candidate(world, blast, candidate) else {
             continue;
         };
-        world.with_entity_mut(id, &mut |entity| {
+        world.with_entity_mut(candidate.uid, &mut |entity| {
             entity.delta = entity.delta.add(knock);
             // `Entity.push(Vec3)` 置 `needsSync`：速度要同步出去。
             // `Entity.push(Vec3)` sets `needsSync` so the velocity is sent.
@@ -989,7 +1045,7 @@ fn hurt_living_by_explosion_with_source(
             hit_players.push((player.uid, knock));
         }
     }
-    blast_dragon_parts(world, blast);
+    blast_dragon_parts(world, blast, source_uid);
     hit_players
 }
 
@@ -999,22 +1055,26 @@ fn hurt_living_by_explosion_with_source(
 ///
 /// The dragon parts `Level.getEntities` lists last: each part in range takes
 /// its own hit, dispatched by the dragon per part. Their push does nothing.
-fn blast_dragon_parts(world: &mut World, blast: Blast) {
+fn blast_dragon_parts(world: &mut World, blast: Blast, source_uid: Option<EntityUid>) {
     if !blast.damages_entities {
         return;
     }
     let mut parts = Vec::new();
-    for id in world.entity_ids() {
-        let Some(entity) = world.entity(id) else {
-            continue;
-        };
-        let EntityKind::Mob(mob) = &entity.kind else {
-            continue;
-        };
-        if entity.removed || mob.mob_type != crate::entity::mob::MobType::EnderDragon {
+    let table = world.level().entities_table();
+    for id in table.uids_of_type(mc_bamboo_data::registries::entity_type::ENDER_DRAGON) {
+        if Some(id) == source_uid {
             continue;
         }
-        let context = entity.collision_context();
+        let Some(row) = table.row_of(id).and_then(|slot| table.row_at(slot)) else {
+            continue;
+        };
+        if row.public.removed {
+            continue;
+        }
+        let super::KindState::Mob(mob) = &row.state.kind else {
+            continue;
+        };
+        let context = row.collision_context();
         for (index, bounds) in mob.dragon.part_boxes().into_iter().enumerate() {
             parts.push((
                 id + 1 + index as i32,
@@ -1070,68 +1130,67 @@ fn blast_source_team(world: &World, source: Option<&EntityPublic>) -> Option<u32
     source.and_then(|entity| public_team(entity, world))
 }
 
+/// 爆炸范围内命中的非玩家实体候选：在只读阶段从借用行抽出，不克隆整行。
+///
+/// A non-player blast candidate extracted from a borrowed row without cloning.
+#[derive(Clone, Copy)]
+struct BlastCandidate {
+    uid: EntityUid,
+    position: Vec3,
+    bounds: Aabb,
+    eye_height: f32,
+    context: CollisionContext,
+    dist: f64,
+    kind: BlastTargetKind,
+}
+
+#[derive(Clone, Copy)]
+enum BlastTargetKind {
+    Mob { resistance: f64, team: Option<u32> },
+    Decor,
+    ShulkerBullet { team: Option<u32> },
+    WindBurstSeat,
+}
+
 /// 生物和装饰实体共用脚底距离、眼睛方向和方块曝光度。
 ///
 /// Mobs and decor share the foot distance, eye direction and block exposure.
-fn blast_entity(world: &mut World, blast: Blast, id: i32) -> Option<Vec3> {
-    let entity = world.entity(id)?;
-    let wind_burst_seat = matches!(entity.kind, EntityKind::Cushion(_))
-        && !blast.damages_entities
-        && blast.damage.kind == DamageKind::Explosion
-        && world.block_game_rules().mob_griefing;
-    if !wind_burst_seat
-        && !matches!(
-            entity.kind,
-            EntityKind::Mob(_) | EntityKind::Decor(_) | EntityKind::ShulkerBullet(_)
-        )
-    {
-        return None;
-    }
-    let bounds = entity.bounding_box();
-    if entity.removed || !bounds.intersects(blast.area) {
-        return None;
-    }
-    let dist = entity.position.distance_to_sqr(blast.center).sqrt() / blast.double_radius;
-    if dist > 1.0 {
-        return None;
-    }
+fn blast_candidate(world: &mut World, blast: Blast, candidate: BlastCandidate) -> Option<Vec3> {
     let exposure = crate::entity::item::seen_percent_of(
         world,
         blast.center,
-        bounds,
-        entity.collision_context(),
+        candidate.bounds,
+        candidate.context,
     );
-    let mut power = (1.0 - dist) * f64::from(exposure) * f64::from(blast.knockback_multiplier);
-    if let EntityKind::ShulkerBullet(_) = &entity.kind
-        && blast.damages_entities
-        && world.teams_allow_damage(blast.source_team, world.entity_team(&entity.uuid))
-    {
-        super::shulker_bullet::hurt(world, id);
-    }
-    if let EntityKind::Mob(mob) = &entity.kind {
-        power *= 1.0
-            - mob
-                .attributes
-                .value(mc_bamboo_data::registries::attribute::EXPLOSION_KNOCKBACK_RESISTANCE);
-        if blast.damages_entities
-            && world.teams_allow_damage(blast.source_team, mob_team(&entity.uuid, mob, world))
-        {
-            world.hurt_mob(
-                id,
-                blast.damage,
-                blast_damage(dist, exposure, blast.double_radius),
-            );
+    let mut power =
+        (1.0 - candidate.dist) * f64::from(exposure) * f64::from(blast.knockback_multiplier);
+    match candidate.kind {
+        BlastTargetKind::ShulkerBullet { team } => {
+            if blast.damages_entities && world.teams_allow_damage(blast.source_team, team) {
+                super::shulker_bullet::hurt(world, candidate.uid);
+            }
         }
+        BlastTargetKind::Mob { resistance, team } => {
+            power *= 1.0 - resistance;
+            if blast.damages_entities && world.teams_allow_damage(blast.source_team, team) {
+                world.hurt_mob(
+                    candidate.uid,
+                    blast.damage,
+                    blast_damage(candidate.dist, exposure, blast.double_radius),
+                );
+            }
+        }
+        BlastTargetKind::Decor | BlastTargetKind::WindBurstSeat => {}
     }
-    let direction = entity
+    let direction = candidate
         .position
-        .add(Vec3::new(0.0, f64::from(entity.eye_height()), 0.0))
+        .add(Vec3::new(0.0, f64::from(candidate.eye_height), 0.0))
         .subtract(blast.center)
         .normalize();
     let knock = direction.scale(power);
-    if wind_burst_seat {
+    if matches!(candidate.kind, BlastTargetKind::WindBurstSeat) {
         if knock.length_sqr() > 0.0 {
-            super::cushion::break_and_drop(world, id, false);
+            super::cushion::break_and_drop(world, candidate.uid, false);
         }
         return None;
     }
@@ -1599,7 +1658,11 @@ mod sulfur_cube_tests {
 #[cfg(test)]
 mod wind_charge_tests {
     use super::*;
-    use crate::{BlockTicks, entity::Entity, testing::TestLevel};
+    use crate::{
+        BlockTicks,
+        entity::{Entity, EntityKind},
+        testing::TestLevel,
+    };
     use mc_bamboo_data::blocks;
 
     #[test]
@@ -1689,6 +1752,64 @@ mod wind_charge_tests {
         );
         assert_ne!(after.delta, Vec3::default(), "the cow is pushed");
         assert_eq!(world.block_state(pos), BlockState(blocks::STONE));
+    }
+
+    /// `Level.getEntities(source, aabb)` 跳过爆炸来源实体自身（既不扣血也不击退）。
+    #[test]
+    fn explosion_skips_its_own_source_entity() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let source_uid = world.spawn_entity(Entity::by_mob_type(
+            crate::entity::mob::MobType::Cow,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let bystander = world.spawn_entity(Entity::by_mob_type(
+            crate::entity::mob::MobType::Cow,
+            Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let source = world.entity(source_uid).unwrap().split().public;
+        let damage = blast_source(&source);
+        hurt_living_by_explosion(
+            &mut world,
+            Some(&source),
+            damage,
+            Vec3::new(0.5, 64.0, 0.5),
+            4.0,
+        );
+        let after_source = world.entity(source_uid).unwrap();
+        assert_eq!(after_source.kind.mob().unwrap().health, 10.0);
+        assert_eq!(after_source.delta, Vec3::default());
+        let after_other = world.entity(bystander).unwrap();
+        assert!(after_other.kind.mob().unwrap().health < 10.0);
+        assert_ne!(after_other.delta, Vec3::default());
+    }
+
+    /// 爆炸只命中范围内的实体，并保持 uid 升序处理（不漏跨段目标、不伤范围外实体）。
+    #[test]
+    fn explosion_hits_only_in_range_entities_in_uid_order() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        // 第一个 uid 在段 x=1 (x=17.5)，第二个 uid 在段 x=0 (x=14.5)，第三个在范围外 (x=40.5)。
+        let in_sec_1 = world.spawn_entity(Entity::cushion(Vec3::new(17.5, 64.0, 0.5), 0));
+        let in_sec_0 = world.spawn_entity(Entity::cushion(Vec3::new(14.5, 64.0, 0.5), 14));
+        let far = world.spawn_entity(Entity::cushion(Vec3::new(40.5, 64.0, 0.5), 1));
+        assert!(in_sec_1 < in_sec_0);
+        world.explode_wind_burst(Vec3::new(16.0, 64.0, 0.5), 4.0, 1.5);
+        assert!(world.entity(far).is_some(), "范围外的坐垫不应受影响");
+        let drops: Vec<f64> = world
+            .level()
+            .entities_table()
+            .uids_of_type(mc_bamboo_data::registries::entity_type::ITEM)
+            .filter_map(|uid| world.level().entities_table().public_at(uid))
+            .map(|public| public.position.x)
+            .collect();
+        assert_eq!(drops.len(), 2);
+        assert!(
+            (drops[0] - 17.5).abs() < 1.0 && (drops[1] - 14.5).abs() < 1.0,
+            "应按 uid 升序依次掉物，实际顺序 {drops:?}"
+        );
     }
 
     /// 爆炸包的样式和 `isSmall`：`TRIGGER_BLOCK` 算与方块交互，所以只看半径；

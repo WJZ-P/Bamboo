@@ -174,29 +174,28 @@ impl FightLevel for RegionFightLevel<'_> {
     }
 
     fn crystals_in(&self, area: Aabb) -> i32 {
+        let types = [entity_type::END_CRYSTAL];
+        let mut count = 0;
         self.region
             .entities
-            .iter_public()
-            .filter(|public| {
-                !public.removed
-                    && matches!(public.kind, KindPublic::EndCrystal(_))
-                    && public.bounding_box().intersects(area)
-            })
-            .count() as i32
+            .for_each_row_by_home_section(area, Some(&types), &mut |row| {
+                if !row.public.removed {
+                    count += 1;
+                }
+            });
+        count
     }
 
     fn reset_crystals_in(&mut self, area: Aabb) {
-        let uids: Vec<i32> = self
-            .region
+        let types = [entity_type::END_CRYSTAL];
+        let mut uids = Vec::new();
+        self.region
             .entities
-            .iter_public()
-            .filter(|public| {
-                !public.removed
-                    && matches!(public.kind, KindPublic::EndCrystal(_))
-                    && public.bounding_box().intersects(area)
-            })
-            .map(|public| public.uid)
-            .collect();
+            .for_each_row_by_home_section(area, Some(&types), &mut |row| {
+                if !row.public.removed {
+                    uids.push(row.public.uid);
+                }
+            });
         for uid in uids {
             self.region.entities.with_mut(uid, |entity| {
                 if let EntityKind::EndCrystal(crystal) = &mut entity.kind {
@@ -208,18 +207,16 @@ impl FightLevel for RegionFightLevel<'_> {
     }
 
     fn crystals_at(&self, area: Aabb) -> Vec<[u8; 16]> {
+        let types = [entity_type::END_CRYSTAL];
+        let mut found = Vec::new();
         self.region
             .entities
-            .iter_public()
-            .filter_map(|public| match &public.kind {
-                KindPublic::EndCrystal(_)
-                    if !public.removed && public.bounding_box().intersects(area) =>
-                {
-                    Some(public.uuid)
+            .for_each_row_by_home_section(area, Some(&types), &mut |row| {
+                if !row.public.removed {
+                    found.push(row.public.uuid);
                 }
-                _ => None,
-            })
-            .collect()
+            });
+        found
     }
 
     fn crystal_position(&self, uuid: [u8; 16]) -> Option<Vec3> {
@@ -294,15 +291,10 @@ impl FightLevel for RegionFightLevel<'_> {
     fn dragons(&self) -> Vec<[u8; 16]> {
         self.region
             .entities
-            .iter_public()
-            .filter_map(|public| match &public.kind {
-                KindPublic::Mob(_)
-                    if !public.removed
-                        && public.kind.entity_type() == entity_type::ENDER_DRAGON =>
-                {
-                    Some(public.uuid)
-                }
-                _ => None,
+            .uids_of_type(entity_type::ENDER_DRAGON)
+            .filter_map(|uid| {
+                let public = self.region.entities.public_at(uid)?;
+                (!public.removed).then_some(public.uuid)
             })
             .collect()
     }

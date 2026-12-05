@@ -146,10 +146,7 @@ impl SpawnState {
         });
         state.player_counts = vec![[0; 8]; state.players.len()];
         let entities = world.level().entities_table();
-        for uid in entities.ids() {
-            let Some(public) = entities.public_at(uid) else {
-                continue;
-            };
+        for public in entities.iter_public() {
             if public.removed {
                 continue;
             }

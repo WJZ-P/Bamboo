@@ -59,8 +59,23 @@ fn eye_of(region: &Region, target: Target) -> Option<Vec3> {
             (player.position(), player.eye_height())
         }
         Target::World(uid) => {
-            let entity = region.entities.get(uid)?;
-            (entity.position, f64::from(entity.eye_height()))
+            let row = region
+                .entities
+                .row_of(uid)
+                .and_then(|slot| region.entities.row_at(slot))?;
+            let eye = if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind {
+                mob.eye_height
+            } else {
+                let dims = row.public.kind.dimensions();
+                let facts = usize::try_from(row.public.kind.entity_type())
+                    .ok()
+                    .and_then(|index| mc_bamboo_data::entity_types::FACTS.get(index));
+                match facts {
+                    Some(facts) if (facts.width, facts.height) == dims => facts.eye_height,
+                    _ => dims.1 * 0.85_f32,
+                }
+            };
+            (row.public.position, f64::from(eye))
         }
     };
     Some(Vec3::new(position.x, position.y + eye_height, position.z))
@@ -116,12 +131,13 @@ fn nearest_hit(region: &Region, id: PlayerId, from: Vec3, to: Vec3) -> Option<Ta
         }
         consider(Target::Player(other.id), other.bounding_box());
     }
-    for public in region.entities.iter_public() {
-        if public.removed {
-            continue;
-        }
-        consider(Target::World(public.uid), public.bounding_box());
-    }
+    region
+        .entities
+        .for_each_row_by_home_section(area, None, &mut |row| {
+            if !row.public.removed {
+                consider(Target::World(row.public.uid), row.public.bounding_box());
+            }
+        });
     found
 }
 

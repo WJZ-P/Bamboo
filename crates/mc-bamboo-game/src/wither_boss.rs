@@ -146,9 +146,17 @@ fn progress_frame(uuid: [u8; 16], progress: f32) -> Vec<u8> {
 pub(crate) fn tick(region: &mut Region) {
     let mut bars = std::mem::take(&mut region.wither_boss_bars);
     // 当前活着的凋灵：`uid -> (栏 UUID, 进度, 显示名, 正在跟踪的玩家)`。
+    // 只查 `WITHER` 类型索引（uid 升序），没有凋灵时直接跳过整张实体表。
     // Living withers: `uid -> (bar UUID, progress, display name, tracking players)`.
+    // Uses the `WITHER` type index (ascending uid), skipping the table when none exist.
     let mut living: BTreeMap<i32, ([u8; 16], f32, Component, Vec<PlayerId>)> = BTreeMap::new();
-    for public in region.entities.iter_public() {
+    for uid in region
+        .entities
+        .uids_of_type(mc_bamboo_data::registries::entity_type::WITHER)
+    {
+        let Some(public) = region.entities.public_at(uid) else {
+            continue;
+        };
         if let KindPublic::Mob(mob) = &public.kind
             && mob.mob_type == MobType::Wither
         {

@@ -78,22 +78,15 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
         );
         bounds.intersects(other)
     };
-    let entity_blocks = world.level().entities_table().iter_public().any(|public| {
-        if public.removed {
-            return false;
-        }
-        let (w, h) = public.kind.dimensions();
-        let hw = f64::from(w) / 2.0;
-        let other = Aabb::new(
-            public.position.x - hw,
-            public.position.y,
-            public.position.z - hw,
-            public.position.x + hw,
-            public.position.y + f64::from(h),
-            public.position.z + hw,
-        );
-        bounds.intersects(other)
-    });
+    let mut entity_blocks = false;
+    world
+        .level()
+        .entities_table()
+        .for_each_row_by_home_section(bounds, None, &mut |row| {
+            if !row.public.removed {
+                entity_blocks = true;
+            }
+        });
     // `getEntities` 里的旁观玩家：`OracleLevel` 把它们放在场景实体盒里，服务端是
     // 在线玩家表，两种实现都由 `is_unobstructed` 统一回答。
     //
