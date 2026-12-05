@@ -668,6 +668,38 @@ impl EntityRow {
         }
     }
 
+    /// 借读这一行的眼睛高度，和 [`Entity::eye_height`] 相同。
+    ///
+    /// Borrowed eye height matching [`Entity::eye_height`].
+    pub(crate) fn eye_height(&self) -> f32 {
+        if let KindState::Mob(mob) = &self.state.kind {
+            return mob.eye_height;
+        }
+        let dims = self.public.kind.dimensions();
+        let facts = usize::try_from(self.public.kind.entity_type())
+            .ok()
+            .and_then(|index| mc_bamboo_data::entity_types::FACTS.get(index));
+        match facts {
+            Some(facts) if (facts.width, facts.height) == dims => facts.eye_height,
+            _ => dims.1 * 0.85_f32,
+        }
+    }
+
+    /// 借读这一行的碰撞上下文，和 [`Entity::collision_context`] 相同。
+    ///
+    /// Borrowed collision context matching [`Entity::collision_context`].
+    pub(crate) fn collision_context(&self) -> crate::shape::CollisionContext {
+        crate::shape::CollisionContext::Entity(crate::shape::EntityContext {
+            fall_distance: self.state.fall_distance,
+            bottom: self.public.position.y,
+            falling_block: self.public.kind.is_falling_block(),
+            descending: false,
+            placement: false,
+            powder_snow_walkable: false,
+            stands_on_lava: false,
+        })
+    }
+
     /// 把一行拼成串行阶段用的完整快照。
     pub fn into_entity(self) -> Entity {
         self.into_entity_reusing().0

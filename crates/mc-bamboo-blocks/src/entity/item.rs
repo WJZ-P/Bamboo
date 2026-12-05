@@ -1358,39 +1358,42 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
     let y1 = f64::from(mth::floor(center.y + double_radius + 1.0));
     let z1 = f64::from(mth::floor(center.z + double_radius + 1.0));
     let area = Aabb::new(x0, y0, z0, x1, y1, z1);
-    let ids = world.entity_ids();
-    for id in ids {
-        let prepared = {
-            let Some(entity) = world.entity(id) else {
-                continue;
-            };
-            if entity.ground().is_none()
-                || entity.removed
-                || !entity.bounding_box().intersects(area)
-            {
-                continue;
+    let item_types = [mc_bamboo_data::registries::entity_type::ITEM];
+    let mut candidates = Vec::new();
+    world.level().entities_table().for_each_row_by_home_section(
+        area,
+        Some(&item_types),
+        &mut |row| {
+            if row.public.removed {
+                return;
             }
             // 距离用脚底，击退方向的 y 用眼睛。
             // Distance uses the feet. The knockback direction uses the eye on y.
-            let dist = entity.position.distance_to_sqr(center).sqrt() / double_radius;
+            let dist = row.public.position.distance_to_sqr(center).sqrt() / double_radius;
             if dist > 1.0 {
-                continue;
+                return;
             }
-            let exposure = seen_percent(world, center, &entity);
-            let power = (1.0 - dist) * f64::from(exposure);
-            let amount = ((power * power + power) / 2.0 * 7.0 * double_radius + 1.0) as f32;
-            let eye_y = entity.position.y + EYE_HEIGHT;
-            let direction = Vec3::new(
-                entity.position.x - center.x,
-                eye_y - center.y,
-                entity.position.z - center.z,
-            )
-            .normalize();
-            Some((amount, direction.scale(power)))
-        };
-        let Some((amount, knock)) = prepared else {
-            continue;
-        };
+            candidates.push((
+                row.public.uid,
+                row.public.position,
+                row.public.bounding_box(),
+                row.collision_context(),
+                dist,
+            ));
+        },
+    );
+    for (id, position, bounds, context, dist) in candidates {
+        let exposure = seen_percent_of(world, center, bounds, context);
+        let power = (1.0 - dist) * f64::from(exposure);
+        let amount = ((power * power + power) / 2.0 * 7.0 * double_radius + 1.0) as f32;
+        let eye_y = position.y + EYE_HEIGHT;
+        let direction = Vec3::new(
+            position.x - center.x,
+            eye_y - center.y,
+            position.z - center.z,
+        )
+        .normalize();
+        let knock = direction.scale(power);
         world.with_entity_mut(id, &mut |entity| {
             // 免疫的物品 `hurtServer` 返回 false，击退仍然加上。
             // An immune stack makes `hurtServer` return false. The knockback is still applied.
@@ -1400,21 +1403,9 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
     }
 }
 
-/// `ServerExplosion.getSeenPercent`：从物品盒子里取样，看有几条线没被方块挡住。
+/// [`seen_percent_of`]：从盒子里取样，看有几条线没被方块挡住（`ServerExplosion.getSeenPercent`）。
 ///
-/// `ServerExplosion.getSeenPercent`: sample the item's box and count rays that miss blocks.
-fn seen_percent(world: &dyn BlockView, center: Vec3, entity: &Entity) -> f32 {
-    seen_percent_of(
-        world,
-        center,
-        entity.bounding_box(),
-        entity.collision_context(),
-    )
-}
-
-/// [`seen_percent`] 对任意盒子的版本：生物和玩家的爆炸曝光度也用它。
-///
-/// [`seen_percent`] over any box; mob and player blast exposure uses it too.
+/// `ServerExplosion.getSeenPercent`: sample a box and count rays that miss blocks.
 pub(crate) fn seen_percent_of(
     world: &dyn BlockView,
     center: Vec3,
