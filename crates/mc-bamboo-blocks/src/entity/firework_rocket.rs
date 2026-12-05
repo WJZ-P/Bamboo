@@ -629,9 +629,13 @@ fn deal_explosion_damage(me: &mut Entity, world: &mut World<'_>) {
                 .for_each_player(&mut |player| found |= player.uid == uid);
             found
         });
-        damage.scale_when_non_player = owner
-            .and_then(|uid| world.entity(uid))
-            .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_)));
+        damage.scale_when_non_player = owner.is_some_and(|uid| {
+            world
+                .level()
+                .entities_table()
+                .public_at(uid)
+                .is_some_and(|public| matches!(public.kind, KindPublic::Mob(_)))
+        });
         damage
     };
     // 附着的滑翔玩家先吃满额伤害（官方 `attachedToEntity.hurtServer`）。
@@ -639,34 +643,36 @@ fn deal_explosion_damage(me: &mut Entity, world: &mut World<'_>) {
         let _ = world.hurt_player_from_mob(target, source(world, owner), f, None);
     }
     // 半径 5 内的活体（生物与玩家），跳过附着目标，距离平方超过 25 的跳过，视线被挡的跳过。
+    // 官方 `getEntitiesOfClass(LivingEntity.class, box.inflate(5.0))` 按所在段顺序。
     let area = me.bounding_box().inflate(5.0, 5.0, 5.0);
     let mut targets = Vec::new();
-    for id in world.entity_ids() {
-        let Some(entity) = world.entity(id) else {
-            continue;
-        };
-        let EntityKind::Mob(mob) = &entity.kind else {
-            continue;
-        };
-        if mob.health <= 0.0 || Some(id) == attached || !entity.bounding_box().intersects(area) {
-            continue;
-        }
-        if me.position.distance_to_sqr(entity.position) > 25.0 {
-            continue;
-        }
-        targets.push(id);
-    }
-    for target in targets {
-        let Some(entity) = world.entity(target) else {
-            continue;
-        };
-        let height = f64::from(entity.dimensions.1);
+    world
+        .level()
+        .entities_table()
+        .for_each_row_by_home_section(area, None, &mut |row| {
+            let id = row.public.uid;
+            if row.public.removed || Some(id) == attached {
+                return;
+            }
+            let KindPublic::Mob(mob) = &row.public.kind else {
+                return;
+            };
+            if mob.health <= 0.0 || me.position.distance_to_sqr(row.public.position) > 25.0 {
+                return;
+            }
+            targets.push((
+                id,
+                row.public.position,
+                f64::from(row.public.kind.dimensions().1),
+            ));
+        });
+    for (target, position, height) in targets {
         let mut visible = false;
         for step in 0..2 {
             let point = Vec3::new(
-                entity.position.x,
-                entity.position.y + height * 0.5 * f64::from(step),
-                entity.position.z,
+                position.x,
+                position.y + height * 0.5 * f64::from(step),
+                position.z,
             );
             if world
                 .clip_collider(me.position, point, me.collision_context())
@@ -679,7 +685,7 @@ fn deal_explosion_damage(me: &mut Entity, world: &mut World<'_>) {
         if !visible {
             continue;
         }
-        let distance = distance_to(me.position, entity.position);
+        let distance = distance_to(me.position, position);
         let amount = f * ((5.0 - f64::from(distance)) / 5.0).sqrt() as f32;
         let _ = world.hurt_mob(target, source(world, owner), amount);
     }

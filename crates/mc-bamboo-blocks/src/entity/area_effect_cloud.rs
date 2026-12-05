@@ -377,15 +377,24 @@ pub(crate) fn spawn_dragon_flame(
     world.spawn_entity(entity(position, cloud));
 }
 
-/// `DragonSittingFlamingPhase.end`：`flame.discard()`。
+/// `DragonSittingFlamingPhase.end`：`flame.discard()`。只查区域效果云类型索引并借读行。
+///
+/// `DragonSittingFlamingPhase.end`: discard the dragon's flame cloud via the
+/// `AREA_EFFECT_CLOUD` type index without scanning or cloning unrelated entities.
 pub(crate) fn discard_dragon_flame(world: &mut World<'_>, dragon: EntityUid) {
-    let flames: Vec<EntityUid> = world
-        .entity_ids()
-        .into_iter()
+    let table = world.level().entities_table();
+    let flames: Vec<EntityUid> = table
+        .uids_of_type(mc_bamboo_data::registries::entity_type::AREA_EFFECT_CLOUD)
         .filter(|&uid| {
-            world.entity(uid).is_some_and(|entity| {
-                matches!(&entity.kind, EntityKind::AreaEffectCloud(cloud) if cloud.dragon_flame == Some(dragon))
-            })
+            table
+                .row_of(uid)
+                .and_then(|slot| table.row_at(slot))
+                .is_some_and(|row| {
+                    matches!(
+                        &row.state.kind,
+                        super::KindState::AreaEffectCloud(cloud) if cloud.dragon_flame == Some(dragon)
+                    )
+                })
         })
         .collect();
     for uid in flames {
