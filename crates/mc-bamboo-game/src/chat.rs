@@ -213,7 +213,9 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
 /// Official `PlayerList.logChatMessage`: the log shows the plain text of
 /// `ChatType.Bound.decorate`. Untrusted messages are prefixed with `[Not Secure]`.
 pub(crate) fn log_player_broadcast(trusted: bool, chat_type_id: i32, name: &str, content: &str) {
-    let world = mc_bamboo_data::world_registries::active()
+    let registries = mc_bamboo_data::world_registries::active();
+    let world = registries
+        .as_deref()
         .and_then(|world| world.chat_types.as_ref())
         .and_then(|table| table.decorations.get(usize::try_from(chat_type_id).ok()?));
     let line = match world {

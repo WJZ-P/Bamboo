@@ -87,7 +87,7 @@ impl ComponentSource for StackSource<'_> {
         if components.contains_key(&format!("!{name}")) {
             return None;
         }
-        match components.get(name) {
+        match components.get(&*name) {
             Some(Value::Null) => None,
             Some(value) => decode(kind, value).map(Cow::Owned),
             None => defaults::of_item(self.0.item).get(kind).map(Cow::Borrowed),
@@ -106,7 +106,7 @@ pub(crate) struct MapSource<'a>(pub &'a BTreeMap<String, Value>);
 
 impl ComponentSource for MapSource<'_> {
     fn component(&self, kind: i32) -> Option<Cow<'_, ComponentValue>> {
-        let value = self.0.get(component_name(kind)?)?;
+        let value = self.0.get(&*component_name(kind)?)?;
         decode(kind, value).map(Cow::Owned)
     }
 
@@ -115,7 +115,7 @@ impl ComponentSource for MapSource<'_> {
     }
 }
 
-fn component_name(kind: i32) -> Option<&'static str> {
+fn component_name(kind: i32) -> Option<Cow<'static, str>> {
     read::id_name(WireRegistry::DATA_COMPONENT_TYPE, kind).ok()
 }
 

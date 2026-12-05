@@ -696,7 +696,8 @@ impl Carvers {
         let grass = block_state("minecraft:grass_block")?;
         let mycelium = block_state("minecraft:mycelium")?;
         let dirt = block_state("minecraft:dirt")?;
-        let uncarvable = block_tag("minecraft:uncarvable").unwrap_or(&[]);
+        let uncarvable = block_tag("minecraft:uncarvable");
+        let uncarvable = uncarvable.as_deref().unwrap_or(&[]);
         // 雕刻器两条路径的 `topMaterial` 都用 `withDifferentSource(createUncachedResolver)`，
         // 所以这里固定走单点、不折叠的简化来源。
         // Both paths' `topMaterial` uses `withDifferentSource(createUncachedResolver)`, so

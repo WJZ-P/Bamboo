@@ -519,6 +519,10 @@ pub fn warm_up_in_background(config: &WorldGenConfig) {
             if warm_up_gate::pass() {
                 return;
             }
+            // 预热的是进程里各个世界共用的世界生成状态，和生成任务一样读内置标签。
+            // This warms world generation state shared by every world of the process and
+            // reads the built-in tags like the generation jobs.
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
             let started = std::time::Instant::now();
             match warm_up(&config) {
                 Ok(()) => tracing::debug!(
@@ -614,6 +618,12 @@ fn with_thread<T>(
     config: &WorldGenConfig,
     f: impl FnOnce(&mut StructureThread) -> Result<T, String>,
 ) -> Result<T, String> {
+    // 世界生成读内置标签（不管是哪条线程、替哪个世界来算）：结果进的是进程里各个世界共用
+    // 的缓存，键里没有世界也没有标签的代。
+    // World generation reads the built-in tags, whichever thread computes it and for
+    // whichever world: the results go into caches shared by every world of the process and
+    // keyed by neither world nor tag generation.
+    let _built_in = mc_bamboo_data::world_data::bind_built_in();
     let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
     STRUCTURE_THREADS.with(|cache| {
         let key = thread_key(config);

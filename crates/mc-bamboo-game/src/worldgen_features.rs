@@ -408,6 +408,12 @@ fn run_features_filtered(
     ),
     String,
 > {
+    // 世界生成读内置标签（不管是哪条线程、替哪个世界来算）：结果进的是进程里各个世界共用
+    // 的缓存，键里没有世界也没有标签的代。
+    // World generation reads the built-in tags, whichever thread computes it and for
+    // whichever world: the results go into caches shared by every world of the process and
+    // keyed by neither world nor tag generation.
+    let _built_in = mc_bamboo_data::world_data::bind_built_in();
     let _scope = mc_bamboo_core::scope_profile::scope("features.setup");
     if !config.is_flat() {
         crate::worldgen_structures::reset_generator_biome_state(config)?;

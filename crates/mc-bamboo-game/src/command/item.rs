@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use mc_bamboo_command::{ParsedCommand, SlotSourceInput, Value};
 use mc_bamboo_core::BlockPos;
-use mc_bamboo_loot::{LootContext, LootFunction, LootParams, LootStack, Position};
+use mc_bamboo_loot::{LootContext, LootFunction, LootParams, Position};
 use mc_bamboo_protocol::{
     components::{ComponentValue, defaults},
     item::ItemStack,
@@ -602,7 +602,7 @@ fn apply_modifier(
     let random = here.random.source();
     let context = LootContext::new(&params, random);
     let modified = modifier
-        .apply(full_loot_stack(stack), &context)
+        .apply(crate::loot_stacks::from_item(stack), &context)
         .map_err(|_| fail("command.failed"))?;
     let mut out = crate::loot_stacks::loot_stack(&modified);
     let limit = out.max_stack_size();
@@ -610,29 +610,6 @@ fn apply_modifier(
         out.count = limit;
     }
     Ok(out)
-}
-
-/// 物品堆连全部组件（含移除项 `!名字`）一起变成战利品物品堆，修饰器读写的就是这些组件。
-///
-/// The whole stack, every component included (removals as `!name`), as a loot stack: the
-/// components the modifier reads and writes.
-fn full_loot_stack(stack: &ItemStack) -> LootStack {
-    if stack.is_empty() {
-        return LootStack::empty();
-    }
-    let patch = stack.patch();
-    let mut out = LootStack::new(stack.item, stack.count);
-    out.components = crate::loot_stacks::component_json(&patch);
-    for (kind, entry) in patch.entries() {
-        if matches!(entry, mc_bamboo_protocol::components::PatchEntry::Removed)
-            && let Some(name) =
-                mc_bamboo_data::registries::data_component_type::NAMES.get(*kind as usize)
-        {
-            out.components
-                .insert(format!("!{name}"), serde_json::Value::Null);
-        }
-    }
-    out
 }
 
 fn entity_display(region: &CommandWorld<'_>, target: Target) -> Component {

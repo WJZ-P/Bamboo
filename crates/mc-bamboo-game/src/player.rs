@@ -506,6 +506,7 @@ impl Player {
             waypoints: crate::waypoints::WaypointState::default(),
             trigger_tracking: Default::default(),
         };
+        player.sync.flying = game_mode == GameMode::Spectator;
         crate::player_attributes::rebuild_player(&mut player, false);
         player
     }

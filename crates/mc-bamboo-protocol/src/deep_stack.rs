@@ -43,7 +43,10 @@ fn decode_on_1mb(payload: Vec<u8>) -> Slot {
     let result = std::thread::Builder::new()
         .name("creative-1mb".to_owned())
         .stack_size(SMALL_STACK)
-        .spawn(move || PlayRequest::decode(&payload))
+        .spawn(move || {
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
+            PlayRequest::decode(&payload)
+        })
         .expect("1 MB thread")
         .join()
         .expect("1 MB thread overflowed");

@@ -367,7 +367,7 @@ fn parse_block_states(value: &Value) -> Option<Vec<u32>> {
         // A `HolderSet` may also encode as an object (`{"tag": ..}` / `{"contents": [..]}`).
         Value::Object(object) => {
             if let Some(tag) = object.get("tag").and_then(Value::as_str) {
-                let ids = mc_bamboo_data::block_tag(tag)?;
+                let ids = mc_bamboo_data::built_in_block_tag(tag)?;
                 let mut out = Vec::with_capacity(ids.len());
                 for id in ids {
                     let block = mc_bamboo_data::blocks::BLOCKS.get(*id as usize)?;
@@ -383,7 +383,7 @@ fn parse_block_states(value: &Value) -> Option<Vec<u32>> {
 
 fn push_block_states(name: &str, out: &mut Vec<u32>) -> Option<()> {
     if let Some(tag) = name.strip_prefix('#') {
-        for id in mc_bamboo_data::block_tag(tag)? {
+        for id in mc_bamboo_data::built_in_block_tag(tag)? {
             let block = mc_bamboo_data::blocks::BLOCKS.get(*id as usize)?;
             out.push(block.default_state);
         }

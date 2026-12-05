@@ -19,24 +19,24 @@ use tracing::debug;
 
 use crate::{inbound::PlayerId, loot_stacks, region::Region};
 
-/// 挖掉 `state` 之后生成掉落。工具上的附魔组件还没转成战利品能读的 JSON。
+/// 挖掉 `state` 之后生成掉落：官方 `Block.dropResources(state, level, pos, blockEntity,
+/// player, tool)`。`tool` 是 `ServerPlayerGameMode.destroyBlock` 在扣耐久之前拷下的主手物品，
+/// 整堆（含组件）放进 `TOOL`，玩家放进 `THIS_ENTITY`；`spawnAfterBreak` 用的也是它。
 ///
-/// Spawns the drops of a broken `state`. Enchantments on the tool are not yet
-/// converted into the JSON the loot tables read.
+/// Spawns the drops of a broken `state`: vanilla `Block.dropResources(state, level, pos,
+/// blockEntity, player, tool)`. `tool` is the main-hand copy `ServerPlayerGameMode.destroyBlock`
+/// takes before the durability loss; the whole stack (components included) goes into
+/// `TOOL` and the player into `THIS_ENTITY`, and `spawnAfterBreak` gets the same tool.
 pub(crate) fn drop_broken_block(
     region: &mut Region,
     state: BlockState,
     pos: BlockPos,
     player: PlayerId,
+    tool: &ItemStack,
     block_entity: Option<BlockEntityView>,
 ) {
-    let tool = region.players.get(&player).and_then(|player| {
-        let held = player.inventory.held(mc_bamboo_core::Hand::Main);
-        if held.is_empty() {
-            None
-        } else {
-            Some(LootStack::new(held.item, held.count))
-        }
+    let breaker = region.players.get(&player).map(|player| {
+        crate::interaction::level::player_loot_view(&region.chunks, &region.block_entities, player)
     });
     let view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
     let params = BlockDropParams {
@@ -44,8 +44,8 @@ pub(crate) fn drop_broken_block(
         pos: (pos.x, pos.y, pos.z),
         level: &view,
         block_entity,
-        breaker: None,
-        tool,
+        breaker,
+        tool: Some(loot_stacks::from_item(tool)),
         explosion_radius: None,
         luck: 0.0,
     };
@@ -60,23 +60,18 @@ pub(crate) fn drop_broken_block(
             return;
         }
     };
-    let tool_stack = region
-        .players
-        .get(&player)
-        .map(|player| player.inventory.held(mc_bamboo_core::Hand::Main).clone())
-        .unwrap_or_else(ItemStack::empty);
     let (mut level, ticks) = region.block_level();
     let mut world = World::new(&mut level, ticks);
     for stack in stacks {
         pop_loot_stack(&mut world, pos, stack);
     }
     // `Block.playerDestroy` → `dropResources` 的 `spawnAfterBreak`：矿石掉经验、
-    // 虫蚀方块刷蠹虫。顺序在掉落物之后，工具是主手那一件（精准采集会挡住蠹虫）。
+    // 虫蚀方块刷蠹虫。顺序在掉落物之后，工具是同一件（精准采集会挡住蠹虫）。
     //
     // `Block.playerDestroy` → `dropResources` calls `spawnAfterBreak` after the
     // drops: ore experience and infested-block silverfish. The tool decides
     // whether silk touch prevents the infestation.
-    mc_bamboo_blocks::spawn_after_break(&mut world, state, pos, &tool_stack);
+    mc_bamboo_blocks::spawn_after_break(&mut world, state, pos, tool);
 }
 
 /// 官方 `BlockEntity.collectComponents`：挖之前先抄一份，方块实体在 `setBlock` 之后就没了。
@@ -107,14 +102,11 @@ pub(crate) fn prevents_bee_spawns_when_mining(region: &Region, player: PlayerId)
     let ComponentValue::Enchantments(levels) = value else {
         return false;
     };
-    let tagged = mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .filter(|group| group.registry == "minecraft:enchantment")
-        .flat_map(|group| group.tags.iter())
-        .find(|tag| tag.name == "minecraft:prevents_bee_spawns_when_mining")
-        .map(|tag| tag.ids)
-        .unwrap_or(&[]);
+    let tags = mc_bamboo_data::active_tags();
+    let tagged = tags.ids(
+        "minecraft:enchantment",
+        "minecraft:prevents_bee_spawns_when_mining",
+    );
     levels
         .iter()
         .any(|&(id, level)| level > 0 && tagged.contains(&id))

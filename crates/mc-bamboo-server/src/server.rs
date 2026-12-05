@@ -565,6 +565,19 @@ impl ServerHandle {
     pub fn console_command(&self, line: &str) -> bool {
         crate::console::handle_line(&self.shared.inbox, line)
     }
+
+    /// 把这个服务端的世界现在这一代的标签和启动表（画、聊天类型的编号）绑到当前线程，直到
+    /// 守卫析构。嵌入方在自己的线程上编解码这个世界的物品、实体数据之前先绑；不绑读到的
+    /// 是内置表。守卫不能留过 `.await`。世界还没开完档时绑到的是内置表。
+    ///
+    /// Bind the current generation of this server's world (tags and startup registries: the
+    /// ids of paintings and chat types) to the current thread until the guard is dropped. An
+    /// embedder binds before it encodes or decodes this world's items or entity data on its
+    /// own thread; unbound code reads the built-in tables. The guard must not be held across
+    /// an `.await`. Before the world finished opening this binds the built-in tables.
+    pub fn bind_world_data(&self) -> mc_bamboo_data::world_data::Bound {
+        self.shared.inbox.bind_world_data()
+    }
 }
 
 /// 绑定好端口、等待运行的服务端。
@@ -982,6 +995,9 @@ fn world_config(config: &ServerConfig, server_icon: Option<Arc<[u8]>>) -> WorldC
 /// 消费世界线程发布的名单变更：先在专门的线程上写盘，再更新登录用的快照。
 /// `/whitelist reload` 在这里读盘，结果用 `Inbound` 送回世界线程。
 fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inbox: InboundSender) {
+    // 这条线程只读写名单文件和 `server.properties`，不读标签也不读启动表，所以不绑定。
+    // This thread only reads and writes the list files and `server.properties`; it reads
+    // neither tags nor startup registries and binds nothing.
     thread::Builder::new()
         .name("bamboo-admin-lists".to_owned())
         .spawn(move || {
@@ -1027,6 +1043,10 @@ fn spawn_world(
     inbox: InboundReceiver,
     stopped: CancellationToken,
 ) -> io::Result<()> {
+    // 世界线程自己绑：`World::build` 开完档就绑上这个世界的标签和启动表，`World::run`
+    // 一直绑到关服。
+    // The world thread binds for itself: `World::build` binds this world's tags and startup
+    // registries once the save is open, and `World::run` keeps them bound until shutdown.
     thread::Builder::new()
         .name(WORLD_THREAD_NAME.to_owned())
         .spawn(move || {

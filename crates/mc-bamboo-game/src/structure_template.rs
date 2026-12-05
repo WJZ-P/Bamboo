@@ -222,7 +222,11 @@ enum FileJob {
 }
 
 struct Writer {
-    tx: mpsc::Sender<FileJob>,
+    /// 每份活带着提交它的线程绑着的那个世界的标签和启动表。
+    ///
+    /// Each job carries the tags and startup registries of the world its submitter is
+    /// bound to.
+    tx: mpsc::Sender<(mc_bamboo_data::world_data::Carried, FileJob)>,
     join: JoinHandle<()>,
 }
 
@@ -386,7 +390,10 @@ impl Templates {
             };
             *writer = Some(Writer { tx, join });
         }
-        writer.as_ref().is_some_and(|w| w.tx.send(job).is_ok())
+        let world = mc_bamboo_data::world_data::carry();
+        writer
+            .as_ref()
+            .is_some_and(|w| w.tx.send((world, job)).is_ok())
     }
 
     pub(crate) fn take_replies(&self) -> Vec<(PlayerId, String, bool)> {
@@ -400,12 +407,15 @@ impl Templates {
 }
 
 fn run_files(
-    rx: mpsc::Receiver<FileJob>,
+    rx: mpsc::Receiver<(mc_bamboo_data::world_data::Carried, FileJob)>,
     state: &Mutex<State>,
     replies: &Replies,
     stale: &AtomicBool,
 ) {
-    for job in rx {
+    for (world, job) in rx {
+        // 每份活绑一次提交方的世界，干完就放。
+        // Bind the submitter's world once per job and let go afterwards.
+        let _bound = world.bind();
         match job {
             FileJob::Read { path, id, version } => {
                 let template = read_file(&path);

@@ -248,9 +248,9 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 "block_pos",
                 Tag::IntArray(vec![painting.pos.x, painting.pos.y, painting.pos.z]),
             );
-            let variant_name =
-                mc_bamboo_data::painting::name(painting.variant).unwrap_or("minecraft:alban");
-            put(&mut out, "variant", Tag::String(variant_name.to_owned()));
+            let variant_name = mc_bamboo_data::painting::name(painting.variant)
+                .unwrap_or("minecraft:alban".into());
+            put(&mut out, "variant", Tag::String(variant_name.into_owned()));
         }
         crate::entity::KindPublic::ItemFrame(frame) => {
             if let Some(name) = &frame.custom_name {

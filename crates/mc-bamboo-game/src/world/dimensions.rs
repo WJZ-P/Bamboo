@@ -141,6 +141,7 @@ impl World {
                 ..DirectorConfig::default()
             },
         ));
+        host.set_world_data(self.master.inbox.world_data());
         {
             let tickets = host.director_mut().tickets_mut();
             tickets.set_view_distance(setup.view_distance);

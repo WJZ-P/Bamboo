@@ -467,6 +467,11 @@ impl ChunkIo {
             reads: VecDeque::new(),
             ops: VecDeque::new(),
         };
+        // IO 线程只读写已经编好的字节（区域文件、压缩），不解区块内容，不读标签也不读
+        // 启动表，所以不绑定。
+        // The IO thread only reads and writes bytes that are encoded already (region files,
+        // compression) and never looks inside a chunk; it reads neither tags nor startup
+        // registries and binds nothing.
         let worker = thread::Builder::new()
             .name(
                 match dim {
@@ -1611,6 +1616,9 @@ fn compress_all(
     for (index, job) in jobs.into_iter().enumerate() {
         shares[index % threads].push(job);
     }
+    // 这些临时线程只压缩字节，不读标签也不读启动表，所以不绑定。
+    // These scoped threads only compress bytes; they read neither tags nor startup
+    // registries and bind nothing.
     std::thread::scope(|scope| {
         let handles: Vec<_> = shares
             .into_iter()

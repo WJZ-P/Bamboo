@@ -403,6 +403,12 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
         .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
     let tool_used = has_tool_component(&tool);
     let tool_item = tool.item;
+    // `destroyBlock` 在 `mineBlock` 扣耐久之前拷一份主手物品交给 `playerDestroy`：掉落和
+    // `spawnAfterBreak` 看的是这一份，最后一下把工具用坏了也还带着附魔。
+    // `destroyBlock` copies the main-hand item before `mineBlock` damages it and hands the
+    // copy to `playerDestroy`: the drops and `spawnAfterBreak` see that copy, enchantments
+    // included even when the last use breaks the tool.
+    let drop_tool = tool.clone();
     // `BeehiveBlock.playerDestroy` 的 `BEE_NEST_DESTROYED` 拿的是扣耐久之前的工具拷贝。
     // `BEE_NEST_DESTROYED` in `BeehiveBlock.playerDestroy` gets the tool copied before damage.
     let hive_tool = (broken.is(mc_bamboo_data::blocks::BEEHIVE)
@@ -473,7 +479,14 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
             );
         }
         crate::player_exhaustion::add_in(region, snapshot.id, crate::player_exhaustion::MINE);
-        crate::block_drops::drop_broken_block(region, broken, pos, snapshot.id, block_entity);
+        crate::block_drops::drop_broken_block(
+            region,
+            broken,
+            pos,
+            snapshot.id,
+            &drop_tool,
+            block_entity,
+        );
         // `Block.playerDestroy` 里方块自己的那一步，官方在战利品之后调。
         // 海龟蛋靠这一步放回少一枚的方块，并留下碎蛋声和 2001 事件。
         // The block's own step of `Block.playerDestroy`; vanilla runs it after the loot.
@@ -1378,20 +1391,29 @@ mod tests {
 
     /// 一把挂了效率 `level` 的钻石镐（附魔 `minecraft:attributes` 给 MINING_EFFICIENCY）。
     fn efficiency_pickaxe(level: i32) -> ItemStack {
-        let id = mc_bamboo_data::registries::SYNCED_REGISTRIES
+        enchanted_pickaxe(&[("minecraft:efficiency", level)])
+    }
+
+    fn enchanted_pickaxe(levels: &[(&str, i32)]) -> ItemStack {
+        let enchantments = mc_bamboo_data::registries::SYNCED_REGISTRIES
             .iter()
             .find(|registry| registry.name == "minecraft:enchantment")
-            .and_then(|registry| {
-                registry
+            .expect("the enchantment registry is synced");
+        let levels = levels
+            .iter()
+            .map(|&(name, level)| {
+                let id = enchantments
                     .entries
                     .iter()
-                    .position(|name| *name == "minecraft:efficiency")
+                    .position(|entry| *entry == name)
+                    .expect("the enchantment is registered") as i32;
+                (id, level)
             })
-            .expect("efficiency is registered") as i32;
+            .collect();
         let mut patch = ComponentPatch::new();
         patch.put(
             kinds::ENCHANTMENTS,
-            PatchEntry::Set(ComponentValue::Enchantments(vec![(id, level)])),
+            PatchEntry::Set(ComponentValue::Enchantments(levels)),
         );
         let (added, removed) = patch.to_opaque();
         let mut stack = ItemStack::new(items::DIAMOND_PICKAXE, 1);
@@ -1457,5 +1479,46 @@ mod tests {
         stop(&server, &client, GROUND, Direction::Up, 2);
         server.tick();
         assert_eq!(block_at(&mut server, GROUND), Some(blocks::STONE));
+    }
+
+    /// 官方 `destroyBlock` 在 `mineBlock` 扣耐久之前拷一份主手物品交给 `playerDestroy`，掉落
+    /// 表的 `TOOL` 就是这一份（整堆，带附魔）：精准采集的镐子挖石头掉石头，最后一下把镐子
+    /// 用坏了也一样。
+    ///
+    /// Vanilla `destroyBlock` copies the main-hand item before `mineBlock` damages it and
+    /// hands the copy to `playerDestroy`; the loot table's `TOOL` is that copy, the whole
+    /// stack with its enchantments. A silk touch pickaxe mining stone drops stone, even
+    /// when the last use breaks it.
+    #[test]
+    fn silk_touch_drops_the_block_even_when_the_last_use_breaks_the_tool() {
+        let (mut server, client) = settled();
+        let mut tool =
+            enchanted_pickaxe(&[("minecraft:efficiency", 5), ("minecraft:silk_touch", 1)]);
+        let mut patch = tool.patch();
+        patch.put(kinds::DAMAGE, PatchEntry::Set(ComponentValue::Damage(1560)));
+        (tool.added, tool.removed) = patch.to_opaque();
+        player_mut(&mut server, &client).game_mode = GameMode::Survival;
+        player_mut(&mut server, &client).on_ground = true;
+        player_mut(&mut server, &client).inventory.slots[36] = tool;
+        set_block(&mut server, GROUND, blocks::STONE);
+        server.tick();
+        client.take_frames();
+
+        start(&server, &client, GROUND, Direction::Up, 1);
+        server.tick();
+        stop(&server, &client, GROUND, Direction::Up, 2);
+        server.tick();
+        assert_eq!(block_at(&mut server, GROUND), Some(blocks::AIR));
+        assert!(
+            player_mut(&mut server, &client).inventory.slots[36].is_empty(),
+            "the last use breaks the pickaxe"
+        );
+        let drops: Vec<i32> = server
+            .region()
+            .entities
+            .iter()
+            .filter_map(|entity| entity.ground().map(|ground| ground.stack.item))
+            .collect();
+        assert_eq!(drops, [items::STONE]);
     }
 }

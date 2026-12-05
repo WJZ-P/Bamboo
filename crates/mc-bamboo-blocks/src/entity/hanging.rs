@@ -892,7 +892,7 @@ pub fn create_painting(world: &mut World, pos: BlockPos, direction: Direction) -
         painting_data::DEFAULT_VARIANT,
     ));
     let mut candidates: Vec<i32> = Vec::with_capacity(placeable.len());
-    for &variant in placeable {
+    for &variant in &placeable {
         if let EntityKind::Painting(p) = &mut entity.kind {
             p.variant = variant;
         }

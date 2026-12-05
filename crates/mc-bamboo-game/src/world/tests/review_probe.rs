@@ -581,9 +581,14 @@ fn all_chunks_reclaim_and_shutdown_completes_after_every_player_leaves() {
     // flake while a genuine shutdown hang fails cleanly.
     const LIMIT: Duration = Duration::from_secs(60);
     let (done, finished) = mpsc::channel();
+    // 测试正文换到这条线程上跑：把起它的线程的标签和启动表绑定带过来。
+    // The test body moves to this thread: carry over the binding of tags and startup
+    // registries of the thread that starts it.
+    let world = mc_bamboo_data::world_data::carry();
     let worker = std::thread::Builder::new()
         .stack_size(crate::island_pool::ISLAND_THREAD_STACK)
         .spawn(move || {
+            let _bound = world.bind();
             let temp = TempWorld::new("reclaim-shutdown");
             let dir = WorldDir::new(&temp.0);
             dir.create_layout().unwrap();

@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use mc_bamboo_data::blocks;
+
 use crate::{inbound::Inbound, world::tests::Harness};
 
 /// 一个临时世界目录，带一个数据包：`#load` 建计分项，`#tick` 每刻加一。
@@ -532,4 +534,300 @@ fn empty_pause_keeps_console_live_and_resumes_on_join() {
     assert_eq!(score(&server, "#ticks"), Some(20));
     assert_eq!(server.world.master.director_tick, director + 1);
     server.shut_down();
+}
+
+/// 给世界目录加一个改标签的包：方块标签 `test:shiny`、木镐挖不出掉落的方块
+/// （`#minecraft:incorrect_for_wooden_tool` 里加一个）、附魔台能出的附魔（整个换掉），
+/// 再加一条每刻跑的函数：探测位置的方块在 `#test:shiny` 里就给 `#shiny` 加一。
+///
+/// Add a pack that changes tags to a world directory: the block tag `test:shiny`, a block a
+/// wooden pickaxe gets no drops from (one more entry of
+/// `#minecraft:incorrect_for_wooden_tool`) and what the enchanting table offers (replaced
+/// whole), plus a function run every tick: `#shiny` grows by one when the probed block is
+/// in `#test:shiny`.
+fn tag_pack(dir: &WorldDir, shiny: &str, no_wooden_drops: &str, table: &str) {
+    dir.write(
+        "datapacks/probe/pack.mcmeta",
+        r#"{"pack": {"description": "probe", "min_format": 121, "max_format": 121}}"#,
+    );
+    dir.write(
+        "datapacks/probe/data/test/tags/block/shiny.json",
+        &format!(r#"{{"values": ["{shiny}"]}}"#),
+    );
+    dir.write(
+        "datapacks/probe/data/minecraft/tags/block/incorrect_for_wooden_tool.json",
+        &format!(r#"{{"values": ["{no_wooden_drops}"]}}"#),
+    );
+    // 沙子把 `#fire` 里的方块当成可以落进去的（`FallingBlock.isFree`）。
+    // Sand treats a block in `#fire` as one it can fall into (`FallingBlock.isFree`).
+    dir.write(
+        "datapacks/probe/data/minecraft/tags/block/fire.json",
+        &format!(r#"{{"values": ["{shiny}"]}}"#),
+    );
+    dir.write(
+        "datapacks/probe/data/minecraft/tags/enchantment/in_enchanting_table.json",
+        &format!(r#"{{"replace": true, "values": ["{table}"]}}"#),
+    );
+    dir.write(
+        "datapacks/probe/data/minecraft/tags/function/tick.json",
+        r#"{"values": ["probe:tick"]}"#,
+    );
+    dir.write(
+        "datapacks/probe/data/probe/function/tick.mcfunction",
+        "execute if block 8 200 8 #test:shiny run scoreboard players add #shiny x 1\n",
+    );
+}
+
+/// 当前线程绑着的那个世界里，拿木镐挖石头有没有掉落（官方 `Tool.isCorrectForDrops`，
+/// 玩家挖方块时掉不掉东西就看它）。
+///
+/// Whether mining stone with a wooden pickaxe drops anything in the world bound to the
+/// current thread (official `Tool.isCorrectForDrops`, the gate of a player's block drops).
+fn wooden_pickaxe_drops_stone() -> bool {
+    let stone = mc_bamboo_data::tag_set::registry_entry_ids("minecraft:block")
+        .expect("方块有名字表")["minecraft:stone"];
+    let state = mc_bamboo_data::blocks::BLOCKS[stone as usize].default_state;
+    mc_bamboo_blocks::mining::is_correct_for_drops(state, mc_bamboo_data::items::WOODEN_PICKAXE)
+}
+
+/// 当前线程绑着的那个世界里，附魔台给钻石镐选出的全部附魔（几个种子并起来）。
+///
+/// Every enchantment the enchanting table selects for a diamond pickaxe in the world bound
+/// to the current thread (several seeds together).
+fn table_offers() -> std::collections::BTreeSet<i32> {
+    let pickaxe =
+        mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIAMOND_PICKAXE, 1);
+    (0..16)
+        .flat_map(|seed| crate::menu::enchanting_selection_for_tests(seed, &pickaxe, 30))
+        .collect()
+}
+
+fn enchantment(name: &str) -> i32 {
+    mc_bamboo_data::tag_set::registry_entry_ids("minecraft:enchantment").expect("附魔有名字表")
+        [name]
+}
+
+/// 存盘时区块在计算线程上编码：箱子里那幅画的变种要照这个世界的表写成键。包加的
+/// `probe:aaa` 排在表的最前面，没绑这个世界的线程会把编号 0 写成核心表的第一幅画
+/// （调试构建里直接 panic，这一次存盘失败）。
+///
+/// A save encodes chunks on the compute threads, where the variant of a painting in a chest
+/// must be written as the key from this world's table. The pack's `probe:aaa` sorts first,
+/// so a thread not bound to this world would write id 0 as the first core painting (and
+/// panics in a debug build, failing that save).
+#[test]
+fn a_saved_painting_item_keeps_the_key_of_its_world() {
+    use std::time::{Duration, Instant};
+
+    use mc_bamboo_core::{ChunkPos, DimId};
+    use mc_bamboo_storage::anvil::{RegionCompression, RegionPos, open_region};
+
+    let dir = WorldDir::new("saved-painting-key");
+    dir.write(
+        "datapacks/paint/pack.mcmeta",
+        r#"{"pack": {"description": "paint", "min_format": 121, "max_format": 121}}"#,
+    );
+    dir.write(
+        "datapacks/paint/data/probe/painting_variant/aaa.json",
+        r#"{"width": 3, "height": 1, "asset_id": "probe:added"}"#,
+    );
+    let chunk = ChunkPos::new(0, 0);
+    let mut server = Harness::new_loaded_with_save_threads_and_drive(
+        2,
+        dir.root(),
+        2,
+        crate::island::IslandDrive::Lockstep,
+    );
+    server.ensure_loaded(&[chunk]);
+    console(&mut server, "setblock 3 -55 3 minecraft:chest");
+    console(
+        &mut server,
+        r#"data merge block 3 -55 3 {Items:[{Slot:0b,id:"minecraft:painting",count:1,components:{"minecraft:painting/variant":"probe:aaa"}}]}"#,
+    );
+    // 撤掉强加载票，区块卸载时交给计算线程编码、存盘。不用 `/save-all`，也不等关服：那两条路
+    // 是世界线程自己编码的，这里要的是计算线程编出来的那份。
+    // Drop the forced ticket: an unloading chunk is encoded by a compute thread and saved.
+    // Neither `/save-all` nor the shutdown will do, as there the world thread encodes
+    // itself, and this wants the bytes a compute thread produced.
+    server.apply_ticket_for_test(mc_bamboo_world::director::TicketOp::Forced {
+        pos: chunk,
+        forced: false,
+    });
+    let holds = |bytes: &[u8], key: &[u8]| bytes.windows(key.len()).any(|window| window == key);
+    let region_dir =
+        mc_bamboo_storage::world_dir::WorldDir::new(dir.root()).region_dir(DimId::Overworld);
+    let region = RegionPos::of(chunk);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let saved = loop {
+        // 文件正在写的时候可能读到半截，读不出来就下一轮再读。
+        // A read can catch the file mid-write; whatever fails is retried next round.
+        let saved = region_dir
+            .join(region.file_name())
+            .exists()
+            .then(|| open_region(&region_dir, region, RegionCompression::Zlib).ok())
+            .flatten()
+            .and_then(|mut file| file.read(chunk, 64 << 20).ok().flatten())
+            .filter(|bytes| holds(bytes, b"minecraft:painting/variant"));
+        if let Some(saved) = saved {
+            break saved;
+        }
+        assert!(Instant::now() < deadline, "计算线程没把装着画的箱子存下来");
+        server.tick();
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(holds(&saved, b"probe:aaa"), "变种写成了这个世界的键");
+
+    // 再加载回来：区块在计算线程上解码，键要照这个世界的表解析回编号，再存还是这个键。
+    // Load it back: the chunk is decoded on a compute thread, where the key must resolve
+    // through this world's table, and saving it again writes the same key.
+    while server.world.islands.island_of_chunk(chunk).is_some() {
+        assert!(Instant::now() < deadline, "区块没卸载掉");
+        server.tick();
+    }
+    server.ensure_loaded(&[chunk]);
+    let reloaded = server
+        .world
+        .chunk_nbt_unpaced(chunk)
+        .expect("区块加载回来了")
+        .expect("编得出来");
+    assert!(
+        format!("{reloaded:?}").contains("probe:aaa"),
+        "读回来还是这幅画"
+    );
+    server.shut_down();
+}
+
+/// 让一个玩家进服（模拟距离内的区块才跑方块刻），在玻璃上放一块沙子并排上它的计划刻，
+/// 跑一刻，返回沙子那一格现在的方块。
+///
+/// Join a player (only chunks within simulation distance run block ticks), put sand on
+/// glass with its scheduled tick, run one tick and return the block now at the sand's cell.
+fn sand_on_glass_after_a_tick(server: &mut Harness) -> u32 {
+    use mc_bamboo_core::BlockPos;
+
+    let client = server.join_and_settle("Kitten");
+    for _ in 0..20 {
+        server.tick();
+    }
+    client.take_frames();
+    let sand = BlockPos::new(3, -55, 3);
+    server.set_block(sand.below(), blocks::GLASS);
+    server.set_block(sand, blocks::SAND);
+    server.world.islands.region.block_ticks.schedule(
+        sand,
+        mc_bamboo_data::block_id_of_state(blocks::SAND).expect("沙子是方块"),
+        1,
+        mc_bamboo_blocks::ticks::TickPriority::Normal,
+    );
+    server.tick();
+    server
+        .world_region()
+        .chunks
+        .block(sand)
+        .expect("区块已加载")
+}
+
+/// 同一个进程里两个世界各装各的包：标签查询、附魔台、掉落各读各的，谁也看不到对方的；
+/// 没开世界的线程读到的还是内置的。岛的 tick 线程、计算线程和 Director 线程都开着跑
+/// 一遍，哪条线程漏了绑定，调试构建当场 panic。
+///
+/// Two worlds in one process, each with its own packs: tag queries, the enchanting table
+/// and drops read their own world and never the other one, and a thread that opened no
+/// world still reads the built-in tags. Run once with island tick threads and once with
+/// compute threads and the Director thread: a thread that forgot to bind panics on the spot
+/// in a debug build.
+#[test]
+fn two_worlds_in_one_process_read_their_own_tags() {
+    use crate::island::IslandDrive;
+
+    let glass = mc_bamboo_data::tag_set::registry_entry_ids("minecraft:block").expect("方块")["minecraft:glass"];
+    let built_in_offers = table_offers();
+    assert!(built_in_offers.len() > 1, "{built_in_offers:?}");
+    for threaded in [false, true] {
+        let name = |world: &str| format!("two-worlds-{world}-{threaded}");
+        let (dir_a, dir_b) = (WorldDir::new(&name("a")), WorldDir::new(&name("b")));
+        tag_pack(
+            &dir_a,
+            "minecraft:glass",
+            "minecraft:stone",
+            "minecraft:unbreaking",
+        );
+        tag_pack(
+            &dir_b,
+            "minecraft:bedrock",
+            "minecraft:bedrock",
+            "minecraft:efficiency",
+        );
+        let open = |dir: &WorldDir| {
+            if threaded {
+                Harness::new_loaded_with_save_threads_drive_and_director(
+                    2,
+                    dir.root(),
+                    2,
+                    IslandDrive::Detached,
+                )
+            } else {
+                Harness::new_islands_with_save(2, dir.root(), 2)
+            }
+        };
+        let (mut a, mut b) = (open(&dir_a), open(&dir_b));
+        let origin = mc_bamboo_core::ChunkPos::new(0, 0);
+        for server in [&mut a, &mut b] {
+            assert!(server.global().packs.data.tags_overridden());
+            server.ensure_loaded(&[origin]);
+            console(server, "setblock 8 200 8 minecraft:glass");
+        }
+        // 两个世界交替着跑几刻。
+        // Tick the two worlds in turn.
+        for _ in 0..6 {
+            a.tick();
+            b.tick();
+        }
+        // 函数在各自世界的 tick 线程上查标签。
+        // The functions query tags on the tick threads of their own world.
+        assert!(
+            score(&a, "#shiny").is_some_and(|hits| hits > 0),
+            "{threaded}"
+        );
+        assert_eq!(score(&b, "#shiny"), None, "{threaded}");
+        if threaded {
+            // 方块刻在岛线程上跑：玻璃上面的沙子，只在把玻璃放进 `#fire` 的那个世界里掉下去。
+            // Block ticks run on the island thread: sand resting on glass falls only in the
+            // world whose pack puts glass into `#fire`.
+            assert_eq!(sand_on_glass_after_a_tick(&mut a), blocks::AIR);
+            assert_eq!(sand_on_glass_after_a_tick(&mut b), blocks::SAND);
+        }
+        // 在这条线程上轮流绑两个世界：数字标签查询、掉落和附魔台各读各的。
+        // Bind the two worlds in turn on this thread: numeric tag queries, drops and the
+        // enchanting table follow the bound world.
+        for (server, shiny, offer) in [
+            (&a, true, "minecraft:unbreaking"),
+            (&b, false, "minecraft:efficiency"),
+        ] {
+            let _bound = server.world.bind_data();
+            assert_eq!(wooden_pickaxe_drops_stone(), !shiny, "{threaded}");
+            assert_eq!(
+                mc_bamboo_data::in_tag("minecraft:block", "test:shiny", glass),
+                shiny,
+                "{threaded}"
+            );
+            assert_eq!(
+                table_offers(),
+                [enchantment(offer)].into_iter().collect(),
+                "{threaded}"
+            );
+        }
+        // 没绑世界的时候这条线程读内置的：没有包里的标签，附魔台照内置标签选。
+        // With no world bound this thread reads the built-in tags: no pack tag, and the
+        // enchanting table selects by the built-in tag.
+        assert!(!mc_bamboo_data::in_tag(
+            "minecraft:block",
+            "test:shiny",
+            glass
+        ));
+        assert_eq!(table_offers(), built_in_offers);
+        assert!(wooden_pickaxe_drops_stone());
+        a.shut_down();
+        b.shut_down();
+    }
 }

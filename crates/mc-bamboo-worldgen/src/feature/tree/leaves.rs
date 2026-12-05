@@ -17,9 +17,9 @@
 //! on `HashSet` iteration order, which [`JavaPosSet`] replays as is, without any
 //! "keep the minimum" correction.
 
-use std::{collections::HashSet, sync::OnceLock};
+use std::collections::HashSet;
 
-use mc_bamboo_data::{block_id_of_state, block_tag};
+use mc_bamboo_data::block_id_of_state;
 
 use crate::feature::state::with_property;
 
@@ -114,11 +114,11 @@ pub(crate) fn update_leaves(place: &mut TreePlace<'_, '_>) -> Option<(HashSet<Po
 /// Official `LeavesBlock.getOptionalDistanceAt`: 0 for `prevents_nearby_leaf_decay`,
 /// the current value for blocks with a `distance` property, `None` otherwise.
 fn optional_distance_at(state: u32) -> Option<i32> {
-    static TAG: OnceLock<&'static [i32]> = OnceLock::new();
-    let prevents =
-        TAG.get_or_init(|| block_tag("minecraft:prevents_nearby_leaf_decay").unwrap_or(&[]));
-    let id = block_id_of_state(state)? as i32;
-    if prevents.contains(&id) {
+    block_id_of_state(state)?;
+    if super::block_tagged(
+        state,
+        mc_bamboo_data::tags::block_tags::PREVENTS_NEARBY_LEAF_DECAY,
+    ) {
         return Some(0);
     }
     if !has_property(state, "distance") {

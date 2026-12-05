@@ -38,6 +38,7 @@ fn main() {
             .map(|(island, mut store)| {
                 let start = &start;
                 scope.spawn(move || {
+                    let _bound = mc_bamboo_data::world_data::bind_built_in();
                     let mut ids = Vec::with_capacity(BATCH);
                     let mut samples = Vec::with_capacity(ticks);
                     start.wait();

@@ -72,7 +72,7 @@ impl BlockState {
 
     /// 方块在这个标签里。
     pub fn is_tagged(self, tag: BlockTag) -> bool {
-        mc_bamboo_data::active_tags().contains(tags::block_tags::GROUP, tag.index, self.block_id())
+        mc_bamboo_data::tagged(tags::block_tags::GROUP, tag.index, self.block_id())
     }
 
     /// 取属性的值。方块没有这个属性时 panic，和官方的 `getValue` 一样。
@@ -1184,11 +1184,7 @@ impl FluidState {
 
     /// `is(FluidTags.X)`。
     pub fn is_tagged(self, tag: FluidTag) -> bool {
-        mc_bamboo_data::active_tags().contains(
-            tags::fluid_tags::GROUP,
-            tag.index,
-            self.0.fluid as usize,
-        )
+        mc_bamboo_data::tagged(tags::fluid_tags::GROUP, tag.index, self.0.fluid as usize)
     }
 
     /// `is(FluidTags.WATER)`。
@@ -1220,15 +1216,13 @@ impl FluidState {
 /// `item` 在这个物品标签里。
 /// 流体注册表 ID 在不在这个流体标签里，`fluid.is(tag)`。
 pub fn fluid_type_is_tagged(fluid: i32, tag: FluidTag) -> bool {
-    usize::try_from(fluid).is_ok_and(|fluid| {
-        mc_bamboo_data::active_tags().contains(tags::fluid_tags::GROUP, tag.index, fluid)
-    })
+    usize::try_from(fluid)
+        .is_ok_and(|fluid| mc_bamboo_data::tagged(tags::fluid_tags::GROUP, tag.index, fluid))
 }
 
 pub fn item_is_tagged(item: i32, tag: ItemTag) -> bool {
-    usize::try_from(item).is_ok_and(|id| {
-        mc_bamboo_data::active_tags().contains(tags::item_tags::GROUP, tag.index, id)
-    })
+    usize::try_from(item)
+        .is_ok_and(|id| mc_bamboo_data::tagged(tags::item_tags::GROUP, tag.index, id))
 }
 
 /// `Block.byItem`：物品放置的方块的默认状态，不是方块物品时是空气。

@@ -167,6 +167,12 @@ pub(crate) fn with_generator<T>(
     config: &WorldGenConfig,
     f: impl FnOnce(&chunk::Generator<'static>) -> Result<T, String>,
 ) -> Result<T, String> {
+    // 世界生成读内置标签（不管是哪条线程、替哪个世界来算）：结果进的是进程里各个世界共用
+    // 的缓存，键里没有世界也没有标签的代。
+    // World generation reads the built-in tags, whichever thread computes it and for
+    // whichever world: the results go into caches shared by every world of the process and
+    // keyed by neither world nor tag generation.
+    let _built_in = mc_bamboo_data::world_data::bind_built_in();
     // 下界、末地的设置名和主世界三种预设都不同，所以设置名就能当键。
     // The nether and end settings ids differ from the three overworld presets,
     // so the settings id alone keys the cache.

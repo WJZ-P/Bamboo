@@ -61,11 +61,16 @@ pub fn required_compound<'a>(
     compound(required(entries, name)?)
 }
 
-/// 官方 `Codec.STRING`。
+/// 官方 `Codec.STRING`。文案照 `NbtOps.getStringValue` 的 `Not a string`：命令里的组件解析
+/// 失败时它会原样进 `arguments.item.component.malformed` 发给玩家。
+///
+/// Vanilla `Codec.STRING`. The message is `NbtOps.getStringValue`'s `Not a string`: a
+/// component that fails to parse in a command shows it inside
+/// `arguments.item.component.malformed`.
 pub fn string(tag: &Tag) -> Result<&str> {
     match tag {
         Tag::String(value) => Ok(value),
-        _ => Err(Error::new("expected a string")),
+        _ => Err(Error::new("Not a string")),
     }
 }
 
@@ -196,15 +201,30 @@ pub fn byte_array(tag: &Tag) -> Result<&[i8]> {
     }
 }
 
-/// 一个注册表条目名查 ID。查不到时返回错误。
+/// 一个注册表条目名查 ID。查不到时返回错误，文案照官方 `RegistryOps` 的
+/// `Failed to get element <名字> from registry <注册表>`：命令里的组件解析失败时它原样进
+/// `arguments.item.component.malformed` 发给玩家。
+///
+/// A registry entry name to its id. A miss is an error worded like vanilla
+/// `RegistryOps`: `Failed to get element <name> from registry <registry>`, which a
+/// command shows inside `arguments.item.component.malformed`.
 pub fn registry_id(registry: Registry, tag: &Tag) -> Result<i32> {
     let name = identifier(tag)?;
-    name_id(registry, &name)
-        .ok_or_else(|| Error::new(format!("{name} is not in {}", registry.name)))
+    name_id(registry, &name).ok_or_else(|| {
+        Error::new(format!(
+            "Failed to get element {name} from registry {}",
+            registry.name
+        ))
+    })
 }
 
 /// 一个注册表条目名查 ID。
 pub fn name_id(registry: Registry, name: &str) -> Option<i32> {
+    if let Some(found) =
+        registry.with_world_keys(|keys| keys.iter().position(|entry| entry == name))
+    {
+        return found.map(|id| id as i32);
+    }
     names(registry)?
         .iter()
         .position(|entry| *entry == name)
@@ -212,18 +232,20 @@ pub fn name_id(registry: Registry, name: &str) -> Option<i32> {
 }
 
 /// ID 反查注册表条目名。
-pub fn id_name(registry: Registry, id: i32) -> Result<&'static str> {
-    usize::try_from(id)
-        .ok()
-        .and_then(|index| names(registry).and_then(|entries| entries.get(index).copied()))
-        .ok_or_else(|| Error::new(format!("{id} is not in {}", registry.name)))
+pub fn id_name(registry: Registry, id: i32) -> Result<std::borrow::Cow<'static, str>> {
+    let index = usize::try_from(id).ok();
+    let world = registry.with_world_keys(|keys| index.and_then(|index| keys.get(index).cloned()));
+    match world {
+        Some(name) => name.map(Into::into),
+        None => index
+            .and_then(|index| names(registry).and_then(|entries| entries.get(index).copied()))
+            .map(Into::into),
+    }
+    .ok_or_else(|| Error::new(format!("{id} is not in {}", registry.name)))
 }
 
 /// 一个注册表的全部条目名，下标就是网络 ID。
 fn names(registry: Registry) -> Option<&'static [&'static str]> {
-    if let Some(keys) = registry.world_keys() {
-        return Some(keys);
-    }
     Some(match registry.name {
         "minecraft:attribute" => registry_names::ATTRIBUTE,
         "minecraft:banner_pattern" => registry_names::BANNER_PATTERN,
