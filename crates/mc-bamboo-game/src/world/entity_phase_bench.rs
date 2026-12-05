@@ -817,12 +817,41 @@ fn entity_driver_scenes() {
             })
             .sum::<f64>()
             / alive.max(1) as f64;
+        // 全部实体的位置、速度、朝向逐位折成一个数（和遍历顺序无关）：两个版本、不同线程数跑出来
+        // 必须相同，不同就是行为变了。
+        // Every entity's position, velocity and yaw folded bit for bit into
+        // one number, independent of iteration order: two builds or thread
+        // counts must print the same value, or behaviour changed.
+        let digest = scene
+            .server
+            .world_region()
+            .entities
+            .iter_public()
+            .map(|public| {
+                [
+                    public.position.x.to_bits(),
+                    public.position.y.to_bits(),
+                    public.position.z.to_bits(),
+                    public.delta.x.to_bits(),
+                    public.delta.y.to_bits(),
+                    public.delta.z.to_bits(),
+                    u64::from(public.yaw.to_bits()),
+                    u64::from(public.on_ground),
+                ]
+                .into_iter()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, bits| {
+                    (hash ^ bits)
+                        .wrapping_mul(0x0000_0100_0000_01b3)
+                        .rotate_left(29)
+                })
+            })
+            .fold(0_u64, u64::wrapping_add);
         whole.sort_unstable();
         compute.sort_unstable();
         commit.sort_unstable();
         let (instructions, cycles) = counters.unwrap_or((0.0, 0.0));
         println!(
-            "DRIVER-READ scene={} threads={threads} defaults={server_defaults} mobs={mobs} alive={alive} spread={spread:.1} warm={warmup} ticks={ticks} \
+            "DRIVER-READ scene={} threads={threads} defaults={server_defaults} mobs={mobs} alive={alive} spread={spread:.1} digest={digest:016x} warm={warmup} ticks={ticks} \
              insn/tick={instructions:.0} cyc/tick={cycles:.0} \
              entity p50={:.3}ms p95={:.3}ms compute p50={:.3}ms p95={:.3}ms commit p50={:.3}ms p95={:.3}ms",
             kind.name(),
