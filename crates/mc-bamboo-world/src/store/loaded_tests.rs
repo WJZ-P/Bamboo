@@ -841,3 +841,54 @@ fn block_read_split() {
         probe - hash
     );
 }
+
+/// 模板柱插进已有高处方块的邻居旁边时，`rebind_area` 会给它补建对应的光照数据层；
+/// 这一柱的光照段已经和模板不同，不能再判成原样。而只更新邻居计数、未补建数据层的
+/// 模板柱仍保持原样。
+///
+/// When a template column is inserted next to a neighbour that already holds a
+/// high block, `rebind_area` allocates new light data layers for it; its light
+/// sections no longer match the template, so it must not be marked pristine. A
+/// template column whose `rebind_area` only updates neighbour counts stays
+/// pristine.
+#[test]
+fn rebind_allocating_light_sections_clears_pristine() {
+    let mut store = ChunkStore::loaded();
+    store.load_template(ORIGIN);
+    // 在 y = 200（section 12）放一块方块，使邻居的 section 11/12/13 需要光照数据层。
+    store.set_block(BlockPos::new(8, 200, 8), blocks::GLASS);
+    store.finish_light_updates();
+
+    // 邻居晚于方块写入才交付模板柱：`rebind_area` 会补建它的 section 11/12/13 光照层。
+    store.mark_loaded(NEIGHBOR);
+    let rebind_untouched = store
+        .insert_column_with_rebind_check(NEIGHBOR, Box::new(ChunkColumn::from_template()))
+        .expect("光照已算完");
+    assert!(
+        !rebind_untouched,
+        "邻居的高处方块应促使 rebind_area 补建光照段"
+    );
+    assert!(
+        !store.is_pristine(NEIGHBOR),
+        "补建了光照段的柱不再是模板原样"
+    );
+
+    let column = store.unload(NEIGHBOR).expect("光照已算完");
+    assert!(!column.untouched(), "取出的柱不能再标记为 untouched");
+    assert!(
+        !column.is_pristine(&ChunkColumn::from_template()),
+        "逐项比较也认为它与模板不同"
+    );
+
+    // 对照：远离高处方块的模板柱只更新邻居计数、不补建光照层，仍保持原样。
+    let far = ChunkPos::new(3, 0);
+    store.mark_loaded(far);
+    let far_untouched = store
+        .insert_column_with_rebind_check(far, Box::new(ChunkColumn::from_template()))
+        .expect("光照已算完");
+    assert!(far_untouched, "无高处邻居时不该补建光照段");
+    assert!(store.is_pristine(far), "只改邻居计数时仍保持原样");
+    let far_column = store.unload(far).expect("光照已算完");
+    assert!(far_column.untouched());
+    assert!(far_column.is_pristine(&ChunkColumn::from_template()));
+}
