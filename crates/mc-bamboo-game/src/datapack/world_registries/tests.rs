@@ -132,6 +132,67 @@ fn core_definitions_encode_to_the_official_frames() {
     }
 }
 
+/// 以环境属性为键的映射（生物群系和维度类型的 `attributes`、时间线的 `tracks`）在官方网络编码里先经
+/// `Map.copyOf`，同桶键的先后每个进程不同。导出器把它们按键排序后放进新的 `HashMap`，核心帧里就是这个顺序；
+/// 本端以后编码这三张表时照这个顺序写，就和核心帧逐字节相同。
+///
+/// Maps keyed by environment attributes (biome and dimension type `attributes`, timeline `tracks`) pass
+/// through `Map.copyOf` in the official network codecs, so keys sharing a bucket change order between
+/// processes. The exporter puts them into a fresh `HashMap` in key order and the core frames carry that
+/// order; a local encoder for these tables writing the same order matches the core frames byte for byte.
+#[test]
+fn core_attribute_maps_follow_sorted_put_order() {
+    let mut maps = 0;
+    let mut shared_buckets = 0;
+    for (registry, field) in [
+        ("minecraft:worldgen/biome", "attributes"),
+        ("minecraft:dimension_type", "attributes"),
+        ("minecraft:timeline", "tracks"),
+    ] {
+        let frame = core_frame(registry, true);
+        let mut reader = mc_bamboo_protocol::codec::Reader::new(frame);
+        let length = reader.varint().unwrap() as usize;
+        let header = frame.len() - reader.rest().len();
+        assert_eq!(header + length, frame.len());
+        let mut body = mc_bamboo_protocol::components::cursor::Cursor::new(&frame[header..]);
+        assert_eq!(
+            body.varint(),
+            Ok(packets::configuration::clientbound::REGISTRY_DATA)
+        );
+        assert_eq!(body.identifier().unwrap(), registry);
+        for _ in 0..body.varint().unwrap() {
+            let key = body.identifier().unwrap();
+            assert!(body.bool().unwrap(), "{registry} {key} carries content");
+            let Tag::Compound(fields) = body.nbt_tag().unwrap() else {
+                panic!("{registry} {key} is a compound");
+            };
+            let Some((_, Tag::Compound(map))) = fields.iter().find(|(name, _)| name == field)
+            else {
+                continue;
+            };
+            let written: Vec<String> = map.iter().map(|(name, _)| name.clone()).collect();
+            let mut sorted = written.clone();
+            sorted.sort();
+            let expected: Vec<String> = iteration_order(&sorted)
+                .into_iter()
+                .map(|index| sorted[index].clone())
+                .collect();
+            assert_eq!(written, expected, "{registry} {key} {field}");
+            let reversed: Vec<String> = sorted.iter().rev().cloned().collect();
+            let other: Vec<String> = iteration_order(&reversed)
+                .into_iter()
+                .map(|index| reversed[index].clone())
+                .collect();
+            maps += 1;
+            shared_buckets += usize::from(other != expected);
+        }
+        body.finish().unwrap();
+    }
+    // 有同桶键的映射才区分得出放入顺序；核心帧里要有这样的映射，这个用例才有意义。
+    // Only maps with keys sharing a bucket tell put orders apart; the core frames must contain some.
+    assert_eq!((maps, shared_buckets), (73, 14));
+}
+
 #[test]
 fn packs_that_leave_startup_registries_alone_keep_the_core_tables() {
     let packs = Packs::new("untouched");

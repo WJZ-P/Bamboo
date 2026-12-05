@@ -13,19 +13,26 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.LayeredRegistryAccess;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.RegistrySynchronization.PackedRegistryEntry;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.VarInt;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket;
 import net.minecraft.network.protocol.configuration.ClientboundRegistryDataPacket;
 import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
 import net.minecraft.resources.FileToIdConverter;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.RegistryDataLoader.NetworkedRegistryData;
 import net.minecraft.resources.RegistryValidator;
@@ -108,8 +115,10 @@ class RegistryConfigurationOracle {
                 var file = directory.resolve(exact ? "confirmed.frames" : "unconfirmed.frames");
                 var expected = new ByteArrayOutputStream();
                 task.handleResponse(exact ? known : List.of(), packet -> {
-                    if (!export || packet instanceof ClientboundRegistryDataPacket) {
+                    if (!export) {
                         write(expected, packet);
+                    } else if (packet instanceof ClientboundRegistryDataPacket registry) {
+                        write(expected, stableAttributeMaps(registry));
                     }
                 });
                 if (export) {
@@ -128,6 +137,64 @@ class RegistryConfigurationOracle {
                 read(file, bytes, core, loaded.layers().getLayer(RegistryLayer.STATIC));
             }
         }
+    }
+
+    /**
+     * 生物群系、维度类型的 {@code attributes} 和时间线的 {@code tracks} 是以环境属性为键的映射。
+     * 网络 codec 先用 {@code Map.copyOf} 复制它，遍历顺序随每个 JVM 的 SALT 和属性对象的身份哈希变化；
+     * {@code DispatchedMapCodec} 按这个顺序 put 进新的 {@code CompoundTag}，同一个桶里的键每次运行先后不同。
+     * 导出时把键全是环境属性的复合标签按键排序，再依次 put 进新的 {@code CompoundTag}：写出仍按 HashMap 桶序，
+     * 只是同桶的键固定按键的顺序。其余复合标签按官方编码器原样保留。
+     *
+     * Biome and dimension type {@code attributes} and timeline {@code tracks} are maps keyed by environment
+     * attributes. The network codecs copy them with {@code Map.copyOf}, whose iteration order follows the per-JVM
+     * SALT and the attributes' identity hash codes; {@code DispatchedMapCodec} puts the entries into a fresh
+     * {@code CompoundTag} in that order, so keys sharing a bucket swap between runs. The export puts the keys of a
+     * compound keyed only by environment attributes into a fresh {@code CompoundTag} in key order: it is still
+     * written in HashMap bucket order, with keys in one bucket in key order. Every other compound stays as the
+     * official encoder built it.
+     */
+    private static ClientboundRegistryDataPacket stableAttributeMaps(ClientboundRegistryDataPacket packet) {
+        var entries = packet.entries().stream()
+                .map(entry -> new PackedRegistryEntry(entry.id(),
+                        entry.data().map(RegistryConfigurationOracle::stableAttributeMaps)))
+                .toList();
+        return new ClientboundRegistryDataPacket(packet.registry(), entries);
+    }
+
+    private static Tag stableAttributeMaps(Tag tag) {
+        if (tag instanceof CompoundTag compound) {
+            // 已有的键 put 新值只换值，桶里的位置不动。
+            // Putting an existing key only replaces the value; its place in the bucket stays.
+            for (var key : List.copyOf(compound.keySet())) {
+                var value = compound.get(key);
+                var stable = stableAttributeMaps(value);
+                if (stable != value) {
+                    compound.put(key, stable);
+                }
+            }
+            if (compound.size() > 1 && compound.keySet().stream().allMatch(RegistryConfigurationOracle::isAttribute)) {
+                var sorted = new CompoundTag();
+                for (var key : new TreeSet<>(compound.keySet())) {
+                    sorted.put(key, compound.get(key));
+                }
+                return sorted;
+            }
+        } else if (tag instanceof ListTag list) {
+            for (int i = 0; i < list.size(); ++i) {
+                var value = list.get(i);
+                var stable = stableAttributeMaps(value);
+                if (stable != value) {
+                    list.set(i, stable);
+                }
+            }
+        }
+        return tag;
+    }
+
+    private static boolean isAttribute(String key) {
+        var id = Identifier.tryParse(key);
+        return id != null && BuiltInRegistries.ENVIRONMENT_ATTRIBUTE.containsKey(id);
     }
 
     private static void writeWorldCatalog(Loaded loaded, Path output) throws Exception {
