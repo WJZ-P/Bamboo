@@ -536,18 +536,38 @@ fn item_frame_survives_with(
     can_coexist(pop)
 }
 
+/// `level.getEntities(this, getPopBox(), HANGING_ENTITY)` 里有没有和自己冲突的：只借读
+/// `pop_box` 里那三种悬挂实体的公开数据（结果只看有没有，和顺序无关）。
+///
+/// Whether `level.getEntities(this, getPopBox(), HANGING_ENTITY)` holds a conflicting
+/// entity: borrows the public data of the three hanging types inside `pop_box` only
+/// (the answer is a yes / no, so order does not matter).
+fn pop_box_blocked(
+    world: &World,
+    pop_box: Aabb,
+    conflicts: impl Fn(&EntityPublic) -> bool,
+) -> bool {
+    let mut blocked = false;
+    world
+        .level()
+        .for_each_entity_of_types_in(pop_box, &HANGING_ENTITY_TYPES, &mut |other| {
+            blocked = blocked || conflicts(other);
+        });
+    blocked
+}
+
 /// 画在 `World` 里的 `survives()`（用于放置与测试）。
 pub fn painting_survives(world: &World, entity: &Entity, painting: &Painting) -> bool {
     let context = entity.collision_context();
     painting_survives_with(world, painting, context, |pop_box| {
-        !world.live_entities().iter().any(|other| {
+        !pop_box_blocked(world, pop_box, |other| {
             conflicts_with(
                 entity.id,
                 entity_type::PAINTING,
                 painting.direction,
                 false,
                 pop_box,
-                &other.clone().split().public,
+                other,
             )
         })
     })
@@ -558,15 +578,8 @@ pub fn item_frame_survives(world: &World, entity: &Entity, frame: &ItemFrame) ->
     let context = entity.collision_context();
     let self_type = frame.entity_type();
     item_frame_survives_with(world, frame, context, |pop_box| {
-        !world.live_entities().iter().any(|other| {
-            conflicts_with(
-                entity.id,
-                self_type,
-                frame.direction,
-                true,
-                pop_box,
-                &other.clone().split().public,
-            )
+        !pop_box_blocked(world, pop_box, |other| {
+            conflicts_with(entity.id, self_type, frame.direction, true, pop_box, other)
         })
     })
 }
