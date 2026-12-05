@@ -4353,3 +4353,151 @@ mob oracle: 237 mismatches            # --show 2000，和改前相同
 PROBE RESULT 951/951 checks passed    # tools/probe.sh . 35800，正常关服，WORLD-DIR 通过
 PROBE RESULT 951/951 checks passed    # PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default，35810
 ```
+
+---
+
+## 待编号. `entity_ids()` 逐个克隆与整表 `iter_public()` 扫描改造的原始测量
+
+对应 `performance-optimizations.md` 同名节（提交 `79e67ebee` .. `e43f536a5`，2026-12-05）。
+
+### 待编号.1 平常刻临时插桩频次与耗时
+
+在基线 `d982d24d2` 上临时记录各候选调用点的调用次数与墙钟耗时（`tick-bench` 500 刻、`mob_stress` 7 线程 3 轮 × (20 预热 + 50 测量) = 210 刻；未列出的点在对应场景中均为 0 次）：
+
+```text
+SCAN-PROBE label=islands-8 ticks=500
+  game.wither_boss.tick               calls=500      calls/tick=1.000 us/tick=4.32 total_ms=2.162
+  game.ender_pearl.live_pearls        calls=500      calls/tick=1.000 us/tick=3.73 total_ms=1.867
+SCAN-PROBE label=spread-16 ticks=500
+  game.wither_boss.tick               calls=500      calls/tick=1.000 us/tick=0.02 total_ms=0.009
+  game.ender_pearl.live_pearls        calls=500      calls/tick=1.000 us/tick=0.02 total_ms=0.010
+SCAN-PROBE label=mixed-natural ticks=210
+  natural.SpawnState.create           calls=210      calls/tick=1.000 us/tick=6.72 total_ms=1.411
+SCAN-PROBE label=structure-spawn ticks=210
+  natural.SpawnState.create           calls=210      calls/tick=1.000 us/tick=1.53 total_ms=0.321
+SCAN-PROBE label=monument-spawn ticks=210
+  natural.SpawnState.create           calls=210      calls/tick=1.000 us/tick=2.17 total_ms=0.456
+```
+
+### 待编号.2 固定工作量 A/B/A/B 原文（2000 实体）
+
+`base` 来自 `git archive 79e67ebee`，`new` 为 `cb364db73`（`e43f536a5` 上另复核 `explosion_blast`：2000 实体 p50 642,416 ns / 1887.9 allocs，8000 实体 p50 640,875 ns / 1889.6 allocs）。
+
+```text
+explosion_blast base round=1 load=19.44 insn/op=194738528 p50=15939459 mean=15641740 allocs/op=85284.9
+explosion_blast new round=1 load=19.44 insn/op=13155845 p50=641792 mean=678608 allocs/op=1901.2
+explosion_blast base round=2 load=19.44 insn/op=201763283 p50=15288542 mean=15563573 allocs/op=85284.9
+explosion_blast new round=2 load=19.44 insn/op=13147264 p50=638917 mean=646169 allocs/op=1901.2
+explosion_blast new-long(500) round=1 load=19.44 insn/op=14432979 p50=631959 mean=633459 allocs/op=1886.8
+firework_explode base round=1 load=19.44 insn/op=37947007 p50=3326916 mean=3327981 allocs/op=16730.2
+firework_explode new round=1 load=19.44 insn/op=112782 p50=833 mean=12060 allocs/op=44.4
+firework_explode base round=2 load=19.44 insn/op=36478794 p50=2912000 mean=2958179 allocs/op=16730.2
+firework_explode new round=2 load=19.44 insn/op=86539 p50=833 mean=8665 allocs/op=44.4
+firework_explode new-long(500) round=1 load=19.44 insn/op=23200 p50=792 mean=1111 allocs/op=5.6
+piglin_anger base round=1 load=19.44 insn/op=877084 p50=51917 mean=63683 allocs/op=257.1
+piglin_anger new round=1 load=19.44 insn/op=228631 p50=15334 mean=22102 allocs/op=173.4
+piglin_anger base round=2 load=19.44 insn/op=951693 p50=52209 mean=63269 allocs/op=257.1
+piglin_anger new round=2 load=19.44 insn/op=280531 p50=16125 mean=19025 allocs/op=173.4
+piglin_anger new-long(500) round=1 load=19.44 insn/op=260241 p50=15084 mean=15376 allocs/op=173.0
+dragon_flame_discard base round=1 load=19.44 insn/op=36237834 p50=3153000 mean=3065756 allocs/op=16685.0
+dragon_flame_discard new round=1 load=19.44 insn/op=52599 p50=458 mean=2090 allocs/op=1.1
+dragon_flame_discard base round=2 load=19.44 insn/op=36367201 p50=3064458 mean=3020075 allocs/op=16685.0
+dragon_flame_discard new round=2 load=19.44 insn/op=11674 p50=375 mean=1208 allocs/op=1.1
+dragon_flame_discard new-long(500) round=1 load=19.44 insn/op=22103 p50=292 mean=319 allocs/op=1.0
+natural_spawn_state base round=1 load=19.44 insn/op=1312560 p50=90083 mean=105352 allocs/op=219.0
+natural_spawn_state new round=1 load=19.44 insn/op=920049 p50=53667 mean=63192 allocs/op=218.0
+natural_spawn_state base round=2 load=19.44 insn/op=1277989 p50=77667 mean=88258 allocs/op=219.0
+natural_spawn_state new round=2 load=18.20 insn/op=912917 p50=50375 mean=56246 allocs/op=218.0
+natural_spawn_state new-long(500) round=1 load=18.20 insn/op=879564 p50=58125 mean=63135 allocs/op=218.0
+place_armor_stand base round=1 load=18.20 insn/op=603404 p50=19417 mean=33210 allocs/op=18.2
+place_armor_stand new round=1 load=18.20 insn/op=319413 p50=4042 mean=17065 allocs/op=18.1
+place_armor_stand base round=2 load=18.20 insn/op=543910 p50=19500 mean=26035 allocs/op=18.3
+place_armor_stand new round=2 load=18.20 insn/op=278363 p50=4000 mean=7085 allocs/op=18.2
+place_armor_stand new-long(500) round=1 load=18.20 insn/op=242965 p50=3791 mean=4368 allocs/op=18.1
+place_cushion base round=1 load=18.20 insn/op=325670 p50=5417 mean=20727 allocs/op=48.1
+place_cushion new round=1 load=18.20 insn/op=279987 p50=2542 mean=17825 allocs/op=48.1
+place_cushion base round=2 load=18.20 insn/op=295805 p50=5417 mean=14088 allocs/op=48.1
+place_cushion new round=2 load=18.20 insn/op=233220 p50=1916 mean=8802 allocs/op=48.2
+place_cushion new-long(500) round=1 load=18.20 insn/op=197994 p50=1875 mean=2251 allocs/op=9.7
+place_end_crystal base round=1 load=18.20 insn/op=491139 p50=19625 mean=25948 allocs/op=2.2
+place_end_crystal new round=1 load=18.20 insn/op=158338 p50=459 mean=2348 allocs/op=2.2
+place_end_crystal base round=2 load=18.20 insn/op=242668 p50=19209 mean=22577 allocs/op=2.1
+place_end_crystal new round=2 load=18.20 insn/op=-104224 p50=417 mean=1552 allocs/op=2.1
+place_end_crystal new-long(500) round=1 load=18.20 insn/op=149498 p50=417 mean=591 allocs/op=2.1
+attack_sweep base round=1 load=18.20 insn/op=551201 p50=22625 mean=29344 allocs/op=18.2
+attack_sweep new round=1 load=18.20 insn/op=86408 p50=1791 mean=7911 allocs/op=18.2
+attack_sweep base round=2 load=18.20 insn/op=530184 p50=23792 mean=26285 allocs/op=18.2
+attack_sweep new round=2 load=18.20 insn/op=71254 p50=1875 mean=3682 allocs/op=18.2
+attack_sweep new-long(2000) round=1 load=18.20 insn/op=41871 p50=1792 mean=1998 allocs/op=17.1
+attack_mace base round=1 load=18.20 insn/op=587539 p50=23958 mean=36048 allocs/op=45.8
+attack_mace new round=1 load=18.20 insn/op=115115 p50=2000 mean=12858 allocs/op=45.8
+attack_mace base round=2 load=18.20 insn/op=555820 p50=23000 mean=27783 allocs/op=45.8
+attack_mace new round=2 load=18.20 insn/op=90448 p50=2000 mean=6414 allocs/op=45.8
+attack_mace new-long(2000) round=1 load=18.20 insn/op=47504 p50=1958 mean=2418 allocs/op=21.7
+dragon_crystals base round=1 load=18.20 insn/op=1106828 p50=62958 mean=64240 allocs/op=0.0
+dragon_crystals new round=1 load=18.20 insn/op=12899 p50=1250 mean=1415 allocs/op=0.0
+dragon_crystals base round=2 load=18.20 insn/op=1105721 p50=63791 mean=65024 allocs/op=0.0
+dragon_crystals new round=2 load=18.20 insn/op=9154 p50=1291 mean=1325 allocs/op=0.0
+dragon_crystals new-long(2000) round=1 load=18.20 insn/op=29060 p50=1292 mean=1305 allocs/op=0.0
+command_looking_at base round=1 load=18.20 insn/op=405748 p50=21542 mean=23373 allocs/op=0.0
+command_looking_at new round=1 load=18.20 insn/op=46906 p50=959 mean=1903 allocs/op=0.1
+command_looking_at base round=2 load=18.20 insn/op=420982 p50=21166 mean=22858 allocs/op=0.0
+command_looking_at new round=2 load=18.20 insn/op=46349 p50=1000 mean=1894 allocs/op=0.1
+command_looking_at new-long(2000) round=1 load=18.20 insn/op=24768 p50=1000 mean=1123 allocs/op=0.0
+command_select_box base round=1 load=18.20 insn/op=2178688 p50=127375 mean=132392 allocs/op=2003.0
+command_select_box new round=1 load=18.20 insn/op=4036 p50=125 mean=415 allocs/op=2.0
+command_select_box base round=2 load=18.20 insn/op=2176821 p50=125959 mean=130759 allocs/op=2003.0
+command_select_box new round=2 load=18.20 insn/op=4986 p50=125 mean=186 allocs/op=2.0
+command_select_box new-long(2000) round=1 load=18.20 insn/op=3382 p50=125 mean=115 allocs/op=2.0
+command_select_type base round=1 load=18.20 insn/op=2357213 p50=135250 mean=139444 allocs/op=2004.0
+command_select_type new round=1 load=18.59 insn/op=7962 p50=167 mean=427 allocs/op=4.0
+command_select_type base round=2 load=18.59 insn/op=2355846 p50=130916 mean=135199 allocs/op=2004.0
+command_select_type new round=2 load=18.59 insn/op=5268 p50=208 mean=276 allocs/op=4.0
+command_select_type new-long(2000) round=1 load=18.59 insn/op=6308 p50=167 mean=211 allocs/op=4.0
+```
+
+### 待编号.3 超快项多轮精确指令数（load=7.55）
+
+```text
+wither_boss_tick ent=2000 base(2000) insn/op: r1=102191.6 r2=101993.0
+wither_boss_tick ent=2000 new(200000) insn/op: r1=700.4 r2=705.3
+ender_pearl_live ent=2000 base(2000) insn/op: r1=97645.3 r2=98042.1
+ender_pearl_live ent=2000 new(200000) insn/op: r1=560.6 r2=563.2
+map_tick ent=2000 base(2000) insn/op: r1=98866.6 r2=98774.0
+map_tick ent=2000 new(50000) insn/op: r1=3187.6 r2=3167.7
+wither_boss_tick ent=8000 base(1000) insn/op: r1=407508.2 r2=410962.8
+wither_boss_tick ent=8000 new(200000) insn/op: r1=652.8 r2=669.4
+ender_pearl_live ent=8000 base(1000) insn/op: r1=390222.0 r2=384267.2
+ender_pearl_live ent=8000 new(200000) insn/op: r1=566.6 r2=567.4
+firework_explode ent=8000 base(10) insn/op: r1=145924339.0 r2=146626988.1
+firework_explode ent=8000 new(5000) insn/op: r1=23155.4 r2=22395.8
+```
+
+### 待编号.4 平常的刻（`tick-bench`，1500 刻，A/B/A/B）
+
+```text
+islands-8 base round=1 load=17.58 mean=4.6343 p50=2.9678 p95=12.5026 p99=26.9017 max=29.1433 | cpu 4.6338 | instructions=91519649 cycles=18579825 | total=11041353 per_tick=7360.9
+islands-8 new round=1 load=15.19 mean=4.6123 p50=2.9212 p95=12.6132 p99=26.9847 max=28.3655 | cpu 4.6118 | instructions=91393740 cycles=18505591 | total=11035488 per_tick=7357.0
+islands-8 base round=2 load=13.25 mean=4.5819 p50=2.9060 p95=12.4448 p99=26.8697 max=28.6747 | cpu 4.5816 | instructions=91509873 cycles=18426613 | total=11031451 per_tick=7354.3
+islands-8 new round=2 load=12.35 mean=4.6000 p50=2.9012 p95=12.5454 p99=26.8602 max=28.4836 | cpu 4.5997 | instructions=91396944 cycles=18504432 | total=11035949 per_tick=7357.3
+spread-16 base round=1 load=10.68 mean=0.5583 p50=0.2510 p95=2.9023 p99=3.2007 max=3.4635 | cpu 0.5582 | instructions=12755503 cycles=2219483 | total=594896 per_tick=396.6
+spread-16 new round=1 load=10.68 mean=0.5432 p50=0.2385 p95=2.8617 p99=3.0648 max=3.3256 | cpu 0.5431 | instructions=12790782 cycles=2184300 | total=598763 per_tick=399.2
+spread-16 base round=2 load=10.68 mean=0.5449 p50=0.2405 p95=2.8598 p99=3.0746 max=3.2751 | cpu 0.5448 | instructions=12762718 cycles=2190681 | total=598148 per_tick=398.8
+spread-16 new round=2 load=9.90 mean=0.5472 p50=0.2377 p95=2.8959 p99=3.0929 max=3.3158 | cpu 0.5471 | instructions=12790541 cycles=2205473 | total=597676 per_tick=398.5
+```
+
+### 待编号.5 一致性验收原文（提交 `e43f536a5`）
+
+```text
+ENTITY ORACLE: 163 cases, 3513 steps, 0 mismatches
+MOVE ORACLE: 116 cases, 0 mismatches
+machine: 18 runs (1070 ticks), 6 beacon runs (1150 ticks), 6 conduit runs (455 ticks), 2 brush runs (260 ticks)
+MACHINE RESULT: 0 mismatches
+cache_diff 4000            合计：0 刻不一致（应为 0）
+cache_diff 4000 immediate  合计：0 刻不一致（应为 0）
+natural-spawn: 3173 cases, 0 mismatches
+trade-oracle: 1916 cases (45 repriced by reputation), 0 mismatches
+mob oracle: 237 mismatches            # --show 2000，和改前相同
+PROBE RESULT 951/951 checks passed    # port 35900，正常关服，WORLD-DIR 通过
+PROBE RESULT 951/951 checks passed    # PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default，port 35910
+```
