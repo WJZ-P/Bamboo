@@ -979,17 +979,24 @@ impl ChunkStore {
             ..
         } = self;
         engine.rebind_area(pos, &Self::chunks_view(template, edited, loaded.as_ref()));
-        // 放进来的全部动作（含 rebind_area 补建的数据层）都做完之后才记起点，
-        // 否则一柱原样盒子刚放进来就会被自己的段状态重算判成「改过」。
-        let revision = self.revision(pos);
+        // `rebind_area` 只改邻居计数时不换版本号，原样盒子仍保持原样；
+        // 若邻居方块促使它给这一柱补建了光照数据层，版本号会前进，这一柱的光照段
+        // 已经和模板不同，必须以补建前的 `pre_rebind` 为起点，不能再判成原样。
+        //
+        // `rebind_area` leaves the revision unchanged when only neighbour
+        // counts change, so a template box stays pristine. If a neighbour's
+        // blocks cause it to allocate new light layers for this column, the
+        // revision advances and the column no longer matches the template, so
+        // it must not be marked pristine with the post-rebind revision.
+        let rebind_untouched = self.revision(pos) == pre_rebind;
         self.pristine.insert(
             pos,
             PristineMark {
-                from_generator,
-                revision,
+                from_generator: from_generator && rebind_untouched,
+                revision: pre_rebind,
             },
         );
-        Ok(revision == pre_rebind)
+        Ok(rebind_untouched)
     }
 
     /// 已加载的区块坐标，不排序（只做核对、不在乎先后时用）；无限模式是空的。

@@ -2331,3 +2331,47 @@ fn disk_anger_resolves_an_entity_in_another_dimension_before_publication() {
     assert_eq!(mob.anger.end_time, now + 145);
     assert!((80..=120).contains(&mob.zombified_piglin.ticks_until_next_alert));
 }
+
+/// 回归：邻居区块先加载并在高处放了方块（如 `setblock 8 200 8 glass`），本区块的模板柱
+/// 后交付时，`rebind_area` 会给本区块补建对应高度的光照段。收回该区块并调用
+/// `RegionColumn::is_pristine()` 不能误判为原样，也不能撞上逐项复核的 `debug_assert!`。
+///
+/// Regression: when a neighbour chunk is already loaded with a high block
+/// (e.g. `setblock 8 200 8 glass`) and this chunk's template column is
+/// delivered afterwards, `rebind_area` allocates light sections for it.
+/// Reclaiming it and calling `RegionColumn::is_pristine()` must return `false`
+/// without tripping the item-by-item `debug_assert!`.
+#[test]
+fn template_delivered_beside_high_block_is_not_pristine_on_reclaim() {
+    use mc_bamboo_world::director::ChunkBundle;
+
+    let mut region = Region::new(2, 20, true);
+    region
+        .deliver_column(CHUNK, Box::new(RegionColumn::from_template()))
+        .expect("交付原样柱");
+    region
+        .chunks
+        .set_block(BlockPos::new(8, 200, 8), blocks::GLASS);
+    settle_light(&mut region);
+
+    // 邻居晚于高处方块写入才交付：rebind_area 会给它补建 section 11/12/13 光照层。
+    region
+        .deliver_column(OTHER_CHUNK, Box::new(RegionColumn::from_template()))
+        .expect("交付邻居原样柱");
+    // 对照：远离高处方块的模板柱未补建光照层。
+    let far = ChunkPos::new(3, 0);
+    region
+        .deliver_column(far, Box::new(RegionColumn::from_template()))
+        .expect("交付远处原样柱");
+
+    let mut reclaimed = region
+        .reclaim_columns(&BTreeSet::from([OTHER_CHUNK, far]))
+        .expect("收回两柱");
+    let neighbor = reclaimed.remove(&OTHER_CHUNK).expect("邻居柱在");
+    let far_box = reclaimed.remove(&far).expect("远处柱在");
+    assert!(
+        !neighbor.is_pristine(),
+        "rebind_area 补建了光照段的柱不能当原样丢掉"
+    );
+    assert!(far_box.is_pristine(), "未补建光照段的模板柱仍应保持原样");
+}
