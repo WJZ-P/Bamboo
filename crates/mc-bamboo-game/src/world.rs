@@ -6006,6 +6006,9 @@ mod entity_phase_bench;
 #[cfg(test)]
 #[path = "world/entity_player_tests.rs"]
 mod entity_player_tests;
+#[cfg(test)]
+#[path = "world/entity_scan_bench.rs"]
+mod entity_scan_bench;
 #[path = "world/held_writes.rs"]
 mod held_writes;
 #[cfg(test)]

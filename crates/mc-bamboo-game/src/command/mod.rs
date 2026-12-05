@@ -73,7 +73,7 @@ pub(crate) use item::stack_display_name;
 mod items;
 mod kill;
 mod locate;
-mod looking_at;
+pub(crate) mod looking_at;
 mod loot;
 mod particle;
 pub(crate) mod place;
