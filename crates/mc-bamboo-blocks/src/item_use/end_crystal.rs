@@ -49,11 +49,15 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
         actor.y + 1.8,
         actor.z + 0.3,
     );
-    let entity_blocks = world
+    let mut entity_blocks = false;
+    world
         .level()
         .entities_table()
-        .iter_public()
-        .any(|public| !public.removed && bounds.intersects(public.bounding_box()));
+        .for_each_row_by_home_section(bounds, None, &mut |row| {
+            if !row.public.removed {
+                entity_blocks = true;
+            }
+        });
     if bounds.intersects(actor_box)
         || entity_blocks
         || !world.level().is_unobstructed(std::slice::from_ref(&bounds))
