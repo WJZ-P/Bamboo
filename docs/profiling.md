@@ -4154,14 +4154,14 @@ cache_diff 4000 immediate          合计：0 刻不一致
 协议探针：`tools/probe.sh . 35600` 和 `PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default tools/probe.sh . 35610`
 都是 `PROBE RESULT 948/948 checks passed`，正常关服，`WORLD-DIR RESULT` 通过。
 
-## 待编号. 找几个实体不再克隆整张实体表的测量（2026-12-05，分支 `perf-live-entities`）
+## 33. 找几个实体不再克隆整张实体表的测量（2026-12-05，分支 `perf-live-entities`）
 
-改动和一致性的证据见 [performance-optimizations.md 第 待编号 节](performance-optimizations.md)。这一节只记
+改动和一致性的证据见 [performance-optimizations.md 第 56 节](performance-optimizations.md)。这一节只记
 命令和原始数字。机器同前，同机另有几个代理在编译和测试，每组都记了开跑时的 1 分钟负载；所有对照都是
 同一时间段里交替跑的，跨小节不要相减。版本：`base` = `d872fcbdd`（只加了基准），`new` = `f18223a5e`
 （全部改动）。
 
-### 待编号.1 命令
+### 33.1 命令
 
 ```bash
 # 每个版本编一份 release 测试程序 / 压测程序，拷到 target/agent-tmp/bin/ 下交替跑
@@ -4182,7 +4182,7 @@ RUST_LOG=warn bamboo-loadtest tick-bench --scenario islands-8 --warm 200 --ticks
 时打一行，跑完打印合计。`mob_stress` 全部场景用 `MOB_STRESS_THREADS=7 MOB_STRESS_WARM=50
 MOB_STRESS_MEASURE=100`（每场景 3 轮），`tick-bench` 各场景 `--warm 200 --ticks 1200`。
 
-### 待编号.2 调用频率
+### 33.2 调用频率
 
 ```text
 # mob_stress 19 个场景（7 线程）+ tick-bench 6 个场景，每场景 13 个调用点的合计：325 行全是 calls=0
@@ -4199,7 +4199,7 @@ SCAN-PROBE site=conduit calls=8 cloned=16009 ns=34544835
 SCAN-PROBE site=knot_interact_1 calls=4 cloned=8016 ns=15577416
 ```
 
-### 待编号.3 固定工作量基准，2000 个实体，每项 20 次，A/B/A/B
+### 33.3 固定工作量基准，2000 个实体，每项 20 次，A/B/A/B
 
 ```text
 conduit_ticks base round=1 load=45.50 insn/op=925656 p50=0 allocs/op=418.0
@@ -4240,7 +4240,7 @@ mob_lead_transfer base round=2 load=42.38 insn/op=38138188 p50=4928542 allocs/op
 mob_lead_transfer new round=2 load=42.38 insn/op=67736 p50=1625 allocs/op=1.8
 ```
 
-### 待编号.4 固定工作量基准，8000 个实体，每项 5 次，A/B/A/B
+### 33.4 固定工作量基准，8000 个实体，每项 5 次，A/B/A/B
 
 ```text
 conduit_ticks base round=1 load=25.87 insn/op=4333409 p50=0 allocs/op=1671.0
@@ -4281,7 +4281,7 @@ mob_lead_transfer base round=2 load=21.19 insn/op=172182031 p50=24398417 allocs/
 mob_lead_transfer new round=2 load=21.19 insn/op=-389992 p50=5250 allocs/op=5.0
 ```
 
-### 待编号.5 改后版本单独做 2000 次（摊掉一次性的预热分配）
+### 33.5 改后版本单独做 2000 次（摊掉一次性的预热分配）
 
 前 18 行 2000 个实体，后 18 行 8000 个实体。`knot_interact` 这一项基准没有清牛身上攒的 `LeashLink`
 事件，做得越多候选克隆越贵，p50 比 20 次时高，指令也偏大；正式服每刻都会把事件取走。
@@ -4325,7 +4325,7 @@ mob_lead_transfer new round=1 load=12.78 insn/op=87468 p50=3792 allocs/op=2.0
 mob_lead_transfer new round=2 load=12.78 insn/op=86829 p50=3792 allocs/op=2.0
 ```
 
-### 待编号.6 平常的刻（tick-bench，1500 刻，A/B/A/B）
+### 33.6 平常的刻（tick-bench，1500 刻，A/B/A/B）
 
 ```text
 islands-8 base round=1 load=9.04 mean=5.0887 p50=3.3619 p95=13.5297 p99=28.0551 max=29.8936 | cpu 5.0738 | instructions=92363088 cycles=19943416 | allocations: total=11047288 per_tick=7364.9
@@ -4338,7 +4338,7 @@ spread-16 base round=2 load=6.39 mean=0.5777 p50=0.2645 p95=2.9859 p99=3.2190 ma
 spread-16 new round=2 load=6.39 mean=0.5750 p50=0.2644 p95=2.9375 p99=3.2093 max=3.3726 | cpu 0.5748 | instructions=12800106 cycles=2280948 | allocations: total=598428 per_tick=399.0
 ```
 
-### 待编号.7 一致性的原文
+### 33.7 一致性的原文
 
 ```text
 ENTITY ORACLE: 163 cases, 3513 steps, 0 mismatches
