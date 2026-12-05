@@ -39,13 +39,11 @@ pub(super) fn is_blank(name: &str) -> bool {
 
 /// `ItemStack.getHoverName().getString()`。
 ///
-/// Bamboo 没有客户端语言表，物品名是翻译组件；只有 `custom_name` 能取出纯文本。
+/// Bamboo 没有客户端语言表，物品名是翻译组件；只有 `getCustomName`（`custom_name`，
+/// 或者成书的标题）能取出纯文本。
 /// 这和官方在改名前后比较输入字符串的结果一致：没改过名时不会等于任何玩家输入。
 fn hover_name(stack: &ItemStack) -> Option<String> {
-    match resolved(stack, kinds::CUSTOM_NAME) {
-        Some(ComponentValue::CustomName(component)) => component_string(&component),
-        _ => None,
-    }
+    crate::item_names::custom_name(stack).and_then(|component| component_string(&component))
 }
 
 /// 文本组件的纯文本。Bamboo 的组件只保存 NBT 标签，`Tag::String` 是字面文本。

@@ -3,14 +3,19 @@
 //! 官方的物品组件是编解码器，另一组还在做。这里只记下「要往哪个组件写什么」，
 //! 组件值原样保存成 JSON，等组件编解码器做好后再转成真正的字节。
 //! 判断附魔等级时只读 `minecraft:enchantments` 这一个组件的结构，不涉及编码。
+//!
+//! 游戏里的真实物品堆（工具、装备、槽位）换成这里的物品堆时，组件不编码，原样带着
+//! 网络字节走，见 [`OpaqueComponents`]。
 
 use mc_bamboo_protocol::components::{
-    PatchEntry,
+    ComponentPatch, ComponentValue, PatchEntry,
     archive::{Dyn, components, read},
-    cursor::Registry as WireRegistry,
+    cursor::{Cursor, Registry as WireRegistry},
+    defaults,
+    stack::ItemStackTemplate,
 };
 use mc_bamboo_protocol::item::ItemStack;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use mc_bamboo_data::{Item, items};
 use serde_json::{Map, Value};
@@ -41,6 +46,67 @@ pub trait EnchantmentLevels {
     fn enchantment_level(&self, enchantment: i32) -> i32;
 }
 
+/// 游戏里真实物品堆的组件补丁，还留在网络字节里没有解码。
+///
+/// 装备、槽位、工具每次参与谓词判断都要换成 [`LootStack`]。把每个槽位的组件都编码成
+/// JSON 要 4825 ns/41 格背包，只解类型化补丁要 1530 ns，原样抄一份字节只要 784 ns，
+/// 所以这里抄字节，等谓词真的问起某个组件时才解那一个。
+///
+/// The component patch of a real game item stack, still in its opaque network bytes.
+/// Equipment, slots and tools become a [`LootStack`] on every predicate check: encoding
+/// every slot's components to JSON costs 4825 ns per 41-slot inventory and decoding the
+/// typed patch 1530 ns, while copying the bytes costs 784 ns, so the bytes are copied and
+/// a single component is decoded when a predicate actually asks for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpaqueComponents {
+    added: Vec<(i32, Vec<u8>)>,
+    removed: Vec<i32>,
+}
+
+impl OpaqueComponents {
+    /// 一个组件：补丁里设过的解出来，移除过的是 `Some(None)`，没碰过的是 `None`。
+    /// 解不开的组件当成没设过，和 `ItemStack::patch` 解不开时退回空补丁一致。
+    ///
+    /// One component: a value that was set, `Some(None)` for a removal and `None` when
+    /// the patch does not mention it. A value that will not decode counts as unset, like
+    /// `ItemStack::patch` falling back to an empty patch.
+    fn get(&self, kind: i32) -> Option<Option<ComponentValue>> {
+        if let Some((_, bytes)) = self.added.iter().find(|(id, _)| *id == kind) {
+            let mut cursor = Cursor::new(bytes);
+            return Some(ComponentValue::read(&mut cursor, kind).ok());
+        }
+        self.removed.contains(&kind).then_some(None)
+    }
+
+    /// 整张组件表的 JSON 形式，和战利品表里的补丁同一种表示。只有真要整张表的地方
+    /// （`copy_components` 的工具、序列化、装回物品堆）才付这份编码的代价。
+    ///
+    /// The whole patch in the JSON form loot tables use. Only the places that really need
+    /// the whole map (the `copy_components` tool source, serialisation, turning a loot
+    /// stack back into an item) pay for the encoding.
+    fn to_json(&self) -> Components {
+        let mut out = Components::new();
+        for (kind, bytes) in &self.added {
+            let Ok(name) = read::id_name(WireRegistry::DATA_COMPONENT_TYPE, *kind) else {
+                continue;
+            };
+            let mut cursor = Cursor::new(bytes);
+            let Ok(value) = ComponentValue::read(&mut cursor, *kind) else {
+                continue;
+            };
+            if let Ok(encoded) = components::encode_value(&value, 0) {
+                out.insert(name.into_owned(), dyn_to_json(&encoded));
+            }
+        }
+        for kind in &self.removed {
+            if let Ok(name) = read::id_name(WireRegistry::DATA_COMPONENT_TYPE, *kind) {
+                out.insert(format!("!{name}"), Value::Null);
+            }
+        }
+        out
+    }
+}
+
 /// 一件战利品。`item` 是物品注册表 ID，`count` 和官方一样允许超出最大堆叠数，
 /// 由 `LootTable` 最后的拆分器决定怎么拆。
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +114,9 @@ pub struct LootStack {
     pub item: i32,
     pub count: i32,
     pub components: Components,
+    /// 游戏物品堆带过来、还没解码的组件。[`components`](Self::components) 里战利品函数
+    /// 写过的项盖在它上面，它再盖在物品的默认组件上。
+    opaque: Option<Arc<OpaqueComponents>>,
 }
 
 /// 官方 `NbtOps.convertTo(JsonOps, tag)`：数值、布尔字节、列表和映射都按 JSON 表示。
@@ -89,14 +158,41 @@ impl LootStack {
             item,
             count,
             components: Components::new(),
+            opaque: None,
         }
     }
 
     /// 从已组装的物品保留数量和完整组件补丁。
     /// Preserve the count and component patch of an assembled item.
     pub fn from_item_stack(stack: &ItemStack) -> crate::Result<Self> {
+        Self::from_patch(stack.item, stack.count, &stack.patch())
+    }
+
+    /// 游戏里的物品堆变成战利品视角：组件一个都不解码，原样带着走。
+    ///
+    /// A game item stack as a loot view: the components are carried over without
+    /// decoding any of them.
+    pub fn from_game_stack(stack: &ItemStack) -> Self {
         let mut out = Self::new(stack.item, stack.count);
-        for (kind, entry) in stack.patch().entries() {
+        if !stack.added.is_empty() || !stack.removed.is_empty() {
+            out.opaque = Some(Arc::new(OpaqueComponents {
+                added: stack.added.clone(),
+                removed: stack.removed.clone(),
+            }));
+        }
+        out
+    }
+
+    /// `ItemStackTemplate.create()`：模板的物品、数量和组件补丁。
+    ///
+    /// `ItemStackTemplate.create()`: the template's item, count and component patch.
+    pub fn from_template(template: &ItemStackTemplate) -> crate::Result<Self> {
+        Self::from_patch(template.item, template.count, &template.components)
+    }
+
+    fn from_patch(item: i32, count: i32, patch: &ComponentPatch) -> crate::Result<Self> {
+        let mut out = Self::new(item, count);
+        for (kind, entry) in patch.entries() {
             let name = read::id_name(WireRegistry::DATA_COMPONENT_TYPE, *kind)
                 .map_err(|error| crate::LootError::Invalid(error.to_string()))?;
             match entry {
@@ -168,6 +264,53 @@ impl LootStack {
         self.components.get(name)
     }
 
+    /// 游戏物品堆带来的那一个组件，只解这一个。见 [`OpaqueComponents::get`]。
+    ///
+    /// The one component the game stack carried over, decoding only that one.
+    fn opaque_component(&self, kind: i32) -> Option<Option<ComponentValue>> {
+        self.opaque.as_ref()?.get(kind)
+    }
+
+    /// 官方 `DataComponentGetter.get`：战利品函数写过的 JSON 补丁优先，其次是游戏物品堆
+    /// 带来的组件，最后是物品的默认组件。`!名字` 和 `null` 是移除。
+    ///
+    /// The official `DataComponentGetter.get`: the JSON patch loot functions wrote first,
+    /// then what the game stack carried over, then the item's prototype. `!name` and
+    /// `null` remove.
+    pub(crate) fn resolve_component(&self, kind: i32) -> Option<Cow<'_, ComponentValue>> {
+        let name = crate::item_parts::component_name(kind)?;
+        if self.components.contains_key(&format!("!{name}")) {
+            return None;
+        }
+        match self.components.get(&*name) {
+            Some(Value::Null) => None,
+            Some(value) => crate::item_parts::decode(kind, value).map(Cow::Owned),
+            None => match self.opaque_component(kind) {
+                Some(value) => value.map(Cow::Owned),
+                None => defaults::of_item(self.item).get(kind).map(Cow::Borrowed),
+            },
+        }
+    }
+
+    /// 全部组件的 JSON 形式：战利品函数写过的，盖在游戏物品堆带来的那些上面。
+    /// 没有游戏物品堆时就是函数写过的那张表，不花代价。
+    ///
+    /// Every component in its JSON form: what loot functions wrote on top of what the
+    /// game stack carried over. Without a game stack this is the written map itself and
+    /// costs nothing.
+    pub fn all_components(&self) -> Cow<'_, Components> {
+        match &self.opaque {
+            None => Cow::Borrowed(&self.components),
+            Some(opaque) => {
+                let mut out = opaque.to_json();
+                for (name, value) in &self.components {
+                    out.insert(name.clone(), value.clone());
+                }
+                Cow::Owned(out)
+            }
+        }
+    }
+
     pub fn set_component(&mut self, name: &str, value: Value) {
         self.components.insert(name.to_owned(), value);
     }
@@ -220,20 +363,43 @@ impl LootStack {
         }
     }
 
-    /// 组件里的附魔等级表，组件缺失或格式不对时当成空。
+    /// 组件里的附魔等级表，组件缺失或格式不对时当成空。游戏物品堆带来的附魔在这里
+    /// 才解，所以工具的附魔也算得上。
+    ///
+    /// The enchantment levels of a component, empty when it is missing or malformed. The
+    /// enchantments a game stack carried over are decoded here, so a tool's count too.
     pub fn enchantment_levels(&self, component: &str) -> BTreeMap<String, i32> {
-        self.components
-            .get(component)
-            .and_then(Value::as_object)
-            .map(|map| {
-                map.iter()
-                    .filter_map(|(name, level)| {
-                        let level = i32::try_from(level.as_i64()?).ok()?;
-                        Some((name.clone(), level))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        if let Some(value) = self.components.get(component) {
+            return value
+                .as_object()
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(name, level)| {
+                            let level = i32::try_from(level.as_i64()?).ok()?;
+                            Some((name.clone(), level))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        let Some(kind) = self
+            .opaque
+            .as_ref()
+            .and_then(|_| crate::item_parts::component_kind(component))
+        else {
+            return BTreeMap::new();
+        };
+        match self.resolve_component(kind).as_deref() {
+            Some(
+                ComponentValue::Enchantments(levels) | ComponentValue::StoredEnchantments(levels),
+            ) => levels
+                .iter()
+                .filter_map(|&(enchantment, level)| {
+                    Some((names::enchantment_name(enchantment)?.to_owned(), level))
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        }
     }
 
     /// 写回附魔等级表，空表等同于默认组件，直接删掉。
@@ -279,12 +445,25 @@ impl LootStack {
 
     /// `ItemStack.getDamageValue`：缺省 0，并截到 [0, max_damage]。
     pub fn damage_value(&self) -> i32 {
-        self.components
+        let written = self
+            .components
             .get(DAMAGE)
             .and_then(Value::as_i64)
-            .and_then(|value| i32::try_from(value).ok())
-            .unwrap_or(0)
-            .clamp(0, self.max_damage())
+            .and_then(|value| i32::try_from(value).ok());
+        let value = match written {
+            Some(value) => value,
+            // 游戏物品堆带来的磨损：只解这一个组件。
+            // The wear a game stack carried over: only that one component is decoded.
+            None => match crate::item_parts::component_kind(DAMAGE)
+                .filter(|_| self.opaque.is_some())
+                .and_then(|kind| self.resolve_component(kind))
+                .as_deref()
+            {
+                Some(ComponentValue::Damage(value)) => *value,
+                _ => 0,
+            },
+        };
+        value.clamp(0, self.max_damage())
     }
 
     /// `ItemStack.setDamageValue`：截到 [0, max_damage]，0 是默认值不写进补丁。

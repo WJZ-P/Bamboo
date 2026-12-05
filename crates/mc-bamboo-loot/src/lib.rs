@@ -41,8 +41,8 @@ pub use context::{
 };
 pub use data::{LootData, inline_to_json};
 pub use drops::{
-    BlockDropParams, ChestParams, EntityDeathParams, EntityLootParams, block_drops, chest_loot,
-    entity_death_drops, entity_loot_drops,
+    BlockDropParams, ChestParams, EntityDeathParams, EntityLootParams, add_block_dynamic_drops,
+    block_drops, chest_loot, entity_death_drops, entity_loot_drops,
 };
 pub use entity_parts::{
     FluidPredicate, LightningBoltPredicate, MobEffectsPredicate, NbtPredicate, PlayerPredicate,

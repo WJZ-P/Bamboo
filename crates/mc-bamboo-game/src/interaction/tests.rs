@@ -4000,3 +4000,115 @@ fn cartographer_waits_for_the_explorer_offer_and_registers_its_map() {
     let map_id = crate::map::stack_map_id(&map.result).expect("报价有地图编号");
     assert!(server.world.master.global.maps().get(map_id).is_some());
 }
+
+/// 生存模式挖带装饰的饰纹陶罐。`DecoratedPotBlock.playerWillDestroy` 用镐子把它弄裂，
+/// `playerDestroy` 的掉落拿裂开的状态，表里的 `minecraft:sherds` 按左、后、前、右掉出装饰；
+/// 镐子带精准采集（`#prevents_decorated_pot_shattering`）时不裂，整罐带着装饰掉出来。
+///
+/// Mining a decorated pot in survival. `DecoratedPotBlock.playerWillDestroy` cracks it
+/// with a pickaxe, the `playerDestroy` drops see the cracked state, and the table's
+/// `minecraft:sherds` drop the decorations in left, back, front, right order; with silk
+/// touch (`#prevents_decorated_pot_shattering`) it stays whole and drops with them.
+#[test]
+fn mining_a_decorated_pot_with_a_pickaxe_drops_its_sherds() {
+    use mc_bamboo_blocks::entity::KindPublic;
+    use mc_bamboo_protocol::components::{ComponentPatch, PatchEntry, stack::ItemStackTemplate};
+    let stack_with = |item, kind, value| {
+        let mut patch = ComponentPatch::new();
+        patch.put(kind, PatchEntry::Set(value));
+        let (added, removed) = patch.to_opaque();
+        ItemStack {
+            item,
+            count: 1,
+            bundle_selected: None,
+            added,
+            removed,
+        }
+    };
+    let side = |item| {
+        Some(ItemStackTemplate {
+            item,
+            count: 1,
+            components: ComponentPatch::new(),
+        })
+    };
+    let pot = stack_with(
+        items::DECORATED_POT,
+        kinds::POT_DECORATIONS,
+        ComponentValue::PotDecorations {
+            back: side(items::BRICK),
+            left: side(items::ANGLER_POTTERY_SHERD),
+            right: side(items::SKULL_POTTERY_SHERD),
+            front: None,
+        },
+    );
+    let silk_touch = mc_bamboo_data::registries::SYNCED_REGISTRIES
+        .iter()
+        .find(|registry| registry.name == "minecraft:enchantment")
+        .and_then(|registry| {
+            registry
+                .entries
+                .iter()
+                .position(|entry| *entry == "minecraft:silk_touch")
+        })
+        .expect("精准采集") as i32;
+    for (silk, expected) in [
+        (
+            false,
+            vec![
+                items::ANGLER_POTTERY_SHERD,
+                items::BRICK,
+                items::SKULL_POTTERY_SHERD,
+            ],
+        ),
+        (true, vec![items::DECORATED_POT]),
+    ] {
+        let (mut server, client) = settled();
+        let pos = BlockPos::new(10, -60, 8);
+        set_block(&mut server, pos, blocks::DECORATED_POT);
+        crate::block_items::apply(server.region(), pos, client.id, &pot);
+        let pickaxe = if silk {
+            stack_with(
+                items::DIAMOND_PICKAXE,
+                kinds::ENCHANTMENTS,
+                ComponentValue::Enchantments(vec![(silk_touch, 1)]),
+            )
+        } else {
+            ItemStack::new(items::DIAMOND_PICKAXE, 1)
+        };
+        {
+            let player = server.region().players.get_mut(&client.id).unwrap();
+            player.game_mode = GameMode::Survival;
+            let slot = player.inventory.hand_slot(Hand::Main);
+            player.inventory.slots[slot] = pickaxe;
+        }
+        move_player(&mut server, &client, 8.5, -60.0, 8.5);
+        server.tick();
+        // 陶罐硬度是 0，开始挖那一下就碎了。
+        // A pot has zero hardness, so it breaks on the first hit.
+        server.request(
+            &client,
+            PlayRequest::PlayerAction {
+                action: PlayerActionKind::StartDestroyBlock,
+                pos,
+                face: Direction::Up,
+                sequence: 1,
+            },
+        );
+        server.tick();
+        assert_eq!(server.region().chunks.block(pos), Some(blocks::AIR));
+        let mut dropped: Vec<i32> = server
+            .region()
+            .entities
+            .iter_public()
+            .filter_map(|public| match &public.kind {
+                KindPublic::Item { stack, .. } => Some(stack.item),
+                _ => None,
+            })
+            .collect();
+        dropped.sort_unstable();
+        let mut expected = expected;
+        expected.sort_unstable();
+        assert_eq!(dropped, expected, "精准采集：{silk}");
+    }
+}

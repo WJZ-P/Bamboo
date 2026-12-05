@@ -387,6 +387,91 @@ const ITEM_AND_DATA: &[&str] = &[
     "loot give @s fish minecraft:gameplay/fishing 5 400 5",
     "loot give @s mine 5 -60 5 ;; loot give @s fish {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\"}]}]} 5 -60 5",
     "loot give @s loot {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\",condition:{type:\"minecraft:all_of\",terms:[{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}},{type:\"minecraft:location_check\",predicate:{position:{x:8.5,z:8.5}}}]}}]}]}",
+    // 物品名字跟着组件变（官方 `Item.getName(stack)` 的覆写）：药水 / 喷溅 / 滞留 / 药水箭、
+    // 磁石指针、带名字的玩家头颅、有底色的盾牌；成书标题是 `getCustomName`。
+    // Names that follow components (vanilla `Item.getName(stack)` overrides): potions,
+    // splash / lingering potions, tipped arrows, lodestone compasses, named player heads
+    // and coloured shields; a written book's title is `getCustomName`.
+    "give @s potion[potion_contents=\"minecraft:healing\"]",
+    "give @s potion",
+    "give @s potion[!potion_contents]",
+    "give @s potion[potion_contents={custom_color:3}]",
+    "give @s splash_potion[potion_contents=\"minecraft:strong_harming\"]",
+    "give @s lingering_potion[potion_contents={potion:\"minecraft:long_night_vision\",custom_name:\"odd\"}]",
+    "give @s tipped_arrow[potion_contents=\"minecraft:long_turtle_master\"] 3",
+    "give @s tipped_arrow 2",
+    "give @s potion[potion_contents=\"minecraft:water\",custom_name=\"Named\"]",
+    "give @s potion[potion_contents=\"minecraft:healing\",item_name=\"Other\"]",
+    "give @s compass[lodestone_tracker={tracked:false}]",
+    "give @s compass",
+    "give @s player_head[profile={name:\"Kitten\"}]",
+    "give @s player_head[profile={id:[I;1,2,3,4]}]",
+    "give @s shield[base_color=\"red\"]",
+    "give @s written_book[written_book_content={title:\"Notes\",author:\"Kitten\",pages:[\"hi\"]}]",
+    "give @s written_book[written_book_content={title:\" \",author:\"Kitten\",pages:[\"hi\"]}]",
+    "item replace entity @s hotbar.3 with splash_potion[potion_contents=\"minecraft:swiftness\"]",
+    "summon item 4 -60 6 {Item:{id:\"minecraft:potion\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:long_swiftness\"}}}}",
+    // 方块类覆写的 `getDrops`（官方 `LootCommand.dropBlockLoot` 走 `BlockState.getDrops`）：
+    // 裂开的饰纹陶罐按左、后、前、右掉出 `minecraft:sherds`，没裂开的整罐带着装饰；潜影盒的
+    // `minecraft:contents`（原版表不读它）。
+    // The `getDrops` overrides of block classes (vanilla `LootCommand.dropBlockLoot` goes
+    // through `BlockState.getDrops`): a cracked decorated pot drops `minecraft:sherds` in
+    // left, back, front, right order and an intact one keeps its decorations; the shulker
+    // box's `minecraft:contents` (unused by the vanilla table).
+    "setblock 5 -60 5 decorated_pot[cracked=true]{sherds:{back:\"minecraft:brick\",left:\"minecraft:angler_pottery_sherd\",right:\"minecraft:skull_pottery_sherd\",front:{id:\"minecraft:prize_pottery_sherd\",components:{\"minecraft:custom_name\":\"prize\"}}}} strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 decorated_pot[cracked=true]{sherds:{left:\"minecraft:angler_pottery_sherd\"}} strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 decorated_pot[cracked=true] strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 decorated_pot{sherds:{left:\"minecraft:angler_pottery_sherd\"}} strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 shulker_box{Items:[{Slot:0b,id:\"minecraft:diamond\",count:7}]} strict ;; loot give @s mine 5 -60 5",
+    // `copy_components` 把方块实体的组件写进物品：照 `PatchedDataComponentMap.applyPatch`，
+    // 和物品默认组件相等的值（空的图案列表）不进补丁。
+    // `copy_components` writes the block entity's components onto the item: per
+    // `PatchedDataComponentMap.applyPatch` a value equal to the item's prototype (empty
+    // layers) never enters the patch.
+    "setblock 5 -60 5 white_banner{patterns:[{pattern:\"minecraft:creeper\",color:\"red\"}],CustomName:'\"flag\"'} strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 white_banner{patterns:[]} strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 white_banner strict ;; loot give @s mine 5 -60 5",
+    // `BeehiveBlock.getDrops`：来源是点燃的 TNT 时先紧急放蜂，复制到物品上的 `bees` 就空了。
+    // `BeehiveBlock.getDrops`: with a primed TNT as the source the bees are released first,
+    // so the `bees` copied onto the item are empty.
+    "setblock 5 -60 5 beehive{bees:[{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:10,min_ticks_in_hive:600}]} strict ;; summon tnt 4 -60 6 {fuse:200} ;; execute as @e[type=tnt,limit=1] run loot give Kitten mine 5 -60 5 diamond_axe[enchantments={silk_touch:1}]",
+    "setblock 5 -60 5 beehive{bees:[{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:10,min_ticks_in_hive:600}]} strict ;; loot give @s mine 5 -60 5 diamond_axe[enchantments={silk_touch:1}]",
+    // `/loot … kill`（官方 `LootCommand.dropKillLoot`）：目标的掉落表（`DeathLootTable` 优先），
+    // 玩家来源才有 `LAST_DAMAGE_PLAYER`，没有表的实体报 `no_loot_table.entity`。
+    // `/loot … kill` (vanilla `LootCommand.dropKillLoot`): the target's table
+    // (`DeathLootTable` first), `LAST_DAMAGE_PLAYER` only for a player source, and
+    // `no_loot_table.entity` for entities without one.
+    "loot give @s kill @e[type=cow,limit=1,sort=nearest]",
+    "loot give @s kill @s",
+    "loot give @s kill @e[type=cow]",
+    "loot give @s kill @e[type=pig]",
+    "summon minecart 4 -60 6 ;; loot give @s kill @e[type=minecart,limit=1]",
+    "summon tnt 4 -60 6 {fuse:200} ;; loot give @s kill @e[type=tnt,limit=1]",
+    "summon item 4 -60 6 {Item:{id:\"minecraft:potion\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:healing\"}}}} ;; loot give @s kill @e[type=item,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"minecraft:entities/blaze\"} ;; loot give @s kill @e[type=pig,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"minecraft:entities/blaze\"} ;; execute as @e[type=cow,limit=1,sort=nearest] run loot give Kitten kill @e[type=pig,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"blocks/dirt\"} ;; loot give @s kill @e[type=pig,limit=1]",
+    "loot spawn 5 -59 5 kill @e[type=cow,limit=1,sort=nearest]",
+    "loot replace entity @s hotbar.2 kill @e[type=cow,limit=1,sort=nearest]",
+    // 装备和槽位的物品谓词带组件：官方 `EntityEquipmentPredicate` / `SlotsPredicate` 把真实
+    // 物品堆交给 `ItemPredicate`，组件按 `DataComponentGetter` 取（补丁、移除、物品默认值），
+    // 所以精确表、部分谓词、移除过的组件和只有默认值的组件都要算得出来。
+    // Item predicates with components on equipment and slots: vanilla
+    // `EntityEquipmentPredicate` and `SlotsPredicate` hand the real stack to
+    // `ItemPredicate`, whose components come from the `DataComponentGetter` (the patch, a
+    // removal, the item's prototype), so the exact map, the partial predicates, a removed
+    // component and a prototype-only component all have to resolve.
+    "item replace entity @s weapon.mainhand with diamond_pickaxe[damage=120] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{equipment:{mainhand:{items:\"minecraft:diamond_pickaxe\",components:{\"minecraft:damage\":120}}}}}",
+    "item replace entity @s weapon.mainhand with diamond_pickaxe[damage=120] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{equipment:{mainhand:{components:{\"minecraft:damage\":7}}}}}",
+    "item replace entity @s weapon.mainhand with diamond_pickaxe ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{equipment:{mainhand:{components:{\"minecraft:damage\":0}}}}}",
+    "item replace entity @s weapon.mainhand with diamond_pickaxe[damage=120] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{equipment:{mainhand:{predicates:{\"minecraft:damage\":{durability:{min:1400}}}}}}}",
+    "item replace entity @s weapon.mainhand with diamond_pickaxe[damage=120] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{equipment:{mainhand:{predicates:{\"minecraft:damage\":{durability:{min:1500}}}}}}}",
+    "item replace entity @s weapon.mainhand with diamond_pickaxe[!damage] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{equipment:{mainhand:{predicates:{\"minecraft:damage\":{durability:{min:1}}}}}}}",
+    "item replace entity @s armor.head with iron_helmet[enchantments={protection:4}] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{equipment:{head:{predicates:{\"minecraft:enchantments\":[{enchantments:\"minecraft:protection\",levels:{min:4}}]}}}}}",
+    "item replace entity @s container.5 with written_book[custom_name=\"Notes\"] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{slots:{\"container.*\":{items:\"minecraft:written_book\",components:{\"minecraft:custom_name\":\"Notes\"}}}}}",
+    "item replace entity @s container.5 with written_book[custom_name=\"Notes\"] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{slots:{\"container.*\":{components:{\"minecraft:custom_name\":\"Other\"}}}}}",
+    "item replace entity @s weapon.offhand with diamond_sword[enchantments={sharpness:5},custom_name=\"Edge\"] ;; execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.offhand\":{predicates:{\"minecraft:enchantments\":[{enchantments:\"minecraft:sharpness\",levels:{min:5}}]},components:{\"minecraft:custom_name\":\"Edge\"}}}}}",
+    "item replace entity @e[type=cow,limit=1] weapon.mainhand with golden_apple[custom_name=\"Snack\"] ;; execute as @e[type=cow,limit=1] if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{equipment:{mainhand:{components:{\"minecraft:custom_name\":\"Snack\"}}}}}",
 ];
 
 pub fn run(

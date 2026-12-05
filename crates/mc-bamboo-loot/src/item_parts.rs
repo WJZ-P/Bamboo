@@ -75,23 +75,16 @@ impl ComponentSource for PatchSource<'_> {
     }
 }
 
-/// 战利品表里的物品堆：JSON 补丁盖在物品默认组件上。`!名字` 和 `null` 是移除。
+/// 战利品表里的物品堆，见 [`LootStack::resolve_component`]：战利品函数写过的 JSON 补丁、
+/// 游戏物品堆原样带来的组件、物品的默认组件，三层依次取。
 ///
-/// A loot stack: a JSON patch over the item's prototype. `!name` and `null` remove.
+/// A loot stack, see [`LootStack::resolve_component`]: the JSON patch loot functions
+/// wrote, then what a game stack carried over, then the item's prototype.
 pub(crate) struct StackSource<'a>(pub &'a LootStack);
 
 impl ComponentSource for StackSource<'_> {
     fn component(&self, kind: i32) -> Option<Cow<'_, ComponentValue>> {
-        let name = component_name(kind)?;
-        let components = &self.0.components;
-        if components.contains_key(&format!("!{name}")) {
-            return None;
-        }
-        match components.get(&*name) {
-            Some(Value::Null) => None,
-            Some(value) => decode(kind, value).map(Cow::Owned),
-            None => defaults::of_item(self.0.item).get(kind).map(Cow::Borrowed),
-        }
+        self.0.resolve_component(kind)
     }
 
     fn raw(&self, name: &str) -> Option<&Value> {
@@ -115,7 +108,7 @@ impl ComponentSource for MapSource<'_> {
     }
 }
 
-fn component_name(kind: i32) -> Option<Cow<'static, str>> {
+pub(crate) fn component_name(kind: i32) -> Option<Cow<'static, str>> {
     read::id_name(WireRegistry::DATA_COMPONENT_TYPE, kind).ok()
 }
 

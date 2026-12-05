@@ -96,6 +96,7 @@ mod island_partition;
 mod island_partition_stats;
 mod island_pool;
 mod item_cooldowns;
+mod item_names;
 mod item_use_stats;
 mod lectern;
 mod light_updates;

@@ -950,19 +950,22 @@ fn copy_components(
 ) -> Result<()> {
     let components = match source {
         ComponentSource::BlockEntity => match context.params.block_entity.as_ref() {
-            Some(block_entity) => &block_entity.components,
+            Some(block_entity) => std::borrow::Cow::Borrowed(&block_entity.components),
             None => return Ok(()),
         },
         ComponentSource::Entity(target) => match target.get(context.params) {
-            Some(entity) => &entity.components,
+            Some(entity) => std::borrow::Cow::Borrowed(&entity.components),
             None => return Ok(()),
         },
+        // 工具是游戏里的真实物品堆，组件还在网络字节里，这里才编码成 JSON。
+        // The tool is a real game stack whose components are still opaque bytes, which
+        // this is the place that encodes to JSON.
         ComponentSource::Tool => match context.params.tool.as_ref() {
-            Some(tool) => &tool.components,
+            Some(tool) => tool.all_components(),
             None => return Ok(()),
         },
     };
-    for (name, value) in components {
+    for (name, value) in components.iter() {
         if exclude.contains(name) {
             continue;
         }

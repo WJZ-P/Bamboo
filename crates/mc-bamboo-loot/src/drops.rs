@@ -65,6 +65,80 @@ impl BlockDropParams<'_> {
     }
 }
 
+/// 官方几种方块覆写的 `getDrops` 先往 `LootParams.Builder` 里塞的动态掉落，表里的
+/// `minecraft:dynamic` 条目按名字取：
+///
+/// - `DecoratedPotBlock`：`minecraft:sherds`，方块实体的四面装饰按左、后、前、右各
+///   `ItemStackTemplate.create()` 一份；
+/// - `ShulkerBoxBlock`：`minecraft:contents`，27 格逐格 `getItem`，空格也算。
+///
+/// 两种都只在 `BLOCK_ENTITY` 是对应的方块实体时才加；方块实体的内容取自它
+/// `collectComponents` 的 `pot_decorations` / `container`。
+///
+/// The dynamic drops some `Block.getDrops` overrides add to `LootParams.Builder` before
+/// the table rolls; a `minecraft:dynamic` entry picks them by name:
+///
+/// - `DecoratedPotBlock`: `minecraft:sherds`, one `ItemStackTemplate.create()` per decorated
+///   side in left, back, front, right order;
+/// - `ShulkerBoxBlock`: `minecraft:contents`, `getItem` of each of the 27 slots, empty ones
+///   included.
+///
+/// Both only apply when `BLOCK_ENTITY` is the matching block entity, read through the
+/// `pot_decorations` / `container` its `collectComponents` writes.
+pub fn add_block_dynamic_drops(params: &mut LootParams<'_>) {
+    use mc_bamboo_data::{BlockAncestor, blocks, registries::data_component_type as kinds};
+    use mc_bamboo_protocol::components::ComponentValue;
+
+    let (Some(state), Some(block_entity)) = (params.block_state, params.block_entity.as_ref())
+    else {
+        return;
+    };
+    let decode = |kind: i32, name: &str| {
+        block_entity
+            .components
+            .get(name)
+            .and_then(|value| crate::item_parts::decode(kind, value))
+    };
+    let stack = |template: &mc_bamboo_protocol::components::stack::ItemStackTemplate| {
+        LootStack::from_template(template)
+            .unwrap_or_else(|_| LootStack::new(template.item, template.count))
+    };
+    if state.is(blocks::DECORATED_POT) {
+        let mut sherds = Vec::new();
+        if let Some(ComponentValue::PotDecorations {
+            back,
+            left,
+            right,
+            front,
+        }) = decode(kinds::POT_DECORATIONS, "minecraft:pot_decorations")
+        {
+            for side in [left, back, front, right].iter().flatten() {
+                sherds.push(stack(side));
+            }
+        }
+        params
+            .dynamic_drops
+            .insert("minecraft:sherds".to_owned(), sherds);
+    } else if state.is_a(BlockAncestor::ShulkerBoxBlock) {
+        let slots = match decode(kinds::CONTAINER, "minecraft:container") {
+            Some(ComponentValue::Container(slots)) => slots,
+            _ => Vec::new(),
+        };
+        let contents = (0..SHULKER_BOX_SLOTS)
+            .map(|slot| match slots.get(slot) {
+                Some(Some(template)) => stack(template),
+                _ => LootStack::empty(),
+            })
+            .collect();
+        params
+            .dynamic_drops
+            .insert("minecraft:contents".to_owned(), contents);
+    }
+}
+
+/// `ShulkerBoxBlockEntity.getContainerSize()`。
+const SHULKER_BOX_SLOTS: usize = 27;
+
 /// `Block.getDrops`：返回方块掉落物，已经按最大堆叠数拆好。
 ///
 /// 没有掉落表的方块（比如空气）得到空列表。
@@ -77,7 +151,8 @@ pub fn block_drops(
         return Ok(Vec::new());
     };
     let table = params.level.loot_data().table(table_name)?;
-    let loot_params = params.loot_params();
+    let mut loot_params = params.loot_params();
+    add_block_dynamic_drops(&mut loot_params);
     table.get_random_items_with_seed(&loot_params, 0, sequences, fallback)
 }
 

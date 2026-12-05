@@ -1026,6 +1026,18 @@ pub trait Level: LevelSideState + LevelEntities {
         self.enchant_mob_spawn_equipment(stack, special);
     }
 
+    /// 这次挖掘挂上的主手工具（官方 `playerWillDestroy` 读的 `player.getMainHandItem()`）
+    /// 有没有带这个附魔标签的附魔，即 `EnchantmentHelper.hasTag`。只有玩家挖掘的路径挂
+    /// 工具，别的路径是空手，返回假。
+    ///
+    /// Whether the main-hand tool attached to this break (the `player.getMainHandItem()`
+    /// vanilla `playerWillDestroy` reads) carries an enchantment in the tag, i.e.
+    /// `EnchantmentHelper.hasTag`. Only the player mining path attaches a tool; other
+    /// paths are bare-handed and answer false.
+    fn break_tool_has_enchantment_tag(&self, _tag: &str) -> bool {
+        false
+    }
+
     /// 只取一个 `next_float()`，供活塞音高这类「取数 → 算参数 → 发效果」的动作使用。
     /// 默认实现转发给 [`Self::random`]；录制包装覆盖它把这次取数记成可重放的效果。
     fn next_random_float(&self) -> f32 {

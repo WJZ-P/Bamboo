@@ -138,8 +138,28 @@ pub(crate) fn tick(region: &mut Region) {
         .map(|player| player.id)
         .collect();
     for id in ids {
-        if update_fall_flying(region, id) {
-            crate::player_move::travel_fall_flying(region, id);
+        if !update_fall_flying(region, id) {
+            continue;
+        }
+        // `ServerGamePacketListenerImpl.tickPlayer`：`resetPosition` 先记下 `firstGood`，
+        // `player.doTick()`（滑翔的 `travel`）之后 `absSnapTo(firstGood…)` 拉回去。
+        // 速度、落地和撞墙伤害留下，位置只跟着客户端的移动包走。
+        //
+        // `ServerGamePacketListenerImpl.tickPlayer`: `resetPosition` records `firstGood`
+        // and `absSnapTo(firstGood…)` after `player.doTick()` (the glide `travel`) puts the
+        // player back. Velocity, ground state and wall damage stay; the position only
+        // follows the client's move packets.
+        let Some(first_good) = region.players.get(&id).map(Player::position) else {
+            continue;
+        };
+        crate::player_move::travel_fall_flying(region, id);
+        let Region {
+            players,
+            player_grid,
+            ..
+        } = region;
+        if let Some(player) = players.get_mut(&id) {
+            player.set_position(player_grid, first_good);
         }
     }
 }

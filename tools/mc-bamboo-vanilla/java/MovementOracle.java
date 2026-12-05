@@ -1131,6 +1131,14 @@ public final class MovementOracle {
 
     private static void serverTick(RecordingListener listener, ServerPlayer player, boolean inside)
             throws Exception {
+        // `tickPlayer`：`resetPosition` 记下 `firstGood`，`doTick` 之后 `absSnapTo` 回去，
+        // 滑翔 `travel` 挪动的位置不留下。
+        // `tickPlayer`: `resetPosition` records `firstGood` and `absSnapTo` restores it after
+        // `doTick`, so the position the glide `travel` moved to does not stay.
+        listener.resetPosition();
+        double firstGoodX = find(listener, "firstGoodX").getDouble(listener);
+        double firstGoodY = find(listener, "firstGoodY").getDouble(listener);
+        double firstGoodZ = find(listener, "firstGoodZ").getDouble(listener);
         if (player.isFallFlying()) {
             Method updateGlide = LivingEntity.class.getDeclaredMethod("updateFallFlying");
             updateGlide.setAccessible(true);
@@ -1161,7 +1169,7 @@ public final class MovementOracle {
         if (player.hasEffect(MobEffects.SLOW_FALLING) || player.hasEffect(MobEffects.LEVITATION)) {
             player.resetFallDistance();
         }
-        listener.resetPosition();
+        player.absSnapTo(firstGoodX, firstGoodY, firstGoodZ, player.getYRot(), player.getXRot());
         player.noPhysics = player.isSpectator();
         int tick = getInt(listener, "tickCount") + 1;
         setInt(listener, "tickCount", tick);

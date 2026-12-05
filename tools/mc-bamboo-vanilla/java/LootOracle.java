@@ -245,7 +245,8 @@ public final class LootOracle {
             if (entityTable == null) excluded += blockEntityCases(world, random);
             JsonObject summary = new JsonObject();
             summary.addProperty("kind", "summary");
-            summary.addProperty("cases", blockCases + chestCases + entityCount + (entityTable == null ? 1 : 0));
+            summary.addProperty("cases", blockCases + chestCases + entityCount
+                    + (entityTable == null ? BLOCK_ENTITY_FIXTURES : 0));
             summary.addProperty("excluded", excluded);
             OUT.println(summary);
         }
@@ -403,22 +404,35 @@ public final class LootOracle {
         return excluded;
     }
 
+    /** {@link World#blockEntityDrop} 的题数。 */
+    private static final int BLOCK_ENTITY_FIXTURES = 7;
+
     /**
-     * 一个带 `BLOCK_ENTITY` 的方块掉落题：装了钻石、改过名的潜影盒。
-     * 官方 `Block.dropResources` 把方块实体交给 `copy_components`。
+     * 带 `BLOCK_ENTITY` 的方块掉落题：装了钻石、改过名的潜影盒，几种饰纹陶罐（裂开的带四面
+     * 装饰、只有一面、没有装饰，和没裂开的），以及两面旗帜（都改过名字，一面带一层图案、一面空图案）。
+     * 都走 `BlockState.getDrops`，方块类的覆写先加动态掉落（陶罐的 `minecraft:sherds`、
+     * 潜影盒的 `minecraft:contents`）。旗帜那两题看的是 `PatchedDataComponentMap.applyPatch`：
+     * 空图案和旗帜的默认组件相等，复制过去不进补丁。
      *
-     * A block drop with a `BLOCK_ENTITY`: a named shulker box with diamonds.
-     * Vanilla `Block.dropResources` passes the block entity to `copy_components`.
+     * Block drops with a `BLOCK_ENTITY`: a named shulker box with diamonds, decorated pots
+     * (cracked with four decorations, with one, with none, and one not cracked), and two
+     * banners (both named, one with a patterned layer and one with empty layers). All go through
+     * `BlockState.getDrops`, so block overrides add their dynamic drops first (the pot's
+     * `minecraft:sherds`, the shulker box's `minecraft:contents`). The banners cover
+     * `PatchedDataComponentMap.applyPatch`: empty layers equal the banner's own prototype,
+     * so copying them does not enter the patch.
      */
     private static int blockEntityCases(World world, Random random) {
-        try {
-            JsonObject line = world.blockEntityDrop(random.nextLong());
-            OUT.println(line);
-            return 0;
-        } catch (Throwable error) {
-            printExcluded("blockEntity", "minecraft:blocks/shulker_box", error);
-            return 1;
+        int excluded = 0;
+        for (int fixture = 0; fixture < BLOCK_ENTITY_FIXTURES; fixture++) {
+            try {
+                OUT.println(world.blockEntityDrop(fixture, random.nextLong()));
+            } catch (Throwable error) {
+                printExcluded("blockEntity", "fixture " + fixture, error);
+                excluded++;
+            }
         }
+        return excluded;
     }
 
     private static void explorerCases(World world, long seed) throws Exception {
@@ -746,37 +760,130 @@ public final class LootOracle {
                     level);
         }
 
-        /** 一个装了钻石、改过名的潜影盒，和 `Block.dropResources` 一样的 BLOCK 参数。 */
-        JsonObject blockEntityDrop(long worldSeed) throws Exception {
+        /**
+         * 第 {@code fixture} 道方块实体题，和 `Block.dropResources` 一样的 BLOCK 参数，再走
+         * `BlockState.getDrops`。
+         *
+         * Block-entity case {@code fixture} with the `Block.dropResources` BLOCK parameters,
+         * rolled through `BlockState.getDrops`.
+         */
+        JsonObject blockEntityDrop(int fixture, long worldSeed) throws Exception {
             server.sequences = new RandomSequences();
             server.worldSeed = worldSeed;
             RandomSource levelRandom = RandomSource.create(worldSeed);
             setField(Level.class, level, "random", levelRandom);
-            BlockState state = Blocks.SHULKER_BOX.defaultBlockState();
-            ShulkerBoxBlockEntity chest = new ShulkerBoxBlockEntity(BlockPos.ZERO, state);
-            chest.setItem(0, new ItemStack(Items.DIAMOND, 7));
-            // `collectImplicitComponents` 读的是方块实体的 `name` 字段，不是组件表。
-            // `collectImplicitComponents` reads the block entity's `name` field.
-            setField(net.minecraft.world.level.block.entity.BaseContainerBlockEntity.class,
-                    chest, "name", Component.literal("oracle box"));
+            var ops = registries.createSerializationContext(JsonOps.INSTANCE);
+            JsonObject componentJson = new JsonObject();
+            BlockState state;
+            net.minecraft.world.level.block.entity.BlockEntity entity;
+            if (fixture == 0) {
+                state = Blocks.SHULKER_BOX.defaultBlockState();
+                ShulkerBoxBlockEntity chest = new ShulkerBoxBlockEntity(BlockPos.ZERO, state);
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 7));
+                // `collectImplicitComponents` 读的是方块实体的 `name` 字段，不是组件表。
+                // `collectImplicitComponents` reads the block entity's `name` field.
+                setField(net.minecraft.world.level.block.entity.BaseContainerBlockEntity.class,
+                        chest, "name", Component.literal("oracle box"));
+                // 方块实体组件的 codec JSON，Bamboo 侧要转成同样的组件再求值。
+                ItemContainerContents contents = ItemContainerContents.fromItems(
+                        java.util.stream.IntStream.range(0, chest.getContainerSize())
+                                .mapToObj(chest::getItem)
+                                .toList());
+                componentJson.add("minecraft:container",
+                        ItemContainerContents.CODEC.encodeStart(JsonOps.INSTANCE, contents)
+                                .result().orElseThrow());
+                componentJson.addProperty("minecraft:custom_name", "oracle box");
+                entity = chest;
+            } else if (fixture >= 5) {
+                // 旗帜：5 一层图案，6 空图案，都改过名字。`BannerBlockEntity.collectImplicitComponents`
+                // 两种都写 `banner_patterns`，空的那份和物品默认组件相等。
+                // Banners: 5 one layer, 6 empty layers; both named.
+                // `BannerBlockEntity.collectImplicitComponents` writes `banner_patterns` for
+                // both, and the empty one equals the item's prototype.
+                state = Blocks.BANNER.white().defaultBlockState();
+                var patternRegistry = registries.lookupOrThrow(
+                        net.minecraft.core.registries.Registries.BANNER_PATTERN);
+                var layers = fixture == 5
+                        ? new net.minecraft.world.level.block.entity.BannerPatternLayers(List.of(
+                                new net.minecraft.world.level.block.entity.BannerPatternLayers.Layer(
+                                        patternRegistry.listElements().findFirst().orElseThrow(),
+                                        net.minecraft.world.item.DyeColor.RED)))
+                        : net.minecraft.world.level.block.entity.BannerPatternLayers.EMPTY;
+                var banner = new net.minecraft.world.level.block.entity.BannerBlockEntity(
+                        BlockPos.ZERO, state);
+                setField(net.minecraft.world.level.block.entity.BannerBlockEntity.class,
+                        banner, "patterns", layers);
+                setField(net.minecraft.world.level.block.entity.BannerBlockEntity.class,
+                        banner, "name", Component.literal("oracle banner"));
+                componentJson.addProperty("minecraft:custom_name", "oracle banner");
+                // 空图案和旗帜的默认组件相等，`ItemStack.set` 不会把它写进补丁，所以这里也
+                // 不写进方块实体视图（和陶罐的 `PotDecorations.EMPTY` 一样）。
+                // Empty layers equal the banner's prototype, so `ItemStack.set` keeps them
+                // out of the patch and they stay out of the block-entity view too (like the
+                // pot's `PotDecorations.EMPTY`).
+                if (fixture == 5) {
+                    componentJson.add("minecraft:banner_patterns",
+                            net.minecraft.world.level.block.entity.BannerPatternLayers.CODEC
+                                    .encodeStart(ops, layers).getOrThrow());
+                }
+                entity = banner;
+            } else {
+                // 陶罐：1 裂开、四面都有（前面那片带名字）；2 裂开、只有左面；3 裂开、没有装饰；
+                // 4 没裂开、四面都有。
+                // Pots: 1 cracked with four sides (the front sherd named); 2 cracked with only
+                // the left side; 3 cracked without decorations; 4 not cracked, four sides.
+                var named = DataComponentPatch.builder()
+                        .set(DataComponents.CUSTOM_NAME, Component.literal("prize"))
+                        .build();
+                var four = new net.minecraft.world.level.block.entity.PotDecorations(
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.BRICK)),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.ANGLER_POTTERY_SHERD)),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.SKULL_POTTERY_SHERD)),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.PRIZE_POTTERY_SHERD, named)));
+                var one = new net.minecraft.world.level.block.entity.PotDecorations(
+                        Optional.empty(),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.ANGLER_POTTERY_SHERD)),
+                        Optional.empty(),
+                        Optional.empty());
+                var decorations = switch (fixture) {
+                    case 2 -> one;
+                    case 3 -> net.minecraft.world.level.block.entity.PotDecorations.EMPTY;
+                    default -> four;
+                };
+                state = Blocks.DECORATED_POT.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DecoratedPotBlock.CRACKED, fixture != 4);
+                var pot = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(BlockPos.ZERO, state);
+                setField(net.minecraft.world.level.block.entity.DecoratedPotBlockEntity.class,
+                        pot, "decorations", decorations);
+                if (!decorations.equals(net.minecraft.world.level.block.entity.PotDecorations.EMPTY)) {
+                    componentJson.add("minecraft:pot_decorations",
+                            net.minecraft.world.level.block.entity.PotDecorations.CODEC
+                                    .encodeStart(ops, decorations).getOrThrow());
+                }
+                // 罐子里那一格是空的，`collectImplicitComponents` 照样写一个空的 `container`。
+                // The pot's slot is empty; `collectImplicitComponents` still writes an empty
+                // `container`.
+                componentJson.add("minecraft:container",
+                        ItemContainerContents.CODEC.encodeStart(ops, ItemContainerContents.EMPTY)
+                                .getOrThrow());
+                entity = pot;
+            }
             int x = 3;
             int y = 4;
             int z = 5;
-            LootParams params = new LootParams.Builder(level)
-                    .withParameter(LootContextParams.BLOCK_STATE, state)
+            LootParams.Builder builder = new LootParams.Builder(level)
                     .withParameter(LootContextParams.ORIGIN, new Vec3(x + 0.5, y + 0.5, z + 0.5))
-                    .withOptionalParameter(LootContextParams.BLOCK_ENTITY, chest)
-                    .withParameter(LootContextParams.TOOL, ItemStack.EMPTY)
-                    .create(LootContextParamSets.BLOCK);
+                    .withOptionalParameter(LootContextParams.BLOCK_ENTITY, entity)
+                    .withParameter(LootContextParams.TOOL, ItemStack.EMPTY);
+            List<ItemStack> drops = state.getDrops(builder);
             LootTable table = lootRegistries.getLootTable(state.getBlock().getLootTable().orElseThrow());
-            List<ItemStack> drops = table.getRandomItems(params);
             Optional<Identifier> sequence = sequenceOf(table);
             long nextLong = sequence.isPresent()
                     ? server.getRandomSequence(sequence.get()).nextLong()
                     : levelRandom.nextLong();
             JsonObject line = new JsonObject();
             line.addProperty("kind", "blockEntity");
-            line.addProperty("block", "minecraft:shulker_box");
+            line.addProperty("block", BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
             line.addProperty("state", Block.getId(state));
             line.addProperty("x", x);
             line.addProperty("y", y);
@@ -791,16 +898,6 @@ public final class LootOracle {
             }
             line.add("items", items);
             line.addProperty("nextLong", Long.toString(nextLong));
-            // 方块实体组件的 codec JSON，Bamboo 侧要转成同样的组件再求值。
-            JsonObject componentJson = new JsonObject();
-            ItemContainerContents contents = ItemContainerContents.fromItems(
-                    java.util.stream.IntStream.range(0, chest.getContainerSize())
-                            .mapToObj(chest::getItem)
-                            .toList());
-            componentJson.add("minecraft:container",
-                    ItemContainerContents.CODEC.encodeStart(JsonOps.INSTANCE, contents)
-                            .result().orElseThrow());
-            componentJson.addProperty("minecraft:custom_name", "oracle box");
             line.add("blockEntity", componentJson);
             return line;
         }
@@ -1248,6 +1345,23 @@ public final class LootOracle {
             components.add("minecraft:container",
                     ItemContainerContents.CODEC.encodeStart(JsonOps.INSTANCE, container)
                             .result().orElseThrow());
+        }
+        var pot = stack.get(DataComponents.POT_DECORATIONS);
+        if (pot != null && !pot.equals(net.minecraft.world.level.block.entity.PotDecorations.EMPTY)) {
+            components.add("minecraft:pot_decorations",
+                    net.minecraft.world.level.block.entity.PotDecorations.CODEC
+                            .encodeStart(JsonOps.INSTANCE, pot).getOrThrow());
+        }
+        var banner = stack.get(DataComponents.BANNER_PATTERNS);
+        if (banner != null && !banner.layers().isEmpty()) {
+            JsonArray layers = new JsonArray();
+            for (var layer : banner.layers()) {
+                JsonObject one = new JsonObject();
+                one.addProperty("pattern", holderId(layer.pattern()));
+                one.addProperty("color", layer.color().getSerializedName());
+                layers.add(one);
+            }
+            components.add("minecraft:banner_patterns", layers);
         }
         Integer trade = stack.get(DataComponents.ADDITIONAL_TRADE_COST);
         if (trade != null) {

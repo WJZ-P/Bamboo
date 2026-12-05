@@ -905,9 +905,9 @@ fn stack_to_json(stack: &LootStack) -> Value {
     if stack.count != 1 {
         map.insert("count".to_owned(), Value::from(stack.count));
     }
-    if !stack.components.is_empty() {
-        let components: Map<String, Value> = stack
-            .components
+    let all = stack.all_components();
+    if !all.is_empty() {
+        let components: Map<String, Value> = all
             .iter()
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();

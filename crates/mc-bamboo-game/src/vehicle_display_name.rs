@@ -29,15 +29,13 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
         ));
     }
     if let KindPublic::Item { stack, .. } = &public.kind {
-        use mc_bamboo_protocol::components::{ComponentValue, defaults};
-        let patch = stack.patch();
-        let name = match defaults::resolve(
-            stack.item,
-            &patch,
-            mc_bamboo_data::registries::data_component_type::ITEM_NAME,
-        ) {
-            Some(ComponentValue::ItemName(name)) if !stack.is_empty() => name.clone(),
-            _ => Component::text(""),
+        // `ItemEntity.getName`：`getItem().getItemName()`，药水这类按组件取名。
+        // `ItemEntity.getName`: `getItem().getItemName()`, so potions and the like are
+        // named by their components.
+        let name = if stack.is_empty() {
+            Component::text("")
+        } else {
+            crate::item_names::item_name(stack)
         };
         return Some(styled_with_uuid(
             scoreboard,
