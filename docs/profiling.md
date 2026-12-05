@@ -4153,3 +4153,203 @@ cache_diff 4000 immediate          合计：0 刻不一致
 
 协议探针：`tools/probe.sh . 35600` 和 `PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default tools/probe.sh . 35610`
 都是 `PROBE RESULT 948/948 checks passed`，正常关服，`WORLD-DIR RESULT` 通过。
+
+## 待编号. 找几个实体不再克隆整张实体表的测量（2026-12-05，分支 `perf-live-entities`）
+
+改动和一致性的证据见 [performance-optimizations.md 第 待编号 节](performance-optimizations.md)。这一节只记
+命令和原始数字。机器同前，同机另有几个代理在编译和测试，每组都记了开跑时的 1 分钟负载；所有对照都是
+同一时间段里交替跑的，跨小节不要相减。版本：`base` = `d872fcbdd`（只加了基准），`new` = `f18223a5e`
+（全部改动）。
+
+### 待编号.1 命令
+
+```bash
+# 每个版本编一份 release 测试程序 / 压测程序，拷到 target/agent-tmp/bin/ 下交替跑
+cargo test --release -p mc-bamboo-blocks --lib --no-run
+cargo build --release -p mc-bamboo-loadtest
+# 固定工作量基准：每项单独起进程；BENCH_SCAN_ROUNDS=0 只搭场景，用来扣掉搭场景的指令
+BENCH_SCAN_ENTITIES=2000 BENCH_SCAN_ROUNDS=20 BENCH_SCAN_ONLY=<项> /usr/bin/time -l \
+    <blocks 测试程序> entity::scan_bench::live_entity_scans --ignored --nocapture --exact
+# 平常的刻
+RUST_LOG=warn bamboo-loadtest tick-bench --scenario islands-8 --warm 200 --ticks 1500
+```
+
+`SCAN-BENCH` 行的 `ns/op` 是每次的墙钟（这里只抄 p50），`allocs/op` 是本线程的分配次数（测试程序的
+计数分配器）；`insn/op` =（整进程指令 − 只搭场景那次的指令）/ 次数，改后只做 20 次时这个差落在搭场景的
+抖动里，可能是负数。`conduit_ticks` 的「次」是刻（`rounds × 40`）。
+
+调用频率是临时插桩量的（不提交）：14 处入口各包一层，记次数、克隆的实体数和耗时，次数到 2 的整数次幂
+时打一行，跑完打印合计。`mob_stress` 全部场景用 `MOB_STRESS_THREADS=7 MOB_STRESS_WARM=50
+MOB_STRESS_MEASURE=100`（每场景 3 轮），`tick-bench` 各场景 `--warm 200 --ticks 1200`。
+
+### 待编号.2 调用频率
+
+```text
+# mob_stress 19 个场景（7 线程）+ tick-bench 6 个场景，每场景 13 个调用点的合计：325 行全是 calls=0
+SCAN-PROBE-TOTAL pasture-500-t7 site=conduit calls=0 cloned=0 ns=0
+SCAN-PROBE-TOTAL islands-8 site=painting_survives calls=0 cloned=0 ns=0
+...
+# 场景：chase-crowd chase-flat chase-obstacles distant-2000 guardian-tower-300 hall-100 hall-n
+#       mixed-natural monument-spawn night-village-100 pasture-2000 pasture-500 pod-100
+#       structure-spawn tower-1x1 tower-3x3 unemployed-60 village-200 village-40
+#       islands-8 islands-heavy-8 islands-roam islands-shuttle spread-16 dims-portal
+# 同一插桩跑基准（2000 个实体，每项 5 次）：5 次放画调了 painting_survives 128–255 次（每个候选变体一次）
+SCAN-PROBE site=painting_survives calls=128 cloned=256000 ns=601572167
+SCAN-PROBE site=conduit calls=8 cloned=16009 ns=34544835
+SCAN-PROBE site=knot_interact_1 calls=4 cloned=8016 ns=15577416
+```
+
+### 待编号.3 固定工作量基准，2000 个实体，每项 20 次，A/B/A/B
+
+```text
+conduit_ticks base round=1 load=45.50 insn/op=925656 p50=0 allocs/op=418.0
+conduit_ticks new round=1 load=45.50 insn/op=-2576 p50=0 allocs/op=1.1
+conduit_ticks base round=2 load=45.50 insn/op=923931 p50=0 allocs/op=418.0
+conduit_ticks new round=2 load=45.50 insn/op=-5044 p50=0 allocs/op=1.1
+conduit_refresh base round=1 load=45.50 insn/op=38072339 p50=5346125 allocs/op=16748.5
+conduit_refresh new round=1 load=45.50 insn/op=166407 p50=2292 allocs/op=43.9
+conduit_refresh base round=2 load=45.50 insn/op=37848325 p50=4984958 allocs/op=16748.5
+conduit_refresh new round=2 load=45.50 insn/op=121650 p50=2125 allocs/op=43.9
+painting_place base round=1 load=45.50 insn/op=3425757522 p50=429819042 allocs/op=1567209.9
+painting_place new round=1 load=47.03 insn/op=2393549 p50=101292 allocs/op=42.0
+painting_place base round=2 load=47.03 insn/op=3425621289 p50=456074625 allocs/op=1567209.9
+painting_place new round=2 load=42.38 insn/op=2461572 p50=95125 allocs/op=42.0
+item_frame_survives base round=1 load=42.38 insn/op=73639178 p50=7970583 allocs/op=33344.0
+item_frame_survives new round=1 load=42.38 insn/op=61696 p50=416 allocs/op=0.1
+item_frame_survives base round=2 load=42.38 insn/op=73627343 p50=7654334 allocs/op=33344.0
+item_frame_survives new round=2 load=42.38 insn/op=36392 p50=417 allocs/op=0.1
+knot_get base round=1 load=42.38 insn/op=37937398 p50=4861875 allocs/op=16704.0
+knot_get new round=1 load=42.38 insn/op=10980 p50=42 allocs/op=0.1
+knot_get base round=2 load=42.38 insn/op=37857860 p50=4942167 allocs/op=16704.0
+knot_get new round=2 load=42.38 insn/op=13544 p50=42 allocs/op=0.1
+lead_bind base round=1 load=42.38 insn/op=112089987 p50=10120709 allocs/op=33410.4
+lead_bind new round=1 load=42.38 insn/op=218021 p50=1667 allocs/op=3.0
+lead_bind base round=2 load=42.38 insn/op=113092127 p50=10935458 allocs/op=33410.3
+lead_bind new round=2 load=42.38 insn/op=256955 p50=1667 allocs/op=3.0
+knot_interact base round=1 load=42.38 insn/op=149209470 p50=20411625 allocs/op=66817.9
+knot_interact new round=1 load=42.38 insn/op=30835 p50=8542 allocs/op=30.4
+knot_interact base round=2 load=42.38 insn/op=148595804 p50=19411000 allocs/op=66817.9
+knot_interact new round=2 load=42.38 insn/op=14490 p50=8250 allocs/op=30.4
+knot_notify base round=1 load=42.38 insn/op=74432373 p50=9741792 allocs/op=33408.0
+knot_notify new round=1 load=42.38 insn/op=45114 p50=709 allocs/op=1.6
+knot_notify base round=2 load=42.38 insn/op=74584919 p50=9586750 allocs/op=33408.0
+knot_notify new round=2 load=42.38 insn/op=14560 p50=750 allocs/op=1.6
+mob_lead_transfer base round=1 load=42.38 insn/op=38178058 p50=4803125 allocs/op=16705.2
+mob_lead_transfer new round=1 load=42.38 insn/op=99874 p50=1625 allocs/op=1.8
+mob_lead_transfer base round=2 load=42.38 insn/op=38138188 p50=4928542 allocs/op=16705.2
+mob_lead_transfer new round=2 load=42.38 insn/op=67736 p50=1625 allocs/op=1.8
+```
+
+### 待编号.4 固定工作量基准，8000 个实体，每项 5 次，A/B/A/B
+
+```text
+conduit_ticks base round=1 load=25.87 insn/op=4333409 p50=0 allocs/op=1671.0
+conduit_ticks new round=1 load=24.20 insn/op=-48260 p50=0 allocs/op=4.1
+conduit_ticks base round=2 load=24.20 insn/op=4373356 p50=0 allocs/op=1671.0
+conduit_ticks new round=2 load=24.20 insn/op=-19326 p50=0 allocs/op=4.1
+conduit_refresh base round=1 load=24.20 insn/op=175386608 p50=24027791 allocs/op=66871.8
+conduit_refresh new round=1 load=24.20 insn/op=815424 p50=4875 allocs/op=167.0
+conduit_refresh base round=2 load=24.20 insn/op=176809302 p50=26772375 allocs/op=66871.8
+conduit_refresh new round=2 load=24.20 insn/op=1166659 p50=3375 allocs/op=167.0
+painting_place base round=1 load=24.20 insn/op=13743317863 p50=1446891833 allocs/op=6267423.6
+painting_place new round=1 load=22.58 insn/op=-2768725 p50=95833 allocs/op=162.2
+painting_place base round=2 load=22.58 insn/op=13712335208 p50=1459570625 allocs/op=6267423.6
+painting_place new round=2 load=19.73 insn/op=-2809929 p50=101500 allocs/op=162.2
+item_frame_survives base round=1 load=19.73 insn/op=315338567 p50=35009417 allocs/op=133346.0
+item_frame_survives new round=1 load=19.73 insn/op=96321 p50=458 allocs/op=0.2
+item_frame_survives base round=2 load=19.73 insn/op=315336772 p50=35077834 allocs/op=133346.0
+item_frame_survives new round=2 load=19.73 insn/op=-92591 p50=417 allocs/op=0.2
+knot_get base round=1 load=19.73 insn/op=174102001 p50=25017708 allocs/op=66706.0
+knot_get new round=1 load=19.73 insn/op=263554 p50=167 allocs/op=0.6
+knot_get base round=2 load=19.73 insn/op=175269045 p50=25273167 allocs/op=66706.0
+knot_get new round=2 load=19.73 insn/op=432872 p50=125 allocs/op=0.6
+lead_bind base round=1 load=19.73 insn/op=473242587 p50=41048333 allocs/op=133415.4
+lead_bind new round=1 load=19.73 insn/op=-370556 p50=5583 allocs/op=5.8
+lead_bind base round=2 load=19.73 insn/op=470505440 p50=40299584 allocs/op=133415.4
+lead_bind new round=2 load=19.73 insn/op=-457047 p50=4708 allocs/op=5.8
+knot_interact base round=1 load=19.73 insn/op=616370330 p50=75567750 allocs/op=266828.0
+knot_interact new round=1 load=19.73 insn/op=263818 p50=15792 allocs/op=34.6
+knot_interact base round=2 load=19.73 insn/op=619070255 p50=84862417 allocs/op=266828.0
+knot_interact new round=2 load=19.73 insn/op=3651498 p50=16000 allocs/op=34.6
+knot_notify base round=1 load=19.73 insn/op=323100649 p50=44888916 allocs/op=133412.0
+knot_notify new round=1 load=19.73 insn/op=2639786 p50=3500 allocs/op=3.4
+knot_notify base round=2 load=19.73 insn/op=324695029 p50=51948541 allocs/op=133412.0
+knot_notify new round=2 load=21.19 insn/op=-1568104 p50=4417 allocs/op=3.4
+mob_lead_transfer base round=1 load=21.19 insn/op=174642311 p50=24973125 allocs/op=66708.6
+mob_lead_transfer new round=1 load=21.19 insn/op=-483057 p50=4500 allocs/op=5.0
+mob_lead_transfer base round=2 load=21.19 insn/op=172182031 p50=24398417 allocs/op=66708.6
+mob_lead_transfer new round=2 load=21.19 insn/op=-389992 p50=5250 allocs/op=5.0
+```
+
+### 待编号.5 改后版本单独做 2000 次（摊掉一次性的预热分配）
+
+前 18 行 2000 个实体，后 18 行 8000 个实体。`knot_interact` 这一项基准没有清牛身上攒的 `LeashLink`
+事件，做得越多候选克隆越贵，p50 比 20 次时高，指令也偏大；正式服每刻都会把事件取走。
+
+```text
+conduit_ticks new round=1 load=13.20 insn/op=1320 p50=0 allocs/op=0.1
+conduit_ticks new round=2 load=13.20 insn/op=1306 p50=0 allocs/op=0.1
+conduit_refresh new round=1 load=13.20 insn/op=49864 p50=1875 allocs/op=3.4
+conduit_refresh new round=2 load=13.20 insn/op=49894 p50=1875 allocs/op=3.4
+painting_place new round=1 load=13.20 insn/op=2295809 p50=89250 allocs/op=2.4
+painting_place new round=2 load=13.20 insn/op=2298861 p50=93042 allocs/op=2.4
+item_frame_survives new round=1 load=13.20 insn/op=10233 p50=375 allocs/op=0.0
+item_frame_survives new round=2 load=13.20 insn/op=10166 p50=375 allocs/op=0.0
+knot_get new round=1 load=13.20 insn/op=1792 p50=42 allocs/op=0.0
+knot_get new round=2 load=13.20 insn/op=1742 p50=42 allocs/op=0.0
+lead_bind new round=1 load=13.20 insn/op=43445 p50=1500 allocs/op=2.1
+lead_bind new round=2 load=13.20 insn/op=43412 p50=1542 allocs/op=2.1
+knot_interact new round=1 load=13.20 insn/op=446324 p50=28167 allocs/op=29.0
+knot_interact new round=2 load=13.20 insn/op=447292 p50=28333 allocs/op=29.0
+knot_notify new round=1 load=13.20 insn/op=18459 p50=667 allocs/op=1.0
+knot_notify new round=2 load=13.20 insn/op=18361 p50=667 allocs/op=1.0
+mob_lead_transfer new round=1 load=13.20 insn/op=41537 p50=1583 allocs/op=1.0
+mob_lead_transfer new round=2 load=13.20 insn/op=41648 p50=1542 allocs/op=1.0
+conduit_ticks new round=1 load=13.20 insn/op=1769 p50=0 allocs/op=0.1
+conduit_ticks new round=2 load=13.20 insn/op=1778 p50=0 allocs/op=0.1
+conduit_refresh new round=1 load=13.20 insn/op=70981 p50=2875 allocs/op=3.4
+conduit_refresh new round=2 load=13.20 insn/op=70548 p50=2834 allocs/op=3.4
+painting_place new round=1 load=13.20 insn/op=2484426 p50=97459 allocs/op=2.4
+painting_place new round=2 load=13.20 insn/op=2480216 p50=96375 allocs/op=2.4
+item_frame_survives new round=1 load=13.20 insn/op=11282 p50=458 allocs/op=0.0
+item_frame_survives new round=2 load=13.20 insn/op=11117 p50=417 allocs/op=0.0
+knot_get new round=1 load=13.20 insn/op=2345 p50=83 allocs/op=0.0
+knot_get new round=2 load=12.78 insn/op=2808 p50=83 allocs/op=0.0
+lead_bind new round=1 load=12.78 insn/op=93070 p50=4125 allocs/op=3.0
+lead_bind new round=2 load=12.78 insn/op=93167 p50=3875 allocs/op=3.0
+knot_interact new round=1 load=12.78 insn/op=585519 p50=35500 allocs/op=30.0
+knot_interact new round=2 load=12.78 insn/op=585752 p50=35667 allocs/op=30.0
+knot_notify new round=1 load=12.78 insn/op=62993 p50=2708 allocs/op=1.0
+knot_notify new round=2 load=12.78 insn/op=62706 p50=2833 allocs/op=1.0
+mob_lead_transfer new round=1 load=12.78 insn/op=87468 p50=3792 allocs/op=2.0
+mob_lead_transfer new round=2 load=12.78 insn/op=86829 p50=3792 allocs/op=2.0
+```
+
+### 待编号.6 平常的刻（tick-bench，1500 刻，A/B/A/B）
+
+```text
+islands-8 base round=1 load=9.04 mean=5.0887 p50=3.3619 p95=13.5297 p99=28.0551 max=29.8936 | cpu 5.0738 | instructions=92363088 cycles=19943416 | allocations: total=11047288 per_tick=7364.9
+islands-8 new round=1 load=8.65 mean=4.8792 p50=3.1848 p95=12.7549 p99=27.5613 max=30.2475 | cpu 4.8770 | instructions=92384676 cycles=19478460 | allocations: total=11035893 per_tick=7357.3
+islands-8 base round=2 load=7.92 mean=4.8768 p50=3.1852 p95=13.1259 p99=27.4502 max=29.7980 | cpu 4.8749 | instructions=92371968 cycles=19478511 | allocations: total=11047826 per_tick=7365.2
+islands-8 new round=2 load=7.10 mean=4.9848 p50=3.2902 p95=13.3564 p99=27.8233 max=29.3325 | cpu 4.9826 | instructions=92452841 cycles=19766433 | allocations: total=11040501 per_tick=7360.3
+spread-16 base round=1 load=6.69 mean=0.5723 p50=0.2656 p95=2.9058 p99=3.1421 max=3.5219 | cpu 0.5720 | instructions=12835923 cycles=2265610 | allocations: total=602688 per_tick=401.8
+spread-16 new round=1 load=6.39 mean=0.5769 p50=0.2654 p95=2.9487 p99=3.2219 max=3.5221 | cpu 0.5766 | instructions=12800472 cycles=2286226 | allocations: total=598520 per_tick=399.0
+spread-16 base round=2 load=6.39 mean=0.5777 p50=0.2645 p95=2.9859 p99=3.2190 max=3.4434 | cpu 0.5774 | instructions=12821480 cycles=2292433 | allocations: total=590948 per_tick=394.0
+spread-16 new round=2 load=6.39 mean=0.5750 p50=0.2644 p95=2.9375 p99=3.2093 max=3.3726 | cpu 0.5748 | instructions=12800106 cycles=2280948 | allocations: total=598428 per_tick=399.0
+```
+
+### 待编号.7 一致性的原文
+
+```text
+ENTITY ORACLE: 163 cases, 3513 steps, 0 mismatches
+MOVE ORACLE: 116 cases, 0 mismatches
+machine: 18 runs (1070 ticks), 6 beacon runs (1150 ticks), 6 conduit runs (455 ticks), 2 brush runs (260 ticks)
+MACHINE RESULT: 0 mismatches
+cache_diff 4000            合计：0 刻不一致（应为 0）
+cache_diff 4000 immediate  合计：0 刻不一致（应为 0）
+natural-spawn: 3173 cases, 0 mismatches
+trade-oracle: 1916 cases (45 repriced by reputation), 0 mismatches
+mob oracle: 237 mismatches            # --show 2000，和改前相同
+PROBE RESULT 951/951 checks passed    # tools/probe.sh . 35800，正常关服，WORLD-DIR 通过
+PROBE RESULT 951/951 checks passed    # PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default，35810
+```

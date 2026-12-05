@@ -21,7 +21,7 @@ use mc_bamboo_nbt::Tag;
 use crate::{
     archive::tag,
     block_entity::BlockEntity,
-    entity::{Entity, EntityPublic, KindPublic, ctx::PlayerView},
+    entity::{EntityPublic, KindPublic, ctx::PlayerView},
     level::Effect,
     world::World,
 };
@@ -323,28 +323,28 @@ fn update_and_attack_target(
             })
             .map(|_| uuid)
     } else {
-        let area = destroy_range_aabb(pos);
-        let candidates: Vec<(i32, [u8; 16], Vec3)> = world
-            .live_entities()
-            .iter()
-            .filter_map(|entity| {
-                let uuid = mob_uuid(entity)?;
-                let mob = entity.kind.mob()?;
-                if !mob.mob_type.is_enemy()
-                    || !in_water_or_rain(world, entity)
-                    || !entity.bounding_box().intersects(area)
+        // `getEntitiesOfClass(LivingEntity.class, getDestroyRangeAABB(pos), e -> e instanceof
+        // Enemy && e.isInWaterOrRain())`：按官方的段顺序借读范围里的行，不克隆整张表。
+        // Borrow the rows in range in vanilla section order instead of cloning the table.
+        let mut candidates: Vec<[u8; 16]> = Vec::new();
+        world.level().entities_table().for_each_row_by_home_section(
+            destroy_range_aabb(pos),
+            None,
+            &mut |row| {
+                if let KindPublic::Mob(mob) = &row.public.kind
+                    && mob.mob_type.is_enemy()
+                    && in_water_or_rain(world, &row.public, row.state.in_water)
                 {
-                    return None;
+                    candidates.push(row.public.uuid);
                 }
-                Some((entity.id, uuid, entity.position))
-            })
-            .collect();
+            },
+        );
         if candidates.is_empty() {
             None
         } else {
             // `Util.getRandom(list, level.random)` = `list.get(random.nextInt(list.size()))`。
             let index = world.random().next_int(candidates.len() as i32) as usize;
-            candidates.get(index).map(|(_, uuid, _)| *uuid)
+            candidates.get(index).copied()
         }
     };
 
@@ -399,20 +399,20 @@ fn mob_alive(public: &EntityPublic) -> bool {
     matches!(&public.kind, KindPublic::Mob(mob) if !public.removed && mob.health > 0.0)
 }
 
-fn mob_uuid(entity: &Entity) -> Option<[u8; 16]> {
-    entity.kind.mob().map(|_| entity.uuid)
-}
-
-/// `Entity.isInWaterOrRain()`：身体碰水，或脚下 / 碰撞盒顶上那格在下雨。
-fn in_water_or_rain(world: &World, entity: &Entity) -> bool {
-    if entity.in_water {
+/// `Entity.isInWaterOrRain()`：身体碰水（`in_water` 是这一行私有状态里的 `wasTouchingWater`），
+/// 或脚下 / 碰撞盒顶上那格在下雨。
+///
+/// `Entity.isInWaterOrRain()`: touching water (`in_water` is the row's private
+/// `wasTouchingWater`), or rain at the feet / at the top of the box.
+fn in_water_or_rain(world: &World, public: &EntityPublic, in_water: bool) -> bool {
+    if in_water {
         return true;
     }
-    let feet = entity.block_position();
+    let feet = public.block_position();
     let top = BlockPos::containing(Vec3::new(
-        entity.position.x,
-        entity.bounding_box().max_y,
-        entity.position.z,
+        public.position.x,
+        public.bounding_box().max_y,
+        public.position.z,
     ));
     world.is_raining_at(feet) || world.is_raining_at(top)
 }
@@ -446,7 +446,7 @@ fn play_block_sound(world: &mut World, pos: BlockPos, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BlockState, BlockTicks, testing::TestLevel};
+    use crate::{BlockState, BlockTicks, entity::Entity, testing::TestLevel};
 
     const POS: BlockPos = BlockPos::new(0, 64, 0);
 
@@ -629,5 +629,54 @@ mod tests {
         entity.server_tick(&mut world);
         assert_eq!(entity.target, None, "目标不在了");
         assert_eq!(attacks(&world.drain_effects()), 0);
+    }
+
+    /// 新目标从官方段顺序的候选表里抽：先登记的僵尸在段 x = 0，后登记的在段 x = -1，
+    /// 段顺序是（后，先），和 uid 顺序相反；不在水里的敌对生物、不是敌对的生物都不算。
+    ///
+    /// A new target is drawn from the candidates in vanilla section order: the zombie
+    /// added first sits in section x = 0, the later one in section x = -1, so section
+    /// order (later, first) is the reverse of uid order; a dry enemy and a non-enemy
+    /// do not count.
+    #[test]
+    fn a_new_target_is_drawn_in_vanilla_section_order() {
+        let mut level = TestLevel::new();
+        water(&mut level, POS);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let add = |world: &mut World, entity: Entity, uuid: u8, wet: bool| {
+            let mut entity = entity;
+            entity.in_water = wet;
+            entity.set_uuid([uuid; 16]);
+            world.spawn_entity(entity);
+        };
+        add(
+            &mut world,
+            Entity::zombie(Vec3::new(5.5, 64.0, 0.5)),
+            1,
+            true,
+        );
+        add(
+            &mut world,
+            Entity::zombie(Vec3::new(-3.5, 64.0, 0.5)),
+            2,
+            true,
+        );
+        add(
+            &mut world,
+            Entity::zombie(Vec3::new(1.5, 64.0, 1.5)),
+            3,
+            false,
+        );
+        add(
+            &mut world,
+            Entity::by_mob_type(crate::entity::mob::MobType::Cow, Vec3::new(-1.5, 64.0, 0.5)),
+            4,
+            true,
+        );
+        let expected = [[2; 16], [1; 16]][world.random().clone().next_int(2) as usize];
+        let mut target = None;
+        update_and_attack_target(&mut world, POS, true, &mut target);
+        assert_eq!(target, Some(expected));
     }
 }

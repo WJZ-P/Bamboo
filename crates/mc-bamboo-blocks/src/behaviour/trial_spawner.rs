@@ -500,13 +500,34 @@ pub trait TrialSpawnerContext {
     fn eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool;
     /// `transformBadOmenIntoTrialOmen` 和激活不祥试炼的客户端事件。
     fn transform_bad_omen(&mut self, player: [u8; 16], duration: i32);
-    /// 生成 `OminousItemSpawner`，成功时返回真。
-    fn spawn_ominous_item(&mut self, pos: BlockPos, loot_table: &str) -> bool;
+    /// 生成 `OminousItemSpawner`，成功时返回真。`current_mobs` 是这台刷怪笼记着的生物
+    /// （`TrialSpawnerStateData.currentMobs`），`range` 是 `getRequiredPlayerRange()`。
+    ///
+    /// Spawn an `OminousItemSpawner`, true on success. `current_mobs` are the mobs this
+    /// spawner tracks (`TrialSpawnerStateData.currentMobs`), `range` is
+    /// `getRequiredPlayerRange()`.
+    fn spawn_ominous_item(
+        &mut self,
+        pos: BlockPos,
+        loot_table: &str,
+        current_mobs: &BTreeSet<[u8; 16]>,
+        range: i32,
+    ) -> bool;
     /// `TrialSpawnerStateData.getDispensingItems` 的战利品表求值，返回
     /// （数量为 1 的物品堆，权重 = 原数量）。
     fn ominous_dispensing(&mut self, pos: BlockPos, loot_table: &str) -> Vec<(ItemStack, i32)>;
     /// `calculatePositionToSpawnSpawner` 的候选实体：脚底位置、碰撞箱高度和是不是玩家。
-    fn ominous_candidates(&self, pos: BlockPos, range: i32) -> Vec<OminousCandidate>;
+    /// 玩家在前；生物只取 `current_mobs` 里还活着、离刷怪笼中心不超过 `range` 的。
+    ///
+    /// The candidates of `calculatePositionToSpawnSpawner`: feet, box height and whether
+    /// it is a player. Players first; mobs are those of `current_mobs` still alive
+    /// within `range` of the spawner centre.
+    fn ominous_candidates(
+        &self,
+        pos: BlockPos,
+        range: i32,
+        current_mobs: &BTreeSet<[u8; 16]>,
+    ) -> Vec<OminousCandidate>;
     /// `levelEvent(type, pos, data)`。
     fn level_event(&mut self, event: i32, pos: BlockPos, data: i32);
     /// 开关闸门的音效。
@@ -1000,7 +1021,12 @@ impl TrialSpawner {
         if ctx.game_time() < self.data.cooldown_ends_at {
             return;
         }
-        if ctx.spawn_ominous_item(pos, &config.items_to_drop_when_ominous) {
+        if ctx.spawn_ominous_item(
+            pos,
+            &config.items_to_drop_when_ominous,
+            &self.data.current_mobs,
+            self.config.required_player_range,
+        ) {
             self.data.cooldown_ends_at = ctx
                 .game_time()
                 .saturating_add(config.ticks_between_item_spawners);
@@ -1244,7 +1270,13 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
             .push_effect(Effect::TrialSpawnerTransformBadOmen { player, duration });
     }
 
-    fn spawn_ominous_item(&mut self, pos: BlockPos, loot_table: &str) -> bool {
+    fn spawn_ominous_item(
+        &mut self,
+        pos: BlockPos,
+        loot_table: &str,
+        current_mobs: &BTreeSet<[u8; 16]>,
+        range: i32,
+    ) -> bool {
         let dispensing: Vec<Weighted<ItemStack>> = self
             .ominous_dispensing(pos, loot_table)
             .into_iter()
@@ -1257,8 +1289,10 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         if stack.is_empty() {
             return false;
         }
-        let candidates = self.ominous_candidates(pos, DEFAULT_REQUIRED_PLAYER_RANGE);
-        if candidates.is_empty() {
+        let candidates = self.ominous_candidates(pos, range, current_mobs);
+        // `calculatePositionToSpawnSpawner`：附近没有玩家就返回空，不抽 `nextBoolean`。
+        // No nearby player returns empty before `nextBoolean` is drawn.
+        if !candidates.iter().any(|candidate| candidate.player) {
             return false;
         }
         // `selectEntityToSpawnItemAbove`：`nextBoolean()` 在已记录生物和玩家之间二选一。
@@ -1323,7 +1357,12 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         self.world.trial_spawner_dispensing(pos, loot_table)
     }
 
-    fn ominous_candidates(&self, pos: BlockPos, range: i32) -> Vec<OminousCandidate> {
+    fn ominous_candidates(
+        &self,
+        pos: BlockPos,
+        range: i32,
+        current_mobs: &BTreeSet<[u8; 16]>,
+    ) -> Vec<OminousCandidate> {
         let mut out = Vec::new();
         for player in self.world.trial_spawner_players(pos, f64::from(range)) {
             // detectedPlayers 只记 UUID；这里用眼睛位置反推脚底（玩家视图没带高度字段）。
@@ -1337,14 +1376,35 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
                 player: true,
             });
         }
-        for entity in self.world.live_entities() {
-            if let Some(mob) = entity.kind.mob()
-                && !entity.removed
-                && mob.health > 0.0
-            {
+        // `selectEntityToSpawnItemAbove`：`currentMobs` 逐个 `level.getEntity(uuid)`，留下
+        // `isAlive()` 且 `distanceToSqr(spawnerPos.getCenter()) <= square(range)` 的。按 UUID
+        // 只查这几行，不扫实体表。顺序是 UUID 升序，官方是 `HashSet` 的顺序。
+        //
+        // `selectEntityToSpawnItemAbove`: each of `currentMobs` through
+        // `level.getEntity(uuid)`, keeping the `isAlive()` ones within `square(range)` of
+        // the spawner centre. Looks up just these rows by UUID instead of scanning the
+        // table. The order is ascending UUID; vanilla iterates a `HashSet`.
+        let center = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        let squared = f64::from(range) * f64::from(range);
+        let table = self.world.level().entities_table();
+        for uuid in current_mobs {
+            let Some(public) = table.uid_by_uuid(uuid).and_then(|uid| table.public_at(uid)) else {
+                continue;
+            };
+            // `Entity.isAlive()` = `!isRemoved()`，`LivingEntity` 另要 `getHealth() > 0`。
+            let alive = !public.removed
+                && match &public.kind {
+                    crate::entity::KindPublic::Mob(mob) => mob.health > 0.0,
+                    _ => true,
+                };
+            if alive && public.position.distance_to_sqr(center) <= squared {
                 out.push(OminousCandidate {
-                    position: entity.position,
-                    height: entity.kind.dimensions().1,
+                    position: public.position,
+                    height: public.kind.dimensions().1,
                     player: false,
                 });
             }
@@ -1499,7 +1559,13 @@ mod tests {
             true
         }
         fn transform_bad_omen(&mut self, _player: [u8; 16], _duration: i32) {}
-        fn spawn_ominous_item(&mut self, _pos: BlockPos, _loot_table: &str) -> bool {
+        fn spawn_ominous_item(
+            &mut self,
+            _pos: BlockPos,
+            _loot_table: &str,
+            _current_mobs: &BTreeSet<[u8; 16]>,
+            _range: i32,
+        ) -> bool {
             self.ominous_items += 1;
             true
         }
@@ -1510,7 +1576,12 @@ mod tests {
         ) -> Vec<(ItemStack, i32)> {
             Vec::new()
         }
-        fn ominous_candidates(&self, _pos: BlockPos, _range: i32) -> Vec<OminousCandidate> {
+        fn ominous_candidates(
+            &self,
+            _pos: BlockPos,
+            _range: i32,
+            _current_mobs: &BTreeSet<[u8; 16]>,
+        ) -> Vec<OminousCandidate> {
             Vec::new()
         }
         fn level_event(&mut self, event: i32, pos: BlockPos, data: i32) {
@@ -1741,5 +1812,52 @@ mod tests {
         fake.display = true;
         spawner.tick(BlockPos::new(0, 0, 0), false, &mut fake);
         assert_eq!(spawner.state, TrialSpawnerState::WaitingForPlayers);
+    }
+
+    /// 不祥物品选址的生物候选：只看这台刷怪笼记着的生物，留下活着、离中心不超过
+    /// `required_player_range` 的；没记着的、死了的、走远的都不算。
+    ///
+    /// Mob candidates for the ominous item: only the mobs this spawner tracks, kept
+    /// when alive and within `required_player_range` of the centre; untracked, dead
+    /// and distant ones do not count.
+    #[test]
+    fn ominous_item_mobs_are_the_tracked_live_ones_in_range() {
+        use crate::entity::Entity;
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let pos = BlockPos::new(0, 64, 0);
+        let mut add = |at: Vec3, uuid: u8, health: Option<f32>| {
+            let mut zombie = Entity::zombie(at);
+            zombie.set_uuid([uuid; 16]);
+            if let (Some(health), Some(mob)) = (health, zombie.kind.mob_mut()) {
+                mob.health = health;
+            }
+            world.spawn_entity(zombie);
+        };
+        add(Vec3::new(4.5, 64.0, 0.5), 1, None);
+        add(Vec3::new(5.5, 64.0, 0.5), 2, None);
+        add(Vec3::new(0.5, 64.0, 7.5), 3, None);
+        add(Vec3::new(2.5, 64.0, 0.5), 4, Some(0.0));
+        let tracked: BTreeSet<[u8; 16]> = [[1; 16], [3; 16], [4; 16], [9; 16]].into();
+        let context = TrialSpawnerWorld {
+            world: &mut world,
+            pos,
+        };
+        let positions = |range: i32| -> Vec<Vec3> {
+            context
+                .ominous_candidates(pos, range, &tracked)
+                .iter()
+                .map(|candidate| {
+                    assert!(!candidate.player);
+                    candidate.position
+                })
+                .collect()
+        };
+        assert_eq!(
+            positions(14),
+            [Vec3::new(4.5, 64.0, 0.5), Vec3::new(0.5, 64.0, 7.5)]
+        );
+        assert_eq!(positions(5), [Vec3::new(4.5, 64.0, 0.5)]);
     }
 }

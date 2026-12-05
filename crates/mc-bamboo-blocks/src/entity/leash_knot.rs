@@ -6,9 +6,12 @@
 //! A fence leash knot (`LeashFenceKnotEntity`): just the fence position. Each tick it
 //! checks the fence still exists; it vanishes when the fence breaks or no rope remains.
 
-use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, Vec3};
+use mc_bamboo_data::registries::entity_type;
 
-use super::{Entity, EntityKind, EntityUid, LeashKnot, ctx::EntityCtx, mob::leash};
+use super::{
+    Entity, EntityKind, EntityUid, KindPublic, KindState, LeashKnot, ctx::EntityCtx, mob::leash,
+};
 use crate::{
     InteractionResult,
     game_event::{GameEvent, dispatch::EventContext},
@@ -29,16 +32,36 @@ pub fn create(world: &mut World, pos: BlockPos) -> EntityUid {
     world.spawn_entity(Entity::leash_knot(pos))
 }
 
-/// `getKnot`：在 `pos` 附近一格里找已经存在的拴绳结。
+/// `getKnot`：`getEntitiesOfClass(LeashFenceKnotEntity.class, new AABB(x - 1, y - 1, z - 1,
+/// x + 1, y + 1, z + 1))` 里第一个挂在 `pos` 上的结。挂在同一格的结所在段相同，段内按
+/// uid，取到的就是 uid 最小的那个；只借读这个小盒子里的拴绳结。
+///
+/// `getKnot`: the first knot hanging on `pos` in `getEntitiesOfClass(
+/// LeashFenceKnotEntity.class, new AABB(x - 1, y - 1, z - 1, x + 1, y + 1, z + 1))`. Knots
+/// on one block share a home section, ordered by uid there, so this is the lowest uid;
+/// only the knots in that small box are borrowed.
 pub fn get(world: &World, pos: BlockPos) -> Option<EntityUid> {
-    for entity in world.live_entities() {
-        if let EntityKind::LeashKnot(knot) = &entity.kind
-            && knot.pos == pos
-        {
-            return Some(entity.id);
-        }
-    }
-    None
+    let area = Aabb::new(
+        f64::from(pos.x) - 1.0,
+        f64::from(pos.y) - 1.0,
+        f64::from(pos.z) - 1.0,
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
+    );
+    let mut found = None;
+    world.level().entities_table().for_each_row_by_home_section(
+        area,
+        Some(&[entity_type::LEASH_KNOT]),
+        &mut |row| {
+            if found.is_none()
+                && matches!(&row.state.kind, KindState::LeashKnot(knot) if knot.pos == pos)
+            {
+                found = Some(row.public.uid);
+            }
+        },
+    );
+    found
 }
 
 /// `getOrCreateKnot`：有就用，没有就造一个。
@@ -84,15 +107,7 @@ pub fn bind_player_mobs(world: &mut World, player: EntityUid, pos: BlockPos) -> 
         f64::from(pos.z) + 0.5,
     );
     // `leashableInArea(level, center, holder == player)`。
-    let mut mobs = Vec::new();
-    for entity in world.live_entities() {
-        if let Some(mob) = leash::of(&entity.kind)
-            && leash::leash_holder(mob) == Some(player)
-            && leash::in_leashable_area(entity.bounding_box(), center)
-        {
-            mobs.push(entity.id);
-        }
-    }
+    let mobs = leash::leashed_in_area(world.level(), center, player);
     if mobs.is_empty() {
         return InteractionResult::Pass;
     }
@@ -152,28 +167,12 @@ pub fn interact(
     player_uuid: [u8; 16],
     sneaking: bool,
 ) -> InteractionResult {
-    // 第一圈：玩家牵着的生物 → 结。
+    // 第一圈：`leashableLeashedTo(player)` 里 `canHaveALeashAttachedTo(knot)` 的 → 结。
+    // First pass: each of `leashableLeashedTo(player)` that `canHaveALeashAttachedTo(knot)`.
     let mut tied = false;
-    for entity in world.live_entities() {
-        let Some(mob) = leash::of(&entity.kind) else {
-            continue;
-        };
-        if leash::leash_holder(mob) != Some(player) {
-            continue;
-        }
-        let position = entity.position;
-        let height = entity.dimensions.1;
-        let can = leash::can_have_a_leash_attached_to(
-            mob,
-            &entity.passengers,
-            position,
-            height,
-            knot_position(pos),
-            0.5,
-            world.game_time(),
-        );
-        if can {
-            world.with_entity_mut(entity.id, &mut |e| {
+    for uid in leash::leashed_to(world.level(), player) {
+        if can_attach_to(world, uid, knot_position(pos), 0.5) {
+            world.with_entity_mut(uid, &mut |e| {
                 e.with_leashable(|_, m| {
                     leash::set_leashed_to(m, knot, leash::LeashDelayed::Knot(pos))
                 });
@@ -183,20 +182,21 @@ pub fn interact(
     }
     let mut untied = false;
     if !tied && !sneaking {
-        // 第二圈：结上的生物 → 玩家。
-        for entity in world.live_entities() {
-            let Some(mob) = leash::of(&entity.kind) else {
-                continue;
-            };
-            if leash::leash_holder(mob) != Some(knot) {
-                continue;
-            }
-            world.with_entity_mut(entity.id, &mut |e| {
-                e.with_leashable(|_, m| {
-                    leash::set_leashed_to(m, player, leash::LeashDelayed::Entity(player_uuid));
+        // 第二圈：`leashableLeashedTo(knot)` 里 `canHaveALeashAttachedTo(player)` 的 → 玩家。
+        // Second pass: each of `leashableLeashedTo(knot)` that
+        // `canHaveALeashAttachedTo(player)` goes back to the player.
+        if let Some(view) = world.level().player_view(player) {
+            for uid in leash::leashed_to(world.level(), knot) {
+                if !can_attach_to(world, uid, view.position, view.height) {
+                    continue;
+                }
+                world.with_entity_mut(uid, &mut |e| {
+                    e.with_leashable(|_, m| {
+                        leash::set_leashed_to(m, player, leash::LeashDelayed::Entity(player_uuid));
+                    });
                 });
-            });
-            untied = true;
+                untied = true;
+            }
         }
     }
     if untied {
@@ -218,38 +218,55 @@ pub fn interact(
     }
 }
 
-/// `notifyLeasheeRemoved`：`holder` 是拴绳结且没有生物还拴在它身上时，结消失。
+/// `Leashable.canHaveALeashAttachedTo(holder)`：`uid` 这个可拴实体到牵引者（脚底
+/// `holder_position`、高 `holder_height`）的碰撞盒中心距离不超过断绳距离，且现在可拴。
+/// 只克隆这一个候选。
+///
+/// `Leashable.canHaveALeashAttachedTo(holder)` for the leashable `uid` against a holder
+/// standing at `holder_position` with height `holder_height`. Clones this one
+/// candidate only.
+fn can_attach_to(world: &World, uid: EntityUid, holder_position: Vec3, holder_height: f32) -> bool {
+    let Some(entity) = world.entity(uid) else {
+        return false;
+    };
+    leash::of(&entity.kind).is_some_and(|mob| {
+        leash::can_have_a_leash_attached_to(
+            mob,
+            &entity.passengers,
+            entity.position,
+            entity.dimensions.1,
+            holder_position,
+            holder_height,
+            world.game_time(),
+        )
+    })
+}
+
+/// `notifyLeasheeRemoved`：`holder` 是拴绳结且 `leashableLeashedTo(knot)` 为空时，结消失。
+///
+/// `notifyLeasheeRemoved`: a knot whose `leashableLeashedTo(knot)` is empty goes away.
 pub fn notify_leashee_removed(world: &mut World, holder: EntityUid) {
     if !is_knot(world, holder) {
         return;
     }
-    let empty = !world.live_entities().iter().any(|entity| {
-        leash::of(&entity.kind).is_some_and(|mob| leash::leash_holder(mob) == Some(holder))
-    });
-    if empty {
+    if leash::leashed_to(world.level(), holder).is_empty() {
         world.remove_entity(holder);
     }
 }
 
-/// `holder` 是不是拴绳结。
+/// `holder` 是不是表里的拴绳结。 / Whether `uid` is a leash knot in the table.
 fn is_knot(world: &World, uid: EntityUid) -> bool {
     world
-        .live_entities()
-        .iter()
-        .any(|entity| entity.id == uid && matches!(entity.kind, EntityKind::LeashKnot(_)))
+        .level()
+        .entities_table()
+        .public_at(uid)
+        .is_some_and(|public| matches!(public.kind, KindPublic::LeashKnot { .. }))
 }
 
 /// `Leashable.leashableLeashedTo(holder)` 里的每个生物 `dropLeash()`，返回有没有掉。
 /// 剪刀剪结和烟花的 `dropAllLeashConnections(null)` 都用它。
 pub fn drop_all_leashed_to(world: &mut World, holder: EntityUid) -> bool {
-    let mut mobs = Vec::new();
-    for entity in world.live_entities() {
-        if let Some(mob) = leash::of(&entity.kind)
-            && leash::leash_holder(mob) == Some(holder)
-        {
-            mobs.push(entity.id);
-        }
-    }
+    let mobs = leash::leashed_to(world.level(), holder);
     // `with_entity_mut` 借着 `world`，掉落物 / 结的移除要等闭包返回后再落地。
     let mut drops = Vec::new();
     for uid in mobs {
@@ -408,5 +425,139 @@ mod tests {
             InteractionResult::Success
         );
         assert_eq!(lead_count(&world), 2, "自己 + 拴在自己身上的牛各掉一根");
+    }
+
+    const PLAYER: EntityUid = 900_000;
+
+    fn level_with_player(position: Vec3) -> TestLevel {
+        let mut level = TestLevel::new();
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(PLAYER, position));
+        level
+    }
+
+    fn holder_of(world: &World, uid: EntityUid) -> Option<EntityUid> {
+        world
+            .entity(uid)
+            .and_then(|entity| leash::of(&entity.kind).and_then(leash::leash_holder))
+    }
+
+    /// `leashableInArea` 按官方段顺序给出拴在牵引者身上的实体（先登记的在段 x = 0，
+    /// 后登记的在段 x = -1），32 格盒子外的、拴在别人身上的都不算。
+    ///
+    /// `leashableInArea` lists the leashables of one holder in vanilla section order
+    /// (the first one added sits in section x = 0, the later one in x = -1); those
+    /// outside the 32-block box or tied to someone else do not count.
+    #[test]
+    fn leashables_in_area_come_in_vanilla_section_order() {
+        let mut level = level_with_player(Vec3::new(0.5, 64.0, 0.5));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let to_player = leash::LeashDelayed::Entity([7; 16]);
+        let east = leashed_cow(
+            &mut world,
+            PLAYER,
+            to_player.clone(),
+            Vec3::new(3.5, 64.0, 0.5),
+        );
+        let west = leashed_cow(
+            &mut world,
+            PLAYER,
+            to_player.clone(),
+            Vec3::new(-3.5, 64.0, 0.5),
+        );
+        leashed_cow(
+            &mut world,
+            PLAYER,
+            to_player.clone(),
+            Vec3::new(20.5, 64.0, 0.5),
+        );
+        leashed_cow(&mut world, PLAYER + 1, to_player, Vec3::new(1.5, 64.0, 0.5));
+        assert_eq!(leash::leashed_to(world.level(), PLAYER), [west, east]);
+        let center = Vec3::new(0.5, 64.9, 0.5);
+        assert_eq!(
+            leash::leashed_in_area(world.level(), center, PLAYER),
+            [west, east]
+        );
+    }
+
+    /// 结的第一圈只收玩家碰撞盒中心 32 格盒子里的：玩家牵着的牛站在 17 格外（离结只有
+    /// 8 格，距离判定能过），官方不把它拴到结上。
+    ///
+    /// The knot's first pass only takes leashables in the 32-block box around the
+    /// player's centre: a cow 17 blocks from the player (8 from the knot, close enough
+    /// to attach) stays with the player as in vanilla.
+    #[test]
+    fn a_knot_only_takes_the_players_leashables_in_the_area() {
+        let mut level = level_with_player(Vec3::new(0.5, 64.0, 0.5));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let pos = BlockPos::new(10, 64, 0);
+        let knot = create(&mut world, pos);
+        let cow = leashed_cow(
+            &mut world,
+            PLAYER,
+            leash::LeashDelayed::Entity([7; 16]),
+            Vec3::new(17.8, 64.0, 0.5),
+        );
+        assert_eq!(
+            interact(&mut world, knot, pos, PLAYER, [7; 16], false),
+            InteractionResult::Pass
+        );
+        assert_eq!(holder_of(&world, cow), Some(PLAYER));
+
+        let near = leashed_cow(
+            &mut world,
+            PLAYER,
+            leash::LeashDelayed::Entity([7; 16]),
+            Vec3::new(5.5, 64.0, 0.5),
+        );
+        assert_eq!(
+            interact(&mut world, knot, pos, PLAYER, [7; 16], false),
+            InteractionResult::Success
+        );
+        assert_eq!(holder_of(&world, near), Some(knot));
+        assert_eq!(holder_of(&world, cow), Some(PLAYER));
+    }
+
+    /// 结的第二圈要 `canHaveALeashAttachedTo(player)`：结上的牛离玩家超过断绳距离就
+    /// 不转回玩家，结和绳子都留着。
+    ///
+    /// The knot's second pass needs `canHaveALeashAttachedTo(player)`: a cow on the
+    /// knot that is beyond snapping distance from the player stays on the knot.
+    #[test]
+    fn a_knot_hands_back_only_leashables_within_reach_of_the_player() {
+        let mut level = level_with_player(Vec3::new(-6.5, 64.0, 0.5));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let pos = BlockPos::new(0, 64, 0);
+        let knot = create(&mut world, pos);
+        let far = leashed_cow(
+            &mut world,
+            knot,
+            leash::LeashDelayed::Knot(pos),
+            Vec3::new(7.5, 64.0, 0.5),
+        );
+        assert_eq!(
+            interact(&mut world, knot, pos, PLAYER, [7; 16], false),
+            InteractionResult::Pass
+        );
+        assert_eq!(holder_of(&world, far), Some(knot));
+        assert!(is_knot(&world, knot), "结上还有牛，结不消失");
+
+        let close = leashed_cow(
+            &mut world,
+            knot,
+            leash::LeashDelayed::Knot(pos),
+            Vec3::new(-2.5, 64.0, 0.5),
+        );
+        assert_eq!(
+            interact(&mut world, knot, pos, PLAYER, [7; 16], false),
+            InteractionResult::Success
+        );
+        assert_eq!(holder_of(&world, close), Some(PLAYER));
+        assert_eq!(holder_of(&world, far), Some(knot));
+        assert_eq!(get(&world, pos), Some(knot));
     }
 }

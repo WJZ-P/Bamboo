@@ -58,6 +58,8 @@ pub mod world;
 pub mod world_border;
 
 #[cfg(test)]
+mod alloc_count;
+#[cfg(test)]
 pub(crate) mod block_entity_sleep;
 
 #[cfg(test)]

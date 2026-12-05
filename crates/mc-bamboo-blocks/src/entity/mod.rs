@@ -55,6 +55,8 @@ mod physics;
 pub mod piston;
 pub mod post_attack;
 pub(crate) mod resize;
+#[cfg(test)]
+mod scan_bench;
 mod tnt;
 
 use mc_bamboo_core::{Axis, BlockPos, Vec3};
