@@ -4364,6 +4364,81 @@ game-base round=2 load=30.11 scene=chase-obstacles threads=4 alive=200 spread=12
 game-v1 round=2 load=30.11 scene=chase-obstacles threads=4 alive=200 spread=12.7 insn/tick=23265815 cyc/tick=5045097 compute p50=0.419ms p95=0.678ms commit p50=0.063ms p95=0.091ms
 ```
 
+合进 `origin/main` `991b4e85a` 以后（`game-base` = 这个 main 的源码只加基准文件，`game-v2` = 合并提交
+`bcae00824`），官方配置三轮：
+
+```text
+game-base round=1 load=14.86 scene=pasture-500 threads=7 defaults=false alive=500 spread=19.0 digest=639de80c9ba21ac4 insn/tick=30165801 cyc/tick=12397553 entity p50=2.185ms p95=3.450ms compute p50=1.694ms p95=2.858ms commit p50=0.464ms p95=0.697ms
+game-v2 round=1 load=14.86 scene=pasture-500 threads=7 defaults=false alive=500 spread=19.0 digest=639de80c9ba21ac4 insn/tick=27531876 cyc/tick=7313661 entity p50=0.458ms p95=0.532ms compute p50=0.338ms p95=0.373ms commit p50=0.122ms p95=0.165ms
+game-base round=2 load=13.91 scene=pasture-500 threads=7 defaults=false alive=500 spread=19.0 digest=639de80c9ba21ac4 insn/tick=30304892 cyc/tick=8054168 entity p50=0.490ms p95=0.561ms compute p50=0.366ms p95=0.403ms commit p50=0.132ms p95=0.161ms
+game-v2 round=2 load=13.91 scene=pasture-500 threads=7 defaults=false alive=500 spread=19.0 digest=639de80c9ba21ac4 insn/tick=27519992 cyc/tick=7890895 entity p50=0.486ms p95=0.570ms compute p50=0.358ms p95=0.413ms commit p50=0.127ms p95=0.162ms
+game-base round=3 load=13.91 scene=pasture-500 threads=7 defaults=false alive=500 spread=19.0 digest=639de80c9ba21ac4 insn/tick=30231115 cyc/tick=7981707 entity p50=0.488ms p95=0.570ms compute p50=0.362ms p95=0.409ms commit p50=0.131ms p95=0.167ms
+game-v2 round=3 load=13.91 scene=pasture-500 threads=7 defaults=false alive=500 spread=19.0 digest=639de80c9ba21ac4 insn/tick=27522875 cyc/tick=7148910 entity p50=0.460ms p95=0.508ms compute p50=0.335ms p95=0.359ms commit p50=0.123ms p95=0.161ms
+game-base round=1 load=13.91 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=58069341 cyc/tick=16131164 entity p50=1.280ms p95=1.337ms compute p50=0.632ms p95=0.675ms commit p50=0.646ms p95=0.680ms
+game-v2 round=1 load=13.91 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55368938 cyc/tick=15708868 entity p50=1.259ms p95=1.330ms compute p50=0.612ms p95=0.654ms commit p50=0.645ms p95=0.698ms
+game-base round=2 load=12.96 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=58066400 cyc/tick=16032888 entity p50=1.280ms p95=1.357ms compute p50=0.629ms p95=0.668ms commit p50=0.651ms p95=0.706ms
+game-v2 round=2 load=12.96 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55237410 cyc/tick=19698970 entity p50=2.243ms p95=6.760ms compute p50=1.339ms p95=4.386ms commit p50=0.851ms p95=2.262ms
+game-base round=3 load=16.64 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=57748829 cyc/tick=24152939 entity p50=4.877ms p95=8.178ms compute p50=2.935ms p95=5.106ms commit p50=1.918ms p95=2.790ms
+game-v2 round=3 load=21.40 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55265149 cyc/tick=18295935 entity p50=1.368ms p95=5.774ms compute p50=0.664ms p95=3.776ms commit p50=0.710ms p95=2.107ms
+game-base round=1 load=21.28 scene=chase-obstacles threads=7 defaults=false alive=200 spread=12.7 digest=9f1d910600fb5cf8 insn/tick=24600949 cyc/tick=5385627 entity p50=0.434ms p95=0.648ms compute p50=0.370ms p95=0.592ms commit p50=0.065ms p95=0.090ms
+game-v2 round=1 load=21.28 scene=chase-obstacles threads=7 defaults=false alive=200 spread=12.7 digest=9f1d910600fb5cf8 insn/tick=23091581 cyc/tick=4985834 entity p50=0.416ms p95=0.647ms compute p50=0.357ms p95=0.586ms commit p50=0.061ms p95=0.080ms
+game-base round=2 load=21.28 scene=chase-obstacles threads=7 defaults=false alive=200 spread=12.7 digest=9f1d910600fb5cf8 insn/tick=24600636 cyc/tick=5473609 entity p50=0.438ms p95=0.660ms compute p50=0.372ms p95=0.593ms commit p50=0.066ms p95=0.092ms
+game-v2 round=2 load=21.28 scene=chase-obstacles threads=7 defaults=false alive=200 spread=12.7 digest=9f1d910600fb5cf8 insn/tick=23318716 cyc/tick=5582673 entity p50=0.429ms p95=0.640ms compute p50=0.368ms p95=0.569ms commit p50=0.061ms p95=0.089ms
+game-base round=3 load=21.28 scene=chase-obstacles threads=7 defaults=false alive=200 spread=12.7 digest=9f1d910600fb5cf8 insn/tick=24587136 cyc/tick=5603098 entity p50=0.444ms p95=0.677ms compute p50=0.383ms p95=0.608ms commit p50=0.067ms p95=0.088ms
+game-v2 round=3 load=21.28 scene=chase-obstacles threads=7 defaults=false alive=200 spread=12.7 digest=9f1d910600fb5cf8 insn/tick=23078723 cyc/tick=5227445 entity p50=0.427ms p95=0.644ms compute p50=0.364ms p95=0.582ms commit p50=0.064ms p95=0.085ms
+```
+
+`tower-3x3` 官方配置另跑八轮（上面三轮里有被别的负载打断的）：
+
+```text
+game-base round=1 load=22.65 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=57929098 cyc/tick=17513197 entity p50=1.351ms p95=4.829ms compute p50=0.646ms p95=2.840ms commit p50=0.706ms p95=2.030ms
+game-v2 round=1 load=22.04 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=54963303 cyc/tick=23154038 entity p50=4.766ms p95=9.418ms compute p50=2.818ms p95=4.902ms commit p50=1.912ms p95=4.004ms
+game-base round=2 load=26.12 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=57845743 cyc/tick=21957621 entity p50=3.758ms p95=6.520ms compute p50=2.122ms p95=4.167ms commit p50=1.052ms p95=2.396ms
+game-v2 round=2 load=31.88 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55667237 cyc/tick=16737899 entity p50=1.345ms p95=1.450ms compute p50=0.662ms p95=0.717ms commit p50=0.682ms p95=0.774ms
+game-base round=3 load=30.28 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=57983068 cyc/tick=16137584 entity p50=1.307ms p95=1.392ms compute p50=0.630ms p95=0.673ms commit p50=0.677ms p95=0.750ms
+game-v2 round=3 load=30.28 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55470047 cyc/tick=16103412 entity p50=1.286ms p95=1.367ms compute p50=0.625ms p95=0.669ms commit p50=0.659ms p95=0.722ms
+game-base round=4 load=30.28 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=57996133 cyc/tick=15808953 entity p50=1.273ms p95=1.343ms compute p50=0.617ms p95=0.656ms commit p50=0.659ms p95=0.708ms
+game-v2 round=4 load=28.66 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55485989 cyc/tick=16018888 entity p50=1.283ms p95=1.349ms compute p50=0.623ms p95=0.658ms commit p50=0.661ms p95=0.712ms
+game-base round=5 load=28.66 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=57993604 cyc/tick=19094171 entity p50=1.342ms p95=5.755ms compute p50=0.668ms p95=3.667ms commit p50=0.682ms p95=2.095ms
+game-v2 round=5 load=28.85 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55036795 cyc/tick=23297914 entity p50=4.692ms p95=6.176ms compute p50=2.761ms p95=3.959ms commit p50=1.913ms p95=2.377ms
+game-base round=6 load=33.58 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=58016936 cyc/tick=17462914 entity p50=1.437ms p95=1.572ms compute p50=0.718ms p95=0.821ms commit p50=0.706ms p95=0.793ms
+game-v2 round=6 load=33.58 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55320253 cyc/tick=16143628 entity p50=1.312ms p95=1.448ms compute p50=0.637ms p95=0.685ms commit p50=0.680ms p95=0.771ms
+game-base round=7 load=33.58 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=57988776 cyc/tick=16116403 entity p50=1.302ms p95=1.423ms compute p50=0.632ms p95=0.687ms commit p50=0.661ms p95=0.764ms
+game-v2 round=7 load=31.45 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55526440 cyc/tick=16070975 entity p50=1.296ms p95=1.392ms compute p50=0.633ms p95=0.678ms commit p50=0.655ms p95=0.738ms
+game-base round=8 load=31.45 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=57933821 cyc/tick=15636110 entity p50=1.276ms p95=1.381ms compute p50=0.611ms p95=0.651ms commit p50=0.663ms p95=0.752ms
+game-v2 round=8 load=31.45 scene=tower-3x3 threads=7 defaults=false alive=350 spread=7.2 digest=bf7b94f64229a7f8 insn/tick=55331706 cyc/tick=15513704 entity p50=1.253ms p95=1.346ms compute p50=0.603ms p95=0.647ms commit p50=0.649ms p95=0.719ms
+```
+
+`BENCH_SERVER_DEFAULTS=1` 三轮（这一组的 `chase-obstacles` 整段被别的负载打断，毫秒数是平时的五倍，
+后面单独重跑了三轮）：
+
+```text
+game-base round=1 load=21.28 scene=pasture-500 threads=7 defaults=true alive=500 spread=19.3 digest=f72e67637a3c2162 insn/tick=30872946 cyc/tick=8023384 entity p50=0.552ms p95=0.621ms compute p50=0.415ms p95=0.456ms commit p50=0.137ms p95=0.172ms
+game-v2 round=1 load=21.28 scene=pasture-500 threads=7 defaults=true alive=500 spread=19.3 digest=f72e67637a3c2162 insn/tick=28139445 cyc/tick=7510444 entity p50=0.518ms p95=0.586ms compute p50=0.388ms p95=0.429ms commit p50=0.130ms p95=0.161ms
+game-base round=2 load=21.28 scene=pasture-500 threads=7 defaults=true alive=500 spread=19.3 digest=f72e67637a3c2162 insn/tick=30859268 cyc/tick=7970380 entity p50=0.537ms p95=0.610ms compute p50=0.403ms p95=0.452ms commit p50=0.131ms p95=0.169ms
+game-v2 round=2 load=21.28 scene=pasture-500 threads=7 defaults=true alive=500 spread=19.3 digest=f72e67637a3c2162 insn/tick=28162107 cyc/tick=7595759 entity p50=0.523ms p95=0.595ms compute p50=0.389ms p95=0.433ms commit p50=0.132ms p95=0.165ms
+game-base round=3 load=19.82 scene=pasture-500 threads=7 defaults=true alive=500 spread=19.3 digest=f72e67637a3c2162 insn/tick=30871925 cyc/tick=8550003 entity p50=0.565ms p95=0.631ms compute p50=0.429ms p95=0.467ms commit p50=0.133ms p95=0.167ms
+game-v2 round=3 load=19.82 scene=pasture-500 threads=7 defaults=true alive=500 spread=19.3 digest=f72e67637a3c2162 insn/tick=28098026 cyc/tick=7377706 entity p50=0.522ms p95=0.589ms compute p50=0.386ms p95=0.429ms commit p50=0.134ms p95=0.165ms
+game-base round=1 load=19.82 scene=tower-3x3 threads=7 defaults=true alive=350 spread=7.1 digest=9fa19320b427effd insn/tick=31185148 cyc/tick=8533778 entity p50=0.614ms p95=0.654ms compute p50=0.410ms p95=0.433ms commit p50=0.204ms p95=0.227ms
+game-v2 round=1 load=19.82 scene=tower-3x3 threads=7 defaults=true alive=350 spread=7.1 digest=9fa19320b427effd insn/tick=29110030 cyc/tick=8804786 entity p50=0.624ms p95=0.661ms compute p50=0.421ms p95=0.449ms commit p50=0.202ms p95=0.224ms
+game-base round=2 load=19.82 scene=tower-3x3 threads=7 defaults=true alive=350 spread=7.1 digest=9fa19320b427effd insn/tick=31201823 cyc/tick=9252440 entity p50=0.645ms p95=0.685ms compute p50=0.440ms p95=0.464ms commit p50=0.204ms p95=0.231ms
+game-v2 round=2 load=19.82 scene=tower-3x3 threads=7 defaults=true alive=350 spread=7.1 digest=9fa19320b427effd insn/tick=29125951 cyc/tick=8528020 entity p50=0.611ms p95=0.645ms compute p50=0.411ms p95=0.433ms commit p50=0.199ms p95=0.220ms
+game-base round=3 load=19.82 scene=tower-3x3 threads=7 defaults=true alive=350 spread=7.1 digest=9fa19320b427effd insn/tick=31182824 cyc/tick=9145077 entity p50=0.640ms p95=0.692ms compute p50=0.435ms p95=0.464ms commit p50=0.204ms p95=0.240ms
+game-v2 round=3 load=18.47 scene=tower-3x3 threads=7 defaults=true alive=350 spread=7.1 digest=9fa19320b427effd insn/tick=29085160 cyc/tick=9044676 entity p50=0.648ms p95=0.970ms compute p50=0.436ms p95=0.733ms commit p50=0.189ms p95=0.263ms
+game-base round=1 load=18.47 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=21326704 cyc/tick=9279328 entity p50=2.340ms p95=4.377ms compute p50=2.120ms p95=3.977ms commit p50=0.223ms p95=0.336ms
+game-v2 round=1 load=18.47 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=19935561 cyc/tick=8769481 entity p50=2.273ms p95=3.919ms compute p50=2.036ms p95=3.564ms commit p50=0.220ms p95=0.299ms
+game-base round=2 load=18.47 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=21343304 cyc/tick=9685684 entity p50=2.436ms p95=4.110ms compute p50=2.176ms p95=3.771ms commit p50=0.239ms p95=0.338ms
+game-v2 round=2 load=26.60 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=19922115 cyc/tick=8516422 entity p50=2.247ms p95=3.647ms compute p50=2.035ms p95=3.381ms commit p50=0.200ms p95=0.277ms
+game-base round=3 load=26.60 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=21312584 cyc/tick=9304927 entity p50=2.390ms p95=4.006ms compute p50=2.149ms p95=3.666ms commit p50=0.213ms p95=0.321ms
+game-v2 round=3 load=26.60 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=19929972 cyc/tick=8549072 entity p50=2.228ms p95=3.681ms compute p50=2.016ms p95=3.408ms commit p50=0.204ms p95=0.288ms
+game-base round=1 load=31.18 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=21467410 cyc/tick=5461803 entity p50=0.446ms p95=0.704ms compute p50=0.378ms p95=0.638ms commit p50=0.065ms p95=0.095ms
+game-v2 round=1 load=31.18 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=19984788 cyc/tick=5001162 entity p50=0.433ms p95=0.657ms compute p50=0.365ms p95=0.595ms commit p50=0.064ms p95=0.091ms
+game-base round=2 load=31.18 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=21370782 cyc/tick=5499747 entity p50=0.445ms p95=0.681ms compute p50=0.371ms p95=0.613ms commit p50=0.067ms p95=0.092ms
+game-v2 round=2 load=31.18 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=20015232 cyc/tick=5221883 entity p50=0.431ms p95=0.646ms compute p50=0.361ms p95=0.590ms commit p50=0.065ms p95=0.092ms
+game-base round=3 load=31.18 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=21340439 cyc/tick=5433413 entity p50=0.447ms p95=0.681ms compute p50=0.380ms p95=0.621ms commit p50=0.067ms p95=0.092ms
+game-v2 round=3 load=31.18 scene=chase-obstacles threads=7 defaults=true alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 insn/tick=20104301 cyc/tick=5340439 entity p50=0.438ms p95=0.663ms compute p50=0.369ms p95=0.609ms commit p50=0.062ms p95=0.090ms
+```
+
 ### 待编号.4 mob_stress 和整服
 
 `mob_stress` 三个场景 7 线程，整个测试进程的指令 / 周期（基点和最终版交替两次）：
@@ -4399,8 +4474,8 @@ game-v1 round=2 load=30.11 scene=chase-obstacles threads=4 alive=200 spread=12.7
 
 ### 待编号.5 验收
 
-代码提交 `3d3bff530`（`origin/main` 没有新提交），对拍汇总（`mc-bamboo-vanilla` 和 `cache_diff` 都是这一提交的
-release 二进制）：
+验收做了两遍：代码提交 `3d3bff530`（当时 `origin/main` 还是起点）和合进 `origin/main` `991b4e85a` 的合并
+提交 `bcae00824`。两遍的对拍汇总相同（`mc-bamboo-vanilla` 和 `cache_diff` 都是对应提交的 release 二进制）：
 
 ```text
 [entity-oracle java]          ENTITY ORACLE: 163 cases, 3513 steps, 0 mismatches
@@ -4445,21 +4520,47 @@ game-v2 scene=chase-obstacles threads=2 defaults=true alive=200 spread=13.0 dige
 测试（debug）：`cargo test -p mc-bamboo-world -p mc-bamboo-blocks -p mc-bamboo-game -p mc-bamboo-loadtest`
 
 ```text
+# 合并前（3d3bff530）
 mc-bamboo-world     228 passed; 0 failed; 5 ignored
 mc-bamboo-blocks   1648 passed; 0 failed; 10 ignored
 mc-bamboo-game     2324 passed; 0 failed; 38 ignored（另 5 个集成测试文件 17 项全过）
 mc-bamboo-loadtest   48 passed; 0 failed; 0 ignored
+# 合并后（bcae00824）
+mc-bamboo-world     228 passed; 0 failed; 5 ignored
+mc-bamboo-blocks   1648 passed; 0 failed; 10 ignored
+mc-bamboo-game     第 1 遍 2335 passed; 1 failed; 38 ignored；第 2–4 遍 2336 passed; 0 failed; 38 ignored
+                   （另 5 个集成测试文件 17 项全过）
+mc-bamboo-loadtest   48 passed; 0 failed; 0 ignored
+```
+
+失败的那一项是 main 新加的 `world::datapack_tests::two_worlds_in_one_process_read_their_own_tags`，
+`crates/mc-bamboo-game/src/region/column.rs:364` 的调试断言「版本号说是原样，逐项比较却不认为原样：有写
+路径没换版本号」。把这一项单独并发 12 份、各跑 5 轮（调试版测试二进制直接跑，`--test-threads 1`）：
+
+```text
+合并后的分支（bcae00824）   5 failed of 60    2 failed of 60
+不含这次改动的 main（991b4e85a）   4 failed of 60    7 failed of 60
 ```
 
 协议探针：
 
 ```text
+# 合并前（3d3bff530）
 tools/probe.sh . 35850
   PROBE RESULT 951/951 checks passed
   shutdown: fresh server exited normally
   WORLD-DIR RESULT: official codecs read every item; broken-file self-check passed
 PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default tools/probe.sh . 35860
   PROBE RESULT 951/951 checks passed
+  shutdown: fresh server exited normally
+  WORLD-DIR RESULT: official codecs read every item; broken-file self-check passed
+# 合并后（bcae00824；main 加了检查项）
+tools/probe.sh . 35850
+  PROBE RESULT 973/973 checks passed
+  shutdown: fresh server exited normally
+  WORLD-DIR RESULT: official codecs read every item; broken-file self-check passed
+PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default tools/probe.sh . 35860
+  PROBE RESULT 973/973 checks passed
   shutdown: fresh server exited normally
   WORLD-DIR RESULT: official codecs read every item; broken-file self-check passed
 ```
