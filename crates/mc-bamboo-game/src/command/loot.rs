@@ -1,10 +1,14 @@
 //! `/loot`：用战利品表产出物品并分发到目标。
 //!
-//! 目标 `give`、`insert`、`replace`、`spawn` 已接上；来源 `kill` 和 `fish` 要
-//! 别的实体系统，命令树照官方注册，执行时返回合理的失败。
+//! 目标 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine`、`fish` 已接上；来源
+//! `kill` 要实体的掉落表和伤害来源，命令树照官方注册，执行时返回合理的失败。
 //!
 //! 战利品表求值读写全世界一份的按名随机序列（`Global.random_sequences`），所以 `/loot`
 //! 是全局类命令（岛的实施计划 3.3「岛的随机源」第 2 条、4.4），在主控上执行。
+//!
+//! Targets `give`, `insert`, `replace` and `spawn` and sources `loot`, `mine` and `fish`
+//! are wired; the `kill` source needs entity loot tables and damage sources, so it is
+//! registered like vanilla and fails cleanly when run.
 //!
 //! Loot tables read and advance the world's one set of named random
 //! sequences (`Global.random_sequences`), so `/loot` is a global command
@@ -14,23 +18,25 @@ use std::sync::Arc;
 
 use mc_bamboo_blocks::{
     BlockState, World,
-    entity::{Entity, EntityKind},
+    entity::{Entity, EntityKind, KindPublic},
 };
-use mc_bamboo_command::{ParsedCommand, Value};
-use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_command::{NodeKind, ParsedCommand, Value};
+use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::blocks;
 use mc_bamboo_loot::{LootParams, LootStack, LootTable, Position};
 use mc_bamboo_protocol::{
     item::ItemStack,
+    packet::play::EquipmentSlot,
     text::{Component, TranslateArg},
 };
 
 use crate::command::CommandWorld;
 use crate::{
     command::{
-        blocks::block_position,
+        blocks::{block_position, loaded_block},
+        command_world::Dims,
         feedback::{self, CommandFail, fail, fail_with},
-        players, select, source,
+        players, predicate_view, select, source,
     },
     container::kind_of,
     global::Global,
@@ -102,7 +108,7 @@ variants! {
     replace_entity_fish: Fish, ReplaceEntity;
 }
 
-/// `kill` / `fish` 的反馈里要带上目标名；没有目标名时用空字符串。
+/// `kill` 的反馈里要带上目标名；没有目标名时用空字符串。
 fn parsed_target_name(parsed: &ParsedCommand) -> String {
     parsed
         .get("target")
@@ -111,11 +117,11 @@ fn parsed_target_name(parsed: &ParsedCommand) -> String {
         .unwrap_or_default()
 }
 
-/// 官方 `LootCommand` 的四类来源里，Bamboo 现在只求 `loot` 和 `mine`。
-/// `kill` / `fish` 要实体掉落表和钓鱼参数，暂不支持。
+/// 官方 `LootCommand` 的四类来源里，Bamboo 现在求 `loot`、`mine` 和 `fish`。
+/// `kill` 要实体掉落表和伤害来源，暂不支持。
 fn need_entity(request: &Request, parsed: &ParsedCommand) -> Result<(), CommandFail> {
     match request.source {
-        Source::Kill | Source::Fish => {
+        Source::Kill => {
             let target = parsed_target_name(parsed);
             Err(fail_with(
                 "commands.drop.no_loot_table.entity",
@@ -135,11 +141,6 @@ fn loot_command(
 ) -> Result<(), CommandFail> {
     need_entity(&request, parsed)?;
     let command_source = source::of(region, id);
-    let source_position = parsed
-        .get("pos")
-        .and_then(Value::as_block_pos)
-        .map(|coords| block_position(coords, command_source))
-        .unwrap_or(BlockPos::containing(command_source.position));
     let target_position = parsed
         .get("targetPos")
         .and_then(Value::as_block_pos)
@@ -148,18 +149,12 @@ fn loot_command(
         Some(coords) => source::position(coords, command_source),
         None => command_source.position,
     };
-    let name = match request.source {
-        Source::Mine => region.chunks.block(source_position).and_then(|state| {
-            mc_bamboo_data::loot::block_loot_table(BlockState(state).block().name)
-        }),
-        _ => None,
-    };
-    let stacks = evaluate(
+    let (stacks, name) = evaluate(
         region,
         &global.random_sequences,
         parsed,
         &request,
-        source_position,
+        command_source,
     )?;
     // 官方 `CommandResponseTracker<ItemStack>`：每送达一堆 `track` 一次（给玩家时每名玩家各算，
     // 替换槽位时每写一格算一次），返回值就是这个总数。
@@ -366,49 +361,71 @@ fn slot_index(parsed: &ParsedCommand) -> Result<i32, CommandFail> {
     Err(fail("argument.slot.invalid"))
 }
 
+/// 求出掉落，连同反馈里要报的表名（只有 `mine` 报，官方 `RESPONSE_WITH_LOOT_TABLE`）。
+///
+/// 参数的取值顺序照官方各来源的 lambda：先表、再坐标（`getLoadedBlockPos`）、最后工具，
+/// 哪一步报错就停在哪一步。
+///
+/// Rolls the drops, with the table name the feedback reports (only `mine` does, vanilla
+/// `RESPONSE_WITH_LOOT_TABLE`). Arguments resolve in the order of each vanilla source
+/// lambda: the table, then the position (`getLoadedBlockPos`), then the tool; the first
+/// failure stops there.
 fn evaluate(
-    region: &Region,
+    region: &CommandWorld<'_>,
     sequences: &mc_bamboo_loot::RandomSequences,
     parsed: &ParsedCommand,
     request: &Request,
-    pos: BlockPos,
-) -> Result<Vec<LootStack>, CommandFail> {
+    command_source: source::Source,
+) -> Result<(Vec<LootStack>, Option<&'static str>), CommandFail> {
     let fallback = region.random.source();
     let level = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    // 三个来源都把来源实体放进 `THIS_ENTITY`（`withOptionalParameter`，没有实体就不放）。
+    // All three sources put the source entity into `THIS_ENTITY` (optional, left out
+    // without an entity).
+    let this_entity = command_source
+        .entity
+        .and_then(|entity| predicate_view::entity_view(region.holder(entity), entity, 0));
+    let roll = |table: &LootTable, params: &LootParams<'_>| {
+        table
+            .get_random_items_with_seed(params, 0, Some(sequences), fallback)
+            .map_err(|_| fail("command.failed"))
+    };
     match request.source {
         Source::Loot => {
-            // `ResourceOrIdArgument.lootTable`：名字取世界当前那一代的表；内联值按
-            // `LootTable.DIRECT_CODEC` 解码，里面按名字的引用同样看这一代。
-            // `ResourceOrIdArgument.lootTable`: a name is the table of the world's current
-            // generation; an inline value decodes as `LootTable.DIRECT_CODEC`, with its
-            // references by name resolved in the same generation.
-            let data = &region.global.data.loot;
-            let table = match parsed.get("loot_table") {
-                Some(Value::String(name)) => {
-                    data.table(name).map_err(|_| fail("command.failed"))?
-                }
-                Some(Value::Nbt(tag)) => {
-                    let json = super::predicate_view::tag_to_json(tag, None);
-                    Arc::new(
-                        data.scope(|| LootTable::parse(&json))
-                            .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?,
-                    )
-                }
-                _ => return Err(fail("command.failed")),
-            };
-            let mut params = LootParams::new(0.0).with_origin(Position::new(
-                f64::from(pos.x),
-                f64::from(pos.y),
-                f64::from(pos.z),
-            ));
+            // 官方 `dropChestLoot`：`ORIGIN` 是来源的精确位置（不是方块坐标），
+            // `LootContextParamSets.CHEST`。
+            // Vanilla `dropChestLoot`: `ORIGIN` is the source's exact position (not a
+            // block position), `LootContextParamSets.CHEST`.
+            let table = loot_table(region, parsed)?;
+            let origin = command_source.position;
+            let mut params =
+                LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
             params.level = Some(&level);
-            table
-                .get_random_items_with_seed(&params, 0, Some(sequences), fallback)
-                .map_err(|_| fail("command.failed"))
+            params.this_entity = this_entity;
+            Ok((roll(&table, &params)?, None))
+        }
+        Source::Fish => {
+            // 官方 `dropFishingLoot`：`ORIGIN` 是方块中心，`TOOL` 是给的工具，
+            // `LootContextParamSets.FISHING`；反馈不带表名。
+            // Vanilla `dropFishingLoot`: `ORIGIN` is the block centre and `TOOL` the given
+            // tool, `LootContextParamSets.FISHING`; the feedback has no table name.
+            let table = loot_table(region, parsed)?;
+            let pos = loaded_pos(region, parsed, command_source)?;
+            let tool = tool(region, parsed, command_source)?;
+            let mut params = LootParams::new(0.0).with_origin(block_centre(pos));
+            params.level = Some(&level);
+            params.tool = Some(crate::loot_stacks::from_item(&tool));
+            params.this_entity = this_entity;
+            Ok((roll(&table, &params)?, None))
         }
         Source::Mine => {
-            // 官方 `LootCommand.dropBlockLoot` 先取方块实体，再按方块掉落表求值。
-            // Vanilla `LootCommand.dropBlockLoot` takes the block entity before evaluating.
+            // 官方 `dropBlockLoot`：先取方块和方块实体，没有掉落表报错；`ORIGIN` 是方块中心，
+            // 再放 `BLOCK_STATE`、`BLOCK_ENTITY`、`THIS_ENTITY` 和 `TOOL`。
+            // Vanilla `dropBlockLoot`: the block and its block entity first, failing without
+            // a loot table; `ORIGIN` is the block centre, then `BLOCK_STATE`, `BLOCK_ENTITY`,
+            // `THIS_ENTITY` and `TOOL`.
+            let pos = loaded_pos(region, parsed, command_source)?;
+            let tool = tool(region, parsed, command_source)?;
             let state = region
                 .chunks
                 .block(pos)
@@ -418,7 +435,7 @@ fn evaluate(
             else {
                 return Err(fail_with(
                     "commands.drop.no_loot_table.block",
-                    [state.block().name.into()],
+                    [block_name(state).into()],
                 ));
             };
             let table = region
@@ -427,20 +444,129 @@ fn evaluate(
                 .loot
                 .table(table_name)
                 .map_err(|_| fail("command.failed"))?;
-            let mut params = LootParams::new(0.0).with_origin(Position::new(
-                f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + 0.5,
-                f64::from(pos.z) + 0.5,
-            ));
+            let mut params = LootParams::new(0.0).with_origin(block_centre(pos));
             params.block_state = Some(state);
             params.block_entity = crate::block_drops::collect_from_region(region, pos);
+            params.this_entity = this_entity;
+            params.tool = Some(crate::loot_stacks::from_item(&tool));
             params.level = Some(&level);
-            table
-                .get_random_items_with_seed(&params, 0, Some(sequences), fallback)
-                .map_err(|_| fail("command.failed"))
+            Ok((roll(&table, &params)?, Some(table_name)))
         }
-        Source::Kill | Source::Fish => unreachable!("need_entity 已经挡住"),
+        Source::Kill => unreachable!("need_entity 已经挡住"),
     }
+}
+
+/// `ResourceOrIdArgument.lootTable`：名字取世界当前那一代的表；内联值按
+/// `LootTable.DIRECT_CODEC` 解码，里面按名字的引用同样看这一代。
+///
+/// `ResourceOrIdArgument.lootTable`: a name is the table of the world's current
+/// generation; an inline value decodes as `LootTable.DIRECT_CODEC`, with its references
+/// by name resolved in the same generation.
+fn loot_table(region: &Region, parsed: &ParsedCommand) -> Result<Arc<LootTable>, CommandFail> {
+    let data = &region.global.data.loot;
+    match parsed.get("loot_table") {
+        Some(Value::String(name)) => data.table(name).map_err(|_| fail("command.failed")),
+        Some(Value::Nbt(tag)) => {
+            let json = super::predicate_view::tag_to_json(tag, None);
+            Ok(Arc::new(data.scope(|| LootTable::parse(&json)).map_err(
+                |_| fail("argument.resource_or_id.failed_to_parse"),
+            )?))
+        }
+        _ => Err(fail("command.failed")),
+    }
+}
+
+/// `BlockPosArgument.getLoadedBlockPos(context, "pos")`。
+fn loaded_pos(
+    region: &Region,
+    parsed: &ParsedCommand,
+    command_source: source::Source,
+) -> Result<BlockPos, CommandFail> {
+    let coords = parsed
+        .get("pos")
+        .and_then(Value::as_block_pos)
+        .ok_or_else(|| fail("command.failed"))?;
+    loaded_block(region, block_position(coords, command_source))
+}
+
+/// `Vec3.atCenterOf(pos)`。
+fn block_centre(pos: BlockPos) -> Position {
+    Position::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    )
+}
+
+/// 官方 `Block.getName()`：`block.<命名空间>.<路径>` 的翻译组件。
+///
+/// Vanilla `Block.getName()`: the `block.<namespace>.<path>` translation.
+fn block_name(state: BlockState) -> Component {
+    let name = state.block().name;
+    let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    Component::translate(format!("block.{namespace}.{path}"), [])
+}
+
+/// `mine` / `fish` 后缀给的工具：没写是 `ItemStack.EMPTY`，`<tool>` 是
+/// `ItemInput.createItemStack(1)`（堆叠上限和组件校验照常报错），`mainhand` / `offhand`
+/// 是来源实体那只手里的物品（`getSourceHandItem`）。官方只把它放进 `TOOL`，不扣耐久。
+///
+/// The tool a `mine` / `fish` suffix gives: none is `ItemStack.EMPTY`, `<tool>` is
+/// `ItemInput.createItemStack(1)` (stack limit and component checks fail as usual), and
+/// `mainhand` / `offhand` is the item in that hand of the source entity
+/// (`getSourceHandItem`). Vanilla only puts it into `TOOL` and never damages it.
+fn tool(
+    region: &CommandWorld<'_>,
+    parsed: &ParsedCommand,
+    command_source: source::Source,
+) -> Result<ItemStack, CommandFail> {
+    if let Some(item) = parsed.get("tool").and_then(Value::as_item) {
+        return super::item::create_item_stack(item, 1).map(|(stack, _)| stack);
+    }
+    let hand = match &super::commands().graph.node(parsed.action).kind {
+        NodeKind::Literal(name) if name == "mainhand" => Hand::Main,
+        NodeKind::Literal(name) if name == "offhand" => Hand::Off,
+        _ => return Ok(ItemStack::empty()),
+    };
+    source_hand_item(region, command_source, hand)
+}
+
+/// 官方 `getSourceHandItem`：`getEntityOrException`，不是 `LivingEntity` 报
+/// `commands.drop.no_held_items`（参数是实体显示名），是就取 `getItemBySlot`。
+///
+/// Vanilla `getSourceHandItem`: `getEntityOrException`; a non-`LivingEntity` fails with
+/// `commands.drop.no_held_items` (the entity's display name), otherwise `getItemBySlot`.
+fn source_hand_item(
+    region: &CommandWorld<'_>,
+    command_source: source::Source,
+    hand: Hand,
+) -> Result<ItemStack, CommandFail> {
+    let entity = source::entity_or_exception(command_source)?;
+    let holder = region.holder(entity);
+    match entity {
+        select::Target::Player(id) => {
+            if let Some(player) = holder.players.get(&id) {
+                return Ok(player.inventory.held(hand).clone());
+            }
+        }
+        select::Target::World(uid) => {
+            if let Some(public) = holder.entities.public_at(uid)
+                && let KindPublic::Mob(mob) = &public.kind
+            {
+                let slot = match hand {
+                    Hand::Main => EquipmentSlot::MainHand,
+                    Hand::Off => EquipmentSlot::OffHand,
+                };
+                return Ok(mob
+                    .equipment
+                    .iter()
+                    .find(|(worn, _)| *worn == slot)
+                    .map_or_else(ItemStack::empty, |(_, stack)| stack.clone()));
+            }
+        }
+    }
+    let name = source::display_name(region, entity).unwrap_or_else(|| Component::text(""));
+    Err(fail_with("commands.drop.no_held_items", [name.into()]))
 }
 
 fn distribute_container(
@@ -491,7 +617,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        command::{self, commands},
+        command::{self, commands, test_support::Scene},
         global::Global,
         inbound::PlayerId,
         player::Player,
@@ -600,14 +726,15 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_sources_return_a_failure_without_changing_the_inventory() {
+    fn the_kill_source_returns_a_failure_without_changing_the_inventory() {
         let (mut global, mut region, id) = world();
-        for text in [
+        command::on_command(
+            &mut global,
+            &mut region,
+            id,
             "loot give Kitten kill Kitten",
-            "loot give Kitten fish minecraft:gameplay/fishing 8 -59 8",
-        ] {
-            command::on_command(&mut global, &mut region, id, text, None);
-        }
+            None,
+        );
         assert!(
             region.players[&id]
                 .inventory
@@ -715,5 +842,158 @@ mod tests {
                 .parse("loot spawn 8 -59 8 kill Kitten", 2)
                 .is_ok()
         );
+    }
+
+    fn scene() -> Scene {
+        Scene::new(&[("Kitten", 2)])
+    }
+
+    fn held(scene: &Scene, hand: mc_bamboo_core::Hand) -> mc_bamboo_protocol::item::ItemStack {
+        scene.region.players[&scene.id(0)]
+            .inventory
+            .held(hand)
+            .clone()
+    }
+
+    /// 官方 `LootCommand` 的 `mine <pos> [<tool>|mainhand|offhand]`：工具整堆（带组件）放进
+    /// `TOOL`，不写就是空栈；`mainhand` / `offhand` 取来源实体那只手，不扣耐久。
+    ///
+    /// Vanilla `LootCommand` `mine <pos> [<tool>|mainhand|offhand]`: the whole tool stack
+    /// (components included) goes into `TOOL`, an empty stack without one; `mainhand` /
+    /// `offhand` take that hand of the source entity and never damage it.
+    #[test]
+    fn mine_puts_the_whole_tool_into_the_loot_context() {
+        let mut scene = scene();
+        let y = mc_bamboo_world::flat::surface_y();
+        scene.run(&format!("setblock 2 {y} 2 stone"));
+        let mined = |scene: &mut Scene, suffix: &str| {
+            scene.run(&format!("loot give @s mine 2 {y} 2{suffix}")).0
+        };
+        let single = |item: &str| {
+            format!(
+                "commands.drop.success.single_with_table(1, chat.square_brackets(block.minecraft.{item}), minecraft:blocks/stone)"
+            )
+        };
+        assert_eq!(mined(&mut scene, ""), [single("cobblestone")]);
+        assert_eq!(
+            mined(&mut scene, " diamond_pickaxe[enchantments={silk_touch:1}]"),
+            [single("stone")]
+        );
+        assert_eq!(
+            mined(&mut scene, " diamond_pickaxe"),
+            [single("cobblestone")]
+        );
+        scene.run("item replace entity @s weapon.mainhand with diamond_pickaxe[damage=5,enchantments={silk_touch:1}]");
+        let before = held(&scene, mc_bamboo_core::Hand::Main);
+        assert_eq!(mined(&mut scene, " mainhand"), [single("stone")]);
+        assert_eq!(
+            held(&scene, mc_bamboo_core::Hand::Main),
+            before,
+            "the tool is not damaged"
+        );
+        assert_eq!(mined(&mut scene, " offhand"), [single("cobblestone")]);
+        scene.run(&format!("setblock 2 {y} 2 oak_leaves"));
+        let (messages, result) = scene.run(&format!("loot give @s mine 2 {y} 2 shears"));
+        assert_eq!(
+            messages,
+            [
+                "commands.drop.success.single_with_table(1, chat.square_brackets(block.minecraft.oak_leaves), minecraft:blocks/oak_leaves)"
+            ]
+        );
+        assert_eq!(result, Some(1));
+    }
+
+    /// `getLoadedBlockPos`、`getSourceHandItem` 和没有掉落表的方块照官方报错。
+    ///
+    /// `getLoadedBlockPos`, `getSourceHandItem` and blocks without a loot table fail like
+    /// vanilla.
+    #[test]
+    fn mine_failures_follow_the_official_checks() {
+        let mut scene = scene();
+        let y = mc_bamboo_world::flat::surface_y();
+        assert_eq!(
+            scene.run(&format!("loot give @s mine 3 {} 3", y + 3)),
+            (
+                vec!["commands.drop.no_loot_table.block(block.minecraft.air)".to_owned()],
+                None
+            )
+        );
+        assert_eq!(
+            scene.run("loot give @s mine 0 400 0 shears"),
+            (vec!["argument.pos.outofworld".to_owned()], None)
+        );
+        // `createItemStack` 的组件校验：能叠又有耐久的物品不行。
+        // The `createItemStack` component check: stackable and damageable does not work.
+        let (messages, result) = scene.run(&format!(
+            "loot give @s mine 2 {y} 2 stick[max_damage=3,max_stack_size=2]"
+        ));
+        assert_eq!(result, None);
+        assert!(
+            messages[0].starts_with("arguments.item.malformed("),
+            "{messages:?}"
+        );
+        // 不是活体的来源没有手。
+        // A non-living source has no hands.
+        scene.run(&format!("summon minecart 4 {} 6", y + 1));
+        let (_, result) = scene.run(&format!(
+            "execute as @e[type=minecart] run loot give Kitten mine 2 {y} 2 mainhand"
+        ));
+        assert_eq!(result, None);
+        assert!(
+            region_items(&scene).is_empty(),
+            "nothing is given: {:?}",
+            region_items(&scene)
+        );
+    }
+
+    fn region_items(scene: &Scene) -> Vec<i32> {
+        scene.region.players[&scene.id(0)]
+            .inventory
+            .slots
+            .iter()
+            .filter(|stack| !stack.is_empty())
+            .map(|stack| stack.item)
+            .collect()
+    }
+
+    /// 官方 `dropFishingLoot`：`TOOL` 是给的工具，`THIS_ENTITY` 是来源，`ORIGIN` 是方块中心，
+    /// 反馈不带表名。
+    ///
+    /// Vanilla `dropFishingLoot`: `TOOL` is the given tool, `THIS_ENTITY` the source and
+    /// `ORIGIN` the block centre; the feedback carries no table name.
+    #[test]
+    fn fish_rolls_with_the_tool_the_source_and_the_block_centre() {
+        let mut scene = scene();
+        let table = "{pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\",condition:{type:\"minecraft:all_of\",terms:[{type:\"minecraft:match_tool\",predicate:{items:\"minecraft:shears\"}},{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}},{type:\"minecraft:location_check\",predicate:{position:{x:5.5,z:5.5}}}]}}]}]}";
+        let y = mc_bamboo_world::flat::surface_y();
+        let (messages, result) = scene.run(&format!("loot give @s fish {table} 5 {y} 5 shears"));
+        assert_eq!(
+            messages,
+            ["commands.drop.success.single(1, chat.square_brackets(item.minecraft.stick))"]
+        );
+        assert_eq!(result, Some(1));
+        let (messages, result) = scene.run(&format!("loot give @s fish {table} 5 {y} 5"));
+        assert_eq!(messages, ["commands.drop.success.multiple(0)"]);
+        assert_eq!(result, Some(0));
+        scene.run("item replace entity @s weapon.offhand with shears");
+        let (_, result) = scene.run(&format!("loot give @s fish {table} 5 {y} 5 offhand"));
+        assert_eq!(result, Some(1));
+    }
+
+    /// 官方 `dropChestLoot`：`ORIGIN` 是来源的精确位置（不取整到方块），`THIS_ENTITY` 是来源。
+    ///
+    /// Vanilla `dropChestLoot`: `ORIGIN` is the source's exact position (not floored to a
+    /// block) and `THIS_ENTITY` the source.
+    #[test]
+    fn a_table_source_sees_the_exact_source_position_and_entity() {
+        let mut scene = scene();
+        let (messages, result) = scene.run(
+            "loot give @s loot {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\",condition:{type:\"minecraft:all_of\",terms:[{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}},{type:\"minecraft:location_check\",predicate:{position:{x:8.5,z:8.5}}}]}}]}]}",
+        );
+        assert_eq!(
+            messages,
+            ["commands.drop.success.single(1, chat.square_brackets(item.minecraft.stick))"]
+        );
+        assert_eq!(result, Some(1));
     }
 }

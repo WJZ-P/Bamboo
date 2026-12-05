@@ -248,6 +248,12 @@ fn break_and_collect(server: &mut Harness) -> Vec<ItemStack> {
         respawn: None,
     };
     let region = server.region();
+    let tool = region
+        .players
+        .get(&crate::inbound::PlayerId(0))
+        .map_or_else(ItemStack::empty, |player| {
+            player.inventory.held(Hand::Main).clone()
+        });
     let (mut level, ticks) = region.block_level();
     let result = destroy_block(&mut level, ticks, &actor, AT);
     assert_eq!(result.result, InteractionResult::Success);
@@ -256,6 +262,7 @@ fn break_and_collect(server: &mut Harness) -> Vec<ItemStack> {
         broken,
         AT,
         crate::inbound::PlayerId(0),
+        &tool,
         block_entity,
     );
     region

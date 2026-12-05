@@ -55,6 +55,30 @@ pub fn component_json(patch: &ComponentPatch) -> Components {
     out
 }
 
+/// 物品堆连全部组件（含移除项 `!名字`）一起变成战利品物品堆：官方把真实的 `ItemStack`
+/// 原样放进 `TOOL` 等参数，物品谓词和修饰器看到的是它的全部组件。
+///
+/// The whole stack, every component included (removals as `!name`), as a loot stack:
+/// vanilla puts the real `ItemStack` into `TOOL` and friends, so item predicates and
+/// modifiers see all of its components.
+pub fn from_item(stack: &ItemStack) -> LootStack {
+    if stack.is_empty() {
+        return LootStack::empty();
+    }
+    let patch = stack.patch();
+    let mut out = LootStack::new(stack.item, stack.count);
+    out.components = component_json(&patch);
+    for (kind, entry) in patch.entries() {
+        if matches!(entry, PatchEntry::Removed)
+            && let Some(name) =
+                mc_bamboo_data::registries::data_component_type::NAMES.get(*kind as usize)
+        {
+            out.components.insert(format!("!{name}"), Value::Null);
+        }
+    }
+    out
+}
+
 /// 把战利品表的一堆变成游戏里的物品堆。
 ///
 /// 组件名带 `!` 前缀或值为 `null` 的项写成 `PatchEntry::Removed`。

@@ -61,11 +61,16 @@ pub fn required_compound<'a>(
     compound(required(entries, name)?)
 }
 
-/// 官方 `Codec.STRING`。
+/// 官方 `Codec.STRING`。文案照 `NbtOps.getStringValue` 的 `Not a string`：命令里的组件解析
+/// 失败时它会原样进 `arguments.item.component.malformed` 发给玩家。
+///
+/// Vanilla `Codec.STRING`. The message is `NbtOps.getStringValue`'s `Not a string`: a
+/// component that fails to parse in a command shows it inside
+/// `arguments.item.component.malformed`.
 pub fn string(tag: &Tag) -> Result<&str> {
     match tag {
         Tag::String(value) => Ok(value),
-        _ => Err(Error::new("expected a string")),
+        _ => Err(Error::new("Not a string")),
     }
 }
 
@@ -196,11 +201,21 @@ pub fn byte_array(tag: &Tag) -> Result<&[i8]> {
     }
 }
 
-/// 一个注册表条目名查 ID。查不到时返回错误。
+/// 一个注册表条目名查 ID。查不到时返回错误，文案照官方 `RegistryOps` 的
+/// `Failed to get element <名字> from registry <注册表>`：命令里的组件解析失败时它原样进
+/// `arguments.item.component.malformed` 发给玩家。
+///
+/// A registry entry name to its id. A miss is an error worded like vanilla
+/// `RegistryOps`: `Failed to get element <name> from registry <registry>`, which a
+/// command shows inside `arguments.item.component.malformed`.
 pub fn registry_id(registry: Registry, tag: &Tag) -> Result<i32> {
     let name = identifier(tag)?;
-    name_id(registry, &name)
-        .ok_or_else(|| Error::new(format!("{name} is not in {}", registry.name)))
+    name_id(registry, &name).ok_or_else(|| {
+        Error::new(format!(
+            "Failed to get element {name} from registry {}",
+            registry.name
+        ))
+    })
 }
 
 /// 一个注册表条目名查 ID。
