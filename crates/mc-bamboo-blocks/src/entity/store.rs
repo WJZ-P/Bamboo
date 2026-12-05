@@ -2478,6 +2478,54 @@ impl EntityStore {
         });
     }
 
+    /// 空间索引：和 `area` 相交、类型在 `types` 里（`None` 不限）的实体整行借读，按 uid 升序。
+    ///
+    /// Spatial query borrowing full rows that meet `area` and `types` (`None` for any),
+    /// in ascending uid order.
+    pub fn for_each_row_in(
+        &self,
+        area: Aabb,
+        types: Option<&[i32]>,
+        visit: &mut dyn FnMut(&EntityRow),
+    ) {
+        let (first, last) = section_range(&area);
+        if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
+            return;
+        }
+        with_query_scratch(|scratch| {
+            let consider = |row: usize, found: &mut Vec<(EntityUid, usize)>| {
+                let recorded = &self.boxes[row];
+                if recorded.passes(area, types) {
+                    found.push((recorded.uid, row));
+                }
+            };
+            if first == last {
+                if let Some(rows) = self.grid.get(&first) {
+                    let slice = rows.as_slice();
+                    note_grid_rows_read(slice.len());
+                    for &row in slice {
+                        consider(row, &mut scratch.found);
+                    }
+                }
+            } else {
+                self.for_each_grid_section_in(first, last, &mut |_, slice| {
+                    scratch.rows.extend_from_slice(slice);
+                });
+                scratch.rows.sort_unstable();
+                scratch.rows.dedup();
+                for &row in &scratch.rows {
+                    consider(row, &mut scratch.found);
+                }
+            }
+            visit_in_uid_order(&mut scratch.found, usize::MAX, |row| {
+                if let Some(entry) = self.slots.get(row).and_then(Option::as_ref) {
+                    visit(entry);
+                }
+                true
+            });
+        });
+    }
+
     /// 空间索引：和 `area` 相交的实体公开数据，按 uid 升序。
     pub fn for_each_in(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic)) {
         self.for_each_in_limited(area, usize::MAX, &mut |public| {

@@ -962,17 +962,21 @@ fn hurt_living_by_explosion_with_source(
     };
     let source_uid = source.map(|entity| entity.uid);
     let mob_griefing = world.block_game_rules().mob_griefing;
-    // `ServerExplosion.hurtEntities` 调 `level.getEntities(source, area)`：按所在段的官方
-    // 顺序借读范围内命中的行，跳过来源实体自身，不扫整张表、不克隆实体。
+    // `ServerExplosion.hurtEntities` 调 `level.getEntities(source, area)`：用空间索引借读
+    // 范围内命中的行，跳过来源实体自身，不扫整张表、不克隆实体。
+    // 注：官方真实 `EntitySectionStorage` 按所在段顺序，`MobOracle` 的 `TrackedEntities`
+    // 按加入顺序（等价 uid 升序，且 `wither_skeleton_creeper_skull` 依赖它），此处保持
+    // uid 升序。
     //
     // `ServerExplosion.hurtEntities` calls `level.getEntities(source, area)`: borrow
-    // matching rows in vanilla home-section order, skipping the source entity itself,
-    // without scanning the full table or cloning rows.
+    // matching rows through the spatial index, skipping the source entity itself,
+    // without scanning the table or cloning rows. Keeps ascending uid order to match
+    // `MobOracle`'s `TrackedEntities` (vanilla `EntitySectionStorage` uses section order).
     let mut candidates = Vec::new();
     world
         .level()
         .entities_table()
-        .for_each_row_by_home_section(area, None, &mut |row| {
+        .for_each_row_in(area, None, &mut |row| {
             let uid = row.public.uid;
             if Some(uid) == source_uid || row.public.removed {
                 return;
@@ -1781,18 +1785,19 @@ mod wind_charge_tests {
         assert_ne!(after_other.delta, Vec3::default());
     }
 
-    /// 爆炸按官方 `EntitySectionStorage` 所在段顺序伤实体（而非 uid 升序）：
-    /// 两只坐垫分别落在相邻两段，uid 较大的在段 x 较小的那一段先被打掉并生成掉落物。
+    /// 爆炸只命中范围内的实体，并保持 uid 升序处理（不漏跨段目标、不伤范围外实体）。
     #[test]
-    fn explosion_visits_entities_in_vanilla_home_section_order() {
+    fn explosion_hits_only_in_range_entities_in_uid_order() {
         let mut level = TestLevel::new();
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
-        // 第一个 uid 放在段 x=1 (x=17.5)，第二个 uid 放在段 x=0 (x=14.5)；爆炸中心在 (16.0, 64.0, 0.5)。
+        // 第一个 uid 在段 x=1 (x=17.5)，第二个 uid 在段 x=0 (x=14.5)，第三个在范围外 (x=40.5)。
         let in_sec_1 = world.spawn_entity(Entity::cushion(Vec3::new(17.5, 64.0, 0.5), 0));
         let in_sec_0 = world.spawn_entity(Entity::cushion(Vec3::new(14.5, 64.0, 0.5), 14));
+        let far = world.spawn_entity(Entity::cushion(Vec3::new(40.5, 64.0, 0.5), 1));
         assert!(in_sec_1 < in_sec_0);
         world.explode_wind_burst(Vec3::new(16.0, 64.0, 0.5), 4.0, 1.5);
+        assert!(world.entity(far).is_some(), "范围外的坐垫不应受影响");
         let drops: Vec<f64> = world
             .level()
             .entities_table()
@@ -1802,8 +1807,8 @@ mod wind_charge_tests {
             .collect();
         assert_eq!(drops.len(), 2);
         assert!(
-            (drops[0] - 14.5).abs() < 1.0 && (drops[1] - 17.5).abs() < 1.0,
-            "段 x=0 的坐垫应先掉物，实际顺序 {drops:?}"
+            (drops[0] - 17.5).abs() < 1.0 && (drops[1] - 14.5).abs() < 1.0,
+            "应按 uid 升序依次掉物，实际顺序 {drops:?}"
         );
     }
 
