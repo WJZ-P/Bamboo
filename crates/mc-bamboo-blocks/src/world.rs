@@ -5932,11 +5932,18 @@ impl<'a> World<'a> {
         }
         self.level.end_entity_tick();
         self.run_pathfinding_phase();
-        let spawned: Vec<_> = self
-            .level
-            .live_entities()
-            .into_iter()
-            .filter(|entity| after.iter().all(|ticked| ticked.id != entity.id))
+        // 表里还在、这一拍没 tick 过的（新生成的）按 uid 升序接在后面：只克隆这几行，
+        // 不再把整张表克隆一遍再逐个和 `after` 比。
+        // The rows still in the table that did not tick this step (new spawns) follow in
+        // uid order: clone just those rows instead of the whole table, and look the
+        // ticked ids up in a set instead of scanning `after` for each row.
+        let ticked: std::collections::HashSet<EntityUid> =
+            after.iter().map(|entity| entity.id).collect();
+        let table = self.level.entities_table();
+        let spawned: Vec<_> = table
+            .iter_public()
+            .filter(|public| !ticked.contains(&public.uid))
+            .filter_map(|public| table.get(public.uid))
             .collect();
         after.extend(spawned);
         after
@@ -5962,7 +5969,15 @@ impl<'a> World<'a> {
 
     /// 还在世界里的实体。已经 `discard` 的不在里面。
     ///
+    /// 整张实体表逐行克隆，只给测试和对拍用。游戏逻辑按范围、类型或 UUID 去查
+    /// （[`crate::entity::EntityStore::for_each_row_by_home_section`]、
+    /// [`crate::level::LevelEntities::for_each_entity_of_types_in`]、
+    /// [`crate::entity::EntityStore::uid_by_uuid`]），只借读用得到的那几行。
+    ///
     /// Entities still in the world. Discarded ones are absent.
+    ///
+    /// Clones the whole entity table row by row; for tests and oracles only. Game logic
+    /// queries by area, type or UUID and borrows just the rows it needs.
     pub fn live_entities(&self) -> Vec<crate::entity::Entity> {
         self.level.live_entities()
     }
