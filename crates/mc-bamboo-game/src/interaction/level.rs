@@ -2539,24 +2539,14 @@ pub(crate) fn player_loot_view(
     view
 }
 
+/// 游戏里的物品堆变成战利品视角。组件不在这里编码：原样带着网络字节走，谓词真的要读
+/// 某个组件时才解那一个，见 `LootStack::from_game_stack`。
+///
+/// A game item stack as a loot view. Components are not encoded here: the opaque bytes
+/// are carried over and one component is decoded when a predicate actually reads it, see
+/// `LootStack::from_game_stack`.
 pub(crate) fn game_stack_to_loot(stack: &ItemStack) -> mc_bamboo_loot::LootStack {
-    let mut out = mc_bamboo_loot::LootStack::new(stack.item, stack.count);
-    if let Some(mc_bamboo_protocol::components::ComponentValue::Enchantments(levels)) =
-        mc_bamboo_protocol::components::defaults::resolve(
-            stack.item,
-            &stack.patch(),
-            kinds::ENCHANTMENTS,
-        )
-    {
-        let mut map = std::collections::BTreeMap::new();
-        for &(id, level) in levels {
-            if let Some(name) = mc_bamboo_loot::enchantment_name(id) {
-                map.insert(name.to_owned(), level);
-            }
-        }
-        out.set_enchantment_levels(mc_bamboo_loot::ENCHANTMENTS_COMPONENT, map);
-    }
-    out
+    mc_bamboo_loot::LootStack::from_game_stack(stack)
 }
 
 #[cfg(test)]

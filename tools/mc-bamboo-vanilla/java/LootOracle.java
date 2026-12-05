@@ -405,17 +405,22 @@ public final class LootOracle {
     }
 
     /** {@link World#blockEntityDrop} 的题数。 */
-    private static final int BLOCK_ENTITY_FIXTURES = 5;
+    private static final int BLOCK_ENTITY_FIXTURES = 7;
 
     /**
-     * 带 `BLOCK_ENTITY` 的方块掉落题：装了钻石、改过名的潜影盒，以及几种饰纹陶罐（裂开的带四面
-     * 装饰、只有一面、没有装饰，和没裂开的）。都走 `BlockState.getDrops`，方块类的覆写先加
-     * 动态掉落（陶罐的 `minecraft:sherds`、潜影盒的 `minecraft:contents`）。
+     * 带 `BLOCK_ENTITY` 的方块掉落题：装了钻石、改过名的潜影盒，几种饰纹陶罐（裂开的带四面
+     * 装饰、只有一面、没有装饰，和没裂开的），以及两面旗帜（都改过名字，一面带一层图案、一面空图案）。
+     * 都走 `BlockState.getDrops`，方块类的覆写先加动态掉落（陶罐的 `minecraft:sherds`、
+     * 潜影盒的 `minecraft:contents`）。旗帜那两题看的是 `PatchedDataComponentMap.applyPatch`：
+     * 空图案和旗帜的默认组件相等，复制过去不进补丁。
      *
-     * Block drops with a `BLOCK_ENTITY`: a named shulker box with diamonds, and decorated
-     * pots (cracked with four decorations, with one, with none, and one not cracked). All go
-     * through `BlockState.getDrops`, so block overrides add their dynamic drops first (the
-     * pot's `minecraft:sherds`, the shulker box's `minecraft:contents`).
+     * Block drops with a `BLOCK_ENTITY`: a named shulker box with diamonds, decorated pots
+     * (cracked with four decorations, with one, with none, and one not cracked), and two
+     * banners (both named, one with a patterned layer and one with empty layers). All go through
+     * `BlockState.getDrops`, so block overrides add their dynamic drops first (the pot's
+     * `minecraft:sherds`, the shulker box's `minecraft:contents`). The banners cover
+     * `PatchedDataComponentMap.applyPatch`: empty layers equal the banner's own prototype,
+     * so copying them does not enter the patch.
      */
     private static int blockEntityCases(World world, Random random) {
         int excluded = 0;
@@ -789,6 +794,39 @@ public final class LootOracle {
                                 .result().orElseThrow());
                 componentJson.addProperty("minecraft:custom_name", "oracle box");
                 entity = chest;
+            } else if (fixture >= 5) {
+                // 旗帜：5 一层图案，6 空图案，都改过名字。`BannerBlockEntity.collectImplicitComponents`
+                // 两种都写 `banner_patterns`，空的那份和物品默认组件相等。
+                // Banners: 5 one layer, 6 empty layers; both named.
+                // `BannerBlockEntity.collectImplicitComponents` writes `banner_patterns` for
+                // both, and the empty one equals the item's prototype.
+                state = Blocks.BANNER.white().defaultBlockState();
+                var patternRegistry = registries.lookupOrThrow(
+                        net.minecraft.core.registries.Registries.BANNER_PATTERN);
+                var layers = fixture == 5
+                        ? new net.minecraft.world.level.block.entity.BannerPatternLayers(List.of(
+                                new net.minecraft.world.level.block.entity.BannerPatternLayers.Layer(
+                                        patternRegistry.listElements().findFirst().orElseThrow(),
+                                        net.minecraft.world.item.DyeColor.RED)))
+                        : net.minecraft.world.level.block.entity.BannerPatternLayers.EMPTY;
+                var banner = new net.minecraft.world.level.block.entity.BannerBlockEntity(
+                        BlockPos.ZERO, state);
+                setField(net.minecraft.world.level.block.entity.BannerBlockEntity.class,
+                        banner, "patterns", layers);
+                setField(net.minecraft.world.level.block.entity.BannerBlockEntity.class,
+                        banner, "name", Component.literal("oracle banner"));
+                componentJson.addProperty("minecraft:custom_name", "oracle banner");
+                // 空图案和旗帜的默认组件相等，`ItemStack.set` 不会把它写进补丁，所以这里也
+                // 不写进方块实体视图（和陶罐的 `PotDecorations.EMPTY` 一样）。
+                // Empty layers equal the banner's prototype, so `ItemStack.set` keeps them
+                // out of the patch and they stay out of the block-entity view too (like the
+                // pot's `PotDecorations.EMPTY`).
+                if (fixture == 5) {
+                    componentJson.add("minecraft:banner_patterns",
+                            net.minecraft.world.level.block.entity.BannerPatternLayers.CODEC
+                                    .encodeStart(ops, layers).getOrThrow());
+                }
+                entity = banner;
             } else {
                 // 陶罐：1 裂开、四面都有（前面那片带名字）；2 裂开、只有左面；3 裂开、没有装饰；
                 // 4 没裂开、四面都有。
@@ -1313,6 +1351,17 @@ public final class LootOracle {
             components.add("minecraft:pot_decorations",
                     net.minecraft.world.level.block.entity.PotDecorations.CODEC
                             .encodeStart(JsonOps.INSTANCE, pot).getOrThrow());
+        }
+        var banner = stack.get(DataComponents.BANNER_PATTERNS);
+        if (banner != null && !banner.layers().isEmpty()) {
+            JsonArray layers = new JsonArray();
+            for (var layer : banner.layers()) {
+                JsonObject one = new JsonObject();
+                one.addProperty("pattern", holderId(layer.pattern()));
+                one.addProperty("color", layer.color().getSerializedName());
+                layers.add(one);
+            }
+            components.add("minecraft:banner_patterns", layers);
         }
         Integer trade = stack.get(DataComponents.ADDITIONAL_TRADE_COST);
         if (trade != null) {

@@ -2649,6 +2649,9 @@ mod random_tick_bench;
 mod parallel_prep_bench;
 
 #[cfg(test)]
+mod loot_view_bench;
+
+#[cfg(test)]
 mod consume_tests;
 
 #[cfg(test)]

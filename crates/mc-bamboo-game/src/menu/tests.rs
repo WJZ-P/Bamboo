@@ -1255,7 +1255,12 @@ fn banners_and_pots_copy_their_block_entity_components() {
     let pot = BlockPos::new(3, banner.y, 0);
     fixture.place(banner, blocks::WHITE_BANNER);
     fixture.place(pot, blocks::DECORATED_POT);
-    let patterns = mc_bamboo_protocol::components::ComponentValue::BannerPatterns(vec![]);
+    let patterns = mc_bamboo_protocol::components::ComponentValue::BannerPatterns(vec![
+        mc_bamboo_protocol::components::value::BannerLayer {
+            pattern: mc_bamboo_protocol::components::cursor::Holder::Id(0),
+            color: 14,
+        },
+    ]);
     fixture.region.block_items.insert(banner, {
         let mut patch = mc_bamboo_protocol::components::ComponentPatch::new();
         patch.put(
@@ -1264,6 +1269,11 @@ fn banners_and_pots_copy_their_block_entity_components() {
         );
         patch
     });
+    let sherd = mc_bamboo_protocol::components::stack::ItemStackTemplate {
+        item: items::ANGLER_POTTERY_SHERD,
+        count: 1,
+        components: mc_bamboo_protocol::components::ComponentPatch::new(),
+    };
     fixture.region.block_items.insert(pot, {
         let mut patch = mc_bamboo_protocol::components::ComponentPatch::new();
         patch.put(
@@ -1271,7 +1281,7 @@ fn banners_and_pots_copy_their_block_entity_components() {
             mc_bamboo_protocol::components::PatchEntry::Set(
                 mc_bamboo_protocol::components::ComponentValue::PotDecorations {
                     back: None,
-                    left: None,
+                    left: Some(sherd),
                     right: None,
                     front: None,
                 },
@@ -1279,18 +1289,7 @@ fn banners_and_pots_copy_their_block_entity_components() {
         );
         patch
     });
-    for (pos, state, name) in [
-        (
-            banner,
-            BlockState(blocks::WHITE_BANNER),
-            "minecraft:banner_patterns",
-        ),
-        (
-            pot,
-            BlockState(blocks::DECORATED_POT),
-            "minecraft:pot_decorations",
-        ),
-    ] {
+    let drop_of = |fixture: &Fixture, pos: BlockPos, state: BlockState| {
         let view = crate::block_drops::ChunkLevel {
             explorer: None,
             chunks: &fixture.region.chunks,
@@ -1314,21 +1313,53 @@ fn banners_and_pots_copy_their_block_entity_components() {
             fixture.region.random.source(),
         )
         .unwrap_or_default();
-        let stack = stacks
+        stacks
             .first()
             .map(crate::loot_stacks::loot_stack)
-            .unwrap_or_else(ItemStack::empty);
-        assert!(
-            stack.patch().entries().iter().any(|(kind, _)| {
-                mc_bamboo_protocol::components::archive::read::id_name(
-                    mc_bamboo_protocol::components::cursor::Registry::DATA_COMPONENT_TYPE,
-                    *kind,
-                )
-                .is_ok_and(|found| found == name)
-            }),
-            "{name} 要复制到掉落物"
-        );
+            .unwrap_or_else(ItemStack::empty)
+    };
+    let has_component = |stack: &ItemStack, name: &str| {
+        stack.patch().entries().iter().any(|(kind, _)| {
+            mc_bamboo_protocol::components::archive::read::id_name(
+                mc_bamboo_protocol::components::cursor::Registry::DATA_COMPONENT_TYPE,
+                *kind,
+            )
+            .is_ok_and(|found| found == name)
+        })
+    };
+    for (pos, state, name) in [
+        (
+            banner,
+            BlockState(blocks::WHITE_BANNER),
+            "minecraft:banner_patterns",
+        ),
+        (
+            pot,
+            BlockState(blocks::DECORATED_POT),
+            "minecraft:pot_decorations",
+        ),
+    ] {
+        let stack = drop_of(&fixture, pos, state);
+        assert!(has_component(&stack, name), "{name} 要复制到掉落物");
     }
+
+    // `PatchedDataComponentMap.applyPatch`：和物品默认组件相等的值不进补丁。空的图案
+    // 列表就等于旗帜的默认组件，复制过去等于没写。
+    // `PatchedDataComponentMap.applyPatch`: a value equal to the item's prototype never
+    // enters the patch. Empty layers are the banner's own default, so copying them writes
+    // nothing.
+    fixture.region.block_items.insert(banner, {
+        let mut patch = mc_bamboo_protocol::components::ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::BANNER_PATTERNS,
+            mc_bamboo_protocol::components::PatchEntry::Set(
+                mc_bamboo_protocol::components::ComponentValue::BannerPatterns(Vec::new()),
+            ),
+        );
+        patch
+    });
+    let plain = drop_of(&fixture, banner, BlockState(blocks::WHITE_BANNER));
+    assert!(!has_component(&plain, "minecraft:banner_patterns"));
 }
 
 /// 创造模式挖非空潜影盒掉带内容的盒子，空盒子不掉。

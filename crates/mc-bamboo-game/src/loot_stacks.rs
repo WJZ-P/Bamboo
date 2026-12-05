@@ -89,7 +89,7 @@ pub fn loot_stack(stack: &LootStack) -> ItemStack {
     if stack.is_empty() {
         return ItemStack::empty();
     }
-    let patch = loot_patch(stack.item, &stack.components);
+    let patch = loot_patch(stack.item, &stack.all_components());
     let (added, removed) = patch.to_opaque();
     ItemStack {
         item: stack.item,

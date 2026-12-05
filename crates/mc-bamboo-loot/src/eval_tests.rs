@@ -1859,3 +1859,123 @@ fn block_overrides_add_dynamic_drops() {
     crate::add_block_dynamic_drops(&mut stone);
     assert!(stone.dynamic_drops.is_empty());
 }
+
+/// 游戏里的物品堆带着不透明组件进来：`match_tool` 这类物品谓词的精确表、部分谓词、
+/// 移除过的组件和只有默认值的组件都要算得出来，`enchantment_levels` 和 `damage_value`
+/// 也要读到。
+///
+/// A game item stack arrives with opaque components: the exact map, the partial
+/// predicates, a removed component and a prototype-only component of an item predicate
+/// such as `match_tool` all have to resolve, and so do `enchantment_levels` and
+/// `damage_value`.
+#[test]
+fn opaque_components_resolve_on_demand() {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::{
+        components::{ComponentPatch, ComponentValue, PatchEntry},
+        item::ItemStack,
+    };
+
+    let game_stack = |components: Vec<(i32, PatchEntry)>| {
+        let mut patch = ComponentPatch::new();
+        for (kind, entry) in components {
+            patch.put(kind, entry);
+        }
+        let (added, removed) = patch.to_opaque();
+        ItemStack {
+            item: items::DIAMOND_PICKAXE,
+            count: 1,
+            bundle_selected: None,
+            added,
+            removed,
+        }
+    };
+    let fortune = enchantment_id("minecraft:fortune").unwrap();
+    let worn = game_stack(vec![
+        (kinds::DAMAGE, PatchEntry::Set(ComponentValue::Damage(120))),
+        (
+            kinds::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![(fortune, 3)])),
+        ),
+    ]);
+    let tool = LootStack::from_game_stack(&worn);
+
+    // 组件只在谓词真的问起时才解，所以转换本身不写任何 JSON 组件。
+    // Nothing is decoded by the conversion itself, so it writes no JSON component.
+    assert!(tool.components.is_empty());
+    assert_eq!(tool.damage_value(), 120);
+    assert_eq!(tool.item_enchantment_level(fortune), 3);
+
+    let matches = |tool: &LootStack, predicate: Value| {
+        let condition = LootCondition::parse(&json!({
+            "type": "minecraft:match_tool",
+            "predicate": predicate,
+        }))
+        .unwrap();
+        let params = LootParams {
+            tool: Some(tool.clone()),
+            ..LootParams::new(0.0)
+        };
+        let random = LegacyRandom::new(1);
+        condition.test(&context(&params, &random)).unwrap()
+    };
+
+    // 精确表、部分谓词都按补丁里的值算。
+    // The exact map and the partial predicates both read the patched values.
+    assert!(matches(
+        &tool,
+        json!({"items": "minecraft:diamond_pickaxe", "components": {"minecraft:damage": 120}})
+    ));
+    assert!(!matches(
+        &tool,
+        json!({"components": {"minecraft:damage": 7}})
+    ));
+    assert!(matches(
+        &tool,
+        json!({"predicates": {"minecraft:enchantments": [
+            {"enchantments": "minecraft:fortune", "levels": {"min": 3}}
+        ]}})
+    ));
+    assert!(!matches(
+        &tool,
+        json!({"predicates": {"minecraft:enchantments": [
+            {"enchantments": "minecraft:fortune", "levels": {"min": 4}}
+        ]}})
+    ));
+
+    // 没有补丁时取物品的默认组件，补丁里移除过的就是没有。
+    // Without a patch the item's prototype answers; a removal in the patch means absent.
+    let plain = LootStack::from_game_stack(&ItemStack::new(items::DIAMOND_PICKAXE, 1));
+    assert_eq!(plain.damage_value(), 0);
+    assert!(matches(
+        &plain,
+        json!({"components": {"minecraft:damage": 0}})
+    ));
+    assert!(matches(
+        &plain,
+        json!({"predicates": {"minecraft:damage": {"durability": {"min": 1}}}})
+    ));
+    let stripped =
+        LootStack::from_game_stack(&game_stack(vec![(kinds::DAMAGE, PatchEntry::Removed)]));
+    assert!(!matches(
+        &stripped,
+        json!({"predicates": {"minecraft:damage": {"durability": {"min": 1}}}})
+    ));
+
+    // 战利品函数写过的组件盖在物品堆带来的上面，整张表也是这个顺序。
+    // A component a loot function wrote wins over the one the stack carried, and the whole
+    // map follows the same order.
+    let mut edited = tool.clone();
+    edited.set_damage_value(5);
+    assert_eq!(edited.damage_value(), 5);
+    assert!(matches(
+        &edited,
+        json!({"components": {"minecraft:damage": 5}})
+    ));
+    let all = edited.all_components();
+    assert_eq!(all["minecraft:damage"], json!(5));
+    assert_eq!(
+        all["minecraft:enchantments"],
+        json!({"minecraft:fortune": 3})
+    );
+}
