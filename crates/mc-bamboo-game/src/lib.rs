@@ -151,6 +151,7 @@ pub mod player_egg;
 pub mod player_enchantments;
 pub mod player_ender_eye;
 pub mod player_environment;
+mod player_equip;
 pub mod player_exhaustion;
 mod player_fishing;
 mod player_glide;

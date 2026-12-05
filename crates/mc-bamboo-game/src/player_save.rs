@@ -123,6 +123,8 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
+    data.abilities.flying =
+        crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying;
     data.equipment.body.clone_from(&player.inventory.body);
     data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);

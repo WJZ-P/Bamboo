@@ -134,6 +134,7 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
         ..PlayerHealth::default()
     };
     player.dead = false;
+    player.sync.flying = player.game_mode == GameMode::Spectator;
     player.sync.set_fall_flying(false);
     player.fall_fly_ticks = 0;
     player.awaiting_respawn = false;
@@ -201,6 +202,7 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
     };
     player.dead = false;
     player.portal.cooldown = 0;
+    player.sync.flying = player.game_mode == GameMode::Spectator;
     player.sync.set_fall_flying(false);
     player.fall_fly_ticks = 0;
     player.awaiting_respawn = false;

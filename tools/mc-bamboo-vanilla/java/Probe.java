@@ -357,6 +357,8 @@ public final class Probe {
     private static final String VISITOR = "Visitor";
     /** 以旁观模式进服，右键工作台。能力包仍是创造模式那一份。 */
     private static final String SPECTATOR_PLAYER = "Spectator";
+    /** 以生存模式进服，检查进服能力包、右键穿鞘翅和平地起跳滑翔。 */
+    private static final String GLIDER_PLAYER = "Glider";
     /** 走正版验证进服的那名玩家，它连的是另一个服务端，所以用一个别处没有的名字。 */
     private static final String ONLINE_PLAYER = "Sakura";
     /** 客户端请求的视距，和 Bamboo 的默认值相同，所以 chunkRadius 和跟踪范围都用它。 */
@@ -998,6 +1000,7 @@ public final class Probe {
             // 会记 `ITEM_USED.FIREWORK_ROCKET`，若放在前面会让「统计为空」的断言
             // 读到这项统计。单独成段，滑翔右键后其它客户端收到带附着 id 的元数据。
             section("firework boost", () -> fireworkBoost(kitten, mochi));
+            section("elytra ground start", () -> elytraGroundStart(kitten, mochi));
             section("shield raise", () -> shieldRaise(kitten, mochi));
             section("splash potion", () -> splashPotion(kitten, mochi));
             section("tool durability", () -> toolDurability(kitten, mochi));
@@ -1615,6 +1618,111 @@ public final class Probe {
             actor.moveTo(ground, true);
             actor.send(new ServerboundSetCreativeModeSlotPacket(6, ItemStack.EMPTY));
             await("firework: the elytra comes off",
+                    () -> isEmpty(observer.remote(actor), EquipmentSlot.CHEST));
+        }
+
+        /**
+         * 鞘翅平地起跳进入滑翔：覆盖生存进服能力包、`/give` 后右键穿戴、生存平地起跳 7 刻窗口内起飞，
+         * 以及创造模式平地起跳超过 7 刻窗口后起飞。
+         */
+        private void elytraGroundStart(Join actor, Join observer) throws IOException {
+            double[] jumpDy = {
+                    0.420000, 0.753200, 1.001336, 1.166109, 1.249187,
+                    1.252203, 1.176759, 1.024424
+            };
+            Input jumpInput = new Input(false, false, false, false, true, false, false);
+
+            actor.send(new ServerboundChatCommandPacket("defaultgamemode survival"));
+            await("elytra ground: default game mode set to survival",
+                    () -> containsText(actor, "Survival Mode"));
+            Join glider = null;
+            try {
+                glider = connect(GLIDER_PLAYER, HumanoidArm.RIGHT, false);
+                Join survival = glider;
+                await("elytra ground: survival player spawn chunks arrived",
+                        JOIN_TIMEOUT_MILLIS, survival::spawnChunksDone);
+                await("elytra ground: observer tracks survival player",
+                        () -> observer.remotes.containsKey(survival.entityId));
+
+                actor.send(new ServerboundChatCommandPacket("give " + GLIDER_PLAYER + " minecraft:elytra"));
+                await("elytra ground: survival player receives elytra",
+                        () -> survival.slots.getOrDefault(HOTBAR_START, ItemStack.EMPTY).is(Items.ELYTRA));
+
+                // 右键穿戴鞘翅（官方 `Item.use` -> `Equippable.swapWithEquipmentSlot`）。
+                // Right-click equip elytra (vanilla `Item.use` -> `Equippable.swapWithEquipmentSlot`).
+                survival.send(new ServerboundUseItemPacket(
+                        InteractionHand.MAIN_HAND, survival.nextSequence(), 0.0f, 0.0f));
+                await("elytra ground: right-click equips elytra in chest slot",
+                        () -> survival.slots.getOrDefault(6, ItemStack.EMPTY).is(Items.ELYTRA)
+                                && survival.slots.getOrDefault(HOTBAR_START, ItemStack.EMPTY).isEmpty());
+                await("elytra ground: observer sees survival player wearing elytra",
+                        () -> holds(observer.remote(survival), EquipmentSlot.CHEST, Items.ELYTRA, 1));
+
+                Vec3 gliderGround = survival.position;
+                survival.moveTo(gliderGround, true);
+                pumpFor(TICK_MILLIS);
+                for (int tick = 0; tick < 5; tick += 1) {
+                    survival.send(new ServerboundPlayerInputPacket(tick == 0 ? jumpInput : Input.EMPTY));
+                    survival.moveTo(gliderGround.add(0.0, jumpDy[tick], 0.0), false);
+                    pumpFor(TICK_MILLIS);
+                }
+                survival.send(new ServerboundPlayerInputPacket(jumpInput));
+                survival.send(survival.playerCommand(ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
+                survival.moveTo(gliderGround.add(0.0, jumpDy[5], 0.0), false);
+                survival.send(new ServerboundPlayerInputPacket(Input.EMPTY));
+                await("elytra ground: survival jump enters fall flying",
+                        () -> Byte.valueOf(FLAG_FALL_FLYING)
+                                .equals(dataValue(observer, survival, METADATA_SHARED_FLAGS))
+                                && dataValue(observer, survival, METADATA_POSE) == Pose.FALL_FLYING
+                                && Byte.valueOf(FLAG_FALL_FLYING)
+                                        .equals(dataValue(survival, survival, METADATA_SHARED_FLAGS)));
+
+                survival.moveTo(gliderGround, true);
+                await("elytra ground: survival landing clears fall flying",
+                        () -> Byte.valueOf((byte) 0)
+                                .equals(dataValue(observer, survival, METADATA_SHARED_FLAGS))
+                                && dataValue(observer, survival, METADATA_POSE) == Pose.STANDING);
+            } finally {
+                if (glider != null) {
+                    glider.finishChecks();
+                    glider.close();
+                    clients.remove(glider);
+                    await("elytra ground: survival player leaves",
+                            () -> actor.systemTexts().contains(GLIDER_PLAYER + " left the game"));
+                }
+                actor.send(new ServerboundChatCommandPacket("defaultgamemode creative"));
+                await("elytra ground: default game mode restored to creative",
+                        () -> containsText(actor, "Creative Mode"));
+            }
+
+            // 创造模式：胸甲栏装鞘翅，平地起跳 7 刻之后按空格起飞滑翔。
+            // Creative mode: equip via creative slot, jump past the 7-tick window, then glide.
+            Vec3 actorGround = actor.position;
+            actor.send(new ServerboundSetCreativeModeSlotPacket(6, new ItemStack(Items.ELYTRA)));
+            await("elytra ground: creative elytra equipped",
+                    () -> holds(observer.remote(actor), EquipmentSlot.CHEST, Items.ELYTRA, 1));
+            actor.moveTo(actorGround, true);
+            pumpFor(TICK_MILLIS);
+            for (int tick = 0; tick < 7; tick += 1) {
+                actor.send(new ServerboundPlayerInputPacket(tick == 0 ? jumpInput : Input.EMPTY));
+                actor.moveTo(actorGround.add(0.0, jumpDy[tick], 0.0), false);
+                pumpFor(TICK_MILLIS);
+            }
+            actor.send(new ServerboundPlayerInputPacket(jumpInput));
+            actor.send(actor.playerCommand(ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
+            actor.moveTo(actorGround.add(0.0, jumpDy[7], 0.0), false);
+            actor.send(new ServerboundPlayerInputPacket(Input.EMPTY));
+            await("elytra ground: creative jump enters fall flying",
+                    () -> Byte.valueOf(FLAG_FALL_FLYING)
+                            .equals(dataValue(observer, actor, METADATA_SHARED_FLAGS))
+                            && dataValue(observer, actor, METADATA_POSE) == Pose.FALL_FLYING);
+            actor.moveTo(actorGround, true);
+            await("elytra ground: creative landing clears fall flying",
+                    () -> Byte.valueOf((byte) 0)
+                            .equals(dataValue(observer, actor, METADATA_SHARED_FLAGS))
+                            && dataValue(observer, actor, METADATA_POSE) == Pose.STANDING);
+            actor.send(new ServerboundSetCreativeModeSlotPacket(6, ItemStack.EMPTY));
+            await("elytra ground: creative elytra removed",
                     () -> isEmpty(observer.remote(actor), EquipmentSlot.CHEST));
         }
 
@@ -5299,7 +5407,7 @@ public final class Probe {
             // The offline probe's ops.json lists Kitten, Mochi and Latecomer at level 4.
             // Visitor and Spectator are absent. The online-mode server has no op list.
             if (online() || player.equals(VISITOR) || player.equals(SPECTATOR_PLAYER)
-                    || player.equals(BORDER_PLAYER)) {
+                    || player.equals(BORDER_PLAYER) || player.equals(GLIDER_PLAYER)) {
                 check("commands: a player absent from ops.json is level 0", packet.getEventId() == 24);
             } else {
                 check("commands: the permission event is owners", packet.getEventId() == 28);
@@ -5316,7 +5424,12 @@ public final class Probe {
                     && packet.levels().contains(Level.NETHER) && packet.levels().contains(Level.END));
             check("play: dimension type is the overworld", spawn.dimensionType().is(BuiltinDimensionTypes.OVERWORLD));
             check("play: spawn dimension is the overworld", spawn.dimension().equals(Level.OVERWORLD));
-            check("play: game mode is creative", spawn.gameType() == GameType.CREATIVE);
+            ownGameMode = spawn.gameType();
+            if (player.equals(GLIDER_PLAYER)) {
+                check("play: survival join game mode is survival", spawn.gameType() == GameType.SURVIVAL);
+            } else {
+                check("play: game mode is creative", spawn.gameType() == GameType.CREATIVE);
+            }
             check("play: no previous game mode", spawn.previousGameType().isEmpty());
             check("play: world is flat", spawn.isFlat());
             check("play: sea level matches the flat preset", spawn.seaLevel() == -63);
@@ -5338,7 +5451,14 @@ public final class Probe {
             // packets replace it.
             if (!abilitiesChecked) {
                 abilitiesChecked = true;
-                check("play: creative abilities", packet.canFly() && packet.canInstabuild() && packet.isInvulnerable());
+                if (ownGameMode == GameType.SURVIVAL) {
+                    check("play: survival join abilities",
+                            !packet.canFly() && !packet.canInstabuild()
+                                    && !packet.isInvulnerable() && !packet.isFlying());
+                } else {
+                    check("play: creative abilities",
+                            packet.canFly() && packet.canInstabuild() && packet.isInvulnerable());
+                }
             }
         }
 
@@ -5479,7 +5599,8 @@ public final class Probe {
                     check("play: an offline tab entry has no skin", entry.profile().properties().isEmpty());
                 }
                 check("play: tab entry is listed", entry.listed());
-                check("play: tab entry has the game mode", entry.gameMode() == GameType.CREATIVE);
+                check("play: tab entry has the game mode",
+                        entry.gameMode() == (name.equals(GLIDER_PLAYER) ? GameType.SURVIVAL : GameType.CREATIVE));
                 check("play: tab entry has no chat session", entry.chatSession() == null);
                 check("play: tab entry has no display name", entry.displayName() == null);
                 check("play: tab entry shows the hat", entry.showHat());

@@ -115,17 +115,35 @@ pub(crate) fn temporary_position(region: &Region) -> Vec3 {
     Vec3::new(f64::from(pos.x) + 0.5, f64::from(y), f64::from(pos.z) + 0.5)
 }
 
-/// 官方 `ServerPlayer.onUpdateAbilities`：能力按当前游戏模式推。
-pub(crate) fn abilities_for(game_mode: GameMode) -> PlayerAbilities {
-    let creative = matches!(game_mode, GameMode::Creative | GameMode::Spectator);
+/// 官方 `ServerPlayer.onUpdateAbilities` / `GameType.updatePlayerAbilities`：
+/// 按游戏模式和飞行状态构造能力包。生存 / 冒险强制 `flying = false`，旁观强制 `flying = true`，
+/// 创造保留传入的 `flying`。
+///
+/// Official `ServerPlayer.onUpdateAbilities` / `GameType.updatePlayerAbilities`:
+/// build the abilities packet from the game mode and flying state. Survival and
+/// adventure clear `flying`, spectator forces `flying = true`, creative keeps it.
+pub(crate) fn abilities_for_player(game_mode: GameMode, flying: bool) -> PlayerAbilities {
+    let can_fly = matches!(game_mode, GameMode::Creative | GameMode::Spectator);
     PlayerAbilities {
-        invulnerable: creative,
-        flying: game_mode == GameMode::Spectator,
-        can_fly: creative,
+        invulnerable: can_fly,
+        flying: match game_mode {
+            GameMode::Spectator => true,
+            GameMode::Creative => flying,
+            GameMode::Survival | GameMode::Adventure => false,
+        },
+        can_fly,
         instant_build: game_mode == GameMode::Creative,
         flying_speed: ABILITIES.flying_speed,
         walking_speed: ABILITIES.walking_speed,
     }
+}
+
+/// 官方 `ServerPlayer.onUpdateAbilities`：能力按当前游戏模式推（非旁观不飞）。
+///
+/// Official `ServerPlayer.onUpdateAbilities`: derive abilities from the game mode
+/// (not flying unless spectator).
+pub(crate) fn abilities_for(game_mode: GameMode) -> PlayerAbilities {
+    abilities_for_player(game_mode, false)
 }
 
 pub(crate) const ABILITIES: PlayerAbilities = PlayerAbilities {
@@ -525,6 +543,12 @@ const _: () = {
 /// and the saved experience.
 pub(crate) struct JoinSettings<'a> {
     pub(crate) game_mode: GameMode,
+    /// 进服时的飞行状态（来自玩家存档的 `abilities.flying`；新玩家为假）。
+    /// 经 [`abilities_for_player`] 按游戏模式归整：旁观强制为真，生存 / 冒险强制为假。
+    ///
+    /// Initial flying state (from saved `abilities.flying`; false for a new player).
+    /// Normalized by [`abilities_for_player`]: spectator forces true, survival / adventure force false.
+    pub(crate) flying: bool,
     pub(crate) difficulty_frames: &'a [u8],
     pub(crate) spawn: RespawnData,
     /// 在睡眠中保存的玩家，首次位置同步用离床点。
@@ -1065,6 +1089,7 @@ impl Region {
     pub(crate) fn add_player(&mut self, request: JoinRequest, settings: JoinSettings<'_>) {
         let JoinSettings {
             game_mode,
+            flying,
             difficulty_frames,
             spawn,
             bed_exit,
@@ -1131,10 +1156,11 @@ impl Region {
                 .rules
                 .bool(mc_bamboo_data::gamerules::LIMITED_CRAFTING),
         };
+        let abilities = abilities_for_player(game_mode, flying);
         self.links.send(id, &login);
         // 官方在 login 后立刻同步难度；帧已经由 `Global` 编码好，广播时也用它。
         self.links.send_frames(id, difficulty_frames);
-        self.links.send(id, &ABILITIES);
+        self.links.send(id, &abilities);
         // 官方在能力包（和 `set_held_slot`）之后发配方同步表。
         // Official sends the recipe sync tables after abilities (and `set_held_slot`).
         if configuration_tags
@@ -1177,6 +1203,7 @@ impl Region {
             )
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
+        player.sync.flying = abilities.flying;
         player.profile_properties = properties;
         player.dim = self.dim;
         player.experience = experience;
