@@ -493,7 +493,7 @@ fn defends_against(
     if target == me.id || target == owner.uid {
         return false;
     }
-    let Some(found) = goals::attack_candidate(mob, ctx, target) else {
+    let Some(found) = goals::attack_candidate(me, mob, ctx, target) else {
         return false;
     };
     if !goals::within_home(mob, BlockPos::containing(found.position)) {

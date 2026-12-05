@@ -87,11 +87,11 @@ pub(in crate::entity::mob) fn record(
     });
 }
 
-pub(in crate::entity::mob) fn death(mob: &mut Mob, owner: [u8; 16]) -> Death {
+pub(in crate::entity::mob) fn death(uuid: [u8; 16], mob: &mut Mob, owner: [u8; 16]) -> Death {
     Death {
         owner,
         kind: mob.mob_type,
-        uuid: mob.uuid,
+        uuid,
         custom_name: mob.custom_name.clone(),
         entries: mob
             .owned_combat

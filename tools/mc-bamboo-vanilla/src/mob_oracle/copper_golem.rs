@@ -149,7 +149,7 @@ impl Report {
             entity.with_mob(|me, mob| {
                 me.y_rot = 0.0;
                 me.old_position = Vec3::new(3.5, 64.0, 0.5);
-                mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3];
+                me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]);
                 mob.x_rot = 0.0;
                 mob.y_rot_o = 0.0;
                 mob.x_rot_o = 0.0;
@@ -176,7 +176,7 @@ impl Report {
                 entity.old_position = Vec3::new(3.5, 64.0, 0.5);
                 entity.random = mc_bamboo_blocks::entity::JavaRandom::new(ENTITY_RANDOM_SEED);
                 entity.with_mob(|me, mob| {
-                    mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3];
+                    me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]);
                     mob.x_rot = 0.0;
                     mob.y_rot_o = 0.0;
                     mob.x_rot_o = 0.0;

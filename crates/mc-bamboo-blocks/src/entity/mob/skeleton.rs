@@ -245,7 +245,7 @@ fn shoot(
         Command::ShootMobArrow {
             position,
             direction,
-            owner_uuid: mob.uuid,
+            owner_uuid: me.uuid,
             weapon: mob.equipment.get(slot).clone(),
             ammo: mob.equipment.held_arrow_slot().map_or_else(
                 || ItemStack::new(items::ARROW, 1),

@@ -23,7 +23,7 @@ use mc_bamboo_protocol::item::ItemStack;
 
 use super::{
     Entity, EntityKind, EntityUid,
-    mob::{DamageKind, DamageSource},
+    mob::{DamageKind, DamageSource, PostAttack},
     small_fireball::{
         DEFAULT_ACCELERATION_POWER, FireballHit, FireballShot, SmallFireball, fireball_source,
     },
@@ -156,23 +156,31 @@ pub(crate) fn impact(me: &mut Entity, world: &mut World<'_>, hit: FireballHit) {
     me.removed = true;
 }
 
-/// `LargeFireball.onHitEntity`：6 点 `fireball`，不点火。
+/// `LargeFireball.onHitEntity`：6 点 `fireball`，不点火；然后不管打没打中都
+/// `doPostAttackEffects`（官方把 `hurtServer` 的返回值丢掉了），被打者的荆棘反打主人（没有
+/// 主人时是火球自己）。
 ///
-/// `LargeFireball.onHitEntity`: 6 `fireball` damage, no fire.
+/// `LargeFireball.onHitEntity`: 6 `fireball` damage, no fire; then `doPostAttackEffects`
+/// whether or not it landed (vanilla discards the `hurtServer` result), so the victim's Thorns
+/// hits the owner (the fireball itself without one).
 fn hit_entity(
-    me: &Entity,
+    me: &mut Entity,
     world: &mut World<'_>,
     target: EntityUid,
     player: bool,
     owner: Option<EntityUid>,
 ) {
-    let source = fireball_source(me, world, owner);
-    if player {
+    let mut source = fireball_source(me, world, owner);
+    source.post_attack = PostAttack::Always;
+    let victim = if player {
         let attacker = owner.and_then(|uid| world.level().entity_public(uid));
         world.hurt_player_from_mob(target, source, HIT_DAMAGE, attacker.as_ref());
-        return;
-    }
-    world.hurt_mob(target, source, HIT_DAMAGE);
+        super::post_attack::Victim::Player(target)
+    } else {
+        world.hurt_mob(target, source, HIT_DAMAGE);
+        super::post_attack::Victim::Mob(target)
+    };
+    super::post_attack::after_world_hit(world, Some(me), victim, &source);
 }
 
 /// `Explosion.getDefaultDamageSource(level, fireball)`：主人是活体时

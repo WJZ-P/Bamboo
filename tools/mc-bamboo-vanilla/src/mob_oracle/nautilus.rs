@@ -250,8 +250,8 @@ impl Report {
                 entity.random = JavaRandom::new(case.seed);
                 entity.y_rot = 0.0;
                 entity.old_position = position;
-                entity.with_mob(|_me, mob| {
-                    mob.uuid = (2_u128 << 64 | 1).to_be_bytes();
+                entity.with_mob(|me, mob| {
+                    me.set_uuid((2_u128 << 64 | 1).to_be_bytes());
                     mob.y_head_rot = 0.0;
                     mob.y_body_rot = 0.0;
                     mob.no_ai = true;
@@ -351,8 +351,8 @@ impl Report {
                 });
                 entity.y_rot = 0.0;
                 entity.old_position = position;
-                entity.with_mob(|_, mob| {
-                    mob.uuid = (2_u128 << 64 | 1).to_be_bytes();
+                entity.with_mob(|me, mob| {
+                    me.set_uuid((2_u128 << 64 | 1).to_be_bytes());
                     mob.y_head_rot = 0.0;
                     mob.y_body_rot = 0.0;
                     mob.y_rot_o = 0.0;

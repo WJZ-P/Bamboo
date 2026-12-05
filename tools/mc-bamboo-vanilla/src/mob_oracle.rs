@@ -646,12 +646,23 @@ struct Case {
     #[serde(default)]
     shield_states: Option<Vec<Vec<Vec<i64>>>>,
     /// 盔甲场景：0 号玩家身上的盔甲（槽 0 脚 1 腿 2 胸 3 头、物品、耐久损耗、耐久附魔、
-    /// 保护附魔），见 [`player_armor`]。
+    /// 保护附魔、荆棘附魔），见 [`player_armor`]。
     ///
     /// Armour scenes: player 0's armour (slot 0 feet / 1 legs / 2 chest / 3 head, item,
-    /// damage, unbreaking, protection); see [`player_armor`].
+    /// damage, unbreaking, protection, thorns); see [`player_armor`].
     #[serde(default)]
-    player_armor: Vec<[i32; 5]>,
+    player_armor: Vec<[i32; 6]>,
+    /// 荆棘场景：生物身上的盔甲（生物下标、槽、物品、荆棘附魔等级），见 Java `ThornsScenes`。
+    ///
+    /// Thorns scenes: armour on mobs (mob index, slot, item, Thorns level); see Java
+    /// `ThornsScenes`.
+    #[serde(default)]
+    mob_armor: Vec<[i32; 4]>,
+    /// 荆棘场景：逐刻的受伤音、死亡音和荆棘音，见 [`hurt_sounds`]。
+    ///
+    /// Thorns scenes: per-tick hurt, death and thorns sounds; see [`hurt_sounds`].
+    #[serde(default)]
+    hurt_sounds: Option<Vec<Vec<[i64; 7]>>>,
     /// 盔甲场景：每刻 0 号玩家四个盔甲槽的 (物品, 耐久损耗, 数量) 和护甲属性值的位。
     ///
     /// Armour scenes: player 0's four armour slots (item, damage, count) and the armour
@@ -907,6 +918,11 @@ struct CowSetup {
     /// The chest armor item id of the target cow (index 0), 0 for none (breach oracle).
     #[serde(default)]
     chest: i32,
+    /// 那件胸甲上的荆棘附魔等级，0 是没有（荆棘对拍用）。
+    ///
+    /// The Thorns level on that chestplate, 0 for none (thorns oracle).
+    #[serde(default, rename = "chestThorns")]
+    chest_thorns: i32,
     /// 僵尸场景的队伍编号，-1 不在队伍里。
     #[serde(default = "minus_one")]
     team: i32,
@@ -1013,6 +1029,12 @@ struct CowStep {
     fire: i32,
     air: i32,
     seed: i64,
+    /// 穿胸甲的牛（破甲 / 荆棘对拍）胸甲的耐久损耗；没穿时官方不写，缺省 0。
+    ///
+    /// The chestplate damage of a cow in a chestplate (breach / thorns oracle); absent and
+    /// 0 when bare.
+    #[serde(default)]
+    cd: i32,
     age: i32,
     love: i32,
     lh: bool,
@@ -1843,6 +1865,37 @@ impl Level for MobLevel {
         self.game.as_ref()?.knockback_resistance(target)
     }
 
+    fn player_victim_effects_now(
+        &self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<Vec<mc_bamboo_blocks::entity::post_attack::VictimEffect>> {
+        self.game.as_ref()?.victim_effects(target)
+    }
+
+    fn damage_player_item_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        amount: i32,
+    ) -> bool {
+        // 耐久附魔和受伤一样从共用的 `level.random` 取数。
+        // Unbreaking draws from the shared `level.random`, like the hurt path.
+        let Some(game) = self.game.as_mut() else {
+            return false;
+        };
+        game.damage_level(&self.random)
+            .damage_player_item_now(target, slot, amount)
+    }
+
+    fn player_random_float_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<f32> {
+        let game = self.game.as_mut()?;
+        game.damage_level(&self.random)
+            .player_random_float_now(target)
+    }
+
     fn push_player_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
@@ -2290,17 +2343,12 @@ impl Level for MobLevel {
     fn trial_spawner_mob_untracked(&self, uuid: [u8; 16], pos: BlockPos) -> bool {
         let Some(public) = self
             .entities
-            .iter_public()
-            .find(|public| match &public.kind {
-                KindPublic::Mob(mob) => mob.uuid == uuid,
-                _ => false,
-            })
+            .uid_by_uuid(&uuid)
+            .and_then(|uid| self.entities.public_at(uid))
+            .filter(|public| matches!(public.kind, KindPublic::Mob(_)))
         else {
             return true;
         };
-        if public.removed {
-            return true;
-        }
         let block = BlockPos::containing(public.position);
         let dx = i64::from(block.x - pos.x);
         let dy = i64::from(block.y - pos.y);
@@ -2309,14 +2357,14 @@ impl Level for MobLevel {
     }
 
     fn trial_spawner_discard_mobs(&mut self, mobs: &[[u8; 16]]) {
-        let doomed: Vec<EntityUid> = self
-            .entities
-            .iter_public()
-            .filter(|public| match &public.kind {
-                KindPublic::Mob(mob) => mobs.contains(&mob.uuid),
-                _ => false,
+        let doomed: std::collections::BTreeSet<EntityUid> = mobs
+            .iter()
+            .filter_map(|uuid| self.entities.uid_by_uuid(uuid))
+            .filter(|&uid| {
+                self.entities
+                    .public_at(uid)
+                    .is_some_and(|public| matches!(public.kind, KindPublic::Mob(_)))
             })
-            .map(|public| public.uid)
             .collect();
         for uid in doomed {
             let _ = mc_bamboo_blocks::level::LevelEntities::discard_entity(self, uid);
@@ -3277,6 +3325,17 @@ impl Report {
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("cat_gift_timer", "cat_relax_"),
                 ("zombie_pickup_off", "zombie_pickup_"),
+                // 命中后附魔（荆棘）的改坏确认：僵尸打穿荆棘甲的玩家、山羊撞穿荆棘甲的牛。
+                // The post-attack (Thorns) break checks: a zombie hitting a player in Thorns
+                // armour, and a goat ramming a cow in Thorns armour.
+                ("thorns_chance", "zombie_armor_thorns"),
+                ("thorns_chance", "goat_ram_cow_thorns"),
+                ("thorns_damage", "zombie_armor_thorns"),
+                ("thorns_damage", "goat_ram_cow_thorns"),
+                ("thorns_item_damage", "zombie_armor_thorns"),
+                ("thorns_item_damage", "goat_ram_cow_thorns"),
+                ("thorns_sound", "zombie_armor_thorns"),
+                ("thorns_sound", "goat_ram_cow_thorns"),
             ],
             &case.name,
         );
@@ -3300,6 +3359,12 @@ impl Report {
 
     fn replay(&mut self, case: &Case) {
         self.cases += 1;
+        // 改坏确认 `thorns_*`：荆棘的几率、伤害、耐久、音高各改一处。
+        // Break self-tests `thorns_*`: one change each to the thorns chance, damage, item
+        // damage and sound pitch.
+        mc_bamboo_blocks::entity::post_attack::set_oracle_break(
+            self.break_test.as_deref().unwrap_or(""),
+        );
         if case.spawn_result.is_some() {
             self.replay_spawn_landing(case);
             return;
@@ -3950,6 +4015,21 @@ impl Report {
                         }
                     });
                 }
+                // 荆棘场景：生物身上的盔甲，相当于用命令给的装备（Java `ThornsScenes.equip`）。
+                // Thorns scenes: armour on the mob, like equipment given by a command (Java
+                // `ThornsScenes.equip`).
+                for &[mob, slot, item, thorns] in &case.mob_armor {
+                    if mob as usize != index {
+                        continue;
+                    }
+                    let stack = player_armor::armor_piece([slot, item, 0, 0, 0, thorns]);
+                    world.with_entity_mut(id, &mut |entity| {
+                        if let Some(mob) = entity.kind.mob_mut() {
+                            mob.equipment
+                                .set(player_armor::SLOTS[slot as usize], stack.clone());
+                        }
+                    });
+                }
                 if case.persisted || case.no_ai {
                     // 骑乘场景：和官方 `setPersistenceRequired` / `setNoAi` 一样设置。
                     world.with_entity_mut(id, &mut |entity| {
@@ -4010,7 +4090,7 @@ impl Report {
                 } else {
                     ids[3]
                 };
-                let uuid = world.entity(holder).unwrap().kind.mob().unwrap().uuid;
+                let uuid = world.entity(holder).unwrap().uuid;
                 world.with_entity_mut(ids[0], &mut |e| {
                     set_leashed_to(
                         e.kind.mob_mut().unwrap(),
@@ -4784,6 +4864,21 @@ impl Report {
                         );
                     }
                 }
+                if let Some(expected) = case.hurt_sounds.as_ref().and_then(|all| all.get(index)) {
+                    let mut ours = hurt_sounds(&events, &tick_effects);
+                    let mut expected = expected.clone();
+                    // 官方按发生先后，Bamboo 的生物事件按生物分组：排序后按多重集比。
+                    // Vanilla logs in call order while Bamboo groups mob events per mob, so
+                    // compare as sorted multisets.
+                    ours.sort_unstable();
+                    expected.sort_unstable();
+                    if ours != expected && self.mismatches.len() < self.show {
+                        self.mismatches.push(format!(
+                            "{} tick {index} hurt sounds: official {expected:?} bamboo {ours:?}",
+                            case.name
+                        ));
+                    }
+                }
                 let ours: Vec<Vec<u8>> = event_packets(&events, || 0)
                     .into_iter()
                     .filter(|body| matches!(body.first(), Some(34 | 104)))
@@ -5327,6 +5422,7 @@ impl Report {
             mob_kinds: case.cows.iter().map(|cow| cow.kind).collect(),
             mob_owners: case.cows.iter().map(|cow| cow.owner).collect(),
             cow_chests: case.cows.iter().map(|cow| cow.chest).collect(),
+            cow_chest_thorns: case.cows.iter().map(|cow| cow.chest_thorns).collect(),
             player_teams: case.players.iter().map(|player| player.team).collect(),
             explode_watchers: case
                 .explode_watchers
@@ -5483,7 +5579,7 @@ impl Report {
                     continue;
                 }
                 for (index, (ours, official)) in ours.iter().zip(expected).enumerate() {
-                    let fields: [(&str, i64, i64); 7] = [
+                    let fields: [(&str, i64, i64); 8] = [
                         ("hp", i64::from(ours.hp), i64::from(official.hp)),
                         ("dx", ours.dx, official.dx),
                         ("dy", ours.dy, official.dy),
@@ -5491,6 +5587,11 @@ impl Report {
                         ("fire", i64::from(ours.fire), i64::from(official.fire)),
                         ("ht", i64::from(ours.hurt_time), i64::from(official.ht)),
                         ("seed", ours.seed, official.seed),
+                        (
+                            "chest damage",
+                            i64::from(ours.chest_damage),
+                            i64::from(official.cd),
+                        ),
                     ];
                     for (field, a, b) in fields {
                         if a != b {
@@ -6813,11 +6914,14 @@ fn apply_born_setup(world: &mut World, uid: i32, setup: &Spawn) -> bool {
     let egg = setup.egg;
     let mut found = false;
     world.with_entity_mut(uid, &mut |entity| {
+        if entity.kind.mob().is_none() {
+            return;
+        }
+        found = true;
+        entity.set_uuid(uuid);
         let Some(mob) = entity.kind.mob_mut() else {
             return;
         };
-        found = true;
-        mob.uuid = uuid;
         if let Some(sleep) = setup.sleep {
             mc_bamboo_blocks::entity::mob::fox::set_sleep_countdown(mob, sleep);
         }
@@ -6897,6 +7001,88 @@ fn compare_spawns(
         ));
         return;
     }
+}
+
+/// 荆棘场景比的音效，和 Java `FakeLevel.hurtSoundFilter` 同一个筛选：非玩家声源的受伤音、
+/// 死亡音和 `enchant.thorns.hit`，每项是 [音效 ID, 声源序号, x, y, z 的原始位, 音量位,
+/// 音高位]。生物自己的声音是生物事件，别的走世界效果。
+///
+/// The sounds a thorns scene compares, with the same filter as Java
+/// `FakeLevel.hurtSoundFilter`: non-player hurt, death and `enchant.thorns.hit` sounds, each
+/// [sound id, source ordinal, raw x, y, z bits, volume bits, pitch bits]. A mob's own sounds
+/// are mob events; the rest are world effects.
+fn hurt_sounds(
+    events: &[(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>)],
+    effects: &[mc_bamboo_blocks::Effect],
+) -> Vec<[i64; 7]> {
+    fn wanted(sound: i32, source: u8) -> bool {
+        let name = mc_bamboo_data::sounds::SOUND_EVENTS
+            .get(sound as usize)
+            .map_or("", |def| def.name);
+        source != mc_bamboo_data::sounds::PLAYERS.id()
+            && (name == "minecraft:enchant.thorns.hit"
+                || name.ends_with(".hurt")
+                || name.ends_with(".death"))
+    }
+    let row = |sound: i32, source: u8, at: Vec3, volume: f32, pitch: f32| {
+        [
+            i64::from(sound),
+            i64::from(source),
+            at.x.to_bits() as i64,
+            at.y.to_bits() as i64,
+            at.z.to_bits() as i64,
+            i64::from(volume.to_bits()),
+            i64::from(pitch.to_bits()),
+        ]
+    };
+    let mut out = Vec::new();
+    for (_, mob_events) in events {
+        for event in mob_events {
+            if let mc_bamboo_blocks::entity::mob::MobEvent::Sound {
+                sound,
+                volume,
+                pitch,
+                position,
+                hostile,
+                ..
+            } = event
+            {
+                let id = i32::from(mc_bamboo_data::sounds::sound_event(sound));
+                let source = if *hostile {
+                    mc_bamboo_data::sounds::HOSTILE
+                } else {
+                    mc_bamboo_data::sounds::NEUTRAL
+                }
+                .id();
+                if wanted(id, source) {
+                    out.push(row(id, source, *position, *volume, *pitch));
+                }
+            }
+        }
+    }
+    for effect in effects {
+        if let mc_bamboo_blocks::Effect::Sound {
+            sound,
+            source,
+            x,
+            y,
+            z,
+            volume,
+            pitch,
+            ..
+        } = effect
+            && wanted(*sound, source.id())
+        {
+            out.push(row(
+                *sound,
+                source.id(),
+                Vec3::new(*x, *y, *z),
+                *volume,
+                *pitch,
+            ));
+        }
+    }
+    out
 }
 
 /// 逐刻比字节：每个包单独比，长度不同或任意字节不同都记一条不一致。
@@ -7403,6 +7589,11 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         fire: entity.remaining_fire_ticks,
         air: mob.air_supply,
         seed: entity.random.state(),
+        cd: mc_bamboo_blocks::durability::damage_of(
+            mob.equipment
+                .get(mc_bamboo_protocol::packet::play::EquipmentSlot::Chest),
+        )
+        .unwrap_or(0),
         age: if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Tadpole {
             // 蝌蚪：自己的年龄，锁住时再加 `1 << 20`。
             // Tadpoles: their own age, plus `1 << 20` while locked.
@@ -7418,7 +7609,7 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
             .to_bits() as i64,
         var: farm_variant(mob),
         snd: farm_sound(mob),
-        uuid: uuid_text(&mob.uuid),
+        uuid: uuid_text(&entity.uuid),
         lr,
         goals: mob.goals.running_names_of(mob).join(" "),
         path,

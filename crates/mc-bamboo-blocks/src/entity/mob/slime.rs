@@ -584,7 +584,7 @@ fn touch_hit(world: &World, uid: EntityUid, player: EntityUid) -> Option<TouchHi
     // `this.doTeamsAllowDamage(target)` in `AbstractCubeMob.dealDamage`: a slime in a
     // team without friendly fire cannot hurt a player on that team; an unteamed slime
     // still hurts anyone.
-    let slime_team = living::mob_team(mob, world);
+    let slime_team = living::mob_team(&entity.uuid, mob, world);
     if !world.teams_allow_damage(slime_team, player.team) {
         return None;
     }
@@ -606,8 +606,11 @@ fn touch_hit(world: &World, uid: EntityUid, player: EntityUid) -> Option<TouchHi
     let mut source = DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
     source.attacker = Some(uid);
     source.direct = Some(uid);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(entity.uuid);
     source.position = Some(entity.position);
+    // `dealDamage` 打中、放完攻击音效之后跑 `doPostAttackEffects`。
+    // `dealDamage` runs `doPostAttackEffects` after a landed hit and the attack sound.
+    source.post_attack = super::PostAttack::OnHurt;
     let amount = attack_damage(mob);
     // 表里取出来的副本不带可靠的 ID，公开快照的 uid 以调用方给的为准。
     // A copy taken from the table carries no reliable id; the caller's uid is authoritative.
@@ -632,11 +635,12 @@ fn within_melee_range(me: &Entity, target: CombatTarget) -> bool {
         .intersects(target.hitbox())
 }
 
-/// `AbstractCubeMob.playerTouch` 的全部：判断、走玩家受伤的入口、打中了放攻击音效。
-/// 返回是否打中。
+/// `AbstractCubeMob.playerTouch` 的全部：判断、走玩家受伤的入口、打中了放攻击音效，再跑
+/// 命中后的附魔效果（玩家的荆棘反打这只史莱姆）。返回是否打中。
 ///
-/// All of `AbstractCubeMob.playerTouch`: the checks, the player hurt path and the attack
-/// sound on a hit. Returns whether the hit landed.
+/// All of `AbstractCubeMob.playerTouch`: the checks, the player hurt path, the attack sound
+/// on a hit, then the post-attack enchantment effects (the player's Thorns hitting this
+/// slime back). Returns whether the hit landed.
 pub fn player_touch(world: &mut World, slime: EntityUid, player: EntityUid) -> bool {
     let Some(hit) = touch_hit(world, slime, player) else {
         return false;
@@ -644,6 +648,12 @@ pub fn player_touch(world: &mut World, slime: EntityUid, player: EntityUid) -> b
     let hurt = world.hurt_player_from_mob(player, hit.source, hit.amount, Some(&hit.attacker));
     if hurt {
         world.with_entity_mut(slime, &mut after_touch_hit);
+        crate::entity::post_attack::after_world_hit(
+            world,
+            None,
+            crate::entity::post_attack::Victim::Player(player),
+            &hit.source,
+        );
     }
     hurt
 }

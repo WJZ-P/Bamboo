@@ -34,7 +34,6 @@ use super::{reference::sync_reference, *};
 fn dangerous_wither_skull_syncs_metadata() {
     use mc_bamboo_blocks::entity::wither_skull::WitherSkullPublic;
     let skull = |dangerous| WitherSkullPublic {
-        uuid: [0; 16],
         owner: None,
         dangerous,
         pitch: 0.0,
@@ -1325,8 +1324,8 @@ fn owned_wolf_death_delivers_the_private_chat_frame() {
             sink
         });
         let mut wolf = Entity::by_mob_type(MobType::Wolf, Vec3::new(0.5, -60.0, 0.5));
+        wolf.set_uuid(17_u128.to_be_bytes());
         let mob = wolf.kind.mob_mut().unwrap();
-        mob.uuid = 17_u128.to_be_bytes();
         if owned {
             tame::tame(mob, 1001_u128.to_be_bytes());
         }
@@ -1805,6 +1804,62 @@ fn a_pushed_interaction_sends_its_motion_before_the_next_interval() {
     });
     assert_eq!(tracked.step(&pushed, false, false), vec![expected]);
     assert!(tracked.step(&pushed, false, false).is_empty());
+}
+
+/// 配对包的速度是上次发出去的速度：官方 `ClientboundAddEntityPacket` 读
+/// `ServerEntity.getLastSentMovement()`，`sendChanges` 每发一次 `set_entity_motion` 就把它换掉。
+/// 扔出去的物品生成时配对，带的是扔出去的速度；等它停稳、零速度发出去以后才看到它的玩家拿到
+/// 的是零，客户端不会把一个停着的物品再扔一遍。
+///
+/// The pairing packet carries the velocity last sent: vanilla's `ClientboundAddEntityPacket`
+/// reads `ServerEntity.getLastSentMovement()`, which `sendChanges` replaces with every
+/// `set_entity_motion`. A thrown item paired as it spawns carries the throw; a player who
+/// first sees it after it came to rest and the zero velocity went out gets zero, so the
+/// client does not throw a resting item again.
+#[test]
+fn a_later_pairing_carries_the_velocity_last_sent() {
+    use mc_bamboo_protocol::packet::play::AddEntity;
+
+    let throw = Vec3::new(0.3, 0.2, -0.1);
+    let mut item = mc_bamboo_blocks::entity::Entity::ground_item_with_delta(
+        Vec3::new(0.5, 64.0, 0.5),
+        ItemStack::new(mc_bamboo_data::items::STONE, 1),
+        throw,
+    );
+    item.id = 4242;
+    let row = item.clone().split();
+    let thrown = Snapshot::of(&row.public);
+    let mut tracked = TrackedEntity::new(&thrown);
+    let add = |snapshot: &Snapshot<'_>, movement: Vec3| {
+        mc_bamboo_protocol::frame::packet_body(&AddEntity {
+            entity_id: snapshot.id,
+            uuid: Uuid::from_bytes(*snapshot.uuid),
+            entity_type: entity_type::ITEM,
+            position: snapshot.position,
+            movement,
+            pitch: 0,
+            yaw: pack_degrees(snapshot.yaw),
+            head_yaw: 0,
+            data: snapshot.add_data(),
+        })
+    };
+    assert_eq!(tracked.pairing_packets(&thrown)[0], add(&thrown, throw));
+
+    // 落地停稳：这一刻的同步把零速度发出去。
+    // At rest: this tick's sync sends the zero velocity.
+    item.delta = Vec3::default();
+    let row = item.split();
+    let resting = Snapshot::of(&row.public);
+    let stopped = mc_bamboo_protocol::frame::packet_body(&SetEntityMotion {
+        entity_id: resting.id,
+        movement: Vec3::default(),
+    });
+    assert!(tracked.step(&resting, false, false).contains(&stopped));
+    assert_eq!(
+        tracked.pairing_packets(&resting)[0],
+        add(&resting, Vec3::default()),
+        "a viewer arriving later must not get the spawn velocity again"
+    );
 }
 
 #[test]

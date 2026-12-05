@@ -920,32 +920,75 @@ fn eat_entity(cx: &mut Cx) {
     let mut source = DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
     source.attacker = Some(cx.me.id);
     source.direct = Some(cx.me.id);
-    source.attacker_uuid = Some(cx.mob.uuid);
+    source.attacker_uuid = Some(cx.me.uuid);
     source.position = Some(cx.me.position);
     source.attacker_type = Some(MobType::Frog.entity_type());
     source.attacker_frog_variant = Some(cx.mob.frog.variant);
-    cx.ctx.emit(
-        Command::FrogEat {
-            target,
-            source,
-            amount,
-        },
-        cx.me,
-    );
+    // `Mob.doHurtTarget` 打中之后跑 `doPostAttackEffects`（被吃的一方的荆棘反打青蛙）。
+    // `Mob.doHurtTarget` runs `doPostAttackEffects` after a landed hit (the prey's Thorns
+    // hits the frog back).
+    source.post_attack = super::PostAttack::OnHurt;
+    // 精确驱动当场打、跑命中后效果、再看死没死；并行驱动整件事交给落地阶段。
+    // The precise driver hits, runs the post-attack effects and checks for death now; the
+    // parallel driver hands the whole thing to the commit.
+    let mut hurt = false;
+    if !cx
+        .ctx
+        .with_world(&mut |world| hurt = world.hurt_mob(target, source, amount))
+    {
+        cx.ctx.emit(
+            Command::FrogEat {
+                target,
+                source,
+                amount,
+            },
+            cx.me,
+        );
+        return;
+    }
+    if hurt {
+        crate::entity::post_attack::after_held_hit(
+            cx.me,
+            cx.mob,
+            cx.ctx,
+            crate::entity::post_attack::Victim::Mob(target),
+            &source,
+        );
+    }
+    cx.ctx
+        .with_world(&mut |world| discard_if_eaten(world, target));
 }
 
-/// 落地 [`Command::FrogEat`]：`doHurtTarget` 的伤害，目标因此死了就当场从世界里拿掉
-/// （`remove(KILLED)`，没有 20 刻的死亡动画）。
+/// 落地 [`Command::FrogEat`]（并行驱动的落地阶段，青蛙整个拿在手里）：`doHurtTarget` 的
+/// 伤害和命中后效果，目标因此死了就当场从世界里拿掉（`remove(KILLED)`，没有 20 刻的死亡
+/// 动画）。
 ///
-/// Applies [`Command::FrogEat`]: the `doHurtTarget` damage, and a target that died of it
-/// leaves the world at once (`remove(KILLED)`, no 20-tick death animation).
+/// Applies [`Command::FrogEat`] (the parallel commit, with the frog held whole): the
+/// `doHurtTarget` damage and post-attack effects, and a target that died of it leaves the
+/// world at once (`remove(KILLED)`, no 20-tick death animation).
 pub(crate) fn apply_eat(
+    me: &mut crate::entity::Entity,
     world: &mut crate::world::World,
     target: EntityUid,
     source: DamageSource,
     amount: f32,
 ) {
-    world.hurt_mob(target, source, amount);
+    let hurt = world.hurt_mob(target, source, amount);
+    if source.post_attack.runs(hurt) {
+        crate::entity::post_attack::after_command_hit(
+            me,
+            world,
+            crate::entity::post_attack::Victim::Mob(target),
+            &source,
+        );
+    }
+    discard_if_eaten(world, target);
+}
+
+/// `ShootTongue.eatEntity` 的 `if (!entity.isAlive()) entity.remove(KILLED)`。
+///
+/// The `if (!entity.isAlive()) entity.remove(KILLED)` of `ShootTongue.eatEntity`.
+fn discard_if_eaten(world: &mut crate::world::World, target: EntityUid) {
     // 只标记丢弃：轮到它 tick 时循环会把它拿掉，这一刻攒下的事件（死亡动画）照样发出去。
     // Only mark it discarded: the tick loop drops it on its turn and still sends the
     // events it queued this tick (the death animation).

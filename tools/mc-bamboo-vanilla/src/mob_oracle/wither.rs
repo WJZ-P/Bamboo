@@ -171,8 +171,8 @@ impl Report {
                 entity.y_rot = 0.0;
                 entity.old_position = Vec3::new(0.5, 64.0, 0.5);
                 entity.random = JavaRandom::from_state(case.mob_seed);
-                entity.with_mob(|_, mob| {
-                    mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+                entity.with_mob(|me, mob| {
+                    me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
                     mob.health = 100.0;
                     mob.x_rot = 0.0;
                     mob.wither.invulnerable_ticks = case.invul;
@@ -362,8 +362,8 @@ impl Report {
                 entity.y_rot = 0.0;
                 entity.old_position = Vec3::new(0.5, 64.0, 0.5);
                 entity.random = JavaRandom::from_state(case.mob_seed);
-                entity.with_mob(|_, mob| {
-                    mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+                entity.with_mob(|me, mob| {
+                    me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
                     mob.health = 100.0;
                     mob.x_rot = 0.0;
                     mob.wither.invulnerable_ticks = case.invul;

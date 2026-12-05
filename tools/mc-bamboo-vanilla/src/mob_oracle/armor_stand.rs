@@ -318,8 +318,8 @@ fn spawn_stand(level: &mut MobLevel, ticks: &mut BlockTicks, start: Vec3, pinned
         entity.y_rot = 0.0;
         entity.old_position = start;
         entity.random = JavaRandom::new(ENTITY_RANDOM_SEED);
-        entity.with_mob(|_, mob| {
-            mob.uuid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3];
+        entity.with_mob(|me, mob| {
+            me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]);
             mob.x_rot = 0.0;
             mob.y_head_rot = 0.0;
             mob.y_body_rot = 0.0;

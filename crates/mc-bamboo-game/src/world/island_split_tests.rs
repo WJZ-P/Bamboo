@@ -1046,15 +1046,7 @@ fn an_embedded_arrow_moves_without_its_skeleton_owner() {
             .region
             .entities
             .spawn(Entity::by_mob_type(MobType::Skeleton, shooter_pos));
-        let owner_uuid = parent
-            .region
-            .entities
-            .get(shooter)
-            .unwrap()
-            .kind
-            .mob()
-            .unwrap()
-            .uuid;
+        let owner_uuid = parent.region.entities.public_at(shooter).unwrap().uuid;
         let mut embedded = Entity::arrow(arrow_pos);
         let EntityKind::Arrow(data) = &mut embedded.kind else {
             unreachable!()

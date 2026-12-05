@@ -7,11 +7,12 @@ mod common;
 use std::{fs, path::PathBuf};
 
 use common::{
-    LOGIN_INTENT, TEST_DEADLINE, TestServer, handshake, hello, packet_id,
+    LOGIN_INTENT, TEST_DEADLINE, TestServer, disconnect_body, frame, handshake, hello,
+    official_known_packs, packet_id,
     player::{Player, offline_uuid},
     wire::{Disconnect, SystemChat, chat_command},
 };
-use mc_bamboo_data::packets::login;
+use mc_bamboo_data::packets::{configuration, login, play};
 use mc_bamboo_protocol::codec::Reader;
 use mc_bamboo_server::ServerConfig;
 use tokio::time::{sleep, timeout};
@@ -82,6 +83,58 @@ async fn login_refusal(server: &TestServer, name: &str) -> String {
     let payload = client.read_frame().await;
     assert_eq!(packet_id(&payload), login::clientbound::LOGIN_DISCONNECT);
     login_disconnect_reason(&payload)
+}
+
+/// 命令刚改过名单之后的登录。命令的反馈在世界线程执行命令时就发了，登录阶段读的只读快照却要
+/// 等这一刻末发布、再由连接层的线程换上，所以看到反馈之后马上登录，登录阶段可能还会放行。
+/// 这时世界线程在进服那一步按自己的权威名单拒绝，理由相同。两条路都验：登录阶段放行的那几次
+/// 必须在进服时被同一个理由踢掉，然后重试，直到登录阶段就拒绝，返回那条理由。
+///
+/// A login right after a command changed the lists. The feedback goes out while the world
+/// thread runs the command, but the read-only snapshot the login phase reads is published at
+/// the end of that tick and swapped in by a connection-layer thread, so a login right after
+/// the feedback may still pass the login phase. The world thread then refuses the join from
+/// its authoritative lists with the same reason. Both paths are checked: an attempt the login
+/// phase let through must be kicked at the join for `key`; retry until the login phase itself
+/// refuses and return that reason.
+async fn login_refusal_after_change(server: &TestServer, name: &str, key: &str) -> String {
+    timeout(TEST_DEADLINE * 6, async {
+        loop {
+            let mut client = server.connect().await;
+            client.send(&handshake(common::LOGIN_INTENT)).await;
+            client.send(&hello(name)).await;
+            let payload = client.read_frame().await;
+            if packet_id(&payload) == login::clientbound::LOGIN_DISCONNECT {
+                return login_disconnect_reason(&payload);
+            }
+            assert_eq!(packet_id(&payload), login::clientbound::LOGIN_FINISHED);
+            client
+                .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+                .await;
+            client
+                .read_until(configuration::clientbound::SELECT_KNOWN_PACKS)
+                .await;
+            client.send(&official_known_packs()).await;
+            client
+                .read_until(configuration::clientbound::FINISH_CONFIGURATION)
+                .await;
+            client.finish_configuration().await;
+            let kicked = client.read_frame().await;
+            assert_eq!(
+                packet_id(&kicked),
+                play::clientbound::DISCONNECT,
+                "a player the lists refuse must not get into the world"
+            );
+            let body = disconnect_body(&kicked);
+            assert!(
+                body.windows(key.len()).any(|bytes| bytes == key.as_bytes()),
+                "the join must be refused for {key}: {body:?}"
+            );
+            sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the login phase never picked up the changed lists")
 }
 
 #[tokio::test]
@@ -158,7 +211,12 @@ async fn whitelist_on_refuses_a_player_not_on_the_list() {
         })
         .await;
 
-    let reason = login_refusal(&server, "Stranger").await;
+    let reason = login_refusal_after_change(
+        &server,
+        "Stranger",
+        "multiplayer.disconnect.not_whitelisted",
+    )
+    .await;
     assert!(
         reason.contains("multiplayer.disconnect.not_whitelisted"),
         "{reason}"

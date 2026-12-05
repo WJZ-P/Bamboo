@@ -18,10 +18,7 @@ use super::{
     navigation::Navigation,
 };
 use crate::World;
-use crate::entity::{
-    Entity, EntityUid,
-    ctx::{Command, EntityCtx},
-};
+use crate::entity::{Entity, EntityUid, ctx::EntityCtx};
 
 /// 唤魔者召唤恼鬼时的一条召唤：位置和有限生命刻数。
 ///
@@ -197,16 +194,11 @@ impl VexGoal {
                 };
                 let (target, _) = target;
                 if me.bounding_box().intersects(target.hitbox()) {
-                    // 撞到就打，然后停止冲锋。
-                    ctx.emit(
-                        Command::HurtMob {
-                            target: target.uid,
-                            source: melee_source(me, mob),
-                            amount: mob.attributes.value(attribute::ATTACK_DAMAGE) as f32,
-                            on_hit: None,
-                        },
-                        me,
-                    );
+                    // 撞到就 `doHurtTarget`（恼鬼没覆写，走 `Mob.doHurtTarget`，含命中后的
+                    // 附魔效果），然后停止冲锋。
+                    // On contact, `doHurtTarget` (the vex does not override it, so this is
+                    // `Mob.doHurtTarget` with the post-attack enchantment effects), then stop.
+                    super::living::do_hurt_target(me, mob, ctx, target.uid);
                     mob.vex.charging = false;
                 } else if me.position.distance_to_sqr(target.position) < 9.0 {
                     mob.mover.set_wanted_position(
@@ -247,16 +239,6 @@ impl VexGoal {
             Self::CopyOwnerTarget => {}
         }
     }
-}
-
-fn melee_source(me: &Entity, mob: &Mob) -> super::DamageSource {
-    let mut source = super::DamageSource::environment(super::DamageKind::MobAttack);
-    source.attacker = Some(me.id);
-    source.direct = Some(me.id);
-    source.attacker_uuid = Some(mob.uuid);
-    source.attacker_type = Some(mob.mob_type.entity_type());
-    source.position = Some(me.position);
-    source
 }
 
 fn copy_owner_target(mob: &Mob, ctx: &dyn EntityCtx) -> Option<EntityUid> {

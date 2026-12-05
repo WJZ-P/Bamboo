@@ -845,7 +845,7 @@ fn sonic_boom_damage(cx: &mut Cx, target: crate::entity::EntityUid, eye: Vec3) {
     let mut source = DamageSource::environment(DamageKind::SonicBoom).with_non_player_cause(true);
     source.attacker = Some(cx.me.id);
     source.direct = Some(cx.me.id);
-    source.attacker_uuid = Some(cx.mob.uuid);
+    source.attacker_uuid = Some(cx.me.uuid);
     source.attacker_type = Some(cx.mob.mob_type.entity_type());
     source.position = Some(cx.me.position);
     let is_player = cx.ctx.player(target).is_some();

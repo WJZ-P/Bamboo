@@ -1280,7 +1280,12 @@ pub trait EntityCtx {
 
     /// 精确驱动直接施加伤害；并行驱动在命令落地时按实际结果发送反馈。
     /// The exact driver returns hit feedback immediately, the parallel driver emits it at commit.
-    fn spear_hits(&mut self, hits: super::mob::spear::Hits, me: &mut Entity) -> bool {
+    fn spear_hits(
+        &mut self,
+        hits: super::mob::spear::Hits,
+        me: &mut Entity,
+        _mob: &mut super::mob::Mob,
+    ) -> bool {
         self.emit(Command::SpearHits(Box::new(hits)), me);
         false
     }
@@ -1387,6 +1392,46 @@ pub trait EntityCtx {
         attacker: &EntityPublic,
     ) -> (bool, Option<crate::level::ItemBlocked>) {
         (self.hurt_player(target, source, amount, me, attacker), None)
+    }
+
+    /// 生物近战打表里的另一只生物（`Mob.doHurtTarget` 的 `hurtServer`），返回 `wasHurt`。
+    /// 精确驱动当场落地；并行驱动缓冲成 [`Command::HurtMob`] 并返回 `None`，伤害来源带着
+    /// [`crate::entity::mob::DamageSource::post_attack`] 时落地阶段补跑命中后的附魔效果。
+    ///
+    /// A mob's melee hit on another mob in the table (`Mob.doHurtTarget`'s `hurtServer`),
+    /// returning `wasHurt`. The precise driver lands it at once; the parallel driver buffers a
+    /// [`Command::HurtMob`] and returns `None`, and when the source carries
+    /// [`crate::entity::mob::DamageSource::post_attack`] the commit runs the post-attack
+    /// enchantment effects.
+    fn hurt_mob_now(
+        &mut self,
+        target: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        on_hit: Option<super::mob::effects::EffectInstance>,
+        me: &mut Entity,
+    ) -> Option<bool> {
+        self.emit(
+            Command::HurtMob {
+                target,
+                source,
+                amount,
+                on_hit,
+            },
+            me,
+        );
+        None
+    }
+
+    /// 精确驱动当场借出世界跑 `run`，返回真；并行驱动的算阶段没有世界，什么也不跑，返回假。
+    /// 命中后的附魔效果要在攻击者还拿在手里时碰被打者和世界随机数，靠它。
+    ///
+    /// The precise driver lends the world to `run` at once and returns true; the parallel
+    /// driver's compute phase has no world, runs nothing and returns false. Post-attack
+    /// enchantment effects use it to reach the victim and the level random while the attacker
+    /// is still held.
+    fn with_world(&mut self, _run: &mut dyn FnMut(&mut World<'_>)) -> bool {
+        false
     }
 }
 
@@ -2376,11 +2421,12 @@ pub enum Command {
         memory: super::mob::brain::memory::MemoryType,
         value: Option<super::mob::brain::memory::MemoryValue>,
     },
-    /// `RamTarget.tick` 撞到活体：`hurtServer(noAggroMobAttack)`，然后不管打没打中都
-    /// `knockback(strength, dx, dz)`。
+    /// `RamTarget.tick` 撞到活体之后的击退：伤害和命中后效果已经在发命令之前打过，这里不管
+    /// 打没打中都 `knockback(strength, dx, dz)`（`source` / `amount` 给玩家单独问盾牌用）。
     ///
-    /// `RamTarget.tick` hitting a living entity: `hurtServer(noAggroMobAttack)`, then
-    /// `knockback(strength, dx, dz)` whether or not the hit landed.
+    /// The knockback after `RamTarget.tick` hits a living entity: the damage and post-attack
+    /// effects were dealt before the command; this knocks back with `knockback(strength, dx,
+    /// dz)` whether or not it landed (`source` / `amount` ask a player's shield separately).
     RamHit {
         target: EntityUid,
         player: bool,
@@ -2843,7 +2889,18 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.mob_start_riding(me, vehicle);
         }
         Command::SpearHits(batch) => {
-            if batch.apply(world) {
+            // 落地阶段攻击者整个拿在手里，荆棘反打它要用。
+            // The attacker is held whole at commit; Thorns hits it back.
+            let mut batch = Some(*batch);
+            let feedback = me
+                .with_mob(|me, mob| {
+                    batch
+                        .take()
+                        .is_some_and(|batch| batch.apply(world, Some((me, mob))))
+                })
+                .unwrap_or(false)
+                || batch.take().is_some_and(|batch| batch.apply(world, None));
+            if feedback {
                 world.push_effect(crate::Effect::EntityEvent {
                     entity: me.id,
                     event: 2,
@@ -3325,10 +3382,20 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             source,
             amount,
         } => {
-            if super::mob::living::apply_hurt_player(world, me, target, source, amount)
-                && source.remember_melee_victim
-            {
+            let hurt = super::mob::living::apply_hurt_player(world, me, target, source, amount);
+            if hurt && source.remember_melee_victim {
                 me.last_hurt_mob = Some((target, me.tick_count));
+            }
+            // 当场落地了才读得到玩家的装备；延后的伤害带着 `post_attack`，由游戏层补跑。
+            // The player's equipment is readable only when the hit landed now; a deferred hit
+            // carries `post_attack` and the game layer runs it.
+            if source.post_attack.runs(hurt) {
+                super::post_attack::after_command_hit(
+                    me,
+                    world,
+                    super::post_attack::Victim::Player(target),
+                    &source,
+                );
             }
         }
         Command::SonicBoomPush {
@@ -3362,13 +3429,19 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             amount,
             on_hit,
         } => {
-            if world.hurt_mob(target, source, amount) {
-                if source.remember_melee_victim {
-                    me.last_hurt_mob = Some((target, me.tick_count));
-                }
-                if let Some(effect) = on_hit {
-                    world.give_mob_effect(target, effect);
-                }
+            // 并行驱动落地生物近战：攻击者这时整个拿在手里，命中后的附魔效果当场补跑
+            // （官方排在额外击退之后，这里排在它前面，同一刻内的性能模式差异）。
+            // The parallel commit of a mob melee hit: the attacker is held whole here, so the
+            // post-attack enchantment effects run now (vanilla runs them after the extra
+            // knockback; this runs them before it, a same-tick performance-mode difference).
+            let hurt = land_hurt_mob(world, me, target, source, amount, on_hit);
+            if source.post_attack.runs(hurt) {
+                super::post_attack::after_command_hit(
+                    me,
+                    world,
+                    super::post_attack::Victim::Mob(target),
+                    &source,
+                );
             }
         }
         Command::AddPlayerEffect {
@@ -3792,7 +3865,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             target,
             source,
             amount,
-        } => super::mob::frog::apply_eat(world, target, source, amount),
+        } => super::mob::frog::apply_eat(me, world, target, source, amount),
         Command::CopperGolemStatue { pos, pose, facing } => {
             super::mob::copper_golem::apply_statue(world, me, pos, pose, facing)
         }
@@ -4067,8 +4140,13 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         self.world.level().entities_table().has_hard_colliders()
     }
 
-    fn spear_hits(&mut self, hits: super::mob::spear::Hits, _me: &mut Entity) -> bool {
-        hits.apply(self.world)
+    fn spear_hits(
+        &mut self,
+        hits: super::mob::spear::Hits,
+        me: &mut Entity,
+        mob: &mut super::mob::Mob,
+    ) -> bool {
+        hits.apply(self.world, Some((me, mob)))
     }
 
     fn claim_caravan_tail(&mut self, me: &mut Entity, head: EntityUid) -> Option<bool> {
@@ -4139,6 +4217,48 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         }
         hit
     }
+
+    fn hurt_mob_now(
+        &mut self,
+        target: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        on_hit: Option<super::mob::effects::EffectInstance>,
+        me: &mut Entity,
+    ) -> Option<bool> {
+        Some(land_hurt_mob(
+            self.world, me, target, source, amount, on_hit,
+        ))
+    }
+
+    fn with_world(&mut self, run: &mut dyn FnMut(&mut World<'_>)) -> bool {
+        run(self.world);
+        true
+    }
+}
+
+/// [`Command::HurtMob`] 的伤害部分：`hurtServer`，打中时记 `lastHurtMob`、挂近战附带的效果。
+///
+/// The damage part of [`Command::HurtMob`]: `hurtServer`, then on a hit `lastHurtMob` and the
+/// melee's attached effect.
+fn land_hurt_mob(
+    world: &mut World<'_>,
+    me: &mut Entity,
+    target: EntityUid,
+    source: crate::entity::mob::DamageSource,
+    amount: f32,
+    on_hit: Option<super::mob::effects::EffectInstance>,
+) -> bool {
+    if !world.hurt_mob(target, source, amount) {
+        return false;
+    }
+    if source.remember_melee_victim {
+        me.last_hurt_mob = Some((target, me.tick_count));
+    }
+    if let Some(effect) = on_hit {
+        world.give_mob_effect(target, effect);
+    }
+    true
 }
 
 /// 并行模式的命令缓冲：每个实体任务一份，落地阶段按（实体顺序，实体内序号）串起来。

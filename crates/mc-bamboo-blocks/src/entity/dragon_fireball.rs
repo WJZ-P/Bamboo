@@ -39,7 +39,6 @@ pub const ENTITY_TYPE: i32 = types::DRAGON_FIREBALL;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DragonFireball {
     pub acceleration_power: f64,
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     /// `xRot`。
@@ -53,7 +52,6 @@ pub struct DragonFireball {
 impl DragonFireball {
     pub(crate) fn public(&self) -> DragonFireballPublic {
         DragonFireballPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             needs_sync: self.needs_sync,
@@ -67,7 +65,6 @@ impl DragonFireball {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DragonFireballPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub needs_sync: bool,

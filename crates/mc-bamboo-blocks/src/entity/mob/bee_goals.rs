@@ -354,7 +354,7 @@ impl BeeGoal {
             Self::Attack => {
                 is_angry(mob, now)
                     && !mob.bee.has_stung()
-                    && goals::combat_target(mob, ctx).is_some()
+                    && goals::combat_target(me, mob, ctx).is_some()
             }
             Self::EnterHive => {
                 let Some(hive) = mob.bee.hive_pos else {
@@ -442,7 +442,7 @@ impl BeeGoal {
             Self::HurtByOther { timestamp, .. } => {
                 mob.last_hurt_by_mob_timestamp != *timestamp
                     && mob.last_hurt_by_mob.is_some_and(|uid| {
-                        goals::attack_candidate(mob, ctx, uid).is_some_and(|found| {
+                        goals::attack_candidate(me, mob, ctx, uid).is_some_and(|found| {
                             goals::within_home(mob, BlockPos::containing(found.position))
                         })
                     })
@@ -518,7 +518,7 @@ impl BeeGoal {
         match self {
             Self::Attack => {
                 let nav = living::nav_mob(me, mob, view);
-                if let Some(target) = goals::combat_target(mob, ctx) {
+                if let Some(target) = goals::combat_target(me, mob, ctx) {
                     let _ = mob
                         .navigation
                         .move_to_entity(view, &nav, target.position, 1.4, 0);
@@ -669,7 +669,7 @@ impl BeeGoal {
         let view = ctx.blocks();
         match self {
             Self::Attack => {
-                let Some(target) = goals::combat_target(mob, ctx) else {
+                let Some(target) = goals::combat_target(me, mob, ctx) else {
                     return;
                 };
                 let nav = living::nav_mob(me, mob, view);
@@ -770,7 +770,7 @@ fn target_goal_continue(
     if !goals::target_goal_can_continue(me, mob, ctx) {
         return false;
     }
-    let Some(target) = goals::combat_target(mob, ctx) else {
+    let Some(target) = goals::combat_target(me, mob, ctx) else {
         return false;
     };
     if living::has_line_of_sight(me, mob, ctx.blocks(), target.uid, target.eye_position()) {
@@ -790,7 +790,7 @@ fn alert_other_bees(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let Some(enemy) = mob.last_hurt_by_mob else {
         return;
     };
-    let Some(target) = goals::attack_candidate(mob, ctx, enemy) else {
+    let Some(target) = goals::attack_candidate(me, mob, ctx, enemy) else {
         return;
     };
     if !living::has_line_of_sight(me, mob, ctx.blocks(), target.uid, target.eye_position()) {

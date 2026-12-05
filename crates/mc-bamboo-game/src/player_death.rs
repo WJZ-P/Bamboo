@@ -190,7 +190,7 @@ pub(crate) fn owned_death_message(
         if let KindPublic::Mob(mob) = &entity.kind {
             return Some(crate::vehicle_display_name::mob(
                 board,
-                mob.uuid,
+                entity.uuid,
                 mob.mob_type.name(),
                 mob.custom_name.as_ref(),
             ));
@@ -1029,7 +1029,7 @@ fn attacker_name(
     ) {
         return crate::vehicle_display_name::of(board, public);
     }
-    // 官方 `Entity.getDisplayName()` 对生物给的富文本组件：
+    // 官方 `Entity.getDisplayName()` 给的富文本组件：
     // insertion 是 UUID 文本，hover 里 name 又是同一段翻译组件。
     let key = mc_bamboo_data::registries::entity_type::NAMES
         .get(public.kind.entity_type() as usize)
@@ -1039,10 +1039,7 @@ fn attacker_name(
         .get(public.kind.entity_type() as usize)
         .copied()
         .unwrap_or("minecraft:cow");
-    let uuid = match &public.kind {
-        mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.uuid,
-        _ => [0; 16],
-    };
+    let uuid = public.uuid;
     let ints: Vec<i32> = (0..4)
         .map(|index| {
             i32::from_be_bytes(uuid[index * 4..index * 4 + 4].try_into().unwrap_or([0; 4]))

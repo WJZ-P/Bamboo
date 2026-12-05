@@ -3749,3 +3749,407 @@ cargo test --release -p mc-bamboo-game --lib entity_tracking::tests::island_trac
 
 u-iE 的 `send_changes` 里 `pairing_values` 35 个，u-iG 里 `pairing_values` 和就地比较合起来 4 个（掉落物不再重算）。F 版自身样本按行号
 （`atos -i`）分：`seen_by` 查找约 29、找消失实体的并排走约 32、边界带判断约 15、其余零散，没有单独的大块。
+
+
+## 30. 主控线程按作用域拆开：装柱、收柱、票表、召回（2026-12-04，分支 `perf-master-install`）
+
+第 22 节修掉 POI 全表重算以后，主控剩下的时间几乎都在 `ticket_update` 和 `director_events` 两个
+阶段里，而这两个计时都「包住一大串调用」，看不出具体是哪一步。这一节记怎么把主控（和 Director
+线程）按函数级作用域拆开，以及拆出来的原始数字。改法和收益见
+[`performance-optimizations.md` 的「主控线程装柱 / 收柱」一节](performance-optimizations.md)。
+
+### 30.1 压测二进制上的作用域计时
+
+`mc-bamboo-core` 的 `scope_profile`（第 25 节、`director_pipeline_bench --scopes` 那节）本来
+只给流水线基准用。给 `mc-bamboo-loadtest` 加一个 `scopes` 特性，把同一套计时接到整服压测上：
+
+```bash
+cargo build --release -p mc-bamboo-loadtest --features scopes --target-dir target/scopes
+```
+
+- 特性只做两件事：打开 `mc-bamboo-core/scope-profile`，并在压测进程里装一个计数用的全局分配器。
+  不开特性时（正式构建、`cargo build --release -p mc-bamboo-loadtest`）守卫是零大小，调用点编译后
+  什么都不剩。
+- 服务端每 5 秒打一张累计表：`bench scopes (cumulative):` 后面每行
+  `scope <名字> calls=… nanos=… allocs=… bytes=…`。取窗口首尾两份相减再除以窗口内的主刻数，
+  就是每刻的次数、独占墙钟和分配。
+- 线程前缀由 `scope_profile::set_thread_prefix` 设：世界（主控）线程 `M:`、Director 线程 `D:`、
+  岛线程 `I:`，计算池和 IO 线程不设前缀。同一个函数在主控和 Director 线程上各走多少，一眼能分开。
+- `(no scope)` 是所有线程不在任何作用域里的时间之和（主要是空转和等待），不用看。
+
+读数的坑（**先看这几条，否则会把绝对值当成正式构建的成本**）：
+
+- **计数分配器本身很贵。** fly-20 的全进程分配约 67 万次/刻（复查第六节），每次都要原子加并归到
+  当前最内层作用域，多条线程同时撞同一批计数器。同一场景下带 `scopes` 的二进制比正式构建慢约
+  40%（客户端收区块包 488 vs 770 包/s）。而且服务端越慢，待派任务和待发区块的积压越大，按积压
+  大小收费的那几步（整堆重排、读盘排序）本身就更贵。**所以这张表只用来看占比、找大头，以及同一
+  口径下的 A/B；每一项的绝对毫秒不要当成正式构建里的成本。**
+- 正式构建里的成本看三处：阶段计时（`master_busy`、`ticket_update`、`director_events`）、
+  `island_partition_ns`（分区器自己计的，注意它在自查之前就记了，**不含**那次自查），以及固定
+  工作量基准（`reheap_cost`、`island_invariant_cost`，见下一节）。
+- `M:tick.await_islands`、`M:tick.catch_up_wait`、`M:tick.recall_wait` 是**等**，不是干活；
+  `master_busy` 指标本来就把它们扣掉了。
+- 分母是剖析器报的主刻数，里面含「追赶」里补跑的刻，而 `M:tick` 作用域只进真正的刻入口，所以
+  `M:tick` 的 calls/tick 会略小于 1（飞行时约 0.83）。各行之间的相对大小不受影响。
+- `M:tick.partition_stats` 只在 `BAMBOO_PROFILE_ISLANDS=1` 时存在，是剖析自己的开销
+  （0.23–0.44 ms/刻），正式运行不付。
+
+### 30.2 改前的主控拆分（fly-20 / genload-heavy）
+
+服务端和客户端参数同第 22 节（视距 8、`--director-mode thread`、8 条区块线程；fly-20 是 20 名
+飞行假玩家 42 秒，genload-heavy 两端都带 `--scenario genload-heavy`、60 秒），另加
+`BAMBOO_PROFILE_ISLANDS=1`。窗口取客户端第 10 秒到结束前 1 秒。ms/刻是**独占**墙钟，可以直接相加，但都是带仪表的口径
+（见上面的坑），正式构建里要小得多。
+
+| `M:` 作用域（主控线程） | fly-20 ms/刻 | fly-20 次/刻 | fly-20 分配/刻 | heavy ms/刻 | heavy 次/刻 | heavy 分配/刻 |
+|---|---:|---:|---:|---:|---:|---:|
+| `dir.reheap` 玩家快照变了整堆重算键 | 1.604 | 51.46 | 9.1 | 2.273 | 18.71 | 9.4 |
+| `tick.partition` 分区器这一刻收尾 | 0.424 | 0.83 | 696.6 | 0.526 | 1.00 | 569.3 |
+| `pump.region_message` 效果发给 region | 0.268 | 25.29 | 77.9 | 0.266 | 9.05 | 38.7 |
+| `dir.run_updates` 票表等级传播 | 0.259 | 1.58 | 13.7 | 0.270 | 1.73 | 13.3 |
+| `dir.drive_submit` 按优先级派任务 | 0.241 | 51.46 | 182.6 | 0.163 | 18.71 | 65.7 |
+| `store.rebind` 装卸时重绑邻域 | 0.208 | 29.99 | 84.3 | 0.092 | 9.97 | 53.1 |
+| `dir.level_changes` 量化等级变化 | 0.173 | 1.58 | 17.3 | 0.207 | 1.73 | 16.6 |
+| `mail.receive` 信箱收信 | 0.116 | 0.85 | 17.7 | 0.029 | 1.26 | 9.7 |
+| `mail.light_finish` 交付前把光照算完 | 0.001 | 0.69 | 0.0 | 0.114 | 1.04 | 8.1 |
+| 装柱 11 段合计（`deliver.*`，次数按列） | 0.171 | 18.9 | 154.3 | 0.111 | 5.3 | 91.1 |
+| 收柱 11 段合计（`reclaim.*`，次数按列） | 0.096 | 0.37 | 24.8 | 0.045 | 0.47 | 15.2 |
+| `tick.partition_stats`（只在开剖析时） | 0.302 | 0.83 | 840.1 | 0.335 | 1.00 | 604.4 |
+
+装柱里最大的一段是 `deliver.store`（约 0.09 ms/刻、4.4 µs/列），其余十段合起来不到它的一倍；收柱
+在主控上只有 0.37–0.47 列/刻（其余在岛线程上），11 段合计 0.045–0.096 ms/刻。**一根柱的装卸本身已经不是
+主控的大头**（第 22 节的 POI 局部失效已经把它从 10–15 ms 降到 0.2 ms），剩下的大头是「每次派任务前
+整堆重算优先级」和「分区器每刻扫一遍全部 section 自查」。
+
+Director 线程（`D:`）同一轮 fly-20：`dir.task_done` 2.373 ms/刻（201 次/刻，11.8 µs/次）、
+`dir.drive_submit` 1.615 ms/刻（615 次分配/刻）、`pump.run_task` 0.174 ms/刻。它和主控并行，只在
+`recall_director` 那一下才让主控等（`director_recall_wait_us` 均值 171–195 µs/刻），所以先改主控。
+
+### 30.3 召回与票表的归属
+
+- `ticket_update` 这个阶段计时里，`dir.reheap` 占 fly-20 的 1.604/2.407 = 67%、heavy 的
+  2.273/2.845 = 80%：绝大部分不是等级传播算法，而是传播完以后重排待派队列。
+  `dir.run_updates`（真正的传播）只有 0.26–0.27 ms/刻。
+- `director_events` 里最大的是 `pump.region_message`（把 Deliver / Reclaim 交给 region）和装柱本身。
+- 召回 Director 的等待 0.17–0.20 ms/刻，不是瓶颈；Director 线程自己的 `task_done` 虽然有
+  2.4 ms/刻，但它在另一条线程上。
+
+### 30.4 两个固定工作量基准
+
+作用域表指出的两个大头各配一个不带仪表的 release 基准，口径不受本机负载和积压影响：
+
+```bash
+# 整堆重算优先级：改前 / 改后的实现放在同一份数据上交替各两轮
+cargo test --release -p mc-bamboo-world --lib reheap_cost -- --ignored --nocapture
+# 分区器常开自查：一次全表自查的单价
+cargo test --release -p mc-bamboo-game --lib island_invariant_cost -- --ignored --nocapture
+```
+
+| 待派任务数 | 整堆重算改前 | 改后 | 倍数 |
+|---:|---:|---:|---:|
+| 624 | 104.32 µs | 21.17 µs | 4.93× |
+| 2499 | 324.24 µs | 64.24 µs | 5.05× |
+| 12499 | 2805.52 µs | 891.29 µs | 3.15× |
+
+| 加载的列 / section 数 | 自查一次（已去掉每 section 一个 Vec） |
+|---|---:|
+| 625 / 49 | 10.90 µs |
+| 12500 / 980 | 280.78 µs |
+
+### 30.5 整服交替对照（fly-20 两组、genload-heavy 一组）
+
+两个 release 压测二进制（改前 `f47a2b281`、改后本分支）不带任何仪表，同一端口交替，先停上一个
+再起下一个，每轮新开同种子世界。本机同时有另外 5 个代理在编译和测试，1 分钟负载在一组里会单调
+漂移，所以每组按 **A B B A** 排，两边的平均负载才一致；跨组不要相减。
+
+```bash
+cargo build --release -p mc-bamboo-loadtest            # 改前、改后各拷一份
+# 每轮：BAMBOO_PROFILE=5 BAMBOO_PROFILE_ISLANDS=1 ... serve --view-distance 8 --max-players 500 \
+#   --server-defaults --director-mode thread --chunk-worker-threads 8 [--scenario genload-heavy]
+# 客户端：--bots 20 --pattern fly --layout spread --ramp 3 --duration 42（heavy 是 60 并带场景）
+```
+
+fly-20（单位 ms，区块数 / 包数除外；p99 取各份报告 p99 的中位数）：
+
+| 轮次 | 整刻 mean / p99 | 主控 mean | 票表阶段 mean | 岛忙 mean | 交付柱/刻 | 已加载柱 mean | 客户端区块包/s | >50 ms 的刻 | RSS 峰 MiB | 负载 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 一组 A1 | 40.16 / 56.62 | 4.00 | 0.647 | 36.28 | 27.5 | 3501 | 769.8 | 160 | 1559 | 85–86 |
+| 一组 B1 | 35.20 / 54.53 | 3.87 | 0.799 | 30.59 | 33.8 | 7761 | 852.5 | 84 | 1843 | 83–86 |
+| 一组 B2 | 30.75 / 50.33 | 3.22 | 0.608 | 26.70 | 37.7 | 8833 | 911.4 | 51 | 1992 | 80–82 |
+| 一组 A2 | 29.71 / 48.23 | 2.82 | 0.505 | 25.61 | 35.4 | 10073 | 960.9 | 16 | 1965 | 77–79 |
+| 二组 A1 | 38.97 / 56.62 | 4.68 | 1.269 | 35.59 | 19.9 | 2546 | 567.7 | 191 | 1126 | 74–76 |
+| 二组 B1 | 39.69 / 54.53 | 3.85 | 0.874 | 34.24 | 29.1 | 5078 | 756.3 | 133 | 1422 | 77–79 |
+| 二组 B2 | 31.77 / 50.33 | 3.11 | 0.598 | 27.50 | 35.8 | 9669 | 930.0 | 44 | 1551 | 79–81 |
+| 二组 A2 | 41.14 / 54.53 | 4.52 | 0.861 | 34.89 | 22.3 | 2138 | 617.9 | 183 | 1275 | 81–85 |
+
+四轮 A 平均对四轮 B 平均：整刻 37.49 → 34.35（−8.4%），p99 54.0 → 51.4（−4.9%），主控
+4.01 → 3.51（−12.4%），票表阶段 0.821 → 0.720（−12.3%），交付 26.3 → 34.1 柱/刻（+29.6%），
+客户端区块包 729 → 863 包/s（+18.3%），超 50 ms 的刻 137.5 → 78（−43%），已加载柱 4565 → 7835，
+RSS 峰 1481 → 1702 MiB（+14.9%）。第一组负载从 86 降到 77、第二组从 74 升到 85，单轮之间的差
+一半是负载，只有「同组对称平均」和两组同向的那几项可信。
+
+genload-heavy（负载稳定在 75–80）：
+
+| 轮次 | 整刻 mean / p99 | 主控 mean | 票表阶段 mean / p99 | 岛忙 mean | 交 / 收柱每刻 | 已加载柱 | 客户端区块包/s | >50 ms 的刻 | RSS 峰 MiB |
+|---|---|---|---|---|---|---|---|---|---|
+| A1 | 22.24 / 50.33 | 2.60 | 0.564 / 2.10 | 16.40 | 5.56 / 2.88 | 2741 | 113.4 | 42 | 1570 |
+| B1 | 14.80 / 37.75 | 2.08 | 0.483 / 2.10 | 9.53 | 5.42 / 2.29 | 2654 | 96.5 | 15 | 1534 |
+| B2 | 15.45 / 33.55 | 2.79 | 0.846 / 2.36 | 8.28 | 7.03 / 4.04 | 3751 | 120.5 | 0 | 1826 |
+| A2 | 14.64 / 33.55 | 5.12 | 2.664 / 6.29 | 8.24 | 5.92 / 3.38 | 3507 | 84.4 | 1 | 1669 |
+
+A 平均对 B 平均：整刻 18.44 → 15.13（−18.0%），p99 41.94 → 35.65（−15.0%），主控
+3.86 → 2.44（−36.8%），票表阶段 1.614 → 0.665（−58.8%），超 50 ms 的刻 21.5 → 7.5，
+客户端区块包 98.9 → 108.5 包/s（+9.7%），RSS 峰 1620 → 1680 MiB（+3.7%）。两轮 A 的票表阶段
+是 0.564 和 2.664（单份报告最大 4.4），两轮 B 是 0.483 和 0.846（单份最大 1.2）：**改后不只是均值
+低，离散也小**，这正是「按积压大小收费的整堆重排」被去掉的样子。
+
+「待发至写缓冲」（`chunk_latency_us`）两边都被积压钉住，没有可用的信号：fly-20 四轮 A 的均值是
+0.04 / 0.09 / 1.03 / 0.77 s，四轮 B 是 0.63 / 0.40 / 0.93 / 0.26 s；heavy A 3.07 s、B 3.28 s，
+p95 两边都停在 4.7–5.2 s 那一档。每刻真的发给客户端的区块数（`chunks_sent`）fly 40.2 → 43.4、
+客户端实收 729 → 863 包/s，这两个指标才是玩家看得到的。
+
+## 31. 存档尾巴两项的测量（2026-12-04，分支 `perf-save-misc`）
+
+量两件事：整服 `save-all` 时世界线程卡多久（统计 / 进度 JSON 写盘那一步），以及读档时天空光源表
+那一步的耗时。两项都是改前、改后的两个二进制交替跑（A/B/A/B），每次记当时的负载——这台机器同时有
+五个别的代理在编译和跑测试，负载在 40–74 之间来回，绝对值只在同一时间窗里可比。
+
+### 31.1 整服 `save-all` 的世界线程分段计时
+
+**临时探针**（不提交）。`World::save_all` 和 `World::save_all_players` 里各加一条 `info!`：
+`save_all_ms`（世界线程这一次 `save-all` 从头到尾）、`snapshot_ms`（快照脏柱）、`players_ms`（存玩家
+那一步）、`players`（在线人数），以及 `players` 内部的 `encode_ms`（编玩家 `.dat` 和两份 JSON）和
+`files_ms`（把两份 JSON 交出去：改前是在世界线程上 `create_dir_all` + 写临时文件 + 改名，改后是
+`Arc` 克隆加入队）。补丁留在 `target/agent-tmp/probe-patch.diff`，量完撤掉。
+
+**场景**。先用 `bamboo-loadtest serve --world-gen ...` 生成一个 1864 柱的样本世界存到
+`target/agent-tmp/sample-world`，每轮开跑前整份复制一遍（`target/agent-tmp/scripts/save_ab.sh`），
+所以每轮的世界目录都一样。起服：
+
+```text
+bamboo-loadtest serve --addr 127.0.0.1:<端口> --view-distance 8 --max-players 500 \
+    --server-defaults --director-mode thread --chunk-worker-threads 8 \
+    --scenario normal-20-fly --world-dir <复制出来的世界>
+```
+
+假玩家：`bamboo-loadtest --bots N --pattern wander --layout cluster --speed 4.3 --duration 45
+--ramp 3`，N = 4 / 20 / 80（`--max-players 500` 才放得下 80 个）。起跑 20 秒后从控制台（stdin）发
+三次 `save-all flush`，每次隔 8 秒，再 `stop`。`target/agent-tmp/scripts/save_ab_all.sh` 把
+「4 / 20 / 80 人 × 改前 / 改后」跑两轮，端口从 35571 往后挪。
+
+**结果**（每轮三次 `save-all`，表里是三次的中位数，括号里是三次的最小 / 最大；`files` 是交出两份
+JSON 那一步，`encode` 是编玩家 `.dat` 和两份 JSON，`snapshot` 是快照脏柱，三者都在世界线程上）：
+
+| 人数 | 版本 | 轮 | 负载 | `files_ms` 中位数（最小 / 最大） | `save_all_ms` 中位数 | `encode_ms` | `snapshot_ms` | `Can't keep up` |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 改前 | 1 | 55 | 136.0（118.9 / 2030.3） | 166.5 | 0.36–1.00 | 23.8–29.6 | 3 |
+| 4 | 改后 | 1 | 47 | 0.011（0.010 / 0.014） | 25.7 | 0.38–0.68 | 23.6–30.3 | 0 |
+| 4 | 改前 | 2 | 98 | 976.5（62.6 / 2789.0） | 1006.6 | 0.34–0.64 | 25.5–30.3 | 3 |
+| 4 | 改后 | 2 | 87 | 0.012（0.011 / 0.014） | 30.7 | 0.31–0.43 | 23.4–30.0 | 0 |
+| 20 | 改前 | 1 | 59 | 3360.9（92.9 / 3580.6） | 3406.1 | 1.38–4.13 | 27.7–32.9 | 3 |
+| 20 | 改后 | 1 | 46 | 0.049（0.047 / 0.050） | 27.5 | 1.30–1.75 | 25.2–26.9 | 0 |
+| 20 | 改前 | 2 | 66 | 1526.2（95.3 / 4937.3） | 1556.1 | 1.30–2.14 | 23.9–26.1 | 3 |
+| 20 | 改后 | 2 | 49 | 0.051（0.041 / 0.052） | 31.0 | 1.26–2.17 | 25.4–30.3 | 0 |
+| 80 | 改前 | 1 | 41 | 1310.9（693.6 / 10966.8） | 1353.5 | 5.18–16.01 | 26.9–29.4 | 3 |
+| 80 | 改后 | 1 | 73 | 0.159（0.154 / 0.167） | 33.7 | 4.52–6.52 | 26.7–33.0 | 0 |
+| 80 | 改前 | 2 | 90 | 16692.4（13762.3 / 18106.8） | 16732.4 | 4.75–7.59 | 0.0–31.9 | 2 |
+| 80 | 改后 | 2 | 74 | 0.180（0.173 / 0.189） | 36.4 | 5.08–7.25 | 26.6–34.0 | 0 |
+
+读法：改前这一步的耗时完全取决于磁盘当时有多忙，同一轮三次保存之间能差 30 倍（62 ms 到 2.8 s，
+694 ms 到 11 s），因为建文件和改名要和 IO 线程给这次保存做的压缩、写入、`F_FULLFSYNC` 抢同一台盘；
+人多了还要线性乘。改后这一步是一次 `Arc` 克隆加一次入队，四人 0.011 ms、20 人 0.05 ms、80 人 0.18 ms，
+和负载无关，`save-all` 剩下的世界线程时间就是快照脏柱的 23–34 ms。改前每轮三次保存每次都报
+`Can't keep up`，改后一次都没有。两边的 `encode_ms`（文本和 `.dat` 的序列化，仍在世界线程上）相同。
+
+### 31.2 天空光源表那一步
+
+`save_codec_bench` 加了 `--only light`：先把全部区块解一遍留着盒子，再只对
+`SkyLightSources::fill_from(柱)` 计时（读盘组装每柱算一次）。两个二进制交替，每次 5 轮 1864 柱：
+
+| 轮 | 负载 | 改前中位数 | 改后中位数 |
+|---|---|---|---|
+| 1 | 52 | 0.0125 ms/柱（总 44.8 ms，均值被负载拉高） | 0.0092 ms/柱（总 17.7 ms） |
+| 2 | 54 | 0.0125 ms/柱（总 24.1 ms） | 0.0090 ms/柱（总 17.4 ms） |
+
+整柱解码（完整 bench，3 轮，交替两次，负载 69–70）：改前 0.088 / 0.086 ms/柱，改后 0.083 / 0.083
+ms/柱。光源表那一步占解码约 15%（0.0125 / 0.086），降 27% 对应整柱解码降约 4%，两组数对得上。
+编码摘要两边都是 `e085af9e52fbca55`，往返差异两边都是 chunk 106 / entities 35 / poi 0（都是已知的
+旧档差异，和这次改动无关）。
+
+## 32. 读方块少查一次区块表的测量（2026-12-04，分支 `perf-block-read-cache`）
+
+改动和一致性的证据见 [performance-optimizations.md 第 55 节](performance-optimizations.md)。这一节只记
+命令和原始数字。机器同前，同机另有 5 个左右的代理在编译和测试；所有对照都是同一时间段里交替跑的，
+跨小节不要相减。版本：`base` = `6c625f7e4`，`v1` = `af59cfe35`（内联），`v3` = `35b9e8cb0`（借用视图），
+`v4` = `e80273b22`（调色板空表），`v5` = `v4` 加每字个数表（没提交），`v6` = `4fdd03feb`（光照视图，最终版）。
+
+### 32.1 命令
+
+```bash
+# 逐刻固定工作量（第 27 节的工具），每个版本拷一份 release 二进制后交替跑
+RUST_LOG=warn bamboo-loadtest tick-bench --scenario spread-16 --warm 400 --ticks 6000 [--redstone-cache]
+# 读一次方块的拆分微基准
+cargo test --release -p mc-bamboo-world --lib block_read_split -- --ignored --nocapture
+# pasture-500 实体阶段（精确驱动）；套 /usr/bin/time -l 记整个测试进程的指令数
+BENCH_WARMUP=200 BENCH_TICKS=2000 /usr/bin/time -l <mc_bamboo_game 测试二进制> \
+  pasture_500_alloc_count --ignored --nocapture --test-threads 1
+```
+
+同柱比例是临时插桩量的（不提交）：在 `ChunkStore::block`、`ChunkStoreMut::block`、`light::Chunks::chunk`
+入口记「这次的区块 / 段和上一次是否相同」和调色板位宽，跑完打印合计。
+
+整服同第 27 节：`bamboo-loadtest serve --addr 127.0.0.1:<端口> --scenario spread-16 --max-players 500
+--view-distance 8`（`BAMBOO_PROFILE=5`，套 `/usr/bin/time -l`），打出 `bench scenario ready` 后连 1 名站立
+假玩家（`--bots 1 --pattern stand --layout cluster --duration 45 --ramp 1`），结束后给服务端发 SIGINT，
+取 `instructions retired` / `cycles elapsed`。
+
+### 32.2 拆分和比例
+
+```text
+# 改前（af59cfe35 之前）
+BLOCK-READ-SPLIT hash 0.63 + probe 1.58 + palette 2.97 ≈ whole 6.98; cached 3.85 ns/次
+# 最终版，另一个时间段
+BLOCK-READ-SPLIT hash 0.62 + probe 1.46 + palette 2.30 ≈ whole 5.03; cached 3.40 ns/次
+
+# spread-16 插桩，2000 刻
+store.block       每刻 41854 次  同柱 94.80%  同段 50.86%
+light Chunks      每刻  3620 次  同柱 74.64%
+调色板位宽（方块）0 位 3.08M  4 位 44.1M  5 位 2.93M  6 位 2.24M  7 位 39.1M
+# 借用视图上线后
+ChunkStoreMut     每刻 41516 次  写后清掉造成的未命中 0.22%  换区块 5.23%  可变借用每刻 88 次
+# pasture-500（精确驱动），300 刻
+borrowed.block    每刻 72108 次  同柱 91.72%  同段 75.96%
+```
+
+采样（`sample <pid> 12`，`tick_unpaced` 下的自身样本）：
+
+| 函数 | 改前（9515） | 改后（8315） |
+|---|---|---|
+| `PalettedContainer::get` | 1743 | 内联进下一行 |
+| `RegionLevel::block_state` | 1246 | 1685 |
+| 两项合计占比 | 31.4% | 20.3% |
+| `LightEngine::run_light_updates` | 971 | 1050 |
+| `light::Chunks::chunk` / `Chunks::state` | 183 | 148（`chunk` 内联进 `state`） |
+| `LightStorage::set_stored_level` | 369 | 433 |
+
+### 32.3 各步交替对照（spread-16，6000 刻）
+
+列同第 27.2 节：`insn` / `cyc` 是每刻的进程指令数 / 周期数，`cpu` 是世界线程 CPU ms / 刻，
+`sched` / `light` / `random` 是阶段 ms / 刻，`alloc` 是分配次数 / 刻，`load` 是开跑时的 1 分钟负载。
+
+```text
+# 内联（v1）
+base round=1 load=161.76 insn=14776940 cyc=3100979 cpu=0.9008 alloc=468.1
+v1   round=1 load=150.13 insn=14590377 cyc=2993580 cpu=0.8661 alloc=469.9
+base round=2 load=142.71 insn=14773382 cyc=3035330 cpu=0.8697 alloc=468.8
+v1   round=2 load=139.13 insn=14589254 cyc=3080838 cpu=0.8795 alloc=468.9
+base round=3 load=128.38 insn=14768697 cyc=2989561 cpu=0.8605 alloc=467.1
+v1   round=3 load=118.35 insn=14589048 cyc=3117011 cpu=0.8997 alloc=465.9
+
+# 借用视图（v3）
+v1 round=1 load=71.87 insn=14585288 cyc=2787234 cpu=0.7940 alloc=470.8
+v3 round=1 load=71.40 insn=12948870 cyc=2504723 cpu=0.7135 alloc=471.0
+v1 round=2 load=69.50 insn=14592464 cyc=2937219 cpu=0.8292 alloc=472.1
+v3 round=2 load=72.65 insn=12948922 cyc=2462721 cpu=0.6807 alloc=472.9
+v1 round=3 load=68.11 insn=14573098 cyc=2831881 cpu=0.7925 alloc=468.3
+v3 round=3 load=65.78 insn=12951815 cyc=2490180 cpu=0.6935 alloc=472.1
+
+# 调色板空表（v4）和每字个数表（v5，否决）
+v3 round=1 load=47.56 insn=12942991 cyc=2644824 cpu=0.7310 alloc=470.3
+v4 round=1 load=47.34 insn=12723702 cyc=2605088 cpu=0.7320 alloc=470.1
+v5 round=1 load=50.28 insn=12725874 cyc=2452771 cpu=0.6553 alloc=472.1
+v3 round=2 load=48.41 insn=12941132 cyc=2419404 cpu=0.6253 alloc=471.1
+v4 round=2 load=45.42 insn=12723930 cyc=2552478 cpu=0.6888 alloc=471.3
+v5 round=2 load=47.38 insn=12732167 cyc=2542381 cpu=0.6823 alloc=468.5
+v3 round=3 load=47.11 insn=12943788 cyc=2524314 cpu=0.6631 alloc=472.4
+v4 round=3 load=44.86 insn=12718548 cyc=2469710 cpu=0.6669 alloc=469.2
+v5 round=3 load=43.51 insn=12737823 cyc=2591989 cpu=0.7409 alloc=469.3
+
+# 光照视图（v6）
+v4 round=1 load=72.25 insn=12718068 cyc=2676050 cpu=0.7415 alloc=465.8
+v6 round=1 load=73.43 insn=12480897 cyc=2630794 cpu=0.7381 alloc=466.6
+v4 round=2 load=72.40 insn=12725313 cyc=2628762 cpu=0.7115 alloc=471.7
+v6 round=2 load=69.48 insn=12492900 cyc=2769094 cpu=0.7842 alloc=471.4
+v4 round=3 load=81.06 insn=12729308 cyc=2742031 cpu=0.7725 alloc=472.4
+v6 round=3 load=87.22 insn=12480266 cyc=2668173 cpu=0.7408 alloc=470.1
+
+# 改前对最终版
+base round=1 load=29.09 insn=14776757 cyc=2790584 cpu=0.7361 alloc=471.6 sched=0.4577 light=0.1999 random=0.0726
+v6   round=1 load=29.57 insn=12474950 cyc=2334168 cpu=0.6302 alloc=467.5 sched=0.4844 light=0.2624 random=0.0877
+base round=2 load=37.37 insn=14771365 cyc=2900668 cpu=0.7805 alloc=468.9 sched=0.4747 light=0.1996 random=0.0746
+v6   round=2 load=36.70 insn=12472275 cyc=2363210 cpu=0.6301 alloc=467.0 sched=0.3554 light=0.1826 random=0.0619
+base round=3 load=35.20 insn=14770800 cyc=3081037 cpu=0.8406 alloc=465.9 sched=0.5859 light=0.2394 random=0.1027
+v6   round=3 load=33.82 insn=12481499 cyc=2400319 cpu=0.6494 alloc=470.2 sched=0.5365 light=0.2684 random=0.0802
+# 同上，--redstone-cache
+v6   round=1 load=43.22 insn=13353786 cyc=2556321 cpu=0.6823 alloc=489.3
+base round=1 load=45.76 insn=15653468 cyc=3107216 cpu=0.8227 alloc=487.2
+v6   round=2 load=46.42 insn=13363532 cyc=2552350 cpu=0.6914 alloc=482.6
+base round=2 load=50.39 insn=15619535 cyc=3089537 cpu=0.8223 alloc=482.5
+```
+
+阶段毫秒数在 0.1 ms 量级、跟着负载漂，指令数几轮之间差 0.1% 以内。
+
+`pasture-500`（精确驱动），`base` / `v6` 是两份 `mc_bamboo_game` release 测试二进制；第一组只搭场景
+（预热 0、计时 1 刻），量搭场景本身的指令；`insn` / `cyc` 是整个测试进程的合计：
+
+```text
+gbase warm=0   ticks=1    load=84.36 insn=1388263738  cyc=354899561
+gv6   warm=0   ticks=1    load=84.36 insn=1354266162  cyc=348234487
+gbase warm=200 ticks=2000 load=80.01 insn=74387980093 cyc=17589524170 allocs/tick mean=10428.8 time p50=1.957ms
+gv6   warm=200 ticks=2000 load=75.68 insn=66328782842 cyc=16764050828 allocs/tick mean=10428.8 time p50=1.864ms
+gbase warm=200 ticks=2000 load=70.66 insn=74322519314 cyc=17426108094 allocs/tick mean=10428.8 time p50=1.989ms
+gv6   warm=200 ticks=2000 load=68.45 insn=66468587494 cyc=16145423198 allocs/tick mean=10428.8 time p50=1.830ms
+gv6   warm=200 ticks=2000 load=63.38 insn=66390792307 cyc=15999256231 allocs/tick mean=10428.8 time p50=1.810ms
+gbase warm=200 ticks=2000 load=63.27 insn=74505806821 cyc=17416815922 allocs/tick mean=10428.8 time p50=1.961ms
+```
+
+### 32.4 整服 spread-16
+
+每行一次运行，按运行先后排；`insn` / `cyc` 是整个服务端进程（含搭场景）的合计，阶段是场景搭好以后、
+去掉第一份 5 秒报告、按刻数加权的 ms / 刻。
+
+| 运行 | 负载（前→后） | 指令 | 周期 | 随机刻 | 计划刻 | 光照 | 实体 | 整刻 |
+|---|---|---|---|---|---|---|---|---|
+| base | 46.0→39.9 | 70.22G | 25.67G | 1.199 | 0.851 | 0.445 | 0.876 | 4.080 |
+| v6 | 39.9→41.0 | 67.01G | 24.27G | 1.031 | 0.591 | 0.355 | 0.740 | 3.675 |
+| v6 | 41.0→29.6 | 66.58G | 23.01G | 1.104 | 0.569 | 0.426 | 0.757 | 3.876 |
+| base | 29.6→52.0 | 69.69G | 24.41G | 1.413 | 1.042 | 0.550 | 1.104 | 5.275 |
+| v6 | 49.1→56.4 | 67.00G | 24.63G | 1.536 | 0.856 | 0.553 | 1.023 | 5.632 |
+| base | 60.1→41.0 | 70.04G | 24.32G | 1.341 | 0.903 | 0.549 | 0.976 | 5.138 |
+| base | 44.1→38.8 | 69.61G | 23.43G | 1.102 | 0.697 | 0.477 | 0.785 | 4.148 |
+| v6 | 36.4→27.4 | 67.54G | 22.04G | 0.801 | 0.454 | 0.253 | 0.566 | 2.665 |
+
+指令均值 69.89G → 67.03G（−4.1%）。阶段毫秒数同一版本两次能差一倍，只作旁证。
+
+### 32.5 实体并行驱动的线程本地缓存（否决）
+
+`ReadOnlyWorld` 换成「线程本地记上一个区块 + 每次借用独有的编号」的版本，同一个微基准里加一项：
+
+```text
+BLOCK-READ-SPLIT hash 0.62 + probe 1.46 + palette 2.30 ≈ whole 5.03; cached 3.40, shared 11.50 ns/次
+```
+
+`pasture-500` 4 条实体线程（`run_entity_ticks(4, …)`，200 + 2000 刻）整个测试进程的指令数，A = 不缓存、
+B = 线程本地缓存：A 64.02G / 64.07G / 64.08G，B 65.11G / 65.28G / 65.22G（+1.8%）。
+
+### 32.6 验收
+
+最终提交 `419fdb8a6`，对拍汇总（`mc-bamboo-vanilla` 和 `cache_diff` 都是这一提交的 release 二进制）：
+
+```text
+[oracle java --weather clear]                  total: 10436 cases, 10264 pass, 0 fail, 0 blocked, 172 excluded
+[oracle java --weather clear --redstone-cache] total: 10436 cases, 10264 pass, 0 fail, 0 blocked, 172 excluded
+[machine java]                     MACHINE RESULT: 0 mismatches
+[light java]                       LIGHT RESULT: 0 mismatches
+[entity-oracle java]               ENTITY ORACLE: 163 cases, 3513 steps, 0 mismatches
+[move-oracle java]                 MOVE ORACLE: 116 cases, 0 mismatches
+[gen-light java]                   gen-light: 0 mismatches
+[light-pipeline java]              light-pipeline: 0 mismatches
+[light-pipeline java --structures] light-pipeline: 0 mismatches
+[mob-oracle java --show 2000]      mob oracle: 237 mismatches（和改前相同）
+cache_diff 4000                    合计：0 刻不一致
+cache_diff 4000 immediate          合计：0 刻不一致
+```
+
+协议探针：`tools/probe.sh . 35600` 和 `PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default tools/probe.sh . 35610`
+都是 `PROBE RESULT 948/948 checks passed`，正常关服，`WORLD-DIR RESULT` 通过。

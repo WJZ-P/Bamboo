@@ -60,7 +60,6 @@ pub(super) fn write(
 /// `custom_particle` / `potion_contents` counts as absent, as vanilla's failed decode does.
 pub(super) fn read(input: &Tag) -> AreaEffectCloud {
     let mut cloud = AreaEffectCloud {
-        uuid: super::arrow::uuid_from(input, "UUID").unwrap_or([0; 16]),
         duration: tag::int_or(input, "Duration", -1),
         wait_time: tag::int_or(input, "WaitTime", 20),
         reapplication_delay: tag::int_or(input, "ReapplicationDelay", 20),

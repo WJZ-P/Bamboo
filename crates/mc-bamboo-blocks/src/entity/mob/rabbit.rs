@@ -318,7 +318,7 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn En
         }
         if is_evil(mob)
             && mob.rabbit.jump_delay_ticks == 0
-            && let Some(target) = super::goals::combat_target(mob, ctx)
+            && let Some(target) = super::goals::combat_target(me, mob, ctx)
             && me.position.distance_to_sqr(target.position) < 16.0
         {
             face_point(me, target.position);

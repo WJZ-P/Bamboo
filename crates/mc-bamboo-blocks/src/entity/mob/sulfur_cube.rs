@@ -1089,7 +1089,7 @@ pub fn contact_player_touch(
     let mut source = DamageSource::environment(DamageKind::SulfurCubeHot);
     source.attacker = Some(uid);
     source.direct = Some(uid);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(entity.uuid);
     source.position = Some(entity.position);
     let mut hurt = false;
     for amount in damages {

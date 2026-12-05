@@ -55,7 +55,6 @@ pub const LEVITATION_TICKS: i32 = 200;
 /// The bullet's own state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShulkerBullet {
-    pub uuid: [u8; 16],
     /// 主人（射它的潜影贝）的实体 ID；读盘后为空，按 `owner_uuid` 再找。
     ///
     /// The owner's entity id; empty after loading until found by `owner_uuid`.
@@ -97,7 +96,6 @@ pub struct ShulkerBullet {
 impl ShulkerBullet {
     pub(crate) const fn public(&self) -> ShulkerBulletPublic {
         ShulkerBulletPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             needs_sync: self.needs_sync,
@@ -110,7 +108,6 @@ impl ShulkerBullet {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShulkerBulletPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub needs_sync: bool,
@@ -689,13 +686,14 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             position: Some(me.position),
             projectile_motion: Some(me.delta),
             scale_when_non_player: owner.is_some(),
+            post_attack: super::mob::PostAttack::OnHurt,
             ..DamageSource::environment(DamageKind::MobProjectile)
         };
         if let Some(owner) = &owner
             && let KindPublic::Mob(owner_mob) = &owner.kind
         {
             source.attacker = Some(owner.uid);
-            source.attacker_uuid = Some(owner_mob.uuid);
+            source.attacker_uuid = Some(owner.uuid);
             source.attacker_type = Some(owner_mob.mob_type.entity_type());
         }
         if let Some(shooter) = bullet.owner.and_then(|uid| world.level().player_view(uid)) {
@@ -726,10 +724,17 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             }
         };
         if hurt {
-            // `EnchantmentHelper.doPostAttackEffects` 只看目标身上的 `POST_ATTACK` 附魔，
-            // Bamboo 没有通用框架，按凋灵之首那样当空操作。
-            // `EnchantmentHelper.doPostAttackEffects` only reads the target's
-            // `POST_ATTACK` enchantments; as with wither skulls it is a no-op here.
+            // 先 `EnchantmentHelper.doPostAttackEffects`（被打者的荆棘反打发射它的潜影贝或
+            // 玩家；没有主人时没有攻击者），再挂漂浮。
+            // `EnchantmentHelper.doPostAttackEffects` first (the victim's Thorns hits the
+            // shulker or player that fired it; without an owner there is no attacker), then
+            // the levitation.
+            let victim = if player {
+                super::post_attack::Victim::Player(target)
+            } else {
+                super::post_attack::Victim::Mob(target)
+            };
+            super::post_attack::after_world_hit(world, None, victim, &source);
             if player {
                 world.give_player_effect(
                     target,

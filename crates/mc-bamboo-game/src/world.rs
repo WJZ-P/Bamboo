@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::{ChunkPos, DimId, PerDim};
+use mc_bamboo_core::{ChunkPos, DimId, PerDim, scope_profile::scope};
 use mc_bamboo_protocol::{
     packet::play::{ClientCommandKind, ClientInformation, GameMode, PlayRequest},
     text::Component,
@@ -15,7 +15,9 @@ use mc_bamboo_protocol::{
 use mc_bamboo_storage::{
     chunk_io::ChunkIo,
     player_data::PlayerData,
-    world_dir::{encode_player_data, player_uuid_string},
+    world_dir::{
+        PlayerTextFile, WorldDir, encode_player_data, player_uuid_string, write_player_text,
+    },
 };
 use mc_bamboo_world::director::{
     DemandSnapshot, DirectorConfig, HOME_REGION, PipelineKind, PlayerDemand, TicketOp,
@@ -1390,6 +1392,7 @@ impl World {
     /// dimension; with only the overworld populated this is byte for byte
     /// what it was.
     fn sync_player_tickets(&mut self) {
+        let _scope = scope("tick.sync_tickets");
         let mut moves: Vec<(DimId, TicketOp)> = Vec::new();
         let mut changed = false;
         // 所有岛上的玩家按编号排（只有一个岛时就是那个岛的玩家表的顺序）。
@@ -1593,6 +1596,7 @@ impl World {
 
     /// 分区器这一刻收尾，统计写进岛的剖析器（打报告的那份）。
     fn finish_partition_tick(&mut self) {
+        let _scope = scope("tick.partition");
         if self.master.host.islands_enabled() {
             let hybrid = self.hybrid();
             self.master.host.finish_island_tick(
@@ -1734,6 +1738,7 @@ impl World {
         // The world thread reads this world's tags and startup registries throughout;
         // `PackState::install` swaps them in place on a reload.
         let _bound = self.bind_data();
+        mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
         if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
             self.stop_director();
@@ -2102,6 +2107,7 @@ impl World {
         // Callers that tick without `run` (tests, tools) bind here; under `run` the binding
         // is already in place and nothing is stacked.
         let _bound = self.bind_data();
+        let _tick_scope = scope("tick");
         // 官方 `MinecraftServer.tickServer` 在 `tickChildren` 之前 `++tickCount`；
         // 周期时间同步按这个开服以来的刻数计相位，和存档里的 `gameTime` 无关。
         //
@@ -2507,6 +2513,7 @@ impl World {
         if hybrid {
             // 混合驱动第 ⓪ 段：收下已经交回的岛（计划 5.5.1）。
             // Hybrid part 0: take in the islands that are back (plan 5.5.1).
+            let _scope = scope("tick.land_returned");
             self.begin_hybrid_tick()?;
         }
         for host in self.master.host.iter_mut() {
@@ -2536,6 +2543,7 @@ impl World {
         self.run_dropped_home_ticks();
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
+            let _scope = scope("tick.start_islands");
             self.start_island_ticks();
         }
         self.inbound_phase()?;
@@ -2543,9 +2551,12 @@ impl World {
             self.advance_world_clock();
             self.profiler().lap(Phase::WeatherAndTime);
             self.run_hybrid_round()?;
+            let finish = scope("tick.finish");
             self.finish_tick()?;
+            drop(finish);
             // 第 ④ 段：还欠刻的岛在剩下的时间里追赶。
             // Part 4: islands that owe ticks catch up in the time left.
+            let _scope = scope("tick.catch_up");
             return self.catch_up();
         } else if detached {
             self.advance_world_clock();
@@ -2640,7 +2651,9 @@ impl World {
     /// handle this tick's inbound messages, bench hooks and save commands, and
     /// move tickets to the players' new positions.
     fn inbound_phase(&mut self) -> ControlFlow<()> {
+        let poll = scope("tick.poll_io");
         self.poll_world_io::<false>()?;
+        drop(poll);
         self.poll_structure_editors();
         for (player, name, ok) in self.master.global.packs.templates.take_replies() {
             self.run_or_hold(Box::new(move |world| {
@@ -2657,13 +2670,17 @@ impl World {
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
         // Publish this tick's global snapshot to the island (island plan, step 5a).
         self.publish_global();
+        let inbox = scope("tick.inbox");
         self.process_inbox()?;
+        drop(inbox);
         // 压测输入跑在收包阶段，等价于一名管理员在世界线程上翻拉杆 / 补物品；
         // 它的耗时记进 `inbox`，不进后面三个方块侧阶段。默认配置下这里是空操作。
         self.run_bench_hooks();
         self.consume_save_commands();
+        let tickets = scope("tick.player_tickets");
         self.consume_ticket_requests();
         self.sync_player_tickets();
+        drop(tickets);
         // 这一刻玩家票刚挂上；区块在下一段的 Director 步进里交付。
         // 已交付 / 新交付的候选区块就绪后，`Region::advance_tick` 与邮筒
         // 收信处完成落位（见那里）。
@@ -3912,8 +3929,24 @@ impl World {
             spawn_chunk,
         } = *pending;
         let id = request.id;
-        let request_advancements = request.player_advancements.clone();
-        let request_stats = request.player_stats.take();
+        // 离开时写的两份 JSON 交给了 IO 线程，重进可能早于落盘：优先用世界线程记下的
+        // 那份「已交给 IO、还没写完」的文本，而不是连接层读到的盘上旧文本（和玩家
+        // 存档同一个道理）。
+        // The two JSON files written on leave go to the IO thread, so a rejoin can
+        // beat the disk: prefer the world thread's in-flight text over the
+        // connection layer's disk read, exactly as for the player save.
+        let uuid_text = player_uuid_string(request.uuid.as_bytes());
+        let pending_text = |world: &Self, file: PlayerTextFile| {
+            world
+                .master
+                .host
+                .pending_player_text(&uuid_text, file)
+                .map(str::to_owned)
+        };
+        let request_advancements = pending_text(self, PlayerTextFile::Advancements)
+            .or_else(|| request.player_advancements.clone());
+        let request_stats =
+            pending_text(self, PlayerTextFile::Stats).or_else(|| request.player_stats.take());
         self.master.hybrid.joining.remove(&id);
         let uuid = request.uuid;
         let entry = RosterEntry {
@@ -4301,27 +4334,49 @@ impl World {
             return;
         };
         let encoded = encode_player_save(player, root_vehicle);
-        let text = crate::advancements::encode_save(player);
-        let stats = player.item_use_stats.counter.to_json();
+        // 两份 JSON 在世界线程上编好（内容是这一刻的快照），写盘交给 IO 线程。
+        // Both JSON files are encoded here (a snapshot of this moment); the IO
+        // thread writes them.
+        let texts = self
+            .master
+            .world_dir
+            .is_some()
+            .then(|| player_texts_of(player));
+        let uuid = *player.uuid.as_bytes();
         if let Some((uuid, bytes)) = encoded {
             self.master.host.submit_player_write(&uuid, bytes);
         }
-        if let Some(root) = &self.master.world_dir
-            && let Err(error) =
-                crate::save_session::save_player_stats(root, player.uuid.as_bytes(), &stats)
-        {
-            tracing::error!(%error, "could not save player statistics");
+        if let Some(texts) = texts {
+            self.submit_player_texts(uuid, texts);
         }
-        if let Some(root) = &self.master.world_dir
-            && let Err(error) =
-                crate::save_session::save_player_advancements(root, player.uuid.as_bytes(), &text)
-        {
-            tracing::warn!(
-                %error,
-                player = %player.name,
-                uuid = %player.uuid,
-                "could not save player advancements"
-            );
+    }
+
+    /// 把一名玩家的统计和进度 JSON 交给 IO 线程写（官方 `PlayerList.save` 的后两步，
+    /// 统计在进度前面）。这一局没接磁盘时，照旧在世界线程上写。
+    ///
+    /// Hand one player's statistics and advancements JSON to the IO thread (the last
+    /// two steps of vanilla `PlayerList.save`, statistics first). Without a disk this
+    /// session, they are written on the world thread as before.
+    fn submit_player_texts(&mut self, uuid: [u8; 16], texts: [Arc<str>; 2]) {
+        let uuid_text = player_uuid_string(&uuid);
+        for (file, text) in PlayerTextFile::ALL.into_iter().zip(texts) {
+            let Some(text) = self.master.host.submit_player_text(&uuid_text, file, text) else {
+                continue;
+            };
+            // 没有 IO 线程（测试、无限超平坦）：世界线程自己写。
+            // No IO thread (tests, infinite flat): the world thread writes it.
+            let Some(root) = &self.master.world_dir else {
+                return;
+            };
+            let path = file.path(&WorldDir::new(root), &uuid_text);
+            if let Err(error) = write_player_text(&path, text.as_bytes()) {
+                error!(
+                    %error,
+                    path = %path.display(),
+                    "could not save player {}",
+                    file.description()
+                );
+            }
         }
     }
 
@@ -4332,79 +4387,48 @@ impl World {
         // while mutably borrowing `host`.
         // 所有岛的玩家按编号排，和只有一个岛时的顺序一样。
         // Every island's players by id, the same order as with one island.
-        let mut players: Vec<&crate::player::Player> = self
-            .islands
-            .parked()
-            .flat_map(|island| island.region.players.values())
-            .collect();
-        players.sort_unstable_by_key(|player| player.id);
-        let roots: std::collections::BTreeMap<PlayerId, Option<mc_bamboo_nbt::Tag>> = self
+        // 骑乘的整棵树要在玩家所在的岛上取：和玩家一趟遍历取完。
+        // The ridden tree is read on the player's own island, in the same pass.
+        let mut players: Vec<(&crate::player::Player, Option<mc_bamboo_nbt::Tag>)> = self
             .islands
             .parked()
             .flat_map(|island| {
                 island
                     .region
                     .players
-                    .keys()
-                    .map(|id| (*id, crate::riding::root_vehicle_save(&island.region, *id)))
+                    .values()
+                    .map(|player| {
+                        (
+                            player,
+                            crate::riding::root_vehicle_save(&island.region, player.id),
+                        )
+                    })
                     .collect::<Vec<_>>()
             })
             .collect();
-        let encoded: Vec<([u8; 16], String, Vec<u8>)> = players
-            .into_iter()
-            .filter_map(|player| {
-                let root_vehicle = roots.get(&player.id).cloned().flatten();
-                let (uuid, bytes) = encode_player_save(player, root_vehicle)?;
-                Some((*player.uuid.as_bytes(), uuid, bytes))
-            })
-            .collect();
-        // 进度档案：官方 `PlayerAdvancements.save` 是 UTF-8 文本，不做 `_old` 轮换。
-        let advancement_text: Vec<([u8; 16], String)> = self
-            .islands
-            .parked()
-            .flat_map(|island| island.region.players.values())
-            .map(|player| {
-                (
-                    *player.uuid.as_bytes(),
-                    crate::advancements::encode_save(player),
-                )
-            })
-            .collect();
-        // 统计档案：官方 `PlayerList.save` 在玩家 NBT 之后、进度之前 `stats.save()`。
+        players.sort_unstable_by_key(|(player, _)| player.id);
+        // 统计和进度档案：官方 `PlayerList.save` 在玩家 NBT 之后 `stats.save()`，
+        // 再 `advancements.save()`。两份都是 UTF-8 文本，不做 `_old` 轮换。
         //
-        // Statistics: official `PlayerList.save` runs `stats.save()` after the player
-        // NBT and before the advancements.
-        let stats_text: Vec<([u8; 16], String)> = self
-            .islands
-            .parked()
-            .flat_map(|island| island.region.players.values())
-            .map(|player| {
-                (
-                    *player.uuid.as_bytes(),
-                    player.item_use_stats.counter.to_json(),
-                )
-            })
-            .collect();
+        // Statistics and advancements: vanilla `PlayerList.save` runs `stats.save()`
+        // after the player NBT and then `advancements.save()`. Both are UTF-8 text
+        // without an `_old` rotation.
+        let save_texts = self.master.world_dir.is_some();
+        let mut player_texts: Vec<([u8; 16], [Arc<str>; 2])> = Vec::new();
+        let mut encoded: Vec<([u8; 16], String, Vec<u8>)> = Vec::with_capacity(players.len());
+        for (player, root_vehicle) in players {
+            if save_texts {
+                player_texts.push((*player.uuid.as_bytes(), player_texts_of(player)));
+            }
+            if let Some((uuid, bytes)) = encode_player_save(player, root_vehicle) {
+                encoded.push((*player.uuid.as_bytes(), uuid, bytes));
+            }
+        }
         for (_, uuid, bytes) in encoded {
             self.master.host.submit_player_write(&uuid, bytes);
         }
-        if let Some(root) = &self.master.world_dir {
-            for (uuid, text) in stats_text {
-                if let Err(error) = crate::save_session::save_player_stats(root, &uuid, &text) {
-                    tracing::error!(%error, "could not save player statistics");
-                }
-            }
-            for (uuid, text) in advancement_text {
-                if let Err(error) =
-                    crate::save_session::save_player_advancements(root, &uuid, &text)
-                {
-                    tracing::warn!(
-                        %error,
-                        uuid = %uuid::Uuid::from_bytes(uuid),
-                        "could not save player advancements"
-                    );
-                }
-            }
+        for (uuid, texts) in player_texts {
+            self.submit_player_texts(uuid, texts);
         }
         // 片尾中的玩家不在任何岛上，按「人在世界出生点」存（多维度设计稿 8.2）。
         // Players in the credits are on no island; saved as standing at the
@@ -5110,6 +5134,7 @@ impl World {
     /// One parked island (created empty if missing) takes the letters posted
     /// to it; the acks wait for the hand-back.
     fn take_island_mail(&mut self, id: mc_bamboo_world::director::RegionId) {
+        let _scope = scope("mail");
         let mut posted = std::mem::take(&mut self.master.posted_scratch);
         let host = self.master.host.of(id);
         let order = host.mail_order();
@@ -5125,7 +5150,9 @@ impl World {
         // 挂着没落位的进服 / 重生，位置包排在客户端确认包之前。
         // Chunks just landed: like vanilla `PrepareSpawnTask.tick`, finish
         // pending landings so the position packet precedes the confirmation.
+        let landing = scope("mail.landing");
         crate::spawn_landing::finish_pending(&mut island.region);
+        drop(landing);
         island.replies = replies;
         self.master.posted_scratch = posted;
         if request {
@@ -5865,6 +5892,19 @@ fn island_access(drive: IslandDrive, islands: &mut Islands) -> IslandAccess<'_> 
         }
         IslandDrive::Detached => IslandAccess::Away,
     }
+}
+
+/// 编出一名玩家的统计和进度 JSON（顺序和 [`PlayerTextFile::ALL`] 一致）。
+/// 两份都在世界线程上编好，拿到的是这一刻的快照，写盘交给 IO 线程。
+///
+/// Encode one player's statistics and advancements JSON (in the order of
+/// [`PlayerTextFile::ALL`]). Both are encoded on the world thread, so they are
+/// a snapshot of this moment; the IO thread writes them.
+fn player_texts_of(player: &crate::player::Player) -> [Arc<str>; 2] {
+    [
+        player.item_use_stats.counter.to_json().into(),
+        crate::advancements::encode_save(player).into(),
+    ]
 }
 
 /// 编出一名在线玩家的存档字节（纯函数，不碰 `self`，避免和 `host` 的可变借用冲突）。

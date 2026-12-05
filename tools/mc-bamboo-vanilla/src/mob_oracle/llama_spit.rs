@@ -115,8 +115,8 @@ impl LlamaSpitCase {
         ));
         llama.random = JavaRandom::new(self.seed);
         llama.y_rot = 0.0;
+        llama.set_uuid(1_u128.to_be_bytes());
         let mob = llama.kind.mob_mut().unwrap();
-        mob.uuid = 1_u128.to_be_bytes();
         mob.y_head_rot = 0.0;
         mob.y_body_rot = 0.0;
         world.add_prepared_entity(llama);

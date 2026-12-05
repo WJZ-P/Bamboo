@@ -407,7 +407,7 @@ pub(super) fn ai_step_before(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entit
                 mob.events.push(MobEvent::EntityEvent { event: 45 });
             }
         }
-        if super::goals::combat_target(mob, ctx).is_none() {
+        if super::goals::combat_target(me, mob, ctx).is_none() {
             mob.fox.set(FLAG_CROUCHING, false);
             mob.fox.set(FLAG_INTERESTED, false);
         }
@@ -741,7 +741,7 @@ fn pick_up(
     mob.fox.ticks_since_eaten = 0;
     ctx.emit(
         Command::FoxPickUpItem {
-            thrower: mob.uuid,
+            thrower: me.uuid,
             item,
             spit: (!old.is_empty()).then_some(old),
             spit_at: Vec3::new(

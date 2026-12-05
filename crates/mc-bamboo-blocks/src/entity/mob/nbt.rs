@@ -206,7 +206,7 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
             Tag::Int(mob.invulnerable_time),
         );
     }
-    put(&mut out, "UUID", uuid_tag(&mob.uuid));
+    put(&mut out, "UUID", uuid_tag(&public.uuid));
     if let Some(name) = &mob.custom_name {
         put(&mut out, "CustomName", name.clone());
     }
@@ -810,15 +810,15 @@ pub fn read_mob(tag: &Tag, id: &str, uid: i32) -> Result<Option<EntityRow>> {
     // 读盘的实体不是新建的：构造时的随机数（UUID、朝向）不取，缺 `UUID` 时全零。
     // A loaded entity is not freshly built: the constructor draws are skipped.
     load_into(&mut entity, tag)?;
-    entity.with_mob(|_, mob| {
+    entity.with_mob(|me, mob| {
         // 读盘的生物随机源在放进世界时才定：大脑的洗牌种子和传感器延迟改用 UUID 算，
         // 不取任何随机源（官方这两样本来就不可复现）。
         // A loaded mob's random is set when it joins the world, so the brain's shuffle
         // seeds and sensor delays come from the UUID without drawing (vanilla's are not
         // reproducible anyway).
         if let Some(brain) = mob.brain.as_mut() {
-            let seed = i64::from_be_bytes(mob.uuid[..8].try_into().unwrap_or_default())
-                ^ i64::from_be_bytes(mob.uuid[8..].try_into().unwrap_or_default());
+            let seed = i64::from_be_bytes(me.uuid[..8].try_into().unwrap_or_default())
+                ^ i64::from_be_bytes(me.uuid[8..].try_into().unwrap_or_default());
             brain.seed_shuffles(seed);
             brain.randomly_delay_start(&mut crate::entity::JavaRandom::new(seed));
         }

@@ -12,10 +12,11 @@
 
 use mc_bamboo_core::Vec3;
 
-use super::mob::{DamageKind, DamageSource};
+use super::mob::{DamageKind, DamageSource, PostAttack};
+use super::post_attack::Victim;
 use super::{Entity, EntityUid};
 use crate::World;
-use crate::entity::ctx::{Command, EntityCtx};
+use crate::entity::ctx::EntityCtx;
 
 /// `EvokerFangs.ATTACK_DURATION`：尖牙的总寿命。
 pub const ATTACK_DURATION: i32 = 20;
@@ -159,15 +160,8 @@ fn damage_nearby(
         6.0
     };
     for target in targets {
-        ctx.emit(
-            Command::HurtMob {
-                target,
-                source,
-                amount,
-                on_hit: None,
-            },
-            me,
-        );
+        let hurt = ctx.hurt_mob_now(target, source, amount, None, me);
+        after_hit(me, ctx, Victim::Mob(target), &source, hurt);
     }
     // 玩家目标：`dealDamageTo` 用 `hurt`（magic / indirectMagic）。
     let mut players = Vec::new();
@@ -181,15 +175,33 @@ fn damage_nearby(
         }
     });
     for player in players {
-        ctx.emit(
-            Command::HurtPlayer {
-                target: player,
-                source,
-                amount,
-            },
-            me,
-        );
+        let attacker = me.clone().split().public;
+        let hurt = ctx.hurt_player(player, source, amount, me, &attacker);
+        after_hit(me, ctx, Victim::Player(player), &source, Some(hurt));
     }
+}
+
+/// `dealDamageTo` 有主人时 `hurtServer` 返回真就 `doPostAttackEffects`：被打者的荆棘反打召唤者。
+/// 精确驱动当场跑；并行驱动这一刻没有世界，伤害命令带着 [`PostAttack::OnHurt`]，落地时补跑
+/// （`hurt` 是 `None` 表示还没落地）。
+///
+/// With an owner, `dealDamageTo` runs `doPostAttackEffects` when `hurtServer` returns true:
+/// the victim's Thorns hits the caster. The precise driver runs it now; the parallel driver
+/// has no world here, so the damage command carries [`PostAttack::OnHurt`] and the commit
+/// runs it (`hurt` is `None` while the hit has not landed).
+fn after_hit(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    victim: Victim,
+    source: &DamageSource,
+    hurt: Option<bool>,
+) {
+    if !source.post_attack.runs(hurt == Some(true)) {
+        return;
+    }
+    ctx.with_world(&mut |world| {
+        super::post_attack::after_world_hit(world, Some(&mut *me), victim, source);
+    });
 }
 
 fn fangs_source(
@@ -208,6 +220,10 @@ fn fangs_source(
     source.position = Some(me.position);
     if let Some(owner) = owner {
         source.attacker = Some(owner);
+        // 主人在时才是 `hurtServer(indirectMagic)` 加命中后效果；没有主人是 `hurt(magic)`。
+        // Only with an owner is it `hurtServer(indirectMagic)` plus post-attack effects;
+        // without one it is `hurt(magic)`.
+        source.post_attack = PostAttack::OnHurt;
     }
     if let Some(uuid) = owner_uuid {
         source.attacker_uuid = Some(uuid);

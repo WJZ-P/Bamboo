@@ -64,7 +64,7 @@ impl SpearUse {
     }
 
     pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
-        let Some(target) = goals::combat_target(mob, ctx) else {
+        let Some(target) = goals::combat_target(me, mob, ctx) else {
             return;
         };
         let distance_sq = me.position.distance_to_sqr(target.position);
@@ -461,13 +461,14 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
                     .with_non_player_cause(true);
             source.attacker = Some(me.id);
             source.direct = Some(me.id);
-            source.attacker_uuid = Some(mob.uuid);
+            source.attacker_uuid = Some(me.uuid);
             source.attacker_type = Some(mob.mob_type.entity_type());
             source.position = Some(me.position);
             if let Ok(weapon) = u16::try_from(held.item) {
                 source = source.with_weapon(weapon);
             }
             source.disable_blocking_seconds = crate::shield::weapon_disable_seconds(held);
+            source.post_attack = super::PostAttack::OnHurt;
             let breach = crate::entity::arrow::enchantment_level(held, "minecraft:breach");
             source = source.with_armor_effectiveness(-0.15 * breach as f32);
             let amount = mob
@@ -500,7 +501,7 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
                     }
                 }
             }
-            if ctx.spear_hits(batch, me) {
+            if ctx.spear_hits(batch, me, mob) {
                 mob.events.push(super::MobEvent::EntityEvent { event: 2 });
             }
         }
@@ -537,7 +538,16 @@ pub struct Hits {
 }
 
 impl Hits {
-    pub(in crate::entity) fn apply(self, world: &mut crate::World) -> bool {
+    /// 逐个目标落地。`attacker` 是拿在手里的攻击者（精确驱动当场落地、并行驱动的落地阶段），
+    /// 被打者的荆棘反打它。
+    ///
+    /// Lands each target in turn. `attacker` is the held attacker (the precise driver on the
+    /// spot, the parallel commit), which the victim's Thorns hits back.
+    pub(in crate::entity) fn apply(
+        self,
+        world: &mut crate::World,
+        mut attacker: Option<(&mut crate::entity::Entity, &mut super::Mob)>,
+    ) -> bool {
         let mut feedback = false;
         for hit in self.hits {
             let hurt = if hit.damage {
@@ -573,7 +583,14 @@ impl Hits {
             if hit.dismount {
                 world.spear_dismount(hit.uid, hit.player);
             }
-            if hurt {
+            // `stabAttack`：打中之后在击退、下马、`hurtEnemy` 之后跑 `doPostAttackEffects`，先是
+            // 被打者的荆棘，再是武器上的火焰附加 / 节肢杀手。延后落地的玩家伤害这一刻读不到
+            // 装备，两边都交给落地的一方（伤害来源带着 `post_attack`）。
+            // `stabAttack`: after a landed hit, the knockback, the dismount and `hurtEnemy`,
+            // `doPostAttackEffects` runs the victim's Thorns, then the weapon's Fire Aspect /
+            // Bane of Arthropods. A deferred player hit cannot read the equipment now; both
+            // sides go to whoever lands it (the source carries `post_attack`).
+            if hurt && after_hit(world, attacker.as_mut(), &hit, &self.source) {
                 crate::entity::weapon::post_attack_effects(
                     world, hit.uid, &self.held, hit.kind, hit.player,
                 );
@@ -581,5 +598,34 @@ impl Hits {
             feedback |= hurt || hit.knockback || hit.dismount;
         }
         feedback
+    }
+}
+
+/// 长矛命中后被打者一侧的效果。返回攻击者一侧要不要接着在这里跑：被打的是这一刻读不到的
+/// 玩家时为假。
+///
+/// The victim-side post-attack effects of a spear hit. Returns whether the attacker side runs
+/// here next: false for a player victim that cannot be read now.
+fn after_hit(
+    world: &mut crate::World,
+    attacker: Option<&mut (&mut crate::entity::Entity, &mut super::Mob)>,
+    hit: &Hit,
+    source: &super::DamageSource,
+) -> bool {
+    use crate::entity::post_attack::{self, Victim};
+    if !hit.living {
+        return true;
+    }
+    let victim = if hit.player {
+        Victim::Player(hit.uid)
+    } else {
+        Victim::Mob(hit.uid)
+    };
+    match attacker {
+        Some((me, mob)) => {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(world, me.id);
+            post_attack::held_victim_side(me, mob, &mut ctx, victim, source).is_some()
+        }
+        None => world.post_attack_victim(victim).is_some(),
     }
 }

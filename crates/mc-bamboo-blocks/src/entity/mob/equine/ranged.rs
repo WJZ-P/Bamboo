@@ -81,7 +81,7 @@ fn spit(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, target: CombatT
         owner_body_yaw: mob.y_body_rot,
         owner_width: me.dimensions.0,
         owner_eye_height: mob.eye_height,
-        owner_uuid: mob.uuid,
+        owner_uuid: me.uuid,
         target: mc_bamboo_core::Vec3::new(
             target.position.x,
             target.position.y + target.height * 0.333_333_333_333_333_3,

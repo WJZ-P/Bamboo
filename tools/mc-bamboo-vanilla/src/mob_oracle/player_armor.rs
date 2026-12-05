@@ -24,7 +24,7 @@ use super::*;
 /// Java 场景的槽号：0 脚、1 腿、2 胸、3 头。
 ///
 /// The Java scene's slot numbers: 0 feet, 1 legs, 2 chest, 3 head.
-const SLOTS: [EquipmentSlot; 4] = [
+pub(super) const SLOTS: [EquipmentSlot; 4] = [
     EquipmentSlot::Feet,
     EquipmentSlot::Legs,
     EquipmentSlot::Chest,
@@ -42,11 +42,14 @@ fn enchantment_id(name: &str) -> i32 {
         .expect("scene enchantment exists") as i32
 }
 
-/// 一件场景盔甲：耐久损耗、耐久附魔和保护附魔照官方 `setDamageValue` / `enchant` 的顺序。
+/// 一件场景盔甲：耐久损耗、耐久附魔、保护附魔和荆棘附魔照官方 `setDamageValue` / `enchant`
+/// 的顺序。
 ///
-/// One scene piece: damage, unbreaking and protection in the order of vanilla
+/// One scene piece: damage, unbreaking, protection and thorns in the order of vanilla
 /// `setDamageValue` / `enchant`.
-fn armor_piece([_, item, damage, unbreaking, protection]: [i32; 5]) -> ItemStack {
+pub(super) fn armor_piece(
+    [_, item, damage, unbreaking, protection, thorns]: [i32; 6],
+) -> ItemStack {
     let mut stack = ItemStack::new(item, 1);
     if damage != 0 {
         mc_bamboo_blocks::durability::set_damage_value(&mut stack, damage);
@@ -57,6 +60,9 @@ fn armor_piece([_, item, damage, unbreaking, protection]: [i32; 5]) -> ItemStack
     }
     if protection > 0 {
         levels.push((enchantment_id("minecraft:protection"), protection));
+    }
+    if thorns > 0 {
+        levels.push((enchantment_id("minecraft:thorns"), thorns));
     }
     if !levels.is_empty() {
         let mut patch = ComponentPatch::from_opaque(&stack).unwrap_or_default();

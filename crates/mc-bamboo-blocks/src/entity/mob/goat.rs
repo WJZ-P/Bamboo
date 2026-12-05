@@ -1290,7 +1290,7 @@ fn ram_entity(direction: Vec3, cx: &mut Cx, target: &LivingView) {
         DamageSource::environment(DamageKind::MobAttackNoAggro).with_non_player_cause(true);
     source.attacker = Some(cx.me.id);
     source.direct = Some(cx.me.id);
-    source.attacker_uuid = Some(cx.mob.uuid);
+    source.attacker_uuid = Some(cx.me.uuid);
     source.position = Some(cx.me.position);
     let level_of = |effect| {
         cx.mob
@@ -1302,6 +1302,32 @@ fn ram_entity(direction: Vec3, cx: &mut Cx, target: &LivingView) {
     let speed_factor = mth::clamp_f32(cx.mob.speed * 1.65, 0.2, 3.0) + boost;
     let force = if cx.mob.is_baby() { 1.0 } else { 2.5 };
     let strength = f64::from(1.0_f32 * speed_factor) * force;
+    // `RamTarget.tick`：`hurtServer` 返回真就接着 `doPostAttackEffects`（被撞者的荆棘），
+    // 然后不管打没打中都击退。精确驱动当场打、当场跑；并行驱动把伤害缓冲成命令，命中后效果
+    // 在落地阶段（生物）或游戏层的效果阶段（玩家）补跑。
+    // `RamTarget.tick`: when `hurtServer` returns true, `doPostAttackEffects` follows (the
+    // rammed entity's Thorns), then the knockback whether or not it landed. The precise driver
+    // hurts and runs it at once; the parallel driver buffers the damage as a command and the
+    // post-attack effects run at commit (mobs) or in the game's effect phase (players).
+    source.post_attack = super::PostAttack::OnHurt;
+    let landed_now = if target.player {
+        let attacker = {
+            let mut whole = cx.me.clone();
+            whole.kind = crate::entity::EntityKind::Mob(Box::new(cx.mob.clone()));
+            whole.split().public
+        };
+        let victim = crate::entity::post_attack::Victim::Player(target.uid);
+        cx.ctx
+            .hurt_player(target.uid, source, damage, cx.me, &attacker)
+            .then_some(victim)
+    } else {
+        let victim = crate::entity::post_attack::Victim::Mob(target.uid);
+        (cx.ctx.hurt_mob_now(target.uid, source, damage, None, cx.me) == Some(true))
+            .then_some(victim)
+    };
+    if let Some(victim) = landed_now {
+        crate::entity::post_attack::after_held_hit(cx.me, cx.mob, cx.ctx, victim, &source);
+    }
     cx.ctx.emit(
         Command::RamHit {
             target: target.uid,
@@ -1316,10 +1342,11 @@ fn ram_entity(direction: Vec3, cx: &mut Cx, target: &LivingView) {
     );
 }
 
-/// 落地 [`Command::RamHit`]：先 `hurtServer`，再不管打没打中都 `knockback`。
+/// 落地 [`Command::RamHit`] 的击退：伤害已经在 [`ram_entity`] 里打过，这里不管打没打中都
+/// `knockback`（玩家先单独问一次盾牌）。
 ///
-/// Applies [`Command::RamHit`]: `hurtServer` first, then `knockback` whether or not the
-/// hit landed.
+/// Applies [`Command::RamHit`]'s knockback: the damage was dealt in [`ram_entity`]; this
+/// knocks back whether or not it landed (asking a player's shield separately first).
 pub(crate) fn apply_ram_hit(
     me: &Entity,
     world: &mut crate::world::World,
@@ -1329,8 +1356,8 @@ pub(crate) fn apply_ram_hit(
     amount: f32,
     (strength, dx, dz): (f64, f64, f64),
 ) {
+    let _ = me;
     if player {
-        living::apply_hurt_player(world, me, target, source, amount);
         // `RamTarget.tick`：伤害之外再拿 `mobAttack(goat)` 单独问一次
         // `applyItemBlocking(level, source, attackDamage)`，挡下了击退力道乘 0.5。
         // `RamTarget.tick`: besides the damage, ask `applyItemBlocking` once more with
@@ -1350,7 +1377,6 @@ pub(crate) fn apply_ram_hit(
         world.knock_back_player(target, strength, (dx, dz));
         return;
     }
-    let _ = world.hurt_mob(target, source, amount);
     world.with_entity_mut(target, &mut |entity| {
         entity.with_mob(|me, mob| {
             // `LivingEntity.knockback` 只在扣掉击退抗性后还有力道时置 `needsSync`。
@@ -1417,7 +1443,7 @@ fn drop_horn(cx: &mut Cx) -> bool {
     } else {
         cx.mob.goat.right_horn = false;
     }
-    let stack = create_horn(cx.mob);
+    let stack = create_horn(&cx.me.uuid, cx.mob);
     let mut between = |min: f32, max: f32| f64::from(min + cx.me.random.next_float() * (max - min));
     let delta = Vec3::new(between(-0.2, 0.2), between(0.3, 0.7), between(-0.2, 0.2));
     cx.ctx
@@ -1430,9 +1456,9 @@ fn drop_horn(cx: &mut Cx) -> bool {
 ///
 /// `Goat.createHorn`: a random seeded with the UUID's `hashCode` picks an instrument from
 /// the regular or screaming goat-horn tag.
-pub(crate) fn create_horn(mob: &Mob) -> ItemStack {
-    let most = i64::from_be_bytes(mob.uuid[..8].try_into().expect("八个字节"));
-    let least = i64::from_be_bytes(mob.uuid[8..].try_into().expect("八个字节"));
+pub(crate) fn create_horn(uuid: &[u8; 16], mob: &Mob) -> ItemStack {
+    let most = i64::from_be_bytes(uuid[..8].try_into().expect("八个字节"));
+    let least = i64::from_be_bytes(uuid[8..].try_into().expect("八个字节"));
     let mixed = most ^ least;
     let hash = ((mixed >> 32) as i32) ^ (mixed as i32);
     let mut random = JavaRandom::new(i64::from(hash));
@@ -1659,13 +1685,13 @@ mod tests {
     #[test]
     fn horn_follows_the_uuid() {
         let mut mob = Mob::new(MobType::Goat);
-        mob.uuid = [7; 16];
-        let first = create_horn(&mob);
+        let uuid = [7; 16];
+        let first = create_horn(&uuid, &mob);
         assert_eq!(first.item, items::GOAT_HORN);
-        assert_eq!(first, create_horn(&mob));
+        assert_eq!(first, create_horn(&uuid, &mob));
         assert!(!first.added.is_empty());
         mob.goat.screaming = true;
-        assert!(!create_horn(&mob).added.is_empty());
+        assert!(!create_horn(&uuid, &mob).added.is_empty());
     }
 
     /// 长跳姿势下尺寸乘 0.7，幼年用自己的尺寸。

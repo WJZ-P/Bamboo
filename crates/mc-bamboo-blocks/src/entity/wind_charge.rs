@@ -87,7 +87,6 @@ impl WindChargeVariant {
 pub struct WindCharge {
     /// `AbstractHurtingProjectile.accelerationPower`。
     pub acceleration_power: f64,
-    pub uuid: [u8; 16],
     pub variant: WindChargeVariant,
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
@@ -118,7 +117,6 @@ impl WindCharge {
 
     pub(crate) fn public(&self, fire: i32) -> WindChargePublic {
         WindChargePublic {
-            uuid: self.uuid,
             variant: self.variant,
             owner: self.owner,
             pitch: self.pitch,
@@ -132,7 +130,6 @@ impl WindCharge {
 /// 同步层要读的那一半。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindChargePublic {
-    pub uuid: [u8; 16],
     pub variant: WindChargeVariant,
     pub owner: Option<EntityUid>,
     pub pitch: f32,
@@ -357,10 +354,23 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         damage.attacker = owner;
         damage.position = Some(me.position);
         damage.projectile_motion = Some(me.delta);
-        if player {
-            world.hurt_player_from_mob(target, damage, 1.0, None);
+        damage.post_attack = super::mob::PostAttack::OnHurt;
+        let (hurt, victim) = if player {
+            (
+                world.hurt_player_from_mob(target, damage, 1.0, None),
+                super::post_attack::Victim::Player(target),
+            )
         } else {
-            world.hurt_mob(target, damage, 1.0);
+            (
+                world.hurt_mob(target, damage, 1.0),
+                super::post_attack::Victim::Mob(target),
+            )
+        };
+        // 打中活体之后、爆炸之前 `doPostAttackEffects`：被打者的荆棘反打扔出它的人。
+        // `doPostAttackEffects` after hurting a living target and before the explosion: the
+        // victim's Thorns hits whoever threw it.
+        if hurt {
+            super::post_attack::after_world_hit(world, None, victim, &damage);
         }
     }
     // `AbstractWindCharge.onHitBlock` 先 `super.onHitBlock`：方块按

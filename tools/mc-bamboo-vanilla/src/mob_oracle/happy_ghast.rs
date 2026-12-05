@@ -137,8 +137,8 @@ impl HappyGhastCase {
             entity.random = JavaRandom::new(self.seed);
             entity.y_rot = 0.0;
             entity.old_position = pos;
+            entity.set_uuid(1_u128.to_be_bytes());
             if let Some(mob) = entity.kind.mob_mut() {
-                mob.uuid = 1_u128.to_be_bytes();
                 mob.x_rot = 0.0;
                 mob.y_rot_o = 0.0;
                 mob.x_rot_o = 0.0;
@@ -173,8 +173,8 @@ impl HappyGhastCase {
                 entity.random = JavaRandom::new(0x54494544);
                 entity.y_rot = 0.0;
                 entity.old_position = Vec3::new(10.5, 64.0, 0.5);
+                entity.set_uuid(3_u128.to_be_bytes());
                 if let Some(mob) = entity.kind.mob_mut() {
-                    mob.uuid = 3_u128.to_be_bytes();
                     mob.persistence_required = true;
                     mob.no_ai = true;
                     mob.leash = Some(leash::LeashData::new(

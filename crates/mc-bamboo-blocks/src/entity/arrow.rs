@@ -3,7 +3,7 @@ use mc_bamboo_data::{items as item, sounds};
 use mc_bamboo_protocol::item::ItemStack;
 
 use super::ctx::{BlockView, Command, EntityCtx, PlayerView};
-use super::mob::{DamageKind, DamageSource};
+use super::mob::{DamageKind, DamageSource, PostAttack};
 use super::{Entity, EntityKind, EntityUid, KindPublic};
 use crate::{BlockHit, BlockState, CollisionContext, World};
 
@@ -73,7 +73,6 @@ impl ArrowVariant {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArrowPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub critical: bool,
@@ -103,7 +102,6 @@ pub struct ArrowPublic {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arrow {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     pub pitch: f32,
@@ -172,7 +170,6 @@ pub struct Arrow {
 impl Default for Arrow {
     fn default() -> Self {
         Self {
-            uuid: [0; 16],
             owner: None,
             owner_uuid: None,
             pitch: 0.0,
@@ -210,7 +207,6 @@ impl Default for Arrow {
 impl Arrow {
     pub(crate) fn public(&self, remaining_fire_ticks: i32) -> ArrowPublic {
         ArrowPublic {
-            uuid: self.uuid,
             owner: self.owner,
             pitch: self.pitch,
             critical: self.critical,
@@ -1304,6 +1300,7 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         // `applyItemBlocking`：穿透箭（`getPierceLevel() > 0`）不被盾牌挡。
         // `applyItemBlocking`: a piercing arrow is never blocked by a shield.
         direct_piercing: arrow.pierce > 0,
+        post_attack: PostAttack::OnHurt,
         // 箭这时在落地命令里、不在实体表中，进度的 `direct_entity`（「瞄准目标」）看它的类型。
         // The arrow is inside its impact and absent from the entity table; advancement
         // `direct_entity` predicates (Take Aim) read its type here.
@@ -1380,6 +1377,12 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         if !hit.player {
             apply_punch_knockback(world, hit.uid, &source);
         }
+        // `doKnockback` 之后、`doPostHurtEffects` 之前 `doPostAttackEffectsWithItemSource`：被打者
+        // 的荆棘反打射手（没有主人时是箭自己）；弓弩上没有攻击者一侧的命中后附魔。
+        // `doPostAttackEffectsWithItemSource` after `doKnockback` and before
+        // `doPostHurtEffects`: the victim's Thorns hits the shooter (the arrow itself without
+        // an owner); bows and crossbows carry no attacker-side post-attack enchantment.
+        super::post_attack::after_world_hit(world, Some(me), arrow_victim(hit), &source);
         apply_post_hurt_effects(me, world, hit.uid, hit.player);
         // `AbstractArrow.onHitEntity`：穿透箭攒下的击杀列表，或者普通箭
         // 打死这一个目标时，给射手触发 KILLED_BY_ARROW。
@@ -1485,6 +1488,7 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
             .as_ref()
             .is_some_and(|p| matches!(p.kind, KindPublic::Mob(_))),
         direct_type: Some(mc_bamboo_data::registries::entity_type::TRIDENT),
+        post_attack: PostAttack::OnHurt,
         ..DamageSource::environment(DamageKind::Trident)
     };
     // `Zombie.killedEntity`：溺尸扔出的三叉戟命中村民时，官方 `source.getEntity()`
@@ -1527,6 +1531,11 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
         hurt_mob(me, world, hit.uid, source, damage)
     };
     if accepted {
+        // `doPostAttackEffectsWithItemSourceOnBreak` 在 `doKnockback` 之前：先是被打者的荆棘
+        // （反打扔出的人，没有主人时是三叉戟自己）。
+        // `doPostAttackEffectsWithItemSourceOnBreak` comes before `doKnockback`: first the
+        // victim's Thorns (hitting the thrower, or the trident itself without an owner).
+        super::post_attack::after_world_hit(world, Some(me), arrow_victim(hit), &source);
         if !hit.player {
             apply_punch_knockback(world, hit.uid, &source);
         }
@@ -1570,6 +1579,19 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
     me.delta = Vec3::new(me.delta.x * -0.01, me.delta.y * -0.1, me.delta.z * -0.01);
     me.y_rot += rotation;
     !me.removed
+}
+
+/// 箭命中的目标作为命中后效果的被打者。挂画、末影水晶这类不在生物表里的目标读不到装备，
+/// 被打者一侧自然跳过。
+///
+/// The arrow's target as the post-attack victim. Paintings, end crystals and other targets
+/// outside the mob table have no readable equipment and skip the victim side.
+fn arrow_victim(hit: ArrowEntityHit) -> super::post_attack::Victim {
+    if hit.player {
+        super::post_attack::Victim::Player(hit.uid)
+    } else {
+        super::post_attack::Victim::Mob(hit.uid)
+    }
 }
 
 /// `ThrownTrident.onHitEntity` 的伤害：固定 8 点，加 `impaling` 对水生目标每级 2.5。

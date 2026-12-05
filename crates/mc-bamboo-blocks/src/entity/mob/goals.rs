@@ -1929,7 +1929,7 @@ fn eat_block_tick(eat_tick: &mut i32, me: &mut Entity, mob: &mut Mob, ctx: &mut 
 /// `SwellGoal.canUse`: already swelling, or a live target closer than 3 blocks.
 fn swell_can_use(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     mob.creeper.swell_dir > 0
-        || combat_target(mob, ctx)
+        || combat_target(me, mob, ctx)
             .is_some_and(|target| me.position.distance_to_sqr(target.position) < 9.0)
 }
 
@@ -2281,7 +2281,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             true
         }
         Goal::Bow(_) => {
-            super::skeleton::bow_slot(mob).is_some() && combat_target(mob, ctx).is_some()
+            super::skeleton::bow_slot(mob).is_some() && combat_target(me, mob, ctx).is_some()
         }
         Goal::Float => float_can_use(me, mob),
         // `HappyGhastFloatGoal.canUse` 多了悬停超时闸门。
@@ -2346,7 +2346,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::Raider(goal) => goal.can_use(me, mob, ctx),
         Goal::Evoker(goal) => goal.can_use(me, mob, ctx),
         Goal::Vex(goal) => goal.can_use(me, mob, ctx),
-        Goal::Blaze(goal) => goal.can_use(mob, ctx),
+        Goal::Blaze(goal) => goal.can_use(me, mob, ctx),
         Goal::Ghast(goal) => goal.can_use(me, mob, ctx),
         Goal::Illusioner(goal) => goal.can_use(me, mob, ctx),
         Goal::Dolphin(goal) => goal.can_use(me, mob, ctx),
@@ -2610,7 +2610,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::GuardianAttack => {
             // `GuardianAttackGoal.canUse`：`getTarget() != null && isAlive()`。
             // `GuardianAttackGoal.canUse`: `getTarget() != null && isAlive()`.
-            combat_target(mob, ctx).is_some()
+            combat_target(me, mob, ctx).is_some()
         }
         Goal::MoveTowardsRestriction { wanted, .. } => {
             // `MoveTowardsRestrictionGoal.canUse`：`isWithinHome()` 时直接返回假；
@@ -2734,7 +2734,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             if !retrying {
                 *last_can_use_check = now;
             }
-            let Some(target) = combat_target(mob, ctx) else {
+            let Some(target) = combat_target(me, mob, ctx) else {
                 return false;
             };
             let nav = living::nav_mob(me, mob, ctx.blocks());
@@ -2779,7 +2779,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                                         if other_mob.mob_type.is_raider()
                                 )
                             })
-                            && target_by_uid(mob, ctx, uid).is_some()
+                            && target_by_uid(me, mob, ctx, uid).is_some()
                     } else if mob.mob_type == super::MobType::Shulker {
                         // `new HurtByTargetGoal(this, this.getClass())`：不报复别的潜影贝。
                         //
@@ -2791,11 +2791,11 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                                 KindPublic::Mob(other_mob)
                                     if other_mob.mob_type == super::MobType::Shulker
                             )
-                        }) && target_by_uid(mob, ctx, uid).is_some()
+                        }) && target_by_uid(me, mob, ctx, uid).is_some()
                     } else {
                         !(mob.mob_type.uses_target_memory()
                             || mob.mob_type == super::MobType::PolarBear)
-                            || target_by_uid(mob, ctx, uid).is_some()
+                            || target_by_uid(me, mob, ctx, uid).is_some()
                     }
                 })
         }
@@ -2805,7 +2805,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             mob.last_hurt_by_mob_timestamp != *timestamp
                 && mob
                     .last_hurt_by_mob
-                    .is_some_and(|uid| target_by_uid(mob, ctx, uid).is_some())
+                    .is_some_and(|uid| target_by_uid(me, mob, ctx, uid).is_some())
         }
         // `TraderLlamaDefendWanderingTraderGoal.canUse`：没被拴在流浪商人身上、或
         // 商人没被打过、或时间戳没变、或攻击者打不了，都返回假；不取随机数。
@@ -2833,7 +2833,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             };
             *owner_last_hurt_by = last_hurt_by;
             stamp != *timestamp
-                && last_hurt_by.is_some_and(|uid| target_by_uid(mob, ctx, uid).is_some())
+                && last_hurt_by.is_some_and(|uid| target_by_uid(me, mob, ctx, uid).is_some())
         }
         // `RangedAttackGoal.canUse`：`getTarget()` 不为空且活着，记进自己的字段。
         // `RangedAttackGoal.canUse`: a living `getTarget()`, remembered in the goal.
@@ -2906,7 +2906,8 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             }
             // `ShulkerDefenseAttackGoal.canUse`：没有队伍时在取数之前就返回。
             // `ShulkerDefenseAttackGoal.canUse`: no team returns before any draw.
-            if *kind == TargetType::ShulkerDefense && living::mob_team(mob, ctx.blocks()).is_none()
+            if *kind == TargetType::ShulkerDefense
+                && living::mob_team(&me.uuid, mob, ctx.blocks()).is_none()
             {
                 return false;
             }
@@ -3038,9 +3039,9 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         }
         Goal::EatBlock { .. } => eat_block_can_use(me, mob, ctx),
         Goal::CubeFloat => living::is_in_liquid(me, mob),
-        Goal::CubeAttack { .. } => combat_target(mob, ctx).is_some(),
+        Goal::CubeAttack { .. } => combat_target(me, mob, ctx).is_some(),
         Goal::CubeRandomDirection { .. } => {
-            combat_target(mob, ctx).is_none() && super::slime::can_pick_direction(me, mob)
+            combat_target(me, mob, ctx).is_none() && super::slime::can_pick_direction(me, mob)
         }
         // `CubeMobKeepOnJumpingGoal.canUse` 是 `!isPassenger()`。
         // `CubeMobKeepOnJumpingGoal.canUse` is `!isPassenger()`.
@@ -3278,7 +3279,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::EndermanBlock { .. } => can_use(goal, me, mob, ctx),
         Goal::Bow(_) => {
             super::skeleton::bow_slot(mob).is_some()
-                && (combat_target(mob, ctx).is_some() || !mob.navigation.is_done())
+                && (combat_target(me, mob, ctx).is_some() || !mob.navigation.is_done())
         }
         Goal::ClimbOnTopOfPowderSnow => can_climb_powder_snow(me, mob, ctx.blocks()),
         Goal::RabbitRaid(raid) => raid.can_continue(),
@@ -3304,7 +3305,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::Raider(goal) => goal.can_continue(me, mob, ctx),
         Goal::Evoker(goal) => goal.can_continue(me, mob, ctx),
         Goal::Vex(goal) => goal.can_continue(me, mob, ctx),
-        Goal::Blaze(goal) => goal.can_use(mob, ctx),
+        Goal::Blaze(goal) => goal.can_use(me, mob, ctx),
         Goal::Ghast(goal) => goal.can_continue(me, mob, ctx),
         Goal::Illusioner(goal) => goal.can_continue(me, mob, ctx),
         Goal::Dolphin(goal) => goal.can_continue(me, mob, ctx),
@@ -3334,9 +3335,8 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
                 && *try_ticks <= 1200
                 && block_pos.is_some_and(|pos| beach_target_valid(ctx.blocks(), pos))
         }
-        Goal::WitchHealRaiders { .. } => {
-            combat_target(mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
-        }
+        Goal::WitchHealRaiders { .. } => combat_target(me, mob, ctx)
+            .is_some_and(|target| target_in_follow_range(me, mob, target)),
         // `RangedAttackGoal.canContinueToUse`：`canUse` 或目标还活着且导航没完。
         //
         // `RangedAttackGoal.canContinueToUse`: `canUse` or the stored target is alive while navigating.
@@ -3461,7 +3461,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::GuardianAttack => {
             // `Goal.canContinueToUse()`（基类 = canUse） && (远古 || 目标距离平方 > 9)。
             // `Goal.canContinueToUse()` (base = canUse) && (elder || distSqr > 9).
-            let Some(target) = combat_target(mob, ctx) else {
+            let Some(target) = combat_target(me, mob, ctx) else {
                 return false;
             };
             mob.mob_type == super::MobType::ElderGuardian
@@ -3485,7 +3485,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         // `RandomFloatAroundGoal.canContinueToUse` is always false.
         Goal::HappyGhastFloatAround { .. } => false,
         Goal::CubeAttack { grow_tired_timer } => {
-            if combat_target(mob, ctx).is_none() {
+            if combat_target(me, mob, ctx).is_none() {
                 return false;
             }
             *grow_tired_timer -= 1;
@@ -3501,16 +3501,14 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         // `TargetGoal` 基类：目标还打得着且在跟随距离内。
         // The defend goal keeps the base `TargetGoal.canContinueToUse`: a live,
         // attackable target within follow range.
-        Goal::TraderLlamaDefendWanderingTrader { .. } => {
-            combat_target(mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
-        }
+        Goal::TraderLlamaDefendWanderingTrader { .. } => combat_target(me, mob, ctx)
+            .is_some_and(|target| target_in_follow_range(me, mob, target)),
         Goal::Unavailable(_) | Goal::RandomStand { .. } | Goal::SkeletonTrap => false,
         // `TargetGoal.canContinueToUse`（`mustSee` 为假）：目标打得了且在跟随距离内。
         // `TargetGoal.canContinueToUse` (`mustSee` false): an attackable target within the
         // follow range.
-        Goal::DefendVillageTarget { .. } => {
-            combat_target(mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
-        }
+        Goal::DefendVillageTarget { .. } => combat_target(me, mob, ctx)
+            .is_some_and(|target| target_in_follow_range(me, mob, target)),
         Goal::MoveTowardsTarget { within, target, .. } => {
             super::golem_goals::move_towards_can_continue(me, mob, ctx, *within, *target)
         }
@@ -3540,7 +3538,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             // 官方 `followingTargetEvenIfNotSeen=false`：目标活着且
             // `!navigation.isDone()` 才继续；路径走完就停。为真时只看目标在不在家附近。
             // With `followingTargetEvenIfNotSeen` the goal only checks the home range.
-            let Some(target) = combat_target(mob, ctx) else {
+            let Some(target) = combat_target(me, mob, ctx) else {
                 return false;
             };
             if mob.mob_type == super::MobType::Drowned
@@ -3607,7 +3605,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
                 mob.target = *found;
             }
             if !*must_see {
-                return combat_target(mob, ctx)
+                return combat_target(me, mob, ctx)
                     .is_some_and(|target| target_in_follow_range(me, mob, target));
             }
             target_still_seen(me, mob, ctx, unseen_ticks, 1.0, 60)
@@ -3636,7 +3634,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             must_see: true,
             ..
         } if mob.mob_type.uses_target_memory() => {
-            let Some(target) = combat_target(mob, ctx) else {
+            let Some(target) = combat_target(me, mob, ctx) else {
                 return false;
             };
             if !target_in_follow_range(me, mob, target) {
@@ -3690,12 +3688,13 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             // `TargetGoal.canContinueToUse`：`getTarget()` 把打不了的目标（死了、创造、
             // 旁观、和平难度）读成 null，回退到的 `targetMob` 是同一个玩家，同样打不了；
             // 打得了还要在跟随距离内。
-            combat_target(mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
+            combat_target(me, mob, ctx)
+                .is_some_and(|target| target_in_follow_range(me, mob, target))
         }
         Goal::NearestAttackableTarget { kind, .. } => {
             // `LlamaAttackWolfGoal.getFollowDistance` 是跟随距离的 0.25 倍。
             // `LlamaAttackWolfGoal.getFollowDistance` is 0.25× `FOLLOW_RANGE`.
-            combat_target(mob, ctx).is_some_and(|target| {
+            combat_target(me, mob, ctx).is_some_and(|target| {
                 target_in_scaled_follow_range(me, mob, target, kind.follow_scale())
             })
         }
@@ -3874,7 +3873,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             // target, needsSync.
             mob.guardian.attack_time = -10;
             mob.navigation.stop();
-            if let Some(target) = combat_target(mob, ctx) {
+            if let Some(target) = combat_target(me, mob, ctx) {
                 let eye = target.eye_position();
                 mob.look.set_look_at(eye.x, eye.y, eye.z, 90.0, 90.0);
             }
@@ -3964,7 +3963,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             // `SwellGoal.start`：停下导航，记住这一刻的目标。
             // `SwellGoal.start`: stop navigating and remember the current target.
             mob.navigation.stop();
-            *target = combat_target(mob, ctx).map(|found| found.uid);
+            *target = combat_target(me, mob, ctx).map(|found| found.uid);
         }
         Goal::SquidFlee { flee_ticks } => *flee_ticks = 0,
         Goal::RandomStand { .. } => super::equine::random_stand_start(me, mob),
@@ -4001,7 +4000,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             unseen_ticks,
         } => {
             *timestamp = mob.last_hurt_by_mob_timestamp;
-            let had_target = combat_target(mob, ctx).is_some();
+            let had_target = combat_target(me, mob, ctx).is_some();
             super::zombified_piglin::before_set_target(me, mob, had_target, mob.last_hurt_by_mob);
             super::enderman::set_target(me, mob, mob.last_hurt_by_mob);
             *unseen_ticks = 0;
@@ -4092,7 +4091,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             unseen_ticks,
             ..
         } => {
-            let had_target = combat_target(mob, ctx).is_some();
+            let had_target = combat_target(me, mob, ctx).is_some();
             super::zombified_piglin::before_set_target(me, mob, had_target, *found);
             super::enderman::set_target(me, mob, *found);
             *unseen_ticks = 0;
@@ -4397,7 +4396,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             super::slime::set_wanted_movement(mob, 1.2);
         }
         Goal::CubeAttack { .. } => {
-            let target = combat_target(mob, ctx);
+            let target = combat_target(me, mob, ctx);
             super::slime::attack_tick(me, mob, target);
         }
         Goal::CubeRandomDirection {
@@ -4599,7 +4598,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::SquidRandomMovement => super::squid::random_movement_tick(me, mob),
         Goal::SquidFlee { flee_ticks } => super::squid::flee_tick(flee_ticks, me, mob, ctx),
         Goal::Bow(bow) => {
-            if let Some(target) = combat_target(mob, ctx) {
+            if let Some(target) = combat_target(me, mob, ctx) {
                 bow.tick(me, mob, ctx, target);
             }
         }
@@ -4770,7 +4769,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         }
         Goal::GuardianAttack => {
             // `GuardianAttackGoal.tick`。
-            let Some(target) = combat_target(mob, ctx) else {
+            let Some(target) = combat_target(me, mob, ctx) else {
                 return;
             };
             mob.navigation.stop();
@@ -4804,7 +4803,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                         .with_non_player_cause(true);
                 source.attacker = Some(me.id);
                 source.direct = Some(me.id);
-                source.attacker_uuid = Some(mob.uuid);
+                source.attacker_uuid = Some(me.uuid);
                 source.position = Some(me.position);
                 if player_by_uid(ctx.blocks(), uid).is_some() {
                     ctx.emit(
@@ -4961,7 +4960,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             track_target,
             ..
         } => {
-            let Some(target) = combat_target(mob, ctx) else {
+            let Some(target) = combat_target(me, mob, ctx) else {
                 return;
             };
             mob.look.set_look_at(
@@ -5219,7 +5218,7 @@ pub(crate) fn target_still_seen(
     follow_scale: f64,
     memory: i32,
 ) -> bool {
-    let Some(target) = combat_target(mob, ctx) else {
+    let Some(target) = combat_target(me, mob, ctx) else {
         return false;
     };
     let range = mob
@@ -5438,15 +5437,8 @@ pub(crate) fn center_distance_sqr(pos: BlockPos, at: Vec3) -> f64 {
 /// `Entity.isAlliedTo(player)`: the mob is in a team and it is the player's team.
 /// `TamableAnimal.getTeam()` falls back to the root owner's team when the mob
 /// has none of its own, so mirror that here.
-fn allied(mob: &Mob, view: &dyn BlockView, player: &PlayerView) -> bool {
-    let team = view.entity_team(&mob.uuid).or_else(|| {
-        mob.tame
-            .is_tame()
-            .then(|| super::tame::owner(mob, view))
-            .flatten()
-            .and_then(|owner| owner.team)
-    });
-    team.is_some_and(|team| player.team == Some(team))
+fn allied(me: &Entity, mob: &Mob, view: &dyn BlockView, player: &PlayerView) -> bool {
+    living::mob_team(&me.uuid, mob, view).is_some_and(|team| player.team == Some(team))
 }
 
 /// 按 uid 找一个玩家。
@@ -5652,7 +5644,9 @@ fn nearest_guardian_target_impl(
         {
             return;
         }
-        if !allied(mob, view, player) && targeting_test(me, mob, view, player, range, true, true) {
+        if !allied(me, mob, view, player)
+            && targeting_test(me, mob, view, player, range, true, true)
+        {
             // `getNearestEntity` 按目标脚下到生物眼睛的距离排名。
             // `getNearestEntity` ranks the target's feet against the mob's eye point.
             let distance = player.position.distance_to_sqr(eye);
@@ -6779,8 +6773,8 @@ impl CombatTarget {
     }
 }
 
-pub(crate) fn combat_target(mob: &Mob, ctx: &dyn EntityCtx) -> Option<CombatTarget> {
-    target_by_uid(mob, ctx, mob.target?)
+pub(crate) fn combat_target(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<CombatTarget> {
+    target_by_uid(me, mob, ctx, mob.target?)
 }
 
 fn target_in_follow_range(me: &Entity, mob: &Mob, target: CombatTarget) -> bool {
@@ -6799,7 +6793,7 @@ fn target_in_scaled_follow_range(me: &Entity, mob: &Mob, target: CombatTarget, s
 ///
 /// `TargetGoal.canContinueToUse` without the sight memory.
 pub(super) fn target_goal_can_continue(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-    combat_target(mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
+    combat_target(me, mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
 }
 
 /// `Mob.getMaxHeadXRot`：坐着的狼是 20，其余 40。
@@ -6821,7 +6815,12 @@ pub(crate) fn max_head_x_rot(mob: &Mob) -> f32 {
     }
 }
 
-fn target_by_uid(mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> Option<CombatTarget> {
+fn target_by_uid(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+    uid: EntityUid,
+) -> Option<CombatTarget> {
     // 骷髅、苦力怕、蜘蛛、末影人、北极熊、狐狸、狼、羊驼、女巫和豹猫会把别的生物当目标；
     // 僵尸一系要打村民 / 铁傀儡 / 海龟，史莱姆要打铁傀儡，也都能以生物为目标。
     // Skeletons, creepers, spiders, endermen, polar bears, foxes, wolves, llamas,
@@ -6847,7 +6846,7 @@ fn target_by_uid(mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> Option<Comba
     if !mobs_allowed && player_by_uid(ctx.blocks(), uid).is_none() {
         return None;
     }
-    attack_candidate(mob, ctx, uid)
+    attack_candidate(me, mob, ctx, uid)
 }
 
 /// `Mob.getTarget` / `TargetingConditions` 共用的「能不能打」：活着、不是旁观或创造玩家、
@@ -6856,6 +6855,7 @@ fn target_by_uid(mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> Option<Comba
 /// The shared "can attack" test: alive, not a spectator or creative player,
 /// no players on peaceful, and tamed animals spare their owner.
 pub(super) fn attack_candidate(
+    me: &Entity,
     mob: &Mob,
     ctx: &dyn EntityCtx,
     uid: EntityUid,
@@ -6880,7 +6880,7 @@ pub(super) fn attack_candidate(
             && player.alive
             && !player.spectator
             && !player.creative
-            && !allied(mob, ctx.blocks(), &player)
+            && !allied(me, mob, ctx.blocks(), &player)
             && !super::tame::refuses_target(mob, player.uuid))
         .then(|| CombatTarget::player(player, exact_player_box));
     }
@@ -6949,7 +6949,7 @@ fn target_can_continue_seen(
     unseen_ticks: &mut i32,
     limit: i32,
 ) -> bool {
-    let Some(target) = combat_target(mob, ctx) else {
+    let Some(target) = combat_target(me, mob, ctx) else {
         return false;
     };
     if !target_in_follow_range(me, mob, target) {
@@ -6975,15 +6975,19 @@ fn alive_target(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<CombatTarget> {
 /// 当前目标的快照；没有目标或目标不在本岛时为 `None`。
 ///
 /// The current target's snapshot; `None` without a target or when it is on another island.
-pub(crate) fn current_combat_target(mob: &Mob, ctx: &dyn EntityCtx) -> Option<CombatTarget> {
-    combat_target(mob, ctx)
+pub(crate) fn current_combat_target(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+) -> Option<CombatTarget> {
+    combat_target(me, mob, ctx)
 }
 
 /// 当前目标是不是在水里；没有目标时为假。
 ///
 /// Whether the current target is in water; false without a target.
-pub(crate) fn current_target_in_water(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-    combat_target(mob, ctx).is_some_and(|target| combat_target_in_water(ctx, &target))
+pub(crate) fn current_target_in_water(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+    combat_target(me, mob, ctx).is_some_and(|target| combat_target_in_water(ctx, &target))
 }
 
 /// 目标是不是在水里。生物读 `MobPublic.in_water`（上一刻的流体跟踪），玩家没有这个字段，
@@ -7145,7 +7149,8 @@ fn nearest_attackable(
         {
             continue;
         }
-        if !allied(mob, view, &player) && targeting_test(me, mob, view, &player, range, true, true)
+        if !allied(me, mob, view, &player)
+            && targeting_test(me, mob, view, &player, range, true, true)
         {
             // `getNearestEntity`：按玩家脚下的位置到生物 (x, eyeY, z) 的距离排名。
             // `getNearestEntity` ranks the player's feet against the mob's eye point.
@@ -7297,7 +7302,7 @@ pub(crate) fn nearest_mob_target_with(
 
 /// `LeapAtTargetGoal.canUse`。
 fn leap_can_use(me: &mut Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-    let Some(target) = combat_target(mob, ctx) else {
+    let Some(target) = combat_target(me, mob, ctx) else {
         return false;
     };
     let distance = me.position.distance_to_sqr(target.position);
@@ -7309,7 +7314,7 @@ fn leap_can_use(me: &mut Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
 
 /// `LeapAtTargetGoal.start`。
 fn leap_start(me: &mut Entity, mob: &Mob, ctx: &dyn EntityCtx, yd: f32) {
-    let Some(target) = combat_target(mob, ctx) else {
+    let Some(target) = combat_target(me, mob, ctx) else {
         return;
     };
     let movement = me.delta;

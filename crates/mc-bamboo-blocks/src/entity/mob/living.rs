@@ -224,7 +224,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // `Drowned.updateSwimming()` 在 `Entity.baseTick` 里，紧跟流体跟踪之后。
     // `Drowned.updateSwimming()` runs in `Entity.baseTick`, right after the fluid update.
     if mob.mob_type == super::MobType::Drowned {
-        let target_in_water = super::goals::current_target_in_water(mob, ctx);
+        let target_in_water = super::goals::current_target_in_water(me, mob, ctx);
         super::drowned::update_swimming(me, mob, target_in_water);
     }
     if !me.removed {
@@ -1772,7 +1772,7 @@ fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Thrott
         super::ravager::ai_step(me, mob, ctx);
     }
     if mob.mob_type == super::MobType::Bee {
-        let target_close = super::goals::combat_target(mob, ctx)
+        let target_close = super::goals::combat_target(me, mob, ctx)
             .is_some_and(|target| target.position.distance_to_sqr(me.position) < 4.0);
         let view = ctx.blocks();
         let hive_valid = super::bee_goals::hive_valid(mob, view, me);
@@ -2699,8 +2699,8 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         super::frog::move_control_tick(me, mob);
         look_control_tick_with(me, mob, !keep_x_rot);
     } else if mob.mob_type == super::MobType::Drowned {
-        let target = super::goals::current_combat_target(mob, ctx);
-        let target_in_water = super::goals::current_target_in_water(mob, ctx);
+        let target = super::goals::current_combat_target(me, mob, ctx);
+        let target_in_water = super::goals::current_target_in_water(me, mob, ctx);
         super::drowned::move_control_tick(me, mob, ctx.blocks(), target, target_in_water);
         look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::Axolotl {
@@ -3199,7 +3199,7 @@ fn travel(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mut input: Ve
         // The `Drowned.travelInWater` override only takes over with the eyes under water
         // while it wants to swim.
         let drowned_swims = if mob.mob_type == super::MobType::Drowned {
-            let target_in_water = super::goals::current_target_in_water(mob, ctx);
+            let target_in_water = super::goals::current_target_in_water(me, mob, ctx);
             super::drowned::travel_in_water(me, mob, ctx, input, target_in_water)
         } else {
             false
@@ -3569,8 +3569,8 @@ pub(crate) struct PushTeams {
 }
 
 impl PushTeams {
-    fn of(mob: &Mob, view: &dyn BlockView) -> Self {
-        Self::of_team(view, || mob_team(mob, view))
+    fn of(uuid: &[u8; 16], mob: &Mob, view: &dyn BlockView) -> Self {
+        Self::of_team(view, || mob_team(uuid, mob, view))
     }
 
     /// 推的一方的队伍由 `team` 现查（只有队伍限制了碰撞时才查）。船也用它。
@@ -3673,8 +3673,8 @@ mod collision_rule_tests {
 ///
 /// `Entity.getTeam()` by UUID; a tamed animal without a team of its own uses its
 /// owner's (`TamableAnimal.getTeam`).
-pub(crate) fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
-    view.entity_team(&mob.uuid).or_else(|| {
+pub(crate) fn mob_team(uuid: &[u8; 16], mob: &Mob, view: &dyn BlockView) -> Option<u32> {
+    view.entity_team(uuid).or_else(|| {
         mob.tame
             .is_tame()
             .then(|| super::tame::owner(mob, view))
@@ -3689,7 +3689,7 @@ pub(crate) fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
 /// from its entity id.
 pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
     match &other.kind {
-        KindPublic::Mob(public) => view.entity_team(&public.uuid).or_else(|| {
+        KindPublic::Mob(public) => view.entity_team(&other.uuid).or_else(|| {
             let owner = public
                 .owner
                 .filter(|_| public.tame_flags & super::tame::FLAG_TAME != 0)?;
@@ -3762,7 +3762,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     //
     // The team collision rules of official `EntitySelector.pushableBy(this)`. Most worlds
     // have no team restricting collisions, and then no team is looked up at all.
-    let teams = PushTeams::of(mob, ctx.blocks());
+    let teams = PushTeams::of(&me.uuid, mob, ctx.blocks());
     // 上限下推到查询里：够数就停止枚举，塔场景不必把几百个候选全排一遍。
     ctx.pushable_others(bounds, remaining, &mut |other| {
         if matches!(other.kind, KindPublic::Minecart(_))
@@ -4118,7 +4118,7 @@ pub(crate) fn hurt_server(
     if hurt
         && mob.mob_type.is_zombie()
         && ctx.blocks().difficulty() == 3
-        && let Some(target) = super::goals::combat_target(mob, ctx)
+        && let Some(target) = super::goals::combat_target(me, mob, ctx)
             .map(|t| t.uid)
             .or_else(|| source.living_attacker())
         && f64::from(me.random.next_float())
@@ -4358,6 +4358,7 @@ fn hurt_living(
                 let pitch = voice_pitch(me, mob);
                 let sound = voice_of(mob, Voice::Death, me.in_water);
                 play_sound(me, mob, sound, sound_volume(mob), pitch);
+                play_secondary_hurt_sound(me, mob, &source);
             }
             die(me, mob, ctx, source);
         }
@@ -4375,6 +4376,7 @@ fn hurt_living(
             voice_of(mob, Voice::Hurt, me.in_water)
         };
         play_sound(me, mob, sound, sound_volume(mob), pitch);
+        play_secondary_hurt_sound(me, mob, &source);
     }
     mob.last_damage_source = Some(source);
     mob.last_damage_stamp = ctx.blocks().game_time();
@@ -4411,6 +4413,31 @@ fn hurt_living(
         );
     }
     true
+}
+
+/// `LivingEntity.playSecondaryHurtSound`：荆棘伤害在受伤音 / 死亡音之后再放一声
+/// `enchant.thorns.hit`。走 `level.playSound(null, ...)`，不看 `isSilent`，非玩家用 HOSTILE，
+/// 音量音高都是 1。
+///
+/// `LivingEntity.playSecondaryHurtSound`: thorns damage plays `enchant.thorns.hit` after the
+/// hurt / death sound. It goes through `level.playSound(null, ...)`, ignores `isSilent`, uses
+/// HOSTILE for non-players, and has volume and pitch 1.
+fn play_secondary_hurt_sound(me: &Entity, mob: &mut Mob, source: &DamageSource) {
+    if source.kind != DamageKind::Thorns {
+        return;
+    }
+    mob.events.push(MobEvent::Sound {
+        sound: "minecraft:enchant.thorns.hit",
+        volume: 1.0,
+        pitch: if crate::entity::post_attack::oracle_break() == 4 {
+            0.5
+        } else {
+            1.0
+        },
+        position: me.position,
+        hostile: true,
+        seed: None,
+    });
 }
 
 /// `LivingEntity.checkTotemDeathProtection`：`#bypasses_invulnerability` 的伤害救不了；
@@ -4687,8 +4714,9 @@ pub(crate) fn do_hurt_target(
     .with_non_player_cause(true);
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(me.uuid);
     source.remember_melee_victim = true;
+    source.post_attack = super::PostAttack::OnHurt;
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
     if super::tame::is_tamable(mob.mob_type) && mob.tame.is_tame() {
@@ -4753,6 +4781,22 @@ pub(crate) fn do_hurt_target(
             );
             me.delta.x *= 0.6;
             me.delta.z *= 0.6;
+        }
+        // `Mob.doHurtTarget` 在额外击退、`hurtEnemy` 之后跑 `doPostAttackEffects`：被打玩家的
+        // 荆棘、自己武器的火焰附加。子类（洞穴蜘蛛、凋灵骷髅、僵尸、尸壳）在父类返回之后才挂
+        // 效果，蜜蜂在蜇中之后、挂毒之前跑它。
+        // `Mob.doHurtTarget` runs `doPostAttackEffects` after the extra knockback and
+        // `hurtEnemy`: the hit player's Thorns, this mob's weapon Fire Aspect. Subclasses (cave
+        // spider, wither skeleton, zombie, husk) add their effects after the parent returns;
+        // the bee runs it after the sting lands and before the poison.
+        if hurt {
+            crate::entity::post_attack::after_held_hit(
+                me,
+                mob,
+                ctx,
+                crate::entity::post_attack::Victim::Player(target),
+                &source,
+            );
         }
         // `CaveSpider.doHurtTarget`：打中之后按难度给中毒；`WitherSkeleton.doHurtTarget`
         // 打中之后给 200 刻凋零。
@@ -4852,21 +4896,18 @@ pub(crate) fn do_hurt_target(
                 source = source.with_villager_conversion_roll(me.random.next_boolean());
             }
         }
-        ctx.emit(
-            Command::HurtMob {
-                target,
-                source,
-                amount,
-                on_hit: hit_effect(mob, ctx.blocks().difficulty()),
-            },
-            me,
-        );
-        // `Mob.doHurtTarget` 的 `causeExtraKnockback` 不看 `hurtServer` 的返回值：
-        // 只要 ATTACK_KNOCKBACK 为正就给受害者补一次击退，并压平攻击者自己。
-        // `Mob.doHurtTarget`'s `causeExtraKnockback` does not check the hurt result:
-        // a positive ATTACK_KNOCKBACK always pushes the victim and damps the attacker.
+        let on_hit = hit_effect(mob, ctx.blocks().difficulty());
+        // 精确驱动当场知道打没打中；并行驱动缓冲命令，按打中算（落地时补跑命中后效果）。
+        // The precise driver knows at once whether it landed; the parallel driver buffers
+        // the command and counts it as a hit (the commit runs the post-attack effects).
+        let hurt = ctx.hurt_mob_now(target, source, amount, on_hit, me);
+        let landed = hurt != Some(false);
+        // `Mob.doHurtTarget` 的 `causeExtraKnockback` 在 `hurtServer` 返回真的分支里：
+        // ATTACK_KNOCKBACK 为正时给受害者补一次击退，并压平攻击者自己。
+        // `Mob.doHurtTarget`'s `causeExtraKnockback` sits in the branch where `hurtServer`
+        // returned true: a positive ATTACK_KNOCKBACK pushes the victim and damps the attacker.
         let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
-        if knockback > 0.0 {
+        if landed && knockback > 0.0 {
             let angle = f64::from(me.y_rot * 0.017_453_292_f32);
             ctx.emit(
                 Command::ExtraKnockback {
@@ -4880,6 +4921,18 @@ pub(crate) fn do_hurt_target(
             );
             me.delta.x *= 0.6;
             me.delta.z *= 0.6;
+        }
+        if hurt == Some(true) {
+            crate::entity::post_attack::after_held_hit(
+                me,
+                mob,
+                ctx,
+                crate::entity::post_attack::Victim::Mob(target),
+                &source,
+            );
+        }
+        if !landed {
+            return;
         }
         if super::rabbit::is_evil(mob) {
             super::rabbit::play_attack_sound(me, mob);
@@ -4969,7 +5022,7 @@ fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSo
     if let Some(owner) = mob.tame.owner
         && super::tame::is_tamable(mob.mob_type)
     {
-        let notice = super::tame::combat::death(mob, owner);
+        let notice = super::tame::combat::death(me.uuid, mob, owner);
         mob.events
             .push(MobEvent::OwnerDeathMessage(Box::new(notice)));
     }
@@ -5011,7 +5064,7 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
             credit,
             blow,
             victim: mob.mob_type.entity_type(),
-            victim_uuid: mob.uuid,
+            victim_uuid: me.uuid,
             killing_blow: killing_blow(source),
             victim_position: me.position,
             victim_head: (!head.is_empty()).then(|| head.clone()),

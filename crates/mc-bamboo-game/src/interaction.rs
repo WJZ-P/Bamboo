@@ -1256,7 +1256,26 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 source,
                 amount,
             } => {
-                crate::player_hurt::land_mob_hit(region, PlayerId(target), source, amount);
+                // 延后落地的攻击：落地之后在这里补跑命中后的附魔效果（荆棘、生物武器的火焰附加）。
+                // A deferred attack: once it lands, run the post-attack enchantment effects here
+                // (Thorns, a mob weapon's Fire Aspect).
+                let hurt =
+                    crate::player_hurt::land_mob_hit(region, PlayerId(target), source, amount);
+                if source.post_attack.runs(hurt) {
+                    crate::post_attack::after_deferred_player_hit(
+                        region,
+                        PlayerId(target),
+                        &source,
+                    );
+                }
+            }
+            Effect::HurtPlayerBetween {
+                target,
+                source,
+                min,
+                max,
+            } => {
+                crate::post_attack::hurt_player_between(region, PlayerId(target), source, min, max);
             }
             Effect::DestroyProgress {
                 breaker,

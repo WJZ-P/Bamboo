@@ -2261,10 +2261,10 @@ fn egg_archive_cases() -> [Tag; 2] {
     blue.id = 26;
     blue.delta = Vec3::new(0.9, -0.3, 0.1);
     blue.y_rot = 40.0;
+    blue.set_uuid(26_u128.to_be_bytes());
     let EntityKind::Egg(egg) = &mut blue.kind else {
         unreachable!()
     };
-    egg.uuid = 26_u128.to_be_bytes();
     egg.owner_uuid = Some(17_u128.to_be_bytes());
     egg.x_rot = -12.5;
     egg.no_gravity = true;
@@ -2275,9 +2275,7 @@ fn egg_archive_cases() -> [Tag; 2] {
         Vec3::new(2.5, 66.0, -2.0),
     ));
     plain.id = 27;
-    if let EntityKind::Egg(egg) = &mut plain.kind {
-        egg.uuid = 27_u128.to_be_bytes();
-    }
+    plain.set_uuid(27_u128.to_be_bytes());
     [blue, plain].map(|entity| write_entity(&entity.split()).unwrap())
 }
 
@@ -2287,10 +2285,10 @@ fn arrow_archive_cases() -> [Tag; 2] {
     flight.remaining_fire_ticks = 73;
     flight.delta = Vec3::new(1.4, -0.25, 0.2);
     flight.y_rot = 75.0;
+    flight.set_uuid(24_u128.to_be_bytes());
     let EntityKind::Arrow(arrow) = &mut flight.kind else {
         unreachable!()
     };
-    arrow.uuid = 24_u128.to_be_bytes();
     arrow.owner_uuid = Some(17_u128.to_be_bytes());
     arrow.pitch = -10.0;
     arrow.no_gravity = true;
@@ -2304,10 +2302,10 @@ fn arrow_archive_cases() -> [Tag; 2] {
 
     let mut embedded = Entity::arrow(Vec3::new(1.5, 64.25, -2.0));
     embedded.id = 25;
+    embedded.set_uuid(25_u128.to_be_bytes());
     let EntityKind::Arrow(arrow) = &mut embedded.kind else {
         unreachable!()
     };
-    arrow.uuid = 25_u128.to_be_bytes();
     arrow.in_ground = true;
     arrow.last_state = Some(BlockState(blocks::STONE));
     arrow.shake_time = 6;
@@ -2329,10 +2327,10 @@ fn trident_archive_cases() -> [Tag; 2] {
     flight.id = 30;
     flight.delta = Vec3::new(0.3, 0.2, -0.1);
     flight.y_rot = -20.0;
+    flight.set_uuid(30_u128.to_be_bytes());
     let EntityKind::Arrow(arrow) = &mut flight.kind else {
         unreachable!()
     };
-    arrow.uuid = 30_u128.to_be_bytes();
     arrow.owner_uuid = Some(17_u128.to_be_bytes());
     arrow.pitch = 12.0;
     arrow.pickup = Pickup::Allowed;
@@ -2344,10 +2342,10 @@ fn trident_archive_cases() -> [Tag; 2] {
 
     let mut spent = Entity::trident(Vec3::new(1.5, 64.25, -2.0));
     spent.id = 31;
+    spent.set_uuid(31_u128.to_be_bytes());
     let EntityKind::Arrow(arrow) = &mut spent.kind else {
         unreachable!()
     };
-    arrow.uuid = 31_u128.to_be_bytes();
     arrow.pickup_item = ItemStack::new(mc_bamboo_data::items::TRIDENT, 1);
     arrow.sound = ground;
     arrow.in_ground = true;
@@ -2370,10 +2368,10 @@ fn spit_archive_cases() -> [Tag; 2] {
     flight.id = 26;
     flight.delta = Vec3::new(1.2, -0.06, 0.4);
     flight.y_rot = 71.5;
+    flight.set_uuid(26_u128.to_be_bytes());
     let EntityKind::LlamaSpit(spit) = &mut flight.kind else {
         unreachable!()
     };
-    spit.uuid = 26_u128.to_be_bytes();
     spit.owner_uuid = Some(17_u128.to_be_bytes());
     spit.pitch = -3.5;
     spit.left_owner = true;
@@ -2384,9 +2382,7 @@ fn spit_archive_cases() -> [Tag; 2] {
         Vec3::new(1.5, 64.25, -2.0),
     );
     bare.id = 27;
-    if let EntityKind::LlamaSpit(spit) = &mut bare.kind {
-        spit.uuid = 27_u128.to_be_bytes();
-    }
+    bare.set_uuid(27_u128.to_be_bytes());
     [flight, bare].map(|entity| write_entity(&entity.split()).unwrap())
 }
 

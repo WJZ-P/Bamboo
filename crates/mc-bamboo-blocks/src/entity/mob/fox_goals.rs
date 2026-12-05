@@ -364,8 +364,8 @@ pub(super) fn is_small_prey(kind: MobType) -> bool {
 }
 
 /// 当前目标和它是不是兔子 / 鸡（`STALKABLE_PREY`）。
-fn prey(mob: &Mob, ctx: &dyn EntityCtx) -> Option<(CombatTarget, bool)> {
-    let target = goals::combat_target(mob, ctx)?;
+fn prey(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<(CombatTarget, bool)> {
+    let target = goals::combat_target(me, mob, ctx)?;
     let stalkable = ctx.other(target.uid).is_some_and(
         |other| matches!(&other.kind, KindPublic::Mob(public) if is_small_prey(public.mob_type)),
     );
@@ -376,7 +376,7 @@ fn stalk_can_use(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     if mob.fox.is_sleeping() {
         return false;
     }
-    let Some((target, stalkable)) = prey(mob, ctx) else {
+    let Some((target, stalkable)) = prey(me, mob, ctx) else {
         return false;
     };
     stalkable
@@ -397,7 +397,7 @@ fn look_at_target(mob: &mut Mob, target: CombatTarget, y_max: f32, x_max: f32) {
 }
 
 fn stalk_stop(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
-    let target = goals::combat_target(mob, ctx);
+    let target = goals::combat_target(me, mob, ctx);
     if let Some(target) = target
         && super::fox::is_path_clear(me, ctx.blocks(), target.position)
     {
@@ -412,7 +412,7 @@ fn stalk_stop(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
 }
 
 fn stalk_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
-    let Some(target) = goals::combat_target(mob, ctx) else {
+    let Some(target) = goals::combat_target(me, mob, ctx) else {
         return;
     };
     look_at_target(mob, target, 75.0, 40.0);
@@ -433,7 +433,7 @@ fn pounce_can_use(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bo
     }
     // `getMotionDirection()` 就是 `getDirection()`，这一条恒真。
     // `getMotionDirection()` is `getDirection()`, so that check always passes.
-    let Some(target) = goals::combat_target(mob, ctx) else {
+    let Some(target) = goals::combat_target(me, mob, ctx) else {
         return false;
     };
     let clear = super::fox::is_path_clear(me, ctx.blocks(), target.position);
@@ -454,7 +454,7 @@ fn pounce_can_use(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bo
 }
 
 fn pounce_can_continue(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-    if goals::combat_target(mob, ctx).is_none() {
+    if goals::combat_target(me, mob, ctx).is_none() {
         return false;
     }
     let yd = me.delta.y;
@@ -471,7 +471,7 @@ fn pounce_start(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     mob.jumping = true;
     mob.fox.set(FLAG_POUNCING, true);
     mob.fox.set(FLAG_INTERESTED, false);
-    if let Some(target) = goals::combat_target(mob, ctx) {
+    if let Some(target) = goals::combat_target(me, mob, ctx) {
         look_at_target(mob, target, 60.0, 30.0);
         let towards = Vec3::new(
             target.position.x - me.position.x,
@@ -487,7 +487,7 @@ fn pounce_start(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
 }
 
 fn pounce_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
-    let target = goals::combat_target(mob, ctx);
+    let target = goals::combat_target(me, mob, ctx);
     if let Some(target) = target {
         look_at_target(mob, target, 60.0, 30.0);
     }
@@ -640,25 +640,21 @@ fn alertable(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
         if found || other.uid == me.id || other.removed || !public.is_alive() {
             return;
         }
-        found =
-            alertable_mob(&mob.fox, public) && me.position.distance_to_sqr(other.position) <= 144.0;
+        found = alertable_mob(&mob.fox, other.uuid, public)
+            && me.position.distance_to_sqr(other.position) <= 144.0;
     });
     found
 }
 
 /// 官方先判断物种，再对其余生物检查信任、睡眠和潜行标志。猫科的蹲姿独立于潜行标志。
 /// Species checks precede trust, sleep and the shift-key flag. A feline crouching pose is separate.
-fn alertable_mob(fox: &super::fox::Fox, target: &super::MobPublic) -> bool {
+fn alertable_mob(fox: &super::fox::Fox, uuid: [u8; 16], target: &super::MobPublic) -> bool {
     match target.mob_type {
         MobType::Fox => false,
         kind if is_small_prey(kind) => true,
         kind if kind.is_monster_class() => true,
         kind if super::tame::is_tamable(kind) => target.tame_flags & super::tame::FLAG_TAME == 0,
-        _ => {
-            !fox.trusts(Some(target.uuid))
-                && target.sleeping_pos.is_none()
-                && !target.shift_key_down
-        }
+        _ => !fox.trusts(Some(uuid)) && target.sleeping_pos.is_none() && !target.shift_key_down,
     }
 }
 
@@ -684,7 +680,7 @@ fn trusted_attacker(
     if stamp == timestamp || uid == me.id {
         return None;
     }
-    let target = goals::attack_candidate(mob, ctx, uid)?;
+    let target = goals::attack_candidate(me, mob, ctx, uid)?;
     if !within_home(mob, BlockPos::containing(target.position)) {
         return None;
     }
@@ -704,8 +700,8 @@ fn trusted_attacker(
         let (_, last_hit) = attacker.last_hurt_mob?;
         let view = ctx.blocks();
         let allied = view
-            .entity_team(&mob.uuid)
-            .is_some_and(|team| view.entity_team(&attacker.uuid) == Some(team));
+            .entity_team(&me.uuid)
+            .is_some_and(|team| view.entity_team(&other.uuid) == Some(team));
         let mut visibility = if attacker.shift_key_down { 0.8 } else { 1.0 };
         if attacker.invisible {
             let worn = attacker
@@ -726,7 +722,7 @@ fn trusted_attacker(
         let limit = (range * visibility).max(2.0);
         last_hit < attacker.tick_count.wrapping_add(600)
             && !allied
-            && !mob.fox.trusts(Some(attacker.uuid))
+            && !mob.fox.trusts(Some(other.uuid))
             && me.position.distance_to_sqr(target.position) <= limit * limit
             && living::has_line_of_sight(me, mob, view, uid, target.eye_position())
     };
@@ -1013,9 +1009,17 @@ mod tests {
     fn fox_is_alerted_by_wild_but_not_tamed_wolves() {
         let fox = super::super::fox::Fox::default();
         let mut wolf = Mob::new(MobType::Wolf);
-        assert!(alertable_mob(&fox, &MobPublic::of(&wolf, false, &[])));
+        assert!(alertable_mob(
+            &fox,
+            [0; 16],
+            &MobPublic::of(&wolf, false, &[])
+        ));
         tame::set_tame(&mut wolf, true, false);
-        assert!(!alertable_mob(&fox, &MobPublic::of(&wolf, false, &[])));
+        assert!(!alertable_mob(
+            &fox,
+            [0; 16],
+            &MobPublic::of(&wolf, false, &[])
+        ));
     }
 
     #[test]
@@ -1030,10 +1034,9 @@ mod tests {
             (MobType::Zombie, true),
             (MobType::Wolf, true),
         ] {
-            let mut mob = Mob::new(kind);
-            mob.uuid = [1; 16];
+            let mob = Mob::new(kind);
             assert_eq!(
-                alertable_mob(&fox, &MobPublic::of(&mob, false, &[])),
+                alertable_mob(&fox, [1; 16], &MobPublic::of(&mob, false, &[])),
                 alerts
             );
         }

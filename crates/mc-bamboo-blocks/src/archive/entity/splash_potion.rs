@@ -43,7 +43,6 @@ pub(super) fn read(input: &Tag, pitch: f32, variant: PotionVariant) -> SplashPot
     let mut potion = SplashPotion::new(&item);
     potion.variant = variant;
     potion.x_rot = pitch;
-    potion.uuid = super::arrow::uuid_from(input, "UUID").unwrap_or([0; 16]);
     potion.owner_uuid = super::arrow::uuid_from(input, "Owner");
     potion.no_gravity = tag::bool_or(input, "NoGravity", false);
     potion.left_owner = tag::bool_or(input, "LeftOwner", false);

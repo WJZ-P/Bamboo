@@ -416,7 +416,7 @@ fn nearest_player(
     let view = ctx.blocks();
     let mut players = Vec::new();
     view.for_each_player(&mut |player| players.push(*player));
-    let team = view.entity_team(&mob.uuid);
+    let team = view.entity_team(&me.uuid);
     let mut best = -1.0_f64;
     let mut found = None;
     for player in players {
@@ -646,7 +646,7 @@ fn strafe_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             position: Vec3::new(x, y, z),
             direction: aim.normalize(),
             owner: Some(me.id),
-            owner_uuid: Some(mob.uuid),
+            owner_uuid: Some(me.uuid),
         })),
         me,
     );
@@ -882,7 +882,7 @@ fn flaming_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     ctx.emit(
         Command::DragonFlame {
             dragon: me.id,
-            dragon_uuid: mob.uuid,
+            dragon_uuid: me.uuid,
             position: Vec3::new(x, y, z),
         },
         me,

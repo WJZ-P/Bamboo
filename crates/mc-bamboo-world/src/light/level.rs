@@ -66,7 +66,7 @@ impl Engines {
     }
 
     /// `propagateLightSources`：先方块光后天空光。
-    pub(super) fn propagate_light_sources(&mut self, chunks: Chunks<'_>, pos: ChunkPos) {
+    pub(super) fn propagate_light_sources(&mut self, chunks: &Chunks<'_>, pos: ChunkPos) {
         self.block.propagate_light_sources(chunks, pos);
         if let Some(sky) = &mut self.sky {
             sky.propagate_light_sources(chunks, pos);
@@ -74,7 +74,7 @@ impl Engines {
     }
 
     /// `runLightUpdates`，一口气算完。算模板时用。
-    pub(super) fn run_light_updates(&mut self, chunks: Chunks<'_>) {
+    pub(super) fn run_light_updates(&mut self, chunks: &Chunks<'_>) {
         let mut work = 0;
         self.block.run_light_updates(chunks, &mut work, usize::MAX);
         if let Some(sky) = &mut self.sky {
@@ -118,7 +118,7 @@ impl Engines {
     /// `runUpdate` 的后半：接着传播，先方块光再天空光，`work` 到了 `budget` 就停。这一轮算完时返回 `true`。
     pub(super) fn continue_round(
         &mut self,
-        chunks: Chunks<'_>,
+        chunks: &Chunks<'_>,
         work: &mut usize,
         budget: usize,
     ) -> bool {

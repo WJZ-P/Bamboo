@@ -120,8 +120,8 @@ impl HappyGhastAiCase {
             entity.y_rot = 0.0;
             entity.old_position = pos;
             entity.dimensions = (self.baby_dimensions().0, self.baby_dimensions().1);
+            entity.set_uuid(1_u128.to_be_bytes());
             if let Some(mob) = entity.kind.mob_mut() {
-                mob.uuid = 1_u128.to_be_bytes();
                 mob.x_rot = 0.0;
                 mob.y_rot_o = 0.0;
                 mob.x_rot_o = 0.0;

@@ -423,7 +423,7 @@ pub(super) fn nearest_defense_target(
         mc_bamboo_core::Axis::Y => bounds.inflate(range, 4.0, range),
     };
     let view = ctx.blocks();
-    let team = living::mob_team(mob, view);
+    let team = living::mob_team(&me.uuid, mob, view);
     let mut candidates = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
         let KindPublic::Mob(public) = &other.kind else {
@@ -490,7 +490,7 @@ fn attack_tick(attack_time: &mut i32, me: &mut Entity, mob: &mut Mob, ctx: &mut 
             ctx.emit(
                 Command::ShootShulkerBullet(super::super::shulker_bullet::BulletShot {
                     owner: me.id,
-                    owner_uuid: mob.uuid,
+                    owner_uuid: me.uuid,
                     owner_box: me.bounding_box(),
                     target: target.uid,
                     axis: mob.shulker.attach_face.axis(),

@@ -1002,7 +1002,7 @@ impl Region {
                 .dragon_fight
                 .as_deref()
                 .map(crate::dragon_fight::DragonFight::view),
-            chunks: &mut self.chunks,
+            chunks: mc_bamboo_world::store::ChunkStoreMut::new(&mut self.chunks),
             poi: &mut self.poi,
             changes: &mut self.block_changes,
             block_items: &mut self.block_items,

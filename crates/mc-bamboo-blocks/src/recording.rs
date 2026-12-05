@@ -839,6 +839,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::StructureBlockPlaced { .. } => 64,
         Effect::StructureBlockSignal { .. } => 65,
         Effect::HurtPlayer { .. } => 20,
+        Effect::HurtPlayerBetween { .. } => 68,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
         Effect::PlayerEffect { .. } => 22,
@@ -1021,6 +1022,17 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             std::hash::Hash::hash(&source.kind, &mut hasher);
             amount.to_bits().hash(&mut hasher);
+        }
+        Effect::HurtPlayerBetween {
+            target,
+            source,
+            min,
+            max,
+        } => {
+            target.hash(&mut hasher);
+            std::hash::Hash::hash(&source.kind, &mut hasher);
+            min.to_bits().hash(&mut hasher);
+            max.to_bits().hash(&mut hasher);
         }
         Effect::IgnitePlayer { target, ticks } => {
             target.hash(&mut hasher);
@@ -3423,6 +3435,29 @@ impl Level for Recording<'_> {
     ) -> Option<f32> {
         self.note_entities(33);
         self.level.apply_item_blocking_now(target, source, amount)
+    }
+
+    fn player_victim_effects_now(
+        &self,
+        target: EntityUid,
+    ) -> Option<Vec<crate::entity::post_attack::VictimEffect>> {
+        self.note_entities(47);
+        self.level.player_victim_effects_now(target)
+    }
+
+    fn damage_player_item_now(
+        &mut self,
+        target: EntityUid,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        amount: i32,
+    ) -> bool {
+        self.note_entities(48);
+        self.level.damage_player_item_now(target, slot, amount)
+    }
+
+    fn player_random_float_now(&mut self, target: EntityUid) -> Option<f32> {
+        self.note_entities(49);
+        self.level.player_random_float_now(target)
     }
 
     fn teleport_player_now(&mut self, target: EntityUid, position: mc_bamboo_core::Vec3) -> bool {

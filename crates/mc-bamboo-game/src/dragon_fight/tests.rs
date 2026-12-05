@@ -938,7 +938,7 @@ fn a_region_fight_creates_a_placeholder_dragon() {
         .iter_public()
         .filter_map(|public| match &public.kind {
             KindPublic::Mob(mob) if mob.mob_type == ender_dragon_type() => {
-                Some((public.position, mob.uuid, mob.dragon_phase))
+                Some((public.position, public.uuid, mob.dragon_phase))
             }
             _ => None,
         })
@@ -987,8 +987,15 @@ fn region_crystal(region: &mut crate::region::Region, position: Vec3) -> [u8; 16
     let (mut level, ticks) = region.block_level();
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
     let uid = world.spawn_entity(mc_bamboo_blocks::entity::end_crystal::entity(position));
-    match world.entity(uid).map(|entity| entity.kind) {
-        Some(mc_bamboo_blocks::entity::EntityKind::EndCrystal(crystal)) => crystal.uuid,
+    match world.entity(uid) {
+        Some(entity)
+            if matches!(
+                entity.kind,
+                mc_bamboo_blocks::entity::EntityKind::EndCrystal(_)
+            ) =>
+        {
+            entity.uuid
+        }
         _ => panic!("刚放的水晶"),
     }
 }
@@ -1042,7 +1049,8 @@ fn a_region_respawn_ends_with_the_crystal_blasts() {
     assert_eq!(fight.alive_crystals, 0, "被打掉的三颗报上来，重数了水晶");
     let dragon = fight.dragon_uuid.expect("新龙");
     let found = region.entities.iter_public().any(|public| {
-        matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob) if mob.uuid == dragon)
+        matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
+            && public.uuid == dragon
             && public.position == Vec3::new(0.0, 128.0, 0.0)
     });
     assert!(found, "新龙在 (0, 128, 0)");

@@ -123,20 +123,71 @@ fn hurt_slot(
     };
     let worn = player.inventory.slots[index].clone();
     let stack = &mut player.inventory.slots[index];
-    let Some(EquipmentDamage {
-        before,
-        after,
-        broke,
-    }) = durability::hurt_equipment_on_damage(
+    let Some(spent) = durability::hurt_equipment_on_damage(
         stack,
         damage,
         kind,
         parts.level_random.source(),
         infinite_materials,
-    )
-    else {
+    ) else {
         return;
     };
+    settle_slot(parts, id, index, &worn, slot, spent);
+}
+
+/// 附魔效果 `change_item_damage`（荆棘）落到玩家这个装备槽：
+/// `hurtAndBreak(amount, level, player, item.onBreak())`，不看 `doHurtEquipment` 的装备条件。
+/// 玩家的身体槽和鞍槽总是空的。
+///
+/// The `change_item_damage` enchantment effect (Thorns) on this equipment slot of a player:
+/// `hurtAndBreak(amount, level, player, item.onBreak())`, without `doHurtEquipment`'s
+/// equipment checks. A player's body and saddle slots are always empty.
+pub(crate) fn hurt_slot_by_effect(
+    parts: &mut HurtParts<'_>,
+    id: PlayerId,
+    slot: EquipmentSlot,
+    amount: i32,
+) {
+    let Some(player) = parts.players.get_mut(&id) else {
+        return;
+    };
+    let infinite_materials = player.game_mode == GameMode::Creative;
+    let Some(index) = player.inventory.equipment_index(slot) else {
+        return;
+    };
+    let worn = player.inventory.slots[index].clone();
+    let Some(spent) = durability::hurt_and_break_tracked(
+        &mut player.inventory.slots[index],
+        amount,
+        parts.level_random.source(),
+        infinite_materials,
+    ) else {
+        return;
+    };
+    settle_slot(parts, id, index, &worn, slot, spent);
+}
+
+/// `applyDamage` 之后：标脏这一格、触发 `item_durability_changed`，坏了走 `onEquippedItemBroken`。
+///
+/// After `applyDamage`: mark the slot dirty, fire `item_durability_changed`, and run
+/// `onEquippedItemBroken` on a break.
+fn settle_slot(
+    parts: &mut HurtParts<'_>,
+    id: PlayerId,
+    index: usize,
+    worn: &ItemStack,
+    slot: EquipmentSlot,
+    spent: EquipmentDamage,
+) {
+    let EquipmentDamage {
+        before,
+        after,
+        broke,
+    } = spent;
+    let Some(player) = parts.players.get_mut(&id) else {
+        return;
+    };
+    let stack = &mut player.inventory.slots[index];
     if stack.is_empty() {
         *stack = ItemStack::empty();
     }
@@ -158,7 +209,7 @@ fn hurt_slot(
         });
     }
     if broke {
-        on_broken(parts, id, &worn, slot);
+        on_broken(parts, id, worn, slot);
     }
 }
 
@@ -197,17 +248,13 @@ fn on_broken(parts: &mut HurtParts<'_>, id: PlayerId, worn: &ItemStack, slot: Eq
     );
 }
 
-/// `LivingEntity.entityEventForEquipmentBreak` 的四个盔甲槽：头 49、胸 50、腿 51、脚 52。
+/// `LivingEntity.entityEventForEquipmentBreak`：盔甲槽头 49、胸 50、腿 51、脚 52，荆棘磨坏的
+/// 手上物品主手 47、副手 48。
 ///
-/// The four armour slots of `LivingEntity.entityEventForEquipmentBreak`: head 49, chest
-/// 50, legs 51, feet 52.
+/// `LivingEntity.entityEventForEquipmentBreak`: head 49, chest 50, legs 51, feet 52 for armour,
+/// and main hand 47 / off hand 48 for held items Thorns wears out.
 fn break_event(slot: EquipmentSlot) -> u8 {
-    match slot {
-        EquipmentSlot::Head => 49,
-        EquipmentSlot::Chest => 50,
-        EquipmentSlot::Legs => 51,
-        _ => 52,
-    }
+    mc_bamboo_blocks::entity::mob::equipment::break_event(slot)
 }
 
 #[cfg(test)]

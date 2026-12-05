@@ -15,8 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::ChunkPos;
-use mc_bamboo_storage::chunk_io::{CellWrite, ChunkIo, Reply};
+use mc_bamboo_core::{ChunkPos, scope_profile::scope};
+use mc_bamboo_storage::{
+    chunk_io::{CellWrite, ChunkIo, Reply},
+    world_dir::PlayerTextFile,
+};
 use mc_bamboo_world::{
     director::{
         DemandSnapshot, Director, DirectorConfig, Effect, Event, Owner, RegionId, RegionMessage,
@@ -65,6 +68,13 @@ const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<DirectorHost>();
 };
+
+/// 一名玩家那两份 JSON 各自「已交给 IO、还没落盘」的文本：`(写的序号, 文本)`，
+/// 下标是 [`PlayerTextFile::slot`]。
+///
+/// One player's in-flight text for each of the two JSON files: `(write seq, text)`,
+/// indexed by [`PlayerTextFile::slot`].
+type PendingPlayerTexts = [Option<(u64, Arc<str>)>; 2];
 
 /// 交付/收回每刻的个数上限。0 表示不限（只给剖析和回归对比用）。
 pub(crate) const DEFAULT_MAIL_BUDGET: usize = 64;
@@ -403,6 +413,16 @@ pub(crate) struct DirectorHost {
     /// Vanilla saves synchronously, so there is no stale-on-disk window; here the
     /// write is async, and a rejoin prefers this in-memory copy to avoid losing progress.
     pending_players: HashMap<String, (u64, Vec<u8>)>,
+    /// 已交给 IO 线程、还没收到写完回执的玩家统计 / 进度 JSON：
+    /// `uuid -> [统计, 进度]`，每项是 `(seq, 文本)`。
+    /// 官方这两份是同步写的，没有「写了但盘上还是旧的」窗口；这里的写是异步的，
+    /// 重进时优先用这份内存副本，免得读到盘上的旧统计或旧进度。
+    ///
+    /// The statistics / advancements JSON handed to the IO thread but not yet
+    /// confirmed written: `uuid -> [stats, advancements]`, each `(seq, text)`.
+    /// Vanilla writes both synchronously, so it has no stale-on-disk window; here
+    /// the write is async and a rejoin prefers this in-memory copy.
+    pending_player_texts: HashMap<String, PendingPlayerTexts>,
     /// 每个已加载区块上次「写盘成功」后的 `(版本号, 上层内容指纹)`（补 9）。
     /// 只在 `Written` 回执到达时记，失败写不记，下一次正常判脏会重试。
     /// `(revision, upper-content fingerprint)` at each chunk's last *successful*
@@ -610,6 +630,7 @@ impl DirectorHost {
             write_counters: WriteCounters::default(),
             entity_only_seqs: HashSet::new(),
             pending_players: HashMap::new(),
+            pending_player_texts: HashMap::new(),
             saved_revisions: HashMap::new(),
             acked_revisions: HashMap::new(),
             loaded_save_tick: HashMap::new(),
@@ -1250,6 +1271,39 @@ impl DirectorHost {
         }
     }
 
+    /// 把一名玩家的统计或进度 JSON 交给 IO 线程写，并在内存里记下「已交给 IO、还没
+    /// 落盘」的那份文本。没接磁盘（测试、无限超平坦）时把文本原样交回调用方，由它
+    /// 照旧在世界线程上写。
+    ///
+    /// Hand one player's statistics or advancements JSON to the IO thread and
+    /// remember the in-flight text. Without a disk (tests, infinite flat) the text
+    /// is handed back so the caller writes it on the world thread as before.
+    pub(crate) fn submit_player_text(
+        &mut self,
+        uuid: &str,
+        file: PlayerTextFile,
+        text: Arc<str>,
+    ) -> Option<Arc<str>> {
+        self.assert_real_host();
+        let Some(io) = &self.io else {
+            return Some(text);
+        };
+        let seq = io.submit_player_text(uuid, file, Arc::clone(&text));
+        self.pending_player_texts
+            .entry(uuid.to_owned())
+            .or_default()[file.slot()] = Some((seq, text));
+        None
+    }
+
+    /// 重进时优先用这份内存副本，而不是连接层读到的盘上旧文本。
+    /// On rejoin prefer this in-memory copy over the (possibly stale) disk text.
+    pub(crate) fn pending_player_text(&self, uuid: &str, file: PlayerTextFile) -> Option<&str> {
+        self.assert_real_host();
+        self.pending_player_texts.get(uuid)?[file.slot()]
+            .as_ref()
+            .map(|(_, text)| &**text)
+    }
+
     /// 重进时优先用这份内存副本，而不是连接层读到的盘上旧字节。
     /// On rejoin prefer this in-memory copy over the (possibly stale) disk bytes
     /// read by the connection layer.
@@ -1828,6 +1882,7 @@ impl DirectorHost {
         if let Some(stats) = report.island_stats_mut()
             && let Some(partition) = &self.islands
         {
+            let _scope = scope("tick.partition_stats");
             stats.record_tick(partition, result, bookkeeping);
         }
         // 分区器的合并 / 拆分事件只在剖析器开着时攒，避免长局无界增长。
@@ -2846,6 +2901,7 @@ impl DirectorHost {
     ) {
         #[cfg(feature = "pipeline-bench")]
         let _measure = crate::pipeline_bench::enter(crate::pipeline_bench::Phase::Dispatch);
+        let _pump_scope = scope("pump");
         // 第 8 步：分区器只在同一个 pump 里消费 Director 的等级变化和 owner
         // 事件，不碰交付 / 收回本身。开关关着时只有一次布尔判断。
         // Step 8: feed level changes and owner transitions to the island
@@ -2932,9 +2988,15 @@ impl DirectorHost {
                     _ => Vec::new(),
                 };
                 self.profiler.start_sub(sub);
+                let handle_scope = scope(match sub {
+                    SubPhase::TicketUpdate => "pump.handle_tickets",
+                    SubPhase::DirectorAck => "pump.handle_ack",
+                    _ => "pump.handle_other",
+                });
                 let mut effects = std::mem::take(&mut self.effect_scratch);
                 self.director
                     .handle_effects(event, |out| std::mem::swap(&mut effects, out));
+                drop(handle_scope);
                 self.profiler.end_sub();
                 if let Some((pos, portals)) = returned_portals
                     && self.director.owner_at(pos) != Some(Owner::Reclaiming)
@@ -2949,6 +3011,7 @@ impl DirectorHost {
                 // The partitioner / `island_deltas` belong to the world thread
                 // alone; the Director thread leaves them alone and the ledger
                 // replay applies owner/level changes in the original order.
+                let note_scope = scope("pump.note_owners");
                 if islands_on && !director_mode {
                     self.note_level_changes();
                     // 用事件处理完之后的真实 owner：过期回执不改变归属，
@@ -2962,6 +3025,7 @@ impl DirectorHost {
                         self.note_owner(pos, owned);
                     }
                 }
+                drop(note_scope);
                 for effect in effects.drain(..) {
                     match effect {
                         Effect::Submit {
@@ -2975,7 +3039,9 @@ impl DirectorHost {
                                 return;
                             }
                             self.profiler.start_sub(SubPhase::DirectorEvents);
+                            let task_scope = scope("pump.run_task");
                             let next = self.run_task(id, generation, task);
+                            drop(task_scope);
                             self.profiler.end_sub();
                             // 异步读盘任务这一刻不产生回执，结果在下一刻开头从信箱收回。
                             // An async disk read produces no ack this tick; its result
@@ -2993,23 +3059,7 @@ impl DirectorHost {
                             self.cancel_compute(id);
                         }
                         Effect::ToRegion(message) => {
-                            // 这条效果本来要做的 note_owner（分区器开着时才有）。
-                            // The note_owner calls this effect would have made
-                            // (only when the partitioner is on).
-                            let owners: Vec<(ChunkPos, Option<Owner>)> = if islands_on {
-                                match &message {
-                                    RegionMessage::Deliver { pos, .. } => {
-                                        vec![(*pos, Some(Owner::Delivering))]
-                                    }
-                                    RegionMessage::Reclaim { positions, .. } => positions
-                                        .iter()
-                                        .map(|&(pos, _)| (pos, Some(Owner::Reclaiming)))
-                                        .collect(),
-                                    _ => Vec::new(),
-                                }
-                            } else {
-                                Vec::new()
-                            };
+                            let _scope = scope("pump.region_message");
                             let record = director_mode
                                 && matches!(
                                     &message,
@@ -3018,6 +3068,23 @@ impl DirectorHost {
                                         | RegionMessage::LevelChanged { .. }
                                 );
                             if record {
+                                // 这条效果本来要做的 note_owner（分区器开着时才有）。
+                                // The note_owner calls this effect would have made
+                                // (only when the partitioner is on).
+                                let owners: Vec<(ChunkPos, Option<Owner>)> = if islands_on {
+                                    match &message {
+                                        RegionMessage::Deliver { pos, .. } => {
+                                            vec![(*pos, Some(Owner::Delivering))]
+                                        }
+                                        RegionMessage::Reclaim { positions, .. } => positions
+                                            .iter()
+                                            .map(|&(pos, _)| (pos, Some(Owner::Reclaiming)))
+                                            .collect(),
+                                        _ => Vec::new(),
+                                    }
+                                } else {
+                                    Vec::new()
+                                };
                                 // Director 线程窗口里：不执行，连同 note_owner
                                 // 按产生顺序记进外发簿，等世界线程重放。
                                 // In a Director-thread window: do not execute;
@@ -3034,10 +3101,26 @@ impl DirectorHost {
                                 // stay untouched mid-tick.
                                 self.bookkeeping_region_message(message);
                             } else {
-                                // 世界线程：note_owner + 照常当场执行。
-                                // World thread: note_owner + execute on the spot.
-                                for (pos, owner) in owners {
-                                    self.note_owner(pos, owner);
+                                // 世界线程：note_owner + 照常当场执行。顺序和上面
+                                // 记进外发簿的那份一样，只是不先攒成一个 Vec：
+                                // 每交付一柱就是一次分配。
+                                // World thread: note_owner + execute on the spot, in
+                                // the same order the ledger records, without
+                                // collecting a Vec first: that was one allocation
+                                // per delivered column.
+                                if islands_on {
+                                    match &message {
+                                        RegionMessage::Deliver { pos, .. } => {
+                                            let pos = *pos;
+                                            self.note_owner(pos, Some(Owner::Delivering));
+                                        }
+                                        RegionMessage::Reclaim { positions, .. } => {
+                                            for &(pos, _) in positions {
+                                                self.note_owner(pos, Some(Owner::Reclaiming));
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                 }
                                 self.region_message(message);
                             }
@@ -3065,11 +3148,14 @@ impl DirectorHost {
             // In a Director-thread window the island is always Away: no mail,
             // no reconcile.
             if !director_mode {
+                let _scope = scope("pump.flush_mail");
                 self.flush_mail(island, &mut events);
             }
             if events.is_empty() {
+                let submit_scope = scope("pump.submit");
                 self.submit_reads();
                 self.submit_compute();
+                drop(submit_scope);
                 // 每次收敛后一条：rounds 是这一次处理的 Director 事件数（区块交付、
                 // 回执、等级变化）。每刻都有好几次，所以放在 trace，不放 debug。
                 // One line per convergence: rounds counts the Director events
@@ -3081,6 +3167,7 @@ impl DirectorHost {
                 // Verify mode reconciles once at convergence; the Director
                 // thread never touches the partitioner.
                 if islands_on && !director_mode {
+                    let _scope = scope("pump.reconcile");
                     self.reconcile_islands();
                 }
                 self.pump_events = events;
@@ -4043,6 +4130,36 @@ impl DirectorHost {
                         .is_some_and(|(s, _)| *s == seq)
                     {
                         self.pending_players.remove(&uuid);
+                    }
+                }
+                Reply::PlayerTextWritten {
+                    uuid,
+                    file,
+                    seq,
+                    failure,
+                } => {
+                    if let Some((path, error)) = failure {
+                        // 官方 `ServerStatsCounter.save` / `PlayerAdvancements.save`
+                        // 写失败只记一条 error 日志；存盘的成败和退避都不看它，
+                        // 内存里那份也留着，重进还能读到。
+                        // Vanilla only logs the failure; the save's result and backoff
+                        // ignore it, and the in-memory copy stays for a rejoin.
+                        tracing::error!(
+                            %uuid,
+                            %path,
+                            %error,
+                            "could not save player {}",
+                            file.description()
+                        );
+                        continue;
+                    }
+                    if let Some(slot) = self.pending_player_texts.get_mut(&uuid) {
+                        if slot[file.slot()].as_ref().is_some_and(|(at, _)| *at == seq) {
+                            slot[file.slot()] = None;
+                        }
+                        if slot.iter().all(Option::is_none) {
+                            self.pending_player_texts.remove(&uuid);
+                        }
                     }
                 }
                 Reply::Flushed { seq, ok } => {

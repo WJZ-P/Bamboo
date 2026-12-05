@@ -36,7 +36,6 @@ pub(super) fn read(input: &Tag, pitch: f32, kind: ThrowableKind) -> ThrownEgg {
         .unwrap_or_else(|| ItemStack::new(kind.default_item(), 1));
     let mut egg = ThrownEgg::with_kind(&item, kind);
     egg.x_rot = pitch;
-    egg.uuid = super::arrow::uuid_from(input, "UUID").unwrap_or([0; 16]);
     egg.owner_uuid = super::arrow::uuid_from(input, "Owner");
     egg.no_gravity = tag::bool_or(input, "NoGravity", false);
     egg.left_owner = tag::bool_or(input, "LeftOwner", false);

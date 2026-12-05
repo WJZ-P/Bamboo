@@ -27,7 +27,7 @@ use super::{
     Entity, EntityKind, EntityUid, KindPublic,
     arrow::{clip_entity, clip_including_border, player_box},
     ctx::{BlockView, Command, EntityCtx, PlayerView},
-    mob::{DamageKind, DamageSource},
+    mob::{DamageKind, DamageSource, PostAttack},
 };
 use crate::World;
 
@@ -45,7 +45,6 @@ pub const DEFAULT_ACCELERATION_POWER: f64 = 0.1;
 /// The `SmallFireball` state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmallFireball {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     /// `Fireball.DATA_ITEM_STACK`：`setItem` 存数量为 1 的拷贝，空堆换成一个火焰弹。
@@ -70,7 +69,6 @@ impl SmallFireball {
     /// `new SmallFireball(...)` 加 `setItem(stack)`。
     pub fn new(stack: &ItemStack) -> Self {
         Self {
-            uuid: [0; 16],
             owner: None,
             owner_uuid: None,
             item: item_copy(stack),
@@ -86,7 +84,6 @@ impl SmallFireball {
 
     pub(crate) fn public(&self) -> SmallFireballPublic {
         SmallFireballPublic {
-            uuid: self.uuid,
             owner: self.owner,
             item: self.item.clone(),
             pitch: self.pitch,
@@ -114,7 +111,6 @@ pub fn item_copy(stack: &ItemStack) -> ItemStack {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmallFireballPublic {
-    pub uuid: [u8; 16],
     pub owner: Option<EntityUid>,
     pub item: ItemStack,
     pub pitch: f32,
@@ -492,13 +488,17 @@ pub(crate) fn impact(me: &mut Entity, world: &mut World<'_>, hit: FireballHit) {
 /// `SmallFireball.onHitEntity`: remember the target's fire ticks, `igniteForSeconds(5)`, deal
 /// 5 `fireball` damage, and restore the fire ticks when the hit does not land.
 fn hit_entity(
-    me: &Entity,
+    me: &mut Entity,
     world: &mut World<'_>,
     target: EntityUid,
     player: bool,
     owner: Option<EntityUid>,
 ) {
-    let source = fireball_source(me, world, owner);
+    let mut source = fireball_source(me, world, owner);
+    // 打进去了就 `doPostAttackEffects`：被打者的荆棘反打主人（没有主人时是火球自己）。
+    // A landed hit runs `doPostAttackEffects`: the victim's Thorns hits the owner (the
+    // fireball itself without one).
+    source.post_attack = PostAttack::OnHurt;
     if player {
         // 受伤本身不读着火刻数，所以「先点火、没打进去再恢复」等价于「打进去了才点火」；
         // 玩家的着火刻数在游戏层，只能这样排。
@@ -507,6 +507,12 @@ fn hit_entity(
         let attacker = owner.and_then(|uid| world.level().entity_public(uid));
         if world.hurt_player_from_mob(target, source, 5.0, attacker.as_ref()) {
             world.ignite_player_from_mob(target, 100);
+            super::post_attack::after_world_hit(
+                world,
+                Some(me),
+                super::post_attack::Victim::Player(target),
+                &source,
+            );
         }
         return;
     }
@@ -521,7 +527,14 @@ fn hit_entity(
         world.with_entity_mut(target, &mut |entity| {
             entity.remaining_fire_ticks = before;
         });
+        return;
     }
+    super::post_attack::after_world_hit(
+        world,
+        Some(me),
+        super::post_attack::Victim::Mob(target),
+        &source,
+    );
 }
 
 /// `damageSources().fireball(this, owner)`：有主人是 `fireball`（造成者是主人），没有主人是

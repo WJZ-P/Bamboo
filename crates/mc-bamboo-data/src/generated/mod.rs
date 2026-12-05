@@ -25,6 +25,7 @@ pub mod mob_spawns;
 pub mod pack_files;
 pub mod packets;
 pub mod poi;
+pub mod post_attack;
 pub mod potions;
 pub mod recipes;
 pub mod registries;

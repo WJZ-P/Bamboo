@@ -504,7 +504,7 @@ fn toss_item(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
             stack,
             position,
             delta,
-            thrower: mob.uuid,
+            thrower: me.uuid,
         },
         me,
     );

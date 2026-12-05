@@ -320,8 +320,8 @@ impl Replay {
                 entity.old_position = position;
                 entity.y_rot = y_rot;
                 entity.random = JavaRandom::from_state(seed);
-                entity.with_mob(|_, mob| {
-                    mob.uuid = uuid;
+                entity.with_mob(|me, mob| {
+                    me.set_uuid(uuid);
                     mob.x_rot = 0.0;
                     mob.y_rot_o = y_rot;
                     mob.y_head_rot = y_rot;

@@ -611,6 +611,7 @@ impl Drop for LocalWorkers {
 /// one), run its tick and hand it back, until the pool closes or nobody takes
 /// the hand-backs.
 fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, body: IslandBody) {
+    mc_bamboo_core::scope_profile::set_thread_prefix(Some("I:"));
     let _alive = Alive(dispatch, index);
     let _workers = LocalWorkers;
     let beacon = Arc::clone(&dispatch.lock().beacons[index]);

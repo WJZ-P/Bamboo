@@ -44,8 +44,6 @@ const DEATH_SOUND: &str = "minecraft:entity.ender_eye.death";
 /// State owned by an `EyeOfEnder`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EyeOfEnder {
-    /// `Entity.<init>` 从实体随机源抽出的 UUID（2 次 `nextLong`）。
-    pub uuid: [u8; 16],
     /// `DATA_ITEM_STACK`（index 8），默认 `minecraft:ender_eye` × 1。
     pub item: ItemStack,
     /// `EyeOfEnder.target`；由 `signalTo` 设好，存档不保存。
@@ -56,12 +54,11 @@ pub struct EyeOfEnder {
     pub survive_after_death: bool,
 }
 
-/// 公开视图：同步和存档需要的 UUID 与物品堆。
+/// 公开视图：同步和存档需要的物品堆。
 ///
-/// Public view: UUID and item stack used by tracking and archiving.
+/// Public view: the item stack used by tracking and archiving.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EyeOfEnderPublic {
-    pub uuid: [u8; 16],
     pub item: ItemStack,
 }
 
@@ -78,7 +75,6 @@ impl EyeOfEnder {
     /// as in `EyeOfEnder.setItem`.
     pub fn new(stack: ItemStack) -> Self {
         Self {
-            uuid: [0; 16],
             item: normalize_item(stack),
             target: None,
             life: 0,
@@ -114,7 +110,6 @@ impl EyeOfEnder {
     /// 供 `EntityPublic` 使用的公开视图。
     pub fn public(&self) -> EyeOfEnderPublic {
         EyeOfEnderPublic {
-            uuid: self.uuid,
             item: self.item.clone(),
         }
     }

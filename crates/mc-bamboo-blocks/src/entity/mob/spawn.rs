@@ -259,7 +259,7 @@ pub fn summon_mob(
     if randomize {
         finalize_spawn(world, kind, &mut entity, SpawnReason::Command);
     }
-    let uuid = entity.kind.mob().map(|mob| mob.uuid).unwrap_or_default();
+    let uuid = entity.uuid;
     if world.has_mob_uuid(&uuid) {
         return Err(SummonError::DuplicateUuid);
     }

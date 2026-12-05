@@ -144,7 +144,6 @@ impl Report {
             });
             charge.delta = velocity;
             if let EntityKind::WindCharge(state) = &mut charge.kind {
-                state.uuid = [0; 16];
                 state.pitch = 0.0;
             }
             let charge_id = world.spawn_entity(charge);

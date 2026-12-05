@@ -525,6 +525,27 @@ impl ServerHandle {
         self.shared.events.subscribe()
     }
 
+    /// 等世界打开。有存档目录的世界要先读数据包、冻结注册表，配置阶段在这之前发不出注册表帧，
+    /// 连进来的客户端只能等；嵌入方（和集成测试）可以先等这一步再放人进来。没有存档目录的世界
+    /// 不用等，立刻返回。世界线程没能打开世界时不会返回，调用方自己加时限。
+    ///
+    /// Wait until the world has opened. A world with a save directory reads its data packs and
+    /// freezes the registries first; until then the configuration phase cannot send registry
+    /// frames and a connected client just waits. Embedders (and integration tests) can wait
+    /// here before letting anyone in. A world without a save directory is ready at once. This
+    /// never returns when the world thread fails to open the world, so callers add a time limit.
+    pub async fn world_opened(&self) {
+        if self.shared.config.world_dir.is_none() {
+            return;
+        }
+        let ready = self
+            .shared
+            .configuration_ready
+            .get_or_init(CancellationToken::new)
+            .clone();
+        ready.cancelled().await;
+    }
+
     /// 第二次按停止 / 再按一次 Ctrl+C：强制退出，不再等世界线程存盘。
     /// 第一次停止是优雅关服，会一直等到存档写完。
     /// A second stop request: force quit instead of waiting for the save.

@@ -205,7 +205,7 @@ pub(super) fn perform_ranged_attack(
         uncertainty: 12.0,
         source_movement: None,
         owner: Some(me.id),
-        owner_uuid: Some(mob.uuid),
+        owner_uuid: Some(me.uuid),
         item: ItemStack::new(items::SNOWBALL, 1),
         projectile: crate::entity::thrown_egg::ThrowableKind::Snowball,
     };

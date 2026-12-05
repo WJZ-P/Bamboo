@@ -107,6 +107,15 @@
 | 37 | 按接收方攒帧批量派送：派送微基准每刻（51） | 249.1–253.1 µs | 122.3–124.8 µs | 约 2× |
 | 37 | 出站唤醒按岛攒批：8 岛同时刷出的唤醒微基准（52） | 133.2–149.4 µs/刻 | 42.0–51.5 µs/刻 | 约 3× |
 | 37 | 静止实体只重判边界带玩家 + 元数据就地比较：islands 形状追踪微基准（52） | 45.2–46.7 µs/刻 | 29.5–30.4 µs/刻 | 少 34% |
+| 38 | Director 整堆重算改一遍线性建堆：2499 个待派任务每次（53） | 324.24 µs | 64.24 µs | 5.05× |
+| 38 | 分区器全表自查 release 每 100 刻抽查一次：主控每刻（53） | 0.42–0.53 ms | 约 3 µs | 约 100× |
+| 38 | 整服 `fly-20` 整刻均值 / 超 50 ms 的刻，各 4 轮交替（53） | 37.49 ms / 137.5 | 34.35 ms / 78 | 少 8.4% / 少 43% |
+| 38 | 整服 `genload-heavy` 整刻均值 / 票表阶段，各 4 轮交替（53） | 18.44 / 1.614 ms | 15.13 / 0.665 ms | 少 18% / 少 59% |
+| 39 | `save-all` 时世界线程交出统计 / 进度 JSON：4 / 20 / 80 人，三次保存中位数（54） | 136–977 / 1526–3361 / 1311–16692 ms | 0.011 / 0.050 / 0.17 ms | 磁盘不再挡世界线程 |
+| 39 | 读档天空光源表：`save_codec_bench --only light`，真实世界 1864 柱（54） | 0.0125 ms/柱 | 0.0091 ms/柱 | 少 27% |
+| 40 | 读方块的借用视图和光照视图记住上一个区块：`tick-bench` spread-16 进程指令 / 刻（55） | 14.77M | 12.48M | 少 15.5% |
+| 40 | 同上：`mob_stress` pasture-500 每刻指令（55） | 33.2M | 29.6M | 少 10.9% |
+| 40 | 同上：整服 spread-16 进程指令，45 秒（55） | 69.89G | 67.03G | 少 4.1% |
 
 第 4 项比较特别：它不是把一个慢的东西变快，而是加一个新功能时两次差点把热路径拖慢，
 两次都靠基准发现并换了做法。它值得记，是因为“没有变慢”背后的原则和其它几项是同一条。
@@ -7424,8 +7433,9 @@ UUID 不同，改前的二进制上完全一样（世界生成写出的键序、
   条目各拷一份，再逐个解告示牌文字。真实世界里方块实体少，这些拷贝只占解码的 2–4%，而且改它要动游戏层
   `chunk_content` 的方块实体安装（和并行分支的实体存档相邻），没动。
 - 世界线程上写统计和进度 JSON 仍是同步的：4 人 11–15 ms，玩家感觉不到；人多时线性增长，可以改成交给
-  IO 线程（不 `fsync`，和官方一样），留作后续。
+  IO 线程（不 `fsync`，和官方一样），留作后续。**已在第 54 节做掉。**
 - `SkyLightSources::fill_from` 约占解码 15%，可以按段预算每个调色板项的遮挡性质再逐列找，这一轮没做。
+  **已在第 54 节做掉。**
 
 ### 49.12 验收
 
@@ -7909,3 +7919,543 @@ E 1.071 / 1.222、F 0.989、G 1.106 ms，在噪声以内。每人收到的字节
 `--no-fail-fast` 重跑 393 项全过。`BAMBOO_TEST_LOADED=1 cargo test -p mc-bamboo-game` 2304 项全过。协议探针两种口径
 （`tools/probe.sh . 35100`；`PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default`，35110）都是 948/948，存档
 目录检查通过。
+
+
+## 53. 主控线程的装柱 / 收柱、票表和召回：先拆开计分，再按大小改（2026-12-04，分支 `perf-master-install`）
+
+（本节的小节号从 1 起，和第 48 节的小节不是同一串。）
+
+第 45 节（POI 局部失效）把 fly-20 的主控从 22–32 ms 降到 4.5–9 ms 之后，剩下的时间集中在
+`ticket_update`（约 4.9 ms）和 `director_events`（约 2.5 ms）两个阶段计时里，而这两个标签都「包住
+一大串调用」。这一节先把主控按函数级作用域拆开（口径和原始表见
+[`profiling.md` 的「主控线程按作用域拆开」一节](profiling.md)），再按大小逐项改。
+
+约束：不降交付上限、不推迟安装、不跳过玩家看得见的工作、不加配置开关；每一项改完都要和改前
+逐位一致（票表、存盘、区块内容、光照、POI、刷怪、重开世界的对拍 0 差异）。
+
+### 53.1 结论先行：主控的大头不在「一根柱」上
+
+| 主控每刻（fly-20 / genload-heavy，改前） | ms/刻 |
+|---|---|
+| Director 整堆重算待派任务的优先级 `dir.reheap` | 1.604 / 2.273 |
+| 分区器这一刻收尾 `tick.partition`（几乎全是全表自查） | 0.424 / 0.526 |
+| 把 Deliver / Reclaim 交给 region `pump.region_message` | 0.268 / 0.266 |
+| 票表等级传播 `dir.run_updates` | 0.259 / 0.270 |
+| 按优先级派任务 `dir.drive_submit` | 0.241 / 0.163 |
+| **装柱 11 段合计**（18.9 / 5.3 列每刻） | **0.171 / 0.111** |
+| **收柱 11 段合计**（0.37 / 0.47 列每刻） | **0.096 / 0.045** |
+
+这张表是**带仪表的口径**（压测二进制装了计数全局分配器），绝对毫秒比正式构建大，分配多的那几行
+放大得最厉害；只用它排序找大头，每一项的真实成本见下面的固定工作量基准和整服对照。
+
+一根柱的装卸（解析文本、塞 `ChunkStore`、POI、各张位置表、方块刻、方块实体、红石、实体、缓存、
+标已加载、POI 复查）在主控上合起来 0.17 ms/刻，单列 4–9 µs，其中最大的一段是 `deliver.store`
+（4.4 µs/列）。**装柱和收柱本身已经不值得再抠**；主控真正的大头是「每次派任务前把整个待派队列重排
+一遍」和「分区器每刻扫一遍全部 section 做自查」。下面按大小逐项说。
+
+### 53.2 整堆重算优先级：弹 n 次压 n 次改成一遍线性建堆
+
+待派任务放在一个小顶堆里，键是 `(离最近玩家的 rank, 阶段进度, TaskId)`。玩家跨一格、换方向，
+`DemandSnapshot` 就变，整堆的键都过期；原来的 `refresh_heap_if_needed` 是：
+
+```rust
+let mut heap = std::mem::take(&mut self.pending_order);
+let mut fresh = Vec::with_capacity(heap.len());
+while let Some(Reverse((_, id))) = heap.pop() { if self.pending.contains_key(&id) { fresh.push(id); } }
+for id in fresh { let key = self.task_key(id); self.pending_order.push(Reverse((key, id))); }
+```
+
+n 次 `pop`（每次 O(log n) 下滤）、n 次 `push`（每次 O(log n) 上滤），每个任务还要查两次 `pending`
+（一次 `contains_key`，一次 `task_key` 里的 `get`），加上两个 Vec / 堆缓冲区从零长大。飞行时
+n 是几百到两千，一次重算 2.3 ms（heavy，含被抢占）。
+
+改成按 `pending` 走一遍：
+
+```rust
+let mut buf = std::mem::take(&mut self.pending_order).into_vec();   // 复用堆自己的那块内存
+buf.clear();
+buf.reserve(self.pending.len());
+for (&id, pending) in &self.pending { buf.push(Reverse((self.pending_key(id, pending), id))); }
+self.pending_order = BinaryHeap::from(buf);                          // 线性建堆
+```
+
+- **顺序逐位一致**：键里带 `TaskId`，任意两项的键互不相等，所以出堆顺序只由键决定，和堆是怎么
+  建起来的无关。`pending` 是 `BTreeMap`，遍历顺序确定。
+- **集合一致**：`pending.insert` 之后紧跟 `schedule_task`（唯一的入堆口），所以「在 `pending` 里」
+  等价于「在堆里至少一份」；堆里多出来的过期编号本来出堆时查 `pending` 查不到就跳过，这里直接不进
+  新堆，结果一样。
+- 每个任务只查一张表一次（`pending_key` 直接拿着 `&PendingTask`），缓冲区复用之后这一步**零分配**。
+- 这两条由 `a_rebuild_keeps_every_pending_task_with_a_current_key` 盯着：重算后堆里的编号集合
+  等于 `pending` 的键集合，每一项的键也必须是当下的键。
+
+带仪表口径的作用域表：fly-20 `dir.reheap` 1.604 → 0.343 ms/刻、分配 9.1 → 0 次/刻，
+genload-heavy 2.273 → 0.210 ms/刻（同一轮里 `ticket_update` 阶段 fly 2.407 → 0.871、
+heavy 2.845 → 0.402 ms）。不带仪表的单价和整服数字见 53.7 / 53.8。
+
+### 53.3 `rank`：上限先比一次，省掉整除；命中最急档就收手
+
+`DemandSnapshot::rank` 对每名玩家算一次「切比雪夫距离 + 朝向加权」，加权是
+`min(投影 / (|vx| + |vz|), 2)`。方向向量只取符号，分母只会是 1 或 2，而投影在视距里几乎总是大于
+`2 * 分母`，所以先比一次上限就能跳过整除；真的落在上限以内时仍按原来的整除算，值完全一样：
+
+```rust
+const fn discount(ahead: i64, denom: i64) -> i64 {
+    if ahead >= MAX_DIRECTION_BONUS * denom { MAX_DIRECTION_BONUS } else { ahead / denom }
+}
+```
+
+`(距离 + 加权).max(0)` 不会小于 0，所以一旦取到 0 就可以不看后面的玩家（最多只会相等）。
+20 名玩家、整堆重算每项都要调一次，这两处都在 `dir.reheap` 的收益里。上限这一步是整个改动里
+唯一能算错的地方（早比一格就会多抵 1），由
+`the_direction_discount_rounds_down_before_the_cap` 盯着。
+
+### 53.4 `drive` 里「被配额挡住的任务」的缓冲区留着重用
+
+一次 `drive` 最多看 16 个被每玩家在途上限挡住的任务，攒在一个 `Vec` 里，收尾时原样放回堆。
+`drive` 一刻跑几十次（fly-20 主控 51 次、Director 线程 201 次），每次新建一个 `Vec` 就是几十到几百次
+分配。改成一个留在 Director 身上的缓冲区（`skipped_scratch`，出 `drive` 时恒为空，带
+`debug_assert`）。主控 `dir.drive_submit` 的分配 182.6 → 35.3 次/刻、Director 线程 615 → 更低；
+派单顺序一个字节都没动。
+
+### 53.5 分区器：全表自查按刻号抽查，邻居不再每次分配一个 Vec
+
+`IslandPartition::tick` 每刻都跑一遍 `local_invariants_hold`：遍历**全部**非空 section（fly-20 飞行时
+上千个），每个查自己的岛、再查周围 24 个邻居的归属，而且每个 section 都用
+`section_neighbours()` 新建一个 `Vec`。这就是 `tick.partition` 的 0.42–0.53 ms/刻和 570–700 次分配/刻。
+
+它的结果只写 `TickResult::invariant_failures`，而这个值只有两个去处：`debug_assert!`（release 里不
+存在）和 `BAMBOO_PROFILE_ISLANDS=1` 的统计行。所以：
+
+- 带 debug 断言的构建（测试、开发）照旧每刻查，一个断言都不少；
+- release 按刻号每 100 刻查一次（`INVARIANT_CHECK_INTERVAL_TICKS`），真坏了最多 5 秒内就记上；
+- 邻居改成就地两层循环，不再分配。
+
+没有加任何配置开关。玩家可见的行为（岛的拆合、归属、交付）完全不经过这个函数。就地遍历
+有没有写错，由 `a_missed_merge_is_reported_by_the_local_self_check` 盯着：故意漏掉一次相邻岛的
+合并，不开全量对照，这一刻的 `invariant_failures` 必须是 1。
+
+固定工作量（`cargo test --release -p mc-bamboo-game --lib island_invariant_cost -- --ignored
+--nocapture`，release，没有仪表）：
+
+| 加载的列 | section 数 | 自查一次 |
+|---:|---:|---:|
+| 625（1 名玩家） | 49 | 10.90 µs |
+| 12500（20 名玩家分散） | 980 | 280.78 µs |
+
+这是**已经去掉每 section 一个 Vec 之后**的单价。fly-20 飞行时 section 数就在 700–1000 这一档，
+也就是改前每刻在主控上付 0.2–0.3 ms 只为了喂一个统计计数；改后平均每刻 1/100，即约 3 µs。
+
+### 53.6 `ToRegion` 效果：世界线程上不再为每柱攒一个 `Vec`
+
+`Effect::ToRegion` 在世界线程上的分支是「`note_owner` + 当场执行」，但代码先把 `note_owner` 要用的
+`(位置, 归属)` 收集成一个 `Vec`，再马上遍历丢掉——每交付一柱一次分配。只有记进外发簿
+（Director 线程窗口）那条分支真的需要这个 `Vec`，把它挪进那条分支，世界线程直接按消息分派。
+顺序和原来一致（Deliver 一个位置，Reclaim 按 `positions` 原序）。
+
+### 53.7 固定工作量：整堆重算的单价
+
+改前的实现和改后的实现放在同一份数据上交替各两轮（`cargo test --release -p mc-bamboo-world --lib
+reheap_cost -- --ignored --nocapture`，代码在 `director/state.rs` 的 `reheap_bench`）。玩家互相离得
+很远、在途上限 1，读任务几乎全留在待派队列里；每次换一份玩家快照（代数 +1）再量一次重算。
+release 构建，没有任何仪表；同机另有 5 个代理在编译，1 分钟负载约 80。
+
+| 待派任务数 | 改前 µs/次 | 改后 µs/次 | 倍数 |
+|---:|---:|---:|---:|
+| 624（1 名玩家） | 104.32 | 21.17 | 4.93× |
+| 2499（4 名玩家） | 324.24 | 64.24 | 5.05× |
+| 12499（20 名玩家） | 2805.52 | 891.29 | 3.15× |
+
+每个任务的单价从 0.13–0.22 µs 降到 0.026–0.071 µs。整服里 `pending` 常在几百到两千，一刻重算
+0.5–1 次，所以这一项在正式构建里值 0.08–0.26 ms/刻，积压大的刻更多——而那正是长刻所在。
+
+### 53.8 整服交替对照
+
+口径、命令和八轮原始表见 [`profiling.md` 的「整服交替对照」小节](profiling.md)。两个二进制都不带
+仪表，每组按 A B B A 排（本机负载在一组里单调漂移）。
+
+| 场景 | 整刻 mean | 整刻 p99 | 主控 mean | 票表阶段 mean | 超 50 ms 的刻 | 交付柱/刻 | 客户端区块包/s | 已加载柱 | RSS 峰 |
+|---|---|---|---|---|---|---|---|---|---|
+| fly-20（各 4 轮） | 37.49 → 34.35（−8.4%） | 54.0 → 51.4（−4.9%） | 4.01 → 3.51（−12.4%） | 0.821 → 0.720（−12.3%） | 137.5 → 78（−43%） | 26.3 → 34.1（+29.6%） | 729 → 863（+18.3%） | 4565 → 7835 | 1481 → 1702 MiB |
+| genload-heavy（各 2 轮） | 18.44 → 15.13（−18.0%） | 41.94 → 35.65（−15.0%） | 3.86 → 2.44（−36.8%） | 1.614 → 0.665（−58.8%） | 21.5 → 7.5（−65%） | 5.74 → 6.23（+8.5%） | 98.9 → 108.5（+9.7%） | 3124 → 3202 | 1620 → 1680 MiB |
+
+- 整刻和 p99 两个场景都降，超 50 ms 的刻少了 43% / 65%；主控自己的时间降 12% / 37%。
+- 票表阶段不只是均值低，**离散也小**：heavy 两轮改前是 0.564 和 2.664 ms（单份报告最大 4.4），
+  改后是 0.483 和 0.846（单份最大 1.2）。按积压大小收费的那一步被去掉以后，尖峰跟着没了。
+- 交付更快以后同一时间加载着的区块更多（fly 4565 → 7835 柱），RSS 峰跟着上去 14.9%；
+  收回的节奏没有改（见下一节）。这是多交付，不是漏收。
+- 「待发至写缓冲」两边都被积压钉住（fly 四轮 A 的均值 0.04–1.03 s、B 0.26–0.93 s；heavy
+  3.07 → 3.28 s，p95 都停在同一档），没有可用信号；玩家看得到的是每刻发出的区块
+  （fly 40.2 → 43.4）和客户端实收的包（729 → 863 包/s），两个都变好。
+
+### 53.9 收回节奏对原版：速率一样，只差开头那 100 刻
+
+任务书要求「若卸载比原版慢，按字节码对齐」，所以把两边的节奏逐段对过一遍。依据
+`javap -c -p -cp target/vanilla/versions/26.3/server-26.3.jar net.minecraft.server.level.ChunkMap`：
+
+- 原版 `updateChunkScheduling`：新等级不是 `ChunkLevel.isLoaded`（> 44）就把坐标放进 `toDrop`，
+  等级回来就从 `toDrop` 里删掉。**没有逗留期。**
+- 原版 `processUnloads`：遍历 `toDrop`，把 holder 从 `updatingChunkMap` 挪到 `pendingUnloads` 并
+  `scheduleUnload`（接在存盘 future 后面，丢进 `unloadQueue`）；然后 `while (剩余额度 > 0 ||
+  hasMoreTime)` 从 `unloadQueue` 里取 Runnable 执行，额度是 `Math.max(0, unloadQueue.size() - 2000)`
+  ——积压超过 2000 的部分**不看时间也要做完**。最后 `saveChunksEagerly`（每刻最多 20 个、
+  活跃写入 128 封顶）。
+- 原版 `ServerChunkCache.tick(BooleanSupplier, boolean)`：先 `purgeStaleTickets` +
+  `runDistanceManagerUpdates`（等级传播，填 `toDrop`），再 `tickChunks`，最后 `chunkMap.tick(hasMoreTime)`
+  → `processUnloads`。**每刻都走一遍卸载**。
+- Bamboo：等级 > 44 时 `refresh_desired` 记下 `unloaded_at`，`expire_reclaim_delay` 要等
+  `reclaim_delay_ticks`（缺省 100 刻 = 5 秒）才发 `Reclaim`；真的收时，信箱每刻的额度是
+  `max(64, ceil(积压 / 20))`（`RECLAIM_DRAIN_TICKS`），积压再大也在 20 刻内收完，没有 2000 的悬崖。
+
+结论：**收回的速率不比原版慢**（原版按时间预算 + 2000 的硬阈值，Bamboo 按积压比例，积压 20 刻内
+清完）；差的只有开头那 100 刻的逗留。稳定态里它多占「每刻收回数 × 100」根柱：fly-20 约 7–8 柱/刻
+→ 700–800 柱（占已加载的 8–10%），genload-heavy 约 3 柱/刻 → 约 300 柱。
+
+这 100 刻是有用的：玩家回头、原地转身时柱子还在 region 里，不用重读 / 重生成、不用重装 POI 和
+方块实体。**要不要为了 8–10% 的已加载柱和 RSS 去掉它，是个取舍，本分支没动**，等拍板：
+保持 100 刻（现状）／按原版去掉（0 刻）／折中（如 20 刻 = 1 秒）。
+
+### 53.10 试过和没做的
+
+- **把阶段号缓存进 `PendingTask`**（整堆重算时省掉对 `chunks` 的那次 `BTreeMap` 查找）：按单价表
+  能再省 30–40%，也就是 0.03–0.1 ms/刻。但记录的阶段会在 `ensure_dependencies`、任务回来等五处
+  改，缓存一旦和记录不同步，派单顺序就和现在不一样（玩家可见的是区块先后）。收益小、失配的后果
+  不可见，没做。
+- **Director 线程自己的 `task_done`**（fly-20 2.37 ms/刻，11.8 µs/次，主要在 `ensure_dependencies`
+  逐阶段重走 3×3 邻域）：它在另一条线程上，主控只在召回那一下等 0.46–0.59 ms/刻，不是主控的瓶颈。
+  要改应该连 `advance_stage` 一起重新看，不在这个分支里。
+- **信箱交付排序**用 `sort_by_key`，键函数里每次都要算 rank 和「是否在玩家脚下」：实测
+  `mail.sort_deliveries` 只有 0.015 ms/刻，不值得换 `sort_by_cached_key`。
+- **`tick.partition_stats`**（0.23–0.44 ms/刻）只在 `BAMBOO_PROFILE_ISLANDS=1` 时存在，正式运行
+  不付这笔钱，没有改。
+- **把主控的活挪进计算池**：剩下的几项（票表、待派队列、分区器、信箱）都是对单一所有者状态的记账，
+  挪出去就要改所有权和确定性；一根柱的安装必须在拿着那根柱的线程上做。按拆分结果，主控上已经
+  没有「纯计算、可外送」的大块了，所以没动流水线约定。
+- **同一刻的柱子再攒批**：交付已经是一批一排序、一批算一次光照和等级；每柱各自的
+  `rebind_area`（`store.rebind`，fly-20 合计 0.21 ms/刻，单次 6 µs）理论上能按批合并，但它在
+  `ChunkStore::insert_column_with_rebind_check` 里和「这根柱是否被重绑」绑在一起，收益 0.1 ms 级，
+  改动面却横跨光照和存储，没做。
+
+### 53.11 验收
+
+```sh
+cargo fmt --all --check                      # 0
+cargo clippy --workspace --all-targets       # 0 warning
+cargo test -p mc-bamboo-world -p mc-bamboo-game -p mc-bamboo-core
+BAMBOO_TEST_LOADED=1 cargo test -p mc-bamboo-game
+# 对拍（都要 0 差异）
+cargo run --release -q -p mc-bamboo-vanilla -- ticket-oracle java
+cargo run --release -q -p mc-bamboo-vanilla -- storage java
+cargo run --release -q -p mc-bamboo-vanilla -- chunk-content java
+cargo run --release -q -p mc-bamboo-vanilla -- saved-data java
+cargo run --release -q -p mc-bamboo-vanilla -- light java
+cargo run --release -q -p mc-bamboo-vanilla -- poi-oracle java
+cargo run --release -q -p mc-bamboo-vanilla -- natural-spawn java
+cargo run --release -q -p mc-bamboo-vanilla -- resume-world java --seeds 1 --chunks 1 --salt 7
+cargo run --release -q -p mc-bamboo-vanilla -- resume-world java --seed 42 --chunk 17 7 --structures
+cargo run --release -q -p mc-bamboo-vanilla -- mob-oracle java --show 2000     # 237
+.deps/hy4/probe.sh <工作树> 35450
+PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default .deps/hy4/probe.sh <工作树> 35460
+```
+
+结果：`fmt` 0；`clippy` 0 warning；三个 crate 的测试 2565 项全过（含三个文档测试目标），
+`BAMBOO_TEST_LOADED=1` 的 `mc-bamboo-game` 2306 项全过；十个对拍全 0 差异
+（`ticket-oracle` 400 场景 4364 步、`storage` 3975 项、`chunk-content` 674 项、
+`saved-data` 全部读到、`light` 0、`poi-oracle` 11127 项 0、`natural-spawn` 0、
+`resume-world` 两种 0），`mob-oracle` 维持 237；两份探针都是 948/948。
+
+改坏确认（每次只破坏一处，确认测试会红）。**第一轮三处都没红**：当时挑的三个点分别只
+改派单顺序的一个边界、只把任务推迟到下一次重算、以及把「正在交付」记成「正在收回」，
+而最后那一个在 `note_owner` 里只看 `owner_is_held`，交付和收回都是「握着」，根本不是行为
+差别。所以补了三个测试，各自盯住这次真正改过的那段代码，再破坏才红：
+
+1. `rank` 的方向加权上限早比一格（`>= MAX_DIRECTION_BONUS * denom - 1`）→
+   `cargo test -p mc-bamboo-world --lib director::priority` 红
+   （`the_direction_discount_rounds_down_before_the_cap`：斜着走时分母是 2，
+   投影 3 要抵 1 格而不是封顶的 2；原来的测试只走直线，分母 1 时这个差别被 `max(0)` 吃掉）。
+2. 整堆重算时丢掉一个待派任务（`buf.pop()`）→
+   `cargo test -p mc-bamboo-world --lib director::state` 红
+   （`a_rebuild_keeps_every_pending_task_with_a_current_key`：丢掉的任务还在 `pending` 里，
+   下一次跨格重算又回到堆里，流水线照样收敛，所以只有直接比堆和 `pending` 才看得见）。
+3. 局部自查遍历邻居时半径少一格（`merge_distance - 1`）→
+   `cargo test -p mc-bamboo-game --lib island_partition` 红
+   （`a_missed_merge_is_reported_by_the_local_self_check`：原来的漏合并测试靠 `set_verify`
+   的全量对照，正式运行关着它，兜底的是这段就地遍历）。
+
+## 54. 统计 / 进度 JSON 交给 IO 线程、读档的天空光源表按段扫（2026-12-04，分支 `perf-save-misc`）
+
+第 49 节（`perf-large-save`）第 11 小节留下的两项尾巴：整服存档时世界线程上还在同步写两份玩家
+JSON，读档的整柱解码里天空光源表还在逐列逐格走。两项互不相干，分别量。
+
+### 54.1 统计和进度 JSON 挪出世界线程
+
+**原来慢在哪**。`save_all_players`（自动保存、`save-all`、关服）和 `save_one_player`（玩家退出、
+看完片尾）在世界线程上把每名玩家的统计和进度 JSON 直接写盘：每份都是 `create_dir_all` + 写
+`<uuid>.json.tmp` + `rename`，一名玩家两份。同一时间这个维度的 IO 线程正在为这次保存压缩、写区域
+文件，并给淘汰的文件做 `F_FULLFSYNC`；建文件和改名要排在同一台磁盘后面，世界线程就卡在那里。
+第 49 节在 4 人时量到 11–15 ms，当时记为「玩家感觉不到，人多了线性涨」；这次在同一台机器满载时
+（本机有五个别的代理在编译、跑测试）量到 4 人 119–2030 ms、20 人 93–3581 ms、80 人 694–10967 ms，
+一次 `save-all` 能让世界线程停好几秒，`Can't keep up` 每次保存都出现。
+
+**换成了什么**。文本仍然在世界线程上编（`item_use_stats.counter.to_json()` 和
+`advancements::encode_save(player)`），和官方 `ServerStatsCounter.save` / `PlayerAdvancements.save`
+一样在调用线程上序列化，拿到的就是这一刻的快照；写盘交给这个维度的 IO 线程：
+`ChunkIo::submit_player_text` 把 `(路径, uuid, 哪一份, 序号, Arc<str>)` 排进和区域文件、玩家 `.dat`
+同一条请求队列，IO 线程上的 `write_player_text` 建目录、写临时文件、改名。世界线程这一步只剩
+一次 `Arc` 克隆和一次入队。
+
+**要保住的约定**，逐条对着官方字节码：
+
+- **`save-all flush` 仍然只在两份文件落盘之后才报成功。** 这两份写和区块写排在同一条 `ops` 队列上，
+  队列严格按到达顺序出队（攒批只取队首连着的 `Write`，不会跳过别的请求），栅栏排在它们后面，所以
+  栅栏回执到的时候文件已经在盘上。
+- **关服先写完再退出。** `shut_down` 先 `save_all_players` 再 `ChunkIo::close`，`close` 里那道阻塞
+  `flush` 同样排在后面。
+- **同一名玩家的两次写不乱序。** 同上，FIFO。
+- **写失败的日志和官方一致，但不影响存档成败。** 官方 `MinecraftServer.saveEverything` 的返回值只看
+  `saveAllChunks`，`PlayerList.saveAll` 的结果根本不看；两边的 `save` 方法对 IOException 都只记一条
+  `LOGGER.error`。所以这两份写的失败不进 `failed_since_barrier`：不让 `save-all` 报失败、不参与存盘
+  失败的退避，只由世界线程照官方那条 error 记一行（进度那条原来是 `warn!`，和官方的 error 不一致，
+  这次顺手改了）。
+- **仍然是 tmp + rename、不 fsync。** 官方是 `Files.newBufferedWriter` 直接覆盖；Bamboo 的连接线程在
+  玩家进服时并发读这两个文件，直接覆盖会读到半截 JSON，所以保留改名（改名对读者是原子的），和原来
+  一样不刷盘。
+
+**异步带来的新窗口**。玩家退出后立刻重进时，盘上可能还是旧文本。和玩家 `.dat` 的 `pending_players`
+同一套办法：`DirectorHost` 记一份「已交给 IO、还没收到回执」的文本（`pending_player_texts`，
+uuid → [统计, 进度]），进服时优先用它，而不是连接层读到的盘上文本；收到 `PlayerTextWritten` 回执
+才丢掉，写失败就留着。没接磁盘的那几种局（测试 Harness、无限超平坦）照旧在世界线程上写。
+
+**证据**。`player_text_writes_land_before_a_barrier_and_never_fail_a_save`：同一个玩家的两份档案各写
+两次，再加一次注定失败的写（统计目录的位置上放一个普通文件），栅栏回执到的时候两份文件都在盘上、
+内容是第二次写的，栅栏仍然报成功，失败的那一份照旧带着路径和原因回来。
+`closing_writes_the_queued_player_text`：排好队直接 `close`，关服照样写完。
+`the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk`：把 IO 线程按住，退出时的两份写排在队列里、
+盘上还没有，这个窗口里重进拿到的是内存里那份（挖了 7 个方块的统计），放行并刷盘以后两份都在盘上，
+再过一刻内存副本清掉。原有的统计、进度、存档测试不变。
+
+### 54.2 天空光源表按段扫 256 列
+
+**原来慢在哪**。`SkyLightSources::fill_from` 是官方 `ChunkSkyLightSources.fillFrom` 的直译：256 列各走
+一遍，从最高的非空段往下，每格 `chunk.block(x, y, z)` 取状态（`PalettedContainer` 的通用取值，每格
+两次运行期除法：先算在第几个字、再算字里第几位），再查三张状态表（挡光值、上表面、下表面遮挡形状）
+判这条边挡不挡光。第 49 节量到它占整柱解码的 15%（真实世界 1864 柱，0.0125 ms/柱）。
+
+**换成了什么**。改成按段从上往下扫，256 列一起走，每列记着「上面那一格」的高度和它的下表面：
+
+- 一段的调色板先整段算一遍（`PaletteFaces`）：每个下标的挡光值、上表面、下表面只算一次，段里几千格
+  共用。
+- 整段只有一个状态（`PaletteView::Single`，bits = 0）：段顶那条边按每列「上面那一格」判一次，段内
+  的边全是同一对状态，判一次就知道条条都挡或条条都不挡，一格都不用读。
+- 整段每个调色板项都挡光：所有还没结束的列当场在段顶结束，一格都不用读。
+- 全是空气的段：和官方一样整段跳过（官方 `getLowestSourceY` 在 `hasOnlyAir()` 的段上把「上面那一格」
+  换成空气、挪到段底，不逐格看，连段顶那条边也不判；这里照抄，包括这个细节）。
+- 其余的段按层从上往下读（一层正好是连着的 256 个值：段里的下标是 `(y << 8) | (z << 4) | x`，层内偏移
+  和光源表的列号都是 `x + z * 16`），`read_packed_range` 顺着字读，每个字只做一次除法。
+- 256 列全部结束就不再往下扫（原来每列各自提前结束，现在是整张表一起）。
+
+**逐格一致的证据**。老的逐列实现原样搬进测试（`reference_lowest_source_y` /
+`reference_fill_from`），`sweeping_sections_matches_the_per_column_reference` 拿 24 个随机区块（稀疏、
+密、分层、整段一个状态四种密度，调色板里有石头、玻璃、上下半砖、树叶、水、铁栏杆、发光苔、火把、
+屏障、雪）加超平坦、全空、两种特意构造的段（调色板里没有空气、每项都挡光；一段里 300 种状态，容器
+换成全局 ID 形式）逐列比最低光源高度和 `highest_lowest_source_y`，共 6912 列。光照模块原有的 39 项
+测试不变。
+
+### 54.3 测量
+
+量法和完整数据见 `profiling.md` 同名一节（这台机器同时有五个别的代理在编译和跑测试，负载在
+41–98 之间，绝对值只在同一时间窗里可比，所以两个二进制交替跑了两轮）。
+
+整服 `save-all` 时世界线程上「交出两份 JSON」那一步（每轮三次保存取中位数，括号是三次的最小 /
+最大）：
+
+| 人数 | 改前（两轮） | 改后（两轮） |
+|---|---|---|
+| 4 | 136.0（118.9 / 2030.3）；976.5（62.6 / 2789.0）ms | 0.011；0.012 ms |
+| 20 | 3360.9（92.9 / 3580.6）；1526.2（95.3 / 4937.3）ms | 0.049；0.051 ms |
+| 80 | 1310.9（693.6 / 10966.8）；16692.4（13762.3 / 18106.8）ms | 0.159；0.180 ms |
+
+世界线程上整个 `save-all`（同样取中位数）：4 人 166.5 / 1006.6 → 25.7 / 30.7 ms，20 人
+3406.1 / 1556.1 → 27.5 / 31.0 ms，80 人 1353.5 / 16732.4 → 33.7 / 36.4 ms；剩下的就是快照脏柱的
+23–34 ms。改前每轮三次保存每次都报 `Can't keep up`，改后一次都没有。改前这一步的耗时完全取决于
+磁盘当时有多忙（同一轮三次之间差 30 倍），改后是一次 `Arc` 克隆加一次入队，和负载无关。
+
+天空光源表那一步（`save_codec_bench --only light`，真实世界 1864 柱，5 轮，两个二进制交替两次）：
+0.0125 / 0.0125 → 0.0092 / 0.0090 ms/柱，降约 27%。整柱解码中位数（完整 bench，3 轮，交替两次）：
+0.088 / 0.086 → 0.083 / 0.083 ms/柱，降约 4%，和「这一步占解码 15%」对得上。编码摘要
+`e085af9e52fbca55` 两边相同，读进来再写出去的差异两边都是 chunk 106 / entities 35 / poi 0。
+
+### 54.4 没做的
+
+- **两份 JSON 的序列化仍在世界线程上。** `encode_ms`（含玩家 `.dat`）4 人 0.3–1.0 ms、20 人
+  1.3–2.2 ms、80 人 4.5–7.6 ms。官方也是在调用线程上序列化的，而且内容必须是这一刻的快照：要挪走
+  就得先把统计表和进度表拷一份给别的线程，拷贝的代价和省下的格式化代价同量级，没做。
+- **仍然不 `fsync`**，和官方一样：这两份文件丢一次保存的内容不影响世界一致性。
+- **天空光源表没用堆图。** 剩下的 0.009 ms/柱里主要是逐层读打包下标和判边。用 `WORLD_SURFACE`
+  堆图给每列一个起始高度能再省一些，但读盘组装走的 `Chunk::for_light` 没有堆图，而盘上那份堆图
+  可能缺、可能是旧档写坏的，要先校验才敢用，收益和风险不成比例，没做。
+- 顺手的小改动：世界没接存档时（纯内存局）不再白编这两份 JSON。
+
+### 54.5 验收
+
+`cargo fmt --all --check` 通过，`cargo clippy --workspace --all-targets` 0 警告（第一次跑出一条
+`type_complexity`，给在途文本表加了 `PendingPlayerTexts` 别名）。测试（debug，`--no-fail-fast`）：
+`mc-bamboo-game` 2334 通过 / 36 忽略（库 2318），`mc-bamboo-storage` 102 通过 / 2 忽略，`mc-bamboo-world`
+219 通过 / 3 忽略，0 失败。对拍：`storage` 3975 项、`chunk-content` 674 项、`player-data` 3901 项（535 例）
+全过，`saved-data` 全部和官方 codec 一致，`light`、`gen-light`、`light-pipeline` 都是 0 不一致，
+`advancement-oracle java --runs 10` 23400 项全过，`mob-oracle java --show 2000` 237 处（和改前相同，都是
+已知的平台末位差）。协议探针缺省口径（35550）和 `PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default`
+（35560）各一次，都是 948/948。存档字节：`save_codec_bench` 编码摘要 `e085af9e52fbca55` 改前改后相同；
+两份 JSON 的文本还是同一个函数在同一时刻编出来的，只是换了线程写。
+
+改坏确认（每次只改一处，跑完还原）：`sweep_layers` 改成从下往上逐层判，
+`sweeping_sections_matches_the_per_column_reference` 等三项失败；「每项都挡光」改成「有一项挡光」就整段
+结束，同一项失败（靠新加的构造用例）；顺序读打包值时忽略起始下标，同一项失败；两份 JSON 的写失败也算进
+栅栏的失败，`player_text_writes_land_before_a_barrier_and_never_fail_a_save` 失败；交给 IO 以后不留内存
+副本，`the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk` 失败。
+
+## 55. 读方块少查一次区块表（2026-12-04，分支 `perf-block-read-cache`）
+
+第 50 节以后，spread-16 计划刻自身时间里排前两项的是「按方块坐标查区块哈希表」（27.8%）和
+「调色板取值」（24.3%）。复查报告（`.deps/reviews/perf-review-1203.md` 第九节第 3 条）当时没测到
+同柱查表的独占热点，也认为往公开、可克隆的区块表里塞裸指针缓存风险高。这一节先把读一次方块的
+时间拆开、数清连续两次读落在同一柱的比例，再把缓存收在「一次借用」这一层：缓存只活在借着区块表的
+读视图里，不进 `ChunkStore` 本身，`Chunk` 的公共接口一个签名也没改。世界行为逐位不变，没有加开关。
+机器同前，同机另有 5 个左右的代理在编译和测试（1 分钟负载 27–160）；原始数字和命令见 `profiling.md`
+第 32 节。主证据是 `tick-bench --scenario spread-16` 的进程指令数 / 刻，每项都是改前改后交替跑。
+
+### 55.1 先量：读一次方块花在哪、连着读同一柱有多常见
+
+**拆开计时**：新加 release 微基准 `store::loaded_tests::block_read_split`（`#[ignore]`，手动跑）。
+961 柱已加载区块，段 0 用 16 种状态（4 位）、段 1 用 100 种状态（7 位，不是 2 的幂），两百万个坐标
+九成五留在上一次的区块里。每次读的纳秒数（取 10 轮最好）：
+
+| 项目 | 改前 | 改后 |
+|---|---|---|
+| 只算区块坐标的哈希 | 0.63 | 0.62 |
+| 查表（哈希 + SwissTable 探测） | 2.21 | 2.08 |
+| 已知区块时的调色板取值 | 2.97 | 2.30 |
+| 整个 `ChunkStore::block` | 6.98 | 5.03 |
+| 经借用视图读（命中上一个区块就不查表） | — | 3.40 |
+
+两列是不同时间段量的，只看列内的拆分。查表约占一次读的三成，其中探测（取组、比控制字节、比键）
+比哈希本身贵一倍多；调色板取值占四成，大头是位宽不是 2 的幂时的两次除法（64 / 位宽、下标 / 每字个数）。
+
+**同柱比例**：临时在读方块的几个入口加计数（不提交），spread-16 跑 2000 刻：
+
+- 方块层（`RegionLevel::block_state` → `ChunkStore::block`）每刻 41854 次，和上一次读同一柱的 94.80%，
+  同一段的 50.86%；
+- 光照引擎的区块视图（`light::Chunks::chunk`）每刻 3620 次，同一柱 74.64%；
+- 调色板位宽分布（方块）：0 位 3.08M、4 位 44.1M、5 位 2.93M、6 位 2.24M、7 位 39.1M 次。
+
+`mob_stress` 的 `pasture-500`（精确驱动，`entity_phase_bench::pasture_500_alloc_count`）：实体阶段
+每刻经方块层读 72108 次，同一柱 91.72%，同一段 75.96%。寻路和碰撞同样是连着读一小块。
+
+**为什么不内联**：release 没开 LTO、`codegen-units = 16`，`Section::block`、`PalettedContainer::get`、
+`read_packed` 没标 `#[inline]`，从 `mc-bamboo-game` 读方块要穿过两层尾调用。基点采样（`tick_unpaced`
+9515 个样本）里 `PalettedContainer::get` 自身 1743 个（18.3%）、`RegionLevel::block_state` 自身 1246 个
+（13.1%，哈希两轮 + 探测）。
+
+### 55.2 段和调色板的读内联（`af59cfe35`）
+
+三个函数标 `#[inline]`，方块层的热读能把调色板解码内联进来。指令 14.77M → 14.59M / 刻（−1.25%）。
+
+### 55.3 方块层的借用视图记住上一个区块（`35b9e8cb0`）
+
+新类型 `store::ChunkStoreMut<'a>`：独占借着 `&'a mut ChunkStore`，外加一格
+`Cell<Option<(ChunkPos, NonNull<Chunk>)>>` 记上一次 `block` 读到的区块。`RegionLevel` 的 `chunks`
+字段从 `&mut ChunkStore` 换成它，岛上建 `RegionLevel` 的唯一入口（`Region::split_level`）跟着改；
+别的读写经 `Deref` / `DerefMut` 原样交给区块表，调用处只是 `self.chunks` 改成 `&self.chunks` 之类。
+
+**为什么安全、什么时候失效**：
+
+- 拿 `&mut ChunkStore` 只有 `DerefMut` 一条路，那里先把记住的区块清掉；`store` 字段只在这个模块里
+  看得见，别处绕不过去。所以记下的地址只在两次可变借用之间用。
+- 两次可变借用之间只有共享借用。`ChunkStore` 改方块、装卸区块、表扩容搬家全都要 `&mut self`；区块
+  里唯一的内部可变部分是段的方块哈希（`OnceLock<u128>`，只缓存哈希），不挪区块、不改方块。记下的区块
+  一直在原地、内容不变。
+- 地址活不过 `'a`：这个结构本身借着区块表。缓存不在 `ChunkStore` 里，克隆区块表、把区块表交给
+  别的线程都碰不到它。
+- `Send` / `Sync`：带 `Cell` 和 `NonNull`，两样都不实现（没有写 `unsafe impl`）。它只在岛线程上、
+  一次 `RegionLevel` 借用里用；编译器保证它出不了这条线程。
+- 写方块路径不缓存：每刻只有 88 次可变借用，写后清掉造成的未命中只占读的 0.22%，`set_block`
+  里三次查表合成一次每刻省不到 200 次查表，不值得动写路径。
+
+单元测试（`store/borrowed.rs`）覆盖：写同一区块后读到新值、卸掉正记着的区块后读到「没加载」、
+装回来再装一大片让区块表扩容搬家后逐格和直接读区块表一致、世界外和没加载的位置、无限超平坦模式
+读模板。指令 14.59M → 12.95M / 刻（−11.2%），周期中位 2.83M → 2.49M（−12%）。
+
+### 55.4 调色板：空表就是全局调色板（`e80273b22`）
+
+`PalettedContainer::get` 原来先按位宽问规则「是不是全局调色板」再决定查不查表。全局形式的调色板
+向量一定是空的（`debug_assert` 核对两者一致），直接 `palette.get(stored)` 取不到就用原值，少一次
+按位宽的判断和分支。指令 12.94M → 12.72M / 刻（−1.7%）。
+
+同时试过、没有收益不提交的：倒数乘法表代替两次除法、按位宽的「每字个数」查表（指令 12.73M，
+和上面持平）、4 位专用移位快路径（微基准里 4 位和 7 位交替时分支预测失败，慢一倍）。
+
+### 55.5 光照引擎的区块视图记住上一个区块（`4fdd03feb`）
+
+`light::Chunks<'a>` 本来就是共享借用拼出来的只读视图（模板、改过的区块、加载集合、旧区块）。
+加一格 `Cell<Option<(ChunkPos, &'a Chunk)>>`，`chunk()` 先比坐标再查表；存的是带生命周期的引用，
+不是裸指针，借用检查器保证它活不过 `'a`。`with_loaded` / `with_past` 换了看到的区块集合，新视图
+从空缓存开始。视图带了 `Cell` 以后不再是 `Sync`，引擎内部的参数从按值传 `Chunks` 改成传
+`&Chunks`（光照在岛线程上单线程跑，本来就不跨线程）。单元测试核对同一位置在「改过的区块」和
+「旧区块」两个视图里各读各的、没加载的邻居读空气。指令 12.72M → 12.48M / 刻（−1.9%）。
+
+### 55.6 量过、没做的
+
+- **实体并行驱动的只读视图**：正式服务端缺省（`entity_threads = 0` 自动，本机 ≥ 2 条）走并行驱动，
+  算阶段几条工作线程共用一份 `ReadOnlyWorld`，读方块是没缓存的 `ChunkStore::block`。试了「线程本地记
+  上一个区块，配每次借用独有的编号，编号对上才用」的版本（健全性没问题），但 macOS 上线程本地访问
+  很贵：微基准里每次读 11.5 ns，比不缓存的 5.0 ns 还慢；`pasture-500` 4 线程整个进程指令 +1.8%。
+  不做。要缓存得让每个工作任务自己带一份视图，要改 `mc-bamboo-blocks` 的并行框架和整套 `BlockView`
+  转发，不在这一层。`tick-bench` 和 `bamboo-loadtest serve` 用的是精确驱动，不受影响。
+- **换区块表的哈希函数或探测方式**：哈希只占一次读的 0.6 ns，探测的大头是取组比键；换哈希会改
+  区块表的遍历顺序，要另外证明没有输出依赖它。有了借用视图以后九成以上的读不查表，剩下的收益很小。
+- **光照存储（`LightStorage`）按列查表、每次写光照记版本**：采样里 `set_stored_level` 433、
+  `slot_to_write` 109 个样本，但它们挂在列的装入 / 标记加载之间的窗口上，缓存失效时机不好证明，
+  留给以后。
+
+### 55.7 对照
+
+`tick-bench --scenario spread-16 --warm 400 --ticks 6000`，基点 `6c625f7e4` 和最终版 `4fdd03feb`
+交替跑：
+
+| 项目 | 改前 | 改后 | 变化 |
+|---|---|---|---|
+| 进程指令 / 刻（三轮） | 14.777M / 14.771M / 14.771M | 12.475M / 12.472M / 12.481M | −15.5% |
+| 周期 / 刻（三轮） | 2.79M / 2.90M / 3.08M | 2.33M / 2.36M / 2.40M | 中位 −18.6% |
+| 世界线程 CPU ms / 刻 | 0.736 / 0.781 / 0.841 | 0.630 / 0.630 / 0.649 | 中位 −19.3% |
+| 打开 `--redstone-cache` 的指令 / 刻（两轮） | 15.653M / 15.620M | 13.354M / 13.364M | −14.6% |
+| 分配次数 / 刻 | 466–472 | 467–470 | 不变 |
+
+`mob_stress` 的 `pasture-500`（精确驱动，`entity_phase_bench::pasture_500_alloc_count`，预热 200 刻 +
+计时 2000 刻，`/usr/bin/time -l` 记整个测试进程）三轮交替：进程指令 74.39G / 74.32G / 74.51G →
+66.33G / 66.47G / 66.39G，扣掉搭场景的 1.39G / 1.35G 后约 33.2M → 29.6M / 刻（−10.9%）；周期
+17.43G 中位 → 16.15G（−7.3%）；实体阶段 p50 1.96 → 1.83 ms；每刻分配次数两边完全相同（10428.8）。
+
+逐项累计：内联 −1.25%、借用视图 −11.2%、调色板 −1.7%、光照视图 −1.9%。采样（`tick_unpaced`）里
+改前 `PalettedContainer::get` + `RegionLevel::block_state` 自身合计 31.4%，改后调色板解码内联进
+`block_state`，合计 20.3%；光照的 `Chunks::chunk` 183 个样本，改后内联进 `Chunks::state` 为 148 个。
+
+整服（`bamboo-loadtest serve --scenario spread-16`，1 名站立假玩家 45 秒，`/usr/bin/time -l` 记整个
+服务端进程）两组 A/B/B/A 和 B/A/A/B：改前 70.22G、69.69G、70.04G、69.61G，改后 67.01G、66.58G、
+67.00G、67.54G 条指令，均值 69.89G → 67.03G（−4.1%）。整服进程里还有网络、区块生成和一名玩家的收发，
+方块读只是其中一部分；各阶段毫秒数跟着同机负载漂（同一版本两次能差一倍），不拿来下结论。
+
+### 55.8 一致性和验收
+
+在最终提交（`419fdb8a6`，`origin/main` 没有新提交）上：方块对拍 `oracle java --weather clear`（加和不加
+`--redstone-cache`）各 10436 例、0 失败，`machine java`、`light java`、`gen-light`、`light-pipeline`（含结构）、
+`entity-oracle` 163 例 3513 步、`move-oracle` 116 例 0 不一致，`cache_diff 4000` 和 `cache_diff 4000 immediate`
+0 刻不一致，`mob-oracle java --show 2000` 237 处（和改前相同）。光照视图那一步之后也跑过同一套，结果相同。
+
+`cargo fmt --all --check`、`cargo clippy --workspace --all-targets` 0 警告；`cargo test -p mc-bamboo-world
+-p mc-bamboo-game -p mc-bamboo-blocks -p mc-bamboo-loadtest` 全过（世界 222、游戏 2317、方块 1638、
+压测工具 48 项，忽略的都是手动基准）。协议探针两种口径（`tools/probe.sh . 35600`；
+`PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default`，35610）都是 948/948，存档目录检查通过。
+
+改坏确认（都在改回后重跑通过）：`ChunkStoreMut` 的 `DerefMut` 不清记住的区块 → `store::borrowed` 两项
+测试失败（写过的模板区块读到旧模板、卸掉后读到旧区块）；光照视图 `with_past` 沿用原视图记住的区块 →
+`the_light_view_remembers_its_last_chunk_per_view` 失败；调色板取不到时返回 0 而不是原值 →
+`palette` 两项测试失败。

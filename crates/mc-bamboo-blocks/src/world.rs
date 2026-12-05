@@ -4612,7 +4612,7 @@ impl<'a> World<'a> {
                 self.spawn_at_location(entity.position, stack);
             }
         }
-        let uuid = entity.kind.mob().map(|mob| mob.uuid).unwrap_or_default();
+        let uuid = entity.uuid;
         let uid = self.add_prepared_entity(entity);
         self.finish_jockeys(uid);
         (uuid, uid)
@@ -5391,8 +5391,7 @@ impl<'a> World<'a> {
     ///
     /// Puts an entity taken by [`Self::take_entity_for_oracle`] back.
     #[cfg(feature = "oracle-samples")]
-    pub fn put_entity_for_oracle(&mut self, mut entity: crate::entity::Entity) {
-        self.level.entities_table().follow_edited_uuid(&mut entity);
+    pub fn put_entity_for_oracle(&mut self, entity: crate::entity::Entity) {
         self.level.put_entity(entity);
     }
 
@@ -6621,6 +6620,7 @@ mod tests {
                 | Effect::StructureBlockPlaced { .. }
                 | Effect::StructureBlockSignal { .. }
                 | Effect::HurtPlayer { .. }
+                | Effect::HurtPlayerBetween { .. }
                 | Effect::UpdateSleepingPlayerList
                 | Effect::IgnitePlayer { .. }
                 | Effect::DestroyProgress { .. }

@@ -3335,6 +3335,49 @@ pub struct DamageSource {
     /// command and absent from the entity table, so loot `direct_entity` conditions (the
     /// ghast's disc) and the ghast's reflected-fireball check read this.
     pub direct_type: Option<i32>,
+    /// 官方在这一下之后会不会接着跑 `EnchantmentHelper.doPostAttackEffects`（近战、投射物
+    /// 命中）。打玩家的伤害延后到效果阶段落地时，落地那一方看它补跑被打者一侧的附魔效果
+    /// （荆棘）和攻击者武器的效果；当场落地的路径自己跑，不看它。
+    ///
+    /// Whether vanilla runs `EnchantmentHelper.doPostAttackEffects` after this hit (melee,
+    /// projectile hits). When a hit on a player is deferred to the effect phase, whoever lands
+    /// it reads this to run the victim-side enchantments (Thorns) and the attacker's weapon
+    /// effects; paths that land on the spot run it themselves.
+    pub post_attack: PostAttack,
+}
+
+/// 伤害之后要不要跑 `EnchantmentHelper.doPostAttackEffects`。
+///
+/// Whether `EnchantmentHelper.doPostAttackEffects` follows a hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PostAttack {
+    /// 不跑（环境伤害、命令、荆棘自己的反伤）。
+    ///
+    /// Never (environment damage, commands, Thorns' own retaliation).
+    #[default]
+    No,
+    /// `hurtServer` 返回真才跑：绝大多数攻击。
+    ///
+    /// Only when `hurtServer` returns true: almost every attack.
+    OnHurt,
+    /// 不看 `hurtServer` 的结果：末影龙的 `knockBack` / `hurt(List)` 把返回值丢掉，接着就跑。
+    ///
+    /// Regardless of `hurtServer`: the ender dragon's `knockBack` / `hurt(List)` discard the
+    /// result and run it anyway.
+    Always,
+}
+
+impl PostAttack {
+    /// 伤害结果是 `hurt` 时跑不跑。
+    ///
+    /// Whether it runs given the hurt result `hurt`.
+    pub const fn runs(self, hurt: bool) -> bool {
+        match self {
+            Self::No => false,
+            Self::OnHurt => hurt,
+            Self::Always => true,
+        }
+    }
 }
 
 impl DamageSource {
@@ -3370,6 +3413,7 @@ impl DamageSource {
             remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
+            post_attack: PostAttack::No,
         }
     }
 
@@ -3515,6 +3559,7 @@ impl DamageSource {
             remember_melee_victim: false,
             thrown_potion: None,
             direct_type: None,
+            post_attack: PostAttack::No,
         }
     }
 
@@ -3625,7 +3670,6 @@ impl MobDeathLoot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mob {
     pub mob_type: MobType,
-    pub uuid: [u8; 16],
     // ---- Entity 里普通实体没有的部分 ----
     pub x_rot: f32,
     pub y_rot_o: f32,
@@ -4671,7 +4715,6 @@ impl Mob {
         let health = attributes.value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
         let mut mob = Self {
             mob_type,
-            uuid: [0; 16],
             x_rot: 0.0,
             y_rot_o: 0.0,
             x_rot_o: 0.0,
@@ -5407,7 +5450,6 @@ pub struct MobPublic {
     pub bee_flags_dirty: bool,
     pub bee_anger_end_time: i64,
     pub mob_type: MobType,
-    pub uuid: [u8; 16],
     /// 同步 `update_attributes` 用的属性表（只含已经实例化的条目）。
     ///
     /// The attribute table for `update_attributes` (instantiated entries only).
@@ -5850,7 +5892,6 @@ impl MobPublic {
             bee_flags_dirty: mob.bee.flags_dirty,
             bee_anger_end_time: mob.bee.anger_end_time,
             mob_type: mob.mob_type,
-            uuid: mob.uuid,
             attributes: mob.attributes.clone(),
             health: mob.health,
             status_effects: mob.effects.clone(),
@@ -6041,7 +6082,6 @@ impl MobPublic {
         self.bee_flags_dirty = mob.bee.flags_dirty;
         self.bee_anger_end_time = mob.bee.anger_end_time;
         self.mob_type = mob.mob_type;
-        self.uuid = mob.uuid;
         let attributes_gen = mob.attributes.generation();
         if self.attributes_gen.0 != attributes_gen {
             self.attributes.copy_from(&mob.attributes);

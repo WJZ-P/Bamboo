@@ -144,7 +144,7 @@ impl GhastGoal {
                 !(1.0..=3600.0).contains(&distance)
             }
             Self::Look => true,
-            Self::ShootFireball { .. } => goals::combat_target(mob, ctx).is_some(),
+            Self::ShootFireball { .. } => goals::combat_target(me, mob, ctx).is_some(),
         }
     }
 
@@ -191,7 +191,7 @@ impl GhastGoal {
 /// target within 64 blocks; the body rotation follows.
 fn face_movement_direction(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     let deg = |dx: f64, dz: f64| (-(mc_bamboo_core::mth::atan2(dx, dz) as f32)) * 57.295_776;
-    match goals::combat_target(mob, ctx) {
+    match goals::combat_target(me, mob, ctx) {
         None => {
             me.y_rot = deg(me.delta.x, me.delta.z);
             mob.y_body_rot = me.y_rot;
@@ -210,7 +210,7 @@ fn face_movement_direction(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) 
 
 /// `GhastShootFireballGoal.tick`。
 fn shoot_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, charge_time: &mut i32) {
-    let Some(target) = goals::combat_target(mob, ctx) else {
+    let Some(target) = goals::combat_target(me, mob, ctx) else {
         return;
     };
     let in_range = target.position.distance_to_sqr(me.position) < 4096.0;
@@ -248,7 +248,7 @@ fn shoot_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, charge_ti
                         direction: Vec3::new(dx, dy, dz).normalize(),
                         shoot: None,
                         owner: Some(me.id),
-                        owner_uuid: Some(mob.uuid),
+                        owner_uuid: Some(me.uuid),
                         item: mc_bamboo_protocol::item::ItemStack::empty(),
                         rotation: Some((me.y_rot, mob.x_rot)),
                     }),

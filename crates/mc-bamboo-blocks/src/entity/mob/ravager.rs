@@ -274,7 +274,7 @@ fn roar(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let mut source = DamageSource::environment(DamageKind::MobAttack);
     source.attacker = Some(me.id);
     source.direct = Some(me.id);
-    source.attacker_uuid = Some(mob.uuid);
+    source.attacker_uuid = Some(me.uuid);
     source.attacker_type = Some(mob.mob_type.entity_type());
     source.position = Some(me.position);
     for uid in &mobs {

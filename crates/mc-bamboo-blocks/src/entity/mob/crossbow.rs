@@ -336,8 +336,8 @@ impl CrossbowAttack {
     ///
     /// `canUse`: a living target and a crossbow in hand. `canContinueToUse` reduces to the
     /// same condition.
-    pub(super) fn can_use(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-        goals::current_combat_target(mob, ctx).is_some() && is_holding(mob)
+    pub(super) fn can_use(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+        goals::current_combat_target(me, mob, ctx).is_some() && is_holding(mob)
     }
 
     /// `stop`：不再进攻、清目标、清视线计数；正在装填就停下。状态机和攻击延迟不清。
@@ -360,7 +360,7 @@ impl CrossbowAttack {
 
     /// `RangedCrossbowAttackGoal.tick`。
     pub(super) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
-        let Some(target) = goals::current_combat_target(mob, ctx) else {
+        let Some(target) = goals::current_combat_target(me, mob, ctx) else {
             return;
         };
         let visible =
@@ -533,7 +533,7 @@ fn perform_shooting(
             uncertainty,
             source_movement: None,
             owner: Some(me.id),
-            owner_uuid: Some(mob.uuid),
+            owner_uuid: Some(me.uuid),
             ammo,
             weapon: Some(mob.equipment.get(hand).clone()),
             critical: false,

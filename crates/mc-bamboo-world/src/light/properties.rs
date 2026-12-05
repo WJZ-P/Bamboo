@@ -38,11 +38,42 @@ pub(crate) fn shape_occludes(from: u32, to: u32, direction: Direction) -> bool {
 
 /// `ChunkSkyLightSources.isEdgeOccluded`：天空光能不能从 `top` 直直地照进下面的 `bottom`。
 pub(crate) fn is_edge_occluded(top: u32, bottom: u32) -> bool {
-    light_dampening(bottom) != 0
-        || face_shape_occludes(
-            occlusion_face(top, Direction::Down),
-            occlusion_face(bottom, Direction::Up),
-        )
+    let bottom = edge_faces(bottom);
+    bottom.dampens || faces_occlude(edge_faces(top).down, bottom.up)
+}
+
+/// 判一条天空光边要用的全部状态性质：挡不挡光、上下两面的遮挡形状编号。
+/// 一次取出来，整段的调色板只查一遍（官方 `isEdgeOccluded` 逐格查三张表）。
+///
+/// Everything judging one sky-light edge needs: whether the state dampens light and
+/// the occlusion-shape ids of its top and bottom faces. Taken in one go so a
+/// section's palette is looked up once (vanilla `isEdgeOccluded` reads three tables
+/// per cell).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EdgeFaces {
+    /// `getLightDampening != 0`：当下面那一格时一定挡住天空光。
+    pub dampens: bool,
+    /// `getOcclusionShape(state, UP)` 的编号。
+    pub up: u16,
+    /// `getOcclusionShape(state, DOWN)` 的编号。
+    pub down: u16,
+}
+
+pub(crate) fn edge_faces(state: u32) -> EdgeFaces {
+    let faces = light_occlusion_faces(state);
+    EdgeFaces {
+        dampens: light_dampening(state) != 0,
+        up: faces[Direction::Up.id() as usize],
+        down: faces[Direction::Down.id() as usize],
+    }
+}
+
+/// `isEdgeOccluded` 的形状那一半：上面那一格的下面和下面那一格的上面合起来盖满整个面。
+///
+/// The shape half of `isEdgeOccluded`: the upper cell's bottom face and the lower
+/// cell's top face together cover the whole face.
+pub(crate) fn faces_occlude(top_down: u16, bottom_up: u16) -> bool {
+    face_shape_occludes(top_down, bottom_up)
 }
 
 /// `LightEngine.hasDifferentLightProperties`：换掉方块以后光照要不要重算。

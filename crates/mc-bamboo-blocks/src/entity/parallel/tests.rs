@@ -2087,7 +2087,7 @@ fn caravan_tail_contention_keeps_one_reciprocal_chain() {
     let a = spawn(&mut world, MobType::Llama, 0.5);
     let b = spawn(&mut world, MobType::Llama, 4.5);
     let c = spawn(&mut world, MobType::TraderLlama, 8.5);
-    let uuid = world.entity(holder).unwrap().kind.mob().unwrap().uuid;
+    let uuid = world.entity(holder).unwrap().uuid;
     world.with_entity_mut(a, &mut |e| {
         set_leashed_to(
             e.kind.mob_mut().unwrap(),

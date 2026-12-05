@@ -111,6 +111,106 @@ fn leaving_saves_the_file_and_rejoining_restores_and_resends_it() {
     );
 }
 
+/// 接了磁盘时统计和进度 JSON 交给 IO 线程写：世界线程不等它落盘，但在落盘之前
+/// 重进的玩家读的是世界线程手里那份文本，不是盘上的旧文件；写完之后内存里就不留了。
+///
+/// With a disk attached the statistics and advancements JSON go to the IO thread:
+/// the world thread does not wait for them, a rejoin before they land reads the text
+/// it still holds instead of the stale file, and nothing is kept once they are written.
+#[test]
+fn the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk() {
+    use mc_bamboo_storage::world_dir::PlayerTextFile;
+
+    let tmp = D6TempDir::new("stats-io");
+    let uuid = Uuid::from_u128(0xfeed);
+    let uuid_text = mc_bamboo_storage::world_dir::player_uuid_string(uuid.as_bytes());
+    // 齐步驱动：离开在同一刻里就存档，不用等岛的线程，这样按住 IO 线程的那段窗口
+    // 完全由测试控制。
+    // The lockstep drive saves a leave within the same tick, so the window with the
+    // IO thread held is entirely under the test's control.
+    let mut server = Harness::new_loaded_with_save_threads_and_drive(
+        2,
+        &tmp.0,
+        0,
+        crate::island::IslandDrive::Lockstep,
+    );
+    let first = server.join_uuid("Kitten", uuid);
+    server.tick();
+    crate::item_use_stats::award_stat(server.region(), first.id, Stat::new(StatKind::Mined, 1), 7);
+    // 离开时的两份写都排进 IO 队列，世界线程不等。
+    let (ready, resume) = server
+        .world
+        .master
+        .host
+        .io()
+        .expect("接了磁盘")
+        .pause_for_test();
+    ready.recv().unwrap();
+    server.leave(&first);
+    // IO 线程停着的这几刻不走 `Harness::tick` 开头的 `flush_io`（那会一直等到超时）。
+    // While the IO thread is paused, skip the `flush_io` that `Harness::tick` starts
+    // with: it would wait for its timeout.
+    // 离开要先经过岛那一趟才存档，推到世界线程把文本交给 IO 为止（IO 停着，交出去的
+    // 那份不会被回执清掉）。
+    // A leave is saved after the island's own pass, so tick until the world thread
+    // has handed the text over (the IO thread is paused, so no ack clears it).
+    let held = (0..40)
+        .find_map(|_| {
+            server.tick_without_waiting_for_io();
+            server
+                .world
+                .master
+                .host
+                .pending_player_text(&uuid_text, PlayerTextFile::Stats)
+                .map(str::to_owned)
+        })
+        .expect("还没落盘的统计留在世界线程手里");
+    assert_eq!(
+        StatsCounter::parse(&held).get(Stat::new(StatKind::Mined, 1)),
+        7
+    );
+    assert!(
+        server
+            .world
+            .master
+            .host
+            .pending_player_text(&uuid_text, PlayerTextFile::Advancements)
+            .is_some()
+    );
+    assert_eq!(
+        crate::save_session::load_player_stats(&tmp.0, uuid.as_bytes()),
+        None,
+        "IO 线程停着，盘上还没有"
+    );
+    // 这时重进：连接层读不到文件（盘上没有），走世界线程手里那份。
+    let again = server.join_uuid("Kitten", uuid);
+    server.tick_without_waiting_for_io();
+    assert_eq!(
+        stat_of(&mut server, &again, Stat::new(StatKind::Mined, 1)),
+        7
+    );
+    resume.send(()).unwrap();
+    server.world.master.host.flush_io();
+    let text =
+        crate::save_session::load_player_stats(&tmp.0, uuid.as_bytes()).expect("IO 线程放行后落盘");
+    assert_eq!(
+        StatsCounter::parse(&text).get(Stat::new(StatKind::Mined, 1)),
+        7
+    );
+    assert!(crate::save_session::load_player_advancements(&tmp.0, uuid.as_bytes()).is_some());
+    server.tick();
+    assert_eq!(
+        server
+            .world
+            .master
+            .host
+            .pending_player_text(&uuid_text, PlayerTextFile::Stats),
+        None,
+        "收到写完回执就不再留内存副本"
+    );
+    server.shut_down();
+}
+
 /// 自动保存和 `save-all` 走 `save_all_players`，在线玩家的统计也写盘。
 ///
 /// Autosave and `save-all` go through `save_all_players`, which writes online players'

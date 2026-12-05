@@ -154,9 +154,9 @@ impl BlazeGoal {
     ///
     /// `BlazeAttackGoal.canUse`: a living, attackable target. `canContinueToUse` is not
     /// overridden, so this is the continue test too.
-    pub(super) fn can_use(&mut self, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+    pub(super) fn can_use(&mut self, me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
         match self {
-            Self::Attack { .. } => goals::combat_target(mob, ctx).is_some(),
+            Self::Attack { .. } => goals::combat_target(me, mob, ctx).is_some(),
         }
     }
 
@@ -198,7 +198,7 @@ fn attack_tick(
     *attack_time -= 1;
     // `Mob.getTarget()` 走 `asValidTarget`：打不了的目标（死了、创造、旁观）读成 null。
     // `Mob.getTarget()` goes through `asValidTarget`: an unattackable target reads as null.
-    let Some(target) = goals::combat_target(mob, ctx) else {
+    let Some(target) = goals::combat_target(me, mob, ctx) else {
         return;
     };
     let seen = living::has_line_of_sight(me, mob, ctx.blocks(), target.uid, target.eye_position());
@@ -290,7 +290,7 @@ fn shoot(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, direction: Vec3) {
             direction,
             shoot: None,
             owner: Some(me.id),
-            owner_uuid: Some(mob.uuid),
+            owner_uuid: Some(me.uuid),
             item: mc_bamboo_protocol::item::ItemStack::empty(),
             rotation: Some((me.y_rot, mob.x_rot)),
         })),
@@ -386,7 +386,7 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn En
     }
     // `getTarget()` 已经按 `canAttack` 筛过，后面那次 `canAttack(target)` 结果一样。
     // `getTarget()` already filters by `canAttack`, so the later `canAttack(target)` agrees.
-    let Some(target) = goals::combat_target(mob, ctx) else {
+    let Some(target) = goals::combat_target(me, mob, ctx) else {
         return;
     };
     let eye = living::eye_y(me, mob);

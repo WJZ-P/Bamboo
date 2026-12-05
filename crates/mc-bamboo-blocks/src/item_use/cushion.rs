@@ -200,6 +200,7 @@ mod tests {
             let seat = world.live_entities().pop().unwrap();
             assert_eq!(seat.position, hit.location);
             assert_eq!(seat.y_rot, 0.0);
+            let seat_uuid = seat.uuid;
             let EntityKind::Cushion(c) = seat.kind else {
                 unreachable!()
             };
@@ -211,10 +212,7 @@ mod tests {
                 c.base.custom_name,
                 matched.then(|| Tag::String("Foam".into()))
             );
-            assert_ne!(
-                c.base.uuid,
-                [0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4]
-            );
+            assert_ne!(seat_uuid, [0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4]);
         }
     }
 }
