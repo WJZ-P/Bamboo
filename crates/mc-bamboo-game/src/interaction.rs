@@ -2421,6 +2421,12 @@ pub(crate) fn on_use_item_with_maps(
     if crate::player_consume::start(region, id, hand) {
         return;
     }
+    // `Item.use` 的 `EQUIPPABLE` 一支：手持可右键穿戴的装备（盔甲、鞘翅等）穿戴 / 互换。
+    // `Item.use` `EQUIPPABLE` branch: wear or swap a swappable equippable item on right-click.
+    if let Some(result) = crate::player_equip::try_swap(region, id, hand) {
+        swing(region, id, hand, result);
+        return;
+    }
     // `Item.use` 的 `BLOCKS_ATTACKS` 一支：举盾（冷却中什么也不做）。
     // The `BLOCKS_ATTACKS` branch of `Item.use`: raise the shield (nothing while on cooldown).
     if crate::player_shield::start(region, id, hand) {

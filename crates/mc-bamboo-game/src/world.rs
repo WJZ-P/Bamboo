@@ -4006,10 +4006,12 @@ impl World {
             Some(spot.position)
         });
         let transferred = request.transferred;
+        let saved_flying = restored.as_ref().is_some_and(|data| data.abilities.flying);
         region.add_player(
             request,
             JoinSettings {
                 game_mode,
+                flying: saved_flying,
                 difficulty_frames: &difficulty_frames,
                 spawn: join_spawn,
                 bed_exit,

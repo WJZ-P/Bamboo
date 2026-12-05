@@ -6003,3 +6003,460 @@ fn save_all_flush_persists_poi_in_its_own_region_file() {
     assert_eq!(record.kind, home);
     assert_eq!(record.free_tickets, 0, "扣掉的票要在盘上");
 }
+
+/// 进服 `player_abilities` 按游戏模式发送（官方 `PlayerList.placeNewPlayer` +
+/// `GameType.updatePlayerAbilities`），服务端 `sync.flying` 与之保持一致；
+/// 创造模式死亡重生清掉 `sync.flying`（匹配 `abilities_for(Creative)`）。
+///
+/// Join `player_abilities` follows the player's game mode (`PlayerList.placeNewPlayer`
+/// and `GameType.updatePlayerAbilities`) and matches server `sync.flying`; respawning
+/// after death in creative clears `sync.flying` to match the abilities packet sent.
+#[test]
+fn join_abilities_match_game_mode_and_respawn_resets_flying() {
+    use mc_bamboo_protocol::packet::play::{ClientCommandKind, GameMode};
+
+    let make_harness = |mode: GameMode| {
+        let (inbox, receiver) = crate::inbound::channel();
+        let mut config = WorldConfig {
+            view_distance: 8,
+            island_threads: 0,
+            islands: false,
+            spawn_radius: Some(0),
+            ..WorldConfig::default()
+        };
+        config.properties.game_mode = Some(mode);
+        let world = World::new(config, receiver);
+        Harness {
+            world,
+            inbox,
+            in_flight: Arc::default(),
+            next_id: 1,
+            single_channel: false,
+        }
+    };
+
+    for (mode, expected_flags, expected_flying) in [
+        (GameMode::Survival, 0x00_u8, false),
+        (GameMode::Adventure, 0x00_u8, false),
+        (GameMode::Creative, 0x0d_u8, false),
+        (GameMode::Spectator, 0x07_u8, true),
+    ] {
+        let mut server = make_harness(mode);
+        let client = server.join("Kitten");
+        server.tick();
+        let frames = client.take_frames();
+        let abilities = frames
+            .iter()
+            .find(|f| f.id == clientbound::PLAYER_ABILITIES)
+            .expect("PLAYER_ABILITIES on join");
+        assert_eq!(
+            abilities.body[0], expected_flags,
+            "mode={mode:?} abilities flags"
+        );
+        assert_eq!(
+            server.region().players[&client.id].sync.flying,
+            expected_flying,
+            "mode={mode:?} sync.flying"
+        );
+    }
+
+    // 创造模式飞行中死亡并重生：服务端 `sync.flying` 应归假，避免重生后滑翔被拒。
+    // Dying while flying in creative and respawning clears `sync.flying` so gliding is not refused.
+    let mut server = make_harness(GameMode::Creative);
+    let client = server.join_and_settle("Kitten");
+    server.request(&client, PlayRequest::PlayerAbilities { flags: 0x02 });
+    server.tick();
+    assert!(server.region().players[&client.id].sync.flying);
+    {
+        let region = server.region();
+        let source = mc_bamboo_blocks::entity::mob::DamageSource::environment(
+            mc_bamboo_blocks::entity::mob::DamageKind::GenericKill,
+        );
+        crate::player_hurt::hurt_player(region, client.id, source, f32::MAX, &mut None);
+    }
+    server.tick();
+    server.request(
+        &client,
+        PlayRequest::ClientCommand {
+            action: ClientCommandKind::PerformRespawn,
+        },
+    );
+    server.tick();
+    assert!(
+        !server.region().players[&client.id].sync.flying,
+        "respawned creative player must not keep stale sync.flying=true"
+    );
+}
+
+/// 模拟原版 26.3 客户端平地起跳（及高处跳下）发包序列，覆盖生存 / 创造模式以及
+/// 创造栏放入、`/give` 后背包点击、`/give` 后手持右键穿戴鞘翅全部路径。
+///
+/// Replay the vanilla 26.3 flat-ground jump (and high-ledge drop) packet sequence across
+/// survival and creative modes and all three elytra equipping paths (creative slot,
+/// `/give` + container click, and `/give` + right-click `UseItem`).
+#[test]
+fn elytra_ground_jump_start_in_survival_and_creative() {
+    use mc_bamboo_data::{items, packets::play::serverbound};
+    use mc_bamboo_protocol::item::ItemStack;
+    use mc_bamboo_protocol::packet::play::{
+        ContainerInput, ENTITY_FLAG_FALL_FLYING, GameMode, HashedStack,
+    };
+
+    #[derive(Clone, Copy)]
+    enum EquipPath {
+        GiveRightClick,
+        GiveQuickMove,
+        CreativeSlot,
+    }
+
+    let make_harness = |mode: GameMode| {
+        let (inbox, receiver) = crate::inbound::channel();
+        let mut config = WorldConfig {
+            view_distance: 8,
+            island_threads: 0,
+            islands: false,
+            spawn_radius: Some(0),
+            ..WorldConfig::default()
+        };
+        config.properties.game_mode = Some(mode);
+        let world = World::new(config, receiver);
+        Harness {
+            world,
+            inbox,
+            in_flight: Arc::default(),
+            next_id: 1,
+            single_channel: false,
+        }
+    };
+
+    let cases = [
+        (
+            "survival_right_click",
+            GameMode::Survival,
+            EquipPath::GiveRightClick,
+            2usize,
+        ),
+        (
+            "survival_right_click_late",
+            GameMode::Survival,
+            EquipPath::GiveRightClick,
+            8,
+        ),
+        (
+            "survival_quick_move",
+            GameMode::Survival,
+            EquipPath::GiveQuickMove,
+            5,
+        ),
+        (
+            "creative_slot",
+            GameMode::Creative,
+            EquipPath::CreativeSlot,
+            8,
+        ),
+        (
+            "creative_right_click",
+            GameMode::Creative,
+            EquipPath::GiveRightClick,
+            8,
+        ),
+    ];
+
+    for (label, mode, equip, start_tick) in cases {
+        let mut server = make_harness(mode);
+        let actor = server.join("Kitten");
+        server.tick();
+        let join_frames = actor.take_frames();
+        let abilities = join_frames
+            .iter()
+            .find(|f| f.id == clientbound::PLAYER_ABILITIES)
+            .expect("PLAYER_ABILITIES on join");
+        let client_may_fly = abilities.body[0] & 0x04 != 0;
+        let client_instabuild = abilities.body[0] & 0x08 != 0;
+        assert_eq!(
+            client_may_fly,
+            mode == GameMode::Creative,
+            "{label}: client mayfly must match game mode"
+        );
+        assert_eq!(
+            client_instabuild,
+            mode == GameMode::Creative,
+            "{label}: client instabuild must match game mode"
+        );
+        // 生存模式在 7 刻双击飞行窗口内（start_tick=2/5）依赖 `mayfly == false`，
+        // 否则原版客户端会切到能力飞行而不发 `START_FALL_FLYING`。
+        if start_tick <= 7 {
+            assert!(
+                !client_may_fly,
+                "{label}: client with mayfly=true cannot start gliding within 7-tick double-tap window"
+            );
+        }
+
+        // 完成传送确认、加载与区块交付。
+        let teleport_id = join_frames
+            .iter()
+            .find(|f| f.id == clientbound::PLAYER_POSITION)
+            .map(|f| {
+                mc_bamboo_protocol::codec::Reader::new(&f.body)
+                    .varint()
+                    .unwrap()
+            })
+            .expect("initial PLAYER_POSITION");
+        let ground = server.region().players[&actor.id].position();
+        server.request(
+            &actor,
+            PlayRequest::AcceptTeleportation {
+                id: teleport_id,
+                x: ground.x,
+                y: ground.y,
+                z: ground.z,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        server.load_player(&actor);
+        server.receive_all_chunks(&actor);
+        let observer = server.join_and_settle("Mochi");
+
+        // 穿上鞘翅。
+        match equip {
+            EquipPath::GiveRightClick => {
+                server
+                    .region()
+                    .players
+                    .get_mut(&actor.id)
+                    .unwrap()
+                    .inventory
+                    .slots[36] = ItemStack::new(items::ELYTRA, 1);
+                server.request(
+                    &actor,
+                    PlayRequest::UseItem {
+                        hand: Hand::Main,
+                        sequence: 1,
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    },
+                );
+                server.tick();
+            }
+            EquipPath::GiveQuickMove => {
+                server
+                    .region()
+                    .players
+                    .get_mut(&actor.id)
+                    .unwrap()
+                    .inventory
+                    .slots[36] = ItemStack::new(items::ELYTRA, 1);
+                let state_id = server.region().players[&actor.id].inventory.state_id();
+                server.request(
+                    &actor,
+                    PlayRequest::ContainerClick {
+                        container_id: 0,
+                        state_id,
+                        slot: 36,
+                        button: 0,
+                        input: ContainerInput::QuickMove,
+                        changed_slots: Default::default(),
+                        carried: HashedStack::Empty,
+                    },
+                );
+                server.tick();
+            }
+            EquipPath::CreativeSlot => {
+                server.request(
+                    &actor,
+                    PlayRequest::SetCreativeModeSlot {
+                        slot: 6,
+                        stack: ItemStack::new(items::ELYTRA, 1),
+                    },
+                );
+                server.tick();
+            }
+        }
+        assert_eq!(
+            server.region().players[&actor.id].inventory.slots[6].item,
+            items::ELYTRA,
+            "{label}: elytra must be in chest slot on server"
+        );
+
+        // 先在平地上站稳（on_ground = true）。
+        server.request(
+            &actor,
+            PlayRequest::MovePlayer {
+                position: Some(ground),
+                rotation: Some((0.0, 0.0)),
+                on_ground: true,
+                horizontal_collision: false,
+            },
+        );
+        server.request(&actor, PlayRequest::Other(serverbound::CLIENT_TICK_END));
+        server.tick();
+        assert!(
+            server.region().players[&actor.id].on_ground,
+            "{label}: on ground"
+        );
+        actor.take_frames();
+        observer.take_frames();
+
+        // 照原版 LocalPlayer 每刻发包序列平地起跳并在第 `start_tick` 刻按空格滑翔。
+        let mut y = ground.y;
+        let mut z = ground.z;
+        let mut vy = 0.42_f64;
+        let mut vz = 0.0_f64;
+        let mut client_gliding = false;
+        let mut saw_observer_glide_data = false;
+        let mut saw_self_glide_data = false;
+
+        for t in 1..=(start_tick + 3) {
+            if t == 1 {
+                server.request(&actor, PlayRequest::PlayerInput { flags: 0x10 });
+            } else if t == 2 {
+                server.request(&actor, PlayRequest::PlayerInput { flags: 0x00 });
+            }
+            if t == start_tick {
+                client_gliding = true;
+                server.request(&actor, PlayRequest::PlayerInput { flags: 0x10 });
+                server.request(
+                    &actor,
+                    PlayRequest::PlayerCommand {
+                        action: PlayerCommandKind::StartFallFlying,
+                        data: 0,
+                    },
+                );
+            }
+            if client_gliding {
+                let mut nvy = vy + 0.08 * (-1.0 + 0.75);
+                let mut nvz = vz;
+                if nvy < 0.0 {
+                    let lift = nvy * -0.1;
+                    nvz += lift;
+                    nvy += lift;
+                }
+                nvz += (vz - nvz) * 0.1;
+                vy = nvy * f64::from(0.98_f32);
+                vz = nvz * f64::from(0.99_f32);
+                y += vy;
+                z += vz;
+            } else {
+                y += vy;
+                vy = (vy - 0.08) * 0.98;
+            }
+            assert!(y > ground.y, "{label}: still airborne at tick {t}");
+            server.request(
+                &actor,
+                PlayRequest::MovePlayer {
+                    position: Some(Vec3::new(ground.x, y, z)),
+                    rotation: Some((0.0, 0.0)),
+                    on_ground: false,
+                    horizontal_collision: false,
+                },
+            );
+            server.request(&actor, PlayRequest::Other(serverbound::CLIENT_TICK_END));
+            server.tick();
+
+            let self_frames = actor.take_frames();
+            let obs_frames = observer.take_frames();
+            assert!(
+                !self_frames
+                    .iter()
+                    .any(|f| f.id == clientbound::PLAYER_POSITION),
+                "{label}: unexpected rubberband teleport at tick {t}"
+            );
+            if t >= start_tick {
+                assert!(
+                    server.region().players[&actor.id].sync.is_fall_flying(),
+                    "{label}: must be fall_flying at tick {t}"
+                );
+                assert_eq!(
+                    server.region().players[&actor.id].sync.shared_flags & ENTITY_FLAG_FALL_FLYING,
+                    ENTITY_FLAG_FALL_FLYING,
+                    "{label}: shared flag 0x80 at tick {t}"
+                );
+                if self_frames
+                    .iter()
+                    .any(|f| f.id == clientbound::SET_ENTITY_DATA)
+                {
+                    saw_self_glide_data = true;
+                }
+                if obs_frames
+                    .iter()
+                    .any(|f| f.id == clientbound::SET_ENTITY_DATA)
+                {
+                    saw_observer_glide_data = true;
+                }
+            }
+        }
+        assert!(
+            saw_self_glide_data,
+            "{label}: actor received SET_ENTITY_DATA"
+        );
+        assert!(
+            saw_observer_glide_data,
+            "{label}: observer received SET_ENTITY_DATA"
+        );
+
+        // 落地应清除滑翔标志。
+        server.request(
+            &actor,
+            PlayRequest::MovePlayer {
+                position: Some(Vec3::new(ground.x, ground.y, z)),
+                rotation: Some((0.0, 0.0)),
+                on_ground: true,
+                horizontal_collision: false,
+            },
+        );
+        server.request(&actor, PlayRequest::Other(serverbound::CLIENT_TICK_END));
+        server.tick();
+        assert!(
+            !server.region().players[&actor.id].sync.is_fall_flying(),
+            "{label}: landing clears fall_flying"
+        );
+    }
+
+    // 高处跳下（生存与创造）同样可以进入滑翔。
+    for mode in [GameMode::Survival, GameMode::Creative] {
+        let mut server = make_harness(mode);
+        let actor = server.join_and_settle("Kitten");
+        let ground = server.region().players[&actor.id].position();
+        server
+            .region()
+            .players
+            .get_mut(&actor.id)
+            .unwrap()
+            .inventory
+            .slots[6] = ItemStack::new(items::ELYTRA, 1);
+        server.request(
+            &actor,
+            PlayRequest::MovePlayer {
+                position: Some(ground.add(Vec3::new(0.0, 20.0, 0.0))),
+                rotation: Some((0.0, 0.0)),
+                on_ground: false,
+                horizontal_collision: false,
+            },
+        );
+        server.request(&actor, PlayRequest::Other(serverbound::CLIENT_TICK_END));
+        server.tick();
+        server.request(
+            &actor,
+            PlayRequest::PlayerCommand {
+                action: PlayerCommandKind::StartFallFlying,
+                data: 0,
+            },
+        );
+        server.request(
+            &actor,
+            PlayRequest::MovePlayer {
+                position: Some(ground.add(Vec3::new(0.0, 19.5, 0.2))),
+                rotation: Some((0.0, 0.0)),
+                on_ground: false,
+                horizontal_collision: false,
+            },
+        );
+        server.request(&actor, PlayRequest::Other(serverbound::CLIENT_TICK_END));
+        server.tick();
+        assert!(
+            server.region().players[&actor.id].sync.is_fall_flying(),
+            "high ledge drop starts fall_flying in {mode:?}"
+        );
+    }
+}

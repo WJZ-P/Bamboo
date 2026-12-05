@@ -412,6 +412,7 @@ fn join(
         request,
         crate::region::JoinSettings {
             game_mode: GameMode::Survival,
+            flying: false,
             difficulty_frames: &[],
             spawn: Default::default(),
             bed_exit: None,
