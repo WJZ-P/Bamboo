@@ -116,6 +116,10 @@
 | 40 | 读方块的借用视图和光照视图记住上一个区块：`tick-bench` spread-16 进程指令 / 刻（55） | 14.77M | 12.48M | 少 15.5% |
 | 40 | 同上：`mob_stress` pasture-500 每刻指令（55） | 33.2M | 29.6M | 少 10.9% |
 | 40 | 同上：整服 spread-16 进程指令，45 秒（55） | 69.89G | 67.03G | 少 4.1% |
+| 待编号 | 整表克隆找实体改成按范围借读：放一幅画，2000 / 8000 个实体（待编号） | 430–456 / 1447–1460 ms | 0.095–0.101 / 0.096–0.102 ms | 约 4500× / 约 15000× |
+| 待编号 | 同上：潮涌核心重挑目标，2000 / 8000 个实体（待编号） | 4.98–5.35 / 24.0–26.8 ms | 2.1–2.3 / 3.4–4.9 µs | 约 2400× / 约 6000× |
+| 待编号 | 同上：拴绳结点击（牛转回玩家），2000 / 8000 个实体（待编号） | 19.4–20.4 / 75.6–84.9 ms | 8.3–8.5 / 15.8–16.0 µs | 约 2400× / 约 5000× |
+| 待编号 | 同上：每次的分配，放画 / 潮涌核心重挑 / 拴绳结点击，2000 个实体（待编号） | 1567210 / 16749 / 66818 次 | 2.4 / 3.4 / 30 次 | — |
 
 第 4 项比较特别：它不是把一个慢的东西变快，而是加一个新功能时两次差点把热路径拖慢，
 两次都靠基准发现并换了做法。它值得记，是因为“没有变慢”背后的原则和其它几项是同一条。
@@ -8459,3 +8463,173 @@ uuid → [统计, 进度]），进服时优先用它，而不是连接层读到�
 测试失败（写过的模板区块读到旧模板、卸掉后读到旧区块）；光照视图 `with_past` 沿用原视图记住的区块 →
 `the_light_view_remembers_its_last_chunk_per_view` 失败；调色板取不到时返回 0 而不是原值 →
 `palette` 两项测试失败。
+
+---
+
+## 待编号. 找几个实体不再克隆整张实体表（2026-12-05，分支 `perf-live-entities`）
+
+`World::live_entities()` / `LevelEntities::live_entities()` 把整张实体表逐行组装成 `Entity` 克隆一遍
+（带 `Box<MobPublic>`、物品堆、记忆表等），有几处游戏逻辑拿它来找范围里的几个实体。这一节把这些地方
+换成借读：空间索引上的范围查询、按类型的范围查询、按 UUID 查一行，顺序照官方 `getEntitiesOfClass`
+的段顺序。没有加开关。原始数字和命令见 `profiling.md` 第 待编号 节。机器同前，同机另有几个代理在编译
+和测试（对照时 1 分钟负载 6–47，每组都记了）。
+
+### 待编号.1 先量：哪几处、多常用
+
+**调用点**：生产代码里只有 14 处（任务书估的 31 处里其余都在 `#[cfg(test)]` 模块或单独的测试文件里）：
+
+| 调用点 | 官方对应 | 什么时候跑 |
+|---|---|---|
+| 潮涌核心 `update_and_attack_target` | `ConduitBlockEntity.selectNewTarget` | 激活且满框、没有目标时每 40 刻一次 |
+| 试炼刷怪笼 `ominous_candidates` | `TrialSpawnerState.selectEntityToSpawnItemAbove` | 不祥试炼生成不祥物品生成器时 |
+| `painting_survives` / `item_frame_survives` | `HangingEntity.survives` 的共存检查 | 放画（每个候选变体一次，基准里一次放画 25 次以上）/ 放展示框 |
+| 拴绳结 `get` / `bind_player_mobs` / `interact` 两圈 / `notify_leashee_removed` / `is_knot` / `drop_all_leashed_to` | `getKnot`、`LeadItem.bindPlayerMobs`、`LeashFenceKnotEntity.interact`、`notifyLeasheeRemoved`、`dropAllLeashConnections` | 玩家用拴绳、点结、剪绳，拴绳断开，读档恢复拴到结上 |
+| 生物交互的潜行转拴 | `Entity.interact` 的 `leashableInArea(this, ...)` | 玩家潜行点一只可拴生物 |
+| `World::tick_entities_kept` | — | 只给实体对拍 |
+
+**频率**：临时在 14 处入口记次数、克隆的实体数和耗时（不提交），`mob_stress` 全部 19 个场景
+（7 线程）和 `tick-bench` 的 `islands-8` / `islands-roam` / `islands-shuttle` / `islands-heavy-8` /
+`spread-16` / `dims-portal` 各跑一遍：**每一处都是 0 次**。这些路径都由玩家操作或少见的方块实体
+状态触发，平常的刻里不跑；问题不在每刻的平均，而在一次触发时的卡顿随实体数线性涨：2000 个实体时
+放一幅画要 0.43 s（每个变体克隆一遍整张表），8000 个实体时 1.45 s，整段卡在世界线程上；一座激活的
+潮涌核心没有目标时每 40 刻克隆一次整张表（8000 个实体每次 25 ms）。
+
+**基准**：新加 `entity::scan_bench::live_entity_scans`（`#[ignore]`，手动跑），在同一张背景实体表
+（`-128..128` 方块里按网格摆牛、僵尸、羊、骷髅、猪、鸡）上反复做同一件事，记每次的墙钟和本线程的分配
+次数；方块 crate 的测试程序加了一个只在测试里生效的计数分配器（`alloc_count.rs`，和游戏 crate 的同名
+模块一样）。九项：潮涌核心逐刻 / 只量重挑目标、放画、展示框共存检查、找结、拴到栅栏、点结、结的
+移除通知、潜行转拴。
+
+### 待编号.2 新查询：按所在段的官方顺序借读整行（`a7c902e96`）
+
+`EntityStore::for_each_row_by_home_section(area, types, visit)`：碰撞箱和 `area` 相交、类型在
+`types` 里、而且**所在段**（`blockPosition()` 那一段）落在官方扫的段范围里的实体，每个访问一次，
+把整行（公开数据 + 私有状态）借给 `visit`。
+
+- 候选从空间索引取（实体登记在碰撞箱盖到的每一段），只读过了记录碰撞箱筛选的那几行；
+- 段范围照 `EntitySectionStorage.forEachAccessibleNonEmptySection`：x / z 外扩 2 格、y 往下 4 格往上
+  0 格，`posToSectionCoord = floor >> 4`；
+- 顺序：官方外层段 x 升序，同一个 x 里按 `SectionPos.asLong` 升序（`getChunkSections` 的
+  `subSet`，所以负的 z / y 排在正的后面），合起来就是有符号打包键升序；段内官方是进段先后，这里和
+  已有的 `for_each_in_section_order` 一样用 uid 近似；
+- 和 `for_each_in_section_order` 不同，跨段的实体只访问一次（官方每个实体只在所在段里）。
+  `for_each_in_section_order` 现有的调用方没有动。
+
+候选缓冲借线程本地的 `QueryScratch`（多了一个 `(段键, uid, 行号)` 向量），回调里嵌套的查询拿新的一份。
+
+### 待编号.3 各调用点怎么改
+
+- **潮涌核心**（`a7c902e96`）：`getEntitiesOfClass(LivingEntity, AABB(pos).inflate(8), Enemy && isInWaterOrRain)`
+  → 上面的新查询；`isInWaterOrRain` 要的 `wasTouchingWater` 在私有状态里，所以借整行。候选只存 UUID，
+  再 `Util.getRandom`。
+- **画 / 展示框放置**（`11f9d8404`）：结果只看「有没有冲突」，和顺序无关，换成 tick 路径已经在用的
+  按类型范围查询（`pop_box` 里的画、展示框、荧光展示框）。
+- **拴绳**（`8395afdc2`）：`leash.rs` 加 `leashable_area` / `public_leash_holder` / `leashed_in_area`
+  （`leashableInArea`）/ `leashed_to`（`leashableLeashedTo`，牵引者先按玩家找、再找实体表，取碰撞盒
+  中心）/ `player_bounding_box`。`bindPlayerMobs`、结的两圈、`notifyLeasheeRemoved`、
+  `dropAllLeashConnections`、潜行转拴都走它们；`getKnot` 在栅栏 ±1 格的盒子里按类型找；`is_knot`
+  读一行公开数据；结的 `canHaveALeashAttachedTo` 只克隆那一个候选。
+- **试炼刷怪笼**（`55450eb12`）：`spawn_ominous_item` / `ominous_candidates` 多传
+  `currentMobs` 和配置里的 `required_player_range`，按 UUID 查这几行。
+- **`tick_entities_kept`**（`f18223a5e`）：只克隆这一拍没 tick 过的行，已 tick 的 id 放进集合，不再
+  O(N²) 比。`live_entities()` 本身留给测试和对拍，文档注明。
+
+### 待编号.4 和字节码对出来的差异（这一轮一并改了）
+
+逐处对照 26.3 字节码（`javap -c -p`），下面这些原实现和官方不一样，改成了官方的样子：
+
+1. **潮涌核心的候选顺序**：原来按 uid，官方按段顺序建表再 `nextInt(size)`；范围里有两只以上候选时
+   挑中的不同。现在按段顺序。
+2. **拴绳结点击**：两圈原来都不看范围（整个世界里拴着的都算），官方是 `leashableLeashedTo(player)`
+   / `leashableLeashedTo(knot)`，即牵引者碰撞盒中心 ±16 格；第二圈（结 → 玩家）原来没有
+   `canHaveALeashAttachedTo(player)`，离玩家超过断绳距离的也会转回去。
+3. **`notifyLeasheeRemoved` / `dropAllLeashConnections`**：原来看整个世界，官方只看牵引者周围
+   32 格的盒子。
+4. **潜行转拴的范围中心**：原来用被点生物的脚底，官方 `leashableInArea(this, ...)` 用碰撞盒中心
+   （y 差半个身高）。
+5. **试炼刷怪笼放不祥物品的位置**：原来把**全世界**活着的生物都当候选，官方只取这台刷怪笼
+   `currentMobs` 里活着、离中心不超过 `required_player_range` 的；原来范围用缺省 14 而不是配置值；
+   附近没有玩家时原来照样抽 `nextBoolean` 往下走（只要世界里有生物），官方直接返回。
+
+只记下、没有改的（不在这一轮的范围里，或者改了要动别的系统）：
+
+- 段内顺序：官方是实体进段的先后，这里用 uid 近似（已有的 `for_each_in_section_order` 同样）；
+  `Visibility.isAccessible` 的段筛选没有对应（Bamboo 的表里没有不可访问的段）；碰撞箱比 4 格还高 /
+  比 4 格还宽的实体从更远的段伸进来时官方漏掉，新查询照样漏掉。
+- 试炼刷怪笼：`currentMobs` 官方是 `HashSet<UUID>` 的迭代顺序，这里是 UUID 升序；玩家表没按
+  `detectedPlayers`、创造 / 旁观、活着筛；官方每刻先从战利品表抽一件（消耗 `level.random`）再看冷却，
+  Bamboo 先看冷却。
+- 拴绳结点击和 `bindPlayerMobs` 都没发 `GameEvent.BLOCK_ATTACH`。
+- `World::nearby_leashed_to`（剪刀剪生物用）走 `for_each_in_section_order`，跨段的实体会重复出现；
+  第二次 `begin_drop_leash` 返回空，没有可见影响。
+
+### 待编号.5 对照
+
+**固定工作量基准**，A/B/A/B，每项单独起进程（`BENCH_SCAN_ONLY`），进程指令数用 `/usr/bin/time -l`
+扣掉只搭场景（`BENCH_SCAN_ROUNDS=0`）的那次；墙钟取 p50（潮涌核心逐刻那项大部分刻不扫，取均值）。
+2000 个实体、每项 20 次（负载 42–47）：
+
+| 项目 | 改前 p50 | 改后 p50 | 改前指令 / 次 | 改后指令 / 次 | 改前分配 / 次 | 改后分配 / 次 |
+|---|---|---|---|---|---|---|
+| 潮涌核心逐刻（均值） | 131 / 137 µs | 0.52 / 0.22 µs | 0.92M | 1.3k | 418 | 0.1 |
+| 潮涌核心重挑目标 | 5.35 / 4.98 ms | 2.29 / 2.13 µs | 38.0M | 49.9k | 16749 | 3.4 |
+| 放一幅画 | 430 / 456 ms | 101 / 95 µs | 3426M | 2.30M | 1567210 | 2.4 |
+| 展示框共存检查 | 7.97 / 7.65 ms | 0.42 / 0.42 µs | 73.6M | 10.2k | 33344 | 0.0 |
+| 找结 | 4.86 / 4.94 ms | 0.04 / 0.04 µs | 37.9M | 1.8k | 16704 | 0.0 |
+| 拴到栅栏 | 10.1 / 10.9 ms | 1.67 / 1.67 µs | 112M | 43.4k | 33410 | 2.1 |
+| 点结（牛转回玩家） | 20.4 / 19.4 ms | 8.54 / 8.25 µs | 149M | 15–31k | 66818 | 30 |
+| 结的移除通知 | 9.74 / 9.59 ms | 0.71 / 0.75 µs | 74.5M | 18.4k | 33408 | 1.0 |
+| 潜行转拴 | 4.80 / 4.93 ms | 1.63 / 1.63 µs | 38.2M | 41.6k | 16705 | 1.0 |
+
+改后只做 20 次时指令数的差落在搭场景的抖动里（几十万条），改后两列指令和分配取同一二进制 2000 次的
+单独测量（负载 13）；「点结」那项 2000 次时基准没有清牛身上攒的 `LeashLink` 事件，候选克隆越来越贵，
+所以取 20 次的数。8000 个实体、每项 5 次（负载 20–26），改前随实体数线性涨，改后基本不变：
+
+| 项目 | 改前 p50 | 改后 p50 | 改前指令 / 次 | 改后指令 / 次 |
+|---|---|---|---|---|
+| 潮涌核心逐刻（均值） | 629 / 648 µs | 0.78 / 0.91 µs | 4.35M | 1.8k |
+| 潮涌核心重挑目标 | 24.0 / 26.8 ms | 4.9 / 3.4 µs | 176M | 70.8k |
+| 放一幅画 | 1447 / 1460 ms | 96 / 102 µs | 13728M | 2.48M |
+| 拴到栅栏 | 41.0 / 40.3 ms | 5.6 / 4.7 µs | 472M | 93.1k |
+| 点结 | 75.6 / 84.9 ms | 15.8 / 16.0 µs | 618M | — |
+| 结的移除通知 | 44.9 / 51.9 ms | 3.5 / 4.4 µs | 324M | 62.8k |
+
+拴绳那几项改后随实体**密度**涨（32 格盒子里的候选多了），和官方一样。
+
+**平常的刻**：这几处平常不跑，`tick-bench` A/B/A/B（各 1500 刻，负载 6–9）：`islands-8` 进程指令
+92.36M / 92.37M → 92.38M / 92.45M / 刻，世界线程 CPU 5.07 / 4.87 → 4.88 / 4.98 ms / 刻；`spread-16`
+12.84M / 12.82M → 12.80M / 12.80M，0.572 / 0.577 → 0.577 / 0.575 ms。都在噪声里，没有变慢。
+
+### 待编号.6 一致性和验收
+
+在最终代码提交（`f18223a5e`，`origin/main` 没有新提交）上：`entity-oracle` 163 例 3513 步、`move-oracle` 116 例、
+`machine java`（含 6 组潮涌核心共 455 刻）、`natural-spawn` 3173 例、`trade-oracle` 1916 例都是 0 不一致；
+`cache_diff 4000` 和 `cache_diff 4000 immediate` 0 刻不一致；`mob-oracle java --show 2000` 237 处（和改前
+相同，场景里有拴到栅栏、解开、栅栏被拆、剪绳这几组拴绳）。
+
+`cargo fmt --all --check`、`cargo clippy --workspace --all-targets` 0 警告；`cargo test -p mc-bamboo-blocks`
+1653 项、`cargo test -p mc-bamboo-game` 2340 项全过（忽略的都是手动基准）。协议探针两种口径（`tools/probe.sh . 35800`；
+`PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default`，35810）都是 951/951，正常关服，存档目录检查通过。
+
+新测试：`store` 的段顺序（负的 z / y 排在正的后面、同段按 uid、和 uid 顺序不同）和段范围（跨段只访问一次、
+脚底比查询盒低 4 格以上的巨人不访问、外扩 2 格扫到隔壁段的巨人、类型筛选）；潮涌核心按段顺序抽目标
+（不在水里的僵尸、牛不算）；`leashableInArea` 的段顺序和 32 格盒子；结的第一圈只收玩家周围 32 格里的、
+第二圈要 `canHaveALeashAttachedTo(player)`；试炼刷怪笼的生物候选只取记着的、活着的、范围里的。
+
+改坏确认（都在改回后重跑通过）：
+
+1. 新查询按 uid 排序而不是段顺序 → `home_section_order_follows_the_vanilla_section_walk`、
+   `a_new_target_is_drawn_in_vanilla_section_order`、`leashables_in_area_come_in_vanilla_section_order` 失败；
+2. 段范围 x 方向不外扩（少扫一圈）→ `home_section_query_visits_each_entity_once_within_the_vanilla_range` 失败；
+3. 结的第二圈去掉 `canHaveALeashAttachedTo(player)` → `a_knot_hands_back_only_leashables_within_reach_of_the_player` 失败；
+4. 试炼刷怪笼去掉距离判定 → `ominous_item_mobs_are_the_tracked_live_ones_in_range` 失败；
+5. 放置共存检查永远不冲突 → `coexistence_diode_support_and_real_comparator_match_vanilla` 失败。
+
+### 待编号.7 没做的
+
+- 别的「整表扫一遍再挑」的写法不是 `live_entities()`，是 `entity_ids()` 再逐个 `entity()` 克隆：爆炸
+  （`explosion.rs` 两处）、末影水晶、烟花、猪灵 AI、悬挂物、发射器两处、区域效果云、掉落物、`ctx.rs`
+  一处、方块实体休眠。这一轮没量也没改，留给下一轮按同样的办法先量再改。
+- `for_each_in_section_order` 跨段实体每段访问一次的老问题没有改（现有调用方的结果会变，要逐个核对）。
+- 段内顺序、`currentMobs` 的 `HashSet` 顺序、试炼刷怪笼的玩家表筛选和战利品抽取时机、拴绳的
+  `BLOCK_ATTACH` 游戏事件，见上面 待编号.4。
