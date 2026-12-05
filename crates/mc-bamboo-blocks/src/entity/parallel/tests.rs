@@ -3,6 +3,7 @@
 use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_protocol::item::ItemStack;
 
+mod batch_view;
 mod shared_pickup;
 
 use crate::{
@@ -651,7 +652,6 @@ fn both_drives_read_the_same_weather_facts() {
 /// 不返回自己：范围查询要排除自己，剩下的按 uid 升序、一个不少。
 #[test]
 fn the_shared_snapshot_excludes_the_entity_being_ticked() {
-    let blocks = flat_blocks();
     let mut level = TestLevel::new();
     let mut ticks = BlockTicks::new();
     {
@@ -666,7 +666,7 @@ fn the_shared_snapshot_excludes_the_entity_being_ticked() {
     let area = Aabb::new(-1.0, 60.0, -1.0, 2.0, 80.0, 2.0);
     let entities = level.entities_mut_for_test();
     let (uids, rows, states) = entities.take_states_for_tick();
-    let seen = shared_rows_in(&uids, &rows, entities, &blocks, area);
+    let seen = shared_rows_in(&uids, &rows, entities, area);
     assert_eq!(uids.len(), 4);
     for (index, seen) in seen.iter().enumerate() {
         assert_eq!(seen.len(), 3, "uid={}", uids[index]);
@@ -691,7 +691,6 @@ fn the_shared_snapshot_excludes_the_entity_being_ticked() {
 fn an_entity_context_never_sees_itself() {
     use crate::entity::ctx::{EntityCtx, PreciseCtx};
 
-    let blocks = flat_blocks();
     let mut level = TestLevel::new();
     let mut ticks = BlockTicks::new();
     {
@@ -730,7 +729,7 @@ fn an_entity_context_never_sees_itself() {
     let parallel = {
         let entities = level.entities_mut_for_test();
         let (all, rows, states) = entities.take_states_for_tick();
-        let seen = shared_rows_in(&all, &rows, entities, &blocks, area);
+        let seen = shared_rows_in(&all, &rows, entities, area);
         entities.restore_states(&rows, states);
         seen
     };

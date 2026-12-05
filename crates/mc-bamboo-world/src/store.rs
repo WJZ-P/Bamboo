@@ -25,7 +25,7 @@ use crate::{
 
 mod borrowed;
 
-pub use borrowed::ChunkStoreMut;
+pub use borrowed::{ChunkStoreMut, ChunkStoreRef};
 
 /// 世界里的全部区块。
 ///

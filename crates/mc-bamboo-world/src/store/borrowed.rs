@@ -1,12 +1,17 @@
-//! 独占借用区块表的读方块：记住上一次读到的区块，同一个区块里连着读时不再查区块表。
+//! 借用区块表的读方块：记住上一次读到的区块，同一个区块里连着读时不再查区块表。
 //!
 //! 方块逻辑（红石、邻居更新、随机刻）一刻里读几万次方块，九成五和上一次落在同一个区块里，
 //! 每次都要先算坐标的哈希、再在区块表里探测一次。这里把上一次命中的区块记下来，
 //! 坐标相同就直接读它。见 `docs/performance-optimizations.md` 里「读方块少查一次区块表」一节。
 //!
-//! Block reads through an exclusively borrowed chunk store remember the chunk
-//! of the previous read, so consecutive reads in one chunk skip the table
-//! lookup (hash plus probe).
+//! 两种借法各一个视图：[`ChunkStoreMut`] 独占借用，给方块层（读写交错）；[`ChunkStoreRef`]
+//! 共享借用，给实体并行驱动的算阶段（只读，每批任务一份）。
+//!
+//! Block reads through a borrowed chunk store remember the chunk of the
+//! previous read, so consecutive reads in one chunk skip the table lookup
+//! (hash plus probe). [`ChunkStoreMut`] borrows exclusively for the block
+//! layer; [`ChunkStoreRef`] borrows shared for the entity compute phase, one
+//! per batch of jobs.
 
 use std::{
     cell::Cell,
@@ -97,6 +102,89 @@ impl DerefMut for ChunkStoreMut<'_> {
     }
 }
 
+/// 共享借用的 [`ChunkStore`]，只读。[`block`](Self::block) 记住上一次读到的区块；别的读经
+/// [`Deref`] 原样交给区块表。
+///
+/// 记住的是带 `'a` 的普通引用，没有裸指针、没有 `unsafe`，也不需要失效：
+///
+/// - 这个结构活着，`'a` 的共享借用就活着，借用检查器不让任何人拿到 `&mut ChunkStore`。
+///   改方块、装卸区块、表扩容搬家全都要 `&mut self`，所以记下的区块一直在原地、内容不变。
+///   区块里唯一的内部可变部分是段的方块哈希（`OnceLock`，只缓存哈希），不挪区块、不改方块。
+/// - 引用活不过 `'a`：缓存不在 [`ChunkStore`] 里，克隆区块表、把区块表交给别的线程都带不走它。
+/// - 带 `Cell`，所以不是 `Sync`：一份视图只在一条线程上用，几条线程共享同一张区块表时各建
+///   各的。它是 `Send`（里面只有共享引用），可以建好再交给另一条线程。
+///
+/// The remembered chunk is a plain `'a` reference: no raw pointer, no
+/// `unsafe`, and nothing to invalidate. While this view lives the shared
+/// borrow lives, so nobody can obtain `&mut ChunkStore`, and every path that
+/// edits, loads, unloads or rehashes chunks takes `&mut self`. The `Cell`
+/// makes it `!Sync`: one view per thread; threads sharing a store each build
+/// their own. It is `Send`, holding only shared references.
+pub struct ChunkStoreRef<'a> {
+    store: &'a ChunkStore,
+    /// 上一次 [`block`](Self::block) 读到的区块和它的坐标。
+    last: Cell<Option<(ChunkPos, &'a Chunk)>>,
+}
+
+impl<'a> ChunkStoreRef<'a> {
+    /// 借着 `store`，还没记住任何区块。
+    pub const fn new(store: &'a ChunkStore) -> Self {
+        Self {
+            store,
+            last: Cell::new(None),
+        }
+    }
+
+    /// 同 [`ChunkStore::block`]，结果完全相同；和上一次读同一个区块时不查区块表。
+    ///
+    /// Same as [`ChunkStore::block`] with the same result; reading the chunk
+    /// of the previous read skips the table lookup.
+    #[inline(always)]
+    pub fn block(&self, pos: BlockPos) -> Option<u32> {
+        let offset = self.store.world_offset(pos.y)?;
+        let at = pos.chunk();
+        let chunk = match self.last.get() {
+            Some((last, chunk)) if last == at => chunk,
+            _ => {
+                // 没加载的位置不记：「上一次」仍是之前那个加载着的区块。
+                // An unloaded position is not remembered; the previous loaded
+                // chunk stays.
+                let chunk = self.store.loaded_chunk(at)?;
+                self.last.set(Some((at, chunk)));
+                chunk
+            }
+        };
+        Some(chunk.block_at_offset(local(pos.x), offset, local(pos.z)))
+    }
+}
+
+impl Deref for ChunkStoreRef<'_> {
+    type Target = ChunkStore;
+
+    #[inline(always)]
+    fn deref(&self) -> &ChunkStore {
+        self.store
+    }
+}
+
+/// [`ChunkStoreRef`] 是 `Send`、不是 `Sync`，编译期钉住：以后有人给它加了 `Sync`
+/// （比如把 `Cell` 换成原子量），第二个断言会因为两个实现都适用而编译不过。
+///
+/// Pins at compile time that [`ChunkStoreRef`] is `Send` and not `Sync`: if it
+/// ever became `Sync`, both impls below would apply and the second assertion
+/// would stop compiling.
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<ChunkStoreRef<'static>>();
+
+    trait AmbiguousIfSync<Marker> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+    let _ = <ChunkStoreRef<'static> as AmbiguousIfSync<_>>::check;
+};
+
 #[cfg(test)]
 mod tests {
     use mc_bamboo_data::blocks;
@@ -163,6 +251,108 @@ mod tests {
         ] {
             assert_eq!(borrowed.block(pos), borrowed.store.block(pos), "{pos:?}");
         }
+    }
+
+    /// 共享借用的视图：一串跨区块、跨段、出世界、踩到没加载区块的读，每一次都和直接读
+    /// 区块表一样；内容不同的相邻区块不会读串。
+    ///
+    /// The shared view: a run of reads crossing chunks and sections, leaving
+    /// the world and touching unloaded chunks matches the store every time,
+    /// and neighbouring chunks with different contents are never mixed up.
+    #[test]
+    fn shared_reads_match_the_store_across_chunks() {
+        let mut store = loaded_square(1);
+        // 每个区块在同一个局部坐标上放不同的方块：拿错区块一定读错。
+        // A different block at the same local cell of every chunk, so reading
+        // the wrong chunk always shows.
+        let marks = [blocks::STONE, blocks::DIRT, blocks::GRASS_BLOCK];
+        for x in -1..=1_i32 {
+            for z in -1..=1_i32 {
+                let by_x = marks[(x + 1) as usize];
+                assert!(store.set_block(BlockPos::new(x * 16 + 3, -60, z * 16 + 5), by_x));
+                let by_z = marks[(z + 1) as usize];
+                assert!(store.set_block(BlockPos::new(x * 16 + 4, 70, z * 16 + 5), by_z));
+            }
+        }
+        let view = ChunkStoreRef::new(&store);
+        // 沿 x 来回穿过区块边界，再沿 z 穿；中间夹着世界外和没加载的位置。
+        // Back and forth over chunk borders along x, then along z, with
+        // out-of-world and unloaded positions in between.
+        let mut path = Vec::new();
+        for x in -40..40 {
+            path.push(BlockPos::new(x, -60, 5));
+            path.push(BlockPos::new(x, 70, 5));
+            path.push(BlockPos::new(-x, -60, 5));
+        }
+        for z in -40..40 {
+            path.push(BlockPos::new(3, -60, z));
+            path.push(BlockPos::new(4, 70, z));
+            path.push(BlockPos::new(3, -65, z));
+            path.push(BlockPos::new(3, 320, z));
+            path.push(BlockPos::new(3 + 16, -60, -z));
+            path.push(BlockPos::new(4 - 16, 70, z));
+        }
+        let mut loaded = 0;
+        let mut unloaded = 0;
+        for pos in path {
+            let direct = store.block(pos);
+            assert_eq!(view.block(pos), direct, "{pos:?}");
+            loaded += usize::from(direct.is_some());
+            unloaded += usize::from(direct.is_none());
+        }
+        assert!(loaded > 300 && unloaded > 100, "{loaded} / {unloaded}");
+    }
+
+    /// 没加载的位置读成 `None`，也不顶掉「上一次」：紧接着读回原来的区块仍然对，
+    /// 读另一个加载着的区块也不会拿到之前记的那个。
+    ///
+    /// An unloaded position reads `None` without replacing the remembered
+    /// chunk: the next read of the old chunk is still right, and a read of
+    /// another loaded chunk does not get the remembered one.
+    #[test]
+    fn shared_reads_of_unloaded_chunks_never_fall_back_to_the_last_chunk() {
+        let mut store = loaded_square(0);
+        let here = BlockPos::new(3, -60, 5);
+        assert!(store.set_block(here, blocks::STONE));
+        let view = ChunkStoreRef::new(&store);
+        assert_eq!(view.block(here), Some(blocks::STONE));
+        // 同一个局部坐标、隔壁没加载的区块。
+        // The same local cell in the unloaded neighbour.
+        assert_eq!(view.block(BlockPos::new(3 + 16, -60, 5)), None);
+        assert_eq!(view.block(BlockPos::new(3, -60, 5 - 16)), None);
+        assert_eq!(view.block(here), Some(blocks::STONE));
+        // 世界外的高度不查区块表，也不动「上一次」。
+        // Heights outside the world neither look a chunk up nor touch the memory.
+        assert_eq!(view.block(BlockPos::new(3, 400, 5)), None);
+        assert_eq!(view.block(here), Some(blocks::STONE));
+    }
+
+    /// 视图是按借用建的：区块表改过以后新建的视图读到新内容（旧视图在改之前就得放掉，
+    /// 借用检查器不让它活到那时候）。无限模式下没改过的位置读共用的模板。
+    ///
+    /// Views are built per borrow: a view made after an edit reads the new
+    /// contents (an older view must be dropped before the edit; the borrow
+    /// checker does not let it live that long). Infinite mode reads the
+    /// shared template for untouched positions.
+    #[test]
+    fn a_fresh_shared_view_sees_edits_and_the_template() {
+        let mut store = ChunkStore::flat();
+        let far = BlockPos::new(1000, -64, 1000);
+        {
+            let view = ChunkStoreRef::new(&store);
+            assert_eq!(view.block(far), Some(blocks::BEDROCK));
+            assert_eq!(view.block(far.above()), view.store.block(far.above()));
+        }
+        assert!(store.set_block(far, blocks::STONE));
+        let view = ChunkStoreRef::new(&store);
+        assert_eq!(view.block(far), Some(blocks::STONE));
+        assert_eq!(
+            view.block(BlockPos::new(1000, -64, 1100)),
+            Some(blocks::BEDROCK)
+        );
+        // 别的读原样交给区块表。
+        // Other reads go to the store unchanged.
+        assert!(view.is_loaded(far.chunk()));
     }
 
     /// 无限超平坦模式：没改过的位置读共用的模板，记住模板也没问题。

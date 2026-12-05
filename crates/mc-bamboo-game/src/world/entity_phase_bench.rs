@@ -462,3 +462,405 @@ fn pasture_500_alloc_count() {
         mean_allocs / alive.max(1) as f64,
     );
 }
+
+/// 一直回确认，直到连着几刻既没有新的区块批次、也没有等着交付的区块。
+///
+/// Acknowledge batches until a few ticks in a row bring no new chunk batch and
+/// nothing is waiting to be delivered.
+fn settle_loaded(scene: &mut Scene) {
+    let mut quiet = 0;
+    for _ in 0..1200 {
+        scene.server.tick();
+        let mut batches = 0;
+        for client in &scene.clients {
+            let finished = client
+                .take_ids()
+                .into_iter()
+                .filter(|&id| id == clientbound::CHUNK_BATCH_FINISHED)
+                .count();
+            for _ in 0..finished {
+                scene.server.acknowledge_batch(client, 64.0);
+            }
+            batches += finished;
+        }
+        quiet = if batches == 0 && scene.server.world.master.host.posted_len() == 0 {
+            quiet + 1
+        } else {
+            0
+        };
+        if quiet >= 5 {
+            return;
+        }
+    }
+}
+
+/// 整个进程到现在退休的指令数和用掉的周期数（只有 macOS 读得到）。
+///
+/// Instructions retired and cycles used by the whole process so far (macOS only).
+#[cfg(target_os = "macos")]
+fn process_counters() -> Option<(u64, u64)> {
+    // SAFETY: `rusage_info_v4` 全是整数，全零合法；内核只写这个结构。
+    // SAFETY: `rusage_info_v4` is all integers, so all-zero is valid; the kernel only writes it.
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // SAFETY: 指针指向上面这个活着的结构，大小和 `RUSAGE_INFO_V4` 对应。
+    // SAFETY: the pointer is to the live struct above, sized for `RUSAGE_INFO_V4`.
+    let status = unsafe {
+        libc::proc_pid_rusage(
+            std::process::id() as libc::c_int,
+            libc::RUSAGE_INFO_V4,
+            (&raw mut info).cast(),
+        )
+    };
+    (status == 0).then_some((info.ri_instructions, info.ri_cycles))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_counters() -> Option<(u64, u64)> {
+    None
+}
+
+/// 已排好序的样本里的分位数，单位毫秒。
+fn quantile_ms(sorted: &[u64], q: f64) -> f64 {
+    let index = ((sorted.len() as f64 - 1.0) * q).round() as usize;
+    sorted[index] as f64 / 1e6
+}
+
+/// [`entity_driver_scenes`] 的三个场景，都在已加载模式的超平坦地面上、以出生区块为中心。
+///
+/// The three scenes of [`entity_driver_scenes`], on loaded-mode superflat
+/// ground around the spawn chunk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriverScene {
+    /// `mob_stress` 的 `pasture-500`：围栏里 500 只牛羊猪鸡游走。
+    Pasture,
+    /// `mob_stress` 的 `chase-obstacles`：200 只僵尸绕过石墙和坑追一名绕圈走的玩家。
+    Chase,
+    /// `mob_stress` 的 `tower-3x3`：350 头牛挤在 3×3 的石墙里，关掉挤压伤害。
+    Tower,
+}
+
+impl DriverScene {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "pasture" => Self::Pasture,
+            "chase" => Self::Chase,
+            "tower" => Self::Tower,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pasture => "pasture-500",
+            Self::Chase => "chase-obstacles",
+            Self::Tower => "tower-3x3",
+        }
+    }
+}
+
+/// 场景中心（出生区块中间）和生物脚下那一层。
+const DRIVER_CENTER: (i32, i32) = (8, 8);
+const DRIVER_FLOOR: i32 = super::tests::SPAWN_Y as i32;
+
+/// 摆好一个场景，返回场景和生物数。玩家是生存模式、不会受伤（僵尸才会把他当目标）。
+///
+/// Build one scene. The player is in survival and takes no damage, so zombies
+/// keep targeting them.
+fn driver_scene(kind: DriverScene) -> (Scene, usize) {
+    use mc_bamboo_blocks::entity::mob::MobType;
+
+    let mut server = Harness::new_with_island_threads(VIEW, true, 0);
+    server
+        .world
+        .master
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .expect("主世界时钟")
+        .set_total_ticks(18_000);
+    server.world.publish_global();
+    let client = server.join_with("bot0", client_requesting(VIEW as i8));
+    server.tick();
+    server.confirm_teleport(&client);
+    server.load_player(&client);
+    let (cx, cz) = DRIVER_CENTER;
+    let floor = DRIVER_FLOOR;
+    let center = Vec3::new(f64::from(cx) + 0.5, f64::from(floor), f64::from(cz) + 0.5);
+    server.move_to_position(&client, center);
+    let mut scene = Scene {
+        server,
+        clients: vec![client],
+    };
+    settle_loaded(&mut scene);
+    let id = scene.clients[0].id;
+    {
+        let player = scene.server.region().players.get_mut(&id).expect("刚进服");
+        player.game_mode = GameMode::Survival;
+        player.health.invulnerable_time = i32::MAX;
+    }
+
+    let at = |x: i32, y: i32, z: i32| BlockPos::new(cx + x, y, cz + z);
+    let stand = |x: f64, z: f64| {
+        Vec3::new(
+            f64::from(cx) + x + 0.5,
+            f64::from(floor),
+            f64::from(cz) + z + 0.5,
+        )
+    };
+    let mut mobs: Vec<(MobType, Vec3)> = Vec::new();
+    match kind {
+        DriverScene::Pasture => {
+            let count = number_from_env("BENCH_PASTURE_MOBS", 500);
+            let side = (count as f64).sqrt().ceil() as i32;
+            let half = side + 8;
+            for along in -half..=half {
+                for edge in [-half, half] {
+                    for y in [floor, floor + 1] {
+                        scene
+                            .server
+                            .set_block(at(along, y, edge), blocks::OAK_FENCE);
+                        scene
+                            .server
+                            .set_block(at(edge, y, along), blocks::OAK_FENCE);
+                    }
+                }
+            }
+            let kinds = [MobType::Cow, MobType::Sheep, MobType::Pig, MobType::Chicken];
+            for i in 0..count {
+                let x = (i as i32 % side) - side / 2;
+                let z = (i as i32 / side) - side / 2;
+                mobs.push((kinds[i % kinds.len()], stand(f64::from(x), f64::from(z))));
+            }
+        }
+        DriverScene::Chase => {
+            // 四道三格高的石墙，中间留缺口；几个 2×2、三格深的坑。
+            // Four stone walls three high with a gap each, and a few 2×2 pits three deep.
+            for along in -30_i32..=30 {
+                if along.abs() < 6 {
+                    continue;
+                }
+                for y in floor..floor + 3 {
+                    for edge in [-16, 16] {
+                        scene.server.set_block(at(along, y, edge), blocks::STONE);
+                        scene.server.set_block(at(edge, y, along), blocks::STONE);
+                    }
+                }
+            }
+            for (x, z) in [(24, 0), (-24, 0), (0, 24), (0, -24)] {
+                for dx in 0..2 {
+                    for dz in 0..2 {
+                        for depth in 1..=3 {
+                            scene
+                                .server
+                                .set_block(at(x + dx, floor - depth, z + dz), blocks::AIR);
+                        }
+                    }
+                }
+            }
+            for i in 0..200 {
+                let angle = f64::from(i) * std::f64::consts::TAU / 200.0;
+                let radius = 8.0 + f64::from(i % 9) * 9.0;
+                mobs.push((
+                    MobType::Zombie,
+                    stand(angle.cos() * radius, angle.sin() * radius),
+                ));
+            }
+        }
+        DriverScene::Tower => {
+            let side = 3;
+            // 挤压伤害会把塔里的牛一批批打死，量不到稳定的推挤和碰撞。
+            // Cramming damage would kill the cows off; turn it off for a steady load.
+            let _ = scene
+                .server
+                .world
+                .master
+                .global
+                .rules_mut()
+                .assign(mc_bamboo_data::gamerules::MAX_ENTITY_CRAMMING, "0");
+            scene.server.world.publish_global();
+            for along in -1..=side {
+                for edge in [-1, side] {
+                    for y in floor..floor + 3 {
+                        scene
+                            .server
+                            .set_block(at(along + 4, y, edge + 4), blocks::STONE);
+                        scene
+                            .server
+                            .set_block(at(edge + 4, y, along + 4), blocks::STONE);
+                    }
+                }
+            }
+            for i in 0..350 {
+                let x = i % side + 4;
+                let z = i / side % side + 4;
+                mobs.push((MobType::Cow, stand(f64::from(x), f64::from(z))));
+            }
+        }
+    }
+    let count = mobs.len();
+    for (mob, position) in mobs {
+        let uid = scene
+            .server
+            .spawn_entity(Entity::by_mob_type(mob, position));
+        if kind == DriverScene::Chase {
+            // 和 `mob_stress` 一样直接给目标：等价于「已经看见玩家」，A* 稳定有活干。
+            // Set the target directly like `mob_stress`, so A* always has work.
+            scene.server.region().entities.with_mut(uid, |entity| {
+                entity.with_mob(|_, mob| mob.target = Some(id.0));
+            });
+        }
+    }
+    (scene, count)
+}
+
+/// 并行驱动读方块的基准：`mob_stress` 的牧场、绕障追逐、刷怪塔三个场景搬到正式服务端的
+/// 区块表上（已加载模式），每刻推进岛的时钟后只跑实体阶段。
+///
+/// 环境变量：`BENCH_SCENE`（逗号分隔的 `pasture` / `chase` / `tower`，缺省三个都跑）、
+/// `BENCH_ENTITY_THREADS`（缺省是 `bamboo.toml` 自动落到的线程数；0 = 精确驱动）、
+/// `BENCH_WARMUP`（缺省 200 刻）、`BENCH_TICKS`（缺省 1000 刻）、
+/// `BENCH_SERVER_DEFAULTS=1`（生物那几项换成 `bamboo.toml` 的缺省：推挤上限 8、降频 32 / 休眠 64、
+/// 独立寻路阶段和失败冷却；不设时是官方逐位一致的那一套）。
+///
+/// The parallel driver's block reads: the pasture, obstacle chase and mob tower
+/// scenes of `mob_stress` on the production chunk store (loaded mode); every
+/// tick advances the island clock and runs the entity phase only.
+#[test]
+#[ignore = "基准，用 release 手动跑"]
+fn entity_driver_scenes() {
+    let scenes: Vec<DriverScene> = std::env::var("BENCH_SCENE")
+        .unwrap_or_else(|_| "pasture,chase,tower".to_owned())
+        .split(',')
+        .filter_map(|name| DriverScene::parse(name.trim()))
+        .collect();
+    let threads = number_from_env(
+        "BENCH_ENTITY_THREADS",
+        crate::world::recommended_entity_threads(),
+    );
+    let warmup = number_from_env("BENCH_WARMUP", 200);
+    let ticks = number_from_env("BENCH_TICKS", 1000).max(1);
+    let server_defaults = std::env::var_os("BENCH_SERVER_DEFAULTS").is_some();
+    for kind in scenes {
+        let (mut scene, mobs) = driver_scene(kind);
+        if server_defaults {
+            // `bamboo.toml` 缺省的生物性能项（`BambooConfig::default`），和正式服务端同一套。
+            // The mob performance keys of the `bamboo.toml` defaults, as on a real server.
+            let region = scene.server.region();
+            region.max_entity_collisions = 8;
+            region.mob_throttle_distance = 32;
+            region.mob_sleep_distance = 64;
+            region.mob_wakeups_scale = 1;
+            region.mob_pathfinding_phase = true;
+            region.mob_pathfinding_budget = 0;
+            region.mob_pathfinding_fail_cooldown = true;
+        }
+        let id = scene.clients[0].id;
+        let (cx, cz) = DRIVER_CENTER;
+        let step = |scene: &mut Scene, tick: usize| -> (u64, u64, u64) {
+            let region = scene.server.region();
+            region.advance_tick();
+            if kind == DriverScene::Chase {
+                // 玩家绕半径 4 格的圈走，僵尸的目标一直在动。
+                // The player walks a circle of radius 4, so the target keeps moving.
+                let angle = tick as f64 * 0.05;
+                let position = Vec3::new(
+                    f64::from(cx) + 0.5 + angle.cos() * 4.0,
+                    f64::from(DRIVER_FLOOR),
+                    f64::from(cz) + 0.5 + angle.sin() * 4.0,
+                );
+                crate::player_move::place_player(region, id, position);
+            }
+            region.profiler.restart_lap();
+            let start = Instant::now();
+            let _ = crate::interaction::run_entity_ticks(threads, region, None);
+            let whole = start.elapsed().as_nanos() as u64;
+            if threads == 0 {
+                (whole, whole, 0)
+            } else {
+                (
+                    whole,
+                    region.profiler.phase_nanos_this_tick(Phase::EntityCompute),
+                    region.profiler.phase_nanos_this_tick(Phase::EntityCommit),
+                )
+            }
+        };
+        for tick in 0..warmup {
+            step(&mut scene, tick);
+        }
+        let mut whole = Vec::with_capacity(ticks);
+        let mut compute = Vec::with_capacity(ticks);
+        let mut commit = Vec::with_capacity(ticks);
+        let counters = process_counters();
+        for tick in 0..ticks {
+            let (all, computed, committed) = step(&mut scene, warmup + tick);
+            whole.push(all);
+            compute.push(computed);
+            commit.push(committed);
+        }
+        let counters = counters.zip(process_counters()).map(|(before, after)| {
+            (
+                (after.0 - before.0) as f64 / ticks as f64,
+                (after.1 - before.1) as f64 / ticks as f64,
+            )
+        });
+        let alive = scene.server.world_region().entities.len();
+        // 生物离场景中心的平均水平距离：看得出追逐的僵尸确实围上来了、牧场和塔没有散掉。
+        // Mean horizontal distance from the scene centre: shows the chasing zombies
+        // closed in and the pasture and tower stayed together.
+        let spread = scene
+            .server
+            .world_region()
+            .entities
+            .iter_public()
+            .map(|public| {
+                (public.position.x - f64::from(cx) - 0.5)
+                    .hypot(public.position.z - f64::from(cz) - 0.5)
+            })
+            .sum::<f64>()
+            / alive.max(1) as f64;
+        // 全部实体的位置、速度、朝向逐位折成一个数（和遍历顺序无关）：两个版本、不同线程数跑出来
+        // 必须相同，不同就是行为变了。
+        // Every entity's position, velocity and yaw folded bit for bit into
+        // one number, independent of iteration order: two builds or thread
+        // counts must print the same value, or behaviour changed.
+        let digest = scene
+            .server
+            .world_region()
+            .entities
+            .iter_public()
+            .map(|public| {
+                [
+                    public.position.x.to_bits(),
+                    public.position.y.to_bits(),
+                    public.position.z.to_bits(),
+                    public.delta.x.to_bits(),
+                    public.delta.y.to_bits(),
+                    public.delta.z.to_bits(),
+                    u64::from(public.yaw.to_bits()),
+                    u64::from(public.on_ground),
+                ]
+                .into_iter()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, bits| {
+                    (hash ^ bits)
+                        .wrapping_mul(0x0000_0100_0000_01b3)
+                        .rotate_left(29)
+                })
+            })
+            .fold(0_u64, u64::wrapping_add);
+        whole.sort_unstable();
+        compute.sort_unstable();
+        commit.sort_unstable();
+        let (instructions, cycles) = counters.unwrap_or((0.0, 0.0));
+        println!(
+            "DRIVER-READ scene={} threads={threads} defaults={server_defaults} mobs={mobs} alive={alive} spread={spread:.1} digest={digest:016x} warm={warmup} ticks={ticks} \
+             insn/tick={instructions:.0} cyc/tick={cycles:.0} \
+             entity p50={:.3}ms p95={:.3}ms compute p50={:.3}ms p95={:.3}ms commit p50={:.3}ms p95={:.3}ms",
+            kind.name(),
+            quantile_ms(&whole, 0.5),
+            quantile_ms(&whole, 0.95),
+            quantile_ms(&compute, 0.5),
+            quantile_ms(&compute, 0.95),
+            quantile_ms(&commit, 0.5),
+            quantile_ms(&commit, 0.95),
+        );
+    }
+}

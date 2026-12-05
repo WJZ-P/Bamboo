@@ -35,6 +35,23 @@ use super::{
 /// 方法名和 [`World`] 的只读方法一致，实体逻辑改参数类型时函数体不用改。
 pub trait BlockView {
     fn block_state(&self, pos: BlockPos) -> BlockState;
+    /// 并行驱动的每个工作线程每批任务调一次：实现可以在自己的栈上建一份只归这一批、
+    /// 这条线程用的读视图（比如记住上一次读到的区块），拿它调 `run` **恰好一次**，
+    /// `run` 返回后视图就没了。视图给出的答案必须和 `self` 逐位相同。
+    ///
+    /// 缺省不调 `run`，驱动就直接用共享的这一份。视图只在回调期间借出去，所以它活不过
+    /// 这一批任务，也到不了别的线程；它本身不必是 `Sync`。
+    ///
+    /// Called once per batch of jobs by each worker of the parallel driver:
+    /// an implementation may build a view owned by this batch and this thread
+    /// on its own stack (say, one remembering the last chunk read), call `run`
+    /// with it **exactly once**, and drop it when `run` returns. The view must
+    /// answer exactly like `self`.
+    ///
+    /// The default does not call `run`, and the driver then uses the shared
+    /// view directly. The view is only lent for the callback, so it cannot
+    /// outlive the batch or reach another thread, and need not be `Sync`.
+    fn with_batch_view(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
     /// `Level.getBestOwnOrNeighbourSignal(pos)`：`SulfurCube.primeWhenOnPoweredPosition`
     /// 读它判断脚下有没有红石信号。默认没有信号。
     ///

@@ -454,7 +454,7 @@ pub(crate) fn parallel_entity_ticks(
             sea_level: crate::natural_spawn::sea_level_of(global),
             ..ViewFacts::default()
         };
-        let view = crate::entity_view::EntityBlockView::new(crate::entity_view::ReadOnlyWorld {
+        let read_only = crate::entity_view::ReadOnlyWorld {
             chunks,
             biomes: crate::biome_lookup::LevelBiomes::new(chunks, &global.world_gen),
             poi,
@@ -476,7 +476,14 @@ pub(crate) fn parallel_entity_ticks(
             dragon_fight: dragon_fight
                 .as_deref()
                 .map(crate::dragon_fight::DragonFight::view),
-        });
+        };
+        // 几条工作线程共享这一份；每批任务另在自己的线程上开一份记住上一个区块的视图
+        // （`BlockSource::with_batch_source`），都只活在算阶段里。
+        // The workers share this view; every batch of jobs opens its own
+        // last-chunk view on its thread. Both live only for the compute phase.
+        let view = crate::entity_view::EntityBlockView::new(
+            crate::entity_view::WorldReads::shared(&read_only),
+        );
         let computed = compute(&view, entities, executor);
         profiler.lap(crate::profiler::Phase::EntityCompute);
         computed

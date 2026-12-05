@@ -75,9 +75,24 @@ impl Default for ViewFacts {
 
 /// 一个只需要 `block_state` 的只读视图。形状、射线、流体、边界都从这里推出。
 ///
-/// `Sync` 由实现者的字段保证：算阶段的线程共享同一个引用。
-pub trait BlockSource: Sync {
+/// 这里不要求 `Sync`：算阶段几条线程共享的那一份由并行驱动的参数类型
+/// （`&(dyn BlockView + Sync)`）要求，实现者的字段都是 `Sync` 时 [`SourceView`] 自动满足；
+/// 每批任务自己的视图（[`BlockSource::with_batch_source`]）带着内部可变的缓存，不是 `Sync`。
+///
+/// `Sync` is not required here: the view shared by the compute threads gets
+/// that bound from the parallel driver's parameter type, while a per-batch
+/// view ([`BlockSource::with_batch_source`]) carries an interior-mutable
+/// cache and is not `Sync`.
+pub trait BlockSource {
     fn block_state(&self, pos: BlockPos) -> BlockState;
+    /// [`BlockView::with_batch_view`] 的实现：要给每批任务一份自己的读视图的来源，在自己的
+    /// 栈上建好、套上 [`SourceView`]，拿它调 `run` 恰好一次。缺省不调，驱动用共享的这一份。
+    ///
+    /// The implementation of [`BlockView::with_batch_view`]: a source that
+    /// wants a view per batch builds it on its own stack, wraps it in a
+    /// [`SourceView`] and calls `run` with it exactly once. The default does
+    /// not call `run`, and the driver uses the shared view.
+    fn with_batch_source(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
     fn facts(&self) -> ViewFacts;
     /// 岛级的方块变更版本戳，默认 0（缓存不命中）。
     ///
@@ -463,6 +478,10 @@ impl<T: BlockSource> SourceView<T> {
 impl<T: BlockSource> BlockView for SourceView<T> {
     fn block_state(&self, pos: BlockPos) -> BlockState {
         self.0.block_state(pos)
+    }
+
+    fn with_batch_view(&self, run: &mut dyn FnMut(&dyn BlockView)) {
+        self.0.with_batch_source(run);
     }
 
     fn block_change_stamp(&self) -> u64 {
