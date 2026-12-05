@@ -126,7 +126,7 @@ pub(super) fn encode_patch(patch: &ComponentPatch, depth: u32) -> Result<Dyn> {
         match entry {
             PatchEntry::Removed => entries.push((format!("!{name}"), Dyn::empty_map())),
             PatchEntry::Set(value) => {
-                entries.push((name.to_owned(), components::encode_value(value, depth)?));
+                entries.push((name.into_owned(), components::encode_value(value, depth)?));
             }
         }
     }

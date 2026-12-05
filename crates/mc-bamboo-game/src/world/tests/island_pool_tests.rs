@@ -40,9 +40,14 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// `body` 自己 panic 就原样抛出来。
 fn with_timeout<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     let (done, result) = mpsc::channel();
+    // 测试正文换到这条线程上跑：把起它的线程的标签和启动表绑定带过来。
+    // The test body moves to this thread: carry over the binding of tags and startup
+    // registries of the thread that starts it.
+    let world = mc_bamboo_data::world_data::carry();
     let handle = thread::Builder::new()
         .stack_size(ISLAND_THREAD_STACK)
         .spawn(move || {
+            let _bound = world.bind();
             let _ = done.send(body());
         })
         .unwrap();

@@ -103,7 +103,7 @@ impl LootStack {
                 PatchEntry::Set(value) => {
                     let encoded = components::encode_value(value, 0)
                         .map_err(|error| crate::LootError::Invalid(error.to_string()))?;
-                    out.set_component(name, dyn_to_json(&encoded));
+                    out.set_component(&name, dyn_to_json(&encoded));
                 }
                 PatchEntry::Removed => out.set_component(&format!("!{name}"), Value::Null),
             }

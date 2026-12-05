@@ -2035,6 +2035,9 @@ fn measure_threads(
                 let errors = Arc::clone(&errors);
                 let batch = Arc::clone(&batch);
                 scope.spawn(move || {
+                    // 世界生成读内置标签。
+                    // World generation reads the built-in tags.
+                    let _bound = mc_bamboo_data::world_data::bind_built_in();
                     let worldgen = Worldgen::load().expect("worldgen data");
                     let generator = Generator::new(&worldgen, batch[0].seed).expect("generator");
                     // 下界是按线程存的，每个工作线程自己设一遍。

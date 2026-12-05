@@ -1,36 +1,57 @@
-//! 现在生效的标签：内置的（生成器导出的 [`tags::TAG_GROUPS`]），或者数据包覆盖以后重算的
-//! 一份。
+//! 一份标签：内置的（生成器导出的 [`tags::TAG_GROUPS`]），或者数据包覆盖以后重算的一份。
 //!
-//! 标签查询遍布各个 crate，手里没有上下文可传，所以「现在生效的那一份」是进程里的一个
-//! 指针：读是一次原子读加下标和位测试，`/reload` 换代时整份换掉。换下来的那一份不释放
-//! （还有读者拿着 `&'static`），大小在百 KB 量级；内容和以前装过的一样时重用那一份，所以
-//! 占的份数是出现过的不同内容数，不是重载次数。
+//! 标签查询遍布各个 crate，手里没有上下文可传。每一代数据拥有自己的一份 [`TagSet`]
+//! （`Arc`，没有包动标签时是进程共用的内置那一份），干活的线程在入口把当前世界的那一代
+//! 绑到线程上（见 [`crate::world_data`]），查询读线程局部的指针：一次线程局部读加两次
+//! 下标和一次位测试；进程里没有包编译出来的标签集时连线程局部也不读（`EVERYONE`）。
+//! 一代数据不再有人拿着时，它的标签集随它一起释放。
 //!
-//! 世界生成不读这里：它直接读内置的 [`tags::TAG_GROUPS`]，同一个种子生成的世界不随数据包
-//! 变。
-//!
-//! The tags in effect: the built-in ones (the generator's [`tags::TAG_GROUPS`]) or a set
+//! One set of tags: the built-in one (the generator's [`tags::TAG_GROUPS`]) or a set
 //! rebuilt after data packs override them.
 //!
-//! Tag lookups are spread over every crate with no context to pass along, so "the set in
-//! effect" is one pointer in the process: a read is an atomic load plus an index and a bit
-//! test, and a `/reload` swaps the whole set. A replaced set is never freed (readers hold
-//! `&'static`) and is on the order of a hundred kilobytes; a table whose content was
-//! installed before reuses that set, so the number of sets is the number of distinct
-//! contents seen, not the number of reloads.
-//!
-//! World generation does not read this: it reads the built-in [`tags::TAG_GROUPS`]
-//! directly, so a seed generates the same world whatever the data packs say.
+//! Tag lookups are spread over every crate with no context to pass along. Each data
+//! generation owns its [`TagSet`] (an `Arc`; the built-in one shared by the process when
+//! no pack touches a tag), and every working thread binds the generation of its world at
+//! its entry (see [`crate::world_data`]). A lookup reads the thread-local pointer: one
+//! thread-local read, two indexes and one bit test; while no set compiled from packs is
+//! alive in the process it skips even the thread-local (`EVERYONE`). A generation nobody
+//! holds any more frees its tag set with it.
 
 use std::{
+    any::Any,
     collections::HashMap,
+    ptr,
     sync::{
-        LazyLock, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        Arc, LazyLock, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicPtr, AtomicU64, Ordering},
     },
 };
 
-use crate::{Tag, TagGroup, tags};
+use crate::tags;
+
+/// 进程里没有任何一份包编译出来的标签集活着时指着内置的那一份，否则是空指针。没有那样的
+/// 标签集，每条线程绑着的就只可能是内置的那一份，查询不用再读线程局部：无包的服务器每次
+/// 查询只多一次读。只有 [`COMPILED_ALIVE`] 的锁里面改它。
+///
+/// Points at the built-in set while no set compiled from packs is alive in the process,
+/// and is null otherwise. Without such a set every thread can only be bound to the built-in
+/// one, so a lookup need not read the thread-local at all: a server without tag packs pays
+/// one load per lookup. Only written under the lock of [`COMPILED_ALIVE`].
+static EVERYONE: AtomicPtr<TagSet> = AtomicPtr::new(ptr::null_mut());
+
+/// 活着的、包编译出来的标签集有几份（内置的不算）。
+///
+/// How many sets compiled from packs are alive (the built-in one does not count).
+static COMPILED_ALIVE: Mutex<usize> = Mutex::new(0);
+
+/// 每条线程读到的都是它时返回内置的那一份，否则是空指针（要读线程自己的绑定）。
+///
+/// The built-in set when that is what every thread reads, null otherwise (the thread's own
+/// binding decides).
+#[inline]
+pub(crate) fn everyone() -> *const TagSet {
+    EVERYONE.load(Ordering::Acquire)
+}
 
 /// 一个标签文件的原文：名字和条目。条目里 `#` 开头是引用别的标签，末尾的 `?` 是
 /// `required: false`，名字都带命名空间。
@@ -53,17 +74,49 @@ pub struct TagSourceGroup {
     pub tags: &'static [TagSource],
 }
 
-/// 一份生效的标签：和 [`tags::TAG_GROUPS`] 同样形状的表（内置的组和标签下标不变，数据包
-/// 新加的标签接在各组后面），外加每个标签一份按条目 ID 编号的位集。
+/// 一份标签集里的一个标签和它包含的条目 ID。
 ///
-/// One set of tags in effect: a table shaped like [`tags::TAG_GROUPS`] (built-in groups
-/// and tag indexes unchanged, tags added by data packs appended to their group) plus one
-/// bitset over entry ids per tag.
-pub struct TagSet {
-    /// 可以直接发给客户端（`update_tags`）。
+/// One tag of a set and the entry ids it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetTag {
+    pub name: String,
+    pub ids: Vec<i32>,
+}
+
+/// 一份标签集里一个注册表下的所有标签。
+///
+/// Every tag of one registry in a set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetGroup {
+    pub registry: String,
+    pub tags: Vec<SetTag>,
+}
+
+/// 按一份标签集算出来、跟着它一起释放的缓存，每种一个槽（[`TagSet::derived`]）。
+///
+/// Caches computed from one tag set and freed with it, one slot per kind
+/// ([`TagSet::derived`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DerivedSlot {
+    /// 附魔台和铁砧用的附魔定义表。
     ///
-    /// Ready to send to clients (`update_tags`).
-    pub groups: &'static [TagGroup],
+    /// The enchantment definitions the enchanting table and the anvil use.
+    EnchantmentDefinitions,
+}
+
+const DERIVED_SLOTS: usize = 1;
+
+/// 一份标签：和 [`tags::TAG_GROUPS`] 同样形状的表（内置的组和标签下标不变，数据包新加的
+/// 标签接在各组后面），外加每个标签一份按条目 ID 编号的位集。内容归它自己所有。
+///
+/// One set of tags: a table shaped like [`tags::TAG_GROUPS`] (built-in groups and tag
+/// indexes unchanged, tags added by data packs appended to their group) plus one bitset
+/// over entry ids per tag. It owns its content.
+pub struct TagSet {
+    /// 各注册表的标签，内置的组在内置的下标上。
+    ///
+    /// The tags of every registry, built-in groups at their built-in indexes.
+    pub groups: Vec<SetGroup>,
     /// 和 `groups` 对齐：`bits[组][标签]`。
     ///
     /// Parallel to `groups`: `bits[group][tag]`.
@@ -71,12 +124,41 @@ pub struct TagSet {
     /// 注册表名 → （组下标，标签名 → 标签下标）。
     ///
     /// Registry name → (group index, tag name → tag index).
-    names: HashMap<&'static str, (usize, HashMap<&'static str, usize>)>,
-    /// 每装一份加一；内置的是 0。按标签预算了东西的缓存用它判断失效。
+    names: HashMap<String, (usize, HashMap<String, usize>)>,
+    /// 进程里每编译一份加一；内置的是 0。按标签算过东西、又不归这份标签所有的缓存拿它
+    /// 当键。
     ///
-    /// Incremented with every installed set; the built-in one is 0. Caches derived from
-    /// tags use it to tell when they are stale.
-    pub generation: u64,
+    /// Incremented with every set compiled in the process; the built-in one is 0. Caches
+    /// derived from tags but not owned by the set key on it.
+    pub id: u64,
+    derived: [OnceLock<Box<dyn Any + Send + Sync>>; DERIVED_SLOTS],
+}
+
+impl Drop for TagSet {
+    fn drop(&mut self) {
+        if self.id == 0 {
+            return;
+        }
+        // 先取内置的那一份：它第一次初始化时自己要拿下面这把锁。
+        // The built-in set first: its first initialisation takes the lock below itself.
+        let built_in = Arc::as_ptr(Self::built_in()).cast_mut();
+        let mut alive = COMPILED_ALIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *alive -= 1;
+        if *alive == 0 {
+            // 最后一份包编译的标签集没了：没有线程还绑着它（绑着就拿着它的 `Arc`）。
+            // The last compiled set is gone, and no thread is still bound to one (a binding
+            // holds its `Arc`).
+            EVERYONE.store(built_in, Ordering::Release);
+        }
+    }
+}
+
+impl std::fmt::Debug for TagSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TagSet").field("id", &self.id).finish()
+    }
 }
 
 fn bitset(ids: &[i32]) -> Box<[u64]> {
@@ -97,10 +179,10 @@ impl TagSet {
     /// 把一张表预编译成位集和名字索引。
     ///
     /// Precompile one table into bitsets and the name index.
-    fn compile(groups: &'static [TagGroup], generation: u64) -> Self {
+    fn compile(groups: Vec<SetGroup>, id: u64) -> Self {
         let bits = groups
             .iter()
-            .map(|group| group.tags.iter().map(|tag| bitset(tag.ids)).collect())
+            .map(|group| group.tags.iter().map(|tag| bitset(&tag.ids)).collect())
             .collect();
         let names = groups
             .iter()
@@ -110,17 +192,73 @@ impl TagSet {
                     .tags
                     .iter()
                     .enumerate()
-                    .map(|(tag_index, tag)| (tag.name, tag_index))
+                    .map(|(tag_index, tag)| (tag.name.clone(), tag_index))
                     .collect();
-                (group.registry, (index, tags))
+                (group.registry.clone(), (index, tags))
             })
             .collect();
         Self {
             groups,
             bits,
             names,
-            generation,
+            id,
+            derived: [const { OnceLock::new() }; DERIVED_SLOTS],
         }
+    }
+
+    /// 内置的标签（没有数据包动标签时每个世界用的那一份），整个进程共用。
+    ///
+    /// The built-in tags (the set every world uses when no data pack touches a tag),
+    /// shared by the whole process.
+    pub fn built_in() -> &'static Arc<TagSet> {
+        static BUILT_IN: LazyLock<Arc<TagSet>> = LazyLock::new(|| {
+            let groups = tags::TAG_GROUPS
+                .iter()
+                .map(|group| SetGroup {
+                    registry: group.registry.to_owned(),
+                    tags: group
+                        .tags
+                        .iter()
+                        .map(|tag| SetTag {
+                            name: tag.name.to_owned(),
+                            ids: tag.ids.to_vec(),
+                        })
+                        .collect(),
+                })
+                .collect();
+            let built_in = Arc::new(TagSet::compile(groups, 0));
+            let alive = COMPILED_ALIVE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *alive == 0 {
+                EVERYONE.store(Arc::as_ptr(&built_in).cast_mut(), Ordering::Release);
+            }
+            drop(alive);
+            built_in
+        });
+        &BUILT_IN
+    }
+
+    /// 把一张表编译成一份标签集。内置的组里缺了的标签、顺序不对的标签会让各处常量指错
+    /// 位置，所以这里先核对，不对就拒绝。
+    ///
+    /// Compile a table into a tag set. A missing or reordered built-in tag would make
+    /// constants everywhere point at the wrong tag, so this checks first and refuses a
+    /// bad table.
+    pub fn from_table(table: TagTable) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let groups = ordered_groups(table)?;
+        let set = Self::compile(groups, NEXT.fetch_add(1, Ordering::Relaxed));
+        // 从这一刻起可能有线程绑着内置以外的一份，查询改读线程自己的绑定。这一份还没交给
+        // 任何线程，所以先于每一次绑定。
+        // From here on a thread may be bound to something other than the built-in set, so
+        // lookups go by each thread's own binding. Nobody has this set yet, so the switch
+        // precedes every binding of it.
+        *COMPILED_ALIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        EVERYONE.store(ptr::null_mut(), Ordering::Release);
+        Ok(set)
     }
 
     /// 条目 `id` 在不在第 `group` 组的第 `tag` 个标签里。热路径：两次下标加一次位测试。
@@ -139,7 +277,7 @@ impl TagSet {
     /// 按注册表名和标签名查一个标签。
     ///
     /// Look a tag up by registry name and tag name.
-    pub fn find(&self, registry: &str, tag: &str) -> Option<&'static Tag> {
+    pub fn find(&self, registry: &str, tag: &str) -> Option<&SetTag> {
         let (group, tags) = self.names.get(registry)?;
         self.groups[*group].tags.get(*tags.get(tag)?)
     }
@@ -147,9 +285,16 @@ impl TagSet {
     /// 一个注册表的那一组；没有标签的注册表是 `None`。
     ///
     /// The group of one registry; `None` for a registry without tags.
-    pub fn group(&self, registry: &str) -> Option<&'static TagGroup> {
+    pub fn group(&self, registry: &str) -> Option<&SetGroup> {
         let (group, _) = self.names.get(registry)?;
         self.groups.get(*group)
+    }
+
+    /// 一个标签的条目 ID；注册表或标签不存在时是空表。
+    ///
+    /// The entry ids of one tag; empty when the registry or the tag is absent.
+    pub fn ids(&self, registry: &str, tag: &str) -> &[i32] {
+        self.find(registry, tag).map_or(&[], |tag| &tag.ids)
     }
 
     /// 同 [`crate::in_tag`]。
@@ -165,154 +310,38 @@ impl TagSet {
         tags.get(tag)
             .is_some_and(|&index| self.contains(*group, index, id))
     }
-}
 
-static BUILT_IN: LazyLock<TagSet> = LazyLock::new(|| TagSet::compile(tags::TAG_GROUPS, 0));
-
-/// 一个进程里最多装多少份（只有标签真的变了的重载才占一份）。
-///
-/// How many sets one process may install (only a reload that really changes tags takes
-/// one).
-const MAX_GENERATIONS: usize = 4096;
-
-/// 装过的每一份，按代数放（第 `n` 代在 `n - 1`）。都泄漏成了 `&'static`，所以读不用锁。
-///
-/// Every installed set by generation (generation `n` at `n - 1`). All are leaked into
-/// `&'static`, so reading takes no lock.
-static INSTALLED: [OnceLock<&'static TagSet>; MAX_GENERATIONS] =
-    [const { OnceLock::new() }; MAX_GENERATIONS];
-
-/// 现在生效的是第几代；0 是内置的。
-///
-/// The generation in effect; 0 is the built-in set.
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-
-/// 装的时候串行。里面是装过的每一份的内容指纹，第 `n` 代在 `n - 1`。
-///
-/// Installs are serialized. This holds the content fingerprint of every installed set,
-/// generation `n` at `n - 1`.
-static INSTALL: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-
-/// 一张表的内容指纹，和注册表在表里的先后无关。
-///
-/// The content fingerprint of a table, independent of the order of its registries.
-fn fingerprint(table: &TagTable) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    table.iter().fold(0_u64, |sum, group| {
-        let mut hasher = DefaultHasher::new();
-        group.hash(&mut hasher);
-        sum.wrapping_add(hasher.finish())
-    })
-}
-
-/// `set` 是不是就是 `table` 编译出来的那一份：注册表一样多、不重复，每个注册表的标签
-/// 逐个同名、同条目、同顺序。
-///
-/// Whether `set` is what `table` compiles to: as many registries, none twice, and every
-/// registry's tags equal one by one in name, entries and order.
-fn same_content(set: &TagSet, table: &TagTable) -> bool {
-    table.len() == set.groups.len()
-        && table.iter().enumerate().all(|(index, (registry, tags))| {
-            table[..index]
-                .iter()
-                .all(|(earlier, _)| earlier != registry)
-                && set.group(registry).is_some_and(|group| {
-                    group.tags.len() == tags.len()
-                        && group
-                            .tags
-                            .iter()
-                            .zip(tags)
-                            .all(|(tag, (name, ids))| tag.name == name && tag.ids == ids)
-                })
-        })
-}
-
-/// 内置的标签（没有数据包时生效的那一份）。
-///
-/// The built-in tags (the set in effect without data packs).
-pub fn built_in_tags() -> &'static TagSet {
-    &BUILT_IN
-}
-
-/// 现在生效的标签。两次原子读，不加锁。
-///
-/// The tags in effect. Two atomic loads, no lock.
-#[inline]
-pub fn active_tags() -> &'static TagSet {
-    match ACTIVE.load(Ordering::Acquire) {
-        0 => &BUILT_IN,
-        generation => INSTALLED
-            .get(generation - 1)
-            .and_then(OnceLock::get)
-            .copied()
-            .unwrap_or(&BUILT_IN),
+    /// 按这份标签算出来的一份缓存：第一次用到时用 `build` 算，之后读它是一次 `OnceLock`
+    /// 读加一次类型核对。缓存归这份标签所有，随它一起释放。一个槽只放一种类型。
+    ///
+    /// A cache computed from this set: built with `build` on first use, read afterwards
+    /// with one `OnceLock` read and one type check. The set owns the cache and frees it
+    /// with itself. One slot holds one type.
+    pub fn derived<T: Any + Send + Sync>(
+        &self,
+        slot: DerivedSlot,
+        build: impl FnOnce(&TagSet) -> T,
+    ) -> &T {
+        self.derived[slot as usize]
+            .get_or_init(|| Box::new(build(self)))
+            .downcast_ref()
+            .expect("one derived slot holds one type")
     }
 }
 
-/// 一份要装进去的标签：注册表名 → 按顺序的（标签名，条目 ID）。必须包含那个注册表内置的
+/// 一份要编译的标签：注册表名 → 按顺序的（标签名，条目 ID）。必须包含那个注册表内置的
 /// 全部标签并保持它们的顺序（内置标签的下标是编译进各处常量里的），新标签接在后面。
 ///
-/// One set of tags to install: registry name → ordered (tag name, entry ids). It must
+/// One set of tags to compile: registry name → ordered (tag name, entry ids). It must
 /// hold every built-in tag of that registry in its built-in order (built-in tag indexes
 /// are compiled into constants everywhere), with new tags after them.
 pub type TagTable = Vec<(String, Vec<(String, Vec<i32>)>)>;
 
-/// 装一份标签并让它生效，返回它。表会被泄漏成 `&'static`。内置的组里缺了的标签、顺序不对
-/// 的标签会让各处常量指错位置，所以这里先核对，不对就拒绝。
+/// 核对一张表（内置标签都在原下标上）并按内置的组序排好。
 ///
-/// 内容和以前装过的某一份一样时不再装新的，直接让那一份重新生效：来回启用、停用同一组
-/// 包只占用它们各自的一份，内存不随重载次数涨。
-///
-/// Install a set of tags and put it in effect, returning it. The table is leaked into
-/// `&'static`. A missing or reordered built-in tag would make constants everywhere point
-/// at the wrong tag, so this checks first and refuses a bad table.
-///
-/// A table whose content equals a set installed earlier installs nothing and puts that
-/// set back in effect: enabling and disabling the same packs over and over takes one set
-/// per distinct content, and memory does not grow with the number of reloads.
-pub fn install_tags(table: TagTable) -> Result<&'static TagSet, String> {
-    let mut installed = INSTALL.lock().unwrap_or_else(|error| error.into_inner());
-    let print = fingerprint(&table);
-    let earlier = installed
-        .iter()
-        .enumerate()
-        .filter(|&(_, &candidate)| candidate == print)
-        .filter_map(|(index, _)| INSTALLED.get(index)?.get().copied())
-        .find(|set| same_content(set, &table));
-    if let Some(set) = earlier {
-        ACTIVE.store(set.generation as usize, Ordering::Release);
-        return Ok(set);
-    }
-    let Some(slot) = INSTALLED.get(installed.len()) else {
-        return Err(format!(
-            "more than {MAX_GENERATIONS} tag generations in one run; restart the server"
-        ));
-    };
-    let ordered = ordered_groups(table)?;
-    let generation = installed.len() + 1;
-    let set: &'static TagSet =
-        Box::leak(Box::new(TagSet::compile(ordered.leak(), generation as u64)));
-    let _ = slot.set(set);
-    installed.push(print);
-    ACTIVE.store(generation, Ordering::Release);
-    Ok(set)
-}
-
-/// 这个进程装过多少份不同内容的标签。
-///
-/// How many sets of distinct content this process has installed.
-pub fn installed_tag_sets() -> usize {
-    INSTALL
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .len()
-}
-
-/// 核对一张表（内置标签都在原下标上）并按内置的组序排好、泄漏成 `&'static`。
-///
-/// Check a table (every built-in tag at its built-in index), order it by the built-in
-/// groups and leak it into `&'static`.
-fn ordered_groups(table: TagTable) -> Result<Vec<TagGroup>, String> {
+/// Check a table (every built-in tag at its built-in index) and order it by the built-in
+/// groups.
+fn ordered_groups(table: TagTable) -> Result<Vec<SetGroup>, String> {
     for built_in in tags::TAG_GROUPS {
         let (_, tags) = table
             .iter()
@@ -327,7 +356,7 @@ fn ordered_groups(table: TagTable) -> Result<Vec<TagGroup>, String> {
             }
         }
     }
-    let mut ordered: Vec<TagGroup> = Vec::with_capacity(table.len());
+    let mut ordered: Vec<SetGroup> = Vec::with_capacity(table.len());
     let mut rest = table;
     // 内置的组保持内置的顺序和下标，别的组接在后面。
     // Built-in groups keep their built-in order and indexes; other groups follow.
@@ -336,73 +365,33 @@ fn ordered_groups(table: TagTable) -> Result<Vec<TagGroup>, String> {
             .iter()
             .position(|(registry, _)| registry == built_in.registry)
         {
-            ordered.push(leak_group(rest.remove(at)));
+            ordered.push(owned_group(rest.remove(at)));
         }
     }
-    ordered.extend(rest.into_iter().map(leak_group));
+    ordered.extend(rest.into_iter().map(owned_group));
     Ok(ordered)
 }
 
-fn leak_group((registry, tags): (String, Vec<(String, Vec<i32>)>)) -> TagGroup {
-    let tags: Vec<Tag> = tags
-        .into_iter()
-        .map(|(name, ids)| Tag {
-            name: name.leak(),
-            ids: ids.leak(),
-        })
-        .collect();
-    TagGroup {
-        registry: registry.leak(),
-        tags: tags.leak(),
+fn owned_group((registry, tags): (String, Vec<(String, Vec<i32>)>)) -> SetGroup {
+    SetGroup {
+        registry,
+        tags: tags
+            .into_iter()
+            .map(|(name, ids)| SetTag { name, ids })
+            .collect(),
     }
 }
 
-/// 按标签算出来的一份缓存，跟着标签的代数走：每一代第一次用到时算一次，之后读它不加锁
-/// （一次原子读拿代数，再一次 `OnceLock` 读）。和标签本身一样，算过的每一代都泄漏成
-/// `&'static`（调用方拿着引用），只有真被读到的代才占内存。
+/// 内置的标签。
 ///
-/// A cache computed from tags that follows the tag generation: computed once per
-/// generation on first use, read without a lock afterwards (one atomic load for the
-/// generation, one `OnceLock` read). Like the tags themselves every computed generation
-/// is leaked into `&'static` (callers hold references); only generations actually read
-/// take memory.
-pub struct TagCache<T: 'static> {
-    built: [OnceLock<&'static T>; MAX_GENERATIONS + 1],
+/// The built-in tags.
+pub fn built_in_tags() -> &'static TagSet {
+    TagSet::built_in()
 }
 
-impl<T: Send + Sync + 'static> TagCache<T> {
-    pub const fn new() -> Self {
-        Self {
-            built: [const { OnceLock::new() }; MAX_GENERATIONS + 1],
-        }
-    }
-
-    /// 现在这一代标签下的值，没算过就用 `build` 算。
-    ///
-    /// The value under the tags in effect, computed with `build` if not yet.
-    pub fn get(&self, build: impl FnOnce() -> T) -> &'static T {
-        let generation = ACTIVE.load(Ordering::Acquire);
-        self.built[generation.min(MAX_GENERATIONS)].get_or_init(|| Box::leak(Box::new(build())))
-    }
-}
-
-impl<T: Send + Sync + 'static> Default for TagCache<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// 现在生效的标签是第几代（0 是内置的）。按名字缓存解析结果的地方拿它判断要不要清缓存。
+/// 内置标签整理成 [`TagSet::from_table`] 吃的表。
 ///
-/// The generation of the tags in effect (0 is the built-in set). Caches of parse results
-/// by name compare it to decide whether to clear.
-pub fn active_generation() -> u64 {
-    ACTIVE.load(Ordering::Acquire) as u64
-}
-
-/// 内置标签整理成 [`install_tags`] 吃的表。
-///
-/// The built-in tags as a table [`install_tags`] accepts.
+/// The built-in tags as a table [`TagSet::from_table`] accepts.
 pub fn built_in_table() -> TagTable {
     tags::TAG_GROUPS
         .iter()
@@ -415,25 +404,6 @@ pub fn built_in_table() -> TagTable {
             (group.registry.to_owned(), tags)
         })
         .collect()
-}
-
-/// 给改进程里数据包状态（标签、战利品覆盖层、命令解析认得的谓词名）的测试用的锁：这些
-/// 都是整个进程一份，并行的测试拿着它装、复位，才不会换掉别的测试刚装上的那一份。
-///
-/// A lock for tests that change process-wide data pack state (tags, the loot overlay,
-/// the predicate names the command parser knows): each is one per process, and holding
-/// this while installing and resetting keeps parallel tests from swapping out each
-/// other's state.
-pub fn tag_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|error| error.into_inner())
-}
-
-/// 回到内置的标签（数据包不再覆盖任何标签时）。
-///
-/// Go back to the built-in tags (when no data pack overrides a tag any more).
-pub fn reset_tags() {
-    ACTIVE.store(0, Ordering::Release);
 }
 
 pub use crate::generated::tag_sources::{BOOTSTRAP_TAGS, TAG_SOURCES};
@@ -487,11 +457,17 @@ mod tests {
     #[test]
     fn the_built_in_set_matches_the_generated_table() {
         let set = built_in_tags();
-        assert_eq!(set.generation, 0);
+        assert_eq!(set.id, 0);
         for (group_index, group) in tags::TAG_GROUPS.iter().enumerate() {
-            assert_eq!(set.group(group.registry), Some(group));
+            let owned = set.group(group.registry).expect("内置的组都在");
+            assert_eq!(owned.registry, group.registry);
+            assert_eq!(owned.tags.len(), group.tags.len());
             for (tag_index, tag) in group.tags.iter().enumerate() {
-                assert_eq!(set.find(group.registry, tag.name), Some(tag));
+                let found = set.find(group.registry, tag.name).expect("内置的标签都在");
+                assert_eq!(found, &owned.tags[tag_index]);
+                assert_eq!(found.name, tag.name);
+                assert_eq!(found.ids, tag.ids);
+                assert_eq!(set.ids(group.registry, tag.name), tag.ids);
                 let highest = tag.ids.iter().copied().max().unwrap_or(0) + 2;
                 for id in 0..highest {
                     let expected = tag.ids.contains(&id);
@@ -503,6 +479,7 @@ mod tests {
         assert!(!set.in_tag("minecraft:nope", "minecraft:logs", 1));
         assert!(!set.in_tag("minecraft:block", "minecraft:nope", 1));
         assert!(!set.in_tag("minecraft:block", "minecraft:logs", -1));
+        assert!(set.ids("minecraft:nope", "minecraft:logs").is_empty());
     }
 
     /// 每个有内置标签的注册表都有名字表，而且标签里的每个 ID 都在表里。
@@ -528,58 +505,54 @@ mod tests {
     /// point at the wrong tag: refused.
     #[test]
     fn a_table_that_moves_built_in_tags_is_refused() {
-        let _lock = tag_test_lock();
-        let mut table: TagTable = tags::TAG_GROUPS
-            .iter()
-            .map(|group| {
-                let tags = group
-                    .tags
-                    .iter()
-                    .map(|tag| (tag.name.to_owned(), tag.ids.to_vec()))
-                    .collect();
-                (group.registry.to_owned(), tags)
-            })
-            .collect();
+        let mut table = built_in_table();
         table[1].1.swap(0, 1);
-        assert!(install_tags(table.clone()).is_err());
+        assert!(TagSet::from_table(table.clone()).is_err());
         table[1].1.swap(0, 1);
         table.remove(0);
-        assert!(install_tags(table).is_err());
-        assert_eq!(active_tags().generation, 0);
+        assert!(TagSet::from_table(table).is_err());
     }
 
-    /// 来回装两份内容不同的表：每种内容只占一份，装回去的是原来那一份，内存不随换代的
-    /// 次数涨。
+    /// 编译出来的每一份都有自己的编号，内容归它自己：新加的标签查得到，注册表在表里的
+    /// 先后不影响内置的下标。
     ///
-    /// Installing two tables of different content back and forth takes one set per
-    /// content and puts the earlier set back, so memory does not grow with the number of
-    /// swaps.
+    /// Every compiled set has its own id and owns its content: an added tag is found, and
+    /// the order of the registries in the table does not move built-in indexes.
     #[test]
-    fn reinstalling_the_same_content_reuses_the_installed_set() {
-        let _lock = tag_test_lock();
-        let mut first = built_in_table();
-        first[0].1.push(("test:reuse_a".to_owned(), vec![1, 2, 3]));
-        let mut second = built_in_table();
-        second[0].1.push(("test:reuse_b".to_owned(), vec![4]));
-        // 注册表的先后不算内容。
-        // The order of the registries is not content.
-        let mut reordered = first.clone();
-        reordered.reverse();
-
-        let a = install_tags(first.clone()).unwrap();
-        let b = install_tags(second.clone()).unwrap();
-        assert_ne!(a.generation, b.generation);
-        let sets = installed_tag_sets();
-        for _ in 0..200 {
-            let again = install_tags(first.clone()).unwrap();
-            assert!(std::ptr::eq(again, a));
-            assert!(std::ptr::eq(active_tags(), a));
-            assert!(std::ptr::eq(install_tags(second.clone()).unwrap(), b));
-            assert!(std::ptr::eq(install_tags(reordered.clone()).unwrap(), a));
-            reset_tags();
-            assert_eq!(active_tags().generation, 0);
+    fn a_compiled_table_owns_its_content() {
+        let mut table = built_in_table();
+        table[0].1.push(("test:added".to_owned(), vec![1, 2, 3]));
+        table.reverse();
+        let first = TagSet::from_table(table.clone()).unwrap();
+        let second = TagSet::from_table(table).unwrap();
+        assert_ne!(first.id, 0);
+        assert_ne!(first.id, second.id);
+        let registry = tags::TAG_GROUPS[0].registry;
+        assert_eq!(first.ids(registry, "test:added"), [1, 2, 3]);
+        assert!(first.in_tag(registry, "test:added", 2));
+        assert!(!built_in_tags().in_tag(registry, "test:added", 2));
+        for (index, group) in tags::TAG_GROUPS.iter().enumerate() {
+            assert_eq!(first.groups[index].registry, group.registry);
         }
-        assert_eq!(installed_tag_sets(), sets);
-        reset_tags();
+    }
+
+    /// 按标签算出来的缓存每份标签只算一次，各份各算各的。
+    ///
+    /// A derived cache is built once per set, and each set builds its own.
+    #[test]
+    fn derived_caches_are_built_once_per_set() {
+        let first = TagSet::from_table(built_in_table()).unwrap();
+        let second = TagSet::from_table(built_in_table()).unwrap();
+        let mut builds = 0;
+        for _ in 0..3 {
+            let value: &u64 = first.derived(DerivedSlot::EnchantmentDefinitions, |set| {
+                builds += 1;
+                set.id
+            });
+            assert_eq!(*value, first.id);
+        }
+        let value: &u64 = second.derived(DerivedSlot::EnchantmentDefinitions, |set| set.id);
+        assert_eq!(*value, second.id);
+        assert_eq!(builds, 1);
     }
 }

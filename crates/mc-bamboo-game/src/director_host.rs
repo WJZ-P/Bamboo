@@ -526,6 +526,14 @@ pub(crate) struct DirectorHost {
     /// the host inside those windows anyway). `is_placeholder` itself is the
     /// test-only checker and is the single exception.
     is_placeholder: bool,
+    /// 这个世界「现在这一代」的标签和启动表：计算线程每个任务绑一次，Director 线程每推进
+    /// 一小批绑一次。`World::build` 在起线程之前接上；不接就是内置表（单独建宿主的测试）。
+    ///
+    /// The world's current generation of tags and startup registries: compute threads bind
+    /// it once per job and the Director thread once per batch. `World::build` attaches it
+    /// before any thread starts; left alone it is the built-in tables (tests that build a
+    /// host on its own).
+    world_data: Arc<mc_bamboo_data::world_data::Shared>,
     /// 测试注入：让 Director 线程的 `async_pump` panic，验证失败关服不挂死。
     /// Test injection: make the Director thread's `async_pump` panic to verify
     /// the fatal shutdown path does not hang.
@@ -649,6 +657,7 @@ impl DirectorHost {
             spawn_monsters: true,
             outbound: Vec::new(),
             is_placeholder: false,
+            world_data: Arc::default(),
             #[cfg(test)]
             director_panic_inject: false,
         }
@@ -869,6 +878,23 @@ impl DirectorHost {
         self.io = Some(io);
     }
 
+    /// 接上这个世界「现在这一代」的单元格。要在起计算线程、Director 线程之前调。
+    ///
+    /// Attach the cell of the world's current generation. Call before the compute threads
+    /// and the Director thread start.
+    pub(crate) fn set_world_data(&mut self, world: &Arc<mc_bamboo_data::world_data::Shared>) {
+        self.assert_real_host();
+        self.world_data = Arc::clone(world);
+    }
+
+    /// 这个世界「现在这一代」的单元格。
+    ///
+    /// The cell of the world's current generation.
+    pub(crate) fn world_data(&self) -> &Arc<mc_bamboo_data::world_data::Shared> {
+        self.assert_real_host();
+        &self.world_data
+    }
+
     /// 起 `threads` 条计算线程；0 表示内联执行器（默认）。只在开局调用一次。
     /// 起不来时记一条错误，退回内联执行器。
     pub(crate) fn set_compute_threads(&mut self, threads: usize) {
@@ -877,7 +903,7 @@ impl DirectorHost {
         if threads == 0 || self.infinite_flat {
             return;
         }
-        match ComputePool::new("bamboo-chunk-worker", threads) {
+        match ComputePool::new("bamboo-chunk-worker", threads, Arc::clone(&self.world_data)) {
             Ok(pool) => self.pool = Some(pool),
             Err(error) => {
                 tracing::error!(%error, "could not start the chunk compute pool; running inline");

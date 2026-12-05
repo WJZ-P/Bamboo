@@ -275,17 +275,7 @@ fn enchantment_cost(id: i32, level: i32) -> i32 {
 }
 
 fn is_curse(id: i32) -> bool {
-    curse_ids().contains(&id)
-}
-
-fn curse_ids() -> &'static [i32] {
-    mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .find(|group| group.registry == ENCHANTMENT_REGISTRY)
-        .and_then(|group| group.tags.iter().find(|tag| tag.name == CURSE_TAG))
-        .map(|tag| tag.ids)
-        .unwrap_or(&[])
+    mc_bamboo_data::in_tag(ENCHANTMENT_REGISTRY, CURSE_TAG, id)
 }
 
 fn costs() -> &'static [(i32, i32)] {

@@ -664,7 +664,15 @@ fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, bod
         // 重新抛出、不再跑它，所以这里断言可以安全地跨过 unwind。
         // The island may be inconsistent after a panic; the master only takes
         // it back to re-raise on the existing crash path and never runs it again.
-        let outcome = catch_unwind(AssertUnwindSafe(|| body(&mut island)));
+        // 这个岛的一刻从头到尾读它带来的那一代数据的标签和启动表（主控派出时给的视图）；
+        // 跑完就放，等活的线程不拿着哪一代。
+        // For the whole of this tick the island reads the tags and startup registries of
+        // the generation it came with (the view the master gave it at dispatch), and lets
+        // go afterwards: a waiting thread holds no generation.
+        let outcome = {
+            let _bound = island.region.global.data.bind();
+            catch_unwind(AssertUnwindSafe(|| body(&mut island)))
+        };
         let finished = Instant::now();
         beacon.finish_tick();
         // 惰性字段：trace 关掉时连时间换算都不做，不在热路径上付格式化开销。

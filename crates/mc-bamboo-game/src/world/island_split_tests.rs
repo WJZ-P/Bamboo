@@ -68,9 +68,16 @@ pub(super) fn rng(seed: u64) -> impl FnMut() -> u64 + Clone {
 
 /// 测试线程的栈给足：`World` 很大，调试构建按值搬它时栈余量很薄。
 pub(crate) fn with_stack(test: impl FnOnce() + Send + 'static) {
+    // 测试正文换到这条线程上跑：把起它的线程的标签和启动表绑定带过来。
+    // The test body moves to this thread: carry over the binding of tags and startup
+    // registries of the thread that starts it.
+    let world = mc_bamboo_data::world_data::carry();
     let handle = std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(test)
+        .spawn(move || {
+            let _bound = world.bind();
+            test()
+        })
         .expect("开测试线程");
     if let Err(payload) = handle.join() {
         std::panic::resume_unwind(payload);

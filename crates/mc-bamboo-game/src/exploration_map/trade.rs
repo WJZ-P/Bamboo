@@ -405,7 +405,11 @@ impl Default for Claims {
 #[derive(Default)]
 pub(crate) struct TradeSearches {
     queue: VecDeque<OpenTrade>,
-    worker: Option<Sender<Worker>>,
+    /// 每份活带着提交它的线程（主控）绑着的那个世界的标签和启动表。
+    ///
+    /// Each job carries the tags and startup registries of the world its submitter (the
+    /// master) is bound to.
+    worker: Option<Sender<(mc_bamboo_data::world_data::Carried, Worker)>>,
     active: Option<InFlight>,
     ready: Option<(OpenTrade, i32, i32, Generated)>,
     claims: Option<Claims>,
@@ -808,11 +812,14 @@ impl World {
             done,
         };
         if work.worker.is_none() {
-            let (send, receive) = mpsc::channel::<Worker>();
+            let (send, receive) = mpsc::channel::<(mc_bamboo_data::world_data::Carried, Worker)>();
             if let Err(error) = std::thread::Builder::new()
                 .name("explorer-trades".into())
                 .spawn(move || {
-                    while let Ok(worker) = receive.recv() {
+                    while let Ok((world, worker)) = receive.recv() {
+                        // 每份活绑一次提交方的世界，干完就放。
+                        // Bind the submitter's world once per job and let go afterwards.
+                        let _bound = world.bind();
                         worker.run();
                     }
                 })
@@ -822,11 +829,10 @@ impl World {
             }
             work.worker = Some(send);
         }
-        if work
-            .worker
-            .as_ref()
-            .is_some_and(|send| send.send(worker).is_ok())
-        {
+        if work.worker.as_ref().is_some_and(|send| {
+            send.send((mc_bamboo_data::world_data::carry(), worker))
+                .is_ok()
+        }) {
             Some(InFlight {
                 request,
                 profession: villager.profession,

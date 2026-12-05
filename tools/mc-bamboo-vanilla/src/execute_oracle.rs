@@ -864,7 +864,13 @@ pub(crate) fn replay_on_large_stack(input: &str) -> Result<[i32; 7], String> {
     let input = input.to_owned();
     std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn(move || mc_bamboo_game::replay_execute(&input))
+        .spawn(move || {
+            // 重放线程不替哪个世界干活：绑内置表，重放里开的世界自己再绑。
+            // The replay thread works for no world: bind the built-in tables; worlds the
+            // replay opens bind for themselves.
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
+            mc_bamboo_game::replay_execute(&input)
+        })
         .map_err(|error| format!("cannot start the replay thread: {error}"))?
         .join()
         .map_err(|_| "the replay thread panicked".to_owned())
@@ -878,7 +884,10 @@ fn replay_dimension_on_large_stack(input: &str) -> Result<[i32; 9], String> {
     let input = input.to_owned();
     std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn(move || mc_bamboo_game::replay_dimension_command(&input))
+        .spawn(move || {
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
+            mc_bamboo_game::replay_dimension_command(&input)
+        })
         .map_err(|error| format!("cannot start the replay thread: {error}"))?
         .join()
         .map_err(|_| "the replay thread panicked".to_owned())

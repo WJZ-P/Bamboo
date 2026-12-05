@@ -198,6 +198,9 @@ fn main() {
             let ready_to_work = Arc::clone(&ready_to_work);
             let side = options.side;
             scope.spawn(move || {
+                // 世界生成读内置标签。
+                // World generation reads the built-in tags.
+                let _bound = mc_bamboo_data::world_data::bind_built_in();
                 // 每条线程用不同坐标预热，避免四条线程都命中同一份冷启动结果。
                 // Distinct warmup coordinates per worker.
                 let _ = black_box(one_center(

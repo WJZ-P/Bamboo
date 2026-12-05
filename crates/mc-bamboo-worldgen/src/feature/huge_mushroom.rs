@@ -6,11 +6,9 @@
 //! 26.3 `AbstractHugeMushroomFeature` / `HugeBrownMushroomFeature` /
 //! `HugeRedMushroomFeature`.
 
-use std::sync::OnceLock;
-
 use serde_json::Value;
 
-use mc_bamboo_data::{block_id_of_state, block_tag, facts, state_facts};
+use mc_bamboo_data::{facts, state_facts};
 
 use crate::random::WorldgenRandom;
 
@@ -255,18 +253,16 @@ fn with_sides(state: u32, sides: &[(&str, bool)]) -> u32 {
 ///
 /// Official `placeMushroomBlock`: only over air or `replaceable_by_mushrooms`.
 fn place_mushroom_block(world: &mut FeatureWorld<'_>, pos: Pos, state: u32) {
-    static TAG: OnceLock<&'static [i32]> = OnceLock::new();
-    let replaceable =
-        TAG.get_or_init(|| block_tag("minecraft:replaceable_by_mushrooms").unwrap_or(&[]));
     let current = world.get_block(pos.0, pos.1, pos.2);
-    let in_tag = block_id_of_state(current).is_some_and(|id| replaceable.contains(&(id as i32)));
+    let in_tag = super::tree::block_tagged(
+        current,
+        mc_bamboo_data::tags::block_tags::REPLACEABLE_BY_MUSHROOMS,
+    );
     if state_facts(current) & facts::AIR != 0 || in_tag {
         world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);
     }
 }
 
 fn is_leaves(state: u32) -> bool {
-    static TAG: OnceLock<&'static [i32]> = OnceLock::new();
-    let leaves = TAG.get_or_init(|| block_tag("minecraft:leaves").unwrap_or(&[]));
-    block_id_of_state(state).is_some_and(|id| leaves.contains(&(id as i32)))
+    super::tree::block_tagged(state, mc_bamboo_data::tags::block_tags::LEAVES)
 }

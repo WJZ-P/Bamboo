@@ -50,6 +50,10 @@ pub fn replay_pack_menu(folder: &Path, pack: &str) -> Result<Value, String> {
     };
     global.packs =
         PackState::open(Some(folder.to_owned()), &config, 2).map_err(|e| e.to_string())?;
+    // 不经 `World` 直接开的包：像世界线程那样把这一代的标签和启动表绑到当前线程。
+    // Packs opened without a `World`: bind this generation's tags and startup registries to
+    // the current thread the way the world thread does.
+    let _bound = global.packs.data.bind();
     global.publish(&mut region);
     let id = PlayerId(1);
     region.insert_player(Player::new(

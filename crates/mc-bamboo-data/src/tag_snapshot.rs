@@ -5,7 +5,7 @@ use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 use crate::{
     Tag,
-    tag_set::{TagTable, built_in_tags},
+    tag_set::{SetTag, TagTable, built_in_tags},
     tags::TAG_GROUPS,
 };
 
@@ -26,6 +26,9 @@ pub struct TagSnapshot {
 pub enum Group<'a> {
     Core(&'static [Tag]),
     Bound(&'a Bindings),
+    /// 没有命令所属世界的上下文时，当前线程绑定的那一份里的一组。
+    /// A group of the set bound to this thread, when no command world context is installed.
+    Set(&'a [SetTag]),
 }
 
 impl Group<'_> {
@@ -35,6 +38,7 @@ impl Group<'_> {
         match self {
             Self::Core(tags) => tags.iter().for_each(|tag| visit(tag.name, tag.ids)),
             Self::Bound(tags) => tags.iter().for_each(|(name, ids)| visit(name, ids)),
+            Self::Set(tags) => tags.iter().for_each(|tag| visit(&tag.name, &tag.ids)),
         }
     }
 
@@ -44,6 +48,7 @@ impl Group<'_> {
         match self {
             Self::Core(tags) => tags.len(),
             Self::Bound(tags) => tags.len(),
+            Self::Set(tags) => tags.len(),
         }
     }
 
@@ -58,9 +63,7 @@ impl TagSnapshot {
     /// 与内置表共享相同内容的组。
     /// Share groups that agree with the core bindings.
     pub fn bind(&mut self, registry: &'static str, bindings: Bindings) {
-        let core = built_in_tags()
-            .group(registry)
-            .map_or(&[][..], |group| group.tags);
+        let core = core_group(registry);
         if bindings.len() == core.len()
             && core.iter().all(|tag| {
                 bindings
@@ -88,7 +91,7 @@ impl TagSnapshot {
         if let Some(tags) = self.changed.get(registry) {
             return tags.get(name).map(Vec::as_slice);
         }
-        built_in_tags().find(registry, name).map(|tag| tag.ids)
+        built_in_tags().find(registry, name).map(|tag| &tag.ids[..])
     }
 
     /// 此注册表是否沿用内置绑定。
@@ -101,7 +104,7 @@ impl TagSnapshot {
     /// Read the tags actually present in a registry.
     pub fn group(&self, registry: &str) -> Group<'_> {
         self.changed.get(registry).map_or_else(
-            || Group::Core(built_in_tags().group(registry).map_or(&[], |g| g.tags)),
+            || Group::Core(core_group(registry)),
             |group| Group::Bound(group),
         )
     }
@@ -162,6 +165,15 @@ impl TagSnapshot {
     }
 }
 
+/// 一个注册表内置的那一组标签。
+/// The built-in tags of one registry.
+fn core_group(registry: &str) -> &'static [Tag] {
+    TAG_GROUPS
+        .iter()
+        .find(|group| group.registry == registry)
+        .map_or(&[], |group| group.tags)
+}
+
 thread_local! {
     static PARSER: RefCell<Option<Arc<TagSnapshot>>> = const { RefCell::new(None) };
 }
@@ -171,10 +183,10 @@ thread_local! {
 pub fn parser_group<T>(registry: &str, read: impl FnOnce(Group<'_>) -> T) -> T {
     PARSER.with_borrow(|snapshot| match snapshot {
         Some(snapshot) => read(snapshot.group(registry)),
-        None => read(Group::Core(
-            crate::tag_set::active_tags()
+        None => read(Group::Set(
+            crate::active_tags()
                 .group(registry)
-                .map_or(&[], |g| g.tags),
+                .map_or(&[], |g| &g.tags[..]),
         )),
     })
 }
@@ -182,12 +194,11 @@ pub fn parser_group<T>(registry: &str, read: impl FnOnce(Group<'_>) -> T) -> T {
 /// 按命令所属世界解析单个标签。
 /// Resolve a named tag for this command.
 pub fn parser_tag<T>(registry: &str, name: &str, read: impl FnOnce(Option<&[i32]>) -> T) -> T {
-    PARSER.with_borrow(|snapshot| {
-        read(match snapshot {
-            Some(snapshot) => snapshot.find(registry, name),
-            None => crate::tag_set::active_tags()
-                .find(registry, name)
-                .map(|tag| tag.ids),
-        })
+    PARSER.with_borrow(|snapshot| match snapshot {
+        Some(snapshot) => read(snapshot.find(registry, name)),
+        None => {
+            let tags = crate::active_tags();
+            read(tags.find(registry, name).map(|tag| &tag.ids[..]))
+        }
     })
 }

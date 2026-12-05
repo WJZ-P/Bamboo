@@ -862,6 +862,14 @@ impl World {
             },
             _ => (None, None),
         };
+        // 这个世界的标签和启动表从这里起对建它的线程生效，并发布给入站通道另一头的连接
+        // 任务；下面起的计算线程、Director 线程都从同一个单元格取现在这一代。
+        // From here this world's tags and startup registries are in effect for the thread
+        // building it and published to the connection tasks at the other end of the inbound
+        // channel; the compute and Director threads started below take the current
+        // generation from the same cell.
+        global.packs.adopt_shared(inbox.world_data());
+        let _bound = global.packs.data.bound.ensure();
         let authoritative_admin = admin.is_some();
         if let Some(init) = admin {
             global.admin = init.snapshot.into_state();
@@ -1103,6 +1111,10 @@ impl World {
             },
             directors: PerDim::default(),
         };
+        world
+            .master
+            .host
+            .set_world_data(world.master.inbox.world_data());
         // 实体算阶段的常驻池：启动时建好，按 `entity_threads` 派活。起不来就退回
         // 精确模式并拒绝启动，不让世界线程每刻临时起线程。
         let entity_threads = world.islands.entity_threads;
@@ -1611,6 +1623,7 @@ impl World {
     /// switch off (default): no thread, no pointer swap.
     #[doc(hidden)]
     pub fn lend_director(&mut self) {
+        let _bound = self.bind_data();
         for (dim, runtime) in self.directors.iter_mut() {
             if let Some(runtime) = runtime.as_mut()
                 && let Some(host) = self.master.host.boxed_mut(dim)
@@ -1630,6 +1643,7 @@ impl World {
     /// per-tick recording point ([`Self::record_delivery_metrics`]) records it.
     #[doc(hidden)]
     pub fn recall_director(&mut self) {
+        let _bound = self.bind_data();
         for (dim, runtime) in self.directors.iter_mut() {
             if let Some(runtime) = runtime.as_mut()
                 && let Some(host) = self.master.host.boxed_mut(dim)
@@ -1698,6 +1712,19 @@ impl World {
         )
     }
 
+    /// 把这个世界现在这一代的标签和启动表绑到当前线程；已经绑着同一份时不再套一层
+    /// （返回 `None`）。世界的入口（`run`、每一刻、不经刻直接读写世界的 `*_unpaced`）都
+    /// 先调它；测试和工具在刻以外直接碰世界里的东西时也调它。
+    ///
+    /// Bind this world's current tags and startup registries to the current thread; when
+    /// the same is bound already nothing is stacked (`None`). Every entry of the world
+    /// (`run`, each tick, the `*_unpaced` calls that touch the world outside a tick) calls
+    /// it first, and so do tests and tools that reach into the world outside a tick.
+    #[must_use = "the binding ends when the guard is dropped"]
+    pub fn bind_data(&self) -> Option<mc_bamboo_data::world_data::Bound> {
+        self.master.global.packs.data.bound.ensure()
+    }
+
     /// 按计划运行主控刻，直到关服。
     /// Run scheduled master ticks until shutdown.
     pub fn run(self) {
@@ -1708,6 +1735,10 @@ impl World {
     /// Tick connections after the levels, including on paused master ticks.
     pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
         mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
+        // 世界线程从头到尾读这个世界的标签和启动表；换代时 `PackState::install` 就地换。
+        // The world thread reads this world's tags and startup registries throughout;
+        // `PackState::install` swaps them in place on a reload.
+        let _bound = self.bind_data();
         if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
             self.stop_director();
@@ -1834,6 +1865,7 @@ impl World {
     #[cfg(feature = "pipeline-bench")]
     #[doc(hidden)]
     pub fn pipeline_bench_wait(&mut self, timeout: Duration) -> bool {
+        let _bound = self.bind_data();
         self.master.host.wait_for_compute_reply(timeout)
     }
 
@@ -1853,6 +1885,7 @@ impl World {
     /// Benchmark-only: force-load a set of chunks and disable random ticks.
     #[doc(hidden)]
     pub fn force_chunks_unpaced(&mut self, positions: &[mc_bamboo_core::ChunkPos]) {
+        let _bound = self.bind_data();
         use mc_bamboo_world::director::TicketOp;
         // 无玩家的生成测量需要持续交付请求的区块。
         // Headless generation measurements must keep delivering the requested chunks.
@@ -1875,6 +1908,7 @@ impl World {
     /// Request a loading tier independently of simulation for generation comparisons.
     #[doc(hidden)]
     pub fn load_chunks_unpaced(&mut self, positions: &[ChunkPos], level: i32) {
+        let _bound = self.bind_data();
         use mc_bamboo_world::ticket::TicketType;
         self.master.global.properties.pause_when_empty_seconds = 0;
         self.apply_ticket_ops(positions.iter().map(|&pos| TicketOp::Add {
@@ -1897,6 +1931,7 @@ impl World {
     /// order (the official oracle's order); `None` if not delivered.
     #[doc(hidden)]
     pub fn chunk_blocks_unpaced(&self, pos: mc_bamboo_core::ChunkPos) -> Option<Vec<u32>> {
+        let _bound = self.bind_data();
         use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
         let island = self.islands.get(self.islands.island_of_chunk(pos)?)?;
         let mut out = Vec::with_capacity(WORLD_HEIGHT as usize * 256);
@@ -1923,6 +1958,7 @@ impl World {
         &self,
         pos: mc_bamboo_core::ChunkPos,
     ) -> Option<Result<PostProcessingTables, String>> {
+        let _bound = self.bind_data();
         use crate::chunk_codec::ChunkCodec;
         let island = self.islands.get(self.islands.island_of_chunk(pos)?)?;
         let column = island.region.chunks.column_clone(pos)?;
@@ -1954,6 +1990,7 @@ impl World {
         &self,
         pos: mc_bamboo_core::ChunkPos,
     ) -> Option<Result<mc_bamboo_nbt::Tag, String>> {
+        let _bound = self.bind_data();
         let island = self.islands.get(self.islands.island_of_chunk(pos)?)?;
         let packed = match island.region.encode_loaded_column(pos)? {
             Ok(packed) => packed,
@@ -1977,6 +2014,7 @@ impl World {
         &self,
         pos: mc_bamboo_core::ChunkPos,
     ) -> Option<Result<Vec<u8>, String>> {
+        let _bound = self.bind_data();
         let island = self.islands.get(self.islands.island_of_chunk(pos)?)?;
         island
             .region
@@ -2015,6 +2053,7 @@ impl World {
         &self,
         chunks: &[mc_bamboo_core::ChunkPos],
     ) -> Option<(i64, Vec<ScheduledTickRow>)> {
+        let _bound = self.bind_data();
         let island = self
             .islands
             .get(self.islands.island_of_chunk(*chunks.first()?)?)?;
@@ -2065,6 +2104,10 @@ impl World {
     /// 区块批次放在最后，这样发出去的内容是这一 tick 结束时的世界。
     fn tick(&mut self) -> ControlFlow<()> {
         let _tick_scope = scope("tick");
+        // 不经 `run` 直接推进的调用方（测试、工具）在这里绑上；`run` 里已经绑着，不再套。
+        // Callers that tick without `run` (tests, tools) bind here; under `run` the binding
+        // is already in place and nothing is stacked.
+        let _bound = self.bind_data();
         // 官方 `MinecraftServer.tickServer` 在 `tickChildren` 之前 `++tickCount`；
         // 周期时间同步按这个开服以来的刻数计相位，和存档里的 `gameTime` 无关。
         //

@@ -23,6 +23,9 @@ use tracing::warn;
 /// or on error, and is never joined. The official console thread is likewise a daemon
 /// that ends with the process.
 pub(crate) fn spawn(inbox: InboundSender) {
+    // 控制台线程只把读到的行原样发给世界线程，命令在世界线程上解析，所以不绑定。
+    // The console thread only forwards the lines it reads to the world thread, where
+    // commands are parsed, so it binds nothing.
     if let Err(error) = std::thread::Builder::new()
         .name("bamboo-console".to_owned())
         .spawn(move || run(inbox))

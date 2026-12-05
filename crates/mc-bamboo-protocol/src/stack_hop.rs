@@ -54,6 +54,10 @@ pub(crate) fn guard<T: Send>(body: impl FnOnce() -> T + Send) -> T {
 
 fn relay<T: Send, F: FnOnce() -> T + Send>(body: F) -> T {
     let hops = HOPS.get();
+    // 子线程接着替同一个世界解码：把父线程的标签和启动表绑定带过去。
+    // The child keeps decoding for the same world: carry the parent's binding of tags and
+    // startup registries over.
+    let world = mc_bamboo_data::world_data::carry();
     // `scope` 允许闭包借用父线程的解码器。父线程停在这里，等子线程跑完这一层。
     //
     // `scope` lets the closure borrow the parent's decoder. The parent waits here
@@ -63,6 +67,7 @@ fn relay<T: Send, F: FnOnce() -> T + Send>(body: F) -> T {
             .name("bamboo-decode-stack".to_owned())
             .stack_size(HOP_STACK)
             .spawn_scoped(scope, move || {
+                let _bound = world.bind();
                 HOPS.set(hops.saturating_add(1));
                 HOP_TOP.set(stack_position());
                 body()

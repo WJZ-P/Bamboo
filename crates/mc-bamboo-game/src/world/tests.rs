@@ -895,7 +895,12 @@ impl Harness {
         // Deliveries are capped per tick (the 3×3 footprint is exempt), so
         // loop until all are in. With several islands a far chunk goes to its
         // own island, not necessarily home, so any island counts.
-        for _ in 0..64 {
+        // 有计算线程时生成在后台跑，刻数不代表时间：64 刻以后每刻让一下，最多再等 30 秒。
+        // With compute threads generation runs in the background and ticks say nothing
+        // about time: past 64 ticks yield between ticks, for at most 30 more seconds.
+        let mut ticks = 0;
+        let mut deadline = None;
+        loop {
             if positions
                 .iter()
                 .all(|&pos| self.world.islands.island_of_chunk(pos).is_some())
@@ -903,6 +908,16 @@ impl Harness {
                 return;
             }
             self.tick();
+            ticks += 1;
+            if ticks >= 64 {
+                let deadline = *deadline.get_or_insert_with(|| {
+                    std::time::Instant::now() + std::time::Duration::from_secs(30)
+                });
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
         panic!("测试要求交付的区块没能加载：{positions:?}");
     }
@@ -3386,9 +3401,14 @@ fn a_dead_io_thread_shuts_the_world_down_without_hanging() {
     // does not flake, while a genuine shutdown hang fails cleanly.
     const LIMIT: Duration = Duration::from_secs(60);
     let (done, finished) = mpsc::channel();
+    // 测试正文换到这条线程上跑：把起它的线程的标签和启动表绑定带过来。
+    // The test body moves to this thread: carry over the binding of tags and startup
+    // registries of the thread that starts it.
+    let world = mc_bamboo_data::world_data::carry();
     let worker = std::thread::Builder::new()
         .stack_size(crate::island_pool::ISLAND_THREAD_STACK)
         .spawn(move || {
+            let _bound = world.bind();
             let tmp = D6TempDir::new("io-fatal");
             let dir = WorldDir::new(&tmp.0);
             dir.create_layout().unwrap();

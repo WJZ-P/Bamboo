@@ -43,10 +43,10 @@ pub fn component_json(patch: &ComponentPatch) -> Components {
         };
         match components::encode_value(value, 0) {
             Ok(encoded) => {
-                out.insert(name.to_owned(), dyn_to_json(&encoded));
+                out.insert(name.into_owned(), dyn_to_json(&encoded));
             }
             Err(error) => warn!(
-                component = name,
+                component = &*name,
                 %error,
                 "skipping a block entity component without an archive codec"
             ),

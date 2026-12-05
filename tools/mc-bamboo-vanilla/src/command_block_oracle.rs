@@ -120,6 +120,7 @@ fn replay_on_large_stack(
     std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
             mc_bamboo_game::replay_command_blocks(
                 &script,
                 ticks,

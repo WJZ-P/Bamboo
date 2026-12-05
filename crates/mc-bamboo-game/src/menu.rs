@@ -2447,6 +2447,20 @@ fn is_shulker_box_item(stack: &ItemStack) -> bool {
 
 pub mod replay;
 
+/// 测试用：附魔台给 `stack` 在 `level` 级选出的附魔 ID（种子 `seed`），读当前线程绑定的
+/// 那个世界的附魔标签。
+///
+/// For tests: the enchantment ids the enchanting table selects for `stack` at `level` (seed
+/// `seed`), reading the enchantment tags of the world bound to the current thread.
+#[cfg(test)]
+pub(crate) fn enchanting_selection_for_tests(seed: i64, stack: &ItemStack, level: i32) -> Vec<i32> {
+    let random = mc_bamboo_blocks::LegacyRandom::new(seed);
+    enchantment::select(&random, stack, 2, level)
+        .into_iter()
+        .map(|picked| picked.id)
+        .collect()
+}
+
 #[cfg(test)]
 mod hot_loops;
 #[cfg(test)]

@@ -250,6 +250,9 @@ fn spawn_writer<S: Sink>(
     let (sender, receiver) = mpsc::channel();
     let shared = Arc::new(Shared::new(sender, cap));
     let for_thread = Arc::clone(&shared);
+    // 写日志的线程只写已经排好版的行，不读标签也不读启动表，所以不绑定。
+    // A log writer only writes lines that are formatted already; it reads neither tags nor
+    // startup registries and binds nothing.
     let spawned = thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || run_writer(open(), &receiver, &for_thread));

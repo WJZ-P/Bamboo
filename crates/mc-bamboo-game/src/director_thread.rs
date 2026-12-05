@@ -250,7 +250,15 @@ fn director_loop(handoff: Arc<Handoff>) {
             // panic 之后仍能原样归还。
             // `catch_unwind` wraps only `&mut DirectorHost` work; the `Box`
             // stays outside so it can be returned after a panic.
-            let pumped = catch_unwind(AssertUnwindSafe(|| host.async_pump(MAX_ASYNC_REPLIES)));
+            // 每推进一小批绑一次这个世界现在这一代（组装区块时解码实体、方块实体要读启动表
+            // 和标签），推完就放：留着宿主 `park` 的时候不拿着哪一代。
+            // Bind the world's current generation once per batch (assembling a chunk decodes
+            // entities and block entities, which read startup registries and tags) and let
+            // go afterwards: parking with the host holds no generation.
+            let pumped = {
+                let _bound = host.world_data().bind();
+                catch_unwind(AssertUnwindSafe(|| host.async_pump(MAX_ASYNC_REPLIES)))
+            };
             match pumped {
                 Ok(0) => {
                     // 没有回执：留着宿主 `park`，等池 / IO 回执或世界线程唤醒。

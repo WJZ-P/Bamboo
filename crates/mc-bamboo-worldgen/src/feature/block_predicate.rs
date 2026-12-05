@@ -323,7 +323,7 @@ pub(super) fn parse_blocks(value: Option<&Value>) -> Option<Vec<i32>> {
 
 fn push_block(name: &str, out: &mut Vec<i32>) -> Option<()> {
     if let Some(tag) = name.strip_prefix('#') {
-        let ids = block_tag(tag)?;
+        let ids = mc_bamboo_data::built_in_block_tag(tag)?;
         out.extend_from_slice(ids);
     } else {
         let block = block_by_name(name)?;

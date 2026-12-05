@@ -16,7 +16,7 @@
 //! short-circuit order: corners are always skipped, edge columns need
 //! `extra_edge_column_chance != 0` and `!(nextFloat > chance)`, i.e. `<=`, not `<`.
 
-use mc_bamboo_data::{block_id_of_state, block_tag, facts, state_facts};
+use mc_bamboo_data::{block_id_of_state, facts, state_facts};
 use serde_json::Value;
 
 use crate::random::WorldgenRandom;
@@ -94,7 +94,7 @@ fn parse_block_set(value: &Value) -> Option<Vec<i32>> {
 
 fn push_block_set(name: &str, out: &mut Vec<i32>) -> Option<()> {
     if let Some(tag) = name.strip_prefix('#') {
-        out.extend_from_slice(block_tag(tag)?);
+        out.extend_from_slice(mc_bamboo_data::built_in_block_tag(tag)?);
     } else {
         let block = mc_bamboo_data::block_by_name(name)?;
         out.push(block_id_of_state(block.default_state)? as i32);

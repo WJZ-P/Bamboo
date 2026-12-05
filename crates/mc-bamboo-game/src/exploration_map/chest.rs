@@ -209,7 +209,11 @@ pub(crate) struct ChestSearches {
     active: Option<(OpenChest, Receiver<PreparedQuery>)>,
     ready: Option<(OpenChest, bool)>,
     prepared: ChestMaps,
-    worker: Option<Sender<Job>>,
+    /// 每份活带着提交它的线程（主控）绑着的那个世界的标签和启动表。
+    ///
+    /// Each job carries the tags and startup registries of the world its submitter (the
+    /// master) is bound to.
+    worker: Option<Sender<(mc_bamboo_data::world_data::Carried, Job)>>,
 }
 
 impl ChestSearches {
@@ -232,11 +236,14 @@ impl ChestSearches {
 
     fn submit(&mut self, job: Job) -> bool {
         if self.worker.is_none() {
-            let (send, receive) = mpsc::channel::<Job>();
+            let (send, receive) = mpsc::channel::<(mc_bamboo_data::world_data::Carried, Job)>();
             match std::thread::Builder::new()
                 .name("exploration-maps".into())
                 .spawn(move || {
-                    while let Ok(job) = receive.recv() {
+                    while let Ok((world, job)) = receive.recv() {
+                        // 每份活绑一次提交方的世界，干完就放。
+                        // Bind the submitter's world once per job and let go afterwards.
+                        let _bound = world.bind();
                         job.run();
                     }
                 }) {
@@ -244,10 +251,11 @@ impl ChestSearches {
                 Err(error) => tracing::warn!(%error, "could not start exploration map worker"),
             }
         }
-        let sent = self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.send(job).is_ok());
+        let sent = self.worker.as_ref().is_some_and(|worker| {
+            worker
+                .send((mc_bamboo_data::world_data::carry(), job))
+                .is_ok()
+        });
         if !sent {
             self.worker = None;
         }

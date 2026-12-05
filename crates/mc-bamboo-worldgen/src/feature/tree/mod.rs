@@ -28,9 +28,7 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use mc_bamboo_data::{
-    block_by_name, block_id_of_state, block_of_state, block_tag, facts, state_facts,
-};
+use mc_bamboo_data::{block_by_name, block_id_of_state, block_of_state, facts, state_facts};
 
 use crate::random::WorldgenRandom;
 
@@ -262,15 +260,16 @@ impl<'a, 'w> TreePlace<'a, 'w> {
     }
 }
 
-/// 树要查的几个方块标签，各只查一次。
+/// 这个状态的方块在不在当前线程绑定的那份标签的一个内置方块标签里：一次位测试。
+/// 世界生成的线程绑的是内置表；运行时长树的岛线程绑的是自己世界的那一代。
 ///
-/// The few block tags trees test, each looked up once.
-fn cached_tag(cell: &'static OnceLock<&'static [i32]>, name: &str) -> &'static [i32] {
-    cell.get_or_init(|| block_tag(name).unwrap_or(&[]))
-}
-
-fn state_in(ids: &[i32], state: u32) -> bool {
-    block_id_of_state(state).is_some_and(|id| ids.contains(&(id as i32)))
+/// Whether the block of this state is in a built-in block tag of the set bound to this
+/// thread: one bit test. World generation threads bind the built-in tables; an island
+/// thread growing a tree at run time binds the generation of its own world.
+pub(crate) fn block_tagged(state: u32, tag: mc_bamboo_data::BlockTag) -> bool {
+    block_id_of_state(state).is_some_and(|id| {
+        mc_bamboo_data::tagged(mc_bamboo_data::tags::block_tags::GROUP, tag.index, id)
+    })
 }
 
 pub(crate) fn is_air(state: u32) -> bool {
@@ -278,22 +277,23 @@ pub(crate) fn is_air(state: u32) -> bool {
 }
 
 pub(crate) fn is_log(state: u32) -> bool {
-    static TAG: OnceLock<&'static [i32]> = OnceLock::new();
-    state_in(cached_tag(&TAG, "minecraft:logs"), state)
+    block_tagged(state, mc_bamboo_data::tags::block_tags::LOGS)
 }
 
 pub(crate) fn is_leaves(state: u32) -> bool {
-    static TAG: OnceLock<&'static [i32]> = OnceLock::new();
-    state_in(cached_tag(&TAG, "minecraft:leaves"), state)
+    block_tagged(state, mc_bamboo_data::tags::block_tags::LEAVES)
 }
 
 /// `TreeFeature.validTreePos`：空气或 `replaceable_by_trees`。
 ///
 /// Official `TreeFeature.validTreePos`: air or `replaceable_by_trees`.
 pub(crate) fn valid_tree_pos(world: &FeatureWorld<'_>, pos: Pos) -> bool {
-    static TAG: OnceLock<&'static [i32]> = OnceLock::new();
     let state = world.get_block(pos.0, pos.1, pos.2);
-    is_air(state) || state_in(cached_tag(&TAG, "minecraft:replaceable_by_trees"), state)
+    is_air(state)
+        || block_tagged(
+            state,
+            mc_bamboo_data::tags::block_tags::REPLACEABLE_BY_TREES,
+        )
 }
 
 /// `TreeFeature.isAirOrLeaves`。
@@ -318,10 +318,9 @@ fn is_vine(world: &FeatureWorld<'_>, pos: Pos) -> bool {
 ///
 /// The `cannot_replace_below_tree_trunk` tag of the `soil_beneath_tree` rule.
 pub(crate) fn cannot_replace_below_trunk(state: u32) -> bool {
-    static TAG: OnceLock<&'static [i32]> = OnceLock::new();
-    state_in(
-        cached_tag(&TAG, "minecraft:cannot_replace_below_tree_trunk"),
+    block_tagged(
         state,
+        mc_bamboo_data::tags::block_tags::CANNOT_REPLACE_BELOW_TREE_TRUNK,
     )
 }
 

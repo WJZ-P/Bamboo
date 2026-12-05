@@ -856,7 +856,8 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
 /// 加东西，引用它的标签跟着变；`replace` 清掉下面的包；新标签接在内置标签后面，内置标签
 /// 的下标不动。停用这个包以后回到内置的那一份，并且记下要给玩家重发 `update_tags`。
 ///
-/// 生效的标签是进程里的一份，所以这条测试只动别的测试不读的标签，结束时换回内置的。
+/// 标签归每一代所有，读者经线程绑定拿到：这条测试像世界线程那样绑上它开的那个世界，别的
+/// 测试看不到。
 ///
 /// User decision 2026-11-28, item 2: data packs may change any tag, recomputed and
 /// precompiled into bitsets at `/reload` (here: startup and a disable). Pack files stack
@@ -865,8 +866,8 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
 /// built-in ones, whose indexes stay put. Disabling the pack returns to the built-in set
 /// and notes that `update_tags` must be resent to the players.
 ///
-/// The tags in effect are one per process, so this test only touches tags no other test
-/// reads and restores the built-in set at the end.
+/// The tags belong to the generation and reach readers through the thread binding: the test
+/// binds the world it opened, the way the world thread does, and no other test sees them.
 #[test]
 fn data_packs_override_tags_and_a_reload_recompiles_them() {
     use mc_bamboo_blocks::BlockState;
@@ -876,7 +877,6 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
         tags::{self, block_tags},
     };
 
-    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
     let blocks = registry_entry_ids("minecraft:block").expect("方块有名字表");
     let items = registry_entry_ids("minecraft:item").expect("物品有名字表");
     let bedrock = blocks["minecraft:bedrock"];
@@ -919,43 +919,50 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
     };
     world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2).unwrap();
     world.global.publish(&mut world.region);
-
-    let set = active_tags();
-    assert!(set.generation > 0);
-    // 内置标签的下标没动，新标签接在后面。
-    // Built-in tag indexes did not move and the new tag follows them.
-    let group = &set.groups[block_tags::GROUP];
-    let built_in = &tags::TAG_GROUPS[block_tags::GROUP];
-    assert_eq!(
-        group.tags[block_tags::SNAPS_GOAT_HORN.index].name,
-        "minecraft:snaps_goat_horn"
-    );
-    assert_eq!(group.tags.len(), built_in.tags.len() + 1);
-    assert_eq!(group.tags[built_in.tags.len()].name, "test:shiny");
-    // 加进 `#overworld_natural_logs` 的方块排在原来的后面，引用它的标签也有了。
-    // The block added to `#overworld_natural_logs` follows the original entries and
-    // the tag referencing it has it too.
-    let logs = block_tag("minecraft:overworld_natural_logs").expect("还在");
-    assert_eq!(logs.last(), Some(&bedrock));
-    let horn = block_tag("minecraft:snaps_goat_horn").expect("还在");
-    assert!(horn.contains(&bedrock));
-    assert_eq!(horn.len(), built_in_horn.len() + 1);
-    // 热路径上的位集查询。
-    // The bitset lookup on the hot path.
+    // 像世界线程那样绑上这个世界的这一代；后面换代时就地换成新的一代。
+    // Bind this world's generation the way the world thread does; the swap below replaces
+    // it in place.
+    let _bound = world.global.packs.data.bind();
     let bedrock_state = BlockState(mc_bamboo_data::blocks::BLOCKS[bedrock as usize].default_state);
-    assert!(bedrock_state.is_tagged(block_tags::SNAPS_GOAT_HORN));
-    assert!(mc_bamboo_data::in_tag(
-        "minecraft:block",
-        "test:shiny",
-        glass
-    ));
-    let shiny = block_tag("test:shiny").expect("新标签");
-    assert_eq!(shiny.len(), logs.len() + 1);
-    assert_eq!(shiny.last(), Some(&glass));
-    assert_eq!(
-        item_tag("test:gems"),
-        Some(&[items["minecraft:emerald"]][..])
-    );
+    {
+        let set = active_tags();
+        assert!(set.id > 0);
+        // 内置标签的下标没动，新标签接在后面。
+        // Built-in tag indexes did not move and the new tag follows them.
+        let group = &set.groups[block_tags::GROUP];
+        let built_in = &tags::TAG_GROUPS[block_tags::GROUP];
+        assert_eq!(
+            group.tags[block_tags::SNAPS_GOAT_HORN.index].name,
+            "minecraft:snaps_goat_horn"
+        );
+        assert_eq!(group.tags.len(), built_in.tags.len() + 1);
+        assert_eq!(group.tags[built_in.tags.len()].name, "test:shiny");
+        // 加进 `#overworld_natural_logs` 的方块排在原来的后面，引用它的标签也有了。
+        // The block added to `#overworld_natural_logs` follows the original entries and
+        // the tag referencing it has it too.
+        let logs = block_tag("minecraft:overworld_natural_logs").expect("还在");
+        assert_eq!(logs.last(), Some(&bedrock));
+        let horn = block_tag("minecraft:snaps_goat_horn").expect("还在");
+        assert!(horn.contains(&bedrock));
+        assert_eq!(horn.len(), built_in_horn.len() + 1);
+        // 热路径上的位集查询。
+        // The bitset lookup on the hot path.
+        assert!(bedrock_state.is_tagged(block_tags::SNAPS_GOAT_HORN));
+        assert!(mc_bamboo_data::in_tag(
+            "minecraft:block",
+            "test:shiny",
+            glass
+        ));
+        let shiny = block_tag("test:shiny").expect("新标签");
+        assert_eq!(shiny.len(), logs.len() + 1);
+        assert_eq!(shiny.last(), Some(&glass));
+        assert_eq!(
+            item_tag("test:gems").as_deref(),
+            Some(&[items["minecraft:emerald"]][..])
+        );
+        // 读句柄不留过换代。
+        // No read handle outlives the swap.
+    }
 
     // 停用两个包：重载换进来以后回到内置的标签，并要求重发 `update_tags`。
     // Disable both packs: once the reload swaps in, the built-in tags are back and
@@ -970,14 +977,13 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(world.global.packs.tags_changed);
-    assert_eq!(active_tags().generation, 0);
+    assert_eq!(active_tags().id, 0);
     assert_eq!(block_tag("test:shiny"), None);
     assert_eq!(
-        block_tag("minecraft:snaps_goat_horn").map(<[i32]>::to_vec),
+        block_tag("minecraft:snaps_goat_horn").map(|ids| ids.to_vec()),
         Some(built_in_horn)
     );
     assert!(!bedrock_state.is_tagged(block_tags::SNAPS_GOAT_HORN));
-    mc_bamboo_data::reset_tags();
 }
 
 /// 数据包里的战利品表、谓词、物品修饰器归加载它们的那一代：新名字的表查得到；同名的
@@ -1159,17 +1165,18 @@ fn released(done: impl Fn() -> bool) {
 }
 
 /// 来回停用、启用同一个包（改标签、六张表、配方和函数）：每换一代，上一代在世界交出来
-/// 以后就没人拿着，随即释放；数字标签集按内容复用，装过的份数不随换代次数涨。
+/// 以后就没人拿着，随即释放，它自己的数字标签集也跟着释放（没有线程再绑着它）；标签
+/// 没变的重载沿用上一代的那一份标签集。
 ///
 /// Disabling and enabling one pack (tags, the six loot registries, a recipe and a
 /// function) over and over: after every swap nothing holds the previous generation once
-/// the world has let go of it, so it is freed, and numeric tag sets are reused by content,
-/// so the number installed does not grow with the swaps.
+/// the world has let go of it, so it is freed together with its own numeric tag set (no
+/// thread binds it any more); a reload that leaves the tags alone keeps the tag set of the
+/// previous generation.
 #[test]
 fn repeated_swaps_free_old_generations_and_reuse_tag_sets() {
     use mc_bamboo_loot::LootData;
 
-    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
     let packs = Packs::new("swaps");
     packs.pack("p");
     packs.write(
@@ -1205,6 +1212,10 @@ fn repeated_swaps_free_old_generations_and_reuse_tag_sets() {
     let mut world = harness(&[], &[]);
     world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     world.global.publish(&mut world.region);
+    // 像世界线程那样绑上这个世界；换代时 `PackState::install` 就地换成新的一代。
+    // Bind this world the way the world thread does; `PackState::install` replaces the
+    // binding in place on every swap.
+    let _bound = world.global.packs.data.bind();
 
     let swap = |world: &mut Harness, line: &str| {
         world.run(line);
@@ -1216,19 +1227,22 @@ fn repeated_swaps_free_old_generations_and_reuse_tag_sets() {
         }
         world.global.publish(&mut world.region);
     };
-    // 先各走一遍，让两种内容的标签集都装过。
-    // One round first, so that the tag sets of both contents are installed.
-    swap(&mut world, "datapack disable \"file/p\"");
-    swap(&mut world, "datapack enable \"file/p\"");
-    let sets = mc_bamboo_data::installed_tag_sets();
+    assert!(world.global.packs.data.tags_overridden());
 
     for round in 0..12 {
         for line in ["datapack disable \"file/p\"", "datapack enable \"file/p\""] {
             let old = Arc::downgrade(&world.global.packs.data);
             let old_loot = Arc::downgrade(&world.global.packs.data.loot);
             let with_pack = !Arc::ptr_eq(&world.global.packs.data.loot, LootData::built_in());
+            let old_tags = Arc::downgrade(&world.global.packs.data.bound.tags);
+            let own_tags = world.global.packs.data.tags_overridden();
+            assert_eq!(own_tags, with_pack, "round {round}: `{line}`");
             swap(&mut world, line);
-            released(|| old.upgrade().is_none() && (!with_pack || old_loot.upgrade().is_none()));
+            released(|| {
+                old.upgrade().is_none()
+                    && (!with_pack || old_loot.upgrade().is_none())
+                    && (!own_tags || old_tags.upgrade().is_none())
+            });
             assert!(
                 old.upgrade().is_none(),
                 "round {round}: the generation before `{line}` is still held"
@@ -1239,6 +1253,21 @@ fn repeated_swaps_free_old_generations_and_reuse_tag_sets() {
                 old_loot.upgrade().is_none(),
                 with_pack,
                 "round {round}: the loot family before `{line}`"
+            );
+            // 上一代自己编译的标签集：世界换走、主控线程换了绑定以后没人拿着，释放了。
+            // 内置的那一份同样是进程里的静态值。
+            // The tag set the previous generation compiled for itself: once the world
+            // swapped it out and the master thread rebound, nobody holds it and it is freed.
+            // The built-in set is a process static as well.
+            assert_eq!(
+                old_tags.upgrade().is_none(),
+                own_tags,
+                "round {round}: the tag set before `{line}`"
+            );
+            assert_eq!(
+                mc_bamboo_data::active_tags().id,
+                world.global.packs.data.bound.tags.id,
+                "round {round}: this thread reads the new generation after `{line}`"
             );
         }
         // 带包的这一代还是活的：函数、谓词、表和修饰器都在。
@@ -1254,9 +1283,16 @@ fn repeated_swaps_free_old_generations_and_reuse_tag_sets() {
             .sum();
         assert_eq!(sticks, 3, "round {round}");
     }
-    assert_eq!(mc_bamboo_data::installed_tag_sets(), sets);
-    swap(&mut world, "datapack disable \"file/p\"");
-    mc_bamboo_data::reset_tags();
+    // 标签没变的重载：新的一代沿用同一份标签集，不再编译一份。
+    // A reload that leaves the tags alone: the new generation keeps the same tag set
+    // instead of compiling another.
+    let before = Arc::clone(&world.global.packs.data);
+    swap(&mut world, "reload");
+    assert!(!Arc::ptr_eq(&before, &world.global.packs.data));
+    assert!(Arc::ptr_eq(
+        &before.bound.tags,
+        &world.global.packs.data.bound.tags
+    ));
 }
 
 /// 六张表里任何一个条目解不出来、引用绑不上或者绕回自己，整个候选作废，世界留在原来
@@ -1340,7 +1376,6 @@ fn a_bad_loot_element_voids_the_whole_candidate() {
 /// whole function failed to load.
 #[test]
 fn functions_compile_against_the_tags_of_their_own_generation() {
-    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
     let packs = Packs::new("function-tags");
     packs.pack("t");
     packs.write(
@@ -1358,10 +1393,12 @@ fn functions_compile_against_the_tags_of_their_own_generation() {
     let mut world = harness(&[], &[]);
     world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     world.global.publish(&mut world.region);
+    // 函数跑的时候读这个世界的标签：像世界线程那样绑上。
+    // Running the function reads this world's tags: bind them the way the world thread does.
+    let _bound = world.global.packs.data.bind();
     world.run(&format!("setblock 8 {y} 8 minecraft:glass"));
     world.run("function test:probe");
     assert_eq!(world.score("#hit"), Some(1));
-    mc_bamboo_data::reset_tags();
 }
 
 /// 阶段 6 的分配计数测试：稳态下一刻的 `#tick` 不向分配器要内存。这里守的范围是执行器
@@ -1672,7 +1709,6 @@ fn item_tags_rebind_only_when_there_are_named_results() {
 
 #[test]
 fn named_item_bindings_and_recipe_candidates_commit_together() {
-    let _lock = mc_bamboo_data::tag_set::tag_test_lock();
     let packs = Packs::new("transaction-item-tags");
     let mut world = harness(&[], &[]);
     world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
@@ -1726,7 +1762,6 @@ fn named_item_bindings_and_recipe_candidates_commit_together() {
             .len(),
         13
     );
-    mc_bamboo_data::reset_tags();
 }
 
 #[test]

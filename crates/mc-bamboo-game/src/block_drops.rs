@@ -107,14 +107,11 @@ pub(crate) fn prevents_bee_spawns_when_mining(region: &Region, player: PlayerId)
     let ComponentValue::Enchantments(levels) = value else {
         return false;
     };
-    let tagged = mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .filter(|group| group.registry == "minecraft:enchantment")
-        .flat_map(|group| group.tags.iter())
-        .find(|tag| tag.name == "minecraft:prevents_bee_spawns_when_mining")
-        .map(|tag| tag.ids)
-        .unwrap_or(&[]);
+    let tags = mc_bamboo_data::active_tags();
+    let tagged = tags.ids(
+        "minecraft:enchantment",
+        "minecraft:prevents_bee_spawns_when_mining",
+    );
     levels
         .iter()
         .any(|&(id, level)| level > 0 && tagged.contains(&id))

@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use mc_bamboo_data::{block_by_name, block_id_of_state, block_tag};
+use mc_bamboo_data::{block_by_name, block_id_of_state};
 
 use crate::{
     carver::{mth_cos, mth_sin},
@@ -276,7 +276,7 @@ pub(crate) fn holder_set(value: &Value) -> Option<Vec<i32>> {
     };
     match value {
         Value::String(name) => match name.strip_prefix('#') {
-            Some(tag) => Some(block_tag(tag)?.to_vec()),
+            Some(tag) => Some(mc_bamboo_data::built_in_block_tag(tag)?.to_vec()),
             None => Some(vec![block(name)?]),
         },
         Value::Array(names) => names.iter().map(|name| block(name.as_str()?)).collect(),

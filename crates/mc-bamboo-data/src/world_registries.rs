@@ -176,174 +176,146 @@ impl WorldTables {
 
 /// 画表在一个世界里的冻结视图。
 /// The frozen painting table of one world.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PaintingTable {
-    pub keys: &'static [&'static str],
-    pub sizes: &'static [(i32, i32)],
+    pub keys: Vec<String>,
+    pub sizes: Vec<(i32, i32)>,
 }
 
 /// 聊天类型表在一个世界里的冻结视图。
 /// The frozen chat type table of one world.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ChatTable {
-    pub keys: &'static [&'static str],
-    pub decorations: &'static [ChatDecoration],
+    pub keys: Vec<String>,
+    pub decorations: Vec<OwnedChatDecoration>,
     /// [`ChatKey`] 对应的本世界 ID。
     /// This world's id of each [`ChatKey`].
     pub bound: [i32; 7],
 }
 
-/// 已绑定到进程的启动表视图；没有包改动接入表时不存在，读者直接用核心静态表。
-/// The startup tables bound to the process. Absent when no pack changes a wired table, in which case
-/// readers use the core statics directly.
-#[derive(Debug)]
+/// 一个世界的启动表视图，归这个世界的数据所有（[`crate::world_data::WorldData`]），随它
+/// 释放。没有包改动接入表的世界没有这一份，读者直接用核心静态表。
+///
+/// The startup tables of one world, owned by that world's data
+/// ([`crate::world_data::WorldData`]) and freed with it. A world whose packs change no wired
+/// table has none, and readers use the core statics directly.
+#[derive(Debug, PartialEq, Eq)]
 pub struct WorldRegistries {
     pub paintings: Option<PaintingTable>,
     pub chat_types: Option<ChatTable>,
-    source: WorldTables,
 }
 
-static ACTIVE: std::sync::atomic::AtomicPtr<WorldRegistries> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-static HOLDERS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-
-/// 当前世界绑定的启动表。一次原子读；核心世界返回 `None`。
-/// The startup tables bound by the open world. One atomic load; `None` for a core world.
-#[inline]
-pub fn active() -> Option<&'static WorldRegistries> {
-    let pointer = ACTIVE.load(std::sync::atomic::Ordering::Acquire);
-    // SAFETY: 指针只来自 `Box::leak`，绑定撤销后内存仍然有效。
-    // SAFETY: the pointer only comes from `Box::leak` and stays valid after the binding is released.
-    unsafe { pointer.as_ref() }
-}
-
-/// 某张同步表在当前世界的键，下标就是线上 ID。
-/// The keys of a synced table in the open world, indexed by wire id.
-pub fn keys(registry: &str) -> Option<&'static [&'static str]> {
-    if let Some(keys) = active().and_then(|world| world.keys(registry)) {
-        return Some(keys);
+impl WorldRegistries {
+    /// 把加载器交来的表冻结成读者用的视图；全部沿用核心表时是 `None`。服务端按键绑定的
+    /// 聊天类型缺了一个就报错。
+    ///
+    /// Freeze the tables the loader handed over into the view readers use; `None` when every
+    /// table is the core one. A chat type the server binds by key that is missing is an error.
+    pub fn new(tables: &WorldTables) -> Result<Option<Self>, String> {
+        if tables.is_core() {
+            return Ok(None);
+        }
+        let paintings = tables.paintings.as_ref().map(|table| PaintingTable {
+            keys: table.iter().map(|(key, _)| key.clone()).collect(),
+            sizes: table.iter().map(|(_, size)| *size).collect(),
+        });
+        let chat_types = match &tables.chat_types {
+            Some(table) => {
+                let keys: Vec<String> = table.iter().map(|(key, _)| key.clone()).collect();
+                let mut bound = [0; 7];
+                for (slot, name) in bound.iter_mut().zip(crate::registries::chat_type::NAMES) {
+                    let id = keys.iter().position(|key| key == name).ok_or_else(|| {
+                        format!("chat type {name} is bound by the server but is not registered")
+                    })?;
+                    *slot = id as i32;
+                }
+                Some(ChatTable {
+                    keys,
+                    decorations: table
+                        .iter()
+                        .map(|(_, decoration)| decoration.clone())
+                        .collect(),
+                    bound,
+                })
+            }
+            None => None,
+        };
+        Ok(Some(Self {
+            paintings,
+            chat_types,
+        }))
     }
+
+    /// 某张表在本世界与核心不同时的键，下标就是线上 ID。
+    /// The keys of a table when this world's copy differs from core, indexed by wire id.
+    pub fn keys(&self, registry: &str) -> Option<&[String]> {
+        match registry {
+            "minecraft:painting_variant" => self.paintings.as_ref().map(|table| &table.keys[..]),
+            "minecraft:chat_type" => self.chat_types.as_ref().map(|table| &table.keys[..]),
+            _ => None,
+        }
+    }
+}
+
+/// 当前线程绑定的世界的启动表，见 [`crate::world_data`]。核心世界返回 `None`。
+/// The startup tables of the world bound to this thread, see [`crate::world_data`]. `None` for a
+/// core world.
+#[inline]
+pub fn active() -> Option<crate::world_data::ActiveRegistries> {
+    crate::world_data::active_registries()
+}
+
+/// 某张同步表在当前世界的条目数。
+/// The number of entries of a synced table in the bound world.
+pub fn entry_count(registry: &str) -> Option<usize> {
+    if let Some(world) = active()
+        && let Some(keys) = world.keys(registry)
+    {
+        return Some(keys.len());
+    }
+    core_keys(registry).map(<[_]>::len)
+}
+
+/// 某张同步表在当前世界里第 `id` 个键。
+/// The key at `id` of a synced table in the bound world.
+pub fn key(registry: &str, id: usize) -> Option<std::borrow::Cow<'static, str>> {
+    if let Some(world) = active()
+        && let Some(keys) = world.keys(registry)
+    {
+        return keys.get(id).map(|key| key.clone().into());
+    }
+    core_keys(registry)?.get(id).map(|&key| key.into())
+}
+
+/// 某张同步表在当前世界里一个键的线上 ID。
+/// The wire id of a key of a synced table in the bound world.
+pub fn id_of(registry: &str, name: &str) -> Option<usize> {
+    if let Some(world) = active()
+        && let Some(keys) = world.keys(registry)
+    {
+        return keys.iter().position(|key| key == name);
+    }
+    core_keys(registry)?.iter().position(|&key| key == name)
+}
+
+fn core_keys(registry: &str) -> Option<&'static [&'static str]> {
     crate::registries::SYNCED_REGISTRIES
         .iter()
         .find(|candidate| candidate.name == registry)
         .map(|candidate| candidate.entries)
 }
 
-impl WorldRegistries {
-    /// 某张表在本世界与核心不同时的键。
-    /// The keys of a table when this world's copy differs from core.
-    pub fn keys(&self, registry: &str) -> Option<&'static [&'static str]> {
-        match registry {
-            "minecraft:painting_variant" => self.paintings.as_ref().map(|table| table.keys),
-            "minecraft:chat_type" => self.chat_types.as_ref().map(|table| table.keys),
-            _ => None,
-        }
-    }
-}
-
 /// 当前世界里某个聊天类型的线上 ID。
-/// The wire id of a chat type in the open world.
+/// The wire id of a chat type in the bound world.
 #[inline]
 pub fn chat_type_id(key: ChatKey) -> i32 {
-    match active().and_then(|world| world.chat_types.as_ref()) {
+    match active()
+        .as_deref()
+        .and_then(|world| world.chat_types.as_ref())
+    {
         Some(table) => table.bound[key as usize],
         None => key as i32,
     }
-}
-
-/// 当前世界里某个聊天类型 ID 的聊天栏装饰。
-/// The chat decoration of a chat type id in the open world.
-pub fn chat_decoration(id: i32) -> Option<&'static ChatDecoration> {
-    let index = usize::try_from(id).ok()?;
-    match active().and_then(|world| world.chat_types.as_ref()) {
-        Some(table) => table.decorations.get(index),
-        None => CORE_CHAT_DECORATIONS.get(index),
-    }
-}
-
-/// 一个打开的世界对进程绑定的持有。全部持有者释放后恢复核心表。
-/// One open world's hold on the process binding. Core tables return once every holder is released.
-#[derive(Debug)]
-pub struct Binding(());
-
-impl Drop for Binding {
-    fn drop(&mut self) {
-        let mut holders = HOLDERS.lock().unwrap_or_else(|error| error.into_inner());
-        *holders -= 1;
-        if *holders == 0 {
-            ACTIVE.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Release);
-        }
-    }
-}
-
-fn leak_keys<'a>(keys: impl Iterator<Item = &'a String>) -> &'static [&'static str] {
-    let keys: Vec<&'static str> = keys.map(|key| &*key.clone().leak()).collect();
-    keys.leak()
-}
-
-/// 把一个世界的启动表绑定到进程，供没有世界上下文的编解码读者使用（和标签的
-/// `install_tags` 是同一类过渡安装点）。核心世界不需要绑定。绑定的内容随进程保留，
-/// 每次打开改动了接入表的世界增加一份。同一进程里已有内容不同的绑定时拒绝，避免两个世界串表。
-///
-/// Bind one world's startup tables to the process for codec readers without a world context (the
-/// same kind of transitional install point as `install_tags`). Core worlds bind nothing. Bound
-/// content stays allocated for the process; each open of a world with changed wired tables adds one
-/// copy. A second binding with different content is refused so two worlds cannot cross tables.
-pub fn bind(tables: &WorldTables) -> Result<Option<Binding>, String> {
-    if tables.is_core() {
-        return Ok(None);
-    }
-    let mut holders = HOLDERS.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(current) = active().filter(|_| *holders > 0) {
-        if current.source != *tables {
-            return Err(
-                "another open world in this process uses different startup registries".to_owned(),
-            );
-        }
-        *holders += 1;
-        return Ok(Some(Binding(())));
-    }
-    let paintings = tables.paintings.as_ref().map(|table| PaintingTable {
-        keys: leak_keys(table.iter().map(|(key, _)| key)),
-        sizes: table
-            .iter()
-            .map(|(_, size)| *size)
-            .collect::<Vec<_>>()
-            .leak(),
-    });
-    let chat_types = match &tables.chat_types {
-        Some(table) => {
-            let keys = leak_keys(table.iter().map(|(key, _)| key));
-            let mut bound = [0; 7];
-            for (slot, name) in bound.iter_mut().zip(crate::registries::chat_type::NAMES) {
-                let id = keys.iter().position(|key| key == name).ok_or_else(|| {
-                    format!("chat type {name} is bound by the server but is not registered")
-                })?;
-                *slot = id as i32;
-            }
-            let decorations: Vec<ChatDecoration> = table
-                .iter()
-                .map(|(_, decoration)| ChatDecoration {
-                    translation_key: &*decoration.translation_key.clone().leak(),
-                    parameters: &*decoration.parameters.clone().leak(),
-                })
-                .collect();
-            Some(ChatTable {
-                keys,
-                decorations: decorations.leak(),
-                bound,
-            })
-        }
-        None => None,
-    };
-    let world = Box::leak(Box::new(WorldRegistries {
-        paintings,
-        chat_types,
-        source: tables.clone(),
-    }));
-    ACTIVE.store(world, std::sync::atomic::Ordering::Release);
-    *holders = 1;
-    Ok(Some(Binding(())))
 }
 
 #[cfg(test)]

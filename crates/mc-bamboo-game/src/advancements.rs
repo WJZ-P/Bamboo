@@ -492,6 +492,10 @@ pub fn warm_up_in_background() {
     let spawned = std::thread::Builder::new()
         .name("bamboo-advancements-warm-up".to_owned())
         .spawn(|| {
+            // 内嵌的进度树是进程里各个世界共用的，照内置标签解析。
+            // The embedded tree is shared by every world of the process and parsed against
+            // the built-in tags.
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
             AdvancementTree::global();
         });
     if let Err(error) = spawned {

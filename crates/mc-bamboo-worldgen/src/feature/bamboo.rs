@@ -13,7 +13,7 @@
 //! one `nextFloat()` even though it never enters the podzol branch — the draw count is
 //! part of the contract.
 
-use mc_bamboo_data::{block_id_of_state, block_tag};
+use mc_bamboo_data::block_id_of_state;
 use serde_json::{Value, json};
 
 use crate::random::WorldgenRandom;
@@ -77,8 +77,11 @@ impl BambooFeature {
             top_small: bamboo_state("small", "0")?,
             podzol,
         };
-        let supports_bamboo = block_tag("minecraft:supports_bamboo")?.to_vec();
-        let beneath_podzol = block_tag("minecraft:beneath_bamboo_podzol_replaceable")?.to_vec();
+        let supports_bamboo =
+            mc_bamboo_data::built_in_block_tag("minecraft:supports_bamboo")?.to_vec();
+        let beneath_podzol =
+            mc_bamboo_data::built_in_block_tag("minecraft:beneath_bamboo_podzol_replaceable")?
+                .to_vec();
         Some(Self {
             probability,
             states,
