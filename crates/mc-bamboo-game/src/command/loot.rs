@@ -1,14 +1,12 @@
 //! `/loot`：用战利品表产出物品并分发到目标。
 //!
-//! 目标 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine`、`fish` 已接上；来源
-//! `kill` 要实体的掉落表和伤害来源，命令树照官方注册，执行时返回合理的失败。
+//! 目标 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine`、`kill`、`fish` 都已接上。
 //!
 //! 战利品表求值读写全世界一份的按名随机序列（`Global.random_sequences`），所以 `/loot`
 //! 是全局类命令（岛的实施计划 3.3「岛的随机源」第 2 条、4.4），在主控上执行。
 //!
-//! Targets `give`, `insert`, `replace` and `spawn` and sources `loot`, `mine` and `fish`
-//! are wired; the `kill` source needs entity loot tables and damage sources, so it is
-//! registered like vanilla and fails cleanly when run.
+//! Targets `give`, `insert`, `replace` and `spawn` and sources `loot`, `mine`, `kill` and
+//! `fish` are all wired.
 //!
 //! Loot tables read and advance the world's one set of named random
 //! sequences (`Global.random_sequences`), so `/loot` is a global command
@@ -108,30 +106,6 @@ variants! {
     replace_entity_fish: Fish, ReplaceEntity;
 }
 
-/// `kill` 的反馈里要带上目标名；没有目标名时用空字符串。
-fn parsed_target_name(parsed: &ParsedCommand) -> String {
-    parsed
-        .get("target")
-        .and_then(Value::as_entity)
-        .and_then(|selector| selector.player_name.clone())
-        .unwrap_or_default()
-}
-
-/// 官方 `LootCommand` 的四类来源里，Bamboo 现在求 `loot`、`mine` 和 `fish`。
-/// `kill` 要实体掉落表和伤害来源，暂不支持。
-fn need_entity(request: &Request, parsed: &ParsedCommand) -> Result<(), CommandFail> {
-    match request.source {
-        Source::Kill => {
-            let target = parsed_target_name(parsed);
-            Err(fail_with(
-                "commands.drop.no_loot_table.entity",
-                [target.into()],
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-
 fn loot_command(
     global: &mut Global,
     region: &mut CommandWorld<'_>,
@@ -139,7 +113,6 @@ fn loot_command(
     parsed: &ParsedCommand,
     request: Request,
 ) -> Result<(), CommandFail> {
-    need_entity(&request, parsed)?;
     let command_source = source::of(region, id);
     let target_position = parsed
         .get("targetPos")
@@ -149,12 +122,27 @@ fn loot_command(
         Some(coords) => source::position(coords, command_source),
         None => command_source.position,
     };
+    // `mine` 先按官方顺序把坐标、工具和表都取好（哪一步报错就停在哪一步），再走
+    // `BeehiveBlock.getDrops` 放蜂这一步，最后才收集方块实体、掷表。
+    // `mine` resolves the position, tool and table in vanilla order first (stopping at the
+    // first failure), then runs the bee release of `BeehiveBlock.getDrops`, and only then
+    // collects the block entity and rolls the table.
+    let mine = match request.source {
+        Source::Mine => {
+            let inputs = mine_inputs(region, parsed, command_source)?;
+            release_bees_for_blast_source(region, id, &inputs, command_source);
+            Some(inputs)
+        }
+        _ => None,
+    };
     let (stacks, name) = evaluate(
         region,
+        id,
         &global.random_sequences,
         parsed,
         &request,
         command_source,
+        mine,
     )?;
     // 官方 `CommandResponseTracker<ItemStack>`：每送达一堆 `track` 一次（给玩家时每名玩家各算，
     // 替换槽位时每写一格算一次），返回值就是这个总数。
@@ -248,7 +236,7 @@ fn loot_command(
     // (that stack's count and name), anything else multiple (the delivered count); with a
     // table name both variants also carry it.
     let only = delivered.only.filter(|_| delivered.count == 1);
-    let key = match (name, only.is_some()) {
+    let key = match (&name, only.is_some()) {
         (Some(_), true) => "commands.drop.success.single_with_table",
         (Some(_), false) => "commands.drop.success.multiple_with_table",
         (None, true) => "commands.drop.success.single",
@@ -372,11 +360,13 @@ fn slot_index(parsed: &ParsedCommand) -> Result<i32, CommandFail> {
 /// failure stops there.
 fn evaluate(
     region: &CommandWorld<'_>,
+    id: PlayerId,
     sequences: &mc_bamboo_loot::RandomSequences,
     parsed: &ParsedCommand,
     request: &Request,
     command_source: source::Source,
-) -> Result<(Vec<LootStack>, Option<&'static str>), CommandFail> {
+    mine: Option<MineInputs>,
+) -> Result<(Vec<LootStack>, Option<String>), CommandFail> {
     let fallback = region.random.source();
     let level = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
     // 三个来源都把来源实体放进 `THIS_ENTITY`（`withOptionalParameter`，没有实体就不放）。
@@ -419,42 +409,300 @@ fn evaluate(
             Ok((roll(&table, &params)?, None))
         }
         Source::Mine => {
-            // 官方 `dropBlockLoot`：先取方块和方块实体，没有掉落表报错；`ORIGIN` 是方块中心，
-            // 再放 `BLOCK_STATE`、`BLOCK_ENTITY`、`THIS_ENTITY` 和 `TOOL`。
-            // Vanilla `dropBlockLoot`: the block and its block entity first, failing without
-            // a loot table; `ORIGIN` is the block centre, then `BLOCK_STATE`, `BLOCK_ENTITY`,
-            // `THIS_ENTITY` and `TOOL`.
-            let pos = loaded_pos(region, parsed, command_source)?;
-            let tool = tool(region, parsed, command_source)?;
-            let state = region
-                .chunks
-                .block(pos)
-                .map(BlockState)
-                .unwrap_or(BlockState(blocks::AIR));
-            let Some(table_name) = mc_bamboo_data::loot::block_loot_table(state.block().name)
-            else {
-                return Err(fail_with(
-                    "commands.drop.no_loot_table.block",
-                    [block_name(state).into()],
-                ));
-            };
-            let table = region
-                .global
-                .data
-                .loot
-                .table(table_name)
-                .map_err(|_| fail("command.failed"))?;
+            // 官方 `dropBlockLoot`：`ORIGIN` 是方块中心，再放 `BLOCK_STATE`、`BLOCK_ENTITY`、
+            // `THIS_ENTITY` 和 `TOOL`，然后 `BlockState.getDrops`（方块类的覆写先加动态掉落）。
+            // Vanilla `dropBlockLoot`: `ORIGIN` is the block centre, then `BLOCK_STATE`,
+            // `BLOCK_ENTITY`, `THIS_ENTITY` and `TOOL`, then `BlockState.getDrops` (block
+            // class overrides add their dynamic drops first).
+            let MineInputs {
+                pos,
+                state,
+                tool,
+                table_name,
+                table,
+            } = mine.ok_or_else(|| fail("command.failed"))?;
             let mut params = LootParams::new(0.0).with_origin(block_centre(pos));
             params.block_state = Some(state);
             params.block_entity = crate::block_drops::collect_from_region(region, pos);
             params.this_entity = this_entity;
             params.tool = Some(crate::loot_stacks::from_item(&tool));
             params.level = Some(&level);
+            mc_bamboo_loot::add_block_dynamic_drops(&mut params);
+            Ok((roll(&table, &params)?, Some(table_name.to_owned())))
+        }
+        Source::Kill => {
+            // 官方 `dropKillLoot`：目标没有掉落表报 `no_loot_table.entity`（参数是显示名）；
+            // 来源是玩家时放 `LAST_DAMAGE_PLAYER`，伤害来源是 `magic`，直接和间接攻击者都是
+            // 来源实体，`THIS_ENTITY` 是目标，`ORIGIN` 是来源位置；`getRandomItems(params)`
+            // 不带种子。
+            // Vanilla `dropKillLoot`: a target without a loot table fails with
+            // `no_loot_table.entity` (its display name); a player source becomes
+            // `LAST_DAMAGE_PLAYER`, the damage source is `magic`, both attackers are the
+            // source entity, `THIS_ENTITY` is the target and `ORIGIN` the source position;
+            // `getRandomItems(params)` takes no seed.
+            let selector = parsed
+                .get("target")
+                .and_then(Value::as_entity)
+                .ok_or_else(|| fail("command.failed"))?;
+            let target = select::one_target(region, id, source::level(region, id), selector)?;
+            let Some(table_name) = entity_loot_table(region, target) else {
+                // 玩家总有表，走到这里的都是非玩家实体：`Entity.getDisplayName()`。
+                // Players always have a table, so only world entities get here:
+                // `Entity.getDisplayName()`.
+                let holder = region.holder(target);
+                let name = match target {
+                    select::Target::World(uid) => holder.entities.public_at(uid).map(|public| {
+                        crate::vehicle_display_name::summoned(&holder.global.scoreboard, public)
+                    }),
+                    select::Target::Player(_) => None,
+                }
+                .unwrap_or_else(|| Component::text(""));
+                return Err(fail_with(
+                    "commands.drop.no_loot_table.entity",
+                    [name.into()],
+                ));
+            };
+            let table = region
+                .global
+                .data
+                .loot
+                .table(&table_name)
+                .map_err(|_| fail("command.failed"))?;
+            let origin = command_source.position;
+            let mut params =
+                LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
+            params.level = Some(&level);
+            if matches!(command_source.entity, Some(select::Target::Player(_))) {
+                params.last_damage_player = this_entity.clone();
+            }
+            params.damage_source = Some(mc_bamboo_loot::DamageSourceView {
+                damage_type: mc_bamboo_data::damage_type_id("minecraft:magic").unwrap_or_default(),
+                direct_entity: None,
+                source_entity: None,
+                is_direct: true,
+            });
+            params.direct_attacking_entity = this_entity.clone();
+            params.attacking_entity = this_entity;
+            params.this_entity = predicate_view::entity_view(region.holder(target), target, 0);
             Ok((roll(&table, &params)?, Some(table_name)))
         }
-        Source::Kill => unreachable!("need_entity 已经挡住"),
     }
 }
+
+/// `mine` 来源先取好的东西：坐标（`getLoadedBlockPos`）、方块、工具，以及方块的掉落表
+/// （没有就报可译方块名）。
+///
+/// What the `mine` source resolves first: the position (`getLoadedBlockPos`), the block,
+/// the tool and the block's loot table (failing with the translatable block name
+/// without one).
+struct MineInputs {
+    pos: BlockPos,
+    state: BlockState,
+    tool: ItemStack,
+    table_name: &'static str,
+    table: Arc<LootTable>,
+}
+
+fn mine_inputs(
+    region: &CommandWorld<'_>,
+    parsed: &ParsedCommand,
+    command_source: source::Source,
+) -> Result<MineInputs, CommandFail> {
+    let pos = loaded_pos(region, parsed, command_source)?;
+    let tool = tool(region, parsed, command_source)?;
+    let state = region
+        .chunks
+        .block(pos)
+        .map(BlockState)
+        .unwrap_or(BlockState(blocks::AIR));
+    let Some(table_name) = mc_bamboo_data::loot::block_loot_table(state.block().name) else {
+        return Err(fail_with(
+            "commands.drop.no_loot_table.block",
+            [block_name(state).into()],
+        ));
+    };
+    let table = region
+        .global
+        .data
+        .loot
+        .table(table_name)
+        .map_err(|_| fail("command.failed"))?;
+    Ok(MineInputs {
+        pos,
+        state,
+        tool,
+        table_name,
+        table,
+    })
+}
+
+/// `BeehiveBlock.getDrops`：`THIS_ENTITY` 是点燃的 TNT、苦力怕、凋灵骷髅头、凋灵或 TNT 矿车，
+/// 方块实体又是蜂巢时，掷表之前先 `emptyAllLivingFromHive(null, state, EMERGENCY)`。
+/// `/loot … mine` 的 `THIS_ENTITY` 是命令来源实体。
+///
+/// `BeehiveBlock.getDrops`: when `THIS_ENTITY` is a primed TNT, creeper, wither skull,
+/// wither or TNT minecart and the block entity is a hive, it first runs
+/// `emptyAllLivingFromHive(null, state, EMERGENCY)`. For `/loot … mine` `THIS_ENTITY`
+/// is the command source entity.
+fn release_bees_for_blast_source(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    inputs: &MineInputs,
+    command_source: source::Source,
+) {
+    use mc_bamboo_blocks::behaviour::machines::beehive_entity::{BeehiveEntity, ReleaseStatus};
+    use mc_bamboo_data::registries::entity_type;
+    let Some(source_entity @ select::Target::World(uid)) = command_source.entity else {
+        return;
+    };
+    let blast = region
+        .holder(source_entity)
+        .entities
+        .public_at(uid)
+        .is_some_and(|public| {
+            matches!(
+                public.kind.entity_type(),
+                entity_type::TNT
+                    | entity_type::CREEPER
+                    | entity_type::WITHER_SKULL
+                    | entity_type::WITHER
+                    | entity_type::TNT_MINECART
+            )
+        });
+    let state = inputs.state;
+    if !blast || !(state.is(blocks::BEEHIVE) || state.is(blocks::BEE_NEST)) {
+        return;
+    }
+    let region: &mut Region = region;
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let _ = world.with_block_entity::<BeehiveEntity, _>(inputs.pos, |hive, world| {
+            hive.release_all(world, state, ReleaseStatus::Emergency, None);
+        });
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, Some(id), &effects);
+}
+
+/// 官方 `Entity.getLootTable()`：生物先看 `DeathLootTable`，否则是类型缺省的
+/// `entities/<名字>`；`EntityType.Builder.noLootTable()` 的类型没有表。
+///
+/// Vanilla `Entity.getLootTable()`: a mob's `DeathLootTable` first, otherwise the type's
+/// default `entities/<name>`; types built with `EntityType.Builder.noLootTable()` have none.
+fn entity_loot_table(region: &CommandWorld<'_>, target: select::Target) -> Option<String> {
+    let entity_type = match target {
+        select::Target::Player(_) => mc_bamboo_data::registries::entity_type::PLAYER,
+        select::Target::World(uid) => {
+            let entities = &region.holder(target).entities;
+            let public = entities.public_at(uid)?;
+            // `DeathLootTable` 原样留在生物的保留键里，只有生物才去取整个实体来读。
+            // `DeathLootTable` stays verbatim among the mob's kept keys; only mobs pay for
+            // fetching the whole entity to read it.
+            if matches!(public.kind, KindPublic::Mob(_))
+                && let Some(entity) = entities.get(uid)
+                && let EntityKind::Mob(mob) = &entity.kind
+                && let Some((_, mc_bamboo_nbt::Tag::String(table))) = mob
+                    .passthrough
+                    .iter()
+                    .find(|(key, _)| key == "DeathLootTable")
+            {
+                return Some(namespaced(table));
+            }
+            public.kind.entity_type()
+        }
+    };
+    let name = mc_bamboo_data::registries::entity_type::NAMES.get(entity_type as usize)?;
+    let path = name.strip_prefix("minecraft:").unwrap_or(name);
+    if NO_LOOT_TABLE.binary_search(&path).is_ok() {
+        return None;
+    }
+    Some(format!("minecraft:entities/{path}"))
+}
+
+/// 没写命名空间的资源名按 `minecraft:`。
+fn namespaced(name: &str) -> String {
+    if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    }
+}
+
+/// `EntityTypes` 里调了 `EntityType.Builder.noLootTable()` 的类型（26.3 字节码，按字母排）。
+///
+/// The types `EntityTypes` builds with `EntityType.Builder.noLootTable()` (26.3 bytecode,
+/// sorted).
+const NO_LOOT_TABLE: &[&str] = &[
+    "acacia_boat",
+    "acacia_chest_boat",
+    "area_effect_cloud",
+    "arrow",
+    "bamboo_chest_raft",
+    "bamboo_raft",
+    "birch_boat",
+    "birch_chest_boat",
+    "block_display",
+    "breeze_wind_charge",
+    "cherry_boat",
+    "cherry_chest_boat",
+    "chest_minecart",
+    "command_block_minecart",
+    "cushion",
+    "dark_oak_boat",
+    "dark_oak_chest_boat",
+    "dragon_fireball",
+    "egg",
+    "end_crystal",
+    "ender_pearl",
+    "evoker_fangs",
+    "experience_bottle",
+    "experience_orb",
+    "eye_of_ender",
+    "falling_block",
+    "fireball",
+    "firework_rocket",
+    "fishing_bobber",
+    "furnace_minecart",
+    "glow_item_frame",
+    "hopper_minecart",
+    "interaction",
+    "item",
+    "item_display",
+    "item_frame",
+    "jungle_boat",
+    "jungle_chest_boat",
+    "leash_knot",
+    "lightning_bolt",
+    "lingering_potion",
+    "llama_spit",
+    "mangrove_boat",
+    "mangrove_chest_boat",
+    "marker",
+    "minecart",
+    "oak_boat",
+    "oak_chest_boat",
+    "ominous_item_spawner",
+    "painting",
+    "pale_oak_boat",
+    "pale_oak_chest_boat",
+    "poplar_boat",
+    "poplar_chest_boat",
+    "shulker_bullet",
+    "small_fireball",
+    "snowball",
+    "spawner_minecart",
+    "spectral_arrow",
+    "splash_potion",
+    "spruce_boat",
+    "spruce_chest_boat",
+    "text_display",
+    "tnt",
+    "tnt_minecart",
+    "trident",
+    "wind_charge",
+    "wither_skull",
+];
 
 /// `ResourceOrIdArgument.lootTable`：名字取世界当前那一代的表；内联值按
 /// `LootTable.DIRECT_CODEC` 解码，里面按名字的引用同样看这一代。

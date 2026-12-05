@@ -1799,3 +1799,63 @@ fn extended_functions_evaluate() {
         Some(42)
     );
 }
+
+/// `DecoratedPotBlock.getDrops` 按左、后、前、右放 `minecraft:sherds`；`ShulkerBoxBlock.getDrops`
+/// 把 27 格逐格放进 `minecraft:contents`，空格也算。
+///
+/// `DecoratedPotBlock.getDrops` adds `minecraft:sherds` in left, back, front, right order;
+/// `ShulkerBoxBlock.getDrops` adds all 27 slots to `minecraft:contents`, empty ones included.
+#[test]
+fn block_overrides_add_dynamic_drops() {
+    let mut pot = LootParams::new(0.0);
+    pot.block_state = Some(BlockState(mc_bamboo_data::blocks::DECORATED_POT));
+    pot.block_entity = Some(crate::BlockEntityView {
+        components: [(
+            "minecraft:pot_decorations".to_owned(),
+            json!({
+                "back": "minecraft:brick",
+                "left": "minecraft:angler_pottery_sherd",
+                "right": {"id": "minecraft:skull_pottery_sherd"}
+            }),
+        )]
+        .into_iter()
+        .collect(),
+    });
+    crate::add_block_dynamic_drops(&mut pot);
+    let sherds: Vec<i32> = pot.dynamic_drops["minecraft:sherds"]
+        .iter()
+        .map(|stack| stack.item)
+        .collect();
+    assert_eq!(
+        sherds,
+        [
+            items::ANGLER_POTTERY_SHERD,
+            items::BRICK,
+            items::SKULL_POTTERY_SHERD
+        ]
+    );
+
+    let mut shulker = LootParams::new(0.0);
+    shulker.block_state = Some(BlockState(mc_bamboo_data::blocks::SHULKER_BOX));
+    shulker.block_entity = Some(crate::BlockEntityView {
+        components: [(
+            "minecraft:container".to_owned(),
+            json!([{"slot": 2, "item": {"id": "minecraft:diamond", "count": 7}}]),
+        )]
+        .into_iter()
+        .collect(),
+    });
+    crate::add_block_dynamic_drops(&mut shulker);
+    let contents = &shulker.dynamic_drops["minecraft:contents"];
+    assert_eq!(contents.len(), 27);
+    assert_eq!((contents[2].item, contents[2].count), (items::DIAMOND, 7));
+    assert!(contents[0].is_empty());
+
+    // 别的方块、或者没有方块实体时什么都不加。
+    // Other blocks, or no block entity, add nothing.
+    let mut stone = LootParams::new(0.0);
+    stone.block_state = Some(BlockState(mc_bamboo_data::blocks::STONE));
+    stone.block_entity = pot.block_entity.clone();
+    crate::add_block_dynamic_drops(&mut stone);
+    assert!(stone.dynamic_drops.is_empty());
+}

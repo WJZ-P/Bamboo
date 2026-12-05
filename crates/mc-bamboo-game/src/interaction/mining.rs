@@ -479,9 +479,12 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
             );
         }
         crate::player_exhaustion::add_in(region, snapshot.id, crate::player_exhaustion::MINE);
+        // 掉落用 `playerWillDestroy` 返回的状态：被打碎的饰纹陶罐这时已经是裂开的。
+        // The drops use the state `playerWillDestroy` returned: a shattered decorated pot is
+        // cracked by now.
         crate::block_drops::drop_broken_block(
             region,
-            broken,
+            crate::block_drops::will_destroy_state(broken, &drop_tool),
             pos,
             snapshot.id,
             &drop_tool,

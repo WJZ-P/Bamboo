@@ -308,18 +308,41 @@ pub(crate) fn container_contents_value(slots: &[ItemStack]) -> ComponentValue {
 ///
 /// The block entity is shared. Components go back onto the item as `collectComponents` writes them.
 pub(crate) fn collect(region: &Region, pos: BlockPos) -> ComponentPatch {
-    collect_components_at(&region.block_items, &region.containers, pos)
+    collect_components_at(
+        &region.block_items,
+        &region.containers,
+        &region.block_entities,
+        pos,
+    )
 }
 
-/// `BlockEntity.collectComponents`，只借容器表和方块实体组件表，供方块逻辑用。
+/// `BlockEntity.collectComponents`，只借容器表、方块实体组件表和方块实体表，供方块逻辑用。
 ///
-/// `BlockEntity.collectComponents` with only the two tables block logic can borrow.
+/// `BlockEntity.collectComponents` with only the three tables block logic can borrow.
 pub(crate) fn collect_components_at(
     block_items: &std::collections::BTreeMap<BlockPos, ComponentPatch>,
     containers: &std::collections::BTreeMap<BlockPos, crate::container::ContainerEntry>,
+    block_entities: &mc_bamboo_blocks::BlockEntities,
     pos: BlockPos,
 ) -> ComponentPatch {
     let mut patch = block_items.get(&pos).cloned().unwrap_or_default();
+    // `BeehiveBlockEntity.collectImplicitComponents`：巢里的蜂（空巢也写）记成 `bees`。
+    // `BeehiveBlockEntity.collectImplicitComponents`: the stored bees (even none) become
+    // `bees`.
+    if let Some(hive) =
+        block_entities
+            .get::<mc_bamboo_blocks::behaviour::machines::beehive_entity::BeehiveEntity>(pos)
+        && let Some((_, bees)) = hive.additional().into_iter().find(|(key, _)| key == "bees")
+    {
+        match mc_bamboo_protocol::components::archive::components::decode_value(
+            kinds::BEES,
+            &bees,
+            0,
+        ) {
+            Ok(value) => patch.put(kinds::BEES, PatchEntry::Set(value)),
+            Err(error) => debug!(%error, "skipping the bees of a hive"),
+        }
+    }
     if let Some(entry) = containers.get(&pos) {
         patch.put(
             kinds::CONTAINER,

@@ -24,6 +24,21 @@ use crate::{
 /// `DecoratedPotBlock`。
 pub(super) struct DecoratedPot;
 
+/// 挡住打碎陶罐的附魔标签（精准采集）。
+///
+/// The enchantment tag that keeps a pot from shattering (silk touch).
+pub const PREVENTS_SHATTERING: &str = "minecraft:prevents_decorated_pot_shattering";
+
+/// `DecoratedPotBlock.playerWillDestroy`：主手物品在 `#breaks_decorated_pots` 里，且没有
+/// `#prevents_decorated_pot_shattering` 的附魔时，罐子先换成裂开的状态，之后的掉落用它。
+///
+/// `DecoratedPotBlock.playerWillDestroy`: a main-hand item in `#breaks_decorated_pots`
+/// without a `#prevents_decorated_pot_shattering` enchantment cracks the pot first, and
+/// the drops then use the cracked state.
+pub fn cracks_when_mined(main_hand: i32, prevents_shattering: bool) -> bool {
+    item_is_tagged(main_hand, item_tags::BREAKS_DECORATED_POTS) && !prevents_shattering
+}
+
 /// 放进去之后的音高：`0.7 + 0.5 * (count / maxStackSize)`。
 ///
 /// Pitch after the insert: `0.7 + 0.5 * (count / maxStackSize)`.
@@ -85,7 +100,12 @@ impl Behaviour for DecoratedPot {
         player: &Actor,
     ) -> BlockState {
         let mut broken = state;
-        if item_is_tagged(player.main_hand, item_tags::BREAKS_DECORATED_POTS) {
+        if cracks_when_mined(
+            player.main_hand,
+            world
+                .level()
+                .break_tool_has_enchantment_tag(PREVENTS_SHATTERING),
+        ) {
             broken = state.with(CRACKED, true);
             world.set_block(pos, broken, UPDATE_NONE);
         }

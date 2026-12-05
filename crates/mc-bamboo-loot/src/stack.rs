@@ -5,9 +5,10 @@
 //! 判断附魔等级时只读 `minecraft:enchantments` 这一个组件的结构，不涉及编码。
 
 use mc_bamboo_protocol::components::{
-    PatchEntry,
+    ComponentPatch, PatchEntry,
     archive::{Dyn, components, read},
     cursor::Registry as WireRegistry,
+    stack::ItemStackTemplate,
 };
 use mc_bamboo_protocol::item::ItemStack;
 use std::collections::BTreeMap;
@@ -95,8 +96,19 @@ impl LootStack {
     /// 从已组装的物品保留数量和完整组件补丁。
     /// Preserve the count and component patch of an assembled item.
     pub fn from_item_stack(stack: &ItemStack) -> crate::Result<Self> {
-        let mut out = Self::new(stack.item, stack.count);
-        for (kind, entry) in stack.patch().entries() {
+        Self::from_patch(stack.item, stack.count, &stack.patch())
+    }
+
+    /// `ItemStackTemplate.create()`：模板的物品、数量和组件补丁。
+    ///
+    /// `ItemStackTemplate.create()`: the template's item, count and component patch.
+    pub fn from_template(template: &ItemStackTemplate) -> crate::Result<Self> {
+        Self::from_patch(template.item, template.count, &template.components)
+    }
+
+    fn from_patch(item: i32, count: i32, patch: &ComponentPatch) -> crate::Result<Self> {
+        let mut out = Self::new(item, count);
+        for (kind, entry) in patch.entries() {
             let name = read::id_name(WireRegistry::DATA_COMPONENT_TYPE, *kind)
                 .map_err(|error| crate::LootError::Invalid(error.to_string()))?;
             match entry {

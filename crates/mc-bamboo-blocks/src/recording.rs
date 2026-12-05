@@ -2934,6 +2934,10 @@ impl Level for Recording<'_> {
             .enchant_mob_spawn_equipment_from(stack, special, random);
     }
 
+    fn break_tool_has_enchantment_tag(&self, tag: &str) -> bool {
+        self.level.break_tool_has_enchantment_tag(tag)
+    }
+
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
         let value = self.level.beehives_near(center, radius);
         self.fact(Some(center), 1, (radius, &value));

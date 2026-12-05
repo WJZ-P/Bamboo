@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 use mc_bamboo_blocks::{BlockState, World};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_loot::{BlockDropParams, BlockEntityView, LevelView, LootStack, block_drops};
-use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_world::store::ChunkStore;
 use tracing::debug;
@@ -74,63 +73,80 @@ pub(crate) fn drop_broken_block(
     mc_bamboo_blocks::spawn_after_break(&mut world, state, pos, tool);
 }
 
-/// 官方 `BlockEntity.collectComponents`：挖之前先抄一份，方块实体在 `setBlock` 之后就没了。
-///
-/// Vanilla `BlockEntity.collectComponents`: take the snapshot before the block entity
-/// disappears with the block write.
-/// `EnchantmentHelper.hasTag(tool, PREVENTS_BEE_SPAWNS_WHEN_MINING)`。
-/// 先解出主手的 `ENCHANTMENTS`（含物品默认组件），再按官方附魔标签里的 ID 判断。
+/// `EnchantmentHelper.hasTag(tool, PREVENTS_BEE_SPAWNS_WHEN_MINING)`，看的是玩家的主手。
 pub(crate) fn prevents_bee_spawns_when_mining(region: &Region, player: PlayerId) -> bool {
+    region.players.get(&player).is_some_and(|player| {
+        has_enchantment_tag(
+            player.inventory.held(mc_bamboo_core::Hand::Main),
+            "minecraft:prevents_bee_spawns_when_mining",
+        )
+    })
+}
+
+/// `EnchantmentHelper.hasTag(stack, tag)`：先解出 `ENCHANTMENTS`（含物品默认组件），再按
+/// 官方附魔标签里的 ID 判断。
+///
+/// `EnchantmentHelper.hasTag(stack, tag)`: resolve `ENCHANTMENTS` (item defaults included),
+/// then match the ids of the vanilla enchantment tag.
+pub(crate) fn has_enchantment_tag(stack: &ItemStack, tag: &str) -> bool {
     use mc_bamboo_data::registries::data_component_type;
     use mc_bamboo_protocol::components::ComponentValue;
-    let Some(stack) = region
-        .players
-        .get(&player)
-        .map(|p| p.inventory.held(mc_bamboo_core::Hand::Main))
+    if stack.is_empty() {
+        return false;
+    }
+    let patch = stack.patch();
+    let Some(ComponentValue::Enchantments(levels)) =
+        mc_bamboo_protocol::components::defaults::resolve(
+            stack.item,
+            &patch,
+            data_component_type::ENCHANTMENTS,
+        )
     else {
         return false;
     };
-    let patch = stack.patch();
-    let default = mc_bamboo_protocol::components::defaults::resolve(
-        stack.item,
-        &patch,
-        data_component_type::ENCHANTMENTS,
-    );
-    let Some(value) = patch.get(data_component_type::ENCHANTMENTS).or(default) else {
-        return false;
-    };
-    let ComponentValue::Enchantments(levels) = value else {
-        return false;
-    };
     let tags = mc_bamboo_data::active_tags();
-    let tagged = tags.ids(
-        "minecraft:enchantment",
-        "minecraft:prevents_bee_spawns_when_mining",
-    );
+    let tagged = tags.ids("minecraft:enchantment", tag);
     levels
         .iter()
         .any(|&(id, level)| level > 0 && tagged.contains(&id))
 }
 
-pub(crate) fn collect_block_entity(
+/// 官方 `ServerPlayerGameMode.destroyBlock` 交给 `playerDestroy`（也就是掉落）的是
+/// `playerWillDestroy` 返回的状态；只有饰纹陶罐会在这里换状态（裂开）。
+///
+/// Vanilla `ServerPlayerGameMode.destroyBlock` hands `playerDestroy` (and so the drops) the
+/// state `playerWillDestroy` returns; only the decorated pot changes it here (cracking).
+pub(crate) fn will_destroy_state(state: BlockState, tool: &ItemStack) -> BlockState {
+    use mc_bamboo_blocks::behaviour::misc::decorated_pot;
+    if state.is(mc_bamboo_data::blocks::DECORATED_POT)
+        && decorated_pot::cracks_when_mined(
+            tool.item,
+            has_enchantment_tag(tool, decorated_pot::PREVENTS_SHATTERING),
+        )
+    {
+        state.with(mc_bamboo_blocks::state::CRACKED, true)
+    } else {
+        state
+    }
+}
+
+/// 官方 `BlockEntity.collectComponents`：方块实体身上的组件（旗帜图案、陶罐装饰、容器内容……）
+/// 变成 `BLOCK_ENTITY` 参数的 JSON 组件表。这一格没有方块实体时是 `None`。
+///
+/// Vanilla `BlockEntity.collectComponents`: the block entity's components (banner
+/// patterns, pot decorations, container contents…) as the JSON map of the `BLOCK_ENTITY`
+/// loot parameter, `None` when the cell has no block entity.
+pub(crate) fn collect_view(
+    block_items: &BTreeMap<BlockPos, mc_bamboo_protocol::components::ComponentPatch>,
     containers: &BTreeMap<BlockPos, crate::container::ContainerEntry>,
+    block_entities: &mc_bamboo_blocks::BlockEntities,
+    state: BlockState,
     pos: BlockPos,
 ) -> Option<BlockEntityView> {
-    // 官方 `BlockEntity.collectComponents` 会写 `container` 等隐式组件。这里只认
-    // 容器表里的条目：没有条目的格子没有需要复制的组件，条件也用不上方块实体。
-    // Vanilla writes implicit components such as `container`. Only container entries
-    // carry them; other block entities have nothing to copy here.
-    let entry = containers.get(&pos)?;
-    let mut patch = ComponentPatch::new();
-    patch.put(
-        mc_bamboo_data::registries::data_component_type::CONTAINER,
-        PatchEntry::Set(crate::block_items::container_contents_value(&entry.slots)),
-    );
-    if let Some(loot) = crate::container_loot::pending(entry) {
-        patch.put(
-            mc_bamboo_data::registries::data_component_type::CONTAINER_LOOT,
-            PatchEntry::Set(ComponentValue::ContainerLoot(loot.to_tag())),
-        );
+    let patch =
+        crate::block_items::collect_components_at(block_items, containers, block_entities, pos);
+    if patch.entries().is_empty() && !state.has_block_entity() {
+        return None;
     }
     Some(BlockEntityView {
         components: crate::loot_stacks::component_json(&patch),
@@ -139,15 +155,14 @@ pub(crate) fn collect_block_entity(
 
 /// 从 [`Region`] 收集方块实体组件，供挖掘和 `/loot mine` 用。
 pub(crate) fn collect_from_region(region: &Region, pos: BlockPos) -> Option<BlockEntityView> {
-    let patch = crate::block_items::collect(region, pos);
-    if patch.entries().is_empty()
-        && !BlockState(region.chunks.block(pos).unwrap_or(0)).has_block_entity()
-    {
-        return None;
-    }
-    Some(BlockEntityView {
-        components: crate::loot_stacks::component_json(&patch),
-    })
+    let state = BlockState(region.chunks.block(pos).unwrap_or(0));
+    collect_view(
+        &region.block_items,
+        &region.containers,
+        &region.block_entities,
+        state,
+        pos,
+    )
 }
 
 /// 一格要算掉落的方块：状态、位置、方块实体的组件，以及 `DESTROY_WITH_DECAY` 才有的爆炸半径。

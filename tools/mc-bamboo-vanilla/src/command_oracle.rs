@@ -411,6 +411,40 @@ const ITEM_AND_DATA: &[&str] = &[
     "give @s written_book[written_book_content={title:\" \",author:\"Kitten\",pages:[\"hi\"]}]",
     "item replace entity @s hotbar.3 with splash_potion[potion_contents=\"minecraft:swiftness\"]",
     "summon item 4 -60 6 {Item:{id:\"minecraft:potion\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:long_swiftness\"}}}}",
+    // 方块类覆写的 `getDrops`（官方 `LootCommand.dropBlockLoot` 走 `BlockState.getDrops`）：
+    // 裂开的饰纹陶罐按左、后、前、右掉出 `minecraft:sherds`，没裂开的整罐带着装饰；潜影盒的
+    // `minecraft:contents`（原版表不读它）。
+    // The `getDrops` overrides of block classes (vanilla `LootCommand.dropBlockLoot` goes
+    // through `BlockState.getDrops`): a cracked decorated pot drops `minecraft:sherds` in
+    // left, back, front, right order and an intact one keeps its decorations; the shulker
+    // box's `minecraft:contents` (unused by the vanilla table).
+    "setblock 5 -60 5 decorated_pot[cracked=true]{sherds:{back:\"minecraft:brick\",left:\"minecraft:angler_pottery_sherd\",right:\"minecraft:skull_pottery_sherd\",front:{id:\"minecraft:prize_pottery_sherd\",components:{\"minecraft:custom_name\":\"prize\"}}}} strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 decorated_pot[cracked=true]{sherds:{left:\"minecraft:angler_pottery_sherd\"}} strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 decorated_pot[cracked=true] strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 decorated_pot{sherds:{left:\"minecraft:angler_pottery_sherd\"}} strict ;; loot give @s mine 5 -60 5",
+    "setblock 5 -60 5 shulker_box{Items:[{Slot:0b,id:\"minecraft:diamond\",count:7}]} strict ;; loot give @s mine 5 -60 5",
+    // `BeehiveBlock.getDrops`：来源是点燃的 TNT 时先紧急放蜂，复制到物品上的 `bees` 就空了。
+    // `BeehiveBlock.getDrops`: with a primed TNT as the source the bees are released first,
+    // so the `bees` copied onto the item are empty.
+    "setblock 5 -60 5 beehive{bees:[{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:10,min_ticks_in_hive:600}]} strict ;; summon tnt 4 -60 6 {fuse:200} ;; execute as @e[type=tnt,limit=1] run loot give Kitten mine 5 -60 5 diamond_axe[enchantments={silk_touch:1}]",
+    "setblock 5 -60 5 beehive{bees:[{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:10,min_ticks_in_hive:600}]} strict ;; loot give @s mine 5 -60 5 diamond_axe[enchantments={silk_touch:1}]",
+    // `/loot … kill`（官方 `LootCommand.dropKillLoot`）：目标的掉落表（`DeathLootTable` 优先），
+    // 玩家来源才有 `LAST_DAMAGE_PLAYER`，没有表的实体报 `no_loot_table.entity`。
+    // `/loot … kill` (vanilla `LootCommand.dropKillLoot`): the target's table
+    // (`DeathLootTable` first), `LAST_DAMAGE_PLAYER` only for a player source, and
+    // `no_loot_table.entity` for entities without one.
+    "loot give @s kill @e[type=cow,limit=1,sort=nearest]",
+    "loot give @s kill @s",
+    "loot give @s kill @e[type=cow]",
+    "loot give @s kill @e[type=pig]",
+    "summon minecart 4 -60 6 ;; loot give @s kill @e[type=minecart,limit=1]",
+    "summon tnt 4 -60 6 {fuse:200} ;; loot give @s kill @e[type=tnt,limit=1]",
+    "summon item 4 -60 6 {Item:{id:\"minecraft:potion\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:healing\"}}}} ;; loot give @s kill @e[type=item,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"minecraft:entities/blaze\"} ;; loot give @s kill @e[type=pig,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"minecraft:entities/blaze\"} ;; execute as @e[type=cow,limit=1,sort=nearest] run loot give Kitten kill @e[type=pig,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"blocks/dirt\"} ;; loot give @s kill @e[type=pig,limit=1]",
+    "loot spawn 5 -59 5 kill @e[type=cow,limit=1,sort=nearest]",
+    "loot replace entity @s hotbar.2 kill @e[type=cow,limit=1,sort=nearest]",
 ];
 
 pub fn run(

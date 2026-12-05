@@ -245,7 +245,8 @@ public final class LootOracle {
             if (entityTable == null) excluded += blockEntityCases(world, random);
             JsonObject summary = new JsonObject();
             summary.addProperty("kind", "summary");
-            summary.addProperty("cases", blockCases + chestCases + entityCount + (entityTable == null ? 1 : 0));
+            summary.addProperty("cases", blockCases + chestCases + entityCount
+                    + (entityTable == null ? BLOCK_ENTITY_FIXTURES : 0));
             summary.addProperty("excluded", excluded);
             OUT.println(summary);
         }
@@ -403,22 +404,30 @@ public final class LootOracle {
         return excluded;
     }
 
+    /** {@link World#blockEntityDrop} 的题数。 */
+    private static final int BLOCK_ENTITY_FIXTURES = 5;
+
     /**
-     * 一个带 `BLOCK_ENTITY` 的方块掉落题：装了钻石、改过名的潜影盒。
-     * 官方 `Block.dropResources` 把方块实体交给 `copy_components`。
+     * 带 `BLOCK_ENTITY` 的方块掉落题：装了钻石、改过名的潜影盒，以及几种饰纹陶罐（裂开的带四面
+     * 装饰、只有一面、没有装饰，和没裂开的）。都走 `BlockState.getDrops`，方块类的覆写先加
+     * 动态掉落（陶罐的 `minecraft:sherds`、潜影盒的 `minecraft:contents`）。
      *
-     * A block drop with a `BLOCK_ENTITY`: a named shulker box with diamonds.
-     * Vanilla `Block.dropResources` passes the block entity to `copy_components`.
+     * Block drops with a `BLOCK_ENTITY`: a named shulker box with diamonds, and decorated
+     * pots (cracked with four decorations, with one, with none, and one not cracked). All go
+     * through `BlockState.getDrops`, so block overrides add their dynamic drops first (the
+     * pot's `minecraft:sherds`, the shulker box's `minecraft:contents`).
      */
     private static int blockEntityCases(World world, Random random) {
-        try {
-            JsonObject line = world.blockEntityDrop(random.nextLong());
-            OUT.println(line);
-            return 0;
-        } catch (Throwable error) {
-            printExcluded("blockEntity", "minecraft:blocks/shulker_box", error);
-            return 1;
+        int excluded = 0;
+        for (int fixture = 0; fixture < BLOCK_ENTITY_FIXTURES; fixture++) {
+            try {
+                OUT.println(world.blockEntityDrop(fixture, random.nextLong()));
+            } catch (Throwable error) {
+                printExcluded("blockEntity", "fixture " + fixture, error);
+                excluded++;
+            }
         }
+        return excluded;
     }
 
     private static void explorerCases(World world, long seed) throws Exception {
@@ -746,37 +755,97 @@ public final class LootOracle {
                     level);
         }
 
-        /** 一个装了钻石、改过名的潜影盒，和 `Block.dropResources` 一样的 BLOCK 参数。 */
-        JsonObject blockEntityDrop(long worldSeed) throws Exception {
+        /**
+         * 第 {@code fixture} 道方块实体题，和 `Block.dropResources` 一样的 BLOCK 参数，再走
+         * `BlockState.getDrops`。
+         *
+         * Block-entity case {@code fixture} with the `Block.dropResources` BLOCK parameters,
+         * rolled through `BlockState.getDrops`.
+         */
+        JsonObject blockEntityDrop(int fixture, long worldSeed) throws Exception {
             server.sequences = new RandomSequences();
             server.worldSeed = worldSeed;
             RandomSource levelRandom = RandomSource.create(worldSeed);
             setField(Level.class, level, "random", levelRandom);
-            BlockState state = Blocks.SHULKER_BOX.defaultBlockState();
-            ShulkerBoxBlockEntity chest = new ShulkerBoxBlockEntity(BlockPos.ZERO, state);
-            chest.setItem(0, new ItemStack(Items.DIAMOND, 7));
-            // `collectImplicitComponents` 读的是方块实体的 `name` 字段，不是组件表。
-            // `collectImplicitComponents` reads the block entity's `name` field.
-            setField(net.minecraft.world.level.block.entity.BaseContainerBlockEntity.class,
-                    chest, "name", Component.literal("oracle box"));
+            var ops = registries.createSerializationContext(JsonOps.INSTANCE);
+            JsonObject componentJson = new JsonObject();
+            BlockState state;
+            net.minecraft.world.level.block.entity.BlockEntity entity;
+            if (fixture == 0) {
+                state = Blocks.SHULKER_BOX.defaultBlockState();
+                ShulkerBoxBlockEntity chest = new ShulkerBoxBlockEntity(BlockPos.ZERO, state);
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 7));
+                // `collectImplicitComponents` 读的是方块实体的 `name` 字段，不是组件表。
+                // `collectImplicitComponents` reads the block entity's `name` field.
+                setField(net.minecraft.world.level.block.entity.BaseContainerBlockEntity.class,
+                        chest, "name", Component.literal("oracle box"));
+                // 方块实体组件的 codec JSON，Bamboo 侧要转成同样的组件再求值。
+                ItemContainerContents contents = ItemContainerContents.fromItems(
+                        java.util.stream.IntStream.range(0, chest.getContainerSize())
+                                .mapToObj(chest::getItem)
+                                .toList());
+                componentJson.add("minecraft:container",
+                        ItemContainerContents.CODEC.encodeStart(JsonOps.INSTANCE, contents)
+                                .result().orElseThrow());
+                componentJson.addProperty("minecraft:custom_name", "oracle box");
+                entity = chest;
+            } else {
+                // 陶罐：1 裂开、四面都有（前面那片带名字）；2 裂开、只有左面；3 裂开、没有装饰；
+                // 4 没裂开、四面都有。
+                // Pots: 1 cracked with four sides (the front sherd named); 2 cracked with only
+                // the left side; 3 cracked without decorations; 4 not cracked, four sides.
+                var named = DataComponentPatch.builder()
+                        .set(DataComponents.CUSTOM_NAME, Component.literal("prize"))
+                        .build();
+                var four = new net.minecraft.world.level.block.entity.PotDecorations(
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.BRICK)),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.ANGLER_POTTERY_SHERD)),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.SKULL_POTTERY_SHERD)),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.PRIZE_POTTERY_SHERD, named)));
+                var one = new net.minecraft.world.level.block.entity.PotDecorations(
+                        Optional.empty(),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(Items.ANGLER_POTTERY_SHERD)),
+                        Optional.empty(),
+                        Optional.empty());
+                var decorations = switch (fixture) {
+                    case 2 -> one;
+                    case 3 -> net.minecraft.world.level.block.entity.PotDecorations.EMPTY;
+                    default -> four;
+                };
+                state = Blocks.DECORATED_POT.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DecoratedPotBlock.CRACKED, fixture != 4);
+                var pot = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(BlockPos.ZERO, state);
+                setField(net.minecraft.world.level.block.entity.DecoratedPotBlockEntity.class,
+                        pot, "decorations", decorations);
+                if (!decorations.equals(net.minecraft.world.level.block.entity.PotDecorations.EMPTY)) {
+                    componentJson.add("minecraft:pot_decorations",
+                            net.minecraft.world.level.block.entity.PotDecorations.CODEC
+                                    .encodeStart(ops, decorations).getOrThrow());
+                }
+                // 罐子里那一格是空的，`collectImplicitComponents` 照样写一个空的 `container`。
+                // The pot's slot is empty; `collectImplicitComponents` still writes an empty
+                // `container`.
+                componentJson.add("minecraft:container",
+                        ItemContainerContents.CODEC.encodeStart(ops, ItemContainerContents.EMPTY)
+                                .getOrThrow());
+                entity = pot;
+            }
             int x = 3;
             int y = 4;
             int z = 5;
-            LootParams params = new LootParams.Builder(level)
-                    .withParameter(LootContextParams.BLOCK_STATE, state)
+            LootParams.Builder builder = new LootParams.Builder(level)
                     .withParameter(LootContextParams.ORIGIN, new Vec3(x + 0.5, y + 0.5, z + 0.5))
-                    .withOptionalParameter(LootContextParams.BLOCK_ENTITY, chest)
-                    .withParameter(LootContextParams.TOOL, ItemStack.EMPTY)
-                    .create(LootContextParamSets.BLOCK);
+                    .withOptionalParameter(LootContextParams.BLOCK_ENTITY, entity)
+                    .withParameter(LootContextParams.TOOL, ItemStack.EMPTY);
+            List<ItemStack> drops = state.getDrops(builder);
             LootTable table = lootRegistries.getLootTable(state.getBlock().getLootTable().orElseThrow());
-            List<ItemStack> drops = table.getRandomItems(params);
             Optional<Identifier> sequence = sequenceOf(table);
             long nextLong = sequence.isPresent()
                     ? server.getRandomSequence(sequence.get()).nextLong()
                     : levelRandom.nextLong();
             JsonObject line = new JsonObject();
             line.addProperty("kind", "blockEntity");
-            line.addProperty("block", "minecraft:shulker_box");
+            line.addProperty("block", BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
             line.addProperty("state", Block.getId(state));
             line.addProperty("x", x);
             line.addProperty("y", y);
@@ -791,16 +860,6 @@ public final class LootOracle {
             }
             line.add("items", items);
             line.addProperty("nextLong", Long.toString(nextLong));
-            // 方块实体组件的 codec JSON，Bamboo 侧要转成同样的组件再求值。
-            JsonObject componentJson = new JsonObject();
-            ItemContainerContents contents = ItemContainerContents.fromItems(
-                    java.util.stream.IntStream.range(0, chest.getContainerSize())
-                            .mapToObj(chest::getItem)
-                            .toList());
-            componentJson.add("minecraft:container",
-                    ItemContainerContents.CODEC.encodeStart(JsonOps.INSTANCE, contents)
-                            .result().orElseThrow());
-            componentJson.addProperty("minecraft:custom_name", "oracle box");
             line.add("blockEntity", componentJson);
             return line;
         }
@@ -1248,6 +1307,12 @@ public final class LootOracle {
             components.add("minecraft:container",
                     ItemContainerContents.CODEC.encodeStart(JsonOps.INSTANCE, container)
                             .result().orElseThrow());
+        }
+        var pot = stack.get(DataComponents.POT_DECORATIONS);
+        if (pot != null && !pot.equals(net.minecraft.world.level.block.entity.PotDecorations.EMPTY)) {
+            components.add("minecraft:pot_decorations",
+                    net.minecraft.world.level.block.entity.PotDecorations.CODEC
+                            .encodeStart(JsonOps.INSTANCE, pot).getOrThrow());
         }
         Integer trade = stack.get(DataComponents.ADDITIONAL_TRADE_COST);
         if (trade != null) {

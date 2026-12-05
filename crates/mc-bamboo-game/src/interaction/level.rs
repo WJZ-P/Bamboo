@@ -1054,6 +1054,10 @@ impl Level for RegionLevel<'_> {
         self.enchant_mob_spawn_equipment_from(stack, special, self.random().source());
     }
 
+    fn break_tool_has_enchantment_tag(&self, tag: &str) -> bool {
+        crate::block_drops::has_enchantment_tag(&self.break_tool, tag)
+    }
+
     fn enchant_mob_spawn_equipment_from(
         &self,
         stack: &mut ItemStack,
@@ -1951,8 +1955,12 @@ impl Level for RegionLevel<'_> {
             return None;
         }
         let mut stack = ItemStack::new(item, 1);
-        let patch =
-            crate::block_items::collect_components_at(self.block_items, self.containers, pos);
+        let patch = crate::block_items::collect_components_at(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            pos,
+        );
         let (added, removed) = patch.to_opaque();
         stack.added = added;
         stack.removed = removed;
@@ -1964,7 +1972,13 @@ impl Level for RegionLevel<'_> {
     /// `getDrops` for a TNT explosion. There is no explosion radius because
     /// `tntExplosionDropDecay` defaults to false.
     fn explosion_block_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_block_entity(self.containers, pos);
+        let block_entity = crate::block_drops::collect_view(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            state,
+            pos,
+        );
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,
@@ -1989,7 +2003,13 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         radius: f32,
     ) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_block_entity(self.containers, pos);
+        let block_entity = crate::block_drops::collect_view(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            state,
+            pos,
+        );
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,
@@ -2007,7 +2027,13 @@ impl Level for RegionLevel<'_> {
 
     /// `destroyBlock` 的 `getDrops`。和爆炸一样没有半径，工具是空手。
     fn block_loot_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_block_entity(self.containers, pos);
+        let block_entity = crate::block_drops::collect_view(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            state,
+            pos,
+        );
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,

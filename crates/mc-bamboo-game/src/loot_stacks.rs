@@ -89,7 +89,7 @@ pub fn loot_stack(stack: &LootStack) -> ItemStack {
     if stack.is_empty() {
         return ItemStack::empty();
     }
-    let patch = loot_patch(&stack.components);
+    let patch = loot_patch(stack.item, &stack.components);
     let (added, removed) = patch.to_opaque();
     ItemStack {
         item: stack.item,
@@ -103,11 +103,17 @@ pub fn loot_stack(stack: &LootStack) -> ItemStack {
 /// 把 JSON 形式的组件补丁转成类型化的补丁。
 ///
 /// 每一项独立处理：名字不在注册表里、JSON 转不成 NBT、或者存档编解码器解不开时
-/// 只记一条警告，这一项不写进补丁，别的项照常保留。
+/// 只记一条警告，这一项不写进补丁，别的项照常保留。补丁和官方
+/// `PatchedDataComponentMap.set` / `remove` 一样按物品原型归一：和原型相同的值、原型
+/// 本来就没有的移除项都不进补丁。
 ///
 /// Converts a JSON component patch into a typed patch. Each entry is independent: a
-/// bad name, an unconvertible JSON value or a decode failure only drops that entry.
-fn loot_patch(components: &mc_bamboo_loot::Components) -> ComponentPatch {
+/// bad name, an unconvertible JSON value or a decode failure only drops that entry. Like
+/// vanilla `PatchedDataComponentMap.set` / `remove`, the patch is normalised against the
+/// item prototype: a value equal to the prototype's and a removal of a component the
+/// prototype lacks stay out of it.
+fn loot_patch(item: i32, components: &mc_bamboo_loot::Components) -> ComponentPatch {
+    let prototype = mc_bamboo_protocol::components::defaults::of_item(item);
     let mut patch = ComponentPatch::new();
     let mut removed = Vec::new();
     for (name, value) in components {
@@ -124,11 +130,14 @@ fn loot_patch(components: &mc_bamboo_loot::Components) -> ComponentPatch {
             continue;
         };
         if is_removed {
-            removed.push(kind);
+            if prototype.get(kind).is_some() {
+                removed.push(kind);
+            }
             continue;
         }
         let tag = json_to_tag(value).to_tag();
         match components::decode_value(kind, &tag, 0) {
+            Ok(value) if prototype.get(kind) == Some(&value) => {}
             Ok(value) => patch.put(kind, PatchEntry::Set(value)),
             Err(error) => warn!(
                 component = name,

@@ -1062,11 +1062,12 @@ public final class ExecuteOracle {
         // not leak into the next case.
         set(FakeServer.class, official.server, "rules",
                 new GameRules(FeatureFlags.DEFAULT_FLAGS));
-        // `/loot` 的给予题（含 `mine` / `fish` 的工具参数）也比背包 36 格。
-        // The `/loot` give cases (with the `mine` / `fish` tool argument) compare the 36
-        // inventory slots too.
+        // `/loot` 的给予题（含 `mine` / `fish` 的工具参数和 `kill` 来源）也比背包 36 格。
+        // The `/loot` give cases (with the `mine` / `fish` tool argument and the `kill`
+        // source) compare the 36 inventory slots too.
         boolean inventory = line.startsWith("give @s ") || line.startsWith("loot give @s ")
-                || line.contains(" mine ") || line.contains(" fish ");
+                || line.contains(" mine ") || line.contains(" fish ")
+                || line.contains("loot ") && line.contains(" kill @");
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
                 inventory || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (line.contains("advancements=")) installAdvancements(official,scene);
@@ -1364,6 +1365,14 @@ public final class ExecuteOracle {
                     new net.minecraft.world.damagesource.DamageSources(official.registries));
             set(ServerLevel.class, level, "gameEventDispatcher",
                     new net.minecraft.world.level.gameevent.GameEventDispatcher(level));
+            // `BeehiveBlockEntity.releaseOccupant`（`/loot … mine` 的紧急放蜂）先读
+            // `BEES_STAY_IN_HIVE`：给一层主世界维度类型的常量属性。
+            // `BeehiveBlockEntity.releaseOccupant` (the emergency release of `/loot … mine`)
+            // reads `BEES_STAY_IN_HIVE` first: give it the overworld dimension type's
+            // constant layer.
+            level.setEnvironmentAttributes(net.minecraft.world.attribute.EnvironmentAttributeSystem.builder()
+                    .addConstantLayer(official.overworld.value().attributes())
+                    .build());
             board = new ServerScoreboard(official.server);
             official.server.sharedScoreboard = board;
             official.server.currentLevel = level;
