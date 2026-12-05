@@ -387,6 +387,30 @@ const ITEM_AND_DATA: &[&str] = &[
     "loot give @s fish minecraft:gameplay/fishing 5 400 5",
     "loot give @s mine 5 -60 5 ;; loot give @s fish {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\"}]}]} 5 -60 5",
     "loot give @s loot {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\",condition:{type:\"minecraft:all_of\",terms:[{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}},{type:\"minecraft:location_check\",predicate:{position:{x:8.5,z:8.5}}}]}}]}]}",
+    // 物品名字跟着组件变（官方 `Item.getName(stack)` 的覆写）：药水 / 喷溅 / 滞留 / 药水箭、
+    // 磁石指针、带名字的玩家头颅、有底色的盾牌；成书标题是 `getCustomName`。
+    // Names that follow components (vanilla `Item.getName(stack)` overrides): potions,
+    // splash / lingering potions, tipped arrows, lodestone compasses, named player heads
+    // and coloured shields; a written book's title is `getCustomName`.
+    "give @s potion[potion_contents=\"minecraft:healing\"]",
+    "give @s potion",
+    "give @s potion[!potion_contents]",
+    "give @s potion[potion_contents={custom_color:3}]",
+    "give @s splash_potion[potion_contents=\"minecraft:strong_harming\"]",
+    "give @s lingering_potion[potion_contents={potion:\"minecraft:long_night_vision\",custom_name:\"odd\"}]",
+    "give @s tipped_arrow[potion_contents=\"minecraft:long_turtle_master\"] 3",
+    "give @s tipped_arrow 2",
+    "give @s potion[potion_contents=\"minecraft:water\",custom_name=\"Named\"]",
+    "give @s potion[potion_contents=\"minecraft:healing\",item_name=\"Other\"]",
+    "give @s compass[lodestone_tracker={tracked:false}]",
+    "give @s compass",
+    "give @s player_head[profile={name:\"Kitten\"}]",
+    "give @s player_head[profile={id:[I;1,2,3,4]}]",
+    "give @s shield[base_color=\"red\"]",
+    "give @s written_book[written_book_content={title:\"Notes\",author:\"Kitten\",pages:[\"hi\"]}]",
+    "give @s written_book[written_book_content={title:\" \",author:\"Kitten\",pages:[\"hi\"]}]",
+    "item replace entity @s hotbar.3 with splash_potion[potion_contents=\"minecraft:swiftness\"]",
+    "summon item 4 -60 6 {Item:{id:\"minecraft:potion\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:long_swiftness\"}}}}",
 ];
 
 pub fn run(

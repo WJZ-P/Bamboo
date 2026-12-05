@@ -625,15 +625,11 @@ pub(crate) fn stack_display_name(stack: &ItemStack) -> Component {
     use mc_bamboo_data::registries::data_component_type as kinds;
     let patch = stack.patch();
     let resolve = |kind| defaults::resolve(stack.item, &patch, kind);
-    let (name, custom) = match resolve(kinds::CUSTOM_NAME) {
-        Some(ComponentValue::CustomName(name)) => (name.clone(), true),
-        _ => match resolve(kinds::ITEM_NAME) {
-            Some(ComponentValue::ItemName(name)) => (name.clone(), false),
-            _ => (Component::text(""), false),
-        },
-    };
-    let mut inner = Component::text("").extra(name);
-    if custom {
+    // `getHoverName` 之外，只有 `custom_name` 才让名字变斜体（成书标题不算）。
+    // Besides `getHoverName`, only `custom_name` makes the name italic (a book title
+    // does not).
+    let mut inner = Component::text("").extra(crate::item_names::hover_name(stack));
+    if resolve(kinds::CUSTOM_NAME).is_some() {
         inner = inner.italic();
     }
     let wrapped = Component::translate("chat.square_brackets", [inner.into()]);
