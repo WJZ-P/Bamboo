@@ -1485,14 +1485,16 @@ impl RowBox {
     }
 }
 
-/// 范围查询的候选缓冲：段里读出的行号和过了筛的（uid，行号）。
+/// 范围查询的候选缓冲：段里读出的行号、过了筛的（uid，行号），以及按所在段排序用的
+/// （段的打包键，uid，行号）。
 ///
-/// Range-query scratch: row numbers read from the sections and the filtered
-/// (uid, row) pairs.
+/// Range-query scratch: row numbers read from the sections, the filtered (uid, row)
+/// pairs, and the (packed home-section key, uid, row) triples sorted by home section.
 #[derive(Default)]
 pub(crate) struct QueryScratch {
     pub(crate) rows: Vec<usize>,
     pub(crate) found: Vec<(EntityUid, usize)>,
+    pub(crate) homed: Vec<(i64, EntityUid, usize)>,
 }
 
 thread_local! {
@@ -1515,6 +1517,7 @@ pub(crate) fn with_query_scratch<R>(query: impl FnOnce(&mut QueryScratch) -> R) 
         .unwrap_or_default();
     scratch.rows.clear();
     scratch.found.clear();
+    scratch.homed.clear();
     let result = query(&mut scratch);
     let _ = QUERY_SCRATCH.try_with(|slot| slot.set(Some(scratch)));
     result
@@ -2361,6 +2364,86 @@ impl EntityStore {
                 }
             }
         }
+    }
+
+    /// 官方 `Level.getEntities(EntityTypeTest, AABB, ...)`（`getEntitiesOfClass` 也走它）
+    /// 的结果和顺序：碰撞箱和 `area` 相交、类型在 `types` 里（`None` 不限），而且**所在段**
+    /// （`blockPosition()` 那一段）落在官方扫的段范围里的实体，每个只访问一次，整行借给
+    /// `visit`，不克隆。
+    ///
+    /// 官方 `EntitySectionStorage.forEachAccessibleNonEmptySection` 每个实体只登记在所在段：
+    /// 段范围是 `area` 的 x / z 各外扩 2 格、y 往下 4 格往上 0 格（碰撞箱伸出这个范围的
+    /// 特大实体会漏掉，官方也漏）；外层段 x 升序，同一个 x 里按 `SectionPos.asLong` 升序
+    /// （负的 z / y 排在正的后面），合起来就是有符号打包键升序。段内是实体进段的先后，
+    /// 这里和 [`Self::for_each_in_section_order`] 一样用 uid 升序近似。候选从空间索引里取
+    /// （实体登记在碰撞箱盖到的每一段，相交的一定在 `area` 的段盒子里），只读过了碰撞箱
+    /// 筛选的那几行。
+    ///
+    /// The result and order of vanilla `Level.getEntities(EntityTypeTest, AABB, ...)`
+    /// (which `getEntitiesOfClass` uses): entities whose box meets `area`, whose type is
+    /// in `types` (any when `None`) and whose **home section** (the one holding
+    /// `blockPosition()`) lies in the section range vanilla scans, each visited once
+    /// with the whole row borrowed, nothing cloned.
+    ///
+    /// Vanilla `EntitySectionStorage.forEachAccessibleNonEmptySection` keeps each entity
+    /// in its home section only. The range widens `area` by 2 blocks on x / z, 4 blocks
+    /// down and 0 up (an oversized entity whose box reaches in from further away is
+    /// missed, as in vanilla); sections go by x ascending, then by `SectionPos.asLong`
+    /// within one x (negative z / y after positive), which together is ascending signed
+    /// packed key. Within a section vanilla keeps the order entities entered it; like
+    /// [`Self::for_each_in_section_order`] this uses ascending uid instead. Candidates
+    /// come from the spatial index (an entity is registered in every section its box
+    /// touches, so one meeting `area` is in the section box of `area`), and only rows
+    /// that pass the box filter are read.
+    pub fn for_each_row_by_home_section(
+        &self,
+        area: Aabb,
+        types: Option<&[i32]>,
+        visit: &mut dyn FnMut(&EntityRow),
+    ) {
+        let (first, last) = section_range(&area);
+        if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
+            return;
+        }
+        // `SectionPos.posToSectionCoord(double)` = `Mth.floor(value) >> 4`。
+        let coord = |value: f64| mc_bamboo_core::mth::floor(value) >> 4;
+        let low = (
+            coord(area.min_x - 2.0),
+            coord(area.min_y - 4.0),
+            coord(area.min_z - 2.0),
+        );
+        let high = (
+            coord(area.max_x + 2.0),
+            coord(area.max_y + 0.0),
+            coord(area.max_z + 2.0),
+        );
+        with_query_scratch(|scratch| {
+            self.for_each_grid_section_in(first, last, &mut |_, slice| {
+                scratch.rows.extend_from_slice(slice);
+            });
+            scratch.rows.sort_unstable();
+            scratch.rows.dedup();
+            for &row in &scratch.rows {
+                let recorded = &self.boxes[row];
+                if !recorded.passes(area, types) {
+                    continue;
+                }
+                let Some(entry) = self.slots.get(row).and_then(Option::as_ref) else {
+                    continue;
+                };
+                let block = entry.public.block_position();
+                let home = (block.x >> 4, block.y >> 4, block.z >> 4);
+                if in_section_box(home, low, high) {
+                    scratch.homed.push((section_key(home), recorded.uid, row));
+                }
+            }
+            scratch.homed.sort_unstable();
+            for &(_, _, row) in &scratch.homed {
+                if let Some(entry) = self.slots.get(row).and_then(Option::as_ref) {
+                    visit(entry);
+                }
+            }
+        });
     }
 
     /// 空间索引：和 `area` 相交的实体公开数据，按 uid 升序。
@@ -4255,6 +4338,85 @@ mod tests {
             seen.push(public.uid)
         });
         assert_eq!(seen, [uid]);
+    }
+
+    fn home_section_uids(store: &EntityStore, area: Aabb, types: Option<&[i32]>) -> Vec<EntityUid> {
+        let mut seen = Vec::new();
+        store.for_each_row_by_home_section(area, types, &mut |row| seen.push(row.public.uid));
+        seen
+    }
+
+    /// 官方的段顺序：段 x 升序；同一个 x 里按 `SectionPos.asLong` 升序，负的 z、负的 y
+    /// 排在正的后面；同一段里按 uid。和 uid 顺序明显不同。
+    ///
+    /// Vanilla section order: section x ascending, then `SectionPos.asLong` within one x
+    /// (negative z and negative y after positive), uid within a section. Clearly not
+    /// uid order.
+    #[test]
+    fn home_section_order_follows_the_vanilla_section_walk() {
+        let mut store = EntityStore::new();
+        let item =
+            |x: f64, y: f64, z: f64| Entity::ground_item(Vec3::new(x, y, z), ItemStack::new(1, 1));
+        let a = store.spawn(item(20.5, 64.0, 0.5)); // 段 (1, 4, 0)
+        let c = store.spawn(item(5.5, 64.0, -3.5)); // 段 (0, 4, -1)
+        let g = store.spawn(item(6.5, 64.0, 3.5)); // 段 (0, 4, 0)
+        let d = store.spawn(item(5.5, 64.0, 3.5)); // 段 (0, 4, 0)
+        let f = store.spawn(item(5.5, -3.0, 3.5)); // 段 (0, -1, 0)
+        let e = store.spawn(item(5.5, 60.0, 3.5)); // 段 (0, 3, 0)
+        let b = store.spawn(item(-3.5, 64.0, 0.5)); // 段 (-1, 4, 0)
+        let area = Aabb::new(-8.0, -8.0, -8.0, 24.0, 72.0, 8.0);
+        assert_eq!(home_section_uids(&store, area, None), [b, e, g, d, f, c, a]);
+        let mut by_uid = Vec::new();
+        store.for_each_in(area, &mut |public| by_uid.push(public.uid));
+        assert_eq!(by_uid, [a, c, g, d, f, e, b]);
+    }
+
+    /// 跨段的实体只访问一次；所在段在官方段范围外的特大实体（脚底比查询盒低 4 格以上的
+    /// 巨人）碰撞箱再相交也不访问；类型筛选照常。
+    ///
+    /// An entity spanning sections is visited once; an oversized entity whose home
+    /// section is outside the vanilla range (a giant whose feet are more than 4 blocks
+    /// below the query box) is skipped even though its box meets the area; the type
+    /// filter applies as usual.
+    #[test]
+    fn home_section_query_visits_each_entity_once_within_the_vanilla_range() {
+        let mut store = EntityStore::new();
+        let straddling = store.spawn(Entity::ground_item(
+            Vec3::new(15.95, 64.0, 0.5),
+            ItemStack::new(1, 1),
+        ));
+        let area = Aabb::new(15.5, 63.0, 0.0, 16.5, 66.0, 2.0);
+        assert_eq!(home_section_uids(&store, area, None), [straddling]);
+
+        let giant = store.spawn(Entity::by_mob_type(
+            super::super::mob::MobType::Giant,
+            Vec3::new(0.5, 9.0, 0.5),
+        ));
+        // 碰撞箱 y 9..21。查询盒 y 20..21：官方从段 y = floor(16) >> 4 = 1 起扫，巨人在段 0。
+        // Box y 9..21. Query y 20..21: vanilla scans from section y floor(16) >> 4 = 1,
+        // the giant lives in section 0.
+        let high = Aabb::new(0.0, 20.0, 0.0, 1.0, 21.0, 1.0);
+        let mut in_box = Vec::new();
+        store.for_each_in(high, &mut |public| in_box.push(public.uid));
+        assert_eq!(in_box, [giant]);
+        assert!(home_section_uids(&store, high, None).is_empty());
+        // 查询盒 y 13..14：段范围从 floor(9) >> 4 = 0 起，巨人在里面。
+        // Query y 13..14: the range starts at floor(9) >> 4 = 0 and holds the giant.
+        let low = Aabb::new(0.0, 13.0, 0.0, 1.0, 14.0, 1.0);
+        assert_eq!(home_section_uids(&store, low, None), [giant]);
+        let items = [mc_bamboo_data::registries::entity_type::ITEM];
+        assert!(home_section_uids(&store, low, Some(&items)).is_empty());
+
+        // 另一个巨人站在段 x = 1（x 14.7..18.3）；查询盒 x 到 15.5 为止，段 x = 0，
+        // 官方外扩 2 格到 floor(17.5) >> 4 = 1，所以扫得到它。
+        // Another giant stands in section x = 1 (x 14.7..18.3); the query box ends at
+        // x 15.5, section 0, and the 2-block margin reaches floor(17.5) >> 4 = 1.
+        let east = store.spawn(Entity::by_mob_type(
+            super::super::mob::MobType::Giant,
+            Vec3::new(16.5, 40.0, 0.5),
+        ));
+        let west_of_it = Aabb::new(0.0, 41.0, 0.0, 15.5, 42.0, 1.0);
+        assert_eq!(home_section_uids(&store, west_of_it, None), [east]);
     }
 
     #[test]
