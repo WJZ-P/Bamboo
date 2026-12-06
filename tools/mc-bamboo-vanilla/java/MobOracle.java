@@ -28924,12 +28924,9 @@ public final class MobOracle {
                 sounds.add(sid);
             }
 
-            List<String> emitted = new ArrayList<>();
-            for (String ev : world.gameEventLog) {
-                // `ServerExplosion.explode` 自己的 `minecraft:explode` 独立于附着实体事件。
-                if (isTnt && ev.startsWith("minecraft:explode@")) continue;
-                emitted.add(ev);
-            }
+            // `ServerExplosion.explode` 自己的 `minecraft:explode` 也一起比。
+            // The explosion's own `minecraft:explode` is compared too.
+            List<String> emitted = new ArrayList<>(world.gameEventLog);
 
             StringBuilder sensorFrames = new StringBuilder("[");
             int maxPhase = 0;

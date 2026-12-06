@@ -490,6 +490,13 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         });
     }
     // 官方 `StartRidingTrigger.trigger(ServerPlayer)`。
+    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
+    ride_event(
+        region,
+        id,
+        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
+        vehicle,
+    );
     crate::advancement_triggers::record(
         region,
         id,
@@ -548,6 +555,13 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
+    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
+    ride_event(
+        region,
+        id,
+        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
+        vehicle,
+    );
     crate::advancement_triggers::record(
         region,
         id,
@@ -599,6 +613,13 @@ fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
+    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
+    ride_event(
+        region,
+        id,
+        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
+        vehicle,
+    );
     crate::advancement_triggers::record(
         region,
         id,
@@ -670,6 +691,13 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     region.entities.with_mut(vehicle, |entity| {
         mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, id.0, true);
     });
+    // `startRiding` 在 `addPassenger` 之后从乘客发 `ENTITY_MOUNT`（载具的坐标），再触发进度。
+    ride_event(
+        region,
+        id,
+        mc_bamboo_blocks::game_event::GameEvent::EntityMount,
+        vehicle,
+    );
     crate::advancement_triggers::record(
         region,
         id,
@@ -950,6 +978,45 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
     if let Some(at) = got_up {
         crate::decor::play_entity_sound(region, at, "minecraft:entity.cushion.get_up");
     }
+    // `removeVehicle`：`removePassenger` 之后从乘客发 `ENTITY_DISMOUNT`，坐标是载具的。
+    // `removeVehicle`: `ENTITY_DISMOUNT` from the passenger after `removePassenger`, at the
+    // vehicle's position.
+    ride_event(
+        region,
+        id,
+        mc_bamboo_blocks::game_event::GameEvent::EntityDismount,
+        vehicle,
+    );
+}
+
+/// `level.gameEvent(passenger, ENTITY_MOUNT / ENTITY_DISMOUNT, vehicle.position)`。载具已经
+/// 不在实体表里时没有坐标可用，不发。
+///
+/// `level.gameEvent(passenger, ENTITY_MOUNT / ENTITY_DISMOUNT, vehicle.position)`. A vehicle
+/// already gone from the entity table has no position, so nothing is emitted.
+fn ride_event(
+    region: &mut Region,
+    id: PlayerId,
+    event: mc_bamboo_blocks::game_event::GameEvent,
+    vehicle: EntityUid,
+) {
+    let Some(at) = region
+        .entities
+        .public_at(vehicle)
+        .map(|public| public.position)
+    else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        if !world.has_game_event_observers() {
+            return;
+        }
+        world.game_event_with_entity(event, at, Some(id.0), None);
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
 }
 
 /// `OPEN_INVENTORY`：骑着驯服的马科时打开坐骑物品栏。官方
