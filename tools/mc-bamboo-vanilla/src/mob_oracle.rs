@@ -2318,16 +2318,15 @@ impl Level for MobLevel {
         };
         let mut out = Vec::new();
         for player in &views {
-            if player.spectator || player.creative {
-                continue;
-            }
-            // 官方 `PlayerDetector.NO_CREATIVE_PLAYERS`：`blockPosition().closerThan(pos, range)`
-            // 用整块坐标的平方距离，`< range²`。
-            let block = BlockPos::containing(player.position);
-            let dx = i64::from(block.x - pos.x);
-            let dy = i64::from(block.y - pos.y);
-            let dz = i64::from(block.z - pos.z);
-            if (dx * dx + dy * dy + dz * dz) as f64 >= range * range {
+            // 和游戏层同一个筛选，对拍比的就是真实服务端的条件。
+            // The game layer's own filter, so the oracle checks the real condition.
+            if !mc_bamboo_blocks::level::trial_spawner_detects(
+                pos,
+                range,
+                player.position,
+                player.creative,
+                player.spectator,
+            ) {
                 continue;
             }
             let eye = Vec3::new(

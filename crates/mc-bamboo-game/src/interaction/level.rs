@@ -600,22 +600,18 @@ impl Level for RegionLevel<'_> {
         range: f64,
     ) -> Vec<mc_bamboo_blocks::level::TrialSpawnerPlayer> {
         use mc_bamboo_data::registries::mob_effect;
-        // `PlayerDetector.NO_CREATIVE_PLAYERS`：排除创造和旁观，`blockPosition().closerThan(pos, range)`
-        // 用整块坐标平方距离 `< range²`。
-        // `PlayerDetector.NO_CREATIVE_PLAYERS`: exclude creative and spectator, and use
-        // `blockPosition().closerThan(pos, range)` (block-pos distSqr `< range²`).
-        let squared = range * range;
+        // `PlayerDetector.NO_CREATIVE_PLAYERS`：排除创造和旁观，按脚底整块算距离。
+        // `PlayerDetector.NO_CREATIVE_PLAYERS`: no creative or spectator, distance by feet block.
         let mut out = Vec::new();
         for player in self.players.values() {
-            if player.game_mode == GameMode::Creative || player.game_mode == GameMode::Spectator {
-                continue;
-            }
             let position = player.position();
-            let block = BlockPos::containing(position);
-            let dx = i64::from(block.x - pos.x);
-            let dy = i64::from(block.y - pos.y);
-            let dz = i64::from(block.z - pos.z);
-            if ((dx * dx + dy * dy + dz * dz) as f64) >= squared {
+            if !mc_bamboo_blocks::level::trial_spawner_detects(
+                pos,
+                range,
+                position,
+                player.game_mode == GameMode::Creative,
+                player.game_mode == GameMode::Spectator,
+            ) {
                 continue;
             }
             let eye = Vec3::new(position.x, position.y + player.eye_height(), position.z);

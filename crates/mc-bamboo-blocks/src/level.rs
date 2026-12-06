@@ -71,6 +71,34 @@ pub struct TrialSpawnerPlayer {
     pub eye_position: mc_bamboo_core::Vec3,
 }
 
+/// `PlayerDetector.NO_CREATIVE_PLAYERS` 的玩家条件（视线另由方块层滤）：不是创造、不是
+/// 旁观，且 `blockPosition().closerThan(pos, range)`，即脚底所在整块到 `pos` 的平方距离
+/// `< range²`。官方不看玩家死没死。游戏层和对拍工具的 [`Level::trial_spawner_players`]
+/// 都用它，对拍才比得到真实服务端的筛选。
+///
+/// The player condition of `PlayerDetector.NO_CREATIVE_PLAYERS` (line of sight is
+/// applied by the block layer): neither creative nor spectator, and
+/// `blockPosition().closerThan(pos, range)`, i.e. the squared distance from the feet
+/// block to `pos` is `< range²`. Vanilla does not check whether the player is alive.
+/// Both the game layer's and the oracle's [`Level::trial_spawner_players`] use this,
+/// so the oracle exercises the real server's filter.
+pub fn trial_spawner_detects(
+    pos: BlockPos,
+    range: f64,
+    feet: mc_bamboo_core::Vec3,
+    creative: bool,
+    spectator: bool,
+) -> bool {
+    if creative || spectator {
+        return false;
+    }
+    let block = BlockPos::containing(feet);
+    let dx = i64::from(block.x) - i64::from(pos.x);
+    let dy = i64::from(block.y) - i64::from(pos.y);
+    let dz = i64::from(block.z) - i64::from(pos.z);
+    ((dx * dx + dy * dy + dz * dz) as f64) < range * range
+}
+
 /// 一次触发的种类。
 ///
 /// 计划刻和方块事件是设计稿 9.1 定义的两种触发；流体刻和方块实体的 ticker
