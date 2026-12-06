@@ -287,6 +287,7 @@ enum EggTarget {
     /// A mob or an end crystal: both go through `World::hurt_mob`.
     Mob(EntityUid),
     Cushion(EntityUid),
+    Hanging(EntityUid),
     Player(EntityUid),
     /// TNT 和下落方块：`isPickable` 为真，但 `hurt` 不改任何状态。
     ///
@@ -414,6 +415,9 @@ fn find_hit(
                 consider(other.uid, bb, EggTarget::Mob(other.uid));
             }
             KindPublic::Cushion(_) => consider(other.uid, bb, EggTarget::Cushion(other.uid)),
+            KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::LeashKnot { .. } => {
+                consider(other.uid, bb, EggTarget::Hanging(other.uid));
+            }
             KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {
                 consider(other.uid, bb, EggTarget::Other);
             }
@@ -728,7 +732,20 @@ fn hurt_target(me: &Entity, world: &mut World<'_>, target: EggTarget, snowball: 
                     DamageKind::Thrown,
                     source.creative_player,
                     source.scale_when_non_player,
-                ),
+                )
+                .with_source(source.attacker),
+            );
+        }
+        EggTarget::Hanging(uid) => {
+            let source = damage_source(me, world);
+            world.hurt_hanging(
+                uid,
+                super::hanging::HangingHurt::from_damage_kind(
+                    DamageKind::Thrown,
+                    source.creative_player,
+                    source.scale_when_non_player,
+                )
+                .with_source(source.attacker),
             );
         }
         EggTarget::Block | EggTarget::Other => {}

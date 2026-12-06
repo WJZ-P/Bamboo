@@ -130,12 +130,17 @@ impl World<'_> {
             .block_state(BlockPos::containing(source.position))
             .fluid()
             .is_water();
-        crate::entity::hanging::hurt_hanging_by_explosion(
+        let owner_creative = owner
+            .and_then(|uid| self.level().player_view(uid))
+            .is_some_and(|player| player.creative);
+        crate::entity::hanging::hurt_hanging_by_explosion_with_source(
             self,
             center,
             radius,
             source_in_water,
             false,
+            owner,
+            owner_creative,
         );
         let mut damage = tnt_blast_source(&source, owner);
         damage.position = Some(center);
@@ -486,12 +491,14 @@ impl World<'_> {
                 .fluid()
                 .is_water(),
         };
-        crate::entity::hanging::hurt_hanging_by_explosion(
+        crate::entity::hanging::hurt_hanging_by_explosion_with_source(
             self,
             center,
             radius,
             source_in_water,
             true,
+            damage.attacker,
+            damage.creative_player,
         );
         let hit_players = hurt_living_by_explosion(self, Some(source), damage, center, radius);
         crate::entity::end_crystal::hurt_by_explosion(
@@ -597,7 +604,15 @@ impl World<'_> {
         let mut broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
         crate::entity::item::hurt_items_by_explosion(self, center, radius);
-        crate::entity::hanging::hurt_hanging_by_explosion(self, center, radius, false, false);
+        crate::entity::hanging::hurt_hanging_by_explosion_with_source(
+            self,
+            center,
+            radius,
+            false,
+            false,
+            damage.attacker,
+            damage.creative_player,
+        );
         damage.position = Some(center);
         let hit_players = hurt_living_by_explosion(self, Some(source), damage, center, radius);
         crate::entity::end_crystal::hurt_by_explosion(

@@ -79,7 +79,10 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         me.discard();
         // `LeashFenceKnotEntity.dropItem`：`playSound(LEAD_UNTIED, 1, 1)`（只放音不掉拴绳）。
         ctx.emit(
-            crate::entity::ctx::Command::LeashKnotUntied { position },
+            crate::entity::ctx::Command::LeashKnotUntied {
+                position,
+                killed: false,
+            },
             me,
         );
     }
@@ -722,5 +725,168 @@ mod tests {
             reactivated,
             "interact_knot untie must trigger sculk sensor via BLOCK_ATTACH"
         );
+    }
+
+    #[test]
+    fn hurt_and_explosion_destroy_leash_knot_emit_entity_die_and_untie_cow() {
+        use crate::{
+            Effect,
+            entity::hanging::{HangingHurt, hurt_hanging_by_explosion},
+            state::BlockState,
+        };
+        use mc_bamboo_data::blocks;
+
+        let fence = BlockPos::new(4, 64, 0);
+        let mut level = TestLevel::new();
+        level.set(fence, BlockState(blocks::OAK_FENCE).default_state());
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+        ticks.set_time(200);
+
+        // 玩家攻击（包含创造模式）：结消失、发 `ENTITY_DIE`、播 `LEAD_UNTIED`、牛下刻掉拴绳。
+        for creative in [false, true] {
+            let mut world = World::new(&mut level, &mut ticks);
+            let knot = create(&mut world, fence);
+            let cow = leashed_cow(
+                &mut world,
+                knot,
+                leash::LeashDelayed::Knot(fence),
+                Vec3::new(2.5, 64.0, 0.5),
+            );
+            world.drain_effects();
+            assert!(world.hurt_hanging(knot, HangingHurt::player(creative).with_source(Some(7))));
+            assert!(world.entity(knot).is_none());
+            let effects = world.drain_effects();
+            let untied_sound = i32::from(mc_bamboo_data::sound_event("minecraft:item.lead.untied"));
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::Sound { sound, .. } if *sound == untied_sound))
+            );
+            let before_leads = lead_count(&world);
+            world.tick_entities();
+            assert_eq!(lead_count(&world), before_leads + 1);
+            assert!(
+                !world
+                    .entity(cow)
+                    .is_some_and(|e| e.kind.mob().is_some_and(|m| m.leash.is_some()))
+            );
+            world.remove_entity(cow);
+        }
+        let events = level.take_game_event_log();
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|(ev, at, _)| *ev == GameEvent::EntityDie && *at == knot_position(fence))
+        );
+
+        // 水下爆炸不伤结；干爆炸立刻摧毁结、发 `ENTITY_DIE`；`entity_drops=false` 时牛解绳不掉拴绳。
+        level.rules.entity_drops = false;
+        let mut world = World::new(&mut level, &mut ticks);
+        let knot = create(&mut world, fence);
+        let cow = leashed_cow(
+            &mut world,
+            knot,
+            leash::LeashDelayed::Knot(fence),
+            Vec3::new(2.5, 64.0, 0.5),
+        );
+        hurt_hanging_by_explosion(&mut world, Vec3::new(4.5, 64.5, 2.0), 4.0, true, false);
+        assert!(
+            world.entity(knot).is_some(),
+            "water blast must spare leash knot"
+        );
+        hurt_hanging_by_explosion(&mut world, Vec3::new(4.5, 64.5, 2.0), 4.0, false, false);
+        assert!(
+            world.entity(knot).is_none(),
+            "dry blast must destroy leash knot immediately"
+        );
+        let before_leads = lead_count(&world);
+        world.tick_entities();
+        assert_eq!(
+            lead_count(&world),
+            before_leads,
+            "entity_drops=false must not drop lead"
+        );
+        assert!(
+            !world
+                .entity(cow)
+                .is_some_and(|e| e.kind.mob().is_some_and(|m| m.leash.is_some()))
+        );
+        let blast_events = level.take_game_event_log();
+        assert!(
+            blast_events
+                .iter()
+                .any(|(ev, at, _)| *ev == GameEvent::EntityDie && *at == knot_position(fence))
+        );
+    }
+
+    #[test]
+    fn arrow_trident_and_snowball_destroy_leash_knot() {
+        use crate::{
+            Effect,
+            entity::thrown_egg::{EggShot, ThrowableKind},
+            state::BlockState,
+        };
+        use mc_bamboo_data::blocks;
+
+        let fence = BlockPos::new(4, 64, 0);
+        let target = knot_position(fence).add(Vec3::new(0.0, 0.25, 0.0));
+        for kind in ["arrow", "trident", "snowball"] {
+            let mut level = TestLevel::new();
+            level.set(fence, BlockState(blocks::OAK_FENCE).default_state());
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::new();
+            ticks.set_time(300);
+            let mut world = World::new(&mut level, &mut ticks);
+            let knot = create(&mut world, fence);
+            match kind {
+                "arrow" => {
+                    let mut arrow = Entity::arrow(target.add(Vec3::new(0.0, 0.0, 1.0)));
+                    arrow.delta = Vec3::new(0.0, 0.0, -2.0);
+                    world.spawn_entity(arrow);
+                }
+                "trident" => {
+                    let mut trident = Entity::trident(target.add(Vec3::new(0.0, 0.0, 1.0)));
+                    trident.delta = Vec3::new(0.0, 0.0, -2.0);
+                    world.spawn_entity(trident);
+                }
+                "snowball" => {
+                    let mut ball = Entity::thrown_egg(&EggShot {
+                        position: target.add(Vec3::new(0.0, 0.0, 1.0)),
+                        direction: Vec3::new(0.0, 0.0, -1.0),
+                        power: 1.5,
+                        uncertainty: 0.0,
+                        projectile: ThrowableKind::Snowball,
+                        source_movement: None,
+                        owner: None,
+                        owner_uuid: None,
+                        item: ItemStack::new(items::SNOWBALL, 1),
+                    });
+                    ball.delta = Vec3::new(0.0, 0.0, -2.0);
+                    world.spawn_entity(ball);
+                }
+                _ => unreachable!(),
+            }
+            world.tick_entities();
+            assert!(
+                world.entity(knot).is_none(),
+                "{kind} must destroy leash knot"
+            );
+            let effects = world.drain_effects();
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::KilledByArrow { .. })),
+                "{kind} must not fire KilledByArrow on leash knot"
+            );
+            let events = level.take_game_event_log();
+            assert!(
+                events
+                    .iter()
+                    .any(|(ev, at, _)| *ev == GameEvent::EntityDie && *at == knot_position(fence)),
+                "{kind} must emit ENTITY_DIE on leash knot"
+            );
+        }
     }
 }

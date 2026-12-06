@@ -935,6 +935,7 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
                     | KindPublic::ItemFrame(_)
                     | KindPublic::EndCrystal(_)
                     | KindPublic::Cushion(_)
+                    | KindPublic::LeashKnot { .. }
             )
         {
             consider(other.uid, other.position, other.bounding_box(), false);
@@ -1332,21 +1333,25 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         && world.entity(hit.uid).is_some_and(|e| {
             matches!(
                 e.kind,
-                EntityKind::Painting(_) | EntityKind::ItemFrame(_) | EntityKind::Cushion(_)
+                EntityKind::Painting(_)
+                    | EntityKind::ItemFrame(_)
+                    | EntityKind::Cushion(_)
+                    | EntityKind::LeashKnot(_)
             )
         });
-    // 末影水晶：`hurtServer` 挨打就炸（`World::hurt_mob` 转给它）；不是活体，击退、药水效果和
-    // `KILLED_BY_ARROW` 都在官方的 `instanceof LivingEntity` 分支里，跳过。
-    // An end crystal explodes when hurt (`World::hurt_mob` forwards it); it is
-    // no living entity, so knockback, effects and `KILLED_BY_ARROW` (inside
-    // vanilla's `instanceof LivingEntity` branch) are skipped.
-    let nonliving_projectile_hit = !hit.player
-        && world.entity(hit.uid).is_some_and(|e| {
-            matches!(
-                e.kind,
-                EntityKind::EndCrystal(_) | EntityKind::ShulkerBullet(_)
-            )
-        });
+    // 末影水晶 / 潜影弹 / 附着实体不是活体，击退、药水效果和 `KILLED_BY_ARROW` 都在
+    // 官方的 `instanceof LivingEntity` 分支里，跳过。
+    // End crystals, shulker bullets and block-attached entities are not living, so
+    // knockback, effects and `KILLED_BY_ARROW` (inside vanilla's `instanceof LivingEntity`
+    // branch) are skipped.
+    let nonliving_projectile_hit = is_hanging
+        || (!hit.player
+            && world.entity(hit.uid).is_some_and(|e| {
+                matches!(
+                    e.kind,
+                    EntityKind::EndCrystal(_) | EntityKind::ShulkerBullet(_)
+                )
+            }));
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage as f32, owner.as_ref())
     } else if is_hanging {
@@ -1356,7 +1361,8 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
                 DamageKind::Arrow,
                 source.creative_player,
                 source.scale_when_non_player,
-            ),
+            )
+            .with_source(source.attacker),
         )
     } else {
         hurt_mob(me, world, hit.uid, source, damage as f32)
@@ -1525,8 +1531,37 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
             }
         }
     }
+    // 依附实体挨打当场移出实体表，引雷要落在它挨打时的位置（官方读的仍是那个对象的 `position()`）。
+    // A block-attached target leaves the entity table when hit; channeling still strikes
+    // where it was (vanilla reads `position()` off the removed object).
+    let hanging_position = if hit.player {
+        None
+    } else {
+        world
+            .entity(hit.uid)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    EntityKind::Painting(_)
+                        | EntityKind::ItemFrame(_)
+                        | EntityKind::Cushion(_)
+                        | EntityKind::LeashKnot(_)
+                )
+            })
+            .map(|e| e.position)
+    };
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage, owner.as_ref())
+    } else if hanging_position.is_some() {
+        world.hurt_hanging(
+            hit.uid,
+            super::hanging::HangingHurt::from_damage_kind(
+                DamageKind::Trident,
+                source.creative_player,
+                source.scale_when_non_player,
+            )
+            .with_source(source.attacker),
+        )
     } else {
         hurt_mob(me, world, hit.uid, source, damage)
     };
@@ -1547,7 +1582,7 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
             };
             (arrow.pickup_item.clone(), arrow.owner)
         };
-        let victim = victim_position(world, hit);
+        let victim = hanging_position.unwrap_or_else(|| victim_position(world, hit));
         channeling_strike(
             world,
             &stack,
@@ -3214,5 +3249,54 @@ mod tests {
         assert_eq!(channeling_hit(true, false).0, 0, "no enchantment");
         assert_eq!(channeling_hit(false, true).0, 0, "no thunderstorm");
         assert_eq!(channeling_hit(false, false).0, 0, "neither");
+    }
+
+    /// `ThrownTrident.onHitEntity` 对非活体也跑 `doPostAttackEffectsWithItemSourceOnBreak`：
+    /// 引雷三叉戟打掉一幅画，闪电落在画挨打时所在的那一格，而不是命中点那一格。
+    ///
+    /// The trident's post-attack effects run for non-living targets too: a channeling trident
+    /// that breaks a painting strikes the painting's cell, not the contact point's cell.
+    #[test]
+    fn channeling_trident_breaking_a_painting_strikes_where_it_hung() {
+        let mut level = crate::testing::TestLevel::new();
+        level.weather = crate::weather::BlockWeather {
+            rain_level: 1.0,
+            thunder_level: 1.0,
+        };
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let painting = world.spawn_entity(Entity::painting(
+            BlockPos::new(2, 64, 0),
+            mc_bamboo_core::Direction::West,
+            mc_bamboo_data::painting::DEFAULT_VARIANT,
+        ));
+        let hung_at = BlockPos::containing(world.entity(painting).expect("painting").position);
+        // 命中点在画框上沿，落在上面一格。 / The contact sits on the top edge, in the cell above.
+        let contact = Vec3::new(1.97, 65.0, 0.5);
+        assert_ne!(BlockPos::containing(contact), hung_at);
+        let mut trident = channeling_trident(true);
+        let end = trident.position.add(trident.delta);
+        impact(
+            &mut trident,
+            &mut world,
+            vec![ArrowEntityHit {
+                uid: painting,
+                contact,
+                player: false,
+            }],
+            None,
+            end,
+        );
+        assert!(world.entity(painting).is_none(), "the painting breaks");
+        let mut bolts = Vec::new();
+        world.level().for_each_entity_in_section_order(
+            Aabb::new(-1.0, 62.0, -2.0, 5.0, 68.0, 3.0),
+            &mut |public| {
+                if matches!(public.kind, crate::entity::KindPublic::LightningBolt(_)) {
+                    bolts.push(BlockPos::containing(public.position));
+                }
+            },
+        );
+        assert_eq!(bolts, vec![hung_at], "one bolt in the painting's cell");
     }
 }

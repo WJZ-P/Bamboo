@@ -23,7 +23,7 @@ pub enum ListenerRef {
 pub struct GameEventListeners {
     /// 对拍时记录实际投递入口的事件、发生位置及来源实体。
     /// Events at dispatch, their positions and source entities during replay.
-    #[cfg(feature = "oracle-samples")]
+    #[cfg(any(test, feature = "oracle-samples"))]
     pub observed: Option<
         Vec<(
             super::GameEvent,

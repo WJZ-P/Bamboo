@@ -613,8 +613,12 @@ pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mu
     let entity_interactable = !me.removed && mob.mob().is_none_or(|m| m.health > 0.0);
     let holder = resolve_holder(ctx, holder_uid);
     let Some(holder) = holder else {
-        // 牵引者不在这张表里（跨岛或已消失）：`dropLeash()` 掉拴绳、断链、通知。
-        drop_leash(me, mob, ctx);
+        // 牵引者不在这张表里（跨岛或已消失）：按 `entity_drops` 规则掉拴绳或直接解掉。
+        if ctx.blocks().block_game_rules().entity_drops {
+            drop_leash(me, mob, ctx);
+        } else if let Some(old) = remove_leash(mob) {
+            ctx.emit(crate::entity::ctx::Command::NotifyLeasheeRemoved(old), me);
+        }
         return;
     };
     if !entity_interactable || !holder.interactable {

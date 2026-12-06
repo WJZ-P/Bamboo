@@ -182,6 +182,26 @@ impl TestLevel {
         &self.entities
     }
 
+    /// 打开游戏事件录制，供测试核对发出的游戏事件序列。
+    pub(crate) fn enable_game_event_log(&mut self) {
+        self.game_event_listeners.observed = Some(Vec::new());
+    }
+
+    /// 取出已录制的游戏事件并重置缓冲区。
+    pub(crate) fn take_game_event_log(
+        &mut self,
+    ) -> Vec<(
+        crate::game_event::GameEvent,
+        mc_bamboo_core::Vec3,
+        crate::game_event::dispatch::EventContext,
+    )> {
+        self.game_event_listeners
+            .observed
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     /// 方块表的只读快照，给降频对拍的只读视图用。
     #[cfg(test)]
     pub(crate) fn blocks_snapshot(&self) -> HashMap<BlockPos, BlockState> {
