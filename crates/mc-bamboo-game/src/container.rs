@@ -343,7 +343,7 @@ fn neighbour_combines(chunks: &ChunkStore, pos: BlockPos, state: BlockState) -> 
 /// 菜单构造时调用的 `Container.startOpen`。观察者不计数，由调用方筛掉。
 pub(crate) fn start_open(region: &mut Region, id: PlayerId, pos: BlockPos, kind: ContainerKind) {
     match kind {
-        ContainerKind::ShulkerBox => start_open_shulker(region, pos),
+        ContainerKind::ShulkerBox => start_open_shulker(region, id, pos),
         ContainerKind::Chest | ContainerKind::Barrel | ContainerKind::EnderChest => {
             increment_openers(region, id, pos, kind)
         }
@@ -363,11 +363,11 @@ pub(crate) fn start_open(region: &mut Region, id: PlayerId, pos: BlockPos, kind:
 }
 
 /// 菜单消失时调用的 `Container.stopOpen`。
-pub(crate) fn stop_open(region: &mut Region, pos: BlockPos, kind: ContainerKind) {
+pub(crate) fn stop_open(region: &mut Region, id: PlayerId, pos: BlockPos, kind: ContainerKind) {
     match kind {
-        ContainerKind::ShulkerBox => stop_open_shulker(region, pos),
+        ContainerKind::ShulkerBox => stop_open_shulker(region, id, pos),
         ContainerKind::Chest | ContainerKind::Barrel | ContainerKind::EnderChest => {
-            decrement_openers(region, pos, kind)
+            decrement_openers(region, id, pos, kind)
         }
         ContainerKind::Hopper
         | ContainerKind::Dispenser
@@ -397,6 +397,13 @@ fn increment_openers(region: &mut Region, id: PlayerId, pos: BlockPos, kind: Con
     };
     if previous == 0 {
         on_open(region, pos, kind);
+        // `incrementOpeners`：`onOpen` 之后 `level.gameEvent(entity, CONTAINER_OPEN, pos)`。
+        container_event(
+            region,
+            Some(id),
+            pos,
+            mc_bamboo_blocks::game_event::GameEvent::ContainerOpen,
+        );
         region.touch(pos);
         if let Some(entry) = region.containers.get_mut(&pos) {
             let at = region.tick.plus(RECHECK_DELAY);
@@ -414,7 +421,7 @@ fn increment_openers(region: &mut Region, id: PlayerId, pos: BlockPos, kind: Con
     }
 }
 
-fn decrement_openers(region: &mut Region, pos: BlockPos, kind: ContainerKind) {
+fn decrement_openers(region: &mut Region, id: PlayerId, pos: BlockPos, kind: ContainerKind) {
     let previous = {
         let entry = entry_at(region, pos, kind);
         let previous = entry.open_count;
@@ -427,12 +434,42 @@ fn decrement_openers(region: &mut Region, pos: BlockPos, kind: ContainerKind) {
         .map_or(0, |entry| entry.open_count);
     if current == 0 {
         on_close(region, pos, kind);
+        // `decrementOpeners`：`onClose` 之后 `level.gameEvent(entity, CONTAINER_CLOSE, pos)`。
+        container_event(
+            region,
+            Some(id),
+            pos,
+            mc_bamboo_blocks::game_event::GameEvent::ContainerClose,
+        );
         region.touch(pos);
         if let Some(entry) = region.containers.get_mut(&pos) {
             entry.max_range = 0.0;
         }
     }
     opener_count_changed(region, pos, kind, previous);
+}
+
+/// `level.gameEvent(entity, CONTAINER_OPEN / CONTAINER_CLOSE, pos)`：方块中心，没有受影响状态。
+/// 重查人数时来源是 null。
+///
+/// `level.gameEvent(entity, CONTAINER_OPEN / CONTAINER_CLOSE, pos)` at the block centre with no
+/// affected state. Rechecks pass a null source.
+fn container_event(
+    region: &mut Region,
+    source: Option<PlayerId>,
+    pos: BlockPos,
+    event: mc_bamboo_blocks::game_event::GameEvent,
+) {
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        if !world.has_game_event_observers() {
+            return;
+        }
+        world.game_event_at_block(event, pos, source.map(|id| id.0), None);
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
 }
 
 /// 从 0 变成有人开。音效在改方块之前，官方 `onOpen` 的顺序。
@@ -618,20 +655,26 @@ fn opener_count_changed(region: &mut Region, pos: BlockPos, kind: ContainerKind,
 }
 
 /// 潜影盒的 `startOpen`：不重查人数，直接加一并立刻排事件。
-fn start_open_shulker(region: &mut Region, pos: BlockPos) {
+fn start_open_shulker(region: &mut Region, id: PlayerId, pos: BlockPos) {
     let count = {
         let entry = entry_at(region, pos, ContainerKind::ShulkerBox);
         entry.open_count = entry.open_count.max(0) + 1;
         entry.open_count
     };
     queue_block_event(region, pos, 1, count);
-    // `ShulkerBoxBlockEntity.startOpen`：人数变成 1 才响，在方块事件之后。
+    // `ShulkerBoxBlockEntity.startOpen`：人数变成 1 才发 `CONTAINER_OPEN`、再响，在方块事件之后。
     if count == 1 {
+        container_event(
+            region,
+            Some(id),
+            pos,
+            mc_bamboo_blocks::game_event::GameEvent::ContainerOpen,
+        );
         play_center(region, pos, sound_event("minecraft:block.shulker_box.open"));
     }
 }
 
-fn stop_open_shulker(region: &mut Region, pos: BlockPos) {
+fn stop_open_shulker(region: &mut Region, id: PlayerId, pos: BlockPos) {
     let count = {
         let entry = entry_at(region, pos, ContainerKind::ShulkerBox);
         entry.open_count -= 1;
@@ -639,6 +682,12 @@ fn stop_open_shulker(region: &mut Region, pos: BlockPos) {
     };
     queue_block_event(region, pos, 1, count);
     if count <= 0 {
+        container_event(
+            region,
+            Some(id),
+            pos,
+            mc_bamboo_blocks::game_event::GameEvent::ContainerClose,
+        );
         play_center(
             region,
             pos,
@@ -742,8 +791,20 @@ fn recheck_openers(region: &mut Region, pos: BlockPos) {
     if previous != current {
         if current != 0 && previous == 0 {
             on_open(region, pos, kind);
+            container_event(
+                region,
+                None,
+                pos,
+                mc_bamboo_blocks::game_event::GameEvent::ContainerOpen,
+            );
         } else if current == 0 {
             on_close(region, pos, kind);
+            container_event(
+                region,
+                None,
+                pos,
+                mc_bamboo_blocks::game_event::GameEvent::ContainerClose,
+            );
         }
         region.touch(pos);
         if let Some(entry) = region.containers.get_mut(&pos) {
