@@ -520,6 +520,10 @@ public final class Probe {
             "handleExplosion",
             "handleDisguisedChat",
             "handleEntityEvent",
+            // 拴绳拴上、解开时官方发 `set_entity_link`（`Leashable.setLeashedTo` / `dropLeash`）。
+            // Vanilla sends `set_entity_link` when a lead is tied or comes off
+            // (`Leashable.setLeashedTo` / `dropLeash`).
+            "handleEntityLinkPacket",
             "handleEntityPositionSync",
             "handleForgetLevelChunk",
             "handleGameEvent",
@@ -2920,12 +2924,17 @@ public final class Probe {
             // Give the actor a lead, leash the pig, then bind it onto the oak fence.
             actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 1, new ItemStack(Items.LEAD)));
             actor.send(new ServerboundSetCarriedItemPacket(1));
+            int ownSwingsBefore = actor.ownSwings;
             actor.send(new ServerboundInteractPacket(pigId, InteractionHand.MAIN_HAND, Vec3.ZERO, false));
             useOn(actor, Items.LEAD, fence, Direction.UP, Vec3.upFromBottomCenterOf(fence, 1.0));
             Vec3 fenceCenter = Vec3.atCenterOf(fence);
             await("attached destroy: leash knot appears on fence", 10_000,
                     () -> findEntityNear(observer, EntityTypes.LEASH_KNOT, fenceCenter, 1.5) != null);
             int knotId = findEntityNear(observer, EntityTypes.LEASH_KNOT, fenceCenter, 1.5);
+            // 拴猪、拴到栅栏上都是 `SUCCESS_SERVER`：服务端让本人也看到自己挥手。
+            // Both leash steps answer `SUCCESS_SERVER`: the server shows the actor their own swing.
+            await("attached destroy: leashing swings the actor's own arm", 10_000,
+                    () -> actor.ownSwings >= ownSwingsBefore + 2);
 
             // 拴猪和结绳都发振动，感测体先亮一次。等它亮过、冷却完回到待命，
             // 下面那次激活就只可能来自打掉拴绳结的 `ENTITY_DIE`。
@@ -4886,6 +4895,8 @@ public final class Probe {
         final List<ClientboundLevelEventPacket> levelEvents = new ArrayList<>();
         final List<ClientboundLevelParticlesPacket> particles = new ArrayList<>();
         final List<ClientboundSoundPacket> sounds = new ArrayList<>();
+        /** 收到的本人挥手（`swing(hand, true)`）次数。 / Own swings received (`swing(hand, true)`). */
+        int ownSwings;
         final List<ClientboundSystemChatPacket> systemMessages = new ArrayList<>();
         final List<String> chats = new ArrayList<>();
         final List<String> narrations = new ArrayList<>();
@@ -6315,6 +6326,15 @@ public final class Probe {
         }
 
         private void onSwing(ClientboundSwingAnimationPacket packet) {
+            // 结果是 `SUCCESS_SERVER` 的交互（拴绳拴猪、拴到栅栏上）官方 `swing(hand, true)`，
+            // 本人也收到自己的挥手；客户端认得自己。
+            // Interactions answering `SUCCESS_SERVER` (leashing a pig, tying it to a fence)
+            // run `swing(hand, true)` in vanilla, so the player gets their own swing too; the
+            // client knows itself.
+            if (packet.entityId() == entityId) {
+                ownSwings += 1;
+                return;
+            }
             Remote remote = knownRemote(packet.entityId(), "swing_animation");
             if (remote != null) {
                 remote.swings.add(packet);
