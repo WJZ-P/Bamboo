@@ -20,7 +20,9 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
         return InteractionResult::Pass;
     };
     world.set_block(pos, waxed, UPDATE_ALL_IMMEDIATE);
-    // `useOn`：先发 3003 的光照，再出声，两样都跳过动手的玩家。
+    // `useOn`：写方块后先发 `BLOCK_CHANGE`（`Context.of(player, waxedState)`），再发 3003 的光照、
+    // 出声，后两样跳过动手的玩家。
+    block_change(world, ctx, pos, waxed);
     world.level_event_except(3003, pos, 0);
     world.play_block_sound_except(
         pos,
@@ -31,6 +33,8 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     // 双箱子的另一半也要发一遍，声音的坐标仍然是点中的这一半，和官方一致。
     if old.is_a(BlockAncestor::ChestBlock) && old.get(CHEST_TYPE) != ChestType::Single {
         let neighbour = pos.relative(connected_direction(old));
+        let neighbour_state = world.block_state(neighbour);
+        block_change(world, ctx, neighbour, neighbour_state);
         world.level_event_except(3003, neighbour, 0);
         world.play_block_sound_except(
             pos,
@@ -40,6 +44,21 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
         );
     }
     InteractionResult::Success
+}
+
+/// `level.gameEvent(BLOCK_CHANGE, pos, Context.of(player, state))`。
+fn block_change(
+    world: &mut World,
+    ctx: &UseContext,
+    pos: mc_bamboo_core::BlockPos,
+    state: BlockState,
+) {
+    let context = crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(state));
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        context,
+    );
 }
 
 /// `getWaxed`：涂蜡后的方块，属性照抄。

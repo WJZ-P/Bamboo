@@ -43,6 +43,13 @@ impl Behaviour for DaylightDetector {
         let pos = ctx.clicked_pos();
         let toggled = state.cycle(INVERTED);
         world.set_block(pos, toggled, UPDATE_CLIENTS);
+        // `setBlock` 和 `updateSignalStrength` 之间：`Context.of(player, newState)`。
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            pos,
+            Some(ctx.actor.uid),
+            Some(toggled),
+        );
         update_signal_strength(toggled, world, pos);
         InteractionResult::Success
     }

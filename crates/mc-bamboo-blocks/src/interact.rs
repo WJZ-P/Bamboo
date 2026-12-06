@@ -72,6 +72,13 @@ pub struct Outcome {
     ///
     /// A stack to add to the inventory. There is no item entity, so a remainder vanishes.
     pub gained: Option<mc_bamboo_protocol::item::ItemStack>,
+    /// 结果来自官方 `BlockItem.useOn` 放不下之后的 `Item.use`：能吃的方块物品（胡萝卜、马铃薯、
+    /// 浆果）开始被吃。游戏层据此 `startUsingItem`，`ITEM_INTERACT_START` 也在那里发。
+    ///
+    /// The result came from the `Item.use` official `BlockItem.useOn` falls back to when the
+    /// block cannot be placed: an edible block item (carrot, potato, berries) starts being eaten.
+    /// The game layer calls `startUsingItem` from this, and emits `ITEM_INTERACT_START` there.
+    pub starts_using_item: bool,
     pub effects: Vec<Effect>,
 }
 
@@ -444,6 +451,7 @@ pub fn run_scheduled_ticks_with_cache(
         placed_at: None,
         item_exchange: None,
         gained: None,
+        starts_using_item: false,
         effects,
     }
 }
@@ -798,6 +806,7 @@ pub fn run_block_entity_tick_with_cache(
         placed_at: None,
         item_exchange: None,
         gained: None,
+        starts_using_item: false,
         effects,
     }
 }
@@ -870,6 +879,7 @@ fn outcome_with_source(
     let placed_at = world.placed_at();
     let item_exchange = world.item_exchange().cloned();
     let gained = world.gained().cloned();
+    let starts_using_item = world.starts_using_item();
     Outcome {
         result,
         used_without_item,
@@ -877,6 +887,7 @@ fn outcome_with_source(
         placed_at,
         item_exchange,
         gained,
+        starts_using_item,
         effects: world.into_effects(),
     }
 }

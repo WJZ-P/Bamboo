@@ -63,6 +63,13 @@ impl Behaviour for FlowerPot {
             return InteractionResult::Consume;
         }
         world.set_block_and_update(ctx.clicked_pos(), potted);
+        // `level.gameEvent(player, BLOCK_CHANGE, pos)`：没有受影响状态。
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            ctx.clicked_pos(),
+            Some(ctx.actor.uid),
+            None,
+        );
         InteractionResult::Success
     }
 
@@ -76,6 +83,12 @@ impl Behaviour for FlowerPot {
             return InteractionResult::Consume;
         }
         world.set_block_and_update(ctx.clicked_pos(), BlockState(blocks::FLOWER_POT));
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            ctx.clicked_pos(),
+            Some(ctx.actor.uid),
+            None,
+        );
         InteractionResult::Success
     }
 }

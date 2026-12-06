@@ -100,6 +100,23 @@ const WORLD_BOUND: i32 = 30_000_000;
 /// `ChunkPos.isValid` 的边界，单位是区块。
 const VALID_CHUNK_BOUND: i32 = 2_097_061;
 
+/// `ItemStack.causeUseVibration` 的组件判定：`use_effects` 存在且 `interact_vibrations` 为真。
+///
+/// The component check in `ItemStack.causeUseVibration`.
+pub fn use_vibrations(stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
+    matches!(
+        mc_bamboo_protocol::components::defaults::resolve(
+            stack.item,
+            &stack.patch(),
+            mc_bamboo_data::registries::data_component_type::USE_EFFECTS,
+        ),
+        Some(mc_bamboo_protocol::components::ComponentValue::UseEffects {
+            interact_vibrations: true,
+            ..
+        })
+    )
+}
+
 /// 官方 `Level.playSound(null, pos, ...)` 用的坐标：方块的中心。
 pub fn block_center_public(pos: BlockPos) -> Vec3 {
     block_center(pos)
@@ -392,6 +409,11 @@ pub struct World<'a> {
     /// The item this click hands back. Block behaviour only records it; the game layer edits
     /// the inventory.
     item_exchange: Option<crate::item_exchange::ItemExchange>,
+    /// 这次右键落到了官方的 `Item.use`（能吃的方块物品放不下），玩家要开始使用手里的物品。
+    ///
+    /// This click fell through to the official `Item.use` (an edible block item that could not
+    /// be placed), so the player starts using the held item.
+    starts_using_item: bool,
     /// 这次右键要从方块里拿进物品栏的一堆，比如雕纹书架取出的书。
     ///
     /// A stack this click moves from a block into the inventory, such as a book
@@ -732,6 +754,7 @@ impl<'a> World<'a> {
             effects: Vec::new(),
             placed_at: None,
             item_exchange: None,
+            starts_using_item: false,
             gained: None,
             wire_should_signal: true,
             handling_tick: false,
@@ -802,6 +825,16 @@ impl<'a> World<'a> {
     /// The item exchange recorded for this click.
     pub(crate) fn item_exchange(&self) -> Option<&crate::item_exchange::ItemExchange> {
         self.item_exchange.as_ref()
+    }
+
+    /// 记下这次右键要开始使用手里的物品，见 [`crate::Outcome::starts_using_item`]。
+    pub(crate) fn set_starts_using_item(&mut self) {
+        self.starts_using_item = true;
+    }
+
+    /// 见 [`Self::set_starts_using_item`]。
+    pub(crate) fn starts_using_item(&self) -> bool {
+        self.starts_using_item
     }
 
     /// 这次右键记下的、要放进物品栏的物品。
@@ -1470,6 +1503,25 @@ impl<'a> World<'a> {
         affected_state: Option<BlockState>,
     ) {
         self.game_event_with_entity(event, block_center_public(pos), source, affected_state);
+    }
+
+    /// `ItemStack.causeUseVibration(entity, event)`：`use_effects` 组件存在且 `interact_vibrations`
+    /// 为真才在 `position` 发事件（`Entity.gameEvent(Holder)`）。物品缺省的 `use_effects` 来自官方
+    /// `COMMON_ITEM_COMPONENTS`，被组件补丁移除或改假的不发。
+    ///
+    /// `ItemStack.causeUseVibration(entity, event)`: emits at `position` only when the
+    /// `use_effects` component is present with `interact_vibrations` set.
+    pub fn cause_use_vibration(
+        &mut self,
+        stack: &mc_bamboo_protocol::item::ItemStack,
+        event: crate::game_event::GameEvent,
+        position: Vec3,
+        context: crate::game_event::dispatch::EventContext,
+    ) {
+        if !self.has_game_event_observers() || !use_vibrations(stack) {
+            return;
+        }
+        self.game_event(event, position, context);
     }
 
     /// 游戏事件在 26.3 当场投递，见 [`crate::game_event::dispatch::post`]。
@@ -4140,6 +4192,14 @@ impl<'a> World<'a> {
             // `JukeboxSongPlayer.stop`: 1011 only while a song is playing, then `onSongChanged`.
             // The two `nextFloat`s come after that.
             if jukebox_playing {
+                // `stop` 先发无源的 `JUKEBOX_STOP_PLAY`，受影响状态是方块实体记的旧状态。
+                // `stop` first emits a sourceless `JUKEBOX_STOP_PLAY` with the entity's old state.
+                self.game_event_at_block(
+                    crate::game_event::GameEvent::JukeboxStopPlay,
+                    pos,
+                    None,
+                    Some(old),
+                );
                 self.level_event(1011, pos, 0);
                 crate::block_container::on_jukebox_song_changed(old, self, pos);
             }

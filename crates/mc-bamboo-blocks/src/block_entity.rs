@@ -2033,8 +2033,18 @@ pub(crate) fn removed_side_effects(state: BlockState, world: &mut World, pos: Bl
                 1.0,
             );
         }
-        // `JukeboxBlockEntity.setRemoved`：没在放歌也报 1011。
-        Some(registries::block_entity_type::JUKEBOX) => world.level_event(1011, pos, 0),
+        // `JukeboxBlockEntity.setRemoved`：没在放歌也发 `JUKEBOX_STOP_PLAY`（无源，旧状态）再报 1011。
+        // `JukeboxBlockEntity.setRemoved`: `JUKEBOX_STOP_PLAY` (no source, old state) and 1011
+        // even when nothing is playing.
+        Some(registries::block_entity_type::JUKEBOX) => {
+            world.game_event_at_block(
+                crate::game_event::GameEvent::JukeboxStopPlay,
+                pos,
+                None,
+                Some(state),
+            );
+            world.level_event(1011, pos, 0);
+        }
         _ => {}
     }
 }

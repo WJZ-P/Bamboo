@@ -1156,21 +1156,33 @@ pub fn replay(
             };
             // 点到炼药锅时给手里的物品挂上和 Java 同一套组件，两边才能比到水瓶、染料和旗帜。
             // A cauldron click gets the same components Java attaches, so water, dye and banners compare.
-            match super::cauldron_hand::stack(
-                level.block_state(hit.pos),
-                names.item(held)?.0,
-                action.sneak,
-            ) {
-                Some(stack) => use_item_on_with_stack(
-                    &mut level,
-                    &mut ticks,
-                    &actor,
-                    action.hand,
-                    &hit,
-                    &stack,
-                ),
+            let held_item = names.item(held)?.0;
+            let cauldron_stack =
+                super::cauldron_hand::stack(level.block_state(hit.pos), held_item, action.sneak);
+            let outcome = match &cauldron_stack {
+                Some(stack) => {
+                    use_item_on_with_stack(&mut level, &mut ticks, &actor, action.hand, &hit, stack)
+                }
                 None => use_item_on(&mut level, &mut ticks, &actor, action.hand, &hit),
+            };
+            // 能吃的方块物品放不下时，游戏层 `player_consume::start` 接着 `startUsingItem`，发
+            // `ITEM_INTERACT_START`。这里调同一个 `World::cause_use_vibration`，题里的玩家都吃得下。
+            //
+            // An edible block item that could not be placed: the game layer's
+            // `player_consume::start` runs `startUsingItem` and emits `ITEM_INTERACT_START`. This
+            // calls the same `World::cause_use_vibration`; every case's player can eat.
+            if outcome.starts_using_item {
+                let stack = cauldron_stack
+                    .unwrap_or_else(|| mc_bamboo_protocol::item::ItemStack::new(held_item, 1));
+                let mut world = mc_bamboo_blocks::World::new(&mut level, &mut ticks);
+                world.cause_use_vibration(
+                    &stack,
+                    mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
+                    actor.position,
+                    mc_bamboo_blocks::game_event::dispatch::EventContext::for_actor(&actor, None),
+                );
             }
+            outcome
         }
         Kind::Destroy => destroy_block(&mut level, &mut ticks, &actor, target),
         Kind::Tick => run_one_tick(&mut level, &mut ticks, target, now),
@@ -1208,6 +1220,7 @@ pub fn replay(
                 placed_at: None,
                 item_exchange: None,
                 gained: None,
+                starts_using_item: false,
                 effects: world.into_effects(),
             }
         }
@@ -1789,6 +1802,7 @@ mod tests {
             block_events: BlockEvents::default(),
             living: Vec::new(),
             players: Vec::new(),
+            game_events: Vec::new(),
             block_rules: BlockGameRules::vanilla(),
             block_weather: mc_bamboo_blocks::BlockWeather::CLEAR,
             sky_darken: 0,

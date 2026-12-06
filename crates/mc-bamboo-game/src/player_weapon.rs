@@ -90,13 +90,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
             {
                 return false;
             }
-            if let Some(player) = region.players.get_mut(&id)
-                && player.weapon_use.is_none()
-                && player.use_item.is_none()
-            {
-                player.weapon_use = Some(WeaponUse::new(hand, item));
-                player.sync.metadata_dirty = true;
-            }
+            begin(region, id, hand, &stack);
             true
         }
         items::BOW => {
@@ -106,13 +100,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
             {
                 return false;
             }
-            if let Some(player) = region.players.get_mut(&id)
-                && player.weapon_use.is_none()
-                && player.use_item.is_none()
-            {
-                player.weapon_use = Some(WeaponUse::new(hand, item));
-                player.sync.metadata_dirty = true;
-            }
+            begin(region, id, hand, &stack);
             true
         }
         items::CROSSBOW => {
@@ -125,13 +113,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
             {
                 return false;
             }
-            if let Some(player) = region.players.get_mut(&id)
-                && player.weapon_use.is_none()
-                && player.use_item.is_none()
-            {
-                player.weapon_use = Some(WeaponUse::new(hand, item));
-                player.sync.metadata_dirty = true;
-            }
+            begin(region, id, hand, &stack);
             true
         }
         _ => {
@@ -139,19 +121,35 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
             if !crate::player_attack::is_kinetic_weapon(&stack) {
                 return false;
             }
-            if let Some(player) = region.players.get_mut(&id)
-                && player.weapon_use.is_none()
-                && player.use_item.is_none()
-            {
-                player.weapon_use = Some(WeaponUse::new(hand, item));
-                player.sync.metadata_dirty = true;
-            }
+            begin(region, id, hand, &stack);
             if let Some(name) = crate::player_attack::kinetic_start_sound(&stack) {
                 play_sound(region, player_position(region, id), &name, 1.0, 1.0);
             }
             true
         }
     }
+}
+
+/// `LivingEntity.startUsingItem`：已经在用别的物品就什么也不改；否则进入使用状态，再
+/// `causeUseVibration(ITEM_INTERACT_START)`。
+///
+/// `LivingEntity.startUsingItem`: leaves an item already in use alone; otherwise enters the
+/// using state and calls `causeUseVibration(ITEM_INTERACT_START)`.
+fn begin(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if player.weapon_use.is_some() || player.use_item.is_some() {
+        return;
+    }
+    player.weapon_use = Some(WeaponUse::new(hand, stack.item));
+    player.sync.metadata_dirty = true;
+    crate::player_consume::use_vibration(
+        region,
+        id,
+        stack,
+        mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
+    );
 }
 
 /// 每刻推进使用状态：倒计时和弩的装填。
@@ -175,6 +173,13 @@ pub(crate) fn tick(region: &mut Region) {
                 player.weapon_use = None;
                 player.sync.metadata_dirty = true;
             }
+            // `stopUsingItem` 的 `ITEM_INTERACT_FINISH`，物品是原来在用的那件。
+            crate::player_consume::use_vibration(
+                region,
+                id,
+                &ItemStack::new(item, 1),
+                mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+            );
             continue;
         }
         if item == items::CROSSBOW {
@@ -303,7 +308,24 @@ pub(crate) fn release(region: &mut Region, id: PlayerId) {
         return;
     };
     player.sync.metadata_dirty = true;
-    let held_item = player.inventory.held(using.hand).item;
+    let held = player.inventory.held(using.hand).clone();
+    let used = if held.item == using.item {
+        held.clone()
+    } else {
+        ItemStack::new(using.item, 1)
+    };
+    release_weapon(region, id, &using, held.item);
+    // `releaseUsingItem` 末尾的 `stopUsingItem`：`ITEM_INTERACT_FINISH`。
+    crate::player_consume::use_vibration(
+        region,
+        id,
+        &used,
+        mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+    );
+}
+
+/// `ItemStack.releaseUsing`：三叉戟和弓在松手时扔出 / 射出。
+fn release_weapon(region: &mut Region, id: PlayerId, using: &WeaponUse, held_item: i32) {
     let time_held = using.time_held();
     let hand = using.hand;
     if using.item == items::TRIDENT {

@@ -137,6 +137,13 @@ impl Behaviour for DecoratedPot {
             pot_insert_pitch(world, pos),
         );
         world.update_neighbour_for_output_signal(pos, state.block());
+        // `setChanged` 之后 `level.gameEvent(player, BLOCK_CHANGE, pos)`。
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            pos,
+            Some(ctx.actor.uid),
+            None,
+        );
         InteractionResult::Success
     }
 
@@ -155,6 +162,12 @@ impl Behaviour for DecoratedPot {
             1.0,
         );
         world.block_event(ctx.clicked_pos(), state.block(), 1, 1);
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            ctx.clicked_pos(),
+            Some(ctx.actor.uid),
+            None,
+        );
         InteractionResult::Success
     }
 

@@ -42,10 +42,21 @@ fn update_shape_under_pressure(
     Plain.update_shape(state, world, pos, direction, neighbor_pos, neighbor)
 }
 
-/// 两个类的 `turnToBaseBlock`：这个世界看不到实体，不用把它们往上推。
+/// 两个类的 `turnToBaseBlock(null, ...)`：`pushEntitiesUp` 把站在上面的实体抬到泥土顶面，写方块，
+/// 再发无源的 `BLOCK_CHANGE`，受影响状态是新状态。
+///
+/// Both classes' `turnToBaseBlock(null, ...)`: `pushEntitiesUp` lifts entities onto the dirt,
+/// the block is written, then a sourceless `BLOCK_CHANGE` carries the new state.
 fn turn_to_base_block(state: BlockState, world: &mut World, pos: BlockPos) {
     let base = default_state(field_block(state.block(), "baseBlock"));
+    world.push_entities_up(pos, state, base);
     world.set_block_and_update(pos, base);
+    world.game_event_at_block(
+        crate::game_event::GameEvent::BlockChange,
+        pos,
+        None,
+        Some(base),
+    );
 }
 
 impl Behaviour for Farmland {

@@ -47,6 +47,13 @@ impl Behaviour for SnifferEgg {
         } else {
             HATCH_TIME
         };
+        // 选好孵化时间之后发无源的 `BLOCK_PLACE`，受影响状态是蛋自己。
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockPlace,
+            pos,
+            None,
+            Some(state),
+        );
         let delay = hatch_time / HATCH_STAGES + world.random().next_int(RANDOM_EXTRA_DELAY);
         world.schedule_tick(pos, state.block(), delay);
     }

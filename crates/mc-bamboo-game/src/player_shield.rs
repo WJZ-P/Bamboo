@@ -61,6 +61,12 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     if player.weapon_use.is_none() && player.use_item.is_none() {
         player.weapon_use = Some(crate::player_weapon::WeaponUse::new(hand, stack.item));
         player.sync.metadata_dirty = true;
+        crate::player_consume::use_vibration(
+            region,
+            id,
+            &stack,
+            mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
+        );
     }
     true
 }

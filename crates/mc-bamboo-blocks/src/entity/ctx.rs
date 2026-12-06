@@ -3533,9 +3533,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             });
         }
         Command::FoxPickBerries { pos, age, took_one } => {
-            super::mob::fox::apply_pick_berries(world, pos, age, took_one)
+            super::mob::fox::apply_pick_berries(world, pos, age, took_one, me.id)
         }
-        Command::FoxPickGlowBerries { pos } => super::mob::fox::apply_pick_glow_berries(world, pos),
+        Command::FoxPickGlowBerries { pos } => {
+            super::mob::fox::apply_pick_glow_berries(world, pos, me.id)
+        }
         Command::DestroyProgress { pos, progress } => {
             world.push_effect(crate::Effect::DestroyProgress {
                 breaker: me.id,

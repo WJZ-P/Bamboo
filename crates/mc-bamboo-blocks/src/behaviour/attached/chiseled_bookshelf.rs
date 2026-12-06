@@ -128,6 +128,17 @@ impl Behaviour for ChiseledBookShelf {
             "minecraft:block.chiseled_bookshelf.pickup"
         };
         world.play_block_sound(pos, sound_event(sound), 1.0, 1.0);
+        // 放进物品栏之后 `level.gameEvent(player, BLOCK_CHANGE, pos)`，没有受影响状态。物品栏由游戏层
+        // 稍后改，这里看不出差别。
+        //
+        // After the inventory add, `level.gameEvent(player, BLOCK_CHANGE, pos)` with no state. The
+        // game layer edits the inventory later, which nothing here can observe.
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            pos,
+            Some(ctx.actor.uid),
+            None,
+        );
         InteractionResult::Success
     }
 
