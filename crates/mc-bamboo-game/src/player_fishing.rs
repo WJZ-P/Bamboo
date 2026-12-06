@@ -154,18 +154,7 @@ pub(crate) fn cause_use_vibration(
     if !mc_bamboo_blocks::world::use_vibrations(stack) {
         return;
     }
-    let Some((position, context)) = region.players.get(&id).map(|player| {
-        (
-            player.position(),
-            EventContext {
-                sneaking: player.sync.is_crouching(),
-                spectator: player.game_mode == GameMode::Spectator,
-                source_player: Some(id.0),
-                source_entity: Some(id.0),
-                ..Default::default()
-            },
-        )
-    }) else {
+    let Some((position, context)) = player_event_source(region, id) else {
         return;
     };
     let effects = {
@@ -176,6 +165,44 @@ pub(crate) fn cause_use_vibration(
         world.into_effects()
     };
     crate::interaction::send_effects(region, Some(id), &effects);
+}
+
+/// `player.gameEvent(event)`：玩家自己是来源，在玩家的精确坐标；没有监听器时直接返回。
+///
+/// `player.gameEvent(event)`: the player is the source, at its exact position; returns
+/// at once when nothing listens.
+pub(crate) fn player_game_event(region: &mut Region, id: PlayerId, event: GameEvent) {
+    let Some((position, context)) = player_event_source(region, id) else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        if !world.has_game_event_observers() {
+            return;
+        }
+        world.game_event(event, position, context);
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, Some(id), &effects);
+}
+
+/// `Context.of(player)` 和玩家坐标。
+///
+/// `Context.of(player)` and the player's position.
+fn player_event_source(region: &Region, id: PlayerId) -> Option<(Vec3, EventContext)> {
+    region.players.get(&id).map(|player| {
+        (
+            player.position(),
+            EventContext {
+                sneaking: player.sync.is_crouching(),
+                spectator: player.game_mode == GameMode::Spectator,
+                source_player: Some(id.0),
+                source_entity: Some(id.0),
+                ..Default::default()
+            },
+        )
+    })
 }
 
 /// 每刻清理已经消失的 `player.fishing` 引用。

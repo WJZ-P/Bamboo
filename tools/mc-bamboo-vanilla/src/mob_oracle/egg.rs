@@ -832,7 +832,7 @@ impl EggCase {
     /// 没有方块、世界随机源种子为 1 的普通难度假世界。
     ///
     /// A blockless normal-difficulty fake level whose level random is seeded with 1.
-    fn empty_level(first_id: i32) -> MobLevel {
+    pub(super) fn empty_level(first_id: i32) -> MobLevel {
         MobLevel {
             raid: None,
             blocks: HashMap::new(),

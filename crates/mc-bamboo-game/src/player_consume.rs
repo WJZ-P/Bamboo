@@ -389,6 +389,11 @@ pub(crate) fn release(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// `ItemUseAnimation.DRINK` 的序号。
+///
+/// The ordinal of `ItemUseAnimation.DRINK`.
+const ITEM_USE_ANIMATION_DRINK: i32 = 2;
+
 /// `ItemStack.finishUsingItem` → `Consumable.onConsume`：
 /// 先 `FoodData.eat`，再按组件顺序应用 `on_consume_effects`，
 /// 然后 `use_remainder` 替换手里的物品、减 1 个。
@@ -439,12 +444,27 @@ pub(crate) fn complete(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::
     }
     // `Consumable.onConsume` 的 `on_consume_effects`。
     if let Some(ComponentValue::Consumable {
-        on_consume_effects, ..
+        on_consume_effects,
+        animation,
+        ..
     }) = defaults::resolve(item, &patch, kinds::CONSUMABLE)
     {
+        let drink = *animation == ITEM_USE_ANIMATION_DRINK;
         for effect in on_consume_effects.clone() {
             apply_consume_effect(region, id, &effect);
         }
+        // 效果之后、`consume(1)` 之前 `user.gameEvent(DRINK 动画 ? DRINK : EAT)`。
+        // After the effects and before `consume(1)`: `user.gameEvent(DRINK if the animation is
+        // DRINK, else EAT)`.
+        crate::player_fishing::player_game_event(
+            region,
+            id,
+            if drink {
+                mc_bamboo_blocks::game_event::GameEvent::Drink
+            } else {
+                mc_bamboo_blocks::game_event::GameEvent::Eat
+            },
+        );
     }
     // `ItemStack.consume(1, player)` + `use_remainder`。
     let remainder = match defaults::resolve(item, &patch, kinds::USE_REMAINDER) {

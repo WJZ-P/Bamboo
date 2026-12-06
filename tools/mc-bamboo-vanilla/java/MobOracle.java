@@ -444,6 +444,15 @@ public final class MobOracle {
                 playSquidEgg(official, out, name);
                 cases++;
             }
+            for (String name : List.of("interact_event_sheep", "interact_event_sheep_sheared",
+                    "interact_event_mooshroom", "interact_event_snow_golem", "interact_event_bogged",
+                    "interact_event_copper_golem", "interact_event_copper_golem_ticked",
+                    "interact_event_happy_ghast", "interact_event_happy_ghast_ticked",
+                    "interact_event_horse_wheat", "interact_event_llama_wheat")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playInteractEvent(official, out, name);
+                cases++;
+            }
             for (String name : List.of("pearl_floor", "pearl_hit_cow", "pearl_endermite", "pearl_peaceful")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playEnderPearl(official, out, name);
@@ -12917,6 +12926,67 @@ public final class MobOracle {
                     .append(",\"nbt\":").append(jsonString(saved.buildResult().toString()));
         }
         out.write(line.append("}\n").toString());
+        out.flush();
+    }
+
+    /**
+     * 玩家拿剪刀或小麦走官方 `Mob.interact`：羊（含已剪过）、哞菇、雪傀儡、沼骸、铜傀儡头上的
+     * 虞美人、快乐恶魂的挽具，以及喂野马 / 羊驼小麦。比交互结果和游戏事件序列；`_ticked` 先把
+     * `firstTick` 清掉，让 `setItemSlot` 里 `onEquipItem` 的 `UNEQUIP` 也发出来。
+     *
+     * <p>A player with shears or wheat through vanilla `Mob.interact`: a sheep (also an already
+     * sheared one), a mooshroom, a snow golem, a bogged, a copper golem's poppy, a happy ghast's
+     * harness, and wheat for a wild horse or llama. Compares the result and the game event
+     * sequence; `_ticked` clears `firstTick` first so the `UNEQUIP` from `onEquipItem` inside
+     * `setItemSlot` is emitted too.
+     */
+    private static void playInteractEvent(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        level.getRandom().setSeed(1L);
+        String kind = name.substring("interact_event_".length())
+                .replace("_ticked", "").replace("_sheared", "").replace("_wheat", "");
+        EntityType<? extends Mob> type = switch (kind) {
+            case "sheep" -> EntityTypes.SHEEP;
+            case "mooshroom" -> EntityTypes.MOOSHROOM;
+            case "snow_golem" -> EntityTypes.SNOW_GOLEM;
+            case "bogged" -> EntityTypes.BOGGED;
+            case "copper_golem" -> EntityTypes.COPPER_GOLEM;
+            case "horse" -> EntityTypes.HORSE;
+            case "llama" -> EntityTypes.LLAMA;
+            default -> EntityTypes.HAPPY_GHAST;
+        };
+        Mob mob = type.create(level, EntitySpawnReason.COMMAND);
+        setRandom(mob, level.entitySeeds.nextLong());
+        mob.setUUID(Mth.createInsecureUUID(mob.getRandom()));
+        mob.setPos(0.5, 62.0, 0.5);
+        if (name.equals("interact_event_sheep_sheared")) ((Sheep) mob).setSheared(true);
+        if (kind.equals("copper_golem")) {
+            mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.POPPY));
+        }
+        if (kind.equals("happy_ghast")) {
+            mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.HARNESS.white()));
+        }
+        if (name.endsWith("_ticked")) putBoolean(Entity.class, mob, "firstTick", false);
+        level.gameEventLog.clear();
+        ServerPlayer player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "InteractEventOracle"), ClientInformation.createDefault());
+        player.setPos(2.5, 62.0, 0.5);
+        player.setItemInHand(InteractionHand.MAIN_HAND,
+                new ItemStack(name.endsWith("_wheat") ? Items.WHEAT : Items.SHEARS));
+        String result = mob.interact(player, InteractionHand.MAIN_HAND, mob.position()).getClass().getSimpleName();
+        StringBuilder line = new StringBuilder("{\"type\":\"interactEvent\",\"name\":").append(jsonString(name))
+                .append(",\"result\":").append(jsonString(result))
+                .append(",\"events\":[");
+        for (int i = 0; i < level.gameEventLog.size(); i++) {
+            if (i > 0) line.append(',');
+            line.append(jsonString(level.gameEventLog.get(i)));
+        }
+        out.write(line.append("]}\n").toString());
         out.flush();
     }
 

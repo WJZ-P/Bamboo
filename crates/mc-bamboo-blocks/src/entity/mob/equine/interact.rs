@@ -246,6 +246,14 @@ fn fed_food(me: &mut Entity, mob: &mut Mob, req: &MobInteractRequest) -> MobInte
         result: InteractionResult::SuccessServer,
         shrink_held: !req.creative,
         replacement: None,
+        // `AbstractHorse.handleEating` 吃了就 `gameEvent(EAT)`（来源是自己）；羊驼的覆写不发。
+        // `AbstractHorse.handleEating` emits `gameEvent(EAT)` from this mob once it eats;
+        // the llama override does not.
+        game_events: if mob.mob_type.is_llama() {
+            Vec::new()
+        } else {
+            vec![(crate::game_event::GameEvent::Eat, false)]
+        },
         ..MobInteraction::pass()
     }
 }

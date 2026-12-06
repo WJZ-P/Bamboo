@@ -5290,6 +5290,24 @@ impl<'a> World<'a> {
                     };
                     self.game_event(event, me.position, context);
                 }
+                // `Mob.interact`：`mobInteract` 吃掉动作时 `gameEvent(ENTITY_INTERACT, player)`，
+                // 在自己的位置（物品自己的 `interactLivingEntity` 由 `Player.interactOn` 发同样的事件）。
+                // `Mob.interact`: `gameEvent(ENTITY_INTERACT, player)` at this mob when
+                // `mobInteract` consumes the action (`Player.interactOn` emits the same event
+                // for an item's own `interactLivingEntity`).
+                if outcome.result.consumes_action() {
+                    self.game_event(
+                        crate::game_event::GameEvent::EntityInteract,
+                        me.position,
+                        crate::game_event::dispatch::EventContext {
+                            sneaking: request.sneaking,
+                            spectator: request.spectator,
+                            source_player: Some(request.player_uid),
+                            source_entity: Some(request.player_uid),
+                            ..Default::default()
+                        },
+                    );
+                }
                 outcome
             })
             .unwrap_or_else(crate::entity::mob::interact::MobInteraction::pass);

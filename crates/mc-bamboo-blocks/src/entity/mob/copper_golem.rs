@@ -711,6 +711,20 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
                 result: InteractionResult::Success,
                 drop_stack: Some(antenna),
                 damage_held: true,
+                // `shear` 里 `setItemSlot(ANTENNA, EMPTY)` 的 `onEquipItem` 在不是首刻时让自己发
+                // `UNEQUIP`；剪完之后、扣耐久之前 `this.gameEvent(SHEAR, player)`，都在自己的位置。
+                // `setItemSlot(ANTENNA, EMPTY)` inside `shear` runs `onEquipItem`, which emits
+                // `UNEQUIP` from this golem unless it is the first tick; then
+                // `this.gameEvent(SHEAR, player)` after the shear and before the durability
+                // cost, both at this golem.
+                game_events: if me.first_tick {
+                    vec![(crate::game_event::GameEvent::Shear, true)]
+                } else {
+                    vec![
+                        (crate::game_event::GameEvent::Unequip, false),
+                        (crate::game_event::GameEvent::Shear, true),
+                    ]
+                },
                 ..MobInteraction::pass()
             };
         }

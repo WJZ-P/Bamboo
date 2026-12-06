@@ -505,6 +505,22 @@ pub fn leash_interact(
         && m.mob_type == MobType::HappyGhast
         && let Some(outcome) = super::happy_ghast::shear_harness(me, m, req)
     {
+        // `Mob.shearItem`：`setItemSlot(EMPTY)` 里 `onEquipItem` 在不是首刻时让自己发
+        // `UNEQUIP`，随后 `gameEvent(SHEAR, player)`，都在自己的位置。
+        // `Mob.shearItem`: `setItemSlot(EMPTY)` runs `onEquipItem`, which emits `UNEQUIP` from
+        // this mob unless it is the first tick, then `gameEvent(SHEAR, player)`, both at
+        // this mob.
+        if !me.first_tick {
+            world.game_event(
+                crate::game_event::GameEvent::Unequip,
+                me.position,
+                crate::game_event::dispatch::EventContext {
+                    source_entity: Some(me.id),
+                    ..Default::default()
+                },
+            );
+        }
+        leash_game_event(world, crate::game_event::GameEvent::Shear, me.position, req);
         return Some(outcome);
     }
     if !alive {

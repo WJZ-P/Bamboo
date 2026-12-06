@@ -68,6 +68,7 @@ mod hanging;
 mod happy_ghast;
 mod happy_ghast_ai;
 mod husk_jockey;
+mod interact_event;
 mod leash;
 mod lightning;
 mod llama_spit;
@@ -233,6 +234,7 @@ enum Line {
     DispenserSpawnEgg(egg::DispenserSpawnEggCase),
     SpawnEggData(egg::SpawnEggDataCase),
     SquidEgg(egg::SquidEggCase),
+    InteractEvent(interact_event::Case),
     DispenserMob {
         name: String,
         result: Vec<i32>,
@@ -2854,6 +2856,7 @@ impl Report {
                     }
                 }
                 Line::SquidEgg(case) => case.replay(self),
+                Line::InteractEvent(case) => case.replay(self),
                 Line::EnderPearl(case) => self.replay_ender_pearl(&case),
                 Line::PearlThrow(case) => self.replay_pearl_throw(&case),
                 Line::Squid(case) => self.replay_squid(&case),
