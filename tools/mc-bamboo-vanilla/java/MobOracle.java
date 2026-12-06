@@ -595,6 +595,41 @@ public final class MobOracle {
                     cases++;
                 }
             }
+            if (only == null || only.startsWith("death_loot")) {
+                for (String name : List.of(
+                        "death_loot_custom_seed",
+                        "death_loot_custom_no_seed",
+                        "death_loot_short_id_seed",
+                        "death_loot_default_seed",
+                        "death_loot_empty_string",
+                        "death_loot_empty_key",
+                        "death_loot_invalid_id",
+                        "death_loot_villager_override",
+                        "death_loot_skeleton_seed",
+                        "death_loot_horse_custom")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playDeathLoot(official, out, name);
+                    cases++;
+                }
+            }
+            if (only == null || only.startsWith("beehive_blast")) {
+                for (String name : List.of(
+                        "beehive_blast_tnt",
+                        "beehive_blast_tnt_blocked",
+                        "beehive_blast_tnt_minecart",
+                        "beehive_blast_creeper_player",
+                        "beehive_blast_wither",
+                        "beehive_blast_wither_skull",
+                        "beehive_blast_end_crystal",
+                        "beehive_blast_bed",
+                        "beehive_blast_creeper_creative",
+                        "beehive_blast_tnt_dead_player",
+                        "beehive_blast_wind_charge")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playBeehiveBlast(official, out, name);
+                    cases++;
+                }
+            }
             if (only == null || only.equals("bee") || only.startsWith("bee_")) {
                 for (String name : List.of("bee_release_day", "bee_stay_night", "bee_rain",
                         "bee_nectar_honey", "bee_hive_full", "bee_campfire_harvest")) {
@@ -19076,6 +19111,416 @@ public final class MobOracle {
         official.attributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
     }
 
+    /**
+     * 生物真实死亡读 {@code DeathLootTable} / {@code DeathLootTableSeed}：读入 NBT、
+     * 记下死前存档的两键、真正击杀、比对全部掉落物、死后两键与世界随机源种子。
+     *
+     * Real mob death reading {@code DeathLootTable} / {@code DeathLootTableSeed}: load NBT,
+     * record the saved keys before death, kill the mob, and compare every dropped item,
+     * post-death saved keys and level random seed.
+     */
+    private static void playDeathLoot(Official official, Writer out, String name) throws Exception {
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        String mobKind;
+        String table = null;
+        long seed = 0L;
+        boolean byPlayer = false;
+        switch (name) {
+            case "death_loot_custom_seed" -> {
+                mobKind = "zombie";
+                table = "minecraft:chests/simple_dungeon";
+                seed = 123_456_789L;
+            }
+            case "death_loot_custom_no_seed" -> {
+                mobKind = "cow";
+                table = "minecraft:blocks/diamond_block";
+            }
+            case "death_loot_short_id_seed" -> {
+                mobKind = "pig";
+                table = "entities/cow";
+                seed = 42L;
+            }
+            case "death_loot_default_seed" -> {
+                mobKind = "zombie";
+                seed = 987_654_321L;
+            }
+            case "death_loot_empty_string" -> {
+                mobKind = "cow";
+                table = "";
+            }
+            case "death_loot_empty_key" -> {
+                mobKind = "cow";
+                table = "minecraft:empty";
+            }
+            case "death_loot_invalid_id" -> {
+                mobKind = "cow";
+                table = "INVALID!";
+            }
+            case "death_loot_villager_override" -> {
+                mobKind = "villager";
+                table = "minecraft:blocks/emerald_block";
+            }
+            case "death_loot_skeleton_seed" -> {
+                mobKind = "skeleton";
+                table = "minecraft:entities/blaze";
+                seed = 77L;
+                byPlayer = true;
+            }
+            case "death_loot_horse_custom" -> {
+                mobKind = "horse";
+                table = "minecraft:blocks/gold_block";
+            }
+            default -> throw new IllegalArgumentException("unknown death_loot case: " + name);
+        }
+        Mob mob = switch (mobKind) {
+            case "zombie" -> EntityTypes.ZOMBIE.create(level, EntitySpawnReason.COMMAND);
+            case "cow" -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+            case "pig" -> EntityTypes.PIG.create(level, EntitySpawnReason.COMMAND);
+            case "villager" -> EntityTypes.VILLAGER.create(level, EntitySpawnReason.COMMAND);
+            case "skeleton" -> EntityTypes.SKELETON.create(level, EntitySpawnReason.COMMAND);
+            case "horse" -> EntityTypes.HORSE.create(level, EntitySpawnReason.COMMAND);
+            default -> throw new IllegalArgumentException(mobKind);
+        };
+        mob.setId(FIRST_ID);
+        setRandom(mob, ENTITY_RANDOM_SEED);
+        mob.setUUID(Mth.createInsecureUUID(mob.getRandom()));
+        var input = new net.minecraft.nbt.CompoundTag();
+        var posList = new net.minecraft.nbt.ListTag();
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(0.5));
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(64.0));
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(0.5));
+        input.put("Pos", posList);
+        input.putIntArray("UUID", new int[] {1, 2, 3, 4});
+        input.putBoolean("NoAI", true);
+        if (table != null) {
+            input.putString("DeathLootTable", table);
+        }
+        if (seed != 0L) {
+            input.putLong("DeathLootTableSeed", seed);
+        }
+        mob.load(net.minecraft.world.level.storage.TagValueInput.create(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries, input));
+        var beforeOut = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        mob.saveWithoutId(beforeOut);
+        var beforeTag = beforeOut.buildResult();
+        String beforeTable = beforeTag.getString("DeathLootTable").orElse(null);
+        long beforeSeed = beforeTag.getLongOr("DeathLootTableSeed", 0L);
+
+        net.minecraft.world.damagesource.DamageSource damage;
+        if (byPlayer) {
+            var player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 99L), "Killer"),
+                    ClientInformation.createDefault());
+            player.setId(FIRST_ID + 1024);
+            player.setPos(1.5, 64.0, 0.5);
+            level.playersList().add(player);
+            level.tracked.add(player);
+            damage = level.damageSources().playerAttack(player);
+        } else {
+            damage = level.damageSources().generic();
+        }
+        mob.hurtServer(level, damage, 100.0F);
+
+        var afterOut = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        mob.saveWithoutId(afterOut);
+        var afterTag = afterOut.buildResult();
+        String afterTable = afterTag.getString("DeathLootTable").orElse(null);
+        long afterSeed = afterTag.getLongOr("DeathLootTableSeed", 0L);
+
+        StringBuilder items = new StringBuilder("[");
+        int count = 0;
+        for (Entity spawned : level.spawned) {
+            if (spawned instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                if (count++ > 0) items.append(',');
+                String itemName = BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).toString();
+                items.append(jsonString(itemName + "x" + item.getItem().getCount()));
+            }
+        }
+        items.append(']');
+
+        out.write("{\"type\":\"deathLoot\",\"name\":" + jsonString(name)
+                + ",\"mob\":" + jsonString(mobKind)
+                + ",\"table\":" + (table == null ? "null" : jsonString(table))
+                + ",\"seed\":" + seed
+                + ",\"byPlayer\":" + byPlayer
+                + ",\"beforeTable\":" + (beforeTable == null ? "null" : jsonString(beforeTable))
+                + ",\"beforeSeed\":" + beforeSeed
+                + ",\"afterTable\":" + (afterTable == null ? "null" : jsonString(afterTable))
+                + ",\"afterSeed\":" + afterSeed
+                + ",\"items\":" + items
+                + ",\"levelSeed\":" + levelSeed(level)
+                + "}\n");
+        out.flush();
+    }
+
+    /**
+     * 真实爆炸摧毁蜂巢 / 蜂箱放蜂：对比 5 种触发放蜂的爆炸来源与 2 种不触发的来源，
+     * 核对放出的蜜蜂数量、精确坐标位、NBT 字段、激怒目标、方块掉落与世界随机源种子。
+     * 巢里有一只成年蜂、一只出巢时仍是幼蜂、一只在巢里长大的蜂（三种尺寸算出巢位置）。
+     * 激怒部分另有创造模式、已死玩家（`Mob.asValidTarget` 读成空）和风弹
+     * （`TRIGGER_BLOCK` 不破坏蜂巢，仍 `angerNearbyBees`）。
+     *
+     * Real explosions hitting a beehive / bee nest: compares all five blast source types
+     * that release bees and two that do not, checking bee count, exact position bits,
+     * NBT fields, anger target, block drops and level random seed. The hive holds an
+     * adult, a baby and a baby that grows up inside. Creative and dead players
+     * (`Mob.asValidTarget` yields null) and a wind charge (`TRIGGER_BLOCK` keeps the hive
+     * yet still runs `angerNearbyBees`) cover the anger half.
+     */
+    private static void playBeehiveBlast(Official official, Writer out, String name) throws Exception {
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.trackSpawnedBees = true;
+        // 床的爆炸带火：假世界补跑火的 `onPlace`（`FireBlock` 用世界随机源排刻）。
+        // The bed blast lights fires: run the fire's `onPlace` the fake level skips.
+        level.fireOnPlace = true;
+        official.attributes = EnvironmentAttributeSystem.builder()
+                .addStaticLayers(level)
+                .addConstantLayer(net.minecraft.world.attribute.EnvironmentAttributes.BEES_STAY_IN_HIVE,
+                        (net.minecraft.world.attribute.EnvironmentAttributeLayer.Constant<Boolean>) v -> false)
+                .build();
+        BlockPos hivePos = new BlockPos(0, 62, 0);
+        for (int x = -8; x <= 8; x++) {
+            for (int z = -8; z <= 8; z++) {
+                level.blocks.put(BlockPos.asLong(x, 61, z), Blocks.BEDROCK.defaultBlockState());
+            }
+        }
+        boolean beeNest = name.equals("beehive_blast_creeper_player");
+        boolean blocked = name.equals("beehive_blast_tnt_blocked");
+        boolean creative = name.equals("beehive_blast_creeper_creative");
+        boolean deadPlayer = name.equals("beehive_blast_tnt_dead_player");
+        boolean withPlayer = name.equals("beehive_blast_creeper_player")
+                || name.equals("beehive_blast_end_crystal")
+                || name.equals("beehive_blast_wind_charge")
+                || creative
+                || deadPlayer;
+        boolean outsideBee = name.equals("beehive_blast_end_crystal")
+                || name.equals("beehive_blast_wind_charge");
+        // 末影水晶 / TNT 场景的玩家站在爆炸伤害范围外，但碰撞箱还在 (8, 6, 8) 的激怒范围里。
+        // The crystal / TNT players stand beyond the blast's reach yet inside the anger box.
+        boolean farPlayer = name.equals("beehive_blast_end_crystal") || deadPlayer;
+        double playerX = farPlayer ? 8.5 : 6.5;
+        double playerZ = farPlayer ? 8.5 : 0.5;
+        BlockState hiveState = (beeNest ? Blocks.BEE_NEST : Blocks.BEEHIVE).defaultBlockState()
+                .setValue(net.minecraft.world.level.block.BeehiveBlock.FACING, Direction.SOUTH)
+                .setValue(net.minecraft.world.level.block.BeehiveBlock.HONEY_LEVEL, 3);
+        level.blocks.put(hivePos.asLong(), hiveState);
+        if (blocked) {
+            level.blocks.put(BlockPos.asLong(0, 62, 1), Blocks.BEDROCK.defaultBlockState());
+        }
+        var hive = new net.minecraft.world.level.block.entity.BeehiveBlockEntity(hivePos, hiveState);
+        hive.setLevel(level);
+        var hiveTag = new net.minecraft.nbt.CompoundTag();
+        var beeList = new net.minecraft.nbt.ListTag();
+        {
+            var occ = new net.minecraft.nbt.CompoundTag();
+            var ed = new net.minecraft.nbt.CompoundTag();
+            ed.putString("id", "minecraft:bee");
+            ed.putBoolean("HasNectar", true);
+            ed.putFloat("Health", 8.0F);
+            ed.putInt("InLove", 200);
+            occ.put("entity_data", ed);
+            occ.putInt("ticks_in_hive", 120);
+            occ.putInt("min_ticks_in_hive", 2400);
+            beeList.add(occ);
+        }
+        {
+            var occ = new net.minecraft.nbt.CompoundTag();
+            var ed = new net.minecraft.nbt.CompoundTag();
+            ed.putString("id", "minecraft:bee");
+            ed.putInt("Age", -1000);
+            occ.put("entity_data", ed);
+            occ.putInt("ticks_in_hive", 100);
+            occ.putInt("min_ticks_in_hive", 600);
+            beeList.add(occ);
+        }
+        {
+            // 在巢里长大：`setBeeReleaseData` 把年龄推到 0，按成年尺寸出巢。
+            // Grows up inside: `setBeeReleaseData` lifts the age to 0, so it exits adult-sized.
+            var occ = new net.minecraft.nbt.CompoundTag();
+            var ed = new net.minecraft.nbt.CompoundTag();
+            ed.putString("id", "minecraft:bee");
+            ed.putInt("Age", -50);
+            occ.put("entity_data", ed);
+            occ.putInt("ticks_in_hive", 100);
+            occ.putInt("min_ticks_in_hive", 600);
+            beeList.add(occ);
+        }
+        hiveTag.put("bees", beeList);
+        hiveTag.putIntArray("flower_pos", new int[] {2, 62, 2});
+        hive.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries, hiveTag));
+        level.blockEntities.put(hivePos.asLong(), hive);
+
+        if (withPlayer) {
+            var player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 2L), "HiveWatcher"),
+                    ClientInformation.createDefault());
+            player.setId(FIRST_ID + 1024);
+            player.setPos(playerX, 62.0, playerZ);
+            if (creative) {
+                // 直接改 `gameModeForPlayer`，避开 setGameMode 发包。
+                // Set the game-mode field directly to avoid setGameMode sending packets.
+                put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode,
+                        "gameModeForPlayer", GameType.CREATIVE);
+            }
+            if (deadPlayer) {
+                player.setHealth(0.0F);
+            }
+            ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+            put(ServerGamePacketListenerImpl.class, connection, "player", player);
+            put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+            put(ServerCommonPacketListenerImpl.class, connection, "connection",
+                    new Connection(PacketFlow.CLIENTBOUND));
+            ((RecordingListener) connection).bytes = new Bytes(official.registries);
+            put(ServerPlayer.class, player, "connection", connection);
+            level.playersList().add(player);
+            level.tracked.add(player);
+        }
+        net.minecraft.world.entity.animal.bee.Bee outside = null;
+        if (outsideBee) {
+            outside = EntityTypes.BEE.create(level, EntitySpawnReason.COMMAND);
+            outside.setId(FIRST_ID + 50);
+            setRandom(outside, ENTITY_RANDOM_SEED + 50);
+            outside.setUUID(Mth.createInsecureUUID(outside.getRandom()));
+            outside.snapTo(4.5, 62.0, 0.5, 0.0F, 0.0F);
+            outside.setNoAi(true);
+            level.tracked.add(outside);
+        }
+
+        double cx = 0.5;
+        double cy = 62.0 + (double) 0.98F * 0.0625;
+        double cz = -1.5;
+        switch (name) {
+            case "beehive_blast_tnt", "beehive_blast_tnt_blocked", "beehive_blast_tnt_dead_player" -> {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt.setPos(cx, 62.0, cz);
+                level.explode(tnt, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            }
+            case "beehive_blast_tnt_minecart" -> {
+                var cart = EntityTypes.TNT_MINECART.create(level, EntitySpawnReason.COMMAND);
+                cart.setPos(cx, cy, cz);
+                level.explode(cart, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            }
+            case "beehive_blast_creeper_player", "beehive_blast_creeper_creative" -> {
+                var creeper = EntityTypes.CREEPER.create(level, EntitySpawnReason.COMMAND);
+                creeper.setPos(cx, cy, cz);
+                level.explode(creeper, cx, cy, cz, 3.0F, net.minecraft.world.level.Level.ExplosionInteraction.MOB);
+            }
+            case "beehive_blast_wither" -> {
+                var wither = EntityTypes.WITHER.create(level, EntitySpawnReason.COMMAND);
+                wither.setPos(cx, cy, cz);
+                level.explode(wither, cx, cy, cz, 7.0F, net.minecraft.world.level.Level.ExplosionInteraction.MOB);
+            }
+            case "beehive_blast_wither_skull" -> {
+                var skull = EntityTypes.WITHER_SKULL.create(level, EntitySpawnReason.COMMAND);
+                skull.setPos(cx, cy, -0.5);
+                level.explode(skull, cx, cy, -0.5, 1.0F, net.minecraft.world.level.Level.ExplosionInteraction.MOB);
+            }
+            case "beehive_blast_end_crystal" -> {
+                var crystal = EntityTypes.END_CRYSTAL.create(level, EntitySpawnReason.COMMAND);
+                crystal.setPos(cx, cy, cz);
+                level.explode(crystal, cx, cy, cz, 6.0F, net.minecraft.world.level.Level.ExplosionInteraction.BLOCK);
+            }
+            case "beehive_blast_bed" -> {
+                Vec3 center = new Vec3(cx, cy, cz);
+                level.explode(null, level.damageSources().badRespawnPointExplosion(center), null,
+                        center, 5.0F, true, net.minecraft.world.level.Level.ExplosionInteraction.BLOCK);
+            }
+            case "beehive_blast_wind_charge" -> {
+                // 官方 `WindCharge.explode`：`TRIGGER` 交互，半径 1.2。
+                // Vanilla `WindCharge.explode`: `TRIGGER` interaction with radius 1.2.
+                Vec3 center = new Vec3(0.5, 62.5, -0.5);
+                var charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
+                        level, center.x, center.y, center.z, Vec3.ZERO);
+                charge.setId(FIRST_ID + 60);
+                var explode = net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge.class
+                        .getDeclaredMethod("explode", Vec3.class);
+                explode.setAccessible(true);
+                explode.invoke(charge, center);
+            }
+            default -> throw new IllegalArgumentException("unknown beehive_blast case: " + name);
+        }
+
+        boolean hiveAir = level.getBlockState(hivePos).isAir();
+        StringBuilder beesJson = new StringBuilder("[");
+        int beeCount = 0;
+        for (Entity spawned : level.spawned) {
+            if (spawned instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
+                if (beeCount++ > 0) beesJson.append(',');
+                var saved = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                bee.saveWithoutId(saved);
+                var tag = saved.buildResult();
+                int target = bee.getTarget() == null ? -1 : bee.getTarget().getId() - (FIRST_ID + 1024);
+                int[] hp = tag.getIntArray("hive_pos").orElse(new int[0]);
+                int[] fp = tag.getIntArray("flower_pos").orElse(new int[0]);
+                beesJson.append("{\"xBits\":").append(Double.doubleToRawLongBits(bee.getX()))
+                        .append(",\"yBits\":").append(Double.doubleToRawLongBits(bee.getY()))
+                        .append(",\"zBits\":").append(Double.doubleToRawLongBits(bee.getZ()))
+                        .append(",\"age\":").append(tag.getIntOr("Age", 0))
+                        .append(",\"healthBits\":").append(Float.floatToRawIntBits(tag.getFloatOr("Health", 0.0F)))
+                        .append(",\"hasNectar\":").append(tag.getBooleanOr("HasNectar", false))
+                        .append(",\"inLove\":").append(tag.getIntOr("InLove", 0))
+                        .append(",\"noGravity\":").append(tag.getBooleanOr("NoGravity", false))
+                        .append(",\"hivePos\":").append(intArrayJson(hp))
+                        .append(",\"flowerPos\":").append(intArrayJson(fp))
+                        .append(",\"target\":").append(target)
+                        .append('}');
+            }
+        }
+        beesJson.append(']');
+
+        int outsideTarget = outside == null || outside.getTarget() == null
+                ? -1
+                : outside.getTarget().getId() - (FIRST_ID + 1024);
+
+        StringBuilder items = new StringBuilder("[");
+        int itemCount = 0;
+        for (Entity spawned : level.spawned) {
+            if (spawned instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                if (itemCount++ > 0) items.append(',');
+                String itemName = BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).toString();
+                items.append(jsonString(itemName + "x" + item.getItem().getCount()));
+            }
+        }
+        items.append(']');
+
+        out.write("{\"type\":\"beehiveBlast\",\"name\":" + jsonString(name)
+                + ",\"beeNest\":" + beeNest
+                + ",\"blocked\":" + blocked
+                + ",\"withPlayer\":" + withPlayer
+                + ",\"creative\":" + creative
+                + ",\"deadPlayer\":" + deadPlayer
+                + ",\"playerX\":" + playerX
+                + ",\"playerZ\":" + playerZ
+                + ",\"outsideBee\":" + outsideBee
+                + ",\"hiveAir\":" + hiveAir
+                + ",\"bees\":" + beesJson
+                + ",\"outsideTarget\":" + outsideTarget
+                + ",\"items\":" + items
+                + ",\"levelSeed\":" + levelSeed(level)
+                + "}\n");
+        out.flush();
+        official.attributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
+    }
+
+    private static String intArrayJson(int[] values) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(values[i]);
+        }
+        return sb.append(']').toString();
+    }
+
     private static void playBee(Official official, Writer out, String name) throws Exception {
         boolean night = name.equals("bee_stay_night");
         boolean rain = name.equals("bee_rain");
@@ -33504,6 +33949,10 @@ public final class MobOracle {
         List<long[]> explosions;
         /** 凋灵逐刻场景开关：拦下 `explode` / `globalLevelEvent`，不跑假世界里的官方爆炸。 */
         boolean witherScene;
+        /** 蜂巢爆炸场景：放出的蜜蜂立刻进入 `tracked`，让随后的 `angerNearbyBees` 查到它们。 */
+        boolean trackSpawnedBees;
+        /** 放火时补跑假世界跳过的 `onPlace`（`FireBlock` 用世界随机源排刻）。 */
+        boolean fireOnPlace;
 
         private FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -33820,7 +34269,8 @@ public final class MobOracle {
             blocks.put(pos.asLong(), state);
             // 下界场景：放火时补跑 `onPlace`（`FireBlock` 用世界随机源排下一刻）。
             // Nether scenes: run the fire's `onPlace`, which schedules with the level random.
-            if (netherScene && state.getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock
+            if ((netherScene || fireOnPlace)
+                    && state.getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock
                     && !old.is(state.getBlock())) {
                 state.onPlace(this, pos, old, false);
             }
@@ -34315,6 +34765,9 @@ public final class MobOracle {
                 } else {
                     setRandom(entity, entitySeeds.nextLong());
                 }
+            }
+            if (trackSpawnedBees && entity instanceof net.minecraft.world.entity.animal.bee.Bee) {
+                tracked.add(entity);
             }
             spawned.add(entity);
             return true;

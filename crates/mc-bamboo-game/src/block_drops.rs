@@ -165,14 +165,16 @@ pub(crate) fn collect_from_region(region: &Region, pos: BlockPos) -> Option<Bloc
     )
 }
 
-/// 一格要算掉落的方块：状态、位置、方块实体的组件，以及 `DESTROY_WITH_DECAY` 才有的爆炸半径。
+/// 一格要算掉落的方块：状态、位置、方块实体的组件、`THIS_ENTITY` 来源类型，以及
+/// `DESTROY_WITH_DECAY` 才有的爆炸半径。
 ///
-/// One block whose drops are rolled: state, position, block entity components and the
-/// explosion radius that only `DESTROY_WITH_DECAY` supplies.
+/// One block whose drops are rolled: state, position, block entity components, direct
+/// `THIS_ENTITY` source type and the explosion radius that only `DESTROY_WITH_DECAY` supplies.
 pub(crate) struct ExplodedBlock {
     pub state: BlockState,
     pub pos: BlockPos,
     pub block_entity: Option<BlockEntityView>,
+    pub source_type: Option<i32>,
     pub explosion_radius: Option<f32>,
 }
 
@@ -192,6 +194,7 @@ pub(crate) fn explosion_loot(
         state,
         pos,
         block_entity,
+        source_type,
         explosion_radius,
     } = block;
     let view = ChunkLevel::new(chunks, global, dimension);
@@ -200,7 +203,7 @@ pub(crate) fn explosion_loot(
         pos: (pos.x, pos.y, pos.z),
         level: &view,
         block_entity,
-        breaker: None,
+        breaker: source_type.map(mc_bamboo_loot::EntityView::new),
         tool: None,
         explosion_radius,
         luck: 0.0,

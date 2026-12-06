@@ -317,7 +317,7 @@ pub(crate) fn apply_alert(world: &mut World, others: &[EntityUid], enemy: Entity
 ///
 /// `Mob.asValidTarget`: creative or spectator players, players in peaceful and dead
 /// things are not targets.
-pub(super) fn valid_enemy(world: &mut World, uid: EntityUid) -> bool {
+pub(crate) fn valid_enemy(world: &mut World, uid: EntityUid) -> bool {
     if let Some(player) = goals::player_by_uid(&*world, uid) {
         return player.alive
             && !player.creative

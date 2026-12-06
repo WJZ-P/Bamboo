@@ -3260,9 +3260,10 @@ impl<'a> World<'a> {
         &mut self,
         state: BlockState,
         pos: BlockPos,
+        source_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         self.note_access(pos, true);
-        self.level.explosion_block_drops(state, pos)
+        self.level.explosion_block_drops(state, pos, source_type)
     }
 
     /// `DESTROY_WITH_DECAY` 的爆炸掉落：战利品参数带上爆炸半径。
@@ -3273,9 +3274,11 @@ impl<'a> World<'a> {
         state: BlockState,
         pos: BlockPos,
         radius: f32,
+        source_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         self.note_access(pos, true);
-        self.level.explosion_block_drops_decayed(state, pos, radius)
+        self.level
+            .explosion_block_drops_decayed(state, pos, radius, source_type)
     }
 
     /// 生物死时的战利品，见 [`Level::mob_loot_drops`]。

@@ -2508,8 +2508,13 @@ impl Level for Recording<'_> {
         self.level.clear_container(pos);
     }
 
-    fn explosion_block_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
-        let value = self.level.explosion_block_drops(state, pos);
+    fn explosion_block_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        source_type: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let value = self.level.explosion_block_drops(state, pos, source_type);
         self.read(Some(pos), K_DROPS, (0_u8, state.0, hash_slots(&value)));
         self.uncacheable(Uncacheable::Random);
         value
@@ -2520,8 +2525,11 @@ impl Level for Recording<'_> {
         state: BlockState,
         pos: BlockPos,
         radius: f32,
+        source_type: Option<i32>,
     ) -> Vec<ItemStack> {
-        let value = self.level.explosion_block_drops_decayed(state, pos, radius);
+        let value = self
+            .level
+            .explosion_block_drops_decayed(state, pos, radius, source_type);
         self.read(Some(pos), K_DROPS, (0_u8, state.0, hash_slots(&value)));
         self.uncacheable(Uncacheable::Random);
         value

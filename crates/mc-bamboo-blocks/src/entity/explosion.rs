@@ -159,7 +159,7 @@ impl World<'_> {
             .block_game_rules()
             .tnt_explosion_drop_decay
             .then_some(radius);
-        self.interact_with_blocks(&mut broken, decay);
+        self.interact_with_blocks(&mut broken, decay, Some(source.kind.entity_type()));
         self.push_effect(Effect::Explode {
             center,
             radius,
@@ -319,14 +319,22 @@ impl World<'_> {
     }
 
     /// `BlockBehaviour.onExplosionHit` 在 `TRIGGER_BLOCK` 下的门 / 按钮 / 拉杆 / 活板门
-    /// 触发。其它方块什么都不做，方块本身保留。`can_trigger_blocks` 是
-    /// `ServerExplosion.canTriggerBlocks`：`BreezeWindCharge` 在 `mob_griefing` 关着时
-    /// 不触发任何方块。
+    /// 触发，蜂巢和蜂箱激怒附近的蜂。其它方块什么都不做，方块本身保留。
+    /// `can_trigger_blocks` 是 `ServerExplosion.canTriggerBlocks`：`BreezeWindCharge` 在
+    /// `mob_griefing` 关着时不触发门 / 按钮 / 拉杆 / 活板门。
     fn trigger_wind_charge_block(&mut self, pos: BlockPos, can_trigger_blocks: bool) {
+        let state = self.block_state(pos);
+        // `BeehiveBlock.onExplosionHit`：`TRIGGER_BLOCK` 下 `super` 什么都不做，但之后照样
+        // `angerNearbyBees`，也不看 `canTriggerBlocks`。
+        // `BeehiveBlock.onExplosionHit`: under `TRIGGER_BLOCK` the `super` call does
+        // nothing, yet `angerNearbyBees` still runs, regardless of `canTriggerBlocks`.
+        if state.is_a(BlockAncestor::BeehiveBlock) {
+            crate::behaviour::machines::beehive_entity::anger_nearby_bees(self, pos);
+            return;
+        }
         if !can_trigger_blocks {
             return;
         }
-        let state = self.block_state(pos);
         if state.is_air() {
             return;
         }
@@ -382,6 +390,26 @@ impl World<'_> {
     ) {
         let damage = blast_source(source);
         self.explode_mob_with(source, center, radius, resistance_cap, damage, false, false);
+    }
+
+    #[cfg(feature = "oracle-samples")]
+    pub fn explode_mob_for_oracle(&mut self, source: &EntityPublic, center: Vec3, radius: f32) {
+        self.explode_mob(source, center, radius, None);
+    }
+
+    #[cfg(feature = "oracle-samples")]
+    pub fn explode_end_crystal_for_oracle(
+        &mut self,
+        source: &EntityPublic,
+        center: Vec3,
+        damage: DamageSource,
+    ) {
+        self.explode_end_crystal(source, center, damage);
+    }
+
+    #[cfg(feature = "oracle-samples")]
+    pub fn explode_bad_respawn_point_for_oracle(&mut self, center: Vec3) {
+        self.explode_bad_respawn_point(center, None);
     }
 
     /// `SulfurCube.tickFuse` 的 `explode(this, getDefaultDamageSource, null, x, getY(0.0625), z,
@@ -481,7 +509,7 @@ impl World<'_> {
                 rules.mob_explosion_drop_decay
             };
             let decay = decays.then_some(radius);
-            self.interact_with_blocks(&mut broken, decay);
+            self.interact_with_blocks(&mut broken, decay, Some(source.kind.entity_type()));
         }
         if fire {
             self.create_fire(&broken);
@@ -537,7 +565,7 @@ impl World<'_> {
         let hit_players = hurt_living_by_explosion(self, None, damage, center, 5.0);
         crate::entity::end_crystal::hurt_by_explosion(self, center, 5.0, None, &damage);
         let decay = rules.block_explosion_drop_decay.then_some(5.0);
-        self.interact_with_blocks(&mut broken, decay);
+        self.interact_with_blocks(&mut broken, decay, None);
         self.create_fire(&broken);
         self.push_effect(Effect::Explode {
             center,
@@ -580,7 +608,7 @@ impl World<'_> {
             &damage,
         );
         let decay = rules.block_explosion_drop_decay.then_some(radius);
-        self.interact_with_blocks(&mut broken, decay);
+        self.interact_with_blocks(&mut broken, decay, Some(source.kind.entity_type()));
         self.push_effect(Effect::Explode {
             center,
             radius,
@@ -610,7 +638,7 @@ impl World<'_> {
         let hit_players = hurt_living_by_explosion(self, None, damage, center, RADIUS);
         crate::entity::end_crystal::hurt_by_explosion(self, center, RADIUS, None, &damage);
         let decay = rules.block_explosion_drop_decay.then_some(RADIUS);
-        self.interact_with_blocks(&mut broken, decay);
+        self.interact_with_blocks(&mut broken, decay, None);
         self.push_effect(Effect::Explode {
             center,
             radius: RADIUS,
@@ -707,18 +735,29 @@ impl World<'_> {
     }
 
     /// `ServerExplosion.interactWithBlocks`：打乱、逐格破坏、最后一起弹出掉落。
-    /// `decay` 是 `DESTROY_WITH_DECAY` 下交给战利品表的爆炸半径。打乱就地发生，
-    /// 后面的 `createFire` 按打乱后的顺序放火（官方用的是同一个列表）。
+    /// `decay` 是 `DESTROY_WITH_DECAY` 下交给战利品表的爆炸半径，`source_type` 是
+    /// `getDirectSourceEntity()` 那个 `THIS_ENTITY` 的实体类型（没有来源实体时为 `None`）。
+    /// 打乱就地发生，后面的 `createFire` 按打乱后的顺序放火（官方用的是同一个列表）。
     ///
     /// `ServerExplosion.interactWithBlocks`: shuffle, break each block, then pop the drops.
-    /// `decay` is the radius handed to loot tables under `DESTROY_WITH_DECAY`. The shuffle
-    /// is in place, so `createFire` later walks the same shuffled order.
-    fn interact_with_blocks(&mut self, broken: &mut [BlockPos], decay: Option<f32>) {
+    /// `decay` is the radius handed to loot tables under `DESTROY_WITH_DECAY`, `source_type`
+    /// the `THIS_ENTITY` of `getDirectSourceEntity()`. The shuffle is in place, so
+    /// `createFire` later walks the same shuffled order.
+    fn interact_with_blocks(
+        &mut self,
+        broken: &mut [BlockPos],
+        decay: Option<f32>,
+        source_type: Option<i32>,
+    ) {
         // `Util.shuffle(toBlow, level.random)`。
         self.random().shuffle(broken);
         // `interactWithBlocks`：先收齐掉落，整圈方块处理完才 `popResource`。
         // `interactWithBlocks` collects drops, then `popResource`s them after every block.
         let mut drops = Vec::new();
+        // 这次爆炸从蜂巢里放出的蜂；实体 tick 里它们还在待并入队列，激怒时要补进去。
+        // Bees this blast released; during an entity tick they are still pending, so
+        // `angerNearbyBees` is handed them explicitly.
+        let mut released = Vec::new();
         for pos in broken.iter().copied() {
             let state = self.block_state(pos);
             if state.is_air() {
@@ -727,10 +766,36 @@ impl World<'_> {
             // `TntBlock.dropFromExplosion` 返回假，别的方块默认掉落。
             // `TntBlock.dropFromExplosion` is false. Every other block drops by default.
             let was_tnt = state.is_a(BlockAncestor::TntBlock);
+            // 只有蜂箱和蜂巢是 `BeehiveBlock`，覆写的 `onExplosionHit` / `getDrops` 归它们。
+            // Only bee nests and beehives are `BeehiveBlock`s with those overrides.
+            let is_hive = state.is_a(BlockAncestor::BeehiveBlock);
             if !was_tnt {
+                // `BeehiveBlock.getDrops`：`THIS_ENTITY` 是点燃的 TNT、苦力怕、凋灵之首、
+                // 凋灵或 TNT 矿车时，先 `emptyAllLivingFromHive(null, state, EMERGENCY)` 再掷表。
+                // `BeehiveBlock.getDrops`: for primed TNT, creeper, wither skull, wither or
+                // TNT minecart, run `emptyAllLivingFromHive(null, state, EMERGENCY)` first.
+                if is_hive
+                    && source_type
+                        .is_some_and(crate::behaviour::machines::beehive_entity::is_blast_source)
+                    && let Some(bees) = self.with_block_entity::<
+                        crate::behaviour::machines::beehive_entity::BeehiveEntity,
+                        _,
+                    >(pos, |hive, world| {
+                        hive.release_all(
+                            world,
+                            state,
+                            crate::behaviour::machines::beehive_entity::ReleaseStatus::Emergency,
+                            None,
+                        )
+                    })
+                {
+                    released.extend(bees);
+                }
                 let stacks = match decay {
-                    Some(radius) => self.explosion_block_drops_decayed(state, pos, radius),
-                    None => self.explosion_block_drops(state, pos),
+                    Some(radius) => {
+                        self.explosion_block_drops_decayed(state, pos, radius, source_type)
+                    }
+                    None => self.explosion_block_drops(state, pos, source_type),
                 };
                 for stack in stacks {
                     collect_drop(&mut drops, pos, stack);
@@ -749,6 +814,14 @@ impl World<'_> {
             self.set_block_and_update(pos, BlockState::AIR);
             if was_tnt {
                 self.spawn_short_fuse_tnt(pos);
+            }
+            // `BeehiveBlock.onExplosionHit`：`super.onExplosionHit` 之后激怒附近蜜蜂（包含刚放出的）。
+            // `BeehiveBlock.onExplosionHit`: anger nearby bees (including just-released ones)
+            // after `super.onExplosionHit`.
+            if is_hive {
+                crate::behaviour::machines::beehive_entity::anger_nearby_bees_with(
+                    self, pos, &released,
+                );
             }
         }
         for (pos, stack) in drops {

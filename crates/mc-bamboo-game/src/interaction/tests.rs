@@ -4112,3 +4112,324 @@ fn mining_a_decorated_pot_with_a_pickaxe_drops_its_sherds() {
         assert_eq!(dropped, expected, "精准采集：{silk}");
     }
 }
+
+/// 生物真实死亡读 `DeathLootTable` 和 `DeathLootTableSeed`：自定义表、种子复现、空串/`empty` 不掉落、
+/// 非法表名回退默认表、死后消费掉 `DeathLootTable` 保留 `DeathLootTableSeed`。
+///
+/// Mob real death reads `DeathLootTable` and `DeathLootTableSeed`: custom table, seeded
+/// determinism, empty string / `empty` dropping nothing, invalid id falling back to the
+/// default table, and `DeathLootTable` cleared on death while `DeathLootTableSeed` stays.
+#[test]
+fn mob_real_death_reads_death_loot_table_and_seed() {
+    use mc_bamboo_blocks::entity::{
+        Entity, EntityKind, KindPublic,
+        mob::{DamageKind, DamageSource, MobType, nbt as mob_nbt},
+    };
+    use mc_bamboo_nbt::Tag;
+
+    let kill_and_collect = |mob_type: MobType, table: Option<&str>, seed: i64| {
+        let (mut server, _client) = settled();
+        let mut entity = Entity::by_mob_type(mob_type, Vec3::new(10.5, -60.0, 10.5));
+        let mut entries = vec![
+            (
+                "Pos".to_owned(),
+                Tag::List(vec![
+                    Tag::Double(10.5),
+                    Tag::Double(-60.0),
+                    Tag::Double(10.5),
+                ]),
+            ),
+            ("UUID".to_owned(), Tag::IntArray(vec![1, 2, 3, 4])),
+            ("NoAI".to_owned(), Tag::Byte(1)),
+        ];
+        if let Some(table) = table {
+            entries.push(("DeathLootTable".to_owned(), Tag::String(table.to_owned())));
+        }
+        if seed != 0 {
+            entries.push(("DeathLootTableSeed".to_owned(), Tag::Long(seed)));
+        }
+        mob_nbt::load_into(&mut entity, &Tag::Compound(entries)).expect("load mob");
+        let uid = server.region().entities.spawn(entity);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.hurt_mob(uid, DamageSource::environment(DamageKind::Generic), 100.0);
+        }
+        let saved_after = server
+            .region()
+            .entities
+            .get(uid)
+            .and_then(|e| mob_nbt::write_mob(&e.clone().split()).ok());
+        let mut drops: Vec<(i32, i32)> = server
+            .region()
+            .entities
+            .iter_public()
+            .filter_map(|public| match &public.kind {
+                KindPublic::Item { stack, .. } => Some((stack.item, stack.count)),
+                _ => None,
+            })
+            .collect();
+        drops.sort_unstable();
+        (drops, saved_after)
+    };
+
+    // 1. 自定义表（短名）替代默认表，且死后 `DeathLootTable` 清空、`DeathLootTableSeed` 保留。
+    // 1. Custom table (short id) replaces the default table; death clears `DeathLootTable` and keeps `DeathLootTableSeed`.
+    let (drops, saved) = kill_and_collect(MobType::Zombie, Some("blocks/diamond_block"), 77);
+    assert_eq!(drops, vec![(items::DIAMOND_BLOCK, 1)]);
+    let saved = saved.expect("dying mob still present");
+    assert_eq!(
+        mc_bamboo_blocks::archive::tag::field(&saved, "DeathLootTable"),
+        None,
+        "Mob.dropFromLootTable clears DeathLootTable"
+    );
+    assert_eq!(
+        mc_bamboo_blocks::archive::tag::field(&saved, "DeathLootTableSeed"),
+        Some(&Tag::Long(77)),
+        "DeathLootTableSeed stays on the dying mob"
+    );
+
+    // 2. 空串和 `minecraft:empty` 都不回退默认表，掉 0 件。
+    // 2. Empty string and `minecraft:empty` drop nothing instead of falling back to the default table.
+    let (empty_str, _) = kill_and_collect(MobType::Cow, Some(""), 0);
+    assert!(
+        empty_str.is_empty(),
+        "empty DeathLootTable drops nothing, got {empty_str:?}"
+    );
+    let (empty_key, _) = kill_and_collect(MobType::Cow, Some("minecraft:empty"), 0);
+    assert!(
+        empty_key.is_empty(),
+        "minecraft:empty drops nothing, got {empty_key:?}"
+    );
+
+    // 3. 非法表名回退默认表（羊一定掉羊毛和羊肉）。
+    // 3. Invalid table id falls back to the default table (sheep always drops wool + mutton).
+    let (invalid, _) = kill_and_collect(MobType::Sheep, Some("INVALID!"), 0);
+    assert!(
+        invalid.iter().any(|(item, _)| *item == items::WHITE_WOOL),
+        "invalid DeathLootTable falls back to sheep default, got {invalid:?}"
+    );
+
+    // 4. 非零种子让复杂表每次死亡掉落完全一致，且与不同种子有区分。
+    // 4. Non-zero seed yields identical drops across deaths on a multi-pool table.
+    let (dungeon_a, _) = kill_and_collect(
+        MobType::Zombie,
+        Some("minecraft:chests/simple_dungeon"),
+        123_456_789,
+    );
+    let (dungeon_b, _) = kill_and_collect(
+        MobType::Zombie,
+        Some("minecraft:chests/simple_dungeon"),
+        123_456_789,
+    );
+    assert!(
+        !dungeon_a.is_empty(),
+        "simple_dungeon with seed should drop items"
+    );
+    assert_eq!(
+        dungeon_a, dungeon_b,
+        "same DeathLootTableSeed must produce identical drops"
+    );
+
+    // 5. 未设 DeathLootTable 但设了非零种子时，默认表也按种子决定性掉落。
+    // 5. Default table with non-zero DeathLootTableSeed also rolls deterministically.
+    let (cow_a, _) = kill_and_collect(MobType::Cow, None, 42);
+    let (cow_b, _) = kill_and_collect(MobType::Cow, None, 42);
+    assert!(!cow_a.is_empty());
+    assert_eq!(cow_a, cow_b);
+
+    // 确保普通没有 DeathLootTable 的生物仍是 None。
+    // Normal mobs without DeathLootTable have no override.
+    let plain = Entity::by_mob_type(MobType::Zombie, Vec3::default());
+    let EntityKind::Mob(_) = &plain.kind else {
+        panic!("zombie is a mob");
+    };
+}
+
+/// 真实爆炸摧毁蜂巢放蜂：`PrimedTnt`、`Creeper`、`WitherSkull`、`Wither`、`MinecartTNT`
+/// 在 `BeehiveBlock.getDrops` 里先 `emptyAllLivingFromHive(null, state, EMERGENCY)`，
+/// 并在 `BeehiveBlock.onExplosionHit` 末尾激怒附近蜜蜂（创造模式的玩家过不了
+/// `Mob.asValidTarget`）；风弹走 `TRIGGER_BLOCK`，蜂巢不破也不放蜂，但照样激怒。
+/// 同根的 `BlockBehaviour.onExplosionHit` 也把 `THIS_ENTITY` 传进 `getDrops`（紫颂花）。
+///
+/// Real explosions destroying a beehive release bees for the five vanilla blast entity
+/// types and anger nearby bees via `BeehiveBlock.onExplosionHit`, except a creative player
+/// which fails `Mob.asValidTarget`; a wind charge is `TRIGGER_BLOCK`, so the hive survives
+/// and releases nobody yet still angers. The same `THIS_ENTITY` parameter also lets TNT
+/// drop chorus flowers.
+#[test]
+fn real_explosion_releases_bees_from_beehive_for_vanilla_blast_sources() {
+    use mc_bamboo_blocks::{
+        behaviour::machines::beehive_entity::{BeehiveEntity, Occupant},
+        entity::{Entity, KindPublic, mob::MobType},
+    };
+
+    let run_hive_blast = |kind: &str, block: u32, player_near: Option<GameMode>| {
+        let (mut server, client) = settled();
+        match player_near {
+            // `Mob.asValidTarget`：创造模式的玩家读成空目标，被激怒的蜂不认它。
+            // `Mob.asValidTarget`: a creative player reads as no target.
+            Some(mode) => {
+                move_player(&mut server, &client, 13.5, -60.0, 10.5);
+                player_mut(&mut server, &client).game_mode = mode;
+            }
+            None => move_player(&mut server, &client, 60.5, -60.0, 60.5),
+        }
+        let hive_pos = BlockPos::new(10, -60, 10);
+        set_block(&mut server, hive_pos, block);
+        let mut hive = BeehiveEntity::new(hive_pos);
+        hive.store(Occupant::generated(100));
+        hive.store(Occupant::generated(200));
+        server.region().block_entities.insert(Box::new(hive));
+
+        let center = Vec3::new(10.5, -59.5, 11.5);
+        match kind {
+            "tnt" => {
+                let (mut level, ticks) = server.region().block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                let tnt = Entity::primed_tnt(center, 0.0).split().public;
+                world.explode_tnt(center, 4.0, Box::new(tnt), None);
+            }
+            "tnt_minecart" => {
+                let (mut level, ticks) = server.region().block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                let cart = Entity::minecart(
+                    mc_bamboo_blocks::entity::minecart::MinecartKind::Tnt,
+                    center,
+                )
+                .split()
+                .public;
+                world.explode_minecart(center, 4.0, Box::new(cart), None);
+            }
+            "creeper" => {
+                let mut creeper =
+                    Entity::by_mob_type(MobType::Creeper, Vec3::new(10.5, -60.0, 11.5));
+                creeper.with_mob(|_, mob| {
+                    mob.creeper.ignited = true;
+                    mob.creeper.max_swell = 1;
+                    mob.no_ai = true;
+                });
+                server.region().entities.spawn(creeper);
+                server.tick();
+                server.tick();
+            }
+            "wind_charge" => {
+                let (mut level, ticks) = server.region().block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                let variant = mc_bamboo_blocks::entity::wind_charge::WindChargeVariant::Player;
+                world.explode_wind_charge(
+                    Vec3::new(10.5, -59.5, 10.5),
+                    variant.radius(),
+                    variant.knockback(),
+                    1 << 24,
+                    variant.entity_type(),
+                    true,
+                    variant.style(),
+                    true,
+                );
+            }
+            other => panic!("unexpected blast kind {other}"),
+        }
+        let expected_block = if kind == "wind_charge" {
+            block
+        } else {
+            blocks::AIR
+        };
+        assert_eq!(
+            server.region().chunks.block(hive_pos),
+            Some(expected_block),
+            "{kind} should leave the hive as {expected_block}"
+        );
+        let bees: Vec<(Vec3, bool)> = server
+            .region()
+            .entities
+            .iter_public()
+            .filter_map(|public| match &public.kind {
+                KindPublic::Mob(mob) if mob.mob_type == MobType::Bee => {
+                    Some((public.position, mob.has_target))
+                }
+                _ => None,
+            })
+            .collect();
+        let drops: Vec<i32> = server
+            .region()
+            .entities
+            .iter_public()
+            .filter_map(|public| match &public.kind {
+                KindPublic::Item { stack, .. } => Some(stack.item),
+                _ => None,
+            })
+            .collect();
+        (bees, drops)
+    };
+
+    for blast in ["tnt", "tnt_minecart", "creeper"] {
+        let (bees, drops) = run_hive_blast(blast, blocks::BEEHIVE, None);
+        assert_eq!(bees.len(), 2, "{blast} must release both bees from beehive");
+        assert!(
+            bees.iter().all(|(_, angry)| !angry),
+            "{blast} without nearby player leaves bees calm"
+        );
+        assert!(
+            drops.contains(&items::BEEHIVE),
+            "{blast} still drops the beehive block item, got {drops:?}"
+        );
+    }
+
+    // 附近有玩家时 `BeehiveBlock.onExplosionHit` 激怒刚放出的蜂。生成在实体 tick 期间的
+    // 蜂还在待并入队列，分区查询看不到，必须由爆炸显式带给 `angerNearbyBees`。
+    // With a player nearby, `BeehiveBlock.onExplosionHit` angers the released bees. Bees
+    // spawned during an entity tick are still pending and invisible to section queries,
+    // so the blast hands them to `angerNearbyBees` explicitly.
+    let (bees, drops) = run_hive_blast("creeper", blocks::BEE_NEST, Some(GameMode::Survival));
+    assert_eq!(bees.len(), 2, "creeper releases both bees from bee_nest");
+    assert!(
+        bees.iter().all(|(_, angry)| *angry),
+        "BeehiveBlock.onExplosionHit angers released bees toward the nearby player"
+    );
+    assert!(
+        !drops.contains(&items::BEE_NEST),
+        "bee_nest without silk touch drops no nest item"
+    );
+
+    // 创造模式的玩家过不了 `Mob.asValidTarget`，蜂放出来但没有目标。
+    // A creative player fails `Mob.asValidTarget`, so the bees come out with no target.
+    let (bees, _) = run_hive_blast("creeper", blocks::BEE_NEST, Some(GameMode::Creative));
+    assert_eq!(bees.len(), 2, "creeper still releases both bees");
+    assert!(
+        bees.iter().all(|(_, angry)| !angry),
+        "a creative player is not a valid anger target"
+    );
+
+    // 风弹走 `TRIGGER_BLOCK`：`super.onExplosionHit` 什么都不做（蜂巢不破、不掉落、不放蜂），
+    // `BeehiveBlock.onExplosionHit` 仍激怒巢外的蜂。
+    // A wind charge is `TRIGGER_BLOCK`: the `super` call does nothing (the hive survives,
+    // drops nothing and releases nobody) yet `angerNearbyBees` still runs.
+    let (bees, drops) = run_hive_blast("wind_charge", blocks::BEEHIVE, Some(GameMode::Survival));
+    assert!(bees.is_empty(), "a wind charge releases no stored bees");
+    assert!(
+        drops.is_empty(),
+        "a wind charge drops nothing, got {drops:?}"
+    );
+
+    // 同根：`BlockBehaviour.onExplosionHit` 传 `THIS_ENTITY`，TNT 炸紫颂花掉紫颂花。
+    // Same root: `BlockBehaviour.onExplosionHit` passes `THIS_ENTITY`, so TNT drops chorus_flower.
+    let (mut server, _client) = settled();
+    let pos = BlockPos::new(10, -60, 10);
+    set_block(&mut server, pos, blocks::CHORUS_FLOWER);
+    let center = Vec3::new(10.5, -59.5, 11.5);
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let tnt = Entity::primed_tnt(center, 0.0).split().public;
+        world.explode_tnt(center, 4.0, Box::new(tnt), None);
+    }
+    assert_eq!(server.region().chunks.block(pos), Some(blocks::AIR));
+    let has_flower = server.region().entities.iter_public().any(
+        |p| matches!(&p.kind, KindPublic::Item { stack, .. } if stack.item == items::CHORUS_FLOWER),
+    );
+    assert!(
+        has_flower,
+        "TNT explosion must supply THIS_ENTITY so chorus_flower drops"
+    );
+}

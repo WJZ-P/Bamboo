@@ -13,6 +13,7 @@ use mc_bamboo_nbt::Tag;
 
 use super::{Attributes, Mob, MobType};
 use crate::archive::tag::{self};
+use crate::entity::Entity;
 
 /// `DATA_FLAGS_ID` 的位。
 pub const FLAG_ROLL: u8 = 2;
@@ -100,10 +101,19 @@ impl Bee {
     }
 }
 
-/// `EntityTypes.BEE`：`sized(0.55F, 0.5F)`，眼高由生成器给出。
-pub(super) fn dimensions() -> (f32, f32, f32) {
+/// `EntityTypes.BEE`：`sized(0.55F, 0.5F)`，眼高由生成器给出。蜜蜂不覆写
+/// `getDefaultDimensions`，幼蜂走 `LivingEntity` 的 `scale(getAgeScale())`，三项都乘 0.5。
+///
+/// `EntityTypes.BEE`: `sized(0.55F, 0.5F)` with the generated eye height. Bees keep
+/// `LivingEntity.getDefaultDimensions`, so a baby scales all three by `getAgeScale()` = 0.5.
+pub(super) fn dimensions(baby: bool) -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[MobType::Bee.entity_type() as usize];
-    (facts.width, facts.height, entity_types::BEE_EYE_HEIGHT)
+    let scale = if baby { 0.5 } else { 1.0 };
+    (
+        facts.width * scale,
+        facts.height * scale,
+        entity_types::BEE_EYE_HEIGHT * scale,
+    )
 }
 
 /// `Bee.createAttributes`：四个基础值全部来自生成器。
@@ -189,15 +199,19 @@ fn block_pos(tag: &Tag, key: &str) -> Option<BlockPos> {
 
 /// `Occupant.createEntity` 的 `setBeeReleaseData`：年龄按在巢里待的刻数推进，
 /// 求爱时间减掉同样的刻数，并把蜂巢坐标记到蜂身上。
-pub fn set_release_data(mob: &mut Mob, hive: BlockPos, ticks_in_hive: i32) {
+pub fn set_release_data(me: &mut Entity, mob: &mut Mob, hive: BlockPos, ticks_in_hive: i32) {
     mob.bee.hive_pos = Some(hive);
+    // `updateBeeAge` 走 `Bee.setAge`：幼蜂在巢里长大时跨过 0，尺寸跟着换成成年的，
+    // 随后 `releaseOccupant` 按新尺寸算出巢位置。
+    // `updateBeeAge` goes through `Bee.setAge`: a baby growing up in the hive crosses 0
+    // and takes the adult size that `releaseOccupant` then uses for the exit position.
     if !mob.age_locked {
         let age = mob.age;
-        mob.age = if age < 0 {
-            (age.saturating_add(ticks_in_hive)).min(0)
-        } else {
-            (age.saturating_sub(ticks_in_hive)).max(0)
-        };
+        if age < 0 {
+            super::living::set_age(me, mob, age.saturating_add(ticks_in_hive).min(0));
+        } else if age > 0 {
+            super::living::set_age(me, mob, age.saturating_sub(ticks_in_hive).max(0));
+        }
     }
     mob.in_love = mob.in_love.saturating_sub(ticks_in_hive).max(0);
 }

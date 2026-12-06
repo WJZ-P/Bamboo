@@ -33,6 +33,23 @@ const MIN_TICKS_NECTAR: i32 = entity_types::BEEHIVE_MIN_TICKS_NECTAR;
 /// `BeehiveBlock.MAX_HONEY_LEVELS`。
 const MAX_HONEY: i32 = 5;
 
+/// 官方 `BeehiveBlock.getDrops` 里触发放蜂的 5 种 `THIS_ENTITY`：点燃的 TNT、苦力怕、
+/// 凋灵之首、凋灵、TNT 矿车。
+///
+/// The five `THIS_ENTITY` types that trigger `emptyAllLivingFromHive` in vanilla
+/// `BeehiveBlock.getDrops`: primed TNT, creeper, wither skull, wither and TNT minecart.
+pub const fn is_blast_source(entity_type: i32) -> bool {
+    use mc_bamboo_data::registries::entity_type;
+    matches!(
+        entity_type,
+        entity_type::TNT
+            | entity_type::CREEPER
+            | entity_type::WITHER_SKULL
+            | entity_type::WITHER
+            | entity_type::TNT_MINECART
+    )
+}
+
 /// `IGNORED_BEE_TAGS`：官方存蜂和放蜂时都删掉的 25 个键。
 const IGNORED_BEE_TAGS: &[&str] = &[
     "Air",
@@ -117,8 +134,8 @@ impl Occupant {
         strip_ignored(&mut data);
         // 读盘的实体不重取构造随机数；NBT 里没写坐标 / 朝向，官方按放出位置 snapTo。
         mob_nbt::load_into(&mut entity, &data).ok()?;
-        entity.with_mob(|_, mob| {
-            crate::entity::mob::bee::set_release_data(mob, hive, self.ticks_in_hive);
+        entity.with_mob(|me, mob| {
+            crate::entity::mob::bee::set_release_data(me, mob, hive, self.ticks_in_hive);
         });
         entity.with_mob(|_, mob| {
             mob.no_gravity = true;
@@ -304,14 +321,18 @@ impl BeehiveEntity {
     ///
     /// `player` 是这次取蜜 / 挖巢的玩家本身，不在附近玩家里挑、不取随机数；
     /// 为 `None` 时整段（除放出外）跳过。距离按**玩家到每只放出的蜂**算，
-    /// 只有 4 格内的蜂才会被设目标或设 400 刻冷却。
+    /// 只有 4 格内的蜂才会被设目标或设 400 刻冷却；设目标照 `Mob.setTarget` 过
+    /// `asValidTarget`。返回放出的蜂（按放出顺序），爆炸路径拿它补进 `angerNearbyBees`。
+    ///
+    /// Vanilla `emptyAllLivingFromHive`. Targets go through `asValidTarget` like
+    /// `Mob.setTarget`. Returns the released bees in release order.
     pub fn release_all(
         &mut self,
         world: &mut World,
         state: BlockState,
         status: ReleaseStatus,
         player: Option<crate::entity::ctx::PlayerView>,
-    ) {
+    ) -> Vec<i32> {
         let bees = std::mem::take(&mut self.bees);
         let sedated = is_sedated(world, self.pos);
         let mut spawn = Vec::new();
@@ -321,9 +342,10 @@ impl BeehiveEntity {
             }
         }
         let Some(player) = player else {
-            return;
+            return spawn;
         };
-        for id in spawn {
+        let target = player_is_valid_target(world, &player).then_some(player.uid);
+        for &id in &spawn {
             world.with_entity_mut(id, &mut |entity| {
                 let close = player.position.distance_to_sqr(entity.position) <= 16.0;
                 entity.with_mob(|_, mob| {
@@ -334,12 +356,13 @@ impl BeehiveEntity {
                                 entity_types::BEEHIVE_REENTER_TICKS,
                             );
                         } else {
-                            mob.target = Some(player.uid);
+                            mob.target = target;
                         }
                     }
                 });
             });
         }
+        spawn
     }
 
     /// `releaseOccupant`：按官方顺序取随机数、写蜜等级、生成实体并放到朝向的那一面。
@@ -466,11 +489,32 @@ impl BlockEntity for BeehiveEntity {
 /// 官方 `BeehiveBlock.angerNearbyBees`：蜂巢 AABB 外扩 (8, 6, 8) 里的蜂和玩家。
 ///
 /// 官方两次 `Level.getEntitiesOfClass` 都按实体分区顺序（`SectionPos.asLong`
-/// 升序）取；蜂列表走 `for_each_entity_in_section_order`，玩家列表仍按 uid
-/// 升序近似。玩家列表为空时不取随机数；否则**每只无目标的蜂**都取一次世界
-/// 随机源 `nextInt(玩家数)`，哪怕只有一个玩家、哪怕这只蜂不在 4 格内。和
+/// 升序）取；蜂列表走 `for_each_entity_in_section_order`，玩家列表（碰撞箱和区域
+/// 相交、`NO_SPECTATORS`）仍按 uid 升序近似。玩家列表为空时不取随机数；否则
+/// **每只 `getTarget()` 为空的蜂**都取一次世界随机源 `nextInt(玩家数)`，哪怕只有
+/// 一个玩家、哪怕这只蜂不在 4 格内。`getTarget()` 和 `setTarget` 都过
+/// `Mob.asValidTarget`：死了的、创造模式的玩家和和平难度下的玩家读写成空。和
 /// `emptyAllLivingFromHive` 是两段独立的逻辑，调用方按官方条件分别调用。
+///
+/// Vanilla `BeehiveBlock.angerNearbyBees`. Each bee whose `getTarget()` is empty
+/// draws `nextInt(players)` once; `getTarget()` and `setTarget` both go through
+/// `Mob.asValidTarget`, so dead or creative players and players in peaceful read
+/// and store as no target.
 pub fn anger_nearby_bees(world: &mut World, hive: BlockPos) {
+    anger_nearby_bees_with(world, hive, &[]);
+}
+
+/// 同 [`anger_nearby_bees`]，`released` 是调用方刚放出的蜂。实体 tick 期间生成的
+/// 实体先进待并入队列，分区查询要到下一刻才看得见；官方 `addFreshEntity` 当场入分区，
+/// 爆炸里刚放出的蜂马上会被 `angerNearbyBees` 查到。这些蜂按它们所在分区插进列表，
+/// 排在同一分区已有的蜂之后（分区内是加入顺序）。
+///
+/// Like [`anger_nearby_bees`]; `released` are bees the caller just spawned. Entities
+/// spawned during an entity tick wait in the pending queue and stay invisible to section
+/// queries until the next tick, while vanilla's `addFreshEntity` files them at once, so
+/// an explosion's freshly released bees are found right away. They are slotted in by
+/// section, after the bees already in that section (insertion order).
+pub fn anger_nearby_bees_with(world: &mut World, hive: BlockPos, released: &[i32]) {
     let area = crate::shape::Aabb::new(
         f64::from(hive.x) - 8.0,
         f64::from(hive.y) - 6.0,
@@ -479,49 +523,112 @@ pub fn anger_nearby_bees(world: &mut World, hive: BlockPos) {
         f64::from(hive.y) + 7.0,
         f64::from(hive.z) + 9.0,
     );
-    let mut bees = Vec::new();
+    let mut bees: Vec<(i64, i32)> = Vec::new();
     world
         .level()
         .for_each_entity_in_section_order(area, &mut |public| {
-        if matches!(&public.kind, crate::entity::KindPublic::Mob(mob) if mob.mob_type == MobType::Bee)
-        {
-            bees.push(public.uid);
+            if matches!(&public.kind, crate::entity::KindPublic::Mob(mob) if mob.mob_type == MobType::Bee)
+            {
+                bees.push((entity_section_key(public.position), public.uid));
+            }
+        });
+    for &uid in released {
+        if bees.iter().any(|&(_, bee)| bee == uid) {
+            continue;
         }
-    });
+        let mut key = None;
+        world.with_entity_mut(uid, &mut |entity| {
+            if !entity.removed && entity.bounding_box().intersects(area) {
+                key = Some(entity_section_key(entity.position));
+            }
+        });
+        if let Some(key) = key {
+            let at = bees
+                .iter()
+                .rposition(|&(other, _)| other <= key)
+                .map_or(0, |index| index + 1);
+            bees.insert(at, (key, uid));
+        }
+    }
     if bees.is_empty() {
         return;
     }
     let mut players = Vec::new();
     world.level().for_each_player(&mut |player| {
-        if area.contains(player.position.x, player.position.y, player.position.z) {
-            players.push((player.uid, player.position));
+        if player.spectator {
+            return;
+        }
+        let half = f64::from(player.width) / 2.0;
+        let bounds = crate::shape::Aabb::new(
+            player.position.x - half,
+            player.position.y,
+            player.position.z - half,
+            player.position.x + half,
+            player.position.y + f64::from(player.height),
+            player.position.z + half,
+        );
+        if bounds.intersects(area) {
+            players.push(*player);
         }
     });
     if players.is_empty() {
         return;
     }
-    players.sort_by_key(|(uid, _)| *uid);
-    for uid in bees {
-        // 先看目标；有目标的蜂不取随机数。
-        let has_target = world
-            .level()
-            .entity_public(uid)
-            .and_then(|public| match public.kind {
-                crate::entity::KindPublic::Mob(mob) => Some(mob.has_target),
-                _ => None,
-            })
-            .unwrap_or(true);
-        if has_target {
+    players.sort_unstable_by_key(|player| player.uid);
+    for (_, uid) in bees {
+        // 先按公开行看有没有目标：没有目标的蜂（常见情况）不必取整行。刚放出的蜂还在
+        // 待并入队列，公开行查不到，才退回整行读。
+        // The public row answers whether a bee has a target at all; only a bee that has
+        // one (or a freshly released bee missing from the public rows) needs the full row.
+        let mut has_target = None;
+        world.level().with_entity_public(uid, &mut |public| {
+            if let crate::entity::KindPublic::Mob(mob) = &public.kind {
+                has_target = Some(mob.has_target);
+            }
+        });
+        let current = if has_target == Some(false) {
+            None
+        } else {
+            let mut target = None;
+            world.with_entity_mut(uid, &mut |entity| {
+                target = entity.kind.mob().and_then(|mob| mob.target);
+            });
+            target
+        };
+        // `bee.getTarget() == null`：已有的目标要还是有效目标才跳过（不取随机数）。
+        // `bee.getTarget() == null`: only a still-valid target skips the draw.
+        if current.is_some_and(|target| crate::entity::mob::polar_bear::valid_enemy(world, target))
+        {
             continue;
         }
         let pick = world.random().next_int(players.len() as i32) as usize;
-        let target = players.get(pick).map(|(uid, _)| *uid);
-        if let Some(target) = target {
-            world.with_entity_mut(uid, &mut |entity| {
-                entity.with_mob(|_, mob| mob.target = Some(target));
-            });
-        }
+        let Some(player) = players.get(pick) else {
+            continue;
+        };
+        // `Mob.setTarget` 存的是 `asValidTarget(player)`。
+        // `Mob.setTarget` stores `asValidTarget(player)`.
+        let target = player_is_valid_target(world, player).then_some(player.uid);
+        world.with_entity_mut(uid, &mut |entity| {
+            entity.with_mob(|_, mob| mob.target = target);
+        });
     }
+}
+
+/// `Mob.asValidTarget` 对玩家的判定：非创造、非旁观、活着，且不在和平难度
+/// （`LivingEntity.canAttack` / `Player.canBeSeenAsEnemy`）。
+///
+/// `Mob.asValidTarget` for a player: not creative or spectator, alive, and not in
+/// peaceful (`LivingEntity.canAttack` / `Player.canBeSeenAsEnemy`).
+fn player_is_valid_target(world: &World, player: &crate::entity::ctx::PlayerView) -> bool {
+    player.alive && !player.creative && !player.spectator && world.level().difficulty_id() != 0
+}
+
+/// 实体所在分区的 `SectionPos.asLong`（按 `blockPosition()` 算）。
+///
+/// The packed `SectionPos.asLong` of the section holding an entity's `blockPosition()`.
+fn entity_section_key(position: Vec3) -> i64 {
+    let block = BlockPos::containing(position);
+    crate::entity::store::section_key((block.x >> 4, block.y >> 4, block.z >> 4))
 }
 
 /// `CampfireBlock.isSmokeyPos`：下面 1..5 格有点着的营火（或隔着虚拟柱子）时为真。

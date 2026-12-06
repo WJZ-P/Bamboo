@@ -856,7 +856,7 @@ impl MobType {
             // 坐姿尺寸在 `Mob::dimensions` 里按 `camel.pose` 覆盖。
             // Sitting dimensions are overridden by `Mob::dimensions` from `camel.pose`.
             (Self::Camel | Self::CamelHusk, baby) => camel::dimensions(baby, false),
-            (Self::Bee, _) => bee::dimensions(),
+            (Self::Bee, baby) => bee::dimensions(baby),
             (Self::IronGolem, _) => iron_golem::dimensions(),
             (Self::SnowGolem, _) => snow_golem::dimensions(),
             (Self::Sheep, baby) => sheep::dimensions(baby),
@@ -3584,9 +3584,19 @@ pub struct PlayerMobAttack {
 /// 掉落表区分致死来源和最近伤害过它的玩家。
 ///
 /// Death loot distinguishes the fatal source from the last player who hurt the mob.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MobDeathLoot {
     pub victim: MobType,
+    /// `Mob.lootTable`（`DeathLootTable`），死亡时取走并清空；`None` 时走类型默认表。
+    ///
+    /// `Mob.lootTable` (`DeathLootTable`), taken and cleared on death; `None` falls back
+    /// to the entity type's default table.
+    pub loot_table: Option<Box<str>>,
+    /// `Mob.lootTableSeed`（`DeathLootTableSeed`），非零时用旧版随机源替代随机序列。
+    ///
+    /// `Mob.lootTableSeed` (`DeathLootTableSeed`); non-zero seeds a legacy random source
+    /// instead of the table's random sequence.
+    pub loot_table_seed: i64,
     pub on_fire: bool,
     /// 羊的 `DATA_WOOL_ID`，战利品表按颜色和是否剪过选子表。
     ///
@@ -3650,10 +3660,14 @@ impl EntityLootRequest {
 }
 
 impl MobDeathLoot {
-    pub(super) fn new(me: &super::Entity, mob: &Mob, source: DamageSource) -> Self {
+    pub(super) fn new(me: &super::Entity, mob: &mut Mob, source: DamageSource) -> Self {
         let credited = mob.last_hurt_by_player_memory_time > 0;
         Self {
             victim: mob.mob_type,
+            // `Mob.dropFromLootTable`：掷完表把 `this.lootTable` 置空，种子不动。
+            // `Mob.dropFromLootTable` clears `this.lootTable` after rolling; seed stays.
+            loot_table: mob.loot_table.take(),
+            loot_table_seed: mob.loot_table_seed,
             on_fire: living::is_on_fire(me.remaining_fire_ticks, mob),
             wool: mob.wool,
             cube_size: mob.cube.size,
@@ -3812,6 +3826,10 @@ pub struct Mob {
     pub no_ai: bool,
     pub can_pick_up_loot: bool,
     pub home: Option<(BlockPos, i32)>,
+    /// `Mob.lootTable`（`DeathLootTable`），已按 `Identifier.CODEC` 规范化。
+    ///
+    /// `Mob.lootTable` (`DeathLootTable`), normalized via `Identifier.CODEC`.
+    pub loot_table: Option<Box<str>>,
     pub loot_table_seed: i64,
     // ---- Monster（牛恒为缺省值，不参与它的 tick）----
     /// `Mob.target`：当前攻击目标的 uid。玩家不在实体表里，按 uid 在玩家表找。
@@ -4869,6 +4887,7 @@ impl Mob {
             no_ai: matches!(mob_type, MobType::ArmorStand | MobType::Mannequin),
             can_pick_up_loot: mob_type == MobType::Dolphin,
             home: None,
+            loot_table: None,
             loot_table_seed: 0,
             target: None,
             aggressive: false,

@@ -142,12 +142,12 @@ mod tests {
         mob.last_hurt_by_player_ref = Some([3; 16]);
         mob.last_hurt_by_player_memory_time = 1;
         let source = DamageSource::environment(DamageKind::Fall);
-        let loot = MobDeathLoot::new(&me, &mob, source);
+        let loot = MobDeathLoot::new(&me, &mut mob, source);
         assert_eq!(loot.source.attacker, None);
         assert_eq!(loot.source.direct, None);
         assert_eq!(loot.recent_player, Some([3; 16]));
         mob.last_hurt_by_player_memory_time = 0;
-        assert_eq!(MobDeathLoot::new(&me, &mob, source).recent_player, None);
+        assert_eq!(MobDeathLoot::new(&me, &mut mob, source).recent_player, None);
     }
 
     #[test]
