@@ -1739,6 +1739,24 @@ fn vehicle_name_data(name: Option<&mc_bamboo_nbt::Tag>, visible: bool) -> Vec<En
     data
 }
 
+/// 对拍工具用：配对时发的全部非默认元数据，和 [`TrackedEntity::pairing_packets`] 里的那份相同。
+///
+/// For the oracle: every non-default metadata item sent on pairing, the same list
+/// [`TrackedEntity::pairing_packets`] sends.
+#[doc(hidden)]
+pub fn pairing_metadata(snapshot: &Snapshot<'_>) -> Vec<EntityData> {
+    snapshot.data.pairing_values()
+}
+
+/// 对拍工具用：第 `index` 项元数据从非默认回到默认时发的值；`None` 表示不发。
+///
+/// For the oracle: the value sent when metadata slot `index` returns to its
+/// default; `None` means nothing is sent.
+#[doc(hidden)]
+pub fn metadata_reset(snapshot: &Snapshot<'_>, index: u8) -> Option<EntityData> {
+    default_entity_data(&snapshot.data, index)
+}
+
 /// 实体某一项元数据从非默认变回默认时要发的值，穷举每一种 [`KindData`]，
 /// 避免落到无关实体的默认项而发出不匹配的序列化器（客户端 `SynchedEntityData.assignValue`
 /// 会直接抛出 `IllegalStateException`）。
@@ -1757,12 +1775,17 @@ fn default_entity_data(data: &KindData<'_>, index: u8) -> Option<EntityData> {
             8 => Some(EntityData::TntFuse(PrimedTnt::DEFAULT_FUSE)),
             _ => None,
         },
-        KindData::Item(_) | KindData::OminousItemSpawner(_) | KindData::EyeOfEnder(_) => {
-            match index {
-                8 => Some(EntityData::Item(ItemStack::empty())),
-                _ => None,
-            }
-        }
+        KindData::Item(_) | KindData::OminousItemSpawner(_) => match index {
+            8 => Some(EntityData::Item(ItemStack::empty())),
+            _ => None,
+        },
+        // 末影之眼、烟花、火球、雪球一类投掷物的物品官方缺省是自己的物品（不是空），
+        // 而 `setItem` 每次放进新的 `ItemStack`（没有 `equals`），所以总算非默认值、
+        // 配对时总发，不会有「回到默认」。
+        // Eyes of ender, fireworks, fireballs and thrown items default to their own
+        // item (not empty), and `setItem` always stores a fresh `ItemStack` (no
+        // `equals`), so the item is always non-default, always paired and never reset.
+        KindData::EyeOfEnder(_) => None,
         KindData::ExperienceOrb { .. } => match index {
             8 => Some(EntityData::ExperienceValue(0)),
             _ => None,
@@ -1772,27 +1795,26 @@ fn default_entity_data(data: &KindData<'_>, index: u8) -> Option<EntityData> {
             _ => None,
         },
         KindData::FireworkRocket(_) => match index {
-            8 => Some(EntityData::Item(ItemStack::empty())),
             9 => Some(EntityData::FireworksAttached(None)),
             10 => Some(EntityData::FireworksShotAtAngle(false)),
             _ => None,
         },
         KindData::SmallFireball(_) | KindData::LargeFireball(_) => match index {
             0 => Some(EntityData::SharedFlags(0)),
-            8 => Some(EntityData::Item(ItemStack::empty())),
             _ => None,
         },
         KindData::Egg(_) | KindData::SplashPotion(_) => match index {
             0 => Some(EntityData::SharedFlags(0)),
             5 => Some(EntityData::NoGravity(false)),
-            8 => Some(EntityData::Item(ItemStack::empty())),
             _ => None,
         },
         KindData::Arrow(arrow) => {
-            let trident = matches!(
-                arrow.variant,
-                mc_bamboo_blocks::entity::arrow::ArrowVariant::Trident
-            );
+            use mc_bamboo_blocks::entity::arrow::ArrowVariant;
+            let trident = matches!(arrow.variant, ArrowVariant::Trident);
+            // 只有普通箭（药水箭）有 `Arrow.ID_EFFECT_COLOR`；光灵箭到 10 号为止。
+            // Only the plain (tipped) arrow has `Arrow.ID_EFFECT_COLOR`; a spectral
+            // arrow ends at index 10.
+            let tipped = matches!(arrow.variant, ArrowVariant::Normal);
             match index {
                 0 => Some(EntityData::SharedFlags(0)),
                 5 => Some(EntityData::NoGravity(false)),
@@ -1801,7 +1823,7 @@ fn default_entity_data(data: &KindData<'_>, index: u8) -> Option<EntityData> {
                 entity_types::ARROW_IN_GROUND => Some(EntityData::ArrowInGround(false)),
                 entity_types::TRIDENT_LOYALTY if trident => Some(EntityData::TridentLoyalty(0)),
                 entity_types::TRIDENT_FOIL if trident => Some(EntityData::TridentFoil(false)),
-                entity_types::ARROW_COLOR if !trident => Some(EntityData::ArrowColor(-1)),
+                entity_types::ARROW_COLOR if tipped => Some(EntityData::ArrowColor(-1)),
                 _ => None,
             }
         }
@@ -1877,9 +1899,13 @@ fn minecart_default_data(
     index: u8,
     cart: &mc_bamboo_blocks::entity::minecart::MinecartPublic,
 ) -> Option<EntityData> {
-    let default_offset =
-        mc_bamboo_blocks::entity::minecart::MinecartKind::from_entity_type(cart.entity_type)
-            .map_or(6, |kind| kind.default_display_offset());
+    use mc_bamboo_blocks::entity::minecart::MinecartKind;
+    let kind = MinecartKind::from_entity_type(cart.entity_type);
+    let default_offset = kind.map_or(6, MinecartKind::default_display_offset);
+    // 13、14 只有命令方块矿车（命令、输出）和动力矿车（13 号燃料）有。
+    // Only command block minecarts (command, output) and furnace minecarts (13, fuel)
+    // have indices 13 and 14.
+    let command = cart.success_count.is_some() || kind == Some(MinecartKind::CommandBlock);
     Some(match index {
         2 => EntityData::NoCustomName,
         3 => EntityData::CustomNameVisible(false),
@@ -1888,9 +1914,11 @@ fn minecart_default_data(
         10 => EntityData::BoatDamage(0.0),
         11 => EntityData::MinecartDisplayBlock(None),
         12 => EntityData::MinecartDisplayOffset(default_offset),
-        13 if cart.success_count.is_some() => EntityData::MinecartCommand(String::new()),
-        13 => EntityData::MinecartFuel(false),
-        14 => EntityData::MinecartCommandOutput(mc_bamboo_nbt::Tag::String(String::new())),
+        13 if command => EntityData::MinecartCommand(String::new()),
+        13 if kind == Some(MinecartKind::Furnace) => EntityData::MinecartFuel(false),
+        14 if command => {
+            EntityData::MinecartCommandOutput(mc_bamboo_nbt::Tag::String(String::new()))
+        }
         _ => return None,
     })
 }
@@ -2005,13 +2033,37 @@ fn default_data_for_type(
     if kind == mc_bamboo_blocks::entity::mob::MobType::Warden && index == 16 {
         return Some(EntityData::ClientAngerLevel(0));
     }
-    // 猪灵一系的 16–19 都是缺省假的布尔。
-    // The piglin family's 16–19 are booleans defaulting to false.
-    if mc_bamboo_blocks::entity::mob::piglin::is_piglin(kind) && (16..=19).contains(&index) {
-        return Some(EntityData::PiglinFlag {
-            index,
-            value: false,
-        });
+    // 猪灵一系的 16 和猪灵自己的 17–19 都是缺省假的布尔；猪灵蛮兵到 16 为止。
+    // The piglin family's 16 and the piglin's own 17–19 are booleans defaulting to
+    // false; a piglin brute ends at 16.
+    if mc_bamboo_blocks::entity::mob::piglin::is_piglin(kind) && index >= 16 {
+        return (index == 16 || (kind == MobType::Piglin && index <= 19)).then_some(
+            EntityData::PiglinFlag {
+                index,
+                value: false,
+            },
+        );
+    }
+    // 这几种 `Monster` 后面没有 16 号布尔：16 起要么不存在，要么是别的类型（恼鬼的标志
+    // 字节、凋灵的目标 INT）。Bamboo 不同步这些项，回默认也就什么都不发。
+    // These monsters have no boolean at 16: from 16 on the slots either do not exist
+    // or hold another type (the vex flags byte, the wither target INTs). Bamboo does
+    // not sync them, so nothing is reset either.
+    if index >= 16
+        && matches!(
+            kind,
+            MobType::Breeze
+                | MobType::Endermite
+                | MobType::Giant
+                | MobType::Parched
+                | MobType::Silverfish
+                | MobType::Stray
+                | MobType::WitherSkeleton
+                | MobType::Vex
+                | MobType::Wither
+        )
+    {
+        return None;
     }
     // `Allay.DATA_DANCING` 缺省假、`DATA_CAN_DUPLICATE` 缺省真。
     if kind == mc_bamboo_blocks::entity::mob::MobType::Allay {
@@ -2027,13 +2079,10 @@ fn default_data_for_type(
             villager::ZOMBIE_VILLAGER_CONVERTING_INDEX => {
                 return Some(EntityData::ZombieVillagerConverting(false));
             }
-            villager::ZOMBIE_VILLAGER_DATA_INDEX => {
-                return Some(EntityData::ZombieVillagerData {
-                    kind: villager::type_id(villager::DEFAULT_TYPE).unwrap_or(0),
-                    profession: villager::profession_id(villager::NONE_PROFESSION).unwrap_or(0),
-                    level: villager::MIN_VILLAGER_LEVEL,
-                });
-            }
+            // 官方初始值每个实例随机（`initializeZombieVillagerData`），配对时总发，不回默认。
+            // The official initial value is random per instance
+            // (`initializeZombieVillagerData`); it is always paired and never reset.
+            villager::ZOMBIE_VILLAGER_DATA_INDEX => return None,
             villager::ZOMBIE_VILLAGER_DATA_FINALIZED_INDEX => {
                 return Some(EntityData::ZombieVillagerDataFinalized(false));
             }
@@ -2152,7 +2201,7 @@ fn default_data_for_type(
         use mc_bamboo_data::entity_types as facts;
         match index {
             facts::NAUTILUS_DASH => return Some(EntityData::NautilusDash(false)),
-            facts::ZOMBIE_NAUTILUS_VARIANT => {
+            facts::ZOMBIE_NAUTILUS_VARIANT if kind == MobType::ZombieNautilus => {
                 return Some(EntityData::ZombieNautilusVariant(0));
             }
             facts::TAME_FLAGS => return Some(EntityData::TameFlags(0)),
@@ -2282,11 +2331,13 @@ fn default_data_for_type(
     }
     Some(match (index, kind.uses_baby_metadata()) {
         (16, true) => EntityData::Baby(false),
-        (17, true) => EntityData::SpecialType(0),
-        (18, true) => EntityData::DrownedConverting(false),
+        // 疣猪兽只有 16 号的幼年，17、18 是僵尸自己的。
+        // A zoglin only has the baby flag at 16; 17 and 18 belong to zombies.
+        (17, true) if kind.is_zombie() => EntityData::SpecialType(0),
+        (18, true) if kind.is_zombie() => EntityData::DrownedConverting(false),
         _ => match index {
             0 => EntityData::SharedFlags(0),
-            1 => EntityData::AirSupply(300),
+            1 => EntityData::AirSupply(kind.max_air_supply()),
             2 => EntityData::NoCustomName,
             3 => EntityData::CustomNameVisible(false),
             4 => EntityData::Silent(false),
@@ -2300,7 +2351,10 @@ fn default_data_for_type(
             14 => EntityData::SleepingPos(None),
             15 => EntityData::MobFlags(0),
             16 => EntityData::Baby(false),
-            17 => EntityData::AgeLocked(false),
+            // `AgeableMob.AGE_LOCKED` 只在可长大的生物上；怪物的 17 号是别的东西。
+            // `AgeableMob.AGE_LOCKED` exists on ageable mobs only; a monster's 17 is
+            // something else.
+            17 if kind.is_ageable() => EntityData::AgeLocked(false),
             entity_types::RABBIT_VARIANT if kind == MobType::Rabbit => EntityData::RabbitVariant(0),
             entity_types::FOX_TYPE if kind == MobType::Fox => EntityData::FoxType(0),
             entity_types::FOX_FLAGS if kind == MobType::Fox => EntityData::FoxFlags(0),
@@ -2412,7 +2466,10 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
     if mob.dying {
         out.push(EntityData::Pose(Pose::Dying));
     }
-    if mob.air_supply != 300 {
+    // `Entity.defineSynchedData` 的初始氧气是 `getMaxAirSupply()`：海豚 4800、美西螈 6000。
+    // The initial air in `Entity.defineSynchedData` is `getMaxAirSupply()`: 4800 for
+    // dolphins and 6000 for axolotls.
+    if mob.air_supply != mob.mob_type.max_air_supply() {
         out.push(EntityData::AirSupply(mob.air_supply));
     }
     if let Some(name) = &mob.custom_name {
@@ -2732,7 +2789,10 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
             FrogPose::UsingTongue => out.push(EntityData::Pose(Pose::UsingTongue)),
         }
     }
-    if mob.air_supply != 300 {
+    // `Entity.defineSynchedData` 的初始氧气是 `getMaxAirSupply()`：海豚 4800、美西螈 6000。
+    // The initial air in `Entity.defineSynchedData` is `getMaxAirSupply()`: 4800 for
+    // dolphins and 6000 for axolotls.
+    if mob.air_supply != mob.mob_type.max_air_supply() {
         out.push(EntityData::AirSupply(mob.air_supply));
     }
     if let Some(name) = &mob.custom_name {
@@ -3014,22 +3074,19 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         return out;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::ZombieVillager {
-        use mc_bamboo_data::villager;
         if mob.zombie_villager_converting {
             out.push(EntityData::ZombieVillagerConverting(true));
         }
-        let default_kind = villager::type_id(villager::DEFAULT_TYPE).unwrap_or(0);
-        let default_profession = villager::profession_id(villager::NONE_PROFESSION).unwrap_or(0);
-        if mob.villager_kind != default_kind
-            || mob.villager_profession != default_profession
-            || mob.villager_level != villager::MIN_VILLAGER_LEVEL
-        {
-            out.push(EntityData::ZombieVillagerData {
-                kind: mob.villager_kind,
-                profession: mob.villager_profession,
-                level: mob.villager_level,
-            });
-        }
+        // 官方初始值每个实例随机（`initializeZombieVillagerData`），客户端新建的僵尸村民
+        // 职业也随机，不发这一项客户端就会显示别的职业，所以总发。
+        // The official initial value is random per instance
+        // (`initializeZombieVillagerData`), and so is the client's fresh zombie villager;
+        // leaving the item out would show some other profession, so it is always sent.
+        out.push(EntityData::ZombieVillagerData {
+            kind: mob.villager_kind,
+            profession: mob.villager_profession,
+            level: mob.villager_level,
+        });
         if mob.villager_finalized {
             out.push(EntityData::ZombieVillagerDataFinalized(true));
         }

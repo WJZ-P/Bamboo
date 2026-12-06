@@ -2162,11 +2162,13 @@ fn island_tracking_bench() {
 /// 不能落到 `LivingEntity.DATA_LIVING_ENTITY_FLAGS`（字节序列化器 0），否则客户端
 /// `SynchedEntityData.assignValue` 直接抛 `IllegalStateException` 崩溃。
 /// 同时覆盖其余非生物实体的回默认序列化器（不祥物品生成器、烟花、TNT、经验球、凋灵头、三叉戟）。
+/// 全部实体类型对官方同步数据表的逐槽核对在 `mc-bamboo-vanilla entity-data`。
 ///
 /// Emptying a ground item entity must emit an empty `ItemStack` (serializer 7) at
 /// index 8 rather than falling through to `LivingEntity.DATA_LIVING_ENTITY_FLAGS`
 /// (byte serializer 0), which crashes vanilla `SynchedEntityData.assignValue`.
-/// Also covers default resets for other non-mob entities.
+/// Also covers default resets for other non-mob entities. Every entity type is checked
+/// slot by slot against the official tables by `mc-bamboo-vanilla entity-data`.
 #[test]
 fn non_mob_metadata_resets_use_matching_serializers() {
     use mc_bamboo_blocks::entity::{
@@ -2245,9 +2247,12 @@ fn non_mob_metadata_resets_use_matching_serializers() {
         needs_sync: false,
         sync_velocity: false,
     };
+    // 烟花的物品官方缺省是一枚烟花、总算非默认值，配对时总发，不回默认。
+    // A firework's item defaults to one rocket and is always non-default: always
+    // paired, never reset.
     assert_eq!(
         default_entity_data(&KindData::FireworkRocket(&firework), 8),
-        Some(EntityData::Item(ItemStack::empty()))
+        None
     );
     assert_eq!(
         default_entity_data(&KindData::FireworkRocket(&firework), 9),
