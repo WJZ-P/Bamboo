@@ -4433,3 +4433,220 @@ fn real_explosion_releases_bees_from_beehive_for_vanilla_blast_sources() {
         "TNT explosion must supply THIS_ENTITY so chorus_flower drops"
     );
 }
+
+/// 从收到的 `SOUND` 帧中读出注册表音效 ID（协议里是 `id + 1` 的 VarInt）。
+fn sound_ids(frames: &[Frame]) -> Vec<i32> {
+    frames_with_id(frames, clientbound::SOUND)
+        .into_iter()
+        .filter_map(|frame| {
+            let mut reader = mc_bamboo_protocol::codec::Reader::new(&frame.body);
+            reader.varint().ok().map(|v| v - 1)
+        })
+        .collect()
+}
+
+/// 玩家左键拴绳结（生存与创造模式）：结消失、播放 `item.lead.untied`、发 `ENTITY_DIE`
+/// 触发附近幽匿感测体（频率 15），下一刻被拴的牛解开并掉落拴绳。
+///
+/// Left-clicking a leash knot (survival and creative): removes the knot, plays
+/// `item.lead.untied`, emits `ENTITY_DIE` triggering a nearby sculk sensor (freq 15),
+/// and on the next tick the leashed cow unties and drops a lead.
+#[test]
+fn left_clicking_leash_knot_destroys_it_triggers_sculk_and_unties_cow() {
+    use mc_bamboo_blocks::{
+        behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+        entity::{
+            Entity, EntityKind,
+            mob::leash::{LeashData, LeashDelayed},
+        },
+        state::{BlockState, SCULK_SENSOR_PHASE, SculkSensorPhase},
+    };
+
+    for mode in [GameMode::Survival, GameMode::Creative] {
+        let (mut server, client) = settled();
+        player_mut(&mut server, &client).game_mode = mode;
+        let fence = BlockPos::new(10, -60, 8);
+        let sensor = BlockPos::new(12, -60, 8);
+        set_block(&mut server, fence, blocks::OAK_FENCE);
+        set_block(&mut server, sensor, blocks::SCULK_SENSOR);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+        }
+        let knot_id = server.region().entities.spawn(Entity::leash_knot(fence));
+        let cow_id = server
+            .region()
+            .entities
+            .spawn(Entity::cow(Vec3::new(9.5, -60.0, 6.5)));
+        server.region().entities.with_mut(cow_id, |e| {
+            if let Some(mob) = e.kind.mob_mut() {
+                mob.no_ai = true;
+                mob.leash = Some(LeashData::new(knot_id, LeashDelayed::Knot(fence)));
+            }
+        });
+        server.tick();
+        client.take_frames();
+
+        crate::player_hurt::on_attack(server.region(), client.id, knot_id);
+        server.region().links.flush();
+        assert!(
+            server.region().entities.get(knot_id).is_none(),
+            "mode={mode:?}: knot must be destroyed by left-click"
+        );
+        let untied = i32::from(mc_bamboo_data::sound_event("minecraft:item.lead.untied"));
+        assert!(
+            sound_ids(&client.take_frames()).contains(&untied),
+            "mode={mode:?}: must hear item.lead.untied"
+        );
+
+        // 下一刻牛跑 `tickLeash` 解开并掉拴绳，感测体也在 2~6 刻内激活且频率为 15 (`ENTITY_DIE`)。
+        let mut sensor_freq = 0;
+        for _ in 0..8 {
+            server.tick();
+            let state = BlockState(server.region().chunks.block(sensor).expect("sensor"));
+            if state.get(SCULK_SENSOR_PHASE) == SculkSensorPhase::Active {
+                sensor_freq = server
+                    .region()
+                    .block_entities
+                    .get::<SculkSensorEntity>(sensor)
+                    .map(|se| se.last_frequency())
+                    .unwrap_or(0);
+                break;
+            }
+        }
+        assert_eq!(
+            sensor_freq, 15,
+            "mode={mode:?}: sensor must receive ENTITY_DIE (freq 15)"
+        );
+        let cow_leashed = server
+            .region()
+            .entities
+            .get(cow_id)
+            .and_then(|e| e.kind.mob().map(|m| m.leash.is_some()))
+            .unwrap_or(true);
+        assert!(
+            !cow_leashed,
+            "mode={mode:?}: cow must be untied after knot death"
+        );
+        let lead_dropped = server
+            .region()
+            .entities
+            .iter()
+            .any(|e| matches!(&e.kind, EntityKind::Item(i) if i.stack.item == items::LEAD));
+        assert!(
+            lead_dropped,
+            "mode={mode:?}: cow must drop lead on tickLeash even in creative"
+        );
+    }
+}
+
+/// `/kill` 拴绳结与画：实体消失、发 `ENTITY_DIE` 触发幽匿感测体（频率 15），不播破坏/解绳音、
+/// 画不掉画物品，但拴在结上的牛下刻仍掉拴绳。
+///
+/// `/kill` on a leash knot or painting removes the entity and emits `ENTITY_DIE` (freq 15)
+/// without break/untie sound or painting drop; a cow tied to the knot still drops its lead.
+#[test]
+fn kill_command_on_leash_knot_and_painting_emits_entity_die_without_drop_sound() {
+    use mc_bamboo_blocks::{
+        behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+        entity::{
+            Entity, EntityKind,
+            mob::leash::{LeashData, LeashDelayed},
+        },
+        state::{BlockState, SCULK_SENSOR_PHASE, SculkSensorPhase},
+    };
+
+    let (mut server, client) = settled();
+    player_mut(&mut server, &client).permission_level = 2;
+    let fence = BlockPos::new(10, -60, 8);
+    let wall = BlockPos::new(10, -60, 6);
+    let sensor = BlockPos::new(12, -60, 8);
+    set_block(&mut server, fence, blocks::OAK_FENCE);
+    set_block(&mut server, wall, blocks::STONE);
+    set_block(&mut server, sensor, blocks::SCULK_SENSOR);
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.set_block_entity(create_block_entity(sensor, false));
+    }
+    let knot_id = server.region().entities.spawn(Entity::leash_knot(fence));
+    let cow_id = server
+        .region()
+        .entities
+        .spawn(Entity::cow(Vec3::new(9.5, -60.0, 9.5)));
+    server.region().entities.with_mut(cow_id, |e| {
+        if let Some(mob) = e.kind.mob_mut() {
+            mob.no_ai = true;
+            mob.leash = Some(LeashData::new(knot_id, LeashDelayed::Knot(fence)));
+        }
+    });
+    let painting_id = server.region().entities.spawn(Entity::painting(
+        BlockPos::new(10, -60, 7),
+        Direction::South,
+        mc_bamboo_data::painting::DEFAULT_VARIANT,
+    ));
+    server.tick();
+    client.take_frames();
+
+    server.request(
+        &client,
+        PlayRequest::ChatCommand {
+            command: "kill @e[type=minecraft:leash_knot]".to_owned(),
+            signed: None,
+        },
+    );
+    server.request(
+        &client,
+        PlayRequest::ChatCommand {
+            command: "kill @e[type=minecraft:painting]".to_owned(),
+            signed: None,
+        },
+    );
+    server.tick();
+    assert!(server.region().entities.get(knot_id).is_none());
+    assert!(server.region().entities.get(painting_id).is_none());
+
+    // `/kill` 不调 `dropItem()`：没有 `LEAD_UNTIED` / `PAINTING_BREAK` 音效，也不掉画。
+    let untied = i32::from(mc_bamboo_data::sound_event("minecraft:item.lead.untied"));
+    let p_break = i32::from(mc_bamboo_data::sound_event(
+        "minecraft:entity.painting.break",
+    ));
+    let heard = sound_ids(&client.take_frames());
+    assert!(!heard.contains(&untied) && !heard.contains(&p_break));
+    assert!(
+        !server
+            .region()
+            .entities
+            .iter()
+            .any(|e| matches!(&e.kind, EntityKind::Item(i) if i.stack.item == items::PAINTING))
+    );
+
+    let mut sensor_freq = 0;
+    for _ in 0..8 {
+        server.tick();
+        let state = BlockState(server.region().chunks.block(sensor).expect("sensor"));
+        if state.get(SCULK_SENSOR_PHASE) == SculkSensorPhase::Active {
+            sensor_freq = server
+                .region()
+                .block_entities
+                .get::<SculkSensorEntity>(sensor)
+                .map(|se| se.last_frequency())
+                .unwrap_or(0);
+            break;
+        }
+    }
+    assert_eq!(
+        sensor_freq, 15,
+        "/kill must trigger sculk sensor with ENTITY_DIE"
+    );
+    let lead_dropped = server
+        .region()
+        .entities
+        .iter()
+        .any(|e| matches!(&e.kind, EntityKind::Item(i) if i.stack.item == items::LEAD));
+    assert!(
+        lead_dropped,
+        "cow must drop lead on next tick after /kill on knot"
+    );
+}

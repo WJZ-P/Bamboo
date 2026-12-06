@@ -344,7 +344,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if matches!(&me.kind, EntityKind::Cushion(c) if !c.base.invulnerable)
         && in_fire(ctx.blocks(), bounds)
     {
-        break_from_tick(me, ctx, None);
+        break_from_tick(me, ctx, None, true);
         return;
     }
     if me.removed || would_survive_at(ctx.blocks(), bounds) {
@@ -352,7 +352,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     // 站不住：`discard()` 再 `dropItem(level, null)`。
     // No longer supported: `discard()` then `dropItem(level, null)`.
-    break_from_tick(me, ctx, None);
+    break_from_tick(me, ctx, None, false);
 }
 
 /// 只检测坐垫所在格的流体，按流体效果的顺序熄火或灼伤。
@@ -383,7 +383,7 @@ fn fluid_inside(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
         }
         let silent = cushion.base.silent;
         let burn_pitch = (!silent).then(|| 2.0 + me.random.next_float() * 0.4);
-        break_from_tick(me, ctx, burn_pitch);
+        break_from_tick(me, ctx, burn_pitch, true);
         return true;
     }
     if me.remaining_fire_ticks > 0 {
@@ -399,7 +399,12 @@ fn fluid_inside(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
 /// tick 里的移除加掉落：发一条命令，串行阶段落地。
 ///
 /// Removal and drop from inside the tick, landed in the serial phase.
-pub(crate) fn break_from_tick(me: &mut Entity, ctx: &mut dyn EntityCtx, burn_pitch: Option<f32>) {
+pub(crate) fn break_from_tick(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    burn_pitch: Option<f32>,
+    killed: bool,
+) {
     let EntityKind::Cushion(cushion) = &me.kind else {
         return;
     };
@@ -412,6 +417,7 @@ pub(crate) fn break_from_tick(me: &mut Entity, ctx: &mut dyn EntityCtx, burn_pit
         pos: cushion.pos,
         direction: mc_bamboo_core::Direction::Up,
         custom_name: None,
+        killed,
     };
     me.discard();
     ctx.emit(Command::DropHanging(drop), me);
@@ -504,7 +510,9 @@ pub(crate) fn hurt(
         ..CushionDrop::of(cushion)
     };
     let position = entity.position;
+    let uid = entity.id;
     entity.discard();
+    super::hanging::emit_entity_die(world, position, uid, source.source_entity);
     apply_drop(world, position, drop);
     true
 }
@@ -530,6 +538,7 @@ pub(crate) fn break_and_drop(world: &mut crate::world::World, uid: EntityUid, li
     world.put_entity_for_hanging(entity);
     if let Some(drop) = drop {
         world.remove_entity(uid);
+        super::hanging::emit_entity_die(world, position, uid, None);
         apply_drop(world, position, drop);
     }
 }

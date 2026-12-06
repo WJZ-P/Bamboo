@@ -996,6 +996,7 @@ fn try_attack_hanging(
         mc_bamboo_blocks::entity::KindPublic::Painting(p) => p.pos,
         mc_bamboo_blocks::entity::KindPublic::ItemFrame(f) => f.pos,
         mc_bamboo_blocks::entity::KindPublic::Cushion(c) => c.pos,
+        mc_bamboo_blocks::entity::KindPublic::LeashKnot { pos } => *pos,
         _ => return false,
     };
     let is_cushion = matches!(
@@ -1044,7 +1045,8 @@ fn try_attack_hanging(
         let mut world = World::new(&mut level, ticks);
         let hurt = world.hurt_hanging(
             entity_id,
-            mc_bamboo_blocks::entity::hanging::HangingHurt::player(creative),
+            mc_bamboo_blocks::entity::hanging::HangingHurt::player(creative)
+                .with_source(Some(id.0)),
         );
         (hurt, world.into_effects())
     };

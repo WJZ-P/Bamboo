@@ -1960,6 +1960,9 @@ pub enum Command {
     /// Sound only, no item drop, matching 26.3.
     LeashKnotUntied {
         position: Vec3,
+        /// `true` 表示 `BlockAttachedEntity.move`/`push` 走 `kill`（发 `ENTITY_DIE`）；
+        /// `false` 表示 `tick` 里 `!survives()` 走 `discard()`。
+        killed: bool,
     },
     /// 悬挂实体（画 / 物品展示框）因失去支撑自然脱落：播音效、掉物品、更新比较器。
     ///
@@ -3222,7 +3225,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::NotifyLeasheeRemoved(holder) => {
             super::leash_knot::notify_leashee_removed(world, holder);
         }
-        Command::LeashKnotUntied { position } => {
+        Command::LeashKnotUntied { position, killed } => {
+            if killed {
+                super::hanging::emit_entity_die(world, position, me.id, None);
+            }
             world.play_sound(
                 position,
                 mc_bamboo_data::sound_event("minecraft:item.lead.untied"),

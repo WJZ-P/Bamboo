@@ -30,6 +30,7 @@ use crate::{
         ctx::{BlockView, Command, EntityCtx},
         mob::DamageKind,
     },
+    game_event::{GameEvent, dispatch::EventContext},
     shape::{Aabb, CollisionContext},
     world::World,
 };
@@ -639,6 +640,12 @@ pub struct HangingDrop {
     pub pos: BlockPos,
     pub direction: Direction,
     pub custom_name: Option<Tag>,
+    /// `true` 表示走 `BlockAttachedEntity.kill`（活塞推动、坐垫火 / 岩浆），需发 `ENTITY_DIE`；
+    /// `false` 表示 `tick` 里 `!survives()` 走 `discard()`，不发 `ENTITY_DIE`。
+    ///
+    /// `true` for `BlockAttachedEntity.kill` (piston push, cushion fire/lava) which emits
+    /// `ENTITY_DIE`; `false` for `tick`'s `!survives()` `discard()` which does not.
+    pub killed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -716,6 +723,7 @@ pub(crate) fn tick_painting(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                 pos: p_clone.pos,
                 direction: p_clone.direction,
                 custom_name: p_clone.custom_name,
+                killed: false,
             }),
             me,
         );
@@ -781,14 +789,18 @@ pub(crate) fn tick_item_frame(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                 pos: f_clone.pos,
                 direction: f_clone.direction,
                 custom_name: f_clone.custom_name,
+                killed: false,
             }),
             me,
         );
     }
 }
 
-/// [`Command::DropHanging`] 的串行落地（自然脱落，`breaker = None`）。
+/// [`Command::DropHanging`] 的串行落地（`breaker = None`）。
 pub(crate) fn apply_drop_command(world: &mut World, me: &mut Entity, drop: HangingDrop) {
+    if drop.killed {
+        emit_entity_die(world, drop.position, me.id, None);
+    }
     match drop.kind {
         HangingDropKind::Cushion(cushion) => {
             super::cushion::apply_drop(world, drop.position, cushion);
@@ -822,25 +834,25 @@ pub(crate) fn apply_drop_command(world: &mut World, me: &mut Entity, drop: Hangi
                 1.0,
                 false,
             );
-            if fixed {
-                return;
+            if !fixed {
+                // `dropItem` 会 `setItem(ItemStack.EMPTY)` 并更新比较器。
+                world.update_neighbour_for_output_signal(drop.pos, BlockState::AIR.block());
+                if world.block_game_rules().entity_drops {
+                    let pos = drop_position(drop.position, drop.direction);
+                    let frame_item = if glowing {
+                        items::GLOW_ITEM_FRAME
+                    } else {
+                        items::ITEM_FRAME
+                    };
+                    let frame_stack = item_with_custom_name(frame_item, drop.custom_name.as_ref());
+                    world.spawn_at_location(pos, frame_stack);
+                    if !item.is_empty() && me.random.next_float() < drop_chance {
+                        world.spawn_at_location(pos, item);
+                    }
+                }
             }
-            // `dropItem` 会 `setItem(ItemStack.EMPTY)` 并更新比较器。
-            world.update_neighbour_for_output_signal(drop.pos, BlockState::AIR.block());
-            if !world.block_game_rules().entity_drops {
-                return;
-            }
-            let pos = drop_position(drop.position, drop.direction);
-            let frame_item = if glowing {
-                items::GLOW_ITEM_FRAME
-            } else {
-                items::ITEM_FRAME
-            };
-            let frame_stack = item_with_custom_name(frame_item, drop.custom_name.as_ref());
-            world.spawn_at_location(pos, frame_stack);
-            if !item.is_empty() && me.random.next_float() < drop_chance {
-                world.spawn_at_location(pos, item);
-            }
+            // `ItemFrame.dropItem(ServerLevel, Entity)` 收尾的 `gameEvent(BLOCK_CHANGE, causedBy)`。
+            emit_block_change(world, drop.position, None);
         }
     }
 }
@@ -940,7 +952,7 @@ pub fn create_painting(world: &mut World, pos: BlockPos, direction: Direction) -
     Some(entity)
 }
 
-/// 伤害悬挂实体时的来源分类，对应官方 `BlockAttachedEntity.hurtServer` / `ItemFrame.hurtServer`。
+/// 伤害悬挂 / 依附实体时的来源分类，对应官方 `BlockAttachedEntity.hurtServer` / `ItemFrame.hurtServer`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HangingHurt {
     /// 攻击者是否是创造模式玩家（不掉物品，且能拆 `Fixed` 展示框）。
@@ -951,6 +963,10 @@ pub struct HangingHurt {
     pub is_explosion: bool,
     /// 是否绕过无敌（如 `/kill`、虚空；可拆 `Fixed` 展示框）。
     pub bypasses_invulnerability: bool,
+    /// `DamageSource.getEntity()`：用于 `ENTITY_DIE` / `BLOCK_CHANGE` 的事件来源实体。
+    ///
+    /// `DamageSource.getEntity()`: source entity for `ENTITY_DIE` / `BLOCK_CHANGE`.
+    pub source_entity: Option<EntityUid>,
 }
 
 impl HangingHurt {
@@ -960,6 +976,7 @@ impl HangingHurt {
             attacker_is_mob: false,
             is_explosion: false,
             bypasses_invulnerability: false,
+            source_entity: None,
         }
     }
 
@@ -972,6 +989,7 @@ impl HangingHurt {
             attacker_is_mob: false,
             is_explosion: false,
             bypasses_invulnerability: false,
+            source_entity: None,
         }
     }
 
@@ -981,6 +999,7 @@ impl HangingHurt {
             attacker_is_mob,
             is_explosion: true,
             bypasses_invulnerability: false,
+            source_entity: None,
         }
     }
 
@@ -1000,13 +1019,77 @@ impl HangingHurt {
             attacker_is_mob,
             is_explosion,
             bypasses_invulnerability,
+            source_entity: None,
         }
+    }
+
+    /// 附上 `DamageSource.getEntity()`，供游戏事件上下文使用。
+    ///
+    /// Attach `DamageSource.getEntity()` for game-event contexts.
+    pub const fn with_source(mut self, source_entity: Option<EntityUid>) -> Self {
+        self.source_entity = source_entity;
+        self
+    }
+
+    /// 标记创造模式玩家来源（如玩家点燃的 TNT）。
+    ///
+    /// Mark a creative-player cause (such as player-ignited TNT).
+    pub const fn with_creative(mut self, creative: bool) -> Self {
+        self.creative_player = creative;
+        self
     }
 }
 
-/// 对悬挂实体施加一次伤害，返回是否生效（`hurtServer` 返回值）。
+/// 构造 `Entity.gameEvent(event, source)` 的上下文：若 `source` 是玩家，填入其潜行 / 旁观状态。
 ///
-/// Apply `hurtServer` to a hanging entity (painting or item frame).
+/// Build the `EventContext` for `Entity.gameEvent(event, source)`, reading sneaking/spectator
+/// when `source` is a player.
+fn attached_event_context(world: &World, source: Option<EntityUid>) -> EventContext {
+    if let Some(uid) = source
+        && let Some(view) = world.level().player_view(uid)
+    {
+        return EventContext {
+            sneaking: view.sneaking,
+            spectator: view.spectator,
+            source_player: Some(uid),
+            source_entity: Some(uid),
+            ..Default::default()
+        };
+    }
+    EventContext {
+        source_entity: source,
+        ..Default::default()
+    }
+}
+
+/// `BlockAttachedEntity.kill(ServerLevel, Entity)` 的 `gameEvent(ENTITY_DIE, source != null ? source : this)`。
+///
+/// `BlockAttachedEntity.kill(ServerLevel, Entity)`'s `gameEvent(ENTITY_DIE, source != null ? source : this)`.
+pub(crate) fn emit_entity_die(
+    world: &mut World,
+    position: Vec3,
+    self_uid: EntityUid,
+    source_entity: Option<EntityUid>,
+) {
+    let ctx = attached_event_context(world, source_entity.or(Some(self_uid)));
+    world.game_event(GameEvent::EntityDie, position, ctx);
+}
+
+/// `ItemFrame` 的 `gameEvent(BLOCK_CHANGE, source)`（`source` 允许为空）。
+///
+/// `ItemFrame`'s `gameEvent(BLOCK_CHANGE, source)` (`source` may be `None`).
+pub(crate) fn emit_block_change(
+    world: &mut World,
+    position: Vec3,
+    source_entity: Option<EntityUid>,
+) {
+    let ctx = attached_event_context(world, source_entity);
+    world.game_event(GameEvent::BlockChange, position, ctx);
+}
+
+/// 对悬挂 / 依附实体施加一次伤害，返回是否生效（`hurtServer` 返回值）。
+///
+/// Apply `hurtServer` to a block-attached entity (painting, item frame, cushion or leash knot).
 pub fn hurt(world: &mut World, uid: EntityUid, source: HangingHurt) -> bool {
     let Some(mut entity) = world.take_entity_for_hanging(uid) else {
         return false;
@@ -1019,6 +1102,7 @@ pub fn hurt(world: &mut World, uid: EntityUid, source: HangingHurt) -> bool {
         EntityKind::Cushion(_) => super::cushion::hurt(world, &mut entity, source),
         EntityKind::Painting(_) => hurt_painting(world, &mut entity, source),
         EntityKind::ItemFrame(_) => hurt_item_frame(world, &mut entity, source),
+        EntityKind::LeashKnot(_) => hurt_leash_knot(world, &mut entity, source),
         _ => false,
     };
     let removed = entity.removed;
@@ -1029,6 +1113,31 @@ pub fn hurt(world: &mut World, uid: EntityUid, source: HangingHurt) -> bool {
     result
 }
 
+/// `BlockAttachedEntity.hurtServer` + `LeashFenceKnotEntity.dropItem`：
+/// 先 `kill`（发 `ENTITY_DIE`），再播放 `LEAD_UNTIED`；拴绳掉落留给被拴生物下刻 `tickLeash`。
+///
+/// `BlockAttachedEntity.hurtServer` + `LeashFenceKnotEntity.dropItem`:
+/// `kill` (emits `ENTITY_DIE`) then plays `LEAD_UNTIED`; leashed mobs drop their leads
+/// on their next `tickLeash`.
+fn hurt_leash_knot(world: &mut World, entity: &mut Entity, source: HangingHurt) -> bool {
+    if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
+        return false;
+    }
+    let position = entity.position;
+    let uid = entity.id;
+    entity.discard();
+    emit_entity_die(world, position, uid, source.source_entity);
+    world.play_sound(
+        position,
+        sounds::sound_event("minecraft:item.lead.untied"),
+        sounds::NEUTRAL,
+        1.0,
+        1.0,
+        false,
+    );
+    true
+}
+
 fn hurt_painting(world: &mut World, entity: &mut Entity, source: HangingHurt) -> bool {
     if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
         return false;
@@ -1037,9 +1146,11 @@ fn hurt_painting(world: &mut World, entity: &mut Entity, source: HangingHurt) ->
         return false;
     };
     let position = entity.position;
+    let uid = entity.id;
     let direction = p.direction;
     let custom_name = p.custom_name.clone();
     entity.discard();
+    emit_entity_die(world, position, uid, source.source_entity);
     // `Painting.dropItem`：`ENTITY_DROPS` 为假时连音效都不播。
     if !world.block_game_rules().entity_drops {
         return true;
@@ -1080,16 +1191,20 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
         if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
             return false;
         }
+        let position = entity.position;
+        let uid = entity.id;
         entity.discard();
-        // `ItemFrame.dropItem(ServerLevel, Entity)` 先播破坏音，再因 `fixed` 不掉落。
+        emit_entity_die(world, position, uid, source.source_entity);
+        // `ItemFrame.dropItem(ServerLevel, Entity)` 先播破坏音，再因 `fixed` 不掉落，最后发 `BLOCK_CHANGE`。
         world.play_sound(
-            entity.position,
+            position,
             item_frame_sound(glowing, FrameSound::Break),
             sounds::NEUTRAL,
             1.0,
             1.0,
             false,
         );
+        emit_block_change(world, position, source.source_entity);
         return true;
     }
     // 第一下：非爆炸且框里有物品时只打掉框内物品，框留在墙上。
@@ -1100,16 +1215,18 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
             ItemStack::empty()
         };
         recalculate_item_frame(entity);
+        let position = entity.position;
         world.update_neighbour_for_output_signal(pos, BlockState::AIR.block());
         if world.block_game_rules().entity_drops
             && !source.creative_player
             && !dropped.is_empty()
             && entity.random.next_float() < drop_chance
         {
-            world.spawn_at_location(drop_position(entity.position, direction), dropped);
+            world.spawn_at_location(drop_position(position, direction), dropped);
         }
+        emit_block_change(world, position, source.source_entity);
         world.play_sound(
-            entity.position,
+            position,
             item_frame_sound(glowing, FrameSound::RemoveItem),
             sounds::NEUTRAL,
             1.0,
@@ -1128,7 +1245,9 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
         ItemStack::empty()
     };
     let position = entity.position;
+    let uid = entity.id;
     entity.discard();
+    emit_entity_die(world, position, uid, source.source_entity);
     world.play_sound(
         position,
         item_frame_sound(glowing, FrameSound::Break),
@@ -1151,6 +1270,7 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
             world.spawn_at_location(drop_pos, dropped);
         }
     }
+    emit_block_change(world, position, source.source_entity);
     true
 }
 
@@ -1170,6 +1290,19 @@ pub fn interact_item_frame(
     uid: EntityUid,
     held: &ItemStack,
     creative: bool,
+) -> ItemFrameInteractOutcome {
+    interact_item_frame_by(world, uid, held, creative, None)
+}
+
+/// 带交互玩家来源的 `ItemFrame.interact`，用于 `GameEvent::BlockChange` 上下文。
+///
+/// `ItemFrame.interact` with the interacting player uid for `GameEvent::BlockChange`.
+pub fn interact_item_frame_by(
+    world: &mut World,
+    uid: EntityUid,
+    held: &ItemStack,
+    creative: bool,
+    player: Option<EntityUid>,
 ) -> ItemFrameInteractOutcome {
     let Some(mut entity) = world.take_entity_for_hanging(uid) else {
         return ItemFrameInteractOutcome {
@@ -1211,6 +1344,7 @@ pub fn interact_item_frame(
         world.put_entity_for_hanging(entity);
         world.play_sound(position, sound, sounds::NEUTRAL, 1.0, 1.0, false);
         world.update_neighbour_for_output_signal(pos, BlockState::AIR.block());
+        emit_block_change(world, position, player);
         return ItemFrameInteractOutcome {
             result: InteractionResult::Success,
             consume_held: !creative,
@@ -1224,21 +1358,45 @@ pub fn interact_item_frame(
     world.put_entity_for_hanging(entity);
     world.play_sound(position, sound, sounds::NEUTRAL, 1.0, 1.0, false);
     world.update_neighbour_for_output_signal(pos, BlockState::AIR.block());
+    emit_block_change(world, position, player);
     ItemFrameInteractOutcome {
         result: InteractionResult::Success,
         consume_held: false,
     }
 }
 
-/// 爆炸命中范围内的悬挂实体（`BlockAttachedEntity.ignoreExplosion` + `hurtServer`）。
+/// 爆炸命中范围内的悬挂 / 依附实体（`BlockAttachedEntity.ignoreExplosion` + `hurtServer`）。
 ///
-/// Damage hanging entities inside an explosion blast (`shouldAffectBlocklikeEntities`).
+/// Damage block-attached entities inside an explosion blast (`shouldAffectBlocklikeEntities`).
 pub(crate) fn hurt_hanging_by_explosion(
     world: &mut World,
     center: Vec3,
     radius: f32,
     source_in_water: bool,
     attacker_is_mob: bool,
+) {
+    hurt_hanging_by_explosion_with_source(
+        world,
+        center,
+        radius,
+        source_in_water,
+        attacker_is_mob,
+        None,
+        false,
+    );
+}
+
+/// 带来源实体与创造模式标志的爆炸伤害悬挂 / 依附实体入口。
+///
+/// Explosion damage to block-attached entities with the causing entity and creative flag.
+pub(crate) fn hurt_hanging_by_explosion_with_source(
+    world: &mut World,
+    center: Vec3,
+    radius: f32,
+    source_in_water: bool,
+    attacker_is_mob: bool,
+    source_entity: Option<EntityUid>,
+    creative_player: bool,
 ) {
     if radius < 1.0e-5
         || source_in_water
@@ -1255,11 +1413,12 @@ pub(crate) fn hurt_hanging_by_explosion(
         f64::from(mc_bamboo_core::mth::floor(center.y + double_radius + 1.0)),
         f64::from(mc_bamboo_core::mth::floor(center.z + double_radius + 1.0)),
     );
-    const BLAST_HANGING_TYPES: [i32; 4] = [
+    const BLAST_HANGING_TYPES: [i32; 5] = [
         mc_bamboo_data::registries::entity_type::PAINTING,
         mc_bamboo_data::registries::entity_type::ITEM_FRAME,
         mc_bamboo_data::registries::entity_type::GLOW_ITEM_FRAME,
         mc_bamboo_data::registries::entity_type::CUSHION,
+        mc_bamboo_data::registries::entity_type::LEASH_KNOT,
     ];
     let mut victims = Vec::new();
     world.level().entities_table().for_each_row_by_home_section(
@@ -1296,8 +1455,11 @@ pub(crate) fn hurt_hanging_by_explosion(
             victims.push((row.public.uid, pushed));
         },
     );
+    let blast = HangingHurt::explosion(attacker_is_mob)
+        .with_source(source_entity)
+        .with_creative(creative_player);
     for (uid, pushed) in victims {
-        if !hurt(world, uid, HangingHurt::explosion(attacker_is_mob)) && pushed {
+        if !hurt(world, uid, blast) && pushed {
             super::cushion::break_and_drop(world, uid, false);
         }
     }
@@ -1717,6 +1879,161 @@ mod tests {
             assert!(dropped.contains(&items::PAINTING));
             assert!(dropped.contains(&items::ITEM_FRAME));
             assert!(dropped.contains(&items::DIAMOND));
+        }
+    }
+
+    #[test]
+    fn breaking_painting_and_item_frame_emits_entity_die_and_block_change() {
+        let mut level = TestLevel::new();
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+        build_wall(&mut level, 0, 2, 64, 65, 0);
+
+        // 画被打掉（哪怕 `entity_drops=false`）发 `ENTITY_DIE`。
+        level.rules.entity_drops = false;
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let p = world.spawn_entity(Entity::painting(
+                BlockPos::new(0, 64, 1),
+                Direction::South,
+                painting_data::DEFAULT_VARIANT,
+            ));
+            assert!(world.hurt_hanging(p, HangingHurt::player(false).with_source(Some(9))));
+        }
+        let events = level.take_game_event_log();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, GameEvent::EntityDie);
+
+        // 展示框：打掉框内物品只发 `BLOCK_CHANGE`（不发 `ENTITY_DIE`）；打掉空框发 `ENTITY_DIE` + `BLOCK_CHANGE`。
+        level.rules.entity_drops = true;
+        let frame_id = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ent = Entity::item_frame(BlockPos::new(1, 64, 1), Direction::South, false);
+            if let EntityKind::ItemFrame(f) = &mut ent.kind {
+                f.item = ItemStack::new(items::DIAMOND, 1);
+            }
+            world.spawn_entity(ent)
+        };
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            assert!(world.hurt_hanging(frame_id, HangingHurt::player(false).with_source(Some(9))));
+            assert!(world.entity(frame_id).is_some());
+        }
+        let pop_events: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(ev, _, _)| ev)
+            .collect();
+        assert_eq!(pop_events, vec![GameEvent::BlockChange]);
+
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            assert!(world.hurt_hanging(frame_id, HangingHurt::player(false).with_source(Some(9))));
+            assert!(world.entity(frame_id).is_none());
+        }
+        let break_events: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(ev, _, _)| ev)
+            .collect();
+        assert_eq!(
+            break_events,
+            vec![GameEvent::EntityDie, GameEvent::BlockChange]
+        );
+
+        // 靠墙拆掉自然脱落（`tick` 的 `!survives()` -> `discard()`）：画不发事件，展示框只发 `BLOCK_CHANGE`。
+        let (p2, f2) = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut p = Entity::painting(
+                BlockPos::new(0, 64, 1),
+                Direction::South,
+                painting_data::DEFAULT_VARIANT,
+            );
+            if let EntityKind::Painting(pd) = &mut p.kind {
+                pd.ticks_since_last_check = CHECK_INTERVAL;
+            }
+            let mut f = Entity::item_frame(BlockPos::new(1, 64, 1), Direction::South, false);
+            if let EntityKind::ItemFrame(fd) = &mut f.kind {
+                fd.ticks_since_last_check = CHECK_INTERVAL;
+            }
+            (world.spawn_entity(p), world.spawn_entity(f))
+        };
+        level.set(BlockPos::new(0, 64, 0), BlockState::AIR);
+        level.set(BlockPos::new(1, 64, 0), BlockState::AIR);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.tick_entities();
+            assert!(world.entity(p2).is_none());
+            assert!(world.entity(f2).is_none());
+        }
+        let detach_events: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(ev, _, _)| ev)
+            .collect();
+        assert_eq!(detach_events, vec![GameEvent::BlockChange]);
+    }
+
+    #[test]
+    fn trident_and_snowball_break_painting_and_pop_item_frame() {
+        use crate::entity::thrown_egg::{EggShot, ThrowableKind};
+
+        for projectile in ["trident", "snowball"] {
+            let mut level = TestLevel::new();
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::new();
+            build_wall(&mut level, 0, 1, 64, 65, 0);
+            let (p_id, f_id) = {
+                let mut world = World::new(&mut level, &mut ticks);
+                let p = world.spawn_entity(Entity::painting(
+                    BlockPos::new(0, 64, 1),
+                    Direction::South,
+                    painting_data::DEFAULT_VARIANT,
+                ));
+                let mut f_ent =
+                    Entity::item_frame(BlockPos::new(1, 64, 1), Direction::South, false);
+                if let EntityKind::ItemFrame(f) = &mut f_ent.kind {
+                    f.item = ItemStack::new(items::GOLD_INGOT, 1);
+                }
+                let f = world.spawn_entity(f_ent);
+                for x in [0.5, 1.5] {
+                    if projectile == "trident" {
+                        let mut t = Entity::trident(Vec3::new(x, 64.5, 2.0));
+                        t.delta = Vec3::new(0.0, 0.0, -2.0);
+                        world.spawn_entity(t);
+                    } else {
+                        let mut b = Entity::thrown_egg(&EggShot {
+                            position: Vec3::new(x, 64.5, 2.0),
+                            direction: Vec3::new(0.0, 0.0, -1.0),
+                            power: 1.5,
+                            uncertainty: 0.0,
+                            projectile: ThrowableKind::Snowball,
+                            source_movement: None,
+                            owner: None,
+                            owner_uuid: None,
+                            item: ItemStack::new(items::SNOWBALL, 1),
+                        });
+                        b.delta = Vec3::new(0.0, 0.0, -2.0);
+                        world.spawn_entity(b);
+                    }
+                }
+                world.tick_entities();
+                (p, f)
+            };
+            let world = World::new(&mut level, &mut ticks);
+            assert!(world.entity(p_id).is_none(), "{projectile} breaks painting");
+            let frame = world.entity(f_id).expect("frame stays after pop");
+            let EntityKind::ItemFrame(f) = &frame.kind else {
+                panic!("item frame");
+            };
+            assert!(f.item.is_empty(), "{projectile} pops framed item");
+            let events: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .map(|(ev, _, _)| ev)
+                .collect();
+            assert!(events.contains(&GameEvent::EntityDie));
+            assert!(events.contains(&GameEvent::BlockChange));
         }
     }
 }

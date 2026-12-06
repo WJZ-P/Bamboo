@@ -194,21 +194,39 @@ fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {
                 f32::MAX,
             );
         }
-        // `Entity.kill` 对非生物只是 `remove(KILLED)`。
-        // `Entity.kill` on a non-living entity is just `remove(KILLED)`.
-        // `EndCrystal.kill`：先通知龙战再移除。
-        // `EndCrystal.kill`: notify the dragon fight, then remove.
-        Some(false)
-            if world.entity(uid).is_some_and(|entity| {
-                matches!(
-                    entity.kind,
-                    mc_bamboo_blocks::entity::EntityKind::EndCrystal(_)
-                )
-            }) =>
-        {
-            mc_bamboo_blocks::entity::end_crystal::kill(world, uid);
+        // `Entity.kill` 对非生物是 `remove(KILLED)` 再 `gameEvent(ENTITY_DIE)`（来源为自己）；
+        // `EndCrystal.kill` 先通知龙战再调 `super.kill`。
+        // `Entity.kill` on a non-living entity is `remove(KILLED)` then
+        // `gameEvent(ENTITY_DIE)` sourced by itself; `EndCrystal.kill` notifies
+        // the dragon fight before calling `super.kill`.
+        Some(false) => {
+            let info = world
+                .level()
+                .entity_public(uid)
+                .filter(|public| !public.removed)
+                .map(|public| {
+                    (
+                        public.position,
+                        matches!(public.kind, KindPublic::EndCrystal(_)),
+                    )
+                });
+            let Some((position, is_crystal)) = info else {
+                return;
+            };
+            if is_crystal {
+                mc_bamboo_blocks::entity::end_crystal::kill(world, uid);
+            } else {
+                world.remove_entity(uid);
+            }
+            world.game_event(
+                mc_bamboo_blocks::game_event::GameEvent::EntityDie,
+                position,
+                mc_bamboo_blocks::game_event::dispatch::EventContext {
+                    source_entity: Some(uid),
+                    ..Default::default()
+                },
+            );
         }
-        Some(false) => world.remove_entity(uid),
         // 选择器刚解析完实体就被移除：官方 `Entity.kill` 对已移除的实体没有副作用。
         // The entity disappeared after selection: official `Entity.kill` does nothing.
         None => {}

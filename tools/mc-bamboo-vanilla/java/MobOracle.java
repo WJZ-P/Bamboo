@@ -384,6 +384,9 @@ public final class MobOracle {
                 cases += playLeash(official, out, only);
                 cases += playLeashEvents(official, out, only);
             }
+            if (only == null || "attached_destroy".startsWith(only) || only.startsWith("attached_destroy")) {
+                cases += playAttachedDestroy(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -27689,6 +27692,7 @@ public final class MobOracle {
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
             world.enableGameEvents();
             world.gameEventLog = new ArrayList<>();
             for (int x = 0; x <= 8; x++)
@@ -27802,6 +27806,210 @@ public final class MobOracle {
                     + ",\"blocks\":" + blocks
                     + ",\"fence\":[4,64,0]"
                     + ",\"sensor\":[6,64,0]"
+                    + ",\"events\":" + emittedArr
+                    + ",\"sensorFrames\":" + sensorFrames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 拴绳结与悬挂实体摧毁对拍：验证玩家左键、TNT 爆炸摧毁拴绳结 / 画 / 物品展示框时，
+     * 目标移除、拴绳掉落、音效、游戏事件（含 `ENTITY_DIE` / `BLOCK_CHANGE`）与幽匿感测体响应。
+     *
+     * Leash-knot and hanging-entity destruction parity: compares player left-click and TNT
+     * explosion against leash knots, paintings and item frames for removal, drops, sounds,
+     * game events (`ENTITY_DIE` / `BLOCK_CHANGE`) and sculk sensor frames.
+     */
+    private static int playAttachedDestroy(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "attached_destroy_knot_attack_survival",
+                "attached_destroy_knot_attack_creative",
+                "attached_destroy_knot_tnt",
+                "attached_destroy_painting_attack",
+                "attached_destroy_painting_tnt",
+                "attached_destroy_item_frame_pop",
+                "attached_destroy_item_frame_attack",
+                "attached_destroy_item_frame_tnt",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean isKnot = name.startsWith("attached_destroy_knot_");
+            boolean isPainting = name.startsWith("attached_destroy_painting_");
+            boolean isFrame = name.startsWith("attached_destroy_item_frame_");
+            boolean isTnt = name.endsWith("_tnt");
+            boolean creative = name.endsWith("_creative");
+
+            BlockPos anchorPos = new BlockPos(4, 64, 0);
+            BlockPos sensorPos = isKnot ? new BlockPos(10, 64, 0) : new BlockPos(10, 64, 1);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = 0; x <= 11; x++)
+                for (int z = -7; z <= 4; z++)
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+            if (isKnot) {
+                world.blocks.put(anchorPos.asLong(), Blocks.OAK_FENCE.defaultBlockState());
+            } else {
+                world.blocks.put(anchorPos.asLong(), Blocks.OBSIDIAN.defaultBlockState());
+            }
+            BlockState sensorState = Blocks.SCULK_SENSOR.defaultBlockState();
+            world.blocks.put(sensorPos.asLong(), sensorState);
+            var sensorBe = new net.minecraft.world.level.block.entity.SculkSensorBlockEntity(sensorPos, sensorState);
+            sensorBe.setLevel(world);
+            world.putBlockEntity(sensorBe);
+            world.registerGameEventListener(sensorPos, sensorBe.getListener());
+            net.minecraft.core.SectionPos sensorSection = net.minecraft.core.SectionPos.of(sensorPos);
+            world.getBlockTicks().addContainer(
+                    new net.minecraft.world.level.ChunkPos(sensorSection.x(), sensorSection.z()),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+            String blocks = blockArray(world.blocks);
+
+            ServerPlayer player = null;
+            if (!isTnt) {
+                int playerId = FIRST_ID + 1024;
+                player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 2L), "AttachedDestroyOracle"), ClientInformation.createDefault());
+                player.setId(playerId);
+                if (creative) {
+                    player.getAbilities().instabuild = true;
+                }
+                player.setPos(3.0, 64.0, isKnot ? 0.5 : 2.0);
+                world.playersList().add(player);
+                world.tracked.add(player);
+            }
+
+            world.nextId = FIRST_ID;
+            Entity target;
+            Cow cow = null;
+            if (isKnot) {
+                var knot = new net.minecraft.world.entity.decoration.LeashFenceKnotEntity(world, anchorPos);
+                knot.setId(FIRST_ID);
+                world.tracked.add(knot);
+                target = knot;
+
+                cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                cow.setId(FIRST_ID + 1);
+                cow.setUUID(new UUID(0L, 1L));
+                cow.snapTo(4.5, 64.0, isTnt ? -6.5 : -2.5, 0.0F, 0.0F);
+                cow.setNoAi(true);
+                cow.setLeashedTo(knot, true);
+                world.tracked.add(cow);
+            } else if (isPainting) {
+                var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+                var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                var painting = new net.minecraft.world.entity.decoration.painting.Painting(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
+                painting.setId(FIRST_ID);
+                world.tracked.add(painting);
+                target = painting;
+            } else {
+                var frame = new net.minecraft.world.entity.decoration.ItemFrame(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH);
+                frame.setId(FIRST_ID);
+                if (name.equals("attached_destroy_item_frame_pop") || name.equals("attached_destroy_item_frame_tnt")) {
+                    frame.setItem(new ItemStack(Items.DIAMOND), false);
+                }
+                world.tracked.add(frame);
+                target = frame;
+            }
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+
+            if (isTnt) {
+                Vec3 tntPos = isKnot ? new Vec3(4.5, 64.0, 2.0) : new Vec3(3.5, 64.0, 2.5);
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(
+                        world, tntPos.x, tntPos.y, tntPos.z, null);
+                tnt.setId(FIRST_ID + 2);
+                tnt.setFuse(1);
+                // 官方 `PrimedTnt.explode` 在 `getY(0.0625)` 炸，交互为 `TNT`。
+                world.explode(tnt, tnt.getX(), tnt.getY(0.0625), tnt.getZ(), 4.0F,
+                        net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            } else {
+                player.attack(target);
+            }
+
+            // 在牛跑 `tickLeash` 之前检查目标已被动作本身摧毁（不靠栅栏被炸后的 `!survives()`）。
+            // Check target removal right after the action, before any post-action tick.
+            boolean targetAlive = !target.isRemoved();
+            if (cow != null) {
+                net.minecraft.world.entity.Leashable.tickLeash(world, cow);
+            }
+            boolean cowLeashed = cow != null && cow.isLeashed();
+            int oakFenceItem = BuiltInRegistries.ITEM.getId(Items.OAK_FENCE);
+            List<Integer> drops = new ArrayList<>();
+            for (Entity e : world.spawned) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity ie) {
+                    int itemId = BuiltInRegistries.ITEM.getId(ie.getItem().getItem());
+                    // TNT 拆掉橡木栅栏的方块掉落按衰减随机，不计入实体掉落比对。
+                    if (isTnt && isKnot && itemId == oakFenceItem) continue;
+                    drops.add(itemId);
+                }
+            }
+            java.util.Collections.sort(drops);
+
+            int explodeSound = BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.GENERIC_EXPLODE.value());
+            List<Integer> sounds = new ArrayList<>();
+            for (long[] s : world.soundLog) {
+                int sid = (int) s[0];
+                if (isTnt && sid == explodeSound) continue;
+                sounds.add(sid);
+            }
+
+            List<String> emitted = new ArrayList<>();
+            for (String ev : world.gameEventLog) {
+                // `ServerExplosion.explode` 自己的 `minecraft:explode` 独立于附着实体事件。
+                if (isTnt && ev.startsWith("minecraft:explode@")) continue;
+                emitted.add(ev);
+            }
+
+            StringBuilder sensorFrames = new StringBuilder("[");
+            int maxPhase = 0;
+            for (int tick = 1; tick <= 12; tick++) {
+                world.gameTime = 1000L + tick;
+                world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (p, block) -> {
+                    BlockState st = world.getBlockState(p);
+                    if (st.is(block)) {
+                        st.tick(world, p, world.getRandom());
+                    }
+                });
+                net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                        world, sensorBe.getVibrationData(), sensorBe.getVibrationUser());
+                BlockState cur = world.getBlockState(sensorPos);
+                int phase = cur.getValue(net.minecraft.world.level.block.SculkSensorBlock.PHASE).ordinal();
+                int power = cur.getValue(net.minecraft.world.level.block.SculkSensorBlock.POWER);
+                int freq = sensorBe.getLastVibrationFrequency();
+                maxPhase = Math.max(maxPhase, phase);
+                if (tick > 1) sensorFrames.append(',');
+                sensorFrames.append('[').append(phase).append(',').append(power).append(',').append(freq).append(']');
+            }
+            sensorFrames.append(']');
+            if (emitted.isEmpty() || maxPhase < 1) {
+                throw new IllegalStateException(name + " did not trigger sensor: emitted=" + emitted
+                        + " maxPhase=" + maxPhase);
+            }
+            JsonArray emittedArr = new JsonArray();
+            for (String ev : emitted) emittedArr.add(ev);
+            JsonArray dropsArr = new JsonArray();
+            for (int d : drops) dropsArr.add(d);
+            JsonArray soundsArr = new JsonArray();
+            for (int s : sounds) soundsArr.add(s);
+            out.write("{\"type\":\"attachedDestroy\",\"name\":" + jsonString(name)
+                    + ",\"blocks\":" + blocks
+                    + ",\"sensor\":[" + sensorPos.getX() + "," + sensorPos.getY() + "," + sensorPos.getZ() + "]"
+                    + ",\"targetAlive\":" + targetAlive
+                    + ",\"cowLeashed\":" + cowLeashed
+                    + ",\"drops\":" + dropsArr
+                    + ",\"sounds\":" + soundsArr
                     + ",\"events\":" + emittedArr
                     + ",\"sensorFrames\":" + sensorFrames + "}\n");
             written++;

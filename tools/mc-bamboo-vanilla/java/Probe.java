@@ -194,7 +194,9 @@ import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
+import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundClientTickEndPacket;
+import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.network.protocol.game.ServerboundChangeGameModePacket;
 import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
@@ -243,8 +245,10 @@ import net.minecraft.network.protocol.game.ServerboundSetStructureBlockPacket;
 import net.minecraft.network.protocol.game.ServerboundSetJigsawBlockPacket;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.SculkSensorBlock;
 import net.minecraft.world.level.block.entity.StructureBlockEntity.UpdateType;
 import net.minecraft.world.level.block.entity.JigsawBlockEntity.JointType;
+import net.minecraft.world.level.block.state.properties.SculkSensorPhase;
 import net.minecraft.world.level.block.state.properties.StructureMode;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
@@ -516,6 +520,10 @@ public final class Probe {
             "handleExplosion",
             "handleDisguisedChat",
             "handleEntityEvent",
+            // 拴绳拴上、解开时官方发 `set_entity_link`（`Leashable.setLeashedTo` / `dropLeash`）。
+            // Vanilla sends `set_entity_link` when a lead is tied or comes off
+            // (`Leashable.setLeashedTo` / `dropLeash`).
+            "handleEntityLinkPacket",
             "handleEntityPositionSync",
             "handleForgetLevelChunk",
             "handleGameEvent",
@@ -1009,6 +1017,7 @@ public final class Probe {
             section("splash potion", () -> splashPotion(kitten, mochi));
             section("tool durability", () -> toolDurability(kitten, mochi));
             section("world entities", () -> worldEntities(kitten, mochi));
+            section("attached destroy", () -> attachedDestroy(kitten, mochi));
             section("books", () -> books(kitten));
             section("containers", () -> containers(kitten, mochi));
             section("crafting", () -> crafting(kitten));
@@ -2873,6 +2882,220 @@ public final class Probe {
         }
 
         /**
+         * 拴绳结与画的左键摧毁路径：真包验证左键拴绳结移除结、播解绳音、掉拴绳，左键画移除画、播破坏音，
+         * 两次都让旁边静下来的幽匿感测体收到频率 15 的振动（`ENTITY_DIE`）。频率靠感测体后面的比较器和
+         * 红石线读出来：比较器只在感测体激活时输出最后一次振动的频率。
+         *
+         * Left-click destruction of a leash knot and a painting over real packets: the knot goes,
+         * `LEAD_UNTIED` plays and the leashed pig drops its lead; the painting goes and its break
+         * sound plays; both times a settled sculk sensor nearby receives a frequency 15 vibration
+         * (`ENTITY_DIE`). The frequency is read off a comparator and redstone wire behind the
+         * sensor: the comparator outputs the last vibration frequency while the sensor is active.
+         */
+        private void attachedDestroy(Join actor, Join observer) throws IOException {
+            Vec3 origin = actor.position;
+            BlockPos feet = BlockPos.containing(origin);
+            BlockPos fence = feet.offset(10, 0, 20);
+            BlockPos sensor1 = fence.east(2);
+            BlockPos wall = feet.offset(10, 0, 24);
+            BlockPos sensor2 = wall.south().east(2);
+            // 猪站在栅栏东北边：回原点和去墙那边的路都离它够远，拴绳掉下来不会被顺手捡走。
+            // The pig stands north-east of the fence, away from both later paths, so the lead it
+            // drops is not picked up on the way.
+            Vec3 pigAt = new Vec3(fence.getX() + 0.5, origin.y, fence.getZ() - 2.5);
+
+            moveClose(actor, new Vec3(fence.getX() + 0.5, origin.y, fence.getZ() + 2.5), true);
+            actor.send(new ServerboundSetCarriedItemPacket(1));
+            useOn(actor, Items.OAK_FENCE, fence.below(), Direction.UP,
+                    Vec3.upFromBottomCenterOf(fence.below(), 1.0));
+            placeSensorWithReadout(actor, observer, sensor1, "knot");
+
+            // 地上可能有自然生成的猪，只认刚召唤的那只。
+            // Naturally spawned pigs may be around; only the summoned one counts.
+            actor.send(new ServerboundChatCommandPacket(
+                    "summon minecraft:pig " + pigAt.x + " " + pigAt.y + " " + pigAt.z + " {NoAI:1b}"));
+            await("attached destroy: summoned pig appears", 10_000,
+                    () -> findEntityNear(observer, EntityTypes.PIG, pigAt, 1.0) != null);
+            int pigId = findEntityNear(observer, EntityTypes.PIG, pigAt, 1.0);
+
+            // 给玩家一根拴绳，右键猪拴上，再右键栅栏结上拴绳结。
+            // Give the actor a lead, leash the pig, then bind it onto the oak fence.
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 1, new ItemStack(Items.LEAD)));
+            actor.send(new ServerboundSetCarriedItemPacket(1));
+            int ownSwingsBefore = actor.ownSwings;
+            actor.send(new ServerboundInteractPacket(pigId, InteractionHand.MAIN_HAND, Vec3.ZERO, false));
+            useOn(actor, Items.LEAD, fence, Direction.UP, Vec3.upFromBottomCenterOf(fence, 1.0));
+            Vec3 fenceCenter = Vec3.atCenterOf(fence);
+            await("attached destroy: leash knot appears on fence", 10_000,
+                    () -> findEntityNear(observer, EntityTypes.LEASH_KNOT, fenceCenter, 1.5) != null);
+            int knotId = findEntityNear(observer, EntityTypes.LEASH_KNOT, fenceCenter, 1.5);
+            // 拴猪、拴到栅栏上都是 `SUCCESS_SERVER`：服务端让本人也看到自己挥手。
+            // Both leash steps answer `SUCCESS_SERVER`: the server shows the actor their own swing.
+            await("attached destroy: leashing swings the actor's own arm", 10_000,
+                    () -> actor.ownSwings >= ownSwingsBefore + 2);
+            // 拴猪和结绳都发振动，感测体先亮一次；等它冷却完回到待命再动手。
+            // Leashing and tying vibrate, so the sensor fires once; act only after it settles.
+            settleSensor(observer, sensor1, "knot", "the leash");
+
+            // 声音按 16 格广播，观察者离得远；听声音看动手的人。
+            // Sounds reach 16 blocks and the observer is farther away; listen on the actor.
+            int soundsBefore = actor.sounds.size();
+            int itemsBefore = observer.itemIds.size();
+            actor.send(new ServerboundAttackPacket(knotId));
+            await("attached destroy: left-click removes leash knot", 10_000,
+                    () -> !observer.remotes.containsKey(knotId));
+            await("attached destroy: left-click plays lead untied sound", 10_000,
+                    () -> hasSoundSince(actor, soundsBefore, SoundEvents.LEAD_UNTIED));
+            await("attached destroy: the knot's death reaches the sensor at frequency 15", 10_000,
+                    () -> readoutPower(observer, sensor1) == 15, () -> sensorScene(observer, sensor1));
+            await("attached destroy: leashed pig drops a lead item", 10_000,
+                    () -> hasItemSince(observer, itemsBefore, Items.LEAD));
+
+            // 挂一张画在石头南面，再左键打掉。
+            // Hang a painting on the south face of a stone block and punch it off.
+            moveClose(actor, new Vec3(wall.getX() + 0.5, origin.y, wall.getZ() + 2.5), true);
+            useOn(actor, Items.STONE, wall.below(), Direction.UP,
+                    Vec3.upFromBottomCenterOf(wall.below(), 1.0));
+            await("attached destroy: the painting's wall appears", 10_000,
+                    () -> observer.blocks.get(wall) != null && observer.blocks.get(wall).is(Blocks.STONE));
+            placeSensorWithReadout(actor, observer, sensor2, "painting");
+            useOn(actor, Items.PAINTING, wall, Direction.SOUTH,
+                    Vec3.atCenterOf(wall).add(0.0, 0.0, 0.5));
+            Vec3 paintingCenter = Vec3.atCenterOf(wall.south());
+            await("attached destroy: painting appears on wall", 10_000,
+                    () -> findEntityNear(observer, EntityTypes.PAINTING, paintingCenter, 1.5) != null);
+            int paintingId = findEntityNear(observer, EntityTypes.PAINTING, paintingCenter, 1.5);
+            // 挂画的 `ENTITY_PLACE` 先让感测体亮一次。
+            // Hanging the painting (`ENTITY_PLACE`) fires the sensor once first.
+            settleSensor(observer, sensor2, "painting", "hanging the painting");
+
+            int paintingSoundsBefore = actor.sounds.size();
+            actor.send(new ServerboundAttackPacket(paintingId));
+            await("attached destroy: left-click removes painting", 10_000,
+                    () -> !observer.remotes.containsKey(paintingId));
+            await("attached destroy: left-click plays painting break sound", 10_000,
+                    () -> hasSoundSince(actor, paintingSoundsBefore, SoundEvents.PAINTING_BREAK));
+            await("attached destroy: the painting's death reaches the sensor at frequency 15", 10_000,
+                    () -> readoutPower(observer, sensor2) == 15, () -> sensorScene(observer, sensor2));
+
+            moveClose(actor, origin, true);
+            actor.send(new ServerboundSetCarriedItemPacket(0));
+        }
+
+        /**
+         * 在 {@code sensor} 放幽匿感测体，南边一格放比较器（玩家面朝南放，比较器朝北，从北边的感测体取信号），
+         * 再南一格放红石线；红石线的强度就是感测体激活时最后一次振动的频率。
+         *
+         * Place a sculk sensor at {@code sensor}, a comparator one block south (placed while
+         * facing south, so it faces north and reads the sensor) and redstone wire south of that;
+         * the wire's power is the last vibration frequency while the sensor is active.
+         */
+        private void placeSensorWithReadout(Join actor, Join observer, BlockPos sensor, String what)
+                throws IOException {
+            BlockPos comparator = sensor.south();
+            BlockPos wire = sensor.south(2);
+            actor.send(new ServerboundMovePlayerPacket.Rot(0.0f, 0.0f, true, false));
+            useOn(actor, Items.SCULK_SENSOR, sensor.below(), Direction.UP,
+                    Vec3.upFromBottomCenterOf(sensor.below(), 1.0));
+            useOn(actor, Items.COMPARATOR, comparator.below(), Direction.UP,
+                    Vec3.upFromBottomCenterOf(comparator.below(), 1.0));
+            useOn(actor, Items.REDSTONE, wire.below(), Direction.UP,
+                    Vec3.upFromBottomCenterOf(wire.below(), 1.0));
+            await("attached destroy: the " + what + " sensor and its comparator readout appear", 10_000, () -> {
+                BlockState placedSensor = observer.blocks.get(sensor);
+                BlockState placedComparator = observer.blocks.get(comparator);
+                BlockState placedWire = observer.blocks.get(wire);
+                return placedSensor != null && placedSensor.is(Blocks.SCULK_SENSOR)
+                        && placedComparator != null && placedComparator.is(Blocks.COMPARATOR)
+                        && placedComparator.getValue(net.minecraft.world.level.block.ComparatorBlock.FACING)
+                                == Direction.NORTH
+                        && placedWire != null && placedWire.is(Blocks.REDSTONE_WIRE);
+            });
+            // 放这几块本身也是振动。 / Placing these blocks vibrates too.
+            settleSensor(observer, sensor, what, "its readout");
+        }
+
+        /**
+         * 等感测体被前面的动作（{@code cause}）激活过、冷却完回到待命。
+         * Wait for the sensor to fire on the preceding step ({@code cause}) and settle.
+         */
+        private void settleSensor(Join observer, BlockPos sensor, String what, String cause) throws IOException {
+            await("attached destroy: " + cause + " fires the " + what + " sensor", 10_000,
+                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.ACTIVE));
+            await("attached destroy: the " + what + " sensor settles after " + cause, 10_000,
+                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.INACTIVE));
+        }
+
+        /** 感测体后面红石线的强度。 / Power of the wire behind the sensor. */
+        private static int readoutPower(Join observer, BlockPos sensor) {
+            BlockState wire = observer.blocks.get(sensor.south(2));
+            return wire != null && wire.is(Blocks.REDSTONE_WIRE)
+                    ? wire.getValue(net.minecraft.world.level.block.RedstoneWireBlock.POWER)
+                    : -1;
+        }
+
+        /** 等频率不过时的现场：感测体、读数和附近的实体。 / The scene when the frequency wait fails. */
+        private String sensorScene(Join observer, BlockPos sensor) {
+            StringBuilder nearby = new StringBuilder();
+            Vec3 center = Vec3.atCenterOf(sensor);
+            for (var entry : observer.remotes.entrySet()) {
+                Remote remote = entry.getValue();
+                if (remote.position != null && remote.position.distanceToSqr(center) <= 100.0) {
+                    nearby.append(' ').append(BuiltInRegistries.ENTITY_TYPE.getKey(remote.type).getPath())
+                            .append('@').append(remote.position);
+                }
+            }
+            return "sensor " + observer.blocks.get(sensor) + ", readout " + readoutPower(observer, sensor)
+                    + ", within 10:" + nearby;
+        }
+
+        /**
+         * 观察者看得到的、离 {@code near} 不超过 {@code radius} 的最近一个这种实体，没有时是 null。
+         *
+         * The nearest entity of this type within {@code radius} of {@code near} that the
+         * observer can see, or null.
+         */
+        private Integer findEntityNear(Join join, EntityType<?> type, Vec3 near, double radius) {
+            Integer best = null;
+            double bestDistance = radius * radius;
+            for (var entry : join.remotes.entrySet()) {
+                Remote remote = entry.getValue();
+                if (remote.type != type || remote.position == null) {
+                    continue;
+                }
+                double distance = remote.position.distanceToSqr(near);
+                if (distance <= bestDistance) {
+                    best = entry.getKey();
+                    bestDistance = distance;
+                }
+            }
+            return best;
+        }
+
+        private static boolean isSculkPhase(BlockState state, SculkSensorPhase expected) {
+            return state != null && state.is(Blocks.SCULK_SENSOR)
+                    && state.getValue(SculkSensorBlock.PHASE) == expected;
+        }
+
+        private static boolean hasSoundSince(Join client, int since, net.minecraft.sounds.SoundEvent expected) {
+            for (int i = since; i < client.sounds.size(); i += 1) {
+                if (client.sounds.get(i).getSound().value() == expected) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean hasItemSince(Join client, int since, Item expected) {
+            for (int i = since; i < client.itemIds.size(); i += 1) {
+                if (hasStackCount(client, client.itemIds.get(i), expected, 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
          * 观察者目前看得到的这种实体，没有时是 null。
          *
          * The entity of this type the observer can currently see, or null.
@@ -4724,6 +4947,8 @@ public final class Probe {
         final List<ClientboundLevelEventPacket> levelEvents = new ArrayList<>();
         final List<ClientboundLevelParticlesPacket> particles = new ArrayList<>();
         final List<ClientboundSoundPacket> sounds = new ArrayList<>();
+        /** 收到的本人挥手（`swing(hand, true)`）次数。 / Own swings received (`swing(hand, true)`). */
+        int ownSwings;
         final List<ClientboundSystemChatPacket> systemMessages = new ArrayList<>();
         final List<String> chats = new ArrayList<>();
         final List<String> narrations = new ArrayList<>();
@@ -5992,7 +6217,9 @@ public final class Probe {
             // `/summon` 出来的文字展示实体和交互实体。
             // The text display and interaction summoned by the probe.
             boolean decor = packet.getType() == EntityTypes.TEXT_DISPLAY
-                    || packet.getType() == EntityTypes.INTERACTION;
+                    || packet.getType() == EntityTypes.INTERACTION
+                    || packet.getType() == EntityTypes.LEASH_KNOT
+                    || packet.getType() == EntityTypes.PAINTING;
             if (packet.getType() == EntityTypes.TEXT_DISPLAY) {
                 lastTextDisplayId = packet.getId();
                 firstTextDisplayData = null;
@@ -6151,6 +6378,15 @@ public final class Probe {
         }
 
         private void onSwing(ClientboundSwingAnimationPacket packet) {
+            // 结果是 `SUCCESS_SERVER` 的交互（拴绳拴猪、拴到栅栏上）官方 `swing(hand, true)`，
+            // 本人也收到自己的挥手；客户端认得自己。
+            // Interactions answering `SUCCESS_SERVER` (leashing a pig, tying it to a fence)
+            // run `swing(hand, true)` in vanilla, so the player gets their own swing too; the
+            // client knows itself.
+            if (packet.entityId() == entityId) {
+                ownSwings += 1;
+                return;
+            }
             Remote remote = knownRemote(packet.entityId(), "swing_animation");
             if (remote != null) {
                 remote.swings.add(packet);

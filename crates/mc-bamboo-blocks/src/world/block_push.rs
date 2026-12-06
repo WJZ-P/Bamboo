@@ -534,7 +534,7 @@ fn move_attached(entity: &mut Entity, ctx: &mut PreciseCtx<'_, '_>) -> bool {
     };
     let (kind, pos, direction, custom_name) = match &mut entity.kind {
         EntityKind::Cushion(_) => {
-            crate::entity::cushion::break_from_tick(entity, ctx, None);
+            crate::entity::cushion::break_from_tick(entity, ctx, None, true);
             return true;
         }
         EntityKind::LeashKnot(_) => {
@@ -542,6 +542,7 @@ fn move_attached(entity: &mut Entity, ctx: &mut PreciseCtx<'_, '_>) -> bool {
             ctx.emit(
                 Command::LeashKnotUntied {
                     position: entity.position,
+                    killed: true,
                 },
                 entity,
             );
@@ -582,6 +583,7 @@ fn move_attached(entity: &mut Entity, ctx: &mut PreciseCtx<'_, '_>) -> bool {
             pos,
             direction,
             custom_name,
+            killed: true,
         }),
         entity,
     );

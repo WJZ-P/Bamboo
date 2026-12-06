@@ -1384,7 +1384,7 @@ impl<'a> World<'a> {
         source: Vec3,
         context: crate::game_event::dispatch::EventContext,
     ) {
-        #[cfg(feature = "oracle-samples")]
+        #[cfg(any(test, feature = "oracle-samples"))]
         if let Some(events) = self
             .level
             .game_event_listeners_mut()
@@ -3101,10 +3101,14 @@ impl<'a> World<'a> {
             return false;
         };
         match public.kind {
-            KindPublic::Painting(_) | KindPublic::Cushion(_) | KindPublic::ItemFrame(_) => {
+            KindPublic::Painting(_)
+            | KindPublic::Cushion(_)
+            | KindPublic::ItemFrame(_)
+            | KindPublic::LeashKnot { .. } => {
                 return self.hurt_hanging(
                     uid,
-                    crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true),
+                    crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true)
+                        .with_source(source.attacker),
                 );
             }
             KindPublic::EndCrystal(_) => return self.hurt_mob(uid, source, amount),
@@ -5195,6 +5199,19 @@ impl<'a> World<'a> {
         creative: bool,
     ) -> crate::entity::hanging::ItemFrameInteractOutcome {
         crate::entity::hanging::interact_item_frame(self, id, held, creative)
+    }
+
+    /// 带玩家来源的 `ItemFrame.interact`，让 `BLOCK_CHANGE` 携带操作玩家。
+    ///
+    /// `ItemFrame.interact` with the interacting player id for `BLOCK_CHANGE`.
+    pub fn interact_item_frame_by(
+        &mut self,
+        id: i32,
+        held: &ItemStack,
+        creative: bool,
+        player: Option<crate::entity::EntityUid>,
+    ) -> crate::entity::hanging::ItemFrameInteractOutcome {
+        crate::entity::hanging::interact_item_frame_by(self, id, held, creative, player)
     }
 
     /// 对悬挂实体（画 / 物品展示框）施加一次伤害（玩家左键、爆炸、命令等）。
