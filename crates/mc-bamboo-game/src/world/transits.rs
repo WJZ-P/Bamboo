@@ -215,7 +215,15 @@ impl World {
         for mut transit in players {
             match self.land_player(&mut transit) {
                 Landing::Done => {}
-                Landing::Wait if now.saturating_sub(transit.since) > TRANSIT_TIMEOUT => {
+                // 世界出生点的落点搜索已经开始、在等 `SPAWN_SEARCH` 票的区块：官方
+                // `adjustSpawnLocation` 用 `managedBlock` 一直等到搜索完成，没有超时，这里也不作废。
+                // A world-spawn search already waiting on its `SPAWN_SEARCH` chunk:
+                // vanilla `adjustSpawnLocation` blocks in `managedBlock` until the
+                // search completes, with no timeout, so it is not voided here.
+                Landing::Wait
+                    if transit.spawn_finder.is_none()
+                        && now.saturating_sub(transit.since) > TRANSIT_TIMEOUT =>
+                {
                     warn!(
                         player = transit.player.0,
                         to = %transit.to,

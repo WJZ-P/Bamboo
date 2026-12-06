@@ -6274,6 +6274,9 @@ mod review_probe;
 #[path = "world/tests/slow_tick_moves.rs"]
 mod slow_tick_moves;
 #[cfg(test)]
+#[path = "world/tests/spawn_search.rs"]
+mod spawn_search;
+#[cfg(test)]
 #[path = "world/staged_tests.rs"]
 mod staged_tests;
 #[cfg(test)]

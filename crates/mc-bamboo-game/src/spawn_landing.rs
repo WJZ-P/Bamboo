@@ -11,11 +11,13 @@
 //! `max(0, respawn_radius)` 与世界边界距离 `floor(getDistanceToBorder)` 的较小值，
 //! 距离不大于 1 时半径为 1。候选数 `min(1024, (2r+1)^2)`，步长是和候选数互素的
 //! `getCoprime`，起点偏移由 `RandomSource.createThreadLocalInstance().nextInt(count)`
-//! 给出；依次同步加载候选区块并调 `getLevelRespawnPos` + `noCollisionNoLiquid`，
+//! 给出；依次加载候选区块并调 `getLevelRespawnPos` + `noCollisionNoLiquid`，
 //! 第一个通过的列 `Vec3.atBottomCenterOf` 就是落点，全部失败再 `fixupSpawnHeight`。
 //!
-//! 区块没就绪时本模块返回 `NotReady`，调用方等现有区块票把搜索覆盖的区块加载完，
-//! 再重新跑同一个搜索；不在这里同步生成区块、也不拿兜底位置当最终落点。
+//! 官方逐个候选 `scheduleCandidate`：给候选所在区块挂 `SPAWN_SEARCH`（半径 0）票，区块
+//! 加载完再在主线程上判这一列，没有超时。这里的 [`SpawnFinder`] 记住半径、步长、起点和
+//! 下一个候选，在已交付的区块上一口气往下走，碰到没交付的区块就停下报 [`Step::NeedChunk`]，
+//! 由主控挂票、等交付后接着走；不在这里同步生成区块，也不照没加载的列算落点。
 //!
 //! Join and bed/anchor-free respawn landings, following vanilla
 //! `PlayerSpawnFinder.findSpawn`. Both paths share the same search: join uses
@@ -34,10 +36,13 @@
 //! success yields `Vec3.atBottomCenterOf`, and `fixupSpawnHeight` is the
 //! all-candidates-failed fallback.
 //!
-//! An unready target chunk yields `NotReady`; the caller waits for the existing
-//! chunk tickets to deliver the covered chunks and then reruns this same
-//! search. No synchronous generation happens here, and the fallback is never
-//! used as the final landing for an unready chunk.
+//! Vanilla `scheduleCandidate` handles one candidate at a time: it tickets the
+//! candidate's chunk with `SPAWN_SEARCH` (radius 0) and checks the column on
+//! the main thread once the chunk is loaded, with no timeout. [`SpawnFinder`]
+//! keeps the radius, stride, start offset and next candidate, walks on through
+//! delivered chunks, and stops with [`Step::NeedChunk`] at an undelivered one so
+//! the master can ticket it and resume after delivery. No synchronous
+//! generation happens here and no landing is computed from unloaded columns.
 
 use mc_bamboo_blocks::entity::JavaRandom;
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
