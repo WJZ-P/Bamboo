@@ -11,10 +11,11 @@ use crate::{
     entity::{
         Entity, EntityKind,
         hanging::{
-            create_painting, item_frame_survives, painting_survives, recalculate_painting,
-            stack_custom_name, stack_painting_variant,
+            attached_event_context, create_painting, item_frame_survives, painting_survives,
+            recalculate_painting, stack_custom_name, stack_painting_variant,
         },
     },
+    game_event::GameEvent,
     interact::InteractionResult,
     item_exchange::ItemExchange,
     world::World,
@@ -94,6 +95,12 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
         _ => return InteractionResult::Pass,
     };
     world.play_sound(position, sound, sounds::NEUTRAL, 1.0, 1.0, false);
+    // `level.gameEvent(player, ENTITY_PLACE, entity.position())`：放置音效之后、
+    // `addFreshEntity` 之前，源是放置的玩家。
+    // `level.gameEvent(player, ENTITY_PLACE, entity.position())`: after the placement sound
+    // and before `addFreshEntity`, with the placing player as the source.
+    let context = attached_event_context(world, Some(ctx.actor.uid));
+    world.game_event(GameEvent::EntityPlace, position, context);
     world.add_prepared_entity(entity);
     world.set_item_exchange(ItemExchange::Shrink);
     InteractionResult::Success
