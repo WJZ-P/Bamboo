@@ -105,6 +105,9 @@
 //! mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --break-self-test <name>]
 //!     让官方 `FallingBlockEntity.tick` 和 `PrimedTnt.tick` 在假世界里跑，
 //!     用 Bamboo 重放，逐刻比较位置、速度和落地后的方块
+//! mc-bamboo-vanilla entity-data <java 路径> [--show N] [--break-self-test]
+//!     每种实体的配对元数据和「回到默认」时发的值，对官方 SynchedEntityData 的槽位、
+//!     序列化器和初始值逐字节核对（对不上原版客户端会断线）
 //! mc-bamboo-vanilla path-type <java 路径> [--break-self-test] [--show N]
 //!     把每个方块状态预算的寻路类型和官方 WalkNodeEvaluator 逐项对拍
 //! mc-bamboo-vanilla move-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -181,6 +184,8 @@ mod components;
 mod dimension_gen;
 #[cfg(feature = "oracle")]
 mod dimension_types_oracle;
+#[cfg(feature = "oracle")]
+mod entity_data_oracle;
 #[cfg(feature = "oracle")]
 mod entity_oracle;
 #[cfg(feature = "oracle")]
@@ -474,6 +479,8 @@ const FLAT_WORLD_SOURCE: &str = "tools/mc-bamboo-vanilla/java/FlatWorldOracle.ja
 #[cfg(feature = "oracle")]
 const CLOCK_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/ClockOracle.java";
 #[cfg(feature = "oracle")]
+const ENTITY_DATA_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/EntityDataOracle.java";
+#[cfg(feature = "oracle")]
 const DIMENSION_TYPES_ORACLE_SOURCE: &str =
     "tools/mc-bamboo-vanilla/java/DimensionTypesOracle.java";
 #[cfg(feature = "oracle")]
@@ -544,6 +551,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla waypoint-oracle <java 路径> [--show N]
       mc-bamboo-vanilla machine <java 路径> [--break-self-test 名字]
       mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --break-self-test <name>]
+      mc-bamboo-vanilla entity-data <java 路径> [--show N] [--break-self-test]
       mc-bamboo-vanilla path-type <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla move-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla mob-oracle <java 路径> [--only 前缀] [--show N]
@@ -689,6 +697,7 @@ fn run() -> Result<(), String> {
         ["transform", java, ref options @ ..] => transform_cli(java, options),
         ["waypoint-oracle", java, ref options @ ..] => waypoint_oracle_cli(java, options),
         ["entity-oracle", java, ref options @ ..] => entity_oracle(java, options),
+        ["entity-data", java, ref options @ ..] => entity_data_cli(java, options),
         ["move-oracle", java, ref options @ ..] => move_oracle(java, options),
         ["mob-oracle", java, ref options @ ..] => mob_oracle(java, options),
         ["path-type", java, ref options @ ..] => path_type_oracle(java, options),
@@ -1477,6 +1486,16 @@ fn dimension_types_cli(java: &str, options: &[&str]) -> Result<(), String> {
 
 #[cfg(not(feature = "oracle"))]
 fn dimension_types_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(feature = "oracle")]
+fn entity_data_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    entity_data_oracle::run(official_program(java, ENTITY_DATA_ORACLE_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn entity_data_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 

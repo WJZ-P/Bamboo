@@ -822,67 +822,12 @@ impl TrackedEntity {
                 .find(|item| EntityData::index(item) == index);
             let item = match now {
                 Some(item) if Some(item) != before => item.clone(),
-                None if matches!(snapshot.data, KindData::Arrow(_)) => match index {
-                    0 => EntityData::SharedFlags(0),
-                    5 => EntityData::NoGravity(false),
-                    entity_types::ARROW_FLAGS => EntityData::ArrowFlags(0),
-                    entity_types::ARROW_PIERCE => EntityData::ArrowPierce(0),
-                    entity_types::ARROW_IN_GROUND => EntityData::ArrowInGround(false),
-                    entity_types::ARROW_COLOR => EntityData::ArrowColor(-1),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::Painting(_)) => match index {
-                    2 => EntityData::NoCustomName,
-                    8 => EntityData::HangingDirection(Direction::South),
-                    9 => EntityData::PaintingVariant(mc_bamboo_data::painting::DEFAULT_VARIANT),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::ItemFrame(_)) => match index {
-                    0 => EntityData::SharedFlags(0),
-                    2 => EntityData::NoCustomName,
-                    8 => EntityData::HangingDirection(Direction::South),
-                    9 => EntityData::ItemFrameItem(ItemStack::empty()),
-                    10 => EntityData::ItemFrameRotation(0),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::AreaEffectCloud(_)) => match index {
-                    8 => EntityData::CloudRadius(
-                        mc_bamboo_blocks::entity::area_effect_cloud::DEFAULT_RADIUS,
-                    ),
-                    9 => EntityData::CloudWaiting(false),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::EndCrystal(_)) => match index {
-                    8 => EntityData::CrystalBeamTarget(None),
-                    9 => EntityData::CrystalShowBottom(true),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::FishingHook(_)) => match index {
-                    8 => EntityData::FishingHookedEntity(0),
-                    9 => EntityData::FishingBiting(false),
-                    _ => continue,
-                },
-                None if before.is_some() && matches!(snapshot.data, KindData::Decor(_)) => {
-                    let KindData::Decor(data) = snapshot.data else {
-                        continue;
-                    };
-                    let Some(item) = decor::decor_default(data, index) else {
+                None if before.is_some() => {
+                    let Some(item) = default_entity_data(&snapshot.data, index) else {
                         continue;
                     };
                     item
                 }
-                None if before.is_some() && matches!(snapshot.data, KindData::Cushion(_)) => {
-                    let Some(item) = decor::cushion_default(index) else {
-                        continue;
-                    };
-                    item
-                }
-                None if before.is_some() => match &snapshot.data {
-                    KindData::Boat(_) => boat_default_data(index),
-                    KindData::Minecart(cart) => minecart_default_data(index, cart),
-                    KindData::Mob(mob) => default_data_for_type(index, mob.mob_type),
-                    _ => default_data_for_type(index, mc_bamboo_blocks::entity::mob::MobType::Cow),
-                },
                 _ => continue,
             };
             out.push(item);
@@ -1794,11 +1739,147 @@ fn vehicle_name_data(name: Option<&mc_bamboo_nbt::Tag>, visible: bool) -> Vec<En
     data
 }
 
+/// 对拍工具用：配对时发的全部非默认元数据，和 [`TrackedEntity::pairing_packets`] 里的那份相同。
+///
+/// For the oracle: every non-default metadata item sent on pairing, the same list
+/// [`TrackedEntity::pairing_packets`] sends.
+#[doc(hidden)]
+pub fn pairing_metadata(snapshot: &Snapshot<'_>) -> Vec<EntityData> {
+    snapshot.data.pairing_values()
+}
+
+/// 对拍工具用：第 `index` 项元数据从非默认回到默认时发的值；`None` 表示不发。
+///
+/// For the oracle: the value sent when metadata slot `index` returns to its
+/// default; `None` means nothing is sent.
+#[doc(hidden)]
+pub fn metadata_reset(snapshot: &Snapshot<'_>, index: u8) -> Option<EntityData> {
+    default_entity_data(&snapshot.data, index)
+}
+
+/// 实体某一项元数据从非默认变回默认时要发的值，穷举每一种 [`KindData`]，
+/// 避免落到无关实体的默认项而发出不匹配的序列化器（客户端 `SynchedEntityData.assignValue`
+/// 会直接抛出 `IllegalStateException`）。
+///
+/// Default value to emit when a metadata slot returns from non-default to default,
+/// matched exhaustively across every [`KindData`] variant so an entity never falls
+/// through to another type's serializer (which throws `IllegalStateException` in
+/// vanilla `SynchedEntityData.assignValue`).
+fn default_entity_data(data: &KindData<'_>, index: u8) -> Option<EntityData> {
+    match data {
+        KindData::FallingBlock { .. } => match index {
+            8 => Some(EntityData::FallingBlockStart(BlockPos::new(0, 0, 0))),
+            _ => None,
+        },
+        KindData::Tnt { .. } => match index {
+            8 => Some(EntityData::TntFuse(PrimedTnt::DEFAULT_FUSE)),
+            _ => None,
+        },
+        KindData::Item(_) | KindData::OminousItemSpawner(_) => match index {
+            8 => Some(EntityData::Item(ItemStack::empty())),
+            _ => None,
+        },
+        // 末影之眼、烟花、火球、雪球一类投掷物的物品官方缺省是自己的物品（不是空），
+        // 而 `setItem` 每次放进新的 `ItemStack`（没有 `equals`），所以总算非默认值、
+        // 配对时总发，不会有「回到默认」。
+        // Eyes of ender, fireworks, fireballs and thrown items default to their own
+        // item (not empty), and `setItem` always stores a fresh `ItemStack` (no
+        // `equals`), so the item is always non-default, always paired and never reset.
+        KindData::EyeOfEnder(_) => None,
+        KindData::ExperienceOrb { .. } => match index {
+            8 => Some(EntityData::ExperienceValue(0)),
+            _ => None,
+        },
+        KindData::WitherSkull(_) => match index {
+            8 => Some(EntityData::WitherSkullDangerous(false)),
+            _ => None,
+        },
+        KindData::FireworkRocket(_) => match index {
+            9 => Some(EntityData::FireworksAttached(None)),
+            10 => Some(EntityData::FireworksShotAtAngle(false)),
+            _ => None,
+        },
+        KindData::SmallFireball(_) | KindData::LargeFireball(_) => match index {
+            0 => Some(EntityData::SharedFlags(0)),
+            _ => None,
+        },
+        KindData::Egg(_) | KindData::SplashPotion(_) => match index {
+            0 => Some(EntityData::SharedFlags(0)),
+            5 => Some(EntityData::NoGravity(false)),
+            _ => None,
+        },
+        KindData::Arrow(arrow) => {
+            use mc_bamboo_blocks::entity::arrow::ArrowVariant;
+            let trident = matches!(arrow.variant, ArrowVariant::Trident);
+            // 只有普通箭（药水箭）有 `Arrow.ID_EFFECT_COLOR`；光灵箭到 10 号为止。
+            // Only the plain (tipped) arrow has `Arrow.ID_EFFECT_COLOR`; a spectral
+            // arrow ends at index 10.
+            let tipped = matches!(arrow.variant, ArrowVariant::Normal);
+            match index {
+                0 => Some(EntityData::SharedFlags(0)),
+                5 => Some(EntityData::NoGravity(false)),
+                entity_types::ARROW_FLAGS => Some(EntityData::ArrowFlags(0)),
+                entity_types::ARROW_PIERCE => Some(EntityData::ArrowPierce(0)),
+                entity_types::ARROW_IN_GROUND => Some(EntityData::ArrowInGround(false)),
+                entity_types::TRIDENT_LOYALTY if trident => Some(EntityData::TridentLoyalty(0)),
+                entity_types::TRIDENT_FOIL if trident => Some(EntityData::TridentFoil(false)),
+                entity_types::ARROW_COLOR if tipped => Some(EntityData::ArrowColor(-1)),
+                _ => None,
+            }
+        }
+        KindData::Painting(_) => match index {
+            2 => Some(EntityData::NoCustomName),
+            8 => Some(EntityData::HangingDirection(Direction::South)),
+            9 => Some(EntityData::PaintingVariant(
+                mc_bamboo_data::painting::DEFAULT_VARIANT,
+            )),
+            _ => None,
+        },
+        KindData::ItemFrame(_) => match index {
+            0 => Some(EntityData::SharedFlags(0)),
+            2 => Some(EntityData::NoCustomName),
+            8 => Some(EntityData::HangingDirection(Direction::South)),
+            9 => Some(EntityData::ItemFrameItem(ItemStack::empty())),
+            10 => Some(EntityData::ItemFrameRotation(0)),
+            _ => None,
+        },
+        KindData::AreaEffectCloud(_) => match index {
+            8 => Some(EntityData::CloudRadius(
+                mc_bamboo_blocks::entity::area_effect_cloud::DEFAULT_RADIUS,
+            )),
+            9 => Some(EntityData::CloudWaiting(false)),
+            _ => None,
+        },
+        KindData::EndCrystal(_) => match index {
+            8 => Some(EntityData::CrystalBeamTarget(None)),
+            9 => Some(EntityData::CrystalShowBottom(true)),
+            _ => None,
+        },
+        KindData::FishingHook(_) => match index {
+            8 => Some(EntityData::FishingHookedEntity(0)),
+            9 => Some(EntityData::FishingBiting(false)),
+            _ => None,
+        },
+        KindData::Boat(_) => boat_default_data(index),
+        KindData::Minecart(cart) => minecart_default_data(index, cart),
+        KindData::Decor(data) => decor::decor_default(data, index),
+        KindData::Cushion(_) => decor::cushion_default(index),
+        KindData::Mob(mob) => default_data_for_type(index, mob.mob_type),
+        KindData::LightningBolt
+        | KindData::WindCharge(_)
+        | KindData::DragonFireball(_)
+        | KindData::ShulkerBullet(_)
+        | KindData::LlamaSpit(_)
+        | KindData::LeashKnot
+        | KindData::EvokerFangs => None,
+    }
+}
+
 /// 船某一项元数据从非默认变回默认时要发的值（官方 `defineSynchedData` 的默认值）。
 ///
 /// The default to send when a boat metadata entry returns to its default.
-fn boat_default_data(index: u8) -> EntityData {
-    match index {
+fn boat_default_data(index: u8) -> Option<EntityData> {
+    Some(match index {
         2 => EntityData::NoCustomName,
         3 => EntityData::CustomNameVisible(false),
         8 => EntityData::BoatHurtTime(0),
@@ -1807,9 +1888,8 @@ fn boat_default_data(index: u8) -> EntityData {
         11 => EntityData::BoatPaddleLeft(false),
         12 => EntityData::BoatPaddleRight(false),
         13 => EntityData::BoatBubbleTime(0),
-        // 船不会产生别的 index；给一个无害的兜底。
-        _ => EntityData::BoatHurtTime(0),
-    }
+        _ => return None,
+    })
 }
 
 /// 矿车某一项元数据从非默认变回默认时要发的值（`defineSynchedData` 的默认值）。
@@ -1818,11 +1898,15 @@ fn boat_default_data(index: u8) -> EntityData {
 fn minecart_default_data(
     index: u8,
     cart: &mc_bamboo_blocks::entity::minecart::MinecartPublic,
-) -> EntityData {
-    let default_offset =
-        mc_bamboo_blocks::entity::minecart::MinecartKind::from_entity_type(cart.entity_type)
-            .map_or(6, |kind| kind.default_display_offset());
-    match index {
+) -> Option<EntityData> {
+    use mc_bamboo_blocks::entity::minecart::MinecartKind;
+    let kind = MinecartKind::from_entity_type(cart.entity_type);
+    let default_offset = kind.map_or(6, MinecartKind::default_display_offset);
+    // 13、14 只有命令方块矿车（命令、输出）和动力矿车（13 号燃料）有。
+    // Only command block minecarts (command, output) and furnace minecarts (13, fuel)
+    // have indices 13 and 14.
+    let command = cart.success_count.is_some() || kind == Some(MinecartKind::CommandBlock);
+    Some(match index {
         2 => EntityData::NoCustomName,
         3 => EntityData::CustomNameVisible(false),
         8 => EntityData::BoatHurtTime(0),
@@ -1830,36 +1914,42 @@ fn minecart_default_data(
         10 => EntityData::BoatDamage(0.0),
         11 => EntityData::MinecartDisplayBlock(None),
         12 => EntityData::MinecartDisplayOffset(default_offset),
-        13 if cart.success_count.is_some() => EntityData::MinecartCommand(String::new()),
-        13 => EntityData::MinecartFuel(false),
-        14 => EntityData::MinecartCommandOutput(mc_bamboo_nbt::Tag::String(String::new())),
-        _ => EntityData::BoatHurtTime(0),
-    }
+        13 if command => EntityData::MinecartCommand(String::new()),
+        13 if kind == Some(MinecartKind::Furnace) => EntityData::MinecartFuel(false),
+        14 if command => {
+            EntityData::MinecartCommandOutput(mc_bamboo_nbt::Tag::String(String::new()))
+        }
+        _ => return None,
+    })
 }
 
 /// 某个元数据 index 的默认值，用于「从非默认变回默认」时发一条。
-/// 牛能变成非默认的只有这些项，其余 index 官方不会走到这里。
 ///
-/// The default value of a metadata index, sent when an item returns to its
-/// default. Only these cow indices can become non-default.
-fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType) -> EntityData {
+/// The default value of a mob metadata index, sent when an item returns to its
+/// default.
+fn default_data_for_type(
+    index: u8,
+    kind: mc_bamboo_blocks::entity::mob::MobType,
+) -> Option<EntityData> {
     use mc_bamboo_data::entity_types as facts;
     if kind == mc_bamboo_blocks::entity::mob::MobType::Mannequin {
         match index {
             15 => {
-                return EntityData::MainHand(mc_bamboo_protocol::packet::play::HumanoidArm::Right);
+                return Some(EntityData::MainHand(
+                    mc_bamboo_protocol::packet::play::HumanoidArm::Right,
+                ));
             }
-            16 => return EntityData::ModelCustomisation(0),
+            16 => return Some(EntityData::ModelCustomisation(0)),
             17 => {
-                return EntityData::MannequinProfile(Box::new(
+                return Some(EntityData::MannequinProfile(Box::new(
                     mc_bamboo_protocol::components::value::ResolvableProfile::empty(),
-                ));
+                )));
             }
-            18 => return EntityData::MannequinImmovable(false),
+            18 => return Some(EntityData::MannequinImmovable(false)),
             19 => {
-                return EntityData::MannequinDescription(Some(
+                return Some(EntityData::MannequinDescription(Some(
                     mc_bamboo_blocks::entity::mob::mannequin::Mannequin::label().clone(),
-                ));
+                )));
             }
             _ => {}
         }
@@ -1867,111 +1957,137 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     if kind == mc_bamboo_blocks::entity::mob::MobType::ArmorStand {
         use mc_bamboo_blocks::entity::mob::armor_stand as stand;
         let rot = |r: stand::Rotations| [r.x, r.y, r.z];
-        return match index {
-            0 => EntityData::SharedFlags(0),
-            1 => EntityData::AirSupply(300),
-            2 => EntityData::NoCustomName,
-            3 => EntityData::CustomNameVisible(false),
-            4 => EntityData::Silent(false),
-            5 => EntityData::NoGravity(false),
-            6 => EntityData::Pose(mc_bamboo_protocol::packet::play::Pose::Standing),
-            7 => EntityData::TicksFrozen(0),
-            8 => EntityData::LivingFlags(0),
-            9 => EntityData::Health(1.0),
-            10 => EntityData::EffectParticles(Vec::new()),
-            11 => EntityData::EffectAmbience(false),
-            14 => EntityData::SleepingPos(None),
-            15 => EntityData::ArmorStandFlags(0),
-            16 => EntityData::ArmorStandHeadPose(rot(stand::DEFAULT_HEAD_POSE)),
-            17 => EntityData::ArmorStandBodyPose(rot(stand::DEFAULT_BODY_POSE)),
-            18 => EntityData::ArmorStandLeftArmPose(rot(stand::DEFAULT_LEFT_ARM_POSE)),
-            19 => EntityData::ArmorStandRightArmPose(rot(stand::DEFAULT_RIGHT_ARM_POSE)),
-            20 => EntityData::ArmorStandLeftLegPose(rot(stand::DEFAULT_LEFT_LEG_POSE)),
-            21 => EntityData::ArmorStandRightLegPose(rot(stand::DEFAULT_RIGHT_LEG_POSE)),
-            _ => EntityData::SharedFlags(0),
-        };
+        match index {
+            15 => return Some(EntityData::ArmorStandFlags(0)),
+            16 => {
+                return Some(EntityData::ArmorStandHeadPose(rot(
+                    stand::DEFAULT_HEAD_POSE,
+                )));
+            }
+            17 => {
+                return Some(EntityData::ArmorStandBodyPose(rot(
+                    stand::DEFAULT_BODY_POSE,
+                )));
+            }
+            18 => {
+                return Some(EntityData::ArmorStandLeftArmPose(rot(
+                    stand::DEFAULT_LEFT_ARM_POSE,
+                )));
+            }
+            19 => {
+                return Some(EntityData::ArmorStandRightArmPose(rot(
+                    stand::DEFAULT_RIGHT_ARM_POSE,
+                )));
+            }
+            20 => {
+                return Some(EntityData::ArmorStandLeftLegPose(rot(
+                    stand::DEFAULT_LEFT_LEG_POSE,
+                )));
+            }
+            21 => {
+                return Some(EntityData::ArmorStandRightLegPose(rot(
+                    stand::DEFAULT_RIGHT_LEG_POSE,
+                )));
+            }
+            _ => {}
+        }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::HappyGhast {
         use mc_bamboo_protocol::packet::play::{HAPPY_GHAST_LEASH_HOLDER, HAPPY_GHAST_STAYS_STILL};
-        return match index {
-            HAPPY_GHAST_LEASH_HOLDER => EntityData::HappyGhastLeashHolder(false),
-            HAPPY_GHAST_STAYS_STILL => EntityData::HappyGhastStaysStill(false),
-            0 => EntityData::SharedFlags(0),
-            1 => EntityData::AirSupply(300),
-            3 => EntityData::CustomNameVisible(false),
-            4 => EntityData::Silent(false),
-            5 => EntityData::NoGravity(false),
-            6 => EntityData::Pose(mc_bamboo_protocol::packet::play::Pose::Standing),
-            7 => EntityData::TicksFrozen(0),
-            8 => EntityData::LivingFlags(0),
-            9 => EntityData::Health(1.0),
-            14 => EntityData::SleepingPos(None),
-            15 => EntityData::MobFlags(0),
-            16 => EntityData::Baby(false),
-            17 => EntityData::AgeLocked(false),
-            2 => EntityData::NoCustomName,
-            _ => EntityData::SharedFlags(0),
-        };
+        match index {
+            HAPPY_GHAST_LEASH_HOLDER => return Some(EntityData::HappyGhastLeashHolder(false)),
+            HAPPY_GHAST_STAYS_STILL => return Some(EntityData::HappyGhastStaysStill(false)),
+            _ => {}
+        }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Shulker {
         use mc_bamboo_protocol::packet::play::{SHULKER_ATTACH_FACE, SHULKER_COLOR, SHULKER_PEEK};
         match index {
             SHULKER_ATTACH_FACE => {
-                return EntityData::ShulkerAttachFace(mc_bamboo_core::Direction::Down);
+                return Some(EntityData::ShulkerAttachFace(
+                    mc_bamboo_core::Direction::Down,
+                ));
             }
-            SHULKER_PEEK => return EntityData::ShulkerPeek(0),
+            SHULKER_PEEK => return Some(EntityData::ShulkerPeek(0)),
             SHULKER_COLOR => {
-                return EntityData::ShulkerColor(mc_bamboo_blocks::entity::mob::shulker::NO_COLOR);
+                return Some(EntityData::ShulkerColor(
+                    mc_bamboo_blocks::entity::mob::shulker::NO_COLOR,
+                ));
             }
             _ => {}
         }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Creaking {
-        return match index {
-            facts::CREAKING_CAN_MOVE => EntityData::CreakingCanMove(true),
-            facts::CREAKING_IS_ACTIVE => EntityData::CreakingActive(false),
-            facts::CREAKING_IS_TEARING_DOWN => EntityData::CreakingTearingDown(false),
-            facts::CREAKING_HOME_POS => EntityData::CreakingHomePos(None),
-            _ => EntityData::SharedFlags(0),
-        };
+        match index {
+            facts::CREAKING_CAN_MOVE => return Some(EntityData::CreakingCanMove(true)),
+            facts::CREAKING_IS_ACTIVE => return Some(EntityData::CreakingActive(false)),
+            facts::CREAKING_IS_TEARING_DOWN => {
+                return Some(EntityData::CreakingTearingDown(false));
+            }
+            facts::CREAKING_HOME_POS => return Some(EntityData::CreakingHomePos(None)),
+            _ => {}
+        }
     }
     // `Warden.CLIENT_ANGER_LEVEL` 占 index 16 的 INT（不是 `AgeableMob.Baby` 的 BOOL）。
     // `Warden.CLIENT_ANGER_LEVEL` is the INT at index 16 (not `AgeableMob.Baby`'s BOOL).
     if kind == mc_bamboo_blocks::entity::mob::MobType::Warden && index == 16 {
-        return EntityData::ClientAngerLevel(0);
+        return Some(EntityData::ClientAngerLevel(0));
     }
-    // 猪灵一系的 16–19 都是缺省假的布尔。
-    // The piglin family's 16–19 are booleans defaulting to false.
-    if mc_bamboo_blocks::entity::mob::piglin::is_piglin(kind) && (16..=19).contains(&index) {
-        return EntityData::PiglinFlag {
-            index,
-            value: false,
-        };
+    // 猪灵一系的 16 和猪灵自己的 17–19 都是缺省假的布尔；猪灵蛮兵到 16 为止。
+    // The piglin family's 16 and the piglin's own 17–19 are booleans defaulting to
+    // false; a piglin brute ends at 16.
+    if mc_bamboo_blocks::entity::mob::piglin::is_piglin(kind) && index >= 16 {
+        return (index == 16 || (kind == MobType::Piglin && index <= 19)).then_some(
+            EntityData::PiglinFlag {
+                index,
+                value: false,
+            },
+        );
+    }
+    // 这几种 `Monster` 后面没有 16 号布尔：16 起要么不存在，要么是别的类型（恼鬼的标志
+    // 字节、凋灵的目标 INT）。Bamboo 不同步这些项，回默认也就什么都不发。
+    // These monsters have no boolean at 16: from 16 on the slots either do not exist
+    // or hold another type (the vex flags byte, the wither target INTs). Bamboo does
+    // not sync them, so nothing is reset either.
+    if index >= 16
+        && matches!(
+            kind,
+            MobType::Breeze
+                | MobType::Endermite
+                | MobType::Giant
+                | MobType::Parched
+                | MobType::Silverfish
+                | MobType::Stray
+                | MobType::WitherSkeleton
+                | MobType::Vex
+                | MobType::Wither
+        )
+    {
+        return None;
     }
     // `Allay.DATA_DANCING` 缺省假、`DATA_CAN_DUPLICATE` 缺省真。
     if kind == mc_bamboo_blocks::entity::mob::MobType::Allay {
-        return match index {
-            16 => EntityData::AllayDancing(false),
-            17 => EntityData::AllayCanDuplicate(true),
-            _ => EntityData::MobFlags(0),
-        };
+        match index {
+            16 => return Some(EntityData::AllayDancing(false)),
+            17 => return Some(EntityData::AllayCanDuplicate(true)),
+            _ => {}
+        }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::ZombieVillager {
         use mc_bamboo_data::villager;
-        return match index {
+        match index {
             villager::ZOMBIE_VILLAGER_CONVERTING_INDEX => {
-                EntityData::ZombieVillagerConverting(false)
+                return Some(EntityData::ZombieVillagerConverting(false));
             }
-            villager::ZOMBIE_VILLAGER_DATA_INDEX => EntityData::ZombieVillagerData {
-                kind: villager::type_id(villager::DEFAULT_TYPE).unwrap_or(0),
-                profession: villager::profession_id(villager::NONE_PROFESSION).unwrap_or(0),
-                level: villager::MIN_VILLAGER_LEVEL,
-            },
+            // 官方初始值每个实例随机（`initializeZombieVillagerData`），配对时总发，不回默认。
+            // The official initial value is random per instance
+            // (`initializeZombieVillagerData`); it is always paired and never reset.
+            villager::ZOMBIE_VILLAGER_DATA_INDEX => return None,
             villager::ZOMBIE_VILLAGER_DATA_FINALIZED_INDEX => {
-                EntityData::ZombieVillagerDataFinalized(false)
+                return Some(EntityData::ZombieVillagerDataFinalized(false));
             }
-            _ => EntityData::SharedFlags(0),
-        };
+            _ => {}
+        }
     }
     // `AbstractVillager.DATA_UNHAPPY_COUNTER` 也定义在流浪商人身上，index 相同。
     // `AbstractVillager.DATA_UNHAPPY_COUNTER` also belongs to the wandering trader.
@@ -1982,35 +2098,35 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     ) {
         use mc_bamboo_data::villager;
         match index {
-            villager::UNHAPPY_COUNTER_INDEX => return EntityData::VillagerUnhappy(0),
+            villager::UNHAPPY_COUNTER_INDEX => return Some(EntityData::VillagerUnhappy(0)),
             villager::VILLAGER_DATA_INDEX
                 if kind == mc_bamboo_blocks::entity::mob::MobType::Villager =>
             {
-                return EntityData::VillagerData {
+                return Some(EntityData::VillagerData {
                     kind: villager::type_id(villager::DEFAULT_TYPE).unwrap_or(0),
                     profession: villager::profession_id(villager::NONE_PROFESSION).unwrap_or(0),
                     level: villager::MIN_VILLAGER_LEVEL,
-                };
+                });
             }
             villager::VILLAGER_DATA_FINALIZED_INDEX
                 if kind == mc_bamboo_blocks::entity::mob::MobType::Villager =>
             {
-                return EntityData::VillagerDataFinalized(false);
+                return Some(EntityData::VillagerDataFinalized(false));
             }
             _ => {}
         }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Bee {
-        return match index {
-            facts::BEE_FLAGS => EntityData::BeeFlags(0),
-            facts::BEE_ANGER_END_TIME => EntityData::BeeAngerEndTime(-1),
-            _ => EntityData::MobFlags(0),
-        };
+        match index {
+            facts::BEE_FLAGS => return Some(EntityData::BeeFlags(0)),
+            facts::BEE_ANGER_END_TIME => return Some(EntityData::BeeAngerEndTime(-1)),
+            _ => {}
+        }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Wolf
         && let Some(data) = wolf_default_data(index)
     {
-        return data;
+        return Some(data);
     }
     if kind.is_equine() && index >= mc_bamboo_data::entity_types::HORSE_FLAGS {
         return equine_default_data(index, kind);
@@ -2018,15 +2134,15 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     if kind == mc_bamboo_blocks::entity::mob::MobType::Armadillo
         && index == mc_bamboo_data::entity_types::ARMADILLO_STATE
     {
-        return EntityData::ArmadilloState(0);
+        return Some(EntityData::ArmadilloState(0));
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::CopperGolem {
         use mc_bamboo_data::entity_types as facts;
         match index {
             facts::COPPER_GOLEM_WEATHER_STATE => {
-                return EntityData::CopperGolemWeatherState(0);
+                return Some(EntityData::CopperGolemWeatherState(0));
             }
-            facts::COPPER_GOLEM_STATE => return EntityData::CopperGolemState(0),
+            facts::COPPER_GOLEM_STATE => return Some(EntityData::CopperGolemState(0)),
             _ => {}
         }
     }
@@ -2035,31 +2151,31 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
         match index {
             facts::FROG_VARIANT => {
                 let variant = mc_bamboo_blocks::entity::mob::frog::Variant::default();
-                return EntityData::FrogVariant(variant.network_id());
+                return Some(EntityData::FrogVariant(variant.network_id()));
             }
-            facts::FROG_TONGUE_TARGET => return EntityData::FrogTongueTarget(None),
+            facts::FROG_TONGUE_TARGET => return Some(EntityData::FrogTongueTarget(None)),
             _ => {}
         }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Hoglin
         && index == mc_bamboo_protocol::packet::play::HOGLIN_IMMUNE_TO_ZOMBIFICATION
     {
-        return EntityData::HoglinImmuneToZombification(false);
+        return Some(EntityData::HoglinImmuneToZombification(false));
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Goat {
         use mc_bamboo_data::entity_types as facts;
         match index {
-            facts::GOAT_SCREAMING => return EntityData::GoatScreaming(false),
-            facts::GOAT_LEFT_HORN => return EntityData::GoatLeftHorn(true),
-            facts::GOAT_RIGHT_HORN => return EntityData::GoatRightHorn(true),
+            facts::GOAT_SCREAMING => return Some(EntityData::GoatScreaming(false)),
+            facts::GOAT_LEFT_HORN => return Some(EntityData::GoatLeftHorn(true)),
+            facts::GOAT_RIGHT_HORN => return Some(EntityData::GoatRightHorn(true)),
             _ => {}
         }
     }
     if mc_bamboo_blocks::entity::mob::guardian::is_guardian(kind) {
         use mc_bamboo_data::entity_types as facts;
         match index {
-            facts::GUARDIAN_MOVING => return EntityData::GuardianMoving(false),
-            facts::GUARDIAN_ATTACK_TARGET => return EntityData::GuardianAttackTarget(0),
+            facts::GUARDIAN_MOVING => return Some(EntityData::GuardianMoving(false)),
+            facts::GUARDIAN_ATTACK_TARGET => return Some(EntityData::GuardianAttackTarget(0)),
             _ => {}
         }
     }
@@ -2075,26 +2191,26 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
             0
         };
         if index == facts::IRON_GOLEM_FLAGS {
-            return EntityData::GolemFlags(default);
+            return Some(EntityData::GolemFlags(default));
         }
     }
     if let Some(data) = farm_default_data(index, kind) {
-        return data;
+        return Some(data);
     }
     if mc_bamboo_blocks::entity::mob::nautilus::is_nautilus(kind) {
         use mc_bamboo_data::entity_types as facts;
         match index {
-            facts::NAUTILUS_DASH => return EntityData::NautilusDash(false),
-            facts::ZOMBIE_NAUTILUS_VARIANT => {
-                return EntityData::ZombieNautilusVariant(0);
+            facts::NAUTILUS_DASH => return Some(EntityData::NautilusDash(false)),
+            facts::ZOMBIE_NAUTILUS_VARIANT if kind == MobType::ZombieNautilus => {
+                return Some(EntityData::ZombieNautilusVariant(0));
             }
-            facts::TAME_FLAGS => return EntityData::TameFlags(0),
-            facts::TAME_OWNER => return EntityData::TameOwner(None),
+            facts::TAME_FLAGS => return Some(EntityData::TameFlags(0)),
+            facts::TAME_OWNER => return Some(EntityData::TameOwner(None)),
             _ => {}
         }
     }
     if let Some(data) = fish_default_data(index, kind) {
-        return data;
+        return Some(data);
     }
     // 海豚 / 美西螈的 18、19、20 是它们自己的元数据，不是牛的花色和叫声。
     // A dolphin / axolotl's 18, 19, 20 are their own accessors, not cow variants.
@@ -2102,19 +2218,19 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     use mc_bamboo_data::entity_types as water_facts;
     match (kind, index) {
         (MobType::Dolphin, water_facts::DOLPHIN_GOT_FISH) => {
-            return EntityData::DolphinGotFish(false);
+            return Some(EntityData::DolphinGotFish(false));
         }
         (MobType::Dolphin, water_facts::DOLPHIN_MOISTNESS) => {
-            return EntityData::DolphinMoistness(2400);
+            return Some(EntityData::DolphinMoistness(2400));
         }
         (MobType::Axolotl, water_facts::AXOLOTL_VARIANT) => {
-            return EntityData::AxolotlVariant(0);
+            return Some(EntityData::AxolotlVariant(0));
         }
         (MobType::Axolotl, water_facts::AXOLOTL_PLAYING_DEAD) => {
-            return EntityData::AxolotlPlayingDead(false);
+            return Some(EntityData::AxolotlPlayingDead(false));
         }
         (MobType::Axolotl, water_facts::AXOLOTL_FROM_BUCKET) => {
-            return EntityData::AxolotlFromBucket(false);
+            return Some(EntityData::AxolotlFromBucket(false));
         }
         _ => {}
     }
@@ -2125,9 +2241,9 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     if kind == mc_bamboo_blocks::entity::mob::MobType::Sniffer {
         use mc_bamboo_data::entity_types as facts;
         match index {
-            facts::SNIFFER_STATE => return EntityData::SnifferState(0),
+            facts::SNIFFER_STATE => return Some(EntityData::SnifferState(0)),
             facts::SNIFFER_DROP_SEED_AT_TICK => {
-                return EntityData::SnifferDropSeedAtTick(0);
+                return Some(EntityData::SnifferDropSeedAtTick(0));
             }
             _ => {}
         }
@@ -2139,28 +2255,30 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     if kind == mc_bamboo_blocks::entity::mob::MobType::Turtle {
         use mc_bamboo_data::entity_types as facts;
         match index {
-            facts::TURTLE_HAS_EGG => return EntityData::TurtleHasEgg(false),
-            facts::TURTLE_LAYING_EGG => return EntityData::TurtleLayingEgg(false),
+            facts::TURTLE_HAS_EGG => return Some(EntityData::TurtleHasEgg(false)),
+            facts::TURTLE_LAYING_EGG => return Some(EntityData::TurtleLayingEgg(false)),
             _ => {}
         }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Strider {
         use mc_bamboo_protocol::packet::play::{STRIDER_BOOST_TIME, STRIDER_SUFFOCATING};
         match index {
-            STRIDER_BOOST_TIME => return EntityData::StriderBoostTime(0),
-            STRIDER_SUFFOCATING => return EntityData::StriderSuffocating(false),
+            STRIDER_BOOST_TIME => return Some(EntityData::StriderBoostTime(0)),
+            STRIDER_SUFFOCATING => return Some(EntityData::StriderSuffocating(false)),
             _ => {}
         }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Pig {
         use mc_bamboo_data::entity_types as facts;
         match index {
-            facts::PIG_BOOST_TIME => return EntityData::PigBoostTime(0),
+            facts::PIG_BOOST_TIME => return Some(EntityData::PigBoostTime(0)),
             facts::PIG_VARIANT => {
-                return EntityData::PigVariant(pig_variant_id("minecraft:temperate"));
+                return Some(EntityData::PigVariant(pig_variant_id(
+                    "minecraft:temperate",
+                )));
             }
             facts::PIG_SOUND_VARIANT => {
-                return EntityData::PigSoundVariant(pig_sound_variant_default());
+                return Some(EntityData::PigSoundVariant(pig_sound_variant_default()));
             }
             _ => {}
         }
@@ -2168,53 +2286,59 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     if kind == mc_bamboo_blocks::entity::mob::MobType::Enderman {
         use mc_bamboo_data::entity_types as facts;
         match index {
-            facts::ENDERMAN_CARRY_STATE => return EntityData::EndermanCarried(None),
-            facts::ENDERMAN_CREEPY => return EntityData::EndermanCreepy(false),
-            facts::ENDERMAN_STARED_AT => return EntityData::EndermanStaredAt(false),
+            facts::ENDERMAN_CARRY_STATE => return Some(EntityData::EndermanCarried(None)),
+            facts::ENDERMAN_CREEPY => return Some(EntityData::EndermanCreepy(false)),
+            facts::ENDERMAN_STARED_AT => return Some(EntityData::EndermanStaredAt(false)),
             _ => {}
         }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Creeper {
         use mc_bamboo_data::entity_types as facts;
         match index {
-            facts::CREEPER_SWELL_DIR => return EntityData::CreeperSwellDir(-1),
-            facts::CREEPER_POWERED => return EntityData::CreeperPowered(false),
-            facts::CREEPER_IGNITED => return EntityData::CreeperIgnited(false),
+            facts::CREEPER_SWELL_DIR => return Some(EntityData::CreeperSwellDir(-1)),
+            facts::CREEPER_POWERED => return Some(EntityData::CreeperPowered(false)),
+            facts::CREEPER_IGNITED => return Some(EntityData::CreeperIgnited(false)),
             _ => {}
         }
     }
     if kind.climbs_walls() {
         use mc_bamboo_data::entity_types as facts;
         if index == facts::SPIDER_FLAGS {
-            return EntityData::SpiderFlags(0);
+            return Some(EntityData::SpiderFlags(0));
         }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Blaze
         && index == mc_bamboo_protocol::packet::play::BLAZE_FLAGS
     {
-        return EntityData::BlazeFlags(0);
+        return Some(EntityData::BlazeFlags(0));
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::EnderDragon && index == 16 {
-        return EntityData::DragonPhase(mc_bamboo_blocks::entity::mob::ender_dragon::HOVERING);
+        return Some(EntityData::DragonPhase(
+            mc_bamboo_blocks::entity::mob::ender_dragon::HOVERING,
+        ));
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Ghast
         && index == mc_bamboo_protocol::packet::play::GHAST_IS_CHARGING
     {
-        return EntityData::GhastCharging(false);
+        return Some(EntityData::GhastCharging(false));
     }
-    match (index, kind.uses_baby_metadata()) {
+    // 女巫的 index 17 是 `DATA_USING_ITEM`（BOOLEAN），掠夺者的 index 17 是
+    // `IS_CHARGING_CROSSBOW`（同为 BOOLEAN）。
+    // Witch index 17 is `DATA_USING_ITEM` (BOOLEAN); pillager index 17 is
+    // `IS_CHARGING_CROSSBOW` (also BOOLEAN).
+    if matches!(kind, MobType::Witch | MobType::Pillager) && index == 17 {
+        return Some(EntityData::WitchUsingItem(false));
+    }
+    Some(match (index, kind.uses_baby_metadata()) {
         (16, true) => EntityData::Baby(false),
-        // 女巫的 index 17 是 `DATA_USING_ITEM`（BOOLEAN），不是僵尸的特殊类型。
-        //
-        // The witch's index 17 is `DATA_USING_ITEM` (a boolean), not the zombie special type.
-        (17, true) if kind == mc_bamboo_blocks::entity::mob::MobType::Witch => {
-            EntityData::WitchUsingItem(false)
-        }
-        (17, true) => EntityData::SpecialType(0),
-        (18, true) => EntityData::DrownedConverting(false),
+        // 疣猪兽只有 16 号的幼年，17、18 是僵尸自己的。
+        // A zoglin only has the baby flag at 16; 17 and 18 belong to zombies.
+        (17, true) if kind.is_zombie() => EntityData::SpecialType(0),
+        (18, true) if kind.is_zombie() => EntityData::DrownedConverting(false),
         _ => match index {
             0 => EntityData::SharedFlags(0),
-            1 => EntityData::AirSupply(300),
+            1 => EntityData::AirSupply(kind.max_air_supply()),
+            2 => EntityData::NoCustomName,
             3 => EntityData::CustomNameVisible(false),
             4 => EntityData::Silent(false),
             5 => EntityData::NoGravity(false),
@@ -2222,34 +2346,26 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
             7 => EntityData::TicksFrozen(0),
             8 => EntityData::LivingFlags(0),
             9 => EntityData::Health(1.0),
+            10 => EntityData::EffectParticles(Vec::new()),
+            11 => EntityData::EffectAmbience(false),
             14 => EntityData::SleepingPos(None),
             15 => EntityData::MobFlags(0),
             16 => EntityData::Baby(false),
-            17 => EntityData::AgeLocked(false),
-            entity_types::RABBIT_VARIANT
-                if kind == mc_bamboo_blocks::entity::mob::MobType::Rabbit =>
-            {
-                EntityData::RabbitVariant(0)
-            }
-            entity_types::FOX_TYPE if kind == mc_bamboo_blocks::entity::mob::MobType::Fox => {
-                EntityData::FoxType(0)
-            }
-            entity_types::FOX_FLAGS if kind == mc_bamboo_blocks::entity::mob::MobType::Fox => {
-                EntityData::FoxFlags(0)
-            }
-            entity_types::FOX_TRUSTED_0 | entity_types::FOX_TRUSTED_1
-                if kind == mc_bamboo_blocks::entity::mob::MobType::Fox =>
-            {
+            // `AgeableMob.AGE_LOCKED` 只在可长大的生物上；怪物的 17 号是别的东西。
+            // `AgeableMob.AGE_LOCKED` exists on ageable mobs only; a monster's 17 is
+            // something else.
+            17 if kind.is_ageable() => EntityData::AgeLocked(false),
+            entity_types::RABBIT_VARIANT if kind == MobType::Rabbit => EntityData::RabbitVariant(0),
+            entity_types::FOX_TYPE if kind == MobType::Fox => EntityData::FoxType(0),
+            entity_types::FOX_FLAGS if kind == MobType::Fox => EntityData::FoxFlags(0),
+            entity_types::FOX_TRUSTED_0 | entity_types::FOX_TRUSTED_1 if kind == MobType::Fox => {
                 EntityData::FoxTrusted(index, None)
             }
-            18 => EntityData::CowVariant(1),
-            19 => EntityData::CowSoundVariant(0),
-            // `CustomName` 是 optional component，空时写 boolean false。
-            // `CustomName` is an optional component; absent is a false boolean.
-            2 => EntityData::NoCustomName,
-            _ => EntityData::SharedFlags(0),
+            18 if kind == MobType::Cow => EntityData::CowVariant(1),
+            19 if kind == MobType::Cow => EntityData::CowSoundVariant(0),
+            _ => return None,
         },
-    }
+    })
 }
 
 /// 牛的全部非默认元数据，按 index 升序。官方 `SynchedEntityData.getNonDefaultValues`
@@ -2350,7 +2466,10 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
     if mob.dying {
         out.push(EntityData::Pose(Pose::Dying));
     }
-    if mob.air_supply != 300 {
+    // `Entity.defineSynchedData` 的初始氧气是 `getMaxAirSupply()`：海豚 4800、美西螈 6000。
+    // The initial air in `Entity.defineSynchedData` is `getMaxAirSupply()`: 4800 for
+    // dolphins and 6000 for axolotls.
+    if mob.air_supply != mob.mob_type.max_air_supply() {
         out.push(EntityData::AirSupply(mob.air_supply));
     }
     if let Some(name) = &mob.custom_name {
@@ -2500,16 +2619,30 @@ fn fox_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
 /// 马科自己那几项的默认值：标志 0、花色 0、没箱子、力量 0。
 ///
 /// Defaults of the equine items: no flags, variant 0, no chest, strength 0.
-fn equine_default_data(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType) -> EntityData {
+fn equine_default_data(
+    index: u8,
+    kind: mc_bamboo_blocks::entity::mob::MobType,
+) -> Option<EntityData> {
     use mc_bamboo_blocks::entity::mob::MobType;
     use mc_bamboo_data::entity_types::{HORSE_FLAGS, LLAMA_STRENGTH, LLAMA_VARIANT};
-    match index {
+    Some(match index {
         HORSE_FLAGS => EntityData::HorseFlags(0),
-        LLAMA_STRENGTH => EntityData::LlamaStrength(0),
-        LLAMA_VARIANT => EntityData::LlamaVariant(0),
-        _ if kind == MobType::Horse => EntityData::HorseVariant(0),
-        _ => EntityData::HorseChest(false),
-    }
+        LLAMA_STRENGTH if matches!(kind, MobType::Llama | MobType::TraderLlama) => {
+            EntityData::LlamaStrength(0)
+        }
+        LLAMA_VARIANT if matches!(kind, MobType::Llama | MobType::TraderLlama) => {
+            EntityData::LlamaVariant(0)
+        }
+        19 if kind == MobType::Horse => EntityData::HorseVariant(0),
+        19 if matches!(
+            kind,
+            MobType::Donkey | MobType::Mule | MobType::Llama | MobType::TraderLlama
+        ) =>
+        {
+            EntityData::HorseChest(false)
+        }
+        _ => return None,
+    })
 }
 
 /// 马科在 `AgeableMob` 之后的元数据，按 index 升序：`AbstractHorse` 的标志，
@@ -2656,7 +2789,10 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
             FrogPose::UsingTongue => out.push(EntityData::Pose(Pose::UsingTongue)),
         }
     }
-    if mob.air_supply != 300 {
+    // `Entity.defineSynchedData` 的初始氧气是 `getMaxAirSupply()`：海豚 4800、美西螈 6000。
+    // The initial air in `Entity.defineSynchedData` is `getMaxAirSupply()`: 4800 for
+    // dolphins and 6000 for axolotls.
+    if mob.air_supply != mob.mob_type.max_air_supply() {
         out.push(EntityData::AirSupply(mob.air_supply));
     }
     if let Some(name) = &mob.custom_name {
@@ -2938,22 +3074,19 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         return out;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::ZombieVillager {
-        use mc_bamboo_data::villager;
         if mob.zombie_villager_converting {
             out.push(EntityData::ZombieVillagerConverting(true));
         }
-        let default_kind = villager::type_id(villager::DEFAULT_TYPE).unwrap_or(0);
-        let default_profession = villager::profession_id(villager::NONE_PROFESSION).unwrap_or(0);
-        if mob.villager_kind != default_kind
-            || mob.villager_profession != default_profession
-            || mob.villager_level != villager::MIN_VILLAGER_LEVEL
-        {
-            out.push(EntityData::ZombieVillagerData {
-                kind: mob.villager_kind,
-                profession: mob.villager_profession,
-                level: mob.villager_level,
-            });
-        }
+        // 官方初始值每个实例随机（`initializeZombieVillagerData`），客户端新建的僵尸村民
+        // 职业也随机，不发这一项客户端就会显示别的职业，所以总发。
+        // The official initial value is random per instance
+        // (`initializeZombieVillagerData`), and so is the client's fresh zombie villager;
+        // leaving the item out would show some other profession, so it is always sent.
+        out.push(EntityData::ZombieVillagerData {
+            kind: mob.villager_kind,
+            profession: mob.villager_profession,
+            level: mob.villager_level,
+        });
         if mob.villager_finalized {
             out.push(EntityData::ZombieVillagerDataFinalized(true));
         }
@@ -3041,7 +3174,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.pig_boost_time != 0 {
             out.push(EntityData::PigBoostTime(mob.pig_boost_time));
         }
-    } else {
+    } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Cow {
         if mob.variant.registry_id() != 1 {
             out.push(EntityData::CowVariant(mob.variant.registry_id()));
         }
@@ -4589,15 +4722,15 @@ mod armour_stand_tests {
         assert!(!data.iter().any(|d| matches!(d, EntityData::Baby(_))));
         assert_eq!(
             default_data_for_type(15, MobType::ArmorStand),
-            EntityData::ArmorStandFlags(0)
+            Some(EntityData::ArmorStandFlags(0))
         );
         assert_eq!(
             default_data_for_type(18, MobType::ArmorStand),
-            EntityData::ArmorStandLeftArmPose([-10.0, 0.0, -10.0])
+            Some(EntityData::ArmorStandLeftArmPose([-10.0, 0.0, -10.0]))
         );
         assert_eq!(
             default_data_for_type(21, MobType::ArmorStand),
-            EntityData::ArmorStandRightLegPose([1.0, 0.0, 1.0])
+            Some(EntityData::ArmorStandRightLegPose([1.0, 0.0, 1.0]))
         );
     }
 

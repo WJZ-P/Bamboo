@@ -235,6 +235,8 @@ import net.minecraft.network.protocol.status.ClientStatusPacketListener;
 import net.minecraft.network.protocol.status.ClientboundStatusResponsePacket;
 import net.minecraft.network.protocol.status.ServerStatus;
 import net.minecraft.network.protocol.status.ServerboundStatusRequestPacket;
+import net.minecraft.network.syncher.EntityDataSerializer;
+import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.core.Vec3i;
 import net.minecraft.network.protocol.game.ServerboundSetStructureBlockPacket;
@@ -327,6 +329,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.ticks.ProtoChunkTicks;
+import sun.misc.Unsafe;
 
 /**
  * 用官方 26.3 的网络代码扮演客户端，检查 Bamboo 发的每个包。
@@ -630,6 +633,7 @@ public final class Probe {
             // 物品的默认组件要绑定之后才能构造 ItemStack。
             BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build((HolderLookup.Provider) registries)
                     .forEach(pending -> pending.apply());
+            initEntityDataSchema(registries);
             checkTrailingBytesAreRejected(registries);
             try {
                 probeStatus(host, port);
@@ -2433,6 +2437,68 @@ public final class Probe {
                 actor.syncIfIdle();
                 pumpAll();
             }
+            // 地上两堆相同物品合并：数量多的那堆在自己这一刻把先 tick 过的、ID 小的那堆并空。
+            // Bamboo 里被并空的那件留到下一刻才离表，这一刻的同步会把它的 index 8 发回默认值；
+            // 官方槽位 8 是 ITEM_STACK，旧代码按牛兜底发 BYTE 标志，原版客户端断线。
+            // 摆法是确定的：先冻结，两件同一刻开始 tick。ID 小的 1 个沙砾静止（不跨格，
+            // 每 40 刻才查一次合并）；ID 大的 2 个沙砾带 x 向速度 0.04，第 2 刻跨过方块边界，
+            // 按 `tickCount % 2` 当场查合并，把 1 个的那堆并进来。
+            // Two ground stacks merge: the larger one, on its own tick, empties the smaller one
+            // with the lower ID that already ticked. In Bamboo the emptied item stays in the table
+            // until the next tick, so this tick's sync sends its index 8 back to the default;
+            // vanilla slot 8 is ITEM_STACK, and the old cow fallback sent a BYTE flag that made
+            // the vanilla client disconnect. The layout is deterministic: freeze first so both
+            // start ticking on the same tick. The lower-ID single gravel rests (it crosses no
+            // block boundary, so it only looks for merges every 40 ticks); the higher-ID pair
+            // moves at 0.04 along x, crosses a block boundary on its second tick and, by
+            // `tickCount % 2`, merges the single one into itself right there.
+            int mergeX = (int) Math.floor(actor.position.x) + 4;
+            double mergeZ = Math.floor(actor.position.z) + 0.5;
+            int beforeMerge = observer.itemIds.size();
+            actor.send(new ServerboundChatCommandPacket("tick freeze"));
+            await("items: freeze before laying out the merge", () -> actor.tickState.isFrozen());
+            actor.send(new ServerboundChatCommandPacket(
+                    "summon minecraft:item " + (mergeX + 0.3) + " -60 " + mergeZ
+                            + " {PickupDelay:200,Motion:[0.0d,0.0d,0.0d],Item:{id:\"minecraft:gravel\",count:1}}"));
+            actor.send(new ServerboundChatCommandPacket(
+                    "summon minecraft:item " + (mergeX - 0.05) + " -60 " + mergeZ
+                            + " {PickupDelay:200,Motion:[0.04d,0.0d,0.0d],Item:{id:\"minecraft:gravel\",count:2}}"));
+            await("items: two summoned gravel stacks appear for merging", 8_000,
+                    () -> gravelItemsSince(observer, beforeMerge).size() >= 2);
+            List<Integer> mergeIds = gravelItemsSince(observer, beforeMerge);
+            int single = Math.min(mergeIds.get(0), mergeIds.get(1));
+            int pair = Math.max(mergeIds.get(0), mergeIds.get(1));
+            actor.send(new ServerboundChatCommandPacket("tick unfreeze"));
+            await("items: unfreeze after laying out the merge", () -> !actor.tickState.isFrozen());
+            await("items: merging two ground stacks produces a combined stack", 8_000,
+                    () -> hasStackCount(observer, pair, Items.GRAVEL, 3));
+            await("items: merging removes the absorbed ground item", 8_000,
+                    () -> !observer.remotes.containsKey(single));
+            actor.send(new ServerboundChatCommandPacket(
+                    "kill @e[type=minecraft:item,x=" + mergeX + ",y=-60,z=" + mergeZ + ",distance=..4]"));
+            await("items: merged gravel cleanup removes the survivor", 5_000,
+                    () -> !observer.remotes.containsKey(single) && !observer.remotes.containsKey(pair));
+        }
+
+        private static List<Integer> gravelItemsSince(Join client, int since) {
+            List<Integer> ids = new ArrayList<>();
+            for (int index = since; index < client.itemIds.size(); index += 1) {
+                int id = client.itemIds.get(index);
+                Remote remote = client.remotes.get(id);
+                Map<Integer, Object> data = client.metadata.get(id);
+                if (remote != null && remote.type == EntityTypes.ITEM && data != null
+                        && data.values().stream().anyMatch(
+                                value -> value instanceof ItemStack stack && stack.is(Items.GRAVEL))) {
+                    ids.add(id);
+                }
+            }
+            return ids;
+        }
+
+        private static boolean hasStackCount(Join client, int id, Item item, int count) {
+            Map<Integer, Object> data = client.metadata.get(id);
+            return data != null && data.values().stream().anyMatch(
+                    value -> value instanceof ItemStack stack && stack.is(item) && stack.getCount() == count);
         }
 
         /**
@@ -5776,6 +5842,30 @@ public final class Probe {
                                 && values.getLast().value().equals((byte) ALL_SKIN_PARTS));
             }
             check("metadata: indices go up", isSorted(values));
+            // 每一项都按官方这种实体的槽位表核对序列化器（原版客户端 `assignValue` 不对就断线）。
+            // Check every item's serializer against the official slot table of the entity type
+            // (the vanilla client's `assignValue` disconnects on a mismatch).
+            EntityType<?> entityType = packet.id() == entityId
+                    ? EntityTypes.PLAYER
+                    : (remotes.containsKey(packet.id()) ? remotes.get(packet.id()).type : null);
+            if (entityType != null) {
+                // 官方表建不出来也算失败，免得检查悄悄失效。
+                // A table that cannot be built fails too, so the check never goes quiet.
+                EntityDataSerializer<?>[] schema = entityDataSchema(entityType);
+                for (SynchedEntityData.DataValue<?> value : values) {
+                    int slot = value.id();
+                    boolean slotKnown = schema != null && slot >= 0 && slot < schema.length && schema[slot] != null;
+                    check("metadata: every entity data item matches the official serializer for its entity type",
+                            slotKnown && value.serializer().equals(schema[slot]),
+                            () -> "entity=" + BuiltInRegistries.ENTITY_TYPE.getKey(entityType)
+                                    + " id=" + packet.id()
+                                    + " slot=" + slot
+                                    + " gotSerializer=" + EntityDataSerializers.getSerializedId(value.serializer())
+                                    + " expectedSerializer=" + (slotKnown
+                                            ? EntityDataSerializers.getSerializedId(schema[slot]) : -1)
+                                    + " value=" + value.value());
+                }
+            }
         }
 
         private static boolean isSorted(List<SynchedEntityData.DataValue<?>> values) {
@@ -6798,6 +6888,217 @@ public final class Probe {
         public void close() throws IOException {
             socket.close();
             channel.finishAndReleaseAll();
+        }
+    }
+
+    /**
+     * 官方 26.3 各实体类型 `SynchedEntityData` 槽位序列化器表，用来逐项核对 `SetEntityData`。
+     * 序列化器对不上时，原版客户端的 `SynchedEntityData.assignValue` 抛异常、断线。
+     *
+     * The official 26.3 `SynchedEntityData` serializer table of every entity type, used to
+     * check every `SetEntityData` item. A mismatch makes the vanilla client's
+     * `SynchedEntityData.assignValue` throw and disconnect.
+     */
+    private static final Map<EntityType<?>, EntityDataSerializer<?>[]> ENTITY_DATA_SCHEMAS = new HashMap<>();
+    private static SchemaLevel schemaLevel;
+    private static Field synchedItemsField;
+
+    private static void initEntityDataSchema(RegistryAccess.Frozen registries) {
+        try {
+            synchedItemsField = SynchedEntityData.class.getDeclaredField("itemsById");
+            synchedItemsField.setAccessible(true);
+            schemaLevel = SchemaLevel.create(registries);
+        } catch (Throwable error) {
+            throw new IllegalStateException("failed to initialise official entity data schema", error);
+        }
+    }
+
+    private static EntityDataSerializer<?>[] entityDataSchema(EntityType<?> type) {
+        if (schemaLevel == null) {
+            return null;
+        }
+        return ENTITY_DATA_SCHEMAS.computeIfAbsent(type, Probe::buildEntityDataSchema);
+    }
+
+    private static EntityDataSerializer<?>[] buildEntityDataSchema(EntityType<?> type) {
+        try {
+            net.minecraft.world.entity.Entity entity;
+            if (type == EntityTypes.PLAYER) {
+                entity = new net.minecraft.world.entity.player.Player(
+                        schemaLevel, new GameProfile(UUID.randomUUID(), "Schema")) {
+                    @Override
+                    public GameType gameMode() {
+                        return GameType.CREATIVE;
+                    }
+                };
+            } else {
+                entity = type.create(schemaLevel, net.minecraft.world.entity.EntitySpawnReason.LOAD);
+            }
+            if (entity == null) {
+                return null;
+            }
+            SynchedEntityData.DataItem<?>[] items =
+                    (SynchedEntityData.DataItem<?>[]) synchedItemsField.get(entity.getEntityData());
+            EntityDataSerializer<?>[] serializers = new EntityDataSerializer<?>[items.length];
+            for (int i = 0; i < items.length; i += 1) {
+                if (items[i] != null) {
+                    serializers[i] = items[i].getAccessor().serializer();
+                }
+            }
+            return serializers;
+        } catch (Throwable error) {
+            System.out.println("PROBE note: could not build schema for "
+                    + BuiltInRegistries.ENTITY_TYPE.getKey(type) + ": " + error);
+            return null;
+        }
+    }
+
+    /**
+     * 只够 `EntityType.create` 建出各种实体的 `ServerLevel`：用 `Unsafe` 分配，不跑构造函数，
+     * 只填实体构造时会读的字段；服务端也是分配出来的，只给世界数据、游戏规则和计分板。
+     * 建出来的槽位表和 `EntityDataOracle.java`（完整的数据包资源）逐种相同。
+     *
+     * A `ServerLevel` just good enough for `EntityType.create` of every type: allocated
+     * through `Unsafe` without running a constructor, with only the fields entity
+     * constructors read; the server is allocated too and only answers world data, game
+     * rules and the scoreboard. The tables it yields equal those of `EntityDataOracle.java`
+     * (with the full data pack resources) for every type.
+     */
+    private static final class SchemaLevel extends net.minecraft.server.level.ServerLevel {
+        private static final Unsafe UNSAFE = loadUnsafe();
+        private net.minecraft.world.ticks.LevelTicks<Block> blockTicks;
+        private net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks;
+        private net.minecraft.server.ServerScoreboard scoreboard;
+        private net.minecraft.world.level.storage.LevelData levelData;
+
+        private SchemaLevel() {
+            super(null, null, null, null, null, null, false, 0L, null, false);
+        }
+
+        /** 只回答世界数据和游戏规则的服务端。 / A server that only answers world data and game rules. */
+        private static final class SchemaServer extends net.minecraft.server.dedicated.DedicatedServer {
+            private net.minecraft.world.level.gamerules.GameRules rules;
+            private net.minecraft.world.level.storage.WorldData worldData;
+
+            private SchemaServer() {
+                super(null, null, null, null, null, null, null, null, null, null);
+            }
+
+            @Override
+            public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+                return rules;
+            }
+
+            @Override
+            public net.minecraft.world.level.storage.WorldData getWorldData() {
+                return worldData;
+            }
+        }
+
+        static SchemaLevel create(RegistryAccess.Frozen registries) throws Exception {
+            SchemaServer server = (SchemaServer) UNSAFE.allocateInstance(SchemaServer.class);
+            server.rules = new net.minecraft.world.level.gamerules.GameRules(FeatureFlags.DEFAULT_FLAGS);
+            server.worldData = new net.minecraft.world.level.storage.PrimaryLevelData(
+                    new net.minecraft.world.level.LevelSettings("schema", GameType.CREATIVE,
+                            net.minecraft.world.level.LevelSettings.DifficultySettings.DEFAULT, true,
+                            net.minecraft.world.level.WorldDataConfiguration.DEFAULT),
+                    net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE,
+                    com.mojang.serialization.Lifecycle.stable());
+            SchemaLevel level = (SchemaLevel) UNSAFE.allocateInstance(SchemaLevel.class);
+            level.blockTicks = new net.minecraft.world.ticks.LevelTicks<>(key -> true);
+            level.fluidTicks = new net.minecraft.world.ticks.LevelTicks<>(key -> true);
+            // 凋灵一类在构造时查队伍。 / Withers look up teams on creation.
+            level.scoreboard = new net.minecraft.server.ServerScoreboard(server);
+            // 村民构造时读游戏时间。 / Villagers read the game time on creation.
+            level.levelData = server.worldData.overworldData();
+            net.minecraft.server.level.ServerChunkCache chunkSource =
+                    (net.minecraft.server.level.ServerChunkCache) UNSAFE.allocateInstance(
+                            net.minecraft.server.level.ServerChunkCache.class);
+            net.minecraft.server.level.ChunkMap chunkMap =
+                    (net.minecraft.server.level.ChunkMap) UNSAFE.allocateInstance(
+                            net.minecraft.server.level.ChunkMap.class);
+            setField(net.minecraft.server.level.ChunkMap.class, chunkMap, "entityMap",
+                    new Int2ObjectOpenHashMap<>());
+            setField(net.minecraft.server.level.ServerChunkCache.class, chunkSource, "chunkMap", chunkMap);
+            setField(Level.class, level, "neighborUpdater",
+                    new net.minecraft.world.level.redstone.CollectingNeighborUpdater(level, 1_000_000));
+            setField(Level.class, level, "random", net.minecraft.util.RandomSource.create(0L));
+            setField(Level.class, level, "soundSeedGenerator",
+                    net.minecraft.util.RandomSource.createThreadSafe());
+            setField(Level.class, level, "dimensionTypeRegistration",
+                    registries.lookupOrThrow(Registries.DIMENSION_TYPE)
+                            .getOrThrow(BuiltinDimensionTypes.OVERWORLD));
+            setField(Level.class, level, "dimension", Level.OVERWORLD);
+            setField(Level.class, level, "registryAccess", registries);
+            setField(Level.class, level, "palettedContainerFactory",
+                    PalettedContainerFactory.create(registries));
+            setField(Level.class, level, "damageSources",
+                    new net.minecraft.world.damagesource.DamageSources(registries));
+            setField(Level.class, level, "thread", Thread.currentThread());
+            setField(net.minecraft.server.level.ServerLevel.class, level, "players", new ArrayList<>());
+            setField(net.minecraft.server.level.ServerLevel.class, level, "server", server);
+            setField(net.minecraft.server.level.ServerLevel.class, level, "chunkSource", chunkSource);
+            setField(net.minecraft.server.level.ServerLevel.class, level, "environmentAttributes",
+                    net.minecraft.world.attribute.EnvironmentAttributeSystem.builder()
+                            .addStaticLayers(level).build());
+            return level;
+        }
+
+        private static Unsafe loadUnsafe() {
+            try {
+                Field f = Unsafe.class.getDeclaredField("theUnsafe");
+                f.setAccessible(true);
+                return (Unsafe) f.get(null);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException(error);
+            }
+        }
+
+        private static void setField(Class<?> owner, Object target, String name, Object value)
+                throws ReflectiveOperationException {
+            Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(target, value);
+        }
+
+        @Override
+        public int getSeaLevel() {
+            return 63;
+        }
+
+        @Override
+        public net.minecraft.server.ServerScoreboard getScoreboard() {
+            return scoreboard;
+        }
+
+        @Override
+        public net.minecraft.world.level.storage.LevelData getLevelData() {
+            return levelData;
+        }
+
+        @Override
+        public net.minecraft.world.Difficulty getDifficulty() {
+            return net.minecraft.world.Difficulty.NORMAL;
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return Blocks.AIR.defaultBlockState();
+        }
+
+        @Override
+        public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
+            return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
+        }
+
+        @Override
+        public net.minecraft.world.ticks.LevelTicks<Block> getBlockTicks() {
+            return blockTicks;
+        }
+
+        @Override
+        public net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid> getFluidTicks() {
+            return fluidTicks;
         }
     }
 }

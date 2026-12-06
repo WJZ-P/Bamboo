@@ -101,11 +101,11 @@ fn minecart_syncs_vehicle_and_own_metadata() {
     );
     assert_eq!(
         minecart_default_data(12, &chest_public),
-        EntityData::MinecartDisplayOffset(8)
+        Some(EntityData::MinecartDisplayOffset(8))
     );
     assert_eq!(
         minecart_default_data(11, &chest_public),
-        EntityData::MinecartDisplayBlock(None)
+        Some(EntityData::MinecartDisplayBlock(None))
     );
 }
 
@@ -1474,11 +1474,11 @@ fn turtle_metadata_defaults_are_the_two_booleans() {
 
     assert_eq!(
         default_data_for_type(facts::TURTLE_HAS_EGG, MobType::Turtle),
-        EntityData::TurtleHasEgg(false)
+        Some(EntityData::TurtleHasEgg(false))
     );
     assert_eq!(
         default_data_for_type(facts::TURTLE_LAYING_EGG, MobType::Turtle),
-        EntityData::TurtleLayingEgg(false)
+        Some(EntityData::TurtleLayingEgg(false))
     );
 }
 
@@ -1527,11 +1527,11 @@ fn sniffer_metadata_uses_state_and_drop_seed_indices() {
     // The two defaults sent when they return to default.
     assert_eq!(
         default_data_for_type(facts::SNIFFER_STATE, MobType::Sniffer),
-        EntityData::SnifferState(0)
+        Some(EntityData::SnifferState(0))
     );
     assert_eq!(
         default_data_for_type(facts::SNIFFER_DROP_SEED_AT_TICK, MobType::Sniffer),
-        EntityData::SnifferDropSeedAtTick(0)
+        Some(EntityData::SnifferDropSeedAtTick(0))
     );
 }
 
@@ -1649,7 +1649,7 @@ fn villager_sleeping_metadata_syncs_pose_and_bed_pos() {
     );
     assert_eq!(
         default_data_for_type(14, MobType::Villager),
-        EntityData::SleepingPos(None)
+        Some(EntityData::SleepingPos(None))
     );
 }
 
@@ -2156,4 +2156,177 @@ fn island_tracking_bench() {
             spent.as_secs_f64() * 1e6 / ticks as f64
         );
     }
+}
+
+/// 地上掉落物被合并/拾取变空堆时，index 8 必须发空 `ItemStack`（序列化器 7），
+/// 不能落到 `LivingEntity.DATA_LIVING_ENTITY_FLAGS`（字节序列化器 0），否则客户端
+/// `SynchedEntityData.assignValue` 直接抛 `IllegalStateException` 崩溃。
+/// 同时覆盖其余非生物实体的回默认序列化器（不祥物品生成器、烟花、TNT、经验球、凋灵头、三叉戟）。
+/// 全部实体类型对官方同步数据表的逐槽核对在 `mc-bamboo-vanilla entity-data`。
+///
+/// Emptying a ground item entity must emit an empty `ItemStack` (serializer 7) at
+/// index 8 rather than falling through to `LivingEntity.DATA_LIVING_ENTITY_FLAGS`
+/// (byte serializer 0), which crashes vanilla `SynchedEntityData.assignValue`.
+/// Also covers default resets for other non-mob entities. Every entity type is checked
+/// slot by slot against the official tables by `mc-bamboo-vanilla entity-data`.
+#[test]
+fn non_mob_metadata_resets_use_matching_serializers() {
+    use mc_bamboo_blocks::entity::{
+        Entity, PrimedTnt, firework_rocket::FireworkRocketPublic, wither_skull::WitherSkullPublic,
+    };
+    use mc_bamboo_protocol::{frame::packet_body, packet::play::SetEntityData};
+
+    // 1. ItemEntity 变空：必须发出 `EntityData::Item(ItemStack::empty())`。
+    let mut item = Entity::ground_item(
+        Vec3::new(0.5, 64.0, 0.5),
+        ItemStack::new(mc_bamboo_data::items::GRAVEL, 1),
+    );
+    item.id = 9001;
+    let initial_row = item.clone().split();
+    let initial = Snapshot::of(&initial_row.public);
+    let mut tracked = TrackedEntity::new(&initial);
+    let _ = tracked.pairing_packets(&initial);
+    let _ = tracked.step(&initial, false, false);
+
+    item.ground_mut().expect("ground item").stack = ItemStack::empty();
+    let empty_row = item.split();
+    let empty_snapshot = Snapshot::of(&empty_row.public);
+    let packets = tracked.step(&empty_snapshot, false, false);
+    let expected = packet_body(&SetEntityData {
+        entity_id: 9001,
+        items: &[EntityData::Item(ItemStack::empty())],
+    });
+    assert!(
+        packets.contains(&expected),
+        "emptied ItemEntity must emit EntityData::Item(empty) at slot 8; got {packets:?}"
+    );
+    let wrong_living = packet_body(&SetEntityData {
+        entity_id: 9001,
+        items: &[EntityData::LivingFlags(0)],
+    });
+    assert!(
+        !packets.contains(&wrong_living),
+        "emptied ItemEntity must never emit LivingFlags(0) at slot 8"
+    );
+
+    // 2. 其他非生物实体回默认时的槽位与序列化器。
+    let empty_stack = ItemStack::empty();
+    assert_eq!(
+        default_entity_data(&KindData::Item(&empty_stack), 8),
+        Some(EntityData::Item(ItemStack::empty()))
+    );
+    assert_eq!(
+        default_entity_data(&KindData::OminousItemSpawner(&empty_stack), 8),
+        Some(EntityData::Item(ItemStack::empty()))
+    );
+    assert_eq!(
+        default_entity_data(&KindData::Tnt { fuse: 80 }, 8),
+        Some(EntityData::TntFuse(PrimedTnt::DEFAULT_FUSE))
+    );
+    assert_eq!(
+        default_entity_data(&KindData::ExperienceOrb { value: 0 }, 8),
+        Some(EntityData::ExperienceValue(0))
+    );
+    let skull = WitherSkullPublic {
+        owner: None,
+        dangerous: false,
+        pitch: 0.0,
+        needs_sync: false,
+        sync_velocity: false,
+    };
+    assert_eq!(
+        default_entity_data(&KindData::WitherSkull(&skull), 8),
+        Some(EntityData::WitherSkullDangerous(false))
+    );
+    let firework = FireworkRocketPublic {
+        owner: None,
+        pitch: 0.0,
+        item: ItemStack::empty(),
+        attached_to_target: None,
+        shot_at_angle: false,
+        needs_sync: false,
+        sync_velocity: false,
+    };
+    // 烟花的物品官方缺省是一枚烟花、总算非默认值，配对时总发，不回默认。
+    // A firework's item defaults to one rocket and is always non-default: always
+    // paired, never reset.
+    assert_eq!(
+        default_entity_data(&KindData::FireworkRocket(&firework), 8),
+        None
+    );
+    assert_eq!(
+        default_entity_data(&KindData::FireworkRocket(&firework), 9),
+        Some(EntityData::FireworksAttached(None))
+    );
+    assert_eq!(
+        default_entity_data(&KindData::FireworkRocket(&firework), 10),
+        Some(EntityData::FireworksShotAtAngle(false))
+    );
+    let trident_row = Entity::trident(Vec3::new(0.5, 64.0, 0.5)).split();
+    let trident_snapshot = Snapshot::of(&trident_row.public);
+    assert_eq!(
+        default_entity_data(&trident_snapshot.data, entity_types::TRIDENT_LOYALTY),
+        Some(EntityData::TridentLoyalty(0))
+    );
+    assert_eq!(
+        default_entity_data(&trident_snapshot.data, entity_types::TRIDENT_FOIL),
+        Some(EntityData::TridentFoil(false))
+    );
+}
+
+/// 生物元数据回默认时保留父类槽位（含药水粒子 10 / 11）且不串到牛的 18 / 19。
+///
+/// Mob metadata resets preserve inherited slots (including effect particles 10 / 11)
+/// and never fall through to cow variants at 18 / 19.
+#[test]
+fn mob_metadata_resets_preserve_base_slots_and_avoid_cow_fallthrough() {
+    use mc_bamboo_blocks::entity::mob::MobType;
+
+    for kind in [
+        MobType::Creaking,
+        MobType::Allay,
+        MobType::ZombieVillager,
+        MobType::Bee,
+        MobType::HappyGhast,
+        MobType::Zombie,
+        MobType::Villager,
+    ] {
+        assert_eq!(
+            default_data_for_type(10, kind),
+            Some(EntityData::EffectParticles(Vec::new())),
+            "{kind:?} slot 10"
+        );
+        assert_eq!(
+            default_data_for_type(11, kind),
+            Some(EntityData::EffectAmbience(false)),
+            "{kind:?} slot 11"
+        );
+        assert_eq!(
+            default_data_for_type(9, kind),
+            Some(EntityData::Health(1.0)),
+            "{kind:?} slot 9"
+        );
+    }
+    assert_eq!(
+        default_data_for_type(16, MobType::ZombieVillager),
+        Some(EntityData::Baby(false))
+    );
+    assert_eq!(
+        default_data_for_type(17, MobType::ZombieVillager),
+        Some(EntityData::SpecialType(0))
+    );
+    assert_eq!(
+        default_data_for_type(17, MobType::Witch),
+        Some(EntityData::WitchUsingItem(false))
+    );
+    assert_eq!(
+        default_data_for_type(17, MobType::Pillager),
+        Some(EntityData::WitchUsingItem(false))
+    );
+    assert_eq!(default_data_for_type(18, MobType::Skeleton), None);
+    assert_eq!(default_data_for_type(19, MobType::Skeleton), None);
+    assert_eq!(
+        default_data_for_type(18, MobType::Cow),
+        Some(EntityData::CowVariant(1))
+    );
 }

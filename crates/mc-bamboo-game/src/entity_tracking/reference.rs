@@ -359,52 +359,12 @@ impl TrackedEntity {
                 .find(|item| EntityData::index(item) == index);
             let item = match now {
                 Some(item) if Some(item) != before => item.clone(),
-                None if matches!(snapshot.data, KindData::Arrow(_)) => match index {
-                    0 => EntityData::SharedFlags(0),
-                    5 => EntityData::NoGravity(false),
-                    entity_types::ARROW_FLAGS => EntityData::ArrowFlags(0),
-                    entity_types::ARROW_PIERCE => EntityData::ArrowPierce(0),
-                    entity_types::ARROW_IN_GROUND => EntityData::ArrowInGround(false),
-                    entity_types::ARROW_COLOR => EntityData::ArrowColor(-1),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::Painting(_)) => match index {
-                    2 => EntityData::NoCustomName,
-                    8 => EntityData::HangingDirection(Direction::South),
-                    9 => EntityData::PaintingVariant(mc_bamboo_data::painting::DEFAULT_VARIANT),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::ItemFrame(_)) => match index {
-                    0 => EntityData::SharedFlags(0),
-                    2 => EntityData::NoCustomName,
-                    8 => EntityData::HangingDirection(Direction::South),
-                    9 => EntityData::ItemFrameItem(ItemStack::empty()),
-                    10 => EntityData::ItemFrameRotation(0),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::AreaEffectCloud(_)) => match index {
-                    8 => EntityData::CloudRadius(
-                        mc_bamboo_blocks::entity::area_effect_cloud::DEFAULT_RADIUS,
-                    ),
-                    9 => EntityData::CloudWaiting(false),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::EndCrystal(_)) => match index {
-                    8 => EntityData::CrystalBeamTarget(None),
-                    9 => EntityData::CrystalShowBottom(true),
-                    _ => continue,
-                },
-                None if matches!(snapshot.data, KindData::FishingHook(_)) => match index {
-                    8 => EntityData::FishingHookedEntity(0),
-                    9 => EntityData::FishingBiting(false),
-                    _ => continue,
-                },
-                None if before.is_some() => match &snapshot.data {
-                    KindData::Boat(_) => boat_default_data(index),
-                    KindData::Minecart(cart) => minecart_default_data(index, cart),
-                    KindData::Mob(mob) => default_data_for_type(index, mob.mob_type),
-                    _ => default_data_for_type(index, mc_bamboo_blocks::entity::mob::MobType::Cow),
-                },
+                None if before.is_some() => {
+                    let Some(item) = default_entity_data(&snapshot.data, index) else {
+                        continue;
+                    };
+                    item
+                }
                 _ => continue,
             };
             out.push(item);
