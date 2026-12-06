@@ -6043,8 +6043,8 @@ public final class MobOracle {
                 scenes.add(breed);
             }
             {
-                // 下蛋：计时设成 20，到点按礼物表掉蛋、放下蛋声并重抽计时。
-                Scene lay = new Scene("chicken_lay").ticks(80).drops().packets();
+                // 下蛋：计时设成 20，到点按礼物表掉蛋、放下蛋声、发 ENTITY_PLACE 并重抽计时。
+                Scene lay = new Scene("chicken_lay").ticks(80).drops().packets().gameEvents();
                 ground(lay, 6);
                 lay.eggTime = 20;
                 lay.cow(0.5, 64.0, 0.5, 0.0F, 81L);

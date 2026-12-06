@@ -1924,17 +1924,7 @@ fn eat_block_tick(eat_tick: &mut i32, me: &mut Entity, mob: &mut Mob, ctx: &mut 
     // `Sheep.ate` → `Mob.ate`：先 `gameEvent(EAT)`，来源是自己、在自己的位置，再清剪毛和长大。
     // `Sheep.ate` → `Mob.ate`: `gameEvent(EAT)` from this sheep at its position first, then
     // the wool regrows and a lamb ages up.
-    ctx.emit(
-        crate::entity::ctx::Command::GameEvent {
-            event: crate::game_event::GameEvent::Eat,
-            position: me.position,
-            context: crate::game_event::dispatch::EventContext {
-                source_entity: Some(me.id),
-                ..Default::default()
-            },
-        },
-        me,
-    );
+    living::own_game_event(me, ctx, crate::game_event::GameEvent::Eat);
     super::sheep::ate(me, mob);
 }
 

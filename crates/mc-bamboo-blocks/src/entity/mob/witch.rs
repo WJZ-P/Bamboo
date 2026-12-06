@@ -294,17 +294,7 @@ fn own_event(
     if equip && me.first_tick {
         return;
     }
-    ctx.emit(
-        crate::entity::ctx::Command::GameEvent {
-            event,
-            position: me.position,
-            context: crate::game_event::dispatch::EventContext {
-                source_entity: Some(me.id),
-                ..Default::default()
-            },
-        },
-        me,
-    );
+    living::own_game_event(me, ctx, event);
 }
 
 /// `PotionContents.createItemStack(Items.POTION, potion)`。

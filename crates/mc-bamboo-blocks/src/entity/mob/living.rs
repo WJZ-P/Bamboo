@@ -4618,9 +4618,20 @@ fn actually_hurt(
     mob.health = mth::clamp_f32(mob.health - amount, 0.0, max);
     // 扣血之后 `this.gameEvent(ENTITY_DAMAGE)`：来源是自己，在自己的位置。
     // `this.gameEvent(ENTITY_DAMAGE)` after the health drops: from this mob at its position.
+    own_game_event(me, ctx, crate::game_event::GameEvent::EntityDamage);
+}
+
+/// `Entity.gameEvent(event)`：来源是自己、在自己当前的位置。
+///
+/// `Entity.gameEvent(event)`: from this entity at its current position.
+pub(crate) fn own_game_event(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    event: crate::game_event::GameEvent,
+) {
     ctx.emit(
         Command::GameEvent {
-            event: crate::game_event::GameEvent::EntityDamage,
+            event,
             position: me.position,
             context: crate::game_event::dispatch::EventContext {
                 source_entity: Some(me.id),

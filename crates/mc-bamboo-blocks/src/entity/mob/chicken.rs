@@ -76,16 +76,18 @@ pub(super) fn is_food(item: i32) -> bool {
 }
 
 /// `Chicken.aiStep` 在 `super.aiStep()` 之后的服务端部分：空中下落时纵向速度乘 0.6；
-/// 活着的成年鸡 `eggTime` 减到 0 时按 `CHICKEN_LAY` 礼物表下蛋、放下蛋声，再重抽计时。
+/// 活着、不是鸡骑士的成年鸡 `eggTime` 减到 0 时按 `CHICKEN_LAY` 礼物表下蛋、放下蛋声、
+/// 发 `ENTITY_PLACE`，再重抽计时。
 ///
 /// The server part of `Chicken.aiStep` after `super.aiStep()`: vertical speed times 0.6
-/// while falling; a living adult lays from the `CHICKEN_LAY` gift table when `eggTime` runs
-/// out, plays the egg sound and rerolls the timer.
+/// while falling; a living adult that is not a chicken jockey lays from the `CHICKEN_LAY`
+/// gift table when `eggTime` runs out, plays the egg sound, emits `ENTITY_PLACE` and rerolls
+/// the timer.
 pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if !me.on_ground && me.delta.y < 0.0 {
         me.delta.y *= 0.6;
     }
-    if !super::living::is_alive(me, mob) || mob.is_baby() {
+    if !super::living::is_alive(me, mob) || mob.is_baby() || mob.chicken_jockey {
         return;
     }
     mob.egg_time -= 1;
@@ -96,6 +98,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     ctx.emit(Command::DropEntityLoot(request), me);
     let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
     super::living::play_sound(me, mob, "minecraft:entity.chicken.egg", 1.0, pitch);
+    super::living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityPlace);
     mob.egg_time = me.random.next_int_bounded(6000) + 6000;
 }
 
