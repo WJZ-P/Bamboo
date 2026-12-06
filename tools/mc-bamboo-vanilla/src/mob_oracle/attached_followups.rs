@@ -22,6 +22,18 @@ pub(super) struct AttachedProjectileCase {
     events: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct VehicleDieCase {
+    name: String,
+    blocks: Vec<[i32; 4]>,
+    target_alive: bool,
+    drops: Vec<i32>,
+    sounds: Vec<i32>,
+    events: Vec<String>,
+    sensor_frames: Vec<[i32; 3]>,
+}
+
 fn oracle_player_view(uid: i32, position: Vec3, adventure: bool) -> PlayerView {
     PlayerView {
         main_arm_right: true,
@@ -436,5 +448,265 @@ impl Report {
         self.steps += 1;
 
         println!("{name}: target_alive={ours_target_alive} proj_alive={ours_proj_alive}");
+    }
+
+    /// 船、矿车与盔甲架摧毁时的 `ENTITY_DAMAGE` / `ENTITY_DIE` 对拍。
+    ///
+    /// Replay vehicle (boat/minecart) and armour-stand destruction against vanilla
+    /// `ENTITY_DAMAGE` / `ENTITY_DIE` game events and sculk sensor frames.
+    pub(super) fn replay_vehicle_die(&mut self, case: &VehicleDieCase) {
+        use mc_bamboo_blocks::{
+            Effect,
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            entity::{
+                Entity, EntityKind,
+                mob::{DamageKind, DamageSource, MobEvent, MobType},
+            },
+            state::{POWER, SCULK_SENSOR_PHASE, SculkSensorPhase},
+        };
+        use mc_bamboo_data::{registries::entity_type, sounds};
+
+        self.cases += 1;
+        let name = case.name.as_str();
+        let creative = name.ends_with("_creative");
+        let (ours_target_alive, ours_drops, ours_sounds, ours_events, ours_sensor_frames) = if matches!(
+            name,
+            "vehicle_die_boat_survival"
+                | "vehicle_die_boat_creative"
+                | "vehicle_die_minecart_survival"
+                | "vehicle_die_minecart_creative"
+        ) {
+            let sample = mc_bamboo_game::boat_facts::replay_vehicle_attack(
+                name.starts_with("vehicle_die_boat_"),
+                creative,
+                5.0,
+            );
+            let events: Vec<String> = sample
+                .events
+                .into_iter()
+                .map(|(event, at)| {
+                    format!(
+                        "{}@{},{},{}",
+                        event.full_name(),
+                        egg::SpawnEggDataCase::java_double(at.x),
+                        egg::SpawnEggDataCase::java_double(at.y),
+                        egg::SpawnEggDataCase::java_double(at.z),
+                    )
+                })
+                .collect();
+            (
+                sample.target_alive,
+                sample.drops,
+                Vec::new(),
+                events,
+                sample.sensor_frames,
+            )
+        } else {
+            let sensor = BlockPos::new(10, 64, 0);
+            let player_id = 1025;
+            let mut pview = oracle_player_view(player_id, Vec3::new(3.0, 64.0, 0.5), false);
+            pview.creative = creative;
+            pview.game_mode = if creative { 1 } else { 0 };
+            let mut level = MobLevel {
+                raid: None,
+                blocks: case
+                    .blocks
+                    .iter()
+                    .map(|&[x, y, z, state]| (BlockPos::new(x, y, z), BlockState(state as u32)))
+                    .collect(),
+                random: LevelRandom::new(1),
+                loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
+                looting: Vec::new(),
+                rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
+                facts: ZombieFacts {
+                    difficulty: 2,
+                    ..ZombieFacts::default()
+                },
+                natural_spawn: None,
+                biome: None,
+                redstone: mc_bamboo_blocks::RedstoneMemory::default(),
+                block_entities: BlockEntities::default(),
+                block_events: BlockEvents::default(),
+                game_event_listeners: Default::default(),
+                warden_warnings: Default::default(),
+                darkness_ticks: 0,
+                containers: Default::default(),
+                container_open_counts: Default::default(),
+                explosion_break: 0,
+                shoulder: Default::default(),
+                poi: mc_bamboo_world::poi::PoiStore::new(),
+                entities: Entities::with_next_id(1),
+                players: vec![pview],
+                game: None,
+                inhabited: Default::default(),
+                mob_teams: Default::default(),
+                ignore_bed_monsters: false,
+                short_hunger: false,
+                wrong_was_hurt: false,
+            };
+            let mut ticks = BlockTicks::default();
+            ticks.set_time(1000);
+            let target_uid = {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block_entity(create_block_entity(sensor, false));
+                if name == "vehicle_die_boat_lava" {
+                    world.spawn_entity(Entity::boat(
+                        entity_type::OAK_BOAT,
+                        Vec3::new(4.5, 64.0, 0.5),
+                    ))
+                } else {
+                    world.spawn_entity(Entity::by_mob_type(
+                        MobType::ArmorStand,
+                        Vec3::new(4.5, 64.0, 0.5),
+                    ))
+                }
+            };
+            level.game_event_listeners.observed = Some(Vec::new());
+            let mut ours_sounds = Vec::new();
+            if name == "vehicle_die_boat_lava" {
+                for t in 1..=2 {
+                    ticks.set_time(1000 + t);
+                    let mut world = World::new(&mut level, &mut ticks);
+                    world.tick_entities();
+                    for eff in world.drain_effects() {
+                        if let Effect::Sound { sound, .. } = eff {
+                            ours_sounds.push(sound);
+                        }
+                    }
+                }
+            } else {
+                let mut world = World::new(&mut level, &mut ticks);
+                match name {
+                    "vehicle_die_armor_stand_survival" => {
+                        let src = DamageSource::player(player_id, Vec3::new(3.0, 64.0, 0.5), false);
+                        world.hurt_mob(target_uid, src, 1.0);
+                        world.hurt_mob(target_uid, src, 1.0);
+                    }
+                    "vehicle_die_armor_stand_creative" => {
+                        let src = DamageSource::player(player_id, Vec3::new(3.0, 64.0, 0.5), true);
+                        world.hurt_mob(target_uid, src, 1.0);
+                    }
+                    "vehicle_die_armor_stand_explosion" => {
+                        let src = DamageSource::environment(DamageKind::Explosion);
+                        world.hurt_mob(target_uid, src, 10.0);
+                    }
+                    _ => {
+                        let src = DamageSource::environment(DamageKind::Arrow);
+                        world.hurt_mob(target_uid, src, 2.0);
+                    }
+                }
+                for eff in world.drain_effects() {
+                    if let Effect::Sound { sound, .. } = eff {
+                        ours_sounds.push(sound);
+                    }
+                }
+                for (_, events) in level.entities.take_mob_events() {
+                    for event in events {
+                        if let MobEvent::Sound { sound, .. } = event {
+                            ours_sounds.push(i32::from(sounds::sound_event(sound)));
+                        }
+                    }
+                }
+            }
+            let target_alive = level
+                .entities
+                .public_at(target_uid)
+                .is_some_and(|p| !p.removed);
+            let mut drops: Vec<i32> = World::new(&mut level, &mut ticks)
+                .live_entities()
+                .into_iter()
+                .filter_map(|e| match &e.kind {
+                    EntityKind::Item(item) => Some(item.stack.item),
+                    _ => None,
+                })
+                .collect();
+            drops.sort_unstable();
+            let events: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(event, at, _)| {
+                    format!(
+                        "{}@{},{},{}",
+                        event.full_name(),
+                        egg::SpawnEggDataCase::java_double(at.x),
+                        egg::SpawnEggDataCase::java_double(at.y),
+                        egg::SpawnEggDataCase::java_double(at.z),
+                    )
+                })
+                .collect();
+            let base_time = if name == "vehicle_die_boat_lava" {
+                1002
+            } else {
+                1000
+            };
+            let mut sensor_frames = Vec::with_capacity(12);
+            for i in 1..=12_i64 {
+                let now = base_time + i;
+                ticks.set_time(now);
+                let _ = mc_bamboo_blocks::run_due_ticks(&mut level, &mut ticks, now);
+                let _ = mc_bamboo_blocks::run_block_entity_tick(&mut level, &mut ticks);
+                let world = World::new(&mut level, &mut ticks);
+                let state = world.block_state(sensor);
+                let phase = match state.get(SCULK_SENSOR_PHASE) {
+                    SculkSensorPhase::Inactive => 0,
+                    SculkSensorPhase::Active => 1,
+                    SculkSensorPhase::Cooldown => 2,
+                };
+                let power = state.get(POWER);
+                let freq = world
+                    .block_entity::<SculkSensorEntity>(sensor)
+                    .map(|entity| entity.last_frequency())
+                    .unwrap_or(0);
+                sensor_frames.push([phase, power, freq]);
+            }
+            (target_alive, drops, ours_sounds, events, sensor_frames)
+        };
+
+        if ours_target_alive != case.target_alive {
+            self.mismatch(format!(
+                "{name} targetAlive: official {}, bamboo {ours_target_alive}",
+                case.target_alive
+            ));
+        }
+        self.steps += 1;
+
+        if ours_drops != case.drops {
+            self.mismatch(format!(
+                "{name} drops: official {:?}, bamboo {ours_drops:?}",
+                case.drops
+            ));
+        }
+        self.steps += 1;
+
+        if ours_sounds != case.sounds {
+            self.mismatch(format!(
+                "{name} sounds: official {:?}, bamboo {ours_sounds:?}",
+                case.sounds
+            ));
+        }
+        self.steps += 1;
+
+        if ours_events != case.events {
+            self.mismatch(format!(
+                "{name} events: official {:?}, bamboo {ours_events:?}",
+                case.events
+            ));
+        }
+        self.steps += 1;
+
+        for (i, expected) in case.sensor_frames.iter().enumerate() {
+            if ours_sensor_frames[i] != *expected {
+                self.mismatch(format!(
+                    "{name} sensor tick {}: official {expected:?}, bamboo {:?}",
+                    i + 1,
+                    ours_sensor_frames[i]
+                ));
+            }
+            self.steps += 1;
+        }
+        println!("{name}: {} sensor ticks", case.sensor_frames.len());
     }
 }

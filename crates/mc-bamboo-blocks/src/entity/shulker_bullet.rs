@@ -817,6 +817,7 @@ fn hurt_vehicle(world: &mut World<'_>, uid: EntityUid, source: &DamageSource) ->
     world.unpack_entity_container_loot_table(uid);
     let mut drops = Vec::new();
     let mut leash = None;
+    let mut killed = false;
     let drop_item = world.block_game_rules().entity_drops && !source.creative_player;
     world.with_entity_mut(uid, &mut |entity| {
         match &entity.kind {
@@ -853,7 +854,18 @@ fn hurt_vehicle(world: &mut World<'_>, uid: EntityUid, source: &DamageSource) ->
             .with_leashable(|me, data| super::mob::leash::begin_drop_leash(me, data))
             .flatten();
         entity.discard();
+        killed = !source.creative_player;
     });
+    if killed {
+        world.game_event(
+            GameEvent::EntityDie,
+            position,
+            EventContext {
+                source_entity: Some(uid),
+                ..Default::default()
+            },
+        );
+    }
     for stack in drops {
         world.spawn_at_location(position, stack);
     }

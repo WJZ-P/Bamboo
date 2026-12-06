@@ -390,6 +390,9 @@ public final class MobOracle {
             if (only == null || "attached_projectile".startsWith(only) || only.startsWith("attached_projectile")) {
                 cases += playAttachedProjectile(official, out, only);
             }
+            if (only == null || "vehicle_die".startsWith(only) || only.startsWith("vehicle_die")) {
+                cases += playVehicleDie(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -28771,6 +28774,185 @@ public final class MobOracle {
             written++;
         }
         setRule(official, GameRules.MOB_GRIEFING, true);
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 船、矿车、盔甲架被摧毁时的 `ENTITY_DAMAGE` / `ENTITY_DIE` 对拍：覆盖生存 / 创造攻击、
+     * 岩浆烧船、爆炸与箭摧毁盔甲架，逐项比对存活、掉落、音效、游戏事件与幽匿感测体 12 刻读数。
+     *
+     * Vehicle and armour-stand destruction parity: survival/creative attacks, boat in lava,
+     * and explosion/arrow against an armour stand, comparing survival, drops, sounds,
+     * `ENTITY_DAMAGE` / `ENTITY_DIE` events and 12 ticks of a sculk sensor.
+     */
+    private static int playVehicleDie(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "vehicle_die_boat_survival",
+                "vehicle_die_boat_creative",
+                "vehicle_die_minecart_survival",
+                "vehicle_die_minecart_creative",
+                "vehicle_die_boat_lava",
+                "vehicle_die_armor_stand_survival",
+                "vehicle_die_armor_stand_creative",
+                "vehicle_die_armor_stand_explosion",
+                "vehicle_die_armor_stand_arrow",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean creative = name.endsWith("_creative");
+            BlockPos sensorPos = new BlockPos(10, 64, 0);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = 0; x <= 11; x++) {
+                for (int z = -2; z <= 2; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            if (name.equals("vehicle_die_boat_lava")) {
+                world.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.LAVA.defaultBlockState());
+            }
+            BlockState sensorState = Blocks.SCULK_SENSOR.defaultBlockState();
+            world.blocks.put(sensorPos.asLong(), sensorState);
+            var sensorBe = new net.minecraft.world.level.block.entity.SculkSensorBlockEntity(sensorPos, sensorState);
+            sensorBe.setLevel(world);
+            world.putBlockEntity(sensorBe);
+            world.registerGameEventListener(sensorPos, sensorBe.getListener());
+            net.minecraft.core.SectionPos sensorSection = net.minecraft.core.SectionPos.of(sensorPos);
+            world.getBlockTicks().addContainer(
+                    new net.minecraft.world.level.ChunkPos(sensorSection.x(), sensorSection.z()),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+            String blocks = blockArray(world.blocks);
+
+            int playerId = FIRST_ID + 1024;
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "VehicleDieOracle"), ClientInformation.createDefault());
+            player.setId(playerId);
+            if (creative) {
+                player.getAbilities().instabuild = true;
+            }
+            player.setPos(3.0, 64.0, 0.5);
+            world.playersList().add(player);
+            world.tracked.add(player);
+
+            world.nextId = FIRST_ID;
+            Entity target;
+            if (name.startsWith("vehicle_die_boat_")) {
+                var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                boat.setId(FIRST_ID);
+                boat.setPos(4.5, 64.0, 0.5);
+                world.tracked.add(boat);
+                target = boat;
+            } else if (name.startsWith("vehicle_die_minecart_")) {
+                var cart = new net.minecraft.world.entity.vehicle.minecart.Minecart(
+                        EntityTypes.MINECART, world);
+                cart.setId(FIRST_ID);
+                cart.setPos(4.5, 64.0, 0.5);
+                world.tracked.add(cart);
+                target = cart;
+            } else {
+                var stand = new net.minecraft.world.entity.decoration.ArmorStand(world, 4.5, 64.0, 0.5);
+                stand.setId(FIRST_ID);
+                world.tracked.add(stand);
+                target = stand;
+            }
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+
+            if (name.equals("vehicle_die_boat_survival") || name.equals("vehicle_die_boat_creative")
+                    || name.equals("vehicle_die_minecart_survival") || name.equals("vehicle_die_minecart_creative")) {
+                target.hurtServer(world, world.damageSources().playerAttack(player), 5.0F);
+            } else if (name.equals("vehicle_die_boat_lava")) {
+                for (int t = 1; t <= 2; t++) {
+                    world.gameTime = 1000L + t;
+                    if (!target.isRemoved()) {
+                        target.setOldPosAndRot();
+                        target.tickCount++;
+                        target.tick();
+                    }
+                }
+            } else if (name.equals("vehicle_die_armor_stand_survival")) {
+                target.hurtServer(world, world.damageSources().playerAttack(player), 1.0F);
+                target.hurtServer(world, world.damageSources().playerAttack(player), 1.0F);
+            } else if (name.equals("vehicle_die_armor_stand_creative")) {
+                target.hurtServer(world, world.damageSources().playerAttack(player), 1.0F);
+            } else if (name.equals("vehicle_die_armor_stand_explosion")) {
+                target.hurtServer(world, world.damageSources().explosion(null, null), 10.0F);
+            } else {
+                var arrow = EntityTypes.ARROW.create(world, EntitySpawnReason.COMMAND);
+                arrow.setId(FIRST_ID + 5);
+                arrow.setPos(3.0, 64.5, 0.5);
+                target.hurtServer(world, world.damageSources().arrow(arrow, null), 2.0F);
+            }
+
+            boolean targetAlive = !target.isRemoved();
+            List<Integer> drops = new ArrayList<>();
+            for (Entity e : world.spawned) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity ie && !ie.isRemoved()) {
+                    drops.add(BuiltInRegistries.ITEM.getId(ie.getItem().getItem()));
+                }
+            }
+            java.util.Collections.sort(drops);
+
+            int burnSound = BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.GENERIC_BURN);
+            List<Integer> sounds = new ArrayList<>();
+            for (long[] s : world.soundLog) {
+                int sid = (int) s[0];
+                // 岩浆烧船的 `GENERIC_BURN` 独立于载具死亡事件，不混入此对拍。
+                if (name.equals("vehicle_die_boat_lava") && sid == burnSound) continue;
+                sounds.add(sid);
+            }
+
+            JsonArray emittedArr = new JsonArray();
+            for (String ev : world.gameEventLog) {
+                emittedArr.add(ev);
+            }
+
+            long baseTime = name.equals("vehicle_die_boat_lava") ? 1002L : 1000L;
+            StringBuilder sensorFrames = new StringBuilder("[");
+            for (int tick = 1; tick <= 12; tick++) {
+                world.gameTime = baseTime + tick;
+                world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (p, block) -> {
+                    BlockState st = world.getBlockState(p);
+                    if (st.is(block)) {
+                        st.tick(world, p, world.getRandom());
+                    }
+                });
+                net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                        world, sensorBe.getVibrationData(), sensorBe.getVibrationUser());
+                BlockState cur = world.getBlockState(sensorPos);
+                int phase = cur.getValue(net.minecraft.world.level.block.SculkSensorBlock.PHASE).ordinal();
+                int power = cur.getValue(net.minecraft.world.level.block.SculkSensorBlock.POWER);
+                int freq = sensorBe.getLastVibrationFrequency();
+                if (tick > 1) sensorFrames.append(',');
+                sensorFrames.append('[').append(phase).append(',').append(power).append(',').append(freq).append(']');
+            }
+            sensorFrames.append(']');
+
+            JsonArray dropsArr = new JsonArray();
+            for (int d : drops) dropsArr.add(d);
+            JsonArray soundsArr = new JsonArray();
+            for (int s : sounds) soundsArr.add(s);
+
+            out.write("{\"type\":\"vehicleDie\",\"name\":" + jsonString(name)
+                    + ",\"blocks\":" + blocks
+                    + ",\"targetAlive\":" + targetAlive
+                    + ",\"drops\":" + dropsArr
+                    + ",\"sounds\":" + soundsArr
+                    + ",\"events\":" + emittedArr
+                    + ",\"sensorFrames\":" + sensorFrames + "}\n");
+            written++;
+        }
         out.flush();
         return written;
     }

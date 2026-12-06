@@ -1155,6 +1155,33 @@ fn attack_end_crystal(region: &mut Region, id: PlayerId, entity_id: i32) {
     crate::interaction::send_effects(region, Some(id), &effects);
 }
 
+/// `Entity.gameEvent(event, player)` 的上下文：填上玩家潜行 / 旁观状态与来源 ID。
+///
+/// Build the `EventContext` for `Entity.gameEvent(event, player)` with sneaking,
+/// spectator and source player/entity ids.
+fn player_game_event_context(
+    region: &Region,
+    id: PlayerId,
+) -> mc_bamboo_blocks::game_event::dispatch::EventContext {
+    let (sneaking, spectator) = region
+        .players
+        .get(&id)
+        .map(|player| {
+            (
+                player.sync.shift_key_down,
+                player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
+            )
+        })
+        .unwrap_or((false, false));
+    mc_bamboo_blocks::game_event::dispatch::EventContext {
+        sneaking,
+        spectator,
+        source_player: Some(id.0),
+        source_entity: Some(id.0),
+        ..Default::default()
+    }
+}
+
 /// `VehicleEntity.hurtServer` 的矿车版：累计 `amount*10` 伤害、翻转 `hurtDir`、
 /// `hurtTime=10`。创造模式直接 `discard`（不掉物品）；`damage > 40` 时
 /// `destroy`，普通 / 动力 / 容器矿车掉出矿车物品，TNT 矿车在速度够快时点燃短引信。
@@ -1176,6 +1203,7 @@ pub(crate) fn hurt_minecart(region: &mut Region, id: PlayerId, entity_id: i32, a
         player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative
     });
     let position = public.position;
+    let mut damaged = false;
     let mut broken = false;
     let mut drop_stack = ItemStack::empty();
     let mut is_container = false;
@@ -1187,6 +1215,7 @@ pub(crate) fn hurt_minecart(region: &mut Region, id: PlayerId, entity_id: i32, a
         if cart.invulnerable && !creative {
             return;
         }
+        damaged = true;
         cart.hurt_dir = -cart.hurt_dir;
         cart.hurt_time = 10;
         cart.damage += amount * 10.0;
@@ -1219,6 +1248,33 @@ pub(crate) fn hurt_minecart(region: &mut Region, id: PlayerId, entity_id: i32, a
         broken = true;
         entity.discard();
     });
+    if !damaged {
+        return;
+    }
+    let damage_ctx = player_game_event_context(region, id);
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.game_event(
+            mc_bamboo_blocks::game_event::GameEvent::EntityDamage,
+            position,
+            damage_ctx,
+        );
+        // `VehicleEntity.destroy` 调 `this.kill(level)` 发 `ENTITY_DIE`（来源是载具自己）；
+        // 创造模式走 `this.discard()`，不发 `ENTITY_DIE`。
+        // `VehicleEntity.destroy` calls `this.kill(level)` emitting `ENTITY_DIE` sourced
+        // by the vehicle itself; creative mode calls `this.discard()` and does not.
+        if broken && !creative {
+            world.game_event(
+                mc_bamboo_blocks::game_event::GameEvent::EntityDie,
+                position,
+                mc_bamboo_blocks::game_event::dispatch::EventContext {
+                    source_entity: Some(entity_id),
+                    ..Default::default()
+                },
+            );
+        }
+    }
     if !broken {
         return;
     }
@@ -1249,6 +1305,7 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
         player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative
     });
     let position = public.position;
+    let mut damaged = false;
     let mut destroyed = false;
     let mut leash_drop = None;
     let mut drop_stack = ItemStack::empty();
@@ -1258,6 +1315,7 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
             if boat.invulnerable && !creative {
                 return;
             }
+            damaged = true;
             boat.hurt_dir = -boat.hurt_dir;
             boat.hurt_time = 10;
             // `setDamage(getDamage() + amount*10)`。
@@ -1284,6 +1342,29 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
             }
         }
     });
+    if !damaged {
+        return;
+    }
+    let damage_ctx = player_game_event_context(region, id);
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.game_event(
+            mc_bamboo_blocks::game_event::GameEvent::EntityDamage,
+            position,
+            damage_ctx,
+        );
+        if destroyed && !creative {
+            world.game_event(
+                mc_bamboo_blocks::game_event::GameEvent::EntityDie,
+                position,
+                mc_bamboo_blocks::game_event::dispatch::EventContext {
+                    source_entity: Some(entity_id),
+                    ..Default::default()
+                },
+            );
+        }
+    }
     if destroyed {
         // `AbstractChestBoat.destroy` 的 `Containers.dropContents` 会先解包战利品表。
         // `Containers.dropContents` 读的是容器接口（`unpackChestVehicleLootTable(null)`），

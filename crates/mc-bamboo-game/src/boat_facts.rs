@@ -408,3 +408,121 @@ pub fn replay_named_vehicle(item: i32, name: &Tag) -> Result<NamedVehicleSample,
         drops,
     })
 }
+
+/// 玩家攻击船 / 矿车的取样结果：存活、掉落、游戏事件与幽匿感测体 12 刻读数。
+///
+/// Sample from a player attacking a boat or minecart: survival, drops, game events
+/// and 12 ticks of a nearby sculk sensor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleAttackSample {
+    pub target_alive: bool,
+    pub drops: Vec<i32>,
+    pub events: Vec<(mc_bamboo_blocks::game_event::GameEvent, Vec3)>,
+    pub sensor_frames: Vec<[i32; 3]>,
+}
+
+/// 在真实 `Region` 里让玩家走 `player_hurt::hurt_boat` / `hurt_minecart` 打载具，
+/// 观察游戏事件和幽匿感测体响应。
+///
+/// Attack a boat or minecart through the real `player_hurt::hurt_boat` /
+/// `hurt_minecart` path inside a `Region` and record game events and sensor frames.
+pub fn replay_vehicle_attack(is_boat: bool, creative: bool, amount: f32) -> VehicleAttackSample {
+    use mc_bamboo_blocks::{
+        BlockState,
+        behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+        entity::minecart::MinecartKind,
+        state::{POWER, SCULK_SENSOR_PHASE, SculkSensorPhase},
+    };
+
+    let mut region = Region::new(2, 20, false);
+    let sensor = BlockPos::new(10, 64, 0);
+    for x in 0..=11 {
+        for z in -2..=2 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::OBSIDIAN);
+        }
+    }
+    region
+        .chunks
+        .set_block(sensor, BlockState(blocks::SCULK_SENSOR).default_state().0);
+    let id = PlayerId(1);
+    let player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "VehicleDieOracle".to_owned(),
+        if creative {
+            GameMode::Creative
+        } else {
+            GameMode::Survival
+        },
+        ClientInformation::default(),
+        Vec3::new(3.0, 64.0, 0.5),
+    );
+    region.insert_player(player);
+    let capture = Capture::default();
+    region.links.add(id, Box::new(capture));
+
+    let uid = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.set_block_entity(create_block_entity(sensor, false));
+        let entity = if is_boat {
+            Entity::boat(ids::OAK_BOAT, Vec3::new(4.5, 64.0, 0.5))
+        } else {
+            Entity::minecart(MinecartKind::Rideable, Vec3::new(4.5, 64.0, 0.5))
+        };
+        world.spawn_entity(entity)
+    };
+    region.game_event_listeners.observed = Some(Vec::new());
+    if is_boat {
+        crate::player_hurt::hurt_boat(&mut region, id, uid, amount);
+    } else {
+        crate::player_hurt::hurt_minecart(&mut region, id, uid, amount);
+    }
+    let target_alive = region
+        .entities
+        .public_at(uid)
+        .is_some_and(|public| !public.removed);
+    let mut drops: Vec<i32> = region
+        .entities
+        .iter()
+        .filter_map(|entity| Some(entity.ground()?.stack.item))
+        .collect();
+    drops.sort_unstable();
+    let events = region
+        .game_event_listeners
+        .observed
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(event, at, _)| (event, at))
+        .collect();
+    let mut sensor_frames = Vec::with_capacity(12);
+    for step in 1..=12_i64 {
+        let now = step;
+        let (mut level, ticks) = region.block_level();
+        ticks.set_time(now);
+        let _ = mc_bamboo_blocks::run_due_ticks(&mut level, ticks, now);
+        let _ = mc_bamboo_blocks::run_block_entity_tick(&mut level, ticks);
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let state = world.block_state(sensor);
+        let phase = match state.get(SCULK_SENSOR_PHASE) {
+            SculkSensorPhase::Inactive => 0,
+            SculkSensorPhase::Active => 1,
+            SculkSensorPhase::Cooldown => 2,
+        };
+        let power = state.get(POWER);
+        let freq = world
+            .block_entity::<SculkSensorEntity>(sensor)
+            .map(|entity| entity.last_frequency())
+            .unwrap_or(0);
+        sensor_frames.push([phase, power, freq]);
+    }
+    VehicleAttackSample {
+        target_alive,
+        drops,
+        events,
+        sensor_frames,
+    }
+}

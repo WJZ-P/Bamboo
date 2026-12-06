@@ -3184,6 +3184,14 @@ impl<'a> World<'a> {
                 return true;
             }
         };
+        self.game_event(
+            crate::game_event::GameEvent::EntityDie,
+            position,
+            crate::game_event::dispatch::EventContext {
+                source_entity: Some(uid),
+                ..Default::default()
+            },
+        );
         if self.level.block_game_rules().entity_drops {
             self.spawn_at_location(position, stack);
         }
