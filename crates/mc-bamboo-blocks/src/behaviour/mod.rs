@@ -145,9 +145,14 @@ pub trait Behaviour: Sync {
         state: BlockState,
         world: &mut World,
         pos: BlockPos,
-        _player: &Actor,
+        player: &Actor,
     ) -> BlockState {
         state.spawn_destroy_by_entity_particles(world, pos, true);
+        world.game_event(
+            crate::game_event::GameEvent::BlockDestroy,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext::for_actor(player, Some(state)),
+        );
         state
     }
 

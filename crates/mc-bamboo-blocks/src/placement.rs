@@ -159,13 +159,15 @@ fn place(world: &mut World, item: &Item, ctx: PlaceContext, by_player: bool) -> 
         world.play_block_sound(pos, sound, volume, pitch);
     }
     // `BlockItem.place` 在放完方块、发完音效之后发 BLOCK_PLACE。
+    let event_context = if by_player {
+        crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(placed))
+    } else {
+        crate::game_event::dispatch::EventContext::for_state(placed)
+    };
     world.game_event(
         crate::game_event::GameEvent::BlockPlace,
         crate::world::block_center_public(pos),
-        crate::game_event::dispatch::EventContext {
-            affected_state: Some(placed),
-            ..Default::default()
-        },
+        event_context,
     );
     // `itemStack.consume(1, player)`：放下的方块不论是新放、合并台阶还是叠蜡烛都扣一个。
     // 物品栏由游戏层改，组件在那之前已经搬进方块实体。

@@ -4034,7 +4034,19 @@ pub(crate) fn hurt_server(
     };
     if mob.mob_type == super::MobType::SulfurCube {
         let tnt_explodes = ctx.blocks().block_game_rules().tnt_explodes;
-        super::sulfur_cube::prime_on_hurt(me, mob, &source, tnt_explodes);
+        if super::sulfur_cube::prime_on_hurt(me, mob, &source, tnt_explodes) {
+            ctx.emit(
+                crate::entity::ctx::Command::GameEvent {
+                    event: crate::game_event::GameEvent::PrimeFuse,
+                    position: me.position,
+                    context: crate::game_event::dispatch::EventContext {
+                        source_entity: Some(me.id),
+                        ..Default::default()
+                    },
+                },
+                me,
+            );
+        }
     }
     // `WitherBoss.hurtServer`：半血护甲弹箭、无敌期、亡灵攻击者一律无效；
     // 放行前把破坏方块倒计时和空闲射击计数推进。

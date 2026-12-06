@@ -1374,6 +1374,100 @@ impl<'a> World<'a> {
         self.is_loaded(pos).then(|| self.block_state(pos))
     }
 
+    /// 当前世界是否有任意游戏事件监听者或观测器；无监听者时跳过上下文查表。
+    ///
+    /// Whether any game-event listener or observer is active; avoids context lookups otherwise.
+    #[inline]
+    pub fn has_game_event_observers(&self) -> bool {
+        let Some(table) = self.level.game_event_listeners() else {
+            return false;
+        };
+        #[cfg(any(test, feature = "oracle-samples"))]
+        if table.observed.is_some() {
+            return true;
+        }
+        !table.is_empty()
+    }
+
+    /// 按来源实体编号构造上下文并发送游戏事件（无监听者时零查表）。
+    ///
+    /// Build `EventContext` from an optional source entity id and emit a game event
+    /// (zero table lookups when no listeners or observers are active).
+    pub fn game_event_with_entity(
+        &mut self,
+        event: crate::game_event::GameEvent,
+        position: Vec3,
+        source: Option<crate::entity::EntityUid>,
+        affected_state: Option<BlockState>,
+    ) {
+        if !self.has_game_event_observers() {
+            return;
+        }
+        let context = if let Some(uid) = source {
+            if uid < crate::entity::FIRST_ENTITY_ID {
+                if let Some(view) = self.level.player_view(uid) {
+                    crate::game_event::dispatch::EventContext {
+                        affected_state,
+                        sneaking: view.sneaking,
+                        spectator: view.spectator,
+                        source_player: Some(uid),
+                        source_entity: Some(uid),
+                        ..Default::default()
+                    }
+                } else {
+                    crate::game_event::dispatch::EventContext {
+                        affected_state,
+                        source_player: Some(uid),
+                        source_entity: Some(uid),
+                        ..Default::default()
+                    }
+                }
+            } else {
+                let dampens =
+                    self.level
+                        .entity_public(uid)
+                        .is_some_and(|public| match &public.kind {
+                            crate::entity::KindPublic::Mob(mob) => {
+                                mob.mob_type == crate::entity::mob::MobType::Warden
+                            }
+                            crate::entity::KindPublic::Item { stack, .. } => {
+                                crate::state::item_is_tagged(
+                                    stack.item,
+                                    mc_bamboo_data::tags::item_tags::DAMPENS_VIBRATIONS,
+                                )
+                            }
+                            _ => false,
+                        });
+                crate::game_event::dispatch::EventContext {
+                    affected_state,
+                    dampens_vibrations: dampens,
+                    source_entity: Some(uid),
+                    ..Default::default()
+                }
+            }
+        } else {
+            crate::game_event::dispatch::EventContext {
+                affected_state,
+                ..Default::default()
+            }
+        };
+        self.game_event(event, position, context);
+    }
+
+    /// 在方块中心按来源实体编号发送游戏事件。
+    ///
+    /// Emit a game event at the block center with an optional source entity id.
+    #[inline]
+    pub fn game_event_at_block(
+        &mut self,
+        event: crate::game_event::GameEvent,
+        pos: BlockPos,
+        source: Option<crate::entity::EntityUid>,
+        affected_state: Option<BlockState>,
+    ) {
+        self.game_event_with_entity(event, block_center_public(pos), source, affected_state);
+    }
+
     /// 游戏事件在 26.3 当场投递，见 [`crate::game_event::dispatch::post`]。
     ///
     /// 精确 / 并行驱动各自保证落地顺序：并行阶段把事件当命令攒起来，
@@ -4146,14 +4240,11 @@ impl<'a> World<'a> {
         let removed = self.set_block_limited(pos, fluid.legacy_block(), UPDATE_ALL, limit);
         if removed {
             // `Level.destroyBlock` 只在真的换掉这一格时发 BLOCK_DESTROY。
-            self.game_event(
+            self.game_event_at_block(
                 crate::game_event::GameEvent::BlockDestroy,
-                crate::world::block_center_public(pos),
-                crate::game_event::dispatch::EventContext {
-                    affected_state: Some(state),
-                    source_entity: breaker,
-                    ..Default::default()
-                },
+                pos,
+                breaker,
+                Some(state),
             );
         }
         removed
@@ -4767,6 +4858,24 @@ impl<'a> World<'a> {
     /// redstone, dispensers and fire pass `None`.
     /// The yaw comes from `level.getRandom()`, the same source block logic uses.
     pub fn spawn_tnt(&mut self, pos: BlockPos, owner: Option<EntityUid>) -> i32 {
+        self.spawn_tnt_with_event(pos, owner, crate::game_event::GameEvent::PrimeFuse)
+    }
+
+    /// `DispenseItemBehavior` 的 TNT 发射分支：与 [`Self::spawn_tnt`] 相同，但发
+    /// `GameEvent.ENTITY_PLACE`（无源）而非 `PRIME_FUSE`。
+    ///
+    /// Dispenser TNT branch: same as [`Self::spawn_tnt`], but emits sourceless
+    /// `GameEvent.ENTITY_PLACE` instead of `PRIME_FUSE`.
+    pub(crate) fn spawn_dispensed_tnt(&mut self, pos: BlockPos) -> i32 {
+        self.spawn_tnt_with_event(pos, None, crate::game_event::GameEvent::EntityPlace)
+    }
+
+    fn spawn_tnt_with_event(
+        &mut self,
+        pos: BlockPos,
+        owner: Option<EntityUid>,
+        event: crate::game_event::GameEvent,
+    ) -> i32 {
         // `TntBlock.prime` 在规则为假时直接返回，不取朝向的随机数。
         //
         // `TntBlock.prime` returns before drawing the yaw when the rule is false.
@@ -4796,6 +4905,7 @@ impl<'a> World<'a> {
             1.0,
             false,
         );
+        self.game_event_at_block(event, pos, owner, None);
         id
     }
 
@@ -5088,14 +5198,32 @@ impl<'a> World<'a> {
                 let Some(mob) = mob.mob_mut() else {
                     return crate::entity::mob::interact::MobInteraction::pass();
                 };
-                crate::entity::mob::interact::interact(
+                let outcome = crate::entity::mob::interact::interact(
                     me,
                     mob,
                     request,
                     now,
                     thundering,
                     &mut || self.random().next_float(),
-                )
+                );
+                for &(event, source_is_player) in &outcome.game_events {
+                    let context = if source_is_player {
+                        crate::game_event::dispatch::EventContext {
+                            sneaking: request.sneaking,
+                            spectator: request.spectator,
+                            source_player: Some(request.player_uid),
+                            source_entity: Some(request.player_uid),
+                            ..Default::default()
+                        }
+                    } else {
+                        crate::game_event::dispatch::EventContext {
+                            source_entity: Some(me.id),
+                            ..Default::default()
+                        }
+                    };
+                    self.game_event(event, me.position, context);
+                }
+                outcome
             })
             .unwrap_or_else(crate::entity::mob::interact::MobInteraction::pass);
         let armadillo = entity
@@ -5203,14 +5331,32 @@ impl<'a> World<'a> {
         let now = self.game_time();
         let outcome = entity
             .with_mob(|me, mob| {
-                crate::entity::mob::interact::interact(
+                let outcome = crate::entity::mob::interact::interact(
                     me,
                     mob,
                     request,
                     now,
                     thundering,
                     &mut || self.random().next_float(),
-                )
+                );
+                for &(event, source_is_player) in &outcome.game_events {
+                    let context = if source_is_player {
+                        crate::game_event::dispatch::EventContext {
+                            sneaking: request.sneaking,
+                            spectator: request.spectator,
+                            source_player: Some(request.player_uid),
+                            source_entity: Some(request.player_uid),
+                            ..Default::default()
+                        }
+                    } else {
+                        crate::game_event::dispatch::EventContext {
+                            source_entity: Some(me.id),
+                            ..Default::default()
+                        }
+                    };
+                    self.game_event(event, me.position, context);
+                }
+                outcome
             })
             .unwrap_or_else(crate::entity::mob::interact::MobInteraction::pass);
         if let Some(stack) = outcome.drop_stack.clone() {

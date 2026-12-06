@@ -142,6 +142,11 @@ pub struct MobInteraction {
     /// World events emitted by `levelEvent`: the caller sends the packet so clients
     /// play particles (copper golem waxing 3003 / unwaxing 3004 / scraping 3005).
     pub level_events: Vec<(i32, mc_bamboo_core::BlockPos, i32)>,
+    /// 交互发出的游戏事件：`(事件, 来源是不是交互玩家)`；为假时来源是这只生物自身。
+    ///
+    /// Game events emitted by this interaction: `(event, source_is_player)`; when false
+    /// the source entity is the mob itself.
+    pub game_events: Vec<(crate::game_event::GameEvent, bool)>,
 }
 
 impl MobInteraction {
@@ -168,6 +173,7 @@ impl MobInteraction {
             entity_event: None,
             thrown_stacks: Vec::new(),
             level_events: Vec::new(),
+            game_events: Vec::new(),
         }
     }
 }

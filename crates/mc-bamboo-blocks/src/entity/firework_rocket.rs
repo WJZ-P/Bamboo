@@ -558,9 +558,16 @@ pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>)
     let EntityKind::FireworkRocket(firework) = &mut me.kind else {
         return;
     };
+    let owner = firework.owner;
     // `onHitBlock` 里命中方块还要先跑一遍 `entityInside`（营地火、炼药锅这些）。
     // 对拍场景只有石墙，方块实体为空，这里按无效果跳过。
     firework.exploded = true;
+    world.game_event_with_entity(
+        crate::game_event::GameEvent::Explode,
+        me.position,
+        owner,
+        None,
+    );
     deal_explosion_damage(me, world);
     me.discard();
 }
