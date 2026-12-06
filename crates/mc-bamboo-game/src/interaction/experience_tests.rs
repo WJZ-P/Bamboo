@@ -3,21 +3,25 @@
 //!
 //! 结果只看经验总量的范围，不依赖随机数：普通镐挖钻石矿（3..7）必定有经验球，精准采集
 //! 一颗都没有，刷怪笼不过附魔那一步，精准采集照样给 15..43；工具不对、创造模式都不调
-//! `playerDestroy`。`/setblock ... destroy` 走空手的 `Level.destroyBlock`，也给经验。
+//! `playerDestroy`，冒险模式和生存走同一段。`/setblock ... destroy` 走空手的
+//! `Level.destroyBlock`，也给经验。
 //!
 //! Block experience from mining: vanilla `ServerPlayerGameMode.destroyBlock` →
 //! `Block.playerDestroy` → `dropResources(..., player, tool)` → `spawnAfterBreak(level, pos,
 //! tool, true)`. Only the range of the total is checked, so nothing depends on the random
 //! source: a plain pickaxe always gets orbs from a diamond ore (3..7), silk touch gets none,
 //! and a spawner skips the enchantment step so silk touch still yields 15..43. The wrong tool
-//! and creative mode skip `playerDestroy`. `/setblock ... destroy` runs the bare-handed
+//! and creative mode skip `playerDestroy`; adventure mode runs the same code as survival.
+//! `/setblock ... destroy` runs the bare-handed
 //! `Level.destroyBlock`, which awards experience too.
 
 use mc_bamboo_blocks::entity::EntityKind;
 use mc_bamboo_core::{BlockPos, Direction, Hand};
-use mc_bamboo_data::{blocks, items, registries::data_component_type as kinds};
+use mc_bamboo_data::{block_id_of_state, blocks, items, registries::data_component_type as kinds};
 use mc_bamboo_protocol::{
-    components::{ComponentPatch, ComponentValue, PatchEntry},
+    components::{
+        ComponentPatch, ComponentValue, PatchEntry, cursor::HolderSet, predicate::BlockPredicate,
+    },
     item::ItemStack,
     packet::play::{GameMode, PlayRequest, PlayerActionKind},
 };
@@ -218,6 +222,34 @@ fn the_wrong_tool_and_creative_mode_give_no_experience() {
         tool(items::IRON_PICKAXE, &[]),
     );
     assert_eq!((xp, dropped), (0, Vec::new()));
+}
+
+/// 冒险模式走同一段 `destroyBlock`：`can_break` 允许挖的矿石照样给经验。
+///
+/// Adventure mode runs the same `destroyBlock`: an ore that `can_break` allows still awards
+/// experience.
+#[test]
+fn adventure_mode_mining_what_can_break_allows_gets_experience() {
+    let predicate = BlockPredicate {
+        blocks: Some(HolderSet::Ids(vec![
+            block_id_of_state(blocks::DIAMOND_ORE).unwrap() as i32,
+        ])),
+        properties: None,
+        nbt: None,
+        components: Default::default(),
+    };
+    let mut value = Vec::new();
+    ComponentValue::CanBreak(vec![predicate]).write(&mut value);
+    let held = ItemStack {
+        item: items::IRON_PICKAXE,
+        count: 1,
+        bundle_selected: None,
+        added: vec![(kinds::CAN_BREAK, value)],
+        removed: Vec::new(),
+    };
+    let (xp, dropped) = mine(GameMode::Adventure, blocks::DIAMOND_ORE, held);
+    assert!((3..=7).contains(&xp), "diamond ore experience {xp}");
+    assert_eq!(dropped, [items::DIAMOND]);
 }
 
 /// `SetBlockCommand` 的 `destroy` 模式是 `level.destroyBlock(pos, true)`：空手的
