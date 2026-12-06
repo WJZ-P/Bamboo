@@ -758,6 +758,17 @@ fn entity_driver_scenes() {
         let step = |scene: &mut Scene, tick: usize| -> (u64, u64, u64) {
             let region = scene.server.region();
             region.advance_tick();
+            // 正式的一刻在实体之前跑计划刻，那一步把计划刻队列的时钟拨到这一刻
+            // （`BlockTicks::collect_due`）；精确驱动的 `getGameTime()` 读的就是这个时钟。
+            // 这里只跑实体阶段，不拨的话精确驱动的时间一直停在开头：近战的 20 刻门闸
+            // 再也不开，追逐的僵尸只追第一下。并行驱动读岛的时钟，不受影响。
+            // A real tick runs scheduled ticks before entities, which moves the
+            // scheduled-tick clock to this tick (`BlockTicks::collect_due`); the
+            // precise driver's `getGameTime()` reads that clock. Without this
+            // its time would stay frozen and the melee goal's 20-tick gate would
+            // never reopen. The parallel driver reads the island clock.
+            let now = region.tick.game_time();
+            region.block_ticks.set_time(now);
             if kind == DriverScene::Chase {
                 // 玩家绕半径 4 格的圈走，僵尸的目标一直在动。
                 // The player walks a circle of radius 4, so the target keeps moving.
