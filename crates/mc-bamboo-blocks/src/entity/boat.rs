@@ -1219,9 +1219,20 @@ fn environment_damage(me: &Entity, view: &dyn BlockView) -> (f32, usize) {
 /// flip the direction; on destruction discard and drop the boat item plus the
 /// chest contents via `Command::DropItem`.
 fn hurt_from_environment(boat: &mut Boat, me: &mut Entity, amount: f32, ctx: &mut dyn EntityCtx) {
+    if me.removed {
+        return;
+    }
     boat.hurt_dir = -boat.hurt_dir;
     boat.hurt_time = 10;
     boat.damage += amount * 10.0;
+    ctx.emit(
+        Command::GameEvent {
+            event: crate::game_event::GameEvent::EntityDamage,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext::default(),
+        },
+        me,
+    );
     if boat.damage <= 40.0 {
         return;
     }
@@ -1240,6 +1251,17 @@ fn hurt_from_environment(boat: &mut Boat, me: &mut Entity, amount: f32, ctx: &mu
     }
     super::mob::leash::drop_leash(me, boat, ctx);
     me.discard();
+    ctx.emit(
+        Command::GameEvent {
+            event: crate::game_event::GameEvent::EntityDie,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        },
+        me,
+    );
     for stack in stacks {
         ctx.emit(Command::DropItem { stack }, me);
     }

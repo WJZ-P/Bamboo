@@ -3114,6 +3114,16 @@ impl Level for Recording<'_> {
         self.level.player_sleep_timer(uid)
     }
 
+    fn player_catalyst_experience(&self, uid: EntityUid) -> Option<i32> {
+        self.note_entities(20);
+        self.level.player_catalyst_experience(uid)
+    }
+
+    fn mark_player_experience_consumed(&mut self, uid: EntityUid) {
+        self.note_entities(20);
+        self.level.mark_player_experience_consumed(uid);
+    }
+
     fn trial_spawner_players(
         &self,
         pos: BlockPos,

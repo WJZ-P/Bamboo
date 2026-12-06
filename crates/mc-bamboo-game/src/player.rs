@@ -103,6 +103,12 @@ pub(crate) struct Player {
     ///
     /// Vanilla `Player`'s experience level, progress and total.
     pub(crate) experience: Experience,
+    /// 官方 `LivingEntity.skipDropExperience`：幽匿催发体消耗过一次经验后置 `true`，
+    /// 直到玩家重生（重建对象）才复位。
+    ///
+    /// Vanilla `LivingEntity.skipDropExperience`: set once a sculk catalyst consumes
+    /// experience and reset only on respawn.
+    pub(crate) skip_drop_experience: bool,
     /// 官方 `Player.takeXpDelay`，每刻减 1，为 0 才能碰到经验球。
     ///
     /// Vanilla `Player.takeXpDelay`: decremented each tick; an orb is taken only at zero.
@@ -443,6 +449,7 @@ impl Player {
             random,
             enchantment_seed,
             experience: Experience::default(),
+            skip_drop_experience: false,
             take_xp_delay: 0,
             score: 0,
             last_sent_exp: -99_999_999,

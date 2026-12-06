@@ -408,3 +408,326 @@ pub fn replay_named_vehicle(item: i32, name: &Tag) -> Result<NamedVehicleSample,
         drops,
     })
 }
+
+/// 玩家攻击船 / 矿车的取样结果：存活、掉落、游戏事件与幽匿感测体 12 刻读数。
+///
+/// Sample from a player attacking a boat or minecart: survival, drops, game events
+/// and 12 ticks of a nearby sculk sensor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleAttackSample {
+    pub target_alive: bool,
+    pub drops: Vec<i32>,
+    pub events: Vec<(mc_bamboo_blocks::game_event::GameEvent, Vec3)>,
+    pub sensor_frames: Vec<[i32; 3]>,
+}
+
+/// 在真实 `Region` 里让玩家走 `player_hurt::hurt_boat` / `hurt_minecart` 打载具，
+/// 观察游戏事件和幽匿感测体响应。
+///
+/// Attack a boat or minecart through the real `player_hurt::hurt_boat` /
+/// `hurt_minecart` path inside a `Region` and record game events and sensor frames.
+pub fn replay_vehicle_attack(is_boat: bool, creative: bool, amount: f32) -> VehicleAttackSample {
+    use mc_bamboo_blocks::{
+        BlockState,
+        behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+        entity::minecart::MinecartKind,
+        state::{POWER, SCULK_SENSOR_PHASE, SculkSensorPhase},
+    };
+
+    let mut region = Region::new(2, 20, false);
+    let sensor = BlockPos::new(10, 64, 0);
+    for x in 0..=11 {
+        for z in -2..=2 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::OBSIDIAN);
+        }
+    }
+    region
+        .chunks
+        .set_block(sensor, BlockState(blocks::SCULK_SENSOR).default_state().0);
+    let id = PlayerId(1);
+    let player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "VehicleDieOracle".to_owned(),
+        if creative {
+            GameMode::Creative
+        } else {
+            GameMode::Survival
+        },
+        ClientInformation::default(),
+        Vec3::new(3.0, 64.0, 0.5),
+    );
+    region.insert_player(player);
+    let capture = Capture::default();
+    region.links.add(id, Box::new(capture));
+
+    let uid = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.set_block_entity(create_block_entity(sensor, false));
+        let entity = if is_boat {
+            Entity::boat(ids::OAK_BOAT, Vec3::new(4.5, 64.0, 0.5))
+        } else {
+            Entity::minecart(MinecartKind::Rideable, Vec3::new(4.5, 64.0, 0.5))
+        };
+        world.spawn_entity(entity)
+    };
+    region.game_event_listeners.observed = Some(Vec::new());
+    if is_boat {
+        crate::player_hurt::hurt_boat(&mut region, id, uid, amount);
+    } else {
+        crate::player_hurt::hurt_minecart(&mut region, id, uid, amount);
+    }
+    let target_alive = region
+        .entities
+        .public_at(uid)
+        .is_some_and(|public| !public.removed);
+    let mut drops: Vec<i32> = region
+        .entities
+        .iter()
+        .filter_map(|entity| Some(entity.ground()?.stack.item))
+        .collect();
+    drops.sort_unstable();
+    let events = region
+        .game_event_listeners
+        .observed
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(event, at, _)| (event, at))
+        .collect();
+    let mut sensor_frames = Vec::with_capacity(12);
+    for step in 1..=12_i64 {
+        let now = step;
+        let (mut level, ticks) = region.block_level();
+        ticks.set_time(now);
+        let _ = mc_bamboo_blocks::run_due_ticks(&mut level, ticks, now);
+        let _ = mc_bamboo_blocks::run_block_entity_tick(&mut level, ticks);
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let state = world.block_state(sensor);
+        let phase = match state.get(SCULK_SENSOR_PHASE) {
+            SculkSensorPhase::Inactive => 0,
+            SculkSensorPhase::Active => 1,
+            SculkSensorPhase::Cooldown => 2,
+        };
+        let power = state.get(POWER);
+        let freq = world
+            .block_entity::<SculkSensorEntity>(sensor)
+            .map(|entity| entity.last_frequency())
+            .unwrap_or(0);
+        sensor_frames.push([phase, power, freq]);
+    }
+    VehicleAttackSample {
+        target_alive,
+        drops,
+        events,
+        sensor_frames,
+    }
+}
+
+/// 依附实体 / 盔甲架在幽匿催发体旁边被摧毁的取样结果。
+///
+/// Sample from destroying a block-attached entity or armour stand beside a sculk catalyst.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalystAttachedSample {
+    pub bloom: bool,
+    pub bloom_sounds: usize,
+    pub cursors: Vec<[i32; 7]>,
+    pub sculk_blocks: usize,
+}
+
+/// 在真实 `Region` 里放一台幽匿催发体和目标实体（画 / 两幅画 / 盔甲架），
+/// 跑破坏动作和 8 刻催发体 `tick`，检查催发体是否 `bloom`、充能游标与幽匿蔓延。
+///
+/// Place a sculk catalyst and target entity in a real `Region`, run the break action
+/// and 8 catalyst ticks, and observe `bloom`, bloom sounds, charge cursors and sculk spread.
+pub fn replay_catalyst_attached(name: &str) -> CatalystAttachedSample {
+    use mc_bamboo_blocks::{
+        BlockState, Effect,
+        behaviour::misc::sculk_catalyst::{SculkCatalystEntity, create_block_entity},
+        entity::{
+            hanging::HangingHurt,
+            mob::{DamageKind, DamageSource, MobType},
+        },
+        state::BLOOM,
+    };
+    use mc_bamboo_core::Direction;
+    use mc_bamboo_data::{gamerules, sounds};
+
+    let mut region = Region::new(2, 20, false);
+    if name.ends_with("_keep_inv") {
+        let _ = std::sync::Arc::make_mut(&mut region.global.rules)
+            .assign(gamerules::KEEP_INVENTORY, "true");
+    }
+    let catalyst = BlockPos::new(6, 63, 1);
+    for x in 0..=10 {
+        for z in -2..=4 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::STONE);
+        }
+    }
+    for x in 3..=6 {
+        for y in 64..=65 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, y, 0), blocks::STONE);
+        }
+    }
+    if name == "catalyst_attached_tnt_painting" {
+        region
+            .chunks
+            .set_block(BlockPos::new(4, 64, 0), blocks::OBSIDIAN);
+    }
+    region.chunks.set_block(
+        catalyst,
+        BlockState(blocks::SCULK_CATALYST).default_state().0,
+    );
+
+    let id = PlayerId(1);
+    let mut player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "CatalystOracle".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(4.5, 64.0, 2.5),
+    );
+    if name.contains("_xp5_") {
+        player.set_experience_levels(5);
+    }
+    if name != "catalyst_attached_tnt_painting" && name != "catalyst_attached_armor_stand_explosion"
+    {
+        region.insert_player(player);
+        let capture = Capture::default();
+        region.links.add(id, Box::new(capture));
+    }
+
+    let (target_uid, second_uid) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.set_block_entity(create_block_entity(catalyst));
+        if name == "catalyst_attached_armor_stand_explosion" {
+            let stand = world.spawn_entity(Entity::by_mob_type(
+                MobType::ArmorStand,
+                Vec3::new(4.5, 64.0, 1.5),
+            ));
+            (stand, None)
+        } else {
+            let first = world.spawn_entity(Entity::painting(
+                BlockPos::new(4, 64, 1),
+                Direction::South,
+                mc_bamboo_data::painting::DEFAULT_VARIANT,
+            ));
+            let second = if name == "catalyst_attached_player_xp5_second_painting" {
+                Some(world.spawn_entity(Entity::painting(
+                    BlockPos::new(5, 64, 1),
+                    Direction::South,
+                    mc_bamboo_data::painting::DEFAULT_VARIANT,
+                )))
+            } else {
+                None
+            };
+            (first, second)
+        }
+    };
+
+    let bloom_sound_id = i32::from(sounds::sound_event("minecraft:block.sculk_catalyst.bloom"));
+    let mut bloom_sounds = 0;
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        match name {
+            "catalyst_attached_tnt_painting" => {
+                let tnt_uid =
+                    world.spawn_entity(Entity::primed_tnt(Vec3::new(3.5, 64.0, 2.5), 0.0));
+                let source = Box::new(world.entity(tnt_uid).expect("tnt").split().public);
+                world.remove_entity(tnt_uid);
+                world.explode_tnt(
+                    Vec3::new(3.5, 64.0 + f64::from(0.98_f32) * 0.0625, 2.5),
+                    4.0,
+                    source,
+                    None,
+                );
+            }
+            "catalyst_attached_armor_stand_explosion" => {
+                world.hurt_mob(
+                    target_uid,
+                    DamageSource::environment(DamageKind::Explosion),
+                    10.0,
+                );
+            }
+            _ => {
+                let _ = world.hurt_hanging(
+                    target_uid,
+                    HangingHurt::player(false).with_source(Some(id.0)),
+                );
+                if let Some(second) = second_uid {
+                    let _ = world
+                        .hurt_hanging(second, HangingHurt::player(false).with_source(Some(id.0)));
+                }
+            }
+        }
+        for eff in world.drain_effects() {
+            if let Effect::Sound { sound, .. } = eff
+                && sound == bloom_sound_id
+            {
+                bloom_sounds += 1;
+            }
+        }
+    }
+
+    let bloom = BlockState(region.chunks.block(catalyst).unwrap_or(0)).get(BLOOM);
+    let cursors: Vec<[i32; 7]> = {
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world
+            .block_entity::<SculkCatalystEntity>(catalyst)
+            .map(|be| {
+                be.spreader
+                    .cursors
+                    .iter()
+                    .map(|c| {
+                        [
+                            c.pos.x,
+                            c.pos.y,
+                            c.pos.z,
+                            c.charge,
+                            c.update_delay,
+                            c.decay_delay,
+                            0,
+                        ]
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    for step in 1..=8_i64 {
+        let (mut level, ticks) = region.block_level();
+        ticks.set_time(step);
+        let _ = mc_bamboo_blocks::run_due_ticks(&mut level, ticks, step);
+        let _ = mc_bamboo_blocks::run_block_entity_tick(&mut level, ticks);
+    }
+
+    let mut sculk_blocks = 0;
+    for x in 0..=10 {
+        for y in 63..=65 {
+            for z in -2..=4 {
+                let state = BlockState(region.chunks.block(BlockPos::new(x, y, z)).unwrap_or(0));
+                if state.is(blocks::SCULK) {
+                    sculk_blocks += 1;
+                }
+            }
+        }
+    }
+
+    CatalystAttachedSample {
+        bloom,
+        bloom_sounds,
+        cursors,
+        sculk_blocks,
+    }
+}

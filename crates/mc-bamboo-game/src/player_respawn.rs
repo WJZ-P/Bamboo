@@ -146,6 +146,7 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
     player.health_sync = crate::player_hurt::HealthSync::INITIAL;
     player.last_sent_exp = -1;
     player.take_xp_delay = 0;
+    player.skip_drop_experience = false;
     player.recorded_criteria = crate::scoreboard::UNRECORDED_CRITERIA;
     player.entity_ticks = 0;
     player.combat_memory = Default::default();
@@ -214,6 +215,7 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
     player.health_sync = crate::player_hurt::HealthSync::INITIAL;
     player.last_sent_exp = -1;
     player.take_xp_delay = 0;
+    player.skip_drop_experience = false;
     player.recorded_criteria = crate::scoreboard::UNRECORDED_CRITERIA;
     player.entity_ticks = 0;
     player.combat_memory = Default::default();

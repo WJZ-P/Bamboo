@@ -1393,8 +1393,18 @@ impl<'a> World<'a> {
             events.push((event, source, context));
         }
         let deliveries = crate::game_event::dispatch::post(self, event, source, context);
-        for delivery in deliveries {
-            self.deliver_game_event(delivery);
+        let mut consumed_dying = false;
+        for mut delivery in deliveries {
+            if consumed_dying {
+                delivery.context.dying = None;
+            }
+            let had_dying = delivery.context.dying.is_some();
+            if self.deliver_game_event(delivery)
+                && event == crate::game_event::GameEvent::EntityDie
+                && had_dying
+            {
+                consumed_dying = true;
+            }
         }
     }
 
@@ -3184,6 +3194,14 @@ impl<'a> World<'a> {
                 return true;
             }
         };
+        self.game_event(
+            crate::game_event::GameEvent::EntityDie,
+            position,
+            crate::game_event::dispatch::EventContext {
+                source_entity: Some(uid),
+                ..Default::default()
+            },
+        );
         if self.level.block_game_rules().entity_drops {
             self.spawn_at_location(position, stack);
         }
@@ -5944,7 +5962,7 @@ impl<'a> World<'a> {
     ///
     /// Drops a passenger from its vehicle's list; the passenger's own `vehicle`
     /// link is cleared by [`crate::entity::riding::dismount`].
-    fn remove_passenger_from(&mut self, vehicle: EntityUid, passenger: EntityUid) {
+    pub(crate) fn remove_passenger_from(&mut self, vehicle: EntityUid, passenger: EntityUid) {
         self.level.with_just_spawned(vehicle, &mut |entity| {
             entity.passengers.remove_uid(passenger)
         });
@@ -5956,7 +5974,7 @@ impl<'a> World<'a> {
     /// `setRemoved` / `ejectPassengers`: drop entity passengers when their vehicle
     /// leaves and give each a 60-tick cooldown; mob passengers stay put (only
     /// players get a dismount location in vanilla).
-    fn eject_passengers_of(&mut self, vehicle: &crate::entity::Entity) {
+    pub(crate) fn eject_passengers_of(&mut self, vehicle: &crate::entity::Entity) {
         let Some(list) = entity_passengers(vehicle) else {
             return;
         };

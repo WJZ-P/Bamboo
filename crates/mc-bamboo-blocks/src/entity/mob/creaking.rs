@@ -356,6 +356,46 @@ pub(super) fn tear_down_death(me: &mut Entity, mob: &mut Mob) -> bool {
     true
 }
 
+/// `Creaking.playerIsStuckInYou()`：读大脑 `NEAREST_PLAYERS` 记忆，任一玩家的眼睛
+/// 落在嘎枝碰撞盒内时 `player_stuck_counter += 1`，超过 4 返回 `true`；否则归零返回 `false`。
+///
+/// `Creaking.playerIsStuckInYou()`: check `NEAREST_PLAYERS`; if any player's eye
+/// lies inside the creaking's bounding box, increment `player_stuck_counter` and
+/// return `counter > 4`; otherwise reset the counter to 0 and return `false`.
+pub(crate) fn player_is_stuck_in_you(me: &Entity, mob: &mut Mob, world: &crate::World) -> bool {
+    let Some(players) = mob
+        .brain
+        .as_deref()
+        .and_then(|brain| brain.memories.entities(MemoryType::NearestPlayers))
+    else {
+        mob.creaking.player_stuck_counter = 0;
+        return false;
+    };
+    if players.is_empty() {
+        mob.creaking.player_stuck_counter = 0;
+        return false;
+    }
+    let bounds = me.bounding_box();
+    for &uid in players {
+        let Some(player) = world.level().player_view(uid) else {
+            continue;
+        };
+        let eye = player.eye_position();
+        if bounds.min_x <= eye.x
+            && eye.x < bounds.max_x
+            && bounds.min_y <= eye.y
+            && eye.y < bounds.max_y
+            && bounds.min_z <= eye.z
+            && eye.z < bounds.max_z
+        {
+            mob.creaking.player_stuck_counter += 1;
+            return mob.creaking.player_stuck_counter > 4;
+        }
+    }
+    mob.creaking.player_stuck_counter = 0;
+    false
+}
+
 /// `Creaking.tearDown()` 在 `remove(DISCARDED)` 之前的效果：碰撞盒中心两团 `block_crumble`
 /// （苍白橡木 100 个、醒着的嘎吱之心 10 个，扩散是盒子三边的 0.3 倍，速度 0），然后死亡声。
 ///

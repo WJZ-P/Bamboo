@@ -535,7 +535,7 @@ pub fn hurt_server(
         return false;
     }
     if source.kind.bypasses_invulnerability() {
-        kill(me);
+        kill(me, mob, ctx, &source);
         return false;
     }
     if living::is_invulnerable_to(me, mob, &source)
@@ -546,7 +546,7 @@ pub fn hurt_server(
     }
     if damage_in_tag(source.kind, "minecraft:is_explosion") {
         broken_by_anything(me, mob, ctx);
-        kill(me);
+        kill(me, mob, ctx, &source);
         return false;
     }
     if damage_in_tag(source.kind, "minecraft:ignites_armor_stands") {
@@ -577,7 +577,7 @@ pub fn hurt_server(
     if source.creative_player {
         living::play_sound(me, mob, "minecraft:entity.armor_stand.break", 1.0, 1.0);
         breaking_particles(me, mob);
-        kill(me);
+        kill(me, mob, ctx, &source);
         return true;
     }
     let now = ctx.blocks().game_time();
@@ -589,7 +589,7 @@ pub fn hurt_server(
     if now - mob.armor_stand.last_hit <= wobble_time || always_kill {
         broken_by_player(me, mob, ctx);
         breaking_particles(me, mob);
-        kill(me);
+        kill(me, mob, ctx, &source);
     } else {
         // 第一下：摇晃（实体事件 32）、ENTITY_DAMAGE、记下时刻。
         mob.events.push(MobEvent::EntityEvent { event: 32 });
@@ -602,19 +602,70 @@ pub fn hurt_server(
 /// `getGameTime() - lastHit <= 5` 里那个阈值。
 const WOBBLE_TIME: i64 = 5;
 
-fn kill(me: &mut Entity) {
+/// `ArmorStand.kill(ServerLevel, Entity)`：`remove(KILLED)` 后发 `ENTITY_DIE`
+/// （来源为 `source != null ? source : this`）。
+///
+/// `ArmorStand.kill(ServerLevel, Entity)`: `remove(KILLED)` then emit `ENTITY_DIE`
+/// sourced by `source != null ? source : this`.
+fn kill(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source: &DamageSource) {
     me.discard();
+    let mut context = event_context_for(ctx, source.attacker.or(Some(me.id)));
+    // 无攻击者时 `sourceEntity` 是盔甲架自己（它继承 `LivingEntity`，基础经验为 0，
+    // 幽匿催发体收到后仍会 `bloom` 一次但不产生游标）。这时实体已从表里取走，带一份快照。
+    // Without an attacker, `sourceEntity` is the armour stand itself (a `LivingEntity`
+    // with 0 XP, so a sculk catalyst still blooms once with no cursors). Attach a
+    // snapshot because the entity is detached while commands run.
+    if source.attacker.is_none() && !mob.skip_drop_experience {
+        context.dying = Some(crate::game_event::dispatch::DyingEntity {
+            entity_type: mc_bamboo_data::registries::entity_type::ARMOR_STAND,
+            experience: 0,
+            last_hurt_by_mob: mob.last_hurt_by_mob,
+        });
+    }
+    ctx.emit(
+        Command::GameEvent {
+            event: GameEvent::EntityDie,
+            position: me.position,
+            context,
+        },
+        me,
+    );
+}
+
+fn event_context_for(
+    ctx: &dyn EntityCtx,
+    source: Option<crate::entity::EntityUid>,
+) -> EventContext {
+    if let Some(uid) = source {
+        let mut found = None;
+        ctx.blocks().for_each_player(&mut |player| {
+            if player.uid == uid {
+                found = Some((player.sneaking, player.spectator));
+            }
+        });
+        if let Some((sneaking, spectator)) = found {
+            return EventContext {
+                sneaking,
+                spectator,
+                source_player: Some(uid),
+                source_entity: Some(uid),
+                ..Default::default()
+            };
+        }
+    }
+    EventContext {
+        source_entity: source,
+        ..Default::default()
+    }
 }
 
 fn emit_damage_event(me: &mut Entity, ctx: &mut dyn EntityCtx, source: &DamageSource) {
+    let context = event_context_for(ctx, source.attacker);
     ctx.emit(
         Command::GameEvent {
             event: GameEvent::EntityDamage,
             position: me.position,
-            context: EventContext {
-                source_entity: source.attacker,
-                ..Default::default()
-            },
+            context,
         },
         me,
     );
@@ -688,7 +739,7 @@ fn cause_damage(
     let health = mob.health - amount;
     if health <= 0.5 {
         broken_by_anything(me, mob, ctx);
-        kill(me);
+        kill(me, mob, ctx, source);
     } else {
         mob.health = health;
         emit_damage_event(me, ctx, source);

@@ -551,6 +551,7 @@ pub(crate) fn die_in(
     let show_messages = parts.rules.bool(gamerules::SHOW_DEATH_MESSAGES);
     let spectator = player.game_mode == GameMode::Spectator;
     let level = player.experience.level;
+    let skip_drop_experience = player.skip_drop_experience;
     // `getKillCredit()`：优先 `lastHurtByPlayer`，否则 `lastHurtByMob`。
     let killer = player
         .hurt_by_player
@@ -621,7 +622,7 @@ pub(crate) fn die_in(
             drops.push(std::mem::take(slot));
         }
     }
-    let reward = if keep_inventory || spectator {
+    let reward = if keep_inventory || spectator || skip_drop_experience {
         0
     } else {
         (level.saturating_mul(7)).min(100)

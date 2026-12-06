@@ -511,6 +511,28 @@ impl Level for RegionLevel<'_> {
             .map_or(0, crate::player::Player::sleep_timer)
     }
 
+    fn player_catalyst_experience(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> Option<i32> {
+        let player = self.players.get(&PlayerId(uid))?;
+        if player.skip_drop_experience {
+            return None;
+        }
+        let keep_inventory = self
+            .loot_global
+            .rules
+            .bool(mc_bamboo_data::gamerules::KEEP_INVENTORY);
+        if keep_inventory || player.game_mode == GameMode::Spectator {
+            Some(0)
+        } else {
+            Some(player.experience.level.saturating_mul(7).min(100))
+        }
+    }
+
+    fn mark_player_experience_consumed(&mut self, uid: mc_bamboo_blocks::entity::EntityUid) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) {
+            player.skip_drop_experience = true;
+        }
+    }
+
     /// `Mob.equip(EquipmentTable)`：按装备表给一只还没进世界的生物套上装备。
     ///
     /// 官方先给八个槽设掉落几率（`slot_drop_chances`，缺省 0，也接受一个浮点值表示

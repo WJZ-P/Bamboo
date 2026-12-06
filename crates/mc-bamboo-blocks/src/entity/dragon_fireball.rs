@@ -242,7 +242,9 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
         if other.removed {
             return;
         }
-        if other.is_redirectable_projectile() {
+        if other.is_redirectable_projectile()
+            || super::hanging::is_block_attached_public(&other.kind)
+        {
             consider(other.uid, other.bounding_box());
             return;
         }

@@ -1744,6 +1744,23 @@ pub trait Level: LevelSideState + LevelEntities {
         0
     }
 
+    /// `CatalystListener.handleGameEvent` 读玩家的 `wasExperienceConsumed()` 和
+    /// `Player.getBaseExperienceReward`：不是玩家或已消耗过经验返回 `None`；
+    /// 否则 `keepInventory || isSpectator()` 返回 `Some(0)`，其余返回
+    /// `Some((experienceLevel * 7).min(100))`。
+    ///
+    /// Player experience reward for `CatalystListener.handleGameEvent`: `None` if not
+    /// a player or `wasExperienceConsumed()` is already true; otherwise `Some(0)` under
+    /// `keepInventory` or spectator mode, or `Some((experienceLevel * 7).min(100))`.
+    fn player_catalyst_experience(&self, _uid: EntityUid) -> Option<i32> {
+        None
+    }
+
+    /// 标记玩家 `LivingEntity.skipDropExperience()`（`wasExperienceConsumed = true`）。
+    ///
+    /// Mark `LivingEntity.skipDropExperience()` on a player (`wasExperienceConsumed = true`).
+    fn mark_player_experience_consumed(&mut self, _uid: EntityUid) {}
+
     // 试炼刷怪笼的世界副作用。方块层只跑状态机，这些副作用里需要游戏层数据
     // （玩家的不祥效果、装备表、战利品表、实体位置）的都由游戏层实现；缺省是
     // 「没有玩家 / 不生成 / 不掉落」，只读测试世界和方块 oracle 走这一条。
