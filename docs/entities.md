@@ -678,6 +678,22 @@ index 16 的位（`PlayerModelPart`）：`0x01` 披风、`0x02` 夹克、`0x04` 
 
 `RemotePlayer.updatePlayerPose` 是空方法：其他玩家的姿势完全由 index 6 决定，客户端不会根据潜行位自己推算。所以潜行要同时改 index 0 和 index 6。
 
+### 回到默认值
+
+Bamboo 的实体（`entity_tracking.rs`）配对时只发非默认的项；某一项从非默认回到默认时，`dirty_items` 发 `default_entity_data` 给的值。这个值有三条要求：
+
+- 序列化器和官方这种实体这个 index 的一致，否则原版客户端按上面说的断线。2026-12 玩家飞着跑新地形断线就是这个：沙砾、沙子掉下来变成的物品被合并、变空，index 8 旧代码按牛兜底发 `LivingFlags(0)`（BYTE），官方是 ITEM_STACK。
+- 和官方 `defineSynchedData` 的初始值逐字节一样（客户端新建实体时就是这个值，配对时省掉的项客户端看到的也是它）。比如 index 1 氧气是 `getMaxAirSupply()`：海豚 4800、美西螈 6000。
+- 官方初始值每个实例随机的项（僵尸村民的 `DATA_VILLAGER_DATA`，`initializeZombieVillagerData`）没有「默认」，必须一直发。投掷物、烟花、末影之眼、火球的 index 8 官方存的是新的 `ItemStack`，不会和初始值相同，也一直发、不回默认。
+
+检查工具：
+
+| 工具 | 查什么 |
+|---|---|
+| `cargo run -p mc-bamboo-vanilla -- entity-data java` | 官方每种实体的槽位表（`EntityDataOracle.java`）对 Bamboo 每种实体的配对项和每个 index 的回默认值：槽位存在、序列化器相同、字节等于官方初始值、随机初始值的槽不许回默认。`--break-self-test` 把物品 index 8 换回 `LivingFlags(0)`，必须报错。 |
+| 协议探针（`Probe.java`） | 收到的每个 `SetEntityData` 按官方槽位表核对序列化器；两堆沙砾物品合并的确定性场景。 |
+| `tools/mc-bamboo-vanilla/explore.sh <端口> <种子> [秒数] [格每秒] [路线] [飞法]` | 按玩家的配置起新世界，`ExploreVerifier.java`（无头原版客户端）创造飞行或鞘翅加烟花跑图，用官方代码读每个区块、光照、实体包，并记服务端每 10 秒的刻耗时。用法写在脚本开头。 |
+
 ## 9. 挥手
 
 没有 `swing` 包。M2 处理两条路径：
