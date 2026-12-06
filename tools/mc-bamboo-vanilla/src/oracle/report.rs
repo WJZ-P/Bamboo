@@ -11,7 +11,9 @@ use mc_bamboo_data::{Block, BlockClass, SOUND_EVENTS, block_of_state, blocks};
 
 use super::{
     Rule, UNPORTED_ITEM_USE_ON,
-    lines::{Case, Cell, ContainerStack, Destroyed, Header, Kind, LevelPlay, SoundPlay},
+    lines::{
+        Case, Cell, ContainerStack, Destroyed, GameEventPlay, Header, Kind, LevelPlay, SoundPlay,
+    },
     replay::{Replayed, Scheduled},
     tick_classes,
 };
@@ -28,6 +30,8 @@ pub struct Mismatch {
     pub destroyed: bool,
     /// 世界事件和音效的列表不同。
     pub level_events: bool,
+    /// 游戏事件的列表不同。
+    pub game_events: bool,
     pub sounds: bool,
     /// 容器内容不同。
     pub contents: bool,
@@ -52,6 +56,7 @@ impl Mismatch {
             && self.cells.is_empty()
             && !self.destroyed
             && !self.level_events
+            && !self.game_events
             && !self.sounds
             && !self.contents
             && !self.ticks
@@ -638,6 +643,7 @@ fn render_official(text: &mut String, case: &Case, mismatch: &Mismatch) {
     cell_lines(text, &cells, &mismatch.cells);
     destroyed_lines(text, &answer.destroyed, mismatch.destroyed);
     level_event_lines(text, &answer.level_events, mismatch.level_events);
+    game_event_lines(text, &answer.game_events, mismatch.game_events);
     sound_lines(text, &answer.sounds, mismatch.sounds);
     contents_lines(text, &answer.contents, mismatch.contents);
     tick_lines(text, &mismatch.compared_ticks.0, mismatch.ticks);
@@ -661,6 +667,7 @@ fn render_bamboo(text: &mut String, replayed: Option<&Replayed>, mismatch: &Mism
     cell_lines(text, &cells, &mismatch.cells);
     destroyed_lines(text, &replayed.destroyed, mismatch.destroyed);
     level_event_lines(text, &replayed.level_events, mismatch.level_events);
+    game_event_lines(text, &replayed.game_events, mismatch.game_events);
     sound_lines(text, &replayed.sounds, mismatch.sounds);
     contents_lines(text, &replayed.contents, mismatch.contents);
     tick_lines(text, &mismatch.compared_ticks.1, mismatch.ticks);
@@ -684,6 +691,30 @@ fn level_event_lines(text: &mut String, events: &[LevelPlay], differ: bool) {
             text,
             "  {mark}    level event {kind} {} data {data}{who}",
             pos_text(BlockPos::new(x, y, z))
+        );
+    }
+}
+
+fn game_event_lines(text: &mut String, events: &[GameEventPlay], differ: bool) {
+    let mark = if differ { "*" } else { " " };
+    for GameEventPlay(name, source, state, x, y, z) in events {
+        let who = match source {
+            0 => "no source",
+            1 => "player",
+            _ => "entity",
+        };
+        let affected = if *state < 0 {
+            String::new()
+        } else {
+            format!(" state {}", describe_state(*state as u32))
+        };
+        let _ = writeln!(
+            text,
+            "  {mark}    game event {} ({}, {}, {}) {who}{affected}",
+            short(name),
+            x.0,
+            y.0,
+            z.0
         );
     }
 }

@@ -1379,6 +1379,10 @@ impl<'a> World<'a> {
     /// Whether any game-event listener or observer is active; avoids context lookups otherwise.
     #[inline]
     pub fn has_game_event_observers(&self) -> bool {
+        #[cfg(any(test, feature = "oracle-samples"))]
+        if self.level.records_game_events() {
+            return true;
+        }
         let Some(table) = self.level.game_event_listeners() else {
             return false;
         };
@@ -1479,12 +1483,15 @@ impl<'a> World<'a> {
         context: crate::game_event::dispatch::EventContext,
     ) {
         #[cfg(any(test, feature = "oracle-samples"))]
-        if let Some(events) = self
-            .level
-            .game_event_listeners_mut()
-            .and_then(|table| table.observed.as_mut())
         {
-            events.push((event, source, context));
+            self.level.record_game_event(event, source, context);
+            if let Some(events) = self
+                .level
+                .game_event_listeners_mut()
+                .and_then(|table| table.observed.as_mut())
+            {
+                events.push((event, source, context));
+            }
         }
         let deliveries = crate::game_event::dispatch::post(self, event, source, context);
         for delivery in deliveries {

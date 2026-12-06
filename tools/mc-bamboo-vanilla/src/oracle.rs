@@ -777,6 +777,7 @@ fn left_to_the_item(case: &Case, replayed: &Replayed, mismatch: &Mismatch) -> bo
         && replayed.result == "pass"
         && changes_also_official
         && covered_by(&replayed.level_events, &case.outcome.level_events)
+        && covered_by(&replayed.game_events, &case.outcome.game_events)
         && covered_by(&replayed.sounds, &case.outcome.sounds)
         && (replayed.destroyed.is_empty() || !mismatch.destroyed)
         && (replayed.ticks.is_empty() || !mismatch.ticks)
@@ -1405,6 +1406,7 @@ fn compare(
         cells: differing_cells(case, replayed),
         destroyed: answer.destroyed != replayed.destroyed,
         level_events: answer.level_events != replayed.level_events,
+        game_events: answer.game_events != replayed.game_events,
         sounds: !sounds_match(case, names, &answer.sounds, &replayed.sounds),
         contents: answer.contents != replayed.contents,
         ticks: !same_queues(&official, &ours),
