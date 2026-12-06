@@ -952,9 +952,10 @@ impl Report {
                         } if particle == particle_type::BLOCK_CRUMBLE => {
                             crumble_particles.push(count);
                         }
-                        MobEvent::Sound { sound, .. }
-                            if sound == "minecraft:entity.creaking.death" =>
-                        {
+                        MobEvent::Sound {
+                            sound: "minecraft:entity.creaking.death",
+                            ..
+                        } => {
                             death_sounds += 1;
                         }
                         _ => {}
