@@ -60,14 +60,33 @@ impl Executor for InlineExecutor {
 
 type BatchJob<'a> = Box<dyn FnOnce() + Send + 'a>;
 type BatchSlot<'a> = std::cell::UnsafeCell<Option<BatchJob<'a>>>;
+type PanicPayload = Box<dyn std::any::Any + Send + 'static>;
 
-/// 共享任务批次：所有参与线程用原子游标动态认领小块任务，不共用互斥锁。
+/// 共享任务批次：所有参与线程用原子游标动态认领任务，不预先分给哪一条线程，也不共用
+/// 互斥锁。每跑完一份就把「还没跑完的份数」减一，减到 0 的那条线程叫醒派活线程。派活
+/// 线程只等任务跑完，不等每条后台线程醒来：CPU 被占满时某条后台线程迟迟排不上，它那
+/// 一份由已经在跑的线程领走；它醒来看到没有可领的就直接走。
 ///
-/// Shared work batch: participating threads dynamically claim chunks via an
-/// atomic cursor without a shared mutex.
+/// Shared work batch: every participating thread claims jobs through an atomic cursor;
+/// nothing is assigned to a particular thread up front and no mutex is shared. Each
+/// finished job decrements the count of unfinished jobs and the thread bringing it to
+/// zero wakes the dispatcher. The dispatcher waits for the jobs, not for every
+/// background thread to wake up: when a background thread cannot get scheduled on
+/// saturated CPUs, the threads already running take its share, and when it finally
+/// wakes it finds nothing left to claim and leaves.
 struct SharedBatch<'a> {
     jobs: Vec<BatchSlot<'a>>,
     next: std::sync::atomic::AtomicUsize,
+    /// 还没跑完的份数。
+    /// Jobs not finished yet.
+    unfinished: std::sync::atomic::AtomicUsize,
+    /// 第一个 panic 的载荷，全部跑完后由派活线程取走、交回调用方。
+    /// The first panic's payload, taken by the dispatcher once everything finished.
+    first_panic: std::sync::Mutex<Option<PanicPayload>>,
+    /// 派活线程在这上面等 `unfinished` 归零。
+    /// The dispatcher waits on this for `unfinished` to reach zero.
+    finished: std::sync::Mutex<()>,
+    all_done: std::sync::Condvar,
     /// 派活线程绑着的那个世界的标签和启动表：参与的后台线程跑这一批时绑同一份。
     ///
     /// The tags and startup registries of the world the dispatching thread is bound to:
@@ -76,67 +95,90 @@ struct SharedBatch<'a> {
 }
 
 // SAFETY: 每个槽位只会被 `next.fetch_add(1)` 分配给唯一一条线程，随后该线程独占
-// 取出并执行对应任务；所有线程结束后批次才被析构。
+// 取出并执行对应任务；其余字段都是原子量或锁。
 // SAFETY: each slot is claimed by at most one thread via `next.fetch_add(1)` and
-// executed exclusively there; the batch is only dropped after all threads finish.
+// executed exclusively there; every other field is an atomic or a lock.
 unsafe impl Sync for SharedBatch<'_> {}
 
+fn lock_ignoring_poison<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl<'a> SharedBatch<'a> {
-    /// `initial_next` 之前的下标预留给各条已唤醒的后台线程当作首块，
-    /// 其余下标由所有参与线程通过原子游标动态抢领。
-    ///
-    /// Indices below `initial_next` are seeded directly to each woken worker as
-    /// its first chunk; all remaining indices are claimed dynamically via the
-    /// atomic cursor.
-    fn new(jobs: Vec<Box<dyn FnOnce() + Send + 'a>>, initial_next: usize) -> Self {
+    fn new(jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) -> Self {
         Self {
+            unfinished: std::sync::atomic::AtomicUsize::new(jobs.len()),
             jobs: jobs
                 .into_iter()
                 .map(|job| std::cell::UnsafeCell::new(Some(job)))
                 .collect(),
-            next: std::sync::atomic::AtomicUsize::new(initial_next),
+            next: std::sync::atomic::AtomicUsize::new(0),
+            first_panic: std::sync::Mutex::new(None),
+            finished: std::sync::Mutex::new(()),
+            all_done: std::sync::Condvar::new(),
             world: mc_bamboo_data::world_data::carry(),
         }
     }
 
-    fn run_slot(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + 'static>> {
-        // SAFETY: 每个槽位要么作为某条后台线程的唯一首块，要么被 `next.fetch_add(1)`
-        // 唯一分配，没有两条线程会访问同一个下标。
-        // SAFETY: each index is either uniquely seeded to one worker or uniquely
-        // claimed via `next.fetch_add(1)`, never accessed by two threads.
-        let job = unsafe { (*self.jobs[index].get()).take() };
-        job.and_then(|job| std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).err())
-    }
-
-    fn drain_on_current_thread(
-        &self,
-        seed: Option<usize>,
-    ) -> Option<Box<dyn std::any::Any + Send + 'static>> {
+    /// 在当前线程上领任务跑，直到没有可领的。`background` 为真（后台线程）时这一批期间
+    /// 绑上派活线程的那个世界，跑完就放；派活线程自己本来就绑着。醒得晚、已经没有可领的
+    /// 后台线程连世界都不绑，直接返回。
+    ///
+    /// Claim and run jobs on the current thread until none is left. A `background`
+    /// thread binds the dispatcher's world for this batch and lets go afterwards; the
+    /// dispatching thread itself is bound already. A background thread waking after
+    /// everything was claimed returns without even binding.
+    fn drain_on_current_thread(&self, background: bool) {
         let len = self.jobs.len();
-        let mut first_panic = None;
-        // 带首块的是后台线程：这一批期间绑上派活线程的那个世界，跑完就放。派活线程自己
-        // （`seed` 为空）本来就绑着。
-        // A seeded caller is a background thread: bind the dispatcher's world for this batch
-        // and let go afterwards. The dispatching thread itself (no seed) is bound already.
-        let _bound = seed.is_some().then(|| self.world.bind());
-        if let Some(index) = seed
-            && index < len
-            && let Some(payload) = self.run_slot(index)
-        {
-            first_panic = Some(payload);
+        if background && self.next.load(std::sync::atomic::Ordering::Relaxed) >= len {
+            return;
         }
+        let _bound = background.then(|| self.world.bind());
         loop {
             let index = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if index >= len {
                 break;
             }
-            if let Some(payload) = self.run_slot(index)
-                && first_panic.is_none()
+            // SAFETY: 下标由 `next.fetch_add(1)` 唯一分配，没有两条线程会访问同一个槽位。
+            // SAFETY: the index was uniquely claimed via `next.fetch_add(1)`; no two
+            // threads access the same slot.
+            let job = unsafe { (*self.jobs[index].get()).take() };
+            if let Some(job) = job
+                && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
             {
-                first_panic = Some(payload);
+                let mut first = lock_ignoring_poison(&self.first_panic);
+                if first.is_none() {
+                    *first = Some(payload);
+                }
+            }
+            // 闭包（连同它借的东西）已经消费掉，才算跑完这一份。
+            // A job counts as finished once its closure, with what it borrows, is consumed.
+            if self
+                .unfinished
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+                == 1
+            {
+                let _finished = lock_ignoring_poison(&self.finished);
+                self.all_done.notify_all();
             }
         }
-        first_panic
+    }
+
+    /// 等全部任务跑完（只等任务，不等后台线程），取走第一个 panic 的载荷。
+    /// Wait until every job finished (jobs, not background threads) and take the first
+    /// panic's payload.
+    fn wait_finished(&self) -> Option<PanicPayload> {
+        let mut finished = lock_ignoring_poison(&self.finished);
+        while self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            finished = self
+                .all_done
+                .wait(finished)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        drop(finished);
+        lock_ignoring_poison(&self.first_panic).take()
     }
 }
 
@@ -165,22 +207,14 @@ impl Executor for ScopedThreads {
             }
             return;
         }
-        let batch = SharedBatch::new(jobs, workers);
+        let batch = SharedBatch::new(jobs);
         let batch_ref = &batch;
         let panic = std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers);
-            for seed in 0..workers {
-                handles.push(scope.spawn(move || batch_ref.drain_on_current_thread(Some(seed))));
+            for _ in 0..workers {
+                scope.spawn(move || batch_ref.drain_on_current_thread(true));
             }
-            let mut first = batch_ref.drain_on_current_thread(None);
-            for handle in handles {
-                if let Ok(Some(payload)) = handle.join()
-                    && first.is_none()
-                {
-                    first = Some(payload);
-                }
-            }
-            first
+            batch_ref.drain_on_current_thread(false);
+            batch_ref.wait_finished()
         });
         if let Some(payload) = panic {
             std::panic::resume_unwind(payload);
@@ -189,10 +223,11 @@ impl Executor for ScopedThreads {
 }
 
 /// 服务端启动时建好、按刻派活的常驻线程池。`threads - 1` 条后台线程加当前线程
-/// 通过共享原子游标动态抢任务块，负载不均时快线程自动接手剩余小块。
+/// 通过共享原子游标动态抢任务，负载不均或者某条线程迟迟排不上时，在跑的线程自动接手
+/// 剩下的。
 ///
-/// 闭包借用算阶段或落地阶段的快照，派活线程在 `run` 返回前等所有参与线程跑完，
-/// 借用不会越过这一刻。结果和线程数无关，执行器只决定谁抢到哪一小块。
+/// 闭包借用算阶段或落地阶段的快照，派活线程在 `run` 返回前等全部任务跑完，借用不会
+/// 越过这一刻。结果和线程数无关，执行器只决定谁抢到哪一份。
 pub struct WorkerPool {
     workers: Vec<Worker>,
     /// 并行份数：后台线程各一份，当前线程最后一份。
@@ -200,7 +235,6 @@ pub struct WorkerPool {
     /// 同一时刻只能有一批任务在跑。多岛时别的岛同时进来就拿不到锁，
     /// 它那一批在自己的线程上跑完，不排队、也不会互相覆盖信箱。
     dispatch: std::sync::Mutex<()>,
-    generation: std::sync::atomic::AtomicU64,
 }
 
 /// 一条后台线程和它独占的信箱。
@@ -209,20 +243,22 @@ struct Worker {
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
-/// 一份活。`batch` 被取走跑时信箱里仍留着这一项，派活线程据此等完成标记。
-struct WorkerJob {
-    generation: u64,
-    seed: usize,
-    batch: Option<std::sync::Arc<SharedBatch<'static>>>,
-    panic: Option<Box<dyn std::any::Any + Send + 'static>>,
-}
-
 struct WorkerSlot {
-    state: std::sync::Mutex<Option<WorkerJob>>,
+    /// 等这条线程来领的那一批。上一批它醒得晚、没来得及取时，派下一批直接换掉
+    /// （上一批早就全部跑完了）。
+    ///
+    /// The batch waiting for this thread. When it woke too late to take the last one,
+    /// the next dispatch simply replaces it (that batch had long finished).
+    state: std::sync::Mutex<Option<std::sync::Arc<SharedBatch<'static>>>>,
     ready: std::sync::Condvar,
-    /// 这一份活跑完了（结果留在 `state` 里等派活线程取走）。
-    done: std::sync::atomic::AtomicBool,
     stop: std::sync::atomic::AtomicBool,
+    /// 测试用：取到一批之后、开始领任务之前先拿一下这把锁。测试拿着它，就是让这条线程
+    /// 「醒了但排不上」。
+    ///
+    /// Test only: taken once after the thread got a batch and before it claims jobs.
+    /// A test holding it makes the thread "awake but not scheduled".
+    #[cfg(test)]
+    hold: std::sync::Mutex<()>,
 }
 
 impl WorkerSlot {
@@ -230,10 +266,8 @@ impl WorkerSlot {
         self.stop.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<WorkerJob>> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<std::sync::Arc<SharedBatch<'static>>>> {
+        lock_ignoring_poison(&self.state)
     }
 }
 
@@ -246,8 +280,9 @@ impl WorkerPool {
             let slot = std::sync::Arc::new(WorkerSlot {
                 state: std::sync::Mutex::new(None),
                 ready: std::sync::Condvar::new(),
-                done: std::sync::atomic::AtomicBool::new(false),
                 stop: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
+                hold: std::sync::Mutex::new(()),
             });
             let worker_slot = std::sync::Arc::clone(&slot);
             let builder = std::thread::Builder::new().name(format!("{name}-{index}"));
@@ -269,7 +304,6 @@ impl WorkerPool {
             workers,
             threads,
             dispatch: std::sync::Mutex::new(()),
-            generation: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -308,9 +342,16 @@ impl Executor for WorkerPool {
                 return;
             }
         };
-        // `unsafe` 只用来把闭包的借用期擦成 `'static`：每个任务只在这一次 `run` 里被
-        // 某条线程原子认领并执行一次，后台线程释放 `Arc<SharedBatch>` 之后才置 `done`，
-        // 派活线程等齐全部参与线程才返回。
+        // `unsafe` 只用来把闭包的借用期擦成 `'static`：每份任务只在这一次 `run` 里被
+        // 某条线程原子认领并执行一次，派活线程等到全部任务跑完（闭包连同借用都已经
+        // 消费掉）才返回。之后还拿着这一批的后台线程（醒得晚的）只读到游标已经领完，
+        // 碰不到任何槽位，最后放掉的只是一排空槽位。
+        // `unsafe` only erases the closures' borrow lifetime to `'static`: each job is
+        // claimed and run once by one thread during this `run`, and the dispatcher
+        // returns only after every job finished (closures and their borrows consumed).
+        // A background thread still holding this batch afterwards (one that woke late)
+        // only sees the cursor exhausted and touches no slot; what it finally drops is
+        // a row of empty slots.
         let erased: Vec<Box<dyn FnOnce() + Send + 'static>> = jobs
             .into_iter()
             .map(|job| unsafe {
@@ -321,47 +362,17 @@ impl Executor for WorkerPool {
             })
             .collect();
         let active = self.workers.len().min(count - 1);
-        let batch = std::sync::Arc::new(SharedBatch::new(erased, active));
-        let generation = self
-            .generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1;
-        for (seed, worker) in self.workers[..active].iter().enumerate() {
+        let batch = std::sync::Arc::new(SharedBatch::new(erased));
+        for worker in &self.workers[..active] {
             let mut guard = worker.slot.lock();
-            debug_assert!(guard.is_none(), "上一批已经取走");
-            worker
-                .slot
-                .done
-                .store(false, std::sync::atomic::Ordering::Release);
-            *guard = Some(WorkerJob {
-                generation,
-                seed,
-                batch: Some(std::sync::Arc::clone(&batch)),
-                panic: None,
-            });
+            *guard = Some(std::sync::Arc::clone(&batch));
             worker.slot.ready.notify_all();
             drop(guard);
         }
-        // 当前线程和后台线程一起抢剩余任务。
-        let mut panic = batch.drain_on_current_thread(None);
-        // 等所有派了活的后台线程跑完并释放各自对 `batch` 的引用。
-        for worker in &self.workers[..active] {
-            let mut guard = worker.slot.lock();
-            while !worker.slot.done.load(std::sync::atomic::Ordering::Acquire) {
-                guard = worker
-                    .slot
-                    .ready
-                    .wait(guard)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-            }
-            if let Some(job) = guard.take()
-                && job.generation == generation
-                && panic.is_none()
-            {
-                panic = job.panic;
-            }
-            drop(guard);
-        }
+        // 当前线程和后台线程一起抢任务，然后只等任务跑完。
+        // The current thread claims jobs alongside, then waits for the jobs only.
+        batch.drain_on_current_thread(false);
+        let panic = batch.wait_finished();
         drop(batch);
         // 某一刻的实体逻辑 panic 了：不在池子里吞掉，交回派活线程。
         if let Some(payload) = panic {
@@ -370,22 +381,17 @@ impl Executor for WorkerPool {
     }
 }
 
-/// 后台线程：等自己信箱里出现「还没跑过的批次」，先跑自己的首块再抢剩余小块，
-/// 跑完先释放 `Arc` 再置 `done`，然后等下一刻。
+/// 后台线程：等自己信箱里出现一批，领到没有可领的为止，放掉这一批，然后等下一批。
 fn worker_loop(slot: &WorkerSlot) {
     loop {
-        let (seed, batch) = {
+        let batch = {
             let mut guard = slot.lock();
             loop {
                 if slot.stopped() {
                     return;
                 }
-                let pending = guard.as_mut().and_then(|job| {
-                    let batch = job.batch.take()?;
-                    Some((job.seed, batch))
-                });
-                if let Some(found) = pending {
-                    break found;
+                if let Some(batch) = guard.take() {
+                    break batch;
                 }
                 guard = slot
                     .ready
@@ -393,14 +399,10 @@ fn worker_loop(slot: &WorkerSlot) {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         };
-        let caught = batch.drain_on_current_thread(Some(seed));
+        #[cfg(test)]
+        drop(lock_ignoring_poison(&slot.hold));
+        batch.drain_on_current_thread(true);
         drop(batch);
-        let mut guard = slot.lock();
-        if let Some(job) = guard.as_mut() {
-            job.panic = caught;
-        }
-        slot.done.store(true, std::sync::atomic::Ordering::Release);
-        slot.ready.notify_all();
     }
 }
 
