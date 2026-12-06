@@ -2613,30 +2613,19 @@ impl<'a> World<'a> {
         self.ready_riders.push(rider);
     }
 
+    /// `Leashable.leashableLeashedTo(entity)`：以 `entity` 碰撞盒中心为中心、拴在它身上的
+    /// 可拴实体。`entity` 可能正从表里借出，所以按它自己的碰撞盒定中心；每个实体按家段
+    /// 只访问一次，跨段的不会重复。
+    ///
+    /// `Leashable.leashableLeashedTo(entity)` around the centre of `entity`'s box, which
+    /// may be borrowed out of the table. Each leashable is visited once, by home
+    /// section, so one straddling a section boundary is not repeated.
     pub(crate) fn nearby_leashed_to(&self, entity: &Entity) -> Vec<EntityUid> {
-        use crate::entity::KindPublic;
-        let c = entity.bounding_box().center();
-        let area = crate::shape::Aabb::new(
-            c.x - 16.0,
-            c.y - 16.0,
-            c.z - 16.0,
-            c.x + 16.0,
-            c.y + 16.0,
-            c.z + 16.0,
-        );
-        let mut ids = Vec::new();
-        self.level
-            .for_each_entity_in_section_order(area, &mut |row| {
-                let holder = match &row.kind {
-                    KindPublic::Mob(mob) => mob.leash_holder,
-                    KindPublic::Boat(boat) => boat.leash_holder,
-                    _ => None,
-                };
-                if holder == Some(entity.id) {
-                    ids.push(row.uid);
-                }
-            });
-        ids
+        crate::entity::mob::leash::leashed_in_area(
+            self.level(),
+            entity.bounding_box().center(),
+            entity.id,
+        )
     }
 
     pub(crate) fn shear_for_dispenser(&mut self, pos: BlockPos, tool: &ItemStack) -> bool {

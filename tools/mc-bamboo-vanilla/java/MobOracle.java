@@ -382,6 +382,7 @@ public final class MobOracle {
             }
             if (only == null || "leash".startsWith(only) || only.startsWith("leash")) {
                 cases += playLeash(official, out, only);
+                cases += playLeashEvents(official, out, only);
             }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
@@ -27213,6 +27214,154 @@ public final class MobOracle {
                     + ",\"frames\":" + frames + "}\n");
             written++;
         }
+        return written;
+    }
+
+    /**
+     * 拴绳交互游戏事件与幽匿感测体对拍：验证 `LeadItem.bindPlayerMobs`、`LeashFenceKnotEntity.interact`
+     * （拴上 / 解开 / 剪断）和 `Entity.interact`（潜行转拴 / 解开玩家牵引）发出的游戏事件及
+     * 附近幽匿感测体的相位、红石强度与频率。
+     *
+     * Leash interaction game-event and sculk-sensor parity: checks `LeadItem.bindPlayerMobs`,
+     * `LeashFenceKnotEntity.interact` (tie / untie / shear) and `Entity.interact` (sneak
+     * transfer / untie from player) against both the emitted game-event log and a nearby
+     * sculk sensor.
+     */
+    private static int playLeashEvents(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "leash_event_bind_fence",
+                "leash_event_knot_tie",
+                "leash_event_knot_untie",
+                "leash_event_mob_transfer",
+                "leash_event_mob_untie",
+                "leash_event_knot_shear",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            BlockPos fencePos = new BlockPos(4, 64, 0);
+            BlockPos sensorPos = new BlockPos(6, 64, 0);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            for (int x = 0; x <= 8; x++)
+                for (int z = -2; z <= 2; z++)
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            world.blocks.put(fencePos.asLong(), Blocks.OAK_FENCE.defaultBlockState());
+            BlockState sensorState = Blocks.SCULK_SENSOR.defaultBlockState();
+            world.blocks.put(sensorPos.asLong(), sensorState);
+            var sensorBe = new net.minecraft.world.level.block.entity.SculkSensorBlockEntity(sensorPos, sensorState);
+            sensorBe.setLevel(world);
+            world.putBlockEntity(sensorBe);
+            world.registerGameEventListener(sensorPos, sensorBe.getListener());
+            // 计划刻需要一个区块容器：官方 `scheduleTick` 找不到容器会静默丢弃。
+            net.minecraft.core.SectionPos sensorSection = net.minecraft.core.SectionPos.of(sensorPos);
+            world.getBlockTicks().addContainer(
+                    new net.minecraft.world.level.ChunkPos(sensorSection.x(), sensorSection.z()),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+            String blocks = blockArray(world.blocks);
+
+            int playerId = FIRST_ID + 1024;
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "LeashEventOracle"), ClientInformation.createDefault());
+            player.setId(playerId);
+            player.setPos(2.5, 64.0, 0.5);
+            world.playersList().add(player);
+            world.tracked.add(player);
+
+            world.nextId = FIRST_ID;
+            Cow cow1 = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+            cow1.setId(FIRST_ID);
+            cow1.setUUID(new UUID(0L, 1L));
+            cow1.snapTo(2.5, 64.0, 0.5, 0.0F, 0.0F);
+            cow1.setNoAi(true);
+            world.tracked.add(cow1);
+
+            Cow cow2 = null;
+            net.minecraft.world.entity.decoration.LeashFenceKnotEntity knot = null;
+            switch (name) {
+                case "leash_event_bind_fence" -> cow1.setLeashedTo(player, true);
+                case "leash_event_knot_tie" -> {
+                    knot = new net.minecraft.world.entity.decoration.LeashFenceKnotEntity(world, fencePos);
+                    knot.setId(FIRST_ID + 512);
+                    world.tracked.add(knot);
+                    cow1.setLeashedTo(player, true);
+                }
+                case "leash_event_knot_untie", "leash_event_knot_shear" -> {
+                    knot = new net.minecraft.world.entity.decoration.LeashFenceKnotEntity(world, fencePos);
+                    knot.setId(FIRST_ID + 512);
+                    world.tracked.add(knot);
+                    cow1.setLeashedTo(knot, true);
+                }
+                case "leash_event_mob_transfer" -> {
+                    cow1.setLeashedTo(player, true);
+                    cow2 = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                    cow2.setId(FIRST_ID + 1);
+                    cow2.setUUID(new UUID(0L, 2L));
+                    cow2.snapTo(3.5, 64.0, 0.5, 0.0F, 0.0F);
+                    cow2.setNoAi(true);
+                    world.tracked.add(cow2);
+                    player.setShiftKeyDown(true);
+                }
+                case "leash_event_mob_untie" -> cow1.setLeashedTo(player, true);
+            }
+            if (name.equals("leash_event_knot_shear")) {
+                player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.SHEARS));
+            }
+
+            world.gameEventLog.clear();
+            switch (name) {
+                case "leash_event_bind_fence" ->
+                        net.minecraft.world.item.LeadItem.bindPlayerMobs(player, world, fencePos);
+                case "leash_event_knot_tie", "leash_event_knot_untie", "leash_event_knot_shear" ->
+                        knot.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO);
+                case "leash_event_mob_transfer" ->
+                        cow2.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO);
+                case "leash_event_mob_untie" ->
+                        cow1.interact(player, InteractionHand.MAIN_HAND, Vec3.ZERO);
+            }
+            List<String> emitted = new ArrayList<>(world.gameEventLog);
+
+            StringBuilder sensorFrames = new StringBuilder("[");
+            int maxPhase = 0;
+            for (int tick = 1; tick <= 12; tick++) {
+                world.gameTime = 1000L + tick;
+                // 和 Rust 侧一样先跑计划刻（ACTIVE → COOLDOWN → INACTIVE），再跑方块实体的振动。
+                // Scheduled ticks first, then the block entity's vibration ticker, as on the Rust side.
+                world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (p, block) -> {
+                    BlockState st = world.getBlockState(p);
+                    if (st.is(block)) {
+                        st.tick(world, p, world.getRandom());
+                    }
+                });
+                net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                        world, sensorBe.getVibrationData(), sensorBe.getVibrationUser());
+                BlockState cur = world.getBlockState(sensorPos);
+                int phase = cur.getValue(net.minecraft.world.level.block.SculkSensorBlock.PHASE).ordinal();
+                int power = cur.getValue(net.minecraft.world.level.block.SculkSensorBlock.POWER);
+                int freq = sensorBe.getLastVibrationFrequency();
+                maxPhase = Math.max(maxPhase, phase);
+                if (tick > 1) sensorFrames.append(',');
+                sensorFrames.append('[').append(phase).append(',').append(power).append(',').append(freq).append(']');
+            }
+            sensorFrames.append(']');
+            if (emitted.isEmpty() || maxPhase < 1) {
+                throw new IllegalStateException(name + " did not trigger sensor: emitted=" + emitted
+                        + " maxPhase=" + maxPhase);
+            }
+            JsonArray emittedArr = new JsonArray();
+            for (String ev : emitted) emittedArr.add(ev);
+            out.write("{\"type\":\"leashEvent\",\"name\":" + jsonString(name)
+                    + ",\"blocks\":" + blocks
+                    + ",\"fence\":[4,64,0]"
+                    + ",\"sensor\":[6,64,0]"
+                    + ",\"events\":" + emittedArr
+                    + ",\"sensorFrames\":" + sensorFrames + "}\n");
+            written++;
+        }
+        out.flush();
         return written;
     }
 
