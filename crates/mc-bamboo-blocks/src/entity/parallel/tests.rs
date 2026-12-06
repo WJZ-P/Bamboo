@@ -939,8 +939,9 @@ fn the_push_cap_does_not_change_cramming_damage() {
 #[test]
 fn a_background_thread_that_cannot_run_does_not_hold_up_the_batch() {
     use std::sync::{
-        Arc, mpsc,
+        Arc,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     };
     use std::time::Duration;
 
