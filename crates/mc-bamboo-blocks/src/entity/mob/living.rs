@@ -877,7 +877,9 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
     mob.was_in_powder_snow = mob.in_powder_snow;
     mob.in_powder_snow = false;
     mob.was_eye_in_water = eye_in_fluid(mob, fluid_tags::WATER);
-    motion::update_fluid_interaction(me, mob, ctx.blocks());
+    if motion::update_fluid_interaction(me, mob, ctx.blocks()) {
+        motion::emit_splash(me, ctx);
+    }
     if me.remaining_fire_ticks > 0 {
         // `Entity.baseTick`：防火的类型直接 `clearFire()`，不掉血也不倒数。
         // `Entity.baseTick`: a fire-immune type just `clearFire()`s, no damage or countdown.
