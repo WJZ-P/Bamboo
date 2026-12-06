@@ -275,6 +275,33 @@ pub struct PlayerPosition {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    /// 官方 `Relative` 位集：标了的轴是差值（`/tp ~ ~25 ~` 这类相对传送），没标的是绝对值。
+    ///
+    /// The vanilla `Relative` bit set: flagged axes are deltas (relative
+    /// teleports such as `/tp ~ ~25 ~`), the others are absolute.
+    pub relative: i32,
+}
+
+impl PlayerPosition {
+    /// 按相对位换算成绝对坐标；`current` 是客户端自己现在的位置。
+    ///
+    /// The absolute position after applying the relative bits to `current`,
+    /// the client's own position.
+    pub fn resolve(&self, current: (f64, f64, f64)) -> (f64, f64, f64) {
+        use mc_bamboo_protocol::packet::play::relative;
+        let axis = |bit: i32, value: f64, base: f64| {
+            if self.relative & bit != 0 {
+                base + value
+            } else {
+                value
+            }
+        };
+        (
+            axis(relative::X, self.x, current.0),
+            axis(relative::Y, self.y, current.1),
+            axis(relative::Z, self.z, current.2),
+        )
+    }
 }
 
 /// 只读包 ID 和少数必须回应的字段；其余包一律只统计，不解析。
@@ -327,11 +354,22 @@ pub fn classify(state: State, payload: &[u8]) -> ServerPacket {
                 let (Ok(x), Ok(y), Ok(z)) = (reader.f64(), reader.f64(), reader.f64()) else {
                     return ServerPacket::Other;
                 };
+                // 速度三个 double、朝向两个 float，然后是相对位。
+                // Three doubles of velocity and two floats of rotation, then the relative bits.
+                let skipped = (0..3).all(|_| reader.f64().is_ok())
+                    && reader.f32().is_ok()
+                    && reader.f32().is_ok();
+                let relative = if skipped {
+                    reader.i32().unwrap_or(0)
+                } else {
+                    0
+                };
                 ServerPacket::PlayerPosition(PlayerPosition {
                     id: teleport_id,
                     x,
                     y,
                     z,
+                    relative,
                 })
             }
             play::clientbound::LEVEL_CHUNK_WITH_LIGHT => {
@@ -733,9 +771,26 @@ mod tests {
                 id: 1,
                 x: 8.5,
                 y: -60.0,
-                z: 8.5
+                z: 8.5,
+                relative: 0,
             })
         );
+
+        // `/tp ~ ~25 ~`：只有 y 是差值，换算到客户端自己的位置上。
+        // `/tp ~ ~25 ~`: only y is a delta, applied to the client's own position.
+        let lift = server_frame(&ServerPlayerPosition {
+            teleport_id: 2,
+            x: 0.0,
+            y: 25.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            relative: mc_bamboo_protocol::packet::play::relative::ALL,
+        });
+        let ServerPacket::PlayerPosition(lift) = classify(State::Play, frame_payload(&lift)) else {
+            panic!("a player_position packet");
+        };
+        assert_eq!(lift.resolve((100.5, 70.0, -3.5)), (100.5, 95.0, -3.5));
 
         let reason = Component::translate("disconnect.timeout", []);
         let disconnect = server_frame(&Disconnect { reason: &reason });
