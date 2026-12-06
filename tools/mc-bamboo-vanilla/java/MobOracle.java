@@ -396,6 +396,9 @@ public final class MobOracle {
             if (only == null || "catalyst_attached".startsWith(only) || only.startsWith("catalyst_attached")) {
                 cases += playCatalystAttached(official, out, only);
             }
+            if (only == null || "creaking_heart_tick".startsWith(only) || only.startsWith("creaking_heart_tick")) {
+                cases += playCreakingHeartTick(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -29124,6 +29127,195 @@ public final class MobOracle {
             written++;
         }
         setRule(official, GameRules.KEEP_INVENTORY, false);
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 嘎吱之心 `serverTick` 的白天（含 `PersistenceRequired`）、距离超 34 格、
+     * 玩家卡在碰撞盒内连续 5 次检查（含中途离开重置）五支对拍，核对当场 `tearDown()`、
+     * 两团 `block_crumble` 粒子与 `entity.creaking.death` 音效。
+     */
+    private static int playCreakingHeartTick(Official official, Writer out, String only) throws Exception {
+        String[] cases = new String[] {
+            "creaking_heart_tick_daytime",
+            "creaking_heart_tick_daytime_persistent",
+            "creaking_heart_tick_far",
+            "creaking_heart_tick_player_stuck",
+            "creaking_heart_tick_player_stuck_reset",
+        };
+        Field tearingF = net.minecraft.world.entity.monster.creaking.Creaking.class
+                .getDeclaredField("IS_TEARING_DOWN");
+        tearingF.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var IS_TEARING_DOWN = (net.minecraft.network.syncher.EntityDataAccessor<Boolean>) tearingF.get(null);
+        Field infoF = net.minecraft.world.level.block.entity.CreakingHeartBlockEntity.class
+                .getDeclaredField("creakingInfo");
+        infoF.setAccessible(true);
+        int deathSoundId = BuiltInRegistries.SOUND_EVENT.getId(
+                net.minecraft.sounds.SoundEvents.CREAKING_DEATH);
+        int written = 0;
+
+        for (String name : cases) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean daytime = name.startsWith("creaking_heart_tick_daytime");
+            boolean persistent = name.equals("creaking_heart_tick_daytime_persistent");
+            boolean far = name.equals("creaking_heart_tick_far");
+            boolean stuck = name.startsWith("creaking_heart_tick_player_stuck");
+            boolean stuckReset = name.equals("creaking_heart_tick_player_stuck_reset");
+            int ticks = stuck ? 130 : 5;
+
+            FakeLevel level = FakeLevel.create(official);
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            level.gameTime = START_TIME;
+            level.clock = daytime ? 1000L : 12600L;
+            level.nextId = FIRST_ID;
+            level.bulletParticleCounts = new ArrayList<>();
+            level.soundLog = new ArrayList<>();
+
+            for (int x = -2; x <= 6; x++) {
+                for (int z = -2; z <= 2; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (far) {
+                for (int x = 33; x <= 37; x++) {
+                    for (int z = -2; z <= 2; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+            }
+            if (stuck) {
+                for (int y = 61; y <= 63; y++) {
+                    level.blocks.put(BlockPos.asLong(2, y, 0), Blocks.STONE.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(4, y, 0), Blocks.STONE.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(3, y, -1), Blocks.STONE.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(3, y, 1), Blocks.STONE.defaultBlockState());
+                }
+            }
+
+            BlockPos heartPos = new BlockPos(0, 64, 0);
+            BlockState heartState = Blocks.CREAKING_HEART.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.CreakingHeartBlock.AXIS, Direction.Axis.Y)
+                    .setValue(net.minecraft.world.level.block.CreakingHeartBlock.STATE,
+                            net.minecraft.world.level.block.state.properties.CreakingHeartState.AWAKE);
+            level.blocks.put(heartPos.asLong(), heartState);
+            BlockState log = Blocks.PALE_OAK_LOG.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.CreakingHeartBlock.AXIS, Direction.Axis.Y);
+            level.blocks.put(heartPos.above().asLong(), log);
+            level.blocks.put(heartPos.below().asLong(), log);
+            var heartBe = new net.minecraft.world.level.block.entity.CreakingHeartBlockEntity(heartPos, heartState);
+            level.putBlockEntity(heartBe);
+
+            EnvironmentAttributeSystem.Builder builder = EnvironmentAttributeSystem.builder().addStaticLayers(level);
+            net.minecraft.world.clock.ClockManager clocks = clock -> new net.minecraft.world.clock.ClockInstance() {
+                public long totalTicks() { return level.clock; }
+                public float partialTick() { return 0.0F; }
+                public float rate() { return 1.0F; }
+                public boolean isPaused() { return false; }
+            };
+            for (Holder<net.minecraft.world.timeline.Timeline> timeline : level.dimensionType().timelines()) {
+                builder.addTimelineLayer(timeline, clocks);
+            }
+            net.minecraft.world.attribute.WeatherAttributes.addBuiltinLayers(builder,
+                    net.minecraft.world.attribute.WeatherAttributes.WeatherAccess.from(level));
+            level.naturalAttributes = builder.build();
+            put(ServerLevel.class, level, "environmentAttributes", level.naturalAttributes);
+            level.getRandom().setSeed(1L);
+            put(Level.class, level, "soundSeedGenerator", RandomSource.create(12345L));
+
+            ServerPlayer player = null;
+            if (stuck) {
+                player = new ServerPlayer(official.server, level,
+                        new GameProfile(new UUID(1L, 2L), "StuckPlayer"),
+                        ClientInformation.createDefault());
+                player.setId(FIRST_ID + 1024);
+                player.setPos(3.5, 61.0, 0.5);
+                player.setYRot(0.0F);
+                player.setXRot(90.0F);
+                player.setYHeadRot(0.0F);
+                player.setYBodyRot(0.0F);
+                RecordingListener connection = allocate(RecordingListener.class);
+                put(ServerGamePacketListenerImpl.class, connection, "player", player);
+                put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                        connection, "server", official.server);
+                put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                        connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
+                connection.bytes = new Bytes(official.registries);
+                put(ServerPlayer.class, player, "connection", connection);
+                player.setGameMode(GameType.CREATIVE);
+                level.playersList().add(player);
+                level.tracked.add(player);
+            }
+
+            var creaking = EntityTypes.CREAKING.create(level, EntitySpawnReason.COMMAND);
+            creaking.setId(FIRST_ID);
+            creaking.setUUID(new UUID(0L, 1L));
+            setRandom(creaking, 0x5EED_5EEDL);
+            BrainOracle.alignCreakingBrain(creaking);
+            creaking.snapTo(far ? 35.5 : 3.5, 61.0, 0.5, 0.0F, 0.0F);
+            creaking.setYHeadRot(0.0F);
+            creaking.setYBodyRot(0.0F);
+            if (persistent) {
+                creaking.setPersistenceRequired();
+            }
+            creaking.setTransient(heartPos);
+            heartBe.setCreakingInfo(new UUID(0L, 1L));
+            level.tracked.add(creaking);
+
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 1; tick <= ticks; tick++) {
+                level.gameTime = START_TIME + tick;
+                level.bulletParticleCounts.clear();
+                level.soundLog.clear();
+                if (stuckReset && player != null) {
+                    if (tick >= 45 && tick <= 70) {
+                        player.setPos(8.5, 61.0, 0.5);
+                    } else {
+                        player.setPos(3.5, 61.0, 0.5);
+                    }
+                }
+                if (!creaking.isRemoved()) {
+                    creaking.checkDespawn();
+                    creaking.commonTick();
+                    creaking.tick();
+                }
+                if (level.getBlockState(heartPos).is(Blocks.CREAKING_HEART)) {
+                    net.minecraft.world.level.block.entity.CreakingHeartBlockEntity.serverTick(
+                            level, heartPos, level.getBlockState(heartPos), heartBe);
+                }
+                BlockState hs = level.getBlockState(heartPos);
+                String heartStateName = hs.is(Blocks.CREAKING_HEART)
+                        ? ((net.minecraft.world.level.block.state.properties.CreakingHeartState)
+                                hs.getValue(net.minecraft.world.level.block.CreakingHeartBlock.STATE)).getSerializedName()
+                        : "air";
+                boolean bound = infoF.get(heartBe) != null;
+                boolean present = !creaking.isRemoved();
+                boolean tearing = present && creaking.getEntityData().get(IS_TEARING_DOWN);
+                int deathSounds = 0;
+                for (long[] s : level.soundLog) {
+                    if ((int) s[0] == deathSoundId) deathSounds++;
+                }
+                StringBuilder particles = new StringBuilder("[");
+                for (int i = 0; i < level.bulletParticleCounts.size(); i++) {
+                    if (i > 0) particles.append(',');
+                    particles.append(level.bulletParticleCounts.get(i));
+                }
+                particles.append(']');
+                if (tick > 1) frames.append(',');
+                frames.append("{\"heartState\":").append(jsonString(heartStateName))
+                        .append(",\"bound\":").append(bound)
+                        .append(",\"present\":").append(present)
+                        .append(",\"tearingDown\":").append(tearing)
+                        .append(",\"crumbleParticles\":").append(particles)
+                        .append(",\"deathSounds\":").append(deathSounds)
+                        .append('}');
+            }
+            frames.append(']');
+            out.write("{\"type\":\"creakingHeartTick\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
         out.flush();
         return written;
     }

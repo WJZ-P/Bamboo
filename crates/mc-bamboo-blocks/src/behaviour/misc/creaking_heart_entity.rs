@@ -228,11 +228,40 @@ impl CreakingHeartEntity {
             return;
         }
         if self.creaking.is_some() {
-            if let Some((id, _, _)) = protector
-                && (!active || distance.is_some_and(|d| d > MAX_PROTECTOR_DISTANCE))
-            {
-                self.tear_down_creaking(world, id);
-                self.clear_creaking_info();
+            if let Some((id, _, _)) = protector {
+                let persistent =
+                    world
+                        .level()
+                        .entities_table()
+                        .public_at(id)
+                        .is_some_and(|public| {
+                            matches!(
+                                &public.kind,
+                                crate::entity::KindPublic::Mob(mob) if mob.persistence_required
+                            )
+                        });
+                // 官方 `CreakingHeartBlockEntity.serverTick`：
+                // 非激活且非持久 / 距心超过 34 格 / 玩家连续卡在碰撞盒内超过 4 次，
+                // 三支都走 `removeProtector(null)` → 当场 `tearDown()`。
+                //
+                // Vanilla `CreakingHeartBlockEntity.serverTick`:
+                // (!CREAKING_ACTIVE && !isPersistenceRequired) || distance > 34 ||
+                // playerIsStuckInYou -> `removeProtector(null)` -> immediate `tearDown()`.
+                let should_remove = (!active && !persistent)
+                    || distance.is_some_and(|d| d > MAX_PROTECTOR_DISTANCE)
+                    || {
+                        let mut stuck = false;
+                        if let Some(mut entity) = world.level_mut().take_entity(id) {
+                            entity.with_mob(|me, mob| {
+                                stuck = mob_creaking::player_is_stuck_in_you(me, mob, world);
+                            });
+                            world.level_mut().put_entity(entity);
+                        }
+                        stuck
+                    };
+                if should_remove {
+                    self.remove_protector(world);
+                }
             }
             return;
         }
@@ -358,13 +387,30 @@ impl CreakingHeartEntity {
         self.clear_creaking_info();
     }
 
-    /// `tearDown()`：碎屑粒子、死亡声，然后 `remove(DISCARDED)` 当场从世界移除。
+    /// `tearDown()`：碎屑粒子、死亡声，保留离场事件后 `remove(DISCARDED)` 当场从世界移除。
     ///
-    /// `tearDown()`: crumble particles and the death sound, then `remove(DISCARDED)` at once.
+    /// `tearDown()`: crumble particles and the death sound, preserve departed mob events,
+    /// then `remove(DISCARDED)` at once.
     fn tear_down_now(&mut self, world: &mut World, id: i32) {
+        if let Some(mut entity) = world.level_mut().take_entity(id) {
+            entity.with_mob(|me, mob| mob_creaking::tear_down_effects(me, mob));
+            entity.discard();
+            if let Some(vehicle) = entity.vehicle {
+                world.remove_passenger_from(vehicle, id);
+            }
+            world.level_mut().keep_departed_mob_events(&entity);
+            world.eject_passengers_of(&entity);
+            return;
+        }
+        let mut departed = None;
         world.with_entity_mut(id, &mut |entity| {
             entity.with_mob(|me, mob| mob_creaking::tear_down_effects(me, mob));
+            entity.discard();
+            departed = Some(entity.clone());
         });
+        if let Some(entity) = departed {
+            world.level_mut().keep_departed_mob_events(&entity);
+        }
         world.remove_entity(id);
     }
 

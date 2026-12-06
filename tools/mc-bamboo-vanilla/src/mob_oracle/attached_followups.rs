@@ -44,6 +44,24 @@ pub(super) struct CatalystAttachedCase {
     sculk_blocks: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CreakingHeartTickFrame {
+    heart_state: String,
+    bound: bool,
+    present: bool,
+    tearing_down: bool,
+    crumble_particles: Vec<i32>,
+    death_sounds: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CreakingHeartTickCase {
+    name: String,
+    frames: Vec<CreakingHeartTickFrame>,
+}
+
 fn oracle_player_view(uid: i32, position: Vec3, adventure: bool) -> PlayerView {
     PlayerView {
         main_arm_right: true,
@@ -766,5 +784,218 @@ impl Report {
             sample.cursors.len(),
             sample.sculk_blocks
         );
+    }
+
+    /// 嘎吱之心 `serverTick` 的白天 / `PersistenceRequired` / 距离超 34 格 / 玩家卡住对拍。
+    ///
+    /// Replay `CreakingHeartBlockEntity.serverTick` daytime, persistence, >34 distance,
+    /// and `playerIsStuckInYou` branches.
+    pub(super) fn replay_creaking_heart_tick(&mut self, case: &CreakingHeartTickCase) {
+        use mc_bamboo_blocks::{
+            BlockState,
+            behaviour::misc::creaking_heart_entity::CreakingHeartEntity,
+            entity::{
+                Entity,
+                mob::{MobEvent, MobType, creaking as mob_creaking},
+            },
+            state::{AXIS, CREAKING_HEART_STATE, CreakingHeartState},
+        };
+        use mc_bamboo_core::{Axis, BlockPos, Vec3};
+        use mc_bamboo_data::{blocks, registries::particle_type};
+
+        self.cases += 1;
+        let name = case.name.as_str();
+        let daytime = name.starts_with("creaking_heart_tick_daytime");
+        let persistent = name == "creaking_heart_tick_daytime_persistent";
+        let far = name == "creaking_heart_tick_far";
+        let stuck = name.starts_with("creaking_heart_tick_player_stuck");
+        let stuck_reset = name == "creaking_heart_tick_player_stuck_reset";
+
+        let mut level = MobLevel {
+            raid: None,
+            blocks: Default::default(),
+            random: LevelRandom::new(1),
+            loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
+            looting: Vec::new(),
+            rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
+            facts: ZombieFacts {
+                difficulty: 2,
+                clock: if daytime { 1000 } else { 12600 },
+                ..ZombieFacts::default()
+            },
+            natural_spawn: None,
+            biome: None,
+            redstone: mc_bamboo_blocks::RedstoneMemory::default(),
+            block_entities: BlockEntities::default(),
+            block_events: BlockEvents::default(),
+            game_event_listeners: Default::default(),
+            warden_warnings: Default::default(),
+            darkness_ticks: 0,
+            containers: Default::default(),
+            container_open_counts: Default::default(),
+            explosion_break: 0,
+            shoulder: Default::default(),
+            poi: mc_bamboo_world::poi::PoiStore::new(),
+            entities: Entities::with_next_id(1),
+            players: Vec::new(),
+            game: None,
+            inhabited: Default::default(),
+            mob_teams: Default::default(),
+            ignore_bed_monsters: false,
+            short_hunger: false,
+            wrong_was_hurt: false,
+        };
+        for x in -2..=6 {
+            for z in -2..=2 {
+                level
+                    .blocks
+                    .insert(BlockPos::new(x, 60, z), BlockState(blocks::STONE));
+            }
+        }
+        if far {
+            for x in 33..=37 {
+                for z in -2..=2 {
+                    level
+                        .blocks
+                        .insert(BlockPos::new(x, 60, z), BlockState(blocks::STONE));
+                }
+            }
+        }
+        if stuck {
+            for y in 61..=63 {
+                level
+                    .blocks
+                    .insert(BlockPos::new(2, y, 0), BlockState(blocks::STONE));
+                level
+                    .blocks
+                    .insert(BlockPos::new(4, y, 0), BlockState(blocks::STONE));
+                level
+                    .blocks
+                    .insert(BlockPos::new(3, y, -1), BlockState(blocks::STONE));
+                level
+                    .blocks
+                    .insert(BlockPos::new(3, y, 1), BlockState(blocks::STONE));
+            }
+        }
+        let home = BlockPos::new(0, 64, 0);
+        let heart_state = BlockState(blocks::CREAKING_HEART)
+            .with(AXIS, Axis::Y)
+            .with(CREAKING_HEART_STATE, CreakingHeartState::Awake);
+        let log = BlockState(blocks::PALE_OAK_LOG).with(AXIS, Axis::Y);
+        level.blocks.insert(home, heart_state);
+        level.blocks.insert(home.above(), log);
+        level.blocks.insert(home.below(), log);
+
+        let mut heart = CreakingHeartEntity::new(home);
+        let creaking_id = 1;
+        let mut entity = Entity::by_mob_type(
+            MobType::Creaking,
+            Vec3::new(if far { 35.5 } else { 3.5 }, 61.0, 0.5),
+        );
+        entity.id = creaking_id;
+        entity.random = JavaRandom::new(0x5EED_5EED);
+        entity.y_rot = 0.0;
+        entity.set_uuid(1_u128.to_be_bytes());
+        entity.with_mob(|me, mob| {
+            mob.y_head_rot = 0.0;
+            mob.y_body_rot = 0.0;
+            mob.persistence_required = persistent;
+            mob_creaking::bind(mob, home);
+            if let Some(brain) = mob.brain.as_mut() {
+                brain.randomly_delay_start(&mut me.random);
+                brain.seed_shuffles(me.random.state());
+                for sensor in &mut brain.sensors {
+                    sensor.time_to_tick = 1;
+                }
+            }
+        });
+        heart.set_creaking_info([0, 0, 0, 1], false);
+        assert!(level.entities.admit_row(entity.split()));
+        let _ = level.entities.take_spawn_snapshots();
+        level.block_entities.insert(Box::new(heart));
+
+        if stuck {
+            let mut player = oracle_player_view(1025, Vec3::new(3.5, 61.0, 0.5), false);
+            player.creative = true;
+            player.game_mode = 1;
+            player.look_direction = Vec3::view_vector(0.0, 90.0);
+            level.players.push(player);
+        }
+
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        for (i, expected) in case.frames.iter().enumerate() {
+            let tick = i + 1;
+            ticks.set_time(1000 + tick as i64);
+            if stuck_reset {
+                level.players[0].position = if (45..=70).contains(&tick) {
+                    Vec3::new(8.5, 61.0, 0.5)
+                } else {
+                    Vec3::new(3.5, 61.0, 0.5)
+                };
+            }
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.tick_entities();
+                let _ = world.with_block_entity::<CreakingHeartEntity, _>(home, |be, world| {
+                    be.server_tick(world)
+                });
+                let _ = world.drain_effects();
+            }
+            let mut crumble_particles = Vec::new();
+            let mut death_sounds = 0;
+            for (_, events) in level.entities.take_mob_events() {
+                for ev in events {
+                    match ev {
+                        MobEvent::Particles {
+                            particle, count, ..
+                        } if particle == particle_type::BLOCK_CRUMBLE => {
+                            crumble_particles.push(count);
+                        }
+                        MobEvent::Sound { sound, .. }
+                            if sound == "minecraft:entity.creaking.death" =>
+                        {
+                            death_sounds += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let world = World::new(&mut level, &mut ticks);
+            let heart_state_name = world
+                .block_state(home)
+                .try_get(CREAKING_HEART_STATE)
+                .map(|v| v.name().to_owned())
+                .unwrap_or_else(|| "air".to_owned());
+            let bound = world
+                .block_entity::<CreakingHeartEntity>(home)
+                .is_some_and(|be| be.creaking_uuid().is_some());
+            drop(world);
+            let (present, tearing_down) = level
+                .entities
+                .get(creaking_id)
+                .map(|e| {
+                    let mob = e.kind.mob().expect("creaking");
+                    (!e.removed, !e.removed && mob.creaking.tearing_down)
+                })
+                .unwrap_or((false, false));
+
+            let ours = CreakingHeartTickFrame {
+                heart_state: heart_state_name,
+                bound,
+                present,
+                tearing_down,
+                crumble_particles,
+                death_sounds,
+            };
+            if ours != *expected {
+                self.mismatch(format!(
+                    "{name} tick {tick}: official {expected:?}, bamboo {ours:?}"
+                ));
+            }
+            self.steps += 1;
+        }
+        println!("{name}: {} ticks", case.frames.len());
     }
 }
