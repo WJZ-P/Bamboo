@@ -267,8 +267,12 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                 let _ = world.hurt_mob(id, source, 3.0);
             }
             if case.name == "creaking_heart_broken" && tick == 3 {
+                // 官方 `playerWillDestroy` 传 `damageSources().playerAttack(player)`。
+                // Vanilla `playerWillDestroy` passes `damageSources().playerAttack(player)`.
+                let mut source = DamageSource::player(1025, Vec3::new(4.5, 61.0, 0.5), false);
+                source.attacker_uuid = Some(((1_u128 << 64) | 2).to_be_bytes());
                 let _ = world.with_block_entity::<CreakingHeartEntity, _>(home, |be, world| {
-                    be.remove_protector_by_player(world)
+                    be.remove_protector_by(world, &source)
                 });
                 world.set_block_and_update(home, BlockState::AIR);
             }

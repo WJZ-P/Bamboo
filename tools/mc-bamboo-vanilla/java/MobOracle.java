@@ -630,6 +630,49 @@ public final class MobOracle {
                     cases++;
                 }
             }
+            if (only == null || only.startsWith("creaking_heart_blast")) {
+                for (String name : List.of(
+                        "creaking_heart_blast_tnt_player_protector",
+                        "creaking_heart_blast_tnt_no_owner_protector",
+                        "creaking_heart_blast_tnt_player_no_protector",
+                        "creaking_heart_blast_tnt_non_natural",
+                        "creaking_heart_blast_tnt_creative_owner",
+                        "creaking_heart_blast_tnt_spectator_owner",
+                        "creaking_heart_blast_tnt_no_block_drops",
+                        "creaking_heart_blast_wind_charge",
+                        "creaking_heart_blast_tnt_player_near_protector",
+                        "creaking_heart_blast_tnt_no_owner_near_protector")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playCreakingHeartBlast(official, out, name);
+                    cases++;
+                }
+            }
+            if (only == null || only.startsWith("moving_piston_")) {
+                for (String name : List.of(
+                        "moving_piston_blast_stone",
+                        "moving_piston_blast_diamond_ore_player_tnt",
+                        "moving_piston_blast_tnt_block",
+                        "moving_piston_blast_piston_head",
+                        "moving_piston_blast_retracting_base",
+                        "moving_piston_blast_creeper_decay",
+                        "moving_piston_destroy_block",
+                        "moving_piston_player_destroy")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playMovingPistonDrop(official, out, name);
+                    cases++;
+                }
+            }
+            if (only == null || only.startsWith("blast_ore_xp_")) {
+                for (String name : List.of(
+                        "blast_ore_xp_player_tnt",
+                        "blast_ore_xp_no_owner_tnt",
+                        "blast_ore_xp_creeper",
+                        "blast_ore_xp_chained_tnt")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playBlastSpawnAfterBreak(official, out, name);
+                    cases++;
+                }
+            }
             if (only == null || only.equals("bee") || only.startsWith("bee_")) {
                 for (String name : List.of("bee_release_day", "bee_stay_night", "bee_rain",
                         "bee_nectar_honey", "bee_hive_full", "bee_campfire_harvest")) {
@@ -19512,6 +19555,465 @@ public final class MobOracle {
         official.attributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
     }
 
+    /** 嘎吱之心被爆炸摧毁的对拍：护卫嘎吱的拆解刻数/事件/声音、经验球、掉落物和世界随机源。 */
+    private static void playCreakingHeartBlast(Official official, Writer out, String name) throws Exception {
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.trackOrbs = true;
+        level.runPreRemoveSideEffects = true;
+        level.shapeUpdates = true;
+        level.clock = 12600L;
+
+        boolean hasProtector = !name.equals("creaking_heart_blast_tnt_player_no_protector");
+        boolean natural = !name.equals("creaking_heart_blast_tnt_non_natural");
+        boolean playerOwner = !name.equals("creaking_heart_blast_tnt_no_owner_protector")
+                && !name.equals("creaking_heart_blast_tnt_no_owner_near_protector");
+        boolean creative = name.equals("creaking_heart_blast_tnt_creative_owner");
+        boolean spectator = name.equals("creaking_heart_blast_tnt_spectator_owner");
+        boolean blockDrops = !name.equals("creaking_heart_blast_tnt_no_block_drops");
+        boolean windCharge = name.equals("creaking_heart_blast_wind_charge");
+        boolean nearProtector = name.equals("creaking_heart_blast_tnt_player_near_protector")
+                || name.equals("creaking_heart_blast_tnt_no_owner_near_protector");
+
+        BlockPos heartPos = new BlockPos(0, 62, 0);
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -14; z <= 14; z++) {
+                level.blocks.put(BlockPos.asLong(x, 60, z), Blocks.BEDROCK.defaultBlockState());
+            }
+        }
+        BlockState logState = Blocks.PALE_OAK_LOG.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, Direction.Axis.Y);
+        level.blocks.put(heartPos.below().asLong(), logState);
+        level.blocks.put(heartPos.above().asLong(), logState);
+        BlockState heartState = Blocks.CREAKING_HEART.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.CreakingHeartBlock.AXIS, Direction.Axis.Y)
+                .setValue(net.minecraft.world.level.block.CreakingHeartBlock.STATE,
+                        net.minecraft.world.level.block.state.properties.CreakingHeartState.AWAKE)
+                .setValue(net.minecraft.world.level.block.CreakingHeartBlock.NATURAL, natural);
+        level.blocks.put(heartPos.asLong(), heartState);
+        var heartBe = new net.minecraft.world.level.block.entity.CreakingHeartBlockEntity(heartPos, heartState);
+        heartBe.setLevel(level);
+        level.blockEntities.put(heartPos.asLong(), heartBe);
+
+        var player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "HeartBlaster"),
+                ClientInformation.createDefault());
+        player.setId(FIRST_ID + 1024);
+        player.setPos(20.5, 61.0, 20.5);
+        GameType mode = creative ? GameType.CREATIVE : (spectator ? GameType.SPECTATOR : GameType.SURVIVAL);
+        put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode, "gameModeForPlayer", mode);
+        mode.updatePlayerAbilities(player.getAbilities());
+        ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+        put(ServerGamePacketListenerImpl.class, connection, "player", player);
+        put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+        put(ServerCommonPacketListenerImpl.class, connection, "connection",
+                new Connection(PacketFlow.CLIENTBOUND));
+        ((RecordingListener) connection).bytes = new Bytes(official.registries);
+        put(ServerPlayer.class, player, "connection", connection);
+        level.playersList().add(player);
+        level.tracked.add(player);
+
+        net.minecraft.world.entity.monster.creaking.Creaking creaking = null;
+        if (hasProtector) {
+            creaking = EntityTypes.CREAKING.create(level, EntitySpawnReason.SPAWNER);
+            creaking.setId(FIRST_ID + 10);
+            setRandom(creaking, 0x5EED_5EEDL);
+            creaking.setUUID(new UUID(0L, 1L));
+            double cxPos = nearProtector ? 2.5 : 10.5;
+            creaking.snapTo(cxPos, 61.0, 0.5, 0.0F, 0.0F);
+            creaking.setNoAi(true);
+            creaking.setTransient(heartPos);
+            heartBe.setCreakingInfo(creaking);
+            level.tracked.add(creaking);
+        }
+
+        List<Integer> creakingEvents = new ArrayList<>();
+        List<String> creakingSounds = new ArrayList<>();
+        final int creakingId = creaking == null ? -1 : creaking.getId();
+        Field entityIdF = net.minecraft.network.protocol.game.ClientboundEntityEventPacket.class.getDeclaredField("entityId");
+        entityIdF.setAccessible(true);
+        level.packets = pkt -> {
+            try {
+                if (pkt instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket ev
+                        && entityIdF.getInt(ev) == creakingId) {
+                    creakingEvents.add((int) ev.getEventId());
+                } else if (pkt instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket snd) {
+                    String path = snd.getSound().value().location().getPath();
+                    if (path.startsWith("entity.creaking.")) {
+                        creakingSounds.add("minecraft:" + path);
+                    }
+                }
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+
+        boolean prevBlockDrops = official.gameRules.get(GameRules.BLOCK_DROPS);
+        try {
+            setRule(official, GameRules.BLOCK_DROPS, blockDrops);
+            if (windCharge) {
+                Vec3 center = new Vec3(0.5, 62.5, -0.5);
+                var charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
+                        level, center.x, center.y, center.z, Vec3.ZERO);
+                charge.setId(FIRST_ID + 60);
+                charge.setOwner(player);
+                var explode = net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge.class
+                        .getDeclaredMethod("explode", Vec3.class);
+                explode.setAccessible(true);
+                explode.invoke(charge, center);
+            } else {
+                double cx = 0.5;
+                double cy = 62.0 + (double) 0.98F * 0.0625;
+                double cz = -1.5;
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt.setId(FIRST_ID + 60);
+                tnt.setPos(cx, 62.0, cz);
+                if (playerOwner) {
+                    put(net.minecraft.world.entity.item.PrimedTnt.class, tnt, "owner",
+                            net.minecraft.world.entity.EntityReference.of(player));
+                }
+                level.explode(tnt, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            }
+        } finally {
+            setRule(official, GameRules.BLOCK_DROPS, prevBlockDrops);
+        }
+
+        boolean heartAir = level.getBlockState(heartPos).isAir();
+        long seedAfterBlast = levelSeed(level);
+        Field tearingF = net.minecraft.world.entity.monster.creaking.Creaking.class.getDeclaredField("IS_TEARING_DOWN");
+        tearingF.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var IS_TEARING_DOWN = (net.minecraft.network.syncher.EntityDataAccessor<Boolean>) tearingF.get(null);
+
+        boolean presentAfterBlast = creaking != null && !creaking.isRemoved();
+        boolean tearingAfterBlast = presentAfterBlast && creaking.getEntityData().get(IS_TEARING_DOWN);
+        int healthAfterBlastBits = creaking == null ? 0 : Float.floatToRawIntBits(creaking.getHealth());
+        int removedAtTick = -1;
+        if (creaking != null) {
+            if (creaking.isRemoved()) {
+                removedAtTick = 0;
+            } else {
+                for (int t = 1; t <= 50; t++) {
+                    level.gameTime = START_TIME + t;
+                    if (!creaking.isRemoved()) {
+                        creaking.tick();
+                    }
+                    if (creaking.isRemoved()) {
+                        removedAtTick = t;
+                        break;
+                    }
+                }
+            }
+        }
+
+        Field orbCountF = net.minecraft.world.entity.ExperienceOrb.class.getDeclaredField("count");
+        orbCountF.setAccessible(true);
+        StringBuilder orbs = new StringBuilder("[");
+        int orbIdx = 0;
+        for (Entity spawned : level.spawned) {
+            if (spawned instanceof net.minecraft.world.entity.ExperienceOrb orb && !orb.isRemoved()) {
+                if (orbIdx++ > 0) orbs.append(',');
+                orbs.append("{\"value\":").append(orb.getValue())
+                        .append(",\"count\":").append(orbCountF.getInt(orb))
+                        .append('}');
+            }
+        }
+        orbs.append(']');
+
+        StringBuilder items = new StringBuilder("[");
+        int itemCount = 0;
+        for (Entity spawned : level.spawned) {
+            if (spawned instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                if (itemCount++ > 0) items.append(',');
+                String itemName = BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).toString();
+                items.append(jsonString(itemName + "x" + item.getItem().getCount()));
+            }
+        }
+        items.append(']');
+
+        StringBuilder eventsJson = new StringBuilder("[");
+        for (int i = 0; i < creakingEvents.size(); i++) {
+            if (i > 0) eventsJson.append(',');
+            eventsJson.append(creakingEvents.get(i));
+        }
+        eventsJson.append(']');
+
+        StringBuilder soundsJson = new StringBuilder("[");
+        for (int i = 0; i < creakingSounds.size(); i++) {
+            if (i > 0) soundsJson.append(',');
+            soundsJson.append(jsonString(creakingSounds.get(i)));
+        }
+        soundsJson.append(']');
+
+        out.write("{\"type\":\"creakingHeartBlast\",\"name\":" + jsonString(name)
+                + ",\"heartAir\":" + heartAir
+                + ",\"presentAfterBlast\":" + presentAfterBlast
+                + ",\"tearingAfterBlast\":" + tearingAfterBlast
+                + ",\"healthAfterBlastBits\":" + healthAfterBlastBits
+                + ",\"removedAtTick\":" + removedAtTick
+                + ",\"creakingEvents\":" + eventsJson
+                + ",\"creakingSounds\":" + soundsJson
+                + ",\"xpOrbs\":" + orbs
+                + ",\"items\":" + items
+                + ",\"levelSeed\":" + seedAfterBlast
+                + "}\n");
+        out.flush();
+    }
+
+    /** 移动中的活塞被爆炸摧毁 / 被破坏的掉落对拍。 */
+    private static void playMovingPistonDrop(Official official, Writer out, String name) throws Exception {
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.trackOrbs = true;
+        level.runPreRemoveSideEffects = true;
+
+        BlockPos movingPos = new BlockPos(0, 62, 0);
+        BlockPos basePos = new BlockPos(-1, 62, 0);
+        for (int x = -8; x <= 8; x++) {
+            for (int z = -8; z <= 8; z++) {
+                level.blocks.put(BlockPos.asLong(x, 61, z), Blocks.BEDROCK.defaultBlockState());
+            }
+        }
+
+        BlockState movedState;
+        boolean extending = true;
+        boolean isSource = false;
+        switch (name) {
+            case "moving_piston_blast_stone", "moving_piston_blast_creeper_decay",
+                    "moving_piston_destroy_block", "moving_piston_player_destroy" ->
+                    movedState = Blocks.STONE.defaultBlockState();
+            case "moving_piston_blast_diamond_ore_player_tnt" ->
+                    movedState = Blocks.DIAMOND_ORE.defaultBlockState();
+            case "moving_piston_blast_tnt_block" ->
+                    movedState = Blocks.TNT.defaultBlockState();
+            case "moving_piston_blast_piston_head" -> {
+                movedState = Blocks.PISTON_HEAD.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.piston.PistonHeadBlock.FACING, Direction.EAST);
+                isSource = true;
+            }
+            case "moving_piston_blast_retracting_base" -> {
+                movedState = Blocks.PISTON.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.piston.PistonBaseBlock.FACING, Direction.EAST);
+                extending = false;
+                isSource = true;
+            }
+            default -> throw new IllegalArgumentException("unknown moving_piston case: " + name);
+        }
+
+        BlockState movingState = Blocks.MOVING_PISTON.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.piston.MovingPistonBlock.FACING, Direction.EAST);
+        level.blocks.put(movingPos.asLong(), movingState);
+        var movingBe = new net.minecraft.world.level.block.piston.PistonMovingBlockEntity(
+                movingPos, movingState, movedState, Direction.EAST, extending, isSource);
+        movingBe.setLevel(level);
+        level.blockEntities.put(movingPos.asLong(), movingBe);
+
+        if (name.equals("moving_piston_player_destroy")) {
+            BlockState baseState = Blocks.PISTON.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.piston.PistonBaseBlock.FACING, Direction.EAST)
+                    .setValue(net.minecraft.world.level.block.piston.PistonBaseBlock.EXTENDED, true);
+            level.blocks.put(basePos.asLong(), baseState);
+        }
+
+        var player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "PistonBreaker"),
+                ClientInformation.createDefault());
+        player.setId(FIRST_ID + 1024);
+        player.setPos(20.5, 62.0, 20.5);
+        ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+        put(ServerGamePacketListenerImpl.class, connection, "player", player);
+        put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+        put(ServerCommonPacketListenerImpl.class, connection, "connection",
+                new Connection(PacketFlow.CLIENTBOUND));
+        ((RecordingListener) connection).bytes = new Bytes(official.registries);
+        put(ServerPlayer.class, player, "connection", connection);
+        level.playersList().add(player);
+        level.tracked.add(player);
+
+        double cx = 0.5;
+        double cy = 62.0 + (double) 0.98F * 0.0625;
+        double cz = -1.5;
+        switch (name) {
+            case "moving_piston_blast_stone", "moving_piston_blast_tnt_block",
+                    "moving_piston_blast_piston_head", "moving_piston_blast_retracting_base" -> {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt.setId(FIRST_ID + 60);
+                tnt.setPos(cx, 62.0, cz);
+                level.explode(tnt, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            }
+            case "moving_piston_blast_diamond_ore_player_tnt" -> {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt.setId(FIRST_ID + 60);
+                tnt.setPos(cx, 62.0, cz);
+                put(net.minecraft.world.entity.item.PrimedTnt.class, tnt, "owner",
+                        net.minecraft.world.entity.EntityReference.of(player));
+                level.explode(tnt, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            }
+            case "moving_piston_blast_creeper_decay" -> {
+                var creeper = EntityTypes.CREEPER.create(level, EntitySpawnReason.COMMAND);
+                creeper.setId(FIRST_ID + 60);
+                creeper.setPos(cx, cy, cz);
+                level.explode(creeper, cx, cy, cz, 3.0F, net.minecraft.world.level.Level.ExplosionInteraction.MOB);
+            }
+            case "moving_piston_destroy_block" -> {
+                level.destroyBlock(movingPos, true);
+            }
+            case "moving_piston_player_destroy" -> {
+                player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_PICKAXE));
+                player.gameMode.destroyBlock(movingPos);
+            }
+        }
+
+        boolean posAir = level.getBlockState(movingPos).isAir();
+        boolean baseAir = level.getBlockState(basePos).isAir();
+        boolean primedTntSpawned = false;
+        int xpTotal = 0;
+        StringBuilder items = new StringBuilder("[");
+        int itemCount = 0;
+        for (Entity spawned : level.spawned) {
+            if (spawned instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                if (itemCount++ > 0) items.append(',');
+                String itemName = BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).toString();
+                items.append(jsonString(itemName + "x" + item.getItem().getCount()));
+            } else if (spawned instanceof net.minecraft.world.entity.item.PrimedTnt) {
+                primedTntSpawned = true;
+            } else if (spawned instanceof net.minecraft.world.entity.ExperienceOrb orb && !orb.isRemoved()) {
+                xpTotal += orb.getValue();
+            }
+        }
+        items.append(']');
+
+        out.write("{\"type\":\"movingPistonDrop\",\"name\":" + jsonString(name)
+                + ",\"posAir\":" + posAir
+                + ",\"baseAir\":" + baseAir
+                + ",\"primedTntSpawned\":" + primedTntSpawned
+                + ",\"xpTotal\":" + xpTotal
+                + ",\"items\":" + items
+                + ",\"levelSeed\":" + levelSeed(level)
+                + "}\n");
+        out.flush();
+    }
+
+    /** 同根的爆炸 `spawnAfterBreak` 经验与连锁 TNT owner 对拍。 */
+    private static void playBlastSpawnAfterBreak(Official official, Writer out, String name) throws Exception {
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.trackOrbs = true;
+        level.runPreRemoveSideEffects = true;
+
+        for (int x = -8; x <= 8; x++) {
+            for (int z = -8; z <= 8; z++) {
+                level.blocks.put(BlockPos.asLong(x, 61, z), Blocks.BEDROCK.defaultBlockState());
+            }
+        }
+        boolean chained = name.equals("blast_ore_xp_chained_tnt");
+        if (chained) {
+            level.blocks.put(BlockPos.asLong(0, 62, 0), Blocks.TNT.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(2, 62, 0), Blocks.DIAMOND_ORE.defaultBlockState());
+            BlockPos heartPos = new BlockPos(2, 62, 1);
+            BlockState heartState = Blocks.CREAKING_HEART.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.CreakingHeartBlock.NATURAL, true);
+            level.blocks.put(heartPos.asLong(), heartState);
+            var heartBe = new net.minecraft.world.level.block.entity.CreakingHeartBlockEntity(heartPos, heartState);
+            heartBe.setLevel(level);
+            level.blockEntities.put(heartPos.asLong(), heartBe);
+        } else {
+            level.blocks.put(BlockPos.asLong(-1, 62, 0), Blocks.DIAMOND_ORE.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(0, 62, 0), Blocks.REDSTONE_ORE.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(1, 62, 0), Blocks.SCULK_CATALYST.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(-1, 62, 1), Blocks.SCULK_SENSOR.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(0, 62, 1), Blocks.SCULK_SHRIEKER.defaultBlockState());
+            level.blocks.put(BlockPos.asLong(0, 62, -1), Blocks.SPAWNER.defaultBlockState());
+        }
+
+        var player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "OreBlaster"),
+                ClientInformation.createDefault());
+        player.setId(FIRST_ID + 1024);
+        player.setPos(20.5, 62.0, 20.5);
+        ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+        put(ServerGamePacketListenerImpl.class, connection, "player", player);
+        put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+        put(ServerCommonPacketListenerImpl.class, connection, "connection",
+                new Connection(PacketFlow.CLIENTBOUND));
+        ((RecordingListener) connection).bytes = new Bytes(official.registries);
+        put(ServerPlayer.class, player, "connection", connection);
+        level.playersList().add(player);
+        level.tracked.add(player);
+
+        double cx = chained ? -2.5 : 0.5;
+        double cy = 62.0 + (double) 0.98F * 0.0625;
+        double cz = chained ? 0.5 : -1.5;
+        switch (name) {
+            case "blast_ore_xp_player_tnt" -> {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt.setId(FIRST_ID + 60);
+                tnt.setPos(cx, 62.0, cz);
+                put(net.minecraft.world.entity.item.PrimedTnt.class, tnt, "owner",
+                        net.minecraft.world.entity.EntityReference.of(player));
+                level.explode(tnt, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            }
+            case "blast_ore_xp_no_owner_tnt" -> {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt.setId(FIRST_ID + 60);
+                tnt.setPos(cx, 62.0, cz);
+                level.explode(tnt, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            }
+            case "blast_ore_xp_creeper" -> {
+                var creeper = EntityTypes.CREEPER.create(level, EntitySpawnReason.COMMAND);
+                creeper.setId(FIRST_ID + 60);
+                creeper.setPos(cx, cy, cz);
+                level.explode(creeper, cx, cy, cz, 3.0F, net.minecraft.world.level.Level.ExplosionInteraction.MOB);
+            }
+            case "blast_ore_xp_chained_tnt" -> {
+                var tnt1 = new net.minecraft.world.entity.item.PrimedTnt(EntityTypes.TNT, level);
+                tnt1.setId(FIRST_ID + 60);
+                tnt1.setPos(cx, 62.0, cz);
+                put(net.minecraft.world.entity.item.PrimedTnt.class, tnt1, "owner",
+                        net.minecraft.world.entity.EntityReference.of(player));
+                level.explode(tnt1, cx, cy, cz, 4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+                net.minecraft.world.entity.item.PrimedTnt chainedTnt = null;
+                for (Entity spawned : level.spawned) {
+                    if (spawned instanceof net.minecraft.world.entity.item.PrimedTnt pt) {
+                        chainedTnt = pt;
+                        break;
+                    }
+                }
+                if (chainedTnt != null) {
+                    level.explode(chainedTnt, chainedTnt.getX(), chainedTnt.getY(0.0625), chainedTnt.getZ(),
+                            4.0F, net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+                }
+            }
+        }
+
+        Field orbCountF = net.minecraft.world.entity.ExperienceOrb.class.getDeclaredField("count");
+        orbCountF.setAccessible(true);
+        StringBuilder orbs = new StringBuilder("[");
+        int orbIdx = 0;
+        for (Entity spawned : level.spawned) {
+            if (spawned instanceof net.minecraft.world.entity.ExperienceOrb orb && !orb.isRemoved()) {
+                if (orbIdx++ > 0) orbs.append(',');
+                orbs.append("{\"value\":").append(orb.getValue())
+                        .append(",\"count\":").append(orbCountF.getInt(orb))
+                        .append('}');
+            }
+        }
+        orbs.append(']');
+
+        out.write("{\"type\":\"blastSpawnAfterBreak\",\"name\":" + jsonString(name)
+                + ",\"xpOrbs\":" + orbs
+                + ",\"levelSeed\":" + levelSeed(level)
+                + "}\n");
+        out.flush();
+    }
+
     private static String intArrayJson(int[] values) {
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < values.length; i++) {
@@ -33953,6 +34455,7 @@ public final class MobOracle {
         boolean trackSpawnedBees;
         /** 放火时补跑假世界跳过的 `onPlace`（`FireBlock` 用世界随机源排刻）。 */
         boolean fireOnPlace;
+        boolean runPreRemoveSideEffects;
 
         private FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -34280,6 +34783,9 @@ public final class MobOracle {
                     if (be.isValidBlockState(state)) {
                         be.setBlockState(state);
                     } else {
+                        if (runPreRemoveSideEffects && (flags & 256) == 0) {
+                            be.preRemoveSideEffects(pos, old);
+                        }
                         blockEntities.remove(pos.asLong());
                     }
                 }

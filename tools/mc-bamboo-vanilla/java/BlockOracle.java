@@ -5996,6 +5996,22 @@ public final class BlockOracle {
                     new MineSpec(Blocks.SCULK, Items.WOODEN_PICKAXE, 38L),
                     new MineSpec(Blocks.STONE, Items.WOODEN_PICKAXE, 39L,
                             new String[] {"minecraft:fortune"}, new int[] {3}),
+                    // 爆炸路径同一张表上的其余经验方块：红石矿（1..5）、幽匿催化剂 /
+                    // 感测体 / 校频感测体 / 尖啸体（常数 5）和刷怪笼
+                    // （`15 + nextInt(15) + nextInt(15)`，不走附魔修改、没有战利品表）。
+                    new MineSpec(Blocks.REDSTONE_ORE, Items.IRON_PICKAXE, 51L),
+                    new MineSpec(Blocks.DEEPSLATE_REDSTONE_ORE, Items.IRON_PICKAXE, 52L,
+                            new String[] {"minecraft:fortune"}, new int[] {3}),
+                    new MineSpec(Blocks.REDSTONE_ORE, Items.IRON_PICKAXE, 53L,
+                            new String[] {"minecraft:silk_touch"}, new int[] {1}),
+                    new MineSpec(Blocks.SCULK_CATALYST, Items.WOODEN_PICKAXE, 54L),
+                    new MineSpec(Blocks.SCULK_SENSOR, Items.WOODEN_PICKAXE, 55L),
+                    new MineSpec(Blocks.CALIBRATED_SCULK_SENSOR, Items.WOODEN_PICKAXE, 56L),
+                    new MineSpec(Blocks.SCULK_SHRIEKER, Items.WOODEN_PICKAXE, 57L,
+                            new String[] {"minecraft:silk_touch"}, new int[] {1}),
+                    new MineSpec(Blocks.SPAWNER, Items.IRON_PICKAXE, 58L),
+                    new MineSpec(Blocks.SPAWNER, Items.IRON_PICKAXE, 59L,
+                            new String[] {"minecraft:silk_touch"}, new int[] {1}),
                     // 虫蚀方块：空手挖刷蠹虫，精准采集不刷；爆炸路径另有固定题。
                     new MineSpec(Blocks.INFESTED_STONE, Items.AIR, 40L),
                     new MineSpec(Blocks.INFESTED_STONE_BRICKS, Items.WOODEN_PICKAXE, 41L),
