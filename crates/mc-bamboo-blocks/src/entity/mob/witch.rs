@@ -174,9 +174,9 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         *cooldown -= 1;
     }
     if mob.witch_drinking {
-        drink_tick(mob);
+        drink_tick(me, mob, ctx);
     } else if let Some(potion) = choose_potion(me, mob, ctx) {
-        start_drinking(me, mob, potion);
+        start_drinking(me, mob, ctx, potion);
     }
     if me.random.next_float() < 7.5e-4 {
         mob.events.push(super::MobEvent::EntityEvent { event: 15 });
@@ -188,7 +188,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 ///
 /// The drinking branch of `Witch.aiStep`: tick `usingTime` down, then apply the potion's
 /// effects, clear the hand, record the drink game event and drop the speed modifier.
-fn drink_tick(mob: &mut Mob) {
+fn drink_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let old = mob.witch.using_time;
     mob.witch.using_time = old - 1;
     if old > 0 {
@@ -198,13 +198,18 @@ fn drink_tick(mob: &mut Mob) {
     let stack = mob.equipment.get(EquipmentSlot::MainHand).clone();
     mob.equipment
         .set(EquipmentSlot::MainHand, ItemStack::empty());
+    if !stack.is_empty() {
+        own_event(me, ctx, crate::game_event::GameEvent::Unequip, true);
+    }
     if stack.item == mc_bamboo_data::items::POTION {
         for effect in crate::entity::arrow::potion_effect_instances(&stack) {
             living::add_effect(mob, effect);
         }
     }
-    // `gameEvent(GameEvent.DRINK)`：没有监听方，只保留语义。
-    // `gameEvent(GameEvent.DRINK)`: nothing listens, so this is only semantic.
+    // `gameEvent(GameEvent.DRINK)`：效果之后、去掉减速之前，来源是自己。
+    // `gameEvent(GameEvent.DRINK)` from this witch, after the effects and before the speed
+    // modifier goes.
+    own_event(me, ctx, crate::game_event::GameEvent::Drink, false);
     if let Some(speed) = mob.attributes.instance(attribute::MOVEMENT_SPEED) {
         speed.remove_modifier(DRINKING_SPEED);
     }
@@ -245,11 +250,18 @@ fn choose_potion(me: &mut Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<i32>
 ///
 /// After `Witch.aiStep` picks a potion: put it in the main hand, set `usingTime`, sync the
 /// drinking flag, play the drink sound (one pitch draw) and add the -0.25 speed modifier.
-fn start_drinking(me: &mut Entity, mob: &mut Mob, potion: i32) {
-    mob.equipment.set(
-        EquipmentSlot::MainHand,
-        potion_stack(mc_bamboo_data::items::POTION, potion),
-    );
+fn start_drinking(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, potion: i32) {
+    let stack = potion_stack(mc_bamboo_data::items::POTION, potion);
+    if !mob
+        .equipment
+        .get(EquipmentSlot::MainHand)
+        .is_same_item_same_components(&stack)
+    {
+        // 药水没有 `equippable`，`onEquipItem` 发的是 `UNEQUIP`。
+        // A potion has no `equippable`, so `onEquipItem` emits `UNEQUIP`.
+        own_event(me, ctx, crate::game_event::GameEvent::Unequip, true);
+    }
+    mob.equipment.set(EquipmentSlot::MainHand, stack);
     mob.witch.using_time = POTION_USE_DURATION;
     mob.witch_drinking = true;
     if !mob.silent {
@@ -266,6 +278,33 @@ fn start_drinking(me: &mut Entity, mob: &mut Mob, potion: i32) {
             permanent: false,
         });
     }
+}
+
+/// `this.gameEvent(event)`：来源是自己、在自己的位置。`equip` 为真时是 `setItemSlot` 里
+/// `onEquipItem` 发的那一个，首刻不发。
+///
+/// `this.gameEvent(event)` from this witch at its position. With `equip` it is the one
+/// `onEquipItem` emits inside `setItemSlot`, skipped on the first tick.
+fn own_event(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    event: crate::game_event::GameEvent,
+    equip: bool,
+) {
+    if equip && me.first_tick {
+        return;
+    }
+    ctx.emit(
+        crate::entity::ctx::Command::GameEvent {
+            event,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        },
+        me,
+    );
 }
 
 /// `PotionContents.createItemStack(Items.POTION, potion)`。

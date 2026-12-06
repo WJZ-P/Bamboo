@@ -454,6 +454,12 @@ struct Case {
     /// Grazing scenes: the current state id of every `blocks` cell per tick, same order.
     #[serde(default)]
     block_steps: Option<Vec<Vec<u32>>>,
+    /// 整个场景刻循环里发出的游戏事件（`名字@x,y,z`），只有打开比对的场景才有。
+    ///
+    /// Game events emitted by the whole tick loop (`name@x,y,z`), present only for
+    /// scenes that opt in.
+    #[serde(default)]
+    game_events: Option<Vec<String>>,
     /// 致死伤害的种类：0 玩家攻击，1 摔落，2 着火。
     #[serde(default)]
     death_kind: i32,
@@ -4314,6 +4320,9 @@ impl Report {
                 &packets[0],
             );
         }
+        if case.game_events.is_some() {
+            level.game_event_listeners.observed = Some(Vec::new());
+        }
         for (index, expected) in case.steps.iter().enumerate().skip(1) {
             ticks.set_time(case.start_time + index as i64);
             set_zombie_clock(&mut level, case, index as i64, self.break_test.as_deref());
@@ -4984,6 +4993,30 @@ impl Report {
             }
             if self.mismatches.len() >= self.show {
                 return;
+            }
+        }
+        if let Some(expected) = &case.game_events {
+            let ours: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(event, at, _)| {
+                    format!(
+                        "{}@{},{},{}",
+                        event.full_name(),
+                        egg::SpawnEggDataCase::java_double(at.x),
+                        egg::SpawnEggDataCase::java_double(at.y),
+                        egg::SpawnEggDataCase::java_double(at.z)
+                    )
+                })
+                .collect();
+            if &ours != expected {
+                self.mismatch(format!(
+                    "{} game events: official {expected:?}, bamboo {ours:?}",
+                    case.name
+                ));
             }
         }
     }

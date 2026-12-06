@@ -1357,6 +1357,8 @@ public final class MobOracle {
         boolean packets;
         /** 逐刻比死亡时生成的掉落物和经验球。 */
         boolean drops;
+        /** 比整个场景里发出的游戏事件序列（`名字@x,y,z`）。 */
+        boolean gameEvents;
         /** 致死伤害的种类：0 玩家攻击，1 摔落，2 着火。 */
         int deathKind;
         /** 场景开始时给每头牛设的着火刻数。 */
@@ -1819,6 +1821,12 @@ public final class MobOracle {
         /** 这个场景逐刻比死亡掉落和经验球。 */
         Scene drops() {
             drops = true;
+            return this;
+        }
+
+        /** 比整个场景的游戏事件序列。 Compare the scene's whole game event sequence. */
+        Scene gameEvents() {
+            gameEvents = true;
             return this;
         }
 
@@ -5928,7 +5936,7 @@ public final class MobOracle {
             int wheat = BuiltInRegistries.ITEM.getId(Items.WHEAT);
             {
                 // 剪过毛的幼羊和成年羊站在草方块上：幼年 1/25 的概率低头吃草，草变泥土、长回羊毛。
-                Scene eat = new Scene("sheep_eat").ticks(300).packets();
+                Scene eat = new Scene("sheep_eat").ticks(300).packets().gameEvents();
                 ground(eat, 8);
                 eat.wool = 16;
                 eat.cow(0.5, 64.0, 0.5, 0.0F, 71L, -24000);
@@ -5939,7 +5947,7 @@ public final class MobOracle {
             {
                 // 脚下是矮草：先 `destroyBlock` 吃掉矮草长回羊毛，之后同一格再吃下面的草方块。
                 // Short grass at the feet: `destroyBlock` eats it first, the grass block below later.
-                Scene plant = new Scene("sheep_eat_plant").ticks(300).packets();
+                Scene plant = new Scene("sheep_eat_plant").ticks(300).packets().gameEvents();
                 ground(plant, 8);
                 // 两只幼羊各从玻璃围住的一格里出发（玻璃只有一格高，幼羊可能跳出去）。
                 // Rust 侧 `grazing::coverage_error` 确认官方确实有一列先没了矮草、后没了草方块。
@@ -5961,7 +5969,7 @@ public final class MobOracle {
                 // With `mobGriefing` off the grass block stays, yet the sheep still "ate".
                 // 玻璃圈关不住幼羊：它会跳上玻璃走出去，第 135 刻在 (2, 63, -1) 上吃草。
                 // The glass ring does not hold the lamb: it hops out and grazes at (2, 63, -1) on tick 135.
-                Scene calm = new Scene("sheep_eat_no_grief").ticks(300).packets();
+                Scene calm = new Scene("sheep_eat_no_grief").ticks(300).packets().gameEvents();
                 ground(calm, 8);
                 calm.fill(-1, 64, -1, 1, 64, 1, Blocks.GLASS.defaultBlockState());
                 calm.fill(0, 64, 0, 0, 64, 0, Blocks.AIR.defaultBlockState());
@@ -7601,19 +7609,19 @@ public final class MobOracle {
             ShieldScenes.add(scenes);
             ArmorScenes.add(scenes);
             ThornsScenes.add(scenes);
-            Scene witch = new Scene("witch_drink_fire").ticks(140).difficulty(2).fire(200);
+            Scene witch = new Scene("witch_drink_fire").ticks(140).difficulty(2).fire(200).gameEvents();
             ground(witch, 16);
             witch.mob(51, 0.5, 64.0, 0.5, 0.0F, 503L, 0);
             witch.player(60.5, 64.0, 0.5, Items.AIR);
             scenes.add(witch);
-            Scene submerged = new Scene("witch_drink_water").ticks(80).difficulty(2);
+            Scene submerged = new Scene("witch_drink_water").ticks(80).difficulty(2).gameEvents();
             ground(submerged, 16);
             submerged.fill(-3, 58, -3, 3, 63, 3, WATER);
             submerged.fill(-4, 57, -4, 4, 57, 4, STONE);
             submerged.mob(51, 0.5, 58.0, 0.5, 0.0F, 503L, 0);
             submerged.player(60.5, 64.0, 0.5, Items.AIR);
             scenes.add(submerged);
-            Scene distant = new Scene("witch_drink_speed").ticks(48).difficulty(2);
+            Scene distant = new Scene("witch_drink_speed").ticks(48).difficulty(2).gameEvents();
             ground(distant, 16);
             distant.mob(51, 0.5, 64.0, 0.5, 0.0F, 12L, 0);
             distant.player(14.5, 64.0, 0.5, Items.AIR);
@@ -8381,6 +8389,9 @@ public final class MobOracle {
         int lastSentFood = players.isEmpty() ? -99999999 : players.get(0).getFoodData().getFoodLevel();
         boolean lastSaturationZero = players.isEmpty()
                 || players.get(0).getFoodData().getSaturationLevel() == 0.0F;
+        // 只记刻循环里发出的游戏事件。
+        // Record only the game events emitted by the tick loop.
+        if (scene.gameEvents) level.gameEventLog = new ArrayList<>();
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
             for (int[] action : scene.interactions) {
@@ -8777,6 +8788,14 @@ public final class MobOracle {
             line.append('[').append(jsonString(pair[0])).append(',').append(pair[1]).append(']');
         }
         line.append(']');
+        if (scene.gameEvents) {
+            line.append(",\"gameEvents\":[");
+            for (int i = 0; i < level.gameEventLog.size(); i++) {
+                if (i > 0) line.append(',');
+                line.append(jsonString(level.gameEventLog.get(i)));
+            }
+            line.append(']');
+        }
         line.append("}\n");
         out.write(line.toString());
         out.flush();
@@ -30214,6 +30233,9 @@ public final class MobOracle {
         long[] reinforcement = null;
         boolean wolfAvoidedLlama = false;
         boolean foxDefended = false;
+        // 只记刻循环里发出的游戏事件。
+        // Record only the game events emitted by the tick loop.
+        if (scene.gameEvents) level.gameEventLog = new ArrayList<>();
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
             if (level.realSky) {
@@ -30834,6 +30856,14 @@ public final class MobOracle {
             line.append(",\"tntSteps\":[").append(tntSteps).append(']');
         }
         if (reinforcement != null) line.append(",\"reinforcement\":").append(Arrays.toString(reinforcement));
+        if (scene.gameEvents) {
+            line.append(",\"gameEvents\":[");
+            for (int i = 0; i < level.gameEventLog.size(); i++) {
+                if (i > 0) line.append(',');
+                line.append(jsonString(level.gameEventLog.get(i)));
+            }
+            line.append(']');
+        }
         line.append("}\n");
         out.write(line.toString());
         if (scene.drops) {

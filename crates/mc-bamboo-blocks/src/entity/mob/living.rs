@@ -4616,6 +4616,19 @@ fn actually_hurt(
         super::tame::combat::record(me, mob, ctx.blocks(), source, amount);
     }
     mob.health = mth::clamp_f32(mob.health - amount, 0.0, max);
+    // 扣血之后 `this.gameEvent(ENTITY_DAMAGE)`：来源是自己，在自己的位置。
+    // `this.gameEvent(ENTITY_DAMAGE)` after the health drops: from this mob at its position.
+    ctx.emit(
+        Command::GameEvent {
+            event: crate::game_event::GameEvent::EntityDamage,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        },
+        me,
+    );
 }
 
 /// `LivingEntity.knockback`。
