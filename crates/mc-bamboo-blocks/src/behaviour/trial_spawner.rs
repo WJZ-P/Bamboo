@@ -500,16 +500,18 @@ pub trait TrialSpawnerContext {
     fn eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool;
     /// `transformBadOmenIntoTrialOmen` 和激活不祥试炼的客户端事件。
     fn transform_bad_omen(&mut self, player: [u8; 16], duration: i32);
-    /// 生成 `OminousItemSpawner`，成功时返回真。`current_mobs` 是这台刷怪笼记着的生物
-    /// （`TrialSpawnerStateData.currentMobs`），`range` 是 `getRequiredPlayerRange()`。
+    /// 生成 `OminousItemSpawner`，成功时返回真。`stack` 是本刻从 `dispensing` 抽出的物品，
+    /// `detected_players` / `current_mobs` 是这台刷怪笼记着的玩家和生物，`range` 是
+    /// `getRequiredPlayerRange()`。
     ///
-    /// Spawn an `OminousItemSpawner`, true on success. `current_mobs` are the mobs this
-    /// spawner tracks (`TrialSpawnerStateData.currentMobs`), `range` is
-    /// `getRequiredPlayerRange()`.
+    /// Spawn an `OminousItemSpawner`, true on success. `stack` is the item rolled from
+    /// `dispensing` this tick, `detected_players` / `current_mobs` are the players and
+    /// mobs tracked by this spawner, and `range` is `getRequiredPlayerRange()`.
     fn spawn_ominous_item(
         &mut self,
         pos: BlockPos,
-        loot_table: &str,
+        stack: ItemStack,
+        detected_players: &BTreeSet<[u8; 16]>,
         current_mobs: &BTreeSet<[u8; 16]>,
         range: i32,
     ) -> bool;
@@ -517,15 +519,18 @@ pub trait TrialSpawnerContext {
     /// （数量为 1 的物品堆，权重 = 原数量）。
     fn ominous_dispensing(&mut self, pos: BlockPos, loot_table: &str) -> Vec<(ItemStack, i32)>;
     /// `calculatePositionToSpawnSpawner` 的候选实体：脚底位置、碰撞箱高度和是不是玩家。
-    /// 玩家在前；生物只取 `current_mobs` 里还活着、离刷怪笼中心不超过 `range` 的。
+    /// 玩家只取 `detected_players` 里非创造、非旁观、活着且 `distanceToSqr(center) <= range²`
+    /// 的；生物只取 `current_mobs` 里活着且离刷怪笼中心不超过 `range` 的。
     ///
     /// The candidates of `calculatePositionToSpawnSpawner`: feet, box height and whether
-    /// it is a player. Players first; mobs are those of `current_mobs` still alive
-    /// within `range` of the spawner centre.
+    /// it is a player. Players are those in `detected_players` that are not creative or
+    /// spectator, alive and within `range` of the spawner centre; mobs are those of
+    /// `current_mobs` still alive within `range` of the spawner centre.
     fn ominous_candidates(
         &self,
         pos: BlockPos,
         range: i32,
+        detected_players: &BTreeSet<[u8; 16]>,
         current_mobs: &BTreeSet<[u8; 16]>,
     ) -> Vec<OminousCandidate>;
     /// `levelEvent(type, pos, data)`。
@@ -540,7 +545,11 @@ pub trait TrialSpawnerContext {
     fn discard_tracked_mobs(&mut self, mobs: &[[u8; 16]]);
 }
 
-/// `TrialSpawnerStateData.Packed`：官方存档里持久化的七个字段。
+/// `TrialSpawnerStateData.Packed`：官方存档里持久化的七个字段，外加运行期缓存
+/// `dispensing`（不存盘，对应 `TrialSpawnerStateData.dispensing`）。
+///
+/// `TrialSpawnerStateData.Packed`: the seven persisted fields, plus the runtime-only
+/// `dispensing` cache (not saved, matching `TrialSpawnerStateData.dispensing`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StateData {
     /// 存档键 `registered_players`。
@@ -551,6 +560,10 @@ pub struct StateData {
     pub total_mobs_spawned: i32,
     pub next_spawn_data: Option<Tag>,
     pub ejecting_loot_table: Option<String>,
+    /// `TrialSpawnerStateData.dispensing`：首次求值非空后缓存，不存盘。
+    ///
+    /// `TrialSpawnerStateData.dispensing`: cached once non-empty, never persisted.
+    dispensing: Option<Vec<Weighted<ItemStack>>>,
 }
 
 impl StateData {
@@ -1003,7 +1016,9 @@ impl TrialSpawner {
         self.data.next_mob_spawns_at = ctx
             .game_time()
             .saturating_add(i64::from(ominous.ticks_between_spawn));
-        self.data.cooldown_ends_at = ctx.game_time().saturating_add(TICKS_BETWEEN_ITEM_SPAWNERS);
+        self.data.cooldown_ends_at = ctx
+            .game_time()
+            .saturating_add(ominous.ticks_between_item_spawners);
     }
 
     fn remove_ominous<C: TrialSpawnerContext>(&mut self, _pos: BlockPos, ctx: &mut C) {
@@ -1011,25 +1026,50 @@ impl TrialSpawner {
         self.ominous = false;
     }
 
-    /// `spawnOminousOminousItemSpawner`：到点时在探测到的玩家上方生成一个不祥物品生成器。
+    /// `spawnOminousOminousItemSpawner`：每刻先从缓存的 `dispensing` 里抽一件物品
+    /// （消耗 `level.random`），非空且到点后才在探测到的玩家或生物上方生成不祥物品生成器。
+    ///
+    /// `spawnOminousOminousItemSpawner`: rolls one item from the cached `dispensing` list
+    /// every tick (consuming `level.random`), then spawns an `OminousItemSpawner` only when
+    /// the stack is non-empty and the cooldown has elapsed.
     fn spawn_ominous_item_spawner<C: TrialSpawnerContext>(
         &mut self,
         pos: BlockPos,
         ctx: &mut C,
         config: &Config,
     ) {
+        if self.data.dispensing.is_none() {
+            let entries: Vec<Weighted<ItemStack>> = ctx
+                .ominous_dispensing(pos, &config.items_to_drop_when_ominous)
+                .into_iter()
+                .map(|(stack, weight)| Weighted::new(stack, weight))
+                .collect();
+            if !entries.is_empty() {
+                self.data.dispensing = Some(entries);
+            }
+        }
+        let Some(dispensing) = self.data.dispensing.as_deref() else {
+            return;
+        };
+        let Some(stack) = pick(dispensing, ctx.random()) else {
+            return;
+        };
+        if stack.is_empty() {
+            return;
+        }
         if ctx.game_time() < self.data.cooldown_ends_at {
             return;
         }
         if ctx.spawn_ominous_item(
             pos,
-            &config.items_to_drop_when_ominous,
+            stack,
+            &self.data.detected_players,
             &self.data.current_mobs,
             self.config.required_player_range,
         ) {
             self.data.cooldown_ends_at = ctx
                 .game_time()
-                .saturating_add(config.ticks_between_item_spawners);
+                .saturating_add(self.config.ominous.ticks_between_item_spawners);
         }
     }
 }
@@ -1251,12 +1291,20 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         } else {
             flame_particle::NORMAL
         };
+        let spawn_block = BlockPos::containing(position);
         self.world
             .level_event(level_event::SPAWN_MOB_AT_SPAWNER, pos, flame);
-        self.world.level_event(
-            level_event::SPAWN_MOB_AT_MOB,
-            BlockPos::containing(position),
-            flame,
+        self.world
+            .level_event(level_event::SPAWN_MOB_AT_MOB, spawn_block, flame);
+        // `TrialSpawner.spawnMob`：`level.gameEvent(entity, GameEvent.ENTITY_PLACE, spawnBlock)`。
+        let uid = self.world.level().entities_table().uid_by_uuid(&uuid);
+        self.world.game_event(
+            crate::game_event::GameEvent::EntityPlace,
+            crate::world::block_center_public(spawn_block),
+            crate::game_event::dispatch::EventContext {
+                source_entity: uid,
+                ..Default::default()
+            },
         );
         Some(uuid)
     }
@@ -1273,28 +1321,18 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
     fn spawn_ominous_item(
         &mut self,
         pos: BlockPos,
-        loot_table: &str,
+        stack: ItemStack,
+        detected_players: &BTreeSet<[u8; 16]>,
         current_mobs: &BTreeSet<[u8; 16]>,
         range: i32,
     ) -> bool {
-        let dispensing: Vec<Weighted<ItemStack>> = self
-            .ominous_dispensing(pos, loot_table)
-            .into_iter()
-            .map(|(stack, weight)| Weighted::new(stack, weight))
-            .collect();
-        let random = self.world.random();
-        let Some(stack) = pick(&dispensing, random) else {
-            return false;
-        };
-        if stack.is_empty() {
-            return false;
-        }
-        let candidates = self.ominous_candidates(pos, range, current_mobs);
+        let candidates = self.ominous_candidates(pos, range, detected_players, current_mobs);
         // `calculatePositionToSpawnSpawner`：附近没有玩家就返回空，不抽 `nextBoolean`。
         // No nearby player returns empty before `nextBoolean` is drawn.
         if !candidates.iter().any(|candidate| candidate.player) {
             return false;
         }
+        let random = self.world.random();
         // `selectEntityToSpawnItemAbove`：`nextBoolean()` 在已记录生物和玩家之间二选一。
         let prefer_mobs = random.next_boolean();
         let pool: Vec<OminousCandidate> = candidates
@@ -1361,19 +1399,36 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         &self,
         pos: BlockPos,
         range: i32,
+        detected_players: &BTreeSet<[u8; 16]>,
         current_mobs: &BTreeSet<[u8; 16]>,
     ) -> Vec<OminousCandidate> {
+        let center = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        let squared = f64::from(range) * f64::from(range);
         let mut out = Vec::new();
-        for player in self.world.trial_spawner_players(pos, f64::from(range)) {
-            // detectedPlayers 只记 UUID；这里用眼睛位置反推脚底（玩家视图没带高度字段）。
-            out.push(OminousCandidate {
-                position: Vec3::new(
-                    player.eye_position.x,
-                    player.eye_position.y - 1.62,
-                    player.eye_position.z,
-                ),
-                height: 1.8,
-                player: true,
+        // `calculatePositionToSpawnSpawner`：只看 `detectedPlayers` 里非创造、非旁观、
+        // 活着且 `distanceToSqr(center) <= range²` 的玩家，保留其精确脚底坐标和高度。
+        //
+        // `calculatePositionToSpawnSpawner`: only players in `detectedPlayers` that are
+        // not creative or spectator, alive and within `range²` of the spawner centre,
+        // keeping their exact feet position and bounding-box height.
+        if !detected_players.is_empty() {
+            self.world.level().for_each_player(&mut |player| {
+                if player.uuid.is_some_and(|u| detected_players.contains(&u))
+                    && !player.creative
+                    && !player.spectator
+                    && player.alive
+                    && player.position.distance_to_sqr(center) <= squared
+                {
+                    out.push(OminousCandidate {
+                        position: player.position,
+                        height: player.height,
+                        player: true,
+                    });
+                }
             });
         }
         // `selectEntityToSpawnItemAbove`：`currentMobs` 逐个 `level.getEntity(uuid)`，留下
@@ -1384,12 +1439,6 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         // `level.getEntity(uuid)`, keeping the `isAlive()` ones within `square(range)` of
         // the spawner centre. Looks up just these rows by UUID instead of scanning the
         // table. The order is ascending UUID; vanilla iterates a `HashSet`.
-        let center = Vec3::new(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + 0.5,
-            f64::from(pos.z) + 0.5,
-        );
-        let squared = f64::from(range) * f64::from(range);
         let table = self.world.level().entities_table();
         for uuid in current_mobs {
             let Some(public) = table.uid_by_uuid(uuid).and_then(|uid| table.public_at(uid)) else {
@@ -1433,6 +1482,22 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
     }
 
     fn discard_tracked_mobs(&mut self, mobs: &[[u8; 16]]) {
+        // `resetAfterBecomingOminous`：先对每个存活在表的实体发 3012（普通火焰），再移除。
+        // `resetAfterBecomingOminous`: emit 3012 (normal flame) at each entity before discarding.
+        let positions: Vec<BlockPos> = {
+            let table = self.world.level().entities_table();
+            mobs.iter()
+                .filter_map(|uuid| table.uid_by_uuid(uuid).and_then(|uid| table.public_at(uid)))
+                .map(|public| public.block_position())
+                .collect()
+        };
+        for mob_pos in positions {
+            self.world.level_event(
+                level_event::SPAWN_MOB_AT_MOB,
+                mob_pos,
+                flame_particle::NORMAL,
+            );
+        }
         self.world.trial_spawner_discard_mobs(mobs);
     }
 }
@@ -1482,6 +1547,7 @@ mod tests {
         events: Vec<(i32, BlockPos, i32)>,
         shutters: Vec<bool>,
         ominous_items: usize,
+        dispensing_calls: usize,
         live: BTreeSet<[u8; 16]>,
         display: bool,
     }
@@ -1501,6 +1567,7 @@ mod tests {
                 events: Vec::new(),
                 shutters: Vec::new(),
                 ominous_items: 0,
+                dispensing_calls: 0,
                 live: BTreeSet::new(),
                 display: true,
             }
@@ -1562,7 +1629,8 @@ mod tests {
         fn spawn_ominous_item(
             &mut self,
             _pos: BlockPos,
-            _loot_table: &str,
+            _stack: ItemStack,
+            _detected_players: &BTreeSet<[u8; 16]>,
             _current_mobs: &BTreeSet<[u8; 16]>,
             _range: i32,
         ) -> bool {
@@ -1574,12 +1642,17 @@ mod tests {
             _pos: BlockPos,
             _loot_table: &str,
         ) -> Vec<(ItemStack, i32)> {
-            Vec::new()
+            self.dispensing_calls += 1;
+            vec![
+                (ItemStack::new(mc_bamboo_data::items::ARROW, 1), 2),
+                (ItemStack::new(mc_bamboo_data::items::WIND_CHARGE, 1), 1),
+            ]
         }
         fn ominous_candidates(
             &self,
             _pos: BlockPos,
             _range: i32,
+            _detected_players: &BTreeSet<[u8; 16]>,
             _current_mobs: &BTreeSet<[u8; 16]>,
         ) -> Vec<OminousCandidate> {
             Vec::new()
@@ -1844,9 +1917,10 @@ mod tests {
             world: &mut world,
             pos,
         };
+        let empty_players = BTreeSet::new();
         let positions = |range: i32| -> Vec<Vec3> {
             context
-                .ominous_candidates(pos, range, &tracked)
+                .ominous_candidates(pos, range, &empty_players, &tracked)
                 .iter()
                 .map(|candidate| {
                     assert!(!candidate.player);
@@ -1859,5 +1933,39 @@ mod tests {
             [Vec3::new(4.5, 64.0, 0.5), Vec3::new(0.5, 64.0, 7.5)]
         );
         assert_eq!(positions(5), [Vec3::new(4.5, 64.0, 0.5)]);
+    }
+
+    /// 不祥状态下 `spawnOminousOminousItemSpawner` 每刻先抽战利品（消耗随机源）再看冷却，
+    /// 并且 `dispensing` 列表只向世界求值一次后缓存在状态数据里。
+    ///
+    /// While ominous, `spawnOminousOminousItemSpawner` draws from the dispensing list
+    /// (advancing `level.random`) before checking the cooldown, and caches `dispensing`
+    /// after the first non-empty evaluation.
+    #[test]
+    fn ominous_item_spawner_draws_random_before_cooldown_and_caches_dispensing() {
+        let pos = BlockPos::new(0, 0, 0);
+        let mut spawner = spawner_with(4.0, TrialSpawnerState::Active);
+        spawner.config.ominous = spawner.config.normal.clone();
+        spawner.ominous = true;
+        spawner.data.detected_players.insert(uuid(1));
+        spawner.data.cooldown_ends_at = 200;
+        let mut fake = Fake::new(50);
+        spawner.tick(pos, true, &mut fake);
+        assert_eq!(fake.ominous_items, 0, "still on cooldown");
+        assert_eq!(fake.dispensing_calls, 1, "dispensing evaluated once");
+        let seed_after_first = fake.random.seed();
+        // 第二刻仍在冷却期：`next_spawn_data` 已就绪，不再因刷怪表耗数，
+        // 只因 `spawnOminousOminousItemSpawner` 抽战利品而推进随机源。
+        // Second tick still on cooldown: `next_spawn_data` is already populated, so the
+        // only RNG draw comes from `spawnOminousOminousItemSpawner`.
+        fake.time = 51;
+        spawner.tick(pos, true, &mut fake);
+        assert_eq!(fake.ominous_items, 0);
+        assert_eq!(fake.dispensing_calls, 1, "dispensing stays cached");
+        assert_ne!(
+            fake.random.seed(),
+            seed_after_first,
+            "random advances again on the next cooldown tick"
+        );
     }
 }

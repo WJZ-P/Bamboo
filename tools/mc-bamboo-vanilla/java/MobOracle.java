@@ -17886,7 +17886,11 @@ public final class MobOracle {
      */
     private static int playTrialSpawner(Official official, Writer out, String only) throws Exception {
         int cases = 0;
-        for (String name : List.of("trial_spawner_full")) {
+        for (String name : List.of(
+                "trial_spawner_full",
+                "trial_spawner_creative_spectator",
+                "trial_spawner_ominous",
+                "trial_spawner_multiplayer")) {
             if (only != null && !name.startsWith(only)) continue;
             playTrialSpawnerCase(official, out, name);
             cases++;
@@ -17895,19 +17899,26 @@ public final class MobOracle {
     }
 
     private static void playTrialSpawnerCase(Official official, Writer out, String name) throws Exception {
+        boolean modeTest = name.equals("trial_spawner_creative_spectator");
+        boolean ominousTest = name.equals("trial_spawner_ominous");
+        boolean multiTest = name.equals("trial_spawner_multiplayer");
         EntityType<?> type = EntityTypes.ZOMBIE;
         int cooldownLength = 100;
         int playerRange = 14;
         int totalMobs = 1;
         int simultaneousMobs = 1;
-        int killTick = 70;
-        int ticks = 320;
+        int addedPerPlayer = multiTest ? 1 : 0;
+        int ticksBetweenItemSpawners = 160;
+        int badOmenTick = ominousTest ? 65 : -1;
+        int killTick = modeTest ? -1 : (ominousTest ? 260 : (multiTest ? 120 : 70));
+        int ticks = modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
 
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.injectedSkyDarken = 15;
         level.injectedCanSeeSky = true;
         level.levelEvents = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
         // 石地板，让刷怪和碰撞检查有真实地面。
         for (int x = -5; x <= 5; x++) {
             for (int z = -5; z <= 5; z++) {
@@ -17921,19 +17932,24 @@ public final class MobOracle {
         level.blocks.put(spawnerPos.asLong(), spawnerState);
         var be = new net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity(spawnerPos, spawnerState);
         be.setLevel(level);
-        // 自定义配置：只刷僵尸、一次一只、短冷却。
+        // 自定义配置：只刷僵尸、一次一只、短冷却；不祥场景挂两张战利品表和 40 刻不祥物品冷却。
         net.minecraft.nbt.CompoundTag entityTag = new net.minecraft.nbt.CompoundTag();
         entityTag.putString("id", BuiltInRegistries.ENTITY_TYPE.getKey(type).toString());
         var spawnData = new net.minecraft.world.level.SpawnData(entityTag,
                 java.util.Optional.empty(), java.util.Optional.empty());
+        var lootTables = ominousTest
+                ? WeightedList.<net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable>>builder()
+                        .add(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_CONSUMABLES, 1)
+                        .add(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_KEY, 1)
+                        .build()
+                : WeightedList.of(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_KEY);
         var normalConfig = net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerConfig.builder()
                 .totalMobs(totalMobs)
                 .simultaneousMobs(simultaneousMobs)
-                .totalMobsAddedPerPlayer(0)
-                .simultaneousMobsAddedPerPlayer(0)
+                .totalMobsAddedPerPlayer(addedPerPlayer)
+                .simultaneousMobsAddedPerPlayer(addedPerPlayer)
                 .spawnPotentialsDefinition(WeightedList.of(spawnData))
-                .lootTablesToEject(WeightedList.of(
-                        net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_KEY))
+                .lootTablesToEject(lootTables)
                 .build();
         var fullConfig = new net.minecraft.world.level.block.entity.trialspawner.TrialSpawner.FullConfig(
                 Holder.direct(normalConfig), Holder.direct(normalConfig), cooldownLength, playerRange);
@@ -17948,8 +17964,25 @@ public final class MobOracle {
 
         ServerPlayer player = new ServerPlayer(official.server, level,
                 new GameProfile(new UUID(1L, 2L), "TrialSpawnerOracle"), ClientInformation.createDefault());
+        RecordingListener connection = allocate(RecordingListener.class);
+        put(ServerGamePacketListenerImpl.class, connection, "player", player);
+        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class, connection, "connection",
+                new Connection(PacketFlow.CLIENTBOUND));
+        connection.bytes = new Bytes(official.registries);
+        put(ServerPlayer.class, player, "connection", connection);
         player.setPos(0.5, 64.0, 0.5);
+        if (modeTest) {
+            put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode,
+                    "gameModeForPlayer", GameType.CREATIVE);
+        }
         level.playersList().add(player);
+        if (multiTest) {
+            ServerPlayer second = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 3L), "TrialSpawnerOracle2"), ClientInformation.createDefault());
+            second.setPos(1.5, 64.0, 0.5);
+            level.playersList().add(second);
+        }
 
         // 循环前保存初始方块状态（tickServer 的 setState 之后会改方块状态），并
         // 把世界随机源对齐到 Bamboo 的 LevelRandom::new(1) 初值。
@@ -17971,19 +18004,37 @@ public final class MobOracle {
 
         java.util.Set<Integer> seen = new java.util.HashSet<>();
         int maxState = 0;
+        int maxStateCreativeSpectator = 0;
         int maxTotalSpawned = 0;
         int maxRegistered = 0;
         int totalEjected = 0;
+        int totalOminousItems = 0;
         int detectEvents = 0;
         int spawnEvents = 0;
+        boolean becameOminous = false;
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             List<int[]> events = new ArrayList<>();
+            List<String> gameEvents = new ArrayList<>();
             if (tick > 0) {
                 level.gameTime = START_TIME + tick;
                 level.spawned.clear();
                 level.levelEvents.clear();
-                if (tick == killTick) {
+                level.gameEventLog.clear();
+                if (modeTest) {
+                    if (tick == 41) {
+                        put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode,
+                                "gameModeForPlayer", GameType.SPECTATOR);
+                    } else if (tick == 81) {
+                        put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode,
+                                "gameModeForPlayer", GameType.SURVIVAL);
+                    }
+                }
+                if (badOmenTick > 0 && tick == badOmenTick) {
+                    player.addEffect(new net.minecraft.world.effect.MobEffectInstance(
+                            net.minecraft.world.effect.MobEffects.BAD_OMEN, 600, 1));
+                }
+                if (killTick > 0 && tick == killTick) {
                     for (Entity e : new ArrayList<>(level.tracked)) {
                         if (e instanceof Mob mob) {
                             mob.discard();
@@ -17994,6 +18045,7 @@ public final class MobOracle {
                         .getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OMINOUS);
                 be.getTrialSpawner().tickServer(level, spawnerPos, ominous);
                 events = new ArrayList<>(level.levelEvents);
+                gameEvents = new ArrayList<>(level.gameEventLog);
             }
             JsonArray spawned = new JsonArray();
             for (Entity e : level.tracked) {
@@ -18007,12 +18059,20 @@ public final class MobOracle {
                 }
             }
             JsonArray ejected = new JsonArray();
+            JsonArray ominousItems = new JsonArray();
             for (Entity e : level.spawned) {
                 if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
                     JsonArray row = new JsonArray();
                     row.add(BuiltInRegistries.ITEM.getId(item.getItem().getItem()));
                     row.add(item.getItem().getCount());
                     ejected.add(row);
+                } else if (e instanceof net.minecraft.world.entity.OminousItemSpawner ois) {
+                    JsonArray row = new JsonArray();
+                    row.add(BuiltInRegistries.ITEM.getId(ois.getItem().getItem()));
+                    row.add(Double.doubleToRawLongBits(ois.getX()));
+                    row.add(Double.doubleToRawLongBits(ois.getY()));
+                    row.add(Double.doubleToRawLongBits(ois.getZ()));
+                    ominousItems.add(row);
                 }
             }
             JsonArray eventsArr = new JsonArray();
@@ -18023,32 +18083,63 @@ public final class MobOracle {
                 }
                 eventsArr.add(row);
             }
-            maxState = Math.max(maxState, be.getTrialSpawner().getState().ordinal());
+            JsonArray gameEventsArr = new JsonArray();
+            for (String ge : gameEvents) {
+                gameEventsArr.add(ge);
+            }
+            int st = be.getTrialSpawner().getState().ordinal();
+            boolean nowOminous = level.getBlockState(spawnerPos)
+                    .getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OMINOUS);
+            maxState = Math.max(maxState, st);
+            if (modeTest && tick <= 80) {
+                maxStateCreativeSpectator = Math.max(maxStateCreativeSpectator, st);
+            }
+            if (nowOminous) becameOminous = true;
             maxTotalSpawned = Math.max(maxTotalSpawned, fTotal.getInt(data));
             maxRegistered = Math.max(maxRegistered, ((java.util.Set<?>) fDetected.get(data)).size());
             totalEjected += ejected.size();
+            totalOminousItems += ominousItems.size();
             for (int[] ev : events) {
-                if (ev[0] == 3013) detectEvents++;
+                if (ev[0] == 3013 || ev[0] == 3019) detectEvents++;
                 if (ev[0] == 3011 || ev[0] == 3012 || ev[0] == 3014) spawnEvents++;
             }
             if (tick > 0) frames.append(',');
-            frames.append("{\"state\":").append(be.getTrialSpawner().getState().ordinal())
-                    .append(",\"ominous\":").append(level.getBlockState(spawnerPos)
-                            .getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OMINOUS))
+            frames.append("{\"state\":").append(st)
+                    .append(",\"ominous\":").append(nowOminous)
                     .append(",\"registered\":").append(((java.util.Set<?>) fDetected.get(data)).size())
                     .append(",\"mobs\":").append(((java.util.Set<?>) fMobs.get(data)).size())
                     .append(",\"cooldownEndsAt\":").append(fCooldown.getLong(data))
                     .append(",\"nextMobSpawnsAt\":").append(fNext.getLong(data))
                     .append(",\"totalMobsSpawned\":").append(fTotal.getInt(data))
                     .append(",\"spawned\":").append(spawned)
+                    .append(",\"ominousItems\":").append(ominousItems)
                     .append(",\"ejected\":").append(ejected)
                     .append(",\"events\":").append(eventsArr)
+                    .append(",\"gameEvents\":").append(gameEventsArr)
                     .append(",\"seed\":").append(levelSeed(level))
                     .append('}');
         }
         frames.append(']');
-        // 确认这一轮真的走完了整条状态链、弹过奖励、发过探测/刷怪事件，防止空对拍。
-        if (maxState < 5 || maxTotalSpawned < 1 || maxRegistered < 1
+        // 确认场景真的走了预期的完整流程，防止空对拍。
+        if (modeTest) {
+            if (maxStateCreativeSpectator != 1 || maxState < 2 || maxTotalSpawned < 1) {
+                throw new IllegalStateException(name + " missed the flow: maxCreativeSpectator="
+                        + maxStateCreativeSpectator + " maxState=" + maxState
+                        + " maxTotalSpawned=" + maxTotalSpawned);
+            }
+        } else if (ominousTest) {
+            if (!becameOminous || maxState < 5 || totalOminousItems < 1 || totalEjected < 1) {
+                throw new IllegalStateException(name + " missed the flow: becameOminous=" + becameOminous
+                        + " maxState=" + maxState + " totalOminousItems=" + totalOminousItems
+                        + " totalEjected=" + totalEjected);
+            }
+        } else if (multiTest) {
+            if (maxState < 5 || maxTotalSpawned < 2 || maxRegistered < 2 || totalEjected < 2) {
+                throw new IllegalStateException(name + " missed the flow: maxState=" + maxState
+                        + " maxTotalSpawned=" + maxTotalSpawned + " maxRegistered=" + maxRegistered
+                        + " totalEjected=" + totalEjected);
+            }
+        } else if (maxState < 5 || maxTotalSpawned < 1 || maxRegistered < 1
                 || totalEjected < 1 || detectEvents < 1 || spawnEvents < 1) {
             throw new IllegalStateException("trial_spawner_full missed the flow: maxState=" + maxState
                     + " maxTotalSpawned=" + maxTotalSpawned + " maxRegistered=" + maxRegistered
@@ -18063,9 +18154,15 @@ public final class MobOracle {
                 + ",\"entity\":\"minecraft:zombie\""
                 + ",\"totalMobs\":" + totalMobs
                 + ",\"simultaneousMobs\":" + simultaneousMobs
+                + ",\"addedPerPlayer\":" + addedPerPlayer
                 + ",\"cooldownLength\":" + cooldownLength
                 + ",\"playerRange\":" + playerRange
+                + ",\"ticksBetweenItemSpawners\":" + ticksBetweenItemSpawners
+                + ",\"badOmenTick\":" + badOmenTick
                 + ",\"killTick\":" + killTick
+                + ",\"modeTest\":" + modeTest
+                + ",\"ominousTest\":" + ominousTest
+                + ",\"multiTest\":" + multiTest
                 + ",\"frames\":" + frames + "}\n");
         out.flush();
     }

@@ -1270,6 +1270,10 @@ struct ZombieFacts {
     ///
     /// Player 0's state under the sleep script (uid, asleep, `sleepCounter`).
     player_sleep: Option<(i32, bool, i32)>,
+    /// 试炼刷怪笼对拍给玩家挂的不祥效果：`(trial_omen, bad_omen_amplifier)`。
+    ///
+    /// Ominous effects on the trial spawner oracle player: `(trial_omen, bad_omen_amplifier)`.
+    trial_spawner_omen: (bool, Option<i32>),
 }
 
 /// 给生物穿上带指定附魔的靴子，和官方场景的 `ItemStack.enchant` 一致。
@@ -2332,8 +2336,8 @@ impl Level for MobLevel {
             );
             out.push(mc_bamboo_blocks::level::TrialSpawnerPlayer {
                 uuid: player.uuid.unwrap_or_default(),
-                trial_omen: false,
-                bad_omen_amplifier: None,
+                trial_omen: self.facts.trial_spawner_omen.0,
+                bad_omen_amplifier: self.facts.trial_spawner_omen.1,
                 eye_position: eye,
             });
         }
@@ -2345,10 +2349,17 @@ impl Level for MobLevel {
             .entities
             .uid_by_uuid(&uuid)
             .and_then(|uid| self.entities.public_at(uid))
-            .filter(|public| matches!(public.kind, KindPublic::Mob(_)))
         else {
             return true;
         };
+        let alive = !public.removed
+            && match &public.kind {
+                KindPublic::Mob(mob) => mob.health > 0.0,
+                _ => true,
+            };
+        if !alive {
+            return true;
+        }
         let block = BlockPos::containing(public.position);
         let dx = i64::from(block.x - pos.x);
         let dy = i64::from(block.y - pos.y);
@@ -2409,7 +2420,12 @@ impl Level for MobLevel {
             return false;
         };
         let params = mc_bamboo_loot::LootParams::new(0.0);
-        let Ok(stacks) = table.get_random_items(&params, self.random.source()) else {
+        let Ok(stacks) = table.get_random_items_with_seed(
+            &params,
+            0,
+            Some(&self.loot_sequences),
+            self.random.source(),
+        ) else {
             return false;
         };
         if stacks.is_empty() {
@@ -3443,6 +3459,7 @@ impl Report {
                 spawner_light: None,
                 compare_equipment: case.pickup_loot || case.name.starts_with("fox_stew_"),
                 player_sleep: None,
+                trial_spawner_omen: (false, None),
             },
             natural_spawn: None,
             biome: None,
