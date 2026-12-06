@@ -927,6 +927,104 @@ fn the_push_cap_does_not_change_cramming_damage() {
     assert_eq!(off_hurt, on_hurt, "上限不该改伤害判定的结果");
 }
 
+/// 一条后台线程拿到了这一批却迟迟排不上（CPU 被占满）：别的线程把全部任务领走做完，
+/// 派活线程不等它就返回；它后来醒了看到没有可领的，下一批照常参加。改前每条后台线程
+/// 预分一份首块、派活线程要等每条线程跑完，这里会一直等到那条线程排上。
+///
+/// A background thread got the batch but cannot get scheduled (saturated CPUs): the
+/// other threads claim and finish every job and the dispatcher returns without it; when
+/// it wakes it finds nothing to claim and takes part in the next batch as usual. Before,
+/// each background thread was seeded a first job and the dispatcher waited for every
+/// thread, so this waited until that thread got scheduled.
+#[test]
+fn a_background_thread_that_cannot_run_does_not_hold_up_the_batch() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let pool = Arc::new(WorkerPool::new("stalled-worker", 4).expect("起实体线程池"));
+    let held = pool.workers[0].slot.hold.lock().unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel();
+    {
+        let pool = Arc::clone(&pool);
+        let ran = Arc::clone(&ran);
+        std::thread::spawn(move || {
+            let jobs: Vec<Box<dyn FnOnce() + Send + '_>> = (0..8)
+                .map(|_| {
+                    let ran = Arc::clone(&ran);
+                    Box::new(move || {
+                        ran.fetch_add(1, Ordering::Relaxed);
+                    }) as Box<dyn FnOnce() + Send + '_>
+                })
+                .collect();
+            pool.run(jobs);
+            let _ = tx.send(());
+        });
+    }
+    let returned = rx.recv_timeout(Duration::from_secs(10));
+    drop(held);
+    returned.expect("the batch must not wait for a background thread that cannot run");
+    assert_eq!(ran.load(Ordering::Relaxed), 8, "每份活恰好跑一次");
+    // 那条线程放开以后照常参加下一批。
+    // The released thread takes part in the next batch as usual.
+    for _ in 0..20 {
+        let jobs: Vec<Box<dyn FnOnce() + Send + '_>> = (0..8)
+            .map(|_| {
+                let ran = Arc::clone(&ran);
+                Box::new(move || {
+                    ran.fetch_add(1, Ordering::Relaxed);
+                }) as Box<dyn FnOnce() + Send + '_>
+            })
+            .collect();
+        pool.run(jobs);
+    }
+    assert_eq!(ran.load(Ordering::Relaxed), 8 * 21);
+}
+
+/// 后台线程里的任务 panic：载荷交回派活线程，池子之后照常能用。
+///
+/// A job panicking on a background thread: the payload goes back to the dispatcher
+/// and the pool keeps working afterwards.
+#[test]
+fn a_panicking_job_reaches_the_dispatcher_and_the_pool_survives() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pool = WorkerPool::new("panicking-job", 4).expect("起实体线程池");
+    let ran = AtomicUsize::new(0);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let jobs: Vec<Box<dyn FnOnce() + Send + '_>> = (0..16)
+            .map(|index| {
+                let ran = &ran;
+                Box::new(move || {
+                    ran.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    if index == 11 {
+                        panic!("job 11 failed");
+                    }
+                }) as Box<dyn FnOnce() + Send + '_>
+            })
+            .collect();
+        pool.run(jobs);
+    }));
+    let payload = caught.expect_err("the panic reaches the dispatcher");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"job 11 failed"));
+    assert_eq!(ran.load(Ordering::Relaxed), 16, "其余的活照样跑完");
+    let jobs: Vec<Box<dyn FnOnce() + Send + '_>> = (0..16)
+        .map(|_| {
+            let ran = &ran;
+            Box::new(move || {
+                ran.fetch_add(1, Ordering::Relaxed);
+            }) as Box<dyn FnOnce() + Send + '_>
+        })
+        .collect();
+    pool.run(jobs);
+    assert_eq!(ran.load(Ordering::Relaxed), 32);
+}
+
 /// 线程池刚建好就丢掉，后台线程可能正处在「检查完停止标志、还没开始等」的空当。
 /// 停止标志要在持有信箱锁时设置并唤醒，否则唤醒会丢、`drop` 永远等不到线程退出。
 /// 反复建、派一次活、丢掉，覆盖这个空当；修之前这里会偶发卡死。

@@ -9,6 +9,7 @@ pub mod profile;
 pub mod scope_profile;
 pub mod section_hash;
 pub mod sign;
+pub mod thread_priority;
 
 mod shape;
 

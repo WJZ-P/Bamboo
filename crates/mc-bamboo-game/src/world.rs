@@ -1735,6 +1735,11 @@ impl World {
     /// Tick connections after the levels, including on paused master ticks.
     pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
         mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
+        // 世界（主控）线程按节拍开每一刻，和官方提服务端主线程的优先级一样提一档（见
+        // `thread_priority`）。
+        // The world (master) thread starts every tick on schedule; raise it like the
+        // official server raises its main thread (see `thread_priority`).
+        mc_bamboo_core::thread_priority::raise_tick_thread();
         // 世界线程从头到尾读这个世界的标签和启动表；换代时 `PackState::install` 就地换。
         // The world thread reads this world's tags and startup registries throughout;
         // `PackState::install` swaps them in place on a reload.
@@ -2226,6 +2231,7 @@ impl World {
             let profiler = self.profiler();
             let busy = profiler.tick_elapsed().saturating_sub(wait);
             profiler.record_duration(Metric::MasterBusy, busy);
+            profiler.note_island_wait(wait);
         }
         if hybrid && self.master.profiler.report_due() {
             self.fold_island_profiles();
@@ -5798,7 +5804,7 @@ fn run_detached_island(island: &mut Island) {
     island.run_test_hook();
     // 派出去之前的那段（主控收包、交接）不算进任何阶段，交接本身另记 `island_handoff`。
     // The time before dispatch is no phase; the hand-over goes to `island_handoff`.
-    island.region.profiler.restart_lap();
+    island.region.profiler.begin_island_run();
     // 主控收包时交给这个岛的请求（只碰本岛的）先在这里按序号做掉（性能走查方案 17）。
     // The island-only requests the master handed this island at inbound run
     // here first, in order (review item 17).

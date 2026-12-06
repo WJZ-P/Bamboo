@@ -619,7 +619,7 @@ async fn handle(
         }
         ServerPacket::PlayerPosition(position) => {
             connection.position_received = true;
-            let at = (position.x, position.y, position.z);
+            let at = position.resolve(motion.position());
             if let Some(probe) = &mut connection.portal
                 && probe.entry.is_none()
                 && at == crate::dimensions::PORTAL_ENTRY

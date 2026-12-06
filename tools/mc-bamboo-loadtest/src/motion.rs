@@ -124,6 +124,16 @@ pub struct Motion {
     /// hundred-block vertical jump and is rejected as "moved too quickly",
     /// leaving flying bots stuck at spawn.
     fly_y: f64,
+    /// 先原地爬升，到了 `fly_y` 再水平飞（连着被拉回同一点时的一种走法）。
+    ///
+    /// Climb in place first and fly on once at `fly_y` (one of the moves
+    /// tried while pulled back to the same spot).
+    climbing: bool,
+    /// 上一次被拉回（或传送）到哪里、连着第几次是同一点。
+    ///
+    /// Where the last pull-back (or teleport) put the bot and how many times
+    /// in a row it was that spot.
+    pulled_back: Option<((f64, f64, f64), u32)>,
     wander_angle: f64,
     rng: u64,
     roam: Roam,
@@ -146,6 +156,8 @@ impl Motion {
             center,
             position: SPAWN,
             fly_y: SPAWN.1 + 8.0,
+            climbing: false,
+            pulled_back: None,
             wander_angle: angle,
             rng: 0x9e37_79b9_7f4a_7c15_u64 ^ (index as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9),
             roam: Roam::Linger {
@@ -207,6 +219,29 @@ impl Motion {
         // Align to 8 blocks above the server's ground height so flying no
         // longer produces a large vertical delta.
         self.fly_y = position.1 + 8.0;
+        self.climbing = false;
+        if self.pattern == Pattern::Fly {
+            // 真实地形里斜着飞进山坡、树冠会被一次次拉回同一点。连着被拉回同一点时轮流换
+            // 走法：斜着升 8 格往前（缺省）、原地爬升再往前（每轮爬得更高）、贴着当前高度平飞。
+            // On real terrain, cutting into a slope or a tree canopy pulls the
+            // bot back to the same spot again and again. While that repeats,
+            // cycle through: up 8 while moving on (the default), climb in
+            // place and then move on (higher each round), level flight at the
+            // current height.
+            let tries = match self.pulled_back {
+                Some((spot, tries)) if spot == position => tries + 1,
+                _ => 0,
+            };
+            self.pulled_back = Some((position, tries));
+            match tries % 3 {
+                0 => {}
+                1 => {
+                    self.fly_y = position.1 + 8.0 * f64::from(tries / 3 + 1);
+                    self.climbing = true;
+                }
+                _ => self.fly_y = position.1,
+            }
+        }
         if self.pattern == Pattern::Roam {
             // 被送走（`/tp`、场景直接放置）：在落脚处待 10–60 秒再动身。
             // Sent away (`/tp`, a placement): stay 10–60 s before moving on.
@@ -222,6 +257,12 @@ impl Motion {
     pub fn step(&mut self, dt: f64) -> (f64, f64, f64) {
         match self.pattern {
             Pattern::Stand => {}
+            Pattern::Fly if self.climbing => {
+                // 一步最多升 8 格，和起飞那一步一样不超过速度检查。
+                // At most 8 up per step, within the speed check like the take-off step.
+                self.position.1 = (self.position.1 + 8.0).min(self.fly_y);
+                self.climbing = self.position.1 < self.fly_y;
+            }
             Pattern::Walk | Pattern::Fly => {
                 let distance = self.speed * dt;
                 self.position.0 += self.direction.0 * distance;
@@ -436,5 +477,37 @@ mod tests {
         assert_eq!(motion.position(), (100.5, -60.0, -20.5));
         let after = motion.step(0.05);
         assert!(after.0 > 100.5);
+    }
+
+    #[test]
+    fn pull_backs_to_the_same_spot_cycle_through_moves() {
+        let mut motion = Motion::new(Pattern::Fly, Layout::Spread, 0, 1, 33.0);
+        let spot = (90.5, 132.0, -40.5);
+        motion.snap_to(spot);
+        let first = motion.step(0.05);
+        assert_eq!((first.1, first.0 > 90.5), (140.0, true));
+        // 第二次同一点：原地爬升 8 格，再往前。
+        // Second time at the spot: climb 8 in place, then move on.
+        motion.snap_to(spot);
+        assert_eq!(motion.step(0.05), (90.5, 140.0, -40.5));
+        let on = motion.step(0.05);
+        assert_eq!((on.1, on.0 > 90.5), (140.0, true));
+        // 第三次：贴着当前高度平飞。
+        // Third time: level flight at the current height.
+        motion.snap_to(spot);
+        let level = motion.step(0.05);
+        assert_eq!((level.1, level.0 > 90.5), (132.0, true));
+        // 下一轮爬得更高。
+        // The next round climbs higher.
+        motion.snap_to(spot);
+        assert_eq!(motion.step(0.05).1, 140.0);
+        motion.snap_to(spot);
+        assert_eq!(motion.step(0.05), (90.5, 140.0, -40.5));
+        assert_eq!(motion.step(0.05), (90.5, 148.0, -40.5));
+        // 换了一点就从缺省走法重来。
+        // A different spot starts over with the default move.
+        motion.snap_to((95.0, 150.0, -40.5));
+        let fresh = motion.step(0.05);
+        assert_eq!((fresh.1, fresh.0 > 95.0), (158.0, true));
     }
 }
