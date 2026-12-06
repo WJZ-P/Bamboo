@@ -2437,35 +2437,47 @@ public final class Probe {
                 actor.syncIfIdle();
                 pumpAll();
             }
-            // 地上两堆相同物品合并时，被并空的那一件会触发 index 8 回默认；
-            // 官方槽位 8 是 ITEM_STACK，不能落成 LivingEntity 的 BYTE 标志。
-            // Merging two ground stacks empties the absorbed item and resets slot 8;
-            // vanilla slot 8 is ITEM_STACK, never LivingEntity's BYTE flags.
+            // 地上两堆相同物品合并：数量多的那堆在自己这一刻把先 tick 过的、ID 小的那堆并空。
+            // Bamboo 里被并空的那件留到下一刻才离表，这一刻的同步会把它的 index 8 发回默认值；
+            // 官方槽位 8 是 ITEM_STACK，旧代码按牛兜底发 BYTE 标志，原版客户端断线。
+            // 摆法是确定的：先冻结，两件同一刻开始 tick。ID 小的 1 个沙砾静止（不跨格，
+            // 每 40 刻才查一次合并）；ID 大的 2 个沙砾带 x 向速度 0.04，第 2 刻跨过方块边界，
+            // 按 `tickCount % 2` 当场查合并，把 1 个的那堆并进来。
+            // Two ground stacks merge: the larger one, on its own tick, empties the smaller one
+            // with the lower ID that already ticked. In Bamboo the emptied item stays in the table
+            // until the next tick, so this tick's sync sends its index 8 back to the default;
+            // vanilla slot 8 is ITEM_STACK, and the old cow fallback sent a BYTE flag that made
+            // the vanilla client disconnect. The layout is deterministic: freeze first so both
+            // start ticking on the same tick. The lower-ID single gravel rests (it crosses no
+            // block boundary, so it only looks for merges every 40 ticks); the higher-ID pair
+            // moves at 0.04 along x, crosses a block boundary on its second tick and, by
+            // `tickCount % 2`, merges the single one into itself right there.
             int mergeX = (int) Math.floor(actor.position.x) + 4;
-            int mergeZ = (int) Math.floor(actor.position.z);
+            double mergeZ = Math.floor(actor.position.z) + 0.5;
             int beforeMerge = observer.itemIds.size();
+            actor.send(new ServerboundChatCommandPacket("tick freeze"));
+            await("items: freeze before laying out the merge", () -> actor.tickState.isFrozen());
             actor.send(new ServerboundChatCommandPacket(
-                    "summon minecraft:item " + mergeX + " -59 " + mergeZ
-                            + " {PickupDelay:200,Item:{id:\"minecraft:gravel\",count:1}}"));
+                    "summon minecraft:item " + (mergeX + 0.3) + " -60 " + mergeZ
+                            + " {PickupDelay:200,Motion:[0.0d,0.0d,0.0d],Item:{id:\"minecraft:gravel\",count:1}}"));
             actor.send(new ServerboundChatCommandPacket(
-                    "summon minecraft:item " + mergeX + " -59 " + mergeZ
-                            + " {PickupDelay:200,Item:{id:\"minecraft:gravel\",count:2}}"));
+                    "summon minecraft:item " + (mergeX - 0.05) + " -60 " + mergeZ
+                            + " {PickupDelay:200,Motion:[0.04d,0.0d,0.0d],Item:{id:\"minecraft:gravel\",count:2}}"));
             await("items: two summoned gravel stacks appear for merging", 8_000,
                     () -> gravelItemsSince(observer, beforeMerge).size() >= 2);
             List<Integer> mergeIds = gravelItemsSince(observer, beforeMerge);
-            int firstGravel = mergeIds.get(0);
-            int secondGravel = mergeIds.get(1);
+            int single = Math.min(mergeIds.get(0), mergeIds.get(1));
+            int pair = Math.max(mergeIds.get(0), mergeIds.get(1));
+            actor.send(new ServerboundChatCommandPacket("tick unfreeze"));
+            await("items: unfreeze after laying out the merge", () -> !actor.tickState.isFrozen());
             await("items: merging two ground stacks produces a combined stack", 8_000,
-                    () -> hasStackCount(observer, firstGravel, Items.GRAVEL, 3)
-                            || hasStackCount(observer, secondGravel, Items.GRAVEL, 3));
+                    () -> hasStackCount(observer, pair, Items.GRAVEL, 3));
             await("items: merging removes the absorbed ground item", 8_000,
-                    () -> !observer.remotes.containsKey(firstGravel)
-                            || !observer.remotes.containsKey(secondGravel));
+                    () -> !observer.remotes.containsKey(single));
             actor.send(new ServerboundChatCommandPacket(
                     "kill @e[type=minecraft:item,x=" + mergeX + ",y=-60,z=" + mergeZ + ",distance=..4]"));
             await("items: merged gravel cleanup removes the survivor", 5_000,
-                    () -> !observer.remotes.containsKey(firstGravel)
-                            && !observer.remotes.containsKey(secondGravel));
+                    () -> !observer.remotes.containsKey(single) && !observer.remotes.containsKey(pair));
         }
 
         private static List<Integer> gravelItemsSince(Join client, int since) {
@@ -5837,23 +5849,21 @@ public final class Probe {
                     ? EntityTypes.PLAYER
                     : (remotes.containsKey(packet.id()) ? remotes.get(packet.id()).type : null);
             if (entityType != null) {
+                // 官方表建不出来也算失败，免得检查悄悄失效。
+                // A table that cannot be built fails too, so the check never goes quiet.
                 EntityDataSerializer<?>[] schema = entityDataSchema(entityType);
-                if (schema != null) {
-                    for (SynchedEntityData.DataValue<?> value : values) {
-                        int slot = value.id();
-                        boolean valid = slot >= 0 && slot < schema.length
-                                && schema[slot] != null
-                                && value.serializer().equals(schema[slot]);
-                        check("metadata: every entity data item matches the official serializer for its entity type",
-                                valid,
-                                () -> "entity=" + BuiltInRegistries.ENTITY_TYPE.getKey(entityType)
-                                        + " id=" + packet.id()
-                                        + " slot=" + slot
-                                        + " gotSerializer=" + EntityDataSerializers.getSerializedId(value.serializer())
-                                        + " expectedSerializer=" + (slot >= 0 && slot < schema.length && schema[slot] != null
-                                                ? EntityDataSerializers.getSerializedId(schema[slot]) : -1)
-                                        + " value=" + value.value());
-                    }
+                for (SynchedEntityData.DataValue<?> value : values) {
+                    int slot = value.id();
+                    boolean slotKnown = schema != null && slot >= 0 && slot < schema.length && schema[slot] != null;
+                    check("metadata: every entity data item matches the official serializer for its entity type",
+                            slotKnown && value.serializer().equals(schema[slot]),
+                            () -> "entity=" + BuiltInRegistries.ENTITY_TYPE.getKey(entityType)
+                                    + " id=" + packet.id()
+                                    + " slot=" + slot
+                                    + " gotSerializer=" + EntityDataSerializers.getSerializedId(value.serializer())
+                                    + " expectedSerializer=" + (slotKnown
+                                            ? EntityDataSerializers.getSerializedId(schema[slot]) : -1)
+                                    + " value=" + value.value());
                 }
             }
         }
@@ -6944,29 +6954,63 @@ public final class Probe {
     }
 
     /**
-     * 只够 `EntityType.create` 建出实体的 `ServerLevel`：用 `Unsafe` 分配，不跑构造函数，
-     * 只填实体构造时会读的字段。
+     * 只够 `EntityType.create` 建出各种实体的 `ServerLevel`：用 `Unsafe` 分配，不跑构造函数，
+     * 只填实体构造时会读的字段；服务端也是分配出来的，只给世界数据、游戏规则和计分板。
+     * 建出来的槽位表和 `EntityDataOracle.java`（完整的数据包资源）逐种相同。
      *
-     * A `ServerLevel` just good enough for `EntityType.create`: allocated through `Unsafe`
-     * without running a constructor, with only the fields entity constructors read.
+     * A `ServerLevel` just good enough for `EntityType.create` of every type: allocated
+     * through `Unsafe` without running a constructor, with only the fields entity
+     * constructors read; the server is allocated too and only answers world data, game
+     * rules and the scoreboard. The tables it yields equal those of `EntityDataOracle.java`
+     * (with the full data pack resources) for every type.
      */
     private static final class SchemaLevel extends net.minecraft.server.level.ServerLevel {
         private static final Unsafe UNSAFE = loadUnsafe();
-        private final net.minecraft.world.ticks.LevelTicks<Block> blockTicks =
-                new net.minecraft.world.ticks.LevelTicks<>(key -> true);
-        private final net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks =
-                new net.minecraft.world.ticks.LevelTicks<>(key -> true);
+        private net.minecraft.world.ticks.LevelTicks<Block> blockTicks;
+        private net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks;
+        private net.minecraft.server.ServerScoreboard scoreboard;
+        private net.minecraft.world.level.storage.LevelData levelData;
 
         private SchemaLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
         }
 
+        /** 只回答世界数据和游戏规则的服务端。 / A server that only answers world data and game rules. */
+        private static final class SchemaServer extends net.minecraft.server.dedicated.DedicatedServer {
+            private net.minecraft.world.level.gamerules.GameRules rules;
+            private net.minecraft.world.level.storage.WorldData worldData;
+
+            private SchemaServer() {
+                super(null, null, null, null, null, null, null, null, null, null);
+            }
+
+            @Override
+            public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+                return rules;
+            }
+
+            @Override
+            public net.minecraft.world.level.storage.WorldData getWorldData() {
+                return worldData;
+            }
+        }
+
         static SchemaLevel create(RegistryAccess.Frozen registries) throws Exception {
+            SchemaServer server = (SchemaServer) UNSAFE.allocateInstance(SchemaServer.class);
+            server.rules = new net.minecraft.world.level.gamerules.GameRules(FeatureFlags.DEFAULT_FLAGS);
+            server.worldData = new net.minecraft.world.level.storage.PrimaryLevelData(
+                    new net.minecraft.world.level.LevelSettings("schema", GameType.CREATIVE,
+                            net.minecraft.world.level.LevelSettings.DifficultySettings.DEFAULT, true,
+                            net.minecraft.world.level.WorldDataConfiguration.DEFAULT),
+                    net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE,
+                    com.mojang.serialization.Lifecycle.stable());
             SchemaLevel level = (SchemaLevel) UNSAFE.allocateInstance(SchemaLevel.class);
-            setField(SchemaLevel.class, level, "blockTicks",
-                    new net.minecraft.world.ticks.LevelTicks<Block>(key -> true));
-            setField(SchemaLevel.class, level, "fluidTicks",
-                    new net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid>(key -> true));
+            level.blockTicks = new net.minecraft.world.ticks.LevelTicks<>(key -> true);
+            level.fluidTicks = new net.minecraft.world.ticks.LevelTicks<>(key -> true);
+            // 凋灵一类在构造时查队伍。 / Withers look up teams on creation.
+            level.scoreboard = new net.minecraft.server.ServerScoreboard(server);
+            // 村民构造时读游戏时间。 / Villagers read the game time on creation.
+            level.levelData = server.worldData.overworldData();
             net.minecraft.server.level.ServerChunkCache chunkSource =
                     (net.minecraft.server.level.ServerChunkCache) UNSAFE.allocateInstance(
                             net.minecraft.server.level.ServerChunkCache.class);
@@ -6992,7 +7036,11 @@ public final class Probe {
                     new net.minecraft.world.damagesource.DamageSources(registries));
             setField(Level.class, level, "thread", Thread.currentThread());
             setField(net.minecraft.server.level.ServerLevel.class, level, "players", new ArrayList<>());
+            setField(net.minecraft.server.level.ServerLevel.class, level, "server", server);
             setField(net.minecraft.server.level.ServerLevel.class, level, "chunkSource", chunkSource);
+            setField(net.minecraft.server.level.ServerLevel.class, level, "environmentAttributes",
+                    net.minecraft.world.attribute.EnvironmentAttributeSystem.builder()
+                            .addStaticLayers(level).build());
             return level;
         }
 
@@ -7016,6 +7064,16 @@ public final class Probe {
         @Override
         public int getSeaLevel() {
             return 63;
+        }
+
+        @Override
+        public net.minecraft.server.ServerScoreboard getScoreboard() {
+            return scoreboard;
+        }
+
+        @Override
+        public net.minecraft.world.level.storage.LevelData getLevelData() {
+            return levelData;
         }
 
         @Override
