@@ -2687,14 +2687,13 @@ impl World {
         self.consume_ticket_requests();
         self.sync_player_tickets();
         drop(tickets);
-        // 这一刻玩家票刚挂上；区块在下一段的 Director 步进里交付。
-        // 已交付 / 新交付的候选区块就绪后，`Region::advance_tick` 与邮筒
-        // 收信处完成落位（见那里）。
-        for island in self.islands.parked_mut() {
-            crate::spawn_landing::finish_pending(&mut island.region);
-        }
-        // 区块就绪后由 `Region::advance_tick` 完成落位（见那里）。
-        // `Region::advance_tick` finishes the landing once chunks are ready.
+        // 这一刻玩家票刚挂上；推进挂着的出生落点搜索，未就绪的候选区块按官方
+        // `PlayerSpawnFinder.scheduleCandidate` 挂 `SPAWN_SEARCH`（半径 0）票等待，
+        // 不超时、不拿未加载区块兜底。
+        // Player tickets are placed; advance pending spawn searches and ticket
+        // any unloaded candidate chunk with `SPAWN_SEARCH` (radius 0) like
+        // vanilla `PlayerSpawnFinder.scheduleCandidate`, with no timeout.
+        self.finish_pending_landings();
         self.profiler().lap(Phase::Inbox);
         ControlFlow::Continue(())
     }
@@ -3447,6 +3446,7 @@ impl World {
         // dimension in the connection phase after every dimension ticked, and
         // the packets go out with this tick's; normally empty).
         self.process_transits();
+        self.finish_pending_landings();
         let flush_bytes: u64 = self
             .islands
             .parked_mut()
@@ -4135,6 +4135,141 @@ impl World {
             player.item_use_stats.counter = crate::stats::join_state(request_stats.as_deref());
         }
         Ok(())
+    }
+
+    /// 在维度 `dim` 的已停放岛之间按官方顺序推进 `finder`：若当前候选区块在首选岛或同维度
+    /// 其它停放岛上已加载则继续检查，遇到未加载区块返回 `Step::NeedChunk(chunk)`。
+    ///
+    /// Advance `finder` across parked islands of `dim` in vanilla order: check candidates
+    /// whose chunk is loaded on `prefer` or another parked island of `dim`, stopping with
+    /// `Step::NeedChunk(chunk)` on the first unloaded chunk.
+    pub(super) fn step_spawn_finder(
+        &self,
+        dim: DimId,
+        prefer: Option<mc_bamboo_world::director::RegionId>,
+        finder: &mut crate::spawn_landing::SpawnFinder,
+    ) -> crate::spawn_landing::Step {
+        let is_flat = self.master.global.world_gen.level_type.is_flat();
+        loop {
+            let chunk = finder.next_chunk();
+            let holder = if is_flat {
+                prefer.or_else(|| {
+                    self.islands
+                        .island_of_chunk_in(dim, chunk)
+                        .filter(|&other| self.islands.is_parked(other))
+                })
+            } else if let Some(region_id) = prefer
+                && self
+                    .islands
+                    .get(region_id)
+                    .is_some_and(|island| island.region.chunks.is_loaded(chunk))
+            {
+                Some(region_id)
+            } else {
+                self.islands
+                    .island_of_chunk_in(dim, chunk)
+                    .filter(|&other| self.islands.is_parked(other))
+            };
+            let Some(holder) = holder else {
+                return crate::spawn_landing::Step::NeedChunk(chunk);
+            };
+            let chunks = &self.islands.get(holder).expect("停放着的岛").region.chunks;
+            match finder.step(chunks, is_flat) {
+                crate::spawn_landing::Step::Found(landing) => {
+                    return crate::spawn_landing::Step::Found(landing);
+                }
+                crate::spawn_landing::Step::NeedChunk(next) => {
+                    if next == chunk {
+                        return crate::spawn_landing::Step::NeedChunk(next);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 推进全部停放岛上挂着的出生落点搜索：候选区块在本岛或同维度别的停放岛上
+    /// 已加载时直接推进并落位；未加载时按官方 `PlayerSpawnFinder.scheduleCandidate`
+    /// 挂 `TicketType::SpawnSearch`（半径 0）票异步等待。
+    ///
+    /// Advance pending spawn searches on every parked island: resolve when the
+    /// candidate chunk is loaded on this or another parked island of the same
+    /// dimension, otherwise add a `TicketType::SpawnSearch` (radius 0) ticket
+    /// like vanilla `PlayerSpawnFinder.scheduleCandidate`.
+    fn finish_pending_landings(&mut self) {
+        use mc_bamboo_world::ticket::TicketType;
+
+        let pending: Vec<(mc_bamboo_world::director::RegionId, PlayerId)> = self
+            .islands
+            .parked()
+            .flat_map(|island| {
+                let region_id = island.id;
+                island
+                    .region
+                    .players
+                    .iter()
+                    .filter(|(_, player)| player.spawn_pending.is_some())
+                    .map(move |(&id, _)| (region_id, id))
+            })
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let mut ticket_chunks: Vec<(DimId, ChunkPos)> = Vec::new();
+        for (region_id, id) in pending {
+            let Some(mut state) = self
+                .islands
+                .get(region_id)
+                .and_then(|island| island.region.players.get(&id))
+                .and_then(|player| player.spawn_pending)
+            else {
+                continue;
+            };
+            let dim = crate::island::dim_of(region_id);
+            match self.step_spawn_finder(dim, Some(region_id), &mut state.finder) {
+                crate::spawn_landing::Step::Found(landing) => {
+                    if let Some(island) = self.islands.get_mut(region_id) {
+                        crate::spawn_landing::finish_one(
+                            &mut island.region,
+                            id,
+                            state.join,
+                            landing,
+                        );
+                    }
+                }
+                crate::spawn_landing::Step::NeedChunk(chunk) => {
+                    if let Some(player) = self
+                        .islands
+                        .get_mut(region_id)
+                        .and_then(|island| island.region.players.get_mut(&id))
+                    {
+                        player.spawn_pending = Some(state);
+                    }
+                    if !ticket_chunks.contains(&(dim, chunk)) {
+                        ticket_chunks.push((dim, chunk));
+                    }
+                }
+            }
+        }
+        for dim in DimId::ALL {
+            let ops: Vec<TicketOp> = ticket_chunks
+                .iter()
+                .filter(|&&(d, _)| d == dim)
+                .map(|&(_, pos)| TicketOp::WithRadius {
+                    ty: TicketType::SpawnSearch,
+                    pos,
+                    radius: 0,
+                    add: true,
+                })
+                .collect();
+            if ops.is_empty() {
+                continue;
+            }
+            if dim == DimId::Overworld {
+                self.apply_ticket_ops(ops);
+            } else {
+                self.apply_ticket_ops_in(dim, ops);
+            }
+        }
     }
 
     /// 消费 `/forceload`（和开服读回的 `chunk_tickets.dat`）压进来的票操作，交给 Director。
@@ -5159,7 +5294,7 @@ impl World {
         // Chunks just landed: like vanilla `PrepareSpawnTask.tick`, finish
         // pending landings so the position packet precedes the confirmation.
         let landing = scope("mail.landing");
-        crate::spawn_landing::finish_pending(&mut island.region);
+        let _ = crate::spawn_landing::finish_pending(&mut island.region);
         drop(landing);
         island.replies = replies;
         self.master.posted_scratch = posted;

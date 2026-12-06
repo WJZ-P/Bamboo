@@ -72,14 +72,6 @@ use crate::{
 /// 传送门票的半径（`TicketType.PORTAL`，`placePortalTicket` 用 3）。
 const PORTAL_TICKET_RADIUS: i32 = 3;
 
-/// 回世界出生点的玩家等落点搜索的区块等多少刻以后照已经加载的区块算（同进服 / 重生的
-/// `finish_pending`）。
-///
-/// After how many ticks a player bound for the world spawn stops waiting for
-/// the search's chunks and uses what is loaded (as `finish_pending` does for
-/// joins and respawns).
-const SPAWN_SEARCH_WAIT: u64 = 40;
-
 /// 片尾中的一名玩家。
 ///
 /// A player watching the credits.
@@ -91,8 +83,6 @@ struct InCredits {
     carrier: Box<Island>,
     /// 客户端发了 `PERFORM_RESPAWN`。
     respawn: bool,
-    /// 等世界出生点的落点等了多少刻（重生点找不到时）。
-    waited: u64,
 }
 
 /// 主控的片尾表（`ServerPlayer.wonGame` 的玩家）。
@@ -521,20 +511,19 @@ impl World {
 
     /// 落地一名出末地的玩家（`EndPortalBlock.getPortalDestination` 的玩家分支加
     /// `ServerPlayer.teleport`）：去自己的重生点或世界出生点；世界出生点的落点照
-    /// `PlayerSpawnFinder.findSpawn` 在拿着那个区块的岛上算，区块没齐时等，等够
-    /// [`SPAWN_SEARCH_WAIT`] 刻照已经加载的算。重生点失效时先发 `NO_RESPAWN_BLOCK_AVAILABLE`。
+    /// `PlayerSpawnFinder.findSpawn` 逐候选推进，未加载的候选区块挂 `SPAWN_SEARCH`（半径 0）
+    /// 票异步等待，不照未加载区块兜底。重生点失效时先发 `NO_RESPAWN_BLOCK_AVAILABLE`。
     ///
     /// Land a player leaving the end (the player branch of
     /// `EndPortalBlock.getPortalDestination` plus `ServerPlayer.teleport`):
-    /// to their respawn point or the world spawn, whose landing runs
-    /// `PlayerSpawnFinder.findSpawn` on the island holding that chunk, waiting
-    /// for the chunks and after [`SPAWN_SEARCH_WAIT`] ticks using what is
-    /// loaded. A broken point sends `NO_RESPAWN_BLOCK_AVAILABLE` first.
+    /// to their respawn point or the world spawn, whose landing steps
+    /// `PlayerSpawnFinder.findSpawn` candidate by candidate, ticketing unloaded
+    /// chunks with `SPAWN_SEARCH` (radius 0) and never falling back on unloaded
+    /// columns. A broken point sends `NO_RESPAWN_BLOCK_AVAILABLE` first.
     pub(super) fn land_player_end_return(
         &mut self,
         from: RegionId,
-        transit: &super::transits::PlayerTransit,
-        waited: u64,
+        transit: &mut super::transits::PlayerTransit,
     ) -> Landing {
         let id = transit.player;
         if transit.spectator_use && !self.ensure_host(transit.to) {
@@ -564,16 +553,24 @@ impl World {
         let (position, yaw, pitch) = match spot {
             Some(spot) => (spot.position, spot.yaw, spot.pitch),
             None => {
-                let chunk = self.master.global.state().spawn.pos.chunk();
-                self.end_ticket(dim, TicketType::PlayerSpawn, chunk, 1);
-                let Some(holder) = self.islands.island_of_chunk_in(dim, chunk) else {
+                let spawn_chunk = self.master.global.state().spawn.pos.chunk();
+                self.end_ticket(dim, TicketType::PlayerSpawn, spawn_chunk, 1);
+                let Some(holder) = self.islands.island_of_chunk_in(dim, spawn_chunk) else {
                     return Landing::Wait;
                 };
-                let region = &self.islands.get(holder).expect("在表里").region;
-                let partial = waited >= SPAWN_SEARCH_WAIT;
-                match crate::spawn_landing::landing(region, None, None, partial, false) {
-                    Ok((landing, _)) => (landing.position, landing.yaw, landing.pitch),
-                    Err(crate::spawn_landing::NotReady) => return Landing::Wait,
+                let finder = transit.spawn_finder.get_or_insert_with(|| {
+                    let region = &self.islands.get(holder).expect("在表里").region;
+                    let search = crate::spawn_landing::search_for(region, false);
+                    crate::spawn_landing::SpawnFinder::new(&search, None)
+                });
+                match self.step_spawn_finder(dim, Some(holder), finder) {
+                    crate::spawn_landing::Step::Found(landing) => {
+                        (landing.position, landing.yaw, landing.pitch)
+                    }
+                    crate::spawn_landing::Step::NeedChunk(chunk) => {
+                        self.end_ticket(dim, TicketType::SpawnSearch, chunk, 0);
+                        return Landing::Wait;
+                    }
                 }
             }
         };
@@ -710,7 +707,6 @@ impl World {
             InCredits {
                 carrier,
                 respawn: false,
-                waited: 0,
             },
         );
         Landing::Done
@@ -785,9 +781,6 @@ impl World {
             missing,
         } = self.resolve_return_point(personal, forced)
         else {
-            if let Some(entry) = self.master.dim_transits.credits.players.get_mut(&id) {
-                entry.waited += 1;
-            }
             return;
         };
         if !self.reserve_player_uuid(dim, id, uuid) {
