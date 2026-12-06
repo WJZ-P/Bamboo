@@ -640,3 +640,282 @@ pub(super) struct LeashEventCase {
     events: Vec<String>,
     sensor_frames: Vec<[i32; 3]>,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AttachedDestroyCase {
+    name: String,
+    blocks: Vec<[i32; 4]>,
+    sensor: [i32; 3],
+    target_alive: bool,
+    cow_leashed: bool,
+    drops: Vec<i32>,
+    sounds: Vec<i32>,
+    events: Vec<String>,
+    sensor_frames: Vec<[i32; 3]>,
+}
+
+impl Report {
+    /// 拴绳结与悬挂实体摧毁对拍：复现玩家左键 / TNT 爆炸，比对目标存活、拴绳状态、
+    /// 掉落物、音效、游戏事件与幽匿感测体 12 刻读数。
+    ///
+    /// Leash-knot and hanging-entity destruction replay: reproduces player attack or TNT
+    /// explosion and compares target survival, leash state, drops, sounds, game events
+    /// and 12 ticks of sculk sensor readings.
+    pub(super) fn replay_attached_destroy(&mut self, case: &AttachedDestroyCase) {
+        use mc_bamboo_blocks::{
+            Effect,
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            entity::{
+                Entity, EntityKind,
+                hanging::HangingHurt,
+                mob::leash::{LeashData, LeashDelayed},
+            },
+            state::{POWER, SCULK_SENSOR_PHASE, SculkSensorPhase},
+        };
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+
+        self.cases += 1;
+        let is_knot = case.name.starts_with("attached_destroy_knot_");
+        let is_painting = case.name.starts_with("attached_destroy_painting_");
+        let is_tnt = case.name.ends_with("_tnt");
+        let creative = case.name.ends_with("_creative");
+        let anchor = BlockPos::new(4, 64, 0);
+        let sensor = BlockPos::new(case.sensor[0], case.sensor[1], case.sensor[2]);
+        let player_id = 1025;
+        let mut pview = player_view(
+            player_id,
+            Vec3::new(3.0, 64.0, if is_knot { 0.5 } else { 2.0 }),
+        );
+        pview.creative = creative;
+        pview.game_mode = if creative { 1 } else { 0 };
+        let mut level = MobLevel {
+            raid: None,
+            blocks: case
+                .blocks
+                .iter()
+                .map(|&[x, y, z, state]| (BlockPos::new(x, y, z), BlockState(state as u32)))
+                .collect(),
+            random: LevelRandom::new(1),
+            loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
+            looting: Vec::new(),
+            rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
+            facts: ZombieFacts {
+                difficulty: 2,
+                ..ZombieFacts::default()
+            },
+            natural_spawn: None,
+            biome: None,
+            redstone: mc_bamboo_blocks::RedstoneMemory::default(),
+            block_entities: BlockEntities::default(),
+            block_events: BlockEvents::default(),
+            game_event_listeners: Default::default(),
+            warden_warnings: Default::default(),
+            darkness_ticks: 0,
+            containers: Default::default(),
+            container_open_counts: Default::default(),
+            explosion_break: 0,
+            shoulder: Default::default(),
+            poi: mc_bamboo_world::poi::PoiStore::new(),
+            entities: Entities::with_next_id(1),
+            players: vec![pview],
+            game: None,
+            inhabited: Default::default(),
+            mob_teams: Default::default(),
+            ignore_bed_monsters: false,
+            short_hunger: false,
+            wrong_was_hurt: false,
+        };
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        let (target_uid, cow_uid);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+            if is_knot {
+                let knot_uid = world.spawn_entity(Entity::leash_knot(anchor));
+                let cow = world.spawn_entity(Entity::by_mob_type(
+                    MobType::Cow,
+                    Vec3::new(4.5, 64.0, if is_tnt { -6.5 } else { -2.5 }),
+                ));
+                world.with_entity_mut(cow, &mut |e| {
+                    e.set_uuid(1_u128.to_be_bytes());
+                    if let Some(mob) = e.kind.mob_mut() {
+                        mob.no_ai = true;
+                        mob.leash = Some(LeashData::new(knot_uid, LeashDelayed::Knot(anchor)));
+                    }
+                });
+                target_uid = knot_uid;
+                cow_uid = Some(cow);
+            } else if is_painting {
+                target_uid = world.spawn_entity(Entity::painting(
+                    BlockPos::new(4, 64, 1),
+                    Direction::South,
+                    mc_bamboo_data::painting::DEFAULT_VARIANT,
+                ));
+                cow_uid = None;
+            } else {
+                let mut frame =
+                    Entity::item_frame(BlockPos::new(4, 64, 1), Direction::South, false);
+                if matches!(
+                    case.name.as_str(),
+                    "attached_destroy_item_frame_pop" | "attached_destroy_item_frame_tnt"
+                ) && let EntityKind::ItemFrame(f) = &mut frame.kind
+                {
+                    f.item = ItemStack::new(items::DIAMOND, 1);
+                }
+                target_uid = world.spawn_entity(frame);
+                cow_uid = None;
+            }
+        }
+
+        level.game_event_listeners.observed = Some(Vec::new());
+        let ours_target_alive;
+        let mut ours_sounds = Vec::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            if is_tnt {
+                let tnt_pos = if is_knot {
+                    Vec3::new(4.5, 64.0, 2.0)
+                } else {
+                    Vec3::new(3.5, 64.0, 2.5)
+                };
+                let tnt_uid = world.spawn_entity(Entity::primed_tnt(tnt_pos, 0.0));
+                let source = Box::new(world.entity(tnt_uid).expect("tnt").split().public);
+                world.remove_entity(tnt_uid);
+                let blast_center = Vec3::new(
+                    tnt_pos.x,
+                    tnt_pos.y + f64::from(0.98_f32) * 0.0625,
+                    tnt_pos.z,
+                );
+                world.explode_tnt(blast_center, 4.0, source, None);
+            } else {
+                let _ = world.hurt_hanging(
+                    target_uid,
+                    HangingHurt::player(creative).with_source(Some(player_id)),
+                );
+            }
+            ours_target_alive = world
+                .level()
+                .entities_table()
+                .public_at(target_uid)
+                .is_some_and(|p| !p.removed);
+            if cow_uid.is_some() {
+                world.tick_entities();
+            }
+            for eff in world.drain_effects() {
+                if let Effect::Sound { sound, .. } = eff {
+                    ours_sounds.push(sound);
+                }
+            }
+        }
+
+        if ours_target_alive != case.target_alive {
+            self.mismatch(format!(
+                "{} targetAlive: official {}, bamboo {ours_target_alive}",
+                case.name, case.target_alive
+            ));
+        }
+        self.steps += 1;
+
+        let ours_cow_leashed = cow_uid.is_some_and(|uid| {
+            level
+                .entities
+                .get(uid)
+                .is_some_and(|e| e.kind.mob().is_some_and(|mob| mob.leash.is_some()))
+        });
+        if ours_cow_leashed != case.cow_leashed {
+            self.mismatch(format!(
+                "{} cowLeashed: official {}, bamboo {ours_cow_leashed}",
+                case.name, case.cow_leashed
+            ));
+        }
+        self.steps += 1;
+
+        let mut ours_drops: Vec<i32> = World::new(&mut level, &mut ticks)
+            .live_entities()
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Item(item) => {
+                    if is_tnt && is_knot && item.stack.item == items::OAK_FENCE {
+                        None
+                    } else {
+                        Some(item.stack.item)
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        ours_drops.sort_unstable();
+        if ours_drops != case.drops {
+            self.mismatch(format!(
+                "{} drops: official {:?}, bamboo {ours_drops:?}",
+                case.name, case.drops
+            ));
+        }
+        self.steps += 1;
+
+        if ours_sounds != case.sounds {
+            self.mismatch(format!(
+                "{} sounds: official {:?}, bamboo {ours_sounds:?}",
+                case.name, case.sounds
+            ));
+        }
+        self.steps += 1;
+
+        let ours_events: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, _)| {
+                format!(
+                    "{}@{},{},{}",
+                    event.full_name(),
+                    egg::SpawnEggDataCase::java_double(at.x),
+                    egg::SpawnEggDataCase::java_double(at.y),
+                    egg::SpawnEggDataCase::java_double(at.z),
+                )
+            })
+            .collect();
+        if ours_events != case.events {
+            self.mismatch(format!(
+                "{} events: official {:?}, bamboo {ours_events:?}",
+                case.name, case.events
+            ));
+        }
+        self.steps += 1;
+
+        for (i, expected) in case.sensor_frames.iter().enumerate() {
+            let now = 1001 + i as i64;
+            ticks.set_time(now);
+            let _ = mc_bamboo_blocks::run_due_ticks(&mut level, &mut ticks, now);
+            let _ = mc_bamboo_blocks::run_block_entity_tick(&mut level, &mut ticks);
+            let world = World::new(&mut level, &mut ticks);
+            let state = world.block_state(sensor);
+            let phase = match state.get(SCULK_SENSOR_PHASE) {
+                SculkSensorPhase::Inactive => 0,
+                SculkSensorPhase::Active => 1,
+                SculkSensorPhase::Cooldown => 2,
+            };
+            let power = state.get(POWER);
+            let freq = world
+                .block_entity::<SculkSensorEntity>(sensor)
+                .map(|entity| entity.last_frequency())
+                .unwrap_or(0);
+            let ours = [phase, power, freq];
+            if ours != *expected {
+                self.mismatch(format!(
+                    "{} sensor tick {}: official {expected:?}, bamboo {ours:?}",
+                    case.name,
+                    i + 1
+                ));
+            }
+            self.steps += 1;
+        }
+        println!("{}: {} sensor ticks", case.name, case.sensor_frames.len());
+    }
+}
