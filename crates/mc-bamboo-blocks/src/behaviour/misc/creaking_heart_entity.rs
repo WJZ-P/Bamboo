@@ -335,48 +335,37 @@ impl CreakingHeartEntity {
         self.clear_creaking_info();
     }
 
-    /// `playerWillDestroy` → `removeProtector(damageSource)`：45 刻拆解。
-    pub fn remove_protector_by_player(&mut self, world: &mut World) {
+    /// `playerWillDestroy` / `onExplosionHit` → `removeProtector(damageSource)`：
+    /// `creakingDeathEffects`（归责、完整的 `die`、抽搐声），再置 `IS_TEARING_DOWN` 和 0 血，
+    /// 由 `tickDeath` 走 45 刻拆解。玩家挖是 `playerAttack(player)`，爆炸是它的伤害来源。
+    ///
+    /// `playerWillDestroy` / `onExplosionHit` → `removeProtector(damageSource)`:
+    /// `creakingDeathEffects` (blame, the full `die`, the twitch sound), then
+    /// `IS_TEARING_DOWN` and zero health so `tickDeath` tears the protector down over 45
+    /// ticks. Mining passes `playerAttack(player)`, an explosion its damage source.
+    pub fn remove_protector_by(
+        &mut self,
+        world: &mut World,
+        source: &crate::entity::mob::DamageSource,
+    ) {
         if let Some((id, _, _)) = self.protector(world) {
-            self.creaking_death_effects(world, id);
+            let source = world.resolve_player_attacker(*source);
+            world.run_on_mob(id, |me, mob, ctx| {
+                mob_creaking::death_effects(me, mob, ctx, source);
+            });
             self.tear_down_creaking(world, id);
         }
         self.clear_creaking_info();
     }
 
-    /// `tearDown()`：死亡声加 `remove(DISCARDED)`，当场从世界移除。
+    /// `tearDown()`：碎屑粒子、死亡声，然后 `remove(DISCARDED)` 当场从世界移除。
+    ///
+    /// `tearDown()`: crumble particles and the death sound, then `remove(DISCARDED)` at once.
     fn tear_down_now(&mut self, world: &mut World, id: i32) {
         world.with_entity_mut(id, &mut |entity| {
-            let position = entity.position;
-            entity.with_mob(|_, mob| {
-                mob.events.push(crate::entity::mob::MobEvent::Sound {
-                    sound: "minecraft:entity.creaking.death",
-                    volume: 1.0,
-                    pitch: 1.0,
-                    position,
-                    hostile: true,
-                    seed: None,
-                });
-            });
+            entity.with_mob(|me, mob| mob_creaking::tear_down_effects(me, mob));
         });
         world.remove_entity(id);
-    }
-
-    /// `creakingDeathEffects`：`die(damageSource)`（空战利品、0 经验）+ 咿呀声。
-    fn creaking_death_effects(&self, world: &mut World, id: i32) {
-        world.with_entity_mut(id, &mut |entity| {
-            let position = entity.position;
-            entity.with_mob(|_, mob| {
-                mob.events.push(crate::entity::mob::MobEvent::Sound {
-                    sound: "minecraft:entity.creaking.twitch",
-                    volume: 1.0,
-                    pitch: 1.0,
-                    position,
-                    hostile: true,
-                    seed: None,
-                });
-            });
-        });
     }
 
     fn tear_down_creaking(&self, world: &mut World, id: i32) {
@@ -386,8 +375,7 @@ impl CreakingHeartEntity {
                 mob.health = 0.0;
                 mob.dead = true;
                 mob.death_time = 0;
-                mob.events
-                    .push(crate::entity::mob::MobEvent::EntityEvent { event: 60 });
+                mob.creaking.tear_down_time = 0;
             });
         });
     }

@@ -2587,29 +2587,28 @@ pub(crate) fn mined_outcome(
         drops.sort();
         drops
     };
-    // 官方 `Block.dropResources` 在 popResource 之后才 `spawnAfterBreak`：
-    // 先采样 xpRange，再按工具附魔改值，最后 `ExperienceOrb.award` 拆球。
-    // Vanilla's `Block.dropResources` calls `spawnAfterBreak` after
-    // popResource: sample xpRange, apply tool enchantments, then
-    // `ExperienceOrb.award` splits it.
+    // 官方 `Block.dropResources` 在 popResource 之后才 `spawnAfterBreak`：先采样
+    // `xpRange`（刷怪笼是 `15 + nextInt(15) + nextInt(15)`），矿石再按工具附魔改值，
+    // 最后 `ExperienceOrb.award` 拆球。
+    // Vanilla's `Block.dropResources` calls `spawnAfterBreak` after popResource: sample
+    // `xpRange` (a spawner draws `15 + nextInt(15) + nextInt(15)`), apply tool enchantments
+    // to the ore branch, then `ExperienceOrb.award` splits it.
     let xp_orbs = {
         let random = level.random.source();
         let mut values = Vec::new();
-        if let Some((min, max)) = mc_bamboo_blocks::block_experience::experience_range(
-            BlockState(state).block_id() as u32,
-        ) {
-            let sampled = if min == max {
-                min
-            } else {
-                min + random.next_int(max.wrapping_sub(min).wrapping_add(1))
-            };
+        if let Some(spec) =
+            mc_bamboo_blocks::block_experience::spec(BlockState(state).block_id() as u32)
+        {
+            let sampled = spec.sample(random);
             let mut amount = sampled as f32;
-            for (name, level) in tool_enchantments {
-                if *level > 0
-                    && let Some(id) = mc_bamboo_loot::enchantment_id(name)
-                    && let Some(set) = mc_bamboo_loot::block_experience_set(id)
-                {
-                    amount = set;
+            if spec.uses_tool_enchantments() {
+                for (name, level) in tool_enchantments {
+                    if *level > 0
+                        && let Some(id) = mc_bamboo_loot::enchantment_id(name)
+                        && let Some(set) = mc_bamboo_loot::block_experience_set(id)
+                    {
+                        amount = set;
+                    }
                 }
             }
             let reward = amount as i32;

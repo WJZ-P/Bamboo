@@ -3997,12 +3997,18 @@ pub(crate) fn hurt_server(
     if mob.mob_type == super::MobType::EnderDragon {
         return super::ender_dragon::hurt(me, mob, ctx, super::ender_dragon::BODY, source, amount);
     }
-    // `Creaking.hurtServer`：绑定心的嘎枝不掉血，改由心放树脂和连线效果。
-    if mob.mob_type == super::MobType::Creaking
-        && let Some(home) = super::creaking::hurt_server(me, mob, &source)
-    {
-        ctx.emit(super::super::ctx::Command::CreakingHeartHurt { home }, me);
-        return true;
+    // `Creaking.hurtServer`：绑定心的嘎枝不掉血，改由家里的心放树脂和连线效果。
+    // `Creaking.hurtServer`: a heart-bound creaking takes no damage; its home heart spreads
+    // resin and shows the link instead.
+    if mob.mob_type == super::MobType::Creaking {
+        match super::creaking::hurt_server(me, mob, ctx, &source) {
+            super::creaking::CreakingHurt::PassToSuper => {}
+            super::creaking::CreakingHurt::Rejected => return false,
+            super::creaking::CreakingHurt::Hurt { home } => {
+                ctx.emit(super::super::ctx::Command::CreakingHeartHurt { home }, me);
+                return true;
+            }
+        }
     }
     // `Panda.hurtServer`：先站起来，再做官方的无敌和冷却判定。
     // `Panda.hurtServer`: stand up first, then the vanilla invulnerability checks.
@@ -4294,45 +4300,7 @@ fn hurt_living(
         mob.hurt_time = mob.hurt_duration;
         true
     };
-    // `resolveMobResponsibleForDamage` 只认 `LivingEntity`：下落方块不记仇。
-    // `resolveMobResponsibleForDamage` only takes a `LivingEntity`: no grudge on a falling block.
-    if let Some(attacker) = source.living_attacker() {
-        // `resolveMobResponsibleForDamage`：`#no_anger`（山羊冲撞）不记仇。
-        // `resolveMobResponsibleForDamage`: `#no_anger` (a goat ram) leaves no grudge.
-        if !source.kind.no_anger() {
-            // `Villager.setLastHurtByMob`：攻击者记一条 `VILLAGER_HURT` 八卦；还活着且是玩家
-            // 打的，冒愤怒粒子（实体事件 13）。
-            // `Villager.setLastHurtByMob`: the attacker gets a `VILLAGER_HURT` gossip, and a
-            // living villager hit by a player shows angry particles (entity event 13).
-            if mob.mob_type == super::MobType::Villager
-                && let Some(uuid) = source.attacker_uuid
-            {
-                super::villager::on_reputation_event_from(
-                    mob,
-                    ctx.blocks(),
-                    super::villager::ReputationEvent::VillagerHurt,
-                    uuid,
-                );
-                if is_alive(me, mob) && source.attacker_is_player {
-                    mob.events.push(MobEvent::EntityEvent { event: 13 });
-                }
-            }
-            mob.last_hurt_by_mob = Some(attacker);
-            mob.last_hurt_by_mob_ref = source.attacker_uuid;
-            mob.last_hurt_by_mob_timestamp = me.tick_count;
-        }
-        if source.attacker_is_player {
-            mob.last_hurt_by_player = Some(attacker);
-            mob.last_hurt_by_player_ref = source.attacker_uuid;
-            mob.last_hurt_by_player_memory_time = 100;
-        } else if let Some(owner) = source.owner_credit {
-            // `resolvePlayerResponsibleForDamage`：驯服的狼咬的算主人的。
-            // A tamed wolf's bite is credited to its owner.
-            mob.last_hurt_by_player = None;
-            mob.last_hurt_by_player_ref = Some(owner);
-            mob.last_hurt_by_player_memory_time = 100;
-        }
-    }
+    blame_source_for_damage(me, mob, ctx, &source);
     if full_hit {
         mob.events.push(MobEvent::Damage {
             kind: source.kind,
@@ -5010,12 +4978,65 @@ pub(crate) fn apply_eat_block(world: &mut crate::world::World, pos: BlockPos, gr
     );
 }
 
+/// `LivingEntity.blameSourceForDamage`：`resolveMobResponsibleForDamage` 记仇，
+/// `resolvePlayerResponsibleForDamage` 记 100 刻的玩家归属（驯服的狼算主人的）。
+///
+/// `LivingEntity.blameSourceForDamage`: `resolveMobResponsibleForDamage` keeps the grudge and
+/// `resolvePlayerResponsibleForDamage` keeps the player credit for 100 ticks (a tamed wolf
+/// credits its owner).
+pub(super) fn blame_source_for_damage(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: &DamageSource,
+) {
+    // `resolveMobResponsibleForDamage` 只认 `LivingEntity`：下落方块不记仇。
+    // `resolveMobResponsibleForDamage` only takes a `LivingEntity`: no grudge on a falling block.
+    if let Some(attacker) = source.living_attacker() {
+        // `resolveMobResponsibleForDamage`：`#no_anger`（山羊冲撞）不记仇。
+        // `resolveMobResponsibleForDamage`: `#no_anger` (a goat ram) leaves no grudge.
+        if !source.kind.no_anger() {
+            // `Villager.setLastHurtByMob`：攻击者记一条 `VILLAGER_HURT` 八卦；还活着且是玩家
+            // 打的，冒愤怒粒子（实体事件 13）。
+            // `Villager.setLastHurtByMob`: the attacker gets a `VILLAGER_HURT` gossip, and a
+            // living villager hit by a player shows angry particles (entity event 13).
+            if mob.mob_type == super::MobType::Villager
+                && let Some(uuid) = source.attacker_uuid
+            {
+                super::villager::on_reputation_event_from(
+                    mob,
+                    ctx.blocks(),
+                    super::villager::ReputationEvent::VillagerHurt,
+                    uuid,
+                );
+                if is_alive(me, mob) && source.attacker_is_player {
+                    mob.events.push(MobEvent::EntityEvent { event: 13 });
+                }
+            }
+            mob.last_hurt_by_mob = Some(attacker);
+            mob.last_hurt_by_mob_ref = source.attacker_uuid;
+            mob.last_hurt_by_mob_timestamp = me.tick_count;
+        }
+        if source.attacker_is_player {
+            mob.last_hurt_by_player = Some(attacker);
+            mob.last_hurt_by_player_ref = source.attacker_uuid;
+            mob.last_hurt_by_player_memory_time = 100;
+        } else if let Some(owner) = source.owner_credit {
+            // `resolvePlayerResponsibleForDamage`：驯服的狼咬的算主人的。
+            // A tamed wolf's bite is credited to its owner.
+            mob.last_hurt_by_player = None;
+            mob.last_hurt_by_player_ref = Some(owner);
+            mob.last_hurt_by_player_memory_time = 100;
+        }
+    }
+}
+
 /// `LivingEntity.die`：掉落交给 [`Command::DropMobLoot`]，经验只在被玩家打过时掉。
 /// `createWitherRose` 在 `dropAllDeathLoot` 之后，等所有掉落命令排完再排它。
 ///
 /// `LivingEntity.die`: drops go through [`Command::DropMobLoot`]; `createWitherRose`
 /// runs after `dropAllDeathLoot`, so its command is queued after every drop command.
-fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
+pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
     if me.removed || mob.dead {
         return;
     }
@@ -5318,13 +5339,20 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     {
         mob.events.push(MobEvent::Death);
         // `Tadpole.shouldDropExperience` 为假：不掉经验，也不取那次随机数。蝙蝠的
-        // `xpReward` 是 0，`Mob.getBaseExperienceReward` 不取随机数。
+        // `xpReward` 是 0，`Mob.getBaseExperienceReward` 不取随机数。嘎枝是 `Monster`，
+        // 但构造函数里把 `xpReward` 改回 0（这张分类表把它算在动物一支），同样不掉经验、
+        // 不取数。
         // `Tadpole.shouldDropExperience` is false: no experience and no draw for it. A
-        // bat's `xpReward` is 0 and `Mob.getBaseExperienceReward` draws nothing.
+        // bat's `xpReward` is 0 and `Mob.getBaseExperienceReward` draws nothing. A creaking
+        // is a `Monster` whose constructor resets `xpReward` to 0 (this classification puts
+        // it on the animal branch), so it awards nothing and draws nothing either.
         let experience = by_player
             && adult
             && drops
-            && !matches!(mob.mob_type, super::MobType::Tadpole | super::MobType::Bat);
+            && !matches!(
+                mob.mob_type,
+                super::MobType::Tadpole | super::MobType::Bat | super::MobType::Creaking
+            );
         animal_death_drops(me, mob, ctx, source, experience, adult && drops);
         return;
     }

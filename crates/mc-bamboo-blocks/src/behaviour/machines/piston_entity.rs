@@ -59,6 +59,13 @@ impl PistonMoving {
         }
     }
 
+    /// `getMovedState`：活塞正在搬运的方块状态。
+    ///
+    /// `getMovedState`: the block state being moved by this piston.
+    pub const fn moved_state(&self) -> BlockState {
+        self.moved_state
+    }
+
     /// `isExtending`。
     pub(super) const fn is_extending(&self) -> bool {
         self.extending

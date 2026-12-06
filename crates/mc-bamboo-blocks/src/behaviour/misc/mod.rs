@@ -18,7 +18,7 @@ pub(crate) use composter::{
 };
 mod copper;
 mod crafter;
-mod creaking_heart;
+pub(crate) mod creaking_heart;
 pub mod creaking_heart_entity;
 pub mod decorated_pot;
 pub mod end_gateway;

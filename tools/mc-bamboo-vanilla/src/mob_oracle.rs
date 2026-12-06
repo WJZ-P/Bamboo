@@ -56,6 +56,7 @@ mod egg;
 mod ender_eye;
 mod ender_pearl;
 mod equine;
+mod explosion_followups;
 mod firework;
 mod fish;
 mod fishing;
@@ -253,6 +254,9 @@ enum Line {
     BeeLocate(Box<bee_locate::BeeLocateCase>),
     BeeRelease(Box<bee_release::BeeReleaseCase>),
     BeehiveBlast(Box<beehive_blast::BeehiveBlastCase>),
+    CreakingHeartBlast(Box<explosion_followups::CreakingHeartBlastCase>),
+    MovingPistonDrop(Box<explosion_followups::MovingPistonDropCase>),
+    BlastSpawnAfterBreak(Box<explosion_followups::BlastSpawnAfterBreakCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -2866,6 +2870,9 @@ impl Report {
                 Line::BeeLocate(case) => self.replay_bee_locate(&case),
                 Line::BeeRelease(case) => self.replay_bee_release(&case),
                 Line::BeehiveBlast(case) => self.replay_beehive_blast(&case),
+                Line::CreakingHeartBlast(case) => self.replay_creaking_heart_blast(&case),
+                Line::MovingPistonDrop(case) => self.replay_moving_piston_drop(&case),
+                Line::BlastSpawnAfterBreak(case) => self.replay_blast_spawn_after_break(&case),
                 Line::DeathLoot(case) => self.replay_death_loot(&case),
                 Line::Golem(case) => self.replay_golem(&case),
                 Line::GolemPattern(case) => self.replay_golem_pattern(&case),

@@ -3567,6 +3567,26 @@ fn pig_sound_variant_default() -> i32 {
         .expect("classic pig sound variant in the registry") as i32
 }
 
+/// 这个粒子的参数是不是 `BlockParticleOption`（只跟一个方块状态 ID）。26.3 的
+/// `ParticleTypes` 里只有这五个：`block`、`block_marker`、`falling_dust`、
+/// `dust_pillar`、`block_crumble`；别的带参数粒子都是 `ItemParticleOption`。
+///
+/// Whether this particle's argument is a `BlockParticleOption` (a lone block-state id).
+/// 26.3's `ParticleTypes` has exactly five: `block`, `block_marker`, `falling_dust`,
+/// `dust_pillar` and `block_crumble`; every other argument-carrying particle here is an
+/// `ItemParticleOption`.
+const fn particle_carries_block_state(particle: i32) -> bool {
+    use mc_bamboo_data::registries::particle_type;
+    matches!(
+        particle,
+        particle_type::BLOCK
+            | particle_type::BLOCK_MARKER
+            | particle_type::FALLING_DUST
+            | particle_type::DUST_PILLAR
+            | particle_type::BLOCK_CRUMBLE
+    )
+}
+
 /// 把这一刻的生物事件换成「包 ID + 包体」字节，按事件发生顺序。
 /// 游戏路径直接把结果交给 `Links`，逐刻对拍也调这个函数，不另写一份。
 /// 音效的种子由 `sound_seed` 回调给出（游戏里是 `Region.sound_seed_generator`）。
@@ -3695,15 +3715,15 @@ fn event_packet(
         } => {
             // 简单粒子只有类型 ID。`ItemParticleOption` 再按
             // `ItemStackTemplate.STREAM_CODEC` 追加物品 ID、数量 1、空组件补丁；
-            // `BlockParticleOption`（`showBreakingParticles`）只追加一个方块状态 ID。
+            // `BlockParticleOption` 只追加一个方块状态 ID。
             // A simple particle carries just the type id. `ItemParticleOption`
             // appends the item id, count 1 and an empty patch; `BlockParticleOption`
-            // (`showBreakingParticles`) appends only a block-state id.
+            // appends only a block-state id.
             let mut options = Vec::new();
             mc_bamboo_protocol::codec::write_varint(&mut options, *particle);
             if let Some(argument) = *item {
                 mc_bamboo_protocol::codec::write_varint(&mut options, argument);
-                if *particle != mc_bamboo_data::registries::particle_type::BLOCK {
+                if !particle_carries_block_state(*particle) {
                     mc_bamboo_protocol::codec::write_varint(&mut options, 1);
                     mc_bamboo_protocol::codec::write_varint(&mut options, 0);
                     mc_bamboo_protocol::codec::write_varint(&mut options, 0);
@@ -4779,5 +4799,63 @@ mod armour_stand_tests {
             body.starts_with(&expected),
             "BLOCK particle options are the type id followed by the state id"
         );
+    }
+
+    /// 五种 `BlockParticleOption` 粒子都只跟一个方块状态 ID，不跟物品堆的数量和组件补丁；
+    /// `ItemParticleOption` 才跟那三个额外变长整数。嘎吱拆除用的 `block_crumble` 以前走的是
+    /// 物品分支，客户端读到多出来的三个字节会断线。
+    ///
+    /// All five `BlockParticleOption` particles carry a lone block-state id, not an item
+    /// stack's count and component patch; only `ItemParticleOption` carries those three extra
+    /// varints. `block_crumble`, used when a creaking tears down, took the item branch before,
+    /// and the extra three bytes disconnect the client.
+    #[test]
+    fn every_block_particle_option_encodes_only_the_block_state() {
+        use mc_bamboo_data::registries::particle_type;
+        use mc_bamboo_protocol::codec::write_varint;
+        let state = mc_bamboo_blocks::BlockState(mc_bamboo_data::blocks::PALE_OAK_WOOD)
+            .default_state()
+            .0 as i32;
+        let body_of = |particle: i32| {
+            let event = mc_bamboo_blocks::entity::mob::MobEvent::Particles {
+                particle,
+                item: Some(state),
+                position: Vec3::default(),
+                offset: Vec3::default(),
+                speed: 0.0,
+                count: 100,
+            };
+            let mut seed = || 0_i64;
+            let EventPacket::Particles { body, .. } = event_packet(7, &event, &mut seed) else {
+                panic!("a particles packet");
+            };
+            body
+        };
+        let with_item_stack = body_of(particle_type::ITEM).len();
+        for particle in [
+            particle_type::BLOCK,
+            particle_type::BLOCK_MARKER,
+            particle_type::FALLING_DUST,
+            particle_type::DUST_PILLAR,
+            particle_type::BLOCK_CRUMBLE,
+        ] {
+            let body = body_of(particle);
+            let mut expected = Vec::new();
+            write_varint(
+                &mut expected,
+                mc_bamboo_data::packets::play::clientbound::LEVEL_PARTICLES,
+            );
+            write_varint(&mut expected, particle);
+            write_varint(&mut expected, state);
+            assert!(
+                body.starts_with(&expected),
+                "particle {particle} writes the type id and the state id"
+            );
+            assert_eq!(
+                body.len() + 3,
+                with_item_stack,
+                "particle {particle} must not write the item stack's count and patch"
+            );
+        }
     }
 }

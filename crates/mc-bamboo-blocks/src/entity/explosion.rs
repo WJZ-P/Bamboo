@@ -158,13 +158,23 @@ impl World<'_> {
             &damage,
         );
         // `ServerLevel.explode` 的 `TNT` 分支：`tnt_explosion_drop_decay` 开着时按半径衰减掉落。
+        // `Explosion.getIndirectSourceEntity`：`PrimedTnt` 返回 `getOwner()`，`MinecartTNT` 恒空。
+        //
         // The `TNT` branch of `ServerLevel.explode`: drops decay by radius when
-        // `tnt_explosion_drop_decay` is on.
+        // `tnt_explosion_drop_decay` is on. `Explosion.getIndirectSourceEntity` returns
+        // `getOwner()` for `PrimedTnt` and `null` for `MinecartTNT`.
         let decay = self
             .block_game_rules()
             .tnt_explosion_drop_decay
             .then_some(radius);
-        self.interact_with_blocks(&mut broken, decay, Some(source.kind.entity_type()));
+        let indirect_owner = (!preserve_rails).then_some(owner).flatten();
+        self.interact_with_blocks(
+            &mut broken,
+            decay,
+            Some(source.kind.entity_type()),
+            indirect_owner,
+            &damage,
+        );
         self.push_effect(Effect::Explode {
             center,
             radius,
@@ -516,7 +526,22 @@ impl World<'_> {
                 rules.mob_explosion_drop_decay
             };
             let decay = decays.then_some(radius);
-            self.interact_with_blocks(&mut broken, decay, Some(source.kind.entity_type()));
+            // `Explosion.getIndirectSourceEntity`：生物返回自己，投射物返回其活体主人
+            // （`damage.attacker` 在火球 / 凋灵之首处已按活体过滤）。
+            //
+            // `Explosion.getIndirectSourceEntity`: a mob returns itself; a projectile returns
+            // its living owner (`damage.attacker`, already filtered to living entities).
+            let indirect_owner = match &source.kind {
+                KindPublic::Mob(_) => Some(source.uid),
+                _ => damage.attacker,
+            };
+            self.interact_with_blocks(
+                &mut broken,
+                decay,
+                Some(source.kind.entity_type()),
+                indirect_owner,
+                &damage,
+            );
         }
         if fire {
             self.create_fire(&broken);
@@ -572,7 +597,7 @@ impl World<'_> {
         let hit_players = hurt_living_by_explosion(self, None, damage, center, 5.0);
         crate::entity::end_crystal::hurt_by_explosion(self, center, 5.0, None, &damage);
         let decay = rules.block_explosion_drop_decay.then_some(5.0);
-        self.interact_with_blocks(&mut broken, decay, None);
+        self.interact_with_blocks(&mut broken, decay, None, None, &damage);
         self.create_fire(&broken);
         self.push_effect(Effect::Explode {
             center,
@@ -623,7 +648,13 @@ impl World<'_> {
             &damage,
         );
         let decay = rules.block_explosion_drop_decay.then_some(radius);
-        self.interact_with_blocks(&mut broken, decay, Some(source.kind.entity_type()));
+        self.interact_with_blocks(
+            &mut broken,
+            decay,
+            Some(source.kind.entity_type()),
+            None,
+            &damage,
+        );
         self.push_effect(Effect::Explode {
             center,
             radius,
@@ -653,7 +684,7 @@ impl World<'_> {
         let hit_players = hurt_living_by_explosion(self, None, damage, center, RADIUS);
         crate::entity::end_crystal::hurt_by_explosion(self, center, RADIUS, None, &damage);
         let decay = rules.block_explosion_drop_decay.then_some(RADIUS);
-        self.interact_with_blocks(&mut broken, decay, None);
+        self.interact_with_blocks(&mut broken, decay, None, None, &damage);
         self.push_effect(Effect::Explode {
             center,
             radius: RADIUS,
@@ -751,21 +782,30 @@ impl World<'_> {
 
     /// `ServerExplosion.interactWithBlocks`：打乱、逐格破坏、最后一起弹出掉落。
     /// `decay` 是 `DESTROY_WITH_DECAY` 下交给战利品表的爆炸半径，`source_type` 是
-    /// `getDirectSourceEntity()` 那个 `THIS_ENTITY` 的实体类型（没有来源实体时为 `None`）。
+    /// `getDirectSourceEntity()` 那个 `THIS_ENTITY` 的实体类型（没有来源实体时为 `None`），
+    /// `indirect_owner` 是 `Explosion.getIndirectSourceEntity()` 的编号，`damage` 是
+    /// `ServerExplosion.getDamageSource()`（嘎吱之心拿它拆护卫）。
     /// 打乱就地发生，后面的 `createFire` 按打乱后的顺序放火（官方用的是同一个列表）。
     ///
     /// `ServerExplosion.interactWithBlocks`: shuffle, break each block, then pop the drops.
     /// `decay` is the radius handed to loot tables under `DESTROY_WITH_DECAY`, `source_type`
-    /// the `THIS_ENTITY` of `getDirectSourceEntity()`. The shuffle is in place, so
+    /// the `THIS_ENTITY` of `getDirectSourceEntity()`, `indirect_owner` the uid of
+    /// `Explosion.getIndirectSourceEntity()` and `damage` `ServerExplosion.getDamageSource()`
+    /// (a creaking heart removes its protector with it). The shuffle is in place, so
     /// `createFire` later walks the same shuffled order.
     fn interact_with_blocks(
         &mut self,
         broken: &mut [BlockPos],
         decay: Option<f32>,
         source_type: Option<i32>,
+        indirect_owner: Option<EntityUid>,
+        damage: &DamageSource,
     ) {
         // `Util.shuffle(toBlow, level.random)`。
         self.random().shuffle(broken);
+        // 循环外查一次间接来源玩家，没有特殊方块的爆炸零额外开销。
+        // Resolve the indirect player once outside the loop so plain blasts pay nothing extra.
+        let indirect = resolve_blast_indirect(self, indirect_owner);
         // `interactWithBlocks`：先收齐掉落，整圈方块处理完才 `popResource`。
         // `interactWithBlocks` collects drops, then `popResource`s them after every block.
         let mut drops = Vec::new();
@@ -778,6 +818,25 @@ impl World<'_> {
             if state.is_air() {
                 continue;
             }
+            // `CreakingHeartBlock.onExplosionHit`：所有进 `interact_with_blocks` 的爆炸都是
+            // `DESTROY` / `DESTROY_WITH_DECAY`（`shouldAffectBlocklikeEntities() == true`），
+            // 在 `super.onExplosionHit` 之前用非空伤害来源拆除护卫，再给符合条件的间接玩家经验。
+            //
+            // `CreakingHeartBlock.onExplosionHit`: every blast reaching `interact_with_blocks`
+            // has `shouldAffectBlocklikeEntities() == true`, so remove the protector with a
+            // non-null damage source and try awarding XP to an eligible indirect player before
+            // `super.onExplosionHit`.
+            if state.is_a(BlockAncestor::CreakingHeartBlock) {
+                let had_be = self
+                    .with_block_entity::<
+                        crate::behaviour::misc::creaking_heart_entity::CreakingHeartEntity,
+                        _,
+                    >(pos, |heart, world| heart.remove_protector_by(world, damage))
+                    .is_some();
+                if had_be && indirect.awards_heart_xp {
+                    crate::behaviour::misc::creaking_heart::try_award_experience(self, state, pos);
+                }
+            }
             // `TntBlock.dropFromExplosion` 返回假，别的方块默认掉落。
             // `TntBlock.dropFromExplosion` is false. Every other block drops by default.
             let was_tnt = state.is_a(BlockAncestor::TntBlock);
@@ -785,6 +844,13 @@ impl World<'_> {
             // Only bee nests and beehives are `BeehiveBlock`s with those overrides.
             let is_hive = state.is_a(BlockAncestor::BeehiveBlock);
             if !was_tnt {
+                // 26.3 `BlockBehaviour.onExplosionHit` 先调 `spawnAfterBreak(..., ItemStack.EMPTY, isPlayer)`：
+                // 间接来源是玩家时掉矿石/幽匿/刷怪笼经验，虫蚀方块刷出蠹虫；之后才是 `getDrops`。
+                //
+                // 26.3 `BlockBehaviour.onExplosionHit` calls `spawnAfterBreak(..., ItemStack.EMPTY, isPlayer)`
+                // first (block experience for player-attributed blasts and infested silverfish),
+                // then `getDrops`.
+                self.spawn_after_break_for_explosion(state, pos, indirect.is_player());
                 // `BeehiveBlock.getDrops`：`THIS_ENTITY` 是点燃的 TNT、苦力怕、凋灵之首、
                 // 凋灵或 TNT 矿车时，先 `emptyAllLivingFromHive(null, state, EMERGENCY)` 再掷表。
                 // `BeehiveBlock.getDrops`: for primed TNT, creeper, wither skull, wither or
@@ -806,29 +872,23 @@ impl World<'_> {
                 {
                     released.extend(bees);
                 }
-                let stacks = match decay {
-                    Some(radius) => {
-                        self.explosion_block_drops_decayed(state, pos, radius, source_type)
+                if let Some(drop_state) = self.effective_drop_state(state, pos) {
+                    let stacks = match decay {
+                        Some(radius) => {
+                            self.explosion_block_drops_decayed(drop_state, pos, radius, source_type)
+                        }
+                        None => self.explosion_block_drops(drop_state, pos, source_type),
+                    };
+                    for stack in stacks {
+                        collect_drop(&mut drops, pos, stack);
                     }
-                    None => self.explosion_block_drops(state, pos, source_type),
-                };
-                for stack in stacks {
-                    collect_drop(&mut drops, pos, stack);
                 }
-            }
-            // 26.3 `BlockBehaviour.onExplosionHit` 先调 `spawnAfterBreak`：工具是空手，
-            // 虫蚀方块会刷出蠹虫；之后才是 `getDrops` 和 `setBlockAndUpdate`。
-            //
-            // 26.3 `BlockBehaviour.onExplosionHit` calls `spawnAfterBreak` first with
-            // an empty tool: infested blocks spawn a silverfish here.
-            if !was_tnt {
-                self.spawn_after_break(state, pos, &ItemStack::empty());
             }
             // `setBlockAndUpdate` 在 `wasExploded` 之前。容器的 `dropContents` 就在这一步取数。
             // `setBlockAndUpdate` runs before `wasExploded`. Container `dropContents` draws here.
             self.set_block_and_update(pos, BlockState::AIR);
             if was_tnt {
-                self.spawn_short_fuse_tnt(pos);
+                self.spawn_short_fuse_tnt_with_owner(pos, indirect.player);
             }
             // `BeehiveBlock.onExplosionHit`：`super.onExplosionHit` 之后激怒附近蜜蜂（包含刚放出的）。
             // `BeehiveBlock.onExplosionHit`: anger nearby bees (including just-released ones)
@@ -920,6 +980,41 @@ impl World<'_> {
             }
         }
         blown.into_java_order()
+    }
+}
+
+/// 爆炸间接来源（`Explosion.getIndirectSourceEntity()`）对块交互的预解结果。
+///
+/// Pre-resolved `Explosion.getIndirectSourceEntity()` facts for the block loop.
+#[derive(Clone, Copy)]
+struct BlastIndirect {
+    /// 间接来源是玩家时的 `(编号, UUID)`：连锁点燃的 TNT 记它为点燃者。
+    ///
+    /// `(uid, UUID)` when the indirect source is a player: chained TNT records it as the
+    /// igniter.
+    player: Option<(EntityUid, Option<[u8; 16]>)>,
+    /// `CreakingHeartBlock.tryAwardExperience` 的玩家前置条件：
+    /// 是玩家且 `!preventsBlockDrops() && !isSpectator()`。
+    ///
+    /// The player preconditions of `CreakingHeartBlock.tryAwardExperience`.
+    awards_heart_xp: bool,
+}
+
+impl BlastIndirect {
+    /// `explosion.getIndirectSourceEntity() instanceof Player`。
+    const fn is_player(self) -> bool {
+        self.player.is_some()
+    }
+}
+
+/// 每次爆炸只查一次玩家表；没有间接来源的爆炸直接返回。
+///
+/// One player lookup per explosion; blasts without an indirect source return at once.
+fn resolve_blast_indirect(world: &World, owner: Option<EntityUid>) -> BlastIndirect {
+    let player = owner.and_then(|uid| world.level().player_view(uid));
+    BlastIndirect {
+        player: player.map(|view| (view.uid, view.uuid)),
+        awards_heart_xp: player.is_some_and(|view| !view.creative && !view.spectator),
     }
 }
 
