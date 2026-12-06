@@ -542,6 +542,39 @@ pub fn block_experience_set(enchantment: i32) -> Option<f32> {
         .flatten()
 }
 
+/// `EnchantmentHelper.processBlockExperience(level, tool, amount)`：`MutableFloat` 从 `amount`
+/// 起，按 `ENCHANTMENTS`（含物品默认组件）里的顺序让每个附魔的 `minecraft:block_experience`
+/// 效果改值，最后 `intValue()` 截断。26.3 里只有精准采集的 `set(0)`；空手和没有这类效果的
+/// 附魔原样返回。
+///
+/// `EnchantmentHelper.processBlockExperience(level, tool, amount)`: a `MutableFloat` starting at
+/// `amount` is changed by each enchantment's `minecraft:block_experience` effects in
+/// `ENCHANTMENTS` order (item defaults included), then truncated by `intValue()`. In 26.3 only
+/// silk touch's `set(0)` exists; an empty hand or other enchantments keep the amount.
+pub fn process_block_experience(tool: &mc_bamboo_protocol::item::ItemStack, amount: i32) -> i32 {
+    use mc_bamboo_protocol::components::{ComponentValue, defaults};
+    if tool.is_empty() {
+        return amount;
+    }
+    let patch = tool.patch();
+    let Some(ComponentValue::Enchantments(levels)) = defaults::resolve(
+        tool.item,
+        &patch,
+        registries::data_component_type::ENCHANTMENTS,
+    ) else {
+        return amount;
+    };
+    let mut value = amount as f32;
+    for &(id, level) in levels.iter() {
+        if level > 0
+            && let Some(set) = block_experience_set(id)
+        {
+            value = set;
+        }
+    }
+    value as i32
+}
+
 #[cfg(test)]
 mod repair_tests {
     use super::*;
@@ -552,6 +585,46 @@ mod repair_tests {
         let fortune = enchantment_id("minecraft:fortune").unwrap();
         assert_eq!(block_experience_set(silk), Some(0.0));
         assert_eq!(block_experience_set(fortune), None);
+    }
+
+    /// 精准采集把抽到的经验清零，时运和空手不改。
+    ///
+    /// Silk touch zeroes the sampled experience; fortune and an empty hand keep it.
+    #[test]
+    fn process_block_experience_follows_the_tool_enchantments() {
+        use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+        use mc_bamboo_protocol::item::ItemStack;
+        let enchanted = |levels: Vec<(i32, i32)>| {
+            let mut patch = ComponentPatch::new();
+            patch.put(
+                registries::data_component_type::ENCHANTMENTS,
+                PatchEntry::Set(ComponentValue::Enchantments(levels)),
+            );
+            let (added, removed) = patch.to_opaque();
+            ItemStack {
+                item: items::IRON_PICKAXE,
+                count: 1,
+                bundle_selected: None,
+                added,
+                removed,
+            }
+        };
+        let silk = enchantment_id("minecraft:silk_touch").unwrap();
+        let fortune = enchantment_id("minecraft:fortune").unwrap();
+        assert_eq!(process_block_experience(&ItemStack::empty(), 5), 5);
+        assert_eq!(
+            process_block_experience(&ItemStack::new(items::IRON_PICKAXE, 1), 5),
+            5
+        );
+        assert_eq!(
+            process_block_experience(&enchanted(vec![(fortune, 3)]), 5),
+            5
+        );
+        assert_eq!(process_block_experience(&enchanted(vec![(silk, 1)]), 5), 0);
+        assert_eq!(
+            process_block_experience(&enchanted(vec![(fortune, 3), (silk, 1)]), 7),
+            0
+        );
     }
 
     #[test]

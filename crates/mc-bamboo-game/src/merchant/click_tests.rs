@@ -55,6 +55,13 @@ impl Scene {
     ///
     /// A player and a villager selling only bread, with the trade screen open.
     fn open() -> Self {
+        Self::open_with(MobType::Villager, false)
+    }
+
+    /// 同上，商人可以换成流浪商人，交易可以给经验。
+    ///
+    /// As above, with a wandering trader instead and an experience-rewarding offer if asked.
+    fn open_with(merchant: MobType, reward_exp: bool) -> Self {
         let mut region = Region::new(2, 20, false);
         let id = PlayerId(1);
         let position = Vec3::new(0.5, f64::from(flat::surface_y()), 0.5);
@@ -68,13 +75,16 @@ impl Scene {
         ));
         let villager = region
             .entities
-            .spawn(Entity::by_mob_type(MobType::Villager, position));
+            .spawn(Entity::by_mob_type(merchant, position));
         region.entities.with_mut(villager, |entity| {
             if let EntityKind::Mob(mob) = &mut entity.kind {
                 mob.villager.profession = data::profession_id("minecraft:farmer").unwrap();
                 mob.villager.level = 1;
                 mob.villager.kind = data::type_id("minecraft:plains").unwrap();
-                mob.villager.offers = Some(vec![bread_offer()]);
+                mob.villager.offers = Some(vec![MerchantOffer {
+                    reward_exp,
+                    ..bread_offer()
+                }]);
             }
         });
         crate::interaction::on_interact_entity(&mut region, id, villager, Hand::Main, false);
@@ -301,4 +311,66 @@ fn throwing_the_result_drops_it_and_pays() {
     assert!(scene.carried().is_empty());
     assert_eq!(scene.owned(items::EMERALD), 0);
     assert_eq!(scene.uses(), 1);
+}
+
+/// 经验球的（值，个数）。
+///
+/// (value, count) of every experience orb.
+fn orbs(region: &Region) -> Vec<(i32, i32)> {
+    region
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::ExperienceOrb(orb) if !entity.removed => Some((orb.value, orb.count)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `Villager.rewardTradeXp` 是 `addFreshEntity(new ExperienceOrb(..., 3 + nextInt(4)))`：
+/// 不升级的一笔交易只生成一颗值 3 到 6 的球，不按 `ExperienceOrb.award` 拆开。
+///
+/// `Villager.rewardTradeXp` is `addFreshEntity(new ExperienceOrb(..., 3 + nextInt(4)))`: a
+/// trade without a level-up spawns a single orb worth 3 to 6, not split by `ExperienceOrb.award`.
+#[test]
+fn a_rewarded_trade_spawns_a_single_orb() {
+    let mut scene = Scene::open_with(MobType::Villager, true);
+    scene.pay(PAY_A, ItemStack::new(items::EMERALD, 1));
+
+    scene.click(RESULT, 0, ContainerInput::Pickup);
+
+    assert_eq!(scene.uses(), 1);
+    let orbs = orbs(&scene.region);
+    assert_eq!(orbs.len(), 1, "{orbs:?}");
+    assert!((3..=6).contains(&orbs[0].0) && orbs[0].1 == 1, "{orbs:?}");
+}
+
+/// `WanderingTrader.rewardTradeXp` 只在 `shouldRewardExp` 时才取 `3 + nextInt(4)`：
+/// 不给经验的交易不碰商人自己的随机源，也没有球。
+///
+/// `WanderingTrader.rewardTradeXp` draws `3 + nextInt(4)` only when `shouldRewardExp`: a
+/// trade without experience leaves the trader's own random alone and spawns no orb.
+#[test]
+fn a_wandering_trader_draws_nothing_for_a_trade_without_experience() {
+    let mut scene = Scene::open_with(MobType::WanderingTrader, false);
+    let random = |scene: &Scene| scene.region.entities.get(scene.villager).unwrap().random;
+    let before = random(&scene);
+    scene.pay(PAY_A, ItemStack::new(items::EMERALD, 1));
+
+    scene.click(RESULT, 0, ContainerInput::Pickup);
+
+    assert_eq!(scene.uses(), 1);
+    assert_eq!(random(&scene), before);
+    assert!(orbs(&scene.region).is_empty());
+
+    let mut scene = Scene::open_with(MobType::WanderingTrader, true);
+    let before = random(&scene);
+    scene.pay(PAY_A, ItemStack::new(items::EMERALD, 1));
+
+    scene.click(RESULT, 0, ContainerInput::Pickup);
+
+    assert_ne!(random(&scene), before);
+    let orbs = orbs(&scene.region);
+    assert_eq!(orbs.len(), 1, "{orbs:?}");
+    assert!((3..=6).contains(&orbs[0].0), "{orbs:?}");
 }

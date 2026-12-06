@@ -6012,6 +6012,13 @@ public final class BlockOracle {
                     new MineSpec(Blocks.SPAWNER, Items.IRON_PICKAXE, 58L),
                     new MineSpec(Blocks.SPAWNER, Items.IRON_PICKAXE, 59L,
                             new String[] {"minecraft:silk_touch"}, new int[] {1}),
+                    // 普通镐挖钻石矿：3..7 必定有经验球；木镐挖不掉落，也不抽经验；
+                    // 深层钻石矿精准采集掉矿石、不掉经验，刷怪笼空手不给经验。
+                    new MineSpec(Blocks.DIAMOND_ORE, Items.IRON_PICKAXE, 60L),
+                    new MineSpec(Blocks.DIAMOND_ORE, Items.WOODEN_PICKAXE, 61L),
+                    new MineSpec(Blocks.DEEPSLATE_DIAMOND_ORE, Items.DIAMOND_PICKAXE, 62L,
+                            new String[] {"minecraft:silk_touch"}, new int[] {1}),
+                    new MineSpec(Blocks.SPAWNER, Items.AIR, 63L),
                     // 虫蚀方块：空手挖刷蠹虫，精准采集不刷；爆炸路径另有固定题。
                     new MineSpec(Blocks.INFESTED_STONE, Items.AIR, 40L),
                     new MineSpec(Blocks.INFESTED_STONE_BRICKS, Items.WOODEN_PICKAXE, 41L),

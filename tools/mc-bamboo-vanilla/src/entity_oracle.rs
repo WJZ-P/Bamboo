@@ -669,6 +669,10 @@ impl Level for PhysicsLevel {
         None
     }
 
+    fn process_block_experience(&mut self, tool: &ItemStack, amount: i32) -> i32 {
+        mc_bamboo_loot::process_block_experience(tool, amount)
+    }
+
     fn with_container(&mut self, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
         if !self.block_state(pos).is_a(BlockAncestor::HopperBlock) {
             return false;
@@ -2487,18 +2491,21 @@ fn touch_player(world: &mut World, slots: &mut [ItemStack], creative: bool) {
     }
 }
 
-/// 生存挖掘的对照结果：掉落、经验球的值、之后的 `level.random` 种子。
+/// 生存挖掘的对照结果：掉落、经验球的值（按生成顺序，并进去的球按个数展开）、之后的
+/// `level.random` 种子、生成的实体类型。
 ///
-/// The mining comparison result: drops, orb values, and the resulting
-/// `level.random` seed.
+/// The mining comparison result: drops, orb values (in spawn order, merged orbs expanded by
+/// count), the resulting `level.random` seed and the spawned entity types.
 pub(crate) type MinedOutcome = (Vec<(i32, i32)>, Vec<i32>, i64, Vec<String>);
 
-/// 生存挖掘：工具对了才 `getDrops` 再 `popResource`；再按 `spawnAfterBreak`
-/// 采样矿石经验、应用工具附魔并拆成经验球。
+/// 生存挖掘：工具对了才 `getDrops` 再 `popResource`，然后走正式的
+/// [`World::spawn_after_break`]（工具是同一件，`dropExperience` 为真）：经验方块抽经验、
+/// 过工具附魔、`ExperienceOrb.award` 生成经验球，虫蚀方块刷蠹虫。
 ///
-/// Survival mining: `getDrops` then `popResource` only with the right tool,
-/// then `spawnAfterBreak` samples ore experience, applies tool enchantments
-/// and splits it into orbs.
+/// Survival mining: `getDrops` then `popResource` only with the right tool, then the real
+/// [`World::spawn_after_break`] (same tool, `dropExperience` true): experience blocks sample,
+/// apply the tool enchantments and spawn orbs through `ExperienceOrb.award`, infested blocks
+/// spawn silverfish.
 pub(crate) fn mined_outcome(
     seed: i64,
     state: u32,
@@ -2508,7 +2515,12 @@ pub(crate) fn mined_outcome(
     let pos = BlockPos::new(0, 64, 0);
     let mut level = PhysicsLevel::new(seed);
     level.blocks.insert(pos, BlockState(state));
-    let stacks = if mc_bamboo_blocks::mining::is_correct_for_drops(state, tool) {
+    // `ServerPlayerGameMode.destroyBlock`：工具不对时整个 `playerDestroy` 都不调，
+    // 既没有掉落也没有 `spawnAfterBreak`。
+    // `ServerPlayerGameMode.destroyBlock` skips the whole `playerDestroy` with the wrong tool:
+    // no drops and no `spawnAfterBreak`.
+    let correct = mc_bamboo_blocks::mining::is_correct_for_drops(state, tool);
+    let stacks = if correct {
         let view = OneBlock {
             state: BlockState(state),
             pos,
@@ -2542,7 +2554,7 @@ pub(crate) fn mined_outcome(
     } else {
         Vec::new()
     };
-    let drops = {
+    let (drops, xp_orbs) = {
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
         for stack in stacks {
@@ -2553,8 +2565,8 @@ pub(crate) fn mined_outcome(
             };
             world.pop_resource(pos, item);
         }
-        // `Block.dropResources` 在掉落之后调 `spawnAfterBreak`：虫蚀方块刷蠹虫。
-        // `Block.dropResources` calls `spawnAfterBreak` after the drops.
+        // `Block.dropResources` 在掉落之后调 `spawnAfterBreak(level, pos, tool, true)`。
+        // `Block.dropResources` calls `spawnAfterBreak(level, pos, tool, true)` after the drops.
         let mut held = ItemStack::new(tool, 1);
         if !tool_enchantments.is_empty() {
             let levels = tool_enchantments
@@ -2574,49 +2586,30 @@ pub(crate) fn mined_outcome(
             held.added = added;
             held.removed = removed;
         }
-        world.spawn_after_break(BlockState(state), pos, &held);
+        if correct {
+            world.spawn_after_break(BlockState(state), pos, &held, true);
+        }
         let mut drops = Vec::new();
+        let mut orbs = Vec::new();
         for id in world.entity_ids() {
-            if let Some(entity) = world.entity(id)
-                && let Some(ground) = entity.ground()
+            let Some(entity) = world.entity(id) else {
+                continue;
+            };
+            if let Some(ground) = entity.ground()
                 && !ground.stack.is_empty()
             {
                 drops.push((ground.stack.item, ground.stack.count));
             }
-        }
-        drops.sort();
-        drops
-    };
-    // 官方 `Block.dropResources` 在 popResource 之后才 `spawnAfterBreak`：先采样
-    // `xpRange`（刷怪笼是 `15 + nextInt(15) + nextInt(15)`），矿石再按工具附魔改值，
-    // 最后 `ExperienceOrb.award` 拆球。
-    // Vanilla's `Block.dropResources` calls `spawnAfterBreak` after popResource: sample
-    // `xpRange` (a spawner draws `15 + nextInt(15) + nextInt(15)`), apply tool enchantments
-    // to the ore branch, then `ExperienceOrb.award` splits it.
-    let xp_orbs = {
-        let random = level.random.source();
-        let mut values = Vec::new();
-        if let Some(spec) =
-            mc_bamboo_blocks::block_experience::spec(BlockState(state).block_id() as u32)
-        {
-            let sampled = spec.sample(random);
-            let mut amount = sampled as f32;
-            if spec.uses_tool_enchantments() {
-                for (name, level) in tool_enchantments {
-                    if *level > 0
-                        && let Some(id) = mc_bamboo_loot::enchantment_id(name)
-                        && let Some(set) = mc_bamboo_loot::block_experience_set(id)
-                    {
-                        amount = set;
-                    }
+            if let mc_bamboo_blocks::entity::EntityKind::ExperienceOrb(orb) = &entity.kind
+                && !entity.removed
+            {
+                for _ in 0..orb.count.max(0) {
+                    orbs.push(orb.value);
                 }
             }
-            let reward = amount as i32;
-            if reward > 0 {
-                values = mc_bamboo_blocks::entity::award_values(random, reward);
-            }
         }
-        values
+        drops.sort();
+        (drops, orbs)
     };
     let spawned = level
         .entities

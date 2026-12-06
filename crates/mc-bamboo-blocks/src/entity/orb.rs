@@ -103,16 +103,44 @@ pub fn award_with_direction(
         if try_merge_to_existing(world, position, value, &spawned) {
             continue;
         }
-        let mut orb = world.prepare_entity(Entity::experience_orb(position, value));
-        push_along(&mut orb, direction);
-        if !world
-            .block_collisions(orb.bounding_box(), orb.collision_context())
-            .is_empty()
-        {
-            unstuck_if_possible(&mut orb, &*world);
-        }
+        let orb = construct(world, position, direction, value);
         spawned.push(world.add_prepared_entity(orb));
     }
+}
+
+/// `level.addFreshEntity(new ExperienceOrb(level, x, y, z, value))`：繁殖、钓鱼和村民交易
+/// 直接构造一颗给定值的球，不拆分、不取 `level.random`、不并进旧球。
+///
+/// `level.addFreshEntity(new ExperienceOrb(level, x, y, z, value))`: breeding, fishing and
+/// villager trades build a single orb of the given value directly, without splitting,
+/// drawing from `level.random` or merging into an existing orb.
+pub fn spawn(world: &mut crate::world::World, position: Vec3, value: i32) -> EntityUid {
+    let orb = construct(world, position, Vec3::default(), value);
+    world.add_prepared_entity(orb)
+}
+
+/// 构造函数 `ExperienceOrb(Level, Vec3, Vec3, int)`：实体自己的四个随机数（[`finish_spawn`]），
+/// 速度和 `direction` 反向时翻过来，位置沿 `direction` 推出半个尺寸，`noCollision` 不成立时
+/// `unstuckIfPossible`。还没放进世界。
+///
+/// The `ExperienceOrb(Level, Vec3, Vec3, int)` constructor: the entity's own four draws
+/// ([`finish_spawn`]), the velocity flipped against `direction`, the position pushed half a
+/// size along it and `unstuckIfPossible` when `noCollision` fails. Not added to the world yet.
+fn construct(
+    world: &mut crate::world::World,
+    position: Vec3,
+    direction: Vec3,
+    value: i32,
+) -> Entity {
+    let mut orb = world.prepare_entity(Entity::experience_orb(position, value));
+    push_along(&mut orb, direction);
+    if !world
+        .block_collisions(orb.bounding_box(), orb.collision_context())
+        .is_empty()
+    {
+        unstuck_if_possible(&mut orb, &*world);
+    }
+    orb
 }
 
 /// `ExperienceOrb.tryMergeToExisting`。

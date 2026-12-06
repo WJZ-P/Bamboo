@@ -16,7 +16,6 @@ use mc_bamboo_data::{
     block_of_state, blocks,
     registries::{block_entity_type as entities, data_component_type as kinds, entity_type},
 };
-use mc_bamboo_loot::block_experience_set;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue},
@@ -59,8 +58,14 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) changes: &'a mut BlockChanges,
     /// 方块实体从物品带来的组件，换了方块就丢，见 [`crate::block_items`]。
     pub(crate) block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
-    /// 这次挖方块的主手物品，读 `processBlockExperience`。
+    /// 这次挖方块的主手物品，`playerWillDestroy` 读它（饰纹陶罐看精准采集）。
     /// 只在 [`RegionLevel::set_break_tool`] 里由挖矿路径设置，其余路径是空手。
+    /// 掉落和 `spawnAfterBreak` 不读它：那一份工具由调用方直接传进去。
+    ///
+    /// The main-hand item of this break, read by `playerWillDestroy` (the decorated pot
+    /// checks silk touch). Only the mining path sets it through
+    /// [`RegionLevel::set_break_tool`]; other paths are bare-handed. The drops and
+    /// `spawnAfterBreak` do not read it: their caller passes that tool explicitly.
     pub(crate) break_tool: mc_bamboo_protocol::item::ItemStack,
     /// 本岛玩家表和按需建好的 `PlayerView` 缓存；改玩家只能经 [`PlayerTable::players_mut`]。
     ///
@@ -275,13 +280,11 @@ impl RegionLevel<'_> {
         }
     }
 
-    /// 官方 `Block.dropResources` 把挖矿者的主手物品一路传给
-    /// `spawnAfterBreak` → `tryDropExperience`；这里在破坏之前把它挂到这次
+    /// 官方 `Block.playerWillDestroy` 读挖矿者的主手物品；这里在破坏之前把它挂到这次
     /// 的方块世界上。别的破坏路径不调用，看到的仍是空手。
     ///
-    /// Official `Block.dropResources` passes the breaker's main-hand item to
-    /// `spawnAfterBreak` → `tryDropExperience`; attach it to this block world
-    /// before the break. Other break paths leave it empty.
+    /// Vanilla `Block.playerWillDestroy` reads the breaker's main-hand item; attach it to
+    /// this block world before the break. Other break paths leave it empty.
     pub(crate) fn set_break_tool(&mut self, tool: mc_bamboo_protocol::item::ItemStack) {
         self.break_tool = tool;
     }
@@ -905,65 +908,12 @@ impl Level for RegionLevel<'_> {
         }
     }
 
-    /// 官方 `BlockState.spawnAfterBreak(..., tool, true)` 的经验部分：
-    /// `xpRange.sample(level.random)`（常数区间不取数）或刷怪笼的两次 `nextInt(15)`，
-    /// 矿石那一支再过一遍工具附魔（精准采集清零），最后
-    /// `ExperienceOrb.award(level, Vec3.atCenterOf(pos), amount)` 拆成球。
-    /// `block_drops` 规则只挡生成球，不挡前面那次取数。
+    /// 官方 `EnchantmentHelper.processBlockExperience`，见 [`mc_bamboo_loot::process_block_experience`]。
     ///
-    /// The experience part of `BlockState.spawnAfterBreak(..., tool, true)`: sample
-    /// `xpRange` from `level.random` (constants draw nothing) or a spawner's two
-    /// `nextInt(15)` draws, pass the ore branch through the tool enchantments (silk touch
-    /// zeroes it), then split it with `ExperienceOrb.award(level, Vec3.atCenterOf(pos),
-    /// amount)`. The `block_drops` rule only suppresses the orbs, not the sample.
-    fn spawn_after_break_random(&mut self, state: BlockState, pos: BlockPos) {
-        let Some(spec) = mc_bamboo_blocks::block_experience::spec(state.block_id() as u32) else {
-            return;
-        };
-        let mut amount = spec.sample(self.random.source());
-        // 官方 `EnchantmentHelper.processBlockExperience`：附魔的
-        // `minecraft:block_experience` 效果可以改掉采样值；26.3 里精准采集
-        // 用 `set(0)` 让矿石不掉经验，时运没有这个效果所以值不变。
-        // `MutableFloat` 按 float 累加，最后截断成 int。刷怪笼的 `popExperience`
-        // 不走这一步。
-        //
-        // Official `EnchantmentHelper.processBlockExperience`: the enchantment's
-        // `minecraft:block_experience` effects may change the sampled value.
-        // In 26.3 silk touch sets it to zero; fortune has no such effect. A spawner's
-        // `popExperience` skips this step.
-        let patch = self.break_tool.patch();
-        if spec.uses_tool_enchantments()
-            && let Some(ComponentValue::Enchantments(levels)) = patch.get(kinds::ENCHANTMENTS)
-        {
-            let mut value = amount as f32;
-            for (id, level) in levels {
-                if *level > 0
-                    && let Some(set) = block_experience_set(*id)
-                {
-                    value = set;
-                }
-            }
-            amount = value as i32;
-        }
-        if amount <= 0 || !self.block_rules.block_drops {
-            return;
-        }
-        let center = Vec3::new(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + 0.5,
-            f64::from(pos.z) + 0.5,
-        );
-        let mut left = amount;
-        while left > 0 {
-            let value = mc_bamboo_blocks::entity::experience_value(left);
-            left -= value;
-            // `ExperienceOrb.tryMergeToExisting` 的 `level.random.nextInt(40)`。
-            let _ = self.random.source().next_int(40);
-            mc_bamboo_blocks::level::LevelEntities::spawn_entity(
-                self,
-                mc_bamboo_blocks::entity::Entity::experience_orb(center, value),
-            );
-        }
+    /// Vanilla `EnchantmentHelper.processBlockExperience`; see
+    /// [`mc_bamboo_loot::process_block_experience`].
+    fn process_block_experience(&mut self, tool: &ItemStack, amount: i32) -> i32 {
+        mc_bamboo_loot::process_block_experience(tool, amount)
     }
 
     fn block_state(&self, pos: BlockPos) -> BlockState {

@@ -69,7 +69,7 @@ pub(crate) struct TestLevel {
     pub(crate) rules: crate::gamerules::BlockGameRules,
     /// `block_loot_drops` 返回的掉落堆，测试 `destroyBlock` 的顺序时用。
     pub(crate) loot: Vec<ItemStack>,
-    /// 每次调用 `block_loot_drops` / `spawn_after_break_random` / `write_block` 时记下的写入数，
+    /// 每次调用 `block_loot_drops` / `process_block_experience` / `write_block` 时记下的写入数，
     /// 用来验证掉落在改方块之前。
     pub(crate) drop_order: Vec<(&'static str, usize)>,
     /// `Level.getWorldBorder()`。默认是官方默认边界。
@@ -693,8 +693,10 @@ impl Level for TestLevel {
         Vec::new()
     }
 
-    fn spawn_after_break_random(&mut self, _state: BlockState, _pos: BlockPos) {
-        self.drop_order.push(("after_break", self.writes.len()));
+    fn process_block_experience(&mut self, _tool: &ItemStack, amount: i32) -> i32 {
+        self.drop_order
+            .push(("block_experience", self.writes.len()));
+        amount
     }
 
     fn set_dispenser_equipment(

@@ -394,8 +394,10 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
     // Vanilla `destroyBlock` takes the block entity before `removeBlock`; the
     // loot table still sees it.
     let block_entity = crate::block_drops::collect_from_region(region, pos);
-    // `Block.tryDropExperience` 要读主手物品上的附魔（精准采集 / 时运）。
-    // `processBlockExperience` reads the enchantments on the main-hand item.
+    // 主手物品：`playerWillDestroy`（饰纹陶罐）、掉落和 `spawnAfterBreak`
+    // （`processBlockExperience`、虫蚀方块）都读它上面的附魔。
+    // The main-hand item: `playerWillDestroy` (decorated pot), the drops and
+    // `spawnAfterBreak` (`processBlockExperience`, infested blocks) read its enchantments.
     let tool = region
         .players
         .get(&snapshot.id)

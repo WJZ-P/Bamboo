@@ -5785,8 +5785,7 @@ pub(crate) fn apply_breed(
     });
     if mob_drops {
         // 繁殖不是 `ExperienceOrb.award`：只生成一颗球，值就是 `1 + nextInt(7)`。
-        let orb = Entity::experience_orb(position, xp);
-        world.spawn_entity(orb);
+        crate::entity::spawn_experience_orb(world, position, xp);
     }
 }
 
