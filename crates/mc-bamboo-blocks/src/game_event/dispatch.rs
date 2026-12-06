@@ -114,11 +114,6 @@ pub struct Delivery {
     pub context: EventContext,
     /// `GameEvent.Context.sourceEntity()`：死亡事件里发出事件的实体。
     pub source_entity: Option<crate::entity::EntityUid>,
-    /// 死亡实体这一刻的基础经验值（`getExperienceReward` 的已建模部分）。
-    /// `None` 表示源不是会掉经验的生物。
-    ///
-    /// The dying mob's base experience reward; `None` for a non-mob source.
-    pub experience: Option<i32>,
 }
 
 /// 把游戏事件投递给能收到它的监听者，返回按官方顺序排好的投递列表。
@@ -134,23 +129,13 @@ pub fn post(
     let Some(table) = world.level().game_event_listeners() else {
         return Vec::new();
     };
-    // `ENTITY_DIE` 的上下文里带着发出事件的实体；催发体监听者要读它的经验值。
-    // 实体此刻正在 tick，可能已经从表里取走，所以从保存的公开视图里取基础经验。
-    // `ENTITY_DIE` carries the dying entity; catalyst listeners read its experience.
-    // The entity may be detached from the table while ticking, so take the base
-    // reward from the preserved public view.
-    let (source_entity, experience) = if event == GameEvent::EntityDie {
-        let uid = context.source_entity;
-        let reward = context.dying.map(|dying| dying.experience).or_else(|| {
-            uid.and_then(|uid| world.level().entity_public(uid))
-                .and_then(|public| match &public.kind {
-                    crate::entity::KindPublic::Mob(mob) => Some(mob.mob_type.xp_reward()),
-                    _ => None,
-                })
-        });
-        (uid, reward)
+    // `ENTITY_DIE` 的上下文里带着发出事件的实体，催发体监听者落地时自己按它查经验。
+    // `ENTITY_DIE` carries its source entity; a catalyst listener resolves the
+    // experience itself when the delivery lands.
+    let source_entity = if event == GameEvent::EntityDie {
+        context.source_entity
     } else {
-        (None, None)
+        None
     };
     collect_candidates(table, world, event, source, context)
         .into_iter()
@@ -161,7 +146,6 @@ pub fn post(
             event,
             context,
             source_entity,
-            experience,
         })
         .collect()
 }

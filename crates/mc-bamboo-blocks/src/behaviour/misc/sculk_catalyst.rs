@@ -302,11 +302,8 @@ impl SculkCatalystEntity {
         world: &mut World<'_>,
         source: Vec3,
         dying: Option<crate::game_event::dispatch::DyingEntity>,
-        experience: Option<i32>,
+        experience: i32,
     ) -> bool {
-        let Some(experience) = experience else {
-            return false;
-        };
         if experience > 0 {
             let above = BlockPos::containing(Vec3::new(source.x, source.y + 0.5, source.z));
             self.spreader.add_cursors(above, experience);
@@ -388,7 +385,7 @@ impl BlockEntity for SculkCatalystEntity {
                 return false;
             };
             world.level_mut().mark_player_experience_consumed(uid);
-            return self.on_entity_die(world, delivery.source, None, Some(experience));
+            return self.on_entity_die(world, delivery.source, None, experience);
         }
         // 2) 表里或刚生成队列里还活着的生物（生物打碎依附实体 / 盔甲架，或仍在表中的生物死亡）：
         // 读并置位 `skip_drop_experience`，免去克隆整行实体。
@@ -419,7 +416,7 @@ impl BlockEntity for SculkCatalystEntity {
             if consumed {
                 return false;
             }
-            return self.on_entity_die(world, delivery.source, Some(dying), Some(dying.experience));
+            return self.on_entity_die(world, delivery.source, Some(dying), dying.experience);
         }
         // 3) 死亡瞬间已从表里临时取走的生物 / 盔甲架：由 `context.dying` 携带快照。
         // 非活体（船、矿车、画、TNT 等）不设 `dying`，直接忽略。
@@ -429,7 +426,7 @@ impl BlockEntity for SculkCatalystEntity {
         let Some(dying) = delivery.context.dying else {
             return false;
         };
-        self.on_entity_die(world, delivery.source, Some(dying), Some(dying.experience))
+        self.on_entity_die(world, delivery.source, Some(dying), dying.experience)
     }
 
     fn pre_remove_side_effects(&mut self, world: &mut World, pos: BlockPos, _state: BlockState) {
