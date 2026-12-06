@@ -31,7 +31,6 @@ use crate::{
 ///
 /// Vanilla keys kept verbatim and written back.
 const PASSTHROUGH: &[&str] = &[
-    "DeathLootTable",
     "data",
     "HasVisualFire",
     "locator_bar_icon",
@@ -314,6 +313,9 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
             put(&mut out, "home_pos", block_pos_tag(pos));
         }
         put(&mut out, "LeftHanded", Tag::Byte(i8::from(mob.left_handed)));
+        if let Some(table) = mob.loot_table.as_deref() {
+            put(&mut out, "DeathLootTable", Tag::String(table.to_owned()));
+        }
         if mob.loot_table_seed != 0 {
             put(
                 &mut out,
@@ -971,7 +973,17 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             mob.brain = Some(brain);
         }
         mob.left_handed = tag::bool_or(tag, "LeftHanded", false);
-        mob.loot_table_seed = tag::long_or(tag, "DeathLootTableSeed", 0);
+        if !matches!(mob.mob_type, MobType::ArmorStand | MobType::Mannequin) {
+            mob.loot_table = match tag::field(tag, "DeathLootTable") {
+                Some(Tag::String(raw)) => {
+                    mc_bamboo_protocol::components::cursor::parse_identifier(raw)
+                        .ok()
+                        .map(String::into_boxed_str)
+                }
+                _ => None,
+            };
+            mob.loot_table_seed = tag::long_or(tag, "DeathLootTableSeed", 0);
+        }
         mob.no_ai = tag::bool_or(tag, "NoAI", false);
         // ---- AgeableMob / Animal / Cow ----
         if mob.mob_type.is_ageable() && mob.mob_type.can_be_a_baby() {
@@ -1922,5 +1934,121 @@ mod tests {
         let data = mob.leash.expect("leash read back");
         assert_eq!(data.holder, None);
         assert_eq!(data.attachment, LeashDelayed::Knot(BlockPos::new(3, 4, 5)));
+    }
+
+    /// `DeathLootTable` / `DeathLootTableSeed` 读写档按官方 `Mob` 字节码：
+    /// 合法资源名规范化、空串成 `minecraft:`、非法或非字符串丢弃、`ArmorStand` / `Mannequin` 忽略。
+    ///
+    /// `DeathLootTable` / `DeathLootTableSeed` round-trip per vanilla `Mob` bytecode:
+    /// valid ids normalize, empty string becomes `minecraft:`, invalid or non-string tags
+    /// are dropped, and `ArmorStand` / `Mannequin` ignore both keys.
+    #[test]
+    fn death_loot_table_nbt_round_trips_and_validates_like_vanilla() {
+        let roundtrip = |id: &str, extra: Vec<(&str, Tag)>| {
+            let mut entries = vec![
+                (
+                    "Pos".to_owned(),
+                    Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+                ),
+                ("UUID".to_owned(), Tag::IntArray(vec![1, 2, 3, 4])),
+            ];
+            for (k, v) in extra {
+                entries.push((k.to_owned(), v));
+            }
+            let input = Tag::Compound(entries);
+            let row = read_mob(&input, id, 3)
+                .expect("reads")
+                .expect("known entity");
+            write_mob(&row.into_entity().split()).expect("writes")
+        };
+
+        // 短名补 `minecraft:`，且键序在 `LeftHanded` 之后、`DeathLootTableSeed` 之前。
+        // Short names gain `minecraft:`, saved right between `LeftHanded` and `DeathLootTableSeed`.
+        let saved = roundtrip(
+            "minecraft:zombie",
+            vec![
+                (
+                    "DeathLootTable",
+                    Tag::String("blocks/diamond_block".to_owned()),
+                ),
+                ("DeathLootTableSeed", Tag::Long(99)),
+            ],
+        );
+        assert_eq!(
+            tag::field(&saved, "DeathLootTable"),
+            Some(&Tag::String("minecraft:blocks/diamond_block".to_owned()))
+        );
+        assert_eq!(
+            tag::field(&saved, "DeathLootTableSeed"),
+            Some(&Tag::Long(99))
+        );
+        let Tag::Compound(entries) = &saved else {
+            panic!("compound");
+        };
+        let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+        let at = |k: &str| keys.iter().position(|c| *c == k).unwrap();
+        assert_eq!(at("DeathLootTable"), at("LeftHanded") + 1);
+        assert_eq!(at("DeathLootTableSeed"), at("DeathLootTable") + 1);
+
+        // 空串和 `empty` 按 `Identifier.CODEC` 都是合法键。
+        // Empty string and `empty` are both valid `Identifier.CODEC` keys.
+        let empty_str = roundtrip(
+            "minecraft:cow",
+            vec![("DeathLootTable", Tag::String(String::new()))],
+        );
+        assert_eq!(
+            tag::field(&empty_str, "DeathLootTable"),
+            Some(&Tag::String("minecraft:".to_owned()))
+        );
+        let empty_key = roundtrip(
+            "minecraft:cow",
+            vec![("DeathLootTable", Tag::String("empty".to_owned()))],
+        );
+        assert_eq!(
+            tag::field(&empty_key, "DeathLootTable"),
+            Some(&Tag::String("minecraft:empty".to_owned()))
+        );
+
+        // 非法资源名或非字符串丢弃；种子为 0 不写，非零种子无表也写。
+        // Invalid ids or non-strings are dropped; seed 0 is omitted, non-zero seed saves alone.
+        let invalid = roundtrip(
+            "minecraft:cow",
+            vec![
+                ("DeathLootTable", Tag::String("INVALID!".to_owned())),
+                ("DeathLootTableSeed", Tag::Long(0)),
+            ],
+        );
+        assert_eq!(tag::field(&invalid, "DeathLootTable"), None);
+        assert_eq!(tag::field(&invalid, "DeathLootTableSeed"), None);
+
+        let seed_only = roundtrip(
+            "minecraft:pig",
+            vec![
+                ("DeathLootTable", Tag::Int(7)),
+                ("DeathLootTableSeed", Tag::Long(-42)),
+            ],
+        );
+        assert_eq!(tag::field(&seed_only, "DeathLootTable"), None);
+        assert_eq!(
+            tag::field(&seed_only, "DeathLootTableSeed"),
+            Some(&Tag::Long(-42))
+        );
+
+        // `ArmorStand` 与 `Mannequin` 不是 `Mob`，两个键都忽略。
+        // `ArmorStand` and `Mannequin` are not `Mob`s and ignore both keys.
+        for non_mob in ["minecraft:armor_stand", "minecraft:mannequin"] {
+            let saved = roundtrip(
+                non_mob,
+                vec![
+                    (
+                        "DeathLootTable",
+                        Tag::String("minecraft:blocks/diamond_block".to_owned()),
+                    ),
+                    ("DeathLootTableSeed", Tag::Long(7)),
+                ],
+            );
+            assert_eq!(tag::field(&saved, "DeathLootTable"), None, "{non_mob}");
+            assert_eq!(tag::field(&saved, "DeathLootTableSeed"), None, "{non_mob}");
+        }
     }
 }

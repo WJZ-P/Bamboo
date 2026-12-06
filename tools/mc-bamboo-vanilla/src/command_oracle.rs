@@ -451,6 +451,9 @@ const ITEM_AND_DATA: &[&str] = &[
     "summon pig 4 -60 6 {DeathLootTable:\"minecraft:entities/blaze\"} ;; loot give @s kill @e[type=pig,limit=1]",
     "summon pig 4 -60 6 {DeathLootTable:\"minecraft:entities/blaze\"} ;; execute as @e[type=cow,limit=1,sort=nearest] run loot give Kitten kill @e[type=pig,limit=1]",
     "summon pig 4 -60 6 {DeathLootTable:\"blocks/dirt\"} ;; loot give @s kill @e[type=pig,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"\"} ;; loot give @s kill @e[type=pig,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"minecraft:empty\"} ;; loot give @s kill @e[type=pig,limit=1]",
+    "summon pig 4 -60 6 {DeathLootTable:\"INVALID!\"} ;; loot give @s kill @e[type=pig,limit=1]",
     "loot spawn 5 -59 5 kill @e[type=cow,limit=1,sort=nearest]",
     "loot replace entity @s hotbar.2 kill @e[type=cow,limit=1,sort=nearest]",
     // 装备和槽位的物品谓词带组件：官方 `EntityEquipmentPredicate` / `SlotsPredicate` 把真实

@@ -2572,6 +2572,10 @@ fn cow_resave_cases() -> Vec<(String, Tag)> {
             ("home_radius", Tag::Int(6)),
             ("home_pos", Tag::IntArray(vec![10, 64, -10])),
             ("LeftHanded", Tag::Byte(1)),
+            (
+                "DeathLootTable",
+                Tag::String("blocks/diamond_block".to_owned()),
+            ),
             ("DeathLootTableSeed", Tag::Long(-77)),
             ("NoAI", Tag::Byte(1)),
             ("Age", Tag::Int(-1200)),
@@ -2597,6 +2601,26 @@ fn cow_resave_cases() -> Vec<(String, Tag)> {
             ("InLove", Tag::Int(512)),
             ("Age", Tag::Int(4000)),
             ("variant", Tag::String("minecraft:cold".to_owned())),
+        ]),
+    ));
+    out.push((
+        "death_loot_empty_string".to_owned(),
+        compound(vec![
+            ("id", Tag::String("minecraft:zombie".to_owned())),
+            ("Pos", doubles([0.5, 64.0, 0.5])),
+            ("UUID", uuid.clone()),
+            ("DeathLootTable", Tag::String(String::new())),
+            ("DeathLootTableSeed", Tag::Long(0)),
+        ]),
+    ));
+    out.push((
+        "death_loot_invalid_id".to_owned(),
+        compound(vec![
+            ("id", Tag::String("minecraft:zombie".to_owned())),
+            ("Pos", doubles([0.5, 64.0, 0.5])),
+            ("UUID", uuid.clone()),
+            ("DeathLootTable", Tag::String("INVALID!".to_owned())),
+            ("DeathLootTableSeed", Tag::Long(55)),
         ]),
     ));
     // 快乐恶魂：`still_timeout` 无条件写；幼年 `Age`、BODY 挽具和元数据状态

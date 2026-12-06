@@ -2171,10 +2171,14 @@ impl Level for RegionLevel<'_> {
             luck: 0.0,
             level: Some(&view),
         };
+        let table = loot
+            .loot_table
+            .as_deref()
+            .unwrap_or_else(|| loot.victim.loot_table());
         let mut stacks = match mc_bamboo_loot::entity_death_drops(
-            loot.victim.loot_table(),
+            table,
             &params,
-            0,
+            loot.loot_table_seed,
             Some(self.loot_sequences),
             self.random.source(),
         ) {

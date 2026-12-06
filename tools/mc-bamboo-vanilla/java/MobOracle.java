@@ -594,6 +594,23 @@ public final class MobOracle {
                     cases++;
                 }
             }
+            if (only == null || only.startsWith("death_loot")) {
+                for (String name : List.of(
+                        "death_loot_custom_seed",
+                        "death_loot_custom_no_seed",
+                        "death_loot_short_id_seed",
+                        "death_loot_default_seed",
+                        "death_loot_empty_string",
+                        "death_loot_empty_key",
+                        "death_loot_invalid_id",
+                        "death_loot_villager_override",
+                        "death_loot_skeleton_seed",
+                        "death_loot_horse_custom")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playDeathLoot(official, out, name);
+                    cases++;
+                }
+            }
             if (only == null || only.equals("bee") || only.startsWith("bee_")) {
                 for (String name : List.of("bee_release_day", "bee_stay_night", "bee_rain",
                         "bee_nectar_honey", "bee_hive_full", "bee_campfire_harvest")) {
@@ -18976,6 +18993,153 @@ public final class MobOracle {
                 + ",\"destroy\":" + destroy + ",\"frames\":" + frames + "]}\n");
         out.flush();
         official.attributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
+    }
+
+    /**
+     * 生物真实死亡读 {@code DeathLootTable} / {@code DeathLootTableSeed}：读入 NBT、
+     * 记下死前存档的两键、真正击杀、比对全部掉落物、死后两键与世界随机源种子。
+     *
+     * Real mob death reading {@code DeathLootTable} / {@code DeathLootTableSeed}: load NBT,
+     * record the saved keys before death, kill the mob, and compare every dropped item,
+     * post-death saved keys and level random seed.
+     */
+    private static void playDeathLoot(Official official, Writer out, String name) throws Exception {
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        String mobKind;
+        String table = null;
+        long seed = 0L;
+        boolean byPlayer = false;
+        switch (name) {
+            case "death_loot_custom_seed" -> {
+                mobKind = "zombie";
+                table = "minecraft:chests/simple_dungeon";
+                seed = 123_456_789L;
+            }
+            case "death_loot_custom_no_seed" -> {
+                mobKind = "cow";
+                table = "minecraft:blocks/diamond_block";
+            }
+            case "death_loot_short_id_seed" -> {
+                mobKind = "pig";
+                table = "entities/cow";
+                seed = 42L;
+            }
+            case "death_loot_default_seed" -> {
+                mobKind = "zombie";
+                seed = 987_654_321L;
+            }
+            case "death_loot_empty_string" -> {
+                mobKind = "cow";
+                table = "";
+            }
+            case "death_loot_empty_key" -> {
+                mobKind = "cow";
+                table = "minecraft:empty";
+            }
+            case "death_loot_invalid_id" -> {
+                mobKind = "cow";
+                table = "INVALID!";
+            }
+            case "death_loot_villager_override" -> {
+                mobKind = "villager";
+                table = "minecraft:blocks/emerald_block";
+            }
+            case "death_loot_skeleton_seed" -> {
+                mobKind = "skeleton";
+                table = "minecraft:entities/blaze";
+                seed = 77L;
+                byPlayer = true;
+            }
+            case "death_loot_horse_custom" -> {
+                mobKind = "horse";
+                table = "minecraft:blocks/gold_block";
+            }
+            default -> throw new IllegalArgumentException("unknown death_loot case: " + name);
+        }
+        Mob mob = switch (mobKind) {
+            case "zombie" -> EntityTypes.ZOMBIE.create(level, EntitySpawnReason.COMMAND);
+            case "cow" -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+            case "pig" -> EntityTypes.PIG.create(level, EntitySpawnReason.COMMAND);
+            case "villager" -> EntityTypes.VILLAGER.create(level, EntitySpawnReason.COMMAND);
+            case "skeleton" -> EntityTypes.SKELETON.create(level, EntitySpawnReason.COMMAND);
+            case "horse" -> EntityTypes.HORSE.create(level, EntitySpawnReason.COMMAND);
+            default -> throw new IllegalArgumentException(mobKind);
+        };
+        mob.setId(FIRST_ID);
+        setRandom(mob, ENTITY_RANDOM_SEED);
+        mob.setUUID(Mth.createInsecureUUID(mob.getRandom()));
+        var input = new net.minecraft.nbt.CompoundTag();
+        var posList = new net.minecraft.nbt.ListTag();
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(0.5));
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(64.0));
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(0.5));
+        input.put("Pos", posList);
+        input.putIntArray("UUID", new int[] {1, 2, 3, 4});
+        input.putBoolean("NoAI", true);
+        if (table != null) {
+            input.putString("DeathLootTable", table);
+        }
+        if (seed != 0L) {
+            input.putLong("DeathLootTableSeed", seed);
+        }
+        mob.load(net.minecraft.world.level.storage.TagValueInput.create(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries, input));
+        var beforeOut = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        mob.saveWithoutId(beforeOut);
+        var beforeTag = beforeOut.buildResult();
+        String beforeTable = beforeTag.getString("DeathLootTable").orElse(null);
+        long beforeSeed = beforeTag.getLongOr("DeathLootTableSeed", 0L);
+
+        net.minecraft.world.damagesource.DamageSource damage;
+        if (byPlayer) {
+            var player = new ServerPlayer(official.server, level,
+                    new GameProfile(new UUID(1L, 99L), "Killer"),
+                    ClientInformation.createDefault());
+            player.setId(FIRST_ID + 1024);
+            player.setPos(1.5, 64.0, 0.5);
+            level.playersList().add(player);
+            level.tracked.add(player);
+            damage = level.damageSources().playerAttack(player);
+        } else {
+            damage = level.damageSources().generic();
+        }
+        mob.hurtServer(level, damage, 100.0F);
+
+        var afterOut = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        mob.saveWithoutId(afterOut);
+        var afterTag = afterOut.buildResult();
+        String afterTable = afterTag.getString("DeathLootTable").orElse(null);
+        long afterSeed = afterTag.getLongOr("DeathLootTableSeed", 0L);
+
+        StringBuilder items = new StringBuilder("[");
+        int count = 0;
+        for (Entity spawned : level.spawned) {
+            if (spawned instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                if (count++ > 0) items.append(',');
+                String itemName = BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).toString();
+                items.append(jsonString(itemName + "x" + item.getItem().getCount()));
+            }
+        }
+        items.append(']');
+
+        out.write("{\"type\":\"deathLoot\",\"name\":" + jsonString(name)
+                + ",\"mob\":" + jsonString(mobKind)
+                + ",\"table\":" + (table == null ? "null" : jsonString(table))
+                + ",\"seed\":" + seed
+                + ",\"byPlayer\":" + byPlayer
+                + ",\"beforeTable\":" + (beforeTable == null ? "null" : jsonString(beforeTable))
+                + ",\"beforeSeed\":" + beforeSeed
+                + ",\"afterTable\":" + (afterTable == null ? "null" : jsonString(afterTable))
+                + ",\"afterSeed\":" + afterSeed
+                + ",\"items\":" + items
+                + ",\"levelSeed\":" + levelSeed(level)
+                + "}\n");
+        out.flush();
     }
 
     private static void playBee(Official official, Writer out, String name) throws Exception {

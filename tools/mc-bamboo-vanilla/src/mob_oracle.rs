@@ -50,6 +50,7 @@ mod breeze;
 mod combat;
 mod copper_golem;
 mod creaking;
+mod death_loot;
 mod egg;
 mod ender_eye;
 mod ender_pearl;
@@ -248,6 +249,7 @@ enum Line {
     BeeFull(Box<bee_full::BeeFullCase>),
     BeeLocate(Box<bee_locate::BeeLocateCase>),
     BeeRelease(Box<bee_release::BeeReleaseCase>),
+    DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
     CopperGolem(Box<copper_golem::CopperGolemCase>),
@@ -2248,10 +2250,14 @@ impl Level for MobLevel {
             luck: 0.0,
             level: None,
         };
+        let table = loot
+            .loot_table
+            .as_deref()
+            .unwrap_or_else(|| loot.victim.loot_table());
         match entity_death_drops(
-            loot.victim.loot_table(),
+            table,
             &params,
-            0,
+            loot.loot_table_seed,
             Some(&self.loot_sequences),
             self.random.source(),
         ) {
@@ -2837,6 +2843,7 @@ impl Report {
                 Line::BeeFull(case) => self.replay_bee_full(&case),
                 Line::BeeLocate(case) => self.replay_bee_locate(&case),
                 Line::BeeRelease(case) => self.replay_bee_release(&case),
+                Line::DeathLoot(case) => self.replay_death_loot(&case),
                 Line::Golem(case) => self.replay_golem(&case),
                 Line::GolemPattern(case) => self.replay_golem_pattern(&case),
                 Line::CopperGolem(case) => self.replay_copper_golem(&case),

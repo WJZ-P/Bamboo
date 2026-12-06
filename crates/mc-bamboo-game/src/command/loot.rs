@@ -462,12 +462,17 @@ fn evaluate(
                     [name.into()],
                 ));
             };
-            let table = region
-                .global
-                .data
-                .loot
-                .table(&table_name)
-                .map_err(|_| fail("command.failed"))?;
+            let table = match region.global.data.loot.table(&table_name) {
+                Ok(table) => table,
+                // 官方 `ReloadableServerRegistries$Holder.getLootTable`：未知表（如 `minecraft:empty`
+                // 或 `minecraft:`）返回 `LootTable.EMPTY`，掉 0 件并正常成功。
+                // Vanilla `ReloadableServerRegistries$Holder.getLootTable` returns `LootTable.EMPTY`
+                // for unknown keys (such as `minecraft:empty` or `minecraft:`), yielding zero drops.
+                Err(mc_bamboo_loot::LootError::UnknownTable(_)) => {
+                    return Ok((Vec::new(), Some(table_name)));
+                }
+                Err(_) => return Err(fail("command.failed")),
+            };
             let origin = command_source.position;
             let mut params =
                 LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
@@ -596,18 +601,14 @@ fn entity_loot_table(region: &CommandWorld<'_>, target: select::Target) -> Optio
         select::Target::World(uid) => {
             let entities = &region.holder(target).entities;
             let public = entities.public_at(uid)?;
-            // `DeathLootTable` 原样留在生物的保留键里，只有生物才去取整个实体来读。
-            // `DeathLootTable` stays verbatim among the mob's kept keys; only mobs pay for
-            // fetching the whole entity to read it.
+            // `DeathLootTable` 读档时已规范化并存在 `Mob.loot_table`，只有生物才取整个实体。
+            // `DeathLootTable` is parsed on load into `Mob.loot_table`; only mobs fetch the full entity.
             if matches!(public.kind, KindPublic::Mob(_))
                 && let Some(entity) = entities.get(uid)
                 && let EntityKind::Mob(mob) = &entity.kind
-                && let Some((_, mc_bamboo_nbt::Tag::String(table))) = mob
-                    .passthrough
-                    .iter()
-                    .find(|(key, _)| key == "DeathLootTable")
+                && let Some(table) = mob.loot_table.as_deref()
             {
-                return Some(namespaced(table));
+                return Some(table.to_owned());
             }
             public.kind.entity_type()
         }
@@ -618,15 +619,6 @@ fn entity_loot_table(region: &CommandWorld<'_>, target: select::Target) -> Optio
         return None;
     }
     Some(format!("minecraft:entities/{path}"))
-}
-
-/// 没写命名空间的资源名按 `minecraft:`。
-fn namespaced(name: &str) -> String {
-    if name.contains(':') {
-        name.to_owned()
-    } else {
-        format!("minecraft:{name}")
-    }
 }
 
 /// `EntityTypes` 里调了 `EntityType.Builder.noLootTable()` 的类型（26.3 字节码，按字母排）。
