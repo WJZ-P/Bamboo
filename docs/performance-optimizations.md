@@ -8564,12 +8564,17 @@ uuid → [统计, 进度]），进服时优先用它，而不是连接层读到�
 - 段内顺序：官方是实体进段的先后，这里用 uid 近似（已有的 `for_each_in_section_order` 同样）；
   `Visibility.isAccessible` 的段筛选没有对应（Bamboo 的表里没有不可访问的段）；碰撞箱比 4 格还高 /
   比 4 格还宽的实体从更远的段伸进来时官方漏掉，新查询照样漏掉。
-- 试炼刷怪笼：`currentMobs` 官方是 `HashSet<UUID>` 的迭代顺序，这里是 UUID 升序；玩家表没按
-  `detectedPlayers`、创造 / 旁观、活着筛；官方每刻先从战利品表抽一件（消耗 `level.random`）再看冷却，
-  Bamboo 先看冷却。
-- 拴绳结点击和 `bindPlayerMobs` 都没发 `GameEvent.BLOCK_ATTACH`。
+- 试炼刷怪笼：`currentMobs` 官方是 `HashSet<UUID>` 的迭代顺序，这里是 UUID 升序（仍是已知差异）；
+  玩家表没按 `detectedPlayers`、创造 / 旁观、活着筛；官方每刻先从战利品表抽一件（消耗 `level.random`）
+  再看冷却，Bamboo 先看冷却。后两项已在分支 `trial-spawner-leash` 修掉：探测走共用的
+  `level::trial_spawner_detects`（`PlayerDetector.NO_CREATIVE_PLAYERS`），不祥物品先抽再看冷却、
+  `dispensing` 缓存，奖励走战利品表自己的 `random_sequence`，`mob-oracle` 加了创造 / 旁观、不祥、
+  两名玩家三组对拍。
+- 拴绳结点击和 `bindPlayerMobs` 都没发 `GameEvent.BLOCK_ATTACH`。已修（同一分支），顺带补上潜行转拴的
+  `ENTITY_ACTION` 和解开玩家牵引的 `ENTITY_INTERACT`；`mob-oracle` 的 `leash_event_*` 六组比事件序列和
+  附近幽匿感测体。
 - `World::nearby_leashed_to`（剪刀剪生物用）走 `for_each_in_section_order`，跨段的实体会重复出现；
-  第二次 `begin_drop_leash` 返回空，没有可见影响。
+  第二次 `begin_drop_leash` 返回空，没有可见影响。已改走 `leashed_in_area`（按家段各访问一次）。
 
 ### 56.5 对照
 

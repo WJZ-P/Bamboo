@@ -397,4 +397,246 @@ impl Report {
             case.frames.len()
         );
     }
+
+    pub(super) fn replay_leash_event(&mut self, case: &LeashEventCase) {
+        use mc_bamboo_blocks::{
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            entity::mob::interact::MobInteractRequest,
+            state::{POWER, SCULK_SENSOR_PHASE, SculkSensorPhase},
+        };
+        use mc_bamboo_core::Hand;
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+
+        self.cases += 1;
+        let fence = BlockPos::new(case.fence[0], case.fence[1], case.fence[2]);
+        let sensor = BlockPos::new(case.sensor[0], case.sensor[1], case.sensor[2]);
+        let player_id = 1025;
+        let player_uuid = ((1_u128 << 64) | 2).to_be_bytes();
+        let mut pview = player_view(player_id, Vec3::new(2.5, 64.0, 0.5));
+        if case.name == "leash_event_mob_transfer" {
+            pview.sneaking = true;
+        }
+        let mut level = MobLevel {
+            raid: None,
+            blocks: case
+                .blocks
+                .iter()
+                .map(|&[x, y, z, state]| (BlockPos::new(x, y, z), BlockState(state as u32)))
+                .collect(),
+            random: LevelRandom::new(1),
+            loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
+            looting: Vec::new(),
+            rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
+            facts: ZombieFacts {
+                difficulty: 2,
+                ..ZombieFacts::default()
+            },
+            natural_spawn: None,
+            biome: None,
+            redstone: mc_bamboo_blocks::RedstoneMemory::default(),
+            block_entities: BlockEntities::default(),
+            block_events: BlockEvents::default(),
+            game_event_listeners: Default::default(),
+            warden_warnings: Default::default(),
+            darkness_ticks: 0,
+            containers: Default::default(),
+            container_open_counts: Default::default(),
+            explosion_break: 0,
+            shoulder: Default::default(),
+            poi: mc_bamboo_world::poi::PoiStore::new(),
+            entities: Entities::with_next_id(1),
+            players: vec![pview],
+            game: None,
+            inhabited: Default::default(),
+            mob_teams: Default::default(),
+            ignore_bed_monsters: false,
+            short_hunger: false,
+            wrong_was_hurt: false,
+        };
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        let (cow1, cow2, knot);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+            cow1 = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.5, 64.0, 0.5)));
+            world.with_entity_mut(cow1, &mut |e| {
+                e.set_uuid(1_u128.to_be_bytes());
+                if let Some(mob) = e.kind.mob_mut() {
+                    mob.no_ai = true;
+                }
+            });
+            knot = if matches!(
+                case.name.as_str(),
+                "leash_event_knot_tie" | "leash_event_knot_untie" | "leash_event_knot_shear"
+            ) {
+                Some(world.spawn_entity(Entity::leash_knot(fence)))
+            } else {
+                None
+            };
+            cow2 = if case.name == "leash_event_mob_transfer" {
+                let id = world
+                    .spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(3.5, 64.0, 0.5)));
+                world.with_entity_mut(id, &mut |e| {
+                    e.set_uuid(2_u128.to_be_bytes());
+                    if let Some(mob) = e.kind.mob_mut() {
+                        mob.no_ai = true;
+                    }
+                });
+                Some(id)
+            } else {
+                None
+            };
+            match case.name.as_str() {
+                "leash_event_bind_fence"
+                | "leash_event_knot_tie"
+                | "leash_event_mob_transfer"
+                | "leash_event_mob_untie" => {
+                    world.with_entity_mut(cow1, &mut |e| {
+                        if let Some(mob) = e.kind.mob_mut() {
+                            mob.leash =
+                                Some(LeashData::new(player_id, LeashDelayed::Entity(player_uuid)));
+                        }
+                    });
+                }
+                "leash_event_knot_untie" | "leash_event_knot_shear" => {
+                    let knot_id = knot.expect("knot created");
+                    world.with_entity_mut(cow1, &mut |e| {
+                        if let Some(mob) = e.kind.mob_mut() {
+                            mob.leash = Some(LeashData::new(knot_id, LeashDelayed::Knot(fence)));
+                        }
+                    });
+                }
+                _ => {}
+            }
+        }
+        level.game_event_listeners.observed = Some(Vec::new());
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            match case.name.as_str() {
+                "leash_event_bind_fence" => {
+                    mc_bamboo_blocks::entity::leash_knot::bind_player_mobs(
+                        &mut world, player_id, fence,
+                    );
+                }
+                "leash_event_knot_tie" | "leash_event_knot_untie" => {
+                    world.interact_knot(
+                        knot.expect("knot"),
+                        player_id,
+                        player_uuid,
+                        &ItemStack::empty(),
+                        Hand::Main,
+                        false,
+                    );
+                }
+                "leash_event_knot_shear" => {
+                    world.interact_knot(
+                        knot.expect("knot"),
+                        player_id,
+                        player_uuid,
+                        &ItemStack::new(items::SHEARS, 1),
+                        Hand::Main,
+                        false,
+                    );
+                }
+                "leash_event_mob_transfer" => {
+                    let req = MobInteractRequest {
+                        player_uid: player_id,
+                        player_uuid,
+                        hand: Hand::Main,
+                        held: ItemStack::empty(),
+                        creative: false,
+                        position: Vec3::new(2.5, 64.0, 0.5),
+                        player_height: 1.8,
+                        sneaking: true,
+                        difficulty: 2,
+                        spectator: false,
+                        hit_pos: None,
+                    };
+                    world.interact_mob(cow2.expect("cow2"), &req);
+                }
+                "leash_event_mob_untie" => {
+                    let req = MobInteractRequest {
+                        player_uid: player_id,
+                        player_uuid,
+                        hand: Hand::Main,
+                        held: ItemStack::empty(),
+                        creative: false,
+                        position: Vec3::new(2.5, 64.0, 0.5),
+                        player_height: 1.8,
+                        sneaking: false,
+                        difficulty: 2,
+                        spectator: false,
+                        hit_pos: None,
+                    };
+                    world.interact_mob(cow1, &req);
+                }
+                _ => {}
+            }
+            world.drain_effects();
+        }
+        let ours_events: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, _)| {
+                format!(
+                    "{}@{},{},{}",
+                    event.full_name(),
+                    egg::SpawnEggDataCase::java_double(at.x),
+                    egg::SpawnEggDataCase::java_double(at.y),
+                    egg::SpawnEggDataCase::java_double(at.z),
+                )
+            })
+            .collect();
+        if ours_events != case.events {
+            self.mismatch(format!(
+                "{} events: official {:?}, bamboo {ours_events:?}",
+                case.name, case.events
+            ));
+        }
+        self.steps += 1;
+        for (i, expected) in case.sensor_frames.iter().enumerate() {
+            let now = 1001 + i as i64;
+            ticks.set_time(now);
+            let _ = mc_bamboo_blocks::run_due_ticks(&mut level, &mut ticks, now);
+            let _ = mc_bamboo_blocks::run_block_entity_tick(&mut level, &mut ticks);
+            let world = World::new(&mut level, &mut ticks);
+            let state = world.block_state(sensor);
+            let phase = match state.get(SCULK_SENSOR_PHASE) {
+                SculkSensorPhase::Inactive => 0,
+                SculkSensorPhase::Active => 1,
+                SculkSensorPhase::Cooldown => 2,
+            };
+            let power = state.get(POWER);
+            let freq = world
+                .block_entity::<SculkSensorEntity>(sensor)
+                .map(|entity| entity.last_frequency())
+                .unwrap_or(0);
+            let ours = [phase, power, freq];
+            if ours != *expected {
+                self.mismatch(format!(
+                    "{} sensor tick {}: official {expected:?}, bamboo {ours:?}",
+                    case.name,
+                    i + 1
+                ));
+            }
+            self.steps += 1;
+        }
+        println!("{}: {} sensor ticks", case.name, case.sensor_frames.len());
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LeashEventCase {
+    name: String,
+    blocks: Vec<[i32; 4]>,
+    fence: [i32; 3],
+    sensor: [i32; 3],
+    events: Vec<String>,
+    sensor_frames: Vec<[i32; 3]>,
 }

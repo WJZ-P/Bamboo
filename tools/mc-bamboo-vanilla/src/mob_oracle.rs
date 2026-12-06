@@ -207,6 +207,7 @@ enum Line {
     StriderDismount(pig_ride::DismountCase),
     LlamaSpit(Box<llama_spit::LlamaSpitCase>),
     Leash(Box<leash::LeashCase>),
+    LeashEvent(leash::LeashEventCase),
     HappyGhast(Box<happy_ghast::HappyGhastCase>),
     HappyGhastSave(happy_ghast::HappyGhastSaveCase),
     HappyGhastAi(Box<happy_ghast_ai::HappyGhastAiCase>),
@@ -1270,6 +1271,10 @@ struct ZombieFacts {
     ///
     /// Player 0's state under the sleep script (uid, asleep, `sleepCounter`).
     player_sleep: Option<(i32, bool, i32)>,
+    /// 试炼刷怪笼对拍给玩家挂的不祥效果：`(trial_omen, bad_omen_amplifier)`。
+    ///
+    /// Ominous effects on the trial spawner oracle player: `(trial_omen, bad_omen_amplifier)`.
+    trial_spawner_omen: (bool, Option<i32>),
 }
 
 /// 给生物穿上带指定附魔的靴子，和官方场景的 `ItemStack.enchant` 一致。
@@ -2313,16 +2318,15 @@ impl Level for MobLevel {
         };
         let mut out = Vec::new();
         for player in &views {
-            if player.spectator || player.creative {
-                continue;
-            }
-            // 官方 `PlayerDetector.NO_CREATIVE_PLAYERS`：`blockPosition().closerThan(pos, range)`
-            // 用整块坐标的平方距离，`< range²`。
-            let block = BlockPos::containing(player.position);
-            let dx = i64::from(block.x - pos.x);
-            let dy = i64::from(block.y - pos.y);
-            let dz = i64::from(block.z - pos.z);
-            if (dx * dx + dy * dy + dz * dz) as f64 >= range * range {
+            // 和游戏层同一个筛选，对拍比的就是真实服务端的条件。
+            // The game layer's own filter, so the oracle checks the real condition.
+            if !mc_bamboo_blocks::level::trial_spawner_detects(
+                pos,
+                range,
+                player.position,
+                player.creative,
+                player.spectator,
+            ) {
                 continue;
             }
             let eye = Vec3::new(
@@ -2332,8 +2336,8 @@ impl Level for MobLevel {
             );
             out.push(mc_bamboo_blocks::level::TrialSpawnerPlayer {
                 uuid: player.uuid.unwrap_or_default(),
-                trial_omen: false,
-                bad_omen_amplifier: None,
+                trial_omen: self.facts.trial_spawner_omen.0,
+                bad_omen_amplifier: self.facts.trial_spawner_omen.1,
                 eye_position: eye,
             });
         }
@@ -2345,10 +2349,17 @@ impl Level for MobLevel {
             .entities
             .uid_by_uuid(&uuid)
             .and_then(|uid| self.entities.public_at(uid))
-            .filter(|public| matches!(public.kind, KindPublic::Mob(_)))
         else {
             return true;
         };
+        let alive = !public.removed
+            && match &public.kind {
+                KindPublic::Mob(mob) => mob.health > 0.0,
+                _ => true,
+            };
+        if !alive {
+            return true;
+        }
         let block = BlockPos::containing(public.position);
         let dx = i64::from(block.x - pos.x);
         let dy = i64::from(block.y - pos.y);
@@ -2409,7 +2420,12 @@ impl Level for MobLevel {
             return false;
         };
         let params = mc_bamboo_loot::LootParams::new(0.0);
-        let Ok(stacks) = table.get_random_items(&params, self.random.source()) else {
+        let Ok(stacks) = table.get_random_items_with_seed(
+            &params,
+            0,
+            Some(&self.loot_sequences),
+            self.random.source(),
+        ) else {
             return false;
         };
         if stacks.is_empty() {
@@ -2941,6 +2957,7 @@ impl Report {
                 Line::ParrotShoulder(case) => self.replay_parrot_shoulder(&case),
                 Line::LlamaSpit(case) => self.replay_llama_spit(&case),
                 Line::Leash(case) => self.replay_leash(&case),
+                Line::LeashEvent(case) => self.replay_leash_event(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),
@@ -3443,6 +3460,7 @@ impl Report {
                 spawner_light: None,
                 compare_equipment: case.pickup_loot || case.name.starts_with("fox_stew_"),
                 player_sleep: None,
+                trial_spawner_omen: (false, None),
             },
             natural_spawn: None,
             biome: None,

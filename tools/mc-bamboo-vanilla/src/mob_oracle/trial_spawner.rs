@@ -39,10 +39,26 @@ pub(super) struct TrialSpawnerCase {
     entity: String,
     total_mobs: i32,
     simultaneous_mobs: i32,
+    #[serde(default)]
+    added_per_player: i32,
     cooldown_length: i32,
     player_range: i32,
+    #[serde(default = "default_item_spawner_ticks")]
+    ticks_between_item_spawners: i64,
+    #[serde(default)]
+    bad_omen_tick: i32,
     kill_tick: i32,
+    #[serde(default)]
+    mode_test: bool,
+    #[serde(default)]
+    ominous_test: bool,
+    #[serde(default)]
+    multi_test: bool,
     frames: Vec<TrialSpawnerFrame>,
+}
+
+fn default_item_spawner_ticks() -> i64 {
+    160
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -59,12 +75,22 @@ struct TrialSpawnerFrame {
     ///
     /// The mobs spawned this tick as `[entity_type, x bits, y bits, z bits]`.
     spawned: Vec<[i64; 4]>,
+    /// 这一刻生成的不祥物品生成器：`[item, x 位, y 位, z 位]`。
+    ///
+    /// The ominous item spawners created this tick as `[item, x bits, y bits, z bits]`.
+    #[serde(default)]
+    ominous_items: Vec<[i64; 4]>,
     /// 这一刻弹出的奖励：`[item, count]`。
     ///
     /// The rewards ejected this tick as `[item, count]`.
     ejected: Vec<[i32; 2]>,
     /// 世界事件：`[type, x, y, z, data]`。
     events: Vec<[i32; 5]>,
+    /// 这一刻发出的游戏事件。
+    ///
+    /// Game events emitted this tick.
+    #[serde(default)]
+    game_events: Vec<String>,
     seed: i64,
 }
 
@@ -99,9 +125,9 @@ impl TrialSpawnerCase {
             piglin_safe_armor: false,
             alive: true,
             spectator: false,
-            game_mode: 0,
+            game_mode: if self.mode_test { 1 } else { 0 },
             mining_fatigue: None,
-            creative: false,
+            creative: self.mode_test,
             sneaking: false,
             sprinting: false,
             swimming: false,
@@ -119,6 +145,14 @@ impl TrialSpawnerCase {
         };
         if broken == "trial_spawner_far_player" {
             player.position = Vec3::new(self.player[0] + 30.0, self.player[1], self.player[2]);
+        }
+        let mut players = vec![player];
+        if self.multi_test {
+            let mut second = players[0];
+            second.uuid = Some(((1_u128 << 64) | 3).to_be_bytes());
+            second.uid = (1 << 24) + 1025;
+            second.position = Vec3::new(1.5, 64.0, 0.5);
+            players.push(second);
         }
         MobLevel {
             raid: None,
@@ -146,7 +180,7 @@ impl TrialSpawnerCase {
             darkness_ticks: 0,
             poi: mc_bamboo_world::poi::PoiStore::new(),
             entities: EntityStore::new(),
-            players: vec![player],
+            players,
             game: None,
             wrong_was_hurt: false,
             inhabited: HashMap::new(),
@@ -170,21 +204,29 @@ impl TrialSpawnerCase {
             "entity".to_owned(),
             Tag::Compound(vec![("id".to_owned(), Tag::String(kind.to_owned()))]),
         )]);
+        let loot_tables_to_eject = if self.ominous_test {
+            vec![
+                Weighted::new("minecraft:spawners/trial_chamber/consumables".to_owned(), 1),
+                Weighted::new("minecraft:spawners/trial_chamber/key".to_owned(), 1),
+            ]
+        } else {
+            vec![Weighted::new(
+                "minecraft:spawners/trial_chamber/key".to_owned(),
+                1,
+            )]
+        };
         let normal = Config {
             spawn_range: 4,
             total_mobs: self.total_mobs as f32,
             simultaneous_mobs: self.simultaneous_mobs as f32,
-            total_mobs_added_per_player: 0.0,
-            simultaneous_mobs_added_per_player: 0.0,
+            total_mobs_added_per_player: self.added_per_player as f32,
+            simultaneous_mobs_added_per_player: self.added_per_player as f32,
             ticks_between_spawn: 40,
             spawn_potentials: vec![Weighted::new(spawn_data, 1)],
-            loot_tables_to_eject: vec![Weighted::new(
-                "minecraft:spawners/trial_chamber/key".to_owned(),
-                1,
-            )],
+            loot_tables_to_eject,
             items_to_drop_when_ominous:
                 "minecraft:spawners/trial_chamber/items_to_drop_when_ominous".to_owned(),
-            ticks_between_item_spawners: 160,
+            ticks_between_item_spawners: self.ticks_between_item_spawners,
             raw: Tag::Compound(Vec::new()),
         };
         let config = FullConfig {
@@ -225,8 +267,24 @@ impl Report {
 
         for (index, expected) in case.frames.iter().enumerate() {
             let mut ours_events: Vec<[i32; 5]> = Vec::new();
+            let mut ours_game_events: Vec<String> = Vec::new();
             if index > 0 {
                 ticks.set_time(1000 + index as i64);
+                level.game_event_listeners.observed = Some(Vec::new());
+                if case.mode_test {
+                    if index == 41 {
+                        level.players[0].creative = false;
+                        level.players[0].spectator = true;
+                        level.players[0].game_mode = 3;
+                    } else if index == 81 {
+                        level.players[0].creative = false;
+                        level.players[0].spectator = false;
+                        level.players[0].game_mode = 0;
+                    }
+                }
+                if case.bad_omen_tick > 0 && index == case.bad_omen_tick as usize {
+                    level.facts.trial_spawner_omen.1 = Some(1);
+                }
                 // 到点把已刷出的怪全部清掉，模拟被打死。
                 // 改坏确认 `trial_spawner_no_kill`：故意不清怪，让状态机永远停在 active。
                 if case.kill_tick > 0
@@ -247,23 +305,52 @@ impl Report {
                 {
                     let mut world = World::new(&mut level, &mut ticks);
                     world.tick_block_entities();
-                    for effect in world.into_effects() {
-                        if let mc_bamboo_blocks::Effect::LevelEvent {
-                            event, pos, data, ..
-                        } = effect
-                        {
-                            ours_events.push([event, pos.x, pos.y, pos.z, data]);
+                    let effects = world.into_effects();
+                    for effect in effects {
+                        match effect {
+                            mc_bamboo_blocks::Effect::LevelEvent {
+                                event, pos, data, ..
+                            } => {
+                                ours_events.push([event, pos.x, pos.y, pos.z, data]);
+                            }
+                            mc_bamboo_blocks::Effect::TrialSpawnerTransformBadOmen { .. } => {
+                                level.facts.trial_spawner_omen = (true, None);
+                            }
+                            _ => {}
                         }
                     }
                 }
+                ours_game_events = level
+                    .game_event_listeners
+                    .observed
+                    .take()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(event, at, _)| {
+                        format!(
+                            "{}@{},{},{}",
+                            event.full_name(),
+                            egg::SpawnEggDataCase::java_double(at.x),
+                            egg::SpawnEggDataCase::java_double(at.y),
+                            egg::SpawnEggDataCase::java_double(at.z),
+                        )
+                    })
+                    .collect();
             }
             let spawned_now = level.entities.take_spawn_snapshots();
             let mut spawned: Vec<[i64; 4]> = Vec::new();
+            let mut ominous_items: Vec<[i64; 4]> = Vec::new();
             let mut ejected: Vec<[i32; 2]> = Vec::new();
             for public in &spawned_now {
                 match &public.kind {
                     KindPublic::Mob(mob) => spawned.push([
                         i64::from(mob.mob_type.entity_type()),
+                        public.position.x.to_bits() as i64,
+                        public.position.y.to_bits() as i64,
+                        public.position.z.to_bits() as i64,
+                    ]),
+                    KindPublic::OminousItemSpawner(stack) => ominous_items.push([
+                        i64::from(stack.item),
                         public.position.x.to_bits() as i64,
                         public.position.y.to_bits() as i64,
                         public.position.z.to_bits() as i64,
@@ -286,8 +373,10 @@ impl Report {
                 next_mob_spawns_at: spawner.data.next_mob_spawns_at,
                 total_mobs_spawned: spawner.data.total_mobs_spawned,
                 spawned,
+                ominous_items,
                 ejected,
                 events: ours_events,
+                game_events: ours_game_events,
                 seed: level.random.source().seed(),
             };
             if ours != *expected {

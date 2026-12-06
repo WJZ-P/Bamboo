@@ -453,6 +453,20 @@ pub fn leash_interact(
             tied |= attached;
         }
         if tied {
+            // `level.gameEvent(ENTITY_ACTION, blockPosition(), Context.of(player))`：在自己
+            // 所在那一格的中心，先于放音。
+            // At the centre of this entity's block, before the sound.
+            let block = me.block_position();
+            leash_game_event(
+                world,
+                crate::game_event::GameEvent::EntityAction,
+                Vec3::new(
+                    f64::from(block.x) + 0.5,
+                    f64::from(block.y) + 0.5,
+                    f64::from(block.z) + 0.5,
+                ),
+                req,
+            );
             mob.events().push(MobEvent::Sound {
                 sound: "minecraft:item.lead.tied",
                 volume: 1.0,
@@ -497,6 +511,14 @@ pub fn leash_interact(
         } else {
             super::leash::drop_leash_world(world, me, mob);
         }
+        // `gameEvent(ENTITY_INTERACT, player)`：在自己的位置，先于放音。
+        // At this entity's position, before the sound.
+        leash_game_event(
+            world,
+            crate::game_event::GameEvent::EntityInteract,
+            me.position,
+            req,
+        );
         mob.events().push(MobEvent::Sound {
             sound: "minecraft:item.lead.untied",
             volume: 1.0,
@@ -547,6 +569,28 @@ pub fn leash_interact(
         });
     }
     None
+}
+
+/// 拴绳分支里以交互玩家为源的游戏事件（`GameEvent.Context.of(player)`）。
+///
+/// A leash-branch game event sourced by the interacting player.
+fn leash_game_event(
+    world: &mut World,
+    event: crate::game_event::GameEvent,
+    at: Vec3,
+    req: &MobInteractRequest,
+) {
+    world.game_event(
+        event,
+        at,
+        crate::game_event::dispatch::EventContext {
+            sneaking: req.sneaking,
+            spectator: req.spectator,
+            source_player: Some(req.player_uid),
+            source_entity: Some(req.player_uid),
+            ..Default::default()
+        },
+    );
 }
 
 /// 牵引者是不是玩家。

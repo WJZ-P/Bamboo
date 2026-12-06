@@ -600,16 +600,18 @@ impl Level for RegionLevel<'_> {
         range: f64,
     ) -> Vec<mc_bamboo_blocks::level::TrialSpawnerPlayer> {
         use mc_bamboo_data::registries::mob_effect;
-        let center = Vec3::new(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + 0.5,
-            f64::from(pos.z) + 0.5,
-        );
-        let squared = range * range;
+        // `PlayerDetector.NO_CREATIVE_PLAYERS`：排除创造和旁观，按脚底整块算距离。
+        // `PlayerDetector.NO_CREATIVE_PLAYERS`: no creative or spectator, distance by feet block.
         let mut out = Vec::new();
         for player in self.players.values() {
             let position = player.position();
-            if position.distance_to_sqr(center) > squared {
+            if !mc_bamboo_blocks::level::trial_spawner_detects(
+                pos,
+                range,
+                position,
+                player.game_mode == GameMode::Creative,
+                player.game_mode == GameMode::Spectator,
+            ) {
                 continue;
             }
             let eye = Vec3::new(position.x, position.y + player.eye_height(), position.z);
@@ -628,11 +630,18 @@ impl Level for RegionLevel<'_> {
             .entities
             .uid_by_uuid(&uuid)
             .and_then(|uid| self.entities.public_at(uid))
-            .filter(|public| matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_)))
         else {
             return true;
         };
-        // `blockPosition().distSqr(pos) > MAX_MOB_TRACKING_DISTANCE_SQR`（47²）。
+        // `TrialSpawner.shouldMobBeUntracked`：`!entity.isAlive() || blockPosition().distSqr(pos) > 47²`。
+        let alive = !public.removed
+            && match &public.kind {
+                mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.health > 0.0,
+                _ => true,
+            };
+        if !alive {
+            return true;
+        }
         let mob = public.block_position();
         let dx = i64::from(mob.x - pos.x);
         let dy = i64::from(mob.y - pos.y);
@@ -701,7 +710,16 @@ impl Level for RegionLevel<'_> {
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
-        let Ok(stacks) = table.get_random_items(&params, self.random.source()) else {
+        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
+        // 走表的 `random_sequence`，不消耗 `level.random`。
+        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
+        // `random_sequence` instead of consuming `level.random`.
+        let Ok(stacks) = table.get_random_items_with_seed(
+            &params,
+            0,
+            Some(self.loot_sequences),
+            self.random.source(),
+        ) else {
             return false;
         };
         if stacks.is_empty() {
@@ -2740,6 +2758,88 @@ mod tests {
         assert_ne!(
             first, second,
             "the level seed must feed the dispensing loot table"
+        );
+    }
+
+    /// 试炼刷怪笼的玩家筛选照官方 `PlayerDetector.NO_CREATIVE_PLAYERS`：排除创造和旁观，
+    /// 距离按整块坐标的平方距离 `< range²`。
+    ///
+    /// Trial spawner player detection follows vanilla `PlayerDetector.NO_CREATIVE_PLAYERS`:
+    /// exclude creative and spectator players, using block-position `distSqr < range²`.
+    #[test]
+    fn trial_spawner_players_excludes_creative_spectator_and_uses_block_distance() {
+        use crate::{inbound::PlayerId, player::Player};
+        use mc_bamboo_blocks::Level;
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+        let mut region = Region::new(2, 20, false);
+        let add = |region: &mut Region, id: i32, u: u128, mode: GameMode, pos: Vec3| {
+            let player = Player::new(
+                PlayerId(id),
+                uuid::Uuid::from_u128(u),
+                format!("P{id}"),
+                mode,
+                ClientInformation::default(),
+                pos,
+            );
+            region.insert_player(player);
+        };
+        let pos = BlockPos::new(0, 64, 0);
+        // 创造、旁观即使紧贴刷怪笼也不能被探测到。
+        // Creative and spectator players right next to the spawner must not be detected.
+        add(
+            &mut region,
+            1001,
+            1,
+            GameMode::Creative,
+            Vec3::new(1.5, 64.0, 0.5),
+        );
+        add(
+            &mut region,
+            1002,
+            2,
+            GameMode::Spectator,
+            Vec3::new(1.5, 64.0, 0.5),
+        );
+        // 整块坐标 (14, 64, 0) 距 (0, 64, 0) 平方距离 196 == 14²，不满足 `< range²`。
+        // BlockPos (14, 64, 0) has distSqr 196 == 14², which fails `< range²`.
+        add(
+            &mut region,
+            1003,
+            3,
+            GameMode::Survival,
+            Vec3::new(14.0, 64.0, 0.5),
+        );
+        // 整块坐标 (13, 64, 0) 平方距离 169 < 196，且冒险模式也算有效玩家。
+        // BlockPos (13, 64, 0) has distSqr 169 < 196, and adventure players are detected.
+        add(
+            &mut region,
+            1004,
+            4,
+            GameMode::Survival,
+            Vec3::new(13.9, 64.0, 0.5),
+        );
+        add(
+            &mut region,
+            1005,
+            5,
+            GameMode::Adventure,
+            Vec3::new(2.0, 64.0, 0.5),
+        );
+
+        let (level, _ticks) = region.block_level();
+        let detected: Vec<[u8; 16]> = level
+            .trial_spawner_players(pos, 14.0)
+            .into_iter()
+            .map(|p| p.uuid)
+            .collect();
+        assert_eq!(
+            detected,
+            vec![
+                *uuid::Uuid::from_u128(4).as_bytes(),
+                *uuid::Uuid::from_u128(5).as_bytes(),
+            ]
         );
     }
 }

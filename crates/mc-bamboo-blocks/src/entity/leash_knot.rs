@@ -147,6 +147,9 @@ pub fn bind_player_mobs(world: &mut World, player: EntityUid, pos: BlockPos) -> 
             1.0,
             false,
         );
+        // `level.gameEvent(BLOCK_ATTACH, pos, Context.of(player))`：在栅栏那一格的中心。
+        // At the centre of the fence block.
+        player_game_event(world, GameEvent::BlockAttach, center, Some(player), false);
         InteractionResult::SuccessServer
     } else {
         // 一个都没拴上，而且这个结是新建的：拆掉。
@@ -204,6 +207,15 @@ pub fn interact(
         notify_leashee_removed(world, knot);
     }
     if tied || untied {
+        // `this.gameEvent(BLOCK_ATTACH, player)`：在结的位置，先于放音。
+        // At the knot's position, before the sound.
+        player_game_event(
+            world,
+            GameEvent::BlockAttach,
+            knot_position(pos),
+            Some(player),
+            sneaking,
+        );
         world.play_sound(
             knot_position(pos),
             mc_bamboo_data::sound_event("minecraft:item.lead.tied"),
@@ -298,18 +310,29 @@ pub fn shear_game_event(
     player: Option<EntityUid>,
     sneaking: bool,
 ) {
-    let (spectator, sneaking) = match player.and_then(|uid| {
-        world
-            .player_views()
-            .into_iter()
-            .find(|view| view.uid == uid)
-    }) {
+    player_game_event(world, GameEvent::Shear, source, player, sneaking);
+}
+
+/// 以玩家为源的游戏事件（`GameEvent.Context.of(player)`）：潜行、旁观取玩家现在的状态，
+/// 找不到玩家时潜行用 `sneaking`；`player` 为 `None` 是字节码里的 `null` 源。
+///
+/// A game event sourced by a player (`GameEvent.Context.of(player)`): sneaking and
+/// spectator come from the player's current view, falling back to `sneaking` when the
+/// player is not found; `None` is the bytecode's `null` source.
+pub fn player_game_event(
+    world: &mut World,
+    event: GameEvent,
+    at: Vec3,
+    player: Option<EntityUid>,
+    sneaking: bool,
+) {
+    let (spectator, sneaking) = match player.and_then(|uid| world.level().player_view(uid)) {
         Some(view) => (view.spectator, view.sneaking),
         None => (false, sneaking),
     };
     world.game_event(
-        GameEvent::Shear,
-        source,
+        event,
+        at,
         EventContext {
             sneaking,
             spectator,
@@ -559,5 +582,145 @@ mod tests {
         assert_eq!(holder_of(&world, close), Some(PLAYER));
         assert_eq!(holder_of(&world, far), Some(knot));
         assert_eq!(get(&world, pos), Some(knot));
+    }
+
+    /// 跨区段边界的被拴生物在 `nearby_leashed_to` 里只出现一次，不因重叠多个区段重复返回。
+    ///
+    /// A leashed entity straddling a section boundary appears once in `nearby_leashed_to`,
+    /// not once per overlapping section.
+    #[test]
+    fn nearby_leashed_to_deduplicates_entity_straddling_section_boundary() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let holder = world.spawn_entity(Entity::by_mob_type(
+            MobType::Cow,
+            Vec3::new(15.5, 64.0, 0.5),
+        ));
+        // 牛宽 0.9，放在 x = 16.0 时碰撞盒 [15.55, 16.45] 横跨区段 0 和区段 1。
+        // A cow has width 0.9, so at x = 16.0 its box [15.55, 16.45] overlaps sections 0 and 1.
+        let straddler = leashed_cow(
+            &mut world,
+            holder,
+            leash::LeashDelayed::Entity([2; 16]),
+            Vec3::new(16.0, 64.0, 0.5),
+        );
+        let holder_entity = world.entity(holder).expect("holder exists");
+        assert_eq!(world.nearby_leashed_to(&holder_entity), vec![straddler]);
+    }
+
+    /// `bind_player_mobs` 和 `interact_knot`（拴上 / 解开）都要发 `GameEvent::BlockAttach`，
+    /// 附近的幽匿感测体在振动到达后进入激活态且频率为 10（`BLOCK_ATTACH` 的振动频率）。
+    ///
+    /// Both `bind_player_mobs` and `interact_knot` (tie and untie) emit `GameEvent::BlockAttach`
+    /// and activate a nearby sculk sensor with frequency 10 (`BLOCK_ATTACH`'s vibration frequency).
+    #[test]
+    fn bind_and_knot_interact_emit_block_attach_and_trigger_sculk_sensor() {
+        use crate::{
+            behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+            state::{BlockState, POWER, SCULK_SENSOR_PHASE, SculkSensorPhase},
+        };
+        use mc_bamboo_data::blocks;
+
+        let mut level = level_with_player(Vec3::new(2.5, 64.0, 0.5));
+        let fence = BlockPos::new(4, 64, 0);
+        let sensor = BlockPos::new(6, 64, 0);
+        let mut ticks = BlockTicks::new();
+        ticks.set_time(100);
+        let cow;
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.set_block(fence, BlockState(blocks::OAK_FENCE).default_state(), 3);
+            world.set_block(sensor, BlockState(blocks::SCULK_SENSOR).default_state(), 3);
+            world.set_block_entity(create_block_entity(sensor, false));
+            cow = leashed_cow(
+                &mut world,
+                PLAYER,
+                leash::LeashDelayed::Entity([7; 16]),
+                Vec3::new(2.5, 64.0, 0.5),
+            );
+            assert_eq!(
+                bind_player_mobs(&mut world, PLAYER, fence),
+                InteractionResult::SuccessServer
+            );
+        }
+        // 振动从 (4.5, 64.5, 0.5) 传到 (6.5, 64.5, 0.5)，距离 2 格 = 2 刻后激活。
+        let mut activated = false;
+        for step in 1..=6 {
+            let now = 100 + step;
+            ticks.set_time(now);
+            let _ = crate::run_due_ticks(&mut level, &mut ticks, now);
+            let _ = crate::run_block_entity_tick(&mut level, &mut ticks);
+            let world = World::new(&mut level, &mut ticks);
+            let state = world.block_state(sensor);
+            if state.get(SCULK_SENSOR_PHASE) == SculkSensorPhase::Active {
+                assert_eq!(
+                    world
+                        .block_entity::<SculkSensorEntity>(sensor)
+                        .expect("sensor be")
+                        .last_frequency(),
+                    10
+                );
+                assert!(state.get(POWER) > 0);
+                activated = true;
+                break;
+            }
+        }
+        assert!(
+            activated,
+            "bind_player_mobs must trigger sculk sensor via BLOCK_ATTACH"
+        );
+
+        // 等感测体回待命后再右键结解开牛，同样发 `BLOCK_ATTACH` 再次激活。
+        for step in 7..=60 {
+            let now = 100 + step;
+            ticks.set_time(now);
+            let _ = crate::run_due_ticks(&mut level, &mut ticks, now);
+            let _ = crate::run_block_entity_tick(&mut level, &mut ticks);
+        }
+        let knot;
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            assert_eq!(
+                world.block_state(sensor).get(SCULK_SENSOR_PHASE),
+                SculkSensorPhase::Inactive
+            );
+            knot = get(&world, fence).expect("knot exists");
+            assert_eq!(
+                world.interact_knot(
+                    knot,
+                    PLAYER,
+                    [7; 16],
+                    &ItemStack::empty(),
+                    Hand::Main,
+                    false
+                ),
+                InteractionResult::Success
+            );
+            assert_eq!(holder_of(&world, cow), Some(PLAYER));
+        }
+        let mut reactivated = false;
+        for step in 61..=68 {
+            let now = 100 + step;
+            ticks.set_time(now);
+            let _ = crate::run_due_ticks(&mut level, &mut ticks, now);
+            let _ = crate::run_block_entity_tick(&mut level, &mut ticks);
+            let world = World::new(&mut level, &mut ticks);
+            if world.block_state(sensor).get(SCULK_SENSOR_PHASE) == SculkSensorPhase::Active {
+                assert_eq!(
+                    world
+                        .block_entity::<SculkSensorEntity>(sensor)
+                        .expect("sensor be")
+                        .last_frequency(),
+                    10
+                );
+                reactivated = true;
+                break;
+            }
+        }
+        assert!(
+            reactivated,
+            "interact_knot untie must trigger sculk sensor via BLOCK_ATTACH"
+        );
     }
 }
