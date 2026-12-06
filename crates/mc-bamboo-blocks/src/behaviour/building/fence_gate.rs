@@ -42,6 +42,31 @@ fn play_sound(world: &mut World, pos: BlockPos, block: &Block, opens: bool, exce
     }
 }
 
+/// `FenceGateBlock.onExplosionHit` 的 `TRIGGER_BLOCK` 分支：翻转 `open`（`setBlockAndUpdate`）、
+/// 放开 / 关栅栏门音效、以旧状态作为 `Context.of(state)` 发 `BLOCK_OPEN` / `BLOCK_CLOSE`。
+///
+/// The `TRIGGER_BLOCK` branch of `FenceGateBlock.onExplosionHit`: flip `open` via
+/// `setBlockAndUpdate`, play the open/close sound, and emit `BLOCK_OPEN` / `BLOCK_CLOSE`
+/// with `Context.of(state)` carrying the pre-toggle state.
+pub(crate) fn toggle_by_explosion(state: BlockState, world: &mut World, pos: BlockPos) {
+    let was_open = state.get(OPEN);
+    world.set_block_and_update(pos, state.with(OPEN, !was_open));
+    play_sound(world, pos, state.block(), !was_open, false);
+    let event = if was_open {
+        crate::game_event::GameEvent::BlockClose
+    } else {
+        crate::game_event::GameEvent::BlockOpen
+    };
+    world.game_event(
+        event,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext {
+            affected_state: Some(state),
+            ..Default::default()
+        },
+    );
+}
+
 /// 门的两侧有墙时，门整体矮一点，和墙对齐。
 fn beside_a_wall(world: &World, pos: BlockPos, facing: Direction) -> bool {
     let side = facing.clockwise();
@@ -95,8 +120,18 @@ impl Behaviour for FenceGate {
             let updated = state.with(POWERED, power).with(OPEN, power);
             world.set_block(pos, updated, UPDATE_CLIENTS);
             if state.get(OPEN) != power {
-                // 官方在放下新状态之后才出声，音高是此刻的随机数。
+                // 官方在放下新状态之后才出声，音高是此刻的随机数，再发开关游戏事件。
                 play_sound(world, pos, state.block(), power, false);
+                let event = if power {
+                    crate::game_event::GameEvent::BlockOpen
+                } else {
+                    crate::game_event::GameEvent::BlockClose
+                };
+                world.game_event(
+                    event,
+                    crate::world::block_center_public(pos),
+                    crate::game_event::dispatch::EventContext::default(),
+                );
             }
         }
     }

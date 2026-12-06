@@ -193,19 +193,20 @@ impl World<'_> {
     ///
     /// `SimpleExplosionDamageCalculator(true, false, knockback, immuneBlocks)`
     /// 不伤实体，但仍按曝光度击退；`explodesBlocks=true` 所以方块进 `toBlow`，
-    /// `TRIGGER_BLOCK` 让 `BlockBehaviour.onExplosionHit` 只触发门 / 按钮 / 拉杆，
-    /// 然后直接返回（不掉落、不破坏）。射线照旧取世界随机源，`interactWithBlocks`
-    /// 的打乱不发生。
+    /// 先发 `GameEvent.EXPLODE`，射线和 `interactWithBlocks` 的打乱照旧取世界随机源，
+    /// `TRIGGER_BLOCK` 下按各块覆写的 `onExplosionHit` 触发蜡烛、钟、按钮、门、栅栏门、
+    /// 拉杆、活板门与蜂巢，然后直接返回（不掉落、不破坏）。
     ///
     /// 爆炸包的粒子和音效看 `style`（`WindCharge.explode` 传风弹的小 / 大阵风粒子和
     /// `WIND_CHARGE_BURST`，旋风人风弹和盘旋传 `BREEZE_WIND_CHARGE_BURST`），`isSmall`
     /// 照 `ServerExplosion.isSmall`：`TRIGGER_BLOCK` 算与方块交互，只看半径是否小于 2。
     /// `play_sound` 是 `source == null || !source.isSilent()`。
     ///
-    /// Wind charge explosions (`TRIGGER`): no entity damage but exposure-scaled
-    /// knockback; blocks are gathered by the rays and only doors, buttons and
-    /// levers are toggled, without drops or removal. The packet's particles and sound
-    /// follow `style`; `isSmall` is `radius < 2` because `TRIGGER_BLOCK` counts as
+    /// Wind charge explosions (`TRIGGER`): emits `GameEvent.EXPLODE`, applies no entity damage
+    /// but exposure-scaled knockback, shuffles the hit positions and runs each block's
+    /// `TRIGGER_BLOCK` `onExplosionHit` override (candles, bells, buttons, doors, fence gates,
+    /// levers, trapdoors and beehives) without drops or removal. The packet's particles and
+    /// sound follow `style`; `isSmall` is `radius < 2` because `TRIGGER_BLOCK` counts as
     /// interacting with blocks; `play_sound` is `source == null || !source.isSilent()`.
     #[allow(clippy::too_many_arguments)]
     pub fn explode_wind_charge(
@@ -219,6 +220,16 @@ impl World<'_> {
         style: ExplosionStyle,
         play_sound: bool,
     ) {
+        let source_player = self.level().player_view(source).map(|player| player.uid);
+        self.game_event(
+            crate::game_event::GameEvent::Explode,
+            center,
+            crate::game_event::dispatch::EventContext {
+                source_entity: Some(source),
+                source_player,
+                ..Default::default()
+            },
+        );
         let mut broken = self.calculate_wind_charge_positions(center, radius);
         let block_count = broken.len() as i32;
         let mut damage = DamageSource::environment(DamageKind::WindCharge);
@@ -228,7 +239,7 @@ impl World<'_> {
             hurt_living_by_explosion_with(self, damage, center, radius, false, knockback);
         // `interactWithBlocks`：打乱之后逐格 `onExplosionHit`。TRIGGER_BLOCK 时
         // `BlockBehaviour.onExplosionHit` 在触发完方块效果后直接返回；`canTriggerBlocks`
-        // 对 `BreezeWindCharge` 还看 `mob_griefing`，关着时门 / 按钮 / 拉杆不触发。
+        // 对 `BreezeWindCharge` 还看 `mob_griefing`，关着时只剩蜂巢激怒。
         self.random().shuffle(&mut broken);
         for pos in broken {
             self.trigger_wind_charge_block(pos, can_trigger_blocks);
@@ -245,35 +256,43 @@ impl World<'_> {
         });
     }
 
-    /// 风爆 `wind_burst` 的 `explode`：只按 `knockback_multiplier` 推开范围内的实体，
-    /// 不伤、不破坏方块（`ExplosionInteraction.TRIGGER`）。返回
+    /// 风爆 `wind_burst` 的 `explode`：先发无源 `GameEvent.EXPLODE`，按 `knockback_multiplier`
+    /// 推开范围内的实体，打乱命中格并走 `TRIGGER_BLOCK` 触发方块（`source == null`，
+    /// `canTriggerBlocks()` 恒真），不伤实体也不破坏方块。返回
     /// `(被炸到的方块数, 被推开的玩家 (uid, 击退向量))`，调用方把攻击者那一份写进
     /// 自己的速度、方块数带进爆炸包。
     ///
-    /// The wind burst `explode`: push entities by `knockback_multiplier` without
-    /// hurting or breaking blocks (`ExplosionInteraction.TRIGGER`). Returns
-    /// `(block count, pushed players (uid, knockback))`; the caller writes the
-    /// attacker's entry into its velocity and the block count into the blast packet.
+    /// The wind burst `explode` (`ExplosionInteraction.TRIGGER`, `source == null`): emits
+    /// `GameEvent.EXPLODE`, pushes entities by `knockback_multiplier`, shuffles hit blocks and
+    /// triggers them with `canTriggerBlocks() == true` without hurting or breaking blocks.
+    /// Returns `(block count, pushed players (uid, knockback))`.
     pub fn explode_wind_burst(
         &mut self,
         center: Vec3,
         radius: f32,
         knockback_multiplier: f32,
     ) -> (i32, Vec<(EntityUid, Vec3)>) {
-        let broken = self.calculate_wind_charge_positions(center, radius);
+        self.game_event(
+            crate::game_event::GameEvent::Explode,
+            center,
+            crate::game_event::dispatch::EventContext::default(),
+        );
+        let mut broken = self.calculate_wind_charge_positions(center, radius);
         let block_count = broken.len() as i32;
         let damage = DamageSource::environment(DamageKind::Explosion);
-        (
-            block_count,
-            hurt_living_by_explosion_with(
-                self,
-                damage,
-                center,
-                radius,
-                false,
-                knockback_multiplier,
-            ),
-        )
+        let hit_players = hurt_living_by_explosion_with(
+            self,
+            damage,
+            center,
+            radius,
+            false,
+            knockback_multiplier,
+        );
+        self.random().shuffle(&mut broken);
+        for pos in broken {
+            self.trigger_wind_charge_block(pos, true);
+        }
+        (block_count, hit_players)
     }
 
     /// `ServerExplosion.calculateExplodedPositions`，按 `SimpleExplosionDamageCalculator`
@@ -333,58 +352,69 @@ impl World<'_> {
         blown.into_java_order()
     }
 
-    /// `BlockBehaviour.onExplosionHit` 在 `TRIGGER_BLOCK` 下的门 / 按钮 / 拉杆 / 活板门
-    /// 触发，蜂巢和蜂箱激怒附近的蜂。其它方块什么都不做，方块本身保留。
-    /// `can_trigger_blocks` 是 `ServerExplosion.canTriggerBlocks`：`BreezeWindCharge` 在
-    /// `mob_griefing` 关着时不触发门 / 按钮 / 拉杆 / 活板门。
+    /// `BlockBehaviour.onExplosionHit` 在 `TRIGGER_BLOCK` 下的全部分支：蜂巢无条件激怒附近
+    /// 蜜蜂；其余方块在 `canTriggerBlocks()` 为真时按类触发（蜡烛 / 蜡烛蛋糕熄灭、钟鸣响、
+    /// 按钮按下、门与氧化铜门下半开合、栅栏门开合、拉杆切换、活板门与氧化铜活板门开合）。
+    /// 直接按 `BlockClass` 枚举分派，不扫祖先表、不额外查表。
+    ///
+    /// All `TRIGGER_BLOCK` branches of `BlockBehaviour.onExplosionHit`: beehives always anger
+    /// nearby bees; when `canTriggerBlocks()` is true, candles and candle cakes extinguish,
+    /// bells ring, buttons press, lower doors toggle, fence gates toggle, levers pull, and
+    /// trapdoors toggle. Dispatches directly on `BlockClass` without extra lookups.
     fn trigger_wind_charge_block(&mut self, pos: BlockPos, can_trigger_blocks: bool) {
         let state = self.block_state(pos);
+        if state.is_air() {
+            return;
+        }
+        use mc_bamboo_data::BlockClass as C;
+        let class = state.block().class;
         // `BeehiveBlock.onExplosionHit`：`TRIGGER_BLOCK` 下 `super` 什么都不做，但之后照样
         // `angerNearbyBees`，也不看 `canTriggerBlocks`。
         // `BeehiveBlock.onExplosionHit`: under `TRIGGER_BLOCK` the `super` call does
         // nothing, yet `angerNearbyBees` still runs, regardless of `canTriggerBlocks`.
-        if state.is_a(BlockAncestor::BeehiveBlock) {
+        if class == C::BeehiveBlock {
             crate::behaviour::machines::beehive_entity::anger_nearby_bees(self, pos);
             return;
         }
         if !can_trigger_blocks {
             return;
         }
-        if state.is_air() {
-            return;
-        }
-        if state.is_a(BlockAncestor::LeverBlock) {
-            let pulled = state.cycle(crate::state::POWERED);
-            self.set_block_and_update(pos, pulled);
-            self.play_block_sound(
-                pos,
-                mc_bamboo_data::sounds::sound_event("minecraft:block.lever.click"),
-                0.3,
-                if pulled.get(crate::state::POWERED) {
-                    0.6
-                } else {
-                    0.5
-                },
-            );
-        } else if state.is_a(BlockAncestor::ButtonBlock) && !state.get(crate::state::POWERED) {
-            self.set_block_and_update(pos, state.with(crate::state::POWERED, true));
-            self.schedule_tick(
-                pos,
-                state.block(),
-                crate::behaviour::common::field_int(state.block(), "ticksToStayPressed"),
-            );
-        } else if state.is_a(BlockAncestor::DoorBlock)
-            && state.get(crate::state::DOUBLE_BLOCK_HALF) == crate::state::DoubleBlockHalf::Lower
-            && !state.get(crate::state::POWERED)
-            && wind_charge_can_open(state)
-        {
-            let toggled = state.cycle(crate::state::OPEN);
-            self.set_block_and_update(pos, toggled);
-        } else if state.is_a(BlockAncestor::TrapDoorBlock)
-            && !state.get(crate::state::POWERED)
-            && wind_charge_can_open(state)
-        {
-            self.set_block_and_update(pos, state.cycle(crate::state::OPEN));
+        match class {
+            C::CandleBlock | C::CandleCakeBlock if state.get(crate::state::LIT) => {
+                crate::behaviour::misc::candle::extinguish(state, self, pos, None);
+            }
+            C::BellBlock => {
+                crate::behaviour::attached::bell::ring(
+                    self,
+                    pos,
+                    None,
+                    crate::behaviour::attached::bell::Ringer::default(),
+                );
+            }
+            C::ButtonBlock if !state.get(crate::state::POWERED) => {
+                crate::behaviour::attached::button_press(state, self, pos, None);
+            }
+            C::DoorBlock | C::WeatheringCopperDoorBlock
+                if state.get(crate::state::DOUBLE_BLOCK_HALF)
+                    == crate::state::DoubleBlockHalf::Lower
+                    && !state.get(crate::state::POWERED)
+                    && wind_charge_can_open(state) =>
+            {
+                let open = !state.get(crate::state::OPEN);
+                crate::behaviour::building::door_set_open(self, state, pos, open, None);
+            }
+            C::FenceGateBlock if !state.get(crate::state::POWERED) => {
+                crate::behaviour::building::fence_gate_toggle_by_explosion(state, self, pos);
+            }
+            C::LeverBlock => {
+                crate::behaviour::attached::lever_pull(state, self, pos);
+            }
+            C::TrapDoorBlock | C::WeatheringCopperTrapDoorBlock
+                if !state.get(crate::state::POWERED) && wind_charge_can_open(state) =>
+            {
+                crate::behaviour::building::trapdoor_toggle(state, self, pos, None);
+            }
+            _ => {}
         }
     }
 
@@ -1461,13 +1491,13 @@ fn fluid_resistance(fluid: FluidState) -> f32 {
     fluid.explosion_resistance()
 }
 
-/// `BlockSetType.canOpenByWindCharge()`：门用 `type.setType.*`，活板门用
-/// `type.*`；字段不存在时按官方缺省（false）处理，不让坏数据包触发 panic。
+/// `BlockSetType.canOpenByWindCharge()`：门与活板门都生成在 `type.canOpenByWindCharge`，
+/// 保留 `type.setType.canOpenByWindCharge` 兜底；字段不存在时按官方缺省（false）处理。
 fn wind_charge_can_open(state: BlockState) -> bool {
     let block = state.block();
     for name in [
-        "type.setType.canOpenByWindCharge",
         "type.canOpenByWindCharge",
+        "type.setType.canOpenByWindCharge",
     ] {
         if let Some(value) = crate::behaviour::common::try_bool(block, name) {
             return value;
@@ -2041,6 +2071,218 @@ mod wind_charge_tests {
                 (true, true, ExplosionStyle::WindCharge),
                 (false, false, ExplosionStyle::BreezeWindCharge),
             ]
+        );
+    }
+
+    /// `TRIGGER_BLOCK` 触发全部覆写 `onExplosionHit` 的方块：蜡烛 / 蜡烛蛋糕熄灭、钟排方块事件与鸣响、
+    /// 按钮按下并排计划刻且通知支撑背后、门（含氧化铜门）只改下半并同步上半、栅栏门翻转且发带旧状态的
+    /// 游戏事件、拉杆翻转并通知支撑背后、含水活板门翻转并排水流体刻；铁门 / 铁活板门和已充能的不动；
+    /// `can_trigger_blocks = false` 时都不触发。
+    ///
+    /// `TRIGGER_BLOCK` triggers every block overriding `onExplosionHit`: candles and candle cakes
+    /// extinguish, bells queue block event + ring, buttons press with tick + support neighbour
+    /// updates, lower doors toggle and update their upper half, fence gates toggle with old-state
+    /// game event, levers pull with support neighbour updates, waterlogged trapdoors toggle and
+    /// schedule a water fluid tick; iron/powered doors and trapdoors stay put; nothing triggers
+    /// when `can_trigger_blocks` is false.
+    #[test]
+    fn trigger_wind_charge_blocks_matches_all_overrides() {
+        use crate::{
+            game_event::GameEvent,
+            level::LevelTables as _,
+            state::{
+                ATTACH_FACE, AttachFace, BELL_ATTACHMENT, BellAttachType, DOUBLE_BLOCK_HALF,
+                DoubleBlockHalf, HORIZONTAL_FACING, LIT, OPEN, POWERED, WATERLOGGED,
+            },
+        };
+        use mc_bamboo_core::Direction;
+
+        let setup = |level: &mut TestLevel| {
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+                }
+            }
+            level.set(BlockPos::new(1, 62, 1), BlockState(blocks::REDSTONE_LAMP));
+            level.set(BlockPos::new(1, 62, -1), BlockState(blocks::REDSTONE_LAMP));
+            level.set(
+                BlockPos::new(1, 64, 0),
+                BlockState(blocks::CANDLE).with(LIT, true),
+            );
+            level.set(
+                BlockPos::new(-1, 64, 0),
+                BlockState(blocks::CANDLE_CAKE).with(LIT, true),
+            );
+            level.set(
+                BlockPos::new(0, 64, -1),
+                BlockState(blocks::BELL)
+                    .with(HORIZONTAL_FACING, Direction::East)
+                    .with(BELL_ATTACHMENT, BellAttachType::Floor),
+            );
+            level.set(
+                BlockPos::new(1, 64, 1),
+                BlockState(blocks::OAK_BUTTON)
+                    .with(ATTACH_FACE, AttachFace::Floor)
+                    .with(HORIZONTAL_FACING, Direction::North),
+            );
+            level.set(
+                BlockPos::new(1, 64, -1),
+                BlockState(blocks::LEVER)
+                    .with(ATTACH_FACE, AttachFace::Floor)
+                    .with(HORIZONTAL_FACING, Direction::North),
+            );
+            level.set(
+                BlockPos::new(-1, 64, -1),
+                BlockState(blocks::OAK_FENCE_GATE).with(HORIZONTAL_FACING, Direction::North),
+            );
+            level.set(
+                BlockPos::new(0, 65, 0),
+                BlockState(blocks::OAK_TRAPDOOR)
+                    .with(HORIZONTAL_FACING, Direction::North)
+                    .with(WATERLOGGED, true),
+            );
+            let door =
+                BlockState(blocks::EXPOSED_COPPER_DOOR).with(HORIZONTAL_FACING, Direction::North);
+            level.set(
+                BlockPos::new(0, 64, 1),
+                door.with(DOUBLE_BLOCK_HALF, DoubleBlockHalf::Lower),
+            );
+            level.set(
+                BlockPos::new(0, 65, 1),
+                door.with(DOUBLE_BLOCK_HALF, DoubleBlockHalf::Upper),
+            );
+            let iron = BlockState(blocks::IRON_DOOR).with(HORIZONTAL_FACING, Direction::North);
+            level.set(
+                BlockPos::new(-1, 64, 1),
+                iron.with(DOUBLE_BLOCK_HALF, DoubleBlockHalf::Lower),
+            );
+            level.set(
+                BlockPos::new(-1, 65, 1),
+                iron.with(DOUBLE_BLOCK_HALF, DoubleBlockHalf::Upper),
+            );
+        };
+
+        // `can_trigger_blocks = true`：全触发，且发出 `Explode` 与各方块事件。
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        level.game_event_listeners_mut().unwrap().observed = Some(Vec::new());
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.explode_wind_charge(
+                Vec3::new(0.5, 64.5, 0.5),
+                1.2,
+                1.22,
+                10,
+                mc_bamboo_data::registries::entity_type::WIND_CHARGE,
+                true,
+                ExplosionStyle::WindCharge,
+                true,
+            );
+        }
+        assert!(!level.get(BlockPos::new(1, 64, 0)).get(LIT));
+        assert!(!level.get(BlockPos::new(-1, 64, 0)).get(LIT));
+        assert!(level.get(BlockPos::new(1, 64, 1)).get(POWERED));
+        assert!(level.get(BlockPos::new(1, 62, 1)).get(LIT));
+        assert!(level.get(BlockPos::new(1, 64, -1)).get(POWERED));
+        assert!(level.get(BlockPos::new(1, 62, -1)).get(LIT));
+        assert!(level.get(BlockPos::new(-1, 64, -1)).get(OPEN));
+        assert!(level.get(BlockPos::new(0, 65, 0)).get(OPEN));
+        assert!(level.get(BlockPos::new(0, 64, 1)).get(OPEN));
+        assert!(level.get(BlockPos::new(0, 65, 1)).get(OPEN));
+        assert!(!level.get(BlockPos::new(-1, 64, 1)).get(OPEN));
+        assert!(ticks.has_scheduled_tick(
+            BlockPos::new(1, 64, 1),
+            BlockState(blocks::OAK_BUTTON).block_id(),
+        ));
+        assert!(ticks.has_scheduled_fluid(
+            BlockPos::new(0, 65, 0),
+            mc_bamboo_data::registries::fluid::WATER,
+        ));
+        let event = level
+            .block_events_table_mut()
+            .pop()
+            .expect("bell block event");
+        assert_eq!(event.pos, BlockPos::new(0, 64, -1));
+        assert_eq!((event.param_a, event.param_b), (1, Direction::East.id()));
+        let observed = level
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed
+            .take()
+            .unwrap();
+        assert_eq!(observed[0].0, GameEvent::Explode);
+        assert_eq!(observed[0].2.source_entity, Some(10));
+
+        // `can_trigger_blocks = false`（旋风人风弹且 `mob_griefing` 关）：全部不触发，仅发 `Explode`。
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        level.game_event_listeners_mut().unwrap().observed = Some(Vec::new());
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.explode_wind_charge(
+                Vec3::new(0.5, 64.5, 0.5),
+                1.2,
+                1.0,
+                10,
+                mc_bamboo_data::registries::entity_type::BREEZE_WIND_CHARGE,
+                false,
+                ExplosionStyle::BreezeWindCharge,
+                true,
+            );
+        }
+        assert!(level.get(BlockPos::new(1, 64, 0)).get(LIT));
+        assert!(level.get(BlockPos::new(-1, 64, 0)).get(LIT));
+        assert!(!level.get(BlockPos::new(1, 64, 1)).get(POWERED));
+        assert!(!level.get(BlockPos::new(1, 64, -1)).get(POWERED));
+        assert!(!level.get(BlockPos::new(-1, 64, -1)).get(OPEN));
+        assert!(!level.get(BlockPos::new(0, 65, 0)).get(OPEN));
+        assert!(!level.get(BlockPos::new(0, 64, 1)).get(OPEN));
+        assert!(level.block_events_table_mut().pop().is_none());
+        let observed = level
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed
+            .take()
+            .unwrap();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].0, GameEvent::Explode);
+    }
+
+    /// 重锤风爆 `explode_wind_burst` 同样是 `TRIGGER_BLOCK`（无源实体）：发无源 `Explode` 并触发方块。
+    ///
+    /// Mace `explode_wind_burst` is also `TRIGGER_BLOCK` with no source entity: emits sourceless
+    /// `Explode` and triggers blocks.
+    #[test]
+    fn wind_burst_triggers_blocks_with_sourceless_explode_event() {
+        use crate::{game_event::GameEvent, level::LevelTables as _, state::LIT};
+
+        let mut level = TestLevel::new();
+        level.set(BlockPos::new(1, 63, 0), BlockState(blocks::STONE));
+        level.set(
+            BlockPos::new(1, 64, 0),
+            BlockState(blocks::CANDLE).with(LIT, true),
+        );
+        level.game_event_listeners_mut().unwrap().observed = Some(Vec::new());
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.explode_wind_burst(Vec3::new(0.5, 64.5, 0.5), 3.5, 1.2);
+        }
+        assert!(!level.get(BlockPos::new(1, 64, 0)).get(LIT));
+        let observed = level
+            .game_event_listeners_mut()
+            .unwrap()
+            .observed
+            .take()
+            .unwrap();
+        assert_eq!(observed[0].0, GameEvent::Explode);
+        assert_eq!(observed[0].2.source_entity, None);
+        assert!(
+            observed
+                .iter()
+                .any(|(ev, _, _)| *ev == GameEvent::BlockChange)
         );
     }
 }
