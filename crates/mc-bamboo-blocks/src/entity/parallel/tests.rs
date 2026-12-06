@@ -798,10 +798,18 @@ fn worker_pool_reuses_its_threads_and_keeps_results_stable() {
             .collect();
         pool.run(jobs);
     }
-    assert_eq!(
-        *threads.lock().unwrap(),
-        names,
-        "跨刻复用同一批线程，没有新线程 ID"
+    // 动态认领下，活很轻时派活线程可能在后台线程醒来前就把一批领完，前 12 批里不一定
+    // 每条常驻线程都露面；所以不比集合相等，只看 20 批下来出现过的线程仍不超过 3 条
+    // 常驻线程加当前线程——每刻新开线程的话早就超了。
+    // With dynamic claiming, light jobs may all be taken by the dispatcher before the
+    // background threads wake, so not every resident thread shows up in the first 12
+    // batches. Instead of set equality, check that across all 20 batches at most the 3
+    // resident threads plus the current one ever ran a job; spawning per tick would
+    // exceed that.
+    let all = threads.lock().unwrap().clone();
+    assert!(
+        all.is_superset(&names) && all.len() <= 4,
+        "跨刻复用同一批线程，没有新线程 ID：{all:?}"
     );
     // 池子 drop 之后不再有后台线程活着（JoinHandle 被 join）。
     drop(pool);
