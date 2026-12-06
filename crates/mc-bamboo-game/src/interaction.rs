@@ -2911,7 +2911,7 @@ pub(crate) fn on_interact_entity_at(
             let (outcome, effects) = {
                 let (mut level, ticks) = region.block_level();
                 let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-                let out = world.interact_item_frame(entity_id, &held, creative);
+                let out = world.interact_item_frame_by(entity_id, &held, creative, Some(id.0));
                 (out, world.into_effects())
             };
             send_effects(region, Some(id), &effects);
