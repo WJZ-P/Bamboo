@@ -235,6 +235,8 @@ import net.minecraft.network.protocol.status.ClientStatusPacketListener;
 import net.minecraft.network.protocol.status.ClientboundStatusResponsePacket;
 import net.minecraft.network.protocol.status.ServerStatus;
 import net.minecraft.network.protocol.status.ServerboundStatusRequestPacket;
+import net.minecraft.network.syncher.EntityDataSerializer;
+import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.core.Vec3i;
 import net.minecraft.network.protocol.game.ServerboundSetStructureBlockPacket;
@@ -327,6 +329,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.ticks.ProtoChunkTicks;
+import sun.misc.Unsafe;
 
 /**
  * 用官方 26.3 的网络代码扮演客户端，检查 Bamboo 发的每个包。
@@ -630,6 +633,7 @@ public final class Probe {
             // 物品的默认组件要绑定之后才能构造 ItemStack。
             BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build((HolderLookup.Provider) registries)
                     .forEach(pending -> pending.apply());
+            initEntityDataSchema(registries);
             checkTrailingBytesAreRejected(registries);
             try {
                 probeStatus(host, port);
@@ -2433,6 +2437,56 @@ public final class Probe {
                 actor.syncIfIdle();
                 pumpAll();
             }
+            // 地上两堆相同物品合并时，被并空的那一件会触发 index 8 回默认；
+            // 官方槽位 8 是 ITEM_STACK，不能落成 LivingEntity 的 BYTE 标志。
+            // Merging two ground stacks empties the absorbed item and resets slot 8;
+            // vanilla slot 8 is ITEM_STACK, never LivingEntity's BYTE flags.
+            int mergeX = (int) Math.floor(actor.position.x) + 4;
+            int mergeZ = (int) Math.floor(actor.position.z);
+            int beforeMerge = observer.itemIds.size();
+            actor.send(new ServerboundChatCommandPacket(
+                    "summon minecraft:item " + mergeX + " -59 " + mergeZ
+                            + " {PickupDelay:200,Item:{id:\"minecraft:gravel\",count:1}}"));
+            actor.send(new ServerboundChatCommandPacket(
+                    "summon minecraft:item " + mergeX + " -59 " + mergeZ
+                            + " {PickupDelay:200,Item:{id:\"minecraft:gravel\",count:2}}"));
+            await("items: two summoned gravel stacks appear for merging", 8_000,
+                    () -> gravelItemsSince(observer, beforeMerge).size() >= 2);
+            List<Integer> mergeIds = gravelItemsSince(observer, beforeMerge);
+            int firstGravel = mergeIds.get(0);
+            int secondGravel = mergeIds.get(1);
+            await("items: merging two ground stacks produces a combined stack", 8_000,
+                    () -> hasStackCount(observer, firstGravel, Items.GRAVEL, 3)
+                            || hasStackCount(observer, secondGravel, Items.GRAVEL, 3));
+            await("items: merging removes the absorbed ground item", 8_000,
+                    () -> !observer.remotes.containsKey(firstGravel)
+                            || !observer.remotes.containsKey(secondGravel));
+            actor.send(new ServerboundChatCommandPacket(
+                    "kill @e[type=minecraft:item,x=" + mergeX + ",y=-60,z=" + mergeZ + ",distance=..4]"));
+            await("items: merged gravel cleanup removes the survivor", 5_000,
+                    () -> !observer.remotes.containsKey(firstGravel)
+                            && !observer.remotes.containsKey(secondGravel));
+        }
+
+        private static List<Integer> gravelItemsSince(Join client, int since) {
+            List<Integer> ids = new ArrayList<>();
+            for (int index = since; index < client.itemIds.size(); index += 1) {
+                int id = client.itemIds.get(index);
+                Remote remote = client.remotes.get(id);
+                Map<Integer, Object> data = client.metadata.get(id);
+                if (remote != null && remote.type == EntityTypes.ITEM && data != null
+                        && data.values().stream().anyMatch(
+                                value -> value instanceof ItemStack stack && stack.is(Items.GRAVEL))) {
+                    ids.add(id);
+                }
+            }
+            return ids;
+        }
+
+        private static boolean hasStackCount(Join client, int id, Item item, int count) {
+            Map<Integer, Object> data = client.metadata.get(id);
+            return data != null && data.values().stream().anyMatch(
+                    value -> value instanceof ItemStack stack && stack.is(item) && stack.getCount() == count);
         }
 
         /**
@@ -5776,6 +5830,32 @@ public final class Probe {
                                 && values.getLast().value().equals((byte) ALL_SKIN_PARTS));
             }
             check("metadata: indices go up", isSorted(values));
+            // 每一项都按官方这种实体的槽位表核对序列化器（原版客户端 `assignValue` 不对就断线）。
+            // Check every item's serializer against the official slot table of the entity type
+            // (the vanilla client's `assignValue` disconnects on a mismatch).
+            EntityType<?> entityType = packet.id() == entityId
+                    ? EntityTypes.PLAYER
+                    : (remotes.containsKey(packet.id()) ? remotes.get(packet.id()).type : null);
+            if (entityType != null) {
+                EntityDataSerializer<?>[] schema = entityDataSchema(entityType);
+                if (schema != null) {
+                    for (SynchedEntityData.DataValue<?> value : values) {
+                        int slot = value.id();
+                        boolean valid = slot >= 0 && slot < schema.length
+                                && schema[slot] != null
+                                && value.serializer().equals(schema[slot]);
+                        check("metadata: every entity data item matches the official serializer for its entity type",
+                                valid,
+                                () -> "entity=" + BuiltInRegistries.ENTITY_TYPE.getKey(entityType)
+                                        + " id=" + packet.id()
+                                        + " slot=" + slot
+                                        + " gotSerializer=" + EntityDataSerializers.getSerializedId(value.serializer())
+                                        + " expectedSerializer=" + (slot >= 0 && slot < schema.length && schema[slot] != null
+                                                ? EntityDataSerializers.getSerializedId(schema[slot]) : -1)
+                                        + " value=" + value.value());
+                    }
+                }
+            }
         }
 
         private static boolean isSorted(List<SynchedEntityData.DataValue<?>> values) {
@@ -6798,6 +6878,169 @@ public final class Probe {
         public void close() throws IOException {
             socket.close();
             channel.finishAndReleaseAll();
+        }
+    }
+
+    /**
+     * 官方 26.3 各实体类型 `SynchedEntityData` 槽位序列化器表，用来逐项核对 `SetEntityData`。
+     * 序列化器对不上时，原版客户端的 `SynchedEntityData.assignValue` 抛异常、断线。
+     *
+     * The official 26.3 `SynchedEntityData` serializer table of every entity type, used to
+     * check every `SetEntityData` item. A mismatch makes the vanilla client's
+     * `SynchedEntityData.assignValue` throw and disconnect.
+     */
+    private static final Map<EntityType<?>, EntityDataSerializer<?>[]> ENTITY_DATA_SCHEMAS = new HashMap<>();
+    private static SchemaLevel schemaLevel;
+    private static Field synchedItemsField;
+
+    private static void initEntityDataSchema(RegistryAccess.Frozen registries) {
+        try {
+            synchedItemsField = SynchedEntityData.class.getDeclaredField("itemsById");
+            synchedItemsField.setAccessible(true);
+            schemaLevel = SchemaLevel.create(registries);
+        } catch (Throwable error) {
+            throw new IllegalStateException("failed to initialise official entity data schema", error);
+        }
+    }
+
+    private static EntityDataSerializer<?>[] entityDataSchema(EntityType<?> type) {
+        if (schemaLevel == null) {
+            return null;
+        }
+        return ENTITY_DATA_SCHEMAS.computeIfAbsent(type, Probe::buildEntityDataSchema);
+    }
+
+    private static EntityDataSerializer<?>[] buildEntityDataSchema(EntityType<?> type) {
+        try {
+            net.minecraft.world.entity.Entity entity;
+            if (type == EntityTypes.PLAYER) {
+                entity = new net.minecraft.world.entity.player.Player(
+                        schemaLevel, new GameProfile(UUID.randomUUID(), "Schema")) {
+                    @Override
+                    public GameType gameMode() {
+                        return GameType.CREATIVE;
+                    }
+                };
+            } else {
+                entity = type.create(schemaLevel, net.minecraft.world.entity.EntitySpawnReason.LOAD);
+            }
+            if (entity == null) {
+                return null;
+            }
+            SynchedEntityData.DataItem<?>[] items =
+                    (SynchedEntityData.DataItem<?>[]) synchedItemsField.get(entity.getEntityData());
+            EntityDataSerializer<?>[] serializers = new EntityDataSerializer<?>[items.length];
+            for (int i = 0; i < items.length; i += 1) {
+                if (items[i] != null) {
+                    serializers[i] = items[i].getAccessor().serializer();
+                }
+            }
+            return serializers;
+        } catch (Throwable error) {
+            System.out.println("PROBE note: could not build schema for "
+                    + BuiltInRegistries.ENTITY_TYPE.getKey(type) + ": " + error);
+            return null;
+        }
+    }
+
+    /**
+     * 只够 `EntityType.create` 建出实体的 `ServerLevel`：用 `Unsafe` 分配，不跑构造函数，
+     * 只填实体构造时会读的字段。
+     *
+     * A `ServerLevel` just good enough for `EntityType.create`: allocated through `Unsafe`
+     * without running a constructor, with only the fields entity constructors read.
+     */
+    private static final class SchemaLevel extends net.minecraft.server.level.ServerLevel {
+        private static final Unsafe UNSAFE = loadUnsafe();
+        private final net.minecraft.world.ticks.LevelTicks<Block> blockTicks =
+                new net.minecraft.world.ticks.LevelTicks<>(key -> true);
+        private final net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks =
+                new net.minecraft.world.ticks.LevelTicks<>(key -> true);
+
+        private SchemaLevel() {
+            super(null, null, null, null, null, null, false, 0L, null, false);
+        }
+
+        static SchemaLevel create(RegistryAccess.Frozen registries) throws Exception {
+            SchemaLevel level = (SchemaLevel) UNSAFE.allocateInstance(SchemaLevel.class);
+            setField(SchemaLevel.class, level, "blockTicks",
+                    new net.minecraft.world.ticks.LevelTicks<Block>(key -> true));
+            setField(SchemaLevel.class, level, "fluidTicks",
+                    new net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid>(key -> true));
+            net.minecraft.server.level.ServerChunkCache chunkSource =
+                    (net.minecraft.server.level.ServerChunkCache) UNSAFE.allocateInstance(
+                            net.minecraft.server.level.ServerChunkCache.class);
+            net.minecraft.server.level.ChunkMap chunkMap =
+                    (net.minecraft.server.level.ChunkMap) UNSAFE.allocateInstance(
+                            net.minecraft.server.level.ChunkMap.class);
+            setField(net.minecraft.server.level.ChunkMap.class, chunkMap, "entityMap",
+                    new Int2ObjectOpenHashMap<>());
+            setField(net.minecraft.server.level.ServerChunkCache.class, chunkSource, "chunkMap", chunkMap);
+            setField(Level.class, level, "neighborUpdater",
+                    new net.minecraft.world.level.redstone.CollectingNeighborUpdater(level, 1_000_000));
+            setField(Level.class, level, "random", net.minecraft.util.RandomSource.create(0L));
+            setField(Level.class, level, "soundSeedGenerator",
+                    net.minecraft.util.RandomSource.createThreadSafe());
+            setField(Level.class, level, "dimensionTypeRegistration",
+                    registries.lookupOrThrow(Registries.DIMENSION_TYPE)
+                            .getOrThrow(BuiltinDimensionTypes.OVERWORLD));
+            setField(Level.class, level, "dimension", Level.OVERWORLD);
+            setField(Level.class, level, "registryAccess", registries);
+            setField(Level.class, level, "palettedContainerFactory",
+                    PalettedContainerFactory.create(registries));
+            setField(Level.class, level, "damageSources",
+                    new net.minecraft.world.damagesource.DamageSources(registries));
+            setField(Level.class, level, "thread", Thread.currentThread());
+            setField(net.minecraft.server.level.ServerLevel.class, level, "players", new ArrayList<>());
+            setField(net.minecraft.server.level.ServerLevel.class, level, "chunkSource", chunkSource);
+            return level;
+        }
+
+        private static Unsafe loadUnsafe() {
+            try {
+                Field f = Unsafe.class.getDeclaredField("theUnsafe");
+                f.setAccessible(true);
+                return (Unsafe) f.get(null);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException(error);
+            }
+        }
+
+        private static void setField(Class<?> owner, Object target, String name, Object value)
+                throws ReflectiveOperationException {
+            Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(target, value);
+        }
+
+        @Override
+        public int getSeaLevel() {
+            return 63;
+        }
+
+        @Override
+        public net.minecraft.world.Difficulty getDifficulty() {
+            return net.minecraft.world.Difficulty.NORMAL;
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return Blocks.AIR.defaultBlockState();
+        }
+
+        @Override
+        public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
+            return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
+        }
+
+        @Override
+        public net.minecraft.world.ticks.LevelTicks<Block> getBlockTicks() {
+            return blockTicks;
+        }
+
+        @Override
+        public net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid> getFluidTicks() {
+            return fluidTicks;
         }
     }
 }
