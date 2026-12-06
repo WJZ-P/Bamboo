@@ -1608,19 +1608,29 @@ pub(crate) fn apply_pick_up(
 /// 落地 [`crate::entity::ctx::Command::VillagerCompostExtract`]（满桶产出骨粉并清空）。
 ///
 /// Applies [`crate::entity::ctx::Command::VillagerCompostExtract`] (empties a ready composter).
-pub(crate) fn apply_compost_extract(world: &mut World, pos: BlockPos) {
+pub(crate) fn apply_compost_extract(
+    world: &mut World,
+    pos: BlockPos,
+    villager: crate::entity::EntityUid,
+) {
     let state = world.block_state(pos);
     if state.is_a(mc_bamboo_data::BlockAncestor::ComposterBlock)
         && state.get(LEVEL_COMPOSTER) == COMPOST_READY
     {
-        let _ = extract_produce(state, world, pos);
+        let _ = extract_produce(state, world, pos, Some(villager));
     }
 }
 
 /// 落地 [`crate::entity::ctx::Command::VillagerCompostFinish`]（写入新层数并发 `levelEvent(1500)`）。
 ///
 /// Applies [`crate::entity::ctx::Command::VillagerCompostFinish`] (commits composter level and emits `levelEvent(1500)`).
-pub(crate) fn apply_compost_finish(world: &mut World, pos: BlockPos, level: i32, success: bool) {
+pub(crate) fn apply_compost_finish(
+    world: &mut World,
+    pos: BlockPos,
+    level: i32,
+    success: bool,
+    villager: crate::entity::EntityUid,
+) {
     let state = world.block_state(pos);
     if !state.is_a(mc_bamboo_data::BlockAncestor::ComposterBlock) {
         return;
@@ -1629,6 +1639,13 @@ pub(crate) fn apply_compost_finish(world: &mut World, pos: BlockPos, level: i32,
         let clamped = level.clamp(0, COMPOST_MAX_LEVEL);
         let next = state.with(LEVEL_COMPOSTER, clamped);
         world.set_block_and_update(pos, next);
+        // `ComposterBlock.addLayer(villager, ...)`：从村民发 `BLOCK_CHANGE`。
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            pos,
+            Some(villager),
+            Some(next),
+        );
         if clamped == COMPOST_MAX_LEVEL {
             world.schedule_tick(pos, state.block(), 20);
         }

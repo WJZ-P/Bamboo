@@ -76,12 +76,17 @@ fn layers_to_add(layers: CompostLayers, state: BlockState, world: &World) -> i32
     }
 }
 
-/// `addLayer`：没抽中时什么也不改，返回更新后的方块状态。
+/// `addLayer`：没抽中时什么也不改，返回更新后的方块状态。加了层就从 `source`（玩家、村民；
+/// 漏斗是 null）发 `BLOCK_CHANGE`，受影响状态是新状态。
+///
+/// `addLayer`: nothing changes on a failed roll. A new layer emits `BLOCK_CHANGE` from `source`
+/// (player or villager; null for a hopper) with the new state.
 pub(crate) fn add_layer_state(
     state: BlockState,
     world: &mut World,
     pos: BlockPos,
     layers: CompostLayers,
+    source: Option<crate::entity::EntityUid>,
 ) -> BlockState {
     let added = layers_to_add(layers, state, world);
     if added <= 0 {
@@ -90,6 +95,12 @@ pub(crate) fn add_layer_state(
     let level = (state.get(LEVEL_COMPOSTER) + added).clamp(0, MAX_LEVEL);
     let next = state.with(LEVEL_COMPOSTER, level);
     world.set_block_and_update(pos, next);
+    world.game_event_at_block(
+        crate::game_event::GameEvent::BlockChange,
+        pos,
+        source,
+        Some(next),
+    );
     if level == MAX_LEVEL {
         world.schedule_tick(pos, state.block(), READY_DELAY);
     }
@@ -97,12 +108,23 @@ pub(crate) fn add_layer_state(
 }
 
 /// `addLayer`：没抽中时什么也不改，返回等级有没有变。
-fn add_layer(state: BlockState, world: &mut World, pos: BlockPos, layers: CompostLayers) -> bool {
-    add_layer_state(state, world, pos, layers) != state
+fn add_layer(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    layers: CompostLayers,
+    source: Option<crate::entity::EntityUid>,
+) -> bool {
+    add_layer_state(state, world, pos, layers, source) != state
 }
 
 /// `ComposterBlock.extractProduce`：产出骨粉、清零层数并播放清空音效，返回更新后的方块状态。
-pub(crate) fn extract_produce(state: BlockState, world: &mut World, pos: BlockPos) -> BlockState {
+pub(crate) fn extract_produce(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    source: Option<crate::entity::EntityUid>,
+) -> BlockState {
     let dx = (world.random().next_float() - 0.5_f32) * 0.7_f32;
     let dz = (world.random().next_float() - 0.5_f32) * 0.7_f32;
     world.spawn_at_location(
@@ -113,8 +135,7 @@ pub(crate) fn extract_produce(state: BlockState, world: &mut World, pos: BlockPo
         ),
         mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::BONE_MEAL, 1),
     );
-    let next = state.with(LEVEL_COMPOSTER, 0);
-    world.set_block_and_update(pos, next);
+    let next = empty(state, world, pos, source);
     world.play_block_sound(
         pos,
         sound_event("minecraft:block.composter.empty"),
@@ -130,14 +151,36 @@ pub(crate) fn compost_fill(
     world: &mut World,
     pos: BlockPos,
     layers: CompostLayers,
+    source: Option<crate::entity::EntityUid>,
 ) {
-    let success = add_layer(state, world, pos, layers);
+    let success = add_layer(state, world, pos, layers, source);
     world.push_effect(Effect::ComposterFill { pos, success });
 }
 
 /// `empty`：等级归零。漏斗取走骨粉走这一支，不生成物品，也不取随机数。
 pub(crate) fn compost_empty(state: BlockState, world: &mut World, pos: BlockPos) {
-    world.set_block_and_update(pos, state.with(LEVEL_COMPOSTER, 0));
+    empty(state, world, pos, None);
+}
+
+/// `ComposterBlock.empty`：层数归零，再从 `source` 发 `BLOCK_CHANGE`（受影响状态是新状态）。
+///
+/// `ComposterBlock.empty`: clear the level, then emit `BLOCK_CHANGE` from `source` with the
+/// new state.
+fn empty(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    source: Option<crate::entity::EntityUid>,
+) -> BlockState {
+    let next = state.with(LEVEL_COMPOSTER, 0);
+    world.set_block_and_update(pos, next);
+    world.game_event_at_block(
+        crate::game_event::GameEvent::BlockChange,
+        pos,
+        source,
+        Some(next),
+    );
+    next
 }
 
 impl Behaviour for Composter {
@@ -159,7 +202,7 @@ impl Behaviour for Composter {
             return InteractionResult::TryEmptyHandInteraction;
         };
         if level < MAX_LEVEL {
-            compost_fill(state, world, ctx.clicked_pos(), layers);
+            compost_fill(state, world, ctx.clicked_pos(), layers, Some(ctx.actor.uid));
         }
         InteractionResult::Success
     }
@@ -179,7 +222,7 @@ impl Behaviour for Composter {
         // `extractProduce`: two `nextFloat`s pick the bone meal drop point, an item entity is
         // spawned, the level is cleared, and the `empty` sound follows with a null `except`.
         let pos = ctx.clicked_pos();
-        extract_produce(state, world, pos);
+        extract_produce(state, world, pos, Some(ctx.actor.uid));
         InteractionResult::Success
     }
 

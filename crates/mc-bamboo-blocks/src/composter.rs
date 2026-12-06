@@ -60,7 +60,7 @@ pub(crate) fn with_container(
     }
     for action in pending {
         match action {
-            Pending::Fill(layers) => compost_fill(state, world, pos, layers),
+            Pending::Fill(layers) => compost_fill(state, world, pos, layers, None),
             Pending::Empty => compost_empty(state, world, pos),
         }
     }

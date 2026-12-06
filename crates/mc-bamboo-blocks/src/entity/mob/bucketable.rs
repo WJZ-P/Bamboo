@@ -332,10 +332,25 @@ pub fn pickup(entity: &Entity, mob: &mut Mob) -> Option<ItemStack> {
     Some(stack)
 }
 
-/// `MobBucketItem.checkExtraContent`：只在服务端生成。
+/// `MobBucketItem.checkExtraContent`：只在服务端生成，生成之后不论成没成都从 `user`
+/// （玩家；发射器是 null）在 `pos` 发 `ENTITY_PLACE`。
 ///
-/// `MobBucketItem.checkExtraContent`: spawn on the server only.
-pub fn check_extra_content(world: &mut World, item: i32, stack: Option<&ItemStack>, pos: BlockPos) {
+/// `MobBucketItem.checkExtraContent`: spawn on the server only, then emit `ENTITY_PLACE` at
+/// `pos` from `user` (the player; null for a dispenser) whether or not the spawn worked.
+pub fn check_extra_content(
+    world: &mut World,
+    item: i32,
+    stack: Option<&ItemStack>,
+    pos: BlockPos,
+    user: Option<crate::entity::EntityUid>,
+) {
+    spawn_extra_content(world, item, stack, pos);
+    if kind_of_bucket(item).is_some() || is_mob_bucket(item) {
+        world.game_event_at_block(crate::game_event::GameEvent::EntityPlace, pos, user, None);
+    }
+}
+
+fn spawn_extra_content(world: &mut World, item: i32, stack: Option<&ItemStack>, pos: BlockPos) {
     let Some(kind) = kind_of_bucket(item) else {
         // 还没建模的生物桶（只剩硫磺立方）不生成实体，但官方
         // `EntityType.create` 对 `level.random` 的取数照取。美西螈和蝌蚪现已建模，

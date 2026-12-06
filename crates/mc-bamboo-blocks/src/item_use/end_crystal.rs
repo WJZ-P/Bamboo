@@ -74,10 +74,7 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     world.game_event(
         GameEvent::EntityPlace,
         Vec3::new(x + 0.5, y + 0.5, z + 0.5),
-        EventContext {
-            source_player: Some(ctx.actor.uid),
-            ..Default::default()
-        },
+        EventContext::for_actor(ctx.actor, None),
     );
     // `level.getDragonFight() != null` → `tryRespawn()`：龙战在游戏层。
     // `tryRespawn()` when the level has a dragon fight; the fight lives in the game layer.

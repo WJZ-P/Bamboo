@@ -133,10 +133,7 @@ fn spawned(world: &mut World, actor: &Actor, pos: BlockPos) -> InteractionResult
             f64::from(pos.y) + 0.5,
             f64::from(pos.z) + 0.5,
         ),
-        EventContext {
-            source_player: Some(actor.uid),
-            ..Default::default()
-        },
+        EventContext::for_actor(actor, None),
     );
     InteractionResult::Success
 }
@@ -154,10 +151,7 @@ fn spawner_changed(world: &mut World, actor: &Actor, pos: BlockPos) -> Interacti
             f64::from(pos.y) + 0.5,
             f64::from(pos.z) + 0.5,
         ),
-        EventContext {
-            source_player: Some(actor.uid),
-            ..Default::default()
-        },
+        EventContext::for_actor(actor, None),
     );
     world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
     InteractionResult::Success

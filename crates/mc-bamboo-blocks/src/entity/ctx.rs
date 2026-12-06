@@ -3975,14 +3975,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::pickup::apply_pick_up(world, item, slot, &taken, kind, me);
         }
         Command::VillagerCompostExtract { pos } => {
-            super::mob::villager::apply_compost_extract(world, pos);
+            super::mob::villager::apply_compost_extract(world, pos, me.id);
         }
         Command::VillagerCompostFinish {
             pos,
             level,
             success,
         } => {
-            super::mob::villager::apply_compost_finish(world, pos, level, success);
+            super::mob::villager::apply_compost_finish(world, pos, level, success, me.id);
         }
         Command::DestroyBlock { pos, drop } => {
             let _ = world.destroy_block(pos, drop, 512);

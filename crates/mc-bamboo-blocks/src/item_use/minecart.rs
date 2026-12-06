@@ -56,10 +56,7 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     world.game_event(
         GameEvent::EntityPlace,
         position,
-        EventContext {
-            source_player: Some(ctx.actor.uid),
-            ..Default::default()
-        },
+        EventContext::for_actor(ctx.actor, None),
     );
     world.set_item_exchange(ItemExchange::Shrink);
     InteractionResult::Success

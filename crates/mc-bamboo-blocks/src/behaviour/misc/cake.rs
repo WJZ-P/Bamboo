@@ -11,7 +11,7 @@ use crate::{
         Behaviour, Plain,
         common::{block_by_id, default_state},
     },
-    context::UseContext,
+    context::{Actor, UseContext},
     interact::InteractionResult,
     state::{BITES, BlockState, LIT, block_of_item, item_is_tagged},
     world::World,
@@ -43,13 +43,21 @@ fn candle_cake_of(candle: BlockState) -> Option<BlockState> {
         .map(|&(_, cake)| default_state(block_by_id(cake)))
 }
 
-/// `CakeBlock.eat`。创造模式的玩家总能吃。
-fn eat(state: BlockState, world: &mut World, pos: BlockPos) -> InteractionResult {
+/// `CakeBlock.eat`。创造模式的玩家总能吃。吃之前从玩家发 `EAT`，吃完最后一块移除方块后
+/// 再发 `BLOCK_DESTROY`。
+///
+/// `CakeBlock.eat`: emits `EAT` from the player before the bite, and `BLOCK_DESTROY` after the
+/// last bite removes the block.
+fn eat(state: BlockState, world: &mut World, pos: BlockPos, actor: &Actor) -> InteractionResult {
+    let center = crate::world::block_center_public(pos);
+    let context = crate::game_event::dispatch::EventContext::for_actor(actor, None);
+    world.game_event(crate::game_event::GameEvent::Eat, center, context);
     let bites = state.get(BITES);
     if bites < MAX_BITES {
         world.set_block_and_update(pos, state.with(BITES, bites + 1));
     } else {
         world.remove_block(pos);
+        world.game_event(crate::game_event::GameEvent::BlockDestroy, center, context);
     }
     InteractionResult::Success
 }
@@ -116,6 +124,11 @@ impl Behaviour for Cake {
                 1.0,
             );
             world.set_block_and_update(ctx.clicked_pos(), cake);
+            world.game_event(
+                crate::game_event::GameEvent::BlockChange,
+                crate::world::block_center_public(ctx.clicked_pos()),
+                crate::game_event::dispatch::EventContext::for_actor(ctx.actor, None),
+            );
             return InteractionResult::Success;
         }
         InteractionResult::TryEmptyHandInteraction
@@ -127,7 +140,7 @@ impl Behaviour for Cake {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        eat(state, world, ctx.clicked_pos())
+        eat(state, world, ctx.clicked_pos(), ctx.actor)
     }
 
     fn analog_output_signal(
@@ -180,7 +193,12 @@ impl Behaviour for CandleCake {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        let result = eat(BlockState(blocks::CAKE), world, ctx.clicked_pos());
+        let result = eat(
+            BlockState(blocks::CAKE),
+            world,
+            ctx.clicked_pos(),
+            ctx.actor,
+        );
         // 官方吃完才 `dropResources(state, level, pos)`：按带蜡烛的蛋糕的表掉出蜡烛。
         // Vanilla calls `dropResources(state, level, pos)` after eating: the candle cake's
         // table drops the candle.

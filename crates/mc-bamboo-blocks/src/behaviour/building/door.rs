@@ -271,6 +271,17 @@ impl Behaviour for Door {
             toggled.get(OPEN),
             true,
         );
+        // `level.gameEvent(player, isOpen ? BLOCK_OPEN : BLOCK_CLOSE, pos)`。
+        let event = if toggled.get(OPEN) {
+            crate::game_event::GameEvent::BlockOpen
+        } else {
+            crate::game_event::GameEvent::BlockClose
+        };
+        world.game_event(
+            event,
+            crate::world::block_center_public(ctx.clicked_pos()),
+            crate::game_event::dispatch::EventContext::for_actor(ctx.actor, None),
+        );
         InteractionResult::Success
     }
 }

@@ -46,15 +46,27 @@ fn with_instrument(state: BlockState, world: &World, pos: BlockPos) -> BlockStat
     state.with(NOTEBLOCK_INSTRUMENT, instrument)
 }
 
-/// `NoteBlock.playNote`：上面是头颅，或者上面是空气，敲下去才响。
+/// `NoteBlock.playNote`：上面是头颅，或者上面是空气，敲下去才响。排方块事件之后从 `source`
+/// （敲它的玩家；红石触发是 null）发 `NOTE_BLOCK_PLAY`。
 ///
 /// 声音本身是下一 tick 的方块事件，见 [`Note::trigger_event`]。
-fn play_note(state: BlockState, world: &mut World, pos: BlockPos) {
+///
+/// `NoteBlock.playNote`: after queueing the block event, emits `NOTE_BLOCK_PLAY` from `source`
+/// (the player; null for redstone).
+fn play_note(state: BlockState, world: &mut World, pos: BlockPos, source: Option<&Actor>) {
     let instrument = state.get(NOTEBLOCK_INSTRUMENT);
     if !works_above_note_block(instrument) && !world.block_state(pos.above()).is_air() {
         return;
     }
     world.block_event(pos, state.block(), 0, 0);
+    let context = source.map_or_else(Default::default, |actor| {
+        crate::game_event::dispatch::EventContext::for_actor(actor, None)
+    });
+    world.game_event(
+        crate::game_event::GameEvent::NoteBlockPlay,
+        crate::world::block_center_public(pos),
+        context,
+    );
 }
 
 /// `NoteBlock.getPitchFromNote`。
@@ -64,8 +76,8 @@ pub(crate) fn pitch_from_note(note: i32) -> f32 {
 
 impl Behaviour for Note {
     /// `NoteBlock.attack`：拿手打一下和右键一样，响一声。
-    fn attack(&self, state: BlockState, world: &mut World, pos: BlockPos, _player: &Actor) {
-        play_note(state, world, pos);
+    fn attack(&self, state: BlockState, world: &mut World, pos: BlockPos, player: &Actor) {
+        play_note(state, world, pos, Some(player));
     }
 
     fn state_for_placement(
@@ -106,7 +118,7 @@ impl Behaviour for Note {
         let signal = world.has_neighbor_signal(pos);
         if signal != state.get(POWERED) {
             if signal {
-                play_note(state, world, pos);
+                play_note(state, world, pos, None);
             }
             world.set_block_and_update(pos, state.with(POWERED, signal));
         }
@@ -178,7 +190,7 @@ impl Behaviour for Note {
     ) -> InteractionResult {
         let state = state.cycle(NOTE);
         world.set_block_and_update(ctx.clicked_pos(), state);
-        play_note(state, world, ctx.clicked_pos());
+        play_note(state, world, ctx.clicked_pos(), Some(ctx.actor));
         InteractionResult::Success
     }
 }

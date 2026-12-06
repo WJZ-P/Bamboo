@@ -296,6 +296,42 @@ fn notify_shelf(world: &mut World, pos: BlockPos) {
     crate::machine_container::mark_container_changed(world, pos);
 }
 
+/// `ShelfBlockEntity.setChanged(event)`：内容改了之后在架子中心发 `event`，上下文是架子
+/// 这一刻的状态，没有来源。
+///
+/// `ShelfBlockEntity.setChanged(event)`: after the contents change, emit `event` at the shelf
+/// centre with the shelf's current state and no source.
+fn shelf_changed_event(world: &mut World, pos: BlockPos, event: crate::game_event::GameEvent) {
+    let state = world.block_state(pos);
+    world.game_event(
+        event,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext::for_state(state),
+    );
+}
+
+/// `ItemStack.has(USE_EFFECTS) && !get(USE_EFFECTS).interactVibrations()` 的反面：空物品没有组件，
+/// 算发。
+///
+/// The negation of `has(USE_EFFECTS) && !get(USE_EFFECTS).interactVibrations()`; an empty stack
+/// has no components, so it emits.
+fn interact_vibrations(stack: &ItemStack) -> bool {
+    if stack.is_empty() {
+        return true;
+    }
+    !matches!(
+        mc_bamboo_protocol::components::defaults::resolve(
+            stack.item,
+            &stack.patch(),
+            mc_bamboo_data::registries::data_component_type::USE_EFFECTS,
+        ),
+        Some(mc_bamboo_protocol::components::ComponentValue::UseEffects {
+            interact_vibrations: false,
+            ..
+        })
+    )
+}
+
 /// 没通红石时换点中的那一格。两格都空才是 `PASS`，否则 `SUCCESS_SERVER`。总是 `setChanged`。
 ///
 /// Swaps the clicked slot while unpowered. Both empty is `PASS`; otherwise `SUCCESS_SERVER`.
@@ -313,6 +349,21 @@ fn swap_single_item(world: &mut World, ctx: &UseContext, slot: usize) -> Interac
         return InteractionResult::Pass;
     }
     notify_shelf(world, ctx.clicked_pos());
+    // 玩家手里换成的东西：无限材料（创造）从空格拿时是手上那份的复制。
+    // What ends up in the hand: with infinite materials (creative) an empty slot gives a copy
+    // of the held stack.
+    let in_hand = if ctx.actor.prevents_block_drops && removed.is_empty() {
+        &held
+    } else {
+        &removed
+    };
+    if interact_vibrations(in_hand) {
+        shelf_changed_event(
+            world,
+            ctx.clicked_pos(),
+            crate::game_event::GameEvent::ItemInteractFinish,
+        );
+    }
     if removed.is_empty() && held.is_empty() {
         return InteractionResult::Pass;
     }
@@ -363,6 +414,7 @@ fn swap_hotbar(world: &mut World, ctx: &UseContext) -> InteractionResult {
         });
         if wrote {
             notify_shelf(world, part);
+            shelf_changed_event(world, part, crate::game_event::GameEvent::EntityInteract);
         }
     }
     if any_swapped {
@@ -444,6 +496,16 @@ impl Behaviour for Shelf {
             "minecraft:block.shelf.deactivate"
         };
         world.play_block_sound(pos, sound_event(sound), 1.0, 1.0);
+        let event = if signal {
+            crate::game_event::GameEvent::BlockActivate
+        } else {
+            crate::game_event::GameEvent::BlockDeactivate
+        };
+        world.game_event(
+            event,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext::for_state(updated),
+        );
     }
 
     /// `ShelfBlock.getAnalogOutputSignal`：只从背面读，三格占用各占一位。
