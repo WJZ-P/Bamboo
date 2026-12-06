@@ -1553,11 +1553,21 @@ pub trait Level: LevelSideState + LevelEntities {
     ///
     /// `state.getDrops` inside `BlockBehaviour.onExplosionHit`.
     ///
+    /// `source_type` 是 `getDirectSourceEntity()` 的实体类型，表里的 `THIS_ENTITY`
+    /// （紫颂花和雪的 `entity_properties(this, {})` 看它在不在）。
+    ///
     /// `tntExplosionDropDecay` defaults to false, so there is no `EXPLOSION_RADIUS` and
     /// `explosion_decay` draws nothing. A world without loot tables returns nothing, and does
-    /// not draw extra `level.random` values.
-    fn explosion_block_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
-        let _ = (state, pos);
+    /// not draw extra `level.random` values. `source_type` is the entity type of
+    /// `getDirectSourceEntity()`, the table's `THIS_ENTITY`, which chorus flower and snow
+    /// test for with `entity_properties(this, {})`.
+    fn explosion_block_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        source_type: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let _ = (state, pos, source_type);
         Vec::new()
     }
 
@@ -1571,9 +1581,10 @@ pub trait Level: LevelSideState + LevelEntities {
         state: BlockState,
         pos: BlockPos,
         radius: f32,
+        source_type: Option<i32>,
     ) -> Vec<ItemStack> {
         let _ = radius;
-        self.explosion_block_drops(state, pos)
+        self.explosion_block_drops(state, pos, source_type)
     }
 
     /// `Block.getDrops`，`destroyBlock` 在移除方块之前按战利品表算出的每一组。

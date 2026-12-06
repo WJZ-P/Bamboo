@@ -45,6 +45,7 @@ mod bee_ai;
 mod bee_full;
 mod bee_locate;
 mod bee_release;
+mod beehive_blast;
 mod brain;
 mod breeze;
 mod combat;
@@ -249,6 +250,7 @@ enum Line {
     BeeFull(Box<bee_full::BeeFullCase>),
     BeeLocate(Box<bee_locate::BeeLocateCase>),
     BeeRelease(Box<bee_release::BeeReleaseCase>),
+    BeehiveBlast(Box<beehive_blast::BeehiveBlastCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -1380,6 +1382,7 @@ impl MobLevel {
         state: BlockState,
         pos: BlockPos,
         explosion_radius: Option<f32>,
+        source_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         let view = LootBlocks(&self.blocks);
         let params = mc_bamboo_loot::BlockDropParams {
@@ -1387,7 +1390,7 @@ impl MobLevel {
             pos: (pos.x, pos.y, pos.z),
             level: &view,
             block_entity: None,
-            breaker: None,
+            breaker: source_type.map(mc_bamboo_loot::EntityView::new),
             tool: None,
             explosion_radius,
             luck: 0.0,
@@ -2118,7 +2121,7 @@ impl Level for MobLevel {
         state: BlockState,
         pos: BlockPos,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.loot_drops(state, pos, None)
+        self.loot_drops(state, pos, None, None)
     }
 
     /// `BlockBehaviour.onExplosionHit` 的 `getDrops`（`DESTROY`，不带 `EXPLOSION_RADIUS`）。
@@ -2126,8 +2129,9 @@ impl Level for MobLevel {
         &mut self,
         state: BlockState,
         pos: BlockPos,
+        source_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.loot_drops(state, pos, None)
+        self.loot_drops(state, pos, None, source_type)
     }
 
     /// 同上，`DESTROY_WITH_DECAY` 带 `EXPLOSION_RADIUS`。 / As above with `EXPLOSION_RADIUS`.
@@ -2136,8 +2140,9 @@ impl Level for MobLevel {
         state: BlockState,
         pos: BlockPos,
         radius: f32,
+        source_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.loot_drops(state, pos, Some(radius))
+        self.loot_drops(state, pos, Some(radius), source_type)
     }
 
     /// `AbstractVillager.getOffers()` 的懒生成：和游戏层同一个求值，随机序列是世界种子 0 的
@@ -2843,6 +2848,7 @@ impl Report {
                 Line::BeeFull(case) => self.replay_bee_full(&case),
                 Line::BeeLocate(case) => self.replay_bee_locate(&case),
                 Line::BeeRelease(case) => self.replay_bee_release(&case),
+                Line::BeehiveBlast(case) => self.replay_beehive_blast(&case),
                 Line::DeathLoot(case) => self.replay_death_loot(&case),
                 Line::Golem(case) => self.replay_golem(&case),
                 Line::GolemPattern(case) => self.replay_golem_pattern(&case),

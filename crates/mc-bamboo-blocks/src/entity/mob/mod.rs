@@ -856,7 +856,7 @@ impl MobType {
             // 坐姿尺寸在 `Mob::dimensions` 里按 `camel.pose` 覆盖。
             // Sitting dimensions are overridden by `Mob::dimensions` from `camel.pose`.
             (Self::Camel | Self::CamelHusk, baby) => camel::dimensions(baby, false),
-            (Self::Bee, _) => bee::dimensions(),
+            (Self::Bee, baby) => bee::dimensions(baby),
             (Self::IronGolem, _) => iron_golem::dimensions(),
             (Self::SnowGolem, _) => snow_golem::dimensions(),
             (Self::Sheep, baby) => sheep::dimensions(baby),

@@ -649,7 +649,12 @@ impl Level for TestLevel {
 
     /// 爆炸掉落和缺省一样是空的，只记下走的是不带衰减的那一支。
     /// Explosion drops stay empty as by default; only the undecayed branch is noted.
-    fn explosion_block_drops(&mut self, _state: BlockState, _pos: BlockPos) -> Vec<ItemStack> {
+    fn explosion_block_drops(
+        &mut self,
+        _state: BlockState,
+        _pos: BlockPos,
+        _source_type: Option<i32>,
+    ) -> Vec<ItemStack> {
         self.drop_order.push(("explosion", self.writes.len()));
         Vec::new()
     }
@@ -661,6 +666,7 @@ impl Level for TestLevel {
         _state: BlockState,
         _pos: BlockPos,
         _radius: f32,
+        _source_type: Option<i32>,
     ) -> Vec<ItemStack> {
         self.drop_order
             .push(("explosion_decayed", self.writes.len()));

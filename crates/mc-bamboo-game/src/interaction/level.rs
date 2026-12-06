@@ -1971,37 +1971,11 @@ impl Level for RegionLevel<'_> {
     ///
     /// `getDrops` for a TNT explosion. There is no explosion radius because
     /// `tntExplosionDropDecay` defaults to false.
-    fn explosion_block_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_view(
-            self.block_items,
-            self.containers,
-            self.block_entities,
-            state,
-            pos,
-        );
-        crate::block_drops::explosion_loot(
-            &self.chunks,
-            self.loot_sequences,
-            self.random.source(),
-            self.loot_global,
-            self.dimension,
-            crate::block_drops::ExplodedBlock {
-                state,
-                pos,
-                block_entity,
-                explosion_radius: None,
-            },
-        )
-    }
-
-    /// 生物爆炸在 `mobExplosionDropDecay` 下的 `getDrops`：带爆炸半径。
-    ///
-    /// `getDrops` for a mob explosion under `mobExplosionDropDecay`, with the radius.
-    fn explosion_block_drops_decayed(
+    fn explosion_block_drops(
         &mut self,
         state: BlockState,
         pos: BlockPos,
-        radius: f32,
+        source_type: Option<i32>,
     ) -> Vec<ItemStack> {
         let block_entity = crate::block_drops::collect_view(
             self.block_items,
@@ -2020,6 +1994,40 @@ impl Level for RegionLevel<'_> {
                 state,
                 pos,
                 block_entity,
+                source_type,
+                explosion_radius: None,
+            },
+        )
+    }
+
+    /// 生物爆炸在 `mobExplosionDropDecay` 下的 `getDrops`：带爆炸半径。
+    ///
+    /// `getDrops` for a mob explosion under `mobExplosionDropDecay`, with the radius.
+    fn explosion_block_drops_decayed(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        radius: f32,
+        source_type: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let block_entity = crate::block_drops::collect_view(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            state,
+            pos,
+        );
+        crate::block_drops::explosion_loot(
+            &self.chunks,
+            self.loot_sequences,
+            self.random.source(),
+            self.loot_global,
+            self.dimension,
+            crate::block_drops::ExplodedBlock {
+                state,
+                pos,
+                block_entity,
+                source_type,
                 explosion_radius: Some(radius),
             },
         )
@@ -2044,6 +2052,7 @@ impl Level for RegionLevel<'_> {
                 state,
                 pos,
                 block_entity,
+                source_type: None,
                 explosion_radius: None,
             },
         )

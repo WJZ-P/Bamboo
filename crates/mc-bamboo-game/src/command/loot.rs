@@ -555,8 +555,9 @@ fn release_bees_for_blast_source(
     inputs: &MineInputs,
     command_source: source::Source,
 ) {
-    use mc_bamboo_blocks::behaviour::machines::beehive_entity::{BeehiveEntity, ReleaseStatus};
-    use mc_bamboo_data::registries::entity_type;
+    use mc_bamboo_blocks::behaviour::machines::beehive_entity::{
+        BeehiveEntity, ReleaseStatus, is_blast_source,
+    };
     let Some(source_entity @ select::Target::World(uid)) = command_source.entity else {
         return;
     };
@@ -564,16 +565,7 @@ fn release_bees_for_blast_source(
         .holder(source_entity)
         .entities
         .public_at(uid)
-        .is_some_and(|public| {
-            matches!(
-                public.kind.entity_type(),
-                entity_type::TNT
-                    | entity_type::CREEPER
-                    | entity_type::WITHER_SKULL
-                    | entity_type::WITHER
-                    | entity_type::TNT_MINECART
-            )
-        });
+        .is_some_and(|public| is_blast_source(public.kind.entity_type()));
     let state = inputs.state;
     if !blast || !(state.is(blocks::BEEHIVE) || state.is(blocks::BEE_NEST)) {
         return;
