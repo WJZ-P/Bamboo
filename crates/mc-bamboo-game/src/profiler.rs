@@ -25,6 +25,13 @@ const CHUNK_PROFILE_ENV: &str = "BAMBOO_PROFILE_CHUNKS";
 const PARTITION_ENV: &str = "BAMBOO_PROFILE_PARTITION";
 /// 岛的实施计划第 8 步的分区器统计；默认关，`1` 打开，`2` 还打开全量对照。
 const ISLAND_ENV: &str = "BAMBOO_PROFILE_ISLANDS";
+/// 慢刻明细：一刻（开始迟到 + 主控刻）达到这么多毫秒就打一行这一刻的拆分；`0` 每刻都打。
+/// 没设或解析不了就不打。
+///
+/// Slow tick details: a tick whose start lateness plus master tick reaches
+/// this many milliseconds logs one line with its breakdown; `0` logs every
+/// tick. Unset or unparsable logs nothing.
+const SLOW_ENV: &str = "BAMBOO_PROFILE_SLOW_MS";
 /// 相邻两刻的起点理想上相隔 50 ms，和 `world.rs` 里的一刻等长。
 const TICK: Duration = Duration::from_millis(50);
 /// 0..15 ns 逐纳秒记，小到一次 lap 的耗时也能分辨。
@@ -896,6 +903,32 @@ pub(crate) struct Profiler {
     /// Lines appended to the next report (one per island, written by the
     /// master under the hybrid drive); cleared once reported.
     appendix: String,
+    /// 慢刻明细的门槛（`BAMBOO_PROFILE_SLOW_MS`）；`None` 时下面几项都不记。
+    ///
+    /// The slow tick threshold (`BAMBOO_PROFILE_SLOW_MS`); with `None` the
+    /// fields below record nothing.
+    slow: Option<Duration>,
+    /// 慢刻明细：这一刻开始时迟到多久、等岛多久、这一刻落座的岛各跑了多久和各阶段耗时。
+    ///
+    /// Slow tick details: this tick's start lateness, island wait, and the
+    /// islands seated this tick with their busy time and phase times.
+    slow_tick: Box<SlowTick>,
+}
+
+/// 慢刻明细里一刻的记录。
+///
+/// One tick's record for the slow tick details.
+#[derive(Default)]
+struct SlowTick {
+    /// 开服以来的主控刻数（不随报告清零）。
+    /// Master ticks since start (not cleared by reports).
+    seq: u64,
+    lateness: Duration,
+    island_wait: Duration,
+    /// 这一刻记进来的收回 Director 等待（微秒）之和。
+    /// The Director recall waits (microseconds) recorded this tick, summed.
+    recall_us: u64,
+    islands: Vec<(u32, u64, [u64; Phase::ALL.len()])>,
 }
 
 impl Profiler {
@@ -940,6 +973,8 @@ impl Profiler {
             islands_verify: false,
             island_runs: std::collections::BTreeMap::new(),
             appendix: String::new(),
+            slow: None,
+            slow_tick: Box::default(),
         }
     }
 }
@@ -990,6 +1025,13 @@ fn island_verify_from_env() -> Option<bool> {
     }
 }
 
+/// 读慢刻明细的门槛。
+/// Read the slow tick threshold.
+fn slow_from_env() -> Option<Duration> {
+    let millis: f64 = env::var(SLOW_ENV).ok()?.trim().parse().ok()?;
+    (millis.is_finite() && millis >= 0.0).then(|| Duration::from_secs_f64(millis / 1000.0))
+}
+
 /// 读环境变量，构造剖析器。世界创建时调用一次。
 fn report_interval_from_env() -> Option<Duration> {
     let value = env::var(PROFILE_ENV).ok()?;
@@ -1004,6 +1046,7 @@ impl Profiler {
     /// 世界创建时读一次 `BAMBOO_PROFILE`。`World::new` 及其几个入口都会走到这里。
     pub(crate) fn on_world_start(&mut self) {
         self.report_interval = report_interval_from_env();
+        self.slow = slow_from_env();
         self.chunk_timing_on = chunk_profile_from_env();
         if let Some(verify) = partition_verify_from_env() {
             self.partition = Some(RefCell::new(
@@ -1038,6 +1081,7 @@ impl Profiler {
     pub(crate) fn fresh_like(&self) -> Self {
         let mut out = Self::with_clock(self.report_interval, self.clock.clone());
         out.chunk_timing_on = self.chunk_timing_on;
+        out.slow = self.slow;
         if self.partition_on {
             out.partition = Some(RefCell::new(
                 crate::partition_stats::PartitionStats::default(),
@@ -1219,6 +1263,19 @@ impl Profiler {
         let now = self.clock.now();
         self.tick_start = now;
         self.last_lap = now;
+        self.phase_durations = [0; Phase::ALL.len()];
+    }
+
+    /// 分离驱动的岛在 tick 线程上开跑：从现在起计 `lap`，上一次跑的阶段耗时清零
+    /// （之前那段，主控收包、交接，不归任何阶段，交接本身另记 `island_handoff`）。
+    ///
+    /// A detached island starts on its tick thread: `lap` timing restarts
+    /// from now and the phase times of its last run are cleared (the time
+    /// before, the master's inbound and the hand-over, is no phase; the
+    /// hand-over goes to `island_handoff`).
+    pub(crate) fn begin_island_run(&mut self) {
+        self.restart_lap();
+        self.phase_durations = [0; Phase::ALL.len()];
     }
 
     /// 记下「从上一次 lap 到现在」的耗时，归到 `phase`。hot path 上只做一次
@@ -1357,6 +1414,7 @@ impl Profiler {
         skipped: bool,
         catch_up: bool,
     ) {
+        self.slow_tick.lateness = actual.saturating_duration_since(expected);
         self.histogram_mut(Series::Metric(Metric::TickStartLateness))
             .record_duration(actual.saturating_duration_since(expected));
         if skipped {
@@ -1377,6 +1435,9 @@ impl Profiler {
 
     /// 记一个数量指标。`SkippedCatchUps` 只有累计值，不进直方图。
     pub(crate) fn record(&mut self, metric: Metric, value: u64) {
+        if metric == Metric::DirectorRecallWaitUs {
+            self.slow_tick.recall_us = self.slow_tick.recall_us.saturating_add(value);
+        }
         if metric == Metric::SkippedCatchUps {
             self.skipped_catch_ups = self.skipped_catch_ups.saturating_add(value);
         } else {
@@ -1432,6 +1493,26 @@ impl Profiler {
             .record_duration(busy);
     }
 
+    /// 慢刻明细：岛 `id` 这一刻落座，跑了 `busy`，各阶段耗时在它自己的剖析器 `island` 里。
+    ///
+    /// Slow tick details: island `id` was seated this tick after running
+    /// `busy`; its phase times are in its own profiler `island`.
+    pub(crate) fn note_island_run(&mut self, id: u32, busy: Duration, island: &Self) {
+        if self.slow.is_some() {
+            let nanos = busy.as_nanos().min(u128::from(u64::MAX)) as u64;
+            self.slow_tick
+                .islands
+                .push((id, nanos, island.phase_durations));
+        }
+    }
+
+    /// 慢刻明细：主控这一刻等岛交回等了多久。
+    ///
+    /// Slow tick details: how long the master waited for islands this tick.
+    pub(crate) fn note_island_wait(&mut self, wait: Duration) {
+        self.slow_tick.island_wait = wait;
+    }
+
     /// 混合驱动：岛 `id` 落后太多，丢掉 `ticks` 刻（也记进合计的 `island_dropped_ticks`）。
     ///
     /// Hybrid drive: island `id` fell too far behind and dropped `ticks`
@@ -1468,6 +1549,10 @@ impl Profiler {
         if elapsed > Duration::from_millis(50) {
             self.ticks_over_50ms = self.ticks_over_50ms.saturating_add(1);
         }
+        self.slow_tick.seq = self.slow_tick.seq.wrapping_add(1);
+        if let Some(threshold) = self.slow {
+            self.log_slow_tick(threshold, elapsed);
+        }
         // 连接在别的任务里压缩共享帧，取走这段时间的累计增量记进 `compress_frame`。
         // 统计口径按世界线程的 tick 边界切分，和连接任务的唤醒时刻可能差一刻。
         // 先写进 `sub_totals`，和下面的其它子段一起只记一条样本。
@@ -1490,6 +1575,59 @@ impl Profiler {
             self.last_report = now;
         }
         elapsed
+    }
+
+    /// 一刻（开始迟到 + 主控刻）达到门槛就打一行拆分：主控的各阶段、这一刻的子段合计
+    /// （含落座的岛的）、每个落座的岛跑了多久和它的各阶段。不到 0.05 ms 的项不写。
+    /// 要在 `end_tick` 清子段之前调。
+    ///
+    /// Log one breakdown line when a tick (start lateness plus master tick)
+    /// reaches the threshold: the master's phases, this tick's sub-phase
+    /// totals (seated islands included), and each seated island's busy time
+    /// and phases. Items under 0.05 ms are left out. Call before `end_tick`
+    /// clears the sub-phases.
+    fn log_slow_tick(&mut self, threshold: Duration, elapsed: Duration) {
+        let tick = &mut *self.slow_tick;
+        let islands = std::mem::take(&mut tick.islands);
+        let recall_us = std::mem::take(&mut tick.recall_us);
+        if tick.lateness + elapsed < threshold {
+            tick.islands = islands;
+            tick.islands.clear();
+            return;
+        }
+        const SHOWN: u64 = 50_000;
+        let ms = |nanos: u64| nanos as f64 / 1e6;
+        let mut line = format!(
+            "slow tick {}: total={:.2} late={:.2} wait={:.2} recall={:.2} |",
+            tick.seq,
+            elapsed.as_secs_f64() * 1e3,
+            tick.lateness.as_secs_f64() * 1e3,
+            tick.island_wait.as_secs_f64() * 1e3,
+            recall_us as f64 / 1e3,
+        );
+        for (phase, &nanos) in Phase::ALL.iter().zip(&self.phase_durations) {
+            if nanos >= SHOWN {
+                let _ = write!(line, " {}={:.2}", phase.name(), ms(nanos));
+            }
+        }
+        line.push_str(" | sub");
+        for (sub, &nanos) in SubPhase::ALL.iter().zip(&self.sub_totals) {
+            if nanos >= SHOWN {
+                let _ = write!(line, " {}={:.2}", sub.name(), ms(nanos));
+            }
+        }
+        for (id, busy, phases) in &islands {
+            let _ = write!(line, " | island {id} busy={:.2}", ms(*busy));
+            for (phase, &nanos) in Phase::ALL.iter().zip(phases) {
+                if nanos >= SHOWN {
+                    let _ = write!(line, " {}={:.2}", phase.name(), ms(nanos));
+                }
+            }
+        }
+        tracing::info!("{line}");
+        let tick = &mut *self.slow_tick;
+        tick.islands = islands;
+        tick.islands.clear();
     }
 
     fn phase_line(out: &mut String, name: &str, histogram: &Histogram) {

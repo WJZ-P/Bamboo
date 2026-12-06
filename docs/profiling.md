@@ -13,6 +13,11 @@
 没设、设成 0、负数或解析不了都当成关闭（仍累计但不打印）。
 `BAMBOO_PROFILE_CHUNKS=1` 另外打开「按区块记计划刻 / 方块事件 / 方块实体三个阶段」的统计，
 报告末尾多一段 `chunk-phases`；默认关，关着时零开销。见第 12 节。
+`BAMBOO_PROFILE_SLOW_MS=<毫秒>` 打开慢刻明细（默认关）：一刻的「开始迟到 + 主控整刻」达到门槛就打一行
+`slow tick <序号>: total=… late=… wait=… recall=… | 主控各阶段 | sub 子段 | island <编号> busy=… 岛各阶段`，
+设成 `0` 每刻都打。`late` 是这一刻比计划晚开始多久（含睡醒前收回 Director 的等待），`wait` 是主控等岛
+交回（含等岛期间借出的 Director 收回），`recall` 是这一刻记下的 Director 收回等待之和，`busy` 是岛线程
+上真正跑这一刻的时间；`wait − busy` 就是派出、交回两头的交接缝。见第「待编号」节。
 
 ```bash
 BAMBOO_PROFILE=10 cargo run --release --bin bamboo

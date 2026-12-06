@@ -2226,6 +2226,7 @@ impl World {
             let profiler = self.profiler();
             let busy = profiler.tick_elapsed().saturating_sub(wait);
             profiler.record_duration(Metric::MasterBusy, busy);
+            profiler.note_island_wait(wait);
         }
         if hybrid && self.master.profiler.report_due() {
             self.fold_island_profiles();
@@ -5798,7 +5799,7 @@ fn run_detached_island(island: &mut Island) {
     island.run_test_hook();
     // 派出去之前的那段（主控收包、交接）不算进任何阶段，交接本身另记 `island_handoff`。
     // The time before dispatch is no phase; the hand-over goes to `island_handoff`.
-    island.region.profiler.restart_lap();
+    island.region.profiler.begin_island_run();
     // 主控收包时交给这个岛的请求（只碰本岛的）先在这里按序号做掉（性能走查方案 17）。
     // The island-only requests the master handed this island at inbound run
     // here first, in order (review item 17).

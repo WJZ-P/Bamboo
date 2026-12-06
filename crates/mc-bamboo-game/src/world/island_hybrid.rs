@@ -803,6 +803,7 @@ impl World {
         self.record_bench_island(island.id, busy);
         let profiler = &mut *self.master.profiler;
         profiler.record_island_run(island.id, busy);
+        profiler.note_island_run(island.id, busy, &island.region.profiler);
         if queued {
             profiler.record_duration(Metric::IslandQueueWait, start);
             profiler.record_duration(Metric::IslandHandoff, back_half);
