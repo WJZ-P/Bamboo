@@ -250,6 +250,13 @@ impl SculkSensorEntity {
         )
     }
 
+    /// 正在飞的振动（事件、源坐标）。没有时是 `None`。
+    ///
+    /// The vibration in flight (event, source position), or `None`.
+    pub fn in_flight(&self) -> Option<(GameEvent, Vec3)> {
+        self.listener.current.map(|info| (info.event, info.pos))
+    }
+
     /// 当前记下的振动候选（事件、源坐标、候选刻）。没有候选时是 `None`。
     pub fn candidate(&self) -> Option<(GameEvent, Vec3, i64)> {
         self.listener
@@ -399,6 +406,18 @@ impl VibrationUser for Adapter<'_, '_> {
         source_player: Option<crate::entity::EntityUid>,
         distance: f32,
     ) {
+        // `onReceiveVibration` 到达时再查一次 `SculkSensorBlock.canActivate`：不是待命就什么都不做，
+        // 这次振动照样算到达、被丢掉。
+        // `onReceiveVibration` checks `SculkSensorBlock.canActivate` again on arrival: unless
+        // the sensor is inactive nothing happens, and the vibration still counts as arrived.
+        if self
+            .world
+            .block_state(self.entity.pos)
+            .get(SCULK_SENSOR_PHASE)
+            != SculkSensorPhase::Inactive
+        {
+            return;
+        }
         let frequency = event.vibration_frequency();
         self.entity.last_vibration_frequency = frequency;
         self.entity.activation = Some(Activation {
@@ -489,6 +508,44 @@ mod tests {
         assert_eq!(state.get(SCULK_SENSOR_PHASE), SculkSensorPhase::Active);
         // max(1, 15 - floor(15/8 * 4)) = 8。
         assert_eq!(state.get(POWER), 8);
+    }
+
+    /// 振动在路上时感测体被改成冷却：官方 `onReceiveVibration` 到达时 `canActivate` 不成立，
+    /// 不激活、不记频率，振动照样消耗掉。
+    ///
+    /// The sensor is set to cooldown while a vibration is in flight: on arrival vanilla
+    /// `onReceiveVibration` fails `canActivate`, so nothing activates and no frequency is
+    /// recorded, yet the vibration is consumed.
+    #[test]
+    fn a_vibration_arriving_after_the_sensor_left_inactive_is_dropped() {
+        let (mut level, mut ticks) = world_with_sensor(false);
+        let mut world = World::new(&mut level, &mut ticks);
+        world.game_event(
+            GameEvent::Step,
+            Vec3::new(4.5, 64.5, 0.5),
+            Default::default(),
+        );
+        // 第 1 刻选中候选，振动开始飞（4 格，4 刻）。
+        world.ticks_mut().set_time(1);
+        world.tick_block_entities();
+        let cooldown = world
+            .block_state(SENSOR)
+            .with(SCULK_SENSOR_PHASE, SculkSensorPhase::Cooldown);
+        world.set_block(SENSOR, cooldown, 2);
+        for t in 2..=5 {
+            world.ticks_mut().set_time(t);
+            world.tick_block_entities();
+        }
+        let state = world.block_state(SENSOR);
+        assert_eq!(state.get(SCULK_SENSOR_PHASE), SculkSensorPhase::Cooldown);
+        assert_eq!(state.get(POWER), 0);
+        let (last_frequency, current) = world
+            .with_block_entity::<SculkSensorEntity, _>(SENSOR, |entity, _| {
+                (entity.last_frequency(), entity.listener.current)
+            })
+            .expect("the sensor keeps its block entity");
+        assert_eq!(last_frequency, 0, "no frequency is recorded");
+        assert_eq!(current, None, "the vibration is consumed on arrival");
     }
 
     #[test]

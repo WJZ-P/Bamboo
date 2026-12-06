@@ -3085,6 +3085,92 @@ fn a_name_tag_names_an_armour_stand_end_to_end() {
     );
 }
 
+/// 挂画、物品展示框、荧光物品展示框：官方 `HangingEntityItem.useOn` 在实体的位置发
+/// `ENTITY_PLACE`（源是玩家），旁边待命的幽匿感测体收到频率 14 的振动。
+///
+/// Hanging a painting, an item frame or a glow item frame: vanilla `HangingEntityItem.useOn`
+/// emits `ENTITY_PLACE` at the entity's position (the player is the source), and an idle sculk
+/// sensor nearby receives a frequency 14 vibration.
+#[test]
+fn hanging_an_entity_vibrates_a_nearby_sculk_sensor_with_entity_place() {
+    use mc_bamboo_blocks::{
+        behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+        entity::EntityKind,
+        game_event::GameEvent,
+        state::{BlockState, SCULK_SENSOR_PHASE, SculkSensorPhase},
+    };
+
+    for item in [items::PAINTING, items::ITEM_FRAME, items::GLOW_ITEM_FRAME] {
+        let (mut server, client) = settled();
+        // 单独一块石头只挂得下 1x1 的画；实体贴在 (9, -60, 8)，感测体在它南边两格。
+        // A lone stone only fits a 1x1 painting; the entity hangs in (9, -60, 8) with the
+        // sensor two blocks south of it.
+        let wall = BlockPos::new(10, -60, 8);
+        let sensor = BlockPos::new(9, -60, 10);
+        set_block(&mut server, wall, blocks::STONE);
+        set_block(&mut server, sensor, blocks::SCULK_SENSOR);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_entity(create_block_entity(sensor, false));
+        }
+        hold(&server, &client, item);
+        server.tick();
+        client.take_frames();
+
+        server.request(&client, use_item_on(Hand::Main, wall, Direction::West, 1));
+        server.tick();
+        let hung = server
+            .region()
+            .entities
+            .iter()
+            .find_map(|entity| {
+                matches!(
+                    entity.kind,
+                    EntityKind::Painting(_) | EntityKind::ItemFrame(_)
+                )
+                .then_some(entity.position)
+            })
+            .expect("the entity hangs on the wall");
+        // 这一刻里感测体可能已经把候选选中、振动开始飞了；两处都算。
+        // The sensor may already have picked the candidate this tick; either place counts.
+        let vibration = server
+            .region()
+            .block_entities
+            .get::<SculkSensorEntity>(sensor)
+            .and_then(|entity| {
+                entity
+                    .candidate()
+                    .map(|(event, position, _)| (event, position))
+                    .or_else(|| entity.in_flight())
+            });
+        assert_eq!(
+            vibration,
+            Some((GameEvent::EntityPlace, hung)),
+            "item={item}: ENTITY_PLACE goes out at the hung entity's position"
+        );
+
+        let mut frequency = None;
+        for _ in 0..8 {
+            server.tick();
+            let state = BlockState(server.region().chunks.block(sensor).expect("sensor"));
+            if state.get(SCULK_SENSOR_PHASE) == SculkSensorPhase::Active {
+                frequency = server
+                    .region()
+                    .block_entities
+                    .get::<SculkSensorEntity>(sensor)
+                    .map(|entity| entity.last_frequency());
+                break;
+            }
+        }
+        assert_eq!(
+            frequency,
+            Some(14),
+            "item={item}: the sensor fires at the ENTITY_PLACE frequency"
+        );
+    }
+}
+
 /// 玩家端到端流程：放画、放荧光物品展示框、生存模式下放物品并旋转、左键先打掉物品再打掉框。
 #[test]
 fn placing_interacting_and_punching_painting_and_item_frame() {

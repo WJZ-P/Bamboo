@@ -1044,7 +1044,7 @@ impl HangingHurt {
 ///
 /// Build the `EventContext` for `Entity.gameEvent(event, source)`, reading sneaking/spectator
 /// when `source` is a player.
-fn attached_event_context(world: &World, source: Option<EntityUid>) -> EventContext {
+pub(crate) fn attached_event_context(world: &World, source: Option<EntityUid>) -> EventContext {
     if let Some(uid) = source
         && let Some(view) = world.level().player_view(uid)
     {
