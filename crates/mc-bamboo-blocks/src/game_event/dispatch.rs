@@ -408,7 +408,7 @@ impl World<'_> {
     /// [`crate::BlockEntity::receive_vibration`] 里按振动规则记候选，
     /// 不匹配时再走 [`crate::BlockEntity::receive_game_event`] 的即时处理，
     /// 和官方 `GameEventListener.handleGameEvent` 一样。
-    pub(crate) fn deliver_game_event(&mut self, delivery: Delivery) {
+    pub(crate) fn deliver_game_event(&mut self, delivery: Delivery) -> bool {
         let event = delivery.event;
         let context = delivery.context;
         let source = delivery.source;
@@ -416,20 +416,20 @@ impl World<'_> {
         let now = self.game_time();
         self.avoid_vibration(&delivery);
         if is_occluded(self, source, listener_pos) {
-            return;
+            return false;
         }
         match delivery.listener {
             ListenerRef::BlockEntity(pos) => {
                 let Some((id, mut entity)) = self.level_mut().take_block_entity_at(pos) else {
-                    return;
+                    return false;
                 };
-                let received =
-                    entity.receive_vibration(self, event, source, listener_pos, context, now)
-                        || entity.receive_game_event(self, &delivery);
+                let vib = entity.receive_vibration(self, event, source, listener_pos, context, now);
+                let direct = !vib && entity.receive_game_event(self, &delivery);
                 self.level_mut().put_block_entity(pos, id, entity);
-                if received {
+                if vib || direct {
                     self.level_mut().wake_block_entity(pos);
                 }
+                direct
             }
             ListenerRef::Entity(uid) => {
                 // `Allay$JukeboxListener`：唱片机事件不进振动候选池，当场改跳舞状态。
@@ -451,7 +451,7 @@ impl World<'_> {
                     if !self.with_listed_entity_mut(uid, &mut apply) {
                         self.with_entity_mut(uid, &mut apply);
                     }
-                    return;
+                    return false;
                 }
                 // `VibrationSystem.Listener.handleGameEvent`：记成候选，到达时由实体自己的
                 // `VibrationSystem.Ticker` 回调 `User.onReceiveVibration`。
@@ -502,7 +502,7 @@ impl World<'_> {
                     .unwrap_or((false, true));
                 let valid_event = !is_allay || (event.in_allay_can_listen_tag() && can_receive);
                 if !valid_event {
-                    return;
+                    return false;
                 }
                 let mut record = |entity: &mut crate::entity::Entity| {
                     entity.with_mob(|_, mob| {
@@ -521,6 +521,7 @@ impl World<'_> {
                 if !self.with_listed_entity_mut(uid, &mut record) {
                     self.with_entity_mut(uid, &mut record);
                 }
+                false
             }
         }
     }

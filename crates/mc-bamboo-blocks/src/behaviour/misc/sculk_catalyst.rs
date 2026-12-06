@@ -366,23 +366,70 @@ impl BlockEntity for SculkCatalystEntity {
         world: &mut World,
         delivery: &crate::game_event::dispatch::Delivery,
     ) -> bool {
-        if delivery.event != GameEvent::EntityDie || delivery.source_entity.is_none() {
+        if delivery.event != GameEvent::EntityDie {
             return false;
         }
-        let dying = delivery.context.dying.or_else(|| {
-            let public = world.level().entity_public(delivery.source_entity?)?;
-            match &public.kind {
-                crate::entity::KindPublic::Mob(mob) => {
-                    Some(crate::game_event::dispatch::DyingEntity {
-                        entity_type: public.kind.entity_type(),
+        let Some(uid) = delivery.source_entity else {
+            return false;
+        };
+        // 1) 玩家作源（例如玩家打碎画 / 展示框 / 坐垫 / 拴绳结 / 盔甲架，或玩家死亡）：
+        // 先用 `player_view` 确认是玩家（测试夹具的实体 uid 可能小于 `FIRST_ENTITY_ID`）。
+        // 官方 `CatalystListener.handleGameEvent` 对 `LivingEntity` 检查
+        // `wasExperienceConsumed()`，用 `Player.getBaseExperienceReward` 算充能，
+        // 置位 `skipDropExperience()`，无论经验是否为 0 都 `bloom`。
+        //
+        // 1) Player source (e.g. breaking a hanging entity / armour stand or player
+        // death): confirm via `player_view` (fixture entity uids may start below
+        // `FIRST_ENTITY_ID`). Vanilla checks `wasExperienceConsumed()`, computes reward
+        // via `Player.getBaseExperienceReward`, sets `skipDropExperience()`, and blooms
+        // even when reward == 0.
+        if world.level().player_view(uid).is_some() {
+            let Some(experience) = world.level().player_catalyst_experience(uid) else {
+                return false;
+            };
+            world.level_mut().mark_player_experience_consumed(uid);
+            return self.on_entity_die(world, delivery.source, None, Some(experience));
+        }
+        // 2) 表里或刚生成队列里还活着的生物（生物打碎依附实体 / 盔甲架，或仍在表中的生物死亡）：
+        // 读并置位 `skip_drop_experience`，免去克隆整行实体。
+        //
+        // 2) Live mob in the entity table or just-spawned queue: read and set
+        // `skip_drop_experience` in place without cloning the entity.
+        let mut live_mob: Option<(bool, crate::game_event::dispatch::DyingEntity)> = None;
+        let mut take_live = |entity: &mut crate::entity::Entity| {
+            if let Some(mob) = entity.kind.mob_mut() {
+                let consumed = mob.skip_drop_experience;
+                if !consumed {
+                    mob.skip_drop_experience = true;
+                }
+                live_mob = Some((
+                    consumed,
+                    crate::game_event::dispatch::DyingEntity {
+                        entity_type: mob.mob_type.entity_type(),
                         experience: mob.mob_type.xp_reward(),
                         last_hurt_by_mob: mob.last_hurt_by_mob,
-                    })
-                }
-                _ => None,
+                    },
+                ));
             }
-        });
-        self.on_entity_die(world, delivery.source, dying, delivery.experience)
+        };
+        if !world.with_listed_entity_mut(uid, &mut take_live) {
+            world.with_entity_mut(uid, &mut take_live);
+        }
+        if let Some((consumed, dying)) = live_mob {
+            if consumed {
+                return false;
+            }
+            return self.on_entity_die(world, delivery.source, Some(dying), Some(dying.experience));
+        }
+        // 3) 死亡瞬间已从表里临时取走的生物 / 盔甲架：由 `context.dying` 携带快照。
+        // 非活体（船、矿车、画、TNT 等）不设 `dying`，直接忽略。
+        //
+        // 3) Dying mob / armour stand temporarily detached from the table: carried by
+        // `context.dying`. Non-living entities have no `dying` and are ignored.
+        let Some(dying) = delivery.context.dying else {
+            return false;
+        };
+        self.on_entity_die(world, delivery.source, Some(dying), Some(dying.experience))
     }
 
     fn pre_remove_side_effects(&mut self, world: &mut World, pos: BlockPos, _state: BlockState) {

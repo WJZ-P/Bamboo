@@ -3747,6 +3747,10 @@ pub struct Mob {
     pub last_damage_source: Option<DamageSource>,
     /// 绝对时刻（岛的时钟），合并时要平移。
     pub last_damage_stamp: i64,
+    /// `LivingEntity.skipDropExperience`：幽匿催发体消耗过一次经验后置 `true`，不再重复触发。
+    ///
+    /// `LivingEntity.skipDropExperience`: set once a sculk catalyst consumes experience.
+    pub skip_drop_experience: bool,
     pub last_hurt_by_mob: Option<EntityUid>,
     /// `lastHurtByMob` 的 UUID（`EntityReference`），存档用。读盘后只有 UUID、没有 uid。
     ///
@@ -4772,6 +4776,7 @@ impl Mob {
             last_hurt: 0.0,
             last_damage_source: None,
             last_damage_stamp: 0,
+            skip_drop_experience: false,
             last_hurt_by_mob: None,
             last_hurt_by_mob_ref: None,
             last_hurt_by_mob_timestamp: 0,

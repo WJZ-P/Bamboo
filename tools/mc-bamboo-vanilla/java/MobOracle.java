@@ -393,6 +393,9 @@ public final class MobOracle {
             if (only == null || "vehicle_die".startsWith(only) || only.startsWith("vehicle_die")) {
                 cases += playVehicleDie(official, out, only);
             }
+            if (only == null || "catalyst_attached".startsWith(only) || only.startsWith("catalyst_attached")) {
+                cases += playCatalystAttached(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -28953,6 +28956,174 @@ public final class MobOracle {
                     + ",\"sensorFrames\":" + sensorFrames + "}\n");
             written++;
         }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 依附实体与盔甲架在幽匿催发体旁边被摧毁的官方对拍：验证 `CatalystListener.handleGameEvent`
+     * 对 `sourceEntity` 是否是 `LivingEntity`、玩家经验等级、`keepInventory` 与 `skipDropExperience` 的真实行为。
+     *
+     * Sculk catalyst reaction when a block-attached entity or armour stand is destroyed
+     * nearby: verifies `CatalystListener.handleGameEvent` on non-living vs player vs
+     * armour-stand `sourceEntity`, player XP level, `keepInventory` and `skipDropExperience`.
+     */
+    private static int playCatalystAttached(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "catalyst_attached_tnt_painting",
+                "catalyst_attached_player_xp0_painting",
+                "catalyst_attached_player_xp5_painting",
+                "catalyst_attached_player_xp5_keep_inv",
+                "catalyst_attached_player_xp5_second_painting",
+                "catalyst_attached_armor_stand_explosion",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            setRule(official, GameRules.KEEP_INVENTORY, name.endsWith("_keep_inv"));
+            BlockPos catalystPos = new BlockPos(6, 63, 1);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = 0; x <= 10; x++) {
+                for (int z = -2; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            for (int x = 3; x <= 6; x++) {
+                for (int y = 64; y <= 65; y++) {
+                    world.blocks.put(BlockPos.asLong(x, y, 0), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (name.equals("catalyst_attached_tnt_painting")) {
+                world.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.OBSIDIAN.defaultBlockState());
+            }
+            BlockState catState = Blocks.SCULK_CATALYST.defaultBlockState();
+            world.blocks.put(catalystPos.asLong(), catState);
+            var catBe = new net.minecraft.world.level.block.entity.SculkCatalystBlockEntity(catalystPos, catState);
+            catBe.setLevel(world);
+            world.putBlockEntity(catBe);
+            world.registerGameEventListener(catalystPos, catBe.getListener());
+            net.minecraft.core.SectionPos catSection = net.minecraft.core.SectionPos.of(catalystPos);
+            world.getBlockTicks().addContainer(
+                    new net.minecraft.world.level.ChunkPos(catSection.x(), catSection.z()),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+
+            int playerId = FIRST_ID + 1024;
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "CatalystOracle"), ClientInformation.createDefault());
+            player.setId(playerId);
+            RecordingListener connection = allocate(RecordingListener.class);
+            connection.bytes = new Bytes(official.registries);
+            player.connection = connection;
+            if (name.contains("_xp5_")) {
+                player.experienceLevel = 5;
+            }
+            player.setPos(4.5, 64.0, 2.5);
+            if (!name.equals("catalyst_attached_tnt_painting")
+                    && !name.equals("catalyst_attached_armor_stand_explosion")) {
+                world.playersList().add(player);
+                world.tracked.add(player);
+            }
+
+            world.nextId = FIRST_ID;
+            Entity target;
+            Entity second = null;
+            if (name.equals("catalyst_attached_armor_stand_explosion")) {
+                var stand = new net.minecraft.world.entity.decoration.ArmorStand(world, 4.5, 64.0, 1.5);
+                stand.setId(FIRST_ID);
+                world.tracked.add(stand);
+                target = stand;
+            } else {
+                var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+                var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                var p1 = new net.minecraft.world.entity.decoration.painting.Painting(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
+                p1.setId(FIRST_ID);
+                world.tracked.add(p1);
+                target = p1;
+                if (name.equals("catalyst_attached_player_xp5_second_painting")) {
+                    var p2 = new net.minecraft.world.entity.decoration.painting.Painting(
+                            world, new BlockPos(5, 64, 1), Direction.SOUTH, kebab);
+                    p2.setId(FIRST_ID + 1);
+                    world.tracked.add(p2);
+                    second = p2;
+                }
+            }
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+
+            if (name.equals("catalyst_attached_tnt_painting")) {
+                var tnt = new net.minecraft.world.entity.item.PrimedTnt(world, 3.5, 64.0, 2.5, null);
+                tnt.setId(FIRST_ID + 2);
+                world.explode(tnt, tnt.getX(), tnt.getY(0.0625), tnt.getZ(), 4.0F,
+                        net.minecraft.world.level.Level.ExplosionInteraction.TNT);
+            } else if (name.equals("catalyst_attached_armor_stand_explosion")) {
+                target.hurtServer(world, world.damageSources().explosion(null, null), 10.0F);
+            } else {
+                player.attack(target);
+                if (second != null) {
+                    player.attack(second);
+                }
+            }
+
+            int bloomSoundId = BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.SCULK_CATALYST_BLOOM);
+            int bloomSounds = 0;
+            for (long[] s : world.soundLog) {
+                if ((int) s[0] == bloomSoundId) bloomSounds++;
+            }
+            boolean bloom = world.getBlockState(catalystPos).getValue(
+                    net.minecraft.world.level.block.SculkCatalystBlock.PULSE);
+            StringBuilder cursors = new StringBuilder("[");
+            var list = catBe.getListener().getSculkSpreader().getCursors();
+            for (int i = 0; i < list.size(); i++) {
+                var c = list.get(i);
+                if (i > 0) cursors.append(',');
+                cursors.append('[').append(c.getPos().getX()).append(',').append(c.getPos().getY())
+                        .append(',').append(c.getPos().getZ()).append(',').append(c.getCharge())
+                        .append(',').append(readField(c.getClass(), c, "updateDelay"))
+                        .append(',').append(c.getDecayDelay())
+                        .append(",0]");
+            }
+            cursors.append(']');
+
+            for (int tick = 1; tick <= 8; tick++) {
+                world.gameTime = 1000L + tick;
+                world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (p, block) -> {
+                    BlockState st = world.getBlockState(p);
+                    if (st.is(block)) {
+                        st.tick(world, p, world.getRandom());
+                    }
+                });
+                net.minecraft.world.level.block.entity.SculkCatalystBlockEntity.serverTick(
+                        world, catalystPos, world.getBlockState(catalystPos), catBe);
+            }
+            int sculkBlocks = 0;
+            for (int x = 0; x <= 10; x++) {
+                for (int y = 63; y <= 65; y++) {
+                    for (int z = -2; z <= 4; z++) {
+                        if (world.getBlockState(new BlockPos(x, y, z)).is(Blocks.SCULK)) {
+                            sculkBlocks++;
+                        }
+                    }
+                }
+            }
+
+            out.write("{\"type\":\"catalystAttached\",\"name\":" + jsonString(name)
+                    + ",\"bloom\":" + bloom
+                    + ",\"bloomSounds\":" + bloomSounds
+                    + ",\"cursors\":" + cursors
+                    + ",\"sculkBlocks\":" + sculkBlocks + "}\n");
+            written++;
+        }
+        setRule(official, GameRules.KEEP_INVENTORY, false);
         out.flush();
         return written;
     }

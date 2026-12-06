@@ -34,6 +34,16 @@ pub(super) struct VehicleDieCase {
     sensor_frames: Vec<[i32; 3]>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CatalystAttachedCase {
+    name: String,
+    bloom: bool,
+    bloom_sounds: usize,
+    cursors: Vec<[i32; 7]>,
+    sculk_blocks: usize,
+}
+
 fn oracle_player_view(uid: i32, position: Vec3, adventure: bool) -> PlayerView {
     PlayerView {
         main_arm_right: true,
@@ -708,5 +718,53 @@ impl Report {
             self.steps += 1;
         }
         println!("{name}: {} sensor ticks", case.sensor_frames.len());
+    }
+
+    /// 依附实体与盔甲架在幽匿催发体旁边被摧毁的对拍。
+    ///
+    /// Replay block-attached and armour-stand destruction beside a sculk catalyst.
+    pub(super) fn replay_catalyst_attached(&mut self, case: &CatalystAttachedCase) {
+        self.cases += 1;
+        let name = case.name.as_str();
+        let sample = mc_bamboo_game::boat_facts::replay_catalyst_attached(name);
+        if sample.bloom != case.bloom {
+            self.mismatch(format!(
+                "{name} bloom: official {}, bamboo {}",
+                case.bloom, sample.bloom
+            ));
+        }
+        self.steps += 1;
+        if sample.bloom_sounds != case.bloom_sounds {
+            self.mismatch(format!(
+                "{name} bloomSounds: official {}, bamboo {}",
+                case.bloom_sounds, sample.bloom_sounds
+            ));
+        }
+        self.steps += 1;
+        if sample.cursors != case.cursors {
+            self.mismatch(format!(
+                "{name} cursors: official {:?}, bamboo {:?}",
+                case.cursors, sample.cursors
+            ));
+        }
+        self.steps += 1;
+        // 8 刻后是否有幽匿方块蔓延（精确方块分布看随机源，这里验证有/无蔓延一致）。
+        // Check whether sculk actually spread (exact layout depends on random seed).
+        let official_spread = case.sculk_blocks > 0;
+        let ours_spread = sample.sculk_blocks > 0;
+        if ours_spread != official_spread {
+            self.mismatch(format!(
+                "{name} sculkSpread: official {} ({} blocks), bamboo {} ({} blocks)",
+                official_spread, case.sculk_blocks, ours_spread, sample.sculk_blocks
+            ));
+        }
+        self.steps += 1;
+        println!(
+            "{name}: bloom={} sounds={} cursors={} sculk_blocks={}",
+            sample.bloom,
+            sample.bloom_sounds,
+            sample.cursors.len(),
+            sample.sculk_blocks
+        );
     }
 }
