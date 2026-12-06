@@ -2882,12 +2882,15 @@ public final class Probe {
         }
 
         /**
-         * 拴绳结与画的左键摧毁路径：真包验证左键拴绳结移除结、播解绳音、掉拴绳并触发
-         * 幽匿感测体（`ENTITY_DIE`），以及左键画移除画并触发幽匿感测体。
+         * 拴绳结与画的左键摧毁路径：真包验证左键拴绳结移除结、播解绳音、掉拴绳，左键画移除画、播破坏音，
+         * 两次都让旁边静下来的幽匿感测体收到频率 15 的振动（`ENTITY_DIE`）。频率靠感测体后面的比较器和
+         * 红石线读出来：比较器只在感测体激活时输出最后一次振动的频率。
          *
-         * Left-click destruction of a leash knot and a painting over real packets: verifies
-         * knot removal, `LEAD_UNTIED` sound, lead drop from the leashed mob, painting removal
-         * and sculk sensor activation via `ENTITY_DIE`.
+         * Left-click destruction of a leash knot and a painting over real packets: the knot goes,
+         * `LEAD_UNTIED` plays and the leashed pig drops its lead; the painting goes and its break
+         * sound plays; both times a settled sculk sensor nearby receives a frequency 15 vibration
+         * (`ENTITY_DIE`). The frequency is read off a comparator and redstone wire behind the
+         * sensor: the comparator outputs the last vibration frequency while the sensor is active.
          */
         private void attachedDestroy(Join actor, Join observer) throws IOException {
             Vec3 origin = actor.position;
@@ -2899,18 +2902,13 @@ public final class Probe {
             // 猪站在栅栏东北边：回原点和去墙那边的路都离它够远，拴绳掉下来不会被顺手捡走。
             // The pig stands north-east of the fence, away from both later paths, so the lead it
             // drops is not picked up on the way.
-            Vec3 pigAt = new Vec3(fence.getX() + 2.5, origin.y, fence.getZ() - 1.5);
+            Vec3 pigAt = new Vec3(fence.getX() + 0.5, origin.y, fence.getZ() - 2.5);
 
             moveClose(actor, new Vec3(fence.getX() + 0.5, origin.y, fence.getZ() + 2.5), true);
             actor.send(new ServerboundSetCarriedItemPacket(1));
             useOn(actor, Items.OAK_FENCE, fence.below(), Direction.UP,
                     Vec3.upFromBottomCenterOf(fence.below(), 1.0));
-            useOn(actor, Items.SCULK_SENSOR, sensor1.below(), Direction.UP,
-                    Vec3.upFromBottomCenterOf(sensor1.below(), 1.0));
-            await("attached destroy: fence and sculk sensor appear", 10_000,
-                    () -> observer.blocks.get(fence) != null && observer.blocks.get(fence).is(Blocks.OAK_FENCE)
-                            && observer.blocks.get(sensor1) != null
-                            && observer.blocks.get(sensor1).is(Blocks.SCULK_SENSOR));
+            placeSensorWithReadout(actor, observer, sensor1, "knot");
 
             // 地上可能有自然生成的猪，只认刚召唤的那只。
             // Naturally spawned pigs may be around; only the summoned one counts.
@@ -2935,16 +2933,9 @@ public final class Probe {
             // Both leash steps answer `SUCCESS_SERVER`: the server shows the actor their own swing.
             await("attached destroy: leashing swings the actor's own arm", 10_000,
                     () -> actor.ownSwings >= ownSwingsBefore + 2);
-
-            // 拴猪和结绳都发振动，感测体先亮一次。等它亮过、冷却完回到待命，
-            // 下面那次激活就只可能来自打掉拴绳结的 `ENTITY_DIE`。
-            // Leashing the pig and tying the knot both vibrate, so the sensor fires once first.
-            // Once it has fired and cooled down, the next activation can only be the knot's
-            // `ENTITY_DIE`.
-            await("attached destroy: tying the knot activates the sensor", 10_000,
-                    () -> isSculkPhase(observer.blocks.get(sensor1), SculkSensorPhase.ACTIVE));
-            await("attached destroy: knot sensor returns to inactive", 10_000,
-                    () -> isSculkPhase(observer.blocks.get(sensor1), SculkSensorPhase.INACTIVE));
+            // 拴猪和结绳都发振动，感测体先亮一次；等它冷却完回到待命再动手。
+            // Leashing and tying vibrate, so the sensor fires once; act only after it settles.
+            settleSensor(observer, sensor1, "knot", "the leash");
 
             // 声音按 16 格广播，观察者离得远；听声音看动手的人。
             // Sounds reach 16 blocks and the observer is farther away; listen on the actor.
@@ -2955,22 +2946,19 @@ public final class Probe {
                     () -> !observer.remotes.containsKey(knotId));
             await("attached destroy: left-click plays lead untied sound", 10_000,
                     () -> hasSoundSince(actor, soundsBefore, SoundEvents.LEAD_UNTIED));
-            await("attached destroy: left-click on leash knot activates sculk sensor", 10_000,
-                    () -> isSculkPhase(observer.blocks.get(sensor1), SculkSensorPhase.ACTIVE));
+            await("attached destroy: the knot's death reaches the sensor at frequency 15", 10_000,
+                    () -> readoutPower(observer, sensor1) == 15, () -> sensorScene(observer, sensor1));
             await("attached destroy: leashed pig drops a lead item", 10_000,
                     () -> hasItemSince(observer, itemsBefore, Items.LEAD));
 
-            // 挂一张画在石头南面，再左键打掉，验证画移除且触发附近幽匿感测体。
-            // Place a painting on a stone block and punch it off; verify removal and sculk activation.
+            // 挂一张画在石头南面，再左键打掉。
+            // Hang a painting on the south face of a stone block and punch it off.
             moveClose(actor, new Vec3(wall.getX() + 0.5, origin.y, wall.getZ() + 2.5), true);
             useOn(actor, Items.STONE, wall.below(), Direction.UP,
                     Vec3.upFromBottomCenterOf(wall.below(), 1.0));
-            useOn(actor, Items.SCULK_SENSOR, sensor2.below(), Direction.UP,
-                    Vec3.upFromBottomCenterOf(sensor2.below(), 1.0));
-            await("attached destroy: wall and painting sensor appear", 10_000,
-                    () -> observer.blocks.get(wall) != null && observer.blocks.get(wall).is(Blocks.STONE)
-                            && observer.blocks.get(sensor2) != null
-                            && observer.blocks.get(sensor2).is(Blocks.SCULK_SENSOR));
+            await("attached destroy: the painting's wall appears", 10_000,
+                    () -> observer.blocks.get(wall) != null && observer.blocks.get(wall).is(Blocks.STONE));
+            placeSensorWithReadout(actor, observer, sensor2, "painting");
             useOn(actor, Items.PAINTING, wall, Direction.SOUTH,
                     Vec3.atCenterOf(wall).add(0.0, 0.0, 0.5));
             Vec3 paintingCenter = Vec3.atCenterOf(wall.south());
@@ -2979,10 +2967,7 @@ public final class Probe {
             int paintingId = findEntityNear(observer, EntityTypes.PAINTING, paintingCenter, 1.5);
             // 挂画的 `ENTITY_PLACE` 先让感测体亮一次。
             // Hanging the painting (`ENTITY_PLACE`) fires the sensor once first.
-            await("attached destroy: hanging the painting activates the sensor", 10_000,
-                    () -> isSculkPhase(observer.blocks.get(sensor2), SculkSensorPhase.ACTIVE));
-            await("attached destroy: painting sensor returns to inactive", 10_000,
-                    () -> isSculkPhase(observer.blocks.get(sensor2), SculkSensorPhase.INACTIVE));
+            settleSensor(observer, sensor2, "painting", "hanging the painting");
 
             int paintingSoundsBefore = actor.sounds.size();
             actor.send(new ServerboundAttackPacket(paintingId));
@@ -2990,11 +2975,78 @@ public final class Probe {
                     () -> !observer.remotes.containsKey(paintingId));
             await("attached destroy: left-click plays painting break sound", 10_000,
                     () -> hasSoundSince(actor, paintingSoundsBefore, SoundEvents.PAINTING_BREAK));
-            await("attached destroy: left-click on painting activates sculk sensor", 10_000,
-                    () -> isSculkPhase(observer.blocks.get(sensor2), SculkSensorPhase.ACTIVE));
+            await("attached destroy: the painting's death reaches the sensor at frequency 15", 10_000,
+                    () -> readoutPower(observer, sensor2) == 15, () -> sensorScene(observer, sensor2));
 
             moveClose(actor, origin, true);
             actor.send(new ServerboundSetCarriedItemPacket(0));
+        }
+
+        /**
+         * 在 {@code sensor} 放幽匿感测体，南边一格放比较器（玩家面朝南放，比较器朝北，从北边的感测体取信号），
+         * 再南一格放红石线；红石线的强度就是感测体激活时最后一次振动的频率。
+         *
+         * Place a sculk sensor at {@code sensor}, a comparator one block south (placed while
+         * facing south, so it faces north and reads the sensor) and redstone wire south of that;
+         * the wire's power is the last vibration frequency while the sensor is active.
+         */
+        private void placeSensorWithReadout(Join actor, Join observer, BlockPos sensor, String what)
+                throws IOException {
+            BlockPos comparator = sensor.south();
+            BlockPos wire = sensor.south(2);
+            actor.send(new ServerboundMovePlayerPacket.Rot(0.0f, 0.0f, true, false));
+            useOn(actor, Items.SCULK_SENSOR, sensor.below(), Direction.UP,
+                    Vec3.upFromBottomCenterOf(sensor.below(), 1.0));
+            useOn(actor, Items.COMPARATOR, comparator.below(), Direction.UP,
+                    Vec3.upFromBottomCenterOf(comparator.below(), 1.0));
+            useOn(actor, Items.REDSTONE, wire.below(), Direction.UP,
+                    Vec3.upFromBottomCenterOf(wire.below(), 1.0));
+            await("attached destroy: the " + what + " sensor and its comparator readout appear", 10_000, () -> {
+                BlockState placedSensor = observer.blocks.get(sensor);
+                BlockState placedComparator = observer.blocks.get(comparator);
+                BlockState placedWire = observer.blocks.get(wire);
+                return placedSensor != null && placedSensor.is(Blocks.SCULK_SENSOR)
+                        && placedComparator != null && placedComparator.is(Blocks.COMPARATOR)
+                        && placedComparator.getValue(net.minecraft.world.level.block.ComparatorBlock.FACING)
+                                == Direction.NORTH
+                        && placedWire != null && placedWire.is(Blocks.REDSTONE_WIRE);
+            });
+            // 放这几块本身也是振动。 / Placing these blocks vibrates too.
+            settleSensor(observer, sensor, what, "its readout");
+        }
+
+        /**
+         * 等感测体被前面的动作（{@code cause}）激活过、冷却完回到待命。
+         * Wait for the sensor to fire on the preceding step ({@code cause}) and settle.
+         */
+        private void settleSensor(Join observer, BlockPos sensor, String what, String cause) throws IOException {
+            await("attached destroy: " + cause + " fires the " + what + " sensor", 10_000,
+                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.ACTIVE));
+            await("attached destroy: the " + what + " sensor settles after " + cause, 10_000,
+                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.INACTIVE));
+        }
+
+        /** 感测体后面红石线的强度。 / Power of the wire behind the sensor. */
+        private static int readoutPower(Join observer, BlockPos sensor) {
+            BlockState wire = observer.blocks.get(sensor.south(2));
+            return wire != null && wire.is(Blocks.REDSTONE_WIRE)
+                    ? wire.getValue(net.minecraft.world.level.block.RedstoneWireBlock.POWER)
+                    : -1;
+        }
+
+        /** 等频率不过时的现场：感测体、读数和附近的实体。 / The scene when the frequency wait fails. */
+        private String sensorScene(Join observer, BlockPos sensor) {
+            StringBuilder nearby = new StringBuilder();
+            Vec3 center = Vec3.atCenterOf(sensor);
+            for (var entry : observer.remotes.entrySet()) {
+                Remote remote = entry.getValue();
+                if (remote.position != null && remote.position.distanceToSqr(center) <= 100.0) {
+                    nearby.append(' ').append(BuiltInRegistries.ENTITY_TYPE.getKey(remote.type).getPath())
+                            .append('@').append(remote.position);
+                }
+            }
+            return "sensor " + observer.blocks.get(sensor) + ", readout " + readoutPower(observer, sensor)
+                    + ", within 10:" + nearby;
         }
 
         /**
