@@ -905,39 +905,36 @@ impl Level for RegionLevel<'_> {
         }
     }
 
-    /// 官方 `Block.tryDropExperience` + `Block.popExperience`：
-    /// `xpRange.sample(level.random)`（常数区间不取数），然后
+    /// 官方 `BlockState.spawnAfterBreak(..., tool, true)` 的经验部分：
+    /// `xpRange.sample(level.random)`（常数区间不取数）或刷怪笼的两次 `nextInt(15)`，
+    /// 矿石那一支再过一遍工具附魔（精准采集清零），最后
     /// `ExperienceOrb.award(level, Vec3.atCenterOf(pos), amount)` 拆成球。
     /// `block_drops` 规则只挡生成球，不挡前面那次取数。
     ///
-    /// Official `Block.tryDropExperience` + `Block.popExperience`: sample
-    /// `xpRange` from `level.random` (constants draw nothing), then split it
-    /// with `ExperienceOrb.award(level, Vec3.atCenterOf(pos), amount)`.
-    /// The `block_drops` rule only suppresses the orbs, not the sample.
+    /// The experience part of `BlockState.spawnAfterBreak(..., tool, true)`: sample
+    /// `xpRange` from `level.random` (constants draw nothing) or a spawner's two
+    /// `nextInt(15)` draws, pass the ore branch through the tool enchantments (silk touch
+    /// zeroes it), then split it with `ExperienceOrb.award(level, Vec3.atCenterOf(pos),
+    /// amount)`. The `block_drops` rule only suppresses the orbs, not the sample.
     fn spawn_after_break_random(&mut self, state: BlockState, pos: BlockPos) {
-        let Some((min, max)) =
-            mc_bamboo_blocks::block_experience::experience_range(state.block_id() as u32)
-        else {
+        let Some(spec) = mc_bamboo_blocks::block_experience::spec(state.block_id() as u32) else {
             return;
         };
-        let mut amount = if min == max {
-            min
-        } else {
-            min + self
-                .random
-                .source()
-                .next_int(max.wrapping_sub(min).wrapping_add(1))
-        };
+        let mut amount = spec.sample(self.random.source());
         // 官方 `EnchantmentHelper.processBlockExperience`：附魔的
         // `minecraft:block_experience` 效果可以改掉采样值；26.3 里精准采集
         // 用 `set(0)` 让矿石不掉经验，时运没有这个效果所以值不变。
-        // `MutableFloat` 按 float 累加，最后截断成 int。
+        // `MutableFloat` 按 float 累加，最后截断成 int。刷怪笼的 `popExperience`
+        // 不走这一步。
         //
         // Official `EnchantmentHelper.processBlockExperience`: the enchantment's
         // `minecraft:block_experience` effects may change the sampled value.
-        // In 26.3 silk touch sets it to zero; fortune has no such effect.
+        // In 26.3 silk touch sets it to zero; fortune has no such effect. A spawner's
+        // `popExperience` skips this step.
         let patch = self.break_tool.patch();
-        if let Some(ComponentValue::Enchantments(levels)) = patch.get(kinds::ENCHANTMENTS) {
+        if spec.uses_tool_enchantments()
+            && let Some(ComponentValue::Enchantments(levels)) = patch.get(kinds::ENCHANTMENTS)
+        {
             let mut value = amount as f32;
             for (id, level) in levels {
                 if *level > 0

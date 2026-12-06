@@ -3,8 +3,6 @@
 use mc_bamboo_core::{Axis, BlockPos, Direction};
 use mc_bamboo_data::{Block, tags::block_tags};
 
-use crate::entity::Entity;
-
 use crate::{
     behaviour::{
         Behaviour, Plain,
@@ -15,6 +13,23 @@ use crate::{
     state::{AXIS, BlockState, CREAKING_HEART_STATE, CreakingHeartState, NATURAL},
     world::World,
 };
+
+/// `CreakingHeartBlock.tryAwardExperience`：`natural=true` 时从世界随机源抽 `20..=24`，
+/// 再按 `GameRules.BLOCK_DROPS` 调 `ExperienceOrb.award` 在方块中心拆球生成经验。
+/// 即使 `BLOCK_DROPS` 关闭，前面的随机数仍然照常消耗。
+///
+/// `CreakingHeartBlock.tryAwardExperience`: when `natural=true`, draws `20..=24`
+/// from the level random, then calls `ExperienceOrb.award` at the block centre when
+/// `GameRules.BLOCK_DROPS` is on. The draw still happens when `BLOCK_DROPS` is false.
+pub(crate) fn try_award_experience(world: &mut World, state: BlockState, pos: BlockPos) {
+    if !state.try_get(NATURAL).unwrap_or(false) {
+        return;
+    }
+    let amount = world.random().next_int_between_inclusive(20, 24);
+    if world.block_game_rules().block_drops {
+        crate::entity::award(world, crate::world::block_center_public(pos), amount);
+    }
+}
 
 /// `CreakingHeartBlock`。
 pub(super) struct CreakingHeart;
@@ -59,7 +74,11 @@ impl Behaviour for CreakingHeart {
         })
     }
 
-    /// `CreakingHeartBlock.playerWillDestroy`：拆掉绑定的嘎枝，再按 NATURAL 给经验。
+    /// `CreakingHeartBlock.playerWillDestroy`：用 `playerAttack(player)` 拆掉绑定的嘎枝，
+    /// 再按 NATURAL 给经验。
+    ///
+    /// `CreakingHeartBlock.playerWillDestroy`: remove the bound creaking with
+    /// `playerAttack(player)`, then award experience for a natural heart.
     fn player_will_destroy(
         &self,
         state: BlockState,
@@ -67,18 +86,20 @@ impl Behaviour for CreakingHeart {
         pos: BlockPos,
         player: &Actor,
     ) -> BlockState {
+        let mut source = crate::entity::mob::DamageSource::player(
+            player.uid,
+            player.position,
+            player.prevents_block_drops,
+        );
+        source.attacker_uuid = Some(player.uuid);
         let had_be = world
             .with_block_entity::<creaking_heart_entity::CreakingHeartEntity, _>(
                 pos,
-                |heart, world| heart.remove_protector_by_player(world),
+                |heart, world| heart.remove_protector_by(world, &source),
             )
             .is_some();
-        if had_be && !player.prevents_block_drops && state.try_get(NATURAL).unwrap_or(false) {
-            let amount = world.random().next_int_between_inclusive(20, 24);
-            world.spawn_entity(Entity::experience_orb(
-                crate::world::block_center_public(pos),
-                amount,
-            ));
+        if had_be && !player.prevents_block_drops {
+            try_award_experience(world, state, pos);
         }
         Plain.player_will_destroy(state, world, pos, player)
     }

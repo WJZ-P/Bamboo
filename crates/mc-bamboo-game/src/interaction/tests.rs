@@ -4433,3 +4433,446 @@ fn real_explosion_releases_bees_from_beehive_for_vanilla_blast_sources() {
         "TNT explosion must supply THIS_ENTITY so chorus_flower drops"
     );
 }
+
+/// 真实爆炸炸嘎吱之心：有护卫嘎吱时走 45 刻拆除流程（第 46 刻消失），间接来源是
+/// 非创造、非旁观玩家且 `natural=true` 时按 `BLOCK_DROPS` 掉落 20..=24 经验；风弹不破坏。
+///
+/// Real explosions destroying a creaking heart run the full 45-tick protector teardown
+/// (discarded on tick 46) and award 20..=24 XP under `BLOCK_DROPS` when the indirect
+/// source is a survival/adventure player and `natural=true`; wind charges leave it intact.
+#[test]
+fn real_explosion_creaking_heart_teardown_and_experience() {
+    use mc_bamboo_blocks::{
+        behaviour::misc::creaking_heart_entity::CreakingHeartEntity,
+        entity::{Entity, EntityKind, mob::MobType},
+        state::{AXIS, CREAKING_HEART_STATE, CreakingHeartState, NATURAL},
+    };
+    use mc_bamboo_core::Axis;
+
+    let run = |natural: bool,
+               with_protector: bool,
+               owner_mode: Option<GameMode>,
+               block_drops: bool,
+               wind_charge: bool| {
+        let (mut server, client) = settled();
+        move_player(&mut server, &client, 30.5, -60.0, 30.5);
+        if let Some(mode) = owner_mode {
+            player_mut(&mut server, &client).game_mode = mode;
+        }
+        server.region().global.block_rules.block_drops = block_drops;
+        // `CreakingHeartBlockEntity.serverTick` 白天会自己 `removeProtector(null)` 拆掉护卫，
+        // 这里把世界调到夜里，被炸的那一条路径才是唯一的拆除来源。
+        // `CreakingHeartBlockEntity.serverTick` calls `removeProtector(null)` by daylight, so
+        // set the world to night and leave the blast as the only teardown.
+        server.region().global.clock.set_total_ticks(13_000);
+        let player_uid = client.id.0;
+
+        let heart_pos = BlockPos::new(10, -59, 10);
+        let heart_state = BlockState(blocks::CREAKING_HEART)
+            .with(AXIS, Axis::Y)
+            .with(CREAKING_HEART_STATE, CreakingHeartState::Awake)
+            .with(NATURAL, natural);
+        set_block(&mut server, heart_pos.below(), blocks::PALE_OAK_LOG);
+        set_block(&mut server, heart_pos, heart_state.0);
+        set_block(&mut server, heart_pos.above(), blocks::PALE_OAK_LOG);
+
+        let mut heart_be = CreakingHeartEntity::new(heart_pos);
+        let creaking_uid = if with_protector {
+            let mut creaking = Entity::by_mob_type(MobType::Creaking, Vec3::new(16.5, -60.0, 10.5));
+            creaking.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.creaking.home_pos = Some(heart_pos);
+            });
+            let uid = server.region().entities.spawn(creaking);
+            let bytes = server.region().entities.get(uid).expect("creaking").uuid;
+            let uuid = [
+                i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+                i32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+                i32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+                i32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+            ];
+            heart_be.set_creaking_info(uuid, false);
+            Some(uid)
+        } else {
+            None
+        };
+        server.region().block_entities.insert(Box::new(heart_be));
+
+        let center = Vec3::new(10.5, -58.9, 11.5);
+        let effects = {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            if wind_charge {
+                let variant = mc_bamboo_blocks::entity::wind_charge::WindChargeVariant::Player;
+                world.explode_wind_charge(
+                    Vec3::new(10.5, -58.5, 10.5),
+                    variant.radius(),
+                    variant.knockback(),
+                    1 << 24,
+                    variant.entity_type(),
+                    true,
+                    variant.style(),
+                    true,
+                );
+            } else {
+                let tnt = Entity::primed_tnt(center, 0.0).split().public;
+                let owner = owner_mode.map(|_| player_uid);
+                world.explode_tnt(center, 4.0, Box::new(tnt), owner);
+            }
+            world.into_effects()
+        };
+        // 方块层的效果平时由交互入口交给 `send_effects`，这里手工炸，所以自己交一次：
+        // 击杀归属（`Effect::KillScore`）就在里面。
+        //
+        // Block-layer effects normally reach `send_effects` through an interaction entry
+        // point; this blast is manual, so hand them over here: the kill credit
+        // (`Effect::KillScore`) is one of them.
+        super::send_effects(server.region(), None, &effects);
+
+        let heart_after = server.region().chunks.block(heart_pos);
+        let xp_total: i32 = server
+            .region()
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::ExperienceOrb(orb) => Some(orb.value * orb.count),
+                _ => None,
+            })
+            .sum();
+        let after_blast = creaking_uid.map(|uid| {
+            let e = server
+                .region()
+                .entities
+                .get(uid)
+                .expect("creaking still present right after blast");
+            let mob = e.kind.mob().expect("creaking mob");
+            (mob.creaking.tearing_down, mob.health, mob.dead)
+        });
+
+        // 风弹那一支不往后跑刻：这片场景不是真的苍白花园（`creaking_active` 为假），
+        // 嘎吱之心自己的那次状态检查迟早会拆掉护卫，和「风弹不碰方块实体」无关。
+        //
+        // The wind-charge case does not tick on: the scene is not a live pale garden
+        // (`creaking_active` is false), so the heart's own state check tears the protector
+        // down eventually, which says nothing about wind charges leaving it alone.
+        let mut removed_at = None;
+        if let Some(uid) = creaking_uid.filter(|_| !wind_charge) {
+            for t in 1..=50 {
+                server.tick();
+                if server.region().entities.get(uid).is_none() {
+                    removed_at = Some(t);
+                    break;
+                }
+            }
+        }
+        // `LivingEntity.die` -> `awardKillScore`：被炸的护卫嘎枝算这名玩家杀的。
+        // `LivingEntity.die` -> `awardKillScore`: the blasted protector counts as the
+        // player's kill.
+        let mob_kills = owner_mode.map_or(0, |_| {
+            player_mut(&mut server, &client)
+                .item_use_stats
+                .custom(mc_bamboo_data::registries::custom_stat::MOB_KILLS)
+        });
+        (heart_after, xp_total, after_blast, removed_at, mob_kills)
+    };
+
+    // 玩家 TNT + 自然嘎吱之心 + 护卫：45 刻拆除、第 46 刻消失、掉落 20..=24 经验。
+    let (heart, xp, after, removed_at, mob_kills) =
+        run(true, true, Some(GameMode::Survival), true, false);
+    assert_eq!(heart, Some(blocks::AIR));
+    assert!((20..=24).contains(&xp), "expected 20..=24 XP, got {xp}");
+    assert_eq!(after, Some((true, 0.0, true)));
+    assert_eq!(removed_at, Some(46));
+    assert_eq!(
+        mob_kills, 1,
+        "the blasting player is credited with the kill"
+    );
+
+    // 无主 TNT + 护卫：仍走 45 刻拆除流程，但不掉经验。
+    let (heart, xp, after, removed_at, _) = run(true, true, None, true, false);
+    assert_eq!(heart, Some(blocks::AIR));
+    assert_eq!(xp, 0);
+    assert_eq!(after, Some((true, 0.0, true)));
+    assert_eq!(removed_at, Some(46));
+
+    // 无护卫但自然 + 玩家 TNT：照样掉 20..=24 经验。
+    let (heart, xp, _, _, mob_kills) = run(true, false, Some(GameMode::Survival), true, false);
+    assert_eq!(heart, Some(blocks::AIR));
+    assert!((20..=24).contains(&xp), "expected 20..=24 XP, got {xp}");
+    assert_eq!(mob_kills, 0, "no protector, no kill to credit");
+
+    // 非自然 / 创造 / 旁观 / block_drops=false：都不掉经验。
+    for (natural, mode, drops) in [
+        (false, Some(GameMode::Survival), true),
+        (true, Some(GameMode::Creative), true),
+        (true, Some(GameMode::Spectator), true),
+        (true, Some(GameMode::Survival), false),
+    ] {
+        let (heart, xp, _, _, _) = run(natural, false, mode, drops, false);
+        assert_eq!(heart, Some(blocks::AIR));
+        assert_eq!(
+            xp, 0,
+            "natural={natural} mode={mode:?} drops={drops} must award 0 XP"
+        );
+    }
+
+    // 风弹是 TRIGGER_BLOCK（`shouldAffectBlocklikeEntities()` 为假）：嘎吱之心不被炸、
+    // 护卫原样活着、不掉经验。
+    let (heart, xp, after, _, mob_kills) = run(true, true, Some(GameMode::Survival), true, true);
+    assert_ne!(heart, Some(blocks::AIR));
+    assert_eq!(xp, 0);
+    assert_eq!(after, Some((false, 1.0, false)));
+    assert_eq!(mob_kills, 0, "a wind charge kills nothing");
+}
+
+/// 移动中的活塞被爆炸或 `destroy_block` 破坏时，按 `PistonMovingBlockEntity.getMovedState`
+/// 掉落；不走被搬运方块的 `spawnAfterBreak`（矿石不掉经验）与 `wasExploded`（TNT 不引爆）。
+///
+/// `moving_piston` destroyed by an explosion or `destroy_block` drops according to
+/// `PistonMovingBlockEntity.getMovedState`, without running the moved block's
+/// `spawnAfterBreak` (no ore XP) or `wasExploded` (no primed TNT).
+#[test]
+fn moving_piston_drops_moved_state_on_explosion_and_destroy_block() {
+    use mc_bamboo_blocks::{
+        behaviour::machines::PistonMoving,
+        entity::{Entity, EntityKind, KindPublic},
+    };
+    use mc_bamboo_core::Direction;
+
+    let run_blast = |moved: Option<u32>| {
+        let (mut server, client) = settled();
+        move_player(&mut server, &client, 30.5, -60.0, 30.5);
+        let player_uid = client.id.0;
+
+        let pos = BlockPos::new(10, -59, 10);
+        set_block(&mut server, pos, blocks::MOVING_PISTON);
+        if let Some(moved_state) = moved {
+            let be = PistonMoving::from_facts(
+                pos,
+                BlockState(moved_state),
+                Direction::East.id() as u8,
+                true,
+                false,
+                0.0_f32.to_bits(),
+                0.0_f32.to_bits(),
+            );
+            server.region().block_entities.insert(Box::new(be));
+        }
+
+        let center = Vec3::new(10.5, -58.9, 11.5);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let tnt = Entity::primed_tnt(center, 0.0).split().public;
+            world.explode_tnt(center, 4.0, Box::new(tnt), Some(player_uid));
+        }
+
+        let block_after = server.region().chunks.block(pos);
+        let drops: Vec<i32> = server
+            .region()
+            .entities
+            .iter_public()
+            .filter_map(|p| match &p.kind {
+                KindPublic::Item { stack, .. } => Some(stack.item),
+                _ => None,
+            })
+            .collect();
+        let xp_total: i32 = server
+            .region()
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::ExperienceOrb(orb) => Some(orb.value * orb.count),
+                _ => None,
+            })
+            .sum();
+        let primed_tnt = server
+            .region()
+            .entities
+            .iter()
+            .any(|e| matches!(e.kind, EntityKind::Tnt(_)));
+        (block_after, drops, xp_total, primed_tnt)
+    };
+
+    // 搬着橡木原木：掉的是原木，不是 `moving_piston` 自己（它没有战利品表）。地面的
+    // 泥土也会被炸掉，所以只看原木在不在。
+    // Carrying an oak log drops the log, not the `moving_piston` itself (it has no loot
+    // table). The blast also breaks the dirt floor, so only the log is checked.
+    let (after, drops, xp, primed) = run_blast(Some(blocks::OAK_LOG));
+    assert_eq!(after, Some(blocks::AIR));
+    assert!(drops.contains(&items::OAK_LOG), "got {drops:?}");
+    assert_eq!(xp, 0);
+    assert!(!primed);
+
+    // 搬着钻石矿：战利品表照常掷出钻石（爆炸不看工具能不能挖），但 `MovingPistonBlock`
+    // 没有 `spawnAfterBreak`，被搬运方块的矿石经验不掉。
+    // Carrying a diamond ore still rolls the table for a diamond (a blast ignores harvest
+    // rules), yet `MovingPistonBlock` has no `spawnAfterBreak`, so the moved block's ore
+    // experience is not awarded.
+    let (after, drops, xp, primed) = run_blast(Some(blocks::DIAMOND_ORE));
+    assert_eq!(after, Some(blocks::AIR));
+    assert!(drops.contains(&items::DIAMOND), "got {drops:?}");
+    assert_eq!(xp, 0, "MovingPistonBlock.spawnAfterBreak drops no ore XP");
+    assert!(!primed);
+
+    let (after, drops, xp, primed) = run_blast(Some(blocks::TNT));
+    assert_eq!(after, Some(blocks::AIR));
+    assert!(drops.contains(&items::TNT), "got {drops:?}");
+    assert_eq!(xp, 0);
+    assert!(!primed, "MovingPistonBlock.wasExploded primes no TNT");
+
+    // 缺少方块实体时不掉落、不 panic（地面的泥土照旧掉）。
+    // A missing block entity drops nothing and does not panic (the dirt floor still drops).
+    let (after, drops, xp, primed) = run_blast(None);
+    assert_eq!(after, Some(blocks::AIR));
+    assert!(
+        !drops.contains(&items::OAK_LOG) && !drops.contains(&items::TNT),
+        "got {drops:?}"
+    );
+    assert_eq!(xp, 0);
+    assert!(!primed);
+
+    // `World::destroy_block(pos, true)` 走 `drop_resources` 同样按 moved_state 掉落。
+    let (mut server, _client) = settled();
+    let pos = BlockPos::new(10, -59, 10);
+    set_block(&mut server, pos, blocks::MOVING_PISTON);
+    server
+        .region()
+        .block_entities
+        .insert(Box::new(PistonMoving::from_facts(
+            pos,
+            BlockState(blocks::OAK_LOG),
+            Direction::East.id() as u8,
+            true,
+            false,
+            0.0_f32.to_bits(),
+            0.0_f32.to_bits(),
+        )));
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        assert!(world.destroy_block(pos, true, mc_bamboo_blocks::world::UPDATE_LIMIT));
+    }
+    assert_eq!(server.region().chunks.block(pos), Some(blocks::AIR));
+    let has_log =
+        server.region().entities.iter_public().any(
+            |p| matches!(&p.kind, KindPublic::Item { stack, .. } if stack.item == items::OAK_LOG),
+        );
+    assert!(
+        has_log,
+        "destroy_block(moving_piston, true) must drop the moved oak log"
+    );
+}
+
+/// 同根爆炸 `spawnAfterBreak` 经验：仅间接来源为玩家时，被炸的矿石/幽匿方块/刷怪笼
+/// 才掉经验；连锁点燃的 TNT 继承间接来源玩家。
+///
+/// Same-root explosion `spawnAfterBreak` XP: blasted ores, sculk blocks and spawners
+/// award experience only when the indirect source is a player, and chained TNT inherits
+/// that indirect owner.
+#[test]
+fn real_explosion_block_experience_requires_player_indirect_source_and_chains_through_tnt() {
+    use mc_bamboo_blocks::entity::{Entity, EntityKind};
+
+    let run_ores = |owned_by_player: bool| {
+        let (mut server, client) = settled();
+        move_player(&mut server, &client, 30.5, -60.0, 30.5);
+        let player_uid = client.id.0;
+        let blocks_to_place = [
+            (BlockPos::new(9, -59, 10), blocks::DIAMOND_ORE),
+            (BlockPos::new(10, -59, 10), blocks::REDSTONE_ORE),
+            (BlockPos::new(11, -59, 10), blocks::SCULK_CATALYST),
+            (BlockPos::new(9, -59, 11), blocks::SCULK_SENSOR),
+            (BlockPos::new(10, -59, 11), blocks::SCULK_SHRIEKER),
+            (BlockPos::new(10, -59, 9), blocks::SPAWNER),
+        ];
+        for (pos, state) in blocks_to_place {
+            set_block(&mut server, pos, state);
+        }
+        let center = Vec3::new(10.5, -58.9, 8.5);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let tnt = Entity::primed_tnt(center, 0.0).split().public;
+            world.explode_tnt(
+                center,
+                4.0,
+                Box::new(tnt),
+                owned_by_player.then_some(player_uid),
+            );
+        }
+        server
+            .region()
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::ExperienceOrb(orb) => Some(orb.value * orb.count),
+                _ => None,
+            })
+            .sum::<i32>()
+    };
+
+    let player_xp = run_ores(true);
+    // 钻石(3..7) + 红石(1..5) + 催化剂(5) + 感测体(5) + 尖啸体(5) + 刷怪笼(15..43) >= 34。
+    assert!(
+        player_xp >= 34,
+        "player TNT must award XP from ores, sculk and spawner; got {player_xp}"
+    );
+    assert_eq!(
+        run_ores(false),
+        0,
+        "ownerless TNT must award 0 block XP in spawnAfterBreak"
+    );
+
+    // `TntBlock.wasExploded`：连锁点燃的短引信 TNT 把 `explosion.getIndirectSourceEntity()`
+    // 记成点燃者，于是它自己那次爆炸的经验也算这名玩家的；没有间接来源时不记。
+    // 这里只看 owner 的继承（后一次爆炸的经验归属由 `blast_ore_xp_chained_tnt` 对拍题作证），
+    // 不依赖爆炸能炸多远的随机数。
+    //
+    // `TntBlock.wasExploded`: a chained short-fuse TNT records
+    // `explosion.getIndirectSourceEntity()` as its igniter, so the experience of its own blast
+    // is credited to that player; a blast without an indirect source records none. Only the
+    // owner inheritance is checked here (the `blast_ore_xp_chained_tnt` oracle case covers the
+    // follow-up blast's attribution), so no explosion-reach random is involved.
+    let chained_owner = |owned_by_player: bool| {
+        let (mut server, client) = settled();
+        move_player(&mut server, &client, 30.5, -60.0, 30.5);
+        let player_uid = client.id.0;
+        let tnt_pos = BlockPos::new(10, -59, 10);
+        set_block(&mut server, tnt_pos, blocks::TNT);
+        let center = Vec3::new(9.5, -58.9, 10.5);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let tnt = Entity::primed_tnt(center, 0.0).split().public;
+            world.explode_tnt(
+                center,
+                4.0,
+                Box::new(tnt),
+                owned_by_player.then_some(player_uid),
+            );
+        }
+        assert_eq!(server.region().chunks.block(tnt_pos), Some(blocks::AIR));
+        let owner = server
+            .region()
+            .entities
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::Tnt(data) => Some(data.owner),
+                _ => None,
+            })
+            .expect("the chained TNT entity");
+        (owner, player_uid)
+    };
+    let (owner, player_uid) = chained_owner(true);
+    assert_eq!(
+        owner,
+        Some(player_uid),
+        "chained TNT keeps the igniting player"
+    );
+    let (owner, _) = chained_owner(false);
+    assert_eq!(
+        owner, None,
+        "an ownerless blast leaves the chained TNT without an igniter"
+    );
+}

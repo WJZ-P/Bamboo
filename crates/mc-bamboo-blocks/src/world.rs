@@ -3321,6 +3321,40 @@ impl<'a> World<'a> {
         crate::entity::mob::infested::spawn_after_break(self, state, pos, tool);
     }
 
+    /// 爆炸路径的 `BlockState.spawnAfterBreak(level, pos, ItemStack.EMPTY, dropExperience)`：
+    /// `drop_experience`（间接来源是玩家）为真时先按官方顺序抽经验、按 `BLOCK_DROPS` 生成
+    /// 经验球（矿石、幽匿方块和刷怪笼），再跑 `InfestedBlock.spawnAfterBreak` 刷蠹虫
+    /// （不看 `drop_experience`）。工具是空手，`processBlockExperience` 不改值。
+    /// 没有经验的方块一次切片索引就退出，不碰随机源。
+    ///
+    /// Explosion-path `BlockState.spawnAfterBreak(level, pos, ItemStack.EMPTY, dropExperience)`:
+    /// when `drop_experience` (the indirect source is a player) is set, sample and award the
+    /// experience first (ores, sculk blocks and spawners), then run `InfestedBlock`'s
+    /// silverfish spawn regardless. The tool is empty, so `processBlockExperience` leaves the
+    /// amount alone. Blocks without experience exit in a single slice lookup without touching
+    /// the random source.
+    pub(crate) fn spawn_after_break_for_explosion(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        drop_experience: bool,
+    ) {
+        if drop_experience
+            && let Some(spec) = crate::block_experience::spec(state.block_id() as u32)
+        {
+            let amount = spec.sample(self.random());
+            if amount > 0 && self.block_game_rules().block_drops {
+                crate::entity::award(self, block_center_public(pos), amount);
+            }
+        }
+        crate::entity::mob::infested::spawn_after_break(
+            self,
+            state,
+            pos,
+            &mc_bamboo_protocol::item::ItemStack::empty(),
+        );
+    }
+
     /// `getBlockRandomPos`。
     pub(crate) fn block_random_pos(&self, origin: BlockPos, y_mask: i32) -> BlockPos {
         self.level.random().block_random_pos(origin, y_mask)
@@ -4119,6 +4153,25 @@ impl<'a> World<'a> {
         removed
     }
 
+    /// `MovingPistonBlock.getDrops`：移动中的活塞按 `PistonMovingBlockEntity.getMovedState()`
+    /// 算掉落；方块实体不在时返回 `None`（空掉落）。其他方块直接返回自身。
+    ///
+    /// `MovingPistonBlock.getDrops`: a moving piston drops using
+    /// `PistonMovingBlockEntity.getMovedState()`, or nothing when its block entity is absent.
+    /// Other blocks return themselves directly.
+    #[inline]
+    pub(crate) fn effective_drop_state(
+        &self,
+        state: BlockState,
+        pos: BlockPos,
+    ) -> Option<BlockState> {
+        if !state.is(blocks::MOVING_PISTON) {
+            return Some(state);
+        }
+        self.block_entity::<crate::behaviour::machines::PistonMoving>(pos)
+            .map(crate::behaviour::machines::PistonMoving::moved_state)
+    }
+
     /// `Block.dropResources(state, level, pos, blockEntity)`：`getDrops` 的每一组走一次
     /// `popResource`，然后 `spawnAfterBreak`。调用时这一格还是原来的方块，方块实体也还在，
     /// 战利品表读得到它（潜影盒的内容）。工具是空手，所以精准采集不会挡住虫蚀方块刷蠹虫。
@@ -4135,8 +4188,10 @@ impl<'a> World<'a> {
     /// losing its support, decaying leaves, melting snow, a sponge absorbing kelp and eating a
     /// candle cake.
     pub fn drop_resources(&mut self, state: BlockState, pos: BlockPos) {
-        for stack in self.block_loot_drops(state, pos) {
-            self.pop_resource(pos, stack);
+        if let Some(drop_state) = self.effective_drop_state(state, pos) {
+            for stack in self.block_loot_drops(drop_state, pos) {
+                self.pop_resource(pos, stack);
+            }
         }
         self.spawn_after_break(state, pos, &mc_bamboo_protocol::item::ItemStack::empty());
     }
@@ -4737,6 +4792,20 @@ impl<'a> World<'a> {
     ///
     /// `TntBlock.wasExploded`: TNT lit by an explosion gets a shorter fuse.
     pub fn spawn_short_fuse_tnt(&mut self, pos: BlockPos) -> i32 {
+        self.spawn_short_fuse_tnt_with_owner(pos, None)
+    }
+
+    /// `TntBlock.wasExploded`：连锁点燃的短引信 TNT 以 `explosion.getIndirectSourceEntity()`
+    /// 为点燃者。这里只接玩家：生物来源（苦力怕、凋灵、火球的主人）照旧不记。
+    ///
+    /// `TntBlock.wasExploded`: a chained short-fuse TNT takes
+    /// `explosion.getIndirectSourceEntity()` as its igniter. Only players are passed here;
+    /// mob sources (creepers, withers, fireball owners) stay unrecorded as before.
+    pub(crate) fn spawn_short_fuse_tnt_with_owner(
+        &mut self,
+        pos: BlockPos,
+        owner: Option<(crate::entity::EntityUid, Option<[u8; 16]>)>,
+    ) -> i32 {
         // `TntBlock.wasExploded` 先看 `TNT_EXPLODES`，关着时不取短引信的随机数。
         //
         // `TntBlock.wasExploded` checks `TNT_EXPLODES` first and draws no short-fuse random when it is off.
@@ -4747,7 +4816,30 @@ impl<'a> World<'a> {
         let mut entity = Entity::primed_tnt(block_center_bottom(pos), angle);
         let fuse = short_fuse(PrimedTnt::DEFAULT_FUSE, self.random());
         entity.set_fuse(fuse);
+        if let Some((owner_uid, owner_uuid)) = owner
+            && let crate::entity::EntityKind::Tnt(data) = &mut entity.kind
+        {
+            data.owner = Some(owner_uid);
+            data.owner_uuid = owner_uuid;
+        }
         self.spawn_entity(entity)
+    }
+
+    /// 玩家造成的伤害来源补上这名玩家的 UUID、抢夺等级和建造权限；别的来源原样返回。
+    ///
+    /// Fills a player-caused damage source with the player's UUID, looting level and
+    /// build permission; other sources come back unchanged.
+    pub(crate) fn resolve_player_attacker(
+        &self,
+        source: crate::entity::mob::DamageSource,
+    ) -> crate::entity::mob::DamageSource {
+        if source.attacker_is_player
+            && let Some(uid) = source.attacker
+            && let Some(player) = self.level.player_mob_attack(uid)
+        {
+            return source.with_player_mob_attack(player);
+        }
+        source
     }
 
     /// `hurtServer`：从外面打一个生物（玩家攻击、命令、对拍）。不是生物或者找不到时返回假。
@@ -4773,12 +4865,7 @@ impl<'a> World<'a> {
             self.level.put_entity(entity);
             return crate::entity::shulker_bullet::hurt(self, id);
         }
-        if source.attacker_is_player
-            && let Some(uid) = source.attacker
-            && let Some(player) = self.level.player_mob_attack(uid)
-        {
-            source = source.with_player_mob_attack(player);
-        }
+        source = self.resolve_player_attacker(source);
         let hurt = {
             let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
             entity
@@ -4886,12 +4973,7 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(owner) else {
             return false;
         };
-        if source.attacker_is_player
-            && let Some(uid) = source.attacker
-            && let Some(player) = self.level.player_mob_attack(uid)
-        {
-            source = source.with_player_mob_attack(player);
-        }
+        source = self.resolve_player_attacker(source);
         let hurt = {
             let mut ctx = crate::entity::ctx::PreciseCtx::new(self, owner);
             entity
