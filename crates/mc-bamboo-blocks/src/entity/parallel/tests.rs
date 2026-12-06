@@ -1924,16 +1924,99 @@ fn the_parallel_adapter_overrides_every_block_view_method() {
     let ctx = code_only(include_str!("../ctx.rs"));
     let parallel = code_only(include_str!("../parallel.rs"));
     let wanted = top_level_fns(block_after(&ctx, "pub trait BlockView"));
-    let forwarded = top_level_fns(block_after(
-        &parallel,
-        "impl BlockView for ParallelBlockView",
-    ));
+    let forwarded = top_level_fns(block_after(&parallel, "BlockView for ParallelBlockView"));
     assert!(wanted.len() > 20, "parsed {wanted:?}");
     let missing: Vec<_> = wanted.difference(&forwarded).collect();
     assert!(
         missing.is_empty(),
         "ParallelBlockView falls back to the trait default for {missing:?}"
     );
+}
+
+/// 驱动先请视图按自己的具体类型套每实体那一层（[`SourceView`] 这么做），不套的视图由驱动按
+/// `&dyn BlockView` 自己套：两条路给同一个实体的答案逐位相同（世界随机数按同样的
+/// `(game_time, uid, serial)` 派生、读方块原样转发），`run` 恰好跑一次，套出来的那一层不会再
+/// 往下套、也不会再要批视图。
+///
+/// The driver first asks the view to wrap its own concrete type in the
+/// per-entity layer (as [`SourceView`] does) and wraps a `&dyn BlockView`
+/// itself otherwise: both answer bit-identically for the same entity (level
+/// random derived from the same `(game_time, uid, serial)`, block reads
+/// forwarded unchanged), `run` runs exactly once, and the wrapped layer
+/// neither wraps again nor offers a batch view.
+#[test]
+fn entity_views_wrapped_by_the_source_answer_like_the_dyn_fallback() {
+    use crate::entity::{
+        ctx::BlockView,
+        parallel::{ParallelBlockView, with_entity_blocks},
+    };
+    use mc_bamboo_core::BlockPos;
+
+    fn sample(view: &dyn BlockView, uid: i32) -> String {
+        let mut nested = 0;
+        view.with_parallel_entity_view(uid, &mut |_| nested += 1);
+        view.with_batch_view(&mut |_| nested += 1);
+        let ints: Vec<i32> = (0..12).map(|_| view.level_random_int(1000)).collect();
+        let floats: Vec<u32> = (0..6)
+            .map(|_| view.level_random_float().to_bits())
+            .collect();
+        let bools: Vec<bool> = (0..12).map(|_| view.level_random_boolean()).collect();
+        let doubles: Vec<u64> = (0..4)
+            .map(|_| view.level_random_double().to_bits())
+            .collect();
+        let blocks: Vec<_> = (60..68)
+            .map(|y| {
+                let pos = BlockPos::new(uid, y, -uid);
+                (
+                    view.block_state(pos),
+                    view.fluid_state(pos),
+                    view.is_loaded(pos),
+                )
+            })
+            .collect();
+        format!(
+            "{nested} {} {ints:?} {floats:?} {bools:?} {doubles:?} {blocks:?}",
+            view.game_time()
+        )
+    }
+
+    let source = SourceView::new(FlatSource {
+        floor_y: 64,
+        facts: ViewFacts {
+            game_time: 42,
+            ..ViewFacts::default()
+        },
+    });
+    // 不肯套的视图：每实体那一层本身就不再往下套，驱动只能自己按 `&dyn` 套。
+    // A view that declines: the per-entity layer itself never wraps again, so
+    // the driver has to wrap the `&dyn` itself.
+    let declining = ParallelBlockView::new(&source, 77);
+    for uid in [1, 7, 1001, -5] {
+        let before = ParallelBlockView::new(&source as &dyn BlockView, uid);
+        let expected = sample(&before, uid);
+        assert!(expected.starts_with("0 42 "), "{expected}");
+
+        let mut runs = 0;
+        let wrapped = with_entity_blocks(&source, uid, |view| {
+            runs += 1;
+            sample(view, uid)
+        });
+        assert_eq!(runs, 1);
+        assert_eq!(wrapped, expected, "uid {uid}: the source's own wrapping");
+
+        let mut runs = 0;
+        let fallback = with_entity_blocks(&declining, uid, |view| {
+            runs += 1;
+            sample(view, uid)
+        });
+        assert_eq!(runs, 1);
+        assert_eq!(fallback, expected, "uid {uid}: the driver's dyn fallback");
+    }
+    // 不同实体的随机数不同：套出来的不是源视图本身。
+    // Different entities draw differently: the wrapped view is not the source.
+    let one = with_entity_blocks(&source, 1, |view| sample(view, 0));
+    let two = with_entity_blocks(&source, 2, |view| sample(view, 0));
+    assert_ne!(one, two);
 }
 
 /// 方案 16 确定性测试：高密度牛群（含大量推挤、空船、矿车屏障与工作窃取小块）

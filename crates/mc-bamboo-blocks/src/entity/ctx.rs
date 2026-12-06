@@ -52,6 +52,24 @@ pub trait BlockView {
     /// view directly. The view is only lent for the callback, so it cannot
     /// outlive the batch or reach another thread, and need not be `Sync`.
     fn with_batch_view(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
+    /// 并行驱动要给实体 `uid` 套上按实体派生世界随机数的那一层（`parallel.rs` 的
+    /// `ParallelBlockView`）时先问视图自己：实现可以按自己的具体类型套上那一层，拿它调
+    /// `run` **恰好一次**。这样实体读方块穿过那一层是静态调用、能内联，每次读少一次虚调用。
+    /// 套出来的必须就是那一层（答案和驱动自己套的逐位相同），所以只有本 crate 里的
+    /// [`SourceView`](super::view::SourceView) 覆盖它。
+    ///
+    /// 缺省不调 `run`，驱动就按 `&dyn BlockView` 自己套。
+    ///
+    /// Asked by the parallel driver before it wraps a view in the per-entity
+    /// layer deriving the level random for entity `uid` (`ParallelBlockView`
+    /// in `parallel.rs`): an implementation may wrap its own concrete type in
+    /// that layer and call `run` with it **exactly once**, so block reads pass
+    /// through the layer as static, inlinable calls, saving one virtual call
+    /// per read. It must be that very layer (answering bit for bit like the
+    /// driver's own wrapping), so only this crate's
+    /// [`SourceView`](super::view::SourceView) overrides it. The default does
+    /// not call `run`, and the driver wraps the `&dyn BlockView` itself.
+    fn with_parallel_entity_view(&self, _uid: EntityUid, _run: &mut dyn FnMut(&dyn BlockView)) {}
     /// `Level.getBestOwnOrNeighbourSignal(pos)`：`SulfurCube.primeWhenOnPoweredPosition`
     /// 读它判断脚下有没有红石信号。默认没有信号。
     ///

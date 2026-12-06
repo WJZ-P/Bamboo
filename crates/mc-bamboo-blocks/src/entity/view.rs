@@ -484,6 +484,18 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.with_batch_source(run);
     }
 
+    /// 按自己的具体类型套上并行驱动的每实体那一层：实体读方块经那一层直接静态调到这里。
+    ///
+    /// Wraps this concrete type in the parallel driver's per-entity layer, so
+    /// an entity's block reads reach this view through static calls.
+    fn with_parallel_entity_view(
+        &self,
+        uid: super::EntityUid,
+        run: &mut dyn FnMut(&dyn BlockView),
+    ) {
+        run(&super::parallel::ParallelBlockView::new(self, uid));
+    }
+
     fn block_change_stamp(&self) -> u64 {
         self.0.block_change_stamp()
     }
