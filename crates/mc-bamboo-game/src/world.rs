@@ -1735,6 +1735,11 @@ impl World {
     /// Tick connections after the levels, including on paused master ticks.
     pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
         mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
+        // 世界（主控）线程按节拍开每一刻，和官方提服务端主线程的优先级一样提一档（见
+        // `thread_priority`）。
+        // The world (master) thread starts every tick on schedule; raise it like the
+        // official server raises its main thread (see `thread_priority`).
+        mc_bamboo_core::thread_priority::raise_tick_thread();
         // 世界线程从头到尾读这个世界的标签和启动表；换代时 `PackState::install` 就地换。
         // The world thread reads this world's tags and startup registries throughout;
         // `PackState::install` swaps them in place on a reload.

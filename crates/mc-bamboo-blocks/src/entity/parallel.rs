@@ -383,6 +383,9 @@ impl Executor for WorkerPool {
 
 /// 后台线程：等自己信箱里出现一批，领到没有可领的为止，放掉这一批，然后等下一批。
 fn worker_loop(slot: &WorkerSlot) {
+    // 派活的岛线程要等这一批全部做完才往下走（见 `thread_priority`）。
+    // The dispatching island thread waits for the whole batch (see `thread_priority`).
+    mc_bamboo_core::thread_priority::raise_tick_thread();
     loop {
         let batch = {
             let mut guard = slot.lock();

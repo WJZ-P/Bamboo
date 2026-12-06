@@ -215,6 +215,9 @@ impl Handoff {
 /// `catch_unwind` with the `Box` kept outside the closure.
 fn director_loop(handoff: Arc<Handoff>) {
     mc_bamboo_core::scope_profile::set_thread_prefix(Some("D:"));
+    // 收回宿主时主控在等它把手里这一小批做完（见 `thread_priority`）。
+    // The master waits for it to finish its batch when recalling (see `thread_priority`).
+    mc_bamboo_core::thread_priority::raise_tick_thread();
     loop {
         thread::park();
         if handoff.stop.load(Ordering::SeqCst) {

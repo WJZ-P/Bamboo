@@ -612,6 +612,9 @@ impl Drop for LocalWorkers {
 /// the hand-backs.
 fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, body: IslandBody) {
     mc_bamboo_core::scope_profile::set_thread_prefix(Some("I:"));
+    // 岛的 tick 线程是主控每刻都要等的线程之一（见 `thread_priority`）。
+    // An island tick thread is one the master waits on every tick (see `thread_priority`).
+    mc_bamboo_core::thread_priority::raise_tick_thread();
     let _alive = Alive(dispatch, index);
     let _workers = LocalWorkers;
     let beacon = Arc::clone(&dispatch.lock().beacons[index]);
