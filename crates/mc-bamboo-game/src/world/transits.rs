@@ -86,6 +86,9 @@ pub(crate) struct PlayerTransit {
     pub(crate) since: u64,
     /// 这次请求来自旁观者点门。 / The request came from a spectator clicking a portal.
     pub(crate) spectator_use: bool,
+    /// 出末地回世界出生点时跨刻保持的落点搜索状态机（[`crate::spawn_landing::SpawnFinder`]）。
+    /// Incremental spawn search state kept across ticks for `EndReturn` to world spawn.
+    pub(crate) spawn_finder: Option<crate::spawn_landing::SpawnFinder>,
 }
 
 impl PlayerTransit {
@@ -171,6 +174,7 @@ impl crate::world::Master {
             target,
             since,
             spectator_use,
+            spawn_finder: None,
         });
     }
 
@@ -208,10 +212,18 @@ impl World {
         let now = self.master.director_tick;
         let players = std::mem::take(&mut self.master.dim_transits.players);
         let mut waiting = Vec::new();
-        for transit in players {
-            match self.land_player(&transit) {
+        for mut transit in players {
+            match self.land_player(&mut transit) {
                 Landing::Done => {}
-                Landing::Wait if now.saturating_sub(transit.since) > TRANSIT_TIMEOUT => {
+                // 世界出生点的落点搜索已经开始、在等 `SPAWN_SEARCH` 票的区块：官方
+                // `adjustSpawnLocation` 用 `managedBlock` 一直等到搜索完成，没有超时，这里也不作废。
+                // A world-spawn search already waiting on its `SPAWN_SEARCH` chunk:
+                // vanilla `adjustSpawnLocation` blocks in `managedBlock` until the
+                // search completes, with no timeout, so it is not voided here.
+                Landing::Wait
+                    if transit.spawn_finder.is_none()
+                        && now.saturating_sub(transit.since) > TRANSIT_TIMEOUT =>
+                {
                     warn!(
                         player = transit.player.0,
                         to = %transit.to,
@@ -278,7 +290,7 @@ impl World {
     /// 落地一名玩家的在途。
     ///
     /// Land one player's transit.
-    fn land_player(&mut self, transit: &PlayerTransit) -> Landing {
+    fn land_player(&mut self, transit: &mut PlayerTransit) -> Landing {
         let id = transit.player;
         let Some(from) = self.islands.island_of_player(id) else {
             // 下线了。 / Gone.
@@ -316,10 +328,7 @@ impl World {
             }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
             TransitTarget::EndPlatform => self.land_player_on_end_platform(from, transit),
-            TransitTarget::EndReturn => {
-                let waited = self.master.director_tick.saturating_sub(transit.since);
-                self.land_player_end_return(from, transit, waited)
-            }
+            TransitTarget::EndReturn => self.land_player_end_return(from, transit),
             TransitTarget::Credits => self.enter_credits(from, id),
             TransitTarget::NetherPortal {
                 pos,

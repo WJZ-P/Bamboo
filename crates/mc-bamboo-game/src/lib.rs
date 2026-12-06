@@ -1044,9 +1044,9 @@ pub struct SpawnLandingSample {
 }
 
 /// 供 `mc-bamboo-vanilla mob-oracle` 对拍：用生产代码的
-/// [`spawn_landing::landing`](crate::spawn_landing::landing) 重放一个场景。
+/// [`spawn_landing::landing_from_search`](crate::spawn_landing::landing_from_search) 重放一个场景。
 ///
-/// Replay one spawn-landing scene through the production `landing` code for
+/// Replay one spawn-landing scene through the production landing code for
 /// the official comparison.
 #[cfg(feature = "oracle-samples")]
 pub fn spawn_landing_sample(scene: &ReplaySpawnLanding) -> SpawnLandingSample {

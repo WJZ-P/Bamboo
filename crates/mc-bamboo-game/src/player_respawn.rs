@@ -420,10 +420,9 @@ fn respawn_placed(
             offset: 0,
             random_state: 0,
         }),
-        None => crate::spawn_landing::landing(region, None, None, false, false)
-            .map(|(landing, _)| landing),
+        None => crate::spawn_landing::start_world_spawn(region, false),
     };
-    let (position, spawn, ready) = match landing {
+    let (position, spawn, pending_finder) = match landing {
         Ok(landing) => (
             landing.position,
             RespawnData::of(
@@ -436,14 +435,15 @@ fn respawn_placed(
                 landing.yaw,
                 landing.pitch,
             ),
-            true,
+            None,
         ),
-        Err(crate::spawn_landing::NotReady) => (
+        Err(finder) => (
             crate::region::temporary_position(region),
             world_spawn,
-            false,
+            Some(finder),
         ),
     };
+    let ready = pending_finder.is_none();
     // 官方 `PlayerList.respawn` 先 `removePlayerImmediately` 旧玩家 → `Player.remove`：
     // 光标、合成格和还开着的菜单里的东西掉在旧玩家所在的地方（死亡地点），
     // `keepInventory` 开着也一样。要在位置和物品栏重置之前做。
@@ -634,12 +634,12 @@ fn respawn_placed(
     // `player_position` 已在上面发过，这里不再发第二包。跨岛搬运由主控
     // 按玩家所在区块完成，不能直接改坐标。
     crate::command::place_player_at_respawn(region, id, position, spawn.yaw, spawn.pitch);
-    if !ready {
+    if let Some(finder) = pending_finder {
         region
             .players
             .get_mut(&id)
             .expect("玩家刚才还在")
-            .spawn_pending = Some(crate::spawn_landing::PendingLanding::respawn(None));
+            .spawn_pending = Some(crate::spawn_landing::PendingLanding::respawn(finder));
     }
     // `PlayerList.respawn` 末尾：保留下来的重生点是重生锚时给这名玩家放 `RESPAWN_ANCHOR_DEPLETE`
     // （方块角上，`BLOCKS`，音量音高 1，种子取 `level.getRandom()`）。

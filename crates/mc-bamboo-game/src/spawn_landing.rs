@@ -11,11 +11,13 @@
 //! `max(0, respawn_radius)` 与世界边界距离 `floor(getDistanceToBorder)` 的较小值，
 //! 距离不大于 1 时半径为 1。候选数 `min(1024, (2r+1)^2)`，步长是和候选数互素的
 //! `getCoprime`，起点偏移由 `RandomSource.createThreadLocalInstance().nextInt(count)`
-//! 给出；依次同步加载候选区块并调 `getLevelRespawnPos` + `noCollisionNoLiquid`，
+//! 给出；依次加载候选区块并调 `getLevelRespawnPos` + `noCollisionNoLiquid`，
 //! 第一个通过的列 `Vec3.atBottomCenterOf` 就是落点，全部失败再 `fixupSpawnHeight`。
 //!
-//! 区块没就绪时本模块返回 `NotReady`，调用方等现有区块票把搜索覆盖的区块加载完，
-//! 再重新跑同一个搜索；不在这里同步生成区块、也不拿兜底位置当最终落点。
+//! 官方逐个候选 `scheduleCandidate`：给候选所在区块挂 `SPAWN_SEARCH`（半径 0）票，区块
+//! 加载完再在主线程上判这一列，没有超时。这里的 [`SpawnFinder`] 记住半径、步长、起点和
+//! 下一个候选，在已交付的区块上一口气往下走，碰到没交付的区块就停下报 [`Step::NeedChunk`]，
+//! 由主控挂票、等交付后接着走；不在这里同步生成区块，也不照没加载的列算落点。
 //!
 //! Join and bed/anchor-free respawn landings, following vanilla
 //! `PlayerSpawnFinder.findSpawn`. Both paths share the same search: join uses
@@ -34,14 +36,19 @@
 //! success yields `Vec3.atBottomCenterOf`, and `fixupSpawnHeight` is the
 //! all-candidates-failed fallback.
 //!
-//! An unready target chunk yields `NotReady`; the caller waits for the existing
-//! chunk tickets to deliver the covered chunks and then reruns this same
-//! search. No synchronous generation happens here, and the fallback is never
-//! used as the final landing for an unready chunk.
+//! Vanilla `scheduleCandidate` handles one candidate at a time: it tickets the
+//! candidate's chunk with `SPAWN_SEARCH` (radius 0) and checks the column on
+//! the main thread once the chunk is loaded, with no timeout. [`SpawnFinder`]
+//! keeps the radius, stride, start offset and next candidate, walks on through
+//! delivered chunks, and stops with [`Step::NeedChunk`] at an undelivered one so
+//! the master can ticket it and resume after delivery. No synchronous
+//! generation happens here and no landing is computed from unloaded columns.
 
 use mc_bamboo_blocks::entity::JavaRandom;
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
-use mc_bamboo_data::{blocks, collision_shape, facts, registries, state_facts, state_fluid};
+use mc_bamboo_data::{blocks, collision_shape, registries, state_fluid};
+#[cfg(any(test, feature = "oracle-samples"))]
+use mc_bamboo_data::{facts, state_facts};
 use mc_bamboo_world::{chunk::HeightmapKind, store::ChunkStore};
 
 use crate::{gamerules::GameRuleSet, world_options::LevelType, world_state::RespawnData};
@@ -100,6 +107,182 @@ pub(crate) fn noise_sea_level(level_type: LevelType) -> i32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NotReady;
 
+/// 一次渐进式搜索的步骤结果（照官方 `PlayerSpawnFinder.scheduleNext` / `scheduleCandidate`）。
+///
+/// One step of an incremental search (matching vanilla `PlayerSpawnFinder.scheduleNext` /
+/// `scheduleCandidate`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Step {
+    /// 找到精确落点。 / Exact landing found.
+    Found(Landing),
+    /// 当前候选列所在的区块尚未加载，需挂 `TicketType::SpawnSearch`（半径 0）等待。
+    /// The current candidate's chunk is not loaded yet; ticket it with `SPAWN_SEARCH`
+    /// (radius 0) and wait.
+    NeedChunk(ChunkPos),
+}
+
+/// 对应官方 `PlayerSpawnFinder` 的单次搜索状态机：构造时按官方口径固定半径、候选数、
+/// 互素步长与随机起点，随后按候选顺序逐格推进；遇到未加载区块只返回 [`Step::NeedChunk`]
+/// 让调用方挂 `SPAWN_SEARCH` 票并等待，不超时、不对未加载列求高度或兜底。
+///
+/// Stateful counterpart of vanilla `PlayerSpawnFinder`: construction fixes the radius,
+/// candidate count, coprime stride and random start offset once, then [`Self::step`] walks
+/// candidates in order; an unloaded chunk yields [`Step::NeedChunk`] for a `SPAWN_SEARCH`
+/// ticket with no timeout and no partial fallback.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SpawnFinder {
+    spawn: RespawnData,
+    radius: i32,
+    side: i32,
+    count: i32,
+    coprime: i32,
+    offset: i32,
+    next_index: i32,
+    adventure: bool,
+    random_state: i64,
+}
+
+impl SpawnFinder {
+    /// 照官方 `PlayerSpawnFinder.findSpawn` 构造一次搜索。`seed` 为 `None` 时从进程内随机源播种。
+    /// Construct a search as in vanilla `PlayerSpawnFinder.findSpawn`. `seed = None` seeds
+    /// from the process-wide random source.
+    pub(crate) fn new(search: &Search<'_>, seed: Option<i64>) -> Self {
+        let spawn = search.spawn;
+        if search.default_game_mode == mc_bamboo_protocol::packet::play::GameMode::Adventure {
+            return Self {
+                spawn,
+                radius: 0,
+                side: 1,
+                count: 0,
+                coprime: 0,
+                offset: 0,
+                next_index: 0,
+                adventure: true,
+                random_state: 0,
+            };
+        }
+        let wanted = search
+            .rules
+            .int(mc_bamboo_data::gamerules::RESPAWN_RADIUS)
+            .max(0);
+        let distance = search
+            .border
+            .distance_to_border(f64::from(spawn.pos.x), f64::from(spawn.pos.z));
+        let border = distance.floor() as i32;
+        let mut radius = wanted.min(border);
+        if border <= 1 {
+            radius = 1;
+        }
+        let side = radius.saturating_mul(2).saturating_add(1);
+        let count = MAX_CANDIDATES.min(side.saturating_mul(side)).max(1);
+        let coprime = if count <= 16 { count - 1 } else { 17 };
+        let mut random = match seed {
+            Some(state) => JavaRandom::from_state(state),
+            None => JavaRandom::new(thread_local_seed()),
+        };
+        let offset = random.next_int_bounded(count);
+        Self {
+            spawn,
+            radius,
+            side,
+            count,
+            coprime,
+            offset,
+            next_index: 0,
+            adventure: false,
+            random_state: random.state(),
+        }
+    }
+
+    /// 当前待检查的候选列（或兜底点）所在的区块。
+    /// The chunk of the candidate column (or fallback position) checked next.
+    pub(crate) fn next_chunk(&self) -> ChunkPos {
+        if self.adventure || self.next_index >= self.count {
+            return self.spawn.pos.chunk();
+        }
+        let (x, z) = self.candidate_xz(self.next_index);
+        ChunkPos::new(x >> 4, z >> 4)
+    }
+
+    fn candidate_xz(&self, index: i32) -> (i32, i32) {
+        let slot = (self.offset.wrapping_add(self.coprime.wrapping_mul(index))) % self.count;
+        let x = self
+            .spawn
+            .pos
+            .x
+            .wrapping_add(slot % self.side)
+            .wrapping_sub(self.radius);
+        let z = self
+            .spawn
+            .pos
+            .z
+            .wrapping_add(slot / self.side)
+            .wrapping_sub(self.radius);
+        (x, z)
+    }
+
+    /// 在 `chunks` 上按官方顺序推进搜索，直到命中落点或碰到未加载区块。
+    /// Advance the search on `chunks` in vanilla order until a landing is found
+    /// or an unloaded chunk is reached.
+    pub(crate) fn step(&mut self, chunks: &ChunkStore, is_flat: bool) -> Step {
+        if self.adventure {
+            let chunk = self.spawn.pos.chunk();
+            if !is_flat && !chunks.is_loaded(chunk) {
+                return Step::NeedChunk(chunk);
+            }
+            let fixed = fixup_spawn_height_loaded(chunks, is_flat, self.spawn.pos);
+            return Step::Found(Landing {
+                position: bottom_center(fixed),
+                yaw: self.spawn.yaw,
+                pitch: self.spawn.pitch,
+                candidate: None,
+                radius: 0,
+                offset: 0,
+                random_state: 0,
+            });
+        }
+        while self.next_index < self.count {
+            let (x, z) = self.candidate_xz(self.next_index);
+            let chunk = ChunkPos::new(x >> 4, z >> 4);
+            if !is_flat && !chunks.is_loaded(chunk) {
+                return Step::NeedChunk(chunk);
+            }
+            if let Some(found) = level_respawn_pos_loaded(chunks, is_flat, x, z)
+                && no_collision_no_liquid_loaded(chunks, is_flat, found)
+            {
+                return Step::Found(Landing {
+                    position: bottom_center(found),
+                    yaw: self.spawn.yaw,
+                    pitch: self.spawn.pitch,
+                    candidate: Some(found),
+                    radius: self.radius,
+                    offset: self.offset,
+                    random_state: self.random_state,
+                });
+            }
+            self.next_index += 1;
+        }
+        // `scheduleNext` 走完 count 个候选后，最后一个是
+        // `fixupSpawnHeight(level, spawnSuggestion)` 的无条件兜底。
+        // After `count` candidates `scheduleNext` unconditionally falls back to
+        // `fixupSpawnHeight(level, spawnSuggestion)`.
+        let chunk = self.spawn.pos.chunk();
+        if !is_flat && !chunks.is_loaded(chunk) {
+            return Step::NeedChunk(chunk);
+        }
+        let fixed = fixup_spawn_height_loaded(chunks, is_flat, self.spawn.pos);
+        Step::Found(Landing {
+            position: bottom_center(fixed),
+            yaw: self.spawn.yaw,
+            pitch: self.spawn.pitch,
+            candidate: None,
+            radius: self.radius,
+            offset: self.offset,
+            random_state: self.random_state,
+        })
+    }
+}
+
 /// 等待区块就绪时挂在玩家上的状态。`join` 还没发 `player_position`，
 /// `respawn` 已经发过重生包，就绪后补一次 `player_position`。
 ///
@@ -109,29 +292,18 @@ pub(crate) struct NotReady;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PendingLanding {
     pub(crate) join: bool,
-    /// 重生的个人点（进服恒为 `None`）；等待期间固定，避免规则/命令改了它。
-    /// The respawn's personal spawn (always `None` on join); fixed while
-    /// waiting so a later command cannot change it.
-    pub(crate) personal: Option<RespawnData>,
-    /// 已等待的相对 tick 数，超时后照已加载的区块算一次。
-    /// Relative ticks waited; after the timeout compute with loaded chunks.
-    pub(crate) waited: i32,
+    pub(crate) finder: SpawnFinder,
 }
 
 impl PendingLanding {
-    pub(crate) fn join() -> Self {
-        Self {
-            join: true,
-            personal: None,
-            waited: 0,
-        }
+    pub(crate) fn join(finder: SpawnFinder) -> Self {
+        Self { join: true, finder }
     }
 
-    pub(crate) fn respawn(personal: Option<RespawnData>) -> Self {
+    pub(crate) fn respawn(finder: SpawnFinder) -> Self {
         Self {
             join: false,
-            personal,
-            waited: 0,
+            finder,
         }
     }
 }
@@ -220,106 +392,11 @@ pub(crate) fn oracle_initial_seed(thread_seed: i64) -> i64 {
 /// official thread-local random, while the oracle passes a fixed seed.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn find_spawn(search: &Search<'_>, seed: Option<i64>) -> Result<Landing, NotReady> {
-    find_spawn_impl(search, seed, false)
-}
-
-/// `find_spawn` 带超时开关：超时时把还没交付的候选列当作没有可站方块，
-/// 用当时已加载的部分照官方顺序算一次（只影响噪声世界）。
-/// `find_spawn` with a timeout switch: after the timeout, an undelivered
-/// candidate column is treated as having no standable block and the search
-/// runs over the loaded part (noise worlds only).
-fn find_spawn_impl(
-    search: &Search<'_>,
-    seed: Option<i64>,
-    allow_partial: bool,
-) -> Result<Landing, NotReady> {
-    let pos = search.spawn.pos;
-    // 冒险模式：`findSpawn` 开头的 `completedFuture(fixupSpawnHeight(...))`。
-    // Adventure: `findSpawn` starts with `completedFuture(fixupSpawnHeight(...))`.
-    if search.default_game_mode == mc_bamboo_protocol::packet::play::GameMode::Adventure {
-        let fixed = fixup_spawn_height(search, pos, allow_partial)?;
-        return Ok(Landing {
-            position: bottom_center(fixed),
-            yaw: search.spawn.yaw,
-            pitch: search.spawn.pitch,
-            candidate: None,
-            radius: 0,
-            offset: 0,
-            random_state: 0,
-        });
+    let mut finder = SpawnFinder::new(search, seed);
+    match finder.step(search.chunks, search.level_type.is_flat()) {
+        Step::Found(landing) => Ok(landing),
+        Step::NeedChunk(_) => Err(NotReady),
     }
-    let wanted = search
-        .rules
-        .int(mc_bamboo_data::gamerules::RESPAWN_RADIUS)
-        .max(0);
-    let distance = search
-        .border
-        .distance_to_border(f64::from(pos.x), f64::from(pos.z));
-    let border = distance.floor() as i32;
-    let mut radius = wanted.min(border);
-    if border <= 1 {
-        radius = 1;
-    }
-    let side = radius.saturating_mul(2).saturating_add(1);
-    let count = MAX_CANDIDATES.min(side.saturating_mul(side)).max(1);
-    let coprime = if count <= 16 { count - 1 } else { 17 };
-    // 对拍传进来的 `seed` 是官方 `SingleThreadedRandomSource` 的 48 位内部
-    // 状态；生产传 `None` 时用新的 `new Random(seed)`。
-    // The oracle's `seed` is the official 48-bit internal state; production
-    // passes `None` and constructs `new Random(seed)`.
-    let mut random = match seed {
-        Some(state) => JavaRandom::from_state(state),
-        None => JavaRandom::new(thread_local_seed()),
-    };
-    let offset = random.next_int_bounded(count);
-    let mut unready = false;
-    for index in 0..count {
-        let slot = (offset.wrapping_add(coprime.wrapping_mul(index))) % count;
-        let x = pos.x.wrapping_add(slot % side).wrapping_sub(radius);
-        let z = pos.z.wrapping_add(slot / side).wrapping_sub(radius);
-        // 官方 `scheduleCandidate` 会先加载候选区块；未交付的噪声列不能读，
-        // 记下来让调用方等区块（flat 的模板在哪一格都一样，直接读模板）。
-        // Vanilla `scheduleCandidate` loads the candidate chunk first. An
-        // undelivered noise column cannot be read, so remember it and let the
-        // caller wait; a flat template is identical everywhere and readable.
-        if !search.chunks.is_loaded(ChunkPos::new(x >> 4, z >> 4))
-            && !search.level_type.is_flat()
-            && !allow_partial
-        {
-            unready = true;
-            continue;
-        }
-        if let Some(found) = level_respawn_pos(search, x, z, allow_partial)?
-            && no_collision_no_liquid(search, found, allow_partial)?
-        {
-            return Ok(Landing {
-                position: bottom_center(found),
-                yaw: search.spawn.yaw,
-                pitch: search.spawn.pitch,
-                candidate: Some(found),
-                radius,
-                offset,
-                random_state: random.state(),
-            });
-        }
-    }
-    if unready {
-        return Err(NotReady);
-    }
-    // `scheduleNext` 走完 count 个候选后，最后一个是
-    // `fixupSpawnHeight(level, spawnSuggestion)` 的无条件兜底。
-    // After `count` candidates `scheduleNext` unconditionally falls back to
-    // `fixupSpawnHeight(level, spawnSuggestion)`.
-    let fixed = fixup_spawn_height(search, pos, allow_partial)?;
-    Ok(Landing {
-        position: bottom_center(fixed),
-        yaw: search.spawn.yaw,
-        pitch: search.spawn.pitch,
-        candidate: None,
-        radius,
-        offset,
-        random_state: random.state(),
-    })
 }
 
 /// 官方 `RandomSource.createThreadLocalInstance()` 用
@@ -352,12 +429,27 @@ pub(crate) fn bottom_center(pos: BlockPos) -> Vec3 {
     )
 }
 
-/// 读一个方块状态。超平坦模板在所有未交付位置都一样，直接读 store 的模板；
-/// 噪声世界的未交付列在超时后可当空气，否则返回 `NotReady`。
-/// Read one block state. A superflat template is identical at unloaded
-/// positions, so read the store's template; an unloaded noise column is air
-/// after the timeout, or `NotReady` otherwise.
-fn state_at(search: &Search<'_>, pos: BlockPos, allow_partial: bool) -> Result<u32, NotReady> {
+/// 读已加载（或超平坦模板）区块的一格方块状态。调用方已保证该列就绪。
+/// Read one block state from a loaded chunk (or superflat template). Caller
+/// guarantees the column is ready.
+fn state_at_loaded(chunks: &ChunkStore, is_flat: bool, pos: BlockPos) -> u32 {
+    if !chunks.height().contains(pos.y) {
+        return blocks::AIR;
+    }
+    if let Some(state) = chunks.block(pos) {
+        return state;
+    }
+    if is_flat {
+        let chunk = chunks.chunk(pos.chunk());
+        return chunk.block((pos.x & 15) as usize, pos.y, (pos.z & 15) as usize);
+    }
+    blocks::AIR
+}
+
+/// 读一个方块状态；噪声世界未交付列返回 `NotReady`。
+/// Read one block state; an unloaded noise column returns `NotReady`.
+#[cfg(any(test, feature = "oracle-samples"))]
+fn state_at(search: &Search<'_>, pos: BlockPos) -> Result<u32, NotReady> {
     if !search.chunks.height().contains(pos.y) {
         return Ok(blocks::AIR);
     }
@@ -367,9 +459,6 @@ fn state_at(search: &Search<'_>, pos: BlockPos, allow_partial: bool) -> Result<u
     if search.level_type.is_flat() {
         let chunk = search.chunks.chunk(pos.chunk());
         return Ok(chunk.block((pos.x & 15) as usize, pos.y, (pos.z & 15) as usize));
-    }
-    if allow_partial {
-        return Ok(blocks::AIR);
     }
     Err(NotReady)
 }
@@ -393,31 +482,16 @@ fn face_full_up(state: u32) -> bool {
     })
 }
 
-/// `LevelChunk.getHeight(type, x, z)`：读区块里一直维护着的那张高度图，
-/// 返回最高的方块 y（不是它上面一格）。未交付的超平坦列读模板的高度图。
-/// `LevelChunk.getHeight(type, x, z)`: read the chunk's maintained heightmap
-/// and return the topmost block's y (not the free block above). An unloaded
-/// flat column reads the template's heightmap.
-fn heightmap_y(
-    search: &Search<'_>,
-    kind: HeightmapKind,
-    x: i32,
-    z: i32,
-    allow_partial: bool,
-) -> Result<i32, NotReady> {
+/// `LevelChunk.getHeight(type, x, z)`：读已加载区块（或超平坦模板）里维护的高度图，
+/// 返回最高的方块 y（不是它上面一格）。
+/// `LevelChunk.getHeight(type, x, z)`: read the maintained heightmap of a loaded
+/// chunk (or superflat template) and return the topmost block's y.
+fn heightmap_y_loaded(chunks: &ChunkStore, kind: HeightmapKind, x: i32, z: i32) -> i32 {
     let chunk = ChunkPos::new(x >> 4, z >> 4);
-    if !search.chunks.is_loaded(chunk) && !search.level_type.is_flat() {
-        return if allow_partial {
-            Ok(search.chunks.height().min_y() - 1)
-        } else {
-            Err(NotReady)
-        };
-    }
-    Ok(search
-        .chunks
+    chunks
         .chunk(chunk)
         .heightmap_y(kind, (x & 15) as usize, (z & 15) as usize)
-        - 1)
+        - 1
 }
 
 /// `PlayerDimensions.makeBoundingBox` 的碰撞形状判据：只要有形状就算挡住玩家。
@@ -426,40 +500,40 @@ fn has_collision(state: u32) -> bool {
     !collision_shape(state).is_empty() || !fluid_is_empty(state)
 }
 
-/// `PlayerSpawnFinder.getLevelRespawnPos` 的一列判定。
-/// `PlayerSpawnFinder.getLevelRespawnPos` for one column.
-fn level_respawn_pos(
-    search: &Search<'_>,
+/// `PlayerSpawnFinder.getLevelRespawnPos` 的一列判定（列所在区块已就绪）。
+/// `PlayerSpawnFinder.getLevelRespawnPos` for one ready column.
+fn level_respawn_pos_loaded(
+    chunks: &ChunkStore,
+    is_flat: bool,
     x: i32,
     z: i32,
-    allow_partial: bool,
-) -> Result<Option<BlockPos>, NotReady> {
-    let min_y = search.chunks.height().min_y();
-    let top = heightmap_y(search, HeightmapKind::MotionBlocking, x, z, allow_partial)?;
+) -> Option<BlockPos> {
+    let min_y = chunks.height().min_y();
+    let top = heightmap_y_loaded(chunks, HeightmapKind::MotionBlocking, x, z);
     if top < min_y {
-        return Ok(None);
+        return None;
     }
-    let surface = heightmap_y(search, HeightmapKind::WorldSurface, x, z, allow_partial)?;
-    let floor = heightmap_y(search, HeightmapKind::OceanFloor, x, z, allow_partial)?;
+    let surface = heightmap_y_loaded(chunks, HeightmapKind::WorldSurface, x, z);
+    let floor = heightmap_y_loaded(chunks, HeightmapKind::OceanFloor, x, z);
     // 水面高于海底（`surface > ocean_floor`）时这一列站不住。
     // A liquid column whose surface sits above its ocean floor cannot hold a spawn.
     if surface <= top && surface > floor {
-        return Ok(None);
+        return None;
     }
     // 从 topY+1 往下：先撞到流体就放弃，先撞到满碰撞顶面就站在它上面。
     // From topY+1 down: a fluid aborts; the first full collision top face wins.
     let mut y = top + 1;
     while y >= min_y {
-        let state = state_at(search, BlockPos::new(x, y, z), allow_partial)?;
+        let state = state_at_loaded(chunks, is_flat, BlockPos::new(x, y, z));
         if !fluid_is_empty(state) {
-            return Ok(None);
+            return None;
         }
         if face_full_up(state) {
-            return Ok(Some(BlockPos::new(x, y + 1, z)));
+            return Some(BlockPos::new(x, y + 1, z));
         }
         y -= 1;
     }
-    Ok(None)
+    None
 }
 
 /// `PlayerSpawnFinder.noCollisionNoLiquid`：玩家站在 `pos` 时脚和头两格
@@ -468,48 +542,40 @@ fn level_respawn_pos(
 /// `PlayerSpawnFinder.noCollisionNoLiquid`: neither the feet nor the head block
 /// has a collision shape or fluid, equivalent to vanilla
 /// `CollisionGetter.noCollision(null, AABB, true)`.
-fn no_collision_no_liquid(
-    search: &Search<'_>,
-    pos: BlockPos,
-    allow_partial: bool,
-) -> Result<bool, NotReady> {
+fn no_collision_no_liquid_loaded(chunks: &ChunkStore, is_flat: bool, pos: BlockPos) -> bool {
     for y in [pos.y, pos.y + 1] {
-        let state = state_at(search, BlockPos::new(pos.x, y, pos.z), allow_partial)?;
+        let state = state_at_loaded(chunks, is_flat, BlockPos::new(pos.x, y, pos.z));
         if has_collision(state) {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
 /// `PlayerSpawnFinder.fixupSpawnHeight`：从暂定点往上找能站的位置，再贴回地面。
 /// `PlayerSpawnFinder.fixupSpawnHeight`: move up to a standable position, then
 /// settle back onto the ground.
-fn fixup_spawn_height(
-    search: &Search<'_>,
-    start: BlockPos,
-    allow_partial: bool,
-) -> Result<BlockPos, NotReady> {
-    let standable = |y: i32| -> Result<bool, NotReady> {
+fn fixup_spawn_height_loaded(chunks: &ChunkStore, is_flat: bool, start: BlockPos) -> BlockPos {
+    let standable = |y: i32| -> bool {
         for at in [y, y + 1] {
-            let state = state_at(search, BlockPos::new(start.x, at, start.z), allow_partial)?;
+            let state = state_at_loaded(chunks, is_flat, BlockPos::new(start.x, at, start.z));
             if has_collision(state) {
-                return Ok(false);
+                return false;
             }
         }
-        Ok(true)
+        true
     };
-    let height = search.chunks.height();
+    let height = chunks.height();
     let max_y = height.max_y();
     let mut y = start.y;
-    while !standable(y)? && y < max_y {
+    while !standable(y) && y < max_y {
         y += 1;
     }
     y -= 1;
-    while standable(y)? && y > height.min_y() {
+    while standable(y) && y > height.min_y() {
         y -= 1;
     }
-    Ok(BlockPos::new(start.x, y + 1, start.z))
+    BlockPos::new(start.x, y + 1, start.z)
 }
 
 /// `Region` 上取一次搜索输入，世界出生点用存档里的那一份（进服的 `PrepareSpawnTask`
@@ -577,83 +643,22 @@ pub(crate) fn border_adjusted_spawn(
     RespawnData::of(spawn.dim, BlockPos::new(x, y, z), spawn.yaw, spawn.pitch)
 }
 
-/// 官方 `PlayerSpawnFinder.findSpawn` 里实际生效的半径（搜索失败时给调用方挂票用）。
-/// The radius actually used by vanilla `PlayerSpawnFinder.findSpawn` (so the
-/// caller can add tickets for the covered chunks).
-pub(crate) fn search_radius(search: &Search<'_>) -> i32 {
-    let wanted = search
-        .rules
-        .int(mc_bamboo_data::gamerules::RESPAWN_RADIUS)
-        .max(0);
-    let pos = search.spawn.pos;
-    let distance = search
-        .border
-        .distance_to_border(f64::from(pos.x), f64::from(pos.z));
-    let border = distance.floor() as i32;
-    if border <= 1 { 1 } else { wanted.min(border) }
-}
-
-/// 一次搜索覆盖到的区块（给调用方挂票 / 判就绪用）。
-/// Chunks covered by one search, for the caller's tickets / readiness check.
-pub(crate) fn covered_chunks(search: &Search<'_>, radius: i32) -> Vec<ChunkPos> {
-    let pos = search.spawn.pos;
-    let half = radius.min(256);
-    let mut out = Vec::new();
-    for x in (pos.x.saturating_sub(half))..=(pos.x.saturating_add(half)) {
-        for z in (pos.z.saturating_sub(half))..=(pos.z.saturating_add(half)) {
-            let chunk = ChunkPos::new(x >> 4, z >> 4);
-            if !out.contains(&chunk) {
-                out.push(chunk);
-            }
-        }
-    }
-    out
-}
-
-/// 进服 / 重生共用的入口：照官方先判 `/spawnpoint` 的强制个人点，再走
-/// `findSpawn(worldSpawn)`。返回 `NotReady` 时由调用方等区块就绪后重试。
-/// `missing` 表示个人点方块失效，要发 `NO_RESPAWN_BLOCK_AVAILABLE`。
+/// 启动一次世界出生点落位搜索：立即在当前已加载区块上推进，命中则返回 `Ok(landing)`，
+/// 否则返回挂着状态机的 `Err(finder)` 由调用方挂 `SPAWN_SEARCH` 票并等区块交付。
 ///
-/// Shared join / respawn entry: vanilla checks a forced `/spawnpoint` first,
-/// then falls back to `findSpawn(worldSpawn)`. `NotReady` means the caller must
-/// wait for chunk readiness and retry. `missing` means the personal spawn
-/// block is unusable, so `NO_RESPAWN_BLOCK_AVAILABLE` has to be sent.
-pub(crate) fn landing(
+/// Start a world-spawn landing search: advance immediately on loaded chunks, returning
+/// `Ok(landing)` when ready or `Err(finder)` so the caller can ticket `SPAWN_SEARCH`
+/// and wait for delivery.
+pub(crate) fn start_world_spawn(
     region: &crate::region::Region,
-    personal: Option<RespawnData>,
-    seed: Option<i64>,
-    allow_partial: bool,
     join: bool,
-) -> Result<(Landing, bool), NotReady> {
-    if let Some(personal) = personal
-        && forced_personal_ready(region, personal)
-    {
-        // `findRespawnAndUseSpawnBlock` 的 forced 分支：两格能重生就直接落地，
-        // 位置是 `pos + (0.5, 0.1, 0.5)`，不做散布。
-        // The forced branch of `findRespawnAndUseSpawnBlock`: when both blocks
-        // allow respawning, land at `pos + (0.5, 0.1, 0.5)` with no search.
-        return Ok((
-            Landing {
-                position: Vec3::new(
-                    f64::from(personal.pos.x) + 0.5,
-                    f64::from(personal.pos.y) + 0.1,
-                    f64::from(personal.pos.z) + 0.5,
-                ),
-                yaw: personal.yaw,
-                pitch: personal.pitch,
-                candidate: None,
-                radius: 0,
-                offset: 0,
-                random_state: 0,
-            },
-            false,
-        ));
-    }
-    // 个人点存在但方块不允许、或根本没有个人点：世界出生点 + `findSpawn`。
-    // A blocked personal spawn, or no personal spawn: world spawn + `findSpawn`.
+) -> Result<Landing, SpawnFinder> {
     let search = search_for(region, join);
-    let landing = find_spawn_impl(&search, seed, allow_partial)?;
-    Ok((landing, personal.is_some()))
+    let mut finder = SpawnFinder::new(&search, None);
+    match finder.step(search.chunks, search.level_type.is_flat()) {
+        Step::Found(landing) => Ok(landing),
+        Step::NeedChunk(_) => Err(finder),
+    }
 }
 
 /// 供对拍用：直接在一份 `Search` 上跑共用的落位逻辑（不需要完整 `Region`）。
@@ -692,94 +697,55 @@ pub(crate) fn landing_from_search(
 /// Whether a personal spawn's two blocks allow respawning.
 #[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn personal_spawn_ready(search: &Search<'_>, spawn: RespawnData) -> bool {
-    let feet = state_at(search, spawn.pos, false).unwrap_or(blocks::STONE);
-    let head = state_at(search, spawn.pos.offset(0, 1, 0), false).unwrap_or(blocks::STONE);
+    let feet = state_at(search, spawn.pos).unwrap_or(blocks::STONE);
+    let head = state_at(search, spawn.pos.offset(0, 1, 0)).unwrap_or(blocks::STONE);
     respawn_block_allowed(feet) && respawn_block_allowed(head)
 }
 
 /// `Block.isPossibleToRespawnInThis`：不是固体也不是液体。
 /// `Block.isPossibleToRespawnInThis`: neither solid nor liquid.
+#[cfg(any(test, feature = "oracle-samples"))]
 fn respawn_block_allowed(state: u32) -> bool {
     let facts = state_facts(state);
     facts & facts::SOLID == 0 && facts & mc_bamboo_data::facts::LIQUID == 0
 }
 
-/// 官方 `findRespawnAndUseSpawnBlock` 的 forced 分支：个人点和它上面一格
-/// 都能重生时才直接落地。没加载的区块按不可用处理（回退到世界出生点）。
-/// The forced branch of vanilla `findRespawnAndUseSpawnBlock`: both the
-/// personal position and the block above must allow respawning. An unloaded
-/// chunk is treated as unusable (falls back to the world spawn).
-fn forced_personal_ready(region: &crate::region::Region, spawn: RespawnData) -> bool {
-    let search = search_from(region);
-    let feet = state_at(&search, spawn.pos, false).unwrap_or(blocks::STONE);
-    let head = state_at(&search, spawn.pos.offset(0, 1, 0), false).unwrap_or(blocks::STONE);
-    respawn_block_allowed(feet) && respawn_block_allowed(head)
-}
-
-/// 每刻检查等区块的玩家：候选区块就绪时重跑精确搜索并落位。
-/// 超时（40 刻，2 秒）也照当时已加载的区块算一次并记日志，不让人永远卡住。
+/// 推进岛上所有挂着等出生落点区块的玩家（照官方 `PlayerSpawnFinder.scheduleNext`：
+/// 逐候选等待，无超时、绝不照未加载区块算兜底）。返回仍需挂 `TicketType::SpawnSearch`
+/// 票的区块列表。
 ///
-/// Each tick, finish pending landings: once the covered chunks are ready,
-/// rerun the exact search and place the player. On timeout (40 ticks / 2 s)
-/// compute with the chunks available then and log it, so nobody waits forever.
-pub(crate) fn finish_pending(region: &mut crate::region::Region) {
+/// Advance every player on this region waiting for spawn chunks (matching vanilla
+/// `PlayerSpawnFinder.scheduleNext`: wait candidate-by-candidate with no timeout and
+/// never evaluate unloaded chunks). Returns chunks that still need a `SPAWN_SEARCH`
+/// ticket.
+pub(crate) fn finish_pending(region: &mut crate::region::Region) -> Vec<ChunkPos> {
     use crate::inbound::PlayerId;
-    use tracing::warn;
 
-    /// 官方 `PrepareSpawnTask` 没有超时，但服务端不能让客户端永远停在加载界面。
-    /// Vanilla `PrepareSpawnTask` has no timeout, but a server cannot leave a
-    /// client on the loading screen forever.
-    const MAX_WAIT_TICKS: i32 = 40;
-
+    let is_flat = region.global.world_gen.level_type.is_flat();
     let pending: Vec<PlayerId> = region
         .players
         .iter()
         .filter(|(_, player)| player.spawn_pending.is_some())
         .map(|(&id, _)| id)
         .collect();
+    let mut needed = Vec::new();
     for id in pending {
-        let Some(pending) = region.players.get(&id).and_then(|p| p.spawn_pending) else {
+        let Some(mut state) = region.players.get(&id).and_then(|p| p.spawn_pending) else {
             continue;
         };
-        let landing = {
-            let search = search_for(region, pending.join);
-            let radius = search_radius(&search);
-            let ready = search.level_type.is_flat()
-                || covered_chunks(&search, radius)
-                    .iter()
-                    .all(|&pos| region.chunks.is_loaded(pos));
-            if !ready && pending.waited + 1 < MAX_WAIT_TICKS {
-                if let Some(player) = region.players.get_mut(&id)
-                    && let Some(state) = &mut player.spawn_pending
-                {
-                    state.waited += 1;
+        match state.finder.step(&region.chunks, is_flat) {
+            Step::Found(landing) => finish_one(region, id, state.join, landing),
+            Step::NeedChunk(chunk) => {
+                if let Some(player) = region.players.get_mut(&id) {
+                    player.spawn_pending = Some(state);
                 }
-                continue;
-            }
-            if !ready {
-                warn!(
-                    player = id.0,
-                    waited_ticks = pending.waited + 1,
-                    "spawn landing timed out; using the search over loaded chunks"
-                );
-            }
-            match landing(region, pending.personal, None, !ready, pending.join) {
-                Ok((landing, _)) => landing,
-                Err(NotReady) => {
-                    // 超时后仍有未加载列：不拿兜底位置当最终落点，继续等下一刻。
-                    // Even after the timeout, an unloaded column cannot produce
-                    // a final landing; keep waiting rather than place wrongly.
-                    if let Some(player) = region.players.get_mut(&id)
-                        && let Some(state) = &mut player.spawn_pending
-                    {
-                        state.waited += 1;
-                    }
-                    continue;
+                if !needed.contains(&chunk) {
+                    needed.push(chunk);
                 }
             }
-        };
-        finish_one(region, id, pending.join, landing);
+        }
     }
+    needed
 }
 
 /// 一名玩家的落位：重生补 `player_position`（和官方 `connection.teleport` 一致），
@@ -789,7 +755,7 @@ pub(crate) fn finish_pending(region: &mut crate::region::Region) {
 /// Place one player: respawn appends `player_position` (like vanilla
 /// `connection.teleport`), join uses `movement::teleport`. Both update the
 /// server-side position and grid; cross-island relocation uses the 1b path.
-fn finish_one(
+pub(crate) fn finish_one(
     region: &mut crate::region::Region,
     id: crate::inbound::PlayerId,
     join: bool,
@@ -1022,5 +988,203 @@ mod tests {
         .expect("chunks ready");
         assert!(missing);
         assert_eq!(fallback.position_tuple(), (8.5, -60.0, 8.5));
+    }
+
+    /// 交付一个在 `surface_y - 1` 放 `fill`、在 `surface_y` 放 `top` 的区块，供固定种子测试。
+    /// Deliver a chunk with `fill` at `surface_y - 1` and `top` at `surface_y`.
+    fn load_solid_chunk(
+        chunks: &mut ChunkStore,
+        chunk: ChunkPos,
+        fill: u32,
+        top: u32,
+        surface_y: i32,
+    ) {
+        chunks.finish_light_updates();
+        chunks.load(
+            chunk,
+            Box::new(mc_bamboo_world::column::ChunkColumn::from_template()),
+        );
+        let base_x = chunk.x * 16;
+        let base_z = chunk.z * 16;
+        for dx in 0..16 {
+            for dz in 0..16 {
+                chunks.set_block(BlockPos::new(base_x + dx, surface_y - 1, base_z + dz), fill);
+                chunks.set_block(BlockPos::new(base_x + dx, surface_y, base_z + dz), top);
+            }
+        }
+        chunks.finish_light_updates();
+    }
+
+    /// 噪声世界冷启动：超过 40 刻（测试跑 200 刻）区块仍未交付时，绝不超时或回退到
+    /// 未加载列的 `y = -63`；一旦当前候选区块交付，立即落到精确地表高度。
+    ///
+    /// Cold-start noise world: waiting past 40 ticks (tested for 200) without chunk
+    /// delivery never times out or lands at `y = -63` on an unloaded column; as soon as
+    /// the current candidate chunk arrives, the player lands on the exact surface.
+    #[test]
+    fn pending_landing_waits_past_40_ticks_and_lands_on_surface() {
+        use crate::{inbound::PlayerId, player::Player, region::Region};
+        use mc_bamboo_protocol::packet::play::ClientInformation;
+
+        let mut region = Region::new(2, 20, false);
+        region.chunks = ChunkStore::loaded();
+        region.global.world_gen.level_type = LevelType::Normal;
+        region.global.spawn = RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(96, 64, -32),
+            0.0,
+            0.0,
+        );
+        let search = search_for(&region, true);
+        let finder = SpawnFinder::new(&search, Some(12345));
+        let expected_chunk = finder.next_chunk();
+
+        let id = PlayerId(1);
+        let mut player = Player::new(
+            id,
+            uuid::Uuid::nil(),
+            "ColdBot".into(),
+            mc_bamboo_protocol::packet::play::GameMode::Survival,
+            ClientInformation::default(),
+            crate::region::temporary_position(&region),
+        );
+        player.spawn_pending = Some(PendingLanding::join(finder));
+        region.insert_player(player);
+
+        // 连续推进 200 刻（远超旧版 40 刻超时）：仍保持等待，绝不落到 y = -63。
+        // Advance 200 ticks (well past the old 40-tick timeout): still pending, never y = -63.
+        for _ in 0..200 {
+            let needed = finish_pending(&mut region);
+            assert_eq!(needed, vec![expected_chunk]);
+            let player = &region.players[&id];
+            assert!(
+                player.spawn_pending.is_some(),
+                "pending spawn must not time out before candidate chunk loads"
+            );
+            assert!(
+                player.position().y > 0.0,
+                "pending player must not fall back to bedrock y=-63"
+            );
+        }
+
+        // 只交付当前候选所在的单个区块（其余半径内区块仍未加载）：立即落在精确地表 y = 71。
+        // Deliver only the single candidate chunk: lands immediately at exact surface y = 71.
+        load_solid_chunk(
+            &mut region.chunks,
+            expected_chunk,
+            blocks::STONE,
+            blocks::GRASS_BLOCK,
+            70,
+        );
+        let needed = finish_pending(&mut region);
+        assert!(needed.is_empty());
+        let player = &region.players[&id];
+        assert!(player.spawn_pending.is_none());
+        assert_eq!(player.position().y, 71.0);
+    }
+
+    /// 逐候选推进：第一个候选区块全是水时，跳过其中所有候选列并在下一个候选区块停下，
+    /// 不重掷随机数；第二个候选区块交付后落点与一次性 `find_spawn` 完全一致。
+    ///
+    /// Candidate-by-candidate stepping: when the first candidate chunk is all water,
+    /// skip its columns and pause on the next candidate chunk without rerolling RNG;
+    /// once delivered, the landing matches one-shot `find_spawn`.
+    #[test]
+    fn spawn_finder_steps_across_water_chunk_without_rerolling() {
+        static BORDER: std::sync::LazyLock<WorldBorder> =
+            std::sync::LazyLock::new(WorldBorder::default);
+        let rules = GameRuleSet::vanilla();
+        let mut chunks = ChunkStore::loaded();
+        let spawn = RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(8, 64, 8),
+            0.0,
+            0.0,
+        );
+        let search = Search {
+            chunks: &chunks,
+            rules: &rules,
+            level_type: LevelType::Normal,
+            border: &BORDER,
+            spawn,
+            default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Survival,
+        };
+        let mut finder = SpawnFinder::new(&search, Some(42));
+        let first_chunk = finder.next_chunk();
+        assert_eq!(finder.step(&chunks, false), Step::NeedChunk(first_chunk));
+
+        // 第一块全淹在水里（水下有石头，surface > ocean_floor）。
+        // First chunk is submerged (stone floor under water, surface > ocean_floor).
+        load_solid_chunk(&mut chunks, first_chunk, blocks::STONE, blocks::WATER, 62);
+        let Step::NeedChunk(second_chunk) = finder.step(&chunks, false) else {
+            panic!("water-only first chunk should advance to another unloaded chunk");
+        };
+        assert_ne!(second_chunk, first_chunk);
+
+        // 第二块是可站立的草地：立即命中，且与一次性 `find_spawn` 相同。
+        // Second chunk is standable grass: resolves and matches one-shot `find_spawn`.
+        load_solid_chunk(
+            &mut chunks,
+            second_chunk,
+            blocks::STONE,
+            blocks::GRASS_BLOCK,
+            72,
+        );
+        let Step::Found(stepped) = finder.step(&chunks, false) else {
+            panic!("standable second chunk must yield a landing");
+        };
+        assert_eq!(stepped.position.y, 73.0);
+
+        let full_search = Search {
+            chunks: &chunks,
+            rules: &rules,
+            level_type: LevelType::Normal,
+            border: &BORDER,
+            spawn,
+            default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Survival,
+        };
+        assert_eq!(find_spawn(&full_search, Some(42)), Ok(stepped));
+    }
+
+    /// 冒险模式与全部候选失败兜底：出生点区块未加载时绝不拿未加载列跑 `fixupSpawnHeight`。
+    /// Adventure mode and all-candidates-failed fallback never run `fixupSpawnHeight`
+    /// on an unloaded spawn column.
+    #[test]
+    fn fixup_fallback_requires_loaded_spawn_chunk() {
+        static BORDER: std::sync::LazyLock<WorldBorder> =
+            std::sync::LazyLock::new(WorldBorder::default);
+        let mut rules = GameRuleSet::vanilla();
+        let _ = rules.assign(mc_bamboo_data::gamerules::RESPAWN_RADIUS, "0");
+        let mut chunks = ChunkStore::loaded();
+        let spawn = RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(8, 64, 8),
+            0.0,
+            0.0,
+        );
+        let search = Search {
+            chunks: &chunks,
+            rules: &rules,
+            level_type: LevelType::Normal,
+            border: &BORDER,
+            spawn,
+            default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Adventure,
+        };
+        let mut finder = SpawnFinder::new(&search, Some(1));
+        assert_eq!(
+            finder.step(&chunks, false),
+            Step::NeedChunk(ChunkPos::new(0, 0))
+        );
+        load_solid_chunk(
+            &mut chunks,
+            ChunkPos::new(0, 0),
+            blocks::STONE,
+            blocks::GRASS_BLOCK,
+            65,
+        );
+        let Step::Found(landing) = finder.step(&chunks, false) else {
+            panic!("loaded spawn chunk must resolve adventure fixup");
+        };
+        assert_eq!(landing.position_tuple(), (8.5, 66.0, 8.5));
     }
 }

@@ -98,13 +98,13 @@ impl Region {
 
 /// 区块还没就绪时的临时位置：`PlayerSpawnFinder.fixupSpawnHeight` 那一段的高度，
 /// 只用于登记玩家和挂票，不发位置包、不是最终落点。进服 / 重生的最终位置
-/// 统一由 [`crate::spawn_landing::landing`] 算。
+/// 统一由 [`crate::spawn_landing::start_world_spawn`] 算。
 ///
 /// Temporary position while chunks are unready: the height from
 /// `PlayerSpawnFinder.fixupSpawnHeight`. It only registers the player and its
 /// tickets; no position packet is sent and it is never the final landing. The
 /// final join / respawn position always comes from
-/// [`crate::spawn_landing::landing`].
+/// [`crate::spawn_landing::start_world_spawn`].
 pub(crate) fn temporary_position(region: &Region) -> Vec3 {
     let pos = region.global.spawn.pos;
     let y = if region.global.world_gen.level_type.is_flat() {
@@ -836,7 +836,7 @@ impl Region {
         // Chunks delivered this tick are now in the region: like vanilla
         // `PrepareSpawnTask.tick`, finish pending landings so the position
         // packet precedes next tick's client confirmation.
-        crate::spawn_landing::finish_pending(self);
+        let _ = crate::spawn_landing::finish_pending(self);
     }
 
     /// 岛建立时把时钟定在当时的世界时间；计划刻队列的时钟一起对上。
@@ -1179,16 +1179,18 @@ impl Region {
         crate::recipe_book::send_initial(&mut self.links, id, &recipe_book);
 
         // `PrepareSpawnTask`：区块就绪时直接算精确落点并发 `player_position`；
-        // 没就绪只放一个临时位置，等票加载完由 `finish_pending` 补发位置包。
+        // 没就绪只放一个临时位置，挂上官方 `PlayerSpawnFinder` 状态机等 `SPAWN_SEARCH`
+        // 票加载完由 `finish_pending` 补发位置包。
         // `PrepareSpawnTask`: compute the exact landing and send
         // `player_position` when chunks are ready; otherwise use a temporary
-        // position and let `finish_pending` complete it after ticket delivery.
-        let (position, ready) = if let Some(exit) = bed_exit {
-            (exit, true)
+        // position and keep the `PlayerSpawnFinder` state until `SPAWN_SEARCH`
+        // delivers the candidate chunk.
+        let (position, pending_finder) = if let Some(exit) = bed_exit {
+            (exit, None)
         } else if new_player {
-            match crate::spawn_landing::landing(self, None, None, false, true) {
-                Ok((landing, _)) => (landing.position, true),
-                Err(crate::spawn_landing::NotReady) => (temporary_position(self), false),
+            match crate::spawn_landing::start_world_spawn(self, true) {
+                Ok(landing) => (landing.position, None),
+                Err(finder) => (temporary_position(self), Some(finder)),
             }
         } else {
             // `SavedPosition.position()`：方块中心 +0.5，y 用存档里的精确值。
@@ -1199,7 +1201,7 @@ impl Region {
                     f64::from(spawn.pos.y),
                     f64::from(spawn.pos.z) + 0.5,
                 ),
-                true,
+                None,
             )
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
@@ -1213,7 +1215,9 @@ impl Region {
         player.recipe_book = recipe_book;
         player.yaw = spawn.yaw;
         player.pitch = spawn.pitch;
-        if ready {
+        if let Some(finder) = pending_finder {
+            player.spawn_pending = Some(crate::spawn_landing::PendingLanding::join(finder));
+        } else {
             movement::teleport(
                 &mut player,
                 &mut self.links,
@@ -1221,8 +1225,6 @@ impl Region {
                 self.tick,
                 position,
             );
-        } else {
-            player.spawn_pending = Some(crate::spawn_landing::PendingLanding::join());
         }
         self.insert_player(player);
     }
