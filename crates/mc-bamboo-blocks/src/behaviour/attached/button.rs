@@ -153,6 +153,39 @@ fn first_arrow(
     })
 }
 
+/// `ButtonBlock.press(state, level, pos, player)`：置 `powered=true`、更新自己和附着方块周围、
+/// 排按压时长计划刻、放按下音效（有玩家时排除本人）、发 `BLOCK_ACTIVATE`。
+///
+/// `ButtonBlock.press(state, level, pos, player)`: set `powered=true`, update neighbours
+/// around the button and its support, schedule the release tick, play the click-on sound
+/// (excluding the pressing player when present) and post `BLOCK_ACTIVATE`.
+pub(crate) fn press(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    player: Option<EntityUid>,
+) {
+    let block = state.block();
+    world.set_block_and_update(pos, state.with(POWERED, true));
+    update_attached_neighbours(state, world, pos);
+    world.schedule_tick(pos, block, field_int(block, "ticksToStayPressed"));
+    let sound = field_sound(block, "type.buttonClickOn");
+    if player.is_some() {
+        world.play_block_sound_except(pos, sound, 1.0, 1.0);
+    } else {
+        world.play_block_sound(pos, sound, 1.0, 1.0);
+    }
+    world.game_event(
+        GameEvent::BlockActivate,
+        crate::world::block_center_public(pos),
+        EventContext {
+            source_player: player,
+            source_entity: player,
+            ..EventContext::default()
+        },
+    );
+}
+
 /// `ButtonBlock`。
 pub(super) struct Button;
 
@@ -197,13 +230,7 @@ impl Behaviour for Button {
         if state.get(POWERED) {
             return InteractionResult::Consume;
         }
-        let pos = ctx.clicked_pos();
-        let block = state.block();
-        world.set_block_and_update(pos, state.with(POWERED, true));
-        update_attached_neighbours(state, world, pos);
-        world.schedule_tick(pos, block, field_int(block, "ticksToStayPressed"));
-        let sound = field_sound(block, "type.buttonClickOn");
-        world.play_block_sound_except(pos, sound, 1.0, 1.0);
+        press(state, world, ctx.clicked_pos(), Some(ctx.actor.uid));
         InteractionResult::Success
     }
 

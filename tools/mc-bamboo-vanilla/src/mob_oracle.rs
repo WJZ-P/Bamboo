@@ -110,6 +110,7 @@ mod wandering_trader;
 mod warden;
 mod water_mob;
 mod wind_charge;
+mod wind_charge_trigger;
 mod witch_throw;
 mod wither;
 mod zombie_villager;
@@ -300,6 +301,7 @@ enum Line {
     Nautilus(Box<nautilus::NautilusCase>),
     AxolotlBreed(water_mob::AxolotlBreedCase),
     WindCharge(Box<wind_charge::WindChargeCase>),
+    WindChargeTrigger(Box<wind_charge_trigger::WindChargeTriggerCase>),
     PressurePlate(Box<pressure_plate::PressurePlateCase>),
     ThrownScene(Box<thrown_scene::ThrownSceneCase>),
     PotionThrow(Box<thrown_scene::PotionThrowCase>),
@@ -2927,6 +2929,7 @@ impl Report {
                 Line::Nautilus(case) => self.replay_nautilus(&case),
                 Line::AxolotlBreed(case) => self.replay_axolotl_breed(&case),
                 Line::WindCharge(case) => self.replay_wind_charge(&case),
+                Line::WindChargeTrigger(case) => self.replay_wind_charge_trigger(&case),
                 Line::PressurePlate(case) => self.replay_pressure_plate(&case),
                 Line::ThrownScene(case) => self.replay_thrown_scene(&case),
                 Line::PotionThrow(case) => self.replay_potion_throw(&case),

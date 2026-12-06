@@ -21,8 +21,18 @@ use crate::{
 /// `TrapDoorBlock`。
 pub(super) struct TrapDoor;
 
-/// `TrapDoorBlock.playSound`：开、关活板门的声音，音高是 `getRandom().nextFloat() * 0.1F + 0.9F`。
-fn play_sound(world: &mut World, pos: BlockPos, block: &Block, opening: bool, except: bool) {
+/// `TrapDoorBlock.playSound`：开、关活板门的声音（音高 `getRandom().nextFloat() * 0.1F + 0.9F`）
+/// 以及 `BLOCK_OPEN` / `BLOCK_CLOSE` 游戏事件。
+///
+/// `TrapDoorBlock.playSound`: the open/close sound (`getRandom().nextFloat() * 0.1F + 0.9F`)
+/// and the `BLOCK_OPEN` / `BLOCK_CLOSE` game event.
+fn play_sound(
+    world: &mut World,
+    pos: BlockPos,
+    block: &Block,
+    opening: bool,
+    player: Option<crate::entity::EntityUid>,
+) {
     let name = if opening {
         "type.trapdoorOpen"
     } else {
@@ -30,11 +40,43 @@ fn play_sound(world: &mut World, pos: BlockPos, block: &Block, opening: bool, ex
     };
     let sound = field_sound(block, name);
     let pitch = world.random().next_float() * 0.1 + 0.9;
-    if except {
+    if player.is_some() {
         world.play_block_sound_except(pos, sound, 1.0, pitch);
     } else {
         world.play_block_sound(pos, sound, 1.0, pitch);
     }
+    let event = if opening {
+        crate::game_event::GameEvent::BlockOpen
+    } else {
+        crate::game_event::GameEvent::BlockClose
+    };
+    world.game_event(
+        event,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext {
+            source_player: player,
+            source_entity: player,
+            ..Default::default()
+        },
+    );
+}
+
+/// `TrapDoorBlock.toggle(state, level, pos, player)`：翻转 `open`（`setBlock(2)`）、含水时排
+/// 水流体刻，再放开 / 关音效与游戏事件。
+///
+/// `TrapDoorBlock.toggle(state, level, pos, player)`: flip `open` via `setBlock(2)`,
+/// schedule the water fluid tick when waterlogged, then play the sound and game event.
+pub(crate) fn toggle(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    player: Option<crate::entity::EntityUid>,
+) {
+    let toggled = state.cycle(OPEN);
+    world.set_block(pos, toggled, UPDATE_CLIENTS);
+    tick_water_if_waterlogged(toggled, world, pos);
+    // `playSound` 在计划流体刻之后取音高。
+    play_sound(world, pos, state.block(), toggled.get(OPEN), player);
 }
 
 /// 点在侧面时贴着点中的方块，上下看点击点；别的情况朝着玩家，上下看点的是顶面还是底面。
@@ -102,7 +144,7 @@ impl Behaviour for TrapDoor {
         let signal = world.has_neighbor_signal(pos);
         if signal != state.get(POWERED) {
             if state.get(OPEN) != signal {
-                play_sound(world, pos, state.block(), signal, false);
+                play_sound(world, pos, state.block(), signal, None);
             }
             let updated = state.with(OPEN, signal).with(POWERED, signal);
             world.set_block(pos, updated, UPDATE_CLIENTS);
@@ -119,12 +161,7 @@ impl Behaviour for TrapDoor {
         if !field_bool(state.block(), "type.canOpenByHand") {
             return InteractionResult::Pass;
         }
-        let pos = ctx.clicked_pos();
-        let toggled = state.cycle(OPEN);
-        world.set_block(pos, toggled, UPDATE_CLIENTS);
-        tick_water_if_waterlogged(toggled, world, pos);
-        // `playSound` 在计划流体刻之后取音高。
-        play_sound(world, pos, state.block(), toggled.get(OPEN), true);
+        toggle(state, world, ctx.clicked_pos(), Some(ctx.actor.uid));
         InteractionResult::Success
     }
 }

@@ -676,6 +676,20 @@ public final class MobOracle {
                     cases++;
                 }
             }
+            if (only == null || only.startsWith("wind_charge_trigger")) {
+                for (String name : List.of(
+                        "wind_charge_trigger_player_all_blocks",
+                        "wind_charge_trigger_player_doors_and_variants",
+                        "wind_charge_trigger_player_upper_door_only",
+                        "wind_charge_trigger_breeze_griefing_on",
+                        "wind_charge_trigger_breeze_griefing_off",
+                        "wind_charge_trigger_lever_powers_adjacent",
+                        "wind_charge_trigger_wind_burst")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playWindChargeTrigger(official, out, name);
+                    cases++;
+                }
+            }
             if (only == null || only.equals("bee") || only.startsWith("bee_")) {
                 for (String name : List.of("bee_release_day", "bee_stay_night", "bee_rain",
                         "bee_nectar_honey", "bee_hive_full", "bee_campfire_harvest")) {
@@ -20017,6 +20031,449 @@ public final class MobOracle {
         out.flush();
     }
 
+    /**
+     * 风弹触发方块（`TRIGGER_BLOCK`）对拍：覆盖全部 8 类覆写 `onExplosionHit` 的方块
+     * （蜡烛、蜡烛蛋糕、钟、按钮、门与氧化铜门、栅栏门、拉杆、活板门与氧化铜活板门、蜂巢）
+     * 以及玩家风弹、旋风人风弹（`mob_griefing` 开/关）与重锤风爆（`wind_burst`），
+     * 逐项核对方块状态、方块与流体计划刻、方块事件、音效、游戏事件、蜜蜂仇恨与世界随机源。
+     *
+     * Wind-charge block trigger (`TRIGGER_BLOCK`) oracle covering every block class overriding
+     * `onExplosionHit`, for player wind charge, breeze wind charge (`mob_griefing` on/off) and
+     * mace `wind_burst`, comparing block states, block/fluid scheduled ticks, block events,
+     * sounds, game events, bee anger and the level random seed.
+     */
+    private static void playWindChargeTrigger(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.gameTime = START_TIME;
+        level.nextId = FIRST_ID;
+        level.shapeUpdates = true;
+        level.neighborUpdates = true;
+        level.soundLog = new ArrayList<>();
+        level.gameEventDetailLog = new ArrayList<>();
+        var blockEvents = new it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<net.minecraft.world.level.BlockEventData>();
+        put(ServerLevel.class, level, "blockEvents", blockEvents);
+
+        List<net.minecraft.world.ticks.LevelChunkTicks<Block>> blockTickContainers = new ArrayList<>();
+        List<net.minecraft.world.ticks.LevelChunkTicks<net.minecraft.world.level.material.Fluid>> fluidTickContainers = new ArrayList<>();
+        for (int cx = -1; cx <= 1; cx++) {
+            for (int cz = -1; cz <= 1; cz++) {
+                var bt = new net.minecraft.world.ticks.LevelChunkTicks<Block>();
+                var ft = new net.minecraft.world.ticks.LevelChunkTicks<net.minecraft.world.level.material.Fluid>();
+                level.blockTicks.addContainer(new ChunkPos(cx, cz), bt);
+                level.fluidTicks.addContainer(new ChunkPos(cx, cz), ft);
+                blockTickContainers.add(bt);
+                fluidTickContainers.add(ft);
+            }
+        }
+
+        // 石头地面（y=61）和局部支撑（y=63），避免阻挡射线且提供按钮/拉杆/门/蜡烛支撑。
+        for (int x = -5; x <= 5; x++) {
+            for (int z = -5; z <= 5; z++) {
+                level.blocks.put(BlockPos.asLong(x, 61, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+
+        boolean mobGriefing = !name.equals("wind_charge_trigger_player_doors_and_variants")
+                && !name.equals("wind_charge_trigger_breeze_griefing_off")
+                && !name.equals("wind_charge_trigger_wind_burst");
+        boolean isBreeze = name.startsWith("wind_charge_trigger_breeze_");
+        boolean isWindBurst = name.equals("wind_charge_trigger_wind_burst");
+        Vec3 center = switch (name) {
+            case "wind_charge_trigger_player_upper_door_only" -> new Vec3(0.5, 66.8, 0.5);
+            case "wind_charge_trigger_lever_powers_adjacent" -> new Vec3(0.5, 65.4, 1.5);
+            default -> new Vec3(0.5, 64.5, 0.5);
+        };
+
+        net.minecraft.world.entity.animal.bee.Bee nearbyBee = null;
+        ServerPlayer player = null;
+
+        switch (name) {
+            case "wind_charge_trigger_player_all_blocks" -> {
+                for (int x = -2; x <= 2; x++) {
+                    for (int z = -2; z <= 2; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                // 支撑石下方的红石灯：检验按钮/拉杆 `updateNeighbours` 通知附着方块背后。
+                level.blocks.put(BlockPos.asLong(1, 62, 1), Blocks.REDSTONE_LAMP.defaultBlockState());
+                level.blocks.put(BlockPos.asLong(1, 62, -1), Blocks.REDSTONE_LAMP.defaultBlockState());
+                // 点着的蜡烛、点着的红蜡烛蛋糕、未点着的蜡烛。
+                level.blocks.put(BlockPos.asLong(1, 64, 0), Blocks.CANDLE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.CandleBlock.CANDLES, 2)
+                        .setValue(net.minecraft.world.level.block.AbstractCandleBlock.LIT, true));
+                level.blocks.put(BlockPos.asLong(-1, 64, 0),
+                        BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("red_candle_cake"))
+                                .defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.AbstractCandleBlock.LIT, true));
+                level.blocks.put(BlockPos.asLong(0, 64, 1), Blocks.CANDLE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.AbstractCandleBlock.LIT, false));
+                // 钟 + 方块实体。
+                BlockPos bellPos = new BlockPos(0, 64, -1);
+                BlockState bellState = Blocks.BELL.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.BellBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.BellBlock.ATTACHMENT,
+                                net.minecraft.world.level.block.state.properties.BellAttachType.FLOOR);
+                level.blocks.put(bellPos.asLong(), bellState);
+                var bellBe = new net.minecraft.world.level.block.entity.BellBlockEntity(bellPos, bellState);
+                bellBe.setLevel(level);
+                level.blockEntities.put(bellPos.asLong(), bellBe);
+                // 未按下的橡木按钮、已按下的石按钮。
+                level.blocks.put(BlockPos.asLong(1, 64, 1), Blocks.OAK_BUTTON.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.FACE,
+                                net.minecraft.world.level.block.state.properties.AttachFace.FLOOR)
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.ButtonBlock.POWERED, false));
+                level.blocks.put(BlockPos.asLong(-1, 64, 1), Blocks.STONE_BUTTON.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.FACE,
+                                net.minecraft.world.level.block.state.properties.AttachFace.FLOOR)
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.ButtonBlock.POWERED, true));
+                // 未拉下的拉杆。
+                level.blocks.put(BlockPos.asLong(1, 64, -1), Blocks.LEVER.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.FACE,
+                                net.minecraft.world.level.block.state.properties.AttachFace.FLOOR)
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.LeverBlock.POWERED, false));
+                // 关着的栅栏门。
+                level.blocks.put(BlockPos.asLong(-1, 64, -1), Blocks.OAK_FENCE_GATE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.FenceGateBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.FenceGateBlock.POWERED, false));
+                // 含水的活板门：检验切换后排入水流体计划刻。
+                level.blocks.put(BlockPos.asLong(0, 65, 0), Blocks.OAK_TRAPDOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.POWERED, false)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.WATERLOGGED, true));
+            }
+            case "wind_charge_trigger_player_doors_and_variants" -> {
+                for (int x = -2; x <= 2; x++) {
+                    for (int z = -2; z <= 2; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                // 橡木门（关 -> 开）、氧化铜门（开 -> 关）、铁门（不变）、充能橡木门（不变）。
+                BlockState oakDoor = Blocks.OAK_DOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.POWERED, false);
+                level.blocks.put(BlockPos.asLong(1, 64, 0), oakDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER));
+                level.blocks.put(BlockPos.asLong(1, 65, 0), oakDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+
+                BlockState copperDoor = BuiltInRegistries.BLOCK
+                        .getValue(Identifier.withDefaultNamespace("exposed_copper_door"))
+                        .defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.OPEN, true)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.POWERED, false);
+                level.blocks.put(BlockPos.asLong(-1, 64, 0), copperDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER));
+                level.blocks.put(BlockPos.asLong(-1, 65, 0), copperDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+
+                BlockState ironDoor = Blocks.IRON_DOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.POWERED, false);
+                level.blocks.put(BlockPos.asLong(0, 64, 1), ironDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER));
+                level.blocks.put(BlockPos.asLong(0, 65, 1), ironDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+
+                BlockState poweredDoor = Blocks.OAK_DOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.POWERED, true);
+                level.blocks.put(BlockPos.asLong(0, 64, -1), poweredDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER));
+                level.blocks.put(BlockPos.asLong(0, 65, -1), poweredDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+
+                // 铜活板门（开 -> 关）、铁活板门（不变）、充能橡木活板门（不变）。
+                level.blocks.put(BlockPos.asLong(1, 64, 1),
+                        BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("copper_trapdoor"))
+                                .defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.OPEN, true)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.POWERED, false));
+                level.blocks.put(BlockPos.asLong(-1, 64, 1), Blocks.IRON_TRAPDOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.POWERED, false));
+                level.blocks.put(BlockPos.asLong(1, 64, -1), Blocks.OAK_TRAPDOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.POWERED, true));
+                // 开着的栅栏门（开 -> 关）、充能栅栏门（不变）、已拉下的拉杆（开 -> 关）。
+                level.blocks.put(BlockPos.asLong(-1, 64, -1), Blocks.OAK_FENCE_GATE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.FenceGateBlock.OPEN, true)
+                        .setValue(net.minecraft.world.level.block.FenceGateBlock.POWERED, false));
+                level.blocks.put(BlockPos.asLong(0, 63, 0), Blocks.OAK_FENCE_GATE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.FenceGateBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.FenceGateBlock.POWERED, true));
+                level.blocks.put(BlockPos.asLong(0, 65, 0), Blocks.LEVER.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.FACE,
+                                net.minecraft.world.level.block.state.properties.AttachFace.CEILING)
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.LeverBlock.POWERED, true));
+            }
+            case "wind_charge_trigger_player_upper_door_only" -> {
+                level.blocks.put(BlockPos.asLong(1, 63, 0), Blocks.STONE.defaultBlockState());
+                BlockState oakDoor = Blocks.OAK_DOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.OPEN, false)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.POWERED, false);
+                level.blocks.put(BlockPos.asLong(1, 64, 0), oakDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER));
+                level.blocks.put(BlockPos.asLong(1, 65, 0), oakDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+            }
+            case "wind_charge_trigger_breeze_griefing_on", "wind_charge_trigger_breeze_griefing_off",
+                    "wind_charge_trigger_wind_burst" -> {
+                for (int x = -3; x <= 3; x++) {
+                    for (int z = -3; z <= 3; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                level.blocks.put(BlockPos.asLong(2, 64, 0), Blocks.CANDLE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.AbstractCandleBlock.LIT, true));
+                level.blocks.put(BlockPos.asLong(-2, 64, 0), Blocks.CANDLE_CAKE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.AbstractCandleBlock.LIT, true));
+                BlockPos bellPos = new BlockPos(0, 64, -2);
+                BlockState bellState = Blocks.BELL.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.BellBlock.FACING, Direction.EAST)
+                        .setValue(net.minecraft.world.level.block.BellBlock.ATTACHMENT,
+                                net.minecraft.world.level.block.state.properties.BellAttachType.FLOOR);
+                level.blocks.put(bellPos.asLong(), bellState);
+                var bellBe = new net.minecraft.world.level.block.entity.BellBlockEntity(bellPos, bellState);
+                bellBe.setLevel(level);
+                level.blockEntities.put(bellPos.asLong(), bellBe);
+                level.blocks.put(BlockPos.asLong(0, 64, 2), Blocks.STONE_BUTTON.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.FACE,
+                                net.minecraft.world.level.block.state.properties.AttachFace.FLOOR)
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH));
+                BlockState oakDoor = Blocks.OAK_DOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.SOUTH);
+                level.blocks.put(BlockPos.asLong(2, 64, 2), oakDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER));
+                level.blocks.put(BlockPos.asLong(2, 65, 2), oakDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+                level.blocks.put(BlockPos.asLong(-2, 64, 2),
+                        BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("copper_trapdoor"))
+                                .defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.TrapDoorBlock.WATERLOGGED, true));
+                level.blocks.put(BlockPos.asLong(-2, 64, -2), Blocks.OAK_FENCE_GATE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.WEST));
+                level.blocks.put(BlockPos.asLong(2, 64, -2), Blocks.LEVER.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.FACE,
+                                net.minecraft.world.level.block.state.properties.AttachFace.FLOOR)
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH));
+
+                if (isBreeze) {
+                    BlockPos hivePos = new BlockPos(0, 64, 0);
+                    BlockState hiveState = Blocks.BEE_NEST.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.BeehiveBlock.FACING, Direction.SOUTH);
+                    level.blocks.put(hivePos.asLong(), hiveState);
+                    var hiveBe = new net.minecraft.world.level.block.entity.BeehiveBlockEntity(hivePos, hiveState);
+                    hiveBe.setLevel(level);
+                    level.blockEntities.put(hivePos.asLong(), hiveBe);
+
+                    player = new ServerPlayer(official.server, level,
+                            new GameProfile(new UUID(1L, 2L), "WindWatcher"),
+                            ClientInformation.createDefault());
+                    player.setId(FIRST_ID + 1024);
+                    player.setPos(5.5, 62.0, 5.5);
+                    ServerGamePacketListenerImpl conn = allocate(RecordingListener.class);
+                    put(ServerGamePacketListenerImpl.class, conn, "player", player);
+                    put(ServerCommonPacketListenerImpl.class, conn, "server", official.server);
+                    put(ServerCommonPacketListenerImpl.class, conn, "connection",
+                            new Connection(PacketFlow.CLIENTBOUND));
+                    ((RecordingListener) conn).bytes = new Bytes(official.registries);
+                    put(ServerPlayer.class, player, "connection", conn);
+                    level.playersList().add(player);
+                    level.tracked.add(player);
+
+                    nearbyBee = EntityTypes.BEE.create(level, EntitySpawnReason.COMMAND);
+                    nearbyBee.setId(FIRST_ID + 10);
+                    nearbyBee.setPos(4.5, 63.0, 4.5);
+                    nearbyBee.setNoAi(true);
+                    level.tracked.add(nearbyBee);
+                }
+            }
+            case "wind_charge_trigger_lever_powers_adjacent" -> {
+                level.blocks.put(BlockPos.asLong(0, 63, 1), Blocks.STONE.defaultBlockState());
+                level.blocks.put(BlockPos.asLong(0, 64, 1), Blocks.LEVER.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.FACE,
+                                net.minecraft.world.level.block.state.properties.AttachFace.FLOOR)
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH));
+                // 支撑石周围的门、活板门、栅栏门在风弹 1.2 半径之外，只靠拉杆 `updateNeighbours` 通电。
+                level.blocks.put(BlockPos.asLong(0, 62, 1), Blocks.OAK_TRAPDOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH));
+                level.blocks.put(BlockPos.asLong(0, 63, 2), Blocks.OAK_FENCE_GATE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING, Direction.NORTH));
+                BlockState oakDoor = Blocks.OAK_DOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.NORTH);
+                level.blocks.put(BlockPos.asLong(1, 62, 1), oakDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER));
+                level.blocks.put(BlockPos.asLong(1, 63, 1), oakDoor.setValue(
+                        net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER));
+            }
+            default -> throw new IllegalArgumentException("unknown wind charge trigger case: " + name);
+        }
+
+        boolean prevMobGriefing = official.gameRules.get(GameRules.MOB_GRIEFING);
+        try {
+            setRule(official, GameRules.MOB_GRIEFING, mobGriefing);
+            if (isWindBurst) {
+                var immune = BuiltInRegistries.BLOCK
+                        .get(net.minecraft.tags.BlockTags.BLOCKS_WIND_CHARGE_EXPLOSIONS)
+                        .map(java.util.function.Function.<net.minecraft.core.HolderSet<Block>>identity());
+                var calc = new net.minecraft.world.level.SimpleExplosionDamageCalculator(
+                        true, false, java.util.Optional.of(1.2F), immune);
+                level.explode(
+                        null,
+                        level.damageSources().explosion(null, null),
+                        calc,
+                        center.x, center.y, center.z,
+                        3.5F,
+                        false,
+                        net.minecraft.world.level.Level.ExplosionInteraction.TRIGGER,
+                        net.minecraft.core.particles.ParticleTypes.GUST_EMITTER_SMALL,
+                        net.minecraft.core.particles.ParticleTypes.GUST_EMITTER_LARGE,
+                        net.minecraft.util.random.WeightedList.of(),
+                        net.minecraft.sounds.SoundEvents.WIND_CHARGE_BURST);
+            } else if (isBreeze) {
+                var charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.BreezeWindCharge(
+                        EntityTypes.BREEZE_WIND_CHARGE, level);
+                charge.setId(FIRST_ID + 60);
+                charge.setPos(center.x, center.y, center.z);
+                var explode = net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.BreezeWindCharge.class
+                        .getDeclaredMethod("explode", Vec3.class);
+                explode.setAccessible(true);
+                explode.invoke(charge, center);
+            } else {
+                var charge = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
+                        level, center.x, center.y, center.z, Vec3.ZERO);
+                charge.setId(FIRST_ID + 60);
+                var explode = net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge.class
+                        .getDeclaredMethod("explode", Vec3.class);
+                explode.setAccessible(true);
+                explode.invoke(charge, center);
+            }
+        } finally {
+            setRule(official, GameRules.MOB_GRIEFING, prevMobGriefing);
+        }
+
+        StringBuilder finalBlocks = new StringBuilder("[");
+        int fbIdx = 0;
+        for (int x = -5; x <= 5; x++) {
+            for (int y = 61; y <= 68; y++) {
+                for (int z = -5; z <= 5; z++) {
+                    BlockState state = level.getBlockState(new BlockPos(x, y, z));
+                    if (!state.isAir()) {
+                        if (fbIdx++ > 0) finalBlocks.append(',');
+                        finalBlocks.append('[').append(x).append(',').append(y).append(',').append(z)
+                                .append(',').append(Block.getId(state)).append(']');
+                    }
+                }
+            }
+        }
+        finalBlocks.append(']');
+
+        List<int[]> bTicks = new ArrayList<>();
+        for (var container : blockTickContainers) {
+            container.getAll().forEach(t -> bTicks.add(new int[] {
+                    t.pos().getX(), t.pos().getY(), t.pos().getZ(),
+                    BuiltInRegistries.BLOCK.getId(t.type()), (int) t.triggerTick()
+            }));
+        }
+        bTicks.sort(java.util.Comparator.<int[]>comparingInt(a -> a[0])
+                .thenComparingInt(a -> a[1]).thenComparingInt(a -> a[2])
+                .thenComparingInt(a -> a[3]).thenComparingInt(a -> a[4]));
+
+        List<int[]> fTicks = new ArrayList<>();
+        for (var container : fluidTickContainers) {
+            container.getAll().forEach(t -> fTicks.add(new int[] {
+                    t.pos().getX(), t.pos().getY(), t.pos().getZ(),
+                    BuiltInRegistries.FLUID.getId(t.type()), (int) t.triggerTick()
+            }));
+        }
+        fTicks.sort(java.util.Comparator.<int[]>comparingInt(a -> a[0])
+                .thenComparingInt(a -> a[1]).thenComparingInt(a -> a[2])
+                .thenComparingInt(a -> a[3]).thenComparingInt(a -> a[4]));
+
+        StringBuilder bEvents = new StringBuilder("[");
+        int beIdx = 0;
+        for (var ev : blockEvents) {
+            if (beIdx++ > 0) bEvents.append(',');
+            bEvents.append('[').append(ev.pos().getX()).append(',').append(ev.pos().getY())
+                    .append(',').append(ev.pos().getZ()).append(',')
+                    .append(BuiltInRegistries.BLOCK.getId(ev.block())).append(',')
+                    .append(ev.paramA()).append(',').append(ev.paramB()).append(']');
+        }
+        bEvents.append(']');
+
+        StringBuilder sounds = new StringBuilder("[");
+        for (int i = 0; i < level.soundLog.size(); i++) {
+            if (i > 0) sounds.append(',');
+            long[] s = level.soundLog.get(i);
+            sounds.append('[').append(s[0]).append(',').append(s[1]).append(',')
+                    .append(s[2]).append(',').append(s[3]).append(',').append(s[4]).append(',')
+                    .append(s[5]).append(',').append(s[6]).append(']');
+        }
+        sounds.append(']');
+
+        StringBuilder gameEvents = new StringBuilder("[");
+        for (int i = 0; i < level.gameEventDetailLog.size(); i++) {
+            if (i > 0) gameEvents.append(',');
+            gameEvents.append(jsonString(level.gameEventDetailLog.get(i)));
+        }
+        gameEvents.append(']');
+
+        int beeTarget = (nearbyBee != null && nearbyBee.getTarget() != null && player != null
+                && nearbyBee.getTarget().getId() == player.getId()) ? 0 : -1;
+
+        out.write("{\"type\":\"windChargeTrigger\",\"name\":" + jsonString(name)
+                + ",\"finalBlocks\":" + finalBlocks
+                + ",\"blockTicks\":" + intMatrixJson(bTicks)
+                + ",\"fluidTicks\":" + intMatrixJson(fTicks)
+                + ",\"blockEvents\":" + bEvents
+                + ",\"sounds\":" + sounds
+                + ",\"gameEvents\":" + gameEvents
+                + ",\"beeTarget\":" + beeTarget
+                + ",\"levelSeed\":" + levelSeed(level)
+                + "}\n");
+        out.flush();
+    }
+
+    private static String intMatrixJson(List<int[]> rows) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < rows.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(intArrayJson(rows.get(i)));
+        }
+        return sb.append(']').toString();
+    }
+
     private static String intArrayJson(int[] values) {
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < values.length; i++) {
@@ -35000,6 +35457,12 @@ public final class MobOracle {
             }
             updateRealPoi(pos, old, state);
             chunkCache.clear();
+            if (neighborUpdates && old != state && (flags & 1) != 0) {
+                updateNeighborsAt(pos, old.getBlock());
+                if (state.hasAnalogOutputSignal()) {
+                    updateNeighbourForOutputSignal(pos, state.getBlock());
+                }
+            }
             if (shapeUpdates && old != state && (flags & 16) == 0 && limit > 0) {
                 old.updateIndirectNeighbourShapes(this, pos, 2, 511);
                 state.updateNeighbourShapes(this, pos, 2, 511);
@@ -35030,6 +35493,8 @@ public final class MobOracle {
 
         /** 僵尸场景：`removeBlock` 照官方做邻居形状更新。 */
         boolean shapeUpdates;
+        /** 开启后 `setBlock` 的 flags 含 1（`UPDATE_NEIGHBORS`）时走 `updateNeighborsAt`。 */
+        boolean neighborUpdates;
 
         /** 僵尸场景：`levelEvent` 和 `destroyBlockProgress` 按发生顺序记下来
          *  （`[0, 事件, x, y, z, 数据]` / `[1, 实体, x, y, z, 阶段]`）。 */
@@ -35787,6 +36252,8 @@ public final class MobOracle {
 
         /** 刷怪蛋场景：记下每个游戏事件的名字和发生位置。 */
         List<String> gameEventLog;
+        /** 记下游戏事件的名字、是否有来源实体、受影响方块状态和位置。 */
+        List<String> gameEventDetailLog;
 
         /**
          * 刷怪蛋对水面的场景：假服务器没有管理员表，`isUnderSpawnProtection` 会空指针；
@@ -35810,6 +36277,13 @@ public final class MobOracle {
             }
             if (gameEventLog != null) {
                 gameEventLog.add(gameEvent.getRegisteredName() + "@" + position.x + "," + position.y + "," + position.z);
+            }
+            if (gameEventDetailLog != null) {
+                int stateId = context.affectedState() == null ? -1 : Block.getId(context.affectedState());
+                gameEventDetailLog.add(gameEvent.getRegisteredName()
+                        + "|" + (context.sourceEntity() != null ? 1 : 0)
+                        + "|" + stateId
+                        + "@" + position.x + "," + position.y + "," + position.z);
             }
             if (gameEventDispatcher != null) {
                 gameEventDispatcher.post(gameEvent, position, context);

@@ -6,12 +6,13 @@
 mod banner;
 pub mod bell;
 mod button;
-pub(crate) use button::entity_inside as button_entity_inside;
+pub(crate) use button::{entity_inside as button_entity_inside, press as button_press};
 mod chiseled_bookshelf;
 mod hanging_sign;
 mod ladder;
 mod lantern;
 mod lever;
+pub(crate) use lever::pull as lever_pull;
 pub(crate) mod pressure_plate;
 mod rod;
 mod shelf;
