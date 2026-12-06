@@ -390,6 +390,16 @@ public final class Probe {
     private static final long SETTLE_MILLIS = 300;
     private static final long TICK_MILLIS = 50;
     /**
+     * 「拴绳结与画」那一段的石台比玩家脚下高多少格：比感测体的 8 格半径多出 4 格，地上的生物（史莱姆跳起来也算）
+     * 都够不着感测体。
+     *
+     * How far above the player's feet the attached destroy platform sits: 4 blocks beyond the
+     * sensor's 8-block radius, out of reach for mobs on the ground, jumping slimes included.
+     */
+    private static final int ATTACHED_PLATFORM_RISE = 12;
+    /** 动手前感测体要静多少刻：8 格最长飞 8 刻，再加选中和收包各一刻。 */
+    private static final int SENSOR_QUIET_TICKS = 10;
+    /**
      * 等待按服务端 tick 计：墙钟到点之后还要等服务端也跑过同样多的 tick（见 {@code TickWait}）。
      * 服务端一直不回时，墙钟过了原时限的这么多倍才放弃。
      *
@@ -2882,104 +2892,138 @@ public final class Probe {
         }
 
         /**
-         * 拴绳结与画的左键摧毁路径：真包验证左键拴绳结移除结、播解绳音、掉拴绳，左键画移除画、播破坏音，
-         * 两次都让旁边静下来的幽匿感测体收到频率 15 的振动（`ENTITY_DIE`）。频率靠感测体后面的比较器和
-         * 红石线读出来：比较器只在感测体激活时输出最后一次振动的频率。
+         * 拴绳结与画的左键摧毁路径：真包验证左键拴绳结移除结、播解绳音、掉拴绳，挂画让旁边的幽匿感测体收到频率 14
+         * 的振动（`ENTITY_PLACE`），左键画移除画、播破坏音；两次摧毁都让旁边的感测体收到频率 15 的振动（`ENTITY_DIE`）。
+         * 频率靠感测体后面的比较器和红石线读出来：比较器只在感测体激活时输出最后一次振动的频率。
          *
-         * Left-click destruction of a leash knot and a painting over real packets: the knot goes,
-         * `LEAD_UNTIED` plays and the leashed pig drops its lead; the painting goes and its break
-         * sound plays; both times a settled sculk sensor nearby receives a frequency 15 vibration
-         * (`ENTITY_DIE`). The frequency is read off a comparator and redstone wire behind the
-         * sensor: the comparator outputs the last vibration frequency while the sensor is active.
+         * <p>场地搭在地面上方 {@link #ATTACHED_PLATFORM_RISE} 格的石台上：感测体只听 8 格以内，超平坦地上自然刷出的
+         * 生物（史莱姆区块里的史莱姆落地是频率 2）够不着，台上又离玩家不到 24 格、刷不出生物，所以飞向感测体的振动只会
+         * 来自探针自己的动作。每次动手前先确认感测体待命、读数为 0、再过一段也没有振动飞向它；动手后第一道飞向它的振动
+         * 必须从动作发生的那一格出发、一格走一刻，读数随后变成预期的频率。中途失败也把人送回原处，后面的段不受连累。
+         *
+         * <p>Left-click destruction of a leash knot and a painting over real packets: the knot goes,
+         * `LEAD_UNTIED` plays and the leashed pig drops its lead; hanging the painting sends a
+         * frequency 14 vibration (`ENTITY_PLACE`) to a sculk sensor nearby; the painting goes and its
+         * break sound plays; both deaths send a frequency 15 vibration (`ENTITY_DIE`) to the sensor
+         * nearby. The frequency is read off a comparator and redstone wire behind the sensor: the
+         * comparator outputs the last vibration frequency while the sensor is active.
+         *
+         * <p>The site sits on a stone platform {@link #ATTACHED_PLATFORM_RISE} blocks above the
+         * ground: a sensor only hears 8 blocks, so mobs spawned on the superflat ground (a slime
+         * landing in a slime chunk is frequency 2) are out of reach, and nothing spawns on the
+         * platform within 24 blocks of the player; every vibration heading for a sensor comes from
+         * the probe's own steps. Before each step the sensor must be inactive with no readout and
+         * stay quiet for a while; after it the first vibration heading for the sensor must start in
+         * the step's cell and travel a tick per block, and the readout must show the expected
+         * frequency. A failure midway still sends the player back, so later sections start where
+         * they expect.
          */
         private void attachedDestroy(Join actor, Join observer) throws IOException {
             Vec3 origin = actor.position;
             BlockPos feet = BlockPos.containing(origin);
-            BlockPos fence = feet.offset(10, 0, 20);
+            BlockPos fence = feet.offset(10, ATTACHED_PLATFORM_RISE, 20);
             BlockPos sensor1 = fence.east(2);
-            BlockPos wall = feet.offset(10, 0, 24);
+            BlockPos wall = fence.south(4);
             BlockPos sensor2 = wall.south().east(2);
-            // 猪站在栅栏东北边：回原点和去墙那边的路都离它够远，拴绳掉下来不会被顺手捡走。
-            // The pig stands north-east of the fence, away from both later paths, so the lead it
-            // drops is not picked up on the way.
-            Vec3 pigAt = new Vec3(fence.getX() + 0.5, origin.y, fence.getZ() - 2.5);
+            BlockPos paintingCell = wall.south();
+            // 猪站在栅栏北边：去墙那边的路离它够远，拴绳掉下来不会被顺手捡走；它离画的感测体也超过 8 格。
+            // The pig stands north of the fence, away from the path to the wall, so the lead it drops
+            // is not picked up on the way; it is also more than 8 blocks from the painting's sensor.
+            Vec3 pigAt = new Vec3(fence.getX() + 0.5, fence.getY(), fence.getZ() - 2.5);
+            BlockPos platformFrom = fence.offset(-1, -1, -4);
+            BlockPos platformTo = fence.offset(3, -1, 8);
+            try {
+                actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                        "fill %d %d %d %d %d %d minecraft:stone", platformFrom.getX(), platformFrom.getY(),
+                        platformFrom.getZ(), platformTo.getX(), platformTo.getY(), platformTo.getZ())));
+                await("attached destroy: the platform appears", 10_000,
+                        () -> isStone(actor.blocks.get(platformFrom)) && isStone(actor.blocks.get(platformTo)));
+                moveClose(actor, new Vec3(fence.getX() + 0.5, fence.getY(), fence.getZ() + 2.5), true);
+                actor.send(new ServerboundSetCarriedItemPacket(1));
+                useOn(actor, Items.OAK_FENCE, fence.below(), Direction.UP,
+                        Vec3.upFromBottomCenterOf(fence.below(), 1.0));
+                placeSensorWithReadout(actor, observer, sensor1, "knot");
 
-            moveClose(actor, new Vec3(fence.getX() + 0.5, origin.y, fence.getZ() + 2.5), true);
-            actor.send(new ServerboundSetCarriedItemPacket(1));
-            useOn(actor, Items.OAK_FENCE, fence.below(), Direction.UP,
-                    Vec3.upFromBottomCenterOf(fence.below(), 1.0));
-            placeSensorWithReadout(actor, observer, sensor1, "knot");
+                actor.send(new ServerboundChatCommandPacket(
+                        "summon minecraft:pig " + pigAt.x + " " + pigAt.y + " " + pigAt.z + " {NoAI:1b}"));
+                await("attached destroy: summoned pig appears", 10_000,
+                        () -> findEntityNear(observer, EntityTypes.PIG, pigAt, 1.0) != null);
+                int pigId = findEntityNear(observer, EntityTypes.PIG, pigAt, 1.0);
 
-            // 地上可能有自然生成的猪，只认刚召唤的那只。
-            // Naturally spawned pigs may be around; only the summoned one counts.
-            actor.send(new ServerboundChatCommandPacket(
-                    "summon minecraft:pig " + pigAt.x + " " + pigAt.y + " " + pigAt.z + " {NoAI:1b}"));
-            await("attached destroy: summoned pig appears", 10_000,
-                    () -> findEntityNear(observer, EntityTypes.PIG, pigAt, 1.0) != null);
-            int pigId = findEntityNear(observer, EntityTypes.PIG, pigAt, 1.0);
+                // 给玩家一根拴绳，右键猪拴上，再右键栅栏结上拴绳结。
+                // Give the actor a lead, leash the pig, then bind it onto the oak fence.
+                actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 1, new ItemStack(Items.LEAD)));
+                actor.send(new ServerboundSetCarriedItemPacket(1));
+                int ownSwingsBefore = actor.ownSwings;
+                actor.send(new ServerboundInteractPacket(pigId, InteractionHand.MAIN_HAND, Vec3.ZERO, false));
+                useOn(actor, Items.LEAD, fence, Direction.UP, Vec3.upFromBottomCenterOf(fence, 1.0));
+                Vec3 fenceCenter = Vec3.atCenterOf(fence);
+                await("attached destroy: leash knot appears on fence", 10_000,
+                        () -> findEntityNear(observer, EntityTypes.LEASH_KNOT, fenceCenter, 1.5) != null);
+                int knotId = findEntityNear(observer, EntityTypes.LEASH_KNOT, fenceCenter, 1.5);
+                // 拴猪、拴到栅栏上都是 `SUCCESS_SERVER`：服务端让本人也看到自己挥手。
+                // Both leash steps answer `SUCCESS_SERVER`: the server shows the actor their own swing.
+                await("attached destroy: leashing swings the actor's own arm", 10_000,
+                        () -> actor.ownSwings >= ownSwingsBefore + 2);
+                // 拴猪和结绳都发振动，感测体先亮一次；等它冷却完、静下来再动手。
+                // Leashing and tying vibrate, so the sensor fires once; act only after it is quiet again.
+                settleSensor(observer, sensor1, "knot", "the leash");
+                awaitQuietSensor(actor, observer, sensor1, "knot");
 
-            // 给玩家一根拴绳，右键猪拴上，再右键栅栏结上拴绳结。
-            // Give the actor a lead, leash the pig, then bind it onto the oak fence.
-            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 1, new ItemStack(Items.LEAD)));
-            actor.send(new ServerboundSetCarriedItemPacket(1));
-            int ownSwingsBefore = actor.ownSwings;
-            actor.send(new ServerboundInteractPacket(pigId, InteractionHand.MAIN_HAND, Vec3.ZERO, false));
-            useOn(actor, Items.LEAD, fence, Direction.UP, Vec3.upFromBottomCenterOf(fence, 1.0));
-            Vec3 fenceCenter = Vec3.atCenterOf(fence);
-            await("attached destroy: leash knot appears on fence", 10_000,
-                    () -> findEntityNear(observer, EntityTypes.LEASH_KNOT, fenceCenter, 1.5) != null);
-            int knotId = findEntityNear(observer, EntityTypes.LEASH_KNOT, fenceCenter, 1.5);
-            // 拴猪、拴到栅栏上都是 `SUCCESS_SERVER`：服务端让本人也看到自己挥手。
-            // Both leash steps answer `SUCCESS_SERVER`: the server shows the actor their own swing.
-            await("attached destroy: leashing swings the actor's own arm", 10_000,
-                    () -> actor.ownSwings >= ownSwingsBefore + 2);
-            // 拴猪和结绳都发振动，感测体先亮一次；等它冷却完回到待命再动手。
-            // Leashing and tying vibrate, so the sensor fires once; act only after it settles.
-            settleSensor(observer, sensor1, "knot", "the leash");
+                // 声音按 16 格广播，观察者离得远；听声音看动手的人。
+                // Sounds reach 16 blocks and the observer is farther away; listen on the actor.
+                int soundsBefore = actor.sounds.size();
+                int itemsBefore = observer.itemIds.size();
+                int knotVibrations = vibrationsTo(actor, sensor1).size();
+                actor.send(new ServerboundAttackPacket(knotId));
+                await("attached destroy: left-click removes leash knot", 10_000,
+                        () -> !observer.remotes.containsKey(knotId));
+                await("attached destroy: left-click plays lead untied sound", 10_000,
+                        () -> hasSoundSince(actor, soundsBefore, SoundEvents.LEAD_UNTIED));
+                awaitVibration(actor, observer, sensor1, knotVibrations, fence, 15, "the knot's death");
+                await("attached destroy: leashed pig drops a lead item", 10_000,
+                        () -> hasItemSince(observer, itemsBefore, Items.LEAD));
 
-            // 声音按 16 格广播，观察者离得远；听声音看动手的人。
-            // Sounds reach 16 blocks and the observer is farther away; listen on the actor.
-            int soundsBefore = actor.sounds.size();
-            int itemsBefore = observer.itemIds.size();
-            actor.send(new ServerboundAttackPacket(knotId));
-            await("attached destroy: left-click removes leash knot", 10_000,
-                    () -> !observer.remotes.containsKey(knotId));
-            await("attached destroy: left-click plays lead untied sound", 10_000,
-                    () -> hasSoundSince(actor, soundsBefore, SoundEvents.LEAD_UNTIED));
-            await("attached destroy: the knot's death reaches the sensor at frequency 15", 10_000,
-                    () -> readoutPower(observer, sensor1) == 15, () -> sensorScene(observer, sensor1));
-            await("attached destroy: leashed pig drops a lead item", 10_000,
-                    () -> hasItemSince(observer, itemsBefore, Items.LEAD));
+                // 沿石台走到墙前（4 格一步），挂一张画在石头南面，再左键打掉。
+                // Walk along the platform to the wall (one 4-block step), hang a painting on the south
+                // face of a stone block and punch it off.
+                actor.moveTo(new Vec3(wall.getX() + 0.5, wall.getY(), wall.getZ() + 2.5), true);
+                pumpFor(TICK_MILLIS * 2);
+                useOn(actor, Items.STONE, wall.below(), Direction.UP,
+                        Vec3.upFromBottomCenterOf(wall.below(), 1.0));
+                await("attached destroy: the painting's wall appears", 10_000,
+                        () -> isStone(observer.blocks.get(wall)));
+                placeSensorWithReadout(actor, observer, sensor2, "painting");
+                awaitQuietSensor(actor, observer, sensor2, "painting");
+                int hangVibrations = vibrationsTo(actor, sensor2).size();
+                useOn(actor, Items.PAINTING, wall, Direction.SOUTH,
+                        Vec3.atCenterOf(wall).add(0.0, 0.0, 0.5));
+                Vec3 paintingCenter = Vec3.atCenterOf(paintingCell);
+                await("attached destroy: painting appears on wall", 10_000,
+                        () -> findEntityNear(observer, EntityTypes.PAINTING, paintingCenter, 1.5) != null);
+                int paintingId = findEntityNear(observer, EntityTypes.PAINTING, paintingCenter, 1.5);
+                // 官方 `HangingEntityItem.useOn` 在画的位置发 `ENTITY_PLACE`。
+                // Vanilla `HangingEntityItem.useOn` emits `ENTITY_PLACE` at the painting.
+                awaitVibration(actor, observer, sensor2, hangVibrations, paintingCell, 14, "hanging the painting");
+                awaitQuietSensor(actor, observer, sensor2, "painting");
 
-            // 挂一张画在石头南面，再左键打掉。
-            // Hang a painting on the south face of a stone block and punch it off.
-            moveClose(actor, new Vec3(wall.getX() + 0.5, origin.y, wall.getZ() + 2.5), true);
-            useOn(actor, Items.STONE, wall.below(), Direction.UP,
-                    Vec3.upFromBottomCenterOf(wall.below(), 1.0));
-            await("attached destroy: the painting's wall appears", 10_000,
-                    () -> observer.blocks.get(wall) != null && observer.blocks.get(wall).is(Blocks.STONE));
-            placeSensorWithReadout(actor, observer, sensor2, "painting");
-            useOn(actor, Items.PAINTING, wall, Direction.SOUTH,
-                    Vec3.atCenterOf(wall).add(0.0, 0.0, 0.5));
-            Vec3 paintingCenter = Vec3.atCenterOf(wall.south());
-            await("attached destroy: painting appears on wall", 10_000,
-                    () -> findEntityNear(observer, EntityTypes.PAINTING, paintingCenter, 1.5) != null);
-            int paintingId = findEntityNear(observer, EntityTypes.PAINTING, paintingCenter, 1.5);
-            // 挂画的 `ENTITY_PLACE` 先让感测体亮一次。
-            // Hanging the painting (`ENTITY_PLACE`) fires the sensor once first.
-            settleSensor(observer, sensor2, "painting", "hanging the painting");
+                int paintingSoundsBefore = actor.sounds.size();
+                int deathVibrations = vibrationsTo(actor, sensor2).size();
+                actor.send(new ServerboundAttackPacket(paintingId));
+                await("attached destroy: left-click removes painting", 10_000,
+                        () -> !observer.remotes.containsKey(paintingId));
+                await("attached destroy: left-click plays painting break sound", 10_000,
+                        () -> hasSoundSince(actor, paintingSoundsBefore, SoundEvents.PAINTING_BREAK));
+                awaitVibration(actor, observer, sensor2, deathVibrations, paintingCell, 15, "the painting's death");
+            } finally {
+                // 中途失败也回原处：后面几段从这里出发。 / Come back even after a failure: later sections start here.
+                moveClose(actor, origin, true);
+                actor.send(new ServerboundSetCarriedItemPacket(0));
+            }
+        }
 
-            int paintingSoundsBefore = actor.sounds.size();
-            actor.send(new ServerboundAttackPacket(paintingId));
-            await("attached destroy: left-click removes painting", 10_000,
-                    () -> !observer.remotes.containsKey(paintingId));
-            await("attached destroy: left-click plays painting break sound", 10_000,
-                    () -> hasSoundSince(actor, paintingSoundsBefore, SoundEvents.PAINTING_BREAK));
-            await("attached destroy: the painting's death reaches the sensor at frequency 15", 10_000,
-                    () -> readoutPower(observer, sensor2) == 15, () -> sensorScene(observer, sensor2));
-
-            moveClose(actor, origin, true);
-            actor.send(new ServerboundSetCarriedItemPacket(0));
+        private static boolean isStone(BlockState state) {
+            return state != null && state.is(Blocks.STONE);
         }
 
         /**
@@ -2994,6 +3038,8 @@ public final class Probe {
                 throws IOException {
             BlockPos comparator = sensor.south();
             BlockPos wire = sensor.south(2);
+            observer.watch(sensor);
+            observer.watch(wire);
             actor.send(new ServerboundMovePlayerPacket.Rot(0.0f, 0.0f, true, false));
             useOn(actor, Items.SCULK_SENSOR, sensor.below(), Direction.UP,
                     Vec3.upFromBottomCenterOf(sensor.below(), 1.0));
@@ -3021,9 +3067,87 @@ public final class Probe {
          */
         private void settleSensor(Join observer, BlockPos sensor, String what, String cause) throws IOException {
             await("attached destroy: " + cause + " fires the " + what + " sensor", 10_000,
-                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.ACTIVE));
+                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.ACTIVE),
+                    () -> sensorScene(observer, sensor));
             await("attached destroy: the " + what + " sensor settles after " + cause, 10_000,
-                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.INACTIVE));
+                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.INACTIVE),
+                    () -> sensorScene(observer, sensor));
+        }
+
+        /**
+         * 动手前感测体要静下来：观察者看到它待命、读数为 0，再过 {@link #SENSOR_QUIET_TICKS} 刻（比 8 格的最长飞行
+         * 再多两刻）还是这样，动手的人也没再收到飞向它的振动。石台上没有别的振动源，所以这一步一定成立；不成立就是
+         * 服务端多发了振动，打出现场。
+         *
+         * Before a step the sensor must be quiet: the observer sees it inactive with no readout,
+         * still so after {@link #SENSOR_QUIET_TICKS} ticks (the longest 8-block flight plus two),
+         * and the actor got no further vibration heading for it. Nothing else vibrates on the
+         * platform, so this always holds; when it does not, the server sent an extra vibration and
+         * the scene is printed.
+         */
+        private void awaitQuietSensor(Join actor, Join observer, BlockPos sensor, String what) throws IOException {
+            String idle = "attached destroy: the " + what + " sensor is idle with no readout";
+            await(idle, 10_000,
+                    () -> isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.INACTIVE)
+                            && readoutPower(observer, sensor) == 0,
+                    () -> sensorScene(observer, sensor));
+            int vibrations = vibrationsTo(actor, sensor).size();
+            pumpFor(TICK_MILLIS * SENSOR_QUIET_TICKS);
+            String quiet = "attached destroy: nothing else vibrates the " + what + " sensor";
+            boolean stayed = vibrationsTo(actor, sensor).size() == vibrations
+                    && isSculkPhase(observer.blocks.get(sensor), SculkSensorPhase.INACTIVE)
+                    && readoutPower(observer, sensor) == 0;
+            check(quiet, stayed, () -> sensorScene(observer, sensor));
+            if (!stayed) {
+                throw new StepFailed(quiet);
+            }
+        }
+
+        /**
+         * 动手（{@code cause}）之后：第一道飞向感测体的振动从 {@code source} 那一格出发、一格走一刻
+         * （`Mth.floor(distance)`），感测体随后以 {@code frequency} 激活，读数就是这个频率。
+         *
+         * After the step ({@code cause}): the first vibration heading for the sensor starts in the
+         * cell {@code source} and travels a tick per block (`Mth.floor(distance)`), and the sensor
+         * then fires with the readout at {@code frequency}.
+         */
+        private void awaitVibration(Join actor, Join observer, BlockPos sensor, int before, BlockPos source,
+                int frequency, String cause) throws IOException {
+            await("attached destroy: " + cause + " sends a vibration to the sensor", 10_000,
+                    () -> vibrationsTo(actor, sensor).size() > before, () -> sensorScene(observer, sensor));
+            ClientboundLevelParticlesPacket first = vibrationsTo(actor, sensor).get(before);
+            Vec3 from = new Vec3(first.x(), first.y(), first.z());
+            int arrival = ((net.minecraft.core.particles.VibrationParticleOption) first.particle()).getArrivalInTicks();
+            check("attached destroy: the vibration from " + cause + " starts in its cell",
+                    BlockPos.containing(from).equals(source),
+                    () -> "from " + from + ", expected the cell " + source.toShortString() + "; "
+                            + sensorScene(observer, sensor));
+            int travel = net.minecraft.util.Mth.floor((float) from.distanceTo(Vec3.atCenterOf(sensor)));
+            check("attached destroy: the vibration from " + cause + " travels a tick per block", arrival == travel,
+                    () -> "arrives in " + arrival + " ticks, expected " + travel + "; " + sensorScene(observer, sensor));
+            await("attached destroy: " + cause + " reaches the sensor at frequency " + frequency, 10_000,
+                    () -> readoutPower(observer, sensor) == frequency, () -> sensorScene(observer, sensor));
+        }
+
+        /**
+         * {@code client} 收到的、飞向 {@code sensor} 的振动粒子，按到达顺序。官方在振动被选中、开始飞的那一刻
+         * 从事件发生的位置发一个，32 格内的玩家都收得到。
+         *
+         * The vibration particles heading for {@code sensor} that {@code client} received, in
+         * order. Vanilla sends one from the event's position when the vibration is picked and
+         * starts flying; players within 32 blocks receive it.
+         */
+        private static List<ClientboundLevelParticlesPacket> vibrationsTo(Join client, BlockPos sensor) {
+            List<ClientboundLevelParticlesPacket> found = new ArrayList<>();
+            for (ClientboundLevelParticlesPacket packet : client.particles) {
+                if (packet.particle() instanceof net.minecraft.core.particles.VibrationParticleOption vibration
+                        && vibration.getDestination()
+                                instanceof net.minecraft.world.level.gameevent.BlockPositionSource destination
+                        && destination.pos().equals(sensor)) {
+                    found.add(packet);
+                }
+            }
+            return found;
         }
 
         /** 感测体后面红石线的强度。 / Power of the wire behind the sensor. */
@@ -3034,7 +3158,15 @@ public final class Probe {
                     : -1;
         }
 
-        /** 等频率不过时的现场：感测体、读数和附近的实体。 / The scene when the frequency wait fails. */
+        /**
+         * 等待不过时的现场：感测体、读数、10 格内的实体、各客户端收到的飞向它的振动（起点和飞行刻数），
+         * 以及观察者看到的感测体和读数的变化序列（墙钟毫秒、最近的游戏刻）。
+         *
+         * The scene when a wait fails: the sensor, the readout, entities within 10 blocks, the
+         * vibrations heading for it that each client received (start and flight ticks), and the
+         * changes of the sensor and its readout the observer saw (wall-clock millisecond, latest
+         * game time).
+         */
         private String sensorScene(Join observer, BlockPos sensor) {
             StringBuilder nearby = new StringBuilder();
             Vec3 center = Vec3.atCenterOf(sensor);
@@ -3045,8 +3177,24 @@ public final class Probe {
                             .append('@').append(remote.position);
                 }
             }
+            StringBuilder vibrations = new StringBuilder();
+            for (Join client : clients) {
+                for (ClientboundLevelParticlesPacket packet : vibrationsTo(client, sensor)) {
+                    vibrations.append(' ').append(client.player).append(":(").append(packet.x()).append(", ")
+                            .append(packet.y()).append(", ").append(packet.z()).append(")/")
+                            .append(((net.minecraft.core.particles.VibrationParticleOption) packet.particle())
+                                    .getArrivalInTicks());
+                }
+            }
+            List<String> history = new ArrayList<>();
+            for (Map.Entry<BlockPos, String> change : observer.watchLog) {
+                if (change.getKey().equals(sensor) || change.getKey().equals(sensor.south(2))) {
+                    history.add(change.getValue());
+                }
+            }
             return "sensor " + observer.blocks.get(sensor) + ", readout " + readoutPower(observer, sensor)
-                    + ", within 10:" + nearby;
+                    + ", within 10:" + nearby + ", vibrations:" + vibrations + ", history: "
+                    + String.join(" | ", history);
         }
 
         /**
@@ -4942,6 +5090,14 @@ public final class Probe {
         /** 放下又消失的方块。地面上的空气 `recordChunk` 不记，所以不能写成 `Edit`。 */
         final List<BlockPos> cleared = new ArrayList<>();
         final List<String> events = new ArrayList<>();
+        /**
+         * 盯着的几格：每次方块更新连同墙钟毫秒和最近的游戏刻按格记下来，等待失败时打出现场。
+         *
+         * Watched cells: each block update is logged per cell with the wall-clock millisecond and
+         * the latest game time, printed as the scene when a wait fails.
+         */
+        final Set<BlockPos> watched = new HashSet<>();
+        final List<Map.Entry<BlockPos, String>> watchLog = new ArrayList<>();
         /** 每个 `section_blocks_update` 里的格子，按包里的顺序。 */
         final List<List<BlockPos>> sectionUpdates = new ArrayList<>();
         final List<ClientboundLevelEventPacket> levelEvents = new ArrayList<>();
@@ -6423,10 +6579,19 @@ public final class Probe {
             sectionUpdates.add(positions);
         }
 
+        /** 开始记这一格的变化。 / Start logging the changes of this cell. */
+        void watch(BlockPos pos) {
+            watched.add(pos.immutable());
+        }
+
         private void recordBlock(BlockPos pos, BlockState state) {
             BlockPos immutable = pos.immutable();
             blocks.put(immutable, state);
             events.add("block " + immutable.toShortString() + " " + Block.getId(state));
+            if (watched.contains(immutable)) {
+                watchLog.add(Map.entry(immutable, String.format(java.util.Locale.ROOT, "%dms t%d %s %s",
+                        System.currentTimeMillis() % 100_000, gameTime, immutable.toShortString(), state)));
+            }
         }
 
         private void onBlockEntityData(ClientboundBlockEntityDataPacket packet) {
