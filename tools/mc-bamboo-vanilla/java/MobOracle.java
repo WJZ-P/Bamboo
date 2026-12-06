@@ -387,6 +387,9 @@ public final class MobOracle {
             if (only == null || "attached_destroy".startsWith(only) || only.startsWith("attached_destroy")) {
                 cases += playAttachedDestroy(official, out, only);
             }
+            if (only == null || "attached_projectile".startsWith(only) || only.startsWith("attached_projectile")) {
+                cases += playAttachedProjectile(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -28312,6 +28315,7 @@ public final class MobOracle {
                     + ",\"sensorFrames\":" + sensorFrames + "}\n");
             written++;
         }
+        setRule(official, GameRules.MOB_GRIEFING, true);
         out.flush();
         return written;
     }
@@ -28516,6 +28520,257 @@ public final class MobOracle {
                     + ",\"sensorFrames\":" + sensorFrames + "}\n");
             written++;
         }
+        setRule(official, GameRules.MOB_GRIEFING, true);
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 投射物（小火球、大火球、凋灵之首、风弹、旋风人风弹、羊驼口水）命中依附实体
+     * （画、展示框、拴绳结、坐垫）的官方对拍：比对目标存活、着火刻数、投射物存活、
+     * 主人生命（凋灵击杀回 5 血）、掉落、音效与游戏事件。
+     *
+     * Projectile hits against block-attached entities (paintings, item frames, leash
+     * knots, cushions): compares target survival, fire ticks, projectile survival, owner
+     * health (wither heal on kill), drops, sounds and game events.
+     */
+    private static int playAttachedProjectile(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "attached_projectile_small_fireball_painting",
+                "attached_projectile_small_fireball_blaze_no_grief",
+                "attached_projectile_small_fireball_frame_pop",
+                "attached_projectile_large_fireball_painting",
+                "attached_projectile_wither_skull_painting_heals",
+                "attached_projectile_wither_skull_frame_pop",
+                "attached_projectile_wither_skull_knot_no_grief",
+                "attached_projectile_wind_charge_painting",
+                "attached_projectile_wind_charge_knot",
+                "attached_projectile_breeze_wind_charge_no_grief",
+                "attached_projectile_wind_charge_cushion_adventure",
+                "attached_projectile_llama_spit_painting",
+                "attached_projectile_llama_spit_no_owner",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean noGrief = name.endsWith("_no_grief");
+            boolean isKnot = name.contains("_knot");
+            boolean isFrame = name.contains("_frame_");
+            boolean isCushion = name.contains("_cushion_");
+            boolean isPainting = !isKnot && !isFrame && !isCushion;
+
+            BlockPos anchorPos = new BlockPos(4, 64, 0);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            if (noGrief) {
+                setRule(official, GameRules.MOB_GRIEFING, false);
+            } else {
+                setRule(official, GameRules.MOB_GRIEFING, true);
+            }
+            for (int x = 0; x <= 10; x++) {
+                for (int z = -7; z <= 6; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            if (isKnot) {
+                world.blocks.put(anchorPos.asLong(), Blocks.OAK_FENCE.defaultBlockState());
+            } else if (!isCushion) {
+                world.blocks.put(anchorPos.asLong(), Blocks.OBSIDIAN.defaultBlockState());
+            }
+            String blocks = blockArray(world.blocks);
+
+            world.nextId = FIRST_ID;
+            Entity target;
+            Cow cow = null;
+            if (isKnot) {
+                var knot = new net.minecraft.world.entity.decoration.LeashFenceKnotEntity(world, anchorPos);
+                knot.setId(FIRST_ID);
+                world.tracked.add(knot);
+                target = knot;
+
+                cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                cow.setId(FIRST_ID + 1);
+                cow.setUUID(new UUID(0L, 1L));
+                cow.snapTo(4.5, 64.0, -5.5, 0.0F, 0.0F);
+                cow.setNoAi(true);
+                cow.setLeashedTo(knot, true);
+                world.tracked.add(cow);
+            } else if (isPainting) {
+                var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+                var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                var painting = new net.minecraft.world.entity.decoration.painting.Painting(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
+                painting.setId(FIRST_ID);
+                world.tracked.add(painting);
+                target = painting;
+            } else if (isFrame) {
+                var frame = new net.minecraft.world.entity.decoration.ItemFrame(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH);
+                frame.setId(FIRST_ID);
+                frame.setItem(new ItemStack(Items.DIAMOND), false);
+                world.tracked.add(frame);
+                target = frame;
+            } else {
+                var cushion = EntityTypes.CUSHION.create(world, EntitySpawnReason.COMMAND);
+                cushion.setId(FIRST_ID);
+                cushion.setPos(4.5, 64.0, 1.5);
+                world.tracked.add(cushion);
+                target = cushion;
+            }
+
+            LivingEntity ownerMob = null;
+            ServerPlayer ownerPlayer = null;
+            if (name.contains("_blaze_")) {
+                var blaze = EntityTypes.BLAZE.create(world, EntitySpawnReason.COMMAND);
+                blaze.setId(FIRST_ID + 10);
+                blaze.snapTo(4.5, 64.0, 5.5, 0.0F, 0.0F);
+                blaze.setNoAi(true);
+                world.tracked.add(blaze);
+                ownerMob = blaze;
+            } else if (name.contains("_wither_skull_")) {
+                var wither = EntityTypes.WITHER.create(world, EntitySpawnReason.COMMAND);
+                wither.setId(FIRST_ID + 10);
+                wither.snapTo(4.5, 64.0, 5.5, 0.0F, 0.0F);
+                wither.setNoAi(true);
+                wither.setHealth(100.0F);
+                world.tracked.add(wither);
+                ownerMob = wither;
+            } else if (name.contains("_breeze_")) {
+                var breeze = EntityTypes.BREEZE.create(world, EntitySpawnReason.COMMAND);
+                breeze.setId(FIRST_ID + 10);
+                breeze.snapTo(4.5, 64.0, 5.5, 0.0F, 0.0F);
+                breeze.setNoAi(true);
+                world.tracked.add(breeze);
+                ownerMob = breeze;
+            } else if (name.equals("attached_projectile_llama_spit_painting")) {
+                var llama = EntityTypes.LLAMA.create(world, EntitySpawnReason.COMMAND);
+                llama.setId(FIRST_ID + 10);
+                llama.snapTo(4.5, 64.0, 5.5, 0.0F, 0.0F);
+                llama.setNoAi(true);
+                world.tracked.add(llama);
+                ownerMob = llama;
+            } else if (name.startsWith("attached_projectile_wind_charge_")) {
+                int playerId = FIRST_ID + 1024;
+                ownerPlayer = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 2L), "AttachedProjOracle"), ClientInformation.createDefault());
+                ownerPlayer.setId(playerId);
+                if (name.endsWith("_adventure")) {
+                    ownerPlayer.getAbilities().mayBuild = false;
+                }
+                ownerPlayer.setPos(4.5, 64.0, 5.5);
+                ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+                put(ServerGamePacketListenerImpl.class, connection, "player", ownerPlayer);
+                put(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+                put(ServerCommonPacketListenerImpl.class, connection, "connection",
+                        new Connection(PacketFlow.CLIENTBOUND));
+                ((RecordingListener) connection).bytes = new Bytes(official.registries);
+                put(ServerPlayer.class, ownerPlayer, "connection", connection);
+                world.playersList().add(ownerPlayer);
+                world.tracked.add(ownerPlayer);
+            }
+
+            double py = isCushion ? 64.2 : 64.5;
+            Entity proj;
+            if (name.startsWith("attached_projectile_small_fireball_")) {
+                var fb = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
+                        world, 4.5, py, 2.5, new Vec3(0.0, 0.0, -1.0));
+                if (ownerMob != null) fb.setOwner(ownerMob);
+                proj = fb;
+            } else if (name.startsWith("attached_projectile_large_fireball_")) {
+                var fb = EntityTypes.FIREBALL.create(world, EntitySpawnReason.COMMAND);
+                fb.setPos(4.5, py, 2.5);
+                fb.setDeltaMovement(new Vec3(0.0, 0.0, -0.1));
+                proj = fb;
+            } else if (name.startsWith("attached_projectile_wither_skull_")) {
+                var sk = new net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull(
+                        world, ownerMob, new Vec3(0.0, 0.0, -1.0));
+                sk.setPos(4.5, py, 2.5);
+                proj = sk;
+            } else if (name.startsWith("attached_projectile_breeze_wind_charge_")) {
+                var wc = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.BreezeWindCharge(
+                        (net.minecraft.world.entity.monster.breeze.Breeze) ownerMob, world);
+                wc.setPos(4.5, py, 2.5);
+                wc.setDeltaMovement(new Vec3(0.0, 0.0, -1.0));
+                proj = wc;
+            } else if (name.startsWith("attached_projectile_wind_charge_")) {
+                var wc = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
+                        ownerPlayer, world, 4.5, py, 2.5);
+                wc.setDeltaMovement(new Vec3(0.0, 0.0, -1.0));
+                proj = wc;
+            } else {
+                var sp = EntityTypes.LLAMA_SPIT.create(world, EntitySpawnReason.COMMAND);
+                sp.setPos(4.5, py, 2.5);
+                sp.setDeltaMovement(new Vec3(0.0, 0.0, -1.5));
+                if (ownerMob != null) sp.setOwner(ownerMob);
+                proj = sp;
+            }
+            proj.setId(FIRST_ID + 20);
+            world.tracked.add(proj);
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+
+            for (int tick = 1; tick <= 10; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!proj.isRemoved()) {
+                    proj.setOldPosAndRot();
+                    proj.tickCount++;
+                    proj.tick();
+                }
+                if (cow != null && !cow.isRemoved()) {
+                    net.minecraft.world.entity.Leashable.tickLeash(world, cow);
+                }
+            }
+
+            boolean targetAlive = !target.isRemoved();
+            int targetFireTicks = targetAlive ? target.getRemainingFireTicks() : 0;
+            boolean projectileAlive = !proj.isRemoved();
+            int ownerHealthBits = ownerMob != null ? Float.floatToRawIntBits(ownerMob.getHealth()) : 0;
+            boolean cowLeashed = cow != null && cow.isLeashed();
+
+            List<Integer> drops = new ArrayList<>();
+            for (Entity e : world.spawned) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity ie && !ie.isRemoved()) {
+                    drops.add(BuiltInRegistries.ITEM.getId(ie.getItem().getItem()));
+                }
+            }
+            java.util.Collections.sort(drops);
+
+            List<Integer> sounds = new ArrayList<>();
+            for (long[] s : world.soundLog) {
+                sounds.add((int) s[0]);
+            }
+
+            JsonArray emittedArr = new JsonArray();
+            for (String ev : world.gameEventLog) {
+                if (ev.startsWith("minecraft:projectile_shoot@")
+                        || ev.startsWith("minecraft:explode@")) continue;
+                emittedArr.add(ev);
+            }
+            JsonArray dropsArr = new JsonArray();
+            for (int d : drops) dropsArr.add(d);
+            JsonArray soundsArr = new JsonArray();
+            for (int s : sounds) soundsArr.add(s);
+
+            out.write("{\"type\":\"attachedProjectile\",\"name\":" + jsonString(name)
+                    + ",\"blocks\":" + blocks
+                    + ",\"targetAlive\":" + targetAlive
+                    + ",\"targetFireTicks\":" + targetFireTicks
+                    + ",\"projectileAlive\":" + projectileAlive
+                    + ",\"ownerHealthBits\":" + ownerHealthBits
+                    + ",\"cowLeashed\":" + cowLeashed
+                    + ",\"drops\":" + dropsArr
+                    + ",\"sounds\":" + soundsArr
+                    + ",\"events\":" + emittedArr + "}\n");
+            written++;
+        }
+        setRule(official, GameRules.MOB_GRIEFING, true);
         out.flush();
         return written;
     }

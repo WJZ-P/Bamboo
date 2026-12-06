@@ -150,13 +150,14 @@ pub(crate) fn spawn(world: &mut World<'_>, owner: EntityUid, shot: SpitShot) {
     world.add_prepared_entity(entity);
 }
 
-/// 口水一次命中的实体。
+/// 口水一次命中：目标实体或命中的方块与落点。
 ///
-/// The entity one spit hit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One spit hit: either the struck entity or block together with its hit location.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpitHit {
-    pub target: EntityUid,
-    pub player: bool,
+    pub location: Vec3,
+    pub target: Option<(EntityUid, bool)>,
+    pub block: Option<crate::context::BlockHit>,
 }
 
 /// `LlamaSpit.tick`。
@@ -164,14 +165,11 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     projectile_tick(me, ctx);
     base_tick(me, ctx);
     let movement = me.delta;
-    match find_hit(me, ctx, movement) {
-        Some(Hit::Entity(hit)) => ctx.emit(Command::SpitHit(hit), me),
-        // `onHitBlock`：服务端 `discard()`。口水这里还不调 `BlockState.onProjectileHit`
-        // （箭、三叉戟已经走 `behaviour::misc::projectile_hit`）。
-        // `onHitBlock` discards on the server. Spit does not call `BlockState.onProjectileHit`
-        // yet (arrows and tridents go through `behaviour::misc::projectile_hit`).
-        Some(Hit::Block) => me.removed = true,
-        None => {}
+    if let Some(hit) = find_hit(me, ctx, movement) {
+        if hit.block.is_some() {
+            me.removed = true;
+        }
+        ctx.emit(Command::SpitHit(hit), me);
     }
     let next = me.position.add(movement);
     update_rotation(me);
@@ -254,17 +252,12 @@ fn base_tick(me: &mut Entity, ctx: &dyn EntityCtx) {
     me.first_tick = false;
 }
 
-enum Hit {
-    Entity(SpitHit),
-    Block,
-}
-
 /// `ProjectileUtil.getHitResultOnMoveVector(this, this::canHitEntity)`：方块按 `COLLIDER`
 /// 裁剪（含世界边界），再在裁剪后的线段上找放大 `computeMargin` 的碰撞箱里最近的实体。
 ///
 /// Clip blocks with `COLLIDER` (and the world border), then find the nearest
 /// entity whose box, inflated by `computeMargin`, the clipped segment enters.
-fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<Hit> {
+fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<SpitHit> {
     let blocks = ctx.blocks();
     let from = me.position;
     let block = clip_including_border(blocks, from, from.add(movement), me.collision_context());
@@ -290,8 +283,9 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<Hit> {
             best = Some((
                 distance,
                 SpitHit {
-                    target: uid,
-                    player,
+                    location,
+                    target: Some((uid, player)),
+                    block: None,
                 },
             ));
         }
@@ -299,7 +293,8 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<Hit> {
     ctx.for_each_other_in(area, &mut |other| {
         if !other.removed
             && (other.is_redirectable_projectile()
-                || matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive()))
+                || matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive())
+                || super::hanging::is_block_attached_public(&other.kind))
         {
             consider(other.uid, other.bounding_box(), false);
         }
@@ -311,8 +306,12 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<Hit> {
         }
     });
     match (best, block) {
-        (Some((_, hit)), _) => Some(Hit::Entity(hit)),
-        (None, Some(_)) => Some(Hit::Block),
+        (Some((_, hit)), _) => Some(hit),
+        (None, Some(hit)) => Some(SpitHit {
+            location: hit.location,
+            target: None,
+            block: Some(hit),
+        }),
         (None, None) => None,
     }
 }
@@ -342,48 +341,75 @@ fn touches_non_air(blocks: &dyn super::ctx::BlockView, bb: Aabb) -> bool {
     })
 }
 
-/// [`Command::SpitHit`] 的落地，`LlamaSpit.onHitEntity`：主人是活体时以
-/// `damageSources().spit(this, owner)` 打 1 点。主人找不到时什么也不做。
+/// [`Command::SpitHit`] 的落地，`Projectile.onHit` → `LlamaSpit.onHitEntity` / `onHitBlock`：
+/// 命中实体时，主人是活体就以 `damageSources().spit(this, owner)` 打 1 点，并始终发
+/// `PROJECTILE_LAND`；命中方块走 `onProjectileHit` + `PROJECTILE_LAND`。
 ///
-/// Landing of [`Command::SpitHit`], `LlamaSpit.onHitEntity`: with a living
-/// owner, deal 1 damage from `damageSources().spit(this, owner)`; nothing otherwise.
+/// Landing of [`Command::SpitHit`], `Projectile.onHit` → `LlamaSpit.onHitEntity` /
+/// `onHitBlock`: an entity hit deals 1 `spit` damage when the owner is living and always
+/// posts `PROJECTILE_LAND`; a block hit runs `onProjectileHit` and posts `PROJECTILE_LAND`.
 pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
-    super::throwable_hit::redirect(me, world, hit.target);
     let EntityKind::LlamaSpit(spit) = &me.kind else {
         return;
     };
-    let Some(owner) = spit.owner.and_then(|uid| world.level().entity_public(uid)) else {
-        return;
-    };
-    let KindPublic::Mob(_) = &owner.kind else {
-        return;
-    };
-    let source = DamageSource {
-        attacker: Some(owner.uid),
-        direct: Some(me.id),
-        position: Some(me.position),
-        projectile_motion: Some(me.delta),
-        attacker_uuid: Some(owner.uuid),
-        attacker_may_build: true,
-        scale_when_non_player: true,
-        post_attack: super::mob::PostAttack::OnHurt,
-        ..DamageSource::environment(DamageKind::Spit)
-    };
-    let (hurt, victim) = if hit.player {
-        (
-            world.hurt_player_from_mob(hit.target, source, 1.0, Some(&owner)),
-            super::post_attack::Victim::Player(hit.target),
-        )
-    } else {
-        (
-            world.hurt_mob(hit.target, source, 1.0),
-            super::post_attack::Victim::Mob(hit.target),
-        )
-    };
-    // 打中了接着 `doPostAttackEffects`：被吐的一方的荆棘反打羊驼。
-    // A landed hit runs `doPostAttackEffects`: the target's Thorns hits the llama back.
-    if hurt {
-        super::post_attack::after_world_hit(world, None, victim, &source);
+    let owner_uid = spit.owner;
+    if let Some((target, player)) = hit.target {
+        super::throwable_hit::redirect(me, world, target);
+        let owner_mob = owner_uid
+            .and_then(|uid| world.level().entity_public(uid))
+            .filter(|public| matches!(public.kind, KindPublic::Mob(_)));
+        let owner_player = owner_uid.and_then(|uid| world.level().player_view(uid));
+        if let Some(living_uid) = owner_mob
+            .as_ref()
+            .map(|o| o.uid)
+            .or_else(|| owner_player.map(|p| p.uid))
+        {
+            let source = DamageSource {
+                attacker: Some(living_uid),
+                direct: Some(me.id),
+                attacker_is_player: owner_player.is_some(),
+                creative_player: owner_player.is_some_and(|p| p.creative),
+                attacker_may_build: owner_player.is_none_or(|p| matches!(p.game_mode, 0 | 1)),
+                position: Some(me.position),
+                projectile_motion: Some(me.delta),
+                attacker_uuid: owner_mob
+                    .as_ref()
+                    .map(|o| o.uuid)
+                    .or_else(|| owner_player.and_then(|p| p.uuid)),
+                scale_when_non_player: owner_mob.is_some(),
+                post_attack: super::mob::PostAttack::OnHurt,
+                ..DamageSource::environment(DamageKind::Spit)
+            };
+            let is_attached = !player
+                && world
+                    .level()
+                    .entity_public(target)
+                    .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
+            if is_attached {
+                super::hanging::hurt_from_damage_source(world, target, &source);
+            } else {
+                let (hurt, victim) = if player {
+                    (
+                        world.hurt_player_from_mob(target, source, 1.0, owner_mob.as_ref()),
+                        super::post_attack::Victim::Player(target),
+                    )
+                } else {
+                    (
+                        world.hurt_mob(target, source, 1.0),
+                        super::post_attack::Victim::Mob(target),
+                    )
+                };
+                // 打中了接着 `doPostAttackEffects`：被吐的一方的荆棘反打羊驼。
+                // A landed hit runs `doPostAttackEffects`: the target's Thorns hits the llama back.
+                if hurt {
+                    super::post_attack::after_world_hit(world, None, victim, &source);
+                }
+            }
+        }
+        super::throwable_hit::land_on_entity(me, world, hit.location, owner_uid);
+    } else if let Some(block) = hit.block {
+        super::throwable_hit::hit_block(me, world, block, owner_uid);
+        super::throwable_hit::land_on_block(me, world, block, owner_uid);
     }
 }
 

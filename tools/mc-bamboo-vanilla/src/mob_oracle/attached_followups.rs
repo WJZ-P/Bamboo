@@ -1,0 +1,440 @@
+//! 依附实体与载具后续对拍：投射物命中依附实体、载具 / 盔甲架 `ENTITY_DIE`、
+//! 幽匿催发体与嘎吱之心 `serverTick` 立即拆解。
+//!
+//! Follow-up oracle checks for block-attached entities and vehicles: projectile hits on
+//! block-attached entities, `ENTITY_DIE` on vehicles and armour stands, sculk catalyst
+//! reaction and immediate `tearDown` in `CreakingHeartBlockEntity.serverTick`.
+
+use super::*;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AttachedProjectileCase {
+    name: String,
+    blocks: Vec<[i32; 4]>,
+    target_alive: bool,
+    target_fire_ticks: i32,
+    projectile_alive: bool,
+    owner_health_bits: i32,
+    cow_leashed: bool,
+    drops: Vec<i32>,
+    sounds: Vec<i32>,
+    events: Vec<String>,
+}
+
+fn oracle_player_view(uid: i32, position: Vec3, adventure: bool) -> PlayerView {
+    PlayerView {
+        main_arm_right: true,
+        fall_flying: false,
+        uid,
+        uuid: Some(((1_u128 << 64) | 2).to_be_bytes()),
+        position,
+        delta: Vec3::default(),
+        width: 0.6,
+        height: 1.8,
+        eye_height: 1.62,
+        health: 20.0,
+        look_direction: Vec3::view_vector(0.0, 0.0),
+        gaze_disguise: false,
+        piglin_safe_armor: false,
+        alive: true,
+        spectator: false,
+        creative: false,
+        game_mode: if adventure { 2 } else { 0 },
+        mining_fatigue: None,
+        sneaking: false,
+        sprinting: false,
+        swimming: false,
+        flying: false,
+        invisible: false,
+        explosion_knockback_resistance: 0.0,
+        armor_cover: 0.0,
+        main_hand: 0,
+        off_hand: 0,
+        team: None,
+        yaw: 0.0,
+        pitch: 0.0,
+        combat: Default::default(),
+        effects: Default::default(),
+        shoulder_left: None,
+        shoulder_right: None,
+    }
+}
+
+impl Report {
+    /// 投射物命中依附实体对拍：小火球、大火球、凋灵之首、风弹、旋风人风弹与羊驼口水。
+    ///
+    /// Replay projectile hits on block-attached entities: small/large fireballs, wither
+    /// skulls, player/breeze wind charges and llama spit.
+    pub(super) fn replay_attached_projectile(&mut self, case: &AttachedProjectileCase) {
+        use mc_bamboo_blocks::{
+            Effect,
+            entity::{
+                Entity, EntityKind,
+                large_fireball::DEFAULT_EXPLOSION_POWER,
+                mob::{
+                    MobType,
+                    leash::{LeashData, LeashDelayed},
+                },
+                small_fireball::FireballShot,
+                wind_charge::{WindChargeShot, WindChargeVariant},
+                wither_skull::WitherSkullShot,
+            },
+        };
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+
+        self.cases += 1;
+        let name = case.name.as_str();
+        let no_grief = name.ends_with("_no_grief");
+        let is_knot = name.contains("_knot");
+        let is_frame = name.contains("_frame_");
+        let is_cushion = name.contains("_cushion_");
+        let is_painting = !is_knot && !is_frame && !is_cushion;
+
+        let anchor = BlockPos::new(4, 64, 0);
+        let mut rules = mc_bamboo_blocks::BlockGameRules::vanilla();
+        if no_grief {
+            rules.mob_griefing = false;
+        }
+        let mut players = Vec::new();
+        let mut owner_player_id = None;
+        if name.starts_with("attached_projectile_wind_charge_") {
+            let pid = 1025;
+            players.push(oracle_player_view(
+                pid,
+                Vec3::new(4.5, 64.0, 5.5),
+                name.ends_with("_adventure"),
+            ));
+            owner_player_id = Some(pid);
+        }
+
+        let mut level = MobLevel {
+            raid: None,
+            blocks: case
+                .blocks
+                .iter()
+                .map(|&[x, y, z, state]| (BlockPos::new(x, y, z), BlockState(state as u32)))
+                .collect(),
+            random: LevelRandom::new(1),
+            loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
+            looting: Vec::new(),
+            rules,
+            facts: ZombieFacts {
+                difficulty: 2,
+                ..ZombieFacts::default()
+            },
+            natural_spawn: None,
+            biome: None,
+            redstone: mc_bamboo_blocks::RedstoneMemory::default(),
+            block_entities: BlockEntities::default(),
+            block_events: BlockEvents::default(),
+            game_event_listeners: Default::default(),
+            warden_warnings: Default::default(),
+            darkness_ticks: 0,
+            containers: Default::default(),
+            container_open_counts: Default::default(),
+            explosion_break: 0,
+            shoulder: Default::default(),
+            poi: mc_bamboo_world::poi::PoiStore::new(),
+            entities: Entities::with_next_id(1),
+            players,
+            game: None,
+            inhabited: Default::default(),
+            mob_teams: Default::default(),
+            ignore_bed_monsters: false,
+            short_hunger: false,
+            wrong_was_hurt: false,
+        };
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+
+        let (target_uid, cow_uid, owner_mob_uid, proj_uid);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            if is_knot {
+                let knot_uid = world.spawn_entity(Entity::leash_knot(anchor));
+                let cow = world.spawn_entity(Entity::by_mob_type(
+                    MobType::Cow,
+                    Vec3::new(4.5, 64.0, -5.5),
+                ));
+                world.with_entity_mut(cow, &mut |e| {
+                    e.set_uuid(1_u128.to_be_bytes());
+                    if let Some(mob) = e.kind.mob_mut() {
+                        mob.no_ai = true;
+                        mob.leash = Some(LeashData::new(knot_uid, LeashDelayed::Knot(anchor)));
+                    }
+                });
+                target_uid = knot_uid;
+                cow_uid = Some(cow);
+            } else if is_painting {
+                target_uid = world.spawn_entity(Entity::painting(
+                    BlockPos::new(4, 64, 1),
+                    Direction::South,
+                    mc_bamboo_data::painting::DEFAULT_VARIANT,
+                ));
+                cow_uid = None;
+            } else if is_frame {
+                let mut frame =
+                    Entity::item_frame(BlockPos::new(4, 64, 1), Direction::South, false);
+                if let EntityKind::ItemFrame(f) = &mut frame.kind {
+                    f.item = ItemStack::new(items::DIAMOND, 1);
+                }
+                target_uid = world.spawn_entity(frame);
+                cow_uid = None;
+            } else {
+                target_uid = world.spawn_entity(Entity::cushion(Vec3::new(4.5, 64.0, 1.5), 0));
+                cow_uid = None;
+            }
+
+            owner_mob_uid = if name.contains("_blaze_") {
+                let uid = world.spawn_entity(Entity::by_mob_type(
+                    MobType::Blaze,
+                    Vec3::new(4.5, 64.0, 5.5),
+                ));
+                world.with_entity_mut(uid, &mut |e| {
+                    if let Some(mob) = e.kind.mob_mut() {
+                        mob.no_ai = true;
+                    }
+                });
+                Some(uid)
+            } else if name.contains("_wither_skull_") {
+                let uid = world.spawn_entity(Entity::by_mob_type(
+                    MobType::Wither,
+                    Vec3::new(4.5, 64.0, 5.5),
+                ));
+                world.with_entity_mut(uid, &mut |e| {
+                    if let Some(mob) = e.kind.mob_mut() {
+                        mob.no_ai = true;
+                        mob.health = 100.0;
+                    }
+                });
+                Some(uid)
+            } else if name.contains("_breeze_") {
+                let uid = world.spawn_entity(Entity::by_mob_type(
+                    MobType::Breeze,
+                    Vec3::new(4.5, 64.0, 5.5),
+                ));
+                world.with_entity_mut(uid, &mut |e| {
+                    if let Some(mob) = e.kind.mob_mut() {
+                        mob.no_ai = true;
+                    }
+                });
+                Some(uid)
+            } else if name == "attached_projectile_llama_spit_painting" {
+                let uid = world.spawn_entity(Entity::by_mob_type(
+                    MobType::Llama,
+                    Vec3::new(4.5, 64.0, 5.5),
+                ));
+                world.with_entity_mut(uid, &mut |e| {
+                    if let Some(mob) = e.kind.mob_mut() {
+                        mob.no_ai = true;
+                    }
+                });
+                Some(uid)
+            } else {
+                None
+            };
+
+            let py = if is_cushion { 64.2 } else { 64.5 };
+            let pos = Vec3::new(4.5, py, 2.5);
+            let owner = owner_mob_uid.or(owner_player_id);
+            let owner_uuid = owner.and_then(|uid| {
+                world
+                    .entity(uid)
+                    .map(|e| e.uuid)
+                    .or_else(|| world.level().player_view(uid).and_then(|p| p.uuid))
+            });
+
+            proj_uid = if name.starts_with("attached_projectile_small_fireball_") {
+                world.spawn_small_fireball(&FireballShot {
+                    position: pos,
+                    direction: Vec3::new(0.0, 0.0, -1.0),
+                    shoot: None,
+                    owner,
+                    owner_uuid,
+                    item: ItemStack::empty(),
+                    rotation: None,
+                })
+            } else if name.starts_with("attached_projectile_large_fireball_") {
+                world.spawn_large_fireball(
+                    &FireballShot {
+                        position: pos,
+                        direction: Vec3::new(0.0, 0.0, -1.0),
+                        shoot: None,
+                        owner,
+                        owner_uuid,
+                        item: ItemStack::empty(),
+                        rotation: None,
+                    },
+                    DEFAULT_EXPLOSION_POWER,
+                )
+            } else if name.starts_with("attached_projectile_wither_skull_") {
+                world.spawn_wither_skull_shot(&WitherSkullShot {
+                    position: pos,
+                    direction: Vec3::new(0.0, 0.0, -1.0),
+                    dangerous: false,
+                    owner,
+                    owner_uuid,
+                    owner_y_rot: 0.0,
+                    owner_x_rot: 0.0,
+                })
+            } else if name.starts_with("attached_projectile_breeze_wind_charge_")
+                || name.starts_with("attached_projectile_wind_charge_")
+            {
+                let variant = if name.starts_with("attached_projectile_breeze_") {
+                    WindChargeVariant::Breeze
+                } else {
+                    WindChargeVariant::Player
+                };
+                let uid = world.spawn_wind_charge_shot(&WindChargeShot {
+                    position: pos,
+                    direction: Vec3::new(0.0, 0.0, -1.0),
+                    power: 1.0,
+                    uncertainty: 0.0,
+                    variant,
+                    owner,
+                    owner_uuid,
+                });
+                world.with_entity_mut(uid, &mut |e| {
+                    e.delta = Vec3::new(0.0, 0.0, -1.0);
+                });
+                uid
+            } else {
+                let mut spit = Entity::new(EntityKind::LlamaSpit(Box::default()), pos);
+                spit.delta = Vec3::new(0.0, 0.0, -1.5);
+                if let EntityKind::LlamaSpit(data) = &mut spit.kind {
+                    data.owner = owner;
+                    data.owner_uuid = owner_uuid;
+                }
+                world.spawn_entity(spit)
+            };
+        }
+
+        level.game_event_listeners.observed = Some(Vec::new());
+        let mut ours_sounds = Vec::new();
+        for tick in 1..=10 {
+            ticks.set_time(1000 + tick);
+            let mut world = World::new(&mut level, &mut ticks);
+            world.tick_entities();
+            for eff in world.drain_effects() {
+                if let Effect::Sound { sound, .. } = eff {
+                    ours_sounds.push(sound);
+                }
+            }
+        }
+
+        let target_entity = level.entities.get(target_uid);
+        let ours_target_alive = target_entity.as_ref().is_some_and(|e| !e.removed);
+        let ours_fire_ticks = target_entity
+            .as_ref()
+            .filter(|e| !e.removed)
+            .map_or(0, |e| e.remaining_fire_ticks);
+        let ours_proj_alive = level.entities.get(proj_uid).is_some_and(|e| !e.removed);
+        let ours_owner_health_bits = owner_mob_uid
+            .and_then(|uid| level.entities.get(uid))
+            .and_then(|e| e.kind.mob().map(|m| m.health.to_bits() as i32))
+            .unwrap_or(0);
+        let ours_cow_leashed = cow_uid.is_some_and(|uid| {
+            level
+                .entities
+                .get(uid)
+                .is_some_and(|e| e.kind.mob().is_some_and(|m| m.leash.is_some()))
+        });
+
+        let mut ours_drops: Vec<i32> = World::new(&mut level, &mut ticks)
+            .live_entities()
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Item(item) => Some(item.stack.item),
+                _ => None,
+            })
+            .collect();
+        ours_drops.sort_unstable();
+
+        let ours_events: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, _)| {
+                format!(
+                    "{}@{},{},{}",
+                    event.full_name(),
+                    egg::SpawnEggDataCase::java_double(at.x),
+                    egg::SpawnEggDataCase::java_double(at.y),
+                    egg::SpawnEggDataCase::java_double(at.z),
+                )
+            })
+            .collect();
+
+        if ours_target_alive != case.target_alive {
+            self.mismatch(format!(
+                "{name} targetAlive: official {}, bamboo {ours_target_alive}",
+                case.target_alive
+            ));
+        }
+        self.steps += 1;
+
+        if ours_fire_ticks != case.target_fire_ticks {
+            self.mismatch(format!(
+                "{name} targetFireTicks: official {}, bamboo {ours_fire_ticks}",
+                case.target_fire_ticks
+            ));
+        }
+        self.steps += 1;
+
+        if ours_proj_alive != case.projectile_alive {
+            self.mismatch(format!(
+                "{name} projectileAlive: official {}, bamboo {ours_proj_alive}",
+                case.projectile_alive
+            ));
+        }
+        self.steps += 1;
+
+        if ours_owner_health_bits != case.owner_health_bits {
+            self.mismatch(format!(
+                "{name} ownerHealth: official {}, bamboo {}",
+                f32::from_bits(case.owner_health_bits as u32),
+                f32::from_bits(ours_owner_health_bits as u32),
+            ));
+        }
+        self.steps += 1;
+
+        if ours_cow_leashed != case.cow_leashed {
+            self.mismatch(format!(
+                "{name} cowLeashed: official {}, bamboo {ours_cow_leashed}",
+                case.cow_leashed
+            ));
+        }
+        self.steps += 1;
+
+        if ours_drops != case.drops {
+            self.mismatch(format!(
+                "{name} drops: official {:?}, bamboo {ours_drops:?}",
+                case.drops
+            ));
+        }
+        self.steps += 1;
+
+        if ours_sounds != case.sounds {
+            self.mismatch(format!(
+                "{name} sounds: official {:?}, bamboo {ours_sounds:?}",
+                case.sounds
+            ));
+        }
+        self.steps += 1;
+
+        if ours_events != case.events {
+            self.mismatch(format!(
+                "{name} events: official {:?}, bamboo {ours_events:?}",
+                case.events
+            ));
+        }
+        self.steps += 1;
+
+        println!("{name}: target_alive={ours_target_alive} proj_alive={ours_proj_alive}");
+    }
+}

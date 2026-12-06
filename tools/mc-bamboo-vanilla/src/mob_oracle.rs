@@ -38,6 +38,7 @@ use crate::oracle::collect_log;
 mod allay;
 mod armor_stand;
 mod arrow_deflect;
+mod attached_followups;
 mod attack_target;
 mod bat;
 mod bee;
@@ -257,6 +258,7 @@ enum Line {
     CreakingHeartBlast(Box<explosion_followups::CreakingHeartBlastCase>),
     MovingPistonDrop(Box<explosion_followups::MovingPistonDropCase>),
     BlastSpawnAfterBreak(Box<explosion_followups::BlastSpawnAfterBreakCase>),
+    AttachedProjectile(Box<attached_followups::AttachedProjectileCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -2980,6 +2982,7 @@ impl Report {
                 Line::Leash(case) => self.replay_leash(&case),
                 Line::LeashEvent(case) => self.replay_leash_event(&case),
                 Line::AttachedDestroy(case) => self.replay_attached_destroy(&case),
+                Line::AttachedProjectile(case) => self.replay_attached_projectile(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

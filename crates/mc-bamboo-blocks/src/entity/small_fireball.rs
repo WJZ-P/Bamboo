@@ -370,6 +370,7 @@ pub(super) fn find_hit(
         }
         if other.is_redirectable_projectile()
             || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || super::hanging::is_block_attached_public(&other.kind)
         {
             consider(other.uid, other.bounding_box(), false);
         }
@@ -516,6 +517,10 @@ fn hit_entity(
         }
         return;
     }
+    let is_attached = world
+        .level()
+        .entity_public(target)
+        .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
     let mut before = 0;
     world.with_entity_mut(target, &mut |entity| {
         before = entity.remaining_fire_ticks;
@@ -523,18 +528,25 @@ fn hit_entity(
             entity.remaining_fire_ticks = 100;
         }
     });
-    if !world.hurt_mob(target, source, 5.0) {
+    let hurt = if is_attached {
+        super::hanging::hurt_from_damage_source(world, target, &source)
+    } else {
+        world.hurt_mob(target, source, 5.0)
+    };
+    if !hurt {
         world.with_entity_mut(target, &mut |entity| {
             entity.remaining_fire_ticks = before;
         });
         return;
     }
-    super::post_attack::after_world_hit(
-        world,
-        Some(me),
-        super::post_attack::Victim::Mob(target),
-        &source,
-    );
+    if !is_attached {
+        super::post_attack::after_world_hit(
+            world,
+            Some(me),
+            super::post_attack::Victim::Mob(target),
+            &source,
+        );
+    }
 }
 
 /// `damageSources().fireball(this, owner)`：有主人是 `fireball`（造成者是主人），没有主人是
@@ -569,6 +581,7 @@ pub(super) fn fireball_source(
         direct: Some(me.id),
         attacker_is_player: owner_player.is_some(),
         creative_player: owner_player.is_some_and(|player| player.creative),
+        attacker_may_build: owner_player.is_none_or(|player| matches!(player.game_mode, 0 | 1)),
         position: Some(me.position),
         projectile_motion: Some(me.delta),
         attacker_uuid: core(&me.kind).and_then(|fireball| fireball.owner_uuid),

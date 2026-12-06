@@ -175,6 +175,7 @@ pub struct WitherSkullHit {
     pub location: Vec3,
     pub face: Option<Direction>,
     pub target: Option<(EntityUid, bool)>,
+    pub block: Option<crate::context::BlockHit>,
 }
 
 /// `AbstractHurtingProjectile.applyInertia()`：沿速度方向加 `accelerationPower`
@@ -317,6 +318,7 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
         }
         if other.is_redirectable_projectile()
             || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || super::hanging::is_block_attached_public(&other.kind)
         {
             consider(other.uid, other.bounding_box(), false);
         }
@@ -332,11 +334,13 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
             location,
             face: None,
             target: Some((uid, player)),
+            block: None,
         }),
         (None, Some(hit)) => Some(WitherSkullHit {
             location: hit.location,
             face: Some(hit.face),
             target: None,
+            block: Some(hit),
         }),
         (None, None) => None,
     }
@@ -360,6 +364,10 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
         // 5 点 `magic()`。
         // `onHitEntity`: 8 `wither_skull` damage when the owner is a
         // LivingEntity, 5 `magic()` damage otherwise.
+        let owner_mob = owner
+            .and_then(|uid| world.level().entity_public(uid))
+            .filter(|public| matches!(public.kind, KindPublic::Mob(_)));
+        let owner_player = owner.and_then(|uid| world.level().player_view(uid));
         let (kind, amount) = if owner.is_some() {
             (DamageKind::WitherSkull, 8.0_f32)
         } else {
@@ -368,13 +376,24 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
         let mut damage = DamageSource::environment(kind);
         damage.direct = Some(me.id);
         damage.attacker = owner;
+        damage.attacker_is_player = owner_player.is_some();
+        damage.creative_player = owner_player.is_some_and(|p| p.creative);
+        damage.attacker_may_build = owner_player.is_none_or(|p| matches!(p.game_mode, 0 | 1));
+        damage.scale_when_non_player = owner_mob.is_some();
         damage.position = Some(me.position);
         damage.projectile_motion = Some(me.delta);
         if owner.is_some() {
             damage.post_attack = super::mob::PostAttack::OnHurt;
         }
+        let is_attached = !player
+            && world
+                .level()
+                .entity_public(target)
+                .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
         let hurt = if player {
             world.hurt_player_from_mob(target, damage, amount, None)
+        } else if is_attached {
+            super::hanging::hurt_from_damage_source(world, target, &damage)
         } else {
             world.hurt_mob(target, damage, amount)
         };
@@ -386,6 +405,8 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
             // a killed target makes `owner.heal(5.0)`.
             let target_alive = if player {
                 true
+            } else if is_attached {
+                world.entity(target).is_some_and(|e| !e.removed)
             } else {
                 let mut alive = false;
                 world.with_entity_mut(target, &mut |entity| {
@@ -393,7 +414,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                 });
                 alive
             };
-            if target_alive && owner.is_some() {
+            if target_alive && owner.is_some() && !is_attached {
                 let victim = if player {
                     // 当场落地时看玩家这一刻还活着没有；延后的伤害由落地的一方补跑。
                     // A hit landed now checks whether the player is still alive; a deferred
@@ -421,14 +442,14 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                     });
                 });
             }
-            // `onHitEntity` 结尾：难度 NORMAL 给 200 刻、HARD 给 800 刻的 2 级凋零。
-            // `onHitEntity` tail: NORMAL gives 200 ticks, HARD 800 ticks of wither II.
+            // `onHitEntity` 结尾：难度 NORMAL 给 200 刻、HARD 给 800 刻的 2 级凋零（仅活体）。
+            // `onHitEntity` tail: NORMAL gives 200 ticks, HARD 800 ticks of wither II (living only).
             let ticks = match world.difficulty_id() {
                 2 => 20 * 10,
                 3 => 20 * 40,
                 _ => 0,
             };
-            if ticks > 0 && !player {
+            if ticks > 0 && !player && !is_attached {
                 world.with_entity_mut(target, &mut |entity| {
                     entity.with_mob(|_, mob| {
                         living::add_effect(
@@ -439,6 +460,10 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                 });
             }
         }
+        super::throwable_hit::land_on_entity(me, world, hit.location, owner);
+    } else if let Some(block) = hit.block {
+        super::throwable_hit::hit_block(me, world, block, owner);
+        super::throwable_hit::land_on_block(me, world, block, owner);
     }
     // `WitherSkull.onHit`：`level.explode(this, getX(), getY(), getZ(), 1.0F, false, MOB)`。
     // `WitherSkull.onHit`: `level.explode(this, getX(), getY(), getZ(), 1.0F, false, MOB)`.

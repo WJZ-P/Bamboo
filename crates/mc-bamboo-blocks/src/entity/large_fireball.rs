@@ -172,6 +172,15 @@ fn hit_entity(
 ) {
     let mut source = fireball_source(me, world, owner);
     source.post_attack = PostAttack::Always;
+    if !player
+        && world
+            .level()
+            .entity_public(target)
+            .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind))
+    {
+        super::hanging::hurt_from_damage_source(world, target, &source);
+        return;
+    }
     let victim = if player {
         let attacker = owner.and_then(|uid| world.level().entity_public(uid));
         world.hurt_player_from_mob(target, source, HIT_DAMAGE, attacker.as_ref());

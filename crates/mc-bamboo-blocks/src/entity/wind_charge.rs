@@ -313,6 +313,7 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
         if other.is_redirectable_projectile()
             || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
             || matches!(other.kind, KindPublic::EndCrystal(_))
+            || super::hanging::is_block_attached_public(&other.kind)
         {
             consider(other.uid, other.bounding_box(), false);
         }
@@ -349,28 +350,51 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
     let owner = charge.owner;
     if let Some((target, player)) = hit.target {
         super::throwable_hit::redirect(me, world, target);
+        let owner_mob = owner
+            .and_then(|uid| world.level().entity_public(uid))
+            .filter(|public| matches!(public.kind, KindPublic::Mob(_)));
+        let owner_player = owner.and_then(|uid| world.level().player_view(uid));
+        let living_owner = owner_player
+            .map(|p| p.uid)
+            .or_else(|| owner_mob.as_ref().map(|m| m.uid));
         let mut damage = super::mob::DamageSource::environment(super::mob::DamageKind::WindCharge);
         damage.direct = Some(me.id);
-        damage.attacker = owner;
+        damage.attacker = living_owner;
+        damage.attacker_is_player = owner_player.is_some();
+        damage.creative_player = owner_player.is_some_and(|p| p.creative);
+        damage.attacker_may_build = owner_player.is_none_or(|p| matches!(p.game_mode, 0 | 1));
+        damage.scale_when_non_player = owner_mob.is_some();
         damage.position = Some(me.position);
         damage.projectile_motion = Some(me.delta);
         damage.post_attack = super::mob::PostAttack::OnHurt;
-        let (hurt, victim) = if player {
-            (
-                world.hurt_player_from_mob(target, damage, 1.0, None),
-                super::post_attack::Victim::Player(target),
-            )
+        let is_attached = !player
+            && world
+                .level()
+                .entity_public(target)
+                .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
+        if is_attached {
+            // `AbstractWindCharge.onHitEntity`：非活体只走 `hurtServer`，不跑 `doPostAttackEffects`。
+            // `AbstractWindCharge.onHitEntity`: non-living targets run `hurtServer` only,
+            // skipping `doPostAttackEffects`.
+            super::hanging::hurt_from_damage_source(world, target, &damage);
         } else {
-            (
-                world.hurt_mob(target, damage, 1.0),
-                super::post_attack::Victim::Mob(target),
-            )
-        };
-        // 打中活体之后、爆炸之前 `doPostAttackEffects`：被打者的荆棘反打扔出它的人。
-        // `doPostAttackEffects` after hurting a living target and before the explosion: the
-        // victim's Thorns hits whoever threw it.
-        if hurt {
-            super::post_attack::after_world_hit(world, None, victim, &damage);
+            let (hurt, victim) = if player {
+                (
+                    world.hurt_player_from_mob(target, damage, 1.0, None),
+                    super::post_attack::Victim::Player(target),
+                )
+            } else {
+                (
+                    world.hurt_mob(target, damage, 1.0),
+                    super::post_attack::Victim::Mob(target),
+                )
+            };
+            // 打中活体之后、爆炸之前 `doPostAttackEffects`：被打者的荆棘反打扔出它的人。
+            // `doPostAttackEffects` after hurting a living target and before the explosion: the
+            // victim's Thorns hits whoever threw it.
+            if hurt {
+                super::post_attack::after_world_hit(world, None, victim, &damage);
+            }
         }
     }
     // `AbstractWindCharge.onHitBlock` 先 `super.onHitBlock`：方块按

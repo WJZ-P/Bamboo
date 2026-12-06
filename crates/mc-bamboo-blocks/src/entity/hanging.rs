@@ -1087,6 +1087,50 @@ pub(crate) fn emit_block_change(
     world.game_event(GameEvent::BlockChange, position, ctx);
 }
 
+/// 判断公开视图是不是 `BlockAttachedEntity`（画、展示框、坐垫、拴绳结）。
+///
+/// Whether a public entity view is a `BlockAttachedEntity` (painting, item frame,
+/// cushion or leash knot).
+pub(crate) const fn is_block_attached_public(kind: &super::KindPublic) -> bool {
+    matches!(
+        kind,
+        super::KindPublic::Painting(_)
+            | super::KindPublic::ItemFrame(_)
+            | super::KindPublic::Cushion(_)
+            | super::KindPublic::LeashKnot { .. }
+    )
+}
+
+/// 用完整 `DamageSource` 伤害依附实体（含 `Cushion` 的 `mayBuild` / `mayInteract` 门控）。
+///
+/// Hurt a block-attached entity from a `DamageSource`, including `Cushion`'s
+/// `mayBuild` / `mayInteract` player gates.
+pub(crate) fn hurt_from_damage_source(
+    world: &mut World,
+    uid: EntityUid,
+    source: &crate::entity::mob::DamageSource,
+) -> bool {
+    let Some(public) = world.level().entity_public(uid) else {
+        return false;
+    };
+    if matches!(public.kind, super::KindPublic::Cushion(_))
+        && let Some(player) = source.attacker.filter(|_| source.attacker_is_player)
+        && (!source.attacker_may_build
+            || !world.player_may_interact(player, BlockPos::containing(public.position)))
+    {
+        return false;
+    }
+    world.hurt_hanging(
+        uid,
+        HangingHurt::from_damage_kind(
+            source.kind,
+            source.creative_player,
+            source.scale_when_non_player,
+        )
+        .with_source(source.attacker),
+    )
+}
+
 /// 对悬挂 / 依附实体施加一次伤害，返回是否生效（`hurtServer` 返回值）。
 ///
 /// Apply `hurtServer` to a block-attached entity (painting, item frame, cushion or leash knot).
