@@ -17,7 +17,7 @@
 `slow tick <序号>: total=… late=… wait=… recall=… | 主控各阶段 | sub 子段 | island <编号> busy=… 岛各阶段`，
 设成 `0` 每刻都打。`late` 是这一刻比计划晚开始多久（含睡醒前收回 Director 的等待），`wait` 是主控等岛
 交回（含等岛期间借出的 Director 收回），`recall` 是这一刻记下的 Director 收回等待之和，`busy` 是岛线程
-上真正跑这一刻的时间；`wait − busy` 就是派出、交回两头的交接缝。见第「待编号」节。
+上真正跑这一刻的时间；`wait − busy` 就是派出、交回两头的交接缝。见第 36 节。
 
 ```bash
 BAMBOO_PROFILE=10 cargo run --release --bin bamboo
@@ -4917,11 +4917,11 @@ PROBE RESULT 951/951 checks passed    # port 35900，正常关服，WORLD-DIR �
 PROBE RESULT 951/951 checks passed    # PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default，port 35910
 ```
 
-## 待编号. 单人跑图 `Can't keep up` 的测量（2026-12-06，分支 `explore-lag`）
+## 36. 单人跑图 `Can't keep up` 的测量（2026-12-06，分支 `explore-lag`）
 
-改法和结论见 `performance-optimizations.md` 第「待编号」节。这里记复现方法、读数口径和原文数字。
+改法和结论见 `performance-optimizations.md` 第 59 节。这里记复现方法、读数口径和原文数字。
 
-### 待编号.1 复现方法
+### 36.1 复现方法
 
 真 `bamboo` 发行二进制（`cargo build --release -p mc-bamboo --bin bamboo`），每次新建服务端目录：
 
@@ -4970,7 +4970,7 @@ redstone_cache = true
 
 `performance-optimizations.md` 第 6 节的旧记录「把线程设成高优先级对睡过头的幅度没有可测的影响」很可能也是在这个上限下量的。
 
-### 待编号.2 不抢 CPU（改前二进制）
+### 36.2 不抢 CPU（改前二进制）
 
 ```text
 seed 12345 v33 300s: reports ticks=5835 mean=2.48 p99(median of reports)=5.77 max=22.36 over50=0; can't keep up 0
@@ -4993,7 +4993,7 @@ seed 42 v33 150s:       ticks=2783 tick_total p50=1.97 p99=17.95 p99.9=29.89 max
 （交接缝 30 ms，`island_handoff` 最大 26.475 ms）；种子 42 第 1693 刻 `total=41.43 late=7.92 wait=40.89
 recall=17.05`，岛 `busy=23.56`（其中 `encode_body` 8.34、`storage_encode` 3.90）。
 
-### 待编号.3 限到 4 个能效核（改前二进制，`taskpolicy -c background`）
+### 36.3 限到 4 个能效核（改前二进制，`taskpolicy -c background`）
 
 ```text
 seed 12345 v33 150s: ticks=1996 tick_total p50=12.84 p99=64.88 p99.9=100.28 max=128.80 >50ms=68 >100ms=3
@@ -5005,7 +5005,7 @@ can't keep up: 653
 
 `background` 是整个进程的上限，线程再设 QoS 也被压住，所以这一组只用来复现，不拿来比改前改后。
 
-### 待编号.4 改前 / 改后交替（种子 12345、33 格/秒、120 s，abstat 口径）
+### 36.4 改前 / 改后交替（种子 12345、33 格/秒、120 s，abstat 口径）
 
 列：刻数、整刻 p50 / p99 / 最大、超 50 ms、迟到 + 整刻 p99 / 最大、超 100 ms、`Can't keep up` 条数、
 迟到 p50 / p99、等 Director 交回 p99 / 最大、交接缝 p99、每刻交付区块（报告均值）。
