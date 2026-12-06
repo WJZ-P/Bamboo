@@ -840,6 +840,14 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
         if let Some(pitch) = pitch {
             ctx.emit(Command::ProjectileExtinguished { pitch }, me);
         }
+        // `super.tick()`（`Projectile.tick`）第一刻发 `PROJECTILE_SHOOT`。
+        // `super.tick()` (`Projectile.tick`) emits `PROJECTILE_SHOOT` on the first tick.
+        if let EntityKind::Arrow(arrow) = &me.kind
+            && !arrow.has_been_shot
+        {
+            let owner = arrow.owner;
+            super::throwable_hit::shoot_event(me, ctx, owner);
+        }
         finish_flight(me, ctx.blocks());
     } else {
         ctx.emit(
@@ -1144,6 +1152,19 @@ pub(super) fn impact(
         // After this batch, query the remaining segment against the original block-clip endpoint.
         let ctx = super::ctx::PreciseCtx::new(world, me.id);
         hits = find_targets(me, &ctx, end);
+    }
+    // 命中处理之后才是 `super.tick()`：第一刻在这里发 `PROJECTILE_SHOOT`。
+    // `super.tick()` follows the hits: the first tick emits `PROJECTILE_SHOOT` here.
+    if let EntityKind::Arrow(arrow) = &me.kind
+        && !arrow.has_been_shot
+    {
+        let owner = arrow.owner;
+        world.game_event_with_entity(
+            crate::game_event::GameEvent::ProjectileShoot,
+            me.position,
+            owner,
+            None,
+        );
     }
     finish_flight(me, world);
 }

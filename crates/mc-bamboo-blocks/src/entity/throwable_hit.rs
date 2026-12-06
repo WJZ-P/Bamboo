@@ -19,6 +19,40 @@ use crate::{
     world::World,
 };
 
+/// `Projectile.tick` 第一刻的 `gameEvent(PROJECTILE_SHOOT, getOwner())`：来源是主人（可能
+/// 没有），在投射物此刻的位置；主人是玩家时带上潜行和旁观。
+///
+/// `gameEvent(PROJECTILE_SHOOT, getOwner())` on the first `Projectile.tick`: the owner (if
+/// any) is the source, at the projectile's current position; a player owner carries its
+/// sneaking and spectator flags.
+pub(crate) fn shoot_event(
+    me: &mut Entity,
+    ctx: &mut dyn super::ctx::EntityCtx,
+    owner: Option<EntityUid>,
+) {
+    let context = match owner.and_then(|uid| ctx.player(uid)) {
+        Some(player) => EventContext {
+            sneaking: player.sneaking,
+            spectator: player.spectator,
+            source_player: Some(player.uid),
+            source_entity: Some(player.uid),
+            ..EventContext::default()
+        },
+        None => EventContext {
+            source_entity: owner,
+            ..EventContext::default()
+        },
+    };
+    ctx.emit(
+        super::ctx::Command::GameEvent {
+            event: GameEvent::ProjectileShoot,
+            position: me.position,
+            context,
+        },
+        me,
+    );
+}
+
 /// 先对可转向的目标执行 onRedirectProjectile，然后由调用方处理命中。
 /// Redirect a tagged target before the incoming projectile handles its entity hit.
 pub(super) fn redirect(me: &Entity, world: &mut World<'_>, target: EntityUid) {

@@ -32,6 +32,10 @@ pub(super) struct EggCase {
     /// cow keeps its AI.
     #[serde(default = "no_owner")]
     owner: i32,
+    /// 整段飞行里发出的游戏事件（`名字@x,y,z`）。
+    ///
+    /// Game events emitted over the whole flight (`name@x,y,z`).
+    game_events: Vec<String>,
     frames: Vec<EggFrame>,
 }
 
@@ -907,6 +911,7 @@ impl Report {
     pub(super) fn replay_egg(&mut self, case: &EggCase) {
         self.cases += 1;
         let mut level = case.level();
+        level.game_event_listeners.observed = Some(Vec::new());
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let egg_id = case.spawn(&mut World::new(&mut level, &mut ticks));
@@ -1031,6 +1036,28 @@ impl Report {
             );
             previous = active;
             self.steps += 1;
+        }
+        let events: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, _)| {
+                format!(
+                    "{}@{},{},{}",
+                    event.full_name(),
+                    SpawnEggDataCase::java_double(at.x),
+                    SpawnEggDataCase::java_double(at.y),
+                    SpawnEggDataCase::java_double(at.z)
+                )
+            })
+            .collect();
+        if events != case.game_events {
+            self.mismatch(format!(
+                "{} game events: official {:?}, bamboo {events:?}",
+                case.name, case.game_events
+            ));
         }
         println!(
             "{}: {} ticks, {} chicks",

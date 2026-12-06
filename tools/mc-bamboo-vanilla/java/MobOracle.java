@@ -12412,6 +12412,7 @@ public final class MobOracle {
         String blocks = blockArray(world.blocks);
         world.nextId = FIRST_ID;
         world.spawned = new ArrayList<>();
+        world.gameEventLog = new ArrayList<>();
         ItemStack stack = new ItemStack(four ? Items.BLUE_EGG : Items.EGG, 16);
         double[] start = cowHit ? new double[] {0.5, 64.5, 0.5} : new double[] {0.5, 66.0, 0.5};
         if (water) start = new double[] {0.95, 65.5, 0.5};
@@ -12561,7 +12562,10 @@ public final class MobOracle {
                 + ",\"blocks\":" + blocks + ",\"start\":" + Arrays.toString(start) + ",\"dir\":" + Arrays.toString(dir)
                 + ",\"item\":" + BuiltInRegistries.ITEM.getId(stack.getItem()) + ",\"forced\":" + forced
                 + ",\"cow\":" + cowHit + ",\"owner\":" + (owned ? owner.getId() : -1)
-                + ",\"fireTicks\":" + fireTicks + ",\"frames\":" + frames + "]}\n");
+                + ",\"fireTicks\":" + fireTicks
+                + ",\"gameEvents\":" + world.gameEventLog.stream().map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]"))
+                + ",\"frames\":" + frames + "]}\n");
         out.flush();
     }
 
@@ -14017,6 +14021,11 @@ public final class MobOracle {
                 }
             };
         }
+        // 不打玩家的几题比整段的游戏事件（发射、落地、插地之后）。
+        // The cases that never hit a player compare the whole game event sequence.
+        boolean recordEvents = java.util.Set.of("arrow_hits_wall", "arrow_block_overlaps_flight", "arrow_no_gravity",
+                "arrow_despawn", "arrow_flame_rejected", "trident_stick").contains(name);
+        if (recordEvents) world.gameEventLog = new ArrayList<>();
         for (int tick = 0; tick <= ticks; tick++) {
             var arrowPackets = new ArrayList<String>();
             // 忠诚三叉戟主人不可接受时掉出来的物品实体：物品、数量、坐标原始位。
@@ -14383,7 +14392,10 @@ public final class MobOracle {
                 + ",\"wall\":" + wall + ",\"skeleton\":" + skeleton + ",\"firstId\":" + FIRST_ID
                 + ",\"playerId\":" + playerId + ",\"playerX\":" + playerX + ",\"blocks\":" + blocks
                 + ",\"shots\":" + arrows.size() + ",\"embeds\":" + embeds + ",\"frames\":" + frames + "]"
-                + ",\"playerStates\":" + playerStates + "],\"playerPackets\":" + playerPackets + "]}\n");
+                + ",\"playerStates\":" + playerStates + "],\"playerPackets\":" + playerPackets + "]"
+                + (recordEvents ? ",\"gameEvents\":" + world.gameEventLog.stream().map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]")) : "")
+                + "}\n");
     }
 
     /**

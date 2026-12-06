@@ -325,9 +325,17 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     update_rotation(me);
     let (extinguish_pitch, triggers) =
         super::arrow::projectile_travel_effects(me, blocks, me.old_position);
+    // `super.tick()`（`Projectile.tick`）第一刻发 `PROJECTILE_SHOOT`；`hasBeenShot` 在
+    // `base_tick` 里置上，所以先记下来。
+    // `super.tick()` (`Projectile.tick`) emits `PROJECTILE_SHOOT` on the first tick;
+    // `base_tick` sets `hasBeenShot`, so read it first.
+    let first_shot = matches!(&me.kind, EntityKind::Egg(egg) if !egg.has_been_shot);
     check_left_owner(me, ctx, owner);
     base_tick(me, blocks);
     triggers.emit(me, ctx);
+    if first_shot {
+        super::throwable_hit::shoot_event(me, ctx, owner);
+    }
     if let Some(pitch) = extinguish_pitch {
         ctx.emit(Command::ProjectileExtinguished { pitch }, me);
     }
