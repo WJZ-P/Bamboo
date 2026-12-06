@@ -440,6 +440,8 @@ public final class Probe {
     private static final int METADATA_FIREWORKS_ATTACHED = 9;
     /** `LivingEntity.DATA_LIVING_ENTITY_FLAGS`：index 8 的字节，位 1 是正在使用物品。 */
     private static final int METADATA_LIVING_FLAGS = 8;
+    /** `ExperienceOrb.DATA_VALUE`：index 8 的 INT，球的经验值。 */
+    private static final int METADATA_ORB_VALUE = 8;
     private static final int METADATA_MAIN_HAND = 15;
     private static final int METADATA_SKIN_PARTS = 16;
     private static final byte FLAG_SHIFT = 0x02;
@@ -586,6 +588,8 @@ public final class Probe {
     /** Experience orb spawns and mob death events seen by all clients together. */
     private static int experienceOrbsSeen;
     private static int mobDeathsSeen;
+    /** 挖经验方块那一段：它自己的经验球不算进上面的计数。 / The mining section; its own orbs are not counted above. */
+    private static final String MINING_EXPERIENCE = "mining experience";
 
     /** 正在跑的那一段脚本的名字，失败时写进现场。 / The running section, for failure notes. */
     private static volatile String currentSection = "start";
@@ -1016,6 +1020,7 @@ public final class Probe {
             section("shield raise", () -> shieldRaise(kitten, mochi));
             section("splash potion", () -> splashPotion(kitten, mochi));
             section("tool durability", () -> toolDurability(kitten, mochi));
+            section(MINING_EXPERIENCE, () -> miningExperience(kitten));
             section("world entities", () -> worldEntities(kitten, mochi));
             section("attached destroy", () -> attachedDestroy(kitten, mochi));
             section("books", () -> books(kitten));
@@ -3583,6 +3588,132 @@ public final class Probe {
             }
         }
 
+        /**
+         * 生存模式挖经验方块：`ServerPlayerGameMode.destroyBlock` → `Block.playerDestroy` →
+         * `spawnAfterBreak(level, pos, tool, true)`。三格都在草方块下面一层的泥土里、四面封死，
+         * 经验球和掉落物出不来，玩家捡不到，经验值不变（后面的 `commands` 段要看到零经验）。
+         * 只查必然成立的事：普通铁镐挖钻石矿（3..7）至少有一颗球、值加起来在 3 到 7 之间
+         * （同值的球并在一起时客户端只看到一颗，总数只会少不会多，最少也有 3）；精准采集一颗都
+         * 没有；刷怪笼不过附魔，精准采集照样有球。最后把洞里的球和掉落物清掉。
+         *
+         * Mining experience blocks in survival: `ServerPlayerGameMode.destroyBlock` →
+         * `Block.playerDestroy` → `spawnAfterBreak(level, pos, tool, true)`. All three cells are
+         * in the dirt under the grass, closed on every side, so orbs and drops stay inside, the
+         * player cannot pick them up and keeps zero experience (the later `commands` section
+         * expects that). Only certain facts are checked: a plain iron pickaxe gets at least one
+         * orb from diamond ore (3..7) worth 3 to 7 in total (orbs of the same value may merge and
+         * the client then sees one, so the total can only shrink, and never below 3); silk touch
+         * gets none; a spawner skips the enchantment step, so silk touch still gets orbs. The
+         * orbs and drops in the holes are removed at the end.
+         */
+        private void miningExperience(Join actor) throws IOException {
+            BlockPos feet = BlockPos.containing(actor.position);
+            BlockPos plain = new BlockPos(feet.getX() - 3, -62, feet.getZ() + 2);
+            BlockPos silk = new BlockPos(feet.getX() - 3, -62, feet.getZ() - 2);
+            BlockPos spawner = new BlockPos(feet.getX() + 3, -62, feet.getZ() - 2);
+            List<BlockPos> cells = List.of(plain, silk, spawner);
+            Holder<Enchantment> silkTouch = actor.registries
+                    .lookupOrThrow(Registries.ENCHANTMENT)
+                    .getOrThrow(Enchantments.SILK_TOUCH);
+            ItemEnchantments.Mutable enchantments = new ItemEnchantments.Mutable(ItemEnchantments.EMPTY);
+            enchantments.set(silkTouch, 1);
+            ItemStack silkPickaxe = new ItemStack(Items.IRON_PICKAXE);
+            silkPickaxe.set(DataComponents.ENCHANTMENTS, enchantments.toImmutable());
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 2, new ItemStack(Items.IRON_PICKAXE)));
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, silkPickaxe));
+            actor.send(new ServerboundChatCommandPacket("setblock " + plain.getX() + " " + plain.getY() + " "
+                    + plain.getZ() + " minecraft:diamond_ore"));
+            actor.send(new ServerboundChatCommandPacket("setblock " + silk.getX() + " " + silk.getY() + " "
+                    + silk.getZ() + " minecraft:diamond_ore"));
+            actor.send(new ServerboundChatCommandPacket("setblock " + spawner.getX() + " " + spawner.getY() + " "
+                    + spawner.getZ() + " minecraft:spawner"));
+            await("mining experience: the ores and the spawner are in place",
+                    () -> isBlock(actor, plain, Blocks.DIAMOND_ORE) && isBlock(actor, silk, Blocks.DIAMOND_ORE)
+                            && isBlock(actor, spawner, Blocks.SPAWNER));
+            for (BlockPos cell : cells) {
+                actor.edits.add(new Edit(cell, Blocks.AIR.defaultBlockState()));
+            }
+            boolean survival = false;
+            try {
+                actor.gameModeParam = Float.NaN;
+                actor.send(new ServerboundChatCommandPacket("gamemode survival"));
+                await("mining experience: the game mode becomes survival", () -> actor.gameModeParam == 0.0f);
+                survival = true;
+
+                List<Integer> plainOrbs = mineForOrbs(actor, 2, plain, "a plain pickaxe mines diamond ore");
+                check("mining experience: a plain pickaxe gets experience orbs from diamond ore",
+                        !plainOrbs.isEmpty(), () -> "orb values " + plainOrbs);
+                int plainTotal = plainOrbs.stream().mapToInt(Integer::intValue).sum();
+                check("mining experience: the diamond ore orbs are worth 3 to 7",
+                        plainOrbs.stream().allMatch(value -> value > 0) && plainTotal >= 3 && plainTotal <= 7,
+                        () -> "orb values " + plainOrbs);
+
+                List<Integer> silkOrbs = mineForOrbs(actor, 3, silk, "silk touch mines diamond ore");
+                check("mining experience: silk touch gets no orbs from diamond ore",
+                        silkOrbs.isEmpty(), () -> "orb values " + silkOrbs);
+
+                List<Integer> spawnerOrbs = mineForOrbs(actor, 3, spawner, "silk touch mines a spawner");
+                check("mining experience: a spawner gives orbs even with silk touch",
+                        !spawnerOrbs.isEmpty() && spawnerOrbs.stream().mapToInt(Integer::intValue).sum() <= 43,
+                        () -> "orb values " + spawnerOrbs);
+                check("mining experience: the player picked up nothing", actor.totalExperience == 0,
+                        () -> "total experience " + actor.totalExperience);
+            } finally {
+                if (survival) {
+                    actor.gameModeParam = Float.NaN;
+                    actor.send(new ServerboundChatCommandPacket("gamemode creative"));
+                    await("mining experience: the game mode returns to creative", () -> actor.gameModeParam == 1.0f);
+                }
+                actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 2, ItemStack.EMPTY));
+                actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, ItemStack.EMPTY));
+                actor.send(new ServerboundSetCarriedItemPacket(0));
+                // 洞里的球和掉落物留着会在后来的玩家那里再生成一次，这里清掉。
+                // Orbs and drops left in the holes would spawn again for the late joiner; remove them.
+                for (BlockPos cell : cells) {
+                    actor.send(new ServerboundChatCommandPacket("kill @e[type=!minecraft:player,x=" + cell.getX()
+                            + ".5,y=" + cell.getY() + ".5,z=" + cell.getZ() + ".5,distance=..1]"));
+                }
+                await("mining experience: the holes are emptied", () -> cells.stream().allMatch(cell -> {
+                    Vec3 center = Vec3.atCenterOf(cell);
+                    return actor.remotes.values().stream().noneMatch(remote -> remote.type != EntityTypes.PLAYER
+                            && remote.position != null && remote.position.distanceToSqr(center) <= 1.0);
+                }));
+            }
+        }
+
+        private static boolean isBlock(Join client, BlockPos pos, net.minecraft.world.level.block.Block block) {
+            BlockState state = client.blocks.get(pos);
+            return state != null && state.is(block);
+        }
+
+        /**
+         * 拿快捷栏第 {@code slot} 格挖 {@code pos}：开始挖就松手，没挖够 0.7 转成延迟破坏，下一刻挖掉。
+         * 方块变成空气后再等十刻，返回生成在这一格中心的经验球的值（`ExperienceOrb.DATA_VALUE`）。
+         *
+         * Mine {@code pos} with hotbar slot {@code slot}: start and stop at once, which becomes a
+         * delayed break below 0.7 and finishes on the next tick. Ten ticks after the block turns
+         * to air, return the values (`ExperienceOrb.DATA_VALUE`) of the orbs spawned at its centre.
+         */
+        private List<Integer> mineForOrbs(Join actor, int slot, BlockPos pos, String label) throws IOException {
+            actor.send(new ServerboundSetCarriedItemPacket(slot));
+            int before = actor.orbAdds.size();
+            actor.send(new ServerboundPlayerActionPacket(
+                    ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, Direction.UP, actor.nextSequence()));
+            actor.send(new ServerboundPlayerActionPacket(
+                    ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, pos, Direction.UP, actor.nextSequence()));
+            await("mining experience: " + label, () -> isBlock(actor, pos, Blocks.AIR));
+            pumpFor(TICK_MILLIS * 10);
+            Vec3 center = Vec3.atCenterOf(pos);
+            List<Integer> values = new ArrayList<>();
+            for (OrbAdd add : actor.orbAdds.subList(before, actor.orbAdds.size())) {
+                if (add.at().distanceToSqr(center) <= 0.75 * 0.75) {
+                    Object value = actor.metadata.getOrDefault(add.id(), Map.of()).get(METADATA_ORB_VALUE);
+                    values.add(value instanceof Integer number ? number : 0);
+                }
+            }
+            return values;
+        }
+
         /** 后来的玩家看到的区块要有之前所有的改动，方块实体也要在列表里。 */
         private void checkEditedChunks(Join first, Join second, Join late) throws IOException {
             await("late: the tab list holds three players", () -> late.tab.size() == 3);
@@ -4735,6 +4866,9 @@ public final class Probe {
     /** 一次改动：这名玩家让世界的这一格变成了这个状态。 */
     private record Edit(BlockPos pos, BlockState state) {}
 
+    /** 一个经验球生成包：实体 ID 和生成时的位置。 / One orb spawn: entity id and spawn position. */
+    private record OrbAdd(int id, Vec3 at) {}
+
     /** 客户端眼里的另一名玩家。位置用官方的 VecDeltaCodec 累加。 */
     private static final class Remote {
         final UUID uuid;
@@ -4939,6 +5073,8 @@ public final class Probe {
         /** 活塞伸出、收回的动画事件，箱子开合的人数也走这个包。 */
         final List<ClientboundBlockEventPacket> blockEvents = new ArrayList<>();
         final List<Edit> edits = new ArrayList<>();
+        /** 收到过的经验球生成包，按到达顺序。 / Experience orb spawns received, in arrival order. */
+        final List<OrbAdd> orbAdds = new ArrayList<>();
         /** 放下又消失的方块。地面上的空气 `recordChunk` 不记，所以不能写成 `Edit`。 */
         final List<BlockPos> cleared = new ArrayList<>();
         final List<String> events = new ArrayList<>();
@@ -6244,6 +6380,11 @@ public final class Probe {
             // orb was seen.
             boolean orb = packet.getType() == EntityTypes.EXPERIENCE_ORB;
             if (orb) {
+                orbAdds.add(new OrbAdd(packet.getId(), new Vec3(packet.getX(), packet.getY(), packet.getZ())));
+            }
+            // 挖经验方块那一段的球是挖出来的，不是生物死了掉的。
+            // Orbs of the mining section come from mined blocks, not from mob deaths.
+            if (orb && !MINING_EXPERIENCE.equals(currentSection)) {
                 experienceOrbsSeen += 1;
                 System.out.println("PROBE note experience orb in section \"" + currentSection + "\": "
                         + describeAdd(packet) + ", last mob death this client saw: " + lastMobDeath);

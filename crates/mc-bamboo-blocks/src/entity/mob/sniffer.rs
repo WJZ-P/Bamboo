@@ -699,7 +699,7 @@ pub(super) fn breed(
         });
     });
     if let Some(xp) = orb {
-        world.spawn_entity(Entity::experience_orb(position, xp));
+        crate::entity::spawn_experience_orb(world, position, xp);
     }
     let egg = ItemStack::new(items::SNIFFER_EGG, 1);
     world.spawn_at_location(position, egg);

@@ -2339,19 +2339,17 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
-    /// `BlockState.spawnAfterBreak` 里 `tryDropExperience` 和虫蚀方块生成蠹虫
-    /// 可能要取的 `level.random` 数。没有经验球和生物时实体不生成，取数仍要照官方。
+    /// `EnchantmentHelper.processBlockExperience(level, tool, amount)`：`tryDropExperience`
+    /// 抽出来的经验量按 `tool` 上附魔的 `minecraft:block_experience` 效果改值（精准采集
+    /// `set(0)`）。附魔定义在游戏层，默认不认识任何附魔，原样返回。
     ///
-    /// `DropExperienceBlock` 的 `xpRange.sample(level.random)` 和 `ExperienceOrb.award`
-    /// 的拆分次数都在这里；虫蚀方块不取 `level.random`。默认没有方块需要取数。
-    ///
-    /// The `level.random` draws inside `BlockState.spawnAfterBreak`: ore experience and
-    /// infested-block spawns. Experience orbs and silverfish are not spawned, but the
-    /// draws still follow vanilla. `DropExperienceBlock` samples `xpRange` and splits
-    /// the amount in `ExperienceOrb.award`; infested blocks draw none. The default draws
-    /// nothing.
-    fn spawn_after_break_random(&mut self, state: BlockState, pos: BlockPos) {
-        let _ = (state, pos);
+    /// `EnchantmentHelper.processBlockExperience(level, tool, amount)`: the amount
+    /// `tryDropExperience` sampled, changed by the `minecraft:block_experience` effects of the
+    /// enchantments on `tool` (silk touch sets 0). Enchantment definitions live in the game
+    /// layer; the default knows none and returns the amount unchanged.
+    fn process_block_experience(&mut self, tool: &ItemStack, amount: i32) -> i32 {
+        let _ = tool;
+        amount
     }
     /// `getEntitiesOfClass(LivingEntity, box)` 能看见的生物。默认没有。
     ///

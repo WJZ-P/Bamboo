@@ -1369,7 +1369,7 @@ pub(super) fn breed(
     });
     if world.block_game_rules().mob_drops {
         let xp = me.random.next_int_bounded(7) + 1;
-        world.spawn_entity(Entity::experience_orb(position, xp));
+        crate::entity::spawn_experience_orb(world, position, xp);
     }
 }
 

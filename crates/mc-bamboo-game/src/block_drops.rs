@@ -64,13 +64,15 @@ pub(crate) fn drop_broken_block(
     for stack in stacks {
         pop_loot_stack(&mut world, pos, stack);
     }
-    // `Block.playerDestroy` → `dropResources` 的 `spawnAfterBreak`：矿石掉经验、
-    // 虫蚀方块刷蠹虫。顺序在掉落物之后，工具是同一件（精准采集会挡住蠹虫）。
+    // `Block.playerDestroy` → `dropResources` 的 `spawnAfterBreak(level, pos, tool, true)`：
+    // 矿石、幽匿方块和刷怪笼掉经验，虫蚀方块刷蠹虫。顺序在掉落物之后，工具是同一件：
+    // 精准采集让矿石的经验清零（刷怪笼不过这一步），也挡住蠹虫。
     //
-    // `Block.playerDestroy` → `dropResources` calls `spawnAfterBreak` after the
-    // drops: ore experience and infested-block silverfish. The tool decides
-    // whether silk touch prevents the infestation.
-    mc_bamboo_blocks::spawn_after_break(&mut world, state, pos, tool);
+    // `Block.playerDestroy` → `dropResources` calls `spawnAfterBreak(level, pos, tool, true)`
+    // after the drops: ores, sculk blocks and spawners award experience and infested blocks
+    // spawn silverfish. The same tool is used: silk touch zeroes an ore's experience (a
+    // spawner skips that step) and prevents the infestation.
+    world.spawn_after_break(state, pos, tool, true);
 }
 
 /// `EnchantmentHelper.hasTag(tool, PREVENTS_BEE_SPAWNS_WHEN_MINING)`，看的是玩家的主手。

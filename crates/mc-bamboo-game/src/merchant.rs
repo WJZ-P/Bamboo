@@ -757,11 +757,19 @@ fn complete_trade(
             reward_exp = offer.reward_exp;
             offer.xp
         };
-        // `rewardTradeXp` 先按村民自己的随机源抽经验球数量。
-        // `rewardTradeXp` draws the orb count from the villager's own random first.
-        let random = mc_bamboo_blocks::entity::EntityRandom(std::cell::RefCell::new(entity.random));
-        let orb_base = 3 + random.next_int(4);
-        entity.random = random.0.into_inner();
+        // `Villager.rewardTradeXp` 先按村民自己的随机源抽经验量；`WanderingTrader` 的
+        // 只在 `shouldRewardExp` 时才抽。
+        // `Villager.rewardTradeXp` draws the amount from the villager's own random first;
+        // `WanderingTrader`'s draws only when `shouldRewardExp`.
+        let orb_base = if trader && !reward_exp {
+            0
+        } else {
+            let random =
+                mc_bamboo_blocks::entity::EntityRandom(std::cell::RefCell::new(entity.random));
+            let amount = 3 + random.next_int(4);
+            entity.random = random.0.into_inner();
+            amount
+        };
         let profession = mob.villager.profession;
         let kind = mob.villager.kind;
         let position = entity.position;
@@ -871,12 +879,16 @@ fn generate_level_offers(
         .collect()
 }
 
-/// `Villager.rewardTradeXp`：`rewardExp` 为真时在村民头顶 `(x, y+0.5, z)` 撒
-/// `amount` 点经验球。数量已经由调用方按村民自己的随机源算好（升级再 +5）。
+/// `Villager.rewardTradeXp` / `WanderingTrader.rewardTradeXp`：`rewardExp` 为真时
+/// `addFreshEntity(new ExperienceOrb(level, x, y + 0.5, z, amount))`，在村民头顶直接构造
+/// 一颗值为 `amount` 的球；不是 `ExperienceOrb.award`，不拆分、不取 `level.random`、不并进
+/// 旧球。数量已经由调用方按村民自己的随机源算好（升级再 +5）。
 ///
-/// `Villager.rewardTradeXp`: if `rewardExp`, drop `amount` experience at the villager's
-/// head. The amount was already drawn from the villager's own random by the caller
-/// (plus 5 on a level-up).
+/// `Villager.rewardTradeXp` / `WanderingTrader.rewardTradeXp`: when `rewardExp`,
+/// `addFreshEntity(new ExperienceOrb(level, x, y + 0.5, z, amount))` builds one orb worth
+/// `amount` above the villager; it is not `ExperienceOrb.award`, so there is no split, no
+/// `level.random` draw and no merge. The amount was already drawn from the villager's own
+/// random by the caller (plus 5 on a level-up).
 fn spawn_trade_xp(region: &mut Region, villager_id: i32, amount: i32, reward_exp: bool) {
     if !reward_exp {
         return;
@@ -892,7 +904,7 @@ fn spawn_trade_xp(region: &mut Region, villager_id: i32, amount: i32, reward_exp
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        mc_bamboo_blocks::entity::award(&mut world, position, amount);
+        mc_bamboo_blocks::entity::spawn_experience_orb(&mut world, position, amount);
         world.drain_effects()
     };
     crate::interaction::send_effects(region, None, &effects);

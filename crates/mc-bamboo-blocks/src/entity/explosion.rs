@@ -850,7 +850,12 @@ impl World<'_> {
                 // 26.3 `BlockBehaviour.onExplosionHit` calls `spawnAfterBreak(..., ItemStack.EMPTY, isPlayer)`
                 // first (block experience for player-attributed blasts and infested silverfish),
                 // then `getDrops`.
-                self.spawn_after_break_for_explosion(state, pos, indirect.is_player());
+                self.spawn_after_break(
+                    state,
+                    pos,
+                    &mc_bamboo_protocol::item::ItemStack::empty(),
+                    indirect.is_player(),
+                );
                 // `BeehiveBlock.getDrops`：`THIS_ENTITY` 是点燃的 TNT、苦力怕、凋灵之首、
                 // 凋灵或 TNT 矿车时，先 `emptyAllLivingFromHive(null, state, EMERGENCY)` 再掷表。
                 // `BeehiveBlock.getDrops`: for primed TNT, creeper, wither skull, wither or

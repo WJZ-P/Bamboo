@@ -3304,59 +3304,61 @@ impl<'a> World<'a> {
         self.level.block_loot_drops(state, pos)
     }
 
-    /// `BlockState.spawnAfterBreak` 的随机取数，见 [`Level::spawn_after_break_random`]。
-    pub(crate) fn spawn_after_break_random(&mut self, state: BlockState, pos: BlockPos) {
-        self.note_access(pos, true);
-        self.level.spawn_after_break_random(state, pos);
-    }
-
-    /// `BlockState.spawnAfterBreak` 的完整一层：先跑已有的随机取数（矿石经验），
-    /// 再让 `InfestedBlock` 有机会刷出蠹虫。工具是挖掉方块的那一件。
+    /// 官方 `BlockState.spawnAfterBreak(level, pos, tool, dropExperience)`。
     ///
-    /// The full `BlockState.spawnAfterBreak` layer: the existing random draws
-    /// (ore experience), then the infested block's silverfish spawn.
+    /// `drop_experience` 为真时，经验方块按官方顺序抽经验：`DropExperienceBlock` /
+    /// `RedStoneOreBlock` / 幽匿催化剂 / 感测体 / 尖啸体走 `tryDropExperience`
+    /// （`IntProvider.sample(level.random)`，再过 `processBlockExperience`，精准采集清零），
+    /// 刷怪笼直接 `popExperience(15 + nextInt(15) + nextInt(15))`、不过附魔。值大于 0 且
+    /// `BLOCK_DROPS` 开着时 `ExperienceOrb.award` 在方块中心生成经验球。然后
+    /// `InfestedBlock` 刷蠹虫（不看 `drop_experience`，看工具上的精准采集）。
+    ///
+    /// 官方的调用方：`Block.dropResources` 三个重载都传 `true`，挖掘那一支带玩家扣耐久之前
+    /// 的主手拷贝，`Level.destroyBlock` 和别的直接掉落传空手；爆炸传空手，`drop_experience`
+    /// 是「间接来源是玩家」。没有经验的方块一次切片索引就跳过，不碰随机源。
+    ///
+    /// Vanilla `BlockState.spawnAfterBreak(level, pos, tool, dropExperience)`.
+    ///
+    /// With `drop_experience`, experience blocks sample in vanilla order: `DropExperienceBlock`,
+    /// `RedStoneOreBlock` and the sculk catalyst / sensor / shrieker go through
+    /// `tryDropExperience` (`IntProvider.sample(level.random)`, then `processBlockExperience`,
+    /// which silk touch zeroes), a spawner calls `popExperience(15 + nextInt(15) +
+    /// nextInt(15))` without the enchantment step. A positive amount becomes orbs at the block
+    /// centre through `ExperienceOrb.award` when `BLOCK_DROPS` is on. Then `InfestedBlock`
+    /// spawns its silverfish (regardless of `drop_experience`, but not with silk touch).
+    ///
+    /// Vanilla callers: all three `Block.dropResources` overloads pass `true`; mining passes
+    /// the player's main-hand copy taken before the durability loss, `Level.destroyBlock` and
+    /// the other direct drops an empty hand. Explosions pass an empty hand and set
+    /// `drop_experience` when the indirect source is a player. Blocks without experience skip
+    /// in one slice lookup without touching the random source.
     pub fn spawn_after_break(
         &mut self,
         state: BlockState,
         pos: BlockPos,
         tool: &mc_bamboo_protocol::item::ItemStack,
-    ) {
-        self.spawn_after_break_random(state, pos);
-        crate::entity::mob::infested::spawn_after_break(self, state, pos, tool);
-    }
-
-    /// 爆炸路径的 `BlockState.spawnAfterBreak(level, pos, ItemStack.EMPTY, dropExperience)`：
-    /// `drop_experience`（间接来源是玩家）为真时先按官方顺序抽经验、按 `BLOCK_DROPS` 生成
-    /// 经验球（矿石、幽匿方块和刷怪笼），再跑 `InfestedBlock.spawnAfterBreak` 刷蠹虫
-    /// （不看 `drop_experience`）。工具是空手，`processBlockExperience` 不改值。
-    /// 没有经验的方块一次切片索引就退出，不碰随机源。
-    ///
-    /// Explosion-path `BlockState.spawnAfterBreak(level, pos, ItemStack.EMPTY, dropExperience)`:
-    /// when `drop_experience` (the indirect source is a player) is set, sample and award the
-    /// experience first (ores, sculk blocks and spawners), then run `InfestedBlock`'s
-    /// silverfish spawn regardless. The tool is empty, so `processBlockExperience` leaves the
-    /// amount alone. Blocks without experience exit in a single slice lookup without touching
-    /// the random source.
-    pub(crate) fn spawn_after_break_for_explosion(
-        &mut self,
-        state: BlockState,
-        pos: BlockPos,
         drop_experience: bool,
     ) {
         if drop_experience
             && let Some(spec) = crate::block_experience::spec(state.block_id() as u32)
         {
-            let amount = spec.sample(self.random());
+            self.note_access(pos, true);
+            let sampled = spec.sample(self.random());
+            let amount = if spec.uses_tool_enchantments() {
+                self.level.process_block_experience(tool, sampled)
+            } else {
+                sampled
+            };
+            // `tryDropExperience` 只在值大于 0 时调 `popExperience`；刷怪笼的值至少 15。
+            // `popExperience` 再看 `BLOCK_DROPS`。
+            //
+            // `tryDropExperience` calls `popExperience` only for a positive amount; a spawner's
+            // is at least 15. `popExperience` then checks `BLOCK_DROPS`.
             if amount > 0 && self.block_game_rules().block_drops {
-                crate::entity::award(self, block_center_public(pos), amount);
+                crate::entity::award(self, block_center(pos), amount);
             }
         }
-        crate::entity::mob::infested::spawn_after_break(
-            self,
-            state,
-            pos,
-            &mc_bamboo_protocol::item::ItemStack::empty(),
-        );
+        crate::entity::mob::infested::spawn_after_break(self, state, pos, tool);
     }
 
     /// `getBlockRandomPos`。
@@ -4197,7 +4199,12 @@ impl<'a> World<'a> {
                 self.pop_resource(pos, stack);
             }
         }
-        self.spawn_after_break(state, pos, &mc_bamboo_protocol::item::ItemStack::empty());
+        self.spawn_after_break(
+            state,
+            pos,
+            &mc_bamboo_protocol::item::ItemStack::empty(),
+            true,
+        );
     }
 
     /// `Block.updateOrDestroy`。
@@ -6933,34 +6940,134 @@ mod tests {
         );
     }
 
-    /// 官方 `Level.destroyBlock` 的掉落和 `spawnAfterBreak` 都在写方块之前。
+    /// 官方 `Level.destroyBlock` 的掉落和 `spawnAfterBreak` 都在写方块之前；空手的
+    /// `Level.destroyBlock` 照样给钻石矿的经验。
+    ///
+    /// Vanilla `Level.destroyBlock` drops and runs `spawnAfterBreak` before the write; the
+    /// bare-handed `Level.destroyBlock` still awards a diamond ore's experience.
     #[test]
     fn drops_precede_the_block_write() {
         let mut level = TestLevel::new();
-        level.set(CENTER, BlockState(blocks::STONE));
-        level.loot = vec![ItemStack::new(items::STONE, 2)];
+        level.set(CENTER, BlockState(blocks::DIAMOND_ORE));
+        level.loot = vec![ItemStack::new(items::DIAMOND, 1)];
         let dropped = with_world(&mut level, |world| {
             world.destroy_block(CENTER, true, UPDATE_LIMIT)
         });
         assert!(dropped);
-        // 两次 "drops"/"after_break" 都看到 0 次写入，最后的 "write" 才看到 1 次。
+        // "drops" 和 "block_experience" 都看到 0 次写入，最后的 "write" 才看到 1 次。
+        // "drops" and "block_experience" see no write; the final "write" sees one.
         assert_eq!(level.drop_order.len(), 3);
         assert_eq!(level.drop_order[0].0, "drops");
-        assert_eq!(level.drop_order[1].0, "after_break");
+        assert_eq!(level.drop_order[1].0, "block_experience");
         assert_eq!(level.drop_order[2].0, "write");
         assert!(level.drop_order[..2].iter().all(|(_, writes)| *writes == 0));
         assert_eq!(level.drop_order[2].1, 1);
-        // 掉落堆变成一个物品实体，三个位置 double 照取。
-        assert_eq!(level.entities().len(), 1);
-        assert_eq!(
-            level
-                .entities()
-                .iter()
-                .next()
-                .and_then(|entity| entity.ground().cloned())
-                .map(|item| item.stack),
-            Some(ItemStack::new(items::STONE, 2))
+        // 掉落堆变成一个物品实体，三个位置 double 照取；经验 3..7 至少一颗球。
+        // The stack becomes one item entity; 3..7 experience is at least one orb.
+        let items: Vec<_> = level
+            .entities()
+            .iter()
+            .filter_map(|entity| entity.ground().map(|item| item.stack.clone()))
+            .collect();
+        assert_eq!(items, [ItemStack::new(items::DIAMOND, 1)]);
+        let xp = orb_total(&level);
+        assert!((3..=7).contains(&xp), "diamond ore experience {xp}");
+    }
+
+    /// 世界里所有经验球的值乘个数之和。
+    ///
+    /// The value times count of every experience orb in the level.
+    fn orb_total(level: &TestLevel) -> i32 {
+        level
+            .entities()
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                crate::entity::EntityKind::ExperienceOrb(orb) if !entity.removed => {
+                    Some(orb.value * orb.count)
+                }
+                _ => None,
+            })
+            .sum()
+    }
+
+    /// 没有经验的方块、`dropExperience` 为假的爆炸都不碰随机源，也不问附魔。
+    ///
+    /// A block without experience, or a blast with `dropExperience` false, neither touches
+    /// the random source nor asks for the enchantments.
+    #[test]
+    fn spawn_after_break_without_experience_draws_nothing() {
+        for (state, drop_experience) in [
+            (blocks::STONE, true),
+            (blocks::GLASS, true),
+            (blocks::DIAMOND_ORE, false),
+            (blocks::SPAWNER, false),
+        ] {
+            let mut level = TestLevel::new();
+            let seed = level.random().source().seed();
+            with_world(&mut level, |world| {
+                world.spawn_after_break(
+                    BlockState(state),
+                    CENTER,
+                    &ItemStack::empty(),
+                    drop_experience,
+                );
+            });
+            assert_eq!(level.random().source().seed(), seed, "{state}");
+            assert!(level.drop_order.is_empty(), "{state}");
+            assert!(level.entities().is_empty(), "{state}");
+        }
+    }
+
+    /// 刷怪笼直接 `popExperience`，不过 `processBlockExperience`；矿石和幽匿方块过。
+    /// `BLOCK_DROPS` 关着时照样抽数，只是不生成球。
+    ///
+    /// A spawner calls `popExperience` directly, skipping `processBlockExperience`; ores and
+    /// sculk blocks go through it. With `BLOCK_DROPS` off the amount is still sampled, but no
+    /// orb appears.
+    #[test]
+    fn spawner_experience_skips_the_enchantment_step() {
+        let mut level = TestLevel::new();
+        with_world(&mut level, |world| {
+            world.spawn_after_break(
+                BlockState(blocks::SPAWNER),
+                CENTER,
+                &ItemStack::empty(),
+                true,
+            );
+        });
+        assert!(level.drop_order.is_empty());
+        let xp = orb_total(&level);
+        assert!((15..=43).contains(&xp), "spawner experience {xp}");
+
+        let mut level = TestLevel::new();
+        with_world(&mut level, |world| {
+            world.spawn_after_break(
+                BlockState(blocks::SCULK_CATALYST),
+                CENTER,
+                &ItemStack::empty(),
+                true,
+            );
+        });
+        assert_eq!(level.drop_order, [("block_experience", 0)]);
+        assert_eq!(orb_total(&level), 5);
+
+        let mut level = TestLevel::new();
+        level.rules.block_drops = false;
+        let seed = level.random().source().seed();
+        with_world(&mut level, |world| {
+            world.spawn_after_break(
+                BlockState(blocks::SPAWNER),
+                CENTER,
+                &ItemStack::empty(),
+                true,
+            );
+        });
+        assert_ne!(
+            level.random().source().seed(),
+            seed,
+            "the two nextInt(15) are drawn"
         );
+        assert!(level.entities().is_empty());
     }
 
     /// `dropResources` 为假时既不算掉落也不调 `spawnAfterBreak`，但仍写方块。

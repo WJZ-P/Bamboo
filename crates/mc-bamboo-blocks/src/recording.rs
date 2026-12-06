@@ -2589,10 +2589,11 @@ impl Level for Recording<'_> {
         value
     }
 
-    fn spawn_after_break_random(&mut self, state: BlockState, pos: BlockPos) {
-        let _ = (state, pos);
-        self.uncacheable(Uncacheable::Random);
-        self.level.spawn_after_break_random(state, pos);
+    // 只看工具上的附魔，是纯函数；前面抽经验的那次 `random()` 已经记成不可缓存。
+    // A pure function of the tool's enchantments; the `random()` that sampled the amount
+    // has already marked the trigger uncacheable.
+    fn process_block_experience(&mut self, tool: &ItemStack, amount: i32) -> i32 {
+        self.level.process_block_experience(tool, amount)
     }
 
     fn dispenser_targets(&self) -> Vec<EquipTarget> {

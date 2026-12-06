@@ -313,7 +313,9 @@ fn retrieve_hook(region: &mut Region, id: PlayerId, hook_uid: i32, rod: &ItemSta
                 item_entity.delta = item_vel;
                 world.add_prepared_entity(item_entity);
                 let xp = hook_entity.random.next_int_bounded(6) + 1;
-                world.spawn_entity(Entity::experience_orb(orb_pos, xp));
+                // `new ExperienceOrb(level, x, y + 0.5, z + 0.5, xp)`：直接构造一颗球，不是 `award`。
+                // `new ExperienceOrb(level, x, y + 0.5, z + 0.5, xp)`: one orb, not `award`.
+                mc_bamboo_blocks::entity::spawn_experience_orb(&mut world, orb_pos, xp);
                 if is_fish {
                     fish_caught_count += 1;
                 }

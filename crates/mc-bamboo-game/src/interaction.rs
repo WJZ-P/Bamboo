@@ -2665,6 +2665,9 @@ mod consume_tests;
 mod exhaustion_tests;
 
 #[cfg(test)]
+mod experience_tests;
+
+#[cfg(test)]
 mod rule_effect_tests;
 
 /// `ServerGamePacketListenerImpl.handleInteract`：官方先校验实体存在、世界边界和够距，

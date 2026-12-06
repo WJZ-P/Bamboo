@@ -1868,8 +1868,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   场景里玩家站得够远不会死。
   TNT 爆炸在换成空气之前按 `getDrops` 收集掉落，整圈方块处理完再 `popResource`；`tntExplosionDropDecay` 默认是假，
   所以不传爆炸半径，`explosion_decay` 不取数。TNT 自己的 `dropFromExplosion` 是假，不掉 TNT 物品。
-  容器被炸开时，`dropContents` 仍在这一圈里、在后面 TNT 的引信之前取 `level.random`。不调用 `spawnAfterBreak`：
-  矿石和刷怪笼的经验随机数不取，虫蚀方块也不生成蠹虫。掉落物上的战利品组件按统一的
+  容器被炸开时，`dropContents` 仍在这一圈里、在后面 TNT 的引信之前取 `level.random`。掉落之前照官方
+  `onExplosionHit` 调 `spawnAfterBreak(level, pos, 空手, 间接来源是玩家)`：玩家点的 TNT 才给矿石、幽匿方块和刷怪笼的经验，
+  虫蚀方块不论来源都生成蠹虫。掉落物上的战利品组件按统一的
   `JSON → NBT → 组件补丁` 转换写回，解不开的那一项记一条警告后丢掉。方块掉落求值时把方块实体
   的 `collectComponents` 结果作为 `BLOCK_ENTITY` 参数传给 `copy_components`，所以装了东西、改过名的潜影盒
   （以及带图案的旗帜、带纹样的陶罐）炸开后掉出来的物品仍带着那些组件；创造模式挖非空潜影盒按官方
@@ -1971,7 +1972,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   掉落上由战利品函数写出的组件
   经统一的 `JSON → NBT → 组件补丁` 转换写进物品堆，解不开的单项丢掉并记警告；`/loot` 和开箱填充也用这一份转换。
   近战命中和收回钓线按各自的武器、命中或钓取结果扣耐久；玩家受伤时头盔和盔甲照官方扣（见下），盾牌只在格挡时按 `blocks_attacks` 扣（见「盾牌和不死图腾」），弓和弩射出一发扣一点，滑翔装备每 20 刻扣一点，创造模式免耐久消耗。实体死亡已按战利品表掉落，开箱也已经接上（见下一段）。
-  破坏有经验掉落的方块还会走 `spawnAfterBreak`，按经验范围和工具附魔取值；允许方块掉落时，在方块中心生成相应的经验球。
+  挖掉矿石、红石矿、幽匿块 / 催化剂 / 感测体 / 尖啸体和刷怪笼时，掉落之后走 `spawnAfterBreak(level, pos, 工具, true)`：
+  矿石和幽匿方块按经验范围从世界随机源取值，再过工具附魔的 `processBlockExperience`（精准采集清零）；刷怪笼取
+  `15 + nextInt(15) + nextInt(15)`、不过附魔，精准采集照样给。`blockDrops` 开着时按 `ExperienceOrb.award` 在方块中心
+  拆成经验球，每颗先试着并进附近同值的旧球。工具不对、创造和旁观模式不调 `playerDestroy`，没有经验；
+  `/setblock … destroy`、`/fill … destroy` 这类空手的 `Level.destroyBlock` 也给经验。繁殖、钓鱼和村民 / 流浪商人交易
+  照官方直接构造一颗球，不拆分也不合并。
   冒险模式按官方 `Player.blockActionRestricted` 判定：主手的 `can_break` 能匹配这一格才挖得动；放置按官方
   `ItemStack.useOn` 的检查，`can_place_on` 能匹配点到的方块才放得下。旁观模式挖不动。旁观者右键传送门时，
   交互处理直接提示 `spectator.cannot_teleport`，没有查找出口。
