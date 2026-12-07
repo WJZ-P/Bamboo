@@ -607,8 +607,20 @@ place / destroy、侦测器的 tick），全部只差重放时少发的 111 个 
 这只影响 `has_game_event_observers()` 快速判断能不能命中，属于另一处性能问题。
 
 **验收**：`oracle java --weather clear --redstone-cache` 70 fail → 0 fail，重放统计不变
-（7153 triggers / 436 replays / 304 records）；新单测
-`cache_run::tests::a_replayed_piston_still_vibrates_a_nearby_sculk_sensor`：先在没有感测体时录下
-活塞伸出、收回，再在隔壁区块放感测体，第二次伸出必须真的走重放，感测体逐刻和解释执行相同、
-最后被激活，发出的游戏事件序列逐个相同（改前这台带登记表的世界一次也重放不了）。
+（7153 triggers / 436 replays / 304 records / 6258 rejected）。两条新单测：
+
+- `cache_run::tests::a_replayed_piston_still_vibrates_a_nearby_sculk_sensor`：先在没有感测体时录下
+  活塞伸出、收回，再在隔壁区块放感测体，第二次伸出必须真的走重放，感测体逐刻和解释执行相同、
+  最后被激活，发出的游戏事件序列逐个相同（改前这台带登记表的世界一次也重放不了）；
+- `cache_run::tests::a_piston_heard_while_recording_is_not_cached`：录制时感测体就在旁边，
+  伸出既不录也不重放，感测体和事件序列照样和解释执行相同。
+
 单元测试世界 `TestLevel` 为此补了逐格现算的 `section_hash`，守卫能比段哈希。
+
+**性能**：命中率不变——`cache_diff 4000` 和 `cache_diff 4000 immediate` 十台机器的触发、命中、
+记录、拒绝、缓存字节数和修前逐字相同，0 刻不一致；方块对拍的重放统计也相同。纯信号机器不发
+游戏事件，走的代码和修前一样。`cache_bench 4000 5` 在负载 19–24 的机器上和修前（`2d422b840`）
+交替各跑两轮、取最小，「开」那一列修后 / 修前是 0.987–1.022，都在同机噪声里，红石线阵列
+40.55×（修前同轮 38.59×）。真正多做事的只有活塞门（每次伸缩多一条效果、重放多一次快速判断）：
+`immediate` 下四轮取最小，开缓存 3040.8 → 3057.3 ns/刻（+0.5%），各轮开 / 关比修前 0.90–0.92、
+修后 0.90–0.98，量不出差别（负载 19–45）。
