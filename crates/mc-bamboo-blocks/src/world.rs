@@ -3350,7 +3350,7 @@ impl<'a> World<'a> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> bool {
-        use crate::entity::{EntityKind, KindPublic, minecart::MinecartKind};
+        use crate::entity::KindPublic;
         let Some(public) = self.level.entity_public(uid) else {
             return false;
         };
@@ -3358,105 +3358,19 @@ impl<'a> World<'a> {
             KindPublic::Painting(_)
             | KindPublic::Cushion(_)
             | KindPublic::ItemFrame(_)
-            | KindPublic::LeashKnot { .. } => {
-                return self.hurt_hanging(
-                    uid,
-                    crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true)
-                        .with_source(source.attacker),
-                );
-            }
-            KindPublic::EndCrystal(_) => return self.hurt_mob(uid, source, amount),
-            KindPublic::Boat(_) | KindPublic::Minecart(_) => {}
-            _ => return false,
-        }
-        let Some(mut entity) = self.level.take_entity(uid) else {
-            return false;
-        };
-        let (damage, container) = match &mut entity.kind {
-            EntityKind::Boat(boat) => {
-                boat.hurt_dir = -boat.hurt_dir;
-                boat.hurt_time = 10;
-                boat.damage += amount * 10.0;
-                (boat.damage, boat.chest.is_some())
-            }
-            EntityKind::Minecart(cart) => {
-                cart.hurt_dir = -cart.hurt_dir;
-                cart.hurt_time = 10;
-                cart.damage += amount * 10.0;
-                (cart.damage, cart.is_container())
-            }
-            _ => {
-                self.level.put_entity(entity);
-                return false;
-            }
-        };
-        let position = entity.position;
-        self.game_event(
-            crate::game_event::GameEvent::EntityDamage,
-            position,
-            crate::game_event::dispatch::EventContext {
-                source_entity: source.attacker,
-                ..Default::default()
-            },
-        );
-        if damage <= 40.0 {
-            self.level.put_entity(entity);
-            return true;
-        }
-        if let EntityKind::Minecart(cart) = &mut entity.kind
-            && cart.kind() == MinecartKind::Tnt
-            && (entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z)
-                >= f64::from(0.01_f32)
-        {
-            if cart.fuse < 0 {
-                cart.fuse = entity.random.next_int_bounded(20) + entity.random.next_int_bounded(20);
-            }
-            self.level.put_entity(entity);
-            return true;
-        }
-        if container {
-            self.level.put_entity(entity);
-            self.unpack_entity_container_loot_table(uid);
-            let Some(filled) = self.level.take_entity(uid) else {
-                return true;
-            };
-            entity = filled;
-        }
-        entity
-            .with_leashable(|me, boat| crate::entity::mob::leash::drop_leash_world(self, me, boat));
-        let (stack, contents) = match &entity.kind {
-            EntityKind::Boat(boat) => (
-                boat.drop_stack(),
-                boat.chest
-                    .as_ref()
-                    .map(|chest| chest.items.as_slice())
-                    .unwrap_or_default(),
+            | KindPublic::LeashKnot { .. } => self.hurt_hanging(
+                uid,
+                crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true)
+                    .with_source(source.attacker),
             ),
-            EntityKind::Minecart(cart) => (cart.drop_stack(), cart.items.as_slice()),
-            _ => {
-                self.level.put_entity(entity);
-                return true;
+            KindPublic::EndCrystal(_) => self.hurt_mob(uid, source, amount),
+            // 载具走和爆炸、投射物同一个 `VehicleEntity.hurtServer`。
+            // Vehicles take the same `VehicleEntity.hurtServer` as explosions and projectiles.
+            KindPublic::Boat(_) | KindPublic::Minecart(_) => {
+                self.hurt_vehicle(uid, &source, amount, None)
             }
-        };
-        self.game_event(
-            crate::game_event::GameEvent::EntityDie,
-            position,
-            crate::game_event::dispatch::EventContext {
-                source_entity: Some(uid),
-                ..Default::default()
-            },
-        );
-        if self.level.block_game_rules().entity_drops {
-            self.spawn_at_location(position, stack);
+            _ => false,
         }
-        for item in contents.iter().filter(|item| !item.is_empty()) {
-            self.spawn_at_location(position, item.clone());
-        }
-        self.eject_passengers_of(&entity);
-        entity.discard();
-        self.level.put_entity(entity);
-        self.remove_entity(uid);
-        true
     }
 
     /// 挑落骑手时解除乘坐关系。 / Detach a rider struck by a dismounting spear.
@@ -5393,6 +5307,20 @@ impl<'a> World<'a> {
         true
     }
 
+    /// 没有投射物的 `VehicleEntity.hurtServer`：玩家攻击、矛这类直接伤害走这里，和爆炸、投射物
+    /// 共用 [`World::hurt_vehicle`]。返回 `hurtServer` 的结果。
+    ///
+    /// `VehicleEntity.hurtServer` without a projectile: player attacks and spears land here and
+    /// share [`World::hurt_vehicle`] with explosions and projectiles.
+    pub fn hurt_vehicle_directly(
+        &mut self,
+        id: EntityUid,
+        source: &crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> bool {
+        self.hurt_vehicle(id, source, amount, None)
+    }
+
     /// `Containers.dropContents(level, entity, container)`：解包战利品表后，从第 0 格到最后
     /// 一格（空格也算）在载具坐标调 `dropItemStack`。
     ///
@@ -7164,7 +7092,7 @@ mod tests {
                 };
                 assert_eq!((damage, time), (40.0, 10));
                 assert!(world.hurt_spear_nonliving(uid, source, 1.0));
-                assert!(world.entity(uid).is_none());
+                assert!(world.entity(uid).is_none_or(|entity| entity.removed));
             }
         });
     }

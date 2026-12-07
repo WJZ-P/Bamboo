@@ -382,11 +382,7 @@ pub fn replay_named_vehicle(item: i32, name: &Tag) -> Result<NamedVehicleSample,
         }
     }
     let reloaded = write_entity(&reloaded).map_err(|error| error.to_string())?;
-    if is_boat {
-        crate::player_hurt::hurt_boat(&mut region, id, uid, 5.0);
-    } else {
-        crate::player_hurt::hurt_minecart(&mut region, id, uid, 5.0);
-    }
+    crate::player_hurt::hurt_vehicle(&mut region, id, uid, 5.0);
     let drops = region
         .entities
         .iter()
@@ -421,11 +417,10 @@ pub struct VehicleAttackSample {
     pub sensor_frames: Vec<[i32; 3]>,
 }
 
-/// 在真实 `Region` 里让玩家走 `player_hurt::hurt_boat` / `hurt_minecart` 打载具，
-/// 观察游戏事件和幽匿感测体响应。
+/// 在真实 `Region` 里让玩家走 `player_hurt::hurt_vehicle` 打载具，观察游戏事件和幽匿感测体响应。
 ///
-/// Attack a boat or minecart through the real `player_hurt::hurt_boat` /
-/// `hurt_minecart` path inside a `Region` and record game events and sensor frames.
+/// Attack a boat or minecart through the real `player_hurt::hurt_vehicle` path inside a
+/// `Region` and record game events and sensor frames.
 pub fn replay_vehicle_attack(is_boat: bool, creative: bool, amount: f32) -> VehicleAttackSample {
     use mc_bamboo_blocks::{
         BlockState,
@@ -475,11 +470,7 @@ pub fn replay_vehicle_attack(is_boat: bool, creative: bool, amount: f32) -> Vehi
         world.spawn_entity(entity)
     };
     region.game_event_listeners.observed = Some(Vec::new());
-    if is_boat {
-        crate::player_hurt::hurt_boat(&mut region, id, uid, amount);
-    } else {
-        crate::player_hurt::hurt_minecart(&mut region, id, uid, amount);
-    }
+    crate::player_hurt::hurt_vehicle(&mut region, id, uid, amount);
     let target_alive = region
         .entities
         .public_at(uid)
@@ -524,6 +515,148 @@ pub fn replay_vehicle_attack(is_boat: bool, creative: bool, amount: f32) -> Vehi
         drops,
         events,
         sensor_frames,
+    }
+}
+
+/// 玩家攻击运输船、运输矿车、TNT 矿车的取样：存活、伤害、引信、按生成顺序的掉落、音效、
+/// 实体事件和游戏事件（有无来源）。
+///
+/// Sample from a player hitting a chest boat, chest minecart or TNT minecart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehiclePlayerHurtSample {
+    pub target_alive: bool,
+    pub damage: f32,
+    pub fuse: i32,
+    pub drops: Vec<[i32; 2]>,
+    pub sounds: Vec<i32>,
+    pub entity_events: Vec<i32>,
+    pub events: Vec<(mc_bamboo_blocks::game_event::GameEvent, bool)>,
+}
+
+/// 在真实 `Region` 里让玩家走 `player_hurt::hurt_vehicle` 打 `name` 指定的载具
+/// （`chest_boat`、`chest_minecart`、`tnt_minecart_moving`、`tnt_minecart_still`，带
+/// `_creative` 后缀时是创造模式）。
+///
+/// Hit the vehicle `name` names through the real `player_hurt::hurt_vehicle` path.
+pub fn replay_vehicle_player_hurt(name: &str) -> VehiclePlayerHurtSample {
+    use mc_bamboo_blocks::{
+        Effect,
+        entity::{JavaRandom, minecart::MinecartKind},
+    };
+
+    let creative = name.ends_with("_creative");
+    let mut region = Region::new(2, 20, false);
+    for x in 0..=11 {
+        for z in -2..=2 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::OBSIDIAN);
+        }
+    }
+    let id = PlayerId(1);
+    let player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "VehicleHurtOracle".to_owned(),
+        if creative {
+            GameMode::Creative
+        } else {
+            GameMode::Survival
+        },
+        ClientInformation::default(),
+        Vec3::new(3.0, 64.0, 0.5),
+    );
+    region.insert_player(player);
+    region.links.add(id, Box::new(Capture::default()));
+
+    let at = Vec3::new(4.5, 64.0, 0.5);
+    let uid = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let mut entity = if name.contains("_chest_boat") {
+            let mut boat = Entity::boat(ids::OAK_CHEST_BOAT, at);
+            if let EntityKind::Boat(data) = &mut boat.kind
+                && let Some(chest) = data.chest.as_mut()
+            {
+                chest.items[0] = ItemStack::new(items::DIAMOND, 3);
+                chest.items[5] = ItemStack::new(items::BREAD, 1);
+                chest.items[26] = ItemStack::new(items::IRON_INGOT, 7);
+            }
+            boat
+        } else if name.contains("_chest_minecart") {
+            let mut cart = Entity::minecart(MinecartKind::Chest, at);
+            if let EntityKind::Minecart(data) = &mut cart.kind {
+                data.items[1] = ItemStack::new(items::EMERALD, 2);
+                data.items[20] = ItemStack::new(items::APPLE, 4);
+            }
+            cart
+        } else {
+            let mut cart = Entity::minecart(MinecartKind::Tnt, at);
+            if name.ends_with("_moving") {
+                cart.delta = Vec3::new(0.3, 0.0, 0.0);
+            }
+            cart
+        };
+        entity.random = JavaRandom::new(91);
+        let uid = world.spawn_entity(entity);
+        world.with_entity_mut(uid, &mut |entity| entity.random = JavaRandom::new(91));
+        uid
+    };
+    let before: Vec<i32> = region.entities.iter().map(|entity| entity.id).collect();
+    region.game_event_listeners.observed = Some(Vec::new());
+    let amount = if creative { 1.0 } else { 5.0 };
+    let effects = crate::player_hurt::hurt_vehicle_effects(&mut region, id, uid, amount);
+    crate::interaction::send_effects(&mut region, Some(id), &effects);
+
+    let mut sounds = Vec::new();
+    let mut entity_events = Vec::new();
+    for effect in &effects {
+        match effect {
+            Effect::Sound { sound, .. } => sounds.push(*sound),
+            Effect::EntityEvent { event, .. } => entity_events.push(i32::from(*event)),
+            _ => {}
+        }
+    }
+    let target = region.entities.iter().find(|entity| entity.id == uid);
+    let target_alive = target.as_ref().is_some_and(|entity| !entity.removed);
+    let (damage, fuse) = target.map_or((0.0, -1), |entity| match &entity.kind {
+        EntityKind::Boat(boat) => (boat.damage, -1),
+        EntityKind::Minecart(cart) => (
+            cart.damage,
+            if cart.kind() == MinecartKind::Tnt {
+                cart.fuse
+            } else {
+                -1
+            },
+        ),
+        _ => (0.0, -1),
+    });
+    let mut spawned: Vec<(i32, [i32; 2])> = region
+        .entities
+        .iter()
+        .filter(|entity| !before.contains(&entity.id))
+        .filter_map(|entity| {
+            let stack = &entity.ground()?.stack;
+            Some((entity.id, [stack.item, stack.count]))
+        })
+        .collect();
+    spawned.sort_unstable_by_key(|(uid, _)| *uid);
+    let events = region
+        .game_event_listeners
+        .observed
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(event, _, context)| (event, context.source_entity.is_some()))
+        .collect();
+    VehiclePlayerHurtSample {
+        target_alive,
+        damage,
+        fuse,
+        drops: spawned.into_iter().map(|(_, drop)| drop).collect(),
+        sounds,
+        entity_events,
+        events,
     }
 }
 

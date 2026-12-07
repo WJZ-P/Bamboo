@@ -109,6 +109,7 @@ mod trial_spawner;
 mod undead_horse;
 mod vault;
 mod vehicle_combat;
+mod vehicle_player_hurt;
 mod village_spawn;
 mod villager;
 mod villager_life;
@@ -277,6 +278,7 @@ enum Line {
     ProjectileAttached(Box<projectile_attached::ProjectileAttachedCase>),
     WindChargeLastHurt(Box<wind_charge_last_hurt::WindChargeLastHurtCase>),
     BoatBubble(Box<boat_bubble::BoatBubbleCase>),
+    VehiclePlayerHurt(Box<vehicle_player_hurt::VehiclePlayerHurtCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3020,6 +3022,7 @@ impl Report {
                 Line::ProjectileAttached(case) => self.replay_projectile_attached(&case),
                 Line::WindChargeLastHurt(case) => self.replay_wind_charge_last_hurt(&case),
                 Line::BoatBubble(case) => self.replay_boat_bubble(&case),
+                Line::VehiclePlayerHurt(case) => self.replay_vehicle_player_hurt(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

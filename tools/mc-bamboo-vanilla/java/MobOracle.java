@@ -420,6 +420,9 @@ public final class MobOracle {
             if (only == null || "boat_bubble".startsWith(only) || only.startsWith("boat_bubble")) {
                 cases += playBoatBubble(official, out, only);
             }
+            if (only == null || "vehicle_player_hurt".startsWith(only) || only.startsWith("vehicle_player_hurt")) {
+                cases += playVehiclePlayerHurt(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -30582,6 +30585,126 @@ public final class MobOracle {
                     + ",\"targetHealthBits\":" + targetHealthBits
                     + ",\"lastHurt\":" + lastHurt
                     + ",\"lastHurtAge\":" + lastHurtAge + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 玩家攻击运输船、运输矿车、TNT 矿车：`VehicleEntity.hurtServer(playerAttack)`。摧毁时容器先
+     * `Containers.dropContents`（逐格 `dropItemStack`），再 `kill` 发 `ENTITY_DIE`、掉载具物品；
+     * 快速的 TNT 矿车只点引信（实体事件 70、点燃音效）。比存活、伤害、引信、按生成顺序的掉落、
+     * 音效、实体事件和游戏事件（名字和有无来源）。
+     *
+     * A player hitting chest boats, chest minecarts and TNT minecarts through
+     * `VehicleEntity.hurtServer(playerAttack)`: containers spill first, then `kill` posts
+     * `ENTITY_DIE` and the vehicle item drops; a fast TNT minecart only primes its fuse.
+     */
+    private static int playVehiclePlayerHurt(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "vehicle_player_hurt_chest_boat",
+                "vehicle_player_hurt_chest_boat_creative",
+                "vehicle_player_hurt_chest_minecart",
+                "vehicle_player_hurt_tnt_minecart_moving",
+                "vehicle_player_hurt_tnt_minecart_still",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean creative = name.endsWith("_creative");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.gameEventDetailLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            List<Integer> entityEvents = new ArrayList<>();
+            for (int x = 0; x <= 11; x++) {
+                for (int z = -2; z <= 2; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "VehicleHurtOracle"), ClientInformation.createDefault());
+            player.setId(FIRST_ID + 1024);
+            if (creative) {
+                player.getAbilities().instabuild = true;
+            }
+            player.setPos(3.0, 64.0, 0.5);
+            world.playersList().add(player);
+            world.tracked.add(player);
+
+            world.nextId = FIRST_ID;
+            Entity target;
+            float amount = creative ? 1.0F : 5.0F;
+            if (name.contains("_chest_boat")) {
+                var boat = new net.minecraft.world.entity.vehicle.boat.ChestBoat(
+                        EntityTypes.OAK_CHEST_BOAT, world, () -> Items.OAK_CHEST_BOAT);
+                boat.setItem(0, new ItemStack(Items.DIAMOND, 3));
+                boat.setItem(5, new ItemStack(Items.BREAD, 1));
+                boat.setItem(26, new ItemStack(Items.IRON_INGOT, 7));
+                target = boat;
+            } else if (name.contains("_chest_minecart")) {
+                var cart = new net.minecraft.world.entity.vehicle.minecart.MinecartChest(
+                        EntityTypes.CHEST_MINECART, world);
+                cart.setItem(1, new ItemStack(Items.EMERALD, 2));
+                cart.setItem(20, new ItemStack(Items.APPLE, 4));
+                target = cart;
+            } else {
+                var cart = new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(
+                        EntityTypes.TNT_MINECART, world);
+                if (name.endsWith("_moving")) {
+                    cart.setDeltaMovement(0.3, 0.0, 0.0);
+                }
+                target = cart;
+            }
+            target.setId(FIRST_ID);
+            target.setPos(4.5, 64.0, 0.5);
+            setRandom(target, 91L);
+            world.tracked.add(target);
+            world.packets = packet -> {
+                if (packet instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket event) {
+                    entityEvents.add((int) event.getEventId());
+                }
+            };
+            world.gameEventDetailLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+
+            target.hurtServer(world, world.damageSources().playerAttack(player), amount);
+
+            boolean targetAlive = !target.isRemoved();
+            float damage = target instanceof net.minecraft.world.entity.vehicle.VehicleEntity ve ? ve.getDamage() : 0.0F;
+            int fuse = target instanceof net.minecraft.world.entity.vehicle.minecart.MinecartTNT mt ? mt.getFuse() : -1;
+            StringBuilder drops = new StringBuilder("[");
+            boolean first = true;
+            for (Entity e : world.spawned) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity ie) {
+                    if (!first) drops.append(',');
+                    first = false;
+                    drops.append('[').append(BuiltInRegistries.ITEM.getId(ie.getItem().getItem()))
+                            .append(',').append(ie.getItem().getCount()).append(']');
+                }
+            }
+            drops.append(']');
+            JsonArray soundsArr = new JsonArray();
+            for (long[] sound : world.soundLog) soundsArr.add((int) sound[0]);
+            JsonArray eventsArr = new JsonArray();
+            for (String ev : world.gameEventDetailLog) {
+                String[] parts = ev.substring(0, ev.indexOf('@')).split("\\|");
+                eventsArr.add(parts[0] + ":" + parts[1]);
+            }
+            JsonArray entityEventsArr = new JsonArray();
+            for (int ev : entityEvents) entityEventsArr.add(ev);
+            out.write("{\"type\":\"vehiclePlayerHurt\",\"name\":" + jsonString(name)
+                    + ",\"targetAlive\":" + targetAlive
+                    + ",\"damageBits\":" + Float.floatToRawIntBits(damage)
+                    + ",\"fuse\":" + fuse
+                    + ",\"drops\":" + drops
+                    + ",\"sounds\":" + soundsArr
+                    + ",\"entityEvents\":" + entityEventsArr
+                    + ",\"events\":" + eventsArr + "}\n");
             written++;
         }
         out.flush();
