@@ -131,7 +131,7 @@ impl World<'_> {
         let block_count = broken.len() as i32;
         // `hurtEntities` 在打乱方块之前，而且不取 `level.random`。
         // `hurtEntities` runs before the block list is shuffled and does not draw `level.random`.
-        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        crate::entity::item::hurt_items_by_explosion(self, center, radius, owner);
         let source_in_water = self
             .block_state(BlockPos::containing(source.position))
             .fluid()
@@ -535,7 +535,7 @@ impl World<'_> {
         );
         let mut broken = self.calculate_exploded_positions(center, radius, None, resistance_cap);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        crate::entity::item::hurt_items_by_explosion(self, center, radius, damage.attacker);
         let source_in_water = match &source.kind {
             KindPublic::Mob(mob) => mob.in_water,
             _ => self
@@ -633,7 +633,7 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken = self.calculate_exploded_positions(center, 5.0, water_resistance, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, 5.0);
+        crate::entity::item::hurt_items_by_explosion(self, center, 5.0, None);
         crate::entity::hanging::hurt_hanging_by_explosion(self, center, 5.0, false, false);
         let mut damage = DamageSource::environment(DamageKind::BadRespawnPoint);
         damage.position = Some(center);
@@ -677,7 +677,7 @@ impl World<'_> {
         );
         let mut broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        crate::entity::item::hurt_items_by_explosion(self, center, radius, damage.attacker);
         crate::entity::hanging::hurt_hanging_by_explosion_with_source(
             self,
             center,
@@ -728,7 +728,7 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken = self.calculate_exploded_positions(center, RADIUS, None, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, RADIUS);
+        crate::entity::item::hurt_items_by_explosion(self, center, RADIUS, None);
         crate::entity::hanging::hurt_hanging_by_explosion(self, center, RADIUS, false, false);
         let damage = DamageSource::environment(DamageKind::Explosion);
         let hit_players = hurt_living_by_explosion(self, None, damage, center, RADIUS);
@@ -763,7 +763,9 @@ impl World<'_> {
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, source, None);
         let broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
-        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        // `explosion(crystal, null)`：`getEntity()` 为空。
+        // `explosion(crystal, null)`: `getEntity()` is null.
+        crate::entity::item::hurt_items_by_explosion(self, center, radius, None);
         if rules.mob_griefing {
             crate::entity::hanging::hurt_hanging_by_explosion(self, center, radius, false, false);
         }
@@ -860,10 +862,6 @@ impl World<'_> {
         // `interactWithBlocks`：先收齐掉落，整圈方块处理完才 `popResource`。
         // `interactWithBlocks` collects drops, then `popResource`s them after every block.
         let mut drops = Vec::new();
-        // 这次爆炸从蜂巢里放出的蜂；实体 tick 里它们还在待并入队列，激怒时要补进去。
-        // Bees this blast released; during an entity tick they are still pending, so
-        // `angerNearbyBees` is handed them explicitly.
-        let mut released = Vec::new();
         for pos in broken.iter().copied() {
             let state = self.block_state(pos);
             if state.is_air() {
@@ -914,7 +912,8 @@ impl World<'_> {
                 if is_hive
                     && source_type
                         .is_some_and(crate::behaviour::machines::beehive_entity::is_blast_source)
-                    && let Some(bees) = self.with_block_entity::<
+                {
+                    self.with_block_entity::<
                         crate::behaviour::machines::beehive_entity::BeehiveEntity,
                         _,
                     >(pos, |hive, world| {
@@ -923,10 +922,8 @@ impl World<'_> {
                             state,
                             crate::behaviour::machines::beehive_entity::ReleaseStatus::Emergency,
                             None,
-                        )
-                    })
-                {
-                    released.extend(bees);
+                        );
+                    });
                 }
                 if let Some(drop_state) = self.effective_drop_state(state, pos) {
                     let stacks = match decay {
@@ -946,13 +943,13 @@ impl World<'_> {
             if was_tnt {
                 self.spawn_short_fuse_tnt_with_owner(pos, indirect.player);
             }
-            // `BeehiveBlock.onExplosionHit`：`super.onExplosionHit` 之后激怒附近蜜蜂（包含刚放出的）。
-            // `BeehiveBlock.onExplosionHit`: anger nearby bees (including just-released ones)
-            // after `super.onExplosionHit`.
+            // `BeehiveBlock.onExplosionHit`：`super.onExplosionHit` 之后激怒附近蜜蜂。刚放出的蜂
+            // 当场入表，和官方 `addFreshEntity` 一样一起被查到。
+            // `BeehiveBlock.onExplosionHit`: anger nearby bees after `super.onExplosionHit`.
+            // Just-released bees entered the table at once and are found with the rest,
+            // as with vanilla `addFreshEntity`.
             if is_hive {
-                crate::behaviour::machines::beehive_entity::anger_nearby_bees_with(
-                    self, pos, &released,
-                );
+                crate::behaviour::machines::beehive_entity::anger_nearby_bees(self, pos);
             }
         }
         for (pos, stack) in drops {

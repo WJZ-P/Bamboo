@@ -1340,8 +1340,17 @@ fn run_single_entity(
     let mut me = Entity::from_public_ref_and_state(public, state);
     let uid = shared.uids[index];
     let chunk = ChunkPos::containing(me.position.x, me.position.z);
-    if !me.removed && !blocks.chunk_ticks_entities(chunk) {
-        if blocks.chunk_has_entity_ticking_status(chunk) {
+    // 名单在刻初拍下，已经离场却还没离表的行也在里面。官方 `ServerLevel.tick` 交给
+    // `entityTickList.forEach` 的回调第一句就是 `if (entity.isRemoved()) return;`：
+    // 不再 tick，落地时按 `removed` 离表。和冻结区块的实体共用一条提前返回的路，
+    // 常用路径不多一处整行搬动。
+    // The list is taken at tick start and may hold a row that is already removed
+    // but not yet out of the table. Vanilla's `entityTickList.forEach` callback
+    // starts with `if (entity.isRemoved()) return;`: no tick, and commit drops it.
+    // It shares the early return of a frozen chunk's entity, so the common path
+    // gains no extra move of the whole row.
+    if me.removed || !blocks.chunk_ticks_entities(chunk) {
+        if !me.removed && blocks.chunk_has_entity_ticking_status(chunk) {
             with_entity_blocks(blocks, uid, |blocks| {
                 let mut ctx = ParallelCtx {
                     uid,
@@ -1553,7 +1562,14 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             root_frozen = !me.removed
                 && !blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z));
         }
-        if root_frozen {
+        // 已经离场却还在刻初名单里的行不再 tick：根是 `forEach` 回调的
+        // `isRemoved` 检查，乘客是 `tickPassenger` 开头的同一检查。落地时离表。
+        // 和冻结的树共用一条路。
+        // A row already removed but still on the tick-start list does not tick:
+        // the `isRemoved` check of the `forEach` callback for a root, the same
+        // check at the top of `tickPassenger` for a passenger. Commit drops it.
+        // It shares the path of a frozen tree.
+        if root_frozen || me.removed {
             if !me.removed
                 && blocks.chunk_has_entity_ticking_status(ChunkPos::containing(
                     me.position.x,
