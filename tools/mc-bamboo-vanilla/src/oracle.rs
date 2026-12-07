@@ -241,7 +241,7 @@ fn tick_classes(rule: Rule) -> Vec<BlockAncestor> {
 /// 没有移植 `useOn` 的非方块物品类，官方类名和原因。点击轮到这些物品时不比较。
 ///
 /// 斧子、锄头、锹（类就是 `Item`，靠 `block_transformer` 组件）、打火石、火焰弹、蜜脾、剪刀、末影之眼、
-/// 调试棒、刷子和骨粉移植了，照常比较。桶、玻璃瓶和睡莲走 `Item.use`，不经过 `useOn`，所以不在这张表里。
+/// 调试棒、刷子、骨粉和三种药水（水瓶浇泥）移植了，照常比较。桶、玻璃瓶和睡莲走 `Item.use`，不经过 `useOn`，所以不在这张表里。
 const UNPORTED_ITEM_USE_ON: &[(&str, &str)] = &[
     ("SpawnEggItem", "spawns an entity"),
     ("ArmorStandItem", "spawns an entity"),
@@ -252,12 +252,6 @@ const UNPORTED_ITEM_USE_ON: &[(&str, &str)] = &[
     ("ItemFrameItem", "spawns an entity"),
     ("LeadItem", "spawns an entity"),
     ("MinecartItem", "spawns an entity"),
-    (
-        "PotionItem",
-        "turning dirt into mud needs the potion_contents component, actors only carry item ids",
-    ),
-    ("SplashPotionItem", "inherits the useOn of PotionItem"),
-    ("LingeringPotionItem", "inherits the useOn of PotionItem"),
     (
         "CompassItem",
         "a lodestone only changes the held item, no block",

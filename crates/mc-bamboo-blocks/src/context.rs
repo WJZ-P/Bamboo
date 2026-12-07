@@ -4,8 +4,11 @@ use std::ops::Deref;
 use std::sync::LazyLock;
 
 use mc_bamboo_core::{Axis, BlockPos, Direction, Hand, Vec3};
-use mc_bamboo_data::items;
-use mc_bamboo_protocol::item::ItemStack;
+use mc_bamboo_data::{items, registries::data_component_type};
+use mc_bamboo_protocol::{
+    components::{ComponentPatch, ComponentValue, defaults},
+    item::ItemStack,
+};
 
 use crate::{state::BlockState, world::World};
 
@@ -154,6 +157,36 @@ impl<'a> UseContext<'a> {
     /// `getRotation`。
     pub const fn rotation(&self) -> f32 {
         self.actor.yaw
+    }
+
+    /// 手上物品堆的 `ItemStack.get(kind)`：空物品堆没有组件，没传物品堆时看默认组件。
+    ///
+    /// `ItemStack.get(kind)` on the held stack: an empty stack has no components, and
+    /// without a stack the item defaults apply.
+    pub fn component(&self, kind: i32) -> Option<ComponentValue> {
+        let (item, patch) = match self.stack {
+            Some(stack) if stack.is_empty() => return None,
+            Some(stack) => (stack.item, stack.patch()),
+            None => (self.item, ComponentPatch::new()),
+        };
+        defaults::resolve(item, &patch, kind).cloned()
+    }
+
+    /// 手上物品的 `PotionContents.is(Potions.WATER)`：是水，而且没有自定义效果。
+    ///
+    /// `PotionContents.is(Potions.WATER)` for the held item: water with no custom effects.
+    pub fn holds_water_potion(&self) -> bool {
+        let Some(water) = crate::item_exchange::water_potion_id() else {
+            return false;
+        };
+        match self.component(data_component_type::POTION_CONTENTS) {
+            Some(ComponentValue::PotionContents {
+                potion: Some(id),
+                custom_effects,
+                ..
+            }) => id == water && custom_effects.is_empty(),
+            _ => false,
+        }
     }
 }
 

@@ -148,6 +148,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.PlaceOnWaterBlockItem;
 import net.minecraft.world.item.SolidBucketItem;
 import net.minecraft.world.item.StandingAndWallBlockItem;
+import net.minecraft.world.item.PotionItem;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.item.component.DyedItemColor;
@@ -6304,11 +6305,17 @@ public final class BlockOracle {
                 return;
             }
             BlockState clicked = level.getBlockState(c.hit.getBlockPos());
-            if (!(clicked.getBlock() instanceof AbstractCauldronBlock)) {
-                return;
-            }
             ItemStack stack = actor.getItemInHand(c.hand);
             if (stack.isEmpty()) {
+                return;
+            }
+            // 三种药水点哪里都装水：炼药锅看它，`PotionItem.useOn` 拿它把泥土浇成泥。
+            // Every potion holds water: cauldrons read it and `PotionItem.useOn` makes mud with it.
+            if (stack.getItem() instanceof PotionItem) {
+                stack.set(DataComponents.POTION_CONTENTS, new PotionContents(Potions.WATER));
+                return;
+            }
+            if (!(clicked.getBlock() instanceof AbstractCauldronBlock)) {
                 return;
             }
             if (stack.is(Items.POTION)) {
