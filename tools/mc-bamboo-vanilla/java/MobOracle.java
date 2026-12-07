@@ -429,6 +429,9 @@ public final class MobOracle {
             if (only == null || "minecart_water".startsWith(only) || only.startsWith("minecart_water")) {
                 cases += playMinecartWater(official, out, only);
             }
+            if (only == null || "boat_collide".startsWith(only) || only.startsWith("boat_collide")) {
+                cases += playBoatCollide(official, out, only);
+            }
             if (only == null || "vehicle_player_hurt".startsWith(only) || only.startsWith("vehicle_player_hurt")) {
                 cases += playVehiclePlayerHurt(official, out, only);
             }
@@ -19075,6 +19078,7 @@ public final class MobOracle {
                 "fishing_hook_cow",
                 "fishing_hook_painting",
                 "fishing_hook_minecart",
+                "fishing_hook_boat",
                 "fishing_open_water_treasure",
                 "fishing_enclosed_no_treasure")) {
             if (only != null && !name.startsWith(only)) continue;
@@ -19107,8 +19111,12 @@ public final class MobOracle {
         // and retrieving runs `pullEntity` on it. Minecarts keep `canBeCollidedWith` false, so
         // the hook's `move` passes through (a boat would stop it).
         boolean hookMinecart = name.equals("fishing_hook_minecart");
+        // 钩船：船 `canBeCollidedWith`，命中那一刻浮漂的 `move` 停在船外，然后钩住它。
+        // Hooking a boat: boats are `canBeCollidedWith`, so on the hit tick the hook's `move`
+        // stops outside the boat before it hooks it.
+        boolean hookBoat = name.equals("fishing_hook_boat");
         // 钩画：`FishingHook.canHitEntity` 走 `Projectile.canHitEntity`，依附实体也能钩住。
-        boolean hookCow = name.equals("fishing_hook_cow") || hookPainting || hookMinecart;
+        boolean hookCow = name.equals("fishing_hook_cow") || hookPainting || hookMinecart || hookBoat;
         boolean openOrEnclosed = name.equals("fishing_open_water_treasure")
                 || name.equals("fishing_enclosed_no_treasure");
         boolean enclosed = name.equals("fishing_enclosed_no_treasure");
@@ -19202,7 +19210,15 @@ public final class MobOracle {
         double[] cowPos = null;
         Cow cow = null;
         Entity minecart = null;
-        if (hookMinecart) {
+        if (hookBoat) {
+            cowPos = new double[] {0.5, 64.0, 4.5};
+            minecart = new net.minecraft.world.entity.vehicle.boat.Boat(
+                    EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+            minecart.setId(level.fishingNextId++);
+            setRandom(minecart, level.entitySeeds.nextLong());
+            minecart.setPos(cowPos[0], cowPos[1], cowPos[2]);
+            level.tracked.add(minecart);
+        } else if (hookMinecart) {
             cowPos = new double[] {0.5, 64.0, 4.5};
             minecart = new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, level);
             minecart.setId(level.fishingNextId++);
@@ -19260,7 +19276,7 @@ public final class MobOracle {
         StringBuilder frameParticles = new StringBuilder("[");
         Integer retrieveTick = null;
         int hookedTicks = 0;
-        int maxTicks = name.equals("fishing_cast_water") ? 40 : 800;
+        int maxTicks = name.equals("fishing_cast_water") || hookBoat ? 40 : 800;
 
         for (int tick = 0; tick <= maxTicks; tick++) {
             level.fishingParticles.clear();
@@ -19331,7 +19347,7 @@ public final class MobOracle {
 
         String retrieveJson = "null";
         StringBuilder extraLootJson = new StringBuilder("[");
-        if (!name.equals("fishing_cast_water")) {
+        if (!name.equals("fishing_cast_water") && !(hookBoat && retrieveTick == null)) {
             if (retrieveTick == null) {
                 throw new IllegalStateException(name + ": never reached retrieve condition within " + maxTicks + " ticks");
             }
@@ -19425,6 +19441,7 @@ public final class MobOracle {
                 + ",\"cowPos\":" + cowPosJson
                 + ",\"painting\":" + hookPainting
                 + ",\"minecart\":" + hookMinecart
+                + ",\"boat\":" + hookBoat
                 + ",\"blocks\":" + initialBlocks
                 + ",\"retrieveTick\":" + (retrieveTick == null ? "null" : retrieveTick)
                 + ",\"frames\":" + frames
@@ -32009,6 +32026,131 @@ public final class MobOracle {
                     + ",\"events\":" + eventsJson
                     + ",\"sounds\":" + soundsJson
                     + ",\"nextRandom\":" + cart.getRandom().nextInt() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 实体移动撞船：`Entity.collide` 的 `getEntityCollisions(this, box.expandTowards(movement))`
+     * 用默认的 `canCollideWith`（对方 `canBeCollidedWith` 且不同骑乘树），`AbstractBoat` 恒为真，
+     * 所以走 `Entity.move` 的掉落物、烟花都会被船挡住。`_item` 是一个石头掉落物从船正上方掉下来，
+     * 落在船顶；`_firework` 是一支平射的烟花朝船飞，`getHitResultOnMoveVector` 先命中船，同一刻的
+     * `move` 停在船的侧面，再在那里爆炸。船停在石头上不 tick，只 tick 掉落物 / 烟花，跑 40 刻。
+     * 比每刻位置、速度、着地和是否移除，全部游戏事件、全部声音和最后实体随机源的下一个数；两侧
+     * 都不滤。
+     *
+     * Entities moving into boats: `Entity.collide` gathers `getEntityCollisions(this,
+     * box.expandTowards(movement))` with the default `canCollideWith` (the other side
+     * `canBeCollidedWith` and is outside the riding tree), which `AbstractBoat` answers true, so
+     * items and fireworks moving through `Entity.move` stop against a boat. `_item` drops a stone
+     * item straight onto a boat; `_firework` shoots a level rocket at one, where
+     * `getHitResultOnMoveVector` hits the boat first and the same tick's `move` stops at the boat's
+     * side before the rocket explodes there. The boat rests on stone without ticking; only the item
+     * or rocket ticks, for 40 ticks. Compares per-tick positions, velocities, on-ground and removed
+     * flags, every game event, every sound and the entity random's next draw; neither side filters.
+     */
+    private static int playBoatCollide(Official official, Writer out, String only) throws Exception {
+        String[] names = {"boat_collide_item", "boat_collide_firework"};
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean firework = name.endsWith("_firework");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            for (int x = -4; x <= 20; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            Entity entity;
+            if (firework) {
+                // 和 `playMovementEmission` 的平射烟花一样构造。
+                // Built like `playMovementEmission`'s level rocket.
+                ItemStack stack = new ItemStack(Items.FIREWORK_ROCKET, 1);
+                var rocket = new net.minecraft.world.entity.projectile.FireworkRocketEntity(
+                        world, stack, 0.5, 64.3, 0.5, true);
+                setRandom(rocket, world.entitySeeds.nextLong());
+                rocket.setUUID(Mth.createInsecureUUID(rocket.getRandom()));
+                rocket.setDeltaMovement(
+                        rocket.getRandom().triangle(0.0, 0.002297), 0.05,
+                        rocket.getRandom().triangle(0.0, 0.002297));
+                int flight = 1;
+                Fireworks component = stack.get(DataComponents.FIREWORKS);
+                if (component != null) flight += component.flightDuration();
+                putInt(net.minecraft.world.entity.projectile.FireworkRocketEntity.class, rocket,
+                        "lifetime", 10 * flight + rocket.getRandom().nextInt(6)
+                                + rocket.getRandom().nextInt(7));
+                rocket.shoot(1.0, 0.0, 0.0, 1.6F, 1.0F);
+                entity = rocket;
+            } else {
+                var item = new net.minecraft.world.entity.item.ItemEntity(world, 5.5, 67.0, 0.5,
+                        new ItemStack(Items.STONE), 0.0, 0.0, 0.0);
+                setRandom(item, 4242L);
+                entity = item;
+            }
+            entity.setId(FIRST_ID);
+            world.tracked.add(entity);
+            var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                    EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            boat.setId(FIRST_ID + 1);
+            boat.setPos(5.5, 64.0, 0.5);
+            world.tracked.add(boat);
+            world.gameEventDetailLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            List<String> events = new ArrayList<>();
+            List<long[]> sounds = new ArrayList<>();
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 1; tick <= 40; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!entity.isRemoved()) {
+                    entity.commonTick();
+                    entity.tick();
+                }
+                for (String ev : world.gameEventDetailLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventDetailLog.clear();
+                for (long[] sound : world.soundLog) {
+                    long[] row = new long[8];
+                    row[0] = tick;
+                    System.arraycopy(sound, 0, row, 1, 7);
+                    sounds.add(row);
+                }
+                world.soundLog.clear();
+                Vec3 v = entity.getDeltaMovement();
+                if (tick > 1) frames.append(',');
+                frames.append('[').append(Double.doubleToRawLongBits(entity.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getY()))
+                        .append(',').append(Double.doubleToRawLongBits(entity.getZ()))
+                        .append(',').append(Double.doubleToRawLongBits(v.x))
+                        .append(',').append(Double.doubleToRawLongBits(v.y))
+                        .append(',').append(Double.doubleToRawLongBits(v.z))
+                        .append(',').append(entity.onGround() ? 1 : 0)
+                        .append(',').append(entity.isRemoved() ? 1 : 0).append(']');
+            }
+            frames.append(']');
+            StringBuilder eventsJson = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) eventsJson.append(',');
+                eventsJson.append(jsonString(events.get(i)));
+            }
+            eventsJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < sounds.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append(Arrays.toString(sounds.get(i)).replace(" ", ""));
+            }
+            soundsJson.append(']');
+            out.write("{\"type\":\"boatCollide\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"events\":" + eventsJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"nextRandom\":" + entity.getRandom().nextInt() + "}\n");
             written++;
         }
         out.flush();

@@ -49,6 +49,7 @@ mod bee_locate;
 mod bee_release;
 mod beehive_blast;
 mod boat_bubble;
+mod boat_collide;
 mod boat_environment;
 mod brain;
 mod breeze;
@@ -300,6 +301,7 @@ enum Line {
     MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
     MovementEmission(Box<movement_emission::MovementEmissionCase>),
     MinecartWater(Box<minecart_water::MinecartWaterCase>),
+    BoatCollide(Box<boat_collide::BoatCollideCase>),
     ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
     ProjectileLeftOwner(Box<arrow_left_owner::ProjectileLeftOwnerCase>),
     BoatEnvironment(Box<boat_environment::BoatEnvironmentCase>),
@@ -3067,6 +3069,7 @@ impl Report {
                 Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
                 Line::MovementEmission(case) => self.replay_movement_emission(&case),
                 Line::MinecartWater(case) => self.replay_minecart_water(&case),
+                Line::BoatCollide(case) => self.replay_boat_collide(&case),
                 Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
                 Line::ProjectileLeftOwner(case) => self.replay_projectile_left_owner(&case),
                 Line::BoatEnvironment(case) => self.replay_boat_environment(&case),

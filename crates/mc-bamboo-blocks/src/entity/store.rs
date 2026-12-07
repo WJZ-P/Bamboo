@@ -380,12 +380,14 @@ impl KindPublic {
     }
 }
 
-/// 官方 `Entity.canBeCollidedWith()` 为真的硬碰撞实体（船、矿车、潜影贝等）。
-/// `AbstractBoat` 覆写为 true，船会挡住 `CollisionGetter.noCollision(AABB)`。
+/// 官方 `Entity.canBeCollidedWith()` 为真的硬碰撞实体：船和活着的潜影贝。
+/// `AbstractBoat` 覆写为 true，船会挡住 `CollisionGetter.noCollision(AABB)`；矿车用默认的
+/// false。快乐恶魂的条件覆写（静止计时、背着别的快乐恶魂）没建模。
 ///
-/// Entities whose vanilla `Entity.canBeCollidedWith()` is true (boats, minecarts,
-/// shulkers, ...). `AbstractBoat` overrides it to true, so a boat blocks
-/// `CollisionGetter.noCollision(AABB)`.
+/// Entities whose vanilla `Entity.canBeCollidedWith()` is true: boats and living shulkers.
+/// `AbstractBoat` overrides it to true, so a boat blocks `CollisionGetter.noCollision(AABB)`;
+/// minecarts keep the default false. The happy ghast's conditional override (still timeout,
+/// carrying another happy ghast) is not modelled.
 pub fn is_hard_colliding(public: &EntityPublic) -> bool {
     match &public.kind {
         KindPublic::Boat(_) => true,
