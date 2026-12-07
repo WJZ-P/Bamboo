@@ -75,6 +75,7 @@ mod interact_event;
 mod leash;
 mod lightning;
 mod llama_spit;
+mod minecart_activate;
 mod natural_spawn;
 mod nautilus;
 mod nether_mob;
@@ -285,6 +286,7 @@ enum Line {
     ProjectileShoot(Box<projectile_shoot::ProjectileShootCase>),
     VehicleContainer(Box<vehicle_container::VehicleContainerCase>),
     VehicleDismount(Box<vehicle_dismount::VehicleDismountCase>),
+    MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3032,6 +3034,7 @@ impl Report {
                 Line::ProjectileShoot(case) => self.replay_projectile_shoot(&case),
                 Line::VehicleContainer(case) => self.replay_vehicle_container(&case),
                 Line::VehicleDismount(case) => self.replay_vehicle_dismount(&case),
+                Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

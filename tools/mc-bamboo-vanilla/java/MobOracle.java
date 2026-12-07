@@ -432,6 +432,9 @@ public final class MobOracle {
             if (only == null || "vehicle_dismount".startsWith(only) || only.startsWith("vehicle_dismount")) {
                 cases += playVehicleDismount(official, out, only);
             }
+            if (only == null || "minecart_activate".startsWith(only) || only.startsWith("minecart_activate")) {
+                cases += playMinecartActivate(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -30924,6 +30927,144 @@ public final class MobOracle {
                     + ",\"vehicleAlive\":" + !vehicle.isRemoved()
                     + ",\"events\":" + eventsArr + "}\n");
             written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 矿车压过通电的激活铁轨：`OldMinecartBehavior.tick` 在 `moveAlongTrack` 之后调
+     * `activateMinecart`。TNT 矿车 `fuse < 0` 时 `primeFuse(null)`：`TNT_EXPLODES` 关时直接返回，
+     * 否则引信 80、广播实体事件 70、不静音时在矿车位置放 `TNT_PRIMED`（方块音源，1 / 1）；已点燃的
+     * 不再点。普通矿车 `ejectPassengers`，乘客从自己发 `ENTITY_DISMOUNT`，位置是矿车的。比每刻的实体
+     * 事件、声音、游戏事件和引信，两侧只滤掉矿车移动的 STEP。
+     *
+     * A cart crossing a powered activator rail: `OldMinecartBehavior.tick` calls
+     * `activateMinecart` after `moveAlongTrack`. A TNT cart with `fuse < 0` runs `primeFuse(null)`:
+     * nothing when `TNT_EXPLODES` is off, else fuse 80, entity event 70 and, unless silent,
+     * `TNT_PRIMED` at the cart (blocks, 1 / 1); a lit cart is left alone. A rideable cart ejects its
+     * passenger, who posts `ENTITY_DISMOUNT` at the cart's position. Compares per-tick entity
+     * events, sounds, game events and the fuse; both sides drop only the cart's STEP.
+     */
+    private static int playMinecartActivate(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "minecart_activate_tnt",
+                "minecart_activate_tnt_rule_off",
+                "minecart_activate_tnt_lit",
+                "minecart_activate_rideable_pig",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean ruleOff = name.endsWith("_rule_off");
+            boolean oldRule = official.gameRules.get(GameRules.TNT_EXPLODES);
+            official.gameRules.set(GameRules.TNT_EXPLODES, !ruleOff, null);
+            try {
+                FakeLevel world = FakeLevel.create(official);
+                ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+                world.gameTime = 1000L;
+                for (int z = -4; z <= 6; z++) {
+                    BlockState rail = z == 0
+                            ? Blocks.ACTIVATOR_RAIL.defaultBlockState()
+                                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.RAIL_SHAPE_STRAIGHT,
+                                            net.minecraft.world.level.block.state.properties.RailShape.NORTH_SOUTH)
+                                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.POWERED, true)
+                            : Blocks.RAIL.defaultBlockState()
+                                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.RAIL_SHAPE,
+                                            net.minecraft.world.level.block.state.properties.RailShape.NORTH_SOUTH);
+                    world.blocks.put(BlockPos.asLong(0, 64, z), rail);
+                    for (int x = -2; x <= 2; x++) {
+                        world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                world.nextId = FIRST_ID;
+                net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart = name.contains("_tnt")
+                        ? new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(EntityTypes.TNT_MINECART, world)
+                        : new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world);
+                cart.setId(FIRST_ID);
+                cart.setPos(0.5, 64.0625, -1.5);
+                cart.setDeltaMovement(0.0, 0.0, 0.3);
+                setRandom(cart, 91L);
+                world.tracked.add(cart);
+                Mob pig = null;
+                if (name.endsWith("_pig")) {
+                    pig = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
+                    pig.setId(FIRST_ID + 1);
+                    pig.snapTo(0.5, 64.0625, -1.5, 0.0F, 0.0F);
+                    pig.setNoAi(true);
+                    pig.setSilent(true);
+                    setRandom(pig, 92L);
+                    world.tracked.add(pig);
+                    pig.startRiding(cart, false, false);
+                }
+                if (name.endsWith("_lit")) {
+                    ((net.minecraft.world.entity.vehicle.minecart.MinecartTNT) cart).primeFuse(null);
+                }
+                world.gameEventSourceLog = new ArrayList<>();
+                world.soundLog = new ArrayList<>();
+                List<String> entityEvents = new ArrayList<>();
+                world.packets = packet -> {
+                    if (packet instanceof ClientboundEntityEventPacket ev) {
+                        int id = getInt(ClientboundEntityEventPacket.class, ev, "entityId");
+                        String label = id == FIRST_ID ? "cart" : id == FIRST_ID + 1 ? "pig" : "other";
+                        entityEvents.add(label + ":" + ev.getEventId());
+                    }
+                };
+                JsonArray events = new JsonArray();
+                JsonArray sounds = new JsonArray();
+                JsonArray entityEventsArr = new JsonArray();
+                JsonArray fuses = new JsonArray();
+                for (int tick = 1; tick <= 8; tick++) {
+                    world.gameTime = 1000L + tick;
+                    cart.setOldPosAndRot();
+                    cart.tickCount++;
+                    cart.tick();
+                    if (pig != null && !pig.isRemoved()) {
+                        pig.setOldPosAndRot();
+                        pig.tickCount++;
+                        if (pig.getVehicle() == cart) {
+                            pig.rideTick();
+                        } else {
+                            pig.tick();
+                        }
+                    }
+                    for (String ev : world.gameEventSourceLog) {
+                        int bar = ev.indexOf('|');
+                        int at = ev.indexOf('@');
+                        // 矿车移动发的 STEP 不在本题范围，两侧都滤掉。
+                        // STEP from cart movement is out of scope here; both sides drop it.
+                        if (ev.substring(0, bar).equals("minecraft:step")) continue;
+                        int source = Integer.parseInt(ev.substring(bar + 1, at));
+                        String label = source == -1 ? "none"
+                                : source == FIRST_ID ? "cart"
+                                : source == FIRST_ID + 1 ? "pig" : "other";
+                        events.add(tick + ":" + ev.substring(0, bar) + ":" + label + ev.substring(at));
+                    }
+                    world.gameEventSourceLog.clear();
+                    for (long[] sound : world.soundLog) {
+                        sounds.add(tick + ":" + sound[0] + ":" + sound[1]
+                                + "@" + Double.longBitsToDouble(sound[2])
+                                + "," + Double.longBitsToDouble(sound[3])
+                                + "," + Double.longBitsToDouble(sound[4])
+                                + ":" + Float.intBitsToFloat((int) sound[5])
+                                + ":" + Float.intBitsToFloat((int) sound[6]));
+                    }
+                    world.soundLog.clear();
+                    for (String ev : entityEvents) entityEventsArr.add(tick + ":" + ev);
+                    entityEvents.clear();
+                    fuses.add(cart instanceof net.minecraft.world.entity.vehicle.minecart.MinecartTNT tnt
+                            ? tnt.getFuse() : -1);
+                }
+                out.write("{\"type\":\"minecartActivate\",\"name\":" + jsonString(name)
+                        + ",\"events\":" + events
+                        + ",\"sounds\":" + sounds
+                        + ",\"entityEvents\":" + entityEventsArr
+                        + ",\"fuses\":" + fuses
+                        + ",\"riding\":" + (pig != null && pig.getVehicle() == cart) + "}\n");
+                written++;
+            } finally {
+                official.gameRules.set(GameRules.TNT_EXPLODES, oldRule, null);
+            }
         }
         out.flush();
         return written;
