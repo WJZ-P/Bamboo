@@ -41,8 +41,11 @@ const INFINITE_PICKUP_DELAY: i32 = 32767;
 const INFINITE_LIFETIME: i32 = -32768;
 /// `ItemEntity.DEFAULT_HEALTH`。
 const DEFAULT_HEALTH: i32 = 5;
-/// `ItemEntity.EYE_HEIGHT`。
-const EYE_HEIGHT: f64 = 0.2125;
+/// `ItemEntity.EYE_HEIGHT` 是 `float`，`getEyeY` 加到 `double` 坐标上之前才放宽。
+///
+/// `ItemEntity.EYE_HEIGHT` is a `float`, widened only when `getEyeY` adds it to the
+/// `double` position.
+const EYE_HEIGHT: f32 = 0.2125;
 /// `ItemEntity` 的默认重力。
 const GRAVITY: f64 = 0.04;
 /// `Entity.getAirDrag` 的默认值。
@@ -1386,7 +1389,7 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
         let exposure = seen_percent_of(world, center, bounds, context);
         let power = (1.0 - dist) * f64::from(exposure);
         let amount = ((power * power + power) / 2.0 * 7.0 * double_radius + 1.0) as f32;
-        let eye_y = position.y + EYE_HEIGHT;
+        let eye_y = position.y + f64::from(EYE_HEIGHT);
         let direction = Vec3::new(
             position.x - center.x,
             eye_y - center.y,
