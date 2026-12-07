@@ -2151,13 +2151,15 @@ impl Level for MobLevel {
         self.facts.halloween
     }
 
-    /// `Block.getDrops`：破门时门的下半被形状更新拆掉，掉一扇门（官方 `dropResources`）。
+    /// `Block.getDrops`：破门时门的下半被形状更新拆掉，掉一扇门（官方 `dropResources`）；
+    /// 凋灵破方块时凋灵是 `THIS_ENTITY`。
     fn block_loot_drops(
         &mut self,
         state: BlockState,
         pos: BlockPos,
+        breaker_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.loot_drops(state, pos, None, None)
+        self.loot_drops(state, pos, None, breaker_type)
     }
 
     /// `BlockBehaviour.onExplosionHit` 的 `getDrops`（`DESTROY`，不带 `EXPLOSION_RADIUS`）。

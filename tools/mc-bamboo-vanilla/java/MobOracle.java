@@ -23601,8 +23601,21 @@ public final class MobOracle {
 
     /** 凋灵破坏方块：逐刻比扫描区 36 格方块是否还在，以及两种随机源。 */
     private static int playWitherDestroy(Official official, Writer out, String only) throws Exception {
-        String name = "wither_destroy_blocks";
-        if (only != null && !name.startsWith(only)) return 0;
+        int cases = 0;
+        // `wither_destroy_snow`：最底一层换成三层雪。雪的战利品表整池要求 `THIS_ENTITY`，
+        // 只有带上破坏者（凋灵）才掉雪球，`popResource` 再取世界随机数。
+        // `wither_destroy_snow`: the bottom layer is three snow layers. The snow loot pool
+        // requires `THIS_ENTITY`, so snowballs drop (and `popResource` draws from the level
+        // random) only with the breaking wither in the context.
+        for (String name : new String[] {"wither_destroy_blocks", "wither_destroy_snow"}) {
+            if (only != null && !name.startsWith(only)) continue;
+            cases += playWitherDestroy(official, out, name, name.endsWith("_snow"));
+        }
+        return cases;
+    }
+
+    private static int playWitherDestroy(Official official, Writer out, String name, boolean snow)
+            throws Exception {
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.nextId = FIRST_ID;
@@ -23622,7 +23635,10 @@ public final class MobOracle {
             for (int y = 64; y <= 67; y++) {
                 for (int z = -1; z <= 1; z++) {
                     if (x == 0 && z == 0) continue; // 凋灵身体所在列留空
-                    level.blocks.put(BlockPos.asLong(x, y, z), Blocks.STONE.defaultBlockState());
+                    BlockState state = snow && y == 64
+                            ? Blocks.SNOW.defaultBlockState().setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, 3)
+                            : Blocks.STONE.defaultBlockState();
+                    level.blocks.put(BlockPos.asLong(x, y, z), state);
                 }
             }
         }

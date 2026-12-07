@@ -2035,8 +2035,17 @@ impl Level for RegionLevel<'_> {
         )
     }
 
-    /// `destroyBlock` 的 `getDrops`。和爆炸一样没有半径，工具是空手。
-    fn block_loot_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
+    /// `destroyBlock` 的 `getDrops`。和爆炸一样没有半径，工具是空手；破坏方块的实体是
+    /// `THIS_ENTITY`。
+    ///
+    /// The `getDrops` of `destroyBlock`: no radius as in explosions, an empty tool, and the
+    /// breaking entity as `THIS_ENTITY`.
+    fn block_loot_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        breaker_type: Option<i32>,
+    ) -> Vec<ItemStack> {
         let block_entity = crate::block_drops::collect_view(
             self.block_items,
             self.containers,
@@ -2054,7 +2063,7 @@ impl Level for RegionLevel<'_> {
                 state,
                 pos,
                 block_entity,
-                source_type: None,
+                source_type: breaker_type,
                 explosion_radius: None,
             },
         )

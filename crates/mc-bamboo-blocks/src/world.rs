@@ -3567,9 +3567,10 @@ impl<'a> World<'a> {
         &mut self,
         state: BlockState,
         pos: BlockPos,
+        breaker_type: Option<i32>,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         self.note_access(pos, true);
-        self.level.block_loot_drops(state, pos)
+        self.level.block_loot_drops(state, pos, breaker_type)
     }
 
     /// 官方 `BlockState.spawnAfterBreak(level, pos, tool, dropExperience)`。
@@ -4399,16 +4400,19 @@ impl<'a> World<'a> {
     }
 
     /// `Level.destroyBlock(pos, dropResources, breaker, updateLimit)`：同
-    /// [`Self::destroy_block`]，`BLOCK_DESTROY` 的源实体是 `breaker`。
+    /// [`Self::destroy_block`]，`BLOCK_DESTROY` 的源实体是 `breaker`，掉落的战利品上下文
+    /// 也带着它（`THIS_ENTITY`，雪和紫颂花的表要它在场才掉东西）。
     ///
     /// `Level.destroyBlock(pos, dropResources, breaker, updateLimit)`: as
-    /// [`Self::destroy_block`], with `breaker` as the `BLOCK_DESTROY` source entity.
+    /// [`Self::destroy_block`], with `breaker` as the `BLOCK_DESTROY` source entity and as
+    /// `THIS_ENTITY` in the drops' loot context (the snow and chorus flower tables drop only
+    /// when it is present).
     pub fn destroy_block_by(
         &mut self,
         pos: BlockPos,
         drop: bool,
         limit: u32,
-        breaker: Option<crate::entity::EntityUid>,
+        breaker: Option<&crate::entity::Entity>,
     ) -> bool {
         let state = self.block_state(pos);
         if state.is_air() {
@@ -4416,7 +4420,7 @@ impl<'a> World<'a> {
         }
         state.spawn_destroy_particles(self, pos);
         if drop {
-            self.drop_resources(state, pos);
+            self.drop_resources_by(state, pos, breaker.map(|entity| entity.kind.entity_type()));
         }
         let fluid = self.fluid_state(pos);
         let removed = self.set_block_limited(pos, fluid.legacy_block(), UPDATE_ALL, limit);
@@ -4425,7 +4429,7 @@ impl<'a> World<'a> {
             self.game_event_at_block(
                 crate::game_event::GameEvent::BlockDestroy,
                 pos,
-                breaker,
+                breaker.map(|entity| entity.id),
                 Some(state),
             );
         }
@@ -4467,8 +4471,22 @@ impl<'a> World<'a> {
     /// losing its support, decaying leaves, melting snow, a sponge absorbing kelp and eating a
     /// candle cake.
     pub fn drop_resources(&mut self, state: BlockState, pos: BlockPos) {
+        self.drop_resources_by(state, pos, None);
+    }
+
+    /// `Block.dropResources(state, level, pos, blockEntity, entity, tool)` 带实体的那个重载：
+    /// 同 [`Self::drop_resources`]，`breaker_type` 是 `THIS_ENTITY` 的实体类型。
+    ///
+    /// The `Block.dropResources(state, level, pos, blockEntity, entity, tool)` overload with
+    /// an entity: as [`Self::drop_resources`], with `breaker_type` as the `THIS_ENTITY` type.
+    pub fn drop_resources_by(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        breaker_type: Option<i32>,
+    ) {
         if let Some(drop_state) = self.effective_drop_state(state, pos) {
-            for stack in self.block_loot_drops(drop_state, pos) {
+            for stack in self.block_loot_drops(drop_state, pos, breaker_type) {
                 self.pop_resource(pos, stack);
             }
         }

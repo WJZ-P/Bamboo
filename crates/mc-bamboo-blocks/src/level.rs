@@ -1688,15 +1688,22 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// `Block.getDrops`，`destroyBlock` 在移除方块之前按战利品表算出的每一组。
+    /// `breaker_type` 是破坏方块的实体类型（`THIS_ENTITY`），没有实体时是 `None`。
     ///
     /// 空堆也交给调用方 `popResource`：官方对每一组都取三次位置偏移。
     /// 方块 oracle 把表换成空表，这里默认返回空，不额外取数。
     ///
     /// `Block.getDrops`, the stacks `destroyBlock` computes before removing the block.
+    /// `breaker_type` is the breaking entity's type (`THIS_ENTITY`), `None` without one.
     /// Even an empty stack reaches `popResource` in vanilla, which draws three position
     /// offsets. The block oracle empties those tables, so the default here draws nothing.
-    fn block_loot_drops(&mut self, state: BlockState, pos: BlockPos) -> Vec<ItemStack> {
-        let _ = (state, pos);
+    fn block_loot_drops(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        breaker_type: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let _ = (state, pos, breaker_type);
         Vec::new()
     }
 

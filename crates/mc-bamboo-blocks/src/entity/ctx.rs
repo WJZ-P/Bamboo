@@ -3646,7 +3646,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::SilverfishBreak { pos } => {
             // `level.destroyBlock(pos, true, silverfish)`：`BLOCK_DESTROY` 的来源是蠹虫。
             // `level.destroyBlock(pos, true, silverfish)`: the silverfish sources `BLOCK_DESTROY`.
-            let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me.id));
+            let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me));
         }
         Command::SilverfishReveal { pos, host } => {
             let _ = world.set_block_and_update(pos, host);
@@ -4096,7 +4096,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // `BLOCK_DESTROY` 的来源是发命令的生物。
             // Villager harvesting, ravagers breaking leaves and the wither breaking blocks all
             // call `destroyBlock(pos, drop, this)`: the emitting mob sources `BLOCK_DESTROY`.
-            let _ = world.destroy_block_by(pos, drop, 512, Some(me.id));
+            let _ = world.destroy_block_by(pos, drop, 512, Some(me));
         }
         Command::PlantCrop { pos, state } => {
             let _ = world.set_block_and_update(pos, state);

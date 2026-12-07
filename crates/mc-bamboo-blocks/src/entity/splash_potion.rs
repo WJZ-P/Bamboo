@@ -538,7 +538,7 @@ fn douse_fire(me: &Entity, world: &mut World<'_>, pos: BlockPos, owner: Option<E
 
     let state = world.block_state(pos);
     if state.is_tagged(block_tags::FIRE) {
-        world.destroy_block_by(pos, false, 512, Some(me.id));
+        world.destroy_block_by(pos, false, 512, Some(me));
     } else if crate::behaviour::misc::candle::is_lit(state) {
         crate::behaviour::misc::candle::extinguish(state, world, pos, None);
     } else if state.has(LIT) && state.is_tagged(block_tags::CAMPFIRES) && state.get(LIT) {
