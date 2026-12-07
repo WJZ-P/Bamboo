@@ -891,6 +891,81 @@ fn a_water_potion_makes_mud_and_anything_else_nests_a_throw() {
     );
 }
 
+/// 浇泥时在发射器顶上一层发 5 个溅射粒子；带自定义效果的水瓶不算水（`PotionContents.is`），
+/// 照常抛出去。
+///
+/// Making mud sends five splash particles one layer above the dispenser; a water potion with
+/// custom effects is not water (`PotionContents.is`) and is thrown as usual.
+#[test]
+fn mud_splashes_above_the_dispenser_and_custom_effects_are_not_water() {
+    let mut level = TestLevel::new();
+    level.set(POS.relative(Direction::East), BlockState(blocks::DIRT));
+    let mud = fire_one(&mut level, Direction::East, water_potion_stack());
+    let splashes: Vec<_> = mud
+        .effects
+        .iter()
+        .filter_map(|effect| match *effect {
+            Effect::Particles {
+                particle,
+                position,
+                count,
+                speed,
+                ..
+            } => Some((particle, position, count, speed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(splashes.len(), 5);
+    for (particle, position, count, speed) in splashes {
+        assert_eq!(particle, mc_bamboo_data::registries::particle_type::SPLASH);
+        assert_eq!(position.y, f64::from(POS.y + 1));
+        assert!((f64::from(POS.x)..f64::from(POS.x + 1)).contains(&position.x));
+        assert!((f64::from(POS.z)..f64::from(POS.z + 1)).contains(&position.z));
+        assert_eq!((count, speed), (1, 1.0));
+    }
+
+    let mut effect_water = water_potion_stack();
+    let Some(ComponentValue::PotionContents {
+        potion,
+        custom_color,
+        custom_name,
+        ..
+    }) = defaults::resolve(
+        effect_water.item,
+        &effect_water.patch(),
+        kinds::POTION_CONTENTS,
+    )
+    .cloned()
+    else {
+        panic!("water potion contents");
+    };
+    set_component(
+        &mut effect_water,
+        kinds::POTION_CONTENTS,
+        ComponentValue::PotionContents {
+            potion,
+            custom_color,
+            custom_effects: vec![mc_bamboo_protocol::components::value::MobEffectInstance {
+                effect: mc_bamboo_data::registries::mob_effect::SPEED,
+                details: mc_bamboo_protocol::components::value::EffectDetails {
+                    amplifier: 0,
+                    duration: 20,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    hidden_effect: None,
+                },
+            }],
+            custom_name,
+        },
+    );
+    let mut level = TestLevel::new();
+    level.set(POS.relative(Direction::East), BlockState(blocks::DIRT));
+    let thrown = fire_one(&mut level, Direction::East, effect_water);
+    assert!(thrown.front.is(blocks::DIRT));
+    assert!(thrown.left.is_empty());
+}
+
 #[test]
 fn honeycomb_waxes_copper_and_throws_at_stone_with_success_still_true() {
     let mut level = TestLevel::new();

@@ -491,6 +491,13 @@ public final class MobOracle {
                 playDispenserSpawnEgg(official, out);
                 cases++;
             }
+            for (String name : List.of("dispenser_bottle_water_dirt", "dispenser_bottle_water_effect_dirt",
+                    "dispenser_bottle_water_stone", "dispenser_bottle_swiftness_dirt", "dispenser_bottle_glass_water",
+                    "dispenser_bottle_glass_hive")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playDispenserBottle(official, out, name);
+                cases++;
+            }
             for (String name : List.of("spawn_egg_use_stand", "spawn_egg_use_pig", "spawn_egg_use_named",
                     "spawn_egg_use_removed", "spawn_egg_dispense_stand", "spawn_egg_water_dolphin",
                     "spawn_egg_water_stone")) {
@@ -13029,6 +13036,110 @@ public final class MobOracle {
         for (var drop : drops) {result.add(BuiltInRegistries.ITEM.getId(drop.getItem())); result.add(drop.getCount());}
         for (var sound : level.soundLog) {result.add((int)sound[0]); result.add((int)sound[1]);}
         out.write("{\"type\":\"dispenserMob\",\"name\":" + jsonString(name) + ",\"result\":" + result + "}\n");
+    }
+
+    /**
+     * 发射器的水瓶和玻璃瓶：直接跑 `getDispenseMethod(stack).dispense`（`execute` 加外层的
+     * 1000 / 2000），比剩下的物品、前方那格、世界随机源、抛出的物品、音效、世界事件、
+     * 粒子和游戏事件（带来源和受影响状态）。前方是泥土、石头、水源或满蜜的蜂箱。
+     *
+     * Dispensed water potions and glass bottles: run `getDispenseMethod(stack).dispense`
+     * (`execute` plus the outer 1000 / 2000) and compare the stack left, the block in front,
+     * the level random, thrown items, sounds, level events, particles and game events (with
+     * source and affected state). The block in front is dirt, stone, a water source or a
+     * full beehive.
+     */
+    private static void playDispenserBottle(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.soundLog = new ArrayList<>();
+        level.levelEvents = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
+        level.gameEventSources = true;
+        var particles = new ArrayList<net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket>();
+        level.particlePackets = true;
+        level.packets = packet -> {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket particle) {
+                particles.add(particle);
+            }
+        };
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        level.getRandom().setSeed(1L);
+        BlockPos pos = new BlockPos(0, 64, 0);
+        Direction facing = Direction.EAST;
+        BlockPos target = pos.relative(facing);
+        BlockState front;
+        if (name.endsWith("_stone")) {
+            front = Blocks.STONE.defaultBlockState();
+        } else if (name.endsWith("_water")) {
+            front = Blocks.WATER.defaultBlockState();
+        } else if (name.endsWith("_hive")) {
+            front = Blocks.BEEHIVE.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.BeehiveBlock.HONEY_LEVEL, 5);
+        } else {
+            front = Blocks.DIRT.defaultBlockState();
+        }
+        level.setBlock(target, front, 3);
+        ItemStack stack;
+        if (name.startsWith("dispenser_bottle_glass")) {
+            stack = new ItemStack(Items.GLASS_BOTTLE);
+        } else if (name.startsWith("dispenser_bottle_swiftness")) {
+            stack = PotionContents.createItemStack(Items.POTION, Potions.SWIFTNESS);
+        } else if (name.startsWith("dispenser_bottle_water_effect")) {
+            stack = new ItemStack(Items.POTION);
+            stack.set(DataComponents.POTION_CONTENTS, new PotionContents(java.util.Optional.of(Potions.WATER),
+                    java.util.Optional.empty(), List.of(new MobEffectInstance(MobEffects.SPEED, 20)),
+                    java.util.Optional.empty()));
+        } else {
+            stack = PotionContents.createItemStack(Items.POTION, Potions.WATER);
+        }
+        var state = Blocks.DISPENSER.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.DispenserBlock.FACING, facing);
+        var source = new net.minecraft.core.dispenser.BlockSource(level, pos, state, null);
+        var method = net.minecraft.world.level.block.DispenserBlock.class.getDeclaredMethod("getDispenseMethod",
+                Level.class, ItemStack.class);
+        method.setAccessible(true);
+        var behavior = (net.minecraft.core.dispenser.DispenseItemBehavior) method.invoke(Blocks.DISPENSER, level,
+                stack);
+        ItemStack left = behavior.dispense(source, stack);
+        var result = new ArrayList<Long>();
+        result.add((long) BuiltInRegistries.ITEM.getId(left.getItem()));
+        result.add((long) left.getCount());
+        result.add((long) Block.getId(level.getBlockState(target)));
+        result.add(randomSeed(level.getRandom()));
+        var drops = level.spawned.stream().filter(e -> e instanceof net.minecraft.world.entity.item.ItemEntity)
+                .map(e -> ((net.minecraft.world.entity.item.ItemEntity) e).getItem()).toList();
+        result.add((long) drops.size());
+        for (var drop : drops) {
+            result.add((long) BuiltInRegistries.ITEM.getId(drop.getItem()));
+            result.add((long) drop.getCount());
+        }
+        result.add((long) level.soundLog.size());
+        for (long[] sound : level.soundLog) {
+            for (long value : sound) result.add(value);
+        }
+        result.add((long) level.levelEvents.size());
+        for (int[] event : level.levelEvents) {
+            for (int value : event) result.add((long) value);
+        }
+        result.add((long) particles.size());
+        for (var particle : particles) {
+            result.add((long) BuiltInRegistries.PARTICLE_TYPE.getId(particle.particle().getType()));
+            result.add(Double.doubleToRawLongBits(particle.x()));
+            result.add(Double.doubleToRawLongBits(particle.y()));
+            result.add(Double.doubleToRawLongBits(particle.z()));
+            result.add((long) Float.floatToRawIntBits(particle.xDist()));
+            result.add((long) Float.floatToRawIntBits(particle.yDist()));
+            result.add((long) Float.floatToRawIntBits(particle.zDist()));
+            result.add((long) Float.floatToRawIntBits(particle.xMaxSpeed()));
+            result.add((long) particle.count());
+        }
+        String events = level.gameEventLog.stream().map(MobOracle::jsonString)
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+        out.write("{\"type\":\"dispenserBottle\",\"name\":" + jsonString(name) + ",\"result\":" + result
+                + ",\"gameEvents\":" + events + "}\n");
+        out.flush();
     }
 
     /**

@@ -140,6 +140,21 @@ pub fn execute_at(
     dispatch(world, pos, facing, stack).stack
 }
 
+/// 给 oracle 直接调用一次官方的 `getDispenseMethod(stack).dispense`：`execute` 之后还有
+/// `playSound` / `playAnimation` 的两个世界事件。
+///
+/// One official `getDispenseMethod(stack).dispense` for oracles: `execute` followed by
+/// the two level events of `playSound` / `playAnimation`.
+pub fn dispense_at(
+    world: &mut World,
+    pos: BlockPos,
+    facing: Direction,
+    stack: ItemStack,
+) -> ItemStack {
+    let shot = dispatch(world, pos, facing, stack);
+    finish(world, pos, facing, shot)
+}
+
 /// `ProjectileDispenseBehavior.execute` 的箭分支，给 oracle 直接调用。
 ///
 /// The arrow branch of `ProjectileDispenseBehavior.execute`, callable by oracles.

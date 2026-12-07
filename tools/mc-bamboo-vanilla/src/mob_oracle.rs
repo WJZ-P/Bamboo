@@ -57,6 +57,7 @@ mod combat;
 mod copper_golem;
 mod creaking;
 mod death_loot;
+mod dispenser_bottle;
 mod egg;
 mod ender_eye;
 mod ender_pearl;
@@ -252,6 +253,7 @@ enum Line {
         name: String,
         result: Vec<i32>,
     },
+    DispenserBottle(dispenser_bottle::Case),
     EnderPearl(Box<ender_pearl::PearlCase>),
     PearlThrow(ender_pearl::PearlThrowCase),
     Squid(Box<squid::SquidCase>),
@@ -2890,6 +2892,7 @@ impl Report {
                     }
                 }
                 Line::DispenserSpawnEgg(case) => self.replay_dispenser_spawn_egg(&case),
+                Line::DispenserBottle(case) => case.replay(self),
                 Line::SpawnEggData(case) => {
                     let break_test = self.break_test.clone();
                     let before = self.mismatches.len();
