@@ -126,6 +126,45 @@ pub(super) fn redirect(me: &Entity, world: &mut World<'_>, target: EntityUid) {
     });
 }
 
+/// 目标是不是船或矿车：投射物的 `onHitEntity` 对它们的 `hurtServer` 落到
+/// `VehicleEntity.hurtServer`。
+///
+/// Whether the target is a boat or a minecart: a projectile's `onHitEntity` then lands its
+/// `hurtServer` in `VehicleEntity.hurtServer`.
+pub(super) fn is_vehicle(world: &World<'_>, target: EntityUid) -> bool {
+    let mut vehicle = false;
+    world.level().with_entity_public(target, &mut |entity| {
+        vehicle = matches!(
+            entity.kind,
+            super::KindPublic::Boat(_) | super::KindPublic::Minecart(_)
+        );
+    });
+    vehicle
+}
+
+/// 投射物 `me` 打中船或矿车：`VehicleEntity.hurtServer`，直接伤害者是 `me`（不是箭），TNT
+/// 矿车按它的 `isOnFire()` 决定点不点着。
+///
+/// Projectile `me` hits a boat or a minecart: `VehicleEntity.hurtServer` with `me` as the
+/// direct entity (not an arrow); a TNT minecart ignites by its `isOnFire()`.
+pub(super) fn hurt_vehicle(
+    me: &Entity,
+    world: &mut World<'_>,
+    target: EntityUid,
+    source: &super::mob::DamageSource,
+    amount: f32,
+) -> bool {
+    world.hurt_vehicle(
+        target,
+        source,
+        amount,
+        Some(crate::world::VehicleHitProjectile {
+            on_fire: me.remaining_fire_ticks > 0,
+            arrow_speed_sqr: None,
+        }),
+    )
+}
+
 /// 主人是不是活体：玩家或者生物（`TntBlock.prime` 的点燃者只收 `LivingEntity`）。
 ///
 /// Whether the owner is living: a player or a mob (`TntBlock.prime` only takes a

@@ -181,6 +181,12 @@ fn hit_entity(
         super::hanging::hurt_from_damage_source(world, target, &source);
         return;
     }
+    // 载具不是活体：`doPostAttackEffects` 里被打者一侧没有效果。
+    // A vehicle is not living: `doPostAttackEffects` has no victim-side effects for it.
+    if !player && super::throwable_hit::is_vehicle(world, target) {
+        super::throwable_hit::hurt_vehicle(me, world, target, &source, HIT_DAMAGE);
+        return;
+    }
     let victim = if player {
         let attacker = owner.and_then(|uid| world.level().entity_public(uid));
         world.hurt_player_from_mob(target, source, HIT_DAMAGE, attacker.as_ref());

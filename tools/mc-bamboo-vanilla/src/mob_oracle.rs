@@ -93,6 +93,7 @@ mod projectile;
 mod projectile_attached;
 mod projectile_contact;
 mod projectile_shoot;
+mod projectile_vehicle;
 mod raid;
 mod sculk_catalyst;
 mod sculk_sensor;
@@ -294,6 +295,7 @@ enum Line {
     ProjectileLeftOwner(Box<arrow_left_owner::ProjectileLeftOwnerCase>),
     BoatEnvironment(Box<boat_environment::BoatEnvironmentCase>),
     ItemEnvironment(Box<boat_environment::ItemEnvironmentCase>),
+    ProjectileVehicle(Box<projectile_vehicle::ProjectileVehicleCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3050,6 +3052,7 @@ impl Report {
                 Line::ProjectileLeftOwner(case) => self.replay_projectile_left_owner(&case),
                 Line::BoatEnvironment(case) => self.replay_boat_environment(&case),
                 Line::ItemEnvironment(case) => self.replay_item_environment(&case),
+                Line::ProjectileVehicle(case) => self.replay_projectile_vehicle(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

@@ -451,6 +451,9 @@ public final class MobOracle {
             if (only == null || "item_environment".startsWith(only) || only.startsWith("item_environment")) {
                 cases += playItemEnvironment(official, out, only);
             }
+            if (only == null || "projectile_vehicle".startsWith(only) || only.startsWith("projectile_vehicle")) {
+                cases += playProjectileVehicle(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -18801,6 +18804,7 @@ public final class MobOracle {
                 "fishing_bite_catch",
                 "fishing_hook_cow",
                 "fishing_hook_painting",
+                "fishing_hook_minecart",
                 "fishing_open_water_treasure",
                 "fishing_enclosed_no_treasure")) {
             if (only != null && !name.startsWith(only)) continue;
@@ -18827,8 +18831,14 @@ public final class MobOracle {
                 official.server.getPlayerList(), "stats", new java.util.HashMap<>());
 
         boolean hookPainting = name.equals("fishing_hook_painting");
+        // 钩矿车：矿车 `isPickable`，`FishingHook.canHitEntity` 照样钩住，收竿 `pullEntity` 拉它。
+        // 矿车不覆写 `canBeCollidedWith`，浮漂的 `move` 不被它挡住（船会挡，见范围外说明）。
+        // Hooking a minecart: minecarts are pickable, so `FishingHook.canHitEntity` hooks them
+        // and retrieving runs `pullEntity` on it. Minecarts keep `canBeCollidedWith` false, so
+        // the hook's `move` passes through (a boat would stop it).
+        boolean hookMinecart = name.equals("fishing_hook_minecart");
         // 钩画：`FishingHook.canHitEntity` 走 `Projectile.canHitEntity`，依附实体也能钩住。
-        boolean hookCow = name.equals("fishing_hook_cow") || hookPainting;
+        boolean hookCow = name.equals("fishing_hook_cow") || hookPainting || hookMinecart;
         boolean openOrEnclosed = name.equals("fishing_open_water_treasure")
                 || name.equals("fishing_enclosed_no_treasure");
         boolean enclosed = name.equals("fishing_enclosed_no_treasure");
@@ -18921,7 +18931,15 @@ public final class MobOracle {
 
         double[] cowPos = null;
         Cow cow = null;
-        if (hookPainting) {
+        Entity minecart = null;
+        if (hookMinecart) {
+            cowPos = new double[] {0.5, 64.0, 4.5};
+            minecart = new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, level);
+            minecart.setId(level.fishingNextId++);
+            setRandom(minecart, level.entitySeeds.nextLong());
+            minecart.setPos(cowPos[0], cowPos[1], cowPos[2]);
+            level.tracked.add(minecart);
+        } else if (hookPainting) {
             var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
             var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
             var painting = new net.minecraft.world.entity.decoration.painting.Painting(
@@ -19083,8 +19101,9 @@ public final class MobOracle {
             xpOrbs.append(']');
 
             String cowDeltaJson = "null";
-            if (cow != null) {
-                Vec3 cd = cow.getDeltaMovement();
+            Entity pulled = cow != null ? cow : minecart;
+            if (pulled != null) {
+                Vec3 cd = pulled.getDeltaMovement();
                 cowDeltaJson = "[" + Double.doubleToRawLongBits(cd.x)
                         + "," + Double.doubleToRawLongBits(cd.y)
                         + "," + Double.doubleToRawLongBits(cd.z) + "]";
@@ -19135,6 +19154,7 @@ public final class MobOracle {
                 + ",\"luckLevel\":" + luckLevel
                 + ",\"cowPos\":" + cowPosJson
                 + ",\"painting\":" + hookPainting
+                + ",\"minecart\":" + hookMinecart
                 + ",\"blocks\":" + initialBlocks
                 + ",\"retrieveTick\":" + (retrieveTick == null ? "null" : retrieveTick)
                 + ",\"frames\":" + frames
@@ -31812,6 +31832,226 @@ public final class MobOracle {
                     + ",\"events\":" + events
                     + ",\"drops\":" + drops
                     + ",\"nextRandom\":" + nextRandom + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 投掷物打载具：`ProjectileUtil.getHitResultOnMoveVector` 的候选只看 `canHitEntity`
+     * （`canBeHitByProjectile()`，船和矿车都算；风弹另把风弹和末影水晶排除），命中后各自的
+     * `onHitEntity` 把伤害交给 `VehicleEntity.hurtServer`：雪球、鸡蛋、末影珍珠打 0 点 `thrown`
+     * 也会晃、加受伤时间；小火球先 `igniteForSeconds(5)` 再打 5 点（没打进去恢复火刻数）；大火球
+     * 6 点；凋灵之首有活体主人时 8 点、打掉了就给主人回 5 点血，没主人 5 点 `magic`；唾沫只有活体
+     * 主人时打 1 点；风弹打 1 点再起风爆；龙息火球和附魔之瓶不覆写 `onHitEntity`，在载具那里碎。
+     * TNT 矿车按投射物 `isOnFire()` 决定点不点着。目标和投射物逐刻 `commonTick` + `tick`
+     * （末影水晶不 tick），比目标每刻的伤害、受伤时间和方向、火刻数、引信、速度和是否移除（移除后
+     * 只记移除），投射物每刻的位置和是否移除，以及声音、世界事件、游戏事件、新生成的实体、主人
+     * 血量和跑完后两边实体随机数的下一个值。
+     *
+     * Throwables hitting vehicles: `ProjectileUtil.getHitResultOnMoveVector` only asks
+     * `canHitEntity` (`canBeHitByProjectile()`, true for boats and minecarts; wind charges also
+     * skip wind charges and end crystals), and each `onHitEntity` hands the damage to
+     * `VehicleEntity.hurtServer`: snowballs, eggs and pearls deal 0 `thrown` and still rock the
+     * vehicle; small fireballs `igniteForSeconds(5)` then deal 5 (restoring the fire ticks on a
+     * miss); large fireballs 6; wither skulls 8 with a living owner, healing it by 5 when the
+     * target is gone, otherwise 5 `magic`; spit 1 only with a living owner; wind charges 1 before
+     * the burst; dragon fireballs and experience bottles keep `onHitEntity` and just break there.
+     * A TNT minecart ignites by the projectile's `isOnFire()`. Target and projectile run
+     * `commonTick` + `tick` each tick (an end crystal does not tick); compares the target's
+     * per-tick damage, hurt time and direction, fire ticks, fuse, velocity and removal (only the
+     * removal once removed), the projectile's per-tick position and removal, plus sounds, level
+     * events, game events, spawned entities, the owner's health and the next value of both
+     * entity randoms after the run.
+     */
+    private static int playProjectileVehicle(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "projectile_vehicle_snowball_boat",
+                "projectile_vehicle_snowball_tnt",
+                "projectile_vehicle_egg_minecart",
+                "projectile_vehicle_pearl_boat",
+                "projectile_vehicle_bottle_boat",
+                "projectile_vehicle_small_fireball_boat",
+                "projectile_vehicle_small_fireball_tnt",
+                "projectile_vehicle_small_fireball_invulnerable",
+                "projectile_vehicle_large_fireball_minecart",
+                "projectile_vehicle_wither_skull_boat",
+                "projectile_vehicle_wither_skull_minecart",
+                "projectile_vehicle_dragon_fireball_boat",
+                "projectile_vehicle_spit_boat",
+                "projectile_vehicle_spit_minecart",
+                "projectile_vehicle_wind_charge_boat",
+                "projectile_vehicle_breeze_wind_charge_minecart",
+                "projectile_vehicle_wind_charge_crystal",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            String rest = name.substring("projectile_vehicle_".length());
+            String targetName = rest.substring(rest.lastIndexOf('_') + 1);
+            String projName = rest.substring(0, rest.lastIndexOf('_'));
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            setRule(official, GameRules.MOB_GRIEFING, true);
+            setRule(official, GameRules.TNT_EXPLODES, true);
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            world.levelEvents = new ArrayList<>();
+            world.spawned = new ArrayList<>();
+            world.listFresh = true;
+            world.getRandom().setSeed(1L);
+            for (int x = -4; x <= 10; x++) {
+                for (int z = -4; z <= 7; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+            world.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            Entity target;
+            switch (targetName) {
+                case "boat", "invulnerable" -> target = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                case "minecart" -> target = new net.minecraft.world.entity.vehicle.minecart.Minecart(
+                        EntityTypes.MINECART, world);
+                case "tnt" -> target = new net.minecraft.world.entity.vehicle.minecart.MinecartTNT(
+                        EntityTypes.TNT_MINECART, world);
+                default -> target = new net.minecraft.world.entity.boss.enderdragon.EndCrystal(
+                        world, 4.5, 64.0, 1.5);
+            }
+            target.setPos(4.5, 64.0, 1.5);
+            if (targetName.equals("invulnerable")) {
+                target.setPermanentlyInvulnerable(true);
+            }
+            setRandom(target, 7L);
+            world.tracked.add(target);
+            boolean vehicle = target instanceof net.minecraft.world.entity.vehicle.VehicleEntity;
+
+            LivingEntity owner = null;
+            EntityType<? extends Mob> ownerType = switch (projName) {
+                case "small_fireball" -> targetName.equals("invulnerable") ? null : EntityTypes.BLAZE;
+                case "wither_skull" -> targetName.equals("boat") ? EntityTypes.WITHER : null;
+                case "spit" -> targetName.equals("boat") ? EntityTypes.LLAMA : null;
+                case "breeze_wind_charge" -> EntityTypes.BREEZE;
+                default -> null;
+            };
+            if (ownerType != null) {
+                Mob mob = ownerType.create(world, EntitySpawnReason.COMMAND);
+                mob.snapTo(4.5, 64.0, 6.5, 0.0F, 0.0F);
+                mob.setNoAi(true);
+                if (mob instanceof net.minecraft.world.entity.boss.wither.WitherBoss wither) {
+                    wither.setHealth(100.0F);
+                }
+                world.tracked.add(mob);
+                owner = mob;
+            }
+
+            EntityType<? extends net.minecraft.world.entity.projectile.Projectile> projType = switch (projName) {
+                case "snowball" -> EntityTypes.SNOWBALL;
+                case "egg" -> EntityTypes.EGG;
+                case "pearl" -> EntityTypes.ENDER_PEARL;
+                case "bottle" -> EntityTypes.EXPERIENCE_BOTTLE;
+                case "small_fireball" -> EntityTypes.SMALL_FIREBALL;
+                case "large_fireball" -> EntityTypes.FIREBALL;
+                case "wither_skull" -> EntityTypes.WITHER_SKULL;
+                case "dragon_fireball" -> EntityTypes.DRAGON_FIREBALL;
+                case "spit" -> EntityTypes.LLAMA_SPIT;
+                case "wind_charge" -> EntityTypes.WIND_CHARGE;
+                default -> EntityTypes.BREEZE_WIND_CHARGE;
+            };
+            var proj = projType.create(world, EntitySpawnReason.COMMAND);
+            if (owner != null) {
+                proj.setOwner(owner);
+            }
+            proj.setPos(4.5, 64.2, 3.0);
+            proj.setDeltaMovement(0.0, 0.0, -0.8);
+            setRandom(proj, 11L);
+            world.tracked.add(proj);
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.levelEvents.clear();
+            world.spawned.clear();
+            JsonArray frames = new JsonArray();
+            JsonArray projFrames = new JsonArray();
+            JsonArray events = new JsonArray();
+            StringBuilder sounds = new StringBuilder("[");
+            boolean firstSound = true;
+            for (int tick = 1; tick <= 4; tick++) {
+                world.gameTime = 1000L + tick;
+                if (vehicle && !target.isRemoved()) {
+                    target.commonTick();
+                    target.tick();
+                }
+                if (!proj.isRemoved()) {
+                    proj.commonTick();
+                    proj.tick();
+                }
+                if (target.isRemoved()) {
+                    frames.add(tick + ":removed");
+                } else if (target instanceof net.minecraft.world.entity.vehicle.VehicleEntity car) {
+                    int fuse = car instanceof net.minecraft.world.entity.vehicle.minecart.MinecartTNT tnt
+                            ? tnt.getFuse() : -1;
+                    Vec3 d = car.getDeltaMovement();
+                    frames.add(tick + ":" + Float.floatToRawIntBits(car.getDamage()) + ":" + car.getHurtTime()
+                            + ":" + car.getHurtDir() + ":" + car.getRemainingFireTicks() + ":" + fuse
+                            + ":" + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y)
+                            + "," + Double.doubleToRawLongBits(d.z));
+                } else {
+                    frames.add(tick + ":present");
+                }
+                Vec3 p = proj.position();
+                projFrames.add(tick + ":" + proj.isRemoved() + "@" + p.x + "," + p.y + "," + p.z);
+                for (long[] sound : world.soundLog) {
+                    if (!firstSound) sounds.append(',');
+                    firstSound = false;
+                    sounds.append('[').append(tick);
+                    for (long v : sound) sounds.append(',').append(v);
+                    sounds.append(']');
+                }
+                world.soundLog.clear();
+                for (String ev : world.gameEventLog) {
+                    events.add(tick + ":" + ev);
+                }
+                world.gameEventLog.clear();
+            }
+            sounds.append(']');
+            StringBuilder spawned = new StringBuilder("[");
+            boolean firstSpawn = true;
+            for (Entity e : world.spawned) {
+                if (e.isRemoved()) continue;
+                if (!firstSpawn) spawned.append(',');
+                firstSpawn = false;
+                spawned.append('[').append(BuiltInRegistries.ENTITY_TYPE.getId(e.getType()))
+                        .append(',').append(Double.doubleToRawLongBits(e.getX()))
+                        .append(',').append(Double.doubleToRawLongBits(e.getY()))
+                        .append(',').append(Double.doubleToRawLongBits(e.getZ()))
+                        .append(']');
+            }
+            spawned.append(']');
+            StringBuilder levelEvents = new StringBuilder("[");
+            for (int i = 0; i < world.levelEvents.size(); i++) {
+                int[] ev = world.levelEvents.get(i);
+                if (i > 0) levelEvents.append(',');
+                levelEvents.append('[').append(ev[0]).append(',').append(ev[1]).append(',')
+                        .append(ev[2]).append(',').append(ev[3]).append(',').append(ev[4]).append(']');
+            }
+            levelEvents.append(']');
+            long targetRandom = target.isRemoved() ? 0L : target.getRandom().nextLong();
+            long projRandom = proj.getRandom().nextLong();
+            int ownerHealth = owner == null ? -1 : Float.floatToRawIntBits(owner.getHealth());
+            out.write("{\"type\":\"projectileVehicle\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"projectile\":" + projFrames
+                    + ",\"sounds\":" + sounds
+                    + ",\"levelEvents\":" + levelEvents
+                    + ",\"events\":" + events
+                    + ",\"spawned\":" + spawned
+                    + ",\"ownerHealth\":" + ownerHealth
+                    + ",\"targetRandom\":" + targetRandom
+                    + ",\"projectileRandom\":" + projRandom + "}\n");
             written++;
         }
         out.flush();

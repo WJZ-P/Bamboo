@@ -934,8 +934,10 @@ fn come_off_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx)
     }
     let movement = me.delta;
     move_minecart(me, cart, ctx, movement);
+    // `getAirDrag()` 是 float 0.95F，转成 double 再乘。
+    // `getAirDrag()` is the float 0.95F, widened to double before scaling.
     if !me.on_ground {
-        me.delta = me.delta.scale(0.95);
+        me.delta = me.delta.scale(f64::from(0.95_f32));
     }
 }
 

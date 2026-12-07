@@ -320,12 +320,14 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
         if other.removed || matches!(other.kind, KindPublic::WindCharge(_)) {
             return;
         }
-        // 末影水晶也能打中：`hurt_mob` 把它转给 `end_crystal::hurt`，先炸水晶再起风爆。
-        // End crystals are hit too: `hurt_mob` hands them to `end_crystal::hurt`,
-        // so the crystal explodes before the wind burst.
+        // `AbstractWindCharge.canHitEntity` 先排除风弹和末影水晶，其余照
+        // `canBeHitByProjectile()`：活着的生物、依附实体、船和矿车等。
+        // `AbstractWindCharge.canHitEntity` rules out wind charges and end crystals first;
+        // the rest follow `canBeHitByProjectile()`: living mobs, block-attached entities,
+        // boats, minecarts and so on.
         if other.is_redirectable_projectile()
             || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
-            || matches!(other.kind, KindPublic::EndCrystal(_))
+            || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
             || super::hanging::is_block_attached_public(&other.kind)
         {
             consider(other.uid, other.bounding_box(), false);
@@ -410,6 +412,10 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
             // `AbstractWindCharge.onHitEntity`: non-living targets run `hurtServer` only,
             // skipping `doPostAttackEffects`.
             super::hanging::hurt_from_damage_source(world, target, &damage);
+        } else if !player && super::throwable_hit::is_vehicle(world, target) {
+            // 载具同样不是活体，只走 `VehicleEntity.hurtServer`。
+            // A vehicle is not living either and only runs `VehicleEntity.hurtServer`.
+            super::throwable_hit::hurt_vehicle(me, world, target, &damage, 1.0);
         } else {
             let (hurt, victim) = if player {
                 (

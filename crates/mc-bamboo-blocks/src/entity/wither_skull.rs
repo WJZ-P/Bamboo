@@ -329,6 +329,7 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WitherSk
         }
         if other.is_redirectable_projectile()
             || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
             || super::hanging::is_block_attached_public(&other.kind)
         {
             consider(other.uid, other.bounding_box(), false);
@@ -401,13 +402,22 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                 .level()
                 .entity_public(target)
                 .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
+        // 船和矿车和依附实体一样不是活体：打掉了（`isAlive()` 假）也给主人回血，不跑被打者
+        // 一侧的命中后效果，也不挂凋零。
+        // Boats and minecarts are not living, like block-attached entities: destroying one
+        // (`isAlive()` false) still heals the owner, with no victim-side post-attack effects
+        // and no wither effect.
+        let is_vehicle = !player && !is_attached && super::throwable_hit::is_vehicle(world, target);
         let hurt = if player {
             world.hurt_player_from_mob(target, damage, amount, None)
         } else if is_attached {
             super::hanging::hurt_from_damage_source(world, target, &damage)
+        } else if is_vehicle {
+            super::throwable_hit::hurt_vehicle(me, world, target, &damage, amount)
         } else {
             world.hurt_mob(target, damage, amount)
         };
+        let non_living = is_attached || is_vehicle;
         if hurt {
             // 有主人时：目标还活着就跑 `EnchantmentHelper.doPostAttackEffects`（被打者的荆棘
             // 反打凋灵），被打死则 `owner.heal(5.0)`。
@@ -416,7 +426,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
             // a killed target makes `owner.heal(5.0)`.
             let target_alive = if player {
                 true
-            } else if is_attached {
+            } else if non_living {
                 world.entity(target).is_some_and(|e| !e.removed)
             } else {
                 let mut alive = false;
@@ -425,7 +435,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                 });
                 alive
             };
-            if target_alive && owner.is_some() && !is_attached {
+            if target_alive && owner.is_some() && !non_living {
                 let victim = if player {
                     // 当场落地时看玩家这一刻还活着没有；延后的伤害由落地的一方补跑。
                     // A hit landed now checks whether the player is still alive; a deferred
@@ -460,7 +470,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                 3 => 20 * 40,
                 _ => 0,
             };
-            if ticks > 0 && !player && !is_attached {
+            if ticks > 0 && !player && !non_living {
                 world.with_entity_mut(target, &mut |entity| {
                     entity.with_mob(|_, mob| {
                         living::add_effect(

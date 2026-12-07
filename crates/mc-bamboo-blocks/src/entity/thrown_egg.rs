@@ -288,6 +288,10 @@ enum EggTarget {
     Mob(EntityUid),
     Cushion(EntityUid),
     Hanging(EntityUid),
+    /// 船和矿车：`VehicleEntity.hurtServer`，0 点也晃。
+    ///
+    /// Boats and minecarts: `VehicleEntity.hurtServer`, which rocks them even at 0 damage.
+    Vehicle(EntityUid),
     Player(EntityUid),
     /// TNT 和下落方块：`isPickable` 为真，但 `hurt` 不改任何状态。
     ///
@@ -463,6 +467,9 @@ fn find_hit(
             KindPublic::Cushion(_) => consider(bb, EggTarget::Cushion(other.uid)),
             KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::LeashKnot { .. } => {
                 consider(bb, EggTarget::Hanging(other.uid));
+            }
+            KindPublic::Boat(_) | KindPublic::Minecart(_) => {
+                consider(bb, EggTarget::Vehicle(other.uid));
             }
             KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {
                 consider(bb, EggTarget::Other);
@@ -785,6 +792,10 @@ fn hurt_target(me: &Entity, world: &mut World<'_>, target: EggTarget, snowball: 
                 )
                 .with_source(source.attacker),
             );
+        }
+        EggTarget::Vehicle(uid) => {
+            let source = damage_source(me, world);
+            super::throwable_hit::hurt_vehicle(me, world, uid, &source, 0.0);
         }
         EggTarget::Block | EggTarget::Other => {}
     }
