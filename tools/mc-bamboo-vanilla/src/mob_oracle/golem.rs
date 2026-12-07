@@ -127,6 +127,10 @@ struct GolemFrame {
     snow: i32,
     spawns: Vec<[i64; 3]>,
     level_seed: i64,
+    /// 最近一次伤害的类型注册名，没受过伤是 `-`。
+    ///
+    /// The latest damage type's registry name, `-` when never hurt.
+    damage: String,
 }
 
 impl GolemCase {
@@ -399,6 +403,19 @@ impl Report {
                     "{} tick {tick} level random: official {}, bamboo {level_seed}",
                     case.name, expected.level_seed
                 ));
+            }
+            if let Some(entity) = &entity {
+                let damage = entity
+                    .kind
+                    .mob()
+                    .and_then(|mob| mob.last_damage_source)
+                    .map_or("-", |source| source.kind.name());
+                if damage != expected.damage {
+                    self.mismatch(format!(
+                        "{} tick {tick} damage type: official {}, bamboo {damage}",
+                        case.name, expected.damage
+                    ));
+                }
             }
             self.steps += 1;
             if self.mismatches.len() >= self.show {

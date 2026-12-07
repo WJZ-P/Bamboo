@@ -27697,7 +27697,14 @@ public final class MobOracle {
                         .append(count).append(']');
             }
             world.spawned.clear();
-            frames.append("],\"levelSeed\":").append(randomSeed(world.getRandom())).append('}');
+            // 最近一次伤害的类型：直接读字段，`getLastDamageSource` 会顺手清掉过期的那个。
+            // The latest damage type, read from the field: `getLastDamageSource` would also
+            // clear a stale one.
+            DamageSource lastDamage = (DamageSource) get(LivingEntity.class, golem, "lastDamageSource");
+            frames.append("],\"levelSeed\":").append(randomSeed(world.getRandom()))
+                    .append(",\"damage\":").append(jsonString(lastDamage == null ? "-"
+                            : lastDamage.typeHolder().getRegisteredName()))
+                    .append('}');
             if (prey != null && golem.getTarget() == prey) covered = true;
             if (shear && (golem.getEntityData().get((net.minecraft.network.syncher.EntityDataAccessor<Byte>)
                     readStatic(golem.getClass(), "DATA_PUMPKIN_ID")) & 0xFF) == 0) covered = true;

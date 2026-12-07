@@ -150,7 +150,12 @@ pub(super) fn target_goals() -> GoalSelector {
     )])
 }
 
-/// `SnowGolem.aiStep`：热环境扣血 + `mobGriefing` 开时脚下铺雪。
+/// `SnowGolem.aiStep`：热环境按 `damageSources().onFire()`（`minecraft:on_fire`）扣 1 点血，
+/// `mobGriefing` 开时脚下铺雪。
+///
+/// `SnowGolem.aiStep`: a hot environment deals 1 damage through
+/// `damageSources().onFire()` (`minecraft:on_fire`); with `mobGriefing` on, snow is laid
+/// underfoot.
 pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let blocks = ctx.blocks();
     if blocks.snow_golem_melts(me.block_position()) {
@@ -158,7 +163,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             me,
             mob,
             ctx,
-            DamageSource::environment(DamageKind::Drown),
+            DamageSource::environment(DamageKind::OnFire),
             1.0,
         );
     }
