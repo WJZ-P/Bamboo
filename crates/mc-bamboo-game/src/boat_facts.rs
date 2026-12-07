@@ -1244,7 +1244,7 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
 
     let at = Vec3::new(4.5, 64.0, 0.5);
     let nested = name.ends_with("_nested");
-    let mob_types: &[MobType] = if name.ends_with("_player") {
+    let mob_types: &[MobType] = if name.ends_with("_player") || name.ends_with("_boat_crystal") {
         &[]
     } else if name.ends_with("_two") {
         &[MobType::Zombie, MobType::Pig]
@@ -1256,7 +1256,15 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
     let (uid, passengers) = {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        let entity = if name.contains("_boat") {
+        let entity = if name.contains("_crystal_mob") {
+            mc_bamboo_blocks::entity::end_crystal::entity(at)
+        } else if name.contains("_painting") {
+            Entity::painting(
+                BlockPos::new(4, 64, 0),
+                mc_bamboo_core::Direction::South,
+                mc_bamboo_data::painting::DEFAULT_VARIANT,
+            )
+        } else if name.contains("_boat") {
             Entity::boat(ids::OAK_BOAT, at)
         } else {
             Entity::minecart(MinecartKind::Rideable, at)
@@ -1264,6 +1272,11 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
         let uid = world.spawn_entity(entity);
         world.with_entity_mut(uid, &mut |entity| entity.random = JavaRandom::new(91));
         let mut passengers = Vec::new();
+        if name.ends_with("_boat_crystal") {
+            let crystal = world.spawn_entity(mc_bamboo_blocks::entity::end_crystal::entity(at));
+            world.start_riding_with_limit(crystal, uid, 2);
+            passengers.push(crystal);
+        }
         for &mob_type in mob_types {
             let mob = world.spawn_entity(Entity::by_mob_type(mob_type, at));
             world.with_entity_mut(mob, &mut |entity| {
@@ -1296,6 +1309,28 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
         } else {
             world.with_listed_entity_mut(passengers[0], &mut |entity| entity.discard());
         }
+    } else if name.ends_with("_crystal_mob") || name.ends_with("_boat_crystal") {
+        // `hurtServer(explosion(null, null), 1)`：爆炸伤害打掉的水晶不再炸。
+        // `hurtServer(explosion(null, null), 1)`: a crystal broken by explosion damage does not
+        // blow up again.
+        let crystal = if name.ends_with("_boat_crystal") {
+            passengers[0]
+        } else {
+            uid
+        };
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let source = mc_bamboo_blocks::entity::mob::DamageSource::environment(
+            mc_bamboo_blocks::entity::mob::DamageKind::Explosion,
+        );
+        mc_bamboo_blocks::entity::end_crystal::hurt(&mut world, crystal, &source);
+    } else if name.contains("_painting") {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.hurt_hanging(
+            uid,
+            mc_bamboo_blocks::entity::hanging::HangingHurt::player(false).with_source(Some(id.0)),
+        );
     } else {
         let effects = crate::player_hurt::hurt_vehicle_effects(&mut region, id, uid, 5.0);
         crate::interaction::send_effects(&mut region, Some(id), &effects);

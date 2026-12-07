@@ -1091,6 +1091,17 @@ pub(crate) fn attached_event_context(world: &World, source: Option<EntityUid>) -
     }
 }
 
+/// `BlockAttachedEntity.kill` 里的 `remove(KILLED)`：借出表外的依附实体标成移除，`setRemoved`
+/// 的两次 `stopRiding` 当场发 `ENTITY_DISMOUNT`，排在随后的 `ENTITY_DIE` 前面。
+///
+/// The `remove(KILLED)` in `BlockAttachedEntity.kill`: mark an attached entity taken out of
+/// the table removed, and let `setRemoved`'s two `stopRiding` calls post `ENTITY_DISMOUNT`
+/// right away, ahead of the `ENTITY_DIE` that follows.
+pub(crate) fn remove_killed(world: &mut World, entity: &mut Entity) {
+    entity.discard();
+    world.stop_riding_removed(entity);
+}
+
 /// `BlockAttachedEntity.kill(ServerLevel, Entity)` 的 `gameEvent(ENTITY_DIE, source != null ? source : this)`。
 ///
 /// `BlockAttachedEntity.kill(ServerLevel, Entity)`'s `gameEvent(ENTITY_DIE, source != null ? source : this)`.
@@ -1221,7 +1232,7 @@ fn hurt_leash_knot(world: &mut World, entity: &mut Entity, source: HangingHurt) 
     }
     let position = entity.position;
     let uid = entity.id;
-    entity.discard();
+    remove_killed(world, entity);
     emit_entity_die(world, position, uid, source.source_entity);
     world.play_sound(
         position,
@@ -1259,7 +1270,7 @@ fn hurt_painting(world: &mut World, entity: &mut Entity, source: HangingHurt) ->
     let uid = entity.id;
     let direction = p.direction;
     let custom_name = p.custom_name.clone();
-    entity.discard();
+    remove_killed(world, entity);
     emit_entity_die(world, position, uid, source.source_entity);
     // `Painting.dropItem`：`ENTITY_DROPS` 为假时连音效都不播。
     if !world.block_game_rules().entity_drops {
@@ -1305,7 +1316,7 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
         }
         let position = entity.position;
         let uid = entity.id;
-        entity.discard();
+        remove_killed(world, entity);
         emit_entity_die(world, position, uid, source.source_entity);
         // `ItemFrame.dropItem(ServerLevel, Entity)` 先播破坏音，再因 `fixed` 不掉落，最后发 `BLOCK_CHANGE`。
         world.play_sound(
@@ -1368,7 +1379,7 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
     };
     let position = entity.position;
     let uid = entity.id;
-    entity.discard();
+    remove_killed(world, entity);
     emit_entity_die(world, position, uid, source.source_entity);
     world.play_sound(
         position,

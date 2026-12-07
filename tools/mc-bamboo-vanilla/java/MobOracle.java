@@ -31387,6 +31387,14 @@ public final class MobOracle {
                 "vehicle_dismount_boat_nested",
                 "vehicle_dismount_boat_mob_discarded",
                 "vehicle_dismount_boat_mob_removed",
+                // `World::remove_entity` 那条路：末影水晶被爆炸伤害打掉（不再炸）、船上的末影水晶被打掉、
+                // 画被玩家打掉，`setRemoved` 一样让乘客和自己 `stopRiding`。
+                // The `World::remove_entity` path: an end crystal broken by explosion damage (no
+                // second blast), an end crystal riding a boat broken, and a painting broken by the
+                // player; `setRemoved` still makes the passengers and the entity itself `stopRiding`.
+                "vehicle_dismount_crystal_mob",
+                "vehicle_dismount_boat_crystal",
+                "vehicle_dismount_painting_mob",
         };
         int written = 0;
         for (String name : names) {
@@ -31417,19 +31425,34 @@ public final class MobOracle {
 
             world.nextId = FIRST_ID;
             Entity vehicle;
-            if (name.contains("_boat")) {
+            if (name.contains("_crystal_mob")) {
+                vehicle = new net.minecraft.world.entity.boss.enderdragon.EndCrystal(world, 4.5, 64.0, 0.5);
+            } else if (name.contains("_painting")) {
+                var kebab = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT)
+                        .getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                vehicle = new net.minecraft.world.entity.decoration.painting.Painting(
+                        world, new BlockPos(4, 64, 0), Direction.SOUTH, kebab);
+            } else if (name.contains("_boat")) {
                 vehicle = new net.minecraft.world.entity.vehicle.boat.Boat(
                         EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
             } else {
                 vehicle = new net.minecraft.world.entity.vehicle.minecart.Minecart(EntityTypes.MINECART, world);
             }
             vehicle.setId(FIRST_ID);
-            vehicle.setPos(4.5, 64.0, 0.5);
+            if (!name.contains("_painting")) {
+                vehicle.setPos(4.5, 64.0, 0.5);
+            }
             setRandom(vehicle, 91L);
             world.tracked.add(vehicle);
             List<Entity> passengers = new ArrayList<>();
             if (name.endsWith("_player")) {
                 player.startRiding(vehicle);
+            } else if (name.endsWith("_boat_crystal")) {
+                var crystal = new net.minecraft.world.entity.boss.enderdragon.EndCrystal(world, 4.5, 64.0, 0.5);
+                crystal.setId(FIRST_ID + 1);
+                world.tracked.add(crystal);
+                crystal.startRiding(vehicle);
+                passengers.add(crystal);
             } else {
                 boolean nested = name.endsWith("_nested");
                 EntityType<? extends Mob>[] types = name.endsWith("_two")
@@ -31453,6 +31476,10 @@ public final class MobOracle {
 
             if (name.endsWith("_discarded") || name.endsWith("_removed")) {
                 passengers.get(0).discard();
+            } else if (name.endsWith("_crystal_mob")) {
+                vehicle.hurtServer(world, world.damageSources().explosion(null, null), 1.0F);
+            } else if (name.endsWith("_boat_crystal")) {
+                passengers.get(0).hurtServer(world, world.damageSources().explosion(null, null), 1.0F);
             } else {
                 vehicle.hurtServer(world, world.damageSources().playerAttack(player), 5.0F);
             }

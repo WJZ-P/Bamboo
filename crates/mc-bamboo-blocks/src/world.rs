@@ -6367,9 +6367,78 @@ impl<'a> World<'a> {
 
     /// 从 tick 列表里拿掉。正在 tick 的实体只标记 `discard`，由 tick 循环丢掉。
     ///
+    /// 离表前照 `Entity.setRemoved` 先 `stopRiding`：自己还骑着载具时从自己发 `ENTITY_DISMOUNT`，
+    /// 坐标是载具的；再让每个直接乘客 `stopRiding`，各自从自己发，坐标是这个实体的。
+    ///
     /// Removes an entity from the tick list. The entity currently ticking is only marked `discard`.
+    /// Before it leaves, `Entity.setRemoved` runs `stopRiding`: while it rides a vehicle it posts
+    /// `ENTITY_DISMOUNT` from itself at the vehicle's position; then each direct passenger
+    /// `stopRiding`s and posts from itself at this entity's position.
     pub fn remove_entity(&mut self, id: i32) {
+        let links = self
+            .level
+            .entities_table()
+            .public_at(id)
+            .and_then(|public| {
+                (public.vehicle.is_some() || !public.passengers.is_empty())
+                    .then(|| (public.vehicle, public.passengers.to_vec(), public.position))
+            });
+        if let Some((vehicle, passengers, position)) = links {
+            self.removal_dismount_events(id, vehicle, &passengers, position);
+        }
         self.level.remove_entity(id);
+    }
+
+    /// [`Self::remove_entity`] 的冷路径：离表前的两次 `stopRiding` 发的 `ENTITY_DISMOUNT`。
+    ///
+    /// The cold half of [`Self::remove_entity`]: the `ENTITY_DISMOUNT`s of the two
+    /// `stopRiding` calls before the entity leaves.
+    #[cold]
+    #[inline(never)]
+    fn removal_dismount_events(
+        &mut self,
+        id: EntityUid,
+        vehicle: Option<EntityUid>,
+        passengers: &[EntityUid],
+        position: Vec3,
+    ) {
+        if let Some(vehicle) = vehicle {
+            let at = self
+                .level
+                .entity_public(vehicle)
+                .map(|public| public.position)
+                .or_else(|| self.level.player_view(vehicle).map(|view| view.position));
+            if let Some(at) = at {
+                self.game_event_with_entity(
+                    crate::game_event::GameEvent::EntityDismount,
+                    at,
+                    Some(id),
+                    None,
+                );
+            }
+        }
+        self.dismount_events(passengers, position, true);
+    }
+
+    /// 借出表外、刚标成移除的实体走 `Entity.setRemoved` 的两次 `stopRiding`：自己从载具下来
+    /// （从自己发 `ENTITY_DISMOUNT`，坐标是载具的），直接乘客各自下车（各自发，坐标是它的）。
+    /// 关系当场断开，放回表里以后 [`Self::remove_entity`] 不会再发一遍。
+    ///
+    /// `Entity.setRemoved`'s two `stopRiding` calls for an entity taken out of the table and
+    /// just marked removed: it gets off its vehicle (posting `ENTITY_DISMOUNT` from itself at
+    /// the vehicle's position) and each direct passenger gets off (posting from itself at this
+    /// entity's position). The links are cut here, so [`Self::remove_entity`] does not post
+    /// them again once it is back in the table.
+    pub(crate) fn stop_riding_removed(&mut self, entity: &mut Entity) {
+        if let Some(vehicle) = entity.vehicle {
+            self.remove_passenger_from(vehicle, entity.id);
+            self.removed_rider_dismount(entity);
+            entity.vehicle = None;
+        }
+        if !entity.passengers.is_empty() {
+            self.eject_passengers_of(entity);
+            entity.passengers.clear();
+        }
     }
 
     /// `EntityTickList.forEach` + `ServerLevel.tickNonPassenger`：一个 tick 里所有
