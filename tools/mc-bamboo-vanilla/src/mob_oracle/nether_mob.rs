@@ -450,6 +450,10 @@ impl Report {
                 if let Some(game) = level.game.as_mut() {
                     game.tick_cooldowns();
                 }
+                // 同一刻生成又被丢弃的实体（爆炸当场炸掉的掉落）也要报，和官方一侧的名单一致。
+                // Entities born and discarded within the tick (drops a blast destroys at
+                // once) are reported too, as on the official side.
+                level.entities.log_departures(true);
                 ticks.set_time(case.start_time + tick as i64);
                 let kill = (matches!(
                     case.name.as_str(),
@@ -490,6 +494,9 @@ impl Report {
             }
             if let Some(views) = level.game.as_ref().map(ReplayPlayers::views) {
                 level.players = views;
+            }
+            for gone in level.entities.log_departures(false) {
+                known.entry(gone.id).or_insert(gone.kind.entity_type());
             }
             let _ = level.entities.take_mob_events();
             let world = World::new(&mut level, &mut ticks);
@@ -627,8 +634,18 @@ impl Report {
                     && player_hurt
                     && case.frames.iter().all(|frame| frame.blocks.is_empty())
             }
+            // 恶魂被打回的火球当场打死，掉落同一刻就被这颗火球的爆炸炸掉，只看它生成过。
+            // The returned fireball kills the ghast; its drops are destroyed by the same
+            // fireball's blast that tick, so only check that one was born.
             "nether_ghast_deflect" => {
-                saw_type(types::FIREBALL) && removed(first) && saw_type(types::ITEM)
+                saw_type(types::FIREBALL)
+                    && removed(first)
+                    && case.frames.iter().any(|frame| {
+                        frame
+                            .entities
+                            .iter()
+                            .any(|row| row[1] == i64::from(types::ITEM))
+                    })
             }
             "nether_ghast_kill" => removed(first) && saw_type(types::ITEM),
             "nether_fireball_cow" => {

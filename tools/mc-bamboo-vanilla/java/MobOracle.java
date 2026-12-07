@@ -24027,6 +24027,9 @@ public final class MobOracle {
                 firstBlaze.setTarget((net.minecraft.world.entity.LivingEntity) all.get(i));
             }
         }
+        // 官方 `addFreshEntity` 返回时新实体当场可查：死亡掉落同一刻就挨得到随后的爆炸。
+        // Vanilla lists a fresh entity at once: a death drop is in reach of the blast that follows.
+        level.listFresh = true;
         StringBuilder frames = new StringBuilder("[");
         boolean deflected = false;
         long[] punch = new long[0];
@@ -25822,6 +25825,9 @@ public final class MobOracle {
 
             int nextId = FIRST_ID + sceneEntities.size();
             long bornSeed = 9000L;
+            // 官方 `addFreshEntity` 返回时新实体当场可查（村民扔出的物品同一刻就被别的村民看见）。
+            // Vanilla lists a fresh entity at once (another villager sees a thrown item the same tick).
+            world.listFresh = true;
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= totalTicks; tick++) {
                 if (tick > 0) {
