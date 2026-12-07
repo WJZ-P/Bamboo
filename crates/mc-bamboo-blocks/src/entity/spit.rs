@@ -285,6 +285,7 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<SpitHit>
             && !tree.excludes(ctx, other.uid, other.vehicle)
             && (other.is_redirectable_projectile()
                 || matches!(&other.kind, KindPublic::Mob(mob) if mob.is_alive())
+                || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
                 || super::hanging::is_block_attached_public(&other.kind))
         {
             consider(other.uid, other.bounding_box(), false);
@@ -382,6 +383,10 @@ pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
                     .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
             if is_attached {
                 super::hanging::hurt_from_damage_source(world, target, &source);
+            } else if !player && super::throwable_hit::is_vehicle(world, target) {
+                // 载具不是活体：`doPostAttackEffects` 里被打者一侧没有效果。
+                // A vehicle is not living: no victim-side effects in `doPostAttackEffects`.
+                super::throwable_hit::hurt_vehicle(me, world, target, &source, 1.0);
             } else {
                 let (hurt, victim) = if player {
                     (

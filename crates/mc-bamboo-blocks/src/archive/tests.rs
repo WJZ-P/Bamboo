@@ -1243,6 +1243,45 @@ fn boat_passenger_save_round_trip() {
     assert_eq!(tree[1].public.vehicle, Some(tree[0].public.uid));
 }
 
+/// 船的 `Silent`：和矿车一样只在静音时写回，读档后岩浆烧伤声和划桨声都看它。改坏确认：船存档
+/// 不读 `Silent` 时这条失败。
+///
+/// A boat's `Silent`: like a minecart's, written back only when set; after a reload the lava burn
+/// sound and the paddle sound both read it.
+#[test]
+fn a_boat_keeps_its_silent_flag_across_a_reload() {
+    use crate::entity::{KindPublic, KindState};
+
+    for (kind, silent) in [
+        ("oak_boat", true),
+        ("oak_chest_boat", true),
+        ("bamboo_raft", false),
+    ] {
+        let mut fields = vec![("id".into(), Tag::String(format!("minecraft:{kind}")))];
+        if silent {
+            fields.push(("Silent".into(), Tag::Byte(1)));
+        }
+        let row = read_entity(&Tag::Compound(fields), 1).unwrap().unwrap();
+        let (KindPublic::Boat(public), KindState::Boat(state)) =
+            (&row.public.kind, &row.state.kind)
+        else {
+            panic!("{kind} is a boat");
+        };
+        assert_eq!((public.silent, state.silent), (silent, silent), "{kind}");
+        let stored = write_entity(&row).unwrap();
+        assert_eq!(
+            field(&stored, "Silent"),
+            silent.then_some(&Tag::Byte(1)),
+            "{kind}"
+        );
+        let reloaded = read_entity(&stored, 2).unwrap().unwrap();
+        let KindPublic::Boat(public) = &reloaded.public.kind else {
+            panic!("{kind} is a boat");
+        };
+        assert_eq!(public.silent, silent, "{kind}");
+    }
+}
+
 /// 矿车的 `Silent`：`Entity.load` 读进来，`Entity.saveWithoutId` 只在静音时写回；不带这个键
 /// 的矿车读进来不静音，写出去也没有这个键。改坏确认：矿车存档不读 `Silent` 时这条失败。
 ///
@@ -1279,5 +1318,44 @@ fn a_minecart_keeps_its_silent_flag_across_a_reload() {
             panic!("{kind} is a minecart");
         };
         assert_eq!(public.silent, silent, "{kind}");
+    }
+}
+
+/// 画和展示框的 `Invulnerable`：`Entity.load` 读进来，`Entity.saveWithoutId` 照写；不带这个键
+/// 的读进来不是无敌。改坏确认：画和展示框存档不读 `Invulnerable` 时这条失败。
+///
+/// The `Invulnerable` flag of paintings and item frames: `Entity.load` reads it and
+/// `Entity.saveWithoutId` writes it back; without the key they load vulnerable.
+#[test]
+fn paintings_and_item_frames_keep_their_invulnerable_flag_across_a_reload() {
+    use crate::entity::KindState;
+
+    let invulnerable_of = |state: &KindState| match state {
+        KindState::Painting(painting) => painting.invulnerable,
+        KindState::ItemFrame(frame) => frame.invulnerable,
+        _ => panic!("a painting or an item frame"),
+    };
+    for invulnerable in [false, true] {
+        let mut painting = Entity::painting(
+            BlockPos::new(0, 64, 1),
+            Direction::North,
+            mc_bamboo_data::painting::DEFAULT_VARIANT,
+        );
+        if let EntityKind::Painting(p) = &mut painting.kind {
+            p.invulnerable = invulnerable;
+        }
+        let mut frame = Entity::item_frame(BlockPos::new(0, 64, 1), Direction::North, true);
+        if let EntityKind::ItemFrame(f) = &mut frame.kind {
+            f.invulnerable = invulnerable;
+        }
+        for entity in [painting, frame] {
+            let stored = write_entity(&entity.split()).unwrap();
+            assert_eq!(
+                field(&stored, "Invulnerable"),
+                Some(&Tag::Byte(i8::from(invulnerable)))
+            );
+            let reloaded = read_entity(&stored, 2).unwrap().unwrap();
+            assert_eq!(invulnerable_of(&reloaded.state.kind), invulnerable);
+        }
     }
 }

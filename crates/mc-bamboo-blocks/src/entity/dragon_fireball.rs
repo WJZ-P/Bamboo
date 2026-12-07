@@ -248,7 +248,11 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<DragonFi
         if other.removed {
             return;
         }
+        // 船和矿车 `isPickable`：龙息火球不覆写 `onHitEntity`，在那里炸开。
+        // Boats and minecarts are pickable: the dragon fireball keeps `onHitEntity` and
+        // bursts there.
         if other.is_redirectable_projectile()
+            || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
             || super::hanging::is_block_attached_public(&other.kind)
         {
             consider(other.uid, other.bounding_box());

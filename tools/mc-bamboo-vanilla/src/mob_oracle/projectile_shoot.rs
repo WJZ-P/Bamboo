@@ -160,8 +160,8 @@ impl Report {
                 "projectile_shoot_large_fireball" => {
                     world.spawn_large_fireball(&fireball, DEFAULT_EXPLOSION_POWER)
                 }
-                "projectile_shoot_wither_skull" => {
-                    world.spawn_wither_skull_shot(&WitherSkullShot {
+                "projectile_shoot_wither_skull" | "projectile_shoot_wither_skull_high" => world
+                    .spawn_wither_skull_shot(&WitherSkullShot {
                         position: start,
                         direction: forward,
                         dangerous: false,
@@ -169,8 +169,7 @@ impl Report {
                         owner_uuid,
                         owner_y_rot: 0.0,
                         owner_x_rot: 0.0,
-                    })
-                }
+                    }),
                 "projectile_shoot_dragon_fireball" => {
                     world.spawn_dragon_fireball_shot(&DragonFireballShot {
                         position: start,

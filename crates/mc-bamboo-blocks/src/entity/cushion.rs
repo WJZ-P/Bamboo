@@ -511,7 +511,7 @@ pub(crate) fn hurt(
     };
     let position = entity.position;
     let uid = entity.id;
-    entity.discard();
+    super::hanging::remove_killed(world, entity);
     super::hanging::emit_entity_die(world, position, uid, source.source_entity);
     apply_drop(world, position, drop);
     true

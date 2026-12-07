@@ -51,6 +51,31 @@ fn dangerous_wither_skull_syncs_metadata() {
     );
 }
 
+/// 静音的船同步 4 号 `DATA_SILENT`；不静音时不发，变回默认时发 `false`。
+///
+/// A silent boat syncs `DATA_SILENT` (4); a loud one sends nothing, and returning to the default
+/// sends `false`.
+#[test]
+fn boat_syncs_its_silent_flag() {
+    use mc_bamboo_blocks::entity::{Entity, EntityKind};
+    use mc_bamboo_data::registries::entity_type as ids;
+
+    let mut entity = Entity::boat(ids::OAK_BOAT, Vec3::new(0.5, 64.0, 0.5));
+    let loud = Snapshot::of(&entity.clone().split().public)
+        .data
+        .pairing_values();
+    assert!(
+        loud.iter()
+            .all(|item| !matches!(item, EntityData::Silent(_)))
+    );
+    if let EntityKind::Boat(boat) = &mut entity.kind {
+        boat.silent = true;
+    }
+    let data = Snapshot::of(&entity.split().public).data.pairing_values();
+    assert!(data.contains(&EntityData::Silent(true)));
+    assert_eq!(boat_default_data(4), Some(EntityData::Silent(false)));
+}
+
 /// 矿车同步 `VehicleEntity` 的 8/9/10（与船共用）和自己的 11/12/13，静音时还有 4 号
 /// `DATA_SILENT`；全是默认值时一条都不发。
 ///

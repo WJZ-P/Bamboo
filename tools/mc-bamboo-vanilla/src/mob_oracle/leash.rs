@@ -678,10 +678,16 @@ impl Report {
         use mc_bamboo_protocol::item::ItemStack;
 
         self.cases += 1;
-        let is_knot = case.name.starts_with("attached_destroy_knot_");
-        let is_painting = case.name.starts_with("attached_destroy_painting_");
-        let is_tnt = case.name.ends_with("_tnt");
-        let creative = case.name.ends_with("_creative");
+        // `_invulnerable`：目标带 `Invulnerable`，其余照去掉后缀的那一题。
+        // `_invulnerable`: the target carries `Invulnerable`; the rest follows the case without
+        // the suffix.
+        let base = case.name.strip_suffix("_invulnerable");
+        let invulnerable = base.is_some();
+        let base = base.unwrap_or(&case.name);
+        let is_knot = base.starts_with("attached_destroy_knot_");
+        let is_painting = base.starts_with("attached_destroy_painting_");
+        let is_tnt = base.ends_with("_tnt");
+        let creative = base.ends_with("_creative");
         let anchor = BlockPos::new(4, 64, 0);
         let sensor = BlockPos::new(case.sensor[0], case.sensor[1], case.sensor[2]);
         let player_id = 1025;
@@ -750,21 +756,26 @@ impl Report {
                 target_uid = knot_uid;
                 cow_uid = Some(cow);
             } else if is_painting {
-                target_uid = world.spawn_entity(Entity::painting(
+                let mut painting = Entity::painting(
                     BlockPos::new(4, 64, 1),
                     Direction::South,
                     mc_bamboo_data::painting::DEFAULT_VARIANT,
-                ));
+                );
+                if let EntityKind::Painting(p) = &mut painting.kind {
+                    p.invulnerable = invulnerable;
+                }
+                target_uid = world.spawn_entity(painting);
                 cow_uid = None;
             } else {
                 let mut frame =
                     Entity::item_frame(BlockPos::new(4, 64, 1), Direction::South, false);
-                if matches!(
-                    case.name.as_str(),
-                    "attached_destroy_item_frame_pop" | "attached_destroy_item_frame_tnt"
-                ) && let EntityKind::ItemFrame(f) = &mut frame.kind
-                {
-                    f.item = ItemStack::new(items::DIAMOND, 1);
+                if let EntityKind::ItemFrame(f) = &mut frame.kind {
+                    f.invulnerable = invulnerable;
+                    if base.starts_with("attached_destroy_item_frame_pop")
+                        || base == "attached_destroy_item_frame_tnt"
+                    {
+                        f.item = ItemStack::new(items::DIAMOND, 1);
+                    }
                 }
                 target_uid = world.spawn_entity(frame);
                 cow_uid = None;

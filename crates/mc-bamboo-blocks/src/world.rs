@@ -5632,12 +5632,13 @@ impl<'a> World<'a> {
     }
 
     /// 外力带碰撞地挪一个实体（潜影贝开壳的 `entity.move(MoverType.SHULKER, movement)`）。
-    /// 生物走 `Entity.move` 的生物版，掉落物、经验球、下落方块和 TNT 走普通版；
-    /// 别的种类不挪。
+    /// 生物走 `Entity.move` 的生物版，掉落物、经验球、下落方块、TNT、船和矿车走普通版
+    /// （载具的移动事件在里面发）；别的种类不挪。
     ///
     /// Move an entity by an outside force with collisions (the shulker lid's
     /// `entity.move(MoverType.SHULKER, movement)`). Mobs use the living `Entity.move`;
-    /// items, orbs, falling blocks and TNT the plain one; other kinds stay put.
+    /// items, orbs, falling blocks, TNT, boats and minecarts the plain one (which posts the
+    /// vehicles' movement events); other kinds stay put.
     pub fn move_entity_by(&mut self, id: i32, movement: Vec3) {
         let Some(mut entity) = self.level.take_entity(id) else {
             return;
@@ -5653,7 +5654,9 @@ impl<'a> World<'a> {
                 crate::entity::EntityKind::Item(_)
                 | crate::entity::EntityKind::ExperienceOrb(_)
                 | crate::entity::EntityKind::FallingBlock(_)
-                | crate::entity::EntityKind::Tnt(_) => {
+                | crate::entity::EntityKind::Tnt(_)
+                | crate::entity::EntityKind::Boat(_)
+                | crate::entity::EntityKind::Minecart(_) => {
                     entity.move_entity(&mut ctx, movement);
                 }
                 _ => {}
@@ -6006,12 +6009,11 @@ impl<'a> World<'a> {
         crate::entity::hanging::interact_item_frame_by(self, id, held, creative, player)
     }
 
-    /// `BlockAttachedEntity.push` 对坐垫：非零的推动把它打碎并掉落（`dropItem(level, null)`）。
+    /// `BlockAttachedEntity.push` 的一次非零推动，见 [`crate::entity::hanging::push`]。
     ///
-    /// `BlockAttachedEntity.push` on a cushion: a nonzero push breaks it and drops it
-    /// (`dropItem(level, null)`).
-    pub fn push_cushion(&mut self, id: i32) {
-        crate::entity::cushion::break_and_drop(self, id, false);
+    /// One nonzero `BlockAttachedEntity.push`; see [`crate::entity::hanging::push`].
+    pub fn push_attached(&mut self, id: i32) {
+        crate::entity::hanging::push(self, id);
     }
 
     /// 对悬挂实体（画 / 物品展示框）施加一次伤害（玩家左键、爆炸、命令等）。
@@ -6101,7 +6103,12 @@ impl<'a> World<'a> {
         Some(result)
     }
 
-    /// `Entity.push(dx, dy, dz)`：把一组有限向量加到一只生物的速度上。
+    /// `Entity.push(dx, dy, dz)`：把一组有限向量加到实体的速度上。装饰实体（交互实体等）
+    /// 没有速度同步的周期，`needsSync` 记成一次推动，让追踪补发速度。
+    ///
+    /// `Entity.push(dx, dy, dz)`: add a finite vector to an entity's velocity. Decor entities
+    /// (interactions and the like) have no velocity sync period, so `needsSync` becomes one
+    /// push for the tracker to send the velocity.
     pub fn push_mob(&mut self, id: i32, push: Vec3) {
         if !(push.x.is_finite() && push.y.is_finite() && push.z.is_finite()) {
             return;
@@ -6110,6 +6117,9 @@ impl<'a> World<'a> {
             return;
         };
         entity.delta = entity.delta.add(push);
+        if let Some(decor) = entity.decor_mut() {
+            decor.push_generation = decor.push_generation.wrapping_add(1);
+        }
         self.level.put_entity(entity);
     }
 
@@ -6389,9 +6399,78 @@ impl<'a> World<'a> {
 
     /// 从 tick 列表里拿掉。正在 tick 的实体只标记 `discard`，由 tick 循环丢掉。
     ///
+    /// 离表前照 `Entity.setRemoved` 先 `stopRiding`：自己还骑着载具时从自己发 `ENTITY_DISMOUNT`，
+    /// 坐标是载具的；再让每个直接乘客 `stopRiding`，各自从自己发，坐标是这个实体的。
+    ///
     /// Removes an entity from the tick list. The entity currently ticking is only marked `discard`.
+    /// Before it leaves, `Entity.setRemoved` runs `stopRiding`: while it rides a vehicle it posts
+    /// `ENTITY_DISMOUNT` from itself at the vehicle's position; then each direct passenger
+    /// `stopRiding`s and posts from itself at this entity's position.
     pub fn remove_entity(&mut self, id: i32) {
+        let links = self
+            .level
+            .entities_table()
+            .public_at(id)
+            .and_then(|public| {
+                (public.vehicle.is_some() || !public.passengers.is_empty())
+                    .then(|| (public.vehicle, public.passengers.to_vec(), public.position))
+            });
+        if let Some((vehicle, passengers, position)) = links {
+            self.removal_dismount_events(id, vehicle, &passengers, position);
+        }
         self.level.remove_entity(id);
+    }
+
+    /// [`Self::remove_entity`] 的冷路径：离表前的两次 `stopRiding` 发的 `ENTITY_DISMOUNT`。
+    ///
+    /// The cold half of [`Self::remove_entity`]: the `ENTITY_DISMOUNT`s of the two
+    /// `stopRiding` calls before the entity leaves.
+    #[cold]
+    #[inline(never)]
+    fn removal_dismount_events(
+        &mut self,
+        id: EntityUid,
+        vehicle: Option<EntityUid>,
+        passengers: &[EntityUid],
+        position: Vec3,
+    ) {
+        if let Some(vehicle) = vehicle {
+            let at = self
+                .level
+                .entity_public(vehicle)
+                .map(|public| public.position)
+                .or_else(|| self.level.player_view(vehicle).map(|view| view.position));
+            if let Some(at) = at {
+                self.game_event_with_entity(
+                    crate::game_event::GameEvent::EntityDismount,
+                    at,
+                    Some(id),
+                    None,
+                );
+            }
+        }
+        self.dismount_events(passengers, position, true);
+    }
+
+    /// 借出表外、刚标成移除的实体走 `Entity.setRemoved` 的两次 `stopRiding`：自己从载具下来
+    /// （从自己发 `ENTITY_DISMOUNT`，坐标是载具的），直接乘客各自下车（各自发，坐标是它的）。
+    /// 关系当场断开，放回表里以后 [`Self::remove_entity`] 不会再发一遍。
+    ///
+    /// `Entity.setRemoved`'s two `stopRiding` calls for an entity taken out of the table and
+    /// just marked removed: it gets off its vehicle (posting `ENTITY_DISMOUNT` from itself at
+    /// the vehicle's position) and each direct passenger gets off (posting from itself at this
+    /// entity's position). The links are cut here, so [`Self::remove_entity`] does not post
+    /// them again once it is back in the table.
+    pub(crate) fn stop_riding_removed(&mut self, entity: &mut Entity) {
+        if let Some(vehicle) = entity.vehicle {
+            self.remove_passenger_from(vehicle, entity.id);
+            self.removed_rider_dismount(entity);
+            entity.vehicle = None;
+        }
+        if !entity.passengers.is_empty() {
+            self.eject_passengers_of(entity);
+            entity.passengers.clear();
+        }
     }
 
     /// `EntityTickList.forEach` + `ServerLevel.tickNonPassenger`：一个 tick 里所有

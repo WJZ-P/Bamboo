@@ -140,6 +140,8 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     let invulnerable = match &state.kind {
         crate::entity::KindState::Boat(boat) => boat.invulnerable,
         crate::entity::KindState::Minecart(cart) => cart.invulnerable,
+        crate::entity::KindState::Painting(painting) => painting.invulnerable,
+        crate::entity::KindState::ItemFrame(frame) => frame.invulnerable,
         _ => {
             matches!(&public.kind, crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable)
                 || base.is_some_and(|base| base.invulnerable)
@@ -1022,6 +1024,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         needs_sync: false,
                         sync_velocity: false,
                         exploded: false,
+                        steps: Default::default(),
                     },
                 ))
             }
@@ -1043,6 +1046,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 let mut painting =
                     crate::entity::hanging::Painting::new(block_pos, facing, variant);
                 painting.custom_name = tag::field(tag, "CustomName").cloned();
+                painting.invulnerable = tag::bool_or(tag, "Invulnerable", false);
                 EntityKind::Painting(Box::new(painting))
             }
             "minecraft:item_frame" | "minecraft:glow_item_frame" => {
@@ -1067,6 +1071,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 frame.drop_chance = tag::float_or(tag, "ItemDropChance", 1.0);
                 frame.invisible = tag::bool_or(tag, "Invisible", false);
                 frame.fixed = tag::bool_or(tag, "Fixed", false);
+                frame.invulnerable = tag::bool_or(tag, "Invulnerable", false);
                 EntityKind::ItemFrame(Box::new(frame))
             }
             "minecraft:experience_orb" => {
@@ -1523,6 +1528,11 @@ fn write_boat_additional(
         );
     }
     write_vehicle_name(out, boat.custom_name.as_ref(), boat.custom_name_visible);
+    // `Entity.saveWithoutId`：静音才写 `Silent`，紧跟在 `CustomNameVisible` 后面。
+    // `Entity.saveWithoutId` writes `Silent` only when set, right after `CustomNameVisible`.
+    if boat.silent {
+        put(out, "Silent", Tag::Byte(1));
+    }
     let Some(chest) = &boat.chest else {
         return Ok(());
     };
@@ -1543,6 +1553,7 @@ fn read_boat_additional(tag: &Tag, boat: &mut crate::entity::boat::Boat) {
     boat.leash = crate::entity::mob::nbt::read_leash(tag);
     boat.invulnerable = tag::bool_or(tag, "Invulnerable", false);
     (boat.custom_name, boat.custom_name_visible) = read_vehicle_name(tag);
+    boat.silent = tag::bool_or(tag, "Silent", false);
     let Some(chest) = &mut boat.chest else {
         return;
     };

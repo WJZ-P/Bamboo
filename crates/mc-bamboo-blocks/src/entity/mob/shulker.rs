@@ -651,8 +651,18 @@ fn on_peek_amount_change(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
     }
     let area = progress_delta_aabb(1.0, direction, peek_o, peek, me.position);
     let mut targets = Vec::new();
+    // `!entity.isPassengerOfSameVehicle(this)`：同一棵骑乘树（这里看直接的载具和乘客）不推。
+    // `!entity.isPassengerOfSameVehicle(this)`: the same riding tree (direct vehicle and riders
+    // here) is not pushed.
+    let (me_id, my_vehicle) = (me.id, me.vehicle);
     ctx.for_each_other_in(area, &mut |other| {
         if other.removed || !pushed_by_lid(other) {
+            return;
+        }
+        if other.vehicle == Some(me_id)
+            || my_vehicle.is_some_and(|vehicle| vehicle == other.uid)
+            || my_vehicle.is_some() && other.vehicle == my_vehicle
+        {
             return;
         }
         targets.push(other.uid);
@@ -670,11 +680,14 @@ fn on_peek_amount_change(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
 }
 
 /// 开壳推得动的实体：活着的生物（不是潜影贝、没开 `noPhysics`）、掉落物、经验球、
-/// 下落方块和 TNT。玩家由客户端自己推，服务端不挪。
+/// 下落方块、TNT、船和矿车。玩家由客户端自己推，服务端不挪。官方推所有不是潜影贝、
+/// 没开 `noPhysics` 的实体，箭、烟花这些投射物这里还没接。
 ///
 /// What an opening lid moves: living mobs (not shulkers, without `noPhysics`),
-/// items, experience orbs, falling blocks and TNT. Players are pushed by their own
-/// client; the server leaves them.
+/// items, experience orbs, falling blocks, TNT, boats and minecarts. Players are pushed
+/// by their own client; the server leaves them. Vanilla moves every entity that is not a
+/// shulker and has no `noPhysics`; projectiles such as arrows and fireworks are not wired
+/// in yet.
 fn pushed_by_lid(other: &crate::entity::EntityPublic) -> bool {
     match &other.kind {
         // 恼鬼的 `noPhysics` 只在它自己那一刻里打开，别人看到的总是关着。
@@ -683,7 +696,9 @@ fn pushed_by_lid(other: &crate::entity::EntityPublic) -> bool {
         KindPublic::Item { .. }
         | KindPublic::ExperienceOrb { .. }
         | KindPublic::FallingBlock { .. }
-        | KindPublic::Tnt { .. } => true,
+        | KindPublic::Tnt { .. }
+        | KindPublic::Boat(_)
+        | KindPublic::Minecart(_) => true,
         _ => false,
     }
 }
@@ -1312,6 +1327,51 @@ mod tests {
         shulker.peek = 0;
         assert!(update_peek_amount(&mut shulker));
         assert!(shulker.current_peek < 0.3);
+    }
+
+    /// `Shulker.onPeekAmountChange` 对不是潜影贝、没开 `noPhysics` 的实体都 `move(SHULKER, ...)`：
+    /// 船和矿车也被开壳推开，载具的移动事件跟着 `Entity.move` 走。改坏确认：去掉船和矿车时两个
+    /// 断言都失败。
+    ///
+    /// `Shulker.onPeekAmountChange` calls `move(SHULKER, ...)` on every entity that is not a
+    /// shulker and has no `noPhysics`: boats and minecarts get pushed too, their movement events
+    /// following `Entity.move`.
+    #[test]
+    fn the_lid_pushes_boats_and_minecarts() {
+        use crate::{
+            BlockTicks, World,
+            entity::{EntityKind, minecart::MinecartKind},
+            testing::TestLevel,
+        };
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let (boat, cart) = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let boat = world.spawn_entity(Entity::boat(
+                mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                Vec3::new(0.5, 65.0, 0.5),
+            ));
+            let cart = world.spawn_entity(Entity::minecart(
+                MinecartKind::Rideable,
+                Vec3::new(4.5, 65.0, 0.5),
+            ));
+            (boat, cart)
+        };
+        for id in [boat, cart] {
+            let public = crate::level::EntityTables::entities_table(&level).public_at(id);
+            assert!(public.is_some_and(pushed_by_lid));
+        }
+        let mut world = World::new(&mut level, &mut ticks);
+        push(&mut world, &[boat, cart], Vec3::new(0.0, 0.25, 0.0));
+        for id in [boat, cart] {
+            let moved = world.entity(id).expect("vehicle stays");
+            assert!(matches!(
+                moved.kind,
+                EntityKind::Boat(_) | EntityKind::Minecart(_)
+            ));
+            assert_eq!(moved.position.y, 65.25);
+        }
     }
 
     /// `setPos` 把任意坐标钉到方块中心，竖直方向四舍五入。

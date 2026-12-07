@@ -53,6 +53,21 @@ pub(crate) struct Moved {
     pub legacy_state: BlockState,
 }
 
+/// [`Entity::movement_emission`] 的结果：要发的事件，以及 `MovementEmission.ALL` 还要放的声音。
+///
+/// The result of [`Entity::movement_emission`]: the event to post, and which sounds an
+/// `MovementEmission.ALL` entity also plays.
+pub(crate) struct MovementEmission {
+    /// `STEP` / `SWIM` 和 `GameEvent.Context` 里的方块状态。
+    /// `STEP` / `SWIM` and the context block state.
+    pub event: Option<(crate::game_event::GameEvent, Option<BlockState>)>,
+    /// `getOnPosLegacy()` 那格踩上了：`walkingStepSound` 用那格的状态。
+    /// The `getOnPosLegacy()` cell took the step; `walkingStepSound` uses its state.
+    pub legacy_step: bool,
+    /// 走到了水里那一支：`waterSwimSound`。 / Fell through to the water branch: `waterSwimSound`.
+    pub swam: bool,
+}
+
 /// `getAirDrag()`：`0.98F`，这里保存的是那个 float 变成 double 之后的值。
 pub(crate) fn air_drag() -> f64 {
     f64::from(0.98_f32)
@@ -297,15 +312,20 @@ impl Entity {
             legacy_pos: effect_pos,
             legacy_state: effect_state,
         };
-        if client_controls {
-            super::boat::emit_movement(self, ctx, &moved);
-        } else if matches!(self.kind, EntityKind::Minecart(_)) {
-            // 活塞、潜影贝推的矿车也走 `Entity.move` 的移动事件；矿车自己一刻里的移动在
-            // `minecart::move_minecart` 里发（那时 `kind` 暂时换掉了）。
-            // Carts pushed by pistons or shulkers post movement events from `Entity.move` too;
-            // the cart's own tick emits them in `minecart::move_minecart`, where `kind` is
-            // swapped out.
-            super::minecart::emit_movement_in_kind(self, ctx, &moved);
+        // `applyMovementEmissionAndPlaySound`：船和矿车是 `EVENTS`，烟花是 `ALL`，这里的其余种类
+        // 是 `NONE`。活塞、潜影盒、潜影贝推的载具也走这里；矿车自己一刻里的移动在
+        // `minecart::move_minecart` 里发（那时 `kind` 暂时换掉了）。
+        // `applyMovementEmissionAndPlaySound`: boats and minecarts are `EVENTS`, fireworks `ALL`,
+        // and the other kinds reaching this are `NONE`. Vehicles pushed by pistons, shulker boxes
+        // or shulkers come through here too; the cart's own tick emits in
+        // `minecart::move_minecart`, where `kind` is swapped out.
+        match self.kind {
+            EntityKind::Boat(_) => super::boat::emit_movement(self, ctx, &moved),
+            EntityKind::Minecart(_) => super::minecart::emit_movement_in_kind(self, ctx, &moved),
+            EntityKind::FireworkRocket(_) => {
+                super::firework_rocket::emit_movement(self, ctx, &moved);
+            }
+            _ => {}
         }
         let factor = f64::from(self.block_speed_factor(ctx.blocks()));
         self.delta = self.delta.multiply(factor, 1.0, factor);
@@ -313,14 +333,11 @@ impl Entity {
     }
 
     /// `Entity.applyMovementEmissionAndPlaySound` 只发事件（`MovementEmission.EVENTS`）的
-    /// 那部分：按位移累加 `moveDist`，跨过 `nextStep` 时决定发 `STEP` 还是 `SWIM`。
-    /// `isCrouching()` / `isSwimming()` 对载具恒为假。返回要发的事件和
-    /// `GameEvent.Context` 里的方块状态。
+    /// 那部分，见 [`Self::movement_emission`]。返回要发的事件和 `GameEvent.Context` 里的方块状态。
     ///
     /// The event-only part (`MovementEmission.EVENTS`) of
-    /// `Entity.applyMovementEmissionAndPlaySound`: accumulate `moveDist` along the movement
-    /// and, past `nextStep`, pick `STEP` or `SWIM`. `isCrouching()` / `isSwimming()` are always
-    /// false for vehicles. Returns the event and the context block state.
+    /// `Entity.applyMovementEmissionAndPlaySound`; see [`Self::movement_emission`]. Returns the
+    /// event and the context block state.
     pub(crate) fn movement_events(
         &self,
         view: &dyn BlockView,
@@ -328,7 +345,31 @@ impl Entity {
         on_rails: bool,
         moved: &Moved,
     ) -> Option<(crate::game_event::GameEvent, Option<BlockState>)> {
+        self.movement_emission(view, step, on_rails, moved).event
+    }
+
+    /// `Entity.applyMovementEmissionAndPlaySound`（非生物）：按位移累加 `moveDist`，跨过
+    /// `nextStep` 时看 `vibrationAndSoundEffectsFromBlock` 走 `STEP` 还是 `SWIM`。
+    /// `isCrouching()` / `isSwimming()` 对非生物恒为假。`processFlappingMovement` 只有会扑翅膀的
+    /// 生物才有动作，这里不管。
+    ///
+    /// `Entity.applyMovementEmissionAndPlaySound` for non-living entities: accumulate `moveDist`
+    /// along the movement and, past `nextStep`, let `vibrationAndSoundEffectsFromBlock` pick
+    /// `STEP` or `SWIM`. `isCrouching()` / `isSwimming()` are always false here, and
+    /// `processFlappingMovement` only acts for flapping mobs.
+    pub(crate) fn movement_emission(
+        &self,
+        view: &dyn BlockView,
+        step: (&mut f32, &mut f32),
+        on_rails: bool,
+        moved: &Moved,
+    ) -> MovementEmission {
         use crate::game_event::GameEvent;
+        let none = MovementEmission {
+            event: None,
+            legacy_step: false,
+            swam: false,
+        };
         let (move_dist, next_step) = step;
         let on_pos = self.on_pos(view, 1.0e-5);
         let on_state = view.block_state(on_pos);
@@ -343,7 +384,7 @@ impl Entity {
         };
         *move_dist += (distance * f64::from(0.6_f32)) as f32;
         if *move_dist <= *next_step || on_state.is_air() {
-            return None;
+            return none;
         }
         // `vibrationAndSoundEffectsFromBlock`：先看 `getOnPosLegacy()` 那格，只有和
         // `getOnPos()` 是同一格时它才发事件；不同格时由 `getOnPos()` 那格发。
@@ -361,12 +402,20 @@ impl Entity {
         let next = (*move_dist as i32).wrapping_add(1) as f32;
         if stepped {
             *next_step = next;
-            event.map(|state| (GameEvent::Step, Some(state)))
+            MovementEmission {
+                event: event.map(|state| (GameEvent::Step, Some(state))),
+                legacy_step: legacy,
+                swam: false,
+            }
         } else if self.in_water {
             *next_step = next;
-            Some((GameEvent::Swim, None))
+            MovementEmission {
+                event: Some((GameEvent::Swim, None)),
+                legacy_step: false,
+                swam: true,
+            }
         } else {
-            None
+            none
         }
     }
 
@@ -694,6 +743,52 @@ impl Entity {
         triggers
     }
 
+    /// 停在原地的 `applyEffectsFromBlocks(position(), position())`（矿车旧行为）碰到的岩浆格数，
+    /// 和 `updateFluidInteraction` 之后的 `isInFluid(LAVA)`（缩 0.001 的盒子里有岩浆面不低于
+    /// 盒底）。只在这一刻的扫掠已经碰到岩浆时调用：扫掠盒包含终点盒，两样都不会漏。
+    ///
+    /// The lava cells hit by a stationary `applyEffectsFromBlocks(position(), position())` (the
+    /// old minecart behaviour), and `isInFluid(LAVA)` after `updateFluidInteraction` (a lava
+    /// surface at or above the bottom of the box deflated by 0.001). Only called when this
+    /// tick's sweep already met lava: the swept volume contains the final box, so neither misses.
+    pub(crate) fn lava_at_position(&self, world: &dyn BlockView) -> (u32, bool) {
+        let at = self.position;
+        let inside = self.bounding_box().deflate(1.0e-5, 1.0e-5, 1.0e-5);
+        let mut hits = 0;
+        for y in mth::floor(inside.min_y)..=mth::floor(inside.max_y) {
+            for z in mth::floor(inside.min_z)..=mth::floor(inside.max_z) {
+                for x in mth::floor(inside.min_x)..=mth::floor(inside.max_x) {
+                    let pos = BlockPos::new(x, y, z);
+                    let fluid = world.block_state(pos).fluid();
+                    if fluid.is_lava()
+                        && super::item::fluid_box(world, pos, fluid).is_some_and(|fluid_box| {
+                            self.collided_with_shape_moving_from(at, at, &[fluid_box])
+                        })
+                    {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        let bounds = self.bounding_box().deflated(0.001);
+        let mut in_lava = false;
+        'scan: for x in mth::floor(bounds.min_x)..mth::ceil(bounds.max_x) {
+            for y in mth::floor(bounds.min_y)..mth::ceil(bounds.max_y) {
+                for z in mth::floor(bounds.min_z)..mth::ceil(bounds.max_z) {
+                    let pos = BlockPos::new(x, y, z);
+                    let fluid = world.fluid_state(pos);
+                    if fluid.is_lava()
+                        && f64::from(y) + f64::from(world.fluid_height(fluid, pos)) >= bounds.min_y
+                    {
+                        in_lava = true;
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        (hits, in_lava)
+    }
+
     /// 弹射物逐段调用 `applyEffectsFromBlocks(from, to)`，不重走已处理的位移。
     ///
     /// Apply projectile block effects for just this segment, without replaying earlier movement.
@@ -797,6 +892,18 @@ impl Entity {
             let inside_boxes = shape::entity_inside_boxes(state, pos, self.entity_context());
             let inside_block = shape::is_unit_cube(&inside_boxes)
                 || self.collided_with_shape_moving_from(from, to, &world_boxes(&inside_boxes, pos));
+            // `collidedWithFluid`：只算岩浆（`LavaFluid.entityInside` 的 `lavaHurt`）；
+            // 岩浆格的进入形状是整格，所以去重和方块那一半共用。
+            // `collidedWithFluid`, for lava only (`LavaFluid.entityInside`'s `lavaHurt`); a lava
+            // cell's inside shape is the full block, so dedup is shared with the block half.
+            if inside_block && !visited.contains(&pos) && state.fluid().is_lava() {
+                let fluid = state.fluid();
+                if super::item::fluid_box(world, pos, fluid).is_some_and(|fluid_box| {
+                    self.collided_with_shape_moving_from(from, to, &[fluid_box])
+                }) {
+                    triggers.lava += 1;
+                }
+            }
             if inside_block && !visited.contains(&pos) {
                 visited.push(pos);
                 self.block_inside(state);
@@ -940,9 +1047,20 @@ pub(crate) struct InsideTriggers {
     /// 别的实体 `onAboveBubbleColumn` 要发粒子的格子，按访问顺序。
     /// Cells where another entity's `onAboveBubbleColumn` sends particles, in visit order.
     bubble_particles: Vec<BlockPos>,
+    /// 穿过的、碰到流体形状的岩浆格数：每格 `LavaFluid.entityInside` 排一次 `lavaHurt`。
+    /// Lava cells whose fluid shape was crossed: each queues one `lavaHurt` through
+    /// `LavaFluid.entityInside`.
+    lava: u32,
 }
 
 impl InsideTriggers {
+    /// 这一次 `applyEffectsFromBlocks` 排下的 `lavaHurt` 次数（每个碰到的岩浆格一次）。
+    ///
+    /// How many `lavaHurt` calls this `applyEffectsFromBlocks` queued (one per lava cell).
+    pub(crate) const fn lava_hits(&self) -> u32 {
+        self.lava
+    }
+
     /// 取走船穿过的气泡柱格子，由船自己按官方顺序处理。
     ///
     /// Take the bubble-column cells a boat went through; the boat handles them in order.

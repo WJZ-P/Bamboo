@@ -43,6 +43,12 @@ pub(super) struct FishingCase {
     /// `fishing_hook_painting`: a north-facing 1x1 painting at (0, 64, 4) on the (0, 64, 5) wall.
     #[serde(default)]
     pub(super) painting: bool,
+    /// `fishing_hook_minecart`：`cow_pos` 处放一辆矿车代替牛，收竿比较的是矿车的速度。
+    ///
+    /// `fishing_hook_minecart`: a minecart stands at `cow_pos` instead of the cow, and the
+    /// retrieve compares the minecart's velocity.
+    #[serde(default)]
+    pub(super) minecart: bool,
     pub(super) blocks: Vec<[i32; 4]>,
     /// 每刻：`[x,y,z,dx,dy,dz,yRot,xRot,state,onGround,inWater,removed,hookedData,biting,openWater,nibble,timeUntilLured,timeUntilHooked,hookSeed,levelSeed,particleCount]`。
     pub(super) frames: Vec<[i64; 21]>,
@@ -221,7 +227,15 @@ impl Report {
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
 
-        let cow_id = if let Some([cx, cy, cz]) = case.cow_pos {
+        let cow_id = if let Some([cx, cy, cz]) = case.cow_pos
+            && case.minecart
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            Some(world.spawn_entity(Entity::minecart(
+                mc_bamboo_blocks::entity::minecart::MinecartKind::Rideable,
+                Vec3::new(cx, cy, cz),
+            )))
+        } else if let Some([cx, cy, cz]) = case.cow_pos {
             let mut world = World::new(&mut level, &mut ticks);
             let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(cx, cy, cz));
             if let Some(mob) = cow.kind.mob_mut() {

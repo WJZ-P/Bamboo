@@ -75,6 +75,12 @@ pub struct Painting {
     pub ticks_since_last_check: i32,
     /// 下一刻同步时需要立刻发包。
     pub needs_sync: bool,
+    /// `Entity.invulnerable`（存档键 `Invulnerable`）：`isInvulnerableToBase` 挡住非创造、
+    /// 不绕过无敌的伤害。
+    ///
+    /// `Entity.invulnerable` (save key `Invulnerable`): `isInvulnerableToBase` refuses damage
+    /// that is neither from a creative player nor bypassing invulnerability.
+    pub invulnerable: bool,
 }
 
 /// 画的公开视图，供碰撞箱、共存判定、追踪同步和存档读写使用。
@@ -104,6 +110,7 @@ impl Painting {
             custom_name: None,
             ticks_since_last_check: 0,
             needs_sync: true,
+            invulnerable: false,
         }
     }
 
@@ -157,6 +164,10 @@ pub struct ItemFrame {
     pub x_rot: f32,
     /// 下一刻同步时需要立刻发包。
     pub needs_sync: bool,
+    /// `Entity.invulnerable`（存档键 `Invulnerable`），见 [`Painting::invulnerable`]。
+    ///
+    /// `Entity.invulnerable` (save key `Invulnerable`); see [`Painting::invulnerable`].
+    pub invulnerable: bool,
 }
 
 /// 展示框的公开视图，供碰撞箱、共存判定、比较器读数、追踪同步和存档使用。
@@ -193,6 +204,7 @@ impl ItemFrame {
             ticks_since_last_check: 0,
             x_rot,
             needs_sync: true,
+            invulnerable: false,
         }
     }
 
@@ -1003,6 +1015,23 @@ impl HangingHurt {
         }
     }
 
+    /// `BlockAttachedEntity.push` / `move`：非零推动直接 `kill` 加 `dropItem(null)`，不经过
+    /// `hurtServer`，`Invulnerable` 和 `mobGriefing` 都挡不住。调用方要先排除 `ItemFrame.push`
+    /// 什么都不做的固定展示框。
+    ///
+    /// `BlockAttachedEntity.push` / `move`: a nonzero push kills and drops with no source,
+    /// skipping `hurtServer`, so neither `Invulnerable` nor `mobGriefing` stops it. Callers
+    /// must leave out fixed item frames, whose `ItemFrame.push` does nothing.
+    pub const fn push() -> Self {
+        Self {
+            creative_player: false,
+            attacker_is_mob: false,
+            is_explosion: true,
+            bypasses_invulnerability: true,
+            source_entity: None,
+        }
+    }
+
     pub const fn from_damage_kind(
         kind: DamageKind,
         creative_player: bool,
@@ -1060,6 +1089,17 @@ pub(crate) fn attached_event_context(world: &World, source: Option<EntityUid>) -
         source_entity: source,
         ..Default::default()
     }
+}
+
+/// `BlockAttachedEntity.kill` 里的 `remove(KILLED)`：借出表外的依附实体标成移除，`setRemoved`
+/// 的两次 `stopRiding` 当场发 `ENTITY_DISMOUNT`，排在随后的 `ENTITY_DIE` 前面。
+///
+/// The `remove(KILLED)` in `BlockAttachedEntity.kill`: mark an attached entity taken out of
+/// the table removed, and let `setRemoved`'s two `stopRiding` calls post `ENTITY_DISMOUNT`
+/// right away, ahead of the `ENTITY_DIE` that follows.
+pub(crate) fn remove_killed(world: &mut World, entity: &mut Entity) {
+    entity.discard();
+    world.stop_riding_removed(entity);
 }
 
 /// `BlockAttachedEntity.kill(ServerLevel, Entity)` 的 `gameEvent(ENTITY_DIE, source != null ? source : this)`。
@@ -1157,6 +1197,29 @@ pub fn hurt(world: &mut World, uid: EntityUid, source: HangingHurt) -> bool {
     result
 }
 
+/// `BlockAttachedEntity.push(double, double, double)` 的一次非零推动：坐垫打碎掉落，画、
+/// 展示框和拴绳结 `kill` 加 `dropItem(null)`，固定展示框（`ItemFrame.push`）不理。不经过
+/// `hurtServer`，`Invulnerable` 挡不住。
+///
+/// One nonzero `BlockAttachedEntity.push(double, double, double)`: a cushion breaks and
+/// drops, paintings, frames and fence knots `kill` and `dropItem(null)`, and a fixed frame
+/// (`ItemFrame.push`) ignores it. It skips `hurtServer`, so `Invulnerable` cannot stop it.
+pub fn push(world: &mut World, uid: EntityUid) {
+    let Some(public) = world.level().entity_public(uid) else {
+        return;
+    };
+    match &public.kind {
+        super::KindPublic::Cushion(_) => super::cushion::break_and_drop(world, uid, false),
+        super::KindPublic::ItemFrame(frame) if frame.fixed => {}
+        super::KindPublic::Painting(_)
+        | super::KindPublic::ItemFrame(_)
+        | super::KindPublic::LeashKnot { .. } => {
+            hurt(world, uid, HangingHurt::push());
+        }
+        _ => {}
+    }
+}
+
 /// `BlockAttachedEntity.hurtServer` + `LeashFenceKnotEntity.dropItem`：
 /// 先 `kill`（发 `ENTITY_DIE`），再播放 `LEAD_UNTIED`；拴绳掉落留给被拴生物下刻 `tickLeash`。
 ///
@@ -1169,7 +1232,7 @@ fn hurt_leash_knot(world: &mut World, entity: &mut Entity, source: HangingHurt) 
     }
     let position = entity.position;
     let uid = entity.id;
-    entity.discard();
+    remove_killed(world, entity);
     emit_entity_die(world, position, uid, source.source_entity);
     world.play_sound(
         position,
@@ -1182,18 +1245,32 @@ fn hurt_leash_knot(world: &mut World, entity: &mut Entity, source: HangingHurt) 
     true
 }
 
+/// `Entity.isInvulnerableToBase` 里 `Invulnerable` 那一条：永久无敌时只有创造模式玩家和
+/// `#bypasses_invulnerability` 的伤害打得动。
+///
+/// The `Invulnerable` clause of `Entity.isInvulnerableToBase`: a permanently invulnerable
+/// entity only takes damage from a creative player or a `#bypasses_invulnerability` source.
+const fn refused_by_invulnerable(invulnerable: bool, source: HangingHurt) -> bool {
+    invulnerable && !source.bypasses_invulnerability && !source.creative_player
+}
+
 fn hurt_painting(world: &mut World, entity: &mut Entity, source: HangingHurt) -> bool {
-    if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
-        return false;
-    }
     let EntityKind::Painting(p) = &entity.kind else {
         return false;
     };
+    // `BlockAttachedEntity.hurtServer` 先看 `isInvulnerableToBase`，再看 `mobGriefing`。
+    // `BlockAttachedEntity.hurtServer` checks `isInvulnerableToBase` before `mobGriefing`.
+    if refused_by_invulnerable(p.invulnerable, source) {
+        return false;
+    }
+    if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
+        return false;
+    }
     let position = entity.position;
     let uid = entity.id;
     let direction = p.direction;
     let custom_name = p.custom_name.clone();
-    entity.discard();
+    remove_killed(world, entity);
     emit_entity_die(world, position, uid, source.source_entity);
     // `Painting.dropItem`：`ENTITY_DROPS` 为假时连音效都不播。
     if !world.block_game_rules().entity_drops {
@@ -1215,18 +1292,20 @@ fn hurt_painting(world: &mut World, entity: &mut Entity, source: HangingHurt) ->
 }
 
 fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) -> bool {
-    let (fixed, has_item, glowing, pos, direction, custom_name, drop_chance) = match &entity.kind {
-        EntityKind::ItemFrame(f) => (
-            f.fixed,
-            !f.item.is_empty(),
-            f.glowing,
-            f.pos,
-            f.direction,
-            f.custom_name.clone(),
-            f.drop_chance,
-        ),
-        _ => return false,
-    };
+    let (fixed, has_item, glowing, pos, direction, custom_name, drop_chance, invulnerable) =
+        match &entity.kind {
+            EntityKind::ItemFrame(f) => (
+                f.fixed,
+                !f.item.is_empty(),
+                f.glowing,
+                f.pos,
+                f.direction,
+                f.custom_name.clone(),
+                f.drop_chance,
+                f.invulnerable,
+            ),
+            _ => return false,
+        };
     if fixed {
         let can_hurt = source.bypasses_invulnerability || source.creative_player;
         if !can_hurt {
@@ -1237,7 +1316,7 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
         }
         let position = entity.position;
         let uid = entity.id;
-        entity.discard();
+        remove_killed(world, entity);
         emit_entity_die(world, position, uid, source.source_entity);
         // `ItemFrame.dropItem(ServerLevel, Entity)` 先播破坏音，再因 `fixed` 不掉落，最后发 `BLOCK_CHANGE`。
         world.play_sound(
@@ -1250,6 +1329,16 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
         );
         emit_block_change(world, position, source.source_entity);
         return true;
+    }
+    // `ItemFrame.hurtServer` 不固定的那一支：先 `isInvulnerableToBase`，再决定是只打掉框内物品
+    // 还是交给 `BlockAttachedEntity.hurtServer`。固定的那一支 `canHurtWhenFixed` 已经要求创造或
+    // 绕过无敌，`Invulnerable` 挡不住。
+    // The unfixed branch of `ItemFrame.hurtServer` asks `isInvulnerableToBase` before popping
+    // the item or deferring to `BlockAttachedEntity.hurtServer`. The fixed branch already needs
+    // a creative player or a bypassing source through `canHurtWhenFixed`, which `Invulnerable`
+    // cannot stop.
+    if refused_by_invulnerable(invulnerable, source) {
+        return false;
     }
     // 第一下：非爆炸且框里有物品时只打掉框内物品，框留在墙上。
     if !source.is_explosion && has_item {
@@ -1290,7 +1379,7 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
     };
     let position = entity.position;
     let uid = entity.id;
-    entity.discard();
+    remove_killed(world, entity);
     emit_entity_die(world, position, uid, source.source_entity);
     world.play_sound(
         position,

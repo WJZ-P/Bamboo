@@ -377,6 +377,7 @@ pub(super) fn find_hit(
         }
         if other.is_redirectable_projectile()
             || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || matches!(other.kind, KindPublic::Boat(_) | KindPublic::Minecart(_))
             || super::hanging::is_block_attached_public(&other.kind)
         {
             consider(other.uid, other.bounding_box(), false);
@@ -519,6 +520,7 @@ fn hit_entity(
         .level()
         .entity_public(target)
         .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
+    let is_vehicle = !is_attached && super::throwable_hit::is_vehicle(world, target);
     let mut before = 0;
     world.with_entity_mut(target, &mut |entity| {
         before = entity.remaining_fire_ticks;
@@ -528,6 +530,8 @@ fn hit_entity(
     });
     let hurt = if is_attached {
         super::hanging::hurt_from_damage_source(world, target, &source)
+    } else if is_vehicle {
+        super::throwable_hit::hurt_vehicle(me, world, target, &source, 5.0)
     } else {
         world.hurt_mob(target, source, 5.0)
     };
@@ -537,7 +541,9 @@ fn hit_entity(
         });
         return;
     }
-    if !is_attached {
+    // 载具不是活体，被打者一侧的命中后效果没有可跑的。
+    // A vehicle is not living, so there are no victim-side post-attack effects to run.
+    if !is_attached && !is_vehicle {
         super::post_attack::after_world_hit(
             world,
             Some(me),

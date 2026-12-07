@@ -1244,7 +1244,7 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
 
     let at = Vec3::new(4.5, 64.0, 0.5);
     let nested = name.ends_with("_nested");
-    let mob_types: &[MobType] = if name.ends_with("_player") {
+    let mob_types: &[MobType] = if name.ends_with("_player") || name.ends_with("_boat_crystal") {
         &[]
     } else if name.ends_with("_two") {
         &[MobType::Zombie, MobType::Pig]
@@ -1256,7 +1256,15 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
     let (uid, passengers) = {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        let entity = if name.contains("_boat") {
+        let entity = if name.contains("_crystal_mob") {
+            mc_bamboo_blocks::entity::end_crystal::entity(at)
+        } else if name.contains("_painting") {
+            Entity::painting(
+                BlockPos::new(4, 64, 0),
+                mc_bamboo_core::Direction::South,
+                mc_bamboo_data::painting::DEFAULT_VARIANT,
+            )
+        } else if name.contains("_boat") {
             Entity::boat(ids::OAK_BOAT, at)
         } else {
             Entity::minecart(MinecartKind::Rideable, at)
@@ -1264,6 +1272,11 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
         let uid = world.spawn_entity(entity);
         world.with_entity_mut(uid, &mut |entity| entity.random = JavaRandom::new(91));
         let mut passengers = Vec::new();
+        if name.ends_with("_boat_crystal") {
+            let crystal = world.spawn_entity(mc_bamboo_blocks::entity::end_crystal::entity(at));
+            world.start_riding_with_limit(crystal, uid, 2);
+            passengers.push(crystal);
+        }
         for &mob_type in mob_types {
             let mob = world.spawn_entity(Entity::by_mob_type(mob_type, at));
             world.with_entity_mut(mob, &mut |entity| {
@@ -1296,6 +1309,28 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
         } else {
             world.with_listed_entity_mut(passengers[0], &mut |entity| entity.discard());
         }
+    } else if name.ends_with("_crystal_mob") || name.ends_with("_boat_crystal") {
+        // `hurtServer(explosion(null, null), 1)`：爆炸伤害打掉的水晶不再炸。
+        // `hurtServer(explosion(null, null), 1)`: a crystal broken by explosion damage does not
+        // blow up again.
+        let crystal = if name.ends_with("_boat_crystal") {
+            passengers[0]
+        } else {
+            uid
+        };
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let source = mc_bamboo_blocks::entity::mob::DamageSource::environment(
+            mc_bamboo_blocks::entity::mob::DamageKind::Explosion,
+        );
+        mc_bamboo_blocks::entity::end_crystal::hurt(&mut world, crystal, &source);
+    } else if name.contains("_painting") {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.hurt_hanging(
+            uid,
+            mc_bamboo_blocks::entity::hanging::HangingHurt::player(false).with_source(Some(id.0)),
+        );
     } else {
         let effects = crate::player_hurt::hurt_vehicle_effects(&mut region, id, uid, 5.0);
         crate::interaction::send_effects(&mut region, Some(id), &effects);
@@ -1333,5 +1368,239 @@ pub fn replay_vehicle_dismount(name: &str) -> VehicleDismountSample {
         vehicle_alive,
         nested_riding,
         events,
+    }
+}
+
+/// 玩家左键打载具的对拍场景，和 `MobOracle.playVehicleMelee` 一一对应。`kind`：0 船、1 矿车、
+/// 2 永久无敌的船。玩家站在 (0.5, 64, 0.5) 朝 +z，目标在 (0.5, 64, 2.5)。
+///
+/// One player-melee-on-a-vehicle scene, matching `MobOracle.playVehicleMelee`. `kind`: 0 boat,
+/// 1 minecart, 2 permanently invulnerable boat. The player stands at (0.5, 64, 0.5) facing +z
+/// and the target sits at (0.5, 64, 2.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleMeleeScene {
+    pub kind: i32,
+    pub item: i32,
+    pub enchants: Vec<(String, i32)>,
+    pub charge: i32,
+    pub sprint: bool,
+    pub fall: f64,
+    pub ground: bool,
+}
+
+/// [`replay_vehicle_melee`] 的结果：攻击者这一下收到的包（含包 ID），目标的状态（还在时
+/// `[伤害位, 受伤时间, 受伤方向, dx, dy, dz, 火刻数]`，速度是原始位），攻击者的饥饿消耗位、
+/// 速度、疾跑、充能，以及 `DAMAGE_DEALT` 统计的值和是否标脏。
+///
+/// What [`replay_vehicle_melee`] returns: the packets the attacker received for the hit (with
+/// their ids), the target's state while present (`[damage bits, hurt time, hurt dir, dx, dy,
+/// dz, fire ticks]`, velocity as raw bits), and the attacker's exhaustion bits, velocity,
+/// sprint flag, charge, and the `DAMAGE_DEALT` stat's value and dirtiness.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleMeleeSample {
+    pub packets: Vec<Vec<u8>>,
+    pub target: Option<[i64; 7]>,
+    pub exhaustion: i32,
+    pub delta: [i64; 3],
+    pub sprinting: bool,
+    pub ticker: i32,
+    pub damage_dealt: i32,
+    pub damage_dealt_dirty: bool,
+}
+
+/// 在真实 `Region` 里让玩家走 [`crate::player_hurt::on_attack`] 左键打一下载具。
+///
+/// One left-click on a vehicle through the real [`crate::player_hurt::on_attack`] inside a
+/// `Region`.
+pub fn replay_vehicle_melee(scene: &VehicleMeleeScene) -> VehicleMeleeSample {
+    use crate::stats::{Stat, StatKind};
+    use mc_bamboo_blocks::entity::minecart::MinecartKind;
+    use mc_bamboo_data::registries::custom_stat::DAMAGE_DEALT;
+
+    let mut region = Region::new(2, 20, false);
+    // 官方假世界的 `Level.random` 播种 1，风爆的爆炸射线读它。
+    // The official fake level's `Level.random` is seeded 1; the wind burst's rays read it.
+    region.random = mc_bamboo_blocks::LevelRandom::new(1);
+    for x in -4..=4 {
+        for z in -4..=6 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::OBSIDIAN);
+        }
+    }
+    let id = PlayerId((1 << 24) + 100);
+    let mut player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "VehicleMelee".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(0.5, 64.0, 0.5),
+    );
+    if scene.item != 0 {
+        let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+        player.inventory.slots[slot] = if scene.enchants.is_empty() {
+            ItemStack::new(scene.item, 1)
+        } else {
+            crate::enchanted_weapon(scene.item, &scene.enchants)
+        };
+    }
+    player.attack_strength_ticker = scene.charge;
+    player.motion.fall_distance = scene.fall;
+    player.on_ground = scene.ground;
+    player.last_main_hand_item = player.inventory.held(mc_bamboo_core::Hand::Main).clone();
+    crate::player_attributes::rebuild_player(&mut player, false);
+    region.insert_player(player);
+    if scene.sprint {
+        crate::entity_sync::set_sprinting(&mut region, id, true);
+    }
+    let capture = Capture::default();
+    region.links.add(id, Box::new(capture.clone()));
+    let position = Vec3::new(0.5, 64.0, 2.5);
+    // 3 无敌画、4 放着钻石的无敌展示框、5 放着钻石的固定展示框，挂在 (0, 64, 2) 朝北的一面。
+    // 3 an invulnerable painting, 4 an invulnerable frame holding a diamond, 5 a fixed frame
+    // holding a diamond, hung on the north face of (0, 64, 2).
+    if scene.kind >= 3 {
+        region
+            .chunks
+            .set_block(BlockPos::new(0, 64, 2), blocks::OBSIDIAN);
+    }
+    let attach = BlockPos::new(0, 64, 1);
+    // 6 起是长矛穿刺：6 受伤冷却里的僵尸、7 `response` 为真的交互实体、8 大火球。
+    // From 6 on the hit is a spear stab: 6 a zombie in its hurt cooldown, 7 an interaction
+    // with `response` set, 8 a large fireball.
+    let mut target = match scene.kind {
+        1 => Entity::minecart(MinecartKind::Rideable, position),
+        6 => Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::Zombie,
+            Vec3::new(0.5, 64.0, 2.5),
+        ),
+        7 => Entity::decor(ids::INTERACTION, Vec3::new(0.5, 65.0, 2.5)).expect("交互实体"),
+        3 => Entity::painting(
+            attach,
+            mc_bamboo_core::Direction::North,
+            mc_bamboo_data::painting::DEFAULT_VARIANT,
+        ),
+        4 | 5 => Entity::item_frame(attach, mc_bamboo_core::Direction::North, false),
+        _ => Entity::boat(ids::OAK_BOAT, position),
+    };
+    if let Some(mob) = target.kind.mob_mut() {
+        mob.no_ai = true;
+        mob.damage_cooldown = 20;
+        mob.last_hurt = 1000.0;
+    }
+    if let Some(mc_bamboo_blocks::entity::decor::DecorKind::Interaction(interaction)) =
+        target.decor_mut().map(|decor| &mut decor.kind)
+    {
+        interaction.response = true;
+    }
+    match &mut target.kind {
+        EntityKind::Boat(boat) if scene.kind == 2 => boat.invulnerable = true,
+        EntityKind::Painting(painting) => painting.invulnerable = true,
+        EntityKind::ItemFrame(frame) => {
+            frame.item = ItemStack::new(items::DIAMOND, 1);
+            frame.invulnerable = scene.kind == 4;
+            frame.fixed = scene.kind == 5;
+        }
+        _ => {}
+    }
+    let uid = if scene.kind == 8 {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let uid = world.spawn_large_fireball(
+            &mc_bamboo_blocks::entity::small_fireball::FireballShot {
+                position: Vec3::new(0.5, 65.2, 2.5),
+                direction: Vec3::new(0.0, 0.0, 1.0),
+                shoot: None,
+                owner: None,
+                owner_uuid: None,
+                item: ItemStack::empty(),
+                rotation: None,
+            },
+            mc_bamboo_blocks::entity::large_fireball::DEFAULT_EXPLOSION_POWER,
+        );
+        world.with_entity_mut(uid, &mut |entity| entity.delta = Vec3::default());
+        uid
+    } else {
+        region.entities.spawn(target)
+    };
+    region.links.flush();
+    let _ = capture.take();
+    if let Some(player) = region.players.get_mut(&id) {
+        let _ = player
+            .item_use_stats
+            .counter
+            .take_dirty_of(StatKind::Custom);
+    }
+
+    if scene.kind >= 6 {
+        crate::player_attack::on_stab(&mut region, id);
+    } else {
+        crate::player_hurt::on_attack(&mut region, id, uid);
+    }
+    crate::player_exhaustion::flush(&mut region);
+    region.links.flush();
+
+    let bytes = capture.take();
+    let mut rest = bytes.as_slice();
+    let mut packets = Vec::new();
+    while let Ok(Some(bounds)) = find_frame(rest, MAX_FRAME_LEN) {
+        let end = bounds.header_len + bounds.payload_len;
+        packets.push(rest[bounds.header_len..end].to_vec());
+        rest = &rest[end..];
+    }
+    let target = region
+        .entities
+        .get(uid)
+        .filter(|entity| !entity.removed)
+        .and_then(|entity| {
+            // 依附实体的第一位是框里的物品数（画是 0），后两位是 0。
+            // For attached entities the first slot is the framed item count (0 for a
+            // painting) and the next two are 0.
+            let (damage, hurt_time, hurt_dir) = match &entity.kind {
+                EntityKind::Boat(boat) => (boat.damage.to_bits(), boat.hurt_time, boat.hurt_dir),
+                EntityKind::Minecart(cart) => {
+                    (cart.damage.to_bits(), cart.hurt_time, cart.hurt_dir)
+                }
+                EntityKind::Painting(_) | EntityKind::Decor(_) | EntityKind::LargeFireball(_) => {
+                    (0, 0, 0)
+                }
+                EntityKind::ItemFrame(frame) => (frame.item.count as u32, 0, 0),
+                EntityKind::Mob(mob) => (mob.health.to_bits(), mob.hurt_time, 0),
+                _ => return None,
+            };
+            Some([
+                i64::from(damage),
+                i64::from(hurt_time),
+                i64::from(hurt_dir),
+                entity.delta.x.to_bits() as i64,
+                entity.delta.y.to_bits() as i64,
+                entity.delta.z.to_bits() as i64,
+                i64::from(entity.remaining_fire_ticks),
+            ])
+        });
+    let player = region.players.get_mut(&id).expect("攻击者");
+    let damage_dealt_dirty = player
+        .item_use_stats
+        .counter
+        .take_dirty_of(StatKind::Custom)
+        .iter()
+        .any(|&(stat, _)| stat == DAMAGE_DEALT);
+    VehicleMeleeSample {
+        packets,
+        target,
+        exhaustion: player.health.food.exhaustion.to_bits() as i32,
+        delta: [
+            player.motion.delta.x.to_bits() as i64,
+            player.motion.delta.y.to_bits() as i64,
+            player.motion.delta.z.to_bits() as i64,
+        ],
+        sprinting: player.sync.is_sprinting(),
+        ticker: player.attack_strength_ticker,
+        damage_dealt: player
+            .item_use_stats
+            .counter
+            .get(Stat::custom(DAMAGE_DEALT)),
+        damage_dealt_dirty,
     }
 }
