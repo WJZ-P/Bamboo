@@ -22,11 +22,12 @@ const FIRST_MELT_DELAY: (i32, i32) = (60, 120);
 /// 之后每一级之间的延迟，`Mth.nextInt(random, 20, 40)`。
 const MELT_DELAY: (i32, i32) = (20, 40);
 
-/// `IceBlock.melt`：水会蒸发的维度（下界）里直接 `removeBlock`，别处化成水再通知邻居。
+/// `IceBlock.melt`：水会蒸发的维度（下界）里直接 `removeBlock`，别处化成水、通知邻居，再发
+/// 无源的 `BLOCK_DESTROY`，受影响状态是化掉的冰。
 ///
-/// `IceBlock.melt`: `removeBlock` where water evaporates (the Nether), otherwise water
-/// plus a neighbour update.
-fn melt(world: &mut World, pos: BlockPos) {
+/// `IceBlock.melt`: `removeBlock` where water evaporates (the Nether), otherwise water,
+/// a neighbour update and a sourceless `BLOCK_DESTROY` carrying the melted ice.
+fn melt(state: BlockState, world: &mut World, pos: BlockPos) {
     if world.water_evaporates(pos) {
         world.remove_block(pos);
         return;
@@ -34,12 +35,18 @@ fn melt(world: &mut World, pos: BlockPos) {
     let water = BlockState::WATER;
     world.set_block_and_update(pos, water);
     world.neighbor_changed(pos, water.block());
+    world.game_event_at_block(
+        crate::game_event::GameEvent::BlockDestroy,
+        pos,
+        None,
+        Some(state),
+    );
 }
 
 /// `IceBlock.randomTick`：方块光够亮就化。
 fn melt_in_block_light(state: BlockState, world: &mut World, pos: BlockPos) {
     if world.block_light(pos) > MELT_BRIGHTNESS - i32::from(state.light_dampening()) {
-        melt(world, pos);
+        melt(state, world, pos);
     }
 }
 
@@ -77,7 +84,7 @@ fn slightly_melt(state: BlockState, world: &mut World, pos: BlockPos) -> bool {
         world.set_block(pos, state.with(AGE_3, age + 1), UPDATE_CLIENTS);
         false
     } else {
-        melt(world, pos);
+        melt(state, world, pos);
         true
     }
 }
@@ -108,7 +115,7 @@ impl Behaviour for FrostedIce {
         if BlockState(source.default_state).is(blocks::FROSTED_ICE)
             && has_fewer_neighbours(state, world, pos, NEIGHBORS_TO_MELT)
         {
-            melt(world, pos);
+            melt(state, world, pos);
         }
     }
 

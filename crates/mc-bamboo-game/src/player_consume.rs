@@ -89,7 +89,28 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
     });
     // `LivingEntity` 的使用标志在实体元数据里，观察者要看得见。
     player.sync.metadata_dirty = true;
+    // `startUsingItem` 末尾的 `causeUseVibration(ITEM_INTERACT_START)`。
+    use_vibration(
+        region,
+        id,
+        &stack,
+        mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
+    );
     true
+}
+
+/// `ItemStack.causeUseVibration`：开始用（`startUsingItem`）发 `ITEM_INTERACT_START`，停下
+/// （`stopUsingItem`）发 `ITEM_INTERACT_FINISH`，都从玩家的精确坐标。
+///
+/// `ItemStack.causeUseVibration`: `ITEM_INTERACT_START` on `startUsingItem` and
+/// `ITEM_INTERACT_FINISH` on `stopUsingItem`, both at the player's exact position.
+pub(crate) fn use_vibration(
+    region: &mut Region,
+    id: PlayerId,
+    stack: &ItemStack,
+    event: mc_bamboo_blocks::game_event::GameEvent,
+) {
+    crate::player_fishing::cause_use_vibration(region, id, stack, event);
 }
 
 /// `BundleItem.use`：只登记「正在使用」状态，返回 `SUCCESS`。
@@ -135,6 +156,13 @@ pub(crate) fn start_brush(
             bundle: false,
         });
         player.sync.metadata_dirty = true;
+        let stack = player.inventory.held(hand).clone();
+        use_vibration(
+            region,
+            id,
+            &stack,
+            mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
+        );
     }
 }
 
@@ -296,6 +324,15 @@ pub(crate) fn tick(region: &mut Region) {
                     bundle: true,
                 });
                 player.sync.metadata_dirty = true;
+            } else {
+                // 用完或者换了手里的东西：`stopUsingItem` 的 `ITEM_INTERACT_FINISH`。
+                let used = held_or(region, id, hand, item);
+                use_vibration(
+                    region,
+                    id,
+                    &used,
+                    mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+                );
             }
             continue;
         }
@@ -308,18 +345,54 @@ pub(crate) fn tick(region: &mut Region) {
         let (hand, item) = (using.hand, using.item);
         player.use_item = None;
         player.sync.metadata_dirty = true;
+        let used = player.inventory.held(hand).clone();
         complete(region, id, hand, item);
+        // `completeUsingItem`：`finishUsingItem` 之后 `stopUsingItem` 发 `ITEM_INTERACT_FINISH`，
+        // 用的还是吃之前那一堆（官方的 `useItem`）。
+        //
+        // `completeUsingItem`: `stopUsingItem` after `finishUsingItem` emits
+        // `ITEM_INTERACT_FINISH` with the stack that was in use (official `useItem`).
+        use_vibration(
+            region,
+            id,
+            &used,
+            mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+        );
     }
+}
+
+/// 手里还是这件物品就用手里那一堆，否则按物品 ID 造一个（缺省组件）。
+fn held_or(region: &Region, id: PlayerId, hand: mc_bamboo_core::Hand, item: i32) -> ItemStack {
+    region
+        .players
+        .get(&id)
+        .map(|player| player.inventory.held(hand))
+        .filter(|stack| stack.item == item)
+        .cloned()
+        .unwrap_or_else(|| ItemStack::new(item, 1))
 }
 
 /// `Player.releaseUsingItem` / `Player.stopUsingItem`：中断不结算。
 pub(crate) fn release(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id)
-        && player.use_item.take().is_some()
+        && let Some(using) = player.use_item.take()
     {
         player.sync.metadata_dirty = true;
+        // `stopUsingItem`：正在用才发 `ITEM_INTERACT_FINISH`。
+        let used = held_or(region, id, using.hand, using.item);
+        use_vibration(
+            region,
+            id,
+            &used,
+            mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
+        );
     }
 }
+
+/// `ItemUseAnimation.DRINK` 的序号。
+///
+/// The ordinal of `ItemUseAnimation.DRINK`.
+const ITEM_USE_ANIMATION_DRINK: i32 = 2;
 
 /// `ItemStack.finishUsingItem` → `Consumable.onConsume`：
 /// 先 `FoodData.eat`，再按组件顺序应用 `on_consume_effects`，
@@ -371,12 +444,27 @@ pub(crate) fn complete(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::
     }
     // `Consumable.onConsume` 的 `on_consume_effects`。
     if let Some(ComponentValue::Consumable {
-        on_consume_effects, ..
+        on_consume_effects,
+        animation,
+        ..
     }) = defaults::resolve(item, &patch, kinds::CONSUMABLE)
     {
+        let drink = *animation == ITEM_USE_ANIMATION_DRINK;
         for effect in on_consume_effects.clone() {
             apply_consume_effect(region, id, &effect);
         }
+        // 效果之后、`consume(1)` 之前 `user.gameEvent(DRINK 动画 ? DRINK : EAT)`。
+        // After the effects and before `consume(1)`: `user.gameEvent(DRINK if the animation is
+        // DRINK, else EAT)`.
+        crate::player_fishing::player_game_event(
+            region,
+            id,
+            if drink {
+                mc_bamboo_blocks::game_event::GameEvent::Drink
+            } else {
+                mc_bamboo_blocks::game_event::GameEvent::Eat
+            },
+        );
     }
     // `ItemStack.consume(1, player)` + `use_remainder`。
     let remainder = match defaults::resolve(item, &patch, kinds::USE_REMAINDER) {

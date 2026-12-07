@@ -48,6 +48,10 @@ pub(super) fn interact(mob: &Mob, req: &MobInteractRequest) -> MobInteraction {
     MobInteraction {
         result: InteractionResult::Success,
         shear: true,
+        // `this.gameEvent(SHEAR, player)`：剪完之后、扣耐久之前，在自己的位置。
+        // `this.gameEvent(SHEAR, player)` at this mob, after the shear and before the
+        // durability cost.
+        game_events: vec![(crate::game_event::GameEvent::Shear, true)],
         ..MobInteraction::pass()
     }
 }

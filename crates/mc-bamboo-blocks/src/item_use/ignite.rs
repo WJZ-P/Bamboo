@@ -98,6 +98,8 @@ fn ignite(
     if can_light(state) {
         sound.play(world, pos);
         world.set_block(pos, state.with(LIT, true), flags);
+        // `level.gameEvent(player, BLOCK_CHANGE, pos)`：没有受影响状态。
+        emit(world, ctx, crate::game_event::GameEvent::BlockChange, pos);
         spend_held(world, ctx, spend);
         return InteractionResult::Success;
     }
@@ -108,8 +110,29 @@ fn ignite(
     sound.play(world, fire_pos);
     let fire_state = fire::state_at(world, fire_pos);
     world.set_block(fire_pos, fire_state, flags);
+    // 打火石的 `BLOCK_PLACE` 落在点中的方块上（官方传的是没偏移的 `pos`），火焰弹把 `pos` 改成了
+    // 火的位置。
+    //
+    // Flint and steel emits `BLOCK_PLACE` at the clicked block (official passes the unshifted
+    // `pos`); the fire charge reassigns `pos` to the fire.
+    let event_pos = match sound {
+        IgniteSound::FlintAndSteel => pos,
+        IgniteSound::FireCharge => fire_pos,
+    };
+    emit(
+        world,
+        ctx,
+        crate::game_event::GameEvent::BlockPlace,
+        event_pos,
+    );
     spend_held(world, ctx, spend);
     InteractionResult::Success
+}
+
+/// `level.gameEvent(player, event, pos)`：来源是动手的玩家，没有受影响状态。
+fn emit(world: &mut World, ctx: &UseContext, event: crate::game_event::GameEvent, pos: BlockPos) {
+    let context = crate::game_event::dispatch::EventContext::for_actor(ctx.actor, None);
+    world.game_event(event, crate::world::block_center_public(pos), context);
 }
 
 /// 写完方块再消耗。没有玩家时两个函数都不做事。

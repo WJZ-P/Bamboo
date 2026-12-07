@@ -97,7 +97,12 @@ impl Behaviour for CopperBulb {
 pub(super) struct CopperGolemStatue;
 
 /// `updatePose`：先响再换姿势。
-fn update_pose(state: BlockState, world: &mut World, pos: BlockPos) {
+fn update_pose(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    player: crate::entity::EntityUid,
+) {
     world.play_block_sound(
         pos,
         sound_event("minecraft:entity.copper_golem_become_statue"),
@@ -105,6 +110,13 @@ fn update_pose(state: BlockState, world: &mut World, pos: BlockPos) {
         1.0,
     );
     world.set_block_and_update(pos, state.cycle(COPPER_GOLEM_POSE));
+    // `level.gameEvent(player, BLOCK_CHANGE, pos)`：没有受影响状态。
+    world.game_event_at_block(
+        crate::game_event::GameEvent::BlockChange,
+        pos,
+        Some(player),
+        None,
+    );
 }
 
 /// `getAnalogOutputSignal`：姿势的序号加一，顺序和官方的 `Pose` 一样。
@@ -158,7 +170,7 @@ impl Behaviour for CopperGolemStatue {
         if item_is_tagged(ctx.item, item_tags::AXES) {
             return InteractionResult::Pass;
         }
-        update_pose(state, world, ctx.clicked_pos());
+        update_pose(state, world, ctx.clicked_pos(), ctx.actor.uid);
         InteractionResult::Success
     }
 
@@ -272,7 +284,7 @@ impl Behaviour for WeatheringCopperGolemStatue {
         if ctx.item == items::HONEYCOMB {
             return InteractionResult::Pass;
         }
-        update_pose(state, world, pos);
+        update_pose(state, world, pos, ctx.actor.uid);
         InteractionResult::Success
     }
 

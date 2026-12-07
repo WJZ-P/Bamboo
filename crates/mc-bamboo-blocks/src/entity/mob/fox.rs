@@ -834,6 +834,7 @@ pub(crate) fn apply_pick_berries(
     pos: BlockPos,
     age: i32,
     took_one: bool,
+    fox: crate::entity::EntityUid,
 ) {
     let mut count = 1 + world.random().next_int(2) + i32::from(age == 3);
     if took_one {
@@ -850,13 +851,24 @@ pub(crate) fn apply_pick_berries(
             crate::world::UPDATE_CLIENTS,
         );
     }
+    // `pickSweetBerries` 末尾 `gameEvent(BLOCK_CHANGE, blockPos, Context.of(fox))`：不带状态。
+    world.game_event_at_block(
+        crate::game_event::GameEvent::BlockChange,
+        pos,
+        Some(fox),
+        None,
+    );
 }
 
 /// [`Command::FoxPickGlowBerries`] 的落地：`CaveVines.use` 掉一颗发光浆果
 /// （`harvest/cave_vine` 战利品表），取音高、出声，再去掉浆果。
 ///
 /// Lands [`Command::FoxPickGlowBerries`] as `CaveVines.use`.
-pub(crate) fn apply_pick_glow_berries(world: &mut crate::world::World, pos: BlockPos) {
+pub(crate) fn apply_pick_glow_berries(
+    world: &mut crate::world::World,
+    pos: BlockPos,
+    fox: crate::entity::EntityUid,
+) {
     let state = world.block_state(pos);
     if state.try_get(crate::state::BERRIES) != Some(true) {
         return;
@@ -869,10 +881,13 @@ pub(crate) fn apply_pick_glow_berries(world: &mut crate::world::World, pos: Bloc
         1.0,
         pitch,
     );
-    let _ = world.set_block(
+    let picked = state.with(crate::state::BERRIES, false);
+    let _ = world.set_block(pos, picked, crate::world::UPDATE_CLIENTS);
+    world.game_event_at_block(
+        crate::game_event::GameEvent::BlockChange,
         pos,
-        state.with(crate::state::BERRIES, false),
-        crate::world::UPDATE_CLIENTS,
+        Some(fox),
+        Some(picked),
     );
 }
 

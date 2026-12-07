@@ -208,6 +208,21 @@ pub struct Destroyed(pub i32, pub i32, pub i32, pub u32, pub bool);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct LevelPlay(pub i32, pub i32, pub i32, pub i32, pub i32, pub bool);
 
+/// 一次 `gameEvent`：注册名、来源（0 无、1 玩家、2 别的实体）、受影响方块状态 ID
+/// （没有时 -1）、位置。
+///
+/// One `gameEvent`: registered name, source (0 none, 1 player, 2 another entity), affected
+/// state id (-1 when absent) and position.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GameEventPlay(
+    pub String,
+    pub u8,
+    pub i64,
+    pub Double,
+    pub Double,
+    pub Double,
+);
+
 /// 一次 `playSeededSound`：音效 ID、坐标、来源、音量、音调、是否跳过发起的玩家。
 /// 种子不比较，只影响客户端挑哪个变体。
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -346,6 +361,9 @@ pub struct Answer {
     /// 全部 `levelEvent`，包括 2001。
     #[serde(default)]
     pub level_events: Vec<LevelPlay>,
+    /// 全部 `gameEvent`，按发生顺序。
+    #[serde(default)]
+    pub game_events: Vec<GameEventPlay>,
     /// 全部 `playSeededSound`。
     #[serde(default)]
     pub sounds: Vec<SoundPlay>,

@@ -777,6 +777,7 @@ fn left_to_the_item(case: &Case, replayed: &Replayed, mismatch: &Mismatch) -> bo
         && replayed.result == "pass"
         && changes_also_official
         && covered_by(&replayed.level_events, &case.outcome.level_events)
+        && covered_by(&replayed.game_events, &case.outcome.game_events)
         && covered_by(&replayed.sounds, &case.outcome.sounds)
         && (replayed.destroyed.is_empty() || !mismatch.destroyed)
         && (replayed.ticks.is_empty() || !mismatch.ticks)
@@ -1405,6 +1406,7 @@ fn compare(
         cells: differing_cells(case, replayed),
         destroyed: answer.destroyed != replayed.destroyed,
         level_events: answer.level_events != replayed.level_events,
+        game_events: answer.game_events != replayed.game_events,
         sounds: !sounds_match(case, names, &answer.sounds, &replayed.sounds),
         contents: answer.contents != replayed.contents,
         ticks: !same_queues(&official, &ours),
@@ -1628,8 +1630,32 @@ mod tests {
         sounds: &str,
         ticks: &str,
     ) -> String {
+        answer_with_events(result, changes, sounds, ticks, "[]")
+    }
+
+    fn answer_with_events(
+        result: &str,
+        changes: &str,
+        sounds: &str,
+        ticks: &str,
+        game_events: &str,
+    ) -> String {
         format!(
-            r#"{{"result":"{result}","changes":{changes},"destroyed":[],"sounds":{sounds},"ticks":{ticks},"ran":[],"analogContent":false,"itemReached":true,"spawned":[],"rng":false}}"#
+            r#"{{"result":"{result}","changes":{changes},"destroyed":[],"gameEvents":{game_events},"sounds":{sounds},"ticks":{ticks},"ran":[],"analogContent":false,"itemReached":true,"spawned":[],"rng":false}}"#
+        )
+    }
+
+    /// 一条官方 `gameEvent` 的 JSON：注册名、来源（1 是玩家）、受影响状态（没有时 -1）、
+    /// 位置，浮点写成位的十六进制。
+    ///
+    /// One vanilla `gameEvent` as JSON: name, source (1 is the player), affected state (-1
+    /// when absent) and position, with the doubles written as hex bits.
+    fn game_event(name: &str, source: u8, state: i64, x: f64, y: f64, z: f64) -> String {
+        format!(
+            "[\"{name}\",{source},{state},\"{:016x}\",\"{:016x}\",\"{:016x}\"]",
+            x.to_bits(),
+            y.to_bits(),
+            z.to_bits(),
         )
     }
 
@@ -1684,7 +1710,23 @@ mod tests {
             1.0,
             0.8,
         );
+        // `BlockItem.place`：`BLOCK_PLACE` 来自玩家，受影响状态是放下的石头，在格子中心。
+        // `BlockItem.place`: `BLOCK_PLACE` from the player with the placed stone, at the centre.
+        let placed = game_event("minecraft:block_place", 1, i64::from(stone), 0.5, 65.5, 0.5);
         let case = place_stone(
+            &format!("[[0,64,0,{stone}]]"),
+            &answer_with_events(
+                "success",
+                &format!("[[0,65,0,{stone}]]"),
+                &format!("[{place}]"),
+                "[]",
+                &format!("[{placed}]"),
+            ),
+        );
+        assert_eq!(verdict_of(&case), Ok(()));
+        // 少了这条游戏事件就算不一致。
+        // Without that game event the case differs.
+        let silent = place_stone(
             &format!("[[0,64,0,{stone}]]"),
             &answer_with_sounds_and_ticks(
                 "success",
@@ -1693,7 +1735,7 @@ mod tests {
                 "[]",
             ),
         );
-        assert_eq!(verdict_of(&case), Ok(()));
+        assert!(verdict_of(&silent).is_err());
     }
 
     #[test]
@@ -1751,11 +1793,22 @@ mod tests {
             1.0,
             pitch,
         );
+        // `FlintAndSteelItem.useOn` 点火：`BLOCK_PLACE` 来自玩家、没有受影响状态，官方传的是
+        // 点中的石头而不是火的位置。
+        // `FlintAndSteelItem.useOn` lighting fire: `BLOCK_PLACE` from the player with no
+        // affected state, at the clicked stone rather than the fire, as vanilla passes it.
+        let placed = game_event("minecraft:block_place", 1, -1, 0.5, 64.5, 0.5);
         let lit = click_top(
             flint,
             "FlintAndSteelItem",
             &scene,
-            &answer_with_sounds_and_ticks("success", &fire, &format!("[{use_sound}]"), fire_tick),
+            &answer_with_events(
+                "success",
+                &fire,
+                &format!("[{use_sound}]"),
+                fire_tick,
+                &format!("[{placed}]"),
+            ),
         );
         assert_eq!(verdict_of(&lit), Ok(()));
         let left_alone = click_top(flint, "FlintAndSteelItem", &scene, &answer("pass", "[]"));

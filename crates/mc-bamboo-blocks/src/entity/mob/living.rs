@@ -877,7 +877,9 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
     mob.was_in_powder_snow = mob.in_powder_snow;
     mob.in_powder_snow = false;
     mob.was_eye_in_water = eye_in_fluid(mob, fluid_tags::WATER);
-    motion::update_fluid_interaction(me, mob, ctx.blocks());
+    if motion::update_fluid_interaction(me, mob, ctx.blocks()) {
+        motion::emit_splash(me, ctx);
+    }
     if me.remaining_fire_ticks > 0 {
         // `Entity.baseTick`：防火的类型直接 `clearFire()`，不掉血也不倒数。
         // `Entity.baseTick`: a fire-immune type just `clearFire()`s, no damage or countdown.
@@ -4034,7 +4036,19 @@ pub(crate) fn hurt_server(
     };
     if mob.mob_type == super::MobType::SulfurCube {
         let tnt_explodes = ctx.blocks().block_game_rules().tnt_explodes;
-        super::sulfur_cube::prime_on_hurt(me, mob, &source, tnt_explodes);
+        if super::sulfur_cube::prime_on_hurt(me, mob, &source, tnt_explodes) {
+            ctx.emit(
+                crate::entity::ctx::Command::GameEvent {
+                    event: crate::game_event::GameEvent::PrimeFuse,
+                    position: me.position,
+                    context: crate::game_event::dispatch::EventContext {
+                        source_entity: Some(me.id),
+                        ..Default::default()
+                    },
+                },
+                me,
+            );
+        }
     }
     // `WitherBoss.hurtServer`：半血护甲弹箭、无敌期、亡灵攻击者一律无效；
     // 放行前把破坏方块倒计时和空闲射击计数推进。
@@ -4602,6 +4616,30 @@ fn actually_hurt(
         super::tame::combat::record(me, mob, ctx.blocks(), source, amount);
     }
     mob.health = mth::clamp_f32(mob.health - amount, 0.0, max);
+    // 扣血之后 `this.gameEvent(ENTITY_DAMAGE)`：来源是自己，在自己的位置。
+    // `this.gameEvent(ENTITY_DAMAGE)` after the health drops: from this mob at its position.
+    own_game_event(me, ctx, crate::game_event::GameEvent::EntityDamage);
+}
+
+/// `Entity.gameEvent(event)`：来源是自己、在自己当前的位置。
+///
+/// `Entity.gameEvent(event)`: from this entity at its current position.
+pub(crate) fn own_game_event(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    event: crate::game_event::GameEvent,
+) {
+    ctx.emit(
+        Command::GameEvent {
+            event,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        },
+        me,
+    );
 }
 
 /// `LivingEntity.knockback`。

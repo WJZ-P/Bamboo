@@ -881,11 +881,15 @@ pub fn interact(
     }
     if can_explode(mob) && (held.item == items::FLINT_AND_STEEL || held.item == items::FIRE_CHARGE)
     {
-        prime(me, mob, false);
+        let mut game_events = Vec::new();
+        if prime(me, mob, false) {
+            game_events.push((crate::game_event::GameEvent::PrimeFuse, false));
+        }
         return Some(super::interact::MobInteraction {
             result: InteractionResult::SuccessServer,
             shrink_held: held.item == items::FIRE_CHARGE && !req.creative,
             damage_held: held.item == items::FLINT_AND_STEEL,
+            game_events,
             ..super::interact::MobInteraction::pass()
         });
     }
@@ -900,6 +904,7 @@ pub fn interact(
             damage_held: true,
             drop_stack: Some(old),
             sheared_equipment: true,
+            game_events: vec![(crate::game_event::GameEvent::Shear, true)],
             ..super::interact::MobInteraction::pass()
         });
     }
@@ -908,6 +913,7 @@ pub fn interact(
         return Some(super::interact::MobInteraction {
             result: InteractionResult::SuccessServer,
             shrink_held: !req.creative,
+            game_events: vec![(crate::game_event::GameEvent::EntityInteract, false)],
             ..super::interact::MobInteraction::pass()
         });
     }
@@ -974,8 +980,19 @@ pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn crate::entity::ctx::En
             .best_own_or_neighbour_signal(me.block_position())
             != 0
         && ctx.blocks().block_game_rules().tnt_explodes
+        && prime(me, mob, false)
     {
-        prime(me, mob, false);
+        ctx.emit(
+            Command::GameEvent {
+                event: crate::game_event::GameEvent::PrimeFuse,
+                position: me.position,
+                context: crate::game_event::dispatch::EventContext {
+                    source_entity: Some(me.id),
+                    ..Default::default()
+                },
+            },
+            me,
+        );
     }
 }
 
@@ -1006,12 +1023,12 @@ pub fn can_explode(mob: &Mob) -> bool {
 /// `SulfurCube.primeTime(shortFuse)`: with `tntExplodes` on, set the fuse from
 /// the archetype (short fuse uses `PrimedTnt.getRandomShortFuse`), sync MAX_FUSE,
 /// make the cube permanently invulnerable and play TNT_PRIMED.
-pub fn prime(me: &mut Entity, mob: &mut Mob, short_fuse: bool) {
+pub fn prime(me: &mut Entity, mob: &mut Mob, short_fuse: bool) -> bool {
     let Some(data) = mob.sulfur_cube.explosion else {
-        return;
+        return false;
     };
     if mob.health <= 0.0 || is_primed(&mob.sulfur_cube) {
-        return;
+        return false;
     }
     let fuse = data.fuse;
     let fuse = if short_fuse {
@@ -1027,6 +1044,7 @@ pub fn prime(me: &mut Entity, mob: &mut Mob, short_fuse: bool) {
     state.max_fuse = fuse;
     mob.invulnerable = true;
     crate::entity::mob::living::play_sound(me, mob, "minecraft:entity.tnt.primed", 1.0, 1.0);
+    true
 }
 
 /// `SulfurCube.hurtServer` 的点燃分支：装了方块且能爆炸、未点燃时，
@@ -1045,12 +1063,10 @@ pub fn prime_on_hurt(
     if source.kind.is_fire()
         || source.kind == super::DamageKind::Arrow && source.arrow_ignite_ticks > 0
     {
-        prime(me, mob, false);
-        return true;
+        return prime(me, mob, false);
     }
     if source.kind.is_explosion() {
-        prime(me, mob, true);
-        return true;
+        return prime(me, mob, true);
     }
     false
 }

@@ -83,6 +83,13 @@ impl Behaviour for SnowLayer {
         if world.block_light(pos) > MELT_BRIGHTNESS {
             world.drop_resources(state, pos);
             world.remove_block(pos);
+            // `SnowLayerBlock.randomTick`：化掉后发无源的 `BLOCK_DESTROY`。
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockDestroy,
+                pos,
+                None,
+                Some(state),
+            );
         }
     }
 }

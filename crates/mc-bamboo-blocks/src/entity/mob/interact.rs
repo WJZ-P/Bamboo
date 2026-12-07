@@ -142,6 +142,11 @@ pub struct MobInteraction {
     /// World events emitted by `levelEvent`: the caller sends the packet so clients
     /// play particles (copper golem waxing 3003 / unwaxing 3004 / scraping 3005).
     pub level_events: Vec<(i32, mc_bamboo_core::BlockPos, i32)>,
+    /// 交互发出的游戏事件：`(事件, 来源是不是交互玩家)`；为假时来源是这只生物自身。
+    ///
+    /// Game events emitted by this interaction: `(event, source_is_player)`; when false
+    /// the source entity is the mob itself.
+    pub game_events: Vec<(crate::game_event::GameEvent, bool)>,
 }
 
 impl MobInteraction {
@@ -168,6 +173,7 @@ impl MobInteraction {
             entity_event: None,
             thrown_stacks: Vec::new(),
             level_events: Vec::new(),
+            game_events: Vec::new(),
         }
     }
 }
@@ -499,6 +505,22 @@ pub fn leash_interact(
         && m.mob_type == MobType::HappyGhast
         && let Some(outcome) = super::happy_ghast::shear_harness(me, m, req)
     {
+        // `Mob.shearItem`：`setItemSlot(EMPTY)` 里 `onEquipItem` 在不是首刻时让自己发
+        // `UNEQUIP`，随后 `gameEvent(SHEAR, player)`，都在自己的位置。
+        // `Mob.shearItem`: `setItemSlot(EMPTY)` runs `onEquipItem`, which emits `UNEQUIP` from
+        // this mob unless it is the first tick, then `gameEvent(SHEAR, player)`, both at
+        // this mob.
+        if !me.first_tick {
+            world.game_event(
+                crate::game_event::GameEvent::Unequip,
+                me.position,
+                crate::game_event::dispatch::EventContext {
+                    source_entity: Some(me.id),
+                    ..Default::default()
+                },
+            );
+        }
+        leash_game_event(world, crate::game_event::GameEvent::Shear, me.position, req);
         return Some(outcome);
     }
     if !alive {

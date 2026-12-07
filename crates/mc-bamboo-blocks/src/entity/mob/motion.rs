@@ -194,8 +194,8 @@ pub(crate) fn check_fall_damage(
         me.reset_fall_distance();
         return;
     }
-    if !me.in_water {
-        update_fluid_interaction(me, mob, ctx.blocks());
+    if !me.in_water && update_fluid_interaction(me, mob, ctx.blocks()) {
+        emit_splash(me, ctx);
     }
     if me.on_ground
         && me.fall_distance > 0.0
@@ -1221,7 +1221,16 @@ fn entity_inside(
 // ---- 流体 ----
 
 /// `Entity.updateFluidInteraction` 加 `EntityFluidInteraction.update`。
-pub(crate) fn update_fluid_interaction(me: &mut Entity, mob: &mut Mob, view: &dyn BlockView) {
+/// 返回这一刻是否刚落水溅起水花（`doWaterSplashEffect`），调用方据此发 `SPLASH`。
+///
+/// Returns whether the entity just splashed into water (`doWaterSplashEffect`); the caller
+/// emits `SPLASH` from that.
+#[must_use]
+pub(crate) fn update_fluid_interaction(
+    me: &mut Entity,
+    mob: &mut Mob,
+    view: &dyn BlockView,
+) -> bool {
     mob.fluid_trackers.clear();
     let bounds = me.bounding_box().deflated(0.001);
     let x0 = mth::floor(bounds.min_x);
@@ -1280,17 +1289,19 @@ pub(crate) fn update_fluid_interaction(me: &mut Entity, mob: &mut Mob, view: &dy
     }
     let in_water = living::fluid_height(mob, fluid_tags::WATER) > 0.0;
     let in_lava = living::fluid_height(mob, fluid_tags::LAVA) > 0.0;
+    let mut splashed = false;
     if in_water {
         me.fall_distance = 0.0;
         if !me.in_water && !me.first_tick {
             splash(me);
+            splashed = true;
         }
     }
     me.in_water = in_water;
     // `isPushedByFluid()` 为假的（水生生物）不吃水流。
     // Mobs whose `isPushedByFluid()` is false (water creatures) ignore currents.
     if !mob.mob_type.is_pushed_by_fluid() {
-        return;
+        return splashed;
     }
     if in_water && water.count > 0 {
         apply_current(me, &water.current, 0.014);
@@ -1299,6 +1310,24 @@ pub(crate) fn update_fluid_interaction(me: &mut Entity, mob: &mut Mob, view: &dy
         let scale = crate::entity::item::lava_current_scale(view.dimension());
         apply_current(me, &lava.current, scale);
     }
+    splashed
+}
+
+/// `doWaterSplashEffect` 末尾的 `this.gameEvent(SPLASH)`：来源是自己，在精确坐标。
+///
+/// The `this.gameEvent(SPLASH)` closing `doWaterSplashEffect`: the entity itself, at its position.
+pub(crate) fn emit_splash(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    ctx.emit(
+        crate::entity::ctx::Command::GameEvent {
+            event: crate::game_event::GameEvent::Splash,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity: Some(me.id),
+                ..Default::default()
+            },
+        },
+        me,
+    );
 }
 
 #[derive(Default)]

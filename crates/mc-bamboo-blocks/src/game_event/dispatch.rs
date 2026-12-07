@@ -48,6 +48,43 @@ pub struct EventContext {
     pub dying: Option<DyingEntity>,
 }
 
+impl EventContext {
+    /// 仅携带受影响方块状态的上下文（`GameEvent.Context.of(state)`）。
+    ///
+    /// Context carrying only an affected block state (`GameEvent.Context.of(state)`).
+    pub const fn for_state(state: BlockState) -> Self {
+        Self {
+            affected_state: Some(state),
+            sneaking: false,
+            dampens_vibrations: false,
+            spectator: false,
+            source_player: None,
+            source_entity: None,
+            projectile_owner: None,
+            dying: None,
+        }
+    }
+
+    /// 玩家方块交互的上下文（`GameEvent.Context.of(player, state)`）。
+    ///
+    /// Context for a player block interaction (`GameEvent.Context.of(player, state)`).
+    pub const fn for_actor(
+        actor: &crate::context::Actor,
+        affected_state: Option<BlockState>,
+    ) -> Self {
+        Self {
+            affected_state,
+            sneaking: actor.secondary_use,
+            dampens_vibrations: false,
+            spectator: false,
+            source_player: Some(actor.uid),
+            source_entity: Some(actor.uid),
+            projectile_owner: None,
+            dying: None,
+        }
+    }
+}
+
 /// [`EventContext::dying`]：幽匿催发体要的经验值和最后伤害它的生物，进度要的实体类型。
 ///
 /// [`EventContext::dying`]: the experience and last attacker a sculk catalyst needs, and the
@@ -129,6 +166,9 @@ pub fn post(
     let Some(table) = world.level().game_event_listeners() else {
         return Vec::new();
     };
+    if table.is_empty() {
+        return Vec::new();
+    }
     // `ENTITY_DIE` 的上下文里带着发出事件的实体，催发体监听者落地时自己按它查经验。
     // `ENTITY_DIE` carries its source entity; a catalyst listener resolves the
     // experience itself when the delivery lands.

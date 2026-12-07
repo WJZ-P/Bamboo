@@ -67,6 +67,11 @@ pub(super) struct ProjectileCase {
     player_packets: Vec<Vec<String>>,
     shots: usize,
     embeds: usize,
+    /// 不打玩家的几题：整段的游戏事件（`名字@x,y,z`）。
+    ///
+    /// Cases that never hit a player: the whole game event sequence (`name@x,y,z`).
+    #[serde(default)]
+    game_events: Option<Vec<String>>,
     /// 荆棘场景：玩家身上的盔甲（槽、物品、耐久损耗、耐久 / 保护 / 荆棘附魔），同
     /// [`super::player_armor`]。
     ///
@@ -1044,6 +1049,9 @@ impl Report {
         );
         let before = self.mismatches.len();
         let mut level = case.level();
+        if case.game_events.is_some() {
+            level.game_event_listeners.observed = Some(Vec::new());
+        }
         // 改坏确认 `trident_sky_sample`：把「头顶被盖住」的坐标挪开一格，
         // `channeling_strike` 取的采样点就会看见天、错误地召出闪电，逐刻的
         // lightning / sounds 必须报不一致。
@@ -1720,6 +1728,30 @@ impl Report {
                 "{} coverage: official {} shots / {} embedded ticks, bamboo {shots} / {embeds}",
                 case.name, case.shots, case.embeds
             ));
+        }
+        if let Some(expected) = &case.game_events {
+            let ours: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(event, at, _)| {
+                    format!(
+                        "{}@{},{},{}",
+                        event.full_name(),
+                        super::egg::SpawnEggDataCase::java_double(at.x),
+                        super::egg::SpawnEggDataCase::java_double(at.y),
+                        super::egg::SpawnEggDataCase::java_double(at.z)
+                    )
+                })
+                .collect();
+            if &ours != expected {
+                self.mismatch(format!(
+                    "{} game events: official {expected:?}, bamboo {ours:?}",
+                    case.name
+                ));
+            }
         }
         // 荆棘场景的改坏确认：报错行冠上改坏名，自检按它认。
         // The thorns scene's break checks: label the mismatch lines for the self-test.

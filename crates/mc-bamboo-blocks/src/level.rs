@@ -996,6 +996,25 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
+    /// 方块对拍的假世界记下发出的每个游戏事件，但不分发（官方假世界也不分发）。
+    ///
+    /// The block oracle's fake world records every emitted game event without posting it
+    /// (the official fake world does not post either).
+    #[cfg(any(test, feature = "oracle-samples"))]
+    fn records_game_events(&self) -> bool {
+        false
+    }
+
+    /// 见 [`Self::records_game_events`]。
+    #[cfg(any(test, feature = "oracle-samples"))]
+    fn record_game_event(
+        &mut self,
+        _event: crate::game_event::GameEvent,
+        _source: mc_bamboo_core::Vec3,
+        _context: crate::game_event::dispatch::EventContext,
+    ) {
+    }
+
     /// 世界外返回 `void_air`。
     fn block_state(&self, pos: BlockPos) -> BlockState;
 

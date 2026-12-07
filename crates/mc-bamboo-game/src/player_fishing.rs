@@ -137,26 +137,61 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
 /// `ItemStack.causeUseVibration(player, event)`：只有 `use_effects` 组件存在且
 /// `interact_vibrations` 为真时才发事件。物品的 `use_effects` 缺省来自官方
 /// `COMMON_ITEM_COMPONENTS`（`UseEffects.DEFAULT`，`interact_vibrations = true`），
-/// 被物品组件补丁移除或改假的都不发。
+/// 被物品组件补丁移除或改假的都不发。钓竿、吃喝、举盾、拉弓这些 `startUsingItem` /
+/// `stopUsingItem` 都走这里。
 ///
 /// `ItemStack.causeUseVibration(player, event)`: emits only when the `use_effects`
-/// component is present with `interact_vibrations = true`.
-fn cause_use_vibration(region: &mut Region, id: PlayerId, stack: &ItemStack, event: GameEvent) {
-    // 对应 `FishingRodItem.use` 里对 `stack.causeUseVibration` 的调用。
+/// component is present with `interact_vibrations = true`. Fishing rods and every
+/// `startUsingItem` / `stopUsingItem` (eating, shields, bows) go through here.
+pub(crate) fn cause_use_vibration(
+    region: &mut Region,
+    id: PlayerId,
+    stack: &ItemStack,
+    event: GameEvent,
+) {
     #[cfg(test)]
     tests::observe_use_vibration(event, stack);
-    let patch = stack.patch();
-    let emitting = matches!(
-        defaults::resolve(stack.item, &patch, data_component_type::USE_EFFECTS),
-        Some(ComponentValue::UseEffects {
-            interact_vibrations: true,
-            ..
-        })
-    );
-    if !emitting {
+    if !mc_bamboo_blocks::world::use_vibrations(stack) {
         return;
     }
-    let Some((position, context)) = region.players.get(&id).map(|player| {
+    let Some((position, context)) = player_event_source(region, id) else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        // `Entity.gameEvent(Holder)` 用实体精确坐标和 `Context.of(entity)`。
+        world.cause_use_vibration(stack, event, position, context);
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, Some(id), &effects);
+}
+
+/// `player.gameEvent(event)`：玩家自己是来源，在玩家的精确坐标；没有监听器时直接返回。
+///
+/// `player.gameEvent(event)`: the player is the source, at its exact position; returns
+/// at once when nothing listens.
+pub(crate) fn player_game_event(region: &mut Region, id: PlayerId, event: GameEvent) {
+    let Some((position, context)) = player_event_source(region, id) else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        if !world.has_game_event_observers() {
+            return;
+        }
+        world.game_event(event, position, context);
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, Some(id), &effects);
+}
+
+/// `Context.of(player)` 和玩家坐标。
+///
+/// `Context.of(player)` and the player's position.
+fn player_event_source(region: &Region, id: PlayerId) -> Option<(Vec3, EventContext)> {
+    region.players.get(&id).map(|player| {
         (
             player.position(),
             EventContext {
@@ -167,17 +202,7 @@ fn cause_use_vibration(region: &mut Region, id: PlayerId, stack: &ItemStack, eve
                 ..Default::default()
             },
         )
-    }) else {
-        return;
-    };
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        // `Entity.gameEvent(Holder)` 用实体精确坐标和 `Context.of(entity)`。
-        world.game_event(event, position, context);
-        world.into_effects()
-    };
-    crate::interaction::send_effects(region, Some(id), &effects);
+    })
 }
 
 /// 每刻清理已经消失的 `player.fishing` 引用。

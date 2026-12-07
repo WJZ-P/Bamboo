@@ -2064,6 +2064,14 @@ fn use_held_item(
             |state| actor.may_build || adventure::can_place_on(&held, state),
         )
     });
+    // `BlockItem.useOn` 放不下时的 `Item.use`：能吃的方块物品在这次右键里开始吃
+    // （`startUsingItem` 和它的 `ITEM_INTERACT_START`）。
+    //
+    // The `Item.use` behind a failed `BlockItem.useOn`: an edible block item starts being eaten
+    // within this click (`startUsingItem` and its `ITEM_INTERACT_START`).
+    if outcome.starts_using_item {
+        crate::player_consume::start(region, id, packet.hand);
+    }
     if held.item == items::BRUSH && outcome.awards_item_used && outcome.result.consumes_action() {
         if region
             .players
@@ -2386,10 +2394,19 @@ pub(crate) fn on_use_item_with_maps(
     // 不往下走放置 / 方块交互链。先把 `actor` 抄出来，`start` 要独占借 `region`。
     let actor = actor_of(player, id);
     // `BundleItem.use`：只 `startUsingItem`，逐件倒出在 `player_consume::tick`。
-    if mc_bamboo_protocol::components::bundle::is_bundle_item(held.item)
-        && crate::player_consume::start_bundle(player, hand, held.item)
-    {
-        return;
+    if mc_bamboo_protocol::components::bundle::is_bundle_item(held.item) {
+        let was_using = player.use_item.is_some() || player.weapon_use.is_some();
+        if crate::player_consume::start_bundle(player, hand, held.item) {
+            if !was_using {
+                crate::player_consume::use_vibration(
+                    region,
+                    id,
+                    &held,
+                    mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
+                );
+            }
+            return;
+        }
     }
     // `BoatItem.use`：`getPlayerPOVHitResult` 之前先查 5 格内 `CAN_BE_PICKED`
     // 实体；玩家眼睛落在某个实体的盒子里就 `PASS`，不放船。

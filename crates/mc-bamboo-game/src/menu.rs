@@ -1691,7 +1691,7 @@ fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack
     // `stopOpen` 看的是关菜单这一刻的游戏模式，和官方一样不管打开时是什么模式。
     if !is_spectator(region, id) {
         for pos in menu.target.positions() {
-            container::stop_open(region, pos, menu.kind);
+            container::stop_open(region, id, pos, menu.kind);
         }
     }
     if matches!(menu.target, Target::EnderChest(_))

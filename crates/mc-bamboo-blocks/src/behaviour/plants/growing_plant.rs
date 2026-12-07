@@ -212,7 +212,12 @@ fn tick_water_if_submerged(block: &Block, world: &mut World, pos: BlockPos) {
 }
 
 /// `CaveVines.use`：摘下发光浆果。别的植物没有 `berries`，和官方的默认实现一样什么也不做。
-fn pick_berries(state: BlockState, world: &mut World, pos: BlockPos) -> InteractionResult {
+fn pick_berries(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    source: crate::entity::EntityUid,
+) -> InteractionResult {
     if state.try_get(BERRIES) != Some(true) {
         return InteractionResult::Pass;
     }
@@ -225,7 +230,15 @@ fn pick_berries(state: BlockState, world: &mut World, pos: BlockPos) -> Interact
         1.0,
         pitch,
     );
-    world.set_block(pos, state.with(BERRIES, false), UPDATE_CLIENTS);
+    let picked = state.with(BERRIES, false);
+    world.set_block(pos, picked, UPDATE_CLIENTS);
+    // `gameEvent(BLOCK_CHANGE, pos, Context.of(sourceEntity, newState))`。
+    world.game_event_at_block(
+        crate::game_event::GameEvent::BlockChange,
+        pos,
+        Some(source),
+        Some(picked),
+    );
     InteractionResult::Success
 }
 
@@ -277,7 +290,7 @@ impl Behaviour for GrowingPlantHead {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        pick_berries(state, world, ctx.clicked_pos())
+        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid)
     }
 
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
@@ -389,7 +402,7 @@ impl Behaviour for GrowingPlantBody {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        pick_berries(state, world, ctx.clicked_pos())
+        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid)
     }
 
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {

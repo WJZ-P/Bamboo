@@ -174,6 +174,17 @@ pub(super) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let direction = mob.creeper.swell_dir;
     if direction > 0 && mob.creeper.swell == 0 {
         living::play_sound(me, mob, "minecraft:entity.creeper.primed", 1.0, 0.5);
+        ctx.emit(
+            crate::entity::ctx::Command::GameEvent {
+                event: crate::game_event::GameEvent::PrimeFuse,
+                position: me.position,
+                context: crate::game_event::dispatch::EventContext {
+                    source_entity: Some(me.id),
+                    ..Default::default()
+                },
+            },
+            me,
+        );
     }
     mob.creeper.swell = (mob.creeper.swell + direction).max(0);
     if mob.creeper.swell >= mob.creeper.max_swell {

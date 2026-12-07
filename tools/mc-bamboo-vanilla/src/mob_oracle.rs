@@ -69,6 +69,7 @@ mod hanging;
 mod happy_ghast;
 mod happy_ghast_ai;
 mod husk_jockey;
+mod interact_event;
 mod leash;
 mod lightning;
 mod llama_spit;
@@ -234,6 +235,7 @@ enum Line {
     DispenserSpawnEgg(egg::DispenserSpawnEggCase),
     SpawnEggData(egg::SpawnEggDataCase),
     SquidEgg(egg::SquidEggCase),
+    InteractEvent(interact_event::Case),
     DispenserMob {
         name: String,
         result: Vec<i32>,
@@ -457,6 +459,12 @@ struct Case {
     /// Grazing scenes: the current state id of every `blocks` cell per tick, same order.
     #[serde(default)]
     block_steps: Option<Vec<Vec<u32>>>,
+    /// 整个场景刻循环里发出的游戏事件（`名字@x,y,z`），只有打开比对的场景才有。
+    ///
+    /// Game events emitted by the whole tick loop (`name@x,y,z`), present only for
+    /// scenes that opt in.
+    #[serde(default)]
+    game_events: Option<Vec<String>>,
     /// 致死伤害的种类：0 玩家攻击，1 摔落，2 着火。
     #[serde(default)]
     death_kind: i32,
@@ -2859,6 +2867,7 @@ impl Report {
                     }
                 }
                 Line::SquidEgg(case) => case.replay(self),
+                Line::InteractEvent(case) => case.replay(self),
                 Line::EnderPearl(case) => self.replay_ender_pearl(&case),
                 Line::PearlThrow(case) => self.replay_pearl_throw(&case),
                 Line::Squid(case) => self.replay_squid(&case),
@@ -4320,6 +4329,14 @@ impl Report {
                 &packets[0],
             );
         }
+        if case.game_events.is_some() {
+            level.game_event_listeners.observed = Some(Vec::new());
+        }
+        // 场景里新掉出来的物品：官方只 tick 场景里的生物，掉落物原地不动，
+        // 它们落地的 `HIT_GROUND` 在官方一侧不存在，比游戏事件时不算。
+        // Items dropped during the scene: vanilla ticks only the scene mobs, so drops never
+        // move there and their landing `HIT_GROUND` has no counterpart in the comparison.
+        let mut born_items = std::collections::HashSet::new();
         for (index, expected) in case.steps.iter().enumerate().skip(1) {
             ticks.set_time(case.start_time + index as i64);
             set_zombie_clock(&mut level, case, index as i64, self.break_test.as_deref());
@@ -4761,6 +4778,17 @@ impl Report {
                 }
             }
             freeze_born_items(&mut level, &mut ticks, &spawn_public);
+            born_items.extend(
+                spawn_public
+                    .iter()
+                    .filter(|public| {
+                        matches!(
+                            public.kind,
+                            mc_bamboo_blocks::entity::KindPublic::Item { .. }
+                        )
+                    })
+                    .map(|public| public.uid),
+            );
             // 场景开始时就存在的牛在 tick 0 已经建过同步状态，这里只处理
             // 这一刻真正新生成的实体。
             // Cows present at scene start already got their tracking state at
@@ -4990,6 +5018,35 @@ impl Report {
             }
             if self.mismatches.len() >= self.show {
                 return;
+            }
+        }
+        if let Some(expected) = &case.game_events {
+            let ours: Vec<String> = level
+                .game_event_listeners
+                .observed
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, _, context)| {
+                    !context
+                        .source_entity
+                        .is_some_and(|uid| born_items.contains(&uid))
+                })
+                .map(|(event, at, _)| {
+                    format!(
+                        "{}@{},{},{}",
+                        event.full_name(),
+                        egg::SpawnEggDataCase::java_double(at.x),
+                        egg::SpawnEggDataCase::java_double(at.y),
+                        egg::SpawnEggDataCase::java_double(at.z)
+                    )
+                })
+                .collect();
+            if &ours != expected {
+                self.mismatch(format!(
+                    "{} game events: official {expected:?}, bamboo {ours:?}",
+                    case.name
+                ));
             }
         }
     }

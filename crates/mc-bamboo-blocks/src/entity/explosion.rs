@@ -113,6 +113,12 @@ impl World<'_> {
         } else {
             center
         };
+        self.game_event_with_entity(
+            crate::game_event::GameEvent::Explode,
+            center,
+            Some(source.uid),
+            None,
+        );
         let mut broken = self.calculate_exploded_positions(center, radius, None, None);
         if preserve_rails {
             broken.retain(|pos| {
@@ -521,6 +527,12 @@ impl World<'_> {
         tnt_decay: bool,
     ) {
         let rules = self.block_game_rules();
+        self.game_event_with_entity(
+            crate::game_event::GameEvent::Explode,
+            center,
+            Some(source.uid),
+            None,
+        );
         let mut broken = self.calculate_exploded_positions(center, radius, None, resistance_cap);
         let block_count = broken.len() as i32;
         crate::entity::item::hurt_items_by_explosion(self, center, radius);
@@ -618,6 +630,7 @@ impl World<'_> {
         water_resistance: Option<(BlockPos, f32)>,
     ) {
         let rules = self.block_game_rules();
+        self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken = self.calculate_exploded_positions(center, 5.0, water_resistance, None);
         let block_count = broken.len() as i32;
         crate::entity::item::hurt_items_by_explosion(self, center, 5.0);
@@ -656,6 +669,12 @@ impl World<'_> {
     ) {
         let radius = crate::entity::end_crystal::EXPLOSION_POWER;
         let rules = self.block_game_rules();
+        self.game_event_with_entity(
+            crate::game_event::GameEvent::Explode,
+            center,
+            Some(source.uid),
+            None,
+        );
         let mut broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
         crate::entity::item::hurt_items_by_explosion(self, center, radius);
@@ -706,6 +725,7 @@ impl World<'_> {
     pub fn explode_respawn_pillar(&mut self, center: Vec3) {
         const RADIUS: f32 = 5.0;
         let rules = self.block_game_rules();
+        self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken = self.calculate_exploded_positions(center, RADIUS, None, None);
         let block_count = broken.len() as i32;
         crate::entity::item::hurt_items_by_explosion(self, center, RADIUS);
@@ -740,6 +760,7 @@ impl World<'_> {
     pub fn explode_respawn_crystal(&mut self, source: Option<EntityUid>, center: Vec3) {
         let radius = crate::entity::end_crystal::EXPLOSION_POWER;
         let rules = self.block_game_rules();
+        self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, source, None);
         let broken = self.calculate_exploded_positions(center, radius, None, None);
         let block_count = broken.len() as i32;
         crate::entity::item::hurt_items_by_explosion(self, center, radius);

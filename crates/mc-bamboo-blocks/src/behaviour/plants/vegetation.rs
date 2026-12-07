@@ -649,6 +649,13 @@ impl Behaviour for SweetBerryBush {
         );
         let picked = state.with(AGE_3, PICKED_BUSH_AGE);
         world.set_block(ctx.clicked_pos(), picked, UPDATE_CLIENTS);
+        // `gameEvent(BLOCK_CHANGE, pos, Context.of(player, newState))`。
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            ctx.clicked_pos(),
+            Some(ctx.actor.uid),
+            Some(picked),
+        );
         InteractionResult::Success
     }
 
@@ -659,7 +666,15 @@ impl Behaviour for SweetBerryBush {
             && world.random().next_int(BUSH_GROWTH_CHANCE) == 0
             && world.raw_brightness(pos.above()) >= BUSH_MIN_BRIGHTNESS
         {
-            world.set_block(pos, state.with(AGE_3, age + 1), UPDATE_CLIENTS);
+            let grown = state.with(AGE_3, age + 1);
+            world.set_block(pos, grown, UPDATE_CLIENTS);
+            // `gameEvent(BLOCK_CHANGE, pos, Context.of(newState))`：随机刻长大没有来源。
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockChange,
+                pos,
+                None,
+                Some(grown),
+            );
         }
     }
 

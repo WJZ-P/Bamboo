@@ -34,8 +34,8 @@ use mc_bamboo_protocol::{
 use super::{
     Names,
     lines::{
-        Action, Case, Cell, ContainerStack, Destroyed, Double, Float, Header, Kind, LevelPlay,
-        SoundPlay,
+        Action, Case, Cell, ContainerStack, Destroyed, Double, Float, GameEventPlay, Header, Kind,
+        LevelPlay, SoundPlay,
     },
 };
 
@@ -67,6 +67,8 @@ pub struct Replayed {
     pub destroyed: Vec<Destroyed>,
     /// 全部世界事件，包括 2001，按发生顺序。
     pub level_events: Vec<LevelPlay>,
+    /// 全部游戏事件，按发生顺序。
+    pub game_events: Vec<GameEventPlay>,
     /// 全部音效，按发生顺序。种子不比较。
     pub sounds: Vec<SoundPlay>,
     /// 结束时所有已建模容器的非空格子，按坐标和槽位排序。
@@ -146,6 +148,14 @@ struct OracleLevel {
     dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
     /// 假世界的降水条件：平原、海平面 63、按位置算真实官方温度。
     precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
+    /// 发出的游戏事件，按发生顺序；官方假世界只记不分发，这里也一样。
+    ///
+    /// Emitted game events in order; recorded but not posted, like the official fake world.
+    game_events: Vec<(
+        mc_bamboo_blocks::game_event::GameEvent,
+        Vec3,
+        mc_bamboo_blocks::game_event::dispatch::EventContext,
+    )>,
 }
 
 /// 已建模的容器，槽位数和官方一致。
@@ -383,6 +393,7 @@ impl OracleLevel {
             precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
                 mc_bamboo_data::registries::biome::PLAINS,
             ),
+            game_events: Vec::new(),
         })
     }
 
@@ -535,6 +546,19 @@ impl EntityTables for OracleLevel {
 }
 
 impl Level for OracleLevel {
+    fn records_game_events(&self) -> bool {
+        true
+    }
+
+    fn record_game_event(
+        &mut self,
+        event: mc_bamboo_blocks::game_event::GameEvent,
+        source: Vec3,
+        context: mc_bamboo_blocks::game_event::dispatch::EventContext,
+    ) {
+        self.game_events.push((event, source, context));
+    }
+
     fn map_scale(&self, id: i32) -> Option<i8> {
         self.maps.as_ref()?.get(id).map(|map| map.scale)
     }
@@ -1132,21 +1156,33 @@ pub fn replay(
             };
             // 点到炼药锅时给手里的物品挂上和 Java 同一套组件，两边才能比到水瓶、染料和旗帜。
             // A cauldron click gets the same components Java attaches, so water, dye and banners compare.
-            match super::cauldron_hand::stack(
-                level.block_state(hit.pos),
-                names.item(held)?.0,
-                action.sneak,
-            ) {
-                Some(stack) => use_item_on_with_stack(
-                    &mut level,
-                    &mut ticks,
-                    &actor,
-                    action.hand,
-                    &hit,
-                    &stack,
-                ),
+            let held_item = names.item(held)?.0;
+            let cauldron_stack =
+                super::cauldron_hand::stack(level.block_state(hit.pos), held_item, action.sneak);
+            let outcome = match &cauldron_stack {
+                Some(stack) => {
+                    use_item_on_with_stack(&mut level, &mut ticks, &actor, action.hand, &hit, stack)
+                }
                 None => use_item_on(&mut level, &mut ticks, &actor, action.hand, &hit),
+            };
+            // 能吃的方块物品放不下时，游戏层 `player_consume::start` 接着 `startUsingItem`，发
+            // `ITEM_INTERACT_START`。这里调同一个 `World::cause_use_vibration`，题里的玩家都吃得下。
+            //
+            // An edible block item that could not be placed: the game layer's
+            // `player_consume::start` runs `startUsingItem` and emits `ITEM_INTERACT_START`. This
+            // calls the same `World::cause_use_vibration`; every case's player can eat.
+            if outcome.starts_using_item {
+                let stack = cauldron_stack
+                    .unwrap_or_else(|| mc_bamboo_protocol::item::ItemStack::new(held_item, 1));
+                let mut world = mc_bamboo_blocks::World::new(&mut level, &mut ticks);
+                world.cause_use_vibration(
+                    &stack,
+                    mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
+                    actor.position,
+                    mc_bamboo_blocks::game_event::dispatch::EventContext::for_actor(&actor, None),
+                );
             }
+            outcome
         }
         Kind::Destroy => destroy_block(&mut level, &mut ticks, &actor, target),
         Kind::Tick => run_one_tick(&mut level, &mut ticks, target, now),
@@ -1184,6 +1220,7 @@ pub fn replay(
                 placed_at: None,
                 item_exchange: None,
                 gained: None,
+                starts_using_item: false,
                 effects: world.into_effects(),
             }
         }
@@ -1216,11 +1253,13 @@ pub fn replay(
     );
 
     let (level_events, sounds) = events_of(&outcome);
+    let game_events = game_events_of(&level, action.kind);
     Ok(Replayed {
         result: result_name(action.kind, outcome.result),
         changes: level.changes(&case.scene),
         destroyed: destroyed_of(&outcome),
         level_events,
+        game_events,
         sounds,
         contents: contents_of(&level),
         ticks: scheduled_of(&ticks, end),
@@ -1506,6 +1545,42 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
 }
 
 /// 把这一题留下的效应拆成世界事件和音效两个列表，各自按发生顺序。
+/// 游戏事件写成和 `BlockOracle.java` 一样的格式。来源：没有是 0，玩家是 1，别的实体是 2。
+/// 爆炸题官方是 `new ServerExplosion(level, null, ...)`，没有来源；这边借 TNT 的入口跑同一条
+/// 爆炸（见 `Kind::Explode`），那颗借来的 TNT 不算来源。
+///
+/// Game events in `BlockOracle.java`'s format. Source: 0 none, 1 player, 2 another entity.
+/// The explosion case is a sourceless `ServerExplosion` in vanilla; Bamboo runs the same blast
+/// through the TNT entry (see `Kind::Explode`), and that borrowed TNT is not a source.
+fn game_events_of(level: &OracleLevel, kind: Kind) -> Vec<GameEventPlay> {
+    level
+        .game_events
+        .iter()
+        .map(|(event, position, context)| {
+            let source = match context.source_entity {
+                _ if kind == Kind::Explode
+                    && *event == mc_bamboo_blocks::game_event::GameEvent::Explode =>
+                {
+                    0
+                }
+                None => 0,
+                Some(uid) if uid < mc_bamboo_blocks::entity::FIRST_ENTITY_ID => 1,
+                Some(_) => 2,
+            };
+            GameEventPlay(
+                event.full_name(),
+                source,
+                context
+                    .affected_state
+                    .map_or(-1, |state| i64::from(state.0)),
+                Double(position.x),
+                Double(position.y),
+                Double(position.z),
+            )
+        })
+        .collect()
+}
+
 fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
     let mut events = Vec::new();
     let mut sounds = Vec::new();
@@ -1727,6 +1802,7 @@ mod tests {
             block_events: BlockEvents::default(),
             living: Vec::new(),
             players: Vec::new(),
+            game_events: Vec::new(),
             block_rules: BlockGameRules::vanilla(),
             block_weather: mc_bamboo_blocks::BlockWeather::CLEAR,
             sky_darken: 0,

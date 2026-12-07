@@ -456,6 +456,15 @@ public final class MobOracle {
                 playSquidEgg(official, out, name);
                 cases++;
             }
+            for (String name : List.of("interact_event_sheep", "interact_event_sheep_sheared",
+                    "interact_event_mooshroom", "interact_event_snow_golem", "interact_event_bogged",
+                    "interact_event_copper_golem", "interact_event_copper_golem_ticked",
+                    "interact_event_happy_ghast", "interact_event_happy_ghast_ticked",
+                    "interact_event_horse_wheat", "interact_event_llama_wheat")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playInteractEvent(official, out, name);
+                cases++;
+            }
             for (String name : List.of("pearl_floor", "pearl_hit_cow", "pearl_endermite", "pearl_peaceful")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playEnderPearl(official, out, name);
@@ -1360,6 +1369,8 @@ public final class MobOracle {
         boolean packets;
         /** 逐刻比死亡时生成的掉落物和经验球。 */
         boolean drops;
+        /** 比整个场景里发出的游戏事件序列（`名字@x,y,z`）。 */
+        boolean gameEvents;
         /** 致死伤害的种类：0 玩家攻击，1 摔落，2 着火。 */
         int deathKind;
         /** 场景开始时给每头牛设的着火刻数。 */
@@ -1822,6 +1833,12 @@ public final class MobOracle {
         /** 这个场景逐刻比死亡掉落和经验球。 */
         Scene drops() {
             drops = true;
+            return this;
+        }
+
+        /** 比整个场景的游戏事件序列。 Compare the scene's whole game event sequence. */
+        Scene gameEvents() {
+            gameEvents = true;
             return this;
         }
 
@@ -5931,7 +5948,7 @@ public final class MobOracle {
             int wheat = BuiltInRegistries.ITEM.getId(Items.WHEAT);
             {
                 // 剪过毛的幼羊和成年羊站在草方块上：幼年 1/25 的概率低头吃草，草变泥土、长回羊毛。
-                Scene eat = new Scene("sheep_eat").ticks(300).packets();
+                Scene eat = new Scene("sheep_eat").ticks(300).packets().gameEvents();
                 ground(eat, 8);
                 eat.wool = 16;
                 eat.cow(0.5, 64.0, 0.5, 0.0F, 71L, -24000);
@@ -5942,7 +5959,7 @@ public final class MobOracle {
             {
                 // 脚下是矮草：先 `destroyBlock` 吃掉矮草长回羊毛，之后同一格再吃下面的草方块。
                 // Short grass at the feet: `destroyBlock` eats it first, the grass block below later.
-                Scene plant = new Scene("sheep_eat_plant").ticks(300).packets();
+                Scene plant = new Scene("sheep_eat_plant").ticks(300).packets().gameEvents();
                 ground(plant, 8);
                 // 两只幼羊各从玻璃围住的一格里出发（玻璃只有一格高，幼羊可能跳出去）。
                 // Rust 侧 `grazing::coverage_error` 确认官方确实有一列先没了矮草、后没了草方块。
@@ -5964,7 +5981,7 @@ public final class MobOracle {
                 // With `mobGriefing` off the grass block stays, yet the sheep still "ate".
                 // 玻璃圈关不住幼羊：它会跳上玻璃走出去，第 135 刻在 (2, 63, -1) 上吃草。
                 // The glass ring does not hold the lamb: it hops out and grazes at (2, 63, -1) on tick 135.
-                Scene calm = new Scene("sheep_eat_no_grief").ticks(300).packets();
+                Scene calm = new Scene("sheep_eat_no_grief").ticks(300).packets().gameEvents();
                 ground(calm, 8);
                 calm.fill(-1, 64, -1, 1, 64, 1, Blocks.GLASS.defaultBlockState());
                 calm.fill(0, 64, 0, 0, 64, 0, Blocks.AIR.defaultBlockState());
@@ -6038,8 +6055,8 @@ public final class MobOracle {
                 scenes.add(breed);
             }
             {
-                // 下蛋：计时设成 20，到点按礼物表掉蛋、放下蛋声并重抽计时。
-                Scene lay = new Scene("chicken_lay").ticks(80).drops().packets();
+                // 下蛋：计时设成 20，到点按礼物表掉蛋、放下蛋声、发 ENTITY_PLACE 并重抽计时。
+                Scene lay = new Scene("chicken_lay").ticks(80).drops().packets().gameEvents();
                 ground(lay, 6);
                 lay.eggTime = 20;
                 lay.cow(0.5, 64.0, 0.5, 0.0F, 81L);
@@ -7604,19 +7621,19 @@ public final class MobOracle {
             ShieldScenes.add(scenes);
             ArmorScenes.add(scenes);
             ThornsScenes.add(scenes);
-            Scene witch = new Scene("witch_drink_fire").ticks(140).difficulty(2).fire(200);
+            Scene witch = new Scene("witch_drink_fire").ticks(140).difficulty(2).fire(200).gameEvents();
             ground(witch, 16);
             witch.mob(51, 0.5, 64.0, 0.5, 0.0F, 503L, 0);
             witch.player(60.5, 64.0, 0.5, Items.AIR);
             scenes.add(witch);
-            Scene submerged = new Scene("witch_drink_water").ticks(80).difficulty(2);
+            Scene submerged = new Scene("witch_drink_water").ticks(80).difficulty(2).gameEvents();
             ground(submerged, 16);
             submerged.fill(-3, 58, -3, 3, 63, 3, WATER);
             submerged.fill(-4, 57, -4, 4, 57, 4, STONE);
             submerged.mob(51, 0.5, 58.0, 0.5, 0.0F, 503L, 0);
             submerged.player(60.5, 64.0, 0.5, Items.AIR);
             scenes.add(submerged);
-            Scene distant = new Scene("witch_drink_speed").ticks(48).difficulty(2);
+            Scene distant = new Scene("witch_drink_speed").ticks(48).difficulty(2).gameEvents();
             ground(distant, 16);
             distant.mob(51, 0.5, 64.0, 0.5, 0.0F, 12L, 0);
             distant.player(14.5, 64.0, 0.5, Items.AIR);
@@ -8384,6 +8401,9 @@ public final class MobOracle {
         int lastSentFood = players.isEmpty() ? -99999999 : players.get(0).getFoodData().getFoodLevel();
         boolean lastSaturationZero = players.isEmpty()
                 || players.get(0).getFoodData().getSaturationLevel() == 0.0F;
+        // 只记刻循环里发出的游戏事件。
+        // Record only the game events emitted by the tick loop.
+        if (scene.gameEvents) level.gameEventLog = new ArrayList<>();
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
             for (int[] action : scene.interactions) {
@@ -8780,6 +8800,14 @@ public final class MobOracle {
             line.append('[').append(jsonString(pair[0])).append(',').append(pair[1]).append(']');
         }
         line.append(']');
+        if (scene.gameEvents) {
+            line.append(",\"gameEvents\":[");
+            for (int i = 0; i < level.gameEventLog.size(); i++) {
+                if (i > 0) line.append(',');
+                line.append(jsonString(level.gameEventLog.get(i)));
+            }
+            line.append(']');
+        }
         line.append("}\n");
         out.write(line.toString());
         out.flush();
@@ -12396,6 +12424,7 @@ public final class MobOracle {
         String blocks = blockArray(world.blocks);
         world.nextId = FIRST_ID;
         world.spawned = new ArrayList<>();
+        world.gameEventLog = new ArrayList<>();
         ItemStack stack = new ItemStack(four ? Items.BLUE_EGG : Items.EGG, 16);
         double[] start = cowHit ? new double[] {0.5, 64.5, 0.5} : new double[] {0.5, 66.0, 0.5};
         if (water) start = new double[] {0.95, 65.5, 0.5};
@@ -12545,7 +12574,10 @@ public final class MobOracle {
                 + ",\"blocks\":" + blocks + ",\"start\":" + Arrays.toString(start) + ",\"dir\":" + Arrays.toString(dir)
                 + ",\"item\":" + BuiltInRegistries.ITEM.getId(stack.getItem()) + ",\"forced\":" + forced
                 + ",\"cow\":" + cowHit + ",\"owner\":" + (owned ? owner.getId() : -1)
-                + ",\"fireTicks\":" + fireTicks + ",\"frames\":" + frames + "]}\n");
+                + ",\"fireTicks\":" + fireTicks
+                + ",\"gameEvents\":" + world.gameEventLog.stream().map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]"))
+                + ",\"frames\":" + frames + "]}\n");
         out.flush();
     }
 
@@ -12929,6 +12961,67 @@ public final class MobOracle {
                     .append(",\"nbt\":").append(jsonString(saved.buildResult().toString()));
         }
         out.write(line.append("}\n").toString());
+        out.flush();
+    }
+
+    /**
+     * 玩家拿剪刀或小麦走官方 `Mob.interact`：羊（含已剪过）、哞菇、雪傀儡、沼骸、铜傀儡头上的
+     * 虞美人、快乐恶魂的挽具，以及喂野马 / 羊驼小麦。比交互结果和游戏事件序列；`_ticked` 先把
+     * `firstTick` 清掉，让 `setItemSlot` 里 `onEquipItem` 的 `UNEQUIP` 也发出来。
+     *
+     * <p>A player with shears or wheat through vanilla `Mob.interact`: a sheep (also an already
+     * sheared one), a mooshroom, a snow golem, a bogged, a copper golem's poppy, a happy ghast's
+     * harness, and wheat for a wild horse or llama. Compares the result and the game event
+     * sequence; `_ticked` clears `firstTick` first so the `UNEQUIP` from `onEquipItem` inside
+     * `setItemSlot` is emitted too.
+     */
+    private static void playInteractEvent(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        level.getRandom().setSeed(1L);
+        String kind = name.substring("interact_event_".length())
+                .replace("_ticked", "").replace("_sheared", "").replace("_wheat", "");
+        EntityType<? extends Mob> type = switch (kind) {
+            case "sheep" -> EntityTypes.SHEEP;
+            case "mooshroom" -> EntityTypes.MOOSHROOM;
+            case "snow_golem" -> EntityTypes.SNOW_GOLEM;
+            case "bogged" -> EntityTypes.BOGGED;
+            case "copper_golem" -> EntityTypes.COPPER_GOLEM;
+            case "horse" -> EntityTypes.HORSE;
+            case "llama" -> EntityTypes.LLAMA;
+            default -> EntityTypes.HAPPY_GHAST;
+        };
+        Mob mob = type.create(level, EntitySpawnReason.COMMAND);
+        setRandom(mob, level.entitySeeds.nextLong());
+        mob.setUUID(Mth.createInsecureUUID(mob.getRandom()));
+        mob.setPos(0.5, 62.0, 0.5);
+        if (name.equals("interact_event_sheep_sheared")) ((Sheep) mob).setSheared(true);
+        if (kind.equals("copper_golem")) {
+            mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.POPPY));
+        }
+        if (kind.equals("happy_ghast")) {
+            mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.HARNESS.white()));
+        }
+        if (name.endsWith("_ticked")) putBoolean(Entity.class, mob, "firstTick", false);
+        level.gameEventLog.clear();
+        ServerPlayer player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "InteractEventOracle"), ClientInformation.createDefault());
+        player.setPos(2.5, 62.0, 0.5);
+        player.setItemInHand(InteractionHand.MAIN_HAND,
+                new ItemStack(name.endsWith("_wheat") ? Items.WHEAT : Items.SHEARS));
+        String result = mob.interact(player, InteractionHand.MAIN_HAND, mob.position()).getClass().getSimpleName();
+        StringBuilder line = new StringBuilder("{\"type\":\"interactEvent\",\"name\":").append(jsonString(name))
+                .append(",\"result\":").append(jsonString(result))
+                .append(",\"events\":[");
+        for (int i = 0; i < level.gameEventLog.size(); i++) {
+            if (i > 0) line.append(',');
+            line.append(jsonString(level.gameEventLog.get(i)));
+        }
+        out.write(line.append("]}\n").toString());
         out.flush();
     }
 
@@ -13940,6 +14033,11 @@ public final class MobOracle {
                 }
             };
         }
+        // 不打玩家的几题比整段的游戏事件（发射、落地、插地之后）。
+        // The cases that never hit a player compare the whole game event sequence.
+        boolean recordEvents = java.util.Set.of("arrow_hits_wall", "arrow_block_overlaps_flight", "arrow_no_gravity",
+                "arrow_despawn", "arrow_flame_rejected", "trident_stick").contains(name);
+        if (recordEvents) world.gameEventLog = new ArrayList<>();
         for (int tick = 0; tick <= ticks; tick++) {
             var arrowPackets = new ArrayList<String>();
             // 忠诚三叉戟主人不可接受时掉出来的物品实体：物品、数量、坐标原始位。
@@ -14306,7 +14404,10 @@ public final class MobOracle {
                 + ",\"wall\":" + wall + ",\"skeleton\":" + skeleton + ",\"firstId\":" + FIRST_ID
                 + ",\"playerId\":" + playerId + ",\"playerX\":" + playerX + ",\"blocks\":" + blocks
                 + ",\"shots\":" + arrows.size() + ",\"embeds\":" + embeds + ",\"frames\":" + frames + "]"
-                + ",\"playerStates\":" + playerStates + "],\"playerPackets\":" + playerPackets + "]}\n");
+                + ",\"playerStates\":" + playerStates + "],\"playerPackets\":" + playerPackets + "]"
+                + (recordEvents ? ",\"gameEvents\":" + world.gameEventLog.stream().map(MobOracle::jsonString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]")) : "")
+                + "}\n");
     }
 
     /**
@@ -28937,12 +29038,9 @@ public final class MobOracle {
                 sounds.add(sid);
             }
 
-            List<String> emitted = new ArrayList<>();
-            for (String ev : world.gameEventLog) {
-                // `ServerExplosion.explode` 自己的 `minecraft:explode` 独立于附着实体事件。
-                if (isTnt && ev.startsWith("minecraft:explode@")) continue;
-                emitted.add(ev);
-            }
+            // `ServerExplosion.explode` 自己的 `minecraft:explode` 也一起比。
+            // The explosion's own `minecraft:explode` is compared too.
+            List<String> emitted = new ArrayList<>(world.gameEventLog);
 
             StringBuilder sensorFrames = new StringBuilder("[");
             int maxPhase = 0;
@@ -30947,6 +31045,9 @@ public final class MobOracle {
         long[] reinforcement = null;
         boolean wolfAvoidedLlama = false;
         boolean foxDefended = false;
+        // 只记刻循环里发出的游戏事件。
+        // Record only the game events emitted by the tick loop.
+        if (scene.gameEvents) level.gameEventLog = new ArrayList<>();
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
             if (level.realSky) {
@@ -31567,6 +31668,14 @@ public final class MobOracle {
             line.append(",\"tntSteps\":[").append(tntSteps).append(']');
         }
         if (reinforcement != null) line.append(",\"reinforcement\":").append(Arrays.toString(reinforcement));
+        if (scene.gameEvents) {
+            line.append(",\"gameEvents\":[");
+            for (int i = 0; i < level.gameEventLog.size(); i++) {
+                if (i > 0) line.append(',');
+                line.append(jsonString(level.gameEventLog.get(i)));
+            }
+            line.append(']');
+        }
         line.append("}\n");
         out.write(line.toString());
         if (scene.drops) {

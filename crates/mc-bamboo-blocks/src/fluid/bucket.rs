@@ -113,7 +113,7 @@ pub(crate) fn use_bucket(
         world,
         true,
         actor.secondary_use,
-        true,
+        Some(actor.uid),
         bucket,
         place_pos,
         Some(hit),
@@ -128,6 +128,7 @@ pub(crate) fn use_bucket(
                 actor.item_in(hand),
                 stack,
                 place_pos,
+                Some(actor.uid),
             );
         }
         // 装着流体的桶倒成功才交还空桶。只有生物、没有流体的桶不在这里消耗。
@@ -174,18 +175,34 @@ fn pick_up(
             true,
         );
     }
+    // `level.gameEvent(player, FLUID_PICKUP, pos)`：放完舀起的声音之后，位置是视线点到的那格。
+    // After the pickup sound, at the block the view ray hit.
+    world.game_event_at_block(
+        crate::game_event::GameEvent::FluidPickup,
+        pos,
+        Some(actor.uid),
+        None,
+    );
     InteractionResult::Success
 }
 
 /// `playEmptySound`：音效和来源都在物品上，生物桶是 `NEUTRAL`，其余是 `BLOCKS`。
 /// 坐标是方块中心。玩家倒的时候跳过这名玩家，发射器的 `user` 是 null，谁都不跳过。
+/// `BucketItem.playEmptySound` 放完声音从 `user` 发 `FLUID_PLACE`；`MobBucketItem` 覆写的
+/// 版本只放声音。
 ///
 /// The event and the source come from the item. A mob bucket uses `NEUTRAL`, the rest `BLOCKS`.
 /// The position is the block centre. A player pour skips that player. A dispenser's `user` is
-/// null, so nobody is skipped.
-fn play_empty_sound(world: &mut World, pos: BlockPos, bucket: Bucket, except_player: bool) {
+/// null, so nobody is skipped. `BucketItem.playEmptySound` then emits `FLUID_PLACE` from
+/// `user`; the `MobBucketItem` override only plays the sound.
+fn play_empty_sound(
+    world: &mut World,
+    pos: BlockPos,
+    bucket: Bucket,
+    user: Option<crate::entity::EntityUid>,
+) {
     let source = sounds::SoundSource::from_id(bucket.empty_source);
-    if except_player {
+    if user.is_some() {
         world.play_sound_except(pos, bucket.empty_sound, source, 1.0, 1.0);
     } else {
         world.play_sound(
@@ -201,6 +218,9 @@ fn play_empty_sound(world: &mut World, pos: BlockPos, bucket: Bucket, except_pla
             false,
         );
     }
+    if !bucket.mob {
+        world.game_event_at_block(crate::game_event::GameEvent::FluidPlace, pos, user, None);
+    }
 }
 
 /// `DispenserBlock` 里满桶的 `emptyContents(null, level, target, null)`。
@@ -215,11 +235,11 @@ pub(crate) fn empty_from_dispenser(
     let Some(bucket) = Bucket::of(item_id) else {
         return false;
     };
-    let placed = empty_contents(world, false, false, false, bucket, pos, None);
+    let placed = empty_contents(world, false, false, None, bucket, pos, None);
     // `DispenseItemBehavior` 在倒成功之后调 `checkExtraContent`。
     // The dispense behaviour calls `checkExtraContent` after a successful pour.
     if placed && bucket.mob {
-        crate::entity::mob::bucketable::check_extra_content(world, item_id, Some(stack), pos);
+        crate::entity::mob::bucketable::check_extra_content(world, item_id, Some(stack), pos, None);
     }
     placed
 }
@@ -235,7 +255,7 @@ fn empty_contents(
     world: &mut World,
     by_player: bool,
     shift: bool,
-    except_player: bool,
+    user: Option<crate::entity::EntityUid>,
     bucket: Bucket,
     pos: BlockPos,
     hit: Option<BlockHit>,
@@ -246,7 +266,7 @@ fn empty_contents(
     // `MobBucketItem.emptyContents` plays `emptySound` and returns true, without placing a block.
     let Some(fluid) = bucket.content else {
         if bucket.mob {
-            play_empty_sound(world, pos, bucket, except_player);
+            play_empty_sound(world, pos, bucket, user);
             return true;
         }
         return false;
@@ -260,18 +280,18 @@ fn empty_contents(
     if !place_inside {
         return hit.is_some_and(|hit| {
             let beside = hit.pos.relative(hit.face);
-            empty_contents(world, by_player, shift, except_player, bucket, beside, None)
+            empty_contents(world, by_player, shift, user, bucket, beside, None)
         });
     }
     // `WATER_EVAPORATES`（下界）：水倒不出来，只有熄火声和烟。
     // Where water evaporates (the Nether) the bucket only hisses and smokes.
     if fluid == Fluid::Water && world.water_evaporates(pos) {
-        evaporate(world, pos, except_player);
+        evaporate(world, pos, user.is_some());
         return true;
     }
     if state.is_a(BlockAncestor::LiquidBlockContainer) && fluid == Fluid::Water {
         state.place_liquid(world, pos, fluid.source_state());
-        play_empty_sound(world, pos, bucket, except_player);
+        play_empty_sound(world, pos, bucket, user);
         return true;
     }
     if may_replace && !state.is_liquid() {
@@ -281,7 +301,7 @@ fn empty_contents(
     let placed_now =
         world.set_block(pos, placed, UPDATE_ALL_IMMEDIATE) || state.fluid().is_source();
     if placed_now {
-        play_empty_sound(world, pos, bucket, except_player);
+        play_empty_sound(world, pos, bucket, user);
     }
     placed_now
 }

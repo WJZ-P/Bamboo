@@ -1584,6 +1584,7 @@ pub(super) fn interact(mob: &mut Mob, req: &MobInteractRequest) -> Option<MobInt
         filled_bucket: false,
         self_hurt: None,
         level_events: Vec::new(),
+        game_events: Vec::new(),
     })
 }
 
@@ -1748,6 +1749,7 @@ mod tests {
             filled_bucket: false,
             self_hurt: None,
             level_events: Vec::new(),
+            game_events: Vec::new(),
         };
         assert_eq!(
             eating_sounds(&goat, &request(1, false, items::WHEAT), &fed(false)),

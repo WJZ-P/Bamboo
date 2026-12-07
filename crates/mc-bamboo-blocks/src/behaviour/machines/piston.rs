@@ -96,6 +96,12 @@ impl Behaviour for PistonBase {
                     0.25,
                     0.6,
                 );
+                // `level.gameEvent(BLOCK_ACTIVATE, pos, Context.of(extendedState))`。
+                world.game_event(
+                    crate::game_event::GameEvent::BlockActivate,
+                    crate::world::block_center_public(pos),
+                    crate::game_event::dispatch::EventContext::for_state(extended_state),
+                );
             }
             1 | 2 => {
                 world.with_block_entity::<PistonMoving, _>(
@@ -131,6 +137,12 @@ impl Behaviour for PistonBase {
                     0.5,
                     0.15,
                     0.6,
+                );
+                // `level.gameEvent(BLOCK_DEACTIVATE, pos, Context.of(movingPistonState))`。
+                world.game_event(
+                    crate::game_event::GameEvent::BlockDeactivate,
+                    crate::world::block_center_public(pos),
+                    crate::game_event::dispatch::EventContext::for_state(moving_state),
                 );
             }
             _ => {}
@@ -321,6 +333,11 @@ fn move_blocks(
         let state = world.block_state(pos);
         world.drop_resources(state, pos);
         world.set_block(pos, BlockState::AIR, POPPED_FLAGS);
+        world.game_event(
+            crate::game_event::GameEvent::BlockDestroy,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext::for_state(state),
+        );
         to_update.push(state);
     }
 

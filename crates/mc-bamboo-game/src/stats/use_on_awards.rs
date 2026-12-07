@@ -131,6 +131,7 @@ mod tests {
             placed_at: None,
             item_exchange: None,
             gained: None,
+            starts_using_item: false,
             effects: Vec::new(),
         }
     }

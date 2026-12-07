@@ -2077,6 +2077,21 @@ impl LevelEntities for Recording<'_> {
 }
 
 impl Level for Recording<'_> {
+    #[cfg(any(test, feature = "oracle-samples"))]
+    fn records_game_events(&self) -> bool {
+        self.level.records_game_events()
+    }
+
+    #[cfg(any(test, feature = "oracle-samples"))]
+    fn record_game_event(
+        &mut self,
+        event: crate::game_event::GameEvent,
+        source: mc_bamboo_core::Vec3,
+        context: crate::game_event::dispatch::EventContext,
+    ) {
+        self.level.record_game_event(event, source, context);
+    }
+
     fn push_players(&mut self) -> Option<&mut dyn crate::world::block_push::PushPlayers> {
         self.note_entities(32);
         self.level.push_players()

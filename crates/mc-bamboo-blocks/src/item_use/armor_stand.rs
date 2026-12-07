@@ -144,10 +144,7 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     world.game_event(
         GameEvent::EntityPlace,
         at,
-        EventContext {
-            source_player: Some(ctx.actor.uid),
-            ..Default::default()
-        },
+        EventContext::for_actor(ctx.actor, None),
     );
     // `itemStack.shrink(1)`：生存模式减一个。
     // `itemStack.shrink(1)`: shrink one in survival.

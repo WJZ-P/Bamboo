@@ -3551,9 +3551,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             });
         }
         Command::FoxPickBerries { pos, age, took_one } => {
-            super::mob::fox::apply_pick_berries(world, pos, age, took_one)
+            super::mob::fox::apply_pick_berries(world, pos, age, took_one, me.id)
         }
-        Command::FoxPickGlowBerries { pos } => super::mob::fox::apply_pick_glow_berries(world, pos),
+        Command::FoxPickGlowBerries { pos } => {
+            super::mob::fox::apply_pick_glow_berries(world, pos, me.id)
+        }
         Command::DestroyProgress { pos, progress } => {
             world.push_effect(crate::Effect::DestroyProgress {
                 breaker: me.id,
@@ -3993,14 +3995,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::pickup::apply_pick_up(world, item, slot, &taken, kind, me);
         }
         Command::VillagerCompostExtract { pos } => {
-            super::mob::villager::apply_compost_extract(world, pos);
+            super::mob::villager::apply_compost_extract(world, pos, me.id);
         }
         Command::VillagerCompostFinish {
             pos,
             level,
             success,
         } => {
-            super::mob::villager::apply_compost_finish(world, pos, level, success);
+            super::mob::villager::apply_compost_finish(world, pos, level, success, me.id);
         }
         Command::DestroyBlock { pos, drop } => {
             let _ = world.destroy_block(pos, drop, 512);

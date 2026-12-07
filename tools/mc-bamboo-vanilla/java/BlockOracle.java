@@ -1615,6 +1615,8 @@ public final class BlockOracle {
         private List<Integer> xpOrbs;
         private List<Destroyed> destroyed;
         private List<LevelPlay> levelEvents;
+        /** 全部 `gameEvent`，按发生顺序。 */
+        private List<GameEventPlay> gameEvents;
         private List<SoundPlay> sounds;
         private List<String> spawned;
         private Set<String> ranBlocks;
@@ -1651,6 +1653,7 @@ public final class BlockOracle {
             level.xpOrbs = new ArrayList<>();
             level.destroyed = new ArrayList<>();
             level.levelEvents = new ArrayList<>();
+            level.gameEvents = new ArrayList<>();
             level.sounds = new ArrayList<>();
             level.spawned = new ArrayList<>();
             level.ranBlocks = new LinkedHashSet<>();
@@ -2261,8 +2264,20 @@ public final class BlockOracle {
             levelEvents.add(new LevelPlay(type, pos.immutable(), data, false));
         }
 
+        /**
+         * 记下游戏事件：名字、来源（0 无、1 玩家、2 别的实体）、受影响方块状态 ID（没有时 -1）和位置。
+         * 假世界没有监听者，不分发。
+         *
+         * Records the game event: name, source (0 none, 1 player, 2 another entity), affected
+         * state id (-1 when absent) and position. The fake world has no listeners, so nothing is posted.
+         */
         @Override
         public void gameEvent(Holder<GameEvent> gameEvent, Vec3 position, GameEvent.Context context) {
+            Entity source = context.sourceEntity();
+            int sourceKind = source == null ? 0 : source instanceof Player ? 1 : 2;
+            int state = context.affectedState() == null ? -1 : Block.getId(context.affectedState());
+            gameEvents.add(new GameEventPlay(gameEvent.getRegisteredName(), sourceKind, state,
+                    position.x, position.y, position.z));
         }
 
         @Override
@@ -2802,6 +2817,10 @@ public final class BlockOracle {
     }
 
     /** 一次 levelEvent：类型、坐标、数据、官方广播时跳过的玩家。 */
+    /** 一次 `gameEvent`：名字、来源种类、受影响方块状态 ID 和位置。 */
+    private record GameEventPlay(String name, int source, int state, double x, double y, double z) {
+    }
+
     private record LevelPlay(int type, BlockPos pos, int data, boolean excluded) {
     }
 
@@ -2833,6 +2852,7 @@ public final class BlockOracle {
         final Long2ObjectOpenHashMap<BlockState> changes = new Long2ObjectOpenHashMap<>();
         final List<Destroyed> destroyed;
         final List<LevelPlay> levelEvents;
+        final List<GameEventPlay> gameEvents;
         final List<SoundPlay> sounds;
         final List<ScheduledBlockTick> ticks = new ArrayList<>();
         final List<ContainerStack> contents = new ArrayList<>();
@@ -2853,6 +2873,7 @@ public final class BlockOracle {
             this.gained = gained;
             this.destroyed = level.destroyed;
             this.levelEvents = level.levelEvents;
+            this.gameEvents = level.gameEvents;
             this.sounds = level.sounds;
             this.spawned = level.spawned;
             this.ran = List.copyOf(level.ranBlocks);
@@ -6515,6 +6536,20 @@ public final class BlockOracle {
                 }
                 line.append('[').append(event.type).append(',').append(event.pos.getX()).append(',').append(event.pos.getY());
                 line.append(',').append(event.pos.getZ()).append(',').append(event.data).append(',').append(event.excluded).append(']');
+            }
+            line.append("],\"gameEvents\":[");
+            for (int i = 0; i < outcome.gameEvents.size(); i++) {
+                GameEventPlay event = outcome.gameEvents.get(i);
+                if (i > 0) {
+                    line.append(',');
+                }
+                line.append("[\"").append(event.name).append("\",").append(event.source).append(',').append(event.state).append(',');
+                hex(event.x);
+                line.append(',');
+                hex(event.y);
+                line.append(',');
+                hex(event.z);
+                line.append(']');
             }
             line.append("],\"sounds\":[");
             for (int i = 0; i < outcome.sounds.size(); i++) {

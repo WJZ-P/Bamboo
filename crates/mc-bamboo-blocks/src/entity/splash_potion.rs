@@ -234,9 +234,17 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     me.position = hit.map_or_else(|| me.position.add(me.delta), |hit| hit.location);
     update_rotation(me);
     let triggers = me.apply_effects_along(blocks, me.old_position);
+    // `super.tick()`（`Projectile.tick`）第一刻发 `PROJECTILE_SHOOT`；`hasBeenShot` 在
+    // `base_tick` 里置上，所以先记下来。
+    // `super.tick()` (`Projectile.tick`) emits `PROJECTILE_SHOOT` on the first tick;
+    // `base_tick` sets `hasBeenShot`, so read it first.
+    let first_shot = matches!(&me.kind, EntityKind::SplashPotion(potion) if !potion.has_been_shot);
     check_left_owner(me, ctx, owner);
     base_tick(me, blocks);
     triggers.emit(me, ctx);
+    if first_shot {
+        super::throwable_hit::shoot_event(me, ctx, owner);
+    }
     if let Some(hit) = hit
         && !me.removed
     {

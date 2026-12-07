@@ -66,12 +66,33 @@ pub(super) fn transform_block(
     }
     if transform.particle != 0 {
         world.level_event_except(transform.particle, pos, 0);
-        // `transformType == COPPER_CHEST`：涂蜡和刮削要把粒子也发给大箱子的另一半。
-        if transform.copper_chest
-            && old.is_a(BlockAncestor::CopperChestBlock)
-            && old.get(CHEST_TYPE) != ChestType::Single
-        {
-            let neighbor = pos.relative(connected_direction(old));
+    }
+    // 粒子之后 `gameEvent(BLOCK_CHANGE, pos, Context.of(player, newState))`。
+    let context = crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(state));
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        context,
+    );
+    // `transformType == COPPER_CHEST`：涂蜡和刮削也给大箱子的另一半发 `BLOCK_CHANGE`（状态在
+    // 写入后重读），再把粒子发过去。
+    //
+    // `transformType == COPPER_CHEST`: waxing and scraping also emit `BLOCK_CHANGE` for the
+    // other half of a double chest (state read after the write), then send it the particle.
+    if transform.copper_chest
+        && old.is_a(BlockAncestor::CopperChestBlock)
+        && old.get(CHEST_TYPE) != ChestType::Single
+    {
+        let neighbor = pos.relative(connected_direction(old));
+        let neighbor_state = world.block_state(neighbor);
+        let context =
+            crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(neighbor_state));
+        world.game_event(
+            crate::game_event::GameEvent::BlockChange,
+            crate::world::block_center_public(neighbor),
+            context,
+        );
+        if transform.particle != 0 {
             world.level_event_except(transform.particle, neighbor, 0);
         }
     }

@@ -83,7 +83,12 @@ fn block_item_use_on(world: &mut World, item: &Item, ctx: UseContext) -> Interac
         return result;
     }
     // 官方放置失败后的 `Item.use`：能吃的方块物品开始吃。创造模式总能吃，结果是 `CONSUME`。
+    // `startUsingItem` 和它的 `ITEM_INTERACT_START` 在游戏层，这里只记下来。
+    //
+    // The `Item.use` official falls back to: an edible block item starts being eaten. The game
+    // layer runs `startUsingItem` and its `ITEM_INTERACT_START`; this only records it.
     if item.consumable {
+        world.set_starts_using_item();
         return InteractionResult::Consume;
     }
     result
@@ -143,6 +148,16 @@ fn place(world: &mut World, item: &Item, ctx: PlaceContext, by_player: bool) -> 
         // `updateBlockEntityComponents` 的 `setChanged`：没有模拟输出的方块也会告诉比较器。
         if placed.has_block_entity() {
             world.update_neighbour_for_output_signal(pos, placed.block());
+            // `ShelfBlockEntity.setChanged()` 发无源的 `BLOCK_ACTIVATE`，受影响状态是放下的架子。
+            // `ShelfBlockEntity.setChanged()` emits a sourceless `BLOCK_ACTIVATE` with the shelf.
+            if placed.is_a(mc_bamboo_data::BlockAncestor::ShelfBlock) {
+                world.game_event_at_block(
+                    crate::game_event::GameEvent::BlockActivate,
+                    pos,
+                    None,
+                    Some(placed),
+                );
+            }
         }
         placed.set_placed_by(world, pos, ctx.actor);
     }
@@ -159,13 +174,15 @@ fn place(world: &mut World, item: &Item, ctx: PlaceContext, by_player: bool) -> 
         world.play_block_sound(pos, sound, volume, pitch);
     }
     // `BlockItem.place` 在放完方块、发完音效之后发 BLOCK_PLACE。
+    let event_context = if by_player {
+        crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(placed))
+    } else {
+        crate::game_event::dispatch::EventContext::for_state(placed)
+    };
     world.game_event(
         crate::game_event::GameEvent::BlockPlace,
         crate::world::block_center_public(pos),
-        crate::game_event::dispatch::EventContext {
-            affected_state: Some(placed),
-            ..Default::default()
-        },
+        event_context,
     );
     // `itemStack.consume(1, player)`：放下的方块不论是新放、合并台阶还是叠蜡烛都扣一个。
     // 物品栏由游戏层改，组件在那之前已经搬进方块实体。
