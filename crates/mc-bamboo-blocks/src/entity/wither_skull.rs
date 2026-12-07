@@ -286,12 +286,12 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
         me.removed = true;
     }
-    if me.position.y > f64::from(ctx.blocks().max_y() + 30) {
-        if let Some(hit) = hit {
-            ctx.emit(Command::WitherSkullImpact(hit), me);
-        }
-        me.removed = true;
-    } else if let Some(hit) = hit {
+    // 风弹的 `getMaxY() + 30` 那一支只在 `AbstractWindCharge.tick`；凋灵之首、
+    // `AbstractHurtingProjectile` 和 `Projectile` 都没有，高空照样飞。
+    // The `getMaxY() + 30` branch lives only in `AbstractWindCharge.tick`; neither
+    // `WitherSkull`, `AbstractHurtingProjectile` nor `Projectile` has it, so a high skull
+    // keeps flying.
+    if let Some(hit) = hit {
         ctx.emit(Command::WitherSkullImpact(hit), me);
         me.removed = true;
     }

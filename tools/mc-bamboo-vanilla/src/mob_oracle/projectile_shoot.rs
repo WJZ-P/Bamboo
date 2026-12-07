@@ -160,7 +160,7 @@ impl Report {
                 "projectile_shoot_large_fireball" => {
                     world.spawn_large_fireball(&fireball, DEFAULT_EXPLOSION_POWER)
                 }
-                "projectile_shoot_wither_skull" => {
+                "projectile_shoot_wither_skull" | "projectile_shoot_wither_skull_high" => {
                     world.spawn_wither_skull_shot(&WitherSkullShot {
                         position: start,
                         direction: forward,

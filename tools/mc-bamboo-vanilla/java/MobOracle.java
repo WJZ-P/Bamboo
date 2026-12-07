@@ -32665,6 +32665,11 @@ public final class MobOracle {
                 "projectile_shoot_small_fireball_wall",
                 "projectile_shoot_wind_charge_high",
                 "projectile_shoot_breeze_wind_charge_high",
+                // 凋灵之首、`AbstractHurtingProjectile`、`Projectile` 都没有 `getMaxY() + 30` 那一支，
+                // 高空照样飞。
+                // Neither `WitherSkull`, `AbstractHurtingProjectile` nor `Projectile` has the
+                // `getMaxY() + 30` branch, so a high skull keeps flying.
+                "projectile_shoot_wither_skull_high",
         };
         int written = 0;
         for (String name : names) {
@@ -32753,7 +32758,7 @@ public final class MobOracle {
                 var fb = EntityTypes.FIREBALL.create(world, EntitySpawnReason.COMMAND);
                 fb.setOwner(owner);
                 proj = fb;
-            } else if (name.equals("projectile_shoot_wither_skull")) {
+            } else if (name.startsWith("projectile_shoot_wither_skull")) {
                 proj = new net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull(
                         world, (LivingEntity) owner, forward);
             } else if (name.equals("projectile_shoot_dragon_fireball")) {
