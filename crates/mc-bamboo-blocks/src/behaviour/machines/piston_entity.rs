@@ -201,7 +201,7 @@ impl PistonMoving {
         } else {
             self.moved_state
         };
-        let boxes = shape::collision_boxes(state, self.pos, CollisionContext::Empty);
+        let boxes = shape::push_boxes(state, self.pos);
         let offset = Vec3::new(
             f64::from(self.pos.x),
             f64::from(self.pos.y),
