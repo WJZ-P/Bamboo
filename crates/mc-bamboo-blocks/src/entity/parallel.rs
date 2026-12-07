@@ -513,6 +513,34 @@ fn with_batch_blocks(shared: &(dyn BlockView + Sync), run: impl FnOnce(&dyn Bloc
     }
 }
 
+/// 在实体 `uid` 自己的那一层视图（[`ParallelBlockView`]）上跑 `run`：先请 `blocks` 按自己的
+/// 具体类型套（[`BlockView::with_parallel_entity_view`]），读方块就少一次虚调用；`blocks` 不套
+/// （缺省）、或者没有调回调时，这里按 `&dyn BlockView` 自己套，`run` 照样恰好跑一次。
+///
+/// Run `run` on entity `uid`'s own layer ([`ParallelBlockView`]): `blocks`
+/// is first asked to wrap its own concrete type
+/// ([`BlockView::with_parallel_entity_view`]), saving a virtual call per
+/// block read; when it does not (the default) or never calls back, the
+/// `&dyn BlockView` is wrapped here and `run` still runs exactly once.
+fn with_entity_blocks<R>(
+    blocks: &dyn BlockView,
+    uid: EntityUid,
+    run: impl FnOnce(&dyn BlockView) -> R,
+) -> R {
+    let mut run = Some(run);
+    let mut out = None;
+    blocks.with_parallel_entity_view(uid, &mut |view| {
+        if let Some(run) = run.take() {
+            out = Some(run(view));
+        }
+    });
+    match (out, run) {
+        (Some(out), _) => out,
+        (None, Some(run)) => run(&ParallelBlockView::new(blocks, uid)),
+        (None, None) => unreachable!("回调拿走了 run 就一定交回了结果"),
+    }
+}
+
 impl Shared<'_> {
     /// uid 是升序的，二分查找行号；查到后直接引用表里的那一行。
     fn public_of(&self, uid: EntityUid) -> Option<&EntityPublic> {
@@ -600,19 +628,31 @@ pub(crate) fn parallel_random_bits(game_time: i64, uid: EntityUid, serial: u64) 
 /// `inner`，唯独四条世界随机入口改为按 `(game_time, uid, serial)` 哈希派生
 /// 确定性的 `LegacyRandom`，跨线程数逐位一致；精确驱动不经过这里。
 ///
+/// `V` 是里面那份视图的类型。驱动手里只有 `&dyn BlockView`，所以先请视图按自己的具体类型
+/// 套（[`BlockView::with_parallel_entity_view`]，[`SourceView`](super::view::SourceView)
+/// 就这么做）：`V` 是具体类型时转发是静态调用，读方块从实体逻辑到区块只经过一次虚调用；
+/// 视图不套时驱动用 `V = dyn BlockView` 自己套，答案一样，只是多一次虚调用。
+///
 /// Per-entity `BlockView` wrapper used during the parallel compute phase: forwards
 /// every read-only query to `inner`, while deriving the four level-random methods
 /// deterministically from `(game_time, uid, serial)` so results are bit-identical
 /// across thread counts. The precise driver does not use this wrapper.
-struct ParallelBlockView<'a> {
-    inner: &'a dyn BlockView,
+///
+/// `V` is the inner view's type. The driver only holds a `&dyn BlockView`,
+/// so it first asks the view to wrap its own concrete type
+/// ([`BlockView::with_parallel_entity_view`], as `SourceView` does): with a
+/// concrete `V` forwarding is static and a block read costs one virtual call
+/// from entity logic to the chunk; otherwise the driver wraps with
+/// `V = dyn BlockView`, answering the same with one more virtual call.
+pub(crate) struct ParallelBlockView<'a, V: ?Sized> {
+    inner: &'a V,
     game_time: i64,
     uid: EntityUid,
     serial: Cell<u64>,
 }
 
-impl<'a> ParallelBlockView<'a> {
-    fn new(inner: &'a dyn BlockView, uid: EntityUid) -> Self {
+impl<'a, V: BlockView + ?Sized> ParallelBlockView<'a, V> {
+    pub(crate) fn new(inner: &'a V, uid: EntityUid) -> Self {
         Self {
             inner,
             game_time: inner.game_time(),
@@ -628,7 +668,7 @@ impl<'a> ParallelBlockView<'a> {
     }
 }
 
-impl BlockView for ParallelBlockView<'_> {
+impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
     fn block_state(&self, pos: BlockPos) -> BlockState {
         self.inner.block_state(pos)
     }
@@ -640,6 +680,12 @@ impl BlockView for ParallelBlockView<'_> {
     /// another: a view from `inner` lacks the per-entity level random and
     /// would not answer like `self`. Not calling `run` makes callers use `self`.
     fn with_batch_view(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
+
+    /// 自己就是每实体那一层，不再套一层（套了会按别的序号重新派生随机数）。
+    ///
+    /// Already the per-entity layer; wrapping again would restart the random
+    /// serial.
+    fn with_parallel_entity_view(&self, _uid: EntityUid, _run: &mut dyn FnMut(&dyn BlockView)) {}
 
     fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {
         self.inner.best_own_or_neighbour_signal(pos)
@@ -997,7 +1043,8 @@ impl BlockView for ParallelBlockView<'_> {
 struct ParallelCtx<'a> {
     uid: EntityUid,
     shared: &'a Shared<'a>,
-    blocks: &'a ParallelBlockView<'a>,
+    /// 这个实体的 [`ParallelBlockView`]（由 [`with_entity_blocks`] 套好）。
+    blocks: &'a dyn BlockView,
     commands: &'a mut CommandBuffer,
     plan: ThrottlePlan,
 }
@@ -1295,33 +1342,33 @@ fn run_single_entity(
     let chunk = ChunkPos::containing(me.position.x, me.position.z);
     if !me.removed && !blocks.chunk_ticks_entities(chunk) {
         if blocks.chunk_has_entity_ticking_status(chunk) {
-            let parallel_blocks = ParallelBlockView::new(blocks, uid);
-            let mut ctx = ParallelCtx {
-                uid,
-                shared,
-                blocks: &parallel_blocks,
-                commands: &mut result.commands,
-                plan,
-            };
-            crate::entity::mob::living::check_despawn_entity(&mut me, &mut ctx);
+            with_entity_blocks(blocks, uid, |blocks| {
+                let mut ctx = ParallelCtx {
+                    uid,
+                    shared,
+                    blocks,
+                    commands: &mut result.commands,
+                    plan,
+                };
+                crate::entity::mob::living::check_despawn_entity(&mut me, &mut ctx);
+            });
         }
         result.removed = me.removed;
         result.entity = Some(me);
         return;
     }
-    let parallel_blocks = ParallelBlockView::new(blocks, uid);
-    {
+    with_entity_blocks(blocks, uid, |parallel_blocks| {
         let mut ctx = ParallelCtx {
             uid,
             shared,
-            blocks: &parallel_blocks,
+            blocks: parallel_blocks,
             commands: &mut result.commands,
             plan,
         };
         if blocks.chunk_ticks_entities(chunk) {
             me.tick(&mut ctx);
         }
-    }
+    });
     result.removed = me.removed;
     result.entity = Some(me);
 }
@@ -1514,16 +1561,18 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
                 ))
             {
                 let uid = shared.uids[index];
-                let parallel_blocks = ParallelBlockView::new(blocks, uid);
+                let plan = tree[within].plan;
                 let result = &mut tree[within].result;
-                let mut ctx = ParallelCtx {
-                    uid,
-                    shared,
-                    blocks: &parallel_blocks,
-                    commands: &mut result.commands,
-                    plan: tree[within].plan,
-                };
-                crate::entity::mob::living::check_despawn_entity(&mut me, &mut ctx);
+                with_entity_blocks(blocks, uid, |blocks| {
+                    let mut ctx = ParallelCtx {
+                        uid,
+                        shared,
+                        blocks,
+                        commands: &mut result.commands,
+                        plan,
+                    };
+                    crate::entity::mob::living::check_despawn_entity(&mut me, &mut ctx);
+                });
             }
             tree[within].result.removed = me.removed;
             tree[within].result.entity = Some(me);
@@ -1543,61 +1592,70 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             false
         };
         let uid = shared.uids[index];
-        let parallel_blocks = ParallelBlockView::new(blocks, uid);
-        {
-            let result = &mut tree[within].result;
-            let mut ctx = ParallelCtx {
-                uid,
-                shared,
-                blocks: &parallel_blocks,
-                commands: &mut result.commands,
-                plan: tree[within].plan,
-            };
-            if blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z)) {
-                me.tick(&mut ctx);
-            }
-        }
-        if borrowing
-            && let Some((navigation, mover)) = crate::entity::riding::end_nav_borrow(&mut me)
-            && let Some(slot) = vehicle_slot
-            && let Some(vehicle) = tree[slot].result.entity.as_mut()
-        {
-            crate::entity::riding::put_borrowed_nav(vehicle, navigation, mover);
-        }
-        let vehicle_look = crate::entity::riding::take_vehicle_look(&mut me);
-        if let (Some(target_eye), Some(slot)) = (vehicle_look, vehicle_slot)
-            && let Some(vehicle) = tree[slot].result.entity.as_mut()
-        {
-            crate::entity::riding::apply_vehicle_look(vehicle, target_eye);
-        }
-        if !is_root {
-            me.fall_distance = 0.0;
-            if let Some(vehicle_slot) = vehicle_slot {
-                let Some(vehicle_entity) = tree[vehicle_slot].result.entity.as_ref() else {
-                    continue;
-                };
-                let vehicle_public = vehicle_entity.clone().split().public;
-                let passenger_public = me.clone().split().public;
-                let at = crate::entity::riding::rider_position(
-                    &vehicle_public,
-                    &passenger_public,
-                    tree[within].passenger_index,
-                );
-                me.position = at;
-            } else {
-                crate::entity::riding::dismount(&mut me, None);
-            }
-            if !me.removed {
+        // 这个实体 tick 和之后作为乘客的消失检查用同一层视图：世界随机数的序号接着往下走。
+        // The entity's tick and its later passenger despawn check share one
+        // layer, so the level-random serial carries on.
+        let keep = with_entity_blocks(blocks, uid, |parallel_blocks| {
+            {
+                let plan = tree[within].plan;
                 let result = &mut tree[within].result;
                 let mut ctx = ParallelCtx {
                     uid,
                     shared,
-                    blocks: &parallel_blocks,
+                    blocks: parallel_blocks,
                     commands: &mut result.commands,
-                    plan: tree[within].plan,
+                    plan,
                 };
-                crate::entity::mob::living::check_despawn_entity(&mut me, &mut ctx);
+                if blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z)) {
+                    me.tick(&mut ctx);
+                }
             }
+            if borrowing
+                && let Some((navigation, mover)) = crate::entity::riding::end_nav_borrow(&mut me)
+                && let Some(slot) = vehicle_slot
+                && let Some(vehicle) = tree[slot].result.entity.as_mut()
+            {
+                crate::entity::riding::put_borrowed_nav(vehicle, navigation, mover);
+            }
+            let vehicle_look = crate::entity::riding::take_vehicle_look(&mut me);
+            if let (Some(target_eye), Some(slot)) = (vehicle_look, vehicle_slot)
+                && let Some(vehicle) = tree[slot].result.entity.as_mut()
+            {
+                crate::entity::riding::apply_vehicle_look(vehicle, target_eye);
+            }
+            if !is_root {
+                me.fall_distance = 0.0;
+                if let Some(vehicle_slot) = vehicle_slot {
+                    let Some(vehicle_entity) = tree[vehicle_slot].result.entity.as_ref() else {
+                        return false;
+                    };
+                    let vehicle_public = vehicle_entity.clone().split().public;
+                    let passenger_public = me.clone().split().public;
+                    let at = crate::entity::riding::rider_position(
+                        &vehicle_public,
+                        &passenger_public,
+                        tree[within].passenger_index,
+                    );
+                    me.position = at;
+                } else {
+                    crate::entity::riding::dismount(&mut me, None);
+                }
+                if !me.removed {
+                    let result = &mut tree[within].result;
+                    let mut ctx = ParallelCtx {
+                        uid,
+                        shared,
+                        blocks: parallel_blocks,
+                        commands: &mut result.commands,
+                        plan: tree[within].plan,
+                    };
+                    crate::entity::mob::living::check_despawn_entity(&mut me, &mut ctx);
+                }
+            }
+            true
+        });
+        if !keep {
+            continue;
         }
         if !is_root
             && let Some(slot) = vehicle_slot
