@@ -2034,8 +2034,22 @@ pub enum Command {
     LeaveCaravan {
         head: EntityUid,
     },
+    /// `LivingEntity.dropExperience`：若 `!ignore_consumed` 且经验已被幽匿催发体消费
+    /// （`experience_consumed`），跳过随机抽数与经验球生成；否则按 `(base, roll)` 抽经验。
+    ///
+    /// `LivingEntity.dropExperience`: unless `ignore_consumed` (used by `EnderDragon`),
+    /// skip both RNG draws and orb spawning when a catalyst already consumed experience.
     AwardDeathExperience {
-        amount: i32,
+        base: i32,
+        roll: crate::game_event::dispatch::ExperienceRoll,
+        ignore_consumed: bool,
+    },
+    /// `SculkSensorBlock.stepOn`：踩在未激活的幽匿 / 校频幽匿感测体上，强制排入 `STEP` 振动。
+    ///
+    /// `SculkSensorBlock.stepOn`: stepping on an inactive sculk or calibrated sculk
+    /// sensor force-schedules a `STEP` vibration.
+    StepOnSculkSensor {
+        pos: BlockPos,
     },
     /// `LivingEntity.die` 开头的 `awardKillScore` 和后面的 `killedEntity`：交给游戏层
     /// 给玩家记分，见 [`Effect::KillScore`](crate::Effect::KillScore)。
@@ -2963,7 +2977,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             event,
             position,
             context,
-        } => world.game_event(event, position, context),
+        } => world.game_event_for_entity(event, position, context, Some(me)),
         Command::Explode {
             center,
             radius,
@@ -3391,8 +3405,33 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 killer,
             });
         }
-        Command::AwardDeathExperience { amount } => {
-            super::orb::award(world, me.position, amount);
+        Command::AwardDeathExperience {
+            base,
+            roll,
+            ignore_consumed,
+        } => {
+            if !ignore_consumed
+                && (me.experience_consumed
+                    || me.kind.mob().is_some_and(|mob| mob.skip_drop_experience))
+            {
+                return;
+            }
+            let reward = roll.sample(base, &mut me.random);
+            if reward > 0 {
+                super::orb::award(world, me.position, reward);
+            }
+        }
+        Command::StepOnSculkSensor { pos } => {
+            let state = world.block_state(pos);
+            crate::behaviour::misc::sculk_entity::step_on(
+                world,
+                pos,
+                state,
+                me.position,
+                None,
+                Some(me.id),
+                Some(me.uuid),
+            );
         }
         Command::MergeExperienceOrbs { others, value } => {
             super::orb::apply_merge(me, &others, value, world)

@@ -1289,7 +1289,7 @@ pub(crate) fn hurt_minecart(region: &mut Region, id: PlayerId, entity_id: i32, a
     let mut drop_stack = ItemStack::empty();
     let mut is_container = false;
     let mut container_items: Vec<mc_bamboo_protocol::item::ItemStack> = Vec::new();
-    region.entities.with_mut(entity_id, |entity| {
+    region.edit_entity(entity_id, |entity| {
         let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind else {
             return;
         };
@@ -1327,7 +1327,6 @@ pub(crate) fn hurt_minecart(region: &mut Region, id: PlayerId, entity_id: i32, a
             drop_stack = cart.drop_stack();
         }
         broken = true;
-        entity.discard();
     });
     if !damaged {
         return;
@@ -1363,12 +1362,16 @@ pub(crate) fn hurt_minecart(region: &mut Region, id: PlayerId, entity_id: i32, a
     // 战利品表，再把容器里的东西和矿车物品一起掉出来。与运输船共用一段。
     // `AbstractMinecartContainer.destroy` → `chestVehicleDestroyed`: unpack the
     // loot table, then drop the contents with the cart item; shared with chest boats.
+    // 解包要读写矿车自己，所以 `discard` 放在解包之后：一丢弃这一行就离表了。
+    // Unpacking reads and writes the cart, so discard after it: the row leaves the
+    // table at the discard.
     let contents = if is_container {
         crate::container_loot::unpack_entity_container(region, entity_id, None, 0.0)
             .unwrap_or(container_items)
     } else {
         Vec::new()
     };
+    region.edit_entity(entity_id, |entity| entity.discard());
     drop_vehicle_contents(region, position, drop_stack, &contents);
 }
 
@@ -1391,7 +1394,7 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
     let mut leash_drop = None;
     let mut drop_stack = ItemStack::empty();
     let mut chest_items: Vec<mc_bamboo_protocol::item::ItemStack> = Vec::new();
-    region.entities.with_mut(entity_id, |entity| {
+    region.edit_entity(entity_id, |entity| {
         if let mc_bamboo_blocks::entity::EntityKind::Boat(boat) = &mut entity.kind {
             if boat.invulnerable && !creative {
                 return;
@@ -1419,7 +1422,6 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
                         mc_bamboo_blocks::entity::mob::leash::begin_drop_leash(me, data)
                     })
                     .flatten();
-                entity.discard();
             }
         }
     });
@@ -1452,6 +1454,9 @@ pub(crate) fn hurt_boat(region: &mut Region, id: PlayerId, entity_id: i32, amoun
         // 不带玩家，也没有幸运值加成。
         let dropped = crate::container_loot::unpack_entity_container(region, entity_id, None, 0.0)
             .unwrap_or(chest_items);
+        // 同矿车：解包读写的是船自己，解包完再丢弃。
+        // As with carts: unpacking touches the boat itself, so discard after it.
+        region.edit_entity(entity_id, |entity| entity.discard());
         drop_vehicle_contents(region, position, drop_stack, &dropped);
         if let Some(drop) = leash_drop {
             let (mut level, ticks) = region.block_level();

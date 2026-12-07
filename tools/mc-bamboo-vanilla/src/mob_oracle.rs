@@ -49,6 +49,7 @@ mod bee_release;
 mod beehive_blast;
 mod brain;
 mod breeze;
+mod catalyst_followups;
 mod combat;
 mod copper_golem;
 mod creaking;
@@ -85,6 +86,7 @@ mod pillager;
 mod player_armor;
 mod pressure_plate;
 mod projectile;
+mod projectile_attached;
 mod projectile_contact;
 mod raid;
 mod sculk_catalyst;
@@ -105,6 +107,7 @@ mod thunder;
 mod trial_spawner;
 mod undead_horse;
 mod vault;
+mod vehicle_combat;
 mod village_spawn;
 mod villager;
 mod villager_life;
@@ -112,6 +115,7 @@ mod wandering_trader;
 mod warden;
 mod water_mob;
 mod wind_charge;
+mod wind_charge_last_hurt;
 mod wind_charge_trigger;
 mod witch_throw;
 mod wither;
@@ -265,6 +269,12 @@ enum Line {
     VehicleDie(Box<attached_followups::VehicleDieCase>),
     CatalystAttached(Box<attached_followups::CatalystAttachedCase>),
     CreakingHeartTick(Box<attached_followups::CreakingHeartTickCase>),
+    CatalystMobXp(Box<catalyst_followups::CatalystMobXpCase>),
+    WoolOcclusion(Box<catalyst_followups::WoolOcclusionCase>),
+    SculkSensorStepOn(Box<catalyst_followups::SculkSensorStepOnCase>),
+    VehicleCombat(Box<vehicle_combat::VehicleCombatCase>),
+    ProjectileAttached(Box<projectile_attached::ProjectileAttachedCase>),
+    WindChargeLastHurt(Box<wind_charge_last_hurt::WindChargeLastHurtCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -2484,7 +2494,7 @@ impl Level for MobLevel {
                 self,
                 Entity::ground_item(position, stack),
             );
-            mc_bamboo_blocks::level::LevelEntities::with_just_spawned(self, uid, &mut |entity| {
+            mc_bamboo_blocks::level::LevelEntities::with_entity_mut(self, uid, &mut |entity| {
                 entity.delta = velocity;
             });
         }
@@ -3002,6 +3012,12 @@ impl Report {
                 Line::VehicleDie(case) => self.replay_vehicle_die(&case),
                 Line::CatalystAttached(case) => self.replay_catalyst_attached(&case),
                 Line::CreakingHeartTick(case) => self.replay_creaking_heart_tick(&case),
+                Line::CatalystMobXp(case) => self.replay_catalyst_mob_xp(&case),
+                Line::WoolOcclusion(case) => self.replay_wool_occlusion(&case),
+                Line::SculkSensorStepOn(case) => self.replay_sculk_sensor_step_on(&case),
+                Line::VehicleCombat(case) => self.replay_vehicle_combat(&case),
+                Line::ProjectileAttached(case) => self.replay_projectile_attached(&case),
+                Line::WindChargeLastHurt(case) => self.replay_wind_charge_last_hurt(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

@@ -731,3 +731,244 @@ pub fn replay_catalyst_attached(name: &str) -> CatalystAttachedSample {
         sculk_blocks,
     }
 }
+
+/// 幽匿催发体旁击杀活体生物的对拍结果。
+///
+/// Sample from killing a living mob beside one or two sculk catalysts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalystMobXpSample {
+    pub bloom: bool,
+    pub far_bloom: bool,
+    pub bloom_sounds: usize,
+    pub cursors: Vec<[i32; 4]>,
+    pub far_cursors: Vec<[i32; 4]>,
+    pub xp_orbs: usize,
+    pub xp_total: i32,
+    pub xp_consumed: bool,
+}
+
+/// 在真实 `Region` 里让玩家攻击击杀活体生物（僵尸 / 成年牛 / 幼年牛），检查催发体是否
+/// 消耗经验、是否跳过经验球掉落、双催发体只消费一次、以及羊毛不阻挡催发体。
+///
+/// Kill a living mob via `player_hurt` inside a real `Region` and inspect catalyst
+/// blooming, cursors, experience orbs, and `skip_drop_experience`.
+pub fn replay_catalyst_mob_xp(name: &str) -> CatalystMobXpSample {
+    use mc_bamboo_blocks::{
+        BlockState, Effect,
+        behaviour::misc::sculk_catalyst::{SculkCatalystEntity, create_block_entity},
+        entity::{
+            EntityKind, JavaRandom,
+            mob::{DamageSource, MobType},
+        },
+        state::BLOOM,
+    };
+    use mc_bamboo_data::sounds;
+
+    let near_cat = BlockPos::new(6, 63, 1);
+    let far_cat = BlockPos::new(9, 63, 1);
+    let has_catalyst = name != "catalyst_mob_xp_no_catalyst";
+    let two_catalysts = name == "catalyst_mob_xp_two_catalysts";
+    let wool_between = name == "catalyst_mob_xp_wool_between";
+
+    let mut region = Region::new(2, 20, false);
+    for x in 0..=12 {
+        for z in -3..=5 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::STONE);
+        }
+    }
+    if wool_between {
+        for y in 62..=66 {
+            for z in -2..=4 {
+                region
+                    .chunks
+                    .set_block(BlockPos::new(5, y, z), blocks::WHITE_WOOL);
+            }
+        }
+    }
+    if has_catalyst {
+        region.chunks.set_block(
+            near_cat,
+            BlockState(blocks::SCULK_CATALYST).default_state().0,
+        );
+    }
+    if two_catalysts {
+        region.chunks.set_block(
+            far_cat,
+            BlockState(blocks::SCULK_CATALYST).default_state().0,
+        );
+    }
+
+    let id = PlayerId(1);
+    let player = Player::new(
+        id,
+        Uuid::from_u128((1_u128 << 64) | 2),
+        "CatalystMobOracle".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(3.5, 64.0, 1.5),
+    );
+    region.insert_player(player);
+    region.links.add(id, Box::new(Capture::default()));
+
+    let victim_uid = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        if has_catalyst {
+            world.set_block_entity(create_block_entity(near_cat));
+        }
+        if two_catalysts {
+            world.set_block_entity(create_block_entity(far_cat));
+        }
+        let mob_type = if name == "catalyst_mob_xp_cow" || name == "catalyst_mob_xp_baby_cow" {
+            MobType::Cow
+        } else {
+            MobType::Zombie
+        };
+        let mut entity = Entity::by_mob_type(mob_type, Vec3::new(4.5, 64.0, 1.5));
+        entity.random = JavaRandom::new(42);
+        entity.with_mob(|_, mob| {
+            mob.health = 1.0;
+            if name == "catalyst_mob_xp_baby_cow" {
+                mob.age = -24_000;
+            }
+        });
+        world.spawn_entity(entity)
+    };
+
+    let bloom_sound_id = i32::from(sounds::sound_event("minecraft:block.sculk_catalyst.bloom"));
+    let mut bloom_sounds = 0;
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let source = DamageSource::player(id.0, Vec3::new(3.5, 64.0, 1.5), false);
+        world.hurt_mob(victim_uid, source, 20.0);
+        for eff in world.drain_effects() {
+            if let Effect::Sound { sound, .. } = eff
+                && sound == bloom_sound_id
+            {
+                bloom_sounds += 1;
+            }
+        }
+    }
+
+    let mut xp_orbs = 0;
+    let mut xp_total = 0;
+    for entity in region.entities.iter() {
+        if let EntityKind::ExperienceOrb(orb) = &entity.kind {
+            xp_orbs += 1;
+            xp_total += orb.value * orb.count;
+        }
+    }
+    let xp_consumed = region
+        .entities
+        .get(victim_uid)
+        .is_some_and(|e| e.kind.mob().is_some_and(|mob| mob.skip_drop_experience));
+
+    let bloom = has_catalyst && BlockState(region.chunks.block(near_cat).unwrap_or(0)).get(BLOOM);
+    let far_bloom =
+        two_catalysts && BlockState(region.chunks.block(far_cat).unwrap_or(0)).get(BLOOM);
+    let read_cursors = |region: &mut Region, pos: BlockPos| -> Vec<[i32; 4]> {
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world
+            .block_entity::<SculkCatalystEntity>(pos)
+            .map(|be| {
+                be.spreader
+                    .cursors
+                    .iter()
+                    .map(|c| [c.pos.x, c.pos.y, c.pos.z, c.charge])
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let cursors = if has_catalyst {
+        read_cursors(&mut region, near_cat)
+    } else {
+        Vec::new()
+    };
+    let far_cursors = if two_catalysts {
+        read_cursors(&mut region, far_cat)
+    } else {
+        Vec::new()
+    };
+
+    CatalystMobXpSample {
+        bloom,
+        far_bloom,
+        bloom_sounds,
+        cursors,
+        far_cursors,
+        xp_orbs,
+        xp_total,
+        xp_consumed,
+    }
+}
+
+/// 潜行玩家踩在幽匿感测体上的 5 刻感测体状态取样。
+///
+/// Sample 5 ticks of a sculk sensor with a sneaking player standing on top of it.
+pub fn replay_sculk_sensor_step_on_player() -> Vec<[i32; 3]> {
+    use mc_bamboo_blocks::{
+        BlockState,
+        behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
+        state::{POWER, SCULK_SENSOR_PHASE, SculkSensorPhase},
+    };
+
+    let sensor_pos = BlockPos::new(4, 64, 4);
+    let mut region = Region::new(2, 20, false);
+    for x in 0..=10 {
+        for z in 0..=10 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::STONE);
+        }
+    }
+    region.chunks.set_block(
+        sensor_pos,
+        BlockState(blocks::SCULK_SENSOR).default_state().0,
+    );
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.set_block_entity(create_block_entity(sensor_pos, false));
+    }
+    let id = PlayerId(1);
+    let mut player = Player::new(
+        id,
+        Uuid::from_u128((1_u128 << 64) | 3),
+        "StepOnOracle".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(4.5, 64.5, 4.5),
+    );
+    player.on_ground = true;
+    player.sync.shift_key_down = true;
+    region.insert_player(player);
+    region.links.add(id, Box::new(Capture::default()));
+
+    let mut frames = Vec::with_capacity(5);
+    for tick in 1..=5_i64 {
+        let now = 1000 + tick;
+        region.block_ticks.set_time(now);
+        crate::player_environment::tick_environment_players(&mut region, &[id]);
+        let (mut level, ticks) = region.block_level();
+        let _ = mc_bamboo_blocks::run_due_ticks(&mut level, ticks, now);
+        let _ = mc_bamboo_blocks::run_block_entity_tick(&mut level, ticks);
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let state = world.block_state(sensor_pos);
+        let phase = match state.get(SCULK_SENSOR_PHASE) {
+            SculkSensorPhase::Inactive => 0,
+            SculkSensorPhase::Active => 1,
+            SculkSensorPhase::Cooldown => 2,
+        };
+        let power = state.get(POWER);
+        let freq = world
+            .block_entity::<SculkSensorEntity>(sensor_pos)
+            .map(|be| be.last_frequency())
+            .unwrap_or(0);
+        frames.push([phase, power, freq]);
+    }
+    frames
+}

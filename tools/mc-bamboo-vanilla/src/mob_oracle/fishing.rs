@@ -38,6 +38,11 @@ pub(super) struct FishingCase {
     pub(super) lure_level: i32,
     pub(super) luck_level: i32,
     pub(super) cow_pos: Option<[f64; 3]>,
+    /// `fishing_hook_painting`：在 (0, 64, 4) 挂一幅朝北的 1×1 画（墙在 (0, 64, 5)）。
+    ///
+    /// `fishing_hook_painting`: a north-facing 1x1 painting at (0, 64, 4) on the (0, 64, 5) wall.
+    #[serde(default)]
+    pub(super) painting: bool,
     pub(super) blocks: Vec<[i32; 4]>,
     /// 每刻：`[x,y,z,dx,dy,dz,yRot,xRot,state,onGround,inWater,removed,hookedData,biting,openWater,nibble,timeUntilLured,timeUntilHooked,hookSeed,levelSeed,particleCount]`。
     pub(super) frames: Vec<[i64; 21]>,
@@ -226,6 +231,14 @@ impl Report {
         } else {
             None
         };
+        if case.painting {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.spawn_entity(Entity::painting(
+                BlockPos::new(0, 64, 4),
+                mc_bamboo_core::Direction::North,
+                mc_bamboo_data::painting::DEFAULT_VARIANT,
+            ));
+        }
 
         // Tick 0: 抛竿（先掷 `FISHING_BOBBER_THROW` 音高随机数，再生成浮漂）。
         let owner_pos = Vec3::new(case.player_pos[0], case.player_pos[1], case.player_pos[2]);

@@ -38,8 +38,14 @@ pub(in crate::entity::mob) fn drop_on_death(
     }
     drop_chest(me, mob, ctx);
     if player_kill && adult && drops {
-        let amount = 1 + me.random.next_int_bounded(3);
-        ctx.emit(Command::AwardDeathExperience { amount }, me);
+        ctx.emit(
+            Command::AwardDeathExperience {
+                base: 0,
+                roll: crate::game_event::dispatch::ExperienceRoll::Animal,
+                ignore_consumed: false,
+            },
+            me,
+        );
     }
 }
 

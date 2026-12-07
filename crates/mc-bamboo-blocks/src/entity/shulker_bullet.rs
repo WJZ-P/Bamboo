@@ -707,9 +707,15 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             world.hurt_player_from_mob(target, source, DAMAGE, owner.as_ref())
         } else {
             match world.level().entity_public(target).map(|p| p.kind) {
-                Some(KindPublic::Boat(_) | KindPublic::Minecart(_)) => {
-                    hurt_vehicle(world, target, &source)
-                }
+                Some(KindPublic::Boat(_) | KindPublic::Minecart(_)) => world.hurt_vehicle(
+                    target,
+                    &source,
+                    DAMAGE,
+                    Some(crate::world::VehicleHitProjectile {
+                        on_fire: me.remaining_fire_ticks > 0,
+                        arrow_speed_sqr: None,
+                    }),
+                ),
                 Some(
                     KindPublic::Painting(_)
                     | KindPublic::ItemFrame(_)
@@ -777,102 +783,6 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
         super::throwable_hit::land_on_block(me, world, block, bullet.owner);
     }
     destroy_event(world, me.id, me.position);
-}
-
-/// 载具在累计伤害超过 40 时解体，正好 40 时只晃动。
-/// Vehicles shake at forty accumulated damage and break above it.
-fn hurt_vehicle(world: &mut World<'_>, uid: EntityUid, source: &DamageSource) -> bool {
-    let mut destroy = false;
-    let mut position = None;
-    world.with_entity_mut(uid, &mut |entity| {
-        let (dir, time, damage) = match &mut entity.kind {
-            EntityKind::Boat(boat) if !boat.invulnerable || source.creative_player => {
-                (&mut boat.hurt_dir, &mut boat.hurt_time, &mut boat.damage)
-            }
-            EntityKind::Minecart(cart) if !cart.invulnerable || source.creative_player => {
-                (&mut cart.hurt_dir, &mut cart.hurt_time, &mut cart.damage)
-            }
-            _ => return,
-        };
-        position = Some(entity.position);
-        *dir = -*dir;
-        *time = 10;
-        *damage += DAMAGE * 10.0;
-        destroy = source.creative_player || *damage > 40.0;
-    });
-    let Some(position) = position else {
-        return false;
-    };
-    world.game_event(
-        GameEvent::EntityDamage,
-        position,
-        EventContext {
-            source_entity: source.attacker,
-            ..Default::default()
-        },
-    );
-    if !destroy {
-        return true;
-    }
-    world.unpack_entity_container_loot_table(uid);
-    let mut drops = Vec::new();
-    let mut leash = None;
-    let mut killed = false;
-    let drop_item = world.block_game_rules().entity_drops && !source.creative_player;
-    world.with_entity_mut(uid, &mut |entity| {
-        match &entity.kind {
-            EntityKind::Boat(boat) => {
-                if drop_item {
-                    drops.push(boat.drop_stack());
-                }
-                if let Some(chest) = &boat.chest {
-                    drops.extend(chest.items.iter().filter(|s| !s.is_empty()).cloned());
-                }
-            }
-            EntityKind::Minecart(cart) => {
-                if !source.creative_player
-                    && cart.kind() == super::minecart::MinecartKind::Tnt
-                    && (entity.delta.x * entity.delta.x + entity.delta.z * entity.delta.z)
-                        >= f64::from(0.01_f32)
-                {
-                    if let EntityKind::Minecart(cart) = &mut entity.kind
-                        && cart.fuse < 0
-                    {
-                        cart.fuse =
-                            entity.random.next_int_bounded(20) + entity.random.next_int_bounded(20);
-                    }
-                    return;
-                }
-                if drop_item {
-                    drops.push(cart.drop_stack());
-                }
-                drops.extend(cart.items.iter().filter(|s| !s.is_empty()).cloned());
-            }
-            _ => return,
-        }
-        leash = entity
-            .with_leashable(|me, data| super::mob::leash::begin_drop_leash(me, data))
-            .flatten();
-        entity.discard();
-        killed = !source.creative_player;
-    });
-    if killed {
-        world.game_event(
-            GameEvent::EntityDie,
-            position,
-            EventContext {
-                source_entity: Some(uid),
-                ..Default::default()
-            },
-        );
-    }
-    for stack in drops {
-        world.spawn_at_location(position, stack);
-    }
-    if let Some(leash) = leash {
-        super::mob::leash::finish_drop_leash(world, leash);
-    }
-    true
 }
 
 /// `destroy()` 的游戏事件：`ENTITY_DAMAGE` 发在当前位置。

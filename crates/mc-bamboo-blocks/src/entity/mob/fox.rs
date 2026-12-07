@@ -787,8 +787,6 @@ pub(crate) fn apply_pick_up(
     spit_at: Vec3,
     fox_uuid: [u8; 16],
 ) {
-    // `with_entity_mut` 连这一刻刚生成、还没并进 tick 列表的物品也找得到。
-    // `with_entity_mut` also finds an item spawned this tick and not yet listed.
     let mut current = None;
     let mut thrower = None;
     world.with_entity_mut(item, &mut |found| {

@@ -1129,6 +1129,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         on_ground_no_blocks: false,
         in_water: false,
         removed: false,
+        experience_consumed: false,
         stuck_speed_multiplier: Vec3::default(),
         movement_this_tick: Vec::new(),
         final_movements: Vec::new(),

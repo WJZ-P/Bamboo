@@ -870,8 +870,6 @@ pub(crate) fn apply_pick_up(
     taken: &ItemStack,
     me: &mut Entity,
 ) {
-    // `with_entity_mut` 连这一刻刚生成、还没并进 tick 列表的物品也找得到。
-    // `with_entity_mut` also finds an item spawned this tick and not yet listed.
     let mut current = ItemStack::empty();
     let mut thrower = None;
     world.with_entity_mut(item, &mut |entity| {

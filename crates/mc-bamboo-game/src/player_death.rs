@@ -566,6 +566,12 @@ pub(crate) fn die_in(
             mc_bamboo_blocks::game_event::dispatch::DyingEntity {
                 entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
                 experience: base_experience,
+                // `Player.getBaseExperienceReward` 不抽随机数；玩家不是幼年，
+                // `LivingEntity.shouldDropExperience` 恒真。
+                // `Player.getBaseExperienceReward` draws no random numbers; a player is
+                // never a baby, so `LivingEntity.shouldDropExperience` is always true.
+                roll: mc_bamboo_blocks::game_event::dispatch::ExperienceRoll::Fixed,
+                should_drop: true,
                 last_hurt_by_mob: player
                     .combat_memory
                     .view(player.entity_ticks)

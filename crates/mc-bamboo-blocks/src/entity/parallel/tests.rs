@@ -2313,3 +2313,173 @@ fn caravan_tail_contention_keeps_one_reciprocal_chain() {
     assert_eq!(links(&world, a).tail, None);
     assert_eq!(links(&world, c).head, None);
 }
+
+/// 表里一行已经标成 removed（被别的实体或命令丢弃、却还没离表）时，并行驱动下一刻
+/// 不能再跑它的 tick：官方 `ServerLevel.tick` 交给 `entityTickList.forEach` 的回调
+/// 第一句就是 `if (entity.isRemoved()) return;`，`tickPassenger` 开头也一样。没有骑乘
+/// 关系时的单实体路径、骑乘树的根和乘客三条路都守住；落地后这几行离表。改坏确认：
+/// 去掉算阶段的 `!me.removed` 守卫，已移除的行 `tick_count` 变成 1，这条失败。
+///
+/// A row already marked removed (discarded by another entity or a command but
+/// still in the table) must not tick again in the parallel driver: vanilla's
+/// `entityTickList.forEach` callback starts with `if (entity.isRemoved())
+/// return;`, and so does `tickPassenger`. Covers the single-entity path without
+/// riders and a riding tree's root and passenger; all of them leave the table on
+/// commit.
+#[test]
+fn removed_rows_are_never_ticked_by_the_parallel_driver() {
+    use crate::entity::mob::MobType;
+
+    // 绕开任何会当场摘表的路径，直接留下一行 removed：模拟上一刻落地阶段被丢弃却
+    // 还留在表里的实体。
+    // Leave a removed row behind directly, bypassing any path that would take it
+    // out at once: an entity discarded during last tick's apply phase.
+    fn mark_removed(level: &mut TestLevel, uids: &[i32]) {
+        let store = level.entities_mut_for_test();
+        for &uid in uids {
+            let mut row = store.take_row(uid).expect("刚生成的行在表里");
+            row.public.removed = true;
+            store.insert_row_preserving(row);
+        }
+    }
+    /// 算一刻，返回每个 uid 算完后的 `tick_count`，再落地，返回落地后还在表里的 uid。
+    fn run(level: &mut TestLevel, ticks: &mut BlockTicks) -> (Vec<(i32, i32)>, Vec<i32>) {
+        World::new(level, ticks).begin_entity_tick();
+        let computed = compute(
+            &flat_blocks(),
+            level.entities_mut_for_test(),
+            &InlineExecutor,
+        );
+        let counts = computed
+            .uids()
+            .iter()
+            .zip(&computed.results)
+            .map(|(&uid, result)| (uid, result.entity.as_ref().unwrap().tick_count))
+            .collect();
+        let mut world = World::new(level, ticks);
+        commit(computed, &mut world);
+        (counts, world.entity_ids())
+    }
+
+    // 没有骑乘关系：走单实体路径。
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let (item, kept) = {
+        let mut world = World::new(&mut level, &mut ticks);
+        let item = world.spawn_entity(Entity::ground_item(
+            Vec3::new(0.5, 70.0, 0.5),
+            ItemStack::new(1, 1),
+        ));
+        let kept = world.spawn_entity(Entity::ground_item(
+            Vec3::new(20.5, 70.0, 0.5),
+            ItemStack::new(1, 1),
+        ));
+        (item, kept)
+    };
+    mark_removed(&mut level, &[item]);
+    let (counts, left) = run(&mut level, &mut ticks);
+    assert_eq!(
+        counts,
+        [(item, 0), (kept, 1)],
+        "单实体路径不再 tick 已移除的行"
+    );
+    assert_eq!(left, [kept]);
+
+    // 有骑乘树：一棵树的根已移除，另一棵树的乘客已移除。
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let (vehicle, rider, lone_vehicle, lone_rider) = {
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut pair = |x: f64| {
+            let mut vehicle = world.prepare_entity(Entity::by_mob_type(
+                MobType::Spider,
+                Vec3::new(x, 64.0, 0.5),
+            ));
+            let mut rider = world.prepare_entity(Entity::by_mob_type(
+                MobType::Skeleton,
+                Vec3::new(x, 64.0, 0.5),
+            ));
+            rider.vehicle = Some(vehicle.id);
+            rider.with_mob(|_, mob| mob.no_ai = true);
+            vehicle.with_mob(|me, mob| {
+                mob.no_ai = true;
+                me.passengers.push(rider.id);
+            });
+            (
+                world.add_prepared_entity(vehicle),
+                world.add_prepared_entity(rider),
+            )
+        };
+        let (vehicle, rider) = pair(0.5);
+        let (lone_vehicle, lone_rider) = pair(40.5);
+        (vehicle, rider, lone_vehicle, lone_rider)
+    };
+    mark_removed(&mut level, &[vehicle, lone_rider]);
+    let (counts, left) = run(&mut level, &mut ticks);
+    let count = |uid| counts.iter().find(|(id, _)| *id == uid).unwrap().1;
+    assert_eq!(count(vehicle), 0, "骑乘树的根已移除时不 tick");
+    assert_eq!(count(lone_rider), 0, "骑乘树里已移除的乘客不 tick");
+    assert_eq!(count(lone_vehicle), 1);
+    assert!(!left.contains(&vehicle) && !left.contains(&lone_rider));
+    assert!(left.contains(&rider) && left.contains(&lone_vehicle));
+}
+
+/// 物品合并把 uid 更小的那一堆并掉（`ItemEntity.merge` 里 `from.discard()`）：官方当场
+/// 从查询、追踪里摘掉它，这一刻结束时它已经不在世界里。精确驱动以前把它带着 removed
+/// 放回表，要到下一刻轮到它才离表；并行驱动在落地阶段并掉它，同样多留一刻。两种驱动
+/// 现在都在这一刻结束前让它离表，留下的那一堆数量相同。改坏确认：`with_mut` 不当场
+/// 离表时，两种驱动下被并掉的那一堆都还在表里，这条失败。
+///
+/// An item merge that swallows the stack with the smaller uid (`from.discard()`
+/// in `ItemEntity.merge`): vanilla takes it out of queries and tracking at once, so
+/// it is gone by the end of the tick. Both drivers now drop it before the tick
+/// ends, and the surviving stack has the same count.
+#[test]
+fn a_merged_away_item_leaves_the_table_in_the_same_tick_in_both_drivers() {
+    // 两堆静止的同种物品：小 uid 那堆 1 个、这一刻不到合并周期；大 uid 那堆 2 个、
+    // 这一刻正好到合并周期，把小的并进来。
+    // Two resting stacks of one item: the smaller uid holds 1 and is off its merge
+    // cadence this tick; the larger uid holds 2, merges this tick and swallows it.
+    fn setup(level: &mut TestLevel, ticks: &mut BlockTicks) -> (i32, i32) {
+        let mut world = World::new(level, ticks);
+        let mut rest = |count: i32, tick_count: i32| {
+            let uid = world.spawn_entity(Entity::ground_item(
+                Vec3::new(0.5, 65.0, 0.5),
+                ItemStack::new(1, count),
+            ));
+            world.with_entity_mut(uid, &mut |entity| {
+                entity.delta = Vec3::default();
+                entity.on_ground = true;
+                entity.tick_count = tick_count;
+                if let Some(item) = entity.ground_mut() {
+                    item.pickup_delay = 0;
+                }
+            });
+            uid
+        };
+        (rest(1, 0), rest(2, 39))
+    }
+    let check = |world: &World, small: i32, large: i32, driver: &str| {
+        assert!(
+            world.entity(small).is_none(),
+            "{driver}：被并掉的那一堆当场离表"
+        );
+        assert!(!world.entity_ids().contains(&small), "{driver}");
+        let survivor = world.entity(large).expect("留下的那一堆");
+        assert_eq!(survivor.ground().unwrap().stack.count, 3, "{driver}");
+    };
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let (small, large) = setup(&mut level, &mut ticks);
+    let mut world = World::new(&mut level, &mut ticks);
+    world.tick_entities();
+    check(&world, small, large, "精确驱动");
+
+    let mut level = TestLevel::new();
+    let mut ticks = BlockTicks::new();
+    let (small, large) = setup(&mut level, &mut ticks);
+    let mut world = World::new(&mut level, &mut ticks);
+    tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
+    check(&world, small, large, "并行驱动");
+}

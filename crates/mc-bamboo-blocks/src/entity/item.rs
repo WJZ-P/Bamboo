@@ -41,8 +41,11 @@ const INFINITE_PICKUP_DELAY: i32 = 32767;
 const INFINITE_LIFETIME: i32 = -32768;
 /// `ItemEntity.DEFAULT_HEALTH`。
 const DEFAULT_HEALTH: i32 = 5;
-/// `ItemEntity.EYE_HEIGHT`。
-const EYE_HEIGHT: f64 = 0.2125;
+/// `ItemEntity.EYE_HEIGHT` 是 `float`，`getEyeY` 加到 `double` 坐标上之前才放宽。
+///
+/// `ItemEntity.EYE_HEIGHT` is a `float`, widened only when `getEyeY` adds it to the
+/// `double` position.
+const EYE_HEIGHT: f32 = 0.2125;
 /// `ItemEntity` 的默认重力。
 const GRAVITY: f64 = 0.04;
 /// `Entity.getAirDrag` 的默认值。
@@ -1365,10 +1368,24 @@ fn emit_item_damage(ctx: &mut dyn EntityCtx, me: &mut Entity) {
     );
 }
 
-/// 爆炸打到物品。`ItemEntity.ignoreExplosion` 在 TNT（会破坏方块）时不忽略。
+/// 爆炸打到物品和经验球。`ItemEntity.ignoreExplosion` 在 TNT（会破坏方块）时不忽略。
+/// 经验球走 `ExperienceOrb.hurtServer`：`(int)(health - damage)`，归零就 `discard`。
 ///
-/// Explosion damage against items. `ItemEntity.ignoreExplosion` does not ignore a TNT blast.
-pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f32) {
+/// 物品挨到伤害时在自己的位置发 `ENTITY_DAMAGE`，来源是伤害的 `getEntity()`（`cause`）。
+///
+/// Explosion damage against items and experience orbs. `ItemEntity.ignoreExplosion`
+/// does not ignore a TNT blast. Orbs follow `ExperienceOrb.hurtServer`:
+/// `(int)(health - damage)`, discarded at zero. A hurt item emits `ENTITY_DAMAGE` at
+/// its position with the damage's `getEntity()` (`cause`) as the source.
+pub(crate) fn hurt_items_by_explosion(
+    world: &mut World,
+    center: Vec3,
+    radius: f32,
+    cause: Option<crate::entity::EntityUid>,
+) {
+    // `EntityType.EXPERIENCE_ORB` 是 0.5 × 0.5，眼高取默认的 `0.85F * height`。
+    // The orb is 0.5 by 0.5; its eye height is the default `0.85F * height`.
+    const ORB_EYE_HEIGHT: f32 = 0.5 * 0.85;
     // `hurtEntities` 在半径小于 `1.0E-5F` 时整段跳过。
     // `hurtEntities` skips the whole pass when the radius is below `1.0E-5F`.
     if radius < 1.0e-5 {
@@ -1382,7 +1399,10 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
     let y1 = f64::from(mth::floor(center.y + double_radius + 1.0));
     let z1 = f64::from(mth::floor(center.z + double_radius + 1.0));
     let area = Aabb::new(x0, y0, z0, x1, y1, z1);
-    let item_types = [mc_bamboo_data::registries::entity_type::ITEM];
+    let item_types = [
+        mc_bamboo_data::registries::entity_type::ITEM,
+        mc_bamboo_data::registries::entity_type::EXPERIENCE_ORB,
+    ];
     let mut candidates = Vec::new();
     world.level().entities_table().for_each_row_by_home_section(
         area,
@@ -1397,20 +1417,24 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
             if dist > 1.0 {
                 return;
             }
+            let orb = row.public.kind.entity_type()
+                == mc_bamboo_data::registries::entity_type::EXPERIENCE_ORB;
             candidates.push((
                 row.public.uid,
                 row.public.position,
                 row.public.bounding_box(),
                 row.collision_context(),
                 dist,
+                orb,
             ));
         },
     );
-    for (id, position, bounds, context, dist) in candidates {
+    for (id, position, bounds, context, dist, orb) in candidates {
         let exposure = seen_percent_of(world, center, bounds, context);
         let power = (1.0 - dist) * f64::from(exposure);
         let amount = ((power * power + power) / 2.0 * 7.0 * double_radius + 1.0) as f32;
-        let eye_y = position.y + EYE_HEIGHT;
+        let eye = if orb { ORB_EYE_HEIGHT } else { EYE_HEIGHT };
+        let eye_y = position.y + f64::from(eye);
         let direction = Vec3::new(
             position.x - center.x,
             eye_y - center.y,
@@ -1418,18 +1442,28 @@ pub(crate) fn hurt_items_by_explosion(world: &mut World, center: Vec3, radius: f
         )
         .normalize();
         let knock = direction.scale(power);
-        let mut hurt = false;
+        let mut item_hurt = false;
         world.with_entity_mut(id, &mut |entity| {
-            // 免疫的物品 `hurtServer` 返回 false，击退仍然加上。
-            // An immune stack makes `hurtServer` return false. The knockback is still applied.
-            hurt = entity.hurt_item(DamageKind::Explosion, amount);
+            if let crate::entity::EntityKind::ExperienceOrb(state) = &mut entity.kind {
+                state.health = (state.health as f32 - amount) as i32;
+                if state.health <= 0 {
+                    entity.discard();
+                }
+            } else {
+                // 免疫的物品 `hurtServer` 返回 false，击退仍然加上。
+                // An immune stack makes `hurtServer` return false. The knockback is still applied.
+                item_hurt = entity.hurt_item(DamageKind::Explosion, amount);
+            }
             entity.delta = entity.delta.add(knock);
         });
-        if hurt {
-            world.game_event(
+        // `ItemEntity.hurtServer` 的 `gameEvent(ENTITY_DAMAGE, source.getEntity())`，在物品原位。
+        // `ItemEntity.hurtServer`'s `gameEvent(ENTITY_DAMAGE, source.getEntity())` at the item.
+        if item_hurt {
+            world.game_event_with_entity(
                 crate::game_event::GameEvent::EntityDamage,
                 position,
-                crate::game_event::dispatch::EventContext::default(),
+                cause,
+                None,
             );
         }
     }
@@ -1764,7 +1798,7 @@ mod tests {
                 Vec3::default(),
             );
             world.spawn_entity(entity);
-            hurt_items_by_explosion(&mut world, Vec3::new(3.5, 1.0, 0.5), 4.0);
+            hurt_items_by_explosion(&mut world, Vec3::new(3.5, 1.0, 0.5), 4.0, None);
         }
         let observed = std::mem::take(
             level

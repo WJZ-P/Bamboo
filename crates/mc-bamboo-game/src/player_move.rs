@@ -82,7 +82,7 @@ pub(crate) struct Motion {
     /// Whether the fluid check has run at least once (vanilla `!this.firstTick`, so spawning in
     /// water does not splash).
     water_checked: bool,
-    supporting_block: Option<BlockPos>,
+    pub(crate) supporting_block: Option<BlockPos>,
     on_ground_no_blocks: bool,
     first_good: Vec3,
     last_good: Vec3,
@@ -121,7 +121,7 @@ pub(crate) struct Motion {
     /// `noPhysics`。旁观模式在 tick 里设上，和官方 `Player.tick` 一样。
     ///
     /// `noPhysics`. Spectator mode sets it during the tick, as `Player.tick` does.
-    no_physics: bool,
+    pub(crate) no_physics: bool,
     /// `Avatar` 姿势对应的碰撞盒高度。默认站立。`updatePlayerPose` 在 tick 末尾才改它。
     ///
     /// Collision-box height for the `Avatar` pose. Standing until `updatePlayerPose` runs at the end of a tick.

@@ -271,12 +271,15 @@ impl Entity {
         Self::new(EntityKind::Arrow(Box::default()), position)
     }
 
-    /// 一支刚造出来、还没射出的三叉戟。
+    /// 一支刚造出来、还没射出的三叉戟。`AbstractArrow` 构造函数把落地音效设成
+    /// `getDefaultHitGroundSoundEvent()`，三叉戟是 `TRIDENT_HIT_GROUND`。
     ///
-    /// A freshly constructed trident, not yet thrown.
+    /// A freshly constructed trident, not yet thrown. The `AbstractArrow` constructor sets
+    /// the ground sound to `getDefaultHitGroundSoundEvent()`, `TRIDENT_HIT_GROUND` here.
     pub fn trident(position: Vec3) -> Self {
         let arrow = Arrow {
             variant: ArrowVariant::Trident,
+            sound: trident_hit_ground_sound(),
             ..Arrow::default()
         };
         Self::new(EntityKind::Arrow(Box::new(arrow)), position)
@@ -314,7 +317,6 @@ impl Entity {
         arrow.base_damage = f64::from(TRIDENT_BASE_DAMAGE);
         arrow.loyalty = loyalty_from_item(&shot.item);
         arrow.foil = has_foil(&shot.item);
-        arrow.sound = trident_hit_ground_sound();
         entity
     }
 
@@ -896,6 +898,15 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
     // A deflected trident stays in the world, so its inflated contact is visible
     // tick by tick; the two paths must match vanilla separately.
     let trident = arrow.variant.is_trident();
+    // `Projectile.canHitEntity`：还没离开主人时，`owner.isPassengerOfSameVehicle(target)` 的
+    // 目标（主人坐的载具、同车的乘客）打不中。玩家主人不在实体表里，靠载具的乘客名单认。
+    // `Projectile.canHitEntity`: before leaving its owner, targets for which
+    // `owner.isPassengerOfSameVehicle(target)` holds (the owner's vehicle and fellow riders)
+    // are skipped. A player owner is not in the entity table; its vehicle lists it as passenger.
+    let owner_vehicle = (!arrow.left_owner)
+        .then_some(arrow.owner)
+        .flatten()
+        .and_then(|owner_uid| ctx.other(owner_uid).and_then(|e| e.vehicle));
     let mut consider = |uid, feet, bb: Aabb, player| {
         if (arrow.left_owner || Some(uid) != arrow.owner) && !arrow.pierced.contains(&uid) {
             let contact = if trident {
@@ -934,6 +945,15 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
             }
             return;
         }
+        if !arrow.left_owner
+            && let Some(owner_uid) = arrow.owner
+            && (other.uid == owner_uid
+                || other.passengers.contains(&owner_uid)
+                || (owner_vehicle.is_some()
+                    && (owner_vehicle == Some(other.uid) || owner_vehicle == other.vehicle)))
+        {
+            return;
+        }
         if other.is_redirectable_projectile()
             || matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
             || matches!(
@@ -944,6 +964,8 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
                     | KindPublic::EndCrystal(_)
                     | KindPublic::Cushion(_)
                     | KindPublic::LeashKnot { .. }
+                    | KindPublic::Boat(_)
+                    | KindPublic::Minecart(_)
             )
         {
             consider(other.uid, other.position, other.bounding_box(), false);
@@ -1360,12 +1382,18 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
                     | EntityKind::LeashKnot(_)
             )
         });
-    // 末影水晶 / 潜影弹 / 附着实体不是活体，击退、药水效果和 `KILLED_BY_ARROW` 都在
+    let is_vehicle = !hit.player
+        && !is_hanging
+        && world
+            .entity(hit.uid)
+            .is_some_and(|e| matches!(e.kind, EntityKind::Boat(_) | EntityKind::Minecart(_)));
+    // 末影水晶 / 潜影弹 / 附着实体 / 载具不是活体，击退、药水效果和 `KILLED_BY_ARROW` 都在
     // 官方的 `instanceof LivingEntity` 分支里，跳过。
-    // End crystals, shulker bullets and block-attached entities are not living, so
+    // End crystals, shulker bullets, block-attached entities and vehicles are not living, so
     // knockback, effects and `KILLED_BY_ARROW` (inside vanilla's `instanceof LivingEntity`
     // branch) are skipped.
     let nonliving_projectile_hit = is_hanging
+        || is_vehicle
         || (!hit.player
             && world.entity(hit.uid).is_some_and(|e| {
                 matches!(
@@ -1385,6 +1413,28 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
             )
             .with_source(source.attacker),
         )
+    } else if is_vehicle {
+        // `AbstractArrow.onHitEntity`：燃烧的箭先 `igniteForSeconds(5)`，受伤被拒时把火刻还原。
+        // `AbstractArrow.onHitEntity`: a burning arrow ignites the target for five seconds
+        // first and restores its fire ticks when the hurt is rejected.
+        let on_fire = me.remaining_fire_ticks > 0;
+        let prev_fire = world.entity(hit.uid).map_or(0, |e| e.remaining_fire_ticks);
+        if on_fire {
+            world.with_entity_mut(hit.uid, &mut |e| {
+                e.remaining_fire_ticks = e.remaining_fire_ticks.max(100);
+            });
+        }
+        let projectile = crate::world::VehicleHitProjectile {
+            on_fire,
+            arrow_speed_sqr: Some(me.delta.length_sqr()),
+        };
+        let ok = world.hurt_vehicle(hit.uid, &source, damage as f32, Some(projectile));
+        if !ok {
+            world.with_entity_mut(hit.uid, &mut |e| {
+                e.remaining_fire_ticks = prev_fire;
+            });
+        }
+        ok
     } else {
         hurt_mob(me, world, hit.uid, source, damage as f32)
     };
@@ -1571,6 +1621,14 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
             })
             .map(|e| e.position)
     };
+    let vehicle_position = if hit.player || hanging_position.is_some() {
+        None
+    } else {
+        world
+            .entity(hit.uid)
+            .filter(|e| matches!(e.kind, EntityKind::Boat(_) | EntityKind::Minecart(_)))
+            .map(|e| e.position)
+    };
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage, owner.as_ref())
     } else if hanging_position.is_some() {
@@ -1583,6 +1641,12 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
             )
             .with_source(source.attacker),
         )
+    } else if vehicle_position.is_some() {
+        let projectile = crate::world::VehicleHitProjectile {
+            on_fire: me.remaining_fire_ticks > 0,
+            arrow_speed_sqr: Some(me.delta.length_sqr()),
+        };
+        world.hurt_vehicle(hit.uid, &source, damage, Some(projectile))
     } else {
         hurt_mob(me, world, hit.uid, source, damage)
     };
@@ -1603,7 +1667,9 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
             };
             (arrow.pickup_item.clone(), arrow.owner)
         };
-        let victim = hanging_position.unwrap_or_else(|| victim_position(world, hit));
+        let victim = hanging_position
+            .or(vehicle_position)
+            .unwrap_or_else(|| victim_position(world, hit));
         channeling_strike(
             world,
             &stack,

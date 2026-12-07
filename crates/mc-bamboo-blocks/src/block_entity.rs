@@ -117,6 +117,7 @@ pub trait BlockEntity: Any + Send {
         &mut self,
         _world: &mut World,
         _delivery: &crate::game_event::dispatch::Delivery,
+        _source_entity: Option<&mut crate::entity::Entity>,
     ) -> bool {
         false
     }

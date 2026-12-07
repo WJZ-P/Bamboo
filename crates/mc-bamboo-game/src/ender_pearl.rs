@@ -322,9 +322,7 @@ pub(crate) fn remove_dead_owners_pearls(region: &mut Region, vanish: bool) {
         })
         .collect();
     for (uid, uuid) in doomed {
-        region
-            .entities
-            .with_mut(uid, |entity| entity.removed = true);
+        region.edit_entity(uid, |entity| entity.removed = true);
         unregister(region, uuid, uid);
     }
 }
@@ -340,9 +338,7 @@ pub(crate) fn remove_on_leave(region: &mut Region, id: PlayerId) {
         return;
     };
     for uid in std::mem::take(&mut player.ender_pearls) {
-        region
-            .entities
-            .with_mut(uid, |entity| entity.removed = true);
+        region.edit_entity(uid, |entity| entity.removed = true);
     }
 }
 

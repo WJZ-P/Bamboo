@@ -780,7 +780,7 @@ impl Level for RegionLevel<'_> {
                 self,
                 mc_bamboo_blocks::entity::Entity::ground_item(position, stack),
             );
-            mc_bamboo_blocks::level::LevelEntities::with_just_spawned(self, uid, &mut |entity| {
+            mc_bamboo_blocks::level::LevelEntities::with_entity_mut(self, uid, &mut |entity| {
                 entity.delta = velocity;
             });
         }

@@ -988,17 +988,13 @@ mod tests {
         let at = Vec3::new(2.5, -60.0, 2.5);
         let cow = region.entities.spawn(Entity::cow(at));
         let rider = region.entities.spawn(Entity::by_mob_type(MobType::Pig, at));
-        region
-            .entities
-            .with_mut_including_pending_dyn(rider, &mut |entity| {
-                entity.vehicle = Some(cow);
-                entity.boarding_cooldown = 7;
-            });
-        region
-            .entities
-            .with_mut_including_pending_dyn(cow, &mut |entity| {
-                entity.passengers.push(rider);
-            });
+        region.entities.with_mut_dyn(rider, &mut |entity| {
+            entity.vehicle = Some(cow);
+            entity.boarding_cooldown = 7;
+        });
+        region.entities.with_mut_dyn(cow, &mut |entity| {
+            entity.passengers.push(rider);
+        });
         let uuid_before = mc_bamboo_blocks::archive::entity::entity_uuid_of(
             region
                 .entities
@@ -1046,16 +1042,12 @@ mod tests {
         let rider = region
             .entities
             .spawn(Entity::cow(Vec3::new(2.5, -60.0, 2.5)));
-        region
-            .entities
-            .with_mut_including_pending_dyn(rider, &mut |entity| {
-                entity.vehicle = Some(cow);
-            });
-        region
-            .entities
-            .with_mut_including_pending_dyn(cow, &mut |entity| {
-                entity.passengers.push(rider);
-            });
+        region.entities.with_mut_dyn(rider, &mut |entity| {
+            entity.vehicle = Some(cow);
+        });
+        region.entities.with_mut_dyn(cow, &mut |entity| {
+            entity.passengers.push(rider);
+        });
         let source = data_source::Source {
             kind: data_source::Kind::Entity,
             block: None,
@@ -1252,17 +1244,13 @@ mod tests {
         let rider = region
             .entities
             .spawn(Entity::cow(Vec3::new(2.5, -60.0, 2.5)));
-        region
-            .entities
-            .with_mut_including_pending_dyn(rider, &mut |entity| {
-                entity.vehicle = Some(cow);
-            });
-        region
-            .entities
-            .with_mut_including_pending_dyn(cow, &mut |entity| {
-                entity.passengers.push(7); // 玩家 ID
-                entity.passengers.push(rider);
-            });
+        region.entities.with_mut_dyn(rider, &mut |entity| {
+            entity.vehicle = Some(cow);
+        });
+        region.entities.with_mut_dyn(cow, &mut |entity| {
+            entity.passengers.push(7); // 玩家 ID
+            entity.passengers.push(rider);
+        });
         const { assert!(7 < FIRST_ENTITY_ID) };
         let source = data_source::Source {
             kind: data_source::Kind::Entity,

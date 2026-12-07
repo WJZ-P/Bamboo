@@ -344,6 +344,7 @@ fn apply_effects(world: &mut World<'_>, effects: &[ReplayEffect]) {
                 base: *base,
                 except_initiator: *except_initiator,
             }),
+            ReplayEffect::GameEvent(effect) => world.replay_game_event(*effect),
         }
     }
 }
@@ -369,9 +370,10 @@ pub const fn cacheable_trigger(trigger: Trigger) -> bool {
         return false;
     }
 
-    // 发出游戏事件的触发器先标成不可缓存：事件会当场投递给别的方块实体，
-    // 缓存重放目前只记账方块读写和已有 Effect，见 docs/redstone-cache-design.md。
-    let emits_game_events = match trigger {
+    // 振动监听者方块自己的触发（感测体、校频感测体、尖啸体的计划刻、方块事件、方块实体
+    // tick）不缓存：它们读写振动选择器和到达时刻，没有可重放的表示。别的触发发出的游戏
+    // 事件录成 `ReplayEffect::GameEvent`，重放时照样投递，见 docs/redstone-cache-design.md §15。
+    let vibration_listener = match trigger {
         Trigger::ScheduledTick { kind, .. }
         | Trigger::BlockEvent { kind, .. }
         | Trigger::BlockEntityTick { kind, .. } => {
@@ -380,7 +382,7 @@ pub const fn cacheable_trigger(trigger: Trigger) -> bool {
         }
         Trigger::ScheduledFluidTick { .. } => false,
     };
-    !emits_game_events
+    !vibration_listener
         && matches!(
             trigger,
             Trigger::ScheduledTick { .. }
@@ -403,5 +405,217 @@ pub fn probe_record(trigger: Trigger) -> RuntimeRecord {
         uncacheable: Vec::new(),
         boundary_writes: false,
         rejected: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_core::{BlockPos, Direction};
+    use mc_bamboo_data::blocks;
+
+    use crate::{
+        BlockState, BlockTicks, World,
+        behaviour::misc::sculk_entity::create_block_entity,
+        cache::{CacheConfig, CacheStats, RedstoneCache},
+        game_event::{GameEvent, dispatch::EventContext},
+        interact::{
+            run_block_entity_tick_with_cache, run_block_event_phase_with_cache,
+            run_due_ticks_with_cache,
+        },
+        state::{FACING, POWER, SCULK_SENSOR_PHASE, SculkSensorPhase},
+        testing::TestLevel,
+        world::UPDATE_ALL,
+    };
+
+    /// 活塞在 (8, 72, 12) 朝东，下面放红石块就伸出、拿走就收回。
+    const PISTON: BlockPos = BlockPos::new(8, 72, 12);
+    const POWER_SOURCE: BlockPos = BlockPos::new(8, 71, 12);
+    /// 感测体在隔壁区块（z = 16），离活塞 4 格：活塞触发读不到这一段，放上去不会让段哈希失配。
+    const SENSOR: BlockPos = BlockPos::new(8, 72, 16);
+
+    type EventLog = Vec<(GameEvent, mc_bamboo_core::Vec3, EventContext)>;
+
+    /// 一台世界：同一串操作，缓存开或关。
+    struct Rig {
+        level: TestLevel,
+        ticks: BlockTicks,
+        cache: Option<RedstoneCache>,
+        events: EventLog,
+    }
+
+    impl Rig {
+        fn new(cached: bool) -> Self {
+            let mut level = TestLevel::new();
+            level.set(
+                PISTON,
+                BlockState(blocks::PISTON).with(FACING, Direction::East),
+            );
+            level.enable_game_event_log();
+            Self {
+                level,
+                ticks: BlockTicks::new(),
+                cache: cached.then(|| RedstoneCache::new(CacheConfig::immediate())),
+                events: Vec::new(),
+            }
+        }
+
+        /// 世界刻之外改一格并通知邻居，相当于玩家放 / 拆红石块。
+        fn set(&mut self, pos: BlockPos, state: BlockState) {
+            let mut world = World::new(&mut self.level, &mut self.ticks);
+            world.set_block(pos, state, UPDATE_ALL);
+        }
+
+        fn place_sensor(&mut self) {
+            self.level.set(SENSOR, BlockState(blocks::SCULK_SENSOR));
+            let mut world = World::new(&mut self.level, &mut self.ticks);
+            world.set_block_entity(create_block_entity(SENSOR, false));
+        }
+
+        fn stats(&self) -> CacheStats {
+            self.cache
+                .as_ref()
+                .map_or_else(CacheStats::default, RedstoneCache::stats)
+        }
+
+        /// 按游戏循环的顺序跑一刻（计划刻、方块事件、方块实体），返回方块事件段
+        /// （活塞伸缩就在这一段）的重放次数和收下的记录数。
+        fn tick(&mut self, now: i64) -> (u64, u64) {
+            self.ticks.set_time(now);
+            let _ = run_due_ticks_with_cache(
+                &mut self.level,
+                &mut self.ticks,
+                now,
+                self.cache.as_mut(),
+            );
+            let before = self.stats();
+            let _ = run_block_event_phase_with_cache(
+                &mut self.level,
+                &mut self.ticks,
+                self.cache.as_mut(),
+                now,
+            );
+            let after = self.stats();
+            let block_events = (
+                after.replays - before.replays,
+                after.recorded - before.recorded,
+            );
+            let _ = run_block_entity_tick_with_cache(
+                &mut self.level,
+                &mut self.ticks,
+                now,
+                self.cache.as_mut(),
+            );
+            self.events.extend(self.level.take_game_event_log());
+            block_events
+        }
+
+        fn sensor(&self) -> BlockState {
+            self.level.get(SENSOR)
+        }
+    }
+
+    /// 两台世界同步跑 `count` 刻，逐刻比感测体；返回每刻缓存那台方块事件段的
+    /// （重放次数，收下的记录数）。
+    fn run(plain: &mut Rig, cached: &mut Rig, now: &mut i64, count: usize) -> Vec<(u64, u64)> {
+        let mut block_events = Vec::with_capacity(count);
+        for _ in 0..count {
+            *now += 1;
+            block_events.push(cached.tick(*now));
+            plain.tick(*now);
+            assert_eq!(cached.sensor(), plain.sensor(), "tick {now}");
+        }
+        block_events
+    }
+
+    fn rigs() -> (Rig, Rig) {
+        (Rig::new(false), Rig::new(true))
+    }
+
+    /// 两台世界都放上或拿走活塞下面的红石块。
+    fn power(plain: &mut Rig, cached: &mut Rig, on: bool) {
+        let state = if on {
+            BlockState(blocks::REDSTONE_BLOCK)
+        } else {
+            BlockState::AIR
+        };
+        for rig in [plain, cached] {
+            rig.set(POWER_SOURCE, state);
+        }
+    }
+
+    /// 活塞伸出被缓存重放时，旁边新放的幽匿感测体照样收到 `BLOCK_ACTIVATE`，
+    /// 和解释执行逐刻一样：重放要按记录的位置再发一次游戏事件，投递给重放当时的监听者。
+    ///
+    /// A cached piston extension still reaches a sculk sensor placed nearby after the record
+    /// was taken, exactly like interpretation: replay re-emits the game event to the listeners
+    /// present at replay time.
+    #[test]
+    fn a_replayed_piston_still_vibrates_a_nearby_sculk_sensor() {
+        let (mut plain, mut cached) = rigs();
+        let mut now = 0;
+        // 第一轮没有感测体：伸出、收回各录一条。
+        power(&mut plain, &mut cached, true);
+        let extend = run(&mut plain, &mut cached, &mut now, 5);
+        assert_eq!(extend[0].1, 1, "没有监听者时伸出照常录下");
+        power(&mut plain, &mut cached, false);
+        run(&mut plain, &mut cached, &mut now, 5);
+        // 现在才放感测体：它所在的段不在录到的键里，第二次伸出照样命中。
+        for rig in [&mut plain, &mut cached] {
+            rig.place_sensor();
+        }
+        power(&mut plain, &mut cached, true);
+        let extend = run(&mut plain, &mut cached, &mut now, 10);
+        assert!(
+            extend[0].0 > 0,
+            "第二次伸出必须真的走缓存重放，不是解释执行：{:?}",
+            cached.stats()
+        );
+        assert_eq!(
+            plain.sensor().get(SCULK_SENSOR_PHASE),
+            SculkSensorPhase::Active,
+            "解释执行时感测体收到伸出的振动"
+        );
+        assert!(plain.sensor().get(POWER) > 0);
+        assert!(
+            plain
+                .events
+                .iter()
+                .any(|(event, _, _)| *event == GameEvent::BlockActivate)
+        );
+        assert_eq!(
+            cached.events, plain.events,
+            "重放发出的游戏事件和解释执行逐个相同"
+        );
+    }
+
+    /// 录制那一次事件真的投递给了监听者，这条记录就不收：监听者被改的状态没有可重放的
+    /// 表示，下一次同样的伸出照常解释执行，感测体和不开缓存时逐刻相同。
+    ///
+    /// When the recorded event actually reached a listener the record is dropped: the
+    /// listener's changed state has no replayable form, so the next identical extension is
+    /// interpreted and the sensor matches the uncached run tick for tick.
+    #[test]
+    fn a_piston_heard_while_recording_is_not_cached() {
+        let (mut plain, mut cached) = rigs();
+        for rig in [&mut plain, &mut cached] {
+            rig.place_sensor();
+        }
+        let mut now = 0;
+        for _ in 0..2 {
+            power(&mut plain, &mut cached, true);
+            let extend = run(&mut plain, &mut cached, &mut now, 5);
+            assert_eq!(extend[0], (0, 0), "感测体听见了伸出，不录也不重放");
+            power(&mut plain, &mut cached, false);
+            run(&mut plain, &mut cached, &mut now, 50);
+        }
+        assert!(
+            plain
+                .events
+                .iter()
+                .filter(|(event, _, _)| *event == GameEvent::BlockActivate)
+                .count()
+                == 2
+        );
+        assert_eq!(cached.events, plain.events);
     }
 }

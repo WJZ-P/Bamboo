@@ -228,23 +228,31 @@ impl Report {
                     world.put_entity_for_oracle(golem);
                     world.remove_entity(golem_id);
                 }
+                let mut fresh = Vec::new();
                 if case.name == "copper_golem_build" && tick == 1 {
-                    // 官方 `EntityTickList` 在刻末才把新生成的实体并进名单，
-                    // 所以这一刻生成的小傀儡要到下一刻才 tick。
                     let mut world = World::new(&mut level, &mut ticks);
-                    // 官方 `EntityTickList` 在刻末才把新生成的实体并进名单，
-                    // 所以这一刻生成的小傀儡要到下一刻才 tick。
-                    world.begin_entity_tick();
                     // 官方夹具直接调 `CarvedPumpkinBlock.onPlace`；Bamboo 侧同一步。
                     mc_bamboo_blocks::behaviour::machines::pumpkin::place_for_oracle(
                         &mut world,
                         build.above(),
                     );
-                    // 刻末合并 pending：`Level::end_entity_tick` 由下一次
-                    // `World::tick_entities` 开头补做，效果相同。
+                    // 官方夹具这一刻只 tick 原来那只傀儡，新建的傀儡也不进它的实体名单：
+                    // 这里先把新实体拿出表，tick 完再放回。
+                    // The official fixture ticks only the original golem and keeps the
+                    // built one off its entity list: take the new entities out for the tick.
+                    for id in world.entity_ids() {
+                        if id != golem_id
+                            && let Some(entity) = world.take_entity_for_oracle(id)
+                        {
+                            fresh.push(entity);
+                        }
+                    }
                 }
                 let mut world = World::new(&mut level, &mut ticks);
                 world.tick_entities();
+                for entity in fresh {
+                    world.put_entity_for_oracle(entity);
+                }
             }
             if tick == 1 {
                 spawned_this_tick = copper_spawns(&level, golem_id);

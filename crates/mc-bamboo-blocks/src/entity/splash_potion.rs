@@ -282,9 +282,9 @@ enum SplashTarget {
     Block,
     Mob(EntityUid),
     Player(EntityUid),
-    /// TNT 和下落方块。
+    /// 非活体：依附实体、载具、TNT、下落方块等。
     ///
-    /// Primed TNT and falling blocks.
+    /// Non-living targets: block-attached entities, vehicles, primed TNT, falling blocks, ...
     Other(EntityUid),
 }
 
@@ -334,14 +334,16 @@ fn find_hit(
         if other.removed || !bb.intersects(area) {
             return;
         }
+        // `Projectile.canHitEntity` → `canBeHitByProjectile()`。`AbstractThrownPotion` 不覆写
+        // `onHitEntity`：非活体（依附实体、载具、TNT 等）只是碎在那儿，滞留云落在它脚下。
+        // `Projectile.canHitEntity` → `canBeHitByProjectile()`. `AbstractThrownPotion` does not
+        // override `onHitEntity`: a non-living target only breaks the potion, and a lingering
+        // cloud lands at its feet.
         match &other.kind {
-            _ if other.is_redirectable_projectile() => {
-                consider(other.uid, bb, SplashTarget::Other(other.uid))
-            }
             KindPublic::Mob(mob) if mob.health > 0.0 => {
                 consider(other.uid, bb, SplashTarget::Mob(other.uid));
             }
-            KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {
+            _ if other.is_nonliving_projectile_target() => {
                 consider(other.uid, bb, SplashTarget::Other(other.uid));
             }
             _ => {}

@@ -179,7 +179,7 @@ fn a_dead_owner_loses_the_pearl_when_the_rule_is_on() {
     player.awaiting_respawn = true;
     remove_dead_owners_pearls(&mut region, true);
     assert!(region.players[&id].ender_pearls.is_empty());
-    assert!(region.entities.get(uid).unwrap().removed);
+    assert!(region.entities.get(uid).is_none(), "珍珠当场离表");
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn leaving_saves_the_pearl_and_removes_it_from_the_world() {
     assert_eq!(saved.len(), 1);
     remove_on_leave(&mut region, id);
     assert!(region.players[&id].ender_pearls.is_empty());
-    assert!(region.entities.get(uid).unwrap().removed);
+    assert!(region.entities.get(uid).is_none(), "珍珠当场离表");
     // 存档快照保留，重新上线时据此把珍珠放回世界。
     assert_eq!(region.players[&id].saved_ender_pearls, saved);
 }
