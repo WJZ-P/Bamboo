@@ -210,6 +210,12 @@ impl World<'_> {
 ///
 /// `ThrowableProjectile.tick`, after `commonTick`.
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    if !matches!(me.kind, EntityKind::SplashPotion(_)) {
+        return;
+    }
+    if me.first_tick {
+        super::thrown_egg::first_tick_bubble_columns(me, ctx);
+    }
     let blocks = ctx.blocks();
     let EntityKind::SplashPotion(potion) = &mut me.kind else {
         return;

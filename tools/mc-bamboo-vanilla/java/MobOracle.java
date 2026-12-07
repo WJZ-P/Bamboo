@@ -16385,7 +16385,8 @@ public final class MobOracle {
     private static int playThrownScenes(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : List.of("thrown_splash_harming", "thrown_lingering_poison", "thrown_experience_bottle",
-                "thrown_water_bottle", "thrown_creeper_cloud", "thrown_snowball_target", "thrown_arrow_button")) {
+                "thrown_water_bottle", "thrown_creeper_cloud", "thrown_snowball_target", "thrown_arrow_button",
+                "thrown_bubble_up", "thrown_bubble_down")) {
             if (only != null && !name.startsWith(only)) continue;
             boolean previousGrief = official.gameRules.get(GameRules.MOB_GRIEFING);
             if (name.equals("thrown_creeper_cloud")) setRule(official, GameRules.MOB_GRIEFING, false);
@@ -16434,12 +16435,29 @@ public final class MobOracle {
                             .setValue(net.minecraft.world.level.block.ButtonBlock.FACING, Direction.WEST));
                     watched.add(new BlockPos(1, 64, 0));
                 }
+                case "thrown_bubble_up", "thrown_bubble_down" -> {
+                    // 一排单格气泡柱（z = 0，x = -6、-4 … 4），底下灵魂沙 / 岩浆块，柱子 64–67 格，
+                    // 上面是空气：最上一格走 `onAboveBubbleColumn`，下面几格走 `onInsideBubbleColumn`。
+                    // A row of one-cell bubble columns (z = 0, x = -6, -4 … 4) over soul sand or
+                    // magma, cells 64-67 with air above: the top cell takes `onAboveBubbleColumn`,
+                    // the lower ones `onInsideBubbleColumn`.
+                    boolean down = name.equals("thrown_bubble_down");
+                    BlockState column = Blocks.BUBBLE_COLUMN.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.BubbleColumnBlock.DRAG_DOWN, down);
+                    for (int x = -6; x <= 4; x += 2) {
+                        level.blocks.put(BlockPos.asLong(x, 63, 0), down
+                                ? Blocks.MAGMA_BLOCK.defaultBlockState() : Blocks.SOUL_SAND.defaultBlockState());
+                        for (int y = 64; y <= 67; y++) {
+                            level.blocks.put(BlockPos.asLong(x, y, 0), column);
+                        }
+                    }
+                }
                 default -> { }
             }
             String blocks = blockArray(level.blocks);
             // 场景实体：`[种类, x, y, z, dx, dy, dz, 种子, 参数]`。种类 0 牛、1 僵尸、2 末影人、3 雪傀儡、
             // 4 美西螈、5 苦力怕、6 喷溅 / 滞留药水（参数是物品：0 伤害喷溅、1 毒滞留、2 水喷溅）、
-            // 7 附魔之瓶、8 雪球、9 箭。
+            // 7 附魔之瓶、8 雪球、9 箭、10 木棍掉落物、11 末影珍珠、12 盔甲架。
             List<double[]> spawns = new ArrayList<>();
             int ticks = 30;
             switch (name) {
@@ -16475,6 +16493,23 @@ public final class MobOracle {
                     spawns.add(new double[] {8, 0.5, 64.5, 0.5, 1.0, 0, 0, 71, 0});
                     ticks = 14;
                 }
+                case "thrown_bubble_up" -> {
+                    spawns.add(new double[] {10, -5.5, 64.2, 0.5, 0, 0, 0, 91, 0});
+                    spawns.add(new double[] {8, -3.5, 64.5, 0.5, 0, 0.3, 0, 92, 0});
+                    spawns.add(new double[] {11, -1.5, 64.5, 0.5, 0, 0.3, 0, 93, 0});
+                    spawns.add(new double[] {12, 0.5, 64.0, 0.5, 0, 0, 0, 94, 0});
+                    spawns.add(new double[] {0, 2.5, 67.0, 0.5, 0, 0, 0, 95, 0});
+                    spawns.add(new double[] {9, 4.5, 67.5, 0.5, 0, -0.4, 0, 96, 0});
+                    ticks = 80;
+                }
+                case "thrown_bubble_down" -> {
+                    spawns.add(new double[] {10, -5.5, 67.6, 0.5, 0, 0, 0, 101, 0});
+                    spawns.add(new double[] {8, -3.5, 67.5, 0.5, 0, 0.2, 0, 102, 0});
+                    spawns.add(new double[] {11, -1.5, 67.5, 0.5, 0, 0.2, 0, 103, 0});
+                    spawns.add(new double[] {0, 2.5, 67.0, 0.5, 0, 0, 0, 105, 0});
+                    spawns.add(new double[] {9, 4.5, 67.5, 0.5, 0, -0.2, 0, 106, 0});
+                    ticks = 60;
+                }
                 default -> {
                     spawns.add(new double[] {9, 0.5, 64.5, 0.5, 1.0, 0, 0, 81, 0});
                     ticks = 40;
@@ -16509,6 +16544,15 @@ public final class MobOracle {
                             level, s[1], s[2], s[3], new ItemStack(Items.EXPERIENCE_BOTTLE));
                     case 8 -> new net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball(
                             level, s[1], s[2], s[3], new ItemStack(Items.SNOWBALL));
+                    case 10 -> new net.minecraft.world.entity.item.ItemEntity(level, s[1], s[2], s[3],
+                            new ItemStack(Items.STICK), 0.0, 0.0, 0.0);
+                    case 11 -> {
+                        var pearl = new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl(
+                                EntityTypes.ENDER_PEARL, level);
+                        pearl.setItem(new ItemStack(Items.ENDER_PEARL));
+                        yield pearl;
+                    }
+                    case 12 -> new net.minecraft.world.entity.decoration.ArmorStand(level, s[1], s[2], s[3]);
                     default -> new net.minecraft.world.entity.projectile.arrow.Arrow(level, s[1], s[2], s[3],
                             new ItemStack(Items.ARROW), null);
                 };

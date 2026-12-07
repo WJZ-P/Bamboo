@@ -12,6 +12,7 @@
 pub mod area_effect_cloud;
 pub mod arrow;
 pub mod boat;
+pub mod bubble_column;
 pub mod ctx;
 pub mod cushion;
 pub mod decor;

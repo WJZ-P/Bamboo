@@ -18,7 +18,7 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
-    shape::{self, Aabb, CollisionContext},
+    shape::{Aabb, CollisionContext},
     state::{FluidState, SupportType},
 };
 
@@ -986,21 +986,11 @@ fn bubble_column_inside(
     pos: BlockPos,
     down: bool,
 ) {
-    let view = ctx.blocks();
-    let above = pos.above();
-    let open_above =
-        shape::collision_boxes(view.block_state(above), above, CollisionContext::Empty).is_empty()
-            && view.fluid_state(above).is_empty();
-    if !open_above {
+    if !super::bubble_column::open_above(ctx.blocks(), pos) {
         // `handleOnInsideBubbleColumn`：`canSimulateMovement()` 对船就是控制者不是玩家。
         // `handleOnInsideBubbleColumn`: for a boat `canSimulateMovement()` means no player drives.
         if !first_passenger_is_player(me) {
-            let y = if down {
-                mth::java_max(-0.3, me.delta.y - 0.03)
-            } else {
-                mth::java_min(0.7, me.delta.y + 0.06)
-            };
-            me.delta = Vec3::new(me.delta.x, y, me.delta.z);
+            me.delta = super::bubble_column::entity_speed(me.delta, down, false);
         }
         me.reset_fall_distance();
         return;

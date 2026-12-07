@@ -696,17 +696,20 @@ impl Entity {
                 {
                     triggers.cells.push((pos, state));
                 }
-                // `BubbleColumnBlock.entityInside` 只在 `isPrecise` 时起作用；这里只记船的，
-                // 别的实体的气泡柱效果不在范围里。
-                // `BubbleColumnBlock.entityInside` acts only when `isPrecise`; only boats are
-                // recorded here.
-                if boat
-                    && state.is(blocks::BUBBLE_COLUMN)
+                // `BubbleColumnBlock.entityInside` 只在 `isPrecise` 时起作用。船的覆写要用船
+                // 自己的状态，记下来交给船；别的实体当场改速度，粒子和世界随机数交给调用方。
+                // `BubbleColumnBlock.entityInside` acts only when `isPrecise`. Boats get the
+                // cells back for their own override; other entities change speed here and
+                // leave the particles and level-random draws to the caller.
+                if state.is(blocks::BUBBLE_COLUMN)
                     && (long_move || deflated.intersects(block_box(pos)))
                 {
-                    triggers
-                        .bubble_columns
-                        .push((pos, state.get(crate::state::DRAG)));
+                    let down = state.get(crate::state::DRAG);
+                    if boat {
+                        triggers.bubble_columns.push((pos, down));
+                    } else if self.bubble_column_inside(world, pos, down) {
+                        triggers.bubble_particles.push(pos);
+                    }
                 }
             }
             if self.remaining_fire_ticks > 0
@@ -818,6 +821,9 @@ pub(crate) struct InsideTriggers {
     /// 船穿过的气泡柱格子和它们的 `DRAG_DOWN`，按访问顺序。
     /// Bubble-column cells a boat went through, with their `DRAG_DOWN`, in visit order.
     bubble_columns: Vec<(BlockPos, bool)>,
+    /// 别的实体 `onAboveBubbleColumn` 要发粒子的格子，按访问顺序。
+    /// Cells where another entity's `onAboveBubbleColumn` sends particles, in visit order.
+    bubble_particles: Vec<BlockPos>,
 }
 
 impl InsideTriggers {
@@ -834,6 +840,9 @@ impl InsideTriggers {
     pub(crate) fn emit(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
         if let Some(pos) = self.sculk_sensor_step {
             ctx.emit(Command::StepOnSculkSensor { pos }, me);
+        }
+        for pos in self.bubble_particles {
+            ctx.emit(Command::BubbleColumnParticles { pos }, me);
         }
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |delay| ctx.enter_end_gateway(pos, delay));
@@ -855,6 +864,9 @@ impl InsideTriggers {
     ///
     /// Run directly when the caller already holds the `World`.
     pub(crate) fn apply(self, me: &mut Entity, world: &mut world::World) {
+        for pos in self.bubble_particles {
+            super::bubble_column::send_particles(world, pos);
+        }
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |_| EndGatewayBlockEntity::enter(world, pos));
         }
@@ -1093,7 +1105,8 @@ pub fn enclosed_in_air(bounds: Aabb, mut block_at: impl FnMut(BlockPos) -> Block
 /// `checkInsideBlocks` 访问到、实体确实在里面的格子，按访问顺序，每格一次，带着访问时的状态。
 ///
 /// 玩家的 `applyEffectsFromBlocks` 用它：调用方逐格分发 `entityInside`（蜘蛛网、细雪、甜浆果丛
-/// 的 `makeStuckInBlock`，甜浆果丛的伤害，压力板和绊线）。
+/// 的 `makeStuckInBlock`，甜浆果丛的伤害，压力板和绊线，气泡柱）。气泡柱只在 `isPrecise` 时
+/// 起作用，不精确的那次访问照样占掉这一格，但不交出去。
 ///
 /// The cells `checkInsideBlocks` finds the entity inside, in visit order, once each, with the state
 /// read at the visit. The player's `applyEffectsFromBlocks` dispatches `entityInside` per cell.
@@ -1104,6 +1117,7 @@ pub fn inside_cells(
     mut block_at: impl FnMut(BlockPos) -> BlockState,
 ) -> Vec<(BlockPos, BlockState)> {
     let mut inside = Vec::new();
+    let mut skipped = Vec::new();
     for segment in segments {
         let mut pos = segment.from;
         let delta = segment.to.subtract(segment.from);
@@ -1120,7 +1134,7 @@ pub fn inside_cells(
                             &mut box_at,
                             context,
                             &mut block_at,
-                            &mut inside,
+                            (&mut inside, &mut skipped),
                             max_iterations,
                         );
                         pos = to;
@@ -1134,7 +1148,7 @@ pub fn inside_cells(
                     &mut box_at,
                     context,
                     &mut block_at,
-                    &mut inside,
+                    (&mut inside, &mut skipped),
                     16,
                 );
             }
@@ -1146,7 +1160,7 @@ pub fn inside_cells(
                 &mut box_at,
                 context,
                 &mut block_at,
-                &mut inside,
+                (&mut inside, &mut skipped),
                 1,
             );
         }
@@ -1160,10 +1174,11 @@ fn inside_between(
     box_at: &mut impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     block_at: &mut impl FnMut(BlockPos) -> BlockState,
-    inside: &mut Vec<(BlockPos, BlockState)>,
+    (inside, skipped): (&mut Vec<(BlockPos, BlockState)>, &mut Vec<BlockPos>),
     max_iterations: i32,
 ) -> i32 {
     let deflated = box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
+    let long_move = from.distance_to_sqr(to) > 0.999_990_000_000_252_6 * 0.999_990_000_000_252_6;
     let mut iterations = 0;
     let mut visit = |pos: BlockPos, iteration: i32| -> bool {
         if iteration >= max_iterations {
@@ -1178,8 +1193,13 @@ fn inside_between(
         let bounds = box_at(from);
         let inside_block = shape::is_unit_cube(&inside_boxes)
             || bounds.collided_along_vector(to.subtract(from), &world_boxes(&inside_boxes, pos));
-        if inside_block && !inside.iter().any(|(seen, _)| *seen == pos) {
-            inside.push((pos, state));
+        if inside_block && !inside.iter().any(|(seen, _)| *seen == pos) && !skipped.contains(&pos) {
+            if state.is(blocks::BUBBLE_COLUMN) && !long_move && !deflated.intersects(block_box(pos))
+            {
+                skipped.push(pos);
+            } else {
+                inside.push((pos, state));
+            }
         }
         true
     };

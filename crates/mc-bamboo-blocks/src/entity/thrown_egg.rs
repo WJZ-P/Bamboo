@@ -295,18 +295,60 @@ enum EggTarget {
     Other,
 }
 
+/// `ThrowableProjectile.handleFirstTickBubbleColumn`：第一刻对碰撞箱里的每格气泡柱调
+/// `entityInside`（`isPrecise` 为真）。`findBlocksIn` 按区块 x、区块 z、段 y 走，段内按 y、z、x。
+///
+/// `ThrowableProjectile.handleFirstTickBubbleColumn`: on the first tick call `entityInside`
+/// (precise) for every bubble-column cell in the bounding box, in `findBlocksIn` order: chunk x,
+/// chunk z, section y, then y, z, x inside a section.
+pub(super) fn first_tick_bubble_columns(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    let bounds = me.bounding_box();
+    let min =
+        mc_bamboo_core::BlockPos::containing(Vec3::new(bounds.min_x, bounds.min_y, bounds.min_z));
+    let max =
+        mc_bamboo_core::BlockPos::containing(Vec3::new(bounds.max_x, bounds.max_y, bounds.max_z));
+    let view = ctx.blocks();
+    let mut columns = Vec::new();
+    for chunk_x in min.x >> 4..=max.x >> 4 {
+        for chunk_z in min.z >> 4..=max.z >> 4 {
+            for section_y in min.y >> 4..=max.y >> 4 {
+                for y in (section_y << 4).max(min.y)..=((section_y << 4) + 15).min(max.y) {
+                    for z in (chunk_z << 4).max(min.z)..=((chunk_z << 4) + 15).min(max.z) {
+                        for x in (chunk_x << 4).max(min.x)..=((chunk_x << 4) + 15).min(max.x) {
+                            let pos = mc_bamboo_core::BlockPos::new(x, y, z);
+                            let state = view.block_state(pos);
+                            if state.is(mc_bamboo_data::blocks::BUBBLE_COLUMN) {
+                                columns.push((pos, state.get(crate::state::DRAG)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (pos, down) in columns {
+        if me.bubble_column_inside(ctx.blocks(), pos, down) {
+            ctx.emit(Command::BubbleColumnParticles { pos }, me);
+        }
+    }
+}
+
 /// `ThrowableProjectile.tick`，在 `commonTick` 之后。
 ///
 /// `ThrowableProjectile.tick`, after `commonTick`.
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    if !matches!(me.kind, EntityKind::Egg(_)) {
+        return;
+    }
+    if me.first_tick {
+        first_tick_bubble_columns(me, ctx);
+    }
     let blocks = ctx.blocks();
     let EntityKind::Egg(egg) = &mut me.kind else {
         return;
     };
     egg.needs_sync = false;
     egg.sync_velocity = false;
-    // `handleFirstTickBubbleColumn` 没有建模，见 README 已知限制。
-    // `handleFirstTickBubbleColumn` is not modelled; see the README limitations.
     if !egg.no_gravity {
         me.delta = me.delta.add(Vec3::new(0.0, -egg.kind.gravity(), 0.0));
     }

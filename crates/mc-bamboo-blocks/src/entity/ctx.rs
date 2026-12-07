@@ -1651,6 +1651,14 @@ pub enum Command {
     FreezeWater {
         cells: Vec<BlockPos>,
     },
+    /// `Entity.sendBubbleColumnParticles`：在气泡柱这一格的上面发粒子，取 8 次世界随机数。
+    /// 并行模式落地时才取，次数不变。
+    ///
+    /// `Entity.sendBubbleColumnParticles`: particles above this bubble-column cell, drawing
+    /// eight level-random doubles; the parallel driver draws them at commit, same count.
+    BubbleColumnParticles {
+        pos: BlockPos,
+    },
     /// 灵魂疾行 `TICK` 的 `minecraft:soul` 粒子：服务端沿用既有粒子命令的做法，
     /// 消耗实体随机数但不单独发粒子包。
     ///
@@ -3088,6 +3096,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 }
             }
         }
+        Command::BubbleColumnParticles { pos } => super::bubble_column::send_particles(world, pos),
         Command::SoulSpeedParticles { .. } => {
             let _ = me.random.next_double();
             let _ = me.random.next_double();
