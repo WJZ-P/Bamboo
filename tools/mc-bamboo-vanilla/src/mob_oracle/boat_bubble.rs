@@ -1,11 +1,13 @@
 //! 船在气泡柱上的对拍：`AbstractBoat.onAboveBubbleColumn` 的随机数和 `SPLASH`、
-//! `Entity.onInsideBubbleColumn`、落回水面的 `doWaterSplashEffect`。官方侧场景见
-//! `MobOracle.playBoatBubble`；两侧都不滤事件。
+//! `Entity.onInsideBubbleColumn`、落回水面的 `doWaterSplashEffect`；再加水里漂和冰上滑的两道，
+//! 看服务端自己跑的 `Entity.move` 发的 `SWIM` / `STEP`。官方侧场景见 `MobOracle.playBoatBubble`；
+//! 两侧都不滤事件。
 //!
 //! Oracle replays for a boat on bubble columns: the draws and `SPLASH` of
 //! `AbstractBoat.onAboveBubbleColumn`, `Entity.onInsideBubbleColumn` and the
-//! `doWaterSplashEffect` on falling back. The reference scene is `MobOracle.playBoatBubble`;
-//! neither side filters events.
+//! `doWaterSplashEffect` on falling back, plus a boat drifting on water and one sliding on ice
+//! for the `SWIM` / `STEP` of a server-run `Entity.move`. The reference scene is
+//! `MobOracle.playBoatBubble`; neither side filters events.
 
 use super::*;
 
@@ -37,15 +39,29 @@ impl Report {
         let name = case.name.as_str();
         let down = name == "boat_bubble_down";
         let edge = name == "boat_bubble_edge";
+        // 没有气泡柱的两道：水里漂（`SWIM`）和冰上滑（`STEP`）。
+        // Two cases without columns: drifting on water (`SWIM`) and sliding on ice (`STEP`).
+        let drift = name == "boat_bubble_drift";
+        let slide = name == "boat_bubble_slide";
         let mut level = super::arrow_deflect::projectile_level(1 << 24);
         let column = BlockState(blocks::BUBBLE_COLUMN).with(DRAG, down);
-        for x in -4_i32..=4 {
+        if slide {
+            for x in -4_i32..=4 {
+                for z in -4_i32..=40 {
+                    level
+                        .blocks
+                        .insert(BlockPos::new(x, 63, z), BlockState(blocks::ICE));
+                }
+            }
+        }
+        for x in (-4_i32..=4).filter(|_| !slide) {
             for z in -4_i32..=4 {
-                let in_column = if edge {
-                    x == 0 && z == 0
-                } else {
-                    x.abs() <= 1 && z.abs() <= 1
-                };
+                let in_column = !drift
+                    && if edge {
+                        x == 0 && z == 0
+                    } else {
+                        x.abs() <= 1 && z.abs() <= 1
+                    };
                 let floor = match (in_column, down) {
                     (false, _) => blocks::STONE,
                     (true, true) => blocks::MAGMA_BLOCK,
@@ -69,9 +85,18 @@ impl Report {
         ticks.set_time(1000);
         let uid = {
             let mut world = World::new(&mut level, &mut ticks);
-            let x = if edge { 1.0 } else { 0.5 };
-            let uid = world.spawn_entity(Entity::boat(ids::OAK_BOAT, Vec3::new(x, 64.9, 0.5)));
-            world.with_entity_mut(uid, &mut |entity| entity.random = JavaRandom::new(4242));
+            let (position, delta) = if drift || slide {
+                let y = if slide { 64.0 } else { 64.9 };
+                (Vec3::new(0.5, y, -3.5), Vec3::new(0.0, 0.0, 0.5))
+            } else {
+                let x = if edge { 1.0 } else { 0.5 };
+                (Vec3::new(x, 64.9, 0.5), Vec3::default())
+            };
+            let uid = world.spawn_entity(Entity::boat(ids::OAK_BOAT, position));
+            world.with_entity_mut(uid, &mut |entity| {
+                entity.random = JavaRandom::new(4242);
+                entity.delta = delta;
+            });
             uid
         };
 

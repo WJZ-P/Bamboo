@@ -30889,21 +30889,36 @@ public final class MobOracle {
      * final draw from the boat's random.
      */
     private static int playBoatBubble(Official official, Writer out, String only) throws Exception {
-        String[] names = {"boat_bubble_up", "boat_bubble_down", "boat_bubble_edge"};
+        String[] names = {"boat_bubble_up", "boat_bubble_down", "boat_bubble_edge",
+                "boat_bubble_drift", "boat_bubble_slide"};
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean down = name.equals("boat_bubble_down");
             boolean edge = name.equals("boat_bubble_edge");
+            // 没有气泡柱的两道：水里漂（`SWIM`）和冰上滑（`STEP`），看服务端自己跑的
+            // `Entity.move` 发的移动事件。
+            // Two cases without columns: drifting on water (`SWIM`) and sliding on ice
+            // (`STEP`), for the movement events of a server-run `Entity.move`.
+            boolean drift = name.equals("boat_bubble_drift");
+            boolean slide = name.equals("boat_bubble_slide");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
             world.gameEventDetailLog = new ArrayList<>();
             BlockState column = Blocks.BUBBLE_COLUMN.defaultBlockState()
                     .setValue(net.minecraft.world.level.block.BubbleColumnBlock.DRAG_DOWN, down);
-            for (int x = -4; x <= 4; x++) {
+            if (slide) {
+                for (int x = -4; x <= 4; x++) {
+                    for (int z = -4; z <= 40; z++) {
+                        world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.ICE.defaultBlockState());
+                    }
+                }
+            }
+            for (int x = -4; x <= 4 && !slide; x++) {
                 for (int z = -4; z <= 4; z++) {
-                    boolean inColumn = edge ? x == 0 && z == 0 : Math.abs(x) <= 1 && Math.abs(z) <= 1;
+                    boolean inColumn = !drift
+                            && (edge ? x == 0 && z == 0 : Math.abs(x) <= 1 && Math.abs(z) <= 1);
                     BlockState floor = !inColumn ? Blocks.STONE.defaultBlockState()
                             : down ? Blocks.MAGMA_BLOCK.defaultBlockState() : Blocks.SOUL_SAND.defaultBlockState();
                     world.blocks.put(BlockPos.asLong(x, 60, z), floor);
@@ -30916,7 +30931,12 @@ public final class MobOracle {
             world.nextId = FIRST_ID;
             var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
                     EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
-            boat.setPos(edge ? 1.0 : 0.5, 64.9, 0.5);
+            if (drift || slide) {
+                boat.setPos(0.5, slide ? 64.0 : 64.9, -3.5);
+                boat.setDeltaMovement(0.0, 0.0, 0.5);
+            } else {
+                boat.setPos(edge ? 1.0 : 0.5, 64.9, 0.5);
+            }
             boat.setId(FIRST_ID);
             setRandom(boat, 4242L);
             world.tracked.add(boat);

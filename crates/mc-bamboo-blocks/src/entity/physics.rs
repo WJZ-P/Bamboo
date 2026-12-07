@@ -298,7 +298,7 @@ impl Entity {
             legacy_state: effect_state,
         };
         if client_controls {
-            super::boat::emit_movement(self, ctx, movement);
+            super::boat::emit_movement(self, ctx, &moved);
         } else if matches!(self.kind, EntityKind::Minecart(_)) {
             // 活塞、潜影贝推的矿车也走 `Entity.move` 的移动事件；矿车自己一刻里的移动在
             // `minecart::move_minecart` 里发（那时 `kind` 暂时换掉了）。

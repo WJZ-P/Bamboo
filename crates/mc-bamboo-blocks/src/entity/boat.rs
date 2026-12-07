@@ -26,6 +26,7 @@ use super::{
     Entity, EntityPublic, EntityUid, KindPublic,
     ctx::{BlockView, Command, EntityCtx},
     item::{apply_current, flow_vector, friction},
+    physics::Moved,
 };
 
 /// 桨每次前进的角度，官方 `PADDLE_SPEED`（π/8 的 f32，位模式与字面量 `0.3926991f` 相同）。
@@ -496,44 +497,25 @@ pub fn passenger_attachment_point(
     )
 }
 
-pub(crate) fn emit_movement(me: &mut Entity, ctx: &mut dyn EntityCtx, delta: Vec3) {
-    use crate::game_event::{GameEvent, dispatch::EventContext};
-    let pos = me.on_pos(ctx.blocks(), 1.0e-5);
-    let state = ctx.blocks().block_state(pos);
-    let climbing = state.is_tagged(mc_bamboo_data::tags::block_tags::CLIMBABLE)
-        || state.is(mc_bamboo_data::blocks::POWDER_SNOW);
-    let super::EntityKind::Boat(boat) = &mut me.kind else {
+/// `Entity.move` 末尾的移动事件：船是 `MovementEmission.EVENTS`，不是乘客时发 `STEP` /
+/// `SWIM`。玩家开的船状态在 `kind` 里。
+///
+/// The movement events at the end of `Entity.move`: boats are `MovementEmission.EVENTS` and
+/// post `STEP` / `SWIM` unless riding. A player-driven boat keeps its state in `kind`.
+pub(crate) fn emit_movement(me: &mut Entity, ctx: &mut dyn EntityCtx, moved: &Moved) {
+    let super::EntityKind::Boat(boat) = &me.kind else {
         return;
     };
-    let length = if climbing {
-        delta.length()
-    } else {
-        (delta.x * delta.x + delta.z * delta.z).sqrt()
-    };
-    boat.move_dist += (length * f64::from(0.6_f32)) as f32;
-    if boat.move_dist <= boat.next_step || state.is_air() {
+    if me.vehicle.is_some() {
         return;
     }
-    let (event, affected_state) = if me.on_ground || climbing {
-        (GameEvent::Step, Some(state))
-    } else if me.in_water {
-        (GameEvent::Swim, None)
-    } else {
-        return;
-    };
-    boat.next_step = (boat.move_dist as i32).wrapping_add(1) as f32;
-    ctx.emit(
-        super::ctx::Command::GameEvent {
-            event,
-            position: me.position,
-            context: EventContext {
-                source_entity: Some(me.id),
-                affected_state,
-                ..Default::default()
-            },
-        },
-        me,
-    );
+    let (mut move_dist, mut next_step) = (boat.move_dist, boat.next_step);
+    let event = me.movement_events(ctx.blocks(), (&mut move_dist, &mut next_step), false, moved);
+    if let super::EntityKind::Boat(boat) = &mut me.kind {
+        boat.move_dist = move_dist;
+        boat.next_step = next_step;
+    }
+    me.emit_movement_event(ctx, event);
 }
 
 /// 船的一刻，`AbstractBoat.tick` 的服务端路径：状态判定、漂浮物理、移动、气泡柱、
@@ -594,7 +576,19 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         float_boat(&mut boat, me, view, had_status);
         // `AbstractBoat.checkFallDamage`：记的是 `move` 碰撞清零之前的速度 y。
         boat.last_yd = me.delta.y;
-        me.move_entity(ctx, me.delta);
+        // 服务端自己跑的 `move` 也发移动事件；这时船的状态在局部副本里。
+        // A server-run `move` posts movement events too; the boat state is in the local copy.
+        if let Some(moved) = me.move_entity(ctx, me.delta)
+            && me.vehicle.is_none()
+        {
+            let event = me.movement_events(
+                ctx.blocks(),
+                (&mut boat.move_dist, &mut boat.next_step),
+                false,
+                &moved,
+            );
+            me.emit_movement_event(ctx, event);
+        }
     } else {
         me.delta = Vec3::default();
         boat.delta_rotation = 0.0;
