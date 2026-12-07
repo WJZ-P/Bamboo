@@ -113,6 +113,7 @@ import net.minecraft.world.item.MobBucketItem;
 import net.minecraft.world.item.HoneycombItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.Instrument;
 import net.minecraft.world.item.JukeboxSong;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.SolidBucketItem;
@@ -335,6 +336,7 @@ public final class Extractor {
             root.add("attributeDefaults", attributeDefaults());
             root.add("componentEnums", componentEnums());
             root.add("jukeboxSongs", jukeboxSongs(layers.compositeAccess()));
+            root.add("instruments", instruments(layers.compositeAccess()));
             root.add("worldgen", worldgen(layers.compositeAccess()));
             root.add("mobSpawns", mobSpawns(layers.compositeAccess()));
             root.add("dimensions", dimensions(layers.compositeAccess()));
@@ -431,6 +433,29 @@ public final class Extractor {
             JsonObject object = new JsonObject();
             object.addProperty("length", song.value().lengthInSeconds());
             object.addProperty("output", song.value().comparatorOutput());
+            array.add(object);
+        }
+        return array;
+    }
+
+    /**
+     * `minecraft:instrument` 注册表，按注册表 ID 排序。山羊角吹响时读声音、时长、范围和耐久消耗。
+     * 声音是注册过的音效时给 `sound_event` 的注册表 ID。
+     */
+    private static JsonArray instruments(RegistryAccess registries) {
+        Registry<Instrument> registry = registries.lookupOrThrow(Registries.INSTRUMENT);
+        List<Holder.Reference<Instrument>> instruments = new ArrayList<>();
+        registry.listElements().forEach(instruments::add);
+        instruments.sort(Comparator.comparingInt(instrument -> registry.getId(instrument.value())));
+        JsonArray array = new JsonArray();
+        for (Holder.Reference<Instrument> instrument : instruments) {
+            Instrument value = instrument.value();
+            JsonObject object = new JsonObject();
+            object.addProperty("name", instrument.key().identifier().toString());
+            object.addProperty("sound", BuiltInRegistries.SOUND_EVENT.getId(value.soundEvent().value()));
+            object.addProperty("useDuration", value.useDuration());
+            object.addProperty("range", value.range());
+            object.addProperty("durabilityDamage", value.durabilityDamage());
             array.add(object);
         }
         return array;

@@ -15,6 +15,7 @@ pub mod entity_types;
 pub mod environment;
 pub mod gamerules;
 pub mod heightmaps;
+pub mod instruments;
 pub mod item_components;
 pub mod item_damage;
 pub mod items;

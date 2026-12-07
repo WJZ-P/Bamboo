@@ -138,6 +138,9 @@ pub struct Extracted {
     /// `minecraft:jukebox_song`，按注册表 ID 排列。旧的提取结果没有这一项。
     #[serde(default)]
     pub jukebox_songs: Vec<ExtractedJukeboxSong>,
+    /// `minecraft:instrument`，按注册表 ID 排列。旧的提取结果没有这一项。
+    #[serde(default)]
+    pub instruments: Vec<ExtractedInstrument>,
     /// 世界生成的数据：噪声参数、密度函数、维度设置和多噪声群系预设，原样是 JSON。
     pub worldgen: serde_json::Value,
     /// `Item.getCraftingRemainder()`，和物品注册表对齐。没有余料的是 `null`。
@@ -346,6 +349,18 @@ pub struct GameRuleFact {
 pub struct ExtractedJukeboxSong {
     pub length: f32,
     pub output: i32,
+}
+
+/// 一种乐器（山羊角）：`Instrument` 的声音、吹奏时长（秒）、范围和耐久消耗。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedInstrument {
+    pub name: String,
+    /// `sound_event` 的注册表 ID。
+    pub sound: i32,
+    pub use_duration: f32,
+    pub range: f32,
+    pub durability_damage: i32,
 }
 
 /// 按 ID 查表的枚举：连续的只有常量个数，稀疏的是整张 ID 表。
@@ -1824,6 +1839,8 @@ pub struct VersionData {
     pub item_components: Vec<String>,
     /// `minecraft:jukebox_song`，按注册表 ID 排列。
     pub jukebox_songs: Vec<ExtractedJukeboxSong>,
+    /// `minecraft:instrument`，按注册表 ID 排列。
+    pub instruments: Vec<ExtractedInstrument>,
     /// 世界生成的数据，原样写进 `mc-bamboo-data` 的 `worldgen.json`。
     pub worldgen: serde_json::Value,
     /// `Item.getCraftingRemainder()`，和物品注册表对齐。
@@ -1965,6 +1982,7 @@ fn read_version_data(
         item_components: extracted.item_components,
         crafting_remainders: extracted.crafting_remainders,
         jukebox_songs: extracted.jukebox_songs,
+        instruments: extracted.instruments,
         worldgen: extracted.worldgen,
         game_rules: extracted.game_rules,
         biomes: extracted.biomes,

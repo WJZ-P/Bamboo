@@ -9,3 +9,6 @@ pub const BEES_STAY_IN_HIVE_END_TICK: i64 = 23460;
 /// 主世界「嘎枝之心激活」时间线的关键帧。
 pub const CREAKING_ACTIVE_START_TICK: i64 = 12600;
 pub const CREAKING_ACTIVE_END_TICK: i64 = 23401;
+/// 主世界「眼眸花张开」时间线的关键帧。这条轨迹是覆盖，不是 `or`。
+pub const EYEBLOSSOM_OPEN_START_TICK: i64 = 12600;
+pub const EYEBLOSSOM_OPEN_END_TICK: i64 = 23401;
