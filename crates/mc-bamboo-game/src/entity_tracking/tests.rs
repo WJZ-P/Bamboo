@@ -76,6 +76,49 @@ fn boat_syncs_its_silent_flag() {
     assert_eq!(boat_default_data(4), Some(EntityData::Silent(false)));
 }
 
+/// 静音的掉落物和烟花同步 4 号 `DATA_SILENT`，排在物品（8 号）前面；不静音时不发，变回默认时
+/// 发 `false`。改坏确认：跟踪层不看这两种实体的 `silent` 时这条失败。
+///
+/// Silent dropped items and fireworks sync `DATA_SILENT` (4) ahead of the item (8); loud ones
+/// send nothing, and returning to the default sends `false`.
+#[test]
+fn items_and_fireworks_sync_their_silent_flag() {
+    use mc_bamboo_blocks::entity::{Entity, EntityKind, firework_rocket::FireworkShot};
+
+    let stone = ItemStack::new(mc_bamboo_data::items::STONE, 1);
+    let rocket = ItemStack::new(mc_bamboo_data::items::FIREWORK_ROCKET, 1);
+    let item = Entity::ground_item(Vec3::new(0.5, 64.0, 0.5), stone.clone());
+    let firework = Entity::firework_rocket(&FireworkShot {
+        position: Vec3::new(0.5, 64.0, 0.5),
+        owner: None,
+        owner_uuid: None,
+        item: rocket.clone(),
+        shot_at_angle: false,
+        attached_to_target: None,
+        shoot: None,
+    });
+    for (mut entity, stack) in [(item, stone), (firework, rocket)] {
+        let loud_row = entity.clone().split();
+        let loud = Snapshot::of(&loud_row.public).data;
+        assert_eq!(loud.pairing_values(), vec![EntityData::Item(stack.clone())]);
+        assert_eq!(
+            default_entity_data(&loud, 4),
+            Some(EntityData::Silent(false))
+        );
+        match &mut entity.kind {
+            EntityKind::Item(ground) => ground.silent = true,
+            EntityKind::FireworkRocket(rocket) => rocket.silent = true,
+            _ => unreachable!(),
+        }
+        let silent_row = entity.split();
+        let silent = Snapshot::of(&silent_row.public).data;
+        assert_eq!(
+            silent.pairing_values(),
+            vec![EntityData::Silent(true), EntityData::Item(stack)]
+        );
+    }
+}
+
 /// 矿车同步 `VehicleEntity` 的 8/9/10（与船共用）和自己的 11/12/13，静音时还有 4 号
 /// `DATA_SILENT`；全是默认值时一条都不发。
 ///
@@ -270,6 +313,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
                 age: 0,
                 health: 5,
                 target: None,
+                silent: false,
             },
             KindState::Item(ItemState {
                 bob_offs: 0.0,
@@ -1062,7 +1106,13 @@ fn in_place_pairing_comparison_agrees_with_recomputing() {
         ItemStack::new(mc_bamboo_data::items::DIRT, 1),
         tagged,
     ];
-    let mut kinds: Vec<KindData<'_>> = stacks.iter().map(KindData::Item).collect();
+    let mut kinds: Vec<KindData<'_>> = stacks
+        .iter()
+        .map(|stack| KindData::Item {
+            stack,
+            silent: false,
+        })
+        .collect();
     for value in [0, 1, 7] {
         kinds.push(KindData::ExperienceOrb { value });
     }
@@ -2246,7 +2296,13 @@ fn non_mob_metadata_resets_use_matching_serializers() {
     // 2. 其他非生物实体回默认时的槽位与序列化器。
     let empty_stack = ItemStack::empty();
     assert_eq!(
-        default_entity_data(&KindData::Item(&empty_stack), 8),
+        default_entity_data(
+            &KindData::Item {
+                stack: &empty_stack,
+                silent: false,
+            },
+            8
+        ),
         Some(EntityData::Item(ItemStack::empty()))
     );
     assert_eq!(
@@ -2280,6 +2336,7 @@ fn non_mob_metadata_resets_use_matching_serializers() {
         shot_at_angle: false,
         needs_sync: false,
         sync_velocity: false,
+        silent: false,
     };
     // 烟花的物品官方缺省是一枚烟花、总算非默认值，配对时总发，不回默认。
     // A firework's item defaults to one rocket and is always non-default: always

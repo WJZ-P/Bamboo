@@ -1227,6 +1227,14 @@ pub fn push(world: &mut World, uid: EntityUid) {
 /// `kill` (emits `ENTITY_DIE`) then plays `LEAD_UNTIED`; leashed mobs drop their leads
 /// on their next `tickLeash`.
 fn hurt_leash_knot(world: &mut World, entity: &mut Entity, source: HangingHurt) -> bool {
+    let EntityKind::LeashKnot(knot) = &entity.kind else {
+        return false;
+    };
+    // `BlockAttachedEntity.hurtServer` 先看 `isInvulnerableToBase`，再看 `mobGriefing`。
+    // `BlockAttachedEntity.hurtServer` checks `isInvulnerableToBase` before `mobGriefing`.
+    if refused_by_invulnerable(knot.invulnerable, source) {
+        return false;
+    }
     if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
         return false;
     }

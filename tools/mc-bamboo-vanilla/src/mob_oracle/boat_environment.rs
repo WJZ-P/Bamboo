@@ -266,11 +266,12 @@ pub(super) struct ItemEnvironmentCase {
 }
 
 impl Report {
-    /// 一块圆石泡在一格岩浆里，只 tick 物品 4 刻；`_tenth` 从第 9 刻开始数。官方侧场景见
-    /// `MobOracle.playItemEnvironment`。
+    /// 一块圆石泡在一格岩浆里，只 tick 物品 4 刻；`_tenth` 从第 9 刻开始数，`_silent` 的物品静音。
+    /// 官方侧场景见 `MobOracle.playItemEnvironment`。
     ///
     /// A cobblestone item sitting in one lava cell; only the item ticks, for 4 ticks. `_tenth`
-    /// starts counting from tick 9. The reference scene is `MobOracle.playItemEnvironment`.
+    /// starts counting from tick 9 and `_silent` mutes the item. The reference scene is
+    /// `MobOracle.playItemEnvironment`.
     pub(super) fn replay_item_environment(&mut self, case: &ItemEnvironmentCase) {
         use mc_bamboo_blocks::{
             BlockTicks, World,
@@ -282,6 +283,7 @@ impl Report {
         self.cases += 1;
         let name = case.name.as_str();
         let tenth = name.ends_with("_tenth");
+        let silent = name.ends_with("_silent");
         let mut level = super::arrow_deflect::projectile_level(1 << 24);
         level
             .entities
@@ -310,6 +312,9 @@ impl Report {
                 e.delta = Vec3::default();
                 if tenth {
                     e.tick_count = 9;
+                }
+                if let EntityKind::Item(ground) = &mut e.kind {
+                    ground.silent = silent;
                 }
             });
             let _ = world.drain_effects();

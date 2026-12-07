@@ -983,7 +983,7 @@ fn try_attack_hanging(
         mc_bamboo_blocks::entity::KindPublic::Painting(p) => p.pos,
         mc_bamboo_blocks::entity::KindPublic::ItemFrame(f) => f.pos,
         mc_bamboo_blocks::entity::KindPublic::Cushion(c) => c.pos,
-        mc_bamboo_blocks::entity::KindPublic::LeashKnot { pos } => *pos,
+        mc_bamboo_blocks::entity::KindPublic::LeashKnot { pos, .. } => *pos,
         _ => return false,
     };
     let is_cushion = matches!(
@@ -2665,7 +2665,9 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
                 (_, KindState::ItemFrame(frame)) if !frame.invulnerable => {
                     (attached(false), 0.0, Some(frame.pos))
                 }
-                (KindPublic::LeashKnot { pos }, _) => (attached(false), 0.0, Some(*pos)),
+                (KindPublic::LeashKnot { pos, invulnerable }, _) if !invulnerable => {
+                    (attached(false), 0.0, Some(*pos))
+                }
                 (KindPublic::Cushion(seat), _) if !seat.base.invulnerable => {
                     (attached(true), 0.0, Some(seat.pos))
                 }
@@ -4494,6 +4496,33 @@ mod tests {
                 .public_at(painting)
                 .is_some_and(|public| !public.removed)
         );
+    }
+
+    /// 拴绳结和画一样：`Invulnerable` 时 `isInvulnerableToPiercingWeapon`，矛的射线穿过去；
+    /// 不无敌的一刺就掉。改坏确认：候选不看拴绳结的 `invulnerable` 时这条失败。
+    ///
+    /// Leash knots work like paintings: an `Invulnerable` one is
+    /// `isInvulnerableToPiercingWeapon` and the spear ray passes through, while a vulnerable
+    /// one breaks on the first stab.
+    #[test]
+    fn a_spear_stab_passes_through_an_invulnerable_leash_knot() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        for invulnerable in [false, true] {
+            let (mut region, id) = spear_region(GameMode::Survival);
+            let mut entity = Entity::leash_knot(BlockPos::new(0, 65, 1));
+            if let EntityKind::LeashKnot(knot) = &mut entity.kind {
+                knot.invulnerable = invulnerable;
+            }
+            let knot = region.entities.spawn(entity);
+
+            on_stab(&mut region, id);
+
+            let alive = region
+                .entities
+                .public_at(knot)
+                .is_some_and(|public| !public.removed);
+            assert_eq!(alive, invulnerable);
+        }
     }
 
     /// 官方 `ApplyMobEffect` 对节肢杀手的三次取数全来自受害者自己的随机源，

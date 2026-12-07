@@ -95,6 +95,7 @@ impl GroundItem {
             thrower: None,
             item_destroy_pending: false,
             invulnerable_time: 0,
+            silent: false,
         }
     }
 
@@ -634,13 +635,15 @@ impl Entity {
         }
         self.ignite_for_seconds(LAVA_FIRE_SECONDS);
         let hurt = self.item_hurt_in_tick(ctx, DamageKind::Lava, LAVA_DAMAGE);
-        let health = self.ground().map(|item| item.health).unwrap_or(0);
-        // `ItemEntity.shouldPlayLavaHurtSound`：烧没了或者每 10 刻一次；声音在物品此刻的位置，
-        // 音源是 `ItemEntity.getSoundSource()` 的 `AMBIENT`，音高取实体随机数。
-        // `ItemEntity.shouldPlayLavaHurtSound`: when burnt up or every 10 ticks; the sound plays
-        // at the item's current position on `ItemEntity.getSoundSource()`'s `AMBIENT`, with a
-        // pitch from the entity random.
-        if hurt && (health <= 0 || self.tick_count % 10 == 0) {
+        let (health, silent) = self
+            .ground()
+            .map_or((0, false), |item| (item.health, item.silent));
+        // `ItemEntity.shouldPlayLavaHurtSound`：烧没了或者每 10 刻一次；静音的物品连音高的随机数
+        // 都不取。声音在物品此刻的位置，音源是 `ItemEntity.getSoundSource()` 的 `AMBIENT`。
+        // `ItemEntity.shouldPlayLavaHurtSound`: when burnt up or every 10 ticks; a silent item
+        // does not even draw the pitch. The sound plays at the item's current position on
+        // `ItemEntity.getSoundSource()`'s `AMBIENT`.
+        if hurt && (health <= 0 || self.tick_count % 10 == 0) && !silent {
             let pitch = 2.0 + self.random.next_float() * 0.4;
             ctx.emit(
                 Command::PlaySound {

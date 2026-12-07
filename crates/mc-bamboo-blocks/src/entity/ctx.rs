@@ -1347,7 +1347,7 @@ pub trait EntityCtx {
                 center.z + 1.0,
             ),
             &mut |entity| {
-                if matches!(entity.kind, super::KindPublic::LeashKnot{pos: p} if p == pos) {
+                if matches!(entity.kind, super::KindPublic::LeashKnot{pos: p, ..} if p == pos) {
                     found = Some(entity.uid);
                 }
             },

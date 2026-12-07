@@ -193,14 +193,21 @@ pub enum KindPublic {
         age: i32,
         health: i32,
         target: Option<[u8; 16]>,
+        /// `Entity.isSilent`：同步 `DATA_SILENT`，存档写 `Silent`。
+        /// `Entity.isSilent`: synced as `DATA_SILENT` and saved as `Silent`.
+        silent: bool,
     },
     /// 经验球：同步只需要 `Value`。
     ExperienceOrb {
         value: i32,
     },
-    /// 拴绳结：同步只需要它的位置（`add_entity` 的 data 是 0）。
+    /// 拴绳结：同步只需要它的位置（`add_entity` 的 data 是 0）；`invulnerable` 给矛和伤害判断读。
+    ///
+    /// A leash knot: syncing only needs its position (`add_entity` data 0); spears and
+    /// damage read `invulnerable`.
     LeashKnot {
         pos: BlockPos,
+        invulnerable: bool,
     },
     /// 画：位置、朝向和变体 ID。
     ///
@@ -781,6 +788,7 @@ impl EntityRow {
                     age,
                     health,
                     target,
+                    silent,
                     ..
                 },
                 KindState::Item(private),
@@ -795,12 +803,13 @@ impl EntityRow {
                 target,
                 item_destroy_pending: false,
                 invulnerable_time: private.invulnerable_time,
+                silent,
             }),
             (KindPublic::ExperienceOrb { value }, KindState::ExperienceOrb(mut orb)) => {
                 orb.value = value;
                 EntityKind::ExperienceOrb(orb)
             }
-            (KindPublic::LeashKnot { pos: _ }, KindState::LeashKnot(knot)) => {
+            (KindPublic::LeashKnot { .. }, KindState::LeashKnot(knot)) => {
                 EntityKind::LeashKnot(knot)
             }
             (KindPublic::Painting(_), KindState::Painting(painting)) => {
@@ -949,6 +958,7 @@ impl Entity {
                     age,
                     health,
                     target,
+                    silent,
                     ..
                 },
                 KindState::Item(private),
@@ -963,12 +973,13 @@ impl Entity {
                 target: *target,
                 item_destroy_pending: false,
                 invulnerable_time: private.invulnerable_time,
+                silent: *silent,
             }),
             (KindPublic::ExperienceOrb { value }, KindState::ExperienceOrb(mut orb)) => {
                 orb.value = *value;
                 EntityKind::ExperienceOrb(orb)
             }
-            (KindPublic::LeashKnot { pos: _ }, KindState::LeashKnot(knot)) => {
+            (KindPublic::LeashKnot { .. }, KindState::LeashKnot(knot)) => {
                 EntityKind::LeashKnot(knot)
             }
             (KindPublic::Painting(_), KindState::Painting(painting)) => {
@@ -1118,6 +1129,7 @@ impl Entity {
                     age: data.age,
                     health: data.health,
                     target: data.target,
+                    silent: data.silent,
                 },
                 KindState::Item(ItemState {
                     bob_offs: data.bob_offs,
@@ -1131,7 +1143,10 @@ impl Entity {
                 KindState::ExperienceOrb(orb),
             ),
             EntityKind::LeashKnot(knot) => (
-                KindPublic::LeashKnot { pos: knot.pos },
+                KindPublic::LeashKnot {
+                    pos: knot.pos,
+                    invulnerable: knot.invulnerable,
+                },
                 KindState::LeashKnot(knot),
             ),
             EntityKind::Painting(painting) => (

@@ -161,6 +161,12 @@ impl FallingBlock {
 pub struct LeashKnot {
     /// `BlockAttachedEntity.pos`：挂着的栅栏那一格。
     pub pos: BlockPos,
+    /// `Entity.invulnerable`（存档 `Invulnerable`）：为真时 `hurtServer` 只认创造模式玩家和
+    /// `#bypasses_invulnerability` 的伤害。
+    ///
+    /// `Entity.invulnerable` (saved as `Invulnerable`): when set, `hurtServer` only accepts
+    /// creative players and `#bypasses_invulnerability` damage.
+    pub invulnerable: bool,
 }
 
 /// 点燃的 TNT，对应 `PrimedTnt`。
@@ -238,6 +244,11 @@ pub struct GroundItem {
     /// bypass invulnerability; `commonTick` counts it down and saves write
     /// `invulnerable_time`. A cushion broken by lightning gives its drop 20.
     pub invulnerable_time: i32,
+    /// `Entity.isSilent`（`DATA_SILENT`）：静音的物品不播岩浆烧灼声，存档写 `Silent`。
+    ///
+    /// `Entity.isSilent` (`DATA_SILENT`): a silent item skips the lava burn sound and
+    /// saves `Silent`.
+    pub silent: bool,
 }
 
 /// 经验球，对应 `ExperienceOrb`。字段在 [`orb`] 里读写。

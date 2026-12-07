@@ -31715,7 +31715,8 @@ public final class MobOracle {
      * 船和铁轨上的矿车，活塞（`PistonMovingBlockEntity.moveCollidedEntities`，`MoverType.PISTON`）
      * 推水里的船；载具是 `MovementEmission.EVENTS`，先把 `moveDist` 预置到 0.7，一次推动就跨过
      * `nextStep`。烟花是 `ALL`：弩射的无星烟花贴着石头地面滑（`STEP` 和脚步声）、竖直烟花顺着梯子往上飞
-     * （可攀爬方块按全长累计）、水里平射（`SWIM` 和取两个随机数的游泳声）。每刻先 tick 实体，再
+     * （可攀爬方块按全长累计）、水里平射（`SWIM` 和取两个随机数的游泳声）；`_silent` 的烟花先
+     * `setSilent(true)`，发射声和移动声都不放，音高的随机数照取。每刻先 tick 实体，再
      * tick 方块实体；比每刻位置、全部游戏事件（名字、有无来源、方块状态、位置）、全部声音，
      * 最后再从实体随机源取一个数。两侧都不滤。
      *
@@ -31726,8 +31727,10 @@ public final class MobOracle {
      * Vehicles are `MovementEmission.EVENTS`; `moveDist` starts at 0.7 so one push crosses
      * `nextStep`. Fireworks are `ALL`: a starless crossbow rocket sliding along stone (`STEP` and
      * a step sound), a vertical rocket climbing a ladder shaft (climbable blocks count the full
-     * length), and a level shot under water (`SWIM` and a swim sound drawing two floats). Each
-     * tick runs the entity, then the block entity; compares positions, every game event (name,
+     * length), and a level shot under water (`SWIM` and a swim sound drawing two floats); a
+     * `_silent` rocket calls `setSilent(true)` first, so neither the launch sound nor the
+     * movement sounds play while their pitch rolls stay. Each tick runs the entity, then the
+     * block entity; compares positions, every game event (name,
      * source flag, block state, position), every sound and one final draw from the entity's
      * random. Neither side filters.
      */
@@ -31739,17 +31742,21 @@ public final class MobOracle {
                 "movement_emission_firework_slide",
                 "movement_emission_firework_ladder",
                 "movement_emission_firework_swim",
+                "movement_emission_firework_slide_silent",
+                "movement_emission_firework_swim_silent",
         };
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
-            boolean lid = name.contains("_lid_");
-            boolean piston = name.contains("_piston_");
-            boolean boat = name.endsWith("_boat");
-            boolean cart = name.endsWith("_minecart");
-            boolean slide = name.endsWith("_slide");
-            boolean ladder = name.endsWith("_ladder");
-            boolean swim = name.endsWith("_swim");
+            boolean silent = name.endsWith("_silent");
+            String scene = silent ? name.substring(0, name.length() - "_silent".length()) : name;
+            boolean lid = scene.contains("_lid_");
+            boolean piston = scene.contains("_piston_");
+            boolean boat = scene.endsWith("_boat");
+            boolean cart = scene.endsWith("_minecart");
+            boolean slide = scene.endsWith("_slide");
+            boolean ladder = scene.endsWith("_ladder");
+            boolean swim = scene.endsWith("_swim");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
@@ -31833,6 +31840,7 @@ public final class MobOracle {
                 } else if (swim) {
                     rocket.shoot(1.0, 0.0, 0.0, 1.6F, 1.0F);
                 }
+                rocket.setSilent(silent);
                 entity = rocket;
             }
             entity.setId(FIRST_ID);
@@ -33214,24 +33222,28 @@ public final class MobOracle {
     /**
      * 掉落物泡在一格岩浆里：`LavaFluid.entityInside` → `lavaHurt` → `ItemEntity.hurtServer`（5 点血，
      * 每下 4），`shouldPlayLavaHurtSound` 在烧没了或者 `tickCount % 10 == 0` 时为真，声音在物品此刻
-     * 的位置、`AMBIENT` 音源，音高取实体随机数。`_tenth` 让第一次受伤落在第 10 刻。只 tick 物品，
-     * 比每刻的血量、火刻数、是否移除和位置，以及声音、游戏事件和跑完后实体随机数的下一个值。
+     * 的位置、`AMBIENT` 音源，音高取实体随机数。`_tenth` 让第一次受伤落在第 10 刻；`_silent` 先
+     * `setSilent(true)`，`Entity.lavaHurt` 连音高都不取。只 tick 物品，比每刻的血量、火刻数、是否
+     * 移除和位置，以及声音、游戏事件和跑完后实体随机数的下一个值。
      *
      * A dropped item sitting in one lava cell: `LavaFluid.entityInside` → `lavaHurt` →
      * `ItemEntity.hurtServer` (5 health, 4 a hit); `shouldPlayLavaHurtSound` holds when it burns up
      * or when `tickCount % 10 == 0`, the sound plays at the item on `AMBIENT` with a pitch from the
-     * entity random. `_tenth` puts the first hit on tick 10. Only the item ticks; compares the
+     * entity random. `_tenth` puts the first hit on tick 10; `_silent` calls `setSilent(true)`
+     * first, so `Entity.lavaHurt` skips even the pitch roll. Only the item ticks; compares the
      * per-tick health, fire ticks, removal and position, plus sounds, game events and the entity
      * random's next value after the run.
      */
     private static int playItemEnvironment(Official official, Writer out, String only) throws Exception {
-        String[] names = {"item_environment_lava", "item_environment_lava_tenth"};
+        String[] names = {"item_environment_lava", "item_environment_lava_tenth",
+                "item_environment_lava_silent"};
         java.lang.reflect.Field health = net.minecraft.world.entity.item.ItemEntity.class.getDeclaredField("health");
         health.setAccessible(true);
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean tenth = name.endsWith("_tenth");
+            boolean silent = name.endsWith("_silent");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             world.gameTime = 1000L;
@@ -33253,6 +33265,7 @@ public final class MobOracle {
             if (tenth) {
                 item.tickCount = 9;
             }
+            item.setSilent(silent);
             world.tracked.add(item);
             world.gameEventLog.clear();
             world.soundLog.clear();

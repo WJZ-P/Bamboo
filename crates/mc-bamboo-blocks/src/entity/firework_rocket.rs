@@ -79,6 +79,11 @@ pub struct FireworkRocket {
     /// `applyMovementEmissionAndPlaySound` 的计步，不存档。
     /// The `applyMovementEmissionAndPlaySound` counters, not saved.
     pub(crate) steps: FireworkSteps,
+    /// `Entity.isSilent`（`DATA_SILENT`）：静音的烟花不播发射声和移动发出的声音，存档写 `Silent`。
+    ///
+    /// `Entity.isSilent` (`DATA_SILENT`): a silent firework plays neither its launch sound
+    /// nor its movement sounds, and saves `Silent`.
+    pub silent: bool,
 }
 
 /// 烟花是 `MovementEmission.ALL`：`Entity` 上的 `moveDist`、`nextStep` 和紫水晶脚步声的两项。
@@ -121,6 +126,7 @@ impl FireworkRocket {
             sync_velocity: false,
             exploded: false,
             steps: FireworkSteps::default(),
+            silent: false,
         }
     }
 
@@ -133,6 +139,7 @@ impl FireworkRocket {
             shot_at_angle: self.shot_at_angle,
             needs_sync: self.needs_sync,
             sync_velocity: self.sync_velocity,
+            silent: self.silent,
         }
     }
 
@@ -156,6 +163,8 @@ pub struct FireworkRocketPublic {
     pub shot_at_angle: bool,
     pub needs_sync: bool,
     pub sync_velocity: bool,
+    /// `Entity.isSilent`：同步 `DATA_SILENT`。 / Synced as `DATA_SILENT`.
+    pub silent: bool,
 }
 
 /// 一次生成烟花的输入：`FireworkRocketItem.useOn`、发射器和弩共用。
@@ -378,12 +387,14 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 
     update_rotation(me);
 
-    // `life == 0` 放发射音，然后 `life++`，超过寿命就爆。
-    let life = match &me.kind {
-        EntityKind::FireworkRocket(firework) => firework.life,
+    // `life == 0` 且不静音时放发射音，然后 `life++`，超过寿命就爆。
+    // At `life == 0` the launch sound plays unless silent, then `life++` and the
+    // rocket explodes past its lifetime.
+    let (life, silent) = match &me.kind {
+        EntityKind::FireworkRocket(firework) => (firework.life, firework.silent),
         _ => return,
     };
-    if life == 0 {
+    if life == 0 && !silent {
         ctx.emit(
             Command::FireworkRocketLaunch {
                 position: me.position,
@@ -402,14 +413,12 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 
 /// `Entity.move` 末尾的 `applyMovementEmissionAndPlaySound`：烟花是 `MovementEmission.ALL`，
 /// 踩上方块时放 `walkingStepSound` 并发 `STEP`，在水里时放 `waterSwimSound` 并发 `SWIM`。
-/// 声音走 `Entity.playSound`（`NEUTRAL`、烟花自己的位置）；官方还看 `isSilent()`，烟花的
-/// `Silent` 这里没建模（发射声也没看）。
+/// 声音走 `Entity.playSound`（`NEUTRAL`、烟花自己的位置），静音时不放，但音高的随机数照取。
 ///
 /// The `applyMovementEmissionAndPlaySound` at the end of `Entity.move`: fireworks are
 /// `MovementEmission.ALL`, so stepping on a block plays `walkingStepSound` and posts `STEP`, and
 /// moving in water plays `waterSwimSound` and posts `SWIM`. Sounds go through `Entity.playSound`
-/// (`NEUTRAL`, at the rocket). Vanilla also checks `isSilent()`; a firework's `Silent` is not
-/// modelled here (the launch sound ignores it too).
+/// (`NEUTRAL`, at the rocket), which skips silent entities after the pitch rolls are drawn.
 pub(crate) fn emit_movement(
     me: &mut Entity,
     ctx: &mut dyn EntityCtx,
@@ -493,6 +502,10 @@ fn walking_step_sound(
 ///
 /// `Entity.playSound(sound, volume, pitch)`: `NEUTRAL`, at the entity's current position.
 fn play_sound(me: &mut Entity, ctx: &mut dyn EntityCtx, sound: u16, volume: f32, pitch: f32) {
+    // `Entity.playSound` 先看 `isSilent()`。 / `Entity.playSound` checks `isSilent()` first.
+    if matches!(&me.kind, EntityKind::FireworkRocket(firework) if firework.silent) {
+        return;
+    }
     ctx.emit(
         Command::PlaySound {
             sound,
