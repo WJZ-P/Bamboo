@@ -411,6 +411,9 @@ public final class MobOracle {
             if (only == null || "vehicle_combat".startsWith(only) || only.startsWith("vehicle_combat")) {
                 cases += playVehicleCombat(official, out, only);
             }
+            if (only == null || "projectile_attached".startsWith(only) || only.startsWith("projectile_attached")) {
+                cases += playProjectileAttached(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -18609,6 +18612,7 @@ public final class MobOracle {
                 "fishing_cast_water",
                 "fishing_bite_catch",
                 "fishing_hook_cow",
+                "fishing_hook_painting",
                 "fishing_open_water_treasure",
                 "fishing_enclosed_no_treasure")) {
             if (only != null && !name.startsWith(only)) continue;
@@ -18634,7 +18638,9 @@ public final class MobOracle {
         put(net.minecraft.server.players.PlayerList.class,
                 official.server.getPlayerList(), "stats", new java.util.HashMap<>());
 
-        boolean hookCow = name.equals("fishing_hook_cow");
+        boolean hookPainting = name.equals("fishing_hook_painting");
+        // 钩画：`FishingHook.canHitEntity` 走 `Projectile.canHitEntity`，依附实体也能钩住。
+        boolean hookCow = name.equals("fishing_hook_cow") || hookPainting;
         boolean openOrEnclosed = name.equals("fishing_open_water_treasure")
                 || name.equals("fishing_enclosed_no_treasure");
         boolean enclosed = name.equals("fishing_enclosed_no_treasure");
@@ -18648,6 +18654,9 @@ public final class MobOracle {
                 for (int z = -1; z <= 10; z++) {
                     level.blocks.put(BlockPos.asLong(x, 63, z), stone);
                 }
+            }
+            if (hookPainting) {
+                level.blocks.put(BlockPos.asLong(0, 64, 5), stone);
             }
         } else if (openOrEnclosed) {
             for (int x = -6; x <= 6; x++) {
@@ -18724,7 +18733,15 @@ public final class MobOracle {
 
         double[] cowPos = null;
         Cow cow = null;
-        if (hookCow) {
+        if (hookPainting) {
+            var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+            var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+            var painting = new net.minecraft.world.entity.decoration.painting.Painting(
+                    level, new BlockPos(0, 64, 4), Direction.NORTH, kebab);
+            painting.setId(level.fishingNextId++);
+            setRandom(painting, level.entitySeeds.nextLong());
+            level.tracked.add(painting);
+        } else if (hookCow) {
             cowPos = new double[] {0.5, 64.0, 4.5};
             cow = new Cow(EntityTypes.COW, level);
             cow.setId(level.fishingNextId++);
@@ -18929,6 +18946,7 @@ public final class MobOracle {
                 + ",\"lureLevel\":" + lureLevel
                 + ",\"luckLevel\":" + luckLevel
                 + ",\"cowPos\":" + cowPosJson
+                + ",\"painting\":" + hookPainting
                 + ",\"blocks\":" + initialBlocks
                 + ",\"retrieveTick\":" + (retrieveTick == null ? "null" : retrieveTick)
                 + ",\"frames\":" + frames
@@ -30462,6 +30480,184 @@ public final class MobOracle {
                     + ",\"drops\":" + dropsJson
                     + ",\"sounds\":" + soundsJson
                     + ",\"events\":" + eventsJson + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 烟花、喷溅 / 滞留药水飞向依附实体（画、展示框、拴绳结、坐垫）和船：`Projectile.canHitEntity`
+     * 只看 `canBeHitByProjectile()`，这些都能打中。目标和投射物按 ID 顺序逐刻 `commonTick` + `tick`，
+     * 比目标和投射物是否还在、游戏事件及其位置（滤掉 `projectile_shoot`）、音效、世界事件和新生成的
+     * 实体（滞留云落在被打中实体的坐标）。
+     *
+     * Fireworks and splash / lingering potions flying at block-attached entities (painting, item
+     * frame, leash knot, cushion) and a boat: `Projectile.canHitEntity` only asks
+     * `canBeHitByProjectile()`, so all of them are hit.
+     */
+    private static int playProjectileAttached(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "projectile_attached_firework_painting",
+                "projectile_attached_firework_frame",
+                "projectile_attached_firework_knot",
+                "projectile_attached_firework_cushion",
+                "projectile_attached_firework_boat",
+                "projectile_attached_splash_painting",
+                "projectile_attached_splash_knot",
+                "projectile_attached_splash_boat",
+                "projectile_attached_lingering_frame",
+                "projectile_attached_lingering_cushion",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean isKnot = name.endsWith("_knot");
+            boolean isFrame = name.endsWith("_frame");
+            boolean isCushion = name.endsWith("_cushion");
+            boolean isBoat = name.endsWith("_boat");
+            BlockPos anchorPos = new BlockPos(4, 64, 0);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            world.levelEvents = new ArrayList<>();
+            for (int x = 0; x <= 10; x++) {
+                for (int z = -7; z <= 6; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            if (isKnot) {
+                world.blocks.put(anchorPos.asLong(), Blocks.OAK_FENCE.defaultBlockState());
+            } else if (!isCushion && !isBoat) {
+                world.blocks.put(anchorPos.asLong(), Blocks.OBSIDIAN.defaultBlockState());
+            }
+            world.nextId = FIRST_ID;
+            Entity target;
+            if (isKnot) {
+                target = new net.minecraft.world.entity.decoration.LeashFenceKnotEntity(world, anchorPos);
+            } else if (isFrame) {
+                var frame = new net.minecraft.world.entity.decoration.ItemFrame(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH);
+                frame.setItem(new ItemStack(Items.DIAMOND), false);
+                target = frame;
+            } else if (isCushion) {
+                target = EntityTypes.CUSHION.create(world, EntitySpawnReason.COMMAND);
+                target.setPos(4.5, 64.0, 1.5);
+            } else if (isBoat) {
+                target = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                target.setPos(4.5, 64.0, 1.5);
+            } else {
+                var variantReg = official.registries.lookupOrThrow(Registries.PAINTING_VARIANT);
+                var kebab = variantReg.getOrThrow(net.minecraft.world.entity.decoration.painting.PaintingVariants.KEBAB);
+                target = new net.minecraft.world.entity.decoration.painting.Painting(
+                        world, new BlockPos(4, 64, 1), Direction.SOUTH, kebab);
+            }
+            target.setId(FIRST_ID);
+            world.tracked.add(target);
+
+            // 拴绳结的箱子从 y=64.375 起，药水下坠，从 64.7 扔才落在结上而不是栅栏上。
+            // The knot's box starts at y=64.375; potions drop, so they start at 64.7 to land on
+            // the knot rather than the fence.
+            double py = isCushion || isBoat ? 64.2 : isKnot ? 64.7 : 64.5;
+            // 烟花走 `move(SELF)`，会被船的碰撞箱挡住（Bamboo 还没建模实体移动撞船）。这一题让烟花
+            // 慢慢靠近，命中检测的 0.3 余量先够到船，烟花自己的箱子还碰不到船，只考命中。
+            // Fireworks use `move(SELF)` and are stopped by a boat's box (entity movement
+            // against boats is not modelled in Bamboo yet). This case creeps in slowly so the
+            // 0.3 hit margin reaches the boat before the firework's own box touches it.
+            boolean slowFirework = name.equals("projectile_attached_firework_boat");
+            double pz = slowFirework ? 2.9 : 2.5;
+            Entity proj;
+            if (name.startsWith("projectile_attached_firework_")) {
+                proj = new net.minecraft.world.entity.projectile.FireworkRocketEntity(
+                        world, new ItemStack(Items.FIREWORK_ROCKET), 4.5, py, pz, true);
+            } else if (name.startsWith("projectile_attached_lingering_")) {
+                proj = new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownLingeringPotion(
+                        world, 4.5, py, 2.5, PotionContents.createItemStack(Items.LINGERING_POTION,
+                                net.minecraft.world.item.alchemy.Potions.REGENERATION));
+            } else {
+                proj = new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion(
+                        world, 4.5, py, 2.5, PotionContents.createItemStack(Items.SPLASH_POTION,
+                                net.minecraft.world.item.alchemy.Potions.REGENERATION));
+            }
+            proj.setDeltaMovement(0.0, 0.0, slowFirework ? -0.05 : -0.8);
+            proj.setId(FIRST_ID + 20);
+            world.tracked.add(proj);
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.levelEvents.clear();
+            world.spawned.clear();
+            for (int tick = 1; tick <= (slowFirework ? 10 : 6); tick++) {
+                world.gameTime = 1000L + tick;
+                if (!target.isRemoved()) {
+                    target.commonTick();
+                    target.tick();
+                }
+                if (!proj.isRemoved()) {
+                    proj.commonTick();
+                    proj.tick();
+                }
+            }
+
+            StringBuilder spawnedJson = new StringBuilder("[");
+            boolean first = true;
+            for (Entity e : world.spawned) {
+                if (!first) spawnedJson.append(',');
+                first = false;
+                spawnedJson.append('[').append(BuiltInRegistries.ENTITY_TYPE.getId(e.getType())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getX())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getY())).append(',')
+                        .append(Double.doubleToRawLongBits(e.getZ())).append(']');
+            }
+            spawnedJson.append(']');
+            StringBuilder soundsJson = new StringBuilder("[");
+            for (int i = 0; i < world.soundLog.size(); i++) {
+                if (i > 0) soundsJson.append(',');
+                soundsJson.append((int) world.soundLog.get(i)[0]);
+            }
+            soundsJson.append(']');
+            StringBuilder levelEventsJson = new StringBuilder("[");
+            for (int i = 0; i < world.levelEvents.size(); i++) {
+                int[] ev = world.levelEvents.get(i);
+                if (i > 0) levelEventsJson.append(',');
+                levelEventsJson.append('[').append(ev[0]).append(',').append(ev[1]).append(',')
+                        .append(ev[2]).append(',').append(ev[3]).append(',').append(ev[4]).append(']');
+            }
+            levelEventsJson.append(']');
+            // 事件名和位置分开输出，位置用原始位，两侧逐位比较（被丢弃的投射物 Rust 侧已不在表里，
+            // 爆炸和落地事件的位置就是它最后的位置和命中点）。
+            StringBuilder eventsJson = new StringBuilder("[");
+            StringBuilder eventPosJson = new StringBuilder("[");
+            first = true;
+            for (String ev : world.gameEventLog) {
+                if (ev.startsWith("minecraft:projectile_shoot@")) continue;
+                if (!first) {
+                    eventsJson.append(',');
+                    eventPosJson.append(',');
+                }
+                first = false;
+                int at = ev.indexOf('@');
+                eventsJson.append(jsonString(ev.substring(0, at)));
+                String[] xyz = ev.substring(at + 1).split(",");
+                eventPosJson.append('[')
+                        .append(Double.doubleToRawLongBits(Double.parseDouble(xyz[0]))).append(',')
+                        .append(Double.doubleToRawLongBits(Double.parseDouble(xyz[1]))).append(',')
+                        .append(Double.doubleToRawLongBits(Double.parseDouble(xyz[2]))).append(']');
+            }
+            eventsJson.append(']');
+            eventPosJson.append(']');
+            out.write("{\"type\":\"projectileAttached\",\"name\":" + jsonString(name)
+                    + ",\"targetAlive\":" + !target.isRemoved()
+                    + ",\"projectileAlive\":" + !proj.isRemoved()
+                    + ",\"spawned\":" + spawnedJson
+                    + ",\"sounds\":" + soundsJson
+                    + ",\"levelEvents\":" + levelEventsJson
+                    + ",\"events\":" + eventsJson
+                    + ",\"eventPos\":" + eventPosJson + "}\n");
             written++;
         }
         out.flush();
