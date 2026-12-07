@@ -1420,15 +1420,17 @@ impl Level for RegionLevel<'_> {
         .unwrap_or_default()
     }
 
-    /// 精确驱动里山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`）。
+    /// 精确驱动里山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`）；这期间
+    /// 攒下的游戏事件（破盾的 `ITEM_INTERACT_FINISH`）交回世界投递。
     ///
-    /// A goat ram asking the shield on its own in the precise driver.
+    /// A goat ram asking the shield on its own in the precise driver; the game events
+    /// queued meanwhile (a disabled shield's `ITEM_INTERACT_FINISH`) go back to the world.
     fn apply_item_blocking_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         source: mc_bamboo_blocks::entity::mob::DamageSource,
         amount: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Vec<mc_bamboo_blocks::level::PendingGameEvent>)> {
         let has_game_event_observers = self.has_game_event_observers();
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
@@ -1450,15 +1452,14 @@ impl Level for RegionLevel<'_> {
             has_game_event_observers,
             game_events: Vec::new(),
         };
-        Some(
-            crate::player_shield::apply_item_blocking(
-                &mut parts,
-                PlayerId(target),
-                &source,
-                amount,
-            )
-            .blocked,
+        let blocked = crate::player_shield::apply_item_blocking(
+            &mut parts,
+            PlayerId(target),
+            &source,
+            amount,
         )
+        .blocked;
+        Some((blocked, std::mem::take(&mut parts.game_events)))
     }
 
     /// 精确驱动里山羊把玩家撞开：和受伤入口同一组借用，当场改速度、发速度包。

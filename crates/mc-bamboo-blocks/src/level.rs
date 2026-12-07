@@ -2224,19 +2224,22 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// 精确驱动当场对玩家调一次 `LivingEntity.applyItemBlocking(level, source, amount)`
-    /// （山羊冲撞在伤害之外单独问一次盾牌，挡下了就把击退减半）。返回挡下的量；
-    /// `None` 表示这一层做不到，按没挡算。
+    /// （山羊冲撞在伤害之外单独问一次盾牌，挡下了就把击退减半）。返回挡下的量和
+    /// 这期间攒下的游戏事件（破盾 `stopUsingItem` 的 `ITEM_INTERACT_FINISH`），事件由
+    /// 世界按顺序投递；`None` 表示这一层做不到，按没挡算。
     ///
     /// Calls `LivingEntity.applyItemBlocking(level, source, amount)` on a player at once
     /// in the precise driver (a goat ram asks the shield separately from the damage and
-    /// halves the knockback when it blocks). Returns the blocked amount; `None` means
-    /// this level cannot, which counts as not blocked.
+    /// halves the knockback when it blocks). Returns the blocked amount and the game
+    /// events queued meanwhile (the `ITEM_INTERACT_FINISH` of a disabling
+    /// `stopUsingItem`), which the world delivers in order; `None` means this level
+    /// cannot, which counts as not blocked.
     fn apply_item_blocking_now(
         &mut self,
         _target: crate::entity::EntityUid,
         _source: crate::entity::mob::DamageSource,
         _amount: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Vec<PendingGameEvent>)> {
         None
     }
 
@@ -3304,6 +3307,13 @@ pub enum PlayerHit {
         bed: BlockPos,
         yaw: f32,
         accepted: AcceptedHit,
+        /// 判定命中时（离床之前）已经攒下的游戏事件：受伤借用要为离床重建，
+        /// 这些事件跟着这个值走，由世界在离床前先投递。
+        ///
+        /// Game events already queued while the hit was accepted, before the bed exit:
+        /// the hurt borrow is rebuilt for the exit, so they travel with this value and
+        /// the world delivers them before leaving the bed.
+        game_events: Vec<PendingGameEvent>,
     },
 }
 

@@ -3540,7 +3540,7 @@ impl Level for Recording<'_> {
         target: EntityUid,
         source: crate::entity::mob::DamageSource,
         amount: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Vec<crate::level::PendingGameEvent>)> {
         self.note_entities(33);
         self.level.apply_item_blocking_now(target, source, amount)
     }

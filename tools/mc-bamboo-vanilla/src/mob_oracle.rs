@@ -1894,7 +1894,7 @@ impl Level for MobLevel {
         target: mc_bamboo_blocks::entity::EntityUid,
         source: DamageSource,
         amount: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Vec<mc_bamboo_blocks::level::PendingGameEvent>)> {
         let game = self.game.as_mut()?;
         Some(game.apply_item_blocking(target, source, amount, &self.random))
     }

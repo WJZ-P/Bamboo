@@ -923,7 +923,18 @@ impl<'a> World<'a> {
     ) -> (bool, Option<crate::level::ItemBlocked>) {
         let outcome = match hit {
             crate::level::PlayerHit::Resolved(outcome) => outcome,
-            crate::level::PlayerHit::Wake { bed, yaw, accepted } => {
+            crate::level::PlayerHit::Wake {
+                bed,
+                yaw,
+                accepted,
+                game_events,
+            } => {
+                // 离床前就攒下的事件按发生顺序先投递，再离床、续算伤害。
+                // Events queued before the bed exit go out first, in order; then the
+                // player leaves the bed and the hit resumes.
+                for pending in game_events {
+                    self.game_event(pending.event, pending.position, pending.context);
+                }
                 let spot = self.leave_player_bed(bed, yaw);
                 let outcome = finish_waking(self.level, accepted, spot);
                 self.push_effect(Effect::UpdateSleepingPlayerList);
@@ -946,20 +957,28 @@ impl<'a> World<'a> {
         (outcome.hurt, outcome.blocked)
     }
 
-    /// `LivingEntity.applyItemBlocking` 对玩家：精确驱动当场问盾牌，返回挡下的量；
-    /// 别的驱动按没挡算。
+    /// `LivingEntity.applyItemBlocking` 对玩家：精确驱动当场问盾牌，投递期间攒下的
+    /// 游戏事件（破盾的 `ITEM_INTERACT_FINISH`），返回挡下的量；别的驱动按没挡算。
     ///
     /// `LivingEntity.applyItemBlocking` on a player: the precise driver asks the shield
-    /// at once and returns the blocked amount; other drivers count it as unblocked.
+    /// at once and delivers the game events queued meanwhile (a disabled shield's
+    /// `ITEM_INTERACT_FINISH`), returning the blocked amount; other drivers count it as
+    /// unblocked.
     pub fn apply_item_blocking_player(
         &mut self,
         target: crate::entity::EntityUid,
         source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> f32 {
-        self.level
-            .apply_item_blocking_now(target, source, amount)
-            .unwrap_or(0.0)
+        let Some((blocked, game_events)) =
+            self.level.apply_item_blocking_now(target, source, amount)
+        else {
+            return 0.0;
+        };
+        for pending in game_events {
+            self.game_event(pending.event, pending.position, pending.context);
+        }
+        blocked
     }
 
     /// 山羊冲撞把玩家撞开（`LivingEntity.knockback`）：只有精确驱动能当场做。
@@ -7203,6 +7222,57 @@ mod tests {
         state::HORIZONTAL_FACING,
         testing::{TestLevel, break_block},
     };
+
+    /// 打醒睡着的玩家：离床前就攒下的事件先投递，续算伤害的事件排在后面。
+    ///
+    /// Waking a sleeper: events queued before the bed exit are delivered first, the
+    /// resumed hit's events after them.
+    #[test]
+    fn a_waking_hit_delivers_the_events_queued_before_the_bed_exit_first() {
+        use crate::{
+            game_event::{GameEvent, dispatch::EventContext},
+            level::{AcceptedHit, PendingGameEvent, PlayerHit},
+        };
+        let mut level = TestLevel::new();
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+        let before = PendingGameEvent {
+            event: GameEvent::ItemInteractFinish,
+            position: Vec3::new(0.5, 64.0, 0.5),
+            context: EventContext::default(),
+        };
+        let after = PendingGameEvent {
+            event: GameEvent::EntityDamage,
+            ..before
+        };
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let hit = PlayerHit::Wake {
+                bed: BlockPos::new(0, 64, 0),
+                yaw: 0.0,
+                accepted: AcceptedHit {
+                    dealt: 3.0,
+                    previous_fire: None,
+                },
+                game_events: vec![before],
+            };
+            let (hurt, _) = world.resolve_player_hit(1, hit, |_, _, _| crate::PlayerHurtNow {
+                hurt: true,
+                game_events: vec![after],
+                ..crate::PlayerHurtNow::default()
+            });
+            assert!(hurt);
+        }
+        let events: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, _)| event)
+            .collect();
+        assert_eq!(
+            events,
+            [GameEvent::ItemInteractFinish, GameEvent::EntityDamage]
+        );
+    }
 
     /// 数自己被 tick 了几次的测试方块实体，用来验证冻结时留在表里、顺序不变。
     struct Counter {
