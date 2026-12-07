@@ -1036,6 +1036,15 @@ pub(crate) fn open_vehicle_inventory(region: &mut Region, id: PlayerId) {
     let Some(public) = region.entities.public_at(vehicle) else {
         return;
     };
+    // `AbstractChestBoat.openCustomInventoryScreen`：骑着箱船按物品栏键打开船上的箱子。
+    // `AbstractChestBoat.openCustomInventoryScreen`: the inventory key opens the chest of the
+    // chest boat being ridden.
+    if let KindPublic::Boat(boat) = &public.kind
+        && mc_bamboo_blocks::entity::boat::is_chest(boat.entity_type)
+    {
+        crate::menu::open_entity_container(region, id, vehicle);
+        return;
+    }
     let KindPublic::Mob(_) = &public.kind else {
         return;
     };

@@ -267,24 +267,32 @@ pub struct FireworkHit {
 /// `FireworkRocketEntity.tick`, after `commonTick`. Flight, hits, lifetime and the
 /// explosion all live here.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let (owner, owner_uuid, attached, shot_at_angle) = match &mut me.kind {
+    let (owner, owner_uuid, attached, shot_at_angle, first_shot) = match &mut me.kind {
         EntityKind::FireworkRocket(firework) => {
             firework.needs_sync = false;
             firework.sync_velocity = false;
+            let first_shot = !firework.has_been_shot;
             firework.has_been_shot = true;
             (
                 firework.owner,
                 firework.owner_uuid,
                 firework.attached_to_target,
                 firework.shot_at_angle,
+                first_shot,
             )
         }
         _ => return,
     };
-    // `Projectile.tick` 先解析主人、`checkLeftOwner`，再 `Entity.tick`（流体 / 着火 / 掉出世界）。
+    // `Projectile.tick` 先解析主人，首刻在原位发 `PROJECTILE_SHOOT`，再 `checkLeftOwner`、
+    // `Entity.tick`（流体 / 着火 / 掉出世界）。
+    // `Projectile.tick` resolves the owner, posts `PROJECTILE_SHOOT` where the rocket starts on
+    // the first tick, then runs `checkLeftOwner` and `Entity.tick`.
     let owner = owner.or_else(|| owner_uuid.and_then(|uuid| resolve_owner(ctx, uuid)));
     if let EntityKind::FireworkRocket(firework) = &mut me.kind {
         firework.owner = owner;
+    }
+    if first_shot {
+        super::throwable_hit::shoot_event(me, ctx, owner);
     }
     check_left_owner(me, ctx, owner);
     base_tick(me, ctx.blocks());

@@ -379,16 +379,22 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // 1. 重设 `syncronizedRandom` 种子：`uuid.lsb ^ gameTime`。
     let game_time = ctx.blocks().game_time();
     let lsb = uuid_lsb(&me.uuid);
-    let (owner_uid, mut hooked_in, current_state) = {
+    let (owner_uid, mut hooked_in, current_state, first_shot) = {
         let EntityKind::FishingHook(hook) = &mut me.kind else {
             return;
         };
         hook.needs_sync = false;
         hook.sync_velocity = false;
         hook.synchronized_random = JavaRandom::new(lsb ^ game_time);
+        let first_shot = !hook.has_been_shot;
         hook.has_been_shot = true;
-        (hook.owner, hook.hooked_in, hook.state)
+        (hook.owner, hook.hooked_in, hook.state, first_shot)
     };
+    // `Projectile.tick` 首刻在原位从主人发 `PROJECTILE_SHOOT`。
+    // `Projectile.tick` posts `PROJECTILE_SHOOT` from the owner where the hook starts.
+    if first_shot {
+        super::throwable_hit::shoot_event(me, ctx, owner_uid);
+    }
 
     // 2. `Projectile.tick()`：`checkLeftOwner()` + `Entity.baseTick()`（流体交互、溅水随机、清 `firstTick`）。
     check_left_owner(me, ctx, owner_uid);

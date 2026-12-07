@@ -131,14 +131,15 @@ impl World<'_> {
 ///
 /// `AbstractHurtingProjectile.tick`.
 pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
-    let (owner, acceleration_power) = {
+    let (owner, acceleration_power, first_shot) = {
         let EntityKind::DragonFireball(fireball) = &mut me.kind else {
             return;
         };
         fireball.needs_sync = false;
         fireball.sync_velocity = false;
+        let first_shot = !fireball.has_been_shot;
         fireball.has_been_shot = true;
-        (fireball.owner, fireball.acceleration_power)
+        (fireball.owner, fireball.acceleration_power, first_shot)
     };
     // `owner == null || !owner.isRemoved()`：射手（龙）不在了就 `discard()`。
     if let Some(owner) = owner
@@ -165,6 +166,11 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `super.tick()`, as for the wither skull.
     let triggers = me.apply_effects_along(ctx.blocks(), me.old_position);
     triggers.emit(me, ctx);
+    // `Projectile.tick`：首刻在新位置从主人发 `PROJECTILE_SHOOT`。
+    // `Projectile.tick`: the first tick posts `PROJECTILE_SHOOT` from the owner.
+    if first_shot {
+        super::throwable_hit::shoot_event(me, ctx, owner);
+    }
     let transiting = me
         .portal_process
         .is_some_and(|process| process.inside_this_tick)

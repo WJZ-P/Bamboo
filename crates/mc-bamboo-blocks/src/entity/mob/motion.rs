@@ -1382,7 +1382,7 @@ fn camera_height(view: &dyn BlockView, fluid: FluidState, pos: BlockPos) -> f32 
 }
 
 /// `doWaterSplashEffect`：两个音高，再按宽度跑两轮粒子。
-fn splash(me: &mut Entity) {
+pub(crate) fn splash(me: &mut Entity) {
     me.random.next_float();
     me.random.next_float();
     let width = me.dimensions.0;

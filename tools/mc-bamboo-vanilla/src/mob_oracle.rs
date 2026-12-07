@@ -38,6 +38,7 @@ use crate::oracle::collect_log;
 mod allay;
 mod armor_stand;
 mod arrow_deflect;
+mod arrow_left_owner;
 mod attached_followups;
 mod attack_target;
 mod bat;
@@ -47,6 +48,7 @@ mod bee_full;
 mod bee_locate;
 mod bee_release;
 mod beehive_blast;
+mod boat_bubble;
 mod brain;
 mod breeze;
 mod catalyst_followups;
@@ -74,6 +76,7 @@ mod interact_event;
 mod leash;
 mod lightning;
 mod llama_spit;
+mod minecart_activate;
 mod natural_spawn;
 mod nautilus;
 mod nether_mob;
@@ -88,6 +91,7 @@ mod pressure_plate;
 mod projectile;
 mod projectile_attached;
 mod projectile_contact;
+mod projectile_shoot;
 mod raid;
 mod sculk_catalyst;
 mod sculk_sensor;
@@ -108,6 +112,9 @@ mod trial_spawner;
 mod undead_horse;
 mod vault;
 mod vehicle_combat;
+mod vehicle_container;
+mod vehicle_dismount;
+mod vehicle_player_hurt;
 mod village_spawn;
 mod villager;
 mod villager_life;
@@ -275,6 +282,13 @@ enum Line {
     VehicleCombat(Box<vehicle_combat::VehicleCombatCase>),
     ProjectileAttached(Box<projectile_attached::ProjectileAttachedCase>),
     WindChargeLastHurt(Box<wind_charge_last_hurt::WindChargeLastHurtCase>),
+    BoatBubble(Box<boat_bubble::BoatBubbleCase>),
+    VehiclePlayerHurt(Box<vehicle_player_hurt::VehiclePlayerHurtCase>),
+    ProjectileShoot(Box<projectile_shoot::ProjectileShootCase>),
+    VehicleContainer(Box<vehicle_container::VehicleContainerCase>),
+    VehicleDismount(Box<vehicle_dismount::VehicleDismountCase>),
+    MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
+    ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3018,6 +3032,13 @@ impl Report {
                 Line::VehicleCombat(case) => self.replay_vehicle_combat(&case),
                 Line::ProjectileAttached(case) => self.replay_projectile_attached(&case),
                 Line::WindChargeLastHurt(case) => self.replay_wind_charge_last_hurt(&case),
+                Line::BoatBubble(case) => self.replay_boat_bubble(&case),
+                Line::VehiclePlayerHurt(case) => self.replay_vehicle_player_hurt(&case),
+                Line::ProjectileShoot(case) => self.replay_projectile_shoot(&case),
+                Line::VehicleContainer(case) => self.replay_vehicle_container(&case),
+                Line::VehicleDismount(case) => self.replay_vehicle_dismount(&case),
+                Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
+                Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),

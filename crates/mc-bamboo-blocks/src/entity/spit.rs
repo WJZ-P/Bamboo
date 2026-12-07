@@ -162,7 +162,15 @@ pub struct SpitHit {
 
 /// `LlamaSpit.tick`。
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    let first_shot = matches!(&me.kind, EntityKind::LlamaSpit(spit) if !spit.has_been_shot);
     projectile_tick(me, ctx);
+    // `Projectile.tick`：首刻在原位从主人发 `PROJECTILE_SHOOT`（口水先 `super.tick()` 再移动）。
+    // `Projectile.tick`: the first tick posts `PROJECTILE_SHOOT` from the owner where the spit
+    // starts (the spit calls `super.tick()` before it moves).
+    if first_shot && let EntityKind::LlamaSpit(spit) = &me.kind {
+        let owner = spit.owner;
+        super::throwable_hit::shoot_event(me, ctx, owner);
+    }
     base_tick(me, ctx);
     let movement = me.delta;
     if let Some(hit) = find_hit(me, ctx, movement) {
