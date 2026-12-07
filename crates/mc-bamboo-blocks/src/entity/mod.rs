@@ -530,6 +530,29 @@ pub struct Movement {
     pub original: Option<Vec3>,
 }
 
+/// 实体自己的 tick 之外记下的同步请求：官方 `Entity.needsSync`（`push`）和 `syncVelocity`
+/// （`markHurt`）的计数版。官方的两个布尔只在 `ServerEntity.sendChanges` 里清掉；Bamboo 不少
+/// 种类在自己的 tick 开头清同名字段，爆炸这类别人发起的推动和受伤要是写进那些字段，排在后面
+/// tick 的实体会先把它抹掉。计数只增不减，追踪器记着上次看到的值，变了就当这一刻置过标志。
+///
+/// Sync requests raised outside the entity's own tick: counting versions of vanilla
+/// `Entity.needsSync` (`push`) and `syncVelocity` (`markHurt`). Vanilla clears the two flags
+/// only in `ServerEntity.sendChanges`, while many Bamboo kinds clear their per-kind fields at
+/// the start of their own tick, so a push or hurt from someone else (an explosion) written
+/// there would be wiped by an entity that ticks later. The counters only grow; the tracker
+/// remembers the last values it saw and treats a change as the flag being set this tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutsideSync {
+    /// `Entity.push` 的次数（官方置 `needsSync`）。
+    ///
+    /// Number of `Entity.push` calls (vanilla sets `needsSync`).
+    pub pushed: u16,
+    /// `Entity.markHurt` 的次数（官方置 `syncVelocity`）。
+    ///
+    /// Number of `Entity.markHurt` calls (vanilla sets `syncVelocity`).
+    pub hurt: u16,
+}
+
 /// 一个实体。
 ///
 /// 官方 `Entity` 里和这两种实体有关的字段都在这里。方向、乘客、载具、火这些没有。
@@ -600,6 +623,10 @@ pub struct Entity {
     /// `Entity.syncPosition` 在反弹后让追踪器立即运行同步周期。
     /// `Entity.syncPosition` schedules a tracking update immediately after a bounce.
     pub(crate) sync_position: bool,
+    /// 别人发起的 `push` / `markHurt`，见 [`OutsideSync`]。
+    ///
+    /// `push` / `markHurt` raised by others; see [`OutsideSync`].
+    pub(crate) outside_sync: OutsideSync,
     /// 这个实体自己的随机源，官方的 `this.random`。
     pub random: JavaRandom,
     /// `yRot`。物品构造时取一次，配对时发给客户端。
@@ -678,6 +705,7 @@ impl Entity {
             final_movements: Vec::new(),
             requires_precise_position: false,
             sync_position: false,
+            outside_sync: OutsideSync::default(),
             random: JavaRandom::new(ENTITY_RANDOM_SEED),
             y_rot: 0.0,
             first_tick: true,
@@ -688,6 +716,20 @@ impl Entity {
             portal_cooldown: 0,
             portal_process: None,
         }
+    }
+
+    /// `Entity.push(Vec3)` 的同步那一半：官方置 `needsSync`，这里把计数加一。
+    ///
+    /// The sync half of `Entity.push(Vec3)`: vanilla sets `needsSync`; this bumps the counter.
+    pub(crate) fn mark_pushed(&mut self) {
+        self.outside_sync.pushed = self.outside_sync.pushed.wrapping_add(1);
+    }
+
+    /// `Entity.markHurt` 的同步那一半：官方置 `syncVelocity`，这里把计数加一。
+    ///
+    /// The sync half of `Entity.markHurt`: vanilla sets `syncVelocity`; this bumps the counter.
+    pub(crate) fn mark_hurt_sync(&mut self) {
+        self.outside_sync.hurt = self.outside_sync.hurt.wrapping_add(1);
     }
 
     /// 设置构造或读档取得的 UUID。种类代码没有自己的副本，一律读 [`Self::uuid`]。

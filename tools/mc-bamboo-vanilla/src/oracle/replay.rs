@@ -1236,6 +1236,7 @@ pub fn replay(
                 removed: false,
                 precise: false,
                 sync_position: false,
+                outside_sync: Default::default(),
                 vehicle: None,
             });
             world.explode_tnt(centre, 1.0, source, None);

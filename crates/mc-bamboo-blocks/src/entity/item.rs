@@ -41,11 +41,6 @@ const INFINITE_PICKUP_DELAY: i32 = 32767;
 const INFINITE_LIFETIME: i32 = -32768;
 /// `ItemEntity.DEFAULT_HEALTH`。
 const DEFAULT_HEALTH: i32 = 5;
-/// `ItemEntity.EYE_HEIGHT` 是 `float`，`getEyeY` 加到 `double` 坐标上之前才放宽。
-///
-/// `ItemEntity.EYE_HEIGHT` is a `float`, widened only when `getEyeY` adds it to the
-/// `double` position.
-const EYE_HEIGHT: f32 = 0.2125;
 /// `ItemEntity` 的默认重力。
 const GRAVITY: f64 = 0.04;
 /// `Entity.getAirDrag` 的默认值。
@@ -196,7 +191,13 @@ impl Entity {
             me.discard();
             return;
         }
-        let scan = Self::item_base_tick(me, ctx);
+        let (scan, fire_hurt) = Self::item_base_tick(me, ctx.blocks());
+        // `baseTick` 里着火掉血时 `hurtServer` 发的 `ENTITY_DAMAGE`，排在 `onDestroyed` 之前。
+        // The `ENTITY_DAMAGE` that `hurtServer` posts for burning in `baseTick`, before
+        // `onDestroyed`.
+        if fire_hurt {
+            me.emit_item_damage_event(ctx);
+        }
         if me.ground().is_some_and(|item| item.item_destroy_pending) {
             me.item_destroyed(ctx);
         }
@@ -279,19 +280,22 @@ impl Entity {
     /// `baseTick` 里物品会碰到的那一段：流体、着火、掉出世界。
     ///
     /// The part of `baseTick` an item actually reaches: fluid, fire, and falling out of the world.
-    fn item_base_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) -> FluidScan {
+    ///
+    /// 第二个返回值是着火掉血有没有打中（`hurtServer` 返回真），调用方据此发 `ENTITY_DAMAGE`。
+    ///
+    /// The second value tells whether burning hurt the item (`hurtServer` returned true); the
+    /// caller posts `ENTITY_DAMAGE` for it.
+    fn item_base_tick(me: &mut Entity, world: &dyn BlockView) -> (FluidScan, bool) {
         let first = me.first_tick;
-        let scan = me.update_item_fluid(ctx.blocks());
+        let mut fire_hurt = false;
+        let scan = me.update_item_fluid(world);
         if me.remaining_fire_ticks > 0 {
             if me.item_fire_immune() {
                 me.remaining_fire_ticks = 0;
             } else {
                 let in_lava = !first && scan.lava > 0.0;
-                if me.remaining_fire_ticks % 20 == 0
-                    && !in_lava
-                    && me.hurt_item(DamageKind::OnFire, 1.0)
-                {
-                    emit_item_damage(ctx, me);
+                if me.remaining_fire_ticks % 20 == 0 && !in_lava {
+                    fire_hurt = me.hurt_item(DamageKind::OnFire, 1.0, false);
                 }
                 if !me.removed {
                     me.remaining_fire_ticks -= 1;
@@ -299,16 +303,16 @@ impl Entity {
             }
         }
         if me.removed {
-            return scan;
+            return (scan, fire_hurt);
         }
         if !first && scan.lava > 0.0 {
             me.fall_distance *= 0.5;
         }
-        if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
+        if me.position.y < f64::from(world.min_y() - 64) {
             me.discard();
         }
         me.first_tick = false;
-        scan
+        (scan, fire_hurt)
     }
 
     /// `setFluidMovement`。`y < 0.06F` 的比较发生在 float 上。
@@ -568,15 +572,13 @@ impl Entity {
             if me.removed {
                 return;
             }
-            if me.hurt_item(DamageKind::InFire, damage) {
-                emit_item_damage(ctx, me);
-            }
+            me.item_hurt_in_tick(ctx, DamageKind::InFire, damage);
             if me.removed {
                 return;
             }
         }
-        if cactus && me.hurt_item(DamageKind::Cactus, CACTUS_DAMAGE) {
-            emit_item_damage(ctx, me);
+        if cactus {
+            me.item_hurt_in_tick(ctx, DamageKind::Cactus, CACTUS_DAMAGE);
         }
         // 漏斗不存在时整段 `entityInside` 什么也不会做。精确和并行两种模式用同一个
         // 只读判定，所以两种模式都不发这条命令，落地阶段省掉一次全格扫描。
@@ -593,12 +595,17 @@ impl Entity {
     /// `Entity.thunderHit` (not overridden by `ItemEntity`): one more fire tick,
     /// eight seconds of fire when that lands on 0, then 5 lightning damage (an
     /// item has 5 health, so it breaks unless temporarily invulnerable).
+    ///
+    /// 返回闪电伤害有没有打中；打中时调用方发 `ENTITY_DAMAGE`（闪电伤害没有来源实体）。
+    ///
+    /// Returns whether the lightning damage hit; the caller then posts `ENTITY_DAMAGE`
+    /// (lightning damage has no source entity).
     pub(crate) fn thunder_hit_item(&mut self) -> bool {
         self.remaining_fire_ticks = self.remaining_fire_ticks.wrapping_add(1);
         if self.remaining_fire_ticks == 0 {
             self.ignite_for_seconds(8.0);
         }
-        self.hurt_item(DamageKind::LightningBolt, 5.0)
+        self.hurt_item(DamageKind::LightningBolt, 5.0, false)
     }
 
     /// `BaseFireBlock.fireIgnite`。物品不是 `ServerPlayer`，不会额外取 `level.random`。
@@ -624,10 +631,7 @@ impl Entity {
             return;
         }
         self.ignite_for_seconds(LAVA_FIRE_SECONDS);
-        let hurt = self.hurt_item(DamageKind::Lava, LAVA_DAMAGE);
-        if hurt {
-            emit_item_damage(ctx, self);
-        }
+        let hurt = self.item_hurt_in_tick(ctx, DamageKind::Lava, LAVA_DAMAGE);
         let health = self.ground().map(|item| item.health).unwrap_or(0);
         // 音效的音高取一次 `nextFloat`。这里不播声音，数还是要取。
         // The burn sound draws one `nextFloat` for its pitch. The roll stays even though the sound does not play.
@@ -643,17 +647,26 @@ impl Entity {
         }
     }
 
-    /// `ItemEntity.hurtServer`。没有生物伤害来源，`MOB_GRIEFING` 那条用不上。
+    /// `ItemEntity.hurtServer` 里改自己的那部分：`griefing_blocked` 是
+    /// `!mobGriefing && source.getEntity() instanceof Mob`，为真时直接返回假；挨到伤害时
+    /// `markHurt`（速度同步一次）、扣血，归零时记下 `onDestroyed` 并 `discard`。
+    /// `gameEvent(ENTITY_DAMAGE, source.getEntity())` 由调用方在返回真之后发，
+    /// 见 [`Self::item_hurt_in_tick`] 和 [`blast_item`]。
     ///
-    /// `ItemEntity.hurtServer`. No mob can be the source, so the `MOB_GRIEFING` check does not apply.
-    fn hurt_item(&mut self, kind: DamageKind, damage: f32) -> bool {
+    /// The self-contained part of `ItemEntity.hurtServer`: `griefing_blocked` is
+    /// `!mobGriefing && source.getEntity() instanceof Mob` and returns false at once; a hit
+    /// marks hurt (one velocity sync), lowers the health and, at zero, records `onDestroyed`
+    /// and discards. The caller posts `gameEvent(ENTITY_DAMAGE, source.getEntity())` after a
+    /// true result; see [`Self::item_hurt_in_tick`] and [`blast_item`].
+    fn hurt_item(&mut self, kind: DamageKind, damage: f32, griefing_blocked: bool) -> bool {
         let Some(item) = self.ground() else {
             return false;
         };
-        if item.invulnerable_time > 0 || !can_be_hurt_by(&item.stack, kind) {
+        if item.invulnerable_time > 0 || griefing_blocked || !can_be_hurt_by(&item.stack, kind) {
             return false;
         }
-        let health = item.health;
+        self.mark_hurt_sync();
+        let health = self.ground().map_or(0, |item| item.health);
         // `(int)(health - damage)`：先按 float 相减，再向零截断。
         // `(int)(health - damage)`: subtract as float, then truncate toward zero.
         let next = (health as f32 - damage) as i32;
@@ -665,6 +678,45 @@ impl Entity {
             }
         }
         true
+    }
+
+    /// 物品自己一刻里的受伤（着火、火、仙人掌、岩浆）：[`Self::hurt_item`] 之后在原位发
+    /// 没有来源实体的 `ENTITY_DAMAGE`，血量归零时当场 `onDestroyed`（容器内容物原地掉出）。
+    /// 返回是否挨到了伤害。
+    ///
+    /// A hurt inside the item's own tick (burning, fire, cactus, lava): after
+    /// [`Self::hurt_item`], post a sourceless `ENTITY_DAMAGE` at the item and, at zero health,
+    /// run `onDestroyed` at once (container contents spill in place). Returns whether it hit.
+    fn item_hurt_in_tick(
+        &mut self,
+        ctx: &mut dyn EntityCtx,
+        kind: DamageKind,
+        damage: f32,
+    ) -> bool {
+        if !self.hurt_item(kind, damage, false) {
+            return false;
+        }
+        self.emit_item_damage_event(ctx);
+        if self.ground().is_some_and(|item| item.item_destroy_pending) {
+            self.item_destroyed(ctx);
+        }
+        true
+    }
+
+    /// `ItemEntity.hurtServer` 的 `gameEvent(ENTITY_DAMAGE, source.getEntity())`：自己一刻里的
+    /// 伤害都没有来源实体，位置是物品现在的位置。
+    ///
+    /// The `gameEvent(ENTITY_DAMAGE, source.getEntity())` of `ItemEntity.hurtServer`; hurts in
+    /// the item's own tick have no source entity, at the item's current position.
+    fn emit_item_damage_event(&mut self, ctx: &mut dyn EntityCtx) {
+        ctx.emit(
+            Command::GameEvent {
+                event: crate::game_event::GameEvent::EntityDamage,
+                position: self.position,
+                context: crate::game_event::dispatch::EventContext::default(),
+            },
+            self,
+        );
     }
 
     /// `ItemEntity.hurtServer` 血量归零时的 `ItemStack.onDestroyed`：
@@ -1352,119 +1404,59 @@ impl World<'_> {
     }
 }
 
-/// `ItemEntity.hurtServer` 的 `this.gameEvent(GameEvent.ENTITY_DAMAGE, source.getEntity())`：
-/// 环境伤害来源实体为 `None`，位置是物品自身坐标。
+/// 爆炸打物品：`amount` 有值时先走 `ItemEntity.hurtServer` 的全部（[`Entity::hurt_item`]
+/// 打中后在物品原位发 `ENTITY_DAMAGE`，来源是伤害的 `getEntity()` 即 `cause`；血量归零时
+/// 容器内容物原地掉出，`onDestroyed`），再照 `push(Vec3)` 加上 `push`（还在世界里时）。
+/// 两步都只改这一个物品，合在一次借出里做，免得同一行取出放回两次。
+/// `griefing_blocked` 见 [`Entity::hurt_item`]。
 ///
-/// `ItemEntity.hurtServer`'s `this.gameEvent(GameEvent.ENTITY_DAMAGE, source.getEntity())`:
-/// environmental damage has no source entity and emits at the item's position.
-fn emit_item_damage(ctx: &mut dyn EntityCtx, me: &mut Entity) {
-    ctx.emit(
-        Command::GameEvent {
-            event: crate::game_event::GameEvent::EntityDamage,
-            position: me.position,
-            context: crate::game_event::dispatch::EventContext::default(),
-        },
-        me,
-    );
-}
-
-/// 爆炸打到物品和经验球。`ItemEntity.ignoreExplosion` 在 TNT（会破坏方块）时不忽略。
-/// 经验球走 `ExperienceOrb.hurtServer`：`(int)(health - damage)`，归零就 `discard`。
-///
-/// 物品挨到伤害时在自己的位置发 `ENTITY_DAMAGE`，来源是伤害的 `getEntity()`（`cause`）。
-///
-/// Explosion damage against items and experience orbs. `ItemEntity.ignoreExplosion`
-/// does not ignore a TNT blast. Orbs follow `ExperienceOrb.hurtServer`:
-/// `(int)(health - damage)`, discarded at zero. A hurt item emits `ENTITY_DAMAGE` at
-/// its position with the damage's `getEntity()` (`cause`) as the source.
-pub(crate) fn hurt_items_by_explosion(
+/// A blast against an item: with an `amount`, all of `ItemEntity.hurtServer` first (after
+/// [`Entity::hurt_item`] hits, post `ENTITY_DAMAGE` at the item with the damage's
+/// `getEntity()` (`cause`) as the source, and spill container contents in place at zero
+/// health, `onDestroyed`), then `push(Vec3)` adds `push` while it is still in the world.
+/// Both touch only this item, so they share one borrow instead of taking the row out twice.
+/// See [`Entity::hurt_item`] for `griefing_blocked`.
+pub(crate) fn blast_item(
     world: &mut World,
-    center: Vec3,
-    radius: f32,
+    uid: crate::entity::EntityUid,
+    amount: Option<f32>,
+    griefing_blocked: bool,
     cause: Option<crate::entity::EntityUid>,
+    push: Option<Vec3>,
 ) {
-    // `EntityType.EXPERIENCE_ORB` 是 0.5 × 0.5，眼高取默认的 `0.85F * height`。
-    // The orb is 0.5 by 0.5; its eye height is the default `0.85F * height`.
-    const ORB_EYE_HEIGHT: f32 = 0.5 * 0.85;
-    // `hurtEntities` 在半径小于 `1.0E-5F` 时整段跳过。
-    // `hurtEntities` skips the whole pass when the radius is below `1.0E-5F`.
-    if radius < 1.0e-5 {
+    let mut hit_at = None;
+    let mut spilled = Vec::new();
+    world.with_entity_mut(uid, &mut |entity| {
+        if let Some(amount) = amount
+            && entity.hurt_item(DamageKind::Explosion, amount, griefing_blocked)
+        {
+            hit_at = Some(entity.position);
+            if let Some(item) = entity.ground_mut()
+                && item.item_destroy_pending
+            {
+                item.item_destroy_pending = false;
+                spilled = container_destroyed_contents(&mut item.stack);
+            }
+        }
+        if let Some(push) = push
+            && !entity.removed
+        {
+            entity.delta = entity.delta.add(push);
+            entity.mark_pushed();
+        }
+    });
+    let Some(position) = hit_at else {
         return;
-    }
-    let double_radius = f64::from(radius * 2.0);
-    let x0 = f64::from(mth::floor(center.x - double_radius - 1.0));
-    let y0 = f64::from(mth::floor(center.y - double_radius - 1.0));
-    let z0 = f64::from(mth::floor(center.z - double_radius - 1.0));
-    let x1 = f64::from(mth::floor(center.x + double_radius + 1.0));
-    let y1 = f64::from(mth::floor(center.y + double_radius + 1.0));
-    let z1 = f64::from(mth::floor(center.z + double_radius + 1.0));
-    let area = Aabb::new(x0, y0, z0, x1, y1, z1);
-    let item_types = [
-        mc_bamboo_data::registries::entity_type::ITEM,
-        mc_bamboo_data::registries::entity_type::EXPERIENCE_ORB,
-    ];
-    let mut candidates = Vec::new();
-    world.level().entities_table().for_each_row_by_home_section(
-        area,
-        Some(&item_types),
-        &mut |row| {
-            if row.public.removed {
-                return;
-            }
-            // 距离用脚底，击退方向的 y 用眼睛。
-            // Distance uses the feet. The knockback direction uses the eye on y.
-            let dist = row.public.position.distance_to_sqr(center).sqrt() / double_radius;
-            if dist > 1.0 {
-                return;
-            }
-            let orb = row.public.kind.entity_type()
-                == mc_bamboo_data::registries::entity_type::EXPERIENCE_ORB;
-            candidates.push((
-                row.public.uid,
-                row.public.position,
-                row.public.bounding_box(),
-                row.collision_context(),
-                dist,
-                orb,
-            ));
-        },
+    };
+    world.game_event_with_entity(
+        crate::game_event::GameEvent::EntityDamage,
+        position,
+        cause,
+        None,
     );
-    for (id, position, bounds, context, dist, orb) in candidates {
-        let exposure = seen_percent_of(world, center, bounds, context);
-        let power = (1.0 - dist) * f64::from(exposure);
-        let amount = ((power * power + power) / 2.0 * 7.0 * double_radius + 1.0) as f32;
-        let eye = if orb { ORB_EYE_HEIGHT } else { EYE_HEIGHT };
-        let eye_y = position.y + f64::from(eye);
-        let direction = Vec3::new(
-            position.x - center.x,
-            eye_y - center.y,
-            position.z - center.z,
-        )
-        .normalize();
-        let knock = direction.scale(power);
-        let mut item_hurt = false;
-        world.with_entity_mut(id, &mut |entity| {
-            if let crate::entity::EntityKind::ExperienceOrb(state) = &mut entity.kind {
-                state.health = (state.health as f32 - amount) as i32;
-                if state.health <= 0 {
-                    entity.discard();
-                }
-            } else {
-                // 免疫的物品 `hurtServer` 返回 false，击退仍然加上。
-                // An immune stack makes `hurtServer` return false. The knockback is still applied.
-                item_hurt = entity.hurt_item(DamageKind::Explosion, amount);
-            }
-            entity.delta = entity.delta.add(knock);
-        });
-        // `ItemEntity.hurtServer` 的 `gameEvent(ENTITY_DAMAGE, source.getEntity())`，在物品原位。
-        // `ItemEntity.hurtServer`'s `gameEvent(ENTITY_DAMAGE, source.getEntity())` at the item.
-        if item_hurt {
-            world.game_event_with_entity(
-                crate::game_event::GameEvent::EntityDamage,
-                position,
-                cause,
-                None,
-            );
+    for stack in spilled {
+        if !stack.is_empty() {
+            world.spawn_entity(Entity::ground_item(position, stack));
         }
     }
 }
@@ -1679,6 +1671,42 @@ mod tests {
         );
     }
 
+    /// `ItemEntity.hurtServer` 对岩浆一类自己一刻里的伤害也发 `ENTITY_DAMAGE`：没有来源实体，
+    /// 在物品原位。血量 5 挨 4 点剩 1，物品还在。
+    ///
+    /// `ItemEntity.hurtServer` posts `ENTITY_DAMAGE` for hurts inside the item's own tick such
+    /// as lava too: no source entity, at the item. Five health minus four leaves one.
+    #[test]
+    fn lava_hurt_posts_entity_damage_at_the_item() {
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_data::blocks;
+
+        use crate::{entity::Entity, game_event::GameEvent, state::BlockState};
+
+        let mut level = TestLevel::new();
+        level.set(POS, BlockState(blocks::LAVA));
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+        let after = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let id = world.spawn_entity(Entity::ground_item_with_delta(
+                Vec3::new(0.5, 64.0, 0.5),
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            ));
+            world.tick_entities();
+            world.entity(id).expect("one hit leaves the item alive")
+        };
+        let damage: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .filter(|(event, _, _)| *event == GameEvent::EntityDamage)
+            .map(|(_, at, context)| (at, context.source_entity))
+            .collect();
+        assert_eq!(damage, [(after.position, None)]);
+        assert_eq!(after.ground().map(|item| item.health), Some(1));
+    }
+
     fn seed_after(draws: impl FnOnce(&LegacyRandom)) -> i64 {
         let random = LegacyRandom::new(0);
         draws(&random);
@@ -1697,7 +1725,7 @@ mod tests {
 
         use crate::{
             BlockState, LevelTables,
-            entity::{Entity, item::hurt_items_by_explosion},
+            entity::{Entity, explosion::blast_entities_for_test},
             game_event::GameEvent,
         };
 
@@ -1798,7 +1826,7 @@ mod tests {
                 Vec3::default(),
             );
             world.spawn_entity(entity);
-            hurt_items_by_explosion(&mut world, Vec3::new(3.5, 1.0, 0.5), 4.0, None);
+            blast_entities_for_test(&mut world, Vec3::new(3.5, 1.0, 0.5), 4.0, false, true);
         }
         let observed = std::mem::take(
             level

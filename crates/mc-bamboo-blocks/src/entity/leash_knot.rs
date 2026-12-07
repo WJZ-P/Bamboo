@@ -731,7 +731,7 @@ mod tests {
     fn hurt_and_explosion_destroy_leash_knot_emit_entity_die_and_untie_cow() {
         use crate::{
             Effect,
-            entity::hanging::{HangingHurt, hurt_hanging_by_explosion},
+            entity::{explosion::blast_entities_for_test, hanging::HangingHurt},
             state::BlockState,
         };
         use mc_bamboo_data::blocks;
@@ -791,12 +791,12 @@ mod tests {
             leash::LeashDelayed::Knot(fence),
             Vec3::new(2.5, 64.0, 0.5),
         );
-        hurt_hanging_by_explosion(&mut world, Vec3::new(4.5, 64.5, 2.0), 4.0, true, false);
+        blast_entities_for_test(&mut world, Vec3::new(4.5, 64.5, 2.0), 4.0, true, true);
         assert!(
             world.entity(knot).is_some(),
             "water blast must spare leash knot"
         );
-        hurt_hanging_by_explosion(&mut world, Vec3::new(4.5, 64.5, 2.0), 4.0, false, false);
+        blast_entities_for_test(&mut world, Vec3::new(4.5, 64.5, 2.0), 4.0, false, true);
         assert!(
             world.entity(knot).is_none(),
             "dry blast must destroy leash knot immediately"

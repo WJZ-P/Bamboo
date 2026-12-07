@@ -94,6 +94,47 @@ struct BlastSpawnAfterBreakOutcome {
     level_seed: i64,
 }
 
+/// 同一次爆炸里多种实体的官方结果，见 `MobOracle.playBlastMixed`。实体状态是
+/// `[还在, 额外的整数..., dx, dy, dz 的位]`。
+///
+/// The official outcome of several kinds in one blast; see `MobOracle.playBlastMixed`. Entity
+/// states are `[alive, extra ints..., dx, dy, dz bits]`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BlastMixedCase {
+    name: String,
+    blocks: Vec<[i32; 4]>,
+    cow: Vec<i64>,
+    painting: Vec<i64>,
+    boat: Vec<i64>,
+    item: Vec<i64>,
+    drops: Vec<i32>,
+    events: Vec<String>,
+}
+
+/// `[还在, 额外的整数..., dx, dy, dz 的位]`，和 Java 侧 `blastMixedState` 一样：离表的实体
+/// 速度记 0。
+///
+/// `[alive, extra ints..., dx, dy, dz bits]` like the Java `blastMixedState`: an entity that
+/// left the table reports zero velocity.
+fn blast_mixed_state(entity: Option<&Entity>, extra: impl Fn(&Entity) -> Vec<i64>) -> Vec<i64> {
+    let alive = entity.filter(|entity| !entity.removed);
+    let mut out = vec![i64::from(alive.is_some())];
+    match alive {
+        Some(entity) => {
+            out.extend(extra(entity));
+            out.extend(
+                [entity.delta.x, entity.delta.y, entity.delta.z]
+                    .map(|value| value.to_bits() as i64),
+            );
+        }
+        // 离表的实体读不到额外字段，调用方按官方的长度补 0。
+        // A departed entity has no extra fields to read; the caller pads to the official length.
+        None => out.extend([0, 0, 0]),
+    }
+    out
+}
+
 fn blaster_player(creative: bool, spectator: bool) -> PlayerView {
     let game_mode = if creative {
         1
@@ -599,6 +640,153 @@ impl Report {
             self.mismatch(format!(
                 "{}: official {expected:?}, bamboo {ours:?}",
                 case.name
+            ));
+        }
+    }
+
+    /// 同一次爆炸里的牛、画、船、物品：一张表、一遍处理，事件按表里的顺序发。
+    ///
+    /// A cow, a painting, a boat and an item in one blast: one list, one pass, with events in
+    /// list order.
+    pub(super) fn replay_blast_mixed(&mut self, case: &BlastMixedCase) {
+        use mc_bamboo_data::{items, registries::entity_type};
+        use mc_bamboo_protocol::item::ItemStack;
+
+        self.cases += 1;
+        self.steps += 1;
+        let first = 1 << 24;
+        let creeper = case.name.contains("_creeper_");
+        let map = case
+            .blocks
+            .iter()
+            .map(|&[x, y, z, state]| (BlockPos::new(x, y, z), BlockState(state as u32)))
+            .collect();
+        let mut level = empty_level(map, blaster_player(false, false), true);
+        level.players.clear();
+        level.rules.mob_griefing = !creeper;
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        let (cow, painting, boat, item) = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(4.5, 64.0, 11.0));
+            cow.with_mob(|_, mob| mob.no_ai = true);
+            let cow = world.spawn_entity(cow);
+            let painting = world.spawn_entity(Entity::painting(
+                BlockPos::new(4, 64, 1),
+                Direction::South,
+                mc_bamboo_data::painting::DEFAULT_VARIANT,
+            ));
+            let boat = world.spawn_entity(Entity::boat(
+                entity_type::OAK_BOAT,
+                Vec3::new(-3.0, 64.0, 3.5),
+            ));
+            let item = world.spawn_entity(Entity::ground_item_with_delta(
+                Vec3::new(12.0, 64.0, 3.5),
+                ItemStack::new(items::STONE, 1),
+                Vec3::default(),
+            ));
+            (cow, painting, boat, item)
+        };
+        level.game_event_listeners.observed = Some(Vec::new());
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let center = Vec3::new(4.5, 64.0 + f64::from(0.98_f32) * 0.0625, 3.5);
+            let feet = Vec3::new(center.x, 64.0, center.z);
+            if creeper {
+                let mut source = Entity::by_mob_type(MobType::Creeper, feet);
+                source.id = first + 9;
+                world.explode_mob_for_oracle(&source.split().public, center, 4.0);
+            } else {
+                let mut tnt = Entity::primed_tnt(feet, 0.0);
+                tnt.id = first + 9;
+                world.explode_tnt(center, 4.0, Box::new(tnt.split().public), None);
+            }
+        }
+        let events: Vec<String> = level
+            .game_event_listeners
+            .observed
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(event, at, context)| {
+                format!(
+                    "{}|{}@{},{},{}",
+                    event.full_name(),
+                    context.source_entity.map_or(-1, |uid| uid - first),
+                    egg::SpawnEggDataCase::java_double(at.x),
+                    egg::SpawnEggDataCase::java_double(at.y),
+                    egg::SpawnEggDataCase::java_double(at.z),
+                )
+            })
+            .collect();
+        let get = |uid| level.entities.get(uid);
+        let pad = |mut state: Vec<i64>, official: &[i64]| {
+            // 离表的实体没有额外字段可读：在「还在」之后按官方长度补 0。
+            // A departed entity has no extra fields: pad with zeros after `alive`.
+            while state.len() < official.len() {
+                state.insert(1, 0);
+            }
+            state
+        };
+        let cow_state = pad(
+            blast_mixed_state(get(cow).as_ref(), |entity| {
+                vec![
+                    entity
+                        .kind
+                        .mob()
+                        .map_or(0, |mob| i64::from(mob.health.to_bits())),
+                ]
+            }),
+            &case.cow,
+        );
+        let painting_state = blast_mixed_state(get(painting).as_ref(), |_| Vec::new());
+        let boat_state = pad(
+            blast_mixed_state(get(boat).as_ref(), |entity| match &entity.kind {
+                EntityKind::Boat(boat) => vec![
+                    i64::from(boat.damage.to_bits()),
+                    i64::from(boat.hurt_time),
+                    i64::from(boat.hurt_dir),
+                ],
+                _ => Vec::new(),
+            }),
+            &case.boat,
+        );
+        let item_state = pad(
+            blast_mixed_state(get(item).as_ref(), |entity| {
+                vec![entity.ground().map_or(0, |ground| i64::from(ground.health))]
+            }),
+            &case.item,
+        );
+        let mut drops: Vec<i32> = level
+            .entities
+            .iter()
+            .filter(|entity| !entity.removed && entity.id != item)
+            .filter_map(|entity| entity.ground().map(|ground| ground.stack.item))
+            .collect();
+        drops.sort_unstable();
+        for (field, official, ours) in [
+            ("cow", &case.cow, &cow_state),
+            ("painting", &case.painting, &painting_state),
+            ("boat", &case.boat, &boat_state),
+            ("item", &case.item, &item_state),
+        ] {
+            if official != ours {
+                self.mismatch(format!(
+                    "{} {field}: official {official:?}, bamboo {ours:?}",
+                    case.name
+                ));
+            }
+        }
+        if drops != case.drops {
+            self.mismatch(format!(
+                "{} drops: official {:?}, bamboo {drops:?}",
+                case.name, case.drops
+            ));
+        }
+        if events != case.events {
+            self.mismatch(format!(
+                "{} events: official {:?}, bamboo {events:?}",
+                case.name, case.events
             ));
         }
     }

@@ -284,6 +284,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
             removed: false,
             precise: false,
             sync_position: false,
+            outside_sync: Default::default(),
             vehicle: None,
         },
         state: EntityState {
@@ -2329,4 +2330,53 @@ fn mob_metadata_resets_preserve_base_slots_and_avoid_cow_fallthrough() {
         default_data_for_type(18, MobType::Cow),
         Some(EntityData::CowVariant(1))
     );
+}
+
+/// 爆炸这类在实体自己一刻之外的推动（官方 `push` 置 `needsSync`）靠 `OutsideSync` 的计数
+/// 带到追踪器：点燃的 TNT 每 10 刻才同步一次，两个周期之间被推时当刻补发速度；只改速度、
+/// 计数不变时要等下一个周期。
+///
+/// Pushes from outside the entity's own tick (vanilla `push` sets `needsSync`) reach the
+/// tracker through the `OutsideSync` counters: a primed TNT syncs every 10 ticks, and a push
+/// between two cycles is sent at once; a bare velocity change waits for the next cycle.
+#[test]
+fn outside_pushes_sync_between_update_intervals() {
+    use mc_bamboo_data::packets::play::clientbound::SET_ENTITY_MOTION;
+
+    fn push(pair: &mut Pair, uid: i32, counted: bool) {
+        pair.mutate(uid, |public| {
+            public.delta = public.delta.add(Vec3::new(0.25, 0.0, 0.0));
+            if counted {
+                public.outside_sync.pushed = public.outside_sync.pushed.wrapping_add(1);
+            }
+        });
+    }
+    fn motion_sent(pair: &mut Pair) -> bool {
+        let (bytes, _) = pair.step();
+        bytes
+            .iter()
+            .any(|(_, bytes)| packet_ids(bytes).contains(&SET_ENTITY_MOTION))
+    }
+
+    let mut pair = Pair::new(2, &[(1, 0.5, 0.5, 2)]);
+    pair.settle_chunks();
+    let uid = pair.spawn(2, 2.5, 0.5);
+    for _ in 0..12 {
+        pair.step();
+    }
+    // 只改速度：到周期那一刻才发，借此找到周期的相位。
+    // A bare velocity change goes out on the cycle tick, which finds the phase.
+    push(&mut pair, uid, false);
+    let mut waited = 0;
+    while !motion_sent(&mut pair) {
+        waited += 1;
+        assert!(waited < 10, "the cycle sends the velocity within 10 ticks");
+    }
+    push(&mut pair, uid, false);
+    assert!(
+        !motion_sent(&mut pair),
+        "a bare velocity change waits for the next cycle"
+    );
+    push(&mut pair, uid, true);
+    assert!(motion_sent(&mut pair), "a counted push syncs at once");
 }
