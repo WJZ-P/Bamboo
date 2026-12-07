@@ -378,7 +378,7 @@ fn game_event_dispatch_with_block_entities() {
         println!(
             "GE-COUNT storage={storage} pistons={pistons} cows={cows} sensors={sensors} \
              ticks={count_ticks} events={events} events/tick={:.2}",
-            events as f64 / f64::from(count_ticks),
+            events as f64 / count_ticks as f64,
         );
     }
 }
