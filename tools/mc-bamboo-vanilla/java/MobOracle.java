@@ -33150,6 +33150,30 @@ public final class MobOracle {
         }
 
         static int play(Official official, Writer out, String only) throws Exception {
+            // 游戏规则是整个进程共用的，前面的场景会留下改过的值（受伤环境场景把自然回血关了，
+            // 掉进虚空就少挨一下）。Bamboo 那边每个场景都是规则全缺省的新世界，这里把场景读得到的
+            // 规则钉成缺省值，跑完再还原，不影响后面的场景。
+            //
+            // Game rules are shared by the whole process and earlier scenes leave theirs
+            // behind (the damage environment scenes turn natural regeneration off, which makes
+            // the void kill one hit sooner). Bamboo replays every scene in a fresh world with
+            // default rules, so pin the rules these scenes read to their defaults and put the
+            // old values back afterwards for the scenes that follow.
+            java.util.Map<GameRule<Boolean>, Boolean> defaults = new java.util.LinkedHashMap<>();
+            defaults.put(GameRules.NATURAL_HEALTH_REGENERATION, true);
+            defaults.put(GameRules.KEEP_INVENTORY, false);
+            defaults.put(GameRules.IMMEDIATE_RESPAWN, false);
+            defaults.put(GameRules.SHOW_DEATH_MESSAGES, true);
+            defaults.put(GameRules.MOB_DROPS, true);
+            defaults.put(GameRules.BLOCK_DROPS, true);
+            defaults.put(GameRules.FORGIVE_DEAD_PLAYERS, true);
+            defaults.put(GameRules.UNIVERSAL_ANGER, false);
+            defaults.put(GameRules.MOB_GRIEFING, true);
+            java.util.Map<GameRule<Boolean>, Boolean> before = new java.util.LinkedHashMap<>();
+            for (var rule : defaults.entrySet()) {
+                before.put(rule.getKey(), official.gameRules.get(rule.getKey()));
+                setRule(official, rule.getKey(), rule.getValue());
+            }
             int written = 0;
             for (Sc scene : scenes(official)) {
                 if (only != null && !scene.name.startsWith(only) && !"player_event".startsWith(only)) continue;
@@ -33157,6 +33181,9 @@ public final class MobOracle {
                 written++;
             }
             out.flush();
+            for (var rule : before.entrySet()) {
+                setRule(official, rule.getKey(), rule.getValue());
+            }
             return written;
         }
 
@@ -33215,7 +33242,6 @@ public final class MobOracle {
                     new it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<net.minecraft.world.level.BlockEventData>());
             official.server.levels = java.util.Map.of(Level.OVERWORLD, world);
             official.server.sequences = new RandomSequences();
-            setRule(official, GameRules.MOB_GRIEFING, true);
             // `ServerPlayer.tick` 末尾的 `advancements.flushDirty` 要读这两张表；共用的假进度对象
             // 没跑过构造器。
             // `advancements.flushDirty` at the end of `ServerPlayer.tick` reads these two sets; the
