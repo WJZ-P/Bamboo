@@ -435,6 +435,9 @@ public final class MobOracle {
             if (only == null || "minecart_activate".startsWith(only) || only.startsWith("minecart_activate")) {
                 cases += playMinecartActivate(official, out, only);
             }
+            if (only == null || "arrow_left_owner".startsWith(only) || only.startsWith("arrow_left_owner")) {
+                cases += playArrowLeftOwner(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -30926,6 +30929,81 @@ public final class MobOracle {
             out.write("{\"type\":\"vehicleDismount\",\"name\":" + jsonString(name)
                     + ",\"vehicleAlive\":" + !vehicle.isRemoved()
                     + ",\"events\":" + eventsArr + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 箭「离开主人」：`Projectile.isOutsideOwnerCollisionRange` 看主人的根载具连同它身上全部乘客
+     * （`getRootVehicle().getSelfAndPassengers()`，只留 `CAN_BE_PICKED`），一个都碰不到「箭的碰撞盒沿
+     * 速度展开再外扩 1」才算离开。猪坐在船上射箭：箭的范围碰到船、碰不到猪；对照题猪不坐船。只 tick
+     * 箭，比每刻的 `leftOwner` 和位置。
+     *
+     * An arrow leaving its owner: `Projectile.isOutsideOwnerCollisionRange` checks the owner's root
+     * vehicle and every passenger on it (`getRootVehicle().getSelfAndPassengers()`, filtered by
+     * `CAN_BE_PICKED`); the arrow has left once none touches its box expanded along the velocity and
+     * inflated by 1. A pig in a boat owns the arrow, whose range touches the boat but not the pig; the
+     * control case has no boat. Only the arrow ticks; compares `leftOwner` and the position per tick.
+     */
+    private static int playArrowLeftOwner(Official official, Writer out, String only) throws Exception {
+        String[] names = {"arrow_left_owner_boat", "arrow_left_owner_alone"};
+        java.lang.reflect.Field leftOwner = net.minecraft.world.entity.projectile.Projectile.class
+                .getDeclaredField("leftOwner");
+        leftOwner.setAccessible(true);
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean boat = name.endsWith("_boat");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            for (int x = -4; x <= 6; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            world.nextId = FIRST_ID;
+            Entity vehicle = null;
+            if (boat) {
+                vehicle = new net.minecraft.world.entity.vehicle.boat.Boat(
+                        EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+                vehicle.setId(FIRST_ID);
+                vehicle.setPos(0.5, 64.0, 0.5);
+                world.tracked.add(vehicle);
+            }
+            Mob pig = EntityTypes.PIG.create(world, EntitySpawnReason.COMMAND);
+            pig.setId(FIRST_ID + 1);
+            pig.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+            pig.setNoAi(true);
+            world.tracked.add(pig);
+            if (vehicle != null) {
+                pig.startRiding(vehicle, true, false);
+            }
+            pig.setPos(0.5, 64.2, 0.5);
+            var arrow = new net.minecraft.world.entity.projectile.arrow.Arrow(EntityTypes.ARROW, world);
+            arrow.setId(FIRST_ID + 2);
+            arrow.setOwner(pig);
+            arrow.setPos(2.3, 65.0, 0.5);
+            arrow.setDeltaMovement(0.05, 0.2, 0.0);
+            arrow.setYRot(0.0F);
+            arrow.setXRot(0.0F);
+            setRandom(arrow, 11L);
+            world.tracked.add(arrow);
+            JsonArray frames = new JsonArray();
+            for (int tick = 1; tick <= 6; tick++) {
+                world.gameTime = 1000L + tick;
+                if (!arrow.isRemoved()) {
+                    arrow.commonTick();
+                    arrow.tick();
+                }
+                Vec3 pos = arrow.position();
+                frames.add(tick + ":" + leftOwner.getBoolean(arrow) + "@" + pos.x + "," + pos.y + "," + pos.z);
+            }
+            out.write("{\"type\":\"arrowLeftOwner\",\"name\":" + jsonString(name)
+                    + ",\"riding\":" + (pig.getVehicle() != null)
+                    + ",\"frames\":" + frames + "}\n");
             written++;
         }
         out.flush();

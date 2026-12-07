@@ -38,6 +38,7 @@ use crate::oracle::collect_log;
 mod allay;
 mod armor_stand;
 mod arrow_deflect;
+mod arrow_left_owner;
 mod attached_followups;
 mod attack_target;
 mod bat;
@@ -287,6 +288,7 @@ enum Line {
     VehicleContainer(Box<vehicle_container::VehicleContainerCase>),
     VehicleDismount(Box<vehicle_dismount::VehicleDismountCase>),
     MinecartActivate(Box<minecart_activate::MinecartActivateCase>),
+    ArrowLeftOwner(Box<arrow_left_owner::ArrowLeftOwnerCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3035,6 +3037,7 @@ impl Report {
                 Line::VehicleContainer(case) => self.replay_vehicle_container(&case),
                 Line::VehicleDismount(case) => self.replay_vehicle_dismount(&case),
                 Line::MinecartActivate(case) => self.replay_minecart_activate(&case),
+                Line::ArrowLeftOwner(case) => self.replay_arrow_left_owner(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),
