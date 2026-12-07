@@ -31687,11 +31687,16 @@ public final class MobOracle {
                 "projectile_shoot_fishing_hook",
                 "projectile_shoot_wind_charge_wall",
                 "projectile_shoot_small_fireball_wall",
+                "projectile_shoot_wind_charge_high",
+                "projectile_shoot_breeze_wind_charge_high",
         };
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
             boolean wall = name.endsWith("_wall");
+            // `AbstractWindCharge.tick`：`getBlockY() > getMaxY() + 30` 时在原地 `explode` 再 `discard`。
+            // `AbstractWindCharge.tick`: above `getMaxY() + 30` it explodes in place and discards.
+            boolean high = name.endsWith("_high");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
             setRule(official, GameRules.MOB_GRIEFING, true);
@@ -31715,6 +31720,7 @@ public final class MobOracle {
             ServerPlayer player = null;
             boolean playerOwned = name.equals("projectile_shoot_wind_charge")
                     || name.equals("projectile_shoot_wind_charge_wall")
+                    || name.equals("projectile_shoot_wind_charge_high")
                     || name.equals("projectile_shoot_firework")
                     || name.equals("projectile_shoot_fishing_hook");
             if (playerOwned) {
@@ -31757,7 +31763,7 @@ public final class MobOracle {
             }
 
             double px = wall ? 4.3 : 2.5;
-            double py = wall ? 65.5 : 66.0;
+            double py = high ? 350.5 : wall ? 65.5 : 66.0;
             double pz = wall ? 0.5 : -1.5;
             Vec3 delta = new Vec3(wall ? 1.0 : 0.4, 0.0, 0.0);
             Vec3 forward = new Vec3(1.0, 0.0, 0.0);
@@ -31780,7 +31786,7 @@ public final class MobOracle {
             } else if (name.startsWith("projectile_shoot_wind_charge")) {
                 proj = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge(
                         player, world, px, py, pz);
-            } else if (name.equals("projectile_shoot_breeze_wind_charge")) {
+            } else if (name.startsWith("projectile_shoot_breeze_wind_charge")) {
                 proj = new net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.BreezeWindCharge(
                         (net.minecraft.world.entity.monster.breeze.Breeze) owner, world);
             } else if (name.equals("projectile_shoot_llama_spit")) {

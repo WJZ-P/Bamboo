@@ -44,6 +44,9 @@ impl Report {
         self.cases += 1;
         let name = case.name.as_str();
         let wall = name.ends_with("_wall");
+        // `AbstractWindCharge.tick`：高出 `getMaxY() + 30` 时原地爆炸再丢弃。
+        // `AbstractWindCharge.tick`: above `getMaxY() + 30` it explodes in place and discards.
+        let high = name.ends_with("_high");
         let mut level = super::arrow_deflect::projectile_level(1 << 24);
         for x in -4..=14 {
             for z in -4..=4 {
@@ -65,6 +68,7 @@ impl Report {
             name,
             "projectile_shoot_wind_charge"
                 | "projectile_shoot_wind_charge_wall"
+                | "projectile_shoot_wind_charge_high"
                 | "projectile_shoot_firework"
                 | "projectile_shoot_fishing_hook"
         );
@@ -83,6 +87,8 @@ impl Report {
 
         let start = if wall {
             Vec3::new(4.3, 65.5, 0.5)
+        } else if high {
+            Vec3::new(2.5, 350.5, -1.5)
         } else {
             Vec3::new(2.5, 66.0, -1.5)
         };
@@ -173,10 +179,13 @@ impl Report {
                         owner_uuid,
                     })
                 }
-                "projectile_shoot_wind_charge" | "projectile_shoot_wind_charge_wall" => {
+                "projectile_shoot_wind_charge"
+                | "projectile_shoot_wind_charge_wall"
+                | "projectile_shoot_wind_charge_high" => {
                     world.spawn_wind_charge_shot(&wind_charge(WindChargeVariant::Player))
                 }
-                "projectile_shoot_breeze_wind_charge" => {
+                "projectile_shoot_breeze_wind_charge"
+                | "projectile_shoot_breeze_wind_charge_high" => {
                     world.spawn_wind_charge_shot(&wind_charge(WindChargeVariant::Breeze))
                 }
                 "projectile_shoot_llama_spit" => {
