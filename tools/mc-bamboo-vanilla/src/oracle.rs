@@ -71,13 +71,12 @@ pub enum Rule {
     EntityTick,
     EntityRandomTick,
     EntityTrigger,
-    DaylightTimer,
     EntitySound,
     BlockEntityEvent,
 }
 
 impl Rule {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 17] = [
         Self::AnalogInput,
         Self::EntityRandom,
         Self::RandomLoop,
@@ -93,7 +92,6 @@ impl Rule {
         Self::EntityTick,
         Self::EntityRandomTick,
         Self::EntityTrigger,
-        Self::DaylightTimer,
         Self::EntitySound,
         Self::BlockEntityEvent,
     ];
@@ -115,7 +113,6 @@ impl Rule {
             Self::EntityTick => "entity tick",
             Self::EntityRandomTick => "entity random tick",
             Self::EntityTrigger => "entity trigger",
-            Self::DaylightTimer => "daylight timer",
             Self::EntitySound => "entity sound",
             Self::BlockEntityEvent => "block entity event",
         }
@@ -167,9 +164,6 @@ impl Rule {
             Self::EntityTrigger => {
                 "scope: plates, detector rails, tripwires, targets, sculk sensors, lightning rods \
                  and primed TNT need entities, projectiles, vibrations or lightning"
-            }
-            Self::DaylightTimer => {
-                "scope: daylight detectors follow the sun in a block entity ticker that does not run"
             }
             Self::EntitySound => {
                 "compare: a spawn egg or mob bucket is still compared; the mob's own spawn sound \

@@ -97,6 +97,67 @@ async fn world_state(server: &TestServer, inspector: &str, pos: Pos) -> u32 {
         .unwrap_or_else(|| panic!("{inspector} did not get the chunk of {pos:?}"))
 }
 
+/// `mark` 之后第一个改到 `pos` 的方块更新包：它是 `mark` 之后的第几帧，改了哪些格子
+/// （`block_update` 一格，`section_blocks_update` 一段里的几格）。
+///
+/// The first block change packet after `mark` that touches `pos`: its frame index
+/// after `mark` and the cells it changes (one for `block_update`, several of one
+/// section for `section_blocks_update`).
+async fn first_change_at(player: &Player, mark: usize, pos: Pos) -> (usize, Vec<(Pos, u32)>) {
+    let found = std::cell::RefCell::new(None);
+    player
+        .wait_until("a block change", |frames| {
+            let first = frames[mark..]
+                .iter()
+                .enumerate()
+                .find_map(|(index, frame)| {
+                    let cells = if frame.is::<BlockUpdate>() {
+                        let packet = frame.decode::<BlockUpdate>();
+                        vec![(packet.pos, packet.state)]
+                    } else if frame.is::<SectionBlocksUpdate>() {
+                        frame.decode::<SectionBlocksUpdate>().blocks
+                    } else {
+                        return None;
+                    };
+                    cells
+                        .iter()
+                        .any(|&(at, _)| at == pos)
+                        .then_some((index, cells))
+                });
+            let done = first.is_some();
+            *found.borrow_mut() = first;
+            done
+        })
+        .await;
+    found.into_inner().expect("waited for it")
+}
+
+/// 广播里的格子正好是 `expected`；同一刻的随机刻碰巧改了同一段里的 `random` 时多这一格，
+/// 官方 `ChunkHolder.broadcastChanges` 也把它们合成一个 `section_blocks_update`。
+///
+/// The broadcast cells are exactly `expected`, or `expected` plus `random` when a
+/// random tick of the same tick happened to change it in the same section; vanilla's
+/// `ChunkHolder.broadcastChanges` merges them into one `section_blocks_update` too.
+fn assert_broadcast(mut cells: Vec<(Pos, u32)>, expected: &[(Pos, u32)], random: (Pos, u32)) {
+    cells.sort_unstable();
+    let mut plain = expected.to_vec();
+    plain.sort_unstable();
+    let mut with_random = plain.clone();
+    with_random.push(random);
+    with_random.sort_unstable();
+    assert!(
+        cells == plain || cells == with_random,
+        "broadcast {cells:?}, expected {plain:?}"
+    );
+}
+
+/// 破坏 `SPOT` 露出来的泥土：旁边草方块的随机刻能把草蔓延过去。
+/// The dirt that breaking `SPOT` uncovers: a random tick of a nearby grass block can spread onto it.
+const SPREAD_UNDER_SPOT: (Pos, u32) = (SPOT.offset(0, -1, 0), blocks::GRASS_BLOCK);
+/// 石头压着的 `SPOT`：随机刻碰到它就变成泥土。
+/// `SPOT` under a stone: a random tick turns it into dirt.
+const DIRT_AT_SPOT: (Pos, u32) = (SPOT, blocks::DIRT);
+
 /// `player` 收到的这一格的最后一个直发或广播状态，用来断言拒绝放置时的回包。
 fn updates_at(player: &Player, mark: usize, pos: Pos) -> Vec<u32> {
     player
@@ -117,11 +178,16 @@ async fn breaking_a_block_reaches_both_players_and_the_ack_comes_last() {
 
     let sequence = alice.break_block(SPOT).await;
 
-    alice
-        .expect::<BlockUpdate>(|packet| *packet == update(SPOT, blocks::AIR))
-        .await;
+    let (changed_at, cells) = first_change_at(&alice, alice_mark, SPOT).await;
+    assert_broadcast(cells, &[(SPOT, blocks::AIR)], SPREAD_UNDER_SPOT);
     let ack = alice.expect::<BlockChangedAck>(|_| true).await;
     assert_eq!(ack.sequence, sequence);
+    let acked_at = alice
+        .ids_since(alice_mark)
+        .iter()
+        .position(|&id| id == clientbound::BLOCK_CHANGED_ACK)
+        .expect("the ack arrived");
+    assert!(changed_at < acked_at, "the ack came before the update");
 
     let event = bob.expect::<LevelEvent>(|_| true).await;
     assert_eq!(
@@ -133,8 +199,8 @@ async fn breaking_a_block_reaches_both_players_and_the_ack_comes_last() {
             global: false,
         }
     );
-    bob.expect::<BlockUpdate>(|packet| *packet == update(SPOT, blocks::AIR))
-        .await;
+    let (_, cells) = first_change_at(&bob, bob_mark, SPOT).await;
+    assert_broadcast(cells, &[(SPOT, blocks::AIR)], SPREAD_UNDER_SPOT);
 
     alice.expect_none::<LevelEvent>(alice_mark, |_| true).await;
     bob.expect_none::<BlockChangedAck>(bob_mark, |_| true).await;
@@ -325,8 +391,8 @@ async fn placing_sends_two_direct_updates_a_broadcast_and_the_ack() {
     let ack = alice.expect::<BlockChangedAck>(|_| true).await;
     assert_eq!(ack.sequence, sequence);
 
-    let seen = bob.expect::<BlockUpdate>(|_| true).await;
-    assert_eq!(seen, update(ABOVE_SPOT, blocks::STONE));
+    let (_, seen) = first_change_at(&bob, bob_mark, ABOVE_SPOT).await;
+    assert_broadcast(seen, &[(ABOVE_SPOT, blocks::STONE)], DIRT_AT_SPOT);
     bob.expect_none::<BlockChangedAck>(bob_mark, |_| true).await;
     bob.expect_none::<LevelEvent>(bob_mark, |_| true).await;
     alice.expect_none::<LevelEvent>(alice_mark, |_| true).await;
@@ -525,9 +591,12 @@ async fn a_torch_goes_with_its_support_and_everyone_gets_the_event() {
     bob.expect::<LevelEvent>(|packet| packet.pos == SPOT).await;
     bob.expect::<LevelEvent>(|packet| *packet == torch).await;
     // 草方块和火把在同一段里，一个 `section_blocks_update` 带上两格。
-    let mut gone = bob.expect::<SectionBlocksUpdate>(|_| true).await.blocks;
-    gone.sort_unstable();
-    assert_eq!(gone, [(SPOT, blocks::AIR), (ABOVE_SPOT, blocks::AIR)]);
+    let gone = bob.expect::<SectionBlocksUpdate>(|_| true).await.blocks;
+    assert_broadcast(
+        gone,
+        &[(SPOT, blocks::AIR), (ABOVE_SPOT, blocks::AIR)],
+        SPREAD_UNDER_SPOT,
+    );
     assert_eq!(world_state(&server, "Late", ABOVE_SPOT).await, blocks::AIR);
 }
 
@@ -1466,16 +1535,16 @@ async fn the_break_event_only_reaches_players_within_64_blocks() {
     far.wait_for_chunks((6, 0), 6).await;
     near.skip_received();
     far.skip_received();
-    let far_mark = far.mark();
+    let (near_mark, far_mark) = (near.mark(), far.mark());
 
     let sequence = alice.break_block(SPOT).await;
     alice.expect_ack(sequence).await;
 
     near.expect::<LevelEvent>(|packet| packet.pos == SPOT).await;
-    near.expect::<BlockUpdate>(|packet| *packet == update(SPOT, blocks::AIR))
-        .await;
-    far.expect::<BlockUpdate>(|packet| *packet == update(SPOT, blocks::AIR))
-        .await;
+    let (_, cells) = first_change_at(&near, near_mark, SPOT).await;
+    assert_broadcast(cells, &[(SPOT, blocks::AIR)], SPREAD_UNDER_SPOT);
+    let (_, cells) = first_change_at(&far, far_mark, SPOT).await;
+    assert_broadcast(cells, &[(SPOT, blocks::AIR)], SPREAD_UNDER_SPOT);
     far.expect_none::<LevelEvent>(far_mark, |_| true).await;
 }
 

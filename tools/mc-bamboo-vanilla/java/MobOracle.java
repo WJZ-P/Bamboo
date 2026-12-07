@@ -494,6 +494,13 @@ public final class MobOracle {
                 playDispenserSpawnEgg(official, out);
                 cases++;
             }
+            for (String name : List.of("dispenser_bottle_water_dirt", "dispenser_bottle_water_effect_dirt",
+                    "dispenser_bottle_water_stone", "dispenser_bottle_swiftness_dirt", "dispenser_bottle_glass_water",
+                    "dispenser_bottle_glass_hive")) {
+                if (only != null && !name.startsWith(only)) continue;
+                playDispenserBottle(official, out, name);
+                cases++;
+            }
             for (String name : List.of("spawn_egg_use_stand", "spawn_egg_use_pig", "spawn_egg_use_named",
                     "spawn_egg_use_removed", "spawn_egg_dispense_stand", "spawn_egg_water_dolphin",
                     "spawn_egg_water_stone")) {
@@ -6882,6 +6889,22 @@ public final class MobOracle {
                 berry.cow(0.5, 64.0, 0.5, 0.0F, 36L);
                 berry.player(-20.5, 70.0, 0.5, Items.AIR);
                 scenes.add(berry);
+                // 凋灵玫瑰：`WitherRoseBlock.entityInside` 不在和平难度时给碰到的生物挂 40 刻凋零，
+                // 和平难度什么都不做。不比出站包：官方每次刷新效果后都重发一遍同样的粒子列表
+                // （`ColorParticleOption` 没有 `equals`），Bamboo 只在列表变了时发，这是已知差异。
+                // Wither roses: outside peaceful `WitherRoseBlock.entityInside` gives a touching
+                // mob 40 ticks of wither; peaceful does nothing. Packets are not compared: vanilla
+                // resends the same particle list after every refresh (`ColorParticleOption` has
+                // no `equals`), Bamboo only when the list changes, a known difference.
+                for (int difficulty : new int[] {2, 0}) {
+                    Scene rose = new Scene(difficulty == 0 ? "wither_rose_peaceful" : "wither_rose")
+                            .ticks(400).difficulty(difficulty);
+                    ground(rose, 8);
+                    rose.fill(-1, 64, -1, 1, 64, 1, Blocks.WITHER_ROSE.defaultBlockState());
+                    rose.cow(0.5, 64.0, 0.5, 0.0F, 41L);
+                    rose.player(-20.5, 70.0, 0.5, Items.AIR);
+                    scenes.add(rose);
+                }
                 Scene web = new Scene("cobweb").ticks(600);
                 ground(web, 8);
                 web.set(0, 64, 0, Blocks.COBWEB.defaultBlockState());
@@ -13016,6 +13039,110 @@ public final class MobOracle {
         for (var drop : drops) {result.add(BuiltInRegistries.ITEM.getId(drop.getItem())); result.add(drop.getCount());}
         for (var sound : level.soundLog) {result.add((int)sound[0]); result.add((int)sound[1]);}
         out.write("{\"type\":\"dispenserMob\",\"name\":" + jsonString(name) + ",\"result\":" + result + "}\n");
+    }
+
+    /**
+     * 发射器的水瓶和玻璃瓶：直接跑 `getDispenseMethod(stack).dispense`（`execute` 加外层的
+     * 1000 / 2000），比剩下的物品、前方那格、世界随机源、抛出的物品、音效、世界事件、
+     * 粒子和游戏事件（带来源和受影响状态）。前方是泥土、石头、水源或满蜜的蜂箱。
+     *
+     * Dispensed water potions and glass bottles: run `getDispenseMethod(stack).dispense`
+     * (`execute` plus the outer 1000 / 2000) and compare the stack left, the block in front,
+     * the level random, thrown items, sounds, level events, particles and game events (with
+     * source and affected state). The block in front is dirt, stone, a water source or a
+     * full beehive.
+     */
+    private static void playDispenserBottle(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        level.soundLog = new ArrayList<>();
+        level.levelEvents = new ArrayList<>();
+        level.gameEventLog = new ArrayList<>();
+        level.gameEventSources = true;
+        var particles = new ArrayList<net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket>();
+        level.particlePackets = true;
+        level.packets = packet -> {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket particle) {
+                particles.add(particle);
+            }
+        };
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        level.getRandom().setSeed(1L);
+        BlockPos pos = new BlockPos(0, 64, 0);
+        Direction facing = Direction.EAST;
+        BlockPos target = pos.relative(facing);
+        BlockState front;
+        if (name.endsWith("_stone")) {
+            front = Blocks.STONE.defaultBlockState();
+        } else if (name.endsWith("_water")) {
+            front = Blocks.WATER.defaultBlockState();
+        } else if (name.endsWith("_hive")) {
+            front = Blocks.BEEHIVE.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.BeehiveBlock.HONEY_LEVEL, 5);
+        } else {
+            front = Blocks.DIRT.defaultBlockState();
+        }
+        level.setBlock(target, front, 3);
+        ItemStack stack;
+        if (name.startsWith("dispenser_bottle_glass")) {
+            stack = new ItemStack(Items.GLASS_BOTTLE);
+        } else if (name.startsWith("dispenser_bottle_swiftness")) {
+            stack = PotionContents.createItemStack(Items.POTION, Potions.SWIFTNESS);
+        } else if (name.startsWith("dispenser_bottle_water_effect")) {
+            stack = new ItemStack(Items.POTION);
+            stack.set(DataComponents.POTION_CONTENTS, new PotionContents(java.util.Optional.of(Potions.WATER),
+                    java.util.Optional.empty(), List.of(new MobEffectInstance(MobEffects.SPEED, 20)),
+                    java.util.Optional.empty()));
+        } else {
+            stack = PotionContents.createItemStack(Items.POTION, Potions.WATER);
+        }
+        var state = Blocks.DISPENSER.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.DispenserBlock.FACING, facing);
+        var source = new net.minecraft.core.dispenser.BlockSource(level, pos, state, null);
+        var method = net.minecraft.world.level.block.DispenserBlock.class.getDeclaredMethod("getDispenseMethod",
+                Level.class, ItemStack.class);
+        method.setAccessible(true);
+        var behavior = (net.minecraft.core.dispenser.DispenseItemBehavior) method.invoke(Blocks.DISPENSER, level,
+                stack);
+        ItemStack left = behavior.dispense(source, stack);
+        var result = new ArrayList<Long>();
+        result.add((long) BuiltInRegistries.ITEM.getId(left.getItem()));
+        result.add((long) left.getCount());
+        result.add((long) Block.getId(level.getBlockState(target)));
+        result.add(randomSeed(level.getRandom()));
+        var drops = level.spawned.stream().filter(e -> e instanceof net.minecraft.world.entity.item.ItemEntity)
+                .map(e -> ((net.minecraft.world.entity.item.ItemEntity) e).getItem()).toList();
+        result.add((long) drops.size());
+        for (var drop : drops) {
+            result.add((long) BuiltInRegistries.ITEM.getId(drop.getItem()));
+            result.add((long) drop.getCount());
+        }
+        result.add((long) level.soundLog.size());
+        for (long[] sound : level.soundLog) {
+            for (long value : sound) result.add(value);
+        }
+        result.add((long) level.levelEvents.size());
+        for (int[] event : level.levelEvents) {
+            for (int value : event) result.add((long) value);
+        }
+        result.add((long) particles.size());
+        for (var particle : particles) {
+            result.add((long) BuiltInRegistries.PARTICLE_TYPE.getId(particle.particle().getType()));
+            result.add(Double.doubleToRawLongBits(particle.x()));
+            result.add(Double.doubleToRawLongBits(particle.y()));
+            result.add(Double.doubleToRawLongBits(particle.z()));
+            result.add((long) Float.floatToRawIntBits(particle.xDist()));
+            result.add((long) Float.floatToRawIntBits(particle.yDist()));
+            result.add((long) Float.floatToRawIntBits(particle.zDist()));
+            result.add((long) Float.floatToRawIntBits(particle.xMaxSpeed()));
+            result.add((long) particle.count());
+        }
+        String events = level.gameEventLog.stream().map(MobOracle::jsonString)
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+        out.write("{\"type\":\"dispenserBottle\",\"name\":" + jsonString(name) + ",\"result\":" + result
+                + ",\"gameEvents\":" + events + "}\n");
+        out.flush();
     }
 
     /**
@@ -36604,10 +36731,14 @@ public final class MobOracle {
             steps.get(tick).add(consumeStepJson(player, official));
             // 吃 / 喝音效粒子、`startUsingItem` 的装备 / 元数据动画包由客户端
             // 动画驱动；假世界只有一名玩家、没有观察者，Bamboo 也不发这几包。
-            // 它们的字节由 Bamboo 的单测覆盖，这里比效果 / 物品栏 / 状态包。
+            // 它们的字节由 Bamboo 的单测覆盖，这里比效果 / 物品栏 / 状态包和
+            // `completeUsingItem` 给本人的实体事件 9。
+            // Eating sounds and particles and the use-animation equipment / metadata packets
+            // are skipped; effects, inventory, state and the entity event 9 that
+            // `completeUsingItem` sends to the user are compared.
             for (byte[] body : all.takeRaw()) {
                 int id = bodyId(body);
-                if (id == 119 || id == 34 || id == 24 || id == 104 || id == 101) continue;
+                if (id == 119 || id == 24 || id == 104 || id == 101) continue;
                 packets.get(tick).add(Base64.getEncoder().encodeToString(body));
             }
             self.take();
@@ -36842,7 +36973,11 @@ public final class MobOracle {
 
     private static void playBundleUse(Official official, Writer out, Scene scene) throws Exception {
         Bytes all = new Bytes(official.registries);
-        all.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket;
+        // 音效和实体事件（`ServerPlayer.completeUsingItem` 的事件 9），Rust 一侧同样过滤。
+        // Sounds and entity events (event 9 from `ServerPlayer.completeUsingItem`), filtered
+        // the same way on the Rust side.
+        all.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
         StubList list = (StubList) official.server.getPlayerList();
         official.server.sequences = new RandomSequences();
         FakeLevel level = FakeLevel.create(official);
@@ -36884,7 +37019,8 @@ public final class MobOracle {
         player.getInventory().setItem(player.getInventory().getSelectedSlot(), bundle);
         Bytes self = new Bytes(official.registries);
         self.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket
-                || packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket
+                || packet instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
         level.bundlePlayer = player;
         level.bundlePlayerSoundSink = self;
         RecordingListener connection = allocate(RecordingListener.class);

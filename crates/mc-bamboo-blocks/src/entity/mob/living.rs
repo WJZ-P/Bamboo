@@ -1392,9 +1392,13 @@ pub fn can_be_affected(kind: super::MobType, effect: i32) -> bool {
     if kind == super::MobType::Parched && effect == mob_effect::WEAKNESS {
         return false;
     }
-    // `WitherSkeleton.canBeAffected`：对凋零免疫。
-    // `WitherSkeleton.canBeAffected`: immune to wither.
-    if kind == super::MobType::WitherSkeleton && effect == mob_effect::WITHER {
+    // `WitherSkeleton.canBeAffected` / `WitherBoss.canBeAffected`：对凋零免疫。
+    // `WitherSkeleton.canBeAffected` / `WitherBoss.canBeAffected`: immune to wither.
+    if matches!(
+        kind,
+        super::MobType::WitherSkeleton | super::MobType::Wither
+    ) && effect == mob_effect::WITHER
+    {
         return false;
     }
     if kind.in_entity_tag("minecraft:immune_to_infested") {
@@ -1413,8 +1417,12 @@ pub fn can_be_affected(kind: super::MobType, effect: i32) -> bool {
 ///
 /// `LivingEntity.addEffect`: checks `canBeAffected`, adds the effect and refreshes attributes.
 pub fn add_effect(mob: &mut Mob, instance: super::effects::EffectInstance) -> bool {
-    // `EnderDragon.addEffect` 恒假。 / `EnderDragon.addEffect` always fails.
-    if mob.mob_type == super::MobType::EnderDragon {
+    // `EnderDragon.addEffect` 和 `WitherBoss.addEffect(instance, source)` 恒假。
+    // `EnderDragon.addEffect` and `WitherBoss.addEffect(instance, source)` always fail.
+    if matches!(
+        mob.mob_type,
+        super::MobType::EnderDragon | super::MobType::Wither
+    ) {
         return false;
     }
     if !can_be_affected(mob.mob_type, instance.effect)
@@ -3646,6 +3654,46 @@ pub fn collision_allows(own: i32, their: i32, same_team: bool) -> bool {
         return false;
     }
     (own != PUSH_OTHER_TEAMS && their != PUSH_OTHER_TEAMS) || same_team
+}
+
+#[cfg(test)]
+mod wither_immunity_tests {
+    use super::{add_effect, can_be_affected};
+    use crate::entity::{
+        Entity,
+        mob::{MobType, effects::EffectInstance},
+    };
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_data::registries::mob_effect;
+
+    /// `WitherBoss.addEffect` 恒假，`canBeAffected` 对凋零为假；凋灵骷髅只挡凋零；
+    /// 普通生物照常挂上。
+    ///
+    /// `WitherBoss.addEffect` always fails and `canBeAffected` refuses wither; a wither
+    /// skeleton only refuses wither; an ordinary mob takes it.
+    #[test]
+    fn the_wither_and_wither_skeletons_refuse_wither() {
+        assert!(!can_be_affected(MobType::Wither, mob_effect::WITHER));
+        assert!(!can_be_affected(
+            MobType::WitherSkeleton,
+            mob_effect::WITHER
+        ));
+        assert!(can_be_affected(MobType::WitherSkeleton, mob_effect::SPEED));
+        let wither = EffectInstance::new(mob_effect::WITHER, 40);
+        let speed = EffectInstance::new(mob_effect::SPEED, 40);
+        for (kind, effect, taken) in [
+            (MobType::Wither, &wither, false),
+            (MobType::Wither, &speed, false),
+            (MobType::WitherSkeleton, &wither, false),
+            (MobType::WitherSkeleton, &speed, true),
+            (MobType::Cow, &wither, true),
+        ] {
+            let mut entity = Entity::by_mob_type(kind, Vec3::default());
+            let mob = entity.kind.mob_mut().expect("a mob");
+            assert_eq!(add_effect(mob, effect.clone()), taken, "{kind:?}");
+            assert_eq!(mob.effects.has(effect.effect), taken, "{kind:?}");
+        }
+    }
 }
 
 #[cfg(test)]

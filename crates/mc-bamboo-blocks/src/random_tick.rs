@@ -307,6 +307,9 @@ fn handle_precipitation(world: &mut World, pos: BlockPos, kind: Precipitation) {
             BlockState(blocks::POWDER_SNOW_CAULDRON)
         };
         world.set_block_and_update(pos, filled);
+        // `CauldronBlock.handlePrecipitation`：`gameEvent(null, BLOCK_CHANGE, pos)`，没有受影响状态。
+        // `CauldronBlock.handlePrecipitation`: `gameEvent(null, BLOCK_CHANGE, pos)`, no state.
+        cauldron_changed(world, pos, None);
         return;
     }
     let level = state.get(LEVEL_CAULDRON);
@@ -316,8 +319,26 @@ fn handle_precipitation(world: &mut World, pos: BlockPos, kind: Precipitation) {
         state.is(blocks::POWDER_SNOW_CAULDRON)
     };
     if level < 3 && layered {
-        world.set_block_and_update(pos, state.cycle(LEVEL_CAULDRON));
+        let filled = state.cycle(LEVEL_CAULDRON);
+        world.set_block_and_update(pos, filled);
+        // `LayeredCauldronBlock.handlePrecipitation`：`gameEvent(BLOCK_CHANGE, pos, Context.of(新状态))`。
+        // `LayeredCauldronBlock.handlePrecipitation`: `BLOCK_CHANGE` with the new state.
+        cauldron_changed(world, pos, Some(filled));
     }
+}
+
+/// 炼药锅接到雨雪之后没有来源的 `BLOCK_CHANGE`。
+///
+/// The sourceless `BLOCK_CHANGE` after a cauldron catches rain or snow.
+fn cauldron_changed(world: &mut World, pos: BlockPos, affected_state: Option<BlockState>) {
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext {
+            affected_state,
+            ..Default::default()
+        },
+    );
 }
 
 fn in_world(world: &World, pos: BlockPos) -> bool {
@@ -348,6 +369,61 @@ pub fn random_tick(level: &mut dyn Level, ticks: &mut BlockTicks, pos: BlockPos)
     let mut world = World::new(level, ticks);
     tick_one(&mut world, pos);
     finish(world, InteractionResult::Pass)
+}
+
+#[cfg(test)]
+mod precipitation_tests {
+    use super::*;
+    use crate::{BlockTicks, game_event::GameEvent, testing::TestLevel};
+
+    /// 掷中 `chance` 的雨落进锅里：空锅变一层水锅、发没有状态的 `BLOCK_CHANGE`；一层水锅
+    /// 涨到两层、`BLOCK_CHANGE` 带新状态。三层的锅不变，也不发事件。
+    ///
+    /// Rain that passes the `chance` roll: an empty cauldron becomes a one-level water
+    /// cauldron with a stateless `BLOCK_CHANGE`; one level rises to two with the new state.
+    /// A full cauldron stays put and posts nothing.
+    #[test]
+    fn rain_in_a_cauldron_posts_block_change() {
+        let pos = BlockPos::new(0, 64, 0);
+        let one = BlockState(blocks::WATER_CAULDRON);
+        let two = one.with(LEVEL_CAULDRON, 2);
+        let full = one.with(LEVEL_CAULDRON, 3);
+        for (before, after, affected) in [
+            (BlockState(blocks::CAULDRON), one, None),
+            (one, two, Some(two)),
+            (full, full, None),
+        ] {
+            // 找一个第一次 `nextFloat` 小于 0.05 的种子，让雨一定落进去。
+            // Find a seed whose first `nextFloat` is below 0.05 so the rain lands.
+            let seed = (0_i64..)
+                .find(|&seed| crate::LegacyRandom::new(seed).next_float() < 0.05)
+                .expect("a seed that catches rain");
+            let mut level = TestLevel::new();
+            level.set(pos, before);
+            level.random().source().set_seed(seed);
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            handle_precipitation(&mut world, pos, Precipitation::Rain);
+            assert_eq!(world.block_state(pos), after);
+            drop(world);
+            let events: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .map(|(event, at, context)| (event, at, context.affected_state))
+                .collect();
+            let expected = if before == after {
+                Vec::new()
+            } else {
+                vec![(
+                    GameEvent::BlockChange,
+                    crate::world::block_center_public(pos),
+                    affected,
+                )]
+            };
+            assert_eq!(events, expected, "{before:?}");
+        }
+    }
 }
 
 #[cfg(test)]

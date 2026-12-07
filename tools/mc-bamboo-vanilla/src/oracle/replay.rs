@@ -332,6 +332,16 @@ impl OracleLevel {
                 block_entities.insert(Box::new(HopperEntity::new(pos)));
             }
         }
+        // 阳光探测器的 ticker 排在漏斗后面：官方假世界的漏斗单独一张表，每刻先跑。
+        // Daylight detector tickers follow the hoppers: the vanilla fixture keeps hoppers in a
+        // table of their own that runs first every tick.
+        for &(pos, state) in &cells {
+            if state.is(blocks::DAYLIGHT_DETECTOR) {
+                block_entities.insert(Box::new(
+                    mc_bamboo_blocks::behaviour::machines::DaylightDetectorEntity::new(pos),
+                ));
+            }
+        }
         for filled in &case.contents {
             let Some(slots) = containers.get_mut(&filled.pos()) else {
                 // 场景里这一格不是已建模的容器，官方那边也读不到 `Container`。
