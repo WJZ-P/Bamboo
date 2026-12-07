@@ -2482,6 +2482,13 @@ pub(crate) fn on_use_item_with_maps(
             return;
         }
     }
+    // `InstrumentItem.use`：吹山羊角，结果是 `CONSUME`（不挥手）。它整个覆盖了 `Item.use`，
+    // 所以排在可消耗物品前面。
+    // `InstrumentItem.use`: toot a goat horn, `CONSUME` without a swing. It overrides
+    // `Item.use` entirely, so it comes before consumables.
+    if crate::player_horn::use_horn(region, id, hand) {
+        return;
+    }
     if crate::player_consume::start(region, id, hand) {
         return;
     }

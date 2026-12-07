@@ -189,6 +189,8 @@ import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundCooldownPacket;
 import net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
@@ -579,6 +581,11 @@ public final class Probe {
             "handleTickingState",
             "handleTickingStep",
             "handleSoundEvent",
+            // 吹山羊角：旁人收到挂在玩家身上的实体音效，吹的人收到冷却包（开始和结束各一个）。
+            // A goat horn: others get the entity sound on the player, the player gets the
+            // cooldown packets (one when it starts, one when it ends).
+            "handleSoundEntityEvent",
+            "handleItemCooldown",
             "handleSwingAnimation",
             "handleSystemChat",
             "handleTakeItemEntity",
@@ -1029,6 +1036,9 @@ public final class Probe {
             section("elytra ground start", () -> elytraGroundStart(kitten, mochi));
             section("shield raise", () -> shieldRaise(kitten, mochi));
             section("splash potion", () -> splashPotion(kitten, mochi));
+            // 放在 `chat` 的 `REQUEST_STATS` 之后：吹山羊角记 `ITEM_USED.GOAT_HORN`。
+            // After the `REQUEST_STATS` of `chat`: tooting awards `ITEM_USED.GOAT_HORN`.
+            section("goat horn", () -> goatHorn(kitten, mochi));
             section("tool durability", () -> toolDurability(kitten, mochi));
             section(MINING_EXPERIENCE, () -> miningExperience(kitten));
             section("world entities", () -> worldEntities(kitten, mochi));
@@ -1769,6 +1779,53 @@ public final class Probe {
             await("shield: " + observer.player + " sees " + actor.player + " lower the shield",
                     () -> Byte.valueOf((byte) 0).equals(dataValue(observer, actor, METADATA_LIVING_FLAGS)));
             // 复位：换回第一格、清掉盾牌，别影响后面的用例。
+            actor.send(new ServerboundSetCarriedItemPacket(0));
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, ItemStack.EMPTY));
+            pumpFor(SETTLE_MILLIS);
+        }
+
+        /**
+         * 吹山羊角（`InstrumentItem.use`）：另一个客户端收到挂在吹的人身上的 `sound_entity`
+         * （`item.goat_horn.sound.0`、`RECORDS`、音量 256 / 16 = 16、音高 1），吹的人自己收不到，
+         * 只收到 140 刻的 `minecraft:goat_horn` 冷却包。松开以后对方看到使用标志清掉。
+         *
+         * Toot a goat horn (`InstrumentItem.use`): the other client gets a `sound_entity` on the
+         * tooter (`item.goat_horn.sound.0`, `RECORDS`, volume 256 / 16 = 16, pitch 1); the
+         * tooter gets none of it, only a 140-tick `minecraft:goat_horn` cooldown. After the
+         * release the other side sees the use flag cleared.
+         */
+        private void goatHorn(Join actor, Join observer) throws IOException {
+            actor.send(new ServerboundSetCreativeModeSlotPacket(
+                    HOTBAR_START + 3, new ItemStack(Items.GOAT_HORN)));
+            actor.send(new ServerboundSetCarriedItemPacket(3));
+            // 创造模式改槽没有回包；先让服务端把栏位处理完再发 use_item。
+            pumpFor(SETTLE_MILLIS);
+            int heard = observer.entitySounds.size();
+            int own = actor.entitySounds.size();
+            int cooldowns = actor.cooldowns.size();
+            actor.send(new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, actor.nextSequence(), 0.0f, 0.0f));
+            await("goat horn: " + observer.player + " hears " + actor.player + " toot",
+                    () -> observer.entitySounds.size() > heard);
+            ClientboundSoundEntityPacket toot = observer.entitySounds.get(heard);
+            check("goat horn: the sound sits on the tooter", toot.getId() == actor.entityId);
+            check("goat horn: the default instrument is ponder",
+                    toot.getSound().value().location().equals(
+                            Identifier.withDefaultNamespace("item.goat_horn.sound.0")));
+            check("goat horn: the sound is a record", toot.getSource() == SoundSource.RECORDS);
+            check("goat horn: volume is the range over 16 and pitch is 1",
+                    toot.getVolume() == 16.0f && toot.getPitch() == 1.0f);
+            await("goat horn: " + actor.player + " gets the cooldown", () -> actor.cooldowns.size() > cooldowns);
+            ClientboundCooldownPacket cooldown = actor.cooldowns.get(cooldowns);
+            check("goat horn: the cooldown is the horn's use duration",
+                    cooldown.cooldownGroup().equals(Identifier.withDefaultNamespace("goat_horn"))
+                            && cooldown.duration() == 140);
+            await("goat horn: " + observer.player + " sees " + actor.player + " use the horn",
+                    () -> Byte.valueOf((byte) 1).equals(dataValue(observer, actor, METADATA_LIVING_FLAGS)));
+            check("goat horn: the tooter does not hear its own horn", actor.entitySounds.size() == own);
+            actor.send(new ServerboundPlayerActionPacket(
+                    ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM, BlockPos.ZERO, Direction.DOWN));
+            await("goat horn: " + observer.player + " sees " + actor.player + " lower the horn",
+                    () -> Byte.valueOf((byte) 0).equals(dataValue(observer, actor, METADATA_LIVING_FLAGS)));
             actor.send(new ServerboundSetCarriedItemPacket(0));
             actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, ItemStack.EMPTY));
             pumpFor(SETTLE_MILLIS);
@@ -3734,6 +3791,50 @@ public final class Probe {
                     await("durability: the game mode returns to creative", () -> actor.gameModeParam == 1.0f);
                 }
             }
+            waterBottleMud(actor, observer, grass.below());
+        }
+
+        /**
+         * 水瓶浇泥（`PotionItem.useOn`）：创造模式拿水瓶点刚挖开的草下面那格泥土的顶面，两边都看到
+         * 它变成泥。创造模式水瓶不少，物品栏里没有玻璃瓶时给一个（`createFilledResult` 的
+         * `limitCreative`），测完把它清掉。
+         *
+         * A water bottle makes mud (`PotionItem.useOn`): in creative, click the top of the dirt
+         * under the grass just dug out; both sides see mud. Creative keeps the bottle and gets
+         * an empty one when it has none (`createFilledResult` with `limitCreative`), which is
+         * cleared afterwards.
+         */
+        private void waterBottleMud(Join actor, Join observer, BlockPos dirt) throws IOException {
+            check("mud: the cell under the grass is dirt",
+                    actor.blocks.get(dirt) == null || actor.blocks.get(dirt).is(Blocks.DIRT));
+            ItemStack bottle = net.minecraft.world.item.alchemy.PotionContents.createItemStack(
+                    Items.POTION, net.minecraft.world.item.alchemy.Potions.WATER);
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, bottle));
+            actor.send(new ServerboundSetCarriedItemPacket(3));
+            pumpFor(SETTLE_MILLIS);
+            int sequence = actor.nextSequence();
+            actor.send(new ServerboundUseItemOnPacket(
+                    InteractionHand.MAIN_HAND,
+                    new BlockHitResult(Vec3.upFromBottomCenterOf(dirt, 1.0), Direction.UP, dirt, false),
+                    sequence));
+            await("mud: " + actor.player + " sees the dirt turn into mud",
+                    () -> actor.blocks.get(dirt) != null && actor.blocks.get(dirt).is(Blocks.MUD));
+            await("mud: " + observer.player + " sees the mud",
+                    () -> observer.blocks.get(dirt) != null && observer.blocks.get(dirt).is(Blocks.MUD));
+            actor.edits.add(new Edit(dirt, Blocks.MUD.defaultBlockState()));
+            await("mud: creative gets an empty bottle",
+                    () -> actor.slots.values().stream().anyMatch(stack -> stack.is(Items.GLASS_BOTTLE)));
+            check("mud: creative keeps the water bottle",
+                    actor.slots.get(HOTBAR_START + 3) == null || actor.slots.get(HOTBAR_START + 3).is(Items.POTION));
+            for (Map.Entry<Integer, ItemStack> slot : List.copyOf(actor.slots.entrySet())) {
+                if (slot.getValue().is(Items.GLASS_BOTTLE)) {
+                    actor.send(new ServerboundSetCreativeModeSlotPacket(slot.getKey(), ItemStack.EMPTY));
+                    actor.slots.put(slot.getKey(), ItemStack.EMPTY);
+                }
+            }
+            actor.send(new ServerboundSetCarriedItemPacket(0));
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, ItemStack.EMPTY));
+            pumpFor(SETTLE_MILLIS);
         }
 
         /**
@@ -5239,6 +5340,10 @@ public final class Probe {
         final List<ClientboundLevelEventPacket> levelEvents = new ArrayList<>();
         final List<ClientboundLevelParticlesPacket> particles = new ArrayList<>();
         final List<ClientboundSoundPacket> sounds = new ArrayList<>();
+        /** 挂在实体身上的音效（`sound_entity`）。 / Sounds attached to an entity. */
+        final List<ClientboundSoundEntityPacket> entitySounds = new ArrayList<>();
+        /** 收到的物品冷却包。 / Item cooldown packets received. */
+        final List<ClientboundCooldownPacket> cooldowns = new ArrayList<>();
         /** 收到的本人挥手（`swing(hand, true)`）次数。 / Own swings received (`swing(hand, true)`). */
         int ownSwings;
         final List<ClientboundSystemChatPacket> systemMessages = new ArrayList<>();
@@ -5878,6 +5983,9 @@ public final class Probe {
             handlers.put("handleLevelEvent", value -> onLevelEvent((ClientboundLevelEventPacket) value));
             handlers.put("handleParticleEvent", value -> particles.add((ClientboundLevelParticlesPacket) value));
             handlers.put("handleSoundEvent", value -> onSound((ClientboundSoundPacket) value));
+            handlers.put("handleSoundEntityEvent",
+                    value -> entitySounds.add((ClientboundSoundEntityPacket) value));
+            handlers.put("handleItemCooldown", value -> cooldowns.add((ClientboundCooldownPacket) value));
             handlers.put("handleOpenBook", value -> onOpenBook((ClientboundOpenBookPacket) value));
             handlers.put("handleOpenScreen", value -> onOpenScreen((ClientboundOpenScreenPacket) value));
             handlers.put("handleContainerContent",

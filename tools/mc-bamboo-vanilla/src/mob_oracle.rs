@@ -746,6 +746,11 @@ struct Case {
     /// S5 fixture for pouring items out of a held bundle.
     #[serde(default)]
     bundle_use_scene: Option<BundleUseScene>,
+    /// S6 山羊角场景。
+    ///
+    /// S6 goat horn fixture.
+    #[serde(default)]
+    horn_use_scene: Option<HornUseScene>,
     /// 大脑场景：玩家 0 疾跑的 [起, 止) 刻。
     ///
     /// Brain scenes: the [start, end) ticks in which player 0 sprints.
@@ -3483,6 +3488,10 @@ impl Report {
             self.replay_player_bundle_use(case);
             return;
         }
+        if case.horn_use_scene.is_some() {
+            self.replay_player_horn_use(case);
+            return;
+        }
         if case.consume_scene.is_some() {
             self.replay_player_consume(case);
             return;
@@ -5931,6 +5940,76 @@ impl Report {
     ///
     /// S5: bundle long-press, comparing use countdown, contents, dropped item
     /// state, and sound and slot packet bytes per tick.
+    /// S6 山羊角：逐刻比使用状态、冷却、统计、耐久，以及使用者和旁观者各自收到的包。
+    ///
+    /// S6 goat horn: compare the use state, cooldown, stat and damage per tick, and the
+    /// packets of the user and the observer.
+    fn replay_player_horn_use(&mut self, case: &Case) {
+        use mc_bamboo_game::{ReplayHornUse, replay_horn_use};
+
+        let Some(setup) = &case.horn_use_scene else {
+            return;
+        };
+        let Some(expected_steps) = &case.player_steps else {
+            return;
+        };
+        let scene = ReplayHornUse {
+            ticks: expected_steps.len() - 1,
+            instrument: setup.instrument,
+            inline: setup.inline,
+            actions: setup.actions.clone(),
+        };
+        let (steps, packets) = replay_horn_use(&scene);
+        for (tick, expected) in expected_steps.iter().enumerate() {
+            self.steps += 1;
+            let Some(ours) = steps.get(tick) else {
+                self.mismatch(format!("{} tick {tick}: no Bamboo horn step", case.name));
+                continue;
+            };
+            let Some(official) = expected
+                .first()
+                .and_then(|text| serde_json::from_str::<HornUseStepJson>(text).ok())
+            else {
+                self.mismatch(format!("{} tick {tick}: bad official horn step", case.name));
+                continue;
+            };
+            if official != *ours {
+                self.mismatch(format!(
+                    "{} tick {tick} horn state: official {official:?}, bamboo {ours:?}",
+                    case.name
+                ));
+            }
+            if tick > 0 {
+                for (index, (recipient, expected_packets)) in [
+                    ("player", &case.player_packets),
+                    ("observer", &case.packets),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let name = format!("{} {recipient}", case.name);
+                    let Some(expected_packets) =
+                        expected_packets.as_ref().and_then(|p| p.get(tick))
+                    else {
+                        self.mismatch(format!("{name} tick {tick}: no official packets"));
+                        continue;
+                    };
+                    compare_packet_list(
+                        &mut self.mismatches,
+                        &self.show,
+                        &name,
+                        tick,
+                        &packets[tick][index],
+                        expected_packets,
+                    );
+                }
+            }
+            if self.mismatches.len() >= self.show {
+                return;
+            }
+        }
+    }
+
     fn replay_player_bundle_use(&mut self, case: &Case) {
         use mc_bamboo_game::{ReplayBundleUse, replay_bundle_use};
 
@@ -6466,6 +6545,41 @@ impl PartialEq<mc_bamboo_game::BundleUseStep> for BundleUseStepJson {
             && self.selected == other.selected
             && self.contents == other.contents
             && self.drops == other.drops
+    }
+}
+
+/// S6 山羊角场景：乐器、内联乐器和动作脚本，见 [`mc_bamboo_game::ReplayHornUse`]。
+///
+/// The S6 goat horn setup, see [`mc_bamboo_game::ReplayHornUse`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HornUseScene {
+    instrument: i32,
+    #[serde(default)]
+    inline: Option<[i32; 4]>,
+    actions: Vec<[i32; 2]>,
+}
+
+/// Java 一侧 `hornUseStepJson` 的逐刻状态。
+///
+/// Vanilla per-tick state from `hornUseStepJson`.
+#[derive(Debug, Deserialize, PartialEq)]
+struct HornUseStepJson {
+    #[serde(rename = "use")]
+    using: i32,
+    active: bool,
+    cooldown: bool,
+    used: i32,
+    damage: i32,
+}
+
+impl PartialEq<mc_bamboo_game::HornUseStep> for HornUseStepJson {
+    fn eq(&self, other: &mc_bamboo_game::HornUseStep) -> bool {
+        self.using == other.using
+            && self.active == other.active
+            && self.cooldown == other.cooldown
+            && self.used == other.used
+            && self.damage == other.damage
     }
 }
 
