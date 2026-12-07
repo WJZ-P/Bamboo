@@ -1378,6 +1378,21 @@ struct TakenSlot {
     mob_public: Option<Box<super::mob::MobPublic>>,
 }
 
+/// [`EntityStore::with_mut`] 里当场离表的那一行在回调之前登记的样子：各索引里按这些摘。
+///
+/// What the indices recorded for a row that leaves the table inside
+/// [`EntityStore::with_mut`], as of before the callback.
+struct Departure {
+    uid: EntityUid,
+    uuid: [u8; 16],
+    chunk: ChunkPos,
+    type_index: usize,
+    sections: ((i32, i32, i32), (i32, i32, i32)),
+    /// 有方块实体在关注时，这一行原来的碰撞箱。
+    /// The row's old box when block entities are watching.
+    watched_box: Option<Aabb>,
+}
+
 /// 空间索引的段坐标哈希：三个 `i32` 混合成 64 位，不用默认的 SipHash。
 ///
 /// Fast non-cryptographic hasher for 3D section coordinates `(i32, i32, i32)`.
@@ -1628,7 +1643,14 @@ pub(crate) fn visit_in_uid_order(
 /// 一个 region 的实体表。
 ///
 /// 行槽的下标稳定，`take` / `put` O(1)；`index` 是 uid 到行号的映射，`grid` 是 16³ 段的行号索引。
-/// tick 期间新生成的实体进 `pending`，下一 tick 才开始 tick，和官方的 `EntityTickList` 一样。
+/// 新生成的实体当场入表、对所有查询可见；两种驱动都在一刻开头拍好 tick 名单，所以它们
+/// 这一刻不会被 tick，和官方 `addFreshEntity` 加进 `EntityTickList`（`forEach` 遍历的是
+/// 开头那一份）一样。
+///
+/// A freshly spawned entity enters the table at once and every query sees it.
+/// Both drivers take their tick list at the start of the tick, so it does not tick
+/// this time, as with vanilla `addFreshEntity` adding to the `EntityTickList` that
+/// `forEach` iterates as it was at the start.
 #[derive(Debug)]
 pub struct EntityStore {
     slots: Vec<Option<EntityRow>>,
@@ -1678,7 +1700,6 @@ pub struct EntityStore {
     /// Independent of network ids, so islands interleaving id allocation do not
     /// change which entity gets which seed.
     seeds: JavaRandom,
-    pending: Vec<EntityRow>,
     ticking: bool,
     /// 读盘时不认识的实体类型，按区块原样保留。
     preserved: Vec<Tag>,
@@ -1713,6 +1734,13 @@ pub struct EntityStore {
     /// phase and applies vanilla `Avatar.removeVehicle` landing. This field
     /// splits and merges with the entity table.
     ejected_player_passengers: BTreeSet<EntityUid>,
+    /// 对拍用：开着时，当场离表的实体按离场那一刻的样子记在这里，见
+    /// [`Self::log_departures`]。平时是 `None`，离场路径只多一次判断。
+    ///
+    /// For oracles: while on, entities that leave the table at once are recorded
+    /// as they were when they left, see [`Self::log_departures`]. `None` normally,
+    /// costing the departure path one check.
+    departure_log: Option<Vec<Entity>>,
     /// 三档降频的限量唤醒令牌桶（每岛一份）。缺省按刻号 0 的满桶起。
     wake_tokens: super::mob::throttle::WakeTokens,
     /// 独立寻路阶段（开关，缺省关）的每岛状态：挂起请求、下一刻交付、失败冷却。
@@ -1746,7 +1774,6 @@ impl Clone for EntityStore {
             ids,
             dimension: self.dimension,
             seeds: self.seeds,
-            pending: self.pending.clone(),
             ticking: self.ticking,
             preserved: self.preserved.clone(),
             watched_sections: self.watched_sections.clone(),
@@ -1755,6 +1782,7 @@ impl Clone for EntityStore {
             spawn_snapshots: self.spawn_snapshots.clone(),
             departed_mob_events: self.departed_mob_events.clone(),
             ejected_player_passengers: self.ejected_player_passengers.clone(),
+            departure_log: self.departure_log.clone(),
             wake_tokens: self.wake_tokens,
             pathfinding: self.pathfinding.clone(),
         }
@@ -1911,7 +1939,6 @@ impl EntityStore {
             ids,
             dimension: DimId::Overworld,
             seeds: JavaRandom::new(seed),
-            pending: Vec::new(),
             ticking: false,
             preserved: Vec::new(),
             watched_sections: HashSet::new(),
@@ -1920,6 +1947,7 @@ impl EntityStore {
             spawn_snapshots: Vec::new(),
             departed_mob_events: BTreeMap::new(),
             ejected_player_passengers: BTreeSet::new(),
+            departure_log: None,
             wake_tokens: super::mob::throttle::WakeTokens::full(
                 0,
                 super::mob::throttle::Config::OFF,
@@ -2016,8 +2044,18 @@ impl EntityStore {
 
     /// 改一行：原地移出、交给回调、再复用旧公开缓冲拆回两半，不克隆整行。
     ///
+    /// 回调把实体标成 removed（`discard` / `kill` 之类）时，这一行当场离表，和官方
+    /// `Entity.setRemoved` 一样：查询、按 uid / UUID 找都当场找不到，这一刻也不会再 tick；
+    /// 离场事件和计分板记录留给同步层，骑乘和商队关系当场断开，UUID 和槽位当场释放。
+    ///
     /// Mutate one row in place: move out, run the callback, split back while
     /// reusing the previous `MobPublic` buffer, without cloning the row.
+    ///
+    /// When the callback marks the entity removed (`discard`, `kill` and the like)
+    /// the row leaves the table at once, like vanilla `Entity.setRemoved`: queries
+    /// and uid / UUID lookups stop finding it and it does not tick again this tick.
+    /// Its departing events and scoreboard record are kept for the sync layer,
+    /// riding and caravan links are cut, and the UUID and slot are released.
     pub fn with_mut<R>(&mut self, uid: EntityUid, f: impl FnOnce(&mut Entity) -> R) -> Option<R> {
         let row = *self.index.get(&uid)?;
         let entry = self.slots[row].take()?;
@@ -2030,6 +2068,21 @@ impl EntityStore {
         let old_uuid = entry.public.uuid;
         let (mut entity, mob_public) = entry.into_entity_reusing();
         let result = f(&mut entity);
+        if entity.removed {
+            self.depart_in_place(
+                row,
+                &entity,
+                Departure {
+                    uid,
+                    uuid: old_uuid,
+                    chunk: old_chunk,
+                    type_index: old_type,
+                    sections: old_sections,
+                    watched_box: old_watch.map(|(bounds, _)| bounds),
+                },
+            );
+            return Some(result);
+        }
         self.follow_uuid_change(old_uuid, &mut entity);
         let new = entity.split_reusing(mob_public);
         let new_chunk = new.public.chunk_position();
@@ -2066,24 +2119,6 @@ impl EntityStore {
         Some(result)
     }
 
-    /// 改一行，包括刚生成还没并进 tick 列表的。
-    pub fn with_mut_including_pending<R>(
-        &mut self,
-        uid: EntityUid,
-        f: impl FnOnce(&mut Entity) -> R,
-    ) -> Option<R> {
-        if self.index.contains_key(&uid) {
-            return self.with_mut(uid, f);
-        }
-        let index = self.pending.iter().position(|row| row.public.uid == uid)?;
-        let mut entity = self.pending[index].clone().into_entity();
-        let old_uuid = entity.uuid;
-        let result = f(&mut entity);
-        self.follow_uuid_change(old_uuid, &mut entity);
-        self.pending[index] = entity.split();
-        Some(result)
-    }
-
     /// 整行修改或取放之间改了已登记实体的 UUID 时让登记表跟着换；新值已被占用就换回原值。
     /// 官方加入世界后不再改 UUID（`/data` 会换回去），这里只服务夹具和测试；没改时只比一次。
     ///
@@ -2105,15 +2140,6 @@ impl EntityStore {
     /// 同 [`EntityStore::with_mut`]，但回调是 `dyn`，给 `&mut dyn Level` 用。
     pub fn with_mut_dyn(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool {
         self.with_mut(uid, f).is_some()
-    }
-
-    /// 同 [`EntityStore::with_mut_including_pending`]，但回调是 `dyn`。
-    pub fn with_mut_including_pending_dyn(
-        &mut self,
-        uid: EntityUid,
-        f: &mut dyn FnMut(&mut Entity),
-    ) -> bool {
-        self.with_mut_including_pending(uid, f).is_some()
     }
 
     /// 完整快照的只读遍历，按 uid 升序。
@@ -2862,22 +2888,18 @@ impl EntityStore {
                 Err(index) => self.spawn_snapshots.insert(index, snapshot),
             }
         }
-        if self.ticking {
-            self.pending.push(row);
-        } else {
-            self.insert_row(row);
-        }
+        self.insert_row(row);
     }
 
-    /// 本岛已发布、可见的非玩家实体。待发布或本刻已取出的行仍占用身份。
-    /// A published visible non-player entity on this island. Pending and taken rows retain their claims.
+    /// 本岛已发布、可见的非玩家实体。本刻已取出的行仍占用身份。
+    /// A published visible non-player entity on this island. Taken rows retain their claims.
     pub fn uid_by_uuid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
         let uid = self.registered_uid(uuid)?;
         self.public_at(uid).filter(|e| !e.removed).map(|e| e.uid)
     }
 
-    /// 此维度占用身份的编号，包含玩家、待发布和移交中的实体。调用方须检查本岛可见性。
-    /// Dimension claim, including players, pending entities and live transfers. Check local visibility before use.
+    /// 此维度占用身份的编号，包含玩家、本刻取出的和移交中的实体。调用方须检查本岛可见性。
+    /// Dimension claim, including players, taken entities and live transfers. Check local visibility before use.
     pub fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
         self.ids.identities(self.dimension).get(uuid)
     }
@@ -2919,8 +2941,8 @@ impl EntityStore {
             .and_then(super::mob::neutral::LoadedTarget::mob)
     }
 
-    /// 包含待发布行的 UUID 占用检查。
-    /// Test for an occupied UUID, including pending rows.
+    /// 包含本刻取出的行的 UUID 占用检查。
+    /// Test for an occupied UUID, including rows taken out this tick.
     pub fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool {
         self.ids.identities(self.dimension).get(uuid).is_some()
     }
@@ -3123,6 +3145,117 @@ impl EntityStore {
         self.grid_remove_range(row, sections);
         self.free.push(row);
         self.release_uuid(uuid, uid);
+        self.cut_departed_links(uid, vehicle, &passengers, caravan);
+    }
+
+    /// [`Self::with_mut`] 的回调把实体标成 removed：这一行当场离表。行已经从槽位里
+    /// 拿出来了，各索引里还登记着回调之前的位置和类型，按这些摘掉。冷路径，不内联，
+    /// 免得把 `with_mut` 的常用路径撑大。
+    ///
+    /// The callback of [`Self::with_mut`] marked the entity removed: the row leaves
+    /// the table at once. It is already out of its slot and the indices still hold
+    /// the position and type from before the callback, so those are what get
+    /// removed. Cold and out of line so the common path of `with_mut` stays small.
+    #[cold]
+    #[inline(never)]
+    fn depart_in_place(&mut self, row: usize, entity: &Entity, departure: Departure) {
+        let Departure {
+            uid,
+            uuid,
+            chunk,
+            type_index,
+            sections,
+            watched_box,
+        } = departure;
+        self.keep_departed_events(entity);
+        self.index.remove(&uid);
+        if let Some(uids) = self.by_type.get_mut(&type_index) {
+            uids.remove(&uid);
+            if uids.is_empty() {
+                self.by_type.remove(&type_index);
+            }
+        }
+        self.hard_colliding.remove(&uid);
+        self.chunk_index_remove(uid, chunk);
+        self.grid_remove_range(row, sections);
+        self.free.push(row);
+        // 回调里改过 UUID 也不会登记过去（那一步在离场判断之后），登记表里仍是旧值。
+        // A UUID changed in the callback was never moved in the registry (that
+        // step comes after the departure check), so the old one is released.
+        self.release_uuid(uuid, uid);
+        // 睡着的方块实体可能在等这个实体变化：照它原来的位置报一次。
+        // A sleeping block entity may be waiting on this entity: report its old box.
+        if let Some(bounds) = watched_box {
+            self.note_entity_change(bounds);
+        }
+        let caravan = entity
+            .kind
+            .mob()
+            .and_then(|mob| mob.equine.as_ref())
+            .map(|equine| equine.caravan);
+        self.cut_departed_links(uid, entity.vehicle, &entity.passengers, caravan);
+        if let Some(log) = &mut self.departure_log {
+            log.push(entity.clone());
+        }
+        debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
+    }
+
+    /// 取出来（[`Self::take`]）的行没放回来就离场了：当场还掉槽位、释放 UUID，有方块
+    /// 实体关注时照它取出前的位置报一次变化。离场事件、骑乘关系由调用方先处理
+    /// （`World::depart_taken_entity`）。不在借出名单里时只记离场日志。
+    ///
+    /// A row checked out with [`Self::take`] left without being put back: release
+    /// its slot and UUID now and, when block entities are watching, report its box
+    /// from before the take. Departing events and riding links are the caller's
+    /// (`World::depart_taken_entity`). A row not checked out is only logged.
+    pub fn depart_taken(&mut self, entity: &Entity) {
+        let uid = entity.id;
+        if let Some((bounds, _)) = self.taken_snapshots.remove(&uid) {
+            self.note_entity_change(bounds);
+        }
+        if let Some(slot) = self.taken.remove(&uid) {
+            self.release_uuid(slot.uuid, uid);
+            self.free.push(slot.row);
+        }
+        if let Some(log) = &mut self.departure_log {
+            log.push(entity.clone());
+        }
+    }
+
+    /// 对拍用：打开或关上离场日志。打开时清空旧的；关上时把这段时间当场离表的实体
+    /// （离场那一刻的样子，按离场先后）交出来。
+    ///
+    /// For oracles: switch the departure log on or off. Switching on clears it;
+    /// switching off hands over the entities that left the table at once in the
+    /// meantime, as they were when they left, in departure order.
+    pub fn log_departures(&mut self, on: bool) -> Vec<Entity> {
+        let old = std::mem::replace(&mut self.departure_log, on.then(Vec::new));
+        old.unwrap_or_default()
+    }
+
+    /// 离场日志里这个实体的那一条（取走）。日志没开或者没有这一条时是 `None`。
+    ///
+    /// Take this entity's entry from the departure log; `None` when the log is
+    /// off or has no such entry.
+    pub fn take_logged_departure(&mut self, uid: EntityUid) -> Option<Entity> {
+        let log = self.departure_log.as_mut()?;
+        let at = log.iter().position(|entity| entity.id == uid)?;
+        Some(log.remove(at))
+    }
+
+    /// `Entity.setRemoved` 当场断开的关系：商队前后两头、自己的载具、自己的乘客。
+    /// 离场的行已经不在表里了。
+    ///
+    /// The links vanilla `Entity.setRemoved` cuts at once: both caravan
+    /// neighbours, the entity's own vehicle and its passengers. The departing row
+    /// is already out of the table.
+    fn cut_departed_links(
+        &mut self,
+        uid: EntityUid,
+        vehicle: Option<EntityUid>,
+        passengers: &crate::entity::riding::Passengers,
+        caravan: Option<super::mob::equine::caravan::Links>,
+    ) {
         if let Some(links) = caravan {
             for (other, is_head) in [(links.head, true), (links.tail, false)] {
                 if let Some(other) = other {
@@ -3504,12 +3637,6 @@ impl EntityStore {
                 out.push(events);
             }
         }
-        // tick 期间新生成的实体也在这一刻发事件，按 uid 排在表里的实体之后。
-        for row in &mut self.pending {
-            if let Some(events) = take(row) {
-                out.push(events);
-            }
-        }
         out.extend(
             std::mem::take(&mut self.departed_mob_events)
                 .into_iter()
@@ -3609,8 +3736,7 @@ impl EntityStore {
     /// 导航的卡住检查和重算时刻，以及降频的三个时刻都要跟着走。
     /// tick 中被拿走的行不在表里，合并只在两刻之间发生，所以不会漏。
     pub fn rebase(&mut self, delta: i64) {
-        let rows = self.slots.iter_mut().flatten().chain(&mut self.pending);
-        for row in rows {
+        for row in self.slots.iter_mut().flatten() {
             if let Some(used) = &mut row.state.piston_deltas {
                 used.rebase(delta);
             }
@@ -3656,19 +3782,18 @@ impl EntityStore {
         self.ticking = true;
     }
 
-    /// tick 结束时把这次生成的实体并进来，它们下一 tick 才 tick；同时回收这一拍
-    /// 被 `discard` 的实体留下的借用槽位。精确模式 `World::tick_entities` 把实体
-    /// `take` 出去，tick 中被丢弃的实体既不 `put` 回来也不会再 `remove`
-    /// （`take` 已经把它从 `index` 摘掉），于是 `taken` 里会永久留着一行、
-    /// `slots[row]` 也一直是空的，让 `ready_to_move_chunks` 永远为假、区块收回
-    /// 全卡在 "not ready"。这里统一把这些行从 `taken` 摘掉并放回 `free`。
+    /// tick 结束时回收还借在外面的槽位。精确模式 `World::tick_entities` 把实体 `take`
+    /// 出去，tick 中自己丢弃的实体不再 `put` 回来（`take` 已经把它从 `index` 摘掉），
+    /// 不收回的话 `taken` 里会永久留着一行、`slots[row]` 也一直是空的，让
+    /// `ready_to_move_chunks` 永远为假、区块收回全卡在 "not ready"。这里统一把这些行从
+    /// `taken` 摘掉并放回 `free`。新生成的实体当场就入表了，这里不用再并。
     ///
-    /// Merge the entities spawned this tick (they tick next tick) and release the
-    /// borrowed slots of entities discarded this tick. The precise driver takes an
-    /// entity out; a discarded one is never put back or removed (take already
-    /// dropped it from `index`), so its `taken` entry and empty slot would leak
-    /// forever, leaving `ready_to_move_chunks` permanently false and stalling every
-    /// chunk reclaim. Return those rows to `free` so they can be reused.
+    /// Release the slots still checked out at the end of the tick. The precise
+    /// driver takes an entity out; one that discarded itself is never put back
+    /// (take already dropped it from `index`), so its `taken` entry and empty slot
+    /// would leak forever, leaving `ready_to_move_chunks` permanently false and
+    /// stalling every chunk reclaim. Return those rows to `free` so they can be
+    /// reused. Fresh entities entered the table when they spawned; nothing to merge.
     pub fn end_tick(&mut self) {
         self.ticking = false;
         // 这一拍被 `discard` 的实体不会 `put` 回来，旧位置快照在这里统一丢掉。
@@ -3677,11 +3802,6 @@ impl EntityStore {
             self.release_uuid(slot.uuid, uid);
             self.free.push(slot.row);
         }
-        let mut pending = std::mem::take(&mut self.pending);
-        for row in pending.drain(..) {
-            self.insert_row(row);
-        }
-        self.pending = pending;
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
     }
 
@@ -3849,7 +3969,6 @@ impl EntityStore {
         if !self.ready_to_move_chunks() {
             return Err(Busy);
         }
-        debug_assert!(self.pending.is_empty(), "tick 边界上没有待并入的实体");
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
         // 按区块的子索引只看要搬的区块；按 uid 升序，和按主表顺序筛出来的一样。
         // The chunk sub-index visits only the moved chunks; sorted by uid, the
@@ -4024,7 +4143,6 @@ impl EntityStore {
     /// go in by ascending uid with new slots; both tables share one allocator.
     pub fn absorb(&mut self, mut other: Self) {
         debug_assert!(self.ready_to_move_chunks() && other.ready_to_move_chunks());
-        debug_assert!(other.pending.is_empty(), "tick 边界上没有待并入的实体");
         debug_assert!(
             self.ids.same_counter(&other.ids),
             "合并的两张实体表必须共用一个 ID 分配器"
@@ -4579,18 +4697,39 @@ mod tests {
         assert_eq!(store.public_at(kept).map(|public| public.uid), Some(kept));
     }
 
+    /// 一刻中途生成的实体当场入表：按位置、按 uid、按 UUID 都找得到，也改得到，和官方
+    /// `addFreshEntity` 一样。一刻开头拍好的 tick 名单里没有它，这一刻不 tick。
+    ///
+    /// An entity spawned mid-tick enters the table at once: found by box, uid and
+    /// UUID and editable, like vanilla `addFreshEntity`. The tick list taken at
+    /// the start of the tick does not have it, so it does not tick this time.
     #[test]
-    fn pending_entities_start_ticking_next_tick() {
+    fn an_entity_spawned_mid_tick_is_visible_at_once() {
         let mut store = EntityStore::new();
-        store.begin_tick();
-        let uid = store.spawn(Entity::ground_item(
+        let old = store.spawn(Entity::ground_item(
             Vec3::new(0.5, 64.0, 0.5),
             ItemStack::new(1, 1),
         ));
-        assert!(store.public_at(uid).is_none());
-        assert!(store.with_mut_including_pending(uid, |_| {}).is_some());
+        store.begin_tick();
+        let (listed, _) = store.tick_rows();
+        let uid = store.spawn(Entity::ground_item(
+            Vec3::new(1.5, 64.0, 0.5),
+            ItemStack::new(1, 1),
+        ));
+        let uuid = store.public_at(uid).expect("生成当场入表").uuid;
+        let mut seen = Vec::new();
+        store.for_each_in(Aabb::new(-2.0, 60.0, -2.0, 3.0, 70.0, 3.0), &mut |public| {
+            seen.push(public.uid)
+        });
+        assert_eq!(seen, [old, uid], "范围查询当场看得见");
+        assert_eq!(store.uid_by_uuid(&uuid), Some(uid));
+        assert_eq!(store.with_mut(uid, |entity| entity.id), Some(uid));
+        assert_eq!(listed, [old], "开头拍好的名单里没有它");
+        assert!(!store.ready_to_move_chunks(), "tick 中途照旧不能搬区块");
         store.end_tick();
-        assert_eq!(store.public_at(uid).map(|public| public.uid), Some(uid));
+        assert_eq!(store.ids(), [old, uid]);
+        assert!(store.ready_to_move_chunks());
+        assert!(store.sub_index_matches());
     }
 
     #[test]
@@ -4864,14 +5003,16 @@ mod tests {
     }
 
     #[test]
-    fn uuid_admission_covers_pending_transfers_unload_and_disk_duplicates() {
+    fn uuid_admission_covers_fresh_spawns_transfers_unload_and_disk_duplicates() {
         let mut a = EntityStore::new();
         let mut b = a.split_off(&BTreeSet::new(), 17).unwrap();
         let mut entity = block_at(1.0);
         entity.set_uuid([0; 16]);
         a.begin_tick();
         let uid = a.spawn(entity.clone());
-        assert_eq!(a.uid_by_uuid(&entity.uuid), None);
+        // tick 中途生成的实体当场入表，按 UUID 当场找得到。
+        // A mid-tick spawn enters the table at once and is found by UUID.
+        assert_eq!(a.uid_by_uuid(&entity.uuid), Some(uid));
         b.spawn(entity.clone());
         assert!(b.is_empty());
         a.end_tick();
@@ -4948,12 +5089,12 @@ mod tests {
         store.end_tick();
 
         store.begin_tick();
-        let mut pending = Entity::cow(Vec3::new(4.5, 64.0, 0.5));
-        pending.set_uuid([6; 16]);
-        let third = store.spawn(pending);
+        let mut fresh = Entity::cow(Vec3::new(4.5, 64.0, 0.5));
+        fresh.set_uuid([6; 16]);
+        let third = store.spawn(fresh);
         assert!(
             store
-                .with_mut_including_pending(third, |entity| entity.set_uuid([7; 16]))
+                .with_mut(third, |entity| entity.set_uuid([7; 16]))
                 .is_some()
         );
         store.end_tick();
@@ -5036,12 +5177,11 @@ mod tests {
     }
 
     /// 一张表单独分配时，号的序列和原来表内自带的计数器逐个相同：从
-    /// `FIRST_ENTITY_ID` 起每次加一，`spawn` / `spawn_row` / tick 期间进 `pending`
-    /// 的都一样。
+    /// `FIRST_ENTITY_ID` 起每次加一，`spawn` / `spawn_row` / tick 期间生成的都一样。
     ///
     /// A single store allocates exactly like the old per-store counter: from
-    /// `FIRST_ENTITY_ID`, one at a time, through `spawn`, `spawn_row` and the
-    /// pending path during a tick.
+    /// `FIRST_ENTITY_ID`, one at a time, through `spawn`, `spawn_row` and spawns
+    /// during a tick.
     #[test]
     fn a_single_store_allocates_the_same_sequence_as_before() {
         let mut store = EntityStore::new();
@@ -5267,17 +5407,23 @@ mod tests {
 #[cfg(test)]
 mod riding_remove_tests {
     use mc_bamboo_core::Vec3;
+    use mc_bamboo_protocol::item::ItemStack;
 
     use super::*;
+    use crate::entity::mob::MobEvent;
+
+    fn item_at(x: f64) -> Entity {
+        Entity::ground_item(Vec3::new(x, 64.0, 0.5), ItemStack::new(1, 1))
+    }
 
     fn pair() -> (EntityStore, EntityUid, EntityUid) {
         let mut store = EntityStore::new();
         let vehicle = store.spawn(Entity::cow(Vec3::new(0.5, 64.0, 0.5)));
         let passenger = store.spawn(Entity::cow(Vec3::new(0.5, 64.0, 0.5)));
-        store.with_mut_including_pending_dyn(passenger, &mut |entity| {
+        store.with_mut_dyn(passenger, &mut |entity| {
             entity.vehicle = Some(vehicle);
         });
-        store.with_mut_including_pending_dyn(vehicle, &mut |entity| {
+        store.with_mut_dyn(vehicle, &mut |entity| {
             entity.passengers.push(passenger);
         });
         (store, vehicle, passenger)
@@ -5299,6 +5445,69 @@ mod riding_remove_tests {
             KindPublic::Mob(_) => store.public_at(vehicle).unwrap().passengers.is_empty(),
             _ => true,
         });
+    }
+
+    /// `with_mut` 的回调丢掉实体时，这一行当场离表（官方 `Entity.setRemoved`）：范围
+    /// 查询、按 uid / UUID 找都找不到，UUID 当场释放，计分板记录和离场事件留下，骑乘
+    /// 关系两头当场断开，有方块实体关注时报一次位置事件，子索引和主表一致。改坏确认：
+    /// 去掉 `with_mut` 里的离场分支，行带着 removed 放回表，这条失败。
+    ///
+    /// A discard inside the `with_mut` callback takes the row out of the table at
+    /// once (vanilla `Entity.setRemoved`): range queries and uid / UUID lookups
+    /// stop finding it, its UUID is released, its scoreboard record and departing
+    /// events are kept, both sides of a riding link are cut, a watched section
+    /// gets a wake event, and the sub-indices match the table.
+    #[test]
+    fn a_discard_inside_with_mut_leaves_the_table_at_once() {
+        let (mut store, vehicle, passenger) = pair();
+        store.track_score_removals(true);
+        let item = store.spawn(item_at(0.5));
+        let item_uuid = store.public_at(item).unwrap().uuid;
+        let mut sections = HashSet::new();
+        sections.insert((0, 4, 0));
+        store.set_watched_sections(sections);
+        let _ = store.take_wake_events();
+        let area = Aabb::new(-2.0, 60.0, -2.0, 3.0, 70.0, 3.0);
+        let seen = |store: &EntityStore| {
+            let mut seen = Vec::new();
+            store.for_each_in(area, &mut |public| seen.push(public.uid));
+            seen
+        };
+        assert_eq!(seen(&store), [vehicle, passenger, item]);
+
+        store.begin_tick();
+        assert_eq!(store.with_mut(item, |entity| entity.discard()), Some(()));
+        assert!(store.public_at(item).is_none(), "丢掉的那一行当场离表");
+        assert_eq!(seen(&store), [vehicle, passenger]);
+        assert_eq!(store.uid_by_uuid(&item_uuid), None);
+        assert_eq!(store.registered_uid(&item_uuid), None, "UUID 当场释放");
+        assert_eq!(store.take_destroyed_holders(), [item_uuid]);
+        assert!(!store.take_wake_events().is_empty(), "关注的段收到位置事件");
+        assert_eq!(store.with_mut(item, |_| ()), None, "离表以后再也改不到");
+
+        // 乘客在回调里攒下一条事件后被丢掉：载具的乘客表当场摘掉它，事件留给同步层。
+        // A passenger discarded after queueing an event: off the vehicle's list at
+        // once, its event kept for the sync layer.
+        store.with_mut(passenger, |entity| {
+            entity.with_mob(|_, mob| mob.events.push(MobEvent::Poof));
+            entity.discard();
+        });
+        assert!(store.get(vehicle).unwrap().passengers.is_empty());
+        assert!(store.public_at(vehicle).unwrap().passengers.is_empty());
+        store.end_tick();
+        assert_eq!(store.take_mob_events(), [(passenger, vec![MobEvent::Poof])]);
+        assert_eq!(store.ids(), [vehicle]);
+        assert!(store.ready_to_move_chunks());
+        assert!(store.sub_index_matches());
+
+        // 载具被丢掉：乘客当场下车，拿 60 刻冷却。
+        // A discarded vehicle ejects its passenger at once with a 60-tick cooldown.
+        let (mut store, vehicle, passenger) = pair();
+        store.with_mut(vehicle, |entity| entity.discard());
+        let rider = store.get(passenger).expect("乘客还在");
+        assert_eq!(rider.vehicle, None);
+        assert_eq!(rider.boarding_cooldown, 60);
+        assert!(store.sub_index_matches());
     }
 
     #[test]

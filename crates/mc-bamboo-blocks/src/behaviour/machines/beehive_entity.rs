@@ -501,20 +501,6 @@ impl BlockEntity for BeehiveEntity {
 /// `Mob.asValidTarget`, so dead or creative players and players in peaceful read
 /// and store as no target.
 pub fn anger_nearby_bees(world: &mut World, hive: BlockPos) {
-    anger_nearby_bees_with(world, hive, &[]);
-}
-
-/// 同 [`anger_nearby_bees`]，`released` 是调用方刚放出的蜂。实体 tick 期间生成的
-/// 实体先进待并入队列，分区查询要到下一刻才看得见；官方 `addFreshEntity` 当场入分区，
-/// 爆炸里刚放出的蜂马上会被 `angerNearbyBees` 查到。这些蜂按它们所在分区插进列表，
-/// 排在同一分区已有的蜂之后（分区内是加入顺序）。
-///
-/// Like [`anger_nearby_bees`]; `released` are bees the caller just spawned. Entities
-/// spawned during an entity tick wait in the pending queue and stay invisible to section
-/// queries until the next tick, while vanilla's `addFreshEntity` files them at once, so
-/// an explosion's freshly released bees are found right away. They are slotted in by
-/// section, after the bees already in that section (insertion order).
-pub fn anger_nearby_bees_with(world: &mut World, hive: BlockPos, released: &[i32]) {
     let area = crate::shape::Aabb::new(
         f64::from(hive.x) - 8.0,
         f64::from(hive.y) - 6.0,
@@ -523,33 +509,15 @@ pub fn anger_nearby_bees_with(world: &mut World, hive: BlockPos, released: &[i32
         f64::from(hive.y) + 7.0,
         f64::from(hive.z) + 9.0,
     );
-    let mut bees: Vec<(i64, i32)> = Vec::new();
+    let mut bees: Vec<i32> = Vec::new();
     world
         .level()
         .for_each_entity_in_section_order(area, &mut |public| {
             if matches!(&public.kind, crate::entity::KindPublic::Mob(mob) if mob.mob_type == MobType::Bee)
             {
-                bees.push((entity_section_key(public.position), public.uid));
+                bees.push(public.uid);
             }
         });
-    for &uid in released {
-        if bees.iter().any(|&(_, bee)| bee == uid) {
-            continue;
-        }
-        let mut key = None;
-        world.with_entity_mut(uid, &mut |entity| {
-            if !entity.removed && entity.bounding_box().intersects(area) {
-                key = Some(entity_section_key(entity.position));
-            }
-        });
-        if let Some(key) = key {
-            let at = bees
-                .iter()
-                .rposition(|&(other, _)| other <= key)
-                .map_or(0, |index| index + 1);
-            bees.insert(at, (key, uid));
-        }
-    }
     if bees.is_empty() {
         return;
     }
@@ -575,11 +543,10 @@ pub fn anger_nearby_bees_with(world: &mut World, hive: BlockPos, released: &[i32
         return;
     }
     players.sort_unstable_by_key(|player| player.uid);
-    for (_, uid) in bees {
-        // 先按公开行看有没有目标：没有目标的蜂（常见情况）不必取整行。刚放出的蜂还在
-        // 待并入队列，公开行查不到，才退回整行读。
+    for uid in bees {
+        // 先按公开行看有没有目标：没有目标的蜂（常见情况）不必取整行。
         // The public row answers whether a bee has a target at all; only a bee that has
-        // one (or a freshly released bee missing from the public rows) needs the full row.
+        // one needs the full row.
         let mut has_target = None;
         world.level().with_entity_public(uid, &mut |public| {
             if let crate::entity::KindPublic::Mob(mob) = &public.kind {
@@ -621,14 +588,6 @@ pub fn anger_nearby_bees_with(world: &mut World, hive: BlockPos, released: &[i32
 /// peaceful (`LivingEntity.canAttack` / `Player.canBeSeenAsEnemy`).
 fn player_is_valid_target(world: &World, player: &crate::entity::ctx::PlayerView) -> bool {
     player.alive && !player.creative && !player.spectator && world.level().difficulty_id() != 0
-}
-
-/// 实体所在分区的 `SectionPos.asLong`（按 `blockPosition()` 算）。
-///
-/// The packed `SectionPos.asLong` of the section holding an entity's `blockPosition()`.
-fn entity_section_key(position: Vec3) -> i64 {
-    let block = BlockPos::containing(position);
-    crate::entity::store::section_key((block.x >> 4, block.y >> 4, block.z >> 4))
 }
 
 /// `CampfireBlock.isSmokeyPos`：下面 1..5 格有点着的营火（或隔着虚拟柱子）时为真。

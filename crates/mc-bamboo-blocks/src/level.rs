@@ -713,7 +713,12 @@ pub trait LevelEntities {
         );
         (count == 1).then_some(signal)
     }
-    /// `addFreshEntity`：tick 期间生成的实体下一 tick 才动。
+    /// `addFreshEntity`：当场入表，所有查询都看得见；tick 名单在一刻开头拍好，所以 tick
+    /// 期间生成的实体下一 tick 才动。
+    ///
+    /// `addFreshEntity`: the entity enters the table at once and every query sees
+    /// it; the tick list is taken at the start of the tick, so one spawned during
+    /// the tick first moves next tick.
     fn spawn_entity(&mut self, entity: Entity) -> EntityUid;
     /// 构造实体：分配 ID、取种子和构造时的随机数，还不放进世界，见 [`EntityStore::prepare`]。
     fn prepare_entity(&mut self, entity: Entity) -> Entity;
@@ -726,14 +731,21 @@ pub trait LevelEntities {
     ) -> Option<crate::entity::mob::neutral::LoadedTarget>;
     /// 世界里有没有这个 UUID 的生物。
     fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool;
-    /// 刚生成、还没并进 tick 列表的实体也找得到。
-    fn with_just_spawned(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool;
+    /// 改表里的一个实体（包括这一刻刚生成的）。回调把它标成 removed 时它当场离表，见
+    /// [`EntityStore::with_mut`]。
+    ///
+    /// Edit one entity in the table, including one spawned this tick. When the
+    /// callback marks it removed it leaves the table at once, see
+    /// [`EntityStore::with_mut`].
+    fn with_entity_mut(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool;
     /// 实体这一拍被丢弃时，把它身上攒下的生物事件留给同步层。
     /// 默认什么都不做，按实体表建模的世界覆盖。
     ///
     /// Keep a discarded entity's pending mob events for the sync layer.
     fn keep_departed_mob_events(&mut self, _entity: &crate::entity::Entity) {}
-    /// 只打上 `removed` 标记，实体还留在这一拍的名单里。
+    /// `discard`：当场离表，见 [`EntityStore::with_mut`]。
+    ///
+    /// `discard`: the entity leaves the table at once, see [`EntityStore::with_mut`].
     fn discard_entity(&mut self, uid: EntityUid) -> bool;
     /// 从 tick 列表里立刻拿掉。
     fn remove_entity(&mut self, uid: EntityUid);
@@ -881,10 +893,27 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         self.entities_table().has_mob_uuid(uuid)
     }
 
-    fn with_just_spawned(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool {
-        self.entities_table_mut()
-            .with_mut_including_pending(uid, f)
-            .is_some()
+    fn with_entity_mut(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool {
+        // 回调丢掉的实体当场离表（`EntityStore::with_mut`），它登记所在的区块（回调之前的
+        // 位置）的实体文件要重写。
+        // An entity the callback discards leaves the table at once
+        // (`EntityStore::with_mut`), so the chunk it was filed under (its position
+        // before the callback) must have its entity file rewritten.
+        let mut departed = None;
+        let found = self
+            .entities_table_mut()
+            .with_mut(uid, |entity| {
+                let chunk = entity.block_position().chunk();
+                f(entity);
+                if entity.removed {
+                    departed = Some(chunk);
+                }
+            })
+            .is_some();
+        if let Some(chunk) = departed {
+            self.mark_chunk_dirty(chunk);
+        }
+        found
     }
 
     fn keep_departed_mob_events(&mut self, entity: &crate::entity::Entity) {

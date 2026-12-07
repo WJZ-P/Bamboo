@@ -182,6 +182,7 @@ public final class EntityOracle {
             cases += dripstoneTip(official, out);
             cases += anvilCrack(official, out);
             cases += fallingDrops(official, out);
+            cases += fallingDropHitByBlast(official, out);
             cases += fallingOnMobs(official, out);
             cases += fallingBlockData(official, out);
             cases += tntInAir(official, out);
@@ -193,6 +194,7 @@ public final class EntityOracle {
             cases += itemWater(official, out);
             cases += itemLava(official, out);
             cases += itemMerge(official, out);
+            cases += itemMergeIntoLater(official, out);
             cases += itemHopper(official, out);
             cases += itemAboveHopper(official, out);
             cases += bundleDestroyed(official, out);
@@ -1415,6 +1417,69 @@ public final class EntityOracle {
     }
 
     /**
+     * 沙子落到火把上放不下，碎成物品；同一刻后 tick 的点燃 TNT 接着炸。官方 `addFreshEntity`
+     * 当场入表，这一炸就伤到、推开刚掉出来的物品；沙子已经 `discard`，炸不到它。名单用实时模式。
+     *
+     * Sand lands on a torch, cannot be placed and drops as an item; a primed TNT ticking
+     * later in the same tick goes off. Vanilla `addFreshEntity` lists the item at once, so
+     * the blast hurts and pushes it, and no longer finds the discarded sand. The list runs
+     * in live mode.
+     */
+    private static int fallingDropHitByBlast(Official official, Writer out) throws Exception {
+        Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
+        blocks.put(BlockPos.asLong(0, 64, 0), Blocks.STONE.defaultBlockState());
+        blocks.put(BlockPos.asLong(0, 65, 0), Blocks.TORCH.defaultBlockState());
+        blocks.put(BlockPos.asLong(0, 67, 0), Blocks.SAND.defaultBlockState());
+        blocks.put(BlockPos.asLong(BLAST_TNT_X, BLAST_TNT_Y - 1, BLAST_TNT_Z), Blocks.GLASS.defaultBlockState());
+        Scene scene = Scene.start(
+                official, "falling", Blocks.SAND.defaultBlockState(), 0, 67, 0, blocks, BLAST_LEVEL_SEED, 1L, null, null, FIRST_ITEM_ID);
+        PrimedTnt tnt = new PrimedTnt(scene.level, BLAST_TNT_X + 0.5, BLAST_TNT_Y, BLAST_TNT_Z + 0.5, null);
+        scene.level.addFreshEntity(tnt);
+        setRandom(tnt, 1L);
+        tnt.setFuse(BLAST_TNT_FUSE);
+        scene.active.add(tnt);
+        scene.level.fresh.clear();
+        scene.level.live = true;
+        StringBuilder steps = new StringBuilder();
+        steps.append('[');
+        scene.writeStep(steps);
+        for (int tick = 0; tick < 16; tick++) {
+            steps.append(',');
+            scene.tick();
+            scene.writeStep(steps);
+        }
+        steps.append(']');
+        out.write("{\"type\":\"case\",\"name\":\"falling_drop_hit_by_blast\",\"kind\":\"falling\",\"state\":");
+        out.write(Integer.toString(Block.getId(Blocks.SAND.defaultBlockState())));
+        out.write(",\"x\":0,\"y\":67,\"z\":0,\"levelSeed\":");
+        out.write(Long.toString(BLAST_LEVEL_SEED));
+        out.write(",\"entitySeed\":1,\"entityDrops\":true,\"firstEntityId\":");
+        out.write(Integer.toString(FIRST_ITEM_ID));
+        out.write(",\"startTime\":0,\"compareDrops\":true,\"hurts\":null,\"fuse\":null");
+        out.write(",\"second\":[" + BLAST_TNT_X + "," + BLAST_TNT_Y + "," + BLAST_TNT_Z + "," + BLAST_TNT_FUSE + "]");
+        out.write(",\"blocks\":");
+        writeBlocks(out, blocks);
+        out.write(",\"steps\":");
+        out.write(steps.toString());
+        out.write("}\n");
+        return 1;
+    }
+
+    /**
+     * 沙子从 y = 67 落下，第 10 刻落到火把上碎掉；TNT 引信 10，同一刻炸。TNT 和物品相距约 7.3 格
+     * （爆炸直径 8），物品挨的伤害不到 4，整数血量剩 1，活下来被推开。
+     *
+     * The sand drops from y = 67 and breaks on the torch at tick 10; the TNT's fuse of 10
+     * fires in the same tick. About 7.3 blocks apart (blast diameter 8), the item takes
+     * under 4 damage, keeps 1 of its integer health and is pushed away.
+     */
+    private static final int BLAST_TNT_X = 7;
+    private static final int BLAST_TNT_Y = 65;
+    private static final int BLAST_TNT_Z = 2;
+    private static final int BLAST_TNT_FUSE = 10;
+    private static final long BLAST_LEVEL_SEED = 1L;
+
+    /**
      * 末影水晶挨了一下（没有来源实体的伤害）：原地炸，强度 6、`BLOCK` 交互、不带火。
      * 石头平台和一块黑曜石，比较炸掉的方块和实体。
      *
@@ -1926,6 +1991,51 @@ public final class EntityOracle {
         return 1;
     }
 
+    /**
+     * 后生成（uid 大）的那一堆落地时把先生成、已经静止的那一堆并掉：官方 `discard` 当场离表，
+     * 被并掉的那一堆这一拍结束时是已移除、数量 0，下一拍不再出现。
+     *
+     * The later (larger uid) stack lands and merges away the earlier, resting one, which
+     * has already ticked this tick: vanilla `discard` takes it out at once, so it ends the
+     * tick removed with count 0 and is gone the next tick.
+     */
+    private static int itemMergeIntoLater(Official official, Writer out) throws Exception {
+        Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
+        for (int x = -3; x <= 3; x++) {
+            for (int z = -3; z <= 3; z++) {
+                blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        playItem(
+                official,
+                out,
+                "item_merge_into_later",
+                Items.COBBLESTONE,
+                1,
+                0.5,
+                64.0,
+                0.5,
+                10,
+                blocks,
+                false,
+                ITEM_MERGE_INTO_LATER_TICKS,
+                new double[] {ITEM_MERGE_INTO_LATER_X, ITEM_MERGE_INTO_LATER_Y, ITEM_MERGE_INTO_LATER_Z, 2, 41});
+        return 1;
+    }
+
+    /**
+     * 第二堆从 (-1.03, 66, 1.29) 落下，第 57 刻（它自己的第 16 刻）落地时正好跨过 x = 0，
+     * 合并周期变成 2，就在静止的第一堆旁边查邻居。第一堆的合并周期在第 40、80 刻，错开。
+     *
+     * The second stack drops from (-1.03, 66, 1.29) and lands at tick 57 (its own tick 16)
+     * crossing x = 0, so its merge interval is 2 and it checks right next to the resting
+     * first stack, whose checks fall on ticks 40 and 80.
+     */
+    private static final int ITEM_MERGE_INTO_LATER_TICKS = 64;
+    private static final double ITEM_MERGE_INTO_LATER_X = -1.03;
+    private static final double ITEM_MERGE_INTO_LATER_Y = 66.0;
+    private static final double ITEM_MERGE_INTO_LATER_Z = 1.29;
+
     /** 物品和漏斗方块重叠，走 `HopperBlock.entityInside`。 */
     private static int itemHopper(Official official, Writer out) throws Exception {
         Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
@@ -2269,6 +2379,9 @@ public final class EntityOracle {
             throws Exception {
         Scene scene = Scene.items(official, blocks, hopper);
         scene.spawnItem(x, y, z, new ItemStack(item, count), pickupDelay);
+        // 第五个数是第二堆晚生成的刻数：在第这么多刻的 tick 之前生成。
+        // A fifth number delays the second stack: it spawns before that tick runs.
+        int delay = extra.length == 5 ? (int) extra[4] : -1;
         if (extra.length == 4) {
             scene.spawnItem(extra[0], extra[1], extra[2], new ItemStack(item, (int) extra[3]), pickupDelay);
         }
@@ -2276,6 +2389,9 @@ public final class EntityOracle {
         steps.append('[');
         scene.writeStep(steps);
         for (int tick = 0; tick < ticks; tick++) {
+            if (tick == delay) {
+                scene.spawnItem(extra[0], extra[1], extra[2], new ItemStack(item, (int) extra[3]), pickupDelay);
+            }
             steps.append(',');
             scene.tick();
             scene.writeStep(steps);
@@ -2299,7 +2415,7 @@ public final class EntityOracle {
         out.write(Integer.toString(pickupDelay));
         out.write(",\"hopper\":");
         out.write(Boolean.toString(hopper));
-        if (extra.length == 4) {
+        if (extra.length >= 4) {
             out.write(",\"extras\":[{\"item\":");
             out.write(Integer.toString(BuiltInRegistries.ITEM.getId(item)));
             out.write(",\"count\":");
@@ -2310,6 +2426,10 @@ public final class EntityOracle {
             out.write(Double.toString(extra[1]));
             out.write(",\"z\":");
             out.write(Double.toString(extra[2]));
+            if (delay >= 0) {
+                out.write(",\"delay\":");
+                out.write(Integer.toString(delay));
+            }
             out.write("}]");
         }
         out.write(",\"blocks\":");
@@ -3457,7 +3577,7 @@ public final class EntityOracle {
             }
             // 官方 `ServerLevel.tick` 里实体名单在实体 tick 之前就可见；船 tick 末尾
             // 要靠它找附近可上船的动物。非船场景保持原来的「tick 末尾才同步」。
-            if (keepFresh) {
+            if (keepFresh || level.live) {
                 level.tracked = active;
             }
             List<Entity> ticking = new ArrayList<>(active);
@@ -3481,6 +3601,16 @@ public final class EntityOracle {
             // 这一拍新生成的下落方块、TNT，以及下落方块掉出来的物品都要留在快照里。
             // Fresh falling blocks, TNT and items dropped by falling blocks all stay in the snapshot.
             for (Entity spawned : level.fresh) {
+                if (level.live) {
+                    // 实时名单里它们生成时就进了 `active`，这里只补进快照。
+                    // On the live list they joined `active` when spawned; only snapshot them.
+                    if (spawned instanceof FallingBlockEntity
+                            || spawned instanceof PrimedTnt
+                            || spawned instanceof ItemEntity) {
+                        snapshot.add(spawned);
+                    }
+                    continue;
+                }
                 if (spawned instanceof ItemEntity item) {
                     if (!fallingDrops && !keepFresh && !bundleDestroy) {
                         continue;
@@ -4027,6 +4157,15 @@ public final class EntityOracle {
         private List<Entity> fresh;
         private boolean fullBlockChunks;
         private List<Entity> tracked = new ArrayList<>();
+        /**
+         * 新题用的实时名单：`addFreshEntity` 当场进名单，移除了的当场查不到，和真实世界一样。
+         * 旧题的名单在一拍结束时才同步。
+         *
+         * The live list of newer cases: `addFreshEntity` joins it at once and removed
+         * entities stop being found at once, as in a real level. Older cases sync the
+         * list at the end of a tick.
+         */
+        private boolean live;
         /** `EntitySelector.pushableBy` 要一个非空的记分板（无队伍时队伍规则恒 ALWAYS）。 */
         private ServerScoreboard scoreboard;
         private Long2ObjectOpenHashMap<BlockEntity> blockEntities;
@@ -4206,6 +4345,23 @@ public final class EntityOracle {
             // 构造函数里已经调用过 `getNextEntityId`。这里再分配一次会把 ID 错开一号。
             // The constructor already called `getNextEntityId`. Assigning again would shift the id by one.
             fresh.add(entity);
+            if (live) {
+                if (entity instanceof ItemEntity item) {
+                    // 和 `Scene.tick` 一样换成 Bamboo 种子源的种子、重取朝向和速度；同一刻后面的
+                    // 查询会推它，所以生成时就得换好。`spawnAtLocation` 已经设过拾取延迟。
+                    // Reseed from Bamboo's seed source and redraw facing and velocity as
+                    // `Scene.tick` does, but at once: later queries this tick push it.
+                    // `spawnAtLocation` already set the pickup delay.
+                    seedIdentity(item, entitySeed(item.getId()));
+                    RandomSource random = item.getRandom();
+                    random.nextFloat();
+                    item.setYRot(random.nextFloat() * 360.0F);
+                    item.setDeltaMovement(random.nextDouble() * 0.2 - 0.1, 0.2, random.nextDouble() * 0.2 - 0.1);
+                }
+                // 和真实世界一样当场进名单，同一刻后面的查询就看得见。
+                // Into the list at once, as in a real level, so later queries this tick see it.
+                tracked.add(entity);
+            }
             return true;
         }
 
@@ -4423,7 +4579,7 @@ public final class EntityOracle {
 
         @Override
         protected LevelEntityGetter<Entity> getEntities() {
-            return new TrackedEntities(tracked);
+            return new TrackedEntities(tracked, live);
         }
 
         @Override
@@ -4437,15 +4593,27 @@ public final class EntityOracle {
 
     private static final class TrackedEntities implements LevelEntityGetter<Entity> {
         private final List<Entity> entities;
+        /**
+         * 实时名单：移除了的实体当场查不到，和真实世界的分区存储一样。
+         *
+         * A live list: removed entities stop being found at once, as with a real
+         * level's section storage.
+         */
+        private final boolean skipRemoved;
 
-        TrackedEntities(List<Entity> entities) {
+        TrackedEntities(List<Entity> entities, boolean skipRemoved) {
             this.entities = entities;
+            this.skipRemoved = skipRemoved;
+        }
+
+        private boolean hidden(Entity entity) {
+            return skipRemoved && entity.isRemoved();
         }
 
         @Override
         public Entity get(int id) {
             for (Entity entity : entities) {
-                if (entity.getId() == id) {
+                if (entity.getId() == id && !hidden(entity)) {
                     return entity;
                 }
             }
@@ -4455,7 +4623,7 @@ public final class EntityOracle {
         @Override
         public Entity get(UUID id) {
             for (Entity entity : entities) {
-                if (entity.getUUID().equals(id)) {
+                if (entity.getUUID().equals(id) && !hidden(entity)) {
                     return entity;
                 }
             }
@@ -4464,14 +4632,14 @@ public final class EntityOracle {
 
         @Override
         public Iterable<Entity> getAll() {
-            return entities;
+            return skipRemoved ? entities.stream().filter(entity -> !entity.isRemoved()).toList() : entities;
         }
 
         @Override
         public <U extends Entity> void get(EntityTypeTest<Entity, U> type, AbortableIterationConsumer<U> consumer) {
-            for (Entity entity : entities) {
+            for (Entity entity : List.copyOf(entities)) {
                 U cast = type.tryCast(entity);
-                if (cast != null && consumer.accept(cast).shouldAbort()) {
+                if (cast != null && !hidden(entity) && consumer.accept(cast).shouldAbort()) {
                     return;
                 }
             }
@@ -4479,8 +4647,8 @@ public final class EntityOracle {
 
         @Override
         public void get(AABB box, Consumer<Entity> output) {
-            for (Entity entity : entities) {
-                if (entity.getBoundingBox().intersects(box)) {
+            for (Entity entity : List.copyOf(entities)) {
+                if (!hidden(entity) && entity.getBoundingBox().intersects(box)) {
                     output.accept(entity);
                 }
             }
@@ -4488,9 +4656,10 @@ public final class EntityOracle {
 
         @Override
         public <U extends Entity> void get(EntityTypeTest<Entity, U> type, AABB box, AbortableIterationConsumer<U> consumer) {
-            for (Entity entity : entities) {
+            for (Entity entity : List.copyOf(entities)) {
                 U cast = type.tryCast(entity);
-                if (cast != null && entity.getBoundingBox().intersects(box) && consumer.accept(cast).shouldAbort()) {
+                if (cast != null && !hidden(entity) && entity.getBoundingBox().intersects(box)
+                        && consumer.accept(cast).shouldAbort()) {
                     return;
                 }
             }

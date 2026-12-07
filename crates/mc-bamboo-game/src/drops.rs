@@ -379,14 +379,14 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
             }
         }
         let shown = region
-            .entities
-            .with_mut(entity_id, |entity| {
+            .edit_entity(entity_id, |entity| {
                 mc_bamboo_blocks::entity::take_stack(entity, left)
             })
             .unwrap_or(0);
         entity_tracking::broadcast_take(region, entity_id, id, shown);
-        // `discard` 只打上标记。实体还留在这一拍的名单里，轮到它时不再 tick，然后才删掉。
-        // `discard` only marks the entity. It stays on this tick's list, skips its tick, then goes.
+        // 拿空了就 `discard`：和官方一样当场离表（`EntityStore::with_mut`），这一拍不再 tick。
+        // An emptied stack is discarded and, as in vanilla, leaves the table at once
+        // (`EntityStore::with_mut`) without ticking again this tick.
     }
     // 官方 `Player.aiStep` 把经验球单独收集起来，最后只碰一颗：
     // `Util.getRandom(list, this.random)` 在名单非空时取一次 `nextInt(size)`。
@@ -447,9 +447,7 @@ fn pickup_arrow(
         }
     }
     entity_tracking::broadcast_take(region, uid, id, 1);
-    region
-        .entities
-        .with_mut(uid, |entity| entity.removed = true);
+    region.edit_entity(uid, |entity| entity.removed = true);
 }
 
 fn changed_slots(before: &[ItemStack], inventory: &Inventory) -> Vec<usize> {
@@ -547,8 +545,17 @@ pub fn replay_arrow_pickup(
     arrow.shake_time = shake;
     arrow.pickup_item = ItemStack::new(items::ARROW, count);
     let uid = region.entities.spawn(entity);
+    // 捡完的箭当场离表，从离场日志里读它离场时的样子（官方读的是已移除的那支箭）。
+    // A picked-up arrow leaves the table at once; read it back from the departure
+    // log as it was when it left (vanilla reads the removed arrow).
+    region.entities.log_departures(true);
     pickup_before_entities(&mut region);
-    let entity = region.entities.get(uid).unwrap();
+    let mut departed = region.entities.log_departures(false);
+    let entity = region
+        .entities
+        .get(uid)
+        .or_else(|| departed.pop().filter(|entity| entity.id == uid))
+        .unwrap();
     let EntityKind::Arrow(arrow) = &entity.kind else {
         unreachable!()
     };
@@ -790,7 +797,7 @@ mod tests {
         for stays in [refused, shaky, creative] {
             assert!(!region.entities.get(stays).unwrap().removed);
         }
-        assert!(region.entities.get(ready).unwrap().removed);
+        assert!(region.entities.get(ready).is_none(), "捡起的箭当场离表");
         assert_eq!(
             region.players[&id]
                 .inventory
@@ -804,7 +811,7 @@ mod tests {
 
         region.players.get_mut(&id).unwrap().game_mode = GameMode::Creative;
         pickup_before_entities(&mut region);
-        assert!(region.entities.get(creative).unwrap().removed);
+        assert!(region.entities.get(creative).is_none(), "捡起的箭当场离表");
         assert_eq!(
             region.players[&id]
                 .inventory

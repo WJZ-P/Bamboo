@@ -281,6 +281,12 @@ struct Case {
     pickup_delay: Option<i32>,
     #[serde(default)]
     extras: Vec<ExtraItem>,
+    /// 跟在主实体后面生成的一颗点燃 TNT：方块坐标和引信，随机种子同主实体。
+    ///
+    /// A primed TNT spawned right after the main entity: block position and fuse, with
+    /// the main entity's random seed.
+    #[serde(default)]
+    second: Option<[i32; 4]>,
     minecart_animal: Option<MinecartAnimal>,
     minecart_hopper_source: Option<[i32; 5]>,
     /// 下落方块砸生物的题：一头不动（`NoAI`）的生物和它头上的物品。
@@ -366,6 +372,12 @@ struct ExtraItem {
     x: f64,
     y: f64,
     z: f64,
+    /// 晚生成的刻数：在第这么多刻的 tick 之前生成。不写就和第一堆一起生成。
+    ///
+    /// Spawn delay in ticks: the stack spawns before that tick runs. Absent means it
+    /// spawns with the first stack.
+    #[serde(default)]
+    delay: Option<usize>,
 }
 
 /// 一题里一台进度固定的 `PistonMovingBlockEntity`，和官方场景的字段同名。
@@ -897,7 +909,7 @@ impl Report {
                         case.pickup_delay.unwrap_or(10),
                     );
                 }
-                for extra in &case.extras {
+                for extra in case.extras.iter().filter(|extra| extra.delay.is_none()) {
                     spawn_ground_item(
                         &mut world,
                         extra.x,
@@ -936,6 +948,13 @@ impl Report {
                     data.time = case.start_time;
                 }
             });
+            if let Some([x, y, z, fuse]) = case.second {
+                let second = world.spawn_tnt(BlockPos::new(x, y, z), None);
+                world.with_entity_mut(second, &mut |entity| {
+                    entity.set_fuse(fuse);
+                    entity.random = JavaRandom::new(case.entity_seed);
+                });
+            }
         }
         if let Some(target) = &case.mob
             && !self.spawn_falling_target(&mut world, case, target)
@@ -965,13 +984,36 @@ impl Report {
             self.compare_inventory(&case.name, 0, slots, &case.steps[0].inventory);
         }
         for (index, step) in case.steps.iter().enumerate().skip(1) {
+            for extra in &case.extras {
+                if extra.delay == Some(index - 1) {
+                    spawn_ground_item(
+                        &mut world,
+                        extra.x,
+                        extra.y,
+                        extra.z,
+                        extra.item,
+                        extra.count,
+                        case.pickup_delay.unwrap_or(10),
+                    );
+                }
+            }
+            let mut picked_up = Vec::new();
             if let Some(player) = &case.player
                 && !player.spectator
                 && let Some(slots) = slots.as_mut()
             {
+                world.level_mut().entities_table_mut().log_departures(true);
                 touch_player(&mut world, slots, player.creative);
+                picked_up = world.level_mut().entities_table_mut().log_departures(false);
             }
             let mut ticked = world.tick_entities_kept();
+            // 捡走的物品当场离表，官方这一拍的快照里还有它（已移除），按 uid 插回原位。
+            // A picked-up item leaves the table at once; vanilla still lists it, removed,
+            // in this tick's snapshot, so put it back in uid order.
+            for gone in picked_up {
+                let at = ticked.partition_point(|entity| entity.id < gone.id);
+                ticked.insert(at, gone);
+            }
             // 改坏确认：只改 Bamboo 一侧的掉落物数量，比较器不变。
             if self.break_name.as_deref() == Some("bundle-drops")
                 && case.name == "bundle_destroyed"

@@ -5455,3 +5455,283 @@ probe.sh 36700（exact）        PROBE RESULT 1028/1030（PROBE FAIL play: M2 se
                                handlePlayerCombatEnter=1）；重跑 PROBE RESULT 1028/1028 checks passed
 probe.sh 36710（default）      PROBE RESULT 1028/1028 checks passed
 ```
+
+## 待编号. 实体表生成当场可见、丢弃当场消失的测量（2026-12-07，分支 `entity-table-timing`）
+
+`performance-optimizations.md` 第待编号节的原始数字。机器 14 核（10P + 4E），同机另有别的代理在编译、跑测试，
+每行带当时的 1 分钟负载。`game-base` = 起点 `2d422b840`，`game-new` = 本分支（交替时是 `71f8920a8` 加上
+`69979077a` 的改写，单代码生成单元那组是 `69979077a`）。
+
+### 待编号.1 命令
+
+```bash
+# 同第 37.1 节；每个版本的测试二进制拷一份，奇数轮 base 先、偶数轮 new 先
+cargo test --release -p mc-bamboo-game --lib --no-run
+BENCH_SCENE=<pasture|tower|chase> BENCH_WARMUP=<200|50> BENCH_TICKS=<1000|400> BENCH_ENTITY_THREADS=<1|7|2|0> \
+  [BENCH_SERVER_DEFAULTS=1] <mc_bamboo_game 测试二进制> entity_driver_scenes --ignored --nocapture --test-threads 1
+# 单代码生成单元：两边都从同一个源码路径编（起点源码解在 target/agent-tmp/base-src，新版本把提交的 crates 解到同一处）
+cargo test --release -p mc-bamboo-game --lib --no-run \
+  --config 'profile.release.package.mc-bamboo-blocks.codegen-units=1' \
+  --config 'profile.release.package.mc-bamboo-game.codegen-units=1'
+```
+
+### 待编号.2 缺省 16 个代码生成单元，交替 6 轮
+
+```text
+game-base round=1 load=7.82 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=26776744 cyc/tick=5222630 entity p50=1.288ms p95=1.389ms compute p50=1.196ms p95=1.284ms commit p50=0.092ms p95=0.112ms
+game-new round=1 load=7.60 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27194933 cyc/tick=5290354 entity p50=1.309ms p95=1.413ms compute p50=1.215ms p95=1.310ms commit p50=0.092ms p95=0.112ms
+game-base round=1 load=7.60 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54185694 cyc/tick=11747914 entity p50=2.937ms p95=3.241ms compute p50=2.300ms p95=2.515ms commit p50=0.635ms p95=0.747ms
+game-new round=1 load=7.23 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54794977 cyc/tick=11006719 entity p50=2.730ms p95=2.983ms compute p50=2.114ms p95=2.294ms commit p50=0.615ms p95=0.703ms
+game-base round=1 load=6.89 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22706935 cyc/tick=4133422 entity p50=0.984ms p95=1.530ms compute p50=0.941ms p95=1.478ms commit p50=0.043ms p95=0.056ms
+game-new round=1 load=6.89 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22953461 cyc/tick=4188156 entity p50=1.000ms p95=1.532ms compute p50=0.960ms p95=1.489ms commit p50=0.042ms p95=0.057ms
+game-new round=2 load=6.89 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27214064 cyc/tick=5314218 entity p50=1.314ms p95=1.430ms compute p50=1.222ms p95=1.321ms commit p50=0.092ms p95=0.114ms
+game-base round=2 load=6.89 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=26785627 cyc/tick=5306185 entity p50=1.326ms p95=1.459ms compute p50=1.225ms p95=1.336ms commit p50=0.100ms p95=0.126ms
+game-new round=2 load=6.89 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54858953 cyc/tick=11552641 entity p50=2.872ms p95=3.271ms compute p50=2.205ms p95=2.491ms commit p50=0.666ms p95=0.809ms
+game-base round=2 load=6.66 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54193460 cyc/tick=11384140 entity p50=2.839ms p95=3.166ms compute p50=2.178ms p95=2.429ms commit p50=0.659ms p95=0.766ms
+game-new round=2 load=6.37 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22946067 cyc/tick=4312160 entity p50=1.035ms p95=1.599ms compute p50=0.990ms p95=1.561ms commit p50=0.045ms p95=0.064ms
+game-base round=2 load=6.37 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22719657 cyc/tick=4214758 entity p50=1.008ms p95=1.593ms compute p50=0.964ms p95=1.544ms commit p50=0.044ms p95=0.061ms
+game-base round=3 load=6.37 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=26789821 cyc/tick=5602483 entity p50=1.399ms p95=1.673ms compute p50=1.283ms p95=1.496ms commit p50=0.115ms p95=0.179ms
+game-new round=3 load=6.37 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27334423 cyc/tick=5544204 entity p50=1.383ms p95=1.623ms compute p50=1.277ms p95=1.461ms commit p50=0.104ms p95=0.167ms
+game-base round=3 load=6.26 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54222716 cyc/tick=11867275 entity p50=2.979ms p95=3.356ms compute p50=2.315ms p95=2.574ms commit p50=0.664ms p95=0.795ms
+game-new round=3 load=6.26 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54808396 cyc/tick=11485429 entity p50=2.877ms p95=3.238ms compute p50=2.219ms p95=2.458ms commit p50=0.661ms p95=0.796ms
+game-base round=3 load=6.24 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22703548 cyc/tick=4269938 entity p50=1.036ms p95=1.571ms compute p50=0.984ms p95=1.524ms commit p50=0.046ms p95=0.068ms
+game-new round=3 load=6.24 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22975058 cyc/tick=4353929 entity p50=1.081ms p95=1.643ms compute p50=1.025ms p95=1.600ms commit p50=0.048ms p95=0.076ms
+game-new round=4 load=6.24 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27246450 cyc/tick=5645783 entity p50=1.448ms p95=1.618ms compute p50=1.325ms p95=1.456ms commit p50=0.118ms p95=0.169ms
+game-base round=4 load=6.46 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27010768 cyc/tick=5448516 entity p50=1.367ms p95=1.611ms compute p50=1.263ms p95=1.441ms commit p50=0.103ms p95=0.159ms
+game-new round=4 load=6.46 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54799673 cyc/tick=12859417 entity p50=3.299ms p95=4.711ms compute p50=2.466ms p95=3.611ms commit p50=0.828ms p95=1.019ms
+game-base round=4 load=11.30 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54207363 cyc/tick=13716958 entity p50=3.509ms p95=5.243ms compute p50=2.662ms p95=3.945ms commit p50=0.851ms p95=1.123ms
+game-new round=4 load=14.88 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23028691 cyc/tick=4846001 entity p50=1.187ms p95=2.703ms compute p50=1.125ms p95=2.451ms commit p50=0.063ms p95=0.124ms
+game-base round=4 load=14.88 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22724382 cyc/tick=4761068 entity p50=1.184ms p95=3.306ms compute p50=1.120ms p95=2.988ms commit p50=0.062ms p95=0.171ms
+game-base round=5 load=14.88 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=26800750 cyc/tick=6397942 entity p50=1.573ms p95=3.450ms compute p50=1.415ms p95=2.967ms commit p50=0.158ms p95=0.286ms
+game-new round=5 load=16.73 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27233917 cyc/tick=6507238 entity p50=1.615ms p95=3.069ms compute p50=1.453ms p95=2.730ms commit p50=0.160ms p95=0.300ms
+game-base round=5 load=16.73 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54199119 cyc/tick=13318831 entity p50=3.438ms p95=3.933ms compute p50=2.590ms p95=2.964ms commit p50=0.848ms p95=1.014ms
+game-new round=5 load=18.28 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54783877 cyc/tick=12190346 entity p50=3.121ms p95=3.404ms compute p50=2.356ms p95=2.567ms commit p50=0.765ms p95=0.850ms
+game-base round=5 load=17.61 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22706858 cyc/tick=4583358 entity p50=1.133ms p95=1.760ms compute p50=1.073ms p95=1.653ms commit p50=0.063ms p95=0.100ms
+game-new round=5 load=17.61 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22930660 cyc/tick=4503265 entity p50=1.112ms p95=1.656ms compute p50=1.058ms p95=1.605ms commit p50=0.056ms p95=0.090ms
+game-new round=6 load=17.61 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27226591 cyc/tick=6012847 entity p50=1.516ms p95=1.808ms compute p50=1.377ms p95=1.604ms commit p50=0.136ms p95=0.216ms
+game-base round=6 load=17.61 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=26776628 cyc/tick=5652449 entity p50=1.420ms p95=1.686ms compute p50=1.299ms p95=1.523ms commit p50=0.119ms p95=0.173ms
+game-new round=6 load=18.21 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54780957 cyc/tick=13103808 entity p50=3.292ms p95=6.085ms compute p50=2.460ms p95=4.882ms commit p50=0.824ms p95=1.528ms
+game-base round=6 load=18.11 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54178406 cyc/tick=12645728 entity p50=3.234ms p95=3.492ms compute p50=2.469ms p95=2.675ms commit p50=0.758ms p95=0.844ms
+game-new round=6 load=18.11 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23068717 cyc/tick=4477821 entity p50=1.107ms p95=1.647ms compute p50=1.053ms p95=1.596ms commit p50=0.052ms p95=0.080ms
+game-base round=6 load=17.22 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22707301 cyc/tick=4371026 entity p50=1.066ms p95=1.614ms compute p50=1.014ms p95=1.558ms commit p50=0.050ms p95=0.078ms
+game-base round=1 load=7.78 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27416587 cyc/tick=7945940 entity p50=0.493ms p95=0.534ms compute p50=0.361ms p95=0.391ms commit p50=0.132ms p95=0.155ms
+game-new round=1 load=7.78 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27680823 cyc/tick=7525946 entity p50=0.476ms p95=0.526ms compute p50=0.344ms p95=0.378ms commit p50=0.132ms p95=0.159ms
+game-base round=1 load=7.48 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55120439 cyc/tick=15436939 entity p50=1.293ms p95=1.411ms compute p50=0.595ms p95=0.643ms commit p50=0.697ms p95=0.784ms
+game-new round=1 load=7.48 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55865141 cyc/tick=16576334 entity p50=1.332ms p95=1.450ms compute p50=0.649ms p95=0.704ms commit p50=0.681ms p95=0.760ms
+game-base round=1 load=7.48 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23021751 cyc/tick=5519605 entity p50=0.457ms p95=0.680ms compute p50=0.389ms p95=0.611ms commit p50=0.066ms p95=0.092ms
+game-new round=1 load=7.48 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23274423 cyc/tick=5409032 entity p50=0.444ms p95=0.659ms compute p50=0.380ms p95=0.596ms commit p50=0.063ms p95=0.085ms
+game-new round=2 load=7.48 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27783461 cyc/tick=8047896 entity p50=0.526ms p95=0.640ms compute p50=0.387ms p95=0.470ms commit p50=0.137ms p95=0.180ms
+game-base round=2 load=7.48 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27275885 cyc/tick=7370207 entity p50=0.480ms p95=0.579ms compute p50=0.349ms p95=0.424ms commit p50=0.129ms p95=0.176ms
+game-new round=2 load=7.52 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55919031 cyc/tick=16638815 entity p50=1.340ms p95=1.565ms compute p50=0.651ms p95=0.741ms commit p50=0.691ms p95=0.840ms
+game-base round=2 load=7.52 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55307744 cyc/tick=16630381 entity p50=1.341ms p95=1.454ms compute p50=0.655ms p95=0.710ms commit p50=0.684ms p95=0.772ms
+game-new round=2 load=7.52 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23272380 cyc/tick=5307747 entity p50=0.428ms p95=0.639ms compute p50=0.368ms p95=0.576ms commit p50=0.060ms p95=0.088ms
+game-base round=2 load=7.52 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23035447 cyc/tick=5345219 entity p50=0.443ms p95=0.683ms compute p50=0.381ms p95=0.614ms commit p50=0.065ms p95=0.092ms
+game-base round=3 load=7.52 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27312938 cyc/tick=8217053 entity p50=0.539ms p95=0.638ms compute p50=0.396ms p95=0.477ms commit p50=0.141ms p95=0.181ms
+game-new round=3 load=8.36 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27639897 cyc/tick=7775101 entity p50=0.514ms p95=0.594ms compute p50=0.373ms p95=0.434ms commit p50=0.138ms p95=0.175ms
+game-base round=3 load=8.36 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55205180 cyc/tick=15870471 entity p50=1.315ms p95=1.465ms compute p50=0.610ms p95=0.698ms commit p50=0.707ms p95=0.798ms
+game-new round=3 load=8.36 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55621444 cyc/tick=15718202 entity p50=1.303ms p95=1.656ms compute p50=0.608ms p95=0.828ms commit p50=0.691ms p95=0.818ms
+game-base round=3 load=8.36 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23017172 cyc/tick=5415285 entity p50=0.451ms p95=0.683ms compute p50=0.385ms p95=0.618ms commit p50=0.063ms p95=0.087ms
+game-new round=3 load=8.36 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23236167 cyc/tick=5492316 entity p50=0.445ms p95=0.681ms compute p50=0.383ms p95=0.617ms commit p50=0.061ms p95=0.095ms
+game-new round=4 load=8.36 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27702926 cyc/tick=8072773 entity p50=0.541ms p95=0.747ms compute p50=0.394ms p95=0.579ms commit p50=0.144ms p95=0.190ms
+game-base round=4 load=8.97 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27338509 cyc/tick=7771744 entity p50=0.516ms p95=0.706ms compute p50=0.373ms p95=0.526ms commit p50=0.142ms p95=0.197ms
+game-new round=4 load=8.97 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55694794 cyc/tick=16496388 entity p50=1.363ms p95=1.688ms compute p50=0.640ms p95=0.835ms commit p50=0.726ms p95=0.860ms
+game-base round=4 load=8.97 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55088634 cyc/tick=15992036 entity p50=1.300ms p95=1.489ms compute p50=0.617ms p95=0.681ms commit p50=0.686ms p95=0.810ms
+game-new round=4 load=8.97 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23261846 cyc/tick=5184163 entity p50=0.421ms p95=0.641ms compute p50=0.362ms p95=0.578ms commit p50=0.061ms p95=0.080ms
+game-base round=4 load=8.33 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22993343 cyc/tick=5262800 entity p50=0.420ms p95=0.646ms compute p50=0.362ms p95=0.583ms commit p50=0.063ms p95=0.081ms
+game-base round=5 load=8.33 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27273169 cyc/tick=7307637 entity p50=0.457ms p95=0.516ms compute p50=0.329ms p95=0.364ms commit p50=0.131ms p95=0.158ms
+game-new round=5 load=8.33 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27702827 cyc/tick=7616059 entity p50=0.469ms p95=0.523ms compute p50=0.340ms p95=0.376ms commit p50=0.129ms p95=0.156ms
+game-base round=5 load=8.33 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55109893 cyc/tick=15295542 entity p50=1.257ms p95=1.345ms compute p50=0.586ms p95=0.641ms commit p50=0.667ms p95=0.733ms
+game-new round=5 load=8.33 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55971667 cyc/tick=16132552 entity p50=1.285ms p95=1.371ms compute p50=0.628ms p95=0.686ms commit p50=0.653ms p95=0.716ms
+game-base round=5 load=8.33 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23038493 cyc/tick=4984077 entity p50=0.414ms p95=0.629ms compute p50=0.357ms p95=0.567ms commit p50=0.062ms p95=0.079ms
+game-new round=5 load=8.33 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23248321 cyc/tick=5166404 entity p50=0.418ms p95=0.642ms compute p50=0.360ms p95=0.583ms commit p50=0.061ms p95=0.080ms
+game-new round=6 load=7.82 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27702652 cyc/tick=7748794 entity p50=0.480ms p95=0.522ms compute p50=0.346ms p95=0.379ms commit p50=0.133ms p95=0.154ms
+game-base round=6 load=7.82 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27356197 cyc/tick=7589488 entity p50=0.456ms p95=0.506ms compute p50=0.345ms p95=0.380ms commit p50=0.117ms p95=0.139ms
+game-new round=6 load=7.82 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55645066 cyc/tick=15789872 entity p50=1.257ms p95=1.393ms compute p50=0.612ms p95=0.696ms commit p50=0.643ms p95=0.717ms
+game-base round=6 load=7.82 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55275041 cyc/tick=16097395 entity p50=1.298ms p95=1.383ms compute p50=0.627ms p95=0.677ms commit p50=0.667ms p95=0.726ms
+game-new round=6 load=7.82 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23226094 cyc/tick=5263082 entity p50=0.419ms p95=0.637ms compute p50=0.362ms p95=0.573ms commit p50=0.061ms p95=0.080ms
+game-base round=6 load=7.82 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22991518 cyc/tick=5059038 entity p50=0.413ms p95=0.636ms compute p50=0.355ms p95=0.573ms commit p50=0.062ms p95=0.080ms
+```
+
+二分（同一源码路径、缺省单元数，1 线程各一轮，只看指令 / 刻）：
+
+```text
+5adc54988（只有并行守卫）  tower 54177917 → 54725153  chase 22704214 → 22822110  pasture 26778171 → 27057288
+66edc232f（守卫 + D2）     tower 54192400 → 55044127  chase 22703240 → 22851296  pasture 26775183 → 27037280
+同路径编的 69979077a       见下一组 game-new（tower +1.05%、chase +0.97%、pasture +1.53%）
+符号数（nm 行数）          起点 144355，5adc54988 146652（同一路径编）；本分支在工作树路径编的 154104
+```
+
+```text
+game-base round=1 load=14.57 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=26876309 cyc/tick=5387049 entity p50=1.329ms p95=1.532ms compute p50=1.233ms p95=1.392ms commit p50=0.098ms p95=0.143ms
+game-new round=1 load=14.57 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27197036 cyc/tick=5490181 entity p50=1.381ms p95=1.547ms compute p50=1.275ms p95=1.405ms commit p50=0.103ms p95=0.152ms
+game-base round=1 load=13.73 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54251158 cyc/tick=11422554 entity p50=2.863ms p95=3.161ms compute p50=2.179ms p95=2.385ms commit p50=0.682ms p95=0.801ms
+game-new round=1 load=13.73 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54794859 cyc/tick=11633721 entity p50=2.895ms p95=3.242ms compute p50=2.216ms p95=2.428ms commit p50=0.673ms p95=0.829ms
+game-base round=1 load=12.79 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22703997 cyc/tick=4154179 entity p50=1.021ms p95=1.614ms compute p50=0.973ms p95=1.567ms commit p50=0.044ms p95=0.059ms
+game-new round=1 load=12.79 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22929543 cyc/tick=4218187 entity p50=1.029ms p95=1.580ms compute p50=0.983ms p95=1.522ms commit p50=0.043ms p95=0.058ms
+game-new round=2 load=12.79 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27280759 cyc/tick=5499608 entity p50=1.358ms p95=1.589ms compute p50=1.262ms p95=1.440ms commit p50=0.097ms p95=0.144ms
+game-base round=2 load=11.92 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=26778423 cyc/tick=5310139 entity p50=1.320ms p95=1.460ms compute p50=1.222ms p95=1.336ms commit p50=0.095ms p95=0.127ms
+game-new round=2 load=11.92 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54765666 cyc/tick=11404229 entity p50=2.863ms p95=3.142ms compute p50=2.191ms p95=2.387ms commit p50=0.670ms p95=0.775ms
+game-base round=2 load=11.21 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54173838 cyc/tick=11905758 entity p50=2.995ms p95=3.297ms compute p50=2.319ms p95=2.534ms commit p50=0.673ms p95=0.773ms
+game-new round=2 load=11.21 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22917626 cyc/tick=4198863 entity p50=1.010ms p95=1.535ms compute p50=0.966ms p95=1.499ms commit p50=0.042ms p95=0.054ms
+game-base round=2 load=11.21 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22702511 cyc/tick=4153264 entity p50=1.004ms p95=1.536ms compute p50=0.959ms p95=1.491ms commit p50=0.044ms p95=0.057ms
+```
+
+### 待编号.3 两边都按单代码生成单元编
+
+```text
+game-base round=1 load=3.39 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27825536 cyc/tick=7199236 entity p50=1.670ms p95=6.009ms compute p50=1.498ms p95=5.234ms commit p50=0.164ms p95=0.719ms
+game-new round=1 load=7.44 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27957734 cyc/tick=7060157 entity p50=1.620ms p95=5.769ms compute p50=1.460ms p95=5.072ms commit p50=0.156ms p95=0.654ms
+game-base round=1 load=13.09 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55291777 cyc/tick=13183068 entity p50=3.275ms p95=7.512ms compute p50=2.483ms p95=5.988ms commit p50=0.796ms p95=1.502ms
+game-new round=1 load=12.52 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55263400 cyc/tick=11951068 entity p50=3.011ms p95=3.365ms compute p50=2.300ms p95=2.556ms commit p50=0.707ms p95=0.831ms
+game-base round=1 load=12.52 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23340157 cyc/tick=4373970 entity p50=1.055ms p95=1.627ms compute p50=1.006ms p95=1.577ms commit p50=0.045ms p95=0.068ms
+game-new round=1 load=11.92 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23319993 cyc/tick=4318464 entity p50=1.050ms p95=1.587ms compute p50=1.003ms p95=1.545ms commit p50=0.045ms p95=0.063ms
+game-new round=2 load=11.92 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27716022 cyc/tick=5490047 entity p50=1.370ms p95=1.486ms compute p50=1.269ms p95=1.370ms commit p50=0.100ms p95=0.124ms
+game-base round=2 load=11.92 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27767325 cyc/tick=5458303 entity p50=1.367ms p95=1.470ms compute p50=1.263ms p95=1.348ms commit p50=0.102ms p95=0.127ms
+game-new round=2 load=11.92 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55283147 cyc/tick=13790279 entity p50=3.313ms p95=11.629ms compute p50=2.499ms p95=9.260ms commit p50=0.815ms p95=2.252ms
+game-base round=2 load=11.21 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55249642 cyc/tick=13216508 entity p50=3.239ms p95=9.483ms compute p50=2.452ms p95=7.326ms commit p50=0.785ms p95=1.923ms
+game-new round=2 load=11.19 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23425526 cyc/tick=4725392 entity p50=1.172ms p95=3.500ms compute p50=1.124ms p95=3.256ms commit p50=0.052ms p95=0.180ms
+game-base round=2 load=14.70 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23447865 cyc/tick=5121670 entity p50=1.275ms p95=4.280ms compute p50=1.219ms p95=3.989ms commit p50=0.058ms p95=0.259ms
+game-base round=3 load=14.70 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27661019 cyc/tick=6463657 entity p50=1.573ms p95=5.320ms compute p50=1.433ms p95=4.831ms commit p50=0.138ms p95=0.568ms
+game-new round=3 load=14.70 scene=pasture-500 threads=1 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27734925 cyc/tick=6069072 entity p50=1.574ms p95=1.863ms compute p50=1.422ms p95=1.657ms commit p50=0.145ms p95=0.208ms
+game-base round=3 load=14.16 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55195990 cyc/tick=12352073 entity p50=3.169ms p95=3.430ms compute p50=2.408ms p95=2.622ms commit p50=0.756ms p95=0.843ms
+game-new round=3 load=14.16 scene=tower-3x3 threads=1 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55219680 cyc/tick=12297856 entity p50=3.149ms p95=3.442ms compute p50=2.397ms p95=2.627ms commit p50=0.750ms p95=0.844ms
+game-base round=3 load=13.35 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23311607 cyc/tick=4527821 entity p50=1.112ms p95=1.729ms compute p50=1.054ms p95=1.654ms commit p50=0.051ms p95=0.086ms
+game-new round=3 load=13.35 scene=chase-obstacles threads=1 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23326499 cyc/tick=4538239 entity p50=1.135ms p95=1.726ms compute p50=1.071ms p95=1.666ms commit p50=0.051ms p95=0.088ms
+game-base round=1 load=13.35 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28161024 cyc/tick=7879018 entity p50=0.516ms p95=0.647ms compute p50=0.374ms p95=0.484ms commit p50=0.142ms p95=0.178ms
+game-new round=1 load=13.00 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28240136 cyc/tick=8459528 entity p50=0.520ms p95=0.668ms compute p50=0.388ms p95=0.486ms commit p50=0.131ms p95=0.180ms
+game-base round=1 load=13.00 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56095023 cyc/tick=15676567 entity p50=1.303ms p95=1.412ms compute p50=0.606ms p95=0.659ms commit p50=0.695ms p95=0.775ms
+game-new round=1 load=13.00 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56232192 cyc/tick=15788715 entity p50=1.299ms p95=1.396ms compute p50=0.615ms p95=0.661ms commit p50=0.682ms p95=0.755ms
+game-base round=1 load=13.00 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23599738 cyc/tick=5427795 entity p50=0.431ms p95=0.663ms compute p50=0.371ms p95=0.600ms commit p50=0.061ms p95=0.084ms
+game-new round=1 load=13.00 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23609526 cyc/tick=5420381 entity p50=0.435ms p95=0.651ms compute p50=0.374ms p95=0.595ms commit p50=0.062ms p95=0.081ms
+game-new round=2 load=13.00 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28176020 cyc/tick=7664333 entity p50=0.478ms p95=0.534ms compute p50=0.348ms p95=0.387ms commit p50=0.128ms p95=0.154ms
+game-base round=2 load=12.20 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28100745 cyc/tick=7455156 entity p50=0.468ms p95=0.520ms compute p50=0.340ms p95=0.374ms commit p50=0.128ms p95=0.158ms
+game-new round=2 load=12.20 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56307004 cyc/tick=16093414 entity p50=1.305ms p95=1.413ms compute p50=0.629ms p95=0.687ms commit p50=0.674ms p95=0.749ms
+game-base round=2 load=12.20 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56201767 cyc/tick=15802111 entity p50=1.302ms p95=1.393ms compute p50=0.616ms p95=0.663ms commit p50=0.687ms p95=0.756ms
+game-new round=2 load=12.20 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23679826 cyc/tick=5558309 entity p50=0.435ms p95=0.666ms compute p50=0.373ms p95=0.604ms commit p50=0.061ms p95=0.081ms
+game-base round=2 load=12.20 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23616999 cyc/tick=5458170 entity p50=0.439ms p95=0.662ms compute p50=0.376ms p95=0.599ms commit p50=0.062ms p95=0.085ms
+game-base round=3 load=12.20 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28055561 cyc/tick=7369258 entity p50=0.467ms p95=0.516ms compute p50=0.337ms p95=0.371ms commit p50=0.130ms p95=0.155ms
+game-new round=3 load=12.02 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28182481 cyc/tick=7663046 entity p50=0.484ms p95=0.540ms compute p50=0.353ms p95=0.386ms commit p50=0.132ms p95=0.161ms
+game-base round=3 load=12.02 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56138905 cyc/tick=15661146 entity p50=1.298ms p95=1.393ms compute p50=0.610ms p95=0.655ms commit p50=0.689ms p95=0.765ms
+game-new round=3 load=12.02 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56459568 cyc/tick=16683054 entity p50=1.354ms p95=1.468ms compute p50=0.655ms p95=0.711ms commit p50=0.698ms p95=0.777ms
+game-base round=3 load=12.02 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23615115 cyc/tick=5540518 entity p50=0.445ms p95=0.690ms compute p50=0.382ms p95=0.623ms commit p50=0.065ms p95=0.086ms
+game-new round=3 load=12.02 scene=chase-obstacles threads=7 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23595918 cyc/tick=5524532 entity p50=0.442ms p95=0.670ms compute p50=0.380ms p95=0.613ms commit p50=0.062ms p95=0.083ms
+game-base round=1 load=10.19 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28152300 cyc/tick=7880652 entity p50=0.503ms p95=0.590ms compute p50=0.370ms p95=0.424ms commit p50=0.133ms p95=0.175ms
+game-new round=1 load=10.19 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28240696 cyc/tick=8388797 entity p50=0.520ms p95=0.614ms compute p50=0.388ms p95=0.446ms commit p50=0.131ms p95=0.174ms
+game-base round=1 load=10.19 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56318675 cyc/tick=16117664 entity p50=1.307ms p95=1.407ms compute p50=0.631ms p95=0.680ms commit p50=0.675ms p95=0.745ms
+game-new round=1 load=10.19 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56110114 cyc/tick=20398416 entity p50=2.398ms p95=4.876ms compute p50=1.390ms p95=2.900ms commit p50=0.881ms p95=2.125ms
+game-new round=2 load=13.06 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28239833 cyc/tick=10602765 entity p50=1.418ms p95=2.762ms compute p50=0.998ms p95=2.238ms commit p50=0.438ms p95=0.564ms
+game-base round=2 load=13.06 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28113513 cyc/tick=8720137 entity p50=0.638ms p95=1.424ms compute p50=0.491ms p95=1.016ms commit p50=0.145ms p95=0.491ms
+game-new round=2 load=13.06 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56178608 cyc/tick=15744748 entity p50=1.283ms p95=1.387ms compute p50=0.614ms p95=0.664ms commit p50=0.668ms p95=0.742ms
+game-base round=2 load=13.05 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56166964 cyc/tick=15749843 entity p50=1.290ms p95=1.389ms compute p50=0.613ms p95=0.663ms commit p50=0.676ms p95=0.744ms
+game-base round=3 load=13.05 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28108126 cyc/tick=7362004 entity p50=0.463ms p95=0.510ms compute p50=0.340ms p95=0.367ms commit p50=0.124ms p95=0.148ms
+game-new round=3 load=13.05 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28143437 cyc/tick=7279917 entity p50=0.466ms p95=0.512ms compute p50=0.342ms p95=0.370ms commit p50=0.123ms p95=0.151ms
+game-base round=3 load=13.05 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56113450 cyc/tick=15467755 entity p50=1.271ms p95=1.357ms compute p50=0.601ms p95=0.642ms commit p50=0.668ms p95=0.732ms
+game-new round=3 load=12.65 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56334153 cyc/tick=16242925 entity p50=1.305ms p95=1.385ms compute p50=0.637ms p95=0.678ms commit p50=0.667ms p95=0.724ms
+game-new round=4 load=12.65 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28140645 cyc/tick=7181401 entity p50=0.463ms p95=0.508ms compute p50=0.335ms p95=0.362ms commit p50=0.128ms p95=0.152ms
+game-base round=4 load=12.65 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28156449 cyc/tick=7387344 entity p50=0.468ms p95=0.507ms compute p50=0.346ms p95=0.369ms commit p50=0.122ms p95=0.143ms
+game-new round=4 load=12.65 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56266173 cyc/tick=15794437 entity p50=1.278ms p95=1.351ms compute p50=0.618ms p95=0.662ms commit p50=0.660ms p95=0.714ms
+game-base round=4 load=12.04 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56010977 cyc/tick=20550902 entity p50=3.353ms p95=4.978ms compute p50=1.514ms p95=2.859ms commit p50=1.874ms p95=2.316ms
+game-base round=5 load=12.04 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28222063 cyc/tick=9945285 entity p50=1.382ms p95=2.325ms compute p50=0.915ms p95=1.746ms commit p50=0.480ms p95=0.621ms
+game-new round=5 load=15.24 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28192737 cyc/tick=9685782 entity p50=1.393ms p95=2.323ms compute p50=0.942ms p95=1.825ms commit p50=0.476ms p95=0.606ms
+game-base round=5 load=15.24 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56206201 cyc/tick=17089631 entity p50=1.397ms p95=1.633ms compute p50=0.667ms p95=0.863ms commit p50=0.729ms p95=0.801ms
+game-new round=5 load=14.82 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56256527 cyc/tick=16538863 entity p50=1.355ms p95=1.708ms compute p50=0.644ms p95=0.913ms commit p50=0.709ms p95=0.827ms
+game-new round=6 load=14.82 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28223326 cyc/tick=8561718 entity p50=0.516ms p95=0.632ms compute p50=0.391ms p95=0.472ms commit p50=0.125ms p95=0.162ms
+game-base round=6 load=14.82 scene=pasture-500 threads=7 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=28157211 cyc/tick=7338488 entity p50=0.462ms p95=0.526ms compute p50=0.340ms p95=0.377ms commit p50=0.122ms p95=0.153ms
+game-new round=6 load=14.82 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56460660 cyc/tick=16817858 entity p50=1.344ms p95=1.447ms compute p50=0.665ms p95=0.709ms commit p50=0.671ms p95=0.766ms
+game-base round=6 load=14.82 scene=tower-3x3 threads=7 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=56189235 cyc/tick=16739580 entity p50=1.369ms p95=1.653ms compute p50=0.649ms p95=0.822ms commit p50=0.719ms p95=0.848ms
+game-base round=1 load=14.19 scene=pasture-500 threads=0 defaults=false mobs=500 alive=500 spread=18.6 digest=c7335581babe1d9a warm=200 ticks=1000 insn/tick=32622556 cyc/tick=7712106 entity p50=1.951ms p95=2.293ms compute p50=1.951ms p95=2.293ms commit p50=0.000ms p95=0.000ms
+game-new round=1 load=14.19 scene=pasture-500 threads=0 defaults=false mobs=500 alive=500 spread=18.6 digest=c7335581babe1d9a warm=200 ticks=1000 insn/tick=32768225 cyc/tick=7739358 entity p50=1.941ms p95=2.321ms compute p50=1.941ms p95=2.321ms commit p50=0.000ms p95=0.000ms
+game-base round=1 load=13.45 scene=tower-3x3 threads=0 defaults=false mobs=350 alive=350 spread=7.2 digest=ffbacce518a6d250 warm=200 ticks=1000 insn/tick=665278011 cyc/tick=192325744 entity p50=49.300ms p95=54.587ms compute p50=49.300ms p95=54.587ms commit p50=0.000ms p95=0.000ms
+game-new round=1 load=11.13 scene=tower-3x3 threads=0 defaults=false mobs=350 alive=350 spread=7.2 digest=ffbacce518a6d250 warm=200 ticks=1000 insn/tick=666492037 cyc/tick=189559120 entity p50=48.128ms p95=53.315ms compute p50=48.128ms p95=53.315ms commit p50=0.000ms p95=0.000ms
+game-base round=1 load=8.49 scene=chase-obstacles threads=0 defaults=false mobs=200 alive=200 spread=12.6 digest=e01af432979a08f1 warm=50 ticks=400 insn/tick=30144808 cyc/tick=6099562 entity p50=1.535ms p95=2.225ms compute p50=1.535ms p95=2.225ms commit p50=0.000ms p95=0.000ms
+game-new round=1 load=8.49 scene=chase-obstacles threads=0 defaults=false mobs=200 alive=200 spread=12.6 digest=e01af432979a08f1 warm=50 ticks=400 insn/tick=30153823 cyc/tick=6079157 entity p50=1.518ms p95=2.203ms compute p50=1.518ms p95=2.203ms commit p50=0.000ms p95=0.000ms
+```
+
+### 待编号.4 精确驱动（缺省单元数，一轮）和其余 digest 组
+
+```text
+game-base round=1 load=12.01 scene=pasture-500 threads=0 defaults=false mobs=500 alive=500 spread=18.6 digest=c7335581babe1d9a warm=200 ticks=1000 insn/tick=32181090 cyc/tick=8884875 entity p50=2.201ms p95=6.100ms compute p50=2.201ms p95=6.100ms commit p50=0.000ms p95=0.000ms
+game-new round=1 load=15.37 scene=pasture-500 threads=0 defaults=false mobs=500 alive=500 spread=18.6 digest=c7335581babe1d9a warm=200 ticks=1000 insn/tick=32074746 cyc/tick=8946474 entity p50=2.138ms p95=7.778ms compute p50=2.138ms p95=7.778ms commit p50=0.000ms p95=0.000ms
+game-base round=1 load=15.37 scene=tower-3x3 threads=0 defaults=false mobs=350 alive=350 spread=7.2 digest=ffbacce518a6d250 warm=200 ticks=1000 insn/tick=682516558 cyc/tick=181643697 entity p50=46.290ms p95=50.310ms compute p50=46.290ms p95=50.310ms commit p50=0.000ms p95=0.000ms
+game-new round=1 load=9.52 scene=tower-3x3 threads=0 defaults=false mobs=350 alive=350 spread=7.2 digest=ffbacce518a6d250 warm=200 ticks=1000 insn/tick=689169148 cyc/tick=177837079 entity p50=45.034ms p95=49.102ms compute p50=45.034ms p95=49.102ms commit p50=0.000ms p95=0.000ms
+game-base round=1 load=6.52 scene=chase-obstacles threads=0 defaults=false mobs=200 alive=200 spread=12.6 digest=e01af432979a08f1 warm=50 ticks=400 insn/tick=29654618 cyc/tick=5959863 entity p50=1.478ms p95=2.158ms compute p50=1.478ms p95=2.158ms commit p50=0.000ms p95=0.000ms
+game-new round=1 load=6.52 scene=chase-obstacles threads=0 defaults=false mobs=200 alive=200 spread=12.6 digest=e01af432979a08f1 warm=50 ticks=400 insn/tick=29682277 cyc/tick=5837697 entity p50=1.442ms p95=2.095ms compute p50=1.442ms p95=2.095ms commit p50=0.000ms p95=0.000ms
+game-base round=1 load=5.48 scene=pasture-500 threads=7 defaults=true mobs=500 alive=500 spread=19.3 digest=f72e67637a3c2162 warm=200 ticks=1000 insn/tick=28047746 cyc/tick=7453883 entity p50=0.503ms p95=0.550ms compute p50=0.388ms p95=0.423ms commit p50=0.115ms p95=0.137ms
+game-new round=1 load=6.00 scene=pasture-500 threads=7 defaults=true mobs=500 alive=500 spread=19.3 digest=f72e67637a3c2162 warm=200 ticks=1000 insn/tick=28313322 cyc/tick=7581823 entity p50=0.513ms p95=0.573ms compute p50=0.392ms p95=0.433ms commit p50=0.119ms p95=0.152ms
+game-base round=1 load=6.00 scene=tower-3x3 threads=7 defaults=true mobs=350 alive=350 spread=7.1 digest=9fa19320b427effd warm=200 ticks=1000 insn/tick=28736087 cyc/tick=8186212 entity p50=0.576ms p95=0.615ms compute p50=0.395ms p95=0.420ms commit p50=0.179ms p95=0.207ms
+game-new round=1 load=6.00 scene=tower-3x3 threads=7 defaults=true mobs=350 alive=350 spread=7.1 digest=9fa19320b427effd warm=200 ticks=1000 insn/tick=29045503 cyc/tick=8256657 entity p50=0.593ms p95=0.642ms compute p50=0.400ms p95=0.430ms commit p50=0.192ms p95=0.221ms
+game-base round=1 load=6.00 scene=chase-obstacles threads=7 defaults=true mobs=200 alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 warm=50 ticks=400 insn/tick=19885035 cyc/tick=4855492 entity p50=0.421ms p95=0.654ms compute p50=0.355ms p95=0.601ms commit p50=0.059ms p95=0.080ms
+game-new round=1 load=6.00 scene=chase-obstacles threads=7 defaults=true mobs=200 alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 warm=50 ticks=400 insn/tick=20060476 cyc/tick=5152694 entity p50=0.433ms p95=0.688ms compute p50=0.371ms p95=0.616ms commit p50=0.061ms p95=0.080ms
+game-base round=1 load=6.00 scene=pasture-500 threads=2 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27077528 cyc/tick=6557360 entity p50=0.920ms p95=0.999ms compute p50=0.815ms p95=0.870ms commit p50=0.106ms p95=0.147ms
+game-new round=1 load=6.00 scene=pasture-500 threads=2 defaults=false mobs=500 alive=500 spread=19.0 digest=639de80c9ba21ac4 warm=200 ticks=1000 insn/tick=27493451 cyc/tick=6730313 entity p50=0.934ms p95=1.066ms compute p50=0.827ms p95=0.913ms commit p50=0.106ms p95=0.162ms
+game-base round=1 load=5.84 scene=tower-3x3 threads=2 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=54418025 cyc/tick=14005384 entity p50=2.150ms p95=2.803ms compute p50=1.493ms p95=2.106ms commit p50=0.654ms p95=0.736ms
+game-new round=1 load=5.84 scene=tower-3x3 threads=2 defaults=false mobs=350 alive=350 spread=7.2 digest=bf7b94f64229a7f8 warm=200 ticks=1000 insn/tick=55027244 cyc/tick=14138911 entity p50=2.138ms p95=2.933ms compute p50=1.445ms p95=2.159ms commit p50=0.691ms p95=0.808ms
+game-base round=1 load=5.77 scene=chase-obstacles threads=2 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=22833258 cyc/tick=5466487 entity p50=0.787ms p95=1.490ms compute p50=0.722ms p95=1.383ms commit p50=0.061ms p95=0.120ms
+game-new round=1 load=5.77 scene=chase-obstacles threads=2 defaults=false mobs=200 alive=200 spread=12.7 digest=9f1d910600fb5cf8 warm=50 ticks=400 insn/tick=23039389 cyc/tick=6194494 entity p50=0.916ms p95=2.731ms compute p50=0.852ms p95=2.503ms commit p50=0.069ms p95=0.272ms
+game-base round=1 load=5.77 scene=pasture-500 threads=2 defaults=true mobs=500 alive=500 spread=19.3 digest=f72e67637a3c2162 warm=200 ticks=1000 insn/tick=27729386 cyc/tick=6997680 entity p50=1.007ms p95=1.136ms compute p50=0.886ms p95=0.986ms commit p50=0.120ms p95=0.158ms
+game-new round=1 load=5.77 scene=pasture-500 threads=2 defaults=true mobs=500 alive=500 spread=19.3 digest=f72e67637a3c2162 warm=200 ticks=1000 insn/tick=28110010 cyc/tick=8439547 entity p50=1.039ms p95=4.032ms compute p50=0.911ms p95=3.271ms commit p50=0.127ms p95=0.712ms
+game-base round=1 load=6.19 scene=tower-3x3 threads=2 defaults=true mobs=350 alive=350 spread=7.1 digest=9fa19320b427effd warm=200 ticks=1000 insn/tick=28380926 cyc/tick=11128445 entity p50=2.985ms p95=5.158ms compute p50=2.427ms p95=4.502ms commit p50=0.549ms p95=0.773ms
+game-new round=1 load=6.19 scene=tower-3x3 threads=2 defaults=true mobs=350 alive=350 spread=7.1 digest=9fa19320b427effd warm=200 ticks=1000 insn/tick=28703154 cyc/tick=7387978 entity p50=1.044ms p95=1.438ms compute p50=0.885ms p95=1.231ms commit p50=0.159ms p95=0.215ms
+game-base round=1 load=6.26 scene=chase-obstacles threads=2 defaults=true mobs=200 alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 warm=50 ticks=400 insn/tick=19646683 cyc/tick=4217379 entity p50=0.668ms p95=1.006ms compute p50=0.620ms p95=0.957ms commit p50=0.046ms p95=0.061ms
+game-new round=1 load=6.26 scene=chase-obstacles threads=2 defaults=true mobs=200 alive=200 spread=13.0 digest=2d0c4db0d0c1bed1 warm=50 ticks=400 insn/tick=19875170 cyc/tick=4377046 entity p50=0.684ms p95=1.077ms compute p50=0.640ms p95=1.008ms commit p50=0.048ms p95=0.076ms
+```
+
+### 待编号.5 高生灭（临时计数，量完已还原）
+
+tower 场景开挤压伤害（上限 24），每刻往塔里放 2 头牛、在 (-10.5, -10.5) 附近扔 12 个圆石 / 泥土 / 木棍 / 小麦种子，
+`BENCH_WARMUP=100 BENCH_TICKS=300`。计数：实体阶段（`ticking` 期间）生成的行、`with_mut` 里当场离表的行、
+借出去的行离场、`end_tick` 时表里 `removed` 的行、并行驱动遇到已移除的行。
+
+```text
+CHURN threads=0 alive=534 spawn_mid_tick/t=3.41 depart_in_place/t=8.77 depart_taken/t=0.00 removed_at_end/t=0.00 parallel_guard/t=0.00
+DRIVER-READ scene=tower-3x3 threads=0 defaults=false mobs=350 alive=534 spread=11.0 digest=b2ec4e86548f281f warm=100 ticks=300 insn/tick=79954608 cyc/tick=20285831 entity p50=5.117ms p95=5.509ms compute p50=5.117ms p95=5.509ms commit p50=0.000ms p95=0.000ms
+CHURN threads=7 alive=514 spawn_mid_tick/t=3.36 depart_in_place/t=7.81 depart_taken/t=0.00 removed_at_end/t=0.00 parallel_guard/t=0.00
+DRIVER-READ scene=tower-3x3 threads=7 defaults=false mobs=350 alive=514 spread=11.4 digest=77bc96e8da2b871e warm=100 ticks=300 insn/tick=24028613 cyc/tick=7488101 entity p50=0.715ms p95=0.912ms compute p50=0.253ms p95=0.277ms commit p50=0.458ms p95=0.654ms
+```
+
+### 待编号.6 验收原文
+
+debug 一串（提交 `2ce48d70d` 上跑；之后改了爆炸伤经验球、物品挨爆炸发事件和对拍夹具）：
+
+```
+[fmt] exit 0
+[clippy] exit 0 warnings=0
+[test] exit 0                       workspace: 6307 passed 0 failed 71 ignored
+[loaded] exit 0                     BAMBOO_TEST_LOADED=1 mc-bamboo-game: 2385 passed 0 failed 40 ignored
+[probe 36800] exit 0 PROBE RESULT 1028/1028 checks passed
+[probe 36810] exit 0 PROBE RESULT 1028/1028 checks passed   (PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default)
+```
+
+最终代码（`31d6cc853`）上重跑：
+
+```
+[fmt] exit 0
+[clippy] exit 0 warnings=0
+[test blocks] exit 0 1679 passed 0 failed
+ENTITY ORACLE: 165 cases, 3593 steps, 0 mismatches
+total: 10449 cases, 10277 pass, 0 fail, 0 blocked (0 of unported classes, 0 by unported neighbours), 172 excluded
+MACHINE RESULT: 0 mismatches
+loot oracle: 5561 compared (4007 block, 777 chest, 777 entity, 0 function), 46 excluded, 0 skipped, 0 mismatched
+MENU RESULT: 0 mismatches
+entity-data: 161 official types, 159 compared, 108 pairing items, 1931 reset values (0 on slots with a random official initial value), 623 slots without a reset, 0 mismatches
+[cache_diff 4000] 合计：0 刻不一致（应为 0）
+[cache_diff 4000 immediate] 合计：0 刻不一致（应为 0）
+[test game] exit 0 2385 passed 0 failed
+[probe 36800] exit 0 PROBE RESULT 1028/1028 checks passed
+[probe 36810] exit 0 PROBE RESULT 1028/1028 checks passed
+```
+
+`mob-oracle java --show 2000`：
+
+```
+起点 2d422b840                                   mob oracle: 237 mismatches
+改完、夹具未动                                     mob oracle: 383 mismatches
+egg_hit_cow / 附着弹射物夹具当场入名单             mob oracle: 381 mismatches
+下界、村民夹具当场入名单，铜傀儡建造题只 tick 原傀儡  mob oracle: 321 mismatches
+爆炸伤经验球、下界题补报同刻生灭                    mob oracle: 240 mismatches
+物品挨爆炸发 ENTITY_DAMAGE                          mob oracle: 238 mismatches
+```
+
+和起点逐组比，只多 `attached_projectile_wither_skull_frame_pop` 1 条：官方事件顺序
+`projectile_land, entity_die, block_change, entity_damage`，Bamboo `projectile_land, entity_damage, entity_die,
+block_change`（爆炸按种类分遍，物品在悬挂物之前）。

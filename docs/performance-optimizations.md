@@ -9459,3 +9459,133 @@ tower −1.1%、chase 持平；7 线程 pasture 算阶段 p50 −5.2%。收益�
 - 每实体那一层把 `with_parallel_entity_view` 往下转发（会套第二层、重新派生随机数）→ 同一项失败（套出来的那一层
   又调了回调）；
 - 基准不拨计划刻时钟 → 就是起点上的基准：精确驱动 chase `alive=199 spread=44.9`，拨了是 `alive=200 spread=12.6`。
+
+## 待编号. 实体表：生成当场可见、丢弃当场消失（2026-12-07，分支 `entity-table-timing`）
+
+官方 26.3 的 `ServerLevel.addFreshEntity` 返回时新实体已经进了分区存储、按 id / UUID 的查找表和
+`EntityTickList`，同一刻后面的所有查询都看得见；`EntityTickList.forEach` 遍历的是这一刻开头那一份，所以它
+这一刻不 tick。`Entity.discard` → `setRemoved` 当场把实体从这些表里摘掉，`forEach` 的回调和 `tickPassenger`
+第一句都是 `if (entity.isRemoved()) return;`，这一刻也不会再 tick。
+
+Bamboo 原来两头都不一样：
+
+- **生成**：`EntityStore` 在实体 tick 期间把新实体压进 `pending`，到 `end_tick` 才入表，把「这一刻不 tick」
+  和「这一刻查不到」绑在了一起。刷怪塔击杀室精确驱动每刻约 78 次查询漏掉同刻刚生成的掉落物、经验球、小史莱姆。
+- **丢弃**：`EntityStore::with_mut` / `World::with_listed_entity_mut` 不看回调有没有把实体标成 removed，照样
+  放回表。uid 更小的被丢弃者多留一刻，客户端晚一刻收到移除包；并行驱动的落地阶段在发布之后，92%–95% 的跨实体
+  丢弃都多留一刻，而且下一刻 `run_single_entity` / `run_tree` 还会对这些已移除的行再跑一整次 `tick`
+  （物品农场每刻约 5.4 次）。
+
+### 待编号.1 改了什么
+
+- **并行驱动不再 tick 已移除的行**（`5adc54988`，`69979077a` 并进冻结区块的提前返回）：刻初名单里已经
+  removed 的行照官方 `isRemoved` 检查直接跳过，落地时离表。测试
+  `removed_rows_are_never_ticked_by_the_parallel_driver` 不靠概率：直接造一行已移除的实体跑并行驱动。
+- **丢弃当场离表**（`66edc232f`）：`with_mut` 的回调把实体标成 removed 时，这一行按回调之前登记的区块、
+  类型、段范围当场从各索引里摘掉（`depart_in_place`，`#[cold]` + `#[inline(never)]`，常用路径只多一次判断）：
+  留下离场的生物事件和计分板记录，断开骑乘和商队关系，照旧位置唤醒在等实体变化的方块实体（漏斗、比较器），
+  释放 UUID，回收槽位。精确驱动里实体自己丢弃自己、`ride_tick_passengers` 里乘客被丢弃，都走
+  `World::depart_taken_entity`。`LevelEntities::with_entity_mut`、`Region::edit_entity` 按回调之前的区块
+  标脏，存盘不丢。顺带核对了所有在回调里 `discard` 的调用点，两处之后还要读这一行的改了顺序：手打矿车 / 船
+  先解包战利品表再丢弃（`breaking_a_chest_minecart_with_a_loot_table_drops_the_rolled_loot`），嘎枝之心拆掉
+  重复的那颗走 `depart_taken_entity`。
+- **生成当场入表**（`9fb98dace`）：删掉 `pending`，生成一律直接 `insert_row`。两种驱动本来就在一刻开头拍好
+  uid 名单，新实体这一刻不会被 tick；`ticking` 和 `ready_to_move_chunks` 的语义不变。随之删掉的补丁：
+  `with_mut_including_pending`（`with_just_spawned` 改名 `with_entity_mut`）、`beehive_entity` 的
+  `anger_nearby_bees_with` 特判、`orb.rs` 里给刚生成的经验球补的分支、`take_mob_events` 的 `pending` 分支。
+  骑乘边界照官方 `tickPassenger` 查 `entityTickList.contains`：同刻新生成的实体挂到这一刻还没 tick 的载具
+  上时，跟着载具 `rideTick` 一次（`a_passenger_spawned_mid_tick_rides_along_with_a_vehicle_yet_to_tick`）。
+- **物品眼高**（`a95f7f62e`）：`ItemEntity.EYE_HEIGHT` 是 `float`，`getEyeY` 加之前才放宽；Bamboo 原来用
+  `f64` 的 0.2125，爆炸击退方向差约 1e-10。新对拍题第一次把被炸的物品推出去时露出来。
+- **对拍**（`71f8920a8`）：`entity-oracle` 加两题，Java 侧用「实时名单」（`addFreshEntity` 当场进名单、
+  已移除的当场查不到，刚生成的物品当场换种子）：
+  - `item_merge_into_later`：后生成的一堆落地时把先生成、已经 tick 过的一堆并掉。官方被并掉的那堆这一刻结束时
+    已移除、数量 0，下一刻不在了；起点上 Bamboo 第 57 刻还是数量 1、没移除，第 58 刻实体数 2（官方 1）。
+  - `falling_drop_hit_by_blast`：沙子落到火把上碎成物品，同一刻后 tick 的点燃 TNT 炸了。官方这一炸伤到并推开
+    刚掉出来的物品（血量 5 → 1）；起点上 Bamboo 看不见它，第 10 刻血量 5、速度没被推。
+  修完两题 0 不一致。`tick_entities_kept` 把轮到之后才被别人丢掉的实体换成离场那一刻的样子，捡起回放从离场
+  日志里把捡走的物品插回快照。
+
+### 待编号.2 性能
+
+查询热路径（`for_each_row_in`、`visit_matching_in` 等）一行没改；稳态下多出来的只有 `with_mut` 的一次
+`removed` 判断和并行驱动每行一次 `removed` 判断，都和已有的判断挨着。
+
+`entity_driver_scenes`（命令同 `profiling.md` 第 37.1 节）在起点 `2d422b840` 和本分支之间交替跑。缺省 16 个
+代码生成单元时，三个场景 1 / 7 线程的指令 / 刻都多 1.0%–1.65%，而且各轮非常稳。二分下去，只加两处
+`me.removed` 判断（稳态从不成立）的 `5adc54988` 单独就 +1.0%，同一份测试二进制的符号数 144355 → 146652：
+是代码生成单元划分跟着变了，和改动本身的工作量无关。把 `mc-bamboo-blocks`、`mc-bamboo-game` 两边都按
+`codegen-units = 1` 编（同一个源码路径），差别就没了：
+
+| 场景 | 驱动 | 指令 / 刻 | 算阶段 p50 |
+|---|---|---|---|
+| pasture-500 | 1 线程（3 轮） | 27.77M → 27.73M（−0.12%） | 1.433 → 1.422 ms |
+| tower-3x3 | 1 线程（3 轮） | 55.25M → 55.26M（+0.02%） | 2.452 → 2.397 ms |
+| chase-obstacles | 1 线程（3 轮） | 23.34M → 23.33M（−0.06%） | 1.054 → 1.071 ms |
+| pasture-500 | 精确（1 轮） | 32.62M → 32.77M（+0.45%） | 1.951 → 1.941 ms |
+| tower-3x3 | 精确（1 轮） | 665.28M → 666.49M（+0.18%） | 49.30 → 48.13 ms |
+| chase-obstacles | 精确（1 轮） | 30.14M → 30.15M（+0.03%） | 1.535 → 1.518 ms |
+| pasture-500 | 7 线程（9 轮） | 28.15M → 28.19M（+0.14%） | 0.346 → 0.388 ms |
+| tower-3x3 | 7 线程（9 轮） | 56.17M → 56.27M（+0.18%） | 0.616 → 0.637 ms |
+| chase-obstacles | 7 线程（3 轮） | 23.62M → 23.61M（−0.02%） | 0.376 → 0.374 ms |
+
+同机负载 10–15（一度到 60 以上），7 条线程的算阶段 p50 同一个二进制前后两次就能差 0.34 → 1.0 ms，这一列看不出
+东西；7 线程每行要做的事和 1 线程是同一套函数，1 线程和精确驱动的指令都在 ±0.5% 里。精确驱动各只跑了一轮，
+16 个单元时 pasture −0.33%、tower +0.97%、chase +0.09%，1 个单元时 +0.45% / +0.18% / +0.03%，正负跟着编译走。
+
+**digest**：并行驱动三个场景 × 7 / 2 条线程 × 官方 / 缺省两种配置共 12 组，起点和本分支逐个相同；精确驱动三个
+场景也相同。这三个场景稳态没有生灭（pasture 每刻约 0.02 个蛋），所以不变是预期。
+
+**高生灭**（临时计数，量完已还原，不提交）：在 tower 场景上开挤压伤害（上限 24），每刻往塔里放 2 头牛、往
+一处扔 12 个四种物品（会合并），预热 100 刻后量 300 刻：
+
+| 驱动 | 实体阶段里生成 / 刻 | 当场离表 / 刻 | 刻末还留在表里的已移除行 / 刻 | 并行驱动遇到已移除行 / 刻 |
+|---|---|---|---|---|
+| 精确 | 3.41 | 8.77 | 0.00 | — |
+| 7 线程 | 3.36 | 7.81 | 0.00 | 0.00 |
+
+实体阶段里生成的（死牛的掉落）同一刻后面的查询都看得见；方案稿量的起点上同类场景精确驱动每刻约 78 次查询漏掉
+它们，并行驱动每刻约 1.2–5.4 行刻末还留着、下一刻再被 tick 一次，现在都是 0。
+
+### 待编号.3 一致性和验收
+
+见 `profiling.md` 第待编号节。改坏确认（改回后都重跑通过）：
+
+- 并行驱动去掉 `removed` 守卫 → `removed_rows_are_never_ticked_by_the_parallel_driver` 失败（这一行被 tick 了一次）；
+- `with_mut` 不当场离表（临时开关 `BREAK_D2`）→ 两项丢弃测试失败；
+- 换回起点的 `store.rs`（生成进 `pending`）→ `a_passenger_spawned_mid_tick_rides_along_with_a_vehicle_yet_to_tick`
+  在「生成当场入表」那一句失败；
+- 手打矿车的 `discard` 挪回回调里 → `breaking_a_chest_minecart_with_a_loot_table_drops_the_rolled_loot` 失败；
+- 两道新对拍题在起点上都有差异（见上）。
+
+`mob-oracle java --show 2000`：起点 237（都是已知的末位浮点和 `bundle_use_duration_200`），改完第一次跑 383。
+多出来的大多是官方夹具自己的问题：几个场景把这一刻生成的实体等到刻末才放进假世界的查找名单，官方
+`addFreshEntity` 返回时就能查到，Bamboo 现在也一样。按官方语义改了夹具（`FakeLevel.listFresh`）：
+
+- `egg_hit_cow`、三道附着弹射物题、下界生物各题、村民生活各题：新实体当场进名单；
+- 铜傀儡建造题：官方夹具只 tick 原来那只傀儡，Bamboo 侧这一刻把新建的傀儡拿出表；
+- 下界题补报同一刻生成又被丢弃的实体，`nether_ghast_deflect` 的覆盖检查改成「掉落生成过」（官方里打回的火球
+  当场炸掉了恶魂的掉落）。
+
+夹具改对以后暴露出 Bamboo 两处原有缺口，都补了：爆炸不伤经验球（`ExperienceOrb.hurtServer`）；物品挨爆炸
+不发 `ENTITY_DAMAGE` 游戏事件（`ItemEntity.hurtServer` 扣血前 `gameEvent(ENTITY_DAMAGE, source.getEntity())`，
+爆炸那一遍现在带上伤害的来源实体）。现在是 238：237 加 `attached_projectile_wither_skull_frame_pop` 一条
+事件顺序差异（见下）。
+
+### 待编号.4 没做的、疑点
+
+- **爆炸按种类分遍伤实体**：官方 `hurtEntities` 先收一张表、按区段里的先后逐个处理；Bamboo 先过物品和经验球，
+  再过悬挂物、生物等。`attached_projectile_wither_skull_frame_pop` 里官方先打死展示框（`entity_die`）再伤到
+  它刚弹出的物品（`entity_damage`），Bamboo 反过来。只差游戏事件的先后（同一刻几个振动距离相同时才影响
+  选哪个），没改。
+- **物品其余受伤路径也不发 `ENTITY_DAMAGE`**：火、岩浆、仙人掌等走实体 tick 的 `hurt_item`，这次只补了爆炸。
+  `hurt_item` 里还缺 `mobGriefing` 关着时生物来源不伤的判断。
+
+- **爆炸不推点燃 TNT、下落方块、矿车、船、箭**：官方 `ServerExplosion.hurtEntities` 对所有不 `ignoreExplosion`
+  的实体都 `push`（点燃 TNT 用脚底坐标，别的用眼睛），Bamboo 只推生物、物品、展示类、潜影弹和悬挂物
+  （`hurt_living_by_explosion_with_source` 里其余种类直接 `return`）。TNT 加农炮因此不工作。和这一节无关，
+  原想的「第二颗 TNT 推第一颗炸出来的新 TNT」对拍题因此换成了掉落物题。
+- **并行驱动的快照隔离照旧**：算阶段读刻初快照，落地阶段生成在已经算完的载具上的乘客这一刻不 `rideTick`
+  （例如骷髅陷阱马），精确驱动会。这是并行驱动架构本身的取舍，任务书要求不改。
+- 监守者 / 悦灵的振动在同一次调用里来源实体先被丢弃时取不到来源 UUID（官方存的是已移除实体的 UUID，到达时
+  解析为空，行为一致，只差在途振动存盘的 NBT）。

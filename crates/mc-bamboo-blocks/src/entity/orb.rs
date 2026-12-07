@@ -93,18 +93,17 @@ pub fn award_with_direction(
     amount: i32,
 ) {
     let mut left = amount;
-    // 这一次刚生成的球还在待加入名单里，范围查询看不到，单独记下（官方立刻就能并进去）。
-    // Orbs spawned by this call are still pending and invisible to area queries; vanilla
-    // sees them at once, so they are tracked here.
-    let mut spawned = Vec::new();
+    // 这一次刚生成的球当场入表，后面拆出来的球和官方一样能并进去。
+    // Orbs spawned by this call enter the table at once, so later ones can merge
+    // into them as in vanilla.
     while left > 0 {
         let value = experience_value(left);
         left -= value;
-        if try_merge_to_existing(world, position, value, &spawned) {
+        if try_merge_to_existing(world, position, value) {
             continue;
         }
         let orb = construct(world, position, direction, value);
-        spawned.push(world.add_prepared_entity(orb));
+        world.add_prepared_entity(orb);
     }
 }
 
@@ -144,12 +143,7 @@ fn construct(
 }
 
 /// `ExperienceOrb.tryMergeToExisting`。
-fn try_merge_to_existing(
-    world: &mut crate::world::World,
-    position: Vec3,
-    value: i32,
-    spawned: &[EntityUid],
-) -> bool {
+fn try_merge_to_existing(world: &mut crate::world::World, position: Vec3, value: i32) -> bool {
     let area = mc_bamboo_core::Aabb::new(
         position.x - 0.5,
         position.y - 0.5,
@@ -175,18 +169,6 @@ fn try_merge_to_existing(
                 target = Some(other.uid);
             }
         });
-    if target.is_none() {
-        target = spawned.iter().copied().find(|&uid| {
-            let mut hit = false;
-            world.with_entity_mut(uid, &mut |entity| {
-                if let EntityKind::ExperienceOrb(orb) = &entity.kind {
-                    hit = entity.bounding_box().intersects(area)
-                        && matches(entity.id, orb.value, entity.removed);
-                }
-            });
-            hit
-        });
-    }
     let Some(uid) = target else {
         return false;
     };
