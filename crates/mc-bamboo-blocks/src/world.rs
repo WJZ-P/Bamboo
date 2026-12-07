@@ -2913,6 +2913,9 @@ impl<'a> World<'a> {
                             MobType::Mooshroom => !mob.is_baby(),
                             MobType::Bogged => !mob.bogged_sheared,
                             MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
+                            // `SulfurCube.readyForShearing` 只看 BODY 有没有东西。
+                            // `SulfurCube.readyForShearing` only checks BODY.
+                            MobType::SulfurCube => mob::sulfur_cube::has_body_item(mob),
                             _ => false,
                         }
                 });
@@ -5640,6 +5643,15 @@ impl<'a> World<'a> {
                 let Some(mob) = mob.mob_mut() else {
                     return crate::entity::mob::interact::MobInteraction::pass();
                 };
+                // 盔甲架和假人不是 `Mob`：它们自己的 `interact` 吃掉动作也不发
+                // `ENTITY_INTERACT`。
+                // Armour stands and mannequins are not `Mob`s: their own `interact`
+                // consuming the action posts no `ENTITY_INTERACT`.
+                let is_mob = !matches!(
+                    mob.mob_type,
+                    crate::entity::mob::MobType::ArmorStand
+                        | crate::entity::mob::MobType::Mannequin
+                );
                 let outcome = crate::entity::mob::interact::interact(
                     me,
                     mob,
@@ -5670,7 +5682,7 @@ impl<'a> World<'a> {
                 // `Mob.interact`: `gameEvent(ENTITY_INTERACT, player)` at this mob when
                 // `mobInteract` consumes the action (`Player.interactOn` emits the same event
                 // for an item's own `interactLivingEntity`).
-                if outcome.result.consumes_action() {
+                if is_mob && outcome.result.consumes_action() {
                     self.game_event(
                         crate::game_event::GameEvent::EntityInteract,
                         me.position,

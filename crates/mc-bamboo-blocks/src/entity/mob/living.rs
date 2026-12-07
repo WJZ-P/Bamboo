@@ -214,7 +214,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     }
     // `WanderingTrader` 的 `UseItemGoal` 走同一条 `updatingUsingItem()`。
     if mob.mob_type == super::MobType::WanderingTrader && !me.removed {
-        super::wandering_trader::use_tick(me, mob);
+        super::wandering_trader::use_tick(me, mob, ctx);
     }
     if mob.spear_charge.is_some() && !me.removed {
         super::spear::use_tick(me, mob, ctx);
@@ -1040,8 +1040,16 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
     mob.y_head_rot_o = mob.y_head_rot;
     mob.y_body_rot_o = mob.y_body_rot;
     tick_effects(me, mob, ctx);
-    // `Mob.baseTick`：先取随机数，再拿自增前的值比较。
-    if is_alive(me, mob) {
+    // `Mob.baseTick`：先取随机数，再拿自增前的值比较。盔甲架和假人不是 `Mob`，
+    // 没有这一步，也就不取这个数。
+    // `Mob.baseTick`: draw first, then compare with the pre-increment value. Armour
+    // stands and mannequins are not `Mob`s, so they skip the step and its draw.
+    if is_alive(me, mob)
+        && !matches!(
+            mob.mob_type,
+            super::MobType::ArmorStand | super::MobType::Mannequin
+        )
+    {
         let roll = me.random.next_int_bounded(1000);
         let time = mob.ambient_sound_time;
         mob.ambient_sound_time += 1;
@@ -4729,8 +4737,25 @@ pub(crate) fn on_equip_item(
     old: &mc_bamboo_protocol::item::ItemStack,
     new: &mc_bamboo_protocol::item::ItemStack,
 ) {
+    if let Some(event) = on_equip_item_effects(me, mob, slot, old, new) {
+        own_game_event(me, ctx, event);
+    }
+}
+
+/// [`on_equip_item`] 拿不到 `EntityCtx` 的版本（交互里用）：装备声照样放、`nextLong`
+/// 照样取，把要发的 `EQUIP` / `UNEQUIP` 交回调用方。
+///
+/// The [`on_equip_item`] form for paths without an `EntityCtx` (interactions): the equip
+/// sound and its `nextLong` happen here; the `EQUIP` / `UNEQUIP` to post is returned.
+pub(crate) fn on_equip_item_effects(
+    me: &mut Entity,
+    mob: &mut Mob,
+    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    old: &mc_bamboo_protocol::item::ItemStack,
+    new: &mc_bamboo_protocol::item::ItemStack,
+) -> Option<crate::game_event::GameEvent> {
     if me.first_tick || old.is_same_item_same_components(new) {
-        return;
+        return None;
     }
     let equippable = super::equine::interact::equippable(new);
     if !mob.silent
@@ -4749,12 +4774,11 @@ pub(crate) fn on_equip_item(
             });
         }
     }
-    let event = if equippable.is_some() {
+    Some(if equippable.is_some() {
         crate::game_event::GameEvent::Equip
     } else {
         crate::game_event::GameEvent::Unequip
-    };
-    own_game_event(me, ctx, event);
+    })
 }
 
 /// 注册表里的音效名；内联的音效没有名字。

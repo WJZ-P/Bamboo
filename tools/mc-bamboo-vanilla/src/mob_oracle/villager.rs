@@ -1105,14 +1105,22 @@ impl Report {
                 blocks_map.insert(bell, BlockState(blocks::BELL));
                 watch_pois.push(bell);
             }
-            "villager_p4_farmer" => {
+            "villager_p4_farmer" | "villager_p4_bonemeal" => {
                 let ws = BlockPos::new(0, 64, 4);
                 blocks_map.insert(ws, BlockState(blocks::COMPOSTER));
                 let wet_farm = BlockState(blocks::FARMLAND).with(MOISTURE, 7);
                 blocks_map.insert(BlockPos::new(2, 63, 0), wet_farm);
                 blocks_map.insert(BlockPos::new(3, 63, 0), wet_farm);
-                let ripe_wheat = BlockState(blocks::WHEAT).with(mc_bamboo_blocks::state::AGE_7, 7);
+                // 骨粉场景是刚种下的小麦。 / The bone meal scene has freshly planted wheat.
+                let age = if name == "villager_p4_bonemeal" { 0 } else { 7 };
+                let ripe_wheat =
+                    BlockState(blocks::WHEAT).with(mc_bamboo_blocks::state::AGE_7, age);
                 blocks_map.insert(BlockPos::new(2, 64, 0), ripe_wheat);
+                if name == "villager_p4_bonemeal" {
+                    // 第二格也种上，`HarvestFarmland` 没有空耕地可去。
+                    // The second plot is planted too, leaving `HarvestFarmland` no bare farmland.
+                    blocks_map.insert(BlockPos::new(3, 64, 0), ripe_wheat);
+                }
                 watch_pois.push(ws);
                 watch_blocks.push(BlockPos::new(2, 64, 0));
                 watch_blocks.push(BlockPos::new(3, 64, 0));
@@ -1221,7 +1229,8 @@ impl Report {
                 73,
                 1,
             ));
-        } else if name == "villager_p4_farmer" {
+        } else if name == "villager_p4_farmer" || name == "villager_p4_bonemeal" {
+            let bonemeal = name == "villager_p4_bonemeal";
             let farmer_prof = villager_data::profession_id("minecraft:farmer").unwrap();
             let ws = BlockPos::new(0, 64, 4);
             let _ = level.poi.take(|_| true, |_, p| p == ws, ws, 1);
@@ -1239,9 +1248,14 @@ impl Report {
                     }),
                 );
                 mob.brain = Some(Box::new(brain));
-                mob.villager
-                    .inventory
-                    .add_item(ItemStack::new(items::WHEAT_SEEDS, 4));
+                mob.villager.inventory.add_item(ItemStack::new(
+                    if bonemeal {
+                        items::BONE_MEAL
+                    } else {
+                        items::WHEAT_SEEDS
+                    },
+                    4,
+                ));
                 villager_ai::register_brain_goals(mob, &world, 1000);
             });
             let id = world.spawn_entity(entity);
@@ -1267,13 +1281,15 @@ impl Report {
                 });
             });
             villager_ids.push(id);
-            let mut dropped = Entity::ground_item_with_delta(
-                Vec3::new(1.5, 64.0, 1.5),
-                ItemStack::new(items::WHEAT_SEEDS, 2),
-                Vec3::default(),
-            );
-            dropped.id = case.first_id + 10;
-            world.add_prepared_entity(dropped);
+            if !bonemeal {
+                let mut dropped = Entity::ground_item_with_delta(
+                    Vec3::new(1.5, 64.0, 1.5),
+                    ItemStack::new(items::WHEAT_SEEDS, 2),
+                    Vec3::default(),
+                );
+                dropped.id = case.first_id + 10;
+                world.add_prepared_entity(dropped);
+            }
         } else if name == "villager_p4_raid_victory" {
             // 种子 75 让 `CelebrateVillagersSurvivedRaid` 在场景里真的放一枚烟花，
             // 好对拍烟花生成事件。
@@ -1461,6 +1477,10 @@ impl Report {
                 let ours_inv = [
                     mob.villager.inventory.count_item(items::WHEAT_SEEDS),
                     mob.villager.inventory.count_item(items::WHEAT),
+                    mob.villager.inventory.count_item(items::BONE_MEAL),
+                    mob.equipment
+                        .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
+                        .item,
                 ];
                 if ours_inv != exp_v.inv {
                     self.mismatch(format!(
@@ -1599,7 +1619,8 @@ pub(super) struct VillagerPhase4Entity {
     pub seed: i64,
     pub profession: String,
     pub sleeping_pos: Option<[i32; 3]>,
-    pub inv: [i32; 2],
+    /// `[种子, 小麦, 骨粉, 主手物品 ID]`。 / `[seeds, wheat, bone meal, main-hand item id]`.
+    pub inv: [i32; 4],
 }
 
 /// 复合标签的键按名字排序，便于和官方的哈希表顺序比较。
