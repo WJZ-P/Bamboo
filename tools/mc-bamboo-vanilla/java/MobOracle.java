@@ -12496,18 +12496,15 @@ public final class MobOracle {
                     packets.addAll(gone.take());
                     sync.remove(egg.getId());
                 }
-                if (cow != null) {
-                    cow.checkDespawn();
-                    cow.commonTick();
-                    cow.tick();
-                }
-                // 之前几刻孵出的小鸡：蛋碎之后还继续跑的场景里，它们和牛一样逐刻 tick。
-                // Chicks hatched on earlier ticks tick like the cow in scenes that run on.
-                for (Chicken chick : chicks) {
-                    chick.checkDespawn();
-                    chick.commonTick();
-                    chick.tick();
-                }
+                // 之前几刻孵出的小鸡：蛋碎之后还继续跑的场景里，它们和牛一样逐刻 tick。这一刻刚孵出的
+                // 不在里面（`EntityTickList.forEach` 遍历的是一刻开头那一份）。
+                // Chicks hatched on earlier ticks tick like the cow in scenes that run on; one
+                // hatched this tick does not (`EntityTickList.forEach` walks the list as it was
+                // at the start of the tick).
+                List<Chicken> hatchedBefore = new ArrayList<>(chicks);
+                // 官方 `addFreshEntity` 当场把小鸡放进分区存储：同一刻后 tick 的牛推挤时就看得见它。
+                // Vanilla `addFreshEntity` lists the chick at once, so the cow ticking later in
+                // the same tick sees it when pushing.
                 for (Entity entity : world.spawned) {
                     if (entity instanceof Chicken chick) {
                         // 小鸡按岛种子源重放构造时的取数：UUID、yRot（只留给头部朝向）、下蛋计时。
@@ -12520,6 +12517,17 @@ public final class MobOracle {
                         chicks.add(chick);
                         world.tracked.add(chick);
                     }
+                }
+                world.spawned.clear();
+                if (cow != null) {
+                    cow.checkDespawn();
+                    cow.commonTick();
+                    cow.tick();
+                }
+                for (Chicken chick : hatchedBefore) {
+                    chick.checkDespawn();
+                    chick.commonTick();
+                    chick.tick();
                 }
                 world.spawned.clear();
                 for (Sync tracking : sync.values()) {
@@ -29279,6 +29287,7 @@ public final class MobOracle {
             world.gameEventLog.clear();
             world.soundLog.clear();
             world.spawned.clear();
+            world.listFresh = true;
 
             for (int tick = 1; tick <= 10; tick++) {
                 world.gameTime = 1000L + tick;
@@ -35982,6 +35991,15 @@ public final class MobOracle {
         boolean trackOrbs;
         /** 悬挂实体对拍：在 `addFreshEntity` 里用 `entitySeeds` 给画和展示框换种，并进 `tracked`。 */
         boolean hangingScene;
+        /**
+         * 附着弹射物题：`addFreshEntity` 当场把新实体放进名单，和真实世界一样，同一刻后面的查询
+         * （例如弹射物自己接着炸的那一下）就看得见它。
+         *
+         * <p>Attached-projectile cases: `addFreshEntity` lists a new entity at once, as in a
+         * real level, so later queries in the same tick (such as the projectile's own blast
+         * right after) see it.
+         */
+        boolean listFresh;
         int hangingNextId;
         /** 钓鱼对拍：在 `addFreshEntity` 里用 `entitySeeds` 给浮漂换种、重放抛竿初速度并进 `tracked`。 */
         boolean fishingScene;
@@ -36695,6 +36713,9 @@ public final class MobOracle {
                 tracked.add(entity);
             }
             if (trackOrbs && entity instanceof net.minecraft.world.entity.ExperienceOrb) {
+                tracked.add(entity);
+            }
+            if (listFresh && !tracked.contains(entity)) {
                 tracked.add(entity);
             }
             if (hangingScene) {
