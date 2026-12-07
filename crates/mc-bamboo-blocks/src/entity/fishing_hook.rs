@@ -721,9 +721,22 @@ fn check_collision(me: &mut Entity, ctx: &mut dyn EntityCtx, owner_uid: Option<E
         if blocks.block_state(hit.pos).is_air() {
             return;
         }
-        // `onHitBlock`：`delta.normalize().scale(hit.distanceTo(this))`。
-        let dist = hit.location.subtract(me.position).length();
-        me.delta = me.delta.normalize().scale(dist);
+        // `onHitBlock`：先 `Projectile.onHitBlock`（方块按 `onProjectileHit` 反应），再
+        // `delta.normalize().scale(hit.distanceTo(this))`。`HitResult.distanceTo` 不开方，
+        // 返回的是距离的平方。
+        // `onHitBlock`: `Projectile.onHitBlock` first (the block's `onProjectileHit`), then
+        // `delta.normalize().scale(hit.distanceTo(this))`. `HitResult.distanceTo` takes no square
+        // root and returns the squared distance.
+        ctx.emit(
+            Command::FishingHookHitBlock {
+                hit,
+                delta: me.delta,
+                position: me.position,
+            },
+            me,
+        );
+        let dist_sqr = hit.location.subtract(me.position).length_sqr();
+        me.delta = me.delta.normalize().scale(dist_sqr);
     }
 }
 
@@ -990,6 +1003,23 @@ fn get_open_water_type_for_block(blocks: &dyn BlockView, pos: BlockPos) -> OpenW
         return OpenWaterType::InsideWater;
     }
     OpenWaterType::Invalid
+}
+
+/// 落地 [`Command::FishingHookHitBlock`]：`Projectile.onHitBlock`，主人是浮漂的主人。
+///
+/// Lands [`Command::FishingHookHitBlock`]: `Projectile.onHitBlock` with the hook's owner.
+pub(crate) fn hit_block(
+    me: &Entity,
+    world: &mut World<'_>,
+    hit: crate::context::BlockHit,
+    delta: Vec3,
+    position: Vec3,
+) {
+    let owner = match &me.kind {
+        EntityKind::FishingHook(hook) => hook.owner,
+        _ => None,
+    };
+    super::throwable_hit::hit_block_as_of(me, world, hit, owner, delta, position);
 }
 
 /// 落地 [`Command::FishingEffects`]：推送粒子与溅水音效。

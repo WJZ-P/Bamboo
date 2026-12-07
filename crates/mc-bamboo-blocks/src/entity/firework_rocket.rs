@@ -738,7 +738,14 @@ pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>)
     match hit {
         Some(FireworkHit {
             block: Some(block), ..
-        }) => super::throwable_hit::land_on_block(me, world, block, owner),
+        }) => {
+            // `onHitBlock` 末尾的 `Projectile.onHitBlock`：方块按 `onProjectileHit` 反应
+            // （紫水晶响一声），然后才是 `onHit` 的 `PROJECTILE_LAND`。
+            // `Projectile.onHitBlock` at the end of `onHitBlock`: the block reacts through
+            // `onProjectileHit` (amethyst chimes) before `onHit`'s `PROJECTILE_LAND`.
+            super::throwable_hit::hit_block(me, world, block, owner);
+            super::throwable_hit::land_on_block(me, world, block, owner);
+        }
         Some(hit) => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
         None => {}
     }

@@ -17301,11 +17301,19 @@ public final class MobOracle {
      */
     private static int playFirework(Official official, Writer out, String only) throws Exception {
         int cases = 0;
-        for (String name : List.of("firework_vertical", "firework_star_cow", "firework_crossbow_wall")) {
+        // `_amethyst` 把斜射的墙换成紫水晶块：`Projectile.onHitBlock` → `AmethystBlock.onProjectileHit`
+        // 用世界随机源取音高；`_plain` 是无星烟花，不爆，贴着墙每刻再撞一次。
+        // `_amethyst` turns the crossbow wall into an amethyst block: `Projectile.onHitBlock` →
+        // `AmethystBlock.onProjectileHit` draws the pitch from the level random; `_plain` is a
+        // starless rocket that does not explode and hits the wall again every tick.
+        for (String name : List.of("firework_vertical", "firework_star_cow", "firework_crossbow_wall",
+                "firework_crossbow_amethyst", "firework_crossbow_amethyst_plain")) {
             if (only != null && !name.startsWith(only)) continue;
             boolean star = name.equals("firework_star_cow");
-            boolean crossbow = name.equals("firework_crossbow_wall");
-            boolean hasStar = star || crossbow;
+            boolean crossbow = name.startsWith("firework_crossbow");
+            boolean amethyst = name.contains("_amethyst");
+            boolean plain = name.endsWith("_plain");
+            boolean hasStar = star || crossbow && !plain;
             FakeLevel level = FakeLevel.create(official);
             ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
             level.nextId = FIRST_ID;
@@ -17326,7 +17334,8 @@ public final class MobOracle {
             }
             // 斜射场景：命中面在 (2, 64, 0) 的一堵石墙，带星烟花撞墙即爆。
             if (crossbow) {
-                level.blocks.put(BlockPos.asLong(2, 64, 0), Blocks.STONE.defaultBlockState());
+                level.blocks.put(BlockPos.asLong(2, 64, 0),
+                        (amethyst ? Blocks.AMETHYST_BLOCK : Blocks.STONE).defaultBlockState());
             }
             // 烟花起点：竖直 / 带星在 (0.5, 64.5, 0.5)，斜射从 (0.5, 64.5, 0.5) 朝 +X 飞。
             double[] start = new double[] {0.5, 64.5, 0.5};
@@ -17387,7 +17396,7 @@ public final class MobOracle {
                     event17[0] = true;
                 }
             };
-            int ticks = crossbow ? 12 : 30;
+            int ticks = crossbow && !plain ? 12 : 30;
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 if (tick > 0) {
@@ -17435,6 +17444,7 @@ public final class MobOracle {
             out.write("{\"type\":\"firework\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"star\":" + star + ",\"crossbow\":" + crossbow
+                    + ",\"amethyst\":" + amethyst + ",\"plain\":" + plain
                     + ",\"start\":[0.5,64.5,0.5],\"direction\":[1.0,0.0,0.0]"
                     + ",\"frames\":" + frames
                     + ",\"finalBlocks\":" + blocks + "}\n");
@@ -19083,6 +19093,7 @@ public final class MobOracle {
                 "fishing_hook_minecart",
                 "fishing_hook_boat",
                 "fishing_hook_tnt",
+                "fishing_hook_amethyst",
                 "fishing_open_water_treasure",
                 "fishing_enclosed_no_treasure")) {
             if (only != null && !name.startsWith(only)) continue;
@@ -19126,6 +19137,11 @@ public final class MobOracle {
         // 钩画：`FishingHook.canHitEntity` 走 `Projectile.canHitEntity`，依附实体也能钩住。
         boolean hookCow = name.equals("fishing_hook_cow") || hookPainting || hookMinecart || hookBoat
                 || hookTnt;
+        // 浮漂打紫水晶墙：`FishingHook.onHitBlock` 先 `super.onHitBlock` → `AmethystBlock.onProjectileHit`
+        // 用世界随机源取音高；没有生物，飞 40 刻。
+        // The hook hitting an amethyst wall: `FishingHook.onHitBlock` runs `super.onHitBlock` →
+        // `AmethystBlock.onProjectileHit`, drawing the pitch from the level random; no mob, 40 ticks.
+        boolean hookAmethyst = name.equals("fishing_hook_amethyst");
         boolean openOrEnclosed = name.equals("fishing_open_water_treasure")
                 || name.equals("fishing_enclosed_no_treasure");
         boolean enclosed = name.equals("fishing_enclosed_no_treasure");
@@ -19134,10 +19150,17 @@ public final class MobOracle {
 
         BlockState stone = Blocks.STONE.defaultBlockState();
         BlockState water = Blocks.WATER.defaultBlockState();
-        if (hookCow) {
+        if (hookCow || hookAmethyst) {
             for (int x = -4; x <= 4; x++) {
                 for (int z = -1; z <= 10; z++) {
                     level.blocks.put(BlockPos.asLong(x, 63, z), stone);
+                }
+            }
+            if (hookAmethyst) {
+                for (int x = -1; x <= 1; x++) {
+                    for (int y = 64; y <= 66; y++) {
+                        level.blocks.put(BlockPos.asLong(x, y, 4), Blocks.AMETHYST_BLOCK.defaultBlockState());
+                    }
                 }
             }
             if (hookPainting) {
@@ -19182,7 +19205,7 @@ public final class MobOracle {
 
         double[] playerPos = new double[] {0.5, 64.0, 0.5};
         float playerYaw = 0.0F;
-        float playerPitch = hookCow ? 10.0F : 20.0F;
+        float playerPitch = hookCow || hookAmethyst ? 10.0F : 20.0F;
         int playerId = 1025;
 
         ServerPlayer player = new ServerPlayer(official.server, level,
@@ -19292,7 +19315,7 @@ public final class MobOracle {
         StringBuilder frameParticles = new StringBuilder("[");
         Integer retrieveTick = null;
         int hookedTicks = 0;
-        int maxTicks = name.equals("fishing_cast_water") || hookBoat ? 40 : 800;
+        int maxTicks = name.equals("fishing_cast_water") || hookBoat || hookAmethyst ? 40 : 800;
 
         for (int tick = 0; tick <= maxTicks; tick++) {
             level.fishingParticles.clear();
@@ -19363,7 +19386,7 @@ public final class MobOracle {
 
         String retrieveJson = "null";
         StringBuilder extraLootJson = new StringBuilder("[");
-        if (!name.equals("fishing_cast_water") && !(hookBoat && retrieveTick == null)) {
+        if (!name.equals("fishing_cast_water") && !hookAmethyst && !(hookBoat && retrieveTick == null)) {
             if (retrieveTick == null) {
                 throw new IllegalStateException(name + ": never reached retrieve condition within " + maxTicks + " ticks");
             }

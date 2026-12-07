@@ -189,17 +189,32 @@ pub(crate) fn hit_block(
     hit: BlockHit,
     owner: Option<EntityUid>,
 ) {
+    hit_block_as_of(me, world, hit, owner, me.delta, me.position);
+}
+
+/// [`hit_block`]，速度和位置用命中那一刻记下的值（命令推迟落地时弹射物可能已经挪过）。
+///
+/// [`hit_block`] with the velocity and position recorded at the hit (the projectile may have
+/// moved by the time a deferred command lands).
+pub(crate) fn hit_block_as_of(
+    me: &Entity,
+    world: &mut World<'_>,
+    hit: BlockHit,
+    owner: Option<EntityUid>,
+    delta: Vec3,
+    position: Vec3,
+) {
     let projectile = ProjectileHit {
         entity_type: me.kind.entity_type(),
         on_fire: me.remaining_fire_ticks > 0 && !matches!(me.kind, EntityKind::ShulkerBullet(_)),
         owner,
         owner_living: owner_is_living(world, owner),
-        delta: me.delta,
+        delta,
         trident: false,
         arrow: false,
         face: hit.face,
         location: hit.location,
-        position: me.position,
+        position,
     };
     on_projectile_hit(world, hit.pos, &projectile);
 }

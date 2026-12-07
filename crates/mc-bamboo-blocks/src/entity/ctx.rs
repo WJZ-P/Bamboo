@@ -1823,6 +1823,18 @@ pub enum Command {
     /// 浮漂挂住可转向投射物前命中它。
     /// A fishing hook strikes a redirectable projectile before attaching.
     RedirectProjectile(EntityUid),
+    /// `FishingHook.onHitBlock` 里的 `Projectile.onHitBlock`：浮漂打中的方块按
+    /// `BlockState.onProjectileHit` 反应（紫水晶响一声）。速度和位置是命中那一刻的，
+    /// 并行驱动落地时浮漂已经挪过了。
+    ///
+    /// `Projectile.onHitBlock` inside `FishingHook.onHitBlock`: the block the hook struck
+    /// reacts through `BlockState.onProjectileHit` (amethyst chimes). Velocity and position are
+    /// as of the hit, since the hook has already moved by the parallel driver's commit.
+    FishingHookHitBlock {
+        hit: crate::context::BlockHit,
+        delta: Vec3,
+        position: Vec3,
+    },
     /// `Shulker.onPeekAmountChange`：张开的壳把这些实体按 `MoverType.SHULKER` 推开。
     ///
     /// `Shulker.onPeekAmountChange`: the opening lid moves these entities with
@@ -3289,6 +3301,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::shulker_bullet::spawn(world, &shot);
         }
         Command::RedirectProjectile(uid) => super::throwable_hit::redirect(me, world, uid),
+        Command::FishingHookHitBlock {
+            hit,
+            delta,
+            position,
+        } => super::fishing_hook::hit_block(me, world, hit, delta, position),
         Command::BreezeDeflectSound(at) => super::arrow::breeze_deflect_sound(world, at),
         Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
         Command::ShulkerPush { targets, movement } => {
