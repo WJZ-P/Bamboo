@@ -17,6 +17,7 @@ use super::dispense_from;
 use crate::{
     Aabb, BlockTicks, Effect, LegacyRandom,
     entity::EntityKind,
+    game_event::GameEvent,
     item_exchange::{set_component, water_potion_stack},
     item_use::{grow_crop, grow_water_plant},
     level::EquipTarget,
@@ -58,6 +59,29 @@ fn sound_ids(effects: &[Effect]) -> Vec<i32> {
             _ => None,
         })
         .collect()
+}
+
+/// 一次发射发出的游戏事件：事件、位置、受影响的状态；来源都是空，顺手查掉。
+///
+/// The game events of one shot: event, position and affected state; every source is null,
+/// which is checked on the way.
+fn game_events(level: &mut TestLevel) -> Vec<(GameEvent, Vec3, Option<BlockState>)> {
+    level
+        .take_game_event_log()
+        .into_iter()
+        .map(|(event, at, context)| {
+            assert_eq!(context.source_entity, None, "{event:?}");
+            (event, at, context.affected_state)
+        })
+        .collect()
+}
+
+fn centre(pos: BlockPos) -> Vec3 {
+    Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    )
 }
 
 fn place_dispenser(world: &mut World, facing: Direction) {
@@ -381,11 +405,22 @@ fn water_lava_and_powder_snow_pour_into_air() {
     assert!(lava.front.is(blocks::LAVA));
     assert_eq!(lava.left, ItemStack::new(items::BUCKET, 1));
 
+    // `SolidBucketItem.emptyContents` 放下细雪后发没有来源的 `FLUID_PLACE`。
+    // `SolidBucketItem.emptyContents` posts `FLUID_PLACE` with no source after the placement.
     let mut level = TestLevel::new();
+    level.enable_game_event_log();
     let snow = fire_id(&mut level, Direction::Up, items::POWDER_SNOW_BUCKET);
     assert!(snow.front.is(blocks::POWDER_SNOW));
     assert_eq!(snow.left, ItemStack::new(items::BUCKET, 1));
     assert_eq!(snow.seed, seed_after(slot_roll));
+    assert_eq!(
+        game_events(&mut level),
+        [(
+            GameEvent::FluidPlace,
+            centre(POS.relative(Direction::Up)),
+            None
+        )]
+    );
 }
 
 #[test]
@@ -479,7 +514,10 @@ fn an_empty_bucket_picks_up_water_powder_snow_and_a_waterlogged_slab() {
     assert_eq!(water.left, ItemStack::new(items::WATER_BUCKET, 1));
     assert_pair(&level_events(&water.effects), 1000, Direction::East);
 
+    // 舀到东西后发没有来源的 `FLUID_PICKUP`。
+    // A pickup posts `FLUID_PICKUP` with no source.
     let mut level = TestLevel::new();
+    level.enable_game_event_log();
     level.set(
         POS.relative(Direction::East),
         BlockState(blocks::POWDER_SNOW),
@@ -491,6 +529,14 @@ fn an_empty_bucket_picks_up_water_powder_snow_and_a_waterlogged_slab() {
         effect,
         Effect::Destroyed { pos, .. } if *pos == POS.relative(Direction::East)
     )));
+    assert_eq!(
+        game_events(&mut level),
+        [(
+            GameEvent::FluidPickup,
+            centre(POS.relative(Direction::East)),
+            None
+        )]
+    );
 
     let mut level = TestLevel::new();
     let slab = BlockState(blocks::OAK_SLAB)
@@ -502,9 +548,11 @@ fn an_empty_bucket_picks_up_water_powder_snow_and_a_waterlogged_slab() {
     assert_eq!(wet.left, ItemStack::new(items::WATER_BUCKET, 1));
 
     let mut level = TestLevel::new();
+    level.enable_game_event_log();
     level.set(POS.relative(Direction::East), BlockState(blocks::STONE));
     let miss = fire_id(&mut level, Direction::East, items::BUCKET);
     assert!(miss.left.is_empty());
+    assert_eq!(game_events(&mut level), []);
     assert_eq!(
         level_events(&miss.effects)
             .iter()
@@ -641,11 +689,18 @@ fn bone_meal_grows_seagrass_in_water() {
 fn flint_lights_fire_and_a_campfire_and_still_spends_durability_on_stone() {
     let target = POS.relative(Direction::East);
     let mut level = TestLevel::new();
+    level.enable_game_event_log();
     level.set(target.below(), BlockState(blocks::STONE));
     let fire = fire_id(&mut level, Direction::East, items::FLINT_AND_STEEL);
     assert!(fire.front.is(blocks::FIRE));
     assert_eq!(damage_of(&fire.left), 1);
     assert_pair(&level_events(&fire.effects), 1000, Direction::East);
+    // 生火发 `BLOCK_PLACE`，点营火发 `BLOCK_CHANGE`，都没有来源。
+    // Placing fire posts `BLOCK_PLACE` and lighting a campfire `BLOCK_CHANGE`, both sourceless.
+    assert_eq!(
+        game_events(&mut level),
+        [(GameEvent::BlockPlace, centre(target), None)]
+    );
     let mut twin = TestLevel::new();
     twin.set(
         POS,
@@ -662,10 +717,15 @@ fn flint_lights_fire_and_a_campfire_and_still_spends_durability_on_stone() {
     assert_eq!(fire.seed, twin_world.random().seed());
 
     let mut level = TestLevel::new();
+    level.enable_game_event_log();
     level.set(target, BlockState(blocks::CAMPFIRE).with(LIT, false));
     let campfire = fire_id(&mut level, Direction::East, items::FLINT_AND_STEEL);
     assert!(campfire.front.get(LIT));
     assert_eq!(damage_of(&campfire.left), 1);
+    assert_eq!(
+        game_events(&mut level),
+        [(GameEvent::BlockChange, centre(target), None)]
+    );
 
     let mut level = TestLevel::new();
     level.set(target, BlockState(blocks::TNT));
@@ -770,14 +830,22 @@ fn a_pumpkin_needs_a_golem_base_and_a_wither_skull_needs_the_base() {
     assert_pair(&level_events(&bare.effects), 1001, Direction::East);
     assert_eq!(bare.seed, seed_after(slot_roll));
 
+    // 南瓜和凋灵头放下后都发没有来源的 `BLOCK_PLACE`；南瓜的在 `onPlace` 清图案之后。
+    // Both the pumpkin and the wither skull post a sourceless `BLOCK_PLACE` once placed; the
+    // pumpkin's comes after `onPlace` cleared the pattern.
     let target = POS.relative(Direction::East);
     let mut level = TestLevel::new();
+    level.enable_game_event_log();
     level.set(target.below(), BlockState(blocks::SNOW_BLOCK));
     level.set(target.below().below(), BlockState(blocks::SNOW_BLOCK));
     let snow = fire_id(&mut level, Direction::East, items::CARVED_PUMPKIN);
     assert!(snow.left.is_empty());
     assert!(snow.front.is_air());
     assert_pair(&level_events(&snow.effects), 1000, Direction::East);
+    assert_eq!(
+        game_events(&mut level),
+        [(GameEvent::BlockPlace, centre(target), None)]
+    );
 
     let skull = fire_id(
         &mut TestLevel::new(),
@@ -791,6 +859,7 @@ fn a_pumpkin_needs_a_golem_base_and_a_wither_skull_needs_the_base() {
     // The pattern origin is the skull cell and extends toward +x.
     // `BlockPattern.find` only searches the positive cube.
     let mut level = TestLevel::new();
+    level.enable_game_event_log();
     for x in 1..4 {
         level.set(BlockPos::new(x, 63, 0), BlockState(blocks::SOUL_SAND));
     }
@@ -799,6 +868,10 @@ fn a_pumpkin_needs_a_golem_base_and_a_wither_skull_needs_the_base() {
     assert!(built.left.is_empty());
     assert_eq!(built.front.get(ROTATION_16), 12);
     assert_pair(&level_events(&built.effects), 1000, Direction::East);
+    assert_eq!(
+        game_events(&mut level),
+        [(GameEvent::BlockPlace, centre(target), None)]
+    );
 }
 
 #[test]
