@@ -651,13 +651,13 @@ impl Entity {
     /// `!mobGriefing && source.getEntity() instanceof Mob`，为真时直接返回假；挨到伤害时
     /// `markHurt`（速度同步一次）、扣血，归零时记下 `onDestroyed` 并 `discard`。
     /// `gameEvent(ENTITY_DAMAGE, source.getEntity())` 由调用方在返回真之后发，
-    /// 见 [`Self::item_hurt_in_tick`] 和 [`hurt_item_by_explosion`]。
+    /// 见 [`Self::item_hurt_in_tick`] 和 [`blast_item`]。
     ///
     /// The self-contained part of `ItemEntity.hurtServer`: `griefing_blocked` is
     /// `!mobGriefing && source.getEntity() instanceof Mob` and returns false at once; a hit
     /// marks hurt (one velocity sync), lowers the health and, at zero, records `onDestroyed`
     /// and discards. The caller posts `gameEvent(ENTITY_DAMAGE, source.getEntity())` after a
-    /// true result; see [`Self::item_hurt_in_tick`] and [`hurt_item_by_explosion`].
+    /// true result; see [`Self::item_hurt_in_tick`] and [`blast_item`].
     fn hurt_item(&mut self, kind: DamageKind, damage: f32, griefing_blocked: bool) -> bool {
         let Some(item) = self.ground() else {
             return false;
@@ -1404,33 +1404,45 @@ impl World<'_> {
     }
 }
 
-/// 爆炸伤物品，`ItemEntity.hurtServer` 的全部：[`Entity::hurt_item`] 打中后在物品原位发
-/// `ENTITY_DAMAGE`（来源是伤害的 `getEntity()`，即 `cause`），血量归零时容器内容物原地掉出
-/// （`onDestroyed`）。`griefing_blocked` 见 [`Entity::hurt_item`]。
+/// 爆炸打物品：`amount` 有值时先走 `ItemEntity.hurtServer` 的全部（[`Entity::hurt_item`]
+/// 打中后在物品原位发 `ENTITY_DAMAGE`，来源是伤害的 `getEntity()` 即 `cause`；血量归零时
+/// 容器内容物原地掉出，`onDestroyed`），再照 `push(Vec3)` 加上 `push`（还在世界里时）。
+/// 两步都只改这一个物品，合在一次借出里做，免得同一行取出放回两次。
+/// `griefing_blocked` 见 [`Entity::hurt_item`]。
 ///
-/// Explosion damage against an item, all of `ItemEntity.hurtServer`: after
+/// A blast against an item: with an `amount`, all of `ItemEntity.hurtServer` first (after
 /// [`Entity::hurt_item`] hits, post `ENTITY_DAMAGE` at the item with the damage's
 /// `getEntity()` (`cause`) as the source, and spill container contents in place at zero
-/// health (`onDestroyed`). See [`Entity::hurt_item`] for `griefing_blocked`.
-pub(crate) fn hurt_item_by_explosion(
+/// health, `onDestroyed`), then `push(Vec3)` adds `push` while it is still in the world.
+/// Both touch only this item, so they share one borrow instead of taking the row out twice.
+/// See [`Entity::hurt_item`] for `griefing_blocked`.
+pub(crate) fn blast_item(
     world: &mut World,
     uid: crate::entity::EntityUid,
-    amount: f32,
+    amount: Option<f32>,
     griefing_blocked: bool,
     cause: Option<crate::entity::EntityUid>,
+    push: Option<Vec3>,
 ) {
     let mut hit_at = None;
     let mut spilled = Vec::new();
     world.with_entity_mut(uid, &mut |entity| {
-        if !entity.hurt_item(DamageKind::Explosion, amount, griefing_blocked) {
-            return;
-        }
-        hit_at = Some(entity.position);
-        if let Some(item) = entity.ground_mut()
-            && item.item_destroy_pending
+        if let Some(amount) = amount
+            && entity.hurt_item(DamageKind::Explosion, amount, griefing_blocked)
         {
-            item.item_destroy_pending = false;
-            spilled = container_destroyed_contents(&mut item.stack);
+            hit_at = Some(entity.position);
+            if let Some(item) = entity.ground_mut()
+                && item.item_destroy_pending
+            {
+                item.item_destroy_pending = false;
+                spilled = container_destroyed_contents(&mut item.stack);
+            }
+        }
+        if let Some(push) = push
+            && !entity.removed
+        {
+            entity.delta = entity.delta.add(push);
+            entity.mark_pushed();
         }
     });
     let Some(position) = hit_at else {

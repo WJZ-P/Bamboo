@@ -1668,32 +1668,32 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
     };
     // `shouldDamage && (source == null || source.doTeamsAllowDamage(entity))`。
     let damaged = facts.damages && world.teams_allow_damage(facts.source_team, target.team);
+    let amount = damaged.then(|| blast_damage(dist, seen, facts.double_radius));
+    // `LivingEntity` 读 `EXPLOSION_KNOCKBACK_RESISTANCE`，别的是 0。推力不看 `hurtServer`
+    // 的结果，先算好。
+    // `LivingEntity` reads `EXPLOSION_KNOCKBACK_RESISTANCE`; everything else uses 0. The push
+    // does not depend on what `hurtServer` did, so it is worked out first.
+    let resistance = match kind {
+        BlastTargetKind::Mob { resistance, .. } => resistance,
+        _ => 0.0,
+    };
+    let power = (1.0 - dist) * f64::from(seen) * f64::from(facts.knockback) * (1.0 - resistance);
+    let knock = Vec3::new(
+        target.position.x,
+        target.position.y + f64::from(target.aim_height),
+        target.position.z,
+    )
+    .subtract(facts.center)
+    .normalize()
+    .scale(power);
+    // `Entity.push(double, double, double)`：三个分量都有限才推。
+    // `Entity.push(double, double, double)` only pushes finite components.
+    let finite = knock.x.is_finite() && knock.y.is_finite() && knock.z.is_finite();
     let mut hurt_sync = false;
-    if damaged {
-        let amount = blast_damage(dist, seen, facts.double_radius);
+    if let Some(amount) = amount {
         match kind {
             BlastTargetKind::Mob { .. } => {
                 world.hurt_mob(uid, facts.damage, amount);
-            }
-            BlastTargetKind::Item => crate::entity::item::hurt_item_by_explosion(
-                world,
-                uid,
-                amount,
-                facts.griefing_blocked,
-                facts.damage.attacker,
-            ),
-            BlastTargetKind::Orb => {
-                // `ExperienceOrb.hurtServer`：`markHurt`，`(int)(health - damage)`，归零 `discard`。
-                // `ExperienceOrb.hurtServer`: mark hurt, `(int)(health - damage)`, discard at zero.
-                world.with_entity_mut(uid, &mut |entity| {
-                    entity.mark_hurt_sync();
-                    if let crate::entity::EntityKind::ExperienceOrb(orb) = &mut entity.kind {
-                        orb.health = (orb.health as f32 - amount) as i32;
-                        if orb.health <= 0 {
-                            entity.discard();
-                        }
-                    }
-                });
             }
             BlastTargetKind::Attached { .. } => {
                 super::hanging::hurt(
@@ -1716,30 +1716,43 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
             // `Projectile` / `FallingBlockEntity.hurtServer`：只 `markHurt`，和推动一起落。
             // `Projectile` / `FallingBlockEntity.hurtServer`: only `markHurt`, applied with the push.
             BlastTargetKind::Projectile { .. } | BlastTargetKind::FallingBlock => hurt_sync = true,
-            BlastTargetKind::HurtingProjectile { .. }
+            // 物品和经验球的 `hurtServer` 和推动在下面合在一次借出里做。
+            // Items and orbs take `hurtServer` and the push in one borrow below.
+            BlastTargetKind::Item
+            | BlastTargetKind::Orb
+            | BlastTargetKind::HurtingProjectile { .. }
             | BlastTargetKind::Plain
             | BlastTargetKind::Decor => {}
         }
     }
-    // `LivingEntity` 读 `EXPLOSION_KNOCKBACK_RESISTANCE`，别的是 0。
-    // `LivingEntity` reads `EXPLOSION_KNOCKBACK_RESISTANCE`; everything else uses 0.
-    let resistance = match kind {
-        BlastTargetKind::Mob { resistance, .. } => resistance,
-        _ => 0.0,
-    };
-    let power = (1.0 - dist) * f64::from(seen) * f64::from(facts.knockback) * (1.0 - resistance);
-    let knock = Vec3::new(
-        target.position.x,
-        target.position.y + f64::from(target.aim_height),
-        target.position.z,
-    )
-    .subtract(facts.center)
-    .normalize()
-    .scale(power);
-    // `Entity.push(double, double, double)`：三个分量都有限才推。
-    // `Entity.push(double, double, double)` only pushes finite components.
-    let finite = knock.x.is_finite() && knock.y.is_finite() && knock.z.is_finite();
     match kind {
+        BlastTargetKind::Item => crate::entity::item::blast_item(
+            world,
+            uid,
+            amount,
+            facts.griefing_blocked,
+            facts.damage.attacker,
+            finite.then_some(knock),
+        ),
+        BlastTargetKind::Orb => {
+            world.with_entity_mut(uid, &mut |entity| {
+                // `ExperienceOrb.hurtServer`：`markHurt`，`(int)(health - damage)`，归零 `discard`。
+                // `ExperienceOrb.hurtServer`: mark hurt, `(int)(health - damage)`, discard at zero.
+                if let Some(amount) = amount {
+                    entity.mark_hurt_sync();
+                    if let crate::entity::EntityKind::ExperienceOrb(orb) = &mut entity.kind {
+                        orb.health = (orb.health as f32 - amount) as i32;
+                        if orb.health <= 0 {
+                            entity.discard();
+                        }
+                    }
+                }
+                if finite && !entity.removed {
+                    entity.delta = entity.delta.add(knock);
+                    entity.mark_pushed();
+                }
+            });
+        }
         BlastTargetKind::Attached { pushable, cushion } => {
             // `BlockAttachedEntity.push`：没被移除、推力非零时 `kill` 加 `dropItem(null)`。
             // `BlockAttachedEntity.push`: a live entity with a nonzero push is killed and
