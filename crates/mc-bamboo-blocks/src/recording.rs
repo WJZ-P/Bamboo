@@ -1940,9 +1940,9 @@ impl LevelEntities for Recording<'_> {
         value
     }
 
-    fn with_just_spawned(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool {
+    fn with_entity_mut(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool {
         self.note_entities(6);
-        let value = self.level.with_just_spawned(uid, f);
+        let value = self.level.with_entity_mut(uid, f);
         self.read(None, K_ENTITIES, (6_u8, uid, value));
         value
     }

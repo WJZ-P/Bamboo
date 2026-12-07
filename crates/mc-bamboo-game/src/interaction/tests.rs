@@ -4485,11 +4485,11 @@ fn real_explosion_releases_bees_from_beehive_for_vanilla_blast_sources() {
         );
     }
 
-    // 附近有玩家时 `BeehiveBlock.onExplosionHit` 激怒刚放出的蜂。生成在实体 tick 期间的
-    // 蜂还在待并入队列，分区查询看不到，必须由爆炸显式带给 `angerNearbyBees`。
+    // 附近有玩家时 `BeehiveBlock.onExplosionHit` 激怒刚放出的蜂。实体 tick 期间放出的蜂
+    // 当场入表，`angerNearbyBees` 的分区查询当场就看得见。
     // With a player nearby, `BeehiveBlock.onExplosionHit` angers the released bees. Bees
-    // spawned during an entity tick are still pending and invisible to section queries,
-    // so the blast hands them to `angerNearbyBees` explicitly.
+    // released during an entity tick enter the table at once, so the section query of
+    // `angerNearbyBees` finds them right away.
     let (bees, drops) = run_hive_blast("creeper", blocks::BEE_NEST, Some(GameMode::Survival));
     assert_eq!(bees.len(), 2, "creeper releases both bees from bee_nest");
     assert!(

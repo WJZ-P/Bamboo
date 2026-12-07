@@ -2939,7 +2939,7 @@ impl<'a> World<'a> {
     /// 给一只已经进表的鸡设上 `Chicken.isChickenJockey`（Bamboo 里用它避免自然消失），
     /// 再返回它的 ID 供骑士关系落地。
     pub fn mark_chicken_jockey(&mut self, uid: EntityUid) -> bool {
-        self.level.with_just_spawned(uid, &mut |entity| {
+        self.level.with_entity_mut(uid, &mut |entity| {
             entity.with_mob(|_, mob| {
                 if mob.mob_type == super::entity::mob::MobType::Chicken {
                     mob.chicken_jockey = true;
@@ -3015,7 +3015,7 @@ impl<'a> World<'a> {
             }
             super::entity::mob::spawn::finalize_spawn(self, request.kind, &mut entity, reason);
             if request.kind == super::entity::mob::MobType::Chicken {
-                self.level.with_just_spawned(entity.id, &mut |me| {
+                self.level.with_entity_mut(entity.id, &mut |me| {
                     me.with_mob(|_, mob| mob.chicken_jockey = true);
                 });
             }
@@ -3194,10 +3194,10 @@ impl<'a> World<'a> {
     }
 
     fn link_riding(&mut self, passenger: EntityUid, vehicle: EntityUid) {
-        self.level.with_just_spawned(passenger, &mut |entity| {
+        self.level.with_entity_mut(passenger, &mut |entity| {
             entity.vehicle = Some(vehicle);
         });
-        self.level.with_just_spawned(vehicle, &mut |entity| {
+        self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
         });
     }
@@ -3239,7 +3239,7 @@ impl<'a> World<'a> {
         }
         me.vehicle = Some(vehicle);
         let passenger = me.id;
-        self.level.with_just_spawned(vehicle, &mut |entity| {
+        self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
         });
         self.game_event(
@@ -5719,9 +5719,13 @@ impl<'a> World<'a> {
         found
     }
 
-    /// `addFreshEntity` 之后按 ID 改这个实体。刚生成、还没并进 tick 列表的也找得到。
+    /// 按 ID 改表里的一个实体（这一刻刚生成的也在表里）。回调把它标成 removed 时它当场
+    /// 离表。
+    ///
+    /// Edit one entity in the table by id (one spawned this tick is in it too). When
+    /// the callback marks it removed it leaves the table at once.
     pub fn with_entity_mut(&mut self, id: i32, f: &mut dyn FnMut(&mut Entity)) -> bool {
-        self.level.with_just_spawned(id, f)
+        self.level.with_entity_mut(id, f)
     }
 
     /// 把实体从表里取出来，交给 oracle / 命令做一次 `finalizeSpawn` 之类的整行操作，
@@ -6240,7 +6244,7 @@ impl<'a> World<'a> {
     /// Drops a passenger from its vehicle's list; the passenger's own `vehicle`
     /// link is cleared by [`crate::entity::riding::dismount`].
     pub(crate) fn remove_passenger_from(&mut self, vehicle: EntityUid, passenger: EntityUid) {
-        self.level.with_just_spawned(vehicle, &mut |entity| {
+        self.level.with_entity_mut(vehicle, &mut |entity| {
             entity.passengers.remove_uid(passenger)
         });
     }
@@ -6896,6 +6900,41 @@ mod tests {
                 assert!(world.entity(uid).is_none());
             }
         });
+    }
+
+    /// 骑乘边界照官方 `ServerLevel.tickPassenger`：tick 名单拍好以后才生成、挂到这一刻还没
+    /// tick 的载具上的乘客，载具 tick 时它跟着 `rideTick`（官方 `entityTickList.contains`
+    /// 为真）；它不在开头那份名单里，不会再单独 tick 一次。
+    ///
+    /// The riding boundary follows vanilla `ServerLevel.tickPassenger`: a passenger
+    /// spawned after the tick list was taken and mounted on a vehicle that has not
+    /// ticked yet rides along when the vehicle ticks (`entityTickList.contains` is
+    /// true); it is not on the list taken at the start, so it does not tick twice.
+    #[test]
+    fn a_passenger_spawned_mid_tick_rides_along_with_a_vehicle_yet_to_tick() {
+        use crate::entity::minecart::MinecartKind;
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let cart = world.spawn_entity(Entity::minecart(MinecartKind::Rideable, at));
+        world.level.begin_entity_tick();
+        world.level.begin_path_tick();
+        let uids = world.level.entities_table().tick_rows().0;
+        assert_eq!(uids, [cart]);
+        // 名单拍好之后生成，相当于前面某个实体 tick 时生成的，当场挂上去。
+        // Spawned after the list was taken, as if by an earlier entity's tick.
+        let rider = world.spawn_entity(Entity::cow(at));
+        assert!(world.entity(rider).is_some(), "生成当场入表");
+        world.with_entity_mut(rider, &mut |entity| entity.vehicle = Some(cart));
+        world.with_entity_mut(cart, &mut |entity| entity.passengers.push(rider));
+        world.tick_entity_rows(uids, &[]);
+        assert_eq!(world.entity(cart).unwrap().tick_count, 1);
+        assert_eq!(
+            world.entity(rider).unwrap().tick_count,
+            1,
+            "跟着还没 tick 的载具 rideTick 一次"
+        );
     }
 
     #[test]

@@ -5565,7 +5565,7 @@ fn a_rejected_attack_emits_only_the_nodamage_sound() {
     let region = &mut server.world.islands.region;
     let position = region.players.get(&client.id).unwrap().position();
     let cow = region.entities.spawn(Entity::cow(position));
-    region.entities.with_mut_including_pending(cow, |entity| {
+    region.entities.with_mut(cow, |entity| {
         if let Some(mob) = entity.kind.mob_mut() {
             mob.invulnerable_time = 20;
         }
