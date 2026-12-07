@@ -274,7 +274,9 @@ impl BlockEntity for SculkShriekerEntity {
         let Some(player) = context.source_player else {
             return false;
         };
-        if self.listener.current.is_some() {
+        if self.listener.current.is_some()
+            || crate::game_event::dispatch::is_occluded(world, source, listener_pos)
+        {
             return false;
         }
         self.handle_game_event(event, source, listener_pos, Some(player), now);

@@ -582,6 +582,13 @@ pub struct Entity {
     pub in_water: bool,
     /// `isRemoved()`。
     pub removed: bool,
+    /// `LivingEntity.skipDropExperience` 的实体壳镜像：供 `with_mob` 期间 `me.kind`
+    /// 临时移出时由催发体与 `AwardDeathExperience` 直接读写，退出 `with_mob` 后回写 `Mob`。
+    ///
+    /// Shell mirror of `LivingEntity.skipDropExperience` so catalyst delivery and
+    /// `AwardDeathExperience` can read/set it while `with_mob` has moved `me.kind` out;
+    /// synced back into `Mob` when `with_mob` returns.
+    pub(crate) experience_consumed: bool,
     /// `stuckSpeedMultiplier`：蜘蛛网、细雪压扁位移用的。
     pub(crate) stuck_speed_multiplier: Vec3,
     /// `movementThisTick`：这一 tick 里 `move` 记下的移动。
@@ -665,6 +672,7 @@ impl Entity {
             on_ground_no_blocks: false,
             in_water: false,
             removed: false,
+            experience_consumed: false,
             stuck_speed_multiplier: Vec3::default(),
             movement_this_tick: Vec::new(),
             final_movements: Vec::new(),

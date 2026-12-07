@@ -825,6 +825,7 @@ impl EntityRow {
         };
         let dimensions = kind.dimensions();
         let box_override = kind.box_override();
+        let experience_consumed = kind.mob().is_some_and(|mob| mob.skip_drop_experience);
         let entity = Entity {
             id: public.uid,
             uuid: public.uuid,
@@ -852,6 +853,7 @@ impl EntityRow {
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
+            experience_consumed,
             stuck_speed_multiplier: state.stuck_speed_multiplier,
             movement_this_tick: state.movement_this_tick,
             final_movements: state.final_movements,
@@ -986,6 +988,7 @@ impl Entity {
         };
         let dimensions = kind.dimensions();
         let box_override = kind.box_override();
+        let experience_consumed = kind.mob().is_some_and(|mob| mob.skip_drop_experience);
         Entity {
             id: public.uid,
             uuid: public.uuid,
@@ -1013,6 +1016,7 @@ impl Entity {
             on_ground_no_blocks: state.on_ground_no_blocks,
             in_water: state.in_water,
             removed: public.removed,
+            experience_consumed,
             stuck_speed_multiplier: state.stuck_speed_multiplier,
             movement_this_tick: state.movement_this_tick,
             final_movements: state.final_movements,

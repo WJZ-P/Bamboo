@@ -619,6 +619,8 @@ fn kill(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source: &DamageSour
         context.dying = Some(crate::game_event::dispatch::DyingEntity {
             entity_type: mc_bamboo_data::registries::entity_type::ARMOR_STAND,
             experience: 0,
+            roll: crate::game_event::dispatch::ExperienceRoll::Fixed,
+            should_drop: true,
             last_hurt_by_mob: mob.last_hurt_by_mob,
         });
     }

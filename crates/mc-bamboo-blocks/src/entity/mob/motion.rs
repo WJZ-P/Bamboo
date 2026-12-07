@@ -888,6 +888,11 @@ fn step_on(
             let factor = 0.4 + dy * 0.2;
             me.delta = me.delta.multiply(factor, 1.0, factor);
         }
+    } else if (state.is(blocks::SCULK_SENSOR) || state.is(blocks::CALIBRATED_SCULK_SENSOR))
+        && mob.mob_type != super::MobType::Warden
+        && state.get(crate::state::SCULK_SENSOR_PHASE) == crate::state::SculkSensorPhase::Inactive
+    {
+        ctx.emit(Command::StepOnSculkSensor { pos }, me);
     }
 }
 

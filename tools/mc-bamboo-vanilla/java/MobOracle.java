@@ -399,6 +399,15 @@ public final class MobOracle {
             if (only == null || "creaking_heart_tick".startsWith(only) || only.startsWith("creaking_heart_tick")) {
                 cases += playCreakingHeartTick(official, out, only);
             }
+            if (only == null || "catalyst_mob_xp".startsWith(only) || only.startsWith("catalyst_mob_xp")) {
+                cases += playCatalystMobXp(official, out, only);
+            }
+            if (only == null || "wool_occlusion".startsWith(only) || only.startsWith("wool_occlusion")) {
+                cases += playWoolOcclusion(official, out, only);
+            }
+            if (only == null || "sculk_sensor_step_on".startsWith(only) || only.startsWith("sculk_sensor_step_on")) {
+                cases += playSculkSensorStepOn(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -29868,6 +29877,396 @@ public final class MobOracle {
             }
             frames.append(']');
             out.write("{\"type\":\"creakingHeartTick\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * Sculk catalyst experience consumption when a living mob dies nearby:
+     * verifies `skipDropExperience()` prevents double XP orbs, animal/baby reward rules,
+     * two catalysts consuming only once, wool not occluding catalyst listeners, and a
+     * no-catalyst control.
+     */
+    private static int playCatalystMobXp(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "catalyst_mob_xp_zombie",
+                "catalyst_mob_xp_cow",
+                "catalyst_mob_xp_baby_cow",
+                "catalyst_mob_xp_two_catalysts",
+                "catalyst_mob_xp_wool_between",
+                "catalyst_mob_xp_no_catalyst",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            BlockPos nearCatPos = new BlockPos(6, 63, 1);
+            BlockPos farCatPos = new BlockPos(9, 63, 1);
+            boolean hasCatalyst = !name.equals("catalyst_mob_xp_no_catalyst");
+            boolean twoCatalysts = name.equals("catalyst_mob_xp_two_catalysts");
+            boolean woolBetween = name.equals("catalyst_mob_xp_wool_between");
+
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.mayInteractAnywhere = true;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = 0; x <= 12; x++) {
+                for (int z = -3; z <= 5; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            if (woolBetween) {
+                for (int y = 62; y <= 66; y++) {
+                    for (int z = -2; z <= 4; z++) {
+                        world.blocks.put(BlockPos.asLong(5, y, z), Blocks.WOOL.white().defaultBlockState());
+                    }
+                }
+            }
+            net.minecraft.world.level.block.entity.SculkCatalystBlockEntity nearBe = null;
+            net.minecraft.world.level.block.entity.SculkCatalystBlockEntity farBe = null;
+            if (hasCatalyst) {
+                BlockState catState = Blocks.SCULK_CATALYST.defaultBlockState();
+                world.blocks.put(nearCatPos.asLong(), catState);
+                nearBe = new net.minecraft.world.level.block.entity.SculkCatalystBlockEntity(nearCatPos, catState);
+                nearBe.setLevel(world);
+                world.putBlockEntity(nearBe);
+                world.registerGameEventListener(nearCatPos, nearBe.getListener());
+                net.minecraft.core.SectionPos s = net.minecraft.core.SectionPos.of(nearCatPos);
+                world.getBlockTicks().addContainer(
+                        new net.minecraft.world.level.ChunkPos(s.x(), s.z()),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+            }
+            if (twoCatalysts) {
+                BlockState catState = Blocks.SCULK_CATALYST.defaultBlockState();
+                world.blocks.put(farCatPos.asLong(), catState);
+                farBe = new net.minecraft.world.level.block.entity.SculkCatalystBlockEntity(farCatPos, catState);
+                farBe.setLevel(world);
+                world.putBlockEntity(farBe);
+                world.registerGameEventListener(farCatPos, farBe.getListener());
+            }
+
+            int playerId = FIRST_ID + 1024;
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(1L, 2L), "CatalystMobOracle"), ClientInformation.createDefault());
+            player.setId(playerId);
+            RecordingListener connection = allocate(RecordingListener.class);
+            connection.bytes = new Bytes(official.registries);
+            player.connection = connection;
+            player.setPos(3.5, 64.0, 1.5);
+            world.playersList().add(player);
+            world.tracked.add(player);
+
+            world.nextId = FIRST_ID;
+            LivingEntity victim;
+            if (name.equals("catalyst_mob_xp_cow") || name.equals("catalyst_mob_xp_baby_cow")) {
+                Cow cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                if (name.equals("catalyst_mob_xp_baby_cow")) {
+                    cow.setAge(-24000);
+                }
+                victim = cow;
+            } else {
+                victim = EntityTypes.ZOMBIE.create(world, EntitySpawnReason.COMMAND);
+            }
+            victim.setId(FIRST_ID);
+            victim.setUUID(new UUID(0L, 10L));
+            setRandom(victim, 42L);
+            victim.snapTo(4.5, 64.0, 1.5, 0.0F, 0.0F);
+            victim.setHealth(1.0F);
+            world.tracked.add(victim);
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            world.spawned.clear();
+
+            victim.hurtServer(world, world.damageSources().playerAttack(player), 20.0F);
+
+            int xpOrbs = 0;
+            int xpTotal = 0;
+            for (Entity spawned : world.spawned) {
+                if (spawned instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                    xpOrbs++;
+                    xpTotal += orb.getValue();
+                }
+            }
+            int bloomSoundId = BuiltInRegistries.SOUND_EVENT.getId(
+                    net.minecraft.sounds.SoundEvents.SCULK_CATALYST_BLOOM);
+            int bloomSounds = 0;
+            for (long[] s : world.soundLog) {
+                if ((int) s[0] == bloomSoundId) bloomSounds++;
+            }
+            boolean bloom = hasCatalyst && world.getBlockState(nearCatPos).getValue(
+                    net.minecraft.world.level.block.SculkCatalystBlock.PULSE);
+            boolean farBloom = twoCatalysts && world.getBlockState(farCatPos).getValue(
+                    net.minecraft.world.level.block.SculkCatalystBlock.PULSE);
+            StringBuilder cursors = new StringBuilder("[");
+            if (nearBe != null) {
+                var list = nearBe.getListener().getSculkSpreader().getCursors();
+                for (int i = 0; i < list.size(); i++) {
+                    var c = list.get(i);
+                    if (i > 0) cursors.append(',');
+                    cursors.append('[').append(c.getPos().getX()).append(',').append(c.getPos().getY())
+                            .append(',').append(c.getPos().getZ()).append(',').append(c.getCharge())
+                            .append(']');
+                }
+            }
+            cursors.append(']');
+            StringBuilder farCursors = new StringBuilder("[");
+            if (farBe != null) {
+                var list = farBe.getListener().getSculkSpreader().getCursors();
+                for (int i = 0; i < list.size(); i++) {
+                    var c = list.get(i);
+                    if (i > 0) farCursors.append(',');
+                    farCursors.append('[').append(c.getPos().getX()).append(',').append(c.getPos().getY())
+                            .append(',').append(c.getPos().getZ()).append(',').append(c.getCharge())
+                            .append(']');
+                }
+            }
+            farCursors.append(']');
+
+            out.write("{\"type\":\"catalystMobXp\",\"name\":" + jsonString(name)
+                    + ",\"bloom\":" + bloom
+                    + ",\"farBloom\":" + farBloom
+                    + ",\"bloomSounds\":" + bloomSounds
+                    + ",\"cursors\":" + cursors
+                    + ",\"farCursors\":" + farCursors
+                    + ",\"xpOrbs\":" + xpOrbs
+                    + ",\"xpTotal\":" + xpTotal
+                    + ",\"xpConsumed\":" + victim.wasExperienceConsumed() + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * Wool occlusion check: wool blocks `VibrationSystem.Listener` (sculk sensor, allay
+     * note-block listener), but does NOT block `Allay.JukeboxListener`.
+     */
+    private static int playWoolOcclusion(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "wool_occlusion_allay_jukebox",
+                "wool_occlusion_allay_noteblock",
+                "wool_occlusion_sculk_sensor",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = -2; x <= 8; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            // Full wool wall at x = 3 separating x = 1 and x = 5.
+            for (int y = 62; y <= 68; y++) {
+                for (int z = -3; z <= 3; z++) {
+                    world.blocks.put(BlockPos.asLong(3, y, z), Blocks.WOOL.white().defaultBlockState());
+                }
+            }
+            boolean reacted = false;
+            if (name.equals("wool_occlusion_sculk_sensor")) {
+                BlockPos sensorPos = new BlockPos(5, 64, 0);
+                BlockState sensorState = Blocks.SCULK_SENSOR.defaultBlockState();
+                world.blocks.put(sensorPos.asLong(), sensorState);
+                var be = new net.minecraft.world.level.block.entity.SculkSensorBlockEntity(sensorPos, sensorState);
+                be.setLevel(world);
+                world.putBlockEntity(be);
+                world.registerGameEventListener(sensorPos, be.getListener());
+                net.minecraft.core.SectionPos s = net.minecraft.core.SectionPos.of(sensorPos);
+                world.getBlockTicks().addContainer(
+                        new net.minecraft.world.level.ChunkPos(s.x(), s.z()),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+                world.gameEvent(GameEvent.STEP, new Vec3(1.5, 64.5, 0.5),
+                        new GameEvent.Context(null, null));
+                for (int tick = 1; tick <= 10; tick++) {
+                    world.gameTime = 1000L + tick;
+                    net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                            world, be.getVibrationData(), be.getVibrationUser());
+                }
+                reacted = world.getBlockState(sensorPos).getValue(
+                        net.minecraft.world.level.block.SculkSensorBlock.PHASE)
+                        == net.minecraft.world.level.block.state.properties.SculkSensorPhase.ACTIVE;
+            } else {
+                BlockPos sourcePos = new BlockPos(5, 64, 0);
+                if (name.equals("wool_occlusion_allay_jukebox")) {
+                    world.blocks.put(sourcePos.asLong(), Blocks.JUKEBOX.defaultBlockState());
+                } else {
+                    world.blocks.put(sourcePos.asLong(), Blocks.NOTE_BLOCK.defaultBlockState());
+                }
+                var allay = EntityTypes.ALLAY.create(world, EntitySpawnReason.COMMAND);
+                allay.setId(FIRST_ID);
+                allay.setUUID(new UUID(0L, 20L));
+                allay.snapTo(1.5, 64.5, 0.5, 0.0F, 0.0F);
+                setRandom(allay, 7L);
+                world.tracked.add(allay);
+                allay.updateDynamicGameEventListener((dynamic, level) -> dynamic.add(level));
+                Vec3 at = new Vec3(5.5, 64.5, 0.5);
+                if (name.equals("wool_occlusion_allay_jukebox")) {
+                    world.gameEvent(GameEvent.JUKEBOX_PLAY, at, new GameEvent.Context(null, null));
+                    reacted = allay.isDancing();
+                } else {
+                    world.gameEvent(GameEvent.NOTE_BLOCK_PLAY, at, new GameEvent.Context(null, null));
+                    for (int tick = 1; tick <= 10; tick++) {
+                        world.gameTime = 1000L + tick;
+                        net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                                world, allay.getVibrationData(), allay.getVibrationUser());
+                    }
+                    reacted = allay.getBrain().getMemory(
+                            net.minecraft.world.entity.ai.memory.MemoryModuleType.LIKED_NOTEBLOCK_POSITION)
+                            .isPresent();
+                }
+            }
+            out.write("{\"type\":\"woolOcclusion\",\"name\":" + jsonString(name)
+                    + ",\"reacted\":" + reacted + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * `SculkSensorBlock.stepOn`: stepping on a sculk sensor or calibrated sculk sensor
+     * force-schedules a `STEP` vibration for non-warden entities (including sneaking
+     * players and items), respecting calibrated sensor back signal.
+     */
+    private static int playSculkSensorStepOn(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "sculk_sensor_step_on_cow",
+                "sculk_sensor_step_on_warden",
+                "sculk_sensor_step_on_sneaking_player",
+                "sculk_sensor_step_on_calibrated_blocked",
+                "sculk_sensor_step_on_calibrated_allowed",
+                "sculk_sensor_step_on_item",
+        };
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean calibrated = name.contains("_calibrated_");
+            BlockPos sensorPos = new BlockPos(4, 64, 4);
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.enableGameEvents();
+            world.gameEventLog = new ArrayList<>();
+            world.soundLog = new ArrayList<>();
+            for (int x = 0; x <= 10; x++) {
+                for (int z = 0; z <= 10; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            BlockState sensorState = calibrated
+                    ? Blocks.CALIBRATED_SCULK_SENSOR.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.CalibratedSculkSensorBlock.FACING, Direction.NORTH)
+                    : Blocks.SCULK_SENSOR.defaultBlockState();
+            world.blocks.put(sensorPos.asLong(), sensorState);
+            net.minecraft.world.level.block.entity.SculkSensorBlockEntity sensorBe = calibrated
+                    ? new net.minecraft.world.level.block.entity.CalibratedSculkSensorBlockEntity(sensorPos, sensorState)
+                    : new net.minecraft.world.level.block.entity.SculkSensorBlockEntity(sensorPos, sensorState);
+            sensorBe.setLevel(world);
+            world.putBlockEntity(sensorBe);
+            world.registerGameEventListener(sensorPos, sensorBe.getListener());
+            net.minecraft.core.SectionPos sec = net.minecraft.core.SectionPos.of(sensorPos);
+            world.getBlockTicks().addContainer(
+                    new net.minecraft.world.level.ChunkPos(sec.x(), sec.z()),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+
+            if (calibrated) {
+                // Back of NORTH-facing calibrated sensor is SOUTH (4, 64, 5).
+                int backPower = name.endsWith("_allowed") ? 1 : 2;
+                world.blocks.put(BlockPos.asLong(4, 64, 5), Blocks.REDSTONE_WIRE.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.RedstoneWireBlock.POWER, backPower)
+                        .setValue(net.minecraft.world.level.block.RedstoneWireBlock.NORTH,
+                                net.minecraft.world.level.block.state.properties.RedstoneSide.SIDE)
+                        .setValue(net.minecraft.world.level.block.RedstoneWireBlock.SOUTH,
+                                net.minecraft.world.level.block.state.properties.RedstoneSide.SIDE));
+            }
+
+            Entity stepper = null;
+            ServerPlayer player = null;
+            if (name.equals("sculk_sensor_step_on_sneaking_player")) {
+                player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 3L), "StepOnOracle"), ClientInformation.createDefault());
+                player.setId(FIRST_ID + 1024);
+                RecordingListener connection = allocate(RecordingListener.class);
+                connection.bytes = new Bytes(official.registries);
+                player.connection = connection;
+                player.setPos(4.5, 64.5, 4.5);
+                player.setOnGround(true);
+                player.setShiftKeyDown(true);
+                world.playersList().add(player);
+                world.tracked.add(player);
+            } else if (name.equals("sculk_sensor_step_on_warden")) {
+                var warden = EntityTypes.WARDEN.create(world, EntitySpawnReason.COMMAND);
+                warden.setId(FIRST_ID);
+                warden.setUUID(new UUID(0L, 31L));
+                warden.setNoAi(true);
+                warden.snapTo(4.5, 64.5, 4.5, 0.0F, 0.0F);
+                warden.setOnGround(true);
+                setRandom(warden, 9L);
+                world.tracked.add(warden);
+                stepper = warden;
+            } else if (name.equals("sculk_sensor_step_on_item")) {
+                var item = new net.minecraft.world.entity.item.ItemEntity(
+                        world, 4.5, 64.5, 4.5, new ItemStack(Items.STICK, 1), 0.0, 0.0, 0.0);
+                item.setId(FIRST_ID);
+                item.setOnGround(true);
+                world.tracked.add(item);
+                stepper = item;
+            } else {
+                var cow = EntityTypes.COW.create(world, EntitySpawnReason.COMMAND);
+                cow.setId(FIRST_ID);
+                cow.setUUID(new UUID(0L, 30L));
+                cow.setNoAi(true);
+                cow.snapTo(4.5, 64.5, 4.5, 0.0F, 0.0F);
+                cow.setOnGround(true);
+                setRandom(cow, 9L);
+                world.tracked.add(cow);
+                stepper = cow;
+            }
+
+            world.gameEventLog.clear();
+            world.soundLog.clear();
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 1; tick <= 5; tick++) {
+                world.gameTime = 1000L + tick;
+                if (player != null) {
+                    player.applyEffectsFromBlocks(player.position(), player.position());
+                } else if (stepper != null && !stepper.isRemoved()) {
+                    stepper.commonTick();
+                    stepper.tick();
+                }
+                world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (p, block) -> {
+                    BlockState st = world.getBlockState(p);
+                    if (st.is(block)) {
+                        st.tick(world, p, world.getRandom());
+                    }
+                });
+                net.minecraft.world.level.gameevent.vibrations.VibrationSystem.Ticker.tick(
+                        world, sensorBe.getVibrationData(), sensorBe.getVibrationUser());
+                BlockState st = world.getBlockState(sensorPos);
+                int phase = switch (st.getValue(net.minecraft.world.level.block.SculkSensorBlock.PHASE)) {
+                    case INACTIVE -> 0;
+                    case ACTIVE -> 1;
+                    case COOLDOWN -> 2;
+                };
+                int power = st.getValue(net.minecraft.world.level.block.SculkSensorBlock.POWER);
+                int freq = sensorBe.getLastVibrationFrequency();
+                if (tick > 1) frames.append(',');
+                frames.append('[').append(phase).append(',').append(power).append(',').append(freq).append(']');
+            }
+            frames.append(']');
+
+            out.write("{\"type\":\"sculkSensorStepOn\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames + "}\n");
             written++;
         }

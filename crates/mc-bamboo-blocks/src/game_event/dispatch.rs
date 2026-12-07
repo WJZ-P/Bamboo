@@ -85,15 +85,57 @@ impl EventContext {
     }
 }
 
-/// [`EventContext::dying`]：幽匿催发体要的经验值和最后伤害它的生物，进度要的实体类型。
+/// 活体生物的基础经验计算配方，供催发体和死亡掉落经验在消费瞬间用实体随机源求值。
 ///
-/// [`EventContext::dying`]: the experience and last attacker a sculk catalyst needs, and the
-/// entity type the advancement needs.
+/// Formula for `LivingEntity.getBaseExperienceReward`, evaluated on the entity's RNG
+/// at the exact moment experience is consumed (either by a catalyst or death drops).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExperienceRoll {
+    /// 固定经验（如 0、史莱姆、疣猪兽、猪灵、鸡骑士等）。 / Fixed reward with no RNG draw.
+    #[default]
+    Fixed,
+    /// `Animal` / `WaterAnimal` / `AgeableWaterCreature`：`1 + nextInt(3)`。
+    Animal,
+    /// `SulfurCube` 成年：`1 + nextInt(2)`。
+    SulfurCube,
+    /// `Mob` 怪物分支：在固定基础值上，对 `slots` 件未超 1.0 掉率的装备各加 `1 + nextInt(3)`。
+    Equipment(u8),
+}
+
+impl ExperienceRoll {
+    /// 按官方顺序在给定基础值上从实体随机源抽取经验值。
+    ///
+    /// Sample the experience reward on the entity's RNG in vanilla order.
+    pub fn sample(self, base: i32, random: &mut crate::entity::JavaRandom) -> i32 {
+        match self {
+            Self::Fixed => base,
+            Self::Animal => 1 + random.next_int_bounded(3),
+            Self::SulfurCube => 1 + random.next_int_bounded(2),
+            Self::Equipment(slots) => {
+                let mut total = base;
+                for _ in 0..slots {
+                    total += 1 + random.next_int_bounded(3);
+                }
+                total
+            }
+        }
+    }
+}
+
+/// [`EventContext::dying`]：幽匿催发体要的经验配方、是否满足 `shouldDropExperience`、
+/// 最后伤害它的生物，以及进度要的实体类型。
+///
+/// [`EventContext::dying`]: the experience formula, `shouldDropExperience` flag,
+/// last attacker a sculk catalyst needs, and entity type the advancement needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DyingEntity {
     pub entity_type: i32,
-    /// `getExperienceReward` 的已建模部分（`xpReward`）。
+    /// `getExperienceReward` 的固定基础值（或静态事件里直接给出的经验）。
     pub experience: i32,
+    /// `getBaseExperienceReward` 的随机抽取部分。
+    pub roll: ExperienceRoll,
+    /// `LivingEntity.shouldDropExperience()`。
+    pub should_drop: bool,
     /// `getLastHurtByMob()`。
     pub last_hurt_by_mob: Option<crate::entity::EntityUid>,
 }
@@ -429,26 +471,27 @@ impl World<'_> {
     }
 
     /// 把一条投递交给具体的监听者。方块实体临时取出：每个监听者先在
-    /// [`crate::BlockEntity::receive_vibration`] 里按振动规则记候选，
-    /// 不匹配时再走 [`crate::BlockEntity::receive_game_event`] 的即时处理，
-    /// 和官方 `GameEventListener.handleGameEvent` 一样。
-    pub(crate) fn deliver_game_event(&mut self, delivery: Delivery) -> bool {
+    /// [`crate::BlockEntity::receive_vibration`] 里按振动规则记候选（含羊毛遮挡），
+    /// 不匹配时再走 [`crate::BlockEntity::receive_game_event`] 的即时处理（催发体
+    /// 与悦灵唱片机监听者不做羊毛遮挡），和官方 `GameEventListener.handleGameEvent` 一样。
+    pub(crate) fn deliver_game_event(
+        &mut self,
+        delivery: Delivery,
+        source_entity: Option<&mut crate::entity::Entity>,
+    ) -> bool {
         let event = delivery.event;
         let context = delivery.context;
         let source = delivery.source;
         let listener_pos = delivery.position;
         let now = self.game_time();
         self.avoid_vibration(&delivery);
-        if is_occluded(self, source, listener_pos) {
-            return false;
-        }
         match delivery.listener {
             ListenerRef::BlockEntity(pos) => {
                 let Some((id, mut entity)) = self.level_mut().take_block_entity_at(pos) else {
                     return false;
                 };
                 let vib = entity.receive_vibration(self, event, source, listener_pos, context, now);
-                let direct = !vib && entity.receive_game_event(self, &delivery);
+                let direct = !vib && entity.receive_game_event(self, &delivery, source_entity);
                 self.level_mut().put_block_entity(pos, id, entity);
                 if vib || direct {
                     self.level_mut().wake_block_entity(pos);
@@ -456,8 +499,8 @@ impl World<'_> {
                 direct
             }
             ListenerRef::Entity(uid) => {
-                // `Allay$JukeboxListener`：唱片机事件不进振动候选池，当场改跳舞状态。
-                // `Allay$JukeboxListener`: jukebox events update dancing immediately.
+                // `Allay$JukeboxListener`：唱片机事件不进振动候选池、也不受羊毛遮挡，当场改跳舞状态。
+                // `Allay$JukeboxListener`: jukebox events are not occluded by wool and update dancing immediately.
                 if matches!(event, GameEvent::JukeboxPlay | GameEvent::JukeboxStopPlay)
                     && let Some(allay) = self.entity(uid).as_ref().and_then(|e| e.kind.mob())
                     && allay.mob_type == crate::entity::mob::MobType::Allay
@@ -477,11 +520,12 @@ impl World<'_> {
                     }
                     return false;
                 }
-                // `VibrationSystem.Listener.handleGameEvent`：记成候选，到达时由实体自己的
-                // `VibrationSystem.Ticker` 回调 `User.onReceiveVibration`。
+                // `VibrationSystem.Listener.handleGameEvent`：先校验事件、再判羊毛遮挡，
+                // 通过后记成候选，到达时由实体自己的 `VibrationSystem.Ticker` 回调 `User.onReceiveVibration`。
                 //
-                // `VibrationSystem.Listener.handleGameEvent`: record a candidate; the
-                // entity's own `VibrationSystem.Ticker` fires `User.onReceiveVibration`.
+                // `VibrationSystem.Listener.handleGameEvent`: validate event, then check wool
+                // occlusion, then record a candidate; the entity's own `VibrationSystem.Ticker`
+                // fires `User.onReceiveVibration`.
                 let uuid_of = |uid| {
                     if uid < crate::entity::FIRST_ENTITY_ID {
                         self.level().player_view(uid)?.uuid
@@ -525,7 +569,7 @@ impl World<'_> {
                     })
                     .unwrap_or((false, true));
                 let valid_event = !is_allay || (event.in_allay_can_listen_tag() && can_receive);
-                if !valid_event {
+                if !valid_event || is_occluded(self, source, listener_pos) {
                     return false;
                 }
                 let mut record = |entity: &mut crate::entity::Entity| {

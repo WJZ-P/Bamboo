@@ -1534,6 +1534,21 @@ impl<'a> World<'a> {
         source: Vec3,
         context: crate::game_event::dispatch::EventContext,
     ) {
+        self.game_event_for_entity(event, source, context, None);
+    }
+
+    /// 带离表源实体的游戏事件投递：实体命令落地期间 `me` 暂不在实体表里，
+    /// 催发体监听者通过 `source_entity` 直接读写 `skip_drop_experience` 与实体随机源。
+    ///
+    /// Game-event dispatch with an optional detached source entity so catalyst listeners
+    /// can read and mark `skip_drop_experience` and draw from the entity's RNG in place.
+    pub(crate) fn game_event_for_entity(
+        &mut self,
+        event: crate::game_event::GameEvent,
+        source: Vec3,
+        context: crate::game_event::dispatch::EventContext,
+        mut source_entity: Option<&mut crate::entity::Entity>,
+    ) {
         #[cfg(any(test, feature = "oracle-samples"))]
         {
             self.level.record_game_event(event, source, context);
@@ -1552,7 +1567,7 @@ impl<'a> World<'a> {
                 delivery.context.dying = None;
             }
             let had_dying = delivery.context.dying.is_some();
-            if self.deliver_game_event(delivery)
+            if self.deliver_game_event(delivery, source_entity.as_deref_mut())
                 && event == crate::game_event::GameEvent::EntityDie
                 && had_dying
             {

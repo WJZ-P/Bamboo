@@ -559,9 +559,21 @@ impl Entity {
                 });
             }
         }
-        // `stepOn` 是台阶上方的方块给实体施加的效果，这两个实体用不到。
+        // `Entity.applyEffectsFromBlocks`：`onGround` 时以 `getOnPosLegacy`（offset 0.2）
+        // 调 `Block.stepOn`。非生物实体里只需要处理未激活的幽匿 / 校频幽匿感测体。
+        let sculk_sensor_step = if self.on_ground {
+            let pos = self.on_pos(world, 0.2);
+            let state = world.block_state(pos);
+            ((state.is(blocks::SCULK_SENSOR) || state.is(blocks::CALIBRATED_SCULK_SENSOR))
+                && state.get(crate::state::SCULK_SENSOR_PHASE)
+                    == crate::state::SculkSensorPhase::Inactive)
+                .then_some(pos)
+        } else {
+            None
+        };
         let movements = std::mem::take(&mut self.final_movements);
-        let triggers = self.check_inside_blocks(world, &movements);
+        let mut triggers = self.check_inside_blocks(world, &movements);
+        triggers.sculk_sensor_step = sculk_sensor_step;
         self.final_movements = movements;
         triggers
     }
@@ -785,6 +797,7 @@ impl Entity {
 pub(crate) struct InsideTriggers {
     cells: Vec<(BlockPos, BlockState)>,
     portals: Vec<(BlockPos, PortalKind)>,
+    sculk_sensor_step: Option<BlockPos>,
 }
 
 impl InsideTriggers {
@@ -792,6 +805,9 @@ impl InsideTriggers {
     ///
     /// Send through `ctx`. A minecart calls this after its `kind` is back.
     pub(crate) fn emit(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
+        if let Some(pos) = self.sculk_sensor_step {
+            ctx.emit(Command::StepOnSculkSensor { pos }, me);
+        }
         for (pos, kind) in self.portals {
             me.enter_portal(pos, kind, |delay| ctx.enter_end_gateway(pos, delay));
         }

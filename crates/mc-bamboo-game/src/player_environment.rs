@@ -512,6 +512,19 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     let in_powder = body.iter().any(|(state, _)| state.is(blocks::POWDER_SNOW));
     let victim_died = player.combat_memory.victim_died(region);
     let on_magma = player.on_ground && below_state.is(blocks::MAGMA_BLOCK);
+    let sculk_sensor_step = if player.on_ground && !player.motion.no_physics {
+        let pos =
+            mc_bamboo_blocks::entity::on_pos(position, player.motion.supporting_block, 0.2, |p| {
+                view.state(p)
+            });
+        let st = view.state(pos);
+        ((st.is(blocks::SCULK_SENSOR) || st.is(blocks::CALIBRATED_SCULK_SENSOR))
+            && st.get(mc_bamboo_blocks::state::SCULK_SENSOR_PHASE)
+                == mc_bamboo_blocks::state::SculkSensorPhase::Inactive)
+            .then_some((pos, st, player.uuid))
+    } else {
+        None
+    };
     // `LivingEntity.baseTick`：`isInWall()` 时扣 `inWall`，否则只有玩家才看世界边界。
     // `LivingEntity.baseTick`: `isInWall()` takes `inWall`; otherwise only players check
     // the world border.
@@ -646,6 +659,19 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     }
     if on_magma {
         hurt(region, id, DamageKind::HotFloor, 1.0);
+    }
+    if let Some((pos, state, uuid)) = sculk_sensor_step {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        mc_bamboo_blocks::behaviour::misc::sculk_entity::step_on(
+            &mut world,
+            pos,
+            state,
+            position,
+            Some(id.0),
+            Some(id.0),
+            Some(*uuid.as_bytes()),
+        );
     }
 }
 

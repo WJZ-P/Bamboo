@@ -348,6 +348,7 @@ impl BlockEntity for SculkSensorEntity {
         let source_block = BlockPos::containing(source);
         if self.listener.current.is_some()
             || !self.can_receive_vibration(world, event, source_block)
+            || crate::game_event::dispatch::is_occluded(world, source, listener_pos)
         {
             return false;
         }
@@ -372,6 +373,58 @@ impl BlockEntity for SculkSensorEntity {
 
     fn write_additional(&self) -> std::result::Result<Vec<(String, Tag)>, Error> {
         Ok(self.additional())
+    }
+}
+
+/// `SculkSensorBlock.stepOn`：实体踩在未激活的幽匿 / 校频幽匿感测体上时，
+/// 校验 `canReceiveVibration(..., STEP, Context.of(state))` 后直接调
+/// `forceScheduleVibration` 记入 `STEP` 候选，绕过潜行与羊毛遮挡检查。
+///
+/// `SculkSensorBlock.stepOn`: when a non-warden entity stands on an inactive sculk or
+/// calibrated sculk sensor, check `canReceiveVibration(..., STEP, Context.of(state))` and
+/// `forceScheduleVibration` a `STEP` candidate, bypassing sneak and wool checks.
+pub fn step_on(
+    world: &mut World<'_>,
+    pos: BlockPos,
+    state: BlockState,
+    entity_pos: Vec3,
+    source_player: Option<crate::entity::EntityUid>,
+    source_entity: Option<crate::entity::EntityUid>,
+    source_uuid: Option<[u8; 16]>,
+) {
+    if !(state.is(blocks::SCULK_SENSOR) || state.is(blocks::CALIBRATED_SCULK_SENSOR))
+        || state.get(SCULK_SENSOR_PHASE) != SculkSensorPhase::Inactive
+    {
+        return;
+    }
+    let Some((id, mut entity)) = world.level_mut().take_block_entity_at(pos) else {
+        return;
+    };
+    let mut scheduled = false;
+    if let Some(sensor) = entity.as_any_mut().downcast_mut::<SculkSensorEntity>()
+        && sensor.can_receive_vibration(world, GameEvent::Step, pos)
+    {
+        let listener_pos = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        let info = VibrationInfo {
+            event: GameEvent::Step,
+            distance: entity_pos.distance_to_sqr(listener_pos).sqrt() as f32,
+            pos: entity_pos,
+            source_player,
+            source_entity,
+            projectile_owner: None,
+            source_uuid,
+            projectile_owner_uuid: None,
+        };
+        vibration::add_candidate(&mut sensor.listener, info, world.game_time(), &mut || {});
+        scheduled = true;
+    }
+    world.level_mut().put_block_entity(pos, id, entity);
+    if scheduled {
+        world.level_mut().wake_block_entity(pos);
     }
 }
 

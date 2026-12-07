@@ -534,7 +534,9 @@ pub(super) fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
     if time > 150 && time % 5 == 0 && drops {
         ctx.emit(
             Command::AwardDeathExperience {
-                amount: mth::floor_f32(total as f32 * 0.08),
+                base: mth::floor_f32(total as f32 * 0.08),
+                roll: crate::game_event::dispatch::ExperienceRoll::Fixed,
+                ignore_consumed: true,
             },
             me,
         );
@@ -559,7 +561,9 @@ pub(super) fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
         if drops {
             ctx.emit(
                 Command::AwardDeathExperience {
-                    amount: mth::floor_f32(total as f32 * 0.2),
+                    base: mth::floor_f32(total as f32 * 0.2),
+                    roll: crate::game_event::dispatch::ExperienceRoll::Fixed,
+                    ignore_consumed: true,
                 },
                 me,
             );
