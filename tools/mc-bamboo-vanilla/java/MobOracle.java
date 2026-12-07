@@ -31149,14 +31149,14 @@ public final class MobOracle {
      * `activateMinecart`。TNT 矿车 `fuse < 0` 时 `primeFuse(null)`：`TNT_EXPLODES` 关时直接返回，
      * 否则引信 80、广播实体事件 70、不静音时在矿车位置放 `TNT_PRIMED`（方块音源，1 / 1）；已点燃的
      * 不再点。普通矿车 `ejectPassengers`，乘客从自己发 `ENTITY_DISMOUNT`，位置是矿车的。比每刻的实体
-     * 事件、声音、游戏事件和引信，两侧只滤掉矿车移动的 STEP。
+     * 事件、声音、游戏事件和引信，两侧不滤事件（矿车移动的 STEP 也比）。
      *
      * A cart crossing a powered activator rail: `OldMinecartBehavior.tick` calls
      * `activateMinecart` after `moveAlongTrack`. A TNT cart with `fuse < 0` runs `primeFuse(null)`:
      * nothing when `TNT_EXPLODES` is off, else fuse 80, entity event 70 and, unless silent,
      * `TNT_PRIMED` at the cart (blocks, 1 / 1); a lit cart is left alone. A rideable cart ejects its
      * passenger, who posts `ENTITY_DISMOUNT` at the cart's position. Compares per-tick entity
-     * events, sounds, game events and the fuse; both sides drop only the cart's STEP.
+     * events, sounds, game events and the fuse; neither side filters events, cart STEP included.
      */
     private static int playMinecartActivate(Official official, Writer out, String only) throws Exception {
         String[] names = {
@@ -31243,9 +31243,6 @@ public final class MobOracle {
                     for (String ev : world.gameEventSourceLog) {
                         int bar = ev.indexOf('|');
                         int at = ev.indexOf('@');
-                        // 矿车移动发的 STEP 不在本题范围，两侧都滤掉。
-                        // STEP from cart movement is out of scope here; both sides drop it.
-                        if (ev.substring(0, bar).equals("minecraft:step")) continue;
                         int source = Integer.parseInt(ev.substring(bar + 1, at));
                         String label = source == -1 ? "none"
                                 : source == FIRST_ID ? "cart"

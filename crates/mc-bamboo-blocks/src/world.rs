@@ -5497,7 +5497,9 @@ impl<'a> World<'a> {
                 crate::entity::EntityKind::Item(_)
                 | crate::entity::EntityKind::ExperienceOrb(_)
                 | crate::entity::EntityKind::FallingBlock(_)
-                | crate::entity::EntityKind::Tnt(_) => entity.move_entity(&mut ctx, movement),
+                | crate::entity::EntityKind::Tnt(_) => {
+                    entity.move_entity(&mut ctx, movement);
+                }
                 _ => {}
             }
         }

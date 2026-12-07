@@ -18,6 +18,7 @@ use crate::{
         Entity, EntityKind, EntityUid, KindPublic, PrimedTnt,
         ctx::{BlockView, Command, EntityCtx},
         mob::{MobType, living},
+        physics::Moved,
     },
     game_event::{GameEvent, dispatch::EventContext},
     state::{POWERED, RAIL_SHAPE, RailShape},
@@ -200,6 +201,11 @@ pub struct Minecart {
     /// 命令方块矿车独有的状态。 / State held by command block carts.
     pub command_block: Option<CommandBlock>,
     pub(crate) spawner: Option<Box<BaseSpawner>>,
+    /// `Entity.moveDist`：移动事件累计的距离，不存档。
+    /// `Entity.moveDist`: distance accumulated for movement events, not saved.
+    pub(crate) move_dist: f32,
+    /// `Entity.nextStep`，初值 1，不存档。 / `Entity.nextStep`, starts at 1, not saved.
+    pub(crate) next_step: f32,
 }
 
 impl Minecart {
@@ -233,6 +239,8 @@ impl Minecart {
             rider_intent: Vec3::default(),
             command_block: (kind == MinecartKind::CommandBlock).then(CommandBlock::default),
             spawner: (kind == MinecartKind::Spawner).then(Box::default),
+            move_dist: 0.0,
+            next_step: 1.0,
         }
     }
 
@@ -849,7 +857,7 @@ fn move_along_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCt
         0.0,
         (factor * v.z).clamp(-max, max),
     );
-    move_minecart(me, ctx, movement);
+    move_minecart(me, cart, ctx, movement);
     let view = ctx.blocks();
 
     if first[1] != 0
@@ -907,7 +915,7 @@ fn move_along_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCt
 /// `AbstractMinecart.comeOffTrack`：出轨后的普通物理。
 ///
 /// `AbstractMinecart.comeOffTrack`: ordinary physics off the rails.
-fn come_off_track(me: &mut Entity, cart: &Minecart, ctx: &mut dyn EntityCtx) {
+fn come_off_track(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx) {
     let max = max_speed(me, cart);
     let v = me.delta;
     me.delta = Vec3::new(v.x.clamp(-max, max), v.y, v.z.clamp(-max, max));
@@ -915,13 +923,13 @@ fn come_off_track(me: &mut Entity, cart: &Minecart, ctx: &mut dyn EntityCtx) {
         me.delta = me.delta.scale(0.5);
     }
     let movement = me.delta;
-    move_minecart(me, ctx, movement);
+    move_minecart(me, cart, ctx, movement);
     if !me.on_ground {
         me.delta = me.delta.scale(0.95);
     }
 }
 
-fn move_minecart(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
+fn move_minecart(me: &mut Entity, cart: &mut Minecart, ctx: &mut dyn EntityCtx, movement: Vec3) {
     let view = ctx.blocks();
     let multiplier = me.stuck_speed_multiplier;
     let swept = if multiplier.length_sqr() > 1.0e-7 {
@@ -969,7 +977,45 @@ fn move_minecart(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
             colliders.push(bounds_player);
         }
     });
-    me.move_entity_with_colliders(ctx, movement, &colliders);
+    let moved = me.move_entity_with_colliders(ctx, movement, &colliders);
+    // `Entity.move`：矿车是 `MovementEmission.EVENTS`，不是乘客时发 `STEP` / `SWIM`。
+    // `Entity.move`: carts are `MovementEmission.EVENTS` and post `STEP` / `SWIM` unless riding.
+    if let Some(moved) = moved
+        && me.vehicle.is_none()
+    {
+        let event = me.movement_events(
+            ctx.blocks(),
+            (&mut cart.move_dist, &mut cart.next_step),
+            cart.on_rails,
+            &moved,
+        );
+        me.emit_movement_event(ctx, event);
+    }
+}
+
+/// 不在自己一刻里的 `Entity.move`（活塞、潜影贝推）：矿车状态还在 `kind` 里。
+///
+/// `Entity.move` outside the cart's own tick (pistons, shulkers): the cart state is still in
+/// `kind`.
+pub(super) fn emit_movement_in_kind(me: &mut Entity, ctx: &mut dyn EntityCtx, moved: &Moved) {
+    let EntityKind::Minecart(cart) = &me.kind else {
+        return;
+    };
+    if me.vehicle.is_some() {
+        return;
+    }
+    let (mut move_dist, mut next_step) = (cart.move_dist, cart.next_step);
+    let event = me.movement_events(
+        ctx.blocks(),
+        (&mut move_dist, &mut next_step),
+        cart.on_rails,
+        moved,
+    );
+    if let EntityKind::Minecart(cart) = &mut me.kind {
+        cart.move_dist = move_dist;
+        cart.next_step = next_step;
+    }
+    me.emit_movement_event(ctx, event);
 }
 
 fn player_bounds(player: &super::ctx::PlayerView) -> Aabb {
@@ -1040,7 +1086,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             primed = activate_minecart(&mut cart, powered, ctx);
         }
     } else {
-        come_off_track(me, &cart, ctx);
+        come_off_track(me, &mut cart, ctx);
     }
     let detectors = detector_rails(ctx.blocks(), me);
     let inside = me.apply_effects_from_blocks(ctx.blocks());
