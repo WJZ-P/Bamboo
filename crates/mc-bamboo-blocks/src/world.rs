@@ -6337,7 +6337,19 @@ impl<'a> World<'a> {
         }
         self.level.end_entity_tick();
         self.run_pathfinding_phase();
-        let departed = self.level.entities_table_mut().log_departures(false);
+        let mut departed = self.level.entities_table_mut().log_departures(false);
+        // 轮到之后才被别的实体丢掉的（uid 更小、先 tick 过的被后面的并掉），快照里换成
+        // 它离场那一刻的样子，和官方这一拍结束时看到的一样。
+        // One discarded by another entity after its own turn (a smaller uid merged away
+        // by a later one) shows as it was when it left, as vanilla sees it at the end
+        // of the tick.
+        if !departed.is_empty() {
+            for entry in &mut after {
+                if let Some(at) = departed.iter().position(|gone| gone.id == entry.id) {
+                    *entry = departed.swap_remove(at);
+                }
+            }
+        }
         // 表里还在、这一拍没 tick 过的（新生成的）按 uid 升序接在后面：只克隆这几行，
         // 不再把整张表克隆一遍再逐个和 `after` 比。这一拍生成、又在这一拍离场的也在里面。
         // The rows still in the table that did not tick this step (new spawns) follow in
