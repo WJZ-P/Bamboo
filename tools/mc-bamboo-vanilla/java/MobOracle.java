@@ -417,6 +417,9 @@ public final class MobOracle {
             if (only == null || "wind_charge_last_hurt".startsWith(only) || only.startsWith("wind_charge_last_hurt")) {
                 cases += playWindChargeLastHurt(official, out, only);
             }
+            if (only == null || "boat_bubble".startsWith(only) || only.startsWith("boat_bubble")) {
+                cases += playBoatBubble(official, out, only);
+            }
             if (only == null || "witch_throw".startsWith(only)) {
                 OracleWitch.checkAim(official);
                 playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
@@ -30579,6 +30582,93 @@ public final class MobOracle {
                     + ",\"targetHealthBits\":" + targetHealthBits
                     + ",\"lastHurt\":" + lastHurt
                     + ",\"lastHurtAge\":" + lastHurtAge + "}\n");
+            written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * 船在气泡柱上：`BubbleColumnBlock.entityInside` 在上方没有碰撞箱和流体的顶格调
+     * `AbstractBoat.onAboveBubbleColumn`，每次先取 `nextInt(100)`，中了再取三个 float 并发
+     * `SPLASH`；`applyEffectsFromBlocks` 一刻调两次，每个顶格各一次；更深的格子走
+     * `Entity.onInsideBubbleColumn`。往上的柱子把船弹出水面，落回时 `doWaterSplashEffect`。
+     * 比每刻的位置和速度、事件（刻、名字、有无来源），最后再从船的随机源取一个数。
+     *
+     * A boat on bubble columns: `BubbleColumnBlock.entityInside` calls
+     * `AbstractBoat.onAboveBubbleColumn` on top cells, which draws `nextInt(100)` each time and
+     * on a hit three floats plus `SPLASH`; `applyEffectsFromBlocks` runs twice a tick. Deeper
+     * cells take `Entity.onInsideBubbleColumn`. Compares positions, velocities, events and one
+     * final draw from the boat's random.
+     */
+    private static int playBoatBubble(Official official, Writer out, String only) throws Exception {
+        String[] names = {"boat_bubble_up", "boat_bubble_down", "boat_bubble_edge"};
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean down = name.equals("boat_bubble_down");
+            boolean edge = name.equals("boat_bubble_edge");
+            FakeLevel world = FakeLevel.create(official);
+            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            world.gameTime = 1000L;
+            world.gameEventDetailLog = new ArrayList<>();
+            BlockState column = Blocks.BUBBLE_COLUMN.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.BubbleColumnBlock.DRAG_DOWN, down);
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    boolean inColumn = edge ? x == 0 && z == 0 : Math.abs(x) <= 1 && Math.abs(z) <= 1;
+                    BlockState floor = !inColumn ? Blocks.STONE.defaultBlockState()
+                            : down ? Blocks.MAGMA_BLOCK.defaultBlockState() : Blocks.SOUL_SAND.defaultBlockState();
+                    world.blocks.put(BlockPos.asLong(x, 60, z), floor);
+                    for (int y = 61; y <= 64; y++) {
+                        world.blocks.put(BlockPos.asLong(x, y, z),
+                                inColumn ? column : Blocks.WATER.defaultBlockState());
+                    }
+                }
+            }
+            world.nextId = FIRST_ID;
+            var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
+                    EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
+            boat.setPos(edge ? 1.0 : 0.5, 64.9, 0.5);
+            boat.setId(FIRST_ID);
+            setRandom(boat, 4242L);
+            world.tracked.add(boat);
+
+            StringBuilder frames = new StringBuilder("[");
+            List<String> events = new ArrayList<>();
+            int ticks = 240;
+            for (int tick = 1; tick <= ticks; tick++) {
+                world.gameTime = 1000L + tick;
+                int before = world.gameEventDetailLog.size();
+                boat.commonTick();
+                boat.tick();
+                for (int i = before; i < world.gameEventDetailLog.size(); i++) {
+                    String ev = world.gameEventDetailLog.get(i);
+                    String[] parts = ev.substring(0, ev.indexOf('@')).split("\\|");
+                    events.add(tick + ":" + parts[0] + ":" + parts[1]);
+                }
+                Vec3 pos = boat.position();
+                Vec3 delta = boat.getDeltaMovement();
+                if (tick > 1) frames.append(',');
+                frames.append('[').append(Double.doubleToRawLongBits(pos.x))
+                        .append(',').append(Double.doubleToRawLongBits(pos.y))
+                        .append(',').append(Double.doubleToRawLongBits(pos.z))
+                        .append(',').append(Double.doubleToRawLongBits(delta.x))
+                        .append(',').append(Double.doubleToRawLongBits(delta.y))
+                        .append(',').append(Double.doubleToRawLongBits(delta.z))
+                        .append(',').append(randomSeed(boat)).append(']');
+            }
+            frames.append(']');
+            StringBuilder eventsJson = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) eventsJson.append(',');
+                eventsJson.append(jsonString(events.get(i)));
+            }
+            eventsJson.append(']');
+            out.write("{\"type\":\"boatBubble\",\"name\":" + jsonString(name)
+                    + ",\"frames\":" + frames
+                    + ",\"events\":" + eventsJson
+                    + ",\"nextRandom\":" + boat.getRandom().nextInt() + "}\n");
             written++;
         }
         out.flush();

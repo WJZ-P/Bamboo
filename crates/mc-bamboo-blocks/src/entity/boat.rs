@@ -18,8 +18,8 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
-    shape::{Aabb, CollisionContext},
-    state::{DRAG, FluidState, SupportType},
+    shape::{self, Aabb, CollisionContext},
+    state::{FluidState, SupportType},
 };
 
 use super::{
@@ -575,7 +575,16 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 
     // 官方 `Entity.tick()` 的 `updateFluidInteraction`（super.tick）在
     // `floatBoat` 之前：水流先加进 delta，再被 `floatBoat` 的阻力乘一次。
-    apply_water_current(&mut boat, me, view);
+    if apply_water_current(&mut boat, me, view) {
+        // `doWaterSplashEffect`：服务端只剩随机数和 `gameEvent(SPLASH)`，来源是船自己。
+        // `doWaterSplashEffect`: on the server only the draws and `gameEvent(SPLASH)` from
+        // the boat itself remain.
+        super::mob::motion::splash(me);
+        super::mob::motion::emit_splash(me, ctx);
+    }
+    // `baseTick` 末尾 `firstTick = false`。 / `baseTick` ends with `firstTick = false`.
+    me.first_tick = false;
+    let view = ctx.blocks();
 
     // 服务端 `isLocalInstanceAuthoritative()` = `!isClientAuthoritative()`，后者
     // 只在控制者是玩家时为真。无人 / 动物控制的船由服务端跑 `floatBoat` + `move`。
@@ -591,10 +600,18 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         boat.delta_rotation = 0.0;
     }
 
-    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
-    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
+    // `applyEffectsFromBlocks()` 调两次，每次都对穿过的气泡柱格子调 `entityInside`。
+    // `applyEffectsFromBlocks()` runs twice, each time calling `entityInside` on the
+    // bubble-column cells it crosses.
+    for _ in 0..2 {
+        let mut triggers = me.apply_effects_from_blocks(ctx.blocks());
+        let columns = triggers.take_bubble_columns();
+        triggers.emit(me, ctx);
+        for (pos, down) in columns {
+            bubble_column_inside(&mut boat, me, ctx, pos, down);
+        }
+    }
     let view = ctx.blocks();
-    detect_bubble_column(&mut boat, me, view);
     // 官方 `Entity.baseTick` 的岩浆 / 火：每刻调一次 `hurtServer`
     // （岩浆 4.0、火 1.0），伤害累计到阈值就破坏并掉物品。
     let (env_amount, env_hits) = environment_damage(me, view);
@@ -957,26 +974,76 @@ fn float_boat(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView, had_status
     }
 }
 
-/// `onAboveBubbleColumn`：船所在格子里有气泡柱时记下方向并起泡。
-fn detect_bubble_column(boat: &mut Boat, me: &Entity, view: &dyn BlockView) {
-    let bb = me.bounding_box();
-    let (x0, x1) = (mth::floor(bb.min_x), mth::ceil(bb.max_x));
-    let (y0, y1) = (mth::floor(bb.min_y), mth::ceil(bb.max_y));
-    let (z0, z1) = (mth::floor(bb.min_z), mth::ceil(bb.max_z));
-    for x in x0..x1 {
-        for y in y0..y1 {
-            for z in z0..z1 {
-                let state = view.block_state(BlockPos::new(x, y, z));
-                if state.is(blocks::BUBBLE_COLUMN) {
-                    boat.is_above_bubble_column = true;
-                    boat.bubble_column_direction_is_down = state.get(DRAG);
-                    if boat.bubble_time == 0 {
-                        boat.bubble_time = BUBBLE_TIME;
-                    }
-                }
-            }
+/// `BubbleColumnBlock.entityInside`：上方没有碰撞箱也没有流体时是 `onAboveBubbleColumn`，
+/// 否则是 `Entity.onInsideBubbleColumn`（船没覆写）。
+///
+/// `BubbleColumnBlock.entityInside`: `onAboveBubbleColumn` when the block above has neither
+/// a collision shape nor a fluid, otherwise `Entity.onInsideBubbleColumn` (not overridden).
+fn bubble_column_inside(
+    boat: &mut Boat,
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    pos: BlockPos,
+    down: bool,
+) {
+    let view = ctx.blocks();
+    let above = pos.above();
+    let open_above =
+        shape::collision_boxes(view.block_state(above), above, CollisionContext::Empty).is_empty()
+            && view.fluid_state(above).is_empty();
+    if !open_above {
+        // `handleOnInsideBubbleColumn`：`canSimulateMovement()` 对船就是控制者不是玩家。
+        // `handleOnInsideBubbleColumn`: for a boat `canSimulateMovement()` means no player drives.
+        if !first_passenger_is_player(me) {
+            let y = if down {
+                mth::java_max(-0.3, me.delta.y - 0.03)
+            } else {
+                mth::java_min(0.7, me.delta.y + 0.06)
+            };
+            me.delta = Vec3::new(me.delta.x, y, me.delta.z);
         }
+        me.reset_fall_distance();
+        return;
     }
+    // `AbstractBoat.onAboveBubbleColumn`。
+    boat.is_above_bubble_column = true;
+    boat.bubble_column_direction_is_down = down;
+    if boat.bubble_time == 0 {
+        boat.bubble_time = BUBBLE_TIME;
+    }
+    // `AbstractBoat.isUnderWater()` 覆写成看这一刻的 `status`。
+    // `AbstractBoat.isUnderWater()` is overridden to read this tick's `status`.
+    if matches!(boat.status, Status::UnderWater | Status::UnderFlowingWater) {
+        return;
+    }
+    if me.random.next_int_bounded(100) != 0 {
+        return;
+    }
+    // 服务端的 `playLocalSound` 和 `addParticle` 什么都不做，但参数照样取了三次随机：
+    // 音调、粒子 x、粒子 z。
+    // On the server `playLocalSound` and `addParticle` do nothing, yet their arguments
+    // still draw three floats: the pitch, the particle x and the particle z.
+    let _ = me.random.next_float();
+    let _ = me.random.next_float();
+    let _ = me.random.next_float();
+    // `gameEvent(SPLASH, getControllingPassenger())`：船的控制者只可能是第一名玩家乘客。
+    // A boat's controlling passenger can only be a first passenger that is a player.
+    let source_entity = me
+        .passengers
+        .first()
+        .copied()
+        .filter(|_| first_passenger_is_player(me));
+    ctx.emit(
+        Command::GameEvent {
+            event: crate::game_event::GameEvent::Splash,
+            position: me.position,
+            context: crate::game_event::dispatch::EventContext {
+                source_entity,
+                ..Default::default()
+            },
+        },
+        me,
+    );
 }
 
 /// `tickBubbleColumn`：气泡时间到点后施加向上 / 向下的气泡冲量。
@@ -1028,7 +1095,12 @@ fn handle_bubble_column_effect(me: &mut Entity, down: bool) {
 /// accumulate `flow_vector`, scale by the accumulated (Java max) fluid height
 /// below 0.4, and apply the current. It also records the two separate
 /// `isInFluid(WATER)` and `isEyeInFluid(WATER)` states.
-fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) {
+///
+/// 返回这一刻是否刚碰到水（`!wasTouchingWater && !firstTick`），调用方据此溅水。
+/// Returns whether the boat just touched water (`!wasTouchingWater && !firstTick`); the
+/// caller then splashes.
+#[must_use]
+fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) -> bool {
     let bounds = me.bounding_box().deflated(0.001);
     let x0 = mth::floor(bounds.min_x);
     let x1 = mth::ceil(bounds.max_x) - 1;
@@ -1038,7 +1110,7 @@ fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) {
     let z1 = mth::ceil(bounds.max_z) - 1;
     // `hasFluidAndLoaded`：任何一个相关区块没加载就整段跳过。
     if !fluid_area_loaded(view, x0 - 1, y0, z0 - 1, x1 + 1, z1 + 1) {
-        return;
+        return false;
     }
     let entity_min_y = me.position.y;
     let block_x = mth::floor(me.position.x);
@@ -1084,12 +1156,15 @@ fn apply_water_current(boat: &mut Boat, me: &mut Entity, view: &dyn BlockView) {
     // `isInFluid(WATER)` = `getFluidHeight(WATER) > 0`，记在 `Entity.in_water`；
     // `isEyeInFluid(WATER)` 是独立的眼睛跟踪器状态，记在船上，供
     // `canAddPassenger` 的 `!isEyeInFluid(WATER)` 门控。
-    me.in_water = height > 0.0;
+    let in_water = height > 0.0;
+    let splashed = in_water && !me.in_water && !me.first_tick;
+    me.in_water = in_water;
     boat.eye_in_water = eyes_inside;
     // `isPushedByFluid()` 为真且碰到水才施力。
     if height > 0.0 && count > 0 {
         apply_current(me, &current, 0.014);
     }
+    splashed
 }
 
 /// `FlowingFluid.getFlow` 用的相机高度：水源且上方方块顶面结实时为 1.0，

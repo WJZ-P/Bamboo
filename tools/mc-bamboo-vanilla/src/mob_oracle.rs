@@ -47,6 +47,7 @@ mod bee_full;
 mod bee_locate;
 mod bee_release;
 mod beehive_blast;
+mod boat_bubble;
 mod brain;
 mod breeze;
 mod catalyst_followups;
@@ -275,6 +276,7 @@ enum Line {
     VehicleCombat(Box<vehicle_combat::VehicleCombatCase>),
     ProjectileAttached(Box<projectile_attached::ProjectileAttachedCase>),
     WindChargeLastHurt(Box<wind_charge_last_hurt::WindChargeLastHurtCase>),
+    BoatBubble(Box<boat_bubble::BoatBubbleCase>),
     DeathLoot(Box<death_loot::DeathLootCase>),
     Golem(Box<golem::GolemCase>),
     GolemPattern(Box<golem::GolemPattern>),
@@ -3017,6 +3019,7 @@ impl Report {
                 Line::VehicleCombat(case) => self.replay_vehicle_combat(&case),
                 Line::ProjectileAttached(case) => self.replay_projectile_attached(&case),
                 Line::WindChargeLastHurt(case) => self.replay_wind_charge_last_hurt(&case),
+                Line::BoatBubble(case) => self.replay_boat_bubble(&case),
                 Line::HappyGhast(case) => self.replay_happy_ghast(&case),
                 Line::HappyGhastSave(case) => self.replay_happy_ghast_save(&case),
                 Line::HappyGhastAi(case) => self.replay_happy_ghast_ai(&case),
